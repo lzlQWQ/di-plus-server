@@ -1,0 +1,111 @@
+package ${packageName};
+
+import com.diluxue.diplus.base.common.domain.PageParam;
+#foreach ($importClass in $importPackageList)
+$importClass
+#end
+
+/**
+ * ${basic.description} 分页查询入参
+ *
+ * @author ${basic.backendAuthor}
+ * @date 2026-08-19
+ */
+
+@Data
+@EqualsAndHashCode(callSuper = false)
+public class ${name.upperCamel}QueryDTO extends PageParam {
+#foreach ($field in $fields)
+
+#if($field.isEnum)
+    ${field.apiModelProperty}$!{field.serializeAsString}
+    ${field.checkEnum}
+    private $field.javaType $field.fieldName;
+#end
+#if(!$field.isEnum && $field.queryTypeEnum != "DateRange")
+    ${field.apiModelProperty}$!{field.serializeAsString}$!{field.dict}
+    private $field.javaType $field.fieldName;
+#end
+#if(!$field.isEnum && $field.queryTypeEnum == "DateRange")
+    ${field.apiModelProperty}$!{field.serializeAsString}
+    private $field.javaType ${field.fieldName}Begin;
+
+    ${field.apiModelProperty}$!{field.serializeAsString}
+    private $field.javaType ${field.fieldName}End;
+#end
+#end
+
+    /**
+     * 将分页筛选条件转换为 MyBatis-Plus 单表查询条件。
+     *
+     * 执行流程：创建实体 Lambda 查询包装器 -> 按已配置的查询类型追加非空筛选条件 ->
+     * 表包含创建时间列时追加创建时间及主键倒序 -> 返回包装器供分页查询复用。
+     *
+     * @return 当前分页请求对应的实体查询条件
+     */
+    public Wrapper<${name.upperCamel}Entity> toWrapper() {
+        // 组装非空筛选条件及表支持的默认排序，创建时间相同时由实际主键保证分页顺序稳定。
+        return Wrappers.lambdaQuery(${name.upperCamel}Entity.class)
+#foreach ($field in $fields)
+#if($field.queryTypeEnum == "Like")
+    #if($field.entityFields.size() == 1)
+        #set($entityField = $field.entityFields.get(0))
+                .like(
+                        StrUtil.isNotBlank(${field.fieldName}),
+                        ${name.upperCamel}Entity::get${entityField.upperCamel},
+                        ${field.fieldName}
+                )
+    #end
+    #if($field.entityFields.size() > 1)
+                .and(
+                        StrUtil.isNotBlank(${field.fieldName}),
+                        wrapper -> wrapper
+        #foreach($entityField in $field.entityFields)
+            #if($foreach.first)
+                                .like(${name.upperCamel}Entity::get${entityField.upperCamel}, ${field.fieldName})
+            #end
+            #if(!$foreach.first)
+                                .or()
+                                .like(${name.upperCamel}Entity::get${entityField.upperCamel}, ${field.fieldName})
+            #end
+        #end
+                )
+    #end
+#end
+#if($field.queryTypeEnum == "Dict")
+        #set($entityField = $field.entityFields.get(0))
+                .apply(
+                        StrUtil.isNotBlank(${field.fieldName}),
+                        "INSTR(${entityField.columnName}, {0}) > 0",
+                        ${field.fieldName}
+                )
+#end
+#if($field.queryTypeEnum == "Equal" || $field.queryTypeEnum == "Enum" || $field.queryTypeEnum == "Date")
+        #set($entityField = $field.entityFields.get(0))
+                .eq(
+                        ${field.fieldName} != null,
+                        ${name.upperCamel}Entity::get${entityField.upperCamel},
+                        ${field.fieldName}
+                )
+#end
+#if($field.queryTypeEnum == "DateRange")
+        #set($entityField = $field.entityFields.get(0))
+                .ge(
+                        ${field.fieldName}Begin != null,
+                        ${name.upperCamel}Entity::get${entityField.upperCamel},
+                        ${field.fieldName}Begin
+                )
+                .le(
+                        ${field.fieldName}End != null,
+                        ${name.upperCamel}Entity::get${entityField.upperCamel},
+                        ${field.fieldName}End
+                )
+#end
+#end
+#if($hasCreateTime)
+                .orderByDesc(${name.upperCamel}Entity::getCreateTime, ${name.upperCamel}Entity::${defaultOrderPrimaryKeyGetter})
+#end
+                ;
+    }
+
+}

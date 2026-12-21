@@ -1,0 +1,41 @@
+package ${basic.javaPackageName}.domain.entity;
+
+#foreach ($importClass in $importPackageList)
+$importClass
+#end
+
+/**
+ * ${basic.description} 实体类
+ *
+ * @author ${basic.backendAuthor}
+ * @date 2026-08-19
+ */
+
+@Data
+@EqualsAndHashCode(callSuper = true)
+@NoArgsConstructor
+@SuperBuilder
+#if($hasJsonField)
+@TableName(value = "${tableName}", autoResultMap = true)
+#end
+#if(!$hasJsonField)
+@TableName("${tableName}")
+#end
+public class ${name.upperCamel}Entity extends BaseEntity {
+#foreach ($field in $fields)
+#if(!$baseEntityColumnNames.contains($field.columnName))
+
+    /**
+     * $field.columnComment
+     */
+    #if($field.primaryKeyFlag)
+    @TableId
+    #end
+    #if($field.isJson)
+    @TableField(value = "${field.columnName}", typeHandler = ${field.jsonTypeHandlerName}.class)
+    #end
+    private $field.javaType $field.fieldName;
+#end
+#end
+
+}

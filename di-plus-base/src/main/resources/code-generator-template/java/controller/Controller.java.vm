@@ -1,0 +1,118 @@
+package ${packageName};
+
+#foreach ($importClass in $importPackageList)
+$importClass
+#end
+import com.diluxue.diplus.base.common.domain.ResponseDTO;
+import com.diluxue.diplus.base.common.domain.PageResult;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.ModelAttribute;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RestController;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import io.swagger.v3.oas.annotations.Operation;
+import cn.dev33.satoken.annotation.SaCheckPermission;
+import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
+
+/**
+ * ${basic.description} Controller
+ *
+ * @author ${basic.backendAuthor}
+ * @date 2026-08-19
+ */
+
+@RestController
+@RequiredArgsConstructor
+@Tag(name = "${basic.description}")
+@RequestMapping("/admin/${name.moduleName}/${name.lowerHyphenCamel}")
+public class Admin${name.upperCamel}Controller {
+
+    /**
+     * ${basic.description}业务服务。
+     */
+    private final ${name.upperCamel}Service ${name.lowerCamel}Service;
+
+    @Operation(summary = "分页查询")
+    @GetMapping("/page")
+    @SaCheckPermission(value = "${name.moduleName}:${name.lowerCamel}:query", type = "admin")
+    public ResponseDTO<PageResult<${name.upperCamel}VO>> queryPage(@ModelAttribute @Valid ${name.upperCamel}QueryDTO queryDTO) {
+        return ResponseDTO.ok(${name.lowerCamel}Service.queryPage(queryDTO));
+    }
+
+#if($insertAndUpdate.isSupportInsertAndUpdate)
+    /**
+     * 添加${basic.description}并返回是否实际写入数据。
+     *
+     * 执行流程：接收参数 -> 调用业务服务 -> 将布尔结果放入统一响应的 data 字段。
+     *
+     * @param addDTO 新增入参
+     * @return data 为 true 表示有数据写入，false 表示未写入；执行异常交由统一异常处理
+     */
+    @Operation(summary = "添加")
+    @PostMapping
+    @SaCheckPermission(value = "${name.moduleName}:${name.lowerCamel}:add", type = "admin")
+    public ResponseDTO<Boolean> add(@RequestBody @Valid ${name.upperCamel}AddDTO addDTO) {
+        // 将实际写入结果交给调用方，统一响应仍由 Controller 组装。
+        return ResponseDTO.ok(${name.lowerCamel}Service.add(addDTO));
+    }
+
+    /**
+     * 更新${basic.description}并返回是否实际写入数据。
+     *
+     * 执行流程：接收参数 -> 调用业务服务 -> 将布尔结果放入统一响应的 data 字段。
+     *
+     * @param updateDTO 更新入参
+     * @return data 为 true 表示有数据写入，false 表示未写入；执行异常交由统一异常处理
+     */
+    @Operation(summary = "更新")
+    @PutMapping
+    @SaCheckPermission(value = "${name.moduleName}:${name.lowerCamel}:update", type = "admin")
+    public ResponseDTO<Boolean> update(@RequestBody @Valid ${name.upperCamel}UpdateDTO updateDTO) {
+        // 将实际写入结果交给调用方，统一响应仍由 Controller 组装。
+        return ResponseDTO.ok(${name.lowerCamel}Service.update(updateDTO));
+    }
+#end
+
+#if($deleteInfo.isSupportDelete)
+    #if($deleteInfo.deleteEnum == "Batch" || $deleteInfo.deleteEnum == "SingleAndBatch")
+    /**
+     * 批量删除${basic.description}并返回是否实际写入数据。
+     *
+     * 执行流程：接收参数 -> 调用业务服务 -> 将布尔结果放入统一响应的 data 字段。
+     *
+     * @param idList 待删除主键集合
+     * @return data 为 true 表示有数据写入，false 表示未写入；执行异常交由统一异常处理
+     */
+    @Operation(summary = "批量删除")
+    @DeleteMapping
+    @SaCheckPermission(value = "${name.moduleName}:${name.lowerCamel}:delete", type = "admin")
+    public ResponseDTO<Boolean> batchDelete(@RequestBody @Valid ValidateList<${primaryKeyJavaType}> idList) {
+        // 将实际写入结果交给调用方，统一响应仍由 Controller 组装。
+        return ResponseDTO.ok(${name.lowerCamel}Service.batchDelete(idList));
+    }
+    #end
+
+    #if($deleteInfo.deleteEnum == "Single" || $deleteInfo.deleteEnum == "SingleAndBatch")
+    /**
+     * 单个删除${basic.description}并返回是否实际写入数据。
+     *
+     * 执行流程：接收参数 -> 调用业务服务 -> 将布尔结果放入统一响应的 data 字段。
+     *
+     * @param ${primaryKeyFieldName} 待删除主键
+     * @return data 为 true 表示有数据写入，false 表示未写入；执行异常交由统一异常处理
+     */
+    @Operation(summary = "单个删除")
+    @DeleteMapping("/{${primaryKeyFieldName}}")
+    @SaCheckPermission(value = "${name.moduleName}:${name.lowerCamel}:delete", type = "admin")
+    public ResponseDTO<Boolean> delete(@PathVariable ${primaryKeyJavaType} ${primaryKeyFieldName}) {
+        // 将实际写入结果交给调用方，统一响应仍由 Controller 组装。
+        return ResponseDTO.ok(${name.lowerCamel}Service.delete(${primaryKeyFieldName}));
+    }
+    #end
+#end
+}

@@ -1,0 +1,39 @@
+package com.diluxue.diplus.base.module.support.message.constant;
+
+import com.diluxue.diplus.base.common.enumeration.BaseEnum;
+import lombok.AllArgsConstructor;
+import lombok.Getter;
+
+/**
+ * 消息业务分类；编码仅接受已登记项目。 @author lzl @since 2026/09/22
+ */
+@Getter
+@AllArgsConstructor
+public enum BusinessMessageBusinessTypeEnum implements BaseEnum {
+    /**
+     * 手工及历史未分类消息。
+     */
+    GENERAL(0, "通用消息");
+    /**
+     * 稳定持久化编码。
+     */
+    private final Integer value;
+    /**
+     * 面向用户的业务名称。
+     */
+    private final String desc;
+
+    /**
+     * 按精确编码解析。执行流程：遍历登记项 -> 匹配返回，否则返回空。 @param value 编码 @return 已定义类型或空
+     */
+    public static BusinessMessageBusinessTypeEnum fromValue(Integer value) {
+        // 仅匹配已定义项，不能凭号段接受未知类型。
+        for (BusinessMessageBusinessTypeEnum type : values()) {
+            // 比较稳定枚举编码。
+            if (type.value.equals(value)) {
+                return type;
+            }
+        }
+        return null;
+    }
+}

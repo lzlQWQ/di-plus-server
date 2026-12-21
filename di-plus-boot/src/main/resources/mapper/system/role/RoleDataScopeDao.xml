@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.system.role.dao.RoleDataScopeDao">
+
+    <resultMap id="DataScopeRoleEntity" type="com.diluxue.diplus.boot.module.system.role.domain.entity.RoleDataScopeEntity">
+        <result column="department_ids" property="departmentIds" typeHandler="com.diluxue.diplus.base.common.json.typehandler.LongJsonListTypeHandler"/>
+    </resultMap>
+
+    <select id="listByRoleId" resultMap="DataScopeRoleEntity">
+        SELECT id, data_scope_type, view_type, department_ids, role_id, update_time, create_time
+        FROM role_data_scope
+        WHERE role_id = #{roleId}
+          AND deleted = 0
+    </select>
+
+    <update id="deleteByRoleId">
+        UPDATE role_data_scope
+        SET deleted = 1
+        WHERE role_id = #{roleId}
+          AND deleted = 0
+    </update>
+
+</mapper>

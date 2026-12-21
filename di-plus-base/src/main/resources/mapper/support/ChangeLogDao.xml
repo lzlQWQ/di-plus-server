@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.base.module.support.changelog.dao.ChangeLogDao">
+
+    <!-- 分页查询 -->
+    <select id="queryPage" resultType="com.diluxue.diplus.base.module.support.changelog.domain.vo.ChangeLogVO">
+        SELECT
+        *
+        FROM change_log
+        <where>
+            change_log.deleted = 0
+            <!--更新类型:[1:特大版本功能更新;2:功能更新;3:bug修复]-->
+            <if test="queryDTO.type != null">
+                AND change_log.type = #{queryDTO.type}
+            </if>
+            <!--关键字-->
+            <if test="queryDTO.keyword != null and queryDTO.keyword != ''">
+                AND ( INSTR(change_log.update_version,#{queryDTO.keyword})
+                OR INSTR(change_log.publish_author,#{queryDTO.keyword})
+                OR INSTR(change_log.content,#{queryDTO.keyword})
+                )
+            </if>
+            <!--发布日期-->
+            <if test="queryDTO.publicDateBegin != null">
+                AND DATE_FORMAT(change_log.public_date, '%Y-%m-%d') &gt;= #{queryDTO.publicDateBegin}
+            </if>
+            <if test="queryDTO.publicDateEnd != null">
+                AND DATE_FORMAT(change_log.public_date, '%Y-%m-%d') &lt;= #{queryDTO.publicDateEnd}
+            </if>
+            <!--创建时间-->
+            <if test="queryDTO.createTime != null">
+                AND DATE_FORMAT(change_log.create_time, '%Y-%m-%d') = #{queryDTO.createTime}
+            </if>
+            <!--跳转链接-->
+            <if test="queryDTO.link != null">
+                AND change_log.link = #{queryDTO.link}
+            </if>
+        </where>
+        order by change_log.update_version desc
+    </select>
+
+    <select id="selectByVersion"
+            resultType="com.diluxue.diplus.base.module.support.changelog.domain.entity.ChangeLogEntity">
+        select * from change_log where update_version = #{version} and deleted = 0
+    </select>
+
+    <insert id="insertOrRestore">
+        insert into change_log
+        (id, update_version, type, publish_author, public_date, content, link, deleted)
+        values
+        (#{id}, #{updateVersion}, #{type}, #{publishAuthor}, #{publicDate}, #{content}, #{link}, 0)
+        on duplicate key update
+            type = values(type),
+            publish_author = values(publish_author),
+            public_date = values(public_date),
+            content = values(content),
+            link = values(link),
+            deleted = 0
+    </insert>
+
+
+</mapper>

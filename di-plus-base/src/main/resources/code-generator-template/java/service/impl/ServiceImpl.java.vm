@@ -1,0 +1,115 @@
+package ${packageName};
+
+#foreach ($importClass in $importPackageList)
+$importClass
+#end
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * ${basic.description} Service 实现。
+ *
+ * @author ${basic.backendAuthor}
+ * @date 2026-08-19
+ */
+@Service
+public class ${name.upperCamel}ServiceImpl extends ServiceImpl<${name.upperCamel}Dao, ${name.upperCamel}Entity>
+        implements ${name.upperCamel}Service {
+
+    /**
+     * 分页查询业务数据。
+     *
+     * 执行流程：将查询 DTO 转换为分页对象 -> 调用 MyBatis-Plus 单表分页查询 -> 复制实体列表为 VO -> 封装分页结果返回。
+     *
+     * @param queryDTO 分页和筛选条件
+     * @return 分页结果
+     */
+    @Override
+    public PageResult<${name.upperCamel}VO> queryPage(${name.upperCamel}QueryDTO queryDTO) {
+        // 根据查询 DTO 创建 MyBatis-Plus 分页对象，统一处理页码和页大小边界。
+        Page<${name.upperCamel}Entity> page = PageUtil.convert2PageQuery(queryDTO);
+        // 调用父类单表分页查询，并复用 QueryDTO 统一生成的 Lambda 筛选条件。
+        List<${name.upperCamel}Entity> list = super.list(page, queryDTO.toWrapper());
+        // 将实体分页列表复制为接口 VO，并保留分页对象中的总数和页码信息。
+        return PageUtil.convert2PageResult(page, BeanUtil.copyList(list, ${name.upperCamel}VO.class));
+    }
+
+#if($insertAndUpdate.isSupportInsertAndUpdate)
+    /**
+     * 新增业务数据。
+     *
+     * 执行流程：复制新增 DTO 为实体 -> 调用父类保存方法 -> 返回是否实际写入数据。
+     *
+     * @param addDTO 新增入参
+     * @return true 表示至少写入一条记录，false 表示未写入；执行异常向上抛出
+     */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public boolean add(${name.upperCamel}AddDTO addDTO) {
+        // 将新增 DTO 转换为持久化实体，隔离外部输入对象与数据库对象。
+        ${name.upperCamel}Entity ${name.lowerCamel}Entity = BeanUtil.copy(addDTO, ${name.upperCamel}Entity.class);
+        // 复用 ServiceImpl 的保存能力，统一处理主键和审计字段填充，并返回是否写入成功。
+        return super.save(${name.lowerCamel}Entity);
+    }
+
+    /**
+     * 更新业务数据。
+     *
+     * 执行流程：复制更新 DTO 为实体 -> 调用父类按主键更新方法 -> 返回是否实际写入数据。
+     *
+     * @param updateDTO 更新入参
+     * @return true 表示至少写入一条记录，false 表示未写入；执行异常向上抛出
+     */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public boolean update(${name.upperCamel}UpdateDTO updateDTO) {
+        // 将更新 DTO 转换为实体，保留更新请求中的主键字段。
+        ${name.upperCamel}Entity ${name.lowerCamel}Entity = BeanUtil.copy(updateDTO, ${name.upperCamel}Entity.class);
+        // 复用 ServiceImpl 的按主键更新能力，返回是否实际更新数据。
+        return super.updateById(${name.lowerCamel}Entity);
+    }
+#end
+
+#if($deleteInfo.isSupportDelete)
+    #if($deleteInfo.deleteEnum == "Batch" || $deleteInfo.deleteEnum == "SingleAndBatch")
+    /**
+     * 批量删除业务数据。
+     *
+     * 执行流程：主键集合为空时返回 false；否则调用父类批量删除方法（按实体逻辑删除配置执行） -> 返回是否实际删除数据。
+     *
+     * @param idList 待删除主键集合
+     * @return true 表示至少写入一条记录，false 表示未写入；执行异常向上抛出
+     */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public boolean batchDelete(List<${primaryKeyJavaType}> idList) {
+        // 空集合无需访问数据库，避免无效批量 SQL。
+        if (CollectionUtils.isEmpty(idList)) {
+            return false;
+        }
+        // 复用父类批量删除能力，由框架统一处理逻辑删除，并返回是否实际删除数据。
+        return super.removeByIds(idList);
+    }
+    #end
+
+    #if($deleteInfo.deleteEnum == "Single" || $deleteInfo.deleteEnum == "SingleAndBatch")
+    /**
+     * 删除单条业务数据。
+     *
+     * 执行流程：主键为空时返回 false；否则调用父类按主键删除方法（按实体逻辑删除配置执行） -> 返回是否实际删除数据。
+     *
+     * @param ${primaryKeyFieldName} 待删除主键
+     * @return true 表示至少写入一条记录，false 表示未写入；执行异常向上抛出
+     */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public boolean delete(${primaryKeyJavaType} ${primaryKeyFieldName}) {
+        // 空主键无需访问数据库，避免产生无效删除请求。
+        if (null == ${primaryKeyFieldName}) {
+            return false;
+        }
+        // 复用父类按主键删除能力，由框架统一处理逻辑删除，并返回是否实际删除数据。
+        return super.removeById(${primaryKeyFieldName});
+    }
+    #end
+#end
+}

@@ -1,0 +1,62 @@
+package ${packageName};
+
+#foreach ($importClass in $importPackageList)
+$importClass
+#end
+/**
+ * ${basic.description} Service
+ *
+ * @author ${basic.backendAuthor}
+ * @date 2026-08-19
+ */
+
+public interface ${name.upperCamel}Service extends IService<${name.upperCamel}Entity> {
+
+    /**
+     * 分页查询业务数据。
+     *
+     * @param queryDTO 分页和筛选条件
+     * @return 分页结果
+     */
+    PageResult<${name.upperCamel}VO> queryPage(${name.upperCamel}QueryDTO queryDTO);
+
+#if($insertAndUpdate.isSupportInsertAndUpdate)
+    /**
+     * 新增业务数据。
+     *
+     * @param addDTO 新增入参
+     * @return true 表示至少写入一条记录，false 表示未写入；执行异常向上抛出
+     */
+    boolean add(${name.upperCamel}AddDTO addDTO);
+
+    /**
+     * 更新业务数据。
+     *
+     * @param updateDTO 更新入参
+     * @return true 表示至少写入一条记录，false 表示未写入；执行异常向上抛出
+     */
+    boolean update(${name.upperCamel}UpdateDTO updateDTO);
+#end
+
+#if($deleteInfo.isSupportDelete)
+    #if($deleteInfo.deleteEnum == "Batch" || $deleteInfo.deleteEnum == "SingleAndBatch")
+    /**
+     * 批量删除业务数据。
+     *
+     * @param idList 待删除主键集合
+     * @return true 表示至少写入一条记录，false 表示未写入；执行异常向上抛出
+     */
+    boolean batchDelete(List<${primaryKeyJavaType}> idList);
+    #end
+
+    #if($deleteInfo.deleteEnum == "Single" || $deleteInfo.deleteEnum == "SingleAndBatch")
+    /**
+     * 删除单条业务数据。
+     *
+     * @param ${primaryKeyFieldName} 待删除主键
+     * @return true 表示至少写入一条记录，false 表示未写入；执行异常向上抛出
+     */
+    boolean delete(${primaryKeyJavaType} ${primaryKeyFieldName});
+    #end
+#end
+}

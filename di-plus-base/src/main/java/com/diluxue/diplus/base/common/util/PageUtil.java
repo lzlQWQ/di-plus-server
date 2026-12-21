@@ -1,0 +1,128 @@
+package com.diluxue.diplus.base.common.util;
+
+import com.baomidou.mybatisplus.core.metadata.OrderItem;
+import com.baomidou.mybatisplus.core.toolkit.sql.SqlInjectionUtils;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.google.common.collect.Lists;
+import lombok.extern.slf4j.Slf4j;
+import com.diluxue.diplus.base.common.domain.PageParam;
+import com.diluxue.diplus.base.common.domain.PageResult;
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import org.apache.commons.collections4.CollectionUtils;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * 分页工具类
+ *
+ * @author lzl
+ * @date 2026-08-19
+ */
+@Slf4j
+public class PageUtil {
+
+    /**
+     * 将统一分页参数转换为指定实体类型的 MyBatis-Plus 分页对象。
+     *
+     * 执行流程：按页码和页大小创建分页对象 -> 应用总数查询开关 ->
+     * 校验并转换排序字段 -> 返回可直接用于实体分页查询的分页对象。
+     *
+     * @param pageParam 分页、总数查询和排序参数
+     * @param <T> 分页记录对应的实体类型
+     * @return 保留分页及排序配置的 MyBatis-Plus 分页对象
+     * @throws BusinessException 排序字段存在 SQL 注入风险时抛出
+     */
+    public static <T> Page<T> convert2PageQuery(PageParam pageParam) {
+        // 按请求页码和页大小创建带实体泛型的分页对象，供 Service 父类分页方法直接复用。
+        Page<T> page = new Page<>(pageParam.getPageNum(), pageParam.getPageSize());
+
+        if (pageParam.getSearchCount() != null) {
+            // 沿用调用方的总数查询开关，避免分页工具改变原有统计行为。
+            page.setSearchCount(pageParam.getSearchCount());
+        }
+
+        // 读取请求排序项，空集合时直接返回基础分页配置。
+        List<PageParam.SortItem> sortItemList = pageParam.getSortItemList();
+        if (CollectionUtils.isEmpty(sortItemList)) {
+            return page;
+        }
+
+        // 收集通过 SQL 注入检查的排序字段，统一写入分页对象。
+        List<OrderItem> orderItemList = new ArrayList<>();
+        for (PageParam.SortItem sortItem : sortItemList) {
+
+            if (StringUtil.isEmpty(sortItem.getColumn())) {
+                continue;
+            }
+
+            if (SqlInjectionUtils.check(sortItem.getColumn())) {
+                log.error("《存在SQL注入：》 : {}", sortItem.getColumn());
+                throw new BusinessException("存在SQL注入风险，请联系技术工作人员！");
+            }
+            // 按请求方向创建排序项，供 MyBatis-Plus 在分页 SQL 中生成 ORDER BY。
+            orderItemList.add(sortItem.getIsAsc() ? OrderItem.asc(sortItem.getColumn()) : OrderItem.desc(sortItem.getColumn()));
+        }
+        // 将全部安全排序项一次性写入分页对象，保持配置顺序。
+        page.setOrders(orderItemList);
+        return page;
+    }
+
+    /**
+     * 转换为 PageResult 对象
+     */
+    public static <T, E> PageResult<T> convert2PageResult(Page<?> page, List<E> sourceList, Class<T> targetClazz) {
+        return convert2PageResult(page, BeanUtil.copyList(sourceList, targetClazz));
+    }
+
+    /**
+     * 转换为 PageResult 对象
+     */
+    public static <E> PageResult<E> convert2PageResult(Page<?> page, List<E> sourceList) {
+        PageResult<E> pageResult = new PageResult<>();
+        pageResult.setPageNum(page.getCurrent());
+        pageResult.setPageSize(page.getSize());
+        pageResult.setTotal(page.getTotal());
+        pageResult.setPages(page.getPages());
+        pageResult.setList(sourceList);
+        pageResult.setEmptyFlag(CollectionUtils.isEmpty(sourceList));
+        return pageResult;
+    }
+
+    /**
+     * 转换分页结果对象
+     */
+    public static <E, T> PageResult<T> convert2PageResult(PageResult<E> pageResult, Class<T> targetClazz) {
+        PageResult<T> newPageResult = new PageResult<>();
+        newPageResult.setPageNum(pageResult.getPageNum());
+        newPageResult.setPageSize(pageResult.getPageSize());
+        newPageResult.setTotal(pageResult.getTotal());
+        newPageResult.setPages(pageResult.getPages());
+        newPageResult.setEmptyFlag(pageResult.getEmptyFlag());
+        newPageResult.setList(BeanUtil.copyList(pageResult.getList(), targetClazz));
+        return newPageResult;
+    }
+
+    public static <T> PageResult<T> subListPage(Integer pageNum, Integer pageSize, List<T> list) {
+        PageResult<T> pageRet = new PageResult<T>();
+        //总条数
+        int count = list.size();
+        int pages = count % pageSize == 0 ? count / pageSize : (count / pageSize + 1);
+        int fromIndex = (pageNum - 1) * pageSize;
+        int toIndex = Math.min(pageNum * pageSize, count);
+
+        if (pageNum > pages) {
+            pageRet.setList(Lists.newLinkedList());
+            pageRet.setPageNum(pageNum.longValue());
+            pageRet.setPages((long) pages);
+            pageRet.setTotal((long) count);
+            return pageRet;
+        }
+        List<T> pageList = list.subList(fromIndex, toIndex);
+        pageRet.setList(pageList);
+        pageRet.setPageNum(pageNum.longValue());
+        pageRet.setPages((long) pages);
+        pageRet.setTotal((long) count);
+        return pageRet;
+    }
+}

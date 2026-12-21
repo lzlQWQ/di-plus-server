@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.base.module.support.operatelog.OperateLogDao">
+
+    <sql id="operateLogColumns">
+        id, request_id, trace_id, operate_user_id, operate_user_type, operate_user_name,
+        source_app, occur_time, module, content, url, route_path,
+        method, handler, param, response, ip, ip_region, ip_chain, client_type, user_agent,
+        server_instance, success_flag, fail_reason, response_code, http_status, duration_ms,
+        deleted, create_by, create_time, update_by, update_time
+    </sql>
+
+    <select id="queryPage" resultType="com.diluxue.diplus.base.module.support.operatelog.domain.OperateLogEntity">
+        SELECT <include refid="operateLogColumns"/>
+        FROM operate_log
+        <where>
+            deleted = 0
+            <if test="query.operateUserId != null">
+                AND operate_user_id = #{query.operateUserId}
+            </if>
+            <if test="query.operateUserType != null">
+                AND operate_user_type = #{query.operateUserType}
+            </if>
+            <if test="query.startDate != null and query.startDate != ''">
+                AND COALESCE(occur_time, create_time) &gt;= CONCAT(#{query.startDate}, ' 00:00:00')
+            </if>
+            <if test="query.endDate != null and query.endDate != ''">
+                AND COALESCE(occur_time, create_time) &lt; DATE_ADD(CONCAT(#{query.endDate}, ' 00:00:00'), INTERVAL 1 DAY)
+            </if>
+            <if test="query.userName != null and query.userName != ''">
+                AND INSTR(operate_user_name, #{query.userName})
+            </if>
+            <if test="query.keywords != null and query.keywords != ''">
+                AND (INSTR(module, #{query.keywords}) OR INSTR(content, #{query.keywords}))
+            </if>
+            <if test="query.requestKeywords != null and query.requestKeywords != ''">
+                AND (INSTR(url, #{query.requestKeywords}) OR INSTR(method, #{query.requestKeywords}) OR INSTR(param, #{query.requestKeywords}) OR INSTR(response, #{query.requestKeywords}))
+            </if>
+            <if test="query.successFlag != null">
+                AND success_flag = #{query.successFlag}
+            </if>
+            <if test="query.requestId != null and query.requestId != ''">
+                AND request_id = #{query.requestId}
+            </if>
+        </where>
+        ORDER BY COALESCE(occur_time, create_time) DESC, id DESC
+    </select>
+
+    <select id="queryExport" resultType="com.diluxue.diplus.base.module.support.operatelog.domain.OperateLogEntity">
+        SELECT <include refid="operateLogColumns"/> FROM operate_log
+        <where>
+            deleted = 0
+            <if test="query.operateUserId != null">AND operate_user_id = #{query.operateUserId}</if>
+            <if test="query.operateUserType != null">AND operate_user_type = #{query.operateUserType}</if>
+            <if test="query.startDate != null and query.startDate != ''">AND COALESCE(occur_time, create_time) &gt;= CONCAT(#{query.startDate}, ' 00:00:00')</if>
+            <if test="query.endDate != null and query.endDate != ''">AND COALESCE(occur_time, create_time) &lt; DATE_ADD(CONCAT(#{query.endDate}, ' 00:00:00'), INTERVAL 1 DAY)</if>
+            <if test="query.userName != null and query.userName != ''">AND INSTR(operate_user_name, #{query.userName})</if>
+            <if test="query.keywords != null and query.keywords != ''">AND (INSTR(module, #{query.keywords}) OR INSTR(content, #{query.keywords}))</if>
+            <if test="query.requestKeywords != null and query.requestKeywords != ''">AND (INSTR(url, #{query.requestKeywords}) OR INSTR(method, #{query.requestKeywords}) OR INSTR(param, #{query.requestKeywords}) OR INSTR(response, #{query.requestKeywords}))</if>
+            <if test="query.successFlag != null">AND success_flag = #{query.successFlag}</if>
+            <if test="query.requestId != null and query.requestId != ''">AND request_id = #{query.requestId}</if>
+        </where>
+        ORDER BY COALESCE(occur_time, create_time) DESC, id DESC
+        LIMIT 10001
+    </select>
+
+    <delete id="deleteByIds">
+        DELETE FROM operate_log WHERE id IN
+        <foreach collection="idList" open="(" close=")" separator="," item="item">
+            #{item}
+        </foreach>
+    </delete>
+</mapper>

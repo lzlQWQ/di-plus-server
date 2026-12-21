@@ -1,0 +1,36 @@
+package com.diluxue.diplus.base.constant;
+
+/**
+ * redis key 常量类
+ *
+ * @author lzl
+ * @date 2026-08-19
+ */
+public class RedisKeyConst {
+    /** 模板应用在 Redis 中的固定根命名空间。 */
+    public static final String APPLICATION_NAMESPACE = "di-plus";
+    /** 管理员特殊会话索引；业务键为真实账号标识。 */
+    public static final String SPECIAL_SESSIONS = "auth:admin:special-sessions:";
+
+    public static final String SEPARATOR = ":";
+
+    public static class Support {
+
+        public static final String FILE_PRIVATE_VO = "file:private:";
+
+        public static final String SERIAL_NUMBER_LAST_INFO = "serial-number:last-info";
+
+        public static final String SERIAL_NUMBER = "serial-number:";
+
+        public static final String CAPTCHA = "auth:admin:captcha:login:";
+
+        public static final String LOGIN_VERIFICATION_CODE = "auth:admin:verification-code:login:";
+
+        /** 业务工单唯一单号占位键前缀，value 无语义仅为占位。 */
+        public static final String BIZ_NO = "biz-no:";
+
+        /** 防重复提交凭证键前缀，完整形态为 {项目名}:{环境}:repeat-submit:{userId}:{servletPath}。 */
+        public static final String REPEAT_SUBMIT = "repeat-submit:";
+
+    }
+}

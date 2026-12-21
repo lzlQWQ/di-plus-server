@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.base.module.support.table.TableColumnDao">
+    <update id="deleteTableColumn">
+        update table_column
+        set deleted = 1
+        where user_id = #{userId}
+          and table_id = #{tableId}
+          and deleted = 0
+    </update>
+    <select id="selectByUserIdAndTableId"
+            resultType="com.diluxue.diplus.base.module.support.table.domain.TableColumnEntity">
+        select *
+        from table_column
+        where user_id = #{userId}
+          and table_id = #{tableId}
+          and deleted = 0
+    </select>
+
+    <insert id="insertOrRestore">
+        insert into table_column (id, user_id, user_type, table_id, columns, deleted)
+        values (#{id}, #{userId}, #{userType}, #{tableId}, #{columns}, 0)
+        on duplicate key update
+            user_type = values(user_type),
+            columns = values(columns),
+            deleted = 0
+    </insert>
+
+</mapper>

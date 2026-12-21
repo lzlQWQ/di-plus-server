@@ -1,0 +1,121 @@
+package com.diluxue.diplus.boot;
+
+import cn.dev33.satoken.annotation.SaCheckPermission;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeService;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import org.junit.jupiter.api.Test;
+import org.springframework.context.annotation.ClassPathScanningCandidateComponentProvider;
+import org.springframework.core.type.filter.AnnotationTypeFilter;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.stereotype.Controller;
+import org.springframework.web.method.HandlerMethod;
+import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
+import org.springframework.context.support.StaticApplicationContext;
+import org.springframework.objenesis.SpringObjenesis;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.List;
+import java.util.stream.Collectors;
+import com.diluxue.diplus.base.common.domain.RequestUser;
+import com.diluxue.diplus.base.common.enumeration.UserTypeEnum;
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.base.module.support.message.dao.BusinessMessageDao;
+import com.diluxue.diplus.base.module.support.message.domain.dto.query.BusinessMessageQueryDTO;
+import com.diluxue.diplus.base.module.support.message.domain.dto.BusinessMessageSendDTO;
+import com.diluxue.diplus.base.module.support.message.service.impl.BusinessMessageServiceImpl;
+import org.springframework.test.util.ReflectionTestUtils;
+import static org.mockito.Mockito.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+/** 分域支撑 HTTP 注册及通用领域边界，不创建外部连接。 @author Codex @since 2026/10/21 */
+class SupportBoundaryTest {
+    /** 扫描真实控制器并交给 Spring MVC 解析，逐端点核对管理域与权限。 */
+    @Test
+    void supportRoutesRequireExplicitAdminPermissions() throws Exception {
+        var scanner = new ClassPathScanningCandidateComponentProvider(false);
+        // 同时覆盖 @RestController 和以 @Controller + @ResponseBody 输出的代码生成器。
+        scanner.addIncludeFilter(new AnnotationTypeFilter(Controller.class));
+        // 管理支撑和用户支撑分别有自己的身份边界，本用例完整覆盖管理支撑控制器。
+        var candidates = scanner.findCandidateComponents("com.diluxue.diplus.boot.module.support").stream()
+                .filter(candidate -> candidate.getBeanClassName().contains(".controller.admin."))
+                .collect(Collectors.toSet());
+        assertEquals(24, candidates.size());
+        try (var context = new StaticApplicationContext()) {
+            var objenesis = new SpringObjenesis();
+            for (var candidate : candidates) {
+                Class<?> type = Class.forName(candidate.getBeanClassName());
+                assertTrue(type.getPackageName().endsWith(".controller.admin"));
+                context.getBeanFactory().registerSingleton(type.getName(), objenesis.newInstance(type));
+            }
+            context.refresh();
+            var mapping = new RequestMappingHandlerMapping();
+            mapping.setApplicationContext(context);
+            mapping.afterPropertiesSet();
+            Set<String> routes = new HashSet<>();
+            for (var entry : mapping.getHandlerMethods().entrySet()) {
+                HandlerMethod handler = entry.getValue();
+                SaCheckPermission permission = handler.getMethodAnnotation(SaCheckPermission.class);
+                assertNotNull(permission, handler.toString());
+                assertEquals("admin", permission.type());
+                assertTrue(permission.value().length > 0);
+                for (String route : entry.getKey().getPatternValues()) {
+                    assertTrue(route.startsWith("/admin/support/"), route);
+                    routes.add(route);
+                }
+            }
+            assertTrue(routes.contains("/admin/support/file/upload"));
+            assertTrue(routes.contains("/admin/support/message/unread-count"));
+            assertTrue(routes.contains("/admin/support/codeGenerator/table/page"));
+        }
+    }
+
+    @Test
+    void dataScopeRegistryContainsBaseUserScope() {
+        assertEquals(1, DataScopeTypeEnum.values().length);
+        assertEquals(1, new DataScopeService().dataScopeList().size());
+    }
+
+    /** 本人查询覆盖伪造接收者；未登录、非法渠道与未知类型在持久化前拒绝。 */
+    @Test
+    void genericMessagesKeepTrustedRecipientAndValidationBoundaries() {
+        var dao = mock(BusinessMessageDao.class);
+        var service = new BusinessMessageServiceImpl();
+        ReflectionTestUtils.setField(service, "baseMapper", dao);
+        when(dao.queryPage(any(), any())).thenReturn(List.of());
+        var query = new BusinessMessageQueryDTO();
+        query.setPageNum(1L);
+        query.setPageSize(10L);
+        query.setReceiverUserId(99L);
+        query.setReceiverUserType(2);
+        RequestUser user = mock(RequestUser.class);
+        when(user.getUserId()).thenReturn(7L);
+        when(user.getUserType()).thenReturn(UserTypeEnum.ADMIN_USER);
+        try {
+            RequestUtil.setRequestUser(user);
+            service.queryMyPage(query);
+            assertEquals(7L, query.getReceiverUserId());
+            assertEquals(1, query.getReceiverUserType());
+            verify(dao).queryPage(any(), same(query));
+        } finally {
+            RequestUtil.remove();
+        }
+        clearInvocations(dao);
+        assertThrows(BusinessException.class, () -> service.queryMyPage(new BusinessMessageQueryDTO()));
+        var message = new BusinessMessageSendDTO();
+        message.setMessageChannel(99);
+        message.setBusinessType(0);
+        message.setReceiverUserType(1);
+        message.setReceiverUserId(7L);
+        message.setTitle("合成通知");
+        message.setContent("合成正文");
+        assertThrows(BusinessException.class, () -> service.sendMessage(List.of(message)));
+        message.setMessageChannel(1);
+        message.setBusinessType(999);
+        assertThrows(BusinessException.class, () -> service.sendMessage(List.of(message)));
+        verifyNoInteractions(dao);
+    }
+}

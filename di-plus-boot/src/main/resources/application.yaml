@@ -1,0 +1,334 @@
+# HTTP 服务配置
+server:
+  # 所有环境共用的 HTTP 服务端口
+  port: 8300
+  servlet:
+    # 应用访问上下文路径
+    context-path: /
+  tomcat:
+    # Tomcat 工作目录
+    basedir: ${project.log-directory}/tomcat-logs
+    # Tomcat 访问日志配置
+    accesslog:
+      # 是否启用访问日志
+      enabled: true
+      # 访问日志保留天数
+      max-days: 7
+      # 访问日志格式
+      pattern: "%t %{X-Forwarded-For}i %a %r %s (%D ms) %I (%B byte)"
+
+spring:
+  application:
+    # 应用名称，统一用于系统环境信息、启动提示及日志目录
+    name: di-plus-server
+  # 默认启用的 Spring 配置环境
+  profiles:
+    active: dev
+  # 数据库连接池通用配置
+  datasource:
+    # 数据源实现
+    type: com.alibaba.druid.pool.DruidDataSource
+    # 数据库连接地址（mysql8 实例 di_plus 数据库）
+    url: jdbc:p6spy:mysql://36.212.142.58:3307/di_plus?autoReconnect=true&useServerPreparedStmts=false&rewriteBatchedStatements=true&characterEncoding=UTF-8&useSSL=false&allowMultiQueries=true&serverTimezone=Asia/Shanghai
+    # 数据库用户名
+    username: di_plus
+    # 数据库密码
+    password: Bh=VTk44bp=ayCY-
+    # P6Spy 数据库驱动
+    driver-class-name: com.p6spy.engine.spy.P6SpyDriver
+    # Druid 通用配置
+    druid:
+      # 数据库类型
+      db-type: mysql
+      # 连接有效性校验语句
+      validation-query: SELECT 1
+      # Druid 统计过滤器配置
+      filter:
+        stat:
+          # 是否启用统计
+          enabled: true
+          # 是否合并相同 SQL
+          merge-sql: true
+          # 慢 SQL 阈值，单位为毫秒
+          slow-sql-millis: 1000
+          # 是否记录慢 SQL
+          log-slow-sql: true
+      # 需要织入 Druid 统计的业务包
+      aop-patterns:
+        - com.diluxue.diplus..*Service.*
+      # 初始连接数
+      initial-size: 2
+      # 最小空闲连接数
+      min-idle: 2
+      # 最大活动连接数
+      max-active: 10
+      # 获取连接的最大等待时间，单位为毫秒
+      max-wait: 60000
+      # 连接回收检查间隔，单位为毫秒
+      time-between-eviction-runs-millis: 60000
+      # 连接最小空闲时间，单位为毫秒
+      min-evictable-idle-time-millis: 300000
+      # Druid 监控页面配置
+      stat-view-servlet:
+        # 是否启用监控页面
+        enabled: true
+        # 监控页面访问路径
+        url-pattern: /druid/*
+        # 允许访问监控页面的地址
+        allow: 127.0.0.1
+        # 监控页面登录用户名
+        login-username: admin
+        # 监控页面登录密码
+        login-password: admin
+        # 是否允许重置监控统计数据
+        reset-enable: false
+      # Druid Web 统计过滤器配置
+      web-stat-filter:
+        # 是否启用 Web 统计
+        enabled: true
+        # 过滤器匹配路径
+        url-pattern: /*
+        # 不参与统计的静态资源和监控路径
+        exclusions: "*.js,*.gif,*.jpg,*.png,*.css,*.ico,/druid/*"
+  # Redis 连接与连接池配置
+  data:
+    redis:
+      # Redis 数据库编号
+      database: 3
+      # Redis 服务地址
+      host: 36.212.142.58
+      # Redis 服务端口
+      port: 6379
+      # Redis 访问密码
+      password: a@123123..
+      # Redis 命令超时时间
+      timeout: 10000ms
+      # Lettuce 连接池配置
+      lettuce:
+        pool:
+          # 最大活动连接数
+          max-active: 5
+          # 最小空闲连接数
+          min-idle: 1
+          # 最大空闲连接数
+          max-idle: 3
+          # 获取连接的最大等待时间
+          max-wait: 30000ms
+  # 邮件服务配置
+  mail:
+    # SMTP 服务地址
+    host: smtp.163.com
+    # SMTP 服务端口
+    port: 465
+    # SMTP 登录用户名
+    username:
+    # SMTP 登录密码
+    password:
+    # 是否启动时测试邮件连接
+    test-connection: false
+    # JavaMail 扩展属性
+    properties:
+      mail:
+        smtp:
+          # 是否启用 SMTP 身份认证
+          auth: true
+          # SMTP SSL 配置
+          ssl:
+            # 是否启用 SSL
+            enable: true
+            # SSL Socket 工厂配置
+            socketFactory:
+              class: com.sun.mail.util.MailSSLSocketFactory
+              fallback: false
+        # 是否输出邮件调试日志
+        debug: false
+  # JSON 序列化与反序列化配置
+  jackson:
+    serialization:
+      # 枚举序列化使用枚举字符串
+      write-enums-using-to-string: true
+      # 日期序列化不使用时间戳
+      write-dates-as-timestamps: false
+    deserialization:
+      # 枚举反序列化使用枚举字符串
+      read-enums-using-to-string: true
+      # 忽略未知 JSON 字段
+      fail-on-unknown-properties: false
+    # 默认包含所有属性
+    default-property-inclusion: always
+    # 日期格式
+    date-format: yyyy-MM-dd HH:mm:ss
+    # 时区
+    time-zone: GMT+8
+  # 文件上传限制
+  servlet:
+    multipart:
+      # 单个文件最大大小
+      # 传输层允许64MiB监测文件；业务层继续分别校验目录和文件类型。
+      max-file-size: 64MB
+      # 单次请求最大大小
+      # 为单文件multipart边界及表单字段保留空间，每次只上传一个文件。
+      max-request-size: 66MB
+  # 缓存实现
+  cache:
+    type: redis
+
+# Actuator 监控端点配置
+management:
+  endpoints:
+    web:
+      # 对外暴露的监控端点
+      exposure:
+        include: health,info
+  health:
+    mail:
+      # 是否检查邮件服务健康状态
+      enabled: false
+
+# OpenAPI 配置
+springdoc:
+  swagger-ui:
+    # 是否启用 Swagger UI
+    enabled: true
+    # 文档默认展开级别
+    doc-expansion: none
+    # 标签排序方式
+    tags-sorter: alpha
+    # Swagger UI 使用的服务基础地址
+    server-base-url: http://localhost:8300
+  api-docs:
+    # 是否启用 API 文档
+    enabled: true
+# Knife4j 文档增强配置
+knife4j:
+  # 是否启用 Knife4j
+  enable: true
+  basic:
+    # 是否启用文档基础认证
+    enable: false
+    # 文档基础认证用户名
+    username: api
+    # 文档基础认证密码
+    password:
+
+# MyBatis-Plus 配置
+mybatis-plus:
+  # DAO XML 文件位置，仅扫描统一命名的 *Dao.xml 资源
+  mapper-locations: classpath*:/mapper/**/*Dao.xml
+  # 全局数据库配置
+  global-config:
+    db-config:
+      # 默认由已注册的 SnowflakeIdGenerator 分配雪花主键，实体使用 @TableId 跟随此策略。
+      id-type: ASSIGN_ID
+      # 逻辑删除字段名
+      logic-delete-field: deleted
+      # 逻辑删除标记值
+      logic-delete-value: 1
+      # 未删除标记值
+      logic-not-delete-value: 0
+
+# sa-token 配置
+sa-token:
+  # Token 请求头名称
+  token-name: Authorization
+  # Token 前缀
+  token-prefix: Bearer
+  # Token 有效期，单位为秒
+  timeout: 2592000
+  # Token 活跃超时时间，-1 表示不限制
+  active-timeout: -1
+  # 允许用户小程序登录时关闭闲置超时，后台仍使用数据库中的等保活跃配置。
+  dynamic-active-timeout: true
+  # 是否允许同一账号并发登录
+  is-concurrent: false
+  # 是否共享 Token
+  is-share: false
+  # Token 生成风格
+  token-style: simple-uuid
+  # 是否自动续期
+  auto-renew: true
+  # 是否记录 Token 日志
+  is-log: true
+  # 日志级别
+  log-level: debug
+  # 是否打印 Token 信息
+  is-print: false
+  # 是否读取 Cookie 中的 Token
+  is-read-cookie: false
+
+# XXL-JOB 分布式任务执行器配置
+xxl:
+  job:
+    # 执行器访问令牌；启用执行器时必须通过环境变量提供
+    access-token: default_token
+    admin:
+      # 调度中心地址列表；启用执行器时必须通过环境变量提供，多个地址使用英文逗号分隔
+      addresses: http://127.0.0.1:8010
+      # 调度中心请求超时时间，单位为秒
+      timeout: 60
+    executor:
+      # 是否启用 XXL-JOB 执行器，默认关闭
+      enabled: false
+      # 执行器应用名称，用于调度中心识别执行器集群
+      app-name: ${spring.application.name}
+
+# 项目运行日志配置
+project:
+  # 按 Spring 应用名称和运行环境划分日志目录
+  log-directory: ${DI_PLUS_LOG_DIRECTORY:/home/${spring.application.name}/logs/${spring.application.name}/${spring.profiles.active}}
+
+# 开发环境 Snowflake 节点配置；本地单实例默认使用 0/0。
+id-generator:
+  snowflake:
+    # Snowflake 工作节点 ID，部署时可通过环境变量覆盖。
+    worker-id: ${DI_PLUS_SNOWFLAKE_WORKER_ID:0}
+    # Snowflake 数据中心节点 ID，部署时可通过环境变量覆盖。
+    datacenter-id: ${DI_PLUS_SNOWFLAKE_DATACENTER_ID:0}
+
+# 文件存储配置
+file:
+  storage:
+    mode: cloud
+    # 对象存储配置
+    cloud:
+      # 签名区域；Silo 配置了自定义区域时必须同步覆盖
+      region: us-east-1
+      # Silo 的 S3 API 地址，必须能被使用签名链接的客户端访问
+      endpoint: http://36.212.142.58:9001
+      # 预先创建的业务存储桶，应用不会自动创建桶或修改桶策略
+      bucket-name: heying-health-storage
+      # 专用账户访问密钥
+      access-key: sbdC2urBU5ottwQbJHY2
+      # 专用账户秘密密钥
+      secret-key: PllOtlxqdsZivbaByhEbqIm1LW82ImGAFlvqPniG
+      # 私有签名链接有效期，单位秒，须大于 5 且不超过 604800
+      private-url-expire-seconds: 3600
+      # 公共文件访问前缀，必须包含桶路径并以 / 结尾；不改变桶的访问权限
+      public-url-prefix: ${file.storage.cloud.endpoint}/${file.storage.cloud.bucket-name}/
+      # Silo 使用路径式访问，客户端和签名器共用此配置
+      path-style-access-enabled: true
+      # Silo 通过桶策略控制权限；仅对明确支持对象 ACL 的服务开启
+      acl-enabled: false
+
+# RestTemplate 请求配置，单位：毫秒
+http:
+  pool:
+    max-total: 20
+    connect-timeout: 50000
+    read-timeout: 50000
+    write-timeout: 50000
+    keep-alive: 300000
+
+# 跨域配置
+access-control-allow-origin: "http://localhost:18300"
+
+# 心跳配置
+heart-beat:
+  interval-seconds: 300
+
+# 热加载配置
+reload:
+  interval-seconds: 300
+
+# API 加密密钥（SM4/AES-128 要求固定 16 字节 ASCII 字符），预发和生产环境必须通过外部密钥覆盖
+api-encrypt-key: ${API_ENCRYPT_KEY:diplus_api_key26}

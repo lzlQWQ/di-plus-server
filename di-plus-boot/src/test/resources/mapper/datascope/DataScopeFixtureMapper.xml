@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.system.datascope.DataScopeSqlFixture$Mapper">
+    <!-- 固定来源商户字段；仅值参数绑定，缺失范围默认拒绝。 -->
+    <sql id="sourceScope">
+        <choose>
+            <when test="dataScope != null and dataScope.kind.toString() == 'ALL'"/>
+            <when test="dataScope != null and dataScope.kind.toString() == 'SELF'">
+                AND task.create_by = #{dataScope.userId}
+                <if test="dataScope.departmentId != null">
+                    AND task.source_merchant_id = #{dataScope.departmentId}
+                </if>
+            </when>
+            <when test="dataScope != null and dataScope.kind.toString() == 'DEPARTMENTS' and dataScope.departmentIds != null and dataScope.departmentIds.size() > 0">
+                AND task.source_merchant_id IN
+                <foreach collection="dataScope.departmentIds" item="departmentId" open="(" separator="," close=")">#{departmentId}</foreach>
+            </when>
+            <otherwise>AND 1 = 0</otherwise>
+        </choose>
+    </sql>
+    <!-- 固定接收商户字段；本人字段始终属于主表，避免联查同名字段歧义。 -->
+    <sql id="receiveScope">
+        <choose>
+            <when test="dataScope != null and dataScope.kind.toString() == 'ALL'"/>
+            <when test="dataScope != null and dataScope.kind.toString() == 'SELF'">
+                AND task.create_by = #{dataScope.userId}
+                <if test="dataScope.departmentId != null">
+                    AND task.receive_merchant_id = #{dataScope.departmentId}
+                </if>
+            </when>
+            <when test="dataScope != null and dataScope.kind.toString() == 'DEPARTMENTS' and dataScope.departmentIds != null and dataScope.departmentIds.size() > 0">
+                AND task.receive_merchant_id IN
+                <foreach collection="dataScope.departmentIds" item="departmentId" open="(" separator="," close=")">#{departmentId}</foreach>
+            </when>
+            <otherwise>AND 1 = 0</otherwise>
+        </choose>
+    </sql>
+    <!-- 所有关联表逐表处理逻辑删除；只投影测试实际需要的字段。 -->
+    <sql id="receiveQuery">
+        SELECT task.id, task.source_merchant_id, task.receive_merchant_id, task.create_by, task.marker
+        FROM ncr_scope_fixture task
+        LEFT JOIN ncr_scope_fixture peer ON peer.id = task.id AND peer.deleted = 0
+        WHERE task.deleted = 0
+        <include refid="receiveScope"/>
+    </sql>
+    <select id="selectSource" resultType="com.diluxue.diplus.boot.module.system.datascope.DataScopeSqlFixture$Row">
+        SELECT task.id, task.source_merchant_id, task.receive_merchant_id, task.create_by, task.marker
+        FROM ncr_scope_fixture task WHERE task.deleted = 0
+        <include refid="sourceScope"/>
+        ORDER BY task.id
+    </select>
+    <select id="selectReceive" resultType="com.diluxue.diplus.boot.module.system.datascope.DataScopeSqlFixture$Row">
+        <include refid="receiveQuery"/> ORDER BY task.id
+    </select>
+    <select id="selectReceivePage" resultType="com.diluxue.diplus.boot.module.system.datascope.DataScopeSqlFixture$Row">
+        <include refid="receiveQuery"/> ORDER BY task.id
+    </select>
+    <select id="countReceive" resultType="long">
+        SELECT COUNT(*) FROM ncr_scope_fixture task WHERE task.deleted = 0
+        <include refid="receiveScope"/>
+    </select>
+    <!-- OR 业务筛选完整分组，权限在同一语句追加，不能先查再无条件更新。 -->
+    <update id="updateReceive">
+        UPDATE ncr_scope_fixture task SET marker = #{marker}
+        WHERE task.deleted = 0 AND (task.marker = 1 OR task.marker = 2)
+        <include refid="receiveScope"/>
+    </update>
+    <update id="deleteReceive">
+        UPDATE ncr_scope_fixture task SET deleted = 1
+        WHERE task.deleted = 0
+        <include refid="receiveScope"/>
+    </update>
+</mapper>

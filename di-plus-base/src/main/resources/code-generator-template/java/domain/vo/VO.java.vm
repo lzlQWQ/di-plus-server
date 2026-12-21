@@ -1,0 +1,23 @@
+package ${packageName};
+
+#foreach ($importClass in $importPackageList)
+$importClass
+#end
+
+/**
+ * ${basic.description} 列表VO
+ *
+ * @author ${basic.backendAuthor}
+ * @date 2026-08-19
+ */
+
+@Data
+public class ${name.upperCamel}VO {
+
+#foreach ($field in $fields)
+
+    ${field.apiModelProperty}$!{field.serializeAsString}$!{field.notEmpty}$!{field.file}
+    private $field.javaType $field.fieldName;
+#end
+
+}

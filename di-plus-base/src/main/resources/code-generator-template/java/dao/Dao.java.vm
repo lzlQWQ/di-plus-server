@@ -1,0 +1,18 @@
+package ${packageName};
+
+#foreach ($importClass in $importPackageList)
+$importClass
+#end
+import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import org.apache.ibatis.annotations.Mapper;
+
+/**
+ * ${basic.description} Dao
+ *
+ * @author ${basic.backendAuthor}
+ * @date 2026-08-19
+ */
+
+@Mapper
+public interface ${name.upperCamel}Dao extends BaseMapper<${name.upperCamel}Entity> {
+}

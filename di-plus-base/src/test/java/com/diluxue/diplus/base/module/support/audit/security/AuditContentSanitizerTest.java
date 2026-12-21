@@ -1,0 +1,203 @@
+package com.diluxue.diplus.base.module.support.audit.security;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.diluxue.diplus.base.common.domain.ResponseDTO;
+import com.diluxue.diplus.base.module.support.audit.web.AuditRequestState;
+import com.diluxue.diplus.base.module.support.audit.web.AuditResponseBodyAdvice;
+import java.math.BigDecimal;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+import org.springframework.http.MediaType;
+import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter;
+import org.springframework.http.server.ServletServerHttpRequest;
+import org.springframework.http.server.ServletServerHttpResponse;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class AuditContentSanitizerTest {
+
+    private final AuditContentSanitizer sanitizer = new AuditContentSanitizer(new ObjectMapper());
+
+    @Test
+    void hardRejectsCredentialsEvenWhenNested() {
+        String json = sanitizer.sanitize(new Payload("13812345678", "secret-value", new Nested("otp")),
+                AuditSanitizationMode.DEFAULT, 2000).value();
+        assertTrue(json.contains("13812345678"));
+        assertFalse(json.contains("secret-value"));
+        assertFalse(json.contains("otp"));
+    }
+
+    @Test
+    void masksPrivacyFieldsInDataChangeModeAndMarksTruncation() {
+        SanitizedContent result = sanitizer.sanitize(new Payload("13812345678", null, null),
+                AuditSanitizationMode.DATA_CHANGE, 20);
+        assertTrue(result.truncated());
+        assertTrue(result.value().contains("phone"));
+        assertFalse(result.value().contains("13812345678"));
+    }
+
+    @Test
+    void sanitizesExceptionCredentialPatterns() {
+        SanitizedContent result = sanitizer.sanitizeException("password=abc token:xyz", 200);
+        assertFalse(result.value().contains("abc"));
+        assertFalse(result.value().contains("xyz"));
+    }
+
+    /**
+     * 验证 HTTP 默认审计清洗模式移除经纬度参数，而数据变更模式保留非脱敏坐标快照。
+     *
+     * 执行流程：步骤一 -> 分别在 DEFAULT 与 DATA_CHANGE 模式清洗含经纬度的 Map 与门店快照对象 ->
+     * 步骤二 -> 断言 DEFAULT 模式移除经纬度字段，DATA_CHANGE 模式继续保留原始经纬度数值。
+     */
+    @Test
+    void ignoresCoordinatesOnlyInDefaultHttpModeAndPreservesInDataChangeMode() {
+        // 构造模拟 HTTP 查询参数 Map（含经纬度与城市编码）
+        Map<String, Object> httpParams = Map.of(
+                "longitude", new String[]{"119.296494"},
+                "latitude", new String[]{"26.074507"},
+                "cityCode", new String[]{"350100"}
+        );
+        // 在 DEFAULT 模式下执行 HTTP 参数清洗
+        String defaultJson = sanitizer.sanitize(httpParams, AuditSanitizationMode.DEFAULT, 2000).value();
+        assertFalse(defaultJson.contains("longitude"));
+        assertFalse(defaultJson.contains("latitude"));
+        assertFalse(defaultJson.contains("119.296494"));
+        assertFalse(defaultJson.contains("26.074507"));
+        assertTrue(defaultJson.contains("350100"));
+
+        // 构造模拟门店数据变更快照对象
+        ShopSnapshot snapshot = new ShopSnapshot("测试门店", new BigDecimal("119.296494"), new BigDecimal("26.074507"));
+        // 在 DATA_CHANGE 模式下执行数据变更快照清洗
+        String dataChangeJson = sanitizer.sanitize(snapshot, AuditSanitizationMode.DATA_CHANGE, 2000).value();
+        assertTrue(dataChangeJson.contains("longitude"));
+        assertTrue(dataChangeJson.contains("latitude"));
+        assertTrue(dataChangeJson.contains("119.296494"));
+        assertTrue(dataChangeJson.contains("26.074507"));
+    }
+
+    /**
+     * 验证顶层集合、ResponseDTO 列表包装、嵌套集合与数组均按真实元素类型应用 @AuditField 脱敏与忽略策略，
+     * 且 AuditResponseBodyAdvice 保留原响应数据不改写业务返回。
+     *
+     * 执行流程：步骤一 -> 构造含收件人敏感信息的地址列表、嵌套包装与数组 ->
+     * 步骤二 -> 验证直接清洗列表、ResponseDTO、嵌套结构、数组、空列表与含 null 元素的脱敏结果 ->
+     * 步骤三 -> 通过真实 AuditResponseBodyAdvice 验证审计摘要已脱敏且原响应正文保持明文。
+     */
+    @Test
+    void masksAnnotatedFieldsInsideCollectionsArraysAndResponseDtoWithoutMutatingResponse() {
+        // 构造两条含真实格式收件人姓名、手机号、详细地址、忽略字段与坐标的地址样本
+        AddressSample first = new AddressSample(
+                "张三", "13812345678", "福建省福州市鼓楼区", "五四路88号示例大厦12楼",
+                "内部隐藏备注", new BigDecimal("119.296494"), new BigDecimal("26.074507")
+        );
+        AddressSample second = new AddressSample(
+                "欧阳建国字", "13987654321", "北京市朝阳区", "建国门外大街1号国贸大厦",
+                "不应进入审计", null, null
+        );
+
+        // 1. 顶层 List 清洗：确认集合元素的 MASK/IGNORE 与默认模式坐标移除全部生效
+        List<AddressSample> list = List.of(first, second);
+        String listJson = sanitizer.sanitize(list, AuditSanitizationMode.DEFAULT, 4000).value();
+        assertFalse(listJson.contains("张三"));
+        assertFalse(listJson.contains("13812345678"));
+        assertFalse(listJson.contains("五四路88号示例大厦12楼"));
+        assertFalse(listJson.contains("内部隐藏备注"));
+        assertFalse(listJson.contains("119.296494"));
+        assertFalse(listJson.contains("26.074507"));
+        assertFalse(listJson.contains("欧阳建国字"));
+        assertFalse(listJson.contains("13987654321"));
+        assertFalse(listJson.contains("建国门外大街1号国贸大厦"));
+        assertTrue(listJson.contains("福建省福州市鼓楼区"));
+        assertTrue(listJson.contains("北京市朝阳区"));
+        assertTrue(listJson.contains("****"));
+
+        // 2. 真实 ResponseDTO<List<T>> 及嵌套对象与原生数组清洗
+        ResponseDTO<List<AddressSample>> responseDto = ResponseDTO.ok(list);
+        String dtoJson = sanitizer.sanitize(responseDto, AuditSanitizationMode.DEFAULT, 4000).value();
+        assertFalse(dtoJson.contains("张三"));
+        assertFalse(dtoJson.contains("13812345678"));
+        assertFalse(dtoJson.contains("五四路88号示例大厦12楼"));
+        assertTrue(dtoJson.contains("福建省福州市鼓楼区"));
+
+        NestedCollectionWrapper wrapper = new NestedCollectionWrapper(
+                Arrays.asList(first, null),
+                new AddressSample[]{second},
+                Map.of("primary", first)
+        );
+        String nestedJson = sanitizer.sanitize(wrapper, AuditSanitizationMode.DEFAULT, 4000).value();
+        assertFalse(nestedJson.contains("张三"));
+        assertFalse(nestedJson.contains("13812345678"));
+        assertFalse(nestedJson.contains("五四路88号示例大厦12楼"));
+        assertFalse(nestedJson.contains("欧阳建国字"));
+        assertFalse(nestedJson.contains("13987654321"));
+        assertFalse(nestedJson.contains("建国门外大街1号国贸大厦"));
+        assertTrue(nestedJson.contains("福建省福州市鼓楼区"));
+        assertTrue(nestedJson.contains("北京市朝阳区"));
+
+        // 空列表保持合法 JSON 空数组
+        assertEquals("[]", sanitizer.sanitize(List.of(), AuditSanitizationMode.DEFAULT, 4000).value());
+
+        // 3. 经真实 AuditResponseBodyAdvice#beforeBodyWrite 回归：原 ResponseDTO 数据不变，审计摘要不含隐私明文
+        AuditResponseBodyAdvice advice = new AuditResponseBodyAdvice(sanitizer);
+        MockHttpServletRequest servletRequest = new MockHttpServletRequest("GET", "/user/user/addresses");
+        AuditRequestState state = new AuditRequestState("req-address-list", null, null, false, null, null, null, "test");
+        servletRequest.setAttribute(AuditRequestState.ATTRIBUTE, state);
+        Object returned = advice.beforeBodyWrite(
+                responseDto,
+                null,
+                MediaType.APPLICATION_JSON,
+                MappingJackson2HttpMessageConverter.class,
+                new ServletServerHttpRequest(servletRequest),
+                new ServletServerHttpResponse(new MockHttpServletResponse())
+        );
+        assertSame(responseDto, returned);
+        // 确认原响应对象中的明文收件信息完整保留供本人使用
+        assertEquals("张三", responseDto.getData().get(0).contactName());
+        assertEquals("13812345678", responseDto.getData().get(0).contactPhone());
+        assertEquals("五四路88号示例大厦12楼", responseDto.getData().get(0).detailAddress());
+        // 确认审计摘要已脱敏，不含原姓名、手机号、详细地址与经纬度
+        assertNotNull(state.getResponseSummary());
+        String summary = state.getResponseSummary().dataSummary();
+        assertNotNull(summary);
+        assertFalse(summary.contains("张三"));
+        assertFalse(summary.contains("13812345678"));
+        assertFalse(summary.contains("五四路88号示例大厦12楼"));
+        assertFalse(summary.contains("119.296494"));
+        assertTrue(summary.contains("福建省福州市鼓楼区"));
+    }
+
+    record Payload(String phone, String password, Nested nested) {
+    }
+
+    record Nested(String captchaCode) {
+    }
+
+    record ShopSnapshot(String shopName, BigDecimal longitude, BigDecimal latitude) {
+    }
+
+    record AddressSample(
+            @AuditField(policy = AuditFieldPolicy.MASK) String contactName,
+            @AuditField(policy = AuditFieldPolicy.MASK) String contactPhone,
+            String regionName,
+            @AuditField(policy = AuditFieldPolicy.MASK) String detailAddress,
+            @AuditField(policy = AuditFieldPolicy.IGNORE) String internalSecret,
+            BigDecimal longitude,
+            BigDecimal latitude
+    ) {
+    }
+
+    record NestedCollectionWrapper(
+            List<AddressSample> items,
+            AddressSample[] backups,
+            Map<String, AddressSample> named
+    ) {
+    }
+}

@@ -1,0 +1,26 @@
+package ${packageName}.domain.bo;
+
+#foreach ($importClass in $importPackageList)
+$importClass
+#end
+
+/**
+ * ${jsonType.typeName} JSON 字段结构。
+ *
+ * @author ${basic.backendAuthor}
+ * @date 2026-09-02
+ */
+@Data
+public class ${jsonType.typeName} {
+#foreach ($property in $properties)
+
+    /**
+     * ${property.label}
+     */
+    #if($property.serializeAsString)
+    @SerializeAsString
+    #end
+    private ${property.javaType} ${property.fieldName};
+#end
+
+}

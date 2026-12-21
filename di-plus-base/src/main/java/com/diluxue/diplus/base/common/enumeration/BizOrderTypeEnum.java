@@ -1,0 +1,51 @@
+package com.diluxue.diplus.base.common.enumeration;
+
+import lombok.Getter;
+
+import java.util.HashSet;
+import java.util.Set;
+
+/**
+ * 业务工单类型及其统一编号前缀。
+ *
+ * <p>每个前缀均为对应业务场景英文名称的两位大写字母缩写，且在全部业务工单类型中保持唯一。</p>
+ *
+ * @author lzl
+ * @since 2026/09/04
+ */
+@Getter
+public enum BizOrderTypeEnum {
+
+    /** 通用编号，供支撑能力生成独立业务标识。 */
+    GENERAL("GN");
+
+    /** 业务工单前缀的固定长度。 */
+    private static final int PREFIX_LENGTH = 2;
+
+    /** 当前业务工单类型对应的两位唯一前缀。 */
+    private final String prefix;
+
+    static {
+        // 已登记前缀集合用于在应用启动加载枚举时阻止长度错误或重复配置。
+        Set<String> registeredPrefixes = new HashSet<>();
+        // 逐项校验全部业务类型，确保新增类型不会破坏统一编号约束。
+        for (BizOrderTypeEnum orderType : values()) {
+            if (!orderType.prefix.matches("[A-Z]{" + PREFIX_LENGTH + "}")
+                    || !registeredPrefixes.add(orderType.prefix)) {
+                throw new IllegalStateException("业务工单前缀必须为两位大写英文字母且不可重复: " + orderType.prefix);
+            }
+        }
+    }
+
+    /**
+     * 创建业务工单类型。
+     *
+     * 执行流程：接收业务场景前缀 -> 保存为当前枚举项的只读属性。
+     *
+     * @param prefix 业务场景英文名称的两位大写字母缩写，且在全部业务类型中唯一
+     */
+    BizOrderTypeEnum(String prefix) {
+        this.prefix = prefix;
+    }
+
+}

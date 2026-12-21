@@ -1,0 +1,202 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.system.user.dao.UserDao">
+
+    <select id="queryPage" resultType="com.diluxue.diplus.boot.module.system.user.domain.vo.UserVO">
+        SELECT
+            `user`.id,
+            `user`.department_id,
+            department.department_name,
+            `user`.username,
+            `user`.nickname,
+            `user`.avatar,
+            `user`.real_name,
+            `user`.gender,
+            `user`.phone,
+            `user`.email,
+            `user`.position_id,
+            `user`.disabled_flag,
+            `user`.administrator_flag,
+            `user`.remark,
+            `user`.update_time,
+            `user`.create_time
+        FROM `user`
+        LEFT JOIN department ON department.id = `user`.department_id AND department.deleted = 0
+        <where>
+            AND `user`.deleted = 0
+            <if test="queryDTO.keyword != null and queryDTO.keyword != ''">
+                AND (
+                    INSTR(`user`.real_name, #{queryDTO.keyword})
+                    OR INSTR(`user`.nickname, #{queryDTO.keyword})
+                    OR INSTR(CAST(`user`.id AS CHAR), #{queryDTO.keyword})
+                    OR INSTR(`user`.phone, #{queryDTO.keyword})
+                    OR INSTR(`user`.username, #{queryDTO.keyword})
+                )
+            </if>
+            <if test="queryDTO.departmentIdList != null and queryDTO.departmentIdList.size > 0">
+                AND `user`.department_id IN
+                <foreach collection="queryDTO.departmentIdList" open="(" close=")" separator="," item="item">
+                    #{item}
+                </foreach>
+            </if>
+            <if test="queryDTO.userIdList != null and queryDTO.userIdList.size > 0">
+                AND `user`.id IN
+                <foreach collection="queryDTO.userIdList" open="(" close=")" separator="," item="item">
+                    #{item}
+                </foreach>
+            </if>
+            <if test="queryDTO.disabledFlag != null">
+                AND `user`.disabled_flag = #{queryDTO.disabledFlag}
+            </if>
+            <if test="queryDTO.deleted != null">
+                AND `user`.deleted = #{queryDTO.deleted}
+            </if>
+        </where>
+        ORDER BY `user`.create_time DESC
+    </select>
+
+    <select id="queryOptions" resultType="com.diluxue.diplus.boot.module.system.user.domain.vo.UserVO">
+        SELECT
+            `user`.id,
+            `user`.real_name,
+            `user`.department_id,
+            department.department_name
+        FROM `user`
+        LEFT JOIN department ON department.id = `user`.department_id AND department.deleted = 0
+        WHERE `user`.deleted = #{deleted}
+        ORDER BY `user`.create_time DESC
+    </select>
+
+    <update id="updateDisableFlag">
+        UPDATE `user`
+        SET disabled_flag = #{disabledFlag}
+        WHERE id = #{id}
+          AND deleted = 0
+    </update>
+
+    <select id="getByUsername" resultType="com.diluxue.diplus.boot.module.system.user.domain.entity.UserEntity">
+        SELECT *
+        FROM `user`
+        <where>
+            active_username = #{username}
+            AND deleted = 0
+            <if test="deleted != null">
+                AND deleted = #{deleted}
+            </if>
+        </where>
+    </select>
+
+    <select id="getByPhone" resultType="com.diluxue.diplus.boot.module.system.user.domain.entity.UserEntity">
+        SELECT *
+        FROM `user`
+        <where>
+            active_phone = #{phone}
+            AND deleted = 0
+            <if test="deleted != null">
+                AND deleted = #{deleted}
+            </if>
+        </where>
+    </select>
+
+    <select id="getByEmail" resultType="com.diluxue.diplus.boot.module.system.user.domain.entity.UserEntity">
+        SELECT *
+        FROM `user`
+        <where>
+            email = #{email}
+            AND deleted = 0
+            <if test="deleted != null">
+                AND deleted = #{deleted}
+            </if>
+        </where>
+    </select>
+
+    <select id="listAll" resultType="com.diluxue.diplus.boot.module.system.user.domain.vo.UserVO">
+        SELECT
+            `user`.*,
+            department.department_name
+        FROM `user`
+        LEFT JOIN department ON department.id = `user`.department_id AND department.deleted = 0
+        WHERE `user`.deleted = 0
+        ORDER BY `user`.create_time DESC
+    </select>
+
+    <select id="getUserId" resultType="java.lang.Long">
+        SELECT id
+        FROM `user`
+        <where>
+            AND deleted = 0
+            <if test="deleted != null">
+                AND deleted = #{deleted}
+            </if>
+        </where>
+    </select>
+
+    <select id="getUserByIds" resultType="com.diluxue.diplus.boot.module.system.user.domain.vo.UserVO">
+        SELECT
+            `user`.*,
+            department.department_name
+        FROM `user`
+        LEFT JOIN department ON department.id = `user`.department_id AND department.deleted = 0
+        WHERE `user`.id IN
+        <foreach collection="userIds" item="item" open="(" close=")" separator=",">
+            #{item}
+        </foreach>
+          AND `user`.deleted = 0
+        ORDER BY `user`.create_time DESC
+    </select>
+
+    <select id="getUserById" resultType="com.diluxue.diplus.boot.module.system.user.domain.vo.UserVO">
+        SELECT
+            `user`.*,
+            department.department_name
+        FROM `user`
+        LEFT JOIN department ON department.id = `user`.department_id AND department.deleted = 0
+        WHERE `user`.id = #{id}
+          AND `user`.deleted = 0
+    </select>
+
+    <select id="selectUserByDisabledAndDeleted" resultType="com.diluxue.diplus.boot.module.system.user.domain.vo.UserVO">
+        SELECT
+            `user`.*,
+            department.department_name
+        FROM `user`
+        LEFT JOIN department ON department.id = `user`.department_id AND department.deleted = 0
+        <where>
+            AND `user`.deleted = 0
+            <if test="disabledFlag != null">
+                AND `user`.disabled_flag = #{disabledFlag}
+            </if>
+            <if test="deleted != null">
+                AND `user`.deleted = #{deleted}
+            </if>
+        </where>
+    </select>
+
+    <update id="updatePassword">
+        UPDATE `user`
+        SET password = #{password}
+        WHERE id = #{id}
+          AND deleted = 0
+    </update>
+
+    <update id="deleteAccounts">
+        UPDATE `user`
+        SET deleted = 1,
+            active_phone = NULL,
+            active_username = NULL,
+            update_by = #{operatorId},
+            update_time = #{updateTime}
+        WHERE deleted = 0
+          AND id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">
+            #{id}
+        </foreach>
+    </update>
+
+    <select id="getAccountIncludingDeleted" resultType="com.diluxue.diplus.boot.module.system.user.domain.entity.UserEntity">
+        SELECT id, department_id, username, phone, real_name, nickname, disabled_flag, deleted
+        FROM `user`
+        WHERE id = #{id}
+    </select>
+
+</mapper>

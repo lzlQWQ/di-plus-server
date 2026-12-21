@@ -1,0 +1,197 @@
+# 持久层、SQL 与数据更新规则
+
+## 适用场景
+- 连接数据库、查询数据、查看表结构或生成数据变更 SQL
+- 生成菜单权限、字典等新增数据 SQL
+- 设计或调整数据库表结构
+- 编写 MyBatis-Plus 查询、更新逻辑，设计或调整查询排序
+- 编写 DAO XML、处理数据库 JSON 字段、设计局部更新
+
+## 数据库操作权限
+
+- 默认使用 DBX MCP 连接 `mysql8` 实例下的 `di_plus` 数据库。
+- 可自主执行只读查询，包括查询业务数据、查看表结构、索引及执行计划，无须用户确认。
+- 涉及数据新增、修改、删除或表结构变更时，必须生成 SQL 文件，交由用户审阅后自行执行，禁止直接执行变更语句。
+
+## 数据库设计规范
+- 平台 MySQL 数据库统一使用字符集 `utf8mb4` 和排序规则 `utf8mb4_0900_as_cs`；建库语句必须同时明确指定两者，以 `sql/mysql/di_plus.sql` 的建库设置为准。
+- 每条 `CREATE TABLE` 必须在表级明确声明 `DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs`，与建库设置一致，不依赖目标环境的默认配置；领域表结构文档中的建表语句须同步遵守。
+- 字符字段（含字符类型的生成列）默认继承表设置，不重复声明 `CHARACTER SET` 或 `COLLATE`。确需使用其他字符集或比较方式时，必须说明具体业务理由并取得用户确认，再单独设置和同步文档；JSON、二进制类型按 MySQL 自身规则处理。
+- `utf8mb4_0900_as_cs` 区分大小写和重音，字符串查询及唯一索引按此规则比较。调整字符集或排序规则时，须核对查询、唯一索引及生成列的比较行为；修改数据库默认设置不会自动修改已有表和字段，已有库须通过明确的结构变更或备份后重建处理。
+- 所有业务表主键统一使用 `bigint(20)`，由 MyBatis-Plus 生成 ID；建表 SQL 禁止使用 `AUTO_INCREMENT`。
+- 主键生成策略统一在 `application.yaml` 配置为 `ASSIGN_ID`，实体与代码生成器模板统一使用 `@TableId` 跟随全局策略（调用方提供主键时显式声明 `@TableId(type = IdType.INPUT)`）。仅在新增数据前确需预取主键供关联数据或前置步骤使用时，才允许注入并调用 `SnowflakeIdGenerator`（复用 `id-generator.snowflake` 节点配置）；禁止直接调用 `IdWorker.getId()`、`IdWorker.getIdStr()` 绕过节点配置。
+- 持久化实体统一继承 `BaseEntity`，公共审计属性 `createBy`、`createTime`、`updateBy`、`updateTime` 只由基类承载，子实体与代码生成模板不得重复声明；`deleted` 等非基类字段由具体实体声明。
+- 生成 `INSERT` 等新增数据 SQL 时，用户提供示例的，遵循示例结构；默认生成 `INSERT ... VALUES`。若用户未明确指定主键值或生成策略，直接在 SQL 脚本中使用 `SET @目标表_id = (SELECT COALESCE(MAX(id), 0) FROM 目标表);` 获取当前最大主键，每条新增记录前使用独立的 `SET @目标表_id = @目标表_id + 1;` 赋值，再在 `INSERT` 中引用该变量，空表从 `1` 开始。获取、递增与插入须在同一数据库会话中执行，不依赖多行 `VALUES` 内变量赋值的求值顺序。不得因无法连接数据库而询问用户当前最大 ID，也不得把示例 ID 或历史脚本最大值当成数据库当前最大值。用户明确指定主键值或生成策略时，以用户要求为准。
+- 未明确要求可重复执行时，不得为新增数据 SQL 增加动态 SQL、存在性判断、自动更新或修复逻辑；允许主键初始化和递增所需的 `SET` 语句，菜单权限脚本除此之外只包含菜单权限新增语句。
+- 所有业务上判断不可能小于 0 的数值类型字段，都必须添加 `unsigned`，包括主键 ID、外键 ID、金额、数量、次数、状态码、排序号、版本号等；只有明确存在负值语义时才允许不加，并在设计说明中写明原因。
+- 所有新建表必须添加表注释，所有字段必须逐个添加字段注释，不允许缺省。
+- 冗余保存的业务字段直接按业务含义命名，字段名、对应 Java 属性名和字段注释中不使用“快照”、`snapshot` 等字样。例如使用 `package_name`、`packageName` 和“套餐名称”。数据保存时机及后续是否随来源变化，在业务说明中写清；调整命名时同步更新字段表格、建表 SQL、属性映射及相关引用，数据内容和保存规则保持一致。
+- SQL 中存放枚举值属性的字段，字段注释只描述字段含义，不在字段注释中罗列枚举值；必须在对应 `CREATE TABLE` 语句结束后，用独立 SQL 注释集中列出该表所有枚举字段及枚举值含义。
+- 新增业务字段必须放在合适的业务字段之后，并位于 `version`、`create_time` 等公共字段之前；禁止在 `ALTER TABLE` 中不指定字段位置导致字段全部追加到表尾。
+- 除主键索引外，每张表的索引数量不得超过 5 个；新增索引前必须先论证查询场景，能复用复合索引时不得重复创建低收益索引。
+- 如无明确例外，所有新建业务表必须包含以下通用审计字段，字段定义保持一致：
+
+```sql
+`create_by` bigint(20) NOT NULL DEFAULT 0 COMMENT '创建人',
+`create_time` datetime NOT NULL COMMENT '创建时间',
+`update_by` bigint(20) NOT NULL DEFAULT 0 COMMENT '更新人',
+`update_time` datetime DEFAULT NULL COMMENT '更新时间',
+```
+
+- 根据业务设置字段非空约束和合理默认值（如 `''`、`0`），提升索引效率并降低查询风险。
+
+## 表结构设计归档
+
+- 设计新表或调整已有表结构时，必须按所属业务领域同步更新工程根目录下的 `docs/02-业务领域/<所属领域>/<所属领域>表结构设计.md`（例如 `docs/02-业务领域/产品领域/产品领域表结构设计.md`），并在表数量或领域归属变化时同步更新 `docs/01-全局架构/数据库表结构总览.md`；长篇业务流程写入对应领域的《技术方案》，不混入表结构分册。
+- 每张表必须用 Markdown 表格展示全部字段，包括实体从父类继承的持久化字段和数据库生成列；至少写清字段名、对应 Java 属性、数据库类型与长度、是否允许为空、默认值或生成规则，以及字段含义。主键、索引、唯一约束及枚举取值须一并说明。
+- 每个模块必须在模块章节开头维护一张统一的 Mermaid ER 图，覆盖该模块在本文已归档的全部表，展示各表的主键、关联字段、主要业务字段及表之间的关联关系。创建新表时，将新表及其关联加入所属模块的同一张 ER 图；调整表结构时，同步更新该图中的字段和关系。
+- ER 图须说明关联字段、对应数量和是否由数据库外键约束；多对多关系须展示中间关联表，自关联须画出父子关系。模块只有一张表时也须展示实体结构；模块内暂时没有表关联的独立表仍须纳入同一张图，并说明用途或与其他表的使用方式。
+- 跨模块引用须在所属模块 ER 图旁说明目标模块、目标表和关联字段；目标表尚未确定时，说明对应业务及接入安排，表结构确定后同步补图。同一模块内的店铺、订单、履约等表按模块归属汇总到同一张图。
+- 文档末尾必须用标记为 `sql` 的代码块集中保存文档所收录全部表的完整 `CREATE TABLE` 语句，包含字段、主键、索引、约束、表与字段注释、存储引擎及字符集设置；枚举值说明放在对应建表语句后的独立 SQL 注释中。
+- 已有表的归档应结合实体、父类、枚举及现有建表 SQL 核对字段和约束。表结构有变更时，必须同步更新字段表格、所属模块的统一 ER 图、索引说明和末尾的完整建表语句，保持内容一致；交付前核对模块图中的表与该模块已归档的表一致，关联字段和对应数量与设计规则一致。
+
+## MyBatis 与 MyBatis-Plus 规范
+- DAO XML 位置：`src/main/resources/mapper/**/*Dao.xml`；文件名须与 DAO 接口使用同一业务前缀。
+- 禁止在 DAO、Mapper 接口方法上使用 `@Select`、`@Insert`、`@Update`、`@Delete` 及对应的 `Provider` 注解实现 SQL。
+- `@Param` 等仅用于参数绑定、不承载 SQL 实现的注解允许使用。
+- MyBatis-Plus 无法满足、确需手写 SQL 时，SQL 必须声明在对应的 DAO XML 中，DAO 接口只保留方法签名。
+
+### 自定义 SQL 的逻辑删除
+
+- MyBatis-Plus 仅会为框架内置 CRUD 自动追加逻辑删除条件；DAO XML 中的自定义 SQL 必须手动处理所有包含 `deleted` 字段的表。
+- 常规查询和不改变删除状态的自定义更新默认只能作用于未删除数据，必须明确限定 `表别名.deleted = 0`。确需查询已删除数据时，必须通过语义明确的参数显式指定删除状态。
+- 多表 SQL 必须逐表处理逻辑删除条件；不得只过滤主表而遗漏关联的逻辑删除表。
+- `LEFT JOIN` 关联逻辑删除表时，关联表的 `deleted = 0` 必须写在对应的 `ON` 中，避免在 `WHERE` 中过滤而错误排除主表记录。
+- 专门执行逻辑删除的自定义更新必须显式设置 `deleted`；该类语句视为已处理删除状态，其他自定义更新仍须限定未删除数据。
+
+- 数据库 `json` 类型字段的根对象必须定义专用 Java 类承载字段结构，例如 DTO、BO、VO 或明确命名的嵌套对象；根数组允许使用带具体泛型参数的 `List<T>`，其中 `T` 必须是明确的基础包装类型或专用 Java 类。禁止使用裸 `List`、`Map`、`JSONObject`、`Object` 等弱类型对象创建、承载或返回数据库 JSON 字段。
+- 实体类映射数据库 `json` 字段时，必须使用 MyBatis-Plus 类型转换能力，例如在实体类上声明 `@TableName(autoResultMap = true)`，并在字段上通过 `@TableField(typeHandler = XxxTypeHandler.class)` 绑定 `JacksonTypeHandler` 或自定义 TypeHandler。
+- 禁止在 Controller、Service、Converter 中手写 `JSON.toJSONString`、`JSON.parseObject`、`JSON.parseArray`、`ObjectMapper.readValue` 等字符串与 JSON 对象互转逻辑来处理数据库 JSON 字段；读写转换必须收敛在 MyBatis-Plus TypeHandler。
+
+### 自定义 XML SQL 的 JSON 映射检查
+
+- 编写自定义 XML SQL 前，必须逐项识别该 SQL 涉及的数据库 JSON 列、对应的目标 Java 字段及映射路径（实体映射、`resultMap` 返回映射或参数映射）；未形成该对应关系前不得直接编写 SQL。
+- 优先选择可复用实体 `@TableName(autoResultMap = true)` 与字段 `JacksonTypeHandler` 的映射路径；基础包装类型数组优先复用 base 模块的精确泛型共享 TypeHandler。
+- XML 直接映射到 VO 或 DTO，且现有处理器无法保留所需自定义对象或泛型信息时，必须在编写该 SQL 的同时创建字段专用 TypeHandler，并在 `resultMap` 或参数映射中显式绑定该 TypeHandler；不得依赖 MyBatis 的原始类型推断。
+- 字段专用 TypeHandler 必须随实际 SQL 同步创建、绑定和验证，禁止依赖代码生成器预生成或假定生成产物已存在。
+
+- MyBatis 与 Spring 不提供原生的通用数据库 JSON 基础类型处理器；`di-plus-base` 的 `com.diluxue.diplus.base.common.json.typehandler` 提供 `List<Boolean>`、`List<Integer>`、`List<Long>`、`List<Double>`、`List<BigDecimal>`、`List<LocalDate>`、`List<LocalDateTime>` 的精确泛型共享处理器。优先复用 MyBatis-Plus 的 `JacksonTypeHandler` 与这些 base 共享处理器，不得为已可正确映射的字段重复生成处理器。
+- 实体字段使用 `@TableName(autoResultMap = true)` 与 `@TableField(typeHandler = JacksonTypeHandler.class)` 时，MyBatis-Plus 可从实体 `Field` 保留 `List<T>` 泛型，因此单个自定义对象、`List<String>`、`List<自定义类>` 均可复用 `JacksonTypeHandler`。
+- DAO XML 直接通过 `resultMap` 映射到 VO 时，MyBatis 通常只取得原始 `Class`：单个自定义对象和 `List<String>` 按当前自然映射约定可复用 `JacksonTypeHandler`；`List<Boolean>`、`List<Integer>`、`List<Long>`、`List<Double>`、`List<BigDecimal>`、`List<LocalDate>`、`List<LocalDateTime>` 必须复用 base 模块的精确泛型共享 TypeHandler；`List<自定义类>` 必须使用字段专用 TypeHandler，或改走能够保留字段泛型的实体映射路径。字段专用 TypeHandler 由编写该 XML SQL 的变更同步提供，不依赖代码生成器。
+- Spring 配置的 `ObjectMapper` 不会自动注入 `JacksonTypeHandler`；如需统一 Jackson 模块或序列化配置，必须显式设置 `JacksonTypeHandler` 使用的 `ObjectMapper`。
+- 只有普通临时索引、分组归集、第三方接口原始参数等非数据库 JSON 字段场景才允许使用 `Map`；一旦该数据需要持久化到业务表 JSON 字段，必须先建模为 Java 类。
+- 当 Java VO 或 DTO 使用驼峰字段时，优先依赖 MyBatis 下划线转驼峰映射能力，不要为了贴合驼峰属性名在 XML 中大量使用驼峰别名。
+- 字段查询最小化：查询语句只选择当前业务真正需要的字段，不要因为实体或 VO 字段较多就直接查询全字段。
+- 当场景仅需部分字段时，必须显式收敛 `select` 字段集合，避免增加网络传输、结果映射和后续字段变更维护成本。
+- 简单查询优先使用 MyBatis-Plus Lambda API：如果查询仅涉及单表、条件过滤、排序、分页，且能在 Service 层直接通过 MyBatis-Plus Lambda API 实现，则必须优先使用 `super.lambdaQuery()`、`super.list(wrapper)`、`super.page(page, wrapper)`（无需数据权限时可用 `super.getById(id)`）等父类方法，不要优先使用 `mapper` 或 `baseMapper` 查询，也不要额外编写 XML SQL。
+- 这样做的目的，是提升代码扩展性；当表字段变更时，优先通过实体类映射承接变化，避免再去逐个维护 XML 中的字段名。
+- 只有在复杂聚合、多表联查、性能敏感 SQL、框架能力明显不足时，才编写 XML SQL，并在评审说明原因。
+- 领域边界约束：业务 Service 查询其他领域业务表时，能通过 MyBatis-Plus Lambda API 完成的简单单表查询，优先注入目标实体所属的 Service 调用；涉及复杂联查、聚合、子查询、`UNION` 或性能敏感 SQL 时，允许注入目标领域 DAO 并在该业务表所属领域的 DAO XML 中实现自定义 SQL（仍须遵守逻辑删除与数据权限），禁止把 B 领域真实业务表的 SQL 直接写进 A 领域 DAO。
+- 统计场景约束：统计、报表、导出等编排类 Service 可以组合调用多个领域 DAO，但统计 DAO 自身只负责统计快照表或统计领域专属表，不直接承载订单、会员、支付等真实业务表查询。
+
+### 单表更新 API 与乐观锁
+
+- **单表更新优先使用带 `entity` 的 API**：单表常规更新（包括仅更新部分业务字段）优先构造承载待更新字段的 `entity`，通过 `super.updateById(entity)`（无需数据权限时）、`super.update(entity, updateWrapper)` 或 `super.lambdaUpdate()...update(entity)` 执行，而不是优先使用无 `entity` 的 `super.update(lambdaUpdateWrapper)` / `super.lambdaUpdate()...update()`。这样可统一触发 `@Version` 乐观锁插件、审计字段自动填充（`updateBy`、`updateTime`）以及实体字段 `TypeHandler`（如数据库 JSON 字段映射）。
+- **显式置空可空字段的配合方式**：带 `entity` 更新默认忽略 `entity` 中的 `null` 属性；若需将个别可空字段显式置为 `NULL`，在 `LambdaUpdateWrapper` 或 `LambdaUpdateChainWrapper` 上追加 `.set(Entity::getXxx, null)` 并配合 `super.update(entity, wrapper)` / `chain.update(entity)`（使用 `update(entity, wrapper)` 时清空 `entity.setId(null)` 避免误写主键列），不得为此退回无 `entity` 更新。
+- **无 `entity` 更新与自定义 XML 更新的适用边界**：仅当不需要触发乐观锁与实体字段自动填充，或需要数据库表达式原子计算（如 `setSql` 增减库存/余额）、复杂多条件状态推进、跨列原子更新时，才使用无 `entity` 的 `UpdateWrapper` 或自定义 DAO XML SQL。
+- **新增与后续接入乐观锁必须使用 `@Version`**：全局 `MybatisPlusConfig` 已注册 `OptimisticLockerInnerInterceptor`（乐观锁内部拦截器）。新增表及后续接入乐观锁的实体，必须在 `version` 字段标注 `@Version` 注解，并由框架在带 `entity` 的 `updateById(entity)`、`update(entity, wrapper)` 或 `lambdaUpdate()...update(entity)` 中自动校验旧版本号并递增 `+1`。
+- **`@Version` 调用契约**：调用上述带 `entity` 的框架更新方法时，必须将期望的旧版本号赋值给 `entity.version`（`version` 为 `null` 时插件会静默跳过乐观锁校验和递增），**禁止**在业务代码中同时手动 `entity.setVersion(old + 1)` 或在 Wrapper 中重复追加 `.eq(Entity::getVersion, old)`；执行后必须检查更新返回值（`true` 或影响行数 `1`），冲突时按业务规则快速失败或重试。
+- **自定义 SQL 与无 `entity` 更新的手动版本号**：`OptimisticLockerInnerInterceptor` 不会拦截自定义 DAO XML SQL，也不会拦截无 `entity` 的纯 `UpdateWrapper` 更新。此类更新涉及乐观锁时，必须在 SQL 或 Wrapper 中显式校验 `version = #{expectedVersion}` 并更新 `version = version + 1`，同时校验受影响行数。
+- **存量实体平滑演进**：既有尚未标注 `@Version` 且通过手工 `version + 1` 维护版本号的存量实体维持现状不变，不得仅给实体批量添加 `@Version`；后续若将某个存量实体迁移为 `@Version`，必须同步改造该实体的全部 Service 更新点以及手建 `SqlSessionFactory` 的集成测试拦截器配置（补充 `OptimisticLockerInnerInterceptor`）。
+
+### 查询排序
+
+- 用户明确指定排序字段和排序规则时，优先遵从用户要求；否则必须执行以下默认排序规则。
+- 查询主体存在用于控制展示顺序的排序号字段（如 `sort`、`sort_order`）时，默认排序号越小越靠前，必须在数据库查询中按排序号升序排列，即 `ORDER BY sort ASC`、`ORDER BY sort_order ASC` 或对应实体排序号属性的 `orderByAsc`；排序号相同时，再按下述创建时间或主键规则排列。
+- 列表、分页及导出明细等返回业务记录集合的查询，存在创建时间字段时，没有排序号字段的按创建时间降序排列，有排序号字段的在排序号升序后追加创建时间降序。MyBatis-Plus 使用对应实体创建时间属性的 `orderByDesc`。
+- 默认排序下，只有查询主体表不存在创建时间字段时，才必须改用主键 ID 降序排列，即 `ORDER BY id DESC` 或对应实体主键属性的 `orderByDesc`；创建时间值为空不属于字段不存在，不得据此改用 ID 排序。
+- 未获用户明确指定时，不得省略默认排序、改变上述排序方向、使用其他字段替代或让请求参数覆盖。排序必须在数据库查询中实现，不得依赖数据库默认返回顺序或查询后的内存排序。联表查询使用业务记录主体表的字段并明确表别名。
+- 接入数据权限时，必须先设置上述排序，再调用数据权限 API，并在权限增强后直接执行查询。
+
+### 显式数据权限接入
+
+#### 判断是否接入与关联收敛
+
+- 实现查询、统计、导出、修改或删除功能前，必须结合需求可见范围、`DataScopeTypeEnum`、角色数据范围配置和同类业务实现判断当前操作是否受系统角色数据权限限制。无法从需求和现有实现确认时，必须在编码前询问用户，不得默认接入也不得默认省略；不存在对应 `DataScopeTypeEnum` 且需求未明确是否新增时，同样先询问用户。
+- 数据权限不会自动应用到 MyBatis-Plus 或自定义 SQL。所有需要权限的查询、统计、更新和删除均须由业务 Service 显式接入，并确保分页列表与总数统计共用同一权限范围。新增操作没有 `DataScopeOperations` API，如需校验写入归属部门或创建人，按写入权限要求单独校验。
+- 主业务记录已接入数据权限且后续需查询关联候选或详情时，必须先取得权限范围内的主记录，再使用该记录中可信的部门、人员或资源标识约束关联查询；禁止改用请求参数或固定登录部门替代已授权主记录的归属字段，以免扩大权限或错误覆盖 `ALL`、`SELF`、`DEPARTMENTS` 范围。
+
+#### MyBatis-Plus API 选择（`DataScopeOperations`）
+
+| 业务调用方式 | 数据权限 API 入口 | 后续调用方式 |
+| --- | --- | --- |
+| `super.lambdaQuery()` | `dataScopeOperations.query(LambdaQueryChainWrapper, type, departmentGetter[, selfGetter])` | 先在链式对象上配置查询投影、业务条件与排序，再直接调用 `one`、`list`、`count` 或 `page` |
+| `Wrappers.lambdaQuery(Entity.class)` | `dataScopeOperations.query(LambdaQueryWrapper, type, departmentGetter[, selfGetter / Consumer])` | 先配置查询结构与业务条件（或用普通 Wrapper 的 4 参 `Consumer` 补充条件），增强后传给 Service/Mapper |
+| `super.lambdaUpdate()` | `dataScopeOperations.update(LambdaUpdateChainWrapper, type, departmentGetter[, selfGetter])` | 先设置业务过滤条件（及必要的显式置空列），增强后优先调用 `update(entity)` 传入待更新实体；仅特殊无实体场景调用无参 `update()` |
+| `Wrappers.lambdaUpdate(Entity.class)` | `dataScopeOperations.update(LambdaUpdateWrapper, type, departmentGetter[, selfGetter / Consumer])` | 先设置业务过滤条件（及必要的显式置空列），增强后优先传给 `super.update(entity, wrapper)` |
+| `remove(wrapper)` / `delete(wrapper)` 逻辑删除 | `dataScopeOperations.query(LambdaQueryWrapper, type, departmentGetter[, selfGetter])` | 先定义删除目标业务条件，将增强后的 Wrapper 传给删除入口 |
+| `getById`、`listByIds`、`updateById`、`removeById` 等无 Wrapper 快捷 API | **禁止直接用于需要数据权限的操作** | 改为带主键等业务条件的受控查询、更新（`super.update(entity, wrapper)` / `chain.update(entity)`）或删除 Wrapper |
+
+- **参数签名规则**：默认本人范围回退到 `BaseEntity::getCreateBy`，默认场景直接调用 **3 参入口** `(wrapper, dataScopeType, departmentGetter)`；仅当本人权限字段不是 `createBy`（或实体未继承 `BaseEntity`）时才调用 **4 参入口** `(wrapper, dataScopeType, departmentGetter, selfGetter)`，默认场景禁止重复传入 `Entity::getCreateBy`。注意：链式 `LambdaQueryChainWrapper` / `LambdaUpdateChainWrapper` 没有 `Consumer` 回调重载，业务条件直接在链式对象上构造后再调用 `query` / `update`。
+- **安全约束**：普通 Wrapper 必须显式指定实体类型（如 `Wrappers.lambdaQuery(Entity.class)`）；部门字段与本人字段必须由业务 Service 以编译期 Lambda getter 指定，禁止由请求 DTO 传入字段名或拼接 SQL；Wrapper 本身禁止携带实体对象（即不得通过 `Wrappers.lambdaUpdate(entity)` 在 Wrapper 内部写入隐式条件），待更新字段应作为 `super.update(entity, wrapper)` 或 `chain.update(entity)` 的实体参数传入；同时禁止 `first`、`last`、`comment` 等原始 SQL 片段；权限增强完成后必须立即执行，禁止清空、继续追加条件或跨请求复用。
+
+链式查询、受控带实体更新与逻辑删除示例：
+
+```java
+// 1. 链式查询（3 参默认使用 BaseEntity::getCreateBy）
+LambdaQueryChainWrapper<BusinessEntity> query = super.lambdaQuery()
+        .select(BusinessEntity::getId, BusinessEntity::getStatus)
+        .eq(BusinessEntity::getStatus, status)
+        .orderByDesc(BusinessEntity::getCreateTime);
+return dataScopeOperations.query(query, dataScopeType, BusinessEntity::getDepartmentId).list();
+
+// 2. 链式带实体更新（传入承载待更新字段与旧 version 的 entity，触发 @Version 乐观锁与自动填充）
+BusinessEntity entity = new BusinessEntity();
+entity.setStatus(status);
+entity.setVersion(expectedVersion);
+LambdaUpdateChainWrapper<BusinessEntity> update = super.lambdaUpdate()
+        .eq(BusinessEntity::getId, id);
+return dataScopeOperations.update(update, dataScopeType, BusinessEntity::getDepartmentId).update(entity);
+
+// 3. 普通 Wrapper 带实体更新（需要显式置空可空字段时在 Wrapper 中 .set(..., null)）
+LambdaUpdateWrapper<BusinessEntity> updateWrapper = Wrappers.lambdaUpdate(BusinessEntity.class)
+        .eq(BusinessEntity::getId, id)
+        .set(entity.getRemark() == null, BusinessEntity::getRemark, null);
+return super.update(entity, dataScopeOperations.update(updateWrapper, dataScopeType, BusinessEntity::getDepartmentId));
+
+// 4. 受控逻辑删除
+LambdaQueryWrapper<BusinessEntity> wrapper = Wrappers.lambdaQuery(BusinessEntity.class)
+        .eq(BusinessEntity::getId, id);
+return super.remove(dataScopeOperations.query(wrapper, dataScopeType, BusinessEntity::getDepartmentId));
+```
+
+#### 自定义 XML SQL 接入（`DataScopeResolver` + `ResolvedDataScope`）
+
+- 自定义 SQL 先由业务 Service 调用 `dataScopeResolver.resolve(dataScopeType)` 得到不可变的 `ResolvedDataScope`，再通过 DAO 独立的 `@Param("dataScope")` 参数传入；权限对象禁止来自请求 DTO。
+- XML 必须使用静态表别名、静态商户/门店/创建人列与 `#{}` / `foreach` 参数绑定处理 `ResolvedDataScope.Kind` 的四种范围：
+  - `ALL`：不追加系统权限条件；
+  - `SELF`：限定权限主体表的 `create_by = #{dataScope.userId}`，且当 `dataScope.merchantId != null`（商户员工本人范围边界）时同步限定所属商户列 `= #{dataScope.merchantId}`；
+  - `MERCHANTS`：使用 `foreach` 限定 `dataScope.merchantIds`（支持门店联合授权的业务如 `VIP_MEMBER` 同步按契约处理 `dataScope.shopIds`）；
+  - `NONE` 或权限对象为空、集合为空：必须回退 `AND 1 = 0` 匹配零行。
+- 联查、聚合、子查询和 `UNION` 必须明确权限主体及条件作用层级；自定义更新和删除必须在同一条 SQL 的 `WHERE` 中校验权限，禁止“先查权限后无条件写入”。
+
+XML 权限片段示例：
+
+```xml
+<sql id="dataScopeCondition">
+    <choose>
+        <when test="dataScope != null and dataScope.kind.toString() == 'ALL'"/>
+        <when test="dataScope != null and dataScope.kind.toString() == 'SELF'">
+            AND target.create_by = #{dataScope.userId}
+            <if test="dataScope.merchantId != null">
+                AND target.merchant_id = #{dataScope.merchantId}
+            </if>
+        </when>
+        <when test="dataScope != null and dataScope.kind.toString() == 'MERCHANTS'
+                and dataScope.merchantIds != null and dataScope.merchantIds.size() > 0">
+            AND target.merchant_id IN
+            <foreach collection="dataScope.merchantIds" item="merchantId" open="(" separator="," close=")">
+                #{merchantId}
+            </foreach>
+        </when>
+        <otherwise>
+            AND 1 = 0
+        </otherwise>
+    </choose>
+</sql>
+```

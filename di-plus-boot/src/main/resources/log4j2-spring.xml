@@ -1,0 +1,258 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<Configuration status="INFO" monitorInterval="30">
+
+    <!-- ==================== 全局配置 ==================== -->
+    <Properties>
+
+        <!-- sys:user.dir = JVM当前工作目录 -->
+        <Property name="log-directory" value="${sys:user.dir}/logs"/>
+
+        <!-- 日志格式 -->
+        <Property name="log-pattern"
+                  value="[%d{yyyy-MM-dd HH:mm:ss.SSS}][%-5p][%t][%c{1.}:%L] %m%n"/>
+
+    </Properties>
+
+
+    <!-- ==================== Appenders ==================== -->
+    <Appenders>
+
+        <!--
+            控制台日志
+
+            systemd配置：
+            StandardOutput=journal
+            StandardError=journal
+
+            因此控制台日志可以通过：
+            journalctl -u di-plus-server -f
+            查看
+        -->
+        <Console name="Console" target="SYSTEM_OUT">
+            <ThresholdFilter level="info"
+                             onMatch="ACCEPT"
+                             onMismatch="DENY"/>
+
+            <PatternLayout pattern="${log-pattern}"/>
+        </Console>
+
+
+        <!-- 开发环境彩色控制台 -->
+        <Console name="ConsoleDev" target="SYSTEM_OUT">
+
+            <PatternLayout
+                    pattern="[%blue{%d{yyyy-MM-dd HH:mm:ss.SSS}}][%highlight{%-5p}][%t][%cyan{%c{1.}:%L}] %m%n"
+                    disableAnsi="false"
+                    noConsoleNoAnsi="false"/>
+
+        </Console>
+
+
+        <!-- ==================== INFO日志 ==================== -->
+
+        <RollingFile
+                name="InfoFile"
+                fileName="${log-directory}/info/info.log"
+                filePattern="${log-directory}/info/info.%d{yyyy-MM-dd}.%i.log">
+
+            <!--
+                只记录INFO级别。
+
+                WARN、ERROR、FATAL不会进入info.log。
+            -->
+            <Filters>
+
+                <!-- WARN及以上拒绝 -->
+                <ThresholdFilter
+                        level="warn"
+                        onMatch="DENY"
+                        onMismatch="NEUTRAL"/>
+
+                <!-- INFO及以上接受 -->
+                <ThresholdFilter
+                        level="info"
+                        onMatch="ACCEPT"
+                        onMismatch="DENY"/>
+
+            </Filters>
+
+
+            <PatternLayout pattern="${log-pattern}"/>
+
+
+            <!-- 日志滚动策略 -->
+            <Policies>
+
+                <!--
+                    每天滚动一次。
+                    modulate=true表示每天零点对齐。
+                -->
+                <TimeBasedTriggeringPolicy
+                        interval="1"
+                        modulate="true"/>
+
+                <!--
+                    单文件达到2MB后立即滚动。
+                -->
+                <SizeBasedTriggeringPolicy size="2 MB"/>
+
+            </Policies>
+
+
+            <!--
+                当天文件编号从0开始。
+
+                例如：
+                info.2026-10-21.0.log
+                info.2026-10-21.1.log
+                info.2026-10-21.2.log
+
+                max=100表示同一天最多允许0~100的滚动编号。
+            -->
+            <DefaultRolloverStrategy
+                    fileIndex="max"
+                    min="0"
+                    max="100">
+
+                <!-- 删除15天以前的INFO历史日志 -->
+                <Delete
+                        basePath="${log-directory}/info"
+                        maxDepth="1">
+
+                    <IfFileName glob="info.*.log"/>
+
+                    <IfLastModified age="15d"/>
+
+                </Delete>
+
+            </DefaultRolloverStrategy>
+
+        </RollingFile>
+
+
+        <!-- ==================== ERROR日志 ==================== -->
+
+        <RollingFile
+                name="ErrorFile"
+                fileName="${log-directory}/error/error.log"
+                filePattern="${log-directory}/error/error.%d{yyyy-MM-dd}.%i.log">
+
+            <!--
+                ERROR及以上级别写入error.log。
+                包含ERROR和FATAL。
+            -->
+            <ThresholdFilter
+                    level="error"
+                    onMatch="ACCEPT"
+                    onMismatch="DENY"/>
+
+
+            <PatternLayout pattern="${log-pattern}"/>
+
+
+            <Policies>
+
+                <!-- 每天零点滚动 -->
+                <TimeBasedTriggeringPolicy
+                        interval="1"
+                        modulate="true"/>
+
+                <!-- 单文件最大2MB -->
+                <SizeBasedTriggeringPolicy size="2 MB"/>
+
+            </Policies>
+
+
+            <DefaultRolloverStrategy
+                    fileIndex="max"
+                    min="0"
+                    max="100">
+
+                <!-- 删除15天以前的ERROR历史日志 -->
+                <Delete
+                        basePath="${log-directory}/error"
+                        maxDepth="1">
+
+                    <IfFileName glob="error.*.log"/>
+
+                    <IfLastModified age="15d"/>
+
+                </Delete>
+
+            </DefaultRolloverStrategy>
+
+        </RollingFile>
+
+    </Appenders>
+
+
+    <!-- ==================== Loggers ==================== -->
+    <Loggers>
+
+        <!-- 开发环境默认记录 INFO 及以上级别日志 -->
+        <SpringProfile name="dev">
+
+            <Root level="info">
+
+                <AppenderRef ref="ConsoleDev"/>
+
+                <AppenderRef ref="InfoFile"/>
+
+                <AppenderRef ref="ErrorFile"/>
+
+            </Root>
+
+        </SpringProfile>
+
+
+        <!-- 测试环境 -->
+        <SpringProfile name="test">
+
+            <Root level="info">
+
+                <AppenderRef ref="Console"/>
+
+                <AppenderRef ref="InfoFile"/>
+
+                <AppenderRef ref="ErrorFile"/>
+
+            </Root>
+
+        </SpringProfile>
+
+
+        <!-- 预生产环境 -->
+        <SpringProfile name="pre">
+
+            <Root level="info">
+
+                <AppenderRef ref="Console"/>
+
+                <AppenderRef ref="InfoFile"/>
+
+                <AppenderRef ref="ErrorFile"/>
+
+            </Root>
+
+        </SpringProfile>
+
+
+        <!-- 生产环境 -->
+        <SpringProfile name="prod">
+
+            <Root level="info">
+
+                <AppenderRef ref="Console"/>
+
+                <AppenderRef ref="InfoFile"/>
+
+                <AppenderRef ref="ErrorFile"/>
+
+            </Root>
+
+        </SpringProfile>
+
+    </Loggers>
+
+</Configuration>

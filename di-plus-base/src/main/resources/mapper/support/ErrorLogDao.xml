@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.base.module.support.errorlog.ErrorLogDao">
+
+    <sql id="errorLogColumns">
+        id, request_id, trace_id, user_id, user_type, user_name,
+        source_app, occur_time, ip, ip_region, ip_chain,
+        client_type, user_agent, server_instance, module, operation, url, route_path,
+        method, param, response_code, response_message, http_status, error_type, error_level,
+        exception_class, exception_message, exception_fingerprint, stack_trace, duration_ms,
+        deleted, create_by, create_time, update_by, update_time
+    </sql>
+
+    <select id="queryPage" resultType="com.diluxue.diplus.base.module.support.errorlog.domain.ErrorLogEntity">
+        SELECT <include refid="errorLogColumns"/> FROM error_log
+        <include refid="queryWhere"/>
+        ORDER BY COALESCE(occur_time, create_time) DESC
+    </select>
+
+    <select id="queryExport" resultType="com.diluxue.diplus.base.module.support.errorlog.domain.ErrorLogEntity">
+        SELECT <include refid="errorLogColumns"/> FROM error_log
+        <include refid="queryWhere"/>
+        ORDER BY COALESCE(occur_time, create_time) DESC
+        LIMIT 10001
+    </select>
+
+    <sql id="queryWhere">
+        <where>
+            deleted = 0
+            <if test="query.userId != null">AND user_id = #{query.userId}</if>
+            <if test="query.errorType != null">AND error_type = #{query.errorType}</if>
+            <if test="query.responseCode != null and query.responseCode != ''">AND response_code = #{query.responseCode}</if>
+            <if test="query.requestId != null and query.requestId != ''">AND request_id = #{query.requestId}</if>
+            <if test="query.keywords != null and query.keywords != ''">AND (INSTR(module, #{query.keywords}) OR INSTR(operation, #{query.keywords}) OR INSTR(url, #{query.keywords}) OR INSTR(response_message, #{query.keywords}))</if>
+            <if test="query.startDate != null and query.startDate != ''">AND ((occur_time &gt;= #{query.startDate}) OR (occur_time IS NULL AND create_time &gt;= #{query.startDate}))</if>
+            <if test="query.endDate != null and query.endDate != ''">AND ((occur_time &lt; #{query.endDate}) OR (occur_time IS NULL AND create_time &lt; #{query.endDate}))</if>
+        </where>
+    </sql>
+</mapper>

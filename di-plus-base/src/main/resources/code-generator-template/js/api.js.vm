@@ -1,0 +1,77 @@
+/**
+ * ${basic.description} api 封装
+ *
+ * @author ${basic.frontAuthor}
+ * @date 2026-08-19
+ */
+import { postRequest, getRequest, putRequest, deleteRequest } from '/@/lib/axios';
+
+export const ${name.lowerCamel}Api = {
+
+  /**
+   * 分页查询  @author  ${basic.frontAuthor}
+   */
+  queryPage : (param) => {
+    return getRequest('/admin/${name.moduleName}/${name.lowerHyphenCamel}/page', param);
+  },
+
+  /**
+   * 增加  @author  ${basic.frontAuthor}
+   */
+  add: (param) => {
+      return postRequest('/admin/${name.moduleName}/${name.lowerHyphenCamel}', param);
+  },
+
+  /**
+   * 修改  @author  ${basic.frontAuthor}
+   */
+  update: (param) => {
+      return putRequest('/admin/${name.moduleName}/${name.lowerHyphenCamel}', param);
+  },
+##  ------------------  详情 ------------------
+
+#if($deleteInfo.isSupportDetail)
+  /**
+   * 获取详情  @author  ${basic.frontAuthor}
+   */
+  getDetail: (id) => {
+      return getRequest('/admin/${name.moduleName}/${name.lowerHyphenCamel}/' + id);
+  },
+#end
+
+##  ------------------  删除 ------------------
+#if($deleteInfo.isSupportDelete)
+    #if($deleteInfo.deleteEnum == 'Single')
+  /**
+   * 删除  @author  ${basic.frontAuthor}
+   */
+  delete: (id) => {
+      return deleteRequest('/admin/${name.moduleName}/${name.lowerHyphenCamel}/' + id);
+  },
+    #end
+    #if($deleteInfo.deleteEnum == 'Batch')
+  /**
+   * 批量删除  @author  ${basic.frontAuthor}
+   */
+  batchDelete: (idList) => {
+      return deleteRequest('/admin/${name.moduleName}/${name.lowerHyphenCamel}', idList);
+  },
+    #end
+    #if($deleteInfo.deleteEnum == 'SingleAndBatch')
+  /**
+   * 删除  @author  ${basic.frontAuthor}
+   */
+  delete: (id) => {
+      return deleteRequest('/admin/${name.moduleName}/${name.lowerHyphenCamel}/' + id);
+  },
+
+  /**
+   * 批量删除  @author  ${basic.frontAuthor}
+   */
+  batchDelete: (idList) => {
+      return deleteRequest('/admin/${name.moduleName}/${name.lowerHyphenCamel}', idList);
+  },
+    #end
+#end
+
+};

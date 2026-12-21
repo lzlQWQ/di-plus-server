@@ -1,0 +1,175 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.system.role.dao.UserRoleDao">
+
+    <select id="selectAdminUserIdsByRoleId" resultType="java.lang.Long">
+        SELECT DISTINCT ur.user_id
+        FROM user_role ur
+        JOIN `user` u ON u.id = ur.user_id AND u.deleted = 0
+        WHERE ur.role_id = #{roleId}
+          AND ur.deleted = 0
+    </select>
+
+    <resultMap id="UserVO" type="com.diluxue.diplus.boot.module.system.user.domain.vo.UserVO"/>
+
+    <select id="selectRoleByUserId" resultType="com.diluxue.diplus.boot.module.system.role.domain.vo.RoleVO">
+        SELECT role.*
+        FROM user_role
+        JOIN role ON user_role.role_id = role.id AND role.deleted = 0
+        WHERE user_role.user_id = #{userId}
+          AND user_role.deleted = 0
+    </select>
+
+    <select id="selectRoleIdByUserId" resultType="java.lang.Long">
+        SELECT er.role_id
+        FROM user_role er
+        JOIN role r ON er.role_id = r.id AND r.deleted = 0
+        WHERE er.user_id = #{userId}
+          AND er.deleted = 0
+    </select>
+
+    <select id="selectUserRoleByName" resultMap="UserVO">
+        SELECT
+            `user`.id,
+            `user`.username,
+            `user`.real_name,
+            `user`.phone,
+            `user`.department_id,
+            department.department_name,
+            `user`.disabled_flag,
+            `user`.remark,
+            `user`.update_time,
+            `user`.create_time
+        FROM user_role
+        JOIN `user` ON user_role.user_id = `user`.id AND `user`.deleted = 0
+        JOIN role ON user_role.role_id = role.id AND role.deleted = 0
+        LEFT JOIN department ON department.id = `user`.department_id AND department.deleted = 0
+        <where>
+            user_role.deleted = 0
+            <if test="queryDTO.keywords != null and queryDTO.keywords != ''">
+                AND (
+                    INSTR(`user`.real_name, #{queryDTO.keywords})
+                    OR INSTR(`user`.phone, #{queryDTO.keywords})
+                    OR INSTR(`user`.username, #{queryDTO.keywords})
+                )
+            </if>
+            <if test="queryDTO.roleId != null">
+                AND user_role.role_id = #{queryDTO.roleId}
+            </if>
+        </where>
+    </select>
+
+    <select id="selectUserByRoleId" resultMap="UserVO">
+        SELECT
+            `user`.id,
+            `user`.username,
+            `user`.real_name,
+            `user`.phone,
+            `user`.department_id,
+            department.department_name,
+            `user`.disabled_flag,
+            `user`.remark,
+            `user`.update_time,
+            `user`.create_time
+        FROM user_role
+        JOIN `user` ON user_role.user_id = `user`.id AND `user`.deleted = 0
+        JOIN role ON user_role.role_id = role.id AND role.deleted = 0
+        LEFT JOIN department ON department.id = `user`.department_id AND department.deleted = 0
+        WHERE user_role.role_id = #{roleId}
+          AND user_role.deleted = 0
+    </select>
+
+    <select id="selectUserIdByRoleIdList" resultType="java.lang.Long">
+        SELECT user_id
+        FROM user_role
+        WHERE deleted = 0
+          AND role_id IN
+        <foreach collection="roleIdList" item="item" open="(" close=")" separator=",">
+            #{item}
+        </foreach>
+    </select>
+
+    <select id="selectRoleIdByUserIdList"
+            resultType="com.diluxue.diplus.boot.module.system.role.domain.entity.UserRoleEntity">
+        SELECT *
+        FROM user_role
+        WHERE deleted = 0
+          AND user_id IN
+        <foreach collection="userIdList" item="item" open="(" close=")" separator=",">
+            #{item}
+        </foreach>
+    </select>
+
+    <select id="selectRoleByUserIdList"
+            resultType="com.diluxue.diplus.boot.module.system.role.domain.vo.UserRoleVO">
+        SELECT
+            user_role.role_id,
+            user_role.user_id,
+            role.role_name,
+            u.department_id,
+            d.department_name
+        FROM user_role
+        JOIN role ON role.id = user_role.role_id AND role.deleted = 0
+        JOIN `user` u ON u.id = user_role.user_id AND u.deleted = 0
+        LEFT JOIN department d ON d.id = u.department_id AND d.deleted = 0
+        WHERE user_role.deleted = 0
+          AND user_role.user_id IN
+        <foreach collection="userIdList" item="item" open="(" close=")" separator=",">
+            #{item}
+        </foreach>
+    </select>
+
+    <update id="deleteByUserId">
+        UPDATE user_role
+        SET deleted = 1
+        WHERE user_id = #{userId}
+          AND deleted = 0
+    </update>
+
+    <update id="deleteByRoleId">
+        UPDATE user_role
+        SET deleted = 1
+        WHERE role_id = #{roleId}
+          AND deleted = 0
+    </update>
+
+    <update id="deleteByUserIdRoleId">
+        UPDATE user_role
+        SET deleted = 1
+        WHERE role_id = #{roleId}
+          AND user_id = #{userId}
+          AND deleted = 0
+    </update>
+
+    <update id="batchDeleteUserRole">
+        UPDATE user_role
+        SET deleted = 1
+        WHERE role_id = #{roleId}
+          AND deleted = 0
+          AND user_id IN
+        <foreach collection="userIds" item="item" open="(" close=")" separator=",">
+            #{item}
+        </foreach>
+    </update>
+
+    <insert id="insertOrRestoreBatch">
+        INSERT INTO user_role (id, role_id, user_id, deleted)
+        VALUES
+        <foreach collection="entityList" item="item" separator=",">
+            (#{item.id}, #{item.roleId}, #{item.userId}, 0)
+        </foreach>
+        ON DUPLICATE KEY UPDATE
+            deleted = 0
+    </insert>
+
+    <select id="existsByRoleId" resultType="java.lang.Integer">
+        SELECT 1
+        FROM user_role er
+        LEFT JOIN `user` u ON er.user_id = u.id AND u.deleted = 0
+        WHERE er.role_id = #{roleId}
+          AND er.deleted = 0
+          AND u.id IS NOT NULL
+        LIMIT 1
+    </select>
+
+</mapper>

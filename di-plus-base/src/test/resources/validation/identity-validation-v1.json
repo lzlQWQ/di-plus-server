@@ -1,0 +1,405 @@
+{
+  "version": 1,
+  "today": "2026-09-16",
+  "phoneCases": [
+    {
+      "name": "允许13开头",
+      "input": "13000000000",
+      "normalized": "13000000000",
+      "valid": true
+    },
+    {
+      "name": "允许14开头",
+      "input": "14000000000",
+      "normalized": "14000000000",
+      "valid": true
+    },
+    {
+      "name": "允许15开头",
+      "input": "15000000000",
+      "normalized": "15000000000",
+      "valid": true
+    },
+    {
+      "name": "允许16开头",
+      "input": "16000000000",
+      "normalized": "16000000000",
+      "valid": true
+    },
+    {
+      "name": "允许17开头",
+      "input": "17000000000",
+      "normalized": "17000000000",
+      "valid": true
+    },
+    {
+      "name": "允许18开头",
+      "input": "18000000000",
+      "normalized": "18000000000",
+      "valid": true
+    },
+    {
+      "name": "允许19开头",
+      "input": "19000000000",
+      "normalized": "19000000000",
+      "valid": true
+    },
+    {
+      "name": "拒绝10开头",
+      "input": "10000000000",
+      "normalized": "10000000000",
+      "valid": false
+    },
+    {
+      "name": "拒绝11开头",
+      "input": "11000000000",
+      "normalized": "11000000000",
+      "valid": false
+    },
+    {
+      "name": "拒绝12开头",
+      "input": "12000000000",
+      "normalized": "12000000000",
+      "valid": false
+    },
+    {
+      "name": "空值",
+      "input": null,
+      "normalized": null,
+      "valid": false
+    },
+    {
+      "name": "空字符串",
+      "input": "",
+      "normalized": "",
+      "valid": false
+    },
+    {
+      "name": "纯空白",
+      "input": " \t\n",
+      "normalized": "",
+      "valid": false
+    },
+    {
+      "name": "不足11位",
+      "input": "1380000000",
+      "normalized": "1380000000",
+      "valid": false
+    },
+    {
+      "name": "超过11位",
+      "input": "138000000000",
+      "normalized": "138000000000",
+      "valid": false
+    },
+    {
+      "name": "内部空格",
+      "input": "138 00000000",
+      "normalized": "138 00000000",
+      "valid": false
+    },
+    {
+      "name": "国际前缀",
+      "input": "+8613800000000",
+      "normalized": "+8613800000000",
+      "valid": false
+    },
+    {
+      "name": "分隔符",
+      "input": "138-0000-0000",
+      "normalized": "138-0000-0000",
+      "valid": false
+    },
+    {
+      "name": "全角数字",
+      "input": "１３８００００００００",
+      "normalized": "１３８００００００００",
+      "valid": false
+    },
+    {
+      "name": "混入字母",
+      "input": "1380000000a",
+      "normalized": "1380000000a",
+      "valid": false
+    },
+    {
+      "name": "零宽空格",
+      "input": "​13800000000",
+      "normalized": "​13800000000",
+      "valid": false
+    },
+    {
+      "name": "下一行附加内容",
+      "input": "13800000000\n1",
+      "normalized": "13800000000\n1",
+      "valid": false
+    },
+    {
+      "name": "首尾空格与换行",
+      "input": " \t13800000000\r\n",
+      "normalized": "13800000000",
+      "valid": true
+    },
+    {
+      "name": "完整ECMAScript首尾空白集合",
+      "input": "\t\n\u000b\f\r                  　﻿13800000000\t\n\u000b\f\r                  　﻿",
+      "normalized": "13800000000",
+      "valid": true
+    }
+  ],
+  "idCardCases": [
+    {
+      "name": "普通男性",
+      "input": "110101199001010015",
+      "normalized": "110101199001010015",
+      "valid": true,
+      "identity": {
+        "gender": 1,
+        "age": 36,
+        "birthDate": "1990-01-01"
+      }
+    },
+    {
+      "name": "普通女性",
+      "input": "110101199001010023",
+      "normalized": "110101199001010023",
+      "valid": true,
+      "identity": {
+        "gender": 2,
+        "age": 36,
+        "birthDate": "1990-01-01"
+      }
+    },
+    {
+      "name": "生日当天",
+      "input": "110101200009160013",
+      "normalized": "110101200009160013",
+      "valid": true,
+      "identity": {
+        "gender": 1,
+        "age": 26,
+        "birthDate": "2000-09-16"
+      }
+    },
+    {
+      "name": "明天生日",
+      "input": "110101200009170019",
+      "normalized": "110101200009170019",
+      "valid": true,
+      "identity": {
+        "gender": 1,
+        "age": 25,
+        "birthDate": "2000-09-17"
+      }
+    },
+    {
+      "name": "今天出生",
+      "input": "110101202609160016",
+      "normalized": "110101202609160016",
+      "valid": true,
+      "identity": {
+        "gender": 1,
+        "age": 0,
+        "birthDate": "2026-09-16"
+      }
+    },
+    {
+      "name": "合法闰日",
+      "input": "110101200002290018",
+      "normalized": "110101200002290018",
+      "valid": true,
+      "identity": {
+        "gender": 1,
+        "age": 26,
+        "birthDate": "2000-02-29"
+      }
+    },
+    {
+      "name": "年份0001",
+      "input": "110101000101010011",
+      "normalized": "110101000101010011",
+      "valid": true,
+      "identity": {
+        "gender": 1,
+        "age": 2025,
+        "birthDate": "0001-01-01"
+      }
+    },
+    {
+      "name": "年份0099",
+      "input": "110101009901010010",
+      "normalized": "110101009901010010",
+      "valid": true,
+      "identity": {
+        "gender": 1,
+        "age": 1927,
+        "birthDate": "0099-01-01"
+      }
+    },
+    {
+      "name": "小写x",
+      "input": "11010119900101004x",
+      "normalized": "11010119900101004X",
+      "valid": true,
+      "identity": {
+        "gender": 2,
+        "age": 36,
+        "birthDate": "1990-01-01"
+      }
+    },
+    {
+      "name": "首尾完整空白集合",
+      "input": "\t\n\u000b\f\r                  　﻿11010119900101004x\t\n\u000b\f\r                  　﻿",
+      "normalized": "11010119900101004X",
+      "valid": true,
+      "identity": {
+        "gender": 2,
+        "age": 36,
+        "birthDate": "1990-01-01"
+      }
+    },
+    {
+      "name": "空值",
+      "input": null,
+      "normalized": null,
+      "valid": false
+    },
+    {
+      "name": "空字符串",
+      "input": "",
+      "normalized": "",
+      "valid": false
+    },
+    {
+      "name": "纯空白",
+      "input": " \t\n",
+      "normalized": "",
+      "valid": false
+    },
+    {
+      "name": "旧15位",
+      "input": "110101900101001",
+      "normalized": "110101900101001",
+      "valid": false
+    },
+    {
+      "name": "多于18位",
+      "input": "1101011990010100150",
+      "normalized": "1101011990010100150",
+      "valid": false
+    },
+    {
+      "name": "中间X",
+      "input": "110X01199001010015",
+      "normalized": "110X01199001010015",
+      "valid": false
+    },
+    {
+      "name": "首位零",
+      "input": "010101199001010011",
+      "normalized": "010101199001010011",
+      "valid": false
+    },
+    {
+      "name": "年份0000",
+      "input": "110101000001010014",
+      "normalized": "110101000001010014",
+      "valid": false
+    },
+    {
+      "name": "不存在闰日",
+      "input": "110101190002290011",
+      "normalized": "110101190002290011",
+      "valid": false
+    },
+    {
+      "name": "平年二月29日",
+      "input": "110101202302290019",
+      "normalized": "110101202302290019",
+      "valid": false
+    },
+    {
+      "name": "四月31日",
+      "input": "110101200004310019",
+      "normalized": "110101200004310019",
+      "valid": false
+    },
+    {
+      "name": "月份零",
+      "input": "110101200000010019",
+      "normalized": "110101200000010019",
+      "valid": false
+    },
+    {
+      "name": "月份13",
+      "input": "110101200013010018",
+      "normalized": "110101200013010018",
+      "valid": false
+    },
+    {
+      "name": "日期零",
+      "input": "110101200001000015",
+      "normalized": "110101200001000015",
+      "valid": false
+    },
+    {
+      "name": "未来生日",
+      "input": "110101202609170011",
+      "normalized": "110101202609170011",
+      "valid": false
+    },
+    {
+      "name": "未来年份",
+      "input": "110101999901010016",
+      "normalized": "110101999901010016",
+      "valid": false
+    },
+    {
+      "name": "内部空白",
+      "input": "110101 99001010015",
+      "normalized": "110101 99001010015",
+      "valid": false
+    },
+    {
+      "name": "全角数字",
+      "input": "１10101199001010015",
+      "normalized": "１10101199001010015",
+      "valid": false
+    },
+    {
+      "name": "零宽空格",
+      "input": "​11010119900101004X",
+      "normalized": "​11010119900101004X",
+      "valid": false
+    },
+    {
+      "name": "错误校验码",
+      "input": "110101199001010010",
+      "normalized": "110101199001010010",
+      "valid": false
+    },
+    {
+      "name": "非法字母仍统一大写",
+      "input": "11010119900101001a",
+      "normalized": "11010119900101001A",
+      "valid": false
+    }
+  ],
+  "dateCases": [
+    {
+      "name": "北京时间午夜之前",
+      "instant": "2026-09-15T15:59:59.999Z",
+      "today": "2026-09-15"
+    },
+    {
+      "name": "北京时间午夜",
+      "instant": "2026-09-15T16:00:00.000Z",
+      "today": "2026-09-16"
+    },
+    {
+      "name": "北京时间跨年",
+      "instant": "2025-12-31T16:00:00.000Z",
+      "today": "2026-01-01"
+    }
+  ]
+}

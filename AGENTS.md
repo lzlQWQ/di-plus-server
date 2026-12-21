@@ -1,0 +1,37 @@
+# DiPlus 服务端工程约束
+
+## 模块归属与数据库命名
+
+任何功能与数据库设计前须明确所属模块、数据所有权及跨模块依赖。建表语句统一使用所属模块规定的表前缀，表注释说明所属模块及业务用途。系统管理（`module.system`）和公共支撑（`module.support`）既有表沿用原表名，新增业务模块位于 `di-plus-boot/src/main/java/com/diluxue/diplus/boot/module/business/`，按业务域组织子包与表前缀。
+
+## 后端系统模块结构
+
+- `di-plus-base`（`com.diluxue.diplus.base`）：通用基础设施、公共枚举、异常与响应模型、JSON/安全/缓存/分页/加解密配置，以及公共支撑能力（`module.support`）的领域模型与服务层。
+- `di-plus-boot`（`com.diluxue.diplus.boot`）：启动入口（`DiPlusApplication`）、系统管理模块（`module.system`，包含部门、用户、岗位、角色、菜单、数据权限、用户组、认证登录）、公共支撑管理端 Controller，以及后续扩展的业务模块（`module.business`）。
+
+## 构建与测试
+
+工程基于 Java 21 构建。运行环境默认已配置好 Maven 环境变量与 `$MAVEN_HOME/conf/settings.xml`（含本地仓库）。执行构建或测试时，直接以独立 `mvn` 命令执行，无需前置核验路径，也不额外传递 `-s`、`-Dmaven.repo.local` 等环境路径参数；禁止使用 `& "<绝对路径>\mvn.cmd"`、绝对路径调用、`$VAR` 变量展开或与其他命令串联。仅当 `mvn` 执行报环境或仓库路径异常时再排查并报告，禁止回退到 `~/.m2`。
+
+```powershell
+mvn verify
+mvn -pl di-plus-boot -am test
+```
+
+## 配置与安全基线
+
+- 用户指定本地配置文件、配置位置或默认值时，直接按要求修改。线上配置由用户手动处理。未经用户明确要求，不得以保护敏感信息为由改变配置方式，包括拆分环境、另建配置或备份文件、清空默认值，或强制改用环境变量。日志和交付说明中不得回显敏感值。
+- 调整配置时，核对直接调用方与前后端配对值，新增代码中不得暴露密码、令牌、私钥等敏感凭据。
+
+## 子约束路由
+
+子约束统一存放在 `.project-rules/` 下。当任务涉及以下任一场景时，**必须先读取对应的子约束文件**，再给出方案、编写 SQL 或修改代码；实施后、交付前必须对照已触发的子约束核对本次 diff（多个子约束同时触发时一并核对，存在冲突时显式说明取舍理由），不符合时先修正再交付：
+
+- **实现决策与反膨胀**：当涉及阅读分析现有实现、设计实现方案、新增/修改/重构代码、修复缺陷或性能优化时，必须先读取 `.project-rules/implementation-decisions.md`，明确上下文证据、复用候选、最小变更范围及非标类豁免依据后再实施。
+- **Java 编码、注释、日志、枚举、时区与业务编号**：当涉及新增或修改 Java 类、接口、枚举、`src/main/resources` 下配置文件，或设计、新增、修改自动生成的业务编号、编码或邀请码时，必须先读取 `.project-rules/java-backend-style.md`，再给出方案或修改代码。
+- **RESTful 路径、Controller/Service 边界与 DTO/VO 契约**：当涉及设计或调整 Controller、DTO、VO、参数校验、HTTP 方法、返回结构或 `/options` 下拉接口时，必须先读取 `.project-rules/api-contract.md`，再给出方案或修改代码。
+- **数据库操作、建表归档、SQL、MyBatis-Plus、JSON 字段、主键与数据权限**：当涉及连接数据库、查询数据、查看表结构、设计或修改表结构、生成数据变更 SQL、编写或调整 MP/XML 查询更新、处理数据库 JSON 字段或接入 `DataScopeOperations`/`ResolvedDataScope` 数据权限时，必须先读取 `.project-rules/persistence-and-sql.md`，再连接数据库、执行只读查询、设计或修改文件。
+- **认证、操作审计与数据变更审计**：当涉及登录认证生命周期、`@OperateLog` 操作审计、异常/提前错误响应、数据变更快照与脱敏或审计配置时，必须先读取 `.project-rules/audit-logging.md`，再给出方案或修改代码。
+- **Redis 与缓存 Key**：当涉及新增或修改 Redis key、`@Cacheable`/`@CachePut`/`@CacheEvict`、`RedisKeyConst`/`CacheKeyConst`/`AdminCacheConst`、防重 ticket、分布式锁或缓存前缀时，必须先读取 `.project-rules/redis-key.md`，再给出方案或修改代码。
+- **防重复提交与关键状态流转**：当涉及新建业务单据写入口、关键状态流转与外部回调补查、`@RepeatSubmit` 或唯一键兜底时，必须先读取 `.project-rules/duplicate-submission.md`，再给出方案或修改代码，并按末尾清单逐项核对。
+- **Excel 导入与导出**：当涉及业务 Excel 导入、导入模板或 `AbstractExcelImporter` 时，必须先读取 `.project-rules/excel-import.md`；当涉及 Excel 导出端点、`ExcelVO` 或 `ExcelUtil` 时，必须先读取 `.project-rules/excel-export.md`，读取后再给出方案或修改代码。

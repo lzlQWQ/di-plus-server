@@ -1,0 +1,29 @@
+package ${packageName};
+
+#foreach ($importClass in $importPackageList)
+$importClass
+#end
+
+/**
+ * ${basic.description} 新增入参
+ *
+ * @author ${basic.backendAuthor}
+ * @date 2026-08-19
+ */
+
+@Data
+public class ${name.upperCamel}AddDTO {
+#foreach ($field in $fields)
+
+#if($field.isEnum)
+    ${field.apiModelProperty}$!{field.serializeAsString}
+    ${field.checkEnum}
+    private $field.javaType $field.fieldName;
+#end
+#if(!$field.isEnum)
+    ${field.apiModelProperty}$!{field.serializeAsString}$!{field.notEmpty}$!{field.lengthLimit}$!{field.dict}$!{field.file}
+    private $field.javaType $field.fieldName;
+#end
+#end
+
+}

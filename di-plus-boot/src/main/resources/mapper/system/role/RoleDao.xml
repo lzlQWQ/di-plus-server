@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.system.role.dao.RoleDao">
+
+    <resultMap id="RoleEntity"
+               type="com.diluxue.diplus.boot.module.system.role.domain.entity.RoleEntity"></resultMap>
+
+
+    <select id="getByRoleName" resultMap="RoleEntity">
+        SELECT *
+        FROM role
+        WHERE role_name = #{roleName}
+          AND deleted = 0
+    </select>
+
+
+    <select id="getByRoleCode" resultMap="RoleEntity">
+        SELECT *
+        FROM role
+        WHERE role_code = #{roleCode}
+          AND deleted = 0
+    </select>
+
+    <insert id="insertOrRestore">
+        INSERT INTO role (id, role_name, role_code, remark, deleted)
+        VALUES (#{id}, #{roleName}, #{roleCode}, #{remark}, 0)
+        ON DUPLICATE KEY UPDATE
+            role_name = VALUES(role_name),
+            remark = VALUES(remark),
+            deleted = 0
+    </insert>
+</mapper>

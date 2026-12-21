@@ -1,0 +1,57 @@
+-- ============================================================
+-- ${basic.description} 菜单与权限初始化 SQL
+-- 说明：
+--   1. 菜单路由路径为 /${name.moduleName}/${name.lowerHyphenCamel}/list，按模块/功能/页面三级组织
+--   2. 前端组件默认路径为 /business/${name.moduleName}/${name.lowerHyphenCamel}/list.vue
+--   3. 页面菜单按上级菜单编码定位目录或菜单类型的父节点，并写入其 parent_id；留空时生成顶级菜单
+--   4. 菜单 id 从当前最大值初始化，每条插入前独立递增，请勿改为固定值，避免主键冲突
+--   5. 末尾自动授权给角色编码为 PLATFORM_ADMIN 的平台管理员角色，执行前请确认该角色存在
+-- ============================================================
+
+-- 取菜单表当前最大 id，每次写入前独立递增
+SET @menu_id = (SELECT COALESCE(MAX(id), 0) FROM menu);
+
+#if($basic.parentMenuNo != "")
+-- 上级菜单编码仅匹配未删除的目录或菜单；不存在时 parent_id 为 NULL，重复时标量子查询直接报错
+SET @parent_menu_id = (
+    SELECT id
+    FROM menu
+    WHERE menu_no = '${basic.parentMenuNo}'
+      AND menu_type IN (1, 2)
+      AND deleted = 0
+);
+#else
+-- 未配置上级菜单编码时，使用系统约定的顶级菜单父节点
+SET @parent_menu_id = 0;
+#end
+
+SET @menu_id = @menu_id + 1;
+SET @page_menu_id = @menu_id;
+
+-- 页面菜单
+INSERT INTO `menu` (`id`, `menu_no`, `menu_name`, `menu_type`, `parent_id`, `sort`, `path`, `component`, `perms_type`, `api_perms`, `web_perms`, `icon`, `frame_flag`, `cache_flag`, `visible_flag`, `disabled_flag`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@menu_id, '${name.upperUnderscore}', '${basic.description}', 2, @parent_menu_id, 1, '/${name.moduleName}/${name.lowerHyphenCamel}/list', '/business/${name.moduleName}/${name.lowerHyphenCamel}/list.vue', 1, NULL, NULL, NULL, 0, 0, 1, 0, 0, 1, NOW(), 1, NOW());
+
+-- 按钮权限（按代码生成配置输出），parent_id 与 context_menu_id 均指向上方页面菜单
+#foreach($btn in $menuButtonList)
+SET @menu_id = @menu_id + 1;
+SET @button_menu_id_${foreach.count} = @menu_id;
+INSERT INTO `menu` (`id`, `menu_name`, `menu_type`, `parent_id`, `sort`, `perms_type`, `api_perms`, `web_perms`, `context_menu_id`, `frame_flag`, `cache_flag`, `visible_flag`, `disabled_flag`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@button_menu_id_${foreach.count}, '${btn.menuName}', 3, @page_menu_id, ${foreach.count}, 1, '${btn.permission}', '${btn.permission}', @page_menu_id, 0, 0, 1, 0, 0, 1, NOW(), 1, NOW());
+#end
+
+-- 角色授权：按角色编码查询平台管理员角色 id；role_menu 主键同样从当前最大 id 逐条递增
+SET @role_id = (SELECT id FROM role WHERE role_code = 'PLATFORM_ADMIN');
+SET @role_menu_id = (SELECT COALESCE(MAX(id), 0) FROM role_menu);
+
+-- 页面菜单授权
+SET @role_menu_id = @role_menu_id + 1;
+INSERT INTO `role_menu` (`id`, `role_id`, `menu_id`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@role_menu_id, @role_id, @page_menu_id, 1, NOW(), 1, NOW());
+
+-- 按钮权限授权（使用上方保存的按钮主键变量）
+#foreach($btn in $menuButtonList)
+SET @role_menu_id = @role_menu_id + 1;
+INSERT INTO `role_menu` (`id`, `role_id`, `menu_id`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@role_menu_id, @role_id, @button_menu_id_${foreach.count}, 1, NOW(), 1, NOW());
+#end

@@ -1,0 +1,65 @@
+/**
+ * ${basic.description} 类型模型。
+ *
+ * @author ${basic.frontAuthor}
+ * @date 2026-09-02
+ */
+#foreach ($importClass in $typescriptImportList)
+$importClass
+#end
+#foreach ($jsonType in $jsonTypes)
+
+/**
+ * ${jsonType.typeName} JSON 字段结构。
+ */
+export interface ${jsonType.typeName} {
+#foreach ($property in $jsonType.properties)
+  /** ${property.label} */
+  ${property.fieldName}: ${property.typescriptType};
+#end
+}
+#end
+
+/**
+ * ${basic.description} 列表返回模型。
+ */
+export interface ${name.upperCamel}VO {
+#foreach ($field in $voFields)
+  /** ${field.label} */
+  ${field.fieldName}: ${field.typescriptType};
+#end
+}
+
+/**
+ * ${basic.description} 新增入参模型。
+ */
+export interface ${name.upperCamel}AddDTO {
+#foreach ($field in $addDTOFields)
+  /** ${field.label} */
+  ${field.fieldName}$!{field.optionalMarker}: ${field.typescriptType};
+#end
+}
+
+/**
+ * ${basic.description} 更新入参模型。
+ */
+export interface ${name.upperCamel}UpdateDTO {
+#foreach ($field in $updateDTOFields)
+  /** ${field.label} */
+  ${field.fieldName}$!{field.optionalMarker}: ${field.typescriptType};
+#end
+}
+
+/**
+ * ${basic.description} 查询入参模型。
+ */
+export interface ${name.upperCamel}QueryDTO {
+#foreach ($field in $queryDTOFields)
+  /** ${field.label} */
+  ${field.fieldName}$!{field.optionalMarker}: ${field.typescriptType};
+#end
+  /** 当前分页页码。 */
+  pageNum: number;
+  /** 当前分页条数。 */
+  pageSize: number;
+}

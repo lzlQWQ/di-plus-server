@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.system.role.dao.RoleMenuDao">
+    <update id="deleteByRoleId">
+        update role_menu
+        set deleted = 1
+        where role_id = #{roleId}
+          and deleted = 0
+    </update>
+    <select id="queryMenuIdByRoleId" resultType="java.lang.Long">
+        select menu_id
+        from role_menu
+        where role_id = #{roleId}
+          and deleted = 0
+    </select>
+    <select id="queryAllRoleMenu"
+            resultType="com.diluxue.diplus.boot.module.system.role.domain.entity.RoleMenuEntity">
+        select *
+        from role_menu
+        where deleted = 0
+    </select>
+
+    <select id="selectMenuListByRoleIdList"
+            resultType="com.diluxue.diplus.boot.module.system.menu.domain.entity.MenuEntity">
+        SELECT
+        distinct menu.*
+        from menu
+        left join role_menu on role_menu.menu_id = menu.id and role_menu.deleted = 0
+        <where>
+            role_menu.deleted = 0
+            <if test="deleted != null">
+                and menu.deleted = #{deleted}
+            </if>
+            <if test="roleIdList != null and roleIdList.size > 0">
+                and role_menu.role_id in
+                <foreach collection="roleIdList" open="(" close=")" item="item" separator=",">
+                    #{item}
+                </foreach>
+            </if>
+        </where>
+        ORDER BY menu.sort ASC
+    </select>
+</mapper>

@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.base.module.support.dict.dao.DictDataDao">
+
+
+    <select id="queryByDictId" resultType="com.diluxue.diplus.base.module.support.dict.domain.vo.DictDataVO">
+        select *
+        from dict_data
+        where dict_id = #{dictId}
+          and deleted = 0
+        order by sort_order desc
+    </select>
+
+    <select id="getAll" resultType="com.diluxue.diplus.base.module.support.dict.domain.vo.DictDataVO">
+        select dict_data.*,
+               dict.dict_code,
+               dict.dict_name,
+               dict.disabled_flag dictDisabledFlag
+        from dict_data
+                 left join dict on dict_data.dict_id = dict.id and dict.deleted = 0
+        where dict_data.deleted = 0
+        order by dict_data.sort_order desc
+    </select>
+
+
+    <select id="selectByDictIdAndValue"
+            resultType="com.diluxue.diplus.base.module.support.dict.domain.entity.DictDataEntity">
+        select *
+        from dict_data
+        where dict_id = #{dictId}
+          and data_value = #{dataValue}
+          and deleted = 0
+    </select>
+
+    <select id="selectByDictDataIds" resultType="com.diluxue.diplus.base.module.support.dict.domain.vo.DictDataVO">
+        select
+        dict_data.*,
+        dict.dict_code
+        from dict_data
+        left join dict on dict_data.dict_id = dict.id and dict.deleted = 0
+        <where>
+            and dict_data.deleted = 0
+            <if test="idList != null and idList.size > 0">
+                and dict_data.id in
+                <foreach collection="idList" open="(" close=")" item="item" separator=",">
+                    #{item}
+                </foreach>
+            </if>
+        </where>
+    </select>
+</mapper>

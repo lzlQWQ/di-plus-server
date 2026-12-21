@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.base.module.support.securityprotect.dao.LoginFailDao">
+
+    <!-- 分页查询 -->
+    <select id="queryPage" resultType="com.diluxue.diplus.base.module.support.securityprotect.domain.LoginFailVO">
+        SELECT
+        *
+        FROM login_fail
+        <where>
+            login_fail.deleted = 0
+            <!--登录名-->
+            <if test="queryDTO.username != null and queryDTO.username != ''">
+                AND INSTR(login_fail.username,#{queryDTO.username})
+            </if>
+            <!--锁定状态-->
+            <if test="queryDTO.lockFlag != null ">
+                AND login_fail.lock_flag = #{queryDTO.lockFlag}
+            </if>
+            <!--登录失败锁定时间-->
+            <if test="queryDTO.loginLockBeginTimeBegin != null">
+                AND DATE_FORMAT(login_fail.login_lock_begin_time, '%Y-%m-%d') &gt;= #{queryDTO.loginLockBeginTimeBegin}
+            </if>
+            <if test="queryDTO.loginLockBeginTimeEnd != null">
+                AND DATE_FORMAT(login_fail.login_lock_begin_time, '%Y-%m-%d') &lt;= #{queryDTO.loginLockBeginTimeEnd}
+            </if>
+        </where>
+        order by login_fail.update_time desc
+    </select>
+
+
+    <select id="selectByUserIdAndUserType"
+            resultType="com.diluxue.diplus.base.module.support.securityprotect.domain.LoginFailEntity">
+        select *
+        from login_fail
+        where user_id = #{userId}
+          and user_type = #{userType}
+          and deleted = 0
+    </select>
+
+    <delete id="deleteByUserIdAndUserType">
+        delete
+        from login_fail
+        where user_id = #{userId}
+          and user_type = #{userType}
+    </delete>
+
+    <delete id="physicalDeleteByIds">
+        delete from login_fail
+        where id in
+        <foreach collection="idList" item="item" open="(" close=")" separator=",">
+            #{item}
+        </foreach>
+    </delete>
+
+
+</mapper>

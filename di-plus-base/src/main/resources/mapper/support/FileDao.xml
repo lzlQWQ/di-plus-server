@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.base.module.support.file.dao.FileDao">
+
+    <sql id="publicFileCondition">
+        file.deleted = 0
+    </sql>
+
+    <!-- 分页查询 -->
+    <select id="queryPage" resultType="com.diluxue.diplus.base.module.support.file.domain.vo.FileVO">
+        SELECT *
+        FROM file
+        <where>
+            <include refid="publicFileCondition"/>
+            <!-- 文件夹类型 -->
+            <if test="queryDTO.folderType != null">
+                AND file.folder_type = #{queryDTO.folderType}
+            </if>
+            <!-- 所属业务记录主键 -->
+            <if test="queryDTO.businessId != null">
+                AND file.business_id = #{queryDTO.businessId}
+            </if>
+            <!-- 文件名 -->
+            <if test="queryDTO.fileName != null and queryDTO.fileName != ''">
+                AND INSTR(file.file_name, #{queryDTO.fileName})
+            </if>
+            <!-- 文件键 -->
+            <if test="queryDTO.fileKey != null and queryDTO.fileKey != ''">
+                AND INSTR(file.file_key, #{queryDTO.fileKey})
+            </if>
+            <!-- 文件类型 -->
+            <if test="queryDTO.fileType != null">
+                AND file.file_type = #{queryDTO.fileType}
+            </if>
+            <!-- 创建人 -->
+            <if test="queryDTO.creatorName != null and queryDTO.creatorName != ''">
+                AND INSTR(file.creator_name, #{queryDTO.creatorName})
+            </if>
+            <!-- 创建时间 -->
+            <if test="queryDTO.createTimeBegin != null">
+                AND DATE_FORMAT(file.create_time, '%Y-%m-%d') &gt;= #{queryDTO.createTimeBegin}
+            </if>
+            <if test="queryDTO.createTimeEnd != null">
+                AND DATE_FORMAT(file.create_time, '%Y-%m-%d') &lt;= #{queryDTO.createTimeEnd}
+            </if>
+        </where>
+        <if test="queryDTO.sortItemList == null or queryDTO.sortItemList.size == 0">
+            ORDER BY file.create_time DESC
+        </if>
+    </select>
+
+    <select id="getByFileKey" resultType="com.diluxue.diplus.base.module.support.file.domain.vo.FileVO">
+        SELECT *
+        FROM file
+        WHERE <include refid="publicFileCondition"/>
+          AND file.file_key = #{fileKey}
+    </select>
+
+    <select id="selectByFileKeyList" resultType="com.diluxue.diplus.base.module.support.file.domain.vo.FileVO">
+        SELECT *
+        FROM file
+        WHERE <include refid="publicFileCondition"/>
+          AND file.file_key IN
+        <foreach collection="fileKeyList" open="(" close=")" separator="," item="item">
+            #{item}
+        </foreach>
+    </select>
+
+</mapper>

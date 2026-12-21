@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.base.module.support.dict.dao.DictDao">
+
+    <!-- 查询结果列 -->
+    <sql id="base_columns">
+        dict.id,
+        dict.dict_name,
+        dict.dict_code,
+        dict.remark,
+        dict.disabled_flag,
+        dict.create_time,
+        dict.update_time
+    </sql>
+
+    <!-- 分页查询 -->
+    <select id="queryPage" resultType="com.diluxue.diplus.base.module.support.dict.domain.vo.DictVO">
+        SELECT
+        <include refid="base_columns"/>
+        FROM dict
+        <where>
+            dict.deleted = 0
+            <!--关键字-->
+            <if test="queryDTO.keywords != null and queryDTO.keywords != ''">
+                AND (
+                INSTR(dict.dict_name,#{queryDTO.keywords})
+                OR INSTR(dict.dict_code,#{queryDTO.keywords})
+                OR INSTR(dict.remark,#{queryDTO.keywords})
+                )
+            </if>
+            <!--禁用状态-->
+            <if test="queryDTO.disabledFlag != null">
+                AND dict.disabled_flag = #{queryDTO.disabledFlag}
+            </if>
+        </where>
+        <if test="queryDTO.sortItemList == null or queryDTO.sortItemList.size == 0">
+            order by create_time desc
+        </if>
+    </select>
+
+    <select id="selectByCode" resultType="com.diluxue.diplus.base.module.support.dict.domain.entity.DictEntity">
+        select * from dict where dict_code = #{code} and deleted = 0
+    </select>
+
+    <insert id="insertOrRestore">
+        insert into dict
+        (id, dict_name, dict_code, remark, disabled_flag, deleted)
+        values
+        (#{id}, #{dictName}, #{dictCode}, #{remark}, #{disabledFlag}, 0)
+        on duplicate key update
+            dict_name = values(dict_name),
+            remark = values(remark),
+            disabled_flag = values(disabled_flag),
+            deleted = 0
+    </insert>
+
+
+</mapper>

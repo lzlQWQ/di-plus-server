@@ -1,0 +1,661 @@
+package com.diluxue.diplus.base.common.util;
+
+import cn.idev.excel.FastExcel;
+import cn.idev.excel.ExcelWriter;
+import com.diluxue.diplus.base.module.support.excelimport.domain.bo.ExcelImportTemplateColumnBO;
+import org.apache.poi.ss.usermodel.Cell;
+import org.apache.poi.ss.usermodel.ClientAnchor;
+import org.apache.poi.ss.usermodel.Comment;
+import org.apache.poi.ss.usermodel.CreationHelper;
+import org.apache.poi.ss.usermodel.ConditionalFormattingRule;
+import org.apache.poi.ss.usermodel.DataValidation;
+import org.apache.poi.ss.usermodel.DataValidationConstraint;
+import org.apache.poi.ss.usermodel.DataValidationHelper;
+import org.apache.poi.ss.usermodel.Drawing;
+import org.apache.poi.ss.usermodel.Name;
+import org.apache.poi.ss.usermodel.PatternFormatting;
+import org.apache.poi.ss.usermodel.Row;
+import org.apache.poi.ss.usermodel.Sheet;
+import org.apache.poi.ss.util.CellRangeAddress;
+import org.apache.poi.ss.util.CellRangeAddressList;
+import org.apache.poi.ss.util.CellReference;
+import org.apache.poi.ss.usermodel.CellStyle;
+import org.apache.poi.ss.usermodel.Workbook;
+import java.util.List;
+import cn.idev.excel.write.handler.SheetWriteHandler;
+import cn.idev.excel.write.handler.CellWriteHandler;
+import cn.idev.excel.write.handler.context.CellWriteHandlerContext;
+import cn.idev.excel.write.metadata.holder.WriteSheetHolder;
+import cn.idev.excel.write.metadata.holder.WriteWorkbookHolder;
+import cn.idev.excel.write.metadata.style.WriteCellStyle;
+import cn.idev.excel.write.metadata.style.WriteFont;
+import cn.idev.excel.write.style.HorizontalCellStyleStrategy;
+import jakarta.servlet.http.HttpServletResponse;
+import lombok.Data;
+import lombok.extern.slf4j.Slf4j;
+import org.apache.poi.openxml4j.opc.PackagePartName;
+import org.apache.poi.openxml4j.opc.PackageRelationship;
+import org.apache.poi.openxml4j.opc.TargetMode;
+import org.apache.poi.xssf.usermodel.XSSFPictureData;
+import org.apache.poi.xssf.usermodel.XSSFRelation;
+import org.apache.poi.xssf.usermodel.XSSFSheet;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
+import org.openxmlformats.schemas.spreadsheetml.x2006.main.CTPageSetup;
+import org.apache.poi.xssf.usermodel.DefaultIndexedColorMap;
+import org.apache.poi.xssf.usermodel.XSSFCellStyle;
+import org.apache.poi.xssf.usermodel.XSSFColor;
+import org.apache.poi.ss.usermodel.FillPatternType;
+import org.apache.poi.ss.usermodel.HorizontalAlignment;
+import org.apache.poi.ss.usermodel.IndexedColors;
+import org.apache.poi.ss.usermodel.VerticalAlignment;
+
+import javax.imageio.ImageIO;
+import javax.swing.*;
+import java.awt.*;
+import java.awt.geom.AffineTransform;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.Map;
+import java.io.InputStream;
+import com.diluxue.diplus.base.common.domain.ExcelTemplateCellBO;
+import com.diluxue.diplus.base.common.domain.ExcelTemplateSheetBO;
+
+/**
+ *
+ * excel 工具类
+ *
+ * @author lzl
+ * @date 2026-08-19
+ */
+@Slf4j
+public final class ExcelUtil {
+
+    /**
+     * 输出公共导入模板。执行流程：设置下载响应 -> 建立首表固定表头及文本列 ->
+     * 在第二张表写入填写说明 -> 设置提示及隐藏选项表 -> 关闭工作簿但保留响应流。
+     *
+     * @param response 下载响应
+     * @param fileName 带 xlsx 后缀的文件名
+     * @param columns 按业务字段顺序排列的列规则
+     * @param instructions 填写规则及枚举选项，每项独立一行
+     * @param maxRows 数据验证与必填提示覆盖的最大有效行数
+     * @throws IOException 响应流不可写时抛出
+     */
+    public static void exportImportTemplate(HttpServletResponse response, String fileName,
+                                            List<ExcelImportTemplateColumnBO> columns, List<String> instructions, int maxRows) throws IOException {
+        // 复用下载响应，模板和普通导出保持同一响应头规则。
+        ResponseUtil.setDownloadFileHeader(response, fileName, null);
+        // 动态表头只用于生成模板，输入值仍由业务 DTO 接收。
+        List<List<String>> head = columns.stream().map(column -> List.of(column.getTitle())).toList();
+        // 模板不含数据行，内存写入允许表头完成后统一设置批注及数据验证。
+        try (ExcelWriter writer = FastExcel.write(response.getOutputStream()).inMemory(true).autoCloseStream(false).build()) {
+            // 所有输入列设为文本，尤其防止身份证及手机号被数字格式破坏。
+            writer.write(List.of(), FastExcel.writerSheet(0, "导入数据").head(head)
+                    .registerWriteHandler(new ImportTextColumnsHandler(columns.size())).build());
+            // 填写说明不作为数据导入，公开完整枚举选项及格式提示。
+            writer.write(instructions.stream().map(List::of).toList(),
+                    FastExcel.writerSheet(1, "填写说明").head(List.of(List.of("填写说明"))).build());
+            // 表头及说明页已经生成，此时创建隐藏第三表不会改变首表导入契约。
+            configureImportRules(writer.writeContext().writeWorkbookHolder().getWorkbook(), columns, maxRows);
+        }
+    }
+
+    /**
+     * 设置模板交互规则。执行流程：建立隐藏选项表 -> 逐列添加批注及验证 -> 必填列追加条件格式。
+     * @param workbook 已含固定表头及说明页的工作簿
+     * @param columns 与表头顺序一致的业务规则
+     * @param maxRows 从调用方传入的有效行数上限
+     */
+    private static void configureImportRules(Workbook workbook, List<ExcelImportTemplateColumnBO> columns, int maxRows) {
+        // 第一表始终作为导入数据页。
+        Sheet sheet = workbook.getSheetAt(0);
+        // 第三表只承载列表验证的数据源，不参与导入。
+        Sheet optionsSheet = workbook.createSheet("枚举选项");
+        // 普通隐藏满足跨表命名区域引用并避免用户误填。
+        workbook.setSheetHidden(workbook.getSheetIndex(optionsSheet), true);
+        // 固定标题方便填写后续行。
+        sheet.createFreezePane(0, 1);
+        // 当前工作簿的对象工厂用于创建批注。
+        CreationHelper helper = workbook.getCreationHelper();
+        // 全部批注共享一张绘图层。
+        Drawing<?> drawing = sheet.createDrawingPatriarch();
+        // 验证器按当前文件格式创建规则。
+        DataValidationHelper validationHelper = sheet.getDataValidationHelper();
+        // 最末字段限制必填标色仅检查数据区，表外内容不触发。
+        String lastColumn = CellReference.convertNumToColString(columns.size() - 1);
+        // 列下标与 DTO、固定表头保持一一对应。
+        for (int index = 0; index < columns.size(); index++) {
+            // 当前列的业务约束用于全部提示位置。
+            ExcelImportTemplateColumnBO column = columns.get(index);
+            // 数据范围只覆盖调用方指定行数上限，不创建实际空行。
+            CellRangeAddressList range = new CellRangeAddressList(1, maxRows, index, index);
+            // Excel 列字母用于条件格式和命名区域公式。
+            String letter = CellReference.convertNumToColString(index);
+            // 默认普通文本列仅提示，长度或枚举列在分支内替换验证类型。
+            DataValidationConstraint constraint = validationHelper.createCustomConstraint("TRUE");
+            // 每个单元格只使用一套验证，枚举列表优先于长度限制。
+            if (!column.getOptions().isEmpty()) {
+                // 本列命名区域不使用中文标题，避免斜杠等非法名称字符。
+                String rangeName = "ImportOptions_" + index;
+                // 选项索引控制隐藏表行数，选项均以文本存储。
+                for (int optionIndex = 0; optionIndex < column.getOptions().size(); optionIndex++) {
+                    // 不同列共享隐藏表行，已存在的行不覆盖。
+                    Row row = optionsSheet.getRow(optionIndex);
+                    if (row == null) {
+                        // 仅为实际枚举值创建隐藏表行。
+                        row = optionsSheet.createRow(optionIndex);
+                    }
+                    // 文本选项直接来自业务枚举，禁止写入公式。
+                    row.createCell(index).setCellValue(column.getOptions().get(optionIndex));
+                }
+                // 工作簿名称让数据验证支持跨表引用和长选项列表。
+                Name name = workbook.createName();
+                // 同一工作簿中每列名称唯一。
+                name.setNameName(rangeName);
+                // 固定绝对引用避免复制数据单元格后下拉源发生偏移。
+                name.setRefersToFormula("'枚举选项'!$" + letter + "$1:$" + letter + "$" + column.getOptions().size());
+                // 列表选择写入中文文本，由服务端转换业务编码。
+                constraint = validationHelper.createFormulaListConstraint(rangeName);
+            } else if (column.getMaxLength() != null) {
+                // 非枚举文本列直接限制最大字符数。
+                constraint = validationHelper.createTextLengthConstraint(DataValidationConstraint.OperatorType.LESS_OR_EQUAL,
+                        column.getMaxLength().toString(), null);
+            }
+            // 单元格输入提示与表头批注使用同一说明。
+            DataValidation validation = validationHelper.createValidation(constraint, range);
+            // Excel 删除值不一定触发数据验证，缺失值由条件格式和后端共同兜底。
+            validation.setEmptyCellAllowed(!column.isRequired());
+            // POI 的此开关对 XLSX 需为 true 才会显示列表箭头。
+            validation.setSuppressDropDownArrow(true);
+            // 选择单元格即展示填写规则。
+            validation.createPromptBox("填写要求", column.description());
+            // 显式启用输入提示。
+            validation.setShowPromptBox(true);
+            // 非选项或超长输入显示停止级错误。
+            validation.setErrorStyle(DataValidation.ErrorStyle.STOP);
+            // 错误消息不重复长枚举列表，完整列表在下拉及填写说明中。
+            validation.createErrorBox("填写内容不符合要求", column.getOptions().isEmpty() ? column.description() : "请从下拉列表选择模板中的中文选项。");
+            // 显式启用错误提示。
+            validation.setShowErrorBox(true);
+            // 安装唯一一套列验证。
+            sheet.addValidationData(validation);
+            // 固定表头内容不变，只附加批注和必填颜色。
+            Cell header = sheet.getRow(0).getCell(index);
+            // 批注锚点覆盖相邻区域，避免长提示挤在窄列中。
+            ClientAnchor anchor = helper.createClientAnchor();
+            // 起点位于当前标题。
+            anchor.setCol1(index);
+            anchor.setRow1(0);
+            // 批注宽三列高五行，不改变实际工作表数据。
+            anchor.setCol2(index + 3);
+            anchor.setRow2(5);
+            // 批注在绘图层中创建，与输入提示共用规则。
+            Comment comment = drawing.createCellComment(anchor);
+            // 标明批注来源。
+            comment.setAuthor("填写说明");
+            // 富文本格式适配 POI 批注接口。
+            comment.setString(helper.createRichTextString(column.description()));
+            // 将说明挂到现有表头，不变更表头文字。
+            header.setCellComment(comment);
+            if (column.isRequired()) {
+                // 基于原表头样式克隆，保留边框、填充与对齐方式。
+                CellStyle requiredStyle = workbook.createCellStyle();
+                // 避免修改共享样式导致选填列也显示必填色。
+                requiredStyle.cloneStyleFrom(header.getCellStyle());
+                // 必填标题使用红色粗体字体。
+                org.apache.poi.ss.usermodel.Font font = workbook.createFont();
+                // 字体仅服务本次模板必填标识。
+                font.setColor(IndexedColors.RED.getIndex());
+                font.setBold(true);
+                // 字体与原表头其他样式组合。
+                requiredStyle.setFont(font);
+                // 覆盖当前标题样式，文本仍保持原值。
+                header.setCellStyle(requiredStyle);
+                // TRIM 配合整行非空检查：全空行不标色，已开始填写行的空白必填格标色。
+                ConditionalFormattingRule rule = sheet.getSheetConditionalFormatting().createConditionalFormattingRule(
+                        "AND(SUMPRODUCT(LEN(TRIM($A2:$" + lastColumn + "2)))>0,LEN(TRIM(" + letter + "2))=0)");
+                // 实心浅红填充提示必填缺失，不影响输入内容。
+                PatternFormatting pattern = rule.createPatternFormatting();
+                // 实心填充使用前景色，单独设置背景色在部分客户端不可见。
+                pattern.setFillForegroundColor(IndexedColors.ROSE.getIndex());
+                // 显式设置实心模式，使客户端一致显示缺失标记。
+                pattern.setFillPattern(PatternFormatting.SOLID_FOREGROUND);
+                // 相对行引用随覆盖范围逐行计算。
+                sheet.getSheetConditionalFormatting().addConditionalFormatting(
+                        new CellRangeAddress[]{new CellRangeAddress(1, maxRows, index, index)}, rule);
+            }
+        }
+    }
+
+    /**
+     * 模板输入列统一文本格式。
+     * @author Codex
+     * @since 2026/09/17
+     */
+    private static class ImportTextColumnsHandler implements SheetWriteHandler {
+        /** 固定模板字段总数，不为表外列设置格式。 */
+        private final int columnCount;
+
+        /** 记录模板宽度。执行流程：保存列数 -> 建表后设置对应列格式。 */
+        private ImportTextColumnsHandler(int columnCount) {
+            this.columnCount = columnCount;
+        }
+
+        /** 设置默认文本样式。执行流程：创建文本样式 -> 逐列设置默认格式与可读宽度。 */
+        @Override
+        public void afterSheetCreate(WriteWorkbookHolder workbookHolder, WriteSheetHolder sheetHolder) {
+            // 当前工作簿负责创建可复用的单元格样式。
+            Workbook workbook = workbookHolder.getWorkbook();
+            // Excel 的 @ 格式强制后续输入保留文本。
+            CellStyle style = workbook.createCellStyle();
+            // 使用当前工作簿的数据格式注册表，避免依赖外部样式编号。
+            style.setDataFormat(workbook.createDataFormat().getFormat("@"));
+            // 列宽单位为 1/256 字符，保证中文表头及证件号码可见。
+            final int textColumnWidth = 24 * 256;
+            // 每列默认样式适用于下载后新增的数据行。
+            for (int column = 0; column < columnCount; column++) {
+                // 同步设置文本格式与可读列宽。
+                sheetHolder.getSheet().setDefaultColumnStyle(column, style);
+                sheetHolder.getSheet().setColumnWidth(column, textColumnWidth);
+            }
+        }
+    }
+
+    /**
+     * 通用单sheet导出
+     */
+    public static void exportExcel(HttpServletResponse response, String fileName, String sheetName, Class head,Collection<?> data) throws IOException {
+        // 设置下载消息头
+        ResponseUtil.setDownloadFileHeader(response, fileName, null);
+        // 下载
+        FastExcel.write(response.getOutputStream(), head)
+                .autoCloseStream(Boolean.FALSE)
+                .sheet(sheetName)
+                .doWrite(data);
+    }
+
+    /** 统一业务列表导出样式，列宽自适应并保留表头筛选与冻结。 */
+    public static void exportExcelWithAutoWidth(HttpServletResponse response, String fileName,
+                                                String sheetName, Class<?> head, Collection<?> data) throws IOException {
+        ResponseUtil.setDownloadFileHeader(response, fileName, null);
+        int columnCount = (int) java.util.Arrays.stream(head.getDeclaredFields())
+                .filter(field -> field.isAnnotationPresent(cn.idev.excel.annotation.ExcelProperty.class)).count();
+        FastExcel.write(response.getOutputStream(), head)
+                .autoCloseStream(false)
+                .registerWriteHandler(createSystemStyleStrategy())
+                .registerWriteHandler(new SystemAutoWidthHandler())
+                .registerWriteHandler(new SheetWriteHandler() {
+                    @Override
+                    public void afterSheetCreate(WriteWorkbookHolder workbook, WriteSheetHolder holder) {
+                        Sheet sheet = holder.getSheet();
+                        sheet.createFreezePane(0, 1);
+                        sheet.setDefaultRowHeightInPoints(22);
+                        if (columnCount > 0)
+                            sheet.setAutoFilter(new CellRangeAddress(0, data.size(), 0, columnCount - 1));
+                    }
+                })
+                .sheet(sheetName)
+                .doWrite(data);
+    }
+
+    /**
+     * 通用单 sheet水印 导出
+     */
+    public static void exportExcelWithWatermark(HttpServletResponse response, String fileName, String sheetName, Class head,Collection<?> data, String watermarkString) throws IOException {
+        // 设置下载消息头
+        ResponseUtil.setDownloadFileHeader(response, fileName, null);
+        // 水印
+        Watermark watermark = new Watermark(watermarkString);
+        // 一定要inMemory
+        FastExcel.write(response.getOutputStream(), head)
+                .inMemory(true)
+                .sheet(sheetName)
+                .registerWriteHandler(new CustomWaterMarkHandler(watermark))
+                .doWrite(data);
+    }
+
+    /** 带水印并按内容自适应列宽的系统样式导出。 */
+    public static void exportExcelWithWatermarkAndAutoWidth(HttpServletResponse response, String fileName,
+                                                             String sheetName, Class head, Collection<?> data,
+                                                             String watermarkString) throws IOException {
+        ResponseUtil.setDownloadFileHeader(response, fileName, null);
+        Watermark watermark = new Watermark(watermarkString);
+        FastExcel.write(response.getOutputStream(), head)
+                .inMemory(true)
+                .sheet(sheetName)
+                .registerWriteHandler(createSystemStyleStrategy())
+                .registerWriteHandler(new SystemAutoWidthHandler())
+                .registerWriteHandler(new CustomWaterMarkHandler(watermark))
+                .doWrite(data);
+    }
+
+    /** 统一系统导出的表头和正文样式。 */
+    private static HorizontalCellStyleStrategy createSystemStyleStrategy() {
+        WriteFont headFont = new WriteFont();
+        headFont.setFontName("Microsoft YaHei");
+        headFont.setFontHeightInPoints((short) 11);
+        headFont.setBold(Boolean.TRUE);
+
+        WriteCellStyle headStyle = new WriteCellStyle();
+        headStyle.setWriteFont(headFont);
+        headStyle.setFillForegroundColor(IndexedColors.PALE_BLUE.getIndex());
+        headStyle.setFillPatternType(FillPatternType.SOLID_FOREGROUND);
+        headStyle.setHorizontalAlignment(HorizontalAlignment.CENTER);
+        headStyle.setVerticalAlignment(VerticalAlignment.CENTER);
+
+        WriteFont contentFont = new WriteFont();
+        contentFont.setFontName("Microsoft YaHei");
+        contentFont.setFontHeightInPoints((short) 11);
+        WriteCellStyle contentStyle = new WriteCellStyle();
+        contentStyle.setWriteFont(contentFont);
+        contentStyle.setVerticalAlignment(VerticalAlignment.CENTER);
+
+        return new HorizontalCellStyleStrategy(headStyle, contentStyle);
+    }
+
+    /** 按实际内容计算列宽，并将表头调整为系统浅蓝色。 */
+    private static class SystemAutoWidthHandler implements CellWriteHandler {
+        private static final int MAX_COLUMN_WIDTH = 60;
+
+        @Override
+        public void afterCellDispose(CellWriteHandlerContext context) {
+            if (Boolean.TRUE.equals(context.getHead()) && context.getCell().getCellStyle() instanceof XSSFCellStyle style) {
+                style.setFillForegroundColor(new XSSFColor(new Color(230, 244, 255), new DefaultIndexedColorMap()));
+                style.setFillPattern(FillPatternType.SOLID_FOREGROUND);
+            }
+            if (Boolean.TRUE.equals(context.getHead()))
+                context.getCell().getRow().setHeightInPoints(28);
+            Object originalValue = context.getOriginalValue();
+            String text = originalValue == null ? context.getCell().toString() : String.valueOf(originalValue);
+            int displayLength = text.codePoints().map(codePoint -> codePoint > 255 ? 2 : 1).sum();
+            int targetWidth = Math.min(MAX_COLUMN_WIDTH, Math.max(8, displayLength + 4)) * 256;
+            Sheet sheet = context.getWriteSheetHolder().getSheet();
+            if (targetWidth > sheet.getColumnWidth(context.getColumnIndex())) {
+                sheet.setColumnWidth(context.getColumnIndex(), targetWidth);
+            }
+        }
+    }
+
+
+    @Slf4j
+    private static class CustomWaterMarkHandler implements SheetWriteHandler {
+
+        private final Watermark watermark;
+
+        public CustomWaterMarkHandler(Watermark watermark) {
+            this.watermark = watermark;
+        }
+
+        @Override
+        public void afterSheetCreate(WriteWorkbookHolder writeWorkbookHolder, WriteSheetHolder writeSheetHolder) {
+            BufferedImage bufferedImage = createWatermarkImage();
+            XSSFWorkbook workbook = (XSSFWorkbook) writeSheetHolder.getParentWriteWorkbookHolder().getWorkbook();
+            try {
+                // 添加水印的具体操作
+                addWatermarkToSheet(workbook, bufferedImage);
+            } catch (Exception e) {
+                log.error("添加水印出错:", e);
+            }
+
+        }
+
+        /**
+         * 创建水印图片
+         *
+         * @return
+         */
+        private BufferedImage createWatermarkImage() {
+            // 获取水印相关参数
+            Font font = watermark.getFont();
+            int width = watermark.getWidth();
+            int height = watermark.getHeight();
+            Color color = watermark.getColor();
+            String text = watermark.getContent();
+
+            // 创建带有透明背景的 BufferedImage
+            BufferedImage image = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
+            Graphics2D g = image.createGraphics();
+
+            // 设置画笔字体、平滑、颜色
+            g.setFont(font);
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            g.setColor(color);
+
+            // 计算水印位置和角度
+            int y = watermark.getYAxis();
+            int x = watermark.getXAxis();
+            AffineTransform transform = AffineTransform.getRotateInstance(Math.toRadians(-watermark.getAngle()), 0, y);
+            g.setTransform(transform);
+            // 绘制水印文字
+            g.drawString(text, x, y);
+
+            // 释放资源
+            g.dispose();
+
+            return image;
+        }
+
+        private void addWatermarkToSheet(XSSFWorkbook workbook, BufferedImage watermarkImage) {
+            try (ByteArrayOutputStream os = new ByteArrayOutputStream()) {
+                ImageIO.write(watermarkImage, "png", os);
+                int pictureIdx = workbook.addPicture(os.toByteArray(), XSSFWorkbook.PICTURE_TYPE_PNG);
+                XSSFPictureData pictureData = workbook.getAllPictures().get(pictureIdx);
+                for (int i = 0; i < workbook.getNumberOfSheets(); i++) {
+                    // 获取每个Sheet表
+                    XSSFSheet sheet = workbook.getSheetAt(i);
+                    PackagePartName ppn = pictureData.getPackagePart().getPartName();
+                    String relType = XSSFRelation.IMAGES.getRelation();
+                    PackageRelationship pr = sheet.getPackagePart().addRelationship(ppn, TargetMode.INTERNAL, relType, null);
+                    sheet.getCTWorksheet().addNewPicture().setId(pr.getId());
+                }
+            } catch (Exception e) {
+                // 处理ImageIO.write可能抛出的异常
+                log.error("添加水印图片时发生错误", e);
+            }
+        }
+    }
+
+    @Data
+    private static class Watermark {
+
+        public Watermark(String content) {
+            this.content = content;
+            init();
+        }
+
+        public Watermark(String content, Color color, Font font, double angle) {
+            this.content = content;
+            this.color = color;
+            this.font = font;
+            this.angle = angle;
+            init();
+        }
+
+        /**
+         * 根据水印内容长度自适应水印图片大小，简单的三角函数
+         */
+        private void init() {
+            FontMetrics fontMetrics = new JLabel().getFontMetrics(this.font);
+            int stringWidth = fontMetrics.stringWidth(this.content);
+            int charWidth = fontMetrics.charWidth('A');
+            this.width = (int) Math.abs(stringWidth * Math.cos(Math.toRadians(this.angle))) + 5 * charWidth;
+            this.height = (int) Math.abs(stringWidth * Math.sin(Math.toRadians(this.angle))) + 5 * charWidth;
+            this.yAxis = this.height;
+            this.xAxis = charWidth;
+        }
+
+        /**
+         * 水印内容
+         */
+        private String content;
+
+        /**
+         * 画笔颜色
+         */
+        private Color color = new Color(239,239,239);
+
+        /**
+         * 字体样式
+         */
+        private Font font = new Font("Microsoft YaHei", Font.BOLD, 26);
+
+        /**
+         * 水印宽度
+         */
+        private int width;
+
+        /**
+         * 水印高度
+         */
+        private int height;
+
+        /**
+         * 倾斜角度，非弧度制
+         */
+        private double angle = 25;
+
+        /**
+         * 字体的y轴位置
+         */
+        private int yAxis = 50;
+
+        /**
+         * 字体的X轴位置
+         */
+        private int xAxis;
+
+        /**
+         * 水平倾斜度
+         */
+        private double shearX = 0.1;
+
+        /**
+         * 垂直倾斜度
+         */
+        private double shearY = -0.26;
+    }
+
+    /**
+     * 输出固定模板的多工作表文件，先完整生成再设置响应，避免业务错误成为损坏文件。
+     * 执行流程：步骤一 -> 构建完整文件 -> 步骤二 -> 复用下载头 -> 步骤三 -> 写入响应流。
+     * @param response 下载响应
+     * @param fileName 带扩展名的文件名
+     * @param templatePath 固定类路径模板
+     * @param sheets 各表的文本及样式填充数据
+     * @throws IOException 模板或响应读写失败
+     */
+    public static void exportTemplate(HttpServletResponse response, String fileName, String templatePath,
+                                      List<ExcelTemplateSheetBO> sheets) throws IOException {
+        // 文件在设置下载响应前完整生成，校验及IO失败继续沿用统一错误链。
+        byte[] bytes = buildTemplateWorkbook(templatePath, sheets);
+        // 沿用统一文件名及Content-Disposition约定。
+        ResponseUtil.setDownloadFileHeader(response, fileName, null);
+        // 明确XLSX媒体类型，供下载拦截器区分JSON业务错误。
+        response.setContentType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+        // 不主动关闭容器管理的响应流。
+        response.getOutputStream().write(bytes);
+    }
+
+    /**
+     * 从固定模板复制工作表，仅写文本，保留可编辑单元格及打印版式。
+     * 执行流程：步骤一 -> 打开模板 -> 步骤二 -> 克隆各表并写值 ->
+     * 步骤三 -> 移除源模板并输出字节；缺模板、空工作表或非法坐标立即失败。
+     * @param templatePath 固定类路径模板
+     * @param sheets 按输出顺序排列的文本模型
+     * @return 完整XLSX字节
+     * @throws IOException 模板不存在或文件生成失败
+     */
+    public static byte[] buildTemplateWorkbook(String templatePath, List<ExcelTemplateSheetBO> sheets) throws IOException {
+        if (sheets == null || sheets.isEmpty()) {
+            // 空内容不得返回伪成功文件。
+            throw templateFailure("导出工作表不能为空");
+        }
+        // 模板由服务端常量指定，不允许客户端路径注入。
+        try (InputStream input = ExcelUtil.class.getResourceAsStream(templatePath)) {
+            if (input == null) {
+                throw templateFailure("导出模板不存在");
+            }
+            // 每次请求独立工作簿，避免并发导出覆盖单元格。
+            try (XSSFWorkbook workbook = new XSSFWorkbook(input); ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+                // 仅克隆首张固定模板；模板不包含业务数据。
+                XSSFSheet source = workbook.getSheetAt(0);
+                // 克隆工作表不会自动复制所有工作簿级打印名称，显式保留范围。
+                String printArea = workbook.getPrintArea(0);
+                // 灰底按源样式复用，避免31列逐格创建大量样式。
+                Map<Short, CellStyle> disabledStyles = new HashMap<>();
+                for (ExcelTemplateSheetBO data : sheets) {
+                    // 克隆保留合并格、列宽、行高及边框。
+                    XSSFSheet sheet = workbook.cloneSheet(0, data.getName());
+                    if (printArea != null) {
+                        // 单模板打印区域采用固定连续范围，无动态外部引用。
+                        workbook.setPrintArea(workbook.getSheetIndex(sheet), printArea.substring(printArea.indexOf('!') + 1));
+                    }
+                    // 模板有重复标题时一并保留；单页模板为空时不追加标题。
+                    sheet.setRepeatingRows(source.getRepeatingRows());
+                    if (source.getCTWorksheet().isSetPageSetup()) {
+                        // POI克隆会清除pageSetup，恢复模板纸张、方向及单页缩放，防止导出后打印失真。
+                        CTPageSetup pageSetup = (CTPageSetup) source.getCTWorksheet().getPageSetup().copy();
+                        if (pageSetup.isSetId()) {
+                            // 不携带源工作表的本地打印机关系，避免引用未克隆的设备设置。
+                            pageSetup.unsetId();
+                        }
+                        // 使用独立副本恢复当前月份，不修改源模板及其他月份。
+                        sheet.getCTWorksheet().setPageSetup(pageSetup);
+                    }
+                    for (ExcelTemplateCellBO value : data.getCells()) {
+                        // 坐标必须指向现有模板单元格，禁止错位扩展报表。
+                        Row row = sheet.getRow(value.getRow());
+                        // 仅填充已定义的位置，保护标准表结构。
+                        Cell cell = row == null ? null : row.getCell(value.getColumn());
+                        if (cell == null) {
+                            throw templateFailure("导出单元格不在模板范围内");
+                        }
+                        // 清除潜在公式后按字符串写入，姓名等外部文本不会被执行。
+                        cell.setBlank();
+                        cell.setCellValue(value.getText());
+                        if (value.isDisabled()) {
+                            // 通过源样式编号缓存禁用样式，保留原边框和字体。
+                            short styleIndex = cell.getCellStyle().getIndex();
+                            // 同源样式共用一个灰底副本。
+                            CellStyle disabled = disabledStyles.get(styleIndex);
+                            if (disabled == null) {
+                                // 克隆再修改，避免普通有效日期同时变灰。
+                                disabled = workbook.createCellStyle();
+                                disabled.cloneStyleFrom(cell.getCellStyle());
+                                disabled.setFillForegroundColor(IndexedColors.GREY_25_PERCENT.getIndex());
+                                disabled.setFillPattern(FillPatternType.SOLID_FOREGROUND);
+                                disabledStyles.put(styleIndex, disabled);
+                            }
+                            // 无效日期已由业务写入不可填写斜线。
+                            cell.setCellStyle(disabled);
+                        }
+                    }
+                }
+                // 删除无业务值的源模板，只保留各自然月工作表。
+                workbook.removeSheetAt(0);
+                // 首月作为打开文件时默认选中的工作表。
+                workbook.setActiveSheet(0);
+                // 完整序列化后才能交给响应流。
+                workbook.write(output);
+                return output.toByteArray();
+            }
+        }
+    }
+
+    /**
+     * 构造模板失败异常，日志不包含任何业务单元格。
+     * 执行流程：步骤一 -> 构造IO异常 -> 步骤二 -> 记录模板失败类型并返回。
+     * @param message 不含敏感数据的失败说明
+     * @return 模板异常
+     */
+    private static IOException templateFailure(String message) {
+        // 只保存固定错误描述，不包含身份证或文件二进制。
+        IOException exception = new IOException(message);
+        // 公共工具不直接调用错误日志DAO，继续传播给统一异常链。
+        log.error("模板导出 - 生成失败, reason: {}", message, exception);
+        return exception;
+    }
+}

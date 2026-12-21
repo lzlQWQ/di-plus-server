@@ -1,0 +1,23 @@
+package ${packageName};
+
+import lombok.AllArgsConstructor;
+import lombok.Getter;
+import com.diluxue.diplus.base.common.enumeration.BaseEnum;
+
+/**
+ * ${enumDesc}
+ *
+ * @author ${basic.backendAuthor}
+ * @date 2026-08-19
+ */
+
+@AllArgsConstructor
+@Getter
+public enum ${enumName} implements BaseEnum {
+
+    ;
+
+    private final ${enumJavaType} value;
+
+    private final String desc;
+}

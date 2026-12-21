@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.system.department.dao.DepartmentDao">
+
+    <select id="listAll" resultType="com.diluxue.diplus.boot.module.system.department.domain.vo.DepartmentVO">
+        SELECT
+            d.id,
+            d.department_name,
+            d.parent_id,
+            d.sort,
+            d.manager_id,
+            u.real_name AS manager_name,
+            d.remark,
+            d.create_time,
+            d.update_time
+        FROM department d
+        LEFT JOIN `user` u ON u.id = d.manager_id AND u.deleted = 0
+        WHERE d.deleted = 0
+        ORDER BY d.sort ASC, d.id ASC
+    </select>
+
+    <select id="selectDetailById" resultType="com.diluxue.diplus.boot.module.system.department.domain.vo.DepartmentVO">
+        SELECT
+            d.id,
+            d.department_name,
+            d.parent_id,
+            d.sort,
+            d.manager_id,
+            u.real_name AS manager_name,
+            d.remark,
+            d.create_time,
+            d.update_time
+        FROM department d
+        LEFT JOIN `user` u ON u.id = d.manager_id AND u.deleted = 0
+        WHERE d.id = #{id}
+          AND d.deleted = 0
+    </select>
+
+    <select id="countChildren" resultType="long">
+        SELECT COUNT(1)
+        FROM department
+        WHERE parent_id = #{parentId}
+          AND deleted = 0
+    </select>
+
+    <select id="countUsersByDepartmentId" resultType="long">
+        SELECT COUNT(1)
+        FROM `user`
+        WHERE department_id = #{departmentId}
+          AND deleted = 0
+    </select>
+
+</mapper>

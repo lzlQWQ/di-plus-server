@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.base.module.support.datachangelog.dao.DataChangeLogDao">
+
+    <sql id="dataChangeLogColumns">
+        id, target_data_id, business_type, target_data_name, change_action, source_type,
+        request_id, trace_id, source_app, occur_time, ip_chain, client_type,
+        server_instance, url, route_path, method, handler, operation, change_detail,
+        change_summary, before_data, after_data, extension_data, operator_user_id,
+        operator_user_type, operator_user_name, user_agent, client_ip, client_ip_region, create_time
+    </sql>
+
+    <resultMap id="dataChangeLogVoMap" type="com.diluxue.diplus.base.module.support.datachangelog.domain.vo.DataChangeLogVO" autoMapping="true">
+        <result column="change_detail" property="changeDetail" typeHandler="com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler"/>
+    </resultMap>
+
+    <select id="selectRecord"
+            resultMap="dataChangeLogVoMap">
+        SELECT <include refid="dataChangeLogColumns"/>
+        FROM data_change_log
+        WHERE business_type = #{dataType}
+          AND target_data_id = #{dataId}
+          AND deleted = 0
+    </select>
+
+    <select id="queryPage" resultMap="dataChangeLogVoMap">
+        SELECT <include refid="dataChangeLogColumns"/> FROM data_change_log
+        <where>
+            deleted = 0
+            <if test="query.businessType != null">
+                AND business_type = #{query.businessType}
+            </if>
+            <if test="query.targetDataId != null">
+                AND target_data_id = #{query.targetDataId}
+            </if>
+            <if test="query.keywords != null and query.keywords != ''">
+                AND INSTR(change_summary, #{query.keywords})
+            </if>
+            <if test="query.operatorUserId != null">AND operator_user_id = #{query.operatorUserId}</if>
+            <if test="query.operatorUserName != null and query.operatorUserName != ''">AND INSTR(operator_user_name, #{query.operatorUserName})</if>
+            <if test="query.changeAction != null">AND change_action = #{query.changeAction}</if>
+            <if test="query.sourceType != null">AND source_type = #{query.sourceType}</if>
+            <if test="query.requestId != null and query.requestId != ''">AND request_id = #{query.requestId}</if>
+            <if test="query.startDate != null">AND ((occur_time &gt;= #{query.startDate}) OR (occur_time IS NULL AND create_time &gt;= #{query.startDate}))</if>
+            <if test="query.endDate != null">AND ((occur_time &lt; DATE_ADD(#{query.endDate}, INTERVAL 1 DAY)) OR (occur_time IS NULL AND create_time &lt; DATE_ADD(#{query.endDate}, INTERVAL 1 DAY)))</if>
+        </where>
+        <if test="query.sortItemList == null or query.sortItemList.size == 0">
+            ORDER BY COALESCE(occur_time, create_time) DESC, id DESC
+        </if>
+    </select>
+
+    <select id="queryExport" resultMap="dataChangeLogVoMap">
+        SELECT <include refid="dataChangeLogColumns"/> FROM data_change_log
+        <where>
+            deleted = 0
+            <if test="query.businessType != null">AND business_type = #{query.businessType}</if>
+            <if test="query.targetDataId != null">AND target_data_id = #{query.targetDataId}</if>
+            <if test="query.keywords != null and query.keywords != ''">AND INSTR(change_summary, #{query.keywords})</if>
+            <if test="query.operatorUserId != null">AND operator_user_id = #{query.operatorUserId}</if>
+            <if test="query.operatorUserName != null and query.operatorUserName != ''">AND INSTR(operator_user_name, #{query.operatorUserName})</if>
+            <if test="query.changeAction != null">AND change_action = #{query.changeAction}</if>
+            <if test="query.sourceType != null">AND source_type = #{query.sourceType}</if>
+            <if test="query.requestId != null and query.requestId != ''">AND request_id = #{query.requestId}</if>
+            <if test="query.startDate != null">AND ((occur_time &gt;= #{query.startDate}) OR (occur_time IS NULL AND create_time &gt;= #{query.startDate}))</if>
+            <if test="query.endDate != null">AND ((occur_time &lt; DATE_ADD(#{query.endDate}, INTERVAL 1 DAY)) OR (occur_time IS NULL AND create_time &lt; DATE_ADD(#{query.endDate}, INTERVAL 1 DAY)))</if>
+        </where>
+        ORDER BY COALESCE(occur_time, create_time) DESC
+        LIMIT 10001
+    </select>
+</mapper>

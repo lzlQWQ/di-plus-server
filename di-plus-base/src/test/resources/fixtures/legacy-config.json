@@ -1,0 +1,7 @@
+{
+  // 历史数据可能包含注释和尾随逗号
+  basic: {
+    moduleName: 'legacy-module',
+    frontDate: '2026-08-20 13:14:15',
+  },
+}
