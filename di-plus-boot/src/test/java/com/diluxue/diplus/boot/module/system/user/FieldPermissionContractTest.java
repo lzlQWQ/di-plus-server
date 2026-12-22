@@ -96,7 +96,9 @@ class FieldPermissionContractTest {
      */
     @Test
     void registersExactFifteenSystemUserFieldsWithTenEditableAndFiveReadOnly() {
-        List<FieldAccess.Definition> catalog = fieldAccess.catalog();
+        // 员工字段断言只针对员工资源，产品字段由产品契约测试覆盖
+        List<FieldAccess.Definition> catalog = fieldAccess.catalog().stream()
+                .filter(field -> "systemUser".equals(field.resourceCode())).toList();
         assertEquals(15, catalog.size());
 
         Map<String, FieldAccess.Definition> byCode = catalog.stream()

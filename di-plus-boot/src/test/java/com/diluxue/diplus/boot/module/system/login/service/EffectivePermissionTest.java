@@ -226,7 +226,10 @@ class EffectivePermissionTest {
         assertEquals(List.of(107L), permission.getMenuIdList());
         assertEquals(List.of("system:user:query"), permission.getPermissionList());
         // 无角色时角色侧全部未设补本人（0），与个人指定部门（3: [30]）独立并存
-        assertEquals(2, permission.getDataScopeItemList().size());
+        assertEquals(DataScopeTypeEnum.values().length + 1, permission.getDataScopeItemList().size());
+        // 员工范围以外的产品业务保持默认本人，不得继承员工指定部门
+        assertTrue(permission.getDataScopeItemList().stream().skip(2)
+                .allMatch(rule -> DataScopeViewTypeEnum.ME.getValue().equals(rule.getViewType())));
         assertEquals(DataScopeViewTypeEnum.ME.getValue(), permission.getDataScopeItemList().get(0).getViewType());
         assertEquals(DataScopeViewTypeEnum.CUSTOM_DEPARTMENTS.getValue(), permission.getDataScopeItemList().get(1).getViewType());
         assertEquals(List.of(30L), permission.getDataScopeItemList().get(1).getDepartmentIds());
@@ -315,7 +318,10 @@ class EffectivePermissionTest {
         assertEquals(List.of("system:user:query", "system:user:list", "system:user:update"),
                 beforePositionChange.getPermissionList());
         // 角色已设 DEPARTMENT 且个人未设，因此只有 DEPARTMENT，不补 ME
-        assertEquals(1, beforePositionChange.getDataScopeItemList().size());
+        assertEquals(DataScopeTypeEnum.values().length, beforePositionChange.getDataScopeItemList().size());
+        // 员工部门授权不得放大其他资源权限
+        assertTrue(beforePositionChange.getDataScopeItemList().stream().skip(1)
+                .allMatch(rule -> DataScopeViewTypeEnum.ME.getValue().equals(rule.getViewType())));
         assertEquals(DataScopeViewTypeEnum.DEPARTMENT.getValue(),
                 beforePositionChange.getDataScopeItemList().get(0).getViewType());
         // 字段并集去重：phone 可查可改，remark 仅查，nickname 虽有脏 EDIT 但受只读声明限制仍为 canEdit=false
@@ -334,7 +340,7 @@ class EffectivePermissionTest {
         List<MenuVO> builtMenus = loginManager.buildLoginMenus(beforePositionChange);
         assertEquals(List.of(1L, 4L, 107L, 109L), builtMenus.stream().map(MenuVO::getId).toList());
 
-        // 超级管理员：全量菜单、ALL 范围、15 项字段全可查且仅 10 项可写
+        // 超级管理员：全量菜单、ALL 范围、全量可查，其中员工 15 项字段仅 10 项可写
         UserEntity superAdmin = UserEntity.builder()
                 .id(1L).departmentId(1L).administratorFlag(true).disabledFlag(false).deleted(0).build();
         when(userService.getById(1L)).thenReturn(superAdmin);
@@ -343,9 +349,16 @@ class EffectivePermissionTest {
         UserPermission adminPerm = loginManager.resolveUserPermission(1L);
         assertEquals(List.of(4L, 107L, 109L), adminPerm.getMenuIdList());
         assertEquals(DataScopeViewTypeEnum.ALL.getValue(), adminPerm.getDataScopeItemList().get(0).getViewType());
-        assertEquals(15, adminPerm.getFieldPermissions().size());
-        assertEquals(10, adminPerm.getFieldPermissions().stream().filter(UserPermission.FieldGrant::getCanEdit).count());
-        assertEquals(5, adminPerm.getFieldPermissions().stream().filter(g -> !g.getCanEdit()).count());
+        // 超管权限覆盖完整的注册表，且可编辑项只取自目录声明
+        assertEquals(fieldAccess.catalog().size(), adminPerm.getFieldPermissions().size());
+        assertEquals(fieldAccess.catalog().stream().filter(FieldAccess.Definition::editable).count(),
+                adminPerm.getFieldPermissions().stream().filter(UserPermission.FieldGrant::getCanEdit).count());
+        // 原有员工可编辑项及只读项数量保持不变
+        var employeeGrants = adminPerm.getFieldPermissions().stream()
+                .filter(grant -> "systemUser".equals(grant.getResourceCode())).toList();
+        assertEquals(15, employeeGrants.size());
+        assertEquals(10, employeeGrants.stream().filter(UserPermission.FieldGrant::getCanEdit).count());
+        assertEquals(5, employeeGrants.stream().filter(g -> !g.getCanEdit()).count());
 
         // 读取失败（返回 null）必须中止，不能静默降级为空权限
         when(userDirectPermissionDao.listByUser(20L, false)).thenReturn(null);

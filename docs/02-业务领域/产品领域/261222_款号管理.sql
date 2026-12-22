@@ -1,6 +1,6 @@
--- 产品领域 · 款号管理（17 张设计表，MySQL 8.0.16 及以上）
+-- 产品领域 · 款号管理（17 张表，MySQL 8.0.16 及以上）
 -- 作者：lzl
--- 审阅稿；目标库 di_plus。建表前核对库名和同名表，不可重复执行。
+-- 存量库建表增量；目标库 di_plus。建表前核对库名和同名表，不可重复执行。
 
 CREATE TABLE `product_category` (
   `id` bigint(20) unsigned NOT NULL COMMENT '主键 ID',
@@ -13,6 +13,7 @@ CREATE TABLE `product_category` (
   `name_ja` varchar(200) DEFAULT NULL COMMENT '日文名',
   `sort_order` int unsigned NOT NULL DEFAULT 0 COMMENT '排序号',
   `remark` varchar(1000) DEFAULT NULL COMMENT '备注',
+  `department_id` bigint(20) unsigned NOT NULL COMMENT '建档部门 ID',
   `version` int unsigned NOT NULL DEFAULT 0 COMMENT '乐观锁版本号',
   `deleted` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '删除状态',
   `create_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '创建人',
@@ -20,6 +21,8 @@ CREATE TABLE `product_category` (
   `update_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '更新人',
   `update_time` datetime DEFAULT NULL COMMENT '更新时间',
   PRIMARY KEY (`id`),
+  KEY `idx_department` (`department_id`, `deleted`),
+  KEY `idx_creator` (`create_by`, `deleted`),
   UNIQUE KEY `uk_code` (`code`),
   KEY `idx_parent_sort` (`parent_id`, `sort_order`),
   CONSTRAINT `ck_product_category_deleted` CHECK (deleted IN (0, 1))
@@ -31,6 +34,7 @@ CREATE TABLE `product_style` (
   `name` varchar(160) NOT NULL COMMENT '风格名称',
   `work_minutes` decimal(18,4) unsigned DEFAULT NULL COMMENT '参考工时（分钟/件）',
   `remark` varchar(1000) DEFAULT NULL COMMENT '备注',
+  `department_id` bigint(20) unsigned NOT NULL COMMENT '建档部门 ID',
   `version` int unsigned NOT NULL DEFAULT 0 COMMENT '乐观锁版本号',
   `deleted` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '删除状态',
   `create_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '创建人',
@@ -38,6 +42,8 @@ CREATE TABLE `product_style` (
   `update_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '更新人',
   `update_time` datetime DEFAULT NULL COMMENT '更新时间',
   PRIMARY KEY (`id`),
+  KEY `idx_department` (`department_id`, `deleted`),
+  KEY `idx_creator` (`create_by`, `deleted`),
   UNIQUE KEY `uk_name` (`name`),
   CONSTRAINT `ck_product_style_deleted` CHECK (deleted IN (0, 1))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs COMMENT='款号管理模块：款式风格';
@@ -55,6 +61,7 @@ CREATE TABLE `product_brand` (
   `gross_margin_rate` decimal(7,4) unsigned DEFAULT NULL COMMENT '目标毛利率（%）',
   `remark` varchar(1000) DEFAULT NULL COMMENT '备注',
   `disabled_flag` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '停用状态',
+  `department_id` bigint(20) unsigned NOT NULL COMMENT '建档部门 ID',
   `version` int unsigned NOT NULL DEFAULT 0 COMMENT '乐观锁版本号',
   `deleted` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '删除状态',
   `create_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '创建人',
@@ -62,6 +69,8 @@ CREATE TABLE `product_brand` (
   `update_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '更新人',
   `update_time` datetime DEFAULT NULL COMMENT '更新时间',
   PRIMARY KEY (`id`),
+  KEY `idx_department` (`department_id`, `deleted`),
+  KEY `idx_creator` (`create_by`, `deleted`),
   UNIQUE KEY `uk_code` (`code`),
   KEY `idx_name` (`name`),
   CONSTRAINT `ck_product_brand_margin` CHECK (gross_margin_rate <= 100),
@@ -82,6 +91,7 @@ CREATE TABLE `product_color_category` (
   `name_ja` varchar(200) DEFAULT NULL COMMENT '日文名',
   `thread_flag` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '线色分类标记',
   `sort_order` int unsigned NOT NULL DEFAULT 0 COMMENT '排序号',
+  `department_id` bigint(20) unsigned NOT NULL COMMENT '建档部门 ID',
   `version` int unsigned NOT NULL DEFAULT 0 COMMENT '乐观锁版本号',
   `deleted` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '删除状态',
   `create_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '创建人',
@@ -89,6 +99,8 @@ CREATE TABLE `product_color_category` (
   `update_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '更新人',
   `update_time` datetime DEFAULT NULL COMMENT '更新时间',
   PRIMARY KEY (`id`),
+  KEY `idx_department` (`department_id`, `deleted`),
+  KEY `idx_creator` (`create_by`, `deleted`),
   UNIQUE KEY `uk_code` (`code`),
   KEY `idx_parent_sort` (`parent_id`, `sort_order`),
   CONSTRAINT `ck_product_color_category_thread_flag` CHECK (thread_flag IN (0, 1)),
@@ -115,6 +127,7 @@ CREATE TABLE `product_color` (
   `approved_by` bigint(20) unsigned DEFAULT NULL COMMENT '审核人 ID',
   `approved_time` datetime DEFAULT NULL COMMENT '审核时间',
   `disabled_flag` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '停用状态',
+  `department_id` bigint(20) unsigned NOT NULL COMMENT '建档部门 ID',
   `version` int unsigned NOT NULL DEFAULT 0 COMMENT '乐观锁版本号',
   `deleted` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '删除状态',
   `create_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '创建人',
@@ -122,6 +135,8 @@ CREATE TABLE `product_color` (
   `update_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '更新人',
   `update_time` datetime DEFAULT NULL COMMENT '更新时间',
   PRIMARY KEY (`id`),
+  KEY `idx_department` (`department_id`, `deleted`),
+  KEY `idx_creator` (`create_by`, `deleted`),
   UNIQUE KEY `uk_code` (`code`),
   KEY `idx_category_sort` (`category_id`, `sort_order`),
   KEY `idx_pick` (`disabled_flag`, `approved_flag`, `common_flag`, `sort_order`),
@@ -142,6 +157,7 @@ CREATE TABLE `product_size_group` (
   `name` varchar(160) NOT NULL COMMENT '组名称',
   `sort_order` int unsigned NOT NULL DEFAULT 0 COMMENT '排序号',
   `disabled_flag` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '停用状态',
+  `department_id` bigint(20) unsigned NOT NULL COMMENT '建档部门 ID',
   `version` int unsigned NOT NULL DEFAULT 0 COMMENT '乐观锁版本号',
   `deleted` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '删除状态',
   `create_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '创建人',
@@ -149,6 +165,8 @@ CREATE TABLE `product_size_group` (
   `update_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '更新人',
   `update_time` datetime DEFAULT NULL COMMENT '更新时间',
   PRIMARY KEY (`id`),
+  KEY `idx_department` (`department_id`, `deleted`),
+  KEY `idx_creator` (`create_by`, `deleted`),
   UNIQUE KEY `uk_code` (`code`),
   CONSTRAINT `ck_product_size_group_disabled_flag` CHECK (disabled_flag IN (0, 1)),
   CONSTRAINT `ck_product_size_group_deleted` CHECK (deleted IN (0, 1))
@@ -170,6 +188,7 @@ CREATE TABLE `product_size` (
   `model_4` varchar(100) DEFAULT NULL COMMENT '型号 4',
   `sort_order` int unsigned NOT NULL DEFAULT 0 COMMENT '排序号',
   `disabled_flag` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '停用状态',
+  `department_id` bigint(20) unsigned NOT NULL COMMENT '建档部门 ID',
   `version` int unsigned NOT NULL DEFAULT 0 COMMENT '乐观锁版本号',
   `deleted` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '删除状态',
   `create_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '创建人',
@@ -177,6 +196,8 @@ CREATE TABLE `product_size` (
   `update_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '更新人',
   `update_time` datetime DEFAULT NULL COMMENT '更新时间',
   PRIMARY KEY (`id`),
+  KEY `idx_department` (`department_id`, `deleted`),
+  KEY `idx_creator` (`create_by`, `deleted`),
   UNIQUE KEY `uk_group_code` (`group_id`, `code`),
   KEY `idx_group_sort` (`group_id`, `sort_order`),
   CONSTRAINT `ck_product_size_disabled_flag` CHECK (disabled_flag IN (0, 1)),
@@ -234,6 +255,7 @@ CREATE TABLE `product_item` (
   `development_price` decimal(18,4) unsigned DEFAULT NULL COMMENT '开发核价（元，手填）',
   `bulk_price` decimal(18,4) unsigned DEFAULT NULL COMMENT '大货核价（元，手填）',
   `disabled_flag` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '停用状态',
+  `department_id` bigint(20) unsigned NOT NULL COMMENT '建档部门 ID',
   `version` int unsigned NOT NULL DEFAULT 0 COMMENT '乐观锁版本号',
   `deleted` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '删除状态',
   `create_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '创建人',
