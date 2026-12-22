@@ -86,9 +86,9 @@ public interface ProductItemDao extends BaseMapper<ProductItemEntity> {
      *
      * @param id 目标主键
      * @param scope 当前范围主体的记录权限
-     * @return 命中记录，未命中时返回空结果
+     * @return 停用标志，记录不可见或已删除时返回空
      */
-    Long lockBrand(@Param("id") Long id,
+    Boolean lockBrandDisabled(@Param("id") Long id,
             @Param("scope") ResolvedDataScope scope);
 
     /**
