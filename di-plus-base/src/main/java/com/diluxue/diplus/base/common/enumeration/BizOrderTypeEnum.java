@@ -17,7 +17,10 @@ import java.util.Set;
 public enum BizOrderTypeEnum {
 
     /** 通用编号，供支撑能力生成独立业务标识。 */
-    GENERAL("GN");
+    GENERAL("GN"),
+
+    /** 货品规格条码，仅在首次生成对应组合时分配。 */
+    PRODUCT_SKU("SK");
 
     /** 业务工单前缀的固定长度。 */
     private static final int PREFIX_LENGTH = 2;

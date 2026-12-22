@@ -1,0 +1,250 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao">
+
+    <!-- 范围主体统一用别名 p，只有显式全部才不附加条件。 -->
+    <sql id="scope">
+        <choose>
+            <when test="scope != null and scope.kind != null and scope.kind.name() == 'ALL'"/>
+            <when test="scope != null and scope.kind != null and scope.kind.name() == 'SELF' and scope.userId != null">
+                AND p.create_by = #{scope.userId}
+            </when>
+            <when test="scope != null and scope.kind != null and scope.departmentIds != null and !scope.departmentIds.isEmpty()
+                and (scope.kind.name() == 'DEPARTMENTS' or (scope.kind.name() == 'SELF_OR_DEPARTMENTS' and scope.userId != null))">
+                AND (p.department_id IN
+                <foreach collection="scope.departmentIds" item="dep" open="(" close=")" separator=",">#{dep}</foreach>
+                <if test="scope.kind.name() == 'SELF_OR_DEPARTMENTS'">OR p.create_by = #{scope.userId}</if>)
+            </when>
+            <otherwise>AND 1 = 0</otherwise>
+        </choose>
+    </sql>
+
+    <!-- 仅公开独立款与套装，条码搜索同样限定归属 -->
+    <select id="queryPage" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemVO">
+        SELECT p.* FROM product_item p
+        WHERE p.deleted = 0 AND p.owner_set_id IS NULL
+        <include refid="scope"/>
+        <if test="q.keyword != null and q.keyword != ''">
+            AND (INSTR(p.code, #{q.keyword}) OR INSTR(p.name, #{q.keyword}))
+        </if>
+        <if test="q.categoryId != null">AND p.category_id = #{q.categoryId}</if>
+        <if test="q.styleId != null">AND p.style_id = #{q.styleId}</if>
+        <if test="q.sizeGroupId != null">AND p.size_group_id = #{q.sizeGroupId}</if>
+        <if test="q.disabledFlag != null">AND p.disabled_flag = #{q.disabledFlag}</if>
+        <if test="q.setFlag != null">AND p.set_flag = #{q.setFlag}</if>
+        <if test="q.brandId != null">
+            AND EXISTS (SELECT 1 FROM product_item_brand b
+                WHERE b.item_id = p.id AND b.deleted = 0 AND b.brand_id = #{q.brandId})
+        </if>
+        <if test="q.barcode != null and q.barcode != ''">
+            AND EXISTS (SELECT 1 FROM product_sku s
+                WHERE s.item_id = p.id AND s.deleted = 0 AND s.barcode = #{q.barcode})
+        </if>
+        ORDER BY p.create_time DESC, p.id DESC
+    </select>
+
+    <!-- 按主键升序锁定本次涉及的款号，部门或本人范围缺失时拒绝 -->
+    <select id="lockItems" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity">
+        SELECT p.* FROM product_item p
+        WHERE p.deleted = 0 AND p.id IN <foreach collection="ids" item="key" open="(" close=")" separator=",">#{key}</foreach>
+        <include refid="scope"/>
+        ORDER BY p.id FOR UPDATE
+    </select>
+
+    <!-- 检查引用的分类归属和有效性并锁定 -->
+    <select id="lockCategory" resultType="Long">
+        SELECT p.id FROM product_category p
+        WHERE p.deleted = 0 AND p.id = #{id}
+        <include refid="scope"/> FOR UPDATE
+    </select>
+
+    <!-- 检查引用的风格归属和有效性并锁定 -->
+    <select id="lockStyle" resultType="Long">
+        SELECT p.id FROM product_style p
+        WHERE p.deleted = 0 AND p.id = #{id}
+        <include refid="scope"/> FOR UPDATE
+    </select>
+
+    <!-- 检查引用的尺码组归属和有效性并锁定 -->
+    <select id="lockSizeGroup" resultType="Long">
+        SELECT p.id FROM product_size_group p
+        WHERE p.deleted = 0 AND p.id = #{id} AND p.disabled_flag = 0
+        <include refid="scope"/> FOR UPDATE
+    </select>
+
+    <!-- 检查引用的品牌归属和有效性并锁定 -->
+    <select id="lockBrand" resultType="Long">
+        SELECT p.id FROM product_brand p
+        WHERE p.deleted = 0 AND p.id = #{id} AND p.disabled_flag = 0
+        <include refid="scope"/> FOR UPDATE
+    </select>
+
+    <!-- 检查引用的来源尺码归属和有效性并锁定 -->
+    <select id="lockSize" resultType="Long">
+        SELECT p.id FROM product_size p
+        WHERE p.deleted = 0 AND p.id = #{id} AND p.disabled_flag = 0 AND p.group_id = #{groupId}
+        <include refid="scope"/> FOR UPDATE
+    </select>
+
+    <!-- 检查引用的标准色归属和有效性并锁定 -->
+    <select id="lockColor" resultType="Long">
+        SELECT p.id FROM product_color p
+        WHERE p.deleted = 0 AND p.id = #{id} AND p.approved_flag = 1 AND p.disabled_flag = 0
+        <include refid="scope"/> FOR UPDATE
+    </select>
+
+    <!-- 按品牌自身范围查询授权回显 -->
+    <select id="queryBrandNames" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemBrandVO">
+        SELECT p.id AS brand_id, p.name AS brand_name FROM product_brand p
+        WHERE p.deleted = 0 AND p.id IN <foreach collection="ids" item="key" open="(" close=")" separator=",">#{key}</foreach>
+        <include refid="scope"/>
+    </select>
+
+    <!-- 已锁定的范围内款号再按规格主键加锁，防止并发切换状态 -->
+    <select id="lockSkus" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductSkuEntity">
+        SELECT s.* FROM product_sku s JOIN product_item p ON p.id = s.item_id AND p.deleted = 0
+        WHERE s.deleted = 0 AND p.id IN <foreach collection="ids" item="key" open="(" close=")" separator=",">#{key}</foreach>
+        <include refid="scope"/> ORDER BY s.id FOR UPDATE
+    </select>
+
+    <!-- 全局依赖检查，只返回是否被已启用套装使用，不暴露他人档案 -->
+    <select id="inEnabledSet" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1 FROM product_set_sku m
+            JOIN product_sku s ON m.set_sku_id = s.id AND s.deleted = 0
+            WHERE m.deleted = 0 AND m.child_sku_id = #{id} AND s.disabled_flag = 0
+        )
+    </select>
+
+    <!-- 版本化删除无下游使用的款号 -->
+    <update id="retireItem">
+        UPDATE product_item p
+        SET deleted = 1, version = version + 1, update_by = #{actor}, update_time = #{now}
+        WHERE p.id = #{id} AND p.deleted = 0 AND p.version = #{version}
+        <include refid="scope"/>
+    </update>
+
+    <!-- 按状态读取款号品牌明细，恢复时显式查找历史唯一键 -->
+    <select id="readBrands" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemBrandEntity">
+        SELECT d.* FROM product_item_brand d
+         JOIN product_item p ON p.id = d.item_id
+        WHERE d.item_id = #{owner} AND d.deleted = #{deleted} AND p.deleted = 0
+        <include refid="scope"/>
+        ORDER BY d.create_time DESC, d.id DESC
+    </select>
+
+    <!-- 仅允许在原归属内撤销或恢复款号品牌 -->
+    <update id="changeBrandsDeleted">
+        UPDATE product_item_brand d
+         JOIN product_item p ON p.id = d.item_id AND p.deleted = 0
+        SET d.deleted = #{deleted}, d.version = d.version + 1,
+            d.update_by = #{actor}, d.update_time = #{now}, d.primary_flag = 0
+        WHERE d.id = #{id} AND d.item_id = #{owner} AND d.deleted != #{deleted} AND d.version = #{version}
+        <include refid="scope"/>
+    </update>
+
+    <!-- 按状态读取款色明细，恢复时显式查找历史唯一键 -->
+    <select id="readColors" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemColorEntity">
+        SELECT d.* FROM product_item_color d
+         JOIN product_item p ON p.id = d.item_id
+        WHERE d.item_id = #{owner} AND d.deleted = #{deleted} AND p.deleted = 0
+        <include refid="scope"/>
+        ORDER BY d.sort_order, d.create_time DESC, d.id DESC
+    </select>
+
+    <!-- 仅允许在原归属内撤销或恢复款色 -->
+    <update id="changeColorsDeleted">
+        UPDATE product_item_color d
+         JOIN product_item p ON p.id = d.item_id AND p.deleted = 0
+        SET d.deleted = #{deleted}, d.version = d.version + 1,
+            d.update_by = #{actor}, d.update_time = #{now}
+        WHERE d.id = #{id} AND d.item_id = #{owner} AND d.deleted != #{deleted} AND d.version = #{version}
+        <include refid="scope"/>
+    </update>
+
+    <!-- 按状态读取款码明细，恢复时显式查找历史唯一键 -->
+    <select id="readSizes" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemSizeEntity">
+        SELECT d.* FROM product_item_size d
+         JOIN product_item p ON p.id = d.item_id
+        WHERE d.item_id = #{owner} AND d.deleted = #{deleted} AND p.deleted = 0
+        <include refid="scope"/>
+        ORDER BY d.sort_order, d.create_time DESC, d.id DESC
+    </select>
+
+    <!-- 仅允许在原归属内撤销或恢复款码 -->
+    <update id="changeSizesDeleted">
+        UPDATE product_item_size d
+         JOIN product_item p ON p.id = d.item_id AND p.deleted = 0
+        SET d.deleted = #{deleted}, d.version = d.version + 1,
+            d.update_by = #{actor}, d.update_time = #{now}
+        WHERE d.id = #{id} AND d.item_id = #{owner} AND d.deleted != #{deleted} AND d.version = #{version}
+        <include refid="scope"/>
+    </update>
+
+    <!-- 按状态读取款号图片明细，恢复时显式查找历史唯一键 -->
+    <select id="readImages" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemImageEntity">
+        SELECT d.* FROM product_item_image d
+         JOIN product_item p ON p.id = d.item_id
+        WHERE d.item_id = #{owner} AND d.deleted = #{deleted} AND p.deleted = 0
+        <include refid="scope"/>
+        ORDER BY d.sort_order, d.create_time DESC, d.id DESC
+    </select>
+
+    <!-- 仅允许在原归属内撤销或恢复款号图片 -->
+    <update id="changeImagesDeleted">
+        UPDATE product_item_image d
+         JOIN product_item p ON p.id = d.item_id AND p.deleted = 0
+        SET d.deleted = #{deleted}, d.version = d.version + 1,
+            d.update_by = #{actor}, d.update_time = #{now}
+        WHERE d.id = #{id} AND d.item_id = #{owner} AND d.deleted != #{deleted} AND d.version = #{version}
+        <include refid="scope"/>
+    </update>
+
+    <!-- 按状态读取套装组成明细，恢复时显式查找历史唯一键 -->
+    <select id="readParts" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductSetPartEntity">
+        SELECT d.* FROM product_set_part d
+         JOIN product_item p ON p.id = d.set_item_id
+        WHERE d.set_item_id = #{owner} AND d.deleted = #{deleted} AND p.deleted = 0
+        <include refid="scope"/>
+        ORDER BY d.sort_order, d.create_time DESC, d.id DESC
+    </select>
+
+    <!-- 仅允许在原归属内撤销或恢复套装组成 -->
+    <update id="changePartsDeleted">
+        UPDATE product_set_part d
+         JOIN product_item p ON p.id = d.set_item_id AND p.deleted = 0
+        SET d.deleted = #{deleted}, d.version = d.version + 1,
+            d.update_by = #{actor}, d.update_time = #{now}, d.primary_flag = 0
+        WHERE d.id = #{id} AND d.set_item_id = #{owner} AND d.deleted != #{deleted} AND d.version = #{version}
+        <include refid="scope"/>
+    </update>
+
+    <!-- 按状态读取套装规格对照明细，恢复时显式查找历史唯一键 -->
+    <select id="readMappings" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductSetSkuEntity">
+        SELECT d.* FROM product_set_sku d
+         JOIN product_sku s ON s.id = d.set_sku_id AND s.deleted = 0 JOIN product_item p ON p.id = s.item_id
+        WHERE d.set_sku_id = #{owner} AND d.deleted = #{deleted} AND p.deleted = 0
+        <include refid="scope"/>
+        ORDER BY d.create_time DESC, d.id DESC
+    </select>
+
+    <!-- 仅允许在原归属内撤销或恢复套装规格对照 -->
+    <update id="changeMappingsDeleted">
+        UPDATE product_set_sku d
+         JOIN product_sku s ON s.id = d.set_sku_id AND s.deleted = 0 JOIN product_item p ON p.id = s.item_id AND p.deleted = 0
+        SET d.deleted = #{deleted}, d.version = d.version + 1,
+            d.update_by = #{actor}, d.update_time = #{now}
+        WHERE d.id = #{id} AND d.set_sku_id = #{owner} AND d.deleted != #{deleted} AND d.version = #{version}
+        <include refid="scope"/>
+    </update>
+
+    <!-- 批量读取同款全部规格对照 -->
+    <select id="listMappings" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductSetSkuEntity">
+        SELECT m.* FROM product_set_sku m
+        JOIN product_sku s ON s.id = m.set_sku_id AND s.deleted = 0
+        JOIN product_item p ON p.id = s.item_id AND p.deleted = 0
+        WHERE p.id = #{id} AND m.deleted = 0
+        <include refid="scope"/>
+        ORDER BY m.create_time DESC, m.id DESC
+    </select>
+</mapper>
