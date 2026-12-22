@@ -235,6 +235,10 @@ public class DataScopeOperations {
         if (normalSegments.isEmpty()) {
             return;
         }
+        // 单个嵌套 Wrapper 已自带括号，再作为单独片段 add 会被 MyBatis-Plus 丢弃并生成空括号。
+        if (normalSegments.size() == 1 && normalSegments.get(0) instanceof AbstractWrapper<?, ?, ?>) {
+            return;
+        }
         ISqlSegment[] businessSegments = normalSegments.toArray(ISqlSegment[]::new);
         normalSegments.clear();
         wrapper.and(nested -> nested.getExpression().add(businessSegments));

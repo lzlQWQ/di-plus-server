@@ -19,6 +19,7 @@ import com.diluxue.diplus.boot.module.business.product.brand.service.impl.Produc
 import com.diluxue.diplus.boot.module.business.product.category.dao.ProductCategoryDao;
 import com.diluxue.diplus.boot.module.business.product.category.domain.dto.ProductCategoryAddDTO;
 import com.diluxue.diplus.boot.module.business.product.category.domain.dto.ProductCategoryUpdateDTO;
+import com.diluxue.diplus.boot.module.business.product.category.domain.dto.query.ProductCategoryQueryDTO;
 import com.diluxue.diplus.boot.module.business.product.category.domain.entity.ProductCategoryEntity;
 import com.diluxue.diplus.boot.module.business.product.category.domain.vo.ProductCategoryVO;
 import com.diluxue.diplus.boot.module.business.product.category.service.impl.ProductCategoryServiceImpl;
@@ -48,6 +49,7 @@ import com.diluxue.diplus.boot.module.business.product.style.domain.dto.ProductS
 import com.diluxue.diplus.boot.module.business.product.style.domain.entity.ProductStyleEntity;
 import com.diluxue.diplus.boot.module.business.product.style.domain.vo.ProductStyleVO;
 import com.diluxue.diplus.boot.module.business.product.style.service.impl.ProductStyleServiceImpl;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.login.domain.AdminRequestUser;
@@ -157,6 +159,24 @@ class ProductArchiveTest {
     @AfterEach
     void clearUser() {
         RequestUtil.remove();
+    }
+
+    /** 单独按关键词筛选时，业务 OR 条件必须完整保留并与权限范围分别分组。 */
+    @Test
+    void groupedKeywordSurvivesDataScope() {
+        ProductCategoryQueryDTO query = new ProductCategoryQueryDTO();
+        query.setKeyword("分类");
+        for (ResolvedDataScope range : List.of(self,
+                new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 8L, List.of()),
+                new ResolvedDataScope(ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS, 8L, List.of(4L, 5L)))) {
+            when(resolver.resolve(any())).thenReturn(range);
+            String sql = scopes.query(query.toWrapper(), DataScopeTypeEnum.PRODUCT_CATEGORY,
+                    ProductCategoryEntity::getDepartmentId).getSqlSegment();
+            assertTrue(sql.contains("code LIKE") && sql.contains("OR name LIKE"), sql);
+            assertFalse(sql.contains("()"), sql);
+            assertEquals(range.kind() != ResolvedDataScope.Kind.ALL, sql.contains(") AND (create_by"), sql);
+            assertEquals(range.kind() == ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS, sql.contains("department_id IN"), sql);
+        }
     }
 
     /** 步骤一 -> 遍历七组 Mapper 的行锁与变更语句 -> 步骤二 -> 逐项验证五种范围及缺失时默认拒绝。 */
