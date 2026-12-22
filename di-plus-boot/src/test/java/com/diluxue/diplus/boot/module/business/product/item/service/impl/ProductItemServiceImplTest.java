@@ -151,6 +151,14 @@ class ProductItemServiceImplTest {
         assertTrue(page.contains("owner_set_id IS NULL"));
         assertTrue(page.contains("p.department_id IN"));
         assertTrue(page.contains("OR p.create_by = ?"));
+        // 分页图按当前页主键分组，复用范围和有效文件约束，避免一款多行。
+        String covers = configuration.getMappedStatement(namespace + "pageImages")
+                .getBoundSql(Map.of("scope", scope, "owners", List.of(1L, 2L))).getSql();
+        assertTrue(covers.contains("p.department_id IN"));
+        assertTrue(covers.contains("OR p.create_by = ?"));
+        assertTrue(covers.contains("PARTITION BY d.item_id ORDER BY d.image_type"));
+        assertTrue(covers.contains("WHERE rn = 1"));
+        assertTrue(covers.contains("f.deleted = 0"));
         // 关系恢复必须检查预期版本并在范围不存在时拒绝
         String denied = configuration.getMappedStatement(namespace + "changeSizesDeleted")
                 .getBoundSql(Map.of()).getSql();

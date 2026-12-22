@@ -74,7 +74,7 @@ public class ProductColorQueryDTO extends PageParam {
                         .or().like(ProductColorEntity::getCustomerColorCode, term)
                         .or().like(ProductColorEntity::getCustomerColorName, term));
         // 仅允许页面公开列参与筛选和主排序，默认顺序继续参与同值排序。
-        return PageUtil.applyHeaders(this, wrapper, Map.<String, SFunction<ProductColorEntity, ?>>ofEntries(
+        return PageUtil.applyHeaders(applyImageFilter(wrapper), wrapper, Map.<String, SFunction<ProductColorEntity, ?>>ofEntries(
                 Map.entry("id", ProductColorEntity::getId),
                 Map.entry("categoryId", ProductColorEntity::getCategoryId),
                 Map.entry("code", ProductColorEntity::getCode),
@@ -98,5 +98,30 @@ public class ProductColorQueryDTO extends PageParam {
                 Map.entry("updateTime", ProductColorEntity::getUpdateTime)))
                 .orderByAsc(ProductColorEntity::getSortOrder)
                 .orderByDesc(ProductColorEntity::getCreateTime, ProductColorEntity::getId);
+    }
+
+    /**
+     * 色图列按是否已关联图片匹配。先验证原始查询的字段权限，再让通用查询处理其余表头。
+     * @param wrapper 本次查询的条件
+     * @return 不含色图筛选的表头条件，保留原排序，不修改请求对象
+     */
+    private ProductColorQueryDTO applyImageFilter(LambdaQueryWrapper<ProductColorEntity> wrapper) {
+        if (getHeaderFilters() == null || getHeaderFilters().isEmpty()) {
+            return this;
+        }
+        PageUtil.validateHeaders(this);
+        ProductColorQueryDTO headers = new ProductColorQueryDTO();
+        headers.setHeaderSort(getHeaderSort());
+        headers.setHeaderFilters(getHeaderFilters().stream()
+                .filter(filter -> !"imageFileId".equals(filter.getField())).toList());
+        for (HeaderFilter filter : getHeaderFilters()) {
+            if ("imageFileId".equals(filter.getField())) {
+                // 与其他表头保持包含匹配。两个标签均不命中时，条件互斥，结果为空。
+                String term = filter.getTerm();
+                wrapper.isNull(!"有图".contains(term), ProductColorEntity::getImageFileId)
+                        .isNotNull(!"无图".contains(term), ProductColorEntity::getImageFileId);
+            }
+        }
+        return headers;
     }
 }

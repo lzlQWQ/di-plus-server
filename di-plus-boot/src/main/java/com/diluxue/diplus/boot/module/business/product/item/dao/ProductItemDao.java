@@ -13,6 +13,7 @@ import com.diluxue.diplus.boot.module.business.product.item.domain.entity.Produc
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductSetSkuEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductSkuEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemBrandVO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemImageVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemVO;
 import java.time.LocalDateTime;
 import java.util.Collection;
@@ -39,6 +40,16 @@ public interface ProductItemDao extends BaseMapper<ProductItemEntity> {
      */
     List<ProductItemVO> queryPage(@Param("page") Page<?> page,
             @Param("q") ProductItemQueryDTO q,
+            @Param("scope") ResolvedDataScope scope);
+
+    /**
+     * 批量查询当前页每款的第一张有效图片，优先正面，其次背面及其他。
+     *
+     * @param owners 当前页款号 ID
+     * @param scope 当前范围主体的记录权限
+     * @return 每款至多一张图片，无图时无记录
+     */
+    List<ProductItemImageVO> pageImages(@Param("owners") Collection<Long> owners,
             @Param("scope") ResolvedDataScope scope);
 
     /**

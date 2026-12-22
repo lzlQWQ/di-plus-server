@@ -16,7 +16,7 @@ import lombok.EqualsAndHashCode;
  */
 @Data
 @EqualsAndHashCode(callSuper = true)
-@PageParam.Headers(resource = "productItem", value = {"code", "name", "setFlag", "splitBrandFlag", "designNo", "productYear", "tagPrice", "outPrice", "disabledFlag", "createTime"})
+@PageParam.Headers(resource = "productItem", value = {"images", "code", "name", "setFlag", "splitBrandFlag", "designNo", "productYear", "tagPrice", "outPrice", "disabledFlag", "createTime"})
 public class ProductItemQueryDTO extends PageParam {
 
     /** 款号或款名关键字。 */

@@ -361,8 +361,21 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         query.setSortItemList(null);
         // 分页和总数共用一份范围条件。
         Page<?> page = PageUtil.convert2PageQuery(query);
-        // 先检查全部锁定结果，避免只处理可见子集。
-        List<ProductItemVO> items = super.baseMapper.queryPage(page, query, scope());
+        ResolvedDataScope range = scope();
+        List<ProductItemVO> items = super.baseMapper.queryPage(page, query, range);
+        // 只为已授权的分页结果批量取一张封面，完整图片仍从详情加载。
+        if (!items.isEmpty() && fields.canView(ITEM, "images")) {
+            Map<Long, ProductItemVO> pageItems = index(items, ProductItemVO::getId);
+            List<ProductItemImageVO> covers = super.baseMapper.pageImages(pageItems.keySet(), range);
+            if (!covers.isEmpty()) {
+                List<Long> ids = covers.stream().map(ProductItemImageVO::getFileId).distinct().toList();
+                Map<Long, FileVO> files = index(fileService.getFileListByIds(ids), FileVO::getId);
+                for (ProductItemImageVO cover : covers) {
+                    cover.setFile(files.get(cover.getFileId()));
+                    pageItems.get(cover.getItemId()).setImages(List.of(cover));
+                }
+            }
+        }
         return PageUtil.convert2PageResult(page, items);
     }
 

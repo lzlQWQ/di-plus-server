@@ -23,6 +23,10 @@
     <!-- 表头字段仅映射至本查询内的静态列。筛选和排序使用同一份映射。 -->
     <sql id="queryPageHeaderColumn">
         <choose>
+            <when test="header.field == 'images'">
+                CASE WHEN EXISTS (SELECT 1 FROM product_item_image i JOIN file f ON f.id = i.file_id AND f.deleted = 0
+                    WHERE i.item_id = p.id AND i.deleted = 0) THEN '有图' ELSE '无图' END
+            </when>
             <when test="header.field == 'code'">p.code</when>
             <when test="header.field == 'name'">p.name</when>
             <when test="header.field == 'setFlag'">p.set_flag</when>
@@ -206,6 +210,22 @@
         WHERE d.id = #{row.id} AND d.item_id = #{row.itemId} AND d.deleted != #{deleted} AND d.version = #{row.version}
         <include refid="scope"/>
     </update>
+
+    <!-- 在分页之后取缩略图，图片数量不改变款号总数和页边界。 -->
+    <select id="pageImages" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemImageVO">
+        SELECT id, item_id, file_id, image_type, sort_order, version
+        FROM (
+            SELECT d.id, d.item_id, d.file_id, d.image_type, d.sort_order, d.version,
+                   ROW_NUMBER() OVER (PARTITION BY d.item_id ORDER BY d.image_type, d.sort_order, d.create_time DESC, d.id DESC) AS rn
+            FROM product_item_image d
+            JOIN product_item p ON p.id = d.item_id AND p.deleted = 0 AND p.owner_set_id IS NULL
+            JOIN file f ON f.id = d.file_id AND f.deleted = 0
+            WHERE d.deleted = 0 AND d.item_id IN
+            <foreach collection="owners" item="id" open="(" close=")" separator=",">#{id}</foreach>
+            <include refid="scope"/>
+        ) ranked
+        WHERE rn = 1
+    </select>
 
     <!-- 按状态读取款号图片明细，恢复时显式查找历史唯一键 -->
     <select id="readImages" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemImageEntity">
