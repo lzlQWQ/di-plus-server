@@ -144,7 +144,7 @@ public class ProductSizeGroupServiceImpl extends ServiceImpl<ProductSizeGroupDao
                 .eq(ProductSizeGroupEntity::getDisabledFlag, false)
                 .orderByAsc(ProductSizeGroupEntity::getSortOrder)
                 .orderByDesc(ProductSizeGroupEntity::getCreateTime, ProductSizeGroupEntity::getId);
-        // 姓名类文字仅在有权时拼接到标签。
+        // 只有名称可见时才将它拼接至标签。
         boolean showName = fields.canView("productSizeGroup", "name");
         // 编码和名称各自服从原字段权限。
         boolean showCode = fields.canView("productSizeGroup", "code");
@@ -166,12 +166,17 @@ public class ProductSizeGroupServiceImpl extends ServiceImpl<ProductSizeGroupDao
      * 执行流程：步骤一 -> 去除文字首尾空白 -> 步骤二 -> 将可选空串归一为空值。
      *
      * @param row 拟写入的独立副本
+     * @param original 仅归一化相对原记录已变化的文字，新增时为空
      */
-    private void normalize(ProductSizeGroupEntity row) {
+    private void normalize(ProductSizeGroupEntity row, ProductSizeGroupEntity original) {
         // 组编码去除首尾空白，空选填统一写空值。
-        row.setCode(StringUtils.stripToNull(row.getCode()));
+        if (original == null || !Objects.equals(original.getCode(), row.getCode())) {
+            row.setCode(StringUtils.stripToNull(row.getCode()));
+        }
         // 组名称去除首尾空白，空选填统一写空值。
-        row.setName(StringUtils.stripToNull(row.getName()));
+        if (original == null || !Objects.equals(original.getName(), row.getName())) {
+            row.setName(StringUtils.stripToNull(row.getName()));
+        }
     }
 
     /**
@@ -278,7 +283,7 @@ public class ProductSizeGroupServiceImpl extends ServiceImpl<ProductSizeGroupDao
         // 控制归属来源，规范化后再按真实唯一键查找。
         ProductSizeGroupEntity row = BeanUtil.copy(input, ProductSizeGroupEntity.class);
         row.setDepartmentId(creationDepartment(scope));
-        normalize(row);
+        normalize(row, null);
         // 只允许恢复当前范围内的原行，其他重复统一通过唯一约束拒绝。
         ProductSizeGroupEntity previous = super.baseMapper.lockDeleted(row, scope);
         if (previous != null) {
@@ -290,7 +295,7 @@ public class ProductSizeGroupServiceImpl extends ServiceImpl<ProductSizeGroupDao
             // 原主键和创建信息保留，任何更新校验失败时一并回滚。
             changeDeletion(previous, false, scope);
             // 恢复已递增版本，必须重新锁读最新值。
-            applyChanges(super.baseMapper.lockTarget(previous.getId(), scope), patch, scope);
+            applyChanges(super.baseMapper.lockTarget(previous.getId(), scope), patch);
             return previous.getId().toString();
         }
         // 等待唯一键及关系校验完成后，再复核当前操作者。
@@ -323,7 +328,7 @@ public class ProductSizeGroupServiceImpl extends ServiceImpl<ProductSizeGroupDao
         // 在进入锁等待之前固定业务范围。
         ResolvedDataScope scope = resolver.resolve(DataScopeTypeEnum.PRODUCT_SIZE_GROUP);
         // 版本比对成功才允许合并。
-        applyChanges(lock(input.getId(), input.getVersion(), scope), input, scope);
+        applyChanges(lock(input.getId(), input.getVersion(), scope), input);
     }
 
     /**
@@ -333,15 +338,14 @@ public class ProductSizeGroupServiceImpl extends ServiceImpl<ProductSizeGroupDao
      *
      * @param current 锁后原行
      * @param input 绑定了提交字段的输入
-     * @param scope 锁定关系所需的当前范围
      * @throws BusinessException 校验失败或数据超出授权范围时拒绝操作
      */
-    private void applyChanges(ProductSizeGroupEntity current, ProductSizeGroupUpdateDTO input, ResolvedDataScope scope) {
+    private void applyChanges(ProductSizeGroupEntity current, ProductSizeGroupUpdateDTO input) {
         // 只覆盖请求绑定阶段已接受的属性，显式 null 可清空可选资料。
         ProductSizeGroupUpdateDTO original = BeanUtil.copy(current, ProductSizeGroupUpdateDTO.class);
         ProductSizeGroupEntity next = BeanUtil.copy(fields.merge(original, input), ProductSizeGroupEntity.class);
         // 与新增时使用同一文本规范，保留 false 和数值零。
-        normalize(next);
+        normalize(next, current);
         // 只收集改变的列，未提交属性保留锁后原值。
         LambdaUpdateWrapper<ProductSizeGroupEntity> update = Wrappers.lambdaUpdate(ProductSizeGroupEntity.class).eq(ProductSizeGroupEntity::getId, current.getId());
         // 组编码仅在实际变化时写入。

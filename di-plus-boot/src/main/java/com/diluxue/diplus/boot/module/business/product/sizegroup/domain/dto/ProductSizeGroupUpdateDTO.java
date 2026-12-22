@@ -70,6 +70,7 @@ public class ProductSizeGroupUpdateDTO {
      * @since 2026/12/22
      */
     @Data
+    @Schema(name = "ProductSizeGroupStatus")
     public static class Status {
 
         /** 主键 ID。 */

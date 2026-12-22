@@ -73,6 +73,8 @@ public class ProductCategoryServiceImpl extends ServiceImpl<ProductCategoryDao, 
         if (query.getPageNum() < 1 || query.getPageSize() < 1) {
             throw failure(UserErrorCode.PARAM_ERROR, "页码和页大小必须为正数", null);
         }
+        // 不能通过筛选条件猜测范围外档案的归属。
+        checkFilter(query.getParentId());
         // 当前业务不支持自定义排序。
         query.setSortItemList(null);
         // 由统一工具构造分页，并对列表与总数应用同一范围。
@@ -94,6 +96,8 @@ public class ProductCategoryServiceImpl extends ServiceImpl<ProductCategoryDao, 
     public List<ProductCategoryVO> queryList(ProductCategoryQueryDTO query) {
         // 只记录调用者，避免记录业务搜索词。
         log.info("款号分类 - 条件列表, userId: {}", RequestUtil.getRequestUserId());
+        // 不能通过筛选条件猜测范围外档案的归属。
+        checkFilter(query.getParentId());
         // 完整列表用于树形导航或多行选取，不允许越过当前范围。
         return views(super.list(scopes.query(query.toWrapper(), DataScopeTypeEnum.PRODUCT_CATEGORY, ProductCategoryEntity::getDepartmentId)));
     }
@@ -118,6 +122,26 @@ public class ProductCategoryServiceImpl extends ServiceImpl<ProductCategoryDao, 
         }
         // 同一映射确保详情和列表遵守相同的字段限制。
         return views(List.of(row)).get(0);
+    }
+
+    /**
+     * 限制按关联主键筛选的入口，防止通过总数反查无权访问的上级。
+     *
+     * 执行流程：步骤一 -> 未提供筛选时直接返回 -> 步骤二 -> 按上级自己的数据范围验证，不可见时拒绝。
+     *
+     * @param id 用户指定的上级档案主键
+     * @throws BusinessException 上级不在可见范围
+     */
+    private void checkFilter(Long id) {
+        // 完整导航不依赖客户端提供关联标识。
+        if (id == null) {
+            return;
+        }
+        // 仅核验可见性，不获取上级档案的任何展示资料。
+        if (!scopes.query(super.lambdaQuery().eq(ProductCategoryEntity::getId, id),
+                DataScopeTypeEnum.PRODUCT_CATEGORY, ProductCategoryEntity::getDepartmentId).exists()) {
+            throw failure(UserErrorCode.DATA_NOT_EXIST, "关联档案不存在或不可访问", id);
+        }
     }
 
     /**
@@ -160,7 +184,7 @@ public class ProductCategoryServiceImpl extends ServiceImpl<ProductCategoryDao, 
         var query = super.lambdaQuery().select(ProductCategoryEntity::getId, ProductCategoryEntity::getName, ProductCategoryEntity::getCode)
                 .orderByAsc(ProductCategoryEntity::getSortOrder)
                 .orderByDesc(ProductCategoryEntity::getCreateTime, ProductCategoryEntity::getId);
-        // 姓名类文字仅在有权时拼接到标签。
+        // 只有名称可见时才将它拼接至标签。
         boolean showName = fields.canView("productCategory", "name");
         // 编码和名称各自服从原字段权限。
         boolean showCode = fields.canView("productCategory", "code");
@@ -182,22 +206,37 @@ public class ProductCategoryServiceImpl extends ServiceImpl<ProductCategoryDao, 
      * 执行流程：步骤一 -> 去除文字首尾空白 -> 步骤二 -> 将可选空串归一为空值。
      *
      * @param row 拟写入的独立副本
+     * @param original 仅归一化相对原记录已变化的文字，新增时为空
      */
-    private void normalize(ProductCategoryEntity row) {
+    private void normalize(ProductCategoryEntity row, ProductCategoryEntity original) {
         // 分类编码去除首尾空白，空选填统一写空值。
-        row.setCode(StringUtils.stripToNull(row.getCode()));
+        if (original == null || !Objects.equals(original.getCode(), row.getCode())) {
+            row.setCode(StringUtils.stripToNull(row.getCode()));
+        }
         // 分类名称去除首尾空白，空选填统一写空值。
-        row.setName(StringUtils.stripToNull(row.getName()));
+        if (original == null || !Objects.equals(original.getName(), row.getName())) {
+            row.setName(StringUtils.stripToNull(row.getName()));
+        }
         // 英文名去除首尾空白，空选填统一写空值。
-        row.setNameEn(StringUtils.stripToNull(row.getNameEn()));
+        if (original == null || !Objects.equals(original.getNameEn(), row.getNameEn())) {
+            row.setNameEn(StringUtils.stripToNull(row.getNameEn()));
+        }
         // 繁体中文名去除首尾空白，空选填统一写空值。
-        row.setNameTw(StringUtils.stripToNull(row.getNameTw()));
+        if (original == null || !Objects.equals(original.getNameTw(), row.getNameTw())) {
+            row.setNameTw(StringUtils.stripToNull(row.getNameTw()));
+        }
         // 越南语名去除首尾空白，空选填统一写空值。
-        row.setNameVi(StringUtils.stripToNull(row.getNameVi()));
+        if (original == null || !Objects.equals(original.getNameVi(), row.getNameVi())) {
+            row.setNameVi(StringUtils.stripToNull(row.getNameVi()));
+        }
         // 日文名去除首尾空白，空选填统一写空值。
-        row.setNameJa(StringUtils.stripToNull(row.getNameJa()));
+        if (original == null || !Objects.equals(original.getNameJa(), row.getNameJa())) {
+            row.setNameJa(StringUtils.stripToNull(row.getNameJa()));
+        }
         // 备注去除首尾空白，空选填统一写空值。
-        row.setRemark(StringUtils.stripToNull(row.getRemark()));
+        if (original == null || !Objects.equals(original.getRemark(), row.getRemark())) {
+            row.setRemark(StringUtils.stripToNull(row.getRemark()));
+        }
     }
 
     /**
@@ -336,7 +375,7 @@ public class ProductCategoryServiceImpl extends ServiceImpl<ProductCategoryDao, 
         // 控制归属来源，规范化后再按真实唯一键查找。
         ProductCategoryEntity row = BeanUtil.copy(input, ProductCategoryEntity.class);
         row.setDepartmentId(creationDepartment(scope));
-        normalize(row);
+        normalize(row, null);
         // 新节点只能挂在可见且完整的父链上。
         checkPath(null, row.getParentId(), scope);
         // 只允许恢复当前范围内的原行，其他重复统一通过唯一约束拒绝。
@@ -347,6 +386,10 @@ public class ProductCategoryServiceImpl extends ServiceImpl<ProductCategoryDao, 
             // 复用更新 DTO 的合并规则，不用空输入覆盖旧资料或绕过字段权限。
             ProductCategoryUpdateDTO patch = BeanUtil.copy(input, ProductCategoryUpdateDTO.class);
             RequestUtil.recordSubmittedProperties(patch, RequestUtil.getSubmittedProperties(input));
+            // 恢复后保留旧父级时也必须重新校验，不能恢复到已删除或不可见的路径。
+            if (!fields.submitted(input, "parentId")) {
+                checkPath(previous.getId(), previous.getParentId(), scope);
+            }
             // 原主键和创建信息保留，任何更新校验失败时一并回滚。
             changeDeletion(previous, false, scope);
             // 恢复已递增版本，必须重新锁读最新值。
@@ -401,7 +444,7 @@ public class ProductCategoryServiceImpl extends ServiceImpl<ProductCategoryDao, 
         ProductCategoryUpdateDTO original = BeanUtil.copy(current, ProductCategoryUpdateDTO.class);
         ProductCategoryEntity next = BeanUtil.copy(fields.merge(original, input), ProductCategoryEntity.class);
         // 与新增时使用同一文本规范，保留 false 和数值零。
-        normalize(next);
+        normalize(next, current);
         // 变更归属还须核对移组或移类权限，并锁定来源和目标。
         if (!Objects.equals(current.getParentId(), next.getParentId())) {
             requirePermission("product:category:move");
@@ -411,7 +454,7 @@ public class ProductCategoryServiceImpl extends ServiceImpl<ProductCategoryDao, 
         }
         // 只收集改变的列，未提交属性保留锁后原值。
         LambdaUpdateWrapper<ProductCategoryEntity> update = Wrappers.lambdaUpdate(ProductCategoryEntity.class).eq(ProductCategoryEntity::getId, current.getId());
-        // 父分类 ID，根节点为空仅在实际变化时写入。
+        // 更换父级才写此列，移至根层时明确清空。
         update.set(!Objects.equals(current.getParentId(), next.getParentId()), ProductCategoryEntity::getParentId, next.getParentId());
         // 分类编码仅在实际变化时写入。
         update.set(!Objects.equals(current.getCode(), next.getCode()), ProductCategoryEntity::getCode, next.getCode());

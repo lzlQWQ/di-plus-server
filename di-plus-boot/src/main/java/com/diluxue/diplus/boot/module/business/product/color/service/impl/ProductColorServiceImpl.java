@@ -84,6 +84,8 @@ public class ProductColorServiceImpl extends ServiceImpl<ProductColorDao, Produc
         if (query.getPageNum() < 1 || query.getPageSize() < 1) {
             throw failure(UserErrorCode.PARAM_ERROR, "页码和页大小必须为正数", null);
         }
+        // 不能通过筛选条件猜测范围外档案的归属。
+        checkFilter(query.getCategoryId());
         // 当前业务不支持自定义排序。
         query.setSortItemList(null);
         // 由统一工具构造分页，并对列表与总数应用同一范围。
@@ -105,6 +107,8 @@ public class ProductColorServiceImpl extends ServiceImpl<ProductColorDao, Produc
     public List<ProductColorVO> queryList(ProductColorQueryDTO query) {
         // 只记录调用者，避免记录业务搜索词。
         log.info("颜色档案 - 条件列表, userId: {}", RequestUtil.getRequestUserId());
+        // 不能通过筛选条件猜测范围外档案的归属。
+        checkFilter(query.getCategoryId());
         // 完整列表用于树形导航或多行选取，不允许越过当前范围。
         return views(super.list(scopes.query(query.toWrapper(), DataScopeTypeEnum.PRODUCT_COLOR, ProductColorEntity::getDepartmentId)));
     }
@@ -129,6 +133,26 @@ public class ProductColorServiceImpl extends ServiceImpl<ProductColorDao, Produc
         }
         // 同一映射确保详情和列表遵守相同的字段限制。
         return views(List.of(row)).get(0);
+    }
+
+    /**
+     * 限制按关联主键筛选的入口，防止通过总数反查无权访问的上级。
+     *
+     * 执行流程：步骤一 -> 未提供筛选时直接返回 -> 步骤二 -> 按上级自己的数据范围验证，不可见时拒绝。
+     *
+     * @param id 用户指定的上级档案主键
+     * @throws BusinessException 上级不在可见范围
+     */
+    private void checkFilter(Long id) {
+        // 完整导航不依赖客户端提供关联标识。
+        if (id == null) {
+            return;
+        }
+        // 仅核验可见性，不获取上级档案的任何展示资料。
+        if (!scopes.query(parents.lambdaQuery().eq(ProductColorCategoryEntity::getId, id),
+                DataScopeTypeEnum.PRODUCT_COLOR_CATEGORY, ProductColorCategoryEntity::getDepartmentId).exists()) {
+            throw failure(UserErrorCode.DATA_NOT_EXIST, "关联档案不存在或不可访问", id);
+        }
     }
 
     /**
@@ -230,7 +254,7 @@ public class ProductColorServiceImpl extends ServiceImpl<ProductColorDao, Produc
                 .eq(ProductColorEntity::getApprovedFlag, true)
                 .orderByAsc(ProductColorEntity::getSortOrder)
                 .orderByDesc(ProductColorEntity::getCreateTime, ProductColorEntity::getId);
-        // 姓名类文字仅在有权时拼接到标签。
+        // 只有名称可见时才将它拼接至标签。
         boolean showName = fields.canView("productColor", "name");
         // 编码和名称各自服从原字段权限。
         boolean showCode = fields.canView("productColor", "code");
@@ -252,24 +276,41 @@ public class ProductColorServiceImpl extends ServiceImpl<ProductColorDao, Produc
      * 执行流程：步骤一 -> 去除文字首尾空白 -> 步骤二 -> 将可选空串归一为空值。
      *
      * @param row 拟写入的独立副本
+     * @param original 仅归一化相对原记录已变化的文字，新增时为空
      */
-    private void normalize(ProductColorEntity row) {
+    private void normalize(ProductColorEntity row, ProductColorEntity original) {
         // 颜色编码去除首尾空白，空选填统一写空值。
-        row.setCode(StringUtils.stripToNull(row.getCode()));
+        if (original == null || !Objects.equals(original.getCode(), row.getCode())) {
+            row.setCode(StringUtils.stripToNull(row.getCode()));
+        }
         // 颜色名称去除首尾空白，空选填统一写空值。
-        row.setName(StringUtils.stripToNull(row.getName()));
+        if (original == null || !Objects.equals(original.getName(), row.getName())) {
+            row.setName(StringUtils.stripToNull(row.getName()));
+        }
         // 英文名去除首尾空白，空选填统一写空值。
-        row.setNameEn(StringUtils.stripToNull(row.getNameEn()));
+        if (original == null || !Objects.equals(original.getNameEn(), row.getNameEn())) {
+            row.setNameEn(StringUtils.stripToNull(row.getNameEn()));
+        }
         // 繁体中文名去除首尾空白，空选填统一写空值。
-        row.setNameTw(StringUtils.stripToNull(row.getNameTw()));
+        if (original == null || !Objects.equals(original.getNameTw(), row.getNameTw())) {
+            row.setNameTw(StringUtils.stripToNull(row.getNameTw()));
+        }
         // 越南语名去除首尾空白，空选填统一写空值。
-        row.setNameVi(StringUtils.stripToNull(row.getNameVi()));
+        if (original == null || !Objects.equals(original.getNameVi(), row.getNameVi())) {
+            row.setNameVi(StringUtils.stripToNull(row.getNameVi()));
+        }
         // 日文名去除首尾空白，空选填统一写空值。
-        row.setNameJa(StringUtils.stripToNull(row.getNameJa()));
+        if (original == null || !Objects.equals(original.getNameJa(), row.getNameJa())) {
+            row.setNameJa(StringUtils.stripToNull(row.getNameJa()));
+        }
         // 客户色号去除首尾空白，空选填统一写空值。
-        row.setCustomerColorCode(StringUtils.stripToNull(row.getCustomerColorCode()));
+        if (original == null || !Objects.equals(original.getCustomerColorCode(), row.getCustomerColorCode())) {
+            row.setCustomerColorCode(StringUtils.stripToNull(row.getCustomerColorCode()));
+        }
         // 客户色名去除首尾空白，空选填统一写空值。
-        row.setCustomerColorName(StringUtils.stripToNull(row.getCustomerColorName()));
+        if (original == null || !Objects.equals(original.getCustomerColorName(), row.getCustomerColorName())) {
+            row.setCustomerColorName(StringUtils.stripToNull(row.getCustomerColorName()));
+        }
     }
 
     /**
@@ -391,7 +432,7 @@ public class ProductColorServiceImpl extends ServiceImpl<ProductColorDao, Produc
         // 控制归属来源，规范化后再按真实唯一键查找。
         ProductColorEntity row = BeanUtil.copy(input, ProductColorEntity.class);
         row.setDepartmentId(creationDepartment(scope));
-        normalize(row);
+        normalize(row, null);
         // 在同一事务持有上级记录锁，避免并发删除。
         checkParent(row.getCategoryId());
         // 色图不是必填，引用时必须是实际存在的图片。
@@ -409,7 +450,7 @@ public class ProductColorServiceImpl extends ServiceImpl<ProductColorDao, Produc
             // 原主键和创建信息保留，任何更新校验失败时一并回滚。
             changeDeletion(previous, false, scope);
             // 恢复已递增版本，必须重新锁读最新值。
-            applyChanges(super.baseMapper.lockTarget(previous.getId(), scope), patch, scope);
+            applyChanges(super.baseMapper.lockTarget(previous.getId(), scope), patch);
             return previous.getId().toString();
         }
         // 等待唯一键及关系校验完成后，再复核当前操作者。
@@ -442,7 +483,7 @@ public class ProductColorServiceImpl extends ServiceImpl<ProductColorDao, Produc
         // 在进入锁等待之前固定业务范围。
         ResolvedDataScope scope = resolver.resolve(DataScopeTypeEnum.PRODUCT_COLOR);
         // 版本比对成功才允许合并。
-        applyChanges(lock(input.getId(), input.getVersion(), scope), input, scope);
+        applyChanges(lock(input.getId(), input.getVersion(), scope), input);
     }
 
     /**
@@ -452,15 +493,14 @@ public class ProductColorServiceImpl extends ServiceImpl<ProductColorDao, Produc
      *
      * @param current 锁后原行
      * @param input 绑定了提交字段的输入
-     * @param scope 锁定关系所需的当前范围
      * @throws BusinessException 校验失败或数据超出授权范围时拒绝操作
      */
-    private void applyChanges(ProductColorEntity current, ProductColorUpdateDTO input, ResolvedDataScope scope) {
+    private void applyChanges(ProductColorEntity current, ProductColorUpdateDTO input) {
         // 只覆盖请求绑定阶段已接受的属性，显式 null 可清空可选资料。
         ProductColorUpdateDTO original = BeanUtil.copy(current, ProductColorUpdateDTO.class);
         ProductColorEntity next = BeanUtil.copy(fields.merge(original, input), ProductColorEntity.class);
         // 与新增时使用同一文本规范，保留 false 和数值零。
-        normalize(next);
+        normalize(next, current);
         // 已审核资料禁止绕开独立撤审动作修改。
         if (Boolean.TRUE.equals(current.getApprovedFlag())) {
             throw failure(UserErrorCode.PARAM_ERROR, "请先撤审再修改颜色", current.getId());

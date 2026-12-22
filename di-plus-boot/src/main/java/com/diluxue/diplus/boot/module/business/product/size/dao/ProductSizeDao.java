@@ -50,4 +50,14 @@ public interface ProductSizeDao extends BaseMapper<ProductSizeEntity> {
      * @return 是否已有引用
      */
     boolean hasReferences(@Param("id") Long id);
+
+    /**
+     * 按尺码组校验唯一键占用，已删除的编码也不可分配给另一尺码，不返回占用方资料。
+     *
+     * @param groupId 已校验的目标组
+     * @param code 本次提交的规范化编码
+     * @param id 当前移动的尺码，排除自身
+     * @return 目标组内是否已有该编码
+     */
+    boolean occupied(@Param("groupId") Long groupId, @Param("code") String code, @Param("id") Long id);
 }

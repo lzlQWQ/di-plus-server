@@ -27,7 +27,7 @@ public class ProductColorCategoryAddDTO {
     @SerializeAsString
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP)
-    @Positive(message = "父分类 ID，根节点为空必须为正数")
+    @Positive(message = "父分类 ID 必须为正数，根节点请留空")
     private Long parentId;
 
     /** 分类编码。 */
