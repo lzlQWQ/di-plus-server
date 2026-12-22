@@ -7,6 +7,21 @@
     </sql>
 
     <!-- 分页查询 -->
+    <!-- 表头字段仅映射至本查询内的静态列。筛选和排序使用同一份映射。 -->
+    <sql id="queryPageHeaderColumn">
+        <choose>
+            <when test="header.field == 'id'">id</when>
+            <when test="header.field == 'folderType'">folder_type</when>
+            <when test="header.field == 'businessId'">business_id</when>
+            <when test="header.field == 'fileName'">file_name</when>
+            <when test="header.field == 'fileSize'">file_size</when>
+            <when test="header.field == 'fileType'">file_type</when>
+            <when test="header.field == 'createTime'">create_time</when>
+            <when test="header.field == 'fileKey'">file_key</when>
+            <otherwise>NULL</otherwise>
+        </choose>
+    </sql>
+
     <select id="queryPage" resultType="com.diluxue.diplus.base.module.support.file.domain.vo.FileVO">
         SELECT *
         FROM file
@@ -43,10 +58,17 @@
             <if test="queryDTO.createTimeEnd != null">
                 AND DATE_FORMAT(file.create_time, '%Y-%m-%d') &lt;= #{queryDTO.createTimeEnd}
             </if>
+            <foreach collection="queryDTO.headerFilters" item="header" nullable="true">
+                AND INSTR(CAST(<include refid="queryPageHeaderColumn"/> AS CHAR), #{header.term}) &gt; 0
+            </foreach>
         </where>
-        <if test="queryDTO.sortItemList == null or queryDTO.sortItemList.size == 0">
-            ORDER BY file.create_time DESC
+        ORDER BY
+        <if test="queryDTO.headerSort != null">
+            <bind name="header" value="queryDTO.headerSort"/>
+            <include refid="queryPageHeaderColumn"/>
+            <choose><when test="header.asc">ASC</when><otherwise>DESC</otherwise></choose>,
         </if>
+        file.create_time DESC, id DESC
     </select>
 
     <select id="getByFileKey" resultType="com.diluxue.diplus.base.module.support.file.domain.vo.FileVO">

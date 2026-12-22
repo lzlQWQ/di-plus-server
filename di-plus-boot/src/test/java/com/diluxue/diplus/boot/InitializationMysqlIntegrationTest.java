@@ -21,10 +21,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class InitializationMysqlIntegrationTest {
 
     /**
-     * 只读核对已导入正式新库的 37 张表、默认管理员与 ADMIN 角色关系、新增授权表索引及未预授操作基线。
+     * 只读核对已导入正式新库的 54 张表、默认管理员与 ADMIN 角色关系、新增授权表索引及未预授操作基线。
      *
      * 执行流程：步骤一 -> 通过受控数据源建立只读连接（不触发旧样本初始化） ->
-     * 步骤二 -> 校验 37 张正式表与用户表活跃唯一索引 ->
+     * 步骤二 -> 校验 54 张正式表与用户表活跃唯一索引 ->
      * 步骤三 -> 校验默认管理员密码、ADMIN 角色关系、数据范围与根部门种子 ->
      * 步骤四 -> 校验新增两张授权表结构、四条唯一索引与空表基线 ->
      * 步骤五 -> 校验两项新增操作登记且未预授，同时保留菜单层级、安全配置与审计权限检查。
@@ -39,12 +39,12 @@ class InitializationMysqlIntegrationTest {
             // 将验收会话固定为只读模式，确保不修改用户已导入的新库状态
             connection.setReadOnly(true);
 
-            // 正式初始化包括 12 张系统管理表与 25 张公共支撑表，共计 37 张基础表
+            // 正式初始化包括 12 张系统管理表、25 张公共支撑表与 17 张产品表，共计 54 张基础表
             try (ResultSet result = statement.executeQuery(
                     "SELECT COUNT(*) FROM information_schema.tables "
                             + "WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE'")) {
                 assertTrue(result.next());
-                assertEquals(37, result.getInt(1));
+                assertEquals(54, result.getInt(1));
             }
 
             // 核对默认根部门种子存在且未删除

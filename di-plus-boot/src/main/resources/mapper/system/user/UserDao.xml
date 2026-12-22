@@ -2,6 +2,24 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.diluxue.diplus.boot.module.system.user.dao.UserDao">
 
+    <!-- 表头字段仅映射至本查询内的静态列。筛选和排序使用同一份映射。 -->
+    <sql id="queryPageHeaderColumn">
+        <choose>
+            <when test="header.field == 'id'">`user`.id</when>
+            <when test="header.field == 'departmentName'">department.department_name</when>
+            <when test="header.field == 'realName'">`user`.real_name</when>
+            <when test="header.field == 'gender'">`user`.gender</when>
+            <when test="header.field == 'username'">`user`.username</when>
+            <when test="header.field == 'phone'">`user`.phone</when>
+            <when test="header.field == 'email'">`user`.email</when>
+            <when test="header.field == 'administratorFlag'">`user`.administrator_flag</when>
+            <when test="header.field == 'disabledFlag'">`user`.disabled_flag</when>
+            <when test="header.field == 'positionName'">(SELECT pos.position_name FROM position pos WHERE pos.id = `user`.position_id AND pos.deleted = 0)</when>
+            <when test="header.field == 'roleNameList'">(SELECT GROUP_CONCAT(r.role_name ORDER BY r.id) FROM user_role ur JOIN role r ON r.id = ur.role_id AND r.deleted = 0 WHERE ur.user_id = `user`.id AND ur.deleted = 0)</when>
+            <otherwise>NULL</otherwise>
+        </choose>
+    </sql>
+
     <select id="queryPage" resultType="com.diluxue.diplus.boot.module.system.user.domain.vo.UserVO">
         SELECT
             `user`.id,
@@ -52,8 +70,17 @@
                 AND `user`.deleted = #{queryDTO.deleted}
             </if>
             <include refid="userDataScopeCondition"/>
+            <foreach collection="queryDTO.headerFilters" item="header" nullable="true">
+                AND INSTR(CAST(<include refid="queryPageHeaderColumn"/> AS CHAR), #{header.term}) &gt; 0
+            </foreach>
         </where>
-        ORDER BY `user`.create_time DESC
+        ORDER BY
+        <if test="queryDTO.headerSort != null">
+            <bind name="header" value="queryDTO.headerSort"/>
+            <include refid="queryPageHeaderColumn"/>
+            <choose><when test="header.asc">ASC</when><otherwise>DESC</otherwise></choose>,
+        </if>
+        `user`.create_time DESC, `user`.id DESC
     </select>
 
     <select id="queryOptions" resultType="com.diluxue.diplus.boot.module.system.user.domain.vo.UserVO">

@@ -23,7 +23,21 @@
           AND deleted = 0
     </select>
 
-    <select id="queryPage" resultMap="dataChangeLogVoMap">
+    <!-- 表头字段仅映射至本查询内的静态列。筛选和排序使用同一份映射。 -->
+    <sql id="queryPageHeaderColumn">
+        <choose>
+            <when test="header.field == 'occurTime'">COALESCE(occur_time, create_time)</when>
+            <when test="header.field == 'operatorUserName'">operator_user_name</when>
+            <when test="header.field == 'businessType'">business_type</when>
+            <when test="header.field == 'changeAction'">change_action</when>
+            <when test="header.field == 'sourceType'">source_type</when>
+            <when test="header.field == 'changeSummary'">change_summary</when>
+            <when test="header.field == 'requestId'">request_id</when>
+            <otherwise>NULL</otherwise>
+        </choose>
+    </sql>
+
+    <sql id="filteredLogs">
         SELECT <include refid="dataChangeLogColumns"/> FROM data_change_log
         <where>
             deleted = 0
@@ -43,28 +57,25 @@
             <if test="query.requestId != null and query.requestId != ''">AND request_id = #{query.requestId}</if>
             <if test="query.startDate != null">AND ((occur_time &gt;= #{query.startDate}) OR (occur_time IS NULL AND create_time &gt;= #{query.startDate}))</if>
             <if test="query.endDate != null">AND ((occur_time &lt; DATE_ADD(#{query.endDate}, INTERVAL 1 DAY)) OR (occur_time IS NULL AND create_time &lt; DATE_ADD(#{query.endDate}, INTERVAL 1 DAY)))</if>
+            <foreach collection="query.headerFilters" item="header" nullable="true">
+                AND INSTR(CAST(<include refid="queryPageHeaderColumn"/> AS CHAR), #{header.term}) &gt; 0
+            </foreach>
         </where>
-        <if test="query.sortItemList == null or query.sortItemList.size == 0">
-            ORDER BY COALESCE(occur_time, create_time) DESC, id DESC
+        ORDER BY
+        <if test="query.headerSort != null">
+            <bind name="header" value="query.headerSort"/>
+            <include refid="queryPageHeaderColumn"/>
+            <choose><when test="header.asc">ASC</when><otherwise>DESC</otherwise></choose>,
         </if>
+        COALESCE(occur_time, create_time) DESC, id DESC
+    </sql>
+
+    <select id="queryPage" resultMap="dataChangeLogVoMap">
+        <include refid="filteredLogs"/>
     </select>
 
     <select id="queryExport" resultMap="dataChangeLogVoMap">
-        SELECT <include refid="dataChangeLogColumns"/> FROM data_change_log
-        <where>
-            deleted = 0
-            <if test="query.businessType != null">AND business_type = #{query.businessType}</if>
-            <if test="query.targetDataId != null">AND target_data_id = #{query.targetDataId}</if>
-            <if test="query.keywords != null and query.keywords != ''">AND INSTR(change_summary, #{query.keywords})</if>
-            <if test="query.operatorUserId != null">AND operator_user_id = #{query.operatorUserId}</if>
-            <if test="query.operatorUserName != null and query.operatorUserName != ''">AND INSTR(operator_user_name, #{query.operatorUserName})</if>
-            <if test="query.changeAction != null">AND change_action = #{query.changeAction}</if>
-            <if test="query.sourceType != null">AND source_type = #{query.sourceType}</if>
-            <if test="query.requestId != null and query.requestId != ''">AND request_id = #{query.requestId}</if>
-            <if test="query.startDate != null">AND ((occur_time &gt;= #{query.startDate}) OR (occur_time IS NULL AND create_time &gt;= #{query.startDate}))</if>
-            <if test="query.endDate != null">AND ((occur_time &lt; DATE_ADD(#{query.endDate}, INTERVAL 1 DAY)) OR (occur_time IS NULL AND create_time &lt; DATE_ADD(#{query.endDate}, INTERVAL 1 DAY)))</if>
-        </where>
-        ORDER BY COALESCE(occur_time, create_time) DESC
+        <include refid="filteredLogs"/>
         LIMIT 10001
     </select>
 </mapper>

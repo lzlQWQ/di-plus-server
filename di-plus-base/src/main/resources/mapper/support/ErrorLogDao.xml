@@ -11,16 +11,43 @@
         deleted, create_by, create_time, update_by, update_time
     </sql>
 
-    <select id="queryPage" resultType="com.diluxue.diplus.base.module.support.errorlog.domain.ErrorLogEntity">
+    <!-- 表头字段仅映射至本查询内的静态列。筛选和排序使用同一份映射。 -->
+    <sql id="queryPageHeaderColumn">
+        <choose>
+            <when test="header.field == 'occurTime'">COALESCE(occur_time, create_time)</when>
+            <when test="header.field == 'userName'">user_name</when>
+            <when test="header.field == 'module'">module</when>
+            <when test="header.field == 'url'">url</when>
+            <when test="header.field == 'errorType'">error_type</when>
+            <when test="header.field == 'errorLevel'">error_level</when>
+            <when test="header.field == 'responseCode'">response_code</when>
+            <when test="header.field == 'responseMessage'">response_message</when>
+            <when test="header.field == 'requestId'">request_id</when>
+            <otherwise>NULL</otherwise>
+        </choose>
+    </sql>
+
+    <sql id="filteredLogs">
         SELECT <include refid="errorLogColumns"/> FROM error_log
         <include refid="queryWhere"/>
-        ORDER BY COALESCE(occur_time, create_time) DESC
+        <foreach collection="query.headerFilters" item="header" nullable="true">
+            AND INSTR(CAST(<include refid="queryPageHeaderColumn"/> AS CHAR), #{header.term}) &gt; 0
+        </foreach>
+        ORDER BY
+        <if test="query.headerSort != null">
+            <bind name="header" value="query.headerSort"/>
+            <include refid="queryPageHeaderColumn"/>
+            <choose><when test="header.asc">ASC</when><otherwise>DESC</otherwise></choose>,
+        </if>
+        COALESCE(occur_time, create_time) DESC, id DESC
+    </sql>
+
+    <select id="queryPage" resultType="com.diluxue.diplus.base.module.support.errorlog.domain.ErrorLogEntity">
+        <include refid="filteredLogs"/>
     </select>
 
     <select id="queryExport" resultType="com.diluxue.diplus.base.module.support.errorlog.domain.ErrorLogEntity">
-        SELECT <include refid="errorLogColumns"/> FROM error_log
-        <include refid="queryWhere"/>
-        ORDER BY COALESCE(occur_time, create_time) DESC
+        <include refid="filteredLogs"/>
         LIMIT 10001
     </select>
 

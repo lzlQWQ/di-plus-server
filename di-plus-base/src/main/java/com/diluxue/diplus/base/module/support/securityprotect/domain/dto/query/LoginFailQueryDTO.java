@@ -14,6 +14,7 @@ import java.time.LocalDate;
  */
 
 @Data
+@PageParam.Headers(value = {"username", "userType", "loginFailCount", "lockFlag", "loginLockBeginTime", "createTime", "updateTime"})
 public class LoginFailQueryDTO extends PageParam {
 
     @Schema(description = "登录名")

@@ -65,18 +65,20 @@ class CodeGeneratorPermissionTest {
         String controller = templates.generate("sample_record", "java/controller/Controller.java", config);
         // SQL 与前端分别经过各自的变量服务及正式 Velocity 模板。
         String sql = templates.generate("sample_record", "sql/Menu.sql", config);
-        // 列表包含固定按钮、行内按钮和自动查询入口。
+        // 列表包含顶部操作、详情与自动查询入口。
         String list = templates.generate("sample_record", language + "/list.vue", config);
+        // 修改权限在详情窗口内部生效，禁用增改时不生成表单。
+        String form = writeEnabled ? templates.generate("sample_record", language + "/form.vue", config) : "";
         // 从注解独立取出实际权限，不能用生成器的提取方法自证。
         Set<String> backendPermissions = Pattern.compile("@SaCheckPermission\\(value = \"([^\"]+)\"")
                 .matcher(controller).results().map(match -> match.group(1)).collect(Collectors.toCollection(LinkedHashSet::new));
         // 按钮 SQL 必须同时设置相同的接口权限和前端权限。
         Set<String> sqlPermissions = Pattern.compile("1, '([^']+)', '\\1', @page_menu_id")
                 .matcher(sql).results().map(match -> match.group(1)).collect(Collectors.toSet());
-        // 当前配置的所有接口权限都应出现在菜单和列表中，不生成额外权限。
+        // 当前配置的所有接口权限都应出现在菜单和前端产物中，不生成额外权限。
         assertEquals(backendPermissions, sqlPermissions);
         assertEquals(backendPermissions, Pattern.compile("'((?:sample:sampleRecord):[^']+)'")
-                .matcher(list).results().map(match -> match.group(1)).collect(Collectors.toSet()));
+                .matcher(list + form).results().map(match -> match.group(1)).collect(Collectors.toSet()));
         // 同权限的单删、批删只创建一个菜单按钮。
         assertEquals(backendPermissions.size(), Pattern.compile("VALUES \\(@button_menu_id_\\d+, '")
                 .matcher(sql).results().count());
@@ -89,25 +91,51 @@ class CodeGeneratorPermissionTest {
         // 核对禁用功能的入口确实被裁剪，不留下未替换的权限变量。
         assertFalse(list.contains("${permissions"));
         assertEquals(writeEnabled, list.contains("@click=\"showForm()\""));
-        assertEquals(writeEnabled, list.contains("v-privilege=\"'sample:sampleRecord:update'\""));
-        assertEquals(!"None".equals(deletion) && !"Batch".equals(deletion), list.contains("@click=\"onDelete(record)\""));
+        assertFalse(list.contains("showForm(list.single)"));
+        assertFalse(list.contains(">编辑</a-button>"));
+        assertEquals(!"None".equals(deletion) && !"Batch".equals(deletion), list.contains("@click=\"onDelete\""));
         assertEquals(!"None".equals(deletion) && !"Single".equals(deletion), list.contains("@click=\"confirmBatchDelete\""));
-        assertEquals(writeEnabled || "Single".equals(deletion) || "SingleAndBatch".equals(deletion), list.contains("title: '操作'"));
+        // 即使禁用写操作，也要允许查询用户定位记录并打开只读详情，操作列不能重新出现。
+        assertEquals(!writeEnabled, list.contains("<RecordPreview :list=\"list\""));
+        assertEquals(writeEnabled, list.contains("open: row => formRef.value?.show(row)"));
+        assertTrue(list.contains("@click=\"list.open()\""));
+        assertTrue(list.contains("v-bind=\"list.table\""));
+        assertFalse(list.contains("title: '操作'"));
+        assertFalse(list.contains("class=\"table-operate\""));
         // 关闭增改后，列表不得引用表单组件，且后端不应输出写入权限。
         if (!writeEnabled) {
-            // 单删仍需有操作列，批删不需要行内操作列。
+            // 只读页的详情面板不引用增改表单。
             assertFalse(list.contains("from './form.vue'"));
             assertFalse(list.contains("<SampleRecordForm"));
             assertFalse(controller.contains("sample:sampleRecord:add"));
             assertFalse(controller.contains("sample:sampleRecord:update"));
         } else {
-            // 同一个表单可以先编辑后新增，保存权限必须随主键状态改变。
-            String form = templates.generate("sample_record", language + "/form.vue", config);
-            // 动态权限不能使用只在首次挂载执行的权限指令。
-            assertTrue(form.contains("v-if=\"$privilege(form.id ? 'sample:sampleRecord:update' : 'sample:sampleRecord:add')\""));
+            // 查询权限即可看详情。增改和提交入口须随当前主键及热更新权限重新判断。
+            assertTrue(list.contains(":navigation=\"list.navigation\""));
+            assertTrue(form.contains("rowData ? !rowData.id : !userStore.hasPermission('sample:sampleRecord:add')"));
+            assertTrue(form.contains("const readOnly = computed(() => !active() || !userStore.hasPermission(form.id ? 'sample:sampleRecord:update' : 'sample:sampleRecord:add'))"));
+            assertTrue(form.contains("<a-form v-if=\"!readOnly\""));
+            assertTrue(form.contains("<a-button v-if=\"!readOnly\""));
+            assertTrue(form.contains("watch([active, readOnly]"));
+            assertTrue(form.contains("column.title && !column.hidden && column.visible !== false"));
+            assertTrue(form.contains("<slot name=\"value\""));
             assertTrue(form.contains("if (!userStore.hasPermission(form.id ? 'sample:sampleRecord:update' : 'sample:sampleRecord:add')) return;"));
             assertFalse(form.contains("v-privilege="));
             assertFalse(form.contains("${permissions"));
+            // 共用侧栏负责脏数据关闭确认，校验前进入提交锁，列表切行前先保护表单。
+            assertTrue(form.contains("<RecordPanel"));
+            assertTrue(form.contains(":dirty=\"dirty\""));
+            assertTrue(form.contains("saving.value = true;"));
+            assertTrue(form.indexOf("saving.value = true;") < form.indexOf("await formRef.value.validateFields()"));
+            assertTrue(form.contains(":draft=\"form\""));
+            assertTrue(form.contains(":change-labels=\"changeLabels\""));
+            assertTrue(form.contains(":save-changes=\"readOnly || blocked ? undefined : onSubmit\""));
+            assertTrue(form.contains("if (!response.data) {"));
+            assertTrue(form.indexOf("return;", form.indexOf("if (!response.data) {")) < form.indexOf("message.success('保存成功')"));
+            assertFalse(form.substring(form.indexOf("} catch (error)")).contains("onClose()"));
+            assertTrue(list.contains("beforeLeave: row =>"));
+            assertTrue(list.contains("if (!(await formRef.value.requestClose())) return false;"));
+            assertTrue(list.contains("await pendingRefresh;"));
         }
         // 单删和批删分别采用自己对应的后端方法权限。
         if (!"None".equals(deletion)) {

@@ -14,6 +14,7 @@ import lombok.EqualsAndHashCode;
 
 @Data
 @EqualsAndHashCode(callSuper = false)
+@PageParam.Headers(value = {"id", "dictCode", "dictName", "remark", "disabledFlag", "updateTime"})
 public class DictQueryDTO extends PageParam {
 
     @Schema(description = "关键字")

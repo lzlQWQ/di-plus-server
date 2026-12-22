@@ -55,6 +55,18 @@
         </choose>
     </sql>
 
+    <!-- 表头字段仅映射至本查询内的静态列。筛选和排序使用同一份映射。 -->
+    <sql id="selectUserRoleByNameHeaderColumn">
+        <choose>
+            <when test="header.field == 'realName'">`user`.real_name</when>
+            <when test="header.field == 'phone'">`user`.phone</when>
+            <when test="header.field == 'username'">`user`.username</when>
+            <when test="header.field == 'departmentName'">department.department_name</when>
+            <when test="header.field == 'disabledFlag'">`user`.disabled_flag</when>
+            <otherwise>NULL</otherwise>
+        </choose>
+    </sql>
+
     <select id="selectUserRoleByName" resultMap="UserVO">
         SELECT
             `user`.id,
@@ -84,7 +96,17 @@
                 AND user_role.role_id = #{queryDTO.roleId}
             </if>
             <include refid="userDataScopeCondition"/>
+            <foreach collection="queryDTO.headerFilters" item="header" nullable="true">
+                AND INSTR(CAST(<include refid="selectUserRoleByNameHeaderColumn"/> AS CHAR), #{header.term}) &gt; 0
+            </foreach>
         </where>
+        ORDER BY
+        <if test="queryDTO.headerSort != null">
+            <bind name="header" value="queryDTO.headerSort"/>
+            <include refid="selectUserRoleByNameHeaderColumn"/>
+            <choose><when test="header.asc">ASC</when><otherwise>DESC</otherwise></choose>,
+        </if>
+        `user`.create_time DESC, `user`.id DESC
     </select>
 
     <select id="selectUserByRoleId" resultMap="UserVO">

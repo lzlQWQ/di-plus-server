@@ -2,7 +2,7 @@
 -- DiPlus 通用管理后台底座数据库初始化脚本 (MySQL 8.x)
 -- 目标实例：mysql8，目标数据库：di_plus
 -- 字符集与排序规则：utf8mb4 / utf8mb4_0900_as_cs（参考 heying_health 库）
--- 共 37 张表：12 张系统管理表 + 25 张公共支撑表
+-- 共 54 张表：12 张系统管理表 + 25 张公共支撑表 + 17 张产品表
 -- ============================================================
 
 CREATE DATABASE IF NOT EXISTS `di_plus`
@@ -1040,5 +1040,746 @@ INSERT INTO `role_menu` (`id`, `role_id`, `menu_id`, `deleted`, `create_by`, `cr
 (120, 1, 514, 0, 1, '2026-01-01 00:00:00', 1, '2026-01-01 00:00:00'),
 (121, 1, 515, 0, 1, '2026-01-01 00:00:00', 1, '2026-01-01 00:00:00'),
 (122, 1, 516, 0, 1, '2026-01-01 00:00:00', 1, '2026-01-01 00:00:00');
+
+-- 产品领域 · 仅供新库初始化
+DROP TABLE IF EXISTS `product_category`;
+CREATE TABLE `product_category` (
+  `id` bigint(20) unsigned NOT NULL COMMENT '主键 ID',
+  `parent_id` bigint(20) unsigned DEFAULT NULL COMMENT '父分类 ID，根节点为空',
+  `code` varchar(64) NOT NULL COMMENT '分类编码',
+  `name` varchar(160) NOT NULL COMMENT '分类名称',
+  `name_en` varchar(200) DEFAULT NULL COMMENT '英文名',
+  `name_tw` varchar(200) DEFAULT NULL COMMENT '繁体中文名',
+  `name_vi` varchar(200) DEFAULT NULL COMMENT '越南语名',
+  `name_ja` varchar(200) DEFAULT NULL COMMENT '日文名',
+  `sort_order` int unsigned NOT NULL DEFAULT 0 COMMENT '排序号',
+  `remark` varchar(1000) DEFAULT NULL COMMENT '备注',
+  `department_id` bigint(20) unsigned NOT NULL COMMENT '建档部门 ID',
+  `version` int unsigned NOT NULL DEFAULT 0 COMMENT '乐观锁版本号',
+  `deleted` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '删除状态',
+  `create_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '创建人',
+  `create_time` datetime NOT NULL COMMENT '创建时间',
+  `update_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '更新人',
+  `update_time` datetime DEFAULT NULL COMMENT '更新时间',
+  PRIMARY KEY (`id`),
+  KEY `idx_department` (`department_id`, `deleted`),
+  KEY `idx_creator` (`create_by`, `deleted`),
+  UNIQUE KEY `uk_code` (`code`),
+  KEY `idx_parent_sort` (`parent_id`, `sort_order`),
+  CONSTRAINT `ck_product_category_deleted` CHECK (deleted IN (0, 1))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs COMMENT='款号管理模块：款号分类';
+-- deleted：0 有效，1 已删除。
+
+DROP TABLE IF EXISTS `product_style`;
+CREATE TABLE `product_style` (
+  `id` bigint(20) unsigned NOT NULL COMMENT '主键 ID',
+  `name` varchar(160) NOT NULL COMMENT '风格名称',
+  `work_minutes` decimal(18,4) unsigned DEFAULT NULL COMMENT '参考工时（分钟/件）',
+  `remark` varchar(1000) DEFAULT NULL COMMENT '备注',
+  `department_id` bigint(20) unsigned NOT NULL COMMENT '建档部门 ID',
+  `version` int unsigned NOT NULL DEFAULT 0 COMMENT '乐观锁版本号',
+  `deleted` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '删除状态',
+  `create_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '创建人',
+  `create_time` datetime NOT NULL COMMENT '创建时间',
+  `update_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '更新人',
+  `update_time` datetime DEFAULT NULL COMMENT '更新时间',
+  PRIMARY KEY (`id`),
+  KEY `idx_department` (`department_id`, `deleted`),
+  KEY `idx_creator` (`create_by`, `deleted`),
+  UNIQUE KEY `uk_name` (`name`),
+  CONSTRAINT `ck_product_style_deleted` CHECK (deleted IN (0, 1))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs COMMENT='款号管理模块：款式风格';
+-- deleted：0 有效，1 已删除。
+
+DROP TABLE IF EXISTS `product_brand`;
+CREATE TABLE `product_brand` (
+  `id` bigint(20) unsigned NOT NULL COMMENT '主键 ID',
+  `code` varchar(64) NOT NULL COMMENT '品牌编码',
+  `name` varchar(160) NOT NULL COMMENT '品牌名称',
+  `name_en` varchar(200) DEFAULT NULL COMMENT '英文名',
+  `name_tw` varchar(200) DEFAULT NULL COMMENT '繁体中文名',
+  `name_vi` varchar(200) DEFAULT NULL COMMENT '越南语名',
+  `name_ja` varchar(200) DEFAULT NULL COMMENT '日文名',
+  `tianxin_code` varchar(64) DEFAULT NULL COMMENT '天心代码',
+  `gross_margin_rate` decimal(7,4) unsigned DEFAULT NULL COMMENT '目标毛利率（%）',
+  `remark` varchar(1000) DEFAULT NULL COMMENT '备注',
+  `disabled_flag` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '停用状态',
+  `department_id` bigint(20) unsigned NOT NULL COMMENT '建档部门 ID',
+  `version` int unsigned NOT NULL DEFAULT 0 COMMENT '乐观锁版本号',
+  `deleted` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '删除状态',
+  `create_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '创建人',
+  `create_time` datetime NOT NULL COMMENT '创建时间',
+  `update_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '更新人',
+  `update_time` datetime DEFAULT NULL COMMENT '更新时间',
+  PRIMARY KEY (`id`),
+  KEY `idx_department` (`department_id`, `deleted`),
+  KEY `idx_creator` (`create_by`, `deleted`),
+  UNIQUE KEY `uk_code` (`code`),
+  KEY `idx_name` (`name`),
+  CONSTRAINT `ck_product_brand_margin` CHECK (gross_margin_rate <= 100),
+  CONSTRAINT `ck_product_brand_disabled_flag` CHECK (disabled_flag IN (0, 1)),
+  CONSTRAINT `ck_product_brand_deleted` CHECK (deleted IN (0, 1))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs COMMENT='款号管理模块：品牌档案';
+-- disabled_flag：0 启用，1 停用。
+-- deleted：0 有效，1 已删除。
+
+DROP TABLE IF EXISTS `product_color_category`;
+CREATE TABLE `product_color_category` (
+  `id` bigint(20) unsigned NOT NULL COMMENT '主键 ID',
+  `parent_id` bigint(20) unsigned DEFAULT NULL COMMENT '父分类 ID，根节点为空',
+  `code` varchar(64) NOT NULL COMMENT '分类编码',
+  `name` varchar(160) NOT NULL COMMENT '分类名称',
+  `name_en` varchar(200) DEFAULT NULL COMMENT '英文名',
+  `name_tw` varchar(200) DEFAULT NULL COMMENT '繁体中文名',
+  `name_vi` varchar(200) DEFAULT NULL COMMENT '越南语名',
+  `name_ja` varchar(200) DEFAULT NULL COMMENT '日文名',
+  `thread_flag` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '线色分类标记',
+  `sort_order` int unsigned NOT NULL DEFAULT 0 COMMENT '排序号',
+  `department_id` bigint(20) unsigned NOT NULL COMMENT '建档部门 ID',
+  `version` int unsigned NOT NULL DEFAULT 0 COMMENT '乐观锁版本号',
+  `deleted` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '删除状态',
+  `create_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '创建人',
+  `create_time` datetime NOT NULL COMMENT '创建时间',
+  `update_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '更新人',
+  `update_time` datetime DEFAULT NULL COMMENT '更新时间',
+  PRIMARY KEY (`id`),
+  KEY `idx_department` (`department_id`, `deleted`),
+  KEY `idx_creator` (`create_by`, `deleted`),
+  UNIQUE KEY `uk_code` (`code`),
+  KEY `idx_parent_sort` (`parent_id`, `sort_order`),
+  CONSTRAINT `ck_product_color_category_thread_flag` CHECK (thread_flag IN (0, 1)),
+  CONSTRAINT `ck_product_color_category_deleted` CHECK (deleted IN (0, 1))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs COMMENT='款号管理模块：颜色分类';
+-- thread_flag：0 否，1 是。
+-- deleted：0 有效，1 已删除。
+
+DROP TABLE IF EXISTS `product_color`;
+CREATE TABLE `product_color` (
+  `id` bigint(20) unsigned NOT NULL COMMENT '主键 ID',
+  `category_id` bigint(20) unsigned NOT NULL COMMENT '颜色分类 ID',
+  `code` varchar(64) NOT NULL COMMENT '颜色编码',
+  `name` varchar(160) NOT NULL COMMENT '颜色名称',
+  `name_en` varchar(200) DEFAULT NULL COMMENT '英文名',
+  `name_tw` varchar(200) DEFAULT NULL COMMENT '繁体中文名',
+  `name_vi` varchar(200) DEFAULT NULL COMMENT '越南语名',
+  `name_ja` varchar(200) DEFAULT NULL COMMENT '日文名',
+  `customer_color_code` varchar(64) DEFAULT NULL COMMENT '客户色号',
+  `customer_color_name` varchar(160) DEFAULT NULL COMMENT '客户色名',
+  `image_file_id` bigint(20) unsigned DEFAULT NULL COMMENT '色图文件 ID',
+  `common_flag` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '常用色标记',
+  `sort_order` int unsigned NOT NULL DEFAULT 0 COMMENT '排序号',
+  `approved_flag` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '颜色审核状态',
+  `approved_by` bigint(20) unsigned DEFAULT NULL COMMENT '审核人 ID',
+  `approved_time` datetime DEFAULT NULL COMMENT '审核时间',
+  `disabled_flag` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '停用状态',
+  `department_id` bigint(20) unsigned NOT NULL COMMENT '建档部门 ID',
+  `version` int unsigned NOT NULL DEFAULT 0 COMMENT '乐观锁版本号',
+  `deleted` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '删除状态',
+  `create_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '创建人',
+  `create_time` datetime NOT NULL COMMENT '创建时间',
+  `update_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '更新人',
+  `update_time` datetime DEFAULT NULL COMMENT '更新时间',
+  PRIMARY KEY (`id`),
+  KEY `idx_department` (`department_id`, `deleted`),
+  KEY `idx_creator` (`create_by`, `deleted`),
+  UNIQUE KEY `uk_code` (`code`),
+  KEY `idx_category_sort` (`category_id`, `sort_order`),
+  KEY `idx_pick` (`disabled_flag`, `approved_flag`, `common_flag`, `sort_order`),
+  CONSTRAINT `ck_product_color_approval` CHECK ((approved_flag = 0 AND approved_by IS NULL AND approved_time IS NULL) OR (approved_flag = 1 AND approved_by IS NOT NULL AND approved_time IS NOT NULL)),
+  CONSTRAINT `ck_product_color_common_flag` CHECK (common_flag IN (0, 1)),
+  CONSTRAINT `ck_product_color_approved_flag` CHECK (approved_flag IN (0, 1)),
+  CONSTRAINT `ck_product_color_disabled_flag` CHECK (disabled_flag IN (0, 1)),
+  CONSTRAINT `ck_product_color_deleted` CHECK (deleted IN (0, 1))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs COMMENT='款号管理模块：颜色档案';
+-- common_flag：0 否，1 是。
+-- approved_flag：0 未审核，1 已审核。
+-- disabled_flag：0 启用，1 停用。
+-- deleted：0 有效，1 已删除。
+
+DROP TABLE IF EXISTS `product_size_group`;
+CREATE TABLE `product_size_group` (
+  `id` bigint(20) unsigned NOT NULL COMMENT '主键 ID',
+  `code` varchar(64) NOT NULL COMMENT '组编码',
+  `name` varchar(160) NOT NULL COMMENT '组名称',
+  `sort_order` int unsigned NOT NULL DEFAULT 0 COMMENT '排序号',
+  `disabled_flag` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '停用状态',
+  `department_id` bigint(20) unsigned NOT NULL COMMENT '建档部门 ID',
+  `version` int unsigned NOT NULL DEFAULT 0 COMMENT '乐观锁版本号',
+  `deleted` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '删除状态',
+  `create_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '创建人',
+  `create_time` datetime NOT NULL COMMENT '创建时间',
+  `update_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '更新人',
+  `update_time` datetime DEFAULT NULL COMMENT '更新时间',
+  PRIMARY KEY (`id`),
+  KEY `idx_department` (`department_id`, `deleted`),
+  KEY `idx_creator` (`create_by`, `deleted`),
+  UNIQUE KEY `uk_code` (`code`),
+  CONSTRAINT `ck_product_size_group_disabled_flag` CHECK (disabled_flag IN (0, 1)),
+  CONSTRAINT `ck_product_size_group_deleted` CHECK (deleted IN (0, 1))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs COMMENT='款号管理模块：尺码组';
+-- disabled_flag：0 启用，1 停用。
+-- deleted：0 有效，1 已删除。
+
+DROP TABLE IF EXISTS `product_size`;
+CREATE TABLE `product_size` (
+  `id` bigint(20) unsigned NOT NULL COMMENT '主键 ID',
+  `group_id` bigint(20) unsigned NOT NULL COMMENT '尺码组 ID',
+  `code` varchar(64) NOT NULL COMMENT '尺码编码',
+  `name` varchar(160) NOT NULL COMMENT '尺码名称',
+  `alias_name` varchar(100) DEFAULT NULL COMMENT '尺码别名',
+  `size_spec` varchar(100) DEFAULT NULL COMMENT '号型',
+  `cup_model` varchar(32) DEFAULT NULL COMMENT '杯型',
+  `model_1` varchar(100) DEFAULT NULL COMMENT '型号 1',
+  `model_2` varchar(100) DEFAULT NULL COMMENT '型号 2',
+  `model_3` varchar(100) DEFAULT NULL COMMENT '型号 3',
+  `model_4` varchar(100) DEFAULT NULL COMMENT '型号 4',
+  `sort_order` int unsigned NOT NULL DEFAULT 0 COMMENT '排序号',
+  `disabled_flag` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '停用状态',
+  `department_id` bigint(20) unsigned NOT NULL COMMENT '建档部门 ID',
+  `version` int unsigned NOT NULL DEFAULT 0 COMMENT '乐观锁版本号',
+  `deleted` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '删除状态',
+  `create_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '创建人',
+  `create_time` datetime NOT NULL COMMENT '创建时间',
+  `update_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '更新人',
+  `update_time` datetime DEFAULT NULL COMMENT '更新时间',
+  PRIMARY KEY (`id`),
+  KEY `idx_department` (`department_id`, `deleted`),
+  KEY `idx_creator` (`create_by`, `deleted`),
+  UNIQUE KEY `uk_group_code` (`group_id`, `code`),
+  KEY `idx_group_sort` (`group_id`, `sort_order`),
+  CONSTRAINT `ck_product_size_disabled_flag` CHECK (disabled_flag IN (0, 1)),
+  CONSTRAINT `ck_product_size_deleted` CHECK (deleted IN (0, 1))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs COMMENT='款号管理模块：尺码档案';
+-- disabled_flag：0 启用，1 停用。
+-- deleted：0 有效，1 已删除。
+
+DROP TABLE IF EXISTS `product_item`;
+CREATE TABLE `product_item` (
+  `id` bigint(20) unsigned NOT NULL COMMENT '主键 ID',
+  `owner_set_id` bigint(20) unsigned DEFAULT NULL COMMENT '所属套装款号 ID，仅内建子款填写',
+  `code_scope` bigint(20) unsigned GENERATED ALWAYS AS (COALESCE(owner_set_id, 0)) STORED COMMENT '款号唯一约束用归属值',
+  `code` varchar(64) NOT NULL COMMENT '款号',
+  `name` varchar(160) NOT NULL COMMENT '款名',
+  `name_en` varchar(200) DEFAULT NULL COMMENT '英文名',
+  `name_tw` varchar(200) DEFAULT NULL COMMENT '繁体中文名',
+  `name_vi` varchar(200) DEFAULT NULL COMMENT '越南语名',
+  `name_ja` varchar(200) DEFAULT NULL COMMENT '日文名',
+  `set_flag` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '套装标记',
+  `split_brand_flag` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '品牌分规格标记',
+  `category_id` bigint(20) unsigned DEFAULT NULL COMMENT '款号分类 ID',
+  `style_id` bigint(20) unsigned DEFAULT NULL COMMENT '款式风格 ID',
+  `design_no` varchar(64) DEFAULT NULL COMMENT '设计款号',
+  `designer` varchar(100) DEFAULT NULL COMMENT '设计师',
+  `design_description` varchar(1000) DEFAULT NULL COMMENT '设计说明',
+  `unit_id` bigint(20) unsigned DEFAULT NULL COMMENT '计量单位字典项 ID',
+  `product_year` smallint unsigned DEFAULT NULL COMMENT '产品年份',
+  `season_id` bigint(20) unsigned DEFAULT NULL COMMENT '季节字典项 ID',
+  `series_id` bigint(20) unsigned DEFAULT NULL COMMENT '系列字典项 ID',
+  `wave_id` bigint(20) unsigned DEFAULT NULL COMMENT '波段字典项 ID',
+  `gender_id` bigint(20) unsigned DEFAULT NULL COMMENT '适用性别字典项 ID',
+  `theme` varchar(100) DEFAULT NULL COMMENT '主题',
+  `sample_stage_id` bigint(20) unsigned DEFAULT NULL COMMENT '样衣阶段字典项 ID',
+  `size_group_id` bigint(20) unsigned DEFAULT NULL COMMENT '选用的尺码组 ID',
+  `production_type` tinyint unsigned DEFAULT NULL COMMENT '生产类型',
+  `technologist_id` bigint(20) unsigned DEFAULT NULL COMMENT '工艺师员工 ID',
+  `marker_maker_id` bigint(20) unsigned DEFAULT NULL COMMENT '排版师员工 ID',
+  `pattern_maker_id` bigint(20) unsigned DEFAULT NULL COMMENT '打版师员工 ID',
+  `draftsman_id` bigint(20) unsigned DEFAULT NULL COMMENT '绘图师员工 ID',
+  `production_minutes` decimal(18,4) unsigned DEFAULT NULL COMMENT '生产工时（分钟/计量单位）',
+  `fabric_series_id` bigint(20) unsigned DEFAULT NULL COMMENT '面料系列字典项 ID',
+  `composition_1` varchar(500) DEFAULT NULL COMMENT '成分说明 1',
+  `composition_2` varchar(500) DEFAULT NULL COMMENT '成分说明 2',
+  `composition_3` varchar(500) DEFAULT NULL COMMENT '成分说明 3',
+  `washing` varchar(500) DEFAULT NULL COMMENT '洗涤说明',
+  `execution_standard` varchar(200) DEFAULT NULL COMMENT '执行标准',
+  `safety_category` varchar(100) DEFAULT NULL COMMENT '安全类别',
+  `description` varchar(2000) DEFAULT NULL COMMENT '款号说明',
+  `reference_url` varchar(1000) DEFAULT NULL COMMENT '参考链接',
+  `remark` varchar(1000) DEFAULT NULL COMMENT '备注',
+  `tag_price` decimal(18,4) unsigned DEFAULT NULL COMMENT '吊牌价（元）',
+  `out_price` decimal(18,4) unsigned DEFAULT NULL COMMENT '出货价（元）',
+  `cost_price` decimal(18,4) unsigned DEFAULT NULL COMMENT '成本价（元）',
+  `processing_price` decimal(18,4) unsigned DEFAULT NULL COMMENT '指定加工单价（元）',
+  `development_price` decimal(18,4) unsigned DEFAULT NULL COMMENT '开发核价（元，手填）',
+  `bulk_price` decimal(18,4) unsigned DEFAULT NULL COMMENT '大货核价（元，手填）',
+  `disabled_flag` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '停用状态',
+  `department_id` bigint(20) unsigned NOT NULL COMMENT '建档部门 ID',
+  `version` int unsigned NOT NULL DEFAULT 0 COMMENT '乐观锁版本号',
+  `deleted` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '删除状态',
+  `create_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '创建人',
+  `create_time` datetime NOT NULL COMMENT '创建时间',
+  `update_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '更新人',
+  `update_time` datetime DEFAULT NULL COMMENT '更新时间',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_scope_code` (`code_scope`, `code`),
+  KEY `idx_owner_list` (`owner_set_id`, `deleted`, `create_time`),
+  KEY `idx_category` (`category_id`, `deleted`),
+  KEY `idx_style` (`style_id`),
+  KEY `idx_size_group` (`size_group_id`),
+  CONSTRAINT `ck_product_item_owner` CHECK (owner_set_id IS NULL OR (owner_set_id > 0 AND owner_set_id <> id AND set_flag = 0)),
+  CONSTRAINT `ck_product_item_set_flag` CHECK (set_flag IN (0, 1)),
+  CONSTRAINT `ck_product_item_split_brand_flag` CHECK (split_brand_flag IN (0, 1)),
+  CONSTRAINT `ck_product_item_production_type` CHECK (production_type IN (1, 2, 3)),
+  CONSTRAINT `ck_product_item_disabled_flag` CHECK (disabled_flag IN (0, 1)),
+  CONSTRAINT `ck_product_item_deleted` CHECK (deleted IN (0, 1))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs COMMENT='款号管理模块：款号主档';
+-- set_flag：0 普通款，1 套装。
+-- split_brand_flag：0 不分品牌，1 按品牌生成。
+-- production_type：1 自制，2 外发加工，3 外购。
+-- disabled_flag：0 启用，1 停用。
+-- deleted：0 有效，1 已删除。
+
+DROP TABLE IF EXISTS `product_item_brand`;
+CREATE TABLE `product_item_brand` (
+  `id` bigint(20) unsigned NOT NULL COMMENT '主键 ID',
+  `item_id` bigint(20) unsigned NOT NULL COMMENT '款号 ID',
+  `brand_id` bigint(20) unsigned NOT NULL COMMENT '品牌 ID',
+  `primary_flag` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '主选标记',
+  `primary_item_id` bigint(20) unsigned GENERATED ALWAYS AS (IF(primary_flag = 1 AND deleted = 0, item_id, NULL)) STORED COMMENT '主选唯一约束用款号 ID',
+  `version` int unsigned NOT NULL DEFAULT 0 COMMENT '乐观锁版本号',
+  `deleted` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '删除状态',
+  `create_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '创建人',
+  `create_time` datetime NOT NULL COMMENT '创建时间',
+  `update_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '更新人',
+  `update_time` datetime DEFAULT NULL COMMENT '更新时间',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_item_brand` (`item_id`, `brand_id`),
+  UNIQUE KEY `uk_primary_item` (`primary_item_id`),
+  KEY `idx_brand_item` (`brand_id`, `item_id`),
+  CONSTRAINT `ck_product_item_brand_primary_flag` CHECK (primary_flag IN (0, 1)),
+  CONSTRAINT `ck_product_item_brand_deleted` CHECK (deleted IN (0, 1))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs COMMENT='款号管理模块：款号品牌';
+-- primary_flag：0 否，1 是。
+-- deleted：0 有效，1 已删除。
+
+DROP TABLE IF EXISTS `product_item_customer`;
+CREATE TABLE `product_item_customer` (
+  `id` bigint(20) unsigned NOT NULL COMMENT '主键 ID',
+  `item_id` bigint(20) unsigned NOT NULL COMMENT '款号 ID',
+  `customer_id` bigint(20) unsigned NOT NULL COMMENT '客户 ID',
+  `customer_item_code` varchar(64) DEFAULT NULL COMMENT '客户款号',
+  `customer_item_name` varchar(160) DEFAULT NULL COMMENT '客户款名',
+  `primary_flag` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '主选标记',
+  `primary_item_id` bigint(20) unsigned GENERATED ALWAYS AS (IF(primary_flag = 1 AND deleted = 0, item_id, NULL)) STORED COMMENT '主选唯一约束用款号 ID',
+  `version` int unsigned NOT NULL DEFAULT 0 COMMENT '乐观锁版本号',
+  `deleted` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '删除状态',
+  `create_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '创建人',
+  `create_time` datetime NOT NULL COMMENT '创建时间',
+  `update_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '更新人',
+  `update_time` datetime DEFAULT NULL COMMENT '更新时间',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_item_customer` (`item_id`, `customer_id`),
+  UNIQUE KEY `uk_primary_item` (`primary_item_id`),
+  KEY `idx_customer_code` (`customer_id`, `customer_item_code`),
+  CONSTRAINT `ck_product_item_customer_primary_flag` CHECK (primary_flag IN (0, 1)),
+  CONSTRAINT `ck_product_item_customer_deleted` CHECK (deleted IN (0, 1))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs COMMENT='款号管理模块：款号客户';
+-- primary_flag：0 否，1 是。
+-- deleted：0 有效，1 已删除。
+
+DROP TABLE IF EXISTS `product_item_factory`;
+CREATE TABLE `product_item_factory` (
+  `id` bigint(20) unsigned NOT NULL COMMENT '主键 ID',
+  `item_id` bigint(20) unsigned NOT NULL COMMENT '款号 ID',
+  `factory_id` bigint(20) unsigned NOT NULL COMMENT '工厂 ID',
+  `factory_item_code` varchar(64) DEFAULT NULL COMMENT '该工厂使用的款号',
+  `version` int unsigned NOT NULL DEFAULT 0 COMMENT '乐观锁版本号',
+  `deleted` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '删除状态',
+  `create_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '创建人',
+  `create_time` datetime NOT NULL COMMENT '创建时间',
+  `update_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '更新人',
+  `update_time` datetime DEFAULT NULL COMMENT '更新时间',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_item_factory` (`item_id`, `factory_id`),
+  KEY `idx_factory_code` (`factory_id`, `factory_item_code`),
+  CONSTRAINT `ck_product_item_factory_deleted` CHECK (deleted IN (0, 1))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs COMMENT='款号管理模块：款号工厂';
+-- deleted：0 有效，1 已删除。
+
+DROP TABLE IF EXISTS `product_item_image`;
+CREATE TABLE `product_item_image` (
+  `id` bigint(20) unsigned NOT NULL COMMENT '主键 ID',
+  `item_id` bigint(20) unsigned NOT NULL COMMENT '款号 ID',
+  `file_id` bigint(20) unsigned NOT NULL COMMENT '图片文件 ID',
+  `image_type` tinyint unsigned NOT NULL COMMENT '图片用途',
+  `face_type` tinyint unsigned GENERATED ALWAYS AS (IF(deleted = 0 AND image_type IN (1, 2), image_type, NULL)) STORED COMMENT '正背面唯一约束用图片类型',
+  `sort_order` int unsigned NOT NULL DEFAULT 0 COMMENT '排序号',
+  `version` int unsigned NOT NULL DEFAULT 0 COMMENT '乐观锁版本号',
+  `deleted` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '删除状态',
+  `create_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '创建人',
+  `create_time` datetime NOT NULL COMMENT '创建时间',
+  `update_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '更新人',
+  `update_time` datetime DEFAULT NULL COMMENT '更新时间',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_item_file` (`item_id`, `file_id`),
+  UNIQUE KEY `uk_item_face` (`item_id`, `face_type`),
+  KEY `idx_item_sort` (`item_id`, `sort_order`),
+  CONSTRAINT `ck_product_item_image_image_type` CHECK (image_type IN (1, 2, 3)),
+  CONSTRAINT `ck_product_item_image_deleted` CHECK (deleted IN (0, 1))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs COMMENT='款号管理模块：款号图片';
+-- image_type：1 正面，2 背面，3 其他。
+-- deleted：0 有效，1 已删除。
+
+DROP TABLE IF EXISTS `product_item_color`;
+CREATE TABLE `product_item_color` (
+  `id` bigint(20) unsigned NOT NULL COMMENT '主键 ID',
+  `item_id` bigint(20) unsigned NOT NULL COMMENT '款号 ID',
+  `color_id` bigint(20) unsigned DEFAULT NULL COMMENT '来源颜色 ID',
+  `code` varchar(64) NOT NULL COMMENT '本款色号',
+  `name` varchar(160) NOT NULL COMMENT '本款色名',
+  `name_en` varchar(200) DEFAULT NULL COMMENT '英文名',
+  `name_tw` varchar(200) DEFAULT NULL COMMENT '繁体中文名',
+  `name_vi` varchar(200) DEFAULT NULL COMMENT '越南语名',
+  `name_ja` varchar(200) DEFAULT NULL COMMENT '日文名',
+  `customer_color_code` varchar(64) DEFAULT NULL COMMENT '客户色号',
+  `customer_color_name` varchar(160) DEFAULT NULL COMMENT '客户色名',
+  `lining_color_code` varchar(64) DEFAULT NULL COMMENT '内胆色号',
+  `lining_color_name` varchar(160) DEFAULT NULL COMMENT '内胆色名',
+  `image_file_id` bigint(20) unsigned DEFAULT NULL COMMENT '色图文件 ID',
+  `garment_file_id` bigint(20) unsigned DEFAULT NULL COMMENT '成衣图文件 ID',
+  `sort_order` int unsigned NOT NULL DEFAULT 0 COMMENT '排序号',
+  `disabled_flag` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '停用状态',
+  `version` int unsigned NOT NULL DEFAULT 0 COMMENT '乐观锁版本号',
+  `deleted` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '删除状态',
+  `create_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '创建人',
+  `create_time` datetime NOT NULL COMMENT '创建时间',
+  `update_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '更新人',
+  `update_time` datetime DEFAULT NULL COMMENT '更新时间',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_item_code` (`item_id`, `code`),
+  KEY `idx_item_sort` (`item_id`, `sort_order`),
+  KEY `idx_source` (`color_id`),
+  CONSTRAINT `ck_product_item_color_disabled_flag` CHECK (disabled_flag IN (0, 1)),
+  CONSTRAINT `ck_product_item_color_deleted` CHECK (deleted IN (0, 1))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs COMMENT='款号管理模块：款色';
+-- disabled_flag：0 启用，1 停用。
+-- deleted：0 有效，1 已删除。
+
+DROP TABLE IF EXISTS `product_item_size`;
+CREATE TABLE `product_item_size` (
+  `id` bigint(20) unsigned NOT NULL COMMENT '主键 ID',
+  `item_id` bigint(20) unsigned NOT NULL COMMENT '款号 ID',
+  `size_id` bigint(20) unsigned DEFAULT NULL COMMENT '来源尺码 ID',
+  `code` varchar(64) NOT NULL COMMENT '本款尺码编码',
+  `name` varchar(160) NOT NULL COMMENT '本款尺码名称',
+  `size_spec` varchar(100) DEFAULT NULL COMMENT '本款号型',
+  `cup_model` varchar(32) DEFAULT NULL COMMENT '本款杯型',
+  `piece_weight` decimal(18,4) unsigned DEFAULT NULL COMMENT '单件重量（克）',
+  `carton_weight` decimal(18,4) unsigned DEFAULT NULL COMMENT '整箱重量（克）',
+  `pieces_per_carton` int unsigned DEFAULT NULL COMMENT '每箱件数',
+  `out_price` decimal(18,4) unsigned DEFAULT NULL COMMENT '尺码出货价（元）',
+  `sort_order` int unsigned NOT NULL DEFAULT 0 COMMENT '排序号',
+  `disabled_flag` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '停用状态',
+  `version` int unsigned NOT NULL DEFAULT 0 COMMENT '乐观锁版本号',
+  `deleted` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '删除状态',
+  `create_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '创建人',
+  `create_time` datetime NOT NULL COMMENT '创建时间',
+  `update_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '更新人',
+  `update_time` datetime DEFAULT NULL COMMENT '更新时间',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_item_code` (`item_id`, `code`),
+  KEY `idx_item_sort` (`item_id`, `sort_order`),
+  KEY `idx_source` (`size_id`),
+  CONSTRAINT `ck_product_item_size_carton` CHECK (pieces_per_carton > 0),
+  CONSTRAINT `ck_product_item_size_disabled_flag` CHECK (disabled_flag IN (0, 1)),
+  CONSTRAINT `ck_product_item_size_deleted` CHECK (deleted IN (0, 1))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs COMMENT='款号管理模块：款码';
+-- disabled_flag：0 启用，1 停用。
+-- deleted：0 有效，1 已删除。
+
+DROP TABLE IF EXISTS `product_sku`;
+CREATE TABLE `product_sku` (
+  `id` bigint(20) unsigned NOT NULL COMMENT '主键 ID',
+  `item_id` bigint(20) unsigned NOT NULL COMMENT '款号 ID',
+  `item_color_id` bigint(20) unsigned NOT NULL COMMENT '款色 ID',
+  `item_size_id` bigint(20) unsigned NOT NULL COMMENT '款码 ID',
+  `item_brand_id` bigint(20) unsigned DEFAULT NULL COMMENT '款号品牌关系 ID，分品牌时填写',
+  `brand_scope` bigint(20) unsigned GENERATED ALWAYS AS (COALESCE(item_brand_id, 0)) STORED COMMENT '规格唯一约束用品牌关系值',
+  `barcode` varchar(64) NOT NULL COMMENT '条码',
+  `tag_price` decimal(18,4) unsigned DEFAULT NULL COMMENT '吊牌价（元）',
+  `out_price` decimal(18,4) unsigned DEFAULT NULL COMMENT '出货价（元）',
+  `cost_price` decimal(18,4) unsigned DEFAULT NULL COMMENT '成本价（元）',
+  `price_approved_flag` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '规格价格审核状态',
+  `disabled_flag` tinyint unsigned NOT NULL DEFAULT 1 COMMENT '停用状态',
+  `version` int unsigned NOT NULL DEFAULT 0 COMMENT '乐观锁版本号',
+  `deleted` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '删除状态',
+  `create_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '创建人',
+  `create_time` datetime NOT NULL COMMENT '创建时间',
+  `update_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '更新人',
+  `update_time` datetime DEFAULT NULL COMMENT '更新时间',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_spec` (`item_id`, `item_color_id`, `item_size_id`, `brand_scope`),
+  UNIQUE KEY `uk_barcode` (`barcode`),
+  KEY `idx_size` (`item_size_id`),
+  KEY `idx_brand` (`item_brand_id`),
+  CONSTRAINT `ck_product_sku_brand` CHECK (item_brand_id > 0),
+  CONSTRAINT `ck_product_sku_price_approved_flag` CHECK (price_approved_flag IN (0, 1)),
+  CONSTRAINT `ck_product_sku_disabled_flag` CHECK (disabled_flag IN (0, 1)),
+  CONSTRAINT `ck_product_sku_deleted` CHECK (deleted IN (0, 1))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs COMMENT='款号管理模块：货品规格';
+-- price_approved_flag：0 未审核，1 已审核。
+-- disabled_flag：0 启用，1 停用。
+-- deleted：0 有效，1 已删除。
+
+DROP TABLE IF EXISTS `product_set_part`;
+CREATE TABLE `product_set_part` (
+  `id` bigint(20) unsigned NOT NULL COMMENT '主键 ID',
+  `set_item_id` bigint(20) unsigned NOT NULL COMMENT '套装款号 ID',
+  `child_item_id` bigint(20) unsigned NOT NULL COMMENT '子款款号 ID',
+  `quantity` int unsigned NOT NULL COMMENT '每套用量（子款计量单位）',
+  `primary_flag` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '主件标记',
+  `primary_set_id` bigint(20) unsigned GENERATED ALWAYS AS (IF(primary_flag = 1 AND deleted = 0, set_item_id, NULL)) STORED COMMENT '主件唯一约束用套装 ID',
+  `sort_order` int unsigned NOT NULL DEFAULT 0 COMMENT '排序号',
+  `version` int unsigned NOT NULL DEFAULT 0 COMMENT '乐观锁版本号',
+  `deleted` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '删除状态',
+  `create_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '创建人',
+  `create_time` datetime NOT NULL COMMENT '创建时间',
+  `update_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '更新人',
+  `update_time` datetime DEFAULT NULL COMMENT '更新时间',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_set_child` (`set_item_id`, `child_item_id`),
+  UNIQUE KEY `uk_primary_set` (`primary_set_id`),
+  KEY `idx_child` (`child_item_id`),
+  CONSTRAINT `ck_product_set_part_distinct_item` CHECK (set_item_id <> child_item_id),
+  CONSTRAINT `ck_product_set_part_quantity` CHECK (quantity > 0),
+  CONSTRAINT `ck_product_set_part_primary_flag` CHECK (primary_flag IN (0, 1)),
+  CONSTRAINT `ck_product_set_part_deleted` CHECK (deleted IN (0, 1))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs COMMENT='款号管理模块：套装组成';
+-- primary_flag：0 否，1 是。
+-- deleted：0 有效，1 已删除。
+
+DROP TABLE IF EXISTS `product_set_sku`;
+CREATE TABLE `product_set_sku` (
+  `id` bigint(20) unsigned NOT NULL COMMENT '主键 ID',
+  `set_sku_id` bigint(20) unsigned NOT NULL COMMENT '套装 SKU 的 ID',
+  `part_id` bigint(20) unsigned NOT NULL COMMENT '套装组成行 ID',
+  `child_sku_id` bigint(20) unsigned NOT NULL COMMENT '实际子 SKU 的 ID',
+  `version` int unsigned NOT NULL DEFAULT 0 COMMENT '乐观锁版本号',
+  `deleted` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '删除状态',
+  `create_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '创建人',
+  `create_time` datetime NOT NULL COMMENT '创建时间',
+  `update_by` bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '更新人',
+  `update_time` datetime DEFAULT NULL COMMENT '更新时间',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_set_sku_part` (`set_sku_id`, `part_id`),
+  KEY `idx_part` (`part_id`),
+  KEY `idx_child` (`child_sku_id`),
+  CONSTRAINT `ck_product_set_sku_distinct_sku` CHECK (set_sku_id <> child_sku_id),
+  CONSTRAINT `ck_product_set_sku_deleted` CHECK (deleted IN (0, 1))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs COMMENT='款号管理模块：套装规格对照';
+-- deleted：0 有效，1 已删除。
+
+-- 空字典目录。企业可在字典管理按需维护选项。
+SET @dict_id = (SELECT COALESCE(MAX(id), 0) FROM `dict`);
+
+SET @dict_id = @dict_id + 1;
+INSERT INTO `dict` (`id`, `dict_name`, `dict_code`, `remark`, `create_time`, `update_time`)
+VALUES (@dict_id, '款号管理·计量单位', 'product_unit', '款号档案', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+
+SET @dict_id = @dict_id + 1;
+INSERT INTO `dict` (`id`, `dict_name`, `dict_code`, `remark`, `create_time`, `update_time`)
+VALUES (@dict_id, '款号管理·季节', 'product_season', '款号档案', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+
+SET @dict_id = @dict_id + 1;
+INSERT INTO `dict` (`id`, `dict_name`, `dict_code`, `remark`, `create_time`, `update_time`)
+VALUES (@dict_id, '款号管理·系列', 'product_series', '款号档案', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+
+SET @dict_id = @dict_id + 1;
+INSERT INTO `dict` (`id`, `dict_name`, `dict_code`, `remark`, `create_time`, `update_time`)
+VALUES (@dict_id, '款号管理·波段', 'product_wave', '款号档案', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+
+SET @dict_id = @dict_id + 1;
+INSERT INTO `dict` (`id`, `dict_name`, `dict_code`, `remark`, `create_time`, `update_time`)
+VALUES (@dict_id, '款号管理·性别', 'product_gender', '款号档案', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+
+SET @dict_id = @dict_id + 1;
+INSERT INTO `dict` (`id`, `dict_name`, `dict_code`, `remark`, `create_time`, `update_time`)
+VALUES (@dict_id, '款号管理·样衣阶段', 'product_sample_stage', '款号档案', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+
+SET @dict_id = @dict_id + 1;
+INSERT INTO `dict` (`id`, `dict_name`, `dict_code`, `remark`, `create_time`, `update_time`)
+VALUES (@dict_id, '款号管理·面料系列', 'product_fabric_series', '款号档案', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+
+-- 款号管理目录、页面和操作。确认无同名菜单后在同一会话执行，勿并发修改菜单，不预授角色。
+SET @menu_id = (SELECT COALESCE(MAX(id), 0) FROM `menu`);
+
+SET @menu_id = @menu_id + 1;
+INSERT INTO `menu` (`id`, `menu_no`, `menu_name`, `menu_type`, `parent_id`, `sort`, `path`, `component`, `perms_type`, `api_perms`, `web_perms`, `icon`, `context_menu_id`, `frame_flag`, `frame_url`, `cache_flag`, `visible_flag`, `disabled_flag`, `remark`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@menu_id, 'PRODUCT_ROOT', '款号管理', 1, 0, 20, '/business/product', NULL, 1, NULL, NULL, 'SkinOutlined', NULL, 0, NULL, 0, 1, 0, NULL, 0, 1, CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP);
+SET @product_root = @menu_id;
+
+SET @menu_id = @menu_id + 1;
+INSERT INTO `menu` (`id`, `menu_no`, `menu_name`, `menu_type`, `parent_id`, `sort`, `path`, `component`, `perms_type`, `api_perms`, `web_perms`, `icon`, `context_menu_id`, `frame_flag`, `frame_url`, `cache_flag`, `visible_flag`, `disabled_flag`, `remark`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@menu_id, 'PRODUCT_CATEGORY', '款号分类', 2, @product_root, 1, '/business/product/category/list', '/business/product/category/list.vue', 1, NULL, NULL, 'ApartmentOutlined', NULL, 0, NULL, 0, 1, 0, NULL, 0, 1, CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP);
+SET @product_page = @menu_id;
+
+SET @menu_id = @menu_id + 1;
+INSERT INTO `menu` (`id`, `menu_no`, `menu_name`, `menu_type`, `parent_id`, `sort`, `path`, `component`, `perms_type`, `api_perms`, `web_perms`, `icon`, `context_menu_id`, `frame_flag`, `frame_url`, `cache_flag`, `visible_flag`, `disabled_flag`, `remark`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@menu_id, '', '查询', 3, @product_page, 1, NULL, NULL, 1, 'product:category:query', 'product:category:query', NULL, @product_page, 0, NULL, 0, 1, 0, NULL, 0, 1, CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP);
+
+SET @menu_id = @menu_id + 1;
+INSERT INTO `menu` (`id`, `menu_no`, `menu_name`, `menu_type`, `parent_id`, `sort`, `path`, `component`, `perms_type`, `api_perms`, `web_perms`, `icon`, `context_menu_id`, `frame_flag`, `frame_url`, `cache_flag`, `visible_flag`, `disabled_flag`, `remark`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@menu_id, '', '新建', 3, @product_page, 2, NULL, NULL, 1, 'product:category:add', 'product:category:add', NULL, @product_page, 0, NULL, 0, 1, 0, NULL, 0, 1, CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP);
+
+SET @menu_id = @menu_id + 1;
+INSERT INTO `menu` (`id`, `menu_no`, `menu_name`, `menu_type`, `parent_id`, `sort`, `path`, `component`, `perms_type`, `api_perms`, `web_perms`, `icon`, `context_menu_id`, `frame_flag`, `frame_url`, `cache_flag`, `visible_flag`, `disabled_flag`, `remark`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@menu_id, '', '编辑', 3, @product_page, 3, NULL, NULL, 1, 'product:category:update', 'product:category:update', NULL, @product_page, 0, NULL, 0, 1, 0, NULL, 0, 1, CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP);
+
+SET @menu_id = @menu_id + 1;
+INSERT INTO `menu` (`id`, `menu_no`, `menu_name`, `menu_type`, `parent_id`, `sort`, `path`, `component`, `perms_type`, `api_perms`, `web_perms`, `icon`, `context_menu_id`, `frame_flag`, `frame_url`, `cache_flag`, `visible_flag`, `disabled_flag`, `remark`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@menu_id, '', '删除', 3, @product_page, 4, NULL, NULL, 1, 'product:category:delete', 'product:category:delete', NULL, @product_page, 0, NULL, 0, 1, 0, NULL, 0, 1, CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP);
+
+SET @menu_id = @menu_id + 1;
+INSERT INTO `menu` (`id`, `menu_no`, `menu_name`, `menu_type`, `parent_id`, `sort`, `path`, `component`, `perms_type`, `api_perms`, `web_perms`, `icon`, `context_menu_id`, `frame_flag`, `frame_url`, `cache_flag`, `visible_flag`, `disabled_flag`, `remark`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@menu_id, '', '移类', 3, @product_page, 5, NULL, NULL, 1, 'product:category:move', 'product:category:move', NULL, @product_page, 0, NULL, 0, 1, 0, NULL, 0, 1, CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP);
+
+SET @menu_id = @menu_id + 1;
+INSERT INTO `menu` (`id`, `menu_no`, `menu_name`, `menu_type`, `parent_id`, `sort`, `path`, `component`, `perms_type`, `api_perms`, `web_perms`, `icon`, `context_menu_id`, `frame_flag`, `frame_url`, `cache_flag`, `visible_flag`, `disabled_flag`, `remark`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@menu_id, 'PRODUCT_STYLE', '款式风格', 2, @product_root, 2, '/business/product/style/list', '/business/product/style/list.vue', 1, NULL, NULL, 'AppstoreOutlined', NULL, 0, NULL, 0, 1, 0, NULL, 0, 1, CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP);
+SET @product_page = @menu_id;
+
+SET @menu_id = @menu_id + 1;
+INSERT INTO `menu` (`id`, `menu_no`, `menu_name`, `menu_type`, `parent_id`, `sort`, `path`, `component`, `perms_type`, `api_perms`, `web_perms`, `icon`, `context_menu_id`, `frame_flag`, `frame_url`, `cache_flag`, `visible_flag`, `disabled_flag`, `remark`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@menu_id, '', '查询', 3, @product_page, 1, NULL, NULL, 1, 'product:style:query', 'product:style:query', NULL, @product_page, 0, NULL, 0, 1, 0, NULL, 0, 1, CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP);
+
+SET @menu_id = @menu_id + 1;
+INSERT INTO `menu` (`id`, `menu_no`, `menu_name`, `menu_type`, `parent_id`, `sort`, `path`, `component`, `perms_type`, `api_perms`, `web_perms`, `icon`, `context_menu_id`, `frame_flag`, `frame_url`, `cache_flag`, `visible_flag`, `disabled_flag`, `remark`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@menu_id, '', '新建', 3, @product_page, 2, NULL, NULL, 1, 'product:style:add', 'product:style:add', NULL, @product_page, 0, NULL, 0, 1, 0, NULL, 0, 1, CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP);
+
+SET @menu_id = @menu_id + 1;
+INSERT INTO `menu` (`id`, `menu_no`, `menu_name`, `menu_type`, `parent_id`, `sort`, `path`, `component`, `perms_type`, `api_perms`, `web_perms`, `icon`, `context_menu_id`, `frame_flag`, `frame_url`, `cache_flag`, `visible_flag`, `disabled_flag`, `remark`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@menu_id, '', '编辑', 3, @product_page, 3, NULL, NULL, 1, 'product:style:update', 'product:style:update', NULL, @product_page, 0, NULL, 0, 1, 0, NULL, 0, 1, CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP);
+
+SET @menu_id = @menu_id + 1;
+INSERT INTO `menu` (`id`, `menu_no`, `menu_name`, `menu_type`, `parent_id`, `sort`, `path`, `component`, `perms_type`, `api_perms`, `web_perms`, `icon`, `context_menu_id`, `frame_flag`, `frame_url`, `cache_flag`, `visible_flag`, `disabled_flag`, `remark`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@menu_id, '', '删除', 3, @product_page, 4, NULL, NULL, 1, 'product:style:delete', 'product:style:delete', NULL, @product_page, 0, NULL, 0, 1, 0, NULL, 0, 1, CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP);
+
+SET @menu_id = @menu_id + 1;
+INSERT INTO `menu` (`id`, `menu_no`, `menu_name`, `menu_type`, `parent_id`, `sort`, `path`, `component`, `perms_type`, `api_perms`, `web_perms`, `icon`, `context_menu_id`, `frame_flag`, `frame_url`, `cache_flag`, `visible_flag`, `disabled_flag`, `remark`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@menu_id, 'PRODUCT_BRAND', '品牌档案', 2, @product_root, 3, '/business/product/brand/list', '/business/product/brand/list.vue', 1, NULL, NULL, 'TrademarkOutlined', NULL, 0, NULL, 0, 1, 0, NULL, 0, 1, CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP);
+SET @product_page = @menu_id;
+
+SET @menu_id = @menu_id + 1;
+INSERT INTO `menu` (`id`, `menu_no`, `menu_name`, `menu_type`, `parent_id`, `sort`, `path`, `component`, `perms_type`, `api_perms`, `web_perms`, `icon`, `context_menu_id`, `frame_flag`, `frame_url`, `cache_flag`, `visible_flag`, `disabled_flag`, `remark`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@menu_id, '', '查询', 3, @product_page, 1, NULL, NULL, 1, 'product:brand:query', 'product:brand:query', NULL, @product_page, 0, NULL, 0, 1, 0, NULL, 0, 1, CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP);
+
+SET @menu_id = @menu_id + 1;
+INSERT INTO `menu` (`id`, `menu_no`, `menu_name`, `menu_type`, `parent_id`, `sort`, `path`, `component`, `perms_type`, `api_perms`, `web_perms`, `icon`, `context_menu_id`, `frame_flag`, `frame_url`, `cache_flag`, `visible_flag`, `disabled_flag`, `remark`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@menu_id, '', '新建', 3, @product_page, 2, NULL, NULL, 1, 'product:brand:add', 'product:brand:add', NULL, @product_page, 0, NULL, 0, 1, 0, NULL, 0, 1, CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP);
+
+SET @menu_id = @menu_id + 1;
+INSERT INTO `menu` (`id`, `menu_no`, `menu_name`, `menu_type`, `parent_id`, `sort`, `path`, `component`, `perms_type`, `api_perms`, `web_perms`, `icon`, `context_menu_id`, `frame_flag`, `frame_url`, `cache_flag`, `visible_flag`, `disabled_flag`, `remark`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@menu_id, '', '编辑', 3, @product_page, 3, NULL, NULL, 1, 'product:brand:update', 'product:brand:update', NULL, @product_page, 0, NULL, 0, 1, 0, NULL, 0, 1, CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP);
+
+SET @menu_id = @menu_id + 1;
+INSERT INTO `menu` (`id`, `menu_no`, `menu_name`, `menu_type`, `parent_id`, `sort`, `path`, `component`, `perms_type`, `api_perms`, `web_perms`, `icon`, `context_menu_id`, `frame_flag`, `frame_url`, `cache_flag`, `visible_flag`, `disabled_flag`, `remark`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@menu_id, '', '删除', 3, @product_page, 4, NULL, NULL, 1, 'product:brand:delete', 'product:brand:delete', NULL, @product_page, 0, NULL, 0, 1, 0, NULL, 0, 1, CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP);
+
+SET @menu_id = @menu_id + 1;
+INSERT INTO `menu` (`id`, `menu_no`, `menu_name`, `menu_type`, `parent_id`, `sort`, `path`, `component`, `perms_type`, `api_perms`, `web_perms`, `icon`, `context_menu_id`, `frame_flag`, `frame_url`, `cache_flag`, `visible_flag`, `disabled_flag`, `remark`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@menu_id, '', '启停', 3, @product_page, 5, NULL, NULL, 1, 'product:brand:disabled', 'product:brand:disabled', NULL, @product_page, 0, NULL, 0, 1, 0, NULL, 0, 1, CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP);
+
+SET @menu_id = @menu_id + 1;
+INSERT INTO `menu` (`id`, `menu_no`, `menu_name`, `menu_type`, `parent_id`, `sort`, `path`, `component`, `perms_type`, `api_perms`, `web_perms`, `icon`, `context_menu_id`, `frame_flag`, `frame_url`, `cache_flag`, `visible_flag`, `disabled_flag`, `remark`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@menu_id, 'PRODUCT_COLOR', '颜色档案', 2, @product_root, 4, '/business/product/color/list', '/business/product/color/list.vue', 1, NULL, NULL, 'BgColorsOutlined', NULL, 0, NULL, 0, 1, 0, NULL, 0, 1, CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP);
+SET @product_page = @menu_id;
+
+SET @menu_id = @menu_id + 1;
+INSERT INTO `menu` (`id`, `menu_no`, `menu_name`, `menu_type`, `parent_id`, `sort`, `path`, `component`, `perms_type`, `api_perms`, `web_perms`, `icon`, `context_menu_id`, `frame_flag`, `frame_url`, `cache_flag`, `visible_flag`, `disabled_flag`, `remark`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@menu_id, '', '查询', 3, @product_page, 1, NULL, NULL, 1, 'product:color:query', 'product:color:query', NULL, @product_page, 0, NULL, 0, 1, 0, NULL, 0, 1, CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP);
+
+SET @menu_id = @menu_id + 1;
+INSERT INTO `menu` (`id`, `menu_no`, `menu_name`, `menu_type`, `parent_id`, `sort`, `path`, `component`, `perms_type`, `api_perms`, `web_perms`, `icon`, `context_menu_id`, `frame_flag`, `frame_url`, `cache_flag`, `visible_flag`, `disabled_flag`, `remark`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@menu_id, '', '新建', 3, @product_page, 2, NULL, NULL, 1, 'product:color:add', 'product:color:add', NULL, @product_page, 0, NULL, 0, 1, 0, NULL, 0, 1, CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP);
+
+SET @menu_id = @menu_id + 1;
+INSERT INTO `menu` (`id`, `menu_no`, `menu_name`, `menu_type`, `parent_id`, `sort`, `path`, `component`, `perms_type`, `api_perms`, `web_perms`, `icon`, `context_menu_id`, `frame_flag`, `frame_url`, `cache_flag`, `visible_flag`, `disabled_flag`, `remark`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@menu_id, '', '编辑', 3, @product_page, 3, NULL, NULL, 1, 'product:color:update', 'product:color:update', NULL, @product_page, 0, NULL, 0, 1, 0, NULL, 0, 1, CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP);
+
+SET @menu_id = @menu_id + 1;
+INSERT INTO `menu` (`id`, `menu_no`, `menu_name`, `menu_type`, `parent_id`, `sort`, `path`, `component`, `perms_type`, `api_perms`, `web_perms`, `icon`, `context_menu_id`, `frame_flag`, `frame_url`, `cache_flag`, `visible_flag`, `disabled_flag`, `remark`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@menu_id, '', '删除', 3, @product_page, 4, NULL, NULL, 1, 'product:color:delete', 'product:color:delete', NULL, @product_page, 0, NULL, 0, 1, 0, NULL, 0, 1, CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP);
+
+SET @menu_id = @menu_id + 1;
+INSERT INTO `menu` (`id`, `menu_no`, `menu_name`, `menu_type`, `parent_id`, `sort`, `path`, `component`, `perms_type`, `api_perms`, `web_perms`, `icon`, `context_menu_id`, `frame_flag`, `frame_url`, `cache_flag`, `visible_flag`, `disabled_flag`, `remark`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@menu_id, '', '移类', 3, @product_page, 5, NULL, NULL, 1, 'product:color:move', 'product:color:move', NULL, @product_page, 0, NULL, 0, 1, 0, NULL, 0, 1, CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP);
+
+SET @menu_id = @menu_id + 1;
+INSERT INTO `menu` (`id`, `menu_no`, `menu_name`, `menu_type`, `parent_id`, `sort`, `path`, `component`, `perms_type`, `api_perms`, `web_perms`, `icon`, `context_menu_id`, `frame_flag`, `frame_url`, `cache_flag`, `visible_flag`, `disabled_flag`, `remark`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@menu_id, '', '颜色审核与撤审', 3, @product_page, 6, NULL, NULL, 1, 'product:color:approve', 'product:color:approve', NULL, @product_page, 0, NULL, 0, 1, 0, NULL, 0, 1, CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP);
+
+SET @menu_id = @menu_id + 1;
+INSERT INTO `menu` (`id`, `menu_no`, `menu_name`, `menu_type`, `parent_id`, `sort`, `path`, `component`, `perms_type`, `api_perms`, `web_perms`, `icon`, `context_menu_id`, `frame_flag`, `frame_url`, `cache_flag`, `visible_flag`, `disabled_flag`, `remark`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@menu_id, '', '启停', 3, @product_page, 7, NULL, NULL, 1, 'product:color:disabled', 'product:color:disabled', NULL, @product_page, 0, NULL, 0, 1, 0, NULL, 0, 1, CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP);
+
+SET @menu_id = @menu_id + 1;
+INSERT INTO `menu` (`id`, `menu_no`, `menu_name`, `menu_type`, `parent_id`, `sort`, `path`, `component`, `perms_type`, `api_perms`, `web_perms`, `icon`, `context_menu_id`, `frame_flag`, `frame_url`, `cache_flag`, `visible_flag`, `disabled_flag`, `remark`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@menu_id, 'PRODUCT_SIZE_GROUP', '尺码组档案', 2, @product_root, 5, '/business/product/size-group/list', '/business/product/size-group/list.vue', 1, NULL, NULL, 'ColumnWidthOutlined', NULL, 0, NULL, 0, 1, 0, NULL, 0, 1, CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP);
+SET @product_page = @menu_id;
+
+SET @menu_id = @menu_id + 1;
+INSERT INTO `menu` (`id`, `menu_no`, `menu_name`, `menu_type`, `parent_id`, `sort`, `path`, `component`, `perms_type`, `api_perms`, `web_perms`, `icon`, `context_menu_id`, `frame_flag`, `frame_url`, `cache_flag`, `visible_flag`, `disabled_flag`, `remark`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@menu_id, '', '查询', 3, @product_page, 1, NULL, NULL, 1, 'product:sizeGroup:query', 'product:sizeGroup:query', NULL, @product_page, 0, NULL, 0, 1, 0, NULL, 0, 1, CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP);
+
+SET @menu_id = @menu_id + 1;
+INSERT INTO `menu` (`id`, `menu_no`, `menu_name`, `menu_type`, `parent_id`, `sort`, `path`, `component`, `perms_type`, `api_perms`, `web_perms`, `icon`, `context_menu_id`, `frame_flag`, `frame_url`, `cache_flag`, `visible_flag`, `disabled_flag`, `remark`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@menu_id, '', '新建', 3, @product_page, 2, NULL, NULL, 1, 'product:sizeGroup:add', 'product:sizeGroup:add', NULL, @product_page, 0, NULL, 0, 1, 0, NULL, 0, 1, CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP);
+
+SET @menu_id = @menu_id + 1;
+INSERT INTO `menu` (`id`, `menu_no`, `menu_name`, `menu_type`, `parent_id`, `sort`, `path`, `component`, `perms_type`, `api_perms`, `web_perms`, `icon`, `context_menu_id`, `frame_flag`, `frame_url`, `cache_flag`, `visible_flag`, `disabled_flag`, `remark`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@menu_id, '', '编辑', 3, @product_page, 3, NULL, NULL, 1, 'product:sizeGroup:update', 'product:sizeGroup:update', NULL, @product_page, 0, NULL, 0, 1, 0, NULL, 0, 1, CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP);
+
+SET @menu_id = @menu_id + 1;
+INSERT INTO `menu` (`id`, `menu_no`, `menu_name`, `menu_type`, `parent_id`, `sort`, `path`, `component`, `perms_type`, `api_perms`, `web_perms`, `icon`, `context_menu_id`, `frame_flag`, `frame_url`, `cache_flag`, `visible_flag`, `disabled_flag`, `remark`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@menu_id, '', '删除', 3, @product_page, 4, NULL, NULL, 1, 'product:sizeGroup:delete', 'product:sizeGroup:delete', NULL, @product_page, 0, NULL, 0, 1, 0, NULL, 0, 1, CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP);
+
+SET @menu_id = @menu_id + 1;
+INSERT INTO `menu` (`id`, `menu_no`, `menu_name`, `menu_type`, `parent_id`, `sort`, `path`, `component`, `perms_type`, `api_perms`, `web_perms`, `icon`, `context_menu_id`, `frame_flag`, `frame_url`, `cache_flag`, `visible_flag`, `disabled_flag`, `remark`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@menu_id, '', '移组', 3, @product_page, 5, NULL, NULL, 1, 'product:sizeGroup:move', 'product:sizeGroup:move', NULL, @product_page, 0, NULL, 0, 1, 0, NULL, 0, 1, CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP);
+
+SET @menu_id = @menu_id + 1;
+INSERT INTO `menu` (`id`, `menu_no`, `menu_name`, `menu_type`, `parent_id`, `sort`, `path`, `component`, `perms_type`, `api_perms`, `web_perms`, `icon`, `context_menu_id`, `frame_flag`, `frame_url`, `cache_flag`, `visible_flag`, `disabled_flag`, `remark`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@menu_id, '', '启停', 3, @product_page, 6, NULL, NULL, 1, 'product:sizeGroup:disabled', 'product:sizeGroup:disabled', NULL, @product_page, 0, NULL, 0, 1, 0, NULL, 0, 1, CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP);
+
+SET @menu_id = @menu_id + 1;
+INSERT INTO `menu` (`id`, `menu_no`, `menu_name`, `menu_type`, `parent_id`, `sort`, `path`, `component`, `perms_type`, `api_perms`, `web_perms`, `icon`, `context_menu_id`, `frame_flag`, `frame_url`, `cache_flag`, `visible_flag`, `disabled_flag`, `remark`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@menu_id, 'PRODUCT_ITEM', '款号档案', 2, @product_root, 6, '/business/product/item/list', '/business/product/item/list.vue', 1, NULL, NULL, 'TagsOutlined', NULL, 0, NULL, 0, 1, 0, NULL, 0, 1, CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP);
+SET @product_page = @menu_id;
+
+SET @menu_id = @menu_id + 1;
+INSERT INTO `menu` (`id`, `menu_no`, `menu_name`, `menu_type`, `parent_id`, `sort`, `path`, `component`, `perms_type`, `api_perms`, `web_perms`, `icon`, `context_menu_id`, `frame_flag`, `frame_url`, `cache_flag`, `visible_flag`, `disabled_flag`, `remark`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@menu_id, '', '查询', 3, @product_page, 1, NULL, NULL, 1, 'product:item:query', 'product:item:query', NULL, @product_page, 0, NULL, 0, 1, 0, NULL, 0, 1, CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP);
+
+SET @menu_id = @menu_id + 1;
+INSERT INTO `menu` (`id`, `menu_no`, `menu_name`, `menu_type`, `parent_id`, `sort`, `path`, `component`, `perms_type`, `api_perms`, `web_perms`, `icon`, `context_menu_id`, `frame_flag`, `frame_url`, `cache_flag`, `visible_flag`, `disabled_flag`, `remark`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@menu_id, '', '新建', 3, @product_page, 2, NULL, NULL, 1, 'product:item:add', 'product:item:add', NULL, @product_page, 0, NULL, 0, 1, 0, NULL, 0, 1, CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP);
+
+SET @menu_id = @menu_id + 1;
+INSERT INTO `menu` (`id`, `menu_no`, `menu_name`, `menu_type`, `parent_id`, `sort`, `path`, `component`, `perms_type`, `api_perms`, `web_perms`, `icon`, `context_menu_id`, `frame_flag`, `frame_url`, `cache_flag`, `visible_flag`, `disabled_flag`, `remark`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@menu_id, '', '编辑', 3, @product_page, 3, NULL, NULL, 1, 'product:item:update', 'product:item:update', NULL, @product_page, 0, NULL, 0, 1, 0, NULL, 0, 1, CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP);
+
+SET @menu_id = @menu_id + 1;
+INSERT INTO `menu` (`id`, `menu_no`, `menu_name`, `menu_type`, `parent_id`, `sort`, `path`, `component`, `perms_type`, `api_perms`, `web_perms`, `icon`, `context_menu_id`, `frame_flag`, `frame_url`, `cache_flag`, `visible_flag`, `disabled_flag`, `remark`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@menu_id, '', '删除', 3, @product_page, 4, NULL, NULL, 1, 'product:item:delete', 'product:item:delete', NULL, @product_page, 0, NULL, 0, 1, 0, NULL, 0, 1, CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP);
+
+SET @menu_id = @menu_id + 1;
+INSERT INTO `menu` (`id`, `menu_no`, `menu_name`, `menu_type`, `parent_id`, `sort`, `path`, `component`, `perms_type`, `api_perms`, `web_perms`, `icon`, `context_menu_id`, `frame_flag`, `frame_url`, `cache_flag`, `visible_flag`, `disabled_flag`, `remark`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@menu_id, '', '款号与规格启停', 3, @product_page, 5, NULL, NULL, 1, 'product:item:status', 'product:item:status', NULL, @product_page, 0, NULL, 0, 1, 0, NULL, 0, 1, CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP);
+
+SET @menu_id = @menu_id + 1;
+INSERT INTO `menu` (`id`, `menu_no`, `menu_name`, `menu_type`, `parent_id`, `sort`, `path`, `component`, `perms_type`, `api_perms`, `web_perms`, `icon`, `context_menu_id`, `frame_flag`, `frame_url`, `cache_flag`, `visible_flag`, `disabled_flag`, `remark`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@menu_id, '', '生成规格', 3, @product_page, 6, NULL, NULL, 1, 'product:item:generate', 'product:item:generate', NULL, @product_page, 0, NULL, 0, 1, 0, NULL, 0, 1, CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP);
+
+SET @menu_id = @menu_id + 1;
+INSERT INTO `menu` (`id`, `menu_no`, `menu_name`, `menu_type`, `parent_id`, `sort`, `path`, `component`, `perms_type`, `api_perms`, `web_perms`, `icon`, `context_menu_id`, `frame_flag`, `frame_url`, `cache_flag`, `visible_flag`, `disabled_flag`, `remark`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@menu_id, '', '更新规格价格', 3, @product_page, 7, NULL, NULL, 1, 'product:item:price', 'product:item:price', NULL, @product_page, 0, NULL, 0, 1, 0, NULL, 0, 1, CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP);
+
+SET @menu_id = @menu_id + 1;
+INSERT INTO `menu` (`id`, `menu_no`, `menu_name`, `menu_type`, `parent_id`, `sort`, `path`, `component`, `perms_type`, `api_perms`, `web_perms`, `icon`, `context_menu_id`, `frame_flag`, `frame_url`, `cache_flag`, `visible_flag`, `disabled_flag`, `remark`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@menu_id, '', '规格价格审核与撤审', 3, @product_page, 8, NULL, NULL, 1, 'product:item:approve', 'product:item:approve', NULL, @product_page, 0, NULL, 0, 1, 0, NULL, 0, 1, CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP);
+
+SET @menu_id = @menu_id + 1;
+INSERT INTO `menu` (`id`, `menu_no`, `menu_name`, `menu_type`, `parent_id`, `sort`, `path`, `component`, `perms_type`, `api_perms`, `web_perms`, `icon`, `context_menu_id`, `frame_flag`, `frame_url`, `cache_flag`, `visible_flag`, `disabled_flag`, `remark`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`)
+VALUES (@menu_id, '', '维护套装规格对照', 3, @product_page, 9, NULL, NULL, 1, 'product:item:mapping', 'product:item:mapping', NULL, @product_page, 0, NULL, 0, 1, 0, NULL, 0, 1, CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP);
 
 SET FOREIGN_KEY_CHECKS = 1;

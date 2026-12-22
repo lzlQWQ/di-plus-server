@@ -29,6 +29,18 @@
         </choose>
     </sql>
 
+    <!-- 表头字段仅映射至本查询内的静态列。筛选和排序使用同一份映射。 -->
+    <sql id="selectMemberPageHeaderColumn">
+        <choose>
+            <when test="header.field == 'nickName'">u.nickname</when>
+            <when test="header.field == 'actualName'">u.real_name</when>
+            <when test="header.field == 'phone'">u.phone</when>
+            <when test="header.field == 'status'">CASE WHEN u.id IS NOT NULL AND u.disabled_flag = 0 THEN 1 ELSE 0 END</when>
+            <when test="header.field == 'createTime'">m.create_time</when>
+            <otherwise>NULL</otherwise>
+        </choose>
+    </sql>
+
     <select id="selectMemberPage" resultType="com.diluxue.diplus.boot.module.system.usergroup.domain.vo.UserGroupMemberVO">
         SELECT
             m.id,
@@ -51,7 +63,16 @@
                 OR u.phone LIKE CONCAT('%', #{query.keywords}, '%')
             )
         </if>
-        ORDER BY m.create_time DESC, m.id DESC
+        <foreach collection="query.headerFilters" item="header" nullable="true">
+            AND INSTR(CAST(<include refid="selectMemberPageHeaderColumn"/> AS CHAR), #{header.term}) &gt; 0
+        </foreach>
+        ORDER BY
+        <if test="query.headerSort != null">
+            <bind name="header" value="query.headerSort"/>
+            <include refid="selectMemberPageHeaderColumn"/>
+            <choose><when test="header.asc">ASC</when><otherwise>DESC</otherwise></choose>,
+        </if>
+        m.create_time DESC, m.id DESC
     </select>
 
 </mapper>

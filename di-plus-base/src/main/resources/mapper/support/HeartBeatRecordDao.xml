@@ -16,6 +16,18 @@
       select * from heart_beat_record where project_path = #{projectPath} and server_ip = #{serverIp} and process_no =#{processNo} and deleted = 0
     </select>
 
+    <!-- 表头字段仅映射至本查询内的静态列。筛选和排序使用同一份映射。 -->
+    <sql id="queryPageHeaderColumn">
+        <choose>
+            <when test="header.field == 'projectPath'">project_path</when>
+            <when test="header.field == 'serverIp'">server_ip</when>
+            <when test="header.field == 'processNo'">process_no</when>
+            <when test="header.field == 'processStartTime'">process_start_time</when>
+            <when test="header.field == 'heartBeatTime'">heart_beat_time</when>
+            <otherwise>NULL</otherwise>
+        </choose>
+    </sql>
+
     <select id="queryPage" resultType="com.diluxue.diplus.base.module.support.heartbeat.domain.HeartBeatRecordVO">
         SELECT
         *
@@ -32,8 +44,17 @@
             <if test="query.keywords != null and query.keywords != ''">
                 AND (INSTR(project_path,#{query.keywords}) or INSTR(server_ip,#{query.keywords}) or INSTR(process_no,#{query.keywords}))
             </if>
+            <foreach collection="query.headerFilters" item="header" nullable="true">
+                AND INSTR(CAST(<include refid="queryPageHeaderColumn"/> AS CHAR), #{header.term}) &gt; 0
+            </foreach>
         </where>
-        order by heart_beat_time desc
+        ORDER BY
+        <if test="query.headerSort != null">
+            <bind name="header" value="query.headerSort"/>
+            <include refid="queryPageHeaderColumn"/>
+            <choose><when test="header.asc">ASC</when><otherwise>DESC</otherwise></choose>,
+        </if>
+        heart_beat_time desc, id DESC
     </select>
 
 </mapper>

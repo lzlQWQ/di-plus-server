@@ -2,6 +2,19 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.diluxue.diplus.base.module.support.feedback.dao.FeedbackDao">
 
+    <!-- 表头字段仅映射至本查询内的静态列。筛选和排序使用同一份映射。 -->
+    <sql id="queryPageHeaderColumn">
+        <choose>
+            <when test="header.field == 'id'">id</when>
+            <when test="header.field == 'feedbackContent'">feedback_content</when>
+            <when test="header.field == 'feedbackAttachment'">feedback_attachment</when>
+            <when test="header.field == 'userName'">user_name</when>
+            <when test="header.field == 'userType'">user_type</when>
+            <when test="header.field == 'createTime'">create_time</when>
+            <otherwise>NULL</otherwise>
+        </choose>
+    </sql>
+
     <select id="queryPage" resultType="com.diluxue.diplus.base.module.support.feedback.domain.FeedbackVO">
         select *
         from feedback
@@ -19,9 +32,16 @@
             <if test="query.endDate != null">
                 AND DATE_FORMAT(create_time, '%Y-%m-%d') &lt;= #{query.endDate}
             </if>
+            <foreach collection="query.headerFilters" item="header" nullable="true">
+                AND INSTR(CAST(<include refid="queryPageHeaderColumn"/> AS CHAR), #{header.term}) &gt; 0
+            </foreach>
         </where>
-        <if test="query.sortItemList == null or query.sortItemList.size == 0">
-            order by create_time desc
+        ORDER BY
+        <if test="query.headerSort != null">
+            <bind name="header" value="query.headerSort"/>
+            <include refid="queryPageHeaderColumn"/>
+            <choose><when test="header.asc">ASC</when><otherwise>DESC</otherwise></choose>,
         </if>
+        create_time desc, id DESC
     </select>
 </mapper>

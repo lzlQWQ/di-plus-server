@@ -3,6 +3,21 @@
 <mapper namespace="com.diluxue.diplus.base.module.support.changelog.dao.ChangeLogDao">
 
     <!-- 分页查询 -->
+    <!-- 表头字段仅映射至本查询内的静态列。筛选和排序使用同一份映射。 -->
+    <sql id="queryPageHeaderColumn">
+        <choose>
+            <when test="header.field == 'updateVersion'">update_version</when>
+            <when test="header.field == 'type'">type</when>
+            <when test="header.field == 'publishAuthor'">publish_author</when>
+            <when test="header.field == 'publicDate'">public_date</when>
+            <when test="header.field == 'content'">content</when>
+            <when test="header.field == 'link'">link</when>
+            <when test="header.field == 'createTime'">create_time</when>
+            <when test="header.field == 'updateTime'">update_time</when>
+            <otherwise>NULL</otherwise>
+        </choose>
+    </sql>
+
     <select id="queryPage" resultType="com.diluxue.diplus.base.module.support.changelog.domain.vo.ChangeLogVO">
         SELECT
         *
@@ -35,8 +50,17 @@
             <if test="queryDTO.link != null">
                 AND change_log.link = #{queryDTO.link}
             </if>
+            <foreach collection="queryDTO.headerFilters" item="header" nullable="true">
+                AND INSTR(CAST(<include refid="queryPageHeaderColumn"/> AS CHAR), #{header.term}) &gt; 0
+            </foreach>
         </where>
-        order by change_log.update_version desc
+        ORDER BY
+        <if test="queryDTO.headerSort != null">
+            <bind name="header" value="queryDTO.headerSort"/>
+            <include refid="queryPageHeaderColumn"/>
+            <choose><when test="header.asc">ASC</when><otherwise>DESC</otherwise></choose>,
+        </if>
+        change_log.update_version desc, id DESC
     </select>
 
     <select id="selectByVersion"

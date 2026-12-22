@@ -441,6 +441,7 @@ public class DataChangeLogServiceImpl extends ServiceImpl<DataChangeLogDao, Data
     public List<DataChangeLogVO> queryExport(DataChangeLogQueryDTO queryDTO) {
         fillDefaultDate(queryDTO);
         validateDateRange(queryDTO);
+        PageUtil.validateHeaders(queryDTO);
         List<DataChangeLogVO> rawList = super.baseMapper.queryExport(queryDTO);
         List<DataChangeLogVO> list = sanitizeList(rawList);
         int exportCount = list.size();

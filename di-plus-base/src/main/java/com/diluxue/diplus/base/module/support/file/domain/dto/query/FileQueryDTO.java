@@ -18,6 +18,7 @@ import java.time.LocalDate;
  * @date 2026-08-19
  */
 @Data
+@PageParam.Headers(value = {"id", "folderType", "businessId", "fileName", "fileSize", "fileType", "createTime", "fileKey"})
 public class FileQueryDTO extends PageParam {
 
     /** 可选文件用途筛选，见 {@link FileFolderTypeEnum}。 */

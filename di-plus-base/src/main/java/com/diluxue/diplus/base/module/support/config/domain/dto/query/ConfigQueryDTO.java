@@ -12,6 +12,7 @@ import org.hibernate.validator.constraints.Length;
  * @date 2026-08-19
  */
 @Data
+@PageParam.Headers(value = {"id", "configKey", "configName", "configValue", "remark", "createTime", "updateTime"})
 public class ConfigQueryDTO extends PageParam {
 
     @Schema(description = "参数KEY")

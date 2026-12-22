@@ -13,6 +13,20 @@
         where help_doc.deleted = 0
     </select>
 
+    <!-- 表头字段仅映射至本查询内的静态列。筛选和排序使用同一份映射。 -->
+    <sql id="queryPageHeaderColumn">
+        <choose>
+            <when test="header.field == 'title'">help_doc.title</when>
+            <when test="header.field == 'helpDocCatalogName'">help_doc_catalog.name</when>
+            <when test="header.field == 'author'">help_doc.author</when>
+            <when test="header.field == 'sort'">help_doc.sort</when>
+            <when test="header.field == 'pageViewCount'">help_doc.page_view_count</when>
+            <when test="header.field == 'userViewCount'">help_doc.user_view_count</when>
+            <when test="header.field == 'createTime'">help_doc.create_time</when>
+            <otherwise>NULL</otherwise>
+        </choose>
+    </sql>
+
     <select id="queryPage" resultType="com.diluxue.diplus.base.module.support.helpdoc.domain.vo.HelpDocVO">
         SELECT
         help_doc.* ,
@@ -38,10 +52,17 @@
                 AND DATE_FORMAT(help_doc.create_time, '%Y-%m-%d') &lt;= DATE_FORMAT(#{query.createTimeEnd},
                 '%Y-%m-%d')
             </if>
+            <foreach collection="query.headerFilters" item="header" nullable="true">
+                AND INSTR(CAST(<include refid="queryPageHeaderColumn"/> AS CHAR), #{header.term}) &gt; 0
+            </foreach>
         </where>
-        <if test="query.sortItemList == null or query.sortItemList.size == 0">
-            ORDER BY help_doc.sort ASC, help_doc.create_time DESC
+        ORDER BY
+        <if test="query.headerSort != null">
+            <bind name="header" value="query.headerSort"/>
+            <include refid="queryPageHeaderColumn"/>
+            <choose><when test="header.asc">ASC</when><otherwise>DESC</otherwise></choose>,
         </if>
+        help_doc.sort ASC, help_doc.create_time DESC, help_doc.id DESC
     </select>
 
     <update id="updateViewCount">
@@ -125,6 +146,19 @@
           and user_id = #{userId}
           and deleted = 0
     </update>
+    <!-- 表头字段仅映射至本查询内的静态列。筛选和排序使用同一份映射。 -->
+    <sql id="queryViewRecordListHeaderColumn">
+        <choose>
+            <when test="header.field == 'userName'">user_name</when>
+            <when test="header.field == 'pageViewCount'">page_view_count</when>
+            <when test="header.field == 'firstIp'">first_ip</when>
+            <when test="header.field == 'createTime'">create_time</when>
+            <when test="header.field == 'lastIp'">last_ip</when>
+            <when test="header.field == 'updateTime'">update_time</when>
+            <otherwise>NULL</otherwise>
+        </choose>
+    </sql>
+
     <select id="queryViewRecordList"
             resultType="com.diluxue.diplus.base.module.support.helpdoc.domain.vo.HelpDocViewRecordVO">
         select *
@@ -144,7 +178,16 @@
         <if test="queryDTO.userId != null ">
             and user_id = #{queryDTO.userId}
         </if>
-        order by update_time desc,create_time desc
+        <foreach collection="queryDTO.headerFilters" item="header" nullable="true">
+            AND INSTR(CAST(<include refid="queryViewRecordListHeaderColumn"/> AS CHAR), #{header.term}) &gt; 0
+        </foreach>
+        ORDER BY
+        <if test="queryDTO.headerSort != null">
+            <bind name="header" value="queryDTO.headerSort"/>
+            <include refid="queryViewRecordListHeaderColumn"/>
+            <choose><when test="header.asc">ASC</when><otherwise>DESC</otherwise></choose>,
+        </if>
+        update_time desc,create_time desc, id DESC
     </select>
 
 

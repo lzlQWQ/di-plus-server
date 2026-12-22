@@ -73,10 +73,18 @@ class SupportBoundaryTest {
         }
     }
 
+    /**
+     * 用户管理及八种产品资料必须可独立授权。
+     * 执行流程：步骤一 -> 读取角色数据范围元数据 -> 步骤二 -> 校验业务编码全集与唯一性。
+     */
     @Test
-    void dataScopeRegistryContainsBaseUserScope() {
-        assertEquals(1, DataScopeTypeEnum.values().length);
-        assertEquals(1, new DataScopeService().dataScopeList().size());
+    void dataScopeRegistryContainsUserAndProductScopes() {
+        // 通过授权页面实际使用的服务读取注册项
+        var scopes = new DataScopeService().dataScopeList();
+        // 验证每项均有独立标识，并且员工管理沿用原值
+        assertEquals(9, scopes.size());
+        assertEquals(Set.of(1, 101, 102, 103, 104, 105, 106, 107, 108),
+                scopes.stream().map(scope -> scope.getDataScopeType()).collect(Collectors.toSet()));
     }
 
     /** 本人查询覆盖伪造接收者；未登录、非法渠道与未知类型在持久化前拒绝。 */

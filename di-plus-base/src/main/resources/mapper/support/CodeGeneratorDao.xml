@@ -17,6 +17,16 @@
         order by ordinal_position
     </select>
 
+    <!-- 表头字段仅映射至本查询内的静态列。筛选和排序使用同一份映射。 -->
+    <sql id="queryTableListHeaderColumn">
+        <choose>
+            <when test="header.field == 'tableName'">`tables`.table_name</when>
+            <when test="header.field == 'tableComment'">`tables`.table_comment</when>
+            <when test="header.field == 'configTime'">code_generator_config.update_time</when>
+            <otherwise>NULL</otherwise>
+        </choose>
+    </sql>
+
     <select id="queryTableList" resultType="com.diluxue.diplus.base.module.support.codegenerator.domain.vo.TableVO">
         select
         `tables`.table_name,
@@ -30,6 +40,15 @@
             AND INSTR(`tables`.table_name,#{queryDTO.tableNameKeywords})
         </if>
         <!-- 最近保存代码配置的表优先展示，未配置的表排在后面。 -->
-        order by code_generator_config.update_time desc
+        <foreach collection="queryDTO.headerFilters" item="header" nullable="true">
+            AND INSTR(CAST(<include refid="queryTableListHeaderColumn"/> AS CHAR), #{header.term}) &gt; 0
+        </foreach>
+        ORDER BY
+        <if test="queryDTO.headerSort != null">
+            <bind name="header" value="queryDTO.headerSort"/>
+            <include refid="queryTableListHeaderColumn"/>
+            <choose><when test="header.asc">ASC</when><otherwise>DESC</otherwise></choose>,
+        </if>
+        code_generator_config.update_time desc, `tables`.table_name ASC
     </select>
 </mapper>

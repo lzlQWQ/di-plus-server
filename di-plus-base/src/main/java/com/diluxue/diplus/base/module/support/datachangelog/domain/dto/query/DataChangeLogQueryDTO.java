@@ -20,6 +20,7 @@ import java.util.List;
  */
 @Data
 @EqualsAndHashCode(callSuper = true)
+@PageParam.Headers(value = {"occurTime", "operatorUserName", "businessType", "changeAction", "sourceType", "changeSummary", "requestId"})
 public class DataChangeLogQueryDTO extends PageParam {
 
     /** 按稳定业务编码筛选变更记录，语义见 {@link DataChangeLogBusinessTypeEnum}。 */
