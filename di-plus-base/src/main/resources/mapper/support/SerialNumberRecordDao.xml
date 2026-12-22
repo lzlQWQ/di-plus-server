@@ -24,12 +24,33 @@
             and deleted = 0
     </select>
 
+    <!-- 表头字段仅映射至本查询内的静态列。筛选和排序使用同一份映射。 -->
+    <sql id="queryPageHeaderColumn">
+        <choose>
+            <when test="header.field == 'serialNumberId'">serial_number_id</when>
+            <when test="header.field == 'recordDate'">record_date</when>
+            <when test="header.field == 'count'">count</when>
+            <when test="header.field == 'lastNumber'">last_number</when>
+            <when test="header.field == 'lastTime'">last_time</when>
+            <otherwise>NULL</otherwise>
+        </choose>
+    </sql>
+
     <select id="queryPage"
             resultType="com.diluxue.diplus.base.module.support.serialnumber.domain.SerialNumberRecordEntity">
         select * from serial_number_record
         where serial_number_id = #{queryDTO.serialNumberId}
         and deleted = 0
-        order by last_time desc
+        <foreach collection="queryDTO.headerFilters" item="header" nullable="true">
+            AND INSTR(CAST(<include refid="queryPageHeaderColumn"/> AS CHAR), #{header.term}) &gt; 0
+        </foreach>
+        ORDER BY
+        <if test="queryDTO.headerSort != null">
+            <bind name="header" value="queryDTO.headerSort"/>
+            <include refid="queryPageHeaderColumn"/>
+            <choose><when test="header.asc">ASC</when><otherwise>DESC</otherwise></choose>,
+        </if>
+        last_time desc, id DESC
     </select>
 
 </mapper>

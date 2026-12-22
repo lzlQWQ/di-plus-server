@@ -65,7 +65,7 @@ class CodeGeneratorPermissionTest {
         String controller = templates.generate("sample_record", "java/controller/Controller.java", config);
         // SQL 与前端分别经过各自的变量服务及正式 Velocity 模板。
         String sql = templates.generate("sample_record", "sql/Menu.sql", config);
-        // 列表包含固定按钮、行内按钮和自动查询入口。
+        // 列表包含顶部操作、详情与自动查询入口。
         String list = templates.generate("sample_record", language + "/list.vue", config);
         // 从注解独立取出实际权限，不能用生成器的提取方法自证。
         Set<String> backendPermissions = Pattern.compile("@SaCheckPermission\\(value = \"([^\"]+)\"")
@@ -90,12 +90,17 @@ class CodeGeneratorPermissionTest {
         assertFalse(list.contains("${permissions"));
         assertEquals(writeEnabled, list.contains("@click=\"showForm()\""));
         assertEquals(writeEnabled, list.contains("v-privilege=\"'sample:sampleRecord:update'\""));
-        assertEquals(!"None".equals(deletion) && !"Batch".equals(deletion), list.contains("@click=\"onDelete(record)\""));
+        assertEquals(!"None".equals(deletion) && !"Batch".equals(deletion), list.contains("@click=\"onDelete\""));
         assertEquals(!"None".equals(deletion) && !"Single".equals(deletion), list.contains("@click=\"confirmBatchDelete\""));
-        assertEquals(writeEnabled || "Single".equals(deletion) || "SingleAndBatch".equals(deletion), list.contains("title: '操作'"));
+        // 即使禁用写操作，也要允许查询用户定位记录并打开只读详情，操作列不能重新出现。
+        assertTrue(list.contains("<RecordPreview :list=\"list\""));
+        assertTrue(list.contains("@click=\"list.open()\""));
+        assertTrue(list.contains("v-bind=\"list.table\""));
+        assertFalse(list.contains("title: '操作'"));
+        assertFalse(list.contains("class=\"table-operate\""));
         // 关闭增改后，列表不得引用表单组件，且后端不应输出写入权限。
         if (!writeEnabled) {
-            // 单删仍需有操作列，批删不需要行内操作列。
+            // 只读页的详情面板不引用增改表单。
             assertFalse(list.contains("from './form.vue'"));
             assertFalse(list.contains("<SampleRecordForm"));
             assertFalse(controller.contains("sample:sampleRecord:add"));
@@ -108,6 +113,12 @@ class CodeGeneratorPermissionTest {
             assertTrue(form.contains("if (!userStore.hasPermission(form.id ? 'sample:sampleRecord:update' : 'sample:sampleRecord:add')) return;"));
             assertFalse(form.contains("v-privilege="));
             assertFalse(form.contains("${permissions"));
+            // 共用侧栏负责脏数据关闭确认，校验前进入提交锁，列表切行前先保护表单。
+            assertTrue(form.contains("<RecordPanel"));
+            assertTrue(form.contains(":dirty=\"dirty\""));
+            assertTrue(form.contains("saving.value = true;"));
+            assertTrue(form.indexOf("saving.value = true;") < form.indexOf("await formRef.value.validateFields()"));
+            assertTrue(list.contains("beforeLeave: () => formRef.value?.requestClose()"));
         }
         // 单删和批删分别采用自己对应的后端方法权限。
         if (!"None".equals(deletion)) {

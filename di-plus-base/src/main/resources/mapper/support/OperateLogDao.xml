@@ -10,7 +10,24 @@
         deleted, create_by, create_time, update_by, update_time
     </sql>
 
-    <select id="queryPage" resultType="com.diluxue.diplus.base.module.support.operatelog.domain.OperateLogEntity">
+    <!-- 表头字段仅映射至本查询内的静态列。筛选和排序使用同一份映射。 -->
+    <sql id="queryPageHeaderColumn">
+        <choose>
+            <when test="header.field == 'operateUserName'">operate_user_name</when>
+            <when test="header.field == 'operateUserType'">operate_user_type</when>
+            <when test="header.field == 'module'">module</when>
+            <when test="header.field == 'content'">content</when>
+            <when test="header.field == 'url'">url</when>
+            <when test="header.field == 'response'">response</when>
+            <when test="header.field == 'ipRegion'">ip_region</when>
+            <when test="header.field == 'userAgent'">user_agent</when>
+            <when test="header.field == 'createTime'">COALESCE(occur_time, create_time)</when>
+            <when test="header.field == 'successFlag'">success_flag</when>
+            <otherwise>NULL</otherwise>
+        </choose>
+    </sql>
+
+    <sql id="filteredLogs">
         SELECT <include refid="operateLogColumns"/>
         FROM operate_log
         <where>
@@ -42,25 +59,25 @@
             <if test="query.requestId != null and query.requestId != ''">
                 AND request_id = #{query.requestId}
             </if>
+            <foreach collection="query.headerFilters" item="header" nullable="true">
+                AND INSTR(CAST(<include refid="queryPageHeaderColumn"/> AS CHAR), #{header.term}) &gt; 0
+            </foreach>
         </where>
-        ORDER BY COALESCE(occur_time, create_time) DESC, id DESC
+        ORDER BY
+        <if test="query.headerSort != null">
+            <bind name="header" value="query.headerSort"/>
+            <include refid="queryPageHeaderColumn"/>
+            <choose><when test="header.asc">ASC</when><otherwise>DESC</otherwise></choose>,
+        </if>
+        COALESCE(occur_time, create_time) DESC, id DESC
+    </sql>
+
+    <select id="queryPage" resultType="com.diluxue.diplus.base.module.support.operatelog.domain.OperateLogEntity">
+        <include refid="filteredLogs"/>
     </select>
 
     <select id="queryExport" resultType="com.diluxue.diplus.base.module.support.operatelog.domain.OperateLogEntity">
-        SELECT <include refid="operateLogColumns"/> FROM operate_log
-        <where>
-            deleted = 0
-            <if test="query.operateUserId != null">AND operate_user_id = #{query.operateUserId}</if>
-            <if test="query.operateUserType != null">AND operate_user_type = #{query.operateUserType}</if>
-            <if test="query.startDate != null and query.startDate != ''">AND COALESCE(occur_time, create_time) &gt;= CONCAT(#{query.startDate}, ' 00:00:00')</if>
-            <if test="query.endDate != null and query.endDate != ''">AND COALESCE(occur_time, create_time) &lt; DATE_ADD(CONCAT(#{query.endDate}, ' 00:00:00'), INTERVAL 1 DAY)</if>
-            <if test="query.userName != null and query.userName != ''">AND INSTR(operate_user_name, #{query.userName})</if>
-            <if test="query.keywords != null and query.keywords != ''">AND (INSTR(module, #{query.keywords}) OR INSTR(content, #{query.keywords}))</if>
-            <if test="query.requestKeywords != null and query.requestKeywords != ''">AND (INSTR(url, #{query.requestKeywords}) OR INSTR(method, #{query.requestKeywords}) OR INSTR(param, #{query.requestKeywords}) OR INSTR(response, #{query.requestKeywords}))</if>
-            <if test="query.successFlag != null">AND success_flag = #{query.successFlag}</if>
-            <if test="query.requestId != null and query.requestId != ''">AND request_id = #{query.requestId}</if>
-        </where>
-        ORDER BY COALESCE(occur_time, create_time) DESC, id DESC
+        <include refid="filteredLogs"/>
         LIMIT 10001
     </select>
 

@@ -3,6 +3,9 @@ package com.diluxue.diplus.boot.module.business.product.size.domain.dto.query;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.diluxue.diplus.base.common.domain.PageParam;
+import com.diluxue.diplus.base.common.util.PageUtil;
+import com.baomidou.mybatisplus.core.toolkit.support.SFunction;
+import java.util.Map;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
@@ -21,6 +24,7 @@ import org.apache.commons.lang3.StringUtils;
  */
 @Data
 @EqualsAndHashCode(callSuper = true)
+@PageParam.Headers(resource = "productSize", value = {"id:", "groupId", "code", "name", "aliasName", "sizeSpec", "cupModel", "model1", "model2", "model3", "model4", "sortOrder", "disabledFlag", "createBy", "createTime", "updateBy", "updateTime"})
 public class ProductSizeQueryDTO extends PageParam {
 
     /** 档案资料模糊查询词。 */
@@ -48,7 +52,7 @@ public class ProductSizeQueryDTO extends PageParam {
         // 避免空查询构造无意义的全列模糊搜索。
         String term = StringUtils.stripToNull(keyword);
         // OR 查询集中在括号内，避免绕过后续的范围条件。
-        return Wrappers.lambdaQuery(ProductSizeEntity.class)
+        LambdaQueryWrapper<ProductSizeEntity> wrapper = Wrappers.lambdaQuery(ProductSizeEntity.class)
                 .eq(groupId != null, ProductSizeEntity::getGroupId, groupId)
                 .eq(disabledFlag != null, ProductSizeEntity::getDisabledFlag, disabledFlag)
                 .and(term != null, group -> group.like(ProductSizeEntity::getCode, term)
@@ -59,7 +63,26 @@ public class ProductSizeQueryDTO extends PageParam {
                         .or().like(ProductSizeEntity::getModel1, term)
                         .or().like(ProductSizeEntity::getModel2, term)
                         .or().like(ProductSizeEntity::getModel3, term)
-                        .or().like(ProductSizeEntity::getModel4, term))
+                        .or().like(ProductSizeEntity::getModel4, term));
+        // 仅允许页面公开列参与筛选和主排序，默认顺序继续参与同值排序。
+        return PageUtil.applyHeaders(this, wrapper, Map.<String, SFunction<ProductSizeEntity, ?>>ofEntries(
+                Map.entry("id", ProductSizeEntity::getId),
+                Map.entry("groupId", ProductSizeEntity::getGroupId),
+                Map.entry("code", ProductSizeEntity::getCode),
+                Map.entry("name", ProductSizeEntity::getName),
+                Map.entry("aliasName", ProductSizeEntity::getAliasName),
+                Map.entry("sizeSpec", ProductSizeEntity::getSizeSpec),
+                Map.entry("cupModel", ProductSizeEntity::getCupModel),
+                Map.entry("model1", ProductSizeEntity::getModel1),
+                Map.entry("model2", ProductSizeEntity::getModel2),
+                Map.entry("model3", ProductSizeEntity::getModel3),
+                Map.entry("model4", ProductSizeEntity::getModel4),
+                Map.entry("sortOrder", ProductSizeEntity::getSortOrder),
+                Map.entry("disabledFlag", ProductSizeEntity::getDisabledFlag),
+                Map.entry("createBy", ProductSizeEntity::getCreateBy),
+                Map.entry("createTime", ProductSizeEntity::getCreateTime),
+                Map.entry("updateBy", ProductSizeEntity::getUpdateBy),
+                Map.entry("updateTime", ProductSizeEntity::getUpdateTime)))
                 .orderByAsc(ProductSizeEntity::getSortOrder)
                 .orderByDesc(ProductSizeEntity::getCreateTime, ProductSizeEntity::getId);
     }

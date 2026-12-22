@@ -134,7 +134,10 @@ public class AuditHttpFilter extends OncePerRequestFilter {
                 ? pattern : state.getRoutePath();
         String handler = request.getAttribute(HandlerMapping.BEST_MATCHING_HANDLER_ATTRIBUTE) == null
                 ? state.getHandler() : String.valueOf(request.getAttribute(HandlerMapping.BEST_MATCHING_HANDLER_ATTRIBUTE));
-        SanitizedContent param = sanitizer.sanitize(request.getParameterMap(), AuditSanitizationMode.DEFAULT, 4000);
+        // 表头值可能含姓名、手机号或业务内容。GET 参数不会经过 DTO 的审计注解。
+        Map<String, String[]> parameters = new LinkedHashMap<>(request.getParameterMap());
+        parameters.keySet().removeIf(key -> key.startsWith("headerFilters"));
+        SanitizedContent param = sanitizer.sanitize(parameters, AuditSanitizationMode.DEFAULT, 4000);
         // 读取账号安全操作快照与授权变更快照，随请求结束统一发布而不采集原始请求体或凭据
         AccountOperationAudit accountOperation = state.getAccountOperation();
         AuditRequestState.GrantChangeAudit grantChanges = state.snapshotGrantChanges();

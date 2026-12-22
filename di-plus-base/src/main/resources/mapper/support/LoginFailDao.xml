@@ -3,6 +3,20 @@
 <mapper namespace="com.diluxue.diplus.base.module.support.securityprotect.dao.LoginFailDao">
 
     <!-- 分页查询 -->
+    <!-- 表头字段仅映射至本查询内的静态列。筛选和排序使用同一份映射。 -->
+    <sql id="queryPageHeaderColumn">
+        <choose>
+            <when test="header.field == 'username'">username</when>
+            <when test="header.field == 'userType'">user_type</when>
+            <when test="header.field == 'loginFailCount'">login_fail_count</when>
+            <when test="header.field == 'lockFlag'">lock_flag</when>
+            <when test="header.field == 'loginLockBeginTime'">login_lock_begin_time</when>
+            <when test="header.field == 'createTime'">create_time</when>
+            <when test="header.field == 'updateTime'">update_time</when>
+            <otherwise>NULL</otherwise>
+        </choose>
+    </sql>
+
     <select id="queryPage" resultType="com.diluxue.diplus.base.module.support.securityprotect.domain.LoginFailVO">
         SELECT
         *
@@ -24,8 +38,17 @@
             <if test="queryDTO.loginLockBeginTimeEnd != null">
                 AND DATE_FORMAT(login_fail.login_lock_begin_time, '%Y-%m-%d') &lt;= #{queryDTO.loginLockBeginTimeEnd}
             </if>
+            <foreach collection="queryDTO.headerFilters" item="header" nullable="true">
+                AND INSTR(CAST(<include refid="queryPageHeaderColumn"/> AS CHAR), #{header.term}) &gt; 0
+            </foreach>
         </where>
-        order by login_fail.update_time desc
+        ORDER BY
+        <if test="queryDTO.headerSort != null">
+            <bind name="header" value="queryDTO.headerSort"/>
+            <include refid="queryPageHeaderColumn"/>
+            <choose><when test="header.asc">ASC</when><otherwise>DESC</otherwise></choose>,
+        </if>
+        login_fail.update_time desc, id DESC
     </select>
 
 

@@ -12,6 +12,7 @@ import lombok.Data;
  */
 
 @Data
+@PageParam.Headers(value = {"positionName", "positionLevel", "sort", "remark", "createTime"})
 public class PositionQueryDTO extends PageParam{
 
     @Schema(description = "关键字查询")

@@ -1,5 +1,17 @@
 package ${packageName};
 
+#set($hasKey = false)
+#foreach ($field in $fields)
+#if($field.fieldName == $primaryKeyFieldName)
+#set($hasKey = true)
+#end
+#end
+#if(!$hasKey && $primaryKeyJavaType == 'Long' && !$importPackageList.contains("import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;"))
+import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
+#end
+#if(!$importPackageList.contains("import lombok.Data;"))
+import lombok.Data;
+#end
 #foreach ($importClass in $importPackageList)
 $importClass
 #end
@@ -13,6 +25,14 @@ $importClass
 
 @Data
 public class ${name.upperCamel}VO {
+#if(!$hasKey)
+
+    /** 列表定位、勾选及写操作使用的主键，隐藏展示列时仍需返回。 */
+#if($primaryKeyJavaType == 'Long')
+    @SerializeAsString
+#end
+    private ${primaryKeyJavaType} ${primaryKeyFieldName};
+#end
 
 #foreach ($field in $fields)
 

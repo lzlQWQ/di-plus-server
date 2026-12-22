@@ -3,6 +3,9 @@ package com.diluxue.diplus.boot.module.business.product.sizegroup.domain.dto.que
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.diluxue.diplus.base.common.domain.PageParam;
+import com.diluxue.diplus.base.common.util.PageUtil;
+import com.baomidou.mybatisplus.core.toolkit.support.SFunction;
+import java.util.Map;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.diluxue.diplus.boot.module.business.product.sizegroup.domain.entity.ProductSizeGroupEntity;
@@ -20,6 +23,7 @@ import org.apache.commons.lang3.StringUtils;
  */
 @Data
 @EqualsAndHashCode(callSuper = true)
+@PageParam.Headers(resource = "productSizeGroup", value = {"id:", "code", "name", "sortOrder", "disabledFlag", "createBy", "createTime", "updateBy", "updateTime"})
 public class ProductSizeGroupQueryDTO extends PageParam {
 
     /** 档案资料模糊查询词。 */
@@ -42,10 +46,21 @@ public class ProductSizeGroupQueryDTO extends PageParam {
         // 避免空查询构造无意义的全列模糊搜索。
         String term = StringUtils.stripToNull(keyword);
         // OR 查询集中在括号内，避免绕过后续的范围条件。
-        return Wrappers.lambdaQuery(ProductSizeGroupEntity.class)
+        LambdaQueryWrapper<ProductSizeGroupEntity> wrapper = Wrappers.lambdaQuery(ProductSizeGroupEntity.class)
                 .eq(disabledFlag != null, ProductSizeGroupEntity::getDisabledFlag, disabledFlag)
                 .and(term != null, group -> group.like(ProductSizeGroupEntity::getCode, term)
-                        .or().like(ProductSizeGroupEntity::getName, term))
+                        .or().like(ProductSizeGroupEntity::getName, term));
+        // 仅允许页面公开列参与筛选和主排序，默认顺序继续参与同值排序。
+        return PageUtil.applyHeaders(this, wrapper, Map.<String, SFunction<ProductSizeGroupEntity, ?>>ofEntries(
+                Map.entry("id", ProductSizeGroupEntity::getId),
+                Map.entry("code", ProductSizeGroupEntity::getCode),
+                Map.entry("name", ProductSizeGroupEntity::getName),
+                Map.entry("sortOrder", ProductSizeGroupEntity::getSortOrder),
+                Map.entry("disabledFlag", ProductSizeGroupEntity::getDisabledFlag),
+                Map.entry("createBy", ProductSizeGroupEntity::getCreateBy),
+                Map.entry("createTime", ProductSizeGroupEntity::getCreateTime),
+                Map.entry("updateBy", ProductSizeGroupEntity::getUpdateBy),
+                Map.entry("updateTime", ProductSizeGroupEntity::getUpdateTime)))
                 .orderByAsc(ProductSizeGroupEntity::getSortOrder)
                 .orderByDesc(ProductSizeGroupEntity::getCreateTime, ProductSizeGroupEntity::getId);
     }

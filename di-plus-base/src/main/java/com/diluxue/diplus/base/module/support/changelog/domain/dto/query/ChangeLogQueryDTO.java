@@ -17,6 +17,7 @@ import java.time.LocalDate;
  */
 
 @Data
+@PageParam.Headers(value = {"updateVersion", "type", "publishAuthor", "publicDate", "content", "link", "createTime", "updateTime"})
 public class ChangeLogQueryDTO extends PageParam{
 
     @SchemaEnum(value = ChangeLogTypeEnum.class, desc = "更新类型:[1:特大版本功能更新;2:功能更新;3:bug修复]")

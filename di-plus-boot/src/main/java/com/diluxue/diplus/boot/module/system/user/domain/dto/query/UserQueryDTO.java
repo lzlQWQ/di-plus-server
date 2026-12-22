@@ -18,6 +18,7 @@ import java.util.List;
  */
 @Data
 @EqualsAndHashCode(callSuper = true)
+@PageParam.Headers(resource = "systemUser", value = {"id:", "departmentName:departmentId", "realName", "gender", "username", "phone", "email", "administratorFlag", "disabledFlag", "positionName:positionId", "roleNameList:roleIdList"})
 public class UserQueryDTO extends PageParam {
 
     public static final int MAX_KEYWORD_LENGTH = 20;

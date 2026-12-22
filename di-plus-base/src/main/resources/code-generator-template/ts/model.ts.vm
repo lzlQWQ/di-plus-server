@@ -4,6 +4,7 @@
  * @author ${basic.frontAuthor}
  * @date 2026-09-02
  */
+import type { HeaderQuery } from '/@/components/framework/record-list/header-query';
 #foreach ($importClass in $typescriptImportList)
 $importClass
 #end
@@ -24,9 +25,13 @@ export interface ${jsonType.typeName} {
  * ${basic.description} 列表返回模型。
  */
 export interface ${name.upperCamel}VO {
+  /** 主键始终参与行定位，显示列开关只决定是否在列表展示。 */
+  ${primaryKeyFieldName}: string;
 #foreach ($field in $voFields)
+#if($field.fieldName != $primaryKeyFieldName)
   /** ${field.label} */
   ${field.fieldName}: ${field.typescriptType};
+#end
 #end
 }
 
@@ -53,10 +58,21 @@ export interface ${name.upperCamel}UpdateDTO {
 /**
  * ${basic.description} 查询入参模型。
  */
-export interface ${name.upperCamel}QueryDTO {
-#foreach ($field in $queryDTOFields)
-  /** ${field.label} */
-  ${field.fieldName}$!{field.optionalMarker}: ${field.typescriptType};
+export interface ${name.upperCamel}QueryDTO extends HeaderQuery {
+## 查询别名以配置为准，多列模糊检索不能使用第一列的实体属性名代替。
+#set($index = 0)
+#foreach ($query in $queryFields)
+#set($field = $queryDTOFields.get($index))
+  /** ${query.label} */
+#if($query.queryTypeEnum == "DateRange")
+  ${query.fieldName}?: string[] | null;
+  ${query.fieldName}Begin?: string;
+  ${query.fieldName}End?: string;
+#set($index = $index + 3)
+#else
+  ${query.fieldName}?: ${field.typescriptType}#if($query.queryTypeEnum == "Date") | null#end;
+#set($index = $index + 1)
+#end
 #end
   /** 当前分页页码。 */
   pageNum: number;

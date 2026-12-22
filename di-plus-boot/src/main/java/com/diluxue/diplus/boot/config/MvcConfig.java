@@ -3,6 +3,7 @@ package com.diluxue.diplus.boot.config;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.config.SwaggerConfig;
 import com.diluxue.diplus.boot.interceptor.AuthInterceptor;
+import com.diluxue.diplus.boot.interceptor.PageSizeInterceptor;
 import com.diluxue.diplus.boot.module.business.product.brand.domain.dto.ProductBrandAddDTO;
 import com.diluxue.diplus.boot.module.business.product.brand.domain.dto.ProductBrandUpdateDTO;
 import com.diluxue.diplus.boot.module.business.product.brand.domain.vo.ProductBrandVO;
@@ -59,6 +60,9 @@ public class MvcConfig implements WebMvcConfigurer {
 
     @Resource
     private AuthInterceptor authInterceptor;
+
+    @Resource
+    private PageSizeInterceptor pageSizeInterceptor;
 
     /**
      * 注册并启动校验全部接入字段级权限的业务模型类型，建立只读字段映射注册表。
@@ -123,6 +127,7 @@ public class MvcConfig implements WebMvcConfigurer {
         registry.addInterceptor(authInterceptor)
                 .excludePathPatterns(SwaggerConfig.SWAGGER_WHITELIST)
                 .addPathPatterns("/**");
+        registry.addInterceptor(pageSizeInterceptor).addPathPatterns("/**");
     }
 
     @Override

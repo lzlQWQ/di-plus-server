@@ -14,6 +14,7 @@ import com.diluxue.diplus.base.common.domain.PageParam;
  * @date 2026-08-19
  */
 @Data
+@PageParam.Headers(value = {"userName", "pageViewCount", "firstIp", "createTime", "lastIp", "updateTime"})
 public class HelpDocViewRecordQueryDTO extends PageParam {
 
     @Schema(description = "帮助文档id")

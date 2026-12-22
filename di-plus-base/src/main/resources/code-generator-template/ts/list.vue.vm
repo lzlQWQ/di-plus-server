@@ -6,7 +6,7 @@
 -->
 <template>
     <!---------- 查询表单form begin ----------->
-    <a-form v-if="$privilege('${permissions.queryPage}')" class="query-form">
+    <a-form v-if="$privilege('${permissions.queryPage}')" class="query-form" :disabled="locked" @finish="onSearch">
         <a-row class="query-form-row">
 #foreach ($field in $queryFields)
 #if($field.queryTypeEnum == "Like")
@@ -21,7 +21,7 @@
 #end
 #if($field.queryTypeEnum == "Dict")
             <a-form-item label="${field.label}" class="query-form-item">
-              <DictSelect :dict-code="DICT_CODE_ENUM.$!{field.dict} || '$!{field.dict}'" placeholder="${field.label}" v-model:value="queryForm.${field.fieldName}" width="${field.width}" />
+              <DictSelect dict-code="$!{field.dict}" placeholder="${field.label}" v-model:value="queryForm.${field.fieldName}" width="${field.width}" />
             </a-form-item>
 #end
 #if($field.queryTypeEnum == "Enum")
@@ -31,17 +31,17 @@
 #end
 #if($field.queryTypeEnum == "Date")
             <a-form-item label="${field.label}" class="query-form-item">
-                <a-date-picker valueFormat="YYYY-MM-DD" v-model:value="queryForm.$!{field.fieldName}" style="width: ${field.width}" />
+                <a-date-picker value-format="YYYY-MM-DD" v-model:value="queryForm.$!{field.fieldName}" style="width: ${field.width}" />
             </a-form-item>
 #end
 #if($field.queryTypeEnum == "DateRange")
             <a-form-item label="${field.label}" class="query-form-item">
-                <a-range-picker v-model:value="queryForm.$!{field.fieldName}" :presets="defaultTimeRanges" style="width: ${field.width}" @change="onChange$codeGeneratorTool.lowerCamel2UpperCamel(${field.fieldName})" />
+                <a-range-picker value-format="YYYY-MM-DD" v-model:value="queryForm.$!{field.fieldName}" :presets="defaultTimeRanges" style="width: ${field.width}" @change="onChange$codeGeneratorTool.lowerCamel2UpperCamel(${field.fieldName})" />
             </a-form-item>
 #end
 #end
             <a-form-item class="query-form-item">
-                <a-button type="primary" @click="onSearch">
+                <a-button type="primary" html-type="submit">
                     <template #icon>
                         <SearchOutlined />
                     </template>
@@ -58,49 +58,48 @@
     </a-form>
     <!---------- 查询表单form end ----------->
 
-    <a-card size="small" :bordered="false" :hoverable="true">
+    <a-card v-if="$privilege('${permissions.queryPage}')" size="small" :bordered="false" :hoverable="true">
         <!---------- 表格操作行 begin ----------->
         <a-row class="table-btn-block">
             <div class="table-operate-block">
 #if($insertAndUpdate.isSupportInsertAndUpdate)
-                <a-button v-privilege="'${permissions.add}'" @click="showForm()" type="primary">
+                <a-button v-privilege="'${permissions.add}'" @click="showForm()" :disabled="locked" type="primary">
                     <template #icon>
                         <PlusOutlined />
                     </template>
                     新建
                 </a-button>
 #end
-#if($deleteInfo.isSupportDelete && ($deleteInfo.deleteEnum == "Batch"||$deleteInfo.deleteEnum == "SingleAndBatch"))
-                <a-button v-privilege="'${permissions.batchDelete}'" @click="confirmBatchDelete" type="primary" danger :disabled="selectedRowKeyList.length == 0">
-                    <template #icon>
-                        <DeleteOutlined />
-                    </template>
-                    批量删除
-                </a-button>
+                <a-button :disabled="locked || !list.current" @click="list.open()">详情</a-button>
+#if($insertAndUpdate.isSupportInsertAndUpdate)
+                <a-button v-privilege="'${permissions.update}'" :disabled="locked || !list.single" @click="showForm(list.single)">编辑</a-button>
+#end
+#if($deleteInfo.isSupportDelete && ($deleteInfo.deleteEnum == "Single" || $deleteInfo.deleteEnum == "SingleAndBatch"))
+                <a-button v-privilege="'${permissions.delete}'" :disabled="locked || !list.single" danger @click="onDelete">删除</a-button>
+#end
+#if($deleteInfo.isSupportDelete && ($deleteInfo.deleteEnum == "Batch" || $deleteInfo.deleteEnum == "SingleAndBatch"))
+                <a-button v-privilege="'${permissions.batchDelete}'" :disabled="locked || !list.selected.length" danger @click="confirmBatchDelete">批量删除</a-button>
 #end
             </div>
             <div class="table-setting-block">
-                <TableOperator v-if="$privilege('${permissions.queryPage}')" v-model="columns" :tableId="null" :refresh="queryData" />
+                <TableOperator v-model="columns" :table-id="null" :refresh="refreshList" />
             </div>
         </a-row>
-        <!---------- 表格操作行 end ----------->
-
-        <!---------- 表格 begin ----------->
-        <a-table
+        <a-alert v-if="failed" type="error" show-icon message="加载失败，请刷新重试" />
+        <RecordTable
+            v-else
+            v-bind="list.table"
             size="small"
-            :scroll="{ y: 800 }"
-            :dataSource="tableData"
+            :data-source="tableData"
             :columns="columns"
-            rowKey="$!{primaryKeyFieldName}"
+            row-key="$!{primaryKeyFieldName}"
             bordered
             :loading="tableLoading"
             :pagination="false"
-#if($deleteInfo.isSupportDelete && ($deleteInfo.deleteEnum == "Batch"||$deleteInfo.deleteEnum == "SingleAndBatch"))
-            :row-selection="$privilege('${permissions.batchDelete}') ? { selectedRowKeys: selectedRowKeyList, onChange: onSelectChange } : undefined"
-#end
+            :query="queryForm"
+            @query-change="onSearch"
         >
-            <template #bodyCell="{ text, record, column }">
-
+            <template #bodyCell="{ text, column }">
             #foreach ($field in $listFields)
                 #if($field.frontComponent == "FileUpload" || $field.frontComponent == "ImageUpload")
                 <template v-if="column.dataIndex === '$field.fieldName'">
@@ -118,59 +117,70 @@
             #foreach ($field in $listFields)
                 #if($field.dict)
                 <template v-if="column.dataIndex === '$!{field.fieldName}'">
-                    <DictLabel :dict-code="DICT_CODE_ENUM.$!{field.dict} || '$!{field.dict}'" :data-value="text" />
+                    <DictLabel dict-code="$!{field.dict}" :data-value="text" />
                 </template>
                 #end
             #end
 
-                <template v-if="column.dataIndex === 'action'">
-                    <div class="table-operate">
-#if($insertAndUpdate.isSupportInsertAndUpdate)
-                        <a-button v-privilege="'${permissions.update}'" @click="showForm(record)" type="link">编辑</a-button>
-#end
-#if($deleteInfo.isSupportDelete && ($deleteInfo.deleteEnum == "Single"||$deleteInfo.deleteEnum == "SingleAndBatch"))
-                        <a-button v-privilege="'${permissions.delete}'" @click="onDelete(record)" danger type="link">删除</a-button>
-#end
-                    </div>
-                </template>
             </template>
-        </a-table>
-        <!---------- 表格 end ----------->
-
-        <div v-if="$privilege('${permissions.queryPage}')" class="query-table-page">
+        </RecordTable>
+        <div v-if="!failed" class="query-table-page">
+            <span class="record-count">已选 {{ list.selected.length }} 条</span>
             <a-pagination
-                showSizeChanger
-                showQuickJumper
+                show-size-changer
+                show-quick-jumper
                 show-less-items
-                :pageSizeOptions="PAGE_SIZE_OPTIONS"
-                :defaultPageSize="queryForm.pageSize"
-                v-model:current="queryForm.pageNum"
-                v-model:pageSize="queryForm.pageSize"
+                :page-size-options="PAGE_SIZE_OPTIONS"
+                :current="queryForm.pageNum"
+                :page-size="queryForm.pageSize"
                 :total="total"
-                @change="queryData"
-                @showSizeChange="queryData"
-                :show-total="(total) => `共${total}条`"
+                :disabled="locked"
+                @change="changePage"
+                :show-total="showTableTotal"
             />
         </div>
-
-#if($insertAndUpdate.isSupportInsertAndUpdate)
-        <$!{name.upperCamel}Form ref="formRef" @reloadList="queryData"/>
+        <RecordPreview :list="list" :columns="columns" title="${basic.description}详情">
+            <template #value="{ value: text, column }">
+#set($condition = "v-if")
+#foreach ($field in $listFields)
+#if($field.frontComponent == "FileUpload" || $field.frontComponent == "ImageUpload")
+                <FilePreview ${condition}="column.dataIndex === '$field.fieldName'" :file-list="Array.isArray(text) ? text : []" type="picture" />
+#set($condition = "v-else-if")
+#elseif($field.frontEnumPlugin)
+                <span ${condition}="column.dataIndex === '$field.fieldName'">{{ $!{field.frontEnumPlugin} }}</span>
+#set($condition = "v-else-if")
+#elseif($field.dict)
+                <DictLabel ${condition}="column.dataIndex === '$field.fieldName'" dict-code="$!{field.dict}" :data-value="text" />
+#set($condition = "v-else-if")
 #end
-
+#end
+                <span #if($condition == "v-else-if")v-else #end style="white-space: pre-wrap; overflow-wrap: anywhere">{{ typeof text === 'boolean' ? (text ? '是' : '否') : text ?? '—' }}</span>
+            </template>
+        </RecordPreview>
+#if($insertAndUpdate.isSupportInsertAndUpdate)
+        <$!{name.upperCamel}Form ref="formRef" @reload-list="queryData" />
+#end
     </a-card>
 </template>
 <script setup lang="ts">
-    import { reactive, ref, onMounted } from 'vue';
+    import { computed, reactive, ref, onMounted, onBeforeUnmount } from 'vue';
+#if($deleteInfo.isSupportDelete)
     import { message, Modal } from 'ant-design-vue';
-    import { Loading } from '/@/components/framework/loading';
+#end
+    import { captureSession, isCurrentSession, isStaleSessionError } from '/@/lib/session-response';
+    import { useRecordList } from '/@/components/framework/record-list';
+    import RecordTable from '/@/components/framework/record-list/record-table.vue';
+    import RecordPreview from '/@/components/framework/record-list/record-preview.vue';
     import { $!{name.lowerCamel}Api } from '/@/api/business/$!{name.moduleName}/$!{name.lowerHyphenCamel}/$!{name.lowerHyphenCamel}-api';
     import type { ${name.upperCamel}QueryDTO, ${name.upperCamel}VO } from '/@/api/business/$!{name.moduleName}/$!{name.lowerHyphenCamel}/$!{name.lowerHyphenCamel}-model';
-    import { PAGE_SIZE_OPTIONS } from '/@/constants/common-const';
+    import { PAGE_SIZE, PAGE_SIZE_OPTIONS, showTableTotal } from '/@/constants/common-const';
     import { useUserStore } from '/@/store/modules/system/user';
     import { errorReporter } from '/@/lib/error-reporter';
     import TableOperator from '/@/components/support/table-operator/index.vue';
 #foreach ($import in $frontImportList)
+#if(!$import.contains("DICT_CODE_ENUM"))
     $!{import}
+#end
 #end
 
     // 使用现有登录状态检查权限，自动加载与页面按钮采用相同权限。
@@ -184,25 +194,14 @@
         {
             title: '$!{field.label}',
             dataIndex: '$!{field.fieldName}',
-            ellipsis: $!{field.ellipsisFlag},
+            ellipsis: #if($field.ellipsisFlag)true#{else}false#end,
 #if(${field.width} > 0)
             width: $!{field.width},
 #end
         },
 #end
 #end
-#if($permissions.update || $permissions.delete)
-        // 只有拥有行内操作权限时才显示操作列，避免留下空白操作区。
-        ...([#if($permissions.update)'${permissions.update}',#end#if($permissions.delete)'${permissions.delete}',#end].some(permission => userStore.hasPermission(permission)) ? [{
-            title: '操作',
-            dataIndex: 'action',
-            fixed: 'right',
-            width: 90,
-        }] : []),
-#end
     ]);
-
-    // ---------------------------- 查询数据表单和方法 ----------------------------
 
     const queryFormState: ${name.upperCamel}QueryDTO = {
 #foreach ($field in $queryFields)
@@ -216,7 +215,9 @@
 #end
 #end
         pageNum: 1,
-        pageSize: 10,
+        pageSize: PAGE_SIZE,
+        headerFilters: [],
+        headerSort: undefined,
     };
     // 查询表单form
     const queryForm = reactive<${name.upperCamel}QueryDTO>({ ...queryFormState });
@@ -227,45 +228,101 @@
     // 总数
     const total = ref(0);
 
-    // 重置查询条件
-    function resetQuery() {
-        let pageSize = queryForm.pageSize;
-        Object.assign(queryForm, queryFormState);
-        queryForm.pageSize = pageSize;
-        queryData();
+    const failed = ref(false);
+    const busy = ref(false);
+    const session = captureSession();
+    let mounted = true;
+    let sequence = 0;
+    onBeforeUnmount(() => { mounted = false; });
+    const active = () => mounted && isCurrentSession(session) && userStore.hasPermission('${permissions.queryPage}');
+#if($insertAndUpdate.isSupportInsertAndUpdate)
+    const formRef = ref();
+    const locked = computed(() => !active() || tableLoading.value || busy.value || !!formRef.value?.saving);
+#else
+    const locked = computed(() => !active() || tableLoading.value || busy.value);
+#end
+    const list = useRecordList(() => tableData.value, {
+        key: row => row.$!{primaryKeyFieldName},
+        disabled: () => locked.value,
+#if($insertAndUpdate.isSupportInsertAndUpdate)
+        isOpen: () => !!formRef.value?.visibleFlag,
+        beforeLeave: () => formRef.value?.requestClose() ?? true,
+#end
+    });
+
+    async function leave() {
+        if (locked.value) return false;
+#if($insertAndUpdate.isSupportInsertAndUpdate)
+        if (formRef.value && !(await formRef.value.requestClose())) return false;
+#end
+        if (locked.value) return false;
+        list.closePreview();
+        return true;
     }
 
-    // 搜索
-    function onSearch(){
-      queryForm.pageNum = 1;
-      queryData();
+    async function resetQuery() {
+        if (!(await leave())) return;
+        Object.assign(queryForm, queryFormState, { pageSize: queryForm.pageSize });
+        await queryData();
     }
 
-    // 查询数据
-    async function queryData() {
-        // 挂载、刷新、翻页和写入后的重新加载都先校验查询权限。
+    async function changePage(page: number, size: number) {
+        if (!(await leave())) return;
+        queryForm.pageNum = page;
+        queryForm.pageSize = size;
+        await queryData();
+    }
+
+    async function refreshList() {
+        if (await leave()) await queryData();
+    }
+
+    let applied = { ...queryForm };
+    async function onSearch() {
+        if (!(await leave())) {
+            Object.assign(queryForm, applied);
+            return;
+        }
+        queryForm.pageNum = 1;
+        await queryData();
+    }
+
+    async function queryData(retry = true) {
         if (!userStore.hasPermission('${permissions.queryPage}')) {
             tableData.value = [];
             total.value = 0;
             return;
         }
+        if (!active()) return;
+        const request = ++sequence;
+        applied = { ...queryForm };
         tableLoading.value = true;
+        failed.value = false;
         try {
-            let queryResult = await $!{name.lowerCamel}Api.queryPage(queryForm);
-            tableData.value = queryResult.data.list;
+            const queryResult = await $!{name.lowerCamel}Api.queryPage(queryForm);
+            if (!active() || request !== sequence) return;
             total.value = queryResult.data.total;
-        } catch (e) {
-            errorReporter.captureError(e);
+            const lastPage = Math.max(1, Math.ceil(total.value / queryForm.pageSize));
+            if (retry && queryForm.pageNum > lastPage) {
+                queryForm.pageNum = lastPage;
+                await queryData(false);
+                return;
+            }
+            tableData.value = queryResult.data.list;
+        } catch (error) {
+            if (!active() || request !== sequence || isStaleSessionError(error)) return;
+            errorReporter.captureError(error);
+            tableData.value = [];
+            failed.value = true;
         } finally {
-            tableLoading.value = false;
+            if (request === sequence) tableLoading.value = false;
         }
     }
-
 #foreach ($field in $queryFields)
     #if($field.queryTypeEnum == "DateRange")
-    function onChange$codeGeneratorTool.lowerCamel2UpperCamel(${field.fieldName})(dates, dateStrings){
-        queryForm.$!{field.fieldName}Begin = dateStrings[0];
-        queryForm.$!{field.fieldName}End = dateStrings[1];
+    function onChange$codeGeneratorTool.lowerCamel2UpperCamel(${field.fieldName})(_dates: unknown, dateStrings?: string[]){
+        queryForm.$!{field.fieldName}Begin = dateStrings?.[0] || undefined;
+        queryForm.$!{field.fieldName}End = dateStrings?.[1] || undefined;
     }
 
     #end
@@ -274,89 +331,52 @@
     onMounted(queryData);
 
 #if($insertAndUpdate.isSupportInsertAndUpdate)
-    // ---------------------------- 添加/修改 ----------------------------
-    const formRef = ref();
-
-    function showForm(data?: ${name.upperCamel}VO) {
-        formRef.value.show(data);
+    async function showForm(data?: ${name.upperCamel}VO) {
+        if (!(await leave()) || !userStore.hasPermission(data ? '${permissions.update}' : '${permissions.add}')) return;
+        if (data && !tableData.value.includes(data)) return;
+        list.locate(data?.$!{primaryKeyFieldName});
+        formRef.value?.show(data);
     }
 #end
-
 #if($deleteInfo.isSupportDelete)
-    #if($deleteInfo.deleteEnum == "Single" || $deleteInfo.deleteEnum == "SingleAndBatch")
-    // ---------------------------- 单个删除 ----------------------------
-    //确认删除
-    function onDelete(data){
+    // 保持单删、批删各自的权限和请求契约。批量接口只调用一次。
+    async function removeRows(permission: string, ids: string[], execute: () => Promise<{data: unknown}>) {
+        if (!ids.length || !userStore.hasPermission(permission) || !(await leave()) || busy.value) return;
+        busy.value = true;
         Modal.confirm({
-            title: '提示',
-            content: '确定要删除选吗?',
+            title: '确认删除 ' + ids.length + ' 条记录？',
+            content: ids.slice(0, 5).join('、') + (ids.length > 5 ? ' 等' : ''),
             okText: '删除',
             okType: 'danger',
-            onOk() {
-                requestDelete(data);
-            },
             cancelText: '取消',
-            onCancel() {},
+            afterClose: () => { busy.value = false; },
+            async onOk() {
+                if (!active() || !userStore.hasPermission(permission)) return;
+                if (!ids.every(id => tableData.value.some(row => row.$!{primaryKeyFieldName} === id))) return;
+                try {
+                    const response = await execute();
+                    if (!active()) return;
+                    if (response.data) message.success('删除成功');
+                    else message.warning('记录未删除，请刷新核对');
+                } catch (error) {
+                    if (active() && !isStaleSessionError(error)) errorReporter.captureError(error);
+                } finally {
+                    if (active()) await queryData();
+                }
+            },
         });
     }
-
-    //请求删除
-    async function requestDelete(data){
-        // 请求前再次检查权限，避免从其他入口绕过按钮。
-        if (!userStore.hasPermission('${permissions.delete}')) return;
-        Loading.show();
-        try {
-            await $!{name.lowerCamel}Api.delete(data.$!{primaryKeyFieldName});
-            message.success('删除成功');
-            queryData();
-        } catch (e) {
-            errorReporter.captureError(e);
-        } finally {
-            Loading.hide();
-        }
+#if($deleteInfo.deleteEnum == 'Single' || $deleteInfo.deleteEnum == 'SingleAndBatch')
+    function onDelete() {
+        const row = list.single;
+        if (row) return removeRows('${permissions.delete}', [row.$!{primaryKeyFieldName}], () => $!{name.lowerCamel}Api.delete(row.$!{primaryKeyFieldName}));
     }
-    #end
-
-    #if($deleteInfo.deleteEnum == "Batch" || $deleteInfo.deleteEnum == "SingleAndBatch")
-    // ---------------------------- 批量删除 ----------------------------
-
-    // 选择表格行
-    const selectedRowKeyList = ref([]);
-
-    function onSelectChange(selectedRowKeys) {
-        selectedRowKeyList.value = selectedRowKeys;
-    }
-
-    // 批量删除
+#end
+#if($deleteInfo.deleteEnum == 'Batch' || $deleteInfo.deleteEnum == 'SingleAndBatch')
     function confirmBatchDelete() {
-        Modal.confirm({
-            title: '提示',
-            content: '确定要批量删除这些数据吗?',
-            okText: '删除',
-            okType: 'danger',
-            onOk() {
-                requestBatchDelete();
-            },
-            cancelText: '取消',
-            onCancel() {},
-        });
+        const ids = list.selected.map(row => row.$!{primaryKeyFieldName});
+        return removeRows('${permissions.batchDelete}', ids, () => $!{name.lowerCamel}Api.batchDelete(ids));
     }
-
-    //请求批量删除
-    async function requestBatchDelete() {
-        // 批量删除与后端批量接口使用同一权限。
-        if (!userStore.hasPermission('${permissions.batchDelete}')) return;
-        try {
-            Loading.show();
-            await $!{name.lowerCamel}Api.batchDelete(selectedRowKeyList.value);
-            message.success('删除成功');
-            queryData();
-        } catch (e) {
-            errorReporter.captureError(e);
-        } finally {
-            Loading.hide();
-        }
-    }
-    #end
+#end
 #end
 </script>

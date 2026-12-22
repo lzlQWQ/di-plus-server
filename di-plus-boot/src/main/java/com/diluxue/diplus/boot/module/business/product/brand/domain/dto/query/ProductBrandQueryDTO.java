@@ -3,6 +3,9 @@ package com.diluxue.diplus.boot.module.business.product.brand.domain.dto.query;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.diluxue.diplus.base.common.domain.PageParam;
+import com.diluxue.diplus.base.common.util.PageUtil;
+import com.baomidou.mybatisplus.core.toolkit.support.SFunction;
+import java.util.Map;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.diluxue.diplus.boot.module.business.product.brand.domain.entity.ProductBrandEntity;
@@ -20,6 +23,7 @@ import org.apache.commons.lang3.StringUtils;
  */
 @Data
 @EqualsAndHashCode(callSuper = true)
+@PageParam.Headers(resource = "productBrand", value = {"id:", "code", "name", "nameEn", "nameTw", "nameVi", "nameJa", "tianxinCode", "grossMarginRate", "remark", "disabledFlag", "createBy", "createTime", "updateBy", "updateTime"})
 public class ProductBrandQueryDTO extends PageParam {
 
     /** 档案资料模糊查询词。 */
@@ -42,7 +46,7 @@ public class ProductBrandQueryDTO extends PageParam {
         // 避免空查询构造无意义的全列模糊搜索。
         String term = StringUtils.stripToNull(keyword);
         // OR 查询集中在括号内，避免绕过后续的范围条件。
-        return Wrappers.lambdaQuery(ProductBrandEntity.class)
+        LambdaQueryWrapper<ProductBrandEntity> wrapper = Wrappers.lambdaQuery(ProductBrandEntity.class)
                 .eq(disabledFlag != null, ProductBrandEntity::getDisabledFlag, disabledFlag)
                 .and(term != null, group -> group.like(ProductBrandEntity::getCode, term)
                         .or().like(ProductBrandEntity::getName, term)
@@ -50,7 +54,24 @@ public class ProductBrandQueryDTO extends PageParam {
                         .or().like(ProductBrandEntity::getNameTw, term)
                         .or().like(ProductBrandEntity::getNameVi, term)
                         .or().like(ProductBrandEntity::getNameJa, term)
-                        .or().like(ProductBrandEntity::getTianxinCode, term))
+                        .or().like(ProductBrandEntity::getTianxinCode, term));
+        // 仅允许页面公开列参与筛选和主排序，默认顺序继续参与同值排序。
+        return PageUtil.applyHeaders(this, wrapper, Map.<String, SFunction<ProductBrandEntity, ?>>ofEntries(
+                Map.entry("id", ProductBrandEntity::getId),
+                Map.entry("code", ProductBrandEntity::getCode),
+                Map.entry("name", ProductBrandEntity::getName),
+                Map.entry("nameEn", ProductBrandEntity::getNameEn),
+                Map.entry("nameTw", ProductBrandEntity::getNameTw),
+                Map.entry("nameVi", ProductBrandEntity::getNameVi),
+                Map.entry("nameJa", ProductBrandEntity::getNameJa),
+                Map.entry("tianxinCode", ProductBrandEntity::getTianxinCode),
+                Map.entry("grossMarginRate", ProductBrandEntity::getGrossMarginRate),
+                Map.entry("remark", ProductBrandEntity::getRemark),
+                Map.entry("disabledFlag", ProductBrandEntity::getDisabledFlag),
+                Map.entry("createBy", ProductBrandEntity::getCreateBy),
+                Map.entry("createTime", ProductBrandEntity::getCreateTime),
+                Map.entry("updateBy", ProductBrandEntity::getUpdateBy),
+                Map.entry("updateTime", ProductBrandEntity::getUpdateTime)))
                 .orderByDesc(ProductBrandEntity::getCreateTime, ProductBrandEntity::getId);
     }
 }

@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.extension.service.IService;
 import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.module.support.config.domain.ConfigEntity;
 import com.diluxue.diplus.base.module.support.config.domain.ConfigVO;
+import com.diluxue.diplus.base.module.support.config.domain.PageSettings;
 import com.diluxue.diplus.base.module.support.config.domain.dto.ConfigAddDTO;
 import com.diluxue.diplus.base.module.support.config.domain.dto.ConfigUpdateDTO;
 import com.diluxue.diplus.base.module.support.config.domain.dto.query.ConfigQueryDTO;
@@ -17,6 +18,9 @@ import com.diluxue.diplus.base.module.support.config.domain.dto.query.ConfigQuer
 public interface ConfigService extends IService<ConfigEntity> {
 
     void configReload(String param);
+
+    /** 当前生效的分页设置。 */
+    PageSettings pageSettings();
 
     PageResult<ConfigVO> queryConfigPage(ConfigQueryDTO queryDTO);
 

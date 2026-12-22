@@ -3,6 +3,21 @@
 <mapper namespace="com.diluxue.diplus.base.module.support.message.dao.BusinessMessageDao">
 
 <!-- 分页查询消息 -->
+    <!-- 表头字段仅映射至本查询内的静态列。筛选和排序使用同一份映射。 -->
+    <sql id="queryPageHeaderColumn">
+        <choose>
+            <when test="header.field == 'businessType'">business_type</when>
+            <when test="header.field == 'messageChannel'">message_channel</when>
+            <when test="header.field == 'title'">title</when>
+            <when test="header.field == 'content'">content</when>
+            <when test="header.field == 'receiverUserId'">receiver_user_id</when>
+            <when test="header.field == 'readFlag'">read_flag</when>
+            <when test="header.field == 'readTime'">read_time</when>
+            <when test="header.field == 'createTime'">create_time</when>
+            <otherwise>NULL</otherwise>
+        </choose>
+    </sql>
+
     <select id="queryPage" resultType="com.diluxue.diplus.base.module.support.message.domain.BusinessMessageVO">
         SELECT id, message_channel, business_type, receiver_user_type, receiver_user_id, data_id, title, content, read_flag, read_time, create_time FROM business_message
         <where>
@@ -30,8 +45,17 @@
             <if test="query.endDate != null">
                 AND DATE_FORMAT(create_time, '%Y-%m-%d') &lt;= DATE_FORMAT(#{query.endDate}, '%Y-%m-%d')
             </if>
+            <foreach collection="query.headerFilters" item="header" nullable="true">
+                AND INSTR(CAST(<include refid="queryPageHeaderColumn"/> AS CHAR), #{header.term}) &gt; 0
+            </foreach>
         </where>
-        ORDER BY create_time DESC
+        ORDER BY
+        <if test="query.headerSort != null">
+            <bind name="header" value="query.headerSort"/>
+            <include refid="queryPageHeaderColumn"/>
+            <choose><when test="header.asc">ASC</when><otherwise>DESC</otherwise></choose>,
+        </if>
+        create_time DESC, id DESC
     </select>
 
 </mapper>

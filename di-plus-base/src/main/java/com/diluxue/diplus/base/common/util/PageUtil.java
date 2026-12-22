@@ -12,6 +12,11 @@ import org.apache.commons.collections4.CollectionUtils;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.HashMap;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.toolkit.support.SFunction;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
 
 /**
  * 分页工具类
@@ -21,6 +26,74 @@ import java.util.List;
  */
 @Slf4j
 public class PageUtil {
+
+    /**
+     * 在生成分页 SQL 前校验查询白名单与实时字段查看权。无表头条件时保持原查询。
+     * @param query 当前查询对象
+     */
+    public static void validateHeaders(PageParam query) {
+        if (CollectionUtils.isEmpty(query.getHeaderFilters()) && query.getHeaderSort() == null) {
+            return;
+        }
+        PageParam.Headers allowed = query.getClass().getAnnotation(PageParam.Headers.class);
+        if (allowed == null) {
+            throw new BusinessException("当前列表不支持该表头条件");
+        }
+        // 旧排序协议不能覆盖已校验的表头顺序。
+        query.setSortItemList(null);
+        Map<String, String> fields = new HashMap<>();
+        for (String spec : allowed.value()) {
+            String[] parts = spec.split(":", -1);
+            fields.put(parts[0], parts[parts.length - 1]);
+        }
+        List<String> requested = new ArrayList<>();
+        if (query.getHeaderFilters() != null) {
+            for (PageParam.HeaderFilter filter : query.getHeaderFilters()) {
+                if (filter == null || StringUtil.isEmpty(filter.getValue()) || filter.getValue().length() > 120
+                        || requested.contains(filter.getField())) {
+                    throw new BusinessException("表头条件无效或重复");
+                }
+                requested.add(filter.getField());
+            }
+        }
+        if (query.getHeaderSort() != null) {
+            if (query.getHeaderSort().getAsc() == null) {
+                throw new BusinessException("请指定排序方向");
+            }
+            requested.add(query.getHeaderSort().getField());
+        }
+        for (String field : requested) {
+            String permission = fields.get(field);
+            if (permission == null || (!allowed.resource().isEmpty() && !permission.isEmpty()
+                    && !FieldAccess.current().canView(allowed.resource(), permission))) {
+                throw new BusinessException("表头字段不可用，请重置筛选条件");
+            }
+        }
+    }
+
+    /**
+     * 单表查询只接受明确登记的实体属性引用，值经 MP 绑定，百分号和下划线按字面匹配。
+     * @param query 用户提交的查询条件
+     * @param wrapper 应用默认排序前的查询
+     * @param columns 页面列与实体 getter 的映射
+     * @param <T> 实体类型
+     * @return 带有表头条件和首选顺序的查询
+     */
+    public static <T> LambdaQueryWrapper<T> applyHeaders(PageParam query, LambdaQueryWrapper<T> wrapper,
+                                                         Map<String, SFunction<T, ?>> columns) {
+        validateHeaders(query);
+        if (query.getHeaderFilters() != null) {
+            for (PageParam.HeaderFilter filter : query.getHeaderFilters()) {
+                String term = filter.getTerm().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+                wrapper.like(columns.get(filter.getField()), term);
+            }
+        }
+        PageParam.HeaderSort sort = query.getHeaderSort();
+        if (sort != null) {
+            wrapper.orderBy(true, sort.getAsc(), columns.get(sort.getField()));
+        }
+        return wrapper;
+    }
 
     /**
      * 将统一分页参数转换为指定实体类型的 MyBatis-Plus 分页对象。
@@ -34,6 +107,7 @@ public class PageUtil {
      * @throws BusinessException 排序字段存在 SQL 注入风险时抛出
      */
     public static <T> Page<T> convert2PageQuery(PageParam pageParam) {
+        validateHeaders(pageParam);
         // 按请求页码和页大小创建带实体泛型的分页对象，供 Service 父类分页方法直接复用。
         Page<T> page = new Page<>(pageParam.getPageNum(), pageParam.getPageSize());
 

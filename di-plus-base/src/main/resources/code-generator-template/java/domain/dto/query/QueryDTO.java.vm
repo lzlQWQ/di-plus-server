@@ -1,10 +1,19 @@
 package ${packageName};
 
+import com.baomidou.mybatisplus.core.toolkit.support.SFunction;
 import com.diluxue.diplus.base.common.domain.PageParam;
+import com.diluxue.diplus.base.common.util.PageUtil;
+import java.util.Map;
 #foreach ($importClass in $importPackageList)
 $importClass
 #end
 
+#set($headers = [])
+#foreach ($column in $tableFields)
+#if($column.showFlag && !$headers.contains($column.fieldName))
+#set($added = $headers.add($column.fieldName))
+#end
+#end
 /**
  * ${basic.description} 分页查询入参
  *
@@ -13,7 +22,8 @@ $importClass
  */
 
 @Data
-@EqualsAndHashCode(callSuper = false)
+@EqualsAndHashCode(callSuper = true)
+@PageParam.Headers({#foreach($header in $headers)"${header}"#if($foreach.hasNext), #end#end})
 public class ${name.upperCamel}QueryDTO extends PageParam {
 #foreach ($field in $fields)
 
@@ -39,13 +49,13 @@ public class ${name.upperCamel}QueryDTO extends PageParam {
      * 将分页筛选条件转换为 MyBatis-Plus 单表查询条件。
      *
      * 执行流程：创建实体 Lambda 查询包装器 -> 按已配置的查询类型追加非空筛选条件 ->
-     * 表包含创建时间列时追加创建时间及主键倒序 -> 返回包装器供分页查询复用。
+     * 校验展示列白名单，先应用表头筛选和排序 -> 有创建时间时追加创建时间及主键倒序 -> 返回分页查询条件。
      *
      * @return 当前分页请求对应的实体查询条件
      */
     public Wrapper<${name.upperCamel}Entity> toWrapper() {
-        // 组装非空筛选条件及表支持的默认排序，创建时间相同时由实际主键保证分页顺序稳定。
-        return Wrappers.lambdaQuery(${name.upperCamel}Entity.class)
+        // 先叠加普通查询条件，再按列表中明确展示的列映射表头参数，禁止直接使用请求字段拼装 SQL。
+        return PageUtil.applyHeaders(this, Wrappers.lambdaQuery(${name.upperCamel}Entity.class)
 #foreach ($field in $fields)
 #if($field.queryTypeEnum == "Like")
     #if($field.entityFields.size() == 1)
@@ -102,6 +112,11 @@ public class ${name.upperCamel}QueryDTO extends PageParam {
                 )
 #end
 #end
+                , Map.<String, SFunction<${name.upperCamel}Entity, ?>>ofEntries(
+#foreach($header in $headers)
+                    Map.entry("${header}", ${name.upperCamel}Entity::get$codeGeneratorTool.lowerCamel2UpperCamel($header))#if($foreach.hasNext),#end
+#end
+                ))
 #if($hasCreateTime)
                 .orderByDesc(${name.upperCamel}Entity::getCreateTime, ${name.upperCamel}Entity::${defaultOrderPrimaryKeyGetter})
 #end

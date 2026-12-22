@@ -97,6 +97,7 @@ public class OperateLogServiceImpl extends ServiceImpl<OperateLogDao, OperateLog
         // 校验起止日期先后顺序与三个月最大跨度限制
         validateDateRange(queryDTO);
         // 查询最多 10001 条候选操作日志用于上限判断
+        PageUtil.validateHeaders(queryDTO);
         List<OperateLogEntity> entities = super.baseMapper.queryExport(queryDTO);
         // 统计当前命中的导出候选记录条数
         int exportCount = entities.size();

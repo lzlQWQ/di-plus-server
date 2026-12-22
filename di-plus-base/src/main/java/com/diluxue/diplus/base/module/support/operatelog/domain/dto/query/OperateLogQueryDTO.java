@@ -17,6 +17,7 @@ import java.util.List;
  */
 @Data
 @EqualsAndHashCode(callSuper = true)
+@PageParam.Headers(value = {"operateUserName", "operateUserType", "module", "content", "url", "response", "ipRegion", "userAgent", "createTime", "successFlag"})
 public class OperateLogQueryDTO extends PageParam {
 
     /** 操作人用户主键标识筛选。 */

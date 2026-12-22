@@ -19,6 +19,9 @@ public enum ConfigKeyEnum implements BaseEnum {
      */
     SUPER_PASSWORD("super_password", "万能密码"),
 
+    /** 统一分页策略。 */
+    PAGE_SETTINGS("page_settings", "列表分页设置"),
+
     /**
      * 三级等保配置
      */

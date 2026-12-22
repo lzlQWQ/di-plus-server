@@ -14,6 +14,7 @@ import com.diluxue.diplus.base.common.domain.PageParam;
  * @date 2026-08-19
  */
 @Data
+@PageParam.Headers(value = {"serialNumberId", "recordDate", "count", "lastNumber", "lastTime"})
 public class SerialNumberRecordQueryDTO extends PageParam {
 
     @Schema(description = "单号id")

@@ -15,6 +15,7 @@ import java.time.LocalDate;
  * @date 2026-08-19
  */
 @Data
+@PageParam.Headers(value = {"title", "helpDocCatalogName", "author", "sort", "pageViewCount", "userViewCount", "createTime"})
 public class HelpDocQueryDTO extends PageParam {
 
     @Schema(description = "分类")

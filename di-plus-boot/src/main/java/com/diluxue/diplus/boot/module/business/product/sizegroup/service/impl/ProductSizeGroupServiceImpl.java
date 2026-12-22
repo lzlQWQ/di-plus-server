@@ -60,9 +60,9 @@ public class ProductSizeGroupServiceImpl extends ServiceImpl<ProductSizeGroupDao
      */
     @Override
     public PageResult<ProductSizeGroupVO> queryPage(ProductSizeGroupQueryDTO query) {
-        // 页面不接受客户端排序覆盖档案的默认顺序，统计复用相同范围。
+        // 表头条件与总数统计复用同一数据范围。
         log.info("尺码组 - 分页查询, pageNum: {}", query.getPageNum());
-        // 忽略客户端的排序字段，防止绕过固定排序。禁止负数页大小关闭分页。
+        // 忽略旧版自由排序，表头排序仅接受授权列。禁止负数页大小关闭分页。
         if (query.getPageNum() < 1 || query.getPageSize() < 1) {
             throw failure(UserErrorCode.PARAM_ERROR, "页码和页大小必须为正数", null);
         }

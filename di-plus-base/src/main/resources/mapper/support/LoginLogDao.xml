@@ -9,7 +9,23 @@
         auth_type, failure_code, remark, deleted, create_by, create_time, update_by, update_time
     </sql>
 
-    <select id="queryPage" resultType="com.diluxue.diplus.base.module.support.loginlog.domain.LoginLogVO">
+    <!-- 表头字段仅映射至本查询内的静态列。筛选和排序使用同一份映射。 -->
+    <sql id="queryPageHeaderColumn">
+        <choose>
+            <when test="header.field == 'userId'">user_id</when>
+            <when test="header.field == 'userName'">user_name</when>
+            <when test="header.field == 'userType'">user_type</when>
+            <when test="header.field == 'loginIp'">login_ip</when>
+            <when test="header.field == 'loginIpRegion'">login_ip_region</when>
+            <when test="header.field == 'userAgent'">user_agent</when>
+            <when test="header.field == 'loginResult'">login_result</when>
+            <when test="header.field == 'remark'">remark</when>
+            <when test="header.field == 'createTime'">COALESCE(occur_time, create_time)</when>
+            <otherwise>NULL</otherwise>
+        </choose>
+    </sql>
+
+    <sql id="filteredLogs">
         SELECT <include refid="loginLogColumns"/>
         FROM login_log
         <where>
@@ -34,24 +50,26 @@
             </if>
             <if test="query.loginResult != null">AND login_result = #{query.loginResult}</if>
             <if test="query.requestId != null and query.requestId != ''">AND request_id = #{query.requestId}</if>
+            <foreach collection="query.headerFilters" item="header" nullable="true">
+                AND INSTR(CAST(<include refid="queryPageHeaderColumn"/> AS CHAR), #{header.term}) &gt; 0
+            </foreach>
         </where>
-        ORDER BY COALESCE(occur_time, create_time) DESC
+        ORDER BY
+        <if test="query.headerSort != null">
+            <bind name="header" value="query.headerSort"/>
+            <include refid="queryPageHeaderColumn"/>
+            <choose><when test="header.asc">ASC</when><otherwise>DESC</otherwise></choose>,
+        </if>
+        COALESCE(occur_time, create_time) DESC, id DESC
+    </sql>
+
+    <select id="queryPage" resultType="com.diluxue.diplus.base.module.support.loginlog.domain.LoginLogVO">
+        <include refid="filteredLogs"/>
     </select>
 
     <select id="queryExport" resultType="com.diluxue.diplus.base.module.support.loginlog.domain.LoginLogVO">
-        SELECT <include refid="loginLogColumns"/> FROM login_log
-        <where>
-            deleted = 0
-            <if test="query.userId != null">AND user_id = #{query.userId}</if>
-            <if test="query.userType != null">AND user_type = #{query.userType}</if>
-            <if test="query.ip != null and query.ip != ''">AND INSTR(login_ip, #{query.ip})</if>
-            <if test="query.userName != null and query.userName != ''">AND (INSTR(user_name, #{query.userName}) OR INSTR(login_name, #{query.userName}))</if>
-            <if test="query.loginResult != null">AND login_result = #{query.loginResult}</if>
-            <if test="query.requestId != null and query.requestId != ''">AND request_id = #{query.requestId}</if>
-            <if test="query.startDate != null and query.startDate != ''">AND ((occur_time &gt;= #{query.startDate}) OR (occur_time IS NULL AND create_time &gt;= #{query.startDate}))</if>
-            <if test="query.endDate != null and query.endDate != ''">AND ((occur_time &lt; DATE_ADD(#{query.endDate}, INTERVAL 1 DAY)) OR (occur_time IS NULL AND create_time &lt; DATE_ADD(#{query.endDate}, INTERVAL 1 DAY)))</if>
-        </where>
-        ORDER BY COALESCE(occur_time, create_time) DESC LIMIT 10001
+        <include refid="filteredLogs"/>
+        LIMIT 10001
     </select>
 
     <select id="queryLastByUserId" resultType="com.diluxue.diplus.base.module.support.loginlog.domain.LoginLogVO">

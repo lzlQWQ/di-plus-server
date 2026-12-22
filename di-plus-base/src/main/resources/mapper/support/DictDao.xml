@@ -14,6 +14,19 @@
     </sql>
 
     <!-- 分页查询 -->
+    <!-- 表头字段仅映射至本查询内的静态列。筛选和排序使用同一份映射。 -->
+    <sql id="queryPageHeaderColumn">
+        <choose>
+            <when test="header.field == 'id'">id</when>
+            <when test="header.field == 'dictCode'">dict_code</when>
+            <when test="header.field == 'dictName'">dict_name</when>
+            <when test="header.field == 'remark'">remark</when>
+            <when test="header.field == 'disabledFlag'">disabled_flag</when>
+            <when test="header.field == 'updateTime'">update_time</when>
+            <otherwise>NULL</otherwise>
+        </choose>
+    </sql>
+
     <select id="queryPage" resultType="com.diluxue.diplus.base.module.support.dict.domain.vo.DictVO">
         SELECT
         <include refid="base_columns"/>
@@ -32,10 +45,17 @@
             <if test="queryDTO.disabledFlag != null">
                 AND dict.disabled_flag = #{queryDTO.disabledFlag}
             </if>
+            <foreach collection="queryDTO.headerFilters" item="header" nullable="true">
+                AND INSTR(CAST(<include refid="queryPageHeaderColumn"/> AS CHAR), #{header.term}) &gt; 0
+            </foreach>
         </where>
-        <if test="queryDTO.sortItemList == null or queryDTO.sortItemList.size == 0">
-            order by create_time desc
+        ORDER BY
+        <if test="queryDTO.headerSort != null">
+            <bind name="header" value="queryDTO.headerSort"/>
+            <include refid="queryPageHeaderColumn"/>
+            <choose><when test="header.asc">ASC</when><otherwise>DESC</otherwise></choose>,
         </if>
+        create_time desc, id DESC
     </select>
 
     <select id="selectByCode" resultType="com.diluxue.diplus.base.module.support.dict.domain.entity.DictEntity">

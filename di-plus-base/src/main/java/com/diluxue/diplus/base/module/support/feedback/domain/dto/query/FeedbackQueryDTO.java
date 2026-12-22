@@ -14,6 +14,7 @@ import java.time.LocalDate;
  * @date 2026-08-19
  */
 @Data
+@PageParam.Headers(value = {"id", "feedbackContent", "feedbackAttachment", "userName", "userType", "createTime"})
 public class FeedbackQueryDTO extends PageParam {
 
     @Schema(description = "搜索词")

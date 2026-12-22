@@ -13,6 +13,7 @@ import java.time.LocalDate;
  * @date 2026-08-19
  */
 @Data
+@PageParam.Headers(value = {"projectPath", "serverIp", "processNo", "processStartTime", "heartBeatTime"})
 public class HeartBeatRecordQueryDTO extends PageParam {
 
     @Schema(description = "关键字")

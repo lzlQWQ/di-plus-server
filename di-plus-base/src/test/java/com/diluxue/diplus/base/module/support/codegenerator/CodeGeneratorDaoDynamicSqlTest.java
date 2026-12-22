@@ -64,7 +64,7 @@ class CodeGeneratorDaoDynamicSqlTest {
         String sql = boundSql.getSql().replaceAll("\\s+", " ").trim();
 
         // 排序必须使用页面配置时间对应的字段，并在分页前由数据库完成。
-        assertTrue(sql.endsWith("order by code_generator_config.update_time desc"), sql);
+        assertTrue(sql.endsWith("ORDER BY code_generator_config.update_time desc, `tables`.table_name ASC"), sql);
         // 保留未配置表的左关联查询，仅关联有效配置记录。
         assertTrue(sql.contains("left join code_generator_config"), sql);
         // 已删除配置不参与配置时间展示及排序。

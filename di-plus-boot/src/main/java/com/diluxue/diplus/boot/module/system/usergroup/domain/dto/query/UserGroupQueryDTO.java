@@ -17,6 +17,7 @@ import lombok.EqualsAndHashCode;
 @Data
 @EqualsAndHashCode(callSuper = true)
 @Schema(description = "系统用户分组分页查询参数")
+@PageParam.Headers(value = {"groupName", "status", "memberCount", "sortOrder", "remark", "createTime"})
 public class UserGroupQueryDTO extends PageParam {
 
     /**

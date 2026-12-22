@@ -20,6 +20,23 @@
     </sql>
 
     <!-- 仅公开独立款与套装，条码搜索同样限定归属 -->
+    <!-- 表头字段仅映射至本查询内的静态列。筛选和排序使用同一份映射。 -->
+    <sql id="queryPageHeaderColumn">
+        <choose>
+            <when test="header.field == 'code'">p.code</when>
+            <when test="header.field == 'name'">p.name</when>
+            <when test="header.field == 'setFlag'">p.set_flag</when>
+            <when test="header.field == 'splitBrandFlag'">p.split_brand_flag</when>
+            <when test="header.field == 'designNo'">p.design_no</when>
+            <when test="header.field == 'productYear'">p.product_year</when>
+            <when test="header.field == 'tagPrice'">p.tag_price</when>
+            <when test="header.field == 'outPrice'">p.out_price</when>
+            <when test="header.field == 'disabledFlag'">p.disabled_flag</when>
+            <when test="header.field == 'createTime'">p.create_time</when>
+            <otherwise>NULL</otherwise>
+        </choose>
+    </sql>
+
     <select id="queryPage" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemVO">
         SELECT p.* FROM product_item p
         WHERE p.deleted = 0 AND p.owner_set_id IS NULL
@@ -40,7 +57,16 @@
             AND EXISTS (SELECT 1 FROM product_sku s
                 WHERE s.item_id = p.id AND s.deleted = 0 AND s.barcode = #{q.barcode})
         </if>
-        ORDER BY p.create_time DESC, p.id DESC
+        <foreach collection="q.headerFilters" item="header" nullable="true">
+            AND INSTR(CAST(<include refid="queryPageHeaderColumn"/> AS CHAR), #{header.term}) &gt; 0
+        </foreach>
+        ORDER BY
+        <if test="q.headerSort != null">
+            <bind name="header" value="q.headerSort"/>
+            <include refid="queryPageHeaderColumn"/>
+            <choose><when test="header.asc">ASC</when><otherwise>DESC</otherwise></choose>,
+        </if>
+        p.create_time DESC, p.id DESC
     </select>
 
     <!-- 按主键升序锁定本次涉及的款号，部门或本人范围缺失时拒绝 -->

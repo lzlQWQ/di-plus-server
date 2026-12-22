@@ -17,6 +17,7 @@ import java.util.List;
  */
 @Data
 @EqualsAndHashCode(callSuper = true)
+@PageParam.Headers(value = {"occurTime", "userName", "module", "url", "errorType", "errorLevel", "responseCode", "responseMessage", "requestId"})
 public class ErrorLogQueryDTO extends PageParam {
 
     /** 操作用户主键标识筛选。 */

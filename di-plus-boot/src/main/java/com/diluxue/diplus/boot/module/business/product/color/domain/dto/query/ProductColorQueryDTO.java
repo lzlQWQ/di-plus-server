@@ -3,6 +3,9 @@ package com.diluxue.diplus.boot.module.business.product.color.domain.dto.query;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.diluxue.diplus.base.common.domain.PageParam;
+import com.diluxue.diplus.base.common.util.PageUtil;
+import com.baomidou.mybatisplus.core.toolkit.support.SFunction;
+import java.util.Map;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
@@ -21,6 +24,7 @@ import org.apache.commons.lang3.StringUtils;
  */
 @Data
 @EqualsAndHashCode(callSuper = true)
+@PageParam.Headers(resource = "productColor", value = {"id:", "categoryId", "code", "name", "nameEn", "nameTw", "nameVi", "nameJa", "customerColorCode", "customerColorName", "imageFileId", "commonFlag", "sortOrder", "approvedFlag", "approvedBy", "approvedTime", "disabledFlag", "createBy", "createTime", "updateBy", "updateTime"})
 public class ProductColorQueryDTO extends PageParam {
 
     /** 档案资料模糊查询词。 */
@@ -56,7 +60,7 @@ public class ProductColorQueryDTO extends PageParam {
         // 避免空查询构造无意义的全列模糊搜索。
         String term = StringUtils.stripToNull(keyword);
         // OR 查询集中在括号内，避免绕过后续的范围条件。
-        return Wrappers.lambdaQuery(ProductColorEntity.class)
+        LambdaQueryWrapper<ProductColorEntity> wrapper = Wrappers.lambdaQuery(ProductColorEntity.class)
                 .eq(categoryId != null, ProductColorEntity::getCategoryId, categoryId)
                 .eq(commonFlag != null, ProductColorEntity::getCommonFlag, commonFlag)
                 .eq(approvedFlag != null, ProductColorEntity::getApprovedFlag, approvedFlag)
@@ -68,7 +72,30 @@ public class ProductColorQueryDTO extends PageParam {
                         .or().like(ProductColorEntity::getNameVi, term)
                         .or().like(ProductColorEntity::getNameJa, term)
                         .or().like(ProductColorEntity::getCustomerColorCode, term)
-                        .or().like(ProductColorEntity::getCustomerColorName, term))
+                        .or().like(ProductColorEntity::getCustomerColorName, term));
+        // 仅允许页面公开列参与筛选和主排序，默认顺序继续参与同值排序。
+        return PageUtil.applyHeaders(this, wrapper, Map.<String, SFunction<ProductColorEntity, ?>>ofEntries(
+                Map.entry("id", ProductColorEntity::getId),
+                Map.entry("categoryId", ProductColorEntity::getCategoryId),
+                Map.entry("code", ProductColorEntity::getCode),
+                Map.entry("name", ProductColorEntity::getName),
+                Map.entry("nameEn", ProductColorEntity::getNameEn),
+                Map.entry("nameTw", ProductColorEntity::getNameTw),
+                Map.entry("nameVi", ProductColorEntity::getNameVi),
+                Map.entry("nameJa", ProductColorEntity::getNameJa),
+                Map.entry("customerColorCode", ProductColorEntity::getCustomerColorCode),
+                Map.entry("customerColorName", ProductColorEntity::getCustomerColorName),
+                Map.entry("imageFileId", ProductColorEntity::getImageFileId),
+                Map.entry("commonFlag", ProductColorEntity::getCommonFlag),
+                Map.entry("sortOrder", ProductColorEntity::getSortOrder),
+                Map.entry("approvedFlag", ProductColorEntity::getApprovedFlag),
+                Map.entry("approvedBy", ProductColorEntity::getApprovedBy),
+                Map.entry("approvedTime", ProductColorEntity::getApprovedTime),
+                Map.entry("disabledFlag", ProductColorEntity::getDisabledFlag),
+                Map.entry("createBy", ProductColorEntity::getCreateBy),
+                Map.entry("createTime", ProductColorEntity::getCreateTime),
+                Map.entry("updateBy", ProductColorEntity::getUpdateBy),
+                Map.entry("updateTime", ProductColorEntity::getUpdateTime)))
                 .orderByAsc(ProductColorEntity::getSortOrder)
                 .orderByDesc(ProductColorEntity::getCreateTime, ProductColorEntity::getId);
     }

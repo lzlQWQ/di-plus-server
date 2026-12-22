@@ -86,6 +86,9 @@ class CodeGeneratorUploadTest {
         // 同时核对导入和实际展示，避免只生成闲置依赖。
         assertTrue(list.contains("import FilePreview from '/@/components/support/file-preview/index.vue';"));
         assertTrue(list.contains("<FilePreview :file-list=\"text\" type=\"picture\" />"));
+        // 上传字段同时出现在只读详情中，历史配置未设置省略标志时也应产生有效 Vue 源码。
+        assertTrue(list.contains("Array.isArray(text) ? text : []"));
+        assertTrue(list.contains("ellipsis: false,"));
         // 新增接口需要将上传对象转换为数据库中的文件标识。
         String add = templates.generate("sample_upload", "java/domain/dto/AddDTO.java", config);
         // 修改接口必须采用与新增一致的存储转换。

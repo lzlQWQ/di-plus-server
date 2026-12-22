@@ -3,6 +3,18 @@
 <mapper namespace="com.diluxue.diplus.boot.module.system.position.dao.PositionDao">
 
     <!-- 分页查询 -->
+    <!-- 表头字段仅映射至本查询内的静态列。筛选和排序使用同一份映射。 -->
+    <sql id="queryPageHeaderColumn">
+        <choose>
+            <when test="header.field == 'positionName'">position_name</when>
+            <when test="header.field == 'positionLevel'">position_level</when>
+            <when test="header.field == 'sort'">sort</when>
+            <when test="header.field == 'remark'">remark</when>
+            <when test="header.field == 'createTime'">create_time</when>
+            <otherwise>NULL</otherwise>
+        </choose>
+    </sql>
+
     <select id="queryPage" resultType="com.diluxue.diplus.boot.module.system.position.domain.vo.PositionVO">
         SELECT
         *
@@ -13,7 +25,17 @@
             <if test="queryDTO.keywords != null and queryDTO.keywords != ''">
                 AND INSTR(position.position_name,#{queryDTO.keywords})
             </if>
+            <foreach collection="queryDTO.headerFilters" item="header" nullable="true">
+                AND INSTR(CAST(<include refid="queryPageHeaderColumn"/> AS CHAR), #{header.term}) &gt; 0
+            </foreach>
         </where>
+        ORDER BY
+        <if test="queryDTO.headerSort != null">
+            <bind name="header" value="queryDTO.headerSort"/>
+            <include refid="queryPageHeaderColumn"/>
+            <choose><when test="header.asc">ASC</when><otherwise>DESC</otherwise></choose>,
+        </if>
+        sort ASC, create_time DESC, id DESC
     </select>
 
 

@@ -124,6 +124,7 @@ public class LoginLogServiceImpl extends ServiceImpl<LoginLogDao, LoginLogEntity
         // 校验起止日期先后顺序与三个月最大跨度限制
         validateDateRange(queryDTO);
         // 查询最多 10001 条候选登录日志用于上限判断
+        PageUtil.validateHeaders(queryDTO);
         List<LoginLogVO> list = super.baseMapper.queryExport(queryDTO);
         // 统计当前命中的导出候选记录条数
         int exportCount = list.size();

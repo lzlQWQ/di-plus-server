@@ -12,6 +12,7 @@ import com.diluxue.diplus.base.common.domain.PageParam;
  * @date 2026-08-19
  */
 @Data
+@PageParam.Headers(value = {"tableName", "tableComment", "configTime"})
 public class TableQueryDTO extends PageParam {
 
     @Schema(description = "表名关键字")

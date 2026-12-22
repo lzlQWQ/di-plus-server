@@ -561,6 +561,19 @@ class CodeGeneratorConfigurationContractTest {
         assertTrue(serviceImpl.contains("super.updateById(businessOrderEntity)"));
         assertFalse(serviceImpl.contains("private BusinessOrderDao businessOrderDao"));
         assertTrue(queryDTO.contains("Wrapper<BusinessOrderEntity> toWrapper()"));
+        // 只登记实际展示的列，匹配用实体 getter，表头排序先于已有的默认稳定排序。
+        assertTrue(queryDTO.contains("@PageParam.Headers({\"name\", \"status\", \"totalCount\"})"));
+        assertTrue(queryDTO.contains("Map.entry(\"totalCount\", BusinessOrderEntity::getTotalCount)"));
+        assertFalse(queryDTO.contains("Map.entry(\"ownerId\""));
+        assertTrue(queryDTO.contains("PageUtil.applyHeaders(this,"));
+        assertTrue(queryDTO.indexOf("PageUtil.applyHeaders(this,") < queryDTO.indexOf(".orderByDesc("));
+        // 主键未勾选为显示列时仍需随 VO 返回，防止勾选、编辑和删除失去行标识。
+        assertTrue(vo.replace("\r\n", "\n").contains("@SerializeAsString\n    private Long id;"));
+        assertTrue(tsModel.contains("id: string;"));
+        assertTrue(tsModel.contains("BusinessOrderQueryDTO extends HeaderQuery"));
+        // 多列检索采用查询别名，日期范围清空时允许空值。
+        assertTrue(tsModel.contains("keyword?: string;"));
+        assertTrue(tsModel.contains("createDate?: string[] | null;"));
         assertTrue(queryDTO.contains(".and("));
         assertTrue(queryDTO.contains("BusinessOrderEntity::getName"));
         assertTrue(queryDTO.contains("BusinessOrderEntity::getAliasName"));
@@ -627,7 +640,16 @@ class CodeGeneratorConfigurationContractTest {
             assertTrue(generatedForm.contains("import EnumSelect from '/@/components/framework/enum-select/index.vue'"));
             // 枚举展示、异步加载、异常记录和布局样式使用实际公共实现。
             assertTrue(generatedList.contains("$enumPlugin.getDescByValue('BUSINESS_ORDER_STATUS_ENUM', text)"));
-            assertTrue(generatedList.contains("import { Loading } from '/@/components/framework/loading'"));
+            assertTrue(generatedList.contains("<RecordTable"));
+            assertTrue(generatedList.contains(":query=\"queryForm\""));
+            assertTrue(generatedList.contains("@query-change=\"onSearch\""));
+            assertTrue(generatedList.contains("headerFilters: []"));
+            assertTrue(generatedList.contains("headerSort: undefined"));
+            assertTrue(generatedList.contains("class=\"record-count\""));
+            // 字典配置存放真实字典编码，列表不依赖已移除的前端字典编码常量。
+            assertTrue(generatedList.contains("dict-code=\"business_category\""));
+            assertFalse(generatedList.contains("DICT_CODE_ENUM"));
+            assertTrue(generatedList.contains("class=\"table-setting-block\""));
             assertTrue(generatedForm.contains("import { errorReporter } from '/@/lib/error-reporter'"));
             assertTrue(generatedList.contains("class=\"table-btn-block\""));
             // 新建入口不传点击事件，重置范围包含主键，编辑只复制表单字段及独立的图片等数据。
@@ -660,12 +682,10 @@ class CodeGeneratorConfigurationContractTest {
         assertTrue(tsForm.contains(":maxlength=\"50\""));
         assertTrue(tsForm.contains(":show-count=\"true\""));
         assertTrue(tsForm.contains("max: 50"));
-        assertTrue(tsForm.contains("<a-drawer"));
-        // 表单容器宽度必须生成静态百分比属性，避免 Vue 将数值解释为固定像素。
-        assertTrue(tsForm.contains("width=\"85%\""));
-        assertFalse(tsForm.contains(":width=\"85\""));
-        assertFalse(tsForm.contains("width=\"85px\""));
-        assertFalse(tsForm.contains("width=\"85%%\""));
+        // 公共可调宽度侧栏接管表单布局，不能用历史固定百分比遮挡左侧列表。
+        assertTrue(tsForm.contains("<RecordPanel"));
+        assertFalse(tsForm.contains("width=\"85%\""));
+        assertFalse(tsForm.contains("<a-drawer"));
         assertTrue(menuSql.contains("'/business/business/business-order/list.vue'"));
         // 菜单路由使用模块、功能、页面三级路径，父节点按未删除目录或菜单的编号解析。
         assertTrue(menuSql.contains("WHERE menu_no = 'BUSINESS_ROOT'"));
@@ -743,12 +763,13 @@ class CodeGeneratorConfigurationContractTest {
         assertFalse(entries.contains("vue/src/views/business/business/business-order/business-order-model.ts"));
         assertFalse(entries.stream().anyMatch(entryName -> entryName.startsWith("vue/js/")));
 
-        // 显式保存的弹窗配置必须保留 modal，不得被新的抽屉默认值覆盖。
+        // 旧配置中可能显式保存了 modal，仍沿用同一个可调侧栏。
         insertAndUpdate.setPageType("modal");
         config.setInsertAndUpdate(jsonUtil.toJson(insertAndUpdate));
-        // 通过预览渲染验证显式 modal 保持原有展示容器。
+        // 通过预览验证历史配置也接入统一侧栏。
         String modalTsForm = templateService.generate("business_order", "ts/form.vue", config);
-        assertTrue(modalTsForm.contains("<a-modal"));
+        assertTrue(modalTsForm.contains("<RecordPanel"));
+        assertFalse(modalTsForm.contains("<a-modal"));
 
         // 父菜单编号包含引号和反斜杠时，预览 SQL 必须转义以维持字面量边界。
         basic.setParentMenuNo("BUSINESS_ROOT'\\");
@@ -1153,7 +1174,7 @@ class CodeGeneratorConfigurationContractTest {
 
         // 渲染已选 JS API，验证 JavaScript 配置的前端预览入口仍可正常使用。
         String jsApi = templateService.generate("care_plan", "js/api.js", config);
-        // 渲染已选 JS 表单，验证 JavaScript 与 TypeScript 使用同一百分比宽度契约。
+        // 渲染已选 JS 表单，验证 JavaScript 与 TypeScript 使用同一可调侧栏。
         String jsForm = templateService.generate("care_plan", "js/form.vue", config);
         // 渲染后端 Controller，验证前端语言切换不限制 Java 预览。
         String jsController = templateService.generate("care_plan", "java/controller/Controller.java", config);
@@ -1165,10 +1186,8 @@ class CodeGeneratorConfigurationContractTest {
         String jsAddressBo = templateService.generate("care_plan", "java/domain/bo/AddressInfo.java", config);
         // 汇总校验 JS 以及不受前端语言限制的 Java、SQL、动态 BO 预览内容。
         assertTrue(jsApi.contains("getRequest('/admin/care/care-plan/page', param)"));
-        assertTrue(jsForm.contains("width=\"85%\""));
-        assertFalse(jsForm.contains(":width=\"85\""));
-        assertFalse(jsForm.contains("width=\"85px\""));
-        assertFalse(jsForm.contains("width=\"85%%\""));
+        assertTrue(jsForm.contains("<RecordPanel"));
+        assertFalse(jsForm.contains("width=\"85%\""));
         assertTrue(jsController.contains("@RequestMapping(\"/admin/care/care-plan\")"));
         // JS 配置下的控制器也使用 controller.admin 包声明。
         assertTrue(jsController.contains("package com.example.module.care.controller.admin;"));

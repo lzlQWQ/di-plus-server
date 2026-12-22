@@ -17,6 +17,7 @@ import java.util.List;
  */
 @Data
 @EqualsAndHashCode(callSuper = true)
+@PageParam.Headers(value = {"userId", "userName", "userType", "loginIp", "loginIpRegion", "userAgent", "loginResult", "remark", "createTime"})
 public class LoginLogQueryDTO extends PageParam {
 
     /** 登录用户主键标识筛选。 */

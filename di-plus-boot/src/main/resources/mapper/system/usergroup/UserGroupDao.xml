@@ -2,6 +2,19 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.diluxue.diplus.boot.module.system.usergroup.dao.UserGroupDao">
 
+    <!-- 表头字段仅映射至本查询内的静态列。筛选和排序使用同一份映射。 -->
+    <sql id="selectAdminPageHeaderColumn">
+        <choose>
+            <when test="header.field == 'groupName'">g.group_name</when>
+            <when test="header.field == 'status'">g.status</when>
+            <when test="header.field == 'memberCount'">(SELECT COUNT(1) FROM user_group_member gm WHERE gm.user_group_id = g.id)</when>
+            <when test="header.field == 'sortOrder'">g.sort_order</when>
+            <when test="header.field == 'remark'">g.remark</when>
+            <when test="header.field == 'createTime'">g.create_time</when>
+            <otherwise>NULL</otherwise>
+        </choose>
+    </sql>
+
     <select id="selectAdminPage" resultType="com.diluxue.diplus.boot.module.system.usergroup.domain.vo.UserGroupVO">
         SELECT
             g.id,
@@ -20,8 +33,17 @@
             <if test="query.status != null">
                 AND g.status = #{query.status}
             </if>
+            <foreach collection="query.headerFilters" item="header" nullable="true">
+                AND INSTR(CAST(<include refid="selectAdminPageHeaderColumn"/> AS CHAR), #{header.term}) &gt; 0
+            </foreach>
         </where>
-        ORDER BY g.sort_order ASC, g.create_time DESC, g.id DESC
+        ORDER BY
+        <if test="query.headerSort != null">
+            <bind name="header" value="query.headerSort"/>
+            <include refid="selectAdminPageHeaderColumn"/>
+            <choose><when test="header.asc">ASC</when><otherwise>DESC</otherwise></choose>,
+        </if>
+        g.sort_order ASC, g.create_time DESC, g.id DESC
     </select>
 
 </mapper>

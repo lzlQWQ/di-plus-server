@@ -11,6 +11,7 @@ import com.diluxue.diplus.base.common.domain.PageParam;
  * @date 2026-08-19
  */
 @Data
+@PageParam.Headers(resource = "systemUser", value = {"realName", "phone", "username", "departmentName:departmentId", "disabledFlag"})
 public class UserRoleQueryDTO extends PageParam {
 
     @Schema(description = "关键字")

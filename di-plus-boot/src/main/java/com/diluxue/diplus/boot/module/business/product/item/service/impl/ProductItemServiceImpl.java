@@ -348,7 +348,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
     }
 
     /**
-     * 查询公共款号及套装，按创建时间和主键倒序，忽略客户端传入的自定义排序。
+     * 查询公共款号及套装，按创建时间和主键倒序，允许已授权的表头排序优先。
      *
      * 执行流程：固定默认顺序 -> 用同一条件查询分页和总数。
      *
