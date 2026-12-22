@@ -5,7 +5,7 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.baomidou.mybatisplus.extension.toolkit.Db;
-import com.diluxue.diplus.base.common.auth.StpAdminUtil;
+import com.baomidou.mybatisplus.core.toolkit.support.SFunction;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
@@ -154,8 +154,12 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
 
     /** 组合保存内建款或切换款色、款码状态时也要核对独立功能点。 */
     private void requireAction(String action) {
-        if (!Boolean.TRUE.equals(RequestUtil.getRequestUser().getAdministratorFlag())
-                && !StpAdminUtil.getLogic().hasPermission("product:item:" + action)) {
+        if (Boolean.TRUE.equals(RequestUtil.getRequestUser().getAdministratorFlag())) {
+            return;
+        }
+        var permission = RequestUtil.getUserPermission();
+        if (permission == null || permission.getPermissionList() == null
+                || !permission.getPermissionList().contains("product:item:" + action)) {
             throw failure(UserErrorCode.NO_PERMISSION, "没有该操作权限");
         }
     }
@@ -397,9 +401,28 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         }
     }
 
+    /** 从登录身份取得业务归属，指定部门权限不能创建自己无权访问的记录。 */
+    private Long creationDepartment() {
+        Long department = RequestUtil.getRequestUser().getDepartmentId();
+        ResolvedDataScope allowed = scope();
+        if (department == null || department <= 0 || allowed.kind() == ResolvedDataScope.Kind.NONE
+                || (allowed.kind() == ResolvedDataScope.Kind.DEPARTMENTS && !allowed.departmentIds().contains(department))) {
+            throw failure(UserErrorCode.NO_PERMISSION, "当前部门不在可建档范围");
+        }
+        return department;
+    }
+
+    /** 重新加入历史同款时使用原主键和创建归属，不能用新增权限覆盖历史资料。 */
+    private ProductItemEntity restore(ProductItemEntity old) {
+        requireAction("update");
+        RequestUtil.verifyCurrentSession();
+        matched(super.baseMapper.restore(old.getId(), old.getVersion(), RequestUtil.getRequestUserId(), DateUtil.now(), scope()) == 1);
+        return super.baseMapper.lockItems(List.of(old.getId()), scope()).get(0);
+    }
+
     /** 初始化建档归属与状态；独立新款、套装与内建款共用。 */
     private void insertItem(ProductItemEntity item) {
-        item.setDepartmentId(RequestUtil.getRequestUser().getDepartmentId());
+        item.setDepartmentId(creationDepartment());
         item.setSetFlag(Boolean.TRUE.equals(item.getSetFlag()));
         item.setSplitBrandFlag(Boolean.TRUE.equals(item.getSplitBrandFlag()));
         item.setDisabledFlag(false);
@@ -410,16 +433,27 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
     /** 新增款号与所选明细，全部明细检查失败时一并回滚。 */
     @Override
     @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
-    public Long create(ProductItemAddDTO input) {
+    public String create(ProductItemAddDTO input) {
         ProductItemEntity item = BeanUtil.copy(input, ProductItemEntity.class);
         normalize(item);
+        creationDepartment();
+        ProductItemEntity previous = super.baseMapper.lockDeleted(item, scope());
+        if (previous != null) {
+            ProductItemEntity restored = restore(previous);
+            ProductItemUpdateDTO patch = BeanUtil.copy(input, ProductItemUpdateDTO.class);
+            patch.setId(restored.getId());
+            patch.setVersion(restored.getVersion());
+            RequestUtil.recordSubmittedProperties(patch, RequestUtil.getSubmittedProperties(input));
+            update(patch);
+            return restored.getId().toString();
+        }
         Map<Long, ProductItemEntity> children = lock(null, null, null, input.getParts());
         verifyReferences(new ProductItemEntity(), item);
         RequestUtil.verifyCurrentSession();
         insertItem(item);
         log.info("款号档案 - 创建, itemId: {}", item.getId());
         syncDetails(item, BeanUtil.copy(input, ProductItemUpdateDTO.class), children, List.of(), false);
-        return item.getId();
+        return item.getId().toString();
     }
 
     /** 修改时复用业务字段过滤结果，校验组合不可改配和换组条件，并推进一次聚合版本。 */
@@ -440,6 +474,10 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         if (!skus.isEmpty()) {
             check(!groupChanged && old.getCode().equals(item.getCode()) && old.getSetFlag().equals(item.getSetFlag())
                     && old.getSplitBrandFlag().equals(item.getSplitBrandFlag()), "已有规格，不能更换款号、类型、品牌规则或尺码组");
+        }
+        if (!old.getSetFlag() && item.getSetFlag()) {
+            check(!partDao.exists(Wrappers.lambdaQuery(ProductSetPartEntity.class)
+                    .eq(ProductSetPartEntity::getChildItemId, item.getId())), "其他套装已引用的普通款不能改为套装");
         }
         if (old.getSetFlag() && !item.getSetFlag()) {
             check(super.baseMapper.readParts(old.getId(), false, scope()).isEmpty(), "请先移除全部组成");
@@ -547,8 +585,18 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         child.setOwnerSetId(item.getId());
         child.setCode(trim(input.getChildCode()));
         child.setName(trim(input.getChildName()));
-        insertItem(child);
-        return child.getId();
+        ProductItemEntity previous = super.baseMapper.lockDeleted(child, scope());
+        if (previous == null) {
+            insertItem(child);
+            return child.getId();
+        }
+        ProductItemEntity restored = restore(previous);
+        if (!child.getName().equals(restored.getName())) {
+            ProductItemEntity patch = new ProductItemEntity();
+            patch.setName(child.getName());
+            persist(restored, patch, Wrappers.lambdaUpdate(ProductItemEntity.class));
+        }
+        return restored.getId();
     }
 
     /** 删除组成时清理映射并使仅属于该套装的内建款退出使用。 */
@@ -644,185 +692,64 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         check(row.getCode() != null && row.getName() != null, "款号与款名不能为空");
     }
 
+    /** 只将实际变化的值加入更新，包含主动清空与零值；小数按业务数值比较。 */
+    private static <T> boolean assign(LambdaUpdateWrapper<T> update, SFunction<T, ?> getter, T old, T row) {
+        Object before = getter.apply(old);
+        Object after = getter.apply(row);
+        if (Objects.equals(before, after) || (before instanceof BigDecimal a && after instanceof BigDecimal b && a.compareTo(b) == 0)) {
+            return false;
+        }
+        update.set(getter, after);
+        return true;
+    }
+
     /** 仅更新实际变化的主表列，子项单独变更也须推进主档版本。 */
     private void saveChanges(ProductItemEntity old, ProductItemEntity row, boolean changed) {
         var update = Wrappers.lambdaUpdate(ProductItemEntity.class);
-        if (!Objects.equals(old.getCode(), row.getCode())) {
-            update.set(ProductItemEntity::getCode, row.getCode());
-            changed = true;
-        }
-        if (!Objects.equals(old.getName(), row.getName())) {
-            update.set(ProductItemEntity::getName, row.getName());
-            changed = true;
-        }
-        if (!Objects.equals(old.getNameEn(), row.getNameEn())) {
-            update.set(ProductItemEntity::getNameEn, row.getNameEn());
-            changed = true;
-        }
-        if (!Objects.equals(old.getNameTw(), row.getNameTw())) {
-            update.set(ProductItemEntity::getNameTw, row.getNameTw());
-            changed = true;
-        }
-        if (!Objects.equals(old.getNameVi(), row.getNameVi())) {
-            update.set(ProductItemEntity::getNameVi, row.getNameVi());
-            changed = true;
-        }
-        if (!Objects.equals(old.getNameJa(), row.getNameJa())) {
-            update.set(ProductItemEntity::getNameJa, row.getNameJa());
-            changed = true;
-        }
-        if (!Objects.equals(old.getSetFlag(), row.getSetFlag())) {
-            update.set(ProductItemEntity::getSetFlag, row.getSetFlag());
-            changed = true;
-        }
-        if (!Objects.equals(old.getSplitBrandFlag(), row.getSplitBrandFlag())) {
-            update.set(ProductItemEntity::getSplitBrandFlag, row.getSplitBrandFlag());
-            changed = true;
-        }
-        if (!Objects.equals(old.getCategoryId(), row.getCategoryId())) {
-            update.set(ProductItemEntity::getCategoryId, row.getCategoryId());
-            changed = true;
-        }
-        if (!Objects.equals(old.getStyleId(), row.getStyleId())) {
-            update.set(ProductItemEntity::getStyleId, row.getStyleId());
-            changed = true;
-        }
-        if (!Objects.equals(old.getDesignNo(), row.getDesignNo())) {
-            update.set(ProductItemEntity::getDesignNo, row.getDesignNo());
-            changed = true;
-        }
-        if (!Objects.equals(old.getDesigner(), row.getDesigner())) {
-            update.set(ProductItemEntity::getDesigner, row.getDesigner());
-            changed = true;
-        }
-        if (!Objects.equals(old.getDesignDescription(), row.getDesignDescription())) {
-            update.set(ProductItemEntity::getDesignDescription, row.getDesignDescription());
-            changed = true;
-        }
-        if (!Objects.equals(old.getUnitId(), row.getUnitId())) {
-            update.set(ProductItemEntity::getUnitId, row.getUnitId());
-            changed = true;
-        }
-        if (!Objects.equals(old.getProductYear(), row.getProductYear())) {
-            update.set(ProductItemEntity::getProductYear, row.getProductYear());
-            changed = true;
-        }
-        if (!Objects.equals(old.getSeasonId(), row.getSeasonId())) {
-            update.set(ProductItemEntity::getSeasonId, row.getSeasonId());
-            changed = true;
-        }
-        if (!Objects.equals(old.getSeriesId(), row.getSeriesId())) {
-            update.set(ProductItemEntity::getSeriesId, row.getSeriesId());
-            changed = true;
-        }
-        if (!Objects.equals(old.getWaveId(), row.getWaveId())) {
-            update.set(ProductItemEntity::getWaveId, row.getWaveId());
-            changed = true;
-        }
-        if (!Objects.equals(old.getGenderId(), row.getGenderId())) {
-            update.set(ProductItemEntity::getGenderId, row.getGenderId());
-            changed = true;
-        }
-        if (!Objects.equals(old.getTheme(), row.getTheme())) {
-            update.set(ProductItemEntity::getTheme, row.getTheme());
-            changed = true;
-        }
-        if (!Objects.equals(old.getSampleStageId(), row.getSampleStageId())) {
-            update.set(ProductItemEntity::getSampleStageId, row.getSampleStageId());
-            changed = true;
-        }
-        if (!Objects.equals(old.getSizeGroupId(), row.getSizeGroupId())) {
-            update.set(ProductItemEntity::getSizeGroupId, row.getSizeGroupId());
-            changed = true;
-        }
-        if (!Objects.equals(old.getProductionType(), row.getProductionType())) {
-            update.set(ProductItemEntity::getProductionType, row.getProductionType());
-            changed = true;
-        }
-        if (!Objects.equals(old.getTechnologistId(), row.getTechnologistId())) {
-            update.set(ProductItemEntity::getTechnologistId, row.getTechnologistId());
-            changed = true;
-        }
-        if (!Objects.equals(old.getMarkerMakerId(), row.getMarkerMakerId())) {
-            update.set(ProductItemEntity::getMarkerMakerId, row.getMarkerMakerId());
-            changed = true;
-        }
-        if (!Objects.equals(old.getPatternMakerId(), row.getPatternMakerId())) {
-            update.set(ProductItemEntity::getPatternMakerId, row.getPatternMakerId());
-            changed = true;
-        }
-        if (!Objects.equals(old.getDraftsmanId(), row.getDraftsmanId())) {
-            update.set(ProductItemEntity::getDraftsmanId, row.getDraftsmanId());
-            changed = true;
-        }
-        if (!sameAmount(old.getProductionMinutes(), row.getProductionMinutes())) {
-            update.set(ProductItemEntity::getProductionMinutes, row.getProductionMinutes());
-            changed = true;
-        }
-        if (!Objects.equals(old.getFabricSeriesId(), row.getFabricSeriesId())) {
-            update.set(ProductItemEntity::getFabricSeriesId, row.getFabricSeriesId());
-            changed = true;
-        }
-        if (!Objects.equals(old.getComposition1(), row.getComposition1())) {
-            update.set(ProductItemEntity::getComposition1, row.getComposition1());
-            changed = true;
-        }
-        if (!Objects.equals(old.getComposition2(), row.getComposition2())) {
-            update.set(ProductItemEntity::getComposition2, row.getComposition2());
-            changed = true;
-        }
-        if (!Objects.equals(old.getComposition3(), row.getComposition3())) {
-            update.set(ProductItemEntity::getComposition3, row.getComposition3());
-            changed = true;
-        }
-        if (!Objects.equals(old.getWashing(), row.getWashing())) {
-            update.set(ProductItemEntity::getWashing, row.getWashing());
-            changed = true;
-        }
-        if (!Objects.equals(old.getExecutionStandard(), row.getExecutionStandard())) {
-            update.set(ProductItemEntity::getExecutionStandard, row.getExecutionStandard());
-            changed = true;
-        }
-        if (!Objects.equals(old.getSafetyCategory(), row.getSafetyCategory())) {
-            update.set(ProductItemEntity::getSafetyCategory, row.getSafetyCategory());
-            changed = true;
-        }
-        if (!Objects.equals(old.getDescription(), row.getDescription())) {
-            update.set(ProductItemEntity::getDescription, row.getDescription());
-            changed = true;
-        }
-        if (!Objects.equals(old.getReferenceUrl(), row.getReferenceUrl())) {
-            update.set(ProductItemEntity::getReferenceUrl, row.getReferenceUrl());
-            changed = true;
-        }
-        if (!Objects.equals(old.getRemark(), row.getRemark())) {
-            update.set(ProductItemEntity::getRemark, row.getRemark());
-            changed = true;
-        }
-        if (!sameAmount(old.getTagPrice(), row.getTagPrice())) {
-            update.set(ProductItemEntity::getTagPrice, row.getTagPrice());
-            changed = true;
-        }
-        if (!sameAmount(old.getOutPrice(), row.getOutPrice())) {
-            update.set(ProductItemEntity::getOutPrice, row.getOutPrice());
-            changed = true;
-        }
-        if (!sameAmount(old.getCostPrice(), row.getCostPrice())) {
-            update.set(ProductItemEntity::getCostPrice, row.getCostPrice());
-            changed = true;
-        }
-        if (!sameAmount(old.getProcessingPrice(), row.getProcessingPrice())) {
-            update.set(ProductItemEntity::getProcessingPrice, row.getProcessingPrice());
-            changed = true;
-        }
-        if (!sameAmount(old.getDevelopmentPrice(), row.getDevelopmentPrice())) {
-            update.set(ProductItemEntity::getDevelopmentPrice, row.getDevelopmentPrice());
-            changed = true;
-        }
-        if (!sameAmount(old.getBulkPrice(), row.getBulkPrice())) {
-            update.set(ProductItemEntity::getBulkPrice, row.getBulkPrice());
-            changed = true;
-        }
+        changed |= assign(update, ProductItemEntity::getCode, old, row);
+        changed |= assign(update, ProductItemEntity::getName, old, row);
+        changed |= assign(update, ProductItemEntity::getNameEn, old, row);
+        changed |= assign(update, ProductItemEntity::getNameTw, old, row);
+        changed |= assign(update, ProductItemEntity::getNameVi, old, row);
+        changed |= assign(update, ProductItemEntity::getNameJa, old, row);
+        changed |= assign(update, ProductItemEntity::getSetFlag, old, row);
+        changed |= assign(update, ProductItemEntity::getSplitBrandFlag, old, row);
+        changed |= assign(update, ProductItemEntity::getCategoryId, old, row);
+        changed |= assign(update, ProductItemEntity::getStyleId, old, row);
+        changed |= assign(update, ProductItemEntity::getDesignNo, old, row);
+        changed |= assign(update, ProductItemEntity::getDesigner, old, row);
+        changed |= assign(update, ProductItemEntity::getDesignDescription, old, row);
+        changed |= assign(update, ProductItemEntity::getUnitId, old, row);
+        changed |= assign(update, ProductItemEntity::getProductYear, old, row);
+        changed |= assign(update, ProductItemEntity::getSeasonId, old, row);
+        changed |= assign(update, ProductItemEntity::getSeriesId, old, row);
+        changed |= assign(update, ProductItemEntity::getWaveId, old, row);
+        changed |= assign(update, ProductItemEntity::getGenderId, old, row);
+        changed |= assign(update, ProductItemEntity::getTheme, old, row);
+        changed |= assign(update, ProductItemEntity::getSampleStageId, old, row);
+        changed |= assign(update, ProductItemEntity::getSizeGroupId, old, row);
+        changed |= assign(update, ProductItemEntity::getProductionType, old, row);
+        changed |= assign(update, ProductItemEntity::getTechnologistId, old, row);
+        changed |= assign(update, ProductItemEntity::getMarkerMakerId, old, row);
+        changed |= assign(update, ProductItemEntity::getPatternMakerId, old, row);
+        changed |= assign(update, ProductItemEntity::getDraftsmanId, old, row);
+        changed |= assign(update, ProductItemEntity::getProductionMinutes, old, row);
+        changed |= assign(update, ProductItemEntity::getFabricSeriesId, old, row);
+        changed |= assign(update, ProductItemEntity::getComposition1, old, row);
+        changed |= assign(update, ProductItemEntity::getComposition2, old, row);
+        changed |= assign(update, ProductItemEntity::getComposition3, old, row);
+        changed |= assign(update, ProductItemEntity::getWashing, old, row);
+        changed |= assign(update, ProductItemEntity::getExecutionStandard, old, row);
+        changed |= assign(update, ProductItemEntity::getSafetyCategory, old, row);
+        changed |= assign(update, ProductItemEntity::getDescription, old, row);
+        changed |= assign(update, ProductItemEntity::getReferenceUrl, old, row);
+        changed |= assign(update, ProductItemEntity::getRemark, old, row);
+        changed |= assign(update, ProductItemEntity::getTagPrice, old, row);
+        changed |= assign(update, ProductItemEntity::getOutPrice, old, row);
+        changed |= assign(update, ProductItemEntity::getCostPrice, old, row);
+        changed |= assign(update, ProductItemEntity::getProcessingPrice, old, row);
+        changed |= assign(update, ProductItemEntity::getDevelopmentPrice, old, row);
+        changed |= assign(update, ProductItemEntity::getBulkPrice, old, row);
         if (changed) {
             persist(old, new ProductItemEntity(), update);
         }
@@ -830,8 +757,9 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
 
     /** 以所属主键、旧版本和删除状态为条件恢复或撤销款号品牌，避免抢占历史唯一键。 */
     private void setBrandsDeleted(ProductItemBrandEntity row, boolean deleted) {
-        matched(super.baseMapper.changeBrandsDeleted(row.getId(), row.getItemId(), deleted,
-                row.getVersion(), scope(), RequestUtil.getRequestUserId(), DateUtil.now()) == 1);
+        row.setUpdateBy(RequestUtil.getRequestUserId());
+        row.setUpdateTime(DateUtil.now());
+        matched(super.baseMapper.changeBrandsDeleted(row, deleted, scope()) == 1);
         row.setVersion(row.getVersion() + 1);
         row.setPrimaryFlag(false);
     }
@@ -863,7 +791,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             requested.add(row);
         }
         check(requested.stream().filter(ProductItemBrandEntity::getPrimaryFlag).count() == (requested.isEmpty() ? 0 : 1), "已选品牌须指定一个主品牌");
-        Map<Long, ProductItemBrandEntity> submitted = index(requested, ProductItemBrandEntity::getBrandId);
+        index(requested, ProductItemBrandEntity::getBrandId);
         boolean changed = !active.isEmpty();
         for (var removed : active.values()) {
             check(skus.stream().noneMatch(s -> removed.getId().equals(s.getItemBrandId())), "规格已经引用款号品牌，不能移除");
@@ -895,10 +823,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
                 .eq(ProductItemBrandEntity::getId, old.getId()).eq(ProductItemBrandEntity::getItemId, old.getItemId());
         update.eq(ProductItemBrandEntity::getPrimaryFlag, old.getPrimaryFlag());
         boolean changed = false;
-        if (!Objects.equals(old.getPrimaryFlag(), row.getPrimaryFlag())) {
-            update.set(ProductItemBrandEntity::getPrimaryFlag, row.getPrimaryFlag());
-            changed = true;
-        }
+        changed |= assign(update, ProductItemBrandEntity::getPrimaryFlag, old, row);
         if (changed) {
             ProductItemBrandEntity patch = new ProductItemBrandEntity();
             patch.setVersion(old.getVersion());
@@ -909,8 +834,9 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
 
     /** 以所属主键、旧版本和删除状态为条件恢复或撤销款号图片，避免抢占历史唯一键。 */
     private void setImagesDeleted(ProductItemImageEntity row, boolean deleted) {
-        matched(super.baseMapper.changeImagesDeleted(row.getId(), row.getItemId(), deleted,
-                row.getVersion(), scope(), RequestUtil.getRequestUserId(), DateUtil.now()) == 1);
+        row.setUpdateBy(RequestUtil.getRequestUserId());
+        row.setUpdateTime(DateUtil.now());
+        matched(super.baseMapper.changeImagesDeleted(row, deleted, scope()) == 1);
         row.setVersion(row.getVersion() + 1);
     }
 
@@ -931,9 +857,6 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
                 check(old != null, "款号图片行不属于当前档案或已重复提交");
                 matched(row.getVersion() == null || row.getVersion().equals(old.getVersion()));
                 check(row.getFileId().equals(old.getFileId()), "不能改配款号图片关系，请移除后重新添加");
-            }
-            if (old == null) {
-                old = new ProductItemImageEntity();
             }
             files.add(row.getFileId());
             requested.add(row);
@@ -966,6 +889,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
                 continue;
             }
             if (row.getId() == null) {
+                old.setImageType(row.getImageType());
                 setImagesDeleted(old, false);
                 changed = true;
             }
@@ -979,14 +903,8 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         var update = Wrappers.lambdaUpdate(ProductItemImageEntity.class)
                 .eq(ProductItemImageEntity::getId, old.getId()).eq(ProductItemImageEntity::getItemId, old.getItemId());
         boolean changed = false;
-        if (!Objects.equals(old.getImageType(), row.getImageType())) {
-            update.set(ProductItemImageEntity::getImageType, row.getImageType());
-            changed = true;
-        }
-        if (!Objects.equals(old.getSortOrder(), row.getSortOrder())) {
-            update.set(ProductItemImageEntity::getSortOrder, row.getSortOrder());
-            changed = true;
-        }
+        changed |= assign(update, ProductItemImageEntity::getImageType, old, row);
+        changed |= assign(update, ProductItemImageEntity::getSortOrder, old, row);
         if (changed) {
             ProductItemImageEntity patch = new ProductItemImageEntity();
             patch.setVersion(old.getVersion());
@@ -997,8 +915,9 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
 
     /** 以所属主键、旧版本和删除状态为条件恢复或撤销款色，避免抢占历史唯一键。 */
     private void setColorsDeleted(ProductItemColorEntity row, boolean deleted) {
-        matched(super.baseMapper.changeColorsDeleted(row.getId(), row.getItemId(), deleted,
-                row.getVersion(), scope(), RequestUtil.getRequestUserId(), DateUtil.now()) == 1);
+        row.setUpdateBy(RequestUtil.getRequestUserId());
+        row.setUpdateTime(DateUtil.now());
+        matched(super.baseMapper.changeColorsDeleted(row, deleted, scope()) == 1);
         row.setVersion(row.getVersion() + 1);
     }
 
@@ -1006,6 +925,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
     private boolean syncColors(ProductItemEntity item, List<ProductItemColorUpdateDTO> forms, List<ProductSkuEntity> skus) {
         Long owner = item.getId();
         List<ProductItemColorEntity> existing = super.baseMapper.readColors(owner, false, scope());
+        Map<String, ProductItemColorEntity> activeCodes = index(existing, ProductItemColorEntity::getCode);
         Map<Long, ProductItemColorEntity> active = index(existing, ProductItemColorEntity::getId);
         Map<String, ProductItemColorEntity> history = index(super.baseMapper.readColors(owner, true, scope()), ProductItemColorEntity::getCode);
         List<ProductItemColorEntity> requested = new ArrayList<>();
@@ -1025,6 +945,9 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             row.setLiningColorName(trim(row.getLiningColorName()));
             row.setSortOrder(Objects.requireNonNullElse(row.getSortOrder(), 0));
             check(row.getCode() != null && row.getName() != null, "编码与名称不能为空");
+            if (row.getId() == null && activeCodes.containsKey(row.getCode())) {
+                row.setId(activeCodes.get(row.getCode()).getId());
+            }
             ProductItemColorEntity old = row.getId() == null ? null : active.remove(row.getId());
             if (row.getId() != null) {
                 check(old != null, "款色行不属于当前档案或已重复提交");
@@ -1033,14 +956,15 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             if (old == null) {
                 old = new ProductItemColorEntity();
             }
-            row.setDisabledFlag(detailStatus(old.getDisabledFlag(), row.getDisabledFlag(), "productItemColor"));
+            var origin = row.getId() == null ? history.getOrDefault(row.getCode(), old) : old;
+            row.setDisabledFlag(detailStatus(origin.getDisabledFlag(), row.getDisabledFlag(), "productItemColor"));
             validateColor(old, row, skus);
             files.add(row.getImageFileId());
             files.add(row.getGarmentFileId());
             requested.add(row);
         }
         verifyFiles(files);
-        Map<String, ProductItemColorEntity> submitted = index(requested, ProductItemColorEntity::getCode);
+        index(requested, ProductItemColorEntity::getCode);
         boolean changed = !active.isEmpty();
         for (var removed : active.values()) {
             check(skus.stream().noneMatch(s -> removed.getId().equals(s.getItemColorId())), "规格已经引用款色，不能移除");
@@ -1071,66 +995,21 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
                 .eq(ProductItemColorEntity::getId, old.getId()).eq(ProductItemColorEntity::getItemId, old.getItemId());
         update.eq(ProductItemColorEntity::getDisabledFlag, old.getDisabledFlag());
         boolean changed = false;
-        if (!Objects.equals(old.getColorId(), row.getColorId())) {
-            update.set(ProductItemColorEntity::getColorId, row.getColorId());
-            changed = true;
-        }
-        if (!Objects.equals(old.getCode(), row.getCode())) {
-            update.set(ProductItemColorEntity::getCode, row.getCode());
-            changed = true;
-        }
-        if (!Objects.equals(old.getName(), row.getName())) {
-            update.set(ProductItemColorEntity::getName, row.getName());
-            changed = true;
-        }
-        if (!Objects.equals(old.getNameEn(), row.getNameEn())) {
-            update.set(ProductItemColorEntity::getNameEn, row.getNameEn());
-            changed = true;
-        }
-        if (!Objects.equals(old.getNameTw(), row.getNameTw())) {
-            update.set(ProductItemColorEntity::getNameTw, row.getNameTw());
-            changed = true;
-        }
-        if (!Objects.equals(old.getNameVi(), row.getNameVi())) {
-            update.set(ProductItemColorEntity::getNameVi, row.getNameVi());
-            changed = true;
-        }
-        if (!Objects.equals(old.getNameJa(), row.getNameJa())) {
-            update.set(ProductItemColorEntity::getNameJa, row.getNameJa());
-            changed = true;
-        }
-        if (!Objects.equals(old.getCustomerColorCode(), row.getCustomerColorCode())) {
-            update.set(ProductItemColorEntity::getCustomerColorCode, row.getCustomerColorCode());
-            changed = true;
-        }
-        if (!Objects.equals(old.getCustomerColorName(), row.getCustomerColorName())) {
-            update.set(ProductItemColorEntity::getCustomerColorName, row.getCustomerColorName());
-            changed = true;
-        }
-        if (!Objects.equals(old.getLiningColorCode(), row.getLiningColorCode())) {
-            update.set(ProductItemColorEntity::getLiningColorCode, row.getLiningColorCode());
-            changed = true;
-        }
-        if (!Objects.equals(old.getLiningColorName(), row.getLiningColorName())) {
-            update.set(ProductItemColorEntity::getLiningColorName, row.getLiningColorName());
-            changed = true;
-        }
-        if (!Objects.equals(old.getImageFileId(), row.getImageFileId())) {
-            update.set(ProductItemColorEntity::getImageFileId, row.getImageFileId());
-            changed = true;
-        }
-        if (!Objects.equals(old.getGarmentFileId(), row.getGarmentFileId())) {
-            update.set(ProductItemColorEntity::getGarmentFileId, row.getGarmentFileId());
-            changed = true;
-        }
-        if (!Objects.equals(old.getSortOrder(), row.getSortOrder())) {
-            update.set(ProductItemColorEntity::getSortOrder, row.getSortOrder());
-            changed = true;
-        }
-        if (!Objects.equals(old.getDisabledFlag(), row.getDisabledFlag())) {
-            update.set(ProductItemColorEntity::getDisabledFlag, row.getDisabledFlag());
-            changed = true;
-        }
+        changed |= assign(update, ProductItemColorEntity::getColorId, old, row);
+        changed |= assign(update, ProductItemColorEntity::getCode, old, row);
+        changed |= assign(update, ProductItemColorEntity::getName, old, row);
+        changed |= assign(update, ProductItemColorEntity::getNameEn, old, row);
+        changed |= assign(update, ProductItemColorEntity::getNameTw, old, row);
+        changed |= assign(update, ProductItemColorEntity::getNameVi, old, row);
+        changed |= assign(update, ProductItemColorEntity::getNameJa, old, row);
+        changed |= assign(update, ProductItemColorEntity::getCustomerColorCode, old, row);
+        changed |= assign(update, ProductItemColorEntity::getCustomerColorName, old, row);
+        changed |= assign(update, ProductItemColorEntity::getLiningColorCode, old, row);
+        changed |= assign(update, ProductItemColorEntity::getLiningColorName, old, row);
+        changed |= assign(update, ProductItemColorEntity::getImageFileId, old, row);
+        changed |= assign(update, ProductItemColorEntity::getGarmentFileId, old, row);
+        changed |= assign(update, ProductItemColorEntity::getSortOrder, old, row);
+        changed |= assign(update, ProductItemColorEntity::getDisabledFlag, old, row);
         if (changed) {
             ProductItemColorEntity patch = new ProductItemColorEntity();
             patch.setVersion(old.getVersion());
@@ -1141,8 +1020,9 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
 
     /** 以所属主键、旧版本和删除状态为条件恢复或撤销款码，避免抢占历史唯一键。 */
     private void setSizesDeleted(ProductItemSizeEntity row, boolean deleted) {
-        matched(super.baseMapper.changeSizesDeleted(row.getId(), row.getItemId(), deleted,
-                row.getVersion(), scope(), RequestUtil.getRequestUserId(), DateUtil.now()) == 1);
+        row.setUpdateBy(RequestUtil.getRequestUserId());
+        row.setUpdateTime(DateUtil.now());
+        matched(super.baseMapper.changeSizesDeleted(row, deleted, scope()) == 1);
         row.setVersion(row.getVersion() + 1);
     }
 
@@ -1150,6 +1030,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
     private boolean syncSizes(ProductItemEntity item, List<ProductItemSizeUpdateDTO> forms, List<ProductSkuEntity> skus, boolean groupChanged) {
         Long owner = item.getId();
         List<ProductItemSizeEntity> existing = super.baseMapper.readSizes(owner, false, scope());
+        Map<String, ProductItemSizeEntity> activeCodes = index(existing, ProductItemSizeEntity::getCode);
         Map<Long, ProductItemSizeEntity> active = index(existing, ProductItemSizeEntity::getId);
         Map<String, ProductItemSizeEntity> history = index(super.baseMapper.readSizes(owner, true, scope()), ProductItemSizeEntity::getCode);
         List<ProductItemSizeEntity> requested = new ArrayList<>();
@@ -1162,6 +1043,9 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             row.setCupModel(trim(row.getCupModel()));
             row.setSortOrder(Objects.requireNonNullElse(row.getSortOrder(), 0));
             check(row.getCode() != null && row.getName() != null, "编码与名称不能为空");
+            if (row.getId() == null && activeCodes.containsKey(row.getCode())) {
+                row.setId(activeCodes.get(row.getCode()).getId());
+            }
             ProductItemSizeEntity old = row.getId() == null ? null : active.remove(row.getId());
             if (row.getId() != null) {
                 check(old != null, "款码行不属于当前档案或已重复提交");
@@ -1170,14 +1054,15 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             if (old == null) {
                 old = new ProductItemSizeEntity();
             }
-            row.setDisabledFlag(detailStatus(old.getDisabledFlag(), row.getDisabledFlag(), "productItemSize"));
+            var origin = row.getId() == null ? history.getOrDefault(row.getCode(), old) : old;
+            row.setDisabledFlag(detailStatus(origin.getDisabledFlag(), row.getDisabledFlag(), "productItemSize"));
             if (!fields.canEdit("productItemSize", "outPrice") || !form.isPriceSubmitted()) {
-                row.setOutPrice(old.getOutPrice());
+                row.setOutPrice(origin.getOutPrice());
             }
             validateSize(item, old, row, skus, groupChanged);
             requested.add(row);
         }
-        Map<String, ProductItemSizeEntity> submitted = index(requested, ProductItemSizeEntity::getCode);
+        index(requested, ProductItemSizeEntity::getCode);
         boolean changed = !active.isEmpty();
         for (var removed : active.values()) {
             check(skus.stream().noneMatch(s -> removed.getId().equals(s.getItemSizeId())), "规格已经引用款码，不能移除");
@@ -1208,50 +1093,17 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
                 .eq(ProductItemSizeEntity::getId, old.getId()).eq(ProductItemSizeEntity::getItemId, old.getItemId());
         update.eq(ProductItemSizeEntity::getDisabledFlag, old.getDisabledFlag());
         boolean changed = false;
-        if (!Objects.equals(old.getSizeId(), row.getSizeId())) {
-            update.set(ProductItemSizeEntity::getSizeId, row.getSizeId());
-            changed = true;
-        }
-        if (!Objects.equals(old.getCode(), row.getCode())) {
-            update.set(ProductItemSizeEntity::getCode, row.getCode());
-            changed = true;
-        }
-        if (!Objects.equals(old.getName(), row.getName())) {
-            update.set(ProductItemSizeEntity::getName, row.getName());
-            changed = true;
-        }
-        if (!Objects.equals(old.getSizeSpec(), row.getSizeSpec())) {
-            update.set(ProductItemSizeEntity::getSizeSpec, row.getSizeSpec());
-            changed = true;
-        }
-        if (!Objects.equals(old.getCupModel(), row.getCupModel())) {
-            update.set(ProductItemSizeEntity::getCupModel, row.getCupModel());
-            changed = true;
-        }
-        if (!sameAmount(old.getPieceWeight(), row.getPieceWeight())) {
-            update.set(ProductItemSizeEntity::getPieceWeight, row.getPieceWeight());
-            changed = true;
-        }
-        if (!sameAmount(old.getCartonWeight(), row.getCartonWeight())) {
-            update.set(ProductItemSizeEntity::getCartonWeight, row.getCartonWeight());
-            changed = true;
-        }
-        if (!Objects.equals(old.getPiecesPerCarton(), row.getPiecesPerCarton())) {
-            update.set(ProductItemSizeEntity::getPiecesPerCarton, row.getPiecesPerCarton());
-            changed = true;
-        }
-        if (!sameAmount(old.getOutPrice(), row.getOutPrice())) {
-            update.set(ProductItemSizeEntity::getOutPrice, row.getOutPrice());
-            changed = true;
-        }
-        if (!Objects.equals(old.getSortOrder(), row.getSortOrder())) {
-            update.set(ProductItemSizeEntity::getSortOrder, row.getSortOrder());
-            changed = true;
-        }
-        if (!Objects.equals(old.getDisabledFlag(), row.getDisabledFlag())) {
-            update.set(ProductItemSizeEntity::getDisabledFlag, row.getDisabledFlag());
-            changed = true;
-        }
+        changed |= assign(update, ProductItemSizeEntity::getSizeId, old, row);
+        changed |= assign(update, ProductItemSizeEntity::getCode, old, row);
+        changed |= assign(update, ProductItemSizeEntity::getName, old, row);
+        changed |= assign(update, ProductItemSizeEntity::getSizeSpec, old, row);
+        changed |= assign(update, ProductItemSizeEntity::getCupModel, old, row);
+        changed |= assign(update, ProductItemSizeEntity::getPieceWeight, old, row);
+        changed |= assign(update, ProductItemSizeEntity::getCartonWeight, old, row);
+        changed |= assign(update, ProductItemSizeEntity::getPiecesPerCarton, old, row);
+        changed |= assign(update, ProductItemSizeEntity::getOutPrice, old, row);
+        changed |= assign(update, ProductItemSizeEntity::getSortOrder, old, row);
+        changed |= assign(update, ProductItemSizeEntity::getDisabledFlag, old, row);
         if (changed) {
             ProductItemSizeEntity patch = new ProductItemSizeEntity();
             patch.setVersion(old.getVersion());
@@ -1262,8 +1114,9 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
 
     /** 以所属主键、旧版本和删除状态为条件恢复或撤销套装组成，避免抢占历史唯一键。 */
     private void setPartsDeleted(ProductSetPartEntity row, boolean deleted) {
-        matched(super.baseMapper.changePartsDeleted(row.getId(), row.getSetItemId(), deleted,
-                row.getVersion(), scope(), RequestUtil.getRequestUserId(), DateUtil.now()) == 1);
+        row.setUpdateBy(RequestUtil.getRequestUserId());
+        row.setUpdateTime(DateUtil.now());
+        matched(super.baseMapper.changePartsDeleted(row, deleted, scope()) == 1);
         row.setVersion(row.getVersion() + 1);
         row.setPrimaryFlag(false);
     }
@@ -1287,9 +1140,6 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
                 check(old != null, "套装组成行不属于当前档案或已重复提交");
                 matched(row.getVersion() == null || row.getVersion().equals(old.getVersion()));
                 check(row.getChildItemId().equals(old.getChildItemId()), "不能改配套装组成关系，请移除后重新添加");
-            }
-            if (old == null) {
-                old = new ProductSetPartEntity();
             }
             requested.add(row);
         }
@@ -1331,18 +1181,9 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
                 .eq(ProductSetPartEntity::getId, old.getId()).eq(ProductSetPartEntity::getSetItemId, old.getSetItemId());
         update.eq(ProductSetPartEntity::getPrimaryFlag, old.getPrimaryFlag());
         boolean changed = false;
-        if (!Objects.equals(old.getQuantity(), row.getQuantity())) {
-            update.set(ProductSetPartEntity::getQuantity, row.getQuantity());
-            changed = true;
-        }
-        if (!Objects.equals(old.getPrimaryFlag(), row.getPrimaryFlag())) {
-            update.set(ProductSetPartEntity::getPrimaryFlag, row.getPrimaryFlag());
-            changed = true;
-        }
-        if (!Objects.equals(old.getSortOrder(), row.getSortOrder())) {
-            update.set(ProductSetPartEntity::getSortOrder, row.getSortOrder());
-            changed = true;
-        }
+        changed |= assign(update, ProductSetPartEntity::getQuantity, old, row);
+        changed |= assign(update, ProductSetPartEntity::getPrimaryFlag, old, row);
+        changed |= assign(update, ProductSetPartEntity::getSortOrder, old, row);
         if (changed) {
             ProductSetPartEntity patch = new ProductSetPartEntity();
             patch.setVersion(old.getVersion());
@@ -1353,8 +1194,9 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
 
     /** 以所属主键、旧版本和删除状态为条件恢复或撤销套装规格对照，避免抢占历史唯一键。 */
     private void setMappingsDeleted(ProductSetSkuEntity row, boolean deleted) {
-        matched(super.baseMapper.changeMappingsDeleted(row.getId(), row.getSetSkuId(), deleted,
-                row.getVersion(), scope(), RequestUtil.getRequestUserId(), DateUtil.now()) == 1);
+        row.setUpdateBy(RequestUtil.getRequestUserId());
+        row.setUpdateTime(DateUtil.now());
+        matched(super.baseMapper.changeMappingsDeleted(row, deleted, scope()) == 1);
         row.setVersion(row.getVersion() + 1);
     }
 
@@ -1374,12 +1216,9 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
                 matched(row.getVersion() == null || row.getVersion().equals(old.getVersion()));
                 check(row.getPartId().equals(old.getPartId()), "不能改配套装规格对照关系，请移除后重新添加");
             }
-            if (old == null) {
-                old = new ProductSetSkuEntity();
-            }
             requested.add(row);
         }
-        Map<Long, ProductSetSkuEntity> submitted = index(requested, ProductSetSkuEntity::getPartId);
+        index(requested, ProductSetSkuEntity::getPartId);
         boolean changed = !active.isEmpty();
         for (var removed : active.values()) {
             setMappingsDeleted(removed, true);
@@ -1408,10 +1247,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         var update = Wrappers.lambdaUpdate(ProductSetSkuEntity.class)
                 .eq(ProductSetSkuEntity::getId, old.getId()).eq(ProductSetSkuEntity::getSetSkuId, old.getSetSkuId());
         boolean changed = false;
-        if (!Objects.equals(old.getChildSkuId(), row.getChildSkuId())) {
-            update.set(ProductSetSkuEntity::getChildSkuId, row.getChildSkuId());
-            changed = true;
-        }
+        changed |= assign(update, ProductSetSkuEntity::getChildSkuId, old, row);
         if (changed) {
             ProductSetSkuEntity patch = new ProductSetSkuEntity();
             patch.setVersion(old.getVersion());
@@ -1547,6 +1383,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
     public Integer updatePrices(ProductItemActionDTO input) {
         log.info("款号档案 - 刷新未审规格价格, itemId: {}", input.getId());
         requireView(ITEM, "skus", "tagPrice", "outPrice", "costPrice");
+        requireView(ITEM, "sizes");
         requireView("productItemSize", "outPrice");
         fields.requireEdit(SKU, "tagPrice");
         fields.requireEdit(SKU, "outPrice");
