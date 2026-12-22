@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.product.color.dao.ProductColorDao">
+    <!-- 行锁和逻辑删除都以当前表创建人为本人，建档部门为部门范围。 -->
+    <sql id="scope">
+        <choose>
+            <when test="scope != null and scope.kind.name() == 'ALL'"/>
+            <when test="scope != null and scope.kind.name() == 'SELF'">
+                AND t.create_by = #{scope.userId}
+            </when>
+            <when test="scope != null and (scope.kind.name() == 'DEPARTMENTS' or scope.kind.name() == 'SELF_OR_DEPARTMENTS')
+                    and scope.departmentIds != null and !scope.departmentIds.isEmpty()">
+                AND (
+                    <if test="scope.kind.name() == 'SELF_OR_DEPARTMENTS'">t.create_by = #{scope.userId} OR</if>
+                    t.department_id IN
+                    <foreach collection="scope.departmentIds" item="department" open="(" separator="," close=")">
+                        #{department}
+                    </foreach>
+                )
+            </when>
+            <otherwise>AND 1 = 0</otherwise>
+        </choose>
+    </sql>
+
+    <select id="lockTarget" resultType="com.diluxue.diplus.boot.module.business.product.color.domain.entity.ProductColorEntity">
+        SELECT t.id, t.version, t.category_id, t.code, t.name, t.name_en, t.name_tw, t.name_vi, t.name_ja, t.customer_color_code, t.customer_color_name, t.image_file_id, t.common_flag, t.sort_order, t.approved_flag, t.approved_by, t.approved_time, t.disabled_flag
+        FROM product_color t
+        WHERE t.id = #{id} AND t.deleted = 0
+        <include refid="scope"/>
+        FOR UPDATE
+    </select>
+
+    <select id="lockDeleted" resultType="com.diluxue.diplus.boot.module.business.product.color.domain.entity.ProductColorEntity">
+        SELECT t.id, t.version, t.category_id, t.code, t.name, t.name_en, t.name_tw, t.name_vi, t.name_ja, t.customer_color_code, t.customer_color_name, t.image_file_id, t.common_flag, t.sort_order, t.approved_flag, t.approved_by, t.approved_time, t.disabled_flag
+        FROM product_color t
+        WHERE t.code = #{source.code} AND t.deleted = 1
+        <include refid="scope"/>
+        FOR UPDATE
+    </select>
+
+    <update id="changeDeletion">
+        UPDATE product_color t
+        SET t.deleted = #{deleted}, t.version = t.version + 1,
+            t.update_by = #{target.updateBy}, t.update_time = #{target.updateTime}
+        WHERE t.id = #{target.id} AND t.version = #{target.version} AND t.deleted != #{deleted}
+        <include refid="scope"/>
+    </update>
+
+    <select id="hasReferences" resultType="boolean">
+        SELECT EXISTS (SELECT 1 FROM product_item_color r WHERE r.color_id = #{id} AND r.deleted = 0 FOR UPDATE)
+    </select>
+</mapper>
