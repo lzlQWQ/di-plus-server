@@ -193,7 +193,7 @@ public class ProductItemController {
     @Operation(summary = "变更规格价格审核状态")
     @OperateLog(recordResponseData = false)
     @RepeatSubmit
-    public ResponseDTO<Void> approvePrice(@Valid @RequestBody ProductItemActionDTO input) {
+    public ResponseDTO<Void> updatePriceApproval(@Valid @RequestBody ProductItemActionDTO input) {
         // 交由款号服务执行变更规格价格审核状态，拒绝时由全局异常处理器响应
         service.approvePrice(input);
         // 事务成功后无须回传业务数据
