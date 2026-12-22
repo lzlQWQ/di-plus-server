@@ -6,58 +6,63 @@
 -->
 <template>
   <RecordPanel ref="panel"
-      :title="form.$!{primaryKeyFieldName} ? '编辑${basic.description}' : '新建${basic.description}'"
+      :title="form.$!{primaryKeyFieldName} ? '${basic.description}详情' : '新建${basic.description}'"
+      :navigation="form.$!{primaryKeyFieldName} ? navigation : undefined"
+      :draft="form"
+      :change-labels="changeLabels"
+      :save-changes="readOnly || blocked ? undefined : onSubmit"
       :open="visibleFlag"
       :busy="saving"
       :dirty="dirty"
       @close="onClose"
   >
-    <a-form ref="formRef" :model="form" :rules="rules" :disabled="saving" layout="vertical">
+    <a-alert v-if="blocked" :message="blocked" type="warning" show-icon />
+    <a-form v-if="!readOnly" ref="formRef" :model="form" :rules="rules" :disabled="saving || !!blocked" layout="vertical">
 #if($insertAndUpdate.countPerLine == 1)
   #foreach ($field in $formFields)
       #if($field.frontComponent == "Input")
-        <a-form-item label="$!{field.label}"  name="${field.fieldName}">
+        <a-form-item label="$!{field.label}" name="${field.fieldName}" data-change-field="${field.fieldName}">
             <a-input style="width: 100%" v-model:value="form.${field.fieldName}" placeholder="$!{field.label}"#if($field.maxLength) :maxlength="${field.maxLength}" :show-count="true"#end />
         </a-form-item>
       #end
       #if($field.frontComponent == "InputNumber")
-        <a-form-item label="$!{field.label}"  name="${field.fieldName}">
+        <a-form-item label="$!{field.label}" name="${field.fieldName}" data-change-field="${field.fieldName}">
           <a-input-number style="width: 100%" v-model:value="form.${field.fieldName}" placeholder="$!{field.label}" />
         </a-form-item>
       #end
       #if($field.frontComponent == "Textarea")
-        <a-form-item label="$!{field.label}"  name="${field.fieldName}">
+        <a-form-item label="$!{field.label}" name="${field.fieldName}" data-change-field="${field.fieldName}">
             <a-textarea style="width: 100%" v-model:value="form.${field.fieldName}" placeholder="$!{field.label}"#if($field.maxLength) :maxlength="${field.maxLength}" :show-count="true"#end />
         </a-form-item>
       #end
       #if($field.frontComponent == "BooleanSelect")
-        <a-form-item label="$!{field.label}"  name="${field.fieldName}">
+        <a-form-item label="$!{field.label}" name="${field.fieldName}" data-change-field="${field.fieldName}">
           <BooleanSelect v-model:value="form.${field.fieldName}" style="width: 100%" />
         </a-form-item>
       #end
       #if($field.frontComponent == "EnumSelect")
-        <a-form-item label="$codeGeneratorTool.removeEnumDesc($!{field.label})"  name="${field.fieldName}">
+        <a-form-item label="$codeGeneratorTool.removeEnumDesc($!{field.label})" name="${field.fieldName}" data-change-field="${field.fieldName}">
           <EnumSelect width="100%" v-model:value="form.${field.fieldName}" enum-name="$!{field.upperUnderscoreEnum}" placeholder="$codeGeneratorTool.removeEnumDesc($!{field.label})"/>
         </a-form-item>
       #end
       #if($field.frontComponent == "DictSelect")
-        <a-form-item label="$codeGeneratorTool.removeEnumDesc($!{field.label})"  name="${field.fieldName}">
+        <a-form-item label="$codeGeneratorTool.removeEnumDesc($!{field.label})" name="${field.fieldName}" data-change-field="${field.fieldName}">
           <DictSelect width="100%" v-model:value="form.${field.fieldName}" dict-code="$!{field.dict}" placeholder="$!{field.label}"/>
         </a-form-item>
       #end
       #if($field.frontComponent == "Date")
-        <a-form-item label="$!{field.label}"  name="${field.fieldName}">
+        <a-form-item label="$!{field.label}" name="${field.fieldName}" data-change-field="${field.fieldName}">
           <a-date-picker value-format="YYYY-MM-DD" v-model:value="form.$!{field.fieldName}" style="width: 100%" placeholder="$!{field.label}"/>
         </a-form-item>
       #end
       #if($field.frontComponent == "DateTime")
-        <a-form-item label="$!{field.label}"  name="${field.fieldName}">
+        <a-form-item label="$!{field.label}" name="${field.fieldName}" data-change-field="${field.fieldName}">
           <a-date-picker show-time value-format="YYYY-MM-DD HH:mm:ss" v-model:value="form.$!{field.fieldName}" style="width: 100%" placeholder="$!{field.label}" />
         </a-form-item>
       #end
       #if($field.frontComponent == "FileUpload" || $field.frontComponent == "ImageUpload")
-        <a-form-item label="$!{field.label}"  name="${field.fieldName}">
-          <FileUpload
+        <a-form-item label="$!{field.label}" name="${field.fieldName}" data-change-field="${field.fieldName}">
+          <FileUpload :disabled="saving || !!blocked"
               :default-file-list="form.$!{field.fieldName}"
               :folder="FILE_FOLDER_TYPE_ENUM.COMMON.value"
               button-text="上传 $!{field.label}"
@@ -79,48 +84,48 @@
       #foreach ($field in $formFields)
         <a-col :xs="24" :md="$!{span}">
         #if($field.frontComponent == "Input")
-          <a-form-item label="$!{field.label}"  name="${field.fieldName}">
+          <a-form-item label="$!{field.label}" name="${field.fieldName}" data-change-field="${field.fieldName}">
           <a-input style="width: 100%" v-model:value="form.${field.fieldName}" placeholder="$!{field.label}"#if($field.maxLength) :maxlength="${field.maxLength}" :show-count="true"#end />
           </a-form-item>
         #end
         #if($field.frontComponent == "InputNumber")
-          <a-form-item label="$!{field.label}"  name="${field.fieldName}">
+          <a-form-item label="$!{field.label}" name="${field.fieldName}" data-change-field="${field.fieldName}">
             <a-input-number style="width: 100%" v-model:value="form.${field.fieldName}" placeholder="$!{field.label}" />
           </a-form-item>
         #end
         #if($field.frontComponent == "Textarea")
-          <a-form-item label="$!{field.label}"  name="${field.fieldName}">
+          <a-form-item label="$!{field.label}" name="${field.fieldName}" data-change-field="${field.fieldName}">
           <a-textarea style="width: 100%" v-model:value="form.${field.fieldName}" placeholder="$!{field.label}"#if($field.maxLength) :maxlength="${field.maxLength}" :show-count="true"#end />
           </a-form-item>
         #end
         #if($field.frontComponent == "BooleanSelect")
-          <a-form-item label="$!{field.label}"  name="${field.fieldName}">
+          <a-form-item label="$!{field.label}" name="${field.fieldName}" data-change-field="${field.fieldName}">
             <BooleanSelect v-model:value="form.${field.fieldName}" style="width: 100%" />
           </a-form-item>
         #end
         #if($field.frontComponent == "EnumSelect")
-          <a-form-item label="$codeGeneratorTool.removeEnumDesc($!{field.label})"  name="${field.fieldName}">
+          <a-form-item label="$codeGeneratorTool.removeEnumDesc($!{field.label})" name="${field.fieldName}" data-change-field="${field.fieldName}">
             <EnumSelect width="100%" v-model:value="form.${field.fieldName}" enum-name="$!{field.upperUnderscoreEnum}" placeholder="$codeGeneratorTool.removeEnumDesc($!{field.label})"/>
           </a-form-item>
         #end
         #if($field.frontComponent == "DictSelect")
-          <a-form-item label="$codeGeneratorTool.removeEnumDesc($!{field.label})"  name="${field.fieldName}">
+          <a-form-item label="$codeGeneratorTool.removeEnumDesc($!{field.label})" name="${field.fieldName}" data-change-field="${field.fieldName}">
             <DictSelect width="100%" v-model:value="form.${field.fieldName}" dict-code="$!{field.dict}" placeholder="$!{field.label}"/>
           </a-form-item>
         #end
         #if($field.frontComponent == "Date")
-          <a-form-item label="$!{field.label}"  name="${field.fieldName}">
+          <a-form-item label="$!{field.label}" name="${field.fieldName}" data-change-field="${field.fieldName}">
             <a-date-picker value-format="YYYY-MM-DD" v-model:value="form.$!{field.fieldName}" style="width: 100%" placeholder="$!{field.label}"/>
           </a-form-item>
         #end
         #if($field.frontComponent == "DateTime")
-          <a-form-item label="$!{field.label}"  name="${field.fieldName}">
+          <a-form-item label="$!{field.label}" name="${field.fieldName}" data-change-field="${field.fieldName}">
             <a-date-picker show-time value-format="YYYY-MM-DD HH:mm:ss" v-model:value="form.$!{field.fieldName}" style="width: 100%" placeholder="$!{field.label}" />
           </a-form-item>
         #end
         #if($field.frontComponent == "FileUpload" || $field.frontComponent == "ImageUpload")
-          <a-form-item label="$!{field.label}"  name="${field.fieldName}">
-            <FileUpload
+          <a-form-item label="$!{field.label}" name="${field.fieldName}" data-change-field="${field.fieldName}">
+            <FileUpload :disabled="saving || !!blocked"
                 :default-file-list="form.$!{field.fieldName}"
                 :folder="FILE_FOLDER_TYPE_ENUM.COMMON.value"
                 button-text="上传 $!{field.label}"
@@ -139,17 +144,23 @@
       </a-row>
     #end
     </a-form>
+    <a-descriptions v-if="row && detailColumns.length" :column="1" bordered size="small">
+      <a-descriptions-item v-for="column in detailColumns" :key="column.dataIndex" :label="column.title">
+        <slot name="value" :column="column" :value="row[column.dataIndex]" />
+      </a-descriptions-item>
+    </a-descriptions>
+    <a-empty v-else-if="readOnly" description="暂无可查看字段" />
 
     <template #footer="{ close }">
       <a-space style="margin-right: auto">
-        <a-button :disabled="saving" @click="close()">取消</a-button>
-        <a-button v-if="$privilege(form.$!{primaryKeyFieldName} ? '${permissions.update}' : '${permissions.add}')" type="primary" :loading="saving" @click="onSubmit">保存</a-button>
+        <a-button :disabled="saving" @click="close()">{{ readOnly ? '关闭' : '取消' }}</a-button>
+        <a-button v-if="!readOnly" type="primary" :loading="saving" :disabled="!!blocked" @click="onSubmit">保存</a-button>
       </a-space>
     </template>
   </RecordPanel>
 </template>
 <script setup>
-  import { computed, reactive, ref, nextTick, onBeforeUnmount } from 'vue';
+  import { computed, reactive, ref, shallowRef, watch, nextTick, onBeforeUnmount } from 'vue';
   import _ from 'lodash';
   import { message } from 'ant-design-vue';
   import RecordPanel from '/@/components/framework/record-panel/index.vue';
@@ -169,23 +180,28 @@
   // ------------------------ 事件 ------------------------
 
   const emits = defineEmits(['reloadList']);
+  const props = defineProps({ navigation: Object, columns: { type: Array, required: true } });
+  const row = shallowRef();
 
   // ------------------------ 显示与隐藏 ------------------------
   // 是否显示
   const visibleFlag = ref(false);
   const saving = ref(false);
+  const blocked = ref('');
   const panel = ref();
   const session = captureSession();
   let mounted = true;
   onBeforeUnmount(() => { mounted = false; });
   const active = () => mounted && isCurrentSession(session) && userStore.hasPermission('${permissions.queryPage}');
 
-  function requestClose() {
-    return !visibleFlag.value || (!saving.value && panel.value?.requestClose());
+  async function requestClose() {
+    return !visibleFlag.value || (!saving.value && (await panel.value?.requestClose()) === true);
   }
 
   function show(rowData) {
-    if (!active() || saving.value || !userStore.hasPermission(rowData ? '${permissions.update}' : '${permissions.add}')) return;
+    if (!active() || saving.value || visibleFlag.value) return;
+    if (rowData ? !rowData.$!{primaryKeyFieldName} : !userStore.hasPermission('${permissions.add}')) return;
+    row.value = rowData ? { ...rowData } : undefined;
     Object.assign(form, formDefault);
     if (rowData && !_.isEmpty(rowData)) {
       // 只回填表单字段，并复制图片等数据，编辑时与列表记录分开保存。
@@ -197,8 +213,11 @@
   }
 
   function onClose() {
-    Object.assign(form, formDefault);
     visibleFlag.value = false;
+    row.value = undefined;
+    blocked.value = '';
+    Object.assign(form, formDefault);
+    initial.value = _.cloneDeep(form);
   }
 
   // ------------------------ 表单 ------------------------
@@ -219,7 +238,23 @@
   let form = reactive({ ...formDefault });
 
   const initial = ref(_.cloneDeep(form));
-  const dirty = computed(() => visibleFlag.value && !_.isEqual(initial.value, form));
+  const readOnly = computed(() => !active() || !userStore.hasPermission(form.$!{primaryKeyFieldName} ? '${permissions.update}' : '${permissions.add}'));
+  const dirty = computed(() => visibleFlag.value && !readOnly.value && !_.isEqual(initial.value, form));
+  const changeLabels = {
+#foreach ($field in $formFields)
+    $!{field.fieldName}: '$!{field.label}',
+#end
+  };
+  // 查询用户仅看到列表可见列，有修改权时另保留创建时间等非表单资料。
+  const detailColumns = computed(() => props.columns.filter(column =>
+    column.title && !column.hidden && column.visible !== false &&
+    (readOnly.value || column.dataIndex === '$!{primaryKeyFieldName}' || !Object.hasOwn(formDefault, column.dataIndex))
+  ));
+  watch([active, readOnly], () => {
+    if (!visibleFlag.value) return;
+    if (!active() || (!row.value && readOnly.value)) return onClose();
+    if (readOnly.value) Object.assign(form, _.cloneDeep(initial.value));
+  }, { flush: 'sync' });
 
   const rules = {
       #foreach ($field in $formFields)
@@ -230,7 +265,8 @@
   };
 
   async function onSubmit() {
-    if (saving.value || !visibleFlag.value || !active()) return;
+    if (saving.value || blocked.value || readOnly.value || !visibleFlag.value || !active()) return;
+    if (row.value && !dirty.value) return message.info('没有需要保存的修改');
     saving.value = true;
     try {
       await formRef.value.validateFields();
@@ -240,18 +276,19 @@
         ? await $!{name.lowerCamel}Api.update(form)
         : await $!{name.lowerCamel}Api.add(form);
       if (!active()) return;
-      if (response.data) message.success('保存成功');
-      else message.warning('记录未保存，请刷新核对');
+      if (!response.data) {
+        message.warning('记录未保存，请刷新核对');
+        return;
+      }
+      message.success('保存成功');
       onClose();
       emits('reloadList');
     } catch (error) {
       if (!active() || isStaleSessionError(error) || (error && typeof error === 'object' && 'errorFields' in error)) return;
       errorReporter.captureError(error);
       const { code } = readSaveFailure(error);
-      if (!code || code === 30004 || code === 30038) {
-        onClose();
-        emits('reloadList');
-      }
+      if (!code || code === 30004) blocked.value = '请求结果未知，请关闭窗口并刷新核对后再操作';
+      else if (code === 30038) blocked.value = '数据或权限已发生变化，请关闭窗口后重新查询';
     } finally {
       saving.value = false;
     }

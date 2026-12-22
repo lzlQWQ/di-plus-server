@@ -71,9 +71,6 @@
                 </a-button>
 #end
                 <a-button :disabled="locked || !list.current" @click="list.open()">详情</a-button>
-#if($insertAndUpdate.isSupportInsertAndUpdate)
-                <a-button v-privilege="'${permissions.update}'" :disabled="locked || !list.single" @click="showForm(list.single)">编辑</a-button>
-#end
 #if($deleteInfo.isSupportDelete && ($deleteInfo.deleteEnum == "Single" || $deleteInfo.deleteEnum == "SingleAndBatch"))
                 <a-button v-privilege="'${permissions.delete}'" :disabled="locked || !list.single" danger @click="onDelete">删除</a-button>
 #end
@@ -139,7 +136,11 @@
                 :show-total="showTableTotal"
             />
         </div>
+#if($insertAndUpdate.isSupportInsertAndUpdate)
+        <$!{name.upperCamel}Form ref="formRef" :columns="columns" :navigation="list.navigation" @reload-list="reloadList">
+#else
         <RecordPreview :list="list" :columns="columns" title="${basic.description}详情">
+#end
             <template #value="{ value: text, column }">
 #set($condition = "v-if")
 #foreach ($field in $listFields)
@@ -156,9 +157,10 @@
 #end
                 <span #if($condition == "v-else-if")v-else #end style="white-space: pre-wrap; overflow-wrap: anywhere">{{ typeof text === 'boolean' ? (text ? '是' : '否') : text ?? '—' }}</span>
             </template>
-        </RecordPreview>
 #if($insertAndUpdate.isSupportInsertAndUpdate)
-        <$!{name.upperCamel}Form ref="formRef" @reload-list="queryData" />
+        </$!{name.upperCamel}Form>
+#else
+        </RecordPreview>
 #end
     </a-card>
 </template>
@@ -170,7 +172,9 @@
     import { captureSession, isCurrentSession, isStaleSessionError } from '/@/lib/session-response';
     import { useRecordList } from '/@/components/framework/record-list';
     import RecordTable from '/@/components/framework/record-list/record-table.vue';
+#if(!$insertAndUpdate.isSupportInsertAndUpdate)
     import RecordPreview from '/@/components/framework/record-list/record-preview.vue';
+#end
     import { $!{name.lowerCamel}Api } from '/@/api/business/$!{name.lowerHyphenCamel}/$!{name.lowerHyphenCamel}-api';
     import { PAGE_SIZE, PAGE_SIZE_OPTIONS, showTableTotal } from '/@/constants/common-const';
     import { useUserStore } from '/@/store/modules/system/user';
@@ -236,7 +240,12 @@
     const active = () => mounted && isCurrentSession(session) && userStore.hasPermission('${permissions.queryPage}');
 #if($insertAndUpdate.isSupportInsertAndUpdate)
     const formRef = ref();
-    const locked = computed(() => !active() || tableLoading.value || busy.value || !!formRef.value?.saving);
+    const leaving = ref(false);
+    const locked = computed(() => !active() || tableLoading.value || busy.value || leaving.value || !!formRef.value?.saving);
+    let pendingRefresh;
+    function reloadList() {
+        pendingRefresh = queryData();
+    }
 #else
     const locked = computed(() => !active() || tableLoading.value || busy.value);
 #end
@@ -245,18 +254,31 @@
         disabled: () => locked.value,
 #if($insertAndUpdate.isSupportInsertAndUpdate)
         isOpen: () => !!formRef.value?.visibleFlag,
-        beforeLeave: () => formRef.value?.requestClose() ?? true,
+        open: row => formRef.value?.show(row),
+        beforeLeave: row => {
+            if (formRef.value?.visibleFlag && list.current?.$!{primaryKeyFieldName} === row.$!{primaryKeyFieldName}) return false;
+            return leave();
+        },
 #end
     });
 
     async function leave() {
         if (locked.value) return false;
 #if($insertAndUpdate.isSupportInsertAndUpdate)
-        if (formRef.value && !(await formRef.value.requestClose())) return false;
-#end
-        if (locked.value) return false;
+        if (!formRef.value?.visibleFlag) return true;
+        leaving.value = true;
+        try {
+            if (!(await formRef.value.requestClose())) return false;
+            // 保存会替换当前页，待查询完成后再按主键切换到最新可见记录。
+            await pendingRefresh;
+        } finally {
+            leaving.value = false;
+        }
+        return !locked.value;
+#else
         list.closePreview();
         return true;
+#end
     }
 
     async function resetQuery() {
@@ -330,11 +352,10 @@
     onMounted(queryData);
 
 #if($insertAndUpdate.isSupportInsertAndUpdate)
-    async function showForm(data) {
-        if (!(await leave()) || !userStore.hasPermission(data ? '${permissions.update}' : '${permissions.add}')) return;
-        if (data && !tableData.value.includes(data)) return;
-        list.locate(data?.$!{primaryKeyFieldName});
-        formRef.value?.show(data);
+    async function showForm() {
+        if (!userStore.hasPermission('${permissions.add}') || !(await leave()) || !active()) return;
+        list.locate(undefined);
+        formRef.value?.show();
     }
 #end
 #if($deleteInfo.isSupportDelete)

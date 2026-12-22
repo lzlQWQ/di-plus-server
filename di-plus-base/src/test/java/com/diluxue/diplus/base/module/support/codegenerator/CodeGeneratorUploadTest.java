@@ -64,6 +64,8 @@ class CodeGeneratorUploadTest {
         // 图片和文件均复用公共上传组件及其文件列表协议。
         assertTrue(form.contains("import FileUpload from '/@/components/support/file-upload/index.vue';"));
         assertTrue(form.contains(":default-file-list=\"form.attachment\""));
+        assertTrue(form.contains("data-change-field=\"attachment\""));
+        assertTrue(form.contains("<FileUpload :disabled=\"saving || !!blocked\""));
         assertTrue(form.contains("@change=\"e => form.attachment = e\""));
         assertTrue(form.contains("_.cloneDeep(_.pick(rowData, Object.keys(formDefault)))"));
         // 图片限制格式并展示缩略图；原有文件上传继续展示文本列表。
