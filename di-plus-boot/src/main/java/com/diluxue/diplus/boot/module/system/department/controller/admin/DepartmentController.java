@@ -6,6 +6,7 @@ import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
 import com.diluxue.diplus.boot.constant.AdminSwaggerTagConst;
 import com.diluxue.diplus.boot.module.system.department.domain.dto.DepartmentCreateDTO;
 import com.diluxue.diplus.boot.module.system.department.domain.dto.DepartmentUpdateDTO;
+import com.diluxue.diplus.boot.module.system.department.domain.vo.DepartmentOptionVO;
 import com.diluxue.diplus.boot.module.system.department.domain.vo.DepartmentTreeVO;
 import com.diluxue.diplus.boot.module.system.department.domain.vo.DepartmentVO;
 import com.diluxue.diplus.boot.module.system.department.service.DepartmentService;
@@ -53,10 +54,18 @@ public class DepartmentController {
         return ResponseDTO.ok(departmentService.queryList());
     }
 
+    /**
+     * 查询不含负责人资料的部门精简树选项，供登录后各类筛选与表单选择使用。
+     *
+     * 执行流程：步骤一 -> 调用部门服务构建精简部门选项树 -> 步骤二 -> 封装统一响应返回。
+     *
+     * @return 部门精简选项树响应
+     */
     @Operation(summary = "查询部门下拉树选项")
     @GetMapping("/options")
-    public ResponseDTO<List<DepartmentTreeVO>> queryOptions() {
-        return ResponseDTO.ok(departmentService.queryTree());
+    public ResponseDTO<List<DepartmentOptionVO>> queryOptions() {
+        // 调用部门服务单表查询并组装不含负责人资料的精简树
+        return ResponseDTO.ok(departmentService.queryOptions());
     }
 
     @Operation(summary = "查询部门详情")

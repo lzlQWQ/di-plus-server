@@ -28,6 +28,33 @@
           AND er.deleted = 0
     </select>
 
+    <sql id="userDataScopeCondition">
+        <choose>
+            <when test="dataScope != null and dataScope.kind != null and dataScope.kind.name() == 'ALL'"/>
+            <when test="dataScope != null and dataScope.kind != null and dataScope.kind.name() == 'SELF' and dataScope.userId != null">
+                AND `user`.id = #{dataScope.userId}
+            </when>
+            <when test="dataScope != null and dataScope.kind != null and dataScope.kind.name() == 'DEPARTMENTS' and dataScope.departmentIds != null and !dataScope.departmentIds.isEmpty()">
+                AND `user`.department_id IN
+                <foreach collection="dataScope.departmentIds" item="departmentId" open="(" separator="," close=")">
+                    #{departmentId}
+                </foreach>
+            </when>
+            <when test="dataScope != null and dataScope.kind != null and dataScope.kind.name() == 'SELF_OR_DEPARTMENTS' and dataScope.userId != null and dataScope.departmentIds != null and !dataScope.departmentIds.isEmpty()">
+                AND (
+                    `user`.id = #{dataScope.userId}
+                    OR `user`.department_id IN
+                    <foreach collection="dataScope.departmentIds" item="departmentId" open="(" separator="," close=")">
+                        #{departmentId}
+                    </foreach>
+                )
+            </when>
+            <otherwise>
+                AND 1 = 0
+            </otherwise>
+        </choose>
+    </sql>
+
     <select id="selectUserRoleByName" resultMap="UserVO">
         SELECT
             `user`.id,
@@ -56,6 +83,7 @@
             <if test="queryDTO.roleId != null">
                 AND user_role.role_id = #{queryDTO.roleId}
             </if>
+            <include refid="userDataScopeCondition"/>
         </where>
     </select>
 
@@ -77,6 +105,37 @@
         LEFT JOIN department ON department.id = `user`.department_id AND department.deleted = 0
         WHERE user_role.role_id = #{roleId}
           AND user_role.deleted = 0
+        <include refid="userDataScopeCondition"/>
+    </select>
+
+    <select id="lockRoleIds" resultType="java.lang.Long">
+        SELECT ur.role_id
+        FROM user_role ur
+        JOIN role r ON ur.role_id = r.id AND r.deleted = 0
+        WHERE ur.user_id = #{userId}
+          AND ur.deleted = 0
+        ORDER BY ur.role_id ASC
+        FOR UPDATE
+    </select>
+
+    <select id="lockMemberIds" resultType="java.lang.Long">
+        SELECT ur.user_id
+        FROM user_role ur
+        WHERE ur.role_id = #{roleId}
+          AND ur.deleted = 0
+        <choose>
+            <when test="userIds != null and !userIds.isEmpty()">
+                AND ur.user_id IN
+                <foreach collection="userIds" item="userId" open="(" separator="," close=")">
+                    #{userId}
+                </foreach>
+            </when>
+            <otherwise>
+                AND 1 = 0
+            </otherwise>
+        </choose>
+        ORDER BY ur.user_id ASC
+        FOR UPDATE
     </select>
 
     <select id="selectUserIdByRoleIdList" resultType="java.lang.Long">
@@ -146,10 +205,17 @@
         SET deleted = 1
         WHERE role_id = #{roleId}
           AND deleted = 0
-          AND user_id IN
-        <foreach collection="userIds" item="item" open="(" close=")" separator=",">
-            #{item}
-        </foreach>
+        <choose>
+            <when test="userIds != null and !userIds.isEmpty()">
+                AND user_id IN
+                <foreach collection="userIds" item="item" open="(" separator="," close=")">
+                    #{item}
+                </foreach>
+            </when>
+            <otherwise>
+                AND 1 = 0
+            </otherwise>
+        </choose>
     </update>
 
     <insert id="insertOrRestoreBatch">

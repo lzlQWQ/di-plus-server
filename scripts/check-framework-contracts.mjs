@@ -107,7 +107,7 @@ function support() {
   }
   assert.ok(endpoints > 40, '支撑接口覆盖');
   const tables = [...sql.matchAll(/CREATE TABLE `([^`]+)`[\s\S]*?\) ENGINE[^\n]*;/g)];
-  assert.equal(tables.length, 35, '完整结构表数');
+  assert.equal(tables.length, 37, '完整结构表数');
   for (const [, name] of tables) {
     const ddl = tables.find((entry) => entry[1] === name)[0];
     assert.ok(!/AUTO_INCREMENT/.test(ddl), `${name} 主键策略`);
@@ -135,8 +135,21 @@ function support() {
       assert.ok(columns.get(table).has(column), `模型字段：${table}.${column}`);
     }
   }
-  for (const name of ['level3_protect_config', 'system:department:query']) assert.ok(sql.includes(name), `必要种子：${name}`);
-  console.log(`支撑契约通过：${endpoints} 个支撑管理入口、35 张正式表与实体字段映射一致。`);
+  for (const name of ['level3_protect_config', 'system:department:query', 'system:user:permission:update', 'system:role:field:update']) {
+    assert.ok(sql.includes(name), `必要种子：${name}`);
+  }
+  const incrementalSchemaSql = read(path.join(server, 'sql/mysql/261221_字段级权限.sql'));
+  const incrementalMenuSql = read(path.join(server, 'sql/mysql/261221_字段级权限_菜单.sql'));
+  for (const tableName of ['user_direct_permission', 'role_field_permission']) {
+    assert.ok(columns.has(tableName), `新增授权表：${tableName}`);
+    assert.ok(incrementalSchemaSql.includes(`CREATE TABLE \`${tableName}\``), `存量建表脚本：${tableName}`);
+  }
+  for (const perm of ['system:user:permission:update', 'system:role:field:update']) {
+    assert.ok(incrementalMenuSql.includes(`'${perm}'`), `存量菜单脚本：${perm}`);
+  }
+  const incrementalMenuStatements = incrementalMenuSql.replace(/^--.*$/gm, '');
+  assert.ok(!incrementalMenuStatements.includes('role_menu'), '存量菜单脚本禁止预授 role_menu');
+  console.log(`支撑契约通过：${endpoints} 个支撑管理入口、37 张正式表与实体字段映射一致。`);
 }
 
 try {

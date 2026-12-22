@@ -4,6 +4,7 @@ import cn.dev33.satoken.annotation.SaCheckPermission;
 import cn.dev33.satoken.annotation.SaMode;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
 import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
+import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
 import com.diluxue.diplus.boot.constant.AdminSwaggerTagConst;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.role.domain.dto.RoleDataScopeUpdateDTO;
@@ -68,6 +69,7 @@ public class RoleDataScopeController {
      * @param roleDataScopeUpdateDTO 角色标识与经营数据范围配置集合
      * @return 更新处理结果响应
      */
+    @RepeatSubmit
     @Operation(summary = "批量设置某角色数据范围")
     @PutMapping
     @SaCheckPermission(value = "system:role:dataScope:update", type = "admin")

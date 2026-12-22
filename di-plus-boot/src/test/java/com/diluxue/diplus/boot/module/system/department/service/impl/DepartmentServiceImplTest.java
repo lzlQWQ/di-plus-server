@@ -2,14 +2,27 @@ package com.diluxue.diplus.boot.module.system.department.service.impl;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope.Kind;
+import com.diluxue.diplus.base.common.domain.UserPermission;
 import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.department.dao.DepartmentDao;
 import com.diluxue.diplus.boot.module.system.department.domain.dto.DepartmentCreateDTO;
 import com.diluxue.diplus.boot.module.system.department.domain.dto.DepartmentUpdateDTO;
 import com.diluxue.diplus.boot.module.system.department.domain.entity.DepartmentEntity;
+import com.diluxue.diplus.boot.module.system.department.domain.vo.DepartmentOptionVO;
 import com.diluxue.diplus.boot.module.system.department.domain.vo.DepartmentTreeVO;
 import com.diluxue.diplus.boot.module.system.department.domain.vo.DepartmentVO;
+import com.diluxue.diplus.boot.module.system.login.domain.AdminRequestUser;
+import com.diluxue.diplus.boot.module.system.user.domain.vo.UserVO;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -17,47 +30,133 @@ import org.springframework.test.util.ReflectionTestUtils;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
- * 部门管理服务单元测试。
+ * 部门管理服务、负责人员工范围传递与精简部门选项树单元测试。
  *
  * @author lzl
  */
 class DepartmentServiceImplTest {
 
     private DepartmentDao departmentDao;
+    private DataScopeResolver dataScopeResolver;
     private DepartmentServiceImpl departmentService;
 
     @BeforeEach
     void setUp() {
         TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), DepartmentEntity.class);
         departmentDao = mock(DepartmentDao.class);
+        dataScopeResolver = mock(DataScopeResolver.class);
         departmentService = new DepartmentServiceImpl();
         ReflectionTestUtils.setField(departmentService, "baseMapper", departmentDao);
+        ReflectionTestUtils.setField(departmentService, "dataScopeResolver", dataScopeResolver);
+    }
+
+    @AfterEach
+    void tearDown() {
+        RequestUtil.remove();
     }
 
     @Test
-    void queryTreeBuildsHierarchy() {
+    void queryTreeListAndDetailPassUserDataScope() {
+        ResolvedDataScope scope = new ResolvedDataScope(Kind.DEPARTMENTS, 100L, List.of(1L));
+        when(dataScopeResolver.resolve(DataScopeTypeEnum.USER)).thenReturn(scope);
         DepartmentVO root = new DepartmentVO();
         root.setId(1L);
         root.setParentId(0L);
         root.setDepartmentName("总公司");
+        root.setManagerId(99L);
+        root.setManagerName(null);
         DepartmentVO child = new DepartmentVO();
         child.setId(2L);
         child.setParentId(1L);
         child.setDepartmentName("研发部");
-        when(departmentDao.listAll()).thenReturn(List.of(root, child));
+        when(departmentDao.listAll(scope)).thenReturn(List.of(root, child));
+        when(departmentDao.selectDetailById(1L, scope)).thenReturn(root);
 
         List<DepartmentTreeVO> tree = departmentService.queryTree();
         assertEquals(1, tree.size());
         assertEquals("总公司", tree.get(0).getDepartmentName());
+        assertEquals(99L, tree.get(0).getManagerId());
         assertEquals(1, tree.get(0).getChildren().size());
         assertEquals("研发部", tree.get(0).getChildren().get(0).getDepartmentName());
+
+        List<DepartmentVO> flat = departmentService.queryList();
+        assertEquals(2, flat.size());
+
+        DepartmentVO detail = departmentService.queryDetail(1L);
+        assertEquals(99L, detail.getManagerId());
+        verify(departmentDao).selectDetailById(1L, scope);
+    }
+
+    @Test
+    void queryOptionsBuildsSlimTreeWithoutManagerOrScopeLookup() {
+        DepartmentEntity root = DepartmentEntity.builder().id(1L).parentId(0L).departmentName("总公司").sort(1).build();
+        DepartmentEntity child = DepartmentEntity.builder().id(2L).parentId(1L).departmentName("研发部").sort(1).build();
+        when(departmentDao.selectList(any())).thenReturn(List.of(root, child));
+
+        List<DepartmentOptionVO> options = departmentService.queryOptions();
+        assertEquals(1, options.size());
+        assertEquals(1L, options.get(0).getId());
+        assertEquals("总公司", options.get(0).getDepartmentName());
+        assertEquals(1, options.get(0).getChildren().size());
+        DepartmentOptionVO leaf = options.get(0).getChildren().get(0);
+        assertEquals(2L, leaf.getId());
+        assertEquals("研发部", leaf.getDepartmentName());
+        assertNotNull(leaf.getChildren());
+        assertTrue(leaf.getChildren().isEmpty(), "叶子节点必须返回空列表 []");
+
+        // 选项接口不关联员工、不调用管理树 listAll、不解析 USER 数据范围
+        verify(departmentDao, never()).listAll(any());
+        verifyNoInteractions(dataScopeResolver);
+    }
+
+    @Test
+    void managerNameOmittedWhenOutOfScopeOrNoRealNameViewPermission() throws Exception {
+        FieldAccess fieldAccess = new FieldAccess(UserVO.class, DepartmentVO.class, DepartmentTreeVO.class);
+        ObjectMapper mapper = new ObjectMapper().registerModule(fieldAccess.jacksonModule());
+
+        // 1. 负责人越界（SQL LEFT JOIN 未匹配 -> managerName=null），即使有姓名查看权也省略 managerName 键但保留 managerId
+        AdminRequestUser user = new AdminRequestUser();
+        user.setId(100L);
+        user.setAdministratorFlag(Boolean.FALSE);
+        RequestUtil.setRequestUser(user);
+        UserPermission canViewName = new UserPermission();
+        canViewName.setFieldPermissions(List.of(new UserPermission.FieldGrant("systemUser", "realName", true, false)));
+        RequestUtil.setPermissionSource(() -> canViewName);
+
+        DepartmentVO outOfScopeManager = new DepartmentVO();
+        outOfScopeManager.setId(1L);
+        outOfScopeManager.setDepartmentName("总公司");
+        outOfScopeManager.setManagerId(888L);
+        outOfScopeManager.setManagerName(null);
+        JsonNode json1 = mapper.readTree(mapper.writeValueAsString(outOfScopeManager));
+        assertEquals("888", json1.get("managerId").asText());
+        assertFalse(json1.has("managerName"), "负责人越界未匹配时必须省略 managerName 键");
+
+        // 2. 负责人在范围内（有 managerName），但无 systemUser.realName 查看权 -> 省略 managerName 键，保留 managerId
+        UserPermission noViewName = new UserPermission();
+        noViewName.setFieldPermissions(List.of());
+        RequestUtil.setPermissionSource(() -> noViewName);
+
+        DepartmentVO hiddenName = new DepartmentVO();
+        hiddenName.setId(1L);
+        hiddenName.setDepartmentName("总公司");
+        hiddenName.setManagerId(888L);
+        hiddenName.setManagerName("王总");
+        JsonNode json2 = mapper.readTree(mapper.writeValueAsString(hiddenName));
+        assertEquals("888", json2.get("managerId").asText());
+        assertFalse(json2.has("managerName"), "无姓名查看权时必须省略 managerName 键");
     }
 
     @Test

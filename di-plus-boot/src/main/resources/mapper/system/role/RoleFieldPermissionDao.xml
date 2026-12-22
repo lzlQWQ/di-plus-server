@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.system.role.dao.RoleFieldPermissionDao">
+
+    <select id="listByRoles"
+            resultType="com.diluxue.diplus.boot.module.system.role.domain.entity.RoleFieldPermissionEntity">
+        SELECT
+            id,
+            role_id,
+            resource_code,
+            field_code,
+            action_type,
+            deleted,
+            create_by,
+            create_time,
+            update_by,
+            update_time
+        FROM role_field_permission
+        WHERE
+        <choose>
+            <when test="roleIds != null and !roleIds.isEmpty()">
+                role_id IN
+                <foreach collection="roleIds" item="roleId" open="(" separator="," close=")">
+                    #{roleId}
+                </foreach>
+            </when>
+            <otherwise>
+                1 = 0
+            </otherwise>
+        </choose>
+        <if test="!includeRevoked">
+            AND deleted = 0
+        </if>
+        ORDER BY id ASC
+        <if test="includeRevoked">
+            FOR UPDATE
+        </if>
+    </select>
+
+    <update id="restore">
+        UPDATE role_field_permission
+        SET deleted = 0,
+            update_by = COALESCE(#{updateBy}, 0),
+            update_time = COALESCE(#{updateTime}, CURRENT_TIMESTAMP)
+        WHERE id = #{id}
+          AND role_id = #{roleId}
+          AND deleted = 1
+    </update>
+
+</mapper>

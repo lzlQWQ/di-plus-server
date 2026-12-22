@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot.module.system.department.dao;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.boot.module.system.department.domain.entity.DepartmentEntity;
 import com.diluxue.diplus.boot.module.system.department.domain.vo.DepartmentVO;
 import org.apache.ibatis.annotations.Mapper;
@@ -18,14 +19,21 @@ import java.util.List;
 public interface DepartmentDao extends BaseMapper<DepartmentEntity> {
 
     /**
-     * 查询全部未删除部门（含负责人姓名）。
+     * 查询全部未删除部门，仅在负责人位于当前员工数据范围内时关联返回负责人姓名。
+     *
+     * @param dataScope 服务端解析后的用户管理数据权限范围
+     * @return 全部未删除部门视图列表，按排序号和主键升序排列
      */
-    List<DepartmentVO> listAll();
+    List<DepartmentVO> listAll(@Param("dataScope") ResolvedDataScope dataScope);
 
     /**
-     * 按主键查询未删除部门详情（含负责人姓名）。
+     * 按主键查询未删除部门详情，仅在负责人位于当前员工数据范围内时关联返回负责人姓名。
+     *
+     * @param id        目标部门主键标识
+     * @param dataScope 服务端解析后的用户管理数据权限范围
+     * @return 部门详情视图；部门不存在或已逻辑删除时返回 {@code null}
      */
-    DepartmentVO selectDetailById(@Param("id") Long id);
+    DepartmentVO selectDetailById(@Param("id") Long id, @Param("dataScope") ResolvedDataScope dataScope);
 
     /**
      * 统计指定部门下未删除的子部门数量。

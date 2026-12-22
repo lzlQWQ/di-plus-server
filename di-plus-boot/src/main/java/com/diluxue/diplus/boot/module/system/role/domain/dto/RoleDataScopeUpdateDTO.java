@@ -29,9 +29,18 @@ public class RoleDataScopeUpdateDTO {
     private Long roleId;
 
     /**
+     * 打开配置页时的角色原数据范围配置列表，仅含真实配置过的业务项；允许空列表但不得缺省。
+     */
+    @Schema(description = "原数据范围配置列表")
+    @NotNull(message = "缺少原数据范围配置，请刷新页面后重试")
+    @Valid
+    private List<RoleUpdateDataScopeListFormItem> beforeDataScopeItemList;
+
+    /**
      * 角色在各经营业务类型下的完整数据范围设置列表；空列表表示清空全部经营授权。
      */
     @Schema(description = "设置信息")
+    @NotNull(message = "数据范围配置不能为空")
     @Valid
     private List<RoleUpdateDataScopeListFormItem> dataScopeItemList;
 

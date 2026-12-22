@@ -34,4 +34,11 @@ public interface RoleMenuService extends IService<RoleMenuEntity> {
     List<MenuVO> getMenuList(List<Long> roleIdList, Boolean administratorFlag);
 
     RoleMenuTreeVO getRoleSelectedMenu(Long roleId);
+
+    /**
+     * 查询当前全部有效未停用菜单并构建完整导航树，供角色功能授权与个人授权目录共用。
+     *
+     * @return 按原菜单排序构建的精简菜单树列表
+     */
+    List<MenuSimpleTreeVO> getMenuTree();
 }

@@ -9,6 +9,8 @@ import com.diluxue.diplus.base.module.support.apiencrypt.domain.dto.ApiEncryptDT
 import com.diluxue.diplus.base.module.support.apiencrypt.service.ApiEncryptService;
 import org.apache.commons.io.IOUtils;
 import org.springframework.core.MethodParameter;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpInputMessage;
 import org.springframework.http.converter.HttpMessageConverter;
@@ -19,7 +21,7 @@ import java.io.InputStream;
 import java.lang.reflect.Type;
 
 /**
- * 解密
+ * 请求体解密建议，确保在字段权限绑定前过滤之前完成密文解密。
  *
  * @author lzl
  * @date 2026-08-19
@@ -27,6 +29,7 @@ import java.lang.reflect.Type;
 
 @Slf4j
 @ControllerAdvice
+@Order(Ordered.HIGHEST_PRECEDENCE + 100)
 public class DecryptRequestAdvice extends RequestBodyAdviceAdapter {
 
     private static final String ENCODING = "UTF-8";

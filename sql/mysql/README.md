@@ -1,26 +1,30 @@
-# DiPlus MySQL 初始化脚本说明
+# DiPlus MySQL 初始化与增量脚本说明
 
-本目录维护 DiPlus 后端通用底座的 MySQL 8.x 全量初始化脚本，默认数据库名为 `di_plus`（字符集 `utf8mb4`，排序规则 `utf8mb4_0900_as_cs`）。
+本目录维护 DiPlus 后端通用底座的 MySQL 8.x 全量初始化脚本与存量升级增量脚本，默认数据库名为 `di_plus`（字符集 `utf8mb4`，排序规则 `utf8mb4_0900_as_cs`）。
 
 ## 脚本清单
 
 | 文件路径 | 用途 |
 | :--- | :--- |
-| `di_plus.sql` | DiPlus 底座主库全量结构与初始化数据（共 35 张表：10 张系统管理表 + 25 张公共支撑表） |
+| `di_plus.sql` | DiPlus 底座主库全量结构与初始化数据（共 37 张表：12 张系统管理表 + 25 张公共支撑表），包含 `DROP TABLE` 删表语句，仅用于全新空库 |
+| `261221_字段级权限.sql` | 存量库增量建表脚本：新增 `role_field_permission`、`user_direct_permission` 两张授权表（初始为空，不含删表语句） |
+| `261221_字段级权限_菜单.sql` | 存量库增量菜单脚本：向 `menu` 登记 `system:user:permission:update`（「个人授权」）与 `system:role:field:update`（「字段权限」），不插入 `role_menu` |
 | `xxl-job/3.4.2/tables_xxl_job.sql` | XXL-JOB 3.4.2 调度中心官方建表脚本（按需部署定时任务调度中心时导入） |
 
-## 底座表清单（35 张）
+## 底座表清单（37 张）
 
-### 系统管理（10 张）
+### 系统管理（12 张）
 
 - `department`：部门表（树形结构，内置默认根部门 `id=1`「总公司」）
 - `user`：后台用户表（归属 `department_id`，内置默认超级管理员 `admin`）
-- `position`：岗位表
+- `position`：职务表
 - `role`：角色表（内置系统管理员角色 `ADMIN`）
-- `menu`：菜单与权限表（含系统管理、部门管理与支撑模块基础菜单）
+- `menu`：菜单与权限表（含系统管理、部门管理、字段级权限操作与支撑模块基础菜单）
 - `role_menu`：角色菜单关联表
 - `role_data_scope`：角色数据权限范围表（支持全部、本部门、本部门及以下、指定部门、仅本人）
+- `role_field_permission`：角色字段授权表（按角色与字段动作维护查看、修改权限，初始为空）
 - `user_role`：用户角色关联表
+- `user_direct_permission`：用户直接授权表（按用户单独维护菜单/操作、数据范围与字段动作授权，初始为空）
 - `user_group`：用户组表
 - `user_group_member`：用户组成员表
 
@@ -32,11 +36,33 @@
 - 文档与更新日志：`help_doc`、`help_doc_catalog`、`help_doc_relation`、`help_doc_view_record`、`change_log`
 - 通用基础设施：`code_generator_config`、`serial_number`、`serial_number_record`、`reload_item`、`reload_result`、`heart_beat_record`、`table_column`
 
-## 初始化步骤
+表结构详细归档见 [`docs/01-全局架构/数据库表结构总览.md`](../../docs/01-全局架构/数据库表结构总览.md) 与 [`docs/02-业务领域/系统管理领域/系统管理领域表结构设计.md`](../../docs/02-业务领域/系统管理领域/系统管理领域表结构设计.md)。
+
+## 执行前核对要求
+
+执行任何脚本前，请由人工先完成以下核对后再自行导入，切勿直接对未备份的线上库执行变更：
+
+1. **备份确认**：已对目标数据库完成可恢复备份，确认当前连接指向目标实例与 `di_plus` 库。
+2. **父节点确认（存量库）**：查询 `menu` 表核对有效父页面节点 `menu_no = 'USER'`（基线 `id = 4`）与 `menu_no = 'ROLE'`（基线 `id = 7`）；若目标库历史 ID 偏离基线，需先按实际 ID 调整增量菜单脚本中的 `parent_id` 与 `context_menu_id`。
+3. **权限码确认（存量库）**：核对 `menu` 表中尚未登记 `system:user:permission:update`、`system:role:field:update` 权限码，避免重复登记。
+
+## 全新空库初始化步骤
+
+> 警告：`di_plus.sql` 包含 `DROP TABLE IF EXISTS` 删表语句，**仅允许在全新空库导入**，禁止对存量库执行。
 
 1. 创建数据库：
    ```sql
    CREATE DATABASE IF NOT EXISTS `di_plus` DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_as_cs;
    ```
 2. 导入 `di_plus.sql`。
-3. 如需启用分布式任务调度，另行建库导入 `xxl-job/3.4.2/tables_xxl_job.sql`。
+3. 导入后核查：37 张表完整存在，`role_field_permission`、`user_direct_permission` 为空，两项新增操作已登记且未写入 `role_menu`，随后由管理员登录后台手工配置字段与个人授权。
+4. 如需启用分布式任务调度，另行建库导入 `xxl-job/3.4.2/tables_xxl_job.sql`。
+
+## 存量库升级步骤（字段级权限）
+
+1. 完成数据库备份与上述父节点、权限码核实。
+2. 先执行建表脚本 `261221_字段级权限.sql`，创建 `role_field_permission` 与 `user_direct_permission`。
+3. 暂停后台及其他入口对 `menu` 表的写入，在同一数据库连接中顺序执行 `261221_字段级权限_菜单.sql`（脚本内按 `COALESCE(MAX(id), 0)` 初始化并逐项递增主键，不插入 `role_menu`）。
+4. **中断恢复注意**：若执行过程中发生中断，必须先查询 `information_schema.tables` 与 `menu` 表核对已生效语句，仅手动补齐未生效部分，**严禁整份重放**脚本。
+5. **导入后核对**：确认原有角色、成员、菜单与数据范围关系未被改动，两张新表为空，且 `system:user:permission:update`、`system:role:field:update` 已正确挂载在 `USER`、`ROLE` 页面下且未预授给任何角色，再按需手工授予管理员及业务角色权限。
+6. 版本切换时的旧节点停服、旧缓存隔离以及回退前的受控入口停用检查，请遵循本次交付的验收与切换清单（见需求计划 T9 章节）。

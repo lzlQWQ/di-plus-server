@@ -166,31 +166,64 @@ public class DataScopeOperations {
         return entityClass;
     }
 
+    /**
+     * 解析并校验当前请求在指定业务类型下的数据权限范围。
+     *
+     * 执行流程：步骤一 -> 调用 dataScopeResolver.resolve 获取范围对象 ->
+     * 步骤二 -> 核对 SELF、DEPARTMENTS 与 SELF_OR_DEPARTMENTS 各自必需的用户标识与部门集合 ->
+     * 步骤三 -> 返回已校验的范围对象。
+     *
+     * @param dataScopeType 业务数据范围类型枚举
+     * @return 已校验的不可变数据权限范围
+     */
     private ResolvedDataScope resolveScope(DataScopeTypeEnum dataScopeType) {
+        // 调用范围解析服务获取当前请求有效范围
         ResolvedDataScope resolvedScope = dataScopeResolver.resolve(dataScopeType);
         if (resolvedScope == null || resolvedScope.kind() == null) {
             throw invalid(dataScopeType, "数据权限解析结果不能为空");
         }
-        if (ResolvedDataScope.Kind.SELF == resolvedScope.kind()
-                && (resolvedScope.userId() == null || resolvedScope.userId() < MIN_VALID_USER_ID)) {
+        // 本人与组合范围均依赖有效用户标识匹配本人记录
+        boolean needsSelf = ResolvedDataScope.Kind.SELF == resolvedScope.kind()
+                || ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS == resolvedScope.kind();
+        if (needsSelf && (resolvedScope.userId() == null || resolvedScope.userId() < MIN_VALID_USER_ID)) {
             throw invalid(dataScopeType, "本人数据权限缺少有效用户标识");
         }
-        if (ResolvedDataScope.Kind.DEPARTMENTS == resolvedScope.kind()
-                && (resolvedScope.departmentIds() == null || resolvedScope.departmentIds().isEmpty())) {
+        // 部门与组合范围均依赖非空授权部门集合
+        boolean needsDepartments = ResolvedDataScope.Kind.DEPARTMENTS == resolvedScope.kind()
+                || ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS == resolvedScope.kind();
+        if (needsDepartments && (resolvedScope.departmentIds() == null || resolvedScope.departmentIds().isEmpty())) {
             throw invalid(dataScopeType, "部门数据权限缺少有效部门集合");
         }
         return resolvedScope;
     }
 
+    /**
+     * 将原业务条件分组后追加数据权限条件，保证组合 OR 范围始终带独立括号分组。
+     *
+     * 执行流程：步骤一 -> 将已有业务条件整体包裹为独立分组 ->
+     * 步骤二 -> ALL 范围直接返回不追加条件 ->
+     * 步骤三 -> 存在业务条件或范围为 SELF_OR_DEPARTMENTS 时使用 wrapper.and(permission) 成组追加，
+     * 防止 OR 条件穿透原筛选或自动附加的逻辑删除条件；其余单条件直接应用。
+     *
+     * @param wrapper          目标查询或更新 Wrapper
+     * @param resolvedScope    已解析范围对象
+     * @param departmentGetter 部门列引用
+     * @param selfGetter       本人列引用
+     * @param <T>              实体类型
+     * @param <W>              Wrapper 具体类型
+     */
     private <T, W extends AbstractWrapper<T, SFunction<T, ?>, W>> void applyScope(
             W wrapper, ResolvedDataScope resolvedScope, SFunction<T, Long> departmentGetter, SFunction<T, Long> selfGetter) {
+        // 先将原业务筛选条件打包成独立括号分组，防止与后续权限条件优先级串扰
         groupBusinessConditions(wrapper);
         if (ResolvedDataScope.Kind.ALL == resolvedScope.kind()) {
             return;
         }
         boolean hasBusinessConditions = !wrapper.getExpression().getNormal().isEmpty();
+        // 构造对应范围类型的 SQL 条件消费者
         Consumer<W> permission = permissionConsumer(resolvedScope, departmentGetter, selfGetter);
-        if (hasBusinessConditions) {
+        // 存在业务条件或需要输出 (self = ? OR dept IN (...)) 组合条件时，强制用括号包裹整个权限片段
+        if (hasBusinessConditions || ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS == resolvedScope.kind()) {
             wrapper.and(permission);
             return;
         }
@@ -207,6 +240,22 @@ public class DataScopeOperations {
         wrapper.and(nested -> nested.getExpression().add(businessSegments));
     }
 
+    /**
+     * 按范围类型构造对应的 MyBatis-Plus 条件写入逻辑。
+     *
+     * 执行流程：步骤一 -> NONE 写入恒假条件 ->
+     * 步骤二 -> SELF 匹配本人列 ->
+     * 步骤三 -> DEPARTMENTS 匹配授权部门集合 ->
+     * 步骤四 -> SELF_OR_DEPARTMENTS 写入本人列 OR 授权部门集合组合条件 ->
+     * 步骤五 -> 未识别范围默认失败关闭写入恒假条件。
+     *
+     * @param resolvedScope    已解析范围对象
+     * @param departmentGetter 部门列引用
+     * @param selfGetter       本人列引用
+     * @param <T>              实体类型
+     * @param <W>              Wrapper 具体类型
+     * @return 条件写入消费者
+     */
     private <T, W extends AbstractWrapper<T, SFunction<T, ?>, W>> Consumer<W> permissionConsumer(
             ResolvedDataScope resolvedScope, SFunction<T, Long> departmentGetter, SFunction<T, Long> selfGetter) {
         if (ResolvedDataScope.Kind.NONE == resolvedScope.kind()) {
@@ -218,8 +267,14 @@ public class DataScopeOperations {
         if (ResolvedDataScope.Kind.DEPARTMENTS == resolvedScope.kind()) {
             return scopeWrapper -> scopeWrapper.in(departmentGetter, resolvedScope.departmentIds());
         }
-        return scopeWrapper -> {
-        };
+        if (ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS == resolvedScope.kind()) {
+            // 在外层 and(...) 括号内生成 (self_col = ? OR dept_col IN (?, ...))
+            return scopeWrapper -> scopeWrapper.eq(selfGetter, resolvedScope.userId())
+                    .or()
+                    .in(departmentGetter, resolvedScope.departmentIds());
+        }
+        // 未识别范围类型按失败关闭处理，绝不退化为全量访问
+        return scopeWrapper -> scopeWrapper.isNull(departmentGetter).isNotNull(departmentGetter);
     }
 
     private boolean hasText(String value) {

@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.system.login.domain;
 
+import com.diluxue.diplus.base.common.domain.UserPermission;
 import com.diluxue.diplus.boot.module.system.menu.domain.vo.MenuVO;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Data;
@@ -35,6 +36,12 @@ public class LoginResultVO extends AdminRequestUser {
      */
     @Schema(description = "菜单列表")
     private List<MenuVO> menuList;
+
+    /**
+     * 当前生效的字段查看与修改授权列表，无字段授权时返回空列表。
+     */
+    @Schema(description = "字段权限列表")
+    private List<UserPermission.FieldGrant> fieldPermissions;
 
     /**
      * 是否需要修改密码标识。

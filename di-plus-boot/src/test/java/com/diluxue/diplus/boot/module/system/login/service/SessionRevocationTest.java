@@ -4,9 +4,15 @@ import cn.dev33.satoken.session.SaTerminalInfo;
 import cn.dev33.satoken.stp.StpLogic;
 import cn.dev33.satoken.stp.parameter.SaLoginParameter;
 import com.diluxue.diplus.base.common.auth.StpAdminUtil;
+import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.domain.ResponseDTO;
 import com.diluxue.diplus.base.common.domain.SystemEnvironment;
+import com.diluxue.diplus.base.common.domain.UserPermission;
 import com.diluxue.diplus.base.common.enumeration.SystemEnvironmentEnum;
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.config.JsonConfig;
 import com.diluxue.diplus.base.constant.LoginDeviceEnum;
+import com.diluxue.diplus.base.handler.GlobalExceptionHandler;
 import com.diluxue.diplus.base.module.support.apiencrypt.service.ApiEncryptService;
 import com.diluxue.diplus.base.module.support.audit.context.AuditSourceAppEnum;
 import com.diluxue.diplus.base.module.support.config.ConfigKeyEnum;
@@ -21,13 +27,22 @@ import com.diluxue.diplus.boot.module.system.login.domain.dto.LoginDTO;
 import com.diluxue.diplus.boot.module.system.login.manager.LoginManager;
 import com.diluxue.diplus.boot.module.system.user.domain.entity.UserEntity;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 import org.mockito.MockedStatic;
+import org.springframework.http.converter.json.Jackson2ObjectMapperBuilder;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.List;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -38,12 +53,15 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
@@ -84,7 +102,8 @@ class SessionRevocationTest {
                 when(redis.generateRedisKey(anyString(), eq("42"))).thenReturn("synthetic-index");
                 doThrow(failure).when(redis).hashDelete("synthetic-index", loginId);
             } else {
-                doThrow(failure).when(manager).clearUserLoginInfo(42L);
+                when(redis.rotateLoginGeneration(42L)).thenReturn("gen-old");
+                doThrow(failure).when(manager).clearUserLoginInfo(42L, "gen-old");
             }
             try (MockedStatic<StpAdminUtil> admin = mockStatic(StpAdminUtil.class)) {
                 admin.when(StpAdminUtil::getLogic).thenReturn(logic);
@@ -92,6 +111,10 @@ class SessionRevocationTest {
                 verify(logic, times(1)).logoutByTokenValue("current");
                 verify(logic, never()).logout(any(Object.class));
                 verify(logic, never()).getTerminalListByLoginId(any());
+                if (!special) {
+                    // 身份缓存驱逐失败时仍继续驱逐权限缓存
+                    verify(manager).clearUserPermission(42L, "gen-old");
+                }
                 verify(audit, times(1)).log(argThat(event -> event.getAuthType().equals(special ? 3 : 1)
                         && event.getLoginResult().equals(LoginLogResultEnum.LOGIN_OUT.getValue()) && event.getUserId().equals(42L)));
                 verifyNoMoreInteractions(audit);
@@ -133,8 +156,11 @@ class SessionRevocationTest {
         when(config.getConfigValue(ConfigKeyEnum.SUPER_PASSWORD)).thenReturn("synthetic-special");
         AdminRequestUser user = new AdminRequestUser();
         user.setId(42L);
-        when(manager.loadLoginInfo(account)).thenReturn(user);
-        doReturn(new LoginResultVO()).when(login).getLoginResult(any(), anyString());
+        RedisService redis = mock(RedisService.class);
+        when(redis.getOrInitLoginGeneration(42L)).thenReturn("gen-special");
+        when(manager.loadLoginInfo(account, "gen-special")).thenReturn(user);
+        when(manager.loadUserPermission(42L, "gen-special")).thenReturn(new UserPermission());
+        doReturn(new LoginResultVO()).when(login).getLoginResult(any(), anyString(), any());
         ReflectionTestUtils.setField(login, "userService", users);
         ReflectionTestUtils.setField(login, "apiEncryptService", encryption);
         ReflectionTestUtils.setField(login, "configService", config);
@@ -142,6 +168,7 @@ class SessionRevocationTest {
         ReflectionTestUtils.setField(login, "sessionRevocationService", sessions);
         ReflectionTestUtils.setField(login, "loginManager", manager);
         ReflectionTestUtils.setField(login, "loginLogService", audit);
+        ReflectionTestUtils.setField(login, "redisService", redis);
         ReflectionTestUtils.setField(login, "systemEnvironment", new SystemEnvironment(false, "test", SystemEnvironmentEnum.DEV));
         LoginDTO form = new LoginDTO();
         form.setUsername("synthetic-admin");
@@ -149,6 +176,11 @@ class SessionRevocationTest {
         form.setLoginDevice(LoginDeviceEnum.PC.getValue());
         StpLogic logic = mock(StpLogic.class);
         when(logic.getTokenValue()).thenReturn("synthetic-token");
+        when(logic.getLoginIdByToken("synthetic-token")).thenAnswer(invocation ->
+                mockingDetails(logic).getInvocations().stream()
+                        .filter(inv -> "login".equals(inv.getMethod().getName()))
+                        .map(inv -> inv.getArgument(0))
+                        .findFirst().orElse(null));
         try (MockedStatic<StpAdminUtil> admin = mockStatic(StpAdminUtil.class)) {
             admin.when(StpAdminUtil::getLogic).thenReturn(logic);
             assertTrue(login.login(form, "127.0.0.1", "test").getOk());
@@ -173,6 +205,7 @@ class SessionRevocationTest {
         ReflectionTestUtils.setField(service, "loginLogService", audit);
         when(redis.generateRedisKey(anyString(), eq("9"))).thenReturn("test:special:9");
         when(redis.hashEntries("test:special:9")).thenReturn(Map.of("S:random:9", System.currentTimeMillis() / 1000 + 100));
+        when(redis.rotateLoginGeneration(9L)).thenReturn("gen-9");
         StpLogic logic = mock(StpLogic.class);
         SaTerminalInfo ordinary = new SaTerminalInfo().setTokenValue("ordinary").setExtra(SessionRevocationService.AUTH_TYPE, 1);
         SaTerminalInfo special = new SaTerminalInfo().setTokenValue("special").setExtra(SessionRevocationService.AUTH_TYPE, 3);
@@ -182,13 +215,170 @@ class SessionRevocationTest {
         try (MockedStatic<StpAdminUtil> admin = mockStatic(StpAdminUtil.class)) {
             admin.when(StpAdminUtil::getLogic).thenReturn(logic);
             service.revokeAll(List.of(target));
-            verify(logic).logoutByTokenValue("ordinary");
-            verify(logic).logout("S:random:9");
+            // 核对严格顺序：先注销全部普通与特殊终端，再换代，最后驱逐旧代两类缓存
+            InOrder order = inOrder(logic, redis, manager);
+            order.verify(logic).logoutByTokenValue("ordinary");
+            order.verify(logic).logout("S:random:9");
+            order.verify(redis).hashDelete("test:special:9", "S:random:9");
+            order.verify(redis).rotateLoginGeneration(9L);
+            order.verify(manager).clearUserLoginInfo(9L, "gen-9");
+            order.verify(manager).clearUserPermission(9L, "gen-9");
         }
-        verify(redis).hashDelete("test:special:9", "S:random:9");
-        verify(manager).clearUserLoginInfo(9L);
         verify(audit).log(argThat(event -> event.getAuthType().equals(3)
                 && event.getLoginResult().equals(LoginLogResultEnum.FORCE_OUT.getValue())
                 && Integer.valueOf(AuditSourceAppEnum.ADMIN.getValue()).equals(event.getSourceApp())));
+    }
+
+    /**
+     * 验证同一事务多次登记去重且只注册一次提交后同步，回滚时不注销不换代。
+     *
+     * 执行流程：步骤一 -> 启用事务同步，同一事务重复登记相同账号并验证仅注册 1 个回调且回滚零执行 ->
+     * 步骤二 -> 再次启用事务同步，重复登记多个账号并触发 afterCommit ->
+     * 步骤三 -> 验证离线账号仍换代清缓存、每账号仅处理一次。
+     */
+    @Test
+    void afterCommitDeduplicatesWithinTransactionAndSkipsOnRollback() {
+        SessionRevocationService service = new SessionRevocationService();
+        RedisService redis = mock(RedisService.class);
+        LoginManager manager = mock(LoginManager.class);
+        LoginLogService audit = mock(LoginLogService.class);
+        ReflectionTestUtils.setField(service, "redisService", redis);
+        ReflectionTestUtils.setField(service, "loginManager", manager);
+        ReflectionTestUtils.setField(service, "loginLogService", audit);
+
+        UserEntity u1 = UserEntity.builder().id(101L).username("u1").build();
+        UserEntity u2 = UserEntity.builder().id(102L).username("u2").build();
+
+        // 1. 回滚分支：登记两次仅注册一次同步，afterCompletion(ROLLED_BACK) 不注销不换代
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            service.revokeAuthorizationAfterCommit(List.of(u1));
+            service.revokeAuthorizationAfterCommit(List.of(u1, u2));
+            List<TransactionSynchronization> syncs = TransactionSynchronizationManager.getSynchronizations();
+            assertEquals(1, syncs.size());
+            syncs.get(0).afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK);
+            verifyNoInteractions(redis, manager, audit);
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+
+        // 2. 提交分支：离线账号（无任何终端）仍按去重名单各处理一次，执行换代并驱逐旧代两键
+        StpLogic logic = mock(StpLogic.class);
+        when(logic.getTerminalListByLoginId(anyString())).thenReturn(List.of());
+        when(redis.generateRedisKey(anyString(), eq("101"))).thenReturn("special:101");
+        when(redis.generateRedisKey(anyString(), eq("102"))).thenReturn("special:102");
+        when(redis.hashEntries(anyString())).thenReturn(Map.of());
+        when(redis.rotateLoginGeneration(101L)).thenReturn("g-101");
+        when(redis.rotateLoginGeneration(102L)).thenReturn("g-102");
+
+        TransactionSynchronizationManager.initSynchronization();
+        try (MockedStatic<StpAdminUtil> admin = mockStatic(StpAdminUtil.class)) {
+            admin.when(StpAdminUtil::getLogic).thenReturn(logic);
+            service.revokeAuthorizationAfterCommit(List.of(u1, u1));
+            service.revokeAuthorizationAfterCommit(List.of(u1, u2));
+            List<TransactionSynchronization> syncs = TransactionSynchronizationManager.getSynchronizations();
+            assertEquals(1, syncs.size());
+            syncs.get(0).afterCommit();
+            syncs.get(0).afterCompletion(TransactionSynchronization.STATUS_COMMITTED);
+
+            verify(redis, times(1)).rotateLoginGeneration(101L);
+            verify(redis, times(1)).rotateLoginGeneration(102L);
+            verify(manager, times(1)).clearUserLoginInfo(101L, "g-101");
+            verify(manager, times(1)).clearUserPermission(101L, "g-101");
+            verify(manager, times(1)).clearUserLoginInfo(102L, "g-102");
+            verify(manager, times(1)).clearUserPermission(102L, "g-102");
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+    }
+
+    /**
+     * 验证部分注销失败保留特殊索引、两键之一驱逐失败继续驱逐另一键，并统一抛出 30039 返回字符串数组 failedUserIds。
+     *
+     * 执行流程：步骤一 -> 构造 3 个目标账号（账号 1 特殊终端注销失败、账号 2 仅身份键驱逐失败、账号 3 全部成功） ->
+     * 步骤二 -> 调用 revokeAll 断言抛出 30039 且携带去重 failedUserIds=[90071992547409931, 202] ->
+     * 步骤三 -> 验证失败特殊索引未删除、两键均尝试清理、第 3 个账号不受影响，并经 GlobalExceptionHandler 序列化为字符串数组。
+     *
+     * @throws Exception JSON 序列化失败时抛出
+     */
+    @Test
+    void partialRevocationOrEvictionFailurePreservesSpecialIndexAndReturns30039WithStringIds() throws Exception {
+        SessionRevocationService service = new SessionRevocationService();
+        RedisService redis = mock(RedisService.class);
+        LoginManager manager = mock(LoginManager.class);
+        LoginLogService audit = mock(LoginLogService.class);
+        ReflectionTestUtils.setField(service, "redisService", redis);
+        ReflectionTestUtils.setField(service, "loginManager", manager);
+        ReflectionTestUtils.setField(service, "loginLogService", audit);
+
+        long largeUserId = 90071992547409931L;
+        UserEntity u1 = UserEntity.builder().id(largeUserId).username("u1").build();
+        UserEntity u2 = UserEntity.builder().id(202L).username("u2").build();
+        UserEntity u3 = UserEntity.builder().id(203L).username("u3").build();
+
+        long futureEpoch = System.currentTimeMillis() / 1000 + 300;
+        when(redis.generateRedisKey(anyString(), eq(String.valueOf(largeUserId)))).thenReturn("special:u1");
+        when(redis.generateRedisKey(anyString(), eq("202"))).thenReturn("special:202");
+        when(redis.generateRedisKey(anyString(), eq("203"))).thenReturn("special:203");
+        when(redis.hashEntries("special:u1")).thenReturn(Map.of("S:fail:" + largeUserId, futureEpoch));
+        when(redis.hashEntries("special:202")).thenReturn(Map.of());
+        when(redis.hashEntries("special:203")).thenReturn(Map.of());
+        when(redis.rotateLoginGeneration(largeUserId)).thenReturn("g-u1");
+        when(redis.rotateLoginGeneration(202L)).thenReturn("g-202");
+        when(redis.rotateLoginGeneration(203L)).thenReturn("g-203");
+        // u2 身份缓存驱逐失败，仍必须继续驱逐 u2 的权限缓存
+        doThrow(new IllegalStateException("evict login info failed"))
+                .when(manager).clearUserLoginInfo(202L, "g-202");
+
+        StpLogic logic = mock(StpLogic.class);
+        SaTerminalInfo u1Ordinary = new SaTerminalInfo().setTokenValue("t-u1").setExtra(SessionRevocationService.AUTH_TYPE, 1);
+        SaTerminalInfo u3Ordinary = new SaTerminalInfo().setTokenValue("t-u3").setExtra(SessionRevocationService.AUTH_TYPE, 1);
+        when(logic.getTerminalListByLoginId("1:" + largeUserId)).thenReturn(List.of(u1Ordinary));
+        when(logic.getTerminalListByLoginId("1:202")).thenReturn(List.of());
+        when(logic.getTerminalListByLoginId("1:203")).thenReturn(List.of(u3Ordinary));
+        // u1 的特殊终端注销失败，必须保留其特殊索引不删
+        doThrow(new IllegalStateException("special logout failed")).when(logic).logout("S:fail:" + largeUserId);
+
+        BusinessException thrown;
+        try (MockedStatic<StpAdminUtil> admin = mockStatic(StpAdminUtil.class)) {
+            admin.when(StpAdminUtil::getLogic).thenReturn(logic);
+            thrown = assertThrows(BusinessException.class, () -> service.revokeAll(List.of(u1, u2, u3, u1)));
+            // u1 普通端成功注销，特殊端失败但索引保留，仍继续换代清缓存
+            verify(logic).logoutByTokenValue("t-u1");
+            verify(redis, never()).hashDelete("special:u1", "S:fail:" + largeUserId);
+            verify(manager).clearUserLoginInfo(largeUserId, "g-u1");
+            verify(manager).clearUserPermission(largeUserId, "g-u1");
+            // u2 两键之一失败仍继续驱逐另一键
+            verify(manager).clearUserLoginInfo(202L, "g-202");
+            verify(manager).clearUserPermission(202L, "g-202");
+            // u3 不受前面失败影响，完整下线并清理缓存
+            verify(logic).logoutByTokenValue("t-u3");
+            verify(manager).clearUserLoginInfo(203L, "g-203");
+            verify(manager).clearUserPermission(203L, "g-203");
+        }
+
+        assertEquals(UserErrorCode.SESSION_CLEANUP_INCOMPLETE, thrown.getErrorCode());
+        SessionRevocationService.CleanupFailureData data =
+                assertInstanceOf(SessionRevocationService.CleanupFailureData.class, thrown.getData());
+        assertEquals(List.of(largeUserId, 202L), data.failedUserIds());
+
+        // 经 GlobalExceptionHandler 与主 ObjectMapper 序列化后，data.failedUserIds 为去重非空字符串数组
+        GlobalExceptionHandler handler = new GlobalExceptionHandler();
+        ReflectionTestUtils.setField(handler, "systemEnvironment",
+                new SystemEnvironment(false, "di-plus", SystemEnvironmentEnum.TEST));
+        ResponseDTO<?> response = handler.businessExceptionHandler(thrown);
+        Jackson2ObjectMapperBuilder builder = new Jackson2ObjectMapperBuilder();
+        new JsonConfig().customizer().customize(builder);
+        ObjectMapper mapper = builder.build();
+        JsonNode json = mapper.readTree(mapper.writeValueAsString(response));
+        assertFalse(json.get("ok").asBoolean());
+        assertEquals(30039, json.get("code").asInt());
+        JsonNode failedNode = json.get("data").get("failedUserIds");
+        assertTrue(failedNode.isArray());
+        assertEquals(2, failedNode.size());
+        assertTrue(failedNode.get(0).isTextual());
+        assertEquals(String.valueOf(largeUserId), failedNode.get(0).asText());
+        assertTrue(failedNode.get(1).isTextual());
+        assertEquals("202", failedNode.get(1).asText());
     }
 }

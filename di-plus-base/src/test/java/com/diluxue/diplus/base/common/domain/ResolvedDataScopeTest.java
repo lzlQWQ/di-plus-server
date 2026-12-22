@@ -45,6 +45,36 @@ class ResolvedDataScopeTest {
         assertEquals(88L, deptSelfScope.getDepartmentId());
     }
 
+    /**
+     * 验证本人与授权部门并存范围（SELF_OR_DEPARTMENTS）复制不可变部门集合并拒绝非法参数。
+     *
+     * 执行流程：步骤一 -> 构造 SELF_OR_DEPARTMENTS 并修改原集合验证隔离与不可变性 ->
+     * 步骤二 -> 验证空部门、重复部门、非正数部门与附带 departmentId 均被拒绝。
+     */
+    @Test
+    void selfOrDepartmentsCopiesImmutableIdsAndValidatesInvariants() {
+        List<Long> sourceDepartmentIds = new ArrayList<>(List.of(21L, 22L));
+        ResolvedDataScope scope = new ResolvedDataScope(
+                ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS, 7L, sourceDepartmentIds);
+        sourceDepartmentIds.add(23L);
+
+        assertEquals(ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS, scope.getKind());
+        assertEquals(7L, scope.getUserId());
+        assertEquals(List.of(21L, 22L), scope.getDepartmentIds());
+        assertNull(scope.getDepartmentId());
+        List<Long> exposedIds = scope.getDepartmentIds();
+        assertThrows(UnsupportedOperationException.class, () -> exposedIds.add(24L));
+
+        assertThrows(IllegalArgumentException.class,
+                () -> new ResolvedDataScope(ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS, 7L, List.of()));
+        assertThrows(IllegalArgumentException.class,
+                () -> new ResolvedDataScope(ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS, 7L, List.of(21L, 21L)));
+        assertThrows(IllegalArgumentException.class,
+                () -> new ResolvedDataScope(ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS, 7L, List.of(0L)));
+        assertThrows(IllegalArgumentException.class,
+                () -> new ResolvedDataScope(ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS, 7L, List.of(21L), 88L));
+    }
+
     @Test
     void invalidFieldCombinationsAreRejected() {
         assertThrows(IllegalArgumentException.class,

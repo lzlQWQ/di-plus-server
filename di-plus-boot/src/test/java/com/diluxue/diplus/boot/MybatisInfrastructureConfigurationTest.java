@@ -11,6 +11,8 @@ import com.baomidou.mybatisplus.extension.plugins.inner.OptimisticLockerInnerInt
 import com.baomidou.mybatisplus.extension.plugins.inner.PaginationInnerInterceptor;
 import com.diluxue.diplus.base.common.json.typehandler.LongJsonListTypeHandler;
 import com.diluxue.diplus.boot.module.system.role.domain.entity.RoleDataScopeEntity;
+import com.diluxue.diplus.boot.module.system.role.domain.entity.RoleFieldPermissionEntity;
+import com.diluxue.diplus.boot.module.system.user.domain.entity.UserDirectPermissionEntity;
 import org.apache.ibatis.mapping.ResultMapping;
 import com.diluxue.diplus.base.config.MybatisPlusConfig;
 import com.diluxue.diplus.base.handler.MybatisPlusFillHandler;
@@ -145,6 +147,11 @@ class MybatisInfrastructureConfigurationTest {
                                     .getDbConfig().getIdType());
                     // 实际实体的无参主键注解必须继承全局 ASSIGN_ID 策略。
                     assertEquals(IdType.ASSIGN_ID, TableInfoHelper.getTableInfo(RoleDataScopeEntity.class).getIdType());
+                    // 新增授权表实体同样继承全局 ASSIGN_ID 策略并启用逻辑删除元数据。
+                    assertEquals(IdType.ASSIGN_ID, TableInfoHelper.getTableInfo(RoleFieldPermissionEntity.class).getIdType());
+                    assertTrue(TableInfoHelper.getTableInfo(RoleFieldPermissionEntity.class).isWithLogicDelete());
+                    assertEquals(IdType.ASSIGN_ID, TableInfoHelper.getTableInfo(UserDirectPermissionEntity.class).getIdType());
+                    assertTrue(TableInfoHelper.getTableInfo(UserDirectPermissionEntity.class).isWithLogicDelete());
                     // 流水号业务按调用方提供的主键写入，不能被全局策略改为自动生成。
                     assertEquals(IdType.INPUT, TableInfoHelper.getTableInfo(SerialNumberEntity.class).getIdType());
                     // 全局拦截器保持既有的分页组件。
@@ -152,23 +159,46 @@ class MybatisInfrastructureConfigurationTest {
                             sqlSessionFactory.getConfiguration().getInterceptors().stream()
                                     .map(Object::getClass)
                                     .toList());
-                    // 确认生产 XML 中的用户查询已被注册。
+                    // 确认生产 XML 中的用户查询、主体锁和两张授权表语句均已被注册。
                     assertTrue(sqlSessionFactory.getConfiguration().hasStatement(
                             "com.diluxue.diplus.boot.module.system.user.dao.UserDao.queryPage", false));
+                    assertTrue(sqlSessionFactory.getConfiguration().hasStatement(
+                            "com.diluxue.diplus.boot.module.system.user.dao.UserDao.lockTarget", false));
+                    assertTrue(sqlSessionFactory.getConfiguration().hasStatement(
+                            "com.diluxue.diplus.boot.module.system.role.dao.RoleDao.lockById", false));
+                    assertTrue(sqlSessionFactory.getConfiguration().hasStatement(
+                            "com.diluxue.diplus.boot.module.system.role.dao.RoleFieldPermissionDao.listByRoles", false));
+                    assertTrue(sqlSessionFactory.getConfiguration().hasStatement(
+                            "com.diluxue.diplus.boot.module.system.role.dao.RoleFieldPermissionDao.restore", false));
+                    assertTrue(sqlSessionFactory.getConfiguration().hasStatement(
+                            "com.diluxue.diplus.boot.module.system.user.dao.UserDirectPermissionDao.listByUser", false));
+                    assertTrue(sqlSessionFactory.getConfiguration().hasStatement(
+                            "com.diluxue.diplus.boot.module.system.user.dao.UserDirectPermissionDao.restore", false));
+                    assertTrue(sqlSessionFactory.getConfiguration().hasStatement(
+                            "com.diluxue.diplus.boot.module.system.user.dao.UserDirectPermissionDao.listUserIdsByMenus", false));
+                    assertTrue(sqlSessionFactory.getConfiguration().hasStatement(
+                            "com.diluxue.diplus.boot.module.system.user.dao.UserDirectPermissionDao.revokeByMenus", false));
+                    assertTrue(sqlSessionFactory.getConfiguration().hasStatement(
+                            "com.diluxue.diplus.boot.module.system.user.dao.UserDirectPermissionDao.revokeByUsers", false));
                     // 角色自定义查询的部门数组直接使用公共 Long 处理器。
                     assertLongJsonMapping(sqlSessionFactory,
                             "com.diluxue.diplus.boot.module.system.role.dao.RoleDataScopeDao.DataScopeRoleEntity", "departmentIds");
                     // 自动生成的角色实体映射也必须通过框架创建公共处理器。
                     assertLongJsonMapping(sqlSessionFactory,
                             TableInfoHelper.getTableInfo(RoleDataScopeEntity.class).getResultMap(), "departmentIds");
+                    // 个人授权自定义结果映射和自动生成实体映射均须绑定公共 Long 数组处理器。
+                    assertLongJsonMapping(sqlSessionFactory,
+                            "com.diluxue.diplus.boot.module.system.user.dao.UserDirectPermissionDao.UserDirectPermissionResultMap", "departmentIds");
+                    assertLongJsonMapping(sqlSessionFactory,
+                            TableInfoHelper.getTableInfo(UserDirectPermissionEntity.class).getResultMap(), "departmentIds");
                 });
     }
 
     /**
-     * 验证生产结果映射使用公共处理器并保持 Long 元素类型。
+     * 验证生产结果映射使用公共处理器并保持 Long 元素类型，含超过 JavaScript 安全整数的雪花部门 ID 往返。
      *
      * 执行流程：步骤一 -> 从已装配的结果映射定位字段 -> 步骤二 -> 核对处理器类型 ->
-     * 步骤三 -> 解析小整数数组并检查 Long 值；映射缺失或类型不符时使测试失败。
+     * 步骤三 -> 解析小整数数组及两个超过 JavaScript 安全整数的部门 ID 并验证往返精度；映射缺失或类型不符时使测试失败。
      *
      * @param factory 已完成生产 XML 和实体映射加载的会话工厂
      * @param resultMapId 实际结果映射标识
@@ -184,6 +214,12 @@ class MybatisInfrastructureConfigurationTest {
         LongJsonListTypeHandler handler = assertInstanceOf(LongJsonListTypeHandler.class, mapping.getTypeHandler());
         // List 相等性同时验证数组内容与 Long 元素类型。
         assertEquals(List.of(1L, 2L), handler.parse("[1,2]"));
+        // 准备两个超过 JavaScript 安全整数上限（9007199254740991）的部门主键，校验精度不丢失。
+        List<Long> largeDepartmentIds = List.of(9007199254740993L, 9007199254740995L);
+        // 序列化后再反序列化，确认超安全整数数组在 JSON 往返后保持原始 Long 值。
+        String serializedLargeIds = handler.toJson(largeDepartmentIds);
+        assertEquals(largeDepartmentIds, handler.parse(serializedLargeIds));
+        assertEquals(largeDepartmentIds, handler.parse("[9007199254740993,9007199254740995]"));
     }
 
     /**

@@ -25,9 +25,10 @@
         SELECT
         distinct menu.*
         from menu
-        left join role_menu on role_menu.menu_id = menu.id and role_menu.deleted = 0
+        <if test="roleIdList != null and roleIdList.size > 0">
+            inner join role_menu on role_menu.menu_id = menu.id and role_menu.deleted = 0
+        </if>
         <where>
-            role_menu.deleted = 0
             <if test="deleted != null">
                 and menu.deleted = #{deleted}
             </if>
@@ -39,5 +40,33 @@
             </if>
         </where>
         ORDER BY menu.sort ASC
+    </select>
+
+    <select id="lockMenus"
+            resultType="com.diluxue.diplus.boot.module.system.role.domain.entity.RoleMenuEntity">
+        SELECT id, role_id, menu_id, deleted, create_by, create_time, update_by, update_time
+        FROM role_menu
+        WHERE role_id = #{roleId}
+          AND deleted = 0
+        ORDER BY id ASC
+        FOR UPDATE
+    </select>
+
+    <select id="listRoleIdsByMenus" resultType="java.lang.Long">
+        SELECT DISTINCT rm.role_id
+        FROM role_menu rm
+        JOIN role r ON r.id = rm.role_id AND r.deleted = 0
+        WHERE rm.deleted = 0
+        <choose>
+            <when test="menuIds != null and !menuIds.isEmpty()">
+                AND rm.menu_id IN
+                <foreach collection="menuIds" item="menuId" open="(" separator="," close=")">
+                    #{menuId}
+                </foreach>
+            </when>
+            <otherwise>
+                AND 1 = 0
+            </otherwise>
+        </choose>
     </select>
 </mapper>

@@ -13,6 +13,8 @@ import com.diluxue.diplus.boot.module.system.role.domain.dto.RoleUpdateDTO;
 import com.diluxue.diplus.boot.module.system.role.domain.vo.RoleVO;
 import com.diluxue.diplus.boot.module.system.role.service.RoleService;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
+import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
+import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -51,6 +53,8 @@ public class RoleController {
         return ResponseDTO.ok(roleService.addRole(roleAddDTO));
     }
 
+    @RepeatSubmit
+    @OperateLog
     @Operation(summary = "删除角色")
     @DeleteMapping("/{id}")
     @SaCheckPermission(value = "system:role:delete", type = "admin")
@@ -114,7 +118,7 @@ public class RoleController {
      *
      * @return 端点处理结果
      */
-    @SaCheckPermission(value = {"system:role:query", "system:role:add", "system:role:update", "system:role:delete", "system:role:menu:update", "system:role:dataScope:update", "system:role:user:add", "system:role:user:delete", "system:role:user:batch:delete", "system:user:add", "system:user:update"}, mode = SaMode.OR, type = "admin")
+    @SaCheckPermission(value = {"system:role:query", "system:role:add", "system:role:update", "system:role:delete", "system:role:menu:update", "system:role:dataScope:update", "system:role:field:update", "system:role:user:add", "system:role:user:delete", "system:role:user:batch:delete", "system:user:add", "system:user:update"}, mode = SaMode.OR, type = "admin")
     public ResponseDTO<List<RoleVO>> queryList() {
         // 系统授权入口只对可信平台工作人员开放。
         dataScopeResolver.requireAdmin();

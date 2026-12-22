@@ -106,7 +106,13 @@ public enum UserErrorCode implements ErrorCode {
     COUPON_USER_IN_USE(30036, "该券正在订单使用中，请稍后再试"),
 
     /** 持券当前状态不允许执行目标流转操作。 */
-    COUPON_USER_STATUS_INVALID(30037, "当前持券状态不支持该操作");
+    COUPON_USER_STATUS_INVALID(30037, "当前持券状态不支持该操作"),
+
+    /** 授权配置原值已变化，或当前请求处理期间权限代次已过期。 */
+    AUTHORIZATION_CONFLICT(30038, "授权配置或权限状态已变化，请刷新后重新核对"),
+
+    /** 业务写入已提交生效，但部分受影响账号的下线或缓存清理未完成。 */
+    SESSION_CLEANUP_INCOMPLETE(30039, "修改已保存，但部分账号下线或缓存清理未完成");
 
     private final int code;
 

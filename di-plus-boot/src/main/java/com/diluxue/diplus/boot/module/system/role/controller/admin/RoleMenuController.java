@@ -12,6 +12,8 @@ import com.diluxue.diplus.boot.module.system.role.domain.dto.RoleMenuUpdateDTO;
 import com.diluxue.diplus.boot.module.system.role.domain.vo.RoleMenuTreeVO;
 import com.diluxue.diplus.boot.module.system.role.service.RoleMenuService;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
+import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
+import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
 import org.springframework.web.bind.annotation.*;
 
 /**
@@ -20,6 +22,7 @@ import org.springframework.web.bind.annotation.*;
  * @author lzl
  * @date 2026-08-19
  */
+@OperateLog
 @RestController
 @Tag(name = AdminSwaggerTagConst.System.SYSTEM_ROLE_MENU)
 @RequestMapping("/admin/role/menu")
@@ -30,6 +33,7 @@ public class RoleMenuController {
     @Resource
     private RoleMenuService roleMenuService;
 
+    @RepeatSubmit
     @Operation(summary = "更新角色权限")
     @PutMapping
     @SaCheckPermission(value = "system:role:menu:update", type = "admin")

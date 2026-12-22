@@ -1,19 +1,26 @@
 package com.diluxue.diplus.boot.module.system.department.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.util.BeanUtil;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.department.dao.DepartmentDao;
 import com.diluxue.diplus.boot.module.system.department.domain.dto.DepartmentCreateDTO;
 import com.diluxue.diplus.boot.module.system.department.domain.dto.DepartmentUpdateDTO;
 import com.diluxue.diplus.boot.module.system.department.domain.entity.DepartmentEntity;
+import com.diluxue.diplus.boot.module.system.department.domain.vo.DepartmentOptionVO;
 import com.diluxue.diplus.boot.module.system.department.domain.vo.DepartmentTreeVO;
 import com.diluxue.diplus.boot.module.system.department.domain.vo.DepartmentVO;
 import com.diluxue.diplus.boot.module.system.department.service.DepartmentService;
+import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.collections4.CollectionUtils;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayDeque;
@@ -43,22 +50,113 @@ public class DepartmentServiceImpl extends ServiceImpl<DepartmentDao, Department
     /** 顶级部门父主键常量。 */
     public static final long ROOT_PARENT_ID = 0L;
 
+    @Resource
+    @Lazy
+    private DataScopeResolver dataScopeResolver;
+
+    /**
+     * 查询部门管理树，部门列表不变，负责人姓名按员工数据范围在左连接条件中过滤。
+     *
+     * 执行流程：步骤一 -> 解析当前操作者的员工数据范围 ->
+     * 步骤二 -> 调用持久层查询全部部门并按范围关联负责人姓名 ->
+     * 步骤三 -> 组装部门管理树返回。
+     *
+     * @return 部门管理树列表
+     */
     @Override
     public List<DepartmentTreeVO> queryTree() {
-        List<DepartmentVO> all = super.baseMapper.listAll();
+        // 解析用户管理数据权限范围，用于限定部门负责人姓名左连接匹配条件
+        ResolvedDataScope dataScope = dataScopeResolver.resolve(DataScopeTypeEnum.USER);
+        // 查询全部未删除部门，仅范围内负责人带出 managerName
+        List<DepartmentVO> all = super.baseMapper.listAll(dataScope);
+        // 保持原顺序构建管理树返回
         return buildTree(all);
     }
 
+    /**
+     * 查询全部部门平铺列表，负责人姓名按员工数据范围在左连接条件中过滤。
+     *
+     * 执行流程：步骤一 -> 解析当前操作者的员工数据范围 ->
+     * 步骤二 -> 调用持久层按范围查询全部部门返回。
+     *
+     * @return 全部未删除部门平铺视图列表
+     */
     @Override
     public List<DepartmentVO> queryList() {
-        return super.baseMapper.listAll();
+        // 解析用户管理数据权限范围，用于限定负责人姓名左连接条件
+        ResolvedDataScope dataScope = dataScopeResolver.resolve(DataScopeTypeEnum.USER);
+        // 查询全部部门并保留负责人主键关联
+        return super.baseMapper.listAll(dataScope);
     }
 
+    /**
+     * 单表查询全部未删除部门并按原顺序组装不含负责人资料的精简树选项。
+     *
+     * 执行流程：步骤一 -> 使用单表最小字段查询按 sort 与 id 升序读取全部未删除部门 ->
+     * 步骤二 -> 空集合返回空列表 ->
+     * 步骤三 -> 构造仅含 id、departmentName、children 的精简节点并挂载父子层级，叶子固定为空列表。
+     *
+     * @return 部门精简选项树列表
+     */
+    @Override
+    public List<DepartmentOptionVO> queryOptions() {
+        // 仅查询构建部门精简选项树所需的最小字段集合，不关联员工表
+        LambdaQueryWrapper<DepartmentEntity> queryWrapper = Wrappers.lambdaQuery(DepartmentEntity.class)
+                .select(DepartmentEntity::getId, DepartmentEntity::getDepartmentName, DepartmentEntity::getParentId)
+                .orderByAsc(DepartmentEntity::getSort, DepartmentEntity::getId);
+        // 单表查询全部未删除部门并保持与管理树一致的排序顺序
+        List<DepartmentEntity> departments = super.baseMapper.selectList(queryWrapper);
+        if (CollectionUtils.isEmpty(departments)) {
+            return List.of();
+        }
+        // 按原排序顺序索引全部精简选项节点，供后续父子关系挂载
+        Map<Long, DepartmentOptionVO> nodeMap = new LinkedHashMap<>(departments.size());
+        // 记录每个节点对应的上级部门主键，避免在对外 VO 中暴露 parentId
+        Map<Long, Long> parentIdMap = new HashMap<>(departments.size());
+        for (DepartmentEntity department : departments) {
+            // 构造不含负责人与审计信息的精简部门节点，叶子节点默认初始化空集合
+            DepartmentOptionVO option = new DepartmentOptionVO();
+            option.setId(department.getId());
+            option.setDepartmentName(department.getDepartmentName());
+            option.setChildren(new ArrayList<>());
+            nodeMap.put(department.getId(), option);
+            parentIdMap.put(department.getId(), department.getParentId());
+        }
+        // 收集顶级部门节点列表并按原顺序挂载下级子部门
+        List<DepartmentOptionVO> roots = new ArrayList<>();
+        for (DepartmentOptionVO node : nodeMap.values()) {
+            // 获取当前节点的上级部门主键以判断其属于根节点还是子部门
+            Long parentId = parentIdMap.get(node.getId());
+            DepartmentOptionVO parent = parentId == null || parentId == ROOT_PARENT_ID ? null : nodeMap.get(parentId);
+            if (parent == null) {
+                roots.add(node);
+            } else {
+                parent.getChildren().add(node);
+            }
+        }
+        return roots;
+    }
+
+    /**
+     * 查询单个部门详情，负责人姓名按员工数据范围在左连接条件中过滤。
+     *
+     * 执行流程：步骤一 -> 解析当前操作者的员工数据范围 ->
+     * 步骤二 -> 调用持久层按主键与范围查询部门详情 ->
+     * 步骤三 -> 不存在时记录错误日志并抛出 DATA_NOT_EXIST，存在则返回详情。
+     *
+     * @param id 目标部门主键标识
+     * @return 部门详情视图
+     */
     @Override
     public DepartmentVO queryDetail(Long id) {
-        DepartmentVO detail = super.baseMapper.selectDetailById(id);
+        // 解析用户管理数据权限范围，用于限定详情中负责人姓名左连接匹配条件
+        ResolvedDataScope dataScope = dataScopeResolver.resolve(DataScopeTypeEnum.USER);
+        // 按主键查询部门详情，范围内负责人方返回姓名
+        DepartmentVO detail = super.baseMapper.selectDetailById(id, dataScope);
         if (detail == null) {
-            throw new BusinessException(UserErrorCode.DATA_NOT_EXIST, "部门不存在");
+            BusinessException exception = new BusinessException(UserErrorCode.DATA_NOT_EXIST, "部门不存在");
+            log.error("部门管理 - 查询部门详情不存在, departmentId: {}", id, exception);
+            throw exception;
         }
         return detail;
     }

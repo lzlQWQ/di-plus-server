@@ -14,16 +14,19 @@ import com.diluxue.diplus.base.common.constant.RequestHeaderConst;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
 import com.diluxue.diplus.base.common.domain.SystemEnvironment;
+import com.diluxue.diplus.base.common.domain.UserPermission;
 import com.diluxue.diplus.base.common.enumeration.SystemEnvironmentEnum;
 import com.diluxue.diplus.base.common.enumeration.UserTypeEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.util.BeanUtil;
 import com.diluxue.diplus.base.common.util.DateUtil;
 import com.diluxue.diplus.base.common.util.EnumUtil;
+import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.constant.LoginDeviceEnum;
 import com.diluxue.diplus.base.constant.RedisKeyConst;
 import com.diluxue.diplus.base.module.support.apiencrypt.service.ApiEncryptService;
 import com.diluxue.diplus.base.module.support.audit.context.AuditSourceAppEnum;
+import com.diluxue.diplus.base.module.support.audit.web.AuditErrorMarker;
 import com.diluxue.diplus.base.module.support.captcha.CaptchaService;
 import com.diluxue.diplus.base.module.support.captcha.domain.CaptchaVO;
 import com.diluxue.diplus.base.module.support.captcha.domain.dto.CaptchaDTO;
@@ -46,9 +49,6 @@ import com.diluxue.diplus.boot.module.system.login.domain.LoginResultVO;
 import com.diluxue.diplus.boot.module.system.login.domain.dto.LoginDTO;
 import com.diluxue.diplus.boot.module.system.login.manager.LoginManager;
 import com.diluxue.diplus.boot.module.system.menu.domain.vo.MenuVO;
-import com.diluxue.diplus.boot.module.system.role.domain.vo.RoleVO;
-import com.diluxue.diplus.boot.module.system.role.service.RoleMenuService;
-import com.diluxue.diplus.boot.module.system.role.service.UserRoleService;
 import com.diluxue.diplus.boot.module.system.user.domain.entity.UserEntity;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import jakarta.annotation.Resource;
@@ -57,13 +57,14 @@ import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Service;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Objects;
 
 /**
- * 管理端凭据验证、会话签发和登录审计服务。
+ * 管理端凭据验证、会话签发、代次隔离复核与登录审计服务。
  *
  * @author lzl
  * @since 2026/12/18
@@ -72,8 +73,14 @@ import java.util.Objects;
 @Service
 public class LoginService implements StpInterface {
 
+    /** 万能密码特殊会话标识前缀。 */
     private static final String SPECIAL_PREFIX = "S:";
+
+    /** 管理端 Sa-Token 鉴权体系标识。 */
     private static final String ADMIN_LOGIN_TYPE = "admin";
+
+    /** 当前请求线程绑定的会话令牌与固定缓存代次，随请求结束或异常清理。 */
+    private static final ThreadLocal<RequestSessionState> CURRENT_SESSION = new ThreadLocal<>();
 
     @Resource
     private UserService userService;
@@ -85,10 +92,6 @@ public class LoginService implements StpInterface {
     private ConfigService configService;
     @Resource
     private LoginLogService loginLogService;
-    @Resource
-    private UserRoleService userRoleService;
-    @Resource
-    private RoleMenuService roleMenuService;
     @Resource
     private SecurityLoginService securityLoginService;
     @Resource
@@ -184,13 +187,19 @@ public class LoginService implements StpInterface {
         }
         String issued = null;
         try {
+            // 签发会话前固定本次登录归属的缓存代次，确保迟到的覆盖写入不会污染之后换代产生的新缓存
+            String generation = redisService.getOrInitLoginGeneration(account.getId());
+            // 签发普通或特殊登录会话并取得本次令牌值
             StpAdminUtil.getLogic().login(loginId, parameter);
             issued = StpAdminUtil.getLogic().getTokenValue();
             if (special) {
+                // 登记万能密码特殊会话索引，便于后续强制下线时精确回收
                 sessionRevocationService.registerSpecial(account.getId(), loginId);
             } else {
+                // 普通登录成功后立即消费邮箱验证码
                 deleteEmailCode(account.getId());
             }
+            // 签发后重读数据库最新账号并复核状态与普通登录凭据未被并发修改
             UserEntity current = userService.getById(account.getId());
             if (!available(current)) {
                 throw new BusinessException(UserErrorCode.USER_STATUS_ERROR);
@@ -198,9 +207,15 @@ public class LoginService implements StpInterface {
             if (!special) {
                 requireUnchangedPassword(current, verifiedPassword, verifiedUserUid);
             }
-            LoginResultVO result = getLoginResult(loginManager.loadLoginInfo(current), issued);
+            // 使用签发前固定的同一代次经 Spring 代理覆盖身份与权限两类缓存
+            AdminRequestUser loginUser = loginManager.loadLoginInfo(current, generation);
+            UserPermission permissions = loginManager.loadUserPermission(account.getId(), generation);
+            // 复用同一份实时合并权限组装登录菜单与字段授权响应，不再重复查库
+            LoginResultVO result = getLoginResult(loginUser, issued, permissions);
             result.setToken(issued);
-            loginManager.loadUserPermission(account.getId());
+            // 交付登录结果前复查本次令牌是否仍有效以及代次是否未跨代，异常或跨代时统一走 cleanupIssued 回收本次会话
+            verifyIssuedBeforeDelivery(account.getId(), loginId, issued, generation);
+            // 复核全部通过后再清除失败计数并记录成功登录审计
             securityLoginService.removeLoginFail(account.getId(), UserTypeEnum.ADMIN_USER);
             audit.setLoginResult(LoginLogResultEnum.LOGIN_SUCCESS.getValue());
             audit.setRemark(special ? "万能密码登录：实际使用者未单独核验" : "");
@@ -212,7 +227,7 @@ public class LoginService implements StpInterface {
             audit.setFailureCode("ADMIN_SESSION_FAILED");
             audit.setRemark("管理会话建立失败");
             loginLogService.log(audit);
-            log.error("管理登录 - 会话建立失败, userId: {}", account.getId());
+            log.error("管理登录 - 会话建立失败, userId: {}", account.getId(), failure);
             throw failure;
         }
     }
@@ -274,11 +289,80 @@ public class LoginService implements StpInterface {
         return ResponseDTO.error(code, message);
     }
 
+    /**
+     * 交付登录结果前复核已签发令牌有效性与账号缓存代次一致性。
+     *
+     * 执行流程：步骤一 -> 校验令牌仍指向当前 loginId，失效时抛出 30007 ->
+     * 步骤二 -> 重读当前生效缓存代次并与签发前固定代次比对，跨代时抛出 30038。
+     *
+     * @param userId     登录账号主键
+     * @param loginId    本次登录对应的 Sa-Token loginId
+     * @param token      本次签发的会话令牌
+     * @param generation 签发前固定的缓存代次
+     */
+    private void verifyIssuedBeforeDelivery(Long userId, String loginId, String token, String generation) {
+        // 核实本次签发令牌未被并发撤权或强制下线回收
+        Object activeLoginId = StpAdminUtil.getLogic().getLoginIdByToken(token);
+        if (activeLoginId == null || !loginId.equals(activeLoginId.toString())) {
+            BusinessException exception = new BusinessException(UserErrorCode.LOGIN_STATE_INVALID, "登录会话已失效，请重新登录");
+            log.error("管理登录 - 交付前令牌已失效, userId: {}", userId, exception);
+            throw exception;
+        }
+        // 核实登录期间未发生缓存换代，防止交付撤权前的旧权限结果
+        String latestGeneration = redisService.getOrInitLoginGeneration(userId);
+        if (!generation.equals(latestGeneration)) {
+            BusinessException exception = new BusinessException(UserErrorCode.AUTHORIZATION_CONFLICT, "账号授权状态已变更，请重新登录");
+            log.error("管理登录 - 交付前缓存代次已变更, userId: {}", userId, exception);
+            throw exception;
+        }
+    }
+
+    /**
+     * 基于当前请求上下文权限组装登录结果视图，供 {@code GET /admin/login} 复用当前请求权限。
+     *
+     * 执行流程：步骤一 -> 优先从当前请求上下文读取已固定的有效权限 ->
+     * 步骤二 -> 若当前请求未绑定权限来源则按当前代次经代理读取同代权限缓存 ->
+     * 步骤三 -> 委托三参重载组装完整登录结果返回。
+     *
+     * @param user  当前登录员工身份视图
+     * @param token 当前会话令牌
+     * @return 包含菜单列表与字段授权列表的登录结果视图
+     */
     public LoginResultVO getLoginResult(AdminRequestUser user, String token) {
+        // 优先复用拦截器为本次请求绑定的有效权限快照，避免同一请求跨代或重复查询
+        UserPermission permissions = RequestUtil.getUserPermission();
+        if (permissions == null) {
+            String generation = redisService.getOrInitLoginGeneration(user.getUserId());
+            permissions = loginManager.getUserPermission(user.getUserId(), generation);
+        }
+        return getLoginResult(user, token, permissions);
+    }
+
+    /**
+     * 基于指定有效权限快照组装登录结果视图（菜单、字段授权、上次登录记录、改密提示与有效期）。
+     *
+     * 执行流程：步骤一 -> 复制用户身份属性 ->
+     * 步骤二 -> 通过 loginManager.buildLoginMenus 基于同一份权限构建登录菜单，不再二次查角色菜单 ->
+     * 步骤三 -> 写入字段授权列表（无授权统一返回空列表 []） ->
+     * 步骤四 -> 补齐上次登录信息、改密提示与令牌剩余有效期后返回。
+     *
+     * @param user        登录员工身份视图
+     * @param token       当前会话令牌
+     * @param permissions 已合并的有效权限快照
+     * @return 组装完成的登录结果视图
+     */
+    public LoginResultVO getLoginResult(AdminRequestUser user, String token, UserPermission permissions) {
+        // 复制用户基础身份信息作为登录结果载体
         LoginResultVO result = BeanUtil.copy(user, LoginResultVO.class);
-        List<RoleVO> roles = userRoleService.getRoleIdList(user.getUserId());
-        List<MenuVO> menus = roleMenuService.getMenuList(roles.stream().map(RoleVO::getId).toList(), user.getAdministratorFlag());
+        // 由同一份有效权限生成菜单列表并按需补齐导航目录
+        List<MenuVO> menus = loginManager.buildLoginMenus(permissions);
         result.setMenuList(menus);
+        // 复制字段查看与修改授权，无授权统一返回空列表 []
+        List<UserPermission.FieldGrant> fieldPermissions = permissions == null || permissions.getFieldPermissions() == null
+                ? new ArrayList<>()
+                : new ArrayList<>(permissions.getFieldPermissions());
+        result.setFieldPermissions(fieldPermissions);
+        // 查询上次成功登录记录以展示安全提示
         LoginLogVO last = loginLogService.queryLastByUserId(user.getUserId(), UserTypeEnum.ADMIN_USER, LoginLogResultEnum.LOGIN_SUCCESS);
         if (last != null) {
             result.setLastLoginIp(last.getLoginIp());
@@ -286,27 +370,140 @@ public class LoginService implements StpInterface {
             result.setLastLoginTime(last.getCreateTime());
             result.setLastLoginUserAgent(last.getUserAgent());
         }
+        // 万能密码特殊会话不强制触发改密拦截
         Object id = StpAdminUtil.getLogic().getLoginIdByToken(token);
         result.setNeedUpdatePwdFlag(id != null && id.toString().startsWith(SPECIAL_PREFIX)
                 ? false
                 : protectPasswordService.checkNeedChangePassword(user.getUserType().getValue(), user.getUserId()));
+        // 查询当前令牌剩余有效秒数
         result.setExpiresIn(StpAdminUtil.getLogic().getTokenTimeout(token));
         return result;
     }
 
+    /**
+     * 校验当前会话归属账号、固定本次请求缓存代次、读取真实账号与同代身份缓存并绑定延迟权限来源。
+     *
+     * 执行流程：步骤一 -> 解析 loginId 取得账号主键 ->
+     * 步骤二 -> 先向 Redis 固定本次请求缓存代次（早于后续数据库与缓存读取） ->
+     * 步骤三 -> 查询数据库真实账号核实存在且启用 ->
+     * 步骤四 -> 按固定代次读取同代身份缓存并复制独立请求副本写入 IP 与 UA ->
+     * 步骤五 -> 登记当前线程会话状态并向 RequestUtil 绑定同代延迟权限来源后返回。
+     *
+     * @param loginId 当前会话的 Sa-Token loginId
+     * @param request 当前 HTTP 请求对象
+     * @return 填充了请求 IP 与 UA 的管理端请求用户身份；无法解析账号主键时返回 {@code null}
+     */
     public AdminRequestUser getLoginUser(String loginId, HttpServletRequest request) {
         Long id = getUserIdByLoginId(loginId);
         if (id == null) {
             return null;
         }
+        // 读取当前请求实际使用的会话令牌用于后续复核
+        String token = StpAdminUtil.getLogic().getTokenValue();
+        // 先固定缓存代次，再读取数据库账号与同代缓存，杜绝使用早于代次的快照
+        String generation = redisService.getOrInitLoginGeneration(id);
+        // 核实数据库中账号真实存在、未删除且未禁用，防止缓存复活已失效账号
         UserEntity account = userService.getById(id);
-        if (account == null || !available(account)) {
+        if (!available(account)) {
             throw new BusinessException(UserErrorCode.USER_STATUS_ERROR);
         }
-        AdminRequestUser user = BeanUtil.copy(loginManager.loadLoginInfo(account), AdminRequestUser.class);
+        // 经 Spring 代理按固定代次读取或回填本代身份缓存
+        AdminRequestUser cached = loginManager.getRequestAdminUser(id, generation);
+        if (cached == null) {
+            throw new BusinessException(UserErrorCode.USER_STATUS_ERROR);
+        }
+        // 复制独立副本承载当前请求的 IP 与 User-Agent，避免污染共享缓存实例
+        AdminRequestUser user = BeanUtil.copy(cached, AdminRequestUser.class);
+        user.setAdministratorFlag(Boolean.TRUE.equals(account.getAdministratorFlag()));
+        user.setDisabledFlag(Boolean.TRUE.equals(account.getDisabledFlag()));
         user.setIp(JakartaServletUtil.getClientIP(request));
         user.setUserAgent(JakartaServletUtil.getHeaderIgnoreCase(request, RequestHeaderConst.USER_AGENT));
+        // 记录当前线程会话令牌与固定代次供鉴权复核、锁后复核与输出前复核使用
+        CURRENT_SESSION.set(new RequestSessionState(id, loginId, token, generation));
+        // 绑定同代延迟权限来源，同一请求内按需加载一次并复用
+        RequestUtil.setPermissionSource(() -> loginManager.getUserPermission(id, generation));
         return user;
+    }
+
+    /**
+     * 在鉴权进入业务方法前复核本次会话：令牌失效立即抛出 30007；若令牌仍有效且仅缓存代次变化返回 false 提示拦截器按新代重算。
+     *
+     * 执行流程：步骤一 -> 读取当前线程会话状态，无状态时直接放行 ->
+     * 步骤二 -> 验证本次令牌仍归属原 loginId，失效则标记认证错误并抛出 30007 ->
+     * 步骤三 -> 读取最新缓存代次并与固定代次比对，一致返回 true，仅换代返回 false。
+     *
+     * @return {@code true} 表示令牌与代次均未变化可进入业务，{@code false} 表示仅发生换代需按新代重新核实
+     */
+    public boolean verifySessionBeforeBusiness() {
+        RequestSessionState state = CURRENT_SESSION.get();
+        if (state == null) {
+            return true;
+        }
+        // 先核实令牌是否仍有效，令牌失效必须直接拒绝不得重算放行
+        verifyTokenStillActive(state);
+        // 再核实缓存代次是否发生变化
+        String latestGeneration = redisService.getOrInitLoginGeneration(state.userId());
+        return state.generation().equals(latestGeneration);
+    }
+
+    /**
+     * 复核当前已进入业务处理的请求会话（用于锁后首次变更前、受控读取输出前及受控导出前）。
+     *
+     * 执行流程：步骤一 -> 读取当前线程会话状态，未绑定管理端会话时直接返回 ->
+     * 步骤二 -> 复核本次令牌仍有效，失效时标记认证错误并抛出 30007 ->
+     * 步骤三 -> 复核缓存代次未跨代，跨代时标记业务冲突并抛出 30038 以丢弃读结果或回滚未提交修改。
+     */
+    public void verifyCurrentSession() {
+        RequestSessionState state = CURRENT_SESSION.get();
+        if (state == null) {
+            return;
+        }
+        // 令牌已被撤销或失效时立即返回 30007
+        verifyTokenStillActive(state);
+        // 已经开始业务或准备输出后发现跨代无法安全重算，按 30038 丢弃结果或回滚未提交修改
+        String latestGeneration = redisService.getOrInitLoginGeneration(state.userId());
+        if (!state.generation().equals(latestGeneration)) {
+            AuditErrorMarker.markCurrent(AuditErrorMarker.BUSINESS_REJECTION, AuditErrorMarker.WARN);
+            BusinessException exception = new BusinessException(
+                    UserErrorCode.AUTHORIZATION_CONFLICT,
+                    "当前账号授权已变更，请刷新后重试"
+            );
+            log.error("会话复核 - 请求跨越缓存代次, userId: {}", state.userId(), exception);
+            throw exception;
+        }
+    }
+
+    /**
+     * 清理当前线程绑定的请求会话与代次状态，防止线程池复用造成跨请求泄漏。
+     *
+     * 执行流程：步骤一 -> 移除 CURRENT_SESSION 线程变量。
+     */
+    public void clearCurrentSession() {
+        CURRENT_SESSION.remove();
+    }
+
+    /**
+     * 校验指定会话状态记录的令牌是否仍然有效且归属同一 loginId。
+     *
+     * 执行流程：步骤一 -> 若令牌非空则向 Sa-Token 查询令牌当前归属 ->
+     * 步骤二 -> 令牌失效或归属不匹配时标记认证错误并抛出 30007。
+     *
+     * @param state 当前请求会话状态
+     */
+    private void verifyTokenStillActive(RequestSessionState state) {
+        if (StringUtils.isBlank(state.token())) {
+            return;
+        }
+        Object activeLoginId = StpAdminUtil.getLogic().getLoginIdByToken(state.token());
+        if (activeLoginId == null || !state.loginId().equals(activeLoginId.toString())) {
+            AuditErrorMarker.markCurrent(AuditErrorMarker.AUTHENTICATION, AuditErrorMarker.WARN);
+            BusinessException exception = new BusinessException(
+                    UserErrorCode.LOGIN_STATE_INVALID,
+                    "登录状态已失效，请重新登录"
+            );
+            log.error("会话复核 - 令牌已失效, userId: {}", state.userId(), exception);
+            throw exception;
+        }
     }
 
     Long getUserIdByLoginId(String loginId) {
@@ -361,11 +558,15 @@ public class LoginService implements StpInterface {
             return Collections.emptyList();
         }
         Long userId = getUserIdByLoginId(id.toString());
-        UserEntity account = userId == null ? null : userService.getById(userId);
-        if (!available(account)) {
+        if (userId == null) {
             return Collections.emptyList();
         }
-        return loginManager.getUserPermission(userId).getPermissionList();
+        // 仅当查询对象为当前请求认证账号时复用本次请求已固定的权限来源，避免跨账号串用
+        UserPermission permission = resolvePermissionForSaToken(userId);
+        if (permission == null || permission.getPermissionList() == null) {
+            return Collections.emptyList();
+        }
+        return permission.getPermissionList();
     }
 
     @Override
@@ -374,11 +575,41 @@ public class LoginService implements StpInterface {
             return Collections.emptyList();
         }
         Long userId = getUserIdByLoginId(id.toString());
-        UserEntity account = userId == null ? null : userService.getById(userId);
-        if (!available(account)) {
+        if (userId == null) {
             return Collections.emptyList();
         }
-        return loginManager.getUserPermission(userId).getRoleList();
+        // 仅当查询对象为当前请求认证账号时复用本次请求已固定的权限来源，其他账号单独按其最新代次读取
+        UserPermission permission = resolvePermissionForSaToken(userId);
+        if (permission == null || permission.getRoleList() == null) {
+            return Collections.emptyList();
+        }
+        return permission.getRoleList();
+    }
+
+    /**
+     * 为 Sa-Token 权限与角色查询解析目标账号有效权限：当前账号复用请求上下文，其他账号按其自身代次独立读取。
+     *
+     * 执行流程：步骤一 -> 判断目标 userId 是否与当前请求认证用户一致，一致且已绑定权限源时直接复用 RequestUtil.getUserPermission ->
+     * 步骤二 -> 其他账号先核实数据库账号有效，再固定该目标账号当前代次并经代理读取同代权限缓存。
+     *
+     * @param userId 目标账号主键
+     * @return 有效权限快照；非当前账号且账号不可用时返回 {@code null}
+     */
+    private UserPermission resolvePermissionForSaToken(Long userId) {
+        RequestSessionState currentSession = CURRENT_SESSION.get();
+        if (currentSession != null
+                && userId.equals(currentSession.userId())
+                && userId.equals(RequestUtil.getRequestUserId())) {
+            // 当前请求账号直接复用已绑定到同一代次的请求级权限快照
+            return RequestUtil.getUserPermission();
+        }
+        // 非当前请求账号先核实真实账号状态，再按该账号当前代次独立读取权限
+        UserEntity account = userService.getById(userId);
+        if (!available(account)) {
+            return null;
+        }
+        String generation = redisService.getOrInitLoginGeneration(userId);
+        return loginManager.getUserPermission(userId, generation);
     }
 
     public ResponseDTO<String> sendEmailCode(String username) {
@@ -428,8 +659,56 @@ public class LoginService implements StpInterface {
         redisService.delete(redisService.generateRedisKey(RedisKeyConst.Support.LOGIN_VERIFICATION_CODE, id.toString()));
     }
 
+    /**
+     * 先原子换代再驱逐指定账号旧代身份与权限两类缓存键，使其他仍有效终端下次读取最新代次。
+     *
+     * 执行流程：步骤一 -> 账号标识为空时直接返回 ->
+     * 步骤二 -> 原子置换账号缓存代次并取回旧代次 ->
+     * 步骤三 -> 旧代次存在时分别驱逐旧代身份与权限缓存键，任一失败仍继续清理另一键并最终上抛异常。
+     *
+     * @param id 目标账号主键
+     */
     public void clearLoginUserCache(Long id) {
-        loginManager.clearUserPermission(id);
-        loginManager.clearUserLoginInfo(id);
+        if (id == null) {
+            return;
+        }
+        // 先换代后删旧键，确保在途旧请求晚写也无法污染新代
+        String previousGeneration = redisService.rotateLoginGeneration(id);
+        if (StringUtils.isBlank(previousGeneration)) {
+            return;
+        }
+        RuntimeException failure = null;
+        try {
+            // 驱逐旧代登录身份缓存键
+            loginManager.clearUserLoginInfo(id, previousGeneration);
+        } catch (RuntimeException exception) {
+            log.error("登录缓存 - 驱逐旧代身份缓存失败, userId: {}", id, exception);
+            failure = exception;
+        }
+        try {
+            // 即使身份缓存驱逐失败，仍继续驱逐旧代权限缓存键
+            loginManager.clearUserPermission(id, previousGeneration);
+        } catch (RuntimeException exception) {
+            log.error("登录缓存 - 驱逐旧代权限缓存失败, userId: {}", id, exception);
+            if (failure == null) {
+                failure = exception;
+            } else {
+                failure.addSuppressed(exception);
+            }
+        }
+        if (failure != null) {
+            throw failure;
+        }
+    }
+
+    /**
+     * 单次已认证管理端请求绑定的会话令牌与固定缓存代次快照。
+     *
+     * @param userId     当前认证员工主键
+     * @param loginId    当前会话对应的 Sa-Token loginId
+     * @param token      当前请求实际携带的会话令牌
+     * @param generation 鉴权开始时固定的缓存代次
+     */
+    private record RequestSessionState(Long userId, String loginId, String token, String generation) {
     }
 }

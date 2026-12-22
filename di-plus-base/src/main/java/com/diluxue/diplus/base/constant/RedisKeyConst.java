@@ -12,6 +12,9 @@ public class RedisKeyConst {
     /** 管理员特殊会话索引；业务键为真实账号标识。 */
     public static final String SPECIAL_SESSIONS = "auth:admin:special-sessions:";
 
+    /** 账号登录缓存代次键前缀，完整形态为 {项目}:{环境}:login-generation:{id}。 */
+    public static final String LOGIN_GENERATION = "login-generation:";
+
     public static final String SEPARATOR = ":";
 
     public static class Support {

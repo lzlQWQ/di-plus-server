@@ -8,6 +8,7 @@ import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.diluxue.diplus.base.common.domain.EnableStatusUpdateDTO;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.PageResult;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.domain.SelectOptionVO;
 import com.diluxue.diplus.base.common.enumeration.DeletedEnum;
 import com.diluxue.diplus.base.common.enumeration.EnableStatusEnum;
@@ -16,6 +17,7 @@ import com.diluxue.diplus.base.common.util.PageUtil;
 import com.diluxue.diplus.base.module.support.datachangelog.annotation.DataChangeAudit;
 import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogActionEnum;
 import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.user.domain.entity.UserEntity;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
@@ -303,11 +305,11 @@ public class UserGroupServiceImpl extends ServiceImpl<UserGroupDao, UserGroupEnt
     }
 
     /**
-     * 分页查询指定用户分组内的成员列表并对真实姓名与手机号脱敏。
+     * 按员工数据范围分页查询指定用户分组内的成员列表并对真实姓名与手机号脱敏。
      *
-     * 执行流程：步骤一 -> 校验当前操作人为平台工作人员并核验目标分组存在 ->
+     * 执行流程：步骤一 -> 解析当前操作者的员工数据范围（同时核实真实管理端身份）并核验目标分组存在 ->
      * 步骤二 -> 清理可选检索关键词的首尾空白 ->
-     * 步骤三 -> 调用成员持久层执行联表分页查询 ->
+     * 步骤三 -> 调用成员持久层在员工别名 u 上限定范围执行分页查询 ->
      * 步骤四 -> 对结果中的真实姓名与手机号逐条脱敏并封装分页结果返回。
      *
      * @param groupId  目标用户分组主键
@@ -316,16 +318,16 @@ public class UserGroupServiceImpl extends ServiceImpl<UserGroupDao, UserGroupEnt
      */
     @Override
     public PageResult<UserGroupMemberVO> queryMemberPage(Long groupId, UserGroupMemberQueryDTO queryDTO) {
-        // 仅允许平台工作人员查询分组成员
-        dataScopeResolver.requireAdmin();
+        // 解析用户管理数据权限范围并校验当前操作者有效身份
+        ResolvedDataScope dataScope = dataScopeResolver.resolve(DataScopeTypeEnum.USER);
         // 核验目标分组存在
         requireGroupExists(groupId);
         // 标准化可选检索关键词
         queryDTO.setKeywords(normalizeOptionalText(queryDTO.getKeywords()));
         // 转换分页参数为 MyBatis-Plus 分页对象
         Page<UserGroupMemberVO> page = PageUtil.convert2PageQuery(queryDTO);
-        // 执行分组成员联表分页查询
-        List<UserGroupMemberVO> records = userGroupMemberDao.selectMemberPage(page, groupId, queryDTO);
+        // 执行限定员工数据范围的分组成员联表分页查询
+        List<UserGroupMemberVO> records = userGroupMemberDao.selectMemberPage(page, groupId, queryDTO, dataScope);
         // 按安全规范对成员真实姓名与手机号进行响应脱敏
         maskMemberRecords(records);
         // 封装统一分页结果返回

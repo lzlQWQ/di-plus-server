@@ -12,7 +12,9 @@ import com.diluxue.diplus.boot.module.system.login.domain.dto.LoginDTO;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.diluxue.diplus.boot.module.system.user.domain.entity.UserEntity;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
+import com.diluxue.diplus.base.common.domain.UserPermission;
 import com.diluxue.diplus.base.common.enumeration.DeletedEnum;
+import com.diluxue.diplus.boot.module.system.login.domain.AdminRequestUser;
 import com.diluxue.diplus.base.module.support.apiencrypt.service.ApiEncryptService;
 import com.diluxue.diplus.base.module.support.config.ConfigService;
 import com.diluxue.diplus.base.module.support.config.ConfigKeyEnum;
@@ -263,6 +265,12 @@ class LoginCaptchaTest {
         when(sessions.loginId(account)).thenReturn("1:42");
         // 捕获成功资料装配，变化分支不得调用它。
         LoginManager manager = mock(LoginManager.class);
+        when(redisService.getOrInitLoginGeneration(42L)).thenReturn("gen-1");
+        AdminRequestUser loginUser = new AdminRequestUser();
+        loginUser.setId(42L);
+        UserPermission permissions = new UserPermission();
+        when(manager.loadLoginInfo(account, "gen-1")).thenReturn(loginUser);
+        when(manager.loadUserPermission(42L, "gen-1")).thenReturn(permissions);
         ReflectionTestUtils.setField(loginService, "apiEncryptService", encryption);
         ReflectionTestUtils.setField(loginService, "configService", config);
         ReflectionTestUtils.setField(loginService, "level3ProtectConfigService", policy);
@@ -270,12 +278,13 @@ class LoginCaptchaTest {
         ReflectionTestUtils.setField(loginService, "sessionRevocationService", sessions);
         ReflectionTestUtils.setField(loginService, "loginManager", manager);
         ReflectionTestUtils.setField(loginService, "redisService", redisService);
-        // 资料拼装已由原测试覆盖，本例聚焦凭据重读和本次令牌清理。
+        // 资料拼装已由原测试覆盖，本例聚焦凭据重读、同代写入和本次令牌清理。
         LoginService login = spy(loginService);
-        doReturn(new LoginResultVO()).when(login).getLoginResult(any(), anyString());
+        doReturn(new LoginResultVO()).when(login).getLoginResult(any(), anyString(), any());
         // 模拟普通账号维护恰好在签发期间完成，不运行真实登录。
         StpLogic logic = mock(StpLogic.class);
         when(logic.getTokenValue()).thenReturn("synthetic-admin-new-token");
+        when(logic.getLoginIdByToken("synthetic-admin-new-token")).thenReturn("1:42");
         doAnswer(invocation -> {
             if (changePassword) account.setPassword("updated-hash");
             if (changeUserUid) account.setUserUid("updated-uid");
@@ -290,12 +299,15 @@ class LoginCaptchaTest {
                 BusinessException failure = assertThrows(BusinessException.class, () -> login.login(loginDTO, "127.0.0.1", "test"));
                 assertEquals(UserErrorCode.LOGIN_STATE_INVALID, failure.getErrorCode());
                 verify(logic).logoutByTokenValue("synthetic-admin-new-token");
-                verify(manager, never()).loadLoginInfo(any());
+                verify(manager, never()).loadLoginInfo(any(), anyString());
+                verify(manager, never()).loadUserPermission(any(), anyString());
                 verify(security, never()).removeLoginFail(any(), any());
                 verify(loginLogService, never()).log(argThat(log -> LoginLogResultEnum.LOGIN_SUCCESS.getValue().equals(log.getLoginResult())));
             } else {
                 assertTrue(login.login(loginDTO, "127.0.0.1", "test").getOk());
                 verify(logic, never()).logoutByTokenValue(anyString());
+                verify(manager).loadLoginInfo(account, "gen-1");
+                verify(manager).loadUserPermission(42L, "gen-1");
                 verify(security).removeLoginFail(42L, UserTypeEnum.ADMIN_USER);
             }
             verify(userService).getById(42L);
@@ -304,6 +316,78 @@ class LoginCaptchaTest {
             verify(logic, never()).logout();
             verify(logic, never()).getTerminalListByLoginId(any());
             verify(sessions, never()).removeSpecial(any(), any());
+        }
+    }
+
+    /**
+     * 验证登录交付前发生跨代、令牌已被撤销或写缓存失败时，均回收本次令牌且不交付登录结果。
+     *
+     * 执行流程：步骤一 -> 分别模拟交付前跨代（30038）、令牌失效（30007）与写缓存异常 ->
+     * 步骤二 -> 断言均触发 cleanupIssued 注销本次令牌且不清除登录失败计数、不记成功日志。
+     *
+     * @param scenario 失败场景标识（staleGeneration/revokedToken/cacheWriteFailure）
+     */
+    @ParameterizedTest
+    @CsvSource({"staleGeneration", "revokedToken", "cacheWriteFailure"})
+    void loginDeliveryFailureCleansUpIssuedToken(String scenario) {
+        setEnvironment(SystemEnvironmentEnum.TEST);
+        UserEntity account = UserEntity.builder().id(42L).departmentId(1L).username("captcha-test")
+                .userUid("test-uid").password("stored-hash").deleted(0).disabledFlag(false).build();
+        when(userService.getByUsername("captcha-test")).thenReturn(account);
+        when(userService.getById(42L)).thenReturn(account);
+        when(userService.generateSaltPassword("test-password", "test-uid")).thenReturn("salted-password");
+        ApiEncryptService encryption = mock(ApiEncryptService.class);
+        when(encryption.decrypt(anyString())).thenReturn("test-password");
+        ConfigService config = mock(ConfigService.class);
+        Level3ProtectConfigService policy = mock(Level3ProtectConfigService.class);
+        SecurityLoginService security = mock(SecurityLoginService.class);
+        when(security.checkLogin(42L, UserTypeEnum.ADMIN_USER)).thenReturn(ResponseDTO.ok());
+        SessionRevocationService sessions = mock(SessionRevocationService.class);
+        when(sessions.loginId(account)).thenReturn("1:42");
+        LoginManager manager = mock(LoginManager.class);
+        AdminRequestUser loginUser = new AdminRequestUser();
+        loginUser.setId(42L);
+        when(manager.loadLoginInfo(account, "gen-1")).thenReturn(loginUser);
+        if ("cacheWriteFailure".equals(scenario)) {
+            when(redisService.getOrInitLoginGeneration(42L)).thenReturn("gen-1");
+            when(manager.loadUserPermission(42L, "gen-1")).thenThrow(new IllegalStateException("redis write down"));
+        } else if ("staleGeneration".equals(scenario)) {
+            when(redisService.getOrInitLoginGeneration(42L)).thenReturn("gen-1", "gen-2");
+            when(manager.loadUserPermission(42L, "gen-1")).thenReturn(new UserPermission());
+        } else {
+            when(redisService.getOrInitLoginGeneration(42L)).thenReturn("gen-1");
+            when(manager.loadUserPermission(42L, "gen-1")).thenReturn(new UserPermission());
+        }
+        ReflectionTestUtils.setField(loginService, "apiEncryptService", encryption);
+        ReflectionTestUtils.setField(loginService, "configService", config);
+        ReflectionTestUtils.setField(loginService, "level3ProtectConfigService", policy);
+        ReflectionTestUtils.setField(loginService, "securityLoginService", security);
+        ReflectionTestUtils.setField(loginService, "sessionRevocationService", sessions);
+        ReflectionTestUtils.setField(loginService, "loginManager", manager);
+        ReflectionTestUtils.setField(loginService, "redisService", redisService);
+        LoginService login = spy(loginService);
+        doReturn(new LoginResultVO()).when(login).getLoginResult(any(), anyString(), any());
+
+        StpLogic logic = mock(StpLogic.class);
+        when(logic.getTokenValue()).thenReturn("issued-token");
+        when(logic.getLoginIdByToken("issued-token")).thenReturn("revokedToken".equals(scenario) ? null : "1:42");
+
+        try (MockedStatic<StpAdminUtil> stp = mockStatic(StpAdminUtil.class);
+             MockedStatic<SecurityPasswordService> passwords = mockStatic(SecurityPasswordService.class)) {
+            stp.when(StpAdminUtil::getLogic).thenReturn(logic);
+            passwords.when(() -> SecurityPasswordService.matchesPwd("salted-password", "stored-hash")).thenReturn(true);
+            if ("cacheWriteFailure".equals(scenario)) {
+                assertThrows(IllegalStateException.class, () -> login.login(loginDTO, "127.0.0.1", "test"));
+            } else {
+                BusinessException ex = assertThrows(BusinessException.class, () -> login.login(loginDTO, "127.0.0.1", "test"));
+                assertEquals("staleGeneration".equals(scenario)
+                        ? UserErrorCode.AUTHORIZATION_CONFLICT
+                        : UserErrorCode.LOGIN_STATE_INVALID, ex.getErrorCode());
+            }
+            verify(logic).logoutByTokenValue("issued-token");
+            verify(security, never()).removeLoginFail(any(), any());
+            verify(loginLogService, never()).log(argThat(log -> LoginLogResultEnum.LOGIN_SUCCESS.getValue().equals(log.getLoginResult())));
+            verify(loginLogService).log(argThat(log -> "ADMIN_SESSION_FAILED".equals(log.getFailureCode())));
         }
     }
 

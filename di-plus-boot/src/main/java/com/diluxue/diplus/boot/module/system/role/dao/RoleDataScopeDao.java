@@ -31,4 +31,12 @@ public interface RoleDataScopeDao extends BaseMapper<RoleDataScopeEntity> {
      */
     void deleteByRoleId(@Param("roleId") Long roleId);
 
+    /**
+     * 按角色主键加行锁查询该角色当前全部未删除的数据范围配置，供整栏原值核对与差异保存使用。
+     *
+     * @param roleId 目标角色主键标识
+     * @return 按主键升序排列的有效角色数据范围实体列表
+     */
+    List<RoleDataScopeEntity> lockScopes(@Param("roleId") Long roleId);
+
 }

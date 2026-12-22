@@ -8,7 +8,9 @@ import com.fasterxml.jackson.datatype.jsr310.deser.LocalDateTimeDeserializer;
 import com.fasterxml.jackson.datatype.jsr310.ser.LocalDateSerializer;
 import com.fasterxml.jackson.datatype.jsr310.ser.LocalDateTimeSerializer;
 import com.diluxue.diplus.base.common.json.serializer.LongJsonSerializer;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
 import org.apache.commons.lang3.StringUtils;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.jackson.Jackson2ObjectMapperBuilderCustomizer;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -29,6 +31,17 @@ import java.time.format.DateTimeParseException;
 @Configuration
 public class JsonConfig {
 
+    @Autowired(required = false)
+    private FieldAccess fieldAccess;
+
+    /**
+     * 定制主 ObjectMapper 序列化与反序列化规则，并接入字段级权限属性过滤模块。
+     *
+     * <p>执行流程：步骤一 -> 注册日期时间及长整型、高精度数值字符串序列化规则 ->
+     * 步骤二 -> 在 ObjectMapper 构建完成后安装字段权限过滤模块，按当前请求动态省略无查看权属性。</p>
+     *
+     * @return 主 Jackson 构建定制器
+     */
     @Bean
     public Jackson2ObjectMapperBuilderCustomizer customizer() {
         return builder -> {
@@ -40,7 +53,21 @@ public class JsonConfig {
             builder.serializerByType(Long.TYPE, LongJsonSerializer.INSTANCE);
             builder.serializerByType(BigInteger.class, ToStringSerializer.instance);
             builder.serializerByType(BigDecimal.class, ToStringSerializer.instance);
+            // 在默认模块与序列化器安装完毕后追加字段权限模块，保留原空值、脱敏与数字格式规则。
+            builder.postConfigurer(mapper -> mapper.registerModule(FieldAccess.jacksonModule(this::resolveFieldAccess)));
         };
+    }
+
+    /**
+     * 解析当前生效的字段权限注册表实例，优先复用容器注入 Bean，未注入时回退线程或默认实例。
+     *
+     * <p>执行流程：步骤一 -> 若容器已注入 FieldAccess 则直接返回 ->
+     * 步骤二 -> 否则返回 FieldAccess.current() 兼容无参独立构造与单测场景。</p>
+     *
+     * @return 当前生效的字段权限注册表；未注册时返回 {@code null}
+     */
+    private FieldAccess resolveFieldAccess() {
+        return fieldAccess != null ? fieldAccess : FieldAccess.current();
     }
 
 

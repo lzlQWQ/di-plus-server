@@ -1,7 +1,10 @@
 package com.diluxue.diplus.base.module.support.audit.security;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
+import com.diluxue.diplus.base.common.permission.FieldProperty;
+import com.diluxue.diplus.base.common.permission.FieldResource;
 import com.diluxue.diplus.base.module.support.audit.web.AuditRequestState;
 import com.diluxue.diplus.base.module.support.audit.web.AuditResponseBodyAdvice;
 import java.math.BigDecimal;
@@ -174,6 +177,49 @@ class AuditContentSanitizerTest {
         assertTrue(summary.contains("福建省福州市鼓楼区"));
     }
 
+    /**
+     * 验证带 @FieldResource 受控模型在分页响应与 AuditResponseBodyAdvice 采集阶段即受 @AuditField 独立保护。
+     *
+     * <p>执行流程：步骤一 -> 构造带受控字段的分页 ResponseDTO ->
+     * 步骤二 -> 通过 AuditResponseBodyAdvice 生成审计摘要 ->
+     * 步骤三 -> 断言摘要保留非受控定位主键、省略或脱敏全部受控字段且原响应明文不变。</p>
+     */
+    @Test
+    void protectsFieldControlledResponseModelsInAuditSummaryBeforeFinalSerialization() {
+        ControlledRecord item = new ControlledRecord(
+                1001L, "张三", "13812345678", "zhangsan@example.com", List.of(10L, 20L));
+        PageResult<ControlledRecord> page = new PageResult<>();
+        page.setTotal(1L);
+        page.setList(List.of(item));
+        ResponseDTO<PageResult<ControlledRecord>> responseDto = ResponseDTO.ok(page);
+
+        AuditResponseBodyAdvice advice = new AuditResponseBodyAdvice(sanitizer);
+        MockHttpServletRequest servletRequest = new MockHttpServletRequest("GET", "/admin/user/page");
+        AuditRequestState state = new AuditRequestState("req-controlled-page", null, null, false, null, null, null, "test");
+        servletRequest.setAttribute(AuditRequestState.ATTRIBUTE, state);
+        Object returned = advice.beforeBodyWrite(
+                responseDto,
+                null,
+                MediaType.APPLICATION_JSON,
+                MappingJackson2HttpMessageConverter.class,
+                new ServletServerHttpRequest(servletRequest),
+                new ServletServerHttpResponse(new MockHttpServletResponse())
+        );
+
+        assertSame(responseDto, returned);
+        // 原对象明文保留供后续主 ObjectMapper 按当前用户查看权输出。
+        assertEquals("张三", item.realName());
+        assertEquals("13812345678", item.phone());
+        assertNotNull(state.getResponseSummary());
+        String summary = state.getResponseSummary().dataSummary();
+        assertNotNull(summary);
+        assertTrue(summary.contains("1001"));
+        assertFalse(summary.contains("张三"));
+        assertFalse(summary.contains("13812345678"));
+        assertFalse(summary.contains("zhangsan@example.com"));
+        assertFalse(summary.contains("roleIdList"));
+    }
+
     record Payload(String phone, String password, Nested nested) {
     }
 
@@ -181,6 +227,20 @@ class AuditContentSanitizerTest {
     }
 
     record ShopSnapshot(String shopName, BigDecimal longitude, BigDecimal latitude) {
+    }
+
+    @FieldResource(value = "auditSample", name = "审计测试", purpose = FieldResource.Purpose.OUTPUT)
+    record ControlledRecord(
+            @FieldProperty(kind = FieldProperty.Kind.PLAIN) Long id,
+            @AuditField(policy = AuditFieldPolicy.IGNORE)
+            @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "姓名", editable = true) String realName,
+            @AuditField(policy = AuditFieldPolicy.MASK)
+            @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "手机号", editable = true) String phone,
+            @AuditField(policy = AuditFieldPolicy.IGNORE)
+            @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "邮箱", editable = true) String email,
+            @AuditField(policy = AuditFieldPolicy.IGNORE)
+            @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "角色", editable = true) List<Long> roleIdList
+    ) {
     }
 
     record AddressSample(

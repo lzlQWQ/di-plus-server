@@ -1,0 +1,106 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.system.user.dao.UserDirectPermissionDao">
+
+    <resultMap id="UserDirectPermissionResultMap"
+               type="com.diluxue.diplus.boot.module.system.user.domain.entity.UserDirectPermissionEntity">
+        <result column="department_ids"
+                property="departmentIds"
+                typeHandler="com.diluxue.diplus.base.common.json.typehandler.LongJsonListTypeHandler"/>
+    </resultMap>
+
+    <select id="listByUser" resultMap="UserDirectPermissionResultMap">
+        SELECT
+            id,
+            user_id,
+            menu_id,
+            data_scope_type,
+            view_type,
+            department_ids,
+            resource_code,
+            field_code,
+            action_type,
+            deleted,
+            create_by,
+            create_time,
+            update_by,
+            update_time
+        FROM user_direct_permission
+        WHERE user_id = #{userId}
+        <if test="!includeRevoked">
+            AND deleted = 0
+        </if>
+        ORDER BY id ASC
+        <if test="includeRevoked">
+            FOR UPDATE
+        </if>
+    </select>
+
+    <update id="restore">
+        UPDATE user_direct_permission
+        SET deleted = 0,
+            view_type = #{viewType},
+            department_ids = #{departmentIds, typeHandler=com.diluxue.diplus.base.common.json.typehandler.LongJsonListTypeHandler},
+            update_by = COALESCE(#{updateBy}, 0),
+            update_time = COALESCE(#{updateTime}, CURRENT_TIMESTAMP)
+        WHERE id = #{id}
+          AND user_id = #{userId}
+          AND deleted = 1
+    </update>
+
+    <select id="listUserIdsByMenus" resultType="java.lang.Long">
+        SELECT DISTINCT user_id
+        FROM user_direct_permission
+        WHERE deleted = 0
+        <choose>
+            <when test="menuIds != null and !menuIds.isEmpty()">
+                AND menu_id IN
+                <foreach collection="menuIds" item="menuId" open="(" separator="," close=")">
+                    #{menuId}
+                </foreach>
+            </when>
+            <otherwise>
+                AND 1 = 0
+            </otherwise>
+        </choose>
+    </select>
+
+    <update id="revokeByMenus">
+        UPDATE user_direct_permission
+        SET deleted = 1,
+            update_by = COALESCE(#{operatorId}, 0),
+            update_time = CURRENT_TIMESTAMP
+        WHERE deleted = 0
+        <choose>
+            <when test="menuIds != null and !menuIds.isEmpty()">
+                AND menu_id IN
+                <foreach collection="menuIds" item="menuId" open="(" separator="," close=")">
+                    #{menuId}
+                </foreach>
+            </when>
+            <otherwise>
+                AND 1 = 0
+            </otherwise>
+        </choose>
+    </update>
+
+    <update id="revokeByUsers">
+        UPDATE user_direct_permission
+        SET deleted = 1,
+            update_by = COALESCE(#{operatorId}, 0),
+            update_time = CURRENT_TIMESTAMP
+        WHERE deleted = 0
+        <choose>
+            <when test="userIds != null and !userIds.isEmpty()">
+                AND user_id IN
+                <foreach collection="userIds" item="userId" open="(" separator="," close=")">
+                    #{userId}
+                </foreach>
+            </when>
+            <otherwise>
+                AND 1 = 0
+            </otherwise>
+        </choose>
+    </update>
+
+</mapper>

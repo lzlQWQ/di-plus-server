@@ -2,6 +2,33 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.diluxue.diplus.boot.module.system.department.dao.DepartmentDao">
 
+    <sql id="managerDataScopeCondition">
+        <choose>
+            <when test="dataScope != null and dataScope.kind != null and dataScope.kind.name() == 'ALL'"/>
+            <when test="dataScope != null and dataScope.kind != null and dataScope.kind.name() == 'SELF' and dataScope.userId != null">
+                AND u.id = #{dataScope.userId}
+            </when>
+            <when test="dataScope != null and dataScope.kind != null and dataScope.kind.name() == 'DEPARTMENTS' and dataScope.departmentIds != null and !dataScope.departmentIds.isEmpty()">
+                AND u.department_id IN
+                <foreach collection="dataScope.departmentIds" item="departmentId" open="(" separator="," close=")">
+                    #{departmentId}
+                </foreach>
+            </when>
+            <when test="dataScope != null and dataScope.kind != null and dataScope.kind.name() == 'SELF_OR_DEPARTMENTS' and dataScope.userId != null and dataScope.departmentIds != null and !dataScope.departmentIds.isEmpty()">
+                AND (
+                    u.id = #{dataScope.userId}
+                    OR u.department_id IN
+                    <foreach collection="dataScope.departmentIds" item="departmentId" open="(" separator="," close=")">
+                        #{departmentId}
+                    </foreach>
+                )
+            </when>
+            <otherwise>
+                AND 1 = 0
+            </otherwise>
+        </choose>
+    </sql>
+
     <select id="listAll" resultType="com.diluxue.diplus.boot.module.system.department.domain.vo.DepartmentVO">
         SELECT
             d.id,
@@ -15,6 +42,7 @@
             d.update_time
         FROM department d
         LEFT JOIN `user` u ON u.id = d.manager_id AND u.deleted = 0
+        <include refid="managerDataScopeCondition"/>
         WHERE d.deleted = 0
         ORDER BY d.sort ASC, d.id ASC
     </select>
@@ -32,6 +60,7 @@
             d.update_time
         FROM department d
         LEFT JOIN `user` u ON u.id = d.manager_id AND u.deleted = 0
+        <include refid="managerDataScopeCondition"/>
         WHERE d.id = #{id}
           AND d.deleted = 0
     </select>

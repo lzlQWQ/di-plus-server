@@ -68,12 +68,12 @@ public class LoginController {
      * @return 端点处理结果
      */
     public ResponseDTO<LoginResultVO> queryInfo() {
-        // 使用 StpAdminUtil.getLogic().getTokenValue 完成当前端点所需的参数解析、数据转换或响应写入
+        // 读取当前会话令牌供登录结果补齐有效期与特殊登录标记
         String tokenValue = StpAdminUtil.getLogic().getTokenValue();
-        // 调用 loginService.getLoginResult 查询 当前端点对应的资源；使用 AdminRequestUtil.getRequestUser 完成当前端点所需的参数解析、数据转换或响应写入
+        // 复用当前请求上下文已加载的有效权限组装菜单与字段授权（无字段授权返回空列表）
         LoginResultVO loginResult = loginService.getLoginResult(AdminRequestUtil.getRequestUser(), tokenValue);
         loginResult.setToken(tokenValue);
-        // 将当前处理数据封装为统一响应
+        // 封装为统一成功响应返回
         return ResponseDTO.ok(loginResult);
     }
 

@@ -20,4 +20,13 @@
           AND deleted = 0
     </update>
 
+    <select id="lockScopes" resultMap="DataScopeRoleEntity">
+        SELECT id, data_scope_type, view_type, department_ids, role_id, deleted, update_time, create_time
+        FROM role_data_scope
+        WHERE role_id = #{roleId}
+          AND deleted = 0
+        ORDER BY id ASC
+        FOR UPDATE
+    </select>
+
 </mapper>

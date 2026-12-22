@@ -7,6 +7,7 @@ import org.springframework.stereotype.Component;
 import com.diluxue.diplus.boot.module.system.menu.domain.entity.MenuEntity;
 import com.diluxue.diplus.boot.module.system.menu.domain.vo.MenuVO;
 
+import java.util.Collection;
 import java.util.List;
 
 /**
@@ -36,13 +37,23 @@ public interface MenuDao extends BaseMapper<MenuEntity> {
     MenuEntity getByWebPerms(@Param("webPerms") String webPerms, @Param("deleted") Integer deleted);
 
     /**
-     * 根据菜单ID删除菜单（逻辑删除）
+     * 按未删除前置条件一次性批量逻辑删除指定菜单主键集合，返回实际删除行数供事务一致性校验。
      *
-     * @param menuIdList   菜单id集合
-     * @param updateBy 操作人id
-     * @param deleted  是否删除
+     * @param idList   待逻辑删除的菜单主键集合
+     * @param updateBy 执行删除的操作人主键标识
+     * @param deleted  逻辑删除目标状态值
+     * @return 实际由未删除转为已删除的菜单行数
      */
-    void deleteByMenuIdList(@Param("idList") List<Long> idList, @Param("updateBy") Long updateBy, @Param("deleted") Integer deleted);
+    int deleteByMenuIdList(@Param("idList") List<Long> idList, @Param("updateBy") Long updateBy, @Param("deleted") Integer deleted);
+
+    /**
+     * 按主键升序加行锁查询未删除菜单实体列表，用于授予菜单、编辑、启停及子树删除之间的互斥串行控制。
+     * 当入参集合为空或 {@code null} 时返回空列表，绝不执行全表扫描。
+     *
+     * @param ids 待锁定的菜单主键集合
+     * @return 按主键升序排列的未删除菜单实体列表
+     */
+    List<MenuEntity> lockByIds(@Param("ids") Collection<Long> ids);
 
     /**
      * 查询菜单列表

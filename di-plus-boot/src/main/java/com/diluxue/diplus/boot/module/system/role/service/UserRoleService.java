@@ -11,6 +11,7 @@ import com.diluxue.diplus.boot.module.system.role.domain.vo.RoleVO;
 import com.diluxue.diplus.boot.module.system.user.domain.vo.UserVO;
 
 import java.util.List;
+import java.util.Set;
 
 /**
  * 角色与员工成员关联领域服务接口。
@@ -21,12 +22,25 @@ import java.util.List;
 public interface UserRoleService extends IService<UserRoleEntity> {
 
     /**
-     * 批量写入用户角色关系，并在同唯一键历史记录已逻辑删除时恢复为有效状态。
+     * 批量写入用户角色关系，并在同唯一键历史记录已逻辑删除时恢复为有效状态；不在内部触发会话注销。
      *
      * @param userRoleList 待新增或恢复的用户角色关联列表
-     * @throws BusinessException 操作人非平台人员、目标角色不存在、目标账号非管理端或身份与角色数据范围互斥时抛出
+     * @throws BusinessException 目标角色不存在、员工主键缺失或写入后核对未生效时抛出
      */
     void batchInsert(List<UserRoleEntity> userRoleList);
+
+    /**
+     * 在已持有员工行锁的事务内，按集合差异变更单个员工的角色归属关系并返回是否确有增减。
+     * 先按角色主键升序锁定涉及角色并校验目标角色有效，再锁定并核对最新有效成员关系，
+     * 仅对实际增减项执行写入、锁后生效校验与授权差异审计，不更改员工个人授权。
+     *
+     * @param userId    已加行锁的目标员工主键标识
+     * @param previous  员工锁内读取的变更前有效角色主键集合
+     * @param requested 目标角色主键集合；空集合表示清空全部角色
+     * @return 实际发生角色增减返回 {@code true}；仅重排或无差异返回 {@code false}
+     * @throws BusinessException 目标角色不存在、会话失效跨代或关系更新冲突时抛出
+     */
+    boolean changeRoles(Long userId, Set<Long> previous, Set<Long> requested);
 
     /**
      * 按角色及关键字分页查询角色下的管理端成员员工列表（含工作人员身份与商户归属）。

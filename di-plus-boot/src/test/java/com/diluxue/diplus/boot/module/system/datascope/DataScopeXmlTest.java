@@ -1,29 +1,40 @@
 package com.diluxue.diplus.boot.module.system.datascope;
 
-import com.diluxue.diplus.base.common.json.typehandler.LongJsonListTypeHandler;
-
-import com.diluxue.diplus.boot.module.system.role.dao.RoleDataScopeDao;
-
-import com.baomidou.mybatisplus.core.MybatisXMLMapperBuilder;
-
-import org.apache.ibatis.io.Resources;
-
-import java.io.InputStream;
-
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.MybatisXMLMapperBuilder;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.baomidou.mybatisplus.extension.conditions.query.LambdaQueryChainWrapper;
+import com.baomidou.mybatisplus.extension.conditions.update.LambdaUpdateChainWrapper;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope.Kind;
+import com.diluxue.diplus.base.common.json.typehandler.LongJsonListTypeHandler;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import com.diluxue.diplus.boot.module.system.role.dao.RoleDataScopeDao;
+import com.diluxue.diplus.boot.module.system.role.dao.RoleMenuDao;
+import com.diluxue.diplus.boot.module.system.user.dao.UserDao;
+import com.diluxue.diplus.boot.module.system.user.domain.entity.UserEntity;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.apache.ibatis.io.Resources;
 import org.apache.ibatis.mapping.BoundSql;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * 无数据库验证复杂 XML 在商户与本人数据权限下的动态分支、参数绑定与失败关闭行为。
@@ -190,6 +201,102 @@ class DataScopeXmlTest {
         assertTrue(configuration.getResultMap(namespace + ".DataScopeRoleEntity").getResultMappings().stream()
                 .anyMatch(mapping -> mapping.getProperty().equals("departmentIds")
                         && mapping.getTypeHandler() instanceof LongJsonListTypeHandler));
+    }
+
+    /**
+     * 直接加载员工映射 UserDao.xml 与 RoleMenuDao.xml，并对照 DataScopeOperations 核对组合括号与绑定值。
+     *
+     * 执行流程：步骤一 -> 解析 UserDao.xml 并渲染 lockTarget 的全部范围分支（含 SELF_OR_DEPARTMENTS 括号与参数绑定） ->
+     * 步骤二 -> 验证 DataScopeOperations 在普通/链式查询与更新中对 SELF_OR_DEPARTMENTS 生成成组括号（含三参 createBy 与四参 user.id） ->
+     * 步骤三 -> 解析 RoleMenuDao.xml 验证全量查询已移除角色关系限制且按角色查询保留逻辑删除过滤。
+     *
+     * @throws Exception XML 加载失败时抛出
+     */
+    @Test
+    void verifiesUserLockTargetSelfOrDepartmentsOperationsAndRoleMenuFullQuery() throws Exception {
+        // 1. 直接加载真实 UserDao.xml 验证 lockTarget 的 SELF_OR_DEPARTMENTS 括号分组与绑定参数
+        String userXml = "mapper/system/user/UserDao.xml";
+        try (InputStream input = Resources.getResourceAsStream(userXml)) {
+            new MybatisXMLMapperBuilder(input, configuration, userXml, configuration.getSqlFragments()).parse();
+        }
+        String lockStatement = UserDao.class.getName() + ".lockTarget";
+        ResolvedDataScope selfOrDepts = new ResolvedDataScope(
+                Kind.SELF_OR_DEPARTMENTS, TEST_USER_ID, List.of(FIRST_MERCHANT_ID, SECOND_MERCHANT_ID));
+        BoundSql lockBound = configuration.getMappedStatement(lockStatement)
+                .getBoundSql(Map.of("userId", 500L, "dataScope", selfOrDepts));
+        String lockSql = lockBound.getSql().replaceAll("\\s+", " ");
+        assertTrue(lockSql.contains("WHERE `user`.id = ? AND `user`.deleted = 0 AND ( `user`.id = ? OR `user`.department_id IN ( ? , ? ) ) FOR UPDATE"),
+                lockSql);
+        assertEquals(4, lockBound.getParameterMappings().size());
+        assertEquals(FIRST_MERCHANT_ID, lockBound.getAdditionalParameter(lockBound.getParameterMappings().get(2).getProperty()));
+        assertEquals(SECOND_MERCHANT_ID, lockBound.getAdditionalParameter(lockBound.getParameterMappings().get(3).getProperty()));
+
+        // 验证 lockTarget 的 SELF 使用 user.id 而非 create_by（仅核对 WHERE 条件片段），NONE 与 null 失败关闭
+        BoundSql selfBound = configuration.getMappedStatement(lockStatement)
+                .getBoundSql(Map.of("userId", 500L, "dataScope", new ResolvedDataScope(Kind.SELF, TEST_USER_ID, List.of())));
+        String selfWhere = selfBound.getSql().substring(selfBound.getSql().indexOf("WHERE"));
+        assertTrue(selfWhere.contains("AND `user`.id = ?"), selfWhere);
+        assertFalse(selfWhere.contains("create_by"), selfWhere);
+        Map<String, Object> nullScopeParam = new HashMap<>();
+        nullScopeParam.put("userId", 500L);
+        nullScopeParam.put("dataScope", null);
+        assertTrue(configuration.getMappedStatement(lockStatement).getBoundSql(nullScopeParam).getSql().contains("AND 1 = 0"));
+
+        // 2. 验证 DataScopeOperations 普通与链式 query/update 的成组括号（四参 user.id 与三参默认 create_by）
+        MapperBuilderAssistant assistant = new MapperBuilderAssistant(configuration, "");
+        TableInfoHelper.initTableInfo(assistant, UserEntity.class);
+        TableInfoHelper.initTableInfo(assistant, DataScopeSqlFixture.Row.class);
+        DataScopeResolver mockResolver = mock(DataScopeResolver.class);
+        when(mockResolver.resolve(DataScopeTypeEnum.USER)).thenReturn(selfOrDepts);
+        DataScopeOperations operations = new DataScopeOperations(mockResolver);
+
+        // 无业务条件的普通查询也必须对 SELF_OR_DEPARTMENTS 加括号，防止绕过逻辑删除
+        LambdaQueryWrapper<UserEntity> bareUserQuery = Wrappers.lambdaQuery(UserEntity.class);
+        operations.query(bareUserQuery, DataScopeTypeEnum.USER, UserEntity::getDepartmentId, UserEntity::getId);
+        String bareSql = bareUserQuery.getTargetSql();
+        assertTrue(bareSql.startsWith("(") && bareSql.endsWith(")"), bareSql);
+        assertTrue(bareSql.contains("id = ?") && bareSql.contains("OR department_id IN (?,?)"), bareSql);
+        assertTrue(bareUserQuery.getParamNameValuePairs().values().containsAll(List.of(TEST_USER_ID, FIRST_MERCHANT_ID, SECOND_MERCHANT_ID)));
+
+        // 带原业务 OR 条件的普通更新：业务条件与权限条件各自独立成组括号
+        LambdaUpdateWrapper<UserEntity> userUpdate = Wrappers.lambdaUpdate(UserEntity.class)
+                .eq(UserEntity::getUsername, "alice")
+                .or()
+                .eq(UserEntity::getUsername, "bob");
+        operations.update(userUpdate, DataScopeTypeEnum.USER, UserEntity::getDepartmentId, UserEntity::getId);
+        String updateSql = userUpdate.getTargetSql();
+        assertTrue(updateSql.contains("(username = ? OR username = ?) AND (id = ? OR department_id IN (?,?))"), updateSql);
+
+        // 三参链式查询：非员工业务默认使用 create_by 列并成组括号
+        LambdaQueryChainWrapper<DataScopeSqlFixture.Row> chainQuery = new LambdaQueryChainWrapper<>(DataScopeSqlFixture.Row.class)
+                .eq(DataScopeSqlFixture.Row::getMarker, 1);
+        operations.query(chainQuery, DataScopeTypeEnum.USER, DataScopeSqlFixture.Row::getReceiveMerchantId);
+        String chainQuerySql = chainQuery.getWrapper().getTargetSql();
+        assertTrue(chainQuerySql.contains("(marker = ?) AND (create_by = ? OR receive_merchant_id IN (?,?))"), chainQuerySql);
+
+        // 四参链式更新：员工业务显式使用 id 列并成组括号
+        LambdaUpdateChainWrapper<UserEntity> chainUpdate = new LambdaUpdateChainWrapper<>(UserEntity.class)
+                .eq(UserEntity::getDisabledFlag, Boolean.FALSE);
+        operations.update(chainUpdate, DataScopeTypeEnum.USER, UserEntity::getDepartmentId, UserEntity::getId);
+        String chainUpdateSql = chainUpdate.getWrapper().getTargetSql();
+        assertTrue(chainUpdateSql.contains("(disabled_flag = ?) AND (id = ? OR department_id IN (?,?))"), chainUpdateSql);
+
+        // 3. 加载 RoleMenuDao.xml 验证全量查询去掉角色关系限制，按角色查询保留 role_menu 逻辑删除过滤
+        String roleMenuXml = "mapper/system/role/RoleMenuDao.xml";
+        try (InputStream input = Resources.getResourceAsStream(roleMenuXml)) {
+            new MybatisXMLMapperBuilder(input, configuration, roleMenuXml, configuration.getSqlFragments()).parse();
+        }
+        String roleMenuStmt = RoleMenuDao.class.getName() + ".selectMenuListByRoleIdList";
+        BoundSql fullMenus = configuration.getMappedStatement(roleMenuStmt)
+                .getBoundSql(Map.of("roleIdList", List.of(), "deleted", 0));
+        assertFalse(fullMenus.getSql().toLowerCase().contains("role_menu"), fullMenus.getSql());
+        assertTrue(fullMenus.getSql().contains("menu.deleted = ?"), fullMenus.getSql());
+
+        BoundSql byRoles = configuration.getMappedStatement(roleMenuStmt)
+                .getBoundSql(Map.of("roleIdList", List.of(10L, 20L), "deleted", 0));
+        assertTrue(byRoles.getSql().toLowerCase().contains("inner join role_menu"), byRoles.getSql());
+        assertTrue(byRoles.getSql().contains("role_menu.deleted = 0"), byRoles.getSql());
+        assertTrue(byRoles.getSql().contains("role_menu.role_id in"), byRoles.getSql());
     }
 
 }

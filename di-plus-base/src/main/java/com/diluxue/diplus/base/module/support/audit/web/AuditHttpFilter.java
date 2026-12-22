@@ -30,8 +30,9 @@ import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.util.Set;
+import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
@@ -134,10 +135,21 @@ public class AuditHttpFilter extends OncePerRequestFilter {
         String handler = request.getAttribute(HandlerMapping.BEST_MATCHING_HANDLER_ATTRIBUTE) == null
                 ? state.getHandler() : String.valueOf(request.getAttribute(HandlerMapping.BEST_MATCHING_HANDLER_ATTRIBUTE));
         SanitizedContent param = sanitizer.sanitize(request.getParameterMap(), AuditSanitizationMode.DEFAULT, 4000);
-        if (state.getAccountOperation() != null) {
-            // 原请求参数仍受原长度限制；可信整批目标完整保存，不采集请求体。
-            param = sanitizer.sanitize(Map.of("requestParameters", param.value(),
-                    "accountOperation", state.getAccountOperation()), AuditSanitizationMode.DEFAULT, Integer.MAX_VALUE);
+        // 读取账号安全操作快照与授权变更快照，随请求结束统一发布而不采集原始请求体或凭据
+        AccountOperationAudit accountOperation = state.getAccountOperation();
+        AuditRequestState.GrantChangeAudit grantChanges = state.snapshotGrantChanges();
+        if (accountOperation != null || grantChanges != null) {
+            // 原请求参数仍受原长度限制；可信整批目标与锁后授权差异完整保存，不采集请求体
+            Map<String, Object> auditPayload = new LinkedHashMap<>();
+            auditPayload.put("requestParameters", param.value());
+            if (accountOperation != null) {
+                auditPayload.put("accountOperation", accountOperation);
+            }
+            if (grantChanges != null) {
+                auditPayload.put("grantChanges", grantChanges);
+            }
+            // 对合并后的结构化审计载荷执行统一安全清洗，保留完整差异与清理失败清单
+            param = sanitizer.sanitize(auditPayload, AuditSanitizationMode.DEFAULT, Integer.MAX_VALUE);
         }
         AuditResponseSummary summary = state.getResponseSummary();
         String responseText = summary == null ? null : jsonUtil.toJson(summary);

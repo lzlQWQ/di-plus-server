@@ -2,7 +2,7 @@
 -- DiPlus 通用管理后台底座数据库初始化脚本 (MySQL 8.x)
 -- 目标实例：mysql8，目标数据库：di_plus
 -- 字符集与排序规则：utf8mb4 / utf8mb4_0900_as_cs（参考 heying_health 库）
--- 共 35 张表：10 张系统管理表 + 25 张公共支撑表
+-- 共 37 张表：12 张系统管理表 + 25 张公共支撑表
 -- ============================================================
 
 CREATE DATABASE IF NOT EXISTS `di_plus`
@@ -576,6 +576,23 @@ CREATE TABLE `role_data_scope` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs COMMENT='系统管理模块：角色数据范围';
 -- 枚举说明：data_scope_type: 1-用户管理; view_type: 0-仅本人, 1-本部门, 2-本部门及以下, 3-指定部门, 10-全部; deleted: 0-未删除, 1-已删除
 
+DROP TABLE IF EXISTS `role_field_permission`;
+CREATE TABLE `role_field_permission` (
+  `id` bigint(20) unsigned NOT NULL COMMENT '主键ID',
+  `role_id` bigint(20) unsigned NOT NULL COMMENT '角色ID',
+  `resource_code` varchar(64) NOT NULL COMMENT '字段所属业务资源标识',
+  `field_code` varchar(64) NOT NULL COMMENT '字段标识',
+  `action_type` tinyint unsigned NOT NULL COMMENT '字段动作类型',
+  `deleted` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '逻辑删除状态',
+  `create_by` bigint(20) NOT NULL DEFAULT 0 COMMENT '创建人',
+  `create_time` datetime NOT NULL COMMENT '创建时间',
+  `update_by` bigint(20) NOT NULL DEFAULT 0 COMMENT '更新人',
+  `update_time` datetime DEFAULT NULL COMMENT '更新时间',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_role_field_permission` (`role_id`,`resource_code`,`field_code`,`action_type`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs COMMENT='系统管理模块：角色字段授权';
+-- 枚举说明：action_type: 1-查看, 2-修改; deleted: 0-有效, 1-已撤销
+
 DROP TABLE IF EXISTS `role_menu`;
 CREATE TABLE `role_menu` (
   `id` bigint unsigned NOT NULL COMMENT '主键id',
@@ -674,6 +691,29 @@ CREATE TABLE `user` (
   KEY `idx_user_department_id` (`department_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs COMMENT='系统管理模块：后台用户表';
 -- 枚举说明：gender: 0-未知, 1-男, 2-女; disabled_flag: 0-正常, 1-禁用; administrator_flag: 0-否, 1-是; deleted: 0-未删除, 1-已删除
+
+DROP TABLE IF EXISTS `user_direct_permission`;
+CREATE TABLE `user_direct_permission` (
+  `id` bigint(20) unsigned NOT NULL COMMENT '主键ID',
+  `user_id` bigint(20) unsigned NOT NULL COMMENT '用户ID',
+  `menu_id` bigint(20) unsigned DEFAULT NULL COMMENT '菜单或操作ID',
+  `data_scope_type` int unsigned DEFAULT NULL COMMENT '数据范围业务类型',
+  `view_type` int unsigned DEFAULT NULL COMMENT '数据可见范围',
+  `department_ids` json DEFAULT NULL COMMENT '指定部门ID列表',
+  `resource_code` varchar(64) DEFAULT NULL COMMENT '字段所属业务资源标识',
+  `field_code` varchar(64) DEFAULT NULL COMMENT '字段标识',
+  `action_type` tinyint unsigned DEFAULT NULL COMMENT '字段动作类型',
+  `deleted` tinyint unsigned NOT NULL DEFAULT 0 COMMENT '逻辑删除状态',
+  `create_by` bigint(20) NOT NULL DEFAULT 0 COMMENT '创建人',
+  `create_time` datetime NOT NULL COMMENT '创建时间',
+  `update_by` bigint(20) NOT NULL DEFAULT 0 COMMENT '更新人',
+  `update_time` datetime DEFAULT NULL COMMENT '更新时间',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_user_direct_permission_menu` (`user_id`,`menu_id`),
+  UNIQUE KEY `uk_user_direct_permission_scope` (`user_id`,`data_scope_type`),
+  UNIQUE KEY `uk_user_direct_permission_field` (`user_id`,`resource_code`,`field_code`,`action_type`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs COMMENT='系统管理模块：用户直接授权';
+-- 枚举说明：data_scope_type: 1-用户管理; view_type: 0-仅本人, 1-本部门, 2-本部门及以下, 3-指定部门, 10-全部; action_type: 1-查看, 2-修改; deleted: 0-有效, 1-已撤销
 
 DROP TABLE IF EXISTS `user_group`;
 CREATE TABLE `user_group` (
@@ -873,7 +913,9 @@ INSERT INTO `menu` (`id`, `menu_no`, `menu_name`, `menu_type`, `parent_id`, `sor
 (513, '', '新增', 3, 3, 2, NULL, NULL, 1, 'system:userGroup:add', 'system:userGroup:add', NULL, 3, 0, NULL, 0, 1, 0, NULL, 0, 1, '2026-01-01 00:00:00', 1, '2026-01-01 00:00:00'),
 (514, '', '修改', 3, 3, 3, NULL, NULL, 1, 'system:userGroup:update', 'system:userGroup:update', NULL, 3, 0, NULL, 0, 1, 0, NULL, 0, 1, '2026-01-01 00:00:00', 1, '2026-01-01 00:00:00'),
 (515, '', '删除', 3, 3, 4, NULL, NULL, 1, 'system:userGroup:delete', 'system:userGroup:delete', NULL, 3, 0, NULL, 0, 1, 0, NULL, 0, 1, '2026-01-01 00:00:00', 1, '2026-01-01 00:00:00'),
-(516, '', '成员管理', 3, 3, 5, NULL, NULL, 1, 'system:userGroup:member', 'system:userGroup:member', NULL, 3, 0, NULL, 0, 1, 0, NULL, 0, 1, '2026-01-01 00:00:00', 1, '2026-01-01 00:00:00');
+(516, '', '成员管理', 3, 3, 5, NULL, NULL, 1, 'system:userGroup:member', 'system:userGroup:member', NULL, 3, 0, NULL, 0, 1, 0, NULL, 0, 1, '2026-01-01 00:00:00', 1, '2026-01-01 00:00:00'),
+(517, '', '个人授权', 3, 4, 11, NULL, NULL, 1, 'system:user:permission:update', 'system:user:permission:update', NULL, 4, 0, NULL, 0, 1, 0, NULL, 0, 1, '2026-12-21 00:00:00', 1, '2026-12-21 00:00:00'),
+(518, '', '字段权限', 3, 7, 2, NULL, NULL, 1, 'system:role:field:update', 'system:role:field:update', NULL, 7, 0, NULL, 0, 1, 0, NULL, 0, 1, '2026-12-21 00:00:00', 1, '2026-12-21 00:00:00');
 
 INSERT INTO `role_menu` (`id`, `role_id`, `menu_id`, `deleted`, `create_by`, `create_time`, `update_by`, `update_time`) VALUES
 (1, 1, 1, 0, 1, '2026-01-01 00:00:00', 1, '2026-01-01 00:00:00'),

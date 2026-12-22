@@ -2,6 +2,33 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.diluxue.diplus.boot.module.system.usergroup.dao.UserGroupMemberDao">
 
+    <sql id="userDataScopeCondition">
+        <choose>
+            <when test="dataScope != null and dataScope.kind != null and dataScope.kind.name() == 'ALL'"/>
+            <when test="dataScope != null and dataScope.kind != null and dataScope.kind.name() == 'SELF' and dataScope.userId != null">
+                AND u.id = #{dataScope.userId}
+            </when>
+            <when test="dataScope != null and dataScope.kind != null and dataScope.kind.name() == 'DEPARTMENTS' and dataScope.departmentIds != null and !dataScope.departmentIds.isEmpty()">
+                AND u.department_id IN
+                <foreach collection="dataScope.departmentIds" item="departmentId" open="(" separator="," close=")">
+                    #{departmentId}
+                </foreach>
+            </when>
+            <when test="dataScope != null and dataScope.kind != null and dataScope.kind.name() == 'SELF_OR_DEPARTMENTS' and dataScope.userId != null and dataScope.departmentIds != null and !dataScope.departmentIds.isEmpty()">
+                AND (
+                    u.id = #{dataScope.userId}
+                    OR u.department_id IN
+                    <foreach collection="dataScope.departmentIds" item="departmentId" open="(" separator="," close=")">
+                        #{departmentId}
+                    </foreach>
+                )
+            </when>
+            <otherwise>
+                AND 1 = 0
+            </otherwise>
+        </choose>
+    </sql>
+
     <select id="selectMemberPage" resultType="com.diluxue.diplus.boot.module.system.usergroup.domain.vo.UserGroupMemberVO">
         SELECT
             m.id,
@@ -15,6 +42,7 @@
         FROM user_group_member m
         LEFT JOIN `user` u ON u.id = m.user_id AND u.deleted = 0
         WHERE m.user_group_id = #{groupId}
+        <include refid="userDataScopeCondition"/>
         <if test="query.keywords != null and query.keywords != ''">
             AND (
                 u.nickname LIKE CONCAT('%', #{query.keywords}, '%')

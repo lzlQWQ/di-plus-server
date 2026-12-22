@@ -1,6 +1,8 @@
 package com.diluxue.diplus.base.module.support.audit.web;
 
 import com.diluxue.diplus.base.common.domain.RequestUser;
+import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
+import com.diluxue.diplus.base.common.json.annotation.SerializeElementsAsString;
 import com.diluxue.diplus.base.common.util.DateUtil;
 import com.diluxue.diplus.base.module.support.audit.context.AuditClientTypeEnum;
 import com.diluxue.diplus.base.module.support.audit.context.AuditContext;
@@ -8,6 +10,12 @@ import com.diluxue.diplus.base.module.support.audit.context.AuditSourceAppEnum;
 import lombok.Getter;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -94,6 +102,18 @@ public class AuditRequestState {
     /** 服务层校验通过后的账号安全操作目标与提交结果快照。 */
     private volatile AccountOperationAudit accountOperation;
 
+    /** 单次请求内记录的锁后实际授权变更明细列表，保持记录顺序。 */
+    private final List<GrantChange> grantChanges = new ArrayList<>();
+
+    /** 授权变更事务是否已提交生效；一旦标记为已提交，后续清理失败不得将其覆盖为未提交。 */
+    private volatile boolean grantChangesCommitted;
+
+    /** 授权变更处理结果是否已明确落定（提交或回滚）。 */
+    private volatile boolean grantChangesFinalized;
+
+    /** 授权提交后或单独重试清理时会话下线、缓存清理未完成的去重账号主键集合。 */
+    private final Set<Long> cleanupFailedUserIds = new LinkedHashSet<>();
+
     /**
      * 创建单次 HTTP 请求的审计运行态容器。
      *
@@ -134,6 +154,137 @@ public class AuditRequestState {
      */
     public void setAccountOperation(AccountOperationAudit operation) {
         this.accountOperation = operation;
+    }
+
+    /**
+     * 记录一条锁后核实出的实际授权差异，无差异时不虚构变更明细。
+     *
+     * 执行流程：步骤一 -> 比较变更前后值，完全相等时直接忽略 ->
+     * 步骤二 -> 在同步块内追加不可变的授权差异记录，仅保存来源、目标、变更项与前后值。
+     *
+     * @param source   授权来源标识（如角色菜单、角色范围、角色字段、个人授权或角色成员）
+     * @param targetId 授权对象主键标识（角色 ID、员工 ID 或菜单 ID）
+     * @param item     具体变更项目标识（如菜单项、业务范围、字段标识或成员关系）
+     * @param before   锁后读取的变更前授权值
+     * @param after    本次拟写入的变更后授权值
+     */
+    public synchronized void recordGrantChange(String source, Long targetId, String item, Object before, Object after) {
+        // 变更前后值完全一致时不虚构授权差异，避免无变化提交污染审计明细
+        if (Objects.equals(before, after)) {
+            return;
+        }
+        // 记录锁后实际授权差异，不采集原始请求体、员工资料或敏感凭据
+        this.grantChanges.add(new GrantChange(source, targetId, item, before, after));
+    }
+
+    /**
+     * 在事务提交、回滚或清理结果明确后更新授权变更处理结果；清理失败不得覆盖已提交标记。
+     *
+     * 执行流程：步骤一 -> 标记授权变更结果已落定 ->
+     * 步骤二 -> 若本次报告已提交则固定 committed=true；若之前已提交则拒绝被后续失败回退为 false ->
+     * 步骤三 -> 收集去重后的有效清理失败账号标识。
+     *
+     * @param committed     事务是否已提交生效
+     * @param failedUserIds 提交后注销或缓存清理未完成的账号主键集合，可为空
+     */
+    public synchronized void finishGrantChanges(boolean committed, Collection<Long> failedUserIds) {
+        // 标记事务或清理处理结果已明确落定
+        this.grantChangesFinalized = true;
+        // 一旦数据库写入已提交，后续会话清理失败或再次调用绝不覆盖已提交标记
+        if (committed) {
+            this.grantChangesCommitted = true;
+        }
+        // 合并并去重本次清理失败的有效账号标识
+        if (failedUserIds != null) {
+            for (Long userId : failedUserIds) {
+                if (userId != null && userId > 0L) {
+                    this.cleanupFailedUserIds.add(userId);
+                }
+            }
+        }
+    }
+
+    /**
+     * 生成当前请求授权变更与清理结果的不可变审计快照，供过滤器发布操作和错误日志使用。
+     *
+     * 执行流程：步骤一 -> 若既无实际授权差异也无清理失败账号则返回 null ->
+     * 步骤二 -> 根据已提交状态与清理失败账号集合计算最终结果枚举（未明确落定的变更按已回滚处理） ->
+     * 步骤三 -> 构造并返回包含差异列表、提交标记、结果状态与去重失败账号的不可变快照。
+     *
+     * @return 不可变授权变更审计快照；无任何授权变更与清理失败记录时返回 {@code null}
+     */
+    public synchronized GrantChangeAudit snapshotGrantChanges() {
+        if (this.grantChanges.isEmpty() && this.cleanupFailedUserIds.isEmpty()) {
+            return null;
+        }
+        // 仅当明确标记提交时才视为已生效；未落定（如异常中止或冲突回滚）一律视为未提交
+        boolean committed = this.grantChangesFinalized && this.grantChangesCommitted;
+        // 区分已提交成功、已提交但清理未完成与已回滚三种最终处理结果
+        GrantChangeResult result;
+        if (!committed) {
+            result = GrantChangeResult.ROLLED_BACK;
+        } else if (!this.cleanupFailedUserIds.isEmpty()) {
+            result = GrantChangeResult.COMMITTED_CLEANUP_INCOMPLETE;
+        } else {
+            result = GrantChangeResult.COMMITTED;
+        }
+        return new GrantChangeAudit(List.copyOf(this.grantChanges), committed, result, List.copyOf(this.cleanupFailedUserIds));
+    }
+
+    /**
+     * 单条锁后授权差异记录，仅保存来源、对象、变更项与前后值，不采集请求体、员工资料或凭据。
+     *
+     * @param source   授权来源标识
+     * @param targetId 授权对象主键标识
+     * @param item     授权变更项标识
+     * @param before   变更前授权值
+     * @param after    变更后授权值
+     * @author lzl
+     * @since 2026/12/21
+     */
+    public record GrantChange(String source, @SerializeAsString Long targetId, String item, Object before, Object after) {
+    }
+
+    /**
+     * 授权变更最终处理结果枚举，清晰区分已提交、已提交但清理失败与已回滚。
+     *
+     * @author lzl
+     * @since 2026/12/21
+     */
+    public enum GrantChangeResult {
+        /** 数据库写入已提交且受影响账号全部下线清理完成。 */
+        COMMITTED,
+        /** 数据库写入已提交生效，但部分账号下线或缓存清理失败。 */
+        COMMITTED_CLEANUP_INCOMPLETE,
+        /** 冲突、校验失败或异常导致事务回滚，变更未生效。 */
+        ROLLED_BACK
+    }
+
+    /**
+     * 请求级授权变更与会话清理结果的不可变审计快照。
+     *
+     * @param changes       锁后实际发生的授权差异明细列表
+     * @param committed     数据库变更是否已提交生效
+     * @param result        最终处理结果枚举
+     * @param failedUserIds 下线或缓存清理失败的去重账号标识列表
+     * @author lzl
+     * @since 2026/12/21
+     */
+    public record GrantChangeAudit(
+            List<GrantChange> changes,
+            boolean committed,
+            GrantChangeResult result,
+            @SerializeElementsAsString List<Long> failedUserIds
+    ) {
+        /**
+         * 冻结差异列表与失败账号列表为不可变副本。
+         *
+         * 执行流程：步骤一 -> 复制变更列表与失败账号列表防止外部修改。
+         */
+        public GrantChangeAudit {
+            changes = List.copyOf(changes);
+            failedUserIds = List.copyOf(failedUserIds);
+        }
     }
 
     /**

@@ -29,4 +29,12 @@
             remark = VALUES(remark),
             deleted = 0
     </insert>
+
+    <select id="lockById" resultMap="RoleEntity">
+        SELECT id, role_name, role_code, remark, deleted, create_by, create_time, update_by, update_time
+        FROM role
+        WHERE id = #{roleId}
+          AND deleted = 0
+        FOR UPDATE
+    </select>
 </mapper>

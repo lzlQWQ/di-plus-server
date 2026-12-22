@@ -32,4 +32,12 @@ public interface RoleDao extends BaseMapper<RoleEntity> {
      * @param roleEntity 待新增或恢复的角色实体
      */
     void insertOrRestore(RoleEntity roleEntity);
+
+    /**
+     * 按主键锁定未删除角色记录，用于角色授权保存与角色删除时的串行控制。
+     *
+     * @param roleId 目标角色主键标识
+     * @return 锁定的未删除角色实体；角色不存在或已逻辑删除时返回 {@code null}
+     */
+    RoleEntity lockById(@Param("roleId") Long roleId);
 }

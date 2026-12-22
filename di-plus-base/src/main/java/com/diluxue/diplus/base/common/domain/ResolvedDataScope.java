@@ -7,11 +7,11 @@ import java.util.List;
 /**
  * 已解析的数据权限范围。
  *
- * <p>通过互斥的范围类型承载全量、拒绝、本人和指定部门集合，并在构造时固定不可变状态。</p>
+ * <p>通过互斥的范围类型承载全量、拒绝、本人、指定部门集合以及本人与部门并存范围，并在构造时固定不可变状态。</p>
  *
  * @param kind 数据权限范围类型
  * @param userId 已通过数据库验证的当前用户标识，所有范围均必须设置
- * @param departmentIds 部门范围对应的部门标识集合，仅 {@link Kind#DEPARTMENTS} 可设置非空集合
+ * @param departmentIds 部门范围对应的部门标识集合，仅 {@link Kind#DEPARTMENTS} 与 {@link Kind#SELF_OR_DEPARTMENTS} 可设置非空集合
  * @param departmentId 本人范围所属部门边界，仅 {@link Kind#SELF} 允许设置
  * @author lzl
  * @since 2026/12/18
@@ -22,9 +22,11 @@ public record ResolvedDataScope(Kind kind, Long userId, List<Long> departmentIds
     /**
      * 创建不携带本人部门边界的数据权限范围。
      *
+     * 执行流程：步骤一 -> 委托规范构造器完成参数校验，并将本人部门边界置空。
+     *
      * @param kind 数据权限范围类型
      * @param userId 已验证的当前用户标识
-     * @param departmentIds 部门标识集合；非 {@link Kind#DEPARTMENTS} 范围传空集合
+     * @param departmentIds 部门标识集合；非部门类范围传空集合
      */
     public ResolvedDataScope(Kind kind, Long userId, List<Long> departmentIds) {
         this(kind, userId, departmentIds, null);
@@ -32,6 +34,10 @@ public record ResolvedDataScope(Kind kind, Long userId, List<Long> departmentIds
 
     /**
      * 校验并固定部门及本人边界。
+     *
+     * 执行流程：步骤一 -> 校验范围类型与当前用户标识为有效正数 ->
+     * 步骤二 -> 校验部门集合在部门或本人并存范围内非空、为正数且无重复，其余范围必须为空 ->
+     * 步骤三 -> 校验本人部门边界仅在 SELF 范围下允许设置正数，并冻结不可变部门集合。
      */
     public ResolvedDataScope {
         if (kind == null) {
@@ -43,7 +49,10 @@ public record ResolvedDataScope(Kind kind, Long userId, List<Long> departmentIds
         if (departmentIds == null) {
             throw invalidScope(kind, "部门集合不能为null");
         }
-        if (Kind.DEPARTMENTS == kind) {
+        // 判断当前范围类型是否要求携带非空且不重复的授权部门集合
+        boolean requiresDepartments = Kind.DEPARTMENTS == kind || Kind.SELF_OR_DEPARTMENTS == kind;
+        if (requiresDepartments) {
+            // 统计去重后的部门数量，确保授权部门集合不存在重复标识
             long distinctCount = departmentIds.stream().distinct().count();
             if (departmentIds.isEmpty()
                     || departmentIds.stream().anyMatch(id -> id == null || id <= 0L)
@@ -56,6 +65,7 @@ public record ResolvedDataScope(Kind kind, Long userId, List<Long> departmentIds
         if (departmentId != null && (departmentId <= 0L || Kind.SELF != kind)) {
             throw invalidScope(kind, "本人范围所属部门标识配置非法");
         }
+        // 冻结部门集合为不可变副本，防止构造后被外部修改
         departmentIds = List.copyOf(departmentIds);
     }
 
@@ -92,6 +102,8 @@ public record ResolvedDataScope(Kind kind, Long userId, List<Long> departmentIds
         /** 仅可访问本人数据。 */
         SELF,
         /** 仅可访问指定部门集合数据。 */
-        DEPARTMENTS
+        DEPARTMENTS,
+        /** 可访问本人记录或指定部门集合数据。 */
+        SELF_OR_DEPARTMENTS
     }
 }

@@ -28,6 +28,14 @@ public class RoleMenuUpdateDTO {
     private Long roleId;
 
     /**
+     * 打开配置页时的角色原菜单ID集合，允许空列表但不得缺省，用于整栏并发原值校验。
+     */
+    @Schema(description = "原菜单ID集合")
+    @NotNull(message = "缺少原菜单配置，请刷新页面后重试")
+    @SerializeElementsAsString
+    private List<Long> beforeMenuIdList;
+
+    /**
      * 菜单ID 集合
      */
     @Schema(description = "菜单ID集合")

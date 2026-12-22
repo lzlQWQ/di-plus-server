@@ -7,7 +7,9 @@ import org.apache.ibatis.annotations.Param;
 import org.springframework.stereotype.Component;
 import com.diluxue.diplus.boot.module.system.role.domain.entity.RoleMenuEntity;
 
+import java.util.Collection;
 import java.util.List;
+import java.util.Set;
 
 /**
  * 角色 菜单 dao
@@ -41,4 +43,21 @@ public interface RoleMenuDao extends BaseMapper<RoleMenuEntity> {
      *
      */
     List<RoleMenuEntity> queryAllRoleMenu();
+
+    /**
+     * 按角色主键加行锁查询该角色当前全部未删除的菜单关系，供整栏原值核对与差异保存使用。
+     *
+     * @param roleId 目标角色主键标识
+     * @return 按主键升序排列的有效角色菜单关系列表
+     */
+    List<RoleMenuEntity> lockMenus(@Param("roleId") Long roleId);
+
+    /**
+     * 按菜单主键集合收集关联的未删除角色主键，供菜单变更或删除时确定受影响角色成员使用。
+     * 当菜单集合为空或 {@code null} 时返回空集合，绝不执行全表扫描。
+     *
+     * @param menuIds 受影响的菜单主键集合
+     * @return 关联上述有效菜单的去重未删除角色主键集合
+     */
+    Set<Long> listRoleIdsByMenus(@Param("menuIds") Collection<Long> menuIds);
 }

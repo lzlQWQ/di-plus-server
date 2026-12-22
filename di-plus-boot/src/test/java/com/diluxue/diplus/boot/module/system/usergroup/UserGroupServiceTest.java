@@ -8,6 +8,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.common.domain.EnableStatusUpdateDTO;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.domain.SelectOptionVO;
 import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
 import com.diluxue.diplus.base.common.enumeration.DeletedEnum;
@@ -17,6 +18,7 @@ import com.diluxue.diplus.base.module.support.datachangelog.annotation.DataChang
 import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum;
 import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
 import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.user.domain.entity.UserEntity;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
@@ -138,6 +140,7 @@ class UserGroupServiceTest {
         // 模拟合作商户身份触发平台专属拦截异常
         BusinessException denied = new BusinessException(UserErrorCode.NO_PERMISSION, "该操作仅限平台工作人员");
         when(dataScopeResolver.requireAdmin()).thenThrow(denied);
+        when(dataScopeResolver.resolve(DataScopeTypeEnum.USER)).thenThrow(denied);
 
         UserGroupQueryDTO queryDTO = new UserGroupQueryDTO();
         queryDTO.setPageNum(1L);
@@ -327,6 +330,9 @@ class UserGroupServiceTest {
         assertEquals(1L, options.get(0).getValue());
         assertEquals("高活跃", options.get(0).getLabel());
 
+        ResolvedDataScope userScope = new ResolvedDataScope(
+                ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS, 100L, List.of(10L));
+        when(dataScopeResolver.resolve(DataScopeTypeEnum.USER)).thenReturn(userScope);
         when(userGroupDao.selectById(1L)).thenReturn(UserGroupEntity.builder().id(1L).groupName("高活跃").status(1).build());
         UserGroupMemberVO memberVO = new UserGroupMemberVO();
         memberVO.setId(901L);
@@ -336,7 +342,7 @@ class UserGroupServiceTest {
         memberVO.setActualName("张三丰");
         memberVO.setPhone("13812345678");
         memberVO.setStatus(EnableStatusEnum.ENABLED.getValue());
-        when(userGroupMemberDao.selectMemberPage(any(Page.class), eq(1L), any(UserGroupMemberQueryDTO.class)))
+        when(userGroupMemberDao.selectMemberPage(any(Page.class), eq(1L), any(UserGroupMemberQueryDTO.class), eq(userScope)))
                 .thenReturn(List.of(memberVO));
 
         UserGroupMemberQueryDTO queryDTO = new UserGroupMemberQueryDTO();
@@ -349,6 +355,7 @@ class UserGroupServiceTest {
         assertEquals("张**", pageResult.getList().get(0).getActualName());
         assertEquals("138****5678", pageResult.getList().get(0).getPhone());
         assertEquals("138", queryDTO.getKeywords());
+        verify(userGroupMemberDao).selectMemberPage(any(Page.class), eq(1L), eq(queryDTO), eq(userScope));
     }
 
     /**

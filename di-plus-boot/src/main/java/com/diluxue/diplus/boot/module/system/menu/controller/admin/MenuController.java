@@ -53,6 +53,8 @@ public class MenuController {
         return ResponseDTO.ok(menuService.addMenu(menuAddDTO));
     }
 
+    @RepeatSubmit
+    @OperateLog
     @Operation(summary = "更新菜单")
     @PutMapping
     @SaCheckPermission(value = "system:menu:update", type = "admin")
@@ -88,6 +90,8 @@ public class MenuController {
         return ResponseDTO.ok(Boolean.TRUE);
     }
 
+    @RepeatSubmit
+    @OperateLog
     @Operation(summary = "批量删除菜单")
     @DeleteMapping
     @SaCheckPermission(value = "system:menu:batchDelete", type = "admin")

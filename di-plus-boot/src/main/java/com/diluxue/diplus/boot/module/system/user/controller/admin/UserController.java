@@ -8,6 +8,7 @@ import com.diluxue.diplus.base.common.domain.SelectOptionVO;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.module.support.apiencrypt.annotation.ApiDecrypt;
 import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
+import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
 import com.diluxue.diplus.base.module.support.securityprotect.service.Level3ProtectConfigService;
 import com.diluxue.diplus.boot.constant.AdminSwaggerTagConst;
 import com.diluxue.diplus.boot.module.system.user.domain.dto.UserAddDTO;
@@ -65,6 +66,7 @@ public class UserController {
     }
 
     @DeleteMapping("/sessions")
+    @RepeatSubmit
     @SaCheckPermission(value = "system:user:disabled", type = "admin")
     @Operation(summary = "撤销账号全部会话")
     public ResponseDTO<String> deleteSessions(@Valid @RequestBody UserIdDTO form) {
@@ -87,6 +89,8 @@ public class UserController {
 
     @Operation(summary = "添加员工(返回添加员工的密码)")
     @PostMapping
+    @RepeatSubmit
+    @OperateLog(recordResponseData = false)
     @SaCheckPermission(value = "system:user:add", type = "admin")
     public ResponseDTO<String> create(@Valid @RequestBody UserAddDTO userAddDTO) {
         return ResponseDTO.ok(userService.addUser(userAddDTO));
@@ -94,6 +98,7 @@ public class UserController {
 
     @Operation(summary = "更新员工")
     @PutMapping
+    @RepeatSubmit
     @SaCheckPermission(value = "system:user:update", type = "admin")
     public ResponseDTO<String> update(@Valid @RequestBody UserUpdateDTO userUpdateDTO) {
         return ResponseDTO.ok(userService.updateUser(userUpdateDTO));
@@ -115,6 +120,7 @@ public class UserController {
 
     @Operation(summary = "更新员工禁用/启用状态")
     @PutMapping("/status")
+    @RepeatSubmit
     @SaCheckPermission(value = "system:user:disabled", type = "admin")
     public ResponseDTO<String> updateStatus(@Valid @RequestBody UserIdDTO form) {
         return ResponseDTO.ok(userService.updateDisableFlag(form.getId()));
@@ -122,6 +128,7 @@ public class UserController {
 
     @Operation(summary = "批量删除员工")
     @DeleteMapping
+    @RepeatSubmit
     @SaCheckPermission(value = "system:user:delete", type = "admin")
     public ResponseDTO<String> batchDelete(@RequestBody List<Long> userIdList) {
         return ResponseDTO.ok(userService.batchUpdateDeleteFlag(userIdList));
@@ -129,6 +136,7 @@ public class UserController {
 
     @Operation(summary = "批量调整员工所属部门")
     @PutMapping("/department")
+    @RepeatSubmit
     @SaCheckPermission(value = "system:user:updateDepartment", type = "admin")
     public ResponseDTO<String> batchUpdateDepartment(@Valid @RequestBody UserBatchUpdateDepartmentDTO batchUpdateDepartmentDTO) {
         return ResponseDTO.ok(userService.batchUpdateDepartment(batchUpdateDepartmentDTO));
@@ -152,6 +160,8 @@ public class UserController {
 
     @Operation(summary = "重置员工密码")
     @PutMapping("/defaultPassword")
+    @RepeatSubmit
+    @OperateLog(recordResponseData = false)
     @SaCheckPermission(value = "system:user:password:reset", type = "admin")
     public ResponseDTO<String> reset(@Valid @RequestBody UserIdDTO form) {
         return ResponseDTO.ok(userService.resetPassword(form.getId()));

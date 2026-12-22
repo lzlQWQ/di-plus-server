@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.diluxue.diplus.base.common.domain.UserPermission;
 import com.diluxue.diplus.base.config.CacheConfig;
 import com.diluxue.diplus.base.config.LegacyJsonConfig;
 import com.diluxue.diplus.base.config.RestClientConfig;
@@ -91,6 +92,36 @@ class JsonInfrastructureTest {
         // 构造固定本地日期时间样本（不依赖系统当前时钟）验证时间模块注册
         LocalDateTime date = LocalDateTime.of(2026, 8, 20, 13, 14, 15);
         assertEquals(date, serializer.deserialize(serializer.serialize(date)));
+
+        // 构造包含完整嵌套 ScopeRule（含超大雪花 Long 部门 ID）与 FieldGrant 的 UserPermission 验证缓存往返
+        UserPermission permission = new UserPermission();
+        permission.setRoleList(new ArrayList<>(List.of("DEPT_LEADER", "AUDITOR")));
+        permission.setPermissionList(new ArrayList<>(List.of("system:user:query", "system:user:update")));
+        permission.setMenuIdList(new ArrayList<>(List.of(4L, 107L, 90071992547409931L)));
+        permission.setDataScopeItemList(new ArrayList<>(List.of(
+                new UserPermission.ScopeRule(1, 0, new ArrayList<>()),
+                new UserPermission.ScopeRule(1, 3, new ArrayList<>(List.of(2001L, 90071992547409933L)))
+        )));
+        permission.setFieldPermissions(new ArrayList<>(List.of(
+                new UserPermission.FieldGrant("systemUser", "phone", Boolean.TRUE, Boolean.FALSE),
+                new UserPermission.FieldGrant("systemUser", "remark", Boolean.TRUE, Boolean.TRUE)
+        )));
+        Object restoredPermissionObj = serializer.deserialize(serializer.serialize(permission));
+        assertInstanceOf(UserPermission.class, restoredPermissionObj);
+        UserPermission restoredPermission = (UserPermission) restoredPermissionObj;
+        assertEquals(permission, restoredPermission);
+        assertInstanceOf(UserPermission.ScopeRule.class, restoredPermission.getDataScopeItemList().get(1));
+        assertInstanceOf(Long.class, restoredPermission.getDataScopeItemList().get(1).getDepartmentIds().get(1));
+        assertInstanceOf(UserPermission.FieldGrant.class, restoredPermission.getFieldPermissions().get(0));
+
+        // 构造全部为空列表的 UserPermission 验证空权限快照可无损往返
+        UserPermission emptyPermission = new UserPermission();
+        emptyPermission.setRoleList(new ArrayList<>());
+        emptyPermission.setPermissionList(new ArrayList<>());
+        emptyPermission.setMenuIdList(new ArrayList<>());
+        emptyPermission.setDataScopeItemList(new ArrayList<>());
+        emptyPermission.setFieldPermissions(new ArrayList<>());
+        assertEquals(emptyPermission, serializer.deserialize(serializer.serialize(emptyPermission)));
     }
 
     /**

@@ -2,6 +2,8 @@ package com.diluxue.diplus.base.common.util;
 
 import cn.idev.excel.FastExcel;
 import cn.idev.excel.ExcelWriter;
+import cn.idev.excel.annotation.ExcelProperty;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.module.support.excelimport.domain.bo.ExcelImportTemplateColumnBO;
 import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.ClientAnchor;
@@ -56,6 +58,7 @@ import java.awt.geom.AffineTransform;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.Map;
@@ -265,50 +268,114 @@ public final class ExcelUtil {
     }
 
     /**
-     * 通用单sheet导出
+     * 通用单 sheet 导出；已登记受控表头会在开流前复核会话并按查看权限裁剪列与单元格。
+     *
+     * <p>执行流程：步骤一 -> 若表头已接入字段权限则先复核会话、过滤可见列并校验非空数据 ->
+     * 步骤二 -> 设置下载响应头 -> 步骤三 -> 写出受控过滤数据或按原方式写出未登记表头数据。</p>
+     *
+     * @param response  HTTP 响应对象
+     * @param fileName  下载文件名
+     * @param sheetName 工作表名称
+     * @param head      表头模型类型
+     * @param data      待导出数据集合
+     * @throws IOException 写入响应流失败时抛出
      */
-    public static void exportExcel(HttpServletResponse response, String fileName, String sheetName, Class head,Collection<?> data) throws IOException {
+    public static void exportExcel(HttpServletResponse response, String fileName, String sheetName, Class head, Collection<?> data) throws IOException {
+        // 已登记受控表头在设置下载头前完成会话复核与列值过滤，无可见列或空数据均中止写流。
+        FieldAccess.FilteredExport filtered = prepareControlledExport(head, data);
         // 设置下载消息头
         ResponseUtil.setDownloadFileHeader(response, fileName, null);
-        // 下载
+        if (filtered != null) {
+            // 仅将过滤后的可见表头与单元格写入工作簿，避免不可见数据流入 FastExcel。
+            FastExcel.write(response.getOutputStream())
+                    .head(filtered.heads())
+                    .autoCloseStream(Boolean.FALSE)
+                    .sheet(sheetName)
+                    .doWrite(filtered.rows());
+            return;
+        }
+        // 未登记表头保持原有导出行为。
         FastExcel.write(response.getOutputStream(), head)
                 .autoCloseStream(Boolean.FALSE)
                 .sheet(sheetName)
                 .doWrite(data);
     }
 
-    /** 统一业务列表导出样式，列宽自适应并保留表头筛选与冻结。 */
+    /**
+     * 统一业务列表导出样式，列宽自适应并保留表头筛选与冻结；已登记受控表头自动裁剪列与筛选范围。
+     *
+     * <p>执行流程：步骤一 -> 若表头已接入字段权限则先复核会话、过滤可见列并校验非空数据 ->
+     * 步骤二 -> 设置下载响应头并按可见列数配置筛选区 -> 步骤三 -> 应用系统样式与列宽自适应写出工作簿。</p>
+     *
+     * @param response  HTTP 响应对象
+     * @param fileName  下载文件名
+     * @param sheetName 工作表名称
+     * @param head      表头模型类型
+     * @param data      待导出数据集合
+     * @throws IOException 写入响应流失败时抛出
+     */
     public static void exportExcelWithAutoWidth(HttpServletResponse response, String fileName,
                                                 String sheetName, Class<?> head, Collection<?> data) throws IOException {
+        // 已登记受控表头在开流前完成会话复核、可见列过滤与空数据校验。
+        FieldAccess.FilteredExport filtered = prepareControlledExport(head, data);
         ResponseUtil.setDownloadFileHeader(response, fileName, null);
-        int columnCount = (int) java.util.Arrays.stream(head.getDeclaredFields())
-                .filter(field -> field.isAnnotationPresent(cn.idev.excel.annotation.ExcelProperty.class)).count();
+        if (filtered != null) {
+            // 筛选范围必须严格匹配裁剪后的实际可见列数与数据行数。
+            int visibleColumnCount = filtered.heads().size();
+            int rowCount = filtered.rows().size();
+            FastExcel.write(response.getOutputStream())
+                    .head(filtered.heads())
+                    .autoCloseStream(false)
+                    .registerWriteHandler(createSystemStyleStrategy())
+                    .registerWriteHandler(new SystemAutoWidthHandler())
+                    .registerWriteHandler(createAutoFilterSheetHandler(visibleColumnCount, rowCount))
+                    .sheet(sheetName)
+                    .doWrite(filtered.rows());
+            return;
+        }
+        int columnCount = (int) Arrays.stream(head.getDeclaredFields())
+                .filter(field -> field.isAnnotationPresent(ExcelProperty.class)).count();
+        int rowCount = data == null ? 0 : data.size();
         FastExcel.write(response.getOutputStream(), head)
                 .autoCloseStream(false)
                 .registerWriteHandler(createSystemStyleStrategy())
                 .registerWriteHandler(new SystemAutoWidthHandler())
-                .registerWriteHandler(new SheetWriteHandler() {
-                    @Override
-                    public void afterSheetCreate(WriteWorkbookHolder workbook, WriteSheetHolder holder) {
-                        Sheet sheet = holder.getSheet();
-                        sheet.createFreezePane(0, 1);
-                        sheet.setDefaultRowHeightInPoints(22);
-                        if (columnCount > 0)
-                            sheet.setAutoFilter(new CellRangeAddress(0, data.size(), 0, columnCount - 1));
-                    }
-                })
+                .registerWriteHandler(createAutoFilterSheetHandler(columnCount, rowCount))
                 .sheet(sheetName)
                 .doWrite(data);
     }
 
     /**
-     * 通用单 sheet水印 导出
+     * 通用单 sheet 水印导出；已登记受控表头会在开流前复核会话并按查看权限裁剪列与单元格。
+     *
+     * <p>执行流程：步骤一 -> 若表头已接入字段权限则先复核会话、过滤可见列并校验非空数据 ->
+     * 步骤二 -> 设置下载响应头并准备水印 -> 步骤三 -> 在内存模式写出带水印工作簿。</p>
+     *
+     * @param response        HTTP 响应对象
+     * @param fileName        下载文件名
+     * @param sheetName       工作表名称
+     * @param head            表头模型类型
+     * @param data            待导出数据集合
+     * @param watermarkString 水印文本
+     * @throws IOException 写入响应流失败时抛出
      */
-    public static void exportExcelWithWatermark(HttpServletResponse response, String fileName, String sheetName, Class head,Collection<?> data, String watermarkString) throws IOException {
+    public static void exportExcelWithWatermark(HttpServletResponse response, String fileName, String sheetName, Class head, Collection<?> data, String watermarkString) throws IOException {
+        // 已登记受控表头在设置下载头与绘制水印前先完成会话复核与列值过滤。
+        FieldAccess.FilteredExport filtered = prepareControlledExport(head, data);
         // 设置下载消息头
         ResponseUtil.setDownloadFileHeader(response, fileName, null);
         // 水印
         Watermark watermark = new Watermark(watermarkString);
+        if (filtered != null) {
+            // 受控导出使用过滤后的动态表头和单元格，保留内存模式水印绘制能力。
+            FastExcel.write(response.getOutputStream())
+                    .head(filtered.heads())
+                    .inMemory(true)
+                    .sheet(sheetName)
+                    .registerWriteHandler(new CustomWaterMarkHandler(watermark))
+                    .doWrite(filtered.rows());
+            return;
+        }
         // 一定要inMemory
         FastExcel.write(response.getOutputStream(), head)
                 .inMemory(true)
@@ -317,12 +384,39 @@ public final class ExcelUtil {
                 .doWrite(data);
     }
 
-    /** 带水印并按内容自适应列宽的系统样式导出。 */
+    /**
+     * 带水印并按内容自适应列宽的系统样式导出；已登记受控表头会在开流前复核会话并裁剪列与单元格。
+     *
+     * <p>执行流程：步骤一 -> 若表头已接入字段权限则先复核会话、过滤可见列并校验非空数据 ->
+     * 步骤二 -> 设置下载响应头并构造水印 -> 步骤三 -> 组合系统样式、列宽自适应与水印写出工作簿。</p>
+     *
+     * @param response        HTTP 响应对象
+     * @param fileName        下载文件名
+     * @param sheetName       工作表名称
+     * @param head            表头模型类型
+     * @param data            待导出数据集合
+     * @param watermarkString 水印文本
+     * @throws IOException 写入响应流失败时抛出
+     */
     public static void exportExcelWithWatermarkAndAutoWidth(HttpServletResponse response, String fileName,
                                                              String sheetName, Class head, Collection<?> data,
                                                              String watermarkString) throws IOException {
+        // 已登记受控表头在开流前完成会话复核、可见列过滤与空数据校验。
+        FieldAccess.FilteredExport filtered = prepareControlledExport(head, data);
         ResponseUtil.setDownloadFileHeader(response, fileName, null);
         Watermark watermark = new Watermark(watermarkString);
+        if (filtered != null) {
+            // 受控导出仅向工作簿写入可见列及对应单元格，保持原样式、自适应列宽与水印。
+            FastExcel.write(response.getOutputStream())
+                    .head(filtered.heads())
+                    .inMemory(true)
+                    .sheet(sheetName)
+                    .registerWriteHandler(createSystemStyleStrategy())
+                    .registerWriteHandler(new SystemAutoWidthHandler())
+                    .registerWriteHandler(new CustomWaterMarkHandler(watermark))
+                    .doWrite(filtered.rows());
+            return;
+        }
         FastExcel.write(response.getOutputStream(), head)
                 .inMemory(true)
                 .sheet(sheetName)
@@ -330,6 +424,48 @@ public final class ExcelUtil {
                 .registerWriteHandler(new SystemAutoWidthHandler())
                 .registerWriteHandler(new CustomWaterMarkHandler(watermark))
                 .doWrite(data);
+    }
+
+    /**
+     * 对已接入字段权限的导出表头执行会话复核、可见列过滤与空数据检查。
+     *
+     * <p>执行流程：步骤一 -> 获取当前生效的字段权限注册表 ->
+     * 步骤二 -> 若未启用注册表或表头未登记则返回 null，否则委托 FieldAccess.prepareExport 裁剪表头与单元格。</p>
+     *
+     * @param head 导出表头类型
+     * @param data 待导出业务数据集合
+     * @return 受控表头对应的过滤结果；未登记表头返回 {@code null}
+     */
+    private static FieldAccess.FilteredExport prepareControlledExport(Class<?> head, Collection<?> data) {
+        FieldAccess access = FieldAccess.current();
+        if (access == null || head == null) {
+            return null;
+        }
+        return access.prepareExport(head, data);
+    }
+
+    /**
+     * 创建冻结首行、固定默认行高并按列数设置自动筛选区的工作表处理器。
+     *
+     * <p>执行流程：步骤一 -> 在工作表创建后冻结表头行并设置行高 ->
+     * 步骤二 -> 列数大于零时按实际列数和数据行数开启自动筛选。</p>
+     *
+     * @param columnCount 实际导出的总列数
+     * @param rowCount    实际导出的数据行数
+     * @return FastExcel 工作表写处理器
+     */
+    private static SheetWriteHandler createAutoFilterSheetHandler(int columnCount, int rowCount) {
+        return new SheetWriteHandler() {
+            @Override
+            public void afterSheetCreate(WriteWorkbookHolder workbook, WriteSheetHolder holder) {
+                Sheet sheet = holder.getSheet();
+                sheet.createFreezePane(0, 1);
+                sheet.setDefaultRowHeightInPoints(22);
+                if (columnCount > 0) {
+                    sheet.setAutoFilter(new CellRangeAddress(0, rowCount, 0, columnCount - 1));
+                }
+            }
+        };
     }
 
     /** 统一系统导出的表头和正文样式。 */

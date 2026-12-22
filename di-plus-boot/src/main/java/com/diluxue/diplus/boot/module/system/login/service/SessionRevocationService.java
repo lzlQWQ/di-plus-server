@@ -3,13 +3,16 @@ package com.diluxue.diplus.boot.module.system.login.service;
 import cn.dev33.satoken.session.SaTerminalInfo;
 import cn.dev33.satoken.stp.StpLogic;
 import com.diluxue.diplus.base.common.auth.StpAdminUtil;
+import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.enumeration.UserTypeEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.json.annotation.SerializeElementsAsString;
 import com.diluxue.diplus.base.common.util.DateUtil;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.constant.RedisKeyConst;
 import com.diluxue.diplus.base.module.support.audit.context.AuditSourceAppEnum;
+import com.diluxue.diplus.base.module.support.audit.web.AuditRequestState;
 import com.diluxue.diplus.base.module.support.loginlog.LoginAuthTypeEnum;
 import com.diluxue.diplus.base.module.support.loginlog.LoginLogResultEnum;
 import com.diluxue.diplus.base.module.support.loginlog.LoginLogService;
@@ -19,14 +22,24 @@ import com.diluxue.diplus.boot.module.system.login.manager.LoginManager;
 import com.diluxue.diplus.boot.module.system.user.domain.entity.UserEntity;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.lang3.StringUtils;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
- * 会话撤销与特殊登录索引管理服务。
+ * 会话撤销、事务提交后汇总下线、按代次清缓存与特殊登录索引管理服务。
  *
  * @author lzl
  * @since 2026/12/18
@@ -40,6 +53,9 @@ public class SessionRevocationService {
 
     /** 会话中保存的真实认证方式字段。 */
     public static final String AUTH_TYPE = "authType";
+
+    /** 事务同步资源绑定键，确保同一事务内多次登记下线账号只汇总去重并注册一次提交后回调。 */
+    private static final Object TX_PENDING_REVOCATION_KEY = new Object();
 
     @Resource
     private RedisService redisService;
@@ -73,72 +89,306 @@ public class SessionRevocationService {
         }
     }
 
+    /**
+     * 先原子置换账号缓存代次，再分别驱逐旧代登录身份与有效权限两类缓存键。
+     *
+     * 执行流程：步骤一 -> 账号或主键为空时直接返回 ->
+     * 步骤二 -> 调用 redisService.rotateLoginGeneration 原子换代并取回旧代次 ->
+     * 步骤三 -> 旧代次存在时分别尝试驱逐身份与权限两键，任一键失败仍继续驱逐另一键，最后合并抛出失败异常。
+     *
+     * @param account 目标员工账号实体
+     */
     public void clearCaches(UserEntity account) {
         if (account == null || account.getId() == null) {
             return;
         }
-        loginManager.clearUserLoginInfo(account.getId());
-        loginManager.clearUserPermission(account.getId());
-    }
-
-    public void revokeAll(List<UserEntity> targets) {
-        revokeTargets(targets);
-    }
-
-    public void revokeAuthorization(List<UserEntity> targets) {
-        log.info("#角色授权 - #刷新员工授权, #size: {}", targets.size());
-        revokeTargets(targets);
-    }
-
-    private void revokeTargets(List<UserEntity> targets) {
-        if (targets == null || targets.isEmpty()) {
+        Long userId = account.getId();
+        // 先换代再删旧键，阻断在途旧请求回填污染新代缓存；换代失败直接上抛计入清理失败
+        String previousGeneration = redisService.rotateLoginGeneration(userId);
+        if (StringUtils.isBlank(previousGeneration)) {
             return;
         }
         RuntimeException failure = null;
-        for (UserEntity target : targets) {
-            if (target == null) {
-                continue;
-            }
-            try {
-                revokeAccount(target);
-            } catch (RuntimeException exception) {
-                log.error("账号会话 - 撤销失败, userId: {}", target.getId(), exception);
-                if (failure == null) {
-                    failure = exception;
-                }
-            }
-            try {
-                clearCaches(target);
-            } catch (RuntimeException exception) {
-                log.error("账号会话 - 缓存清理失败, userId: {}", target.getId(), exception);
-                if (failure == null) {
-                    failure = exception;
-                }
+        try {
+            // 驱逐旧代身份缓存键
+            loginManager.clearUserLoginInfo(userId, previousGeneration);
+        } catch (RuntimeException exception) {
+            log.error("账号会话 - 驱逐旧代身份缓存失败, userId: {}", userId, exception);
+            failure = exception;
+        }
+        try {
+            // 无论身份缓存是否成功驱逐，均继续驱逐旧代权限缓存键
+            loginManager.clearUserPermission(userId, previousGeneration);
+        } catch (RuntimeException exception) {
+            log.error("账号会话 - 驱逐旧代权限缓存失败, userId: {}", userId, exception);
+            if (failure == null) {
+                failure = exception;
+            } else {
+                failure.addSuppressed(exception);
             }
         }
         if (failure != null) {
-            throw new BusinessException("账号状态已保存，会话撤销失败，请重试撤销", failure);
+            throw failure;
         }
     }
 
-    private void revokeAccount(UserEntity account) {
-        StpLogic stp = logic();
-        List<SaTerminalInfo> terminals = stp.getTerminalListByLoginId(loginId(account));
-        for (SaTerminalInfo terminal : terminals) {
-            stp.logoutByTokenValue(terminal.getTokenValue());
-            logEvent(account, terminal, LoginLogResultEnum.FORCE_OUT, AuditSourceAppEnum.ADMIN);
+    /**
+     * 在当前事务中汇总去重受影响账号，仅注册一次事务提交后同步执行全端注销与缓存清理；事务回滚时不执行任何注销。
+     *
+     * 执行流程：步骤一 -> 收集并按账号主键去重本次传入的有效账号 ->
+     * 步骤二 -> 若存在活动事务同步：首次调用时绑定事务资源并注册唯一 TransactionSynchronization，
+     * 后续同事务调用仅合并去重账号；提交后统一执行 revokeTargets，回滚时标记审计回滚并解绑资源 ->
+     * 步骤三 -> 无活动事务时直接同步执行 revokeTargets。
+     *
+     * @param accounts 本次受影响的账号集合，允许包含重复或空元素
+     */
+    public void revokeAuthorizationAfterCommit(Collection<UserEntity> accounts) {
+        List<UserEntity> validAccounts = deduplicateAccounts(accounts);
+        if (validAccounts.isEmpty()) {
+            return;
         }
-        String key = redisService.generateRedisKey(RedisKeyConst.SPECIAL_SESSIONS, account.getId().toString());
-        for (Map.Entry<String, Object> entry : redisService.hashEntries(key).entrySet()) {
-            if (Long.parseLong(entry.getValue().toString()) > System.currentTimeMillis() / 1000) {
-                List<SaTerminalInfo> special = stp.getTerminalListByLoginId(entry.getKey());
-                stp.logout(entry.getKey());
-                for (SaTerminalInfo terminal : special) {
-                    logEvent(account, terminal, LoginLogResultEnum.FORCE_OUT, AuditSourceAppEnum.ADMIN);
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            // 无事务场景下数据已落盘，立即执行全端注销与缓存清理
+            revokeTargets(validAccounts, currentAuditState(), true);
+            return;
+        }
+        // 在当前事务内复用同一个汇总容器，避免同一事务多项改动重复注册多个回调
+        PendingTransactionRevocation pending = (PendingTransactionRevocation)
+                TransactionSynchronizationManager.getResource(TX_PENDING_REVOCATION_KEY);
+        if (pending == null) {
+            pending = new PendingTransactionRevocation(currentAuditState());
+            TransactionSynchronizationManager.bindResource(TX_PENDING_REVOCATION_KEY, pending);
+            PendingTransactionRevocation registered = pending;
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    // 事务已提交生效，按汇总去重后的账号清单统一执行全端注销与换代清理
+                    revokeTargets(new ArrayList<>(registered.accounts.values()), registered.auditState, true);
+                }
+
+                @Override
+                public void afterCompletion(int status) {
+                    // 无论提交或回滚均释放当前事务资源绑定，防止线程复用残留
+                    TransactionSynchronizationManager.unbindResourceIfPossible(TX_PENDING_REVOCATION_KEY);
+                    if (status != STATUS_COMMITTED && registered.auditState != null) {
+                        // 事务回滚或未提交时标记授权变更回滚，绝不执行注销
+                        registered.auditState.finishGrantChanges(false, List.of());
+                    }
+                }
+            });
+        }
+        for (UserEntity account : validAccounts) {
+            pending.accounts.putIfAbsent(account.getId(), account);
+        }
+    }
+
+    /**
+     * 立即对指定账号列表执行全端注销与缓存换代清理（供单独强制下线与既有调用方使用）。
+     *
+     * 执行流程：步骤一 -> 委托 revokeTargets 逐账号注销并换代清缓存，存在失败时抛出 30039 附带去重失败账号清单。
+     *
+     * @param targets 目标账号列表
+     */
+    public void revokeAll(List<UserEntity> targets) {
+        revokeTargets(deduplicateAccounts(targets), currentAuditState(), false);
+    }
+
+    /**
+     * 立即刷新指定账号列表的授权会话（保留原方法签名兼容尚未切换的调用方）。
+     *
+     * 执行流程：步骤一 -> 记录授权刷新日志 -> 步骤二 -> 委托 revokeTargets 执行全端注销与缓存清理。
+     *
+     * @param targets 目标账号列表
+     */
+    public void revokeAuthorization(List<UserEntity> targets) {
+        log.info("角色授权 - 刷新员工授权, size: {}", targets == null ? 0 : targets.size());
+        revokeTargets(deduplicateAccounts(targets), currentAuditState(), false);
+    }
+
+    /**
+     * 逐账号执行全端注销与缓存换代清理，汇总全部清理失败的去重账号标识并在存在失败时抛出 30039。
+     *
+     * 执行流程：步骤一 -> 空集合直接标记已提交（若来自提交后回调）并返回 ->
+     * 步骤二 -> 逐账号依次尝试注销全部普通和特殊终端、换代并驱逐旧代两类缓存（单步失败不中断后续步骤与其余账号） ->
+     * 步骤三 -> 汇总去重失败账号；存在失败时同步审计已提交及失败清单并抛出 30039（携带 CleanupFailureData），全部成功时标记已提交。
+     *
+     * @param targets         已去重的目标账号列表
+     * @param auditState      关联请求审计状态，可为空
+     * @param fromAfterCommit 是否来自事务提交后的授权变更回调
+     */
+    private void revokeTargets(List<UserEntity> targets, AuditRequestState auditState, boolean fromAfterCommit) {
+        if (targets == null || targets.isEmpty()) {
+            if (fromAfterCommit && auditState != null) {
+                auditState.finishGrantChanges(true, List.of());
+            }
+            return;
+        }
+        // 按原处理顺序去重收集未完成下线或缓存清理的账号主键
+        Set<Long> failedUserIds = new LinkedHashSet<>();
+        Throwable firstCause = null;
+        for (UserEntity target : targets) {
+            if (target == null || target.getId() == null) {
+                continue;
+            }
+            boolean accountFailed = false;
+            try {
+                // 先尝试注销该账号全部普通终端和特殊终端（即使离线也会继续后续缓存清理）
+                boolean revokedAllTerminals = revokeAccount(target);
+                if (!revokedAllTerminals) {
+                    accountFailed = true;
+                }
+            } catch (RuntimeException exception) {
+                log.error("账号会话 - 撤销失败, userId: {}", target.getId(), exception);
+                accountFailed = true;
+                if (firstCause == null) {
+                    firstCause = exception;
                 }
             }
-            redisService.hashDelete(key, entry.getKey());
+            try {
+                // 无论上面是否部分终端失败或已离线，均继续执行换代并驱逐旧代两类缓存
+                clearCaches(target);
+            } catch (RuntimeException exception) {
+                log.error("账号会话 - 缓存清理失败, userId: {}", target.getId(), exception);
+                accountFailed = true;
+                if (firstCause == null) {
+                    firstCause = exception;
+                }
+            }
+            if (accountFailed) {
+                failedUserIds.add(target.getId());
+            }
         }
+        if (!failedUserIds.isEmpty()) {
+            List<Long> failedList = List.copyOf(failedUserIds);
+            if (auditState != null) {
+                // 原写入已提交生效，标记 committed=true 并登记全部清理失败账号
+                auditState.finishGrantChanges(true, failedList);
+            }
+            BusinessException exception = new BusinessException(
+                    UserErrorCode.SESSION_CLEANUP_INCOMPLETE,
+                    "账号状态或授权已保存，但部分账号下线或缓存清理未完成，请重试清理",
+                    new CleanupFailureData(failedList)
+            );
+            if (firstCause != null) {
+                exception.initCause(firstCause);
+            }
+            log.error("账号会话 - 部分账号下线或缓存清理失败, failedCount: {}", failedList.size(), exception);
+            throw exception;
+        }
+        if (fromAfterCommit && auditState != null) {
+            // 全部受影响账号均已成功注销并清理缓存，将授权变更审计落定为已提交
+            auditState.finishGrantChanges(true, List.of());
+        }
+    }
+
+    /**
+     * 尝试注销单个账号的全部普通终端与特殊登录终端；单端失败时继续处理其余终端并保留未注销成功的特殊索引。
+     *
+     * 执行流程：步骤一 -> 读取并逐端注销普通会话，单端异常记录日志并标记失败但继续其余普通终端 ->
+     * 步骤二 -> 读取特殊会话索引，逐条注销未过期特殊会话并在注销成功或已过期时删除索引，注销失败时保留索引供重试 ->
+     * 步骤三 -> 返回该账号全部终端是否均已成功处理。
+     *
+     * @param account 目标账号实体
+     * @return {@code true} 表示全部普通与特殊终端均处理成功，{@code false} 表示存在任意一步失败
+     */
+    private boolean revokeAccount(UserEntity account) {
+        StpLogic stp = logic();
+        boolean allSucceeded = true;
+
+        // 1. 尝试注销全部普通终端，单端失败不影响其余普通终端和后续特殊终端处理
+        try {
+            List<SaTerminalInfo> terminals = stp.getTerminalListByLoginId(loginId(account));
+            if (terminals != null) {
+                for (SaTerminalInfo terminal : terminals) {
+                    if (terminal == null) {
+                        continue;
+                    }
+                    try {
+                        stp.logoutByTokenValue(terminal.getTokenValue());
+                        logEvent(account, terminal, LoginLogResultEnum.FORCE_OUT, AuditSourceAppEnum.ADMIN);
+                    } catch (RuntimeException exception) {
+                        log.error("账号会话 - 普通终端注销失败, userId: {}", account.getId(), exception);
+                        allSucceeded = false;
+                    }
+                }
+            }
+        } catch (RuntimeException exception) {
+            log.error("账号会话 - 读取普通终端列表失败, userId: {}", account.getId(), exception);
+            allSucceeded = false;
+        }
+
+        // 2. 尝试注销全部特殊登录终端，仅在注销成功或已过期时删除对应索引
+        try {
+            String key = redisService.generateRedisKey(RedisKeyConst.SPECIAL_SESSIONS, account.getId().toString());
+            Map<String, Object> entries = redisService.hashEntries(key);
+            if (entries != null) {
+                long nowSeconds = System.currentTimeMillis() / 1000;
+                for (Map.Entry<String, Object> entry : entries.entrySet()) {
+                    String specialLoginId = entry.getKey();
+                    try {
+                        long expireAt = Long.parseLong(entry.getValue().toString());
+                        if (expireAt > nowSeconds) {
+                            List<SaTerminalInfo> specialTerminals = stp.getTerminalListByLoginId(specialLoginId);
+                            stp.logout(specialLoginId);
+                            if (specialTerminals != null) {
+                                for (SaTerminalInfo terminal : specialTerminals) {
+                                    logEvent(account, terminal, LoginLogResultEnum.FORCE_OUT, AuditSourceAppEnum.ADMIN);
+                                }
+                            }
+                        }
+                        // 只有特殊会话注销成功或已自然过期时才删除索引，失败时保留索引供管理员重试
+                        redisService.hashDelete(key, specialLoginId);
+                    } catch (RuntimeException exception) {
+                        log.error("账号会话 - 特殊终端注销或索引清理失败, userId: {}", account.getId(), exception);
+                        allSucceeded = false;
+                    }
+                }
+            }
+        } catch (RuntimeException exception) {
+            log.error("账号会话 - 读取特殊会话索引失败, userId: {}", account.getId(), exception);
+            allSucceeded = false;
+        }
+
+        return allSucceeded;
+    }
+
+    /**
+     * 按账号主键去重并过滤无效元素，保持首次出现顺序。
+     *
+     * 执行流程：步骤一 -> 空集合直接返回空列表 ->
+     * 步骤二 -> 使用 LinkedHashMap 按 userId 去重并转列表返回。
+     *
+     * @param accounts 原始账号集合
+     * @return 去重后的有效账号列表
+     */
+    private List<UserEntity> deduplicateAccounts(Collection<UserEntity> accounts) {
+        if (accounts == null || accounts.isEmpty()) {
+            return List.of();
+        }
+        Map<Long, UserEntity> byId = new LinkedHashMap<>();
+        for (UserEntity account : accounts) {
+            if (account != null && account.getId() != null) {
+                byId.putIfAbsent(account.getId(), account);
+            }
+        }
+        return new ArrayList<>(byId.values());
+    }
+
+    /**
+     * 读取当前 HTTP 请求关联的审计状态对象，非 HTTP 场景返回 {@code null}。
+     *
+     * 执行流程：步骤一 -> 读取 RequestContextHolder -> 步骤二 -> 提取 AuditRequestState 属性返回。
+     *
+     * @return 当前请求审计状态，不存在时返回 {@code null}
+     */
+    private AuditRequestState currentAuditState() {
+        if (RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attrs) {
+            Object state = attrs.getRequest().getAttribute(AuditRequestState.ATTRIBUTE);
+            if (state instanceof AuditRequestState auditState) {
+                return auditState;
+            }
+        }
+        return null;
     }
 
     public void logEvent(UserEntity account, SaTerminalInfo terminal, LoginLogResultEnum result) {
@@ -162,5 +412,49 @@ public class SessionRevocationService {
                 .remark("操作者=" + (operator == null ? "系统" : operator.getUserId()))
                 .build();
         loginLogService.log(event);
+    }
+
+    /**
+     * 30039 会话清理未完成业务异常的强类型附加数据，确保 {@code failedUserIds} 始终按字符串数组序列化。
+     *
+     * @param failedUserIds 下线或缓存清理失败的去重账号主键列表
+     * @author lzl
+     * @since 2026/12/21
+     */
+    public record CleanupFailureData(@SerializeElementsAsString List<Long> failedUserIds) {
+        /**
+         * 冻结失败账号列表为不可变副本。
+         *
+         * 执行流程：步骤一 -> 复制列表防止外部修改。
+         */
+        public CleanupFailureData {
+            failedUserIds = List.copyOf(failedUserIds);
+        }
+    }
+
+    /**
+     * 单次数据库事务内累积待提交后注销账号的暂存容器。
+     *
+     * @author lzl
+     * @since 2026/12/21
+     */
+    private static final class PendingTransactionRevocation {
+
+        /** 当前事务内汇总去重的受影响账号映射（按主键保序）。 */
+        private final Map<Long, UserEntity> accounts = new LinkedHashMap<>();
+
+        /** 事务发起时捕获的 HTTP 请求审计状态，用于提交或回滚后更新授权处理结果。 */
+        private final AuditRequestState auditState;
+
+        /**
+         * 构造事务内待注销汇总容器。
+         *
+         * 执行流程：步骤一 -> 绑定可选的请求审计状态。
+         *
+         * @param auditState 当前请求审计状态，可为空
+         */
+        private PendingTransactionRevocation(AuditRequestState auditState) {
+            this.auditState = auditState;
+        }
     }
 }

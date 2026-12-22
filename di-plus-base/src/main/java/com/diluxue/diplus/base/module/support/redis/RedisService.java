@@ -21,6 +21,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -62,6 +63,29 @@ public class RedisService {
                     + "    redis.call('DEL', KEYS[1])\n"
                     + "end\n"
                     + "return value",
+            String.class);
+
+    /**
+     * 原子读取或初始化登录缓存代次的 Lua 脚本：键已存在时直接返回现有代次，缺失时写入新随机代次并返回胜出值。
+     * 避免并发请求同时初始化缺失键产生多个分叉代次。
+     */
+    private static final DefaultRedisScript<String> GET_OR_INIT_LOGIN_GENERATION_SCRIPT = new DefaultRedisScript<>(
+            "local current = redis.call('GET', KEYS[1])\n"
+                    + "if current and current ~= '' then\n"
+                    + "    return current\n"
+                    + "end\n"
+                    + "redis.call('SET', KEYS[1], ARGV[1])\n"
+                    + "return ARGV[1]",
+            String.class);
+
+    /**
+     * 原子置换登录缓存代次的 Lua 脚本：先取出旧代次，再无条件写入全新随机代次并返回旧值（不存在时返回 nil）。
+     * 用于授权变更、资料变更或主动退出时单步切换代次并精确回收旧代缓存键。
+     */
+    private static final DefaultRedisScript<String> ROTATE_LOGIN_GENERATION_SCRIPT = new DefaultRedisScript<>(
+            "local previous = redis.call('GET', KEYS[1])\n"
+                    + "redis.call('SET', KEYS[1], ARGV[1])\n"
+                    + "return previous",
             String.class);
 
     @Resource
@@ -315,6 +339,81 @@ public class RedisService {
         String redisKey = generateRedisKey(prefix, key);
         // 在 Redis 服务端通过原子 Lua 脚本完成取出并删除，防止并发请求重复消费同一票据
         return stringRedisTemplate.execute(GET_AND_DELETE_SCRIPT, Collections.singletonList(redisKey));
+    }
+
+    /**
+     * 获取或原子初始化指定账号的登录缓存代次，缺失时写入不复用的随机串并返回并发胜出值。
+     *
+     * 执行流程：步骤一 -> 校验账号主键为有效正数 ->
+     * 步骤二 -> 通过 generateRedisKey 组装 {项目}:{环境}:login-generation:{id} 并生成全新随机候选代次 ->
+     * 步骤三 -> 执行原子 Lua 脚本读取现有值或写入候选值并返回最终胜出代次。
+     *
+     * @param id 目标账号主键标识
+     * @return 当前账号生效的非空白缓存代次字符串
+     */
+    public String getOrInitLoginGeneration(Long id) {
+        if (id == null || id <= 0L) {
+            IllegalArgumentException exception = new IllegalArgumentException("账号标识必须为正数");
+            log.error("缓存代次 - 获取代次参数非法, userId: {}", id, exception);
+            throw exception;
+        }
+        // 按统一命名空间规则组装账号登录缓存代次键
+        String redisKey = generateRedisKey(RedisKeyConst.LOGIN_GENERATION, String.valueOf(id));
+        // 生成永不复用的随机候选代次，仅在目标键缺失时写入
+        String candidate = newGenerationToken();
+        // 通过服务端原子 Lua 脚本确保并发初始化仅产生唯一胜出代次
+        String activeGeneration = stringRedisTemplate.execute(
+                GET_OR_INIT_LOGIN_GENERATION_SCRIPT,
+                Collections.singletonList(redisKey),
+                candidate
+        );
+        if (StringUtil.isBlank(activeGeneration)) {
+            IllegalStateException exception = new IllegalStateException("登录缓存代次初始化失败");
+            log.error("缓存代次 - 初始化返回空值, userId: {}", id, exception);
+            throw exception;
+        }
+        return activeGeneration;
+    }
+
+    /**
+     * 原子置换指定账号的登录缓存代次并返回被替换的旧代次，用于授权变更或资料更新后隔离旧请求回填。
+     *
+     * 执行流程：步骤一 -> 校验账号主键为有效正数 ->
+     * 步骤二 -> 通过 generateRedisKey 组装代次键并生成全新随机代次 ->
+     * 步骤三 -> 执行原子 Lua 脚本读取旧代次并覆写新代次，旧代次不存在时返回 null。
+     *
+     * @param id 目标账号主键标识
+     * @return 置换前的旧代次字符串；若此前未初始化过代次则返回 {@code null}
+     */
+    public String rotateLoginGeneration(Long id) {
+        if (id == null || id <= 0L) {
+            IllegalArgumentException exception = new IllegalArgumentException("账号标识必须为正数");
+            log.error("缓存代次 - 置换代次参数非法, userId: {}", id, exception);
+            throw exception;
+        }
+        // 按统一命名空间规则组装账号登录缓存代次键
+        String redisKey = generateRedisKey(RedisKeyConst.LOGIN_GENERATION, String.valueOf(id));
+        // 生成全新随机代次，保证与任意历史代次及固定初值均不重复
+        String nextGeneration = newGenerationToken();
+        // 在 Redis 服务端原子取出旧代次并切换至新代次
+        String previousGeneration = stringRedisTemplate.execute(
+                ROTATE_LOGIN_GENERATION_SCRIPT,
+                Collections.singletonList(redisKey),
+                nextGeneration
+        );
+        return StringUtil.isBlank(previousGeneration) ? null : previousGeneration;
+    }
+
+    /**
+     * 生成不含连字符与分隔符的全新随机缓存代次令牌。
+     *
+     * 执行流程：步骤一 -> 基于随机 UUID 去除连字符返回 32 位十六进制字符串。
+     *
+     * @return 不复用的随机缓存代次串
+     */
+    private String newGenerationToken() {
+        // 使用随机 UUID 构造短小且不含冒号分隔符的唯一代次值，避免干扰 Spring Cache 键层级
+        return UUID.randomUUID().toString().replace("-", "");
     }
 
 }

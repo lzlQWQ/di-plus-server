@@ -22,8 +22,9 @@
 初始化脚本位于 `sql/mysql/`：
 
 1. 创建数据库 `di_plus`（字符集 `utf8mb4`，排序规则 `utf8mb4_0900_as_cs`）。
-2. 导入 [`sql/mysql/di_plus.sql`](sql/mysql/di_plus.sql)（共 35 张表：10 张系统管理表 + 25 张公共支撑表，内置默认根部门「总公司」与超级管理员 `admin`）。
-3. 如需启用定时任务调度中心，另行建库导入 [`sql/mysql/xxl-job/3.4.2/tables_xxl_job.sql`](sql/mysql/xxl-job/3.4.2/tables_xxl_job.sql)。
+2. 全新空库导入 [`sql/mysql/di_plus.sql`](sql/mysql/di_plus.sql)（共 37 张表：12 张系统管理表 + 25 张公共支撑表，内置默认根部门「总公司」与超级管理员 `admin`）；存量库按 [`sql/mysql/README.md`](sql/mysql/README.md) 核对后顺序执行增量脚本。
+3. 表结构归档见 [`docs/01-全局架构/数据库表结构总览.md`](docs/01-全局架构/数据库表结构总览.md) 与 [`docs/02-业务领域/系统管理领域/系统管理领域表结构设计.md`](docs/02-业务领域/系统管理领域/系统管理领域表结构设计.md)。
+4. 如需启用定时任务调度中心，另行建库导入 [`sql/mysql/xxl-job/3.4.2/tables_xxl_job.sql`](sql/mysql/xxl-job/3.4.2/tables_xxl_job.sql)。
 
 ## 环境要求与构建测试
 

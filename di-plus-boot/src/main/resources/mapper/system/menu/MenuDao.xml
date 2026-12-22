@@ -2,16 +2,45 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.diluxue.diplus.boot.module.system.menu.dao.MenuDao">
 
-    <delete id="deleteByMenuIdList">
-        <if test="idList != null and idList.size > 0">
-            <foreach collection="idList" item="item" separator=";">
-                update menu
-                set deleted = #{deleted},
-                update_by = #{updateBy}
-                where id = #{item}
-            </foreach>
-        </if>
-    </delete>
+    <update id="deleteByMenuIdList">
+        UPDATE menu
+        SET deleted = #{deleted},
+            update_by = #{updateBy},
+            update_time = CURRENT_TIMESTAMP
+        WHERE deleted = 0
+        <choose>
+            <when test="idList != null and !idList.isEmpty()">
+                AND id IN
+                <foreach collection="idList" item="item" open="(" separator="," close=")">
+                    #{item}
+                </foreach>
+            </when>
+            <otherwise>
+                AND 1 = 0
+            </otherwise>
+        </choose>
+    </update>
+
+    <select id="lockByIds"
+            resultType="com.diluxue.diplus.boot.module.system.menu.domain.entity.MenuEntity">
+        SELECT *
+        FROM menu
+        WHERE
+        <choose>
+            <when test="ids != null and !ids.isEmpty()">
+                id IN
+                <foreach collection="ids" item="id" open="(" separator="," close=")">
+                    #{id}
+                </foreach>
+            </when>
+            <otherwise>
+                1 = 0
+            </otherwise>
+        </choose>
+          AND deleted = 0
+        ORDER BY id ASC
+        FOR UPDATE
+    </select>
 
     <select id="getByMenuName"
             resultType="com.diluxue.diplus.boot.module.system.menu.domain.entity.MenuEntity">

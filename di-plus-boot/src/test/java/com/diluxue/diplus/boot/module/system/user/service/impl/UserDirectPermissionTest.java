@@ -1,0 +1,606 @@
+package com.diluxue.diplus.boot.module.system.user.service.impl;
+
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.base.common.domain.UserPermission;
+import com.diluxue.diplus.base.common.enumeration.DeletedEnum;
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.base.module.support.audit.web.AuditRequestState;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeViewTypeEnum;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeService;
+import com.diluxue.diplus.boot.module.system.department.service.DepartmentService;
+import com.diluxue.diplus.boot.module.system.login.manager.LoginManager;
+import com.diluxue.diplus.boot.module.system.login.service.SessionRevocationService;
+import com.diluxue.diplus.boot.module.system.menu.constant.MenuTypeEnum;
+import com.diluxue.diplus.boot.module.system.menu.dao.MenuDao;
+import com.diluxue.diplus.boot.module.system.menu.domain.entity.MenuEntity;
+import com.diluxue.diplus.boot.module.system.menu.domain.vo.MenuSimpleTreeVO;
+import com.diluxue.diplus.boot.module.system.permission.constant.FieldActionEnum;
+import com.diluxue.diplus.boot.module.system.role.service.RoleMenuService;
+import com.diluxue.diplus.boot.module.system.user.dao.UserDao;
+import com.diluxue.diplus.boot.module.system.user.dao.UserDirectPermissionDao;
+import com.diluxue.diplus.boot.module.system.user.domain.dto.UserDirectPermissionUpdateDTO;
+import com.diluxue.diplus.boot.module.system.user.domain.entity.UserDirectPermissionEntity;
+import com.diluxue.diplus.boot.module.system.user.domain.entity.UserEntity;
+import com.diluxue.diplus.boot.module.system.user.domain.vo.UserDirectPermissionVO;
+import com.diluxue.diplus.boot.module.system.user.domain.vo.UserVO;
+import com.diluxue.diplus.boot.module.system.user.service.UserService;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.nullable;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * 用户个人直接授权范围校验、按项并发原值控制、显式 null 与缺键区分、同主键恢复及与菜单删除竞争单元测试。
+ *
+ * @author lzl
+ * @since 2026/12/21
+ */
+class UserDirectPermissionTest {
+
+    /** 操作管理员主键。 */
+    private static final Long OPERATOR_ID = 100L;
+
+    /** 管理范围内的目标员工主键。 */
+    private static final Long TARGET_USER_ID = 2001L;
+
+    /** 越界或已删除的目标员工主键。 */
+    private static final Long OUT_OF_SCOPE_USER_ID = 9999L;
+
+    /** 可授予的操作节点主键。 */
+    private static final Long POINT_MENU_ID = 107L;
+
+    /** 目录节点主键（个人授权禁止新授予）。 */
+    private static final Long CATALOG_MENU_ID = 1L;
+
+    private ObjectMapper objectMapper;
+    private FieldAccess fieldAccess;
+    private UserDao userDao;
+    private MenuDao menuDao;
+    private UserDirectPermissionDao userDirectPermissionDao;
+    private DepartmentService departmentService;
+    private DataScopeService dataScopeService;
+    private RoleMenuService roleMenuService;
+    private UserService userService;
+    private DataScopeResolver dataScopeResolver;
+    private DataScopeOperations dataScopeOperations;
+    private LoginManager loginManager;
+    private SessionRevocationService sessionRevocationService;
+
+    private UserDirectPermissionServiceImpl service;
+
+    /**
+     * 初始化实体元数据、真实 FieldAccess 与个人授权服务协作者桩。
+     *
+     * <p>执行流程：步骤一 -> 注册实体表元数据 ->
+     * 步骤二 -> 构造服务实例并配置默认操作者范围、目标员工及目录桩。</p>
+     */
+    @BeforeEach
+    void setUp() {
+        MapperBuilderAssistant assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "");
+        TableInfoHelper.initTableInfo(assistant, UserDirectPermissionEntity.class);
+        TableInfoHelper.initTableInfo(assistant, UserEntity.class);
+
+        objectMapper = new ObjectMapper();
+        fieldAccess = new FieldAccess(UserVO.class);
+        userDao = mock(UserDao.class);
+        menuDao = mock(MenuDao.class);
+        userDirectPermissionDao = mock(UserDirectPermissionDao.class);
+        departmentService = mock(DepartmentService.class);
+        dataScopeService = new DataScopeService(departmentService);
+        roleMenuService = mock(RoleMenuService.class);
+        userService = mock(UserService.class);
+        dataScopeResolver = mock(DataScopeResolver.class);
+        dataScopeOperations = new DataScopeOperations(dataScopeResolver);
+        loginManager = mock(LoginManager.class);
+        sessionRevocationService = mock(SessionRevocationService.class);
+
+        ResolvedDataScope operatorScope = new ResolvedDataScope(
+                ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS, OPERATOR_ID, List.of(10L, 20L));
+        when(dataScopeResolver.resolve(DataScopeTypeEnum.USER)).thenReturn(operatorScope);
+
+        UserEntity targetUser = UserEntity.builder()
+                .id(TARGET_USER_ID).departmentId(10L).administratorFlag(false).disabledFlag(false).build();
+        when(userDao.lockTarget(TARGET_USER_ID, operatorScope)).thenReturn(targetUser);
+        when(userDao.lockTarget(OUT_OF_SCOPE_USER_ID, operatorScope)).thenReturn(null);
+        when(departmentService.existsDepartment(10L)).thenReturn(true);
+        when(departmentService.existsDepartment(20L)).thenReturn(true);
+        when(departmentService.existsDepartment(999L)).thenReturn(false);
+
+        MenuSimpleTreeVO treeNode = new MenuSimpleTreeVO();
+        treeNode.setId(POINT_MENU_ID);
+        treeNode.setMenuName("个人授权");
+        treeNode.setMenuType(MenuTypeEnum.POINTS.getValue());
+        treeNode.setChildren(List.of());
+        when(roleMenuService.getMenuTree()).thenReturn(List.of(treeNode));
+
+        when(menuDao.lockByIds(Set.of(POINT_MENU_ID))).thenReturn(List.of(
+                MenuEntity.builder().id(POINT_MENU_ID).menuType(MenuTypeEnum.POINTS.getValue())
+                        .disabledFlag(false).deleted(0).build()
+        ));
+        when(menuDao.lockByIds(Set.of(CATALOG_MENU_ID))).thenReturn(List.of(
+                MenuEntity.builder().id(CATALOG_MENU_ID).menuType(MenuTypeEnum.CATALOG.getValue())
+                        .disabledFlag(false).deleted(0).build()
+        ));
+
+        service = new UserDirectPermissionServiceImpl();
+        ReflectionTestUtils.setField(service, "baseMapper", userDirectPermissionDao);
+        ReflectionTestUtils.setField(service, "userDao", userDao);
+        ReflectionTestUtils.setField(service, "menuDao", menuDao);
+        ReflectionTestUtils.setField(service, "fieldAccess", fieldAccess);
+        ReflectionTestUtils.setField(service, "dataScopeService", dataScopeService);
+        ReflectionTestUtils.setField(service, "roleMenuService", roleMenuService);
+        ReflectionTestUtils.setField(service, "userService", userService);
+        ReflectionTestUtils.setField(service, "dataScopeOperations", dataScopeOperations);
+        ReflectionTestUtils.setField(service, "dataScopeResolver", dataScopeResolver);
+        ReflectionTestUtils.setField(service, "loginManager", loginManager);
+        ReflectionTestUtils.setField(service, "sessionRevocationService", sessionRevocationService);
+    }
+
+    /**
+     * 清理线程上下文与 HTTP 请求属性。
+     */
+    @AfterEach
+    void tearDown() {
+        RequestUtil.remove();
+        RequestContextHolder.resetRequestAttributes();
+    }
+
+    /**
+     * 验证个人授权查询直接组装三类目录、不依赖部门管理查询接口、按目标身份重算有效权限且越界目标被拒绝，
+     * 并验证操作者可给自己授予自身尚未拥有的权限、保存响应序列化不含三类目录键。
+     *
+     * <p>执行流程：步骤一 -> 越界目标 query/update 均抛 30002 ->
+     * 步骤二 -> 范围内目标 query 返回三类目录与双集合，且部门服务未调 queryTree/queryList ->
+     * 步骤三 -> 操作者给本人（OPERATOR_ID）授予其原先没有的手机号查看权成功，保存结果 JSON 不含目录键。</p>
+     */
+    @Test
+    void enforcesTargetScopeAllowsSelfGrantAndOmitsCatalogsOnUpdateResponse() throws Exception {
+        // 1. 越界或已删除目标：query 与 update 均拒绝
+        when(userService.getOne(any())).thenReturn(null);
+        BusinessException queryDenied = assertThrows(BusinessException.class, () -> service.query(OUT_OF_SCOPE_USER_ID));
+        assertEquals(UserErrorCode.DATA_NOT_EXIST, queryDenied.getErrorCode());
+
+        UserDirectPermissionUpdateDTO outOfScopeUpdate = updateDto(OUT_OF_SCOPE_USER_ID, List.of(
+                UserDirectPermissionUpdateDTO.ChangeItem.forMenu(POINT_MENU_ID, false, true)
+        ));
+        BusinessException updateDenied = assertThrows(BusinessException.class, () -> service.update(outOfScopeUpdate));
+        assertEquals(UserErrorCode.DATA_NOT_EXIST, updateDenied.getErrorCode());
+
+        // 2. 范围内目标查询：直接组装三类目录，有效集合通过目标账号重算且不读写登录缓存
+        UserEntity target = UserEntity.builder()
+                .id(TARGET_USER_ID).departmentId(10L).administratorFlag(false).disabledFlag(false).build();
+        when(userService.getOne(any())).thenReturn(target);
+        when(userDirectPermissionDao.listByUser(TARGET_USER_ID, false)).thenReturn(List.of());
+        UserPermission effective = emptyPermission();
+        effective.setMenuIdList(List.of(POINT_MENU_ID));
+        when(loginManager.resolveUserPermission(TARGET_USER_ID)).thenReturn(effective);
+        ResolvedDataScope resolvedScope = new ResolvedDataScope(ResolvedDataScope.Kind.SELF, TARGET_USER_ID, List.of());
+        when(dataScopeResolver.resolveFor(target, DataScopeTypeEnum.USER, effective)).thenReturn(resolvedScope);
+        when(dataScopeResolver.toEffectiveScopeRules(DataScopeTypeEnum.USER, resolvedScope))
+                .thenReturn(List.of(new UserPermission.ScopeRule(1, 0, List.of())));
+
+        UserDirectPermissionVO queried = service.query(TARGET_USER_ID);
+        assertEquals(TARGET_USER_ID, queried.getUserId());
+        assertNotNull(queried.getMenuTreeList());
+        assertNotNull(queried.getDataScopeList());
+        assertNotNull(queried.getFieldGroups());
+        assertEquals(List.of(POINT_MENU_ID), queried.getEffectivePermissions().getMenuIdList());
+        // 验证未依赖部门管理查询接口，也未调用登录缓存读写方法
+        verify(departmentService, never()).queryTree();
+        verify(departmentService, never()).queryList();
+        verify(loginManager, never()).loadUserPermission(any(), any());
+        verify(loginManager, never()).getUserPermission(any(), any());
+
+        // 3. 管理员有权给本人授予目录中自己尚无的权限，且保存响应 JSON 不含目录键
+        ResolvedDataScope operatorScope = dataScopeResolver.resolve(DataScopeTypeEnum.USER);
+        UserEntity selfEntity = UserEntity.builder()
+                .id(OPERATOR_ID).departmentId(10L).administratorFlag(false).disabledFlag(false).build();
+        when(userDao.lockTarget(OPERATOR_ID, operatorScope)).thenReturn(selfEntity);
+        Map<String, UserDirectPermissionEntity> selfStore = new LinkedHashMap<>();
+        bindDirectStore(OPERATOR_ID, selfStore, new AtomicLong(8000L));
+        when(loginManager.resolveUserPermission(OPERATOR_ID)).thenReturn(emptyPermission());
+        when(dataScopeResolver.resolveFor(eq(selfEntity), eq(DataScopeTypeEnum.USER), any()))
+                .thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.SELF, OPERATOR_ID, List.of()));
+        when(dataScopeResolver.toEffectiveScopeRules(eq(DataScopeTypeEnum.USER), any()))
+                .thenReturn(List.of(new UserPermission.ScopeRule(1, 0, List.of())));
+
+        UserDirectPermissionVO saved = service.update(updateDto(OPERATOR_ID, List.of(
+                UserDirectPermissionUpdateDTO.ChangeItem.forField(
+                        "systemUser", "phone",
+                        new UserDirectPermissionUpdateDTO.FieldState(false, false),
+                        new UserDirectPermissionUpdateDTO.FieldState(true, false))
+        )));
+        assertNull(saved.getMenuTreeList());
+        assertNull(saved.getDataScopeList());
+        assertNull(saved.getFieldGroups());
+        JsonNode serialized = objectMapper.readTree(objectMapper.writeValueAsString(saved));
+        assertFalse(serialized.has("menuTreeList"));
+        assertFalse(serialized.has("dataScopeList"));
+        assertFalse(serialized.has("fieldGroups"));
+        assertTrue(serialized.has("directPermissions"));
+        assertTrue(serialized.has("effectivePermissions"));
+        verify(sessionRevocationService).revokeAuthorizationAfterCommit(List.of(selfEntity));
+    }
+
+    /**
+     * 验证 JSON 反序列化严格区分范围显式 {@code null} 与缺键（缺 before 或缺 after 均报 30001），
+     * 并拒绝未知字段、混合定位、非法部门、只改不看、只读字段修改及目录节点授予。
+     *
+     * <p>执行流程：步骤一 -> 分别反序列化缺键、显式 null、未知键、混合定位 JSON 核对 DTO 解析与 30001 拒绝 ->
+     * 步骤二 -> 验证非法部门、只改不看、只读字段修改和目录节点均整批报 30001 且零写入、零下线。</p>
+     */
+    @Test
+    void distinguishesExplicitNullFromMissingKeyAndRejectsMalformedBatch() throws Exception {
+        // 1. 显式 before: null（原来未设）与 after: {viewType: 0} 合法解析
+        String explicitNullJson = """
+                {
+                  "userId": "2001",
+                  "changes": [
+                    {
+                      "dataScopeType": 1,
+                      "before": null,
+                      "after": {"viewType": 0, "departmentIds": []}
+                    }
+                  ]
+                }
+                """;
+        UserDirectPermissionUpdateDTO validNullDto = objectMapper.readValue(
+                explicitNullJson, UserDirectPermissionUpdateDTO.class);
+        assertEquals(1, validNullDto.getChanges().size());
+        assertTrue(validNullDto.getChanges().get(0).isBeforePresent());
+        assertTrue(validNullDto.getChanges().get(0).isAfterPresent());
+        assertNull(validNullDto.getChanges().get(0).getBeforeScope());
+        assertEquals(0, validNullDto.getChanges().get(0).getAfterScope().getViewType());
+
+        // 2. 缺 before 键或缺 after 键必须报 30001
+        List<String> invalidJsons = List.of(
+                """
+                {"userId":"2001","changes":[{"dataScopeType":1,"after":{"viewType":0,"departmentIds":[]}}]}
+                """,
+                """
+                {"userId":"2001","changes":[{"dataScopeType":1,"before":null}]}
+                """,
+                """
+                {"userId":"2001","changes":[{"menuId":"107","dataScopeType":1,"before":false,"after":true}]}
+                """,
+                """
+                {"userId":"2001","changes":[{"menuId":"107","before":null,"after":true}]}
+                """,
+                """
+                {"userId":"2001","changes":[{"menuId":"107","before":false,"after":true,"extra":"bad"}]}
+                """
+        );
+        for (String json : invalidJsons) {
+            UserDirectPermissionUpdateDTO dto = objectMapper.readValue(json, UserDirectPermissionUpdateDTO.class);
+            BusinessException ex = assertThrows(BusinessException.class, () -> service.update(dto));
+            assertEquals(UserErrorCode.PARAM_ERROR, ex.getErrorCode());
+        }
+
+        // 3. 混入不存在部门、只改不看、只读字段修改、重复定位、授予目录节点全部整批报 30001
+        when(userDirectPermissionDao.listByUser(TARGET_USER_ID, true)).thenReturn(List.of());
+        List<UserDirectPermissionUpdateDTO> invalidDomainRequests = List.of(
+                updateDto(TARGET_USER_ID, List.of(
+                        UserDirectPermissionUpdateDTO.ChangeItem.forScope(1, null,
+                                new UserDirectPermissionUpdateDTO.ScopeState(3, List.of(999L)))
+                )),
+                updateDto(TARGET_USER_ID, List.of(
+                        UserDirectPermissionUpdateDTO.ChangeItem.forField("systemUser", "phone",
+                                new UserDirectPermissionUpdateDTO.FieldState(false, false),
+                                new UserDirectPermissionUpdateDTO.FieldState(false, true))
+                )),
+                updateDto(TARGET_USER_ID, List.of(
+                        UserDirectPermissionUpdateDTO.ChangeItem.forField("systemUser", "avatar",
+                                new UserDirectPermissionUpdateDTO.FieldState(false, false),
+                                new UserDirectPermissionUpdateDTO.FieldState(true, true))
+                )),
+                updateDto(TARGET_USER_ID, List.of(
+                        UserDirectPermissionUpdateDTO.ChangeItem.forMenu(POINT_MENU_ID, false, true),
+                        UserDirectPermissionUpdateDTO.ChangeItem.forMenu(POINT_MENU_ID, false, false)
+                )),
+                // 目录节点（CATALOG）不可作为个人授权新授予
+                updateDto(TARGET_USER_ID, List.of(
+                        UserDirectPermissionUpdateDTO.ChangeItem.forMenu(CATALOG_MENU_ID, false, true)
+                ))
+        );
+        for (UserDirectPermissionUpdateDTO request : invalidDomainRequests) {
+            BusinessException ex = assertThrows(BusinessException.class, () -> service.update(request));
+            assertEquals(UserErrorCode.PARAM_ERROR, ex.getErrorCode());
+        }
+        verify(userDirectPermissionDao, never()).insert(any(UserDirectPermissionEntity.class));
+        verify(sessionRevocationService, never()).revokeAuthorizationAfterCommit(anyCollection());
+    }
+
+    /**
+     * 验证不同个人项先后成功、同项冲突报 30038、指定部门仅重排不写、撤销最后一项后再授权复用原主键、
+     * 菜单被并发删除后新授权被锁后拒绝、写入失败回滚及 30039 清理失败仍可读已提交数据。
+     *
+     * <p>执行流程：步骤一 -> 管理员甲授菜单、管理员乙授指定部门 [10, 20] 先后成功 ->
+     * 步骤二 -> 指定部门仅重排 [20, 10] 不写库不下线 ->
+     * 步骤三 -> 范围改为仅本人（0）显式清空 department_ids，随后撤销为 null 触发本人下线，再授同一范围复用原行 ID ->
+     * 步骤四 -> 撤销个人最后一项后再次授予复用原菜单行 ID，且并发菜单已删除时锁定结果为空拒绝授予 ->
+     * 步骤五 -> 模拟写入影响行数 0 回滚、30039 清理失败保留已提交结果与审计状态。</p>
+     */
+    @Test
+    void supportsDisjointSavesRestoreSameRowIdMenuDeleteRaceRollbackAnd30039() {
+        Map<String, UserDirectPermissionEntity> store = new LinkedHashMap<>();
+        AtomicLong idSeq = new AtomicLong(9000L);
+        bindDirectStore(TARGET_USER_ID, store, idSeq);
+        when(loginManager.resolveUserPermission(TARGET_USER_ID)).thenReturn(emptyPermission());
+        when(dataScopeResolver.resolveFor(any(), eq(DataScopeTypeEnum.USER), any()))
+                .thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.SELF, TARGET_USER_ID, List.of()));
+        when(dataScopeResolver.toEffectiveScopeRules(eq(DataScopeTypeEnum.USER), any()))
+                .thenReturn(List.of(new UserPermission.ScopeRule(1, 0, List.of())));
+        AuditRequestState auditState = attachAuditRequest("PUT", "/admin/user/direct-permissions");
+
+        // 1. 管理员甲授予菜单 107，管理员乙并发授予指定部门 [10, 20]，不同项先后成功
+        service.update(updateDto(TARGET_USER_ID, List.of(
+                UserDirectPermissionUpdateDTO.ChangeItem.forMenu(POINT_MENU_ID, false, true)
+        )));
+        service.update(updateDto(TARGET_USER_ID, List.of(
+                UserDirectPermissionUpdateDTO.ChangeItem.forScope(1, null,
+                        new UserDirectPermissionUpdateDTO.ScopeState(3, List.of(20L, 10L)))
+        )));
+        Long originalMenuRowId = store.get("M:" + POINT_MENU_ID).getId();
+        Long originalScopeRowId = store.get("S:1").getId();
+        assertEquals(List.of(10L, 20L), store.get("S:1").getDepartmentIds());
+        verify(sessionRevocationService, times(2)).revokeAuthorizationAfterCommit(anyCollection());
+
+        // 2. 同项原值冲突报 30038
+        BusinessException conflict = assertThrows(BusinessException.class, () ->
+                service.update(updateDto(TARGET_USER_ID, List.of(
+                        UserDirectPermissionUpdateDTO.ChangeItem.forMenu(POINT_MENU_ID, false, true)
+                ))));
+        assertEquals(UserErrorCode.AUTHORIZATION_CONFLICT, conflict.getErrorCode());
+
+        // 3. 指定部门仅重排顺序（[20, 10] vs [10, 20]）无实际差异，不写库、不下线
+        service.update(updateDto(TARGET_USER_ID, List.of(
+                UserDirectPermissionUpdateDTO.ChangeItem.forScope(1,
+                        new UserDirectPermissionUpdateDTO.ScopeState(3, List.of(10L, 20L)),
+                        new UserDirectPermissionUpdateDTO.ScopeState(3, List.of(20L, 10L)))
+        )));
+        verify(sessionRevocationService, times(2)).revokeAuthorizationAfterCommit(anyCollection());
+
+        // 4. 指定部门改为仅本人（viewType=0），显式置空 department_ids，随后撤销为 null，再恢复复用原主键
+        service.update(updateDto(TARGET_USER_ID, List.of(
+                UserDirectPermissionUpdateDTO.ChangeItem.forScope(1,
+                        new UserDirectPermissionUpdateDTO.ScopeState(3, List.of(10L, 20L)),
+                        new UserDirectPermissionUpdateDTO.ScopeState(0, List.of()))
+        )));
+        assertEquals(0, store.get("S:1").getViewType());
+        assertNull(store.get("S:1").getDepartmentIds());
+
+        // 撤销范围与菜单（删除最后一项），均只下线该员工本人
+        UserDirectPermissionVO afterRevokeAll = service.update(updateDto(TARGET_USER_ID, List.of(
+                UserDirectPermissionUpdateDTO.ChangeItem.forScope(1,
+                        new UserDirectPermissionUpdateDTO.ScopeState(0, List.of()), null),
+                UserDirectPermissionUpdateDTO.ChangeItem.forMenu(POINT_MENU_ID, true, false)
+        )));
+        assertTrue(afterRevokeAll.getDirectPermissions().getMenuIdList().isEmpty());
+        assertTrue(afterRevokeAll.getDirectPermissions().getDataScopeItemList().isEmpty());
+
+        // 再次授予同一范围和同一菜单，复用原行主键调用 restore
+        service.update(updateDto(TARGET_USER_ID, List.of(
+                UserDirectPermissionUpdateDTO.ChangeItem.forScope(1, null,
+                        new UserDirectPermissionUpdateDTO.ScopeState(3, List.of(10L))),
+                UserDirectPermissionUpdateDTO.ChangeItem.forMenu(POINT_MENU_ID, false, true)
+        )));
+        assertEquals(originalScopeRowId, store.get("S:1").getId());
+        assertEquals(List.of(10L), store.get("S:1").getDepartmentIds());
+        assertEquals(originalMenuRowId, store.get("M:" + POINT_MENU_ID).getId());
+        assertFalse(auditState.getGrantChanges().isEmpty());
+
+        // 5. 多层菜单删除与新授权竞争：删除先提交导致 lockByIds 返回空，新授权拒绝不写入
+        Long deletedChildMenuId = 888L;
+        when(menuDao.lockByIds(Set.of(deletedChildMenuId))).thenReturn(List.of());
+        BusinessException menuDeleted = assertThrows(BusinessException.class, () ->
+                service.update(updateDto(TARGET_USER_ID, List.of(
+                        UserDirectPermissionUpdateDTO.ChangeItem.forMenu(deletedChildMenuId, false, true)
+                ))));
+        assertEquals(UserErrorCode.PARAM_ERROR, menuDeleted.getErrorCode());
+        assertNull(store.get("M:" + deletedChildMenuId));
+
+        // 6. 写入失败（insert 返回 0）触发整批回滚且不调用下线
+        UserDirectPermissionDao failingDao = mock(UserDirectPermissionDao.class);
+        SessionRevocationService neverRevoke = mock(SessionRevocationService.class);
+        UserDirectPermissionServiceImpl failService = new UserDirectPermissionServiceImpl();
+        ReflectionTestUtils.setField(failService, "baseMapper", failingDao);
+        ReflectionTestUtils.setField(failService, "userDao", userDao);
+        ReflectionTestUtils.setField(failService, "menuDao", menuDao);
+        ReflectionTestUtils.setField(failService, "fieldAccess", fieldAccess);
+        ReflectionTestUtils.setField(failService, "dataScopeService", dataScopeService);
+        ReflectionTestUtils.setField(failService, "dataScopeResolver", dataScopeResolver);
+        ReflectionTestUtils.setField(failService, "loginManager", loginManager);
+        ReflectionTestUtils.setField(failService, "sessionRevocationService", neverRevoke);
+        when(failingDao.listByUser(TARGET_USER_ID, true)).thenReturn(List.of());
+        when(failingDao.insert(any(UserDirectPermissionEntity.class))).thenReturn(0);
+
+        BusinessException writeFail = assertThrows(BusinessException.class, () ->
+                failService.update(updateDto(TARGET_USER_ID, List.of(
+                        UserDirectPermissionUpdateDTO.ChangeItem.forMenu(POINT_MENU_ID, false, true)
+                ))));
+        assertEquals(UserErrorCode.AUTHORIZATION_CONFLICT, writeFail.getErrorCode());
+        verify(neverRevoke, never()).revokeAuthorizationAfterCommit(anyCollection());
+
+        // 7. 30039 清理失败仍能查到已提交的新字段授权，且审计保留 committed=true
+        AuditRequestState state30039 = attachAuditRequest("PUT", "/admin/user/direct-permissions");
+        doAnswer(invocation -> {
+            state30039.finishGrantChanges(true, List.of(TARGET_USER_ID));
+            throw new BusinessException(UserErrorCode.SESSION_CLEANUP_INCOMPLETE, "清理失败",
+                    new SessionRevocationService.CleanupFailureData(List.of(TARGET_USER_ID)));
+        }).when(sessionRevocationService).revokeAuthorizationAfterCommit(anyCollection());
+
+        BusinessException cleanupEx = assertThrows(BusinessException.class, () ->
+                service.update(updateDto(TARGET_USER_ID, List.of(
+                        UserDirectPermissionUpdateDTO.ChangeItem.forField("systemUser", "email",
+                                new UserDirectPermissionUpdateDTO.FieldState(false, false),
+                                new UserDirectPermissionUpdateDTO.FieldState(true, false))
+                ))));
+        assertEquals(UserErrorCode.SESSION_CLEANUP_INCOMPLETE, cleanupEx.getErrorCode());
+        assertEquals(DeletedEnum.NOT_DELETED.getValue(),
+                store.get("F:systemUser\0email\0" + FieldActionEnum.VIEW.getValue()).getDeleted());
+        AuditRequestState.GrantChangeAudit snapshot = state30039.snapshotGrantChanges();
+        assertNotNull(snapshot);
+        assertTrue(snapshot.committed());
+        assertEquals(List.of(TARGET_USER_ID), snapshot.failedUserIds());
+    }
+
+    /**
+     * 将个人授权 DAO Mock 绑定到内存存储，完整模拟 listByUser、insert、restore、条件更新与逻辑撤销。
+     *
+     * <p>执行流程：步骤一 -> 分别配置查询、插入、按原主键恢复、带实体更新及条件撤销桩逻辑。</p>
+     *
+     * @param userId 目标用户主键
+     * @param store  内存存储映射
+     * @param idSeq  主键序列
+     */
+    private void bindDirectStore(Long userId, Map<String, UserDirectPermissionEntity> store, AtomicLong idSeq) {
+        when(userDirectPermissionDao.listByUser(userId, true))
+                .thenAnswer(invocation -> new ArrayList<>(store.values()));
+        when(userDirectPermissionDao.listByUser(userId, false))
+                .thenAnswer(invocation -> store.values().stream()
+                        .filter(row -> DeletedEnum.NOT_DELETED.getValue().equals(row.getDeleted()))
+                        .toList());
+        when(userDirectPermissionDao.insert(any(UserDirectPermissionEntity.class))).thenAnswer(invocation -> {
+            UserDirectPermissionEntity row = invocation.getArgument(0);
+            row.setId(idSeq.incrementAndGet());
+            store.put(rowKey(row), row);
+            return 1;
+        });
+        when(userDirectPermissionDao.restore(any(UserDirectPermissionEntity.class))).thenAnswer(invocation -> {
+            UserDirectPermissionEntity req = invocation.getArgument(0);
+            for (UserDirectPermissionEntity row : store.values()) {
+                if (row.getId().equals(req.getId())
+                        && row.getUserId().equals(req.getUserId())
+                        && DeletedEnum.DELETED.getValue().equals(row.getDeleted())) {
+                    row.setDeleted(DeletedEnum.NOT_DELETED.getValue());
+                    row.setViewType(req.getViewType());
+                    row.setDepartmentIds(req.getDepartmentIds());
+                    row.setUpdateBy(req.getUpdateBy());
+                    row.setUpdateTime(req.getUpdateTime());
+                    return 1;
+                }
+            }
+            return 0;
+        });
+        doAnswer(invocation -> {
+            UserDirectPermissionEntity entity = invocation.getArgument(0);
+            @SuppressWarnings("unchecked")
+            LambdaUpdateWrapper<UserDirectPermissionEntity> wrapper = invocation.getArgument(1);
+            // 触发 MyBatis-Plus 惰性 SQL 片段求值，填充 paramNameValuePairs 参数表
+            String sqlSegment = wrapper.getSqlSegment();
+            assertTrue(sqlSegment.contains("id ="));
+            assertTrue(sqlSegment.contains("user_id ="));
+            Map<String, Object> params = wrapper.getParamNameValuePairs();
+            int updated = 0;
+            for (UserDirectPermissionEntity row : store.values()) {
+                if (!DeletedEnum.NOT_DELETED.getValue().equals(row.getDeleted())) {
+                    continue;
+                }
+                if (params == null || !params.containsValue(row.getId())) {
+                    continue;
+                }
+                if (entity == null) {
+                    // 条件逻辑撤销
+                    row.setDeleted(DeletedEnum.DELETED.getValue());
+                } else {
+                    // 数据范围带实体更新，并按 wrapper 显式置空 department_ids
+                    row.setViewType(entity.getViewType());
+                    String sqlSet = wrapper.getSqlSet();
+                    if (sqlSet != null && sqlSet.contains("department_ids")) {
+                        row.setDepartmentIds(null);
+                    } else {
+                        row.setDepartmentIds(entity.getDepartmentIds());
+                    }
+                }
+                updated++;
+            }
+            return updated;
+        }).when(userDirectPermissionDao).update(nullable(UserDirectPermissionEntity.class), any());
+    }
+
+    /**
+     * 为个人授权实体生成唯一存储键。
+     */
+    private String rowKey(UserDirectPermissionEntity row) {
+        if (row.getMenuId() != null) {
+            return "M:" + row.getMenuId();
+        }
+        if (row.getDataScopeType() != null) {
+            return "S:" + row.getDataScopeType();
+        }
+        return "F:" + row.getResourceCode() + "\0" + row.getFieldCode() + "\0" + row.getActionType();
+    }
+
+    /**
+     * 构造空的 UserPermission 对象。
+     */
+    private UserPermission emptyPermission() {
+        UserPermission permission = new UserPermission();
+        permission.setRoleList(new ArrayList<>());
+        permission.setPermissionList(new ArrayList<>());
+        permission.setMenuIdList(new ArrayList<>());
+        permission.setDataScopeItemList(new ArrayList<>());
+        permission.setFieldPermissions(new ArrayList<>());
+        return permission;
+    }
+
+    /**
+     * 构造个人授权保存请求。
+     */
+    private UserDirectPermissionUpdateDTO updateDto(Long userId, List<UserDirectPermissionUpdateDTO.ChangeItem> changes) {
+        UserDirectPermissionUpdateDTO dto = new UserDirectPermissionUpdateDTO();
+        dto.setUserId(userId);
+        dto.setChanges(changes);
+        return dto;
+    }
+
+    /**
+     * 在当前线程绑定 MockHttpServletRequest 与 AuditRequestState。
+     */
+    private AuditRequestState attachAuditRequest(String method, String uri) {
+        MockHttpServletRequest request = new MockHttpServletRequest(method, uri);
+        AuditRequestState state = new AuditRequestState("req-direct-test", null, null, false, null, null, null, "test");
+        request.setAttribute(AuditRequestState.ATTRIBUTE, state);
+        RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
+        return state;
+    }
+}

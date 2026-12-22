@@ -112,9 +112,10 @@
 
 #### 判断是否接入与关联收敛
 
-- 实现查询、统计、导出、修改或删除功能前，必须结合需求可见范围、`DataScopeTypeEnum`、角色数据范围配置和同类业务实现判断当前操作是否受系统角色数据权限限制。无法从需求和现有实现确认时，必须在编码前询问用户，不得默认接入也不得默认省略；不存在对应 `DataScopeTypeEnum` 且需求未明确是否新增时，同样先询问用户。
-- 数据权限不会自动应用到 MyBatis-Plus 或自定义 SQL。所有需要权限的查询、统计、更新和删除均须由业务 Service 显式接入，并确保分页列表与总数统计共用同一权限范围。新增操作没有 `DataScopeOperations` API，如需校验写入归属部门或创建人，按写入权限要求单独校验。
-- 主业务记录已接入数据权限且后续需查询关联候选或详情时，必须先取得权限范围内的主记录，再使用该记录中可信的部门、人员或资源标识约束关联查询；禁止改用请求参数或固定登录部门替代已授权主记录的归属字段，以免扩大权限或错误覆盖 `ALL`、`SELF`、`DEPARTMENTS` 范围。
+- 实现查询、统计、导出、修改或删除前，先核对用户确认的记录范围与 `DataScopeTypeEnum`。是否接入、权限主体或是否新增业务类型未明确时，必须先询问用户，不得套用相似模块的范围。涉及字段可见、可改时，同时遵守[字段权限接入规则](field-permission.md)。
+- 角色和个人的数据范围按业务取并集。仅当所有有效角色都未配置该业务（含无角色）时，角色侧补“仅本人”；个人未设不追加。由框架统一解析，禁止业务代码只取最高等级、只看角色或用登录部门代替授权范围。
+- 数据权限不会自动应用到 MyBatis-Plus 或自定义 SQL。业务 Service 须显式接入，分页与总数、详情、统计、导出、锁定读取、修改和删除使用同一范围。批量写入先核实全部目标，越界整批拒绝。新增没有 `DataScopeOperations` 入口，按写入要求单独校验归属。
+- 根据主记录查询关联候选或详情时，先取得范围内的主记录，使用其可信归属和关联标识约束查询，不能改用请求参数。关联对象另有范围要求时还须单独限制。例如展示部门负责人姓名，要在员工范围内且有姓名查看权；不满足时保留部门记录和负责人关系。
 
 #### MyBatis-Plus API 选择（`DataScopeOperations`）
 
@@ -128,6 +129,7 @@
 | `getById`、`listByIds`、`updateById`、`removeById` 等无 Wrapper 快捷 API | **禁止直接用于需要数据权限的操作** | 改为带主键等业务条件的受控查询、更新（`super.update(entity, wrapper)` / `chain.update(entity)`）或删除 Wrapper |
 
 - **参数签名规则**：默认本人范围回退到 `BaseEntity::getCreateBy`，默认场景直接调用 **3 参入口** `(wrapper, dataScopeType, departmentGetter)`；仅当本人权限字段不是 `createBy`（或实体未继承 `BaseEntity`）时才调用 **4 参入口** `(wrapper, dataScopeType, departmentGetter, selfGetter)`，默认场景禁止重复传入 `Entity::getCreateBy`。注意：链式 `LambdaQueryChainWrapper` / `LambdaUpdateChainWrapper` 没有 `Consumer` 回调重载，业务条件直接在链式对象上构造后再调用 `query` / `update`。
+- **用户管理例外**：`DataScopeTypeEnum.USER` 的“本人”是员工账号本身，不是其创建的账号。查询、更新及逻辑删除的范围条件使用 `UserEntity::getDepartmentId` 和 `UserEntity::getId`，例如 `dataScopeOperations.query(wrapper, DataScopeTypeEnum.USER, UserEntity::getDepartmentId, UserEntity::getId)`。其他业务按各自确认的本人列处理。
 - **安全约束**：普通 Wrapper 必须显式指定实体类型（如 `Wrappers.lambdaQuery(Entity.class)`）；部门字段与本人字段必须由业务 Service 以编译期 Lambda getter 指定，禁止由请求 DTO 传入字段名或拼接 SQL；Wrapper 本身禁止携带实体对象（即不得通过 `Wrappers.lambdaUpdate(entity)` 在 Wrapper 内部写入隐式条件），待更新字段应作为 `super.update(entity, wrapper)` 或 `chain.update(entity)` 的实体参数传入；同时禁止 `first`、`last`、`comment` 等原始 SQL 片段；权限增强完成后必须立即执行，禁止清空、继续追加条件或跨请求复用。
 
 链式查询、受控带实体更新与逻辑删除示例：
@@ -163,31 +165,33 @@ return super.remove(dataScopeOperations.query(wrapper, dataScopeType, BusinessEn
 #### 自定义 XML SQL 接入（`DataScopeResolver` + `ResolvedDataScope`）
 
 - 自定义 SQL 先由业务 Service 调用 `dataScopeResolver.resolve(dataScopeType)` 得到不可变的 `ResolvedDataScope`，再通过 DAO 独立的 `@Param("dataScope")` 参数传入；权限对象禁止来自请求 DTO。
-- XML 必须使用静态表别名、静态商户/门店/创建人列与 `#{}` / `foreach` 参数绑定处理 `ResolvedDataScope.Kind` 的四种范围：
-  - `ALL`：不追加系统权限条件；
-  - `SELF`：限定权限主体表的 `create_by = #{dataScope.userId}`，且当 `dataScope.merchantId != null`（商户员工本人范围边界）时同步限定所属商户列 `= #{dataScope.merchantId}`；
-  - `MERCHANTS`：使用 `foreach` 限定 `dataScope.merchantIds`（支持门店联合授权的业务如 `VIP_MEMBER` 同步按契约处理 `dataScope.shopIds`）；
-  - `NONE` 或权限对象为空、集合为空：必须回退 `AND 1 = 0` 匹配零行。
+- 按 [ResolvedDataScope.Kind](../di-plus-base/src/main/java/com/diluxue/diplus/base/common/domain/ResolvedDataScope.java) 处理五种范围。`ALL` 不追加范围条件；`SELF` 匹配本人列；`DEPARTMENTS` 匹配授权部门集合；`SELF_OR_DEPARTMENTS` 保留本人或授权部门，整个 `OR` 加括号后再与业务条件做 `AND`；`NONE` 匹配零行。范围缺失、无效或需要部门但集合为空时，拒绝操作或匹配零行。
 - 联查、聚合、子查询和 `UNION` 必须明确权限主体及条件作用层级；自定义更新和删除必须在同一条 SQL 的 `WHERE` 中校验权限，禁止“先查权限后无条件写入”。
 
-XML 权限片段示例：
+以下示例用于员工表别名 `u`，与 [UserDao.xml](../di-plus-boot/src/main/resources/mapper/system/user/UserDao.xml) 中的 `userDataScopeCondition` 同义。其他业务须按主体替换为固定的表别名、本人列及部门列，值用 `#{}` 绑定，不拼接请求提供的列名。
 
 ```xml
-<sql id="dataScopeCondition">
+<sql id="userDataScopeCondition">
     <choose>
-        <when test="dataScope != null and dataScope.kind.toString() == 'ALL'"/>
-        <when test="dataScope != null and dataScope.kind.toString() == 'SELF'">
-            AND target.create_by = #{dataScope.userId}
-            <if test="dataScope.merchantId != null">
-                AND target.merchant_id = #{dataScope.merchantId}
-            </if>
+        <when test="dataScope != null and dataScope.kind != null and dataScope.kind.name() == 'ALL'"/>
+        <when test="dataScope != null and dataScope.kind != null and dataScope.kind.name() == 'SELF'
+                and dataScope.userId != null">
+            AND u.id = #{dataScope.userId}
         </when>
-        <when test="dataScope != null and dataScope.kind.toString() == 'MERCHANTS'
-                and dataScope.merchantIds != null and dataScope.merchantIds.size() > 0">
-            AND target.merchant_id IN
-            <foreach collection="dataScope.merchantIds" item="merchantId" open="(" separator="," close=")">
-                #{merchantId}
+        <when test="dataScope != null and dataScope.kind != null and dataScope.kind.name() == 'DEPARTMENTS'
+                and dataScope.departmentIds != null and !dataScope.departmentIds.isEmpty()">
+            AND u.department_id IN
+            <foreach collection="dataScope.departmentIds" item="departmentId" open="(" separator="," close=")">
+                #{departmentId}
             </foreach>
+        </when>
+        <when test="dataScope != null and dataScope.kind != null and dataScope.kind.name() == 'SELF_OR_DEPARTMENTS'
+                and dataScope.userId != null and dataScope.departmentIds != null and !dataScope.departmentIds.isEmpty()">
+            AND (u.id = #{dataScope.userId} OR u.department_id IN
+                <foreach collection="dataScope.departmentIds" item="departmentId" open="(" separator="," close=")">
+                    #{departmentId}
+                </foreach>
+            )
         </when>
         <otherwise>
             AND 1 = 0

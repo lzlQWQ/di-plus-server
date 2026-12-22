@@ -2,6 +2,7 @@ package com.diluxue.diplus.boot.module.system.role.dao;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.boot.module.system.role.domain.dto.query.UserRoleQueryDTO;
 import com.diluxue.diplus.boot.module.system.role.domain.entity.UserRoleEntity;
 import com.diluxue.diplus.boot.module.system.role.domain.vo.RoleVO;
@@ -71,21 +72,44 @@ public interface UserRoleDao extends BaseMapper<UserRoleEntity> {
     Set<Long> selectUserIdByRoleIdList(@Param("roleIdList") List<Long> roleIdList);
 
     /**
-     * 按角色标识与关键字分页查询关联的管理端员工信息及商户归属。
+     * 按角色标识、关键字与员工数据范围分页查询关联的管理端员工信息。
      *
-     * @param page MyBatis-Plus 分页参数对象
+     * @param page             MyBatis-Plus 分页参数对象
      * @param userRoleQueryDTO 角色成员查询筛选参数
+     * @param dataScope        服务端解析后的用户管理数据权限范围
      * @return 当前页管理端成员视图列表
      */
-    List<UserVO> selectUserRoleByName(Page<?> page, @Param("queryDTO") UserRoleQueryDTO userRoleQueryDTO);
+    List<UserVO> selectUserRoleByName(Page<?> page,
+                                      @Param("queryDTO") UserRoleQueryDTO userRoleQueryDTO,
+                                      @Param("dataScope") ResolvedDataScope dataScope);
 
     /**
-     * 查询指定角色下全部未删除的管理端成员员工及商户归属。
+     * 按员工数据范围查询指定角色下未删除的管理端成员员工列表。
      *
-     * @param roleId 目标角色主键标识
-     * @return 该角色下的管理端成员视图列表
+     * @param roleId    目标角色主键标识
+     * @param dataScope 服务端解析后的用户管理数据权限范围
+     * @return 该角色下且在当前范围可见的管理端成员视图列表
      */
-    List<UserVO> selectUserByRoleId(@Param("roleId") Long roleId);
+    List<UserVO> selectUserByRoleId(@Param("roleId") Long roleId,
+                                    @Param("dataScope") ResolvedDataScope dataScope);
+
+    /**
+     * 锁定并读取指定员工当前全部有效的角色主键集合，供员工编辑变更角色关系时串行核对。
+     *
+     * @param userId 已加员工行锁的目标员工主键标识
+     * @return 该员工当前有效的角色主键集合
+     */
+    Set<Long> lockRoleIds(@Param("userId") Long userId);
+
+    /**
+     * 锁定并读取指定角色下目标员工集合中当前有效的成员主键集合，供成员管理与写入后生效核对使用。
+     * 当目标员工集合为空时失败关闭返回空集合，绝不执行全表扫描。
+     *
+     * @param roleId  已加角色行锁的目标角色主键标识
+     * @param userIds 已加员工行锁的目标员工主键集合
+     * @return 当前在该角色下处于有效状态的成员员工主键集合
+     */
+    Set<Long> lockMemberIds(@Param("roleId") Long roleId, @Param("userIds") Set<Long> userIds);
 
     /**
      * 按员工主键逻辑删除其全部角色关联记录。
@@ -102,20 +126,22 @@ public interface UserRoleDao extends BaseMapper<UserRoleEntity> {
     void deleteByRoleId(@Param("roleId") Long roleId);
 
     /**
-     * 逻辑删除单个员工与指定角色的关联记录。
+     * 逻辑删除单个员工与指定角色的有效关联记录并返回实际受影响行数。
      *
      * @param userId 目标员工主键标识
      * @param roleId 目标角色主键标识
+     * @return 实际由有效转为已删除的记录行数
      */
-    void deleteByUserIdRoleId(@Param("userId") Long userId, @Param("roleId") Long roleId);
+    int deleteByUserIdRoleId(@Param("userId") Long userId, @Param("roleId") Long roleId);
 
     /**
-     * 批量逻辑删除指定角色下目标员工集合的关联记录。
+     * 批量逻辑删除指定角色下目标员工集合的有效关联记录并返回实际受影响行数。
      *
-     * @param roleId 目标角色主键标识
+     * @param roleId  目标角色主键标识
      * @param userIds 待移除的员工主键集合
+     * @return 实际由有效转为已删除的记录行数
      */
-    void batchDeleteUserRole(@Param("roleId") Long roleId, @Param("userIds") Set<Long> userIds);
+    int batchDeleteUserRole(@Param("roleId") Long roleId, @Param("userIds") Set<Long> userIds);
 
     /**
      * 批量写入用户角色关系；已逻辑删除的相同用户角色关系恢复为有效状态。
