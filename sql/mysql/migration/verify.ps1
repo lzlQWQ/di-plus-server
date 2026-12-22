@@ -1,0 +1,104 @@
+# 只连接本次新建的 MySQL 容器。迁移文件复制到 target，测试不会修改仓库中的脚本。
+$ErrorActionPreference = 'Stop'
+$source = (Get-Item -LiteralPath "$PSScriptRoot/..").FullName
+$work = Join-Path $PSScriptRoot ('target/verify-' + [guid]::NewGuid().ToString('N'))
+$null = New-Item -ItemType Directory -Path "$work/migration/versions" -Force
+Copy-Item -Path "$source/26122*.sql" -Destination $work
+Copy-Item -LiteralPath "$PSScriptRoot/pom.xml", "$PSScriptRoot/src" -Destination "$work/migration" -Recurse
+$full = Get-Content -LiteralPath "$source/di_plus.sql" -Raw -Encoding utf8
+$base = ($full -split '-- 产品领域 · 仅供新库初始化')[0]
+if (($base -split 'CREATE TABLE ').Count -ne 38) { throw '底座脚本已变化，请核对测试基线' }
+foreach ($name in '261222_款号管理.sql','261222_款号管理_字典.sql','261222_款号管理_菜单.sql') {
+    $a = [IO.File]::ReadAllText("$source/$name").Replace("`r`n", "`n")
+    $b = [IO.File]::ReadAllText("$source/../../docs/02-业务领域/产品领域/$name").Replace("`r`n", "`n")
+    if ($a -cne $b) { throw "产品分册脚本不一致 $name" }
+}
+function Invoke-FixtureSql([string]$sql) {
+    $lines = $sql | docker exec -i $container sh -c 'MYSQL_PWD=$MYSQL_ROOT_PASSWORD mysql --default-character-set=utf8mb4 -uroot -BN'
+    if ($LASTEXITCODE) { throw '隔离库 SQL 执行失败' }
+    return ($lines -join "`n")
+}
+function Test-MigrationCommand([string]$action, [string]$expected, [string]$version = '', [switch]$Reject) {
+    $params = @("-Dmigration.action=$action")
+    if ($version) { $params += "-Dmigration.version=$version" }
+    $output = mvn -B -ntp -f "$work/migration/pom.xml" compile exec:java @params 2>&1
+    if (($LASTEXITCODE -ne 0) -ne $Reject.IsPresent -or ($output -join "`n") -notmatch $expected) {
+        $output | Select-Object -Last 18 | Write-Host
+        throw "迁移测试未通过 $action $version ($expected)"
+    }
+    Write-Host "PASS $action $expected"
+}
+function Get-GrantDigest {
+    Invoke-FixtureSql 'USE di_plus; SELECT id,role_id,menu_id,deleted FROM role_menu ORDER BY id;'
+}
+$previous = @{}
+foreach ($key in 'MYSQL_ROOT_PASSWORD','DIPLUS_MIGRATION_USER','DIPLUS_MIGRATION_URL','DIPLUS_MIGRATION_PASSWORD') {
+    $previous[$key] = [Environment]::GetEnvironmentVariable($key)
+}
+$container = $null
+try {
+    $env:MYSQL_ROOT_PASSWORD = [guid]::NewGuid().ToString('N')
+    $container = docker run --rm -d -p 127.0.0.1::3306 -e MYSQL_ROOT_PASSWORD mysql:8.4
+    if ($LASTEXITCODE -or $container -notmatch '^[0-9a-f]{64}$') { throw '隔离库创建失败' }
+    $binding = docker port $container 3306/tcp
+    if ($binding -notmatch '^127\.0\.0\.1:(\d+)$') { throw '测试端口绑定错误' }
+    $env:DIPLUS_MIGRATION_URL = "jdbc:mysql://127.0.0.1:$($Matches[1])/di_plus?sslMode=DISABLED&allowPublicKeyRetrieval=true"
+    $env:DIPLUS_MIGRATION_USER = 'root'
+    $env:DIPLUS_MIGRATION_PASSWORD = $env:MYSQL_ROOT_PASSWORD
+    for ($attempt = 0; $attempt -lt 60; $attempt++) {
+        docker exec $container sh -c 'MYSQL_PWD=$MYSQL_ROOT_PASSWORD mysql -h127.0.0.1 -uroot -e "SELECT 1"' 2>$null | Out-Null
+        if (!$LASTEXITCODE) { break }
+        Start-Sleep -Seconds 1
+    }
+    if ($LASTEXITCODE) { throw '隔离库启动超时' }
+    $null = Invoke-FixtureSql $full
+    Test-MigrationCommand status '存量结构对应版本 20261222.03'
+    Test-MigrationCommand up '必须先核实备份' -Reject
+    Test-MigrationCommand baseline '必须先核实备份' '20261221.02' -Reject
+    if ((Invoke-FixtureSql "USE di_plus; SHOW TABLES LIKE 'flyway_schema_history';") -ne '') { throw '检查时不应建历史表' }
+    Test-MigrationCommand baseline '已登记基线' '20261222.03'
+    Test-MigrationCommand up '本次执行版本数 0'
+    Test-MigrationCommand baseline '禁止重新登记基线' '20261222.03' -Reject
+
+    # 模拟字段权限已安装的存量库，以及只完成第一张表的中断状态。
+    $null = Invoke-FixtureSql ("DROP DATABASE di_plus;`n" + $base)
+    $grants = Get-GrantDigest
+    Test-MigrationCommand baseline '已登记基线' '20261221.02'
+    $first = ([IO.File]::ReadAllText("$work/261222_款号管理.sql") -split 'CREATE TABLE `product_style`')[0]
+    $null = Invoke-FixtureSql ("USE di_plus;`n" + $first)
+    Test-MigrationCommand up '仅完成 1/17' -Reject
+    $null = Invoke-FixtureSql 'USE di_plus; DROP TABLE product_category;'
+    Test-MigrationCommand up '本次执行版本数 3'
+    Test-MigrationCommand up '本次执行版本数 0'
+    if ($grants -cne (Get-GrantDigest)) { throw '原有授权发生变化' }
+    $probe = "$work/migration/versions/V20261223.01__probe.sql"
+    [IO.File]::WriteAllText($probe, 'SELECT 123;')
+    Test-MigrationCommand up '本次执行版本数 1'
+    [IO.File]::WriteAllText($probe, 'SELECT 456;')
+    Test-MigrationCommand validate 'checksum mismatch' -Reject
+    Test-MigrationCommand up 'checksum mismatch' -Reject
+    Remove-Item -LiteralPath $probe
+
+    $null = Invoke-FixtureSql ("DROP DATABASE di_plus;`n" + $base + "`nDROP TABLE role_field_permission,user_direct_permission; DELETE FROM menu WHERE id IN (517,518);")
+    Test-MigrationCommand baseline '已登记基线' '0'
+    Test-MigrationCommand up '本次执行版本数 5'
+    Test-MigrationCommand validate 'BUILD SUCCESS'
+    Test-MigrationCommand up '本次执行版本数 0'
+    if ($grants -cne (Get-GrantDigest)) { throw '原有授权发生变化' }
+    Test-MigrationCommand status '20261222.03 +SUCCESS'
+    # 在历史版本验证后执行仓库中实际新增的版本，再检查幂等性。
+    $next = @(Get-ChildItem -LiteralPath "$PSScriptRoot/versions" -File | Where-Object Name -ne 'README.md')
+    if ($next.Count) {
+        $next | Copy-Item -Destination "$work/migration/versions"
+        Test-MigrationCommand up "本次执行版本数 $($next.Count)\b"
+        Test-MigrationCommand up '本次执行版本数 0'
+    }
+} finally {
+    if ($container -match '^[0-9a-f]{64}$') { docker stop -t 5 $container | Out-Null }
+    foreach ($key in $previous.Keys) { [Environment]::SetEnvironmentVariable($key, $previous[$key]) }
+    $parent = [IO.Path]::GetFullPath("$PSScriptRoot/target")
+    $folder = Get-Item -LiteralPath $work
+    if ($folder.Parent.FullName -eq $parent -and $folder.Name -match '^verify-[a-f0-9]{32}$' -and !$folder.LinkType) {
+        Remove-Item -LiteralPath $folder.FullName -Recurse -Force
+    }
+}
