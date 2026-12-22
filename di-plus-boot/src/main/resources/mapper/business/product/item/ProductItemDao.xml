@@ -138,8 +138,8 @@
         UPDATE product_item_brand d
          JOIN product_item p ON p.id = d.item_id AND p.deleted = 0
         SET d.deleted = #{deleted}, d.version = d.version + 1,
-            d.update_by = #{actor}, d.update_time = #{now}, d.primary_flag = 0
-        WHERE d.id = #{id} AND d.item_id = #{owner} AND d.deleted != #{deleted} AND d.version = #{version}
+            d.update_by = #{row.updateBy}, d.update_time = #{row.updateTime}, d.primary_flag = 0
+        WHERE d.id = #{row.id} AND d.item_id = #{row.itemId} AND d.deleted != #{deleted} AND d.version = #{row.version}
         <include refid="scope"/>
     </update>
 
@@ -157,8 +157,8 @@
         UPDATE product_item_color d
          JOIN product_item p ON p.id = d.item_id AND p.deleted = 0
         SET d.deleted = #{deleted}, d.version = d.version + 1,
-            d.update_by = #{actor}, d.update_time = #{now}
-        WHERE d.id = #{id} AND d.item_id = #{owner} AND d.deleted != #{deleted} AND d.version = #{version}
+            d.update_by = #{row.updateBy}, d.update_time = #{row.updateTime}
+        WHERE d.id = #{row.id} AND d.item_id = #{row.itemId} AND d.deleted != #{deleted} AND d.version = #{row.version}
         <include refid="scope"/>
     </update>
 
@@ -176,8 +176,8 @@
         UPDATE product_item_size d
          JOIN product_item p ON p.id = d.item_id AND p.deleted = 0
         SET d.deleted = #{deleted}, d.version = d.version + 1,
-            d.update_by = #{actor}, d.update_time = #{now}
-        WHERE d.id = #{id} AND d.item_id = #{owner} AND d.deleted != #{deleted} AND d.version = #{version}
+            d.update_by = #{row.updateBy}, d.update_time = #{row.updateTime}
+        WHERE d.id = #{row.id} AND d.item_id = #{row.itemId} AND d.deleted != #{deleted} AND d.version = #{row.version}
         <include refid="scope"/>
     </update>
 
@@ -195,8 +195,9 @@
         UPDATE product_item_image d
          JOIN product_item p ON p.id = d.item_id AND p.deleted = 0
         SET d.deleted = #{deleted}, d.version = d.version + 1,
-            d.update_by = #{actor}, d.update_time = #{now}
-        WHERE d.id = #{id} AND d.item_id = #{owner} AND d.deleted != #{deleted} AND d.version = #{version}
+            d.image_type = #{row.imageType},
+            d.update_by = #{row.updateBy}, d.update_time = #{row.updateTime}
+        WHERE d.id = #{row.id} AND d.item_id = #{row.itemId} AND d.deleted != #{deleted} AND d.version = #{row.version}
         <include refid="scope"/>
     </update>
 
@@ -214,8 +215,8 @@
         UPDATE product_set_part d
          JOIN product_item p ON p.id = d.set_item_id AND p.deleted = 0
         SET d.deleted = #{deleted}, d.version = d.version + 1,
-            d.update_by = #{actor}, d.update_time = #{now}, d.primary_flag = 0
-        WHERE d.id = #{id} AND d.set_item_id = #{owner} AND d.deleted != #{deleted} AND d.version = #{version}
+            d.update_by = #{row.updateBy}, d.update_time = #{row.updateTime}, d.primary_flag = 0
+        WHERE d.id = #{row.id} AND d.set_item_id = #{row.setItemId} AND d.deleted != #{deleted} AND d.version = #{row.version}
         <include refid="scope"/>
     </update>
 
@@ -233,8 +234,8 @@
         UPDATE product_set_sku d
          JOIN product_sku s ON s.id = d.set_sku_id AND s.deleted = 0 JOIN product_item p ON p.id = s.item_id AND p.deleted = 0
         SET d.deleted = #{deleted}, d.version = d.version + 1,
-            d.update_by = #{actor}, d.update_time = #{now}
-        WHERE d.id = #{id} AND d.set_sku_id = #{owner} AND d.deleted != #{deleted} AND d.version = #{version}
+            d.update_by = #{row.updateBy}, d.update_time = #{row.updateTime}
+        WHERE d.id = #{row.id} AND d.set_sku_id = #{row.setSkuId} AND d.deleted != #{deleted} AND d.version = #{row.version}
         <include refid="scope"/>
     </update>
 
@@ -247,4 +248,22 @@
         <include refid="scope"/>
         ORDER BY m.create_time DESC, m.id DESC
     </select>
+    <!-- 主款、内建款各自的历史唯一键独立，锁定时绝不扩大创建或恢复范围。 -->
+    <select id="lockDeleted" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity">
+        SELECT p.* FROM product_item p
+        WHERE p.code = #{row.code} AND p.deleted = 1
+        <choose>
+            <when test="row.ownerSetId != null">AND p.owner_set_id = #{row.ownerSetId}</when>
+            <otherwise>AND p.owner_set_id IS NULL</otherwise>
+        </choose>
+        <include refid="scope"/>
+        FOR UPDATE
+    </select>
+
+    <update id="restore">
+        UPDATE product_item p
+        SET deleted = 0, version = version + 1, update_by = #{actor}, update_time = #{now}
+        WHERE p.id = #{id} AND p.deleted = 1 AND p.version = #{version}
+        <include refid="scope"/>
+    </update>
 </mapper>

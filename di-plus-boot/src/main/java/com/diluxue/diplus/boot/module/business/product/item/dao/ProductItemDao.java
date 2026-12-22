@@ -172,22 +172,14 @@ public interface ProductItemDao extends BaseMapper<ProductItemEntity> {
     /**
      * 仅允许在原归属内撤销或恢复款号品牌。
      *
-     * @param id 目标主键
-     * @param owner 款号或规格归属
-     * @param deleted 要求的逻辑删除状态
-     * @param version 预期版本
-     * @param scope 当前范围主体的记录权限
-     * @param actor 当前员工
-     * @param now 业务操作时间
+     * @param row 已核对的明细主键、所属记录及旧版本
+     * @param deleted 目标删除状态
+     * @param scope 当前款号范围
      * @return 实际影响行数，不等于一时回滚
      */
-    int changeBrandsDeleted(@Param("id") Long id,
-            @Param("owner") Long owner,
+    int changeBrandsDeleted(@Param("row") ProductItemBrandEntity row,
             @Param("deleted") boolean deleted,
-            @Param("version") Integer version,
-            @Param("scope") ResolvedDataScope scope,
-            @Param("actor") Long actor,
-            @Param("now") LocalDateTime now);
+            @Param("scope") ResolvedDataScope scope);
 
     /**
      * 按状态读取款色明细，恢复时显式查找历史唯一键。
@@ -204,22 +196,14 @@ public interface ProductItemDao extends BaseMapper<ProductItemEntity> {
     /**
      * 仅允许在原归属内撤销或恢复款色。
      *
-     * @param id 目标主键
-     * @param owner 款号或规格归属
-     * @param deleted 要求的逻辑删除状态
-     * @param version 预期版本
-     * @param scope 当前范围主体的记录权限
-     * @param actor 当前员工
-     * @param now 业务操作时间
+     * @param row 已核对的明细主键、所属记录及旧版本
+     * @param deleted 目标删除状态
+     * @param scope 当前款号范围
      * @return 实际影响行数，不等于一时回滚
      */
-    int changeColorsDeleted(@Param("id") Long id,
-            @Param("owner") Long owner,
+    int changeColorsDeleted(@Param("row") ProductItemColorEntity row,
             @Param("deleted") boolean deleted,
-            @Param("version") Integer version,
-            @Param("scope") ResolvedDataScope scope,
-            @Param("actor") Long actor,
-            @Param("now") LocalDateTime now);
+            @Param("scope") ResolvedDataScope scope);
 
     /**
      * 按状态读取款码明细，恢复时显式查找历史唯一键。
@@ -236,22 +220,14 @@ public interface ProductItemDao extends BaseMapper<ProductItemEntity> {
     /**
      * 仅允许在原归属内撤销或恢复款码。
      *
-     * @param id 目标主键
-     * @param owner 款号或规格归属
-     * @param deleted 要求的逻辑删除状态
-     * @param version 预期版本
-     * @param scope 当前范围主体的记录权限
-     * @param actor 当前员工
-     * @param now 业务操作时间
+     * @param row 已核对的明细主键、所属记录及旧版本
+     * @param deleted 目标删除状态
+     * @param scope 当前款号范围
      * @return 实际影响行数，不等于一时回滚
      */
-    int changeSizesDeleted(@Param("id") Long id,
-            @Param("owner") Long owner,
+    int changeSizesDeleted(@Param("row") ProductItemSizeEntity row,
             @Param("deleted") boolean deleted,
-            @Param("version") Integer version,
-            @Param("scope") ResolvedDataScope scope,
-            @Param("actor") Long actor,
-            @Param("now") LocalDateTime now);
+            @Param("scope") ResolvedDataScope scope);
 
     /**
      * 按状态读取款号图片明细，恢复时显式查找历史唯一键。
@@ -268,22 +244,14 @@ public interface ProductItemDao extends BaseMapper<ProductItemEntity> {
     /**
      * 仅允许在原归属内撤销或恢复款号图片。
      *
-     * @param id 目标主键
-     * @param owner 款号或规格归属
-     * @param deleted 要求的逻辑删除状态
-     * @param version 预期版本
-     * @param scope 当前范围主体的记录权限
-     * @param actor 当前员工
-     * @param now 业务操作时间
+     * @param row 已核对的明细主键、所属记录及旧版本
+     * @param deleted 目标删除状态
+     * @param scope 当前款号范围
      * @return 实际影响行数，不等于一时回滚
      */
-    int changeImagesDeleted(@Param("id") Long id,
-            @Param("owner") Long owner,
+    int changeImagesDeleted(@Param("row") ProductItemImageEntity row,
             @Param("deleted") boolean deleted,
-            @Param("version") Integer version,
-            @Param("scope") ResolvedDataScope scope,
-            @Param("actor") Long actor,
-            @Param("now") LocalDateTime now);
+            @Param("scope") ResolvedDataScope scope);
 
     /**
      * 按状态读取套装组成明细，恢复时显式查找历史唯一键。
@@ -300,22 +268,14 @@ public interface ProductItemDao extends BaseMapper<ProductItemEntity> {
     /**
      * 仅允许在原归属内撤销或恢复套装组成。
      *
-     * @param id 目标主键
-     * @param owner 款号或规格归属
-     * @param deleted 要求的逻辑删除状态
-     * @param version 预期版本
-     * @param scope 当前范围主体的记录权限
-     * @param actor 当前员工
-     * @param now 业务操作时间
+     * @param row 已核对的明细主键、所属记录及旧版本
+     * @param deleted 目标删除状态
+     * @param scope 当前款号范围
      * @return 实际影响行数，不等于一时回滚
      */
-    int changePartsDeleted(@Param("id") Long id,
-            @Param("owner") Long owner,
+    int changePartsDeleted(@Param("row") ProductSetPartEntity row,
             @Param("deleted") boolean deleted,
-            @Param("version") Integer version,
-            @Param("scope") ResolvedDataScope scope,
-            @Param("actor") Long actor,
-            @Param("now") LocalDateTime now);
+            @Param("scope") ResolvedDataScope scope);
 
     /**
      * 按状态读取套装规格对照明细，恢复时显式查找历史唯一键。
@@ -332,22 +292,14 @@ public interface ProductItemDao extends BaseMapper<ProductItemEntity> {
     /**
      * 仅允许在原归属内撤销或恢复套装规格对照。
      *
-     * @param id 目标主键
-     * @param owner 款号或规格归属
-     * @param deleted 要求的逻辑删除状态
-     * @param version 预期版本
-     * @param scope 当前范围主体的记录权限
-     * @param actor 当前员工
-     * @param now 业务操作时间
+     * @param row 已核对的明细主键、所属记录及旧版本
+     * @param deleted 目标删除状态
+     * @param scope 当前款号范围
      * @return 实际影响行数，不等于一时回滚
      */
-    int changeMappingsDeleted(@Param("id") Long id,
-            @Param("owner") Long owner,
+    int changeMappingsDeleted(@Param("row") ProductSetSkuEntity row,
             @Param("deleted") boolean deleted,
-            @Param("version") Integer version,
-            @Param("scope") ResolvedDataScope scope,
-            @Param("actor") Long actor,
-            @Param("now") LocalDateTime now);
+            @Param("scope") ResolvedDataScope scope);
 
     /**
      * 批量读取同款全部规格对照。
@@ -358,4 +310,26 @@ public interface ProductItemDao extends BaseMapper<ProductItemEntity> {
      */
     List<ProductSetSkuEntity> listMappings(@Param("id") Long id,
             @Param("scope") ResolvedDataScope scope);
+
+    /**
+     * 按创建范围和原始业务键锁定历史同款。
+     *
+     * @param row 款号编码及归属
+     * @param scope 服务端计算的可写范围
+     * @return 未命中或范围外返回空
+     */
+    ProductItemEntity lockDeleted(@Param("row") ProductItemEntity row, @Param("scope") ResolvedDataScope scope);
+
+    /**
+     * 恢复指定款号，使用加锁后的版本和范围。
+     *
+     * @param id 原款号 ID
+     * @param version 旧版本
+     * @param actor 操作人
+     * @param now 上海业务时间
+     * @param scope 授权范围
+     * @return 未命中返回零，上层回滚
+     */
+    int restore(@Param("id") Long id, @Param("version") Integer version, @Param("actor") Long actor,
+                @Param("now") LocalDateTime now, @Param("scope") ResolvedDataScope scope);
 }

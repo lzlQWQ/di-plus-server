@@ -44,7 +44,7 @@ public interface ProductItemService extends IService<ProductItemEntity> {
      * @return 新增款号 ID
      * @throws BusinessException 数据不可见或不符合款号约束
      */
-    Long create(ProductItemAddDTO input);
+    String create(ProductItemAddDTO input);
 
     /**
      * 编辑款号。
