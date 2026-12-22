@@ -45,7 +45,7 @@ public class ProductColorCategoryUpdateDTO {
     @SerializeAsString
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP)
-    @Positive(message = "父分类 ID，根节点为空必须为正数", groups = FieldAccess.Update.class)
+    @Positive(message = "父分类 ID 必须为正数，根节点请留空", groups = FieldAccess.Update.class)
     private Long parentId;
 
     /** 分类编码。 */
@@ -114,6 +114,7 @@ public class ProductColorCategoryUpdateDTO {
      * @since 2026/12/22
      */
     @Data
+    @Schema(name = "ProductColorCategoryPosition")
     public static class Position {
 
         /** 主键 ID。 */

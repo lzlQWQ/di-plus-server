@@ -72,6 +72,8 @@ public class ProductSizeServiceImpl extends ServiceImpl<ProductSizeDao, ProductS
         if (query.getPageNum() < 1 || query.getPageSize() < 1) {
             throw failure(UserErrorCode.PARAM_ERROR, "页码和页大小必须为正数", null);
         }
+        // 不能通过筛选条件猜测范围外档案的归属。
+        checkFilter(query.getGroupId());
         // 当前业务不支持自定义排序。
         query.setSortItemList(null);
         // 由统一工具构造分页，并对列表与总数应用同一范围。
@@ -93,6 +95,8 @@ public class ProductSizeServiceImpl extends ServiceImpl<ProductSizeDao, ProductS
     public List<ProductSizeVO> queryList(ProductSizeQueryDTO query) {
         // 只记录调用者，避免记录业务搜索词。
         log.info("尺码档案 - 条件列表, userId: {}", RequestUtil.getRequestUserId());
+        // 不能通过筛选条件猜测范围外档案的归属。
+        checkFilter(query.getGroupId());
         // 完整列表用于树形导航或多行选取，不允许越过当前范围。
         return views(super.list(scopes.query(query.toWrapper(), DataScopeTypeEnum.PRODUCT_SIZE, ProductSizeEntity::getDepartmentId)));
     }
@@ -117,6 +121,26 @@ public class ProductSizeServiceImpl extends ServiceImpl<ProductSizeDao, ProductS
         }
         // 同一映射确保详情和列表遵守相同的字段限制。
         return views(List.of(row)).get(0);
+    }
+
+    /**
+     * 限制按关联主键筛选的入口，防止通过总数反查无权访问的上级。
+     *
+     * 执行流程：步骤一 -> 未提供筛选时直接返回 -> 步骤二 -> 按上级自己的数据范围验证，不可见时拒绝。
+     *
+     * @param id 用户指定的上级档案主键
+     * @throws BusinessException 上级不在可见范围
+     */
+    private void checkFilter(Long id) {
+        // 完整导航不依赖客户端提供关联标识。
+        if (id == null) {
+            return;
+        }
+        // 仅核验可见性，不获取上级档案的任何展示资料。
+        if (!scopes.query(parents.lambdaQuery().eq(ProductSizeGroupEntity::getId, id),
+                DataScopeTypeEnum.PRODUCT_SIZE_GROUP, ProductSizeGroupEntity::getDepartmentId).exists()) {
+            throw failure(UserErrorCode.DATA_NOT_EXIST, "关联档案不存在或不可访问", id);
+        }
     }
 
     /**
@@ -149,26 +173,45 @@ public class ProductSizeServiceImpl extends ServiceImpl<ProductSizeDao, ProductS
      * 执行流程：步骤一 -> 去除文字首尾空白 -> 步骤二 -> 将可选空串归一为空值。
      *
      * @param row 拟写入的独立副本
+     * @param original 仅归一化相对原记录已变化的文字，新增时为空
      */
-    private void normalize(ProductSizeEntity row) {
+    private void normalize(ProductSizeEntity row, ProductSizeEntity original) {
         // 尺码编码去除首尾空白，空选填统一写空值。
-        row.setCode(StringUtils.stripToNull(row.getCode()));
+        if (original == null || !Objects.equals(original.getCode(), row.getCode())) {
+            row.setCode(StringUtils.stripToNull(row.getCode()));
+        }
         // 尺码名称去除首尾空白，空选填统一写空值。
-        row.setName(StringUtils.stripToNull(row.getName()));
+        if (original == null || !Objects.equals(original.getName(), row.getName())) {
+            row.setName(StringUtils.stripToNull(row.getName()));
+        }
         // 尺码别名去除首尾空白，空选填统一写空值。
-        row.setAliasName(StringUtils.stripToNull(row.getAliasName()));
+        if (original == null || !Objects.equals(original.getAliasName(), row.getAliasName())) {
+            row.setAliasName(StringUtils.stripToNull(row.getAliasName()));
+        }
         // 号型去除首尾空白，空选填统一写空值。
-        row.setSizeSpec(StringUtils.stripToNull(row.getSizeSpec()));
+        if (original == null || !Objects.equals(original.getSizeSpec(), row.getSizeSpec())) {
+            row.setSizeSpec(StringUtils.stripToNull(row.getSizeSpec()));
+        }
         // 杯型去除首尾空白，空选填统一写空值。
-        row.setCupModel(StringUtils.stripToNull(row.getCupModel()));
+        if (original == null || !Objects.equals(original.getCupModel(), row.getCupModel())) {
+            row.setCupModel(StringUtils.stripToNull(row.getCupModel()));
+        }
         // 型号 1去除首尾空白，空选填统一写空值。
-        row.setModel1(StringUtils.stripToNull(row.getModel1()));
+        if (original == null || !Objects.equals(original.getModel1(), row.getModel1())) {
+            row.setModel1(StringUtils.stripToNull(row.getModel1()));
+        }
         // 型号 2去除首尾空白，空选填统一写空值。
-        row.setModel2(StringUtils.stripToNull(row.getModel2()));
+        if (original == null || !Objects.equals(original.getModel2(), row.getModel2())) {
+            row.setModel2(StringUtils.stripToNull(row.getModel2()));
+        }
         // 型号 3去除首尾空白，空选填统一写空值。
-        row.setModel3(StringUtils.stripToNull(row.getModel3()));
+        if (original == null || !Objects.equals(original.getModel3(), row.getModel3())) {
+            row.setModel3(StringUtils.stripToNull(row.getModel3()));
+        }
         // 型号 4去除首尾空白，空选填统一写空值。
-        row.setModel4(StringUtils.stripToNull(row.getModel4()));
+        if (original == null || !Objects.equals(original.getModel4(), row.getModel4())) {
+            row.setModel4(StringUtils.stripToNull(row.getModel4()));
+        }
     }
 
     /**
@@ -290,7 +333,7 @@ public class ProductSizeServiceImpl extends ServiceImpl<ProductSizeDao, ProductS
         // 控制归属来源，规范化后再按真实唯一键查找。
         ProductSizeEntity row = BeanUtil.copy(input, ProductSizeEntity.class);
         row.setDepartmentId(creationDepartment(scope));
-        normalize(row);
+        normalize(row, null);
         // 在同一事务持有上级记录锁，避免并发删除。
         checkParent(row.getGroupId());
         // 只允许恢复当前范围内的原行，其他重复统一通过唯一约束拒绝。
@@ -304,7 +347,7 @@ public class ProductSizeServiceImpl extends ServiceImpl<ProductSizeDao, ProductS
             // 原主键和创建信息保留，任何更新校验失败时一并回滚。
             changeDeletion(previous, false, scope);
             // 恢复已递增版本，必须重新锁读最新值。
-            applyChanges(super.baseMapper.lockTarget(previous.getId(), scope), patch, scope);
+            applyChanges(super.baseMapper.lockTarget(previous.getId(), scope), patch);
             return previous.getId().toString();
         }
         // 等待唯一键及关系校验完成后，再复核当前操作者。
@@ -337,7 +380,7 @@ public class ProductSizeServiceImpl extends ServiceImpl<ProductSizeDao, ProductS
         // 在进入锁等待之前固定业务范围。
         ResolvedDataScope scope = resolver.resolve(DataScopeTypeEnum.PRODUCT_SIZE);
         // 版本比对成功才允许合并。
-        applyChanges(lock(input.getId(), input.getVersion(), scope), input, scope);
+        applyChanges(lock(input.getId(), input.getVersion(), scope), input);
     }
 
     /**
@@ -347,21 +390,25 @@ public class ProductSizeServiceImpl extends ServiceImpl<ProductSizeDao, ProductS
      *
      * @param current 锁后原行
      * @param input 绑定了提交字段的输入
-     * @param scope 锁定关系所需的当前范围
      * @throws BusinessException 校验失败或数据超出授权范围时拒绝操作
      */
-    private void applyChanges(ProductSizeEntity current, ProductSizeUpdateDTO input, ResolvedDataScope scope) {
+    private void applyChanges(ProductSizeEntity current, ProductSizeUpdateDTO input) {
         // 只覆盖请求绑定阶段已接受的属性，显式 null 可清空可选资料。
         ProductSizeUpdateDTO original = BeanUtil.copy(current, ProductSizeUpdateDTO.class);
         ProductSizeEntity next = BeanUtil.copy(fields.merge(original, input), ProductSizeEntity.class);
         // 与新增时使用同一文本规范，保留 false 和数值零。
-        normalize(next);
+        normalize(next, current);
         // 变更归属还须核对移组或移类权限，并锁定来源和目标。
         if (!Objects.equals(current.getGroupId(), next.getGroupId())) {
             requirePermission("product:sizeGroup:move");
             // 禁止利用越界的来源或目标绕开独立的关联范围。
             checkParent(current.getGroupId());
             checkParent(next.getGroupId());
+        }
+        // 移入前预先检查目标组有效行和历史保留键。并发冲突最终仍由唯一索引兜底。
+        if ((!Objects.equals(current.getGroupId(), next.getGroupId()) || !Objects.equals(current.getCode(), next.getCode()))
+                && super.baseMapper.occupied(next.getGroupId(), next.getCode(), current.getId())) {
+            throw failure(UserErrorCode.ALREADY_EXIST, "该组已占用此尺码编码", current.getId());
         }
         // 只收集改变的列，未提交属性保留锁后原值。
         LambdaUpdateWrapper<ProductSizeEntity> update = Wrappers.lambdaUpdate(ProductSizeEntity.class).eq(ProductSizeEntity::getId, current.getId());

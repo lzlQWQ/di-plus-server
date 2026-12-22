@@ -130,12 +130,13 @@ public class ProductColorUpdateDTO {
     private Integer sortOrder;
 
     /**
-     * 颜色档案颜色审核状态专用请求，禁止混入普通编辑字段。
+     * 颜色审核状态专用请求，禁止混入普通编辑字段。
      *
      * @author Codex
      * @since 2026/12/22
      */
     @Data
+    @Schema(name = "ProductColorApproval")
     public static class Approval {
 
         /** 主键 ID。 */
@@ -164,6 +165,7 @@ public class ProductColorUpdateDTO {
      * @since 2026/12/22
      */
     @Data
+    @Schema(name = "ProductColorStatus")
     public static class Status {
 
         /** 主键 ID。 */

@@ -49,4 +49,14 @@
     <select id="hasReferences" resultType="boolean">
         SELECT EXISTS (SELECT 1 FROM product_item_size r WHERE r.size_id = #{id} AND r.deleted = 0 FOR UPDATE)
     </select>
+
+    <!-- 唯一索引不释放已删除编码，同时校验有效和已删除行，排除移动目标自身。 -->
+    <select id="occupied" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1 FROM product_size t
+            WHERE t.group_id = #{groupId} AND t.code = #{code} AND t.id != #{id}
+              AND t.deleted IN (0, 1)
+            FOR UPDATE
+        )
+    </select>
 </mapper>
