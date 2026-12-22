@@ -184,14 +184,14 @@ public class UserDirectPermissionServiceImpl extends ServiceImpl<UserDirectPermi
     }
 
     /**
-     * 在同一数据库事务内按全局锁序锁定菜单与范围内的目标员工，逐项核对个人原值后保存差异并安排本人下线。
+     * 在同一数据库事务内按全局锁序锁定菜单与范围内的目标员工，逐项核对个人原值后保存差异并安排本人权限刷新。
      *
      * <p>执行流程：步骤一 -> 校验请求体、定位唯一性、字段及范围目标值合法性 ->
      * 步骤二 -> 解析操作者 USER 范围并核实操作者真实身份 ->
      * 步骤三 -> 按 ID 升序先锁拟授予菜单，再用 UserDao.lockTarget 锁定范围内目标员工，再锁读含已撤销行的全部个人授权 ->
      * 步骤四 -> 逐项比对个人原值与拟新授菜单有效性，原值过期即抛 30038 整批拒绝 ->
      * 步骤五 -> 全无实际差异时直接重算返回；有差异时复核会话后逐项执行新增、恢复、条件更新或撤销并校验影响行数 ->
-     * 步骤六 -> 登记审计差异与目标员工提交后注销，从数据库重算个人与有效两组集合返回（不回传目录）。</p>
+     * 步骤六 -> 登记审计差异与目标员工提交后刷新权限，从数据库重算个人与有效两组集合返回（不回传目录）。</p>
      *
      * @param body 目标员工主键与个人授权按项变更列表
      * @return 保存后从数据库重算的个人与有效权限集合视图（不含三类目录）
@@ -201,7 +201,7 @@ public class UserDirectPermissionServiceImpl extends ServiceImpl<UserDirectPermi
     public UserDirectPermissionVO update(UserDirectPermissionUpdateDTO body) {
         // 先校验请求结构、定位唯一性与各维度目标值合法性，并缓存规范化后的范围目标值
         Map<Integer, RoleDataScopeVO> normalizedAfterScopes = validateAndPrepareRequest(body);
-        // 目标员工主键标识，用于加锁、持久化与下线登记
+        // 目标员工主键标识，用于加锁、持久化与权限刷新登记
         Long userId = body.getUserId();
         // 记录个人授权保存开始日志，便于追踪单次事务变更
         log.info("个人授权 - 保存变更开始, userId: {}", userId);
@@ -242,7 +242,7 @@ public class UserDirectPermissionServiceImpl extends ServiceImpl<UserDirectPermi
             }
         }
 
-        // 全部项均与数据库当前个人授权一致时，跳过写库、不改更新时间、不登记下线
+        // 全部项均与数据库当前个人授权一致时，跳过写库、不改更新时间、不登记权限刷新
         if (effectiveChanges.isEmpty()) {
             log.info("个人授权 - 无实际变化跳过写入, userId: {}", userId);
             return buildSaveResult(lockedTarget, filterActiveRows(lockedRows));
@@ -300,8 +300,8 @@ public class UserDirectPermissionServiceImpl extends ServiceImpl<UserDirectPermi
             }
         }
 
-        // 个人授权变更仅影响目标员工本人，在事务提交后统一执行全端注销与换代清缓存
-        sessionRevocationService.revokeAuthorizationAfterCommit(List.of(lockedTarget));
+        // 个人授权变更仅影响目标员工本人，在事务提交后统一执行换代清缓存
+        sessionRevocationService.refreshPermissionsAfterCommit(List.of(lockedTarget));
         // 从数据库重读最新有效个人授权并重算有效权限集合，不回传目录且不读写目标登录缓存
         List<UserDirectPermissionEntity> latestRows = super.baseMapper.listByUser(userId, false);
         log.info("个人授权 - 保存变更完成, userId: {}", userId);

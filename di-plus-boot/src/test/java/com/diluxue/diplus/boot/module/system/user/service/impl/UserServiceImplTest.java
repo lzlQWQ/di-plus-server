@@ -238,7 +238,7 @@ class UserServiceImplTest {
         verifyNoInteractions(userRoleDao, userRoleService);
         verify(sessionVerifier).run();
         verify(sessionRevocationService).clearCaches(latest);
-        verify(sessionRevocationService, never()).revokeAuthorizationAfterCommit(anyCollection());
+        verify(sessionRevocationService, never()).revokeSessionsAfterCommit(anyCollection());
     }
 
     /**
@@ -318,7 +318,7 @@ class UserServiceImplTest {
      * 执行流程：步骤一 -> 分别提交缺项、null、重排 [2, 1]，断言零更新、零注销 ->
      * 步骤二 -> 提交显式空列表 []，断言只改角色不调 userDao.update 且登记一次提交后注销 ->
      * 步骤三 -> 模拟锁等待后员工越界/被删（lockTarget 返回 null）或 changeRoles 失败，断言均不留脏更新与注销 ->
-     * 步骤四 -> 同时改角色且禁用，断言只调用一次 revokeAuthorizationAfterCommit 且不额外清缓存。
+     * 步骤四 -> 同时改角色且禁用，断言只调用一次 revokeSessionsAfterCommit 且不额外清缓存。
      */
     @Test
     void updateUserRoleHandlingCoversOmitNullReorderClearOutOfScopeAndCombinedDisable() {
@@ -354,7 +354,7 @@ class UserServiceImplTest {
         verify(userDao, never()).update(any(UserEntity.class), any(LambdaUpdateWrapper.class));
         verifyNoInteractions(sessionRevocationService);
 
-        // 4. 显式 [] 清空全部角色：不调 userDao.update（不改 updateTime），登记一次注销
+        // 4. 显式 [] 清空全部角色：不调 userDao.update（不改 updateTime），登记一次权限刷新
         UserUpdateDTO clearRoles = new UserUpdateDTO();
         clearRoles.setId(TARGET_USER_ID);
         clearRoles.setRoleIdList(new ArrayList<>());
@@ -362,7 +362,8 @@ class UserServiceImplTest {
         when(userRoleService.changeRoles(TARGET_USER_ID, Set.of(1L, 2L), Set.of())).thenReturn(true);
         userService.updateUser(clearRoles);
         verify(userDao, never()).update(any(UserEntity.class), any(LambdaUpdateWrapper.class));
-        verify(sessionRevocationService, times(1)).revokeAuthorizationAfterCommit(List.of(latest));
+        verify(sessionRevocationService).refreshPermissionsAfterCommit(List.of(latest));
+        verify(sessionRevocationService, never()).revokeSessionsAfterCommit(anyCollection());
 
         // 5. 同时改角色且禁用：同一账号仍只登记一次注销，不重复调用 clearCaches
         UserUpdateDTO roleAndDisable = new UserUpdateDTO();
@@ -373,7 +374,7 @@ class UserServiceImplTest {
         when(userRoleService.changeRoles(TARGET_USER_ID, Set.of(1L, 2L), Set.of(3L))).thenReturn(true);
         when(userDao.update(any(UserEntity.class), any(LambdaUpdateWrapper.class))).thenReturn(1);
         userService.updateUser(roleAndDisable);
-        verify(sessionRevocationService, times(2)).revokeAuthorizationAfterCommit(List.of(latest));
+        verify(sessionRevocationService, times(1)).revokeSessionsAfterCommit(List.of(latest));
         verify(sessionRevocationService, never()).clearCaches(any());
 
         // 6. 写关系失败时不得更新主表或触发注销
@@ -386,7 +387,7 @@ class UserServiceImplTest {
         RequestUtil.recordSubmittedProperties(failRole, Set.of("id", "disabledFlag", "roleIdList"));
         assertThrows(BusinessException.class, () -> userService.updateUser(failRole));
         verify(userDao, times(1)).update(any(UserEntity.class), any(LambdaUpdateWrapper.class));
-        verify(sessionRevocationService, times(2)).revokeAuthorizationAfterCommit(List.of(latest));
+        verify(sessionRevocationService, times(1)).revokeSessionsAfterCommit(List.of(latest));
 
         // 7. 并发锁等待后员工调出范围或被删除（lockTarget 返回 null）-> 整次拒绝
         when(userDao.lockTarget(TARGET_USER_ID, scope)).thenReturn(null);
@@ -506,7 +507,7 @@ class UserServiceImplTest {
         when(userDao.deleteAccounts(eq(List.of(201L)), eq(OPERATOR_ID), any(), eq(scope))).thenReturn(1);
         userService.batchUpdateDeleteFlag(List.of(201L));
         verify(userDirectPermissionDao).revokeByUsers(List.of(201L), OPERATOR_ID);
-        verify(sessionRevocationService).revokeAuthorizationAfterCommit(List.of(delTarget));
+        verify(sessionRevocationService).revokeSessionsAfterCommit(List.of(delTarget));
 
         // 3. 重置密码：提交后清理失败抛出 30039，不向调用方返回明文密码
         UserEntity resetTarget = buildExistingUser(202L, 1L, false, false);
@@ -516,7 +517,7 @@ class UserServiceImplTest {
         when(securityPasswordService.randomPassword()).thenReturn("ResetSecret#99");
         doThrow(new BusinessException(UserErrorCode.SESSION_CLEANUP_INCOMPLETE, "清理失败",
                 new SessionRevocationService.CleanupFailureData(List.of(202L))))
-                .when(sessionRevocationService).revokeAuthorizationAfterCommit(List.of(resetTarget));
+                .when(sessionRevocationService).revokeSessionsAfterCommit(List.of(resetTarget));
         BusinessException resetFail = assertThrows(BusinessException.class, () -> userService.resetPassword(202L));
         assertEquals(UserErrorCode.SESSION_CLEANUP_INCOMPLETE.getCode(), resetFail.getErrorCode().getCode());
         assertTrue(!resetFail.getMessage().contains("ResetSecret#99"));

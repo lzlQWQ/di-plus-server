@@ -66,7 +66,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
- * 角色成员管理的数据范围校验、严格加锁顺序、差异更新、会话复核、差异审计与提交后注销单元测试。
+ * 角色成员管理的数据范围校验、严格加锁顺序、差异更新、会话复核、差异审计与提交后刷新权限单元测试。
  *
  * @author lzl
  * @since 2026/12/21
@@ -184,11 +184,11 @@ class UserRolePermissionTest {
     }
 
     /**
-     * 验证批量添加成员严格遵守“员工升序 -> 角色 -> 关系”锁顺序、仅补齐缺失关系、审计差异且只注销新加入员工。
+     * 验证批量添加成员严格遵守“员工升序 -> 角色 -> 关系”锁顺序、仅补齐缺失关系、审计差异且只刷新新加入员工的权限。
      *
      * 执行流程：步骤一 -> 构造包含倒序员工 [300, 200] 的添加请求（其中 200 已在角色内、300 缺失） ->
      * 步骤二 -> 验证先锁 200 再锁 300、再锁角色、再锁关系、再复核会话、再插入并写后核对 ->
-     * 步骤三 -> 验证只对实际新增的 300 触发提交后注销并记录前后差异审计。
+     * 步骤三 -> 验证只对实际新增的 300 触发提交后刷新权限并记录前后差异审计。
      */
     @Test
     void batchAddUserRoleFollowsLockOrderAndRevokesOnlyNewlyAddedMembers() {
@@ -219,7 +219,7 @@ class UserRolePermissionTest {
         order.verify(sessionVerifier).run();
         order.verify(userRoleDao).insertOrRestoreBatch(anyList());
         order.verify(userRoleDao).lockMemberIds(ROLE_ID, Set.of(300L));
-        order.verify(sessionRevocationService).revokeAuthorizationAfterCommit(List.of(user300));
+        order.verify(sessionRevocationService).refreshPermissionsAfterCommit(List.of(user300));
 
         // 核对授权差异审计只记录成员主键集合前后变化，不含员工资料值
         assertEquals(1, auditState.getGrantChanges().size());
@@ -228,10 +228,10 @@ class UserRolePermissionTest {
     }
 
     /**
-     * 验证重复添加已存在成员与重复移除不存在成员均不写库、不记审计、不触发下线。
+     * 验证重复添加已存在成员与重复移除不存在成员均不写库、不记审计、不触发权限刷新。
      *
-     * 执行流程：步骤一 -> 批量添加全部已存在的成员，断言无写入与无注销 ->
-     * 步骤二 -> 移除已不存在的成员，断言无删除与无注销。
+     * 执行流程：步骤一 -> 批量添加全部已存在的成员，断言无写入与未刷新权限 ->
+     * 步骤二 -> 移除已不存在的成员，断言无删除与未刷新权限。
      */
     @Test
     void duplicateAddAndRemoveAreNoOpWithoutRevocation() {
@@ -259,10 +259,10 @@ class UserRolePermissionTest {
     }
 
     /**
-     * 验证混入越界员工整批拒绝，且移除影响行数不符时抛出冲突异常不触发下线。
+     * 验证混入越界员工整批拒绝，且移除影响行数不符时抛出冲突异常不触发权限刷新。
      *
      * 执行流程：步骤一 -> 批次含越界员工 300，断言抛 DATA_NOT_EXIST 且零写入 ->
-     * 步骤二 -> 模拟 batchDeleteUserRole 返回行数不符，断言抛 30038 且无注销。
+     * 步骤二 -> 模拟 batchDeleteUserRole 返回行数不符，断言抛 30038 且未刷新权限。
      */
     @Test
     void rejectsOutOfScopeBatchAndConflictRowCountOnRemove() {

@@ -88,7 +88,7 @@ public class UserRoleController {
     @RepeatSubmit
     @SaCheckPermission(value = "system:role:user:delete", type = "admin")
     public ResponseDTO<String> delete(@Valid @RequestBody UserRoleRemoveDTO removeForm) {
-        // 委托角色成员服务按锁顺序执行单条移除与提交后会话注销
+        // 委托角色成员服务按锁顺序执行单条移除与提交后权限刷新
         return ResponseDTO.ok(userRoleService.removeUserRole(removeForm.getUserId(), removeForm.getRoleId()));
     }
 
@@ -105,7 +105,7 @@ public class UserRoleController {
     @RepeatSubmit
     @SaCheckPermission(value = "system:role:user:batch:delete", type = "admin")
     public ResponseDTO<String> batchDelete(@Valid @RequestBody UserRoleUpdateDTO updateDTO) {
-        // 委托角色成员服务按锁顺序执行批量移除与提交后会话注销
+        // 委托角色成员服务按锁顺序执行批量移除与提交后权限刷新
         return ResponseDTO.ok(userRoleService.batchRemoveUserRole(updateDTO));
     }
 
@@ -122,7 +122,7 @@ public class UserRoleController {
     @RepeatSubmit
     @SaCheckPermission(value = "system:role:user:add", type = "admin")
     public ResponseDTO<String> create(@Valid @RequestBody UserRoleUpdateDTO addDTO) {
-        // 委托角色成员服务按锁顺序补齐缺失成员关系并提交后注销实际新增员工
+        // 委托角色成员服务按锁顺序补齐缺失成员关系，提交后刷新实际新增员工的权限
         return ResponseDTO.ok(userRoleService.batchAddUserRole(addDTO));
     }
 

@@ -47,7 +47,7 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 
 /**
- * 角色与数据范围关联领域服务实现，负责真实配置读取、整栏原值并发校验及差异化保存与提交后下线登记。
+ * 角色与数据范围关联领域服务实现，负责真实配置读取、整栏原值并发校验及差异化保存与提交后权限刷新登记。
  *
  * @author lzl
  * @date 2026-08-19
@@ -123,14 +123,14 @@ public class RoleDataScopeServiceImpl extends ServiceImpl<RoleDataScopeDao, Role
     }
 
     /**
-     * 按整栏原值核对并发保存角色数据范围配置，仅增删改有差异的业务行并保留未动历史行，提交后注销全体成员。
+     * 按整栏原值核对并发保存角色数据范围配置，仅增删改有差异的业务行并保留未动历史行，提交后刷新全体成员权限。
      *
      * <p>执行流程：步骤一 -> 核实操作者身份并校验角色主键、原值与目标列表非空 ->
      * 步骤二 -> 规范化原值列表与目标列表（目标列表调用 DataScopeService.normalizeScope 校验部门存在性） ->
      * 步骤三 -> 锁定未删除角色并锁读当前有效数据范围行 ->
      * 步骤四 -> 比对整栏原值；不符立即抛 30038（即使目标恰等于现值） ->
      * 步骤五 -> 全无变化时直接返回；有变化时复核会话并按业务类型差异执行新增、修改或撤销，逐项校验影响行数 ->
-     * 步骤六 -> 登记审计差异与该角色全部有效成员的提交后会话注销。</p>
+     * 步骤六 -> 登记审计差异与该角色全部有效成员的提交后权限刷新。</p>
      *
      * @param roleDataScopeUpdateDTO 目标角色主键、打开时的原范围列表与保存目标范围列表
      * @return 固定返回 {@code null}，沿用原接口响应结构
@@ -200,7 +200,7 @@ public class RoleDataScopeServiceImpl extends ServiceImpl<RoleDataScopeDao, Role
             log.error("角色数据范围 - 整栏原值冲突拒绝保存, roleId: {}", roleId, exception);
             throw exception;
         }
-        // 目标与数据库现值完全一致时，不写库、不改更新时间、不下线成员
+        // 目标与数据库现值完全一致时，不写库、不改更新时间、不刷新成员权限
         if (scopeMapsEqual(currentMap, targetMap)) {
             log.info("角色数据范围 - 配置无变化跳过写入, roleId: {}", roleId);
             return null;
@@ -245,7 +245,7 @@ public class RoleDataScopeServiceImpl extends ServiceImpl<RoleDataScopeDao, Role
                     List.copyOf(currentMap.values()), List.copyOf(targetMap.values()));
         }
 
-        // 事务内收集该角色全部有效成员并登记统一提交后注销，无成员时落定审计状态
+        // 事务内收集该角色全部有效成员并登记统一提交后刷新权限，无成员时落定审计状态
         scheduleRoleMembersRevocation(roleId, auditState);
         log.info("角色数据范围 - 批量更新配置完成, roleId: {}", roleId);
         return null;
@@ -522,10 +522,10 @@ public class RoleDataScopeServiceImpl extends ServiceImpl<RoleDataScopeDao, Role
     }
 
     /**
-     * 在事务内查询角色全部有效成员并登记提交后注销，无成员时按事务状态落定审计结果。
+     * 在事务内查询角色全部有效成员并登记提交后刷新权限，无成员时按事务状态落定审计结果。
      *
      * <p>执行流程：步骤一 -> 查询该角色全部未删除管理端成员主键 ->
-     * 步骤二 -> 有成员时委托 sessionRevocationService.revokeAuthorizationAfterCommit ->
+     * 步骤二 -> 有成员时委托 sessionRevocationService.refreshPermissionsAfterCommit ->
      * 步骤三 -> 无成员时注册提交/回滚回调落定审计状态。</p>
      *
      * @param roleId     目标角色主键
@@ -536,7 +536,7 @@ public class RoleDataScopeServiceImpl extends ServiceImpl<RoleDataScopeDao, Role
         if (memberIds != null && !memberIds.isEmpty()) {
             List<UserEntity> affectedUsers = userService.listByIds(memberIds);
             if (affectedUsers != null && !affectedUsers.isEmpty()) {
-                sessionRevocationService.revokeAuthorizationAfterCommit(affectedUsers);
+                sessionRevocationService.refreshPermissionsAfterCommit(affectedUsers);
                 return;
             }
         }

@@ -19,6 +19,7 @@ import com.diluxue.diplus.base.common.util.ResponseUtil;
 import com.diluxue.diplus.base.module.support.audit.context.AuditContextHolder;
 import com.diluxue.diplus.base.module.support.audit.web.AuditErrorMarker;
 import com.diluxue.diplus.base.module.support.audit.web.AuditRequestState;
+import com.diluxue.diplus.boot.module.system.login.controller.admin.LoginController;
 import com.diluxue.diplus.boot.module.system.login.domain.AdminRequestUser;
 import com.diluxue.diplus.boot.module.system.login.domain.LoginResultVO;
 import com.diluxue.diplus.boot.module.system.login.service.LoginService;
@@ -78,7 +79,7 @@ public class AuthInterceptor implements HandlerInterceptor {
      *
      * 执行流程：步骤一 -> 清理线程遗留上下文并放行 OPTIONS 与非控制器处理器 ->
      * 步骤二 -> 校验接口入口并处理 @NoNeedLogin 公开端点 ->
-     * 步骤三 -> 验证 Sa-Token 会话并调用 loginService.getLoginUser 固定代次、查真账号与同代缓存及绑定权限来源 ->
+     * 步骤三 -> 本人版本查询只校验不续期，其余请求验证 Sa-Token 会话并调用 loginService.getLoginUser 固定代次、查真账号与同代缓存及绑定权限来源 ->
      * 步骤四 -> 写入请求身份、会话复核回调及审计上下文，对非超管执行 Sa-Token 注解鉴权 ->
      * 步骤五 -> 进入业务前复核会话；若仅发生换代且为首次尝试则按新代重算一次，令牌失效或连续跨代则拒绝并清理上下文。
      *
@@ -111,6 +112,12 @@ public class AuthInterceptor implements HandlerInterceptor {
             }
             StpLogic stp = StpAdminUtil.getLogic();
             Method endpoint = method.getMethod();
+            // 仅本人权限版本探测采用不续期的令牌校验；实际权限与业务数据读取仍走完整鉴权
+            if (endpoint.getDeclaringClass() == LoginController.class && "queryPermissionVersion".equals(endpoint.getName())) {
+                // 会话无效时抛出认证异常并由下方统一标记审计
+                loginService.bindPermissionProbe();
+                return true;
+            }
             // 鉴权进入业务前若仅发生缓存换代且令牌仍有效，允许按最新代次重新核实一次
             for (int attempt = 0; attempt < MAX_AUTH_ATTEMPTS; attempt++) {
                 stp.checkLogin();

@@ -48,7 +48,7 @@ import java.util.TreeSet;
 import java.util.stream.Collectors;
 
 /**
- * 角色菜单授权领域服务实现，负责角色菜单树构建、整栏原值并发校验及差异化保存与提交后下线登记。
+ * 角色菜单授权领域服务实现，负责角色菜单树构建、整栏原值并发校验及差异化保存与提交后权限刷新登记。
  *
  * @author lzl
  * @date 2026-08-19
@@ -93,13 +93,13 @@ public class RoleMenuServiceImpl extends ServiceImpl<RoleMenuDao, RoleMenuEntity
     private UserRoleDao userRoleDao;
 
     /**
-     * 按整栏原值核对并发保存角色功能菜单授权，仅增删差异有效行并保留未动历史关系，提交后注销全体成员。
+     * 按整栏原值核对并发保存角色功能菜单授权，仅增删差异有效行并保留未动历史关系，提交后刷新全体成员权限。
      *
      * <p>执行流程：步骤一 -> 核实平台管理员身份并校验角色主键、原值与目标菜单集合非空且全为有效正整数 ->
      * 步骤二 -> 按 ID 升序先锁拟新增授予的菜单，再锁定未删除角色并锁读当前有效角色菜单行 ->
      * 步骤三 -> 按集合语义核对整栏原值 beforeMenuIdList；不符立即抛 30038（即使目标恰等于现值） ->
      * 步骤四 -> 集合完全一致时跳过写入直接返回；存在差异时核实全部新增菜单有效未停用、复核会话并按差异逻辑撤销移除项与新增添加项 ->
-     * 步骤五 -> 登记审计差异与该角色全部有效成员的提交后会话注销。</p>
+     * 步骤五 -> 登记审计差异与该角色全部有效成员的提交后权限刷新。</p>
      *
      * @param roleMenuUpdateDTO 目标角色主键、打开时的原菜单集合与保存目标菜单集合
      * @return 固定返回 {@code null}，沿用原接口响应结构
@@ -165,7 +165,7 @@ public class RoleMenuServiceImpl extends ServiceImpl<RoleMenuDao, RoleMenuEntity
             log.error("角色菜单 - 整栏原值冲突拒绝保存, roleId: {}", roleId, exception);
             throw exception;
         }
-        // 原值匹配且目标与当前集合完全一致时，不写库、不改更新时间、不下线成员
+        // 原值匹配且目标与当前集合完全一致时，不写库、不改更新时间、不刷新成员权限
         if (currentSet.equals(targetSet)) {
             log.info("角色菜单 - 授权无变化跳过写入, roleId: {}", roleId);
             return null;
@@ -244,7 +244,7 @@ public class RoleMenuServiceImpl extends ServiceImpl<RoleMenuDao, RoleMenuEntity
                     List.copyOf(currentSet), List.copyOf(targetSet));
         }
 
-        // 在事务内收集该角色全部有效成员并登记统一提交后会话注销，角色暂无成员时同步落定审计状态
+        // 在事务内收集该角色全部有效成员并登记统一提交后权限刷新，角色暂无成员时同步落定审计状态
         scheduleRoleMembersRevocation(roleId, auditState);
         log.info("角色菜单 - 更新授权完成, roleId: {}", roleId);
         return null;
@@ -367,10 +367,10 @@ public class RoleMenuServiceImpl extends ServiceImpl<RoleMenuDao, RoleMenuEntity
     }
 
     /**
-     * 在事务内读取角色全部有效成员并登记提交后统一注销；无成员时同步落定审计状态。
+     * 在事务内读取角色全部有效成员并登记提交后统一刷新权限；无成员时同步落定审计状态。
      *
      * <p>执行流程：步骤一 -> 查询该角色全部有效管理端成员主键 ->
-     * 步骤二 -> 有成员时调用 sessionRevocationService.revokeAuthorizationAfterCommit ->
+     * 步骤二 -> 有成员时调用 sessionRevocationService.refreshPermissionsAfterCommit ->
      * 步骤三 -> 无成员时按事务生命周期落定授权变更审计状态。</p>
      *
      * @param roleId     目标角色主键
@@ -381,7 +381,7 @@ public class RoleMenuServiceImpl extends ServiceImpl<RoleMenuDao, RoleMenuEntity
         if (memberIds != null && !memberIds.isEmpty()) {
             List<UserEntity> affectedUsers = userService.listByIds(memberIds);
             if (affectedUsers != null && !affectedUsers.isEmpty()) {
-                sessionRevocationService.revokeAuthorizationAfterCommit(affectedUsers);
+                sessionRevocationService.refreshPermissionsAfterCommit(affectedUsers);
                 return;
             }
         }

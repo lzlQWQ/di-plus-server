@@ -340,7 +340,7 @@ public class UserServiceImpl extends ServiceImpl<UserDao, UserEntity> implements
      * 步骤三 -> 逐列计算主表差异，仅在部门/账号/手机/非空邮箱变化时执行对应存在性或全局唯一性校验，并保护超级管理员不被禁用 ->
      * 步骤四 -> 若提交有效角色数组，委托 userRoleService.changeRoles 按锁顺序校验、复核会话并写入角色差异 ->
      * 步骤五 -> 若主表存在变化，确保首次变更前复核会话并执行带实体范围更新（清空可空字段显式 set null、状态变化带原状态、核对影响行数） ->
-     * 步骤六 -> 角色增减或新禁用统一登记提交后注销，启用或仅资料变化走提交后换代清缓存，全相同时不写不清理。
+     * 步骤六 -> 新禁用提交后注销，角色增减仅刷新权限，启用或仅资料变化走提交后换代清缓存，全相同时不写不清理。
      *
      * @param userUpdateDTO 经绑定前过滤的员工编辑输入
      * @return 固定返回 {@code null}
@@ -511,9 +511,13 @@ public class UserServiceImpl extends ServiceImpl<UserDao, UserEntity> implements
             }
         }
 
-        // 角色增减或新禁用统一登记一次全端注销与清缓存；启用或仅资料变化走提交后换代清缓存；全相同不清理
-        if (rolesChanged || (disabledChanged && newDisabled)) {
-            sessionRevocationService.revokeAuthorizationAfterCommit(List.of(existing));
+        // 新禁用注销全部终端，单独角色增减只刷新权限；启用或仅资料变化走提交后换代清缓存；全相同不清理
+        if (disabledChanged && newDisabled) {
+            // 禁用优先于角色调整，确保旧令牌不再可用
+            sessionRevocationService.revokeSessionsAfterCommit(List.of(existing));
+        } else if (rolesChanged) {
+            // 仅调整角色时保留登录，提交后刷新身份和权限
+            sessionRevocationService.refreshPermissionsAfterCommit(List.of(existing));
         } else if (profileChanged) {
             clearCacheAfterCommit(List.of(existing));
         }
@@ -612,7 +616,7 @@ public class UserServiceImpl extends ServiceImpl<UserDao, UserEntity> implements
         recordAccountOperation(List.of(new AccountOperationAudit.Target(userId, nextDisabled, false)),
                 AccountOperationAudit.Result.COMMITTED);
         if (nextDisabled) {
-            sessionRevocationService.revokeAuthorizationAfterCommit(List.of(existing));
+            sessionRevocationService.revokeSessionsAfterCommit(List.of(existing));
         } else {
             clearCacheAfterCommit(List.of(existing));
         }
@@ -671,7 +675,7 @@ public class UserServiceImpl extends ServiceImpl<UserDao, UserEntity> implements
                 .map(t -> new AccountOperationAudit.Target(t.getId(), Boolean.TRUE.equals(t.getDisabledFlag()), true))
                 .toList();
         recordAccountOperation(auditTargets, AccountOperationAudit.Result.COMMITTED);
-        sessionRevocationService.revokeAuthorizationAfterCommit(targets);
+        sessionRevocationService.revokeSessionsAfterCommit(targets);
         log.info("员工管理 - 批量删除员工完成, count: {}", sortedIds.size());
         return null;
     }
@@ -757,7 +761,7 @@ public class UserServiceImpl extends ServiceImpl<UserDao, UserEntity> implements
         super.baseMapper.updatePassword(userId, newEncrypt);
         securityPasswordService.saveUserChangePasswordLog(requestUser, newEncrypt, existing.getPassword());
         // 统一复用会话服务的事务提交后注销与换代清理
-        sessionRevocationService.revokeAuthorizationAfterCommit(List.of(existing));
+        sessionRevocationService.revokeSessionsAfterCommit(List.of(existing));
         return null;
     }
 
@@ -802,7 +806,7 @@ public class UserServiceImpl extends ServiceImpl<UserDao, UserEntity> implements
             throw exception;
         }
         // 提交后同步注销全部终端并清缓存；若清理失败抛出 30039 阻断明文密码返回
-        sessionRevocationService.revokeAuthorizationAfterCommit(List.of(existing));
+        sessionRevocationService.revokeSessionsAfterCommit(List.of(existing));
         log.info("员工管理 - 重置员工密码完成, userId: {}", userId);
         return newRawPassword;
     }

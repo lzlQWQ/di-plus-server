@@ -31,6 +31,10 @@ public class LoginResultVO extends AdminRequestUser {
     @Schema(description = "token 剩余有效期，单位：秒")
     private Long expiresIn;
 
+    /** 当前登录快照采用的 Redis 代次，仅用于客户端比对变化，不用于鉴权。 */
+    @Schema(description = "当前有效权限版本")
+    private String permissionVersion;
+
     /**
      * 当前授权菜单列表。
      */

@@ -258,7 +258,7 @@ class UserDirectPermissionTest {
         assertFalse(serialized.has("fieldGroups"));
         assertTrue(serialized.has("directPermissions"));
         assertTrue(serialized.has("effectivePermissions"));
-        verify(sessionRevocationService).revokeAuthorizationAfterCommit(List.of(selfEntity));
+        verify(sessionRevocationService).refreshPermissionsAfterCommit(List.of(selfEntity));
     }
 
     /**
@@ -266,7 +266,7 @@ class UserDirectPermissionTest {
      * 并拒绝未知字段、混合定位、非法部门、只改不看、只读字段修改及目录节点授予。
      *
      * <p>执行流程：步骤一 -> 分别反序列化缺键、显式 null、未知键、混合定位 JSON 核对 DTO 解析与 30001 拒绝 ->
-     * 步骤二 -> 验证非法部门、只改不看、只读字段修改和目录节点均整批报 30001 且零写入、零下线。</p>
+     * 步骤二 -> 验证非法部门、只改不看、只读字段修改和目录节点均整批报 30001 且零写入、零权限刷新。</p>
      */
     @Test
     void distinguishesExplicitNullFromMissingKeyAndRejectsMalformedBatch() throws Exception {
@@ -346,7 +346,7 @@ class UserDirectPermissionTest {
             assertEquals(UserErrorCode.PARAM_ERROR, ex.getErrorCode());
         }
         verify(userDirectPermissionDao, never()).insert(any(UserDirectPermissionEntity.class));
-        verify(sessionRevocationService, never()).revokeAuthorizationAfterCommit(anyCollection());
+        verify(sessionRevocationService, never()).refreshPermissionsAfterCommit(anyCollection());
     }
 
     /**
@@ -354,8 +354,8 @@ class UserDirectPermissionTest {
      * 菜单被并发删除后新授权被锁后拒绝、写入失败回滚及 30039 清理失败仍可读已提交数据。
      *
      * <p>执行流程：步骤一 -> 管理员甲授菜单、管理员乙授指定部门 [10, 20] 先后成功 ->
-     * 步骤二 -> 指定部门仅重排 [20, 10] 不写库不下线 ->
-     * 步骤三 -> 范围改为仅本人（0）显式清空 department_ids，随后撤销为 null 触发本人下线，再授同一范围复用原行 ID ->
+     * 步骤二 -> 指定部门仅重排 [20, 10] 不写库不刷新权限 ->
+     * 步骤三 -> 范围改为仅本人（0）显式清空 department_ids，随后撤销为 null 触发本人权限刷新，再授同一范围复用原行 ID ->
      * 步骤四 -> 撤销个人最后一项后再次授予复用原菜单行 ID，且并发菜单已删除时锁定结果为空拒绝授予 ->
      * 步骤五 -> 模拟写入影响行数 0 回滚、30039 清理失败保留已提交结果与审计状态。</p>
      */
@@ -382,7 +382,7 @@ class UserDirectPermissionTest {
         Long originalMenuRowId = store.get("M:" + POINT_MENU_ID).getId();
         Long originalScopeRowId = store.get("S:1").getId();
         assertEquals(List.of(10L, 20L), store.get("S:1").getDepartmentIds());
-        verify(sessionRevocationService, times(2)).revokeAuthorizationAfterCommit(anyCollection());
+        verify(sessionRevocationService, times(2)).refreshPermissionsAfterCommit(anyCollection());
 
         // 2. 同项原值冲突报 30038
         BusinessException conflict = assertThrows(BusinessException.class, () ->
@@ -391,13 +391,13 @@ class UserDirectPermissionTest {
                 ))));
         assertEquals(UserErrorCode.AUTHORIZATION_CONFLICT, conflict.getErrorCode());
 
-        // 3. 指定部门仅重排顺序（[20, 10] vs [10, 20]）无实际差异，不写库、不下线
+        // 3. 指定部门仅重排顺序（[20, 10] vs [10, 20]）无实际差异，不写库、不刷新权限
         service.update(updateDto(TARGET_USER_ID, List.of(
                 UserDirectPermissionUpdateDTO.ChangeItem.forScope(1,
                         new UserDirectPermissionUpdateDTO.ScopeState(3, List.of(10L, 20L)),
                         new UserDirectPermissionUpdateDTO.ScopeState(3, List.of(20L, 10L)))
         )));
-        verify(sessionRevocationService, times(2)).revokeAuthorizationAfterCommit(anyCollection());
+        verify(sessionRevocationService, times(2)).refreshPermissionsAfterCommit(anyCollection());
 
         // 4. 指定部门改为仅本人（viewType=0），显式置空 department_ids，随后撤销为 null，再恢复复用原主键
         service.update(updateDto(TARGET_USER_ID, List.of(
@@ -408,7 +408,7 @@ class UserDirectPermissionTest {
         assertEquals(0, store.get("S:1").getViewType());
         assertNull(store.get("S:1").getDepartmentIds());
 
-        // 撤销范围与菜单（删除最后一项），均只下线该员工本人
+        // 撤销范围与菜单（删除最后一项），均只刷新该员工本人的权限
         UserDirectPermissionVO afterRevokeAll = service.update(updateDto(TARGET_USER_ID, List.of(
                 UserDirectPermissionUpdateDTO.ChangeItem.forScope(1,
                         new UserDirectPermissionUpdateDTO.ScopeState(0, List.of()), null),
@@ -438,7 +438,7 @@ class UserDirectPermissionTest {
         assertEquals(UserErrorCode.PARAM_ERROR, menuDeleted.getErrorCode());
         assertNull(store.get("M:" + deletedChildMenuId));
 
-        // 6. 写入失败（insert 返回 0）触发整批回滚且不调用下线
+        // 6. 写入失败（insert 返回 0）触发整批回滚且不调用权限刷新
         UserDirectPermissionDao failingDao = mock(UserDirectPermissionDao.class);
         SessionRevocationService neverRevoke = mock(SessionRevocationService.class);
         UserDirectPermissionServiceImpl failService = new UserDirectPermissionServiceImpl();
@@ -458,7 +458,7 @@ class UserDirectPermissionTest {
                         UserDirectPermissionUpdateDTO.ChangeItem.forMenu(POINT_MENU_ID, false, true)
                 ))));
         assertEquals(UserErrorCode.AUTHORIZATION_CONFLICT, writeFail.getErrorCode());
-        verify(neverRevoke, never()).revokeAuthorizationAfterCommit(anyCollection());
+        verify(neverRevoke, never()).refreshPermissionsAfterCommit(anyCollection());
 
         // 7. 30039 清理失败仍能查到已提交的新字段授权，且审计保留 committed=true
         AuditRequestState state30039 = attachAuditRequest("PUT", "/admin/user/direct-permissions");
@@ -466,7 +466,7 @@ class UserDirectPermissionTest {
             state30039.finishGrantChanges(true, List.of(TARGET_USER_ID));
             throw new BusinessException(UserErrorCode.SESSION_CLEANUP_INCOMPLETE, "清理失败",
                     new SessionRevocationService.CleanupFailureData(List.of(TARGET_USER_ID)));
-        }).when(sessionRevocationService).revokeAuthorizationAfterCommit(anyCollection());
+        }).when(sessionRevocationService).refreshPermissionsAfterCommit(anyCollection());
 
         BusinessException cleanupEx = assertThrows(BusinessException.class, () ->
                 service.update(updateDto(TARGET_USER_ID, List.of(

@@ -202,7 +202,7 @@ class RoleFieldPermissionTest {
      * 验证角色字段按项保存允许不同字段先后成功，同项冲突报 30038，撤销后再授权复用原主键，且验证审计差异与会话复核。
      *
      * <p>执行流程：步骤一 -> 用内存行存储模拟数据库状态 ->
-     * 步骤二 -> 管理员甲改 phone、管理员乙并发改 email 均成功，且记录全体角色成员下线 ->
+     * 步骤二 -> 管理员甲改 phone、管理员乙并发改 email 均成功，且记录全体角色成员权限刷新 ->
      * 步骤三 -> 旧原值改 phone 报 30038（即使目标恰好等于现值也报 30038） ->
      * 步骤四 -> 撤销 phone 后再次授予 phone 复用原主键行 ID ->
      * 步骤五 -> 锁后会话复核失败时中止写入不落盘。</p>
@@ -224,7 +224,7 @@ class RoleFieldPermissionTest {
         assertTrue(phoneAfterA.getCanEdit());
         Long originalPhoneViewRowId = store.get("systemUser\0phone\0" + FieldActionEnum.VIEW.getValue()).getId();
         assertNotNull(originalPhoneViewRowId);
-        verify(sessionRevocationService, times(1)).revokeAuthorizationAfterCommit(anyCollection());
+        verify(sessionRevocationService, times(1)).refreshPermissionsAfterCommit(anyCollection());
         assertFalse(auditState.getGrantChanges().isEmpty());
 
         // 2. 管理员乙基于较早打开的表单只改不同字段 email，先后成功且不覆盖 phone
@@ -258,7 +258,7 @@ class RoleFieldPermissionTest {
         assertEquals(originalPhoneViewRowId, restoredViewRow.getId());
         assertEquals(DeletedEnum.NOT_DELETED.getValue(), restoredViewRow.getDeleted());
 
-        // 5. 锁后首次写入前会话复核失败（如 30007）必须拒绝写入，不修改数据库也不下线
+        // 5. 锁后首次写入前会话复核失败（如 30007）必须拒绝写入，不修改数据库也不刷新权限
         RequestUtil.setSessionVerifier(() -> {
             throw new BusinessException(UserErrorCode.LOGIN_STATE_INVALID, "会话已失效");
         });
@@ -272,10 +272,10 @@ class RoleFieldPermissionTest {
     }
 
     /**
-     * 验证角色字段保存对重复定位、未知字段、只改不看、只读字段修改和空变更整批返回 30001，不写库也不下线。
+     * 验证角色字段保存对重复定位、未知字段、只改不看、只读字段修改和空变更整批返回 30001，不写库也不刷新权限。
      *
      * <p>执行流程：步骤一 -> 分别构造五种非法请求提交 ->
-     * 步骤二 -> 断言均返回 30001 且从未调用任何写入或下线方法。</p>
+     * 步骤二 -> 断言均返回 30001 且从未调用任何写入或权限刷新方法。</p>
      */
     @Test
     void rejectsInvalidFieldPermissionChangesWithoutWritingOrRevoking() {
@@ -307,11 +307,11 @@ class RoleFieldPermissionTest {
         }
         verify(roleFieldPermissionDao, never()).insert(any(RoleFieldPermissionEntity.class));
         verify(roleFieldPermissionDao, never()).restore(any());
-        verify(sessionRevocationService, never()).revokeAuthorizationAfterCommit(anyCollection());
+        verify(sessionRevocationService, never()).refreshPermissionsAfterCommit(anyCollection());
     }
 
     /**
-     * 验证角色菜单整栏保存：缺原值报 30001 带刷新提示、旧原值报 30038、空列表可清空、保留未动历史项并下线全体成员。
+     * 验证角色菜单整栏保存：缺原值报 30001 带刷新提示、旧原值报 30038、空列表可清空、保留未动历史项并刷新全体成员的权限。
      *
      * <p>执行流程：步骤一 -> 缺 beforeMenuIdList 抛 30001 且含刷新提示 ->
      * 步骤二 -> 当前角色已有 [10, 20]，传原值 [10, 20] 目标 [10, 30] 仅撤 20 增 30，保留 10 不动 ->
@@ -359,7 +359,7 @@ class RoleFieldPermissionTest {
         assertEquals(List.of(10L, 30L), currentRows.stream().map(RoleMenuEntity::getMenuId).toList());
         assertEquals(1L, currentRows.get(0).getId());
         verify(roleMenuDao, never()).deleteByRoleId(any());
-        verify(sessionRevocationService, times(1)).revokeAuthorizationAfterCommit(anyCollection());
+        verify(sessionRevocationService, times(1)).refreshPermissionsAfterCommit(anyCollection());
 
         // 3. 另一名管理员使用旧原值 [10, 20] 提交报 30038
         RoleMenuUpdateDTO staleUpdate = new RoleMenuUpdateDTO();
@@ -389,7 +389,7 @@ class RoleFieldPermissionTest {
      *
      * <p>执行流程：步骤一 -> 读取非指定部门返回 departmentIds=[] ->
      * 步骤二 -> 缺 beforeDataScopeItemList 报 30001 带刷新提示 ->
-     * 步骤三 -> 仅重排指定部门顺序无变化不写库不下线 ->
+     * 步骤三 -> 仅重排指定部门顺序无变化不写库不刷新权限 ->
      * 步骤四 -> 管理员甲修改范围成功，管理员乙用旧原值报 30038，随后用最新原值传 [] 清空。</p>
      */
     @Test
@@ -415,7 +415,7 @@ class RoleFieldPermissionTest {
         assertEquals(UserErrorCode.PARAM_ERROR, paramEx.getErrorCode());
         assertTrue(paramEx.getMessage().contains("刷新"));
 
-        // 3. 仅重排指定部门顺序，规范化后相等，不写库、不下线
+        // 3. 仅重排指定部门顺序，规范化后相等，不写库、不刷新权限
         when(departmentService.existsDepartment(10L)).thenReturn(true);
         when(departmentService.existsDepartment(20L)).thenReturn(true);
         List<RoleDataScopeEntity> currentScopes = new ArrayList<>(List.of(
@@ -433,7 +433,7 @@ class RoleFieldPermissionTest {
         reorderOnly.setDataScopeItemList(List.of(scopeItem(1, 3, List.of(20L, 10L))));
         roleDataScopeService.updateRoleDataScopeList(reorderOnly);
         verify(roleDataScopeDao, never()).update(any(), any());
-        verify(sessionRevocationService, never()).revokeAuthorizationAfterCommit(anyCollection());
+        verify(sessionRevocationService, never()).refreshPermissionsAfterCommit(anyCollection());
 
         // 4. 改范围：指定部门 -> 全部，然后旧原值报 30038，最后 [] 清空
         when(roleDataScopeDao.update(any(RoleDataScopeEntity.class), any())).thenAnswer(invocation -> {
@@ -448,7 +448,7 @@ class RoleFieldPermissionTest {
         toAll.setDataScopeItemList(List.of(scopeItem(1, 10, List.of())));
         roleDataScopeService.updateRoleDataScopeList(toAll);
         assertEquals(DataScopeViewTypeEnum.ALL.getValue(), currentScopes.get(0).getViewType());
-        verify(sessionRevocationService, times(1)).revokeAuthorizationAfterCommit(anyCollection());
+        verify(sessionRevocationService, times(1)).refreshPermissionsAfterCommit(anyCollection());
 
         // 旧原值再改必报 30038
         BusinessException conflict = assertThrows(BusinessException.class,
@@ -475,7 +475,7 @@ class RoleFieldPermissionTest {
      *
      * <p>执行流程：步骤一 -> 角色有成员时 deleteRole 拒绝 ->
      * 步骤二 -> 清空成员后 deleteRole 锁角色并撤销字段授权，随后同编码重建复用原 ID 查询字段全为 false ->
-     * 步骤三 -> 强制 insert 返回 0 验证整批抛出异常不触发下线；模拟 30039 清理失败验证已提交字段仍可读。</p>
+     * 步骤三 -> 强制 insert 返回 0 验证整批抛出异常不触发权限刷新；模拟 30039 清理失败验证已提交字段仍可读。</p>
      */
     @Test
     void roleDeleteRevokesFieldsNotRestoredOnRecreateAndHandlesWriteFailureAnd30039() {
@@ -520,7 +520,7 @@ class RoleFieldPermissionTest {
         RoleFieldPermissionVO afterRecreate = roleFieldPermissionService.query(ROLE_ID);
         assertFalse(findField(afterRecreate, "systemUser", "phone").getCanView());
 
-        // 3. 强制写入失败（insert 返回 0）触发异常回滚且不调用下线
+        // 3. 强制写入失败（insert 返回 0）触发异常回滚且不调用权限刷新
         RoleFieldPermissionDao failingDao = mock(RoleFieldPermissionDao.class);
         SessionRevocationService neverRevoke = mock(SessionRevocationService.class);
         RoleFieldPermissionServiceImpl failService = new RoleFieldPermissionServiceImpl();
@@ -539,7 +539,7 @@ class RoleFieldPermissionTest {
                         fieldChange("systemUser", "email", actionState(false, false), actionState(true, false))
                 ))));
         assertEquals(UserErrorCode.AUTHORIZATION_CONFLICT, writeFail.getErrorCode());
-        verify(neverRevoke, never()).revokeAuthorizationAfterCommit(anyCollection());
+        verify(neverRevoke, never()).refreshPermissionsAfterCommit(anyCollection());
 
         // 4. 30039 清理失败：数据库已写入的 email 仍可读到，审计标记 committed=true
         AuditRequestState state30039 = attachAuditRequest("PUT", "/admin/role/field-permissions");
@@ -549,7 +549,7 @@ class RoleFieldPermissionTest {
             state30039.finishGrantChanges(true, List.of(MEMBER_A));
             throw new BusinessException(UserErrorCode.SESSION_CLEANUP_INCOMPLETE, "部分清理失败",
                     new SessionRevocationService.CleanupFailureData(List.of(MEMBER_A)));
-        }).when(sessionRevocationService).revokeAuthorizationAfterCommit(anyCollection());
+        }).when(sessionRevocationService).refreshPermissionsAfterCommit(anyCollection());
 
         BusinessException cleanupIncomplete = assertThrows(BusinessException.class, () ->
                 roleFieldPermissionService.update(fieldUpdate(ROLE_ID, List.of(

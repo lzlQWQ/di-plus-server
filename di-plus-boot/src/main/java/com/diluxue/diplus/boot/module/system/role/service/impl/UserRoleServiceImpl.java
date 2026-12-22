@@ -98,7 +98,7 @@ public class UserRoleServiceImpl extends ServiceImpl<UserRoleDao, UserRoleEntity
     private SnowflakeIdGenerator snowflakeIdGenerator;
 
     /**
-     * 批量新增或按唯一键恢复用户角色关系，并校验写入后锁定的目标关系已实际生效；不在内部重复触发注销。
+     * 批量新增或按唯一键恢复用户角色关系，并校验写入后锁定的目标关系已实际生效；不在内部重复触发刷新权限。
      *
      * 执行流程：步骤一 -> 空集合直接返回 ->
      * 步骤二 -> 按角色主键分组收集去重升序员工集合并校验标识非空 ->
@@ -230,7 +230,7 @@ public class UserRoleServiceImpl extends ServiceImpl<UserRoleDao, UserRoleEntity
     }
 
     /**
-     * 按员工数据范围查询指定角色下的全部可见成员列表（不用于计算下线名单）。
+     * 按员工数据范围查询指定角色下的全部可见成员列表（不用于计算权限刷新名单）。
      *
      * 执行流程：步骤一 -> 解析当前操作者的员工数据范围 ->
      * 步骤二 -> 调用持久层按角色主键与范围查询成员列表返回。
@@ -247,7 +247,7 @@ public class UserRoleServiceImpl extends ServiceImpl<UserRoleDao, UserRoleEntity
     }
 
     /**
-     * 从指定角色移除单个范围内成员，实际移除时记录授权差异审计并在提交后注销该员工会话。
+     * 从指定角色移除单个范围内成员，实际移除时记录授权差异审计并在提交后刷新该员工权限。
      *
      * 执行流程：步骤一 -> 委托统一成员移除逻辑（单条模式）执行员工锁、角色锁、关系锁、复核与删除。
      *
@@ -263,12 +263,12 @@ public class UserRoleServiceImpl extends ServiceImpl<UserRoleDao, UserRoleEntity
             log.error("角色成员 - 移除单个成员参数缺失, roleId: {}", roleId, exception);
             throw exception;
         }
-        // 委托统一移除链路执行范围锁定、差异删除、审计记录与提交后注销
+        // 委托统一移除链路执行范围锁定、差异删除、审计记录与提交后刷新权限
         return removeMembers(roleId, List.of(userId), true);
     }
 
     /**
-     * 从指定角色批量移除一批范围内成员，任一目标越界或无效时整批拒绝，重复移除不触发注销。
+     * 从指定角色批量移除一批范围内成员，任一目标越界或无效时整批拒绝，重复移除不触发刷新权限。
      *
      * 执行流程：步骤一 -> 委托统一成员移除逻辑（批量模式）执行员工升序锁、角色锁、关系锁、复核与批量删除。
      *
@@ -278,12 +278,12 @@ public class UserRoleServiceImpl extends ServiceImpl<UserRoleDao, UserRoleEntity
     @Override
     @Transactional(rollbackFor = Exception.class)
     public String batchRemoveUserRole(UserRoleUpdateDTO userRoleUpdateDTO) {
-        // 委托统一移除链路执行整批范围锁定、差异删除、审计与提交后注销
+        // 委托统一移除链路执行整批范围锁定、差异删除、审计与提交后刷新权限
         return removeMembers(userRoleUpdateDTO.getRoleId(), userRoleUpdateDTO.getUserIdList(), false);
     }
 
     /**
-     * 向指定角色批量添加范围内成员；仅补齐缺失关系，任一目标越界整批拒绝，重复添加不触发注销。
+     * 向指定角色批量添加范围内成员；仅补齐缺失关系，任一目标越界整批拒绝，重复添加不触发刷新权限。
      *
      * 执行流程：步骤一 -> 整理升序去重目标员工列表，空集合直接返回 ->
      * 步骤二 -> 解析 USER 数据范围并按员工主键升序逐一加锁，任一缺失或越界整批拒绝 ->
@@ -291,7 +291,7 @@ public class UserRoleServiceImpl extends ServiceImpl<UserRoleDao, UserRoleEntity
      * 步骤四 -> 锁读目标员工在该角色下的最新有效成员关系，过滤出真正缺失的待新增成员；为空时直接返回 ->
      * 步骤五 -> 首次变更前调用 RequestUtil.verifyCurrentSession 复核会话 ->
      * 步骤六 -> 复用 batchInsert 写入/恢复并写后核对生效 ->
-     * 步骤七 -> 记录差异审计并登记实际新增员工提交后注销。
+     * 步骤七 -> 记录差异审计并登记实际新增员工提交后刷新权限。
      *
      * @param userRoleUpdateDTO 角色主键与待添加员工集合
      * @return 固定返回 {@code null}
@@ -316,7 +316,7 @@ public class UserRoleServiceImpl extends ServiceImpl<UserRoleDao, UserRoleEntity
             log.error("角色成员 - 批量添加时目标角色不存在, roleId: {}", roleId, exception);
             throw exception;
         }
-        // 锁读本批员工在该角色下的最新有效成员关系，避免重复写入或重复下线
+        // 锁读本批员工在该角色下的最新有效成员关系，避免重复写入或重复权限刷新
         Set<Long> targetUserSet = new LinkedHashSet<>(sortedUserIds);
         Set<Long> existingMemberIds = toSortedSet(super.baseMapper.lockMemberIds(roleId, targetUserSet));
         // 计算本次真正需要补齐的成员员工列表（保持主键升序）
@@ -338,11 +338,11 @@ public class UserRoleServiceImpl extends ServiceImpl<UserRoleDao, UserRoleEntity
         afterMemberIds.addAll(toAddUserIds);
         recordGrantChange(GRANT_SOURCE_ROLE_MEMBER, roleId, GRANT_ITEM_MEMBER_USER_IDS,
                 List.copyOf(existingMemberIds), List.copyOf(afterMemberIds));
-        // 仅对实际新加入角色的员工登记提交后全端注销与换代清理
+        // 仅对实际新加入角色的员工登记提交后换代清理
         List<UserEntity> affectedUsers = toAddUserIds.stream()
                 .map(lockedUsers::get)
                 .toList();
-        sessionRevocationService.revokeAuthorizationAfterCommit(affectedUsers);
+        sessionRevocationService.refreshPermissionsAfterCommit(affectedUsers);
         return null;
     }
 
@@ -386,15 +386,15 @@ public class UserRoleServiceImpl extends ServiceImpl<UserRoleDao, UserRoleEntity
     }
 
     /**
-     * 统一处理单个及批量角色成员移除：先按序锁员工、再锁角色、再锁关系，仅移除现存关系并登记提交后注销。
+     * 统一处理单个及批量角色成员移除：先按序锁员工、再锁角色、再锁关系，仅移除现存关系并登记提交后刷新权限。
      *
      * 执行流程：步骤一 -> 规范化升序目标员工列表，空集合直接返回 ->
      * 步骤二 -> 解析 USER 范围并按员工主键升序锁定全部目标员工，任一越界整批拒绝 ->
      * 步骤三 -> 锁定目标角色并校验有效 ->
-     * 步骤四 -> 锁读现存成员关系并筛出实际待移除员工；为空时直接返回不注销 ->
+     * 步骤四 -> 锁读现存成员关系并筛出实际待移除员工；为空时直接返回不刷新权限 ->
      * 步骤五 -> 首次变更前复核会话 ->
      * 步骤六 -> 按模式调用单删或批删并核对受影响行数 ->
-     * 步骤七 -> 记录授权差异审计并登记实际移除员工提交后注销。
+     * 步骤七 -> 记录授权差异审计并登记实际移除员工提交后刷新权限。
      *
      * @param roleId     目标角色主键标识
      * @param userIds    待移除员工主键集合
@@ -445,11 +445,11 @@ public class UserRoleServiceImpl extends ServiceImpl<UserRoleDao, UserRoleEntity
         // 记录锁后实际发生的成员移除差异审计
         recordGrantChange(GRANT_SOURCE_ROLE_MEMBER, roleId, GRANT_ITEM_MEMBER_USER_IDS,
                 List.copyOf(toRemoveUserIds), List.of());
-        // 仅对实际退出角色的员工登记提交后全端注销与换代清理
+        // 仅对实际退出角色的员工登记提交后换代清理
         List<UserEntity> affectedUsers = toRemoveUserIds.stream()
                 .map(lockedUsers::get)
                 .toList();
-        sessionRevocationService.revokeAuthorizationAfterCommit(affectedUsers);
+        sessionRevocationService.refreshPermissionsAfterCommit(affectedUsers);
         return null;
     }
 

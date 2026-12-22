@@ -39,7 +39,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * 会话撤销、事务提交后汇总下线、按代次清缓存与特殊登录索引管理服务。
+ * 会话撤销、事务提交后汇总授权刷新与下线、按代次清缓存与特殊登录索引管理服务。
  *
  * @author lzl
  * @since 2026/12/18
@@ -54,7 +54,7 @@ public class SessionRevocationService {
     /** 会话中保存的真实认证方式字段。 */
     public static final String AUTH_TYPE = "authType";
 
-    /** 事务同步资源绑定键，确保同一事务内多次登记下线账号只汇总去重并注册一次提交后回调。 */
+    /** 事务同步资源绑定键，确保同一事务内多次登记受影响账号只汇总去重并注册一次提交后回调。 */
     private static final Object TX_PENDING_REVOCATION_KEY = new Object();
 
     @Resource
@@ -99,12 +99,39 @@ public class SessionRevocationService {
      * @param account 目标员工账号实体
      */
     public void clearCaches(UserEntity account) {
+        // 单独清理缓存时保持原有异常处理方式
+        clearCaches(account, false);
+    }
+
+    /**
+     * 更新权限版本，仅在授权变更无法切换版本时尝试注销旧会话。
+     *
+     * 执行流程：步骤一 -> 校验账号并原子换代，失败时按需尝试注销并保留原异常 ->
+     * 步骤二 -> 独立驱逐两类旧缓存，版本已切换时清理失败不影响新版本，也无需注销。
+     *
+     * @param account 目标账号
+     * @param logoutOnRotationFailure 是否在换代失败时尝试注销
+     */
+    private void clearCaches(UserEntity account, boolean logoutOnRotationFailure) {
         if (account == null || account.getId() == null) {
             return;
         }
         Long userId = account.getId();
-        // 先换代再删旧键，阻断在途旧请求回填污染新代缓存；换代失败直接上抛计入清理失败
-        String previousGeneration = redisService.rotateLoginGeneration(userId);
+        // 先换代再删旧键，阻断在途旧请求回填污染新代缓存
+        String previousGeneration;
+        try {
+            previousGeneration = redisService.rotateLoginGeneration(userId);
+        } catch (RuntimeException rotationFailure) {
+            if (logoutOnRotationFailure) {
+                // 授权写入已提交，旧版本可能仍可读。尽力终止旧会话，并始终通知管理员重试清理。
+                try {
+                    revokeAccount(account);
+                } catch (RuntimeException logoutFailure) {
+                    rotationFailure.addSuppressed(logoutFailure);
+                }
+            }
+            throw rotationFailure;
+        }
         if (StringUtils.isBlank(previousGeneration)) {
             return;
         }
@@ -133,23 +160,48 @@ public class SessionRevocationService {
     }
 
     /**
-     * 在当前事务中汇总去重受影响账号，仅注册一次事务提交后同步执行全端注销与缓存清理；事务回滚时不执行任何注销。
+     * 授权增减仅刷新身份与权限，保留普通和特殊终端的有效登录。
      *
-     * 执行流程：步骤一 -> 收集并按账号主键去重本次传入的有效账号 ->
-     * 步骤二 -> 若存在活动事务同步：首次调用时绑定事务资源并注册唯一 TransactionSynchronization，
-     * 后续同事务调用仅合并去重账号；提交后统一执行 revokeTargets，回滚时标记审计回滚并解绑资源 ->
-     * 步骤三 -> 无活动事务时直接同步执行 revokeTargets。
+     * 执行流程：步骤一 -> 指定只换代模式 -> 步骤二 -> 合入当前事务提交后处理清单。
      *
-     * @param accounts 本次受影响的账号集合，允许包含重复或空元素
+     * @param accounts 授权发生变化的账号
      */
-    public void revokeAuthorizationAfterCommit(Collection<UserEntity> accounts) {
+    public void refreshPermissionsAfterCommit(Collection<UserEntity> accounts) {
+        // 授权变化无需重签令牌，后续请求会重新绑定 Redis 中的最新代次
+        scheduleAfterCommit(accounts, false);
+    }
+
+    /**
+     * 禁用、删除、修改密码等安全操作必须注销全部会话。
+     *
+     * 执行流程：步骤一 -> 指定强制下线模式 -> 步骤二 -> 合入当前事务提交后处理清单。
+     *
+     * @param accounts 必须注销的账号
+     */
+    public void revokeSessionsAfterCommit(Collection<UserEntity> accounts) {
+        // 同一账号同时调整角色并禁用时，强制注销优先
+        scheduleAfterCommit(accounts, true);
+    }
+
+    /**
+     * 按事务汇总变更，同一账号只换代一次。
+     *
+     * 执行流程：步骤一 -> 去重并剔除无效账号，无目标时返回 ->
+     * 步骤二 -> 无事务时立即执行，否则合并目标与强制注销名单并仅注册一次回调 ->
+     * 步骤三 -> 提交后换代并按名单注销，回滚只更新审计，最后解绑资源。
+     *
+     * @param accounts 受影响账号
+     * @param forceLogout 是否强制注销本次传入的账号
+     */
+    private void scheduleAfterCommit(Collection<UserEntity> accounts, boolean forceLogout) {
+        // 按账号合并同一批次内的重复变更
         List<UserEntity> validAccounts = deduplicateAccounts(accounts);
         if (validAccounts.isEmpty()) {
             return;
         }
         if (!TransactionSynchronizationManager.isSynchronizationActive()) {
-            // 无事务场景下数据已落盘，立即执行全端注销与缓存清理
-            revokeTargets(validAccounts, currentAuditState(), true);
+            // 无事务时立即处理，只有安全操作才要求注销终端
+            processTargets(validAccounts, currentAuditState(), true, forceLogout ? accountIds(validAccounts) : Set.of());
             return;
         }
         // 在当前事务内复用同一个汇总容器，避免同一事务多项改动重复注册多个回调
@@ -162,8 +214,8 @@ public class SessionRevocationService {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override
                 public void afterCommit() {
-                    // 事务已提交生效，按汇总去重后的账号清单统一执行全端注销与换代清理
-                    revokeTargets(new ArrayList<>(registered.accounts.values()), registered.auditState, true);
+                    // 事务已提交生效，仅对安全操作指定的账号下线，所有受影响账号统一换代
+                    processTargets(new ArrayList<>(registered.accounts.values()), registered.auditState, true, registered.forceLogoutIds);
                 }
 
                 @Override
@@ -178,45 +230,59 @@ public class SessionRevocationService {
             });
         }
         for (UserEntity account : validAccounts) {
+            // 只追加强制注销标记，后续授权变更不得覆盖该标记
             pending.accounts.putIfAbsent(account.getId(), account);
+            if (forceLogout) {
+                pending.forceLogoutIds.add(account.getId());
+            }
         }
     }
 
     /**
      * 立即对指定账号列表执行全端注销与缓存换代清理（供单独强制下线与既有调用方使用）。
      *
-     * 执行流程：步骤一 -> 委托 revokeTargets 逐账号注销并换代清缓存，存在失败时抛出 30039 附带去重失败账号清单。
+     * 执行流程：步骤一 -> 委托 processTargets 逐账号注销并换代清缓存，存在失败时抛出 30039 附带去重失败账号清单。
      *
      * @param targets 目标账号列表
      */
     public void revokeAll(List<UserEntity> targets) {
-        revokeTargets(deduplicateAccounts(targets), currentAuditState(), false);
+        // 管理员主动下线及失败重试必须覆盖全部目标
+        List<UserEntity> accounts = deduplicateAccounts(targets);
+        processTargets(accounts, currentAuditState(), false, accountIds(accounts));
     }
 
     /**
-     * 立即刷新指定账号列表的授权会话（保留原方法签名兼容尚未切换的调用方）。
+     * 提取已去重的强制下线目标。
      *
-     * 执行流程：步骤一 -> 记录授权刷新日志 -> 步骤二 -> 委托 revokeTargets 执行全端注销与缓存清理。
+     * 执行流程：步骤一 -> 遍历已验证的账号集合 -> 步骤二 -> 返回强制下线主键集合。
      *
-     * @param targets 目标账号列表
+     * @param accounts 有效账号
+     * @return 必须下线的账号 ID
      */
-    public void revokeAuthorization(List<UserEntity> targets) {
-        log.info("角色授权 - 刷新员工授权, size: {}", targets == null ? 0 : targets.size());
-        revokeTargets(deduplicateAccounts(targets), currentAuditState(), false);
+    private Set<Long> accountIds(List<UserEntity> accounts) {
+        // 保留请求中的账号顺序
+        Set<Long> ids = new LinkedHashSet<>();
+        for (UserEntity account : accounts) {
+            // 账号已在登记时按主键去重
+            ids.add(account.getId());
+        }
+        return ids;
     }
 
     /**
-     * 逐账号执行全端注销与缓存换代清理，汇总全部清理失败的去重账号标识并在存在失败时抛出 30039。
+     * 逐账号按需下线并执行缓存换代清理，汇总全部清理失败的去重账号标识并在存在失败时抛出 30039。
      *
      * 执行流程：步骤一 -> 空集合直接标记已提交（若来自提交后回调）并返回 ->
-     * 步骤二 -> 逐账号依次尝试注销全部普通和特殊终端、换代并驱逐旧代两类缓存（单步失败不中断后续步骤与其余账号） ->
+     * 步骤二 -> 仅对强制下线名单注销全部普通和特殊终端、换代并驱逐旧代两类缓存（单步失败不中断后续步骤与其余账号） ->
      * 步骤三 -> 汇总去重失败账号；存在失败时同步审计已提交及失败清单并抛出 30039（携带 CleanupFailureData），全部成功时标记已提交。
      *
      * @param targets         已去重的目标账号列表
      * @param auditState      关联请求审计状态，可为空
+     * @param forceLogoutIds 强制下线名单，单纯授权变更不在此列
      * @param fromAfterCommit 是否来自事务提交后的授权变更回调
      */
-    private void revokeTargets(List<UserEntity> targets, AuditRequestState auditState, boolean fromAfterCommit) {
+    private void processTargets(List<UserEntity> targets, AuditRequestState auditState, boolean fromAfterCommit,
+                                Set<Long> forceLogoutIds) {
         if (targets == null || targets.isEmpty()) {
             if (fromAfterCommit && auditState != null) {
                 auditState.finishGrantChanges(true, List.of());
@@ -232,9 +298,8 @@ public class SessionRevocationService {
             }
             boolean accountFailed = false;
             try {
-                // 先尝试注销该账号全部普通终端和特殊终端（即使离线也会继续后续缓存清理）
-                boolean revokedAllTerminals = revokeAccount(target);
-                if (!revokedAllTerminals) {
+                // 仅安全操作注销全部普通和特殊终端，普通授权变更不触碰令牌
+                if (forceLogoutIds.contains(target.getId()) && !revokeAccount(target)) {
                     accountFailed = true;
                 }
             } catch (RuntimeException exception) {
@@ -246,7 +311,7 @@ public class SessionRevocationService {
             }
             try {
                 // 无论上面是否部分终端失败或已离线，均继续执行换代并驱逐旧代两类缓存
-                clearCaches(target);
+                clearCaches(target, !forceLogoutIds.contains(target.getId()));
             } catch (RuntimeException exception) {
                 log.error("账号会话 - 缓存清理失败, userId: {}", target.getId(), exception);
                 accountFailed = true;
@@ -276,7 +341,7 @@ public class SessionRevocationService {
             throw exception;
         }
         if (fromAfterCommit && auditState != null) {
-            // 全部受影响账号均已成功注销并清理缓存，将授权变更审计落定为已提交
+            // 已完成全部受影响账号的换代与必要的注销，将授权变更审计落定为已提交
             auditState.finishGrantChanges(true, List.of());
         }
     }
@@ -433,7 +498,7 @@ public class SessionRevocationService {
     }
 
     /**
-     * 单次数据库事务内累积待提交后注销账号的暂存容器。
+     * 单次数据库事务内累积待提交后刷新或注销账号的暂存容器。
      *
      * @author lzl
      * @since 2026/12/21
@@ -442,6 +507,9 @@ public class SessionRevocationService {
 
         /** 当前事务内汇总去重的受影响账号映射（按主键保序）。 */
         private final Map<Long, UserEntity> accounts = new LinkedHashMap<>();
+
+        /** 同事务内必须注销的账号，优先级高于普通授权变更。 */
+        private final Set<Long> forceLogoutIds = new LinkedHashSet<>();
 
         /** 事务发起时捕获的 HTTP 请求审计状态，用于提交或回滚后更新授权处理结果。 */
         private final AuditRequestState auditState;

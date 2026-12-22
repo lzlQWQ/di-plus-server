@@ -212,6 +212,8 @@ public class LoginService implements StpInterface {
             UserPermission permissions = loginManager.loadUserPermission(account.getId(), generation);
             // 复用同一份实时合并权限组装登录菜单与字段授权响应，不再重复查库
             LoginResultVO result = getLoginResult(loginUser, issued, permissions);
+            // 与登录时实际加载权限的代次一致，后续签发复核拒绝并发变更
+            result.setPermissionVersion(generation);
             result.setToken(issued);
             // 交付登录结果前复查本次令牌是否仍有效以及代次是否未跨代，异常或跨代时统一走 cleanupIssued 回收本次会话
             verifyIssuedBeforeDelivery(account.getId(), loginId, issued, generation);
@@ -329,13 +331,59 @@ public class LoginService implements StpInterface {
      * @return 包含菜单列表与字段授权列表的登录结果视图
      */
     public LoginResultVO getLoginResult(AdminRequestUser user, String token) {
-        // 优先复用拦截器为本次请求绑定的有效权限快照，避免同一请求跨代或重复查询
+        // 优先采用本次鉴权已固定的代次，避免将旧数据标记为新版本
+        RequestSessionState state = CURRENT_SESSION.get();
+        // 无请求上下文的内部调用也要先固定代次再读取权限
+        String generation = state == null ? redisService.getOrInitLoginGeneration(user.getUserId()) : state.generation();
+        // 复用当前请求已经计算的权限，避免重复回源
         UserPermission permissions = RequestUtil.getUserPermission();
         if (permissions == null) {
-            String generation = redisService.getOrInitLoginGeneration(user.getUserId());
+            // 内部调用没有绑定权限来源时按同一代次查询
             permissions = loginManager.getUserPermission(user.getUserId(), generation);
         }
-        return getLoginResult(user, token, permissions);
+        // 返回与该权限快照对应的版本
+        LoginResultVO result = getLoginResult(user, token, permissions);
+        result.setPermissionVersion(generation);
+        return result;
+    }
+
+    /**
+     * 只读校验权限轮询的当前令牌，不更新最后活跃时间，也不查询员工表。
+     *
+     * 执行流程：步骤一 -> 通过 Sa-Token 校验令牌映射和空闲有效期 ->
+     * 步骤二 -> 解析普通或特殊登录身份，无效则拒绝 -> 步骤三 -> 固定账号当前的 Redis 代次。
+     */
+    public void bindPermissionProbe() {
+        // 只读取当前请求携带的管理端令牌
+        StpLogic logic = StpAdminUtil.getLogic();
+        // 读取原始令牌供只读校验，不触发 checkLogin 的自动续期
+        String token = logic.getTokenValue();
+        // getLoginIdByToken 会排除已过期、被注销、已冻结的会话
+        Object loginId = StringUtils.isBlank(token) ? null : logic.getLoginIdByToken(token);
+        // 复用管理端账号规则，不接受客户端传入的目标账号
+        Long userId = loginId == null ? null : getUserIdByLoginId(loginId.toString());
+        if (userId == null) {
+            throw new BusinessException(UserErrorCode.LOGIN_STATE_INVALID);
+        }
+        // 仅绑定请求级版本，结束时由认证拦截器统一清理
+        CURRENT_SESSION.set(new RequestSessionState(userId, loginId.toString(), token, redisService.getOrInitLoginGeneration(userId)));
+    }
+
+    /**
+     * 返回只读轮询绑定的权限版本。
+     *
+     * 执行流程：步骤一 -> 读取当前会话快照，未认证时拒绝 -> 步骤二 -> 返回本次固定的版本。
+     *
+     * @return 当前账号的不透明版本号
+     */
+    public String currentPermissionVersion() {
+        // 读取本次请求绑定的账号身份与版本
+        RequestSessionState state = CURRENT_SESSION.get();
+        if (state == null) {
+            throw new BusinessException(UserErrorCode.LOGIN_STATE_INVALID);
+        }
+        // 不返回账号标识与认证令牌
+        return state.generation();
     }
 
     /**

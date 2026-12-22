@@ -126,13 +126,13 @@ public class RoleFieldPermissionServiceImpl extends ServiceImpl<RoleFieldPermiss
     }
 
     /**
-     * 在同一数据库事务内锁定角色、逐项核对原值、按差异写入并登记受影响成员提交后下线。
+     * 在同一数据库事务内锁定角色、逐项核对原值、按差异写入并登记受影响成员提交后权限刷新。
      *
      * <p>执行流程：步骤一 -> 核实操作者身份并逐项校验输入结构、重复定位、未知字段、只改不看及只读字段写约束 ->
      * 步骤二 -> 锁定未删除角色并锁读全部历史与有效字段动作行 ->
      * 步骤三 -> 逐项比对变更前原值，任一项过期均抛出 30038 整批拒绝 ->
      * 步骤四 -> 筛选实际有差异的变更项；全无差异时直接重读视图返回；存在差异时先复核会话，再逐动作执行新增、恢复或撤销并核对影响行数 ->
-     * 步骤五 -> 登记审计差异与该角色全部有效成员提交后下线，重读最新有效配置并返回。</p>
+     * 步骤五 -> 登记审计差异与该角色全部有效成员提交后权限刷新，重读最新有效配置并返回。</p>
      *
      * @param body 目标角色与本次字段权限变更项请求体
      * @return 保存后从数据库重读的完整角色字段权限配置视图
@@ -181,7 +181,7 @@ public class RoleFieldPermissionServiceImpl extends ServiceImpl<RoleFieldPermiss
                 effectiveChanges.add(change);
             }
         }
-        // 本次提交的全部字段与数据库现值完全一致时，不写库、不改更新时间、不触发下线
+        // 本次提交的全部字段与数据库现值完全一致时，不写库、不改更新时间、不触发权限刷新
         if (effectiveChanges.isEmpty()) {
             log.info("角色字段权限 - 无实际变化跳过写入, roleId: {}", roleId);
             return buildRoleFieldView(roleId, filterActiveRows(lockedRows));
@@ -209,7 +209,7 @@ public class RoleFieldPermissionServiceImpl extends ServiceImpl<RoleFieldPermiss
                 );
             }
         }
-        // 事务内读取该角色全部有效成员并登记提交后注销；角色暂无成员时同步落定审计状态
+        // 事务内读取该角色全部有效成员并登记提交后刷新权限；角色暂无成员时同步落定审计状态
         scheduleRoleMembersRevocation(roleId, auditState);
         // 写入完成后从数据库重读本角色最新有效勾选值并组装完整响应
         List<RoleFieldPermissionEntity> latestRows = super.baseMapper.listByRoles(List.of(roleId), false);
@@ -463,10 +463,10 @@ public class RoleFieldPermissionServiceImpl extends ServiceImpl<RoleFieldPermiss
     }
 
     /**
-     * 按事务内角色全部有效成员登记提交后会话注销；角色暂无成员时同步确保审计结果在提交或回滚后正确落定。
+     * 按事务内角色全部有效成员登记提交后权限刷新；角色暂无成员时同步确保审计结果在提交或回滚后正确落定。
      *
      * <p>执行流程：步骤一 -> 查询该角色全部有效管理端成员主键（不受操作者数据范围限制） ->
-     * 步骤二 -> 存在成员时加载实体并登记 sessionRevocationService.revokeAuthorizationAfterCommit ->
+     * 步骤二 -> 存在成员时加载实体并登记 sessionRevocationService.refreshPermissionsAfterCommit ->
      * 步骤三 -> 无成员时若存在审计状态则绑定提交或回滚落定回调。</p>
      *
      * @param roleId     目标角色主键
@@ -476,19 +476,19 @@ public class RoleFieldPermissionServiceImpl extends ServiceImpl<RoleFieldPermiss
         // 查询该角色全部未删除管理端成员，不以操作者可见范围过滤
         Set<Long> memberIds = userRoleDao.selectAdminUserIdsByRoleId(roleId);
         if (memberIds != null && !memberIds.isEmpty()) {
-            // 批量加载受影响员工实体并统一交由事务后置注销服务去重处理
+            // 批量加载受影响员工实体并统一交由事务后置刷新权限服务去重处理
             List<UserEntity> affectedUsers = userService.listByIds(memberIds);
             if (affectedUsers != null && !affectedUsers.isEmpty()) {
-                sessionRevocationService.revokeAuthorizationAfterCommit(affectedUsers);
+                sessionRevocationService.refreshPermissionsAfterCommit(affectedUsers);
                 return;
             }
         }
-        // 角色当前无有效成员时无需注销，但须在事务结果明确后落定授权审计提交或回滚状态
+        // 角色当前无有效成员时无需刷新权限，但须在事务结果明确后落定授权审计提交或回滚状态
         finalizeAuditWithoutRevocation(auditState);
     }
 
     /**
-     * 在无需注销账号但已有授权差异写入时，按当前事务生命周期正确落定审计提交或回滚状态。
+     * 在无需刷新账号权限但已有授权差异写入时，按当前事务生命周期正确落定审计提交或回滚状态。
      *
      * <p>执行流程：步骤一 -> 审计状态为空时直接返回 ->
      * 步骤二 -> 存在活动事务时注册提交与完成回调分别标记已提交或已回滚；无事务时立即标记已提交。</p>

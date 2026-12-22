@@ -56,7 +56,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * 菜单维护、编码规则、子树锁定删除、启停原状态条件更新及受影响账号下线联动单元测试。
+ * 菜单维护、编码规则、子树锁定删除、启停原状态条件更新及受影响账号权限刷新联动单元测试。
  *
  * @author lzl
  * @since 2026/09/02
@@ -145,10 +145,10 @@ class MenuServiceImplTest {
     }
 
     /**
-     * 验证启停先加锁并携带未删除与原禁用状态条件更新，且停用不删授权只对受影响角色成员与直接获授者并集下线。
+     * 验证启停先加锁并携带未删除与原禁用状态条件更新，且停用不删授权只对受影响角色成员与直接获授者并集进行权限刷新。
      *
      * <p>执行流程：步骤一 -> 模拟锁定启用中的操作节点并关联角色成员 201 与直接获授者 202 ->
-     * 步骤二 -> 调用 updateStatus 停用并核对条件片段、未调用 revokeByMenus、合并去重调用 revokeAuthorizationAfterCommit ->
+     * 步骤二 -> 调用 updateStatus 停用并核对条件片段、未调用 revokeByMenus、合并去重调用 refreshPermissionsAfterCommit ->
      * 步骤三 -> 验证目标缺失抛 30002、受影响行数为 0 抛 30038。</p>
      */
     @Test
@@ -181,8 +181,8 @@ class MenuServiceImplTest {
         assertTrue(filter.getValue().getSqlSegment().contains("disabled_flag ="));
         // 停用菜单不得撤销既有个人授权
         verify(userDirectPermissionDao, never()).revokeByMenus(anyCollection(), any());
-        // 角色成员与直接获授者合并后统一登记提交后注销
-        verify(sessionRevocationService).revokeAuthorizationAfterCommit(List.of(user201, user202));
+        // 角色成员与直接获授者合并后统一登记提交后刷新权限
+        verify(sessionRevocationService).refreshPermissionsAfterCommit(List.of(user201, user202));
 
         // 锁定目标不存在时抛出 DATA_NOT_EXIST
         BusinessException missing = assertThrows(BusinessException.class, () -> menuService.updateStatus(dto));
@@ -194,11 +194,11 @@ class MenuServiceImplTest {
     }
 
     /**
-     * 验证仅修改展示名称不触发下线，而修改接口权限码时触发受影响角色成员与直接获授者并集下线。
+     * 验证仅修改展示名称不触发权限刷新，而修改接口权限码时对受影响角色成员与直接获授者的并集刷新权限。
      *
      * <p>执行流程：步骤一 -> 构造启用中的操作菜单仅修改 menuName ->
-     * 步骤二 -> 验证更新成功且从未调用 revokeAuthorizationAfterCommit ->
-     * 步骤三 -> 再修改 apiPerms，验证按完整并集触发 revokeAuthorizationAfterCommit。</p>
+     * 步骤二 -> 验证更新成功且从未调用 refreshPermissionsAfterCommit ->
+     * 步骤三 -> 再修改 apiPerms，验证按完整并集触发 refreshPermissionsAfterCommit。</p>
      */
     @Test
     void renameDoesNotRevokeSessionsWhileApiPermsChangeRevokesAffectedUnion() {
@@ -220,9 +220,9 @@ class MenuServiceImplTest {
         renameDto.setWebPerms("system:user:query");
         renameDto.setApiPerms("system:user:query");
         menuService.updateMenu(renameDto);
-        verify(sessionRevocationService, never()).revokeAuthorizationAfterCommit(anyCollection());
+        verify(sessionRevocationService, never()).refreshPermissionsAfterCommit(anyCollection());
 
-        // 2. 增减后端权限码，触发角色成员 + 直接获授者并集下线
+        // 2. 增减后端权限码，对角色成员和直接获授者统一刷新权限
         when(roleMenuDao.listRoleIdsByMenus(Set.of(MENU_ID))).thenReturn(Set.of(11L));
         when(userRoleDao.selectAdminUserIdsByRoleId(11L)).thenReturn(Set.of(301L));
         when(userDirectPermissionDao.listUserIdsByMenus(Set.of(MENU_ID))).thenReturn(Set.of(302L));
@@ -235,15 +235,15 @@ class MenuServiceImplTest {
         permDto.setWebPerms("system:user:query");
         permDto.setApiPerms("system:user:query,system:user:export");
         menuService.updateMenu(permDto);
-        verify(sessionRevocationService).revokeAuthorizationAfterCommit(List.of(user301, user302));
+        verify(sessionRevocationService).refreshPermissionsAfterCommit(List.of(user301, user302));
     }
 
     /**
      * 验证多层菜单删除先迭代收齐并按升序锁定子树、一次删除核对行数、同事务撤销个人菜单授权并合并通知全部受影响账号。
      *
      * <p>执行流程：步骤一 -> 构造目录 10 -> 页面 20 -> 操作 30 三层子树，绑定角色成员 501 与直接获授者 502 ->
-     * 步骤二 -> 调用 batchDeleteMenu 并验证先锁全树、再按未删除条件一次删 3 行、再调用 revokeByMenus([10,20,30]) 并注册并集下线 ->
-     * 步骤三 -> 模拟 deleteByMenuIdList 返回不足行数时抛异常且不撤销个人授权、不触发下线。</p>
+     * 步骤二 -> 调用 batchDeleteMenu 并验证先锁全树、再按未删除条件一次删 3 行、再调用 revokeByMenus([10,20,30]) 并登记对并集的权限刷新 ->
+     * 步骤三 -> 模拟 deleteByMenuIdList 返回不足行数时抛异常且不撤销个人授权、不触发权限刷新。</p>
      */
     @Test
     void batchDeleteLocksFullSubtreeChecksAffectedRowsRevokesDirectMenusAndNotifiesUnion() {
@@ -271,10 +271,10 @@ class MenuServiceImplTest {
         order.verify(menuDao).lockByIds(Set.of(10L, 20L, 30L));
         order.verify(menuDao).deleteByMenuIdList(List.of(10L, 20L, 30L), 99L, DeletedEnum.DELETED.getValue());
         order.verify(userDirectPermissionDao).revokeByMenus(List.of(10L, 20L, 30L), 99L);
-        order.verify(sessionRevocationService).revokeAuthorizationAfterCommit(List.of(u501, u502));
+        order.verify(sessionRevocationService).refreshPermissionsAfterCommit(List.of(u501, u502));
         verify(menuDao, times(1)).lockByIds(anyCollection());
 
-        // 模拟受影响行数不足（如并发被删）必须抛出冲突异常，阻断后续撤销与下线
+        // 模拟受影响行数不足（如并发被删）必须抛出冲突异常，阻断后续撤销与权限刷新
         MenuServiceImpl failService = new MenuServiceImpl();
         MenuDao failMenuDao = mock(MenuDao.class);
         UserDirectPermissionDao failDirectDao = mock(UserDirectPermissionDao.class);
@@ -290,7 +290,7 @@ class MenuServiceImplTest {
                 () -> failService.batchDeleteMenu(List.of(10L), 99L));
         assertEquals(UserErrorCode.AUTHORIZATION_CONFLICT, rowMismatch.getErrorCode());
         verify(failDirectDao, never()).revokeByMenus(anyCollection(), any());
-        verify(failRevocation, never()).revokeAuthorizationAfterCommit(anyCollection());
+        verify(failRevocation, never()).refreshPermissionsAfterCommit(anyCollection());
     }
 
     /**
@@ -298,8 +298,8 @@ class MenuServiceImplTest {
      * 通过无锁 selectBatchIds 识别受影响子页面 50，绝不出现逆序 lockByIds 加锁。
      *
      * <p>执行流程：步骤一 -> 构造父目录 200 与子页面 50（50 < 200）及直接获授者 601 ->
-     * 步骤二 -> 执行 updateStatus 停用 200，断言仅锁 [200]、调用 selectBatchIds 识别 50 并通知 601 下线 ->
-     * 步骤三 -> 执行 updateMenu 将 200 从停用改回启用，断言同样不逆序锁 50 且通知 601 下线。</p>
+     * 步骤二 -> 执行 updateStatus 停用 200，断言仅锁 [200]、调用 selectBatchIds 识别 50 并通知 601 权限刷新 ->
+     * 步骤三 -> 执行 updateMenu 将 200 从停用改回启用，断言同样不逆序锁 50 且通知 601 权限刷新。</p>
      */
     @Test
     void catalogStatusAndUpdateWithSmallerChildIdUseNonLockingReadWithoutReverseLock() {
@@ -346,7 +346,7 @@ class MenuServiceImplTest {
             assertEquals(List.of(parentCatalogId), List.copyOf(locked));
         }
         verify(menuDao, times(3)).selectBatchIds(Set.of(childPageId));
-        verify(sessionRevocationService, times(2)).revokeAuthorizationAfterCommit(List.of(user601));
+        verify(sessionRevocationService, times(2)).refreshPermissionsAfterCommit(List.of(user601));
     }
 
     /**

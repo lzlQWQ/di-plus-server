@@ -56,7 +56,7 @@ import java.util.TreeSet;
 import java.util.stream.Collectors;
 
 /**
- * 菜单领域服务实现，负责菜单树维护、并发锁控、删除级联撤销个人菜单授权及实际权限变动下线联动。
+ * 菜单领域服务实现，负责菜单树维护、并发锁控、删除级联撤销个人菜单授权及权限变动后的缓存刷新。
  *
  * @author lzl
  * @date 2026-08-19
@@ -120,7 +120,7 @@ public class MenuServiceImpl extends ServiceImpl<MenuDao, MenuEntity> implements
      * <p>执行流程：步骤一 -> 锁定未删除的目标菜单，不存在时抛出 30002 ->
      * 步骤二 -> 计算目标禁用标识；与当前状态相同时跳过写入直接返回 ->
      * 步骤三 -> 锁后复核当前会话并带未删除与原禁用状态执行条件更新，检查影响行数等于 1 ->
-     * 步骤四 -> 若启停影响实际页面或操作权限，收集关联角色成员与直接获授者并集，记录审计差异并登记提交后下线。</p>
+     * 步骤四 -> 若启停影响实际页面或操作权限，收集关联角色成员与直接获授者并集，记录审计差异并登记提交后权限刷新。</p>
      *
      * @param dto 记录标识和目标启用状态
      * @throws BusinessException 菜单不存在、已删除或状态并发冲突时抛出
@@ -140,7 +140,7 @@ public class MenuServiceImpl extends ServiceImpl<MenuDao, MenuEntity> implements
         boolean currentDisabled = Boolean.TRUE.equals(existing.getDisabledFlag());
         boolean targetDisabled = EnableStatusEnum.DISABLED.equalsValue(dto.getStatus());
         if (currentDisabled == targetDisabled) {
-            // 启用状态未发生变化时不写库、不下线账号
+            // 启用状态未发生变化时不写库、不刷新账号权限
             log.info("菜单管理 - 启用状态无变化跳过写入, id: {}", dto.getId());
             return;
         }
@@ -211,7 +211,7 @@ public class MenuServiceImpl extends ServiceImpl<MenuDao, MenuEntity> implements
      * <p>执行流程：步骤一 -> 锁定未删除的目标菜单，不存在时抛出 30002 ->
      * 步骤二 -> 校验名称、前端权限字符串、上级非自身及菜单编码约束 ->
      * 步骤三 -> 锁后复核当前会话并以未删除条件更新菜单并核对影响行数等于 1 ->
-     * 步骤四 -> 比对更新前后权限相关属性（改名、改图标、排序或备注不触发下线），确有实际权限变化时记录审计并登记提交后下线。</p>
+     * 步骤四 -> 比对更新前后权限相关属性（改名、改图标、排序或备注不触发权限刷新），确有实际权限变化时记录审计并登记提交后权限刷新。</p>
      *
      * @param menuUpdateDTO 菜单更新参数
      * @return 更新完成后返回空结果
@@ -263,7 +263,7 @@ public class MenuServiceImpl extends ServiceImpl<MenuDao, MenuEntity> implements
             log.error("菜单管理 - 更新菜单受影响行数异常, menuId: {}", menuUpdateDTO.getId(), exception);
             throw exception;
         }
-        // 仅当本次编辑导致实际页面或操作权限增减时才触发受影响账号下线，单纯改名不触发
+        // 仅当本次编辑导致实际页面或操作权限增减时才触发受影响账号权限刷新，单纯改名不触发
         if (hasEffectivePermissionChange(selectMenu, menuEntity)) {
             Set<Long> impactedMenuIds = new LinkedHashSet<>();
             impactedMenuIds.addAll(collectImpactedMenuIdsForStatusOrType(selectMenu.getId(), selectMenu.getMenuType()));
@@ -292,7 +292,7 @@ public class MenuServiceImpl extends ServiceImpl<MenuDao, MenuEntity> implements
      * 步骤二 -> 调用 recursiveDeleteChildren 迭代收齐、按主键升序锁定并复核完整子树 ->
      * 步骤三 -> 锁后复核当前会话，并在删除前收集受影响的有效页面与操作关联的角色成员及直接获授者并集 ->
      * 步骤四 -> 按未删除条件一次性逻辑删除全部子树节点并核对删除行数，随后同事务调用 revokeByMenus 撤销个人菜单授权 ->
-     * 步骤五 -> 若删除了有效页面或操作，记录审计差异并登记受影响账号提交后下线。</p>
+     * 步骤五 -> 若删除了有效页面或操作，记录审计差异并登记受影响账号提交后权限刷新。</p>
      *
      * @param menuIdList 待删除的根菜单主键列表
      * @param userId     执行本次删除的操作人主键标识
@@ -439,7 +439,7 @@ public class MenuServiceImpl extends ServiceImpl<MenuDao, MenuEntity> implements
     }
 
     /**
-     * 判断菜单编辑是否导致实际页面或操作权限增减；仅改名称、图标、排序、备注或编号不触发下线。
+     * 判断菜单编辑是否导致实际页面或操作权限增减；仅改名称、图标、排序、备注或编号不触发权限刷新。
      *
      * <p>执行流程：步骤一 -> 编辑前后均处于停用状态时不产生生效权限变化 ->
      * 步骤二 -> 停用状态变化、菜单类型变化、接口权限码集合变化或前端权限码变化均视为实际权限变化 ->
@@ -580,9 +580,9 @@ public class MenuServiceImpl extends ServiceImpl<MenuDao, MenuEntity> implements
     }
 
     /**
-     * 根据受影响菜单集合计算受影响账号并登记事务提交后下线，无受影响账号时落定审计结果。
+     * 根据受影响菜单集合计算受影响账号并登记事务提交后权限刷新，无受影响账号时落定审计结果。
      *
-     * <p>执行流程：步骤一 -> 收集关联角色成员与直接获授者并集 -> 步骤二 -> 委托 scheduleUsersRevocation 登记下线或落定审计。</p>
+     * <p>执行流程：步骤一 -> 收集关联角色成员与直接获授者并集 -> 步骤二 -> 委托 scheduleUsersRevocation 登记权限刷新或落定审计。</p>
      *
      * @param menuIds    受影响菜单主键集合
      * @param auditState 当前请求审计状态
@@ -593,9 +593,9 @@ public class MenuServiceImpl extends ServiceImpl<MenuDao, MenuEntity> implements
     }
 
     /**
-     * 对汇总去重后的受影响账号集合登记提交后注销，无账号时同步确保授权审计按事务结果正确落定。
+     * 对汇总去重后的受影响账号集合登记提交后刷新权限，无账号时同步确保授权审计按事务结果正确落定。
      *
-     * <p>执行流程：步骤一 -> 存在受影响账号时批量读取实体并调用 SessionRevocationService.revokeAuthorizationAfterCommit ->
+     * <p>执行流程：步骤一 -> 存在受影响账号时批量读取实体并调用 SessionRevocationService.refreshPermissionsAfterCommit ->
      * 步骤二 -> 无受影响账号时注册事务提交或回滚回调落定审计状态。</p>
      *
      * @param affectedUserIds 去重受影响账号主键集合
@@ -606,7 +606,7 @@ public class MenuServiceImpl extends ServiceImpl<MenuDao, MenuEntity> implements
                 && userService != null && sessionRevocationService != null) {
             List<UserEntity> affectedUsers = userService.listByIds(affectedUserIds);
             if (affectedUsers != null && !affectedUsers.isEmpty()) {
-                sessionRevocationService.revokeAuthorizationAfterCommit(affectedUsers);
+                sessionRevocationService.refreshPermissionsAfterCommit(affectedUsers);
                 return;
             }
         }

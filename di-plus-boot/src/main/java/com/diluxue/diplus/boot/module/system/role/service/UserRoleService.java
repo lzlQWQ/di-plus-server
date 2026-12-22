@@ -22,7 +22,7 @@ import java.util.Set;
 public interface UserRoleService extends IService<UserRoleEntity> {
 
     /**
-     * 批量写入用户角色关系，并在同唯一键历史记录已逻辑删除时恢复为有效状态；不在内部触发会话注销。
+     * 批量写入用户角色关系，并在同唯一键历史记录已逻辑删除时恢复为有效状态；权限刷新由调用方统一登记。
      *
      * @param userRoleList 待新增或恢复的用户角色关联列表
      * @throws BusinessException 目标角色不存在、员工主键缺失或写入后核对未生效时抛出

@@ -22,7 +22,7 @@ public interface RoleFieldPermissionService extends IService<RoleFieldPermission
     RoleFieldPermissionVO query(Long roleId);
 
     /**
-     * 在事务内锁定角色并按项核对原值后保存角色字段权限变更，提交后注销该角色全部有效成员会话。
+     * 在事务内锁定角色并按项核对原值后保存角色字段权限变更，提交后刷新该角色全部有效成员的权限。
      *
      * @param body 目标角色主键与本次字段权限按项变更列表
      * @return 保存后从数据库重读的完整角色字段权限配置视图

@@ -6,6 +6,7 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.annotation.Resource;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import com.diluxue.diplus.boot.constant.AdminSwaggerTagConst;
 import com.diluxue.diplus.boot.module.system.login.domain.dto.LoginDTO;
@@ -75,6 +76,23 @@ public class LoginController {
         loginResult.setToken(tokenValue);
         // 封装为统一成功响应返回
         return ResponseDTO.ok(loginResult);
+    }
+
+    /**
+     * 获取当前会话的权限版本，禁止浏览器与代理复用历史值。
+     *
+     * 执行流程：步骤一 -> 禁止缓存版本响应 -> 步骤二 -> 返回认证时固定的当前账号版本。
+     *
+     * @param response 当前响应
+     * @return 当前账号权限版本
+     */
+    @GetMapping("/permission-version")
+    @Operation(summary = "获取当前登录账号权限版本")
+    public ResponseDTO<String> queryPermissionVersion(HttpServletResponse response) {
+        // 轮询必须命中服务端，防止缓存遮蔽撤权
+        response.setHeader("Cache-Control", "no-store");
+        // 仅返回认证拦截器为本请求绑定的权限版本
+        return ResponseDTO.ok(loginService.currentPermissionVersion());
     }
 
     @Operation(summary = "退出登录 ")

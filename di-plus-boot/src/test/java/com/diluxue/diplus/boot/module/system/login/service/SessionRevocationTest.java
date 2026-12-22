@@ -252,8 +252,8 @@ class SessionRevocationTest {
         // 1. 回滚分支：登记两次仅注册一次同步，afterCompletion(ROLLED_BACK) 不注销不换代
         TransactionSynchronizationManager.initSynchronization();
         try {
-            service.revokeAuthorizationAfterCommit(List.of(u1));
-            service.revokeAuthorizationAfterCommit(List.of(u1, u2));
+            service.refreshPermissionsAfterCommit(List.of(u1));
+            service.refreshPermissionsAfterCommit(List.of(u1, u2));
             List<TransactionSynchronization> syncs = TransactionSynchronizationManager.getSynchronizations();
             assertEquals(1, syncs.size());
             syncs.get(0).afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK);
@@ -274,13 +274,14 @@ class SessionRevocationTest {
         TransactionSynchronizationManager.initSynchronization();
         try (MockedStatic<StpAdminUtil> admin = mockStatic(StpAdminUtil.class)) {
             admin.when(StpAdminUtil::getLogic).thenReturn(logic);
-            service.revokeAuthorizationAfterCommit(List.of(u1, u1));
-            service.revokeAuthorizationAfterCommit(List.of(u1, u2));
+            service.refreshPermissionsAfterCommit(List.of(u1, u1));
+            service.refreshPermissionsAfterCommit(List.of(u1, u2));
             List<TransactionSynchronization> syncs = TransactionSynchronizationManager.getSynchronizations();
             assertEquals(1, syncs.size());
             syncs.get(0).afterCommit();
             syncs.get(0).afterCompletion(TransactionSynchronization.STATUS_COMMITTED);
 
+            verifyNoInteractions(logic, audit);
             verify(redis, times(1)).rotateLoginGeneration(101L);
             verify(redis, times(1)).rotateLoginGeneration(102L);
             verify(manager, times(1)).clearUserLoginInfo(101L, "g-101");
@@ -380,5 +381,108 @@ class SessionRevocationTest {
         assertEquals(String.valueOf(largeUserId), failedNode.get(0).asText());
         assertTrue(failedNode.get(1).isTextual());
         assertEquals("202", failedNode.get(1).asText());
+    }
+
+    /**
+     * 授权变更未能切换版本时尝试注销账号，已成功换代但旧缓存清理失败时保留登录。
+     *
+     * 执行流程：步骤一 -> 分别模拟换代和旧键清理异常 -> 步骤二 -> 核对注销范围和清理失败报告。
+     */
+    @Test
+    void onlyRotationFailureRequiresEmergencyLogout() {
+        // 两个账号分别在切换版本前后失败
+        UserEntity first = UserEntity.builder().id(101L).build();
+        UserEntity second = UserEntity.builder().id(102L).build();
+        RedisService redis = mock(RedisService.class);
+        LoginManager manager = mock(LoginManager.class);
+        SessionRevocationService service = new SessionRevocationService();
+        ReflectionTestUtils.setField(service, "redisService", redis);
+        ReflectionTestUtils.setField(service, "loginManager", manager);
+        StpLogic logic = mock(StpLogic.class);
+        when(redis.rotateLoginGeneration(101L)).thenThrow(new IllegalStateException("rotation failed"));
+        when(redis.rotateLoginGeneration(102L)).thenReturn("old");
+        doThrow(new IllegalStateException("eviction failed")).when(manager).clearUserLoginInfo(102L, "old");
+        try (MockedStatic<StpAdminUtil> admin = mockStatic(StpAdminUtil.class)) {
+            admin.when(StpAdminUtil::getLogic).thenReturn(logic);
+            // 首个账号失败不阻断后续账号的换代和清理
+            BusinessException failure = assertThrows(BusinessException.class,
+                    () -> service.refreshPermissionsAfterCommit(List.of(first, second)));
+            assertEquals(UserErrorCode.SESSION_CLEANUP_INCOMPLETE, failure.getErrorCode());
+            verify(logic).getTerminalListByLoginId(service.loginId(first));
+            verify(logic, never()).getTerminalListByLoginId(service.loginId(second));
+            verify(manager).clearUserPermission(102L, "old");
+        }
+    }
+
+    /**
+     * 同一事务内权限变更与安全操作合并，只有安全操作的目标注销。
+     *
+     * 执行流程：步骤一 -> 交错登记两个账号的两种请求 -> 步骤二 -> 模拟提交并核对终端与换代次数。
+     */
+    @Test
+    void securityActionWinsForItsAccountOnly() {
+        // 使用两个账号验证事务内隔离
+        UserEntity first = UserEntity.builder().id(101L).build();
+        UserEntity second = UserEntity.builder().id(102L).build();
+        // 注入独立的缓存与终端探针
+        RedisService redis = mock(RedisService.class);
+        SessionRevocationService service = new SessionRevocationService();
+        ReflectionTestUtils.setField(service, "redisService", redis);
+        StpLogic logic = mock(StpLogic.class);
+        TransactionSynchronizationManager.initSynchronization();
+        try (MockedStatic<StpAdminUtil> admin = mockStatic(StpAdminUtil.class)) {
+            admin.when(StpAdminUtil::getLogic).thenReturn(logic);
+            // 该账号在安全操作前后都有角色变更，不能降级为普通刷新
+            service.refreshPermissionsAfterCommit(List.of(first, second));
+            service.revokeSessionsAfterCommit(List.of(second));
+            service.refreshPermissionsAfterCommit(List.of(second));
+            verifyNoInteractions(logic, redis);
+            // 模拟事务成功提交并完成资源释放
+            TransactionSynchronization sync = TransactionSynchronizationManager.getSynchronizations().get(0);
+            sync.afterCommit();
+            sync.afterCompletion(TransactionSynchronization.STATUS_COMMITTED);
+            // 只枚举强制下线目标，两个账号均换代一次
+            verify(logic, never()).getTerminalListByLoginId(service.loginId(first));
+            verify(logic).getTerminalListByLoginId(service.loginId(second));
+            verify(redis).rotateLoginGeneration(101L);
+            verify(redis).rotateLoginGeneration(102L);
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+    }
+
+    /**
+     * 权限探测只认可当前有效令牌，不能延长空闲会话。
+     *
+     * 执行流程：步骤一 -> 分别校验普通和特殊会话 -> 步骤二 -> 核对失效令牌被拒绝且从未更新活跃时间。
+     */
+    @Test
+    void permissionProbeUsesOnlyCurrentIdentityAndDoesNotRenew() {
+        // 使用可控的令牌映射与缓存版本模拟两类登录
+        LoginService login = new LoginService();
+        RedisService redis = mock(RedisService.class);
+        ReflectionTestUtils.setField(login, "redisService", redis);
+        StpLogic logic = mock(StpLogic.class);
+        when(logic.getTokenValue()).thenReturn("probe");
+        when(logic.getLoginIdByToken("probe")).thenReturn("1:42", "S:test:42", null);
+        when(redis.getOrInitLoginGeneration(42L)).thenReturn("v1", "v2");
+        try (MockedStatic<StpAdminUtil> admin = mockStatic(StpAdminUtil.class)) {
+            admin.when(StpAdminUtil::getLogic).thenReturn(logic);
+            // 两次独立探测之间模拟一次授权变化
+            login.bindPermissionProbe();
+            assertEquals("v1", login.currentPermissionVersion());
+            login.clearCurrentSession();
+            login.bindPermissionProbe();
+            assertEquals("v2", login.currentPermissionVersion());
+            login.clearCurrentSession();
+            // 失效会话不能再读取版本，禁止隐式或显式续期
+            assertThrows(BusinessException.class, login::bindPermissionProbe);
+            assertThrows(BusinessException.class, login::currentPermissionVersion);
+            verify(logic, never()).checkLogin();
+            verify(logic, never()).updateLastActiveToNow();
+            verify(redis, times(2)).getOrInitLoginGeneration(42L);
+        } finally {
+            login.clearCurrentSession();
+        }
     }
 }
