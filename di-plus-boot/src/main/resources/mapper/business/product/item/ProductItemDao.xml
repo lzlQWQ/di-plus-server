@@ -73,9 +73,9 @@
     </select>
 
     <!-- 检查引用的品牌归属和有效性并锁定 -->
-    <select id="lockBrand" resultType="Long">
-        SELECT p.id FROM product_brand p
-        WHERE p.deleted = 0 AND p.id = #{id} AND p.disabled_flag = 0
+    <select id="lockBrandDisabled" resultType="java.lang.Boolean">
+        SELECT p.disabled_flag FROM product_brand p
+        WHERE p.deleted = 0 AND p.id = #{id}
         <include refid="scope"/> FOR UPDATE
     </select>
 
