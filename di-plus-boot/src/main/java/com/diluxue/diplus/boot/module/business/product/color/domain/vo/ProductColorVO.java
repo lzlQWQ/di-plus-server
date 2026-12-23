@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.product.color.domain.vo;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.permission.FieldResource;
@@ -19,7 +21,7 @@ import java.time.LocalDateTime;
  */
 @Data
 @FieldResource(value = "productColor", name = "颜色档案", purpose = FieldResource.Purpose.OUTPUT)
-public class ProductColorVO {
+public class ProductColorVO implements UserService.ApprovedRow {
 
     /** 主键 ID。 */
     @Schema(description = "主键 ID")
@@ -117,12 +119,18 @@ public class ProductColorVO {
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "颜色审核状态", editable = true, order = 15)
     private Boolean approvedFlag;
 
-    /** 审核人 ID。 */
-    @Schema(description = "审核人 ID")
+    /** 审核人。 */
+    @Schema(description = "审核人")
     @SerializeAsString
     @AuditField(policy = AuditFieldPolicy.IGNORE)
-    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "审核人 ID", editable = false, order = 16)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "审核人", editable = false, order = 16)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     private Long approvedBy;
+
+    /** 审核人姓名，沿用档案审计字段查看权。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "approvedBy")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String approvedByName;
 
     /** 审核时间。 */
     @Schema(description = "审核时间")
@@ -147,7 +155,13 @@ public class ProductColorVO {
     @SerializeAsString
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "创建人", editable = false, order = 20)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     private Long createBy;
+
+    /** 创建人姓名，沿用档案审计字段查看权。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "createBy")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String createByName;
 
     /** 创建时间。 */
     @Schema(description = "创建时间")
@@ -160,7 +174,13 @@ public class ProductColorVO {
     @SerializeAsString
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "更新人", editable = false, order = 22)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     private Long updateBy;
+
+    /** 更新人姓名，沿用档案审计字段查看权。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "updateBy")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String updateByName;
 
     /** 更新时间。 */
     @Schema(description = "更新时间")

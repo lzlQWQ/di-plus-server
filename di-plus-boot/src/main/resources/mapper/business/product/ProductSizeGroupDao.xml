@@ -23,7 +23,7 @@
     </sql>
 
     <select id="lockTarget" resultType="com.diluxue.diplus.boot.module.business.product.sizegroup.domain.entity.ProductSizeGroupEntity">
-        SELECT t.id, t.version, t.code, t.auto_code, t.name, t.sort_order, t.disabled_flag
+        SELECT t.id, t.version, t.group_type, t.code, t.auto_code, t.name, t.sort_order, t.disabled_flag
         FROM product_size_group t
         WHERE t.id = #{id} AND t.deleted = 0
         <include refid="scope"/>
@@ -31,7 +31,7 @@
     </select>
 
     <select id="lockDeleted" resultType="com.diluxue.diplus.boot.module.business.product.sizegroup.domain.entity.ProductSizeGroupEntity">
-        SELECT t.id, t.version, t.code, t.auto_code, t.name, t.sort_order, t.disabled_flag
+        SELECT t.id, t.version, t.group_type, t.code, t.auto_code, t.name, t.sort_order, t.disabled_flag
         FROM product_size_group t
         WHERE t.code = #{source.code} AND t.deleted = 1
         <include refid="scope"/>

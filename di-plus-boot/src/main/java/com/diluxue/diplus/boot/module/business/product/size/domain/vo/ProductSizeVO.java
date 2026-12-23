@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.product.size.domain.vo;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.permission.FieldResource;
@@ -18,7 +20,7 @@ import java.time.LocalDateTime;
  */
 @Data
 @FieldResource(value = "productSize", name = "尺码档案", purpose = FieldResource.Purpose.OUTPUT)
-public class ProductSizeVO {
+public class ProductSizeVO implements UserService.AuditRow {
 
     /** 主键 ID。 */
     @Schema(description = "主键 ID")
@@ -54,6 +56,18 @@ public class ProductSizeVO {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "尺码名称", editable = true, order = 5)
     private String name;
+
+    /** 客户编码。 */
+    @Schema(description = "客户编码")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "客户编码", editable = true, order = 30)
+    private String customerCode;
+
+    /** 客户产品名称。 */
+    @Schema(description = "客户产品名称")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "客户产品名称", editable = true, order = 31)
+    private String customerProductName;
 
     /** 尺码别名。 */
     @Schema(description = "尺码别名")
@@ -114,7 +128,13 @@ public class ProductSizeVO {
     @SerializeAsString
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "创建人", editable = false, order = 15)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     private Long createBy;
+
+    /** 创建人姓名，沿用档案审计字段查看权。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "createBy")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String createByName;
 
     /** 创建时间。 */
     @Schema(description = "创建时间")
@@ -127,7 +147,13 @@ public class ProductSizeVO {
     @SerializeAsString
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "更新人", editable = false, order = 17)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     private Long updateBy;
+
+    /** 更新人姓名，沿用档案审计字段查看权。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "updateBy")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String updateByName;
 
     /** 更新时间。 */
     @Schema(description = "更新时间")

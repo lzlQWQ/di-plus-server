@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.material.conversion.service.impl;
 
+import jakarta.annotation.Resource;
+import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
@@ -40,6 +42,9 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @RequiredArgsConstructor
 public class MaterialConversionServiceImpl extends ServiceImpl<MaterialConversionDao, MaterialConversionEntity> implements MaterialConversionService {
+    @Resource
+    private UserService auditUsers;
+
 
     private final FieldAccess fields;
     private final DictDataDao dictionaries;
@@ -65,7 +70,7 @@ public class MaterialConversionServiceImpl extends ServiceImpl<MaterialConversio
         // 由统一工具构造分页，并对列表与总数应用同一范围。
         Page<MaterialConversionEntity> page = super.page(PageUtil.convert2PageQuery(query), query.toWrapper());
         // 转为受字段权限保护的视图。
-        return PageUtil.convert2PageResult(page, views(page.getRecords()));
+        return PageUtil.convert2PageResult(page, views(page.getRecords(), false));
     }
 
     /**
@@ -87,7 +92,7 @@ public class MaterialConversionServiceImpl extends ServiceImpl<MaterialConversio
             throw failure(UserErrorCode.DATA_NOT_EXIST, "档案不存在或不可访问", id);
         }
         // 同一映射确保详情和列表遵守相同的字段限制。
-        return views(List.of(row)).get(0);
+        return views(List.of(row), true).get(0);
     }
 
     /**
@@ -98,9 +103,10 @@ public class MaterialConversionServiceImpl extends ServiceImpl<MaterialConversio
      * @param rows 当前范围内的有效档案集合
      * @return 保持原顺序的展示集合
      */
-    private List<MaterialConversionVO> views(List<MaterialConversionEntity> rows) {
+    private List<MaterialConversionVO> views(List<MaterialConversionEntity> rows, boolean detail) {
         // 使用明确登记的输出类，避免实体中的内部字段透出。
         List<MaterialConversionVO> result = BeanUtil.copyList(rows, MaterialConversionVO.class);
+        auditUsers.fillAuditNames(result, "materialConversion", detail);
         return result;
     }
 

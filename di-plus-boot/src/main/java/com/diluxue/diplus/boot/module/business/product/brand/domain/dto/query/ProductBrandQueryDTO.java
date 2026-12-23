@@ -23,7 +23,7 @@ import org.apache.commons.lang3.StringUtils;
  */
 @Data
 @EqualsAndHashCode(callSuper = true)
-@PageParam.Headers(resource = "productBrand", value = {"id:", "code", "name", "nameEn", "nameTw", "nameVi", "nameJa", "tianxinCode", "grossMarginRate", "remark", "disabledFlag", "createBy", "createTime", "updateBy", "updateTime"})
+@PageParam.Headers(resource = "productBrand", value = {"id:", "code", "name", "sortOrder", "nameEn", "nameTw", "nameVi", "nameJa", "tianxinCode", "grossMarginRate", "remark", "disabledFlag", "createByName:createBy", "createTime", "updateByName:updateBy", "updateTime"})
 public class ProductBrandQueryDTO extends PageParam {
 
     /** 档案资料模糊查询词。 */
@@ -60,6 +60,7 @@ public class ProductBrandQueryDTO extends PageParam {
                 Map.entry("id", ProductBrandEntity::getId),
                 Map.entry("code", ProductBrandEntity::getCode),
                 Map.entry("name", ProductBrandEntity::getName),
+                Map.entry("sortOrder", ProductBrandEntity::getSortOrder),
                 Map.entry("nameEn", ProductBrandEntity::getNameEn),
                 Map.entry("nameTw", ProductBrandEntity::getNameTw),
                 Map.entry("nameVi", ProductBrandEntity::getNameVi),
@@ -68,10 +69,9 @@ public class ProductBrandQueryDTO extends PageParam {
                 Map.entry("grossMarginRate", ProductBrandEntity::getGrossMarginRate),
                 Map.entry("remark", ProductBrandEntity::getRemark),
                 Map.entry("disabledFlag", ProductBrandEntity::getDisabledFlag),
-                Map.entry("createBy", ProductBrandEntity::getCreateBy),
                 Map.entry("createTime", ProductBrandEntity::getCreateTime),
-                Map.entry("updateBy", ProductBrandEntity::getUpdateBy),
                 Map.entry("updateTime", ProductBrandEntity::getUpdateTime)))
+                .orderByAsc(ProductBrandEntity::getSortOrder)
                 .orderByDesc(ProductBrandEntity::getCreateTime, ProductBrandEntity::getId);
     }
 }

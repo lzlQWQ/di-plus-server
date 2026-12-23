@@ -24,7 +24,7 @@ import org.apache.commons.lang3.StringUtils;
  */
 @Data
 @EqualsAndHashCode(callSuper = true)
-@PageParam.Headers(resource = "productCategory", value = {"id:", "code", "name", "nameEn", "nameTw", "nameVi", "nameJa", "sortOrder", "remark", "createBy", "createTime", "updateBy", "updateTime"})
+@PageParam.Headers(resource = "productCategory", value = {"id:", "code", "name", "nameEnAbbr", "industryCode", "standard", "customized", "nameEn", "nameTw", "nameVi", "nameJa", "sortOrder", "remark", "createByName:createBy", "createTime", "updateByName:updateBy", "updateTime"})
 public class ProductCategoryQueryDTO extends PageParam {
 
     /** 档案资料模糊查询词。 */
@@ -61,15 +61,17 @@ public class ProductCategoryQueryDTO extends PageParam {
                 Map.entry("id", ProductCategoryEntity::getId),
                 Map.entry("code", ProductCategoryEntity::getCode),
                 Map.entry("name", ProductCategoryEntity::getName),
+                Map.entry("nameEnAbbr", ProductCategoryEntity::getNameEnAbbr),
+                Map.entry("industryCode", ProductCategoryEntity::getIndustryCode),
+                Map.entry("standard", ProductCategoryEntity::getStandard),
+                Map.entry("customized", ProductCategoryEntity::getCustomized),
                 Map.entry("nameEn", ProductCategoryEntity::getNameEn),
                 Map.entry("nameTw", ProductCategoryEntity::getNameTw),
                 Map.entry("nameVi", ProductCategoryEntity::getNameVi),
                 Map.entry("nameJa", ProductCategoryEntity::getNameJa),
                 Map.entry("sortOrder", ProductCategoryEntity::getSortOrder),
                 Map.entry("remark", ProductCategoryEntity::getRemark),
-                Map.entry("createBy", ProductCategoryEntity::getCreateBy),
                 Map.entry("createTime", ProductCategoryEntity::getCreateTime),
-                Map.entry("updateBy", ProductCategoryEntity::getUpdateBy),
                 Map.entry("updateTime", ProductCategoryEntity::getUpdateTime)))
                 .orderByAsc(ProductCategoryEntity::getSortOrder)
                 .orderByDesc(ProductCategoryEntity::getCreateTime, ProductCategoryEntity::getId);

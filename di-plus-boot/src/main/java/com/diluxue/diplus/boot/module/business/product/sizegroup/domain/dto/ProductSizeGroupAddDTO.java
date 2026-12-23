@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.product.sizegroup.domain.dto;
 
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.permission.FieldResource;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
@@ -34,6 +36,14 @@ public class ProductSizeGroupAddDTO {
     @NotBlank(message = "组名称不能为空")
     @Size(max = 160, message = "组名称最多 160 字符")
     private String name;
+
+    /** 尺码组类型。 */
+    @Schema(description = "尺码组类型")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Min(value = 1, message = "尺码组类型无效")
+    @Max(value = 5, message = "尺码组类型无效")
+    private Integer groupType;
 
     /** 排序号。 */
     @Schema(description = "排序号")

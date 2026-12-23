@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.product.size.service.impl;
 
+import jakarta.annotation.Resource;
+import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
 import com.diluxue.diplus.base.common.util.BizNoUtil;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
@@ -50,6 +52,9 @@ import java.util.stream.Collectors;
 @Service
 @RequiredArgsConstructor
 public class ProductSizeServiceImpl extends ServiceImpl<ProductSizeDao, ProductSizeEntity> implements ProductSizeService {
+    @Resource
+    private UserService auditUsers;
+
 
     private final FieldAccess fields;
     private final DataScopeOperations scopes;
@@ -82,7 +87,7 @@ public class ProductSizeServiceImpl extends ServiceImpl<ProductSizeDao, ProductS
         // 由统一工具构造分页，并对列表与总数应用同一范围。
         Page<ProductSizeEntity> page = super.page(PageUtil.convert2PageQuery(query), scopes.query(query.toWrapper(), DataScopeTypeEnum.PRODUCT_SIZE, ProductSizeEntity::getDepartmentId));
         // 转为受字段权限保护的视图。
-        return PageUtil.convert2PageResult(page, views(page.getRecords()));
+        return PageUtil.convert2PageResult(page, views(page.getRecords(), false));
     }
 
     /**
@@ -101,7 +106,7 @@ public class ProductSizeServiceImpl extends ServiceImpl<ProductSizeDao, ProductS
         // 不能通过筛选条件猜测范围外档案的归属。
         checkFilter(query.getGroupId());
         // 完整列表用于树形导航或多行选取，不允许越过当前范围。
-        return views(super.list(scopes.query(query.toWrapper(), DataScopeTypeEnum.PRODUCT_SIZE, ProductSizeEntity::getDepartmentId)));
+        return views(super.list(scopes.query(query.toWrapper(), DataScopeTypeEnum.PRODUCT_SIZE, ProductSizeEntity::getDepartmentId)), false);
     }
 
     /**
@@ -123,7 +128,7 @@ public class ProductSizeServiceImpl extends ServiceImpl<ProductSizeDao, ProductS
             throw failure(UserErrorCode.DATA_NOT_EXIST, "档案不存在或不可访问", id);
         }
         // 同一映射确保详情和列表遵守相同的字段限制。
-        return views(List.of(row)).get(0);
+        return views(List.of(row), true).get(0);
     }
 
     /**
@@ -154,9 +159,10 @@ public class ProductSizeServiceImpl extends ServiceImpl<ProductSizeDao, ProductS
      * @param rows 当前范围内的有效档案集合
      * @return 保持原顺序的展示集合
      */
-    private List<ProductSizeVO> views(List<ProductSizeEntity> rows) {
+    private List<ProductSizeVO> views(List<ProductSizeEntity> rows, boolean detail) {
         // 使用明确登记的输出类，避免实体中的内部字段透出。
         List<ProductSizeVO> result = BeanUtil.copyList(rows, ProductSizeVO.class);
+        auditUsers.fillAuditNames(result, "productSize", detail);
         // 只用可信主记录上的关系主键收敛关联范围，不向前端暴露范围外的父节点。
         Set<Long> links = rows.stream().map(ProductSizeEntity::getGroupId).filter(Objects::nonNull).collect(Collectors.toSet());
         if (!links.isEmpty()) {
@@ -179,6 +185,8 @@ public class ProductSizeServiceImpl extends ServiceImpl<ProductSizeDao, ProductS
      * @param original 仅归一化相对原记录已变化的文字，新增时为空
      */
     private void normalize(ProductSizeEntity row, ProductSizeEntity original) {
+        row.setCustomerCode(StringUtils.stripToNull(row.getCustomerCode()));
+        row.setCustomerProductName(StringUtils.stripToNull(row.getCustomerProductName()));
         // 尺码编码去除首尾空白，空选填统一写空值。
         if (original == null || !Objects.equals(original.getCode(), row.getCode())) {
             row.setCode(StringUtils.stripToNull(row.getCode()));
@@ -434,6 +442,8 @@ public class ProductSizeServiceImpl extends ServiceImpl<ProductSizeDao, ProductS
         update.set(!Objects.equals(current.getCode(), next.getCode()), ProductSizeEntity::getCode, next.getCode());
         // 尺码名称仅在实际变化时写入。
         update.set(!Objects.equals(current.getName(), next.getName()), ProductSizeEntity::getName, next.getName());
+        update.set(!Objects.equals(current.getCustomerCode(), next.getCustomerCode()), ProductSizeEntity::getCustomerCode, next.getCustomerCode());
+        update.set(!Objects.equals(current.getCustomerProductName(), next.getCustomerProductName()), ProductSizeEntity::getCustomerProductName, next.getCustomerProductName());
         // 尺码别名仅在实际变化时写入。
         update.set(!Objects.equals(current.getAliasName(), next.getAliasName()), ProductSizeEntity::getAliasName, next.getAliasName());
         // 号型仅在实际变化时写入。

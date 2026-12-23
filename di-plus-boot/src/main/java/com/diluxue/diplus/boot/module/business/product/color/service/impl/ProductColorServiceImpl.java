@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.product.color.service.impl;
 
+import jakarta.annotation.Resource;
 import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
 import com.diluxue.diplus.base.common.util.BizNoUtil;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
@@ -57,6 +58,9 @@ import java.util.stream.Collectors;
 @Service
 @RequiredArgsConstructor
 public class ProductColorServiceImpl extends ServiceImpl<ProductColorDao, ProductColorEntity> implements ProductColorService {
+    @Resource
+    private UserService auditUsers;
+
 
     /** 标准色仅引用已上传的常用栅格图片。 */
     private static final Set<String> IMAGE_TYPES = Set.of("png", "jpg", "jpeg", "gif", "webp", "bmp");
@@ -94,7 +98,7 @@ public class ProductColorServiceImpl extends ServiceImpl<ProductColorDao, Produc
         // 由统一工具构造分页，并对列表与总数应用同一范围。
         Page<ProductColorEntity> page = super.page(PageUtil.convert2PageQuery(query), scopes.query(query.toWrapper(), DataScopeTypeEnum.PRODUCT_COLOR, ProductColorEntity::getDepartmentId));
         // 转为受字段权限保护的视图。
-        return PageUtil.convert2PageResult(page, views(page.getRecords()));
+        return PageUtil.convert2PageResult(page, views(page.getRecords(), false));
     }
 
     /**
@@ -113,7 +117,7 @@ public class ProductColorServiceImpl extends ServiceImpl<ProductColorDao, Produc
         // 不能通过筛选条件猜测范围外档案的归属。
         checkFilter(query.getCategoryId());
         // 完整列表用于树形导航或多行选取，不允许越过当前范围。
-        return views(super.list(scopes.query(query.toWrapper(), DataScopeTypeEnum.PRODUCT_COLOR, ProductColorEntity::getDepartmentId)));
+        return views(super.list(scopes.query(query.toWrapper(), DataScopeTypeEnum.PRODUCT_COLOR, ProductColorEntity::getDepartmentId)), false);
     }
 
     /**
@@ -135,7 +139,7 @@ public class ProductColorServiceImpl extends ServiceImpl<ProductColorDao, Produc
             throw failure(UserErrorCode.DATA_NOT_EXIST, "档案不存在或不可访问", id);
         }
         // 同一映射确保详情和列表遵守相同的字段限制。
-        return views(List.of(row)).get(0);
+        return views(List.of(row), true).get(0);
     }
 
     /**
@@ -166,9 +170,10 @@ public class ProductColorServiceImpl extends ServiceImpl<ProductColorDao, Produc
      * @param rows 当前范围内的有效档案集合
      * @return 保持原顺序的展示集合
      */
-    private List<ProductColorVO> views(List<ProductColorEntity> rows) {
+    private List<ProductColorVO> views(List<ProductColorEntity> rows, boolean detail) {
         // 使用明确登记的输出类，避免实体中的内部字段透出。
         List<ProductColorVO> result = BeanUtil.copyList(rows, ProductColorVO.class);
+        auditUsers.fillAuditNames(result, "productColor", detail);
         // 只用可信主记录上的关系主键收敛关联范围，不向前端暴露范围外的父节点。
         Set<Long> links = rows.stream().map(ProductColorEntity::getCategoryId).filter(Objects::nonNull).collect(Collectors.toSet());
         if (!links.isEmpty()) {

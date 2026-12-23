@@ -40,6 +40,9 @@ public class ProductBrandEntity extends BaseEntity {
     /** 品牌名称。 */
     private String name;
 
+    /** 排序号。 */
+    private Integer sortOrder;
+
     /** 英文名。 */
     private String nameEn;
 

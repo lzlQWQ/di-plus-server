@@ -33,6 +33,39 @@ public class MaterialCategoryEntity extends BaseEntity {
     /** 分类名称。 */
     private String name;
 
+    /** 英文名。 */
+    private String nameEn;
+
+    /** 繁体中文名。 */
+    private String nameTw;
+
+    /** 越南语名。 */
+    private String nameVi;
+
+    /** 日文名。 */
+    private String nameJa;
+
+    /** 分类合格线。 */
+    private Integer qualifiedLine;
+
+    /** 织法类型。 */
+    private Integer weaveType;
+
+    /** 检验时间（分钟）。 */
+    private Integer inspectionMinutes;
+
+    /** 需要备料。 */
+    private Boolean readyMaterials;
+
+    /** 按季度管理。 */
+    private Boolean seasonal;
+
+    /** 异型钻。 */
+    private Boolean fancyShape;
+
+    /** 分码规则。 */
+    private Integer sizeRuleType;
+
     /** 上级分类。 */
     @SerializeAsString
     private Long parentId;

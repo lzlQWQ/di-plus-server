@@ -64,6 +64,33 @@ public class ProductCategoryUpdateDTO {
     @Size(max = 160, message = "分类名称最多 160 字符", groups = FieldAccess.Update.class)
     private String name;
 
+    /** 英文简称。 */
+    @Schema(description = "英文简称")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 50, message = "英文简称最多 50 字符", groups = FieldAccess.Update.class)
+    private String nameEnAbbr;
+
+    /** 行业编码。 */
+    @Schema(description = "行业编码")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 20, message = "行业编码最多 20 字符", groups = FieldAccess.Update.class)
+    private String industryCode;
+
+    /** 执行标准。 */
+    @Schema(description = "执行标准")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 50, message = "执行标准最多 50 字符", groups = FieldAccess.Update.class)
+    private String standard;
+
+    /** 是否定制。 */
+    @Schema(description = "是否定制")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    private Boolean customized;
+
     /** 英文名。 */
     @Schema(description = "英文名")
     @AuditField(policy = AuditFieldPolicy.IGNORE)

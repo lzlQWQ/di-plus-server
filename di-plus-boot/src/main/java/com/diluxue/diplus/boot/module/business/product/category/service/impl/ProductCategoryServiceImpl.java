@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.product.category.service.impl;
 
+import jakarta.annotation.Resource;
+import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
 import com.diluxue.diplus.base.common.util.BizNoUtil;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
@@ -50,6 +52,9 @@ import java.util.stream.Collectors;
 @Service
 @RequiredArgsConstructor
 public class ProductCategoryServiceImpl extends ServiceImpl<ProductCategoryDao, ProductCategoryEntity> implements ProductCategoryService {
+    @Resource
+    private UserService auditUsers;
+
 
     /** 前移指令，对应从当前排序位置移至上一个可见位置。 */
     private static final String UP = "up";
@@ -83,7 +88,7 @@ public class ProductCategoryServiceImpl extends ServiceImpl<ProductCategoryDao, 
         // 由统一工具构造分页，并对列表与总数应用同一范围。
         Page<ProductCategoryEntity> page = super.page(PageUtil.convert2PageQuery(query), scopes.query(query.toWrapper(), DataScopeTypeEnum.PRODUCT_CATEGORY, ProductCategoryEntity::getDepartmentId));
         // 转为受字段权限保护的视图。
-        return PageUtil.convert2PageResult(page, views(page.getRecords()));
+        return PageUtil.convert2PageResult(page, views(page.getRecords(), false));
     }
 
     /**
@@ -102,7 +107,7 @@ public class ProductCategoryServiceImpl extends ServiceImpl<ProductCategoryDao, 
         // 不能通过筛选条件猜测范围外档案的归属。
         checkFilter(query.getParentId());
         // 完整列表用于树形导航或多行选取，不允许越过当前范围。
-        return views(super.list(scopes.query(query.toWrapper(), DataScopeTypeEnum.PRODUCT_CATEGORY, ProductCategoryEntity::getDepartmentId)));
+        return views(super.list(scopes.query(query.toWrapper(), DataScopeTypeEnum.PRODUCT_CATEGORY, ProductCategoryEntity::getDepartmentId)), false);
     }
 
     /**
@@ -124,7 +129,7 @@ public class ProductCategoryServiceImpl extends ServiceImpl<ProductCategoryDao, 
             throw failure(UserErrorCode.DATA_NOT_EXIST, "档案不存在或不可访问", id);
         }
         // 同一映射确保详情和列表遵守相同的字段限制。
-        return views(List.of(row)).get(0);
+        return views(List.of(row), true).get(0);
     }
 
     /**
@@ -155,9 +160,10 @@ public class ProductCategoryServiceImpl extends ServiceImpl<ProductCategoryDao, 
      * @param rows 当前范围内的有效档案集合
      * @return 保持原顺序的展示集合
      */
-    private List<ProductCategoryVO> views(List<ProductCategoryEntity> rows) {
+    private List<ProductCategoryVO> views(List<ProductCategoryEntity> rows, boolean detail) {
         // 使用明确登记的输出类，避免实体中的内部字段透出。
         List<ProductCategoryVO> result = BeanUtil.copyList(rows, ProductCategoryVO.class);
+        auditUsers.fillAuditNames(result, "productCategory", detail);
         // 只用可信主记录上的关系主键收敛关联范围，不向前端暴露范围外的父节点。
         Set<Long> links = rows.stream().map(ProductCategoryEntity::getParentId).filter(Objects::nonNull).collect(Collectors.toSet());
         if (!links.isEmpty()) {
@@ -212,6 +218,9 @@ public class ProductCategoryServiceImpl extends ServiceImpl<ProductCategoryDao, 
      * @param original 仅归一化相对原记录已变化的文字，新增时为空
      */
     private void normalize(ProductCategoryEntity row, ProductCategoryEntity original) {
+        row.setNameEnAbbr(StringUtils.stripToNull(row.getNameEnAbbr()));
+        row.setIndustryCode(StringUtils.stripToNull(row.getIndustryCode()));
+        row.setStandard(StringUtils.stripToNull(row.getStandard()));
         // 分类编码去除首尾空白，空选填统一写空值。
         if (original == null || !Objects.equals(original.getCode(), row.getCode())) {
             row.setCode(StringUtils.stripToNull(row.getCode()));
@@ -476,6 +485,10 @@ public class ProductCategoryServiceImpl extends ServiceImpl<ProductCategoryDao, 
         update.set(!Objects.equals(current.getCode(), next.getCode()), ProductCategoryEntity::getCode, next.getCode());
         // 分类名称仅在实际变化时写入。
         update.set(!Objects.equals(current.getName(), next.getName()), ProductCategoryEntity::getName, next.getName());
+        update.set(!Objects.equals(current.getNameEnAbbr(), next.getNameEnAbbr()), ProductCategoryEntity::getNameEnAbbr, next.getNameEnAbbr());
+        update.set(!Objects.equals(current.getIndustryCode(), next.getIndustryCode()), ProductCategoryEntity::getIndustryCode, next.getIndustryCode());
+        update.set(!Objects.equals(current.getStandard(), next.getStandard()), ProductCategoryEntity::getStandard, next.getStandard());
+        update.set(!Objects.equals(current.getCustomized(), next.getCustomized()), ProductCategoryEntity::getCustomized, next.getCustomized());
         // 英文名仅在实际变化时写入。
         update.set(!Objects.equals(current.getNameEn(), next.getNameEn()), ProductCategoryEntity::getNameEn, next.getNameEn());
         // 繁体中文名仅在实际变化时写入。

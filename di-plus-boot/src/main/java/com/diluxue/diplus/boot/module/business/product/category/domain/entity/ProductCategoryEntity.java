@@ -42,6 +42,18 @@ public class ProductCategoryEntity extends BaseEntity {
     /** 分类名称。 */
     private String name;
 
+    /** 英文简称。 */
+    private String nameEnAbbr;
+
+    /** 行业编码。 */
+    private String industryCode;
+
+    /** 执行标准。 */
+    private String standard;
+
+    /** 是否定制。 */
+    private Boolean customized;
+
     /** 英文名。 */
     private String nameEn;
 

@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.product.category.domain.vo;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.permission.FieldResource;
@@ -18,7 +20,7 @@ import java.time.LocalDateTime;
  */
 @Data
 @FieldResource(value = "productCategory", name = "款号分类", purpose = FieldResource.Purpose.OUTPUT)
-public class ProductCategoryVO {
+public class ProductCategoryVO implements UserService.AuditRow {
 
     /** 主键 ID。 */
     @Schema(description = "主键 ID")
@@ -54,6 +56,30 @@ public class ProductCategoryVO {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "分类名称", editable = true, order = 5)
     private String name;
+
+    /** 英文简称。 */
+    @Schema(description = "英文简称")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "英文简称", editable = true, order = 30)
+    private String nameEnAbbr;
+
+    /** 行业编码。 */
+    @Schema(description = "行业编码")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "行业编码", editable = true, order = 31)
+    private String industryCode;
+
+    /** 执行标准。 */
+    @Schema(description = "执行标准")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "执行标准", editable = true, order = 32)
+    private String standard;
+
+    /** 是否定制。 */
+    @Schema(description = "是否定制")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "是否定制", editable = true, order = 33)
+    private Boolean customized;
 
     /** 英文名。 */
     @Schema(description = "英文名")
@@ -96,7 +122,13 @@ public class ProductCategoryVO {
     @SerializeAsString
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "创建人", editable = false, order = 12)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     private Long createBy;
+
+    /** 创建人姓名，沿用档案审计字段查看权。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "createBy")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String createByName;
 
     /** 创建时间。 */
     @Schema(description = "创建时间")
@@ -109,7 +141,13 @@ public class ProductCategoryVO {
     @SerializeAsString
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "更新人", editable = false, order = 14)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     private Long updateBy;
+
+    /** 更新人姓名，沿用档案审计字段查看权。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "updateBy")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String updateByName;
 
     /** 更新时间。 */
     @Schema(description = "更新时间")

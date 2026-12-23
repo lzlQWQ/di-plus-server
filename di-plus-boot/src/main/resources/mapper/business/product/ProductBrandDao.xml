@@ -23,7 +23,7 @@
     </sql>
 
     <select id="lockTarget" resultType="com.diluxue.diplus.boot.module.business.product.brand.domain.entity.ProductBrandEntity">
-        SELECT t.id, t.version, t.code, t.auto_code, t.name, t.name_en, t.name_tw, t.name_vi, t.name_ja, t.tianxin_code, t.gross_margin_rate, t.remark, t.disabled_flag
+        SELECT t.id, t.version, t.sort_order, t.code, t.auto_code, t.name, t.name_en, t.name_tw, t.name_vi, t.name_ja, t.tianxin_code, t.gross_margin_rate, t.remark, t.disabled_flag
         FROM product_brand t
         WHERE t.id = #{id} AND t.deleted = 0
         <include refid="scope"/>
@@ -31,7 +31,7 @@
     </select>
 
     <select id="lockDeleted" resultType="com.diluxue.diplus.boot.module.business.product.brand.domain.entity.ProductBrandEntity">
-        SELECT t.id, t.version, t.code, t.auto_code, t.name, t.name_en, t.name_tw, t.name_vi, t.name_ja, t.tianxin_code, t.gross_margin_rate, t.remark, t.disabled_flag
+        SELECT t.id, t.version, t.sort_order, t.code, t.auto_code, t.name, t.name_en, t.name_tw, t.name_vi, t.name_ja, t.tianxin_code, t.gross_margin_rate, t.remark, t.disabled_flag
         FROM product_brand t
         WHERE t.code = #{source.code} AND t.deleted = 1
         <include refid="scope"/>

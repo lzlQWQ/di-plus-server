@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.product.colorcategory.domain.dto;
 
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.permission.FieldProperty;
@@ -63,6 +65,14 @@ public class ProductColorCategoryUpdateDTO {
     @NotBlank(message = "分类名称不能为空", groups = FieldAccess.Update.class)
     @Size(max = 160, message = "分类名称最多 160 字符", groups = FieldAccess.Update.class)
     private String name;
+
+    /** 分类用途。 */
+    @Schema(description = "分类用途")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Min(value = 0, message = "分类用途无效", groups = FieldAccess.Update.class)
+    @Max(value = 2, message = "分类用途无效", groups = FieldAccess.Update.class)
+    private Integer categoryType;
 
     /** 英文名。 */
     @Schema(description = "英文名")

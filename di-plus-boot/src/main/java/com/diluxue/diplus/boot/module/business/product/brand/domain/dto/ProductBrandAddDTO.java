@@ -39,6 +39,13 @@ public class ProductBrandAddDTO {
     @Size(max = 160, message = "品牌名称最多 160 字符")
     private String name;
 
+    /** 排序号。 */
+    @Schema(description = "排序号")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @PositiveOrZero(message = "排序号不能小于零")
+    private Integer sortOrder;
+
     /** 英文名。 */
     @Schema(description = "英文名")
     @AuditField(policy = AuditFieldPolicy.IGNORE)

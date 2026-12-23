@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.material.category.domain.vo;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.permission.FieldResource;
@@ -15,7 +17,7 @@ import lombok.Data;
  */
 @Data
 @FieldResource(value = "materialCategory", purpose = FieldResource.Purpose.OUTPUT, name = "物料分类")
-public class MaterialCategoryVO {
+public class MaterialCategoryVO implements UserService.AuditRow {
 
     /** 主键。 */
     @SerializeAsString
@@ -36,6 +38,61 @@ public class MaterialCategoryVO {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "分类名称", editable = true, order = 3)
     private String name;
+
+    /** 英文名。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "英文名", editable = true, order = 30)
+    private String nameEn;
+
+    /** 繁体中文名。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "繁体中文名", editable = true, order = 31)
+    private String nameTw;
+
+    /** 越南语名。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "越南语名", editable = true, order = 32)
+    private String nameVi;
+
+    /** 日文名。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "日文名", editable = true, order = 33)
+    private String nameJa;
+
+    /** 分类合格线。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "分类合格线", editable = true, order = 34)
+    private Integer qualifiedLine;
+
+    /** 织法类型。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "织法类型", editable = true, order = 35)
+    private Integer weaveType;
+
+    /** 检验时间（分钟）。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "检验时间（分钟）", editable = true, order = 36)
+    private Integer inspectionMinutes;
+
+    /** 需要备料。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "需要备料", editable = true, order = 37)
+    private Boolean readyMaterials;
+
+    /** 按季度管理。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "按季度管理", editable = true, order = 38)
+    private Boolean seasonal;
+
+    /** 异型钻。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "异型钻", editable = true, order = 39)
+    private Boolean fancyShape;
+
+    /** 分码规则。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "分码规则", editable = true, order = 40)
+    private Integer sizeRuleType;
 
     /** 上级分类。 */
     @SerializeAsString
@@ -82,7 +139,13 @@ public class MaterialCategoryVO {
     @SerializeAsString
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "创建人", editable = false, order = 13)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     private Long createBy;
+
+    /** 创建人姓名，沿用档案审计字段查看权。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "createBy")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String createByName;
 
     /** 创建时间。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
@@ -93,7 +156,13 @@ public class MaterialCategoryVO {
     @SerializeAsString
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "更新人", editable = false, order = 15)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     private Long updateBy;
+
+    /** 更新人姓名，沿用档案审计字段查看权。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "updateBy")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String updateByName;
 
     /** 更新时间。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)

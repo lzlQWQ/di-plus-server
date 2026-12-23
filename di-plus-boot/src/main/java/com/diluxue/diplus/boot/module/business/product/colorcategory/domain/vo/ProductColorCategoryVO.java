@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.product.colorcategory.domain.vo;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.permission.FieldResource;
@@ -18,7 +20,7 @@ import java.time.LocalDateTime;
  */
 @Data
 @FieldResource(value = "productColorCategory", name = "颜色分类", purpose = FieldResource.Purpose.OUTPUT)
-public class ProductColorCategoryVO {
+public class ProductColorCategoryVO implements UserService.AuditRow {
 
     /** 主键 ID。 */
     @Schema(description = "主键 ID")
@@ -54,6 +56,12 @@ public class ProductColorCategoryVO {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "分类名称", editable = true, order = 5)
     private String name;
+
+    /** 分类用途。 */
+    @Schema(description = "分类用途")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "分类用途", editable = true, order = 30)
+    private Integer categoryType;
 
     /** 英文名。 */
     @Schema(description = "英文名")
@@ -96,7 +104,13 @@ public class ProductColorCategoryVO {
     @SerializeAsString
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "创建人", editable = false, order = 12)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     private Long createBy;
+
+    /** 创建人姓名，沿用档案审计字段查看权。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "createBy")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String createByName;
 
     /** 创建时间。 */
     @Schema(description = "创建时间")
@@ -109,7 +123,13 @@ public class ProductColorCategoryVO {
     @SerializeAsString
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "更新人", editable = false, order = 14)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     private Long updateBy;
+
+    /** 更新人姓名，沿用档案审计字段查看权。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "updateBy")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String updateByName;
 
     /** 更新时间。 */
     @Schema(description = "更新时间")

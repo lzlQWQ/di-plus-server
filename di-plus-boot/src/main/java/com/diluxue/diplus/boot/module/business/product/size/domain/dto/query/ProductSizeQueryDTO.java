@@ -24,7 +24,7 @@ import org.apache.commons.lang3.StringUtils;
  */
 @Data
 @EqualsAndHashCode(callSuper = true)
-@PageParam.Headers(resource = "productSize", value = {"id:", "groupId", "code", "name", "aliasName", "sizeSpec", "cupModel", "model1", "model2", "model3", "model4", "sortOrder", "disabledFlag", "createBy", "createTime", "updateBy", "updateTime"})
+@PageParam.Headers(resource = "productSize", value = {"id:", "groupId", "code", "name", "customerCode", "customerProductName", "aliasName", "sizeSpec", "cupModel", "model1", "model2", "model3", "model4", "sortOrder", "disabledFlag", "createByName:createBy", "createTime", "updateByName:updateBy", "updateTime"})
 public class ProductSizeQueryDTO extends PageParam {
 
     /** 档案资料模糊查询词。 */
@@ -70,6 +70,8 @@ public class ProductSizeQueryDTO extends PageParam {
                 Map.entry("groupId", ProductSizeEntity::getGroupId),
                 Map.entry("code", ProductSizeEntity::getCode),
                 Map.entry("name", ProductSizeEntity::getName),
+                Map.entry("customerCode", ProductSizeEntity::getCustomerCode),
+                Map.entry("customerProductName", ProductSizeEntity::getCustomerProductName),
                 Map.entry("aliasName", ProductSizeEntity::getAliasName),
                 Map.entry("sizeSpec", ProductSizeEntity::getSizeSpec),
                 Map.entry("cupModel", ProductSizeEntity::getCupModel),
@@ -79,9 +81,7 @@ public class ProductSizeQueryDTO extends PageParam {
                 Map.entry("model4", ProductSizeEntity::getModel4),
                 Map.entry("sortOrder", ProductSizeEntity::getSortOrder),
                 Map.entry("disabledFlag", ProductSizeEntity::getDisabledFlag),
-                Map.entry("createBy", ProductSizeEntity::getCreateBy),
                 Map.entry("createTime", ProductSizeEntity::getCreateTime),
-                Map.entry("updateBy", ProductSizeEntity::getUpdateBy),
                 Map.entry("updateTime", ProductSizeEntity::getUpdateTime)))
                 .orderByAsc(ProductSizeEntity::getSortOrder)
                 .orderByDesc(ProductSizeEntity::getCreateTime, ProductSizeEntity::getId);

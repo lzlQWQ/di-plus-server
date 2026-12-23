@@ -24,7 +24,7 @@ import org.apache.commons.lang3.StringUtils;
  */
 @Data
 @EqualsAndHashCode(callSuper = true)
-@PageParam.Headers(resource = "productColor", value = {"id:", "categoryId", "code", "name", "nameEn", "nameTw", "nameVi", "nameJa", "customerColorCode", "customerColorName", "imageFileId", "commonFlag", "sortOrder", "approvedFlag", "approvedBy", "approvedTime", "disabledFlag", "createBy", "createTime", "updateBy", "updateTime"})
+@PageParam.Headers(resource = "productColor", value = {"id:", "categoryId", "code", "name", "nameEn", "nameTw", "nameVi", "nameJa", "customerColorCode", "customerColorName", "imageFileId", "commonFlag", "sortOrder", "approvedFlag", "approvedByName:approvedBy", "approvedTime", "disabledFlag", "createByName:createBy", "createTime", "updateByName:updateBy", "updateTime"})
 public class ProductColorQueryDTO extends PageParam {
 
     /** 档案资料模糊查询词。 */
@@ -36,6 +36,10 @@ public class ProductColorQueryDTO extends PageParam {
     @Schema(description = "颜色分类 ID")
     @SerializeAsString
     private Long categoryId;
+
+    /** 款号带入时排除限定物料使用的颜色，不返回分类用途字段。 */
+    @Schema(description = "只取成衣可用色")
+    private Boolean garmentOnly;
 
     /** 常用色标记。 */
     @Schema(description = "常用色标记")
@@ -62,6 +66,8 @@ public class ProductColorQueryDTO extends PageParam {
         // OR 查询集中在括号内，避免绕过后续的范围条件。
         LambdaQueryWrapper<ProductColorEntity> wrapper = Wrappers.lambdaQuery(ProductColorEntity.class)
                 .eq(categoryId != null, ProductColorEntity::getCategoryId, categoryId)
+                .apply(Boolean.TRUE.equals(garmentOnly), "NOT EXISTS (SELECT 1 FROM product_color_category c"
+                        + " WHERE c.id = product_color.category_id AND c.deleted = 0 AND c.category_type = 2)")
                 .eq(commonFlag != null, ProductColorEntity::getCommonFlag, commonFlag)
                 .eq(approvedFlag != null, ProductColorEntity::getApprovedFlag, approvedFlag)
                 .eq(disabledFlag != null, ProductColorEntity::getDisabledFlag, disabledFlag)
@@ -89,12 +95,9 @@ public class ProductColorQueryDTO extends PageParam {
                 Map.entry("commonFlag", ProductColorEntity::getCommonFlag),
                 Map.entry("sortOrder", ProductColorEntity::getSortOrder),
                 Map.entry("approvedFlag", ProductColorEntity::getApprovedFlag),
-                Map.entry("approvedBy", ProductColorEntity::getApprovedBy),
                 Map.entry("approvedTime", ProductColorEntity::getApprovedTime),
                 Map.entry("disabledFlag", ProductColorEntity::getDisabledFlag),
-                Map.entry("createBy", ProductColorEntity::getCreateBy),
                 Map.entry("createTime", ProductColorEntity::getCreateTime),
-                Map.entry("updateBy", ProductColorEntity::getUpdateBy),
                 Map.entry("updateTime", ProductColorEntity::getUpdateTime)))
                 .orderByAsc(ProductColorEntity::getSortOrder)
                 .orderByDesc(ProductColorEntity::getCreateTime, ProductColorEntity::getId);

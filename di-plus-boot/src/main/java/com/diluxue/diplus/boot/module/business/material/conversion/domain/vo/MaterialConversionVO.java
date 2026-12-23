@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.material.conversion.domain.vo;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.permission.FieldResource;
@@ -16,7 +18,7 @@ import lombok.Data;
  */
 @Data
 @FieldResource(value = "materialConversion", purpose = FieldResource.Purpose.OUTPUT, name = "单位换算")
-public class MaterialConversionVO {
+public class MaterialConversionVO implements UserService.AuditRow {
 
     /** 主键。 */
     @SerializeAsString
@@ -73,7 +75,13 @@ public class MaterialConversionVO {
     @SerializeAsString
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "创建人", editable = false, order = 12)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     private Long createBy;
+
+    /** 创建人姓名，沿用档案审计字段查看权。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "createBy")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String createByName;
 
     /** 创建时间。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
@@ -84,7 +92,13 @@ public class MaterialConversionVO {
     @SerializeAsString
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "更新人", editable = false, order = 14)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     private Long updateBy;
+
+    /** 更新人姓名，沿用档案审计字段查看权。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "updateBy")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String updateByName;
 
     /** 更新时间。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)

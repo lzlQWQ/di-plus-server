@@ -64,6 +64,20 @@ public class ProductSizeUpdateDTO {
     @Size(max = 160, message = "尺码名称最多 160 字符", groups = FieldAccess.Update.class)
     private String name;
 
+    /** 客户编码。 */
+    @Schema(description = "客户编码")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 50, message = "客户编码最多 50 字符", groups = FieldAccess.Update.class)
+    private String customerCode;
+
+    /** 客户产品名称。 */
+    @Schema(description = "客户产品名称")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 100, message = "客户产品名称最多 100 字符", groups = FieldAccess.Update.class)
+    private String customerProductName;
+
     /** 尺码别名。 */
     @Schema(description = "尺码别名")
     @AuditField(policy = AuditFieldPolicy.IGNORE)

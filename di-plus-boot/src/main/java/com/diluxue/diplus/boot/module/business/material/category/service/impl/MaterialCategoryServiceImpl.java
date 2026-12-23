@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.material.category.service.impl;
 
+import jakarta.annotation.Resource;
+import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
 import com.diluxue.diplus.base.common.util.BizNoUtil;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
@@ -42,6 +44,9 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @RequiredArgsConstructor
 public class MaterialCategoryServiceImpl extends ServiceImpl<MaterialCategoryDao, MaterialCategoryEntity> implements MaterialCategoryService {
+    @Resource
+    private UserService auditUsers;
+
 
     private final FieldAccess fields;
     private final DictDataDao dictionaries;
@@ -68,7 +73,7 @@ public class MaterialCategoryServiceImpl extends ServiceImpl<MaterialCategoryDao
         // 由统一工具构造分页，并对列表与总数应用同一范围。
         Page<MaterialCategoryEntity> page = super.page(PageUtil.convert2PageQuery(query), query.toWrapper());
         // 转为受字段权限保护的视图。
-        return PageUtil.convert2PageResult(page, views(page.getRecords()));
+        return PageUtil.convert2PageResult(page, views(page.getRecords(), false));
     }
 
     /**
@@ -85,7 +90,7 @@ public class MaterialCategoryServiceImpl extends ServiceImpl<MaterialCategoryDao
         // 只记录调用者，避免记录业务搜索词。
         log.info("物料分类 - 条件列表, userId: {}", RequestUtil.getRequestUserId());
         // 完整列表用于树形导航或多行选取，不允许越过当前范围。
-        return views(super.list(query.toWrapper()));
+        return views(super.list(query.toWrapper()), false);
     }
 
     /**
@@ -107,7 +112,7 @@ public class MaterialCategoryServiceImpl extends ServiceImpl<MaterialCategoryDao
             throw failure(UserErrorCode.DATA_NOT_EXIST, "档案不存在或不可访问", id);
         }
         // 同一映射确保详情和列表遵守相同的字段限制。
-        return views(List.of(row)).get(0);
+        return views(List.of(row), true).get(0);
     }
 
     /**
@@ -118,9 +123,10 @@ public class MaterialCategoryServiceImpl extends ServiceImpl<MaterialCategoryDao
      * @param rows 当前范围内的有效档案集合
      * @return 保持原顺序的展示集合
      */
-    private List<MaterialCategoryVO> views(List<MaterialCategoryEntity> rows) {
+    private List<MaterialCategoryVO> views(List<MaterialCategoryEntity> rows, boolean detail) {
         // 使用明确登记的输出类，避免实体中的内部字段透出。
         List<MaterialCategoryVO> result = BeanUtil.copyList(rows, MaterialCategoryVO.class);
+        auditUsers.fillAuditNames(result, "materialCategory", detail);
         return result;
     }
 
@@ -137,6 +143,10 @@ public class MaterialCategoryServiceImpl extends ServiceImpl<MaterialCategoryDao
 
     /** 执行流程：整理用户文本 -> 使用业务默认值 -> 保留显式清空。 */
     private void normalize(MaterialCategoryEntity row) {
+        row.setNameEn(StringUtils.stripToNull(row.getNameEn()));
+        row.setNameTw(StringUtils.stripToNull(row.getNameTw()));
+        row.setNameVi(StringUtils.stripToNull(row.getNameVi()));
+        row.setNameJa(StringUtils.stripToNull(row.getNameJa()));
         // 统一分类编码的空白语义。
         row.setCode(StringUtils.stripToNull(row.getCode()));
         // 统一分类名称的空白语义。
@@ -199,6 +209,17 @@ public class MaterialCategoryServiceImpl extends ServiceImpl<MaterialCategoryDao
         update.set(!Objects.equals(old.getCode(), row.getCode()), MaterialCategoryEntity::getCode, row.getCode());
         // 分类名称按合并结果比较。
         update.set(!Objects.equals(old.getName(), row.getName()), MaterialCategoryEntity::getName, row.getName());
+        update.set(!Objects.equals(old.getNameEn(), row.getNameEn()), MaterialCategoryEntity::getNameEn, row.getNameEn());
+        update.set(!Objects.equals(old.getNameTw(), row.getNameTw()), MaterialCategoryEntity::getNameTw, row.getNameTw());
+        update.set(!Objects.equals(old.getNameVi(), row.getNameVi()), MaterialCategoryEntity::getNameVi, row.getNameVi());
+        update.set(!Objects.equals(old.getNameJa(), row.getNameJa()), MaterialCategoryEntity::getNameJa, row.getNameJa());
+        update.set(!Objects.equals(old.getQualifiedLine(), row.getQualifiedLine()), MaterialCategoryEntity::getQualifiedLine, row.getQualifiedLine());
+        update.set(!Objects.equals(old.getWeaveType(), row.getWeaveType()), MaterialCategoryEntity::getWeaveType, row.getWeaveType());
+        update.set(!Objects.equals(old.getInspectionMinutes(), row.getInspectionMinutes()), MaterialCategoryEntity::getInspectionMinutes, row.getInspectionMinutes());
+        update.set(!Objects.equals(old.getReadyMaterials(), row.getReadyMaterials()), MaterialCategoryEntity::getReadyMaterials, row.getReadyMaterials());
+        update.set(!Objects.equals(old.getSeasonal(), row.getSeasonal()), MaterialCategoryEntity::getSeasonal, row.getSeasonal());
+        update.set(!Objects.equals(old.getFancyShape(), row.getFancyShape()), MaterialCategoryEntity::getFancyShape, row.getFancyShape());
+        update.set(!Objects.equals(old.getSizeRuleType(), row.getSizeRuleType()), MaterialCategoryEntity::getSizeRuleType, row.getSizeRuleType());
         // 上级分类按合并结果比较。
         update.set(!Objects.equals(old.getParentId(), row.getParentId()), MaterialCategoryEntity::getParentId, row.getParentId());
         // 物料类型按合并结果比较。

@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.product.brand.service.impl;
 
+import jakarta.annotation.Resource;
+import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
 import com.diluxue.diplus.base.common.util.BizNoUtil;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
@@ -46,6 +48,9 @@ import java.util.Objects;
 @Service
 @RequiredArgsConstructor
 public class ProductBrandServiceImpl extends ServiceImpl<ProductBrandDao, ProductBrandEntity> implements ProductBrandService {
+    @Resource
+    private UserService auditUsers;
+
 
     private final FieldAccess fields;
     private final DataScopeOperations scopes;
@@ -74,7 +79,7 @@ public class ProductBrandServiceImpl extends ServiceImpl<ProductBrandDao, Produc
         // 由统一工具构造分页，并对列表与总数应用同一范围。
         Page<ProductBrandEntity> page = super.page(PageUtil.convert2PageQuery(query), scopes.query(query.toWrapper(), DataScopeTypeEnum.PRODUCT_BRAND, ProductBrandEntity::getDepartmentId));
         // 转为受字段权限保护的视图。
-        return PageUtil.convert2PageResult(page, views(page.getRecords()));
+        return PageUtil.convert2PageResult(page, views(page.getRecords(), false));
     }
 
     /**
@@ -91,7 +96,7 @@ public class ProductBrandServiceImpl extends ServiceImpl<ProductBrandDao, Produc
         // 只记录调用者，避免记录业务搜索词。
         log.info("品牌档案 - 条件列表, userId: {}", RequestUtil.getRequestUserId());
         // 完整列表用于树形导航或多行选取，不允许越过当前范围。
-        return views(super.list(scopes.query(query.toWrapper(), DataScopeTypeEnum.PRODUCT_BRAND, ProductBrandEntity::getDepartmentId)));
+        return views(super.list(scopes.query(query.toWrapper(), DataScopeTypeEnum.PRODUCT_BRAND, ProductBrandEntity::getDepartmentId)), false);
     }
 
     /**
@@ -113,7 +118,7 @@ public class ProductBrandServiceImpl extends ServiceImpl<ProductBrandDao, Produc
             throw failure(UserErrorCode.DATA_NOT_EXIST, "档案不存在或不可访问", id);
         }
         // 同一映射确保详情和列表遵守相同的字段限制。
-        return views(List.of(row)).get(0);
+        return views(List.of(row), true).get(0);
     }
 
     /**
@@ -124,9 +129,10 @@ public class ProductBrandServiceImpl extends ServiceImpl<ProductBrandDao, Produc
      * @param rows 当前范围内的有效档案集合
      * @return 保持原顺序的展示集合
      */
-    private List<ProductBrandVO> views(List<ProductBrandEntity> rows) {
+    private List<ProductBrandVO> views(List<ProductBrandEntity> rows, boolean detail) {
         // 使用明确登记的输出类，避免实体中的内部字段透出。
         List<ProductBrandVO> result = BeanUtil.copyList(rows, ProductBrandVO.class);
+        auditUsers.fillAuditNames(result, "productBrand", detail);
         return result;
     }
 
@@ -391,6 +397,7 @@ public class ProductBrandServiceImpl extends ServiceImpl<ProductBrandDao, Produc
         update.set(!Objects.equals(current.getCode(), next.getCode()), ProductBrandEntity::getCode, next.getCode());
         // 品牌名称仅在实际变化时写入。
         update.set(!Objects.equals(current.getName(), next.getName()), ProductBrandEntity::getName, next.getName());
+        update.set(!Objects.equals(current.getSortOrder(), next.getSortOrder()), ProductBrandEntity::getSortOrder, next.getSortOrder());
         // 英文名仅在实际变化时写入。
         update.set(!Objects.equals(current.getNameEn(), next.getNameEn()), ProductBrandEntity::getNameEn, next.getNameEn());
         // 繁体中文名仅在实际变化时写入。

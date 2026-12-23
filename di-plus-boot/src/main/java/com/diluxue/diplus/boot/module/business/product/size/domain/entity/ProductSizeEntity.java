@@ -43,6 +43,12 @@ public class ProductSizeEntity extends BaseEntity {
     /** 尺码名称。 */
     private String name;
 
+    /** 客户编码。 */
+    private String customerCode;
+
+    /** 客户产品名称。 */
+    private String customerProductName;
+
     /** 尺码别名。 */
     private String aliasName;
 

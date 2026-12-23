@@ -38,6 +38,9 @@ public class ProductSizeGroupEntity extends BaseEntity {
     /** 组名称。 */
     private String name;
 
+    /** 尺码组类型。 */
+    private Integer groupType;
+
     /** 排序号。 */
     private Integer sortOrder;
 

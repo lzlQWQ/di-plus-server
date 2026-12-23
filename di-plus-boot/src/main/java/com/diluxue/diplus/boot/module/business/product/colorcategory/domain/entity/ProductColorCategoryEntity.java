@@ -42,6 +42,9 @@ public class ProductColorCategoryEntity extends BaseEntity {
     /** 分类名称。 */
     private String name;
 
+    /** 分类用途。 */
+    private Integer categoryType;
+
     /** 英文名。 */
     private String nameEn;
 

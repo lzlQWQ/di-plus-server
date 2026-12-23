@@ -23,7 +23,7 @@ import org.apache.commons.lang3.StringUtils;
  */
 @Data
 @EqualsAndHashCode(callSuper = true)
-@PageParam.Headers(resource = "productSizeGroup", value = {"id:", "code", "name", "sortOrder", "disabledFlag", "createBy", "createTime", "updateBy", "updateTime"})
+@PageParam.Headers(resource = "productSizeGroup", value = {"id:", "code", "name", "groupType", "sortOrder", "disabledFlag", "createByName:createBy", "createTime", "updateByName:updateBy", "updateTime"})
 public class ProductSizeGroupQueryDTO extends PageParam {
 
     /** 档案资料模糊查询词。 */
@@ -55,11 +55,10 @@ public class ProductSizeGroupQueryDTO extends PageParam {
                 Map.entry("id", ProductSizeGroupEntity::getId),
                 Map.entry("code", ProductSizeGroupEntity::getCode),
                 Map.entry("name", ProductSizeGroupEntity::getName),
+                Map.entry("groupType", ProductSizeGroupEntity::getGroupType),
                 Map.entry("sortOrder", ProductSizeGroupEntity::getSortOrder),
                 Map.entry("disabledFlag", ProductSizeGroupEntity::getDisabledFlag),
-                Map.entry("createBy", ProductSizeGroupEntity::getCreateBy),
                 Map.entry("createTime", ProductSizeGroupEntity::getCreateTime),
-                Map.entry("updateBy", ProductSizeGroupEntity::getUpdateBy),
                 Map.entry("updateTime", ProductSizeGroupEntity::getUpdateTime)))
                 .orderByAsc(ProductSizeGroupEntity::getSortOrder)
                 .orderByDesc(ProductSizeGroupEntity::getCreateTime, ProductSizeGroupEntity::getId);

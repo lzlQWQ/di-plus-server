@@ -32,7 +32,7 @@ import org.apache.commons.lang3.StringUtils;
  */
 @Data
 @EqualsAndHashCode(callSuper = true)
-@PageParam.Headers(resource = "materialConversion", value = {"id:", "name", "purchaseUnitId", "processUnitId", "byWeight", "purchaseQty", "processQty", "remark", "disabledFlag", "createBy", "createTime", "updateBy", "updateTime"})
+@PageParam.Headers(resource = "materialConversion", value = {"id:", "name", "purchaseUnitId", "processUnitId", "byWeight", "purchaseQty", "processQty", "remark", "disabledFlag", "createByName:createBy", "createTime", "updateByName:updateBy", "updateTime"})
 public class MaterialConversionQueryDTO extends PageParam {
 
     /** 档案资料模糊查询词。 */
@@ -72,9 +72,7 @@ public class MaterialConversionQueryDTO extends PageParam {
                 Map.entry("processQty", MaterialConversionEntity::getProcessQty),
                 Map.entry("remark", MaterialConversionEntity::getRemark),
                 Map.entry("disabledFlag", MaterialConversionEntity::getDisabledFlag),
-                Map.entry("createBy", MaterialConversionEntity::getCreateBy),
                 Map.entry("createTime", MaterialConversionEntity::getCreateTime),
-                Map.entry("updateBy", MaterialConversionEntity::getUpdateBy),
                 Map.entry("updateTime", MaterialConversionEntity::getUpdateTime));
         if (term != null) {
             var visible = java.util.List.of("name", "remark").stream()

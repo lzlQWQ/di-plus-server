@@ -24,7 +24,7 @@ import org.apache.commons.lang3.StringUtils;
  */
 @Data
 @EqualsAndHashCode(callSuper = true)
-@PageParam.Headers(resource = "productColorCategory", value = {"id:", "code", "name", "nameEn", "nameTw", "nameVi", "nameJa", "threadFlag", "sortOrder", "createBy", "createTime", "updateBy", "updateTime"})
+@PageParam.Headers(resource = "productColorCategory", value = {"id:", "code", "name", "categoryType", "nameEn", "nameTw", "nameVi", "nameJa", "threadFlag", "sortOrder", "createByName:createBy", "createTime", "updateByName:updateBy", "updateTime"})
 public class ProductColorCategoryQueryDTO extends PageParam {
 
     /** 档案资料模糊查询词。 */
@@ -66,15 +66,14 @@ public class ProductColorCategoryQueryDTO extends PageParam {
                 Map.entry("id", ProductColorCategoryEntity::getId),
                 Map.entry("code", ProductColorCategoryEntity::getCode),
                 Map.entry("name", ProductColorCategoryEntity::getName),
+                Map.entry("categoryType", ProductColorCategoryEntity::getCategoryType),
                 Map.entry("nameEn", ProductColorCategoryEntity::getNameEn),
                 Map.entry("nameTw", ProductColorCategoryEntity::getNameTw),
                 Map.entry("nameVi", ProductColorCategoryEntity::getNameVi),
                 Map.entry("nameJa", ProductColorCategoryEntity::getNameJa),
                 Map.entry("threadFlag", ProductColorCategoryEntity::getThreadFlag),
                 Map.entry("sortOrder", ProductColorCategoryEntity::getSortOrder),
-                Map.entry("createBy", ProductColorCategoryEntity::getCreateBy),
                 Map.entry("createTime", ProductColorCategoryEntity::getCreateTime),
-                Map.entry("updateBy", ProductColorCategoryEntity::getUpdateBy),
                 Map.entry("updateTime", ProductColorCategoryEntity::getUpdateTime)))
                 .orderByAsc(ProductColorCategoryEntity::getSortOrder)
                 .orderByDesc(ProductColorCategoryEntity::getCreateTime, ProductColorCategoryEntity::getId);

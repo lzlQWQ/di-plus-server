@@ -23,7 +23,7 @@
     </sql>
 
     <select id="lockTarget" resultType="com.diluxue.diplus.boot.module.business.product.size.domain.entity.ProductSizeEntity">
-        SELECT t.id, t.version, t.group_id, t.code, t.auto_code, t.name, t.alias_name, t.size_spec, t.cup_model, t.model_1, t.model_2, t.model_3, t.model_4, t.sort_order, t.disabled_flag
+        SELECT t.id, t.version, t.customer_code, t.customer_product_name, t.group_id, t.code, t.auto_code, t.name, t.alias_name, t.size_spec, t.cup_model, t.model_1, t.model_2, t.model_3, t.model_4, t.sort_order, t.disabled_flag
         FROM product_size t
         WHERE t.id = #{id} AND t.deleted = 0
         <include refid="scope"/>
@@ -31,7 +31,7 @@
     </select>
 
     <select id="lockDeleted" resultType="com.diluxue.diplus.boot.module.business.product.size.domain.entity.ProductSizeEntity">
-        SELECT t.id, t.version, t.group_id, t.code, t.auto_code, t.name, t.alias_name, t.size_spec, t.cup_model, t.model_1, t.model_2, t.model_3, t.model_4, t.sort_order, t.disabled_flag
+        SELECT t.id, t.version, t.customer_code, t.customer_product_name, t.group_id, t.code, t.auto_code, t.name, t.alias_name, t.size_spec, t.cup_model, t.model_1, t.model_2, t.model_3, t.model_4, t.sort_order, t.disabled_flag
         FROM product_size t
         WHERE t.code = #{source.code} AND t.group_id = #{source.groupId} AND t.deleted = 1
         <include refid="scope"/>

@@ -26,7 +26,7 @@ import org.apache.commons.lang3.StringUtils;
  */
 @Data
 @EqualsAndHashCode(callSuper = true)
-@PageParam.Headers(resource = "materialCategory", value = {"id:", "code", "name", "parentId", "kindId", "sortOrder", "inspectionFree", "shelfLife", "remark", "disabledFlag", "createBy", "createTime", "updateBy", "updateTime"})
+@PageParam.Headers(resource = "materialCategory", value = {"id:", "code", "name", "nameEn", "nameTw", "nameVi", "nameJa", "qualifiedLine", "weaveType", "inspectionMinutes", "readyMaterials", "seasonal", "fancyShape", "sizeRuleType", "parentId", "kindId", "sortOrder", "inspectionFree", "shelfLife", "remark", "disabledFlag", "createByName:createBy", "createTime", "updateByName:updateBy", "updateTime"})
 public class MaterialCategoryQueryDTO extends PageParam {
 
     /** 档案资料模糊查询词。 */
@@ -60,6 +60,17 @@ public class MaterialCategoryQueryDTO extends PageParam {
                 Map.entry("id", MaterialCategoryEntity::getId),
                 Map.entry("code", MaterialCategoryEntity::getCode),
                 Map.entry("name", MaterialCategoryEntity::getName),
+                Map.entry("nameEn", MaterialCategoryEntity::getNameEn),
+                Map.entry("nameTw", MaterialCategoryEntity::getNameTw),
+                Map.entry("nameVi", MaterialCategoryEntity::getNameVi),
+                Map.entry("nameJa", MaterialCategoryEntity::getNameJa),
+                Map.entry("qualifiedLine", MaterialCategoryEntity::getQualifiedLine),
+                Map.entry("weaveType", MaterialCategoryEntity::getWeaveType),
+                Map.entry("inspectionMinutes", MaterialCategoryEntity::getInspectionMinutes),
+                Map.entry("readyMaterials", MaterialCategoryEntity::getReadyMaterials),
+                Map.entry("seasonal", MaterialCategoryEntity::getSeasonal),
+                Map.entry("fancyShape", MaterialCategoryEntity::getFancyShape),
+                Map.entry("sizeRuleType", MaterialCategoryEntity::getSizeRuleType),
                 Map.entry("parentId", MaterialCategoryEntity::getParentId),
                 Map.entry("kindId", MaterialCategoryEntity::getKindId),
                 Map.entry("sortOrder", MaterialCategoryEntity::getSortOrder),
@@ -67,9 +78,7 @@ public class MaterialCategoryQueryDTO extends PageParam {
                 Map.entry("shelfLife", MaterialCategoryEntity::getShelfLife),
                 Map.entry("remark", MaterialCategoryEntity::getRemark),
                 Map.entry("disabledFlag", MaterialCategoryEntity::getDisabledFlag),
-                Map.entry("createBy", MaterialCategoryEntity::getCreateBy),
                 Map.entry("createTime", MaterialCategoryEntity::getCreateTime),
-                Map.entry("updateBy", MaterialCategoryEntity::getUpdateBy),
                 Map.entry("updateTime", MaterialCategoryEntity::getUpdateTime));
         if (term != null) {
             var visible = java.util.List.of("code", "name", "remark").stream()

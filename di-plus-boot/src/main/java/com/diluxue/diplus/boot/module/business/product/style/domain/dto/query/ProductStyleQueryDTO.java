@@ -22,7 +22,7 @@ import org.apache.commons.lang3.StringUtils;
  */
 @Data
 @EqualsAndHashCode(callSuper = true)
-@PageParam.Headers(resource = "productStyle", value = {"id:", "name", "workMinutes", "remark", "createBy", "createTime", "updateBy", "updateTime"})
+@PageParam.Headers(resource = "productStyle", value = {"id:", "name", "workMinutes", "remark", "createByName:createBy", "createTime", "updateByName:updateBy", "updateTime"})
 public class ProductStyleQueryDTO extends PageParam {
 
     /** 档案资料模糊查询词。 */
@@ -49,9 +49,7 @@ public class ProductStyleQueryDTO extends PageParam {
                 Map.entry("name", ProductStyleEntity::getName),
                 Map.entry("workMinutes", ProductStyleEntity::getWorkMinutes),
                 Map.entry("remark", ProductStyleEntity::getRemark),
-                Map.entry("createBy", ProductStyleEntity::getCreateBy),
                 Map.entry("createTime", ProductStyleEntity::getCreateTime),
-                Map.entry("updateBy", ProductStyleEntity::getUpdateBy),
                 Map.entry("updateTime", ProductStyleEntity::getUpdateTime)))
                 .orderByDesc(ProductStyleEntity::getCreateTime, ProductStyleEntity::getId);
     }
