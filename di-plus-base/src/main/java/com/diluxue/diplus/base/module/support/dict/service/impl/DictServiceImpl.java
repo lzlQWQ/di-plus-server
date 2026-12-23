@@ -173,6 +173,8 @@ public class DictServiceImpl extends ServiceImpl<DictDao, DictEntity> implements
         DictEntity dictEntity = BeanUtil.copy(addDTO, DictEntity.class);
         // 为手写插入 SQL 显式生成主键，避免绕过 MyBatis-Plus 标准 insert 后主键为空。
         dictEntity.setId(snowflakeIdGenerator.nextLongId());
+        // 自定义插入会显式写入状态，创建及恢复时按默认启用处理。
+        dictEntity.setDisabledFlag(false);
         // 按字典编码写入记录，并在历史逻辑删除记录存在时恢复该记录。
         super.baseMapper.insertOrRestore(dictEntity);
         // 重新读取有效记录，确保恢复旧行时返回数据库中真实存在的主键。
