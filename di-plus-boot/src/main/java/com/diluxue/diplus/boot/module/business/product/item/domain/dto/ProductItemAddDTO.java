@@ -30,9 +30,8 @@ import lombok.Data;
 public class ProductItemAddDTO {
 
     /** 款号。 */
-    @FieldProperty(requiredOnCreate = true)
+    @FieldProperty
     @AuditField(policy = AuditFieldPolicy.IGNORE)
-    @NotBlank
     @Size(max = 64)
     private String code;
 
@@ -315,6 +314,13 @@ public class ProductItemAddDTO {
     @Digits(integer = 14, fraction = 4)
     private BigDecimal bulkPrice;
 
+    /** 款号面辅料明细，省略保留，空列表清空。 */
+    @FieldProperty
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Valid
+    @jakarta.validation.constraints.Size(max = 200)
+    private List<@NotNull ProductMaterialDTO> materials;
+
     /** 款号品牌明细。 */
     @FieldProperty
     @AuditField(policy = AuditFieldPolicy.IGNORE)
@@ -344,4 +350,27 @@ public class ProductItemAddDTO {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @Valid
     private List<@NotNull ProductSetPartUpdateDTO> parts;
+    @FieldProperty
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Valid
+    @jakarta.validation.constraints.Size(max = 500)
+    private List<ProductTechDTO.@NotNull Measurement> measurements;
+
+    @FieldProperty
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Valid
+    @jakarta.validation.constraints.Size(max = 500)
+    private List<ProductTechDTO.@NotNull Craft> crafts;
+
+    @FieldProperty
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Valid
+    @jakarta.validation.constraints.Size(max = 500)
+    private List<ProductTechDTO.@NotNull Operation> operations;
+
+    @FieldProperty
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Valid
+    @jakarta.validation.constraints.Size(max = 20)
+    private List<@NotNull String> attachments;
 }

@@ -332,6 +332,13 @@ public class ProductItemUpdateDTO {
     @NotNull
     private Integer version;
 
+    /** 款号面辅料明细，省略保留，空列表清空。 */
+    @FieldProperty
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Valid
+    @jakarta.validation.constraints.Size(max = 200)
+    private List<@NotNull ProductMaterialDTO> materials;
+
     /** 款号品牌明细。 */
     @FieldProperty
     @AuditField(policy = AuditFieldPolicy.IGNORE)
@@ -361,4 +368,27 @@ public class ProductItemUpdateDTO {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @Valid
     private List<@NotNull ProductSetPartUpdateDTO> parts;
+    @FieldProperty
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Valid
+    @jakarta.validation.constraints.Size(max = 500)
+    private List<ProductTechDTO.@NotNull Measurement> measurements;
+
+    @FieldProperty
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Valid
+    @jakarta.validation.constraints.Size(max = 500)
+    private List<ProductTechDTO.@NotNull Craft> crafts;
+
+    @FieldProperty
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Valid
+    @jakarta.validation.constraints.Size(max = 500)
+    private List<ProductTechDTO.@NotNull Operation> operations;
+
+    @FieldProperty
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Valid
+    @jakarta.validation.constraints.Size(max = 20)
+    private List<@NotNull String> attachments;
 }

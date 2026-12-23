@@ -1,0 +1,44 @@
+package com.diluxue.diplus.boot.module.business.product.item.domain.dto;
+
+import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
+import jakarta.validation.constraints.*;
+import java.math.BigDecimal;
+import lombok.Data;
+
+/** 款号面辅料输入。只接收来源标识和款号自有信息，快照内容由服务端复制。 */
+@Data
+public class ProductMaterialDTO {
+    @SerializeAsString @Positive
+    private Long id;
+    /** 复制既有款号用料时引用原行，禁止客户端回写快照正文。 */
+    @SerializeAsString @Positive
+    private Long fromLineId;
+    @SerializeAsString @NotNull @Positive
+    private Long materialId;
+    @NotNull @PositiveOrZero
+    private Integer sourceVersion;
+    /** 每款最多一条主面料。 */
+    private Boolean primaryFlag;
+    @Size(max = 120)
+    private String usageName;
+    @Positive @Digits(integer = 12, fraction = 8)
+    private BigDecimal quantity;
+    @Size(max = 300)
+    private String remark;
+    /** 实际使用的物料规格。 */
+    @Size(max = 100)
+    private String specName;
+    /** 物料色号。 */
+    @Size(max = 160)
+    private String colorNumber;
+    /** 款色编码。 */
+    @Size(max = 80)
+    private String styleColor;
+    /** 款码编码。 */
+    @Size(max = 80)
+    private String styleSize;
+    /** 用料损耗率。 */
+    @PositiveOrZero @Digits(integer = 4, fraction = 8)
+    private BigDecimal lossRate;
+
+}

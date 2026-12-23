@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.product.item.domain.vo;
 
+import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductTechDTO;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.permission.FieldResource;
@@ -37,6 +39,11 @@ public class ProductItemVO {
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "款号", editable = true, order = 3)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private String code;
+
+    /** 由服务端发号的编码存档后只读。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "code")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Boolean autoCode;
 
     /** 款名。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "款名", editable = true, order = 4)
@@ -299,6 +306,11 @@ public class ProductItemVO {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private LocalDateTime updateTime;
 
+    /** 由本款号持有的面辅料快照。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "款号面辅料", editable = true, order = 106)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private List<ProductMaterialVO> materials;
+
     /** 款号品牌明细。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "款号品牌明细", editable = true, order = 100)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
@@ -333,4 +345,22 @@ public class ProductItemVO {
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "套装规格对照明细", editable = true, order = 106)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private List<ProductSetSkuVO> mappings;
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "尺寸表", editable = true, order = 110)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private List<ProductTechDTO.Measurement> measurements;
+
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "工艺说明", editable = true, order = 111)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private List<ProductTechDTO.Craft> crafts;
+
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "二次工艺", editable = true, order = 112)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private List<ProductTechDTO.Operation> operations;
+
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "技术附件", editable = true, order = 113)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private List<String> attachments;
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "attachments")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private List<FileVO> attachmentFiles;
 }
