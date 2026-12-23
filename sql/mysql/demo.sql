@@ -1,5 +1,5 @@
--- DI Plus 开发演示数据 | MySQL 8.4 | 先初始化或升级到 20261223.07
--- 在目标开发库选中整份脚本执行（客户端需支持 DELIMITER）。不自动执行，不修改已有记录。
+-- DI Plus 开发演示数据 | MySQL 8.4 | 基础样本最低 20261223.07，完整样本请升级到 20261223.16
+-- 在目标开发库选中整份脚本执行（客户端需支持 DELIMITER）。不自动执行。已存在的样本仅纠正未经编辑、未被使用的旧版克重示例。
 -- 使用专用 ID 段 860723000000001 至 860723000009999。冲突回滚。演示人员全部停用、无登录凭据及业务授权。
 -- 审计示例均明确标为 DEMO。缓存、心跳、安全策略、菜单和任务运行状态由系统维护。
 -- 本地文件模式随服务包提供 /private/common/di-plus-demo 样本，真实上传、下载仍走统一文件管理。
@@ -118,7 +118,7 @@ seed: BEGIN
         (860723000000204, 'DEMO-P', 'DEMO · 包装辅料', NULL, @demo_b, 5, 860723000000030, CURRENT_TIMESTAMP);
     IF NOT EXISTS (SELECT 1 FROM material_conversion WHERE deleted=0 AND purchase_unit_id IN (@demo_m,@demo_kg) AND process_unit_id IN (@demo_m,@demo_kg)) THEN
     INSERT INTO `material_conversion` (id, name, purchase_unit_id, process_unit_id, by_weight, purchase_qty, process_qty, create_by, create_time) VALUES
-        (860723000000205, 'DEMO · 克重换算', @demo_m, @demo_kg, 1, NULL, NULL, 860723000000030, CURRENT_TIMESTAMP);
+        (860723000000205, 'DEMO · 克重换算', @demo_kg, @demo_m, 1, NULL, NULL, 860723000000030, CURRENT_TIMESTAMP);
     END IF;
     SET @demo_cm=(SELECT d.id FROM dict_data d JOIN dict t ON t.id=d.dict_id WHERE t.dict_code='product_unit' AND t.deleted=0 AND d.deleted=0 AND d.disabled_flag=0 AND d.data_value='厘米');
     IF NOT EXISTS (SELECT 1 FROM material_conversion WHERE deleted=0 AND purchase_unit_id IN (@demo_m,@demo_cm) AND process_unit_id IN (@demo_m,@demo_cm)) THEN
@@ -395,3 +395,19 @@ END$$
 DELIMITER ;
 CALL di_plus_seed_variants_14();
 DROP PROCEDURE di_plus_seed_variants_14;
+
+-- 仅纠正从未编辑、未被物料使用的旧版克重示例。重复执行不改动已修正数据。
+UPDATE material_conversion AS sample
+JOIN dict_data AS metre ON metre.id = sample.purchase_unit_id AND metre.data_value = '米' AND metre.deleted = 0
+JOIN dict_data AS kg ON kg.id = sample.process_unit_id AND kg.data_value = '公斤' AND kg.deleted = 0
+JOIN dict AS units ON units.id = metre.dict_id AND units.id = kg.dict_id AND units.dict_code = 'product_unit' AND units.deleted = 0
+LEFT JOIN material_conversion AS other_rule ON other_rule.purchase_unit_id = kg.id
+    AND other_rule.process_unit_id = metre.id AND other_rule.deleted = 0
+SET sample.purchase_unit_id = kg.id, sample.process_unit_id = metre.id,
+    sample.version = sample.version + 1, sample.update_time = CURRENT_TIMESTAMP
+WHERE sample.id = 860723000000205 AND sample.name = 'DEMO · 克重换算' AND sample.create_by = 860723000000030
+  AND sample.version = 0 AND sample.update_time IS NULL AND sample.update_by = 0
+  AND sample.by_weight = 1 AND sample.purchase_qty IS NULL AND sample.process_qty IS NULL
+  AND sample.deleted = 0 AND sample.disabled_flag = 0 AND other_rule.id IS NULL
+  AND NOT EXISTS (SELECT 1 FROM material_item WHERE deleted = 0 AND purchase_unit_id IN (metre.id, kg.id)
+                  AND process_unit_id IN (metre.id, kg.id) AND purchase_unit_id <> process_unit_id);
