@@ -14,13 +14,67 @@
         <result column="change_detail" property="changeDetail" typeHandler="com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler"/>
     </resultMap>
 
-    <select id="selectRecord"
-            resultMap="dataChangeLogVoMap">
-        SELECT <include refid="dataChangeLogColumns"/>
-        FROM data_change_log
-        WHERE business_type = #{dataType}
-          AND target_data_id = #{dataId}
-          AND deleted = 0
+    <!-- 日志分页、统计、导出与详情统一限制到可查询的主款。内建款不通过日志绕过套装归属。 -->
+    <sql id="visibleProduct">
+        EXISTS (SELECT 1 FROM product_item p WHERE p.id = data_change_log.target_data_id
+                AND p.deleted = 0 AND p.owner_set_id IS NULL
+        <choose>
+            <when test="scope != null and scope.kind != null and scope.kind.name() == 'ALL'"/>
+            <when test="scope != null and scope.kind != null and scope.kind.name() == 'SELF' and scope.userId != null">
+                AND p.create_by = #{scope.userId}
+            </when>
+            <when test="scope != null and scope.kind != null and scope.departmentIds != null and !scope.departmentIds.isEmpty()
+                and (scope.kind.name() == 'DEPARTMENTS' or (scope.kind.name() == 'SELF_OR_DEPARTMENTS' and scope.userId != null))">
+                AND (p.department_id IN
+                <foreach collection="scope.departmentIds" item="dep" open="(" close=")" separator=",">#{dep}</foreach>
+                <if test="scope.kind.name() == 'SELF_OR_DEPARTMENTS'">OR p.create_by = #{scope.userId}</if>)
+            </when>
+            <otherwise>AND 1 = 0</otherwise>
+        </choose>
+        )
+    </sql>
+
+    <select id="canReadItem" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM data_change_log WHERE id = #{id} AND deleted = 0
+            AND <include refid="visibleProduct"/>)
+    </select>
+
+    <!-- 软删除后保留变更记录，继续按原部门和创建人授权。 -->
+    <sql id="visibleMaterial">
+        (EXISTS (SELECT 1 FROM material_item p WHERE p.id = data_change_log.target_data_id AND p.accessory_flag = 0
+        <choose>
+            <when test="materialScope != null and materialScope.kind != null and materialScope.kind.name() == 'ALL'"/>
+            <when test="materialScope != null and materialScope.kind != null and materialScope.kind.name() == 'SELF' and materialScope.userId != null">
+                AND p.create_by = #{materialScope.userId}
+            </when>
+            <when test="materialScope != null and materialScope.kind != null and materialScope.departmentIds != null and !materialScope.departmentIds.isEmpty()
+                and (materialScope.kind.name() == 'DEPARTMENTS' or (materialScope.kind.name() == 'SELF_OR_DEPARTMENTS' and materialScope.userId != null))">
+                AND (p.department_id IN
+                <foreach collection="materialScope.departmentIds" item="dep" open="(" close=")" separator=",">#{dep}</foreach>
+                <if test="materialScope.kind.name() == 'SELF_OR_DEPARTMENTS'">OR p.create_by = #{materialScope.userId}</if>)
+            </when>
+            <otherwise>AND 1 = 0</otherwise>
+        </choose>
+        ) OR EXISTS (SELECT 1 FROM material_item p WHERE p.id = data_change_log.target_data_id AND p.accessory_flag = 1
+        <choose>
+            <when test="accessoryScope != null and accessoryScope.kind != null and accessoryScope.kind.name() == 'ALL'"/>
+            <when test="accessoryScope != null and accessoryScope.kind != null and accessoryScope.kind.name() == 'SELF' and accessoryScope.userId != null">
+                AND p.create_by = #{accessoryScope.userId}
+            </when>
+            <when test="accessoryScope != null and accessoryScope.kind != null and accessoryScope.departmentIds != null and !accessoryScope.departmentIds.isEmpty()
+                and (accessoryScope.kind.name() == 'DEPARTMENTS' or (accessoryScope.kind.name() == 'SELF_OR_DEPARTMENTS' and accessoryScope.userId != null))">
+                AND (p.department_id IN
+                <foreach collection="accessoryScope.departmentIds" item="dep" open="(" close=")" separator=",">#{dep}</foreach>
+                <if test="accessoryScope.kind.name() == 'SELF_OR_DEPARTMENTS'">OR p.create_by = #{accessoryScope.userId}</if>)
+            </when>
+            <otherwise>AND 1 = 0</otherwise>
+        </choose>
+        ))
+    </sql>
+
+    <select id="canReadMaterial" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM data_change_log WHERE id = #{id} AND deleted = 0
+            AND <include refid="visibleMaterial"/>)
     </select>
 
     <!-- 表头字段仅映射至本查询内的静态列。筛选和排序使用同一份映射。 -->
@@ -41,6 +95,10 @@
         SELECT <include refid="dataChangeLogColumns"/> FROM data_change_log
         <where>
             deleted = 0
+            <bind name="itemType" value="@com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum@PRODUCT_ITEM_VALUE"/>
+            AND (business_type != #{itemType} OR <include refid="visibleProduct"/>)
+            <bind name="materialType" value="@com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum@MATERIAL_ITEM_VALUE"/>
+            AND (business_type != #{materialType} OR <include refid="visibleMaterial"/>)
             <if test="query.businessType != null">
                 AND business_type = #{query.businessType}
             </if>

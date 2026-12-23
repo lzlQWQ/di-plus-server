@@ -110,7 +110,7 @@ public class DataChangeAuditAspect {
         DataChangeAuditEventCommand event = new DataChangeAuditEventCommand(context, targetDataId,
                 annotation.businessType(), annotation.action().getValue(), AuditChangeSourceTypeEnum.HUMAN.getValue(),
                 targetName, annotation.operation(), null, null, null, null, changeSummary, fields,
-                beforeData, afterData, null);
+                storedSnapshot(beforeData), storedSnapshot(afterData), null);
         publishAfterCommit(event);
         return result;
     }
@@ -121,7 +121,12 @@ public class DataChangeAuditAspect {
 
     private String sanitizeSnapshot(Object snapshot) {
         return snapshot == null ? null
-                : sanitizer.sanitize(snapshot, AuditSanitizationMode.DATA_CHANGE, 20_000).value();
+                : sanitizer.sanitize(snapshot, AuditSanitizationMode.DATA_CHANGE, Integer.MAX_VALUE).value();
+    }
+
+    /** 用完整的脱敏 JSON 计算差异。超过原快照存储上限时仅保留结构化变更，避免截断 JSON。 */
+    private String storedSnapshot(String json) {
+        return json != null && json.length() > 20_000 ? null : json;
     }
 
     /**

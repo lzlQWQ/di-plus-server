@@ -1,5 +1,7 @@
 package com.diluxue.diplus.base.module.support.datachangelog.service.impl;
 
+import com.diluxue.diplus.base.module.support.datachangelog.aop.MaterialItemAuditAccess;
+import com.diluxue.diplus.base.module.support.datachangelog.aop.ProductItemAuditAccess;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -66,6 +68,12 @@ public class DataChangeLogServiceImpl extends ServiceImpl<DataChangeLogDao, Data
 
     @Resource
     private AuditEventPublisher auditEventPublisher;
+
+    @Resource
+    private ProductItemAuditAccess productItemAudit;
+
+    @Resource
+    private MaterialItemAuditAccess materialItemAudit;
 
     @Resource
     private AuditContentSanitizer auditContentSanitizer;
@@ -375,7 +383,7 @@ public class DataChangeLogServiceImpl extends ServiceImpl<DataChangeLogDao, Data
         fillDefaultDate(queryDTO);
         validateDateRange(queryDTO);
         Page<?> page = PageUtil.convert2PageQuery(queryDTO);
-        List<DataChangeLogVO> rawList = super.baseMapper.queryPage(page, queryDTO);
+        List<DataChangeLogVO> rawList = super.baseMapper.queryPage(page, queryDTO, productItemAudit.readScope(), materialItemAudit.readScope(), materialItemAudit.accessoryScope());
         List<DataChangeLogVO> list = sanitizeList(rawList);
         return PageUtil.convert2PageResult(page, list);
     }
@@ -393,6 +401,20 @@ public class DataChangeLogServiceImpl extends ServiceImpl<DataChangeLogDao, Data
             BusinessException exception = new BusinessException(UserErrorCode.DATA_NOT_EXIST);
             log.error("#数据变更日志 - #查询详情目标不存在, #id: {}", id, exception);
             throw exception;
+        }
+        if (DataChangeLogBusinessTypeEnum.PRODUCT_ITEM.equalsValue(result.getBusinessType())) {
+            if (!super.baseMapper.canReadItem(id, productItemAudit.readScope())) {
+                throw new BusinessException(UserErrorCode.DATA_NOT_EXIST);
+            }
+            productItemAudit.filter(result);
+            return result;
+        }
+        if (DataChangeLogBusinessTypeEnum.MATERIAL_ITEM.equalsValue(result.getBusinessType())) {
+            if (!super.baseMapper.canReadMaterial(id, materialItemAudit.readScope(), materialItemAudit.accessoryScope())) {
+                throw new BusinessException(UserErrorCode.DATA_NOT_EXIST);
+            }
+            materialItemAudit.filter(result);
+            return result;
         }
         if (!includeRaw) {
             result.setBeforeData(null);
@@ -442,7 +464,7 @@ public class DataChangeLogServiceImpl extends ServiceImpl<DataChangeLogDao, Data
         fillDefaultDate(queryDTO);
         validateDateRange(queryDTO);
         PageUtil.validateHeaders(queryDTO);
-        List<DataChangeLogVO> rawList = super.baseMapper.queryExport(queryDTO);
+        List<DataChangeLogVO> rawList = super.baseMapper.queryExport(queryDTO, productItemAudit.readScope(), materialItemAudit.readScope(), materialItemAudit.accessoryScope());
         List<DataChangeLogVO> list = sanitizeList(rawList);
         int exportCount = list.size();
         if (exportCount > MAX_EXPORT_SIZE) {
@@ -464,6 +486,12 @@ public class DataChangeLogServiceImpl extends ServiceImpl<DataChangeLogDao, Data
     private List<DataChangeLogVO> sanitizeList(List<DataChangeLogVO> list) {
         // 逐条剥离原始前后快照字段，仅保留摘要与结构化明细
         list.forEach(item -> {
+            if (DataChangeLogBusinessTypeEnum.PRODUCT_ITEM.equalsValue(item.getBusinessType())) {
+                productItemAudit.filter(item);
+            }
+            if (DataChangeLogBusinessTypeEnum.MATERIAL_ITEM.equalsValue(item.getBusinessType())) {
+                materialItemAudit.filter(item);
+            }
             item.setBeforeData(null);
             item.setAfterData(null);
         });

@@ -73,6 +73,23 @@ class DataChangeAuditAspectTest {
         });
         assertThat(event.beforeData()).doesNotContain("password", "secret-old");
         assertThat(event.afterData()).doesNotContain("password", "secret-new");
+
+        // 大档案跨越原始快照长度上限，前后均超限，也只应记录实际发生变化的末行。
+        published.set(null);
+        String unchanged = "长文本".repeat(10_100);
+        when(joinPoint.proceed()).thenAnswer(invocation -> {
+            state.set(Map.of("unchanged", unchanged, "risks_99", "复检", "password", "secret-new"));
+            return ResponseDTO.ok();
+        });
+        state.set(Map.of("unchanged", unchanged, "risks_99", "初检", "password", "secret-old"));
+        aspect.audit(joinPoint, method.getAnnotation(DataChangeAudit.class));
+        assertThat(published.get().fields()).singleElement().satisfies(field -> {
+            assertThat(field.getField()).isEqualTo("risks_99");
+            assertThat(field.getBefore()).isEqualTo("初检");
+            assertThat(field.getAfter()).isEqualTo("复检");
+        });
+        assertThat(published.get().beforeData()).isNull();
+        assertThat(published.get().afterData()).isNull();
     }
 
     @Test
