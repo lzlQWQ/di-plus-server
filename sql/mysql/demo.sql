@@ -1,0 +1,268 @@
+-- DI Plus 开发演示数据 | MySQL 8.4 | 先初始化或升级到 20261223.07
+-- 在目标开发库选中整份脚本执行（客户端需支持 DELIMITER）。不自动执行，不修改已有记录。
+-- 使用专用 ID 段 860723000000001 至 860723000009999。冲突回滚。演示人员全部停用、无登录凭据及业务授权。
+-- 审计示例均明确标为 DEMO。缓存、心跳、安全策略、菜单和任务运行状态由系统维护。
+-- 本地文件模式随服务包提供 /private/common/di-plus-demo 样本，真实上传、下载仍走统一文件管理。
+SET NAMES utf8mb4;
+DELIMITER $$
+CREATE PROCEDURE di_plus_seed_20261223_07()
+seed: BEGIN
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION
+    BEGIN
+        ROLLBACK;
+        RESIGNAL;
+    END;
+    START TRANSACTION;
+    IF EXISTS (SELECT 1 FROM config WHERE id=860723000000001 AND config_key='demo.archive.v7') THEN
+        COMMIT;
+        SELECT '演示数据已经导入，本次未改动' AS result;
+        LEAVE seed;
+    END IF;
+    SET @demo_m=(SELECT id FROM dict_data WHERE data_value='米' AND dict_id=(SELECT id FROM dict WHERE dict_code='product_unit' AND deleted=0) AND deleted=0);
+    SET @demo_roll=(SELECT d.id FROM dict_data d JOIN dict t ON t.id=d.dict_id WHERE t.dict_code='product_unit' AND t.deleted=0 AND d.deleted=0 AND d.disabled_flag=0 AND d.data_value='卷');
+    SET @demo_unit=(SELECT d.id FROM dict_data d JOIN dict t ON t.id=d.dict_id WHERE t.dict_code='product_unit' AND t.deleted=0 AND d.deleted=0 AND d.disabled_flag=0 AND d.data_value='件');
+    SET @demo_kg=(SELECT d.id FROM dict_data d JOIN dict t ON t.id=d.dict_id WHERE t.dict_code='product_unit' AND t.deleted=0 AND d.deleted=0 AND d.disabled_flag=0 AND d.data_value='公斤');
+    SET @demo_piece=(SELECT d.id FROM dict_data d JOIN dict t ON t.id=d.dict_id WHERE t.dict_code='product_unit' AND t.deleted=0 AND d.deleted=0 AND d.disabled_flag=0 AND d.data_value='粒');
+    SET @demo_set=(SELECT d.id FROM dict_data d JOIN dict t ON t.id=d.dict_id WHERE t.dict_code='product_unit' AND t.deleted=0 AND d.deleted=0 AND d.disabled_flag=0 AND d.data_value='套');
+    SET @demo_pack=(SELECT d.id FROM dict_data d JOIN dict t ON t.id=d.dict_id WHERE t.dict_code='product_unit' AND t.deleted=0 AND d.deleted=0 AND d.disabled_flag=0 AND d.data_value='包');
+    SET @demo_bag=(SELECT d.id FROM dict_data d JOIN dict t ON t.id=d.dict_id WHERE t.dict_code='product_unit' AND t.deleted=0 AND d.deleted=0 AND d.disabled_flag=0 AND d.data_value='个');
+    SET @demo_f=(SELECT d.id FROM dict_data d JOIN dict t ON t.id=d.dict_id WHERE t.dict_code='material_kind' AND t.deleted=0 AND d.deleted=0 AND d.disabled_flag=0 AND d.data_value='面料');
+    SET @demo_a=(SELECT d.id FROM dict_data d JOIN dict t ON t.id=d.dict_id WHERE t.dict_code='material_kind' AND t.deleted=0 AND d.deleted=0 AND d.disabled_flag=0 AND d.data_value='车缝辅料');
+    SET @demo_b=(SELECT d.id FROM dict_data d JOIN dict t ON t.id=d.dict_id WHERE t.dict_code='material_kind' AND t.deleted=0 AND d.deleted=0 AND d.disabled_flag=0 AND d.data_value='包装辅料');
+    SET @demo_year=(SELECT d.id FROM dict_data d JOIN dict t ON t.id=d.dict_id WHERE t.dict_code='material_year' AND t.deleted=0 AND d.deleted=0 AND d.disabled_flag=0 AND d.data_value='2026');
+    SET @demo_season=(SELECT d.id FROM dict_data d JOIN dict t ON t.id=d.dict_id WHERE t.dict_code='product_season' AND t.deleted=0 AND d.deleted=0 AND d.disabled_flag=0 AND d.data_value='秋季');
+    IF @demo_season IS NULL THEN
+        SET @demo_season=(SELECT MIN(d.id) FROM dict_data d JOIN dict t ON t.id=d.dict_id WHERE t.dict_code='product_season' AND d.deleted=0 AND t.deleted=0 AND d.disabled_flag=0);
+    END IF;
+    IF @demo_year IS NULL OR @demo_season IS NULL OR @demo_m IS NULL OR @demo_unit IS NULL THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='缺少基础年份、季节或计量单位，请核对字典';
+    END IF;
+
+    -- 演示组织。独立部门、岗位、用户组和不带权限的角色
+    INSERT INTO `department` (id, department_name, parent_id, sort, create_by, create_time) VALUES
+        (860723000000010, 'DEMO · 示例事业部', 0, 900, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000011, 'DEMO · 商品开发部', 860723000000010, 901, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000012, 'DEMO · 采购部', 860723000000010, 902, 860723000000030, CURRENT_TIMESTAMP);
+    INSERT INTO `position` (id, position_name, position_level, create_by, create_time) VALUES
+        (860723000000020, 'DEMO · 设计师', 'P2', 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000021, 'DEMO · 跟单员', 'P1', 860723000000030, CURRENT_TIMESTAMP);
+    INSERT INTO `user` (id, user_uid, department_id, username, password, real_name, position_id, disabled_flag, administrator_flag, remark, create_by, create_time) VALUES
+        (860723000000030, UUID(), 860723000000011, 'demo.archive.1', SHA2(UUID(),256), 'DEMO设计员', 860723000000020, 1, 0, '演示账号，禁止登录', 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000031, UUID(), 860723000000012, 'demo.archive.2', SHA2(UUID(),256), 'DEMO采购员', 860723000000021, 1, 0, '演示账号，禁止登录', 860723000000030, CURRENT_TIMESTAMP);
+    INSERT INTO `role` (id, role_name, role_code, remark, create_by, create_time) VALUES
+        (860723000000034, 'DEMO · 样衣查看员', 'DEMO_SAMPLE', '未授予任何菜单或业务数据权限', 860723000000030, CURRENT_TIMESTAMP);
+    INSERT INTO `user_group` (id, group_name, remark, sort_order, status, create_by, create_time) VALUES
+        (860723000000035, 'DEMO · 秋季开发组', '示例人员均停用', 900, 1, 860723000000030, CURRENT_TIMESTAMP);
+    INSERT INTO `user_group_member` (id, user_group_id, user_id, create_by, create_time) VALUES
+        (860723000000036, 860723000000035, 860723000000030, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000037, 860723000000035, 860723000000031, 860723000000030, CURRENT_TIMESTAMP);
+
+    -- 通用字典、品牌、分类、款式、颜色与尺码
+    SET @demo_dict=(SELECT id FROM dict WHERE dict_code='product_series' AND deleted=0);
+    INSERT INTO `dict_data` (id, dict_id, data_value, data_label, sort_order, create_by, create_time) VALUES
+        (860723000000050, @demo_dict, 'DEMO-1', 'DEMO · 秋日工装', 800, 860723000000030, CURRENT_TIMESTAMP);
+    SET @demo_dict=(SELECT id FROM dict WHERE dict_code='product_theme' AND deleted=0);
+    INSERT INTO `dict_data` (id, dict_id, data_value, data_label, sort_order, create_by, create_time) VALUES
+        (860723000000051, @demo_dict, 'DEMO-2', 'DEMO · 城市漫步', 800, 860723000000030, CURRENT_TIMESTAMP);
+    SET @demo_dict=(SELECT id FROM dict WHERE dict_code='product_gender' AND deleted=0);
+    INSERT INTO `dict_data` (id, dict_id, data_value, data_label, sort_order, create_by, create_time) VALUES
+        (860723000000052, @demo_dict, 'DEMO-3', 'DEMO · 中性', 800, 860723000000030, CURRENT_TIMESTAMP);
+    SET @demo_dict=(SELECT id FROM dict WHERE dict_code='product_wave' AND deleted=0);
+    INSERT INTO `dict_data` (id, dict_id, data_value, data_label, sort_order, create_by, create_time) VALUES
+        (860723000000053, @demo_dict, 'DEMO-4', 'DEMO · 初秋一波', 800, 860723000000030, CURRENT_TIMESTAMP);
+    SET @demo_dict=(SELECT id FROM dict WHERE dict_code='product_fabric_series' AND deleted=0);
+    INSERT INTO `dict_data` (id, dict_id, data_value, data_label, sort_order, create_by, create_time) VALUES
+        (860723000000054, @demo_dict, 'DEMO-5', 'DEMO · 棉斜纹', 800, 860723000000030, CURRENT_TIMESTAMP);
+    SET @demo_dict=(SELECT id FROM dict WHERE dict_code='product_sample_stage' AND deleted=0);
+    INSERT INTO `dict_data` (id, dict_id, data_value, data_label, sort_order, create_by, create_time) VALUES
+        (860723000000055, @demo_dict, 'DEMO-6', 'DEMO · 确认样', 800, 860723000000030, CURRENT_TIMESTAMP);
+    INSERT INTO `product_category` (id, code, name, parent_id, sort_order, department_id, create_by, create_time) VALUES
+        (860723000000100, 'DEMO-C', 'DEMO · 工装系列', NULL, 100, 860723000000011, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000101, 'DEMO-C1', 'DEMO · 外套', 860723000000100, 101, 860723000000011, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000102, 'DEMO-C2', 'DEMO · 长裤', 860723000000100, 102, 860723000000011, 860723000000030, CURRENT_TIMESTAMP);
+    INSERT INTO `product_style` (id, name, work_minutes, remark, department_id, create_by, create_time) VALUES
+        (860723000000105, 'DEMO · 简约工装', 38.5, '明线装饰，宽松版', 860723000000011, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000106, 'DEMO · 轻户外', 45, '双贴袋', 860723000000011, 860723000000030, CURRENT_TIMESTAMP);
+    INSERT INTO `product_brand` (id, code, name, department_id, create_by, create_time) VALUES
+        (860723000000110, 'DEMO-B1', 'DEMO · 山屿', 860723000000011, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000111, 'DEMO-B2', 'DEMO · 松野', 860723000000011, 860723000000030, CURRENT_TIMESTAMP);
+    INSERT INTO `product_color_category` (id, code, name, department_id, create_by, create_time) VALUES
+        (860723000000115, 'DEMO-CC', 'DEMO · 常用色', 860723000000011, 860723000000030, CURRENT_TIMESTAMP);
+    INSERT INTO `product_color` (id, category_id, code, name, approved_flag, approved_by, approved_time, common_flag, department_id, create_by, create_time) VALUES
+        (860723000000116, 860723000000115, 'DEMO-NV', '藏青', 1, 860723000000030, CURRENT_TIMESTAMP, 1, 860723000000011, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000117, 860723000000115, 'DEMO-BR', '焦糖', 1, 860723000000030, CURRENT_TIMESTAMP, 1, 860723000000011, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000118, 860723000000115, 'DEMO-GN', '橄榄绿', 1, 860723000000030, CURRENT_TIMESTAMP, 1, 860723000000011, 860723000000030, CURRENT_TIMESTAMP);
+    INSERT INTO `product_size_group` (id, code, name, department_id, create_by, create_time) VALUES
+        (860723000000120, 'DEMO-SG', 'DEMO · 成人标准码', 860723000000011, 860723000000030, CURRENT_TIMESTAMP);
+    INSERT INTO `product_size` (id, group_id, code, name, size_spec, sort_order, department_id, create_by, create_time) VALUES
+        (860723000000121, 860723000000120, 'S', 'S', '160/84A', 1, 860723000000011, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000122, 860723000000120, 'M', 'M', '165/88A', 2, 860723000000011, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000123, 860723000000120, 'L', 'L', '170/92A', 3, 860723000000011, 860723000000030, CURRENT_TIMESTAMP);
+
+    -- 文件管理。配图与洗护资料均有本地文件实体
+    INSERT INTO `file` (id, folder_type, file_name, file_size, file_key, file_type, creator_user_type, creator_name, create_by, create_time) VALUES
+        (860723000000130, 1, '藏青工装夹克.png', 15839, 'private/common/di-plus-demo/1.png', 'png', 1, 'DEMO设计员', 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000131, 1, '焦糖工装夹克.png', 17306, 'private/common/di-plus-demo/2.png', 'png', 1, 'DEMO设计员', 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000132, 1, '橄榄绿工装裤.png', 9409, 'private/common/di-plus-demo/3.png', 'png', 1, 'DEMO设计员', 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000133, 1, '藏青棉斜纹.png', 4533, 'private/common/di-plus-demo/4.png', 'png', 1, 'DEMO设计员', 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000134, 1, '棕色棉斜纹.png', 4519, 'private/common/di-plus-demo/5.png', 'png', 1, 'DEMO设计员', 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000135, 1, '四眼树脂扣.png', 28451, 'private/common/di-plus-demo/6.png', 'png', 1, 'DEMO设计员', 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000136, 1, '洗护说明.txt', 107, 'private/common/di-plus-demo/care.txt', 'txt', 1, 'DEMO设计员', 860723000000030, CURRENT_TIMESTAMP);
+
+    -- 两类物料共用分类和单位。两种换算仅在同单位组合未建档时插入
+    INSERT INTO `material_category` (id, code, name, parent_id, kind_id, sort_order, create_by, create_time) VALUES
+        (860723000000200, 'DEMO-F', 'DEMO · 梭织面料', NULL, @demo_f, 1, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000201, 'DEMO-F1', 'DEMO · 棉布', 860723000000200, @demo_f, 2, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000202, 'DEMO-A', 'DEMO · 车缝辅料', NULL, @demo_a, 3, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000203, 'DEMO-A1', 'DEMO · 纽扣', 860723000000202, @demo_a, 4, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000204, 'DEMO-P', 'DEMO · 包装辅料', NULL, @demo_b, 5, 860723000000030, CURRENT_TIMESTAMP);
+    IF NOT EXISTS (SELECT 1 FROM material_conversion WHERE deleted=0 AND purchase_unit_id IN (@demo_m,@demo_kg) AND process_unit_id IN (@demo_m,@demo_kg)) THEN
+    INSERT INTO `material_conversion` (id, name, purchase_unit_id, process_unit_id, by_weight, purchase_qty, process_qty, create_by, create_time) VALUES
+        (860723000000205, 'DEMO · 克重换算', @demo_m, @demo_kg, 1, NULL, NULL, 860723000000030, CURRENT_TIMESTAMP);
+    END IF;
+    SET @demo_cm=(SELECT d.id FROM dict_data d JOIN dict t ON t.id=d.dict_id WHERE t.dict_code='product_unit' AND t.deleted=0 AND d.deleted=0 AND d.disabled_flag=0 AND d.data_value='厘米');
+    IF NOT EXISTS (SELECT 1 FROM material_conversion WHERE deleted=0 AND purchase_unit_id IN (@demo_m,@demo_cm) AND process_unit_id IN (@demo_m,@demo_cm)) THEN
+    INSERT INTO `material_conversion` (id, name, purchase_unit_id, process_unit_id, by_weight, purchase_qty, process_qty, create_by, create_time) VALUES
+        (860723000000206, 'DEMO · 米与厘米', @demo_m, @demo_cm, 0, 1, 100, 860723000000030, CURRENT_TIMESTAMP);
+    END IF;
+    SET @demo_dict=(SELECT id FROM dict WHERE dict_code='material_color' AND deleted=0);
+    INSERT INTO `dict_data` (id, dict_id, data_value, data_label, sort_order, create_by, create_time) VALUES
+        (860723000000210, @demo_dict, 'DEMO-01', '藏青', 100, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000211, @demo_dict, 'DEMO-02', '焦糖', 101, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000212, @demo_dict, 'DEMO-03', '橄榄绿', 102, 860723000000030, CURRENT_TIMESTAMP);
+    INSERT INTO `material_item` (id, code, name, category_id, accessory_flag, specifications, colors, purchase_unit_id, process_unit_id, composition, gram_weight, fabric_width, purchase_price, net_price, cost_price, supplier_name, supplier_code, min_order, lead_days, safety_stock, loss_rate, image_ids, attachment_ids, version, department_id, create_by, create_time) VALUES
+        (860723000000220, 'DEMO-ML-01', '全棉斜纹布', 860723000000201, 0, '["150cm","160cm"]', '["DEMO-01","DEMO-02","DEMO-03"]', @demo_m, @demo_m, '棉100%', 220, 150, 24, 21.2389, 21.6, 'DEMO · 样品供应商', 'D-0', 50, 7, 100, 3, '["860723000000133"]', '["860723000000136"]', 1, 860723000000011, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000221, 'DEMO-ML-02', '涤棉里布', 860723000000200, 0, '["145cm"]', '["DEMO-01","DEMO-02","DEMO-03"]', @demo_m, @demo_m, '涤65% 棉35%', 120, 145, 12, 10.6195, 10.8, 'DEMO · 样品供应商', 'D-1', 50, 7, 100, 3, '["860723000000134"]', NULL, 0, 860723000000011, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000222, 'DEMO-FL-01', '哑光四眼扣', 860723000000203, 1, '["15mm","20mm"]', '["DEMO-01","DEMO-02","DEMO-03"]', @demo_piece, @demo_piece, NULL, NULL, NULL, 0.35, 0.3097, 0.315, 'DEMO · 样品供应商', 'D-2', 50, 7, 100, 3, '["860723000000135"]', NULL, 0, 860723000000011, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000223, 'DEMO-FL-02', '牛皮纸包装袋', 860723000000204, 1, '["35×45cm"]', '["本色"]', @demo_bag, @demo_bag, NULL, NULL, NULL, 1.2, 1.0619, 1.08, 'DEMO · 样品供应商', 'D-3', 50, 7, 100, 3, NULL, NULL, 0, 860723000000011, 860723000000030, CURRENT_TIMESTAMP);
+    INSERT INTO `material_item_spec` (id, item_id, sort_order, name, code, remark, create_by, create_time) VALUES
+        (860723000000230, 860723000000220, 0, '150cm', 'SP1', '大货前核对', 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000231, 860723000000220, 1, '160cm', 'SP2', '大货前核对', 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000232, 860723000000221, 0, '145cm', 'SP1', '大货前核对', 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000234, 860723000000222, 0, '15mm', 'SP1', '大货前核对', 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000235, 860723000000222, 1, '20mm', 'SP2', '大货前核对', 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000236, 860723000000223, 0, '35×45cm', 'SP1', '大货前核对', 860723000000030, CURRENT_TIMESTAMP);
+    INSERT INTO `material_item_season` (id, item_id, sort_order, year_id, season_id, create_by, create_time) VALUES
+        (860723000000240, 860723000000220, 0, @demo_year, @demo_season, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000241, 860723000000221, 0, @demo_year, @demo_season, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000242, 860723000000222, 0, @demo_year, @demo_season, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000243, 860723000000223, 0, @demo_year, @demo_season, 860723000000030, CURRENT_TIMESTAMP);
+    INSERT INTO `material_item_unit` (id, item_id, sort_order, unit_id, purchase_qty, unit_qty, remark, create_by, create_time) VALUES
+        (860723000000245, 860723000000220, 0, @demo_roll, 50, 1, '标准卷长', 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000246, 860723000000222, 0, @demo_pack, 100, 1, '每包100粒', 860723000000030, CURRENT_TIMESTAMP);
+    INSERT INTO `material_item_element` (id, item_id, sort_order, level_name, name, name_en, ratio, create_by, create_time) VALUES
+        (860723000000250, 860723000000220, 0, '面层', '棉', 'Cotton', 100, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000251, 860723000000221, 0, '面层', '涤纶', 'Polyester', 65, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000252, 860723000000221, 1, '面层', '棉', 'Cotton', 35, 860723000000030, CURRENT_TIMESTAMP);
+    INSERT INTO `material_item_attribute` (id, item_id, sort_order, name, value_text, create_by, create_time) VALUES
+        (860723000000255, 860723000000220, 0, '织法', '斜纹', 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000256, 860723000000222, 0, '孔数', '四孔', 860723000000030, CURRENT_TIMESTAMP);
+    INSERT INTO `material_item_risk` (id, item_id, sort_order, risk_type, content, advice, create_by, create_time) VALUES
+        (860723000000257, 860723000000220, 0, '色差', '不同批次可能偏色', '裁剪前核对缸号', 860723000000030, CURRENT_TIMESTAMP);
+    INSERT INTO `material_item_file_note` (id, item_id, sort_order, image_flag, file_id, name, remark, create_by, create_time) VALUES
+        (860723000000258, 860723000000220, 0, 1, 860723000000133, '面料样卡', '自然光下核色', 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000259, 860723000000220, 0, 0, 860723000000136, '洗护说明', '大货水洗前确认', 860723000000030, CURRENT_TIMESTAMP);
+
+    -- 款号主档、套装、配色、尺码、价格、图档与可查询的规格条码
+    INSERT INTO `product_item` (id, code, name, category_id, style_id, unit_id, product_year, season_id, series_id, theme, gender_id, wave_id, fabric_series_id, sample_stage_id, size_group_id, tag_price, out_price, cost_price, set_flag, washing, design_no, department_id, create_by, create_time) VALUES
+        (860723000000300, 'DEMO-KH-01', '工装夹克', 860723000000101, 860723000000105, @demo_unit, 2026, @demo_season, 860723000000050, 'DEMO-2', 860723000000052, 860723000000053, 860723000000054, 860723000000055, 860723000000120, 399, 225, 132, 0, '深浅分洗，低温熨烫', 'DEMO-D01', 860723000000011, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000301, 'DEMO-KH-02', '直筒工装裤', 860723000000102, 860723000000106, @demo_unit, 2026, @demo_season, 860723000000050, 'DEMO-2', 860723000000052, 860723000000053, 860723000000054, 860723000000055, 860723000000120, 269, 158, 92, 0, '深浅分洗，低温熨烫', 'DEMO-D02', 860723000000011, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000302, 'DEMO-KH-03', '秋日工装两件套', 860723000000100, 860723000000105, @demo_set, 2026, @demo_season, 860723000000050, 'DEMO-2', 860723000000052, 860723000000053, 860723000000054, 860723000000055, 860723000000120, 599, 358, 215, 1, '深浅分洗，低温熨烫', 'DEMO-D03', 860723000000011, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000303, 'DEMO-KH-04', '短款猎装夹克', 860723000000101, 860723000000106, @demo_unit, 2026, @demo_season, 860723000000050, 'DEMO-2', 860723000000052, 860723000000053, 860723000000054, 860723000000055, 860723000000120, 359, 200, 115, 0, '深浅分洗，低温熨烫', 'DEMO-D04', 860723000000011, 860723000000030, CURRENT_TIMESTAMP);
+    INSERT INTO `product_item_brand` (id, item_id, brand_id, primary_flag, create_by, create_time) VALUES
+        (860723000000310, 860723000000300, 860723000000110, 1, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000311, 860723000000301, 860723000000110, 1, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000312, 860723000000302, 860723000000110, 1, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000313, 860723000000303, 860723000000111, 1, 860723000000030, CURRENT_TIMESTAMP);
+    INSERT INTO `product_item_image` (id, item_id, file_id, image_type, sort_order, create_by, create_time) VALUES
+        (860723000000315, 860723000000300, 860723000000130, 1, 0, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000316, 860723000000301, 860723000000132, 1, 0, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000317, 860723000000302, 860723000000130, 1, 0, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000318, 860723000000303, 860723000000131, 1, 0, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000319, 860723000000302, 860723000000132, 3, 1, 860723000000030, CURRENT_TIMESTAMP);
+    INSERT INTO `product_item_color` (id, item_id, color_id, code, name, sort_order, image_file_id, create_by, create_time) VALUES
+        (860723000000320, 860723000000300, 860723000000116, 'DEMO-NV', '藏青', 1, 860723000000130, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000321, 860723000000300, 860723000000117, 'DEMO-BR', '焦糖', 2, 860723000000131, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000323, 860723000000301, 860723000000118, 'DEMO-GN', '橄榄绿', 1, 860723000000132, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000326, 860723000000302, 860723000000116, 'DEMO-NV', '藏青', 1, 860723000000130, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000329, 860723000000303, 860723000000117, 'DEMO-BR', '焦糖', 1, 860723000000131, 860723000000030, CURRENT_TIMESTAMP);
+    INSERT INTO `product_item_size` (id, item_id, size_id, code, name, sort_order, create_by, create_time) VALUES
+        (860723000000340, 860723000000300, 860723000000121, 'S', 'S', 1, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000341, 860723000000300, 860723000000122, 'M', 'M', 2, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000342, 860723000000300, 860723000000123, 'L', 'L', 3, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000343, 860723000000301, 860723000000121, 'S', 'S', 1, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000344, 860723000000301, 860723000000122, 'M', 'M', 2, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000345, 860723000000301, 860723000000123, 'L', 'L', 3, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000346, 860723000000302, 860723000000121, 'S', 'S', 1, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000347, 860723000000302, 860723000000122, 'M', 'M', 2, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000348, 860723000000302, 860723000000123, 'L', 'L', 3, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000349, 860723000000303, 860723000000121, 'S', 'S', 1, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000350, 860723000000303, 860723000000122, 'M', 'M', 2, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000351, 860723000000303, 860723000000123, 'L', 'L', 3, 860723000000030, CURRENT_TIMESTAMP);
+    INSERT INTO `product_sku` (id, item_id, item_color_id, item_size_id, barcode, tag_price, out_price, cost_price, price_approved_flag, create_by, create_time) VALUES
+        (860723000000360, 860723000000300, 860723000000320, 860723000000340, 'DEMO-SKU-111', 399, 225, 132, 1, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000361, 860723000000300, 860723000000320, 860723000000341, 'DEMO-SKU-112', 399, 225, 132, 0, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000362, 860723000000300, 860723000000320, 860723000000342, 'DEMO-SKU-113', 399, 225, 132, 0, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000363, 860723000000300, 860723000000321, 860723000000340, 'DEMO-SKU-121', 399, 225, 132, 1, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000364, 860723000000300, 860723000000321, 860723000000341, 'DEMO-SKU-122', 399, 225, 132, 0, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000365, 860723000000300, 860723000000321, 860723000000342, 'DEMO-SKU-123', 399, 225, 132, 0, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000366, 860723000000301, 860723000000323, 860723000000343, 'DEMO-SKU-211', 269, 158, 92, 1, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000367, 860723000000301, 860723000000323, 860723000000344, 'DEMO-SKU-212', 269, 158, 92, 0, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000368, 860723000000301, 860723000000323, 860723000000345, 'DEMO-SKU-213', 269, 158, 92, 0, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000372, 860723000000302, 860723000000326, 860723000000346, 'DEMO-SKU-311', 599, 358, 215, 1, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000373, 860723000000302, 860723000000326, 860723000000347, 'DEMO-SKU-312', 599, 358, 215, 0, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000374, 860723000000302, 860723000000326, 860723000000348, 'DEMO-SKU-313', 599, 358, 215, 0, 860723000000030, CURRENT_TIMESTAMP);
+    INSERT INTO `product_set_part` (id, set_item_id, child_item_id, quantity, primary_flag, sort_order, create_by, create_time) VALUES
+        (860723000000390, 860723000000302, 860723000000300, 1, 1, 1, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000391, 860723000000302, 860723000000301, 1, 0, 2, 860723000000030, CURRENT_TIMESTAMP);
+    INSERT INTO `product_set_sku` (id, set_sku_id, part_id, child_sku_id, create_by, create_time) VALUES
+        (860723000000400, 860723000000372, 860723000000390, 860723000000360, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000401, 860723000000373, 860723000000390, 860723000000361, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000402, 860723000000374, 860723000000390, 860723000000362, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000403, 860723000000372, 860723000000391, 860723000000366, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000404, 860723000000373, 860723000000391, 860723000000367, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000405, 860723000000374, 860723000000391, 860723000000368, 860723000000030, CURRENT_TIMESTAMP);
+    INSERT INTO `product_item_material` (id, item_id, material_id, source_version, snapshot, primary_flag, sort_order, usage_name, quantity, spec_name, color_number, style_color, style_size, loss_rate, create_by, create_time) VALUES
+        (860723000000430, 860723000000300, 860723000000220, 0, '{"code":"DEMO-ML-01","name":"全棉斜纹布","accessory":false,"colors":["藏青 (DEMO-01)","焦糖 (DEMO-02)","橄榄绿 (DEMO-03)"],"specs":[{"name":"150cm","code":"SP1","remark":"大货前核对"},{"name":"160cm","code":"SP2","remark":"大货前核对"}],"purchasePrice":"22","processUnit":"米","purchaseUnit":"米","units":["50米 = 1卷"],"seasons":["2026 秋季"],"gramWeight":"220","fabricWidth":"150","composition":"棉100%"}', 1, 0, '大身', 1.2, '150cm', '藏青 (DEMO-01)', 'DEMO-NV', 'S', 3, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000431, 860723000000300, 860723000000220, 0, '{"code":"DEMO-ML-01","name":"全棉斜纹布","accessory":false,"colors":["藏青 (DEMO-01)","焦糖 (DEMO-02)","橄榄绿 (DEMO-03)"],"specs":[{"name":"150cm","code":"SP1","remark":"大货前核对"},{"name":"160cm","code":"SP2","remark":"大货前核对"}],"purchasePrice":"22","processUnit":"米","purchaseUnit":"米","units":["50米 = 1卷"],"seasons":["2026 秋季"],"gramWeight":"220","fabricWidth":"150","composition":"棉100%"}', 0, 1, '大身', 1.3, '150cm', '藏青 (DEMO-01)', 'DEMO-NV', 'M', 3, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000432, 860723000000300, 860723000000220, 0, '{"code":"DEMO-ML-01","name":"全棉斜纹布","accessory":false,"colors":["藏青 (DEMO-01)","焦糖 (DEMO-02)","橄榄绿 (DEMO-03)"],"specs":[{"name":"150cm","code":"SP1","remark":"大货前核对"},{"name":"160cm","code":"SP2","remark":"大货前核对"}],"purchasePrice":"22","processUnit":"米","purchaseUnit":"米","units":["50米 = 1卷"],"seasons":["2026 秋季"],"gramWeight":"220","fabricWidth":"150","composition":"棉100%"}', 0, 2, '大身', 1.4, '150cm', '藏青 (DEMO-01)', 'DEMO-NV', 'L', 3, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000433, 860723000000300, 860723000000222, 0, '{"code":"DEMO-FL-01","name":"哑光四眼扣","accessory":true,"colors":["藏青 (DEMO-01)","焦糖 (DEMO-02)","橄榄绿 (DEMO-03)"],"specs":[{"name":"15mm","code":"SP1","remark":"大货前核对"},{"name":"20mm","code":"SP2","remark":"大货前核对"}],"purchasePrice":"0.35","processUnit":"粒","purchaseUnit":"粒","units":["100粒 = 1包"],"seasons":["2026 秋季"]}', 0, 3, '门襟', 6, '15mm', '藏青 (DEMO-01)', 'DEMO-NV', NULL, 1, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000434, 860723000000301, 860723000000220, 1, '{"code":"DEMO-ML-01","name":"全棉斜纹布","accessory":false,"colors":["藏青 (DEMO-01)","焦糖 (DEMO-02)","橄榄绿 (DEMO-03)"],"specs":[{"name":"150cm","code":"SP1","remark":"大货前核对"},{"name":"160cm","code":"SP2","remark":"大货前核对"}],"purchasePrice":"24","processUnit":"米","purchaseUnit":"米","units":["50米 = 1卷"],"seasons":["2026 秋季"],"gramWeight":"220","fabricWidth":"150","composition":"棉100%"}', 1, 0, '裤身', 1.2, '150cm', '橄榄绿 (DEMO-03)', 'DEMO-GN', 'S', 3, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000435, 860723000000301, 860723000000220, 1, '{"code":"DEMO-ML-01","name":"全棉斜纹布","accessory":false,"colors":["藏青 (DEMO-01)","焦糖 (DEMO-02)","橄榄绿 (DEMO-03)"],"specs":[{"name":"150cm","code":"SP1","remark":"大货前核对"},{"name":"160cm","code":"SP2","remark":"大货前核对"}],"purchasePrice":"24","processUnit":"米","purchaseUnit":"米","units":["50米 = 1卷"],"seasons":["2026 秋季"],"gramWeight":"220","fabricWidth":"150","composition":"棉100%"}', 0, 1, '裤身', 1.3, '150cm', '橄榄绿 (DEMO-03)', 'DEMO-GN', 'M', 3, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000436, 860723000000301, 860723000000220, 1, '{"code":"DEMO-ML-01","name":"全棉斜纹布","accessory":false,"colors":["藏青 (DEMO-01)","焦糖 (DEMO-02)","橄榄绿 (DEMO-03)"],"specs":[{"name":"150cm","code":"SP1","remark":"大货前核对"},{"name":"160cm","code":"SP2","remark":"大货前核对"}],"purchasePrice":"24","processUnit":"米","purchaseUnit":"米","units":["50米 = 1卷"],"seasons":["2026 秋季"],"gramWeight":"220","fabricWidth":"150","composition":"棉100%"}', 0, 2, '裤身', 1.4, '150cm', '橄榄绿 (DEMO-03)', 'DEMO-GN', 'L', 3, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000437, 860723000000301, 860723000000222, 0, '{"code":"DEMO-FL-01","name":"哑光四眼扣","accessory":true,"colors":["藏青 (DEMO-01)","焦糖 (DEMO-02)","橄榄绿 (DEMO-03)"],"specs":[{"name":"15mm","code":"SP1","remark":"大货前核对"},{"name":"20mm","code":"SP2","remark":"大货前核对"}],"purchasePrice":"0.35","processUnit":"粒","purchaseUnit":"粒","units":["100粒 = 1包"],"seasons":["2026 秋季"]}', 0, 3, '门襟', 6, '15mm', '橄榄绿 (DEMO-03)', 'DEMO-GN', NULL, 1, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000438, 860723000000303, 860723000000220, 0, '{"code":"DEMO-ML-01","name":"全棉斜纹布","accessory":false,"colors":["藏青 (DEMO-01)","焦糖 (DEMO-02)","橄榄绿 (DEMO-03)"],"specs":[{"name":"150cm","code":"SP1","remark":"大货前核对"},{"name":"160cm","code":"SP2","remark":"大货前核对"}],"purchasePrice":"22","processUnit":"米","purchaseUnit":"米","units":["50米 = 1卷"],"seasons":["2026 秋季"],"gramWeight":"220","fabricWidth":"150","composition":"棉100%"}', 1, 0, '大身', 1.2, '150cm', '焦糖 (DEMO-02)', 'DEMO-BR', 'S', 3, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000439, 860723000000303, 860723000000220, 0, '{"code":"DEMO-ML-01","name":"全棉斜纹布","accessory":false,"colors":["藏青 (DEMO-01)","焦糖 (DEMO-02)","橄榄绿 (DEMO-03)"],"specs":[{"name":"150cm","code":"SP1","remark":"大货前核对"},{"name":"160cm","code":"SP2","remark":"大货前核对"}],"purchasePrice":"22","processUnit":"米","purchaseUnit":"米","units":["50米 = 1卷"],"seasons":["2026 秋季"],"gramWeight":"220","fabricWidth":"150","composition":"棉100%"}', 0, 1, '大身', 1.3, '150cm', '焦糖 (DEMO-02)', 'DEMO-BR', 'M', 3, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000440, 860723000000303, 860723000000220, 0, '{"code":"DEMO-ML-01","name":"全棉斜纹布","accessory":false,"colors":["藏青 (DEMO-01)","焦糖 (DEMO-02)","橄榄绿 (DEMO-03)"],"specs":[{"name":"150cm","code":"SP1","remark":"大货前核对"},{"name":"160cm","code":"SP2","remark":"大货前核对"}],"purchasePrice":"22","processUnit":"米","purchaseUnit":"米","units":["50米 = 1卷"],"seasons":["2026 秋季"],"gramWeight":"220","fabricWidth":"150","composition":"棉100%"}', 0, 2, '大身', 1.4, '150cm', '焦糖 (DEMO-02)', 'DEMO-BR', 'L', 3, 860723000000030, CURRENT_TIMESTAMP),
+        (860723000000441, 860723000000303, 860723000000222, 0, '{"code":"DEMO-FL-01","name":"哑光四眼扣","accessory":true,"colors":["藏青 (DEMO-01)","焦糖 (DEMO-02)","橄榄绿 (DEMO-03)"],"specs":[{"name":"15mm","code":"SP1","remark":"大货前核对"},{"name":"20mm","code":"SP2","remark":"大货前核对"}],"purchasePrice":"0.35","processUnit":"粒","purchaseUnit":"粒","units":["100粒 = 1包"],"seasons":["2026 秋季"]}', 0, 3, '门襟', 6, '15mm', '焦糖 (DEMO-02)', 'DEMO-BR', NULL, 1, 860723000000030, CURRENT_TIMESTAMP);
+    INSERT INTO `product_item_tech` (id, measurements, crafts, operations, attachments) VALUES
+        (860723000000300, '[{"position":"衣长","sizeCode":"S","length":64,"tolerance":0.5,"remark":"平铺测量"},{"position":"衣长","sizeCode":"M","length":66,"tolerance":0.5,"remark":"平铺测量"},{"position":"衣长","sizeCode":"L","length":68,"tolerance":0.5,"remark":"平铺测量"}]', '[{"position":"贴袋","instruction":"袋口两边打枣加固，明线宽0.6厘米"}]', '[{"name":"刺绣","position":"袋口","quantity":1,"remark":"按确认样对位"}]', '["860723000000136"]'),
+        (860723000000301, '[{"position":"裤长","sizeCode":"S","length":92,"tolerance":0.5,"remark":"平铺测量"},{"position":"裤长","sizeCode":"M","length":94,"tolerance":0.5,"remark":"平铺测量"},{"position":"裤长","sizeCode":"L","length":96,"tolerance":0.5,"remark":"平铺测量"}]', '[{"position":"贴袋","instruction":"袋口两边打枣加固，明线宽0.6厘米"}]', '[{"name":"刺绣","position":"袋口","quantity":1,"remark":"按确认样对位"}]', '["860723000000136"]');
+
+    -- 系统支撑的明确标记样例。只写演示账号，业务记录与真实操作可区分
+    INSERT INTO `change_log` (id, update_version, type, publish_author, public_date, content, create_by, create_time) VALUES
+        (860723000000500, 'DEMO-1.0', 2, 'DEMO开发组', CURRENT_DATE, '【DEMO】新增秋日系列，支持主面料与按款码用量', 860723000000030, CURRENT_TIMESTAMP);
+    INSERT INTO `feedback` (id, feedback_content, user_id, user_type, user_name, create_by, create_time) VALUES
+        (860723000000501, '【DEMO】建议增加不同尺码用料对比', 860723000000030, 1, 'DEMO设计员', 860723000000030, CURRENT_TIMESTAMP);
+    INSERT INTO `business_message` (id, message_channel, receiver_user_type, receiver_user_id, title, content, create_by, create_time) VALUES
+        (860723000000502, 1, 1, 860723000000030, '【DEMO】款式资料复核', '请检查秋日工装夹克分码用量。', 860723000000030, CURRENT_TIMESTAMP);
+    INSERT INTO `help_doc_catalog` (id, name, parent_id, sort, create_by, create_time) VALUES
+        (860723000000503, 'DEMO · 商品开发', 0, 900, 860723000000030, CURRENT_TIMESTAMP);
+    INSERT INTO `help_doc` (id, help_doc_catalog_id, title, content_text, content_html, sort, author, create_by, create_time) VALUES
+        (860723000000504, 860723000000503, '【DEMO】按款码维护用量', '打开工装夹克，在面辅料中核对三个尺码的单耗。', '<p>打开工装夹克，在面辅料中核对三个尺码的单耗。</p>', 900, 'DEMO设计员', 860723000000030, CURRENT_TIMESTAMP);
+    INSERT INTO `login_log` (id, user_id, user_type, user_name, login_name, occur_time, login_result, remark, create_by, create_time) VALUES
+        (860723000000505, 860723000000030, 1, 'DEMO设计员', 'demo.archive.1', CURRENT_TIMESTAMP, 0, '【DEMO】模拟停用账号拒绝登录，非真实访问', 860723000000030, CURRENT_TIMESTAMP);
+    INSERT INTO `operate_log` (id, operate_user_id, operate_user_type, operate_user_name, occur_time, module, content, success_flag, create_by, create_time) VALUES
+        (860723000000506, 860723000000030, 1, 'DEMO设计员', CURRENT_TIMESTAMP, 'DEMO · 款号档案', '【DEMO】模拟建立工装夹克', 1, 860723000000030, CURRENT_TIMESTAMP);
+    INSERT INTO `error_log` (id, user_id, user_type, user_name, occur_time, module, operation, error_type, error_level, exception_message, create_by, create_time) VALUES
+        (860723000000507, 860723000000030, 1, 'DEMO设计员', CURRENT_TIMESTAMP, 'DEMO · 导入示例', '【DEMO】模拟校验', 1, 1, '【DEMO】示例行缺少款名，未实际发生异常', 860723000000030, CURRENT_TIMESTAMP);
+    INSERT INTO `data_change_log` (id, target_data_id, business_type, target_data_name, change_action, source_type, operation, operator_user_id, operator_user_name, operator_user_type, occur_time, before_data, after_data, create_by, create_time) VALUES
+        (860723000000508, 860723000000220, 201, 'DEMO-ML-01', 2, 2, '【DEMO】采购价变更示例', 860723000000030, 'DEMO设计员', 1, CURRENT_TIMESTAMP, '{"code":"DEMO-ML-01","purchasePrice":"22"}', '{"code":"DEMO-ML-01","purchasePrice":"24"}', 860723000000030, CURRENT_TIMESTAMP);
+    INSERT INTO `config` (id, config_name, config_key, config_value, remark, create_by, create_time) VALUES
+        (860723000000001, 'DEMO · 样本版本', 'demo.archive.v7', '20261223.07', '仅用于跳过已导入的示例，不参与系统配置', 860723000000030, CURRENT_TIMESTAMP);
+    COMMIT;
+    SELECT '已导入演示档案，搜索 DEMO 或工装查看' AS result;
+END$$
+DELIMITER ;
+CALL di_plus_seed_20261223_07();
+DROP PROCEDURE di_plus_seed_20261223_07;

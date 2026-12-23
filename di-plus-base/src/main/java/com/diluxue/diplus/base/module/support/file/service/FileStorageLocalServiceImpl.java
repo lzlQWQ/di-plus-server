@@ -177,7 +177,12 @@ public class FileStorageLocalServiceImpl implements IFileStorageService {
         File localFile = new File(filePath);
         InputStream in = null;
         try {
-            in = Files.newInputStream(localFile.toPath());
+            // 演示文件与真实附件共用文件记录和下载接口，仅在本地存储中提供固定样本。
+            if (!localFile.exists() && fileKey.matches("private/common/di-plus-demo/([1-6]\\.png|care\\.txt)")) {
+                in = new org.springframework.core.io.ClassPathResource("demo-files/" + fileKey).getInputStream();
+            } else {
+                in = Files.newInputStream(localFile.toPath());
+            }
             // 输入流转换为字节流
             byte[] buffer = FileCopyUtils.copyToByteArray(in);
             FileDownloadVO fileDownloadVO = new FileDownloadVO();
@@ -185,7 +190,7 @@ public class FileStorageLocalServiceImpl implements IFileStorageService {
 
             FileMetadataVO fileMetadataDTO = new FileMetadataVO();
             fileMetadataDTO.setFileName(localFile.getName());
-            fileMetadataDTO.setFileSize(localFile.length());
+            fileMetadataDTO.setFileSize((long) buffer.length);
             fileMetadataDTO.setFileFormat(FilenameUtils.getExtension(localFile.getName()));
             fileDownloadVO.setMetadata(fileMetadataDTO);
 
