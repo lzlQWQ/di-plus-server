@@ -48,4 +48,8 @@
             </if>
         </where>
     </select>
+    <select id="lockActiveLabel" resultType="string">
+        SELECT v.data_label FROM dict_data v JOIN dict d ON d.id=v.dict_id AND d.deleted=0 AND d.disabled_flag=0
+        WHERE v.id=#{id} AND d.dict_code=#{code} AND v.deleted=0 AND v.disabled_flag=0 FOR SHARE
+    </select>
 </mapper>
