@@ -27,7 +27,7 @@ import org.apache.commons.lang3.StringUtils;
  */
 @Data
 @EqualsAndHashCode(callSuper = true)
-@PageParam.Headers(resource = "materialItem", value = {"id:", "code", "imageIds", "name", "categoryId", "specifications", "colors", "composition", "gramWeight", "fabricWidth", "shrinkWarp", "shrinkWeft", "lossRate", "purchaseUnitId", "processUnitId", "supplierName", "supplierCode", "costPrice", "purchasePrice", "netPrice", "minOrder", "leadDays", "safetyStock", "attachmentIds", "remark", "disabledFlag", "createBy", "createTime", "updateBy", "updateTime"})
+@PageParam.Headers(resource = "materialItem", value = {"id:", "code", "imageIds", "name", "categoryId", "specifications", "colors", "composition", "gramWeight", "fabricWidth", "shrinkWarp", "shrinkWeft", "lossRate", "purchaseUnitId", "processUnitId", "supplierName", "supplierCode", "costPrice", "purchasePrice", "netPrice", "minOrder", "leadDays", "safetyStock", "attachmentIds", "remark", "disabledFlag", "createByName:createBy", "createTime", "updateByName:updateBy", "updateTime"})
 public class MaterialItemQueryDTO extends PageParam {
 
     /** 档案资料模糊查询词。 */
@@ -54,7 +54,11 @@ public class MaterialItemQueryDTO extends PageParam {
      *
      * @return 尚未附加数据范围的查询条件
      */
-    public LambdaQueryWrapper<MaterialItemEntity> toWrapper() {
+    public LambdaQueryWrapper<MaterialItemEntity> toWrapper(boolean supplierVisible) {
+        if (!supplierVisible && ((getHeaderSort() != null && "supplierName".equals(getHeaderSort().getField()))
+                || (getHeaderFilters() != null && getHeaderFilters().stream().anyMatch(f -> "supplierName".equals(f.getField()))))) {
+            throw new BusinessException(UserErrorCode.NO_PERMISSION);
+        }
         // 避免空查询构造无意义的全列模糊搜索。
         String term = StringUtils.stripToNull(keyword);
         // 精确筛选与表头使用同一查看权限，禁止通过计数判断隐藏字段。
@@ -97,16 +101,20 @@ public class MaterialItemQueryDTO extends PageParam {
                 Map.entry("attachmentIds", MaterialItemEntity::getAttachmentIds),
                 Map.entry("remark", MaterialItemEntity::getRemark),
                 Map.entry("disabledFlag", MaterialItemEntity::getDisabledFlag),
-                Map.entry("createBy", MaterialItemEntity::getCreateBy),
                 Map.entry("createTime", MaterialItemEntity::getCreateTime),
-                Map.entry("updateBy", MaterialItemEntity::getUpdateBy),
                 Map.entry("updateTime", MaterialItemEntity::getUpdateTime));
         if (term != null) {
             var visible = java.util.List.of("code", "name", "composition", "supplierName", "supplierCode", "remark").stream()
+                    .filter(key -> supplierVisible || !"supplierName".equals(key))
                     .filter(key -> fields.canView("materialItem", key)).map(columns::get).toList();
             // 没有可搜索字段时返回空集，避免空条件退化成全量查询。
-            if (visible.isEmpty()) wrapper.isNull(MaterialItemEntity::getId);
-            else wrapper.and(group -> visible.forEach(column -> group.or().like(column, term)));
+            if (visible.isEmpty() && !fields.canView("materialItem", "supplierName")) wrapper.isNull(MaterialItemEntity::getId);
+            else wrapper.and(group -> {
+                visible.forEach(column -> group.or().like(column, term));
+                if (!supplierVisible && fields.canView("materialItem", "supplierName")) {
+                    group.or(manual -> manual.isNull(MaterialItemEntity::getSupplierId).like(MaterialItemEntity::getSupplierName, term));
+                }
+            });
         }
         // 图片按是否关联文件筛选，不对 JSON 文件编号执行模糊查询。
         PageUtil.validateHeaders(this);

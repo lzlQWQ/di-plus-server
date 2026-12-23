@@ -1,5 +1,9 @@
 package com.diluxue.diplus.boot.module.business.material.item.service.impl;
 
+import com.diluxue.diplus.boot.module.business.partner.archive.constant.PartnerArchiveEnum;
+import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerArchiveService;
+import jakarta.annotation.Resource;
+import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
 import java.math.BigDecimal;
 import com.diluxue.diplus.base.common.auth.StpAdminUtil;
@@ -64,7 +68,12 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @RequiredArgsConstructor
 public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, MaterialItemEntity> implements MaterialItemService {
+    @Resource
+    private UserService auditUsers;
 
+
+    @Resource
+    private PartnerArchiveService partnerArchives;
     private final FieldAccess fields;
     private final MaterialItemDetails details;
     private final ObjectProvider<MaterialItemService> audited;
@@ -94,7 +103,7 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
         // 当前业务不支持自定义排序。
         query.setSortItemList(null);
         // 由统一工具构造分页，并对列表与总数应用同一范围。
-        Page<MaterialItemEntity> page = super.page(PageUtil.convert2PageQuery(query), scopes.query(query.toWrapper().eq(MaterialItemEntity::getAccessoryFlag, MaterialArchive.current().accessory()), MaterialArchive.current().scope, MaterialItemEntity::getDepartmentId));
+        Page<MaterialItemEntity> page = super.page(PageUtil.convert2PageQuery(query), scopes.query(query.toWrapper(partnerArchives.canReference(PartnerArchiveEnum.SUPPLIER)).eq(MaterialItemEntity::getAccessoryFlag, MaterialArchive.current().accessory()), MaterialArchive.current().scope, MaterialItemEntity::getDepartmentId));
         // 转为受字段权限保护的视图。
         return PageUtil.convert2PageResult(page, views(page.getRecords(), false));
     }
@@ -141,6 +150,8 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
     private List<MaterialItemVO> views(List<MaterialItemEntity> rows, boolean detail) {
         // 使用明确登记的输出类，避免实体中的内部字段透出。
         List<MaterialItemVO> result = BeanUtil.copyList(rows, MaterialItemVO.class);
+        protectSuppliers(result);
+        auditUsers.fillAuditNames(result, "materialItem", detail);
         // 文件权限与主记录统一裁剪。
         attach(result, detail);
         return result;
@@ -218,6 +229,7 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
         if (input instanceof MaterialItemImporter.Prepared ready) row.setDisabledFlag(ready.disabled());
         row.setDepartmentId(creationDepartment(resolver.resolve(MaterialArchive.current().scope)));
         normalize(row);
+        resolveSupplier(row, null);
         validate(row, null, true);
         var data = BeanUtil.copy(input, MaterialItemUpdateDTO.class);
         details.prepare(data, row, null);
@@ -246,6 +258,7 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
         var merged = fields.merge(original, input);
         var row = BeanUtil.copy(merged, MaterialItemEntity.class);
         normalize(row);
+        resolveSupplier(row, old);
         validate(row, old, false);
         details.prepare(merged, row, original);
         // 只更新改变的列，包括显式清空。
@@ -287,6 +300,7 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
         // 工艺单位按合并结果比较。
         update.set(!Objects.equals(old.getProcessUnitId(), row.getProcessUnitId()), MaterialItemEntity::getProcessUnitId, row.getProcessUnitId());
         // 供应商按合并结果比较。
+        update.set(!Objects.equals(old.getSupplierId(), row.getSupplierId()), MaterialItemEntity::getSupplierId, row.getSupplierId());
         update.set(!Objects.equals(old.getSupplierName(), row.getSupplierName()), MaterialItemEntity::getSupplierName, row.getSupplierName());
         // 供应商料号按合并结果比较。
         update.set(!Objects.equals(old.getSupplierCode(), row.getSupplierCode()), MaterialItemEntity::getSupplierCode, row.getSupplierCode());
@@ -502,8 +516,9 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
     @Transactional(readOnly = true)
     public List<MaterialItemVO> exportRows(MaterialItemQueryDTO query) {
         PageUtil.validateHeaders(query);
-        var rows = super.list(scopes.query(query.toWrapper().eq(MaterialItemEntity::getAccessoryFlag, MaterialArchive.current().accessory()), MaterialArchive.current().scope, MaterialItemEntity::getDepartmentId));
+        var rows = super.list(scopes.query(query.toWrapper(partnerArchives.canReference(PartnerArchiveEnum.SUPPLIER)).eq(MaterialItemEntity::getAccessoryFlag, MaterialArchive.current().accessory()), MaterialArchive.current().scope, MaterialItemEntity::getDepartmentId));
         var result = BeanUtil.copyList(rows, MaterialItemVO.class);
+        protectSuppliers(result);
         for (int pos = 0; pos < result.size(); pos += 500) {
             details.fillAll(result.subList(pos, Math.min(pos + 500, result.size())));
         }
@@ -538,5 +553,30 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
     static BigDecimal convert(BigDecimal amount, Ratio from, Ratio to) {
         return amount.multiply(from.purchase()).multiply(to.process())
                 .divide(from.process().multiply(to.purchase()), 8, java.math.RoundingMode.HALF_UP);
+    }
+
+    /** 手填历史名称由物料字段单独授权，已绑定档案的名称快照还需供应商查询和名称权。 */
+    private void protectSuppliers(List<MaterialItemVO> rows) {
+        if (rows.stream().noneMatch(row -> row.getSupplierId() != null)) return;
+        if (fields.canView("materialItem", "supplierName") && partnerArchives.canReference(PartnerArchiveEnum.SUPPLIER)) return;
+        for (var row : rows) {
+            if (row.getSupplierId() != null) {
+                row.setSupplierName(null);
+                row.setSupplierId(null);
+            }
+        }
+    }
+
+    /** 绑定时用服务端名称，未动关联保留快照，解除关联同样校验权限。 */
+    private void resolveSupplier(MaterialItemEntity row, MaterialItemEntity old) {
+        Long previous = old == null ? null : old.getSupplierId();
+        if (previous == null && row.getSupplierId() == null) return;
+        if (Objects.equals(previous, row.getSupplierId()) && Objects.equals(old.getSupplierName(), row.getSupplierName())) return;
+        if (!partnerArchives.canReference(PartnerArchiveEnum.SUPPLIER)) {
+            throw new BusinessException(UserErrorCode.NO_PERMISSION);
+        }
+        if (row.getSupplierId() != null) {
+            row.setSupplierName(partnerArchives.referenceName(PartnerArchiveEnum.SUPPLIER, row.getSupplierId()));
+        }
     }
 }

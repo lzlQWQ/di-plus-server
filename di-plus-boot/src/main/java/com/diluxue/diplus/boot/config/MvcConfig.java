@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.config;
 
+import com.diluxue.diplus.boot.module.business.material.item.domain.bo.MaterialItemParts;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemExcelVO;
 import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
 import com.diluxue.diplus.boot.module.business.material.item.domain.vo.MaterialItemExcelVO;
@@ -142,6 +143,8 @@ public class MvcConfig implements WebMvcConfigurer {
                 MaterialCategoryVO.class,
                 MaterialConversionVO.class,
                 MaterialItemVO.class,
+                MaterialItemParts.SpecView.class,
+                MaterialItemParts.UnitView.class,
                 MaterialItemExcelVO.class,
                 ProductBrandVO.class,
                 MaterialCategoryAddDTO.class,

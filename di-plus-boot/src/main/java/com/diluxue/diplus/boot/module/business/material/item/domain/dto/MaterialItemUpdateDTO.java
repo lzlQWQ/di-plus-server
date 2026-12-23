@@ -165,6 +165,12 @@ public class MaterialItemUpdateDTO {
     @Positive(message = "请检查工艺单位", groups = FieldAccess.Update.class)
     private Long processUnitId;
 
+    /** 关联供应商，未关联时保留手填名称。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "supplierName")
+    @SerializeAsString
+    private Long supplierId;
+
     /** 供应商。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP)

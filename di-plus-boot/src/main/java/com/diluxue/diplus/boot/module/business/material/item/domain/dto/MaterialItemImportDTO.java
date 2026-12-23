@@ -65,4 +65,6 @@ public class MaterialItemImportDTO {
     private String remark;
     /** 状态。 */
     private String disabledFlag;
+    /** 关联供应商，旧模板不要求。 */
+    private String supplierId;
 }

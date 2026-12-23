@@ -31,15 +31,15 @@ class MaterialItemQueryDTOTest {
         try (var ignored = fields.activate()) {
             var query = new MaterialItemQueryDTO();
             query.setKeyword("布料");
-            assertTrue(query.toWrapper().getSqlSegment().contains("IS NULL"));
+            assertTrue(query.toWrapper(false).getSqlSegment().contains("IS NULL"));
             // 未展示的供应商与备注不能通过查询结果探测。
             doReturn(true).when(fields).canView("materialItem", "name");
-            String sql = query.toWrapper().getSqlSegment();
+            String sql = query.toWrapper(false).getSqlSegment();
             assertTrue(sql.contains("name LIKE"));
             assertFalse(sql.contains("supplier"));
             assertFalse(sql.contains("remark"));
             query.setHasImage(true);
-            assertThrows(BusinessException.class, query::toWrapper);
+            assertThrows(BusinessException.class, () -> query.toWrapper(false));
         }
     }
 }

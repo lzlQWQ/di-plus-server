@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.material.item.audit;
 
+import com.diluxue.diplus.boot.module.business.partner.archive.constant.PartnerArchiveEnum;
+import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerArchiveService;
 import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
 import com.diluxue.diplus.boot.module.business.material.item.service.MaterialItemDetails;
 
@@ -38,6 +40,8 @@ public class MaterialItemSnapshotProvider implements DataChangeLogSnapshotProvid
     private final DataScopeOperations scopes;
     private final DataScopeResolver resolver;
     private final FieldAccess access;
+    @jakarta.annotation.Resource
+    private PartnerArchiveService partnerArchives;
     private final ObjectMapper mapper;
 
     /** 执行流程：仅匹配面辅料主档业务编码。 */
@@ -77,6 +81,7 @@ public class MaterialItemSnapshotProvider implements DataChangeLogSnapshotProvid
             if (value instanceof Boolean flag) result.put(key, flag ? "是" : "否");
             else if (value != null) result.put(key, value.toString());
         }
+        if (row.getSupplierId() != null) result.put("supplierName", "档案 · " + row.getSupplierName() + "#" + row.getSupplierId());
         var data = details.read(row);
         lines(result, "specs", data.getSpecs().stream().map(e -> join(e.getCode(), e.getName(), e.getRemark())).toList());
         lines(result, "units", data.getUnits().stream().map(e -> join(e.getUnitId(), e.getPurchaseQty(), e.getUnitQty(), e.getRemark())).toList());
@@ -132,14 +137,24 @@ public class MaterialItemSnapshotProvider implements DataChangeLogSnapshotProvid
         var detail = row.getChangeDetail();
         if (detail != null && detail.getFields() != null) {
             var visible = detail.getFields().stream()
+                    .filter(change -> !"supplierName".equals(change.getField()) || partnerArchives.canReference(PartnerArchiveEnum.SUPPLIER))
                     .filter(change -> access.definition(resource, permission(change.getField())) != null && access.canView(resource, permission(change.getField())))
                     .toList();
             for (var change : visible) {
+                if ("supplierName".equals(change.getField())) {
+                    change.setBefore(supplierLabel(change.getBefore()));
+                    change.setAfter(supplierLabel(change.getAfter()));
+                }
                 String[] parts = change.getField().split("_", 2);
                 String label = access.definition(resource, permission(change.getField())).fieldName();
                 change.setLabel(LABELS.getOrDefault(parts[0], label) + (parts.length == 2 ? " 第" + parts[1] + "行" : ""));
             }
             detail.setFields(visible);
         }
+    }
+
+    /** 关联键只用于识别同名供应商的切换，界面展示档案名称。 */
+    private static String supplierLabel(String label) {
+        return label != null && label.startsWith("档案 · ") ? label.replaceFirst("#[0-9]+$", "") : label;
     }
 }

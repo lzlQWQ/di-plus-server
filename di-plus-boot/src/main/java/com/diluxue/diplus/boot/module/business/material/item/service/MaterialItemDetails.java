@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.material.item.service;
 
+import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemSeasonDao;
 import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemSeasonEntity;
 import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemUnitDao;
@@ -51,6 +52,7 @@ public class MaterialItemDetails {
     private final MaterialItemFileNoteDao fileNoteDao;
     private final DictDataDao dictionaries;
     private final MaterialItemDao items;
+    private final FieldAccess fields;
 
     /** 按档案加载明细，图片和附件按服务端指定的分组分别读取。 */
     public MaterialItemUpdateDTO read(MaterialItemEntity item) {
@@ -95,8 +97,8 @@ public class MaterialItemDetails {
     /** 详情才附加明细，分页和选择不展开子表。 */
     public void fill(MaterialItemEntity item, MaterialItemVO vo) {
         var data = read(item);
-        vo.setSpecs(data.getSpecs());
-        vo.setUnits(data.getUnits());
+        vo.setSpecs(BeanUtil.copyList(data.getSpecs(), MaterialItemParts.SpecView.class));
+        vo.setUnits(BeanUtil.copyList(data.getUnits(), MaterialItemParts.UnitView.class));
         vo.setSeasons(data.getSeasons());
         vo.setElements(data.getElements());
         vo.setAttributes(data.getAttributes());
@@ -167,10 +169,76 @@ public class MaterialItemDetails {
         }
         var names = new HashSet<String>();
         var codes = new HashSet<String>();
+        var originalIds = new HashSet<Long>();
+        int defaultSpecs = 0;
         for (var spec : specs) {
             spec.setName(text(spec.getName(), 100, "规格名称", true));
             spec.setCode(text(spec.getCode(), 80, "规格编码", false));
             spec.setRemark(text(spec.getRemark(), 300, "规格说明", false));
+            var prior = old == null ? null : rows(old.getSpecs()).stream().filter(v -> spec.getId() != null
+                    ? spec.getId().equals(v.getId()) : spec.getName().equals(v.getName())).findFirst().orElse(null);
+            if (old != null && spec.getId() != null && prior == null) throw invalid("规格已变化，请刷新后重试");
+            if (prior != null && prior.getId() != null && !originalIds.add(prior.getId())) throw invalid("同一规格不能重复提交");
+            spec.setId(prior == null ? null : prior.getId());
+            if (!spec.getSubmitted().contains("defaultSpec") || !fields.canEdit("materialItem", "defaultSpec")) {
+                spec.setDefaultSpec(prior == null ? null : prior.getDefaultSpec());
+            }
+            if (spec.getSubmitted().contains("specPrice") && fields.canEdit("materialItem", "specPrice")) {
+                spec.setSpecPrice(measure(spec.getSpecPrice(), 7, 4, "规格单价"));
+            } else {
+                spec.setSpecPrice(prior == null ? null : prior.getSpecPrice());
+            }
+            if (spec.getSubmitted().contains("specWeight") && fields.canEdit("materialItem", "specWeight")) {
+                spec.setSpecWeight(measure(spec.getSpecWeight(), 6, 4, "规格克重"));
+            } else {
+                spec.setSpecWeight(prior == null ? null : prior.getSpecWeight());
+            }
+            if (spec.getSubmitted().contains("specLength") && fields.canEdit("materialItem", "specLength")) {
+                spec.setSpecLength(text(spec.getSpecLength(), 50, "长", false));
+            } else {
+                spec.setSpecLength(prior == null ? null : prior.getSpecLength());
+            }
+            if (spec.getSubmitted().contains("specWidth") && fields.canEdit("materialItem", "specWidth")) {
+                spec.setSpecWidth(text(spec.getSpecWidth(), 50, "宽", false));
+            } else {
+                spec.setSpecWidth(prior == null ? null : prior.getSpecWidth());
+            }
+            if (spec.getSubmitted().contains("specHeight") && fields.canEdit("materialItem", "specHeight")) {
+                spec.setSpecHeight(text(spec.getSpecHeight(), 50, "高", false));
+            } else {
+                spec.setSpecHeight(prior == null ? null : prior.getSpecHeight());
+            }
+            if (spec.getSubmitted().contains("specDiameter") && fields.canEdit("materialItem", "specDiameter")) {
+                spec.setSpecDiameter(text(spec.getSpecDiameter(), 50, "直径", false));
+            } else {
+                spec.setSpecDiameter(prior == null ? null : prior.getSpecDiameter());
+            }
+            if (spec.getSubmitted().contains("specThickness") && fields.canEdit("materialItem", "specThickness")) {
+                spec.setSpecThickness(text(spec.getSpecThickness(), 50, "厚度", false));
+            } else {
+                spec.setSpecThickness(prior == null ? null : prior.getSpecThickness());
+            }
+            if (spec.getSubmitted().contains("innerDiameter") && fields.canEdit("materialItem", "innerDiameter")) {
+                spec.setInnerDiameter(text(spec.getInnerDiameter(), 50, "内径", false));
+            } else {
+                spec.setInnerDiameter(prior == null ? null : prior.getInnerDiameter());
+            }
+            if (spec.getSubmitted().contains("holeDiameter") && fields.canEdit("materialItem", "holeDiameter")) {
+                spec.setHoleDiameter(text(spec.getHoleDiameter(), 50, "孔径", false));
+            } else {
+                spec.setHoleDiameter(prior == null ? null : prior.getHoleDiameter());
+            }
+            if (spec.getSubmitted().contains("webbingHole") && fields.canEdit("materialItem", "webbingHole")) {
+                spec.setWebbingHole(text(spec.getWebbingHole(), 50, "织带孔", false));
+            } else {
+                spec.setWebbingHole(prior == null ? null : prior.getWebbingHole());
+            }
+            if (spec.getSubmitted().contains("specNameJa") && fields.canEdit("materialItem", "specNameJa")) {
+                spec.setSpecNameJa(text(spec.getSpecNameJa(), 500, "规格日文名", false));
+            } else {
+                spec.setSpecNameJa(prior == null ? null : prior.getSpecNameJa());
+            }
+            if (Boolean.TRUE.equals(spec.getDefaultSpec()) && ++defaultSpecs > 1) throw invalid("只能设置一个默认规格");
             if (!names.add(spec.getName()) || (spec.getCode() != null && !codes.add(spec.getCode()))) {
                 throw invalid("同档规格名称和非空规格编码不能重复");
             }
@@ -181,6 +249,7 @@ public class MaterialItemDetails {
             throw invalid("请选择颜色色号字典中的有效色号");
         }
         var seen = new HashSet<Long>();
+        int defaultUnits = 0;
         data.setUnits(rows(data.getUnits()));
         for (var unit : data.getUnits()) {
             if (unit.getUnitId() == null || !seen.add(unit.getUnitId()) || unit.getUnitId().equals(item.getPurchaseUnitId())
@@ -191,6 +260,27 @@ public class MaterialItemDetails {
             unit.setPurchaseQty(positive(unit.getPurchaseQty()));
             unit.setUnitQty(positive(unit.getUnitQty()));
             unit.setRemark(text(unit.getRemark(), 300, "单位说明", false));
+            var prior = old == null ? null : rows(old.getUnits()).stream()
+                    .filter(v -> unit.getUnitId().equals(v.getUnitId())).findFirst().orElse(null);
+            if (!unit.getSubmitted().contains("defaultUnit") || !fields.canEdit("materialItem", "defaultUnit")) {
+                unit.setDefaultUnit(prior == null ? null : prior.getDefaultUnit());
+            }
+            if (unit.getSubmitted().contains("clothWeight") && fields.canEdit("materialItem", "clothWeight")) {
+                unit.setClothWeight(measure(unit.getClothWeight(), 6, 6, "整布重量"));
+            } else {
+                unit.setClothWeight(prior == null ? null : prior.getClothWeight());
+            }
+            if (unit.getSubmitted().contains("spaceDiff") && fields.canEdit("materialItem", "spaceDiff")) {
+                unit.setSpaceDiff(measure(unit.getSpaceDiff(), 6, 6, "空差"));
+            } else {
+                unit.setSpaceDiff(prior == null ? null : prior.getSpaceDiff());
+            }
+            if (unit.getSubmitted().contains("paperPot") && fields.canEdit("materialItem", "paperPot")) {
+                unit.setPaperPot(measure(unit.getPaperPot(), 6, 6, "纸筒"));
+            } else {
+                unit.setPaperPot(prior == null ? null : prior.getPaperPot());
+            }
+            if (Boolean.TRUE.equals(unit.getDefaultUnit()) && ++defaultUnits > 1) throw invalid("只能设置一个默认辅助单位");
         }
         var periods = new HashSet<String>();
         data.setSeasons(rows(data.getSeasons()));
@@ -234,6 +324,16 @@ public class MaterialItemDetails {
         if (values == null) return List.of();
         if (values.size() > 100 || values.stream().anyMatch(Objects::isNull)) throw invalid("明细不能有空行，每组最多 100 行");
         return values;
+    }
+
+    /** 不截断有效小数，拒绝负值与超出存储范围的输入。 */
+    private static BigDecimal measure(BigDecimal value, int integer, int scale, String label) {
+        if (value == null) return null;
+        var number = value.stripTrailingZeros();
+        if (number.signum() < 0 || number.scale() > scale || number.precision() - number.scale() > integer) {
+            throw invalid(label + "须为非负数，整数最多" + integer + "位，小数最多" + scale + "位");
+        }
+        return number.setScale(scale);
     }
 
     /** 统一空白和长度校验。 */
@@ -281,6 +381,7 @@ public class MaterialItemDetails {
         var batch = new ArrayList<E>();
         for (Object input : after) {
             E row = BeanUtil.copy(input, type);
+            row.setId(null);
             row.setItemId(item.getId());
             row.setSortOrder(batch.size());
             if (row instanceof MaterialItemFileNoteEntity note) note.setImageFlag(image);
@@ -333,8 +434,8 @@ public class MaterialItemDetails {
                 .orderByAsc(MaterialItemFileNoteEntity::getSortOrder)).stream()
                 .collect(Collectors.groupingBy(MaterialItemFileNoteEntity::getItemId));
         for (var row : rows) {
-            row.setSpecs(BeanUtil.copyList(specs.getOrDefault(row.getId(), List.of()), MaterialItemParts.Spec.class));
-            row.setUnits(BeanUtil.copyList(units.getOrDefault(row.getId(), List.of()), MaterialItemParts.Unit.class));
+            row.setSpecs(BeanUtil.copyList(specs.getOrDefault(row.getId(), List.of()), MaterialItemParts.SpecView.class));
+            row.setUnits(BeanUtil.copyList(units.getOrDefault(row.getId(), List.of()), MaterialItemParts.UnitView.class));
             row.setSeasons(BeanUtil.copyList(seasons.getOrDefault(row.getId(), List.of()), MaterialItemParts.Season.class));
             row.setElements(BeanUtil.copyList(elements.getOrDefault(row.getId(), List.of()), MaterialItemParts.Element.class));
             row.setAttributes(BeanUtil.copyList(attributes.getOrDefault(row.getId(), List.of()), MaterialItemParts.Attribute.class));

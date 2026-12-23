@@ -129,4 +129,8 @@ public class MaterialItemExcelVO {
     @ExcelProperty("状态")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "disabledFlag")
     private String disabledFlag;
+    /** 关联供应商，旧模板不要求。 */
+    @ExcelProperty("供应商档案ID")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "supplierName")
+    private String supplierId;
 }

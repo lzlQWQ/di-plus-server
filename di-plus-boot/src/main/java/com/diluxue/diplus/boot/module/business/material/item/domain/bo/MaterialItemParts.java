@@ -1,5 +1,11 @@
 package com.diluxue.diplus.boot.module.business.material.item.domain.bo;
 
+import java.util.HashSet;
+import java.util.Set;
+import lombok.EqualsAndHashCode;
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.diluxue.diplus.base.common.permission.FieldResource;
+import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import java.math.BigDecimal;
 import lombok.Data;
@@ -89,7 +95,140 @@ public final class MaterialItemParts {
 
         /** 规格说明。 */
         private String remark;
+
+        /** 仅用于整组更新匹配原行，插入时服务端重新生成。 */
+        @SerializeAsString
+        private Long id;
+
+        @JsonIgnore
+        @EqualsAndHashCode.Exclude
+        private final Set<String> submitted = new HashSet<>();
+
+        /** 默认规格。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "默认规格", editable = true, order = 60)
+        private Boolean defaultSpec;
+
+        /** 标记客户端显式提交的默认规格。 */
+        public void setDefaultSpec(Boolean value) {
+            submitted.add("defaultSpec");
+            this.defaultSpec = value;
+        }
+
+        /** 规格单价。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "规格单价", editable = true, order = 61)
+        private BigDecimal specPrice;
+
+        /** 标记客户端显式提交的规格单价。 */
+        public void setSpecPrice(BigDecimal value) {
+            submitted.add("specPrice");
+            this.specPrice = value;
+        }
+
+        /** 规格克重。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "规格克重", editable = true, order = 62)
+        private BigDecimal specWeight;
+
+        /** 标记客户端显式提交的规格克重。 */
+        public void setSpecWeight(BigDecimal value) {
+            submitted.add("specWeight");
+            this.specWeight = value;
+        }
+
+        /** 长。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "规格长", editable = true, order = 63)
+        private String specLength;
+
+        /** 标记客户端显式提交的长。 */
+        public void setSpecLength(String value) {
+            submitted.add("specLength");
+            this.specLength = value;
+        }
+
+        /** 宽。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "规格宽", editable = true, order = 64)
+        private String specWidth;
+
+        /** 标记客户端显式提交的宽。 */
+        public void setSpecWidth(String value) {
+            submitted.add("specWidth");
+            this.specWidth = value;
+        }
+
+        /** 高。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "规格高", editable = true, order = 65)
+        private String specHeight;
+
+        /** 标记客户端显式提交的高。 */
+        public void setSpecHeight(String value) {
+            submitted.add("specHeight");
+            this.specHeight = value;
+        }
+
+        /** 直径。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "规格直径", editable = true, order = 66)
+        private String specDiameter;
+
+        /** 标记客户端显式提交的直径。 */
+        public void setSpecDiameter(String value) {
+            submitted.add("specDiameter");
+            this.specDiameter = value;
+        }
+
+        /** 厚度。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "规格厚度", editable = true, order = 67)
+        private String specThickness;
+
+        /** 标记客户端显式提交的厚度。 */
+        public void setSpecThickness(String value) {
+            submitted.add("specThickness");
+            this.specThickness = value;
+        }
+
+        /** 内径。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "规格内径", editable = true, order = 68)
+        private String innerDiameter;
+
+        /** 标记客户端显式提交的内径。 */
+        public void setInnerDiameter(String value) {
+            submitted.add("innerDiameter");
+            this.innerDiameter = value;
+        }
+
+        /** 孔径。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "规格孔径", editable = true, order = 69)
+        private String holeDiameter;
+
+        /** 标记客户端显式提交的孔径。 */
+        public void setHoleDiameter(String value) {
+            submitted.add("holeDiameter");
+            this.holeDiameter = value;
+        }
+
+        /** 织带孔。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "规格织带孔", editable = true, order = 70)
+        private String webbingHole;
+
+        /** 标记客户端显式提交的织带孔。 */
+        public void setWebbingHole(String value) {
+            submitted.add("webbingHole");
+            this.webbingHole = value;
+        }
+
+        /** 规格日文名。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "规格日文名", editable = true, order = 71)
+        private String specNameJa;
+
+        /** 标记客户端显式提交的规格日文名。 */
+        public void setSpecNameJa(String value) {
+            submitted.add("specNameJa");
+            this.specNameJa = value;
+        }
     }
+
+    /** 物料详情按当前档案入口裁剪，款号快照另按实际来源逐行复核。 */
+    @FieldResource(value = "materialItem", purpose = FieldResource.Purpose.OUTPUT,
+            plain = {"name", "code", "id", "remark", "submitted"})
+    public static class SpecView extends Spec {}
 
     /** 多单位。 */
     @Data
@@ -107,7 +246,56 @@ public final class MaterialItemParts {
 
         /** 用途说明。 */
         private String remark;
+
+        @JsonIgnore
+        @EqualsAndHashCode.Exclude
+        private final Set<String> submitted = new HashSet<>();
+
+        /** 默认辅助单位。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "默认辅助单位", editable = true, order = 80)
+        private Boolean defaultUnit;
+
+        /** 标记客户端显式提交的默认辅助单位。 */
+        public void setDefaultUnit(Boolean value) {
+            submitted.add("defaultUnit");
+            this.defaultUnit = value;
+        }
+
+        /** 整布重量。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "整布重量", editable = true, order = 81)
+        private BigDecimal clothWeight;
+
+        /** 标记客户端显式提交的整布重量。 */
+        public void setClothWeight(BigDecimal value) {
+            submitted.add("clothWeight");
+            this.clothWeight = value;
+        }
+
+        /** 空差。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "空差", editable = true, order = 82)
+        private BigDecimal spaceDiff;
+
+        /** 标记客户端显式提交的空差。 */
+        public void setSpaceDiff(BigDecimal value) {
+            submitted.add("spaceDiff");
+            this.spaceDiff = value;
+        }
+
+        /** 纸筒。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "纸筒", editable = true, order = 83)
+        private BigDecimal paperPot;
+
+        /** 标记客户端显式提交的纸筒。 */
+        public void setPaperPot(BigDecimal value) {
+            submitted.add("paperPot");
+            this.paperPot = value;
+        }
     }
+
+    /** 物料详情按当前档案入口裁剪，款号快照另按实际来源逐行复核。 */
+    @FieldResource(value = "materialItem", purpose = FieldResource.Purpose.OUTPUT,
+            plain = {"unitId", "unitQty", "purchaseQty", "remark", "submitted"})
+    public static class UnitView extends Unit {}
 
     /** 适用年份季节。 */
     @Data

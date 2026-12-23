@@ -57,7 +57,7 @@ public class MaterialItemImporter extends AbstractExcelImporter<MaterialItemImpo
     }
 
     @Override
-    protected int legacyColumnCount() { return 4; }
+    protected java.util.Set<Integer> legacyColumnCounts() { return java.util.Set.of(4, 30); }
 
     @Override
     protected Class<MaterialItemImportDTO> inputType() { return MaterialItemImportDTO.class; }
@@ -80,9 +80,9 @@ public class MaterialItemImporter extends AbstractExcelImporter<MaterialItemImpo
                 ExcelImportTemplateColumnBO.builder().fieldName("parentCode").title("分类编码").formatDescription("已启用的分类编码").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("unit").title("计量单位").formatDescription("采购单位名称").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("processUnit").title("工艺单位").formatDescription("空白同采购单位").build(),
-                ExcelImportTemplateColumnBO.builder().fieldName("specs").title("规格明细").formatDescription("规格名称|规格编码|说明").build(),
+                ExcelImportTemplateColumnBO.builder().fieldName("specs").title("规格明细").formatDescription("规格名称|规格编码|说明|默认规格|规格单价|规格克重|长|宽|高|直径|厚度|内径|孔径|织带孔|规格日文名").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("colors").title("颜色色号").formatDescription("每行一个字典色号").build(),
-                ExcelImportTemplateColumnBO.builder().fieldName("units").title("辅助单位").formatDescription("单位名称|采购基数|辅助基数|用途").build(),
+                ExcelImportTemplateColumnBO.builder().fieldName("units").title("辅助单位").formatDescription("单位名称|采购基数|辅助基数|用途|默认辅助单位|整布重量|空差|纸筒").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("seasons").title("年份季节").formatDescription("年份|季节").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("composition").title("成分摘要").formatDescription("无成分明细时生效").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("elements").title("成分明细").formatDescription("层次|名称|英文名|占比数值|备注").build(),
@@ -104,7 +104,8 @@ public class MaterialItemImporter extends AbstractExcelImporter<MaterialItemImpo
                 ExcelImportTemplateColumnBO.builder().fieldName("imageIds").title("物料图片").formatDescription("文件管理ID|显示名称|说明|标注|竖版（是或否）").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("attachmentIds").title("附件").formatDescription("文件管理ID|显示名称|说明|标注|竖版（是或否）").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("remark").title("备注").build(),
-                ExcelImportTemplateColumnBO.builder().fieldName("disabledFlag").title("状态").formatDescription("默认启用，停用需启停授权").build());
+                ExcelImportTemplateColumnBO.builder().fieldName("disabledFlag").title("状态").formatDescription("默认启用，停用需启停授权").build(),
+                ExcelImportTemplateColumnBO.builder().fieldName("supplierId").title("供应商档案ID").formatDescription("留空保留手填名，关联时取启用档案名称").build());
     }
 
     @Override
@@ -197,6 +198,11 @@ public class MaterialItemImporter extends AbstractExcelImporter<MaterialItemImpo
                 input.setProcessUnitId(trim(r.getProcessUnit()) == null ? input.getPurchaseUnitId() : option(options, "product_unit", r.getProcessUnit()));
                 input.setComposition(trim(r.getComposition()));
                 input.setSupplierName(trim(r.getSupplierName()));
+                field = "supplierId";
+                if (trim(r.getSupplierId()) != null) {
+                    fields.requireEdit("materialItem", "supplierName");
+                    input.setSupplierId(Long.valueOf(trim(r.getSupplierId())));
+                }
                 input.setSupplierCode(trim(r.getSupplierCode()));
                 input.setRemark(trim(r.getRemark()));
                 field = "leadDays";
@@ -232,21 +238,85 @@ public class MaterialItemImporter extends AbstractExcelImporter<MaterialItemImpo
                 input.setColors(parse(r.getColors(), 1).stream().map(cell -> cell.get(0)).toList());
                 field = "specs";
                 input.setSpecs(new ArrayList<>());
-                for (var cell : parse(r.getSpecs(), 3)) {
+                for (var cell : parse(r.getSpecs(), 15)) {
                     var item = new MaterialItemParts.Spec();
                     item.setName(cell.get(0));
                     item.setCode(cell.get(1));
                     item.setRemark(cell.get(2));
+                    if (cell.get(3) != null) {
+                        fields.requireEdit("materialItem", "defaultSpec");
+                        item.setDefaultSpec(yesNo(cell.get(3)));
+                    }
+                    if (cell.get(4) != null) {
+                        fields.requireEdit("materialItem", "specPrice");
+                        item.setSpecPrice(number(cell.get(4)));
+                    }
+                    if (cell.get(5) != null) {
+                        fields.requireEdit("materialItem", "specWeight");
+                        item.setSpecWeight(number(cell.get(5)));
+                    }
+                    if (cell.get(6) != null) {
+                        fields.requireEdit("materialItem", "specLength");
+                        item.setSpecLength(cell.get(6));
+                    }
+                    if (cell.get(7) != null) {
+                        fields.requireEdit("materialItem", "specWidth");
+                        item.setSpecWidth(cell.get(7));
+                    }
+                    if (cell.get(8) != null) {
+                        fields.requireEdit("materialItem", "specHeight");
+                        item.setSpecHeight(cell.get(8));
+                    }
+                    if (cell.get(9) != null) {
+                        fields.requireEdit("materialItem", "specDiameter");
+                        item.setSpecDiameter(cell.get(9));
+                    }
+                    if (cell.get(10) != null) {
+                        fields.requireEdit("materialItem", "specThickness");
+                        item.setSpecThickness(cell.get(10));
+                    }
+                    if (cell.get(11) != null) {
+                        fields.requireEdit("materialItem", "innerDiameter");
+                        item.setInnerDiameter(cell.get(11));
+                    }
+                    if (cell.get(12) != null) {
+                        fields.requireEdit("materialItem", "holeDiameter");
+                        item.setHoleDiameter(cell.get(12));
+                    }
+                    if (cell.get(13) != null) {
+                        fields.requireEdit("materialItem", "webbingHole");
+                        item.setWebbingHole(cell.get(13));
+                    }
+                    if (cell.get(14) != null) {
+                        fields.requireEdit("materialItem", "specNameJa");
+                        item.setSpecNameJa(cell.get(14));
+                    }
                     input.getSpecs().add(item);
                 }
                 field = "units";
                 input.setUnits(new ArrayList<>());
-                for (var cell : parse(r.getUnits(), 4)) {
+                for (var cell : parse(r.getUnits(), 8)) {
                     var item = new MaterialItemParts.Unit();
                     item.setUnitId(option(options, "product_unit", cell.get(0)));
                     item.setPurchaseQty(number(cell.get(1)));
                     item.setUnitQty(number(cell.get(2)));
                     item.setRemark(cell.get(3));
+                    if (cell.get(4) != null) {
+                        fields.requireEdit("materialItem", "defaultUnit");
+                        item.setDefaultUnit(yesNo(cell.get(4)));
+                    }
+                    if (cell.get(5) != null) {
+                        fields.requireEdit("materialItem", "clothWeight");
+                        item.setClothWeight(number(cell.get(5)));
+                    }
+                    if (cell.get(6) != null) {
+                        fields.requireEdit("materialItem", "spaceDiff");
+                        item.setSpaceDiff(number(cell.get(6)));
+                    }
+                    if (cell.get(7) != null) {
+                        fields.requireEdit("materialItem", "paperPot");
+                        item.setPaperPot(number(cell.get(7)));
+                    }
                     input.getUnits().add(item);
                 }
                 field = "seasons";
@@ -355,6 +425,12 @@ public class MaterialItemImporter extends AbstractExcelImporter<MaterialItemImpo
         return field;
     }
 
+    private static boolean yesNo(String value) {
+        if ("是".equals(value) || "1".equals(value)) return true;
+        if ("否".equals(value) || "0".equals(value)) return false;
+        throw new IllegalArgumentException("默认标记仅支持是或否");
+    }
+
     private static boolean portrait(String value) {
         if (value == null || "否".equals(value)) return false;
         if ("是".equals(value)) return true;
@@ -405,6 +481,7 @@ public class MaterialItemImporter extends AbstractExcelImporter<MaterialItemImpo
             out.setComposition(row.getComposition());
             out.setRemark(row.getRemark());
             out.setSupplierName(row.getSupplierName());
+            if (row.getSupplierId() != null) out.setSupplierId(row.getSupplierId().toString());
             out.setSupplierCode(row.getSupplierCode());
             out.setDisabledFlag(Boolean.TRUE.equals(row.getDisabledFlag()) ? "停用" : "启用");
             if (row.getColors() != null) out.setColors(row.getColors().stream().map(v -> line(v)).collect(Collectors.joining("\n")));
@@ -419,9 +496,25 @@ public class MaterialItemImporter extends AbstractExcelImporter<MaterialItemImpo
             out.setMinOrder(line(row.getMinOrder()));
             out.setSafetyStock(line(row.getSafetyStock()));
             out.setLeadDays(line(row.getLeadDays()));
-            out.setSpecs(row.getSpecs().stream().map(v -> line(v.getName(), v.getCode(), v.getRemark()))
+            out.setSpecs(row.getSpecs().stream().map(v -> line(v.getName(), v.getCode(), v.getRemark(),
+                    fields.canView("materialItem", "defaultSpec") ? (v.getDefaultSpec() == null ? null : v.getDefaultSpec() ? "是" : "否") : null,
+                    fields.canView("materialItem", "specPrice") ? v.getSpecPrice() : null,
+                    fields.canView("materialItem", "specWeight") ? v.getSpecWeight() : null,
+                    fields.canView("materialItem", "specLength") ? v.getSpecLength() : null,
+                    fields.canView("materialItem", "specWidth") ? v.getSpecWidth() : null,
+                    fields.canView("materialItem", "specHeight") ? v.getSpecHeight() : null,
+                    fields.canView("materialItem", "specDiameter") ? v.getSpecDiameter() : null,
+                    fields.canView("materialItem", "specThickness") ? v.getSpecThickness() : null,
+                    fields.canView("materialItem", "innerDiameter") ? v.getInnerDiameter() : null,
+                    fields.canView("materialItem", "holeDiameter") ? v.getHoleDiameter() : null,
+                    fields.canView("materialItem", "webbingHole") ? v.getWebbingHole() : null,
+                    fields.canView("materialItem", "specNameJa") ? v.getSpecNameJa() : null))
                     .collect(Collectors.joining("\n")));
-            out.setUnits(row.getUnits().stream().map(v -> line(names.get(v.getUnitId()), v.getPurchaseQty(), v.getUnitQty(), v.getRemark()))
+            out.setUnits(row.getUnits().stream().map(v -> line(names.get(v.getUnitId()), v.getPurchaseQty(), v.getUnitQty(), v.getRemark(),
+                    fields.canView("materialItem", "defaultUnit") ? (v.getDefaultUnit() == null ? null : v.getDefaultUnit() ? "是" : "否") : null,
+                    fields.canView("materialItem", "clothWeight") ? v.getClothWeight() : null,
+                    fields.canView("materialItem", "spaceDiff") ? v.getSpaceDiff() : null,
+                    fields.canView("materialItem", "paperPot") ? v.getPaperPot() : null))
                     .collect(Collectors.joining("\n")));
             out.setSeasons(row.getSeasons().stream().map(v -> line(names.get(v.getYearId()), names.get(v.getSeasonId())))
                     .collect(Collectors.joining("\n")));

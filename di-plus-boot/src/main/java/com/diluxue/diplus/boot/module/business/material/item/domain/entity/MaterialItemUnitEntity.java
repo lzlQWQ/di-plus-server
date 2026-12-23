@@ -24,4 +24,16 @@ public class MaterialItemUnitEntity extends MaterialDetailEntity {
 
     /** 用途说明。 */
     private String remark;
+
+    /** 默认辅助单位。 */
+    private Boolean defaultUnit;
+
+    /** 整布重量。 */
+    private BigDecimal clothWeight;
+
+    /** 空差。 */
+    private BigDecimal spaceDiff;
+
+    /** 纸筒。 */
+    private BigDecimal paperPot;
 }

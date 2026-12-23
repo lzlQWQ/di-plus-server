@@ -18,7 +18,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** 面辅料独占明细与主档字段的一致性。 */
 class MaterialItemDetailsTest {
-    private final MaterialItemDetails details = new MaterialItemDetails(null, null, null, null, null, null, null, null, null);
+    private final FieldAccess fields = org.mockito.Mockito.mock(FieldAccess.class);
+    private final MaterialItemDetails details = new MaterialItemDetails(null, null, null, null, null, null, null, null, null, fields);
     private final MaterialItemEntity item = new MaterialItemEntity();
     private final MaterialItemUpdateDTO data = new MaterialItemUpdateDTO();
 
@@ -29,7 +30,10 @@ class MaterialItemDetailsTest {
             var access = MvcConfig.fieldAccess();
             assertThat(access.isRegistered(ProductItemExcelVO.class)).isTrue();
             var source = access.catalog().stream().filter(v -> "materialItem".equals(v.resourceCode())).toList();
-            assertThat(source).isNotEmpty();
+            assertThat(source).extracting(FieldAccess.Definition::fieldCode)
+                    .contains("defaultSpec", "specPrice", "specDiameter", "defaultUnit", "clothWeight", "paperPot");
+            assertThat(access.definition("productItemSize", "netWeight").editable()).isTrue();
+            assertThat(access.definition("productItemColor", "embroideryColorCode").editable()).isTrue();
             for (var field : source) {
                 var peer = access.definition("materialAccessory", field.fieldCode());
                 assertThat(peer.resourceName()).isEqualTo("辅料档案");
@@ -113,6 +117,53 @@ class MaterialItemDetailsTest {
         assertThat(item.getSpecifications()).containsExactly("加宽");
         next.setSpecs(List.of(spec, spec));
         assertThatThrownBy(() -> details.prepare(next, item, data)).isInstanceOf(BusinessException.class);
+    }
+
+    @Test
+    void specRenameKeepsHiddenPriceAndCanClearAuthorizedDimension() {
+        var previous = new MaterialItemParts.Spec();
+        previous.setName("旧规格");
+        previous.setId(42L);
+        previous.setSpecPrice(new BigDecimal("13.2500"));
+        previous.setSpecWidth("3/4");
+        previous.setSpecLength("003");
+        var original = new MaterialItemUpdateDTO();
+        original.setSpecs(List.of(previous));
+        original.setElements(List.of());
+        var changed = new MaterialItemParts.Spec();
+        changed.setId(42L);
+        changed.setName("新规格");
+        changed.setSpecPrice(BigDecimal.ZERO);
+        changed.setSpecWidth(null);
+        data.setSpecs(List.of(changed));
+        org.mockito.Mockito.when(fields.canEdit("materialItem", "specWidth")).thenReturn(true);
+        org.mockito.Mockito.when(fields.canEdit("materialItem", "specLength")).thenReturn(true);
+        details.prepare(data, item, original);
+        assertThat(changed.getSpecPrice()).isEqualByComparingTo("13.25");
+        assertThat(changed.getSpecWidth()).isNull();
+        assertThat(changed.getSpecLength()).isEqualTo("003");
+        changed.setId(43L);
+        assertThatThrownBy(() -> details.prepare(data, item, original)).isInstanceOf(BusinessException.class);
+    }
+
+    @Test
+    void exclusiveDefaultAndExactMeasurements() {
+        org.mockito.Mockito.when(fields.canEdit("materialItem", "defaultSpec")).thenReturn(true);
+        org.mockito.Mockito.when(fields.canEdit("materialItem", "specWeight")).thenReturn(true);
+        var a = new MaterialItemParts.Spec();
+        var b = new MaterialItemParts.Spec();
+        a.setName("001");
+        b.setName("002");
+        a.setDefaultSpec(true);
+        b.setDefaultSpec(true);
+        data.setSpecs(List.of(a, b));
+        assertThatThrownBy(() -> details.prepare(data, item, null)).isInstanceOf(BusinessException.class);
+        b.setDefaultSpec(false);
+        a.setSpecWeight(new BigDecimal("0.00001"));
+        assertThatThrownBy(() -> details.prepare(data, item, null)).isInstanceOf(BusinessException.class);
+        a.setSpecWeight(new BigDecimal("0.00010"));
+        details.prepare(data, item, null);
+        assertThat(a.getSpecWeight()).isEqualByComparingTo("0.0001");
     }
 
     @Test

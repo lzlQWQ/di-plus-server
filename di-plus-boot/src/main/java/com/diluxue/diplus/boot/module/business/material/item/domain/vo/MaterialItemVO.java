@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.material.item.domain.vo;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.diluxue.diplus.boot.module.business.material.item.domain.bo.MaterialItemParts;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.common.permission.FieldProperty;
@@ -19,17 +21,17 @@ import lombok.Data;
  */
 @Data
 @FieldResource(value = "materialItem", purpose = FieldResource.Purpose.OUTPUT, name = "面料档案")
-public class MaterialItemVO {
+public class MaterialItemVO implements UserService.AuditRow {
 
     /** 规格明细。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "specifications")
-    private List<MaterialItemParts.Spec> specs;
+    private List<MaterialItemParts.SpecView> specs;
 
     /** 多单位。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "多单位", editable = true, order = 34)
-    private List<MaterialItemParts.Unit> units;
+    private List<MaterialItemParts.UnitView> units;
 
     /** 适用年份季节。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
@@ -149,6 +151,11 @@ public class MaterialItemVO {
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "工艺单位", editable = true, order = 15)
     private Long processUnitId;
 
+    /** 关联供应商，未关联时保留手填名称。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "supplierName")
+    @SerializeAsString
+    private Long supplierId;
+
     /** 供应商。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "供应商", editable = true, order = 16)
@@ -217,7 +224,13 @@ public class MaterialItemVO {
     @SerializeAsString
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "创建人", editable = false, order = 30)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     private Long createBy;
+
+    /** 创建人姓名，沿用档案审计字段查看权。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "createBy")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String createByName;
 
     /** 创建时间。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
@@ -228,7 +241,13 @@ public class MaterialItemVO {
     @SerializeAsString
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "更新人", editable = false, order = 32)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     private Long updateBy;
+
+    /** 更新人姓名，沿用档案审计字段查看权。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "updateBy")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String updateByName;
 
     /** 更新时间。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)

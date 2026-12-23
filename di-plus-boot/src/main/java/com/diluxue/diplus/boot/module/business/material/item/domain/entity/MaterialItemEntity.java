@@ -82,6 +82,10 @@ public class MaterialItemEntity extends BaseEntity {
     @SerializeAsString
     private Long processUnitId;
 
+    /** 关联供应商，未关联时保留手填名称。 */
+    @SerializeAsString
+    private Long supplierId;
+
     /** 供应商。 */
     private String supplierName;
 
