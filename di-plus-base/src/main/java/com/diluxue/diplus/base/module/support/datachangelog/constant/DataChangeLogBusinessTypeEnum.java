@@ -29,7 +29,10 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
      * 系统管理部门审计。
      */
     DEPARTMENT(DataChangeLogBusinessTypeEnum.DEPARTMENT_VALUE, "部门"),
-    ;
+    /** 款号档案。 */
+    PRODUCT_ITEM(DataChangeLogBusinessTypeEnum.PRODUCT_ITEM_VALUE, "款号档案"),
+    /** 面辅料档案。 */
+    MATERIAL_ITEM(DataChangeLogBusinessTypeEnum.MATERIAL_ITEM_VALUE, "面辅料档案");
 
     /**
      * 用户个人资料审计编译期编码。
@@ -45,6 +48,12 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
      * 系统管理部门审计编译期编码。
      */
     public static final int DEPARTMENT_VALUE = 3;
+
+    /** 款号档案审计稳定编码。 */
+    public static final int PRODUCT_ITEM_VALUE = 101;
+
+    /** 面辅料档案审计稳定编码。 */
+    public static final int MATERIAL_ITEM_VALUE = 201;
 
     /** 审计业务类型编码。 */
     private final Integer value;

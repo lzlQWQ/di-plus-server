@@ -26,7 +26,10 @@ public enum DataScopeTypeEnum implements BaseEnum {
     /** 尺码档案按创建人和建档部门独立授权。 */
     PRODUCT_SIZE(107, 107, "尺码档案", "尺码档案按创建人和建档部门控制"),
     /** 款号档案按创建人和建档部门独立授权。 */
-    PRODUCT_ITEM(108, 108, "款号档案", "款号档案按创建人和建档部门控制");
+    PRODUCT_ITEM(108, 108, "款号档案", "款号档案按创建人和建档部门控制"),
+    /** 物料按建档部门和创建人授权，分类及规则由全公司共享。 */
+    MATERIAL_ITEM(201, 201, "面料档案", "面料按创建人和建档部门控制"),
+    MATERIAL_ACCESSORY(202, 202, "辅料档案", "辅料按创建人和建档部门控制");
 
     private final Integer value;
 

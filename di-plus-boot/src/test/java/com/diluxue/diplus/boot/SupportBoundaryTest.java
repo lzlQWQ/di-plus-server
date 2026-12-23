@@ -43,7 +43,7 @@ class SupportBoundaryTest {
         var candidates = scanner.findCandidateComponents("com.diluxue.diplus.boot.module.support").stream()
                 .filter(candidate -> candidate.getBeanClassName().contains(".controller.admin."))
                 .collect(Collectors.toSet());
-        assertEquals(24, candidates.size());
+        assertEquals(25, candidates.size());
         try (var context = new StaticApplicationContext()) {
             var objenesis = new SpringObjenesis();
             for (var candidate : candidates) {
@@ -74,16 +74,16 @@ class SupportBoundaryTest {
     }
 
     /**
-     * 用户管理及八种产品资料必须可独立授权。
+     * 用户管理、八种产品资料及面辅料档案必须可独立授权。
      * 执行流程：步骤一 -> 读取角色数据范围元数据 -> 步骤二 -> 校验业务编码全集与唯一性。
      */
     @Test
-    void dataScopeRegistryContainsUserAndProductScopes() {
+    void dataScopeRegistryContainsUserProductAndMaterialScopes() {
         // 通过授权页面实际使用的服务读取注册项
         var scopes = new DataScopeService().dataScopeList();
         // 验证每项均有独立标识，并且员工管理沿用原值
-        assertEquals(9, scopes.size());
-        assertEquals(Set.of(1, 101, 102, 103, 104, 105, 106, 107, 108),
+        assertEquals(11, scopes.size());
+        assertEquals(Set.of(1, 101, 102, 103, 104, 105, 106, 107, 108, 201, 202),
                 scopes.stream().map(scope -> scope.getDataScopeType()).collect(Collectors.toSet()));
     }
 
