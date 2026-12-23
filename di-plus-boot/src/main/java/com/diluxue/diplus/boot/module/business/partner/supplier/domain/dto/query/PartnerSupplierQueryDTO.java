@@ -53,6 +53,9 @@ import lombok.EqualsAndHashCode;
                 "checkState",
                 "financeState",
                 "filesState",
+                "createByName:createBy",
+                "updateByName:updateBy",
+                "checkByName:checkBy",
                 "createTime",
                 "updateTime"
         }

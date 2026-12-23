@@ -95,12 +95,13 @@ public class PartnerSupplierAttachmentVO {
     /** 上传人用户 ID（只读）。 */
     @Schema(description = "上传人 ID")
     @SerializeAsString
-    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "上传人ID", editable = false, order = 6)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "上传人", editable = false, order = 6)
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     private Long uploadBy;
 
-    /** 上传人姓名（复用 {@code systemUser.realName} 查看权）。 */
+    /** 上传人姓名（按所属业务审计字段授权）。 */
     @Schema(description = "上传人姓名")
-    @FieldProperty(kind = FieldProperty.Kind.MAP, resource = "systemUser", value = "realName")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "uploadBy")
     private String uploadName;
 
     /** 上传时间（只读）。 */

@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.partner.factory.service.impl;
 
+import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.core.toolkit.support.SFunction;
@@ -58,8 +59,6 @@ import com.diluxue.diplus.boot.module.business.partner.factory.service.PartnerFa
 import com.diluxue.diplus.boot.module.business.partner.factory.service.PartnerFactoryTypeService;
 import com.diluxue.diplus.boot.module.system.role.dao.RoleDao;
 import com.diluxue.diplus.boot.module.system.role.domain.entity.RoleEntity;
-import com.diluxue.diplus.boot.module.system.user.dao.UserDao;
-import com.diluxue.diplus.boot.module.system.user.domain.vo.UserVO;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
@@ -134,7 +133,6 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
     private final DictDataDao dictDataDao;
     private final RoleDao roleDao;
     private final FileDao fileDao;
-    private final UserDao userDao;
     private final FieldAccess fieldAccess;
 
     /**
@@ -174,6 +172,7 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         if (!records.isEmpty()) {
             // 批量组装有序关联名称、受控图片与受控其他联系人，避免 N+1 查询
             enrichFactoryVos(records, false);
+        auditUsers.fillAuditNames(records, PartnerFactoryEnum.RESOURCE_FACTORY, false);
         }
         return PageUtil.convert2PageResult(page, records);
     }
@@ -216,6 +215,7 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         PartnerFactoryVO vo = assembleSingleFactoryVo(archive, extension);
         // 详情场景完整补齐关联名称、图片预览及受控其他联系人
         enrichFactoryVos(List.of(vo), true);
+        auditUsers.fillAuditNames(List.of(vo), PartnerFactoryEnum.RESOURCE_FACTORY, true);
         // 使用已读主档上的完整联系人列表按字段查看权裁剪（保留空位）
         vo.setOtherContacts(partnerArchiveService.filterVisibleContacts(
                 PartnerArchiveEnum.FACTORY, archive.getOtherContacts()));
@@ -965,7 +965,7 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
                         .orderByAsc(PartnerFactoryLineEntity::getSortOrder)
                         .orderByDesc(PartnerFactoryLineEntity::getCreateTime, PartnerFactoryLineEntity::getId));
         List<PartnerFactoryLineVO> result = BeanUtil.copyList(rows, PartnerFactoryLineVO.class);
-        fillLineUserNames(result);
+        auditUsers.fillAuditNames(result, PartnerFactoryEnum.RESOURCE_FACTORY_LINE, false);
         return result;
     }
 
@@ -1250,8 +1250,6 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         boolean canViewImg2 = fieldAccess.canView(PartnerFactoryEnum.RESOURCE_FACTORY, PartnerArchiveService.FIELD_IMAGE_FILE_ID_2);
         boolean canViewImg3 = fieldAccess.canView(PartnerFactoryEnum.RESOURCE_FACTORY, PartnerArchiveService.FIELD_IMAGE_FILE_ID_3);
         boolean canViewContacts = fieldAccess.canView(PartnerFactoryEnum.RESOURCE_FACTORY, PartnerArchiveService.FIELD_OTHER_CONTACT_SLOT);
-        boolean canViewUserName = fieldAccess.canView(
-                PartnerArchiveService.RESOURCE_SYSTEM_USER, PartnerArchiveService.FIELD_SYSTEM_USER_REAL_NAME);
 
         // 1. 批量查询加工类型有序映射与字典项名称
         Map<Long, List<Long>> typeIdsByFactory = canViewTypes ? queryFactoryTypeIdMap(factoryIds) : Collections.emptyMap();
@@ -1264,7 +1262,6 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         Set<Long> categoryIds = new LinkedHashSet<>();
         Set<Long> roleIds = new LinkedHashSet<>();
         Set<Long> fileIds = new LinkedHashSet<>();
-        Set<Long> userIds = new LinkedHashSet<>();
 
         for (List<Long> ids : typeIdsByFactory.values()) {
             dictDataIds.addAll(ids);
@@ -1291,21 +1288,12 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
             if (canViewImg3 && vo.getImageFileId3() != null) {
                 fileIds.add(vo.getImageFileId3());
             }
-            if (canViewUserName) {
-                if (vo.getCreateBy() != null && vo.getCreateBy() > 0) {
-                    userIds.add(vo.getCreateBy());
-                }
-                if (vo.getUpdateBy() != null && vo.getUpdateBy() > 0) {
-                    userIds.add(vo.getUpdateBy());
-                }
-            }
         }
 
         Map<Long, String> dictLabelMap = queryDictLabelMapByIds(dictDataIds);
         Map<Long, String> categoryNameMap = queryCategoryNameMapByIds(categoryIds);
         Map<Long, String> roleNameMap = queryRoleNameMapByIds(roleIds);
         Map<Long, FileVO> fileVoMap = queryFileVoMapByIds(fileIds);
-        Map<Long, String> userNameMap = queryUserNameMapByIds(userIds);
 
         // 列表场景仅在具备其他联系人查看权时通过实体映射批量补齐受控联系人
         Map<Long, List<PartnerContactBO>> contactsByFactory = Collections.emptyMap();
@@ -1350,10 +1338,6 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
             }
             if (!skipContactLoad && canViewContacts) {
                 vo.setOtherContacts(contactsByFactory.getOrDefault(vo.getId(), List.of()));
-            }
-            if (canViewUserName) {
-                vo.setCreateByName(vo.getCreateBy() == null ? null : userNameMap.get(vo.getCreateBy()));
-                vo.setUpdateByName(vo.getUpdateBy() == null ? null : userNameMap.get(vo.getUpdateBy()));
             }
         }
     }
@@ -2800,32 +2784,6 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
     }
 
     /**
-     * 批量查询员工主键到真实姓名映射（仅在具备 {@code systemUser.realName} 查看权时调用）。
-     *
-     * <p>执行流程：步骤一 -> 集合为空返回空映射 ->
-     * 步骤二 -> 调用 userDao.getUserByIds 批量查询并建立主键到姓名映射。</p>
-     *
-     * @param userIds 员工主键集合
-     * @return 员工主键到姓名映射
-     */
-    private Map<Long, String> queryUserNameMapByIds(Collection<Long> userIds) {
-        if (userIds == null || userIds.isEmpty()) {
-            return Collections.emptyMap();
-        }
-        List<UserVO> users = userDao.getUserByIds(userIds);
-        if (users == null || users.isEmpty()) {
-            return Collections.emptyMap();
-        }
-        Map<Long, String> map = new HashMap<>(users.size());
-        for (UserVO user : users) {
-            if (user != null && user.getId() != null) {
-                map.put(user.getId(), user.getRealName());
-            }
-        }
-        return map;
-    }
-
-    /**
      * 批量读取加工厂实体的其他联系人并按当前字段查看权裁剪后按主键索引返回。
      *
      * <p>执行流程：步骤一 -> 通过主档实体 autoResultMap 批量查回 otherContacts ->
@@ -2849,36 +2807,6 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
             }
         }
         return map;
-    }
-
-    /**
-     * 按 {@code systemUser.realName} 查看权限批量补齐生产线列表中的创建人与更新人姓名。
-     *
-     * <p>执行流程：步骤一 -> 无查看权或列表为空直接返回 ->
-     * 步骤二 -> 收集非空操作人 ID 批量查询并回填。</p>
-     *
-     * @param lines 生产线视图列表
-     */
-    private void fillLineUserNames(List<PartnerFactoryLineVO> lines) {
-        if (lines == null || lines.isEmpty()
-                || !fieldAccess.canView(PartnerArchiveService.RESOURCE_SYSTEM_USER,
-                PartnerArchiveService.FIELD_SYSTEM_USER_REAL_NAME)) {
-            return;
-        }
-        Set<Long> userIds = new LinkedHashSet<>();
-        for (PartnerFactoryLineVO line : lines) {
-            if (line.getCreateBy() != null && line.getCreateBy() > 0) {
-                userIds.add(line.getCreateBy());
-            }
-            if (line.getUpdateBy() != null && line.getUpdateBy() > 0) {
-                userIds.add(line.getUpdateBy());
-            }
-        }
-        Map<Long, String> userNameMap = queryUserNameMapByIds(userIds);
-        for (PartnerFactoryLineVO line : lines) {
-            line.setCreateByName(line.getCreateBy() == null ? null : userNameMap.get(line.getCreateBy()));
-            line.setUpdateByName(line.getUpdateBy() == null ? null : userNameMap.get(line.getUpdateBy()));
-        }
     }
 
     /**
@@ -3641,4 +3569,6 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         log.error("加工厂档案 - {}, target: {}", action, keyValue, exception);
         return exception;
     }
+    /** 按业务字段授权批量装配审计姓名。 */
+    private final UserService auditUsers;
 }

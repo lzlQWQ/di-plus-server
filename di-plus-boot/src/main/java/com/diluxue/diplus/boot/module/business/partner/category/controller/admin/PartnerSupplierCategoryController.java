@@ -146,7 +146,7 @@ public class PartnerSupplierCategoryController {
     @RepeatSubmit
     @SaCheckPermission(value = "partner:supplierCategory:move", type = "admin")
     @Operation(summary = "移动供应商分类")
-    public ResponseDTO<Void> move(@Valid @RequestBody PartnerSupplierCategoryUpdateDTO input) {
+    public ResponseDTO<Void> updateCategory(@Valid @RequestBody PartnerSupplierCategoryUpdateDTO input) {
         // 固定传入供应商可信身份执行子树移动
         partnerCategoryService.move(PartnerArchiveEnum.SUPPLIER, input);
         return ResponseDTO.ok();
@@ -165,7 +165,7 @@ public class PartnerSupplierCategoryController {
     @RepeatSubmit
     @SaCheckPermission(value = {"partner:supplierCategory:up", "partner:supplierCategory:down"}, mode = SaMode.OR, type = "admin")
     @Operation(summary = "调整供应商分类顺序")
-    public ResponseDTO<Void> changeOrder(@Valid @RequestBody PartnerSupplierCategoryUpdateDTO input) {
+    public ResponseDTO<Void> updateOrder(@Valid @RequestBody PartnerSupplierCategoryUpdateDTO input) {
         // 服务端内部会按 direction 精确复核上移或下移操作权
         partnerCategoryService.changeOrder(PartnerArchiveEnum.SUPPLIER, input);
         return ResponseDTO.ok();

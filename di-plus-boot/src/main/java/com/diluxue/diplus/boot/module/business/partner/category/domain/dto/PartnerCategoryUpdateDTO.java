@@ -93,6 +93,26 @@ public class PartnerCategoryUpdateDTO {
     @Size(max = 50, message = "ERP 分类标识最多 50 个字符", groups = FieldAccess.Update.class)
     private String erpMappingId;
 
+    /** 是否定制。 */
+    @Schema(description = "是否定制")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    private Boolean customized;
+
+    /** 行业编码。 */
+    @Schema(description = "行业编码")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 20, message = "行业编码最多 20 个字符", groups = FieldAccess.Update.class)
+    private String industryCode;
+
+    /** 备注。 */
+    @Schema(description = "备注")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 255, message = "备注最多 255 个字符", groups = FieldAccess.Update.class)
+    private String remark;
+
     /** 同级排序号（仅普通编辑端点允许）。 */
     @Schema(description = "同级排序号")
     @AuditField(policy = AuditFieldPolicy.IGNORE)

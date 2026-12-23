@@ -27,6 +27,12 @@ import java.util.Map;
  */
 public interface PartnerArchiveService extends IService<PartnerArchiveEntity> {
 
+    /** 往来单位当前公司共享，业务引用另需查询及名称权限，加工厂还需编码权限。 */
+    boolean canReference(PartnerArchiveEnum type);
+
+    /** 绑定前锁定真实身份、校验启用状态并读取可信名称。 */
+    String referenceName(PartnerArchiveEnum type, Long id);
+
     /** 系统参数键：供应商是否允许重名，未配置默认关闭。 */
     String CONFIG_KEY_SUPPLIER_ALLOW_DUPLICATE_NAME = "partner.supplier.allow_duplicate_name";
 

@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.partner.factory.domain.vo;
 
+import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.common.json.annotation.SerializeElementsAsString;
 import com.diluxue.diplus.base.common.permission.FieldProperty;
@@ -30,7 +31,7 @@ import java.util.List;
  */
 @Data
 @FieldResource(value = PartnerFactoryEnum.RESOURCE_FACTORY, name = "加工厂档案", purpose = FieldResource.Purpose.OUTPUT)
-public class PartnerFactoryVO {
+public class PartnerFactoryVO implements UserService.AuditRow {
 
     /** 加工厂档案主键 ID。 */
     @Schema(description = "主键 ID")
@@ -567,13 +568,13 @@ public class PartnerFactoryVO {
     /** 创建人用户 ID（系统只读）。 */
     @Schema(description = "创建人 ID")
     @SerializeAsString
-    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "创建人ID", editable = false, order = 74)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "创建人", editable = false, order = 74)
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     private Long createBy;
 
-    /** 创建人姓名（复用 {@code systemUser.realName} 查看权）。 */
+    /** 创建人姓名（按所属业务审计字段授权）。 */
     @Schema(description = "创建人姓名")
-    @FieldProperty(kind = FieldProperty.Kind.MAP, resource = PartnerArchiveService.RESOURCE_SYSTEM_USER,
-            value = PartnerArchiveService.FIELD_SYSTEM_USER_REAL_NAME)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "createBy")
     private String createByName;
 
     /** 创建时间（系统只读）。 */
@@ -584,13 +585,13 @@ public class PartnerFactoryVO {
     /** 更新人用户 ID（系统只读）。 */
     @Schema(description = "更新人 ID")
     @SerializeAsString
-    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "更新人ID", editable = false, order = 76)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "更新人", editable = false, order = 76)
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     private Long updateBy;
 
-    /** 更新人姓名（复用 {@code systemUser.realName} 查看权）。 */
+    /** 更新人姓名（按所属业务审计字段授权）。 */
     @Schema(description = "更新人姓名")
-    @FieldProperty(kind = FieldProperty.Kind.MAP, resource = PartnerArchiveService.RESOURCE_SYSTEM_USER,
-            value = PartnerArchiveService.FIELD_SYSTEM_USER_REAL_NAME)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "updateBy")
     private String updateByName;
 
     /** 更新时间（系统只读）。 */

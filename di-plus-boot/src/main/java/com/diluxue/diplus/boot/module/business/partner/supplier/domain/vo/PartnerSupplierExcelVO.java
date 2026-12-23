@@ -90,9 +90,9 @@ public class PartnerSupplierExcelVO {
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     private String checkState;
 
-    /** 审核人姓名（复用 {@code systemUser.realName}）。 */
+    /** 审核人姓名（按所属业务审计字段授权）。 */
     @ExcelProperty("审核人")
-    @FieldProperty(kind = FieldProperty.Kind.MAP, resource = "systemUser", value = "realName")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "checkBy")
     private String checkByName;
 
     /** 审核时间文本。 */
@@ -400,9 +400,9 @@ public class PartnerSupplierExcelVO {
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     private String sourceTenantId;
 
-    /** 创建人姓名（复用 {@code systemUser.realName}）。 */
+    /** 创建人姓名（按所属业务审计字段授权）。 */
     @ExcelProperty("创建人")
-    @FieldProperty(kind = FieldProperty.Kind.MAP, resource = "systemUser", value = "realName")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "createBy")
     private String createByName;
 
     /** 创建时间文本。 */
@@ -410,9 +410,9 @@ public class PartnerSupplierExcelVO {
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     private String createTime;
 
-    /** 更新人姓名（复用 {@code systemUser.realName}）。 */
+    /** 更新人姓名（按所属业务审计字段授权）。 */
     @ExcelProperty("更新人")
-    @FieldProperty(kind = FieldProperty.Kind.MAP, resource = "systemUser", value = "realName")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "updateBy")
     private String updateByName;
 
     /** 更新时间文本。 */

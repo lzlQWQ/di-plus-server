@@ -123,7 +123,7 @@ public class PartnerAccountController {
     @RepeatSubmit
     @SaCheckPermission(value = {"partner:factory:accountEnable", "partner:factory:accountDisable"}, mode = SaMode.OR, type = "admin")
     @Operation(summary = "启停加工厂收款账户")
-    public ResponseDTO<Void> changeFactoryAccountsStatus(@Valid @RequestBody PartnerAccountUpdateDTO input) {
+    public ResponseDTO<Void> updateFactoryAccountsStatus(@Valid @RequestBody PartnerAccountUpdateDTO input) {
         // 固定传入加工厂身份枚举，由服务层按目标状态复核精确启停操作权与字段修改权
         partnerAccountService.changeStatus(PartnerArchiveEnum.FACTORY, input);
         return ResponseDTO.ok();
@@ -212,7 +212,7 @@ public class PartnerAccountController {
     @RepeatSubmit
     @SaCheckPermission(value = {"partner:supplier:accountEnable", "partner:supplier:accountDisable"}, mode = SaMode.OR, type = "admin")
     @Operation(summary = "启停供应商收款账户")
-    public ResponseDTO<Void> changeSupplierAccountsStatus(@Valid @RequestBody PartnerAccountUpdateDTO input) {
+    public ResponseDTO<Void> updateSupplierAccountsStatus(@Valid @RequestBody PartnerAccountUpdateDTO input) {
         // 固定传入供应商身份枚举，由服务层按目标状态复核精确启停操作权与字段修改权
         partnerAccountService.changeStatus(PartnerArchiveEnum.SUPPLIER, input);
         return ResponseDTO.ok();

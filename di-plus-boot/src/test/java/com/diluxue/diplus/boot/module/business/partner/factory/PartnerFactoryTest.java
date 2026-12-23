@@ -302,9 +302,7 @@ class PartnerFactoryTest {
                 dictDataDao,
                 roleDao,
                 fileDao,
-                userDao,
-                fieldAccess
-        );
+                fieldAccess, org.mockito.Mockito.mock(com.diluxue.diplus.boot.module.system.user.service.UserService.class));
         ReflectionTestUtils.setField(factoryService, "baseMapper", partnerFactoryDao);
         ReflectionTestUtils.setField(factoryService, "entityClass", PartnerFactoryEntity.class);
         ReflectionTestUtils.setField(factoryService, "mapperClass", PartnerFactoryDao.class);
@@ -1106,19 +1104,19 @@ class PartnerFactoryTest {
         assertNotNull(updateMethod.getAnnotation(RepeatSubmit.class));
         assertArrayEquals(new String[]{"partner:factory:update"}, updateMethod.getAnnotation(SaCheckPermission.class).value());
 
-        Method statusMethod = PartnerFactoryController.class.getMethod("changeStatus", PartnerFactoryActionDTO.class);
+        Method statusMethod = PartnerFactoryController.class.getMethod("updateStatus", PartnerFactoryActionDTO.class);
         assertArrayEquals(new String[]{"/status"}, statusMethod.getAnnotation(PutMapping.class).value());
         assertNotNull(statusMethod.getAnnotation(RepeatSubmit.class));
         SaCheckPermission statusPerm = statusMethod.getAnnotation(SaCheckPermission.class);
         assertEquals(SaMode.OR, statusPerm.mode());
         assertArrayEquals(new String[]{"partner:factory:enable", "partner:factory:disable"}, statusPerm.value());
 
-        Method extMethod = PartnerFactoryController.class.getMethod("changeExtension", PartnerFactoryActionDTO.class);
+        Method extMethod = PartnerFactoryController.class.getMethod("updateExtension", PartnerFactoryActionDTO.class);
         assertArrayEquals(new String[]{"/extension"}, extMethod.getAnnotation(PutMapping.class).value());
         assertNotNull(extMethod.getAnnotation(RepeatSubmit.class));
         assertArrayEquals(new String[]{"partner:factory:extension"}, extMethod.getAnnotation(SaCheckPermission.class).value());
 
-        Method moveMethod = PartnerFactoryController.class.getMethod("moveTypes", PartnerFactoryActionDTO.class);
+        Method moveMethod = PartnerFactoryController.class.getMethod("updateTypes", PartnerFactoryActionDTO.class);
         assertArrayEquals(new String[]{"/types"}, moveMethod.getAnnotation(PutMapping.class).value());
         assertNotNull(moveMethod.getAnnotation(RepeatSubmit.class));
         assertArrayEquals(new String[]{"partner:factory:move"}, moveMethod.getAnnotation(SaCheckPermission.class).value());

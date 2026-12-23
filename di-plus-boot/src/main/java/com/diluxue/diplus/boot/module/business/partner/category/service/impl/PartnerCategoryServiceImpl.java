@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.partner.category.service.impl;
 
+import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
@@ -86,7 +87,7 @@ public class PartnerCategoryServiceImpl extends ServiceImpl<PartnerCategoryDao, 
 
     /** 普通编辑端点允许提交的属性名白名单。 */
     private static final Set<String> UPDATE_ALLOWED_FIELDS = Set.of(
-            "id", "version", "name", "nameTw", "nameEn", "nameVi", "nameJa", "erpMappingId", "sortOrder"
+            "id", "version", "name", "nameTw", "nameEn", "nameVi", "nameJa", "erpMappingId", "customized", "industryCode", "remark", "sortOrder"
     );
 
     /** 移动上级端点允许提交的属性名白名单。 */
@@ -168,7 +169,9 @@ public class PartnerCategoryServiceImpl extends ServiceImpl<PartnerCategoryDao, 
                 .orderByDesc(PartnerCategoryEntity::getCreateTime, PartnerCategoryEntity::getId)
                 .list();
         // 转换为对应静态注册 VO 子类列表，交由 Jackson 按各自字段资源裁剪
-        return BeanUtil.copyList(rows, voType);
+        var views = BeanUtil.copyList(rows, voType);
+        auditUsers.fillAuditNames(views, type.getCategoryFieldResourceCode(), false);
+        return views;
     }
 
     /**
@@ -239,6 +242,9 @@ public class PartnerCategoryServiceImpl extends ServiceImpl<PartnerCategoryDao, 
         entity.setNameVi(nameVi);
         entity.setNameJa(nameJa);
         entity.setErpMappingId(erpMappingId);
+        entity.setCustomized(input.getCustomized());
+        entity.setIndustryCode(StringUtils.stripToNull(input.getIndustryCode()));
+        entity.setRemark(StringUtils.stripToNull(input.getRemark()));
         entity.setSortOrder(sortOrder);
         entity.setVersion(0);
         entity.setDeleted(DeletedEnum.NOT_DELETED.getValue());
@@ -293,6 +299,8 @@ public class PartnerCategoryServiceImpl extends ServiceImpl<PartnerCategoryDao, 
         String nextNameEn = normalizeChanged(current.getNameEn(), merged.getNameEn());
         String nextNameVi = normalizeChanged(current.getNameVi(), merged.getNameVi());
         String nextNameJa = normalizeChanged(current.getNameJa(), merged.getNameJa());
+        String nextIndustryCode = normalizeChanged(current.getIndustryCode(), merged.getIndustryCode());
+        String nextRemark = normalizeChanged(current.getRemark(), merged.getRemark());
         String nextErpMappingId = normalizeChanged(current.getErpMappingId(), merged.getErpMappingId());
         Integer nextSortOrder = merged.getSortOrder();
 
@@ -336,6 +344,18 @@ public class PartnerCategoryServiceImpl extends ServiceImpl<PartnerCategoryDao, 
         }
         if (!Objects.equals(current.getNameJa(), nextNameJa)) {
             wrapper.set(PartnerCategoryEntity::getNameJa, nextNameJa);
+            changed = true;
+        }
+        if (!Objects.equals(current.getCustomized(), merged.getCustomized())) {
+            wrapper.set(PartnerCategoryEntity::getCustomized, merged.getCustomized());
+            changed = true;
+        }
+        if (!Objects.equals(current.getIndustryCode(), nextIndustryCode)) {
+            wrapper.set(PartnerCategoryEntity::getIndustryCode, nextIndustryCode);
+            changed = true;
+        }
+        if (!Objects.equals(current.getRemark(), nextRemark)) {
+            wrapper.set(PartnerCategoryEntity::getRemark, nextRemark);
             changed = true;
         }
         if (!Objects.equals(current.getErpMappingId(), nextErpMappingId)) {
@@ -790,6 +810,7 @@ public class PartnerCategoryServiceImpl extends ServiceImpl<PartnerCategoryDao, 
     private void rejectUnexpectedBusinessFieldsForMove(PartnerCategoryUpdateDTO input) {
         if (input.getName() != null || input.getNameTw() != null || input.getNameEn() != null
                 || input.getNameVi() != null || input.getNameJa() != null || input.getErpMappingId() != null
+                || input.getCustomized() != null || input.getIndustryCode() != null || input.getRemark() != null
                 || input.getSortOrder() != null || input.getAdjacentId() != null
                 || input.getAdjacentVersion() != null || input.getDirection() != null) {
             throw businessError(UserErrorCode.PARAM_ERROR, "移动分类仅允许传入分类 ID、版本号和目标上级分类",
@@ -807,7 +828,8 @@ public class PartnerCategoryServiceImpl extends ServiceImpl<PartnerCategoryDao, 
     private void rejectUnexpectedBusinessFieldsForOrder(PartnerCategoryUpdateDTO input) {
         if (input.getParentId() != null || input.getName() != null || input.getNameTw() != null
                 || input.getNameEn() != null || input.getNameVi() != null || input.getNameJa() != null
-                || input.getErpMappingId() != null || input.getSortOrder() != null) {
+                || input.getErpMappingId() != null
+                || input.getCustomized() != null || input.getIndustryCode() != null || input.getRemark() != null || input.getSortOrder() != null) {
             throw businessError(UserErrorCode.PARAM_ERROR, "调整顺序仅允许传入当前项、相邻项定位与方向",
                     "changeOrder", String.valueOf(input.getId()));
         }
@@ -823,7 +845,8 @@ public class PartnerCategoryServiceImpl extends ServiceImpl<PartnerCategoryDao, 
     private void rejectUnexpectedBusinessFieldsForDelete(PartnerCategoryUpdateDTO input) {
         if (input.getParentId() != null || input.getName() != null || input.getNameTw() != null
                 || input.getNameEn() != null || input.getNameVi() != null || input.getNameJa() != null
-                || input.getErpMappingId() != null || input.getSortOrder() != null
+                || input.getErpMappingId() != null
+                || input.getCustomized() != null || input.getIndustryCode() != null || input.getRemark() != null || input.getSortOrder() != null
                 || input.getAdjacentId() != null || input.getAdjacentVersion() != null || input.getDirection() != null) {
             throw businessError(UserErrorCode.PARAM_ERROR, "删除分类仅允许传入分类 ID 和版本号",
                     "delete", String.valueOf(input.getId()));
@@ -1015,6 +1038,9 @@ public class PartnerCategoryServiceImpl extends ServiceImpl<PartnerCategoryDao, 
         original.setNameVi(current.getNameVi());
         original.setNameJa(current.getNameJa());
         original.setErpMappingId(current.getErpMappingId());
+        original.setCustomized(current.getCustomized());
+        original.setIndustryCode(current.getIndustryCode());
+        original.setRemark(current.getRemark());
         original.setSortOrder(current.getSortOrder());
         return original;
     }
@@ -1254,4 +1280,6 @@ public class PartnerCategoryServiceImpl extends ServiceImpl<PartnerCategoryDao, 
         log.error("往来单位分类 - {}, target: {}", action, keyValue, exception);
         return exception;
     }
+    /** 按业务字段授权批量装配审计姓名。 */
+    private final UserService auditUsers;
 }

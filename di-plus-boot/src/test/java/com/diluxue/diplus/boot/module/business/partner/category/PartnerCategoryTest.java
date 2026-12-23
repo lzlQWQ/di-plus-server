@@ -128,7 +128,7 @@ class PartnerCategoryTest {
                 PartnerSupplierCategoryAddDTO.class,
                 PartnerSupplierCategoryUpdateDTO.class
         );
-        service = new PartnerCategoryServiceImpl(partnerArchiveService, fieldAccess);
+        service = new PartnerCategoryServiceImpl(partnerArchiveService, fieldAccess, org.mockito.Mockito.mock(com.diluxue.diplus.boot.module.system.user.service.UserService.class));
         ReflectionTestUtils.setField(service, "baseMapper", partnerCategoryDao);
         ReflectionTestUtils.setField(service, "entityClass", PartnerCategoryEntity.class);
         ReflectionTestUtils.setField(service, "mapperClass", PartnerCategoryDao.class);

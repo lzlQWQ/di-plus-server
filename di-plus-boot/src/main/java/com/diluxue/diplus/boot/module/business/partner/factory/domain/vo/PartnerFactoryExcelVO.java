@@ -4,7 +4,6 @@ import cn.idev.excel.annotation.ExcelIgnoreUnannotated;
 import cn.idev.excel.annotation.ExcelProperty;
 import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.permission.FieldResource;
-import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerArchiveService;
 import com.diluxue.diplus.boot.module.business.partner.factory.constant.PartnerFactoryEnum;
 import lombok.Data;
 
@@ -327,10 +326,9 @@ public class PartnerFactoryExcelVO {
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     private String remark;
 
-    /** 创建人姓名（复用 {@code systemUser.realName} 查看权）。 */
+    /** 创建人姓名（按所属业务审计字段授权）。 */
     @ExcelProperty("创建人")
-    @FieldProperty(kind = FieldProperty.Kind.MAP, resource = PartnerArchiveService.RESOURCE_SYSTEM_USER,
-            value = PartnerArchiveService.FIELD_SYSTEM_USER_REAL_NAME)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "createBy")
     private String createByName;
 
     /** 创建时间文本。 */
@@ -338,10 +336,9 @@ public class PartnerFactoryExcelVO {
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     private String createTime;
 
-    /** 更新人姓名（复用 {@code systemUser.realName} 查看权）。 */
+    /** 更新人姓名（按所属业务审计字段授权）。 */
     @ExcelProperty("更新人")
-    @FieldProperty(kind = FieldProperty.Kind.MAP, resource = PartnerArchiveService.RESOURCE_SYSTEM_USER,
-            value = PartnerArchiveService.FIELD_SYSTEM_USER_REAL_NAME)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "updateBy")
     private String updateByName;
 
     /** 更新时间文本。 */

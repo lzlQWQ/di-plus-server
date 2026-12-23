@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.partner.supplier.service.impl;
 
+import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.core.toolkit.support.SFunction;
@@ -194,6 +195,8 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         if (records != null && !records.isEmpty()) {
             // 批量装配关联展示信息，避免逐行 N+1 查询
             assembleSupplierDetails(records);
+        auditUsers.fillAuditNames(records, RESOURCE_SUPPLIER, false);
+        records.forEach(row -> row.setCheckBy(null));
         }
         return PageUtil.convert2PageResult(page, records == null ? List.of() : records);
     }
@@ -230,6 +233,9 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         PartnerSupplierVO detail = buildBaseSupplierVo(archive, extension);
         // 批量装配关联信息并裁剪受控联系人
         assembleSupplierDetails(List.of(detail));
+        auditUsers.fillAuditNames(List.of(detail), RESOURCE_SUPPLIER, true);
+        var actor = RequestUtil.getRequestUser();
+        if (actor == null || !Boolean.TRUE.equals(actor.getAdministratorFlag())) detail.setCheckBy(null);
         return detail;
     }
 
@@ -1087,8 +1093,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         }
         // 按字段权限批量查询关联文件元信息与上传人姓名
         boolean canViewFile = fieldAccess.canView(RESOURCE_ATTACHMENT, "fileId");
-        boolean canViewUserName = fieldAccess.canView(
-                PartnerArchiveService.RESOURCE_SYSTEM_USER, PartnerArchiveService.FIELD_SYSTEM_USER_REAL_NAME);
+        boolean canViewUserName = fieldAccess.canView("partnerSupplierAttachment", "uploadBy");
         Set<Long> fileIds = new LinkedHashSet<>();
         Set<Long> uploadUserIds = new LinkedHashSet<>();
         for (PartnerAttachmentEntity row : rows) {
@@ -1121,7 +1126,6 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
             }
             vo.setIsErect(row.getIsErect());
             vo.setRemark(row.getRemark());
-            vo.setUploadBy(row.getUploadBy());
             if (canViewUserName && row.getUploadBy() != null) {
                 vo.setUploadName(userNameMap.get(row.getUploadBy()));
             }
@@ -1663,8 +1667,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         boolean canViewRoles = fieldAccess.canView(RESOURCE_SUPPLIER, "pcRoleIds");
         boolean canViewPayType = fieldAccess.canView(RESOURCE_SUPPLIER, "payTypeId");
         boolean canViewInvoiceType = fieldAccess.canView(RESOURCE_SUPPLIER, "invoiceTypeId");
-        boolean canViewUserName = fieldAccess.canView(
-                PartnerArchiveService.RESOURCE_SYSTEM_USER, PartnerArchiveService.FIELD_SYSTEM_USER_REAL_NAME);
+        boolean canViewUserName = fieldAccess.canView(RESOURCE_SUPPLIER, "checkBy");
         boolean canViewContacts = fieldAccess.canView(RESOURCE_SUPPLIER, PartnerArchiveService.FIELD_OTHER_CONTACT_SLOT);
 
         Map<Long, List<Long>> categoryIdMap = canViewCategory
@@ -1705,12 +1708,6 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
             if (canViewUserName) {
                 if (vo.getCheckBy() != null) {
                     userIds.add(vo.getCheckBy());
-                }
-                if (vo.getCreateBy() != null) {
-                    userIds.add(vo.getCreateBy());
-                }
-                if (vo.getUpdateBy() != null) {
-                    userIds.add(vo.getUpdateBy());
                 }
             }
         }
@@ -1757,12 +1754,8 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
             }
             if (canViewUserName) {
                 vo.setCheckByName(vo.getCheckBy() == null ? null : userNameMap.get(vo.getCheckBy()));
-                vo.setCreateByName(vo.getCreateBy() == null ? null : userNameMap.get(vo.getCreateBy()));
-                vo.setUpdateByName(vo.getUpdateBy() == null ? null : userNameMap.get(vo.getUpdateBy()));
             } else {
                 vo.setCheckByName(null);
-                vo.setCreateByName(null);
-                vo.setUpdateByName(null);
             }
             if (canViewContacts) {
                 List<PartnerContactBO> rawContacts = contactMap.getOrDefault(vo.getId(), List.of());
@@ -4220,4 +4213,6 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         log.error("供应商档案 - 业务处理失败, action: {}", action, exception);
         return exception;
     }
+    /** 按业务字段授权批量装配审计姓名。 */
+    private final UserService auditUsers;
 }

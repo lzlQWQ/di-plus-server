@@ -92,6 +92,15 @@
                     <when test="hf.field == 'externalCode'">
                         AND a.external_code LIKE CONCAT('%', #{hf.term}, '%') ESCAPE '\\'
                     </when>
+                    <when test="hf.field == 'createByName'">
+                        AND (SELECT actor.real_name FROM `user` actor WHERE actor.id = a.create_by AND actor.deleted = 0) LIKE CONCAT('%', #{hf.term}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="hf.field == 'updateByName'">
+                        AND (SELECT actor.real_name FROM `user` actor WHERE actor.id = a.update_by AND actor.deleted = 0) LIKE CONCAT('%', #{hf.term}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="hf.field == 'checkByName'">
+                        AND (SELECT actor.real_name FROM `user` actor WHERE actor.id = s.check_by AND actor.deleted = 0) LIKE CONCAT('%', #{hf.term}, '%') ESCAPE '\\'
+                    </when>
                     <when test="hf.field == 'name'">
                         AND a.name LIKE CONCAT('%', #{hf.term}, '%') ESCAPE '\\'
                     </when>
@@ -263,6 +272,9 @@
                 <when test="query.headerSort.field == 'checkState'">s.check_state</when>
                 <when test="query.headerSort.field == 'financeState'">s.finance_state</when>
                 <when test="query.headerSort.field == 'filesState'">s.files_state</when>
+                <when test="query.headerSort.field == 'createByName'">(SELECT actor.real_name FROM `user` actor WHERE actor.id = a.create_by AND actor.deleted = 0)</when>
+                <when test="query.headerSort.field == 'updateByName'">(SELECT actor.real_name FROM `user` actor WHERE actor.id = a.update_by AND actor.deleted = 0)</when>
+                <when test="query.headerSort.field == 'checkByName'">(SELECT actor.real_name FROM `user` actor WHERE actor.id = s.check_by AND actor.deleted = 0)</when>
                 <when test="query.headerSort.field == 'createTime'">a.create_time</when>
                 <when test="query.headerSort.field == 'updateTime'">a.update_time</when>
                 <otherwise>a.code</otherwise>

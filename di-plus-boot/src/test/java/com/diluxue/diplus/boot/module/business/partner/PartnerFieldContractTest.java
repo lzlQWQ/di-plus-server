@@ -253,8 +253,14 @@ class PartnerFieldContractTest {
                 assertEquals(entry.getValue(), def.resourceName(), "资源名称不一致：" + entry.getKey());
             }
         }
-        assertEquals(16, byResource.get(RESOURCE_FACTORY_CATEGORY).size());
-        assertEquals(16, byResource.get(RESOURCE_SUPPLIER_CATEGORY).size());
+        for (String category : List.of(RESOURCE_FACTORY_CATEGORY, RESOURCE_SUPPLIER_CATEGORY)) {
+            var definitions = byResource.get(category);
+            assertEquals(19, definitions.size());
+            for (String key : List.of("industryCode", "customized", "remark")) {
+                assertTrue(definitions.stream().anyMatch(field -> key.equals(field.fieldCode()) && field.editable()),
+                        category + " 未独立登记可编辑字段 " + key);
+            }
+        }
         assertEquals(7, byResource.get(RESOURCE_FACTORY_TYPE).size());
         assertEquals(7, byResource.get(RESOURCE_BANK).size());
         assertEquals(20, byResource.get(RESOURCE_ACCOUNT).size());
@@ -404,11 +410,11 @@ class PartnerFieldContractTest {
         assertEquals("车缝外发", factoryNode.get("typeNames").get(0).asText());
         assertTrue(factoryNode.get("createBy").isTextual());
         assertEquals(String.valueOf(SNOWFLAKE_ID + 9), factoryNode.get("createBy").asText());
-        // 无权查看的敏感字段及未获授 systemUser.realName 的派生姓名必须彻底省略整个键
+        // 创建人姓名只依赖业务创建人权，其他未授权字段省略
         assertFalse(factoryNode.has("contactPhone"));
         assertFalse(factoryNode.has("bankAccount1"));
         assertFalse(factoryNode.has("discountRate"));
-        assertFalse(factoryNode.has("createByName"));
+        assertEquals("创建人张三", factoryNode.get("createByName").asText());
         assertFalse(factoryNode.has("updateByName"));
         assertFalse(factoryNode.has("categoryIds"));
         assertFalse(factoryNode.has("categoryNames"));
@@ -445,6 +451,8 @@ class PartnerFieldContractTest {
                 grant(RESOURCE_SUPPLIER, "name", true, false),
                 grant(RESOURCE_SUPPLIER, "taxRate", true, false),
                 grant(RESOURCE_SUPPLIER, "score", true, false),
+                grant(RESOURCE_SUPPLIER, "createBy", true, false),
+                grant(RESOURCE_SUPPLIER, "checkBy", true, false),
                 grant(RESOURCE_SUPPLIER, "payTypeId", true, false),
                 grant(RESOURCE_SYSTEM_USER, "realName", true, false)
         )));

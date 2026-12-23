@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.partner.category.domain.vo;
 
+import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
@@ -20,7 +21,7 @@ import java.time.LocalDateTime;
  * @since 2026/12/23
  */
 @Data
-public class PartnerCategoryVO {
+public class PartnerCategoryVO implements UserService.AuditRow {
 
     /** 分类主键 ID。 */
     @Schema(description = "分类主键 ID")
@@ -92,6 +93,24 @@ public class PartnerCategoryVO {
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "ERP 分类标识", editable = true, order = 9)
     private String erpMappingId;
 
+    /** 是否定制。 */
+    @Schema(description = "是否定制")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "是否定制", editable = true, order = 20)
+    private Boolean customized;
+
+    /** 行业编码。 */
+    @Schema(description = "行业编码")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "行业编码", editable = true, order = 21)
+    private String industryCode;
+
+    /** 备注。 */
+    @Schema(description = "备注")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "备注", editable = true, order = 22)
+    private String remark;
+
     /** 同级排序号，数值越小越靠前。 */
     @Schema(description = "同级排序号")
     @AuditField(policy = AuditFieldPolicy.IGNORE)
@@ -115,7 +134,12 @@ public class PartnerCategoryVO {
     @SerializeAsString
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "创建人", editable = false, order = 13)
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     private Long createBy;
+
+    /** 创建人姓名。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "createBy")
+    private String createByName;
 
     /** 创建时间。 */
     @Schema(description = "创建时间")
@@ -128,7 +152,12 @@ public class PartnerCategoryVO {
     @SerializeAsString
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "更新人", editable = false, order = 15)
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     private Long updateBy;
+
+    /** 更新人姓名。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "updateBy")
+    private String updateByName;
 
     /** 更新时间。 */
     @Schema(description = "更新时间")

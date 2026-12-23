@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.partner.factory.domain.vo;
 
+import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.permission.FieldResource;
@@ -20,7 +21,7 @@ import java.time.LocalDateTime;
  */
 @Data
 @FieldResource(value = "partnerFactoryType", name = "加工类型", purpose = FieldResource.Purpose.OUTPUT)
-public class PartnerFactoryTypeVO {
+public class PartnerFactoryTypeVO implements UserService.AuditRow {
 
     /** 加工类型主键 ID（对应专管字典项主键）。 */
     @Schema(description = "加工类型主键 ID")
@@ -51,7 +52,12 @@ public class PartnerFactoryTypeVO {
     @SerializeAsString
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "创建人", editable = false, order = 4)
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     private Long createBy;
+
+    /** 创建人姓名。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "createBy")
+    private String createByName;
 
     /** 创建时间。 */
     @Schema(description = "创建时间")
@@ -64,7 +70,12 @@ public class PartnerFactoryTypeVO {
     @SerializeAsString
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "更新人", editable = false, order = 6)
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     private Long updateBy;
+
+    /** 更新人姓名。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "updateBy")
+    private String updateByName;
 
     /** 更新时间。 */
     @Schema(description = "更新时间")

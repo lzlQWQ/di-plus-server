@@ -155,7 +155,7 @@ class PartnerFactoryTypeTest {
                 PartnerFactoryTypeUpdateDTO.class
         );
         factoryTypeService = new PartnerFactoryTypeServiceImpl(
-                dictDao, dictDataDao, partnerFactoryTypeDao, partnerArchiveDao, fieldAccess, cacheManager);
+                dictDao, dictDataDao, partnerFactoryTypeDao, partnerArchiveDao, fieldAccess, cacheManager, org.mockito.Mockito.mock(com.diluxue.diplus.boot.module.system.user.service.UserService.class));
 
         dictManager = new DictManager();
         ReflectionTestUtils.setField(dictManager, "dictDao", dictDao);

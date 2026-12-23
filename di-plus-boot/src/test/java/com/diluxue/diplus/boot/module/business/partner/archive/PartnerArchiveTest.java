@@ -900,6 +900,12 @@ class PartnerArchiveTest {
     @Data
     @FieldResource(value = "partnerFactory", name = "加工厂档案", purpose = FieldResource.Purpose.OUTPUT)
     static class TestFactoryFieldsVO {
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "名称", editable = true)
+        private String name;
+
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "编码", editable = true)
+        private String code;
+
 
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "图片一", editable = true)
         private Long imageFileId1;
@@ -927,6 +933,9 @@ class PartnerArchiveTest {
     @Data
     @FieldResource(value = "partnerSupplier", name = "供应商档案", purpose = FieldResource.Purpose.OUTPUT)
     static class TestSupplierFieldsVO {
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "名称", editable = true)
+        private String name;
+
 
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "基本信息附件", editable = true)
         private Long attachmentFileId;
@@ -939,5 +948,36 @@ class PartnerArchiveTest {
 
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "附件文件", editable = true)
         private Long fileId;
+    }
+
+    /** 引用必须同时具备页面查询权、名称权，加工厂还需要编码权。 */
+    @Test
+    void referenceChecksIdentityFieldsAndActiveExtension() {
+        var factory = PartnerArchiveEnum.FACTORY;
+        var supplier = PartnerArchiveEnum.SUPPLIER;
+        var code = new UserPermission.FieldGrant("partnerFactory", "code", true, false);
+        var name = new UserPermission.FieldGrant("partnerFactory", "name", true, false);
+        var supplierName = new UserPermission.FieldGrant("partnerSupplier", "name", true, false);
+        RequestUtil.setPermissionSource(() -> permissionOf(List.of(), List.of(code, name)));
+        assertFalse(service.canReference(factory));
+        RequestUtil.setPermissionSource(() -> permissionOf(List.of(factory.getQueryPermission()), List.of(name)));
+        assertFalse(service.canReference(factory));
+        assertThrows(BusinessException.class, () -> service.referenceName(factory, FACTORY_ID));
+        RequestUtil.setPermissionSource(() -> permissionOf(List.of(factory.getQueryPermission(), supplier.getQueryPermission()),
+                List.of(name, code, supplierName)));
+        assertTrue(service.canReference(factory));
+        assertTrue(service.canReference(supplier));
+        var row = new PartnerArchiveEntity();
+        row.setId(FACTORY_ID);
+        row.setName("制衣厂");
+        row.setOtherContacts(List.of());
+        row.setStatus(PartnerArchiveEnum.STATUS_ENABLED);
+        when(partnerArchiveDao.selectForUpdate(factory.getValue(), FACTORY_ID)).thenReturn(row);
+        assertThrows(BusinessException.class, () -> service.referenceName(supplier, FACTORY_ID));
+        when(partnerArchiveDao.selectExtensionVersionForUpdate(factory.getValue(), FACTORY_ID)).thenReturn(null, 1, 1);
+        assertThrows(BusinessException.class, () -> service.referenceName(factory, FACTORY_ID));
+        assertEquals("制衣厂", service.referenceName(factory, FACTORY_ID));
+        row.setStatus(PartnerArchiveEnum.STATUS_DISABLED);
+        assertThrows(BusinessException.class, () -> service.referenceName(factory, FACTORY_ID));
     }
 }

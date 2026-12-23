@@ -24,7 +24,7 @@ import java.util.Map;
  */
 @Data
 @EqualsAndHashCode(callSuper = true)
-@PageParam.Headers(resource = "partnerBank", value = {"id:", "bankName", "bankCode", "bankNumber", "createBy", "createTime", "updateBy", "updateTime"})
+@PageParam.Headers(resource = "partnerBank", value = {"id:", "bankName", "bankCode", "bankNumber", "createByName:createBy", "createTime", "updateByName:updateBy", "updateTime"})
 public class PartnerBankQueryDTO extends PageParam {
 
     /** 开户银行名称模糊搜索词。 */
@@ -74,9 +74,7 @@ public class PartnerBankQueryDTO extends PageParam {
                 Map.entry("bankName", PartnerBankEntity::getBankName),
                 Map.entry("bankCode", PartnerBankEntity::getBankCode),
                 Map.entry("bankNumber", PartnerBankEntity::getBankNumber),
-                Map.entry("createBy", PartnerBankEntity::getCreateBy),
                 Map.entry("createTime", PartnerBankEntity::getCreateTime),
-                Map.entry("updateBy", PartnerBankEntity::getUpdateBy),
                 Map.entry("updateTime", PartnerBankEntity::getUpdateTime)
         );
         // 应用受控表头条件与主排序，再固定按创建时间降序、主键降序兜底稳定分页

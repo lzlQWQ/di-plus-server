@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.partner.factory.service.impl;
 
+import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
@@ -115,6 +116,7 @@ public class PartnerFactoryTypeServiceImpl implements PartnerFactoryTypeService 
             vo.setUpdateTime(row.getUpdateTime());
             result.add(vo);
         }
+        auditUsers.fillAuditNames(result, "partnerFactoryType", false);
         return result;
     }
 
@@ -574,4 +576,6 @@ public class PartnerFactoryTypeServiceImpl implements PartnerFactoryTypeService 
         log.error("往来单位加工类型 - {}, target: {}", action, keyValue, exception);
         return exception;
     }
+    /** 按业务字段授权批量装配审计姓名。 */
+    private final UserService auditUsers;
 }

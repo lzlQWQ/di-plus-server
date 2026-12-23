@@ -162,6 +162,26 @@ public class PartnerArchiveServiceImpl extends ServiceImpl<PartnerArchiveDao, Pa
     private final FieldAccess fieldAccess;
     private final AuditEventPublisher auditEventPublisher;
 
+    @Override
+    public boolean canReference(PartnerArchiveEnum type) {
+        String resource = type.getFieldResourceCode();
+        return hasOperationPermission(type.getQueryPermission()) && fieldAccess.canView(resource, "name")
+                && (type != PartnerArchiveEnum.FACTORY || fieldAccess.canView(resource, "code"));
+    }
+
+    @Override
+    public String referenceName(PartnerArchiveEnum type, Long id) {
+        if (!canReference(type)) {
+            throw businessError(UserErrorCode.NO_PERMISSION, "缺少往来单位查询或字段权限", "reference", null);
+        }
+        var archive = lock(type, id, null);
+        lockExtensionVersion(type, id, null);
+        if (!Objects.equals(archive.getStatus(), PartnerArchiveEnum.STATUS_ENABLED)) {
+            throw businessError(UserErrorCode.PARAM_ERROR, "不能新关联已停用的往来单位", "reference", String.valueOf(id));
+        }
+        return archive.getName();
+    }
+
     /**
      * 按可信身份锁定有效档案主表记录、核对单一身份扩展并校验乐观锁版本号。
      *

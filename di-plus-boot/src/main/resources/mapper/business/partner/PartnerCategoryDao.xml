@@ -6,7 +6,7 @@
     <select id="lockNodes"
             resultType="com.diluxue.diplus.boot.module.business.partner.category.domain.entity.PartnerCategoryEntity">
         SELECT id, category_type, parent_id, code, name, name_en, name_tw, name_vi, name_ja,
-               erp_mapping_id, source_tenant_id, source_id, sort_order, active_code,
+               erp_mapping_id, customized, industry_code, remark, source_tenant_id, source_id, sort_order, active_code,
                version, deleted, create_by, create_time, update_by, update_time
         FROM partner_category
         WHERE category_type = #{type}
@@ -23,7 +23,7 @@
     <select id="lockSiblings"
             resultType="com.diluxue.diplus.boot.module.business.partner.category.domain.entity.PartnerCategoryEntity">
         SELECT id, category_type, parent_id, code, name, name_en, name_tw, name_vi, name_ja,
-               erp_mapping_id, source_tenant_id, source_id, sort_order, active_code,
+               erp_mapping_id, customized, industry_code, remark, source_tenant_id, source_id, sort_order, active_code,
                version, deleted, create_by, create_time, update_by, update_time
         FROM partner_category
         WHERE category_type = #{type}

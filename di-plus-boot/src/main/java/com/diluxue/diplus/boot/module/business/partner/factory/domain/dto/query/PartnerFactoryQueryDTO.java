@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.partner.factory.domain.dto.query;
 
+import com.diluxue.diplus.base.common.json.annotation.SerializeElementsAsString;
+import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
@@ -70,6 +72,8 @@ import java.util.List;
                 "extendStr2",
                 "extendStr3",
                 "remark",
+                "createByName:createBy",
+                "updateByName:updateBy",
                 "createTime",
                 "updateTime"
         }
@@ -114,11 +118,13 @@ public class PartnerFactoryQueryDTO extends PageParam {
     /** 左侧所选加工类型字典项 ID（匹配多选关系中任意顺序位置）。 */
     @Schema(description = "加工类型 ID")
     @Positive(message = "加工类型 ID 必须为正数")
+    @SerializeAsString
     private Long typeId;
 
     /** 左侧所选加工厂分类 ID（服务层展开当前分类及全部有效下级子树）。 */
     @Schema(description = "加工厂分类 ID")
     @Positive(message = "加工厂分类 ID 必须为正数")
+    @SerializeAsString
     private Long categoryId;
 
     /**
@@ -144,6 +150,7 @@ public class PartnerFactoryQueryDTO extends PageParam {
 
     /** 服务端内部展开后的分类子树主键列表，禁止由客户端直接提交。 */
     @JsonIgnore
+    @SerializeElementsAsString
     private List<Long> categorySubtreeIds;
 
     /** 服务端标记所选分类不存在或不属于加工厂树，用于短路返回空分页。 */

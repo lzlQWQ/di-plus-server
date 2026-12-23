@@ -1,9 +1,9 @@
 package com.diluxue.diplus.boot.module.business.partner.factory.domain.vo;
 
+import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.permission.FieldResource;
-import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerArchiveService;
 import com.diluxue.diplus.boot.module.business.partner.factory.constant.PartnerFactoryEnum;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Data;
@@ -19,7 +19,7 @@ import java.time.LocalDateTime;
  */
 @Data
 @FieldResource(value = PartnerFactoryEnum.RESOURCE_FACTORY_LINE, name = "加工厂生产线", purpose = FieldResource.Purpose.OUTPUT)
-public class PartnerFactoryLineVO {
+public class PartnerFactoryLineVO implements UserService.AuditRow {
 
     /** 生产线主键 ID。 */
     @Schema(description = "主键 ID")
@@ -86,13 +86,13 @@ public class PartnerFactoryLineVO {
     /** 创建人用户 ID（系统只读）。 */
     @Schema(description = "创建人 ID")
     @SerializeAsString
-    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "创建人ID", editable = false, order = 10)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "创建人", editable = false, order = 10)
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     private Long createBy;
 
-    /** 创建人姓名（复用 {@code systemUser.realName} 查看权）。 */
+    /** 创建人姓名（按所属业务审计字段授权）。 */
     @Schema(description = "创建人姓名")
-    @FieldProperty(kind = FieldProperty.Kind.MAP, resource = PartnerArchiveService.RESOURCE_SYSTEM_USER,
-            value = PartnerArchiveService.FIELD_SYSTEM_USER_REAL_NAME)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "createBy")
     private String createByName;
 
     /** 创建时间（系统只读）。 */
@@ -103,13 +103,13 @@ public class PartnerFactoryLineVO {
     /** 更新人用户 ID（系统只读）。 */
     @Schema(description = "更新人 ID")
     @SerializeAsString
-    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "更新人ID", editable = false, order = 12)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "更新人", editable = false, order = 12)
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     private Long updateBy;
 
-    /** 更新人姓名（复用 {@code systemUser.realName} 查看权）。 */
+    /** 更新人姓名（按所属业务审计字段授权）。 */
     @Schema(description = "更新人姓名")
-    @FieldProperty(kind = FieldProperty.Kind.MAP, resource = PartnerArchiveService.RESOURCE_SYSTEM_USER,
-            value = PartnerArchiveService.FIELD_SYSTEM_USER_REAL_NAME)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "updateBy")
     private String updateByName;
 
     /** 更新时间（系统只读）。 */

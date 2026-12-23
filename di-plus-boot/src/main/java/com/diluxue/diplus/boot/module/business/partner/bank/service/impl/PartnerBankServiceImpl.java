@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.partner.bank.service.impl;
 
+import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
@@ -71,6 +72,7 @@ public class PartnerBankServiceImpl extends ServiceImpl<PartnerBankDao, PartnerB
         // 将持久化实体列表映射为已注册字段权限的展示视图列表
         List<PartnerBankVO> views = BeanUtil.copyList(page.getRecords(), PartnerBankVO.class);
         // 封装标准分页响应对象返回
+        auditUsers.fillAuditNames(views, "partnerBank", false);
         return PageUtil.convert2PageResult(page, views);
     }
 
@@ -210,4 +212,6 @@ public class PartnerBankServiceImpl extends ServiceImpl<PartnerBankDao, PartnerB
         log.error("往来单位银行目录 - {}, target: {}", action, targetKey, exception);
         return exception;
     }
+    /** 按业务字段授权批量装配审计姓名。 */
+    private final UserService auditUsers;
 }

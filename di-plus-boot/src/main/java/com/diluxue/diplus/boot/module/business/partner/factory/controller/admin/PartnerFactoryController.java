@@ -175,7 +175,7 @@ public class PartnerFactoryController {
     @RepeatSubmit
     @SaCheckPermission(value = {"partner:factory:enable", "partner:factory:disable"}, mode = SaMode.OR, type = "admin")
     @Operation(summary = "启停加工厂档案")
-    public ResponseDTO<Void> changeStatus(@Valid @RequestBody PartnerFactoryActionDTO input) {
+    public ResponseDTO<Void> updateStatus(@Valid @RequestBody PartnerFactoryActionDTO input) {
         // 委托服务层按目标 status 复核精确操作权、状态字段修改权与对立前置状态
         partnerFactoryService.changeStatus(input);
         return ResponseDTO.ok();
@@ -194,7 +194,7 @@ public class PartnerFactoryController {
     @RepeatSubmit
     @SaCheckPermission(value = "partner:factory:extension", type = "admin")
     @Operation(summary = "修改加工厂备用字段1")
-    public ResponseDTO<Void> changeExtension(@Valid @RequestBody PartnerFactoryActionDTO input) {
+    public ResponseDTO<Void> updateExtension(@Valid @RequestBody PartnerFactoryActionDTO input) {
         // 委托服务层校验 extendStr1 字段修改权并按版本原子更新
         partnerFactoryService.changeExtension(input);
         return ResponseDTO.ok();
@@ -213,7 +213,7 @@ public class PartnerFactoryController {
     @RepeatSubmit
     @SaCheckPermission(value = "partner:factory:move", type = "admin")
     @Operation(summary = "移动加工厂加工类型")
-    public ResponseDTO<Void> moveTypes(@Valid @RequestBody PartnerFactoryActionDTO input) {
+    public ResponseDTO<Void> updateTypes(@Valid @RequestBody PartnerFactoryActionDTO input) {
         // 委托服务层校验 typeIds 修改权并替换全部加工类型关系
         partnerFactoryService.moveTypes(input);
         return ResponseDTO.ok();

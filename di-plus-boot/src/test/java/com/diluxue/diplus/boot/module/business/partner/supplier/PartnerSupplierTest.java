@@ -248,8 +248,7 @@ class PartnerSupplierTest {
                 fileDao,
                 userDao,
                 roleDao,
-                fieldAccess
-        );
+                fieldAccess, org.mockito.Mockito.mock(com.diluxue.diplus.boot.module.system.user.service.UserService.class));
         ReflectionTestUtils.setField(service, "baseMapper", partnerSupplierDao);
         ReflectionTestUtils.setField(service, "entityClass", PartnerSupplierEntity.class);
         ReflectionTestUtils.setField(service, "mapperClass", PartnerSupplierDao.class);
@@ -377,16 +376,16 @@ class PartnerSupplierTest {
 
         assertWriteEndpoint("create", PostMapping.class, "", new String[]{"partner:supplier:create"}, SaMode.AND);
         assertWriteEndpoint("update", PutMapping.class, "", new String[]{"partner:supplier:update"}, SaMode.AND);
-        assertWriteEndpoint("changeStatus", PutMapping.class, "/status",
+        assertWriteEndpoint("updateStatus", PutMapping.class, "/status",
                 new String[]{"partner:supplier:enable", "partner:supplier:disable"}, SaMode.OR);
-        assertWriteEndpoint("changeExtension", PutMapping.class, "/extension", new String[]{"partner:supplier:extension"}, SaMode.AND);
-        assertWriteEndpoint("changeOrder", PutMapping.class, "/order",
+        assertWriteEndpoint("updateExtension", PutMapping.class, "/extension", new String[]{"partner:supplier:extension"}, SaMode.AND);
+        assertWriteEndpoint("updateOrder", PutMapping.class, "/order",
                 new String[]{"partner:supplier:up", "partner:supplier:down"}, SaMode.OR);
-        assertWriteEndpoint("changeApproval", PutMapping.class, "/approval",
+        assertWriteEndpoint("updateApproval", PutMapping.class, "/approval",
                 new String[]{"partner:supplier:approve", "partner:supplier:revoke"}, SaMode.OR);
-        assertWriteEndpoint("changeFinanceApproval", PutMapping.class, "/finance-approval",
+        assertWriteEndpoint("updateFinanceApproval", PutMapping.class, "/finance-approval",
                 new String[]{"partner:supplier:financeApprove", "partner:supplier:financeRevoke"}, SaMode.OR);
-        assertWriteEndpoint("changeAttachmentApproval", PutMapping.class, "/attachment-approval",
+        assertWriteEndpoint("updateAttachmentApproval", PutMapping.class, "/attachment-approval",
                 new String[]{"partner:supplier:attachmentApprove", "partner:supplier:attachmentRevoke"}, SaMode.OR);
         assertWriteEndpoint("createPayTypes", PostMapping.class, "/pay-types", new String[]{"partner:supplier:payTypeUpdate"}, SaMode.AND);
         assertWriteEndpoint("updatePayTypes", PutMapping.class, "/pay-types", new String[]{"partner:supplier:payTypeUpdate"}, SaMode.AND);

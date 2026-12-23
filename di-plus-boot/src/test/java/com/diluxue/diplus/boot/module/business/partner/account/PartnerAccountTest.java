@@ -183,12 +183,12 @@ class PartnerAccountTest {
                 PartnerAccountUpdateDTO.class
         );
 
-        bankService = new PartnerBankServiceImpl(fieldAccess);
+        bankService = new PartnerBankServiceImpl(fieldAccess, org.mockito.Mockito.mock(com.diluxue.diplus.boot.module.system.user.service.UserService.class));
         ReflectionTestUtils.setField(bankService, "baseMapper", partnerBankDao);
         ReflectionTestUtils.setField(bankService, "entityClass", PartnerBankEntity.class);
         ReflectionTestUtils.setField(bankService, "mapperClass", PartnerBankDao.class);
 
-        accountService = new PartnerAccountServiceImpl(partnerArchiveService, mockPartnerBankService, fieldAccess);
+        accountService = new PartnerAccountServiceImpl(partnerArchiveService, mockPartnerBankService, fieldAccess, org.mockito.Mockito.mock(com.diluxue.diplus.boot.module.system.user.service.UserService.class));
         ReflectionTestUtils.setField(accountService, "baseMapper", partnerAccountDao);
         ReflectionTestUtils.setField(accountService, "entityClass", PartnerAccountEntity.class);
         ReflectionTestUtils.setField(accountService, "mapperClass", PartnerAccountDao.class);
@@ -276,7 +276,7 @@ class PartnerAccountTest {
                 new String[]{"partner:factory:accountUpdate"}, SaMode.AND);
         assertPermission(PartnerAccountController.class, "deleteFactoryAccounts", new Class<?>[]{PartnerAccountUpdateDTO.class},
                 new String[]{"partner:factory:accountDelete"}, SaMode.AND);
-        assertPermission(PartnerAccountController.class, "changeFactoryAccountsStatus", new Class<?>[]{PartnerAccountUpdateDTO.class},
+        assertPermission(PartnerAccountController.class, "updateFactoryAccountsStatus", new Class<?>[]{PartnerAccountUpdateDTO.class},
                 new String[]{"partner:factory:accountEnable", "partner:factory:accountDisable"}, SaMode.OR);
 
         assertPermission(PartnerAccountController.class, "querySupplierAccounts", new Class<?>[]{Long.class},
@@ -287,7 +287,7 @@ class PartnerAccountTest {
                 new String[]{"partner:supplier:accountUpdate"}, SaMode.AND);
         assertPermission(PartnerAccountController.class, "deleteSupplierAccounts", new Class<?>[]{PartnerAccountUpdateDTO.class},
                 new String[]{"partner:supplier:accountDelete"}, SaMode.AND);
-        assertPermission(PartnerAccountController.class, "changeSupplierAccountsStatus", new Class<?>[]{PartnerAccountUpdateDTO.class},
+        assertPermission(PartnerAccountController.class, "updateSupplierAccountsStatus", new Class<?>[]{PartnerAccountUpdateDTO.class},
                 new String[]{"partner:supplier:accountEnable", "partner:supplier:accountDisable"}, SaMode.OR);
 
         assertEquals("/factory/{id}/accounts",
@@ -301,7 +301,7 @@ class PartnerAccountTest {
         assertEquals("/supplier/accounts",
                 PartnerAccountController.class.getMethod("deleteSupplierAccounts", PartnerAccountUpdateDTO.class).getAnnotation(DeleteMapping.class).value()[0]);
         assertEquals("/factory/accounts/status",
-                PartnerAccountController.class.getMethod("changeFactoryAccountsStatus", PartnerAccountUpdateDTO.class).getAnnotation(PutMapping.class).value()[0]);
+                PartnerAccountController.class.getMethod("updateFactoryAccountsStatus", PartnerAccountUpdateDTO.class).getAnnotation(PutMapping.class).value()[0]);
     }
 
     /**

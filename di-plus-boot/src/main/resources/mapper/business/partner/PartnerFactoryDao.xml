@@ -269,6 +269,12 @@
                     <when test="filter.field == 'externalCode'">
                         AND a.external_code LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
                     </when>
+                    <when test="filter.field == 'createByName'">
+                        AND (SELECT actor.real_name FROM `user` actor WHERE actor.id = a.create_by AND actor.deleted = 0) LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'updateByName'">
+                        AND (SELECT actor.real_name FROM `user` actor WHERE actor.id = a.update_by AND actor.deleted = 0) LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
                     <when test="filter.field == 'name'">
                         AND a.name LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
                     </when>
@@ -492,6 +498,12 @@
                 </when>
                 <when test="query.headerSort.field == 'extendStr1'">
                     a.extend_str1 <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'createByName'">
+                    (SELECT actor.real_name FROM `user` actor WHERE actor.id = a.create_by AND actor.deleted = 0) <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'updateByName'">
+                    (SELECT actor.real_name FROM `user` actor WHERE actor.id = a.update_by AND actor.deleted = 0) <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
                 </when>
                 <when test="query.headerSort.field == 'createTime'">
                     a.create_time <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,

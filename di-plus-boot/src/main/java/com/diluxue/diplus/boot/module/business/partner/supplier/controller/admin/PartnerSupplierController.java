@@ -174,7 +174,7 @@ public class PartnerSupplierController {
     @RepeatSubmit
     @SaCheckPermission(value = {"partner:supplier:enable", "partner:supplier:disable"}, mode = SaMode.OR, type = "admin")
     @Operation(summary = "启停供应商档案")
-    public ResponseDTO<Void> changeStatus(@Valid @RequestBody PartnerSupplierActionDTO input) {
+    public ResponseDTO<Void> updateStatus(@Valid @RequestBody PartnerSupplierActionDTO input) {
         // 服务层按目标 status 精确校验启用/停用权与 status 字段修改权
         partnerSupplierService.changeStatus(input);
         return ResponseDTO.ok();
@@ -192,7 +192,7 @@ public class PartnerSupplierController {
     @RepeatSubmit
     @SaCheckPermission(value = "partner:supplier:extension", type = "admin")
     @Operation(summary = "修改供应商备用字段1")
-    public ResponseDTO<Void> changeExtension(@Valid @RequestBody PartnerSupplierActionDTO input) {
+    public ResponseDTO<Void> updateExtension(@Valid @RequestBody PartnerSupplierActionDTO input) {
         // 仅允许修改 extendStr1 并严格受来源与审核锁约束
         partnerSupplierService.changeExtension(input);
         return ResponseDTO.ok();
@@ -210,7 +210,7 @@ public class PartnerSupplierController {
     @RepeatSubmit
     @SaCheckPermission(value = {"partner:supplier:up", "partner:supplier:down"}, mode = SaMode.OR, type = "admin")
     @Operation(summary = "调整供应商本页排序")
-    public ResponseDTO<Void> changeOrder(@Valid @RequestBody PartnerSupplierActionDTO input) {
+    public ResponseDTO<Void> updateOrder(@Valid @RequestBody PartnerSupplierActionDTO input) {
         // 服务层按方向精准复核 up/down 权限、筛选限制与相邻两行双版本
         partnerSupplierService.changeOrder(input);
         return ResponseDTO.ok();
@@ -228,7 +228,7 @@ public class PartnerSupplierController {
     @RepeatSubmit
     @SaCheckPermission(value = {"partner:supplier:approve", "partner:supplier:revoke"}, mode = SaMode.OR, type = "admin")
     @Operation(summary = "审核或撤审供应商档案")
-    public ResponseDTO<Void> changeApproval(@Valid @RequestBody PartnerSupplierActionDTO input) {
+    public ResponseDTO<Void> updateApproval(@Valid @RequestBody PartnerSupplierActionDTO input) {
         // 审核流转由服务层条件更新 00 <-> 10 并写入或清空审核人与时间
         partnerSupplierService.changeApproval(input);
         return ResponseDTO.ok();
@@ -246,7 +246,7 @@ public class PartnerSupplierController {
     @RepeatSubmit
     @SaCheckPermission(value = {"partner:supplier:financeApprove", "partner:supplier:financeRevoke"}, mode = SaMode.OR, type = "admin")
     @Operation(summary = "财务审核或撤销财务审核供应商档案")
-    public ResponseDTO<Void> changeFinanceApproval(@Valid @RequestBody PartnerSupplierActionDTO input) {
+    public ResponseDTO<Void> updateFinanceApproval(@Valid @RequestBody PartnerSupplierActionDTO input) {
         // 财审流转由服务层条件更新 10 <-> 11 并写入或清空财审人与时间
         partnerSupplierService.changeFinanceApproval(input);
         return ResponseDTO.ok();
@@ -264,7 +264,7 @@ public class PartnerSupplierController {
     @RepeatSubmit
     @SaCheckPermission(value = {"partner:supplier:attachmentApprove", "partner:supplier:attachmentRevoke"}, mode = SaMode.OR, type = "admin")
     @Operation(summary = "审核或撤审供应商附件列表")
-    public ResponseDTO<Void> changeAttachmentApproval(@Valid @RequestBody PartnerSupplierActionDTO input) {
+    public ResponseDTO<Void> updateAttachmentApproval(@Valid @RequestBody PartnerSupplierActionDTO input) {
         // 附件审核独立于主档普通审核，审核前须至少存在 1 条已保存有效附件
         partnerSupplierService.changeAttachmentApproval(input);
         return ResponseDTO.ok();

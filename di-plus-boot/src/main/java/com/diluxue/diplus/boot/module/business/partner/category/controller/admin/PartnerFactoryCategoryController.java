@@ -146,7 +146,7 @@ public class PartnerFactoryCategoryController {
     @RepeatSubmit
     @SaCheckPermission(value = "partner:factoryCategory:move", type = "admin")
     @Operation(summary = "移动加工厂分类")
-    public ResponseDTO<Void> move(@Valid @RequestBody PartnerFactoryCategoryUpdateDTO input) {
+    public ResponseDTO<Void> updateCategory(@Valid @RequestBody PartnerFactoryCategoryUpdateDTO input) {
         // 固定传入加工厂可信身份执行子树移动
         partnerCategoryService.move(PartnerArchiveEnum.FACTORY, input);
         return ResponseDTO.ok();
@@ -165,7 +165,7 @@ public class PartnerFactoryCategoryController {
     @RepeatSubmit
     @SaCheckPermission(value = {"partner:factoryCategory:up", "partner:factoryCategory:down"}, mode = SaMode.OR, type = "admin")
     @Operation(summary = "调整加工厂分类顺序")
-    public ResponseDTO<Void> changeOrder(@Valid @RequestBody PartnerFactoryCategoryUpdateDTO input) {
+    public ResponseDTO<Void> updateOrder(@Valid @RequestBody PartnerFactoryCategoryUpdateDTO input) {
         // 服务端内部会按 direction 精确复核上移或下移操作权
         partnerCategoryService.changeOrder(PartnerArchiveEnum.FACTORY, input);
         return ResponseDTO.ok();

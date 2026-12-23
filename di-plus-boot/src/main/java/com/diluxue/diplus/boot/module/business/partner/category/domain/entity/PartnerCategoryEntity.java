@@ -64,6 +64,15 @@ public class PartnerCategoryEntity extends BaseEntity {
     /** 外部 ERP 系统的分类标识，保留前导零。 */
     private String erpMappingId;
 
+    /** 是否定制。 */
+    private Boolean customized;
+
+    /** 行业编码。 */
+    private String industryCode;
+
+    /** 备注。 */
+    private String remark;
+
     /** 来源企业标识；非空表示外部企业下发分类，禁止本地维护。 */
     private String sourceTenantId;
 

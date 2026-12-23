@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.partner.account.service.impl;
 
+import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
@@ -156,7 +157,9 @@ public class PartnerAccountServiceImpl extends ServiceImpl<PartnerAccountDao, Pa
                 .orderByDesc(PartnerAccountEntity::getCreateTime, PartnerAccountEntity::getId)
                 .list();
         // 转换为受字段权限保护的视图对象，具体可见列由全局 Jackson 序列化模块动态裁剪
-        return BeanUtil.copyList(rows, PartnerAccountVO.class);
+        var views = BeanUtil.copyList(rows, PartnerAccountVO.class);
+        auditUsers.fillAuditNames(views, "partnerAccount", false);
+        return views;
     }
 
     /**
@@ -1324,4 +1327,6 @@ public class PartnerAccountServiceImpl extends ServiceImpl<PartnerAccountDao, Pa
         log.error("往来单位收款账户 - {}, target: {}", action, targetKey, exception);
         return exception;
     }
+    /** 按业务字段授权批量装配审计姓名。 */
+    private final UserService auditUsers;
 }
