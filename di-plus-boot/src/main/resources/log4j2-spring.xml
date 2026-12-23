@@ -108,11 +108,11 @@
                 info.2026-10-21.1.log
                 info.2026-10-21.2.log
 
-                max=100表示同一天最多允许0~100的滚动编号。
+                max=100表示同一天最多允许1~100的滚动编号。
             -->
             <DefaultRolloverStrategy
                     fileIndex="max"
-                    min="0"
+                    min="1"
                     max="100">
 
                 <!-- 删除15天以前的INFO历史日志 -->
@@ -166,7 +166,7 @@
 
             <DefaultRolloverStrategy
                     fileIndex="max"
-                    min="0"
+                    min="1"
                     max="100">
 
                 <!-- 删除15天以前的ERROR历史日志 -->
