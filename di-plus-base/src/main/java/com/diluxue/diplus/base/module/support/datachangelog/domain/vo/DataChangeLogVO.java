@@ -1,5 +1,7 @@
 package com.diluxue.diplus.base.module.support.datachangelog.domain.vo;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.diluxue.diplus.base.common.enumeration.UserTypeEnum;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.common.swagger.SchemaEnum;
@@ -105,7 +107,13 @@ public class DataChangeLogVO {
     /** 操作人用户主键标识。 */
     @Schema(description = "操作人")
     @SerializeAsString
+    @JsonIgnore
     private Long operatorUserId;
+
+    /** 只在超级管理员单条详情中赋值，表格和导出均不携带。 */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @SerializeAsString
+    private Long detailUserId;
 
     /** 操作人用户类型编码，语义见 {@link UserTypeEnum}。 */
     @SchemaEnum(value = UserTypeEnum.class, desc = "用户类型")

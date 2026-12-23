@@ -1,5 +1,6 @@
 package com.diluxue.diplus.base.module.support.feedback.dao;
 
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.module.support.feedback.domain.FeedbackEntity;
@@ -23,5 +24,5 @@ public interface FeedbackDao extends BaseMapper<FeedbackEntity> {
     /**
      * 分页查询
      */
-    List<FeedbackVO> queryPage(Page page, @Param("query") FeedbackQueryDTO query);
+    List<FeedbackVO> queryPage(Page page, @Param("query") FeedbackQueryDTO query, @Param("employeeScope") ResolvedDataScope employeeScope);
 }

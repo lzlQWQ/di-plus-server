@@ -12,7 +12,6 @@
     <!-- 表头字段仅映射至本查询内的静态列。筛选和排序使用同一份映射。 -->
     <sql id="queryPageHeaderColumn">
         <choose>
-            <when test="header.field == 'userId'">user_id</when>
             <when test="header.field == 'userName'">user_name</when>
             <when test="header.field == 'userType'">user_type</when>
             <when test="header.field == 'loginIp'">login_ip</when>

@@ -1,4 +1,6 @@
 package com.diluxue.diplus.base.module.support.message.service.impl;
+import jakarta.annotation.Resource;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
@@ -31,6 +33,9 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @Slf4j
 public class BusinessMessageServiceImpl extends ServiceImpl<BusinessMessageDao, BusinessMessageEntity> implements BusinessMessageService {
+    @Resource
+    private ResolvedDataScope.EmployeeNames employeeNames;
+
     /** 分页查询。执行流程：固定排序 -> 建立分页 -> 查询消息 -> 包装分页。
      * @param queryDTO 查询条件 @return 消息分页 */
     @Override
@@ -40,7 +45,7 @@ public class BusinessMessageServiceImpl extends ServiceImpl<BusinessMessageDao, 
         // 复用分页边界与总数配置。
         Page<BusinessMessageVO> page = PageUtil.convert2PageQuery(queryDTO);
         // 现有 Mapper 保持搜索词与日期过滤契约。
-        List<BusinessMessageVO> list = super.baseMapper.queryPage(page, queryDTO);
+        List<BusinessMessageVO> list = super.baseMapper.queryPage(page, queryDTO, employeeNames.employeeNameScope());
         // 返回消息分页元数据。
         return PageUtil.convert2PageResult(page, list);
     }

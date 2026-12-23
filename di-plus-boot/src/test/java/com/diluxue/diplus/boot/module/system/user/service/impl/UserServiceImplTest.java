@@ -188,7 +188,7 @@ class UserServiceImplTest {
 
         // 均不可见 -> 回退员工主键字符串
         grantFields();
-        assertEquals(String.valueOf(OPERATOR_ID), userService.queryOptions().get(0).getLabel());
+        assertEquals("—", userService.queryOptions().get(0).getLabel());
     }
 
     /**

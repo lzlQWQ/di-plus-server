@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.system.user.service;
 
+import java.util.Collection;
+import java.util.Map;
 import com.baomidou.mybatisplus.extension.service.IService;
 import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.common.domain.RequestUser;
@@ -23,6 +25,54 @@ import java.util.List;
  * @since 2026-08-19
  */
 public interface UserService extends IService<UserEntity> {
+
+    /** 产品、物料共用的只读审计投影。标识仅限超级管理员详情。 */
+    interface AuditRow {
+        /** @return 创建人内部主键 */
+        Long getCreateBy();
+        /** @return 更新人内部主键 */
+        Long getUpdateBy();
+        /** @param id 详情可见的创建人标识，其余清空 */
+        void setCreateBy(Long id);
+        /** @param id 详情可见的更新人标识，其余清空 */
+        void setUpdateBy(Long id);
+        /** @param name 已授权的创建人姓名 */
+        void setCreateByName(String name);
+        /** @param name 已授权的更新人姓名 */
+        void setUpdateByName(String name);
+    }
+
+    /** 支持审核的档案额外提供审核人。 */
+    interface ApprovedRow extends AuditRow {
+        /** @return 审核人员内部主键 */
+        Long getApprovedBy();
+        /** @param id 仅在管理员详情中保留的审核人标识 */
+        void setApprovedBy(Long id);
+        /** @param name 审核人姓名 */
+        void setApprovedByName(String name);
+    }
+
+    /**
+     * 批量填充业务审计姓名并清除不可返回的标识。查询异常向上传播。
+     * @param rows 业务范围内的独立输出对象
+     * @param resource 对应业务字段资源
+     * @param detail 是否单条详情
+     */
+    void fillAuditNames(List<? extends AuditRow> rows, String resource, boolean detail);
+
+    /**
+     * 按员工姓名查看权和员工范围解析普通关联，查询异常向上传播。
+     * @param ids 主记录关联的员工主键
+     * @return 可见员工姓名
+     */
+    Map<Long, String> visibleNames(Collection<Long> ids);
+
+    /**
+     * 批量解析导入人员姓名，查不到或重名时不可自动选人。
+     * @param names 当前导入文件中的姓名
+     * @return 仅包含当前员工范围内唯一匹配的有效员工，查询异常向上传播
+     */
+    Map<String, Long> uniqueEmployeeIds(Collection<String> names);
 
     /** 重试撤销已保存状态账号的全部会话。 */
     String revokeSessions(Long id);

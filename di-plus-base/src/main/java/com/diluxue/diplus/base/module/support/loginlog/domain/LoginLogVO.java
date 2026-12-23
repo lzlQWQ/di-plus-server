@@ -1,5 +1,7 @@
 package com.diluxue.diplus.base.module.support.loginlog.domain;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.diluxue.diplus.base.common.enumeration.UserTypeEnum;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.common.swagger.SchemaEnum;
@@ -32,7 +34,13 @@ public class LoginLogVO {
     /** 登录用户主键标识。 */
     @Schema(description = "用户id")
     @SerializeAsString
+    @JsonIgnore
     private Long userId;
+
+    /** 只在超级管理员单条详情中赋值，表格和导出均不携带。 */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @SerializeAsString
+    private Long detailUserId;
 
     /** 登录用户类型编码，语义见 {@link UserTypeEnum}。 */
     @SchemaEnum(value = UserTypeEnum.class, desc = "用户类型")

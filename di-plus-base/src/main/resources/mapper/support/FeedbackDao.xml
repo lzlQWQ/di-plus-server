@@ -8,7 +8,7 @@
             <when test="header.field == 'id'">id</when>
             <when test="header.field == 'feedbackContent'">feedback_content</when>
             <when test="header.field == 'feedbackAttachment'">feedback_attachment</when>
-            <when test="header.field == 'userName'">user_name</when>
+            <when test="header.field == 'userName'">visible_employee_name</when>
             <when test="header.field == 'userType'">user_type</when>
             <when test="header.field == 'createTime'">create_time</when>
             <otherwise>NULL</otherwise>
@@ -16,14 +16,15 @@
     </sql>
 
     <select id="queryPage" resultType="com.diluxue.diplus.base.module.support.feedback.domain.FeedbackVO">
-        select *
+        select id, feedback_content, feedback_attachment, visible_employee_name AS user_name, user_type, create_time, update_time
         from feedback
+        LEFT JOIN <include refid="com.diluxue.diplus.base.common.domain.ResolvedDataScope.visibleEmployees"/> ON visible_employee_id = user_id AND user_type = 1
         <where>
             deleted = 0
             <if test="query.searchWord != null and query.searchWord != '' ">
                 AND (
                 INSTR(feedback_content,#{query.searchWord})
-                OR INSTR(user_name,#{query.searchWord})
+                OR INSTR(visible_employee_name,#{query.searchWord})
                 )
             </if>
             <if test="query.startDate != null">

@@ -1,5 +1,6 @@
 package com.diluxue.diplus.base.module.support.loginlog.impl;
 
+import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
@@ -105,7 +106,14 @@ public class LoginLogServiceImpl extends ServiceImpl<LoginLogDao, LoginLogEntity
             log.error("#登录审计日志 - #查询详情目标不存在, #id: {}", id, exception);
             throw exception;
         }
-        return BeanUtil.copy(entity, LoginLogVO.class);
+        // 仅单条详情提供受限的只读标识。
+        var result = BeanUtil.copy(entity, LoginLogVO.class);
+        // 操作权限与管理员身份必须同时满足。
+        var actor = RequestUtil.getRequestUser();
+        if (actor != null && Boolean.TRUE.equals(actor.getAdministratorFlag())) {
+            result.setDetailUserId(result.getUserId());
+        }
+        return result;
     }
 
     /**

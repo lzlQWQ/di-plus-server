@@ -1,5 +1,6 @@
 package com.diluxue.diplus.base.module.support.file.domain.vo;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -48,6 +49,7 @@ public class FileVO {
     /** 上传人主键，与文件公共审计字段保持一致。 */
     @Schema(description = "上传人主键")
     @SerializeAsString
+    @JsonIgnore
     private Long createBy;
 
     @Schema(description = "上传人")

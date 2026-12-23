@@ -1,5 +1,6 @@
 package com.diluxue.diplus.base.module.support.message.domain;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.module.support.message.constant.BusinessMessageBusinessTypeEnum;
 
@@ -35,10 +36,9 @@ public class BusinessMessageVO {
     @SchemaEnum(value = UserTypeEnum.class)
     private Integer receiverUserType;
 
-    /** 接收者主键。 */
-    @Schema(description = "接收者id")
-    @SerializeAsString
-    private Long receiverUserId;
+    /** 已核对账号类型、员工姓名权和范围的接收人。 */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String receiverUserName;
 
     /** 历史或当前业务关联标识，不驱动页面跳转。 */
     @Schema(description = "相关业务id")

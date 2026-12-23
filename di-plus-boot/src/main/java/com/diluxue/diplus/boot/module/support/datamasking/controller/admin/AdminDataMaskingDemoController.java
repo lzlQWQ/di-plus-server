@@ -47,7 +47,6 @@ public class AdminDataMaskingDemoController extends SupportBaseController {
         List<DataVO> list = new ArrayList<>();
         for (int i = 0; i < RandomUtil.randomInt(10,16); i++) {
             DataVO data = new DataVO();
-            data.setUserId(RandomUtil.randomLong(1328479238, 83274298347982L));
             data.setPhone("1" + RandomUtil.randomNumbers(10));
             data.setIdCard("410" + RandomUtil.randomNumbers(3) + RandomUtil.randomInt(1980, 2010) + RandomUtil.randomInt(10, 12) + RandomUtil.randomInt(10, 30) + RandomUtil.randomNumbers(4));
             data.setAddress(RandomUtil.randomBoolean() ? "公司所在地服务中心A区" : "公司所在地服务中心B区");
@@ -66,8 +65,6 @@ public class AdminDataMaskingDemoController extends SupportBaseController {
     @Data
     public static class DataVO {
 
-        @DataMasking(DataMaskingTypeEnum.USER_ID)
-        private Long userId;
 
         @DataMasking(DataMaskingTypeEnum.PHONE)
         private String phone;

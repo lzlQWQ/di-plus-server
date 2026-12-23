@@ -1,5 +1,6 @@
 package com.diluxue.diplus.base.module.support.helpdoc.dao;
 
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.module.support.helpdoc.domain.entity.HelpDocEntity;
@@ -118,7 +119,7 @@ public interface HelpDocDao extends BaseMapper<HelpDocEntity> {
      * @param helpDocViewRecordQueryDTO
      * @return
      */
-    List<HelpDocViewRecordVO> queryViewRecordList(Page page, @Param("queryDTO") HelpDocViewRecordQueryDTO helpDocViewRecordQueryDTO);
+    List<HelpDocViewRecordVO> queryViewRecordList(Page page, @Param("queryDTO") HelpDocViewRecordQueryDTO helpDocViewRecordQueryDTO, @Param("employeeScope") ResolvedDataScope employeeScope);
 
     /**
      * 保存查看记录

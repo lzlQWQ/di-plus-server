@@ -1,5 +1,7 @@
 package com.diluxue.diplus.base.module.support.feedback.domain;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
@@ -36,9 +38,11 @@ public class FeedbackVO {
 
     @Schema(description = "创建人id")
     @SerializeAsString
+    @JsonIgnore
     private Long userId;
 
     @Schema(description = "创建人姓名")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     private String userName;
 
     @SchemaEnum(value = UserTypeEnum.class, desc = "创建人类型")

@@ -19,7 +19,7 @@ import java.time.LocalDate;
  * @date 2026-08-19
  */
 @Data
-@PageParam.Headers(value = {"businessType", "messageChannel", "title", "content", "receiverUserId", "readFlag", "readTime", "createTime"})
+@PageParam.Headers(value = {"businessType", "messageChannel", "title", "content", "receiverUserName", "readFlag", "readTime", "createTime"})
 public class BusinessMessageQueryDTO extends PageParam {
     /** 按标题或正文检索的关键词。 */
     @Schema(description = "搜索词")

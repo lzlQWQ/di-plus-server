@@ -10,7 +10,7 @@
             <when test="header.field == 'messageChannel'">message_channel</when>
             <when test="header.field == 'title'">title</when>
             <when test="header.field == 'content'">content</when>
-            <when test="header.field == 'receiverUserId'">receiver_user_id</when>
+            <when test="header.field == 'receiverUserName'">visible_employee_name</when>
             <when test="header.field == 'readFlag'">read_flag</when>
             <when test="header.field == 'readTime'">read_time</when>
             <when test="header.field == 'createTime'">create_time</when>
@@ -19,7 +19,8 @@
     </sql>
 
     <select id="queryPage" resultType="com.diluxue.diplus.base.module.support.message.domain.BusinessMessageVO">
-        SELECT id, message_channel, business_type, receiver_user_type, receiver_user_id, data_id, title, content, read_flag, read_time, create_time FROM business_message
+        SELECT id, message_channel, business_type, receiver_user_type, visible_employee_name AS receiver_user_name, data_id, title, content, read_flag, read_time, create_time FROM business_message
+        LEFT JOIN <include refid="com.diluxue.diplus.base.common.domain.ResolvedDataScope.visibleEmployees"/> ON visible_employee_id = receiver_user_id AND receiver_user_type = 1
         <where>
             deleted = 0
             <if test="query.receiverUserType != null">

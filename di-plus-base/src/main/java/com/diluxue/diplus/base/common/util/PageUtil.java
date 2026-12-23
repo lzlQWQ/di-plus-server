@@ -1,5 +1,7 @@
 package com.diluxue.diplus.base.common.util;
 
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.baomidou.mybatisplus.core.enums.SqlKeyword;
 import com.baomidou.mybatisplus.core.metadata.OrderItem;
 import com.baomidou.mybatisplus.core.toolkit.sql.SqlInjectionUtils;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
@@ -85,14 +87,40 @@ public class PageUtil {
         if (query.getHeaderFilters() != null) {
             for (PageParam.HeaderFilter filter : query.getHeaderFilters()) {
                 String term = filter.getTerm().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
-                wrapper.like(columns.get(filter.getField()), term);
+                // 姓名与内部主键分离，过滤先于数据范围和分页，参数仍由 MP 绑定。
+                String person = auditNameColumn(wrapper, filter.getField());
+                if (person == null) wrapper.like(columns.get(filter.getField()), term);
+                else wrapper.apply(person + " LIKE {0}", "%" + term + "%");
             }
         }
         PageParam.HeaderSort sort = query.getHeaderSort();
         if (sort != null) {
-            wrapper.orderBy(true, sort.getAsc(), columns.get(sort.getField()));
+            // 姓名同值时仍保留调用方追加的稳定次序。
+            String person = auditNameColumn(wrapper, sort.getField());
+            if (person == null) wrapper.orderBy(true, sort.getAsc(), columns.get(sort.getField()));
+            else wrapper.getExpression().add(SqlKeyword.ORDER_BY, () -> person, sort.getAsc() ? SqlKeyword.ASC : SqlKeyword.DESC);
         }
         return wrapper;
+    }
+
+    /**
+     * 步骤一 -> 从已校验的表头选择固定列 -> 步骤二 -> 用实体元数据限定外层表，避免同名列误关联。
+     * @param wrapper 已绑定实体类型的业务查询
+     * @param field 已授权的页面列
+     * @return 审计姓名的只读表达式，普通列返回空
+     */
+    private static String auditNameColumn(LambdaQueryWrapper<?> wrapper, String field) {
+        // 仅适用于单表业务档案，不处理受员工数据范围约束的普通关联。
+        String column = switch (field) {
+            case "createByName" -> "create_by";
+            case "updateByName" -> "update_by";
+            case "approvedByName" -> "approved_by";
+            default -> null;
+        };
+        if (column == null) return null;
+        // 表名由 MP 实体提供，客户端输入不进入 SQL。
+        String table = TableInfoHelper.getTableInfo(wrapper.getEntityClass()).getTableName();
+        return "(SELECT actor.real_name FROM `user` actor WHERE actor.deleted = 0 AND actor.id = " + table + "." + column + ")";
     }
 
     /**

@@ -419,6 +419,11 @@ public class DataChangeLogServiceImpl extends ServiceImpl<DataChangeLogDao, Data
         }
         // 复制为对外展示视图对象
         DataChangeLogVO result = BeanUtil.copy(entity, DataChangeLogVO.class);
+        // 操作权限与管理员身份必须同时满足。
+        var actor = RequestUtil.getRequestUser();
+        if (actor != null && Boolean.TRUE.equals(actor.getAdministratorFlag())) {
+            result.setDetailUserId(result.getOperatorUserId());
+        }
         if (DataChangeLogBusinessTypeEnum.PRODUCT_ITEM.equalsValue(result.getBusinessType())) {
             if (!super.baseMapper.canReadItem(id, productItemAudit.readScope())) {
                 throw new BusinessException(UserErrorCode.DATA_NOT_EXIST);

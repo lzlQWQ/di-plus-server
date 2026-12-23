@@ -1,5 +1,6 @@
 package com.diluxue.diplus.base.module.support.operatelog.impl;
 
+import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
@@ -78,7 +79,14 @@ public class OperateLogServiceImpl extends ServiceImpl<OperateLogDao, OperateLog
             log.error("#操作审计日志 - #查询详情目标不存在, #id: {}", operateLogId, exception);
             throw exception;
         }
-        return BeanUtil.copy(operateLogEntity, OperateLogVO.class);
+        // 仅单条详情提供受限的只读标识。
+        var result = BeanUtil.copy(operateLogEntity, OperateLogVO.class);
+        // 操作权限与管理员身份必须同时满足。
+        var actor = RequestUtil.getRequestUser();
+        if (actor != null && Boolean.TRUE.equals(actor.getAdministratorFlag())) {
+            result.setDetailUserId(result.getOperateUserId());
+        }
+        return result;
     }
 
     /**

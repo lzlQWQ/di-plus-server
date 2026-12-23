@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.base.common.domain.ResolvedDataScope">
+    <!-- 只投影当前会话可见的员工姓名。无姓名权时保留主行，姓名恒为空。 -->
+    <sql id="visibleEmployees">
+        (SELECT id AS visible_employee_id, real_name AS visible_employee_name FROM `user`
+        WHERE deleted = 0
+        <choose>
+            <when test="employeeScope == null">AND 1 = 0</when>
+            <when test="employeeScope.kind.name() == 'ALL'"/>
+            <when test="employeeScope.kind.name() == 'SELF'">AND id = #{employeeScope.userId}</when>
+            <when test="employeeScope.kind.name() == 'DEPARTMENTS' or employeeScope.kind.name() == 'SELF_OR_DEPARTMENTS'">
+                AND (department_id IN
+                <foreach collection="employeeScope.departmentIds" item="department" open="(" separator="," close=")">#{department}</foreach>
+                <if test="employeeScope.kind.name() == 'SELF_OR_DEPARTMENTS'"> OR id = #{employeeScope.userId}</if>)
+            </when>
+            <otherwise>AND 1 = 0</otherwise>
+        </choose>) visible_employee
+    </sql>
+</mapper>

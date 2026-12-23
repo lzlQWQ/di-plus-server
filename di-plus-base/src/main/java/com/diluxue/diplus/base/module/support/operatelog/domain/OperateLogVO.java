@@ -1,5 +1,7 @@
 package com.diluxue.diplus.base.module.support.operatelog.domain;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonFormat;
 import com.diluxue.diplus.base.common.enumeration.UserTypeEnum;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
@@ -27,7 +29,13 @@ public class OperateLogVO {
     /** 操作人用户主键标识。 */
     @Schema(description = "用户id")
     @SerializeAsString
+    @JsonIgnore
     private Long operateUserId;
+
+    /** 只在超级管理员单条详情中赋值，表格和导出均不携带。 */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @SerializeAsString
+    private Long detailUserId;
 
     /** 请求关联标识。 */
     @Schema(description = "请求关联标识")

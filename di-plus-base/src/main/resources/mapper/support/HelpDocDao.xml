@@ -149,7 +149,7 @@
     <!-- 表头字段仅映射至本查询内的静态列。筛选和排序使用同一份映射。 -->
     <sql id="queryViewRecordListHeaderColumn">
         <choose>
-            <when test="header.field == 'userName'">user_name</when>
+            <when test="header.field == 'userName'">visible_employee_name</when>
             <when test="header.field == 'pageViewCount'">page_view_count</when>
             <when test="header.field == 'firstIp'">first_ip</when>
             <when test="header.field == 'createTime'">create_time</when>
@@ -161,14 +161,15 @@
 
     <select id="queryViewRecordList"
             resultType="com.diluxue.diplus.base.module.support.helpdoc.domain.vo.HelpDocViewRecordVO">
-        select *
+        select id, visible_employee_name AS user_name, page_view_count, first_ip, first_user_agent, last_ip, last_user_agent, create_time, update_time
         from help_doc_view_record
+        LEFT JOIN <include refid="com.diluxue.diplus.base.common.domain.ResolvedDataScope.visibleEmployees"/> ON visible_employee_id = user_id
         where
         help_doc_id = #{queryDTO.helpDocId}
         and deleted = 0
         <if test="queryDTO.keywords != null and queryDTO.keywords !=''">
             AND (
-            INSTR(user_name,#{queryDTO.keywords})
+            INSTR(visible_employee_name,#{queryDTO.keywords})
             OR INSTR(first_ip,#{queryDTO.keywords})
             OR INSTR(first_user_agent,#{queryDTO.keywords})
             OR INSTR(last_ip,#{queryDTO.keywords})

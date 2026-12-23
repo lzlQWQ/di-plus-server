@@ -1,5 +1,7 @@
 package com.diluxue.diplus.base.module.support.errorlog.domain;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.common.swagger.SchemaEnum;
 import com.diluxue.diplus.base.module.support.errorlog.ErrorLogLevelEnum;
@@ -27,7 +29,13 @@ public class ErrorLogVO {
 
     /** 操作用户主键标识。 */
     @SerializeAsString
+    @JsonIgnore
     private Long userId;
+
+    /** 只在超级管理员单条详情中赋值，表格和导出均不携带。 */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @SerializeAsString
+    private Long detailUserId;
 
     /** 操作用户名称快照。 */
     private String userName;

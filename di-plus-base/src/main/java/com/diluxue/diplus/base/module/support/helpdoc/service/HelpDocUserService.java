@@ -1,5 +1,6 @@
 package com.diluxue.diplus.base.module.support.helpdoc.service;
 
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import jakarta.annotation.Resource;
 import com.diluxue.diplus.base.common.domain.PageResult;
@@ -27,6 +28,9 @@ import java.util.List;
  */
 @Service
 public class HelpDocUserService {
+    @Resource
+    private ResolvedDataScope.EmployeeNames employeeNames;
+
 
     @Resource
     private HelpDocDao helpDocDao;
@@ -85,7 +89,7 @@ public class HelpDocUserService {
      */
     public PageResult<HelpDocViewRecordVO> queryViewRecord(HelpDocViewRecordQueryDTO helpDocViewRecordQueryDTO) {
         Page<?> page = PageUtil.convert2PageQuery(helpDocViewRecordQueryDTO);
-        List<HelpDocViewRecordVO> noticeViewRecordVOS = helpDocDao.queryViewRecordList(page, helpDocViewRecordQueryDTO);
+        List<HelpDocViewRecordVO> noticeViewRecordVOS = helpDocDao.queryViewRecordList(page, helpDocViewRecordQueryDTO, employeeNames.employeeNameScope());
         return PageUtil.convert2PageResult(page, noticeViewRecordVOS);
     }
 }

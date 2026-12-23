@@ -1,5 +1,6 @@
 package com.diluxue.diplus.base.module.support.securityprotect.domain;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -24,6 +25,7 @@ public class LoginFailVO {
 
     @Schema(description = "用户id")
     @SerializeAsString
+    @JsonIgnore
     private Long userId;
 
     @Schema(description = "用户类型")

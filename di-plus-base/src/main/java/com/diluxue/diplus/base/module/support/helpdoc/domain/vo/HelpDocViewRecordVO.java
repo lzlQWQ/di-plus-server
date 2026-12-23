@@ -1,5 +1,7 @@
 package com.diluxue.diplus.base.module.support.helpdoc.domain.vo;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -22,9 +24,11 @@ public class HelpDocViewRecordVO {
 
     @Schema(description = "员工ID")
     @SerializeAsString
+    @JsonIgnore
     private Long userId;
 
     @Schema(description = "姓名")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     private String userName;
 
     @Schema(description = "查看次数")

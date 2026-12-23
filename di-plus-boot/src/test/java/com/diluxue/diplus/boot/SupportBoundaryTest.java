@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot;
 
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import cn.dev33.satoken.annotation.SaCheckPermission;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeService;
@@ -93,7 +94,8 @@ class SupportBoundaryTest {
         var dao = mock(BusinessMessageDao.class);
         var service = new BusinessMessageServiceImpl();
         ReflectionTestUtils.setField(service, "baseMapper", dao);
-        when(dao.queryPage(any(), any())).thenReturn(List.of());
+        ReflectionTestUtils.setField(service, "employeeNames", (ResolvedDataScope.EmployeeNames) () -> null);
+        when(dao.queryPage(any(), any(), isNull())).thenReturn(List.of());
         var query = new BusinessMessageQueryDTO();
         query.setPageNum(1L);
         query.setPageSize(10L);
@@ -107,7 +109,7 @@ class SupportBoundaryTest {
             service.queryMyPage(query);
             assertEquals(7L, query.getReceiverUserId());
             assertEquals(1, query.getReceiverUserType());
-            verify(dao).queryPage(any(), same(query));
+            verify(dao).queryPage(any(), same(query), isNull());
         } finally {
             RequestUtil.remove();
         }

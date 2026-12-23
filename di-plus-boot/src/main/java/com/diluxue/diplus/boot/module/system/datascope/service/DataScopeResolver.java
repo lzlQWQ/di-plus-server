@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.system.datascope.service;
 
+import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
@@ -29,7 +30,13 @@ import java.util.TreeSet;
 @Slf4j
 @Service
 @RequiredArgsConstructor
-public class DataScopeResolver {
+public class DataScopeResolver implements ResolvedDataScope.EmployeeNames {
+
+    /** 步骤一 -> 判断姓名查看权 -> 步骤二 -> 仅在授权时解析员工范围。 */
+    @Override
+    public ResolvedDataScope employeeNameScope() {
+        return FieldAccess.current().canView("systemUser", "realName") ? resolve(DataScopeTypeEnum.USER) : null;
+    }
 
     /** 有效业务主键的最小正数边界。 */
     private static final long MIN_VALID_ID = 1L;

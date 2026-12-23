@@ -1,5 +1,6 @@
 package com.diluxue.diplus.base.module.support.feedback.service.impl;
 
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import jakarta.annotation.Resource;
 import com.diluxue.diplus.base.common.domain.PageResult;
@@ -26,6 +27,9 @@ import java.util.List;
  */
 @Service
 public class FeedbackServiceImpl extends ServiceImpl<FeedbackDao, FeedbackEntity> implements FeedbackService {
+    @Resource
+    private ResolvedDataScope.EmployeeNames employeeNames;
+
     /**
      * 分页查询
      *
@@ -42,7 +46,7 @@ public class FeedbackServiceImpl extends ServiceImpl<FeedbackDao, FeedbackEntity
         // 保存当前步骤的中间结果，供后续分页转换或响应封装使用
         Page page = PageUtil.convert2PageQuery(queryDTO);
         // 保存当前步骤的中间结果，供后续分页转换或响应封装使用
-        List<FeedbackVO> list = super.baseMapper.queryPage(page, queryDTO);
+        List<FeedbackVO> list = super.baseMapper.queryPage(page, queryDTO, employeeNames.employeeNameScope());
         // 保存当前步骤的中间结果，供后续分页转换或响应封装使用
         PageResult<FeedbackVO> pageResultDTO = PageUtil.convert2PageResult(page, list);
         if (pageResultDTO.getEmptyFlag()) {

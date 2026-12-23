@@ -878,10 +878,10 @@ public class UserServiceImpl extends ServiceImpl<UserDao, UserEntity> implements
     }
 
     /**
-     * 按当前请求对姓名和所属部门的查看权限组装员工下拉选项展示文本，无可用文字时回退员工主键字符串。
+     * 按当前请求对姓名和所属部门的查看权限组装员工下拉选项展示文本，无可用文字时返回占位符。
      *
      * 执行流程：步骤一 -> 分别在有权查看时提取非空姓名与非空部门名称 ->
-     * 步骤二 -> 两项皆有拼为「姓名（部门）」，仅有一项直接返回该项，均无可用文字时返回主键字符串。
+     * 步骤二 -> 两项皆有拼为「姓名（部门）」，仅有一项直接返回该项，均无可用文字时返回占位符。
      *
      * @param user              最小字段员工视图
      * @param canViewRealName   当前请求是否可查看姓名
@@ -900,7 +900,7 @@ public class UserServiceImpl extends ServiceImpl<UserDao, UserEntity> implements
         if (visibleDept != null) {
             return visibleDept;
         }
-        return String.valueOf(user.getId());
+        return "—";
     }
 
     /**
@@ -1082,5 +1082,72 @@ public class UserServiceImpl extends ServiceImpl<UserDao, UserEntity> implements
         if (audit != null) {
             audit.setAccountOperation(new AccountOperationAudit(targets, result));
         }
+    }
+
+    /**
+     * 步骤一 -> 仅收集业务字段允许读取的人员 -> 步骤二 -> 批量查询姓名 ->
+     * 步骤三 -> 填充独立 VO，清空非管理员详情中的审计标识。
+     */
+    @Override
+    public void fillAuditNames(List<? extends AuditRow> rows, String resource, boolean detail) {
+        if (rows.isEmpty()) return;
+        // 面料与辅料的资源切换由 FieldAccess 统一处理。
+        boolean creator = fieldAccess.canView(resource, "createBy");
+        // 更新人可独立授权。
+        boolean updater = fieldAccess.canView(resource, "updateBy");
+        // 仅实际有审核字段的资源检查该授权。
+        boolean approver = rows.get(0) instanceof ApprovedRow && fieldAccess.canView(resource, "approvedBy");
+        // 同一页重复人员只查一次，系统任务或空主键不参与查找。
+        Set<Long> ids = new LinkedHashSet<>();
+        for (AuditRow row : rows) {
+            if (creator) ids.add(row.getCreateBy());
+            if (updater) ids.add(row.getUpdateBy());
+            if (approver && row instanceof ApprovedRow approved) ids.add(approved.getApprovedBy());
+        }
+        ids.removeIf(id -> id == null || id <= 0);
+        // 审计姓名归属主档案，不受独立员工列表范围限制。
+        Map<Long, String> names = new LinkedHashMap<>();
+        if (!ids.isEmpty()) {
+            super.lambdaQuery().select(UserEntity::getId, UserEntity::getRealName).in(UserEntity::getId, ids)
+                    .list().forEach(user -> names.put(user.getId(), user.getRealName()));
+        }
+        // 即使具备字段查看权，普通用户也不能获取审计人员主键。
+        var actor = RequestUtil.getRequestUser();
+        boolean showIds = detail && actor != null && Boolean.TRUE.equals(actor.getAdministratorFlag());
+        for (AuditRow row : rows) {
+            row.setCreateByName(creator ? names.get(row.getCreateBy()) : null);
+            row.setUpdateByName(updater ? names.get(row.getUpdateBy()) : null);
+            if (!showIds || !creator) row.setCreateBy(null);
+            if (!showIds || !updater) row.setUpdateBy(null);
+            if (row instanceof ApprovedRow approved) {
+                approved.setApprovedByName(approver ? names.get(approved.getApprovedBy()) : null);
+                if (!showIds || !approver) approved.setApprovedBy(null);
+            }
+        }
+    }
+
+    /** 步骤一 -> 核对姓名授权 -> 步骤二 -> 仅按员工范围读取指定员工的姓名。 */
+    @Override
+    public Map<Long, String> visibleNames(Collection<Long> ids) {
+        if (ids.isEmpty() || !fieldAccess.canView(SYSTEM_USER_RESOURCE, FIELD_REAL_NAME)) return Map.of();
+        // 仅投影姓名和映射所需主键。
+        var query = super.lambdaQuery().select(UserEntity::getId, UserEntity::getRealName).in(UserEntity::getId, ids);
+        return dataScopeOperations.query(query, DataScopeTypeEnum.USER, UserEntity::getDepartmentId, UserEntity::getId)
+                .list().stream().filter(u -> StringUtils.isNotBlank(u.getRealName()))
+                .collect(Collectors.toMap(UserEntity::getId, UserEntity::getRealName));
+    }
+
+    /** 步骤一 -> 核对姓名权 -> 步骤二 -> 取范围内启用人员 -> 步骤三 -> 剔除重名项。 */
+    @Override
+    public Map<String, Long> uniqueEmployeeIds(Collection<String> names) {
+        if (names.isEmpty() || !fieldAccess.canView(SYSTEM_USER_RESOURCE, FIELD_REAL_NAME)) return Map.of();
+        // 仅匹配本批文件填写过的姓名。
+        var query = super.lambdaQuery().select(UserEntity::getId, UserEntity::getRealName)
+                .in(UserEntity::getRealName, names).eq(UserEntity::getDisabledFlag, false);
+        // 重名标记为零，防止误选第一条或最后一条。
+        Map<String, Long> unique = dataScopeOperations.query(query, DataScopeTypeEnum.USER, UserEntity::getDepartmentId, UserEntity::getId)
+                .list().stream().collect(Collectors.toMap(UserEntity::getRealName, UserEntity::getId, (left, right) -> 0L));
+        unique.values().removeIf(id -> id == 0L);
+        return unique;
     }
 }

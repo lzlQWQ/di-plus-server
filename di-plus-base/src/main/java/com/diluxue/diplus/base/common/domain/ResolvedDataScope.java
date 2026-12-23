@@ -18,6 +18,12 @@ import java.util.List;
  */
 @Slf4j
 public record ResolvedDataScope(Kind kind, Long userId, List<Long> departmentIds, Long departmentId) {
+    /** 支撑模块只能向系统模块请求可信的员工范围，不接收浏览器传入的范围。 */
+    public interface EmployeeNames {
+        /** @return 具备姓名权时的员工范围，缺少姓名权时返回空并禁止姓名关联，解析异常向上传播 */
+        ResolvedDataScope employeeNameScope();
+    }
+
 
     /**
      * 创建不携带本人部门边界的数据权限范围。
