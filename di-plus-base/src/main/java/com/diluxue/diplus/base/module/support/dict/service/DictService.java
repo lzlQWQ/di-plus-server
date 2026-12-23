@@ -32,6 +32,15 @@ import org.springframework.cache.annotation.CacheEvict;
  */
 public interface DictService extends IService<DictEntity> {
 
+    /** 业务域在字典写事务内检查引用，支撑层不依赖具体业务表。 */
+    interface ReferenceGuard {
+        /** 校验指定字典项或整个分类能否退出使用，被引用时抛出业务异常。
+         * @param code 字典编码
+         * @param optionId 选项主键，为空表示整个分类
+         */
+        void checkRemoval(String code, Long optionId);
+    }
+
     List<DictDataVO> getAll();
 
     List<DictVO> getAllDict();

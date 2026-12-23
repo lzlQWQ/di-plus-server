@@ -38,6 +38,9 @@ public class ProductColorEntity extends BaseEntity {
     /** 颜色编码。 */
     private String code;
 
+    /** 由服务端发号的编码存档后只读。 */
+    private Boolean autoCode;
+
     /** 颜色名称。 */
     private String name;
 

@@ -10,15 +10,16 @@
 
 | 文件路径 | 用途 |
 | :--- | :--- |
-| `di_plus.sql` | DiPlus 底座主库全量结构与初始化数据（共 54 张表：12 张系统管理表 + 25 张公共支撑表 + 17 张产品表），包含 `DROP TABLE` 删表语句，仅用于全新空库 |
+| `di_plus.sql` | DiPlus 底座主库全量结构与初始化数据（共 66 张表：12 张系统管理表 + 25 张公共支撑表 + 19 张产品表 + 10 张物料表），包含 `DROP TABLE` 删表语句，仅用于全新空库 |
 | `261221_字段级权限.sql` | 存量库增量建表脚本：新增 `role_field_permission`、`user_direct_permission` 两张授权表（初始为空，不含删表语句） |
 | `261221_字段级权限_菜单.sql` | 存量库增量菜单脚本：向 `menu` 登记 `system:user:permission:update`（「个人授权」）与 `system:role:field:update`（「字段权限」），不插入 `role_menu` |
 | `261222_款号管理.sql` | 存量库新增 17 张产品表，含建档部门。与产品领域分册的同名文件相同，只执行一次 |
 | `261222_款号管理_字典.sql` | 7 个产品字典目录，无预设业务选项 |
 | `261222_款号管理_菜单.sql` | 款号管理目录、6 个页面及操作，不预授权 |
-| `migration/versions/V20261223.01__partner_tables.sql` | 往来单位首期增量建表：11 张启用表（不含 `partner_supplier_certificate` 及后置表，无删表语句） |
-| `migration/versions/V20261223.02__partner_dictionaries.sql` | 往来单位 17 个空字典目录（含加工厂专管目录 `partner_factory_type`，不含证书字典与 `dict_data`） |
-| `migration/versions/V20261223.03__partner_menus.sql` | 往来单位目录、4 个页面及 80 个操作（含目录共用银行目录操作，不含分类导入及暂缓操作，不预授权） |
+| [款号字典升级](migration/README.md#款号字典升级检查) | 20261222.04～06，字典键索引、主题分类和新增操作 |
+| `migration/versions/V20261223.08__partner_tables.sql` | 往来单位首期增量建表：11 张启用表（不含 `partner_supplier_certificate` 及后置表，无删表语句） |
+| `migration/versions/V20261223.09__partner_dictionaries.sql` | 往来单位 17 个空字典目录（含加工厂专管目录 `partner_factory_type`，不含证书字典与 `dict_data`） |
+| `migration/versions/V20261223.10__partner_menus.sql` | 往来单位目录、4 个页面及 80 个操作（含目录共用银行目录操作，不含分类导入及暂缓操作，不预授权） |
 | `xxl-job/3.4.2/tables_xxl_job.sql` | XXL-JOB 3.4.2 调度中心官方建表脚本（按需部署定时任务调度中心时导入） |
 
 ## 底座表清单（37 张）
@@ -65,7 +66,7 @@
    CREATE DATABASE IF NOT EXISTS `di_plus` DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_as_cs;
    ```
 2. 导入 `di_plus.sql`。
-3. 导入后核查：54 张表完整存在，`role_field_permission`、`user_direct_permission` 为空，两项新增操作已登记且未写入 `role_menu`，随后由管理员登录后台手工配置字段与个人授权。
+3. 导入后核查：66 张表完整存在，`role_field_permission`、`user_direct_permission` 为空，两项新增操作已登记且未写入 `role_menu`，随后由管理员登录后台手工配置字段与个人授权。
 4. 按[首次接管](migration/README.md#首次接管)核对并登记基线，执行后续版本。
 5. 如需启用分布式任务调度，另行建库导入 `xxl-job/3.4.2/tables_xxl_job.sql`。
 
@@ -83,26 +84,48 @@
 
 备份后确认尚无 `product_*` 表、`product_*` 字典和 `PRODUCT_*` 菜单。先执行建表，再在同一会话按顺序执行字典及菜单增量。新库已包含以上内容，请勿重跑。已有审阅稿旧表的库须先核对建档部门及历史归属，禁止直接覆盖。
 
-[产品表清单与分版本 SQL](../../docs/02-业务领域/产品领域/产品领域表结构设计.md#款号管理-sql-与版本)包含 7 张基础表及 10 张款号关联表。请分别配置页面、操作、数据范围及字段授权。款号选用基础资料需对应查询权限，人员和字典选择依赖既有用户、字典读取权限。
+[产品表清单与分版本 SQL](../../docs/02-业务领域/产品领域/产品领域表结构设计.md#款号管理-sql-与版本)包含 7 张基础表及 10 张款号关联表。请分别配置页面、操作、数据范围及字段授权。款号选用基础资料和人员需要相应查询权。款号字典按字段权限选择，八类共用新增操作。旧库请按[字典升级检查](migration/README.md#款号字典升级检查)执行 20261222.04～06。
+
+
+## 物料管理
+
+在 `20261222.06` 上顺序执行 `20261223.01` 至 `20261223.07`，新库按 `20261223.07` 接管。暂停字典和菜单写入，先备份并确认 `product_unit` 字典有效。详见[物料领域表结构设计](../../docs/02-业务领域/物料领域/物料领域表结构设计.md)。不自动调整现有角色。
+
+`20261223.04` 将既有的 `material_rule` 改名为 `archived_material_rule`，仅供升级库留档。新库不创建此表。升级前确认归档表名未占用，暂停建档和菜单维护。原面辅料记录标记为自动编码，其他既有档案保留手填来源，编码原值不改。原序列号仅隐藏。新操作不预授，按需分配通用单号查询、档案导入及相应字段权限。
+
+`20261223.06` 扩展面辅料和款号引用。先备份并暂停档案和字典写入。检查 `material_color`、`material_year` 字典键与新表名未被占用，保留现有 `product_season`、`product_unit`。升级会按原有次序拆出规格，把旧颜色文本保留为色号和显示名。核对规格行数、颜色字典和新增操作权限。导出、批量移动分类、辅助单位、年份季节及款号面辅料不预授。见[使用与验收说明](../../docs/02-业务领域/物料领域/面辅料与款号操作指南.md)。
+
+`20261223.07` 将面料和辅料分开授权，增加款号技术资料、用料对应及批量操作。新库共 66 张表。旧“面辅料档案”页面和授权继续用于面料，面料、纱线以外的物料归入辅料，普通账号须单独配置辅料权限。升级前核对自定义物料类型，升级后复核原主面料被判定为辅料的记录。
 
 ## 往来单位首期增量升级
 
-往来单位首期不修改全量快照 `di_plus.sql`（基线 `20261222.03`），全新空库导入 `di_plus.sql` 并登记基线 `20261222.03` 后，同样通过[迁移工具](migration/README.md)顺序执行下列三个版本，避免重放。完整字段定义、索引与旧数据迁移核对见[往来单位领域表结构设计](../../docs/02-业务领域/往来单位领域/往来单位领域表结构设计.md#开发顺序与验收)。
+**已执行旧版往来单位脚本的库请先停下。** 如果迁移历史中的 `20261223.01～03` 对应往来单位而非物料，或已手工安装往来单位表、字典或菜单，请先备份，核对历史记录与实际结构，单独制定迁移方案。不要直接执行 `up`、重放脚本或改写历史。
+
+往来单位首期不修改全量快照 `di_plus.sql`（基线 `20261223.07`），全新空库导入 `di_plus.sql` 并登记基线 `20261223.07` 后，同样通过[迁移工具](migration/README.md)顺序执行下列三个版本，避免重放。完整字段定义、索引与旧数据迁移核对见[往来单位领域表结构设计](../../docs/02-业务领域/往来单位领域/往来单位领域表结构设计.md#开发顺序与验收)。
 
 | 版本 | SQL 文件 | 说明 |
 | :--- | :--- | :--- |
-| `20261223.01` | [`V20261223.01__partner_tables.sql`](migration/versions/V20261223.01__partner_tables.sql) | 固定 11 张启用表：`partner_category`、`partner_archive`、`partner_archive_category`、`partner_factory`、`partner_factory_type`、`partner_factory_line`、`partner_supplier`、`partner_supplier_pay_type`、`partner_bank`、`partner_account`、`partner_attachment`（不建 `partner_supplier_certificate` 及其余 14 张后置表；附件表首期仅接供应商） |
-| `20261223.02` | [`V20261223.02__partner_dictionaries.sql`](migration/versions/V20261223.02__partner_dictionaries.sql) | 17 个空字典目录（`partner_factory_type` 为加工厂专管目录，由通用字典隔离；不含证书字典，不预插 `dict_data`） |
-| `20261223.03` | [`V20261223.03__partner_menus.sql`](migration/versions/V20261223.03__partner_menus.sql) | 目录 `PARTNER_ROOT`、4 个页面（`PARTNER_FACTORY_CATEGORY`、`PARTNER_SUPPLIER_CATEGORY`、`PARTNER_FACTORY`、`PARTNER_SUPPLIER`）及 80 个操作（银行目录 3 项挂在目录共用；取消分类导入，不含暂缓操作，不写入 `role_menu`） |
+| `20261223.08` | [`V20261223.08__partner_tables.sql`](migration/versions/V20261223.08__partner_tables.sql) | 固定 11 张启用表：`partner_category`、`partner_archive`、`partner_archive_category`、`partner_factory`、`partner_factory_type`、`partner_factory_line`、`partner_supplier`、`partner_supplier_pay_type`、`partner_bank`、`partner_account`、`partner_attachment`（不建 `partner_supplier_certificate` 及其余 14 张后置表；附件表首期仅接供应商） |
+| `20261223.09` | [`V20261223.09__partner_dictionaries.sql`](migration/versions/V20261223.09__partner_dictionaries.sql) | 17 个空字典目录（`partner_factory_type` 为加工厂专管目录，由通用字典隔离；不含证书字典，不预插 `dict_data`） |
+| `20261223.10` | [`V20261223.10__partner_menus.sql`](migration/versions/V20261223.10__partner_menus.sql) | 目录 `PARTNER_ROOT`、4 个页面（`PARTNER_FACTORY_CATEGORY`、`PARTNER_SUPPLIER_CATEGORY`、`PARTNER_FACTORY`、`PARTNER_SUPPLIER`）及 80 个操作（银行目录 3 项挂在目录共用；取消分类导入，不含暂缓操作，不写入 `role_menu`） |
 
 ### 核对与恢复步骤
 
 1. **升级前核对**：完成可恢复备份，暂停后台对 `dict` 和 `menu` 表的并发写入；确认目标库尚未建立 `partner_*` 表、未登记同名 `partner_*` 字典编码和 `PARTNER_*` / `partner:*` 菜单权限码。若目标库已手工安装过部分 26 表审阅稿，先停下比对实际表和索引差异，禁止直接执行迁移。
 2. **分步升级与核验**：按[迁移工具](migration/README.md#后续升级)逐条执行 `status` →（未接管库在确认结构与基线一致后显式 `baseline`）→ `validate` → `up` → `status` → 再次 `up`。升级后核对：
-   - 业务与底座表合计 65 张（54 张基线表 + 11 张往来单位表，不含 `partner_supplier_certificate`），`flyway_schema_history` 另计；
-   - 11 张表的生成列、索引和唯一键与 `V20261223.01__partner_tables.sql` 一致；
+   - 按当前全量快照初始化的库，业务与底座表合计 77 张（66 张基线表 + 11 张往来单位表，不含 `partner_supplier_certificate`），`flyway_schema_history` 另计；
+   - 11 张表的生成列、索引和唯一键与 `V20261223.08__partner_tables.sql` 一致；
    - `dict` 新增 17 条 `partner_*` 目录且 `dict_data` 未新增记录；
    - `menu` 新增 1 目录、4 页面、80 操作，原有 `role_menu` 授权记录完全不变；
    - 再次执行 `up` 时 `本次执行版本数 0`。
 3. **中断与恢复**：若建表、字典或菜单增量执行中断，立即停写并保存失败日志及 `flyway_schema_history` 状态，优先从升级前备份恢复并复核原因后再重新升级；或经审阅比对 `information_schema.tables`、`dict`、`menu` 实际落地差异制定定向修复版本。**严禁整份重放、手工改写成功记录或清空 `flyway_schema_history`**。
 4. **权限与存量资料**：升级脚本不预授角色、个人权限或数据范围，须由管理员按业务角色逐项授权；存量历史档案按[旧数据迁移](../../docs/02-业务领域/往来单位领域/往来单位领域表结构设计.md#旧数据迁移)核实来源、映射、账户锁和文件后另行迁入。
+
+## 开发演示数据
+
+[demo.sql](demo.sql) 独立于全量脚本和迁移工具。仅在开发或测试库使用。完成 `20261223.07` 后，选中目标库，用支持 DELIMITER 和存储过程的 MySQL 客户端执行整份脚本。命令行客户端已选库时可执行 `SOURCE C:/code/2026H2/di_plus/di-plus-server/sql/mysql/demo.sql`。需要创建、执行、删除临时演示过程的权限。脚本不含删库、删表或清空业务表命令。
+
+- 首次执行以专用 ID 插入。遇主键或唯一键冲突会回滚，检查冲突及残留过程后再运行。成功后以参数 `demo.archive.v7` 识别已导入状态，重复执行不覆盖用户修改。演示数据和业务数据同库时不要单独删除该标记。
+- 重新登录以刷新字典。搜索 `DEMO`。查看两个品牌、三种颜色、三个尺码、两种面料、两种辅料、四个款号及十二个 SKU。查看工装夹克的三档用量、套装对照、技术资料和旧价同步。公共单位换算遇到同单位组合会沿用已有记录。
+- 示例文件使用文件管理表、本地存储与随服务发布的六张图及一份洗护资料。云存储环境需要另行上传对应文件。SQL 不连接云存储。
+- 用户全部停用，角色没有操作授权。部门、岗位、分组、示例字典、配置、消息、帮助、反馈、更新记录及带 DEMO 标记的模拟日志可核查。真实用户的收件箱不会收到演示消息。脚本不造真实会话、心跳、授权、缓存、任务执行结果或安全策略，不改变现有账号。

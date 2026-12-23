@@ -1,0 +1,336 @@
+package com.diluxue.diplus.boot.module.business.material.category.service.impl;
+
+import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
+import com.diluxue.diplus.base.common.util.BizNoUtil;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.domain.PageResult;
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.util.BeanUtil;
+import com.diluxue.diplus.base.common.util.PageUtil;
+import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.base.module.support.dict.dao.DictDataDao;
+import com.diluxue.diplus.boot.module.business.material.category.dao.MaterialCategoryDao;
+import com.diluxue.diplus.boot.module.business.material.category.domain.dto.MaterialCategoryAddDTO;
+import com.diluxue.diplus.boot.module.business.material.category.domain.dto.MaterialCategoryUpdateDTO;
+import com.diluxue.diplus.boot.module.business.material.category.domain.dto.query.MaterialCategoryQueryDTO;
+import com.diluxue.diplus.boot.module.business.material.category.domain.entity.MaterialCategoryEntity;
+import com.diluxue.diplus.boot.module.business.material.category.domain.vo.MaterialCategoryVO;
+import com.diluxue.diplus.boot.module.business.material.category.service.MaterialCategoryService;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.lang3.StringUtils;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * 物料分类服务，统一校验记录范围、字段授权和档案版本。
+ *
+ * @author Codex
+ * @since 2026/12/23
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class MaterialCategoryServiceImpl extends ServiceImpl<MaterialCategoryDao, MaterialCategoryEntity> implements MaterialCategoryService {
+
+    private final FieldAccess fields;
+    private final DictDataDao dictionaries;
+    private final BizNoUtil numbers;
+    /**
+     * 分页查询物料分类。
+     *
+     * 执行流程：步骤一 -> 固定档案排序并附加行范围 -> 步骤二 -> 同条件统计并组装授权输出。
+     *
+     * @param query 业务筛选条件
+     * @return 当前页及同范围总数
+     * @throws BusinessException 校验失败或数据超出授权范围时拒绝操作
+     */
+    @Override
+    public PageResult<MaterialCategoryVO> queryPage(MaterialCategoryQueryDTO query) {
+        // 表头条件与总数统计复用同一数据范围。
+        log.info("物料分类 - 分页查询, pageNum: {}", query.getPageNum());
+        // 忽略旧版自由排序，表头排序仅接受授权列。禁止负数页大小关闭分页。
+        if (query.getPageNum() < 1 || query.getPageSize() < 1) {
+            throw failure(UserErrorCode.PARAM_ERROR, "页码和页大小必须为正数", null);
+        }
+        // 当前业务不支持自定义排序。
+        query.setSortItemList(null);
+        // 由统一工具构造分页，并对列表与总数应用同一范围。
+        Page<MaterialCategoryEntity> page = super.page(PageUtil.convert2PageQuery(query), query.toWrapper());
+        // 转为受字段权限保护的视图。
+        return PageUtil.convert2PageResult(page, views(page.getRecords()));
+    }
+
+    /**
+     * 按条件查询物料分类。
+     *
+     * 执行流程：步骤一 -> 构造过滤及范围 -> 步骤二 -> 按档案顺序返回受控视图。
+     *
+     * @param query 业务筛选条件
+     * @return 筛选后的有序列表
+     * @throws BusinessException 校验失败或数据超出授权范围时拒绝操作
+     */
+    @Override
+    public List<MaterialCategoryVO> queryList(MaterialCategoryQueryDTO query) {
+        // 只记录调用者，避免记录业务搜索词。
+        log.info("物料分类 - 条件列表, userId: {}", RequestUtil.getRequestUserId());
+        // 完整列表用于树形导航或多行选取，不允许越过当前范围。
+        return views(super.list(query.toWrapper()));
+    }
+
+    /**
+     * 查询物料分类详情。
+     *
+     * 执行流程：步骤一 -> 按主键和范围查询 -> 步骤二 -> 未命中统一拒绝，否则按列表相同规则转换。
+     *
+     * @param id 档案标识
+     * @return 档案资料
+     * @throws BusinessException 校验失败或数据超出授权范围时拒绝操作
+     */
+    @Override
+    public MaterialCategoryVO queryDetail(Long id) {
+        // 详情和列表使用相同的范围来源。
+        log.info("物料分类 - 查询详情, id: {}", id);
+        // 范围外与不存在保持相同结果。
+        MaterialCategoryEntity row = super.lambdaQuery().eq(MaterialCategoryEntity::getId, id).one();
+        if (row == null) {
+            throw failure(UserErrorCode.DATA_NOT_EXIST, "档案不存在或不可访问", id);
+        }
+        // 同一映射确保详情和列表遵守相同的字段限制。
+        return views(List.of(row)).get(0);
+    }
+
+    /**
+     * 批量转换物料分类视图。
+     *
+     * 执行流程：步骤一 -> 从实体复制公开属性 -> 步骤二 -> 交由统一序列化做字段裁剪。
+     *
+     * @param rows 当前范围内的有效档案集合
+     * @return 保持原顺序的展示集合
+     */
+    private List<MaterialCategoryVO> views(List<MaterialCategoryEntity> rows) {
+        // 使用明确登记的输出类，避免实体中的内部字段透出。
+        List<MaterialCategoryVO> result = BeanUtil.copyList(rows, MaterialCategoryVO.class);
+        return result;
+    }
+
+
+    /** 执行流程：在授权范围锁定版本 -> 检查调用端版本 -> 按实体类型处理器读取最新资料。 */
+    private MaterialCategoryEntity lock(Long id, Integer version) {
+        // 锁定后事务中的首次一致性读取可见该行最新状态。
+        Integer locked = super.baseMapper.lockVersion(id);
+        if (locked == null) throw failure(UserErrorCode.DATA_NOT_EXIST, "记录不存在或不可访问", id);
+        if (!version.equals(locked)) throw failure(UserErrorCode.AUTHORIZATION_CONFLICT, "记录已变更，请刷新", id);
+        // 锁定记录后继续限定同一范围。
+        return super.getById(id);
+    }
+
+    /** 执行流程：整理用户文本 -> 使用业务默认值 -> 保留显式清空。 */
+    private void normalize(MaterialCategoryEntity row) {
+        // 统一分类编码的空白语义。
+        row.setCode(StringUtils.stripToNull(row.getCode()));
+        // 统一分类名称的空白语义。
+        row.setName(StringUtils.stripToNull(row.getName()));
+        // 未指定排序号时采用新建默认值。
+        if (row.getSortOrder() == null) row.setSortOrder(0);
+        // 未指定免检时采用新建默认值。
+        if (row.getInspectionFree() == null) row.setInspectionFree(false);
+        // 统一备注的空白语义。
+        row.setRemark(StringUtils.stripToNull(row.getRemark()));
+    }
+
+    /** 执行流程：确定建档范围 -> 核对依赖 -> 校验会话并写入，重复键回滚。 */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public String create(MaterialCategoryAddDTO input) {
+        return insertArchive(input);
+    }
+
+    /** 执行流程：复用单笔建档的锁、归属和审计写入。 */
+    private String insertArchive(MaterialCategoryAddDTO input) {
+        // 仅复制入口授权通过的业务字段。
+        log.info("物料分类 - 新建, userId: {}", RequestUtil.getRequestUserId());
+        var row = BeanUtil.copy(input, MaterialCategoryEntity.class);
+        // 兼容有权录入的旧编码。只在新建且编码为空时申请通用单号。
+        row.setAutoCode(StringUtils.isBlank(row.getCode()));
+        if (row.getAutoCode()) row.setCode(numbers.generateOrderNo(BizOrderTypeEnum.MATERIAL_CATEGORY));
+        else row.setCode(row.getCode().strip());
+        normalize(row);
+        validate(row, null);
+        // 事务中校验当前会话，失败同步回滚关联更新。
+        RequestUtil.verifyCurrentSession();
+        try {
+            check(super.save(row), "未能保存记录");
+        } catch (DuplicateKeyException duplicate) {
+            throw failure(UserErrorCode.PARAM_ERROR, "分类编码或同级名称重复", null);
+        }
+        return row.getId().toString();
+    }
+
+    /** 执行流程：锁定原行 -> 仅合并有权修改的提交属性 -> 验证依赖 -> 仅写差异。 */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void update(MaterialCategoryUpdateDTO input) {
+        // 不读取或覆盖未获授权的客户端值。
+        log.info("物料分类 - 编辑, id: {}", input.getId());
+        var old = lock(input.getId(), input.getVersion());
+        var original = BeanUtil.copy(old, MaterialCategoryUpdateDTO.class);
+        var row = BeanUtil.copy(fields.merge(original, input), MaterialCategoryEntity.class);
+        // 自动编码只读，来源以锁定的数据库记录为准。
+        if (Boolean.TRUE.equals(old.getAutoCode()) && !Objects.equals(old.getCode(), row.getCode())) {
+            throw new BusinessException(UserErrorCode.NO_PERMISSION, "自动生成的编码不能修改");
+        }
+        normalize(row);
+        validate(row, old);
+        // 只更新改变的列，包括显式清空。
+        var update = Wrappers.lambdaUpdate(MaterialCategoryEntity.class).eq(MaterialCategoryEntity::getId, old.getId());
+        var patch = new MaterialCategoryEntity();
+        // 分类编码按合并结果比较。
+        update.set(!Objects.equals(old.getCode(), row.getCode()), MaterialCategoryEntity::getCode, row.getCode());
+        // 分类名称按合并结果比较。
+        update.set(!Objects.equals(old.getName(), row.getName()), MaterialCategoryEntity::getName, row.getName());
+        // 上级分类按合并结果比较。
+        update.set(!Objects.equals(old.getParentId(), row.getParentId()), MaterialCategoryEntity::getParentId, row.getParentId());
+        // 物料类型按合并结果比较。
+        update.set(!Objects.equals(old.getKindId(), row.getKindId()), MaterialCategoryEntity::getKindId, row.getKindId());
+        // 排序号按合并结果比较。
+        update.set(!Objects.equals(old.getSortOrder(), row.getSortOrder()), MaterialCategoryEntity::getSortOrder, row.getSortOrder());
+        // 免检按合并结果比较。
+        update.set(!Objects.equals(old.getInspectionFree(), row.getInspectionFree()), MaterialCategoryEntity::getInspectionFree, row.getInspectionFree());
+        // 保质期（天）按合并结果比较。
+        update.set(!Objects.equals(old.getShelfLife(), row.getShelfLife()), MaterialCategoryEntity::getShelfLife, row.getShelfLife());
+        // 备注按合并结果比较。
+        update.set(!Objects.equals(old.getRemark(), row.getRemark()), MaterialCategoryEntity::getRemark, row.getRemark());
+        if (StringUtils.isBlank(update.getSqlSet())) return;
+        persist(old, patch, update);
+    }
+
+    /** 执行流程：核实修改权 -> 检查引用或生效条件 -> 按原状态更新。 */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void updateStatus(MaterialCategoryUpdateDTO.Status input) {
+        // 启停有独立操作和字段权限。
+        log.info("物料分类 - 启停, id: {}", input.getId());
+        fields.requireEdit("materialCategory", "disabledFlag");
+        var row = lock(input.getId(), input.getVersion());
+        if (row.getDisabledFlag().equals(input.getDisabledFlag())) return;
+        // 停用前检查引用，启用前重新校验依赖。
+        if (input.getDisabledFlag()) {
+            requireUnused(row);
+        } else {
+            validate(row, row);
+        }
+        persist(row, new MaterialCategoryEntity(), Wrappers.lambdaUpdate(MaterialCategoryEntity.class).eq(MaterialCategoryEntity::getId, row.getId())
+                .eq(MaterialCategoryEntity::getDisabledFlag, row.getDisabledFlag()).set(MaterialCategoryEntity::getDisabledFlag, input.getDisabledFlag()));
+    }
+
+    /** 执行流程：锁定可见记录 -> 排除引用 -> 在范围内按版本逻辑删除。 */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void delete(MaterialCategoryUpdateDTO input) {
+        // 删除与停用复用相同的引用校验。
+        log.info("物料分类 - 删除, id: {}", input.getId());
+        var row = lock(input.getId(), input.getVersion());
+        requireUnused(row);
+        persist(row, new MaterialCategoryEntity(), Wrappers.lambdaUpdate(MaterialCategoryEntity.class).eq(MaterialCategoryEntity::getId, row.getId())
+                .set(MaterialCategoryEntity::getDeleted, true));
+    }
+
+    /** 执行流程：绑定旧版本 -> 复核会话和范围 -> 检查受影响行数及唯一约束。 */
+    private void persist(MaterialCategoryEntity current, MaterialCategoryEntity patch, LambdaUpdateWrapper<MaterialCategoryEntity> update) {
+        // 乐观锁、审计字段与 JSON 类型处理器由带实体更新触发。
+        patch.setVersion(current.getVersion());
+        RequestUtil.verifyCurrentSession();
+        try {
+            if (!super.update(patch, update)) {
+                throw failure(UserErrorCode.AUTHORIZATION_CONFLICT, "记录已变更，请刷新", current.getId());
+            }
+        } catch (DuplicateKeyException duplicate) {
+            throw failure(UserErrorCode.PARAM_ERROR, "分类编码或同级名称重复", current.getId());
+        }
+    }
+
+    /** 执行流程：验证跨字段条件 -> 不满足时返回业务错误并回滚。 */
+    private static void check(boolean valid, String message) {
+        if (!valid) throw failure(UserErrorCode.PARAM_ERROR, message, null);
+    }
+
+    /** 校验层级并锁定父链。执行流程：核对字典 -> 沿父链向上检查循环和类型 -> 检查已引用分类。 */
+    private void validate(MaterialCategoryEntity row, MaterialCategoryEntity old) {
+        // 分类只可引用有效物料类型。
+        check(dictionaries.lockActiveLabel("material_kind", row.getKindId()) != null, "请选择有效的物料类型");
+        // 记录全部祖先以拒绝自引用和历史环。
+        Set<Long> visited = new HashSet<>();
+        visited.add(row.getId());
+        // 根分类没有上级，逐层锁定防止并发移动。
+        Long parent = row.getParentId();
+        while (parent != null) {
+            check(visited.add(parent), "分类不能移动到自身或下级");
+            // 上下级业务类型必须一致。
+            var ancestor = active(parent);
+            check(ancestor.getKindId().equals(row.getKindId()), "上下级物料类型必须一致");
+            parent = ancestor.getParentId();
+        }
+        // 变更类型会使已关联的下级及档案失去原有业务语义。
+        if (old != null && !old.getKindId().equals(row.getKindId())) requireUnused(old);
+    }
+
+    /** 读取可引用的分类。执行流程：锁定行 -> 核对状态 -> 返回可信编码。 */
+    @Override
+    public MaterialCategoryEntity active(Long id) {
+        // 事务内的当前读同时避免引用已经停用或刚删除的分类。
+        var category = super.lambdaQuery().eq(MaterialCategoryEntity::getId, id).last("FOR UPDATE").one();
+        check(category != null && !category.getDisabledFlag(), "分类不存在或已停用");
+        return category;
+    }
+
+    /** 执行流程：检查下级、规则及档案 -> 存在引用时拒绝破坏关联。 */
+    private void requireUnused(MaterialCategoryEntity row) {
+        check(!super.baseMapper.referenced(row.getId()), "该分类仍有下级或物料引用");
+    }
+    /**
+     * 统一记录并构造业务拒绝。
+     *
+     * 执行流程：步骤一 -> 按项目错误码构造异常 -> 步骤二 -> 仅记录定位主键后返回异常。
+     *
+     * @param code 业务错误类别
+     * @param reason 可公开的提示
+     * @param id 定位标识，未分配时为空
+     * @return 供抛出的业务异常
+     */
+    private static BusinessException failure(UserErrorCode code, String reason, Long id) {
+        // 消息中不包含用户提交的档案原值或越界记录信息。
+        BusinessException error = new BusinessException(code, reason);
+        // 调用点抛出此异常，触发整体回滚。
+        log.error("物料分类 - 操作被拒绝, id: {}", id, error);
+        return error;
+    }
+
+    /** 执行流程：按字典编码分流 -> 保护内置分类 -> 拒绝变更已引用的选项。 */
+    @Override
+    public void checkRemoval(String code, Long optionId) {
+        // 字典服务持有原选项写锁，业务建档通过共享锁与之互斥。
+        if (!"material_kind".equals(code)) return;
+        check(optionId != null, "物料类型是物料基础字典，不能停用、删除或更换编码");
+        check(!super.baseMapper.usesOption(optionId), "该物料类型已被引用，请先解除引用");
+    }
+
+    /** 执行流程：整批事务复核会话和引用，复用建档持久化步骤。 */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void saveImported(java.util.List<MaterialCategoryAddDTO> rows) {
+        for (var input : rows) {
+            insertArchive(input);
+        }
+    }
+}

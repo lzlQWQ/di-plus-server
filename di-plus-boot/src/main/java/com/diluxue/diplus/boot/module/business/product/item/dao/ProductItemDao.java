@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.product.item.dao;
 
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemMaterialEntity;
+import com.diluxue.diplus.base.module.support.dict.domain.vo.DictDataVO;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
@@ -29,6 +31,9 @@ import org.apache.ibatis.annotations.Param;
  */
 @Mapper
 public interface ProductItemDao extends BaseMapper<ProductItemEntity> {
+
+    /** 只读取本次允许的产品分类及选项，不加载备注、人员及无关字典。 */
+    List<DictDataVO> optionRows(@Param("codes") Collection<String> codes);
 
     /**
      * 仅公开独立款与套装，条码搜索同样限定归属。
@@ -343,4 +348,14 @@ public interface ProductItemDao extends BaseMapper<ProductItemEntity> {
      */
     int restore(@Param("id") Long id, @Param("version") Integer version, @Param("actor") Long actor,
                 @Param("now") LocalDateTime now, @Param("scope") ResolvedDataScope scope);
+    /** 面辅料反查有权编辑的款号，按当前款号范围约束。 */
+    List<ProductItemEntity> materialTargets(@Param("id") Long id, @Param("version") Integer version,
+                                             @Param("scope") ResolvedDataScope scope);
+
+    /** 按主档范围列出用料行版本，供数据变更审计。 */
+    List<ProductItemMaterialEntity> materialRevisions(@Param("id") Long id, @Param("scope") ResolvedDataScope scope);
+    /** 校验年份的业务值，保留既有年份存储格式。 */
+    boolean validProductYear(@Param("year") Integer year);
+    /** 只允许从本账号可见的款号复制历史用料。 */
+    boolean canCopyMaterial(@Param("id") Long id, @Param("scope") ResolvedDataScope scope);
 }

@@ -1,5 +1,8 @@
 package com.diluxue.diplus.base.common.util;
 
+import com.diluxue.diplus.base.common.permission.FieldResource;
+import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.exception.BusinessException;
 import cn.idev.excel.FastExcel;
 import cn.idev.excel.ExcelWriter;
 import cn.idev.excel.annotation.ExcelProperty;
@@ -522,6 +525,10 @@ public final class ExcelUtil {
      */
     private static FieldAccess.FilteredExport prepareControlledExport(Class<?> head, Collection<?> data) {
         FieldAccess access = FieldAccess.current();
+        // 已声明受控的表头缺少注册时，禁止降级成普通导出。
+        if (head != null && head.isAnnotationPresent(FieldResource.class) && (access == null || !access.isRegistered(head))) {
+            throw new BusinessException(UserErrorCode.NO_PERMISSION, "导出字段授权未配置");
+        }
         if (access == null || head == null) {
             return null;
         }

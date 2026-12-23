@@ -185,11 +185,21 @@ public class BizNoUtil {
      * 唯一性由调用方的 Redis 占位与批内去重保证
      */
     private static String newCandidate(BizOrderTypeEnum orderType) {
+        return format(orderType, RANDOM.nextInt(RANDOM_BOUND));
+    }
+
+    /** 执行流程：沿用正式格式并使用固定示例尾数，不占用 Redis，也不作为业务发号入口。 */
+    public static String example(BizOrderTypeEnum orderType) {
+        return format(orderType, 0);
+    }
+
+    /** 执行流程：按上海时区取得时间片段，再拼接固定宽度尾号。 */
+    private static String format(BizOrderTypeEnum orderType, int suffix) {
         // 复用上海时区和统一日期格式，再去掉世纪位以保持十二位业务时间片段。
         String datetime = DateUtil.format(DateUtil.now(), DateFormatterEnum.YMDHMS)
                 .substring(CENTURY_LENGTH);
         // 四位随机片段降低同秒碰撞概率，固定区域设置保证输出 ASCII 数字及前导零。
-        String rand = String.format(Locale.ROOT, RANDOM_FORMAT, RANDOM.nextInt(RANDOM_BOUND));
+        String rand = String.format(Locale.ROOT, RANDOM_FORMAT, suffix);
         // 严格按枚举前缀、时间和随机数顺序生成统一业务工单候选编号。
         return orderType.getPrefix() + datetime + rand;
     }

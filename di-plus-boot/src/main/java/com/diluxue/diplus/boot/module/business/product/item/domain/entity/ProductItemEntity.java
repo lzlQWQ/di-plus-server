@@ -35,6 +35,9 @@ public class ProductItemEntity extends BaseEntity {
     /** 款号。 */
     private String code;
 
+    /** 由服务端发号的编码存档后只读。 */
+    private Boolean autoCode;
+
     /** 款名。 */
     private String name;
 

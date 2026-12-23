@@ -1,5 +1,20 @@
 package com.diluxue.diplus.boot.module.business.product.item.controller.admin;
 
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemExcelVO;
+import com.diluxue.diplus.base.common.util.ExcelUtil;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductBatchDTO;
+import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemImporter;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemImportDTO;
+import com.diluxue.diplus.base.module.support.excelimport.domain.dto.ExcelImportRequestDTO;
+import com.diluxue.diplus.base.module.support.excelimport.domain.vo.ExcelImportResultVO;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.multipart.MultipartFile;
+import jakarta.servlet.http.HttpServletResponse;
+import java.io.IOException;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductOptionAddDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductOptionVO;
+import java.util.List;
+import cn.dev33.satoken.annotation.SaMode;
 import cn.dev33.satoken.annotation.SaCheckPermission;
 import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
@@ -39,6 +54,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class ProductItemController {
 
     private final ProductItemService service;
+    private final ProductItemImporter importer;
 
     /**
      * 查询款号分页。执行流程：接收请求 -> 委托服务核对范围和业务条件 -> 返回统一响应。
@@ -225,5 +241,75 @@ public class ProductItemController {
         service.updateMappings(input);
         // 事务成功后无须回传业务数据
         return ResponseDTO.ok();
+    }
+
+    /** 加载表单字典。执行流程：核对页面入口 -> 裁剪可见分类。 */
+    @GetMapping("/options")
+    @SaCheckPermission(value = {"product:item:query", "product:item:add"}, mode = SaMode.OR, type = "admin")
+    @Operation(summary = "查询款号字典选项")
+    @OperateLog(recordResponseData = false)
+    public ResponseDTO<List<ProductOptionVO>> queryOptions() {
+        return ResponseDTO.ok(service.options());
+    }
+
+    /** 新增单项。执行流程：校验独立操作权 -> 由服务核对目标字段及记录。 */
+    @PostMapping("/options")
+    @SaCheckPermission(value = "product:item:option:add", type = "admin")
+    @Operation(summary = "新增款号字典选项")
+    @OperateLog(recordResponseData = false)
+    @RepeatSubmit
+    public ResponseDTO<ProductOptionVO> addOption(@Valid @RequestBody ProductOptionAddDTO input) {
+        return ResponseDTO.ok(service.addOption(input));
+    }
+
+    /** 执行流程：验证导入权限并输出公共模板。 */
+    @Operation(summary = "下载款号导入模板")
+    @GetMapping("/import-template")
+    @SaCheckPermission(value = "product:item:import", type = "admin")
+    public void downloadTemplate(HttpServletResponse response) throws IOException {
+        importer.downloadTemplate(response);
+    }
+
+    /** 执行流程：解析文件，整批校验并保存。 */
+    @Operation(summary = "导入款号整档资料")
+    @PostMapping("/imports/excel")
+    @SaCheckPermission(value = "product:item:import", type = "admin")
+    @RepeatSubmit
+    @OperateLog(recordResponseData = false)
+    public ResponseDTO<ExcelImportResultVO<ProductItemImportDTO>> importExcel(@RequestParam("file") MultipartFile file) {
+        return ResponseDTO.ok(importer.importExcel(file));
+    }
+
+    /** 执行流程：按原行号重新校验并保存全部修正行。 */
+    @Operation(summary = "提交修正后的款号整档资料")
+    @PostMapping("/imports")
+    @SaCheckPermission(value = "product:item:import", type = "admin")
+    @RepeatSubmit
+    @OperateLog(recordResponseData = false)
+    public ResponseDTO<ExcelImportResultVO<ProductItemImportDTO>> importRows(@RequestBody ExcelImportRequestDTO<ProductItemImportDTO> request) {
+        return ResponseDTO.ok(importer.importRows(request));
+    }
+    @PutMapping("/category")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"product:item:move","product:item:query","product:item:update","product:category:query"}, type = "admin")
+    @Operation(summary = "批量移动款号分类")
+    public ResponseDTO<Void> updateCategory(@Valid @RequestBody ProductBatchDTO input) {
+        service.batch(input, false);
+        return ResponseDTO.ok();
+    }
+
+    @PutMapping("/pictures")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"product:item:pictures","product:item:query","product:item:update","support:file:upload"}, type = "admin")
+    @Operation(summary = "批量导入款式图与款色图")
+    public ResponseDTO<Void> updatePictures(@Valid @RequestBody ProductBatchDTO input) {
+        service.batch(input, true);
+        return ResponseDTO.ok();
+    }
+    @GetMapping("/exports")
+    @SaCheckPermission(value = {"product:item:query", "product:item:export"}, type = "admin")
+    @Operation(summary = "按当前筛选条件导出款号整档资料")
+    public void exportExcel(@Valid @ModelAttribute ProductItemQueryDTO query, HttpServletResponse response) throws IOException {
+        ExcelUtil.exportExcel(response, "款号档案.xlsx", "款号档案", ProductItemExcelVO.class, importer.exportRows(query));
     }
 }

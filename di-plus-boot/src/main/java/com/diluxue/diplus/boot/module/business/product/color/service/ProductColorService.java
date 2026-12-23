@@ -56,6 +56,9 @@ public interface ProductColorService extends IService<ProductColorEntity> {
      */
     String create(ProductColorAddDTO input);
 
+    /** 保存已完成整批校验的基础资料，任何失败回滚整批。 */
+    void saveImported(java.util.List<ProductColorAddDTO> rows);
+
     /**
      * 编辑颜色档案。
      *

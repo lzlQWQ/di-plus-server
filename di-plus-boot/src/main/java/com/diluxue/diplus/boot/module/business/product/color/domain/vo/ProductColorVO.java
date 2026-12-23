@@ -45,6 +45,11 @@ public class ProductColorVO {
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "颜色编码", editable = true, order = 4)
     private String code;
 
+    /** 由服务端发号的编码存档后只读。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "code")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Boolean autoCode;
+
     /** 颜色名称。 */
     @Schema(description = "颜色名称")
     @AuditField(policy = AuditFieldPolicy.IGNORE)

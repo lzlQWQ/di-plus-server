@@ -361,6 +361,8 @@ class PartnerFactoryTypeTest {
         assertEquals(UserErrorCode.NO_PERMISSION,
                 assertThrows(BusinessException.class, () -> dictService.add(addIsolated)).getErrorCode());
 
+        // 编辑时通过加锁查询读取原目录。
+        when(dictDao.selectOne(any())).thenReturn(managed);
         DictUpdateDTO renameIsolated = new DictUpdateDTO();
         renameIsolated.setId(MANAGED_DICT_ID);
         renameIsolated.setDictCode("other_code");

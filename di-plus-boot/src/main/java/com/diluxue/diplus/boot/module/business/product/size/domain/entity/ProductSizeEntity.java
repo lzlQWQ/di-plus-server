@@ -37,6 +37,9 @@ public class ProductSizeEntity extends BaseEntity {
     /** 尺码编码。 */
     private String code;
 
+    /** 由服务端发号的编码存档后只读。 */
+    private Boolean autoCode;
+
     /** 尺码名称。 */
     private String name;
 

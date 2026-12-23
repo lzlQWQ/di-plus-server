@@ -21,10 +21,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class InitializationMysqlIntegrationTest {
 
     /**
-     * 只读核对已导入正式新库的 54 张表、默认管理员与 ADMIN 角色关系、新增授权表索引及未预授操作基线。
+     * 只读核对已导入正式新库的 66 张表、默认管理员与 ADMIN 角色关系、新增授权表索引及未预授操作基线。
      *
      * 执行流程：步骤一 -> 通过受控数据源建立只读连接（不触发旧样本初始化） ->
-     * 步骤二 -> 校验 54 张正式表与用户表活跃唯一索引 ->
+     * 步骤二 -> 校验 66 张正式表与用户表活跃唯一索引 ->
      * 步骤三 -> 校验默认管理员密码、ADMIN 角色关系、数据范围与根部门种子 ->
      * 步骤四 -> 校验新增两张授权表结构、四条唯一索引与空表基线 ->
      * 步骤五 -> 校验两项新增操作登记且未预授，同时保留菜单层级、安全配置与审计权限检查。
@@ -39,12 +39,12 @@ class InitializationMysqlIntegrationTest {
             // 将验收会话固定为只读模式，确保不修改用户已导入的新库状态
             connection.setReadOnly(true);
 
-            // 正式初始化包括 12 张系统管理表、25 张公共支撑表与 17 张产品表，共计 54 张基础表
+            // 正式初始化包括 12 张系统管理表、25 张公共支撑表、19 张产品表与 10 张物料表，共计 66 张基础表
             try (ResultSet result = statement.executeQuery(
                     "SELECT COUNT(*) FROM information_schema.tables "
                             + "WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE'")) {
                 assertTrue(result.next());
-                assertEquals(54, result.getInt(1));
+                assertEquals(66, result.getInt(1));
             }
 
             // 核对默认根部门种子存在且未删除
@@ -157,16 +157,36 @@ class InitializationMysqlIntegrationTest {
                 assertEquals(0, result.getInt(1));
             }
 
-            // 核对除两项不预授新操作外，其余有效菜单均已授予 ADMIN 角色
+            // 核对底座授权，产品及物料菜单由管理员后续分配
             try (ResultSet result = statement.executeQuery(
                     "SELECT COUNT(*) FROM menu m "
                             + "LEFT JOIN role_menu rm ON rm.menu_id = m.id AND rm.deleted = 0 "
                             + "LEFT JOIN role r ON r.id = rm.role_id AND r.deleted = 0 AND r.role_code = 'ADMIN' "
                             + "WHERE m.deleted = 0 "
                             + "AND COALESCE(m.api_perms, '') NOT IN ('system:user:permission:update', 'system:role:field:update') "
+                            + "AND LEFT(COALESCE(m.menu_no,''),8) <> 'PRODUCT_' AND LEFT(COALESCE(m.api_perms,''),8) <> 'product:' "
+                            + "AND LEFT(COALESCE(m.menu_no,''),9) <> 'MATERIAL_' AND LEFT(COALESCE(m.api_perms,''),9) <> 'material:' "
+                            + "AND COALESCE(m.menu_no,'') <> 'SUPPORT_BIZ_NO' AND COALESCE(m.api_perms,'') <> 'support:bizNo:query' "
                             + "AND r.id IS NULL")) {
                 assertTrue(result.next());
                 assertEquals(0, result.getInt(1));
+            }
+
+            // 通用单号归属系统支撑，原序列号隐藏且保留定义。
+            try (ResultSet result = statement.executeQuery(
+                    "SELECT COUNT(*) FROM menu m JOIN menu p ON p.id=m.parent_id WHERE m.deleted=0 AND p.menu_no='SUPPORT_ROOT' "
+                            + "AND ((m.menu_no='SUPPORT_BIZ_NO' AND m.visible_flag=1) OR (m.menu_no='SUPPORT_SERIAL_NUMBER' AND m.visible_flag=0))")) {
+                assertTrue(result.next());
+                assertEquals(2, result.getInt(1));
+            }
+
+            // 全量新库要包含完整物料目录、页面和操作，禁止默认预授。
+            try (ResultSet result = statement.executeQuery(
+                    "SELECT COUNT(*), COUNT(rm.id) FROM menu m LEFT JOIN role_menu rm ON rm.menu_id=m.id AND rm.deleted=0 "
+                            + "WHERE m.deleted=0 AND (LEFT(m.menu_no,9)='MATERIAL_' OR LEFT(m.api_perms,9)='material:')")) {
+                assertTrue(result.next());
+                assertEquals(32, result.getInt(1));
+                assertEquals(0, result.getInt(2));
             }
 
             // 核对三级等保配置种子有效且为合法 JSON

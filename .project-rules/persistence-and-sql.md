@@ -212,3 +212,7 @@ return super.remove(dataScopeOperations.query(wrapper, dataScopeType, BusinessEn
     </choose>
 </sql>
 ```
+
+## 演示数据
+
+开发演示样本单独维护于 `sql/mysql/demo.sql`，不加入版本目录或全量初始化。演示记录使用专用 ID 和明确标识，重复执行不得覆盖用户记录，不授予真实用户权限。变更档案结构时复核新库初始化、增量升级、连续执行演示脚本、文件可读性和关键关系。运行时数据仅通过所属模块产生。

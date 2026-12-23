@@ -56,6 +56,9 @@ public interface ProductSizeGroupService extends IService<ProductSizeGroupEntity
      */
     String create(ProductSizeGroupAddDTO input);
 
+    /** 保存已完成整批校验的基础资料，任何失败回滚整批。 */
+    void saveImported(java.util.List<ProductSizeGroupAddDTO> rows);
+
     /**
      * 编辑尺码组。
      *

@@ -32,6 +32,9 @@ public class ProductSizeGroupEntity extends BaseEntity {
     /** 组编码。 */
     private String code;
 
+    /** 由服务端发号的编码存档后只读。 */
+    private Boolean autoCode;
+
     /** 组名称。 */
     private String name;
 

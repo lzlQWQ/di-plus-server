@@ -37,4 +37,10 @@ public interface DictDataDao extends BaseMapper<DictDataEntity> {
      * @return 已加行锁的有效字典项实体；不存在或不属于该目录时返回 {@code null}
      */
     DictDataEntity lockItem(@Param("dictId") Long dictId, @Param("id") Long id);
+    /** 在业务事务内锁定有效字典及选项，返回显示名称，失效时返回空。
+     * @param code 所需字典编码
+     * @param id 字典项主键
+     * @return 选项名称或空
+     */
+    String lockActiveLabel(@Param("code") String code, @Param("id") Long id);
 }

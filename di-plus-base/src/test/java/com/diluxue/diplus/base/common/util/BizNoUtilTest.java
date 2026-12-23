@@ -262,4 +262,14 @@ class BizNoUtilTest {
         // 占位过期时间必须为 60 秒，覆盖同秒冲突窗口与时钟漂移余量。
         assertEquals(60L, ttlCaptor.getValue());
     }
+
+    /** 执行流程：遍历单号登记表，确认样例只采用固定尾号，不调用 Redis。 */
+    @Test
+    void previewsAreReadOnly() {
+        for (var type : BizOrderTypeEnum.values()) {
+            assertTrue(BizNoUtil.example(type).matches(type.getPrefix() + "[0-9]{12}0000"));
+            assertTrue(!type.getLabel().isBlank());
+        }
+        org.mockito.Mockito.verifyNoInteractions(redisService);
+    }
 }

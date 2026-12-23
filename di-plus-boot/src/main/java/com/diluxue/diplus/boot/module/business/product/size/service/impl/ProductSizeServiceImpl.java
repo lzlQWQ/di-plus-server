@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.product.size.service.impl;
 
+import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
+import com.diluxue.diplus.base.common.util.BizNoUtil;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
@@ -54,6 +56,7 @@ public class ProductSizeServiceImpl extends ServiceImpl<ProductSizeDao, ProductS
     private final DataScopeResolver resolver;
     private final ProductSizeGroupService parents;
     private final ProductSizeGroupDao parentDao;
+    private final BizNoUtil numbers;
 
     /**
      * 分页查询尺码档案。
@@ -326,18 +329,27 @@ public class ProductSizeServiceImpl extends ServiceImpl<ProductSizeDao, ProductS
     @Override
     @Transactional(rollbackFor = Exception.class)
     public String create(ProductSizeAddDTO input) {
-        // 业务编码由用户维护，不在此处生成。
+        return insertArchive(input);
+    }
+
+    /** 执行流程：复用单笔建档的锁、归属和审计写入。 */
+    private String insertArchive(ProductSizeAddDTO input) {
+        // 手填编码沿用原授权，未填写时由系统发号。
         log.info("尺码档案 - 新增档案, userId: {}", RequestUtil.getRequestUserId());
         // 解析建档、恢复和锁定共同使用的范围。
         ResolvedDataScope scope = resolver.resolve(DataScopeTypeEnum.PRODUCT_SIZE);
         // 控制归属来源，规范化后再按真实唯一键查找。
         ProductSizeEntity row = BeanUtil.copy(input, ProductSizeEntity.class);
         row.setDepartmentId(creationDepartment(scope));
+        // 兼容有权录入的旧编码。只在新建且编码为空时申请通用单号。
+        row.setAutoCode(StringUtils.isBlank(row.getCode()));
+        if (row.getAutoCode()) row.setCode(numbers.generateOrderNo(BizOrderTypeEnum.PRODUCT_SIZE));
+        else row.setCode(row.getCode().strip());
         normalize(row, null);
         // 在同一事务持有上级记录锁，避免并发删除。
         checkParent(row.getGroupId());
         // 只允许恢复当前范围内的原行，其他重复统一通过唯一约束拒绝。
-        ProductSizeEntity previous = super.baseMapper.lockDeleted(row, scope);
+        ProductSizeEntity previous = row.getAutoCode() ? null : super.baseMapper.lockDeleted(row, scope);
         if (previous != null) {
             // 恢复将重新显露历史记录，同时需要编辑权限。
             requirePermission("product:sizeGroup:update");
@@ -397,6 +409,10 @@ public class ProductSizeServiceImpl extends ServiceImpl<ProductSizeDao, ProductS
         ProductSizeUpdateDTO original = BeanUtil.copy(current, ProductSizeUpdateDTO.class);
         ProductSizeEntity next = BeanUtil.copy(fields.merge(original, input), ProductSizeEntity.class);
         // 与新增时使用同一文本规范，保留 false 和数值零。
+        // 自动编码只读，来源以锁定的数据库记录为准。
+        if (Boolean.TRUE.equals(current.getAutoCode()) && !Objects.equals(current.getCode(), next.getCode())) {
+            throw new BusinessException(UserErrorCode.NO_PERMISSION, "自动生成的编码不能修改");
+        }
         normalize(next, current);
         // 变更归属还须核对移组或移类权限，并锁定来源和目标。
         if (!Objects.equals(current.getGroupId(), next.getGroupId())) {
@@ -533,5 +549,14 @@ public class ProductSizeServiceImpl extends ServiceImpl<ProductSizeDao, ProductS
         // 调用点抛出此异常，触发整体回滚。
         log.error("尺码档案 - 操作被拒绝, id: {}", id, error);
         return error;
+    }
+
+    /** 执行流程：整批事务复核会话和引用，复用建档持久化步骤。 */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void saveImported(java.util.List<ProductSizeAddDTO> rows) {
+        for (var input : rows) {
+            insertArchive(input);
+        }
     }
 }

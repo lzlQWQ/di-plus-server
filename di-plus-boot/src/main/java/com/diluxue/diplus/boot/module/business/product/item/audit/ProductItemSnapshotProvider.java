@@ -1,0 +1,163 @@
+package com.diluxue.diplus.boot.module.business.product.item.audit;
+
+import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemTechDao;
+import static com.diluxue.diplus.boot.module.business.product.item.constant.ProductItemDictionaries.DICTIONARIES;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.diluxue.diplus.base.common.auth.StpAdminUtil;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.module.support.datachangelog.aop.DataChangeLogSnapshotProvider;
+import com.diluxue.diplus.base.module.support.datachangelog.aop.ProductItemAuditAccess;
+import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum;
+import com.diluxue.diplus.base.module.support.datachangelog.domain.vo.DataChangeLogVO;
+import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
+import lombok.RequiredArgsConstructor;
+import org.springframework.beans.BeanWrapperImpl;
+import org.springframework.stereotype.Component;
+
+/** 款号变更快照及日志读取边界。字段权限以各次请求的有效授权为准。 */
+@Component
+@RequiredArgsConstructor
+public class ProductItemSnapshotProvider implements DataChangeLogSnapshotProvider, ProductItemAuditAccess {
+    private static final String ITEM = "productItem";
+    private static final Set<String> RELATIONS = Set.of("colors", "sizes", "images", "brands", "parts", "materials", "measurements", "operations", "attachments", "crafts");
+    @jakarta.annotation.Resource
+    private ProductItemTechDao techDao;
+    private final ProductItemDao dao;
+    private final DataScopeOperations scopes;
+    private final DataScopeResolver resolver;
+    private final FieldAccess access;
+    private final ObjectMapper mapper;
+
+    /** 执行流程：仅匹配款号主档业务编码。 */
+    @Override
+    public boolean supports(int type) {
+        return type == DataChangeLogBusinessTypeEnum.PRODUCT_ITEM_VALUE;
+    }
+
+    /** 执行流程：校验查询权 -> 解析当前用户角色与个人的款号范围。 */
+    @Override
+    public ResolvedDataScope readScope() {
+        return StpAdminUtil.getLogic().hasPermission("product:item:query")
+                ? resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM) : null;
+    }
+
+    /** 执行流程：按行范围查询 -> 限定登记的业务属性 -> 明细只比较关联版本，不记录明细资料。 */
+    @Override
+    public Object snapshot(Long id) {
+        var query = Wrappers.lambdaQuery(ProductItemEntity.class).eq(ProductItemEntity::getId, id);
+        ProductItemEntity row = dao.selectOne(scopes.query(query, DataScopeTypeEnum.PRODUCT_ITEM, ProductItemEntity::getDepartmentId));
+        if (row == null || row.getOwnerSetId() != null) {
+            return null;
+        }
+        Map<String, String> result = new LinkedHashMap<>();
+        BeanWrapperImpl bean = new BeanWrapperImpl(row);
+        ResolvedDataScope scope = resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM);
+        for (FieldAccess.Definition field : access.catalog()) {
+            String key = field.fieldCode();
+            if (!ITEM.equals(field.resourceCode()) || !field.editable() || !access.canView(ITEM, key)) {
+                continue;
+            }
+            if (bean.isReadableProperty(key)) {
+                Object value = bean.getPropertyValue(key);
+                if (value != null) {
+                    result.put(key, value.toString());
+                }
+                continue;
+            }
+            if (Set.of("measurements", "operations", "attachments", "crafts").contains(key)) {
+                var tech = techDao.selectById(id);
+                if (tech != null && new BeanWrapperImpl(tech).getPropertyValue(key) instanceof List<?> list && !list.isEmpty()) {
+                    result.put(key, list.size() + " 条#" + list.hashCode());
+                }
+                continue;
+            }
+            List<?> details = switch (key) {
+                case "materials" -> dao.materialRevisions(id, scope);
+                case "colors" -> dao.readColors(id, false, scope);
+                case "sizes" -> dao.readSizes(id, false, scope);
+                case "images" -> dao.readImages(id, false, scope);
+                case "brands" -> dao.readBrands(id, false, scope);
+                case "parts" -> dao.readParts(id, false, scope);
+                default -> List.of();
+            };
+            if (!details.isEmpty()) {
+                String revisions = details.stream().map(BeanWrapperImpl::new)
+                        .map(entry -> entry.getPropertyValue("id") + ":" + entry.getPropertyValue("version"))
+                        .sorted().collect(Collectors.joining(","));
+                result.put(key, details.size() + " 条#" + revisions);
+            }
+        }
+        // 同时保存修改时的名称和键，避免管理员改名后历史记录随之改变。
+        Set<String> codes = DICTIONARIES.entrySet().stream().filter(entry -> result.containsKey(entry.getKey()))
+                .map(Map.Entry::getValue).collect(Collectors.toSet());
+        if (!codes.isEmpty()) {
+            for (var option : dao.optionRows(codes)) {
+                DICTIONARIES.forEach((field, code) -> {
+                    if (code.equals(option.getDictCode())) {
+                        String key = "theme".equals(field) ? option.getDataValue() : option.getId().toString();
+                        String label = option.getDataLabel();
+                        result.replace(field, key, key.equals(label) ? label : label + "（" + key + "）");
+                    }
+                });
+            }
+        }
+        return result;
+    }
+
+    /** 执行流程：隐藏原始快照 -> 按读者当前查看权过滤 -> 补齐中文名称并移除明细版本信息。 */
+    @Override
+    public void filter(DataChangeLogVO row) {
+        row.setTargetDataName(null);
+        if (row.getAfterData() != null && access.canView(ITEM, "code")) {
+            try {
+                row.setTargetDataName(mapper.readTree(row.getAfterData()).path("code").asText(null));
+            } catch (java.io.IOException ignored) {
+                // 旧快照截断时仍可按 ID 定位，禁止将解析错误或原始 JSON 返回给查询者。
+                row.setTargetDataName(null);
+            }
+        }
+        row.setBeforeData(null);
+        row.setAfterData(null);
+        row.setExtensionData(null);
+        if (!StpAdminUtil.getLogic().hasPermission("support:dataChangeLog:detail")) {
+            row.setChangeDetail(null);
+            return;
+        }
+        var detail = row.getChangeDetail();
+        if (detail != null && detail.getFields() != null) {
+            var visible = detail.getFields().stream()
+                    .filter(change -> access.definition(ITEM, change.getField()) != null && access.canView(ITEM, change.getField()))
+                    .toList();
+            for (var change : visible) {
+                String key = change.getField();
+                change.setLabel(access.definition(ITEM, key).fieldName().replace("字典项 ID", ""));
+                if (RELATIONS.contains(key)) {
+                    change.setBefore(count(change.getBefore()));
+                    change.setAfter(count(change.getAfter()) + "（已更新）");
+                }
+            }
+            detail.setFields(visible);
+        }
+    }
+
+    /** 执行流程：从关联摘要中取出行数，未识别的格式不回显。 */
+    private static String count(String value) {
+        if (value == null) {
+            return "0 条";
+        }
+        int end = value.indexOf('#');
+        return end > 0 ? value.substring(0, end) : "明细";
+    }
+}

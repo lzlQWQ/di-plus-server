@@ -23,8 +23,7 @@ public class ProductSizeGroupAddDTO {
     /** 组编码。 */
     @Schema(description = "组编码")
     @AuditField(policy = AuditFieldPolicy.IGNORE)
-    @FieldProperty(kind = FieldProperty.Kind.MAP, requiredOnCreate = true)
-    @NotBlank(message = "组编码不能为空")
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
     @Size(max = 64, message = "组编码最多 64 字符")
     private String code;
 

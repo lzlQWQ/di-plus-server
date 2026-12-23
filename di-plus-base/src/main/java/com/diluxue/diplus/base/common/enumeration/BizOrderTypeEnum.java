@@ -17,22 +17,52 @@ import java.util.Set;
 public enum BizOrderTypeEnum {
 
     /** 通用编号，供支撑能力生成独立业务标识。 */
-    GENERAL("GN"),
+    GENERAL("GN", "通用单据"),
 
     /** 货品规格条码，仅在首次生成对应组合时分配。 */
-    PRODUCT_SKU("SK"),
+    PRODUCT_SKU("SK", "货品规格条码"),
+
+    /** 款号。 */
+    PRODUCT_ITEM("KH", "款号"),
+
+    /** 品牌。 */
+    PRODUCT_BRAND("PP", "品牌"),
+
+    /** 款号分类。 */
+    PRODUCT_CATEGORY("FL", "款号分类"),
+
+    /** 颜色分类。 */
+    PRODUCT_COLOR_CATEGORY("SF", "颜色分类"),
+
+    /** 颜色。 */
+    PRODUCT_COLOR("YS", "颜色"),
+
+    /** 尺码组。 */
+    PRODUCT_SIZE_GROUP("CZ", "尺码组"),
+
+    /** 尺码。 */
+    PRODUCT_SIZE("CM", "尺码"),
+
+    /** 物料分类。 */
+    MATERIAL_CATEGORY("WF", "物料分类"),
+
+    /** 面辅料。 */
+    MATERIAL_ITEM("WL", "面辅料"),
 
     /** 加工厂档案编码，仅在新建加工厂且编码留空时自动分配。 */
-    PARTNER_FACTORY("PF"),
+    PARTNER_FACTORY("PF", "加工厂"),
 
     /** 供应商档案编码，仅在新建供应商且编码留空时自动分配。 */
-    PARTNER_SUPPLIER("PS");
+    PARTNER_SUPPLIER("PS", "供应商");
 
     /** 业务工单前缀的固定长度。 */
     private static final int PREFIX_LENGTH = 2;
 
     /** 当前业务工单类型对应的两位唯一前缀。 */
     private final String prefix;
+
+    /** 系统支撑展示的业务名称。 */
+    private final String label;
 
     static {
         // 已登记前缀集合用于在应用启动加载枚举时阻止长度错误或重复配置。
@@ -51,9 +81,11 @@ public enum BizOrderTypeEnum {
      *
      * 执行流程：接收业务场景前缀 -> 保存为当前枚举项的只读属性。
      *
+     * @param label 业务名称
      * @param prefix 业务场景英文名称的两位大写字母缩写，且在全部业务类型中唯一
      */
-    BizOrderTypeEnum(String prefix) {
+    BizOrderTypeEnum(String prefix, String label) {
+        this.label = label;
         this.prefix = prefix;
     }
 

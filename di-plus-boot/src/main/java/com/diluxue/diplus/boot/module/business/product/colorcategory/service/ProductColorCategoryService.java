@@ -55,6 +55,9 @@ public interface ProductColorCategoryService extends IService<ProductColorCatego
      */
     String create(ProductColorCategoryAddDTO input);
 
+    /** 保存已完成整批校验的基础资料，任何失败回滚整批。 */
+    void saveImported(java.util.List<ProductColorCategoryAddDTO> rows);
+
     /**
      * 编辑颜色分类。
      *

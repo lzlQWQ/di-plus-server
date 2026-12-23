@@ -1,0 +1,542 @@
+package com.diluxue.diplus.boot.module.business.material.item.service.impl;
+
+import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
+import java.math.BigDecimal;
+import com.diluxue.diplus.base.common.auth.StpAdminUtil;
+import com.diluxue.diplus.boot.module.business.material.conversion.service.MaterialConversionService.Ratio;
+import com.diluxue.diplus.boot.module.business.material.item.service.MaterialItemImporter;
+import com.diluxue.diplus.boot.module.business.material.item.domain.dto.MaterialBatchDTO;
+import com.diluxue.diplus.boot.module.business.material.item.service.MaterialItemDetails;
+import com.diluxue.diplus.base.module.support.datachangelog.annotation.DataChangeAudit;
+import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum;
+import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogActionEnum;
+import org.springframework.beans.factory.ObjectProvider;
+import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
+import com.diluxue.diplus.base.common.util.BizNoUtil;
+import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.domain.PageResult;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.util.BeanUtil;
+import com.diluxue.diplus.base.common.util.PageUtil;
+import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
+import com.diluxue.diplus.base.module.support.file.service.FileService;
+import com.diluxue.diplus.boot.module.business.material.category.service.MaterialCategoryService;
+import com.diluxue.diplus.boot.module.business.material.conversion.service.MaterialConversionService;
+import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemDao;
+import com.diluxue.diplus.boot.module.business.material.item.domain.dto.MaterialItemAddDTO;
+import com.diluxue.diplus.boot.module.business.material.item.domain.dto.MaterialItemUpdateDTO;
+import com.diluxue.diplus.boot.module.business.material.item.domain.dto.query.MaterialItemQueryDTO;
+import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemEntity;
+import com.diluxue.diplus.boot.module.business.material.item.domain.vo.MaterialItemVO;
+import com.diluxue.diplus.boot.module.business.material.item.service.MaterialItemService;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.math.NumberUtils;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * 面辅料档案服务，统一校验记录范围、字段授权和档案版本。
+ *
+ * @author Codex
+ * @since 2026/12/23
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, MaterialItemEntity> implements MaterialItemService {
+
+    private final FieldAccess fields;
+    private final MaterialItemDetails details;
+    private final ObjectProvider<MaterialItemService> audited;
+    private final MaterialCategoryService categories;
+    private final BizNoUtil numbers;
+    private final MaterialConversionService conversions;
+    private final FileService files;
+    private final DataScopeOperations scopes;
+    private final DataScopeResolver resolver;
+    /**
+     * 分页查询面辅料档案。
+     *
+     * 执行流程：步骤一 -> 固定档案排序并附加行范围 -> 步骤二 -> 同条件统计并组装授权输出。
+     *
+     * @param query 业务筛选条件
+     * @return 当前页及同范围总数
+     * @throws BusinessException 校验失败或数据超出授权范围时拒绝操作
+     */
+    @Override
+    public PageResult<MaterialItemVO> queryPage(MaterialItemQueryDTO query) {
+        // 表头条件与总数统计复用同一数据范围。
+        log.info("面辅料档案 - 分页查询, pageNum: {}", query.getPageNum());
+        // 忽略旧版自由排序，表头排序仅接受授权列。禁止负数页大小关闭分页。
+        if (query.getPageNum() < 1 || query.getPageSize() < 1) {
+            throw failure(UserErrorCode.PARAM_ERROR, "页码和页大小必须为正数", null);
+        }
+        // 当前业务不支持自定义排序。
+        query.setSortItemList(null);
+        // 由统一工具构造分页，并对列表与总数应用同一范围。
+        Page<MaterialItemEntity> page = super.page(PageUtil.convert2PageQuery(query), scopes.query(query.toWrapper().eq(MaterialItemEntity::getAccessoryFlag, MaterialArchive.current().accessory()), MaterialArchive.current().scope, MaterialItemEntity::getDepartmentId));
+        // 转为受字段权限保护的视图。
+        return PageUtil.convert2PageResult(page, views(page.getRecords(), false));
+    }
+
+    /**
+     * 查询面辅料档案详情。
+     *
+     * 执行流程：步骤一 -> 按主键和范围查询 -> 步骤二 -> 未命中统一拒绝，否则按列表相同规则转换。
+     *
+     * @param id 档案标识
+     * @return 档案资料
+     * @throws BusinessException 校验失败或数据超出授权范围时拒绝操作
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public MaterialItemVO queryDetail(Long id) {
+        return querySource(id, MaterialArchive.current());
+    }
+
+    /** 款号选料使用按来源确定的范围，档案入口只使用自身范围。 */
+    @Override
+    public MaterialItemVO querySource(Long id, MaterialArchive archive) {
+        // 详情和列表使用相同的范围来源。
+        log.info("面辅料档案 - 查询详情, id: {}", id);
+        // 范围外与不存在保持相同结果。
+        MaterialItemEntity row = scopes.query(super.lambdaQuery().eq(MaterialItemEntity::getAccessoryFlag, archive.accessory()).eq(MaterialItemEntity::getId, id), archive.scope, MaterialItemEntity::getDepartmentId).one();
+        if (row == null) {
+            throw failure(UserErrorCode.DATA_NOT_EXIST, "档案不存在或不可访问", id);
+        }
+        // 同一映射确保详情和列表遵守相同的字段限制。
+        var result = views(List.of(row), true).get(0);
+        details.fill(row, result);
+        return result;
+    }
+
+    /**
+     * 批量转换面辅料档案视图。
+     *
+     * 执行流程：步骤一 -> 从实体复制公开属性 -> 步骤二 -> 交由统一序列化做字段裁剪。
+     *
+     * @param rows 当前范围内的有效档案集合
+     * @return 保持原顺序的展示集合
+     */
+    private List<MaterialItemVO> views(List<MaterialItemEntity> rows, boolean detail) {
+        // 使用明确登记的输出类，避免实体中的内部字段透出。
+        List<MaterialItemVO> result = BeanUtil.copyList(rows, MaterialItemVO.class);
+        // 文件权限与主记录统一裁剪。
+        attach(result, detail);
+        return result;
+    }
+
+    /**
+     * 校验新增记录归属。
+     *
+     * 执行流程：步骤一 -> 由会话提取建档部门 -> 步骤二 -> 无有效部门或范围不含新记录时拒绝写入。
+     *
+     * @param scope 当前业务数据范围
+     * @return 经过授权校验的创建部门
+     * @throws BusinessException 校验失败或数据超出授权范围时拒绝操作
+     */
+    @SerializeAsString
+    private Long creationDepartment(ResolvedDataScope scope) {
+        // 建档归属固定来自会话，不能由前端代传。
+        Long department = RequestUtil.getRequestUser().getDepartmentId();
+        // 纯指定部门范围必须包含建档部门，含本人时由创建人归属保证可见。
+        if (department == null || department <= 0 || scope.kind() == ResolvedDataScope.Kind.NONE
+                || (scope.kind() == ResolvedDataScope.Kind.DEPARTMENTS && !scope.departmentIds().contains(department))) {
+            throw failure(UserErrorCode.NO_PERMISSION, "当前部门不在可建档范围", department);
+        }
+        return department;
+    }
+
+
+    /** 执行流程：在授权范围锁定版本 -> 检查调用端版本 -> 按实体类型处理器读取最新资料。 */
+    private MaterialItemEntity lock(Long id, Integer version) {
+        // 锁定后事务中的首次一致性读取可见该行最新状态。
+        Integer locked = super.baseMapper.lockVersion(id, resolver.resolve(MaterialArchive.current().scope));
+        if (locked == null || !Boolean.valueOf(MaterialArchive.current().accessory()).equals(super.baseMapper.accessory(id))) throw failure(UserErrorCode.DATA_NOT_EXIST, "记录不存在或不可访问", id);
+        if (!version.equals(locked)) throw failure(UserErrorCode.AUTHORIZATION_CONFLICT, "记录已变更，请刷新", id);
+        // 锁定记录后继续限定同一范围。
+        return scopes.query(super.lambdaQuery().eq(MaterialItemEntity::getAccessoryFlag, MaterialArchive.current().accessory()).eq(MaterialItemEntity::getId, id), MaterialArchive.current().scope, MaterialItemEntity::getDepartmentId).one();
+    }
+
+    /** 执行流程：整理用户文本 -> 使用业务默认值 -> 保留显式清空。 */
+    private void normalize(MaterialItemEntity row) {
+        // 统一物料名称的空白语义。
+        row.setName(StringUtils.stripToNull(row.getName()));
+        // 统一成分的空白语义。
+        row.setComposition(StringUtils.stripToNull(row.getComposition()));
+        // 统一供应商的空白语义。
+        row.setSupplierName(StringUtils.stripToNull(row.getSupplierName()));
+        // 统一供应商料号的空白语义。
+        row.setSupplierCode(StringUtils.stripToNull(row.getSupplierCode()));
+        // 统一备注的空白语义。
+        row.setRemark(StringUtils.stripToNull(row.getRemark()));
+    }
+
+    /** 执行流程：确定建档范围 -> 核对依赖 -> 校验会话并写入，重复键回滚。 */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.MATERIAL_ITEM_VALUE,
+            action = DataChangeLogActionEnum.INSERT, targetDataId = "#result", operation = "新增面辅料档案")
+    public String create(MaterialItemAddDTO input) {
+        return insertArchive(input);
+    }
+
+    /** 执行流程：复用单笔建档的锁、归属和审计写入。 */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.MATERIAL_ITEM_VALUE,
+            action = DataChangeLogActionEnum.INSERT, targetDataId = "#result", operation = "导入面辅料档案")
+    public String createImported(MaterialItemAddDTO input) {
+        return insertArchive(input);
+    }
+
+    /** 建档及其明细在同一事务内落库。 */
+    private String insertArchive(MaterialItemAddDTO input) {
+        // 仅复制入口授权通过的业务字段。
+        log.info("面辅料档案 - 新建, userId: {}", RequestUtil.getRequestUserId());
+        var row = BeanUtil.copy(input, MaterialItemEntity.class);
+        if (input instanceof MaterialItemImporter.Prepared ready) row.setDisabledFlag(ready.disabled());
+        row.setDepartmentId(creationDepartment(resolver.resolve(MaterialArchive.current().scope)));
+        normalize(row);
+        validate(row, null, true);
+        var data = BeanUtil.copy(input, MaterialItemUpdateDTO.class);
+        details.prepare(data, row, null);
+        // 事务中校验当前会话，失败同步回滚关联更新。
+        RequestUtil.verifyCurrentSession();
+        try {
+            check(super.save(row), "未能保存记录");
+        } catch (DuplicateKeyException duplicate) {
+            throw failure(UserErrorCode.PARAM_ERROR, "物料编码已存在，请核对后重试", null);
+        }
+        details.save(row, null, data);
+        return row.getId().toString();
+    }
+
+    /** 执行流程：锁定原行 -> 仅合并有权修改的提交属性 -> 验证依赖 -> 仅写差异。 */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.MATERIAL_ITEM_VALUE,
+            action = DataChangeLogActionEnum.UPDATE, targetDataId = "#args[0].id", operation = "修改面辅料档案")
+    public void update(MaterialItemUpdateDTO input) {
+        // 不读取或覆盖未获授权的客户端值。
+        log.info("面辅料档案 - 编辑, id: {}", input.getId());
+        var old = lock(input.getId(), input.getVersion());
+        var original = details.read(old);
+        org.springframework.beans.BeanUtils.copyProperties(old, original);
+        var merged = fields.merge(original, input);
+        var row = BeanUtil.copy(merged, MaterialItemEntity.class);
+        normalize(row);
+        validate(row, old, false);
+        details.prepare(merged, row, original);
+        // 只更新改变的列，包括显式清空。
+        var update = Wrappers.lambdaUpdate(MaterialItemEntity.class).eq(MaterialItemEntity::getId, old.getId());
+        var patch = new MaterialItemEntity();
+        // 物料图片按合并结果比较。
+        if (!Objects.equals(old.getImageIds(), row.getImageIds())) {
+            if (row.getImageIds() == null) update.set(MaterialItemEntity::getImageIds, null);
+            else patch.setImageIds(row.getImageIds());
+        }
+        // 物料名称按合并结果比较。
+        update.set(!Objects.equals(old.getName(), row.getName()), MaterialItemEntity::getName, row.getName());
+        // 物料分类按合并结果比较。
+        update.set(!Objects.equals(old.getCategoryId(), row.getCategoryId()), MaterialItemEntity::getCategoryId, row.getCategoryId());
+        // 规格按合并结果比较。
+        if (!Objects.equals(old.getSpecifications(), row.getSpecifications())) {
+            if (row.getSpecifications() == null) update.set(MaterialItemEntity::getSpecifications, null);
+            else patch.setSpecifications(row.getSpecifications());
+        }
+        // 颜色及色号按合并结果比较。
+        if (!Objects.equals(old.getColors(), row.getColors())) {
+            if (row.getColors() == null) update.set(MaterialItemEntity::getColors, null);
+            else patch.setColors(row.getColors());
+        }
+        // 成分按合并结果比较。
+        update.set(!Objects.equals(old.getComposition(), row.getComposition()), MaterialItemEntity::getComposition, row.getComposition());
+        // 克重（g/㎡）按合并结果比较。
+        update.set(!Objects.equals(old.getGramWeight() == null ? null : old.getGramWeight().stripTrailingZeros(), row.getGramWeight() == null ? null : row.getGramWeight().stripTrailingZeros()), MaterialItemEntity::getGramWeight, row.getGramWeight());
+        // 幅宽（cm）按合并结果比较。
+        update.set(!Objects.equals(old.getFabricWidth() == null ? null : old.getFabricWidth().stripTrailingZeros(), row.getFabricWidth() == null ? null : row.getFabricWidth().stripTrailingZeros()), MaterialItemEntity::getFabricWidth, row.getFabricWidth());
+        // 经缩率（%）按合并结果比较。
+        update.set(!Objects.equals(old.getShrinkWarp() == null ? null : old.getShrinkWarp().stripTrailingZeros(), row.getShrinkWarp() == null ? null : row.getShrinkWarp().stripTrailingZeros()), MaterialItemEntity::getShrinkWarp, row.getShrinkWarp());
+        // 纬缩率（%）按合并结果比较。
+        update.set(!Objects.equals(old.getShrinkWeft() == null ? null : old.getShrinkWeft().stripTrailingZeros(), row.getShrinkWeft() == null ? null : row.getShrinkWeft().stripTrailingZeros()), MaterialItemEntity::getShrinkWeft, row.getShrinkWeft());
+        // 损耗率（%）按合并结果比较。
+        update.set(!Objects.equals(old.getLossRate() == null ? null : old.getLossRate().stripTrailingZeros(), row.getLossRate() == null ? null : row.getLossRate().stripTrailingZeros()), MaterialItemEntity::getLossRate, row.getLossRate());
+        // 采购单位按合并结果比较。
+        update.set(!Objects.equals(old.getPurchaseUnitId(), row.getPurchaseUnitId()), MaterialItemEntity::getPurchaseUnitId, row.getPurchaseUnitId());
+        // 工艺单位按合并结果比较。
+        update.set(!Objects.equals(old.getProcessUnitId(), row.getProcessUnitId()), MaterialItemEntity::getProcessUnitId, row.getProcessUnitId());
+        // 供应商按合并结果比较。
+        update.set(!Objects.equals(old.getSupplierName(), row.getSupplierName()), MaterialItemEntity::getSupplierName, row.getSupplierName());
+        // 供应商料号按合并结果比较。
+        update.set(!Objects.equals(old.getSupplierCode(), row.getSupplierCode()), MaterialItemEntity::getSupplierCode, row.getSupplierCode());
+        // 成本价按合并结果比较。
+        update.set(!Objects.equals(old.getCostPrice() == null ? null : old.getCostPrice().stripTrailingZeros(), row.getCostPrice() == null ? null : row.getCostPrice().stripTrailingZeros()), MaterialItemEntity::getCostPrice, row.getCostPrice());
+        // 含税采购价按合并结果比较。
+        update.set(!Objects.equals(old.getPurchasePrice() == null ? null : old.getPurchasePrice().stripTrailingZeros(), row.getPurchasePrice() == null ? null : row.getPurchasePrice().stripTrailingZeros()), MaterialItemEntity::getPurchasePrice, row.getPurchasePrice());
+        // 未税采购价按合并结果比较。
+        update.set(!Objects.equals(old.getNetPrice() == null ? null : old.getNetPrice().stripTrailingZeros(), row.getNetPrice() == null ? null : row.getNetPrice().stripTrailingZeros()), MaterialItemEntity::getNetPrice, row.getNetPrice());
+        // 起订量按合并结果比较。
+        update.set(!Objects.equals(old.getMinOrder() == null ? null : old.getMinOrder().stripTrailingZeros(), row.getMinOrder() == null ? null : row.getMinOrder().stripTrailingZeros()), MaterialItemEntity::getMinOrder, row.getMinOrder());
+        // 采购周期（天）按合并结果比较。
+        update.set(!Objects.equals(old.getLeadDays(), row.getLeadDays()), MaterialItemEntity::getLeadDays, row.getLeadDays());
+        // 安全库存按合并结果比较。
+        update.set(!Objects.equals(old.getSafetyStock() == null ? null : old.getSafetyStock().stripTrailingZeros(), row.getSafetyStock() == null ? null : row.getSafetyStock().stripTrailingZeros()), MaterialItemEntity::getSafetyStock, row.getSafetyStock());
+        // 附件按合并结果比较。
+        if (!Objects.equals(old.getAttachmentIds(), row.getAttachmentIds())) {
+            if (row.getAttachmentIds() == null) update.set(MaterialItemEntity::getAttachmentIds, null);
+            else patch.setAttachmentIds(row.getAttachmentIds());
+        }
+        // 备注按合并结果比较。
+        update.set(!Objects.equals(old.getRemark(), row.getRemark()), MaterialItemEntity::getRemark, row.getRemark());
+        // 纯明细更新也推进主档版本，防止并发覆盖。
+        if (details.save(old, original, merged) && StringUtils.isBlank(update.getSqlSet())) {
+            update.set(MaterialItemEntity::getName, old.getName());
+        }
+        if (StringUtils.isBlank(update.getSqlSet()) && patch.getImageIds() == null && patch.getSpecifications() == null && patch.getColors() == null && patch.getAttachmentIds() == null) return;
+        persist(old, patch, update);
+    }
+
+    /** 执行流程：核实修改权 -> 检查引用或生效条件 -> 按原状态更新。 */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.MATERIAL_ITEM_VALUE,
+            action = DataChangeLogActionEnum.UPDATE, targetDataId = "#args[0].id", operation = "修改面辅料档案启停状态")
+    public void updateStatus(MaterialItemUpdateDTO.Status input) {
+        // 启停有独立操作和字段权限。
+        log.info("面辅料档案 - 启停, id: {}", input.getId());
+        fields.requireEdit("materialItem", "disabledFlag");
+        var row = lock(input.getId(), input.getVersion());
+        if (row.getDisabledFlag().equals(input.getDisabledFlag())) return;
+        // 停用前检查引用，启用前重新校验依赖。
+        if (!input.getDisabledFlag()) {
+            validate(row, row, false);
+        }
+        persist(row, new MaterialItemEntity(), Wrappers.lambdaUpdate(MaterialItemEntity.class).eq(MaterialItemEntity::getId, row.getId())
+                .eq(MaterialItemEntity::getDisabledFlag, row.getDisabledFlag()).set(MaterialItemEntity::getDisabledFlag, input.getDisabledFlag()));
+    }
+
+    /** 执行流程：锁定可见记录 -> 排除引用 -> 在范围内按版本逻辑删除。 */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.MATERIAL_ITEM_VALUE,
+            action = DataChangeLogActionEnum.DELETE, targetDataId = "#args[0].id", operation = "删除面辅料档案")
+    public void delete(MaterialItemUpdateDTO input) {
+        // 删除与停用复用相同的引用校验。
+        log.info("面辅料档案 - 删除, id: {}", input.getId());
+        var row = lock(input.getId(), input.getVersion());
+        persist(row, new MaterialItemEntity(), Wrappers.lambdaUpdate(MaterialItemEntity.class).eq(MaterialItemEntity::getId, row.getId())
+                .set(MaterialItemEntity::getDeleted, true));
+        details.save(row, details.read(row), null);
+    }
+
+    /** 执行流程：绑定旧版本 -> 复核会话和范围 -> 检查受影响行数及唯一约束。 */
+    private void persist(MaterialItemEntity current, MaterialItemEntity patch, LambdaUpdateWrapper<MaterialItemEntity> update) {
+        // 乐观锁、审计字段与 JSON 类型处理器由带实体更新触发。
+        patch.setVersion(current.getVersion());
+        RequestUtil.verifyCurrentSession();
+        try {
+            if (!super.update(patch, scopes.update(update, MaterialArchive.current().scope, MaterialItemEntity::getDepartmentId))) {
+                throw failure(UserErrorCode.AUTHORIZATION_CONFLICT, "记录已变更，请刷新", current.getId());
+            }
+        } catch (DuplicateKeyException duplicate) {
+            throw failure(UserErrorCode.PARAM_ERROR, "物料编码已存在，请核对后重试", current.getId());
+        }
+    }
+
+    /** 执行流程：验证跨字段条件 -> 不满足时返回业务错误并回滚。 */
+    private static void check(boolean valid, String message) {
+        if (!valid) throw failure(UserErrorCode.PARAM_ERROR, message, null);
+    }
+
+    /** 执行流程：验证分类与单位 -> 校验规格及文件 -> 仅首次建档时发号。 */
+    private void validate(MaterialItemEntity row, MaterialItemEntity old, boolean generate) {
+        // 使用有效分类，分类变更不重新发号。
+        categories.active(row.getCategoryId());
+        check(Boolean.valueOf(MaterialArchive.current().accessory()).equals(super.baseMapper.categoryAccessory(row.getCategoryId())),
+                "分类不属于当前档案，不能跨面料和辅料操作");
+        row.setAccessoryFlag(MaterialArchive.current().accessory());
+        conversions.verifyPair(row.getPurchaseUnitId(), row.getProcessUnitId(), row.getGramWeight(), row.getFabricWidth());
+        // 空白颜色及规格不保留，避免重复项产生歧义。
+        row.setColors(labels(row.getColors()));
+        row.setSpecifications(labels(row.getSpecifications()));
+        // 空列表与未关联文件统一写为 NULL，支持按封面存在性查询。
+        if (row.getImageIds() != null && row.getImageIds().isEmpty()) row.setImageIds(null);
+        if (row.getAttachmentIds() != null && row.getAttachmentIds().isEmpty()) row.setAttachmentIds(null);
+        // 文件只持久化文件管理主键，已有文件不重复上传。
+        if (old == null || !Objects.equals(old.getImageIds(), row.getImageIds())) verifyFiles(row.getImageIds(), true);
+        if (old == null || !Objects.equals(old.getAttachmentIds(), row.getAttachmentIds())) verifyFiles(row.getAttachmentIds(), false);
+        if (generate) {
+            // 兼容有权录入的旧编码。只在新建且编码为空时申请通用单号。
+            row.setAutoCode(StringUtils.isBlank(row.getCode()));
+            if (row.getAutoCode()) row.setCode(numbers.generateOrderNo(BizOrderTypeEnum.MATERIAL_ITEM));
+            else row.setCode(row.getCode().strip());
+        }
+    }
+
+    /** 执行流程：去除首尾空白 -> 按原顺序排重，空集合写空。 */
+    private List<String> labels(List<String> values) {
+        if (values == null || values.isEmpty()) return null;
+        // 同名多选项不能产生两个规格或颜色。
+        var result = values.stream().map(StringUtils::stripToNull).distinct().toList();
+        check(result.stream().noneMatch(Objects::isNull) && result.size() == values.size(), "规格和颜色不能为空或重复");
+        return result;
+    }
+
+    /** 执行流程：解析文件主键 -> 检查当前存在性与图片类型。 */
+    private void verifyFiles(List<String> ids, boolean image) {
+        if (ids == null || ids.isEmpty()) return;
+        // 容器约束之外，再校验文件主键的范围及唯一性。
+        check(ids.stream().allMatch(id -> NumberUtils.toLong(id) > 0 && !id.startsWith("0"))
+                && new HashSet<>(ids).size() == ids.size(), "文件编号无效或重复");
+        // 按文件管理记录核对扩展名，不信任客户端的链接或类型。
+        var actual = files.getFileListByIds(ids.stream().map(Long::valueOf).toList());
+        check(actual.size() == ids.size(), "文件不存在或已删除");
+        if (image) check(actual.stream().allMatch(file -> StringUtils.equalsAnyIgnoreCase(file.getFileType(),
+                "jpg", "jpeg", "png", "webp")), "物料图片仅支持 JPG、PNG 和 WebP");
+    }
+
+    /** 执行流程：按查看权汇总 ID -> 批量签发链接 -> 按保存顺序回填，列表只取封面。 */
+    private void attach(List<MaterialItemVO> rows, boolean detail) {
+        // 两组文件分别授权，列表不加载附件内容。
+        boolean images = fields.canView("materialItem", "imageIds");
+        boolean attachments = detail && fields.canView("materialItem", "attachmentIds");
+        // 按页去重，避免逐行查询。
+        Set<Long> ids = new HashSet<>();
+        for (var row : rows) {
+            if (!images) row.setImageIds(null);
+            else if (row.getImageIds() != null && !detail) row.setImageIds(row.getImageIds().stream().limit(1).toList());
+            if (!attachments) row.setAttachmentIds(null);
+            if (row.getImageIds() != null) row.getImageIds().forEach(id -> ids.add(Long.valueOf(id)));
+            if (row.getAttachmentIds() != null) row.getAttachmentIds().forEach(id -> ids.add(Long.valueOf(id)));
+        }
+        if (ids.isEmpty()) return;
+        // 仅回传公共预览所需字段。
+        Map<String, FileVO> indexed = new HashMap<>();
+        for (var file : files.getFileListByIds(List.copyOf(ids))) {
+            var preview = new FileVO();
+            preview.setId(file.getId());
+            preview.setFileName(file.getFileName());
+            preview.setFileType(file.getFileType());
+            preview.setFileUrl(file.getFileUrl());
+            indexed.put(file.getId().toString(), preview);
+        }
+        for (var row : rows) {
+            // 缺失文件不向前端签发链接。
+            if (row.getImageIds() != null) row.setImageFiles(row.getImageIds().stream().map(indexed::get).filter(Objects::nonNull).toList());
+            if (row.getAttachmentIds() != null) row.setAttachmentFiles(row.getAttachmentIds().stream().map(indexed::get).filter(Objects::nonNull).toList());
+        }
+    }
+    /**
+     * 统一记录并构造业务拒绝。
+     *
+     * 执行流程：步骤一 -> 按项目错误码构造异常 -> 步骤二 -> 仅记录定位主键后返回异常。
+     *
+     * @param code 业务错误类别
+     * @param reason 可公开的提示
+     * @param id 定位标识，未分配时为空
+     * @return 供抛出的业务异常
+     */
+    private static BusinessException failure(UserErrorCode code, String reason, Long id) {
+        // 消息中不包含用户提交的档案原值或越界记录信息。
+        BusinessException error = new BusinessException(code, reason);
+        // 调用点抛出此异常，触发整体回滚。
+        log.error("面辅料档案 - 操作被拒绝, id: {}", id, error);
+        return error;
+    }
+
+    /** 执行流程：整批事务复核会话和引用，复用建档持久化步骤。 */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void saveImported(java.util.List<MaterialItemAddDTO> rows) {
+        for (var input : rows) {
+            audited.getObject().createImported(input);
+        }
+    }
+    /** 锁按主键排序，每条经原更新入口执行范围、版本和变更审计。 */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void move(MaterialBatchDTO.Move input) {
+        fields.requireEdit("materialItem", "categoryId");
+        var selected = new java.util.TreeMap<Long, Integer>();
+        for (var row : input.getRows()) check(selected.put(row.getId(), row.getVersion()) == null, "档案重复");
+        categories.active(input.getCategoryId());
+        selected.forEach((id, version) -> {
+            var patch = new MaterialItemUpdateDTO();
+            patch.setId(id);
+            patch.setVersion(version);
+            patch.setCategoryId(input.getCategoryId());
+            RequestUtil.recordSubmittedProperties(patch, Set.of("categoryId"));
+            audited.getObject().update(patch);
+        });
+    }
+    @Override
+    public void validateImport(MaterialItemAddDTO input) {
+        var row = BeanUtil.copy(input, MaterialItemEntity.class);
+        normalize(row);
+        validate(row, null, false);
+        details.prepare(BeanUtil.copy(input, MaterialItemUpdateDTO.class), row, null);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<MaterialItemVO> exportRows(MaterialItemQueryDTO query) {
+        PageUtil.validateHeaders(query);
+        var rows = super.list(scopes.query(query.toWrapper().eq(MaterialItemEntity::getAccessoryFlag, MaterialArchive.current().accessory()), MaterialArchive.current().scope, MaterialItemEntity::getDepartmentId));
+        var result = BeanUtil.copyList(rows, MaterialItemVO.class);
+        for (int pos = 0; pos < result.size(); pos += 500) {
+            details.fillAll(result.subList(pos, Math.min(pos + 500, result.size())));
+        }
+        return result;
+    }
+    /** 按已授权的单位对换算，分子分母交叉相乘，只在最终结果舍入。 */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public BigDecimal calculate(MaterialBatchDTO.Trial input) {
+        if (!fields.canView("materialItem", "purchaseUnitId")) throw new BusinessException(UserErrorCode.NO_PERMISSION);
+        var row = lock(input.getId(), input.getVersion());
+        Map<Long, Ratio> rates = new HashMap<>();
+        rates.put(row.getPurchaseUnitId(), new Ratio(BigDecimal.ONE, BigDecimal.ONE));
+        if (fields.canView("materialItem", "units")) {
+            for (var unit : details.read(row).getUnits()) {
+                rates.put(unit.getUnitId(), new Ratio(unit.getPurchaseQty(), unit.getUnitQty()));
+            }
+        }
+        Long process = row.getProcessUnitId();
+        if (!rates.containsKey(process) && (process.equals(input.getFromUnitId()) || process.equals(input.getToUnitId()))) {
+            if (!fields.canView("materialItem", "processUnitId") || !StpAdminUtil.getLogic().hasPermission("material:conversion:query")) {
+                throw new BusinessException(UserErrorCode.NO_PERMISSION);
+            }
+            rates.put(process, conversions.ratio(row.getPurchaseUnitId(), process, row.getGramWeight(), row.getFabricWidth()));
+        }
+        Ratio from = rates.get(input.getFromUnitId());
+        Ratio to = rates.get(input.getToUnitId());
+        check(from != null && to != null, "请选择当前档案中的有效单位");
+        return convert(input.getQuantity(), from, to);
+    }
+
+    static BigDecimal convert(BigDecimal amount, Ratio from, Ratio to) {
+        return amount.multiply(from.purchase()).multiply(to.process())
+                .divide(from.process().multiply(to.purchase()), 8, java.math.RoundingMode.HALF_UP);
+    }
+}

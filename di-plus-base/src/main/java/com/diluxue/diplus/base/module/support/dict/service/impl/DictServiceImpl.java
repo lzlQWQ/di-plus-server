@@ -28,6 +28,9 @@ import org.springframework.cache.Cache;
 import org.springframework.cache.CacheManager;
 import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import org.springframework.beans.factory.ObjectProvider;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.diluxue.diplus.base.module.support.dict.service.DictService;
 
@@ -58,6 +61,9 @@ public class DictServiceImpl extends ServiceImpl<DictDao, DictEntity> implements
             "disabledFlag", DictEntity::getDisabledFlag,
             "updateTime", DictEntity::getUpdateTime
     );
+
+    @Resource
+    private ObjectProvider<ReferenceGuard> referenceGuards;
 
     @Resource
     private DictDataDao dictDataDao;
@@ -183,6 +189,7 @@ public class DictServiceImpl extends ServiceImpl<DictDao, DictEntity> implements
      * @param dictId 字典目录主键标识
      * @return 空结果
      */
+    @Transactional(rollbackFor = Exception.class)
     public String updateDisabled(Long dictId) {
         DictEntity dictEntity = super.baseMapper.selectById(dictId);
         if (dictEntity == null) {
@@ -191,6 +198,8 @@ public class DictServiceImpl extends ServiceImpl<DictDao, DictEntity> implements
         // 禁止通过通用字典停用或启用专管隔离目录
         rejectIfIsolatedDict(dictEntity, "updateDisabled");
 
+        // 先锁定原记录，引用校验失败时不得改变字典或清理缓存。
+        if (!dictEntity.getDisabledFlag()) guardDictionary(dictId, null);
         dictEntity.setDisabledFlag(!dictEntity.getDisabledFlag());
         super.baseMapper.updateById(dictEntity);
         return null;
@@ -206,12 +215,12 @@ public class DictServiceImpl extends ServiceImpl<DictDao, DictEntity> implements
      * @return 空结果
      */
     @CacheEvict(CacheKeyConst.Dict.DICT_DATA)
+    @Transactional(rollbackFor = Exception.class)
     public synchronized String update(DictUpdateDTO updateDTO) {
         // 同时核查目标编码与原属目录，防止改名专管目录或将普通目录改码为专管编码
         rejectIfIsolatedCode(updateDTO.getDictCode(), "update");
-        DictEntity currentDict = super.baseMapper.selectById(updateDTO.getId());
-        rejectIfIsolatedDict(currentDict, "update");
-
+        // 先锁定原记录，引用校验失败时不得改变字典或清理缓存。
+        guardDictionary(updateDTO.getId(), updateDTO.getDictCode());
         DictEntity existDictCode = super.baseMapper.selectByCode(updateDTO.getDictCode());
         if (null != existDictCode && !existDictCode.getId().equals(updateDTO.getId())) {
             throw new BusinessException(UserErrorCode.PARAM_ERROR, "数据字典编码已经存在！");
@@ -232,6 +241,7 @@ public class DictServiceImpl extends ServiceImpl<DictDao, DictEntity> implements
      * @return 空结果
      */
     @CacheEvict(CacheKeyConst.Dict.DICT_DATA)
+    @Transactional(rollbackFor = Exception.class)
     public synchronized String batchDelete(List<Long> idList) {
         if (CollectionUtils.isEmpty(idList)) {
             return null;
@@ -242,6 +252,8 @@ public class DictServiceImpl extends ServiceImpl<DictDao, DictEntity> implements
             rejectIfIsolatedDict(target, "batchDelete");
         }
 
+        // 先锁定原记录，引用校验失败时不得改变字典或清理缓存。
+        idList.stream().sorted().forEach(id -> guardDictionary(id, null));
         super.baseMapper.deleteBatchIds(idList);
         return null;
     }
@@ -256,6 +268,7 @@ public class DictServiceImpl extends ServiceImpl<DictDao, DictEntity> implements
      * @return 空结果
      */
     @CacheEvict(CacheKeyConst.Dict.DICT_DATA)
+    @Transactional(rollbackFor = Exception.class)
     public synchronized String delete(Long dictId) {
         if (null == dictId) {
             return null;
@@ -264,6 +277,8 @@ public class DictServiceImpl extends ServiceImpl<DictDao, DictEntity> implements
         DictEntity target = super.baseMapper.selectById(dictId);
         rejectIfIsolatedDict(target, "delete");
 
+        // 先锁定原记录，引用校验失败时不得改变字典或清理缓存。
+        guardDictionary(dictId, null);
         super.baseMapper.deleteById(dictId);
         return null;
     }
@@ -363,6 +378,7 @@ public class DictServiceImpl extends ServiceImpl<DictDao, DictEntity> implements
      * @return 空结果
      */
     @CacheEvict(value = CacheKeyConst.Dict.DICT_DATA, key = "#updateDTO.dictCode + ':' + #updateDTO.dataValue")
+    @Transactional(rollbackFor = Exception.class)
     public synchronized String updateDictData(DictDataUpdateDTO updateDTO) {
 
         updateDTO.setDataValue(StringUtil.trim(updateDTO.getDataValue()));
@@ -388,6 +404,8 @@ public class DictServiceImpl extends ServiceImpl<DictDao, DictEntity> implements
             throw new BusinessException(UserErrorCode.PARAM_ERROR, "已存在相同value的数据");
         }
 
+        // 先锁定原记录，引用校验失败时不得改变字典或清理缓存。
+        guardOption(updateDTO.getId(), updateDTO);
         DictDataEntity dictDataEntity = BeanUtil.copy(updateDTO, DictDataEntity.class);
         dictDataDao.updateById(dictDataEntity);
         return null;
@@ -403,6 +421,7 @@ public class DictServiceImpl extends ServiceImpl<DictDao, DictEntity> implements
      * @param idList 待删除字典项主键列表
      * @return 空结果
      */
+    @Transactional(rollbackFor = Exception.class)
     public synchronized String batchDeleteDictData(List<Long> idList) {
         if (CollectionUtils.isEmpty(idList)) {
             return null;
@@ -410,6 +429,8 @@ public class DictServiceImpl extends ServiceImpl<DictDao, DictEntity> implements
         // 批量删除前逐项核实原属目录，任一项归属专管目录时整批拒绝
         rejectIfItemsBelongToIsolatedDict(idList, "batchDeleteDictData");
         // 清除缓存
+        // 先锁定原记录，引用校验失败时不得改变字典或清理缓存。
+        idList.stream().sorted().forEach(id -> guardOption(id, null));
         clearDictDataCache(idList);
         // 删除
         dictDataDao.deleteBatchIds(idList);
@@ -426,6 +447,7 @@ public class DictServiceImpl extends ServiceImpl<DictDao, DictEntity> implements
      * @param dictDataId 待删除字典项主键标识
      * @return 空结果
      */
+    @Transactional(rollbackFor = Exception.class)
     public synchronized String deleteDictData(Long dictDataId) {
         if (null == dictDataId) {
             return null;
@@ -433,6 +455,8 @@ public class DictServiceImpl extends ServiceImpl<DictDao, DictEntity> implements
         // 删除前校验目标字典项原属目录非专管隔离目录
         rejectIfItemsBelongToIsolatedDict(Collections.singletonList(dictDataId), "deleteDictData");
         // 清除缓存
+        // 先锁定原记录，引用校验失败时不得改变字典或清理缓存。
+        guardOption(dictDataId, null);
         clearDictDataCache(Collections.singletonList(dictDataId));
         // 删除
         dictDataDao.deleteById(dictDataId);
@@ -467,6 +491,7 @@ public class DictServiceImpl extends ServiceImpl<DictDao, DictEntity> implements
      * @param dictDataId 字典项主键标识
      * @return 空结果
      */
+    @Transactional(rollbackFor = Exception.class)
     public synchronized String updateDictDataDisabled(Long dictDataId) {
         DictDataEntity dictDataEntity = dictDataDao.selectById(dictDataId);
         if (dictDataEntity == null) {
@@ -476,6 +501,8 @@ public class DictServiceImpl extends ServiceImpl<DictDao, DictEntity> implements
         DictEntity originDict = super.baseMapper.selectById(dictDataEntity.getDictId());
         rejectIfIsolatedDict(originDict, "updateDictDataDisabled");
 
+        // 先锁定原记录，引用校验失败时不得改变字典或清理缓存。
+        if (!dictDataEntity.getDisabledFlag()) guardOption(dictDataId, null);
         dictDataEntity.setDisabledFlag(!dictDataEntity.getDisabledFlag());
         dictDataDao.updateById(dictDataEntity);
         return null;
@@ -557,4 +584,25 @@ public class DictServiceImpl extends ServiceImpl<DictDao, DictEntity> implements
         }
     }
 
+    /** 执行流程：锁定分类 -> 仅改名时放行 -> 移除或改编码时由业务域检查。 */
+    private void guardDictionary(Long id, String nextCode) {
+        // 当前读防止选择与删除同时提交。
+        var row = super.lambdaQuery().select(DictEntity::getDictCode).eq(DictEntity::getId, id).last("FOR UPDATE").one();
+        rejectIfIsolatedDict(row, nextCode == null ? "remove" : "update");
+        if (row != null && !row.getDictCode().equals(nextCode)) {
+            referenceGuards.orderedStream().forEach(guard -> guard.checkRemoval(row.getDictCode(), null));
+        }
+    }
+
+    /** 执行流程：按主键锁定原选项 -> 跳过展示样式维护 -> 按真实分类检查依赖。 */
+    private void guardOption(Long id, DictDataUpdateDTO next) {
+        // 以原始分类为准，不接受请求中的字典编码作为引用依据。
+        var row = dictDataDao.selectOne(Wrappers.lambdaQuery(DictDataEntity.class)
+                .eq(DictDataEntity::getId, id).last("FOR UPDATE"));
+        if (row == null || (next != null && row.getDictId().equals(next.getDictId())
+                && row.getDataLabel().equals(next.getDataLabel()) && row.getDataValue().equals(next.getDataValue()))) return;
+        // 只校验会改变既有业务含义的编辑、停用及删除。
+        var dictionary = super.getById(row.getDictId());
+        if (dictionary != null) referenceGuards.orderedStream().forEach(guard -> guard.checkRemoval(dictionary.getDictCode(), id));
+    }
 }

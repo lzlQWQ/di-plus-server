@@ -32,7 +32,7 @@ class FileConfigurationPropertiesTest {
         when(registry.addResourceHandler("/upload/**")).thenReturn(registration);
         config.addResourceHandlers(registry);
         verify(registry).addResourceHandler("/upload/**");
-        verify(registration).addResourceLocations("file:./uploads/");
+        verify(registration).addResourceLocations("file:./uploads/", "classpath:/demo-files/");
         verifyNoMoreInteractions(registry, registration);
     }
 

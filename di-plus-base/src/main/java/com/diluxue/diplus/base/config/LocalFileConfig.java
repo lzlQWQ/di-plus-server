@@ -56,6 +56,6 @@ public class LocalFileConfig implements WebMvcConfigurer {
         String path = uploadPath.endsWith("/") ? uploadPath : uploadPath + "/";
         // 保留原有上传路径映射，仅由启用的本地配置注册。
         registry.addResourceHandler(FileStorageLocalServiceImpl.UPLOAD_MAPPING + "/**")
-                .addResourceLocations("file:" + path);
+                .addResourceLocations("file:" + path, "classpath:/demo-files/");
     }
 }
