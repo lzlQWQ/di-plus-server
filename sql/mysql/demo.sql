@@ -266,3 +266,132 @@ END$$
 DELIMITER ;
 CALL di_plus_seed_20261223_07();
 DROP PROCEDURE di_plus_seed_20261223_07;
+
+-- 20261223.16 之后独立补充往来单位示例，既有样本和业务记录保持不变。
+DELIMITER $$
+CREATE PROCEDURE di_plus_seed_partner_11()
+seed: BEGIN
+    DECLARE demo_user BIGINT UNSIGNED DEFAULT 860723000000030;
+    DECLARE demo_unit BIGINT UNSIGNED;
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION
+    BEGIN
+        ROLLBACK;
+        RESIGNAL;
+    END;
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE()
+                   AND table_name='material_item' AND column_name='supplier_id') THEN
+        SELECT '往来单位示例需要版本 20261223.16，升级后重跑本脚本' AS result;
+        LEAVE seed;
+    END IF;
+    IF EXISTS (SELECT 1 FROM config WHERE id=860723000000600 AND config_key='demo.partner.v11') THEN
+        SELECT '往来单位样本已存在，本次未修改' AS result;
+        LEAVE seed;
+    END IF;
+    START TRANSACTION;
+    SELECT d.id INTO demo_unit FROM dict_data d JOIN dict t ON t.id=d.dict_id
+        WHERE t.dict_code='product_unit' AND d.data_value='米' AND d.deleted=0 AND t.deleted=0;
+    IF demo_unit IS NULL OR NOT EXISTS (SELECT 1 FROM material_category WHERE id=860723000000201 AND deleted=0)
+        OR NOT EXISTS (SELECT 1 FROM department WHERE id=860723000000011 AND deleted=0) THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='请核对原 DEMO 部门、面料分类和计量单位';
+    END IF;
+    INSERT INTO partner_category(id,category_type,code,name,create_by,create_time) VALUES
+        (860723000000601,2,'DEMO-FC','DEMO · 成衣加工',demo_user,NOW()),
+        (860723000000602,1,'DEMO-SC','DEMO · 面料供应',demo_user,NOW());
+    INSERT INTO partner_archive(id,archive_type,code,name,create_by,create_time) VALUES
+        (860723000000611,2,'DEMO-PF-01','DEMO · 晨星制衣',demo_user,NOW()),
+        (860723000000612,2,'DEMO-PF-02','DEMO · 云帆针织',demo_user,NOW()),
+        (860723000000613,1,'DEMO-PS-01','DEMO · 晴川纺织',demo_user,NOW());
+    INSERT INTO partner_factory(id,produce_efficiency,schedule_count,create_by,create_time) VALUES
+        (860723000000611,88.50,18,demo_user,NOW()),(860723000000612,90,25,demo_user,NOW());
+    INSERT INTO partner_supplier(id,supplier_type,create_by,create_time) VALUES (860723000000613,1,demo_user,NOW());
+    INSERT INTO partner_archive_category(id,archive_id,category_id,sort_order,create_by,create_time) VALUES
+        (860723000000621,860723000000611,860723000000601,1,demo_user,NOW()),
+        (860723000000622,860723000000612,860723000000601,1,demo_user,NOW()),
+        (860723000000623,860723000000613,860723000000602,1,demo_user,NOW());
+    INSERT INTO partner_factory_line(id,factory_id,factory_premises,group_name,people_qty,default_working_hours,create_by,create_time)
+        VALUES (860723000000631,860723000000611,'DEMO · 一厂','缝制一组',18,8,demo_user,NOW());
+    INSERT INTO partner_supplier_pay_type(id,supplier_id,name,create_by,create_time)
+        VALUES (860723000000632,860723000000613,'DEMO · 月结',demo_user,NOW());
+    INSERT INTO partner_bank(id,bank_name,create_by,create_time)
+        VALUES (860723000000633,'DEMO · 虚拟银行',demo_user,NOW());
+    INSERT INTO partner_account(id,archive_id,payee,bank_name,bank_account,account_type,status,create_by,create_time)
+        VALUES (860723000000634,860723000000613,'DEMO · 晴川纺织','DEMO · 虚拟银行','DEMO-ONLY',2,0,demo_user,NOW());
+    INSERT INTO product_item(id,code,name,department_id,create_by,create_time)
+        VALUES (860723000000640,'DEMO-KH-PF','DEMO · 多厂工装衬衫',860723000000011,demo_user,NOW());
+    INSERT INTO product_item_factory(id,item_id,factory_id,factory_item_code,create_by,create_time) VALUES
+        (860723000000641,860723000000640,860723000000611,'CX-001',demo_user,NOW()),
+        (860723000000642,860723000000640,860723000000612,'YF-001',demo_user,NOW());
+    INSERT INTO material_item(id,code,name,category_id,purchase_unit_id,process_unit_id,supplier_id,supplier_name,supplier_code,department_id,create_by,create_time)
+        VALUES (860723000000643,'DEMO-ML-PS','DEMO · 工装府绸',860723000000201,demo_unit,demo_unit,860723000000613,
+                'DEMO · 晴川纺织','QC-100',860723000000011,demo_user,NOW());
+    INSERT INTO config(id,config_name,config_key,config_value,remark,create_by,create_time)
+        VALUES (860723000000600,'DEMO · 往来档案样本版本','demo.partner.v11','20261223.11','仅用于识别样本',demo_user,NOW());
+    COMMIT;
+    SELECT '已补充往来单位、款号指定加工厂和面料供应商示例' AS result;
+END$$
+DELIMITER ;
+CALL di_plus_seed_partner_11();
+DROP PROCEDURE di_plus_seed_partner_11;
+
+-- 版本 14 的独立演示组。只插入新资料，绝不更新或覆盖用户已经编辑的样本。
+DELIMITER $$
+CREATE PROCEDURE di_plus_seed_variants_14()
+seed: BEGIN
+    DECLARE dept BIGINT UNSIGNED DEFAULT 860723000000011;
+    DECLARE author_id BIGINT UNSIGNED DEFAULT 860723000000030;
+    DECLARE metres BIGINT UNSIGNED;
+    DECLARE rolls BIGINT UNSIGNED;
+    DECLARE kind BIGINT UNSIGNED;
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION
+    BEGIN
+        ROLLBACK;
+        RESIGNAL;
+    END;
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE()
+                   AND table_name='material_item_unit' AND column_name='default_unit') THEN
+        SELECT '档案明细示例需先升级至 20261223.14' AS result;
+        LEAVE seed;
+    END IF;
+    IF EXISTS (SELECT 1 FROM config WHERE id=860723000000700 AND config_key='demo.variants.v14') THEN
+        SELECT '档案明细示例已存在，本次未修改' AS result;
+        LEAVE seed;
+    END IF;
+    START TRANSACTION;
+    SELECT MAX(IF(d.data_value='米',d.id,NULL)), MAX(IF(d.data_value='卷',d.id,NULL)) INTO metres, rolls
+      FROM dict_data d JOIN dict t ON t.id=d.dict_id
+     WHERE t.dict_code='product_unit' AND t.deleted=0 AND d.deleted=0;
+    SELECT kind_id INTO kind FROM material_category WHERE id=860723000000201 AND deleted=0;
+    IF metres IS NULL OR rolls IS NULL OR kind IS NULL OR NOT EXISTS (SELECT 1 FROM department WHERE id=dept AND deleted=0) THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='请核对 DEMO 部门、面料类型及米、卷两个计量单位';
+    END IF;
+    INSERT INTO product_category(id,code,name,name_en_abbr,industry_code,standard,customized,department_id,create_by,create_time)
+        VALUES (860723000000701,'DEMO-C14','DEMO · 定制夹克','JKT','0014','DEMO 样衣标准',1,dept,author_id,NOW());
+    INSERT INTO product_color_category(id,code,name,category_type,department_id,create_by,create_time)
+        VALUES (860723000000702,'DEMO-CC14','DEMO · 成衣印花',1,dept,author_id,NOW());
+    INSERT INTO product_size_group(id,code,name,group_type,department_id,create_by,create_time)
+        VALUES (860723000000703,'DEMO-SG14','DEMO · 夹克尺码',2,dept,author_id,NOW());
+    INSERT INTO product_size(id,group_id,code,name,customer_code,customer_product_name,department_id,create_by,create_time)
+        VALUES (860723000000704,860723000000703,'M14','M','00014','云纹夹克 M',dept,author_id,NOW());
+    INSERT INTO product_item(id,code,name,category_id,size_group_id,department_id,create_by,create_time)
+        VALUES (860723000000705,'DEMO-KH-14','DEMO · 云纹夹克',860723000000701,860723000000703,dept,author_id,NOW());
+    INSERT INTO product_item_size(id,item_id,size_id,code,name,customer_code,customer_product_name,piece_length,piece_width,piece_height,piece_volume,net_weight,create_by,create_time)
+        VALUES (860723000000706,860723000000705,860723000000704,'M14','M','00014','云纹夹克 M',30,25,4,3000,0.421125,author_id,NOW());
+    INSERT INTO product_item_color(id,item_id,code,name,embroidery_color_code,embroidery_color_name,create_by,create_time)
+        VALUES (860723000000707,860723000000705,'014','海蓝','0005','银灰',author_id,NOW());
+    INSERT INTO material_category(id,code,name,kind_id,name_en,weave_type,qualified_line,inspection_minutes,ready_materials,seasonal,create_by,create_time)
+        VALUES (860723000000708,'DEMO-F14','DEMO · 夹克面料',kind,'Jacket fabric',2,90,15,1,0,author_id,NOW());
+    INSERT INTO material_item(id,code,name,category_id,purchase_unit_id,process_unit_id,specifications,department_id,create_by,create_time)
+        VALUES (860723000000709,'DEMO-ML-14','DEMO · 防风斜纹布',860723000000708,metres,metres,'["常规","加宽"]',dept,author_id,NOW());
+    INSERT INTO material_item_spec(id,item_id,sort_order,name,code,default_spec,spec_price,spec_weight,spec_width,create_by,create_time)
+        VALUES (860723000000710,860723000000709,0,'常规','001',1,23.5,185,'150cm',author_id,NOW()),
+               (860723000000711,860723000000709,1,'加宽','002',0,26,185,'165cm',author_id,NOW());
+    INSERT INTO material_item_unit(id,item_id,sort_order,unit_id,purchase_qty,unit_qty,default_unit,cloth_weight,space_diff,paper_pot,create_by,create_time)
+        VALUES (860723000000712,860723000000709,0,rolls,50,1,1,14.2,0.025,0.3,author_id,NOW());
+    INSERT INTO config(id,config_name,config_key,config_value,remark,create_by,create_time)
+        VALUES (860723000000700,'DEMO · 档案明细版本','demo.variants.v14','20261223.14','仅用于识别样本',author_id,NOW());
+    COMMIT;
+    SELECT '已新增夹克、规格和多单位示例' AS result;
+END$$
+DELIMITER ;
+CALL di_plus_seed_variants_14();
+DROP PROCEDURE di_plus_seed_variants_14;
