@@ -51,19 +51,45 @@ final class LegacySchema {
         // 用原始产品菜单提取页面和操作码。
         String products = Files.readString(root.resolve(files.get(4)));
         // 各阶段按发布时间排列，不允许从高版本倒推低版本。
+        String materials = Files.readString(root.resolve("migration/versions/V20261223.03__material_menu.sql"));
+        // 物料页面和操作应与已发布菜单一一对应。
+        // 从通用单号版本开始，新库不建旧编码规则表，升级库只保留归档。
+        boolean biz = systemCodes(db);
+        String schemaSql = Files.readString(root.resolve("migration/versions/V20261223.01__material_schema.sql"));
+        if (biz) {
+            schemaSql = schemaSql.substring(0, schemaSql.indexOf("CREATE TABLE `material_rule`"))
+                    + schemaSql.substring(schemaSql.indexOf("CREATE TABLE `material_conversion`"));
+            materials = materials.replace("MATERIAL_RULE", "").replace("material:rule:", "");
+        }
         boolean[] steps = {
                 schema(db, tables, Files.readString(root.resolve(files.get(0))), 2),
                 actions(db, fields, false),
                 schema(db, tables, Files.readString(root.resolve(files.get(2))), 17),
                 complete("产品字典", matches(DICT, Files.readString(root.resolve(files.get(3)))), 7,
                         query(db, "SELECT dict_code FROM dict WHERE LEFT(dict_code,8)='product_'")),
-                actions(db, products, true)
+                actions(db, products, true),
+                // 有效键索引、主题分类及操作授权必须按发布顺序完整出现。
+                !query(db, "SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() "
+                        + "AND TABLE_NAME='dict_data' AND INDEX_NAME='uk_dict_active_value' AND NON_UNIQUE=0 "
+                        + "AND SEQ_IN_INDEX=2 AND EXPRESSION LIKE '%deleted%data_value%'").isEmpty(),
+                !query(db, "SELECT dict_code FROM dict WHERE dict_code='product_theme' AND deleted=0").isEmpty(),
+                !query(db, "SELECT m.api_perms FROM menu m JOIN menu p ON p.id=m.parent_id WHERE p.menu_no='PRODUCT_ITEM' "
+                        + "AND m.menu_type=3 AND m.deleted=0 AND m.api_perms=m.web_perms AND m.api_perms='product:item:option:add'").isEmpty(),
+                schema(db, tables, schemaSql, biz ? 3 : 4),
+                !query(db, "SELECT dict_code FROM dict WHERE dict_code='material_kind' AND deleted=0").isEmpty(),
+                complete("物料菜单", matches(Pattern.compile("'(MATERIAL_\\w+|material:[a-z]+:[a-z]+)'"), materials), biz ? 19 : 25,
+                        query(db, "SELECT menu_no FROM menu WHERE LEFT(menu_no,9)='MATERIAL_' AND deleted=0 "
+                                + "UNION SELECT api_perms FROM menu WHERE LEFT(api_perms,9)='material:' AND api_perms NOT LIKE '%:import' AND api_perms=web_perms AND deleted=0")),
+                biz,
+                schema(db, tables, Files.readString(root.resolve("migration/versions/V20261223.05__material_item_details.sql")), 4),
+                schema(db, tables, Files.readString(root.resolve("migration/versions/V20261223.06__material_variants_and_style_snapshots.sql")), 4),
+                schema(db, tables, Files.readString(root.resolve("migration/versions/V20261223.07__material_archives_and_product_details.sql")), 1)
         };
         // 连续完成的阶段数对应基线下标。
         int version = 0;
         // 任一缺口之后出现已安装版本均需人工核实。
         for (int i = 0; i < steps.length; i++) {
-            if (steps[i] && i != version) throw new IllegalStateException("旧增量顺序不完整，请核对 " + files.get(version));
+            if (steps[i] && i != version) throw new IllegalStateException("旧增量顺序不完整，请核对 " + Migrate.VERSIONS.get(version + 1));
             if (steps[i]) version++;
         }
         // 只返回已确认落地的最后版本。
@@ -102,6 +128,19 @@ final class LegacySchema {
                 throw new IllegalStateException("旧表字段、类型或索引不完整，请核对 " + name);
             }
         }
+        return true;
+    }
+
+    /** 执行流程：核对自动编码来源、系统支撑入口与导入操作，拒绝接管不完整的库。 */
+    private static boolean systemCodes(Connection db) throws SQLException {
+        var columns = query(db, "SELECT table_name FROM information_schema.columns WHERE table_schema=DATABASE() AND "
+                + "column_name='auto_code' AND table_name IN ('product_item','product_brand','product_category',"
+                + "'product_color_category','product_color','product_size_group','product_size','material_category','material_item')");
+        if (columns.isEmpty()) return false;
+        var rights = query(db, "SELECT api_perms FROM menu WHERE deleted=0 AND api_perms=web_perms AND api_perms IN ("
+                + "'support:bizNo:query','product:item:import','product:brand:import','product:category:import',"
+                + "'product:color:import','product:sizeGroup:import','material:category:import','material:item:import')");
+        if (columns.size() != 9 || rights.size() != 8) throw new IllegalStateException("通用单号升级不完整");
         return true;
     }
 

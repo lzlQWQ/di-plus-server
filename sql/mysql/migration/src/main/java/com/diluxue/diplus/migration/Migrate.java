@@ -25,8 +25,9 @@ public final class Migrate {
     private static final List<String> FILES = List.of(
             "261221_字段级权限.sql", "261221_字段级权限_菜单.sql",
             "261222_款号管理.sql", "261222_款号管理_字典.sql", "261222_款号管理_菜单.sql");
-    /** 首项是底座，余下版本与 FILES 一一对应。 */
-    static final List<String> VERSIONS = List.of("0", "20261221.01", "20261221.02", "20261222.01", "20261222.02", "20261222.03");
+    /** 首项是底座，历史版本对应 FILES，后续可接管版本对应 versions 中的迁移。 */
+    static final List<String> VERSIONS = List.of("0", "20261221.01", "20261221.02", "20261222.01", "20261222.02", "20261222.03",
+            "20261222.04", "20261222.05", "20261222.06", "20261223.01", "20261223.02", "20261223.03", "20261223.04", "20261223.05", "20261223.06", "20261223.07");
 
     /** 既有全量脚本最后包含的增量，后续版本必须更高。 */
     private static final String SNAPSHOT = VERSIONS.get(VERSIONS.size() - 1);
@@ -185,7 +186,7 @@ public final class Migrate {
                 // 截取固定长度的日期和序号作为版本唯一键。
                 String version = name.substring(1, 12);
                 // 序号从 01 起步，不能覆盖已发布基线。
-                if (version.endsWith(".00") || version.compareTo(SNAPSHOT) <= 0 || !versions.add(version)) {
+                if (version.endsWith(".00") || version.compareTo(VERSIONS.get(FILES.size())) <= 0 || !versions.add(version)) {
                     throw new IllegalArgumentException("版本重复或超出可用范围 " + version);
                 }
                 // 按原文件名保留新版本。

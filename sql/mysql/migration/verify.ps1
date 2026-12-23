@@ -7,6 +7,9 @@ Copy-Item -Path "$source/26122*.sql" -Destination $work
 Copy-Item -LiteralPath "$PSScriptRoot/pom.xml", "$PSScriptRoot/src" -Destination "$work/migration" -Recurse
 $full = Get-Content -LiteralPath "$source/di_plus.sql" -Raw -Encoding utf8
 $base = ($full -split '-- 产品领域 · 仅供新库初始化')[0]
+# 旧底座尚无字典键索引，当前全量快照包含它。构造历史样本时还原该差异。
+$base += "`nALTER TABLE dict_data DROP INDEX uk_dict_active_value;`n"
+Copy-Item -Path "$PSScriptRoot/versions/V2026122[23].*.sql" -Destination "$work/migration/versions"
 if (($base -split 'CREATE TABLE ').Count -ne 38) { throw '底座脚本已变化，请核对测试基线' }
 foreach ($name in '261222_款号管理.sql','261222_款号管理_字典.sql','261222_款号管理_菜单.sql') {
     $a = [IO.File]::ReadAllText("$source/$name").Replace("`r`n", "`n")
@@ -52,13 +55,13 @@ try {
     }
     if ($LASTEXITCODE) { throw '隔离库启动超时' }
     $null = Invoke-FixtureSql $full
-    Test-MigrationCommand status '存量结构对应版本 20261222.03'
+    Test-MigrationCommand status '存量结构对应版本 20261223.07'
     Test-MigrationCommand up '必须先核实备份' -Reject
     Test-MigrationCommand baseline '必须先核实备份' '20261221.02' -Reject
     if ((Invoke-FixtureSql "USE di_plus; SHOW TABLES LIKE 'flyway_schema_history';") -ne '') { throw '检查时不应建历史表' }
-    Test-MigrationCommand baseline '已登记基线' '20261222.03'
+    Test-MigrationCommand baseline '已登记基线' '20261223.07'
     Test-MigrationCommand up '本次执行版本数 0'
-    Test-MigrationCommand baseline '禁止重新登记基线' '20261222.03' -Reject
+    Test-MigrationCommand baseline '禁止重新登记基线' '20261223.07' -Reject
 
     # 模拟字段权限已安装的存量库，以及只完成第一张表的中断状态。
     $null = Invoke-FixtureSql ("DROP DATABASE di_plus;`n" + $base)
@@ -68,10 +71,12 @@ try {
     $null = Invoke-FixtureSql ("USE di_plus;`n" + $first)
     Test-MigrationCommand up '仅完成 1/17' -Reject
     $null = Invoke-FixtureSql 'USE di_plus; DROP TABLE product_category;'
-    Test-MigrationCommand up '本次执行版本数 3'
+    Test-MigrationCommand up '本次执行版本数 13'
     Test-MigrationCommand up '本次执行版本数 0'
     if ($grants -cne (Get-GrantDigest)) { throw '原有授权发生变化' }
-    $probe = "$work/migration/versions/V20261223.01__probe.sql"
+    $installed = Invoke-FixtureSql "USE di_plus; SELECT COUNT(*) FROM dict WHERE dict_code='product_theme' AND deleted=0; SELECT COUNT(*) FROM menu WHERE api_perms='product:item:option:add' AND deleted=0;"
+    if (($installed -join '').Replace("`n", '').Trim() -ne '11') { throw '主题分类或新增操作不完整' }
+    $probe = "$work/migration/versions/V20261224.01__probe.sql"
     [IO.File]::WriteAllText($probe, 'SELECT 123;')
     Test-MigrationCommand up '本次执行版本数 1'
     [IO.File]::WriteAllText($probe, 'SELECT 456;')
@@ -81,13 +86,13 @@ try {
 
     $null = Invoke-FixtureSql ("DROP DATABASE di_plus;`n" + $base + "`nDROP TABLE role_field_permission,user_direct_permission; DELETE FROM menu WHERE id IN (517,518);")
     Test-MigrationCommand baseline '已登记基线' '0'
-    Test-MigrationCommand up '本次执行版本数 5'
+    Test-MigrationCommand up '本次执行版本数 15'
     Test-MigrationCommand validate 'BUILD SUCCESS'
     Test-MigrationCommand up '本次执行版本数 0'
     if ($grants -cne (Get-GrantDigest)) { throw '原有授权发生变化' }
-    Test-MigrationCommand status '20261222.03 +SUCCESS'
+    Test-MigrationCommand status '20261223.07 +SUCCESS'
     # 在历史版本验证后执行仓库中实际新增的版本，再检查幂等性。
-    $next = @(Get-ChildItem -LiteralPath "$PSScriptRoot/versions" -File | Where-Object Name -ne 'README.md')
+    $next = @(Get-ChildItem -LiteralPath "$PSScriptRoot/versions" -File | Where-Object { $_.Name -match '^V[0-9]' -and $_.Name -notlike 'V2026122[23].*' })
     if ($next.Count) {
         $next | Copy-Item -Destination "$work/migration/versions"
         Test-MigrationCommand up "本次执行版本数 $($next.Count)\b"
