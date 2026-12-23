@@ -1,0 +1,4 @@
+interface:
+  display_name: "DiPlus 数据库升级"
+  short_description: "核对 DiPlus 存量基线，编写版本化 SQL 并验证授权和重复升级"
+  default_prompt: "使用 $di-plus-migrations 核对本次 DiPlus 数据库变更和版本升级交接。"
