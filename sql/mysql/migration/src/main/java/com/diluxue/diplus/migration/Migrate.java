@@ -8,6 +8,8 @@ import com.mysql.cj.jdbc.AbandonedConnectionCleanupThread;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.DriverManager;
+import java.sql.Connection;
+import java.util.HashMap;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.HashSet;
@@ -22,7 +24,7 @@ public final class Migrate {
     /** 仅由迁移进程维护的历史表。 */
     private static final String HISTORY = "flyway_schema_history";
     /** 旧脚本按既有依赖顺序登记，保持原始路径及内容。 */
-    private static final List<String> FILES = List.of(
+    static final List<String> FILES = List.of(
             "261221_字段级权限.sql", "261221_字段级权限_菜单.sql",
             "261222_款号管理.sql", "261222_款号管理_字典.sql", "261222_款号管理_菜单.sql");
     /** 首项是底座，历史版本对应 FILES，后续可接管版本对应 versions 中的迁移。 */
@@ -30,7 +32,7 @@ public final class Migrate {
             "20261222.04", "20261222.05", "20261222.06", "20261223.01", "20261223.02", "20261223.03", "20261223.04", "20261223.05", "20261223.06", "20261223.07");
 
     /** 既有全量脚本最后包含的增量，后续版本必须更高。 */
-    private static final String SNAPSHOT = VERSIONS.get(VERSIONS.size() - 1);
+    static final String SNAPSHOT = VERSIONS.get(VERSIONS.size() - 1);
 
     /** 仅提供命令入口。执行流程：禁止外部实例化。 */
     private Migrate() {}
@@ -65,25 +67,11 @@ public final class Migrate {
         }
         // 已交付脚本保留原路径。临时目录只放白名单增量，永不扫描包含 DROP 的全量初始化文件。
         Path staged = Files.createTempDirectory("di-plus-migration-");
-        try {
-            // 序号从底座之后开始，保持建表、字典、菜单的依赖顺序。
-            for (int i = 0; i < FILES.size(); i++) {
-                // 按发布清单定位已交付的原始文件。
-                String file = FILES.get(i);
-                // 只替换日期前缀，保留 SQL 内容作为 Flyway 校验依据。
-                Files.copy(root.resolve(file), staged.resolve("V" + VERSIONS.get(i + 1) + "__" + file.substring(file.indexOf('_') + 1)));
-            }
-            // 合并新版本并拒绝不符合约定的脚本。
-            stageVersions(root.resolve("migration/versions"), staged);
-            // 关闭清库、自动基线和乱序执行。允许尚未执行的版本，拒绝已执行脚本缺失或被改写。
-            Flyway flyway = Flyway.configure()
-                    .dataSource(url, user, password)
-                    .locations("filesystem:" + staged)
-                    .table(HISTORY).cleanDisabled(true).createSchemas(false).baselineOnMigrate(false)
-                    .baselineVersion(version.isEmpty() ? "0" : version)
-                    .validateMigrationNaming(true).validateOnMigrate(true).outOfOrder(false)
-                    .ignoreMigrationPatterns("*:pending").placeholderReplacement(false)
-                    .load();
+        try (Connection guard = Set.of("baseline", "up").contains(action)
+                ? StartupMigration.acquire(url, user, password) : DriverManager.getConnection(url, user, password)) {
+            stage(root, staged);
+            selectSupplierHistory(staged, guard);
+            Flyway flyway = configure(staged, url, user, password, version);
             // 仅读取本次脚本集合与数据库历史，尚未接管时不创建历史表。
             var info = flyway.info();
             // 最后一个执行版本或人工登记的基线。
@@ -164,6 +152,85 @@ public final class Migrate {
         }
     }
 
+    /** 仅为已成功执行旧版 .11 的开发库提供原件校验，不向其他库发布旧版。 */
+    static void selectSupplierHistory(Path staged, Connection db) throws Exception {
+        String original = "V20261223.11__material_supplier_reference.sql";
+        String published = "V20261223.11__remove_partner_supplier_inline_edit_menu.sql";
+        try (var statement = db.createStatement()) {
+            try (var tables = statement.executeQuery("SELECT 1 FROM information_schema.tables "
+                    + "WHERE table_schema=DATABASE() AND table_name='flyway_schema_history'")) {
+                if (!tables.next()) {
+                    return;
+                }
+            }
+            try (var rows = statement.executeQuery("SELECT script, checksum, success FROM " + HISTORY
+                    + " WHERE version='20261223.11' AND type='SQL'")) {
+                if (!rows.next()) {
+                    return;
+                }
+                String applied = rows.getString("script");
+                if (published.equals(applied)) {
+                    return;
+                }
+                if (!original.equals(applied) || !rows.getBoolean("success")
+                        || rows.getInt("checksum") != 1264952937 || rows.next()) {
+                    throw new IllegalStateException("20261223.11 历史不匹配，请核对脚本及备份");
+                }
+            }
+        }
+        // 仅替换本次 Flyway 临时目录中的校验来源，后续仍按原校验和验证全部历史。
+        try (var input = Migrate.class.getResourceAsStream("/diplus-mysql/migration/compatibility/" + original)) {
+            if (input == null) {
+                throw new IllegalStateException("缺少已执行的 20261223.11 历史脚本");
+            }
+            Files.delete(staged.resolve(published));
+            Files.copy(input, staged.resolve(original));
+        }
+    }
+
+    /** 准备命令行与启动检查共同使用的脚本。执行流程：登记历史 -> 校验新增版本。 */
+    static void stage(Path root, Path staged) throws Exception {
+        // 序号从底座之后开始，保持建表、字典、菜单的依赖顺序。
+        for (int i = 0; i < FILES.size(); i++) {
+            // 按发布清单定位已交付的原始文件。
+            String file = FILES.get(i);
+            // 只替换日期前缀，保留 SQL 内容作为 Flyway 校验依据。
+            Files.copy(root.resolve(file), staged.resolve("V" + VERSIONS.get(i + 1) + "__" + file.substring(file.indexOf('_') + 1)));
+        }
+        // 合并新版本并拒绝不符合约定的脚本。
+        stageVersions(root.resolve("migration/versions"), staged);
+        // 合并分支时防止换号重放整份脚本，保留字面量中的空格与大小写。
+        var seen = new HashMap<String, String>();
+        var present = new HashSet<String>();
+        try (var files = Files.list(staged)) {
+            for (Path file : files.sorted().toList()) {
+                String name = file.getFileName().toString();
+                String sql = Files.readString(file).replace("\r\n", "\n").strip();
+                if (sql.isEmpty()) throw new IllegalArgumentException("空迁移文件 " + name);
+                String other = seen.putIfAbsent(sql, name);
+                if (other != null) throw new IllegalArgumentException("迁移内容重复 " + other + " / " + name);
+                present.add(name.substring(1, 12));
+            }
+        }
+        // 不能让新环境跳过漏打包的历史版本。
+        for (String version : VERSIONS.subList(1, VERSIONS.size())) {
+            if (!present.contains(version)) throw new IllegalArgumentException("缺少历史迁移 " + version);
+        }
+    }
+
+    /** 执行流程：隔离脚本目录 -> 固定历史表及校验策略 -> 创建实例。 */
+    static Flyway configure(Path staged, String url, String user, String password, String version) {
+        // 关闭清库、自动基线和乱序执行。允许尚未执行的版本，拒绝已执行脚本缺失或被改写。
+        return Flyway.configure()
+                .dataSource(url, user, password)
+                .locations("filesystem:" + staged)
+                .table(HISTORY).cleanDisabled(true).createSchemas(false).baselineOnMigrate(false)
+                .baselineVersion(version.isEmpty() ? "0" : version)
+                .validateMigrationNaming(true).validateOnMigrate(true).outOfOrder(false)
+                .ignoreMigrationPatterns("*:pending").placeholderReplacement(false)
+                .load();
+    }
+
     /** 执行流程：排除说明文件 -> 校验格式、日期和唯一性 -> 只将合规版本复制到本次目录。 */
     private static void stageVersions(Path directory, Path staged) throws Exception {
         // 拦截同一个版本使用多个描述的情况。
@@ -186,7 +253,8 @@ public final class Migrate {
                 // 截取固定长度的日期和序号作为版本唯一键。
                 String version = name.substring(1, 12);
                 // 序号从 01 起步，不能覆盖已发布基线。
-                if (version.endsWith(".00") || version.compareTo(VERSIONS.get(FILES.size())) <= 0 || !versions.add(version)) {
+                if (version.endsWith(".00") || version.compareTo(VERSIONS.get(FILES.size())) <= 0
+                        || (version.compareTo(SNAPSHOT) <= 0 && !VERSIONS.contains(version)) || !versions.add(version)) {
                     throw new IllegalArgumentException("版本重复或超出可用范围 " + version);
                 }
                 // 按原文件名保留新版本。

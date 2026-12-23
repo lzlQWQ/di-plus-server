@@ -332,3 +332,11 @@ reload:
 
 # API 加密密钥（SM4/AES-128 要求固定 16 字节 ASCII 字符），预发和生产环境必须通过外部密钥覆盖
 api-encrypt-key: ${API_ENCRYPT_KEY:diplus_api_key26}
+
+# 仅独立 dev 环境启用。远程开发库须在本机显式绑定 host:port。
+di-plus:
+  migration:
+    enabled: true
+    remote-target: ""
+    backup-dir: ${user.home}/.di-plus/backups
+    dump-executable: ""

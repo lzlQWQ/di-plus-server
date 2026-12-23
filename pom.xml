@@ -11,6 +11,7 @@
     <description>DiPlus 后端服务</description>
 
     <modules>
+        <module>sql/mysql/migration</module>
         <module>di-plus-base</module>
         <module>di-plus-boot</module>
     </modules>

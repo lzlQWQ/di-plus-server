@@ -32,6 +32,23 @@
         </dependency>
     </dependencies>
     <build>
+        <resources>
+            <!-- 只打包已登记的历史脚本及增量，排除全量、示例、调度与备份。 -->
+            <resource>
+                <directory>${project.basedir}/..</directory>
+                <targetPath>diplus-mysql</targetPath>
+                <filtering>false</filtering>
+                <includes>
+                    <include>261221_字段级权限.sql</include>
+                    <include>261221_字段级权限_菜单.sql</include>
+                    <include>261222_款号管理.sql</include>
+                    <include>261222_款号管理_字典.sql</include>
+                    <include>261222_款号管理_菜单.sql</include>
+                    <include>migration/versions/*.sql</include>
+                    <include>migration/compatibility/*.sql</include>
+                </includes>
+            </resource>
+        </resources>
         <plugins>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>

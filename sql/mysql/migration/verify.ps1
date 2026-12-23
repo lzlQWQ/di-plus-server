@@ -4,7 +4,7 @@ $source = (Get-Item -LiteralPath "$PSScriptRoot/..").FullName
 $work = Join-Path $PSScriptRoot ('target/verify-' + [guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path "$work/migration/versions" -Force
 Copy-Item -Path "$source/26122*.sql" -Destination $work
-Copy-Item -LiteralPath "$PSScriptRoot/pom.xml", "$PSScriptRoot/src" -Destination "$work/migration" -Recurse
+Copy-Item -LiteralPath "$PSScriptRoot/pom.xml", "$PSScriptRoot/src", "$PSScriptRoot/compatibility" -Destination "$work/migration" -Recurse
 $full = Get-Content -LiteralPath "$source/di_plus.sql" -Raw -Encoding utf8
 $base = ($full -split '-- 产品领域 · 仅供新库初始化')[0]
 # 旧底座尚无字典键索引，当前全量快照包含它。构造历史样本时还原该差异。
@@ -99,6 +99,35 @@ try {
         $next | Copy-Item -Destination "$work/migration/versions"
         Test-MigrationCommand up "本次执行版本数 $($next.Count)\b"
         Test-MigrationCommand up '本次执行版本数 0'
+    }
+    # 同号的两个已知历史必须合流，且不改写原成功记录。以下只操作临时副本。
+    $checkSupplier = @"
+USE di_plus;
+SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE()
+  AND table_name='material_item' AND index_name='idx_material_supplier' AND column_name='supplier_id';
+SELECT COUNT(*) FROM menu WHERE api_perms='partner:supplier:rows' AND deleted=1 AND disabled_flag=1 AND visible_flag=0;
+"@
+    if ((Invoke-FixtureSql $checkSupplier) -ne "1`n1") { throw '主线供应商结构或菜单异常' }
+    $null = Invoke-FixtureSql ("DROP DATABASE di_plus;`n" + $full)
+    Test-MigrationCommand baseline '已登记基线' '20261223.07'
+    $tempVersions = "$work/migration/versions"
+    $published = 'V20261223.11__remove_partner_supplier_inline_edit_menu.sql'
+    $prior = 'V20261223.11__material_supplier_reference.sql'
+    $later = @($next | Where-Object { $_.Name.Substring(1, 11) -gt '20261223.15' })
+    foreach ($name in @($published) + $later.Name) {
+        Move-Item -LiteralPath "$tempVersions/$name" -Destination $work
+    }
+    Copy-Item -LiteralPath "$work/migration/compatibility/$prior" -Destination $tempVersions
+    Test-MigrationCommand up '本次执行版本数 8'
+    Remove-Item -LiteralPath "$tempVersions/$prior"
+    foreach ($name in @($published) + $later.Name) {
+        Move-Item -LiteralPath "$work/$name" -Destination $tempVersions
+    }
+    Test-MigrationCommand up "本次执行版本数 $($later.Count)\b"
+    Test-MigrationCommand up '本次执行版本数 0'
+    if ((Invoke-FixtureSql $checkSupplier) -ne "1`n1") { throw '历史供应商结构或菜单异常' }
+    if ((Invoke-FixtureSql "USE di_plus; SELECT checksum FROM flyway_schema_history WHERE version='20261223.11' AND script='$prior';") -ne '1264952937') {
+        throw '旧版 .11 成功记录发生变化'
     }
 } finally {
     if ($container -match '^[0-9a-f]{64}$') { docker stop -t 5 $container | Out-Null }
