@@ -1,0 +1,588 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.partner.supplier.dao.PartnerSupplierDao">
+
+    <!-- 供应商档案列表/导出视图结果映射：显式绑定带数字后缀列、LongJsonListTypeHandler 与 List<String> JacksonTypeHandler -->
+    <resultMap id="partnerSupplierVoMap"
+               type="com.diluxue.diplus.boot.module.business.partner.supplier.domain.vo.PartnerSupplierVO"
+               autoMapping="true">
+        <id column="id" property="id"/>
+        <result column="version" property="version"/>
+        <result column="extension_version" property="extensionVersion"/>
+        <result column="bank_name_1" property="bankName1"/>
+        <result column="bank_account_1" property="bankAccount1"/>
+        <result column="bank_account_2" property="bankAccount2"/>
+        <result column="image_file_id_1" property="imageFileId1"/>
+        <result column="image_file_id_2" property="imageFileId2"/>
+        <result column="image_file_id_3" property="imageFileId3"/>
+        <result column="extend_str1" property="extendStr1"/>
+        <result column="extend_str2" property="extendStr2"/>
+        <result column="extend_str3" property="extendStr3"/>
+        <result column="pc_role_ids" property="pcRoleIds"
+                typeHandler="com.diluxue.diplus.base.common.json.typehandler.LongJsonListTypeHandler"/>
+        <result column="quality_grade" property="qualityGrade"
+                typeHandler="com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler"/>
+        <result column="price_tier" property="priceTier"
+                typeHandler="com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler"/>
+    </resultMap>
+
+    <!-- 供应商扩展实体结果映射：显式绑定 JSON 字符串数组 TypeHandler -->
+    <resultMap id="partnerSupplierEntityMap"
+               type="com.diluxue.diplus.boot.module.business.partner.supplier.domain.entity.PartnerSupplierEntity"
+               autoMapping="true">
+        <id column="id" property="id"/>
+        <result column="quality_grade" property="qualityGrade"
+                typeHandler="com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler"/>
+        <result column="price_tier" property="priceTier"
+                typeHandler="com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler"/>
+    </resultMap>
+
+    <!-- 供应商列表、普通导出、本页调序与多语言导出共用统一过滤条件（逐表限定 deleted = 0 与 archive_type = 1） -->
+    <sql id="supplierWhereClause">
+        WHERE a.archive_type = 1
+          AND a.deleted = 0
+          AND s.deleted = 0
+        <if test="categoryIds != null and !categoryIds.isEmpty()">
+            AND EXISTS (
+                SELECT 1
+                FROM partner_archive_category ac
+                WHERE ac.archive_id = a.id
+                  AND ac.deleted = 0
+                  AND ac.category_id IN
+                <foreach collection="categoryIds" item="catId" open="(" separator="," close=")">
+                    #{catId}
+                </foreach>
+            )
+        </if>
+        <if test="query != null and query.supplierType != null">
+            AND s.supplier_type = #{query.supplierType}
+        </if>
+        <if test="query != null and query.supplierCategory != null and query.supplierCategory != ''">
+            AND s.supplier_category = #{query.supplierCategory}
+        </if>
+        <if test="query != null and query.status != null">
+            AND a.status = #{query.status}
+        </if>
+        <if test="query != null and query.checkState != null">
+            AND s.check_state = #{query.checkState}
+        </if>
+        <if test="query != null and query.financeState != null">
+            AND s.finance_state = #{query.financeState}
+        </if>
+        <if test="query != null and query.filesState != null">
+            AND s.files_state = #{query.filesState}
+        </if>
+        <if test="query != null and query.keyword != null and query.keyword != ''">
+            AND (
+                a.code LIKE CONCAT('%', #{query.keyword}, '%') ESCAPE '\\'
+                OR a.external_code LIKE CONCAT('%', #{query.keyword}, '%') ESCAPE '\\'
+                OR a.name LIKE CONCAT('%', #{query.keyword}, '%') ESCAPE '\\'
+                OR a.short_name LIKE CONCAT('%', #{query.keyword}, '%') ESCAPE '\\'
+                OR a.contact_name LIKE CONCAT('%', #{query.keyword}, '%') ESCAPE '\\'
+                OR a.contact_phone LIKE CONCAT('%', #{query.keyword}, '%') ESCAPE '\\'
+                OR s.enterprise_tax_number LIKE CONCAT('%', #{query.keyword}, '%') ESCAPE '\\'
+            )
+        </if>
+        <if test="query != null and query.headerFilters != null and !query.headerFilters.isEmpty()">
+            <foreach collection="query.headerFilters" item="hf">
+                <choose>
+                    <when test="hf.field == 'code'">
+                        AND a.code LIKE CONCAT('%', #{hf.term}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="hf.field == 'externalCode'">
+                        AND a.external_code LIKE CONCAT('%', #{hf.term}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="hf.field == 'name'">
+                        AND a.name LIKE CONCAT('%', #{hf.term}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="hf.field == 'shortName'">
+                        AND a.short_name LIKE CONCAT('%', #{hf.term}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="hf.field == 'supplierType'">
+                        <choose>
+                            <when test="hf.term == '面料' or hf.term == '1'">
+                                AND s.supplier_type = 1
+                            </when>
+                            <when test="hf.term == '辅料' or hf.term == '2'">
+                                AND s.supplier_type = 2
+                            </when>
+                            <when test="hf.term == '全部' or hf.term == '3'">
+                                AND s.supplier_type = 3
+                            </when>
+                            <otherwise>
+                                AND 1 = 0
+                            </otherwise>
+                        </choose>
+                    </when>
+                    <when test="hf.field == 'supplierCategory'">
+                        AND s.supplier_category LIKE CONCAT('%', #{hf.term}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="hf.field == 'sortOrder'">
+                        AND CAST(s.sort_order AS CHAR) LIKE CONCAT('%', #{hf.term}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="hf.field == 'nameTw'">
+                        AND s.name_tw LIKE CONCAT('%', #{hf.term}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="hf.field == 'nameEn'">
+                        AND s.name_en LIKE CONCAT('%', #{hf.term}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="hf.field == 'nameVi'">
+                        AND s.name_vi LIKE CONCAT('%', #{hf.term}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="hf.field == 'nameJa'">
+                        AND s.name_ja LIKE CONCAT('%', #{hf.term}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="hf.field == 'contactName'">
+                        AND a.contact_name LIKE CONCAT('%', #{hf.term}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="hf.field == 'contactPhone'">
+                        AND a.contact_phone LIKE CONCAT('%', #{hf.term}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="hf.field == 'address'">
+                        AND a.address LIKE CONCAT('%', #{hf.term}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="hf.field == 'payee'">
+                        AND a.payee LIKE CONCAT('%', #{hf.term}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="hf.field == 'bankName1'">
+                        AND a.bank_name_1 LIKE CONCAT('%', #{hf.term}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="hf.field == 'bankAccount1'">
+                        AND a.bank_account_1 LIKE CONCAT('%', #{hf.term}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="hf.field == 'enterpriseTaxNumber'">
+                        AND s.enterprise_tax_number LIKE CONCAT('%', #{hf.term}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="hf.field == 'deliveryType'">
+                        AND s.delivery_type LIKE CONCAT('%', #{hf.term}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="hf.field == 'extendStr1'">
+                        AND a.extend_str1 LIKE CONCAT('%', #{hf.term}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="hf.field == 'extendStr2'">
+                        AND a.extend_str2 LIKE CONCAT('%', #{hf.term}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="hf.field == 'extendStr3'">
+                        AND a.extend_str3 LIKE CONCAT('%', #{hf.term}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="hf.field == 'remark'">
+                        AND a.remark LIKE CONCAT('%', #{hf.term}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="hf.field == 'status'">
+                        <choose>
+                            <when test="hf.term == '启用' or hf.term == '1'">
+                                AND a.status = 1
+                            </when>
+                            <when test="hf.term == '停用' or hf.term == '0'">
+                                AND a.status = 0
+                            </when>
+                            <otherwise>
+                                AND 1 = 0
+                            </otherwise>
+                        </choose>
+                    </when>
+                    <when test="hf.field == 'checkState'">
+                        <choose>
+                            <when test="hf.term == '已审核' or hf.term == '1'">
+                                AND s.check_state = 1
+                            </when>
+                            <when test="hf.term == '未审核' or hf.term == '0'">
+                                AND s.check_state = 0
+                            </when>
+                            <otherwise>
+                                AND 1 = 0
+                            </otherwise>
+                        </choose>
+                    </when>
+                    <when test="hf.field == 'financeState'">
+                        <choose>
+                            <when test="hf.term == '已审核' or hf.term == '1'">
+                                AND s.finance_state = 1
+                            </when>
+                            <when test="hf.term == '未审核' or hf.term == '0'">
+                                AND s.finance_state = 0
+                            </when>
+                            <otherwise>
+                                AND 1 = 0
+                            </otherwise>
+                        </choose>
+                    </when>
+                    <when test="hf.field == 'filesState'">
+                        <choose>
+                            <when test="hf.term == '已审核' or hf.term == '1'">
+                                AND s.files_state = 1
+                            </when>
+                            <when test="hf.term == '未审核' or hf.term == '0'">
+                                AND s.files_state = 0
+                            </when>
+                            <otherwise>
+                                AND 1 = 0
+                            </otherwise>
+                        </choose>
+                    </when>
+                    <when test="hf.field == 'createTime'">
+                        AND DATE_FORMAT(a.create_time, '%Y-%m-%d %H:%i:%s') LIKE CONCAT('%', #{hf.term}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="hf.field == 'updateTime'">
+                        AND DATE_FORMAT(a.update_time, '%Y-%m-%d %H:%i:%s') LIKE CONCAT('%', #{hf.term}, '%') ESCAPE '\\'
+                    </when>
+                </choose>
+            </foreach>
+        </if>
+    </sql>
+
+    <!-- 静态表头单列排序，次排序始终保留默认业务顺序（a.code ASC, s.sort_order ASC, a.id ASC） -->
+    <sql id="supplierOrderByClause">
+        ORDER BY
+        <if test="query != null and query.headerSort != null and query.headerSort.field != null">
+            <choose>
+                <when test="query.headerSort.field == 'code'">a.code</when>
+                <when test="query.headerSort.field == 'externalCode'">a.external_code</when>
+                <when test="query.headerSort.field == 'name'">a.name</when>
+                <when test="query.headerSort.field == 'shortName'">a.short_name</when>
+                <when test="query.headerSort.field == 'supplierType'">s.supplier_type</when>
+                <when test="query.headerSort.field == 'supplierCategory'">s.supplier_category</when>
+                <when test="query.headerSort.field == 'sortOrder'">s.sort_order</when>
+                <when test="query.headerSort.field == 'nameTw'">s.name_tw</when>
+                <when test="query.headerSort.field == 'nameEn'">s.name_en</when>
+                <when test="query.headerSort.field == 'nameVi'">s.name_vi</when>
+                <when test="query.headerSort.field == 'nameJa'">s.name_ja</when>
+                <when test="query.headerSort.field == 'contactName'">a.contact_name</when>
+                <when test="query.headerSort.field == 'contactPhone'">a.contact_phone</when>
+                <when test="query.headerSort.field == 'address'">a.address</when>
+                <when test="query.headerSort.field == 'payee'">a.payee</when>
+                <when test="query.headerSort.field == 'bankName1'">a.bank_name_1</when>
+                <when test="query.headerSort.field == 'bankAccount1'">a.bank_account_1</when>
+                <when test="query.headerSort.field == 'enterpriseTaxNumber'">s.enterprise_tax_number</when>
+                <when test="query.headerSort.field == 'deliveryType'">s.delivery_type</when>
+                <when test="query.headerSort.field == 'extendStr1'">a.extend_str1</when>
+                <when test="query.headerSort.field == 'extendStr2'">a.extend_str2</when>
+                <when test="query.headerSort.field == 'extendStr3'">a.extend_str3</when>
+                <when test="query.headerSort.field == 'remark'">a.remark</when>
+                <when test="query.headerSort.field == 'status'">a.status</when>
+                <when test="query.headerSort.field == 'checkState'">s.check_state</when>
+                <when test="query.headerSort.field == 'financeState'">s.finance_state</when>
+                <when test="query.headerSort.field == 'filesState'">s.files_state</when>
+                <when test="query.headerSort.field == 'createTime'">a.create_time</when>
+                <when test="query.headerSort.field == 'updateTime'">a.update_time</when>
+                <otherwise>a.code</otherwise>
+            </choose>
+            <choose>
+                <when test="query.headerSort.asc">ASC,</when>
+                <otherwise>DESC,</otherwise>
+            </choose>
+        </if>
+        a.code ASC, s.sort_order ASC, a.id ASC
+    </sql>
+
+    <!-- 供应商分页查询：仅投影本期开放的标准列与备用 1–3，严禁触碰证书、跟单人及备用 4–15 -->
+    <select id="queryPage" resultMap="partnerSupplierVoMap">
+        SELECT a.id, a.archive_type, a.code, a.external_code, a.erp_id, a.erp_subsidiary_id,
+               a.source_tenant_id, a.source_id, a.name, a.short_name, a.email,
+               a.contact_name, a.contact_phone, a.contact_email, a.contact_position, a.contact_remark,
+               a.address, a.other_address, a.wechat, a.qq, a.credit_code, a.fax,
+               a.payee, a.pay_type_name, a.pay_type_id, a.discount_rate,
+               a.bank_name_1, a.bank_account_1, a.bank_account_2,
+               a.invoice_type_id, a.invoice_tax, a.alipay_account,
+               a.trade, a.pay_tax_type, a.vat_reg_number, a.is_invoice, a.tax_rate,
+               a.image_file_id_1, a.image_file_id_2, a.image_file_id_3,
+               a.pc_role_ids, a.extend_str1, a.extend_str2, a.extend_str3, a.remark,
+               a.status, a.version, a.create_by, a.create_time, a.update_by, a.update_time,
+               s.supplier_type, s.supplier_category, s.sort_order,
+               s.name_en, s.name_tw, s.name_vi, s.name_ja,
+               s.purchase_period, s.delivery_type, s.delivery_cycle, s.minimum_order_quantity, s.place_origin,
+               s.is_specified, s.is_provider_barcode, s.bind_type,
+               s.pay_unit, s.bank_code, s.bank_number, s.enterprise_tax_number, s.taxpayer_number,
+               s.tax_credit_evaluation, s.csp_vs_ps_consistency, s.is_specify,
+               s.development_capability, s.cooperation_degree, s.quality_grade, s.price_tier,
+               s.score, s.grade, s.attachment_file_id,
+               s.check_state, s.check_by, s.check_time,
+               s.finance_state, s.finance_name, s.finance_time,
+               s.files_state, s.files_name, s.files_time,
+               s.version AS extension_version
+        FROM partner_archive a
+        INNER JOIN partner_supplier s ON s.id = a.id
+        <include refid="supplierWhereClause"/>
+        <include refid="supplierOrderByClause"/>
+    </select>
+
+    <!-- 多语言跨页导出专用精简查询：仅取 6 列与主键，配合 limit = 10001 精确判界 -->
+    <select id="queryTranslationList" resultMap="partnerSupplierVoMap">
+        SELECT a.id, a.code, a.name,
+               s.name_tw, s.name_en, s.name_vi, s.name_ja
+        FROM partner_archive a
+        INNER JOIN partner_supplier s ON s.id = a.id
+        <include refid="supplierWhereClause"/>
+        <include refid="supplierOrderByClause"/>
+        LIMIT #{limit}
+    </select>
+
+    <!-- 锁定单条有效供应商扩展记录 -->
+    <select id="lockExtension" resultMap="partnerSupplierEntityMap">
+        SELECT id, supplier_type, supplier_category, sort_order,
+               name_en, name_tw, name_vi, name_ja,
+               purchase_period, delivery_type, delivery_cycle, minimum_order_quantity, place_origin,
+               is_specified, is_provider_barcode, bind_type,
+               pay_unit, bank_code, bank_number, enterprise_tax_number, taxpayer_number,
+               tax_credit_evaluation, csp_vs_ps_consistency, is_specify,
+               development_capability, cooperation_degree, quality_grade, price_tier,
+               score, grade, attachment_file_id,
+               check_state, check_by, check_time,
+               finance_state, finance_name, finance_time,
+               files_state, files_name, files_time,
+               active_tax_number, version, deleted,
+               create_by, create_time, update_by, update_time
+        FROM partner_supplier
+        WHERE id = #{id}
+          AND deleted = 0
+        FOR UPDATE
+    </select>
+
+    <!-- 按主键升序批量锁定有效供应商扩展记录，防止批量并发死锁 -->
+    <select id="lockExtensions" resultMap="partnerSupplierEntityMap">
+        SELECT id, supplier_type, supplier_category, sort_order,
+               name_en, name_tw, name_vi, name_ja,
+               purchase_period, delivery_type, delivery_cycle, minimum_order_quantity, place_origin,
+               is_specified, is_provider_barcode, bind_type,
+               pay_unit, bank_code, bank_number, enterprise_tax_number, taxpayer_number,
+               tax_credit_evaluation, csp_vs_ps_consistency, is_specify,
+               development_capability, cooperation_degree, quality_grade, price_tier,
+               score, grade, attachment_file_id,
+               check_state, check_by, check_time,
+               finance_state, finance_name, finance_time,
+               files_state, files_name, files_time,
+               active_tax_number, version, deleted,
+               create_by, create_time, update_by, update_time
+        FROM partner_supplier
+        WHERE deleted = 0
+          AND id IN
+        <foreach collection="ids" item="itemId" open="(" separator="," close=")">
+            #{itemId}
+        </foreach>
+        ORDER BY id ASC
+        FOR UPDATE
+    </select>
+
+    <!-- 查询有效供应商最大排序号 -->
+    <select id="selectMaxSortOrder" resultType="java.lang.Integer">
+        SELECT MAX(s.sort_order)
+        FROM partner_supplier s
+        INNER JOIN partner_archive a
+                ON a.id = s.id
+               AND a.deleted = 0
+               AND a.archive_type = 1
+        WHERE s.deleted = 0
+    </select>
+
+    <!-- 检查有效企业税号是否与其他供应商冲突 -->
+    <select id="existsActiveTaxNumber" resultType="boolean">
+        SELECT CASE
+            WHEN EXISTS (
+                SELECT 1
+                FROM partner_supplier s
+                INNER JOIN partner_archive a
+                        ON a.id = s.id
+                       AND a.deleted = 0
+                       AND a.archive_type = 1
+                WHERE s.deleted = 0
+                  AND s.active_tax_number = #{taxNumber}
+                <if test="excludeId != null">
+                  AND s.id &lt;&gt; #{excludeId}
+                </if>
+            ) THEN 1
+            ELSE 0
+        END
+    </select>
+
+    <!-- 按银行账号一/二与企业税号组合查重（排除自身） -->
+    <select id="existsTaxNumberWithBankAccount" resultType="boolean">
+        SELECT CASE
+            WHEN EXISTS (
+                SELECT 1
+                FROM partner_supplier s
+                INNER JOIN partner_archive a
+                        ON a.id = s.id
+                       AND a.deleted = 0
+                       AND a.archive_type = 1
+                WHERE s.deleted = 0
+                  AND s.active_tax_number = #{taxNumber}
+                <choose>
+                    <when test="slot == 1">
+                        AND a.bank_account_1 = #{bankAccount}
+                    </when>
+                    <otherwise>
+                        AND a.bank_account_2 = #{bankAccount}
+                    </otherwise>
+                </choose>
+                <if test="excludeId != null">
+                  AND s.id &lt;&gt; #{excludeId}
+                </if>
+            ) THEN 1
+            ELSE 0
+        END
+    </select>
+
+    <!-- 带前置状态与旧版本条件更新供应商主表启停状态，不触碰三组审核状态 -->
+    <update id="updateArchiveStatus">
+        UPDATE partner_archive
+        SET status = #{patch.status},
+            version = version + 1,
+            update_by = #{patch.updateBy},
+            update_time = #{patch.updateTime}
+        WHERE id = #{patch.id}
+          AND archive_type = 1
+          AND deleted = 0
+          AND status = #{expectedStatus}
+          AND version = #{expectedVersion}
+    </update>
+
+    <!-- 带旧版本条件更新供应商主表备用字段 1 -->
+    <update id="updateArchiveExtendStr1">
+        UPDATE partner_archive
+        SET extend_str1 = #{patch.extendStr1},
+            version = version + 1,
+            update_by = #{patch.updateBy},
+            update_time = #{patch.updateTime}
+        WHERE id = #{patch.id}
+          AND archive_type = 1
+          AND deleted = 0
+          AND version = #{expectedVersion}
+    </update>
+
+    <!-- 带旧扩展版本号条件更新供应商排序号 -->
+    <update id="updateSortOrder">
+        UPDATE partner_supplier
+        SET sort_order = #{patch.sortOrder},
+            version = version + 1,
+            update_by = #{patch.updateBy},
+            update_time = #{patch.updateTime}
+        WHERE id = #{patch.id}
+          AND deleted = 0
+          AND version = #{expectedVersion}
+    </update>
+
+    <!-- 带前置普通审核与财审状态及旧版本条件更新普通审核结果（00 <-> 10） -->
+    <update id="updateCheckState">
+        UPDATE partner_supplier
+        SET check_state = #{patch.checkState},
+            check_by = #{patch.checkBy},
+            check_time = #{patch.checkTime},
+            version = version + 1,
+            update_by = #{patch.updateBy},
+            update_time = #{patch.updateTime}
+        WHERE id = #{patch.id}
+          AND deleted = 0
+          AND check_state = #{expectedCheckState}
+          AND finance_state = #{expectedFinanceState}
+          AND version = #{expectedVersion}
+    </update>
+
+    <!-- 带前置普通审核与财审状态及旧版本条件更新财务审核结果（10 <-> 11） -->
+    <update id="updateFinanceState">
+        UPDATE partner_supplier
+        SET finance_state = #{patch.financeState},
+            finance_name = #{patch.financeName},
+            finance_time = #{patch.financeTime},
+            version = version + 1,
+            update_by = #{patch.updateBy},
+            update_time = #{patch.updateTime}
+        WHERE id = #{patch.id}
+          AND deleted = 0
+          AND check_state = #{expectedCheckState}
+          AND finance_state = #{expectedFinanceState}
+          AND version = #{expectedVersion}
+    </update>
+
+    <!-- 带前置附件审核状态及旧版本条件更新附件列表审核结果（0 <-> 1） -->
+    <update id="updateFilesState">
+        UPDATE partner_supplier
+        SET files_state = #{patch.filesState},
+            files_name = #{patch.filesName},
+            files_time = #{patch.filesTime},
+            version = version + 1,
+            update_by = #{patch.updateBy},
+            update_time = #{patch.updateTime}
+        WHERE id = #{patch.id}
+          AND deleted = 0
+          AND files_state = #{expectedFilesState}
+          AND version = #{expectedVersion}
+    </update>
+
+    <!-- 按主键升序锁定指定供应商全部有效付款方式明细行 -->
+    <select id="lockPayTypesBySupplier"
+            resultType="com.diluxue.diplus.boot.module.business.partner.supplier.domain.entity.PartnerSupplierPayTypeEntity">
+        SELECT id, supplier_id, sort_order, name, is_default, remark,
+               version, deleted, create_by, create_time, update_by, update_time
+        FROM partner_supplier_pay_type
+        WHERE supplier_id = #{supplierId}
+          AND deleted = 0
+        ORDER BY id ASC
+        FOR UPDATE
+    </select>
+
+    <!-- 带归属供应商与旧版本号条件逻辑删除单条付款方式明细 -->
+    <update id="logicDeletePayType">
+        UPDATE partner_supplier_pay_type
+        SET deleted = 1,
+            version = version + 1,
+            update_by = #{updateBy},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND supplier_id = #{supplierId}
+          AND deleted = 0
+          AND version = #{expectedVersion}
+    </update>
+
+    <!-- 按主键升序锁定严格归属本供应商且 file_type = 2 的有效附件行 -->
+    <select id="lockSupplierAttachments"
+            resultType="com.diluxue.diplus.boot.module.business.partner.supplier.domain.entity.PartnerAttachmentEntity">
+        SELECT id, supplier_id, agreement_id, change_id, name, file_id, file_type,
+               sort_order, is_erect, upload_by, upload_time, source_id, remark,
+               version, deleted, create_by, create_time, update_by, update_time
+        FROM partner_attachment
+        WHERE supplier_id = #{supplierId}
+          AND agreement_id IS NULL
+          AND change_id IS NULL
+          AND file_type = 2
+          AND deleted = 0
+          AND id IN
+        <foreach collection="ids" item="attId" open="(" separator="," close=")">
+            #{attId}
+        </foreach>
+        ORDER BY id ASC
+        FOR UPDATE
+    </select>
+
+    <!-- 检查指定供应商是否至少存在一条已保存的有效附件列表行（file_type = 2） -->
+    <select id="existsSupplierAttachment" resultType="boolean">
+        SELECT CASE
+            WHEN EXISTS (
+                SELECT 1
+                FROM partner_attachment
+                WHERE supplier_id = #{supplierId}
+                  AND agreement_id IS NULL
+                  AND change_id IS NULL
+                  AND file_type = 2
+                  AND deleted = 0
+            ) THEN 1
+            ELSE 0
+        END
+    </select>
+
+    <!-- 带归属供应商、file_type = 2 及旧版本号条件逻辑删除单条附件行 -->
+    <update id="logicDeleteAttachment">
+        UPDATE partner_attachment
+        SET deleted = 1,
+            version = version + 1,
+            update_by = #{updateBy},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND supplier_id = #{supplierId}
+          AND agreement_id IS NULL
+          AND change_id IS NULL
+          AND file_type = 2
+          AND deleted = 0
+          AND version = #{expectedVersion}
+    </update>
+
+</mapper>

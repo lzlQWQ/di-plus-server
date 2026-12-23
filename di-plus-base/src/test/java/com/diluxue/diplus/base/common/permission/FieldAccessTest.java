@@ -527,6 +527,119 @@ class FieldAccessTest {
     }
 
     /**
+     * 验证动态有序列导出按请求顺序重排可见列、裁剪隐藏列、以文件基础名作页签名，并拦截非法列与未登记模型。
+     *
+     * <p>执行流程：步骤一 -> 授予备注与金额查看权（隐藏手机号）并请求交换列序 [amount, phone, remark] ->
+     * 步骤二 -> 读回工作簿验证页签名、列数、表头顺序与对应单元格同步移动且不含手机号 ->
+     * 步骤三 -> 分别验证未知列、重复列、全隐藏列、空列、空数据、会话失效与未登记模型均不写流、不设下载头。</p>
+     *
+     * @throws Exception POI 或导出失败时抛出
+     */
+    @Test
+    void exportsDynamicOrderedColumnsAndRejectsInvalidColumnRequestsWithoutWritingStream() throws Exception {
+        FieldAccess access = new FieldAccess(SampleVO.class, SampleExportVO.class);
+        SampleExportVO row = new SampleExportVO();
+        row.setRemark("导出备注");
+        row.setPhone(VALID_PHONE);
+        row.setAmount("199.00");
+
+        try (FieldAccess.Scope ignored = access.activate()) {
+            // 统计受控动态列导出触发的会话复核次数。
+            AtomicInteger verifyCount = new AtomicInteger();
+            RequestUtil.setSessionVerifier(verifyCount::incrementAndGet);
+            RequestUtil.setPermissionSource(() -> permissionOf(List.of(
+                    new UserPermission.FieldGrant("sample", "remark", true, false),
+                    new UserPermission.FieldGrant("sample", "amount", true, false)
+            )));
+
+            // 1. 交换金额与备注顺序并夹带无权查看的手机号列，验证隐藏列被裁剪且表头与单元格同步交换。
+            MockHttpServletResponse reorderedResponse = new MockHttpServletResponse();
+            ExcelUtil.exportExcel(reorderedResponse, "往来单位导出.xlsx", SampleExportVO.class,
+                    List.of(row), List.of("amount", "phone", "remark"));
+            assertEquals(1, verifyCount.get());
+            try (XSSFWorkbook workbook = new XSSFWorkbook(new ByteArrayInputStream(reorderedResponse.getContentAsByteArray()))) {
+                assertEquals("往来单位导出", workbook.getSheetName(0));
+                Sheet sheet = workbook.getSheetAt(0);
+                Row header = sheet.getRow(0);
+                Row firstData = sheet.getRow(1);
+                assertEquals(2, header.getPhysicalNumberOfCells());
+                assertEquals("金额", header.getCell(0).getStringCellValue());
+                assertEquals("备注", header.getCell(1).getStringCellValue());
+                assertEquals(2, firstData.getPhysicalNumberOfCells());
+                assertEquals("199.00", firstData.getCell(0).getStringCellValue());
+                assertEquals("导出备注", firstData.getCell(1).getStringCellValue());
+            }
+
+            // 2. 未知列键报 PARAM_ERROR(30001) 且不写流。
+            MockHttpServletResponse unknownResponse = new MockHttpServletResponse();
+            BusinessException unknownError = assertThrows(BusinessException.class,
+                    () -> ExcelUtil.exportExcel(unknownResponse, "bad.xlsx", SampleExportVO.class,
+                            List.of(row), List.of("remark", "unknownCol")));
+            assertEquals(UserErrorCode.PARAM_ERROR, unknownError.getErrorCode());
+            assertEquals(0, unknownResponse.getContentAsByteArray().length);
+            assertNull(unknownResponse.getHeader("Content-Disposition"));
+
+            // 3. 重复列键报 PARAM_ERROR(30001) 且不写流。
+            MockHttpServletResponse dupResponse = new MockHttpServletResponse();
+            BusinessException dupError = assertThrows(BusinessException.class,
+                    () -> ExcelUtil.exportExcel(dupResponse, "dup.xlsx", SampleExportVO.class,
+                            List.of(row), List.of("remark", "remark")));
+            assertEquals(UserErrorCode.PARAM_ERROR, dupError.getErrorCode());
+            assertEquals(0, dupResponse.getContentAsByteArray().length);
+            assertNull(dupResponse.getHeader("Content-Disposition"));
+
+            // 4. 仅请求无查看权的列或空列集合均报 NO_PERMISSION(30005) 且不写流。
+            MockHttpServletResponse hiddenOnlyResponse = new MockHttpServletResponse();
+            BusinessException hiddenOnlyError = assertThrows(BusinessException.class,
+                    () -> ExcelUtil.exportExcel(hiddenOnlyResponse, "hidden.xlsx", SampleExportVO.class,
+                            List.of(row), List.of("phone")));
+            assertEquals(UserErrorCode.NO_PERMISSION, hiddenOnlyError.getErrorCode());
+            assertEquals(0, hiddenOnlyResponse.getContentAsByteArray().length);
+            assertNull(hiddenOnlyResponse.getHeader("Content-Disposition"));
+
+            MockHttpServletResponse emptyColumnsResponse = new MockHttpServletResponse();
+            BusinessException emptyColumnsError = assertThrows(BusinessException.class,
+                    () -> ExcelUtil.exportExcel(emptyColumnsResponse, "empty-col.xlsx", SampleExportVO.class,
+                            List.of(row), List.of()));
+            assertEquals(UserErrorCode.NO_PERMISSION, emptyColumnsError.getErrorCode());
+            assertEquals(0, emptyColumnsResponse.getContentAsByteArray().length);
+            assertNull(emptyColumnsResponse.getHeader("Content-Disposition"));
+
+            // 5. 空数据报 DATA_NOT_EXIST(30002) 且不写流。
+            MockHttpServletResponse emptyDataResponse = new MockHttpServletResponse();
+            BusinessException emptyDataError = assertThrows(BusinessException.class,
+                    () -> ExcelUtil.exportExcel(emptyDataResponse, "empty-data.xlsx", SampleExportVO.class,
+                            List.of(), List.of("remark")));
+            assertEquals(UserErrorCode.DATA_NOT_EXIST, emptyDataError.getErrorCode());
+            assertEquals(0, emptyDataResponse.getContentAsByteArray().length);
+            assertNull(emptyDataResponse.getHeader("Content-Disposition"));
+
+            // 6. 未登记受控表头调用动态列重载报 PARAM_ERROR(30001) 且不写流。
+            UncontrolledExportVO plainRow = new UncontrolledExportVO();
+            plainRow.setTitle("未受控标题");
+            MockHttpServletResponse unregisteredResponse = new MockHttpServletResponse();
+            BusinessException unregisteredError = assertThrows(BusinessException.class,
+                    () -> ExcelUtil.exportExcel(unregisteredResponse, "unregistered.xlsx", UncontrolledExportVO.class,
+                            List.of(plainRow), List.of("title")));
+            assertEquals(UserErrorCode.PARAM_ERROR, unregisteredError.getErrorCode());
+            assertEquals(0, unregisteredResponse.getContentAsByteArray().length);
+            assertNull(unregisteredResponse.getHeader("Content-Disposition"));
+
+            // 7. 会话失效时动态列导出立即中止，不写任何字节也不设下载头。
+            RequestUtil.setSessionVerifier(() -> {
+                throw new BusinessException(UserErrorCode.LOGIN_STATE_INVALID);
+            });
+            MockHttpServletResponse revokedResponse = new MockHttpServletResponse();
+            BusinessException sessionExpired = assertThrows(BusinessException.class,
+                    () -> ExcelUtil.exportExcel(revokedResponse, "revoked.xlsx", SampleExportVO.class,
+                            List.of(row), List.of("remark")));
+            assertEquals(UserErrorCode.LOGIN_STATE_INVALID, sessionExpired.getErrorCode());
+            assertEquals(0, revokedResponse.getContentAsByteArray().length);
+            assertNull(revokedResponse.getHeader("Content-Disposition"));
+        }
+    }
+
+    /**
      * 使用无参 JsonConfig.customizer 构建主 ObjectMapper，并绑定测试注册表。
      *
      * <p>执行流程：步骤一 -> 构造 JsonConfig 并注入 FieldAccess ->

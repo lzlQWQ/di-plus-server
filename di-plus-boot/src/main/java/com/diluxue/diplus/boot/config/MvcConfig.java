@@ -4,6 +4,40 @@ import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.config.SwaggerConfig;
 import com.diluxue.diplus.boot.interceptor.AuthInterceptor;
 import com.diluxue.diplus.boot.interceptor.PageSizeInterceptor;
+import com.diluxue.diplus.boot.module.business.partner.account.domain.dto.PartnerAccountAddDTO;
+import com.diluxue.diplus.boot.module.business.partner.account.domain.dto.PartnerAccountUpdateDTO;
+import com.diluxue.diplus.boot.module.business.partner.account.domain.vo.PartnerAccountVO;
+import com.diluxue.diplus.boot.module.business.partner.archive.domain.vo.PartnerLogVO;
+import com.diluxue.diplus.boot.module.business.partner.bank.domain.dto.PartnerBankAddDTO;
+import com.diluxue.diplus.boot.module.business.partner.bank.domain.dto.PartnerBankUpdateDTO;
+import com.diluxue.diplus.boot.module.business.partner.bank.domain.vo.PartnerBankVO;
+import com.diluxue.diplus.boot.module.business.partner.category.domain.dto.PartnerFactoryCategoryAddDTO;
+import com.diluxue.diplus.boot.module.business.partner.category.domain.dto.PartnerFactoryCategoryUpdateDTO;
+import com.diluxue.diplus.boot.module.business.partner.category.domain.dto.PartnerSupplierCategoryAddDTO;
+import com.diluxue.diplus.boot.module.business.partner.category.domain.dto.PartnerSupplierCategoryUpdateDTO;
+import com.diluxue.diplus.boot.module.business.partner.category.domain.vo.PartnerFactoryCategoryVO;
+import com.diluxue.diplus.boot.module.business.partner.category.domain.vo.PartnerSupplierCategoryVO;
+import com.diluxue.diplus.boot.module.business.partner.factory.domain.dto.PartnerFactoryAddDTO;
+import com.diluxue.diplus.boot.module.business.partner.factory.domain.dto.PartnerFactoryLineAddDTO;
+import com.diluxue.diplus.boot.module.business.partner.factory.domain.dto.PartnerFactoryLineUpdateDTO;
+import com.diluxue.diplus.boot.module.business.partner.factory.domain.dto.PartnerFactoryTypeAddDTO;
+import com.diluxue.diplus.boot.module.business.partner.factory.domain.dto.PartnerFactoryTypeUpdateDTO;
+import com.diluxue.diplus.boot.module.business.partner.factory.domain.dto.PartnerFactoryUpdateDTO;
+import com.diluxue.diplus.boot.module.business.partner.factory.domain.vo.PartnerFactoryExcelVO;
+import com.diluxue.diplus.boot.module.business.partner.factory.domain.vo.PartnerFactoryLineVO;
+import com.diluxue.diplus.boot.module.business.partner.factory.domain.vo.PartnerFactoryTypeVO;
+import com.diluxue.diplus.boot.module.business.partner.factory.domain.vo.PartnerFactoryVO;
+import com.diluxue.diplus.boot.module.business.partner.supplier.domain.dto.PartnerSupplierAddDTO;
+import com.diluxue.diplus.boot.module.business.partner.supplier.domain.dto.PartnerSupplierAttachmentAddDTO;
+import com.diluxue.diplus.boot.module.business.partner.supplier.domain.dto.PartnerSupplierAttachmentUpdateDTO;
+import com.diluxue.diplus.boot.module.business.partner.supplier.domain.dto.PartnerSupplierPayTypeAddDTO;
+import com.diluxue.diplus.boot.module.business.partner.supplier.domain.dto.PartnerSupplierPayTypeUpdateDTO;
+import com.diluxue.diplus.boot.module.business.partner.supplier.domain.dto.PartnerSupplierUpdateDTO;
+import com.diluxue.diplus.boot.module.business.partner.supplier.domain.vo.PartnerSupplierAttachmentVO;
+import com.diluxue.diplus.boot.module.business.partner.supplier.domain.vo.PartnerSupplierExcelVO;
+import com.diluxue.diplus.boot.module.business.partner.supplier.domain.vo.PartnerSupplierPayTypeVO;
+import com.diluxue.diplus.boot.module.business.partner.supplier.domain.vo.PartnerSupplierVO;
+import com.diluxue.diplus.boot.module.business.partner.supplier.domain.vo.PartnerTranslationExcelVO;
 import com.diluxue.diplus.boot.module.business.product.brand.domain.dto.ProductBrandAddDTO;
 import com.diluxue.diplus.boot.module.business.product.brand.domain.dto.ProductBrandUpdateDTO;
 import com.diluxue.diplus.boot.module.business.product.brand.domain.vo.ProductBrandVO;
@@ -67,14 +101,14 @@ public class MvcConfig implements WebMvcConfigurer {
     /**
      * 注册并启动校验全部接入字段级权限的业务模型类型，建立只读字段映射注册表。
      *
-     * <p>执行流程：步骤一 -> 传入产品与员工展示、新增/编辑输入与关联展示类型构造 FieldAccess（启动校验不通过立即阻断启动） ->
+     * <p>执行流程：步骤一 -> 传入员工、产品与往来单位的展示、新增/编辑输入、关联展示及导出模型构造 FieldAccess（启动校验不通过立即阻断启动） ->
      * 步骤二 -> 将注册表绑定为静态默认实例供 ExcelUtil 与无参 JsonConfig 共享 -> 步骤三 -> 返回容器单例。</p>
      *
      * @return 启动校验通过的只读字段权限注册表
      */
     @Bean
     public static FieldAccess fieldAccess() {
-        // 统一登记产品和用户管理主视图、输入契约及关联展示视图，任何漏分类、别名冲突或只读写入均阻止启动。
+        // 统一登记用户、产品和往来单位领域主视图、输入契约、关联展示及受控导出模型，任何漏分类、别名冲突或只读写入均阻止启动。
         FieldAccess access = new FieldAccess(
                 UserVO.class,
                 UserAddDTO.class,
@@ -113,7 +147,42 @@ public class MvcConfig implements WebMvcConfigurer {
                 ProductSetSkuVO.class,
                 ProductSkuVO.class,
                 ProductItemAddDTO.class,
-                ProductItemUpdateDTO.class
+                ProductItemUpdateDTO.class,
+                // 往来单位公共日志、双树分类、加工类型、银行与收款账户、加工厂与生产线、供应商与子项及导出模型（34 个受控模型）
+                PartnerLogVO.class,
+                PartnerFactoryCategoryVO.class,
+                PartnerFactoryCategoryAddDTO.class,
+                PartnerFactoryCategoryUpdateDTO.class,
+                PartnerSupplierCategoryVO.class,
+                PartnerSupplierCategoryAddDTO.class,
+                PartnerSupplierCategoryUpdateDTO.class,
+                PartnerFactoryTypeVO.class,
+                PartnerFactoryTypeAddDTO.class,
+                PartnerFactoryTypeUpdateDTO.class,
+                PartnerBankVO.class,
+                PartnerBankAddDTO.class,
+                PartnerBankUpdateDTO.class,
+                PartnerAccountVO.class,
+                PartnerAccountAddDTO.class,
+                PartnerAccountUpdateDTO.class,
+                PartnerFactoryVO.class,
+                PartnerFactoryAddDTO.class,
+                PartnerFactoryUpdateDTO.class,
+                PartnerFactoryExcelVO.class,
+                PartnerFactoryLineVO.class,
+                PartnerFactoryLineAddDTO.class,
+                PartnerFactoryLineUpdateDTO.class,
+                PartnerSupplierVO.class,
+                PartnerSupplierAddDTO.class,
+                PartnerSupplierUpdateDTO.class,
+                PartnerSupplierExcelVO.class,
+                PartnerTranslationExcelVO.class,
+                PartnerSupplierPayTypeVO.class,
+                PartnerSupplierPayTypeAddDTO.class,
+                PartnerSupplierPayTypeUpdateDTO.class,
+                PartnerSupplierAttachmentVO.class,
+                PartnerSupplierAttachmentAddDTO.class,
+                PartnerSupplierAttachmentUpdateDTO.class
         );
         // 同步绑定静态默认注册表，使静态导出入口与主 JSON 配置复用同一份只读映射。
         FieldAccess.setDefault(access);

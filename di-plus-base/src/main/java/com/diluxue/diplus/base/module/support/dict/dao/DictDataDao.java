@@ -28,4 +28,13 @@ public interface DictDataDao extends BaseMapper<DictDataEntity> {
     DictDataEntity selectByDictIdAndValue(@Param("dictId") Long dictId, @Param("dataValue") String dataValue);
 
     List<DictDataVO> getAll();
+
+    /**
+     * 按字典目录主键与字典项主键锁定单条未删除字典项，供专管字典并发读写串行化使用。
+     *
+     * @param dictId 字典目录主键标识
+     * @param id     字典项主键标识
+     * @return 已加行锁的有效字典项实体；不存在或不属于该目录时返回 {@code null}
+     */
+    DictDataEntity lockItem(@Param("dictId") Long dictId, @Param("id") Long id);
 }

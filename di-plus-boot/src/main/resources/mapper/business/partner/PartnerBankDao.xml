@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.partner.bank.dao.PartnerBankDao">
+
+    <!-- 锁定单条未删除银行目录行，保证目录删除与账户选择银行串行化 -->
+    <select id="lockById"
+            resultType="com.diluxue.diplus.boot.module.business.partner.bank.domain.entity.PartnerBankEntity">
+        SELECT id, bank_name, bank_code, bank_number, version, deleted,
+               create_by, create_time, update_by, update_time
+        FROM partner_bank
+        WHERE id = #{id}
+          AND deleted = 0
+        FOR UPDATE
+    </select>
+
+    <!-- 检查有效收款账户引用：命中 bank_id 绑定，或未绑定目录时命中名称、代码、行号遗留三项组合 -->
+    <select id="hasReferences" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1
+            FROM partner_account a
+            WHERE a.deleted = 0
+              AND (
+                  a.bank_id = #{bank.id}
+                  OR (
+                      a.bank_id IS NULL
+                      AND a.bank_name = #{bank.bankName}
+                      AND COALESCE(a.bank_code, '') = COALESCE(#{bank.bankCode}, '')
+                      AND COALESCE(a.bank_number, '') = COALESCE(#{bank.bankNumber}, '')
+                  )
+              )
+        )
+    </select>
+
+    <!-- 按乐观锁旧版本号显式执行逻辑删除，避免并发删除或脏版本覆盖 -->
+    <update id="logicDelete">
+        UPDATE partner_bank
+        SET deleted = 1,
+            version = version + 1,
+            update_by = #{updateBy},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND deleted = 0
+          AND version = #{expectedVersion}
+    </update>
+
+</mapper>

@@ -24,10 +24,18 @@ public interface FileDao extends BaseMapper<FileEntity> {
     /**
      * 文件key单个查询
      *
-     * @param fileKey
-     * @return
+     * @param fileKey 文件对象键
+     * @return 文件视图对象
      */
     FileVO getByFileKey(@Param("fileKey") String fileKey);
+
+    /**
+     * 按文件主键锁定未删除的文件记录，用于并发绑定前串行化临时文件归属检查。
+     *
+     * @param fileId 公共文件主键标识
+     * @return 已锁定的有效文件实体；不存在或已删除时返回 {@code null}
+     */
+    FileEntity selectByIdForUpdate(@Param("fileId") Long fileId);
 
 
     /**

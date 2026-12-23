@@ -385,15 +385,32 @@ public class DataChangeLogServiceImpl extends ServiceImpl<DataChangeLogDao, Data
         return queryDetail(id, false);
     }
 
+    /**
+     * 查询单条数据变更日志详情，隔离受业务权限保护的往来单位档案日志。
+     *
+     * 执行流程：步骤一 -> 按主键读取日志实体并检查存在性与业务隔离边界 ->
+     * 步骤二 -> 转换为视图对象 -> 步骤三 -> 根据 includeRaw 控制清空或二次脱敏原始快照后返回。
+     *
+     * @param id 日志记录主键标识
+     * @param includeRaw 是否允许返回脱敏后的变更前后原始快照
+     * @return 数据变更日志详情视图
+     */
     @Override
     public DataChangeLogVO queryDetail(Long id, boolean includeRaw) {
+        // 按主键读取数据变更日志原始记录，用于存在性与业务隔离核验
         DataChangeLogEntity entity = super.baseMapper.selectById(id);
-        DataChangeLogVO result = entity == null ? null : BeanUtil.copy(entity, DataChangeLogVO.class);
-        if (result == null) {
+        // 往来单位档案日志受身份与字段权限隔离，禁止通过通用日志详情入口读取
+        boolean isolatedPartnerLog = entity != null
+                && (DataChangeLogBusinessTypeEnum.PARTNER_FACTORY.equalsValue(entity.getBusinessType())
+                || DataChangeLogBusinessTypeEnum.PARTNER_SUPPLIER.equalsValue(entity.getBusinessType()));
+        if (entity == null || isolatedPartnerLog) {
+            // 不区分不存在与受隔离日志，避免通过错误码探测档案日志存在性
             BusinessException exception = new BusinessException(UserErrorCode.DATA_NOT_EXIST);
-            log.error("#数据变更日志 - #查询详情目标不存在, #id: {}", id, exception);
+            log.error("数据变更日志 - 查询详情目标不存在或受业务隔离, id: {}", id, exception);
             throw exception;
         }
+        // 复制为对外展示视图对象
+        DataChangeLogVO result = BeanUtil.copy(entity, DataChangeLogVO.class);
         if (!includeRaw) {
             result.setBeforeData(null);
             result.setAfterData(null);

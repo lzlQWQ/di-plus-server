@@ -41,6 +41,8 @@
         SELECT <include refid="dataChangeLogColumns"/> FROM data_change_log
         <where>
             deleted = 0
+            <!-- 往来单位档案变更日志受业务身份与字段权限隔离，禁止经通用日志列表与导出读取 -->
+            AND business_type NOT IN (4, 5)
             <if test="query.businessType != null">
                 AND business_type = #{query.businessType}
             </if>
@@ -77,5 +79,41 @@
     <select id="queryExport" resultMap="dataChangeLogVoMap">
         <include refid="filteredLogs"/>
         LIMIT 10001
+    </select>
+
+    <!-- 按固定业务类型与目标档案主键仅查询受控摘要，不返回结构化差异及原始快照 -->
+    <select id="queryByTarget" resultType="com.diluxue.diplus.base.module.support.datachangelog.domain.vo.DataChangeLogVO">
+        SELECT id, target_data_id, business_type, change_action, source_type,
+               occur_time, operation, change_summary,
+               operator_user_id, operator_user_type, operator_user_name,
+               create_time
+        FROM data_change_log
+        <where>
+            deleted = 0
+            AND business_type = #{query.businessType}
+            AND target_data_id = #{query.targetDataId}
+            <if test="query.keywords != null and query.keywords != ''">
+                AND (INSTR(change_summary, #{query.keywords}) &gt; 0 OR INSTR(operation, #{query.keywords}) &gt; 0)
+            </if>
+            <if test="query.operatorUserId != null">
+                AND operator_user_id = #{query.operatorUserId}
+            </if>
+            <if test="query.operatorUserName != null and query.operatorUserName != ''">
+                AND INSTR(operator_user_name, #{query.operatorUserName}) &gt; 0
+            </if>
+            <if test="query.changeAction != null">
+                AND change_action = #{query.changeAction}
+            </if>
+            <if test="query.sourceType != null">
+                AND source_type = #{query.sourceType}
+            </if>
+            <if test="query.startDate != null">
+                AND ((occur_time &gt;= #{query.startDate}) OR (occur_time IS NULL AND create_time &gt;= #{query.startDate}))
+            </if>
+            <if test="query.endDate != null">
+                AND ((occur_time &lt; DATE_ADD(#{query.endDate}, INTERVAL 1 DAY)) OR (occur_time IS NULL AND create_time &lt; DATE_ADD(#{query.endDate}, INTERVAL 1 DAY)))
+            </if>
+        </where>
+        ORDER BY COALESCE(occur_time, create_time) DESC, id DESC
     </select>
 </mapper>

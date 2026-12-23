@@ -1,0 +1,255 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.partner.archive.dao.PartnerArchiveDao">
+
+    <!-- 往来单位档案基础结果映射：仅显式绑定 Long 数组共享 TypeHandler 与带数字后缀列，不在 XML 映射 other_contacts 泛型列表 -->
+    <resultMap id="partnerArchiveBaseMap"
+               type="com.diluxue.diplus.boot.module.business.partner.archive.domain.entity.PartnerArchiveEntity"
+               autoMapping="true">
+        <id column="id" property="id"/>
+        <result column="bank_name_1" property="bankName1"/>
+        <result column="bank_account_1" property="bankAccount1"/>
+        <result column="bank_account_2" property="bankAccount2"/>
+        <result column="image_file_id_1" property="imageFileId1"/>
+        <result column="image_file_id_2" property="imageFileId2"/>
+        <result column="image_file_id_3" property="imageFileId3"/>
+        <result column="extend_str1" property="extendStr1"/>
+        <result column="extend_str2" property="extendStr2"/>
+        <result column="extend_str3" property="extendStr3"/>
+        <result column="order_company_ids" property="orderCompanyIds"
+                typeHandler="com.diluxue.diplus.base.common.json.typehandler.LongJsonListTypeHandler"/>
+        <result column="pc_role_ids" property="pcRoleIds"
+                typeHandler="com.diluxue.diplus.base.common.json.typehandler.LongJsonListTypeHandler"/>
+        <result column="mobile_role_ids" property="mobileRoleIds"
+                typeHandler="com.diluxue.diplus.base.common.json.typehandler.LongJsonListTypeHandler"/>
+    </resultMap>
+
+    <!-- 走 idx_list (archive_type, deleted, status, create_time) 锁住同身份有效范围及插入间隙，供名称与启用简称查重 -->
+    <select id="lockIdentityRange" resultMap="partnerArchiveBaseMap">
+        SELECT id, archive_type, code, name, short_name, status, version
+        FROM partner_archive
+        WHERE archive_type = #{archiveType}
+          AND deleted = 0
+        ORDER BY id ASC
+        FOR UPDATE
+    </select>
+
+    <!-- 按可信身份锁住单条有效主档记录；other_contacts 不在此 XML 映射，交由实体 autoResultMap 在同持锁事务下当前读补齐 -->
+    <select id="selectForUpdate" resultMap="partnerArchiveBaseMap">
+        SELECT id, archive_type, code, external_code, erp_id, erp_subsidiary_id,
+               source_tenant_id, source_id, name, short_name, email,
+               contact_name, contact_phone, contact_email, contact_position, contact_remark,
+               address, other_address, wechat, qq, credit_code, fax,
+               payee, pay_type_name, pay_type_id, discount_rate,
+               bank_name_1, bank_account_1, bank_account_2,
+               invoice_type_id, invoice_tax, alipay_account,
+               covenant_id, country_id, trade, pay_tax_type, vat_reg_number,
+               is_invoice, currency_id, currency_name, tax_rate, exchange_rate,
+               order_company_ids, image_file_id_1, image_file_id_2, image_file_id_3,
+               pc_role_ids, mobile_role_ids,
+               extend_str1, extend_str2, extend_str3, remark,
+               status, active_code, version, deleted,
+               create_by, create_time, update_by, update_time
+        FROM partner_archive
+        WHERE archive_type = #{archiveType}
+          AND id = #{id}
+          AND deleted = 0
+        FOR UPDATE
+    </select>
+
+    <!-- 挂靠分类与分类删除共用 partner_category 行锁，按主键升序避免死锁 -->
+    <select id="lockValidCategoryIds" resultType="java.lang.Long">
+        SELECT id
+        FROM partner_category
+        WHERE category_type = #{categoryType}
+          AND deleted = 0
+          AND id IN
+        <foreach collection="categoryIds" item="categoryId" open="(" separator="," close=")">
+            #{categoryId}
+        </foreach>
+        ORDER BY id ASC
+        FOR UPDATE
+    </select>
+
+    <!-- 显式包含已逻辑删除的分类关系行，供档案重选已移除分类时按原键恢复，避免 uk_archive_category 冲突 -->
+    <select id="selectAllCategoriesForUpdate"
+            resultType="com.diluxue.diplus.boot.module.business.partner.archive.domain.entity.PartnerArchiveCategoryEntity">
+        SELECT id, archive_id, category_id, sort_order, version, deleted,
+               create_by, create_time, update_by, update_time
+        FROM partner_archive_category
+        WHERE archive_id = #{archiveId}
+        ORDER BY id ASC
+        FOR UPDATE
+    </select>
+
+    <!-- 显式恢复已逻辑删除的分类关系行并按旧版本号推进乐观锁 -->
+    <update id="restoreArchiveCategory">
+        UPDATE partner_archive_category
+        SET deleted = 0,
+            sort_order = #{sortOrder},
+            version = version + 1,
+            update_by = #{updateBy},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND deleted = 1
+          AND version = #{expectedVersion}
+    </update>
+
+    <!-- 仅关联关系变化时按旧版本号推进有效主档版本号，防止并发丢失更新 -->
+    <update id="bumpVersion">
+        UPDATE partner_archive
+        SET version = version + 1,
+            update_by = #{updateBy},
+            update_time = #{updateTime}
+        WHERE archive_type = #{archiveType}
+          AND id = #{id}
+          AND deleted = 0
+          AND version = #{expectedVersion}
+    </update>
+
+    <!-- 反查有效引用目标文件的全部往来单位档案（覆盖三张基本图片、供应商主附件及有效供应商附件行） -->
+    <select id="findFileOwners" resultMap="partnerArchiveBaseMap">
+        SELECT a.id, a.archive_type, a.image_file_id_1, a.image_file_id_2, a.image_file_id_3
+        FROM partner_archive a
+        WHERE a.deleted = 0
+          AND (
+              a.image_file_id_1 = #{fileId}
+              OR a.image_file_id_2 = #{fileId}
+              OR a.image_file_id_3 = #{fileId}
+              OR (
+                  a.archive_type = 1
+                  AND EXISTS (
+                      SELECT 1
+                      FROM partner_supplier s
+                      WHERE s.id = a.id
+                        AND s.deleted = 0
+                        AND s.attachment_file_id = #{fileId}
+                  )
+              )
+              OR (
+                  a.archive_type = 1
+                  AND EXISTS (
+                      SELECT 1
+                      FROM partner_attachment att
+                      WHERE att.supplier_id = a.id
+                        AND att.deleted = 0
+                        AND att.file_type = 2
+                        AND att.agreement_id IS NULL
+                        AND att.change_id IS NULL
+                        AND att.file_id = #{fileId}
+                  )
+              )
+          )
+    </select>
+
+    <!-- 反查将目标文件作为主附件的有效供应商档案主键 -->
+    <select id="findSupplierMainAttachmentOwners" resultType="java.lang.Long">
+        SELECT s.id
+        FROM partner_supplier s
+        INNER JOIN partner_archive a
+                ON a.id = s.id
+               AND a.deleted = 0
+               AND a.archive_type = 1
+        WHERE s.deleted = 0
+          AND s.attachment_file_id = #{fileId}
+    </select>
+
+    <!-- 反查在附件列表有效引用目标文件的供应商档案主键（仅限供应商归属，排除协议及变更单附件） -->
+    <select id="findSupplierAttachmentListOwners" resultType="java.lang.Long">
+        SELECT DISTINCT att.supplier_id
+        FROM partner_attachment att
+        INNER JOIN partner_archive a
+                ON a.id = att.supplier_id
+               AND a.deleted = 0
+               AND a.archive_type = 1
+        WHERE att.deleted = 0
+          AND att.file_type = 2
+          AND att.supplier_id IS NOT NULL
+          AND att.agreement_id IS NULL
+          AND att.change_id IS NULL
+          AND att.file_id = #{fileId}
+    </select>
+
+    <!-- 检查目标档案是否存在对侧身份的有效扩展记录（供应商查加工厂表，加工厂查供应商表） -->
+    <select id="existsOppositeExtension" resultType="boolean">
+        <choose>
+            <when test="archiveType == 1">
+                SELECT CASE
+                    WHEN EXISTS (
+                        SELECT 1
+                        FROM partner_factory
+                        WHERE id = #{id}
+                          AND deleted = 0
+                    )
+                    THEN 1
+                    ELSE 0
+                END
+            </when>
+            <when test="archiveType == 2">
+                SELECT CASE
+                    WHEN EXISTS (
+                        SELECT 1
+                        FROM partner_supplier
+                        WHERE id = #{id}
+                          AND deleted = 0
+                    )
+                    THEN 1
+                    ELSE 0
+                END
+            </when>
+            <otherwise>
+                SELECT 0
+            </otherwise>
+        </choose>
+    </select>
+
+    <!-- 按可信身份锁定本侧有效扩展记录并返回乐观锁版本号（供应商锁 partner_supplier，加工厂锁 partner_factory） -->
+    <select id="selectExtensionVersionForUpdate" resultType="java.lang.Integer">
+        <choose>
+            <when test="archiveType == 1">
+                SELECT version
+                FROM partner_supplier
+                WHERE id = #{id}
+                  AND deleted = 0
+                FOR UPDATE
+            </when>
+            <when test="archiveType == 2">
+                SELECT version
+                FROM partner_factory
+                WHERE id = #{id}
+                  AND deleted = 0
+                FOR UPDATE
+            </when>
+            <otherwise>
+                SELECT NULL
+                WHERE 1 = 0
+            </otherwise>
+        </choose>
+    </select>
+
+    <!-- 检查文件是否曾被任意档案、供应商或附件记录引用（显式不限 deleted，用于区分未绑定临时文件与历史已删绑定文件） -->
+    <select id="hasAnyFileBinding" resultType="boolean">
+        SELECT CASE
+            WHEN EXISTS (
+                SELECT 1
+                FROM partner_archive
+                WHERE image_file_id_1 = #{fileId}
+                   OR image_file_id_2 = #{fileId}
+                   OR image_file_id_3 = #{fileId}
+            )
+            OR EXISTS (
+                SELECT 1
+                FROM partner_supplier
+                WHERE attachment_file_id = #{fileId}
+            )
+            OR EXISTS (
+                SELECT 1
+                FROM partner_attachment
+                WHERE file_id = #{fileId}
+            )
+            THEN 1
+            ELSE 0
+        END
+    </select>
+
+</mapper>

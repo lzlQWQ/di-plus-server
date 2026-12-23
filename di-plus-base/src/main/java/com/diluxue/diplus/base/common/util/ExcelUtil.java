@@ -3,6 +3,8 @@ package com.diluxue.diplus.base.common.util;
 import cn.idev.excel.FastExcel;
 import cn.idev.excel.ExcelWriter;
 import cn.idev.excel.annotation.ExcelProperty;
+import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.module.support.excelimport.domain.bo.ExcelImportTemplateColumnBO;
 import org.apache.poi.ss.usermodel.Cell;
@@ -299,6 +301,88 @@ public final class ExcelUtil {
                 .autoCloseStream(Boolean.FALSE)
                 .sheet(sheetName)
                 .doWrite(data);
+    }
+
+    /**
+     * 按请求列序执行受控单 sheet 导出，文件基础名兼作页签名；开流前强制复核会话并校验受控模型与列权限。
+     *
+     * <p>执行流程：步骤一 -> 检查生效的字段权限注册表与受控导出模型，未登记时先复核会话并抛出参数错误 ->
+     * 步骤二 -> 调用 FieldAccess.prepareExport 按有序 columnKeys 执行会话复核、列校验与权限裁剪 ->
+     * 步骤三 -> 由文件名提取合法页签名并设置下载响应头 ->
+     * 步骤四 -> 应用统一系统样式、自适应列宽与首行自动筛选写出可见列数据。</p>
+     *
+     * @param response   HTTP 响应对象
+     * @param fileName   下载文件名（去除扩展名后的基础名兼作工作表页签名）
+     * @param head       已登记字段权限的导出表头模型类型
+     * @param data       待导出业务数据集合
+     * @param columnKeys 请求指定的有序导出列属性键列表
+     * @throws IOException 写入响应流失败时抛出
+     */
+    public static void exportExcel(HttpServletResponse response, String fileName,
+                                   Class<?> head, Collection<?> data, List<String> columnKeys) throws IOException {
+        // 动态列导出必须绑定已登记的受控导出模型，禁止绕过字段权限直接按客户端列序导出。
+        FieldAccess access = FieldAccess.current();
+        if (access == null || head == null || !access.isRegistered(head)) {
+            // 即使模型未登记也先复核当前会话，防止失效会话探测模型状态。
+            RequestUtil.verifyCurrentSession();
+            String headName = head == null ? "null" : head.getName();
+            BusinessException exception = new BusinessException(UserErrorCode.PARAM_ERROR, "导出表头未登记字段权限");
+            log.error("Excel动态列导出 - 表头未登记受控模型, headType: {}", headName, exception);
+            throw exception;
+        }
+        // 按请求列序执行会话复核、未知/重复列拦截、字段权限裁剪与空数据校验。
+        FieldAccess.FilteredExport filtered = access.prepareExport(head, data, columnKeys);
+        // 文件基础名兼作页签名，过滤非法字符并限制 Excel 页签名长度上限。
+        String sheetName = resolveSheetName(fileName);
+        // 仅在全部受控校验通过后设置下载响应头，避免业务异常被前端保存为损坏文件。
+        ResponseUtil.setDownloadFileHeader(response, fileName, null);
+        // 筛选区严格匹配裁剪后的实际可见列数与数据行数。
+        int visibleColumnCount = filtered.heads().size();
+        int rowCount = filtered.rows().size();
+        FastExcel.write(response.getOutputStream())
+                .head(filtered.heads())
+                .autoCloseStream(false)
+                .registerWriteHandler(createSystemStyleStrategy())
+                .registerWriteHandler(new SystemAutoWidthHandler())
+                .registerWriteHandler(createAutoFilterSheetHandler(visibleColumnCount, rowCount))
+                .sheet(sheetName)
+                .doWrite(filtered.rows());
+    }
+
+    /**
+     * 从导出文件名提取符合 Excel 规范的工作表页签名。
+     *
+     * <p>执行流程：步骤一 -> 文件名为空时返回默认页签名 ->
+     * 步骤二 -> 剥离路径段与扩展名，清除 Excel 非法字符 ->
+     * 步骤三 -> 超出 31 字符上限时截断，结果为空时回退默认页签名。</p>
+     *
+     * @param fileName 导出文件名
+     * @return 合法的工作表页签名
+     */
+    private static String resolveSheetName(String fileName) {
+        // 默认工作表名称，供文件名缺失或清洗后为空时回退。
+        final String defaultSheetName = "导出数据";
+        // Excel 工作表名称允许的最大字符长度。
+        final int maxSheetNameLength = 31;
+        if (fileName == null || fileName.isBlank()) {
+            return defaultSheetName;
+        }
+        // 仅保留文件名末段并去掉最后一个点号起的扩展名。
+        String baseName = fileName.trim().replace('\\', '/');
+        int slashIndex = baseName.lastIndexOf('/');
+        if (slashIndex >= 0) {
+            baseName = baseName.substring(slashIndex + 1);
+        }
+        int dotIndex = baseName.lastIndexOf('.');
+        if (dotIndex > 0) {
+            baseName = baseName.substring(0, dotIndex);
+        }
+        // 移除 Excel 工作表名称禁止的 7 个特殊字符，并去除首尾空白。
+        String sanitized = baseName.replaceAll("[:\\\\/?*\\[\\]]", "").trim();
+        if (sanitized.isEmpty()) {
+            return defaultSheetName;
+        }
+        return sanitized.length() > maxSheetNameLength ? sanitized.substring(0, maxSheetNameLength) : sanitized;
     }
 
     /**

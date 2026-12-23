@@ -19,7 +19,24 @@
         from dict_data
                  left join dict on dict_data.dict_id = dict.id and dict.deleted = 0
         where dict_data.deleted = 0
+          and not exists (
+              select 1
+              from dict d_iso
+              where d_iso.id = dict_data.dict_id
+                and d_iso.dict_code = 'partner_factory_type'
+          )
         order by dict_data.sort_order desc
+    </select>
+
+    <select id="lockItem"
+            resultType="com.diluxue.diplus.base.module.support.dict.domain.entity.DictDataEntity">
+        select id, dict_id, data_value, data_label, data_style, remark, sort_order,
+               disabled_flag, deleted, create_by, create_time, update_by, update_time
+        from dict_data
+        where dict_id = #{dictId}
+          and id = #{id}
+          and deleted = 0
+        for update
     </select>
 
 

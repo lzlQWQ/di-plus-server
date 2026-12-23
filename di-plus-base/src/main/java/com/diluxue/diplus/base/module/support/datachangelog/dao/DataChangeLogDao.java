@@ -45,4 +45,13 @@ public interface DataChangeLogDao extends BaseMapper<DataChangeLogEntity> {
      * @return 导出候选数据变更日志视图列表
      */
     List<DataChangeLogVO> queryExport(@Param("query") DataChangeLogQueryDTO queryDTO);
+
+    /**
+     * 按可信业务类型与目标数据主键分页查询受控操作摘要，不读取字段差异及原始前后快照。
+     *
+     * @param page 分页参数对象
+     * @param queryDTO 业务服务覆盖目标业务类型与主键后的查询条件
+     * @return 仅含受控摘要列的日志视图列表
+     */
+    List<DataChangeLogVO> queryByTarget(Page<?> page, @Param("query") DataChangeLogQueryDTO queryDTO);
 }

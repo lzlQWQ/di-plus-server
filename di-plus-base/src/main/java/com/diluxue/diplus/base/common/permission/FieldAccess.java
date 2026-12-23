@@ -621,6 +621,90 @@ public class FieldAccess {
                 visibleColumns.add(column);
             }
         }
+        // 统一执行可见列非空、数据非空校验及表头行数据提取。
+        return buildFilteredExport(headType, visibleColumns, data);
+    }
+
+    /**
+     * 针对已登记的导出模型类型，按请求给定的有序业务列键执行会话复核、未知或重复列拦截、
+     * 可见列裁剪与空数据校验，按请求列顺序返回过滤后的表头和行数据。
+     *
+     * <p>执行流程：步骤一 -> 检查导出表头类型是否已登记，未登记直接返回 null ->
+     * 步骤二 -> 若未指定列键集合则委托默认列序导出 ->
+     * 步骤三 -> 调用 RequestUtil.verifyCurrentSession 复核当前会话 ->
+     * 步骤四 -> 逐个校验列键非空、存在于已登记导出模型且不重复，并按当前请求查看权筛选可见列 ->
+     * 步骤五 -> 校验可见列与数据均非空后，严格按请求列顺序提取表头与单元格值返回。</p>
+     *
+     * @param headType   导出表头模型类型
+     * @param data       待导出的业务数据集合
+     * @param columnKeys 请求指定的有序导出列属性键列表；传 {@code null} 时沿用模型默认列序
+     * @return 已登记类型的过滤后导出数据；未登记类型返回 {@code null}
+     */
+    public FilteredExport prepareExport(Class<?> headType, Collection<?> data, List<String> columnKeys) {
+        if (headType == null) {
+            return null;
+        }
+        // 未在注册表中登记的导出模型不受字段权限影响，返回 null 交由调用方决策。
+        TypeMetadata metadata = typeMetadataMap.get(headType);
+        if (metadata == null) {
+            return null;
+        }
+        // 未指定动态列集合时复用默认有序导出列逻辑。
+        if (columnKeys == null) {
+            return prepareExport(headType, data);
+        }
+        // 动态列受控导出在设置下载头与写流前必须先复核当前会话有效性。
+        RequestUtil.verifyCurrentSession();
+
+        // 构建当前导出模型的属性名与 JSON 主名到导出列的只读索引，供逐列精确匹配。
+        Map<String, ExportColumn> columnByKey = new LinkedHashMap<>(metadata.exportColumns().size() * 2);
+        for (ExportColumn column : metadata.exportColumns()) {
+            PropertyBinding binding = column.binding();
+            columnByKey.put(binding.fieldName(), column);
+            columnByKey.putIfAbsent(binding.primaryJsonName(), column);
+        }
+
+        // 记录已出现的模型属性名，防止同一列通过原名或 JSON 主名重复提交。
+        Set<String> seenProperties = new HashSet<>(columnKeys.size());
+        // 按请求列顺序收集通过当前查看权限校验的导出列。
+        List<ExportColumn> visibleColumns = new ArrayList<>(columnKeys.size());
+        for (String columnKey : columnKeys) {
+            // 拒绝空白列键与未在导出模型登记的未知列键。
+            ExportColumn column = columnKey == null || columnKey.isBlank() ? null : columnByKey.get(columnKey);
+            if (column == null) {
+                BusinessException exception = new BusinessException(UserErrorCode.PARAM_ERROR, "存在无效的导出列：" + columnKey);
+                log.error("字段权限 - 动态导出包含未知列, headType: {}", headType.getName(), exception);
+                throw exception;
+            }
+            PropertyBinding binding = column.binding();
+            // 拒绝同一导出列在列序参数中重复出现。
+            if (!seenProperties.add(binding.fieldName())) {
+                BusinessException exception = new BusinessException(UserErrorCode.PARAM_ERROR, "导出列不能重复：" + columnKey);
+                log.error("字段权限 - 动态导出包含重复列, headType: {}", headType.getName(), exception);
+                throw exception;
+            }
+            // 受控列逐项调用 canView 裁剪无查看权的列，保留客户端请求的相对列顺序。
+            if (binding.isPlain() || canView(binding.resourceCode(), binding.fieldCode())) {
+                visibleColumns.add(column);
+            }
+        }
+        // 按最终可见列顺序构造导出表头与行数据，零可见列或空数据均中止导出。
+        return buildFilteredExport(headType, visibleColumns, data);
+    }
+
+    /**
+     * 基于已筛选的有序可见导出列构造表头和行单元格集合，并拦截零可见列与空数据场景。
+     *
+     * <p>执行流程：步骤一 -> 校验可见列非空，为空抛出 30005 无权异常 ->
+     * 步骤二 -> 校验导出数据非空，为空抛出 30002 无数据异常 ->
+     * 步骤三 -> 按可见列顺序组装表头列表与逐行单元格列表并返回。</p>
+     *
+     * @param headType       导出表头模型类型，仅用于错误日志定位
+     * @param visibleColumns 已按权限裁剪并排序的可见导出列
+     * @param data           待导出业务数据集合
+     * @return 过滤后的导出表头与行数据载体
+     */
+    private FilteredExport buildFilteredExport(Class<?> headType, List<ExportColumn> visibleColumns, Collection<?> data) {
         if (visibleColumns.isEmpty()) {
             // 零可见列时直接拒绝导出，不设置下载头也不写文件流。
             BusinessException exception = new BusinessException(UserErrorCode.NO_PERMISSION, "当前账号没有可导出的字段权限");

@@ -27,6 +27,8 @@
         FROM file
         <where>
             <include refid="publicFileCondition"/>
+            <!-- 排除往来单位档案私有目录（folder_type = 13），防止通用文件分页列表越权暴露 -->
+            AND file.folder_type != 13
             <!-- 文件夹类型 -->
             <if test="queryDTO.folderType != null">
                 AND file.folder_type = #{queryDTO.folderType}
@@ -76,6 +78,16 @@
         FROM file
         WHERE <include refid="publicFileCondition"/>
           AND file.file_key = #{fileKey}
+    </select>
+
+    <!-- 按文件主键锁定未删除文件记录，用于并发绑定前串行化临时文件归属检查 -->
+    <select id="selectByIdForUpdate" resultType="com.diluxue.diplus.base.module.support.file.domain.entity.FileEntity">
+        SELECT id, folder_type, business_id, file_name, file_size, file_key, file_type,
+               creator_user_type, creator_name, deleted, create_by, create_time, update_by, update_time
+        FROM file
+        WHERE <include refid="publicFileCondition"/>
+          AND file.id = #{fileId}
+        FOR UPDATE
     </select>
 
     <select id="selectByFileKeyList" resultType="com.diluxue.diplus.base.module.support.file.domain.vo.FileVO">

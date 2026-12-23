@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.partner.account.dao.PartnerAccountDao">
+
+    <!-- 按所属档案与主键升序锁定有效收款账户行，确保跨档越界在锁后立即暴露且无死锁风险 -->
+    <select id="lockRows"
+            resultType="com.diluxue.diplus.boot.module.business.partner.account.domain.entity.PartnerAccountEntity">
+        SELECT id, archive_id, payee, bank_id, bank_name, bank_code, bank_number,
+               bank_account, account_type, status, taxpayer_number, address, phone,
+               swift_code, remark, erp_id, source_tenant_id, source_id, external_sync,
+               version, deleted, create_by, create_time, update_by, update_time
+        FROM partner_account
+        WHERE archive_id = #{archiveId}
+          AND deleted = 0
+          AND id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">
+            #{id}
+        </foreach>
+        ORDER BY id ASC
+        FOR UPDATE
+    </select>
+
+    <!-- 按归属档案、旧版本号与非外部同步条件显式执行逻辑删除，并递增版本号 -->
+    <update id="logicDelete">
+        UPDATE partner_account
+        SET deleted = 1,
+            version = version + 1,
+            update_by = #{updateBy},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND archive_id = #{archiveId}
+          AND deleted = 0
+          AND external_sync = 0
+          AND version = #{expectedVersion}
+    </update>
+
+    <!-- 按前置状态、旧版本号与非外部同步条件执行严格状态流转（仅允许 0->1 或 1->0） -->
+    <update id="updateStatus">
+        UPDATE partner_account
+        SET status = #{target.status},
+            version = version + 1,
+            update_by = #{target.updateBy},
+            update_time = #{target.updateTime}
+        WHERE id = #{target.id}
+          AND archive_id = #{target.archiveId}
+          AND deleted = 0
+          AND external_sync = 0
+          AND status = #{expectedStatus}
+          AND version = #{expectedVersion}
+    </update>
+
+</mapper>

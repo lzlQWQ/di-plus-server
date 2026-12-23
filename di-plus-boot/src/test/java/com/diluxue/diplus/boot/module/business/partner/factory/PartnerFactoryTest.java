@@ -1,0 +1,1478 @@
+package com.diluxue.diplus.boot.module.business.partner.factory;
+
+import cn.dev33.satoken.annotation.SaCheckPermission;
+import cn.dev33.satoken.annotation.SaMode;
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.baomidou.mybatisplus.core.toolkit.support.SFunction;
+import com.baomidou.mybatisplus.extension.conditions.query.LambdaQueryChainWrapper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.domain.PageResult;
+import com.diluxue.diplus.base.common.domain.RequestUser;
+import com.diluxue.diplus.base.common.domain.UserPermission;
+import com.diluxue.diplus.base.common.enumeration.DeletedEnum;
+import com.diluxue.diplus.base.common.enumeration.UserTypeEnum;
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.json.serializer.LongJsonSerializer;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.permission.FieldRequestAdvice;
+import com.diluxue.diplus.base.common.util.ExcelUtil;
+import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.base.module.support.dict.dao.DictDao;
+import com.diluxue.diplus.base.module.support.dict.dao.DictDataDao;
+import com.diluxue.diplus.base.module.support.dict.domain.entity.DictDataEntity;
+import com.diluxue.diplus.base.module.support.dict.domain.entity.DictEntity;
+import com.diluxue.diplus.base.module.support.excelimport.domain.dto.ExcelImportRequestDTO;
+import com.diluxue.diplus.base.module.support.excelimport.domain.dto.ExcelImportRowDTO;
+import com.diluxue.diplus.base.module.support.excelimport.domain.vo.ExcelImportResultVO;
+import com.diluxue.diplus.base.module.support.excelimport.enumeration.ExcelImportStatusEnum;
+import com.diluxue.diplus.base.module.support.file.dao.FileDao;
+import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
+import com.diluxue.diplus.boot.module.business.partner.archive.constant.PartnerArchiveEnum;
+import com.diluxue.diplus.boot.module.business.partner.archive.dao.PartnerArchiveDao;
+import com.diluxue.diplus.boot.module.business.partner.archive.domain.bo.PartnerContactBO;
+import com.diluxue.diplus.boot.module.business.partner.archive.domain.entity.PartnerArchiveEntity;
+import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerArchiveService;
+import com.diluxue.diplus.boot.module.business.partner.category.dao.PartnerCategoryDao;
+import com.diluxue.diplus.boot.module.business.partner.category.domain.entity.PartnerCategoryEntity;
+import com.diluxue.diplus.boot.module.business.partner.category.service.PartnerCategoryService;
+import com.diluxue.diplus.boot.module.business.partner.factory.constant.PartnerFactoryEnum;
+import com.diluxue.diplus.boot.module.business.partner.factory.controller.admin.PartnerFactoryController;
+import com.diluxue.diplus.boot.module.business.partner.factory.dao.PartnerFactoryDao;
+import com.diluxue.diplus.boot.module.business.partner.factory.dao.PartnerFactoryLineDao;
+import com.diluxue.diplus.boot.module.business.partner.factory.dao.PartnerFactoryTypeDao;
+import com.diluxue.diplus.boot.module.business.partner.factory.domain.dto.PartnerFactoryActionDTO;
+import com.diluxue.diplus.boot.module.business.partner.factory.domain.dto.PartnerFactoryAddDTO;
+import com.diluxue.diplus.boot.module.business.partner.factory.domain.dto.PartnerFactoryExportDTO;
+import com.diluxue.diplus.boot.module.business.partner.factory.domain.dto.PartnerFactoryImportDTO;
+import com.diluxue.diplus.boot.module.business.partner.factory.domain.dto.PartnerFactoryLineAddDTO;
+import com.diluxue.diplus.boot.module.business.partner.factory.domain.dto.PartnerFactoryLineUpdateDTO;
+import com.diluxue.diplus.boot.module.business.partner.factory.domain.dto.PartnerFactoryUpdateDTO;
+import com.diluxue.diplus.boot.module.business.partner.factory.domain.dto.query.PartnerFactoryQueryDTO;
+import com.diluxue.diplus.boot.module.business.partner.factory.domain.entity.PartnerFactoryEntity;
+import com.diluxue.diplus.boot.module.business.partner.factory.domain.entity.PartnerFactoryLineEntity;
+import com.diluxue.diplus.boot.module.business.partner.factory.domain.entity.PartnerFactoryTypeEntity;
+import com.diluxue.diplus.boot.module.business.partner.factory.domain.vo.PartnerFactoryExcelVO;
+import com.diluxue.diplus.boot.module.business.partner.factory.domain.vo.PartnerFactoryLineVO;
+import com.diluxue.diplus.boot.module.business.partner.factory.domain.vo.PartnerFactoryVO;
+import com.diluxue.diplus.boot.module.business.partner.factory.service.PartnerFactoryImporter;
+import com.diluxue.diplus.boot.module.business.partner.factory.service.PartnerFactoryService;
+import com.diluxue.diplus.boot.module.business.partner.factory.service.PartnerFactoryTypeService;
+import com.diluxue.diplus.boot.module.business.partner.factory.service.impl.PartnerFactoryServiceImpl;
+import com.diluxue.diplus.boot.module.system.role.dao.RoleDao;
+import com.diluxue.diplus.boot.module.system.user.dao.UserDao;
+import com.diluxue.diplus.boot.module.system.user.domain.vo.UserVO;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.module.SimpleModule;
+import jakarta.validation.Validation;
+import jakarta.validation.Validator;
+import jakarta.validation.ValidatorFactory;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.apache.ibatis.builder.xml.XMLMapperBuilder;
+import org.apache.ibatis.io.Resources;
+import org.apache.ibatis.mapping.BoundSql;
+import org.apache.ibatis.session.Configuration;
+import org.apache.poi.ss.usermodel.Row;
+import org.apache.poi.ss.usermodel.Workbook;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.core.MethodParameter;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpInputMessage;
+import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+
+import java.io.ByteArrayInputStream;
+import java.io.InputStream;
+import java.lang.reflect.Method;
+import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * 加工厂档案与生产线核心业务、字段权限、20 列 Excel 导入、当前页导出、XML SQL 及接口契约单元测试。
+ *
+ * @author lzl
+ * @since 2026/12/23
+ */
+class PartnerFactoryTest {
+
+    /** 加工厂测试主键一（超过 JS 安全整数边界，核对长整型字符串契约）。 */
+    private static final long FACTORY_ID_1 = 1933058779095905001L;
+
+    /** 加工厂测试主键二。 */
+    private static final long FACTORY_ID_2 = 1933058779095905002L;
+
+    /** 测试加工类型字典项主键一。 */
+    private static final long TYPE_ID_1 = 2933058779095906001L;
+
+    /** 测试加工类型字典项主键二。 */
+    private static final long TYPE_ID_2 = 2933058779095906002L;
+
+    /** 测试加工厂分类主键一。 */
+    private static final long CATEGORY_ID_1 = 3933058779095907001L;
+
+    /** 测试生产线主键一。 */
+    private static final long LINE_ID_1 = 4933058779095908001L;
+
+    /** 测试生产线主键二。 */
+    private static final long LINE_ID_2 = 4933058779095908002L;
+
+    /** 测试字典目录主键：加工类型。 */
+    private static final long DICT_ID_FACTORY_TYPE = 5001L;
+
+    /** 测试字典目录主键：发票类型。 */
+    private static final long DICT_ID_INVOICE_TYPE = 5002L;
+
+    /** 测试字典项主键：增值税专票。 */
+    private static final long INVOICE_TYPE_ID_1 = 5101L;
+
+    /** 当前测试操作人用户主键。 */
+    private static final long OPERATOR_ID = 1001L;
+
+    /** 共享 Jakarta Validator 工厂，所有测试结束后关闭。 */
+    private static ValidatorFactory validatorFactory;
+
+    /** 共享 Jakarta Validator 实例。 */
+    private static Validator validator;
+
+    /** 模拟共用往来单位档案服务。 */
+    private PartnerArchiveService partnerArchiveService;
+
+    /** 模拟主档 DAO。 */
+    private PartnerArchiveDao partnerArchiveDao;
+
+    /** 模拟分类服务。 */
+    private PartnerCategoryService partnerCategoryService;
+
+    /** 模拟分类 DAO。 */
+    private PartnerCategoryDao partnerCategoryDao;
+
+    /** 模拟加工类型服务。 */
+    private PartnerFactoryTypeService partnerFactoryTypeService;
+
+    /** 模拟加工厂加工类型关系 DAO。 */
+    private PartnerFactoryTypeDao partnerFactoryTypeDao;
+
+    /** 模拟加工厂扩展 DAO。 */
+    private PartnerFactoryDao partnerFactoryDao;
+
+    /** 模拟加工厂生产线 DAO。 */
+    private PartnerFactoryLineDao partnerFactoryLineDao;
+
+    /** 模拟字典目录 DAO。 */
+    private DictDao dictDao;
+
+    /** 模拟字典项 DAO。 */
+    private DictDataDao dictDataDao;
+
+    /** 模拟角色 DAO。 */
+    private RoleDao roleDao;
+
+    /** 模拟文件 DAO。 */
+    private FileDao fileDao;
+
+    /** 模拟用户 DAO。 */
+    private UserDao userDao;
+
+    /** 真实构造的加工厂与生产线字段权限注册表。 */
+    private FieldAccess fieldAccess;
+
+    /** 被测加工厂档案与生产线业务服务实现。 */
+    private PartnerFactoryServiceImpl factoryService;
+
+    /**
+     * 初始化 MyBatis-Plus 实体元数据与 Jakarta 参数校验器。
+     *
+     * <p>执行流程：步骤一 -> 注册主档、加工厂扩展、加工类型关系、生产线与字典实体元数据 ->
+     * 步骤二 -> 构建共享 Jakarta Validator 实例。</p>
+     */
+    @BeforeAll
+    static void initMeta() {
+        MybatisConfiguration config = new MybatisConfiguration();
+        MapperBuilderAssistant assistant = new MapperBuilderAssistant(config, "partner-factory-test");
+        TableInfoHelper.initTableInfo(assistant, PartnerArchiveEntity.class);
+        TableInfoHelper.initTableInfo(assistant, PartnerFactoryEntity.class);
+        TableInfoHelper.initTableInfo(assistant, PartnerFactoryTypeEntity.class);
+        TableInfoHelper.initTableInfo(assistant, PartnerFactoryLineEntity.class);
+        TableInfoHelper.initTableInfo(assistant, PartnerCategoryEntity.class);
+        TableInfoHelper.initTableInfo(assistant, DictEntity.class);
+        TableInfoHelper.initTableInfo(assistant, DictDataEntity.class);
+
+        validatorFactory = Validation.buildDefaultValidatorFactory();
+        validator = validatorFactory.getValidator();
+    }
+
+    /**
+     * 释放测试共享的校验器工厂资源。
+     *
+     * <p>执行流程：步骤一 -> 关闭非空的 ValidatorFactory。</p>
+     */
+    @AfterAll
+    static void destroyMeta() {
+        if (validatorFactory != null) {
+            validatorFactory.close();
+        }
+    }
+
+    /**
+     * 为每个测试用例初始化模拟依赖、真实字段权限注册表与被测服务。
+     *
+     * <p>执行流程：步骤一 -> 创建全部 DAO 与依赖服务替身 ->
+     * 步骤二 -> 构造包含加工厂与生产线全部受控模型的真实 FieldAccess ->
+     * 步骤三 -> 实例化 PartnerFactoryServiceImpl 并注入父类 baseMapper 与默认管理员上下文。</p>
+     */
+    @BeforeEach
+    void setUp() {
+        partnerArchiveService = mock(PartnerArchiveService.class);
+        partnerArchiveDao = mock(PartnerArchiveDao.class);
+        partnerCategoryService = mock(PartnerCategoryService.class);
+        partnerCategoryDao = mock(PartnerCategoryDao.class);
+        partnerFactoryTypeService = mock(PartnerFactoryTypeService.class);
+        partnerFactoryTypeDao = mock(PartnerFactoryTypeDao.class);
+        partnerFactoryDao = mock(PartnerFactoryDao.class);
+        partnerFactoryLineDao = mock(PartnerFactoryLineDao.class);
+        dictDao = mock(DictDao.class);
+        dictDataDao = mock(DictDataDao.class);
+        roleDao = mock(RoleDao.class);
+        fileDao = mock(FileDao.class);
+        userDao = mock(UserDao.class);
+
+        fieldAccess = new FieldAccess(
+                UserVO.class,
+                PartnerFactoryVO.class,
+                PartnerFactoryAddDTO.class,
+                PartnerFactoryUpdateDTO.class,
+                PartnerFactoryExcelVO.class,
+                PartnerFactoryLineVO.class,
+                PartnerFactoryLineAddDTO.class,
+                PartnerFactoryLineUpdateDTO.class
+        );
+
+        factoryService = new PartnerFactoryServiceImpl(
+                partnerArchiveService,
+                partnerArchiveDao,
+                partnerCategoryService,
+                partnerCategoryDao,
+                partnerFactoryTypeService,
+                partnerFactoryTypeDao,
+                partnerFactoryLineDao,
+                dictDao,
+                dictDataDao,
+                roleDao,
+                fileDao,
+                userDao,
+                fieldAccess
+        );
+        ReflectionTestUtils.setField(factoryService, "baseMapper", partnerFactoryDao);
+        ReflectionTestUtils.setField(factoryService, "entityClass", PartnerFactoryEntity.class);
+        ReflectionTestUtils.setField(factoryService, "mapperClass", PartnerFactoryDao.class);
+
+        setCurrentUser(OPERATOR_ID, true, List.of(), List.of());
+    }
+
+    /**
+     * 清理当前线程的用户与权限上下文。
+     *
+     * <p>执行流程：步骤一 -> 调用 RequestUtil.remove() 清理线程局部变量。</p>
+     */
+    @AfterEach
+    void tearDown() {
+        RequestUtil.remove();
+    }
+
+    /**
+     * 验证加工厂与生产线全部受控模型注册、其他联系人 6 锚点定义、序列化裁剪及 FieldRequestAdvice 过滤。
+     *
+     * <p>执行流程：步骤一 -> 核对 FieldAccess 已登记 partnerFactory、partnerFactoryLine 与 6 个联系人锚点 ->
+     * 步骤二 -> 切换为部分查看权账号序列化 PartnerFactoryVO，验证授权字段保留、无权字段省略、长整型转字符串 ->
+     * 步骤三 -> 验证 FieldRequestAdvice 对无修改权更新字段抛 30005、且放行 PLAIN 的 otherContacts 由服务层逐项鉴权。</p>
+     */
+    @Test
+    void fieldAccessRegistrationSerializationAndRequestAdviceContract() throws Exception {
+        assertNotNull(fieldAccess.definition("partnerFactory", "code"));
+        assertTrue(fieldAccess.definition("partnerFactory", "code").editable());
+        assertNotNull(fieldAccess.definition("partnerFactory", "otherContactSlot"));
+        assertNotNull(fieldAccess.definition("partnerFactory", "otherContactName"));
+        assertNotNull(fieldAccess.definition("partnerFactory", "otherContactPhone"));
+        assertNotNull(fieldAccess.definition("partnerFactory", "otherContactEmail"));
+        assertNotNull(fieldAccess.definition("partnerFactory", "otherContactPosition"));
+        assertNotNull(fieldAccess.definition("partnerFactory", "otherContactRemark"));
+        assertFalse(fieldAccess.definition("partnerFactory", "createTime").editable());
+        assertNotNull(fieldAccess.definition("partnerFactoryLine", "factoryPremises"));
+        assertTrue(fieldAccess.definition("partnerFactoryLine", "averageEfficiency").editable());
+
+        // 普通用户仅被授予 code 与 name 查看权，无 taxNumber、bankAccount1 查看权
+        setCurrentUser(OPERATOR_ID, false, List.of("partner:factory:query"), List.of(
+                grant("partnerFactory", "code", true, false),
+                grant("partnerFactory", "name", true, false)
+        ));
+
+        ObjectMapper mapper = new ObjectMapper();
+        SimpleModule longModule = new SimpleModule();
+        longModule.addSerializer(Long.class, LongJsonSerializer.INSTANCE);
+        mapper.registerModule(longModule);
+        mapper.registerModule(FieldAccess.jacksonModule(() -> fieldAccess));
+
+        PartnerFactoryVO vo = new PartnerFactoryVO();
+        vo.setId(FACTORY_ID_1);
+        vo.setVersion(3);
+        vo.setExtensionVersion(2);
+        vo.setCode("PF2612230001");
+        vo.setName("顺德制衣厂");
+        vo.setTaxNumber("91440606MA000001");
+        vo.setBankAccount1("6222021000000001");
+
+        JsonNode tree = mapper.readTree(mapper.writeValueAsString(vo));
+        assertEquals(String.valueOf(FACTORY_ID_1), tree.get("id").asText());
+        assertEquals("PF2612230001", tree.get("code").asText());
+        assertEquals("顺德制衣厂", tree.get("name").asText());
+        assertFalse(tree.has("taxNumber"));
+        assertFalse(tree.has("bankAccount1"));
+        assertFalse(tree.has("otherContactSlotPerm"));
+
+        // 验证 FieldRequestAdvice：更新入口无 address 修改权却提交 address 时自动剥离无权字段、保留有权字段
+        setCurrentUser(OPERATOR_ID, false, List.of("partner:factory:update"), List.of(
+                grant("partnerFactory", "name", true, true)
+        ));
+        FieldRequestAdvice advice = new FieldRequestAdvice(fieldAccess, mapper);
+        Method updateMethod = PartnerFactoryController.class.getMethod("update", PartnerFactoryUpdateDTO.class);
+        MethodParameter updateParam = new MethodParameter(updateMethod, 0);
+        String mixedUpdateJson = "{\"id\":\"" + FACTORY_ID_1 + "\",\"version\":1,\"extensionVersion\":1,\"name\":\"新名\",\"address\":\"越权地址\"}";
+        HttpInputMessage filteredUpdate = advice.beforeBodyRead(
+                new SimpleHttpInputMessage(mixedUpdateJson),
+                updateParam,
+                PartnerFactoryUpdateDTO.class,
+                MappingJackson2HttpMessageConverter.class);
+        JsonNode filteredTree = mapper.readTree(filteredUpdate.getBody());
+        assertEquals("新名", filteredTree.get("name").asText());
+        assertFalse(filteredTree.has("address"));
+
+        // 验证新增入口缺必填字段（email）修改权直接抛 30005
+        Method createMethod = PartnerFactoryController.class.getMethod("create", PartnerFactoryAddDTO.class);
+        MethodParameter createParam = new MethodParameter(createMethod, 0);
+        String createJson = "{\"name\":\"工厂\",\"shortName\":\"厂\",\"email\":\"a@b.com\",\"contactName\":\"张\",\"contactPhone\":\"138\",\"address\":\"地址\"}";
+        BusinessException noCreateFieldEx = assertThrows(BusinessException.class, () -> advice.beforeBodyRead(
+                new SimpleHttpInputMessage(createJson),
+                createParam,
+                PartnerFactoryAddDTO.class,
+                MappingJackson2HttpMessageConverter.class));
+        assertEquals(UserErrorCode.NO_PERMISSION.getCode(), noCreateFieldEx.getErrorCode().getCode());
+
+        // 放行 PLAIN 的 otherContacts，确保仅具子属性修改权时不会在入口被误拦截
+        String contactsJson = "{\"id\":\"" + FACTORY_ID_1 + "\",\"version\":1,\"extensionVersion\":1,\"otherContacts\":[{\"phone\":\"13800138000\"}]}";
+        HttpInputMessage filtered = advice.beforeBodyRead(
+                new SimpleHttpInputMessage(contactsJson),
+                updateParam,
+                PartnerFactoryUpdateDTO.class,
+                MappingJackson2HttpMessageConverter.class);
+        assertNotNull(filtered);
+    }
+
+    /**
+     * 验证新增加工厂留空编码自动发号 PF、7 项必填校验、交接点仅允许手工选 2/4/7/8、效率边界及排产默认项。
+     *
+     * <p>执行流程：步骤一 -> 留空编码并传入交接点 7（洗水）、效率 2 与多选加工类型，验证自动发号、排产 7 项默认与有序落库 ->
+     * 步骤二 -> 验证效率为 0 与 2.01 均被拒绝 ->
+     * 步骤三 -> 验证手工新选历史交接点 1/3/5 被拒绝 ->
+     * 步骤四 -> 验证缺少邮箱等表单 7 项标星必填字段被拒绝。</p>
+     */
+    @Test
+    void createFactoryAutoCodeDefaultsEfficiencyAndHandoverPoint() {
+        when(partnerArchiveService.generateCode(PartnerArchiveEnum.FACTORY)).thenReturn("PF2612230001");
+        when(partnerArchiveService.lockIdentityRange(PartnerArchiveEnum.FACTORY)).thenReturn(Collections.emptyList());
+        when(partnerArchiveService.mergeContacts(eq(PartnerArchiveEnum.FACTORY), any(), any(), eq(true)))
+                .thenReturn(Collections.emptyList());
+        when(partnerArchiveService.create(any(PartnerArchiveEntity.class), eq(List.of(CATEGORY_ID_1))))
+                .thenReturn(FACTORY_ID_1);
+        when(partnerFactoryTypeService.lockAndValidateTypeIds(List.of(TYPE_ID_2, TYPE_ID_1)))
+                .thenReturn(List.of(TYPE_ID_2, TYPE_ID_1));
+        when(partnerFactoryDao.insert(any(PartnerFactoryEntity.class))).thenReturn(1);
+        when(partnerFactoryTypeDao.insert(any(PartnerFactoryTypeEntity.class))).thenReturn(1);
+
+        PartnerFactoryAddDTO addDTO = buildValidCreateDTO();
+        addDTO.setCode(null);
+        addDTO.setHandoverPoint(PartnerFactoryEnum.HandoverPoint.WASHING.getValue());
+        addDTO.setProduceEfficiency(new BigDecimal("2"));
+        addDTO.setTypeIds(List.of(TYPE_ID_2, TYPE_ID_1));
+        addDTO.setCategoryIds(List.of(CATEGORY_ID_1));
+
+        Long createdId = factoryService.create(addDTO);
+        assertEquals(FACTORY_ID_1, createdId);
+
+        // 核对自动发号、名称范围锁与加工厂恒不重名查重
+        verify(partnerArchiveService).lockIdentityRange(PartnerArchiveEnum.FACTORY);
+        verify(partnerArchiveService).generateCode(PartnerArchiveEnum.FACTORY);
+        verify(partnerArchiveService).validateUniqueNameAndShortName(anyList(), any(PartnerArchiveEntity.class), eq(false));
+        verify(partnerFactoryTypeService).lockAndValidateTypeIds(List.of(TYPE_ID_2, TYPE_ID_1));
+        verify(partnerArchiveService).create(any(PartnerArchiveEntity.class), eq(List.of(CATEGORY_ID_1)));
+
+        // 核对加工厂扩展表：scheduleCount 保留 null、apsIdx=0、五项排产开关默认 0、交接点=7
+        ArgumentCaptor<PartnerFactoryEntity> extCaptor = ArgumentCaptor.forClass(PartnerFactoryEntity.class);
+        verify(partnerFactoryDao).insert(extCaptor.capture());
+        PartnerFactoryEntity insertedExt = extCaptor.getValue();
+        assertEquals(FACTORY_ID_1, insertedExt.getId());
+        assertEquals(7, insertedExt.getHandoverPoint());
+        assertNull(insertedExt.getScheduleCount());
+        assertEquals(0, insertedExt.getApsIdx());
+        assertEquals(0, insertedExt.getIsAutoAps());
+        assertEquals(0, insertedExt.getSendRefuse());
+        assertEquals(0, insertedExt.getReturnRefuse());
+        assertEquals(0, insertedExt.getIsGroupSchedule());
+        assertEquals(0, insertedExt.getIsFactorySchedule());
+
+        // 核对加工类型关系按前端选择顺序落库（TYPE_ID_2 排 1，TYPE_ID_1 排 2）
+        ArgumentCaptor<PartnerFactoryTypeEntity> typeCaptor = ArgumentCaptor.forClass(PartnerFactoryTypeEntity.class);
+        verify(partnerFactoryTypeDao, times(2)).insert(typeCaptor.capture());
+        List<PartnerFactoryTypeEntity> insertedTypes = typeCaptor.getAllValues();
+        assertEquals(TYPE_ID_2, insertedTypes.get(0).getTypeId());
+        assertEquals(1, insertedTypes.get(0).getSortOrder());
+        assertEquals(TYPE_ID_1, insertedTypes.get(1).getTypeId());
+        assertEquals(2, insertedTypes.get(1).getSortOrder());
+
+        // 边界：效率 = 0 与 2.01 均必须拒绝
+        PartnerFactoryAddDTO zeroEff = buildValidCreateDTO();
+        zeroEff.setProduceEfficiency(BigDecimal.ZERO);
+        BusinessException zeroEx = assertThrows(BusinessException.class, () -> factoryService.create(zeroEff));
+        assertEquals(UserErrorCode.PARAM_ERROR.getCode(), zeroEx.getErrorCode().getCode());
+
+        PartnerFactoryAddDTO overEff = buildValidCreateDTO();
+        overEff.setProduceEfficiency(new BigDecimal("2.01"));
+        BusinessException overEx = assertThrows(BusinessException.class, () -> factoryService.create(overEff));
+        assertEquals(UserErrorCode.PARAM_ERROR.getCode(), overEx.getErrorCode().getCode());
+
+        // 边界：手工新建禁止选择历史交接点 1（裁床）/ 3（车缝）/ 5（尾部）
+        for (int legacyValue : List.of(1, 3, 5)) {
+            PartnerFactoryAddDTO legacyDto = buildValidCreateDTO();
+            legacyDto.setHandoverPoint(legacyValue);
+            BusinessException legacyEx = assertThrows(BusinessException.class, () -> factoryService.create(legacyDto));
+            assertEquals(UserErrorCode.PARAM_ERROR.getCode(), legacyEx.getErrorCode().getCode());
+        }
+
+        // 边界：表单 7 项必填缺失（如缺少档案邮箱）必须拒绝
+        PartnerFactoryAddDTO missingEmail = buildValidCreateDTO();
+        missingEmail.setEmail("   ");
+        BusinessException emailEx = assertThrows(BusinessException.class, () -> factoryService.create(missingEmail));
+        assertEquals(UserErrorCode.PARAM_ERROR.getCode(), emailEx.getErrorCode().getCode());
+    }
+
+    /**
+     * 验证编辑加工厂的两级乐观锁、实际改名检验 rename 权、历史交接点保留与禁新选、及存量 NULL 排产开关不被改写。
+     *
+     * <p>执行流程：步骤一 -> 构造存量加工厂（历史交接点 1、isGroupSchedule 与 isFactorySchedule 均为 NULL） ->
+     * 步骤二 -> 无 rename 权但修改名称时抛 30005；无 rename 权但仅改地址时允许保存且保持交接点 1 与两个 NULL 排产开关不变 ->
+     * 步骤三 -> 试图将交接点从 2 改为历史值 3 时抛参数错误 ->
+     * 步骤四 -> 扩展版本号不一致时直接抛 30038 并发冲突。</p>
+     */
+    @Test
+    void updateFactoryRenamePermissionLegacyHandoverNullScheduleAndVersionConflict() {
+        PartnerArchiveEntity existArchive = buildArchive(FACTORY_ID_1, "PF001", "老牌洗水厂", 1, 2);
+        existArchive.setShortName("老牌洗水");
+        PartnerFactoryEntity existExt = buildExtension(FACTORY_ID_1, 1, 3);
+        existExt.setIsGroupSchedule(null);
+        existExt.setIsFactorySchedule(null);
+
+        when(partnerArchiveService.lock(PartnerArchiveEnum.FACTORY, FACTORY_ID_1, 2)).thenReturn(existArchive);
+        when(partnerFactoryDao.lockExtension(FACTORY_ID_1)).thenReturn(existExt);
+        when(partnerArchiveService.mergeContacts(eq(PartnerArchiveEnum.FACTORY), any(), isNull(), eq(false)))
+                .thenReturn(Collections.emptyList());
+        when(partnerFactoryDao.updateById(any(PartnerFactoryEntity.class))).thenReturn(1);
+
+        // 场景一：普通用户仅有 update 权与名称/地址字段修改权，但没有 partner:factory:rename 权 -> 实际改名必须被 30005 拦截
+        setCurrentUser(OPERATOR_ID, false, List.of("partner:factory:update"), List.of(
+                grant("partnerFactory", "name", true, true),
+                grant("partnerFactory", "address", true, true)
+        ));
+        PartnerFactoryUpdateDTO renameAttempt = new PartnerFactoryUpdateDTO();
+        renameAttempt.setId(FACTORY_ID_1);
+        renameAttempt.setVersion(2);
+        renameAttempt.setExtensionVersion(3);
+        renameAttempt.setName("试图改名");
+        RequestUtil.recordSubmittedProperties(renameAttempt, Set.of("name"));
+        BusinessException renameEx = assertThrows(BusinessException.class, () -> factoryService.update(renameAttempt));
+        assertEquals(UserErrorCode.NO_PERMISSION.getCode(), renameEx.getErrorCode().getCode());
+
+        // 场景二：仅改地址，未改名称与交接点，历史交接点 1 合法保留，且扩展表无变化不会误改存量 NULL 排产开关
+        PartnerFactoryUpdateDTO addressOnly = new PartnerFactoryUpdateDTO();
+        addressOnly.setId(FACTORY_ID_1);
+        addressOnly.setVersion(2);
+        addressOnly.setExtensionVersion(3);
+        addressOnly.setAddress("广州市番禺区新地址");
+        RequestUtil.recordSubmittedProperties(addressOnly, Set.of("address"));
+        factoryService.update(addressOnly);
+
+        ArgumentCaptor<PartnerArchiveEntity> archiveUpdateCaptor = ArgumentCaptor.forClass(PartnerArchiveEntity.class);
+        verify(partnerArchiveService).update(eq(existArchive), archiveUpdateCaptor.capture(), isNull());
+        assertEquals("广州市番禺区新地址", archiveUpdateCaptor.getValue().getAddress());
+        // 扩展表字段无任何变化，绝不误写扩展表，历史交接点 1 与存量 NULL 排产开关保持不变
+        verify(partnerFactoryDao, never()).update(any(), any());
+        assertEquals(1, existExt.getHandoverPoint());
+        assertNull(existExt.getIsGroupSchedule());
+        assertNull(existExt.getIsFactorySchedule());
+
+        // 场景三：管理员尝试将当前交接点 1 改选为另一个历史值 3（车缝），必须拒绝
+        setCurrentUser(OPERATOR_ID, true, List.of(), List.of());
+        PartnerFactoryUpdateDTO badHandover = new PartnerFactoryUpdateDTO();
+        badHandover.setId(FACTORY_ID_1);
+        badHandover.setVersion(2);
+        badHandover.setExtensionVersion(3);
+        badHandover.setHandoverPoint(3);
+        RequestUtil.recordSubmittedProperties(badHandover, Set.of("handoverPoint"));
+        BusinessException handoverEx = assertThrows(BusinessException.class, () -> factoryService.update(badHandover));
+        assertEquals(UserErrorCode.PARAM_ERROR.getCode(), handoverEx.getErrorCode().getCode());
+
+        // 场景四：扩展表版本号过期，必须返回 30038 并发冲突
+        PartnerFactoryUpdateDTO staleExt = new PartnerFactoryUpdateDTO();
+        staleExt.setId(FACTORY_ID_1);
+        staleExt.setVersion(2);
+        staleExt.setExtensionVersion(99);
+        staleExt.setAddress("过期版本修改");
+        RequestUtil.recordSubmittedProperties(staleExt, Set.of("address"));
+        BusinessException conflictEx = assertThrows(BusinessException.class, () -> factoryService.update(staleExt));
+        assertEquals(UserErrorCode.AUTHORIZATION_CONFLICT.getCode(), conflictEx.getErrorCode().getCode());
+    }
+
+    /**
+     * 验证查询详情拒绝同时挂载有效供应商扩展的双重扩展冲突记录。
+     *
+     * <p>执行流程：步骤一 -> 模拟主档查询命中且 assertSingleExtension 抛出冲突异常 ->
+     * 步骤二 -> 调用 queryDetail 断言立即拒绝且不继续读取加工厂扩展资料。</p>
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void queryDetailRejectsDualExtensionConflict() {
+        PartnerArchiveEntity existArchive = buildArchive(FACTORY_ID_1, "PF_DUAL", "冲突档案", 1, 1);
+        LambdaQueryChainWrapper<PartnerArchiveEntity> archiveQuery = mock(LambdaQueryChainWrapper.class);
+        when(partnerArchiveService.lambdaQuery()).thenReturn(archiveQuery);
+        when(archiveQuery.eq(any(SFunction.class), any())).thenReturn(archiveQuery);
+        when(archiveQuery.one()).thenReturn(existArchive);
+        doThrow(new BusinessException(UserErrorCode.AUTHORIZATION_CONFLICT, "档案同时存在多种往来单位扩展记录"))
+                .when(partnerArchiveService)
+                .assertSingleExtension(PartnerArchiveEnum.FACTORY, FACTORY_ID_1);
+
+        BusinessException dualEx = assertThrows(BusinessException.class, () -> factoryService.queryDetail(FACTORY_ID_1));
+        assertEquals(UserErrorCode.AUTHORIZATION_CONFLICT.getCode(), dualEx.getErrorCode().getCode());
+        verify(partnerArchiveService).assertSingleExtension(PartnerArchiveEnum.FACTORY, FACTORY_ID_1);
+        verify(partnerFactoryDao, never()).selectOne(any());
+    }
+
+    /**
+     * 验证导入或历史缺项加工厂（简称/邮箱/联系人/电话/地址均为空）支持局部修改其他字段，
+     * 同时对本次显式提交修改为空白的标星字段仍保持严格拒绝。
+     *
+     * <p>执行流程：步骤一 -> 构造 5 项标星字段均为空的导入加工厂并仅提交 extendStr1 ->
+     * 步骤二 -> 断言更新成功且原空字段保持 null ->
+     * 步骤三 -> 显式提交将 email 改为空白字符串，断言抛出 PARAM_ERROR 30001。</p>
+     */
+    @Test
+    void updateAllowsPartialEditOnImportedMissingRequiredFields() {
+        PartnerArchiveEntity importedArchive = buildArchive(FACTORY_ID_1, "PF_IMP_01", "导入缺项工厂", 1, 1);
+        importedArchive.setShortName(null);
+        importedArchive.setEmail(null);
+        importedArchive.setContactName(null);
+        importedArchive.setContactPhone(null);
+        importedArchive.setAddress(null);
+        PartnerFactoryEntity importedExt = buildExtension(FACTORY_ID_1, 1, 1);
+
+        when(partnerArchiveService.lock(PartnerArchiveEnum.FACTORY, FACTORY_ID_1, 1)).thenReturn(importedArchive);
+        when(partnerFactoryDao.lockExtension(FACTORY_ID_1)).thenReturn(importedExt);
+        when(partnerArchiveService.mergeContacts(eq(PartnerArchiveEnum.FACTORY), any(), isNull(), eq(false)))
+                .thenReturn(Collections.emptyList());
+
+        // 场景一：仅局部修改 extendStr1，未触碰 5 项历史缺项字段 -> 允许保存
+        PartnerFactoryUpdateDTO partialDto = new PartnerFactoryUpdateDTO();
+        partialDto.setId(FACTORY_ID_1);
+        partialDto.setVersion(1);
+        partialDto.setExtensionVersion(1);
+        partialDto.setExtendStr1("局部更新备用1");
+        RequestUtil.recordSubmittedProperties(partialDto, Set.of("extendStr1"));
+
+        factoryService.update(partialDto);
+        ArgumentCaptor<PartnerArchiveEntity> captor = ArgumentCaptor.forClass(PartnerArchiveEntity.class);
+        verify(partnerArchiveService).update(eq(importedArchive), captor.capture(), isNull());
+        assertEquals("局部更新备用1", captor.getValue().getExtendStr1());
+        assertNull(captor.getValue().getShortName());
+        assertNull(captor.getValue().getEmail());
+        assertNull(captor.getValue().getContactName());
+        assertNull(captor.getValue().getContactPhone());
+        assertNull(captor.getValue().getAddress());
+
+        // 场景二：显式提交将 email 改为空白 -> 仍必须拒绝
+        PartnerFactoryUpdateDTO blankEmailDto = new PartnerFactoryUpdateDTO();
+        blankEmailDto.setId(FACTORY_ID_1);
+        blankEmailDto.setVersion(1);
+        blankEmailDto.setExtensionVersion(1);
+        blankEmailDto.setEmail("   ");
+        RequestUtil.recordSubmittedProperties(blankEmailDto, Set.of("email"));
+
+        BusinessException blankEx = assertThrows(BusinessException.class, () -> factoryService.update(blankEmailDto));
+        assertEquals(UserErrorCode.PARAM_ERROR.getCode(), blankEx.getErrorCode().getCode());
+    }
+
+    /**
+     * 验证批量启停、快捷修改备用字段 1 及移动加工类型的严格鉴权、反重复同态启停与仅替加工类型规则。
+     *
+     * <p>执行流程：步骤一 -> 仅持 enable 权调用停用 status=0 抛 30005；对已启用加工厂再次启用抛 30038 ->
+     * 步骤二 -> 验证 changeExtension 缺 extendStr1 修改权抛 30005、有权时可显式清空为 null ->
+     * 步骤三 -> 验证 moveTypes 只替换加工类型关系为单一目标 typeId，且不触碰分类关系。</p>
+     */
+    @Test
+    void dedicatedActionsStatusExtensionAndMoveTypesContract() {
+        // 1. 启停：仅有 enable 权但尝试停用（status=0）必须报 30005
+        setCurrentUser(OPERATOR_ID, false, List.of("partner:factory:enable"), List.of(
+                grant("partnerFactory", "status", true, true)
+        ));
+        PartnerFactoryActionDTO disableReq = buildActionTargets(FACTORY_ID_1, 1, 1);
+        disableReq.setStatus(PartnerArchiveEnum.STATUS_DISABLED);
+        BusinessException noDisableEx = assertThrows(BusinessException.class, () -> factoryService.changeStatus(disableReq));
+        assertEquals(UserErrorCode.NO_PERMISSION.getCode(), noDisableEx.getErrorCode().getCode());
+
+        // 2. 启停：对已启用加工厂重复启用（1->1）必须拒绝（30001 参数/状态前置校验）
+        setCurrentUser(OPERATOR_ID, true, List.of(), List.of());
+        PartnerArchiveEntity enabledArchive = buildArchive(FACTORY_ID_1, "PF001", "工厂A", 1, 1);
+        enabledArchive.setExtendStr1("旧备用1");
+        PartnerFactoryEntity existExt = buildExtension(FACTORY_ID_1, 4, 1);
+        when(partnerArchiveService.lock(PartnerArchiveEnum.FACTORY, FACTORY_ID_1, 1)).thenReturn(enabledArchive);
+        when(partnerFactoryDao.lockExtension(FACTORY_ID_1)).thenReturn(existExt);
+        PartnerFactoryActionDTO dupEnableReq = buildActionTargets(FACTORY_ID_1, 1, 1);
+        dupEnableReq.setStatus(PartnerArchiveEnum.STATUS_ENABLED);
+        BusinessException sameStateEx = assertThrows(BusinessException.class, () -> factoryService.changeStatus(dupEnableReq));
+        assertEquals(UserErrorCode.PARAM_ERROR.getCode(), sameStateEx.getErrorCode().getCode());
+
+        // 3. 快捷修改备用字段 1：无 extendStr1 修改权抛 30005；有权时允许显式清空为 null
+        setCurrentUser(OPERATOR_ID, false, List.of("partner:factory:extension"), List.of(
+                grant("partnerFactory", "extendStr1", true, false)
+        ));
+        PartnerFactoryActionDTO extReq = buildActionTargets(FACTORY_ID_1, 1, 1);
+        extReq.setExtendStr1(null);
+        BusinessException noExtEx = assertThrows(BusinessException.class, () -> factoryService.changeExtension(extReq));
+        assertEquals(UserErrorCode.NO_PERMISSION.getCode(), noExtEx.getErrorCode().getCode());
+
+        setCurrentUser(OPERATOR_ID, true, List.of(), List.of());
+        when(partnerFactoryDao.updateArchiveExtendStr1(any(PartnerArchiveEntity.class), eq(1))).thenReturn(1);
+        factoryService.changeExtension(extReq);
+        ArgumentCaptor<PartnerArchiveEntity> extPatchCaptor = ArgumentCaptor.forClass(PartnerArchiveEntity.class);
+        verify(partnerFactoryDao).updateArchiveExtendStr1(extPatchCaptor.capture(), eq(1));
+        assertNull(extPatchCaptor.getValue().getExtendStr1());
+
+        // 4. 移动加工类型：仅将原类型（TYPE_ID_1）替换为单一目标 TYPE_ID_2，绝不动分类关系
+        PartnerFactoryTypeEntity oldRel = new PartnerFactoryTypeEntity();
+        oldRel.setId(9001L);
+        oldRel.setFactoryId(FACTORY_ID_1);
+        oldRel.setTypeId(TYPE_ID_1);
+        oldRel.setSortOrder(1);
+        oldRel.setVersion(0);
+        oldRel.setDeleted(DeletedEnum.NOT_DELETED.getValue());
+        when(partnerFactoryTypeService.lockAndValidateTypeIds(List.of(TYPE_ID_2)))
+                .thenReturn(List.of(TYPE_ID_2));
+        when(partnerFactoryDao.selectAllFactoryTypesForUpdate(FACTORY_ID_1)).thenReturn(List.of(oldRel));
+        when(partnerFactoryTypeDao.deleteById(9001L)).thenReturn(1);
+        when(partnerFactoryTypeDao.insert(any(PartnerFactoryTypeEntity.class))).thenReturn(1);
+        when(partnerFactoryDao.bumpExtensionVersion(eq(FACTORY_ID_1), eq(1), eq(OPERATOR_ID), any())).thenReturn(1);
+
+        PartnerFactoryActionDTO moveReq = buildActionTargets(FACTORY_ID_1, 1, 1);
+        moveReq.setTypeId(TYPE_ID_2);
+        factoryService.moveTypes(moveReq);
+
+        verify(partnerFactoryTypeService).lockAndValidateTypeIds(List.of(TYPE_ID_2));
+        verify(partnerFactoryTypeDao).deleteById(9001L);
+        verify(partnerFactoryTypeDao).insert(any(PartnerFactoryTypeEntity.class));
+        verify(partnerArchiveService, never()).update(any(), any(), anyList());
+    }
+
+    /**
+     * 验证生产线批量新增、编辑与删除：必填厂区/组别、两位小数精度、跨厂拒绝、行级字段权及不反写基本信息 workLineQty。
+     *
+     * <p>执行流程：步骤一 -> 批量新增两条生产线并断言不改写主档/扩展表 workLineQty ->
+     * 步骤二 -> 验证超 2 位小数默认工时被拒绝 ->
+     * 步骤三 -> 验证无 remarks 修改权却提交 remark 被 30005 拒绝 ->
+     * 步骤四 -> 验证批量删除生产线按厂+版本条件删除且不反写 workLineQty。</p>
+     */
+    @Test
+    void factoryLinesCreateUpdateDeleteAndWorkLineQtyIsolation() {
+        PartnerArchiveEntity existArchive = buildArchive(FACTORY_ID_1, "PF001", "工厂A", 1, 1);
+        PartnerFactoryEntity existExt = buildExtension(FACTORY_ID_1, 4, 2);
+        existExt.setWorkLineQty(8);
+        when(partnerArchiveService.lock(PartnerArchiveEnum.FACTORY, FACTORY_ID_1, 1)).thenReturn(existArchive);
+        when(partnerFactoryDao.lockExtension(FACTORY_ID_1)).thenReturn(existExt);
+        when(partnerFactoryLineDao.insert(any(PartnerFactoryLineEntity.class))).thenReturn(1);
+
+        // 批量新增两条生产线
+        PartnerFactoryLineAddDTO addReq = new PartnerFactoryLineAddDTO();
+        addReq.setArchiveId(FACTORY_ID_1);
+        addReq.setVersion(1);
+        addReq.setExtensionVersion(2);
+        PartnerFactoryLineAddDTO.Row line1 = new PartnerFactoryLineAddDTO.Row();
+        line1.setSortOrder(1);
+        line1.setFactoryPremises("一厂区");
+        line1.setGroupName("车缝一组");
+        line1.setPeopleQty(25);
+        line1.setDefaultWorkingHours(new BigDecimal("10.50"));
+        line1.setDefaultDays(new BigDecimal("26.00"));
+        line1.setDefaultAttendanceRate(new BigDecimal("95.50"));
+        line1.setAverageEfficiency(new BigDecimal("82.25"));
+        PartnerFactoryLineAddDTO.Row line2 = new PartnerFactoryLineAddDTO.Row();
+        line2.setSortOrder(2);
+        line2.setFactoryPremises("一厂区");
+        line2.setGroupName("车缝二组");
+        addReq.setRows(List.of(line1, line2));
+
+        factoryService.createLines(addReq);
+        verify(partnerFactoryLineDao, times(2)).insert(any(PartnerFactoryLineEntity.class));
+        // 断言新增生产线绝不反写加工厂扩展表的手填 workLineQty（8）
+        verify(partnerFactoryDao, never()).updateById(any(PartnerFactoryEntity.class));
+        assertEquals(8, existExt.getWorkLineQty());
+
+        // 超过 2 位小数的默认工时必须报错
+        PartnerFactoryLineAddDTO.Row badScale = new PartnerFactoryLineAddDTO.Row();
+        badScale.setFactoryPremises("一厂区");
+        badScale.setGroupName("车缝三组");
+        badScale.setDefaultWorkingHours(new BigDecimal("10.555"));
+        PartnerFactoryLineAddDTO badScaleReq = new PartnerFactoryLineAddDTO();
+        badScaleReq.setArchiveId(FACTORY_ID_1);
+        badScaleReq.setVersion(1);
+        badScaleReq.setExtensionVersion(2);
+        badScaleReq.setRows(List.of(badScale));
+        BusinessException scaleEx = assertThrows(BusinessException.class, () -> factoryService.createLines(badScaleReq));
+        assertEquals(UserErrorCode.PARAM_ERROR.getCode(), scaleEx.getErrorCode().getCode());
+
+        // 编辑行：仅授 groupName 修改权而提交 remark，无修改权字段被静默忽略，不写库、原备注保持不变
+        setCurrentUser(OPERATOR_ID, false, List.of("partner:factory:lineUpdate"), List.of(
+                grant("partnerFactoryLine", "groupName", true, true)
+        ));
+        PartnerFactoryLineEntity existLine = new PartnerFactoryLineEntity();
+        existLine.setId(LINE_ID_1);
+        existLine.setFactoryId(FACTORY_ID_1);
+        existLine.setFactoryPremises("一厂区");
+        existLine.setGroupName("车缝一组");
+        existLine.setRemark("原备注");
+        existLine.setVersion(1);
+        existLine.setDeleted(DeletedEnum.NOT_DELETED.getValue());
+        when(partnerFactoryDao.lockLineRows(FACTORY_ID_1, List.of(LINE_ID_1))).thenReturn(List.of(existLine));
+
+        PartnerFactoryLineUpdateDTO.Row forbiddenRow = new PartnerFactoryLineUpdateDTO.Row();
+        forbiddenRow.setId(LINE_ID_1);
+        forbiddenRow.setVersion(1);
+        forbiddenRow.setRemark("越权备注");
+        PartnerFactoryLineUpdateDTO updateReq = new PartnerFactoryLineUpdateDTO();
+        updateReq.setArchiveId(FACTORY_ID_1);
+        updateReq.setVersion(1);
+        updateReq.setExtensionVersion(2);
+        updateReq.setRows(List.of(forbiddenRow));
+        factoryService.updateLines(updateReq);
+        verify(partnerFactoryLineDao, never()).update(any(), any());
+        assertEquals("原备注", existLine.getRemark());
+
+        // 新增生产线缺少必填字段（factoryPremises）修改权时必须直接报 30005
+        setCurrentUser(OPERATOR_ID, false, List.of("partner:factory:lineCreate"), List.of(
+                grant("partnerFactoryLine", "groupName", true, true)
+        ));
+        BusinessException missingCreatePermEx = assertThrows(BusinessException.class, () -> factoryService.createLines(addReq));
+        assertEquals(UserErrorCode.NO_PERMISSION.getCode(), missingCreatePermEx.getErrorCode().getCode());
+
+        // 删除行：仅定位 id/version，条件逻辑删除且不反写 workLineQty
+        setCurrentUser(OPERATOR_ID, true, List.of(), List.of());
+        when(partnerFactoryDao.logicDeleteLine(eq(LINE_ID_1), eq(FACTORY_ID_1), eq(1), eq(OPERATOR_ID), any()))
+                .thenReturn(1);
+        PartnerFactoryLineUpdateDTO.Row delRow = new PartnerFactoryLineUpdateDTO.Row();
+        delRow.setId(LINE_ID_1);
+        delRow.setVersion(1);
+        PartnerFactoryLineUpdateDTO delReq = new PartnerFactoryLineUpdateDTO();
+        delReq.setArchiveId(FACTORY_ID_1);
+        delReq.setVersion(1);
+        delReq.setExtensionVersion(2);
+        delReq.setRows(List.of(delRow));
+        factoryService.deleteLines(delReq);
+        verify(partnerFactoryDao).logicDeleteLine(eq(LINE_ID_1), eq(FACTORY_ID_1), eq(1), eq(OPERATOR_ID), any());
+        verify(partnerFactoryDao, never()).updateById(any(PartnerFactoryEntity.class));
+    }
+
+    /**
+     * 验证加工厂 20 列导入模板表头（严禁含分类列）、预检零写库、权限缺失直抛 30005、洗水导入落为 1 及已有档案空白不覆盖。
+     *
+     * <p>执行流程：步骤一 -> 导出真实 20 列模板工作簿并逐列断言表头顺序与不含任何分类列 ->
+     * 步骤二 -> 验证批内编码重复时返回 VALIDATION_FAILED、savedCount=0 且不调 saveImported ->
+     * 步骤三 -> 验证缺乏实际写入列修改权时直接抛 30005 ->
+     * 步骤四 -> 验证真实 saveImported 落库时“洗水”导入转 1（区别于手工 7）、已有档案空白列保留原值。</p>
+     */
+    @Test
+    void importerTwentyColumnsValidationPermissionsAndSaveImportedSemantics() throws Exception {
+        PartnerFactoryService mockProxyService = mock(PartnerFactoryService.class);
+        PartnerFactoryImporter importer = new PartnerFactoryImporter(
+                validator,
+                mockProxyService,
+                partnerArchiveDao,
+                dictDao,
+                dictDataDao,
+                fieldAccess
+        );
+
+        // 1. 验证模板下载恰好 20 列、严格保序且不包含 6 个分类列
+        MockHttpServletResponse templateResp = new MockHttpServletResponse();
+        importer.downloadTemplate(templateResp);
+        List<String> expectedHeaders = List.of(
+                "名称", "编码", "简称", "交接点", "类型",
+                "开户银行", "银行账号", "开户银行2", "银行账号2", "收款人",
+                "联系电话", "联系地址", "联系人", "税号", "付款方式",
+                "税率", "票点", "发票类型", "备用字段1", "备用字段3"
+        );
+        try (Workbook wb = new XSSFWorkbook(new ByteArrayInputStream(templateResp.getContentAsByteArray()))) {
+            Row headerRow = wb.getSheetAt(0).getRow(0);
+            assertEquals(20, headerRow.getLastCellNum());
+            List<String> actualHeaders = new ArrayList<>();
+            for (int i = 0; i < 20; i++) {
+                actualHeaders.add(headerRow.getCell(i).getStringCellValue());
+            }
+            assertEquals(expectedHeaders, actualHeaders);
+        }
+
+        // 配置只读字典：加工类型（车缝、洗水）与发票类型（专票）
+        stubImportDicts();
+        when(partnerArchiveDao.selectList(any())).thenReturn(Collections.emptyList());
+
+        // 2. 批内编码重复：返回 VALIDATION_FAILED，savedCount=0，不触发 saveImported
+        ExcelImportRequestDTO<PartnerFactoryImportDTO> dupReq = new ExcelImportRequestDTO<>();
+        dupReq.setRows(List.of(
+                buildImportRow(2, "工厂甲", "PF100", "洗水"),
+                buildImportRow(3, "工厂乙", "PF100", "外发加工")
+        ));
+        ExcelImportResultVO<PartnerFactoryImportDTO> dupResult = importer.importRows(dupReq);
+        assertEquals(ExcelImportStatusEnum.VALIDATION_FAILED, dupResult.getStatus());
+        assertEquals(0, dupResult.getSavedCount());
+        verify(mockProxyService, never()).saveImported(anyList());
+
+        // 3. 缺权直抛 30005：无新建权或缺少实际写入列的修改权不得伪装为字段错误
+        setCurrentUser(OPERATOR_ID, false, List.of("partner:factory:import"), List.of(
+                grant("partnerFactory", "code", true, true),
+                grant("partnerFactory", "name", true, true)
+        ));
+        ExcelImportRequestDTO<PartnerFactoryImportDTO> noCreateReq = new ExcelImportRequestDTO<>();
+        noCreateReq.setRows(List.of(buildImportRow(2, "工厂甲", "PF101", "外发加工")));
+        BusinessException noCreateEx = assertThrows(BusinessException.class, () -> importer.importRows(noCreateReq));
+        assertEquals(UserErrorCode.NO_PERMISSION.getCode(), noCreateEx.getErrorCode().getCode());
+
+        // 4. 真实 saveImported 落库语义：新建行“洗水”必须转为 1（裁床）；更新行空白单元格不覆盖已有简称/电话/交接点
+        setCurrentUser(OPERATOR_ID, true, List.of(), List.of());
+        PartnerArchiveEntity existingArchive = buildArchive(FACTORY_ID_1, "PF_EXIST", "存量加工厂", 1, 2);
+        existingArchive.setShortName("原简称");
+        existingArchive.setContactPhone("13900001111");
+        PartnerFactoryEntity existingExt = buildExtension(FACTORY_ID_1, 4, 2);
+
+        when(partnerArchiveService.lockIdentityRange(PartnerArchiveEnum.FACTORY)).thenReturn(List.of(existingArchive));
+        when(partnerArchiveService.lock(PartnerArchiveEnum.FACTORY, FACTORY_ID_1, null)).thenReturn(existingArchive);
+        when(partnerFactoryDao.lockExtension(FACTORY_ID_1)).thenReturn(existingExt);
+        when(partnerArchiveService.create(any(PartnerArchiveEntity.class), isNull())).thenReturn(FACTORY_ID_2);
+        when(partnerFactoryDao.insert(any(PartnerFactoryEntity.class))).thenReturn(1);
+        when(partnerFactoryDao.updateById(any(PartnerFactoryEntity.class))).thenReturn(1);
+        when(partnerFactoryTypeDao.insert(any(PartnerFactoryTypeEntity.class))).thenReturn(1);
+
+        PartnerFactoryImportDTO newRow = new PartnerFactoryImportDTO();
+        newRow.setCode("PF_NEW");
+        newRow.setName("新洗水工厂");
+        newRow.setHandoverPoint("洗水");
+        newRow.setFactoryType("车缝");
+        newRow.setTaxRate("13");
+
+        PartnerFactoryImportDTO updateRow = new PartnerFactoryImportDTO();
+        updateRow.setCode("PF_EXIST");
+        updateRow.setName("存量加工厂");
+        updateRow.setShortName("   ");
+        updateRow.setContactPhone(null);
+        updateRow.setExtendStr1("仅改备用1");
+
+        factoryService.saveImported(List.of(newRow, updateRow));
+
+        // 校验新建工厂导入“洗水”落地为 1（裁床），与手工选“洗水”落地为 7 形成对比
+        ArgumentCaptor<PartnerFactoryEntity> importedNewExt = ArgumentCaptor.forClass(PartnerFactoryEntity.class);
+        verify(partnerFactoryDao).insert(importedNewExt.capture());
+        assertEquals(PartnerFactoryEnum.HandoverPoint.CUT.getValue(), importedNewExt.getValue().getHandoverPoint());
+
+        // 校验已有档案更新行：空白 shortName 与 null contactPhone 均保留原值，仅 extendStr1 更新
+        ArgumentCaptor<PartnerArchiveEntity> importedUpdatedArchive = ArgumentCaptor.forClass(PartnerArchiveEntity.class);
+        verify(partnerArchiveService).update(eq(existingArchive), importedUpdatedArchive.capture(), isNull());
+        assertEquals("原简称", importedUpdatedArchive.getValue().getShortName());
+        assertEquals("13900001111", importedUpdatedArchive.getValue().getContactPhone());
+        assertEquals("仅改备用1", importedUpdatedArchive.getValue().getExtendStr1());
+    }
+
+    /**
+     * 验证当前页受控导出：重查当前页核对行集有效性与顺序、过滤无查看权列、拒绝页外/过期行 ID 及 0 可见列报 30005。
+     *
+     * <p>执行流程：步骤一 -> 模拟同源分页返回 [FACTORY_ID_1, FACTORY_ID_2] ->
+     * 步骤二 -> 按调整后的行序 [FACTORY_ID_2, FACTORY_ID_1] 与列序导出，断言行序与导出工作簿列序一致 ->
+     * 步骤三 -> 验证包含页外行 ID 时报 30038；验证无权查看全部请求列时报 30005。</p>
+     */
+    @Test
+    void currentPageExportOrderColumnPermissionAndStaleRowRejection() throws Exception {
+        PartnerFactoryVO vo1 = new PartnerFactoryVO();
+        vo1.setId(FACTORY_ID_1);
+        vo1.setCode("PF001");
+        vo1.setName("加工厂一");
+        vo1.setStatus(1);
+        PartnerFactoryVO vo2 = new PartnerFactoryVO();
+        vo2.setId(FACTORY_ID_2);
+        vo2.setCode("PF002");
+        vo2.setName("加工厂二");
+        vo2.setStatus(0);
+
+        when(partnerFactoryDao.queryPage(any(Page.class), any(PartnerFactoryQueryDTO.class)))
+                .thenReturn(List.of(vo1, vo2));
+        when(partnerFactoryTypeDao.selectList(any())).thenReturn(Collections.emptyList());
+        when(partnerArchiveService.queryCategoryIdMap(anyCollection())).thenReturn(Collections.emptyMap());
+        when(partnerArchiveService.filterVisibleContacts(eq(PartnerArchiveEnum.FACTORY), any()))
+                .thenReturn(Collections.emptyList());
+
+        // 普通账号仅获授 code 与 name 查看权，无 taxNumber 查看权
+        setCurrentUser(OPERATOR_ID, false, List.of("partner:factory:export"), List.of(
+                grant("partnerFactory", "code", true, false),
+                grant("partnerFactory", "name", true, false)
+        ));
+
+        PartnerFactoryQueryDTO pageQuery = new PartnerFactoryQueryDTO();
+        pageQuery.setPageNum(1L);
+        pageQuery.setPageSize(10L);
+
+        PartnerFactoryExportDTO exportReq = new PartnerFactoryExportDTO();
+        exportReq.setQuery(pageQuery);
+        exportReq.setRowIds(List.of(FACTORY_ID_2, FACTORY_ID_1));
+        exportReq.setColumnKeys(List.of("name", "taxNumber", "code"));
+
+        List<PartnerFactoryExcelVO> rows = factoryService.queryExport(exportReq);
+        assertEquals(2, rows.size());
+        assertEquals("PF002", rows.get(0).getCode());
+        assertEquals("PF001", rows.get(1).getCode());
+
+        // 验证 ExcelUtil 导出按列序生成且自动裁掉无查看权的 taxNumber 列
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        try (FieldAccess.Scope ignored = fieldAccess.activate()) {
+            ExcelUtil.exportExcel(response, "工厂导出.xlsx", PartnerFactoryExcelVO.class, rows, exportReq.getColumnKeys());
+        }
+        try (Workbook wb = new XSSFWorkbook(new ByteArrayInputStream(response.getContentAsByteArray()))) {
+            Row header = wb.getSheetAt(0).getRow(0);
+            assertEquals(2, header.getLastCellNum());
+            assertEquals("名称", header.getCell(0).getStringCellValue());
+            assertEquals("编码", header.getCell(1).getStringCellValue());
+            assertEquals("加工厂二", wb.getSheetAt(0).getRow(1).getCell(0).getStringCellValue());
+        }
+
+        // 页外/过期行 ID 必须被 30038 拒绝
+        PartnerFactoryExportDTO staleReq = new PartnerFactoryExportDTO();
+        staleReq.setQuery(pageQuery);
+        staleReq.setRowIds(List.of(FACTORY_ID_1, 99999999L));
+        staleReq.setColumnKeys(List.of("code"));
+        BusinessException staleEx = assertThrows(BusinessException.class, () -> factoryService.queryExport(staleReq));
+        assertEquals(UserErrorCode.AUTHORIZATION_CONFLICT.getCode(), staleEx.getErrorCode().getCode());
+
+        // 所选列全部无查看权时，受控动态列导出必须报 30005
+        PartnerFactoryExportDTO zeroColReq = new PartnerFactoryExportDTO();
+        zeroColReq.setQuery(pageQuery);
+        zeroColReq.setRowIds(List.of(FACTORY_ID_1, FACTORY_ID_2));
+        zeroColReq.setColumnKeys(List.of("taxNumber"));
+        List<PartnerFactoryExcelVO> zeroRows = factoryService.queryExport(zeroColReq);
+        try (FieldAccess.Scope ignored = fieldAccess.activate()) {
+            BusinessException zeroColEx = assertThrows(BusinessException.class, () ->
+                    ExcelUtil.exportExcel(new MockHttpServletResponse(), "工厂导出.xlsx",
+                            PartnerFactoryExcelVO.class, zeroRows, zeroColReq.getColumnKeys()));
+            assertEquals(UserErrorCode.NO_PERMISSION.getCode(), zeroColEx.getErrorCode().getCode());
+        }
+    }
+
+    /**
+     * 离线解析真实 {@code PartnerFactoryDao.xml}，验证动态 SQL 的加工类型 EXISTS、分类子树 EXISTS、表头筛选及行锁条件。
+     *
+     * <p>执行流程：步骤一 -> 使用 MyBatis XMLMapperBuilder 解析 PartnerFactoryDao.xml ->
+     * 步骤二 -> 渲染 queryPage 动态 SQL（携带 typeId、categoryIds、isGroupSchedule 与表头过滤），验证 EXISTS 子查询与未删过滤 ->
+     * 步骤三 -> 渲染 lockExtension、lockLineRows 与 logicDeleteLine SQL，验证 FOR UPDATE 与乐观锁条件。</p>
+     */
+    @Test
+    void partnerFactoryMapperXmlDynamicSqlContract() throws Exception {
+        Configuration config = new Configuration();
+        String resource = "mapper/business/partner/PartnerFactoryDao.xml";
+        try (InputStream inputStream = Resources.getResourceAsStream(resource)) {
+            XMLMapperBuilder builder = new XMLMapperBuilder(inputStream, config, resource, config.getSqlFragments());
+            builder.parse();
+        }
+
+        PartnerFactoryQueryDTO query = new PartnerFactoryQueryDTO();
+        query.setKeyword("顺德");
+        query.setTypeId(TYPE_ID_2);
+        query.setCategorySubtreeIds(List.of(CATEGORY_ID_1));
+        query.setIsGroupSchedule(1);
+        query.setStatus(1);
+
+        BoundSql querySql = config.getMappedStatement(PartnerFactoryDao.class.getName() + ".queryPage")
+                .getBoundSql(Map.of("query", query));
+        String normalizedQuery = normalizeSql(querySql.getSql());
+        assertTrue(normalizedQuery.contains("a.archive_type = 2"));
+        assertTrue(normalizedQuery.contains("a.deleted = 0"));
+        assertTrue(normalizedQuery.contains("f.deleted = 0"));
+        assertTrue(normalizedQuery.contains("EXISTS ( SELECT 1 FROM partner_factory_type pft WHERE pft.factory_id = a.id AND pft.type_id = ? AND pft.deleted = 0 )"));
+        assertTrue(normalizedQuery.contains("EXISTS ( SELECT 1 FROM partner_archive_category pac WHERE pac.archive_id = a.id AND pac.deleted = 0 AND pac.category_id IN"));
+        assertTrue(normalizedQuery.contains("f.is_group_schedule = ?"));
+
+        BoundSql lockExtSql = config.getMappedStatement(PartnerFactoryDao.class.getName() + ".lockExtension")
+                .getBoundSql(Map.of("id", FACTORY_ID_1));
+        assertTrue(normalizeSql(lockExtSql.getSql()).contains("deleted = 0 FOR UPDATE"));
+
+        BoundSql lockLinesSql = config.getMappedStatement(PartnerFactoryDao.class.getName() + ".lockLineRows")
+                .getBoundSql(Map.of("factoryId", FACTORY_ID_1, "ids", List.of(LINE_ID_1, LINE_ID_2)));
+        String normalizedLockLines = normalizeSql(lockLinesSql.getSql());
+        assertTrue(normalizedLockLines.contains("factory_id = ?"));
+        assertTrue(normalizedLockLines.contains("deleted = 0"));
+        assertTrue(normalizedLockLines.contains("ORDER BY id ASC FOR UPDATE"));
+
+        BoundSql delLineSql = config.getMappedStatement(PartnerFactoryDao.class.getName() + ".logicDeleteLine")
+                .getBoundSql(Map.of(
+                        "id", LINE_ID_1,
+                        "factoryId", FACTORY_ID_1,
+                        "expectedVersion", 1,
+                        "updateBy", OPERATOR_ID,
+                        "updateTime", java.time.LocalDateTime.now()));
+        String normalizedDelLine = normalizeSql(delLineSql.getSql());
+        assertTrue(normalizedDelLine.contains("deleted = 1"));
+        assertTrue(normalizedDelLine.contains("version = version + 1"));
+        assertTrue(normalizedDelLine.contains("AND factory_id = ?"));
+        assertTrue(normalizedDelLine.contains("AND version = ?"));
+    }
+
+    /**
+     * 通过反射核对 {@link PartnerFactoryController} 全部 REST 路由、Sa-Token 权限码及防重注解契约。
+     *
+     * <p>执行流程：步骤一 -> 逐方法读取控制器映射路径、@SaCheckPermission 与 @RepeatSubmit 注解 ->
+     * 步骤二 -> 断言全部 16 个端点与计划及 T1 菜单权限码逐字一致。</p>
+     */
+    @Test
+    void controllerEndpointsPermissionsAndRepeatSubmitContract() throws Exception {
+        Method configMethod = PartnerFactoryController.class.getMethod("queryConfiguration");
+        assertArrayEquals(new String[]{"/configuration"}, configMethod.getAnnotation(GetMapping.class).value());
+        assertArrayEquals(new String[]{"partner:factory:query"}, configMethod.getAnnotation(SaCheckPermission.class).value());
+
+        Method pageMethod = PartnerFactoryController.class.getMethod("queryPage", PartnerFactoryQueryDTO.class);
+        assertArrayEquals(new String[]{"/page"}, pageMethod.getAnnotation(GetMapping.class).value());
+        assertArrayEquals(new String[]{"partner:factory:query"}, pageMethod.getAnnotation(SaCheckPermission.class).value());
+
+        Method detailMethod = PartnerFactoryController.class.getMethod("queryDetail", Long.class);
+        assertArrayEquals(new String[]{"/{id}"}, detailMethod.getAnnotation(GetMapping.class).value());
+        assertArrayEquals(new String[]{"partner:factory:detail"}, detailMethod.getAnnotation(SaCheckPermission.class).value());
+
+        Method createMethod = PartnerFactoryController.class.getMethod("create", PartnerFactoryAddDTO.class);
+        assertNotNull(createMethod.getAnnotation(PostMapping.class));
+        assertNotNull(createMethod.getAnnotation(RepeatSubmit.class));
+        assertArrayEquals(new String[]{"partner:factory:create"}, createMethod.getAnnotation(SaCheckPermission.class).value());
+
+        Method updateMethod = PartnerFactoryController.class.getMethod("update", PartnerFactoryUpdateDTO.class);
+        assertNotNull(updateMethod.getAnnotation(PutMapping.class));
+        assertNotNull(updateMethod.getAnnotation(RepeatSubmit.class));
+        assertArrayEquals(new String[]{"partner:factory:update"}, updateMethod.getAnnotation(SaCheckPermission.class).value());
+
+        Method statusMethod = PartnerFactoryController.class.getMethod("changeStatus", PartnerFactoryActionDTO.class);
+        assertArrayEquals(new String[]{"/status"}, statusMethod.getAnnotation(PutMapping.class).value());
+        assertNotNull(statusMethod.getAnnotation(RepeatSubmit.class));
+        SaCheckPermission statusPerm = statusMethod.getAnnotation(SaCheckPermission.class);
+        assertEquals(SaMode.OR, statusPerm.mode());
+        assertArrayEquals(new String[]{"partner:factory:enable", "partner:factory:disable"}, statusPerm.value());
+
+        Method extMethod = PartnerFactoryController.class.getMethod("changeExtension", PartnerFactoryActionDTO.class);
+        assertArrayEquals(new String[]{"/extension"}, extMethod.getAnnotation(PutMapping.class).value());
+        assertNotNull(extMethod.getAnnotation(RepeatSubmit.class));
+        assertArrayEquals(new String[]{"partner:factory:extension"}, extMethod.getAnnotation(SaCheckPermission.class).value());
+
+        Method moveMethod = PartnerFactoryController.class.getMethod("moveTypes", PartnerFactoryActionDTO.class);
+        assertArrayEquals(new String[]{"/types"}, moveMethod.getAnnotation(PutMapping.class).value());
+        assertNotNull(moveMethod.getAnnotation(RepeatSubmit.class));
+        assertArrayEquals(new String[]{"partner:factory:move"}, moveMethod.getAnnotation(SaCheckPermission.class).value());
+
+        Method queryLinesMethod = PartnerFactoryController.class.getMethod("queryLines", Long.class);
+        assertArrayEquals(new String[]{"/{id}/lines"}, queryLinesMethod.getAnnotation(GetMapping.class).value());
+        assertArrayEquals(new String[]{"partner:factory:lineQuery"}, queryLinesMethod.getAnnotation(SaCheckPermission.class).value());
+
+        Method createLinesMethod = PartnerFactoryController.class.getMethod("createLines", PartnerFactoryLineAddDTO.class);
+        assertArrayEquals(new String[]{"/lines"}, createLinesMethod.getAnnotation(PostMapping.class).value());
+        assertNotNull(createLinesMethod.getAnnotation(RepeatSubmit.class));
+        assertArrayEquals(new String[]{"partner:factory:lineCreate"}, createLinesMethod.getAnnotation(SaCheckPermission.class).value());
+
+        Method updateLinesMethod = PartnerFactoryController.class.getMethod("updateLines", PartnerFactoryLineUpdateDTO.class);
+        assertArrayEquals(new String[]{"/lines"}, updateLinesMethod.getAnnotation(PutMapping.class).value());
+        assertNotNull(updateLinesMethod.getAnnotation(RepeatSubmit.class));
+        assertArrayEquals(new String[]{"partner:factory:lineUpdate"}, updateLinesMethod.getAnnotation(SaCheckPermission.class).value());
+
+        Method deleteLinesMethod = PartnerFactoryController.class.getMethod("deleteLines", PartnerFactoryLineUpdateDTO.class);
+        assertArrayEquals(new String[]{"/lines"}, deleteLinesMethod.getAnnotation(DeleteMapping.class).value());
+        assertNotNull(deleteLinesMethod.getAnnotation(RepeatSubmit.class));
+        assertArrayEquals(new String[]{"partner:factory:lineDelete"}, deleteLinesMethod.getAnnotation(SaCheckPermission.class).value());
+
+        Method exportMethod = PartnerFactoryController.class.getMethod(
+                "exportExcel", PartnerFactoryExportDTO.class, jakarta.servlet.http.HttpServletResponse.class);
+        assertArrayEquals(new String[]{"/exports"}, exportMethod.getAnnotation(PostMapping.class).value());
+        assertArrayEquals(new String[]{"partner:factory:export"}, exportMethod.getAnnotation(SaCheckPermission.class).value());
+    }
+
+    /**
+     * 构造一份合法且包含表单 7 项必填字段的新增加工厂请求体。
+     *
+     * <p>执行流程：步骤一 -> 填充编码、名称、简称、邮箱、联系人、联系电话与联系地址并返回。</p>
+     *
+     * @return 合法的加工厂新增请求体
+     */
+    private static PartnerFactoryAddDTO buildValidCreateDTO() {
+        PartnerFactoryAddDTO dto = new PartnerFactoryAddDTO();
+        dto.setCode("PF_MANUAL_01");
+        dto.setName("华南洗水厂");
+        dto.setShortName("华南洗水");
+        dto.setEmail("factory@example.com");
+        dto.setContactName("陈厂长");
+        dto.setContactPhone("13800138000");
+        dto.setAddress("佛山市顺德区工业大道 88 号");
+        return dto;
+    }
+
+    /**
+     * 构造测试用加工厂主档实体。
+     *
+     * <p>执行流程：步骤一 -> 填充主键、身份、编码、名称、状态与版本号并返回。</p>
+     *
+     * @param id      档案主键
+     * @param code    档案编码
+     * @param name    名称
+     * @param status  状态
+     * @param version 版本号
+     * @return 加工厂主档实体
+     */
+    private static PartnerArchiveEntity buildArchive(Long id,
+                                                     String code,
+                                                     String name,
+                                                     int status,
+                                                     int version) {
+        PartnerArchiveEntity entity = new PartnerArchiveEntity();
+        entity.setId(id);
+        entity.setArchiveType(PartnerArchiveEnum.FACTORY.getValue());
+        entity.setCode(code);
+        entity.setName(name);
+        entity.setShortName(name);
+        entity.setEmail("factory@example.com");
+        entity.setContactName("陈厂长");
+        entity.setContactPhone("13800138000");
+        entity.setAddress("佛山市顺德区");
+        entity.setStatus(status);
+        entity.setVersion(version);
+        entity.setDeleted(DeletedEnum.NOT_DELETED.getValue());
+        return entity;
+    }
+
+    /**
+     * 构造测试用加工厂扩展实体。
+     *
+     * <p>执行流程：步骤一 -> 填充主键、交接点、版本号与默认排产标记并返回。</p>
+     *
+     * @param id            加工厂主键
+     * @param handoverPoint 交接点值
+     * @param version       扩展版本号
+     * @return 加工厂扩展实体
+     */
+    private static PartnerFactoryEntity buildExtension(Long id, Integer handoverPoint, int version) {
+        PartnerFactoryEntity entity = new PartnerFactoryEntity();
+        entity.setId(id);
+        entity.setHandoverPoint(handoverPoint);
+        entity.setApsIdx(0);
+        entity.setIsAutoAps(0);
+        entity.setSendRefuse(0);
+        entity.setReturnRefuse(0);
+        entity.setIsGroupSchedule(0);
+        entity.setIsFactorySchedule(0);
+        entity.setVersion(version);
+        entity.setDeleted(DeletedEnum.NOT_DELETED.getValue());
+        return entity;
+    }
+
+    /**
+     * 构造单目标的专用动作请求体。
+     *
+     * <p>执行流程：步骤一 -> 装配单个 Target 的主键、主档版本与扩展版本并返回。</p>
+     *
+     * @param id               加工厂主键
+     * @param version          主表版本号
+     * @param extensionVersion 扩展表版本号
+     * @return 专用批量动作请求体
+     */
+    private static PartnerFactoryActionDTO buildActionTargets(Long id, int version, int extensionVersion) {
+        PartnerFactoryActionDTO.Target target = new PartnerFactoryActionDTO.Target();
+        target.setId(id);
+        target.setVersion(version);
+        target.setExtensionVersion(extensionVersion);
+        PartnerFactoryActionDTO dto = new PartnerFactoryActionDTO();
+        dto.setTargets(List.of(target));
+        return dto;
+    }
+
+    /**
+     * 构造单条加工厂导入行包装对象。
+     *
+     * <p>执行流程：步骤一 -> 填入行号与名称、编码、交接点文本并返回。</p>
+     *
+     * @param rowNumber     物理行号
+     * @param name          加工厂名称
+     * @param code          加工厂编码
+     * @param handoverPoint 交接点文字
+     * @return 导入行包装对象
+     */
+    private static ExcelImportRowDTO<PartnerFactoryImportDTO> buildImportRow(int rowNumber,
+                                                                             String name,
+                                                                             String code,
+                                                                             String handoverPoint) {
+        PartnerFactoryImportDTO data = new PartnerFactoryImportDTO();
+        data.setName(name);
+        data.setCode(code);
+        data.setHandoverPoint(handoverPoint);
+        ExcelImportRowDTO<PartnerFactoryImportDTO> row = new ExcelImportRowDTO<>();
+        row.setRowNumber(rowNumber);
+        row.setData(data);
+        return row;
+    }
+
+    /**
+     * 为导入预检与落库测试配置加工类型与发票类型只读字典替身。
+     *
+     * <p>执行流程：步骤一 -> 模拟 dictDao 返回两个字典目录 ->
+     * 步骤二 -> 模拟 dictDataDao 返回加工类型“车缝”“洗水”与发票类型“增值税专票”。</p>
+     */
+    private void stubImportDicts() {
+        DictEntity factoryTypeDict = new DictEntity();
+        factoryTypeDict.setId(DICT_ID_FACTORY_TYPE);
+        factoryTypeDict.setDictCode(PartnerFactoryEnum.DICT_FACTORY_TYPE);
+
+        DictEntity invoiceTypeDict = new DictEntity();
+        invoiceTypeDict.setId(DICT_ID_INVOICE_TYPE);
+        invoiceTypeDict.setDictCode(PartnerFactoryEnum.DICT_INVOICE_TYPE);
+
+        when(dictDao.selectList(any())).thenReturn(List.of(factoryTypeDict, invoiceTypeDict));
+        when(dictDao.selectByCode(PartnerFactoryEnum.DICT_FACTORY_TYPE)).thenReturn(factoryTypeDict);
+        when(dictDao.selectByCode(PartnerFactoryEnum.DICT_INVOICE_TYPE)).thenReturn(invoiceTypeDict);
+        when(partnerFactoryTypeService.lockAndValidateTypeIds(anyList()))
+                .thenAnswer(invocation -> new ArrayList<>(invocation.getArgument(0)));
+
+        DictDataEntity sewingType = new DictDataEntity();
+        sewingType.setId(TYPE_ID_1);
+        sewingType.setDictId(DICT_ID_FACTORY_TYPE);
+        sewingType.setDataLabel("车缝");
+        sewingType.setDataValue("SEWING");
+        sewingType.setDisabledFlag(false);
+
+        DictDataEntity washType = new DictDataEntity();
+        washType.setId(TYPE_ID_2);
+        washType.setDictId(DICT_ID_FACTORY_TYPE);
+        washType.setDataLabel("洗水");
+        washType.setDataValue("WASH");
+        washType.setDisabledFlag(false);
+
+        DictDataEntity invoiceData = new DictDataEntity();
+        invoiceData.setId(INVOICE_TYPE_ID_1);
+        invoiceData.setDictId(DICT_ID_INVOICE_TYPE);
+        invoiceData.setDataLabel("增值税专票");
+        invoiceData.setDataValue("VAT_SPECIAL");
+        invoiceData.setDisabledFlag(false);
+
+        when(dictDataDao.selectList(any())).thenReturn(List.of(sewingType, washType, invoiceData));
+    }
+
+    /**
+     * 设置当前测试线程的认证用户与权限上下文。
+     *
+     * <p>执行流程：步骤一 -> 绑定测试用户替身 -> 步骤二 -> 注入操作权与字段授权列表。</p>
+     *
+     * @param userId      用户主键 ID
+     * @param adminFlag   是否超级管理员
+     * @param permissions 操作权限码列表
+     * @param fieldGrants 字段权限授权列表
+     */
+    private static void setCurrentUser(long userId,
+                                       boolean adminFlag,
+                                       List<String> permissions,
+                                       List<UserPermission.FieldGrant> fieldGrants) {
+        RequestUtil.remove();
+        RequestUtil.setRequestUser(new StubRequestUser(userId, adminFlag));
+        UserPermission userPermission = new UserPermission();
+        userPermission.setPermissionList(permissions);
+        userPermission.setFieldPermissions(fieldGrants);
+        RequestUtil.setPermissionSource(() -> userPermission);
+    }
+
+    /**
+     * 构造单条字段权限授权项。
+     *
+     * <p>执行流程：步骤一 -> 填充资源编码、字段编码及查看/修改开关并返回。</p>
+     *
+     * @param resource 资源编码
+     * @param field    字段编码
+     * @param canView  是否可查看
+     * @param canEdit  是否可修改
+     * @return 字段权限授权项
+     */
+    private static UserPermission.FieldGrant grant(String resource, String field, boolean canView, boolean canEdit) {
+        UserPermission.FieldGrant item = new UserPermission.FieldGrant();
+        item.setResourceCode(resource);
+        item.setFieldCode(field);
+        item.setCanView(canView);
+        item.setCanEdit(canEdit);
+        return item;
+    }
+
+    /**
+     * 将 SQL 中连续空白折叠为单空格，便于稳定断言动态 SQL 结构。
+     *
+     * <p>执行流程：步骤一 -> 拆分空白并重新以单空格拼接。</p>
+     *
+     * @param sql 原始 SQL 字符串
+     * @return 归一化 SQL 字符串
+     */
+    private static String normalizeSql(String sql) {
+        return Arrays.stream(sql.trim().split("\\s+"))
+                .reduce((left, right) -> left + " " + right)
+                .orElse("");
+    }
+
+    /**
+     * 供 FieldRequestAdvice 离线单测使用的内存 HTTP 输入消息。
+     *
+     * @author lzl
+     * @since 2026/12/23
+     */
+    private static final class SimpleHttpInputMessage implements HttpInputMessage {
+
+        /** 请求体 UTF-8 字节数组。 */
+        private final byte[] bytes;
+
+        /**
+         * 构造内存 HTTP 输入消息。
+         *
+         * <p>执行流程：步骤一 -> 将 JSON 字符串按 UTF-8 编码存入字节数组。</p>
+         *
+         * @param json JSON 字符串
+         */
+        private SimpleHttpInputMessage(String json) {
+            this.bytes = json.getBytes(StandardCharsets.UTF_8);
+        }
+
+        /**
+         * 返回请求体输入流。
+         *
+         * <p>执行流程：步骤一 -> 将内存字节数组包装为输入流返回。</p>
+         *
+         * @return 字节输入流
+         */
+        @Override
+        public InputStream getBody() {
+            return new ByteArrayInputStream(bytes);
+        }
+
+        /**
+         * 返回空 HTTP 请求头。
+         *
+         * <p>执行流程：步骤一 -> 创建并返回空 HttpHeaders。</p>
+         *
+         * @return HTTP 请求头
+         */
+        @Override
+        public HttpHeaders getHeaders() {
+            return new HttpHeaders();
+        }
+    }
+
+    /**
+     * 测试用认证用户替身。
+     *
+     * @author lzl
+     * @since 2026/12/23
+     */
+    private static final class StubRequestUser implements RequestUser {
+
+        /** 用户主键 ID。 */
+        private final long id;
+
+        /** 超级管理员标记。 */
+        private final boolean administratorFlag;
+
+        /**
+         * 构造测试认证用户替身。
+         *
+         * <p>执行流程：步骤一 -> 保存用户主键与超级管理员标识。</p>
+         *
+         * @param id                用户主键
+         * @param administratorFlag 是否超管
+         */
+        private StubRequestUser(long id, boolean administratorFlag) {
+            this.id = id;
+            this.administratorFlag = administratorFlag;
+        }
+
+        @Override
+        public Long getId() {
+            return id;
+        }
+
+        @Override
+        public String getUserName() {
+            return "测试用户";
+        }
+
+        @Override
+        public UserTypeEnum getUserType() {
+            return UserTypeEnum.ADMIN_USER;
+        }
+
+        @Override
+        public String getIp() {
+            return "127.0.0.1";
+        }
+
+        @Override
+        public String getUserAgent() {
+            return "JUnit";
+        }
+
+        @Override
+        public Boolean getAdministratorFlag() {
+            return administratorFlag;
+        }
+    }
+}

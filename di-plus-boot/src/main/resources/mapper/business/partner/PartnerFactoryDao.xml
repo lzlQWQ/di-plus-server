@@ -1,0 +1,667 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- 加工厂主档联查、扩展锁与类型关系恢复 SQL 映射 -->
+<mapper namespace="com.diluxue.diplus.boot.module.business.partner.factory.dao.PartnerFactoryDao">
+
+    <!-- 显式绑定数据库 JSON 列精确类型处理器，不在 XML 直接映射泛型 other_contacts -->
+    <resultMap id="partnerFactoryVoMap"
+               type="com.diluxue.diplus.boot.module.business.partner.factory.domain.vo.PartnerFactoryVO">
+        <id column="id" property="id"/>
+        <result column="version" property="version"/>
+        <result column="extension_version" property="extensionVersion"/>
+        <result column="archive_type" property="archiveType"/>
+        <result column="code" property="code"/>
+        <result column="external_code" property="externalCode"/>
+        <result column="source_tenant_id" property="sourceTenantId"/>
+        <result column="source_id" property="sourceId"/>
+        <result column="name" property="name"/>
+        <result column="short_name" property="shortName"/>
+        <result column="email" property="email"/>
+        <result column="contact_name" property="contactName"/>
+        <result column="contact_phone" property="contactPhone"/>
+        <result column="contact_email" property="contactEmail"/>
+        <result column="contact_position" property="contactPosition"/>
+        <result column="contact_remark" property="contactRemark"/>
+        <result column="address" property="address"/>
+        <result column="other_address" property="otherAddress"/>
+        <result column="wechat" property="wechat"/>
+        <result column="qq" property="qq"/>
+        <result column="credit_code" property="creditCode"/>
+        <result column="fax" property="fax"/>
+        <result column="payee" property="payee"/>
+        <result column="pay_type_name" property="payTypeName"/>
+        <result column="pay_type_id" property="payTypeId"/>
+        <result column="discount_rate" property="discountRate"/>
+        <result column="bank_name_1" property="bankName1"/>
+        <result column="bank_account_1" property="bankAccount1"/>
+        <result column="bank_name_2" property="bankName2"/>
+        <result column="bank_account_2" property="bankAccount2"/>
+        <result column="invoice_type_id" property="invoiceTypeId"/>
+        <result column="invoice_tax" property="invoiceTax"/>
+        <result column="alipay_account" property="alipayAccount"/>
+        <result column="trade" property="trade"/>
+        <result column="pay_tax_type" property="payTaxType"/>
+        <result column="vat_reg_number" property="vatRegNumber"/>
+        <result column="is_invoice" property="isInvoice"/>
+        <result column="tax_rate" property="taxRate"/>
+        <result column="image_file_id_1" property="imageFileId1"/>
+        <result column="image_file_id_2" property="imageFileId2"/>
+        <result column="image_file_id_3" property="imageFileId3"/>
+        <result column="pc_role_ids" property="pcRoleIds"
+                typeHandler="com.diluxue.diplus.base.common.json.typehandler.LongJsonListTypeHandler"/>
+        <result column="extend_str1" property="extendStr1"/>
+        <result column="extend_str2" property="extendStr2"/>
+        <result column="extend_str3" property="extendStr3"/>
+        <result column="remark" property="remark"/>
+        <result column="status" property="status"/>
+        <result column="handover_point" property="handoverPoint"/>
+        <result column="produce_efficiency" property="produceEfficiency"/>
+        <result column="schedule_count" property="scheduleCount"/>
+        <result column="is_auto_aps" property="isAutoAps"/>
+        <result column="aps_idx" property="apsIdx"/>
+        <result column="tax_number" property="taxNumber"/>
+        <result column="country_region" property="countryRegion"/>
+        <result column="send_refuse" property="sendRefuse"/>
+        <result column="return_refuse" property="returnRefuse"/>
+        <result column="daily_qty" property="dailyQty"/>
+        <result column="produce_unit" property="produceUnit"/>
+        <result column="cpm" property="cpm"/>
+        <result column="outsource_type" property="outsourceType"/>
+        <result column="is_material" property="isMaterial"/>
+        <result column="certification_require" property="certificationRequire"
+                typeHandler="com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler"/>
+        <result column="quality_requirement" property="qualityRequirement"
+                typeHandler="com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler"/>
+        <result column="work_line_qty" property="workLineQty"/>
+        <result column="lathe_operator_qty" property="latheOperatorQty"/>
+        <result column="other_staff_qty" property="otherStaffQty"/>
+        <result column="total_staff_qty" property="totalStaffQty"/>
+        <result column="is_group_schedule" property="isGroupSchedule"/>
+        <result column="is_factory_schedule" property="isFactorySchedule"/>
+        <result column="create_by" property="createBy"/>
+        <result column="create_time" property="createTime"/>
+        <result column="update_by" property="updateBy"/>
+        <result column="update_time" property="updateTime"/>
+    </resultMap>
+
+    <!-- 加工厂扩展实体完整映射（含全部 JSON 集合类型处理器） -->
+    <resultMap id="partnerFactoryEntityMap"
+               type="com.diluxue.diplus.boot.module.business.partner.factory.domain.entity.PartnerFactoryEntity">
+        <id column="id" property="id"/>
+        <result column="handover_point" property="handoverPoint"/>
+        <result column="produce_efficiency" property="produceEfficiency"/>
+        <result column="schedule_count" property="scheduleCount"/>
+        <result column="is_auto_aps" property="isAutoAps"/>
+        <result column="aps_idx" property="apsIdx"/>
+        <result column="process_ids" property="processIds"
+                typeHandler="com.diluxue.diplus.base.common.json.typehandler.LongJsonListTypeHandler"/>
+        <result column="bank_name_2" property="bankName2"/>
+        <result column="tax_number" property="taxNumber"/>
+        <result column="country_region" property="countryRegion"/>
+        <result column="out_tenant_id" property="outTenantId"/>
+        <result column="pay_company_id" property="payCompanyId"/>
+        <result column="delivery_port_id" property="deliveryPortId"/>
+        <result column="is_gen_customer" property="isGenCustomer"/>
+        <result column="customer_id" property="customerId"/>
+        <result column="send_refuse" property="sendRefuse"/>
+        <result column="return_refuse" property="returnRefuse"/>
+        <result column="daily_qty" property="dailyQty"/>
+        <result column="produce_unit" property="produceUnit"/>
+        <result column="cpm" property="cpm"/>
+        <result column="outsource_type" property="outsourceType"/>
+        <result column="is_material" property="isMaterial"/>
+        <result column="certification_require" property="certificationRequire"
+                typeHandler="com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler"/>
+        <result column="quality_requirement" property="qualityRequirement"
+                typeHandler="com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler"/>
+        <result column="work_line_qty" property="workLineQty"/>
+        <result column="lathe_operator_qty" property="latheOperatorQty"/>
+        <result column="other_staff_qty" property="otherStaffQty"/>
+        <result column="total_staff_qty" property="totalStaffQty"/>
+        <result column="is_group_schedule" property="isGroupSchedule"/>
+        <result column="is_factory_schedule" property="isFactorySchedule"/>
+        <result column="version" property="version"/>
+        <result column="deleted" property="deleted"/>
+        <result column="create_by" property="createBy"/>
+        <result column="create_time" property="createTime"/>
+        <result column="update_by" property="updateBy"/>
+        <result column="update_time" property="updateTime"/>
+    </resultMap>
+
+    <!-- 同源分页、计数与当前页导出查询：主档与扩展严格限定 archive_type = 2 及 deleted = 0 -->
+    <select id="queryPage" resultMap="partnerFactoryVoMap">
+        SELECT
+            a.id,
+            a.version,
+            f.version AS extension_version,
+            a.archive_type,
+            a.code,
+            a.external_code,
+            a.source_tenant_id,
+            a.source_id,
+            a.name,
+            a.short_name,
+            a.email,
+            a.contact_name,
+            a.contact_phone,
+            a.contact_email,
+            a.contact_position,
+            a.contact_remark,
+            a.address,
+            a.other_address,
+            a.wechat,
+            a.qq,
+            a.credit_code,
+            a.fax,
+            a.payee,
+            a.pay_type_name,
+            a.pay_type_id,
+            a.discount_rate,
+            a.bank_name_1,
+            a.bank_account_1,
+            f.bank_name_2,
+            a.bank_account_2,
+            a.invoice_type_id,
+            a.invoice_tax,
+            a.alipay_account,
+            a.trade,
+            a.pay_tax_type,
+            a.vat_reg_number,
+            a.is_invoice,
+            a.tax_rate,
+            a.image_file_id_1,
+            a.image_file_id_2,
+            a.image_file_id_3,
+            a.pc_role_ids,
+            a.extend_str1,
+            a.extend_str2,
+            a.extend_str3,
+            a.remark,
+            a.status,
+            f.handover_point,
+            f.produce_efficiency,
+            f.schedule_count,
+            f.is_auto_aps,
+            f.aps_idx,
+            f.tax_number,
+            f.country_region,
+            f.send_refuse,
+            f.return_refuse,
+            f.daily_qty,
+            f.produce_unit,
+            f.cpm,
+            f.outsource_type,
+            f.is_material,
+            f.certification_require,
+            f.quality_requirement,
+            f.work_line_qty,
+            f.lathe_operator_qty,
+            f.other_staff_qty,
+            f.total_staff_qty,
+            f.is_group_schedule,
+            f.is_factory_schedule,
+            a.create_by,
+            a.create_time,
+            a.update_by,
+            a.update_time
+        FROM partner_archive a
+        INNER JOIN partner_factory f
+            ON f.id = a.id
+           AND f.deleted = 0
+        WHERE a.archive_type = 2
+          AND a.deleted = 0
+        <if test="query.keyword != null and query.keyword != ''">
+            AND (
+                a.code LIKE CONCAT('%', #{query.keyword}, '%') ESCAPE '\\'
+                OR a.name LIKE CONCAT('%', #{query.keyword}, '%') ESCAPE '\\'
+                OR a.short_name LIKE CONCAT('%', #{query.keyword}, '%') ESCAPE '\\'
+                OR a.external_code LIKE CONCAT('%', #{query.keyword}, '%') ESCAPE '\\'
+            )
+        </if>
+        <if test="query.code != null and query.code != ''">
+            AND a.code LIKE CONCAT('%', #{query.code}, '%') ESCAPE '\\'
+        </if>
+        <if test="query.name != null and query.name != ''">
+            AND a.name LIKE CONCAT('%', #{query.name}, '%') ESCAPE '\\'
+        </if>
+        <if test="query.externalCode != null and query.externalCode != ''">
+            AND a.external_code LIKE CONCAT('%', #{query.externalCode}, '%') ESCAPE '\\'
+        </if>
+        <if test="query.status != null">
+            AND a.status = #{query.status}
+        </if>
+        <if test="query.handoverPoint != null">
+            AND f.handover_point = #{query.handoverPoint}
+        </if>
+        <if test="query.isGroupSchedule != null">
+            AND f.is_group_schedule = #{query.isGroupSchedule}
+        </if>
+        <if test="query.typeId != null">
+            AND EXISTS (
+                SELECT 1
+                FROM partner_factory_type pft
+                WHERE pft.factory_id = a.id
+                  AND pft.type_id = #{query.typeId}
+                  AND pft.deleted = 0
+            )
+        </if>
+        <if test="query.categoryNotFound">
+            AND 1 = 0
+        </if>
+        <if test="!query.categoryNotFound and query.categorySubtreeIds != null and !query.categorySubtreeIds.isEmpty()">
+            AND EXISTS (
+                SELECT 1
+                FROM partner_archive_category pac
+                WHERE pac.archive_id = a.id
+                  AND pac.deleted = 0
+                  AND pac.category_id IN
+                <foreach collection="query.categorySubtreeIds" item="catId" open="(" separator="," close=")">
+                    #{catId}
+                </foreach>
+            )
+        </if>
+        <if test="query.headerFilters != null and !query.headerFilters.isEmpty()">
+            <foreach collection="query.headerFilters" item="filter">
+                <choose>
+                    <when test="filter.field == 'code'">
+                        AND a.code LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'externalCode'">
+                        AND a.external_code LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'name'">
+                        AND a.name LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'shortName'">
+                        AND a.short_name LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'email'">
+                        AND a.email LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'contactName'">
+                        AND a.contact_name LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'contactPhone'">
+                        AND a.contact_phone LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'address'">
+                        AND a.address LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'countryRegion'">
+                        AND f.country_region LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'payee'">
+                        AND a.payee LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'bankName1'">
+                        AND a.bank_name_1 LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'bankAccount1'">
+                        AND a.bank_account_1 LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'bankName2'">
+                        AND f.bank_name_2 LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'bankAccount2'">
+                        AND a.bank_account_2 LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'taxNumber'">
+                        AND f.tax_number LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'produceUnit'">
+                        AND f.produce_unit LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'trade'">
+                        AND a.trade LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'payTaxType'">
+                        AND a.pay_tax_type LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'extendStr1'">
+                        AND a.extend_str1 LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'extendStr2'">
+                        AND a.extend_str2 LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'extendStr3'">
+                        AND a.extend_str3 LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'remark'">
+                        AND a.remark LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'status'">
+                        AND (
+                            CAST(a.status AS CHAR) = #{filter.value}
+                            OR (#{filter.value} = '启用' AND a.status = 1)
+                            OR (#{filter.value} = '停用' AND a.status = 0)
+                        )
+                    </when>
+                    <when test="filter.field == 'handoverPoint'">
+                        AND (
+                            CAST(f.handover_point AS CHAR) = #{filter.value}
+                            OR (#{filter.value} = '裁床' AND f.handover_point = 1)
+                            OR (#{filter.value} = '裁片加工' AND f.handover_point = 2)
+                            OR (#{filter.value} = '车缝' AND f.handover_point = 3)
+                            OR (#{filter.value} = '外发加工' AND f.handover_point = 4)
+                            OR (#{filter.value} = '尾部' AND f.handover_point = 5)
+                            OR (#{filter.value} = '洗水' AND f.handover_point = 7)
+                            OR (#{filter.value} = '成衣外购' AND f.handover_point = 8)
+                        )
+                    </when>
+                    <when test="filter.field == 'isGroupSchedule'">
+                        AND (
+                            CAST(f.is_group_schedule AS CHAR) = #{filter.value}
+                            OR (#{filter.value} = '是' AND f.is_group_schedule = 1)
+                            OR (#{filter.value} = '否' AND f.is_group_schedule = 0)
+                        )
+                    </when>
+                    <when test="filter.field == 'isFactorySchedule'">
+                        AND (
+                            CAST(f.is_factory_schedule AS CHAR) = #{filter.value}
+                            OR (#{filter.value} = '是' AND f.is_factory_schedule = 1)
+                            OR (#{filter.value} = '否' AND f.is_factory_schedule = 0)
+                        )
+                    </when>
+                    <when test="filter.field == 'isAutoAps'">
+                        AND (
+                            CAST(f.is_auto_aps AS CHAR) = #{filter.value}
+                            OR (#{filter.value} = '是' AND f.is_auto_aps = 1)
+                            OR (#{filter.value} = '否' AND f.is_auto_aps = 0)
+                        )
+                    </when>
+                    <when test="filter.field == 'sendRefuse'">
+                        AND (
+                            CAST(f.send_refuse AS CHAR) = #{filter.value}
+                            OR (#{filter.value} = '是' AND f.send_refuse = 1)
+                            OR (#{filter.value} = '否' AND f.send_refuse = 0)
+                        )
+                    </when>
+                    <when test="filter.field == 'returnRefuse'">
+                        AND (
+                            CAST(f.return_refuse AS CHAR) = #{filter.value}
+                            OR (#{filter.value} = '是' AND f.return_refuse = 1)
+                            OR (#{filter.value} = '否' AND f.return_refuse = 0)
+                        )
+                    </when>
+                    <when test="filter.field == 'outsourceType'">
+                        AND (
+                            CAST(f.outsource_type AS CHAR) = #{filter.value}
+                            OR (#{filter.value} = 'CMT' AND f.outsource_type = 0)
+                            OR (#{filter.value} = 'FOB' AND f.outsource_type = 1)
+                        )
+                    </when>
+                    <when test="filter.field == 'typeNames'">
+                        AND EXISTS (
+                            SELECT 1
+                            FROM partner_factory_type pft
+                            INNER JOIN dict_data dd
+                                ON dd.id = pft.type_id
+                               AND dd.deleted = 0
+                            WHERE pft.factory_id = a.id
+                              AND pft.deleted = 0
+                              AND dd.data_label LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                        )
+                    </when>
+                    <when test="filter.field == 'categoryNames'">
+                        AND EXISTS (
+                            SELECT 1
+                            FROM partner_archive_category pac
+                            INNER JOIN partner_category pc
+                                ON pc.id = pac.category_id
+                               AND pc.deleted = 0
+                               AND pc.category_type = 2
+                            WHERE pac.archive_id = a.id
+                              AND pac.deleted = 0
+                              AND pc.name LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                        )
+                    </when>
+                    <when test="filter.field == 'payTypeName'">
+                        AND (
+                            a.pay_type_name LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                            OR EXISTS (
+                                SELECT 1
+                                FROM dict_data dd
+                                WHERE dd.id = a.pay_type_id
+                                  AND dd.deleted = 0
+                                  AND dd.data_label LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                            )
+                        )
+                    </when>
+                    <when test="filter.field == 'invoiceTypeName'">
+                        AND EXISTS (
+                            SELECT 1
+                            FROM dict_data dd
+                            WHERE dd.id = a.invoice_type_id
+                              AND dd.deleted = 0
+                              AND dd.data_label LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                        )
+                    </when>
+                    <otherwise>
+                        AND 1 = 0
+                    </otherwise>
+                </choose>
+            </foreach>
+        </if>
+        ORDER BY
+        <if test="query.headerSort != null">
+            <choose>
+                <when test="query.headerSort.field == 'code'">
+                    a.code <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'externalCode'">
+                    a.external_code <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'name'">
+                    a.name <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'shortName'">
+                    a.short_name <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'status'">
+                    a.status <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'handoverPoint'">
+                    f.handover_point <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'produceEfficiency'">
+                    f.produce_efficiency <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'scheduleCount'">
+                    f.schedule_count <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'apsIdx'">
+                    f.aps_idx <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'dailyQty'">
+                    f.daily_qty <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'workLineQty'">
+                    f.work_line_qty <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'totalStaffQty'">
+                    f.total_staff_qty <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'isGroupSchedule'">
+                    f.is_group_schedule <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'isFactorySchedule'">
+                    f.is_factory_schedule <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'isAutoAps'">
+                    f.is_auto_aps <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'extendStr1'">
+                    a.extend_str1 <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'createTime'">
+                    a.create_time <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'updateTime'">
+                    a.update_time <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+            </choose>
+        </if>
+        a.create_time DESC, a.id DESC
+    </select>
+
+    <!-- 锁定单条有效加工厂扩展记录 -->
+    <select id="lockExtension" resultMap="partnerFactoryEntityMap">
+        SELECT
+            f.id,
+            f.handover_point,
+            f.produce_efficiency,
+            f.schedule_count,
+            f.is_auto_aps,
+            f.aps_idx,
+            f.process_ids,
+            f.bank_name_2,
+            f.tax_number,
+            f.country_region,
+            f.out_tenant_id,
+            f.pay_company_id,
+            f.delivery_port_id,
+            f.is_gen_customer,
+            f.customer_id,
+            f.send_refuse,
+            f.return_refuse,
+            f.daily_qty,
+            f.produce_unit,
+            f.cpm,
+            f.outsource_type,
+            f.is_material,
+            f.certification_require,
+            f.quality_requirement,
+            f.work_line_qty,
+            f.lathe_operator_qty,
+            f.other_staff_qty,
+            f.total_staff_qty,
+            f.is_group_schedule,
+            f.is_factory_schedule,
+            f.version,
+            f.deleted,
+            f.create_by,
+            f.create_time,
+            f.update_by,
+            f.update_time
+        FROM partner_factory f
+        WHERE f.id = #{id}
+          AND f.deleted = 0
+        FOR UPDATE
+    </select>
+
+    <!-- 仅加工类型关系变化时按旧版本号推进加工厂扩展表版本 -->
+    <update id="bumpExtensionVersion">
+        UPDATE partner_factory
+        SET version = version + 1,
+            update_by = #{updateBy},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND deleted = 0
+          AND version = #{expectedVersion}
+    </update>
+
+    <!-- 显式锁定某加工厂全部加工类型关系（包含已逻辑删除行，供原键恢复） -->
+    <select id="selectAllFactoryTypesForUpdate"
+            resultType="com.diluxue.diplus.boot.module.business.partner.factory.domain.entity.PartnerFactoryTypeEntity">
+        SELECT
+            id,
+            factory_id,
+            type_id,
+            sort_order,
+            version,
+            deleted,
+            create_by,
+            create_time,
+            update_by,
+            update_time
+        FROM partner_factory_type
+        WHERE factory_id = #{factoryId}
+        ORDER BY id ASC
+        FOR UPDATE
+    </select>
+
+    <!-- 恢复已逻辑删除的加工厂加工类型关系行并推进版本 -->
+    <update id="restoreFactoryType">
+        UPDATE partner_factory_type
+        SET deleted = 0,
+            sort_order = #{sortOrder},
+            version = version + 1,
+            update_by = #{updateBy},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND deleted = 1
+          AND version = #{expectedVersion}
+    </update>
+
+    <!-- 按前置状态与旧版本号原子更新加工厂启停状态 -->
+    <update id="updateArchiveStatus">
+        UPDATE partner_archive
+        SET status = #{patch.status},
+            version = version + 1,
+            update_by = #{patch.updateBy},
+            update_time = #{patch.updateTime}
+        WHERE id = #{patch.id}
+          AND archive_type = 2
+          AND deleted = 0
+          AND status = #{expectedStatus}
+          AND version = #{expectedVersion}
+    </update>
+
+    <!-- 按旧版本号原子更新加工厂备用字段 1（允许显式置 NULL） -->
+    <update id="updateArchiveExtendStr1">
+        UPDATE partner_archive
+        SET extend_str1 = #{patch.extendStr1},
+            version = version + 1,
+            update_by = #{patch.updateBy},
+            update_time = #{patch.updateTime}
+        WHERE id = #{patch.id}
+          AND archive_type = 2
+          AND deleted = 0
+          AND version = #{expectedVersion}
+    </update>
+
+    <!-- 按所属加工厂与升序主键锁定本厂有效生产线记录 -->
+    <select id="lockLineRows"
+            resultType="com.diluxue.diplus.boot.module.business.partner.factory.domain.entity.PartnerFactoryLineEntity">
+        SELECT
+            id,
+            factory_id,
+            sort_order,
+            factory_premises,
+            group_name,
+            people_qty,
+            default_working_hours,
+            default_days,
+            default_attendance_rate,
+            average_efficiency,
+            remark,
+            version,
+            deleted,
+            create_by,
+            create_time,
+            update_by,
+            update_time
+        FROM partner_factory_line
+        WHERE factory_id = #{factoryId}
+          AND deleted = 0
+          AND id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">
+            #{id}
+        </foreach>
+        ORDER BY id ASC
+        FOR UPDATE
+    </select>
+
+    <!-- 按所属加工厂与乐观锁旧版本号执行单条生产线条件逻辑删除 -->
+    <update id="logicDeleteLine">
+        UPDATE partner_factory_line
+        SET deleted = 1,
+            version = version + 1,
+            update_by = #{updateBy},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND factory_id = #{factoryId}
+          AND deleted = 0
+          AND version = #{expectedVersion}
+    </update>
+</mapper>

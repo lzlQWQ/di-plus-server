@@ -20,7 +20,13 @@ public enum BizOrderTypeEnum {
     GENERAL("GN"),
 
     /** 货品规格条码，仅在首次生成对应组合时分配。 */
-    PRODUCT_SKU("SK");
+    PRODUCT_SKU("SK"),
+
+    /** 加工厂档案编码，仅在新建加工厂且编码留空时自动分配。 */
+    PARTNER_FACTORY("PF"),
+
+    /** 供应商档案编码，仅在新建供应商且编码留空时自动分配。 */
+    PARTNER_SUPPLIER("PS");
 
     /** 业务工单前缀的固定长度。 */
     private static final int PREFIX_LENGTH = 2;

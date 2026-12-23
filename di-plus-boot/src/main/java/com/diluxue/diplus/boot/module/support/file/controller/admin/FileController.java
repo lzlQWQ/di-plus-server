@@ -18,6 +18,7 @@ import com.diluxue.diplus.base.module.support.file.domain.vo.FileDownloadVO;
 import com.diluxue.diplus.base.module.support.file.domain.vo.FileUploadVO;
 import com.diluxue.diplus.base.module.support.file.service.FileService;
 import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
+import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerArchiveService;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -46,6 +47,9 @@ public class FileController extends SupportBaseController {
 
     @Resource
     private ResponseUtil responseUtil;
+
+    @Resource
+    private PartnerArchiveService partnerArchiveService;
 
 
     /**
@@ -79,6 +83,8 @@ public class FileController extends SupportBaseController {
     public ResponseDTO<String> queryUrl(@PathVariable String fileKey) {
         // {*fileKey} 捕获的多段路径带前导斜杠，剥离后还原真实对象键。
         String normalizedFileKey = fileKey.startsWith("/") ? fileKey.substring(1) : fileKey;
+        // 往来单位档案私有目录文件须先核验归属、操作权及对应字段查看权，普通文件保持原契约。
+        partnerArchiveService.checkFileAccess(normalizedFileKey);
         return fileService.getUrl(normalizedFileKey);
     }
 
@@ -87,7 +93,7 @@ public class FileController extends SupportBaseController {
     /**
      * Controller 端点 download 的资源操作入口。
      *
-     * 执行流程：步骤一 -> 接收并校验请求参数 -> 步骤二 -> 调用对应服务完成资源操作 -> 步骤三 -> 返回统一响应或写入响应结果。
+     * 执行流程：步骤一 -> 校验往来单位档案私有文件访问权 -> 步骤二 -> 调用文件服务下载文件流 -> 步骤三 -> 写入响应流或错误结果。
      *
      * @param fileKey 请求参数
      * @param request 请求参数
@@ -96,6 +102,8 @@ public class FileController extends SupportBaseController {
      */
     @SaCheckPermission(value = "support:file:query", type = "admin")
     public void download(@PathVariable String fileKey, HttpServletRequest request, HttpServletResponse response) throws IOException {
+        // 往来单位档案私有文件下载前核验归属、操作权与字段查看权，无权时直接拒绝而不设置下载头。
+        partnerArchiveService.checkFileAccess(fileKey);
         String userAgent = JakartaServletUtil.getHeaderIgnoreCase(request, RequestHeaderConst.USER_AGENT);
         ResponseDTO<FileDownloadVO> downloadFileResult = fileService.download(fileKey, userAgent);
         if (!downloadFileResult.getOk()) {

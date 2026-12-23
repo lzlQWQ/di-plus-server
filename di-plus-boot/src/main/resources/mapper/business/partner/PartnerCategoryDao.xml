@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.partner.category.dao.PartnerCategoryDao">
+
+    <!-- 按可信身份与主键升序批量锁住有效分类节点，统一加锁顺序避免死锁 -->
+    <select id="lockNodes"
+            resultType="com.diluxue.diplus.boot.module.business.partner.category.domain.entity.PartnerCategoryEntity">
+        SELECT id, category_type, parent_id, code, name, name_en, name_tw, name_vi, name_ja,
+               erp_mapping_id, source_tenant_id, source_id, sort_order, active_code,
+               version, deleted, create_by, create_time, update_by, update_time
+        FROM partner_category
+        WHERE category_type = #{type}
+          AND deleted = 0
+          AND id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">
+            #{id}
+        </foreach>
+        ORDER BY id ASC
+        FOR UPDATE
+    </select>
+
+    <!-- 走 idx_type_parent_sort 按真实展示顺序锁住同身份、同上级下的有效同级节点 -->
+    <select id="lockSiblings"
+            resultType="com.diluxue.diplus.boot.module.business.partner.category.domain.entity.PartnerCategoryEntity">
+        SELECT id, category_type, parent_id, code, name, name_en, name_tw, name_vi, name_ja,
+               erp_mapping_id, source_tenant_id, source_id, sort_order, active_code,
+               version, deleted, create_by, create_time, update_by, update_time
+        FROM partner_category
+        WHERE category_type = #{type}
+          AND deleted = 0
+        <choose>
+            <when test="parentId == null">
+                AND parent_id IS NULL
+            </when>
+            <otherwise>
+                AND parent_id = #{parentId}
+            </otherwise>
+        </choose>
+        ORDER BY sort_order ASC, create_time DESC, id DESC
+        FOR UPDATE
+    </select>
+
+    <!-- 加锁检查是否存在未删除下级分类，与新增子节点并发串行 -->
+    <select id="hasChildren" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1
+            FROM partner_category c
+            WHERE c.category_type = #{type}
+              AND c.parent_id = #{id}
+              AND c.deleted = 0
+            FOR UPDATE
+        )
+    </select>
+
+    <!-- 检查 partner_archive_category 中所有有效档案归属记录（含停用档案与多选非首位，不限 status 与 sort_order） -->
+    <select id="hasReferences" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1
+            FROM partner_archive_category ac
+            INNER JOIN partner_archive a
+                    ON a.id = ac.archive_id
+                   AND a.deleted = 0
+            WHERE ac.category_id = #{id}
+              AND ac.deleted = 0
+            FOR UPDATE
+        )
+    </select>
+
+    <!-- 递归查询同身份下指定节点的全部有效后代主键（不含自身），用于移动防环与按父类筛选含下级 -->
+    <select id="selectDescendantIds" resultType="java.lang.Long">
+        WITH RECURSIVE descendants (id, depth) AS (
+            SELECT c.id, 1
+            FROM partner_category c
+            WHERE c.category_type = #{type}
+              AND c.parent_id = #{rootId}
+              AND c.deleted = 0
+            UNION DISTINCT
+            SELECT child.id, d.depth + 1
+            FROM partner_category child
+            INNER JOIN descendants d
+                    ON child.parent_id = d.id
+            WHERE child.category_type = #{type}
+              AND child.deleted = 0
+              AND d.depth &lt; 64
+        )
+        SELECT id
+        FROM descendants
+        ORDER BY id ASC
+    </select>
+
+    <!-- 按可信身份与旧版本号条件逻辑删除，数据库生成列 active_code 自动置空释放唯一编码 -->
+    <update id="softDelete">
+        UPDATE partner_category
+        SET deleted = 1,
+            version = version + 1,
+            update_by = #{updateBy},
+            update_time = #{updateTime}
+        WHERE category_type = #{type}
+          AND id = #{id}
+          AND deleted = 0
+          AND version = #{expectedVersion}
+    </update>
+
+</mapper>
