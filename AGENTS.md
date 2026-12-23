@@ -36,3 +36,7 @@ mvn -pl di-plus-boot -am test
 - **Redis 与缓存 Key**：当涉及新增或修改 Redis key、`@Cacheable`/`@CachePut`/`@CacheEvict`、`RedisKeyConst`/`CacheKeyConst`/`AdminCacheConst`、防重 ticket、分布式锁或缓存前缀时，必须先读取 `.project-rules/redis-key.md`，再给出方案或修改代码。
 - **防重复提交与关键状态流转**：当涉及新建业务单据写入口、关键状态流转与外部回调补查、`@RepeatSubmit` 或唯一键兜底时，必须先读取 `.project-rules/duplicate-submission.md`，再给出方案或修改代码，并按末尾清单逐项核对。
 - **Excel 导入与导出**：当涉及业务 Excel 导入、导入模板或 `AbstractExcelImporter` 时，必须先读取 `.project-rules/excel-import.md`；当涉及 Excel 导出端点、`ExcelVO` 或 `ExcelUtil` 时，必须先读取 `.project-rules/excel-export.md`，读取后再给出方案或修改代码。
+
+## 新功能交付
+
+每个新功能须同步维护领域文档与入口索引，列明使用方法、字段与记录范围、外部依赖、升级影响、验证结果及未完成项。数据库变更按[SQL 版本规则](.project-rules/persistence-and-sql.md#sql-版本管理)和[多人协作](sql/mysql/migration/README.md#多人协作)执行。涉及档案引用须明确实时引用或快照、跨档案授权、停用与移除、导入兼容和日志裁剪。

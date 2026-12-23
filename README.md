@@ -22,7 +22,7 @@
 初始化脚本位于 `sql/mysql/`：
 
 1. 创建数据库 `di_plus`（字符集 `utf8mb4`，排序规则 `utf8mb4_0900_as_cs`）。
-2. 全新空库导入 [`sql/mysql/di_plus.sql`](sql/mysql/di_plus.sql)（54 张表，含 17 张产品表、默认根部门「总公司」与超级管理员 `admin`）。新库和存量库均按[数据库版本迁移](sql/mysql/migration/README.md)核对现状、登记基线并按版本升级。
+2. 全新空库导入 [`sql/mysql/di_plus.sql`](sql/mysql/di_plus.sql)（快照 20261223.07 共 66 张表，含 19 张产品表、默认根部门「总公司」与超级管理员 `admin`）。本机单独启用 `dev` 时，应用启动会先核对版本，需要变更时先备份，再接管或升级。其他环境按[数据库版本迁移](sql/mysql/migration/README.md)操作。当前增量至 `20261223.16`，见[衣智业务档案对照与验收](docs/02-业务领域/衣智业务档案对照与验收.md)和[往来单位引用与待办](docs/02-业务领域/往来单位领域/档案引用与后续依赖.md)。
 3. 表结构归档见 [`docs/01-全局架构/数据库表结构总览.md`](docs/01-全局架构/数据库表结构总览.md) 与 [`docs/02-业务领域/系统管理领域/系统管理领域表结构设计.md`](docs/02-业务领域/系统管理领域/系统管理领域表结构设计.md)。
 4. 如需启用定时任务调度中心，另行建库导入 [`sql/mysql/xxl-job/3.4.2/tables_xxl_job.sql`](sql/mysql/xxl-job/3.4.2/tables_xxl_job.sql)。
 
