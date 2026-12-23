@@ -2105,11 +2105,8 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         ext.setMinimumOrderQuantity(StringUtils.trimToNull(input.getMinimumOrderQuantity()));
         ext.setPlaceOrigin(StringUtils.trimToNull(input.getPlaceOrigin()));
         ext.setIsSpecified(input.getIsSpecified() == null ? PartnerArchiveEnum.FLAG_NO : input.getIsSpecified());
-        int barcodeFlag = input.getIsProviderBarcode() == null ? PartnerArchiveEnum.FLAG_NO : input.getIsProviderBarcode();
-        ext.setIsProviderBarcode(barcodeFlag);
-        // 开启条码绑定但未选择方向时，服务端自动默认 1（入库）
-        ext.setBindType(barcodeFlag == PartnerArchiveEnum.FLAG_YES && input.getBindType() == null
-                ? PartnerSupplierEnum.BIND_TYPE_INBOUND : input.getBindType());
+        // 统一应用条码开关和方向，关闭时允许方向为空。
+        applyBarcodeBinding(ext, input.getIsProviderBarcode(), input.getBindType());
         ext.setPayUnit(StringUtils.trimToNull(input.getPayUnit()));
         ext.setBankCode(StringUtils.trimToNull(input.getBankCode()));
         ext.setBankNumber(StringUtils.trimToNull(input.getBankNumber()));
@@ -2132,6 +2129,28 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         ext.setVersion(0);
         ext.setDeleted(DeletedEnum.NOT_DELETED.getValue());
         return ext;
+    }
+
+    /**
+     * 新建与编辑共用条码绑定规则，未开启时允许方向为空。
+     *
+     * <p>执行流程：步骤一 -> 未指定开关时按关闭处理 -> 步骤二 -> 仅在开启且方向为空时补入库，
+     * 其余情况保留传入方向 -> 步骤三 -> 将方向写入供应商扩展资料。</p>
+     *
+     * @param target 待保存的供应商扩展资料
+     * @param enabled 新建或编辑合并后的条码开关
+     * @param bindType 新建或编辑合并后的方向，可为空
+     */
+    private static void applyBarcodeBinding(PartnerSupplierEntity target, Integer enabled, Integer bindType) {
+        // 开关默认关闭，只有开启时才需要默认方向。
+        int barcodeFlag = enabled == null ? PartnerArchiveEnum.FLAG_NO : enabled;
+        target.setIsProviderBarcode(barcodeFlag);
+        // 使用独立分支，避免将可空方向与 int 常量混合运算而触发空值拆箱。
+        if (barcodeFlag == PartnerArchiveEnum.FLAG_YES && bindType == null) {
+            bindType = PartnerSupplierEnum.BIND_TYPE_INBOUND;
+        }
+        // 保留用户指定的方向以及关闭时允许的空值。
+        target.setBindType(bindType);
     }
 
     /**
@@ -2308,11 +2327,8 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         delta.setMinimumOrderQuantity(StringUtils.trimToNull(merged.getMinimumOrderQuantity()));
         delta.setPlaceOrigin(StringUtils.trimToNull(merged.getPlaceOrigin()));
         delta.setIsSpecified(merged.getIsSpecified() == null ? PartnerArchiveEnum.FLAG_NO : merged.getIsSpecified());
-        int barcodeFlag = merged.getIsProviderBarcode() == null ? PartnerArchiveEnum.FLAG_NO : merged.getIsProviderBarcode();
-        delta.setIsProviderBarcode(barcodeFlag);
-        // 开启条码绑定且方向为空时默认 1（入库）
-        delta.setBindType(barcodeFlag == PartnerArchiveEnum.FLAG_YES && merged.getBindType() == null
-                ? PartnerSupplierEnum.BIND_TYPE_INBOUND : merged.getBindType());
+        // 统一应用条码开关和方向，关闭时允许方向为空。
+        applyBarcodeBinding(delta, merged.getIsProviderBarcode(), merged.getBindType());
         delta.setPayUnit(StringUtils.trimToNull(merged.getPayUnit()));
         delta.setBankCode(StringUtils.trimToNull(merged.getBankCode()));
         delta.setBankNumber(StringUtils.trimToNull(merged.getBankNumber()));

@@ -98,6 +98,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -460,6 +461,78 @@ class PartnerSupplierTest {
         intlInput.setSupplierType(PartnerSupplierEnum.SUPPLIER_TYPE_ALL);
         intlInput.setNameEn("Global Fabric");
         assertThrows(BusinessException.class, () -> service.create(intlInput));
+    }
+
+    /**
+     * 验证只填供应商名称和类型时可按默认关闭条码建档。
+     *
+     * <p>执行流程：步骤一 -> 准备自动编号与正常写入条件 -> 步骤二 -> 不提交条码开关和方向建档 ->
+     * 步骤三 -> 核对写入扩展表的开关为关闭且方向为空。</p>
+     */
+    @Test
+    void createSupplierWithoutBarcodeKeepsDirectionNull() {
+        // 为最小建档请求提供可用的自动编码和空的同身份查重范围。
+        when(partnerArchiveService.generateCode(PartnerArchiveEnum.SUPPLIER)).thenReturn("PS2612231000001001");
+        when(partnerArchiveService.lockIdentityRange(PartnerArchiveEnum.SUPPLIER)).thenReturn(List.of());
+        // 主档与扩展表均允许新增，排除写入冲突对默认值断言的影响。
+        when(partnerArchiveService.create(any(PartnerArchiveEntity.class), any())).thenReturn(SUPPLIER_ID_1);
+        when(partnerSupplierDao.insert(any(PartnerSupplierEntity.class))).thenReturn(1);
+
+        // 模拟页面保留默认面料类型，只填写供应商名称。
+        PartnerSupplierAddDTO input = new PartnerSupplierAddDTO();
+        input.setName("青禾纺织有限公司");
+        input.setSupplierType(PartnerSupplierEnum.SUPPLIER_TYPE_FABRIC);
+        // 建档必须返回主档编号，不能因空方向而中断。
+        assertEquals(SUPPLIER_ID_1, service.create(input));
+
+        // 核对实际待写入的扩展实体，关闭条码时不应补入库方向。
+        ArgumentCaptor<PartnerSupplierEntity> inserted = ArgumentCaptor.forClass(PartnerSupplierEntity.class);
+        verify(partnerSupplierDao).insert(inserted.capture());
+        assertEquals(PartnerArchiveEnum.FLAG_NO, inserted.getValue().getIsProviderBarcode());
+        assertNull(inserted.getValue().getBindType());
+    }
+
+    /**
+     * 验证条码关闭且方向为空的供应商可改其他字段，开启时显式选择的出库方向不会被覆盖。
+     *
+     * <p>执行流程：步骤一 -> 锁定未审核的本地档案 -> 步骤二 -> 仅改地址，验证不会写扩展表 ->
+     * 步骤三 -> 开启条码并指定出库，验证写入方向。</p>
+     */
+    @Test
+    void updateSupplierAllowsNullDirectionAndPreservesExplicitOutbound() {
+        // 用启用未审的本地档案通过身份和版本校验。
+        PartnerArchiveEntity archive = makeArchive(SUPPLIER_ID_1, "PS001", "华盛面料", PartnerArchiveEnum.STATUS_ENABLED, 2);
+        when(partnerArchiveService.lock(PartnerArchiveEnum.SUPPLIER, SUPPLIER_ID_1, 2)).thenReturn(archive);
+        // 模拟新建后的默认扩展状态，未开启条码也未指定方向。
+        PartnerSupplierEntity ext = makeExtension(SUPPLIER_ID_1, 10, 0, 0, 0);
+        ext.setIsSpecified(PartnerArchiveEnum.FLAG_NO);
+        ext.setCspVsPsConsistency(PartnerArchiveEnum.FLAG_NO);
+        ext.setIsProviderBarcode(PartnerArchiveEnum.FLAG_NO);
+        when(partnerSupplierDao.lockExtension(SUPPLIER_ID_1)).thenReturn(ext);
+
+        // 按表单差异提交地址，不提交条码字段。
+        PartnerSupplierUpdateDTO input = new PartnerSupplierUpdateDTO();
+        input.setId(SUPPLIER_ID_1);
+        input.setVersion(2);
+        input.setExtensionVersion(1);
+        input.setAddress("青禾路十八号");
+        RequestUtil.recordSubmittedProperties(input, Set.of("address"));
+        // 仅修改主档资料时，空方向不应触发扩展表变更。
+        service.update(input);
+        verify(partnerSupplierDao, never()).update(any(PartnerSupplierEntity.class), any(Wrapper.class));
+
+        // 基于同一初始状态独立提交条码开关和出库方向，模拟扩展更新成功。
+        input.setIsProviderBarcode(PartnerArchiveEnum.FLAG_YES);
+        input.setBindType(PartnerSupplierEnum.BIND_TYPE_OUTBOUND);
+        RequestUtil.recordSubmittedProperties(input, Set.of("isProviderBarcode", "bindType"));
+        when(partnerSupplierDao.update(any(PartnerSupplierEntity.class), any(Wrapper.class))).thenReturn(1);
+        service.update(input);
+
+        // 显式选择优先于入库默认值，检查实际更新列。
+        ArgumentCaptor<PartnerSupplierEntity> updated = ArgumentCaptor.forClass(PartnerSupplierEntity.class);
+        verify(partnerSupplierDao).update(updated.capture(), any(Wrapper.class));
+        assertEquals(PartnerArchiveEnum.FLAG_YES, updated.getValue().getIsProviderBarcode());
+        assertEquals(PartnerSupplierEnum.BIND_TYPE_OUTBOUND, updated.getValue().getBindType());
     }
 
     /**
