@@ -92,6 +92,23 @@ public class FieldAccess {
      * @param types 需纳入字段级权限管理的模型类型数组
      */
     public FieldAccess(Class<?>... types) {
+        this(List.of(), types);
+    }
+
+    /** 同一组模型在独立业务入口复用，字段目录和授权按入口隔离。 */
+    public record Variant(String source, String target, String name, java.util.function.BooleanSupplier active) {}
+
+    private final List<Variant> variants;
+
+    private String effectiveResource(String code) {
+        for (var variant : variants) {
+            if (variant.source().equals(code) && variant.active().getAsBoolean()) return variant.target();
+        }
+        return code;
+    }
+
+    public FieldAccess(List<Variant> variants, Class<?>... types) {
+        this.variants = List.copyOf(variants);
         if (types == null) {
             throw new IllegalStateException("字段权限注册类型数组不能为空");
         }
@@ -175,6 +192,17 @@ public class FieldAccess {
         List<Definition> sortedCatalog = new ArrayList<>(orderedDefinitions.size());
         for (OrderedDefinition ordered : orderedDefinitions) {
             sortedCatalog.add(ordered.definition());
+        }
+        for (var variant : variants) {
+            var originals = sortedCatalog.stream().filter(d -> d.resourceCode().equals(variant.source())).toList();
+            if (originals.isEmpty()) throw new IllegalStateException("缺少复用字段来源 " + variant.source());
+            for (var field : originals) {
+                var definition = new Definition(variant.target(), variant.name(), field.fieldCode(), field.fieldName(), field.editable());
+                if (definitions.putIfAbsent(new FieldKey(variant.target(), field.fieldCode()), definition) != null) {
+                    throw new IllegalStateException("重复注册复用字段 " + variant.target());
+                }
+                sortedCatalog.add(definition);
+            }
         }
         this.catalog = Collections.unmodifiableList(sortedCatalog);
         this.definitionMap = Collections.unmodifiableMap(definitions);
@@ -396,6 +424,7 @@ public class FieldAccess {
      * @return 具备查看权限返回 {@code true}，否则返回 {@code false}
      */
     public boolean canView(String resourceCode, String fieldCode) {
+        resourceCode = effectiveResource(resourceCode);
         // 未登记的字段标识一律拒绝，防止绕过声明目录探测任意字段。
         Definition definition = definition(resourceCode, fieldCode);
         if (definition == null) {
@@ -433,6 +462,7 @@ public class FieldAccess {
      * @return 具备修改权限返回 {@code true}，否则返回 {@code false}
      */
     public boolean canEdit(String resourceCode, String fieldCode) {
+        resourceCode = effectiveResource(resourceCode);
         // 业务声明只读或未登记的字段，任何身份（含超级管理员）均不允许修改。
         Definition definition = definition(resourceCode, fieldCode);
         if (definition == null || !definition.editable()) {

@@ -921,4 +921,18 @@ class FieldAccessTest {
         )
         private String field;
     }
+    @Test
+    void protectedHeaderMissingFromRegistryNeverOpensStream() {
+        try (FieldAccess.Scope ignored = new FieldAccess(SampleVO.class).activate()) {
+            for (int mode = 1; mode <= 4; mode++) {
+                int entry = mode;
+                var response = new MockHttpServletResponse();
+                BusinessException denied = assertThrows(BusinessException.class,
+                        () -> invokeExport(entry, response, SampleExportVO.class, List.of(new SampleExportVO())));
+                assertEquals(UserErrorCode.NO_PERMISSION, denied.getErrorCode());
+                assertNull(response.getHeader("Content-Disposition"));
+                assertEquals(0, response.getContentAsByteArray().length);
+            }
+        }
+    }
 }

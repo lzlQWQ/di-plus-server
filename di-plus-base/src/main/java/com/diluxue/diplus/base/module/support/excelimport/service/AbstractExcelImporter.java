@@ -257,7 +257,7 @@ public abstract class AbstractExcelImporter<T, P> {
         // 解析错误与后续业务错误共享同一轮集合。
         ExcelImportErrors errors = new ExcelImportErrors(snapshot.stream().map(ExcelImportTemplateColumnBO::getFieldName).toList());
         // 监听器只保存不超过上限的有效行。
-        ImportListener<T> listener = new ImportListener<>(inputType(), snapshot, errors);
+        ImportListener<T> listener = new ImportListener<>(inputType(), snapshot, errors, legacyColumnCount());
         // 输入流在读取结束后关闭，业务保存在解析成功后单独调用。
         try (InputStream input = file.getInputStream()) {
             // 无缓存值的公式会被 FastExcel 判为空行，因此必须由监听器统一判断真正空行。
@@ -411,7 +411,8 @@ public abstract class AbstractExcelImporter<T, P> {
         /**
          * 当前请求的已校验列快照。
          */
-        private final List<ExcelImportTemplateColumnBO> columns;
+        private List<ExcelImportTemplateColumnBO> columns;
+        private final int legacyCount;
         /**
          * 本轮公式及单元格错误。
          */
@@ -428,7 +429,8 @@ public abstract class AbstractExcelImporter<T, P> {
         /**
          * 初始化监听器。执行流程：记录定义与本轮错误容器 -> 等待解析回调。
          */
-        private ImportListener(Class<T> inputType, List<ExcelImportTemplateColumnBO> columns, ExcelImportErrors errors) {
+        private ImportListener(Class<T> inputType, List<ExcelImportTemplateColumnBO> columns, ExcelImportErrors errors, int legacyCount) {
+            this.legacyCount = legacyCount;
             this.inputType = inputType;
             this.columns = columns;
             this.errors = errors;
@@ -443,6 +445,10 @@ public abstract class AbstractExcelImporter<T, P> {
             int rowNumber = context.readRowHolder().getRowIndex() + 1;
             if (!headerSeen) {
                 // 不允许先空一行再把第二行当成表头。
+                // 仅兼容显式登记、表头完全一致的旧版前缀列，其他模块保持严格匹配。
+                if (legacyCount > 0 && legacyCount < columns.size() && cells.size() == legacyCount) {
+                    columns = columns.subList(0, legacyCount);
+                }
                 if (rowNumber != 1 || cells.size() != columns.size()) {
                     throw rejected("表头不符合模板，请使用第一行固定表头");
                 }
@@ -531,5 +537,9 @@ public abstract class AbstractExcelImporter<T, P> {
                 default -> cell.getStringValue() == null ? "" : cell.getStringValue();
             };
         }
+    }
+    /** 兼容追加列之前的固定模板，默认不接受其他列数。 */
+    protected int legacyColumnCount() {
+        return 0;
     }
 }
