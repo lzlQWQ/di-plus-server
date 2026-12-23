@@ -216,7 +216,7 @@ public abstract class AbstractExcelImporter<T, P> {
             List<String> options = column.getOptions() == null ? List.of() : List.copyOf(column.getOptions());
             // 约束字段由父类覆盖，其余业务语义原样保留。
             snapshot.add(ExcelImportTemplateColumnBO.builder().fieldName(column.getFieldName())
-                    .title(column.getTitle()).required(required).maxLength(maxLength)
+                    .title(column.getTitle()).legacyTitle(column.getLegacyTitle()).required(required).maxLength(maxLength)
                     .formatDescription(column.getFormatDescription()).options(options).build());
         }
         // 不可变列表确保一个入口内所有阶段看到相同顺序。
@@ -257,7 +257,7 @@ public abstract class AbstractExcelImporter<T, P> {
         // 解析错误与后续业务错误共享同一轮集合。
         ExcelImportErrors errors = new ExcelImportErrors(snapshot.stream().map(ExcelImportTemplateColumnBO::getFieldName).toList());
         // 监听器只保存不超过上限的有效行。
-        ImportListener<T> listener = new ImportListener<>(inputType(), snapshot, errors, legacyColumnCount());
+        ImportListener<T> listener = new ImportListener<>(inputType(), snapshot, errors, legacyColumnCounts());
         // 输入流在读取结束后关闭，业务保存在解析成功后单独调用。
         try (InputStream input = file.getInputStream()) {
             // 无缓存值的公式会被 FastExcel 判为空行，因此必须由监听器统一判断真正空行。
@@ -412,7 +412,7 @@ public abstract class AbstractExcelImporter<T, P> {
          * 当前请求的已校验列快照。
          */
         private List<ExcelImportTemplateColumnBO> columns;
-        private final int legacyCount;
+        private final java.util.Set<Integer> legacyCounts;
         /**
          * 本轮公式及单元格错误。
          */
@@ -429,8 +429,8 @@ public abstract class AbstractExcelImporter<T, P> {
         /**
          * 初始化监听器。执行流程：记录定义与本轮错误容器 -> 等待解析回调。
          */
-        private ImportListener(Class<T> inputType, List<ExcelImportTemplateColumnBO> columns, ExcelImportErrors errors, int legacyCount) {
-            this.legacyCount = legacyCount;
+        private ImportListener(Class<T> inputType, List<ExcelImportTemplateColumnBO> columns, ExcelImportErrors errors, java.util.Set<Integer> legacyCounts) {
+            this.legacyCounts = legacyCounts;
             this.inputType = inputType;
             this.columns = columns;
             this.errors = errors;
@@ -446,15 +446,18 @@ public abstract class AbstractExcelImporter<T, P> {
             if (!headerSeen) {
                 // 不允许先空一行再把第二行当成表头。
                 // 仅兼容显式登记、表头完全一致的旧版前缀列，其他模块保持严格匹配。
-                if (legacyCount > 0 && legacyCount < columns.size() && cells.size() == legacyCount) {
-                    columns = columns.subList(0, legacyCount);
+                if (cells.size() < columns.size() && legacyCounts.contains(cells.size())) {
+                    columns = columns.subList(0, cells.size());
                 }
                 if (rowNumber != 1 || cells.size() != columns.size()) {
                     throw rejected("表头不符合模板，请使用第一行固定表头");
                 }
                 // 每列顺序也属于模板契约，重复、缺失、额外字段均拒绝。
                 for (int column = 0; column < columns.size(); column++) {
-                    if (!columns.get(column).getTitle().equals(text(cells.get(column)))
+                    // 仅显式声明过的旧列名可替代同位置的当前列名。
+                    var rule = columns.get(column);
+                    String heading = text(cells.get(column));
+                    if ((!rule.getTitle().equals(heading) && !heading.equals(rule.getLegacyTitle()))
                             || hasFormula(cells.get(column))) {
                         throw rejected("表头缺失、重复或不符合模板");
                     }
@@ -539,7 +542,7 @@ public abstract class AbstractExcelImporter<T, P> {
         }
     }
     /** 兼容追加列之前的固定模板，默认不接受其他列数。 */
-    protected int legacyColumnCount() {
-        return 0;
+    protected java.util.Set<Integer> legacyColumnCounts() {
+        return java.util.Set.of();
     }
 }

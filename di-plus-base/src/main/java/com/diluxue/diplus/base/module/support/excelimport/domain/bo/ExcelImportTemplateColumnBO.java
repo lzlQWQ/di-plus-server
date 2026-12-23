@@ -16,6 +16,8 @@ public class ExcelImportTemplateColumnBO {
     private final String fieldName;
     /** 必须与导入器严格匹配的固定表头。 */
     private final String title;
+    /** 改名列的旧表头，仅接受同一位置的精确匹配，不用于生成新模板。 */
+    private final String legacyTitle;
     /** 是否要求有效数据行填写本列。 */
     private final boolean required;
     /** 文本最大字符数；空表示无长度约束。 */
