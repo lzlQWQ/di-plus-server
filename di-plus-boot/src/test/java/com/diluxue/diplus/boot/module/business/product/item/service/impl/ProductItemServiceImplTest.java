@@ -1,5 +1,10 @@
 package com.diluxue.diplus.boot.module.business.product.item.service.impl;
 
+import com.diluxue.diplus.base.module.support.dict.domain.vo.DictDataVO;
+import com.diluxue.diplus.boot.module.business.product.item.constant.ProductItemDictionaries;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.verify;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.exception.BusinessException;
@@ -47,6 +52,32 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * @since 2026/12/22
  */
 class ProductItemServiceImplTest {
+    /** 执行流程：仅授权主题 -> 验证读取范围、停用状态和大整数主键。 */
+    @Test
+    void optionsOnlyLoadVisibleCategories() {
+        ProductItemDao dao = mock(ProductItemDao.class);
+        FieldAccess access = mock(FieldAccess.class);
+        ProductItemServiceImpl service = mock(ProductItemServiceImpl.class, org.mockito.Mockito.CALLS_REAL_METHODS);
+        ReflectionTestUtils.setField(service, "baseMapper", dao);
+        ReflectionTestUtils.setField(service, "fields", access);
+        assertTrue(service.options().isEmpty());
+        when(access.canView("productItem", "theme")).thenReturn(true);
+        DictDataVO row = new DictDataVO();
+        row.setDictCode("product_theme");
+        row.setId(901234567890123456L);
+        row.setDataValue("A");
+        row.setDataLabel("秋季");
+        row.setDisabledFlag(false);
+        row.setDictDisabledFlag(true);
+        when(dao.optionRows(java.util.Set.of("product_theme"))).thenReturn(java.util.List.of(row));
+        var result = service.options().getFirst();
+        verify(dao).optionRows(java.util.Set.of("product_theme"));
+        assertEquals("theme", result.field());
+        assertEquals("901234567890123456", result.id());
+        assertTrue(result.disabledFlag());
+    }
+
+
     /** 规格定价。执行流程：从主档取默认价 -> 指定零价覆盖 -> 未填时退回主档。 */
     @Test
     void zeroPriceWinsAndNewSkuIsDisabled() {
@@ -127,6 +158,9 @@ class ProductItemServiceImplTest {
         FieldAccess access = new FieldAccess(ProductBrandVO.class, ProductItemVO.class, ProductItemAddDTO.class,
                 ProductItemUpdateDTO.class, ProductItemColorVO.class, ProductItemSizeVO.class, ProductItemBrandVO.class,
                 ProductItemImageVO.class, ProductSetPartVO.class, ProductSetSkuVO.class, ProductSkuVO.class);
+        assertEquals(8, ProductItemDictionaries.DICTIONARIES.size());
+        ProductItemDictionaries.DICTIONARIES.keySet().forEach(key ->
+                assertTrue(access.definition("productItem", key).editable()));
         assertTrue(access.definition("productItem", "outPrice").editable());
         assertTrue(access.definition("productItemSize", "outPrice").editable());
         assertTrue(access.definition("productSku", "outPrice").editable());

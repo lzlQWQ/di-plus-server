@@ -1,5 +1,10 @@
 package com.diluxue.diplus.boot.module.business.product.item.service;
 
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductBatchDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductMaterialVO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductOptionAddDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductOptionVO;
+import java.util.List;
 import com.baomidou.mybatisplus.extension.service.IService;
 import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.common.exception.BusinessException;
@@ -45,6 +50,9 @@ public interface ProductItemService extends IService<ProductItemEntity> {
      * @throws BusinessException 数据不可见或不符合款号约束
      */
     String create(ProductItemAddDTO input);
+
+    /** 保存已完成整批校验的基础资料，任何失败回滚整批。 */
+    void saveImported(java.util.List<ProductItemAddDTO> rows);
 
     /**
      * 编辑款号。
@@ -111,4 +119,14 @@ public interface ProductItemService extends IService<ProductItemEntity> {
      * @throws BusinessException 数据不可见或不符合款号约束
      */
     void updateMappings(ProductItemActionDTO input);
+
+    /** 按当前字段查看权加载款号字典项。 */
+    List<ProductOptionVO> options();
+
+    /** 校验操作、字段和目标记录后，将选项加入对应共享字典。 */
+    ProductOptionVO addOption(ProductOptionAddDTO input);
+    /** 按主档版本更新选中的面辅料快照。 */
+    void syncMaterial(Long id, Integer version, Long materialId, Integer sourceVersion, ProductMaterialVO.Snapshot snapshot);
+    void batch(ProductBatchDTO input, boolean pictures);
+    List<ProductItemVO> exportDetails(ProductItemQueryDTO query);
 }

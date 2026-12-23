@@ -1,0 +1,87 @@
+package com.diluxue.diplus.boot.module.business.material.item.service;
+
+import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
+import com.diluxue.diplus.boot.module.business.material.item.domain.dto.MaterialBatchDTO;
+import com.baomidou.mybatisplus.extension.service.IService;
+import com.diluxue.diplus.base.common.domain.PageResult;
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.boot.module.business.material.item.domain.dto.MaterialItemAddDTO;
+import com.diluxue.diplus.boot.module.business.material.item.domain.dto.MaterialItemUpdateDTO;
+import com.diluxue.diplus.boot.module.business.material.item.domain.dto.query.MaterialItemQueryDTO;
+import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemEntity;
+import com.diluxue.diplus.boot.module.business.material.item.domain.vo.MaterialItemVO;
+
+/**
+ * 面辅料档案服务契约。
+ *
+ * @author Codex
+ * @since 2026/12/23
+ */
+public interface MaterialItemService extends IService<MaterialItemEntity> {
+
+    /**
+     * 分页查询面辅料档案。
+     *
+     * @param query 分页与筛选条件
+     * @return 仅返回授权范围内的记录及其总数
+     * @throws BusinessException 校验失败或数据超出授权范围时拒绝操作
+     */
+    PageResult<MaterialItemVO> queryPage(MaterialItemQueryDTO query);
+
+    /**
+     * 查询面辅料档案详情。
+     *
+     * @param id 待查询主键
+     * @return 范围内的档案
+     * @throws BusinessException 校验失败或数据超出授权范围时拒绝操作
+     */
+    MaterialItemVO queryDetail(Long id);
+    MaterialItemVO querySource(Long id, MaterialArchive archive);
+
+    /**
+     * 新增面辅料档案。
+     *
+     * @param input 新增资料
+     * @return 新增或恢复的档案主键
+     * @throws BusinessException 校验失败或数据超出授权范围时拒绝操作
+     */
+    String create(MaterialItemAddDTO input);
+
+    /** 保存已完成整批校验的基础资料，任何失败回滚整批。 */
+    void saveImported(java.util.List<MaterialItemAddDTO> rows);
+
+    /**
+     * 编辑面辅料档案。
+     *
+     * @param input 原版本及本次提交字段
+     * @throws BusinessException 校验失败或数据超出授权范围时拒绝操作
+     */
+    void update(MaterialItemUpdateDTO input);
+
+    /**
+     * 删除面辅料档案。
+     *
+     * @param input 档案标识及原版本
+     * @throws BusinessException 校验失败或数据超出授权范围时拒绝操作
+     */
+    void delete(MaterialItemUpdateDTO input);
+
+    /**
+     * 面辅料档案启停。
+     *
+     * @param input 档案标识、版本及目标停用状态
+     * @throws BusinessException 校验失败或数据超出授权范围时拒绝操作
+     */
+    void updateStatus(MaterialItemUpdateDTO.Status input);
+    /** 通过事务代理逐条记录导入变更，批次失败时统一回滚。 */
+    String createImported(MaterialItemAddDTO input);
+    /** 批量移动分类。 */
+    void move(MaterialBatchDTO.Move input);
+    /** 导入前的只读全行校验。 */
+    void validateImport(MaterialItemAddDTO input);
+
+    /** 按授权筛选导出全部档案。 */
+    java.util.List<MaterialItemVO> exportRows(MaterialItemQueryDTO query);
+    /** 使用当前已保存的档案换算。 */
+    java.math.BigDecimal calculate(MaterialBatchDTO.Trial input);
+}

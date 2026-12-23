@@ -1,0 +1,134 @@
+package com.diluxue.diplus.boot.module.business.material.item.service;
+
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemExcelVO;
+import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
+import com.diluxue.diplus.boot.module.business.material.item.domain.vo.MaterialItemExcelVO;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.boot.config.MvcConfig;
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.boot.module.business.material.item.domain.bo.MaterialItemParts;
+import com.diluxue.diplus.boot.module.business.material.item.domain.dto.MaterialItemUpdateDTO;
+import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemEntity;
+import java.math.BigDecimal;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/** 面辅料独占明细与主档字段的一致性。 */
+class MaterialItemDetailsTest {
+    private final MaterialItemDetails details = new MaterialItemDetails(null, null, null, null, null, null, null, null, null);
+    private final MaterialItemEntity item = new MaterialItemEntity();
+    private final MaterialItemUpdateDTO data = new MaterialItemUpdateDTO();
+
+    @Test
+    void archivesHaveSeparateButEquivalentPermissionCatalogs() {
+        var previous = FieldAccess.current();
+        try {
+            var access = MvcConfig.fieldAccess();
+            assertThat(access.isRegistered(ProductItemExcelVO.class)).isTrue();
+            var source = access.catalog().stream().filter(v -> "materialItem".equals(v.resourceCode())).toList();
+            assertThat(source).isNotEmpty();
+            for (var field : source) {
+                var peer = access.definition("materialAccessory", field.fieldCode());
+                assertThat(peer.resourceName()).isEqualTo("辅料档案");
+                assertThat(peer.editable()).isEqualTo(field.editable());
+            }
+            assertThat(MaterialArchive.ACCESSORY.scope).isNotEqualTo(MaterialArchive.FABRIC.scope);
+        } finally {
+            FieldAccess.setDefault(previous);
+        }
+    }
+
+    @Test
+    void exportModelIsInApplicationRegistry() {
+        var previous = FieldAccess.current();
+        try {
+            assertThat(MvcConfig.fieldAccess().isRegistered(MaterialItemExcelVO.class)).isTrue();
+        } finally {
+            FieldAccess.setDefault(previous);
+        }
+    }
+
+    @Test
+    void separateTotalsAndLegacySummary() {
+        item.setComposition("历史成分");
+        details.prepare(data, item, null);
+        assertThat(item.getComposition()).isEqualTo("历史成分");
+        data.setElements(List.of(element("表层", "棉", "62.50"), element("表层", "麻", "37.50"),
+                element("内层", "羊毛", "100")));
+        details.prepare(data, item, null);
+        assertThat(item.getComposition()).isEqualTo("表层 棉62.5%、表层 麻37.5%、内层 羊毛100%");
+        data.setComposition(item.getComposition());
+        details.prepare(new MaterialItemUpdateDTO(), item, data);
+        assertThat(item.getComposition()).isNull();
+    }
+
+    @Test
+    void rejectsCrossLayerTotalsAndExcessPrecision() {
+        data.setElements(List.of(element("表", "棉", "65"), element("里", "丝", "35")));
+        assertThatThrownBy(() -> details.prepare(data, item, null)).isInstanceOf(BusinessException.class);
+        data.setElements(List.of(element("里", "棉", "65.001"), element("里", "丝", "34.999")));
+        assertThatThrownBy(() -> details.prepare(data, item, null)).isInstanceOf(BusinessException.class);
+    }
+
+    @Test
+    void fileNoteMustBelongToCurrentGroup() {
+        var note = new MaterialItemParts.FileNote();
+        note.setFileId(9L);
+        data.setImageNotes(List.of(note));
+        item.setAttachmentIds(List.of("9"));
+        assertThatThrownBy(() -> details.prepare(data, item, null)).isInstanceOf(BusinessException.class);
+        MaterialItemUpdateDTO previous = new MaterialItemUpdateDTO();
+        previous.setElements(List.of());
+        previous.setImageIds(List.of("9"));
+        details.prepare(data, item, previous);
+        assertThat(data.getImageNotes()).isEmpty();
+    }
+
+    @Test
+    void rejectsDuplicateTrimmedAttributes() {
+        var first = new MaterialItemParts.Attribute();
+        first.setName("用途 ");
+        first.setValueText("成衣");
+        var second = new MaterialItemParts.Attribute();
+        second.setName("用途");
+        second.setValueText("制样");
+        data.setAttributes(List.of(first, second));
+        assertThatThrownBy(() -> details.prepare(data, item, null)).isInstanceOf(BusinessException.class);
+    }
+
+    @Test
+    void oldSpecNamesBecomeRowsAndNewRowsDriveSummary() {
+        item.setSpecifications(List.of("148cm", "156cm"));
+        details.prepare(data, item, null);
+        assertThat(data.getSpecs()).extracting(MaterialItemParts.Spec::getName).containsExactly("148cm", "156cm");
+        var spec = new MaterialItemParts.Spec();
+        spec.setName("加宽");
+        spec.setCode("001");
+        var next = new MaterialItemUpdateDTO();
+        next.setSpecs(List.of(spec));
+        details.prepare(next, item, data);
+        assertThat(item.getSpecifications()).containsExactly("加宽");
+        next.setSpecs(List.of(spec, spec));
+        assertThatThrownBy(() -> details.prepare(next, item, data)).isInstanceOf(BusinessException.class);
+    }
+
+    @Test
+    void excelEscapingKeepsLineBreaksEmptyColumnsAndCodes() {
+        String line = MaterialItemImporter.line("001", "a|b", null, "原文\n备注\\");
+        var result = MaterialItemImporter.parse(line + "\n002", 4);
+        assertThat(result.get(0)).containsExactly("001", "a|b", null, "原文\n备注\\");
+        assertThat(result.get(1)).containsExactly("002", null, null, null);
+        assertThatThrownBy(() -> MaterialItemImporter.parse("A|B|C", 2)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    private static MaterialItemParts.Element element(String level, String name, String ratio) {
+        var row = new MaterialItemParts.Element();
+        row.setLevelName(level);
+        row.setName(name);
+        row.setRatio(new BigDecimal(ratio));
+        return row;
+    }
+}

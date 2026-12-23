@@ -1,11 +1,24 @@
 package com.diluxue.diplus.boot.config;
 
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemExcelVO;
+import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
+import com.diluxue.diplus.boot.module.business.material.item.domain.vo.MaterialItemExcelVO;
+import com.diluxue.diplus.boot.module.support.bizno.domain.vo.BizNoVO;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.config.SwaggerConfig;
 import com.diluxue.diplus.boot.interceptor.AuthInterceptor;
 import com.diluxue.diplus.boot.interceptor.PageSizeInterceptor;
+import com.diluxue.diplus.boot.module.business.material.category.domain.dto.MaterialCategoryAddDTO;
+import com.diluxue.diplus.boot.module.business.material.conversion.domain.dto.MaterialConversionAddDTO;
+import com.diluxue.diplus.boot.module.business.material.item.domain.dto.MaterialItemAddDTO;
 import com.diluxue.diplus.boot.module.business.product.brand.domain.dto.ProductBrandAddDTO;
+import com.diluxue.diplus.boot.module.business.material.category.domain.dto.MaterialCategoryUpdateDTO;
+import com.diluxue.diplus.boot.module.business.material.conversion.domain.dto.MaterialConversionUpdateDTO;
+import com.diluxue.diplus.boot.module.business.material.item.domain.dto.MaterialItemUpdateDTO;
 import com.diluxue.diplus.boot.module.business.product.brand.domain.dto.ProductBrandUpdateDTO;
+import com.diluxue.diplus.boot.module.business.material.category.domain.vo.MaterialCategoryVO;
+import com.diluxue.diplus.boot.module.business.material.conversion.domain.vo.MaterialConversionVO;
+import com.diluxue.diplus.boot.module.business.material.item.domain.vo.MaterialItemVO;
 import com.diluxue.diplus.boot.module.business.product.brand.domain.vo.ProductBrandVO;
 import com.diluxue.diplus.boot.module.business.product.category.domain.dto.ProductCategoryAddDTO;
 import com.diluxue.diplus.boot.module.business.product.category.domain.dto.ProductCategoryUpdateDTO;
@@ -76,6 +89,8 @@ public class MvcConfig implements WebMvcConfigurer {
     public static FieldAccess fieldAccess() {
         // 统一登记产品和用户管理主视图、输入契约及关联展示视图，任何漏分类、别名冲突或只读写入均阻止启动。
         FieldAccess access = new FieldAccess(
+                java.util.List.of(new FieldAccess.Variant("materialItem", "materialAccessory", "辅料档案",
+                        () -> MaterialArchive.current().accessory())),
                 UserVO.class,
                 UserAddDTO.class,
                 UserUpdateDTO.class,
@@ -89,8 +104,19 @@ public class MvcConfig implements WebMvcConfigurer {
                 ProductStyleVO.class,
                 ProductStyleAddDTO.class,
                 ProductStyleUpdateDTO.class,
+                BizNoVO.class,
+                MaterialCategoryVO.class,
+                MaterialConversionVO.class,
+                MaterialItemVO.class,
+                MaterialItemExcelVO.class,
                 ProductBrandVO.class,
+                MaterialCategoryAddDTO.class,
+                MaterialConversionAddDTO.class,
+                MaterialItemAddDTO.class,
                 ProductBrandAddDTO.class,
+                MaterialCategoryUpdateDTO.class,
+                MaterialConversionUpdateDTO.class,
+                MaterialItemUpdateDTO.class,
                 ProductBrandUpdateDTO.class,
                 ProductColorCategoryVO.class,
                 ProductColorCategoryAddDTO.class,
@@ -105,6 +131,7 @@ public class MvcConfig implements WebMvcConfigurer {
                 ProductSizeAddDTO.class,
                 ProductSizeUpdateDTO.class,
                 ProductItemVO.class,
+                ProductItemExcelVO.class,
                 ProductItemColorVO.class,
                 ProductItemSizeVO.class,
                 ProductItemBrandVO.class,

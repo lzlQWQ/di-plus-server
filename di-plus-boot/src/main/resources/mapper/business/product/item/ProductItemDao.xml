@@ -62,7 +62,7 @@
                 WHERE s.item_id = p.id AND s.deleted = 0 AND s.barcode = #{q.barcode})
         </if>
         <foreach collection="q.headerFilters" item="header" nullable="true">
-            AND INSTR(CAST(<include refid="queryPageHeaderColumn"/> AS CHAR), #{header.term}) &gt; 0
+            AND INSTR(CAST(<include refid="queryPageHeaderColumn"/> AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_0900_as_cs, #{header.term}) &gt; 0
         </foreach>
         ORDER BY
         <if test="q.headerSort != null">
@@ -312,4 +312,40 @@
         WHERE p.id = #{id} AND p.deleted = 1 AND p.version = #{version}
         <include refid="scope"/>
     </update>
+    <!-- 分类白名单来自服务端，保留停用状态以便旧值回显和保存校验。 -->
+    <select id="optionRows" resultType="com.diluxue.diplus.base.module.support.dict.domain.vo.DictDataVO">
+        SELECT d.dict_code, d.disabled_flag AS dictDisabledFlag, v.id, v.data_value, v.data_label, v.disabled_flag
+        FROM dict d JOIN dict_data v ON v.dict_id = d.id AND v.deleted = 0
+        WHERE d.deleted = 0
+        <choose>
+            <when test="codes != null and !codes.isEmpty()">
+                AND d.dict_code IN
+                <foreach collection="codes" item="code" open="(" separator="," close=")">#{code}</foreach>
+            </when>
+            <otherwise>AND 1 = 0</otherwise>
+        </choose>
+        ORDER BY v.sort_order DESC, v.id
+    </select>
+    <select id="materialTargets" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity">
+        SELECT p.id,p.version,p.code,p.name FROM product_item p
+        WHERE p.deleted=0 AND p.owner_set_id IS NULL AND p.disabled_flag=0
+        <include refid="scope"/>
+        AND EXISTS (SELECT 1 FROM product_item_material r WHERE r.item_id=p.id AND r.deleted=0
+                    AND r.material_id=#{id} AND r.source_version &lt; #{version})
+        ORDER BY p.id
+    </select>
+    <select id="materialRevisions" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemMaterialEntity">
+        SELECT r.id,r.version FROM product_item_material r JOIN product_item p ON p.id=r.item_id
+        WHERE p.id=#{id} AND p.deleted=0 AND r.deleted=0
+        <include refid="scope"/>
+    </select>
+    <select id="validProductYear" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM dict_data d JOIN dict g ON g.id=d.dict_id
+            WHERE g.dict_code='material_year' AND d.data_value=CAST(#{year} AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_0900_as_cs
+            AND d.deleted=0 AND g.deleted=0 AND d.disabled_flag=0 AND g.disabled_flag=0 FOR SHARE)
+    </select>
+    <select id="canCopyMaterial" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM product_item p
+            WHERE p.id=#{id} AND p.deleted=0 AND p.owner_set_id IS NULL <include refid="scope"/>)
+    </select>
 </mapper>

@@ -1,0 +1,39 @@
+package com.diluxue.diplus.boot.module.business.material.item;
+
+import com.diluxue.diplus.boot.module.business.material.item.controller.admin.MaterialAccessoryController;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
+import org.springframework.web.method.HandlerMethod;
+import org.springframework.web.servlet.HandlerMapping;
+
+/** 根据 Spring 匹配的控制器决定档案边界，忽略客户端传入的类型。 */
+public enum MaterialArchive {
+    FABRIC("materialItem", "material:item:", DataScopeTypeEnum.MATERIAL_ITEM),
+    ACCESSORY("materialAccessory", "material:accessory:", DataScopeTypeEnum.MATERIAL_ACCESSORY);
+
+    public final String resource;
+    public final String permission;
+    public final DataScopeTypeEnum scope;
+
+    MaterialArchive(String resource, String permission, DataScopeTypeEnum scope) {
+        this.resource = resource;
+        this.permission = permission;
+        this.scope = scope;
+    }
+
+    public static MaterialArchive of(Boolean accessory) {
+        return Boolean.TRUE.equals(accessory) ? ACCESSORY : FABRIC;
+    }
+
+    public static MaterialArchive current() {
+        if (RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attrs
+                && attrs.getRequest().getAttribute(HandlerMapping.BEST_MATCHING_HANDLER_ATTRIBUTE) instanceof HandlerMethod target
+                && MaterialAccessoryController.class.isAssignableFrom(target.getBeanType())) return ACCESSORY;
+        return FABRIC;
+    }
+
+    public boolean accessory() {
+        return this == ACCESSORY;
+    }
+}
