@@ -91,7 +91,7 @@ import java.util.function.Consumer;
 /**
  * 往来单位供应商档案核心业务服务实现。
  *
- * <p>完整落地供应商主档与扩展资料并发事务写入、列表行内编辑、本页调序、启停、备用字段 1 快捷修改、
+ * <p>完整落地供应商主档与扩展资料并发事务写入、本页调序、启停、备用字段 1 快捷修改、
  * 普通/财务/附件三类独立审核状态机、付款方式明细维护与默认回写、附件列表维护、当前页投影导出、
  * 多语言跨页导出以及普通/多语言整批事务导入。</p>
  *
@@ -416,96 +416,6 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         persistExtensionDiff(beforeExtension, deltaExtension);
 
         log.info("供应商档案 - 编辑成功, supplierId: {}", beforeArchive.getId());
-    }
-
-    /**
-     * 列表行内批量保存发生变更且启用未审的供应商记录。
-     *
-     * <p>执行流程：步骤一 -> 校验仅包含 rows 参数、拦截未知属性与重复 ID ->
-     * 步骤二 -> 按 ID 升序锁定全部目标主档与扩展表，核验双版本、非外来、已启用且未审核 ->
-     * 步骤三 -> 逐行校验多语言门禁、改名权、字段写权限并合并合法提交字段，核对重名与税号唯一性 ->
-     * 步骤四 -> 差异更新每行主档与扩展表并在事务提交后逐档投递审计事件。</p>
-     *
-     * @param input 仅包含 {@code rows} 的行内编辑请求体
-     */
-    @Override
-    @Transactional(isolation = Isolation.REPEATABLE_READ, rollbackFor = Exception.class)
-    public void updateRows(PartnerSupplierActionDTO input) {
-        // 校验动作载荷仅包含 rows 且无顶层未知属性
-        validateRowsActionPayload(input);
-        List<PartnerSupplierActionDTO.InlineRow> rows = input.getRows();
-        Set<Long> seenIds = new HashSet<>(rows.size());
-        for (PartnerSupplierActionDTO.InlineRow row : rows) {
-            if (!row.unknownFields().isEmpty()) {
-                throw businessError(UserErrorCode.PARAM_ERROR, "行内编辑包含未识别字段", "updateRows", String.valueOf(row.getId()));
-            }
-            if (!seenIds.add(row.getId())) {
-                throw businessError(UserErrorCode.PARAM_ERROR, "行内编辑包含重复供应商记录", "updateRows", String.valueOf(row.getId()));
-            }
-        }
-
-        // 读取生效配置与锁定同身份查重范围（保证批量行内更新名称/简称不互撞）
-        PartnerConfigurationVO config = queryConfiguration();
-        boolean useIntl = Boolean.TRUE.equals(config.getUseIntl());
-        boolean allowDuplicateName = Boolean.TRUE.equals(config.getAllowDuplicateName());
-        List<PartnerArchiveEntity> lockedIdentityRows = new ArrayList<>(
-                partnerArchiveService.lockIdentityRange(PartnerArchiveEnum.SUPPLIER));
-
-        // 按主键升序排序后逐一锁定主档与扩展表，防止并发互锁
-        List<PartnerSupplierActionDTO.InlineRow> sortedRows = new ArrayList<>(rows);
-        sortedRows.sort(Comparator.comparing(PartnerSupplierActionDTO.InlineRow::getId));
-        Map<Long, PartnerArchiveEntity> archiveMap = new LinkedHashMap<>(sortedRows.size());
-        Map<Long, PartnerSupplierEntity> extMap = new LinkedHashMap<>(sortedRows.size());
-        for (PartnerSupplierActionDTO.InlineRow row : sortedRows) {
-            PartnerArchiveEntity archive = partnerArchiveService.lock(
-                    PartnerArchiveEnum.SUPPLIER, row.getId(), row.getVersion());
-            PartnerSupplierEntity ext = lockExtensionWithVersion(row.getId(), row.getExtensionVersion());
-            ensureInlineEditable(archive, ext);
-            archiveMap.put(row.getId(), archive);
-            extMap.put(row.getId(), ext);
-        }
-
-        // 逐行合并变更、验证改名权与唯一性并落库
-        for (PartnerSupplierActionDTO.InlineRow row : sortedRows) {
-            PartnerArchiveEntity beforeArchive = archiveMap.get(row.getId());
-            PartnerSupplierEntity beforeExt = extMap.get(row.getId());
-            // 将本行合法且具备修改权的提交属性应用到原值副本
-            PartnerArchiveEntity deltaArchive = copyArchiveEntity(beforeArchive);
-            PartnerSupplierEntity deltaExt = copyExtensionEntity(beforeExt);
-            applyInlineRowChanges(row, deltaArchive, deltaExt, useIntl);
-
-            // 校验合并后的必填项、长度、供货类型与百分数范围
-            validateInlineMergedValues(deltaArchive, deltaExt);
-
-            // 实际变更名称、简称或四语译名时另验改名操作权
-            if (isRenameTriggeredByEntities(beforeArchive, beforeExt, deltaArchive, deltaExt)) {
-                requireOperationPermission(PERM_RENAME, "缺少供应商改名操作权限");
-            }
-
-            // 名称或简称变化时按最新内存快照串行核对重名与启用简称冲突
-            if (!Objects.equals(beforeArchive.getName(), deltaArchive.getName())
-                    || !Objects.equals(beforeArchive.getShortName(), deltaArchive.getShortName())) {
-                partnerArchiveService.validateUniqueNameAndShortName(lockedIdentityRows, deltaArchive, allowDuplicateName);
-                replaceSnapshotRow(lockedIdentityRows, deltaArchive);
-            }
-
-            // 校验企业税号与银行账号组合唯一性（排除自身）
-            String normalizedTax = StringUtils.trimToNull(deltaExt.getEnterpriseTaxNumber());
-            deltaExt.setEnterpriseTaxNumber(normalizedTax);
-            validateEnterpriseTaxUniqueness(
-                    normalizedTax, deltaArchive.getBankAccount1(), deltaArchive.getBankAccount2(), beforeArchive.getId());
-
-            // 差异落库主档与扩展表
-            partnerArchiveService.update(beforeArchive, deltaArchive, null);
-            boolean extChanged = persistExtensionDiff(beforeExt, deltaExt);
-            boolean mainChanged = !isArchiveBusinessEqual(beforeArchive, deltaArchive);
-            if (mainChanged || extChanged) {
-                partnerArchiveService.publishBatchAuditEvent(
-                        PartnerArchiveEnum.SUPPLIER, beforeArchive.getId(),
-                        DataChangeLogActionEnum.UPDATE, "行内编辑供应商档案", List.of());
-            }
-        }
-        log.info("供应商档案 - 行内批量保存成功, count: {}", sortedRows.size());
     }
 
     /**
@@ -2597,22 +2507,6 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
     }
 
     /**
-     * 校验目标供应商满足列表行内编辑条件（本企业、启用且未审核）。
-     *
-     * <p>执行流程：步骤一 -> 校验非外来与未审核 -> 步骤二 -> 校验 status == 1（停用行禁止行内修改）。</p>
-     *
-     * @param archive 主档实体
-     * @param ext     扩展实体
-     */
-    private void ensureInlineEditable(PartnerArchiveEntity archive, PartnerSupplierEntity ext) {
-        ensureMutableLocalUnchecked(archive, ext, "updateRows");
-        if (!Objects.equals(archive.getStatus(), PartnerArchiveEnum.STATUS_ENABLED)) {
-            throw businessError(UserErrorCode.PARAM_ERROR, "停用状态的供应商不允许行内编辑",
-                    "updateRows", String.valueOf(archive.getId()));
-        }
-    }
-
-    /**
      * 校验目标供应商附件列表处于可维护状态（本企业且附件独立审核未审 {@code filesState == 0}）。
      *
      * <p>执行流程：步骤一 -> 校验非外来来源 -> 步骤二 -> 校验 filesState == 0。</p>
@@ -2779,19 +2673,6 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
                 || !Objects.equals(StringUtils.trimToNull(beforeExt.getNameJa()), StringUtils.trimToNull(merged.getNameJa()));
     }
 
-    /** 判断实体对比是否触发了改名（名称、简称或四语译名）。 */
-    private boolean isRenameTriggeredByEntities(PartnerArchiveEntity beforeArchive,
-                                                PartnerSupplierEntity beforeExt,
-                                                PartnerArchiveEntity afterArchive,
-                                                PartnerSupplierEntity afterExt) {
-        return !Objects.equals(StringUtils.trimToNull(beforeArchive.getName()), StringUtils.trimToNull(afterArchive.getName()))
-                || !Objects.equals(StringUtils.trimToNull(beforeArchive.getShortName()), StringUtils.trimToNull(afterArchive.getShortName()))
-                || !Objects.equals(StringUtils.trimToNull(beforeExt.getNameTw()), StringUtils.trimToNull(afterExt.getNameTw()))
-                || !Objects.equals(StringUtils.trimToNull(beforeExt.getNameEn()), StringUtils.trimToNull(afterExt.getNameEn()))
-                || !Objects.equals(StringUtils.trimToNull(beforeExt.getNameVi()), StringUtils.trimToNull(afterExt.getNameVi()))
-                || !Objects.equals(StringUtils.trimToNull(beforeExt.getNameJa()), StringUtils.trimToNull(afterExt.getNameJa()));
-    }
-
     /**
      * 校验去首尾空白后的企业税号全局唯一性及其与银行账号一、二组合唯一性（排除自身）。
      *
@@ -2903,173 +2784,6 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         return max == null ? 1 : max + 1;
     }
 
-    /**
-     * 将单行行内编辑的合法且具备修改权的提交属性应用到原值副本。
-     *
-     * <p>执行流程：步骤一 -> 逐个基本字段判断显式提交与修改权并覆写副本 ->
-     * 步骤二 -> 调用多语言辅助方法按开关与权限处理四语译名。</p>
-     *
-     * @param row          单行行内编辑参数
-     * @param deltaArchive 目标主档副本
-     * @param deltaExt     目标扩展副本
-     * @param useIntl      是否启用多语言
-     */
-    private void applyInlineRowChanges(PartnerSupplierActionDTO.InlineRow row,
-                                       PartnerArchiveEntity deltaArchive,
-                                       PartnerSupplierEntity deltaExt,
-                                       boolean useIntl) {
-        if (row.hasSubmitted(PartnerSupplierActionDTO.InlineRow.PROP_CODE) && canEditSupplier("code")) {
-            deltaArchive.setCode(StringUtils.trimToNull(row.getCode()));
-        }
-        if (row.hasSubmitted(PartnerSupplierActionDTO.InlineRow.PROP_EXTERNAL_CODE) && canEditSupplier("externalCode")) {
-            deltaArchive.setExternalCode(StringUtils.trimToNull(row.getExternalCode()));
-        }
-        if (row.hasSubmitted(PartnerSupplierActionDTO.InlineRow.PROP_NAME) && canEditSupplier("name")) {
-            deltaArchive.setName(StringUtils.trimToNull(row.getName()));
-        }
-        if (row.hasSubmitted(PartnerSupplierActionDTO.InlineRow.PROP_SHORT_NAME) && canEditSupplier("shortName")) {
-            deltaArchive.setShortName(StringUtils.trimToNull(row.getShortName()));
-        }
-        if (row.hasSubmitted(PartnerSupplierActionDTO.InlineRow.PROP_SUPPLIER_TYPE) && canEditSupplier("supplierType")) {
-            deltaExt.setSupplierType(row.getSupplierType());
-        }
-        if (row.hasSubmitted(PartnerSupplierActionDTO.InlineRow.PROP_SUPPLIER_CATEGORY) && canEditSupplier("supplierCategory")) {
-            deltaExt.setSupplierCategory(StringUtils.trimToNull(row.getSupplierCategory()));
-        }
-        if (row.hasSubmitted(PartnerSupplierActionDTO.InlineRow.PROP_SORT_ORDER) && canEditSupplier("sortOrder")) {
-            deltaExt.setSortOrder(row.getSortOrder());
-        }
-        // 处理行内四语译名的字段修改权与企业多语言开关门禁
-        applyInlineIntlFields(row, deltaExt, useIntl);
-        if (row.hasSubmitted(PartnerSupplierActionDTO.InlineRow.PROP_CONTACT_NAME) && canEditSupplier("contactName")) {
-            deltaArchive.setContactName(StringUtils.trimToNull(row.getContactName()));
-        }
-        if (row.hasSubmitted(PartnerSupplierActionDTO.InlineRow.PROP_CONTACT_PHONE) && canEditSupplier("contactPhone")) {
-            deltaArchive.setContactPhone(StringUtils.trimToNull(row.getContactPhone()));
-        }
-        if (row.hasSubmitted(PartnerSupplierActionDTO.InlineRow.PROP_ADDRESS) && canEditSupplier("address")) {
-            deltaArchive.setAddress(StringUtils.trimToNull(row.getAddress()));
-        }
-        if (row.hasSubmitted(PartnerSupplierActionDTO.InlineRow.PROP_PAYEE) && canEditSupplier("payee")) {
-            deltaArchive.setPayee(StringUtils.trimToNull(row.getPayee()));
-        }
-        if (row.hasSubmitted(PartnerSupplierActionDTO.InlineRow.PROP_BANK_NAME_1) && canEditSupplier("bankName1")) {
-            deltaArchive.setBankName1(StringUtils.trimToNull(row.getBankName1()));
-        }
-        if (row.hasSubmitted(PartnerSupplierActionDTO.InlineRow.PROP_BANK_ACCOUNT_1) && canEditSupplier("bankAccount1")) {
-            deltaArchive.setBankAccount1(StringUtils.trimToNull(row.getBankAccount1()));
-        }
-        if (row.hasSubmitted(PartnerSupplierActionDTO.InlineRow.PROP_BANK_ACCOUNT_2) && canEditSupplier("bankAccount2")) {
-            deltaArchive.setBankAccount2(StringUtils.trimToNull(row.getBankAccount2()));
-        }
-        if (row.hasSubmitted(PartnerSupplierActionDTO.InlineRow.PROP_ENTERPRISE_TAX_NUMBER)
-                && canEditSupplier("enterpriseTaxNumber")) {
-            deltaExt.setEnterpriseTaxNumber(StringUtils.trimToNull(row.getEnterpriseTaxNumber()));
-        }
-        if (row.hasSubmitted(PartnerSupplierActionDTO.InlineRow.PROP_DELIVERY_TYPE) && canEditSupplier("deliveryType")) {
-            deltaExt.setDeliveryType(StringUtils.trimToNull(row.getDeliveryType()));
-        }
-        if (row.hasSubmitted(PartnerSupplierActionDTO.InlineRow.PROP_TAX_RATE) && canEditSupplier("taxRate")) {
-            deltaArchive.setTaxRate(row.getTaxRate());
-        }
-        if (row.hasSubmitted(PartnerSupplierActionDTO.InlineRow.PROP_INVOICE_TAX) && canEditSupplier("invoiceTax")) {
-            deltaArchive.setInvoiceTax(row.getInvoiceTax());
-        }
-        if (row.hasSubmitted(PartnerSupplierActionDTO.InlineRow.PROP_EXTEND_STR1) && canEditSupplier("extendStr1")) {
-            deltaArchive.setExtendStr1(StringUtils.trimToNull(row.getExtendStr1()));
-        }
-        if (row.hasSubmitted(PartnerSupplierActionDTO.InlineRow.PROP_EXTEND_STR2) && canEditSupplier("extendStr2")) {
-            deltaArchive.setExtendStr2(StringUtils.trimToNull(row.getExtendStr2()));
-        }
-        if (row.hasSubmitted(PartnerSupplierActionDTO.InlineRow.PROP_EXTEND_STR3) && canEditSupplier("extendStr3")) {
-            deltaArchive.setExtendStr3(StringUtils.trimToNull(row.getExtendStr3()));
-        }
-        if (row.hasSubmitted(PartnerSupplierActionDTO.InlineRow.PROP_REMARK) && canEditSupplier("remark")) {
-            deltaArchive.setRemark(StringUtils.trimToNull(row.getRemark()));
-        }
-    }
-
-    /** 逐一处理行内编辑四语译名字段的修改权与企业多语言门禁检查。 */
-    private void applyInlineIntlFields(PartnerSupplierActionDTO.InlineRow row,
-                                       PartnerSupplierEntity deltaExt,
-                                       boolean useIntl) {
-        if (row.hasSubmitted(PartnerSupplierActionDTO.InlineRow.PROP_NAME_TW) && canEditSupplier("nameTw")) {
-            deltaExt.setNameTw(resolveInlineIntlValue("nameTw", row.getNameTw(), deltaExt.getNameTw(), useIntl));
-        }
-        if (row.hasSubmitted(PartnerSupplierActionDTO.InlineRow.PROP_NAME_EN) && canEditSupplier("nameEn")) {
-            deltaExt.setNameEn(resolveInlineIntlValue("nameEn", row.getNameEn(), deltaExt.getNameEn(), useIntl));
-        }
-        if (row.hasSubmitted(PartnerSupplierActionDTO.InlineRow.PROP_NAME_VI) && canEditSupplier("nameVi")) {
-            deltaExt.setNameVi(resolveInlineIntlValue("nameVi", row.getNameVi(), deltaExt.getNameVi(), useIntl));
-        }
-        if (row.hasSubmitted(PartnerSupplierActionDTO.InlineRow.PROP_NAME_JA) && canEditSupplier("nameJa")) {
-            deltaExt.setNameJa(resolveInlineIntlValue("nameJa", row.getNameJa(), deltaExt.getNameJa(), useIntl));
-        }
-    }
-
-    /** 校验单个行内译名值是否受多语言关闭门禁拦截，放行后返回规范化文本。 */
-    private String resolveInlineIntlValue(String prop, String incoming, String currentValue, boolean useIntl) {
-        String normalized = StringUtils.trimToNull(incoming);
-        if (!useIntl && !Objects.equals(StringUtils.trimToNull(currentValue), normalized)) {
-            throw businessError(UserErrorCode.PARAM_ERROR, "当前企业未启用多语言功能，不允许修改译名",
-                    "updateRows", prop);
-        }
-        return normalized;
-    }
-
-    /**
-     * 校验行内合并后的核心字段必填、长度与数值范围合法性。
-     *
-     * <p>执行流程：步骤一 -> 核对编码、名称、供货类型必填 -> 步骤二 -> 核对排序号、税率及票点非负。</p>
-     *
-     * @param archive 合并后主档
-     * @param ext     合并后扩展
-     */
-    private void validateInlineMergedValues(PartnerArchiveEntity archive, PartnerSupplierEntity ext) {
-        if (StringUtils.isBlank(archive.getCode()) || archive.getCode().length() > 64) {
-            throw businessError(UserErrorCode.PARAM_ERROR, "供应商编码不能为空且长度不能超过 64 个字符",
-                    "updateRows", String.valueOf(archive.getId()));
-        }
-        if (StringUtils.isBlank(archive.getName()) || archive.getName().length() > 160) {
-            throw businessError(UserErrorCode.PARAM_ERROR, "供应商名称不能为空且长度不能超过 160 个字符",
-                    "updateRows", String.valueOf(archive.getId()));
-        }
-        if (!PartnerSupplierEnum.isValidSupplierType(ext.getSupplierType())) {
-            throw businessError(UserErrorCode.PARAM_ERROR, "供货类型取值不合法",
-                    "updateRows", String.valueOf(archive.getId()));
-        }
-        if (ext.getSortOrder() != null && ext.getSortOrder() < 0) {
-            throw businessError(UserErrorCode.PARAM_ERROR, "排序号不能小于 0",
-                    "updateRows", String.valueOf(archive.getId()));
-        }
-        if (archive.getTaxRate() != null && archive.getTaxRate().compareTo(BigDecimal.ZERO) < 0) {
-            throw businessError(UserErrorCode.PARAM_ERROR, "税率不能小于 0",
-                    "updateRows", String.valueOf(archive.getId()));
-        }
-        if (archive.getInvoiceTax() != null && archive.getInvoiceTax().compareTo(BigDecimal.ZERO) < 0) {
-            throw businessError(UserErrorCode.PARAM_ERROR, "票点不能小于 0",
-                    "updateRows", String.valueOf(archive.getId()));
-        }
-    }
-
-    /** 校验行内批量保存仅携带 rows 载荷，拒绝跨动作参数与顶层未知属性。 */
-    private void validateRowsActionPayload(PartnerSupplierActionDTO input) {
-        if (input == null || input.getRows() == null || input.getRows().isEmpty()) {
-            throw businessError(UserErrorCode.PARAM_ERROR, "行内保存明细不能为空", "updateRows", "null");
-        }
-        if (!input.unknownFields().isEmpty()
-                || input.getTargets() != null
-                || input.getStatus() != null
-                || input.isExtendStr1Submitted()
-                || input.getApproved() != null
-                || input.getId() != null
-                || input.getAdjacentId() != null
-                || input.getDirection() != null
-                || input.getQuery() != null) {
-            throw businessError(UserErrorCode.PARAM_ERROR, "行内编辑请求包含非法或跨动作参数", "updateRows", "payload");
-        }
-    }
-
     /** 校验启停动作仅携带 targets 与 status（0 或 1）。 */
     private void validateStatusActionPayload(PartnerSupplierActionDTO input) {
         if (input == null || input.getTargets() == null || input.getTargets().isEmpty() || input.getStatus() == null) {
@@ -3086,8 +2800,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
                 || input.getId() != null
                 || input.getAdjacentId() != null
                 || input.getDirection() != null
-                || input.getQuery() != null
-                || input.getRows() != null) {
+                || input.getQuery() != null) {
             throw businessError(UserErrorCode.PARAM_ERROR, "启停请求包含非法或跨动作参数", "changeStatus", "payload");
         }
     }
@@ -3103,8 +2816,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
                 || input.getId() != null
                 || input.getAdjacentId() != null
                 || input.getDirection() != null
-                || input.getQuery() != null
-                || input.getRows() != null) {
+                || input.getQuery() != null) {
             throw businessError(UserErrorCode.PARAM_ERROR, "修改备用字段1请求包含非法或跨动作参数", "changeExtension", "payload");
         }
     }
@@ -3130,8 +2842,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
                 || input.getTargets() != null
                 || input.getStatus() != null
                 || input.isExtendStr1Submitted()
-                || input.getApproved() != null
-                || input.getRows() != null) {
+                || input.getApproved() != null) {
             throw businessError(UserErrorCode.PARAM_ERROR, "调序请求包含非法或跨动作参数", "changeOrder", "payload");
         }
     }
@@ -3147,8 +2858,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
                 || input.getId() != null
                 || input.getAdjacentId() != null
                 || input.getDirection() != null
-                || input.getQuery() != null
-                || input.getRows() != null) {
+                || input.getQuery() != null) {
             throw businessError(UserErrorCode.PARAM_ERROR, "审核请求包含非法或不允许由客户端传入的参数", action, "payload");
         }
     }
@@ -4366,27 +4076,6 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         copy.setVersion(source.getVersion());
         copy.setDeleted(source.getDeleted());
         return copy;
-    }
-
-    /** 对比两条主档实体的行内可改业务字段是否完全一致。 */
-    private boolean isArchiveBusinessEqual(PartnerArchiveEntity a, PartnerArchiveEntity b) {
-        return Objects.equals(a.getCode(), b.getCode())
-                && Objects.equals(a.getExternalCode(), b.getExternalCode())
-                && Objects.equals(a.getName(), b.getName())
-                && Objects.equals(a.getShortName(), b.getShortName())
-                && Objects.equals(a.getContactName(), b.getContactName())
-                && Objects.equals(a.getContactPhone(), b.getContactPhone())
-                && Objects.equals(a.getAddress(), b.getAddress())
-                && Objects.equals(a.getPayee(), b.getPayee())
-                && Objects.equals(a.getBankName1(), b.getBankName1())
-                && Objects.equals(a.getBankAccount1(), b.getBankAccount1())
-                && Objects.equals(a.getBankAccount2(), b.getBankAccount2())
-                && isDecimalEqual(a.getTaxRate(), b.getTaxRate())
-                && isDecimalEqual(a.getInvoiceTax(), b.getInvoiceTax())
-                && Objects.equals(a.getExtendStr1(), b.getExtendStr1())
-                && Objects.equals(a.getExtendStr2(), b.getExtendStr2())
-                && Objects.equals(a.getExtendStr3(), b.getExtendStr3())
-                && Objects.equals(a.getRemark(), b.getRemark());
     }
 
     /** 将更新后的档案替换进同批查重快照列表中，确保后续行能看见前序行的新名称与新简称。 */

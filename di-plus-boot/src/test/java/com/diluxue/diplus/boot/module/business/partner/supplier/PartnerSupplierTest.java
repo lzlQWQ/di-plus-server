@@ -377,7 +377,6 @@ class PartnerSupplierTest {
 
         assertWriteEndpoint("create", PostMapping.class, "", new String[]{"partner:supplier:create"}, SaMode.AND);
         assertWriteEndpoint("update", PutMapping.class, "", new String[]{"partner:supplier:update"}, SaMode.AND);
-        assertWriteEndpoint("updateRows", PutMapping.class, "/rows", new String[]{"partner:supplier:rows"}, SaMode.AND);
         assertWriteEndpoint("changeStatus", PutMapping.class, "/status",
                 new String[]{"partner:supplier:enable", "partner:supplier:disable"}, SaMode.OR);
         assertWriteEndpoint("changeExtension", PutMapping.class, "/extension", new String[]{"partner:supplier:extension"}, SaMode.AND);
@@ -536,70 +535,54 @@ class PartnerSupplierTest {
     }
 
     /**
-     * 验证表单编辑与行内编辑的改名权、审核锁、启停态与外来来源限制。
+     * 验证表单编辑的改名权、审核锁与外来来源限制。
      *
-     * <p>执行流程：步骤一 -> 启用未审本地供应商行内修改 extendStr1 成功 ->
-     * 步骤二 -> 验证停用行、已审行、外来行、缺 rename 改名权及未知属性全部拒绝。</p>
+     * <p>执行流程：步骤一 -> 未审本地供应商表单修改 extendStr1 成功 ->
+     * 步骤二 -> 验证已审档案、外来档案以及实际改名缺少 partner:supplier:rename 时全部拒绝。</p>
      */
     @Test
-    void updateAndInlineRowsEnforceRenameAuditAndExternalLocks() {
+    void updateEnforcesRenameAuditAndExternalLocks() {
         PartnerArchiveEntity archive = makeArchive(SUPPLIER_ID_1, "PS001", "华盛面料", PartnerArchiveEnum.STATUS_ENABLED, 2);
         PartnerSupplierEntity ext = makeExtension(SUPPLIER_ID_1, 10, 0, 0, 0);
-        when(partnerArchiveService.lockIdentityRange(PartnerArchiveEnum.SUPPLIER)).thenReturn(List.of(archive));
+        ext.setIsSpecified(PartnerArchiveEnum.FLAG_NO);
+        ext.setCspVsPsConsistency(PartnerArchiveEnum.FLAG_NO);
+        ext.setIsProviderBarcode(PartnerArchiveEnum.FLAG_NO);
         when(partnerArchiveService.lock(PartnerArchiveEnum.SUPPLIER, SUPPLIER_ID_1, 2)).thenReturn(archive);
         when(partnerSupplierDao.lockExtension(SUPPLIER_ID_1)).thenReturn(ext);
 
-        PartnerSupplierActionDTO.InlineRow row = new PartnerSupplierActionDTO.InlineRow();
-        row.setId(SUPPLIER_ID_1);
-        row.setVersion(2);
-        row.setExtensionVersion(1);
-        row.setExtendStr1("新备用字段1");
-        PartnerSupplierActionDTO rowsAction = new PartnerSupplierActionDTO();
-        rowsAction.setRows(List.of(row));
+        PartnerSupplierUpdateDTO input = new PartnerSupplierUpdateDTO();
+        input.setId(SUPPLIER_ID_1);
+        input.setVersion(2);
+        input.setExtensionVersion(1);
+        input.setExtendStr1("新备用字段1");
+        RequestUtil.recordSubmittedProperties(input, Set.of("extendStr1"));
 
-        service.updateRows(rowsAction);
+        service.update(input);
         verify(partnerArchiveService).update(eq(archive), any(PartnerArchiveEntity.class), isNull());
 
-        // 停用记录禁止行内编辑
-        PartnerArchiveEntity disabledArchive = makeArchive(SUPPLIER_ID_1, "PS001", "华盛面料", PartnerArchiveEnum.STATUS_DISABLED, 2);
-        when(partnerArchiveService.lock(PartnerArchiveEnum.SUPPLIER, SUPPLIER_ID_1, 2)).thenReturn(disabledArchive);
-        assertThrows(BusinessException.class, () -> service.updateRows(rowsAction));
-
-        // 已普通审核禁止行内编辑
-        when(partnerArchiveService.lock(PartnerArchiveEnum.SUPPLIER, SUPPLIER_ID_1, 2)).thenReturn(archive);
+        // 已普通审核禁止编辑
         when(partnerSupplierDao.lockExtension(SUPPLIER_ID_1)).thenReturn(makeExtension(SUPPLIER_ID_1, 10, 1, 0, 0));
-        assertThrows(BusinessException.class, () -> service.updateRows(rowsAction));
+        assertThrows(BusinessException.class, () -> service.update(input));
 
         // 外来供应商禁止编辑
         PartnerArchiveEntity externalArchive = makeArchive(SUPPLIER_ID_1, "PS001", "华盛面料", PartnerArchiveEnum.STATUS_ENABLED, 2);
         externalArchive.setSourceTenantId("tenant-ext");
         when(partnerArchiveService.lock(PartnerArchiveEnum.SUPPLIER, SUPPLIER_ID_1, 2)).thenReturn(externalArchive);
         when(partnerSupplierDao.lockExtension(SUPPLIER_ID_1)).thenReturn(ext);
-        assertThrows(BusinessException.class, () -> service.updateRows(rowsAction));
-
-        // 行内包含未识别属性必须拒绝
-        PartnerSupplierActionDTO.InlineRow badRow = new PartnerSupplierActionDTO.InlineRow();
-        badRow.setId(SUPPLIER_ID_1);
-        badRow.setVersion(2);
-        badRow.setExtensionVersion(1);
-        badRow.captureOtherProperty("merchandiserUserCode", "U001");
-        PartnerSupplierActionDTO badAction = new PartnerSupplierActionDTO();
-        badAction.setRows(List.of(badRow));
-        when(partnerArchiveService.lock(PartnerArchiveEnum.SUPPLIER, SUPPLIER_ID_1, 2)).thenReturn(archive);
-        assertThrows(BusinessException.class, () -> service.updateRows(badAction));
+        assertThrows(BusinessException.class, () -> service.update(input));
 
         // 实际改名缺少 partner:supplier:rename 必须拒绝
-        setCurrentUser(OPERATOR_ID, false, List.of("partner:supplier:rows"), List.of(
+        setCurrentUser(OPERATOR_ID, false, List.of("partner:supplier:update"), List.of(
                 grant("partnerSupplier", "name", true, true)
         ));
-        PartnerSupplierActionDTO.InlineRow renameRow = new PartnerSupplierActionDTO.InlineRow();
-        renameRow.setId(SUPPLIER_ID_1);
-        renameRow.setVersion(2);
-        renameRow.setExtensionVersion(1);
-        renameRow.setName("改名后供应商");
-        PartnerSupplierActionDTO renameAction = new PartnerSupplierActionDTO();
-        renameAction.setRows(List.of(renameRow));
-        assertThrows(BusinessException.class, () -> service.updateRows(renameAction));
+        when(partnerArchiveService.lock(PartnerArchiveEnum.SUPPLIER, SUPPLIER_ID_1, 2)).thenReturn(archive);
+        PartnerSupplierUpdateDTO renameInput = new PartnerSupplierUpdateDTO();
+        renameInput.setId(SUPPLIER_ID_1);
+        renameInput.setVersion(2);
+        renameInput.setExtensionVersion(1);
+        renameInput.setName("改名后供应商");
+        RequestUtil.recordSubmittedProperties(renameInput, Set.of("name"));
+        assertThrows(BusinessException.class, () -> service.update(renameInput));
     }
 
     /**

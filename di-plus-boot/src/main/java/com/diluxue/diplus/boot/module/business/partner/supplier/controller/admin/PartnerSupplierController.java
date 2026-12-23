@@ -163,24 +163,6 @@ public class PartnerSupplierController {
     }
 
     /**
-     * 列表行内批量保存发生变更且启用未审的供应商行。
-     *
-     * <p>执行流程：步骤一 -> 校验防重、行内编辑权与入参 -> 步骤二 -> 委托服务逐行校验与合并更新。</p>
-     *
-     * @param input 行内编辑请求体
-     * @return 空成功响应
-     */
-    @PutMapping("/rows")
-    @RepeatSubmit
-    @SaCheckPermission(value = "partner:supplier:rows", type = "admin")
-    @Operation(summary = "行内批量保存供应商档案")
-    public ResponseDTO<Void> updateRows(@Valid @RequestBody PartnerSupplierActionDTO input) {
-        // 仅允许更新启用且未审的本地供应商变更行
-        partnerSupplierService.updateRows(input);
-        return ResponseDTO.ok();
-    }
-
-    /**
      * 批量启停供应商档案。
      *
      * <p>执行流程：步骤一 -> 校验防重与启停任一入口权 -> 步骤二 -> 服务层按目标状态复核精确启停权与条件更新。</p>

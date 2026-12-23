@@ -20,6 +20,7 @@
 | `migration/versions/V20261223.08__partner_tables.sql` | 往来单位首期增量建表：11 张启用表（不含 `partner_supplier_certificate` 及后置表，无删表语句） |
 | `migration/versions/V20261223.09__partner_dictionaries.sql` | 往来单位 17 个空字典目录（含加工厂专管目录 `partner_factory_type`，不含证书字典与 `dict_data`） |
 | `migration/versions/V20261223.10__partner_menus.sql` | 往来单位目录、4 个页面及 80 个操作（含目录共用银行目录操作，不含分类导入及暂缓操作，不预授权） |
+| `migration/versions/V20261223.11__remove_partner_supplier_inline_edit_menu.sql` | 停用并逻辑删除供应商列表行内编辑操作项 `partner:supplier:rows`（供应商列表改为全表只读，统一由详情表单保存） |
 | `xxl-job/3.4.2/tables_xxl_job.sql` | XXL-JOB 3.4.2 调度中心官方建表脚本（按需部署定时任务调度中心时导入） |
 
 ## 底座表清单（37 张）
@@ -108,6 +109,7 @@
 | `20261223.08` | [`V20261223.08__partner_tables.sql`](migration/versions/V20261223.08__partner_tables.sql) | 固定 11 张启用表：`partner_category`、`partner_archive`、`partner_archive_category`、`partner_factory`、`partner_factory_type`、`partner_factory_line`、`partner_supplier`、`partner_supplier_pay_type`、`partner_bank`、`partner_account`、`partner_attachment`（不建 `partner_supplier_certificate` 及其余 14 张后置表；附件表首期仅接供应商） |
 | `20261223.09` | [`V20261223.09__partner_dictionaries.sql`](migration/versions/V20261223.09__partner_dictionaries.sql) | 17 个空字典目录（`partner_factory_type` 为加工厂专管目录，由通用字典隔离；不含证书字典，不预插 `dict_data`） |
 | `20261223.10` | [`V20261223.10__partner_menus.sql`](migration/versions/V20261223.10__partner_menus.sql) | 目录 `PARTNER_ROOT`、4 个页面（`PARTNER_FACTORY_CATEGORY`、`PARTNER_SUPPLIER_CATEGORY`、`PARTNER_FACTORY`、`PARTNER_SUPPLIER`）及 80 个操作（银行目录 3 项挂在目录共用；取消分类导入，不含暂缓操作，不写入 `role_menu`） |
+| `20261223.11` | [`V20261223.11__remove_partner_supplier_inline_edit_menu.sql`](migration/versions/V20261223.11__remove_partner_supplier_inline_edit_menu.sql) | 停用并逻辑删除 `partner:supplier:rows` 行内编辑操作项（供应商列表改为纯只读，统一通过详情表单编辑保存） |
 
 ### 核对与恢复步骤
 

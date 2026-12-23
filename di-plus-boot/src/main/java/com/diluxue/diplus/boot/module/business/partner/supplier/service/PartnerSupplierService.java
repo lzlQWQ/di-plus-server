@@ -166,13 +166,6 @@ public interface PartnerSupplierService extends IService<PartnerSupplierEntity> 
     void update(PartnerSupplierUpdateDTO input);
 
     /**
-     * 列表行内批量保存发生变更且启用未审的供应商记录。
-     *
-     * @param input 仅包含 {@code rows} 的行内编辑请求体
-     */
-    void updateRows(PartnerSupplierActionDTO input);
-
-    /**
      * 批量启停供应商档案（仅允许 0→1 或 1→0，不改变三组审核状态）。
      *
      * @param input 仅包含 {@code targets} 与 {@code status} 的启停请求体
