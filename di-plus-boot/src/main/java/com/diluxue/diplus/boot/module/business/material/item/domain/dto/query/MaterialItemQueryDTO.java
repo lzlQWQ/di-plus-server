@@ -1,0 +1,128 @@
+package com.diluxue.diplus.boot.module.business.material.item.domain.dto.query;
+
+import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.domain.PageParam;
+import com.diluxue.diplus.base.common.util.PageUtil;
+import com.baomidou.mybatisplus.core.toolkit.support.SFunction;
+import java.util.Map;
+import com.diluxue.diplus.base.module.support.audit.security.AuditField;
+import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
+import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemEntity;
+import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.constraints.Size;
+import lombok.Data;
+import lombok.EqualsAndHashCode;
+import org.apache.commons.lang3.StringUtils;
+
+/**
+ * 面辅料档案查询条件，搜索词仅在当前数据范围内匹配。
+ *
+ * @author Codex
+ * @since 2026/12/23
+ */
+@Data
+@EqualsAndHashCode(callSuper = true)
+@PageParam.Headers(resource = "materialItem", value = {"id:", "code", "imageIds", "name", "categoryId", "specifications", "colors", "composition", "gramWeight", "fabricWidth", "shrinkWarp", "shrinkWeft", "lossRate", "purchaseUnitId", "processUnitId", "supplierName", "supplierCode", "costPrice", "purchasePrice", "netPrice", "minOrder", "leadDays", "safetyStock", "attachmentIds", "remark", "disabledFlag", "createBy", "createTime", "updateBy", "updateTime"})
+public class MaterialItemQueryDTO extends PageParam {
+
+    /** 档案资料模糊查询词。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Size(max = 200, message = "搜索词最多 200 字符")
+    private String keyword;
+
+    /** 精确分类。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @SerializeAsString
+    private Long categoryId;
+
+    /** 是否已上传物料图片。 */
+    private Boolean hasImage;
+
+    /** 停用状态。 */
+    @Schema(description = "停用状态")
+    private Boolean disabledFlag;
+
+    /**
+     * 构造单表查询，调用方必须再应用数据范围。
+     *
+     * 执行流程：步骤一 -> 去除首尾空白，空词不筛选 -> 步骤二 -> 组合业务过滤与稳定排序。
+     *
+     * @return 尚未附加数据范围的查询条件
+     */
+    public LambdaQueryWrapper<MaterialItemEntity> toWrapper() {
+        // 避免空查询构造无意义的全列模糊搜索。
+        String term = StringUtils.stripToNull(keyword);
+        // 精确筛选与表头使用同一查看权限，禁止通过计数判断隐藏字段。
+        var fields = FieldAccess.current();
+        if ((disabledFlag != null && !fields.canView("materialItem", "disabledFlag"))
+                || (categoryId != null && !fields.canView("materialItem", "categoryId"))
+                || (hasImage != null && !fields.canView("materialItem", "imageIds"))) {
+            throw new BusinessException(UserErrorCode.NO_PERMISSION, "无权使用此筛选条件");
+        }
+        LambdaQueryWrapper<MaterialItemEntity> wrapper = Wrappers.lambdaQuery(MaterialItemEntity.class)
+                .eq(disabledFlag != null, MaterialItemEntity::getDisabledFlag, disabledFlag)
+                .eq(categoryId != null, MaterialItemEntity::getCategoryId, categoryId)
+                .isNotNull(Boolean.TRUE.equals(hasImage), MaterialItemEntity::getImageIds)
+                .isNull(Boolean.FALSE.equals(hasImage), MaterialItemEntity::getImageIds);
+        // 关键字和表头共用列映射，只拼接当前账号可见的文本列。
+        var columns = Map.<String, SFunction<MaterialItemEntity, ?>>ofEntries(
+                Map.entry("id", MaterialItemEntity::getId),
+                Map.entry("code", MaterialItemEntity::getCode),
+                Map.entry("imageIds", MaterialItemEntity::getImageIds),
+                Map.entry("name", MaterialItemEntity::getName),
+                Map.entry("categoryId", MaterialItemEntity::getCategoryId),
+                Map.entry("specifications", MaterialItemEntity::getSpecifications),
+                Map.entry("colors", MaterialItemEntity::getColors),
+                Map.entry("composition", MaterialItemEntity::getComposition),
+                Map.entry("gramWeight", MaterialItemEntity::getGramWeight),
+                Map.entry("fabricWidth", MaterialItemEntity::getFabricWidth),
+                Map.entry("shrinkWarp", MaterialItemEntity::getShrinkWarp),
+                Map.entry("shrinkWeft", MaterialItemEntity::getShrinkWeft),
+                Map.entry("lossRate", MaterialItemEntity::getLossRate),
+                Map.entry("purchaseUnitId", MaterialItemEntity::getPurchaseUnitId),
+                Map.entry("processUnitId", MaterialItemEntity::getProcessUnitId),
+                Map.entry("supplierName", MaterialItemEntity::getSupplierName),
+                Map.entry("supplierCode", MaterialItemEntity::getSupplierCode),
+                Map.entry("costPrice", MaterialItemEntity::getCostPrice),
+                Map.entry("purchasePrice", MaterialItemEntity::getPurchasePrice),
+                Map.entry("netPrice", MaterialItemEntity::getNetPrice),
+                Map.entry("minOrder", MaterialItemEntity::getMinOrder),
+                Map.entry("leadDays", MaterialItemEntity::getLeadDays),
+                Map.entry("safetyStock", MaterialItemEntity::getSafetyStock),
+                Map.entry("attachmentIds", MaterialItemEntity::getAttachmentIds),
+                Map.entry("remark", MaterialItemEntity::getRemark),
+                Map.entry("disabledFlag", MaterialItemEntity::getDisabledFlag),
+                Map.entry("createBy", MaterialItemEntity::getCreateBy),
+                Map.entry("createTime", MaterialItemEntity::getCreateTime),
+                Map.entry("updateBy", MaterialItemEntity::getUpdateBy),
+                Map.entry("updateTime", MaterialItemEntity::getUpdateTime));
+        if (term != null) {
+            var visible = java.util.List.of("code", "name", "composition", "supplierName", "supplierCode", "remark").stream()
+                    .filter(key -> fields.canView("materialItem", key)).map(columns::get).toList();
+            // 没有可搜索字段时返回空集，避免空条件退化成全量查询。
+            if (visible.isEmpty()) wrapper.isNull(MaterialItemEntity::getId);
+            else wrapper.and(group -> visible.forEach(column -> group.or().like(column, term)));
+        }
+        // 图片按是否关联文件筛选，不对 JSON 文件编号执行模糊查询。
+        PageUtil.validateHeaders(this);
+        if (super.getHeaderFilters() != null) {
+            for (var filter : super.getHeaderFilters()) {
+                if ("imageIds".equals(filter.getField())) {
+                    if ("有图".equals(filter.getValue())) wrapper.isNotNull(MaterialItemEntity::getImageIds);
+                    else if ("无图".equals(filter.getValue())) wrapper.isNull(MaterialItemEntity::getImageIds);
+                    else wrapper.isNull(MaterialItemEntity::getId);
+                }
+            }
+            // 其余授权列继续走公共表头逻辑。
+            super.setHeaderFilters(super.getHeaderFilters().stream().filter(f -> !"imageIds".equals(f.getField())).toList());
+        }
+        // 仅允许页面公开列参与筛选和主排序，默认顺序继续参与同值排序。
+        return PageUtil.applyHeaders(this, wrapper, columns)
+                .orderByDesc(MaterialItemEntity::getCreateTime, MaterialItemEntity::getId);
+    }
+}
