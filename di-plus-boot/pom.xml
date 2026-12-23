@@ -16,12 +16,6 @@
     <description>DiPlus 启动与业务模块</description>
 
     <dependencies>
-        <!-- 与独立命令共用受控脚本、存量探测和 Flyway 校验。 -->
-        <dependency>
-            <groupId>com.diluxue.diplus</groupId>
-            <artifactId>di-plus-migration</artifactId>
-            <version>1.0.0</version>
-        </dependency>
         <!-- 测试依赖仅在当前模块的测试编译和执行时可见 -->
         <dependency>
             <groupId>org.springframework.boot</groupId>

@@ -7,7 +7,6 @@ import com.diluxue.diplus.base.common.util.StringUtil;
 import com.diluxue.diplus.base.common.util.JsonUtil;
 import com.diluxue.diplus.base.constant.RedisKeyConst;
 import org.slf4j.Logger;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.core.*;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
@@ -33,12 +32,6 @@ import java.util.concurrent.TimeUnit;
  */
 @Service
 public class RedisService {
-
-    /** 仅由已完成开发库校验的启动流程注册，同一数据库版本重启时保持权限快照有效。 */
-    public record VerifiedSchema(String version) {}
-
-    @Autowired(required = false)
-    private VerifiedSchema verifiedSchema;
 
     private static final Logger log = org.slf4j.LoggerFactory.getLogger(RedisService.class);
 
@@ -73,12 +66,12 @@ public class RedisService {
             String.class);
 
     /**
-     * 原子读取或初始化登录缓存代次的 Lua 脚本：未启用迁移时沿用现有代次，开发库版本变化时按账号懒更新。
+     * 原子读取或初始化登录缓存代次的 Lua 脚本：键已存在时直接返回现有代次，缺失时写入新随机代次并返回胜出值。
      * 避免并发请求同时初始化缺失键产生多个分叉代次。
      */
     private static final DefaultRedisScript<String> GET_OR_INIT_LOGIN_GENERATION_SCRIPT = new DefaultRedisScript<>(
             "local current = redis.call('GET', KEYS[1])\n"
-                    + "if current and current ~= '' and string.sub(current, 1, #ARGV[2]) == ARGV[2] then\n"
+                    + "if current and current ~= '' then\n"
                     + "    return current\n"
                     + "end\n"
                     + "redis.call('SET', KEYS[1], ARGV[1])\n"
@@ -366,13 +359,13 @@ public class RedisService {
         }
         // 按统一命名空间规则组装账号登录缓存代次键
         String redisKey = generateRedisKey(RedisKeyConst.LOGIN_GENERATION, String.valueOf(id));
-        // 生成永不复用的随机候选代次，仅在目标键缺失或开发库升级时写入
+        // 生成永不复用的随机候选代次，仅在目标键缺失时写入
         String candidate = newGenerationToken();
         // 通过服务端原子 Lua 脚本确保并发初始化仅产生唯一胜出代次
         String activeGeneration = stringRedisTemplate.execute(
                 GET_OR_INIT_LOGIN_GENERATION_SCRIPT,
                 Collections.singletonList(redisKey),
-                candidate, generationPrefix()
+                candidate
         );
         if (StringUtil.isBlank(activeGeneration)) {
             IllegalStateException exception = new IllegalStateException("登录缓存代次初始化失败");
@@ -411,21 +404,16 @@ public class RedisService {
         return StringUtil.isBlank(previousGeneration) ? null : previousGeneration;
     }
 
-    /** 开发迁移直接写入菜单、字段等数据，不会调用业务授权服务。用已验证版本隔离旧缓存，保留登录令牌。 */
-    private String generationPrefix() {
-        return verifiedSchema == null ? "" : "v" + verifiedSchema.version() + "-";
-    }
-
     /**
-     * 生成带可选开发库版本前缀的随机缓存代次令牌。
+     * 生成不含连字符与分隔符的全新随机缓存代次令牌。
      *
-     * 执行流程：步骤一 -> 拼接当前版本前缀和 32 位随机十六进制字符串。
+     * 执行流程：步骤一 -> 基于随机 UUID 去除连字符返回 32 位十六进制字符串。
      *
      * @return 不复用的随机缓存代次串
      */
     private String newGenerationToken() {
         // 使用随机 UUID 构造短小且不含冒号分隔符的唯一代次值，避免干扰 Spring Cache 键层级
-        return generationPrefix() + UUID.randomUUID().toString().replace("-", "");
+        return UUID.randomUUID().toString().replace("-", "");
     }
 
 }
