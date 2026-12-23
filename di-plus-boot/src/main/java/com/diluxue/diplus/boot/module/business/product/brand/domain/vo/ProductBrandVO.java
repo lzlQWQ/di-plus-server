@@ -38,6 +38,11 @@ public class ProductBrandVO {
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "品牌编码", editable = true, order = 3)
     private String code;
 
+    /** 由服务端发号的编码存档后只读。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "code")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Boolean autoCode;
+
     /** 品牌名称。 */
     @Schema(description = "品牌名称")
     @AuditField(policy = AuditFieldPolicy.IGNORE)

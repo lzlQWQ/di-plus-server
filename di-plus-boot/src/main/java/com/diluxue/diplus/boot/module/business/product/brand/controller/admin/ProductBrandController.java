@@ -1,5 +1,13 @@
 package com.diluxue.diplus.boot.module.business.product.brand.controller.admin;
 
+import com.diluxue.diplus.boot.module.business.product.brand.service.ProductBrandImporter;
+import com.diluxue.diplus.boot.module.business.archive.domain.dto.ArchiveImportDTO;
+import com.diluxue.diplus.base.module.support.excelimport.domain.dto.ExcelImportRequestDTO;
+import com.diluxue.diplus.base.module.support.excelimport.domain.vo.ExcelImportResultVO;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.multipart.MultipartFile;
+import jakarta.servlet.http.HttpServletResponse;
+import java.io.IOException;
 import cn.dev33.satoken.annotation.SaCheckPermission;
 import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
@@ -41,6 +49,7 @@ import java.util.List;
 public class ProductBrandController {
 
     private final ProductBrandService service;
+    private final ProductBrandImporter importer;
 
     /**
      * 分页查询品牌档案。
@@ -177,5 +186,33 @@ public class ProductBrandController {
         service.updateStatus(input);
         // 事务成功后统一返回空成功结果。
         return ResponseDTO.ok();
+    }
+
+    /** 执行流程：验证导入权限并输出公共模板。 */
+    @Operation(summary = "下载品牌导入模板")
+    @GetMapping("/import-template")
+    @SaCheckPermission(value = "product:brand:import", type = "admin")
+    public void downloadTemplate(HttpServletResponse response) throws IOException {
+        importer.downloadTemplate(response);
+    }
+
+    /** 执行流程：解析文件，整批校验并保存。 */
+    @Operation(summary = "导入品牌基础资料")
+    @PostMapping("/imports/excel")
+    @SaCheckPermission(value = "product:brand:import", type = "admin")
+    @RepeatSubmit
+    @OperateLog(recordResponseData = false)
+    public ResponseDTO<ExcelImportResultVO<ArchiveImportDTO>> importExcel(@RequestParam("file") MultipartFile file) {
+        return ResponseDTO.ok(importer.importExcel(file));
+    }
+
+    /** 执行流程：按原行号重新校验并保存全部修正行。 */
+    @Operation(summary = "提交修正后的品牌基础资料")
+    @PostMapping("/imports")
+    @SaCheckPermission(value = "product:brand:import", type = "admin")
+    @RepeatSubmit
+    @OperateLog(recordResponseData = false)
+    public ResponseDTO<ExcelImportResultVO<ArchiveImportDTO>> importRows(@RequestBody ExcelImportRequestDTO<ArchiveImportDTO> request) {
+        return ResponseDTO.ok(importer.importRows(request));
     }
 }

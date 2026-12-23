@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.archive.dao.ArchiveImportDao">
+    <select id="occupied" resultType="java.lang.String">
+        <choose>
+            <when test="type.name() == 'PRODUCT_ITEM'">SELECT code FROM product_item WHERE owner_set_id IS NULL AND code IN</when>
+            <when test="type.name() == 'PRODUCT_BRAND'">SELECT code FROM product_brand WHERE code IN</when>
+            <when test="type.name() == 'PRODUCT_CATEGORY'">SELECT code FROM product_category WHERE code IN</when>
+            <when test="type.name() == 'PRODUCT_COLOR_CATEGORY'">SELECT code FROM product_color_category WHERE code IN</when>
+            <when test="type.name() == 'PRODUCT_COLOR'">SELECT code FROM product_color WHERE code IN</when>
+            <when test="type.name() == 'PRODUCT_SIZE_GROUP'">SELECT code FROM product_size_group WHERE code IN</when>
+            <when test="type.name() == 'PRODUCT_SIZE'">SELECT CONCAT(group_id, ':', code) FROM product_size WHERE CONCAT(group_id, ':', code) IN</when>
+            <when test="type.name() == 'MATERIAL_CATEGORY'">SELECT code FROM material_category WHERE deleted=0 AND code IN</when>
+            <otherwise>SELECT code FROM material_item WHERE code IN</otherwise>
+        </choose>
+        <foreach collection="codes" item="code" open="(" separator="," close=")">#{code}</foreach>
+    </select>
+    <select id="siblings" resultType="java.lang.String">
+        SELECT CONCAT(COALESCE(parent_id,0), ':', name) FROM material_category WHERE deleted=0 AND name IN
+        <foreach collection="names" item="name" open="(" separator="," close=")">#{name}</foreach>
+    </select>
+</mapper>

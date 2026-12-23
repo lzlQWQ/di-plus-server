@@ -34,6 +34,9 @@ public class ProductBrandEntity extends BaseEntity {
     /** 品牌编码。 */
     private String code;
 
+    /** 由服务端发号的编码存档后只读。 */
+    private Boolean autoCode;
+
     /** 品牌名称。 */
     private String name;
 

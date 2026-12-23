@@ -33,8 +33,7 @@ public class ProductCategoryAddDTO {
     /** 分类编码。 */
     @Schema(description = "分类编码")
     @AuditField(policy = AuditFieldPolicy.IGNORE)
-    @FieldProperty(kind = FieldProperty.Kind.MAP, requiredOnCreate = true)
-    @NotBlank(message = "分类编码不能为空")
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
     @Size(max = 64, message = "分类编码最多 64 字符")
     private String code;
 

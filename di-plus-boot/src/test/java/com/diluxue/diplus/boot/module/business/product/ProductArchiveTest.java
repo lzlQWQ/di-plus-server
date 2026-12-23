@@ -241,7 +241,7 @@ class ProductArchiveTest {
             assertFalse(node.has("approvedFlag"));
         }
         // 独立审核入口不能靠控制器操作权限绕过字段权限。
-        ProductColorServiceImpl service = new ProductColorServiceImpl(FIELDS, scopes, resolver, null, null, null, null);
+        ProductColorServiceImpl service = new ProductColorServiceImpl(FIELDS, scopes, resolver, null, null, null, null, null);
         assertEquals(UserErrorCode.NO_PERMISSION, assertThrows(BusinessException.class,
                 () -> service.updateApproval(new ProductColorUpdateDTO.Approval())).getErrorCode());
     }
@@ -251,7 +251,7 @@ class ProductArchiveTest {
     void movingCategoryCannotCreateCycleOrOverrideNewerVersion() {
         // 主分类与下级分类的真实归属以锁后状态为准。
         ProductCategoryDao dao = mock(ProductCategoryDao.class);
-        ProductCategoryServiceImpl service = new ProductCategoryServiceImpl(FIELDS, scopes, resolver);
+        ProductCategoryServiceImpl service = new ProductCategoryServiceImpl(FIELDS, scopes, resolver, null);
         ReflectionTestUtils.setField(service, "baseMapper", dao);
         ProductCategoryEntity parent = category(10L, 0);
         ProductCategoryEntity child = category(11L, 1);
@@ -277,7 +277,7 @@ class ProductArchiveTest {
     void tiedSiblingOrderingDoesNotTouchDistantRows() {
         // 前两条排序号相同，第三条留有足够空档。
         ProductCategoryDao dao = mock(ProductCategoryDao.class);
-        ProductCategoryServiceImpl service = new ProductCategoryServiceImpl(FIELDS, scopes, resolver);
+        ProductCategoryServiceImpl service = new ProductCategoryServiceImpl(FIELDS, scopes, resolver, null);
         ReflectionTestUtils.setField(service, "baseMapper", dao);
         ProductCategoryEntity first = category(10L, 0);
         ProductCategoryEntity target = category(11L, 0);
@@ -316,7 +316,7 @@ class ProductArchiveTest {
     void activeBrandDependencyPreventsDisableAndDeletion() {
         // 禁用和删除分别检查在用规格与所有引用。
         ProductBrandDao dao = mock(ProductBrandDao.class);
-        ProductBrandServiceImpl service = new ProductBrandServiceImpl(FIELDS, scopes, resolver);
+        ProductBrandServiceImpl service = new ProductBrandServiceImpl(FIELDS, scopes, resolver, null);
         ReflectionTestUtils.setField(service, "baseMapper", dao);
         ProductBrandEntity brand = new ProductBrandEntity();
         brand.setId(6L);
@@ -383,7 +383,7 @@ class ProductArchiveTest {
         RequestUtil.setPermissionSource(() -> grants);
         // 修改有效尺码行，确保拒绝发生在新组写入之前。
         ProductSizeDao dao = mock(ProductSizeDao.class);
-        ProductSizeServiceImpl service = new ProductSizeServiceImpl(FIELDS, scopes, resolver, null, null);
+        ProductSizeServiceImpl service = new ProductSizeServiceImpl(FIELDS, scopes, resolver, null, null, null);
         ReflectionTestUtils.setField(service, "baseMapper", dao);
         ProductSizeEntity row = new ProductSizeEntity();
         row.setId(21L);
@@ -460,7 +460,7 @@ class ProductArchiveTest {
     void approvedColorMustBeReopenedBeforeEditing() {
         // 直接调用业务服务，避免测试仅验证界面按钮状态。
         ProductColorDao dao = mock(ProductColorDao.class);
-        ProductColorServiceImpl service = new ProductColorServiceImpl(FIELDS, scopes, resolver, null, null, null, null);
+        ProductColorServiceImpl service = new ProductColorServiceImpl(FIELDS, scopes, resolver, null, null, null, null, null);
         ReflectionTestUtils.setField(service, "baseMapper", dao);
         ProductColorEntity row = new ProductColorEntity();
         row.setId(35L);

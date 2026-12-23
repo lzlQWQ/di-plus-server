@@ -36,6 +36,9 @@ public class ProductCategoryEntity extends BaseEntity {
     /** 分类编码。 */
     private String code;
 
+    /** 由服务端发号的编码存档后只读。 */
+    private Boolean autoCode;
+
     /** 分类名称。 */
     private String name;
 

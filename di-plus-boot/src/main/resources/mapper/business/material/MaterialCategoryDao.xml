@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.material.category.dao.MaterialCategoryDao">
+    <select id="lockVersion" resultType="java.lang.Integer">
+        SELECT t.version FROM material_category t WHERE t.id=#{id} AND t.deleted=0 FOR UPDATE
+    </select>
+    <select id="referenced" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM material_category WHERE parent_id=#{id} AND deleted=0 FOR UPDATE)
+            OR EXISTS(SELECT 1 FROM material_item WHERE category_id=#{id} AND deleted=0 FOR UPDATE)
+    </select>
+    <select id="usesOption" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM material_category WHERE deleted=0 AND kind_id=#{id} FOR SHARE)
+    </select>
+</mapper>
