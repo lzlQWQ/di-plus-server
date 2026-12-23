@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.product.item.dao;
 
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemFactoryVO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemFactoryEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemMaterialEntity;
 import com.diluxue.diplus.base.module.support.dict.domain.vo.DictDataVO;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
@@ -358,4 +360,12 @@ public interface ProductItemDao extends BaseMapper<ProductItemEntity> {
     boolean validProductYear(@Param("year") Integer year);
     /** 只允许从本账号可见的款号复制历史用料。 */
     boolean canCopyMaterial(@Param("id") Long id, @Param("scope") ResolvedDataScope scope);
+    /** 在款号范围内读取指定加工厂，名称和编码由往来档案提供。 */
+    List<ProductItemFactoryVO> factoryViews(@Param("owners") Collection<Long> owners, @Param("scope") ResolvedDataScope scope);
+
+    /** 锁定主档后读取全部关系，包括需要恢复的历史唯一键。 */
+    List<ProductItemFactoryEntity> factoryHistory(@Param("owner") Long owner, @Param("scope") ResolvedDataScope scope);
+
+    /** 核对归属及版本后停用、恢复或修改关系。 */
+    int changeFactory(@Param("row") ProductItemFactoryEntity row, @Param("scope") ResolvedDataScope scope);
 }

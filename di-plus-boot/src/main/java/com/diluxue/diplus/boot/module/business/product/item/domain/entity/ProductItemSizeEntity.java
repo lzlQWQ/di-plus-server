@@ -40,6 +40,27 @@ public class ProductItemSizeEntity extends BaseEntity {
     /** 本款尺码名称。 */
     private String name;
 
+    /** 客户编码。 */
+    private String customerCode;
+
+    /** 客户产品名称。 */
+    private String customerProductName;
+
+    /** 单件长。 */
+    private BigDecimal pieceLength;
+
+    /** 单件宽。 */
+    private BigDecimal pieceWidth;
+
+    /** 单件高。 */
+    private BigDecimal pieceHeight;
+
+    /** 单件体积。 */
+    private BigDecimal pieceVolume;
+
+    /** 净重。 */
+    private BigDecimal netWeight;
+
     /** 本款号型。 */
     private String sizeSpec;
 

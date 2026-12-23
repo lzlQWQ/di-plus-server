@@ -16,7 +16,7 @@ import lombok.EqualsAndHashCode;
  */
 @Data
 @EqualsAndHashCode(callSuper = true)
-@PageParam.Headers(resource = "productItem", value = {"images", "code", "name", "setFlag", "splitBrandFlag", "designNo", "productYear", "tagPrice", "outPrice", "disabledFlag", "createTime"})
+@PageParam.Headers(resource = "productItem", value = {"images", "code", "name", "setFlag", "splitBrandFlag", "designNo", "productYear", "tagPrice", "outPrice", "disabledFlag", "createByName:createBy", "updateByName:updateBy", "createTime"})
 public class ProductItemQueryDTO extends PageParam {
 
     /** 款号或款名关键字。 */
@@ -36,6 +36,10 @@ public class ProductItemQueryDTO extends PageParam {
     /** 风格。 */
     @SerializeAsString
     private Long styleId;
+
+    /** 指定加工厂。 */
+    @SerializeAsString
+    private Long factoryId;
 
     /** 品牌。 */
     @SerializeAsString

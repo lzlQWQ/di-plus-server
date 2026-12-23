@@ -36,6 +36,8 @@
             <when test="header.field == 'tagPrice'">p.tag_price</when>
             <when test="header.field == 'outPrice'">p.out_price</when>
             <when test="header.field == 'disabledFlag'">p.disabled_flag</when>
+            <when test="header.field == 'createByName'">(SELECT u.real_name FROM `user` u WHERE u.id=p.create_by AND u.deleted=0)</when>
+            <when test="header.field == 'updateByName'">(SELECT u.real_name FROM `user` u WHERE u.id=p.update_by AND u.deleted=0)</when>
             <when test="header.field == 'createTime'">p.create_time</when>
             <otherwise>NULL</otherwise>
         </choose>
@@ -53,6 +55,12 @@
         <if test="q.sizeGroupId != null">AND p.size_group_id = #{q.sizeGroupId}</if>
         <if test="q.disabledFlag != null">AND p.disabled_flag = #{q.disabledFlag}</if>
         <if test="q.setFlag != null">AND p.set_flag = #{q.setFlag}</if>
+        <if test="q.factoryId != null">
+            AND EXISTS (SELECT 1 FROM product_item_factory d
+                JOIN partner_archive a ON a.id = d.factory_id AND a.archive_type = 2 AND a.deleted = 0
+                JOIN partner_factory f ON f.id = a.id AND f.deleted = 0
+                WHERE d.item_id = p.id AND d.deleted = 0 AND d.factory_id = #{q.factoryId})
+        </if>
         <if test="q.brandId != null">
             AND EXISTS (SELECT 1 FROM product_item_brand b
                 WHERE b.item_id = p.id AND b.deleted = 0 AND b.brand_id = #{q.brandId})
@@ -120,6 +128,8 @@
     <select id="lockColor" resultType="Long">
         SELECT p.id FROM product_color p
         WHERE p.deleted = 0 AND p.id = #{id} AND p.approved_flag = 1 AND p.disabled_flag = 0
+          AND NOT EXISTS (SELECT 1 FROM product_color_category c
+                          WHERE c.id = p.category_id AND c.deleted = 0 AND c.category_type = 2)
         <include refid="scope"/> FOR UPDATE
     </select>
 
@@ -348,4 +358,30 @@
         SELECT EXISTS(SELECT 1 FROM product_item p
             WHERE p.id=#{id} AND p.deleted=0 AND p.owner_set_id IS NULL <include refid="scope"/>)
     </select>
+    <select id="factoryViews" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemFactoryVO">
+        SELECT d.item_id, d.factory_id, d.factory_item_code, a.code AS factory_code, a.name AS factory_name
+        FROM product_item_factory d
+        JOIN product_item p ON p.id = d.item_id AND p.deleted = 0
+        JOIN partner_archive a ON a.id = d.factory_id AND a.archive_type = 2 AND a.deleted = 0
+        JOIN partner_factory f ON f.id = a.id AND f.deleted = 0
+        WHERE d.deleted = 0 AND d.item_id IN
+        <foreach collection="owners" item="id" open="(" close=")" separator=",">#{id}</foreach>
+        <include refid="scope"/>
+        ORDER BY d.id
+    </select>
+
+    <select id="factoryHistory" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemFactoryEntity">
+        SELECT d.* FROM product_item_factory d JOIN product_item p ON p.id = d.item_id AND p.deleted = 0
+        WHERE d.item_id = #{owner}
+        <include refid="scope"/>
+        ORDER BY d.factory_id
+    </select>
+
+    <update id="changeFactory">
+        UPDATE product_item_factory d JOIN product_item p ON p.id = d.item_id AND p.deleted = 0
+        SET d.factory_item_code = #{row.factoryItemCode}, d.deleted = #{row.deleted}, d.version = d.version + 1,
+            d.update_by = #{row.updateBy}, d.update_time = #{row.updateTime}
+        WHERE d.id = #{row.id} AND d.item_id = #{row.itemId} AND d.version = #{row.version}
+        <include refid="scope"/>
+    </update>
 </mapper>

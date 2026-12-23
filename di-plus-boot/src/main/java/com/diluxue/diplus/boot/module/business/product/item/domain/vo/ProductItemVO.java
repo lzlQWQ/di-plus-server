@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.product.item.domain.vo;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductTechDTO;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
@@ -21,7 +23,7 @@ import lombok.Data;
  */
 @Data
 @FieldResource(value = "productItem", name = "款号主档", purpose = FieldResource.Purpose.OUTPUT)
-public class ProductItemVO {
+public class ProductItemVO implements UserService.AuditRow {
 
     /** 主键 ID。 */
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
@@ -164,29 +166,57 @@ public class ProductItemVO {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private Integer productionType;
 
-    /** 工艺师员工 ID。 */
-    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "工艺师员工 ID", editable = true, order = 26)
+    /** 工艺师。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "工艺师", editable = true, order = 26)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @SerializeAsString
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     private Long technologistId;
 
-    /** 排版师员工 ID。 */
-    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "排版师员工 ID", editable = true, order = 27)
+    /** 工艺师的可见姓名，受员工范围和主档字段双重限制。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "technologistId")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String technologistName;
+
+    /** 排版师。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "排版师", editable = true, order = 27)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @SerializeAsString
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     private Long markerMakerId;
 
-    /** 打版师员工 ID。 */
-    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "打版师员工 ID", editable = true, order = 28)
+    /** 排版师的可见姓名，受员工范围和主档字段双重限制。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "markerMakerId")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String markerMakerName;
+
+    /** 打版师。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "打版师", editable = true, order = 28)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @SerializeAsString
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     private Long patternMakerId;
 
-    /** 绘图师员工 ID。 */
-    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "绘图师员工 ID", editable = true, order = 29)
+    /** 打版师的可见姓名，受员工范围和主档字段双重限制。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "patternMakerId")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String patternMakerName;
+
+    /** 绘图师。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "绘图师", editable = true, order = 29)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @SerializeAsString
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     private Long draftsmanId;
+
+    /** 绘图师的可见姓名，受员工范围和主档字段双重限制。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "draftsmanId")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String draftsmanName;
 
     /** 生产工时（分钟/计量单位）。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "生产工时（分钟/计量单位）", editable = true, order = 30)
@@ -288,7 +318,13 @@ public class ProductItemVO {
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "创建人", editable = false, order = 50)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @SerializeAsString
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     private Long createBy;
+
+    /** 创建人姓名，沿用档案审计字段查看权。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "createBy")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String createByName;
 
     /** 创建时间。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "创建时间", editable = false, order = 51)
@@ -299,7 +335,13 @@ public class ProductItemVO {
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "更新人", editable = false, order = 52)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @SerializeAsString
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     private Long updateBy;
+
+    /** 更新人姓名，沿用档案审计字段查看权。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "updateBy")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String updateByName;
 
     /** 更新时间。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "更新时间", editable = false, order = 53)
@@ -310,6 +352,11 @@ public class ProductItemVO {
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "款号面辅料", editable = true, order = 106)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private List<ProductMaterialVO> materials;
+
+    /** 由本款号指定的加工厂。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "指定加工厂", editable = true, order = 107)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private List<ProductItemFactoryVO> factories;
 
     /** 款号品牌明细。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "款号品牌明细", editable = true, order = 100)

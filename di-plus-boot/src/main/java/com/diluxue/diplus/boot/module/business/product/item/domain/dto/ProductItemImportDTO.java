@@ -59,4 +59,6 @@ public class ProductItemImportDTO {
     private String crafts;
     private String operations;
     private String attachments;
+    /** 指定加工厂。 */
+    private String factories;
 }

@@ -1,5 +1,8 @@
 package com.diluxue.diplus.boot.module.business.product.item.domain.dto;
 
+import java.util.HashSet;
+import java.util.Set;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
@@ -40,6 +43,32 @@ public class ProductItemColorUpdateDTO {
     @NotBlank
     @Size(max = 160)
     private String name;
+
+    /** 记录可选列的存在性，区分省略与显式清空，不接收客户端提供的字段标记。 */
+    @JsonIgnore
+    private final Set<String> submittedExtras = new HashSet<>();
+
+    /** 印绣花色号。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Size(max = 50)
+    private String embroideryColorCode;
+
+    /** 记录印绣花色号提交，包括显式清空。 */
+    public void setEmbroideryColorCode(String value) {
+        submittedExtras.add("embroideryColorCode");
+        this.embroideryColorCode = value;
+    }
+
+    /** 印绣花色名。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Size(max = 50)
+    private String embroideryColorName;
+
+    /** 记录印绣花色名提交，包括显式清空。 */
+    public void setEmbroideryColorName(String value) {
+        submittedExtras.add("embroideryColorName");
+        this.embroideryColorName = value;
+    }
 
     /** 英文名。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)

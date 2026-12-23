@@ -46,6 +46,16 @@ public class ProductItemColorVO {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private String name;
 
+    /** 印绣花色号。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "印绣花色号", editable = true, order = 20)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String embroideryColorCode;
+
+    /** 印绣花色名。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "印绣花色名", editable = true, order = 21)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String embroideryColorName;
+
     /** 英文名。 */
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
     @AuditField(policy = AuditFieldPolicy.IGNORE)

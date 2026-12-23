@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.product.item.audit;
 
+import com.diluxue.diplus.boot.module.business.partner.archive.constant.PartnerArchiveEnum;
+import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerArchiveService;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemTechDao;
 import static com.diluxue.diplus.boot.module.business.product.item.constant.ProductItemDictionaries.DICTIONARIES;
 
@@ -31,13 +33,15 @@ import org.springframework.stereotype.Component;
 @RequiredArgsConstructor
 public class ProductItemSnapshotProvider implements DataChangeLogSnapshotProvider, ProductItemAuditAccess {
     private static final String ITEM = "productItem";
-    private static final Set<String> RELATIONS = Set.of("colors", "sizes", "images", "brands", "parts", "materials", "measurements", "operations", "attachments", "crafts");
+    private static final Set<String> RELATIONS = Set.of("colors", "sizes", "images", "brands", "factories", "parts", "materials", "measurements", "operations", "attachments", "crafts");
     @jakarta.annotation.Resource
     private ProductItemTechDao techDao;
     private final ProductItemDao dao;
     private final DataScopeOperations scopes;
     private final DataScopeResolver resolver;
     private final FieldAccess access;
+    @jakarta.annotation.Resource
+    private PartnerArchiveService partnerArchives;
     private final ObjectMapper mapper;
 
     /** 执行流程：仅匹配款号主档业务编码。 */
@@ -88,6 +92,7 @@ public class ProductItemSnapshotProvider implements DataChangeLogSnapshotProvide
                 case "colors" -> dao.readColors(id, false, scope);
                 case "sizes" -> dao.readSizes(id, false, scope);
                 case "images" -> dao.readImages(id, false, scope);
+                case "factories" -> dao.factoryHistory(id, scope).stream().filter(link -> !link.getDeleted()).toList();
                 case "brands" -> dao.readBrands(id, false, scope);
                 case "parts" -> dao.readParts(id, false, scope);
                 default -> List.of();
@@ -138,6 +143,7 @@ public class ProductItemSnapshotProvider implements DataChangeLogSnapshotProvide
         var detail = row.getChangeDetail();
         if (detail != null && detail.getFields() != null) {
             var visible = detail.getFields().stream()
+                    .filter(change -> !"factories".equals(change.getField()) || partnerArchives.canReference(PartnerArchiveEnum.FACTORY))
                     .filter(change -> access.definition(ITEM, change.getField()) != null && access.canView(ITEM, change.getField()))
                     .toList();
             for (var change : visible) {

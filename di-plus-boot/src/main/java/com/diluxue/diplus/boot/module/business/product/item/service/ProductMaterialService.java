@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.product.item.service;
 
+import com.diluxue.diplus.boot.module.business.material.item.domain.bo.MaterialItemParts;
 import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.diluxue.diplus.base.common.auth.StpAdminUtil;
@@ -68,6 +69,22 @@ public class ProductMaterialService {
             if (!fields.canView(resource, "name")) copy.setName(null);
             if (!fields.canView(resource, "code")) copy.setCode(null);
             if (!fields.canView(resource, "specifications")) copy.setSpecs(null);
+            else if (copy.getSpecs() != null) {
+                for (var spec : copy.getSpecs()) {
+                    if (!fields.canView(resource, "defaultSpec")) spec.setDefaultSpec(null);
+                    if (!fields.canView(resource, "specPrice")) spec.setSpecPrice(null);
+                    if (!fields.canView(resource, "specWeight")) spec.setSpecWeight(null);
+                    if (!fields.canView(resource, "specLength")) spec.setSpecLength(null);
+                    if (!fields.canView(resource, "specWidth")) spec.setSpecWidth(null);
+                    if (!fields.canView(resource, "specHeight")) spec.setSpecHeight(null);
+                    if (!fields.canView(resource, "specDiameter")) spec.setSpecDiameter(null);
+                    if (!fields.canView(resource, "specThickness")) spec.setSpecThickness(null);
+                    if (!fields.canView(resource, "innerDiameter")) spec.setInnerDiameter(null);
+                    if (!fields.canView(resource, "holeDiameter")) spec.setHoleDiameter(null);
+                    if (!fields.canView(resource, "webbingHole")) spec.setWebbingHole(null);
+                    if (!fields.canView(resource, "specNameJa")) spec.setSpecNameJa(null);
+                }
+            }
             if (!fields.canView(resource, "colors")) copy.setColors(null);
             if (!fields.canView(resource, "units")) copy.setUnits(null);
             if (!fields.canView(resource, "seasons")) copy.setSeasons(null);
@@ -109,7 +126,8 @@ public class ProductMaterialService {
         result.setPurchasePrice(decimal(source.getPurchasePrice()));
         result.setPurchaseUnit(names.get(source.getPurchaseUnitId()));
         result.setProcessUnit(names.get(source.getProcessUnitId()));
-        result.setSpecs(source.getSpecs());
+        result.setSpecs(BeanUtil.copyList(source.getSpecs(), MaterialItemParts.Spec.class));
+        result.getSpecs().forEach(spec -> spec.setId(null));
         if (source.getColors() != null) result.setColors(source.getColors().stream()
                 .map(v -> v.equals(colors.get(v)) ? v : colors.getOrDefault(v, "") + " (" + v + ")").toList());
         result.setUnits(source.getUnits().stream().map(u -> decimal(u.getPurchaseQty()) + result.getPurchaseUnit()
@@ -226,7 +244,13 @@ public class ProductMaterialService {
         if (Boolean.TRUE.equals(source.getDisabledFlag())) return List.of();
         var result = new ArrayList<ProductItemVO>();
         for (var style : styles.materialTargets(id, source.getVersion(), resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM))) {
-            result.add(BeanUtil.copy(style, ProductItemVO.class));
+            // 选择目标仅需身份、版本和可见标题，不复制人员和其他详情字段。
+            var option = new ProductItemVO();
+            option.setId(style.getId());
+            option.setVersion(style.getVersion());
+            option.setCode(style.getCode());
+            option.setName(style.getName());
+            result.add(option);
         }
         return result;
     }

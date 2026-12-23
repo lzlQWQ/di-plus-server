@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.product.item.domain.dto;
 
+import java.util.HashSet;
+import java.util.Set;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
@@ -43,6 +45,92 @@ public class ProductItemSizeUpdateDTO {
     @NotBlank
     @Size(max = 160)
     private String name;
+
+    /** 记录可选列的存在性，区分省略与显式清空，不接收客户端提供的字段标记。 */
+    @JsonIgnore
+    private final Set<String> submittedExtras = new HashSet<>();
+
+    /** 客户编码。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Size(max = 50)
+    private String customerCode;
+
+    /** 记录客户编码提交，包括显式清空。 */
+    public void setCustomerCode(String value) {
+        submittedExtras.add("customerCode");
+        this.customerCode = value;
+    }
+
+    /** 客户产品名称。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Size(max = 100)
+    private String customerProductName;
+
+    /** 记录客户产品名称提交，包括显式清空。 */
+    public void setCustomerProductName(String value) {
+        submittedExtras.add("customerProductName");
+        this.customerProductName = value;
+    }
+
+    /** 单件长。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @PositiveOrZero
+    @Digits(integer = 6, fraction = 4)
+    private BigDecimal pieceLength;
+
+    /** 记录单件长提交，包括显式清空。 */
+    public void setPieceLength(BigDecimal value) {
+        submittedExtras.add("pieceLength");
+        this.pieceLength = value;
+    }
+
+    /** 单件宽。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @PositiveOrZero
+    @Digits(integer = 6, fraction = 4)
+    private BigDecimal pieceWidth;
+
+    /** 记录单件宽提交，包括显式清空。 */
+    public void setPieceWidth(BigDecimal value) {
+        submittedExtras.add("pieceWidth");
+        this.pieceWidth = value;
+    }
+
+    /** 单件高。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @PositiveOrZero
+    @Digits(integer = 6, fraction = 4)
+    private BigDecimal pieceHeight;
+
+    /** 记录单件高提交，包括显式清空。 */
+    public void setPieceHeight(BigDecimal value) {
+        submittedExtras.add("pieceHeight");
+        this.pieceHeight = value;
+    }
+
+    /** 单件体积。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @PositiveOrZero
+    @Digits(integer = 8, fraction = 4)
+    private BigDecimal pieceVolume;
+
+    /** 记录单件体积提交，包括显式清空。 */
+    public void setPieceVolume(BigDecimal value) {
+        submittedExtras.add("pieceVolume");
+        this.pieceVolume = value;
+    }
+
+    /** 净重。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @PositiveOrZero
+    @Digits(integer = 10, fraction = 6)
+    private BigDecimal netWeight;
+
+    /** 记录净重提交，包括显式清空。 */
+    public void setNetWeight(BigDecimal value) {
+        submittedExtras.add("netWeight");
+        this.netWeight = value;
+    }
 
     /** 本款号型。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)

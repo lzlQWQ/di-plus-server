@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.product.item.service;
 
+import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.diluxue.diplus.base.common.auth.StpAdminUtil;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
@@ -26,18 +27,24 @@ import org.springframework.stereotype.Component;
 /** 款号整档列是显式的字段白名单，不从 Excel 接收属性路径或持久化对象。 */
 @Component
 public class ProductItemImporter extends AbstractExcelImporter<ProductItemImportDTO, ProductItemAddDTO> {
+    private final UserService users;
+    /** 与款号人员关联及历史模板列一一对应。 */
+    private static final Set<String> STAFF = Set.of("technologistId", "markerMakerId", "patternMakerId", "draftsmanId");
     private final Validator validator;
     private final ProductItemService service;
     private final FieldAccess fields;
     private final DictDataDao dictionaries;
     private final ArchiveImportDao conflicts;
+    private static final Set<String> COLOR_EXTRAS = Set.of("embroideryColorCode", "embroideryColorName");
+    private static final Set<String> SIZE_EXTRAS = Set.of("customerCode", "customerProductName", "pieceLength", "pieceWidth", "pieceHeight", "pieceVolume", "netWeight");
     private record Detail(Class<?> type, String[] keys) {}
     private static final Map<String, Detail> DETAILS = Map.ofEntries(
             Map.entry("brands", new Detail(ProductItemBrandUpdateDTO.class, "brandId primaryFlag".split(" "))),
-            Map.entry("colors", new Detail(ProductItemColorUpdateDTO.class, "code name colorId nameEn nameTw nameVi nameJa customerColorCode customerColorName liningColorCode liningColorName imageFileId garmentFileId sortOrder".split(" "))),
-            Map.entry("sizes", new Detail(ProductItemSizeUpdateDTO.class, "code name sizeId sizeSpec cupModel pieceWeight cartonWeight piecesPerCarton outPrice sortOrder".split(" "))),
+            Map.entry("colors", new Detail(ProductItemColorUpdateDTO.class, "code name colorId nameEn nameTw nameVi nameJa customerColorCode customerColorName liningColorCode liningColorName imageFileId garmentFileId sortOrder embroideryColorCode embroideryColorName".split(" "))),
+            Map.entry("sizes", new Detail(ProductItemSizeUpdateDTO.class, "code name sizeId sizeSpec cupModel pieceWeight cartonWeight piecesPerCarton outPrice sortOrder customerCode customerProductName pieceLength pieceWidth pieceHeight pieceVolume netWeight".split(" "))),
             Map.entry("images", new Detail(ProductItemImageUpdateDTO.class, "fileId imageType sortOrder".split(" "))),
             Map.entry("parts", new Detail(ProductSetPartUpdateDTO.class, "childItemId quantity primaryFlag sortOrder childCode childName".split(" "))),
+            Map.entry("factories", new Detail(ProductItemFactoryUpdateDTO.class, "factoryId factoryItemCode".split(" "))),
             Map.entry("materials", new Detail(ProductMaterialDTO.class, "materialId sourceVersion primaryFlag usageName quantity remark specName colorNumber styleColor styleSize lossRate fromLineId".split(" "))),
             Map.entry("measurements", new Detail(ProductTechDTO.Measurement.class, "position sizeCode length tolerance remark".split(" "))),
             Map.entry("crafts", new Detail(ProductTechDTO.Craft.class, "position instruction".split(" "))),
@@ -45,8 +52,9 @@ public class ProductItemImporter extends AbstractExcelImporter<ProductItemImport
             Map.entry("attachments", new Detail(String.class, "value".split(" "))));
 
     public ProductItemImporter(Validator validator, ProductItemService service, FieldAccess fields,
-            DictDataDao dictionaries, ArchiveImportDao conflicts) {
+            DictDataDao dictionaries, ArchiveImportDao conflicts, UserService users) {
         super(validator);
+        this.users = users;
         this.validator = validator;
         this.service = service;
         this.fields = fields;
@@ -54,7 +62,7 @@ public class ProductItemImporter extends AbstractExcelImporter<ProductItemImport
         this.conflicts = conflicts;
     }
 
-    @Override protected int legacyColumnCount() { return 2; }
+    @Override protected java.util.Set<Integer> legacyColumnCounts() { return java.util.Set.of(2, 54); }
     @Override protected Class<ProductItemImportDTO> inputType() { return ProductItemImportDTO.class; }
     @Override protected String templateFileName() { return "款号整档导入.xlsx"; }
     @Override protected List<String> templateInstructions() {
@@ -87,10 +95,10 @@ public class ProductItemImporter extends AbstractExcelImporter<ProductItemImport
                 ExcelImportTemplateColumnBO.builder().fieldName("sampleStageId").title("样衣阶段").formatDescription("可选").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("sizeGroupId").title("尺码组ID").formatDescription("可选").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("productionType").title("生产类型").formatDescription("可选").build(),
-                ExcelImportTemplateColumnBO.builder().fieldName("technologistId").title("工艺师员工 ID").formatDescription("可选").build(),
-                ExcelImportTemplateColumnBO.builder().fieldName("markerMakerId").title("排版师员工 ID").formatDescription("可选").build(),
-                ExcelImportTemplateColumnBO.builder().fieldName("patternMakerId").title("打版师员工 ID").formatDescription("可选").build(),
-                ExcelImportTemplateColumnBO.builder().fieldName("draftsmanId").title("绘图师员工 ID").formatDescription("可选").build(),
+                ExcelImportTemplateColumnBO.builder().fieldName("technologistId").title("工艺师").legacyTitle("工艺师员工 ID").formatDescription("填写可见范围内唯一的员工姓名").build(),
+                ExcelImportTemplateColumnBO.builder().fieldName("markerMakerId").title("排版师").legacyTitle("排版师员工 ID").formatDescription("填写可见范围内唯一的员工姓名").build(),
+                ExcelImportTemplateColumnBO.builder().fieldName("patternMakerId").title("打版师").legacyTitle("打版师员工 ID").formatDescription("填写可见范围内唯一的员工姓名").build(),
+                ExcelImportTemplateColumnBO.builder().fieldName("draftsmanId").title("绘图师").legacyTitle("绘图师员工 ID").formatDescription("填写可见范围内唯一的员工姓名").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("productionMinutes").title("生产工时（分钟/计量单位）").formatDescription("可选").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("fabricSeriesId").title("面料系列").formatDescription("可选").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("composition1").title("成分说明 1").formatDescription("可选").build(),
@@ -109,15 +117,16 @@ public class ProductItemImporter extends AbstractExcelImporter<ProductItemImport
                 ExcelImportTemplateColumnBO.builder().fieldName("developmentPrice").title("开发核价（元，手填）").formatDescription("可选").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("bulkPrice").title("大货核价（元，手填）").formatDescription("可选").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("brands").title("款号品牌明细").formatDescription("品牌ID|主品牌").build(),
-                ExcelImportTemplateColumnBO.builder().fieldName("colors").title("款色明细").formatDescription("款色编码|名称|颜色ID|英文|繁体|越南文|日文|客户色号|客户色名|里色号|里色名|色图ID|成衣图ID|顺序").build(),
-                ExcelImportTemplateColumnBO.builder().fieldName("sizes").title("款码明细").formatDescription("款码编码|名称|尺码ID|规格|杯型|件重|箱重|装箱数|出货价|排序").build(),
+                ExcelImportTemplateColumnBO.builder().fieldName("colors").title("款色明细").formatDescription("款色编码|名称|颜色ID|英文|繁体|越南文|日文|客户色号|客户色名|里色号|里色名|色图ID|成衣图ID|顺序|印绣花色号|印绣花色名").build(),
+                ExcelImportTemplateColumnBO.builder().fieldName("sizes").title("款码明细").formatDescription("款码编码|名称|尺码ID|规格|杯型|件重|箱重|装箱数|出货价|排序|客户编码|客户产品名称|单件长|单件宽|单件高|单件体积|净重").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("images").title("款号图片明细").formatDescription("文件ID|用途(1正面2背面3其他)|顺序").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("parts").title("套装组成明细").formatDescription("独立子款ID|件数|主件|顺序|内建款号|内建款名").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("materials").title("面辅料用量").formatDescription("物料ID|来源版本|主面料|部位|工艺用量|备注|规格名|颜色 (色号)|款色编码|款码编码|损耗百分比|原用料行ID(选填，保留原快照)").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("measurements").title("尺寸表").formatDescription("部位|款码编码|尺寸cm|公差cm|备注").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("crafts").title("工艺说明").formatDescription("部位|工艺说明").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("operations").title("二次工艺").formatDescription("工序|部位|数量|说明").build(),
-                ExcelImportTemplateColumnBO.builder().fieldName("attachments").title("技术附件").formatDescription("已有文件管理ID，每行一个").build());
+                ExcelImportTemplateColumnBO.builder().fieldName("attachments").title("技术附件").formatDescription("已有文件管理ID，每行一个").build(),
+                ExcelImportTemplateColumnBO.builder().fieldName("factories").title("指定加工厂").formatDescription("加工厂ID|工厂款号，每行一家").build());
     }
 
     @Override protected void checkAccess() {
@@ -150,6 +159,8 @@ public class ProductItemImporter extends AbstractExcelImporter<ProductItemImport
                 if (cells.get(n) == null) continue;
                 var key = detail.keys()[n];
                 if ("sizes".equals(group) && "outPrice".equals(key)) fields.requireEdit("productItemSize", key);
+                if ("colors".equals(group) && COLOR_EXTRAS.contains(key)) fields.requireEdit("productItemColor", key);
+                if ("sizes".equals(group) && SIZE_EXTRAS.contains(key)) fields.requireEdit("productItemSize", key);
                 set(child, key, cells.get(n));
             }
             result.add(child.getWrappedInstance());
@@ -165,6 +176,21 @@ public class ProductItemImporter extends AbstractExcelImporter<ProductItemImport
             labels.merge(d.getDictCode() + "/" + d.getDataLabel(),
                     "product_theme".equals(d.getDictCode()) ? d.getDataValue() : d.getId().toString(), (a,b) -> "");
         }
+        // 以整批唯一姓名查询一次，数字形式的历史关联仍交给原有范围校验。
+        var names = new HashSet<String>();
+        for (var row : rows) {
+            // 仅读取有编辑权的员工列，后续逐行复核修改权。
+            var source = new BeanWrapperImpl(row.getData());
+            for (String key : STAFF) {
+                String text = StringUtils.stripToNull((String) source.getPropertyValue(key));
+                if (text != null && !StringUtils.isNumeric(text)) {
+                    fields.requireEdit("productItem", key);
+                    names.add(text);
+                }
+            }
+        }
+        // 重名、无姓名权和超范围统一提示，避免泄露员工是否存在。
+        var people = users.uniqueEmployeeIds(names);
         var codes = new HashMap<String, List<Integer>>();
         var result = new ArrayList<ProductItemAddDTO>();
         var columns = columns();
@@ -180,6 +206,14 @@ public class ProductItemImporter extends AbstractExcelImporter<ProductItemImport
                 if (cell == null) continue;
                 fields.requireEdit("productItem", key);
                 try {
+                    if (STAFF.contains(key) && !StringUtils.isNumeric(cell)) {
+                        if (!people.containsKey(cell)) {
+                            errors.add(line, key, col.getTitle() + "姓名不可用或重名，请核对可见范围内唯一的员工姓名");
+                            continue;
+                        }
+                        target.setPropertyValue(key, people.get(cell));
+                        continue;
+                    }
                     String dict = ProductItemDictionaries.DICTIONARIES.get(key);
                     if (dict != null) {
                         cell = labels.get(dict + "/" + cell);
@@ -220,6 +254,8 @@ public class ProductItemImporter extends AbstractExcelImporter<ProductItemImport
                         || (part.getOwnerSetId() == null && "childName".equals(key))) return null;
             }
             if ("outPrice".equals(key) && !fields.canView("productItemSize", key)) return null;
+            if (detail.type() == ProductItemColorUpdateDTO.class && COLOR_EXTRAS.contains(key) && !fields.canView("productItemColor", key)) return null;
+            if (detail.type() == ProductItemSizeUpdateDTO.class && SIZE_EXTRAS.contains(key) && !fields.canView("productItemSize", key)) return null;
             return value(source.getPropertyValue(key));
         }).toArray();
         return ExcelDetailCells.line(cells);
@@ -238,7 +274,14 @@ public class ProductItemImporter extends AbstractExcelImporter<ProductItemImport
             for (var col : columns) {
                 var key = col.getFieldName();
                 if (!fields.canView("productItem", key)) continue;
-                var v = source.getPropertyValue(key);
+                // 关联主键只用于写入，导出仅使用经员工姓名权和数据范围裁剪的值。
+                var v = switch (key) {
+                    case "technologistId" -> item.getTechnologistName();
+                    case "markerMakerId" -> item.getMarkerMakerName();
+                    case "patternMakerId" -> item.getPatternMakerName();
+                    case "draftsmanId" -> item.getDraftsmanName();
+                    default -> source.getPropertyValue(key);
+                };
                 if (v == null) continue;
                 var dict = ProductItemDictionaries.DICTIONARIES.get(key);
                 String text = v instanceof List<?> list

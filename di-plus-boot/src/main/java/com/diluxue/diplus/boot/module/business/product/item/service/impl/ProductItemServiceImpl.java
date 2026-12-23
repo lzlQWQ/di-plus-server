@@ -1,5 +1,13 @@
 package com.diluxue.diplus.boot.module.business.product.item.service.impl;
 
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemFactoryVO;
+import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemFactoryDao;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemFactoryUpdateDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemFactoryEntity;
+import com.diluxue.diplus.boot.module.business.partner.archive.constant.PartnerArchiveEnum;
+import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerArchiveService;
+import jakarta.annotation.Resource;
+import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductBatchDTO;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemTechDao;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemTechEntity;
@@ -109,6 +117,9 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @RequiredArgsConstructor
 public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductItemEntity> implements ProductItemService {
+    @Resource
+    private UserService auditUsers;
+
 
     /** 主档、子表关系和专用动作共用的权限资源。 */
     private static final String ITEM = "productItem";
@@ -123,6 +134,8 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
     private com.diluxue.diplus.boot.module.business.product.item.service.ProductMaterialService materials;
     private final ProductItemColorDao colorDao;
     private final ProductItemSizeDao sizeDao;
+    @Resource
+    private ProductItemFactoryDao factoryDao;
     private final ProductItemBrandDao brandDao;
     private final ProductItemImageDao imageDao;
     private final ProductSetPartDao partDao;
@@ -132,6 +145,8 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
     private final DictService dictService;
     private final FileService fileService;
     private final BizNoUtil numbers;
+    @Resource
+    private PartnerArchiveService partnerArchives;
     private final FieldAccess fields;
     private final DataScopeResolver resolver;
     private final DataScopeOperations scopes;
@@ -377,6 +392,9 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
     @Override
     public PageResult<ProductItemVO> queryPage(ProductItemQueryDTO query) {
         log.info("款号档案 - 分页查询, page: {}", query.getPageNum());
+        if (query.getFactoryId() != null && !canReadFactories()) {
+            throw new BusinessException(UserErrorCode.NO_PERMISSION);
+        }
         query.setSortItemList(null);
         // 分页和总数共用一份范围条件。
         Page<?> page = PageUtil.convert2PageQuery(query);
@@ -395,6 +413,13 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
                 }
             }
         }
+        if (!items.isEmpty() && canReadFactories()) {
+            var groups = super.baseMapper.factoryViews(items.stream().map(ProductItemVO::getId).toList(), range)
+                    .stream().collect(Collectors.groupingBy(ProductItemFactoryVO::getItemId));
+            items.forEach(item -> item.setFactories(groups.getOrDefault(item.getId(), List.of())));
+        }
+        auditUsers.fillAuditNames(items, ITEM, false);
+        for (var row : items) clearStaffIds(row);
         return PageUtil.convert2PageResult(page, items);
     }
 
@@ -438,6 +463,9 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         }
         if (fields.canView(ITEM, "images")) {
             out.setImages(BeanUtil.copyList(super.baseMapper.readImages(id, false, scope()), ProductItemImageVO.class));
+        }
+        if (canReadFactories()) {
+            out.setFactories(super.baseMapper.factoryViews(List.of(id), scope()));
         }
         if (fields.canView(ITEM, "brands")) {
             // 关联主键属于本款，名称仍按品牌自身范围过滤。
@@ -492,6 +520,8 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             }
         }
         attachImages(out);
+        auditUsers.fillAuditNames(List.of(out), ITEM, true);
+        fillStaff(out);
         return out;
     }
 
@@ -851,6 +881,10 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             check(item.getOwnerSetId() == null, "请在独立款或套装主档维护用料");
             changed |= materials.save(item.getId(), form.getMaterials());
         }
+        if (form.getFactories() != null) {
+            check(partnerArchives.canReference(PartnerArchiveEnum.FACTORY), "缺少加工厂查询或编码、名称查看权限");
+            changed |= syncFactories(item.getId(), form.getFactories());
+        }
         if (form.getBrands() != null) {
             changed |= syncBrands(item, form.getBrands(), skus);
         }
@@ -888,7 +922,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
     private void validateColor(ProductItemColorEntity old, ProductItemColorEntity row, List<ProductSkuEntity> skus) {
         if (changed(old.getColorId(), row.getColorId())) {
             check(super.baseMapper.lockColor(row.getColorId(), resolver.resolve(DataScopeTypeEnum.PRODUCT_COLOR)) != null,
-                    "标准色未审核、停用或不可选");
+                    "标准色未审核、停用、仅限物料或不可选");
         }
         check((row.getLiningColorCode() == null) == (row.getLiningColorName() == null), "内胆色号和色名须同时填写或清空");
         for (ProductSkuEntity sku : skus) {
@@ -1047,6 +1081,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
      * @param item 当前所属款号
      */
     private void retire(ProductItemEntity item) {
+        syncFactories(item.getId(), List.of());
         RequestUtil.verifyCurrentSession();
         matched(super.baseMapper.retireItem(item.getId(), item.getVersion(),
                 RequestUtil.getRequestUserId(), DateUtil.now(), scope()) == 1);
@@ -1528,6 +1563,11 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             // 同一业务键恢复时仍需沿用无权修改的隐藏属性。
             var origin = row.getId() == null ? history.getOrDefault(row.getCode(), old) : old;
             row.setDisabledFlag(detailStatus(origin.getDisabledFlag(), row.getDisabledFlag(), "productItemColor"));
+            // 独立字段以锁定原值兜底，旧客户端整组保存时不能清空新列。
+            row.setEmbroideryColorCode(form.getSubmittedExtras().contains("embroideryColorCode") && fields.canEdit("productItemColor", "embroideryColorCode")
+                    ? trim(row.getEmbroideryColorCode()) : origin.getEmbroideryColorCode());
+            row.setEmbroideryColorName(form.getSubmittedExtras().contains("embroideryColorName") && fields.canEdit("productItemColor", "embroideryColorName")
+                    ? trim(row.getEmbroideryColorName()) : origin.getEmbroideryColorName());
             validateColor(old, row, skus);
             files.add(row.getImageFileId());
             files.add(row.getGarmentFileId());
@@ -1581,6 +1621,8 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         changed |= assign(update, ProductItemColorEntity::getColorId, old, row);
         changed |= assign(update, ProductItemColorEntity::getCode, old, row);
         changed |= assign(update, ProductItemColorEntity::getName, old, row);
+        changed |= assign(update, ProductItemColorEntity::getEmbroideryColorCode, old, row);
+        changed |= assign(update, ProductItemColorEntity::getEmbroideryColorName, old, row);
         changed |= assign(update, ProductItemColorEntity::getNameEn, old, row);
         changed |= assign(update, ProductItemColorEntity::getNameTw, old, row);
         changed |= assign(update, ProductItemColorEntity::getNameVi, old, row);
@@ -1666,6 +1708,21 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             // 同一业务键恢复时仍需沿用无权修改的隐藏属性。
             var origin = row.getId() == null ? history.getOrDefault(row.getCode(), old) : old;
             row.setDisabledFlag(detailStatus(origin.getDisabledFlag(), row.getDisabledFlag(), "productItemSize"));
+            // 独立字段以锁定原值兜底，旧客户端整组保存时不能清空新列。
+            row.setCustomerCode(form.getSubmittedExtras().contains("customerCode") && fields.canEdit("productItemSize", "customerCode")
+                    ? trim(row.getCustomerCode()) : origin.getCustomerCode());
+            row.setCustomerProductName(form.getSubmittedExtras().contains("customerProductName") && fields.canEdit("productItemSize", "customerProductName")
+                    ? trim(row.getCustomerProductName()) : origin.getCustomerProductName());
+            row.setPieceLength(form.getSubmittedExtras().contains("pieceLength") && fields.canEdit("productItemSize", "pieceLength")
+                    ? row.getPieceLength() : origin.getPieceLength());
+            row.setPieceWidth(form.getSubmittedExtras().contains("pieceWidth") && fields.canEdit("productItemSize", "pieceWidth")
+                    ? row.getPieceWidth() : origin.getPieceWidth());
+            row.setPieceHeight(form.getSubmittedExtras().contains("pieceHeight") && fields.canEdit("productItemSize", "pieceHeight")
+                    ? row.getPieceHeight() : origin.getPieceHeight());
+            row.setPieceVolume(form.getSubmittedExtras().contains("pieceVolume") && fields.canEdit("productItemSize", "pieceVolume")
+                    ? row.getPieceVolume() : origin.getPieceVolume());
+            row.setNetWeight(form.getSubmittedExtras().contains("netWeight") && fields.canEdit("productItemSize", "netWeight")
+                    ? row.getNetWeight() : origin.getNetWeight());
             if (!fields.canEdit("productItemSize", "outPrice") || !form.isPriceSubmitted()) {
                 row.setOutPrice(origin.getOutPrice());
             }
@@ -1719,6 +1776,13 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         changed |= assign(update, ProductItemSizeEntity::getSizeId, old, row);
         changed |= assign(update, ProductItemSizeEntity::getCode, old, row);
         changed |= assign(update, ProductItemSizeEntity::getName, old, row);
+        changed |= assign(update, ProductItemSizeEntity::getCustomerCode, old, row);
+        changed |= assign(update, ProductItemSizeEntity::getCustomerProductName, old, row);
+        changed |= assign(update, ProductItemSizeEntity::getPieceLength, old, row);
+        changed |= assign(update, ProductItemSizeEntity::getPieceWidth, old, row);
+        changed |= assign(update, ProductItemSizeEntity::getPieceHeight, old, row);
+        changed |= assign(update, ProductItemSizeEntity::getPieceVolume, old, row);
+        changed |= assign(update, ProductItemSizeEntity::getNetWeight, old, row);
         changed |= assign(update, ProductItemSizeEntity::getSizeSpec, old, row);
         changed |= assign(update, ProductItemSizeEntity::getCupModel, old, row);
         changed |= assign(update, ProductItemSizeEntity::getPieceWeight, old, row);
@@ -2593,6 +2657,9 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
     @Override
     @Transactional(readOnly = true)
     public List<ProductItemVO> exportDetails(ProductItemQueryDTO query) {
+        if (query.getFactoryId() != null && !canReadFactories()) {
+            throw new BusinessException(UserErrorCode.NO_PERMISSION);
+        }
         query.setSortItemList(null);
         var result = new java.util.ArrayList<ProductItemVO>();
         var page = new Page<ProductItemVO>(1, 200, false);
@@ -2602,5 +2669,95 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             if (batch.size() < page.getSize()) return result;
             page.setCurrent(page.getCurrent() + 1);
         }
+    }
+
+    /** 步骤一 -> 列表和无权回显的详情不传人员关联主键，避免空标签展示主键。 */
+    private void clearStaffIds(ProductItemVO row) {
+        row.setTechnologistId(null);
+        row.setMarkerMakerId(null);
+        row.setPatternMakerId(null);
+        row.setDraftsmanId(null);
+    }
+
+    /** 步骤一 -> 收集可读关联 -> 步骤二 -> 按员工范围取姓名 -> 步骤三 -> 仅允许回填的控件保留内部值。 */
+    private void fillStaff(ProductItemVO row) {
+        // 收集本次详情引用的可见人员，不从候选列表推断或补全。
+        Set<Long> ids = new LinkedHashSet<>();
+        if (fields.canView(ITEM, "technologistId")) ids.add(row.getTechnologistId());
+        if (fields.canView(ITEM, "markerMakerId")) ids.add(row.getMarkerMakerId());
+        if (fields.canView(ITEM, "patternMakerId")) ids.add(row.getPatternMakerId());
+        if (fields.canView(ITEM, "draftsmanId")) ids.add(row.getDraftsmanId());
+        ids.remove(null);
+        if (ids.isEmpty()) {
+            clearStaffIds(row);
+            return;
+        }
+        // 普通人员关系同时受姓名授权与员工数据范围约束。
+        var names = auditUsers.visibleNames(ids);
+        // 闭合详情的只读路径，编辑仅保留有权操作的关联。
+        var actor = RequestUtil.getRequestUser();
+        boolean admin = actor != null && Boolean.TRUE.equals(actor.getAdministratorFlag());
+        if (fields.canView(ITEM, "technologistId") && row.getTechnologistId() != null) {
+            row.setTechnologistName(names.get(row.getTechnologistId()));
+        }
+        if (!admin && (row.getTechnologistName() == null || !fields.canEdit(ITEM, "technologistId"))) row.setTechnologistId(null);
+        if (fields.canView(ITEM, "markerMakerId") && row.getMarkerMakerId() != null) {
+            row.setMarkerMakerName(names.get(row.getMarkerMakerId()));
+        }
+        if (!admin && (row.getMarkerMakerName() == null || !fields.canEdit(ITEM, "markerMakerId"))) row.setMarkerMakerId(null);
+        if (fields.canView(ITEM, "patternMakerId") && row.getPatternMakerId() != null) {
+            row.setPatternMakerName(names.get(row.getPatternMakerId()));
+        }
+        if (!admin && (row.getPatternMakerName() == null || !fields.canEdit(ITEM, "patternMakerId"))) row.setPatternMakerId(null);
+        if (fields.canView(ITEM, "draftsmanId") && row.getDraftsmanId() != null) {
+            row.setDraftsmanName(names.get(row.getDraftsmanId()));
+        }
+        if (!admin && (row.getDraftsmanName() == null || !fields.canEdit(ITEM, "draftsmanId"))) row.setDraftsmanId(null);
+    }
+
+    /** 以加工厂为关系唯一键，整组替换。主档已按范围和版本加锁，未变更的停用工厂允许原样保留。 */
+    private boolean syncFactories(Long itemId, List<ProductItemFactoryUpdateDTO> forms) {
+        var previous = index(super.baseMapper.factoryHistory(itemId, scope()), ProductItemFactoryEntity::getFactoryId);
+        boolean changed = false;
+        var seen = new HashSet<Long>();
+        for (var form : forms.stream().sorted(Comparator.comparing(ProductItemFactoryUpdateDTO::getFactoryId)).toList()) {
+            Long id = form.getFactoryId();
+            check(seen.add(id), "指定加工厂不能重复");
+            var row = previous.remove(id);
+            String code = StringUtils.stripToNull(form.getFactoryItemCode());
+            if (row != null && !row.getDeleted() && Objects.equals(row.getFactoryItemCode(), code)) continue;
+            partnerArchives.referenceName(PartnerArchiveEnum.FACTORY, id);
+            if (row == null) {
+                row = new ProductItemFactoryEntity();
+                row.setItemId(itemId);
+                row.setFactoryId(id);
+                row.setFactoryItemCode(code);
+                matched(factoryDao.insert(row) == 1);
+            } else {
+                row.setFactoryItemCode(code);
+                changeFactory(row, false);
+            }
+            changed = true;
+        }
+        for (var row : previous.values()) {
+            if (!row.getDeleted()) {
+                changeFactory(row, true);
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    /** 使用当前会话审计并检查关系版本。 */
+    private void changeFactory(ProductItemFactoryEntity row, boolean deleted) {
+        row.setDeleted(deleted);
+        row.setUpdateBy(RequestUtil.getRequestUserId());
+        row.setUpdateTime(DateUtil.now());
+        matched(super.baseMapper.changeFactory(row, scope()) == 1);
+    }
+
+    /** 查询、列表、详情与导出使用同一组权限。 */
+    private boolean canReadFactories() {
+        return fields.canView(ITEM, "factories") && partnerArchives.canReference(PartnerArchiveEnum.FACTORY);
     }
 }

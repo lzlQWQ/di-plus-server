@@ -78,16 +78,16 @@ public class ProductItemExcelVO {
     @ExcelProperty("生产类型")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "productionType")
     private String productionType;
-    @ExcelProperty("工艺师员工 ID")
+    @ExcelProperty("工艺师")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "technologistId")
     private String technologistId;
-    @ExcelProperty("排版师员工 ID")
+    @ExcelProperty("排版师")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "markerMakerId")
     private String markerMakerId;
-    @ExcelProperty("打版师员工 ID")
+    @ExcelProperty("打版师")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "patternMakerId")
     private String patternMakerId;
-    @ExcelProperty("绘图师员工 ID")
+    @ExcelProperty("绘图师")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "draftsmanId")
     private String draftsmanId;
     @ExcelProperty("生产工时（分钟/计量单位）")
@@ -171,4 +171,7 @@ public class ProductItemExcelVO {
     @ExcelProperty("技术附件")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "attachments")
     private String attachments;
+    @ExcelProperty("指定加工厂")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "factories")
+    private String factories;
 }

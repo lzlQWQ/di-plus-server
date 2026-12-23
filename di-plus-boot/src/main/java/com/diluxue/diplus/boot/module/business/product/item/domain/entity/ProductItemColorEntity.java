@@ -39,6 +39,12 @@ public class ProductItemColorEntity extends BaseEntity {
     /** 本款色名。 */
     private String name;
 
+    /** 印绣花色号。 */
+    private String embroideryColorCode;
+
+    /** 印绣花色名。 */
+    private String embroideryColorName;
+
     /** 英文名。 */
     private String nameEn;
 

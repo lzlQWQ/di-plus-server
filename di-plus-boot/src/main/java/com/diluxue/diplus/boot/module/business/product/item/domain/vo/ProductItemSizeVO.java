@@ -46,6 +46,41 @@ public class ProductItemSizeVO {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private String name;
 
+    /** 客户编码。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "客户编码", editable = true, order = 20)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String customerCode;
+
+    /** 客户产品名称。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "客户产品名称", editable = true, order = 21)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String customerProductName;
+
+    /** 单件长。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单件长", editable = true, order = 22)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private BigDecimal pieceLength;
+
+    /** 单件宽。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单件宽", editable = true, order = 23)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private BigDecimal pieceWidth;
+
+    /** 单件高。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单件高", editable = true, order = 24)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private BigDecimal pieceHeight;
+
+    /** 单件体积。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单件体积", editable = true, order = 25)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private BigDecimal pieceVolume;
+
+    /** 净重。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "净重", editable = true, order = 26)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private BigDecimal netWeight;
+
     /** 本款号型。 */
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
