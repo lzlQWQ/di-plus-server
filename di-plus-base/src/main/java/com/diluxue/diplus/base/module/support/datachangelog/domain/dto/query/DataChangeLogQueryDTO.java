@@ -65,6 +65,7 @@ public class DataChangeLogQueryDTO extends PageParam {
             Map.entry(DataChangeLogBusinessTypeEnum.BASIC_CURRENCY_VALUE, "basicCurrency"),
             Map.entry(DataChangeLogBusinessTypeEnum.BASIC_COUNTRY_VALUE, "basicCountry"),
             Map.entry(DataChangeLogBusinessTypeEnum.BASIC_TRANSPORT_VALUE, "basicTransport"),
+            Map.entry(DataChangeLogBusinessTypeEnum.BASIC_DELIVERY_ADDRESS_VALUE, "basicDeliveryAddress"),
             Map.entry(DataChangeLogBusinessTypeEnum.BASIC_COMPANY_VALUE, "basicCompany"));
 
     /** 在 SQL 统计和分页前排除无来源查询权的档案，不能由客户端指定。 */

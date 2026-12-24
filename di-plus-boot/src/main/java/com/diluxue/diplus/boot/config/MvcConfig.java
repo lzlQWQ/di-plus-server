@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot.config;
 
 import com.diluxue.diplus.boot.module.business.basic.transport.domain.vo.BasicTransportExcelVO;
+import com.diluxue.diplus.boot.module.business.basic.deliveryaddress.domain.vo.BasicDeliveryAddressExcelVO;
 import com.diluxue.diplus.boot.module.business.basic.company.domain.vo.BasicCompanyExcelVO;
 import com.diluxue.diplus.boot.module.business.basic.country.domain.vo.BasicCountryExcelVO;
 import com.diluxue.diplus.boot.module.business.basic.currency.domain.vo.BasicCurrencyExcelVO;
@@ -23,6 +24,7 @@ import com.diluxue.diplus.boot.module.business.material.category.domain.dto.Mate
 import com.diluxue.diplus.boot.module.business.basic.currency.domain.dto.BasicCurrencyAddDTO;
 import com.diluxue.diplus.boot.module.business.basic.country.domain.dto.BasicCountryAddDTO;
 import com.diluxue.diplus.boot.module.business.basic.transport.domain.dto.BasicTransportAddDTO;
+import com.diluxue.diplus.boot.module.business.basic.deliveryaddress.domain.dto.BasicDeliveryAddressAddDTO;
 import com.diluxue.diplus.boot.module.business.basic.company.domain.dto.BasicCompanyAddDTO;
 import com.diluxue.diplus.boot.module.business.material.conversion.domain.dto.MaterialConversionAddDTO;
 import com.diluxue.diplus.boot.module.business.material.item.domain.dto.MaterialItemAddDTO;
@@ -65,6 +67,7 @@ import com.diluxue.diplus.boot.module.business.material.category.domain.dto.Mate
 import com.diluxue.diplus.boot.module.business.basic.currency.domain.dto.BasicCurrencyUpdateDTO;
 import com.diluxue.diplus.boot.module.business.basic.country.domain.dto.BasicCountryUpdateDTO;
 import com.diluxue.diplus.boot.module.business.basic.transport.domain.dto.BasicTransportUpdateDTO;
+import com.diluxue.diplus.boot.module.business.basic.deliveryaddress.domain.dto.BasicDeliveryAddressUpdateDTO;
 import com.diluxue.diplus.boot.module.business.basic.company.domain.dto.BasicCompanyUpdateDTO;
 import com.diluxue.diplus.boot.module.business.material.conversion.domain.dto.MaterialConversionUpdateDTO;
 import com.diluxue.diplus.boot.module.business.material.item.domain.dto.MaterialItemUpdateDTO;
@@ -73,6 +76,7 @@ import com.diluxue.diplus.boot.module.business.material.category.domain.vo.Mater
 import com.diluxue.diplus.boot.module.business.basic.currency.domain.vo.BasicCurrencyVO;
 import com.diluxue.diplus.boot.module.business.basic.country.domain.vo.BasicCountryVO;
 import com.diluxue.diplus.boot.module.business.basic.transport.domain.vo.BasicTransportVO;
+import com.diluxue.diplus.boot.module.business.basic.deliveryaddress.domain.vo.BasicDeliveryAddressVO;
 import com.diluxue.diplus.boot.module.business.basic.company.domain.vo.BasicCompanyVO;
 import com.diluxue.diplus.boot.module.business.material.conversion.domain.vo.MaterialConversionVO;
 import com.diluxue.diplus.boot.module.business.material.item.domain.vo.MaterialItemVO;
@@ -170,8 +174,11 @@ public class MvcConfig implements WebMvcConfigurer {
                 BasicCountryExcelVO.class,
                 BasicTransportVO.class,
                 BasicTransportVO.Creation.class,
+                BasicDeliveryAddressVO.class,
+                BasicDeliveryAddressVO.Creation.class,
                 BasicCompanyVO.class,
                 BasicTransportExcelVO.class,
+                BasicDeliveryAddressExcelVO.class,
                 BasicCompanyExcelVO.class,
                 MaterialConversionVO.class,
                 MaterialItemVO.class,
@@ -183,6 +190,7 @@ public class MvcConfig implements WebMvcConfigurer {
                 BasicCurrencyAddDTO.class,
                 BasicCountryAddDTO.class,
                 BasicTransportAddDTO.class,
+                BasicDeliveryAddressAddDTO.class,
                 BasicCompanyAddDTO.class,
                 MaterialConversionAddDTO.class,
                 MaterialItemAddDTO.class,
@@ -191,6 +199,7 @@ public class MvcConfig implements WebMvcConfigurer {
                 BasicCurrencyUpdateDTO.class,
                 BasicCountryUpdateDTO.class,
                 BasicTransportUpdateDTO.class,
+                BasicDeliveryAddressUpdateDTO.class,
                 BasicCompanyUpdateDTO.class,
                 MaterialConversionUpdateDTO.class,
                 MaterialItemUpdateDTO.class,
