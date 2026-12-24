@@ -32,29 +32,29 @@ class PurchaseSettlement {
             row.setExpenses(BeanUtil.copyList(loadExpenses(row.getId()), OrderExpenseVO.class));
     }
 
-    void create(TradeOrderEntity row, TradeOrderAddDTO input, boolean production) {
+    void create(TradeOrderEntity row, TradeOrderAddDTO input, boolean rejectSettlement) {
         row.setInstallments(null);
         row.setExpenses(null);
         if (input.getInstallments() != null && !input.getInstallments().isEmpty()) {
-            check(!production, "生产订单不能填写分期付款");
+            check(!rejectSettlement, "仅采购单可填写分期付款");
             fields.requireEdit("fabricPurchaseCreate", "installments");
             row.setInstallments(input.getInstallments().stream().map(this::newInstallment).toList());
         }
         if (input.getExpenses() != null && !input.getExpenses().isEmpty()) {
-            check(!production, "生产订单不能填写其他费用");
+            check(!rejectSettlement, "仅采购单可填写其他费用");
             fields.requireEdit("fabricPurchaseCreate", "expenses");
             row.setExpenses(input.getExpenses().stream().map(this::newExpense).toList());
         }
     }
 
-    void update(TradeOrderEntity row, TradeOrderEntity old, TradeOrderUpdateDTO input, boolean production) {
+    void update(TradeOrderEntity row, TradeOrderEntity old, TradeOrderUpdateDTO input, boolean rejectSettlement) {
         row.setInstallments(null);
         row.setExpenses(null);
         if (fields.submitted(input, "installments") && fields.canEdit("fabricPurchase", "installments")) {
             var submitted = input.getInstallments();
             check(submitted != null, "分期付款应提交列表");
-            check(!production || submitted.isEmpty(), "生产订单不能填写分期付款");
-            if (!production) {
+            check(!rejectSettlement || submitted.isEmpty(), "仅采购单可填写分期付款");
+            if (!rejectSettlement) {
                 old.setInstallments(loadInstallments(old.getId()));
                 row.setInstallments(merge(submitted, old.getInstallments(), OrderInstallmentEntity::getId,
                         OrderInstallmentUpdateDTO::getId, v -> newInstallment(BeanUtil.copy(v, OrderInstallmentAddDTO.class)),
@@ -67,8 +67,8 @@ class PurchaseSettlement {
         if (fields.submitted(input, "expenses") && fields.canEdit("fabricPurchase", "expenses")) {
             var submitted = input.getExpenses();
             check(submitted != null, "其他费用应提交列表");
-            check(!production || submitted.isEmpty(), "生产订单不能填写其他费用");
-            if (!production) {
+            check(!rejectSettlement || submitted.isEmpty(), "仅采购单可填写其他费用");
+            if (!rejectSettlement) {
                 old.setExpenses(loadExpenses(old.getId()));
                 row.setExpenses(merge(submitted, old.getExpenses(), OrderExpenseEntity::getId,
                         OrderExpenseUpdateDTO::getId, v -> newExpense(BeanUtil.copy(v, OrderExpenseAddDTO.class)),

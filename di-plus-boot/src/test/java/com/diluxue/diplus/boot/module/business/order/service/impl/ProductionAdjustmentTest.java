@@ -29,7 +29,7 @@ class ProductionAdjustmentTest {
     private final AdjustmentHistoryDao history = mock(AdjustmentHistoryDao.class);
     private final FieldAccess fields = mock(FieldAccess.class);
     private final ProductionAdjustmentHistory log = new ProductionAdjustmentHistory(history, fields);
-    private final TradeOrderServiceImpl service = new TradeOrderServiceImpl(orders, lines, null, null, null, log,
+    private final TradeOrderServiceImpl service = new TradeOrderServiceImpl(mock(DemandLedger.class), orders, lines, null, null, null, log,
             mock(DataScopeOperations.class), null, fields, null, null, null, null, null, null, null);
     private final TradeOrderEntity order = new TradeOrderEntity();
     private final OrderLineEntity first = new OrderLineEntity();

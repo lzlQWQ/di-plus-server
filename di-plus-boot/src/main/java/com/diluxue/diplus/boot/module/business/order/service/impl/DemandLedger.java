@@ -1,0 +1,343 @@
+package com.diluxue.diplus.boot.module.business.order.service.impl;
+
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
+import com.diluxue.diplus.boot.module.business.order.dao.*;
+import com.diluxue.diplus.boot.module.business.order.domain.entity.*;
+import com.diluxue.diplus.boot.module.business.order.domain.vo.OrderLineVO;
+import com.diluxue.diplus.boot.module.business.order.service.*;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.util.*;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+import lombok.RequiredArgsConstructor;
+import org.apache.commons.lang3.StringUtils;
+import org.springframework.stereotype.Component;
+import static com.diluxue.diplus.boot.module.business.order.service.OrderKind.*;
+import static com.diluxue.diplus.boot.module.business.order.service.OrderReferences.check;
+import static java.math.BigDecimal.ZERO;
+
+/**
+ * 以生产用料行和成衣行的组合为需求键。分摊与业务行同事务保存。
+ * 生产单头串行化直采和申购，申购单头串行化分批转单。数量约束覆盖全部占用，
+ * 不将其他部门单据内容带入当前单据。作废、删除通过有效单据条件释放占用。
+ */
+@Component
+@RequiredArgsConstructor
+class DemandLedger {
+    private final TradeOrderDao orders;
+    private final OrderLineDao lines;
+    private final ProductionBomDao bom;
+    private final DataScopeOperations scopes;
+    private final FieldAccess fields;
+    private final OrderReferences refs;
+
+    static boolean allowed(String permission) {
+        var user = RequestUtil.getRequestUser();
+        if (user != null && Boolean.TRUE.equals(user.getAdministratorFlag())) return true;
+        var grant = RequestUtil.getUserPermission();
+        return grant != null && grant.getPermissionList() != null && grant.getPermissionList().contains(permission);
+    }
+
+    record Key(Long bomId, String lineId) {}
+
+    /** 开放申购先占整笔，转单仅移动其归属。申购结案后按实际采购部分保留。 */
+    static class Balances {
+        final Map<Key,BigDecimal> pending = new HashMap<>();
+        final Map<Key,BigDecimal> purchased = new HashMap<>();
+
+        BigDecimal occupied(Key key) {
+            return pending.getOrDefault(key, ZERO).add(purchased.getOrDefault(key, ZERO));
+        }
+
+        void apply(OrderLineEntity row, boolean request, boolean open) {
+            if (row.getDemandShares() == null) return;
+            row.getDemandShares().forEach((id, share) -> {
+                var key = new Key(row.getSourceBomId(), id);
+                var amount = new BigDecimal(share);
+                if (request) {
+                    if (open) pending.merge(key, amount, BigDecimal::add);
+                } else {
+                    purchased.merge(key, amount, BigDecimal::add);
+                    if (open && row.getRequisitionLineId() != null) pending.merge(key, amount.negate(), BigDecimal::add);
+                }
+            });
+        }
+    }
+
+    /** 仅内部汇总已授权生产需求的占用。查询显示使用一致读，写入必须在锁定生产单后当前读。 */
+    Balances balances(Set<Long> ids, Long except, boolean lock) {
+        var totals = new Balances();
+        if (ids.isEmpty()) return totals;
+        var claims = lines.selectList(Wrappers.lambdaQuery(OrderLineEntity.class)
+                .select(OrderLineEntity::getId, OrderLineEntity::getOrderId, OrderLineEntity::getDemandShares,
+                        OrderLineEntity::getRequisitionLineId, OrderLineEntity::getSourceBomId)
+                .in(OrderLineEntity::getSourceOrderId, ids).isNotNull(OrderLineEntity::getDemandShares)
+                .ne(except != null, OrderLineEntity::getOrderId, except).last(lock, "FOR SHARE"));
+        if (claims.isEmpty()) return totals;
+        var headers = orders.selectList(Wrappers.lambdaQuery(TradeOrderEntity.class)
+                .select(TradeOrderEntity::getId, TradeOrderEntity::getKind, TradeOrderEntity::getStatus)
+                .in(TradeOrderEntity::getId, claims.stream().map(OrderLineEntity::getOrderId).collect(Collectors.toSet()))
+                .ne(TradeOrderEntity::getStatus, "CANCELLED").last(lock, "FOR SHARE"))
+                .stream().collect(Collectors.toMap(TradeOrderEntity::getId, Function.identity()));
+        Set<Long> open = new HashSet<>();
+        for (var row : claims) {
+            var head = headers.get(row.getOrderId());
+            if (head != null && valueOf(head.getKind()).requisition() && !"CLOSED".equals(head.getStatus())) open.add(row.getId());
+        }
+        for (var row : claims) {
+            var head = headers.get(row.getOrderId());
+            if (head == null) continue;
+            boolean req = valueOf(head.getKind()).requisition();
+            totals.apply(row, req, open.contains(req ? row.getId() : row.getRequisitionLineId()));
+        }
+        return totals;
+    }
+
+    /** 以各行当前剩余额度为权重，余差顺序回填，极小数量不丢失。 */
+    static DemandShares split(BigDecimal qty, Map<String,BigDecimal> available) {
+        var total = available.values().stream().reduce(ZERO, BigDecimal::add);
+        check(qty.signum() > 0 && qty.compareTo(total) <= 0, "数量超过剩余可用量 " + total.stripTrailingZeros().toPlainString() + "，请刷新后调整");
+        var result = new LinkedHashMap<String,String>();
+        var left = qty;
+        for (var entry : available.entrySet()) {
+            var cap = entry.getValue();
+            var part = total.signum() == 0 ? ZERO : left.multiply(cap).divide(total, 8, RoundingMode.HALF_UP).min(cap).min(left);
+            result.put(entry.getKey(), part.toPlainString());
+            left = left.subtract(part);
+            total = total.subtract(cap);
+        }
+        check(left.signum() == 0, "分摊数量不平");
+        return new DemandShares(result);
+    }
+
+    private OrderKind requisition() {
+        return current().accessory() ? ACCESSORY_REQUISITION : FABRIC_REQUISITION;
+    }
+
+    private boolean sourcePermission(OrderKind req) {
+        return allowed("order:" + req.resource.toLowerCase(Locale.ROOT) + ":query")
+                && fields.canView(req.resource, "orderNo") && fields.canView(req.resource, "lines");
+    }
+
+    private Map<Long,TradeOrderEntity> requestHeads(Collection<OrderLineEntity> sources, boolean lock) {
+        if (sources.isEmpty()) return Map.of();
+        var req = requisition();
+        if (!sourcePermission(req)) return Map.of();
+        var filter = Wrappers.lambdaQuery(TradeOrderEntity.class).eq(TradeOrderEntity::getKind, req.name())
+                .in(TradeOrderEntity::getId, sources.stream().map(OrderLineEntity::getOrderId).collect(Collectors.toSet()))
+                .orderByAsc(TradeOrderEntity::getId);
+        return orders.selectList(scopes.query(filter, req.scope, TradeOrderEntity::getDepartmentId).last(lock, "FOR UPDATE"))
+                .stream().collect(Collectors.toMap(TradeOrderEntity::getId, Function.identity()));
+    }
+
+    private List<OrderLineEntity> transfers(Set<Long> requestLines, Long except, boolean lock) {
+        if (requestLines.isEmpty()) return List.of();
+        var query = Wrappers.lambdaQuery(OrderLineEntity.class)
+                .select(OrderLineEntity::getRequisitionLineId, OrderLineEntity::getOrderId, OrderLineEntity::getQuantity,
+                        OrderLineEntity::getDemandShares)
+                .in(OrderLineEntity::getRequisitionLineId, requestLines)
+                .ne(except != null, OrderLineEntity::getOrderId, except).last(lock, "FOR SHARE");
+        var children = lines.selectList(query);
+        if (children.isEmpty()) return children;
+        var active = orders.selectList(Wrappers.lambdaQuery(TradeOrderEntity.class).select(TradeOrderEntity::getId)
+                .in(TradeOrderEntity::getId, children.stream().map(OrderLineEntity::getOrderId).collect(Collectors.toSet()))
+                .ne(TradeOrderEntity::getStatus, "CANCELLED").last(lock, "FOR SHARE"))
+                .stream().map(TradeOrderEntity::getId).collect(Collectors.toSet());
+        return children.stream().filter(l -> active.contains(l.getOrderId())).toList();
+    }
+
+    /** 仅返回本申购所属的累计转出量或有权查看的申购单号。 */
+    void decorate(List<OrderLineEntity> children, Map<Long,List<OrderLineVO>> views) {
+        if (current() == PRODUCTION_ORDER || children.isEmpty()) return;
+        if (current().requisition()) {
+            if (!fields.canView("fabricPurchaseLine","purchasedQuantity")) return;
+            var used = transfers(children.stream().map(OrderLineEntity::getId).collect(Collectors.toSet()), null, false)
+                    .stream().collect(Collectors.toMap(OrderLineEntity::getRequisitionLineId, OrderLineEntity::getQuantity, BigDecimal::add));
+            views.values().forEach(list -> list.forEach(v -> v.setPurchasedQuantity(used.getOrDefault(v.getId(), ZERO))));
+            return;
+        }
+        var ids = children.stream().map(OrderLineEntity::getRequisitionLineId).filter(Objects::nonNull).collect(Collectors.toSet());
+        if (ids.isEmpty()) return;
+        var sources = lines.selectList(Wrappers.lambdaQuery(OrderLineEntity.class)
+                .select(OrderLineEntity::getId, OrderLineEntity::getOrderId).in(OrderLineEntity::getId, ids));
+        var heads = requestHeads(sources, false);
+        var numbers = new HashMap<Long,String>();
+        for (var line : sources) {
+            var head = heads.get(line.getOrderId());
+            if (head != null) numbers.put(line.getId(), head.getOrderNo());
+        }
+        views.values().forEach(list -> list.forEach(v -> {
+            var number = numbers.get(v.getRequisitionLineId());
+            if (number == null) v.setRequisitionLineId(null);
+            v.setRequisitionNo(number);
+        }));
+    }
+
+    private void bindRequests(Long owner, List<OrderLineEntity> incoming) {
+        var keys = incoming.stream().map(OrderLineEntity::getRequisitionLineId).filter(Objects::nonNull).collect(Collectors.toSet());
+        if (keys.isEmpty()) return;
+        var req = requisition();
+        check(!current().requisition() && current() != PRODUCTION_ORDER
+                && allowed("order:" + req.resource.toLowerCase(Locale.ROOT) + ":transfer")
+                && sourcePermission(req) && fields.canView(req.resource,"status")
+                && fields.canView(req.resource + "Line","itemId") && fields.canView(req.resource + "Line","quantity")
+                && fields.canView(req.resource + "Line","purchasedQuantity"), "没有申购转采购或来源查看权限");
+        var headers = requestHeads(lines.selectList(Wrappers.lambdaQuery(OrderLineEntity.class)
+                .select(OrderLineEntity::getId, OrderLineEntity::getOrderId).in(OrderLineEntity::getId, keys)), true);
+        check(!headers.isEmpty(), "申购不存在或不在范围内");
+        var requested = lines.selectList(Wrappers.lambdaQuery(OrderLineEntity.class).in(OrderLineEntity::getId, keys)
+                .in(OrderLineEntity::getOrderId, headers.keySet()).last("FOR SHARE"))
+                .stream().collect(Collectors.toMap(OrderLineEntity::getId, Function.identity()));
+        var used = transfers(keys, owner, true).stream().collect(Collectors.groupingBy(OrderLineEntity::getRequisitionLineId));
+        var seen = new HashSet<Long>();
+        for (var row : incoming) {
+            var key = row.getRequisitionLineId();
+            if (key == null) continue;
+            check(seen.add(key), "同一申购行请合并录入");
+            var source = requested.get(key);
+            check(source != null && "APPROVED".equals(headers.get(source.getOrderId()).getStatus()), "仅可转入已审核、未结案且可见的申购");
+            var original = new org.springframework.beans.BeanWrapperImpl(source);
+            var actual = new org.springframework.beans.BeanWrapperImpl(row);
+            for (var name : List.of("itemId","spec","color","colorCode","unitName","sourceOrderId","sourceOrderVersion","sourceBomId","sourceLineIds","po")) {
+                var v = original.getPropertyValue(name);
+                String field = name.startsWith("source") ? "productionNo" : name;
+                check(v == null || fields.canView(req.resource + "Line", field), "缺少申购来源字段权限");
+                var dest = actual.getPropertyValue(name);
+                check(Objects.equals(v, dest) || StringUtils.isAllBlank(Objects.toString(v, null), Objects.toString(dest, null)),
+                        "采购物料、规格、颜色、单位及生产来源须与申购一致");
+            }
+            var consumed = used.getOrDefault(key, List.of());
+            var total = consumed.stream().map(OrderLineEntity::getQuantity).reduce(ZERO, BigDecimal::add);
+            check(total.add(row.getQuantity()).compareTo(source.getQuantity()) <= 0, "采购数量超出申购剩余量，请重新选单");
+            row.setDemandShares(null);
+            if (source.getDemandShares() == null) continue;
+            var free = new LinkedHashMap<String,BigDecimal>();
+            for (String id : source.getSourceLineIds()) free.put(id, new BigDecimal(source.getDemandShares().get(id)));
+            for (var purchase : consumed) purchase.getDemandShares().forEach((k,v) -> free.merge(k, new BigDecimal(v).negate(), BigDecimal::add));
+            row.setDemandShares(split(row.getQuantity(), free));
+        }
+    }
+
+    /** 申购结案只释放未转数量，先处理草稿避免后续更改单据无法平衡。 */
+    void beforeClose(TradeOrderEntity owner,List<OrderLineEntity> children) {
+        lockHeaders(Set.of(owner.getId()), current());
+        var ids = transfers(children.stream().map(OrderLineEntity::getId).collect(Collectors.toSet()),null,true)
+                .stream().map(OrderLineEntity::getOrderId).collect(Collectors.toSet());
+        if (!ids.isEmpty()) check(orders.selectList(Wrappers.lambdaQuery(TradeOrderEntity.class)
+                .in(TradeOrderEntity::getId,ids).eq(TradeOrderEntity::getStatus,"DRAFT").last("FOR SHARE")).isEmpty(),
+                "存在待审核采购单，请先审核或作废再结案");
+    }
+
+    /** 单据回退前先锁单头，再以当前读检查活动下游。 */
+    void guard(TradeOrderEntity owner, List<OrderLineEntity> children) {
+        var kind = current();
+        if (!kind.requisition() && kind != PRODUCTION_ORDER) return;
+        lockHeaders(Set.of(owner.getId()),kind);
+        if (kind.requisition()) {
+            check(transfers(children.stream().map(OrderLineEntity::getId).collect(Collectors.toSet()), null, true).isEmpty(),
+                    "已有采购占用，请先作废或删除相关采购单");
+        } else {
+            var usage = balances(Set.of(owner.getId()), null, true);
+            check(usage.pending.isEmpty() && usage.purchased.isEmpty(), "订单已有有效需求占用，请先释放关联申购和直采");
+        }
+    }
+
+    private List<TradeOrderEntity> lockHeaders(Set<Long> ids, OrderKind kind) {
+        var query = Wrappers.lambdaQuery(TradeOrderEntity.class).eq(TradeOrderEntity::getKind, kind.name())
+                .in(TradeOrderEntity::getId, ids).orderByAsc(TradeOrderEntity::getId);
+        var result = orders.selectList(scopes.query(query, kind.scope, TradeOrderEntity::getDepartmentId).last("FOR UPDATE"));
+        check(result.size() == ids.size(), "来源单据不存在或不在范围内");
+        return result;
+    }
+
+    /** 重开申购先扣除本行已转出部分。恢复作废单重新分配，不能覆盖现有占用。 */
+    void reserve(TradeOrderEntity owner, List<OrderLineEntity> rows, List<OrderLineEntity> prior, boolean reopening) {
+        if (current() == PRODUCTION_ORDER) {
+            check(rows.stream().noneMatch(r -> r.getRequisitionLineId() != null), "生产单不可绑定申购");
+            return;
+        }
+        var originals = prior.stream().collect(Collectors.toMap(OrderLineEntity::getId, Function.identity()));
+        var fixed = new HashSet<Long>();
+        var ids = new TreeSet<Long>();
+        for (var row : rows) {
+            var old = originals.get(row.getId());
+            if (!reopening && old != null && ProductionSourceBinding.unchanged(old,row)
+                    && Objects.equals(old.getRequisitionLineId(),row.getRequisitionLineId())
+                    && Objects.equals(old.getSpec(),row.getSpec()) && Objects.equals(old.getColorCode(),row.getColorCode())
+                    && Objects.equals(old.getColor(),row.getColor()) && Objects.equals(old.getUnitName(),row.getUnitName())
+                    && old.getQuantity().compareTo(row.getQuantity()) == 0
+                    && (!current().requisition() || ("ORDER".equals(owner.getRequestType()) == (old.getDemandShares()!=null)))) {
+                fixed.add(row.getId());
+                row.setDemandShares(old.getDemandShares());
+                continue;
+            }
+            if (row.getRequisitionLineId() != null) continue;
+            if (row.getSourceOrderId() == null || current().requisition() && !"ORDER".equals(owner.getRequestType())) {
+                row.setDemandShares(null);
+                continue;
+            }
+            if (row.getSourceBomId() == null && ProductionSourceBinding.unchanged(old,row)) continue;
+            check(row.getSourceBomId() != null && row.getSourceLineIds() != null && !row.getSourceLineIds().isEmpty(),
+                    "请选择生产订单中已保存的 BOM");
+            ids.add(row.getSourceOrderId());
+        }
+        if (!ids.isEmpty()) {
+            check(allowed("order:materialplan:query") && allowed("order:materialplan:transfer")
+                    && fields.canView("materialPlan","lines") && fields.canView("materialPlanLine","remainingQty")
+                    && fields.canView("materialPlanLine","plannedQty") && fields.canView("materialPlanLine","itemId")
+                    && refs.productionSourceKeys().containsAll(List.of("orderQty","sourceStyle","productionBom","bom.quantity",
+                    "bom.lossRate","bom.materialId","bom.unitName")), "缺少计划转单或生产来源字段权限");
+            for (var source : lockHeaders(ids,PRODUCTION_ORDER)) {
+                check("APPROVED".equals(source.getStatus()) || "FINANCED".equals(source.getStatus()), "请先审核生产订单，已结案不能新增需求");
+            }
+            var totals = balances(ids,owner.getId(),true);
+            for (var kept : rows) if (kept.getId() != null && fixed.contains(kept.getId()))
+                totals.apply(kept,current().requisition(),true);
+            var items = bom.selectList(Wrappers.lambdaQuery(ProductionBomEntity.class)
+                    .in(ProductionBomEntity::getOrderId, ids).last("FOR SHARE"))
+                    .stream().collect(Collectors.toMap(ProductionBomEntity::getId, Function.identity()));
+            var details = lines.selectList(Wrappers.lambdaQuery(OrderLineEntity.class)
+                    .in(OrderLineEntity::getOrderId, ids).last("FOR SHARE"))
+                    .stream().collect(Collectors.toMap(l -> l.getId().toString(), Function.identity()));
+            var existing = reopening ? transfers(rows.stream().map(OrderLineEntity::getId).collect(Collectors.toSet()),null,true)
+                    : List.<OrderLineEntity>of();
+            for (var row : rows) {
+                if (fixed.contains(row.getId()) || row.getSourceBomId() == null || row.getRequisitionLineId() != null) continue;
+                var material = items.get(row.getSourceBomId());
+                check(material != null && Objects.equals(material.getOrderId(),row.getSourceOrderId())
+                        && Objects.equals(material.getMaterialId(),row.getItemId()), "订单用料已变化，请重新选单");
+                check(StringUtils.isNotBlank(material.getUnitName()) && material.getUnitName().equals(row.getUnitName()),
+                        "占用需求须按生产 BOM 用量单位录入，请检查单位");
+                check(StringUtils.isBlank(material.getSpecName()) || material.getSpecName().equals(row.getSpec()),
+                        "规格与订单用料不符");
+                var code = StringUtils.defaultString(material.getColorNumber()).replaceFirst("^.*[(（]([^()（）]+)[)）]$", "$1");
+                check(StringUtils.isBlank(code) || code.equals(row.getColorCode()) || code.equals(row.getColor()),
+                        "色号与订单用料不符");
+                var free = new LinkedHashMap<String,BigDecimal>();
+                for (String id : row.getSourceLineIds()) {
+                    var detail = details.get(id);
+                    check(detail != null && detail.getOrderId().equals(row.getSourceOrderId())
+                            && detail.getItemId().equals(material.getItemId()), "生产明细已变化，请重新选单");
+                    var gross = OrderRules.plannedQuantity(detail.getQuantity(),material.getQuantity(),material.getLossRate());
+                    var used = totals.occupied(new Key(material.getId(), id));
+                    free.put(id,gross.subtract(used).max(ZERO));
+                }
+                if (reopening) {
+                    for (var t : existing) if (t.getRequisitionLineId().equals(row.getId()))
+                        t.getDemandShares().forEach((k,v) -> free.merge(k,new BigDecimal(v),BigDecimal::add));
+                    row.getDemandShares().forEach((k,v) -> check(free.get(k).compareTo(new BigDecimal(v)) >= 0,
+                            "原需求已被其他单据占用，无法反结案"));
+                } else {
+                    row.setDemandShares(split(row.getQuantity(), free));
+                }
+                totals.apply(row,current().requisition(),true);
+            }
+        }
+        if (rows.stream().anyMatch(v -> v.getRequisitionLineId()!=null && !fixed.contains(v.getId())))
+            bindRequests(owner.getId(),rows);
+    }
+}
