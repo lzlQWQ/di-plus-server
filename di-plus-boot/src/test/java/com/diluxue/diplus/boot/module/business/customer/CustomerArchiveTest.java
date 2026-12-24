@@ -1,5 +1,8 @@
 package com.diluxue.diplus.boot.module.business.customer;
 
+import com.diluxue.diplus.boot.module.business.basic.country.service.BasicCountryService;
+import com.diluxue.diplus.boot.module.business.basic.currency.service.BasicCurrencyService;
+
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
@@ -126,7 +129,7 @@ import static org.mockito.Mockito.when;
  *
  * <p>覆盖自动发号 CU 锁码、手填前导零保留、历史全称不变、母子公司防成环与并发取消母公司拒绝、
  * 业务员 USER 范围与部门受控解析、品牌 PRODUCT_BRAND 范围与删除引用拦截、私有图片鉴权与 FileController 联动、
- * 启停/两级审核二次鉴权与已审锁定、列表上下移最小连续行段保护、22 列普通导入与 6 列多语言导入并发版本校验、
+ * 启停/两级审核二次鉴权与已审锁定、列表上下移最小连续行段保护、24 列普通导入与 6 列多语言导入并发版本校验、
  * B02 加工厂四分支协同以及变更日志隔离。</p>
  *
  * @author lzl
@@ -225,7 +228,7 @@ class CustomerArchiveTest {
                 fieldAccess,
                 dataScopeResolver,
                 dataScopeOperations,
-                auditEventPublisher
+                auditEventPublisher, mock(BasicCountryService.class), mock(BasicCurrencyService.class)
         );
         ReflectionTestUtils.setField(service, "baseMapper", customerArchiveDao);
         ReflectionTestUtils.setField(service, "entityClass", CustomerArchiveEntity.class);
@@ -234,7 +237,7 @@ class CustomerArchiveTest {
         Validator validator = Validation.buildDefaultValidatorFactory().getValidator();
         archiveImporter = new CustomerArchiveImporter(
                 validator, service, customerArchiveDao, userDao, productBrandDao, dictDao, dictDataDao,
-                dataScopeOperations, fieldAccess);
+                dataScopeOperations, fieldAccess, mock(BasicCountryService.class), mock(BasicCurrencyService.class));
         translationImporter = new CustomerTranslationImporter(
                 validator, service, customerArchiveDao, fieldAccess);
 
@@ -667,7 +670,7 @@ class CustomerArchiveTest {
     }
 
     /**
-     * 验证 22 列普通导入与 6 列多语言导入：批内与跨行名称互换拒绝、预检版本失配回滚、空码批量发号、多语言开关门禁。
+     * 验证 24 列普通导入与 6 列多语言导入：批内与跨行名称互换拒绝、预检版本失配回滚、空码批量发号、多语言开关门禁。
      *
      * <p>执行流程：步骤一 -> 跨行名称互换在预检阶段即报错不调用保存 ->
      * 步骤二 -> 空码新增在 saveImported 事务内批量调用 generateOrderNos，且更新行预检版本失配抛 AUTHORIZATION_CONFLICT ->
@@ -991,6 +994,8 @@ class CustomerArchiveTest {
         detailVo.setId(6101L);
         detailVo.setSalesmanUserId(88L);
         detailVo.setSalesmanDepartmentId(300L);
+        detailVo.setCountryId(123L);
+        detailVo.setDefaultCurrencyId(124L);
         when(customerArchiveDao.queryDetail(6101L)).thenReturn(detailVo);
         when(departmentService.getDepartmentNameMap(Set.of(300L))).thenReturn(Map.of(300L, "华东历史部门"));
 
@@ -998,6 +1003,8 @@ class CustomerArchiveTest {
         assertNull(loaded.getBrandIds());
         assertNull(loaded.getBrandNames());
         assertNull(loaded.getDisabledBrandIds());
+        assertNull(loaded.getCountryId());
+        assertNull(loaded.getDefaultCurrencyId());
         assertNull(loaded.getSalesmanName());
         assertEquals("华东历史部门", loaded.getSalesmanDepartmentName());
 

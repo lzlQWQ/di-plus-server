@@ -120,4 +120,10 @@ public class CustomerPreparedBO {
 
     /** 本行实际出现非空值且需写入的字段权限标识集合，供事务内二次复核字段修改权。 */
     private Set<String> touchedFields;
+
+    @SerializeAsString
+    private Long countryId;
+
+    @SerializeAsString
+    private Long defaultCurrencyId;
 }

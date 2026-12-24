@@ -20,6 +20,8 @@
         <result column="sort_order" property="sortOrder"/>
         <result column="is_parent_company" property="isParentCompany"/>
         <result column="parent_company_id" property="parentCompanyId"/>
+        <result column="country_id" property="countryId"/>
+        <result column="default_currency_id" property="defaultCurrencyId"/>
         <result column="delay_days" property="delayDays"/>
         <result column="salesman_user_id" property="salesmanUserId"/>
         <result column="salesman_department_id" property="salesmanDepartmentId"/>
@@ -118,6 +120,8 @@
         <result column="sort_order" property="sortOrder"/>
         <result column="is_parent_company" property="isParentCompany"/>
         <result column="parent_company_id" property="parentCompanyId"/>
+        <result column="country_id" property="countryId"/>
+        <result column="default_currency_id" property="defaultCurrencyId"/>
         <result column="delay_days" property="delayDays"/>
         <result column="salesman_user_id" property="salesmanUserId"/>
         <result column="salesman_department_id" property="salesmanDepartmentId"/>
@@ -215,6 +219,8 @@
         c.sort_order,
         c.is_parent_company,
         c.parent_company_id,
+        c.country_id,
+        c.default_currency_id,
         c.delay_days,
         c.salesman_user_id,
         c.salesman_department_id,
@@ -489,6 +495,24 @@
                               AND pc.name LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
                         )
                     </when>
+                    <when test="filter.field == 'defaultCurrencyName'">
+                        AND EXISTS (
+                            SELECT 1
+                            FROM basic_currency r
+                            WHERE r.id = c.default_currency_id
+                              AND r.deleted = 0
+                              AND CONCAT(r.code, ' · ', r.name) LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                        )
+                    </when>
+                    <when test="filter.field == 'countryName'">
+                        AND EXISTS (
+                            SELECT 1
+                            FROM basic_country r
+                            WHERE r.id = c.country_id
+                              AND r.deleted = 0
+                              AND r.name LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                        )
+                    </when>
                     <when test="filter.field == 'salesmanDepartmentName'">
                         AND EXISTS (
                             SELECT 1
@@ -540,6 +564,12 @@
                 </when>
                 <when test="query.headerSort.field == 'name'">
                     c.name <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'defaultCurrencyName'">
+                    (SELECT CONCAT(r.code, ' · ', r.name) FROM basic_currency r WHERE r.id = c.default_currency_id AND r.deleted = 0) <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'countryName'">
+                    (SELECT r.name FROM basic_country r WHERE r.id = c.country_id AND r.deleted = 0) <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
                 </when>
                 <when test="query.headerSort.field == 'historicalName'">
                     c.historical_name <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,

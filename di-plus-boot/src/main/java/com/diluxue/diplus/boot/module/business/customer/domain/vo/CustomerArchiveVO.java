@@ -21,8 +21,8 @@ import java.util.List;
 /**
  * 客户档案列表与详情共用视图对象，统一定义 {@code customer} 字段权限目录。
  *
- * <p>完整覆盖本期开放的 75 项表单字段（含关联品牌有序列表）及状态、加工厂绑定、来源与两级审计只读字段；
- * 4 个暂缓预留外键列不在此模型中定义或暴露。</p>
+ * <p>完整覆盖本期开放的表单字段（含关联品牌有序列表）及状态、加工厂绑定、来源与两级审计只读字段；
+ * 仓库、凭证科目两个预留外键列不在此模型中定义或暴露。</p>
  *
  * @author lzl
  * @since 2026/12/23
@@ -676,4 +676,27 @@ public class CustomerArchiveVO implements UserService.AuditRow {
     @Schema(description = "更新时间")
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "更新时间", editable = false, order = 90)
     private LocalDateTime updateTime;
+
+    @SerializeAsString
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "所属国家地区", editable = true, order = 91)
+    private Long countryId;
+
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "countryId")
+    private String countryName;
+
+    @SerializeAsString
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "默认币种", editable = true, order = 92)
+    private Long defaultCurrencyId;
+
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "defaultCurrencyId")
+    private String defaultCurrencyName;
+
+    /** 仅用于新增关联字段授权，详情和修改沿用客户档案字段目录。 */
+    @FieldResource(value = "customerCreate", name = "客户档案·新增", purpose = FieldResource.Purpose.OUTPUT)
+    public static class CreateFields {
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "所属国家地区", editable = true, order = 1)
+        private Boolean countryId;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "默认币种", editable = true, order = 2)
+        private Boolean defaultCurrencyId;
+    }
 }

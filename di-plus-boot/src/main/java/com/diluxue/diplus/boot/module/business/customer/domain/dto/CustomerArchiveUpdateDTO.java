@@ -572,4 +572,16 @@ public class CustomerArchiveUpdateDTO {
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     @Size(groups = FieldAccess.Update.class, max = 100, message = "品牌最多选择 100 项")
     private List<@Positive(groups = FieldAccess.Update.class, message = "品牌 ID 必须为正数") Long> brandIds;
+
+    @Schema(description = "所属国家地区")
+    @SerializeAsString
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Positive(groups = FieldAccess.Update.class, message = "所属国家地区 ID 必须为正数")
+    private Long countryId;
+
+    @Schema(description = "默认币种")
+    @SerializeAsString
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Positive(groups = FieldAccess.Update.class, message = "默认币种 ID 必须为正数")
+    private Long defaultCurrencyId;
 }

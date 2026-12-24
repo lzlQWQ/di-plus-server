@@ -245,4 +245,12 @@ public class CustomerExcelVO {
     @ExcelProperty(value = "更新时间", index = 44)
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     private String updateTime;
+
+    @ExcelProperty(value = "所属国家地区", index = 45)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "countryId")
+    private String countryName;
+
+    @ExcelProperty(value = "默认币种", index = 46)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "defaultCurrencyId")
+    private String defaultCurrencyName;
 }

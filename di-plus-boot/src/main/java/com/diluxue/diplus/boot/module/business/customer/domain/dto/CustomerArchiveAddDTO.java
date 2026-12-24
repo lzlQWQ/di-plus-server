@@ -553,4 +553,16 @@ public class CustomerArchiveAddDTO {
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     @Size(max = 100, message = "品牌最多选择 100 项")
     private List<@Positive(message = "品牌 ID 必须为正数") Long> brandIds;
+
+    @Schema(description = "所属国家地区")
+    @SerializeAsString
+    @FieldProperty(kind = FieldProperty.Kind.MAP, resource = "customerCreate")
+    @Positive(message = "所属国家地区 ID 必须为正数")
+    private Long countryId;
+
+    @Schema(description = "默认币种")
+    @SerializeAsString
+    @FieldProperty(kind = FieldProperty.Kind.MAP, resource = "customerCreate")
+    @Positive(message = "默认币种 ID 必须为正数")
+    private Long defaultCurrencyId;
 }

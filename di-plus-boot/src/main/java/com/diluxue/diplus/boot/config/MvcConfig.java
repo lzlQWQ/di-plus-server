@@ -422,6 +422,7 @@ public class MvcConfig implements WebMvcConfigurer {
                 PartnerSupplierAttachmentUpdateDTO.class,
                 // 客户档案主视图、新增/编辑输入、普通与多语言受控导出及操作日志视图（6 个受控模型）
                 CustomerArchiveVO.class,
+                CustomerArchiveVO.CreateFields.class,
                 CustomerArchiveAddDTO.class,
                 CustomerArchiveUpdateDTO.class,
                 CustomerExcelVO.class,

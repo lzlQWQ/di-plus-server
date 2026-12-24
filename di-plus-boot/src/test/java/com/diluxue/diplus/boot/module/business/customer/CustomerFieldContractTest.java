@@ -71,8 +71,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * 客户档案字段级权限生产契约测试。
  *
  * <p>直接复用生产 {@link MvcConfig#fieldAccess()}、主 {@link ObjectMapper}、{@link FieldRequestAdvice}
- * 与 {@link ExcelUtil}，验证 6 个受控模型注册完整、90 项字段目录（73 可改 + 17 只读）、
- * 4 个暂缓字段绝对排除、无权/只读/可改输出裁剪、直接请求写过滤与受控导出裁剪。</p>
+ * 与 {@link ExcelUtil}，验证 6 个受控模型注册完整、92 项字段目录（73 可改 + 17 只读）、
+ * 2 个暂缓字段绝对排除、无权/只读/可改输出裁剪、直接请求写过滤与受控导出裁剪。</p>
  *
  * @author lzl
  * @since 2026/12/23
@@ -93,23 +93,23 @@ class CustomerFieldContractTest {
     }
 
     /**
-     * 验证 6 个客户受控模型全部已注册，90 项目录分类准确且不包含任何暂缓外键列。
+     * 验证 6 个客户受控模型全部已注册，92 项目录分类准确且不包含任何暂缓外键列。
      *
      * <p>执行流程：步骤一 -> 过滤 customer 资源目录并校验总数 90（73 可改 + 17 只读） ->
-     * 步骤二 -> 核对 17 项只读字段与 4 个暂缓外键列绝对不存在。</p>
+     * 步骤二 -> 核对 17 项只读字段与 2 个暂缓外键列绝对不存在。</p>
      */
     @Test
     void registersSixControlledModelsWithExactNinetyFieldsAndExcludesDeferredColumns() {
         List<FieldAccess.Definition> customerCatalog = fieldAccess.catalog().stream()
                 .filter(item -> CustomerStatusEnum.RESOURCE_CUSTOMER.equals(item.resourceCode()))
                 .toList();
-        assertEquals(90, customerCatalog.size());
+        assertEquals(92, customerCatalog.size());
 
         Map<String, FieldAccess.Definition> byCode = customerCatalog.stream()
                 .collect(Collectors.toMap(FieldAccess.Definition::fieldCode, item -> item));
         long editableCount = customerCatalog.stream().filter(FieldAccess.Definition::editable).count();
         long readOnlyCount = customerCatalog.stream().filter(item -> !item.editable()).count();
-        assertEquals(73, editableCount);
+        assertEquals(75, editableCount);
         assertEquals(17, readOnlyCount);
 
         // 校验全部 17 项仅可授予查看的只读字段
@@ -126,19 +126,22 @@ class CustomerFieldContractTest {
             assertFalse(def.editable(), "字段应为只读：" + code);
         }
 
-        // 绝对排除 4 个暂缓列及 autoCode 独立定义
+        // 绝对排除 2 个暂缓列及 autoCode 独立定义
         assertNull(byCode.get("warehouseId"));
-        assertNull(byCode.get("countryId"));
+        assertTrue(byCode.get("countryId").editable());
         assertNull(byCode.get("voucherSubjectId"));
-        assertNull(byCode.get("defaultCurrencyId"));
+        assertTrue(byCode.get("defaultCurrencyId").editable());
+        assertEquals(Set.of("defaultCurrencyId", "countryId"), fieldAccess.catalog().stream()
+                .filter(d -> "customerCreate".equals(d.resourceCode()) && d.editable())
+                .map(FieldAccess.Definition::fieldCode).collect(Collectors.toSet()));
         assertNull(byCode.get("autoCode"));
     }
 
     /**
-     * 验证 22 列普通导入 DTO 属性名顺序与技术方案契约表逐一完全一致（含 parentCompanyName、brandNames）。
+     * 验证 24 列普通导入 DTO 属性名顺序与技术方案契约表逐一完全一致（含 parentCompanyName、brandNames）。
      *
      * <p>执行流程：步骤一 -> 通过反射按声明顺序读取 CustomerImportDTO 全部实例字段名 ->
-     * 步骤二 -> 与契约表固定 22 列属性名列表逐位断言相等。</p>
+     * 步骤二 -> 与契约表固定 24 列属性名列表逐位断言相等。</p>
      */
     @Test
     void matchesTwentyTwoImportColumnFieldNamesWithContract() {
@@ -151,9 +154,9 @@ class CustomerFieldContractTest {
                 "delayDays", "contactPhone", "address", "parentCompanyName", "creditLimit",
                 "brandNames", "customerGrade", "payType", "email", "englishAddress",
                 "remark", "taxRate", "fabricWasteRate", "accessoryWasteRate", "receivableRate",
-                "receivableDays", "isSubGenMps"
+                "receivableDays", "isSubGenMps", "countryName", "defaultCurrencyName"
         );
-        assertEquals(22, actualFields.size());
+        assertEquals(24, actualFields.size());
         assertEquals(expectedFields, actualFields);
     }
 
@@ -294,6 +297,23 @@ class CustomerFieldContractTest {
         assertEquals(1, capturedUpdate.get().getVersion());
         assertEquals("改名", capturedUpdate.get().getName());
         assertNull(capturedUpdate.get().getShortName());
+
+        // 来源关联的新增、修改分别授权，不允许使用另一种操作的授权代替。
+        RequestUtil.setPermissionSource(() -> permissionOf(List.of(
+                grant("customer", "name", true, true),
+                grant("customer", "defaultCurrencyId", true, true),
+                grant("customerCreate", "countryId", true, true)
+        )));
+        mockMvc.perform(post("/test/customer").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"国家权限\",\"countryId\":\"2\",\"defaultCurrencyId\":\"5\"}"))
+                .andExpect(jsonPath("$.ok").value(true));
+        assertEquals(2L, capturedAdd.get().getCountryId());
+        assertNull(capturedAdd.get().getDefaultCurrencyId());
+        mockMvc.perform(put("/test/customer").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":\"1001\",\"version\":1,\"countryId\":\"2\",\"defaultCurrencyId\":\"5\"}"))
+                .andExpect(jsonPath("$.ok").value(true));
+        assertNull(capturedUpdate.get().getCountryId());
+        assertEquals(5L, capturedUpdate.get().getDefaultCurrencyId());
 
         // 4. 编辑提交未知或暂缓字段返回 30001
         mockMvc.perform(put("/test/customer")
