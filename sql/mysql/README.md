@@ -167,6 +167,10 @@
 | `20261224.16` | [工序组历史日志](#工序组历史日志) | 将工序组日志迁至 406，保留单据日志编号 401 |
 | `20261224.17` | [订单需求分摊](migration/versions/V20261224.17__material_demand.sql) | 申购类型、可空建议供应商、申购明细键、需求分摊和索引。先做下方历史直采检查 |
 | `20261224.18` | [计划与申购菜单](migration/versions/V20261224.18__material_demand_menus.sql) | 3 个页面、30 个操作，不授予现有角色。见[权限及样例](../../docs/02-业务领域/申购与转单权限验收.md) |
+| `20261224.19` | [分批执行记录和流水](migration/versions/V20261224.19__supply_execution.sql) | 创建 supply_record、supply_event。订单及相关档案已引用新表，升级后再发代码 |
+| `20261224.20` | [执行单据及权限](migration/versions/V20261224.20__supply_menus.sql) | 4 个目录、23 个页面、167 个操作，含 BOM 带入。保留已有角色和个人授权 |
+| `20261224.21` | [库存台账](migration/versions/V20261224.21__warehouse_stock.sql) | 单列 1 个页面和 1 项操作。业务单据记录范围与库存仓库授权分开 |
+| `20261224.22` | [客户成品仓](migration/versions/V20261224.22__customer_finished_warehouse.sql) | 自动仓关联键和唯一索引，独立登记客户建仓权限 |
 
 - **顺序执行与真库断言核验步骤**：
   1. **升级前核对**：完成可恢复备份，暂停后台对 `dict` 与 `menu` 表的并发写入，确认目标库尚未建立 `customer_archive`/`customer_brand`、尚无同名 `customer_*` 字典编码与客户权限码，并记录升级前 `role_menu` 摘要。
@@ -273,3 +277,14 @@ WHERE l.deleted=0 AND h.deleted=0 AND l.source_bom_id IS NOT NULL
 ```
 
 按顺序执行 .16、.17，操作期间不并发编辑菜单。核对来源行键、占用总量、角色授权行数和新菜单。版本脚本只执行一次，失败停止，按备份恢复。演示库再执行 demo.sql 的 demo_order_demand_1224 段。基线与增量不自动创建这些样例。
+
+## 仓储与生产执行升级
+
+以 `20261224.18` 为前置。停写并备份表结构、业务数据、菜单、授权和存储过程，验证能恢复。确认不存在同名表、`SUPPLY_` 菜单号或 `supply:` 权限冲突。按 .19、.20、.21、.22 顺序各执行一次。期间不得并行插入菜单。MySQL DDL 隐式提交，失败先核查实际对象并按备份回滚，勿强行重放或手填迁移历史。
+部署后重新登录。在全新执行的库核对下方结果为 2、28、169，再比对角色和个人授权数量。按[仓储与生产执行](../../docs/02-业务领域/仓储与生产执行.md)在隔离副本跑样例。增量不写演示库存或财务流水。
+
+```sql
+SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name IN ('supply_record','supply_event');
+SELECT COUNT(*) FROM menu WHERE LEFT(menu_no,7)='SUPPLY_';
+SELECT COUNT(*) FROM menu WHERE api_perms LIKE 'supply:%';
+```
