@@ -22,7 +22,7 @@ import java.util.List;
  * 客户档案列表与详情共用视图对象，统一定义 {@code customer} 字段权限目录。
  *
  * <p>完整覆盖本期开放的 75 项表单字段（含关联品牌有序列表）及状态、加工厂绑定、来源与两级审计只读字段；
- * 4 个暂缓预留外键列不在此模型中定义或暴露。</p>
+ * 3 个暂缓预留外键列不在此模型中定义或暴露。</p>
  *
  * @author lzl
  * @since 2026/12/23
@@ -122,6 +122,32 @@ public class CustomerArchiveVO implements UserService.AuditRow {
     @Schema(description = "总公司名称")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "parentCompanyId")
     private String parentCompanyName;
+
+    /** 默认仓库，仅输出可见仓库的主键。 */
+    @SerializeAsString
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "仓库", editable = true, order = 91)
+    private Long warehouseId;
+
+    /** 可查看的仓库原始编码。 */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @FieldProperty(value = "warehouseId")
+    private String warehouseCode;
+
+    /** 可查看的仓库名称。 */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @FieldProperty(value = "warehouseId")
+    private String warehouseName;
+
+    /** 仅在来源状态可见时标识停用历史项。 */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @FieldProperty(value = "warehouseId")
+    private Boolean warehouseEnabled;
+
+    /** 仅供登记提交动作权限，不作为历史值输出。 */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "自动创建成品仓", editable = true, order = 92)
+    private Boolean createWarehouse;
 
     /** 交期延后（天）。 */
     @Schema(description = "交期延后（天）")

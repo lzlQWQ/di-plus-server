@@ -35,6 +35,11 @@ public class MaterialItemQueryDTO extends PageParam {
     @Size(max = 200, message = "搜索词最多 200 字符")
     private String keyword;
 
+    /** 在当前授权仓库内按库位名称检索。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Size(max = 100, message = "货位名称最多 100 字符")
+    private String locationName;
+
     /** 精确分类。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @SerializeAsString

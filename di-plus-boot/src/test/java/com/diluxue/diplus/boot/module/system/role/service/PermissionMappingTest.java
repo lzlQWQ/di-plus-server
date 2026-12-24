@@ -210,7 +210,13 @@ class PermissionMappingTest {
         // 渲染恢复 SQL 并核对原主键、用户归属、已撤销前置状态及参数处理器绑定
         BoundSql restoreBound = boundSql(namespace + ".restore", restoreRow);
         String restoreSql = normalize(restoreBound.getSql());
-        assertTrue(restoreSql.contains("SET deleted = 0, view_type = ?, department_ids = ?"), restoreSql);
+        assertTrue(restoreSql.contains("SET deleted = 0, view_type = ?, department_ids = ?, warehouse_ids = ?"), restoreSql);
+        // 读取和恢复统一使用长整型集合，不丢失雪花主键精度。
+        assertTrue(restoreBound.getParameterMappings().stream().anyMatch(mapping ->
+                "warehouseIds".equals(mapping.getProperty()) && mapping.getTypeHandler() instanceof LongJsonListTypeHandler));
+        assertTrue(configuration.getResultMap(namespace + ".UserDirectPermissionResultMap").getResultMappings().stream()
+                .anyMatch(mapping -> "warehouseIds".equals(mapping.getProperty())
+                        && mapping.getTypeHandler() instanceof LongJsonListTypeHandler));
         assertTrue(restoreSql.contains("WHERE id = ? AND user_id = ? AND deleted = 1"), restoreSql);
         // 确认 restore 参数映射对 departmentIds 显式绑定 LongJsonListTypeHandler
         ParameterMapping departmentParam = restoreBound.getParameterMappings().stream()

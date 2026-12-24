@@ -4,11 +4,23 @@ import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductIte
 import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
 import com.diluxue.diplus.boot.module.business.material.item.domain.vo.MaterialItemExcelVO;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.boot.module.business.material.item.domain.vo.MaterialItemVO;
+import com.diluxue.diplus.boot.module.business.material.item.domain.dto.MaterialItemAddDTO;
 import com.diluxue.diplus.boot.config.MvcConfig;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.boot.module.business.material.item.domain.bo.MaterialItemParts;
 import com.diluxue.diplus.boot.module.business.material.item.domain.dto.MaterialItemUpdateDTO;
 import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemEntity;
+import com.diluxue.diplus.base.common.auth.StpAdminUtil;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.boot.module.business.basic.location.dao.BasicLocationDao;
+import com.diluxue.diplus.boot.module.business.basic.location.domain.entity.BasicLocationEntity;
+import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemDao;
+import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemLocationDao;
+import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemLocationEntity;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import org.springframework.test.util.ReflectionTestUtils;
+import static org.mockito.Mockito.*;
 import java.math.BigDecimal;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -22,6 +34,20 @@ class MaterialItemDetailsTest {
     private final MaterialItemDetails details = new MaterialItemDetails(null, null, null, null, null, null, null, null, null, fields);
     private final MaterialItemEntity item = new MaterialItemEntity();
     private final MaterialItemUpdateDTO data = new MaterialItemUpdateDTO();
+
+    /** 先验证两种资源的字段目录，再接入全局注册表。 */
+    @Test
+    void locationColumnsShareMaterialDefinitions() {
+        var registry = new FieldAccess(List.of(new FieldAccess.Variant("materialItem", "materialAccessory",
+                "辅料档案", () -> false)), MaterialItemVO.class, MaterialItemParts.LocationView.class,
+                MaterialItemAddDTO.class, MaterialItemUpdateDTO.class, MaterialItemExcelVO.class);
+        for (var resource : MaterialArchive.values()) {
+            for (String key : List.of("locations", "locationSpecName", "locationColorCode", "locationId")) {
+                assertThat(registry.definition(resource.resource, key).editable()).isTrue();
+            }
+            assertThat(registry.definition(resource.resource, "locationNames")).isNull();
+        }
+    }
 
     @Test
     void archivesHaveSeparateButEquivalentPermissionCatalogs() {
@@ -173,6 +199,95 @@ class MaterialItemDetailsTest {
         assertThat(result.get(0)).containsExactly("001", "a|b", null, "原文\n备注\\");
         assertThat(result.get(1)).containsExactly("002", null, null, null);
         assertThatThrownBy(() -> MaterialItemImporter.parse("A|B|C", 2)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void exchangeCombinationsKeepsIdsAndChecksBothRestores() {
+        var items = mock(MaterialItemDao.class);
+        var bindings = mock(MaterialItemLocationDao.class);
+        var service = locations(items, bindings, List.of(1L, 2L));
+        var exchange = List.of(line(1L, "B"), line(2L, "A"));
+        try (var ignored = grantQuery()) {
+            when(items.restoreCombination(any())).thenReturn(1);
+            assertThat(service.saveLocations(item, exchange)).isTrue();
+            var order = inOrder(bindings, items);
+            order.verify(bindings, times(2)).update(any(MaterialItemLocationEntity.class), any());
+            order.verify(items).restoreCombination(argThat(r -> r.getId() == 1L && r.getVersion() == 3 && r.getSpecName().equals("B")));
+            order.verify(items).restoreCombination(argThat(r -> r.getId() == 2L && r.getSpecName().equals("A")));
+            verify(bindings, never()).insert(any(MaterialItemLocationEntity.class));
+            when(items.restoreCombination(any())).thenReturn(1, 0);
+            assertThatThrownBy(() -> service.saveLocations(item, exchange)).isInstanceOf(BusinessException.class);
+        }
+    }
+
+    @Test
+    void hiddenCombinationSurvivesClearAndRejectsCollisionOrOrphan() {
+        var bindings = mock(MaterialItemLocationDao.class);
+        var service = locations(mock(MaterialItemDao.class), bindings, List.of(1L));
+        try (var ignored = grantQuery()) {
+            assertThat(service.saveLocations(item, List.of(line(1L, "A")))).isFalse();
+            assertThatThrownBy(() -> service.saveLocations(item, List.of(line(1L, "B")))).isInstanceOf(BusinessException.class);
+            assertThatThrownBy(() -> service.saveLocations(item, List.of(line(2L, "B")))).isInstanceOf(BusinessException.class);
+            item.setSpecifications(List.of("A"));
+            assertThatThrownBy(() -> service.saveLocations(item, null)).isInstanceOf(BusinessException.class);
+            verify(bindings, never()).update(any(MaterialItemLocationEntity.class), any());
+            item.setSpecifications(List.of("A", "B"));
+            assertThat(service.saveLocations(item, List.of())).isTrue();
+            verify(bindings).update(any(MaterialItemLocationEntity.class), any());
+        }
+    }
+
+    private org.mockito.MockedStatic<StpAdminUtil> grantQuery() {
+        var auth = mockStatic(StpAdminUtil.class);
+        var logic = mock(cn.dev33.satoken.stp.StpLogic.class);
+        auth.when(StpAdminUtil::getLogic).thenReturn(logic);
+        when(logic.hasPermission(anyString())).thenReturn(true);
+        return auth;
+    }
+
+    private MaterialItemDetails locations(MaterialItemDao items, MaterialItemLocationDao bindings, List<Long> visible) {
+        com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(
+                new org.apache.ibatis.builder.MapperBuilderAssistant(new com.baomidou.mybatisplus.core.MybatisConfiguration(), ""),
+                MaterialItemLocationEntity.class);
+        var service = new MaterialItemDetails(null, null, null, null, null, null, null, null, items, fields);
+        var sources = mock(BasicLocationDao.class);
+        var resolver = mock(DataScopeResolver.class);
+        ReflectionTestUtils.setField(service, "bindings", bindings);
+        ReflectionTestUtils.setField(service, "locations", sources);
+        ReflectionTestUtils.setField(service, "resolver", resolver);
+        when(resolver.resolve(any())).thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.WAREHOUSES, 1L, List.of(), null, visible));
+        when(fields.canEdit(anyString(), anyString())).thenReturn(true);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        item.setId(10L);
+        item.setSpecifications(List.of("A", "B"));
+        var rows = new java.util.ArrayList<MaterialItemLocationEntity>();
+        var targets = new java.util.ArrayList<BasicLocationEntity>();
+        for (long id = 1; id <= 2; id++) {
+            var row = new MaterialItemLocationEntity();
+            row.setId(id);
+            row.setVersion(3);
+            row.setItemId(item.getId());
+            row.setLocationId(id);
+            row.setSpecName(id == 1 ? "A" : "B");
+            row.setColorCode("");
+            rows.add(row);
+            var target = new BasicLocationEntity();
+            target.setId(id);
+            target.setWarehouseId(id);
+            target.setEnabled(true);
+            targets.add(target);
+        }
+        when(bindings.selectList(any())).thenReturn(rows);
+        when(bindings.update(any(MaterialItemLocationEntity.class), any())).thenReturn(1);
+        when(sources.lockByIds(any())).thenReturn(targets);
+        return service;
+    }
+
+    private MaterialItemParts.Location line(Long id, String name) {
+        var line = new MaterialItemParts.Location();
+        line.setId(id);
+        line.setSpecName(name);
+        return line;
     }
 
     private static MaterialItemParts.Element element(String level, String name, String ratio) {

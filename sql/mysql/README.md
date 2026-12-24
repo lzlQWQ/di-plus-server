@@ -165,6 +165,8 @@
 | `20261224.14` | [单据图片](migration/versions/V20261224.14__order_pictures.sql) | 图片文件引用、顺序和备注分开控制 |
 | `20261224.15` | [采购生产来源](migration/versions/V20261224.15__order_source_binding.sql) | 保留生产版本、明细键和用料行键，旧记录不反推 |
 | `20261224.16` | [工序组历史日志](#工序组历史日志) | 将工序组日志迁至 406，保留单据日志编号 401 |
+| 兼容脚本（仅未建仓库表时执行） | [仓库和库位建表](migration/compatibility/V20261224.03__warehouse_tables.sql) | 新增五张表和仓库根，补客户默认仓库索引、角色与个人指定仓库列 |
+| 兼容脚本（仓库表就绪后执行） | [仓库档案菜单](migration/compatibility/V20261224.17__warehouse_menu.sql) | 在基础档案或档案目录下新增仓库档案、20 项操作与关联手册 |
 
 - **顺序执行与真库断言核验步骤**：
   1. **升级前核对**：完成可恢复备份，暂停后台对 `dict` 与 `menu` 表的并发写入，确认目标库尚未建立 `customer_archive`/`customer_brand`、尚无同名 `customer_*` 字典编码与客户权限码，并记录升级前 `role_menu` 摘要。
@@ -215,7 +217,7 @@ WHERE l.business_type = 401
 
 ## 开发演示数据
 
-[demo.sql](demo.sql) 独立于全量脚本和增量 SQL。仅在开发或测试库使用。备份目标库并按版本顺序手动执行尚未应用的[增量 SQL](migration/versions/) 至 `20261224.15` 后，选中目标库，用支持 DELIMITER 和存储过程的 MySQL 客户端执行整份脚本。命令行客户端已选库时可执行 `SOURCE C:/code/2026H2/di_plus/di-plus-server/sql/mysql/demo.sql`。需要创建、执行、删除临时演示过程的权限。脚本不含删库、删表或清空业务表命令。
+[demo.sql](demo.sql) 独立于全量脚本和增量 SQL。仅在开发或测试库使用。备份目标库并按版本顺序手动执行尚未应用的[增量 SQL](migration/versions/) 并按[仓库档案](#20261224032026122417-仓库档案)核对安装情况后，选中目标库，用支持 DELIMITER 和存储过程的 MySQL 客户端执行整份脚本。命令行客户端已选库时可执行 `SOURCE C:/code/2026H2/di_plus/di-plus-server/sql/mysql/demo.sql`。需要创建、执行、删除临时演示过程的权限。脚本不含删库、删表或清空业务表命令。
 
 克重换算示例以公斤为采购单位，米为工艺单位。旧脚本曾把两端写反。新版末尾只纠正指定 ID、名称、创建人、版本为 0、未经修改且尚无物料使用的旧样本，存在正向换算时跳过。已手工修改或有引用的记录请先核对，不自动改写。此修正随演示脚本执行，应用启动不会导入或修正演示数据。
 
@@ -252,3 +254,90 @@ WHERE l.business_type = 401
 在 20261223.21 后备份目标库并验证可恢复性。检查同版本、表名及菜单冲突，确认 BASIC_ROOT 和 PARTNER_ROOT 各有一个有效节点。按顺序执行一次 [配送档案建表](migration/versions/V20261224.01__delivery_archives.sql) 和 [菜单及权限](migration/versions/V20261224.02__delivery_menus.sql)。两份增量都不写角色授权。菜单脚本发现任一同编号页面会跳过整组，部分安装需先核对再修复，不得覆盖已有授权。
 
 核对五个页面各有七个操作，刷新登录态。新库基线未合并本次增量。开发环境可在已有往来单位演示数据后运行 [demo.sql](demo.sql)。不在生产环境执行示例。DDL 会隐式提交，失败后应先核对已完成的表和菜单，按备份恢复或仅补缺项。见[验收与数据关系](../../docs/02-业务领域/基础档案领域/配送与供应商地址.md)。
+
+## 20261224.03、20261224.17 仓库档案
+
+**已经建表、菜单安装失败的库：核实第 1 步后，直接执行第 3 步的菜单脚本。** 不要重跑建表脚本，也不用为安装菜单补建基础档案目录。使用支持 `DELIMITER` 的 MySQL 8 客户端，暂停档案、权限、菜单和帮助文档写入，先确认目标库和可恢复备份。
+
+### 1. 确认目录、结构及升级起点
+
+在服务端工作树根目录启动客户端，选择已配置的目标连接，不启用 `--force`。以下 `diplus-test` 仅指隔离测试连接：
+
+```powershell
+mysql --login-path=diplus-test --default-character-set=utf8mb4 di_plus
+```
+
+```sql
+SELECT DATABASE(), @@hostname, @@port;
+SELECT (SELECT COUNT(*) FROM customer_archive) AS customers,
+       (SELECT COUNT(*) FROM role_menu) AS role_grants,
+       (SELECT COUNT(*) FROM role_data_scope) AS role_scopes,
+       (SELECT COUNT(*) FROM user_direct_permission) AS direct_grants;
+SELECT id, menu_no, menu_name, menu_type, disabled_flag, deleted
+  FROM menu WHERE menu_no IN ('BASIC_ROOT','ARCHIVE_ROOT');
+SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE()
+  AND table_name IN ('basic_warehouse','basic_location','basic_location_customer','basic_location_accessory','material_item_location');
+SELECT table_name FROM information_schema.columns WHERE table_schema=DATABASE()
+  AND table_name IN ('role_data_scope','user_direct_permission') AND column_name='warehouse_ids';
+SELECT table_name, COUNT(DISTINCT index_name) AS secondary_indexes FROM information_schema.statistics
+ WHERE table_schema=DATABASE() AND table_name IN ('basic_warehouse','customer_archive')
+   AND index_name <> 'PRIMARY' GROUP BY table_name;
+SELECT seq_in_index, column_name FROM information_schema.statistics
+ WHERE table_schema=DATABASE() AND table_name='customer_archive' AND index_name='idx_warehouse'
+ ORDER BY seq_in_index;
+-- 菜单安装前以下查询应为空。
+SELECT id FROM menu WHERE menu_no='BASIC_WAREHOUSE' OR path='/business/basic/warehouse/list'
+  OR component='/business/basic/warehouse/list.vue'
+  OR api_perms LIKE 'basic:warehouse:%' OR web_perms LIKE 'basic:warehouse:%'
+  OR api_perms LIKE 'basic:location:%' OR web_perms LIKE 'basic:location:%';
+```
+
+- **目录选择**：优先使用 `BASIC_ROOT`，仅当完全不存在这个编号时，使用客户、工序所在的 `ARCHIVE_ROOT`。所选编号只能有一条记录，且 `menu_type=1`、`disabled_flag=0`、`deleted=0`。重复、禁用、已删除或类型错误均需先核实。
+- **已建表，只重试菜单**：五张表、两个授权列齐全，仓库有五个非主键索引，客户的 `idx_warehouse` 查询恰好返回两行，依次为 `1 warehouse_id`、`2 deleted`。检查 `SELECT code, name, sort_order FROM basic_warehouse WHERE active_root=1;` 仅返回 `Warehouse`、仓库、0。确认没有菜单冲突后跳至第 3 步。
+- **索引数量核对**：按本工作树标准基线升级的两份隔离库，仓库和客户应各有五个非主键索引。当前旧库客户表另有 `uk_active_factory`，共六个。该差异单独核对，不影响重试菜单，不要因此重跑建表或删除旧索引。
+- **尚未建表**：五张表和两个授权列均不存在，客户有四个非主键索引，才进入第 2 步。如果只完成了部分结构变更，先停止并核对备份与实际对象。
+
+### 2. 仅未安装仓库表的库执行建表
+
+[仓库和库位建表](migration/compatibility/V20261224.03__warehouse_tables.sql) 适用于本分支已具备客户档案、角色和个人数据范围的库。全新隔离库从本分支的 `di_plus.sql`（基线 `20261223.07`）按顺序执行 `20261223.08` 至 `20261223.21` 、工序档案增量及 20261224.01 至 .16，在 .17 之前安装仓库表。确认客户 `warehouse_id` 为可空无符号大整数，未被占用。生产单位复用 `partner_produce_unit` 字典。
+
+**同号脚本核对**：仓库的 .03、.17 已在分支执行，与订单档案、物料需求的版本号重合。仓库两个脚本在 compatibility 目录保留原名和内容，按完整文件名、表结构及菜单分别核对。已有表或菜单的库不得重放对应脚本。
+
+```sql
+SHOW COLUMNS FROM customer_archive WHERE Field='warehouse_id';
+SELECT COUNT(*) FROM customer_archive WHERE warehouse_id IS NOT NULL;
+SELECT id FROM dict WHERE dict_code='partner_produce_unit' AND deleted=0 AND disabled_flag=0;
+```
+
+确认上述起点后执行一次，重复第 1 步检查结构，同时核对原有角色和个人均未自动获得仓库授权：
+
+```sql
+SOURCE sql/mysql/migration/compatibility/V20261224.03__warehouse_tables.sql
+SELECT COUNT(*) FROM role_data_scope WHERE warehouse_ids IS NOT NULL;
+SELECT COUNT(*) FROM user_direct_permission WHERE warehouse_ids IS NOT NULL;
+```
+
+### 3. 安装菜单、权限和手册
+
+执行[菜单脚本](migration/compatibility/V20261224.17__warehouse_menu.sql)。需要创建、调用和删除存储过程的权限。脚本先清理仓库菜单安装遗留的两个过程名，再在同一事务内检查上级目录和冲突，写入页面、操作和手册。
+
+```sql
+SOURCE sql/mysql/migration/compatibility/V20261224.17__warehouse_menu.sql
+SELECT r.menu_no AS directory, p.id, p.path, p.component
+  FROM menu p JOIN menu r ON p.parent_id=r.id
+ WHERE p.menu_no='BASIC_WAREHOUSE' AND p.deleted=0;
+SELECT a.menu_name, a.api_perms, a.web_perms
+  FROM menu p JOIN menu a ON a.parent_id=p.id AND a.context_menu_id=p.id
+ WHERE p.menu_no='BASIC_WAREHOUSE' AND p.deleted=0 AND a.menu_type=3 AND a.deleted=0 ORDER BY a.sort;
+SELECT c.name, d.title FROM menu m JOIN help_doc_relation r ON r.relation_id=m.id
+  JOIN help_doc d ON d.id=r.help_doc_id JOIN help_doc_catalog c ON c.id=d.help_doc_catalog_id
+ WHERE m.menu_no='BASIC_WAREHOUSE' AND m.deleted=0 AND r.deleted=0 AND d.deleted=0 AND c.deleted=0;
+SELECT routine_name FROM information_schema.routines WHERE routine_schema=DATABASE()
+  AND routine_name IN ('di_plus_warehouse_menu_20261224_04','di_plus_warehouse_menu_20261224_17');
+```
+
+核对所选目录下只有一个仓库档案页面，仓库、库位各十项操作，前后端权限一致，手册标题为「仓库与库位操作手册」，两个过程均已清理。复查第 1 步的客户和授权数量，对照备份核对原有关系。管理员按需授予菜单操作、仓库范围和字段权限。列表设置沿用 `support:tableColumn` 权限，手册还需帮助文档查询权限。实际改变仓库授权后，受影响账号须重新登录。
+
+在完整安装本分支依赖的新建和备份恢复两份隔离测试库中，分别连续两次执行 `SOURCE sql/mysql/demo.sql`，检查已有演示记录及关系未被覆盖。
+
+**中断处理**：任何步骤报错立即停止，保留报错与已生效对象清单。建表和改表会隐式提交，部分生效时优先从备份恢复。菜单事务回滚且核实页面、操作、手册均未写入时，排除原因后只重试第 3 步。若仅清理过程失败，事务可能已提交，应先核对数据，不能重放。

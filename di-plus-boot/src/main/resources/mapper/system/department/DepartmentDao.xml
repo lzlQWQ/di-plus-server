@@ -79,4 +79,11 @@
           AND deleted = 0
     </select>
 
+    <select id="lockId" resultType="long" useCache="false" flushCache="true">
+        SELECT id FROM department WHERE id = #{id} AND deleted = 0 FOR UPDATE
+    </select>
+
+    <select id="referencedByWarehouse" resultType="boolean" useCache="false" flushCache="true">
+        SELECT EXISTS(SELECT 1 FROM basic_warehouse WHERE department_id = #{id} AND deleted = 0 FOR SHARE)
+    </select>
 </mapper>

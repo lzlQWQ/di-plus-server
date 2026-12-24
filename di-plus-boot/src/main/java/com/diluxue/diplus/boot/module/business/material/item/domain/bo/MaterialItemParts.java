@@ -4,6 +4,7 @@ import java.util.HashSet;
 import java.util.Set;
 import lombok.EqualsAndHashCode;
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.diluxue.diplus.base.common.permission.FieldResource;
 import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
@@ -13,6 +14,51 @@ import lombok.Data;
 /** 面辅料独占的有序值列表。关联键、行序与审计字段均由主档维护。 */
 public final class MaterialItemParts {
     private MaterialItemParts() {}
+
+    /** 物料提交的货位组合。行主键仅用于定位此物料原有行。 */
+    @Data
+    public static class Location {
+        /** 新建时不传。 */
+        @SerializeAsString
+        private Long id;
+
+        /** 引用本档规格名。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, value = "locationSpecName", name = "货位规格", editable = true, order = 91)
+        private String specName;
+
+        /** 引用本档所选字典色号。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, value = "locationColorCode", name = "货位色号", editable = true, order = 92)
+        private String colorCode;
+
+        /** 所选库位。 */
+        @SerializeAsString
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "货位库位", editable = true, order = 93)
+        private Long locationId;
+    }
+
+    /** 货位详情只显示已授权标签，归属按库位当前位置解析。 */
+    @Data
+    @EqualsAndHashCode(callSuper = true)
+    @FieldResource(value = "materialItem", purpose = FieldResource.Purpose.OUTPUT, plain = {"id"})
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public static class LocationView extends Location {
+        /** 可见库位名。 */
+        @FieldProperty(value = "locationId")
+        private String locationName;
+
+        /** 当前所属仓。 */
+        @SerializeAsString
+        @FieldProperty(value = "locationId")
+        private Long warehouseId;
+
+        /** 仓库名称。 */
+        @FieldProperty(value = "locationId")
+        private String warehouseName;
+
+        /** 只有查看两处状态时才展示组合是否仍可选。 */
+        @FieldProperty(value = "locationId")
+        private Boolean enabled;
+    }
 
     /** 成分明细。 */
     @Data

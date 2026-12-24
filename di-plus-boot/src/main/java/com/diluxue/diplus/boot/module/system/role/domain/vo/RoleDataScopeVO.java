@@ -26,7 +26,7 @@ public class RoleDataScopeVO {
     private Integer dataScopeType;
 
     /**
-     * 数据可见范围编码，表示本人、本商户、指定商户或全部。
+     * 数据可见范围编码，表示本人、部门、指定仓库或全部。
      *
      * @see DataScopeViewTypeEnum
      */
@@ -39,4 +39,15 @@ public class RoleDataScopeVO {
     @Schema(description = "指定部门ID列表")
     @SerializeElementsAsString
     private List<Long> departmentIds;
+
+    /** 指定仓库主键，不与部门集合混用。 */
+    @SerializeElementsAsString
+    private List<Long> warehouseIds = List.of();
+
+    /** 编辑原值超出操作者可授范围时整项锁定，不作为写入凭据。 */
+    private Boolean warehouseLocked;
+
+    /** 编辑时展示可撤销的失效授权，不复用新仓编码。 */
+    @SerializeElementsAsString
+    private List<Long> invalidWarehouseIds;
 }

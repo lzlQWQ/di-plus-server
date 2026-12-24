@@ -32,7 +32,21 @@ public enum DataScopeTypeEnum implements BaseEnum {
     ACCESSORY_PURCHASE(402, 402, "辅料采购单", "按创建人和建档部门控制"),
     PRODUCTION_ORDER(403, 403, "生产订单", "按创建人和建档部门控制"),
     MATERIAL_ITEM(201, 201, "面料档案", "面料按创建人和建档部门控制"),
-    MATERIAL_ACCESSORY(202, 202, "辅料档案", "辅料按创建人和建档部门控制");
+    MATERIAL_ACCESSORY(202, 202, "辅料档案", "辅料按创建人和建档部门控制"),
+    /** 按仓库主键查询，不沿树传播。 */
+    WAREHOUSE_QUERY(301, 301, "仓库查询", "可查询指定仓库及其直属库位"),
+    /** 仓库操作范围同时参与查询授权。 */
+    WAREHOUSE_OPERATE(302, 302, "仓库操作", "可操作并查询指定仓库及其直属库位");
+
+    /**
+     * 判断是否独立按仓库授权。执行流程：比较查询和操作编码 -> 其他类型返回否。
+     * @param type 业务编码
+     * @return 是否使用仓库范围
+     */
+    public static boolean isWarehouse(Integer type) {
+        // 两种仓库权限均不使用本人和部门规则。
+        return WAREHOUSE_QUERY.equalsValue(type) || WAREHOUSE_OPERATE.equalsValue(type);
+    }
 
     private final Integer value;
 

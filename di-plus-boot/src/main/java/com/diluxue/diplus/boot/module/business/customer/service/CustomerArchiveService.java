@@ -123,6 +123,9 @@ public interface CustomerArchiveService extends IService<CustomerArchiveEntity> 
      */
     List<CustomerExcelVO> queryExport(CustomerArchiveQueryDTO query);
 
+    /** 按仓库来源权限过滤普通导出的列键。 */
+    List<String> exportColumns();
+
     /**
      * 按当前完整筛选条件与排序跨页查询多语言 6 列导出数据（受 {@code partner.use_intl} 开关与 10,000 行上限约束）。
      *

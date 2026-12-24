@@ -245,4 +245,14 @@ public class CustomerExcelVO {
     @ExcelProperty(value = "更新时间", index = 44)
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     private String updateTime;
+
+    /** 授权范围内的默认仓编码。 */
+    @ExcelProperty(value = "仓库编码", index = 45)
+    @FieldProperty(value = "warehouseId")
+    private String warehouseCode;
+
+    /** 授权范围内的默认仓名称。 */
+    @ExcelProperty(value = "仓库名称", index = 46)
+    @FieldProperty(value = "warehouseId")
+    private String warehouseName;
 }

@@ -37,4 +37,57 @@
         AND d.data_value IN <foreach collection="codes" item="v" open="(" close=")" separator=",">#{v}</foreach>
         FOR SHARE
     </select>
+    <!-- 四列 JSON 均沿用 MaterialItemEntity 声明的 Jackson 映射，避免筛选时丢失明细。 -->
+    <resultMap id="locationItem" type="com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemEntity" autoMapping="true">
+        <id column="id" property="id"/>
+        <result column="image_ids" property="imageIds" typeHandler="com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler"/>
+        <result column="attachment_ids" property="attachmentIds" typeHandler="com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler"/>
+        <result column="colors" property="colors" typeHandler="com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler"/>
+        <result column="specifications" property="specifications" typeHandler="com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler"/>
+    </resultMap>
+    <sql id="currentLocations">
+        FROM material_item_location r
+        INNER JOIN basic_location l ON l.id = r.location_id AND l.deleted = 0
+        INNER JOIN basic_warehouse w ON w.id = l.warehouse_id AND w.deleted = 0
+        WHERE r.deleted = 0
+        <choose>
+            <when test="warehouseScope != null and warehouseScope.kind.name() == 'ALL'"/>
+            <when test="warehouseScope != null and warehouseScope.kind.name() == 'WAREHOUSES' and !warehouseScope.warehouseIds.isEmpty()">
+                AND w.id IN
+                <foreach collection="warehouseScope.warehouseIds" item="wid" open="(" close=")" separator=",">#{wid}</foreach>
+            </when>
+            <otherwise>AND 1 = 0</otherwise>
+        </choose>
+    </sql>
+    <!-- ew 为服务端构建的已授权 Wrapper，始终包含类别条件，排序置于 EXISTS 之后。 -->
+    <select id="selectWithLocation" resultMap="locationItem">
+        SELECT t.* FROM material_item t
+        WHERE t.deleted = 0 AND EXISTS (
+            SELECT 1 <include refid="currentLocations"/>
+            AND r.item_id = t.id AND INSTR(l.name, #{locationName}) > 0
+        ) AND ${ew.sqlSegment}
+    </select>
+    <select id="selectLocations" resultType="com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemLocationEntity">
+        SELECT r.*, l.name AS location_name, l.warehouse_id, w.name AS warehouse_name,
+               (l.enabled = 1 AND w.enabled = 1) AS enabled
+        <include refid="currentLocations"/>
+        AND r.item_id IN
+        <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
+        ORDER BY r.item_id, r.id
+    </select>
+    <select id="lockEnabledWarehouses" resultType="long" flushCache="true" useCache="false">
+        SELECT w.id FROM basic_warehouse w
+        INNER JOIN basic_location l ON l.warehouse_id = w.id
+        WHERE w.deleted = 0 AND w.enabled = 1 AND w.parent_id IS NOT NULL AND l.deleted = 0
+          AND l.id IN <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
+        ORDER BY w.id FOR SHARE OF w
+    </select>
+    <select id="referencedByLocation" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS (SELECT 1 FROM basic_location_accessory WHERE item_id = #{itemId} AND deleted = 0 FOR SHARE)
+    </select>
+    <update id="restoreCombination">
+        UPDATE material_item_location
+        SET spec_name = #{row.specName}, color_code = #{row.colorCode}, location_id = #{row.locationId}, deleted = 0
+        WHERE item_id = #{row.itemId} AND id = #{row.id} AND deleted = 1 AND version = #{row.version} + 1
+    </update>
 </mapper>

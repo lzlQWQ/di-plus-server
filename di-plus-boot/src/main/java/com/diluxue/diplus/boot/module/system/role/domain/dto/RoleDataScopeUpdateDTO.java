@@ -63,7 +63,7 @@ public class RoleDataScopeUpdateDTO {
         private Integer dataScopeType;
 
         /**
-         * 数据可见范围编码，限定本人、本商户、指定商户或全部。
+         * 数据可见范围编码，限定本人、部门、指定仓库或全部。
          *
          * @see DataScopeViewTypeEnum
          */
@@ -77,5 +77,9 @@ public class RoleDataScopeUpdateDTO {
         @Schema(description = "指定部门ID列表")
         @SerializeElementsAsString
         private List<Long> departmentIds;
+
+        /** 指定仓库主键，不与部门集合混用。 */
+        @SerializeElementsAsString
+        private List<Long> warehouseIds;
     }
 }

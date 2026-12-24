@@ -121,6 +121,16 @@ public class CustomerArchiveUpdateDTO {
     @Positive(groups = FieldAccess.Update.class, message = "总公司客户 ID 必须为正数")
     private Long parentCompanyId;
 
+    /** 默认仓库，清空时不解除仓库关联客户。 */
+    @SerializeAsString
+    @FieldProperty
+    @Positive(groups = FieldAccess.Update.class, message = "默认仓库 ID 必须为正数")
+    private Long warehouseId;
+
+    /** 仅本次保存使用，显式建仓时拒绝越权请求。 */
+    @FieldProperty(requireEditWhen = true)
+    private Boolean createWarehouse;
+
     /** 交期延后（天）。 */
     @Schema(description = "交期延后（天）")
     @FieldProperty(kind = FieldProperty.Kind.MAP)

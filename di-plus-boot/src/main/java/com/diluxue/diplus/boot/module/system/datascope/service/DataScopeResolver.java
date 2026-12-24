@@ -98,7 +98,7 @@ public class DataScopeResolver implements ResolvedDataScope.EmployeeNames {
      *
      * 执行流程：步骤一 -> 校验目标账号与业务类型有效 ->
      * 步骤二 -> 目标账号为超级管理员时直接返回 ALL ->
-     * 步骤三 -> 校验权限规则集合非空，按目标账号所属部门展开本部门与下级部门并与指定部门取并集 ->
+     * 步骤三 -> 校验权限规则集合非空；仓库直接按主键合并，否则按目标账号所属部门展开本部门与下级部门并与指定部门取并集 ->
      * 步骤四 -> 命中 ALL 返回 ALL；本人与非空部门并存返回 SELF_OR_DEPARTMENTS；仅部门返回 DEPARTMENTS；仅本人返回 SELF；皆无返回 NONE。
      *
      * @param target      目标员工账号实体（提供主键、超管标记与当前所属部门）
@@ -122,6 +122,10 @@ public class DataScopeResolver implements ResolvedDataScope.EmployeeNames {
                 throw buildDeniedException(targetUserId, "目标账号有效数据范围规则缺失", null);
             }
 
+            // 仓库按主键独立解析；查询包含操作，不能沿用部门树和本人规则。
+            if (DataScopeTypeEnum.isWarehouse(type.getValue())) {
+                return logResolved(resolveWarehouses(targetUserId, type, permissions.getDataScopeItemList()));
+            }
             // 按目标账号当下所属部门展开，绝不借用当前操作者的部门归属
             Long targetDepartmentId = validDepartmentId(target.getDepartmentId());
             // 使用有序去重集合汇总所有可访问部门标识
@@ -137,6 +141,11 @@ public class DataScopeResolver implements ResolvedDataScope.EmployeeNames {
                     continue;
                 }
                 DataScopeViewTypeEnum view = resolveViewType(targetUserId, rule.getViewType());
+                // 部门类业务不得夹带仓库规则；旧缓存未写仓库集合时仍可读取。
+                if (view == DataScopeViewTypeEnum.CUSTOM_WAREHOUSES
+                        || (rule.getWarehouseIds() != null && !rule.getWarehouseIds().isEmpty())) {
+                    throw buildDeniedException(targetUserId, "非仓库业务不能配置指定仓库", null);
+                }
                 if (view == DataScopeViewTypeEnum.ALL) {
                     return logResolved(new ResolvedDataScope(ResolvedDataScope.Kind.ALL, targetUserId, List.of()));
                 } else if (view == DataScopeViewTypeEnum.ME) {
@@ -189,11 +198,48 @@ public class DataScopeResolver implements ResolvedDataScope.EmployeeNames {
     }
 
     /**
+     * 解析指定仓库。执行流程：筛选同业务规则，查询额外包含操作 -> 全部优先，否则合并指定主键 -> 缺项无权。
+     * @param userId 目标员工
+     * @param type 查询或操作
+     * @param rules 合并后的授权
+     * @return 仓库专属范围；错误类型拒绝解析
+     */
+    private ResolvedDataScope resolveWarehouses(Long userId, DataScopeTypeEnum type, List<UserPermission.ScopeRule> rules) {
+        // 保持顺序稳定，避免角色和个人重复授权导致预览差异。
+        Set<Long> ids = new TreeSet<>();
+        for (UserPermission.ScopeRule rule : rules) {
+            if (!type.equalsValue(rule.getDataScopeType())
+                    && !(type == DataScopeTypeEnum.WAREHOUSE_QUERY
+                    && DataScopeTypeEnum.WAREHOUSE_OPERATE.equalsValue(rule.getDataScopeType()))) {
+                continue;
+            }
+            // 仓库不接受部门集合。
+            if (rule.getDepartmentIds() != null && !rule.getDepartmentIds().isEmpty()) {
+                throw buildDeniedException(userId, "仓库范围不能配置部门", null);
+            }
+            // 旧授权没有仓库集合，不能据此推导全量权限。
+            List<Long> warehouses = rule.getWarehouseIds();
+            if (DataScopeViewTypeEnum.ALL.equalsValue(rule.getViewType()) && (warehouses == null || warehouses.isEmpty())) {
+                return new ResolvedDataScope(ResolvedDataScope.Kind.ALL, userId, List.of());
+            }
+            if (!DataScopeViewTypeEnum.CUSTOM_WAREHOUSES.equalsValue(rule.getViewType())
+                    || warehouses == null || warehouses.isEmpty() || warehouses.stream().anyMatch(id -> id == null || id < MIN_VALID_ID)) {
+                throw buildDeniedException(userId, "指定仓库配置无效", null);
+            }
+            // 不展开子仓，库位跟随所属仓库。
+            ids.addAll(warehouses);
+        }
+        // 只有明确授权的主键才可进入仓库条件。
+        return ids.isEmpty() ? new ResolvedDataScope(ResolvedDataScope.Kind.NONE, userId, List.of())
+                : new ResolvedDataScope(ResolvedDataScope.Kind.WAREHOUSES, userId, List.of(), null, List.copyOf(ids));
+    }
+
+    /**
      * 将已展开的数据权限范围转换为配置预览使用的有效权限集合条目。
      *
      * 执行流程：步骤一 -> 校验业务类型与范围对象非空 ->
      * 步骤二 -> ALL 单列 viewType=10；SELF_OR_DEPARTMENTS 拆为 viewType=0 与 viewType=3 两项；
-     * SELF 单列 viewType=0；DEPARTMENTS 单列 viewType=3；NONE 返回空列表。
+     * SELF 单列 viewType=0；DEPARTMENTS 单列 viewType=3；WAREHOUSES 单列 viewType=4；NONE 返回空列表。
      *
      * @param type  数据范围业务类型枚举
      * @param scope 已按目标账号展开的数据权限范围
@@ -207,6 +253,11 @@ public class DataScopeResolver implements ResolvedDataScope.EmployeeNames {
         if (ResolvedDataScope.Kind.ALL == scope.kind()) {
             return List.of(new UserPermission.ScopeRule(
                     type.getValue(), DataScopeViewTypeEnum.ALL.getValue(), new ArrayList<>()));
+        }
+        // 仓库预览使用解析后的并集，不能将其填入部门选择。
+        if (scope.kind() == ResolvedDataScope.Kind.WAREHOUSES) {
+            return List.of(new UserPermission.ScopeRule(type.getValue(),
+                    DataScopeViewTypeEnum.CUSTOM_WAREHOUSES.getValue(), List.of(), scope.warehouseIds()));
         }
         List<UserPermission.ScopeRule> rules = new ArrayList<>(2);
         if (ResolvedDataScope.Kind.SELF == scope.kind()

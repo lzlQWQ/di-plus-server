@@ -210,7 +210,7 @@ public class LoginManager {
      * 执行流程：步骤一 -> 读取目标账号并校验存在性；不存在时返回各维度为空列表的权限快照 ->
      * 步骤二 -> 批量读取有效角色与个人直接授权，读取返回 null 或抛出异常时立即中止 ->
      * 步骤三 -> 超级管理员分支直接汇总全量有效菜单、全业务全范围规则及全目录字段权限 ->
-     * 步骤四 -> 普通用户分支分维度独立合并页面与操作、数据范围规则（仅角色全未配时补本人）及字段动作并集 ->
+     * 步骤四 -> 普通用户分支分维度独立合并页面与操作、数据范围规则（只有非仓库业务的角色全未配时补本人）及字段动作并集 ->
      * 步骤五 -> 返回全部集合使用可序列化 ArrayList 承载的完整 UserPermission。
      *
      * @param userId 目标员工账号主键
@@ -272,7 +272,7 @@ public class LoginManager {
         List<MenuVO> effectiveMenus = loadOrdinaryEffectiveMenus(userId, roleIdList, directRows);
         populateMenusAndApiPerms(userPermission, effectiveMenus);
 
-        // 维度三：按业务类型合并角色侧（全未配时补本人）与个人侧（未配不补）的数据范围规则
+        // 维度三：按业务类型合并角色侧（非仓库业务全未配时补本人）与个人侧（未配不补）的数据范围规则
         List<UserPermission.ScopeRule> mergedScopeRules = resolveOrdinaryScopeRules(userId, roleIdList, directRows);
         userPermission.setDataScopeItemList(mergedScopeRules);
 
@@ -516,8 +516,8 @@ public class LoginManager {
      *
      * 执行流程：步骤一 -> 角色列表非空时批量查询未删除角色数据范围，空角色集合跳过查询 ->
      * 步骤二 -> 分别按业务类型归集角色规则与个人规则 ->
-     * 步骤三 -> 逐业务类型应用“角色侧全部未设才补仅本人、个人未设不补”原则并合并去重规则 ->
-     * 步骤四 -> 任一来源为 ALL 时单列 ALL，否则保留本人、本部门、本部门及以下与合并后的指定部门规则。
+     * 步骤三 -> 逐业务类型应用“仓库未设无权、其他角色侧全部未设才补仅本人、个人未设不补”原则并合并去重规则 ->
+     * 步骤四 -> 任一来源为 ALL 时单列 ALL，否则保留本人、本部门、本部门及以下与各自合并后的指定部门或仓库规则。
      *
      * @param userId     目标员工主键
      * @param roleIdList 有效角色主键集合
@@ -535,7 +535,8 @@ public class LoginManager {
                             .select(RoleDataScopeEntity::getRoleId,
                                     RoleDataScopeEntity::getDataScopeType,
                                     RoleDataScopeEntity::getViewType,
-                                    RoleDataScopeEntity::getDepartmentIds)
+                                    RoleDataScopeEntity::getDepartmentIds,
+                                    RoleDataScopeEntity::getWarehouseIds)
                             .in(RoleDataScopeEntity::getRoleId, roleIdList)
             );
             if (roleScopes == null) {
@@ -549,7 +550,7 @@ public class LoginManager {
                     throw readFailure("角色数据范围缺少业务类型", userId);
                 }
                 roleRulesByType.computeIfAbsent(scope.getDataScopeType(), key -> new ArrayList<>())
-                        .add(new RawScopeRule(scope.getViewType(), scope.getDepartmentIds()));
+                        .add(new RawScopeRule(scope.getViewType(), scope.getDepartmentIds(), scope.getWarehouseIds()));
             }
         }
 
@@ -560,10 +561,10 @@ public class LoginManager {
                 continue;
             }
             directRulesByType.computeIfAbsent(row.getDataScopeType(), key -> new ArrayList<>())
-                    .add(new RawScopeRule(row.getViewType(), row.getDepartmentIds()));
+                    .add(new RawScopeRule(row.getViewType(), row.getDepartmentIds(), row.getWarehouseIds()));
         }
 
-        // 覆盖全部已登记业务类型，保证角色侧全未配置（含无角色）时自动补齐角色默认范围 ME
+        // 覆盖全部已登记业务类型，仅对非仓库业务补齐角色默认范围 ME
         Set<Integer> allTypes = new LinkedHashSet<>();
         for (DataScopeTypeEnum type : DataScopeTypeEnum.values()) {
             allTypes.add(type.getValue());
@@ -576,9 +577,9 @@ public class LoginManager {
             List<RawScopeRule> roleRules = roleRulesByType.getOrDefault(dataScopeType, List.of());
             List<RawScopeRule> directRules = directRulesByType.getOrDefault(dataScopeType, List.of());
             List<RawScopeRule> combined = new ArrayList<>(roleRules.size() + directRules.size() + 1);
-            if (roleRules.isEmpty()) {
+            if (roleRules.isEmpty() && !DataScopeTypeEnum.isWarehouse(dataScopeType)) {
                 // 仅当全部有效角色均未配置该业务（含无角色）时，角色侧按默认仅本人参与合并
-                combined.add(new RawScopeRule(DataScopeViewTypeEnum.ME.getValue(), List.of()));
+                combined.add(new RawScopeRule(DataScopeViewTypeEnum.ME.getValue(), List.of(), List.of()));
             } else {
                 combined.addAll(roleRules);
             }
@@ -594,7 +595,7 @@ public class LoginManager {
      *
      * 执行流程：步骤一 -> 逐条校验 viewType 合法性与指定部门集合非空正数 ->
      * 步骤二 -> 命中 ALL 时直接返回单条 ALL 规则 ->
-     * 步骤三 -> 否则分别保留 ME、DEPARTMENT、DEPARTMENT_AND_SUB 及去重升序后的 CUSTOM_DEPARTMENTS 规则。
+     * 步骤三 -> 否则分别保留 ME、DEPARTMENT、DEPARTMENT_AND_SUB 及去重升序后的指定部门或指定仓库规则。
      *
      * @param userId        目标员工主键（用于异常日志定位）
      * @param dataScopeType 业务类型编码
@@ -609,9 +610,33 @@ public class LoginManager {
         boolean hasDepartmentAndSub = false;
         // 升序去重存储所有指定部门主键，保证缓存内容稳定且不重复
         Set<Long> customDepartmentIds = new TreeSet<>();
+        // 同类型角色和个人指定仓库取并集，查询与操作的合并交给解析器。
+        Set<Long> warehouseIds = new TreeSet<>();
 
         for (RawScopeRule rule : candidates) {
             DataScopeViewTypeEnum viewType = resolveViewType(userId, rule.viewType());
+            // 未配置仓库的旧角色仍按原部门规则处理，拒绝混合两类标识。
+            if (DataScopeTypeEnum.isWarehouse(dataScopeType)) {
+                if (rule.departmentIds() != null && !rule.departmentIds().isEmpty()) {
+                    throw readFailure("仓库范围不能包含部门", userId);
+                }
+                if (viewType == DataScopeViewTypeEnum.CUSTOM_WAREHOUSES) {
+                    // 指定仓库不得由空集合提升为全部。
+                    if (rule.warehouseIds() == null || rule.warehouseIds().isEmpty()
+                            || rule.warehouseIds().stream().anyMatch(id -> id == null || id < MIN_VALID_ID)) {
+                        throw readFailure("指定仓库范围无效", userId);
+                    }
+                    warehouseIds.addAll(rule.warehouseIds());
+                    continue;
+                }
+                if (viewType != DataScopeViewTypeEnum.ALL) {
+                    throw readFailure("仓库范围类型无效", userId);
+                }
+            }
+            if (viewType == DataScopeViewTypeEnum.CUSTOM_WAREHOUSES
+                    || (rule.warehouseIds() != null && !rule.warehouseIds().isEmpty())) {
+                throw readFailure("数据范围与指定仓库不匹配", userId);
+            }
             if (viewType == DataScopeViewTypeEnum.ALL) {
                 List<UserPermission.ScopeRule> allOnly = new ArrayList<>(1);
                 allOnly.add(new UserPermission.ScopeRule(
@@ -634,6 +659,11 @@ public class LoginManager {
         }
 
         List<UserPermission.ScopeRule> result = new ArrayList<>();
+        // 无指定且无全部授权时不生成仓库规则。
+        if (!warehouseIds.isEmpty()) {
+            result.add(new UserPermission.ScopeRule(dataScopeType, DataScopeViewTypeEnum.CUSTOM_WAREHOUSES.getValue(),
+                    new ArrayList<>(), new ArrayList<>(warehouseIds)));
+        }
         if (hasMe) {
             result.add(new UserPermission.ScopeRule(
                     dataScopeType, DataScopeViewTypeEnum.ME.getValue(), new ArrayList<>()));
@@ -886,7 +916,8 @@ public class LoginManager {
      *
      * @param viewType      可见范围编码
      * @param departmentIds 指定部门主键集合
+     * @param warehouseIds 指定仓库主键集合
      */
-    private record RawScopeRule(Integer viewType, List<Long> departmentIds) {
+    private record RawScopeRule(Integer viewType, List<Long> departmentIds, List<Long> warehouseIds) {
     }
 }

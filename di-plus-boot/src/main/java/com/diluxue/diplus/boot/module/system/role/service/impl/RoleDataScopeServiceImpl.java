@@ -3,6 +3,7 @@ package com.diluxue.diplus.boot.module.system.role.service.impl;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.diluxue.diplus.base.common.auth.StpAdminUtil;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.enumeration.DeletedEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
@@ -28,6 +29,7 @@ import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -37,7 +39,6 @@ import org.springframework.web.context.request.ServletRequestAttributes;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -97,7 +98,7 @@ public class RoleDataScopeServiceImpl extends ServiceImpl<RoleDataScopeDao, Role
      *
      * <p>执行流程：步骤一 -> 核实操作者管理端身份 ->
      * 步骤二 -> 读取该角色有效范围行 ->
-     * 步骤三 -> 按业务类型升序规范化输出，非指定部门返回空列表、指定部门去重排序。</p>
+     * 步骤三 -> 按业务类型升序规范化输出，非指定部门返回空列表、指定部门去重排序；仓库只读裁剪、编辑保留原值。</p>
      *
      * @param roleId 目标角色主键标识
      * @return 该角色实际配置的业务数据范围视图列表
@@ -107,6 +108,11 @@ public class RoleDataScopeServiceImpl extends ServiceImpl<RoleDataScopeDao, Role
         log.info("角色数据范围 - 查询配置列表, roleId: {}", roleId);
         // 核实当前操作者为启用的平台管理员
         dataScopeResolver.requireAdmin();
+        // 无效角色不能用来探测仓库权限或取得授权候选。
+        if (roleDao.selectById(roleId) == null) {
+            log.error("角色数据范围 - 查询角色不存在, roleId: {}", roleId);
+            throw new BusinessException(UserErrorCode.DATA_NOT_EXIST, "角色不存在");
+        }
         List<RoleDataScopeEntity> entityList = super.getBaseMapper().listByRoleId(roleId);
         if (CollectionUtils.isEmpty(entityList)) {
             return new ArrayList<>();
@@ -117,7 +123,12 @@ public class RoleDataScopeServiceImpl extends ServiceImpl<RoleDataScopeDao, Role
             if (entity == null || entity.getDataScopeType() == null || entity.getViewType() == null) {
                 continue;
             }
-            normalized.put(entity.getDataScopeType(), normalizeEntity(entity));
+            // 仅读角色时过滤原值；编辑须保留完整原值以进行整栏核对。
+            RoleDataScopeVO item = normalizeEntity(entity);
+            if (DataScopeTypeEnum.isWarehouse(item.getDataScopeType())) {
+                dataScopeService.describeWarehouses(item, StpAdminUtil.getLogic().hasPermission("system:role:dataScope:update"));
+            }
+            normalized.put(entity.getDataScopeType(), item);
         }
         return new ArrayList<>(normalized.values());
     }
@@ -130,13 +141,14 @@ public class RoleDataScopeServiceImpl extends ServiceImpl<RoleDataScopeDao, Role
      * 步骤三 -> 锁定未删除角色并锁读当前有效数据范围行 ->
      * 步骤四 -> 比对整栏原值；不符立即抛 30038（即使目标恰等于现值） ->
      * 步骤五 -> 全无变化时直接返回；有变化时复核会话并按业务类型差异执行新增、修改或撤销，逐项校验影响行数 ->
-     * 步骤六 -> 登记审计差异与该角色全部有效成员的提交后权限刷新。</p>
+     * 步骤六 -> 登记审计差异，仓库变更提交后注销全部有效成员，其他变更刷新权限。</p>
      *
      * @param roleDataScopeUpdateDTO 目标角色主键、打开时的原范围列表与保存目标范围列表
      * @return 固定返回 {@code null}，沿用原接口响应结构
      */
     @Override
-    @Transactional(rollbackFor = Exception.class)
+    // 等待目标锁后，成员收集和授权预览须看到刚提交的最新数据。
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     public String updateRoleDataScopeList(RoleDataScopeUpdateDTO roleDataScopeUpdateDTO) {
         // 核实当前操作者真实账号存在且启用
         UserEntity operator = dataScopeResolver.requireAdmin();
@@ -189,6 +201,11 @@ public class RoleDataScopeServiceImpl extends ServiceImpl<RoleDataScopeDao, Role
                     continue;
                 }
                 currentRowsByType.computeIfAbsent(row.getDataScopeType(), ignored -> new ArrayList<>()).add(row);
+                // 同一角色同类仓库授权只允许一条有效配置，不能忽略另一条的范围。
+                if (DataScopeTypeEnum.isWarehouse(row.getDataScopeType()) && currentMap.containsKey(row.getDataScopeType())) {
+                    log.error("角色数据范围 - 仓库范围重复, roleId: {}", roleId);
+                    throw new BusinessException(UserErrorCode.AUTHORIZATION_CONFLICT, "仓库范围存在重复配置");
+                }
                 currentMap.put(row.getDataScopeType(), normalizeEntity(row));
             }
         }
@@ -206,6 +223,16 @@ public class RoleDataScopeServiceImpl extends ServiceImpl<RoleDataScopeDao, Role
             return null;
         }
 
+        // 只在锁后比较出真实变化时，核实操作者的可授边界并检查新增仓库。
+        boolean warehouseChanged = false;
+        for (DataScopeTypeEnum type : List.of(DataScopeTypeEnum.WAREHOUSE_QUERY, DataScopeTypeEnum.WAREHOUSE_OPERATE)) {
+            // 保留未变项，包括已删除但未撤销的原授权。
+            Integer code = type.getValue();
+            if (!scopesEqual(currentMap.get(code), targetMap.get(code))) {
+                dataScopeService.verifyWarehouseChange(code, currentMap.get(code), targetMap.get(code));
+                warehouseChanged = true;
+            }
+        }
         // 锁后首次写入前复核当前会话令牌与代次
         RequestUtil.verifyCurrentSession();
         Long operatorId = operator == null || operator.getId() == null ? 0L : operator.getId();
@@ -246,7 +273,7 @@ public class RoleDataScopeServiceImpl extends ServiceImpl<RoleDataScopeDao, Role
         }
 
         // 事务内收集该角色全部有效成员并登记统一提交后刷新权限，无成员时落定审计状态
-        scheduleRoleMembersRevocation(roleId, auditState);
+        scheduleRoleMembersRevocation(roleId, auditState, warehouseChanged);
         log.info("角色数据范围 - 批量更新配置完成, roleId: {}", roleId);
         return null;
     }
@@ -295,86 +322,24 @@ public class RoleDataScopeServiceImpl extends ServiceImpl<RoleDataScopeDao, Role
                 log.error("角色数据范围 - 同一业务类型重复提交, roleId: {}", roleId, exception);
                 throw exception;
             }
+            // 角色、个人两种入口共用同一套集合校验。
             RoleDataScopeVO normalized = checkDeptExistence
-                    ? dataScopeService.normalizeScope(item.getDataScopeType(), item.getViewType(), item.getDepartmentIds())
-                    : normalizeBeforeItem(item.getDataScopeType(), item.getViewType(), item.getDepartmentIds(), roleId);
+                    ? dataScopeService.normalizeScope(item.getDataScopeType(), item.getViewType(), item.getDepartmentIds(), item.getWarehouseIds())
+                    : dataScopeService.normalizeSelection(item.getDataScopeType(), item.getViewType(), item.getDepartmentIds(), item.getWarehouseIds());
             map.put(item.getDataScopeType(), normalized);
         }
         return map;
     }
 
     /**
-     * 规范化原值数据范围项（校验枚举与指定部门正整数格式并去重排序，不因历史已删部门阻断撤销）。
-     *
-     * <p>执行流程：步骤一 -> 校验业务类型与可见范围编码有效 ->
-     * 步骤二 -> 指定部门校验非空正整数并去重排序，其他范围统一为空列表。</p>
-     *
-     * @param dataScopeType 业务类型编码
-     * @param viewType      可见范围编码
-     * @param departmentIds 部门主键列表
-     * @param roleId        目标角色主键
-     * @return 规范化后的范围视图对象
-     */
-    private RoleDataScopeVO normalizeBeforeItem(Integer dataScopeType,
-                                                Integer viewType,
-                                                List<Long> departmentIds,
-                                                Long roleId) {
-        boolean validType = Arrays.stream(DataScopeTypeEnum.values())
-                .anyMatch(type -> type.getValue().equals(dataScopeType));
-        if (!validType) {
-            BusinessException exception = new BusinessException(UserErrorCode.PARAM_ERROR, "数据范围类型无效");
-            log.error("角色数据范围 - 原值业务类型无效, roleId: {}", roleId, exception);
-            throw exception;
-        }
-        boolean validView = Arrays.stream(DataScopeViewTypeEnum.values())
-                .anyMatch(view -> view.getValue().equals(viewType));
-        if (!validView) {
-            BusinessException exception = new BusinessException(UserErrorCode.PARAM_ERROR, "可见范围配置无效");
-            log.error("角色数据范围 - 原值可见范围无效, roleId: {}", roleId, exception);
-            throw exception;
-        }
-        RoleDataScopeVO vo = new RoleDataScopeVO();
-        vo.setDataScopeType(dataScopeType);
-        vo.setViewType(viewType);
-        if (DataScopeViewTypeEnum.CUSTOM_DEPARTMENTS.equalsValue(viewType)) {
-            if (departmentIds == null || departmentIds.isEmpty()
-                    || departmentIds.stream().anyMatch(id -> id == null || id < MIN_VALID_ID)) {
-                BusinessException exception = new BusinessException(UserErrorCode.PARAM_ERROR, "指定部门范围必须包含有效部门");
-                log.error("角色数据范围 - 原值指定部门非法, roleId: {}", roleId, exception);
-                throw exception;
-            }
-            vo.setDepartmentIds(new ArrayList<>(departmentIds.stream().distinct().sorted().toList()));
-        } else {
-            vo.setDepartmentIds(new ArrayList<>());
-        }
-        return vo;
-    }
-
-    /**
-     * 将数据库实体转换为规范化对外展示与比对对象，非指定部门项统一返回空部门列表。
-     *
-     * <p>执行流程：步骤一 -> 复制业务类型与可见范围 ->
-     * 步骤二 -> 指定部门提取有效正整数去重排序，其他范围返回空列表。</p>
-     *
-     * @param entity 数据库角色数据范围实体
-     * @return 规范化后的视图对象
+     * 转换角色范围。执行流程：规范化两种集合 -> 保留历史主键用于核对原值。
+     * @param entity 数据库行
+     * @return 标准范围项
      */
     private RoleDataScopeVO normalizeEntity(RoleDataScopeEntity entity) {
-        RoleDataScopeVO vo = new RoleDataScopeVO();
-        vo.setDataScopeType(entity.getDataScopeType());
-        vo.setViewType(entity.getViewType());
-        if (DataScopeViewTypeEnum.CUSTOM_DEPARTMENTS.equalsValue(entity.getViewType())
-                && entity.getDepartmentIds() != null) {
-            List<Long> sorted = entity.getDepartmentIds().stream()
-                    .filter(id -> id != null && id >= MIN_VALID_ID)
-                    .distinct()
-                    .sorted()
-                    .toList();
-            vo.setDepartmentIds(new ArrayList<>(sorted));
-        } else {
-            vo.setDepartmentIds(new ArrayList<>());
-        }
-        return vo;
+        // 原值不校验仓库、部门是否仍存在。
+        return dataScopeService.normalizeSelection(entity.getDataScopeType(), entity.getViewType(),
+                entity.getDepartmentIds(), entity.getWarehouseIds());
     }
 
     /**
@@ -396,6 +361,7 @@ public class RoleDataScopeServiceImpl extends ServiceImpl<RoleDataScopeDao, Role
                 .dataScopeType(targetItem.getDataScopeType())
                 .viewType(targetItem.getViewType())
                 .departmentIds(storedDepartments)
+                .warehouseIds(targetItem.getWarehouseIds())
                 .deleted(DeletedEnum.NOT_DELETED.getValue())
                 .createBy(operatorId)
                 .createTime(now)
@@ -434,6 +400,7 @@ public class RoleDataScopeServiceImpl extends ServiceImpl<RoleDataScopeDao, Role
         RoleDataScopeEntity updateEntity = RoleDataScopeEntity.builder()
                 .viewType(targetItem.getViewType())
                 .departmentIds(storedDepartments)
+                .warehouseIds(targetItem.getWarehouseIds())
                 .updateBy(operatorId)
                 .updateTime(now)
                 .build();
@@ -503,7 +470,7 @@ public class RoleDataScopeServiceImpl extends ServiceImpl<RoleDataScopeDao, Role
     /**
      * 比较两项规范化后的业务数据范围配置是否语义相等。
      *
-     * <p>执行流程：步骤一 -> 均为空返回 true，单空返回 false -> 步骤二 -> 比对业务类型、可见范围与规范化部门集合。</p>
+     * <p>执行流程：步骤一 -> 均为空返回 true，单空返回 false -> 步骤二 -> 比对业务类型、可见范围与规范化后的部门及仓库集合。</p>
      *
      * @param left  左侧范围项
      * @param right 右侧范围项
@@ -518,25 +485,32 @@ public class RoleDataScopeServiceImpl extends ServiceImpl<RoleDataScopeDao, Role
         }
         return Objects.equals(left.getDataScopeType(), right.getDataScopeType())
                 && Objects.equals(left.getViewType(), right.getViewType())
-                && Objects.equals(left.getDepartmentIds(), right.getDepartmentIds());
+                && Objects.equals(left.getDepartmentIds(), right.getDepartmentIds())
+                && Objects.equals(left.getWarehouseIds(), right.getWarehouseIds());
     }
 
     /**
      * 在事务内查询角色全部有效成员并登记提交后刷新权限，无成员时按事务状态落定审计结果。
      *
      * <p>执行流程：步骤一 -> 查询该角色全部未删除管理端成员主键 ->
-     * 步骤二 -> 有成员时委托 sessionRevocationService.refreshPermissionsAfterCommit ->
+     * 步骤二 -> 有成员且仓库范围改变则注销所有终端，其他变化刷新权限 ->
      * 步骤三 -> 无成员时注册提交/回滚回调落定审计状态。</p>
      *
      * @param roleId     目标角色主键
+     * @param warehouseChanged 仓库授权是否有实际变化
      * @param auditState 当前请求审计状态
      */
-    private void scheduleRoleMembersRevocation(Long roleId, AuditRequestState auditState) {
+    private void scheduleRoleMembersRevocation(Long roleId, AuditRequestState auditState, boolean warehouseChanged) {
         Set<Long> memberIds = userRoleDao.selectAdminUserIdsByRoleId(roleId);
         if (memberIds != null && !memberIds.isEmpty()) {
             List<UserEntity> affectedUsers = userService.listByIds(memberIds);
             if (affectedUsers != null && !affectedUsers.isEmpty()) {
-                sessionRevocationService.refreshPermissionsAfterCommit(affectedUsers);
+                // 一次混合提交只注册一次回调，回滚不注销。
+                if (warehouseChanged) {
+                    sessionRevocationService.revokeSessionsAfterCommit(affectedUsers);
+                } else {
+                    sessionRevocationService.refreshPermissionsAfterCommit(affectedUsers);
+                }
                 return;
             }
         }

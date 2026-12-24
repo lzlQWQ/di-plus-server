@@ -226,7 +226,10 @@ class EffectivePermissionTest {
         assertEquals(List.of(107L), permission.getMenuIdList());
         assertEquals(List.of("system:user:query"), permission.getPermissionList());
         // 无角色时角色侧全部未设补本人（0），与个人指定部门（3: [30]）独立并存
-        assertEquals(DataScopeTypeEnum.values().length + 1, permission.getDataScopeItemList().size());
+        assertEquals(DataScopeTypeEnum.values().length - 2 + 1, permission.getDataScopeItemList().size());
+        // 缺失仓库配置不会补本人，也不会从部门授权推导。
+        assertFalse(permission.getDataScopeItemList().stream()
+                .anyMatch(rule -> DataScopeTypeEnum.isWarehouse(rule.getDataScopeType())));
         // 员工范围以外的产品业务保持默认本人，不得继承员工指定部门
         assertTrue(permission.getDataScopeItemList().stream().skip(2)
                 .allMatch(rule -> DataScopeViewTypeEnum.ME.getValue().equals(rule.getViewType())));
@@ -318,7 +321,7 @@ class EffectivePermissionTest {
         assertEquals(List.of("system:user:query", "system:user:list", "system:user:update"),
                 beforePositionChange.getPermissionList());
         // 角色已设 DEPARTMENT 且个人未设，因此只有 DEPARTMENT，不补 ME
-        assertEquals(DataScopeTypeEnum.values().length, beforePositionChange.getDataScopeItemList().size());
+        assertEquals(DataScopeTypeEnum.values().length - 2, beforePositionChange.getDataScopeItemList().size());
         // 员工部门授权不得放大其他资源权限
         assertTrue(beforePositionChange.getDataScopeItemList().stream().skip(1)
                 .allMatch(rule -> DataScopeViewTypeEnum.ME.getValue().equals(rule.getViewType())));
@@ -855,5 +858,34 @@ class EffectivePermissionTest {
         public ResponseDTO<String> writeUser() {
             return ResponseDTO.ok();
         }
+    }
+
+    /** 执行流程：角色授查询 -> 叠加个人查询和操作 -> 校验同类型去重、操作独立及全部优先。 */
+    @Test
+    void combinesOnlyExplicitWarehouseGrants() {
+        // 部门数据由原逻辑补本人，仓库必须来自明确授权。
+        when(userService.getById(20L)).thenReturn(UserEntity.builder().id(20L)
+                .administratorFlag(false).disabledFlag(false).deleted(0).build());
+        RoleVO role = new RoleVO();
+        role.setId(1L);
+        when(userRoleService.getRoleIdList(20L)).thenReturn(List.of(role));
+        when(roleDataScopeService.list(any(Wrapper.class))).thenReturn(List.of(
+                RoleDataScopeEntity.builder().roleId(1L).dataScopeType(301).viewType(4)
+                        .warehouseIds(List.of(8L, 6L)).deleted(0).build()));
+        when(userDirectPermissionDao.listByUser(20L, false)).thenReturn(List.of(
+                UserDirectPermissionEntity.builder().userId(20L).dataScopeType(301).viewType(4)
+                        .warehouseIds(List.of(7L, 8L)).deleted(0).build(),
+                UserDirectPermissionEntity.builder().userId(20L).dataScopeType(302).viewType(4)
+                        .warehouseIds(List.of(9L)).deleted(0).build()));
+        // 登录时只做同类型合并，查询额外包含操作由解析器实现。
+        List<UserPermission.ScopeRule> rules = loginManager.resolveUserPermission(20L).getDataScopeItemList();
+        assertTrue(rules.contains(new UserPermission.ScopeRule(301, 4, List.of(), List.of(6L, 7L, 8L))));
+        assertTrue(rules.contains(new UserPermission.ScopeRule(302, 4, List.of(), List.of(9L))));
+        // 个人全部覆盖同类指定规则，撤回操作后不补默认。
+        when(userDirectPermissionDao.listByUser(20L, false)).thenReturn(List.of(
+                UserDirectPermissionEntity.builder().userId(20L).dataScopeType(301).viewType(10).deleted(0).build()));
+        assertEquals(List.of(new UserPermission.ScopeRule(301, 10, List.of())),
+                loginManager.resolveUserPermission(20L).getDataScopeItemList().stream()
+                        .filter(rule -> DataScopeTypeEnum.isWarehouse(rule.getDataScopeType())).toList());
     }
 }

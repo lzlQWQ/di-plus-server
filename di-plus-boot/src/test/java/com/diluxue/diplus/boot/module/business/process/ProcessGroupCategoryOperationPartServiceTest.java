@@ -21,6 +21,7 @@ import com.diluxue.diplus.base.module.support.excelimport.domain.dto.ExcelImport
 import com.diluxue.diplus.base.module.support.excelimport.domain.vo.ExcelImportResultVO;
 import com.diluxue.diplus.base.module.support.excelimport.enumeration.ExcelImportStatusEnum;
 import com.diluxue.diplus.boot.config.MvcConfig;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.dao.BasicWarehouseDao;
 import com.diluxue.diplus.boot.module.business.process.category.dao.ProcessCategoryDao;
 import com.diluxue.diplus.boot.module.business.process.category.domain.dto.ProcessCategoryAddDTO;
 import com.diluxue.diplus.boot.module.business.process.category.domain.dto.ProcessCategoryMoveDTO;
@@ -337,16 +338,16 @@ class ProcessGroupCategoryOperationPartServiceTest {
         // 3. 三处既有档案反向删除保护
         // 3.1 DepartmentServiceImpl.delete
         DepartmentDao deptDao = mock(DepartmentDao.class);
-        DepartmentEntity dept = new DepartmentEntity();
-        dept.setId(301L);
-        when(deptDao.selectById(301L)).thenReturn(dept);
+        when(deptDao.lockId(301L)).thenReturn(301L);
         when(deptDao.countChildren(301L)).thenReturn(0L);
         when(deptDao.countUsersByDepartmentId(301L)).thenReturn(0L);
         when(categoryDao.existsByDepartmentId(301L)).thenReturn(true);
         DepartmentServiceImpl deptService = new DepartmentServiceImpl();
         ReflectionTestUtils.setField(deptService, "baseMapper", deptDao);
+        ReflectionTestUtils.setField(deptService, "warehouseDao", mock(BasicWarehouseDao.class));
         ReflectionTestUtils.setField(deptService, "processCategoryDao", categoryDao);
         assertThrows(BusinessException.class, () -> deptService.delete(301L));
+        verify(categoryDao).existsByDepartmentId(301L);
 
         // 3.2 ProductCategoryServiceImpl.delete
         ProductCategoryDao prodCatDao = mock(ProductCategoryDao.class);

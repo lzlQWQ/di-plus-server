@@ -10,6 +10,18 @@ import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeViewTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeService;
+import com.diluxue.diplus.boot.module.system.login.service.SessionRevocationService;
+import com.diluxue.diplus.boot.module.system.role.dao.RoleDao;
+import com.diluxue.diplus.boot.module.system.role.dao.UserRoleDao;
+import com.diluxue.diplus.boot.module.system.role.dao.RoleDataScopeDao;
+import com.diluxue.diplus.boot.module.system.role.domain.dto.RoleDataScopeUpdateDTO;
+import com.diluxue.diplus.boot.module.system.role.domain.entity.RoleDataScopeEntity;
+import com.diluxue.diplus.boot.module.system.role.domain.entity.RoleEntity;
+import com.diluxue.diplus.boot.module.system.role.service.impl.RoleDataScopeServiceImpl;
+import com.diluxue.diplus.boot.module.system.role.domain.vo.RoleDataScopeVO;
+import org.springframework.test.util.ReflectionTestUtils;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.diluxue.diplus.boot.module.system.department.service.DepartmentService;
 import com.diluxue.diplus.boot.module.system.login.domain.AdminRequestUser;
 import com.diluxue.diplus.boot.module.system.user.domain.entity.UserEntity;
@@ -21,6 +33,9 @@ import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -242,5 +257,130 @@ class RoleAndDataScopeUpgradeTest {
         permission.setDataScopeItemList(new ArrayList<>(rules));
         permission.setFieldPermissions(new ArrayList<>());
         return permission;
+    }
+
+    /** 执行流程：读取旧规则 -> 分别解析查询和操作 -> 核对预览、全部及撤销结果。 */
+    @Test
+    void warehousePreviewUnionsOnlyForReading() throws Exception {
+        // 未携带新数组的旧缓存不产生仓库权限。
+        UserEntity target = UserEntity.builder().id(31L).departmentId(9L).build();
+        UserPermission old = new ObjectMapper().readValue("""
+                {"dataScopeItemList":[{"dataScopeType":1,"viewType":0,"departmentIds":[]}]}
+                """, UserPermission.class);
+        assertEquals(ResolvedDataScope.Kind.NONE, resolver.resolveFor(target, DataScopeTypeEnum.WAREHOUSE_QUERY, old).kind());
+        // 父子仓独立，不从部门继承。
+        UserPermission rules = permissionWithRules(List.of(new UserPermission.ScopeRule(301, 4, List.of(), List.of(7L)),
+                new UserPermission.ScopeRule(302, 4, List.of(), List.of(8L))));
+        ResolvedDataScope query = resolver.resolveFor(target, DataScopeTypeEnum.WAREHOUSE_QUERY, rules);
+        assertEquals(List.of(7L, 8L), query.warehouseIds());
+        assertEquals(List.of(8L), resolver.resolveFor(target, DataScopeTypeEnum.WAREHOUSE_OPERATE, rules).warehouseIds());
+        assertEquals(List.of(new UserPermission.ScopeRule(301, 4, List.of(), List.of(7L, 8L))),
+                resolver.toEffectiveScopeRules(DataScopeTypeEnum.WAREHOUSE_QUERY, query));
+        // 移除操作只剩查询；全部操作蕴含全部查询。
+        rules.getDataScopeItemList().remove(1);
+        assertEquals(List.of(7L), resolver.resolveFor(target, DataScopeTypeEnum.WAREHOUSE_QUERY, rules).warehouseIds());
+        rules.getDataScopeItemList().add(new UserPermission.ScopeRule(302, 10, List.of()));
+        assertEquals(ResolvedDataScope.Kind.ALL, resolver.resolveFor(target, DataScopeTypeEnum.WAREHOUSE_QUERY, rules).kind());
+    }
+
+    /** 执行流程：核对目录与互斥 -> 失效项撤销、越界拒绝、只读交集及编辑锁定。 */
+    @Test
+    void warehouseChoicesAndValidationAreIndependent() {
+        // 真实规范化校验，固定操作者只管理两个原始主键。
+        DataScopeService scopes = new DataScopeService(departmentService);
+        DataScopeResolver operator = mock(DataScopeResolver.class);
+        RoleDataScopeDao dao = mock(RoleDataScopeDao.class);
+        ReflectionTestUtils.setField(scopes, "dataScopeResolver", operator);
+        ReflectionTestUtils.setField(scopes, "roleDataScopeDao", dao);
+        when(operator.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY)).thenReturn(
+                new ResolvedDataScope(ResolvedDataScope.Kind.WAREHOUSES, 1L, List.of(), null, List.of(5L, 7L)));
+        scopes.dataScopeList().forEach(item -> assertEquals(
+                DataScopeTypeEnum.isWarehouse(item.getDataScopeType()) ? List.of(4, 10) : List.of(0, 1, 2, 3, 10),
+                item.getViewTypeList().stream().map(view -> view.getViewType()).toList()));
+        assertThrows(BusinessException.class, () -> scopes.normalizeScope(301, 4, List.of(), List.of()));
+        assertThrows(BusinessException.class, () -> scopes.normalizeScope(301, 4, List.of(3L), List.of(7L)));
+        assertThrows(BusinessException.class, () -> scopes.normalizeScope(1, 4, List.of(), List.of(7L)));
+        assertThrows(BusinessException.class, () -> scopes.normalizeScope(1, 10, List.of(), List.of(7L)));
+        // 7 已删，5 仍存在；编辑原值保留，失效可撤销但不能重新授予。
+        RoleDataScopeVO original = scopes.normalizeScope(301, 4, null, List.of(7L, 5L, 5L));
+        when(dao.listExistingWarehouseIds(List.of(5L, 7L))).thenReturn(List.of(5L));
+        scopes.describeWarehouses(original, true);
+        assertEquals(List.of(5L, 7L), original.getWarehouseIds());
+        assertEquals(List.of(7L), original.getInvalidWarehouseIds());
+        scopes.verifyWarehouseChange(301, original, null);
+        assertThrows(BusinessException.class, () -> scopes.verifyWarehouseChange(301, null, original));
+        assertThrows(BusinessException.class, () -> scopes.verifyWarehouseChange(301, original,
+                scopes.normalizeScope(301, 10, null, null)));
+        // 已授权原项含超界仓时不能编辑，只读不返回超界 ID。
+        RoleDataScopeVO locked = scopes.normalizeScope(301, 4, null, List.of(5L, 8L));
+        when(dao.listExistingWarehouseIds(List.of(5L, 8L))).thenReturn(List.of(5L, 8L));
+        scopes.describeWarehouses(locked, true);
+        assertEquals(true, locked.getWarehouseLocked());
+        assertThrows(BusinessException.class, () -> scopes.verifyWarehouseChange(301, locked, null));
+        scopes.describeWarehouses(locked, false);
+        assertEquals(List.of(5L), locked.getWarehouseIds());
+    }
+
+    /** 执行流程：锁后核对缺失原值 -> 不变与更新冲突均不注销 -> 仅改仓库主键也须注销全体角色成员。 */
+    @Test
+    void roleWarehouseChangeRevokesAllMembersOnce() {
+        // 角色成员不受操作者的员工展示范围限制。
+        RoleDao roles = mock(RoleDao.class);
+        UserRoleDao members = mock(UserRoleDao.class);
+        RoleDataScopeDao rows = mock(RoleDataScopeDao.class);
+        SessionRevocationService sessions = mock(SessionRevocationService.class);
+        DataScopeResolver operator = mock(DataScopeResolver.class);
+        DataScopeService scopes = new DataScopeService(departmentService);
+        RoleDataScopeServiceImpl service = new RoleDataScopeServiceImpl();
+        // 两个保存入口均使用真实的共享范围校验。
+        ReflectionTestUtils.setField(scopes, "dataScopeResolver", operator);
+        ReflectionTestUtils.setField(scopes, "roleDataScopeDao", rows);
+        ReflectionTestUtils.setField(service, "baseMapper", rows);
+        ReflectionTestUtils.setField(service, "roleDao", roles);
+        ReflectionTestUtils.setField(service, "userRoleDao", members);
+        ReflectionTestUtils.setField(service, "dataScopeResolver", operator);
+        ReflectionTestUtils.setField(service, "dataScopeService", scopes);
+        ReflectionTestUtils.setField(service, "userService", userService);
+        ReflectionTestUtils.setField(service, "sessionRevocationService", sessions);
+        // 锁定目标角色，当前原值只有查询仓 7。
+        when(operator.requireAdmin()).thenReturn(UserEntity.builder().id(1L).disabledFlag(false).build());
+        when(operator.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY))
+                .thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 1L, List.of()));
+        when(roles.lockById(2L)).thenReturn(RoleEntity.builder().id(2L).deleted(0).build());
+        when(rows.lockScopes(2L)).thenReturn(List.of(RoleDataScopeEntity.builder()
+                .id(3L).roleId(2L).dataScopeType(301).viewType(4).warehouseIds(List.of(7L)).deleted(0).build()));
+        when(rows.listExistingWarehouseIds(List.of(8L))).thenReturn(List.of(8L));
+        // 旧客户端未加载仓库权限，传空数组不能清空原值。
+        RoleDataScopeUpdateDTO body = new RoleDataScopeUpdateDTO();
+        body.setRoleId(2L);
+        body.setBeforeDataScopeItemList(List.of());
+        body.setDataScopeItemList(List.of());
+        assertEquals(UserErrorCode.AUTHORIZATION_CONFLICT, assertThrows(BusinessException.class,
+                () -> service.updateRoleDataScopeList(body)).getErrorCode());
+        // 规范化后无变化，不登记任何会话清理。
+        RoleDataScopeUpdateDTO.RoleUpdateDataScopeListFormItem before = new RoleDataScopeUpdateDTO.RoleUpdateDataScopeListFormItem();
+        before.setDataScopeType(301);
+        before.setViewType(4);
+        before.setWarehouseIds(List.of(7L));
+        body.setBeforeDataScopeItemList(List.of(before));
+        body.setDataScopeItemList(List.of(before));
+        service.updateRoleDataScopeList(body);
+        // 先模拟更新失败，随后成功更新同一条记录。
+        RoleDataScopeUpdateDTO.RoleUpdateDataScopeListFormItem after = new RoleDataScopeUpdateDTO.RoleUpdateDataScopeListFormItem();
+        after.setDataScopeType(301);
+        after.setViewType(4);
+        after.setWarehouseIds(List.of(8L));
+        body.setDataScopeItemList(List.of(after));
+        when(rows.update(any(RoleDataScopeEntity.class), any())).thenReturn(0, 1);
+        assertEquals(UserErrorCode.AUTHORIZATION_CONFLICT, assertThrows(BusinessException.class,
+                () -> service.updateRoleDataScopeList(body)).getErrorCode());
+        verifyNoInteractions(sessions);
+        // 两个成员合并为一次提交后回调，不重复注册普通刷新。
+        List<UserEntity> affected = List.of(UserEntity.builder().id(12L).build(), UserEntity.builder().id(13L).build());
+        when(members.selectAdminUserIdsByRoleId(2L)).thenReturn(Set.of(12L, 13L));
+        when(userService.listByIds(Set.of(12L, 13L))).thenReturn(affected);
+        service.updateRoleDataScopeList(body);
+        verify(sessions).revokeSessionsAfterCommit(affected);
+        verifyNoMoreInteractions(sessions);
     }
 }

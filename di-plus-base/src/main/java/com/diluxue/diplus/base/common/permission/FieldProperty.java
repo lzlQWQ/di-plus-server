@@ -63,6 +63,12 @@ public @interface FieldProperty {
     boolean requiredOnCreate() default false;
 
     /**
+     * 显式提交指定布尔值表示发起业务动作，无修改权时拒绝整次请求，不能忽略后继续保存。
+     * @return 触发动作的布尔值，默认不改变普通表单的越权忽略规则
+     */
+    boolean[] requireEditWhen() default {};
+
+    /**
      * 字段在授权目录中的排序号，数值越小越靠前；仅 {@link Kind#DEFINE} 有效。
      *
      * @return 目录排序号

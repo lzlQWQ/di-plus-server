@@ -167,7 +167,8 @@ public class MaterialAccessoryController {
     @Operation(summary = "导出辅料整档资料")
     public void exportExcel(@Valid @ModelAttribute MaterialItemQueryDTO query, HttpServletResponse response) throws IOException {
         var rows = importer.exportRows(query);
-        ExcelUtil.exportExcel(response, "辅料档案.xlsx", "辅料档案", MaterialItemExcelVO.class, rows);
+        // 明细组或来源缺权时，连同表头一起去掉货位。
+        ExcelUtil.exportExcel(response, "辅料档案.xlsx", MaterialItemExcelVO.class, rows, importer.exportColumns());
     }
     @GetMapping("/conversion-result")
     @SaCheckPermission(value = "material:accessory:query", type = "admin")

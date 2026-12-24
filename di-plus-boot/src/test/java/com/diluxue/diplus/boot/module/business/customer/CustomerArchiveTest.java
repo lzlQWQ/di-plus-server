@@ -59,6 +59,12 @@ import com.diluxue.diplus.boot.module.business.customer.domain.dto.CustomerImpor
 import com.diluxue.diplus.boot.module.business.customer.domain.dto.CustomerOrderDTO;
 import com.diluxue.diplus.boot.module.business.customer.domain.dto.CustomerTranslationImportDTO;
 import com.diluxue.diplus.boot.module.business.customer.domain.dto.query.CustomerArchiveQueryDTO;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.constant.WarehouseTypeEnum;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.dao.BasicWarehouseDao;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.domain.entity.BasicWarehouseEntity;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.service.BasicWarehouseService;
+import com.diluxue.diplus.base.module.support.datachangelog.domain.DataChangeLogDetail;
+import com.diluxue.diplus.base.module.support.datachangelog.domain.DataChangeLogFieldChange;
 import com.diluxue.diplus.boot.module.business.customer.domain.entity.CustomerArchiveEntity;
 import com.diluxue.diplus.boot.module.business.customer.domain.entity.CustomerBrandEntity;
 import com.diluxue.diplus.boot.module.business.customer.domain.vo.CustomerArchiveVO;
@@ -157,6 +163,8 @@ class CustomerArchiveTest {
     private DataScopeResolver dataScopeResolver;
     private DataScopeOperations dataScopeOperations;
     private AuditEventPublisher auditEventPublisher;
+    private final BasicWarehouseDao warehouseDao = mock(BasicWarehouseDao.class);
+    private final BasicWarehouseService warehouseService = mock(BasicWarehouseService.class);
 
     private CustomerArchiveServiceImpl service;
     private CustomerArchiveImporter archiveImporter;
@@ -225,7 +233,7 @@ class CustomerArchiveTest {
                 fieldAccess,
                 dataScopeResolver,
                 dataScopeOperations,
-                auditEventPublisher
+                auditEventPublisher, warehouseDao, warehouseService
         );
         ReflectionTestUtils.setField(service, "baseMapper", customerArchiveDao);
         ReflectionTestUtils.setField(service, "entityClass", CustomerArchiveEntity.class);
@@ -271,6 +279,15 @@ class CustomerArchiveTest {
 
         CustomerArchiveAddDTO autoDto = new CustomerArchiveAddDTO();
         autoDto.setName("  星辰服饰  ");
+        BasicWarehouseEntity defaultWarehouse = new BasicWarehouseEntity();
+        defaultWarehouse.setId(88L);
+        defaultWarehouse.setEnabled(true);
+        defaultWarehouse.setType(WarehouseTypeEnum.FINISHED.getValue());
+        defaultWarehouse.setParentId(1L);
+        when(warehouseDao.lockRoot()).thenReturn(1L);
+        when(warehouseDao.lockByIds(List.of(88L))).thenReturn(List.of(defaultWarehouse));
+        autoDto.setWarehouseId(88L);
+        autoDto.setCreateWarehouse(true);
         Long createdId = service.create(autoDto);
         assertEquals(5001L, createdId);
 
@@ -283,6 +300,8 @@ class CustomerArchiveTest {
         assertEquals("星辰服饰", inserted.getHistoricalName());
         assertEquals(11, inserted.getSortOrder());
         assertEquals(1, inserted.getStatus());
+        assertEquals(88L, inserted.getWarehouseId());
+        verify(warehouseService).create(inserted);
 
         // 自动编码保存后禁止修改编码
         CustomerArchiveEntity lockedAuto = baseCustomer(5001L, "CU261223000001", "星辰服饰");
@@ -589,6 +608,8 @@ class CustomerArchiveTest {
         editChecked.setId(101L);
         editChecked.setVersion(0);
         editChecked.setRemark("尝试改已审客户");
+        editChecked.setCreateWarehouse(true);
+        when(warehouseDao.lockRoot()).thenReturn(1L);
         assertEquals(UserErrorCode.PARAM_ERROR,
                 assertThrows(BusinessException.class, () -> service.update(editChecked)).getErrorCode());
     }
@@ -990,6 +1011,7 @@ class CustomerArchiveTest {
         CustomerArchiveVO detailVo = new CustomerArchiveVO();
         detailVo.setId(6101L);
         detailVo.setSalesmanUserId(88L);
+        detailVo.setWarehouseId(99L);
         detailVo.setSalesmanDepartmentId(300L);
         when(customerArchiveDao.queryDetail(6101L)).thenReturn(detailVo);
         when(departmentService.getDepartmentNameMap(Set.of(300L))).thenReturn(Map.of(300L, "华东历史部门"));
@@ -999,6 +1021,7 @@ class CustomerArchiveTest {
         assertNull(loaded.getBrandNames());
         assertNull(loaded.getDisabledBrandIds());
         assertNull(loaded.getSalesmanName());
+        assertNull(loaded.getWarehouseId());
         assertEquals("华东历史部门", loaded.getSalesmanDepartmentName());
 
         // 无 product:brand:query 时编辑直接提交 brandIds（企图清空）被拒
@@ -1089,7 +1112,7 @@ class CustomerArchiveTest {
      */
     @Test
     void supportsAuditTypeSixOnlyAndEnforcesControlledLogTargetIsolation() {
-        CustomerArchiveSnapshotProvider provider = new CustomerArchiveSnapshotProvider(customerArchiveDao);
+        CustomerArchiveSnapshotProvider provider = new CustomerArchiveSnapshotProvider(customerArchiveDao, warehouseDao);
         assertTrue(provider.supports(DataChangeLogBusinessTypeEnum.CUSTOMER_ARCHIVE_VALUE));
         assertFalse(provider.supports(DataChangeLogBusinessTypeEnum.PARTNER_FACTORY_VALUE));
 
@@ -1109,6 +1132,10 @@ class CustomerArchiveTest {
         rawLog.setTargetDataId(999L);
         rawLog.setBusinessType(DataChangeLogBusinessTypeEnum.CUSTOMER_ARCHIVE_VALUE);
         rawLog.setOperation("新增客户档案");
+        rawLog.setChangeDetail(new DataChangeLogDetail(List.of(
+                new DataChangeLogFieldChange("warehouseId", "仓库", "51", "52", false),
+                new DataChangeLogFieldChange("warehouseName", "仓库名称", "旧仓", "新仓", false),
+                new DataChangeLogFieldChange("warehouseCode", "仓库编码", "W001", "W002", false)), false));
         rawLog.setOperatorUserId(888L);
         rawLog.setOperatorUserName("张三");
         when(dataChangeLogDao.queryByTarget(any(Page.class), any())).thenReturn(List.of(rawLog));
@@ -1133,8 +1160,19 @@ class CustomerArchiveTest {
         assertNull(normalPage.getList().get(0).getOperatorUserId());
         assertEquals("张三", normalPage.getList().get(0).getOperatorUserName());
 
+        assertEquals("新增客户档案", normalPage.getList().getFirst().getChangeSummary());
+        assertFalse(service.exportColumns().contains("warehouseName"));
+        setRestrictedUser(OPERATOR_ID, Set.of(CustomerStatusEnum.PERM_LOG_QUERY, "basic:warehouse:query"), List.of(
+                grant("customer", "warehouseId", true, false),
+                grant("basicWarehouse", "name", true, false)));
+        when(dataScopeResolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY)).thenReturn(
+                new ResolvedDataScope(ResolvedDataScope.Kind.WAREHOUSES, OPERATOR_ID, List.of(), null, List.of(52L)));
+        assertEquals("新增客户档案；新仓库：新仓", service.queryLogs(999L, tampered).getList().getFirst().getChangeSummary());
+        assertTrue(service.exportColumns().contains("warehouseName"));
+        assertFalse(service.exportColumns().contains("warehouseCode"));
+
         ArgumentCaptor<DataChangeLogQueryDTO> queryCaptor = ArgumentCaptor.forClass(DataChangeLogQueryDTO.class);
-        verify(dataChangeLogDao, times(2)).queryByTarget(any(Page.class), queryCaptor.capture());
+        verify(dataChangeLogDao, times(3)).queryByTarget(any(Page.class), queryCaptor.capture());
         assertEquals(DataChangeLogBusinessTypeEnum.CUSTOMER_ARCHIVE_VALUE, queryCaptor.getValue().getBusinessType());
         assertEquals(999L, queryCaptor.getValue().getTargetDataId());
     }
@@ -1191,6 +1229,15 @@ class CustomerArchiveTest {
                 .getBoundSql(Map.of("code", "C1", "name", "N1"));
         assertTrue(nowaitUpdateSql.getSql().contains("FOR UPDATE NOWAIT"));
 
+        assertTrue(detailSql.getSql().contains("c.warehouse_id"));
+        var logs = parseMapperXml("mapper/support/DataChangeLogDao.xml")
+                .getMappedStatement(DataChangeLogDao.class.getName() + ".queryByTarget");
+        var logQuery = new DataChangeLogQueryDTO();
+        logQuery.setBusinessType(DataChangeLogBusinessTypeEnum.CUSTOMER_ARCHIVE_VALUE);
+        assertTrue(logs.getBoundSql(Map.of("query", logQuery)).getSql().contains("change_detail"));
+        logQuery.setBusinessType(DataChangeLogBusinessTypeEnum.PARTNER_FACTORY_VALUE);
+        assertFalse(logs.getBoundSql(Map.of("query", logQuery)).getSql().contains("change_detail"));
+
         Configuration brandConfig = parseMapperXml("mapper/business/product/ProductBrandDao.xml");
         BoundSql refSql = brandConfig.getMappedStatement(ProductBrandDao.class.getName() + ".hasReferences")
                 .getBoundSql(Map.of("id", 91L));
@@ -1232,6 +1279,77 @@ class CustomerArchiveTest {
         entity.setVersion(0);
         entity.setDeleted(0);
         return entity;
+    }
+
+    /** 仅勾选建仓：根锁 -> 客户锁 -> 全库关联查询，已有停用仓也不重复创建。 */
+    @Test
+    void createsWarehouseWithoutChangingCustomerVersion() {
+        CustomerArchiveEntity customer = baseCustomer(5001L, "CU01", "客户");
+        customer.setWarehouseId(12L);
+        when(warehouseDao.lockRoot()).thenReturn(1L);
+        when(customerArchiveDao.selectForUpdate(5001L)).thenReturn(customer);
+        CustomerArchiveUpdateDTO input = new CustomerArchiveUpdateDTO();
+        input.setId(5001L);
+        input.setVersion(0);
+        input.setCreateWarehouse(true);
+        RequestUtil.recordSubmittedProperties(input, Set.of("id", "version", "createWarehouse"));
+        service.update(input);
+        var order = org.mockito.Mockito.inOrder(warehouseDao, customerArchiveDao, warehouseService);
+        order.verify(warehouseDao).lockRoot();
+        order.verify(customerArchiveDao).selectForUpdate(5001L);
+        order.verify(warehouseDao).findByCustomerForUpdate(5001L);
+        order.verify(warehouseService).create(customer);
+
+        BasicWarehouseEntity existing = new BasicWarehouseEntity();
+        existing.setEnabled(false);
+        when(warehouseDao.findByCustomerForUpdate(5001L)).thenReturn(List.of(existing));
+        service.update(input);
+        verify(warehouseService).create(any(CustomerArchiveEntity.class));
+        verify(customerArchiveDao, never()).update(any(CustomerArchiveEntity.class), any(LambdaUpdateWrapper.class));
+        assertEquals(12L, customer.getWarehouseId());
+
+        // 已有仓也要求建仓权限，不能通过勾选探测仓库存在性。
+        setRestrictedUser(OPERATOR_ID, Set.of(), List.of(grant("customer", "createWarehouse", true, true)));
+        assertEquals(UserErrorCode.NO_PERMISSION, assertThrows(BusinessException.class, () -> service.update(input)).getErrorCode());
+        verify(warehouseDao, times(2)).findByCustomerForUpdate(5001L);
+    }
+
+    /** 停用仓允许历史回显和清空，但不能新选；清空不改动仓库关联。 */
+    @Test
+    void retainsInactiveWarehouseUntilClearedAndRejectsNewBinding() {
+        CustomerArchiveEntity original = baseCustomer(5001L, "CU01", "客户");
+        original.setWarehouseId(12L);
+        when(warehouseDao.lockRoot()).thenReturn(1L);
+        when(customerArchiveDao.selectForUpdate(5001L)).thenReturn(original);
+        CustomerArchiveVO detail = new CustomerArchiveVO();
+        detail.setId(5001L);
+        detail.setWarehouseId(12L);
+        when(customerArchiveDao.queryDetail(5001L)).thenReturn(detail);
+        BasicWarehouseEntity inactive = new BasicWarehouseEntity();
+        inactive.setId(12L);
+        inactive.setParentId(1L);
+        inactive.setName("停用仓库");
+        inactive.setEnabled(false);
+        when(warehouseDao.selectByIds(List.of(12L))).thenReturn(List.of(inactive));
+        CustomerArchiveVO loaded = service.queryDetail(5001L);
+        assertFalse(loaded.getWarehouseEnabled());
+        assertEquals("停用仓库", loaded.getWarehouseName());
+
+        CustomerArchiveUpdateDTO input = new CustomerArchiveUpdateDTO();
+        input.setId(5001L);
+        input.setVersion(0);
+        RequestUtil.recordSubmittedProperties(input, Set.of("id", "version", "warehouseId"));
+        when(customerArchiveDao.update(any(CustomerArchiveEntity.class), any(LambdaUpdateWrapper.class))).thenReturn(1);
+        service.update(input);
+        var wrapper = ArgumentCaptor.forClass(LambdaUpdateWrapper.class);
+        verify(customerArchiveDao).update(any(CustomerArchiveEntity.class), wrapper.capture());
+        assertTrue(wrapper.getValue().getSqlSet().contains("warehouse_id"));
+        verify(warehouseService, never()).create(any(CustomerArchiveEntity.class));
+
+        original.setWarehouseId(null);
+        input.setWarehouseId(12L);
+        when(warehouseDao.lockByIds(List.of(12L))).thenReturn(List.of(inactive));
+        assertEquals(UserErrorCode.PARAM_ERROR, assertThrows(BusinessException.class, () -> service.update(input)).getErrorCode());
     }
 
     /** 构造客户品牌关联行样本。 */

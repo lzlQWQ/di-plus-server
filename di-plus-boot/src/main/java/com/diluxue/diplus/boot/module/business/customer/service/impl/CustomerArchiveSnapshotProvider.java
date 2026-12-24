@@ -5,6 +5,7 @@ import com.diluxue.diplus.base.module.support.datachangelog.annotation.DataChang
 import com.diluxue.diplus.base.module.support.datachangelog.aop.DataChangeLogSnapshotProvider;
 import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum;
 import com.diluxue.diplus.boot.module.business.customer.constant.CustomerStatusEnum;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.dao.BasicWarehouseDao;
 import com.diluxue.diplus.boot.module.business.customer.dao.CustomerArchiveDao;
 import com.diluxue.diplus.boot.module.business.customer.domain.entity.CustomerArchiveEntity;
 import lombok.Data;
@@ -25,6 +26,7 @@ import org.springframework.stereotype.Component;
 public class CustomerArchiveSnapshotProvider implements DataChangeLogSnapshotProvider {
 
     private final CustomerArchiveDao customerArchiveDao;
+    private final BasicWarehouseDao warehouseDao;
 
     /**
      * 判断是否支持指定审计业务类型编码。
@@ -67,6 +69,7 @@ public class CustomerArchiveSnapshotProvider implements DataChangeLogSnapshotPro
                         CustomerArchiveEntity::getSortOrder,
                         CustomerArchiveEntity::getIsParentCompany,
                         CustomerArchiveEntity::getParentCompanyId,
+                        CustomerArchiveEntity::getWarehouseId,
                         CustomerArchiveEntity::getCustomerGrade,
                         CustomerArchiveEntity::getCustomerType,
                         CustomerArchiveEntity::getStatus,
@@ -89,6 +92,15 @@ public class CustomerArchiveSnapshotProvider implements DataChangeLogSnapshotPro
         snapshot.setSortOrder(entity.getSortOrder());
         snapshot.setIsParentCompany(entity.getIsParentCompany());
         snapshot.setParentCompanyId(entity.getParentCompanyId());
+        // 保存当时的关联和标签，避免仓库更名后日志显示新名称。
+        snapshot.setWarehouseId(entity.getWarehouseId());
+        if (entity.getWarehouseId() != null) {
+            var warehouse = warehouseDao.selectById(entity.getWarehouseId());
+            if (warehouse != null) {
+                snapshot.setWarehouseName(warehouse.getName());
+                snapshot.setWarehouseCode(warehouse.getCode());
+            }
+        }
         snapshot.setCustomerGrade(entity.getCustomerGrade());
         snapshot.setCustomerType(entity.getCustomerType());
         snapshot.setIsFactoryGenCustomer(boundFactoryId != null ? CustomerStatusEnum.FLAG_YES : CustomerStatusEnum.FLAG_NO);
@@ -139,6 +151,14 @@ public class CustomerArchiveSnapshotProvider implements DataChangeLogSnapshotPro
         /** 总公司 ID。 */
         @DataChangeLogFieldLabel("总公司ID")
         private Long parentCompanyId;
+
+        /** 默认仓库及历史标签，仅供日志按当前权限裁剪。 */
+        @DataChangeLogFieldLabel("仓库")
+        private Long warehouseId;
+        @DataChangeLogFieldLabel("仓库名称")
+        private String warehouseName;
+        @DataChangeLogFieldLabel("仓库编码")
+        private String warehouseCode;
 
         /** 客户等级。 */
         @DataChangeLogFieldLabel("客户等级")

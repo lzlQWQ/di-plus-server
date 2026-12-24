@@ -1,6 +1,8 @@
 package com.diluxue.diplus.boot.module.system.datascope.service;
 
 import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.boot.module.system.role.dao.RoleDataScopeDao;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.util.BeanUtil;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
@@ -20,6 +22,8 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * 数据范围元数据与范围配置规范化服务。
@@ -40,6 +44,13 @@ public class DataScopeService {
     @Lazy
     private DepartmentService departmentService;
 
+    @Resource
+    @Lazy
+    private DataScopeResolver dataScopeResolver;
+
+    @Resource
+    private RoleDataScopeDao roleDataScopeDao;
+
     /**
      * 无参构造器，供 Spring 字段注入及离线元数据契约单测实例化使用。
      *
@@ -59,11 +70,14 @@ public class DataScopeService {
         this.departmentService = departmentService;
     }
 
+    /** 执行流程：加载业务与范围目录 -> 仅保留该业务支持的范围选项。 */
     public List<DataScopeAndViewTypeVO> dataScopeList() {
         List<DataScopeDTO> dataScopeList = this.getDataScopeType();
         List<DataScopeAndViewTypeVO> dataScopeAndTypeList = BeanUtil.copyList(dataScopeList, DataScopeAndViewTypeVO.class);
         List<DataScopeViewTypeVO> typeList = this.getViewType();
-        dataScopeAndTypeList.forEach(e -> e.setViewTypeList(BeanUtil.copyList(typeList, DataScopeViewTypeVO.class)));
+        // 全部是两类业务唯一共用的选项。
+        dataScopeAndTypeList.forEach(e -> e.setViewTypeList(typeList.stream()
+                .filter(view -> supports(e.getDataScopeType(), view.getViewType())).toList()));
         return dataScopeAndTypeList;
     }
 
@@ -108,6 +122,52 @@ public class DataScopeService {
      * @return 规范化后的业务数据范围视图对象
      */
     public RoleDataScopeVO normalizeScope(Integer type, Integer viewType, List<Long> departmentIds) {
+        // 兼容旧部门调用方，在主动新增时校验部门存在性。
+        return normalizeScope(type, viewType, departmentIds, List.of());
+    }
+
+    /**
+     * 规范化新增授权。执行流程：校验结构 -> 校验部门；仓库存在性只在锁后核验新增主键。
+     * @param type 业务编码
+     * @param viewType 范围选项
+     * @param departmentIds 部门主键
+     * @param warehouseIds 仓库主键
+     * @return 已校验的范围
+     */
+    public RoleDataScopeVO normalizeScope(Integer type, Integer viewType, List<Long> departmentIds, List<Long> warehouseIds) {
+        // 与原值核对共用排序和去重规则。
+        RoleDataScopeVO result = normalizeSelection(type, viewType, departmentIds, warehouseIds);
+        // 历史原值不进入本分支，允许撤销已经失效的部门授权。
+        for (Long id : result.getDepartmentIds()) {
+            if (!departmentService.existsDepartment(id)) {
+                log.error("数据范围 - 指定部门不存在, departmentId: {}", id);
+                throw new BusinessException(UserErrorCode.PARAM_ERROR, "指定部门不存在: " + id);
+            }
+        }
+        return result;
+    }
+
+    /**
+     * 校验受理范围。执行流程：全部允许 -> 指定仓库仅属仓库类 -> 其他仅属原部门类。
+     * @param type 业务编码
+     * @param view 范围编码
+     * @return 是否为匹配的选项
+     */
+    private boolean supports(Integer type, Integer view) {
+        // 视图类型由目录枚举提供。
+        return DataScopeViewTypeEnum.ALL.equalsValue(view)
+                || DataScopeTypeEnum.isWarehouse(type) == DataScopeViewTypeEnum.CUSTOM_WAREHOUSES.equalsValue(view);
+    }
+
+    /**
+     * 原值和请求共用规范化。执行流程：验证枚举和集合互斥 -> 按业务校验主键并去重排序，失败拒绝。
+     * @param type 业务编码
+     * @param viewType 范围选项
+     * @param departmentIds 部门主键
+     * @param warehouseIds 仓库主键
+     * @return 可用于前后比较的范围
+     */
+    public RoleDataScopeVO normalizeSelection(Integer type, Integer viewType, List<Long> departmentIds, List<Long> warehouseIds) {
         // 核验业务类型属于系统已登记枚举，拦截未知或空业务编码
         boolean validType = type != null && Arrays.stream(DataScopeTypeEnum.values())
                 .anyMatch(candidate -> candidate.getValue().equals(type));
@@ -119,7 +179,11 @@ public class DataScopeService {
         // 核验数据可见范围编码属于系统已登记枚举
         boolean validView = viewType != null && Arrays.stream(DataScopeViewTypeEnum.values())
                 .anyMatch(candidate -> candidate.getValue().equals(viewType));
-        if (!validView) {
+        // 仓库集合不得进入部门业务，仓库业务也不接受非空部门。
+        if (!validView || !supports(type, viewType)
+                || (DataScopeTypeEnum.isWarehouse(type) && departmentIds != null && !departmentIds.isEmpty())
+                || (!DataScopeViewTypeEnum.CUSTOM_WAREHOUSES.equalsValue(viewType)
+                && warehouseIds != null && !warehouseIds.isEmpty())) {
             BusinessException exception = new BusinessException(UserErrorCode.PARAM_ERROR, "可见范围配置无效");
             log.error("数据范围 - 可见范围编码无效, viewType: {}", viewType, exception);
             throw exception;
@@ -137,19 +201,86 @@ public class DataScopeService {
             }
             // 对指定部门主键去重并按升序稳定排列，避免仅重排顺序触发误变更
             List<Long> sortedIds = departmentIds.stream().distinct().sorted().toList();
-            // 逐个校验指定部门在部门表中存在且未删除，防止写入失效或伪造部门标识
-            for (Long deptId : sortedIds) {
-                if (departmentService == null || !departmentService.existsDepartment(deptId)) {
-                    BusinessException exception = new BusinessException(UserErrorCode.PARAM_ERROR, "指定部门不存在: " + deptId);
-                    log.error("数据范围 - 指定部门不存在, departmentId: {}", deptId, exception);
-                    throw exception;
-                }
-            }
             normalized.setDepartmentIds(new ArrayList<>(sortedIds));
         } else {
             // 仅本人、本部门、本部门及以下和全部范围均不携带指定部门，统一返回空数组
             normalized.setDepartmentIds(new ArrayList<>());
         }
+        // 授权原值可以包含历史失效主键，结构仍须有效。
+        if (DataScopeViewTypeEnum.CUSTOM_WAREHOUSES.equalsValue(viewType)) {
+            if (warehouseIds == null || warehouseIds.isEmpty()
+                    || warehouseIds.stream().anyMatch(id -> id == null || id < MIN_VALID_ID)) {
+                log.error("仓库授权 - 指定集合无效, dataScopeType: {}", type);
+                throw new BusinessException(UserErrorCode.PARAM_ERROR, "指定仓库范围必须包含有效仓库");
+            }
+            normalized.setWarehouseIds(warehouseIds.stream().distinct().sorted().toList());
+        }
         return normalized;
+    }
+
+    /**
+     * 裁剪角色只读项或标明编辑限制。执行流程：按用途解析操作人权限 -> 查询真实仓库 ->
+     * 只读仅留可查交集，编辑保留原值并标记锁定、失效项。
+     * @param item 角色或个人授权原值
+     * @param edit 是否编辑
+     */
+    public void describeWarehouses(RoleDataScopeVO item, boolean edit) {
+        // 仅读角色时，即使查看的是操作授权，也只用本人查询范围求交。
+        ResolvedDataScope authority = dataScopeResolver.resolve(edit && DataScopeTypeEnum.WAREHOUSE_OPERATE.equalsValue(item.getDataScopeType())
+                ? DataScopeTypeEnum.WAREHOUSE_OPERATE : DataScopeTypeEnum.WAREHOUSE_QUERY);
+        // 失效主键没有业务标签，不能按编码重新匹配。
+        List<Long> ids = item.getWarehouseIds();
+        List<Long> existing = ids.isEmpty() ? List.of() : roleDataScopeDao.listExistingWarehouseIds(ids);
+        if (!edit) {
+            // 未授权仓库和历史失效主键均不出现在只读角色的响应中。
+            item.setWarehouseIds(authority.kind() == ResolvedDataScope.Kind.ALL ? existing
+                    : existing.stream().filter(authority.warehouseIds()::contains).toList());
+            return;
+        }
+        // 不截断编辑原值，避免提交其他范围时覆盖已有授权。
+        item.setWarehouseLocked(!canManage(authority, item));
+        item.setInvalidWarehouseIds(item.getWarehouseLocked() ? List.of()
+                : ids.stream().filter(id -> !existing.contains(id)).toList());
+    }
+
+    /**
+     * 判断操作者能否管理整个授权项。执行流程：本人全部直接允许 -> 否则只能覆盖指定集合或空项。
+     * @param scope 操作者对应范围
+     * @param item 一条规范化的授权项
+     * @return 是否可改
+     */
+    private boolean canManage(ResolvedDataScope scope, RoleDataScopeVO item) {
+        // 原集合越界时锁定整项，禁止用局部可见的勾选覆盖。
+        return item == null || scope.kind() == ResolvedDataScope.Kind.ALL
+                || (DataScopeViewTypeEnum.CUSTOM_WAREHOUSES.equalsValue(item.getViewType())
+                && scope.warehouseIds().containsAll(item.getWarehouseIds()));
+    }
+
+    /**
+     * 仅在核对原值后校验仓库差异。执行流程：核对原项和目标可授范围 -> 仅锁定新增主键，遇已删或越界拒绝整批。
+     * @param type 仓库业务类型
+     * @param before 锁定的原值，新增为空
+     * @param after 规范化的目标值，撤销为空
+     */
+    public void verifyWarehouseChange(Integer type, RoleDataScopeVO before, RoleDataScopeVO after) {
+        // 不能信任客户端传回的锁定标记。
+        ResolvedDataScope scope = dataScopeResolver.resolve(DataScopeTypeEnum.WAREHOUSE_OPERATE.equalsValue(type)
+                ? DataScopeTypeEnum.WAREHOUSE_OPERATE : DataScopeTypeEnum.WAREHOUSE_QUERY);
+        if (!canManage(scope, before) || !canManage(scope, after)) {
+            log.error("仓库授权 - 超出可授范围, dataScopeType: {}", type);
+            throw new BusinessException(UserErrorCode.NO_PERMISSION, "超出可授仓库范围");
+        }
+        // 失效原值可保留或移除，不允许重新添加。
+        Set<Long> added = new TreeSet<>();
+        if (after != null) {
+            added.addAll(after.getWarehouseIds());
+        }
+        if (before != null) {
+            added.removeAll(before.getWarehouseIds());
+        }
+        if (!added.isEmpty() && roleDataScopeDao.listExistingWarehouseIds(List.copyOf(added)).size() != added.size()) {
+            log.error("仓库授权 - 新增仓库已失效, dataScopeType: {}", type);
+            throw new BusinessException(UserErrorCode.PARAM_ERROR, "指定仓库已失效，请刷新后重试");
+        }
     }
 }

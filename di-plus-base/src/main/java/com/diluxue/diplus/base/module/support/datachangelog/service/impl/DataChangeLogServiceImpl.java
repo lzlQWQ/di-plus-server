@@ -1,5 +1,7 @@
 package com.diluxue.diplus.base.module.support.datachangelog.service.impl;
 
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.base.module.support.datachangelog.aop.WarehouseAuditAccess;
 import com.diluxue.diplus.base.common.util.DateFormatterEnum;
 import com.diluxue.diplus.base.module.support.datachangelog.domain.vo.DataChangeLogExcelVO;
 import com.diluxue.diplus.base.common.auth.StpAdminUtil;
@@ -43,6 +45,7 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDate;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -80,6 +83,9 @@ public class DataChangeLogServiceImpl extends ServiceImpl<DataChangeLogDao, Data
     private MaterialItemAuditAccess materialItemAudit;
 
     @Resource
+    private WarehouseAuditAccess warehouseAudit;
+
+    @Resource
     private AuditContentSanitizer auditContentSanitizer;
 
     @Resource
@@ -88,6 +94,29 @@ public class DataChangeLogServiceImpl extends ServiceImpl<DataChangeLogDao, Data
 
     @Resource
     private DataChangeLogDiffService dataChangeLogChangeContentService;
+
+    /**
+     * 执行流程：分别解析款号、面料、辅料与仓库的查询范围 -> 交给分页与导出共用的 SQL。
+     * @return 仅当前请求可用的范围，缺少操作权时对应值为空
+     */
+    private Map<Integer, ResolvedDataScope> auditScopes() {
+        // 范围可能为空，不能由请求参数覆盖。
+        Map<Integer, ResolvedDataScope> scopes = new HashMap<>();
+        // 面辅料共用日志类型，但两个目录按各自的记录范围判定。
+        scopes.put(DataChangeLogBusinessTypeEnum.PRODUCT_ITEM_VALUE, productItemAudit.readScope());
+        scopes.put(DataChangeLogBusinessTypeEnum.MATERIAL_ITEM_VALUE, materialItemAudit.readScope());
+        scopes.put(DataChangeLogDao.ACCESSORY_SCOPE, materialItemAudit.accessoryScope());
+        // 库位与仓库按相同范围过滤，库位动作另行校验。
+        scopes.put(DataChangeLogBusinessTypeEnum.BASIC_WAREHOUSE_VALUE, warehouseAudit.readScope());
+        return scopes;
+    }
+
+    /** 执行流程：匹配仓库或库位 -> 交由仓库领域过滤业务字段。 */
+    private boolean warehouseLog(DataChangeLogVO row) {
+        // 两个类型均不属于无记录范围限制的基础资料。
+        return DataChangeLogBusinessTypeEnum.BASIC_WAREHOUSE.equalsValue(row.getBusinessType())
+                || DataChangeLogBusinessTypeEnum.BASIC_LOCATION.equalsValue(row.getBusinessType());
+    }
 
     /**
      * 提取单个对象的变更摘要文本。
@@ -387,7 +416,8 @@ public class DataChangeLogServiceImpl extends ServiceImpl<DataChangeLogDao, Data
         fillDefaultDate(queryDTO);
         validateDateRange(queryDTO);
         Page<?> page = PageUtil.convert2PageQuery(queryDTO);
-        List<DataChangeLogVO> rawList = super.baseMapper.queryPage(page, queryDTO, productItemAudit.readScope(), materialItemAudit.readScope(), materialItemAudit.accessoryScope());
+        // 授权范围在 SQL 计数及取数之前生效，调用方不能指定范围。
+        List<DataChangeLogVO> rawList = super.baseMapper.queryPage(page, queryDTO, auditScopes(), warehouseAudit.canQueryLocation());
         List<DataChangeLogVO> list = sanitizeList(rawList);
         return PageUtil.convert2PageResult(page, list);
     }
@@ -449,6 +479,16 @@ public class DataChangeLogServiceImpl extends ServiceImpl<DataChangeLogDao, Data
             materialItemAudit.filter(result);
             return result;
         }
+        // 手输日志主键与分页使用同一归属检查；原始快照权限不能绕过仓库字段授权。
+        if (warehouseLog(result)) {
+            // 库位移动后按新仓权限检查同一条历史记录。
+            if (!super.baseMapper.canReadWarehouseLog(id, warehouseAudit.readScope(), warehouseAudit.canQueryLocation())) {
+                throw new BusinessException(UserErrorCode.DATA_NOT_EXIST);
+            }
+            // 只交付逐侧投影的结构化差异。
+            warehouseAudit.filter(result);
+            return result;
+        }
         if (filterBasic(result)) return result;
         if (!includeRaw) {
             result.setBeforeData(null);
@@ -498,7 +538,8 @@ public class DataChangeLogServiceImpl extends ServiceImpl<DataChangeLogDao, Data
         fillDefaultDate(queryDTO);
         validateDateRange(queryDTO);
         PageUtil.validateHeaders(queryDTO);
-        List<DataChangeLogVO> rawList = super.baseMapper.queryExport(queryDTO, productItemAudit.readScope(), materialItemAudit.readScope(), materialItemAudit.accessoryScope());
+        // 授权范围在 SQL 计数及取数之前生效，调用方不能指定范围。
+        List<DataChangeLogVO> rawList = super.baseMapper.queryExport(queryDTO, auditScopes(), warehouseAudit.canQueryLocation());
         List<DataChangeLogVO> list = sanitizeList(rawList);
         int exportCount = list.size();
         if (exportCount > MAX_EXPORT_SIZE) {
@@ -548,7 +589,12 @@ public class DataChangeLogServiceImpl extends ServiceImpl<DataChangeLogDao, Data
             if (DataChangeLogBusinessTypeEnum.MATERIAL_ITEM.equalsValue(item.getBusinessType())) {
                 materialItemAudit.filter(item);
             }
-            filterBasic(item);
+            // 有独立仓库范围的两类日志不走共享档案字段过滤。
+            if (warehouseLog(item)) {
+                warehouseAudit.filter(item);
+            } else {
+                filterBasic(item);
+            }
             item.setBeforeData(null);
             item.setAfterData(null);
         });

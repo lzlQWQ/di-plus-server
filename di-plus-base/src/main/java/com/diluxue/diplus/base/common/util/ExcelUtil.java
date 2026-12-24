@@ -4,6 +4,9 @@ import com.diluxue.diplus.base.common.permission.FieldResource;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import cn.idev.excel.FastExcel;
+import cn.idev.excel.write.metadata.WriteSheet;
+import org.apache.poi.ss.SpreadsheetVersion;
+import java.util.function.IntFunction;
 import cn.idev.excel.ExcelWriter;
 import cn.idev.excel.annotation.ExcelProperty;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
@@ -80,6 +83,81 @@ import com.diluxue.diplus.base.common.domain.ExcelTemplateSheetBO;
  */
 @Slf4j
 public final class ExcelUtil {
+
+    /**
+     * 在同一只读快照内导出：校验首批 -> 设置下载头 -> 分批写入，超出容量续表。
+     * @param response 下载响应
+     * @param fileName 下载文件名
+     * @param sheetName 首张工作表名称
+     * @param head 已注册受控表头
+     * @param readPage 从第一页开始按稳定顺序取数，空页结束
+     * @throws IOException 文件流写入失败
+     */
+    public static <T> void exportBatches(HttpServletResponse response, String fileName, String sheetName,
+                                         Class<T> head, IntFunction<List<T>> readPage) throws IOException {
+        // 首批无数据、无可见列时沿用统一业务异常，不输出下载头。
+        FieldAccess.FilteredExport first = prepareControlledExport(head, readPage.apply(1));
+        if (first == null) {
+            // 不支持缺少权限声明的流式导出。
+            log.error("分批导出 - 未注册表头, head: {}", head);
+            throw new BusinessException(UserErrorCode.NO_PERMISSION, "导出字段授权未配置");
+        }
+        // 校验完成后才开始下载。
+        ResponseUtil.setDownloadFileHeader(response, fileName, null);
+        // 使用流式工作簿，不把所有业务行留在内存。
+        try (ExcelWriter writer = FastExcel.write(response.getOutputStream()).autoCloseStream(false).build()) {
+            // 每批重新校验会话，末尾空批表示结束。
+            writeBatches(writer, sheetName, first, page -> {
+                // 沿用单表导出的表头和单元格裁剪。
+                List<T> rows = readPage.apply(page);
+                return rows.isEmpty() ? null : prepareControlledExport(head, rows);
+            }, SpreadsheetVersion.EXCEL2007.getMaxRows());
+        }
+    }
+
+    /**
+     * 按可见列写出：扣除多级表头 -> 分段写入本页 -> 满表时续表，空页停止。
+     * @param writer 本次导出的工作簿
+     * @param name 业务页签
+     * @param first 已裁剪的首批数据
+     * @param next 按页读取剩余数据
+     * @param limit 每张工作表允许的最大行数，含表头
+     */
+    private static void writeBatches(ExcelWriter writer, String name, FieldAccess.FilteredExport first,
+                                     IntFunction<FieldAccess.FilteredExport> next, int limit) {
+        // 按最深标题层数扣除非数据行。
+        int capacity = limit - first.heads().stream().mapToInt(List::size).max().orElseThrow();
+        // 页签编号从零开始，取数页号从一开始。
+        int sheetIndex = 0;
+        // 每张工作表已占用的数据行。
+        int used = 0;
+        // 同一取数页允许横跨两个页签。
+        int page = 1;
+        // 第一张沿用业务名称。
+        WriteSheet sheet = FastExcel.writerSheet(sheetIndex, name).head(first.heads()).build();
+        for (var batch = first; batch != null; batch = next.apply(++page)) {
+            if (!first.heads().equals(batch.heads())) {
+                // 拒绝把后续批次值写入不对应的标题列。
+                log.error("分批导出 - 可见列发生变化, page: {}", page);
+                throw new BusinessException(UserErrorCode.AUTHORIZATION_CONFLICT, "导出权限已变化，请重新查询");
+            }
+            // 等收到下一行时再续表，避免多写空页签。
+            for (int from = 0; from < batch.rows().size();) {
+                if (used == capacity) {
+                    sheetIndex++;
+                    used = 0;
+                    // 续表复用首批表头。
+                    sheet = FastExcel.writerSheet(sheetIndex, name + (sheetIndex + 1)).head(first.heads()).build();
+                }
+                // 只写本表剩余容量允许的行。
+                int count = Math.min(capacity - used, batch.rows().size() - from);
+                writer.write(batch.rows().subList(from, from + count), sheet);
+                used += count;
+                from += count;
+            }
+        }
+    }
+
 
     /**
      * 输出公共导入模板。执行流程：设置下载响应 -> 建立首表固定表头及文本列 ->
@@ -323,18 +401,7 @@ public final class ExcelUtil {
      */
     public static void exportExcel(HttpServletResponse response, String fileName,
                                    Class<?> head, Collection<?> data, List<String> columnKeys) throws IOException {
-        // 动态列导出必须绑定已登记的受控导出模型，禁止绕过字段权限直接按客户端列序导出。
-        FieldAccess access = FieldAccess.current();
-        if (access == null || head == null || !access.isRegistered(head)) {
-            // 即使模型未登记也先复核当前会话，防止失效会话探测模型状态。
-            RequestUtil.verifyCurrentSession();
-            String headName = head == null ? "null" : head.getName();
-            BusinessException exception = new BusinessException(UserErrorCode.PARAM_ERROR, "导出表头未登记字段权限");
-            log.error("Excel动态列导出 - 表头未登记受控模型, headType: {}", headName, exception);
-            throw exception;
-        }
-        // 按请求列序执行会话复核、未知/重复列拦截、字段权限裁剪与空数据校验。
-        FieldAccess.FilteredExport filtered = access.prepareExport(head, data, columnKeys);
+        FieldAccess.FilteredExport filtered = prepareSelectedExport(head, data, columnKeys);
         // 文件基础名兼作页签名，过滤非法字符并限制 Excel 页签名长度上限。
         String sheetName = resolveSheetName(fileName);
         // 仅在全部受控校验通过后设置下载响应头，避免业务异常被前端保存为损坏文件。
@@ -403,8 +470,31 @@ public final class ExcelUtil {
      */
     public static void exportExcelWithAutoWidth(HttpServletResponse response, String fileName,
                                                 String sheetName, Class<?> head, Collection<?> data) throws IOException {
-        // 已登记受控表头在开流前完成会话复核、可见列过滤与空数据校验。
-        FieldAccess.FilteredExport filtered = prepareControlledExport(head, data);
+        exportExcelWithAutoWidth(response, fileName, sheetName, head, data, null);
+    }
+
+    /** 动态列导出统一复核受控模型，禁止未登记表头降级输出所有列。 */
+    private static FieldAccess.FilteredExport prepareSelectedExport(Class<?> head, Collection<?> data, List<String> columnKeys) {
+        // 动态列导出必须绑定已登记的受控导出模型，禁止绕过字段权限直接按客户端列序导出。
+        FieldAccess access = FieldAccess.current();
+        if (access == null || head == null || !access.isRegistered(head)) {
+            // 即使模型未登记也先复核当前会话，防止失效会话探测模型状态。
+            RequestUtil.verifyCurrentSession();
+            String headName = head == null ? "null" : head.getName();
+            BusinessException exception = new BusinessException(UserErrorCode.PARAM_ERROR, "导出表头未登记字段权限");
+            log.error("Excel动态列导出 - 表头未登记受控模型, headType: {}", headName, exception);
+            throw exception;
+        }
+        // 按请求列序执行会话复核、未知/重复列拦截、字段权限裁剪与空数据校验。
+        return access.prepareExport(head, data, columnKeys);
+    }
+
+    /** 自适应列宽导出：先按受控列序裁剪，再设置响应头并写流；未指定列序沿用原表头。 */
+    public static void exportExcelWithAutoWidth(HttpServletResponse response, String fileName,
+                                                String sheetName, Class<?> head, Collection<?> data,
+                                                List<String> columnKeys) throws IOException {
+        FieldAccess.FilteredExport filtered = columnKeys == null ? prepareControlledExport(head, data)
+                : prepareSelectedExport(head, data, columnKeys);
         ResponseUtil.setDownloadFileHeader(response, fileName, null);
         if (filtered != null) {
             // 筛选范围必须严格匹配裁剪后的实际可见列数与数据行数。

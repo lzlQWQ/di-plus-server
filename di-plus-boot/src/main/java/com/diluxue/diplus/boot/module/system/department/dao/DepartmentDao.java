@@ -35,6 +35,12 @@ public interface DepartmentDao extends BaseMapper<DepartmentEntity> {
      */
     DepartmentVO selectDetailById(@Param("id") Long id, @Param("dataScope") ResolvedDataScope dataScope);
 
+    /** 锁定待删除部门，已删除或不存在时返回空。 */
+    Long lockId(@Param("id") Long id);
+
+    /** 根锁内检查当前有效仓库是否仍引用该部门。 */
+    boolean referencedByWarehouse(@Param("id") Long id);
+
     /**
      * 统计指定部门下未删除的子部门数量。
      */

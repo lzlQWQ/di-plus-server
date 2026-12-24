@@ -129,6 +129,11 @@ public class MaterialItemExcelVO {
     @ExcelProperty("状态")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "disabledFlag")
     private String disabledFlag;
+    /** 仅导出经过授权的去重名称。 */
+    @ExcelProperty("货位")
+    @FieldProperty(value = "locations")
+    private String locationNames;
+
     /** 关联供应商，旧模板不要求。 */
     @ExcelProperty("供应商档案ID")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "supplierName")

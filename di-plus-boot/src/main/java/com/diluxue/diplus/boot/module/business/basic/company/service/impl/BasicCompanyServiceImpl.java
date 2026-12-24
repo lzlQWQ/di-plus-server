@@ -4,6 +4,7 @@ import com.diluxue.diplus.boot.module.business.basic.company.domain.vo.BasicComp
 import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogActionEnum;
 import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum;
 import com.diluxue.diplus.base.module.support.datachangelog.annotation.DataChangeAudit;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.dao.BasicWarehouseDao;
 import java.util.HashSet;
 import java.util.Set;
 import com.diluxue.diplus.boot.module.business.basic.currency.service.BasicCurrencyService;
@@ -54,6 +55,7 @@ public class BasicCompanyServiceImpl extends ServiceImpl<BasicCompanyDao, BasicC
     private UserService auditUsers;
 
 
+    private final BasicWarehouseDao warehouseDao;
     private final FieldAccess fields;
     private final BizNoUtil numbers;
     private final BasicCurrencyService currencies;
@@ -219,6 +221,9 @@ public class BasicCompanyServiceImpl extends ServiceImpl<BasicCompanyDao, BasicC
         // 启停有独立操作和字段权限。
         log.info("公司档案 - 启停, id: {}", input.getId());
         fields.requireEdit("basicCompany", "disabledFlag");
+        // 启停或删除会改变仓库选用资格，先锁固定根，再锁公司。
+        warehouseDao.lockRoot();
+        // 在根锁内复核公司版本。
         var row = lock(input.getId(), input.getVersion());
         if (row.getDisabledFlag().equals(input.getDisabledFlag())) return;
         // 在同一更新条件中核对旧状态和版本号。
@@ -232,10 +237,14 @@ public class BasicCompanyServiceImpl extends ServiceImpl<BasicCompanyDao, BasicC
     @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.BASIC_COMPANY_VALUE,
             action = DataChangeLogActionEnum.DELETE, targetDataId = "#input.id", operation = "删除公司档案")
     public void delete(BasicCompanyUpdateDTO input) {
-        // 删除与停用复用相同的引用校验。
+        // 记录删除对象，失败时仅提示引用类别。
         log.info("公司档案 - 删除, id: {}", input.getId());
+        // 启停或删除会改变仓库选用资格，先锁固定根，再锁公司。
+        warehouseDao.lockRoot();
+        // 在根锁内复核公司版本。
         var row = lock(input.getId(), input.getVersion());
-        check(!baseMapper.referenced(row.getId()), "已有往来单位引用，不能删除");
+        // 引用检查不限于操作者能查看的档案。
+        check(!super.baseMapper.referenced(row.getId()), "已有往来单位或仓库引用，不能删除");
         persist(row, new BasicCompanyEntity(), Wrappers.lambdaUpdate(BasicCompanyEntity.class).eq(BasicCompanyEntity::getId, row.getId())
                 .set(BasicCompanyEntity::getDeleted, true));
     }

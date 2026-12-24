@@ -4,10 +4,11 @@
 
     <resultMap id="DataScopeRoleEntity" type="com.diluxue.diplus.boot.module.system.role.domain.entity.RoleDataScopeEntity">
         <result column="department_ids" property="departmentIds" typeHandler="com.diluxue.diplus.base.common.json.typehandler.LongJsonListTypeHandler"/>
+        <result column="warehouse_ids" property="warehouseIds" typeHandler="com.diluxue.diplus.base.common.json.typehandler.LongJsonListTypeHandler"/>
     </resultMap>
 
     <select id="listByRoleId" resultMap="DataScopeRoleEntity">
-        SELECT id, data_scope_type, view_type, department_ids, role_id, update_time, create_time
+        SELECT id, data_scope_type, view_type, department_ids, warehouse_ids, role_id, update_time, create_time
         FROM role_data_scope
         WHERE role_id = #{roleId}
           AND deleted = 0
@@ -21,7 +22,7 @@
     </update>
 
     <select id="lockScopes" resultMap="DataScopeRoleEntity">
-        SELECT id, data_scope_type, view_type, department_ids, role_id, deleted, update_time, create_time
+        SELECT id, data_scope_type, view_type, department_ids, warehouse_ids, role_id, deleted, update_time, create_time
         FROM role_data_scope
         WHERE role_id = #{roleId}
           AND deleted = 0
@@ -29,4 +30,11 @@
         FOR UPDATE
     </select>
 
+    <!-- 仅判断当前主键是否仍存在，停用不影响授权。 -->
+    <select id="listExistingWarehouseIds" resultType="java.lang.Long">
+        SELECT id FROM basic_warehouse
+        WHERE deleted = 0 AND id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+        ORDER BY id FOR SHARE
+    </select>
 </mapper>

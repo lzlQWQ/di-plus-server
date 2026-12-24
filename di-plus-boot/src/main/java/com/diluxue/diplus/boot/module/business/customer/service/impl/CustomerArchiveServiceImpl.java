@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot.module.business.customer.service.impl;
 
 import cn.hutool.core.util.StrUtil;
+import cn.idev.excel.annotation.ExcelProperty;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
@@ -46,6 +47,10 @@ import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnu
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.business.customer.constant.CustomerAuditStateEnum;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.constant.WarehouseTypeEnum;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.dao.BasicWarehouseDao;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.domain.entity.BasicWarehouseEntity;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.service.BasicWarehouseService;
 import com.diluxue.diplus.boot.module.business.customer.constant.CustomerStatusEnum;
 import com.diluxue.diplus.boot.module.business.customer.dao.CustomerArchiveDao;
 import com.diluxue.diplus.boot.module.business.customer.dao.CustomerBrandDao;
@@ -85,6 +90,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
@@ -196,6 +202,8 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
     private final DataScopeResolver dataScopeResolver;
     private final DataScopeOperations dataScopeOperations;
     private final AuditEventPublisher auditEventPublisher;
+    private final BasicWarehouseDao warehouseDao;
+    private final BasicWarehouseService warehouseService;
 
     /**
      * 查询客户档案页面生效配置（动态多语言开关与 22 列普通 / 6 列多语言模板元信息）。
@@ -366,9 +374,9 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
      * 新增客户档案。
      *
      * <p>执行流程：步骤一 -> 规范化文本并校验利润率上下限、母公司规则、业务员/团队、品牌与图片绑定 ->
-     * 步骤二 -> 若选择总公司则先锁母公司行复核有效/启用/母公司资格 ->
+     * 步骤二 -> 涉及仓库时先锁根并核对新选仓，再锁定所选母公司复核资格 ->
      * 步骤三 -> 留空编码自动发号 CU 设 autoCode=1，手填编码去首尾空白设 autoCode=0，查重编码与名称 ->
-     * 步骤四 -> 复核当前会话并持久化主表及有序品牌关联，返回新建主键 ID。</p>
+     * 步骤四 -> 复核会话并保存客户及品牌，按勾选查重建仓后返回客户主键。</p>
      *
      * @param input 客户档案新增请求参数
      * @return 新建客户档案雪花主键 ID
@@ -390,6 +398,8 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
         }
         validateProfitBounds(input.getProfitDown(), input.getProfitUp());
 
+        prepareWarehouse(input.getWarehouseId() != null, input.getCreateWarehouse());
+        validateWarehouse(null, input.getWarehouseId());
         // 处理母公司与总公司两级结构，选总公司时必须先锁定母公司行复核资格
         int isParentCompany = defaultFlag(input.getIsParentCompany());
         Long parentCompanyId = input.getParentCompanyId();
@@ -454,6 +464,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
 
         // 按选择顺序从 1 起保存有序品牌关联
         insertCustomerBrands(entity.getId(), brandIds);
+        createWarehouseIfNeeded(input.getCreateWarehouse(), entity);
         log.info("{} - 新增客户成功, customerId: {}", BIZ_NAME, entity.getId());
         return entity.getId();
     }
@@ -461,11 +472,11 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
     /**
      * 编辑客户档案。
      *
-     * <p>执行流程：步骤一 -> 按主键升序锁定目标客户行及（若有）候选母公司行 ->
+     * <p>执行流程：步骤一 -> 涉及仓库时先锁根，再按主键升序锁定客户和候选母公司 ->
      * 步骤二 -> 核验版本一致、非外部下发、未业务审核（checkState = 0） ->
      * 步骤三 -> 构造原值 DTO 并经 fieldAccess.merge 仅合并本次提交且有权修改的列 ->
      * 步骤四 -> 校验自动编码锁、加工厂生成锁、母子公司两级防成环、取消母公司无下属引用、新选业务员/团队/品牌/图片 ->
-     * 步骤五 -> 主表与品牌均无变化直接返回，否则带版本条件更新主表并同步有序品牌关联。</p>
+     * 步骤五 -> 仅有差异才更新主表和品牌，再独立处理自动建仓。</p>
      *
      * @param input 客户档案编辑请求参数
      */
@@ -482,6 +493,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
         log.info("{} - 编辑客户档案, customerId: {}", BIZ_NAME, customerId);
 
         // 按稳定主键升序一次性锁定目标客户行及（若有）新候选总公司行，杜绝并发成环与死锁
+        prepareWarehouse(fieldAccess.submitted(input, "warehouseId"), input.getCreateWarehouse());
         Long candidateParentId = input.getParentCompanyId();
         Map<Long, CustomerArchiveEntity> lockedMap = lockTargetAndCandidateParent(customerId, candidateParentId);
         CustomerArchiveEntity before = lockedMap.get(customerId);
@@ -497,6 +509,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
         List<Long> beforeBrandIds = queryBrandIdsByCustomerId(customerId);
         CustomerArchiveUpdateDTO original = toUpdateDto(before, beforeBrandIds);
         CustomerArchiveUpdateDTO merged = fieldAccess.merge(original, input);
+        validateWarehouse(before.getWarehouseId(), merged.getWarehouseId());
 
         // 规范化合并后的编码、名称及利润率跨字段约束
         String nextCode = StringUtils.trimToNull(merged.getCode());
@@ -594,8 +607,9 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
                 .eq(CustomerArchiveEntity::getId, customerId);
         boolean mainChanged = collectMainChanges(before, target, updateEntity, updateWrapper);
 
-        // 主表与品牌均无实际变化时直接返回，不推进版本号
+        // 仅勾选建仓时不推进客户版本号
         if (!mainChanged && !brandChanged) {
+            createWarehouseIfNeeded(input.getCreateWarehouse(), before);
             return;
         }
 
@@ -625,6 +639,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
         if (brandChanged) {
             syncCustomerBrands(customerId, lockedBrands, targetBrandIds);
         }
+        createWarehouseIfNeeded(input.getCreateWarehouse(), target);
         log.info("{} - 编辑客户成功, customerId: {}", BIZ_NAME, customerId);
     }
 
@@ -1005,7 +1020,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
      * <p>执行流程：步骤一 -> 校验客户主键并复核当前登录会话 ->
      * 步骤二 -> 确认目标有效客户存在 ->
      * 步骤三 -> 构造隔离查询条件固定覆盖 businessType = 6 与 targetDataId = id 并调用 queryByTarget ->
-     * 步骤四 -> 按 systemUser.realName 查看权限裁剪操作人姓名并返回分页结果。</p>
+     * 步骤四 -> 分别裁剪历史仓库标签和操作人姓名，返回分页结果。</p>
      *
      * @param id    客户档案主键 ID
      * @param query 分页与日志筛选参数
@@ -1061,7 +1076,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
             vo.setOccurTime(item.getOccurTime() != null ? item.getOccurTime() : item.getCreateTime());
             vo.setCreateTime(item.getCreateTime());
             vo.setOperation(item.getOperation());
-            vo.setChangeSummary(StringUtils.isNotBlank(item.getChangeSummary()) ? item.getChangeSummary() : item.getOperation());
+            vo.setChangeSummary(logSummary(item));
             vo.setOperatorUserId(includeOperatorId ? item.getOperatorUserId() : null);
             vo.setOperatorUserName(canViewOperatorName ? item.getOperatorUserName() : null);
             safeList.add(vo);
@@ -1618,6 +1633,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
      * @param detail  是否为单条详情视图
      */
     private void enrichVos(List<CustomerArchiveVO> records, boolean detail) {
+        enrichWarehouses(records);
         boolean canViewParent = fieldAccess.canView(CustomerStatusEnum.RESOURCE_CUSTOMER, "parentCompanyId");
         boolean canViewCode = fieldAccess.canView(CustomerStatusEnum.RESOURCE_CUSTOMER, "code");
         boolean canViewName = fieldAccess.canView(CustomerStatusEnum.RESOURCE_CUSTOMER, "name");
@@ -2967,6 +2983,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
         entity.setSortOrder(input.getSortOrder() != null ? input.getSortOrder() : defaultSortBase() + 1);
         entity.setIsParentCompany(isParentCompany);
         entity.setParentCompanyId(parentCompanyId);
+        entity.setWarehouseId(input.getWarehouseId());
         entity.setDelayDays(input.getDelayDays() != null ? input.getDelayDays() : 0);
         entity.setSalesmanUserId(salesmanUserId);
         entity.setSalesmanDepartmentId(salesmanDepartmentId);
@@ -3073,6 +3090,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
         target.setSortOrder(merged.getSortOrder() != null ? merged.getSortOrder() : before.getSortOrder());
         target.setIsParentCompany(nextIsParent);
         target.setParentCompanyId(nextParentId);
+        target.setWarehouseId(merged.getWarehouseId());
         target.setDelayDays(merged.getDelayDays() != null ? merged.getDelayDays() : 0);
         target.setSalesmanUserId(nextSalesmanId);
         target.setSalesmanDepartmentId(nextSalesmanDeptId);
@@ -3166,6 +3184,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
         changed |= applyChange(before.getSortOrder(), target.getSortOrder(), updateEntity::setSortOrder, updateWrapper, CustomerArchiveEntity::getSortOrder);
         changed |= applyChange(before.getIsParentCompany(), target.getIsParentCompany(), updateEntity::setIsParentCompany, updateWrapper, CustomerArchiveEntity::getIsParentCompany);
         changed |= applyChange(before.getParentCompanyId(), target.getParentCompanyId(), updateEntity::setParentCompanyId, updateWrapper, CustomerArchiveEntity::getParentCompanyId);
+        changed |= applyChange(before.getWarehouseId(), target.getWarehouseId(), updateEntity::setWarehouseId, updateWrapper, CustomerArchiveEntity::getWarehouseId);
         changed |= applyChange(before.getDelayDays(), target.getDelayDays(), updateEntity::setDelayDays, updateWrapper, CustomerArchiveEntity::getDelayDays);
         changed |= applyChange(before.getSalesmanUserId(), target.getSalesmanUserId(), updateEntity::setSalesmanUserId, updateWrapper, CustomerArchiveEntity::getSalesmanUserId);
         changed |= applyChange(before.getSalesmanDepartmentId(), target.getSalesmanDepartmentId(), updateEntity::setSalesmanDepartmentId, updateWrapper, CustomerArchiveEntity::getSalesmanDepartmentId);
@@ -3285,6 +3304,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
         dto.setSortOrder(entity.getSortOrder());
         dto.setIsParentCompany(entity.getIsParentCompany());
         dto.setParentCompanyId(entity.getParentCompanyId());
+        dto.setWarehouseId(entity.getWarehouseId());
         dto.setDelayDays(entity.getDelayDays());
         dto.setSalesmanUserId(entity.getSalesmanUserId());
         dto.setTeamDepartmentId(entity.getTeamDepartmentId());
@@ -3360,6 +3380,8 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
         excel.setSortOrder(formatInteger(row.getSortOrder()));
         excel.setIsParentCompany(formatFlag(row.getIsParentCompany()));
         excel.setParentCompanyName(row.getParentCompanyName());
+        excel.setWarehouseCode(row.getWarehouseCode());
+        excel.setWarehouseName(row.getWarehouseName());
         excel.setSalesmanName(row.getSalesmanName());
         excel.setSalesmanDepartmentName(row.getSalesmanDepartmentName());
         excel.setTeamDepartmentName(row.getTeamDepartmentName());
@@ -3496,6 +3518,149 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
     /** 判断客户记录是否为跨企业外部下发来源。 */
     private static boolean hasExternalSource(CustomerArchiveEntity row) {
         return StringUtils.isNotBlank(row.getSourceTenantId()) || StringUtils.isNotBlank(row.getSourceId());
+    }
+
+    /** 默认列序 -> 仓库来源授权 -> 由导出工具继续按客户权限裁剪。 */
+    @Override
+    public List<String> exportColumns() {
+        boolean warehouse = canReadWarehouse();
+        return Arrays.stream(CustomerExcelVO.class.getDeclaredFields())
+                .filter(field -> field.isAnnotationPresent(ExcelProperty.class))
+                .sorted(Comparator.comparingInt(field -> field.getAnnotation(ExcelProperty.class).index()))
+                .map(field -> field.getName())
+                .filter(key -> switch (key) {
+                    case "warehouseCode" -> warehouse && fieldAccess.canView("basicWarehouse", "code");
+                    case "warehouseName" -> warehouse && fieldAccess.canView("basicWarehouse", "name");
+                    default -> true;
+                }).toList();
+    }
+
+    /** 仅对仓库关系变动补充历史标签；不透传快照、未授权侧或主键。 */
+    private String logSummary(DataChangeLogVO item) {
+        String summary = StringUtils.defaultIfBlank(item.getChangeSummary(), item.getOperation());
+        if (item.getChangeDetail() == null || !canReadWarehouse()) {
+            return summary;
+        }
+        ResolvedDataScope scope = dataScopeResolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY);
+        String before = warehouseHistory(item, scope, true);
+        String after = warehouseHistory(item, scope, false);
+        if (!before.isEmpty()) summary += "；原仓库：" + before;
+        if (!after.isEmpty()) summary += "；新仓库：" + after;
+        return summary;
+    }
+
+    /** 对变更前后独立校验范围，并按当前授权组合当时的编码、名称。 */
+    private String warehouseHistory(DataChangeLogVO item, ResolvedDataScope scope, boolean before) {
+        Long id = null;
+        List<String> labels = new ArrayList<>(2);
+        for (var change : item.getChangeDetail().getFields()) {
+            String value = before ? change.getBefore() : change.getAfter();
+            if (change.isMasked() || StringUtils.isBlank(value)) continue;
+            switch (change.getField()) {
+                case "warehouseId" -> id = Long.valueOf(value);
+                case "warehouseCode" -> {
+                    if (fieldAccess.canView("basicWarehouse", "code")) labels.add(value);
+                }
+                case "warehouseName" -> {
+                    if (fieldAccess.canView("basicWarehouse", "name")) labels.add(value);
+                }
+            }
+        }
+        return id != null && includesWarehouse(scope, id) ? String.join(" ", labels) : "";
+    }
+
+    /** 对仓库范围执行精确匹配，部门、本人等其他口径一律不能用于仓库。 */
+    private static boolean includesWarehouse(ResolvedDataScope scope, Long id) {
+        return scope.kind() == ResolvedDataScope.Kind.ALL
+                || scope.kind() == ResolvedDataScope.Kind.WAREHOUSES && scope.warehouseIds().contains(id);
+    }
+
+    /** 默认仓的查看入口：客户字段 -> 仓库查询 -> 至少一个可读标签。 */
+    private boolean canReadWarehouse() {
+        return fieldAccess.canView("customer", "warehouseId") && hasOperationPermission("basic:warehouse:query")
+                && (fieldAccess.canView("basicWarehouse", "code") || fieldAccess.canView("basicWarehouse", "name"));
+    }
+
+    /** 涉及仓库时先锁固定根，再锁客户；已有仓也必须具备本次建仓的全部权限。 */
+    private void prepareWarehouse(boolean submitted, Boolean create) {
+        if (!submitted && !Boolean.TRUE.equals(create)) {
+            return;
+        }
+        Long root = warehouseDao.lockRoot();
+        if (root == null) {
+            throw businessError(UserErrorCode.PARAM_ERROR, "仓库根节点不存在", "保存客户", "warehouse");
+        }
+        if (Boolean.TRUE.equals(create)) {
+            fieldAccess.requireEdit("customer", "createWarehouse");
+            requireOperationPermission("basic:warehouse:add", "缺少新增仓库权限");
+            fieldAccess.requireEdit("basicWarehouse", "name");
+            fieldAccess.requireEdit("basicWarehouse", "parentId");
+            fieldAccess.requireEdit("basicWarehouse", "customerId");
+            if (!fieldAccess.canView("customer", "name")
+                    || !includesWarehouse(dataScopeResolver.resolve(DataScopeTypeEnum.WAREHOUSE_OPERATE), root)) {
+                throw businessError(UserErrorCode.NO_PERMISSION, "无权为客户创建仓库", "保存客户", "createWarehouse");
+            }
+        }
+    }
+
+    /** 仅变更默认仓时复核：可读范围 -> 当前读 -> 非根、启用、类型；清空不解除反向关联。 */
+    private void validateWarehouse(Long oldId, Long newId) {
+        if (Objects.equals(oldId, newId)) {
+            return;
+        }
+        fieldAccess.requireEdit("customer", "warehouseId");
+        ResolvedDataScope scope = dataScopeResolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY);
+        if (!canReadWarehouse() || oldId != null && !includesWarehouse(scope, oldId)
+                || newId != null && !includesWarehouse(scope, newId)) {
+            throw businessError(UserErrorCode.NO_PERMISSION, "无权修改默认仓库", "保存客户", "warehouseId");
+        }
+        if (newId != null) {
+            List<BasicWarehouseEntity> rows = warehouseDao.lockByIds(List.of(newId));
+            if (rows.isEmpty() || rows.getFirst().getParentId() == null || !rows.getFirst().getEnabled()
+                    || !WarehouseTypeEnum.of(rows.getFirst().getType()).customerTarget()) {
+                throw businessError(UserErrorCode.PARAM_ERROR, "所选仓库不可用", "保存客户", "warehouseId");
+            }
+        }
+    }
+
+    /** 客户已写入或已锁定，用全范围当前读排除所有已有仓，再按最终客户名称建仓。 */
+    private void createWarehouseIfNeeded(Boolean create, CustomerArchiveEntity customer) {
+        if (Boolean.TRUE.equals(create)) {
+            RequestUtil.verifyCurrentSession();
+            if (warehouseDao.findByCustomerForUpdate(customer.getId()).isEmpty()) {
+                warehouseService.create(customer);
+            }
+        }
+    }
+
+    /** 批量回填默认仓：先裁剪范围，再查标签；保留可见的停用历史项。 */
+    private void enrichWarehouses(List<CustomerArchiveVO> records) {
+        Map<Long, BasicWarehouseEntity> visible = new HashMap<>();
+        if (records.stream().noneMatch(row -> row.getWarehouseId() != null)) {
+            return;
+        }
+        if (canReadWarehouse()) {
+            ResolvedDataScope scope = dataScopeResolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY);
+            List<Long> ids = records.stream().map(CustomerArchiveVO::getWarehouseId).filter(Objects::nonNull)
+                    .filter(id -> includesWarehouse(scope, id)).distinct().toList();
+            if (!ids.isEmpty()) {
+                for (BasicWarehouseEntity warehouse : warehouseDao.selectByIds(ids)) {
+                    if (warehouse.getParentId() != null) {
+                        visible.put(warehouse.getId(), warehouse);
+                    }
+                }
+            }
+        }
+        for (CustomerArchiveVO row : records) {
+            BasicWarehouseEntity warehouse = visible.get(row.getWarehouseId());
+            if (warehouse == null) {
+                row.setWarehouseId(null);
+                continue;
+            }
+            if (fieldAccess.canView("basicWarehouse", "name")) row.setWarehouseName(warehouse.getName());
+            if (fieldAccess.canView("basicWarehouse", "code")) row.setWarehouseCode(warehouse.getCode());
+            if (fieldAccess.canView("basicWarehouse", "enabled")) row.setWarehouseEnabled(warehouse.getEnabled());
+        }
     }
 
     /** 校验当前登录用户具备指定操作权限码，无权抛出 NO_PERMISSION。 */

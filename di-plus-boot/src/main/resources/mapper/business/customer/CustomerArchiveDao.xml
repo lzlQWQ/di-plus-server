@@ -20,6 +20,7 @@
         <result column="sort_order" property="sortOrder"/>
         <result column="is_parent_company" property="isParentCompany"/>
         <result column="parent_company_id" property="parentCompanyId"/>
+        <result column="warehouse_id" property="warehouseId"/>
         <result column="delay_days" property="delayDays"/>
         <result column="salesman_user_id" property="salesmanUserId"/>
         <result column="salesman_department_id" property="salesmanDepartmentId"/>
@@ -118,6 +119,7 @@
         <result column="sort_order" property="sortOrder"/>
         <result column="is_parent_company" property="isParentCompany"/>
         <result column="parent_company_id" property="parentCompanyId"/>
+        <result column="warehouse_id" property="warehouseId"/>
         <result column="delay_days" property="delayDays"/>
         <result column="salesman_user_id" property="salesmanUserId"/>
         <result column="salesman_department_id" property="salesmanDepartmentId"/>
@@ -215,6 +217,7 @@
         c.sort_order,
         c.is_parent_company,
         c.parent_company_id,
+        c.warehouse_id,
         c.delay_days,
         c.salesman_user_id,
         c.salesman_department_id,

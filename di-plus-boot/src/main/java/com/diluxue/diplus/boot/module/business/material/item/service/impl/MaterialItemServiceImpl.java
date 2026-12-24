@@ -25,6 +25,7 @@ import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.dao.BasicWarehouseDao;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.BeanUtil;
@@ -45,6 +46,9 @@ import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnu
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import java.util.HashMap;
+import java.util.stream.Collectors;
+import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemLocationEntity;
+import com.diluxue.diplus.boot.module.business.material.item.domain.bo.MaterialItemParts;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -70,6 +74,14 @@ import org.springframework.transaction.annotation.Transactional;
 public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, MaterialItemEntity> implements MaterialItemService {
     @Resource
     private UserService auditUsers;
+
+    @Resource
+    private BasicWarehouseDao warehouses;
+
+    /** 先锁固定根，防止检查引用期间库位移动或新增关联。 */
+    private void lockWarehouseRoot() {
+        check(warehouses.lockRoot() != null, "仓库根节点不存在");
+    }
 
 
     @Resource
@@ -103,9 +115,10 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
         // 当前业务不支持自定义排序。
         query.setSortItemList(null);
         // 由统一工具构造分页，并对列表与总数应用同一范围。
-        Page<MaterialItemEntity> page = super.page(PageUtil.convert2PageQuery(query), scopes.query(query.toWrapper(partnerArchives.canReference(PartnerArchiveEnum.SUPPLIER)).eq(MaterialItemEntity::getAccessoryFlag, MaterialArchive.current().accessory()), MaterialArchive.current().scope, MaterialItemEntity::getDepartmentId));
+        Page<MaterialItemEntity> page = PageUtil.convert2PageQuery(query);
+        page.setRecords(selectRows(query, page));
         // 转为受字段权限保护的视图。
-        return PageUtil.convert2PageResult(page, views(page.getRecords(), false));
+        return PageUtil.convert2PageResult(page, views(page.getRecords(), false, MaterialArchive.current()));
     }
 
     /**
@@ -134,7 +147,7 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
             throw failure(UserErrorCode.DATA_NOT_EXIST, "档案不存在或不可访问", id);
         }
         // 同一映射确保详情和列表遵守相同的字段限制。
-        var result = views(List.of(row), true).get(0);
+        var result = views(List.of(row), true, archive).get(0);
         details.fill(row, result);
         return result;
     }
@@ -147,13 +160,15 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
      * @param rows 当前范围内的有效档案集合
      * @return 保持原顺序的展示集合
      */
-    private List<MaterialItemVO> views(List<MaterialItemEntity> rows, boolean detail) {
+    private List<MaterialItemVO> views(List<MaterialItemEntity> rows, boolean detail, MaterialArchive archive) {
         // 使用明确登记的输出类，避免实体中的内部字段透出。
         List<MaterialItemVO> result = BeanUtil.copyList(rows, MaterialItemVO.class);
         protectSuppliers(result);
         auditUsers.fillAuditNames(result, "materialItem", detail);
         // 文件权限与主记录统一裁剪。
         attach(result, detail);
+        // 跨入口查询使用来源物料的实际类别。
+        fillLocations(result, archive, detail);
         return result;
     }
 
@@ -225,6 +240,7 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
     private String insertArchive(MaterialItemAddDTO input) {
         // 仅复制入口授权通过的业务字段。
         log.info("面辅料档案 - 新建, userId: {}", RequestUtil.getRequestUserId());
+        if (input.getLocations() != null) lockWarehouseRoot();
         var row = BeanUtil.copy(input, MaterialItemEntity.class);
         if (input instanceof MaterialItemImporter.Prepared ready) row.setDisabledFlag(ready.disabled());
         row.setDepartmentId(creationDepartment(resolver.resolve(MaterialArchive.current().scope)));
@@ -240,6 +256,7 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
         } catch (DuplicateKeyException duplicate) {
             throw failure(UserErrorCode.PARAM_ERROR, "物料编码已存在，请核对后重试", null);
         }
+        if (data.getLocations() != null) details.saveLocations(row, data.getLocations());
         details.save(row, null, data);
         return row.getId().toString();
     }
@@ -252,6 +269,9 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
     public void update(MaterialItemUpdateDTO input) {
         // 不读取或覆盖未获授权的客户端值。
         log.info("面辅料档案 - 编辑, id: {}", input.getId());
+        boolean checkLocations = fields.submitted(input, "locations") || fields.submitted(input, "specs")
+                || fields.submitted(input, "specifications") || fields.submitted(input, "colors");
+        if (checkLocations) lockWarehouseRoot();
         var old = lock(input.getId(), input.getVersion());
         var original = details.read(old);
         org.springframework.beans.BeanUtils.copyProperties(old, original);
@@ -261,6 +281,8 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
         resolveSupplier(row, old);
         validate(row, old, false);
         details.prepare(merged, row, original);
+        row.setId(old.getId());
+        boolean locationsChanged = checkLocations && details.saveLocations(row, merged.getLocations());
         // 只更新改变的列，包括显式清空。
         var update = Wrappers.lambdaUpdate(MaterialItemEntity.class).eq(MaterialItemEntity::getId, old.getId());
         var patch = new MaterialItemEntity();
@@ -324,7 +346,7 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
         // 备注按合并结果比较。
         update.set(!Objects.equals(old.getRemark(), row.getRemark()), MaterialItemEntity::getRemark, row.getRemark());
         // 纯明细更新也推进主档版本，防止并发覆盖。
-        if (details.save(old, original, merged) && StringUtils.isBlank(update.getSqlSet())) {
+        if ((details.save(old, original, merged) || locationsChanged) && StringUtils.isBlank(update.getSqlSet())) {
             update.set(MaterialItemEntity::getName, old.getName());
         }
         if (StringUtils.isBlank(update.getSqlSet()) && patch.getImageIds() == null && patch.getSpecifications() == null && patch.getColors() == null && patch.getAttachmentIds() == null) return;
@@ -340,6 +362,7 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
         // 启停有独立操作和字段权限。
         log.info("面辅料档案 - 启停, id: {}", input.getId());
         fields.requireEdit("materialItem", "disabledFlag");
+        lockWarehouseRoot();
         var row = lock(input.getId(), input.getVersion());
         if (row.getDisabledFlag().equals(input.getDisabledFlag())) return;
         // 停用前检查引用，启用前重新校验依赖。
@@ -358,7 +381,12 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
     public void delete(MaterialItemUpdateDTO input) {
         // 删除与停用复用相同的引用校验。
         log.info("面辅料档案 - 删除, id: {}", input.getId());
+        lockWarehouseRoot();
         var row = lock(input.getId(), input.getVersion());
+        if (super.baseMapper.referencedByLocation(row.getId())) {
+            throw failure(UserErrorCode.PARAM_ERROR, "请先解除库位对该辅料的引用", row.getId());
+        }
+        details.clearLocations(row.getId());
         persist(row, new MaterialItemEntity(), Wrappers.lambdaUpdate(MaterialItemEntity.class).eq(MaterialItemEntity::getId, row.getId())
                 .set(MaterialItemEntity::getDeleted, true));
         details.save(row, details.read(row), null);
@@ -516,14 +544,95 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
     @Transactional(readOnly = true)
     public List<MaterialItemVO> exportRows(MaterialItemQueryDTO query) {
         PageUtil.validateHeaders(query);
-        var rows = super.list(scopes.query(query.toWrapper(partnerArchives.canReference(PartnerArchiveEnum.SUPPLIER)).eq(MaterialItemEntity::getAccessoryFlag, MaterialArchive.current().accessory()), MaterialArchive.current().scope, MaterialItemEntity::getDepartmentId));
+        // 与分页共享同一筛选，导出不截断当前页。
+        var rows = selectRows(query, null);
         var result = BeanUtil.copyList(rows, MaterialItemVO.class);
         protectSuppliers(result);
         for (int pos = 0; pos < result.size(); pos += 500) {
-            details.fillAll(result.subList(pos, Math.min(pos + 500, result.size())));
+            // 按原有批次加载，避免为每件物料查询一次库位。
+            var batch = result.subList(pos, Math.min(pos + 500, result.size()));
+            details.fillAll(batch);
+            fillLocations(batch, MaterialArchive.current(), false);
         }
         return result;
     }
+    /**
+     * 步骤一 -> 合并原筛选与类别范围 -> 步骤二 -> 无货位条件沿用单表，否则校验来源并执行存在性查询。
+     * @param query 物料筛选条件
+     * @param page 分页请求，全部导出时为空
+     * @return 主档列表，货位越权筛选抛出权限异常
+     */
+    private List<MaterialItemEntity> selectRows(MaterialItemQueryDTO query, Page<MaterialItemEntity> page) {
+        // 供应商可见性、表头排序及类别保持与原查询一致。
+        var archive = MaterialArchive.current();
+        var wrapper = query.toWrapper(partnerArchives.canReference(PartnerArchiveEnum.SUPPLIER))
+                .eq(MaterialItemEntity::getAccessoryFlag, archive.accessory());
+        String name = StringUtils.stripToNull(query.getLocationName());
+        if (name == null) {
+            // 不带货位条件时不关联库位表。
+            return super.baseMapper.selectList(page, scopes.query(wrapper, archive.scope, MaterialItemEntity::getDepartmentId));
+        }
+        if (!MaterialItemDetails.canListLocations(fields, archive)) {
+            // 即使请求伪造筛选也不得通过计数推测其他仓库内容。
+            throw failure(UserErrorCode.NO_PERMISSION, "无权按货位查询", null);
+        }
+        // 主档和仓库分别按当前账号实际可查范围限制。
+        var scope = resolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY);
+        return super.baseMapper.selectWithLocation(page, scopes.query(wrapper, archive.scope, MaterialItemEntity::getDepartmentId), name, scope);
+    }
+
+    /**
+     * 步骤一 -> 批量读取可见组合并去重汇总 -> 步骤二 -> 仅详情按各列和来源权限补充明细。
+     * @param rows 当前批次已授权的物料
+     * @param archive 当前物料类别
+     * @param detail 是否是详情请求
+     */
+    private void fillLocations(List<MaterialItemVO> rows, MaterialArchive archive, boolean detail) {
+        if (rows.isEmpty() || !MaterialItemDetails.canListLocations(fields, archive)) return;
+        // 标签来自本次联查，不使用物料主档中缓存的仓库归属。
+        var groups = super.baseMapper.selectLocations(rows.stream().map(MaterialItemVO::getId).toList(),
+                resolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY)).stream()
+                .collect(Collectors.groupingBy(MaterialItemLocationEntity::getItemId));
+        for (var row : rows) {
+            // 同一库位可承载多个组合，汇总只显示一次。
+            var locations = groups.getOrDefault(row.getId(), List.of());
+            row.setLocationNames(locations.stream().map(MaterialItemLocationEntity::getLocationName)
+                    .distinct().collect(Collectors.joining("、")));
+            if (detail) {
+                // 新建和回显都不能借货位组获取不可读的规格或色号。
+                row.setLocations(locations.stream().map(entry -> locationView(entry, archive.resource)).toList());
+            }
+        }
+    }
+
+    /**
+     * 步骤一 -> 写入可读库位 -> 步骤二 -> 逐列核对规格、颜色及所属仓。
+     * @param row 来源库位和仓库均已通过范围检查的货位
+     * @param resource 面料或辅料资源
+     * @return 仅含可见值的组合
+     */
+    private MaterialItemParts.LocationView locationView(MaterialItemLocationEntity row, String resource) {
+        var view = new MaterialItemParts.LocationView();
+        // 明细行主键只用于后续归属校验，不能当作业务标签。
+        view.setId(row.getId());
+        view.setLocationId(row.getLocationId());
+        view.setLocationName(row.getLocationName());
+        if (fields.canView(resource, "locationSpecName") && fields.canView(resource, "specifications")) {
+            view.setSpecName(row.getSpecName());
+        }
+        if (fields.canView(resource, "locationColorCode") && fields.canView(resource, "colors")) {
+            view.setColorCode(row.getColorCode());
+        }
+        if (fields.canView("basicLocation", "warehouseId") && fields.canView("basicWarehouse", "name")) {
+            view.setWarehouseId(row.getWarehouseId());
+            view.setWarehouseName(row.getWarehouseName());
+        }
+        if (fields.canView("basicLocation", "enabled") && fields.canView("basicWarehouse", "enabled")) {
+            view.setEnabled(row.getEnabled());
+        }
+        return view;
+    }
+
     /** 按已授权的单位对换算，分子分母交叉相乘，只在最终结果舍入。 */
     @Override
     @Transactional(rollbackFor = Exception.class)

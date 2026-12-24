@@ -23,6 +23,18 @@ import lombok.Data;
 @FieldResource(value = "materialItem", purpose = FieldResource.Purpose.OUTPUT, name = "面料档案")
 public class MaterialItemVO implements UserService.AuditRow {
 
+    /** 明细组与各列同时鉴权。 */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "货位", editable = true, order = 90)
+    private List<MaterialItemParts.LocationView> locations;
+
+    /** 仅汇总可查仓库里的可见库位名称。 */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(value = "locations")
+    private String locationNames;
+
     /** 规格明细。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "specifications")

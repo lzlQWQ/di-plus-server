@@ -198,6 +198,19 @@ class DataScopeXmlTest {
         String namespace = RoleDataScopeDao.class.getName();
         String listSql = configuration.getMappedStatement(namespace + ".listByRoleId").getBoundSql(Map.of("roleId", 1L)).getSql();
         assertTrue(listSql.contains("department_ids"), listSql);
+        // 两种读取都必须保留仓库 JSON，不能用部门集合代替。
+        assertTrue(listSql.contains("warehouse_ids"), listSql);
+        assertTrue(configuration.getMappedStatement(namespace + ".lockScopes")
+                .getBoundSql(Map.of("roleId", 1L)).getSql().contains("warehouse_ids"));
+        assertTrue(configuration.getResultMap(namespace + ".DataScopeRoleEntity").getResultMappings().stream()
+                .anyMatch(mapping -> mapping.getProperty().equals("warehouseIds")
+                        && mapping.getTypeHandler() instanceof LongJsonListTypeHandler));
+        // 只核未删除主键，不排除停用仓；当前读阻止核验和删除交错。
+        BoundSql existing = configuration.getMappedStatement(namespace + ".listExistingWarehouseIds")
+                .getBoundSql(Map.of("ids", List.of(1L, 2L)));
+        assertEquals(2, existing.getParameterMappings().size());
+        assertTrue(existing.getSql().contains("deleted = 0 AND id IN"));
+        assertTrue(existing.getSql().contains("FOR SHARE"));
         assertTrue(configuration.getResultMap(namespace + ".DataScopeRoleEntity").getResultMappings().stream()
                 .anyMatch(mapping -> mapping.getProperty().equals("departmentIds")
                         && mapping.getTypeHandler() instanceof LongJsonListTypeHandler));

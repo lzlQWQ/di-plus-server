@@ -90,4 +90,23 @@ class ResolvedDataScopeTest {
         assertThrows(IllegalArgumentException.class,
                 () -> new ResolvedDataScope(null, 1L, List.of()));
     }
+
+    /** 执行流程：构造授权 -> 核对只读副本与部门互斥 -> 拒绝重复、非正和空主键。 */
+    @Test
+    void warehouseScopeIsIndependentAndImmutable() {
+        // 指定仓库必须与部门条件互斥。
+        List<Long> ids = new ArrayList<>(List.of(9L));
+        ResolvedDataScope scope = new ResolvedDataScope(ResolvedDataScope.Kind.WAREHOUSES, 1L, List.of(), null, ids);
+        ids.clear();
+        assertEquals(List.of(9L), scope.getWarehouseIds());
+        assertThrows(UnsupportedOperationException.class, () -> scope.warehouseIds().clear());
+        assertThrows(IllegalArgumentException.class,
+                () -> new ResolvedDataScope(ResolvedDataScope.Kind.WAREHOUSES, 1L, List.of(1L), null, List.of(2L)));
+        assertThrows(IllegalArgumentException.class,
+                () -> new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 1L, List.of(), null, List.of(2L)));
+        for (List<Long> invalid : List.of(List.<Long>of(), List.of(0L), List.of(7L, 7L))) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> new ResolvedDataScope(ResolvedDataScope.Kind.WAREHOUSES, 1L, List.of(), null, invalid));
+        }
+    }
 }

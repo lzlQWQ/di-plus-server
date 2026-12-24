@@ -300,7 +300,8 @@ public class CustomerArchiveController {
                 + DateUtil.format(DateUtil.today(), DateFormatterEnum.YMD)
                 + EXPORT_FILE_SUFFIX;
         // 交由 ExcelUtil 在开流前完成会话复核与无权列裁剪（无可见列返回 30005）
-        ExcelUtil.exportExcelWithAutoWidth(response, fileName, EXPORT_SHEET_NAME, CustomerExcelVO.class, rows);
+        ExcelUtil.exportExcelWithAutoWidth(response, fileName, EXPORT_SHEET_NAME, CustomerExcelVO.class, rows,
+                customerArchiveService.exportColumns());
     }
 
     /**

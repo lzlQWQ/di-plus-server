@@ -4,9 +4,10 @@
     <select id="lockVersion" resultType="java.lang.Integer">
         SELECT t.version FROM basic_company t WHERE t.id=#{id} AND t.deleted=0 FOR UPDATE
     </select>
-    <select id="referenced" resultType="boolean">
+    <select id="referenced" resultType="boolean" flushCache="true" useCache="false">
         SELECT EXISTS(SELECT 1 FROM partner_archive a LEFT JOIN partner_factory f ON a.id=f.id
             WHERE a.deleted=0 AND (f.pay_company_id=#{id} OR JSON_CONTAINS(a.order_company_ids,CAST(#{id} AS JSON))
                 OR JSON_CONTAINS(a.order_company_ids,JSON_QUOTE(CAST(#{id} AS CHAR)))) FOR SHARE)
+            OR EXISTS(SELECT 1 FROM basic_warehouse WHERE company_id = #{id} AND deleted = 0 FOR SHARE)
     </select>
 </mapper>

@@ -222,7 +222,8 @@ public class MaterialItemController {
     @Operation(summary = "导出面料整档资料")
     public void exportExcel(@Valid @ModelAttribute MaterialItemQueryDTO query, HttpServletResponse response) throws IOException {
         var rows = importer.exportRows(query);
-        ExcelUtil.exportExcel(response, "面料档案.xlsx", "面料档案", MaterialItemExcelVO.class, rows);
+        // 明细组或来源缺权时，连同表头一起去掉货位。
+        ExcelUtil.exportExcel(response, "面料档案.xlsx", MaterialItemExcelVO.class, rows, importer.exportColumns());
     }
     /** 试算采购、工艺和辅助单位之间的数量。 */
     @GetMapping("/conversion-result")
