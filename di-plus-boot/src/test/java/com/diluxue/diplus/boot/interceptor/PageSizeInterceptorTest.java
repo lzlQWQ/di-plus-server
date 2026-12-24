@@ -6,6 +6,7 @@ import com.diluxue.diplus.base.common.domain.ResponseDTO;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.util.JsonUtil;
 import com.diluxue.diplus.base.common.util.PageUtil;
+import com.diluxue.diplus.base.module.support.audit.web.AuditRequestState;
 import com.diluxue.diplus.base.module.support.config.ConfigService;
 import com.diluxue.diplus.base.module.support.config.domain.PageSettings;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -34,10 +35,13 @@ class PageSizeInterceptorTest {
         HandlerMethod handler = new HandlerMethod(this, getClass().getMethod("page", PageParam.class));
         for (String value : List.of("0", "10", "501", "-1", "", "10.5", "1e2", "x")) {
             var req = new MockHttpServletRequest();
+            var state = new AuditRequestState("qa","127.0.0.1",null,false,"test",null,null,"instance");
+            req.setAttribute(AuditRequestState.ATTRIBUTE,state);
             req.addParameter("pageSize", value);
             var res = new MockHttpServletResponse();
             assertFalse(guard.preHandle(req, res, handler));
             assertEquals(403, res.getStatus());
+            assertEquals("403",state.getResponseCode());
             assertTrue(res.getContentAsString().contains("每页条数"));
         }
         var req = new MockHttpServletRequest();

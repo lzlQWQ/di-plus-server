@@ -4,6 +4,8 @@ import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
 import com.diluxue.diplus.base.common.util.JsonUtil;
+import com.diluxue.diplus.base.module.support.audit.web.AuditRequestState;
+import com.diluxue.diplus.base.module.support.audit.web.AuditResponseSummary;
 import com.diluxue.diplus.base.module.support.config.ConfigService;
 import com.diluxue.diplus.base.module.support.config.domain.PageSettings;
 import com.diluxue.diplus.boot.module.system.login.controller.admin.LoginController;
@@ -60,6 +62,10 @@ public class PageSizeInterceptor implements HandlerInterceptor {
         error.setOk(false);
         error.setCode(403);
         error.setMsg("每页条数不在系统允许范围内，请重新选择");
+        // 提前结束的请求不经过响应增强器，仍需登记与返回值一致的业务摘要。
+        if (request.getAttribute(AuditRequestState.ATTRIBUTE) instanceof AuditRequestState state) {
+            state.setResponseSummary(new AuditResponseSummary(false,error.getCode(),error.getMsg(),null,false));
+        }
         response.getWriter().write(json.toJson(error));
         return false;
     }
