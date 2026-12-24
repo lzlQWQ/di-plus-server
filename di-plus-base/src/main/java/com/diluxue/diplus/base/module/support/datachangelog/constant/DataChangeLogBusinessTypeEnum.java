@@ -52,6 +52,8 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
     /** 公司档案。 */
     BASIC_TRANSPORT(DataChangeLogBusinessTypeEnum.BASIC_TRANSPORT_VALUE, "运输方式档案"),
     BASIC_DELIVERY_ADDRESS(DataChangeLogBusinessTypeEnum.BASIC_DELIVERY_ADDRESS_VALUE, "送货地址档案"),
+    BASIC_DELIVERY_CATEGORY(DataChangeLogBusinessTypeEnum.BASIC_DELIVERY_CATEGORY_VALUE, "送货公司分类"),
+    BASIC_DELIVERY_COMPANY(DataChangeLogBusinessTypeEnum.BASIC_DELIVERY_COMPANY_VALUE, "送货公司档案"),
     BASIC_COMPANY(DataChangeLogBusinessTypeEnum.BASIC_COMPANY_VALUE, "公司档案"),
     /** 款号档案。 */
     PRODUCT_ITEM(DataChangeLogBusinessTypeEnum.PRODUCT_ITEM_VALUE, "款号档案"),
@@ -101,6 +103,8 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
     /** 公司档案审计稳定编码。 */
     public static final int BASIC_TRANSPORT_VALUE = 304;
     public static final int BASIC_DELIVERY_ADDRESS_VALUE = 305;
+    public static final int BASIC_DELIVERY_CATEGORY_VALUE = 306;
+    public static final int BASIC_DELIVERY_COMPANY_VALUE = 307;
     public static final int BASIC_COMPANY_VALUE = 303;
     /** 审计业务类型编码。 */
     private final Integer value;

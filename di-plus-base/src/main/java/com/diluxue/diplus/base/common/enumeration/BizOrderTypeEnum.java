@@ -27,6 +27,8 @@ public enum BizOrderTypeEnum {
 
     /** 品牌。 */
     BASIC_DELIVERY_ADDRESS("SD", "送货地址"),
+    BASIC_DELIVERY_CATEGORY("SC", "送货公司分类"),
+    BASIC_DELIVERY_COMPANY("SG", "送货公司"),
     BASIC_COMPANY("GS", "公司"),
     PRODUCT_BRAND("PP", "品牌"),
 

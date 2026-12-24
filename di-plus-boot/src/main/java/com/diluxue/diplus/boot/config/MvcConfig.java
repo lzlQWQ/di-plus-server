@@ -2,6 +2,8 @@ package com.diluxue.diplus.boot.config;
 
 import com.diluxue.diplus.boot.module.business.basic.transport.domain.vo.BasicTransportExcelVO;
 import com.diluxue.diplus.boot.module.business.basic.deliveryaddress.domain.vo.BasicDeliveryAddressExcelVO;
+import com.diluxue.diplus.boot.module.business.basic.deliverycategory.domain.vo.BasicDeliveryCategoryExcelVO;
+import com.diluxue.diplus.boot.module.business.basic.deliverycompany.domain.vo.BasicDeliveryCompanyExcelVO;
 import com.diluxue.diplus.boot.module.business.basic.company.domain.vo.BasicCompanyExcelVO;
 import com.diluxue.diplus.boot.module.business.basic.country.domain.vo.BasicCountryExcelVO;
 import com.diluxue.diplus.boot.module.business.basic.currency.domain.vo.BasicCurrencyExcelVO;
@@ -25,6 +27,8 @@ import com.diluxue.diplus.boot.module.business.basic.currency.domain.dto.BasicCu
 import com.diluxue.diplus.boot.module.business.basic.country.domain.dto.BasicCountryAddDTO;
 import com.diluxue.diplus.boot.module.business.basic.transport.domain.dto.BasicTransportAddDTO;
 import com.diluxue.diplus.boot.module.business.basic.deliveryaddress.domain.dto.BasicDeliveryAddressAddDTO;
+import com.diluxue.diplus.boot.module.business.basic.deliverycategory.domain.dto.BasicDeliveryCategoryAddDTO;
+import com.diluxue.diplus.boot.module.business.basic.deliverycompany.domain.dto.BasicDeliveryCompanyAddDTO;
 import com.diluxue.diplus.boot.module.business.basic.company.domain.dto.BasicCompanyAddDTO;
 import com.diluxue.diplus.boot.module.business.material.conversion.domain.dto.MaterialConversionAddDTO;
 import com.diluxue.diplus.boot.module.business.material.item.domain.dto.MaterialItemAddDTO;
@@ -68,6 +72,8 @@ import com.diluxue.diplus.boot.module.business.basic.currency.domain.dto.BasicCu
 import com.diluxue.diplus.boot.module.business.basic.country.domain.dto.BasicCountryUpdateDTO;
 import com.diluxue.diplus.boot.module.business.basic.transport.domain.dto.BasicTransportUpdateDTO;
 import com.diluxue.diplus.boot.module.business.basic.deliveryaddress.domain.dto.BasicDeliveryAddressUpdateDTO;
+import com.diluxue.diplus.boot.module.business.basic.deliverycategory.domain.dto.BasicDeliveryCategoryUpdateDTO;
+import com.diluxue.diplus.boot.module.business.basic.deliverycompany.domain.dto.BasicDeliveryCompanyUpdateDTO;
 import com.diluxue.diplus.boot.module.business.basic.company.domain.dto.BasicCompanyUpdateDTO;
 import com.diluxue.diplus.boot.module.business.material.conversion.domain.dto.MaterialConversionUpdateDTO;
 import com.diluxue.diplus.boot.module.business.material.item.domain.dto.MaterialItemUpdateDTO;
@@ -77,6 +83,8 @@ import com.diluxue.diplus.boot.module.business.basic.currency.domain.vo.BasicCur
 import com.diluxue.diplus.boot.module.business.basic.country.domain.vo.BasicCountryVO;
 import com.diluxue.diplus.boot.module.business.basic.transport.domain.vo.BasicTransportVO;
 import com.diluxue.diplus.boot.module.business.basic.deliveryaddress.domain.vo.BasicDeliveryAddressVO;
+import com.diluxue.diplus.boot.module.business.basic.deliverycategory.domain.vo.BasicDeliveryCategoryVO;
+import com.diluxue.diplus.boot.module.business.basic.deliverycompany.domain.vo.BasicDeliveryCompanyVO;
 import com.diluxue.diplus.boot.module.business.basic.company.domain.vo.BasicCompanyVO;
 import com.diluxue.diplus.boot.module.business.material.conversion.domain.vo.MaterialConversionVO;
 import com.diluxue.diplus.boot.module.business.material.item.domain.vo.MaterialItemVO;
@@ -176,9 +184,15 @@ public class MvcConfig implements WebMvcConfigurer {
                 BasicTransportVO.Creation.class,
                 BasicDeliveryAddressVO.class,
                 BasicDeliveryAddressVO.Creation.class,
+                BasicDeliveryCategoryVO.class,
+                BasicDeliveryCategoryVO.Creation.class,
+                BasicDeliveryCompanyVO.class,
+                BasicDeliveryCompanyVO.Creation.class,
                 BasicCompanyVO.class,
                 BasicTransportExcelVO.class,
                 BasicDeliveryAddressExcelVO.class,
+                BasicDeliveryCategoryExcelVO.class,
+                BasicDeliveryCompanyExcelVO.class,
                 BasicCompanyExcelVO.class,
                 MaterialConversionVO.class,
                 MaterialItemVO.class,
@@ -191,6 +205,8 @@ public class MvcConfig implements WebMvcConfigurer {
                 BasicCountryAddDTO.class,
                 BasicTransportAddDTO.class,
                 BasicDeliveryAddressAddDTO.class,
+                BasicDeliveryCategoryAddDTO.class,
+                BasicDeliveryCompanyAddDTO.class,
                 BasicCompanyAddDTO.class,
                 MaterialConversionAddDTO.class,
                 MaterialItemAddDTO.class,
@@ -200,6 +216,8 @@ public class MvcConfig implements WebMvcConfigurer {
                 BasicCountryUpdateDTO.class,
                 BasicTransportUpdateDTO.class,
                 BasicDeliveryAddressUpdateDTO.class,
+                BasicDeliveryCategoryUpdateDTO.class,
+                BasicDeliveryCompanyUpdateDTO.class,
                 BasicCompanyUpdateDTO.class,
                 MaterialConversionUpdateDTO.class,
                 MaterialItemUpdateDTO.class,
