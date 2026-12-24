@@ -40,6 +40,12 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
      */
     PARTNER_SUPPLIER(DataChangeLogBusinessTypeEnum.PARTNER_SUPPLIER_VALUE, "供应商档案"),
 
+    /** 币种档案。 */
+    BASIC_CURRENCY(DataChangeLogBusinessTypeEnum.BASIC_CURRENCY_VALUE, "币种档案"),
+    /** 国家地区档案。 */
+    BASIC_COUNTRY(DataChangeLogBusinessTypeEnum.BASIC_COUNTRY_VALUE, "国家地区档案"),
+    /** 公司档案。 */
+    BASIC_COMPANY(DataChangeLogBusinessTypeEnum.BASIC_COMPANY_VALUE, "公司档案"),
     /** 款号档案。 */
     PRODUCT_ITEM(DataChangeLogBusinessTypeEnum.PRODUCT_ITEM_VALUE, "款号档案"),
     /** 面辅料档案。 */
@@ -76,6 +82,12 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
     /** 面辅料档案审计稳定编码。 */
     public static final int MATERIAL_ITEM_VALUE = 201;
 
+    /** 币种档案审计稳定编码。 */
+    public static final int BASIC_CURRENCY_VALUE = 301;
+    /** 国家地区档案审计稳定编码。 */
+    public static final int BASIC_COUNTRY_VALUE = 302;
+    /** 公司档案审计稳定编码。 */
+    public static final int BASIC_COMPANY_VALUE = 303;
     /** 审计业务类型编码。 */
     private final Integer value;
 

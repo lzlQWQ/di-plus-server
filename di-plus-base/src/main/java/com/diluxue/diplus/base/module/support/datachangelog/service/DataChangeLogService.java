@@ -1,5 +1,6 @@
 package com.diluxue.diplus.base.module.support.datachangelog.service;
 
+import com.diluxue.diplus.base.module.support.datachangelog.domain.vo.DataChangeLogExcelVO;
 import com.baomidou.mybatisplus.extension.service.IService;
 import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.module.support.datachangelog.domain.dto.query.DataChangeLogQueryDTO;
@@ -23,5 +24,5 @@ public interface DataChangeLogService extends IService<DataChangeLogEntity> {
 
     DataChangeLogVO queryDetail(Long id, boolean includeRaw);
 
-    List<DataChangeLogVO> queryExport(DataChangeLogQueryDTO queryDTO);
+    List<DataChangeLogExcelVO> queryExport(DataChangeLogQueryDTO queryDTO);
 }

@@ -1,5 +1,9 @@
 package com.diluxue.diplus.base.module.support.datachangelog.service.impl;
 
+import com.diluxue.diplus.base.common.util.DateFormatterEnum;
+import com.diluxue.diplus.base.module.support.datachangelog.domain.vo.DataChangeLogExcelVO;
+import com.diluxue.diplus.base.common.auth.StpAdminUtil;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.module.support.datachangelog.aop.MaterialItemAuditAccess;
 import com.diluxue.diplus.base.module.support.datachangelog.aop.ProductItemAuditAccess;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
@@ -411,7 +415,7 @@ public class DataChangeLogServiceImpl extends ServiceImpl<DataChangeLogDao, Data
         boolean isolatedPartnerLog = entity != null
                 && (DataChangeLogBusinessTypeEnum.PARTNER_FACTORY.equalsValue(entity.getBusinessType())
                 || DataChangeLogBusinessTypeEnum.PARTNER_SUPPLIER.equalsValue(entity.getBusinessType()));
-        if (entity == null || isolatedPartnerLog) {
+        if (entity == null || isolatedPartnerLog || DataChangeLogQueryDTO.excludedBasicTypes().contains(entity.getBusinessType())) {
             // 不区分不存在与受隔离日志，避免通过错误码探测档案日志存在性
             BusinessException exception = new BusinessException(UserErrorCode.DATA_NOT_EXIST);
             log.error("数据变更日志 - 查询详情目标不存在或受业务隔离, id: {}", id, exception);
@@ -438,6 +442,7 @@ public class DataChangeLogServiceImpl extends ServiceImpl<DataChangeLogDao, Data
             materialItemAudit.filter(result);
             return result;
         }
+        if (filterBasic(result)) return result;
         if (!includeRaw) {
             result.setBeforeData(null);
             result.setAfterData(null);
@@ -482,7 +487,7 @@ public class DataChangeLogServiceImpl extends ServiceImpl<DataChangeLogDao, Data
      * @return 脱敏后的导出日志视图列表
      */
     @Override
-    public List<DataChangeLogVO> queryExport(DataChangeLogQueryDTO queryDTO) {
+    public List<DataChangeLogExcelVO> queryExport(DataChangeLogQueryDTO queryDTO) {
         fillDefaultDate(queryDTO);
         validateDateRange(queryDTO);
         PageUtil.validateHeaders(queryDTO);
@@ -494,7 +499,29 @@ public class DataChangeLogServiceImpl extends ServiceImpl<DataChangeLogDao, Data
             log.error("#数据变更日志 - #导出记录数超过上限, #size: {}", exportCount, exception);
             throw exception;
         }
-        return list;
+        // 只导出已通过行级过滤与字段清洗的基础列，避免复杂对象进入 Excel 转换器。
+        return list.stream().map(this::excelRow).toList();
+    }
+
+    /** 业务类型转中文，长整型编号转文本，日期沿用业务时区。 */
+    private DataChangeLogExcelVO excelRow(DataChangeLogVO row) {
+        var result = new DataChangeLogExcelVO();
+        var occurred = row.getOccurTime() == null ? row.getCreateTime() : row.getOccurTime();
+        if (occurred != null) result.setOccurred(DateUtil.format(occurred, DateFormatterEnum.YMD_HMS));
+        for (var type : DataChangeLogBusinessTypeEnum.values()) {
+            if (type.equalsValue(row.getBusinessType())) {
+                result.setBusiness(type.getDesc());
+                break;
+            }
+        }
+        if (row.getTargetDataId() != null && !DataChangeLogBusinessTypeEnum.USER_PROFILE.equalsValue(row.getBusinessType())) {
+            result.setTarget(row.getTargetDataId().toString());
+        }
+        result.setOperation(row.getOperation());
+        result.setSummary(row.getChangeSummary());
+        result.setOperator(row.getOperatorUserName());
+        result.setRequestId(row.getRequestId());
+        return result;
     }
 
     /**
@@ -514,6 +541,7 @@ public class DataChangeLogServiceImpl extends ServiceImpl<DataChangeLogDao, Data
             if (DataChangeLogBusinessTypeEnum.MATERIAL_ITEM.equalsValue(item.getBusinessType())) {
                 materialItemAudit.filter(item);
             }
+            filterBasic(item);
             item.setBeforeData(null);
             item.setAfterData(null);
         });
@@ -573,5 +601,38 @@ public class DataChangeLogServiceImpl extends ServiceImpl<DataChangeLogDao, Data
             log.error("#数据变更日志 - #查询日期范围非法, #dateRange: {}", dateRange, exception);
             throw exception;
         }
+    }
+
+    /** 依据当前字段授权过滤基础档案变更。原始快照和关联主键不能绕过来源权限。 */
+    private boolean filterBasic(DataChangeLogVO row) {
+        // 历史诊断日志可以没有业务类型，沿用原有脱敏路径。
+        if (row.getBusinessType() == null) return false;
+        String resource = DataChangeLogQueryDTO.BASIC_RESOURCES.get(row.getBusinessType());
+        if (resource == null) return false;
+        row.setBeforeData(null);
+        row.setAfterData(null);
+        row.setExtensionData(null);
+        row.setTargetDataName(null);
+        if (!StpAdminUtil.getLogic().hasPermission("support:dataChangeLog:detail")) {
+            row.setChangeDetail(null);
+            return true;
+        }
+        var detail = row.getChangeDetail();
+        if (detail == null || detail.getFields() == null) return true;
+        // 只投影已登记的可见业务字段，引用和印章只表明发生了变动。
+        var access = FieldAccess.current();
+        var visible = detail.getFields().stream()
+                // 人员由操作人姓名列承担，差异明细不显示人员主键。
+                .filter(field -> !"createBy".equals(field.getField()) && !"updateBy".equals(field.getField()))
+                .filter(field -> access.definition(resource, field.getField()) != null && access.canView(resource, field.getField()))
+                .toList();
+        for (var field : visible) {
+            if (field.getField().endsWith("Id")) {
+                field.setBefore(null);
+                field.setAfter("已变更");
+            }
+        }
+        detail.setFields(visible);
+        return true;
     }
 }

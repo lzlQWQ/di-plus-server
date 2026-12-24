@@ -1,5 +1,7 @@
 package com.diluxue.diplus.base.module.support.datachangelog.domain.dto.query;
 
+import com.diluxue.diplus.base.common.util.RequestUtil;
+import java.util.Map;
 import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.common.json.annotation.SerializeElementsAsString;
@@ -57,4 +59,20 @@ public class DataChangeLogQueryDTO extends PageParam {
 
     /** 查询结束日期（含当日结束前）。 */
     private LocalDate endDate;
+
+    /** 共享档案没有记录范围限制，查询权按来源菜单独立核实。 */
+    public static final Map<Integer, String> BASIC_RESOURCES = Map.ofEntries(
+            Map.entry(DataChangeLogBusinessTypeEnum.BASIC_CURRENCY_VALUE, "basicCurrency"),
+            Map.entry(DataChangeLogBusinessTypeEnum.BASIC_COUNTRY_VALUE, "basicCountry"),
+            Map.entry(DataChangeLogBusinessTypeEnum.BASIC_COMPANY_VALUE, "basicCompany"));
+
+    /** 在 SQL 统计和分页前排除无来源查询权的档案，不能由客户端指定。 */
+    public static List<Integer> excludedBasicTypes() {
+        var grants = RequestUtil.getUserPermission();
+        return BASIC_RESOURCES.entrySet().stream().filter(entry -> {
+            String module = entry.getValue().substring("basic".length()).toLowerCase(java.util.Locale.ROOT);
+            return grants == null || grants.getPermissionList() == null
+                    || !grants.getPermissionList().contains("basic:" + module + ":query");
+        }).map(Map.Entry::getKey).toList();
+    }
 }
