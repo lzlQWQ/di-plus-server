@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.config;
 
+import com.diluxue.diplus.boot.module.business.basic.transport.domain.vo.BasicTransportExcelVO;
 import com.diluxue.diplus.boot.module.business.basic.company.domain.vo.BasicCompanyExcelVO;
 import com.diluxue.diplus.boot.module.business.basic.country.domain.vo.BasicCountryExcelVO;
 import com.diluxue.diplus.boot.module.business.basic.currency.domain.vo.BasicCurrencyExcelVO;
@@ -21,6 +22,7 @@ import com.diluxue.diplus.boot.module.business.customer.domain.vo.CustomerTransl
 import com.diluxue.diplus.boot.module.business.material.category.domain.dto.MaterialCategoryAddDTO;
 import com.diluxue.diplus.boot.module.business.basic.currency.domain.dto.BasicCurrencyAddDTO;
 import com.diluxue.diplus.boot.module.business.basic.country.domain.dto.BasicCountryAddDTO;
+import com.diluxue.diplus.boot.module.business.basic.transport.domain.dto.BasicTransportAddDTO;
 import com.diluxue.diplus.boot.module.business.basic.company.domain.dto.BasicCompanyAddDTO;
 import com.diluxue.diplus.boot.module.business.material.conversion.domain.dto.MaterialConversionAddDTO;
 import com.diluxue.diplus.boot.module.business.material.item.domain.dto.MaterialItemAddDTO;
@@ -62,6 +64,7 @@ import com.diluxue.diplus.boot.module.business.product.brand.domain.dto.ProductB
 import com.diluxue.diplus.boot.module.business.material.category.domain.dto.MaterialCategoryUpdateDTO;
 import com.diluxue.diplus.boot.module.business.basic.currency.domain.dto.BasicCurrencyUpdateDTO;
 import com.diluxue.diplus.boot.module.business.basic.country.domain.dto.BasicCountryUpdateDTO;
+import com.diluxue.diplus.boot.module.business.basic.transport.domain.dto.BasicTransportUpdateDTO;
 import com.diluxue.diplus.boot.module.business.basic.company.domain.dto.BasicCompanyUpdateDTO;
 import com.diluxue.diplus.boot.module.business.material.conversion.domain.dto.MaterialConversionUpdateDTO;
 import com.diluxue.diplus.boot.module.business.material.item.domain.dto.MaterialItemUpdateDTO;
@@ -69,6 +72,7 @@ import com.diluxue.diplus.boot.module.business.product.brand.domain.dto.ProductB
 import com.diluxue.diplus.boot.module.business.material.category.domain.vo.MaterialCategoryVO;
 import com.diluxue.diplus.boot.module.business.basic.currency.domain.vo.BasicCurrencyVO;
 import com.diluxue.diplus.boot.module.business.basic.country.domain.vo.BasicCountryVO;
+import com.diluxue.diplus.boot.module.business.basic.transport.domain.vo.BasicTransportVO;
 import com.diluxue.diplus.boot.module.business.basic.company.domain.vo.BasicCompanyVO;
 import com.diluxue.diplus.boot.module.business.material.conversion.domain.vo.MaterialConversionVO;
 import com.diluxue.diplus.boot.module.business.material.item.domain.vo.MaterialItemVO;
@@ -164,7 +168,10 @@ public class MvcConfig implements WebMvcConfigurer {
                 BasicCurrencyExcelVO.class,
                 BasicCountryVO.class,
                 BasicCountryExcelVO.class,
+                BasicTransportVO.class,
+                BasicTransportVO.Creation.class,
                 BasicCompanyVO.class,
+                BasicTransportExcelVO.class,
                 BasicCompanyExcelVO.class,
                 MaterialConversionVO.class,
                 MaterialItemVO.class,
@@ -175,6 +182,7 @@ public class MvcConfig implements WebMvcConfigurer {
                 MaterialCategoryAddDTO.class,
                 BasicCurrencyAddDTO.class,
                 BasicCountryAddDTO.class,
+                BasicTransportAddDTO.class,
                 BasicCompanyAddDTO.class,
                 MaterialConversionAddDTO.class,
                 MaterialItemAddDTO.class,
@@ -182,6 +190,7 @@ public class MvcConfig implements WebMvcConfigurer {
                 MaterialCategoryUpdateDTO.class,
                 BasicCurrencyUpdateDTO.class,
                 BasicCountryUpdateDTO.class,
+                BasicTransportUpdateDTO.class,
                 BasicCompanyUpdateDTO.class,
                 MaterialConversionUpdateDTO.class,
                 MaterialItemUpdateDTO.class,
