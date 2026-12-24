@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.customer.domain.bo;
 
+import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
+import com.diluxue.diplus.base.common.json.annotation.SerializeElementsAsString;
 import lombok.Data;
 
 import java.math.BigDecimal;
@@ -25,6 +27,7 @@ public class CustomerPreparedBO {
     private boolean updateMode;
 
     /** 预检命中的目标客户主键 ID（仅更新行与多语言导入行非空）。 */
+    @SerializeAsString
     private Long targetId;
 
     /** 预检时读取到的目标客户乐观锁版本号（写入事务锁行后强校验一致）。 */
@@ -40,9 +43,11 @@ public class CustomerPreparedBO {
     private String shortName;
 
     /** 解析后的业务员用户 ID。 */
+    @SerializeAsString
     private Long salesmanUserId;
 
     /** 业务员对应的业务部门 ID（写入事务内锁用户后再次核验）。 */
+    @SerializeAsString
     private Long salesmanDepartmentId;
 
     /** 联系人姓名。 */
@@ -58,12 +63,14 @@ public class CustomerPreparedBO {
     private String address;
 
     /** 解析后的总公司客户 ID（写入事务内锁母公司行后再次复核资格）。 */
+    @SerializeAsString
     private Long parentCompanyId;
 
     /** 授信额度。 */
     private BigDecimal creditLimit;
 
     /** 解析后的有序品牌 ID 列表（写入事务内锁品牌行后再次复核范围与启用态）。 */
+    @SerializeElementsAsString
     private List<Long> brandIds;
 
     /** 客户等级字典项值。 */
