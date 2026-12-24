@@ -10,6 +10,9 @@ public class TradeOrderImportDTO {
     /** 分组号。 */
     @Size(max = 100)
     private String groupKey;
+    /** 申购类型，仅独立申购及补料可从文本导入。 */
+    @Size(max = 16)
+    private String requestType;
     /** 开单日期。 */
     @NotBlank
     @Size(max = 10)
@@ -18,8 +21,7 @@ public class TradeOrderImportDTO {
     @NotBlank
     @Size(max = 10)
     private String deliveryDate;
-    /** 供应商或客户名称。 */
-    @NotBlank
+    /** 申购单允许暂不指定建议供应商，其他单据仍由导入校验要求填写。 */
     @Size(max = 300)
     private String partyId;
     /** 外部单号。 */

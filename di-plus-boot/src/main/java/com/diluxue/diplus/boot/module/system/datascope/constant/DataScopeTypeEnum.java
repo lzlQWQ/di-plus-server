@@ -31,6 +31,9 @@ public enum DataScopeTypeEnum implements BaseEnum {
     FABRIC_PURCHASE(401, 401, "面料采购单", "按创建人和建档部门控制"),
     ACCESSORY_PURCHASE(402, 402, "辅料采购单", "按创建人和建档部门控制"),
     PRODUCTION_ORDER(403, 403, "生产订单", "按创建人和建档部门控制"),
+    /** 面料和辅料申购各自授权，子表继承单头。 */
+    FABRIC_REQUISITION(404, 404, "面料申购单", "按创建人和建档部门控制"),
+    ACCESSORY_REQUISITION(405, 405, "辅料申购单", "按创建人和建档部门控制"),
     MATERIAL_ITEM(201, 201, "面料档案", "面料按创建人和建档部门控制"),
     MATERIAL_ACCESSORY(202, 202, "辅料档案", "辅料按创建人和建档部门控制");
 

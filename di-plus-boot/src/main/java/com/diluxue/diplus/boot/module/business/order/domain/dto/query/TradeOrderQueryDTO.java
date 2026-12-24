@@ -32,13 +32,18 @@ import org.apache.commons.lang3.StringUtils;
  */
 @Data
 @EqualsAndHashCode(callSuper = true)
-@PageParam.Headers(resource = "fabricPurchase", value = {"orderNo", "status", "orderDate", "deliveryDate", "externalNo", "onlineOrderNo", "purchaseSeason", "purchaseWave",
+@PageParam.Headers(resource = "fabricPurchase", value = {"orderNo", "requestType", "status", "orderDate", "deliveryDate", "externalNo", "onlineOrderNo", "purchaseSeason", "purchaseWave",
         "orderClass", "plannedOfflineDate", "sizeUnit", "periodName", "paymentStages", "exFactoryDate", "shipDate", "extendedDate", "cycleDays", "difficulty", "priority", "wave", "totalQty", "totalAmount", "localAmount", "createTime", "updateTime"})
 public class TradeOrderQueryDTO extends PageParam {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @Size(max = 120)
     private String keyword;
     private String status;
+
+    /** 订单、独立或补料申购，非申购入口不得按此字段检索。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Size(max = 16)
+    private String requestType;
     /** 开单日期起。 */
     private LocalDate beginDate;
     /** 开单日期止。 */
@@ -87,6 +92,11 @@ public class TradeOrderQueryDTO extends PageParam {
             wrapper.ge(deliveryBeginDate != null, TradeOrderEntity::getDeliveryDate, deliveryBeginDate)
                     .le(deliveryEndDate != null, TradeOrderEntity::getDeliveryDate, deliveryEndDate);
         }
+        // 只允许按可见申购类型筛选，避免通过计数猜测类型。
+        if (StringUtils.isNotBlank(requestType)) {
+            require(OrderKind.current().requisition() && fields.canView("fabricPurchase", "requestType"));
+            wrapper.eq(TradeOrderEntity::getRequestType, requestType);
+        }
         if (partyId != null) {
             require(fields.canView("fabricPurchase","partyId"));
             wrapper.eq(TradeOrderEntity::getPartyId, partyId);
@@ -95,6 +105,7 @@ public class TradeOrderQueryDTO extends PageParam {
         var term = StringUtils.stripToNull(keyword);
         var columns = Map.<String, SFunction<TradeOrderEntity, ?>>ofEntries(
                 Map.entry("orderNo", TradeOrderEntity::getOrderNo),
+                Map.entry("requestType", TradeOrderEntity::getRequestType),
                 Map.entry("status", TradeOrderEntity::getStatus),
                 Map.entry("orderDate", TradeOrderEntity::getOrderDate),
                 Map.entry("deliveryDate", TradeOrderEntity::getDeliveryDate),

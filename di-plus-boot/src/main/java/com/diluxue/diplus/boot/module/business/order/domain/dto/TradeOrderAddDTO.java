@@ -18,6 +18,12 @@ import lombok.Data;
 @FieldResource(value = "fabricPurchaseCreate", purpose = FieldResource.Purpose.CREATE)
 public class TradeOrderAddDTO {
 
+    /** 申购类型，服务端按当前入口复核必填及订单关联。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 16)
+    private String requestType;
+
     /** 订单类别。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP)
@@ -63,8 +69,7 @@ public class TradeOrderAddDTO {
     /** 供应商或客户。 */
     @SerializeAsString
     @AuditField(policy = AuditFieldPolicy.IGNORE)
-    @FieldProperty(kind = FieldProperty.Kind.MAP, requiredOnCreate = true)
-    @NotNull
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
     @Positive
     private Long partyId;
 

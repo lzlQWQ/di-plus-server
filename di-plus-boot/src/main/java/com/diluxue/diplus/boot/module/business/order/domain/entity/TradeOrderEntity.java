@@ -21,6 +21,12 @@ import lombok.EqualsAndHashCode;
 @TableName(value = "trade_order", autoResultMap = true)
 public class TradeOrderEntity extends BaseEntity {
 
+    /** 申购区分订单需求、补料及独立申请，其他单据保持空值。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    @DataChangeLogFieldLabel("申购类型")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String requestType;
+
     /** 订单类别。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     @DataChangeLogFieldLabel("订单类别")

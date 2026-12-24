@@ -21,6 +21,12 @@ import lombok.Data;
 @FieldResource(value = "fabricPurchase", purpose = FieldResource.Purpose.OUTPUT, name = "面料采购单")
 public class TradeOrderVO implements UserService.ApprovedRow {
 
+    /** 仅申购单展示，区分订单需求、额外补料和独立申请。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "申购类型", editable = true, order = 185)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String requestType;
+
     /** 订单类别。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "订单类别", editable = true, order = 180)
@@ -694,6 +700,10 @@ public class TradeOrderVO implements UserService.ApprovedRow {
     /** 新建、复制及导入的独立写权限。 */
     @FieldResource(value = "fabricPurchaseCreate", name = "面料采购单·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class Creation {
+        /** 申购类型新增权独立于编辑。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "申购类型", editable = true, order = 185)
+        private Boolean requestType;
+
 
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "订单类别", editable = true, order = 180)
         private Boolean orderClass;

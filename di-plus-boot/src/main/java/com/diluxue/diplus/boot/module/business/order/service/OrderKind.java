@@ -14,6 +14,9 @@ import lombok.RequiredArgsConstructor;
 public enum OrderKind {
     FABRIC_PURCHASE("fabricPurchase", "面料采购单", DataScopeTypeEnum.FABRIC_PURCHASE, BizOrderTypeEnum.FABRIC_PURCHASE),
     ACCESSORY_PURCHASE("accessoryPurchase", "辅料采购单", DataScopeTypeEnum.ACCESSORY_PURCHASE, BizOrderTypeEnum.ACCESSORY_PURCHASE),
+    /** 申购复用物料明细，编号、授权及范围与对应采购单隔离。 */
+    FABRIC_REQUISITION("fabricRequisition", "面料申购单", DataScopeTypeEnum.FABRIC_REQUISITION, BizOrderTypeEnum.FABRIC_REQUISITION),
+    ACCESSORY_REQUISITION("accessoryRequisition", "辅料申购单", DataScopeTypeEnum.ACCESSORY_REQUISITION, BizOrderTypeEnum.ACCESSORY_REQUISITION),
     PRODUCTION_ORDER("productionOrder", "生产订单", DataScopeTypeEnum.PRODUCTION_ORDER, BizOrderTypeEnum.PRODUCTION_ORDER);
 
     public final String resource;
@@ -21,12 +24,25 @@ public enum OrderKind {
     public final DataScopeTypeEnum scope;
     public final BizOrderTypeEnum number;
 
+    /** 根据控制器绑定的类型 -> 确定是否走申购状态机。 */
+    public boolean requisition() {
+        return this == FABRIC_REQUISITION || this == ACCESSORY_REQUISITION;
+    }
+
+    /** 根据单据类型 -> 仅辅料采购和申购可用辅料档案。 */
+    public boolean accessory() {
+        return this == ACCESSORY_PURCHASE || this == ACCESSORY_REQUISITION;
+    }
+
     public static OrderKind current() {
         if (RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attrs
                 && attrs.getRequest().getAttribute(HandlerMapping.BEST_MATCHING_HANDLER_ATTRIBUTE) instanceof HandlerMethod handler) {
             Class<?> type = handler.getBeanType();
             if (FabricPurchaseController.class.isAssignableFrom(type)) return FABRIC_PURCHASE;
             if (AccessoryPurchaseController.class.isAssignableFrom(type)) return ACCESSORY_PURCHASE;
+            // 根据实际入口选择申购范围，客户端无法改写业务类别。
+            if (FabricRequisitionController.class.isAssignableFrom(type)) return FABRIC_REQUISITION;
+            if (AccessoryRequisitionController.class.isAssignableFrom(type)) return ACCESSORY_REQUISITION;
             if (ProductionOrderController.class.isAssignableFrom(type)) return PRODUCTION_ORDER;
         }
         return null;
