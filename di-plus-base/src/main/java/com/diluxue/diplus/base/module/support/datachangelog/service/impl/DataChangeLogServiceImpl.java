@@ -413,7 +413,8 @@ public class DataChangeLogServiceImpl extends ServiceImpl<DataChangeLogDao, Data
         DataChangeLogEntity entity = super.baseMapper.selectById(id);
         // 往来单位与客户档案日志受身份与字段权限隔离，禁止通过通用日志详情入口读取
         boolean isolatedBusinessLog = entity != null
-                && (DataChangeLogBusinessTypeEnum.PARTNER_FACTORY.equalsValue(entity.getBusinessType())
+                && (DataChangeLogBusinessTypeEnum.TRADE_ORDER.equalsValue(entity.getBusinessType())
+                || DataChangeLogBusinessTypeEnum.PARTNER_FACTORY.equalsValue(entity.getBusinessType())
                 || DataChangeLogBusinessTypeEnum.PARTNER_SUPPLIER.equalsValue(entity.getBusinessType())
                 || DataChangeLogBusinessTypeEnum.CUSTOMER_ARCHIVE.equalsValue(entity.getBusinessType()));
         if (entity == null || isolatedBusinessLog || DataChangeLogQueryDTO.excludedBasicTypes().contains(entity.getBusinessType())) {

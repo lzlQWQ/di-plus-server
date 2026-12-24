@@ -64,6 +64,9 @@ public class DataChangeLogQueryDTO extends PageParam {
     public static final Map<Integer, String> BASIC_RESOURCES = Map.ofEntries(
             Map.entry(DataChangeLogBusinessTypeEnum.BASIC_CURRENCY_VALUE, "basicCurrency"),
             Map.entry(DataChangeLogBusinessTypeEnum.BASIC_COUNTRY_VALUE, "basicCountry"),
+            Map.entry(DataChangeLogBusinessTypeEnum.BASIC_COVENANT_VALUE, "basicCovenant"),
+            Map.entry(DataChangeLogBusinessTypeEnum.BASIC_BANK_ACCOUNT_VALUE, "basicBankAccount"),
+            Map.entry(DataChangeLogBusinessTypeEnum.PRODUCT_STANDARD_VALUE, "productStandard"),
             Map.entry(DataChangeLogBusinessTypeEnum.BASIC_TRANSPORT_VALUE, "basicTransport"),
             Map.entry(DataChangeLogBusinessTypeEnum.BASIC_DELIVERY_ADDRESS_VALUE, "basicDeliveryAddress"),
             Map.entry(DataChangeLogBusinessTypeEnum.BASIC_DELIVERY_CATEGORY_VALUE, "basicDeliveryCategory"),
@@ -82,6 +85,10 @@ public class DataChangeLogQueryDTO extends PageParam {
                         || !grants.getPermissionList().contains("partner:supplier:query")
                         || !fields.canView("partnerSupplier", "name")
                         || !fields.canView("partnerSupplierAddress", "supplierId");
+            }
+            if ("productStandard".equals(entry.getValue())) {
+                return grants == null || grants.getPermissionList() == null
+                        || !grants.getPermissionList().contains("product:standard:query");
             }
             String module = entry.getValue().substring("basic".length()).toLowerCase(java.util.Locale.ROOT);
             return grants == null || grants.getPermissionList() == null

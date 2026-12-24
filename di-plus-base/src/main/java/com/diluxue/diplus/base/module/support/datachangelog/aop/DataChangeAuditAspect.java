@@ -106,10 +106,12 @@ public class DataChangeAuditAspect {
         if (context == null) {
             context = AuditContext.builder().requestId(UUID.randomUUID().toString()).build();
         }
-        String changeSummary = annotation.operation() + "，变更字段 " + fields.size() + " 个";
+        String label = evaluateText(joinPoint, annotation.operationExpression(), result);
+        String operation = label == null || label.isBlank() ? annotation.operation() : label;
+        String changeSummary = operation + "，变更字段 " + fields.size() + " 个";
         DataChangeAuditEventCommand event = new DataChangeAuditEventCommand(context, targetDataId,
                 annotation.businessType(), annotation.action().getValue(), AuditChangeSourceTypeEnum.HUMAN.getValue(),
-                targetName, annotation.operation(), null, null, null, null, changeSummary, fields,
+                targetName, operation, null, null, null, null, changeSummary, fields,
                 storedSnapshot(beforeData), storedSnapshot(afterData), null);
         publishAfterCommit(event);
         return result;

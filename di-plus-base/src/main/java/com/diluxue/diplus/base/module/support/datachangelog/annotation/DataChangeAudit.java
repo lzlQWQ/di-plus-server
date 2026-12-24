@@ -37,4 +37,7 @@ public @interface DataChangeAudit {
 
     /** 业务操作名称。 */
     String operation() default "";
+
+    /** 仅解析注解中固定的服务端表达式，结果为空时使用静态操作名。 */
+    String operationExpression() default "";
 }

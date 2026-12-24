@@ -50,6 +50,9 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
     /** 国家地区档案。 */
     BASIC_COUNTRY(DataChangeLogBusinessTypeEnum.BASIC_COUNTRY_VALUE, "国家地区档案"),
     /** 公司档案。 */
+    BASIC_COVENANT(DataChangeLogBusinessTypeEnum.BASIC_COVENANT_VALUE, "合同条款"),
+    BASIC_BANK_ACCOUNT(DataChangeLogBusinessTypeEnum.BASIC_BANK_ACCOUNT_VALUE, "银行账号"),
+    PRODUCT_STANDARD(DataChangeLogBusinessTypeEnum.PRODUCT_STANDARD_VALUE, "执行标准"),
     BASIC_TRANSPORT(DataChangeLogBusinessTypeEnum.BASIC_TRANSPORT_VALUE, "运输方式档案"),
     BASIC_DELIVERY_ADDRESS(DataChangeLogBusinessTypeEnum.BASIC_DELIVERY_ADDRESS_VALUE, "送货地址档案"),
     BASIC_DELIVERY_CATEGORY(DataChangeLogBusinessTypeEnum.BASIC_DELIVERY_CATEGORY_VALUE, "送货公司分类"),
@@ -59,6 +62,7 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
     /** 款号档案。 */
     PRODUCT_ITEM(DataChangeLogBusinessTypeEnum.PRODUCT_ITEM_VALUE, "款号档案"),
     /** 面辅料档案。 */
+    TRADE_ORDER(DataChangeLogBusinessTypeEnum.TRADE_ORDER_VALUE, "采购与生产单据"),
     MATERIAL_ITEM(DataChangeLogBusinessTypeEnum.MATERIAL_ITEM_VALUE, "面辅料档案");
 
     /**
@@ -95,6 +99,7 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
     public static final int PRODUCT_ITEM_VALUE = 101;
 
     /** 面辅料档案审计稳定编码。 */
+    public static final int TRADE_ORDER_VALUE = 401;
     public static final int MATERIAL_ITEM_VALUE = 201;
 
     /** 币种档案审计稳定编码。 */
@@ -102,6 +107,9 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
     /** 国家地区档案审计稳定编码。 */
     public static final int BASIC_COUNTRY_VALUE = 302;
     /** 公司档案审计稳定编码。 */
+    public static final int BASIC_COVENANT_VALUE = 309;
+    public static final int BASIC_BANK_ACCOUNT_VALUE = 310;
+    public static final int PRODUCT_STANDARD_VALUE = 311;
     public static final int BASIC_TRANSPORT_VALUE = 304;
     public static final int BASIC_DELIVERY_ADDRESS_VALUE = 305;
     public static final int BASIC_DELIVERY_CATEGORY_VALUE = 306;
