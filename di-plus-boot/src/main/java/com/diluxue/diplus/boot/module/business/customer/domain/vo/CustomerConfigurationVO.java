@@ -24,7 +24,7 @@ public class CustomerConfigurationVO {
     @Schema(description = "是否启用多语言")
     private Boolean useIntl;
 
-    /** 普通 24 列 Excel 导入是否开启。 */
+    /** 普通 26 列 Excel 导入是否开启。 */
     @Schema(description = "是否开启普通导入")
     private Boolean importEnabled;
 
@@ -32,15 +32,15 @@ public class CustomerConfigurationVO {
     @Schema(description = "是否开启多语言导入导出")
     private Boolean translationImportEnabled;
 
-    /** 普通 24 列导入模板版本号。 */
+    /** 普通 26 列导入模板版本号。 */
     @Schema(description = "普通导入模板版本号")
     private String importTemplateVersion;
 
-    /** 普通 24 列导入模板固定列标题有序列表。 */
+    /** 普通 26 列导入模板固定列标题有序列表。 */
     @Schema(description = "普通导入模板列标题列表")
     private List<String> importColumns;
 
-    /** 普通 24 列导入模板必填列标题列表。 */
+    /** 普通 26 列导入模板必填列标题列表。 */
     @Schema(description = "普通导入模板必填列标题列表")
     private List<String> importRequiredColumns;
 

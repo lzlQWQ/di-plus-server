@@ -22,6 +22,8 @@
         <result column="parent_company_id" property="parentCompanyId"/>
         <result column="country_id" property="countryId"/>
         <result column="default_currency_id" property="defaultCurrencyId"/>
+        <result column="warehouse_id" property="warehouseId"/>
+        <result column="voucher_subject_id" property="voucherSubjectId"/>
         <result column="delay_days" property="delayDays"/>
         <result column="salesman_user_id" property="salesmanUserId"/>
         <result column="salesman_department_id" property="salesmanDepartmentId"/>
@@ -122,6 +124,8 @@
         <result column="parent_company_id" property="parentCompanyId"/>
         <result column="country_id" property="countryId"/>
         <result column="default_currency_id" property="defaultCurrencyId"/>
+        <result column="warehouse_id" property="warehouseId"/>
+        <result column="voucher_subject_id" property="voucherSubjectId"/>
         <result column="delay_days" property="delayDays"/>
         <result column="salesman_user_id" property="salesmanUserId"/>
         <result column="salesman_department_id" property="salesmanDepartmentId"/>
@@ -221,6 +225,8 @@
         c.parent_company_id,
         c.country_id,
         c.default_currency_id,
+        c.warehouse_id,
+        c.voucher_subject_id,
         c.delay_days,
         c.salesman_user_id,
         c.salesman_department_id,
@@ -504,6 +510,24 @@
                               AND CONCAT(r.code, ' · ', r.name) LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
                         )
                     </when>
+                    <when test="filter.field == 'warehouseName'">
+                        AND EXISTS (
+                            SELECT 1
+                            FROM supply_record r
+                            WHERE r.kind='Warehouse' AND r.id = c.warehouse_id
+                              AND r.deleted = 0
+                              AND CONCAT(r.number, ' · ', r.name) LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                        )
+                    </when>
+                    <when test="filter.field == 'voucherSubjectName'">
+                        AND EXISTS (
+                            SELECT 1
+                            FROM supply_record r
+                            WHERE r.kind='Subject' AND r.id = c.voucher_subject_id
+                              AND r.deleted = 0
+                              AND CONCAT(r.number, ' · ', r.name) LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                        )
+                    </when>
                     <when test="filter.field == 'countryName'">
                         AND EXISTS (
                             SELECT 1
@@ -567,6 +591,12 @@
                 </when>
                 <when test="query.headerSort.field == 'defaultCurrencyName'">
                     (SELECT CONCAT(r.code, ' · ', r.name) FROM basic_currency r WHERE r.id = c.default_currency_id AND r.deleted = 0) <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'warehouseName'">
+                    (SELECT CONCAT(r.number, ' · ', r.name) FROM supply_record r WHERE r.kind='Warehouse' AND r.id = c.warehouse_id AND r.deleted = 0) <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'voucherSubjectName'">
+                    (SELECT CONCAT(r.number, ' · ', r.name) FROM supply_record r WHERE r.kind='Subject' AND r.id = c.voucher_subject_id AND r.deleted = 0) <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
                 </when>
                 <when test="query.headerSort.field == 'countryName'">
                     (SELECT r.name FROM basic_country r WHERE r.id = c.country_id AND r.deleted = 0) <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,

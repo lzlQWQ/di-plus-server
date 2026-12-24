@@ -126,4 +126,10 @@ public class CustomerPreparedBO {
 
     @SerializeAsString
     private Long defaultCurrencyId;
+
+    @SerializeAsString
+    private Long warehouseId;
+
+    @SerializeAsString
+    private Long voucherSubjectId;
 }

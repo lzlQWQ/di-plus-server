@@ -584,4 +584,20 @@ public class CustomerArchiveUpdateDTO {
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     @Positive(groups = FieldAccess.Update.class, message = "默认币种 ID 必须为正数")
     private Long defaultCurrencyId;
+
+    @Schema(description = "默认仓库")
+    @SerializeAsString
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Positive(groups = FieldAccess.Update.class, message = "默认仓库 ID 必须为正数")
+    private Long warehouseId;
+
+    @Schema(description = "凭证科目")
+    @SerializeAsString
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Positive(groups = FieldAccess.Update.class, message = "凭证科目 ID 必须为正数")
+    private Long voucherSubjectId;
+
+    @Schema(description = "显式创建并绑定客户成品仓")
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    private Boolean createWarehouse;
 }

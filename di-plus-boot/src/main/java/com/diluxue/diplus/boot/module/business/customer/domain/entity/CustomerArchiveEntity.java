@@ -122,7 +122,8 @@ public class CustomerArchiveEntity extends BaseEntity {
     @DataChangeLogFieldLabel("所属业务团队ID")
     private Long teamDepartmentId;
 
-    /** 默认仓库 ID（因依赖仓库档案暂缓预留，本期不开放读写与权限注册）。 */
+    /** 默认仓库。 */
+    @DataChangeLogFieldLabel("默认仓库")
     @SerializeAsString
     private Long warehouseId;
 
@@ -131,7 +132,8 @@ public class CustomerArchiveEntity extends BaseEntity {
     @SerializeAsString
     private Long countryId;
 
-    /** 凭证科目 ID（因依赖凭证科目档案暂缓预留，本期不开放读写与权限注册）。 */
+    /** 凭证科目。 */
+    @DataChangeLogFieldLabel("凭证科目")
     @SerializeAsString
     private Long voucherSubjectId;
 

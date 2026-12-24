@@ -93,23 +93,23 @@ class CustomerFieldContractTest {
     }
 
     /**
-     * 验证 6 个客户受控模型全部已注册，92 项目录分类准确且不包含任何暂缓外键列。
+     * 验证 6 个客户受控模型全部已注册，95 项目录分类准确。
      *
-     * <p>执行流程：步骤一 -> 过滤 customer 资源目录并校验总数 90（73 可改 + 17 只读） ->
-     * 步骤二 -> 核对 17 项只读字段与 2 个暂缓外键列绝对不存在。</p>
+     * <p>执行流程：步骤一 -> 过滤 customer 资源目录并校验总数 95（78 可改 + 17 只读） ->
+     * 步骤二 -> 核对 17 项只读字段与四项来源字段。</p>
      */
     @Test
-    void registersSixControlledModelsWithExactNinetyFieldsAndExcludesDeferredColumns() {
+    void registersSixControlledModelsWithAllFourReferences() {
         List<FieldAccess.Definition> customerCatalog = fieldAccess.catalog().stream()
                 .filter(item -> CustomerStatusEnum.RESOURCE_CUSTOMER.equals(item.resourceCode()))
                 .toList();
-        assertEquals(92, customerCatalog.size());
+        assertEquals(95, customerCatalog.size());
 
         Map<String, FieldAccess.Definition> byCode = customerCatalog.stream()
                 .collect(Collectors.toMap(FieldAccess.Definition::fieldCode, item -> item));
         long editableCount = customerCatalog.stream().filter(FieldAccess.Definition::editable).count();
         long readOnlyCount = customerCatalog.stream().filter(item -> !item.editable()).count();
-        assertEquals(75, editableCount);
+        assertEquals(78, editableCount);
         assertEquals(17, readOnlyCount);
 
         // 校验全部 17 项仅可授予查看的只读字段
@@ -126,25 +126,25 @@ class CustomerFieldContractTest {
             assertFalse(def.editable(), "字段应为只读：" + code);
         }
 
-        // 绝对排除 2 个暂缓列及 autoCode 独立定义
-        assertNull(byCode.get("warehouseId"));
+        // 核对四个来源字段和自动编码
+        assertTrue(byCode.get("warehouseId").editable());
         assertTrue(byCode.get("countryId").editable());
-        assertNull(byCode.get("voucherSubjectId"));
+        assertTrue(byCode.get("voucherSubjectId").editable());
         assertTrue(byCode.get("defaultCurrencyId").editable());
-        assertEquals(Set.of("defaultCurrencyId", "countryId"), fieldAccess.catalog().stream()
+        assertEquals(Set.of("defaultCurrencyId", "countryId","warehouseId","voucherSubjectId","createWarehouse"), fieldAccess.catalog().stream()
                 .filter(d -> "customerCreate".equals(d.resourceCode()) && d.editable())
                 .map(FieldAccess.Definition::fieldCode).collect(Collectors.toSet()));
         assertNull(byCode.get("autoCode"));
     }
 
     /**
-     * 验证 24 列普通导入 DTO 属性名顺序与技术方案契约表逐一完全一致（含 parentCompanyName、brandNames）。
+     * 验证 26 列普通导入 DTO 属性名顺序与技术方案契约表逐一完全一致（含 parentCompanyName、brandNames）。
      *
      * <p>执行流程：步骤一 -> 通过反射按声明顺序读取 CustomerImportDTO 全部实例字段名 ->
-     * 步骤二 -> 与契约表固定 24 列属性名列表逐位断言相等。</p>
+     * 步骤二 -> 与契约表固定 26 列属性名列表逐位断言相等。</p>
      */
     @Test
-    void matchesTwentyTwoImportColumnFieldNamesWithContract() {
+    void matchesTwentySixImportColumnFieldNamesWithContract() {
         List<String> actualFields = Arrays.stream(CustomerImportDTO.class.getDeclaredFields())
                 .filter(f -> !Modifier.isStatic(f.getModifiers()))
                 .map(Field::getName)
@@ -154,9 +154,9 @@ class CustomerFieldContractTest {
                 "delayDays", "contactPhone", "address", "parentCompanyName", "creditLimit",
                 "brandNames", "customerGrade", "payType", "email", "englishAddress",
                 "remark", "taxRate", "fabricWasteRate", "accessoryWasteRate", "receivableRate",
-                "receivableDays", "isSubGenMps", "countryName", "defaultCurrencyName"
+                "receivableDays", "isSubGenMps", "countryName", "defaultCurrencyName", "warehouseName", "voucherSubjectName"
         );
-        assertEquals(24, actualFields.size());
+        assertEquals(26, actualFields.size());
         assertEquals(expectedFields, actualFields);
     }
 
@@ -318,7 +318,7 @@ class CustomerFieldContractTest {
         // 4. 编辑提交未知或暂缓字段返回 30001
         mockMvc.perform(put("/test/customer")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"id\":\"1001\",\"version\":1,\"warehouseId\":\"88\"}"))
+                        .content("{\"id\":\"1001\",\"version\":1,\"unknownWarehouseId\":\"88\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(UserErrorCode.PARAM_ERROR.getCode()));
     }
@@ -454,5 +454,12 @@ class CustomerFieldContractTest {
             capturedUpdate.set(dto);
             return ResponseDTO.ok();
         }
+    }
+
+    @Test
+    void customerImportConfigurationMatchesTheExtendedTemplate() {
+        var columns = com.diluxue.diplus.boot.module.business.customer.service.impl.CustomerArchiveServiceImpl.IMPORT_COLUMNS;
+        assertEquals(26, columns.size());
+        assertEquals(List.of("所属国家地区","默认币种","默认仓库","凭证科目"), columns.subList(22,26));
     }
 }

@@ -7,9 +7,9 @@ import jakarta.validation.constraints.Size;
 import lombok.Data;
 
 /**
- * 客户档案普通 24 列 Excel 导入原始字符串输入模型。
+ * 客户档案普通 26 列 Excel 导入原始字符串输入模型。
  *
- * <p>严格对齐固定 24 列表头顺序（尾部两列在旧模板中可省略），所有列均保留文本原文由
+ * <p>严格对齐固定 26 列表头顺序（旧模板允许缺最后两列或四列），所有列均保留文本原文由
  * {@code CustomerArchiveImporter} 执行整批无写入校验与错误汇总。</p>
  *
  * @author lzl
@@ -114,7 +114,7 @@ public class CustomerImportDTO {
     @Size(max = 32, message = "预收天数长度不合法")
     private String receivableDays;
 
-    /** 第 24 列：按子款生成制单（是/否）。 */
+    /** 第 26 列：按子款生成制单（是/否）。 */
     @Size(max = 16, message = "按子款生成制单长度不合法")
     private String isSubGenMps;
 
@@ -123,4 +123,10 @@ public class CustomerImportDTO {
 
     @Size(max = 200, message = "默认币种最多 200 字符")
     private String defaultCurrencyName;
+
+    @Size(max = 200, message = "默认仓库最多 200 字符")
+    private String warehouseName;
+
+    @Size(max = 200, message = "凭证科目最多 200 字符")
+    private String voucherSubjectName;
 }

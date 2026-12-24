@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.customer;
 
+import com.diluxue.diplus.boot.module.business.supply.service.SupplyReferences;
+
 import com.diluxue.diplus.boot.module.business.basic.country.service.BasicCountryService;
 import com.diluxue.diplus.boot.module.business.basic.currency.service.BasicCurrencyService;
 
@@ -129,7 +131,7 @@ import static org.mockito.Mockito.when;
  *
  * <p>覆盖自动发号 CU 锁码、手填前导零保留、历史全称不变、母子公司防成环与并发取消母公司拒绝、
  * 业务员 USER 范围与部门受控解析、品牌 PRODUCT_BRAND 范围与删除引用拦截、私有图片鉴权与 FileController 联动、
- * 启停/两级审核二次鉴权与已审锁定、列表上下移最小连续行段保护、24 列普通导入与 6 列多语言导入并发版本校验、
+ * 启停/两级审核二次鉴权与已审锁定、列表上下移最小连续行段保护、26 列普通导入与 6 列多语言导入并发版本校验、
  * B02 加工厂四分支协同以及变更日志隔离。</p>
  *
  * @author lzl
@@ -228,7 +230,7 @@ class CustomerArchiveTest {
                 fieldAccess,
                 dataScopeResolver,
                 dataScopeOperations,
-                auditEventPublisher, mock(BasicCountryService.class), mock(BasicCurrencyService.class)
+                auditEventPublisher, mock(BasicCountryService.class), mock(BasicCurrencyService.class), mock(SupplyReferences.class)
         );
         ReflectionTestUtils.setField(service, "baseMapper", customerArchiveDao);
         ReflectionTestUtils.setField(service, "entityClass", CustomerArchiveEntity.class);
@@ -237,7 +239,7 @@ class CustomerArchiveTest {
         Validator validator = Validation.buildDefaultValidatorFactory().getValidator();
         archiveImporter = new CustomerArchiveImporter(
                 validator, service, customerArchiveDao, userDao, productBrandDao, dictDao, dictDataDao,
-                dataScopeOperations, fieldAccess, mock(BasicCountryService.class), mock(BasicCurrencyService.class));
+                dataScopeOperations, fieldAccess, mock(BasicCountryService.class), mock(BasicCurrencyService.class), mock(SupplyReferences.class));
         translationImporter = new CustomerTranslationImporter(
                 validator, service, customerArchiveDao, fieldAccess);
 
@@ -670,7 +672,7 @@ class CustomerArchiveTest {
     }
 
     /**
-     * 验证 24 列普通导入与 6 列多语言导入：批内与跨行名称互换拒绝、预检版本失配回滚、空码批量发号、多语言开关门禁。
+     * 验证 26 列普通导入与 6 列多语言导入：批内与跨行名称互换拒绝、预检版本失配回滚、空码批量发号、多语言开关门禁。
      *
      * <p>执行流程：步骤一 -> 跨行名称互换在预检阶段即报错不调用保存 ->
      * 步骤二 -> 空码新增在 saveImported 事务内批量调用 generateOrderNos，且更新行预检版本失配抛 AUTHORIZATION_CONFLICT ->

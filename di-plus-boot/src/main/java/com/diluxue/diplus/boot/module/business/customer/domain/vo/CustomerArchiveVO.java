@@ -691,6 +691,25 @@ public class CustomerArchiveVO implements UserService.AuditRow {
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "defaultCurrencyId")
     private String defaultCurrencyName;
 
+    @SerializeAsString
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "默认仓库", editable = true, order = 93)
+    private Long warehouseId;
+
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "warehouseId")
+    private String warehouseName;
+
+    @SerializeAsString
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "凭证科目", editable = true, order = 94)
+    private Long voucherSubjectId;
+
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "voucherSubjectId")
+    private String voucherSubjectName;
+
+    /** 仅作为本次保存的建仓指令，读取时不反推操作意愿。 */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "自动创建成品仓", editable = true, order = 95)
+    private Boolean createWarehouse;
+
     /** 仅用于新增关联字段授权，详情和修改沿用客户档案字段目录。 */
     @FieldResource(value = "customerCreate", name = "客户档案·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class CreateFields {
@@ -698,5 +717,11 @@ public class CustomerArchiveVO implements UserService.AuditRow {
         private Boolean countryId;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "默认币种", editable = true, order = 2)
         private Boolean defaultCurrencyId;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "默认仓库", editable = true, order = 3)
+        private Boolean warehouseId;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "凭证科目", editable = true, order = 4)
+        private Boolean voucherSubjectId;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "自动创建成品仓", editable = true, order = 5)
+        private Boolean createWarehouse;
     }
 }

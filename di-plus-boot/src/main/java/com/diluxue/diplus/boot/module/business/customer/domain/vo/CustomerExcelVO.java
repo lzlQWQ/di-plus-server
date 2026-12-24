@@ -253,4 +253,12 @@ public class CustomerExcelVO {
     @ExcelProperty(value = "默认币种", index = 46)
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "defaultCurrencyId")
     private String defaultCurrencyName;
+
+    @ExcelProperty(value = "默认仓库", index = 47)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "warehouseId")
+    private String warehouseName;
+
+    @ExcelProperty(value = "凭证科目", index = 48)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "voucherSubjectId")
+    private String voucherSubjectName;
 }
