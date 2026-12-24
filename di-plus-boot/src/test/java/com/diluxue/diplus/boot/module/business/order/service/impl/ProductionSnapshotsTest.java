@@ -1,0 +1,192 @@
+package com.diluxue.diplus.boot.module.business.order.service.impl;
+
+import com.diluxue.diplus.base.common.domain.UserPermission;
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.config.MvcConfig;
+import com.diluxue.diplus.boot.module.business.order.dao.*;
+import com.diluxue.diplus.boot.module.business.order.domain.dto.*;
+import com.diluxue.diplus.boot.module.business.order.domain.entity.*;
+import com.diluxue.diplus.boot.module.business.order.domain.vo.TradeOrderVO;
+import com.diluxue.diplus.boot.module.business.order.service.OrderReferences;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductTechDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemVO;
+import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemService;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.validation.Validation;
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+/** 生产订单附表的权限、行归属、旧单、档案带入及编辑回归。 */
+class ProductionSnapshotsTest {
+
+    /** 清理当前线程的权限及提交字段记录。 */
+    @AfterEach
+    void clear() {
+        RequestUtil.remove();
+    }
+
+    /** 主表组和每个可写业务字段分别定义新增、修改，版本和来源编码只读。 */
+    @Test
+    void registersAllFourGroups() {
+        var fields = MvcConfig.fieldAccess();
+        for (String suffix : List.of("", "Create")) {
+            for (String group : List.of("productionBom", "measurements", "ratioPlans", "milestones"))
+                assertTrue(fields.definition("productionOrder" + suffix, group).editable());
+            assertTrue(fields.definition("productionOrderBom" + suffix, "price").editable());
+            assertTrue(fields.definition("productionOrderMeasurement" + suffix, "value").editable());
+            assertTrue(fields.definition("productionOrderRatioPlan" + suffix, "packCount").editable());
+            assertTrue(fields.definition("productionOrderMilestone" + suffix, "plannedDate").editable());
+        }
+        assertFalse(fields.definition("productionOrderBom", "sourceVersion").editable());
+        assertNull(fields.definition("productionOrderBomCreate", "sourceVersion"));
+    }
+
+    /** 一次请求录入四组子表，只有新增权生效，禁止误用修改权或客户端写回来源快照。 */
+    @Test
+    void decodeAndCreateAllGroups() throws Exception {
+        var form = new ObjectMapper().findAndRegisterModules().readValue("""
+                {
+                  "productionBom":[{"itemId":"7","materialId":"8","quantity":"0.00000001","price":"25","unitName":"米"}],
+                  "measurements":[{"itemId":"7","position":"袖长","value":"55.2","tolerance":"0.5"}],
+                  "ratioPlans":[{"itemId":"7","planName":"首单","sizeName":"S","ratio":"3","packCount":8}],
+                  "milestones":[{"nodeName":"开裁","plannedDate":"2027-02-13","remark":"仅修改可写"}]
+                }
+                """, TradeOrderAddDTO.class);
+        var fields = mock(FieldAccess.class);
+        when(fields.canEdit(anyString(), anyString())).thenReturn(true);
+        when(fields.canEdit("productionOrderBomCreate", "price")).thenReturn(false);
+        when(fields.canEdit("productionOrderMilestoneCreate", "remark")).thenReturn(false);
+        var section = new ProductionSnapshots(fields, null, null, null, null, null, null, null, null);
+        var order = new TradeOrderEntity();
+        section.create(order, form, true);
+        var material = order.getProductionBom().getFirst();
+        assertEquals(7L, material.getItemId());
+        assertEquals(8L, material.getMaterialId());
+        assertEquals(new BigDecimal("0.00000001"), material.getQuantity());
+        assertEquals("米", material.getUnitName());
+        assertNull(material.getPrice());
+        assertNull(material.getSourceVersion());
+        assertEquals(new BigDecimal("55.2"), order.getMeasurements().getFirst().getValue());
+        assertEquals(8, order.getRatioPlans().getFirst().getPackCount());
+        assertEquals("2027-02-13", order.getMilestones().getFirst().getPlannedDate().toString());
+        assertNull(order.getMilestones().getFirst().getRemark());
+        for (var group : List.of("productionBom", "measurements", "ratioPlans", "milestones"))
+            verify(fields).requireEdit("fabricPurchaseCreate", group);
+    }
+
+    /** 显式清空、未提交、越权修改、非法主键和删行的语义不同。 */
+    @Test
+    void mergePreservesPrivateColumnsAndRejectsForeignLines() throws Exception {
+        var permissions = new UserPermission();
+        permissions.setFieldPermissions(List.of(
+                new UserPermission.FieldGrant("productionOrderBom", "price", true, false),
+                new UserPermission.FieldGrant("productionOrderBom", "remark", true, true),
+                new UserPermission.FieldGrant("productionOrderBomCreate", "materialId", true, true)));
+        RequestUtil.setPermissionSource(() -> permissions);
+        var source = new ProductionBomEntity();
+        source.setId(8L);
+        source.setPrice(BigDecimal.TEN);
+        source.setQuantity(BigDecimal.ONE);
+        source.setRemark("旧值");
+        source.setSourceVersion(9);
+        var input = new ObjectMapper().readValue("""
+                {"id":"8","price":"123","remark":null}
+                """, ProductionBomUpdateDTO.class);
+        try (var factory = Validation.buildDefaultValidatorFactory()) {
+            var fields = MvcConfig.fieldAccess();
+            fields.setValidator(factory.getValidator());
+            var group = new ProductionSection<>(mock(ProductionBomDao.class), fields, "productionBom",
+                    "productionOrderBom", "quantity", ProductionBomEntity.class, ProductionBomUpdateDTO.class,
+                    List.of("quantity", "price", "remark", "materialId"));
+            var changed = group.merge(List.of(input), List.of(source)).getFirst();
+            assertNull(changed.getRemark());
+            assertEquals("旧值", source.getRemark());
+            assertEquals(BigDecimal.TEN, changed.getPrice());
+            assertEquals(BigDecimal.ONE, changed.getQuantity());
+            assertEquals(9, changed.getSourceVersion());
+            assertThrows(BusinessException.class, () -> group.merge(List.of(input, input), List.of(source)));
+            assertThrows(BusinessException.class, () -> group.merge(List.of(), List.of(source)));
+            input.setId(99L);
+            assertThrows(BusinessException.class, () -> group.merge(List.of(input), List.of(source)));
+            input.setId(null);
+            input.setMaterialId(20L);
+            var added = group.merge(List.of(input), List.of()).getFirst();
+            assertEquals(20L, added.getMaterialId());
+            assertNull(added.getPrice());
+            assertThrows(BusinessException.class, () -> group.create(List.of(input), false));
+        }
+    }
+
+    /** 尺寸从所属款号预填，未授权的组不返回，已授权的历史空组为 []。 */
+    @Test
+    void measurementsCopiedWithoutReturningHiddenRows() {
+        var fields = mock(FieldAccess.class);
+        var refs = mock(OrderReferences.class);
+        var products = mock(ProductItemService.class);
+        var sizes = mock(ProductionMeasurementDao.class);
+        var section = new ProductionSnapshots(fields, refs, null, products, null, null, sizes, null, null);
+        var source = new ProductItemVO();
+        var row = new ProductTechDTO.Measurement();
+        row.setPosition("袖长");
+        row.setLength(new BigDecimal("32.5"));
+        row.setTolerance(new BigDecimal("0.5"));
+        source.setMeasurements(List.of(row));
+        var style = new OrderLineEntity();
+        style.setItemCode("S01");
+        when(products.queryDetail(7L, null)).thenReturn(source);
+        when(refs.items(Set.of(7L), true)).thenReturn(Map.of(7L, style));
+        when(fields.canView("fabricPurchase", "measurements")).thenReturn(true);
+        when(fields.canView("productItem", "measurements")).thenReturn(true);
+        assertThrows(BusinessException.class, () -> section.options(7L));
+        verifyNoInteractions(products);
+        when(fields.canView("productionOrderMeasurement", "itemId")).thenReturn(true);
+        var result = section.options(7L);
+        var measurement = result.getMeasurements().getFirst();
+        row.setLength(BigDecimal.TEN);
+        assertEquals(new BigDecimal("32.5"), measurement.getValue());
+        assertEquals("S01", measurement.getItemCode());
+        assertEquals(7L, measurement.getItemId());
+        assertNull(result.getProductionBom());
+        var detail = new TradeOrderVO();
+        detail.setId(1L);
+        section.detail(detail);
+        assertTrue(detail.getMeasurements().isEmpty());
+        assertNull(detail.getRatioPlans());
+    }
+
+    /** 生产用料及尺寸不允许挂到未选的款号，也不能靠移除明细留下悬空引用。 */
+    @Test
+    void invalidSnapshotIsRejectedBeforeWrite() {
+        var bom = mock(ProductionBomDao.class);
+        var section = new ProductionSnapshots(mock(FieldAccess.class), mock(OrderReferences.class),
+                null, null, null, bom, null, null, null);
+        var row = new TradeOrderEntity();
+        var source = new ProductionBomEntity();
+        source.setItemId(1L);
+        source.setMaterialId(2L);
+        source.setQuantity(BigDecimal.ONE);
+        row.setProductionBom(List.of(source));
+        var line = new OrderLineEntity();
+        line.setItemId(3L);
+        assertThrows(BusinessException.class, () -> section.validate(row, null, List.of(line), List.of()));
+        var old = new TradeOrderEntity();
+        old.setId(10L);
+        var original = new OrderLineEntity();
+        original.setItemId(1L);
+        when(bom.selectList(any())).thenReturn(List.of(source));
+        row.setProductionBom(null);
+        assertThrows(BusinessException.class, () -> section.validate(row, old, List.of(line), List.of(original)));
+        var node = new ProductionMilestoneEntity();
+        node.setNodeName("计划下线");
+        row.setMilestones(List.of(node));
+        assertThrows(BusinessException.class, () -> section.validate(row, null, List.of(line), List.of()));
+    }
+}
