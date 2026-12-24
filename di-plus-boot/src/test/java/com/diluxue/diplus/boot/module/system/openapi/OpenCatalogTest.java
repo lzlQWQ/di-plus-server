@@ -1,6 +1,9 @@
 package com.diluxue.diplus.boot.module.system.openapi;
 
+import com.diluxue.diplus.base.module.support.config.ConfigService;
+import com.diluxue.diplus.base.module.support.config.domain.PageSettings;
 import org.junit.jupiter.api.Test;
+import static org.mockito.Mockito.*;
 import org.springframework.context.annotation.ClassPathScanningCandidateComponentProvider;
 import org.springframework.core.type.filter.AnnotationTypeFilter;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -33,7 +36,9 @@ class OpenCatalogTest {
             mvc.afterPropertiesSet();
             var routes = new OpenRoutes(mvc);
             routes.afterSingletonsInstantiated();
-            var docs = new OpenSpecification(routes);
+            var config = mock(ConfigService.class);
+            when(config.pageSettings()).thenReturn(new PageSettings(50,List.of(20,50)));
+            var docs = new OpenSpecification(routes,config);
             var unique = new HashSet<String>();
             var groups = routes.groups("","");
             assertFalse(groups.isEmpty());
@@ -46,6 +51,11 @@ class OpenCatalogTest {
                     assertTrue(unique.add(key),key);
                     assertFalse(row.title().isBlank(),key);
                     assertFalse(row.permissions().isEmpty(),key);
+                    if (key.equals("POST /openapi/supply/Receipt") || key.equals("PUT /openapi/supply/Receipt")) {
+                        assertTrue(row.permissions().containsAll(List.of("supply:receipt:query","supply:receipt:transfer")));
+                        assertFalse(row.any());
+                        assertFalse(row.allowed(List.of("supply:receipt:query","supply:receipt:add","supply:receipt:update")));
+                    }
                     assertTrue(key.contains(" /openapi/"),key);
                     Map<?,?> paths = (Map<?,?>) docs.document(key).get("paths");
                     String[] parts = key.split(" ");
@@ -54,6 +64,16 @@ class OpenCatalogTest {
                     Map<?,?> request = (Map<?,?>)op.get("x-request-example");
                     assertFalse(request.get("url").toString().contains("{"),key);
                     if (op.containsKey("requestBody")) assertNotEquals(Map.of(),request.get("body"),key);
+                    if (request.get("query") instanceof Map<?,?> query && query.containsKey("pageSize")) {
+                        assertEquals(50,query.get("pageSize"),key);
+                    }
+                    if (key.endsWith("/category/parent") && key.contains("/partner/")) {
+                        assertEquals(Set.of("id","version","parentId"),((Map<?,?>)request.get("body")).keySet());
+                    }
+                    if (key.endsWith("/imports") || key.endsWith("/imports/excel")) {
+                        var response = (Map<?,?>) op.get("x-response-example");
+                        assertEquals("SUCCESS",((Map<?,?>) response.get("data")).get("status"),key);
+                    }
                     assertNotNull(op.get("x-response-example"),key);
                 }
             }

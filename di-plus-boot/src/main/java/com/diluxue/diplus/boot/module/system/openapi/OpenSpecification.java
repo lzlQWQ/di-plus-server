@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.system.openapi;
 
+import com.diluxue.diplus.base.module.support.config.ConfigService;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
 import com.fasterxml.jackson.databind.JsonNode;
 import io.swagger.v3.core.converter.AnnotatedType;
@@ -19,13 +20,14 @@ import java.util.*;
 @RequiredArgsConstructor
 public class OpenSpecification {
     private final OpenRoutes routes;
+    private final ConfigService config;
 
     public Map<String,Object> document(String key) {
         return new Operation(routes.binding(key)).build();
     }
 
     /** 各接口独立解析引用，防止不同业务中同名 DTO 相互覆盖。 */
-    private static final class Operation {
+    private final class Operation {
         private final OpenRoutes.Binding binding;
         private final String path;
         private final String verb;
@@ -141,7 +143,133 @@ public class OpenSpecification {
                 body.put("lines",List.of(line));
                 return body;
             }
+            if (path.endsWith("/imports")) {
+                var row = importExample();
+                if (!row.isEmpty()) return Map.of("rows",List.of(Map.of("rowNumber",2,"data",row)));
+            }
+            // 同一个命令模型可承载多种操作，只展示当前入口接受的字段。
+            if (path.endsWith("/customer/order")) {
+                return Map.of("currentTarget",Map.of("id","10001","version",1),
+                        "adjacentTarget",Map.of("id","10002","version",1),"direction","UP",
+                        "query",Map.of("pageNum",1,"pageSize",config.pageSettings().defaultSize()));
+            }
+            if (path.matches("/openapi/customer/(approval|finance-approval|status)")) {
+                var targets = List.of(Map.of("id","10001","version",1));
+                return path.endsWith("/status") ? Map.of("targets",targets,"status",1)
+                        : Map.of("targets",targets,"approved",true);
+            }
+            if (verb.equals("DELETE") && path.matches("/openapi/partner/(factory/lines|supplier/(pay-types|attachments))")) {
+                return Map.of("archiveId","10001","version",1,"extensionVersion",1,
+                        "rows",List.of(Map.of("id","10002","version",1)));
+            }
+            if (path.endsWith("/partner/factory/types") || path.endsWith("/partner/factory/gen-customer")) {
+                var targets = List.of(Map.of("id","10001","version",1,"extensionVersion",1));
+                return path.endsWith("/types") ? Map.of("targets",targets,"typeId","10002") : Map.of("targets",targets);
+            }
+            if (path.endsWith("/material/conversion") && verb.equals("POST")) {
+                return Map.of("name","米与厘米","purchaseUnitId","10001","processUnitId","10002",
+                        "byWeight",false,"purchaseQty",1,"processQty",100);
+            }
+            if (path.endsWith("/product/item/options")) {
+                return Map.of("field","seasonId","dataValue","S1","dataLabel","春季");
+            }
+            if (path.endsWith("/product/item/category")) {
+                return Map.of("categoryId","10002","rows",List.of(Map.of("id","10001","version",1)));
+            }
+            if (path.endsWith("/product/item/sku/mapping")) {
+                return Map.of("id","10001","version",1,"skuId","10005","mappings",List.of(
+                        Map.of("id","10002","partId","10003","childSkuId","10004","version",1)));
+            }
+            if (path.endsWith("/product/item/pictures")) {
+                return Map.of("rows",List.of(Map.of("id","10001","version",1,"fileId","10002","imageType",3)));
+            }
+            if (path.endsWith("/product/item/sku/status") || path.endsWith("/product/item/sku/approval")) {
+                return Map.of("id","10001","version",1,"skuId","10002",
+                        path.endsWith("/status") ? "disabledFlag" : "priceApprovedFlag",true);
+            }
+            if (path.endsWith("/product/item/sku") || path.endsWith("/product/item/sku/price")) {
+                return Map.of("id","10001","version",1);
+            }
+            if (path.endsWith("/partner/supplier/order")) {
+                return Map.of("id","10001","version",1,"extensionVersion",1,"adjacentId","10002",
+                        "adjacentVersion",1,"adjacentExtensionVersion",1,"direction","up",
+                        "query",Map.of("pageNum",1,"pageSize",config.pageSettings().defaultSize()));
+            }
+            if (path.matches("/openapi/partner/(factory|supplier)/category(/order|/parent)?")) {
+                if (path.endsWith("/order")) return Map.of("id","10001","version",1,
+                        "adjacentId","10002","adjacentVersion",1,"direction","up");
+                if (path.endsWith("/parent")) return Map.of("id","10001","version",1,"parentId","10002");
+                if (verb.equals("DELETE")) return Map.of("id","10001","version",1);
+            }
+            if (verb.equals("DELETE") && path.endsWith("/partner/factory/type")) {
+                return Map.of("id","10001","originalName","示例","originalSortOrder",1,"originalRemark","示例");
+            }
+            if (path.matches("/openapi/partner/(factory|supplier)/accounts(/status)?")) {
+                Map<String,Object> command = new LinkedHashMap<>();
+                command.put("archiveId","10001");
+                command.put("version",1);
+                command.put("extensionVersion",1);
+                if (path.endsWith("/status")) command.put("status",1);
+                Map<String,Object> row = new LinkedHashMap<>();
+                if (!verb.equals("POST")) {
+                    row.put("id","10002");
+                    row.put("version",1);
+                }
+                if (!verb.equals("DELETE") && !path.endsWith("/status")) {
+                    row.put("payee","示例公司");
+                    row.put("bankName","示例银行");
+                    row.put("bankAccount","10000001");
+                    row.put("accountType",2);
+                    row.put("status",1);
+                }
+                command.put("rows",List.of(row));
+                return command;
+            }
+            if (path.matches("/openapi/partner/(supplier|factory)/(approval|finance-approval|attachment-approval|extension|status)")) {
+                String action = path.substring(path.lastIndexOf('/')+1);
+                var target = Map.of("id","10001","version",1,"extensionVersion",1);
+                return switch (action) {
+                    case "extension" -> Map.of("targets",List.of(target),"extendStr1","示例");
+                    case "status" -> Map.of("targets",List.of(target),"status",1);
+                    default -> Map.of("targets",List.of(target),"approved",true);
+                };
+            }
+            if (path.endsWith("/process/operation/move-category") || path.endsWith("/process/operation/generate-pre")) {
+                return Map.of(path.endsWith("/move-category") ? "targetCategoryId" : "categoryId","10002",
+                        "items",List.of(Map.of("id","10001","version",1),Map.of("id","10003","version",1)));
+            }
+            if (path.endsWith("/process/outsource") && verb.equals("POST")) {
+                return Map.of("outsourceType",2,"name","示例","code","DEMO-01");
+            }
+            if (path.endsWith("/process/outsource/switch")) {
+                return Map.of("id","10001","version",1,"field","isOutsourceCut","value",1);
+            }
             return sample(type,"body",0,false);
+        }
+
+        /** 整档导入复用行 DTO 时按入口选取实际列，避免携带其他单据的专用字段。 */
+        private Map<String,String> importExample() {
+            if (path.startsWith("/openapi/order/")) {
+                var row = new LinkedHashMap<String,String>();
+                row.put("groupKey","A1");
+                row.put("orderDate","2026-12-25");
+                row.put("deliveryDate","2027-01-15");
+                if (path.contains("requisition")) row.put("requestType","独立申购");
+                else row.put("partyId",path.contains("production-order") ? "示例客户" : "示例供应商");
+                row.put("itemId","DEMO-01");
+                row.put("quantity","10");
+                return row;
+            }
+            return switch (path) {
+                case "/openapi/product/brand/imports", "/openapi/product/size-group/imports",
+                     "/openapi/product/category/imports", "/openapi/product/color-category/imports" ->
+                        Map.of("code","DEMO-01","name","示例");
+                case "/openapi/product/size/imports", "/openapi/product/color/imports" ->
+                        Map.of("code","DEMO-01","name","示例","parentCode","GROUP-01");
+                case "/openapi/basic/transport/imports" -> Map.of("name","专车","arrivalDays","3");
+                case "/openapi/partner/supplier/imports" -> Map.of("code","DEMO-01","name","示例供应商","supplierType","1");
+                default -> Map.of();
+            };
         }
 
         private String alias(String name,String value,String fallback) {
@@ -149,7 +277,19 @@ public class OpenSpecification {
         }
 
         private void parameter(String name,JsonNode type,boolean pathValue,boolean required) {
-            Object example = sample(type,name,0,false);
+            Object example;
+            if (!pathValue && "pageSize".equals(name)) {
+                // 分页策略可以调整，DTO 注解中的静态示例不能覆盖当前可用条数。
+                var settings = config.pageSettings();
+                var page = Json.mapper().createObjectNode();
+                page.setAll((com.fasterxml.jackson.databind.node.ObjectNode) type);
+                page.put("example",settings.defaultSize());
+                page.set("enum",Json.mapper().valueToTree(settings.options()));
+                type = page;
+                example = settings.defaultSize();
+            } else {
+                example = sample(type,name,0,false);
+            }
             if (pathValue && kind != null && name.equals("field")) {
                 example = kind.inputs.stream().filter(f -> f.endsWith("Id") || f.equals("demand")).findFirst().orElse("name");
             }
@@ -204,6 +344,11 @@ public class OpenSpecification {
             } else {
                 JsonNode type = schema(result);
                 Object data = sample(deref(type).path("properties").path("data"),"data",0,true);
+                boolean importing = result.getTypeName().contains("ExcelImportResultVO");
+                if (importing) {
+                    data = Map.of("status","SUCCESS","totalCount",1,"validCount",1,"invalidCount",0,"savedCount",1,
+                            "rows",List.of(Map.of("rowNumber",2,"valid",true)));
+                }
                 if (result.getTypeName().endsWith("<java.lang.Void>")) data = null;
                 if (kind != null && path.endsWith("/snapshot")) data = List.of(Map.of("materialId","10001","quantity","1.2","accessoryFlag","false"));
                 if (kind != null && path.endsWith("/page")) data = Map.of("list",List.of(supplyRow()),"total",1);
@@ -216,7 +361,9 @@ public class OpenSpecification {
                 response.put("data",data);
                 response.put("dataType",1);
                 op.put("x-response-example",response);
-                responses.put("200",Map.of("description","业务成功需同时满足 ok=true、code=0。字段按实际权限返回。",
+                responses.put("200",Map.of("description",importing
+                        ? "导入成功需同时满足 ok=true、code=0 和 data.status=SUCCESS。VALIDATION_FAILED 表示整批未保存，请修正后使用新请求号。"
+                        : "业务成功需同时满足 ok=true、code=0。字段按实际权限返回。",
                         "content",Map.of("application/json",Map.of("schema",type,"example",response))));
             }
             Map.of("400","REQUEST_ID_REQUIRED","401","INVALID_APP","403","ENDPOINT_DENIED",
@@ -244,6 +391,7 @@ public class OpenSpecification {
         private Object sample(JsonNode ref,String name,int depth,boolean output) {
             JsonNode node = deref(ref);
             if (depth > 7) return Map.of();
+            if ("pageSize".equals(name)) return config.pageSettings().defaultSize();
             if (node.has("enum") && !node.get("enum").isEmpty()) return node.get("enum").get(0);
             if (node.has("example") && node.get("example").isValueNode()) return node.get("example");
             return switch (node.path("type").asText()) {
@@ -261,12 +409,11 @@ public class OpenSpecification {
                     yield value;
                 }
                 case "integer","number" -> {
-                    if ("pageSize".equals(name)) yield 10;
                     if ("rowNumber".equals(name)) yield 2;
                     if (name.equals("id") || name.endsWith("Id")) yield "10001";
                     yield Math.max(1,node.path("minimum").asInt(1));
                 }
-                case "boolean" -> !name.equals("emptyFlag") && !name.equals("autoCode");
+                case "boolean" -> !name.equals("baseFlag") && !name.equals("emptyFlag") && !name.equals("autoCode");
                 default -> text(name);
             };
         }
@@ -280,6 +427,8 @@ public class OpenSpecification {
                 case "amount","price","capacity","quantity","ratio","rate" -> "10";
                 case "rejected" -> "0";
                 case "status" -> "DRAFT";
+                case "direction" -> path.endsWith("/position") || path.contains("/category/order") ? "up" : "UP";
+                case "covenantType" -> "面料采购单";
                 case "batch" -> "LOT-01";
                 case "demand" -> "<需求选项值>";
                 default -> "示例";
