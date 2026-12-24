@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.basic.country.dao.BasicCountryDao">
+    <select id="lockVersion" resultType="java.lang.Integer">
+        SELECT t.version FROM basic_country t WHERE t.id=#{id} AND t.deleted=0 FOR UPDATE
+    </select>
+    <select id="referenced" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM partner_archive WHERE deleted=0 AND country_id=#{id} FOR SHARE)
+    </select>
+</mapper>
