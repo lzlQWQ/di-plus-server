@@ -83,8 +83,9 @@ class SupportBoundaryTest {
         // 通过授权页面实际使用的服务读取注册项
         var scopes = new DataScopeService().dataScopeList();
         // 验证每项均有独立标识，并且员工管理沿用原值
-        assertEquals(16, scopes.size());
-        assertEquals(Set.of(1, 101, 102, 103, 104, 105, 106, 107, 108, 201, 202, 401, 402, 403, 404, 405),
+        assertEquals(33, scopes.size());
+        assertEquals(Set.of(1, 101, 102, 103, 104, 105, 106, 107, 108, 201, 202, 401, 402, 403, 404, 405,
+                505, 506, 507, 508, 509, 510, 511, 512, 513, 514, 517, 518, 519, 520, 521, 522, 523),
                 scopes.stream().map(scope -> scope.getDataScopeType()).collect(Collectors.toSet()));
     }
 

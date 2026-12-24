@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao">
+    <sql id="active">deleted=0 AND status IN ('DRAFT','APPROVED','POSTED')</sql>
+    <select id="lock" resultType="long">
+        SELECT id FROM supply_record WHERE id=#{id} AND deleted=0 FOR UPDATE
+    </select>
+    <select id="lockLine" resultType="long">
+        SELECT id FROM partner_factory_line WHERE id=#{id} AND factory_id=#{factory} AND deleted=0 FOR UPDATE
+    </select>
+    <select id="lockOrder" resultType="long">
+        SELECT id FROM trade_order WHERE id=#{id} AND deleted=0 FOR UPDATE
+    </select>
+    <select id="lockStyle" resultType="long">
+        SELECT id FROM product_item WHERE id=#{id} AND deleted=0 FOR UPDATE
+    </select>
+    <select id="balance" resultType="java.math.BigDecimal">
+        SELECT COALESCE(SUM(delta),0) FROM supply_event WHERE lot_id=#{id}
+    </select>
+    <select id="children" resultType="com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord">
+        SELECT * FROM supply_record WHERE source_id=#{id} AND <include refid="active"/>
+    </select>
+    <select id="reservations" resultType="com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord">
+        SELECT * FROM supply_record WHERE purchase_id=#{purchase} AND <include refid="active"/>
+    </select>
+    <select id="offsets" resultType="com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord">
+        SELECT kind,bom_id,style_line_id,quantity FROM supply_record WHERE (kind IN ('Hold','Transit') OR (kind IN ('Issue','Refund') AND status='POSTED' AND bom_id IS NOT NULL)) AND <include refid="active"/>
+        AND order_id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+        <if test="lock">FOR SHARE</if>
+    </select>
+    <select id="warehouses" resultType="long">
+        SELECT warehouse_id FROM supply_record WHERE kind='Grant' AND status='APPROVED' AND deleted=0 AND employee_id=#{user}
+    </select>
+    <select id="usedOrder" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM supply_record WHERE (order_id=#{id} OR purchase_order_id=#{id})
+            AND <include refid="active"/> FOR SHARE)
+    </select>
+    <select id="usedRecord" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM supply_record WHERE (source_id=#{id} OR reservation_id=#{id} OR warehouse_id=#{id}
+            OR bin_id=#{id} OR subject_id=#{id}) AND <include refid="active"/> FOR SHARE)
+    </select>
+    <insert id="event">
+        INSERT INTO supply_event(id,record_id,record_version,action_name,lot_id,delta,operator_id,event_time)
+        VALUES(#{id},#{row.id},#{row.version},#{action},#{row.lotId},#{delta},#{user},#{time})
+    </insert>
+    <select id="history" resultType="java.util.LinkedHashMap">
+        SELECT action_name AS action, CAST(delta AS CHAR) AS delta, DATE_FORMAT(event_time,'%Y-%m-%d %H:%i:%s') AS time
+        FROM supply_event WHERE <choose><when test="lot">lot_id=#{id} AND delta != 0</when><otherwise>record_id=#{id}</otherwise></choose>
+        ORDER BY event_time DESC,id DESC
+    </select>
+    <select id="references" resultType="com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord">
+        SELECT id,name FROM (
+          <choose>
+            <when test="type == 'companyId'">SELECT id,name FROM basic_company WHERE disabled_flag=0 AND deleted=0</when>
+            <when test="type == 'processId'">SELECT id,name FROM process_outsource WHERE status=1 AND deleted=0</when>
+            <when test="type == 'accountId'">SELECT id,name FROM basic_bank_account WHERE disabled_flag=0 AND deleted=0</when>
+            <when test="type == 'factoryId'">SELECT a.id,a.name FROM partner_archive a JOIN partner_factory f ON f.id=a.id AND f.deleted=0
+              WHERE a.status=1 AND a.archive_type=2 AND a.deleted=0
+              AND NOT EXISTS (SELECT 1 FROM partner_supplier s WHERE s.id=a.id AND s.deleted=0)</when>
+            <when test="type == 'lineId'">SELECT id,group_name AS name FROM partner_factory_line WHERE factory_id=#{parent} AND deleted=0</when>
+            <otherwise>SELECT NULL AS id,NULL AS name WHERE FALSE</otherwise>
+          </choose>
+        ) src WHERE name IS NOT NULL
+        <if test="id != null">AND id=#{id}</if>
+        <if test="search != null">AND LOCATE(#{search},name)>0</if>
+        ORDER BY id DESC LIMIT 100
+    </select>
+</mapper>

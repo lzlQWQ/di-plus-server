@@ -34,6 +34,23 @@ public enum DataScopeTypeEnum implements BaseEnum {
     /** 面料和辅料申购各自授权，子表继承单头。 */
     FABRIC_REQUISITION(404, 404, "面料申购单", "按创建人和建档部门控制"),
     ACCESSORY_REQUISITION(405, 405, "辅料申购单", "按创建人和建档部门控制"),
+    SUPPLY_RECEIPT(505, 505, "采购收货", "按建档部门和创建人控制"),
+    SUPPLY_QUALITY(506, 506, "来料质检", "按建档部门和创建人控制"),
+    SUPPLY_INBOUND(507, 507, "采购入库", "按建档部门和创建人控制"),
+    SUPPLY_REJECT(508, 508, "不良退货", "按建档部门和创建人控制"),
+    SUPPLY_RETURN(509, 509, "采购退货", "按建档部门和创建人控制"),
+    SUPPLY_HOLD(510, 510, "库存抵扣", "按建档部门和创建人控制"),
+    SUPPLY_TRANSIT(511, 511, "在途抵扣", "按建档部门和创建人控制"),
+    SUPPLY_ISSUE(512, 512, "生产领料", "按建档部门和创建人控制"),
+    SUPPLY_EXTRA(513, 513, "生产补料", "按建档部门和创建人控制"),
+    SUPPLY_REFUND(514, 514, "生产退料", "按建档部门和创建人控制"),
+    SUPPLY_RATE(517, 517, "工价审批", "按建档部门和创建人控制"),
+    SUPPLY_SCHEDULE(518, 518, "生产排产", "按建档部门和创建人控制"),
+    SUPPLY_PROGRESS(519, 519, "生产报工", "按建档部门和创建人控制"),
+    SUPPLY_OUTSOURCE(520, 520, "外发加工", "按建档部门和创建人控制"),
+    SUPPLY_ACCEPT(521, 521, "外发验收", "按建档部门和创建人控制"),
+    SUPPLY_SETTLEMENT(522, 522, "应付结算", "按建档部门和创建人控制"),
+    SUPPLY_PAYMENT(523, 523, "付款登记", "按建档部门和创建人控制"),
     MATERIAL_ITEM(201, 201, "面料档案", "面料按创建人和建档部门控制"),
     MATERIAL_ACCESSORY(202, 202, "辅料档案", "辅料按创建人和建档部门控制");
 
