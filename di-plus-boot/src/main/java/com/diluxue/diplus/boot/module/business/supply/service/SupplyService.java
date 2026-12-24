@@ -336,6 +336,12 @@ public class SupplyService {
         require(allowed(k.permission+"query") && k.inputs.contains(field) && view(k,field));
         // 仓库和库位来自基础档案，不作为供货单据枚举解析。
         if ("warehouseId".equals(field) || "binId".equals(field)) return storageOptions(k,field,parent,search);
+        // 凭证科目没有外键，名称候选直接来自可查看的已审核科目。
+        if (k==Subject && "name".equals(field)) {
+            return find(k,null,search,APPROVED,1,100).getRecords().stream()
+                    .map(row -> new Option(txt(row.id),row.name)).toList();
+        }
+        check(field.endsWith("Id") || field.equals("demand"),"该字段不支持查询关联选项");
         if ("demand".equals(field)) return demand(null,search).stream()
             .map(v->new Option(demandKey(v),v.getSourceOrderNo()+" · "+v.getItemName()+" · "+v.getPlannedQty().stripTrailingZeros().toPlainString()
                 +(see("materialPlanLine","po")?" "+txt(v.getPo()):"")
@@ -567,7 +573,7 @@ public class SupplyService {
         var old=r.status;
         if (add || update) {
             check(DRAFT.equals(old),"只有草稿可以编辑");
-            if (!k.sources.isEmpty() || k==Receipt || k==Transit || k==Schedule) require(allowed(k.permission+"transfer"));
+            if (k.requiresTransfer()) require(allowed(k.permission+"transfer"));
             patch(k,r,command.values(),add);
         } else {
             check(command.values()==null || command.values().isEmpty(),"流程操作不能修改表单");

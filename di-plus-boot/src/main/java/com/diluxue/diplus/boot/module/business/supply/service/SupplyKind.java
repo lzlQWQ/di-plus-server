@@ -66,6 +66,11 @@ public enum SupplyKind {
         resource = "supply" + name();
         permission = "supply:" + name().toLowerCase(Locale.ROOT) + ":";
     }
+    /** 单据新建和修改涉及来源额度时，开放接口和原业务服务共用转单授权条件。 */
+    public boolean requiresTransfer() {
+        return !sources.isEmpty() || this == Receipt || this == Transit || this == Schedule;
+    }
+
     public boolean archive() {
         return this == Subject;
     }

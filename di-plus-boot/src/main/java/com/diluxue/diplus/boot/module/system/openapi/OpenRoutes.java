@@ -126,7 +126,23 @@ public class OpenRoutes implements SmartInitializingSingleton {
                 case "disable" -> "停用";
                 default -> null;
             };
-            return title == null ? null : new Route(key,k.title,title,List.of(k.permission+op),false);
+            if (title == null) return null;
+            // 动态单据的入口权限由业务服务组合校验，授权目录必须列出同样的必选项。
+            var permissions = new ArrayList<String>();
+            permissions.add(k.permission+op);
+            if ("inventory".equals(op)) {
+                permissions.add("basic:warehouse:query");
+            } else if (!"query".equals(op)) {
+                permissions.add(k.permission+"query");
+                if (("add".equals(op) || "update".equals(op)) && k.requiresTransfer()) {
+                    permissions.add(k.permission+"transfer");
+                }
+                if ("transfer".equals(op)) {
+                    permissions.add("order:productionorder:query");
+                    permissions.add("product:item:query");
+                }
+            }
+            return new Route(key,k.title,title,List.copyOf(permissions),false);
         }
         var grant = method.getMethodAnnotation(SaCheckPermission.class);
         if (grant == null || grant.value().length == 0 || grant.orRole().length > 0) return null;
