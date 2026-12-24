@@ -53,13 +53,13 @@ public class MaterialItemSnapshotProvider implements DataChangeLogSnapshotProvid
     /** 执行流程：校验查询权 -> 解析当前用户角色与个人的面辅料范围。 */
     @Override
     public ResolvedDataScope accessoryScope() {
-        return StpAdminUtil.getLogic().hasPermission("material:accessory:query")
+        return StpAdminUtil.hasPermission("material:accessory:query")
                 ? resolver.resolve(DataScopeTypeEnum.MATERIAL_ACCESSORY) : null;
     }
 
     @Override
     public ResolvedDataScope readScope() {
-        return StpAdminUtil.getLogic().hasPermission("material:item:query")
+        return StpAdminUtil.hasPermission("material:item:query")
                 ? resolver.resolve(DataScopeTypeEnum.MATERIAL_ITEM) : null;
     }
 
@@ -130,7 +130,7 @@ public class MaterialItemSnapshotProvider implements DataChangeLogSnapshotProvid
         row.setBeforeData(null);
         row.setAfterData(null);
         row.setExtensionData(null);
-        if (!StpAdminUtil.getLogic().hasPermission("support:dataChangeLog:detail")) {
+        if (!StpAdminUtil.hasPermission("support:dataChangeLog:detail")) {
             row.setChangeDetail(null);
             return;
         }

@@ -20,6 +20,11 @@ import java.util.function.Supplier;
  */
 @Slf4j
 public class RequestUtil {
+    private static final ThreadLocal<Long> OPEN_ACCOUNT = new ThreadLocal<>();
+
+    public static void setOpenAccount(Long account) { OPEN_ACCOUNT.set(account); }
+    public static Long getOpenAccount() { return OPEN_ACCOUNT.get(); }
+
 
     /** 当前请求已认证的用户身份。 */
     private static final ThreadLocal<RequestUser> REQUEST_THREAD_LOCAL = new ThreadLocal<>();
@@ -59,6 +64,7 @@ public class RequestUtil {
 
     public static void setRequestUser(RequestUser requestUser) {
         if (requestUser == null) {
+            OPEN_ACCOUNT.remove();
             REQUEST_THREAD_LOCAL.remove();
             return;
         }
@@ -238,6 +244,7 @@ public class RequestUtil {
      */
     public static void remove() {
         // 释放请求身份与接口入口。
+        OPEN_ACCOUNT.remove();
         REQUEST_THREAD_LOCAL.remove();
         INTERFACE_ENTRY.remove();
         // 释放延迟权限来源、本请求缓存结果与已加载标记。

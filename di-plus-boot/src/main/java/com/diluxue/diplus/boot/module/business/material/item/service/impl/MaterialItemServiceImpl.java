@@ -540,7 +540,7 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
         }
         Long process = row.getProcessUnitId();
         if (!rates.containsKey(process) && (process.equals(input.getFromUnitId()) || process.equals(input.getToUnitId()))) {
-            if (!fields.canView("materialItem", "processUnitId") || !StpAdminUtil.getLogic().hasPermission("material:conversion:query")) {
+            if (!fields.canView("materialItem", "processUnitId") || !StpAdminUtil.hasPermission("material:conversion:query")) {
                 throw new BusinessException(UserErrorCode.NO_PERMISSION);
             }
             rates.put(process, conversions.ratio(row.getPurchaseUnitId(), process, row.getGramWeight(), row.getFabricWidth()));

@@ -1,5 +1,6 @@
 package com.diluxue.diplus.base.common.auth;
 
+import com.diluxue.diplus.base.common.util.RequestUtil;
 import cn.dev33.satoken.stp.StpLogic;
 
 /**
@@ -7,8 +8,14 @@ import cn.dev33.satoken.stp.StpLogic;
  */
 public final class StpAdminUtil {
     /**
-     * 进程内唯一的 admin 认证实例，不按请求变更类型。
+     * 应用调用复用请求内的权限交集，网页会话沿用 Sa-Token。
      */
+    public static boolean hasPermission(String code) {
+        if (RequestUtil.getOpenAccount() == null) return LOGIC.hasPermission(code);
+        var permissions = RequestUtil.getUserPermission();
+        return permissions != null && permissions.getPermissionList().contains(code);
+    }
+
     private static final StpLogic LOGIC = new StpLogic("admin");
 
     /**

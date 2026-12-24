@@ -86,8 +86,16 @@ public class SupplyService {
     private static boolean live(SupplyRecord r) {
         return r != null && (valueOf(r.kind).posting ? POSTED : APPROVED).equals(r.status);
     }
+    private List<Long> visibleWarehouses() {
+        var current = dao.warehouses(RequestUtil.getRequestUserId());
+        Long app = RequestUtil.getOpenAccount();
+        if (app == null || app.equals(RequestUtil.getRequestUserId())) return current;
+        var granted = dao.warehouses(app);
+        return current.stream().filter(granted::contains).toList();
+    }
+
     private boolean depot(Long warehouse) {
-        return admin() || warehouse!=null && dao.warehouses(RequestUtil.getRequestUserId()).contains(warehouse);
+        return admin() || warehouse!=null && visibleWarehouses().contains(warehouse);
     }
     private List<ProductItemEntity> styles(Long id,String search) {
         if (!allowed("product:item:query") || !see("productItem","code","name")) return List.of();
@@ -123,7 +131,7 @@ public class SupplyService {
                 .or().like(k.inputs.contains("name") && view(k,"name"),SupplyRecord::getName,search));
         }
         if (!k.archive() && !admin()) {
-            var depots=dao.warehouses(RequestUtil.getRequestUserId());
+            var depots=visibleWarehouses();
             query.and(q -> {
                 q.isNull(SupplyRecord::getWarehouseId);
                 if (!depots.isEmpty()) q.or().in(SupplyRecord::getWarehouseId,depots);
@@ -939,7 +947,7 @@ public class SupplyService {
                 .eq(warehouseId!=null,SupplyRecord::getWarehouseId,warehouseId)
                 .orderByDesc(SupplyRecord::getId);
         if (!admin()) {
-            var permitted=dao.warehouses(RequestUtil.getRequestUserId());
+            var permitted=visibleWarehouses();
             if (permitted.isEmpty()) return Map.of("list",List.of(),"total",0);
             q.in(SupplyRecord::getWarehouseId,permitted);
         }

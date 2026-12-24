@@ -110,7 +110,7 @@ public class MaterialItemImporter extends AbstractExcelImporter<MaterialItemImpo
 
     @Override
     protected void checkAccess() {
-        if (!StpAdminUtil.getLogic().hasPermission(MaterialArchive.current().permission + "add") || !StpAdminUtil.getLogic().hasPermission("material:category:query")
+        if (!StpAdminUtil.hasPermission(MaterialArchive.current().permission + "add") || !StpAdminUtil.hasPermission("material:category:query")
                 || !fields.canView("materialCategory", "code")) throw new BusinessException(UserErrorCode.NO_PERMISSION);
         for (String key : List.of("name", "categoryId", "purchaseUnitId", "processUnitId")) fields.requireEdit("materialItem", key);
     }
@@ -210,7 +210,7 @@ public class MaterialItemImporter extends AbstractExcelImporter<MaterialItemImpo
                 field = "disabledFlag";
                 if (trim(r.getDisabledFlag()) != null && !"启用".equals(trim(r.getDisabledFlag()))) {
                     if (!"停用".equals(trim(r.getDisabledFlag()))) throw new IllegalArgumentException("状态须为启用或停用");
-                    if (!StpAdminUtil.getLogic().hasPermission(MaterialArchive.current().permission + "disabled")) throw new BusinessException(UserErrorCode.NO_PERMISSION);
+                    if (!StpAdminUtil.hasPermission(MaterialArchive.current().permission + "disabled")) throw new BusinessException(UserErrorCode.NO_PERMISSION);
                     fields.requireEdit("materialItem", "disabledFlag");
                     input.importedDisabled = true;
                 }
@@ -460,13 +460,13 @@ public class MaterialItemImporter extends AbstractExcelImporter<MaterialItemImpo
 
     /** 按主档同一筛选与范围批量取数，ExcelUtil 再按字段权限过滤表头和内容。 */
     public List<MaterialItemExcelVO> exportRows(MaterialItemQueryDTO query) {
-        if (!StpAdminUtil.getLogic().hasPermission(MaterialArchive.current().permission + "query")) throw new BusinessException(UserErrorCode.NO_PERMISSION);
+        if (!StpAdminUtil.hasPermission(MaterialArchive.current().permission + "query")) throw new BusinessException(UserErrorCode.NO_PERMISSION);
         var rows = service.exportRows(query);
         Map<Long, String> names = new HashMap<>();
         dictionary.getAll().forEach(entry -> names.put(entry.getId(), entry.getDataLabel()));
         Map<Long, String> codes = new HashMap<>();
         if (fields.canView("materialItem", "categoryId") && fields.canView("materialCategory", "code")
-                && StpAdminUtil.getLogic().hasPermission("material:category:query")) {
+                && StpAdminUtil.hasPermission("material:category:query")) {
             var ids = rows.stream().map(r -> r.getCategoryId()).distinct().toList();
             if (!ids.isEmpty()) categories.selectByIds(ids).forEach(r -> codes.put(r.getId(), r.getCode()));
         }

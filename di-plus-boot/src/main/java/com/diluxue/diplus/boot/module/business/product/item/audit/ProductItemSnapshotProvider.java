@@ -57,7 +57,7 @@ public class ProductItemSnapshotProvider implements DataChangeLogSnapshotProvide
     /** 执行流程：校验查询权 -> 解析当前用户角色与个人的款号范围。 */
     @Override
     public ResolvedDataScope readScope() {
-        return StpAdminUtil.getLogic().hasPermission("product:item:query")
+        return StpAdminUtil.hasPermission("product:item:query")
                 ? resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM) : null;
     }
 
@@ -141,7 +141,7 @@ public class ProductItemSnapshotProvider implements DataChangeLogSnapshotProvide
         row.setBeforeData(null);
         row.setAfterData(null);
         row.setExtensionData(null);
-        if (!StpAdminUtil.getLogic().hasPermission("support:dataChangeLog:detail")) {
+        if (!StpAdminUtil.hasPermission("support:dataChangeLog:detail")) {
             row.setChangeDetail(null);
             return;
         }
