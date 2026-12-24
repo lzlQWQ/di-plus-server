@@ -1,5 +1,8 @@
 package com.diluxue.diplus.boot.config;
 
+import com.diluxue.diplus.boot.module.business.basic.covenant.domain.vo.BasicCovenantExcelVO;
+import com.diluxue.diplus.boot.module.business.basic.bankaccount.domain.vo.BasicBankAccountExcelVO;
+import com.diluxue.diplus.boot.module.business.product.standard.domain.vo.ProductStandardExcelVO;
 import com.diluxue.diplus.boot.module.business.basic.transport.domain.vo.BasicTransportExcelVO;
 import com.diluxue.diplus.boot.module.business.basic.deliveryaddress.domain.vo.BasicDeliveryAddressExcelVO;
 import com.diluxue.diplus.boot.module.business.basic.deliverycategory.domain.vo.BasicDeliveryCategoryExcelVO;
@@ -26,6 +29,9 @@ import com.diluxue.diplus.boot.module.business.customer.domain.vo.CustomerTransl
 import com.diluxue.diplus.boot.module.business.material.category.domain.dto.MaterialCategoryAddDTO;
 import com.diluxue.diplus.boot.module.business.basic.currency.domain.dto.BasicCurrencyAddDTO;
 import com.diluxue.diplus.boot.module.business.basic.country.domain.dto.BasicCountryAddDTO;
+import com.diluxue.diplus.boot.module.business.basic.covenant.domain.dto.BasicCovenantAddDTO;
+import com.diluxue.diplus.boot.module.business.basic.bankaccount.domain.dto.BasicBankAccountAddDTO;
+import com.diluxue.diplus.boot.module.business.product.standard.domain.dto.ProductStandardAddDTO;
 import com.diluxue.diplus.boot.module.business.basic.transport.domain.dto.BasicTransportAddDTO;
 import com.diluxue.diplus.boot.module.business.basic.deliveryaddress.domain.dto.BasicDeliveryAddressAddDTO;
 import com.diluxue.diplus.boot.module.business.basic.deliverycategory.domain.dto.BasicDeliveryCategoryAddDTO;
@@ -72,6 +78,9 @@ import com.diluxue.diplus.boot.module.business.product.brand.domain.dto.ProductB
 import com.diluxue.diplus.boot.module.business.material.category.domain.dto.MaterialCategoryUpdateDTO;
 import com.diluxue.diplus.boot.module.business.basic.currency.domain.dto.BasicCurrencyUpdateDTO;
 import com.diluxue.diplus.boot.module.business.basic.country.domain.dto.BasicCountryUpdateDTO;
+import com.diluxue.diplus.boot.module.business.basic.covenant.domain.dto.BasicCovenantUpdateDTO;
+import com.diluxue.diplus.boot.module.business.basic.bankaccount.domain.dto.BasicBankAccountUpdateDTO;
+import com.diluxue.diplus.boot.module.business.product.standard.domain.dto.ProductStandardUpdateDTO;
 import com.diluxue.diplus.boot.module.business.basic.transport.domain.dto.BasicTransportUpdateDTO;
 import com.diluxue.diplus.boot.module.business.basic.deliveryaddress.domain.dto.BasicDeliveryAddressUpdateDTO;
 import com.diluxue.diplus.boot.module.business.basic.deliverycategory.domain.dto.BasicDeliveryCategoryUpdateDTO;
@@ -84,6 +93,9 @@ import com.diluxue.diplus.boot.module.business.product.brand.domain.dto.ProductB
 import com.diluxue.diplus.boot.module.business.material.category.domain.vo.MaterialCategoryVO;
 import com.diluxue.diplus.boot.module.business.basic.currency.domain.vo.BasicCurrencyVO;
 import com.diluxue.diplus.boot.module.business.basic.country.domain.vo.BasicCountryVO;
+import com.diluxue.diplus.boot.module.business.basic.covenant.domain.vo.BasicCovenantVO;
+import com.diluxue.diplus.boot.module.business.basic.bankaccount.domain.vo.BasicBankAccountVO;
+import com.diluxue.diplus.boot.module.business.product.standard.domain.vo.ProductStandardVO;
 import com.diluxue.diplus.boot.module.business.basic.transport.domain.vo.BasicTransportVO;
 import com.diluxue.diplus.boot.module.business.basic.deliveryaddress.domain.vo.BasicDeliveryAddressVO;
 import com.diluxue.diplus.boot.module.business.basic.deliverycategory.domain.vo.BasicDeliveryCategoryVO;
@@ -184,7 +196,13 @@ public class MvcConfig implements WebMvcConfigurer {
                 BasicCurrencyExcelVO.class,
                 BasicCountryVO.class,
                 BasicCountryExcelVO.class,
+                BasicCovenantVO.class,
+                BasicBankAccountVO.class,
+                ProductStandardVO.class,
                 BasicTransportVO.class,
+                BasicCovenantVO.Creation.class,
+                BasicBankAccountVO.Creation.class,
+                ProductStandardVO.Creation.class,
                 BasicTransportVO.Creation.class,
                 BasicDeliveryAddressVO.class,
                 BasicDeliveryAddressVO.Creation.class,
@@ -195,6 +213,9 @@ public class MvcConfig implements WebMvcConfigurer {
                 PartnerSupplierAddressVO.class,
                 PartnerSupplierAddressVO.Creation.class,
                 BasicCompanyVO.class,
+                BasicCovenantExcelVO.class,
+                BasicBankAccountExcelVO.class,
+                ProductStandardExcelVO.class,
                 BasicTransportExcelVO.class,
                 BasicDeliveryAddressExcelVO.class,
                 BasicDeliveryCategoryExcelVO.class,
@@ -210,6 +231,9 @@ public class MvcConfig implements WebMvcConfigurer {
                 MaterialCategoryAddDTO.class,
                 BasicCurrencyAddDTO.class,
                 BasicCountryAddDTO.class,
+                BasicCovenantAddDTO.class,
+                BasicBankAccountAddDTO.class,
+                ProductStandardAddDTO.class,
                 BasicTransportAddDTO.class,
                 BasicDeliveryAddressAddDTO.class,
                 BasicDeliveryCategoryAddDTO.class,
@@ -222,6 +246,9 @@ public class MvcConfig implements WebMvcConfigurer {
                 MaterialCategoryUpdateDTO.class,
                 BasicCurrencyUpdateDTO.class,
                 BasicCountryUpdateDTO.class,
+                BasicCovenantUpdateDTO.class,
+                BasicBankAccountUpdateDTO.class,
+                ProductStandardUpdateDTO.class,
                 BasicTransportUpdateDTO.class,
                 BasicDeliveryAddressUpdateDTO.class,
                 BasicDeliveryCategoryUpdateDTO.class,
