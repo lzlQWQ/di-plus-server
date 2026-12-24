@@ -6,6 +6,7 @@ import com.google.common.collect.Lists;
 import com.diluxue.diplus.boot.module.system.menu.constant.MenuTypeEnum;
 import com.diluxue.diplus.boot.module.system.menu.dao.MenuDao;
 import com.diluxue.diplus.boot.module.system.menu.domain.dto.MenuAddDTO;
+import com.diluxue.diplus.boot.module.system.menu.domain.dto.MenuLayoutDTO;
 import com.diluxue.diplus.boot.module.system.menu.domain.dto.MenuUpdateDTO;
 import com.diluxue.diplus.boot.module.system.menu.domain.entity.MenuEntity;
 import com.diluxue.diplus.boot.module.system.menu.domain.vo.MenuTreeVO;
@@ -33,6 +34,13 @@ public interface MenuService extends IService<MenuEntity> {
     String addMenu(MenuAddDTO menuAddDTO);
 
     String updateMenu(MenuUpdateDTO menuUpdateDTO);
+
+    /**
+     * 保存完整导航次序，仅写入位置实际变化的目录与页面。
+     * @param layout 全部导航项原位置和拟定位置
+     * @throws BusinessException 原位置失效、父子关系不合法或条件更新失败时回滚
+     */
+    void updateLayout(MenuLayoutDTO layout);
 
     /**
      * 单独设置菜单启用状态，成功时无需返回数据。

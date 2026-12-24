@@ -19,6 +19,7 @@ import com.diluxue.diplus.boot.module.system.login.service.SessionRevocationServ
 import com.diluxue.diplus.boot.module.system.menu.constant.MenuTypeEnum;
 import com.diluxue.diplus.boot.module.system.menu.dao.MenuDao;
 import com.diluxue.diplus.boot.module.system.menu.domain.dto.MenuAddDTO;
+import com.diluxue.diplus.boot.module.system.menu.domain.dto.MenuLayoutDTO;
 import com.diluxue.diplus.boot.module.system.menu.domain.dto.MenuUpdateDTO;
 import com.diluxue.diplus.boot.module.system.menu.domain.entity.MenuEntity;
 import com.diluxue.diplus.boot.module.system.menu.domain.vo.MenuTreeVO;
@@ -45,6 +46,7 @@ import org.springframework.web.context.request.ServletRequestAttributes;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -113,6 +115,127 @@ public class MenuServiceImpl extends ServiceImpl<MenuDao, MenuEntity> implements
 
     @Resource
     private SessionRevocationService sessionRevocationService;
+
+    /**
+     * 按主键顺序锁定完整导航 -> 校对原位置和节点集合 -> 验证目标树 -> 仅重排受影响的兄弟组。
+     * 功能点由所属业务页面维护，排序不读取其权限串，也不会改变其位置或授权关系。
+     */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void updateLayout(MenuLayoutDTO layout) {
+        // 同一张树中的两次跨目录移动可能各自合法但合并成环，必须在同一个锁定视图中验证。
+        List<MenuEntity> rows = lockNavigation();
+        // 以库内节点为准，防止请求注入功能点、遗漏隐藏页面或重复提交相同主键。
+        Map<Long, MenuEntity> current = rows.stream().collect(Collectors.toMap(MenuEntity::getId, row -> row));
+        // 拟定的父链用于检测闭环，分组次序完全由提交的列表顺序确定。
+        Map<Long, Long> parents = new LinkedHashMap<>();
+        Map<Long, List<Long>> groups = new LinkedHashMap<>();
+        for (MenuLayoutDTO.Item entry : layout.items()) {
+            // 对比打开排序器时的父目录与序号，防止覆盖其他管理员的移动。
+            MenuEntity row = current.get(entry.id());
+            if (row == null || !Objects.equals(row.getParentId(), entry.parentId())
+                    || !Objects.equals(row.getSort(), entry.sort())
+                    || parents.put(entry.id(), entry.targetParentId()) != null) {
+                throw layoutConflict();
+            }
+            groups.computeIfAbsent(entry.targetParentId(), key -> new ArrayList<>()).add(entry.id());
+        }
+        if (parents.size() != rows.size()) {
+            throw layoutConflict();
+        }
+        // 逐层检查所有父链。目标目录为隐藏项时仅允许原有同级排序。
+        for (MenuEntity row : rows) {
+            validatePosition(row, current, parents);
+        }
+        // 重排之前的相同序号按 ID 排列，与列表查询一致。
+        rows.sort(Comparator.comparing(MenuEntity::getSort, Comparator.nullsFirst(Integer::compareTo))
+                .thenComparing(MenuEntity::getId));
+        // 原顺序与目标顺序完全相同的分组不执行更新。
+        Map<Long, List<Long>> previous = rows.stream().collect(Collectors.groupingBy(MenuEntity::getParentId,
+                Collectors.mapping(MenuEntity::getId, Collectors.toList())));
+        // 纯顺序不改变授权。跨目录移动沿用菜单更新的会话刷新机制。
+        Set<Long> impacted = new LinkedHashSet<>();
+        AuditRequestState audit = currentAuditState();
+        RequestUtil.verifyCurrentSession();
+        for (Map.Entry<Long, List<Long>> group : groups.entrySet()) {
+            // 跳过排序不变的目录。
+            List<Long> siblings = group.getValue();
+            if (siblings.equals(previous.get(group.getKey()))) {
+                continue;
+            }
+            // 序号由服务端分配，前端不用管理间距。
+            int position = 0;
+            for (Long id : siblings) {
+                position += 10;
+                // 只改动确实发生变化的行。
+                MenuEntity row = current.get(id);
+                boolean moved = !Objects.equals(row.getParentId(), group.getKey());
+                if (!moved && Objects.equals(row.getSort(), position)) {
+                    continue;
+                }
+                // 对受影响的列做条件更新，乐观校验与业务变更一同提交。
+                LambdaUpdateWrapper<MenuEntity> where = Wrappers.lambdaUpdate(MenuEntity.class)
+                        .eq(MenuEntity::getId, id).eq(MenuEntity::getParentId, row.getParentId())
+                        .eq(row.getSort() != null, MenuEntity::getSort, row.getSort())
+                        .isNull(row.getSort() == null, MenuEntity::getSort);
+                MenuEntity patch = MenuEntity.builder().parentId(group.getKey()).sort(position).build();
+                if (super.baseMapper.update(patch, where) != 1) {
+                    throw layoutConflict();
+                }
+                if (moved) {
+                    // 移动目录时一并通知其下已有页面授权的账号。
+                    impacted.addAll(collectImpactedMenuIdsForStatusOrType(id, row.getMenuType()));
+                    if (audit != null) {
+                        audit.recordGrantChange(AUDIT_SOURCE_MENU_UPDATE, id, "parentId", row.getParentId(), group.getKey());
+                    }
+                }
+            }
+        }
+        if (!impacted.isEmpty()) {
+            // 仅在提交完成后刷新权限快照。
+            scheduleMenuMembersRevocation(impacted, audit);
+        }
+    }
+
+    /** 按主键锁定导航 -> 排除功能点 -> 返回锁定视图，旧库中的空序号原样保留。 */
+    private List<MenuEntity> lockNavigation() {
+        // 仅取调整目录和顺序所需字段，不接受前端传入的完整菜单属性。
+        return new ArrayList<>(super.baseMapper.selectList(Wrappers.lambdaQuery(MenuEntity.class)
+                .select(MenuEntity::getId, MenuEntity::getMenuName, MenuEntity::getParentId, MenuEntity::getSort,
+                        MenuEntity::getMenuType, MenuEntity::getVisibleFlag, MenuEntity::getDisabledFlag)
+                .in(MenuEntity::getMenuType, MenuTypeEnum.CATALOG.getValue(), MenuTypeEnum.MENU.getValue())
+                .orderByAsc(MenuEntity::getId).last("FOR UPDATE")));
+    }
+
+    /** 自节点向根校验目录 -> 检查目标路径可用性 -> 拦截同级重名，禁止将菜单放入自身或后代。 */
+    private void validatePosition(MenuEntity row, Map<Long, MenuEntity> current, Map<Long, Long> parents) {
+        // 当前分支见过的祖先集合包含节点本身。
+        Set<Long> visited = new LinkedHashSet<>();
+        visited.add(row.getId());
+        // 仅在移动到新目录时要求新路径全部可见。
+        Long target = parents.get(row.getId());
+        boolean moving = !Objects.equals(row.getParentId(), target);
+        for (Long step = target; step != 0L; step = parents.get(step)) {
+            // 每一级都必须是已锁定的真实目录，不能是页面、功能点或失效主键。
+            MenuEntity ancestor = current.get(step);
+            if (ancestor == null || !MenuTypeEnum.CATALOG.equalsValue(ancestor.getMenuType()) || !visited.add(step)) {
+                throw new BusinessException(UserErrorCode.PARAM_ERROR, "请选择有效目录，不能移动到自身或下级");
+            }
+            if (moving && (Boolean.TRUE.equals(ancestor.getDisabledFlag()) || Boolean.FALSE.equals(ancestor.getVisibleFlag()))) {
+                throw new BusinessException(UserErrorCode.PARAM_ERROR, "请移至已启用且可见的目录");
+            }
+        }
+        // 以最终位置判定冲突，允许同名页面分属不同目录。
+        if (moving && current.values().stream().anyMatch(other -> !row.getId().equals(other.getId())
+                && target.equals(parents.get(other.getId())) && Objects.equals(other.getMenuName(), row.getMenuName()))) {
+            throw new BusinessException(UserErrorCode.PARAM_ERROR, "目标目录已有同名菜单");
+        }
+    }
+
+    /** 构造位置冲突 -> 告知客户端重新载入树后再操作。 */
+    private BusinessException layoutConflict() {
+        return new BusinessException(UserErrorCode.AUTHORIZATION_CONFLICT, "菜单位置已变化，请重新打开拖动排序");
+    }
 
     /**
      * 仅更新菜单启用状态，按原状态条件更新并在造成实际页面或操作权限变化时通知受影响账号重新登录。
@@ -186,7 +309,23 @@ public class MenuServiceImpl extends ServiceImpl<MenuDao, MenuEntity> implements
      * @throws BusinessException 菜单名称、前端权限字符串或菜单编码不满足约束时抛出
      */
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public String addMenu(MenuAddDTO menuAddDTO) {
+        if (!MenuTypeEnum.POINTS.equalsValue(menuAddDTO.getMenuType())) {
+            // 新建页面或目录只能挂在目录下。与拖动共用锁序，默认追加到该组末尾。
+            List<MenuEntity> navigation = lockNavigation();
+            Long parent = menuAddDTO.getParentId();
+            if (parent != 0L && navigation.stream().noneMatch(node -> node.getId().equals(parent)
+                    && MenuTypeEnum.CATALOG.equalsValue(node.getMenuType()))) {
+                throw new BusinessException(UserErrorCode.PARAM_ERROR, "请选择有效的上级目录");
+            }
+            if (menuAddDTO.getSort() == null) {
+                // 兼容存量空排序号以及旧客户端显式指定的顺序。
+                int last = navigation.stream().filter(node -> parent.equals(node.getParentId()))
+                        .map(MenuEntity::getSort).filter(Objects::nonNull).max(Integer::compareTo).orElse(0);
+                menuAddDTO.setSort(last > Integer.MAX_VALUE - 10 ? Integer.MAX_VALUE : last + 10);
+            }
+        }
         log.info("菜单管理 - 新增菜单, menuName: {}", menuAddDTO.getMenuName());
         if (this.isMenuNameDuplicated(menuAddDTO.getMenuName(), menuAddDTO.getParentId(), null)) {
             BusinessException exception = new BusinessException(UserErrorCode.PARAM_ERROR, "菜单名称已存在");
@@ -233,6 +372,12 @@ public class MenuServiceImpl extends ServiceImpl<MenuDao, MenuEntity> implements
             BusinessException exception = new BusinessException(UserErrorCode.DATA_NOT_EXIST, "菜单已被删除");
             log.error("菜单管理 - 更新已删除菜单失败, menuId: {}", menuUpdateDTO.getId(), exception);
             throw exception;
+        }
+        // 防止旧编辑窗口将其他管理员刚保存的导航位置写回。功能点不进入导航排序器。
+        if (!MenuTypeEnum.POINTS.equalsValue(selectMenu.getMenuType()) && selectMenu.getParentId() != null
+                && (!Objects.equals(menuUpdateDTO.getParentId(), selectMenu.getParentId())
+                || !Objects.equals(menuUpdateDTO.getSort(), selectMenu.getSort()))) {
+            throw layoutConflict();
         }
         if (this.isMenuNameDuplicated(menuUpdateDTO.getMenuName(), menuUpdateDTO.getParentId(), menuUpdateDTO.getId())) {
             BusinessException exception = new BusinessException(UserErrorCode.PARAM_ERROR, "菜单名称已存在");
