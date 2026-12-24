@@ -2,6 +2,8 @@ package com.diluxue.diplus.base.module.support.audit.web;
 
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.RequestUser;
+import com.diluxue.diplus.base.module.support.excelimport.domain.vo.ExcelImportResultVO;
+import com.diluxue.diplus.base.module.support.excelimport.enumeration.ExcelImportStatusEnum;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
 import com.diluxue.diplus.base.common.enumeration.UserTypeEnum;
 import com.diluxue.diplus.base.common.util.JsonUtil;
@@ -43,6 +45,30 @@ import static org.mockito.Mockito.when;
  * @since 2026/12/21
  */
 class AuthorizationAuditTest {
+
+    /** 校验失败走失败留存，行级纠错结果仍按原接口返回，审计不保留行内容。 */
+    @Test
+    void recordOpenImportValidationWithoutChangingClientResponse() {
+        var advice = new AuditResponseBodyAdvice(mock(AuditContentSanitizer.class));
+        for (var status : ExcelImportStatusEnum.values()) {
+            var request = new MockHttpServletRequest("POST","/openapi/basic/transport/imports");
+            request.addHeader("X-App-Id","test");
+            var state = new AuditRequestState("import",null,null,false,null,null,null,"test");
+            request.setAttribute(AuditRequestState.ATTRIBUTE,state);
+            var result = new ExcelImportResultVO<>();
+            result.setStatus(status);
+            var body = ResponseDTO.ok(result);
+            var original = advice.beforeBodyWrite(body,null,MediaType.APPLICATION_JSON,
+                    MappingJackson2HttpMessageConverter.class,new ServletServerHttpRequest(request),
+                    new ServletServerHttpResponse(new MockHttpServletResponse()));
+            assertTrue(original == body && body.getOk());
+            assertEquals(0,body.getCode());
+            assertNull(state.getResponseSummary().dataSummary());
+            assertEquals(status == ExcelImportStatusEnum.SUCCESS,state.getResponseSummary().ok());
+            assertEquals(status == ExcelImportStatusEnum.SUCCESS ? null : status,
+                    request.getAttribute(ExcelImportStatusEnum.class.getName()));
+        }
+    }
 
     /**
      * 验证授权差异随原有账号操作一起发布，清晰区分已提交、冲突回滚、无变化与 30039 已提交但清理失败。

@@ -1,5 +1,7 @@
 package com.diluxue.diplus.base.module.support.audit.web;
 
+import com.diluxue.diplus.base.module.support.excelimport.domain.vo.ExcelImportResultVO;
+import com.diluxue.diplus.base.module.support.excelimport.enumeration.ExcelImportStatusEnum;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
 import com.diluxue.diplus.base.module.support.audit.security.AuditContentSanitizer;
 import com.diluxue.diplus.base.module.support.audit.security.AuditSanitizationMode;
@@ -91,6 +93,15 @@ public class AuditResponseBodyAdvice implements ResponseBodyAdvice<Object> {
             return body;
         }
         try {
+            // 导入校验失败保留供用户修正的正常响应，仅把状态枚举交给开放网关，不采集行数据。
+            if (servletRequest.getServletRequest().getHeader("X-App-Id") != null
+                    && Boolean.TRUE.equals(responseDto.getOk())
+                    && responseDto.getData() instanceof ExcelImportResultVO<?> result
+                    && result.getStatus() == ExcelImportStatusEnum.VALIDATION_FAILED) {
+                servletRequest.getServletRequest().setAttribute(ExcelImportStatusEnum.class.getName(),result.getStatus());
+                state.setResponseSummary(new AuditResponseSummary(false,responseDto.getCode(),"导入校验未通过",null,false));
+                return body;
+            }
             // 判断当前端点是否允许采集响应体 data 摘要，防止顶层密码字符串写入任何日志
             if (servletRequest.getServletRequest().getHeader("X-App-Id") != null || !shouldRecordResponseData(returnType)) {
                 // 仅保留安全的状态码与提示文案，彻底跳过对 responseDto.getData() 的采集

@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import com.diluxue.diplus.base.common.util.DateUtil;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.module.support.audit.context.AuditContextHolder;
+import com.diluxue.diplus.base.module.support.excelimport.enumeration.ExcelImportStatusEnum;
 import com.diluxue.diplus.base.module.support.audit.web.AuditRequestState;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -90,6 +91,9 @@ public class OpenGateway extends OncePerRequestFilter {
         } finally {
             var state = (AuditRequestState) req.getAttribute(AuditRequestState.ATTRIBUTE);
             String code = call.result;
+            if (code == null && req.getAttribute(ExcelImportStatusEnum.class.getName()) == ExcelImportStatusEnum.VALIDATION_FAILED) {
+                code = ExcelImportStatusEnum.VALIDATION_FAILED.name();
+            }
             if (code == null && state != null) code = state.getResponseCode();
             if (code == null) code = call.accepted && res.getStatus() < 400 && res.isCommitted() ? "STREAM" : "UNKNOWN";
             boolean ok = call.accepted && res.getStatus() < 400 && ("0".equals(code) || "STREAM".equals(code));
