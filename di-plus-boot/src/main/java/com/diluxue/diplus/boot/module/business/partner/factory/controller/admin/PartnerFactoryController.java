@@ -233,7 +233,7 @@ public class PartnerFactoryController {
     @RepeatSubmit
     @SaCheckPermission(value = PartnerFactoryEnum.PERM_GEN_CUSTOMER, type = "admin")
     @Operation(summary = "批量生成客户")
-    public ResponseDTO<Void> genCustomer(@Valid @RequestBody PartnerFactoryActionDTO input) {
+    public ResponseDTO<Void> generateCustomer(@Valid @RequestBody PartnerFactoryActionDTO input) {
         // 委托服务层校验 isGenCustomer 字段修改权并单事务双向绑定客户档案
         partnerFactoryService.genCustomer(input);
         return ResponseDTO.ok();

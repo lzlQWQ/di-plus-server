@@ -1177,7 +1177,7 @@ class PartnerFactoryTest {
         assertNotNull(moveMethod.getAnnotation(RepeatSubmit.class));
         assertArrayEquals(new String[]{"partner:factory:move"}, moveMethod.getAnnotation(SaCheckPermission.class).value());
 
-        Method genCustomerMethod = PartnerFactoryController.class.getMethod("genCustomer", PartnerFactoryActionDTO.class);
+        Method genCustomerMethod = PartnerFactoryController.class.getMethod("generateCustomer", PartnerFactoryActionDTO.class);
         assertArrayEquals(new String[]{"/gen-customer"}, genCustomerMethod.getAnnotation(PutMapping.class).value());
         assertNotNull(genCustomerMethod.getAnnotation(RepeatSubmit.class));
         assertArrayEquals(new String[]{"partner:factory:genCustomer"}, genCustomerMethod.getAnnotation(SaCheckPermission.class).value());
