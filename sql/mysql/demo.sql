@@ -411,3 +411,67 @@ WHERE sample.id = 860723000000205 AND sample.name = 'DEMO · 克重换算' AND s
   AND sample.deleted = 0 AND sample.disabled_flag = 0 AND other_rule.id IS NULL
   AND NOT EXISTS (SELECT 1 FROM material_item WHERE deleted = 0 AND purchase_unit_id IN (metre.id, kg.id)
                   AND process_unit_id IN (metre.id, kg.id) AND purchase_unit_id <> process_unit_id);
+
+-- 基础档案样本。虚构单位及汇率，仅用于界面与流程验证，不作业务依据。
+DELIMITER $$
+CREATE PROCEDURE demo_basic_v17()
+samples: BEGIN
+    DECLARE actor BIGINT DEFAULT 860723000000030;
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+    IF NOT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='basic_company')
+       OR EXISTS (SELECT 1 FROM config WHERE config_key='demo.basic.v17') THEN LEAVE samples; END IF;
+    START TRANSACTION;
+    INSERT INTO config(id,config_name,config_key,config_value,remark,create_by,create_time)
+    VALUES (860723000001000,'DEMO · 基础档案样本版本','demo.basic.v17','20261223.17','只用于识别样本',actor,NOW());
+    SET @demo_base = NOT EXISTS (SELECT 1 FROM basic_currency WHERE base_flag=1 AND deleted=0);
+    INSERT INTO basic_currency (id,code,name,symbol,base_flag,exchange_rate,exchange_rate_type,in_exchange_rate,out_exchange_rate,begin_date,end_date,create_by) VALUES
+    (860723000001001,'DEMO-CNY','人民币（示例）','¥',@demo_base,1,'记账',1,1,NULL,NULL,actor),
+    (860723000001002,'DEMO-USD','美元（示例）','$',0,7.12,'月度',7.105,7.135,'2025-01-01','2025-12-31',actor),
+    (860723000001003,'DEMO-USD','美元（示例）','$',0,7.05,'月度',7.034,7.067,'2026-01-01',NULL,actor),
+    (860723000001004,'DEMO-JPY','日元（示例）','¥',0,0.04701234,'现汇',0.047,0.0475,NULL,NULL,actor),
+    (860723000001005,'DEMO-EUR','欧元（示例）','€',0,7.83,'计划',NULL,NULL,'2099-01-01',NULL,actor);
+    SET @demo_root=EXISTS(SELECT 1 FROM basic_country WHERE id=1);
+    INSERT INTO basic_country (id,parent_id,sort_order,short_code,name,en_name,gsp_form_name,gsp_form_no,category_identification,tag_category,main_label,washed_label,size_label,listing_label,name_ja,create_by) VALUES
+    (860723000001011,(SELECT 1 WHERE @demo_root=1),10,'CN','DEMO · 中国','China','原产地证明','DEMO-CO-001','境内','常规','织唛','中文洗标','国标','中文吊牌','中国',actor),
+    (860723000001012,860723000001011,10,'ZJ','浙江省','Zhejiang',NULL,NULL,'省',NULL,NULL,NULL,NULL,NULL,NULL,actor),
+    (860723000001013,860723000001012,10,'HZ','杭州市','Hangzhou',NULL,NULL,'市',NULL,NULL,NULL,NULL,NULL,NULL,actor),
+    (860723000001014,860723000001011,20,'JS','江苏省','Jiangsu',NULL,NULL,'省',NULL,NULL,NULL,NULL,NULL,NULL,actor),
+    (860723000001015,(SELECT 1 WHERE @demo_root=1),20,'JP','DEMO · 日本','Japan','产地证','DEMO-CO-002','出口','日系','日文织唛','日文洗标','日标','日文吊牌','日本',actor),
+    (860723000001016,(SELECT 1 WHERE @demo_root=1),30,'VN','DEMO · 越南','Vietnam',NULL,NULL,'出口',NULL,NULL,NULL,NULL,NULL,'ベトナム',actor);
+    INSERT INTO basic_company (id,code,name,short_name,tax_no,bank_name,bank_account,bank_address,company_address,link_name,link_tel,currency_id,settle_currency_id,multiple_vouchers,disabled_flag,name_en,create_by) VALUES
+    (860723000001021,'DEMO-GS-01','DEMO · 云梭服饰有限公司','云梭服饰','DEMO-TAX-01','示例银行中城支行','0000-TEST-001','示例路 1 号','示例服装产业园 1 栋','示例联络员甲','000-00000001',860723000001001,860723000001003,0,0,'Demo Apparel',actor),
+    (860723000001022,'OLD/GS-02','DEMO · 海岚制衣有限公司','海岚制衣',NULL,NULL,NULL,NULL,'示例服装产业园 2 栋','示例联络员乙','000-00000002',860723000001003,860723000001004,1,0,NULL,actor),
+    (860723000001023,'DEMO-GS-03','DEMO · 停用样本公司','停用样本',NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0,1,NULL,actor);
+    COMMIT;
+END$$
+DELIMITER ;
+CALL demo_basic_v17();
+DROP PROCEDURE demo_basic_v17;
+
+-- .18 独立补种，既有开发库也能获取跨档案示例，保留用户已改的关联和汇率
+DROP PROCEDURE IF EXISTS demo_basic_v18;
+DELIMITER $$
+CREATE PROCEDURE demo_basic_v18()
+samples: BEGIN
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='basic_currency' AND column_name='standard_id')
+       OR EXISTS (SELECT 1 FROM config WHERE config_key='demo.basic.v18') THEN LEAVE samples; END IF;
+    START TRANSACTION;
+    INSERT INTO basic_currency (id,code,name,symbol,exchange_rate,begin_date,end_date,standard_id,create_by)
+    SELECT 860723000001006,'DEMO-HKD','港币（月度示例）','HK$',0.9012345678,
+        DATE_ADD(LAST_DAY(CURRENT_DATE - INTERVAL 2 MONTH), INTERVAL 1 DAY),LAST_DAY(CURRENT_DATE - INTERVAL 1 MONTH),id,create_by
+    FROM basic_currency WHERE id=860723000001001 AND base_flag=1 AND deleted=0;
+    UPDATE partner_archive a JOIN basic_company c ON c.id=860723000001021 AND c.deleted=0
+        JOIN basic_currency m ON m.id=860723000001003 AND m.deleted=0
+    SET a.currency_id=m.id,a.currency_name=m.name,a.exchange_rate=m.exchange_rate,a.order_company_ids=JSON_ARRAY(c.id),a.version=a.version+1
+    WHERE a.id IN (860723000000611,860723000000613) AND a.code IN ('DEMO-PF-01','DEMO-PS-01') AND a.deleted=0
+        AND a.currency_id IS NULL AND a.currency_name IS NULL AND a.exchange_rate IS NULL AND JSON_LENGTH(a.order_company_ids)=0;
+    UPDATE partner_factory f JOIN partner_archive a ON a.id=f.id AND a.code='DEMO-PF-01' JOIN basic_company c ON c.id=860723000001022 AND c.deleted=0
+    SET f.pay_company_id=c.id WHERE f.id=860723000000611 AND f.pay_company_id IS NULL;
+    INSERT INTO config(id,config_name,config_key,config_value,remark,create_by,create_time)
+    VALUES (860723000001009,'DEMO · 档案联动样本版本','demo.basic.v18','20261223.18','只用于识别样本',860723000000030,NOW());
+    COMMIT;
+END$$
+DELIMITER ;
+CALL demo_basic_v18();
+DROP PROCEDURE demo_basic_v18;
