@@ -286,6 +286,7 @@ class WarehouseArchiveTest {
             assertEquals("请指定唯一的授权目标",
                 assertThrows(BusinessException.class, () -> service.queryTree(query)).getMessage());
             query.setRoleId(7L);
+            when(resolver.resolve(any())).thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.NONE, 1L, List.of()));
             assertEquals(3, service.queryTree(query).size());
             verify(roles).getRoleDataScopeList(7L);
             when(logic.hasPermission("system:role:dataScope:update")).thenReturn(false);
@@ -410,6 +411,27 @@ class WarehouseArchiveTest {
                 assertThrows(BusinessException.class, () -> service.update(input)).getMessage());
         verify(warehouses).lockRoot();
         verify(warehouses, never()).update(any(), any());
+    }
+
+    /** 有效入库单仍引用库位时，在解除客户和辅料关系前拦截删除。 */
+    @Test
+    void rejectDeletingLocationWithSupplyReferences() {
+        // 模拟当前仓、库位和对应的表单版本，不靠选中范围绕过反向引用。
+        var proxy = mock(BasicLocationService.class);
+        var service = locationService(warehouses, locations, resolver, fields, proxy);
+        var input = new BasicLocationUpdateDTO();
+        input.setWarehouseId(2L);
+        input.setRows(List.of(new BasicLocationUpdateDTO.Row(3L, 1)));
+        var row = new BasicLocationEntity();
+        row.setId(3L);
+        row.setWarehouseId(2L);
+        row.setVersion(1);
+        // 让版本和归属校验通过，仅由供货单据阻止删除。
+        when(locations.lockByIds(List.of(3L))).thenReturn(List.of(row));
+        when(locations.usedBySupply(List.of(3L))).thenReturn(true);
+        assertEquals("库位仍被供货单据引用，不能删除",
+                assertThrows(BusinessException.class, () -> service.delete(input)).getMessage());
+        verifyNoInteractions(proxy);
     }
 
     /** 同状态行不写不审计，陈旧版本即使状态相同也拒绝。 */

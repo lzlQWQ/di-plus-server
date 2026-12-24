@@ -1475,6 +1475,9 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         LocalDateTime now = DateUtil.now();
         for (PartnerFactoryLineUpdateDTO.Row row : input.getRows()) {
             PartnerFactoryLineEntity locked = lockedMap.get(row.getId());
+            if (super.baseMapper.referencedBySupply(locked.getId())) {
+                throw businessError(UserErrorCode.PARAM_ERROR,"生产线已有排产记录，无法删除","deleteLines",String.valueOf(locked.getId()));
+            }
             int affected = super.baseMapper.logicDeleteLine(
                     locked.getId(), factoryId, locked.getVersion(), operatorId, now);
             if (affected != EXPECTED_AFFECTED_ROWS) {

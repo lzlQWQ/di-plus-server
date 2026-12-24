@@ -28,6 +28,8 @@
             OR EXISTS(SELECT 1 FROM basic_warehouse WHERE parent_id = #{id} AND deleted = 0 FOR SHARE)
             OR EXISTS(SELECT 1 FROM basic_warehouse WHERE warehouse_in_id = #{id} AND id != #{id} AND deleted = 0 FOR SHARE)
             OR EXISTS(SELECT 1 FROM basic_location WHERE warehouse_id = #{id} AND deleted = 0 FOR SHARE)
+            OR EXISTS(SELECT 1 FROM supply_record WHERE warehouse_id = #{id} AND deleted = 0
+                      AND status IN ('DRAFT','APPROVED','POSTED') FOR SHARE)
     </select>
 
     <select id="selectTree" resultType="com.diluxue.diplus.boot.module.business.basic.warehouse.domain.entity.BasicWarehouseEntity">

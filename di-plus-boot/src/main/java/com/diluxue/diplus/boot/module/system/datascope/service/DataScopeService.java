@@ -219,57 +219,32 @@ public class DataScopeService {
     }
 
     /**
-     * 裁剪角色只读项或标明编辑限制。执行流程：按用途解析操作人权限 -> 查询真实仓库 ->
-     * 只读仅留可查交集，编辑保留原值并标记锁定、失效项。
+     * 只读角色仅展示可查交集，编辑时保留原值并标记失效仓库。
      * @param item 角色或个人授权原值
      * @param edit 是否编辑
      */
     public void describeWarehouses(RoleDataScopeVO item, boolean edit) {
-        // 仅读角色时，即使查看的是操作授权，也只用本人查询范围求交。
-        ResolvedDataScope authority = dataScopeResolver.resolve(edit && DataScopeTypeEnum.WAREHOUSE_OPERATE.equalsValue(item.getDataScopeType())
-                ? DataScopeTypeEnum.WAREHOUSE_OPERATE : DataScopeTypeEnum.WAREHOUSE_QUERY);
         // 失效主键没有业务标签，不能按编码重新匹配。
         List<Long> ids = item.getWarehouseIds();
         List<Long> existing = ids.isEmpty() ? List.of() : roleDataScopeDao.listExistingWarehouseIds(ids);
         if (!edit) {
+            ResolvedDataScope authority = dataScopeResolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY);
             // 未授权仓库和历史失效主键均不出现在只读角色的响应中。
             item.setWarehouseIds(authority.kind() == ResolvedDataScope.Kind.ALL ? existing
                     : existing.stream().filter(authority.warehouseIds()::contains).toList());
             return;
         }
         // 不截断编辑原值，避免提交其他范围时覆盖已有授权。
-        item.setWarehouseLocked(!canManage(authority, item));
-        item.setInvalidWarehouseIds(item.getWarehouseLocked() ? List.of()
-                : ids.stream().filter(id -> !existing.contains(id)).toList());
+        item.setInvalidWarehouseIds(ids.stream().filter(id -> !existing.contains(id)).toList());
     }
 
     /**
-     * 判断操作者能否管理整个授权项。执行流程：本人全部直接允许 -> 否则只能覆盖指定集合或空项。
-     * @param scope 操作者对应范围
-     * @param item 一条规范化的授权项
-     * @return 是否可改
-     */
-    private boolean canManage(ResolvedDataScope scope, RoleDataScopeVO item) {
-        // 原集合越界时锁定整项，禁止用局部可见的勾选覆盖。
-        return item == null || scope.kind() == ResolvedDataScope.Kind.ALL
-                || (DataScopeViewTypeEnum.CUSTOM_WAREHOUSES.equalsValue(item.getViewType())
-                && scope.warehouseIds().containsAll(item.getWarehouseIds()));
-    }
-
-    /**
-     * 仅在核对原值后校验仓库差异。执行流程：核对原项和目标可授范围 -> 仅锁定新增主键，遇已删或越界拒绝整批。
+     * 核对原值后只检查新增仓库是否仍然有效。
      * @param type 仓库业务类型
      * @param before 锁定的原值，新增为空
      * @param after 规范化的目标值，撤销为空
      */
     public void verifyWarehouseChange(Integer type, RoleDataScopeVO before, RoleDataScopeVO after) {
-        // 不能信任客户端传回的锁定标记。
-        ResolvedDataScope scope = dataScopeResolver.resolve(DataScopeTypeEnum.WAREHOUSE_OPERATE.equalsValue(type)
-                ? DataScopeTypeEnum.WAREHOUSE_OPERATE : DataScopeTypeEnum.WAREHOUSE_QUERY);
-        if (!canManage(scope, before) || !canManage(scope, after)) {
-            log.error("仓库授权 - 超出可授范围, dataScopeType: {}", type);
-            throw new BusinessException(UserErrorCode.NO_PERMISSION, "超出可授仓库范围");
-        }
         // 失效原值可保留或移除，不允许重新添加。
         Set<Long> added = new TreeSet<>();
         if (after != null) {

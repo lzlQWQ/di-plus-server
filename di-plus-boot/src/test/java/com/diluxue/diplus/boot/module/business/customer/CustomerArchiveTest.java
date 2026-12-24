@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.customer;
 
+import com.diluxue.diplus.boot.module.business.supply.service.SupplyReferences;
+
 import com.diluxue.diplus.boot.module.business.basic.country.service.BasicCountryService;
 import com.diluxue.diplus.boot.module.business.basic.currency.service.BasicCurrencyService;
 
@@ -64,7 +66,9 @@ import com.diluxue.diplus.boot.module.business.customer.domain.dto.CustomerTrans
 import com.diluxue.diplus.boot.module.business.customer.domain.dto.query.CustomerArchiveQueryDTO;
 import com.diluxue.diplus.boot.module.business.basic.warehouse.constant.WarehouseTypeEnum;
 import com.diluxue.diplus.boot.module.business.basic.warehouse.dao.BasicWarehouseDao;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.domain.dto.query.BasicWarehouseQueryDTO;
 import com.diluxue.diplus.boot.module.business.basic.warehouse.domain.entity.BasicWarehouseEntity;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.domain.vo.BasicWarehouseVO;
 import com.diluxue.diplus.boot.module.business.basic.warehouse.service.BasicWarehouseService;
 import com.diluxue.diplus.base.module.support.datachangelog.domain.DataChangeLogDetail;
 import com.diluxue.diplus.base.module.support.datachangelog.domain.DataChangeLogFieldChange;
@@ -135,7 +139,7 @@ import static org.mockito.Mockito.when;
  *
  * <p>覆盖自动发号 CU 锁码、手填前导零保留、历史全称不变、母子公司防成环与并发取消母公司拒绝、
  * 业务员 USER 范围与部门受控解析、品牌 PRODUCT_BRAND 范围与删除引用拦截、私有图片鉴权与 FileController 联动、
- * 启停/两级审核二次鉴权与已审锁定、列表上下移最小连续行段保护、24 列普通导入与 6 列多语言导入并发版本校验、
+ * 启停/两级审核二次鉴权与已审锁定、列表上下移最小连续行段保护、26 列普通导入与 6 列多语言导入并发版本校验、
  * B02 加工厂四分支协同以及变更日志隔离。</p>
  *
  * @author lzl
@@ -237,7 +241,7 @@ class CustomerArchiveTest {
                 dataScopeResolver,
                 dataScopeOperations,
                 auditEventPublisher, warehouseDao, warehouseService,
-                mock(BasicCountryService.class), mock(BasicCurrencyService.class)
+                mock(BasicCountryService.class), mock(BasicCurrencyService.class), mock(SupplyReferences.class)
         );
         ReflectionTestUtils.setField(service, "baseMapper", customerArchiveDao);
         ReflectionTestUtils.setField(service, "entityClass", CustomerArchiveEntity.class);
@@ -246,7 +250,8 @@ class CustomerArchiveTest {
         Validator validator = Validation.buildDefaultValidatorFactory().getValidator();
         archiveImporter = new CustomerArchiveImporter(
                 validator, service, customerArchiveDao, userDao, productBrandDao, dictDao, dictDataDao,
-                dataScopeOperations, fieldAccess, mock(BasicCountryService.class), mock(BasicCurrencyService.class));
+                dataScopeOperations, fieldAccess, mock(BasicCountryService.class), mock(BasicCurrencyService.class),
+                warehouseService, mock(SupplyReferences.class));
         translationImporter = new CustomerTranslationImporter(
                 validator, service, customerArchiveDao, fieldAccess);
 
@@ -654,7 +659,7 @@ class CustomerArchiveTest {
         vo201.setId(201L);
         CustomerArchiveVO vo202 = new CustomerArchiveVO();
         vo202.setId(202L);
-        when(customerArchiveDao.queryPage(any(Page.class), any())).thenReturn(List.of(vo201, vo202));
+        when(customerArchiveDao.queryPage(any(Page.class), any(), any())).thenReturn(List.of(vo201, vo202));
 
         // 2. 同序号最小连续行段内夹杂已审行 203L：拒绝修改任何已审行
         CustomerArchiveEntity r201 = baseCustomer(201L, "C201", "客1");
@@ -691,8 +696,49 @@ class CustomerArchiveTest {
         verify(auditEventPublisher, times(2)).publish(any(DataChangeAuditEventCommand.class));
     }
 
+    /** 默认仓库按客户候选解析；保存时再次检查启用状态，导入不额外建仓。 */
+    @Test
+    void importsVisibleDefaultWarehouseWithoutCreatingAnotherWarehouse() {
+        BasicWarehouseVO option = new BasicWarehouseVO();
+        option.setId(88L);
+        option.setCode("WH008");
+        option.setName("东区成品仓");
+        when(warehouseService.queryTree(any())).thenAnswer(inv -> {
+            var query = inv.getArgument(0, BasicWarehouseQueryDTO.class);
+            assertEquals("customer", query.getPurpose());
+            return List.of(option);
+        });
+        BasicWarehouseEntity warehouse = new BasicWarehouseEntity();
+        warehouse.setId(88L);
+        warehouse.setParentId(1L);
+        warehouse.setEnabled(false);
+        warehouse.setType(WarehouseTypeEnum.FINISHED.getValue());
+        when(warehouseDao.lockRoot()).thenReturn(1L);
+        when(warehouseDao.lockByIds(List.of(88L))).thenReturn(List.of(warehouse));
+        CustomerImportDTO row = new CustomerImportDTO();
+        row.setName("春禾服饰");
+        row.setCode("C088");
+        row.setWarehouseName("WH008 · 东区成品仓");
+        ExcelImportRequestDTO<CustomerImportDTO> request = new ExcelImportRequestDTO<>();
+        request.setRows(List.of(importRow(2, row)));
+        assertEquals(UserErrorCode.PARAM_ERROR,
+                assertThrows(BusinessException.class, () -> archiveImporter.importRows(request)).getErrorCode());
+        verify(customerArchiveDao, never()).insert(any(CustomerArchiveEntity.class));
+
+        warehouse.setEnabled(true);
+        when(customerArchiveDao.insert(any(CustomerArchiveEntity.class))).thenAnswer(inv -> {
+            inv.getArgument(0, CustomerArchiveEntity.class).setId(900L);
+            return 1;
+        });
+        assertEquals(ExcelImportStatusEnum.SUCCESS, archiveImporter.importRows(request).getStatus());
+        ArgumentCaptor<CustomerArchiveEntity> inserted = ArgumentCaptor.forClass(CustomerArchiveEntity.class);
+        verify(customerArchiveDao).insert(inserted.capture());
+        assertEquals(88L, inserted.getValue().getWarehouseId());
+        verify(warehouseService, never()).create(any(CustomerArchiveEntity.class));
+    }
+
     /**
-     * 验证 24 列普通导入与 6 列多语言导入：批内与跨行名称互换拒绝、预检版本失配回滚、空码批量发号、多语言开关门禁。
+     * 验证 26 列普通导入与 6 列多语言导入：批内与跨行名称互换拒绝、预检版本失配回滚、空码批量发号、多语言开关门禁。
      *
      * <p>执行流程：步骤一 -> 跨行名称互换在预检阶段即报错不调用保存 ->
      * 步骤二 -> 空码新增在 saveImported 事务内批量调用 generateOrderNos，且更新行预检版本失配抛 AUTHORIZATION_CONFLICT ->
@@ -1210,6 +1256,26 @@ class CustomerArchiveTest {
         assertTrue(pageSql.getSql().contains("c.deleted = 0"));
         assertTrue(pageSql.getSql().contains("LEFT JOIN partner_factory pf ON pf.active_customer_id = c.id"));
         assertTrue(pageSql.getSql().contains("c.sort_order ASC, c.create_time DESC, c.id DESC"));
+
+        // 过滤与排序使用同一批已授权仓库，不能借表头访问其他仓库。
+        CustomerArchiveQueryDTO warehouseQuery = new CustomerArchiveQueryDTO();
+        PageParam.HeaderFilter warehouseFilter = new PageParam.HeaderFilter();
+        warehouseFilter.setField("warehouseName");
+        warehouseFilter.setValue("成品仓");
+        warehouseQuery.setHeaderFilters(List.of(warehouseFilter));
+        PageParam.HeaderSort warehouseSort = new PageParam.HeaderSort();
+        warehouseSort.setField("warehouseName");
+        warehouseSort.setAsc(true);
+        warehouseQuery.setHeaderSort(warehouseSort);
+        var warehouses = new ResolvedDataScope(ResolvedDataScope.Kind.WAREHOUSES, OPERATOR_ID, List.of(), null, List.of(88L));
+        for (String statement : List.of("queryPage", "queryExportList")) {
+            var mapped = customerConfig.getMappedStatement(CustomerArchiveDao.class.getName() + "." + statement);
+            String restricted = mapped.getBoundSql(Map.of("query", warehouseQuery, "dataScope", warehouses, "limit", 10)).getSql();
+            assertEquals(2, restricted.split("FROM basic_warehouse r", -1).length - 1);
+            assertEquals(2, restricted.split("AND r.id IN", -1).length - 1);
+            String denied = mapped.getBoundSql(Map.of("query", warehouseQuery, "limit", 10)).getSql();
+            assertEquals(2, denied.split("AND 1 = 0", -1).length - 1);
+        }
 
         BoundSql detailSql = customerConfig.getMappedStatement(CustomerArchiveDao.class.getName() + ".queryDetail")
                 .getBoundSql(Map.of("id", 1L));

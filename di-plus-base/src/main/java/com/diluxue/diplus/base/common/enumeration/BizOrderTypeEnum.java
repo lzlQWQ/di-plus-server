@@ -24,6 +24,26 @@ public enum BizOrderTypeEnum {
     FABRIC_REQUISITION("FR", "面料申购单"),
     /** 辅料申购使用独立编号。 */
     ACCESSORY_REQUISITION("AR", "辅料申购单"),
+    SUPPLY_SUBJECT("VS", "凭证科目"),
+    SUPPLY_RECEIPT("RC", "采购收货"),
+    SUPPLY_QUALITY("IQ", "来料质检"),
+    SUPPLY_INBOUND("IN", "采购入库"),
+    SUPPLY_REJECT("RJ", "不良退货"),
+    SUPPLY_RETURN("RT", "采购退货"),
+    SUPPLY_HOLD("HD", "库存抵扣"),
+    SUPPLY_TRANSIT("TR", "在途抵扣"),
+    SUPPLY_ISSUE("IS", "生产领料"),
+    SUPPLY_EXTRA("EX", "生产补料"),
+    SUPPLY_REFUND("RF", "生产退料"),
+    SUPPLY_BOM("BV", "BOM 版本"),
+    SUPPLY_SUBSTITUTE("SU", "替代料审批"),
+    SUPPLY_RATE("PR", "工价审批"),
+    SUPPLY_SCHEDULE("PA", "生产排产"),
+    SUPPLY_PROGRESS("RP", "生产报工"),
+    SUPPLY_OUTSOURCE("OS", "外发加工"),
+    SUPPLY_ACCEPT("OA", "外发验收"),
+    SUPPLY_SETTLEMENT("ST", "应付结算"),
+    SUPPLY_PAYMENT("PY", "付款登记"),
     GENERAL("GN", "通用单据"),
 
     /** 货品规格条码，仅在首次生成对应组合时分配。 */
@@ -99,7 +119,8 @@ public enum BizOrderTypeEnum {
 
     static {
         // 已登记前缀集合用于在应用启动加载枚举时阻止长度错误或重复配置。
-        Set<String> registeredPrefixes = new HashSet<>();
+        // 原仓库、货位及仓库授权前缀已发放，停止新发后仍禁止其他业务复用。
+        Set<String> registeredPrefixes = new HashSet<>(Set.of("WH","BN","WA"));
         // 逐项校验全部业务类型，确保新增类型不会破坏统一编号约束。
         for (BizOrderTypeEnum orderType : values()) {
             if (!orderType.prefix.matches("[A-Z]{" + PREFIX_LENGTH + "}")

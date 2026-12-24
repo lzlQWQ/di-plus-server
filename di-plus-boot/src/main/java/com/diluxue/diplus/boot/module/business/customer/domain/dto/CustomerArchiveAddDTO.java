@@ -575,4 +575,10 @@ public class CustomerArchiveAddDTO {
     @FieldProperty(kind = FieldProperty.Kind.MAP, resource = "customerCreate")
     @Positive(message = "默认币种 ID 必须为正数")
     private Long defaultCurrencyId;
+
+    @Schema(description = "凭证科目")
+    @SerializeAsString
+    @FieldProperty(kind = FieldProperty.Kind.MAP, resource = "customerCreate")
+    @Positive(message = "凭证科目 ID 必须为正数")
+    private Long voucherSubjectId;
 }

@@ -41,6 +41,8 @@ import lombok.EqualsAndHashCode;
                 "parentCompanyName:parentCompanyId",
                 "countryName:countryId",
                 "defaultCurrencyName:defaultCurrencyId",
+                "warehouseName:warehouseId",
+                "voucherSubjectName:voucherSubjectId",
                 "delayDays",
                 "salesmanDepartmentName:salesmanDepartmentId",
                 "teamDepartmentName:teamDepartmentId",

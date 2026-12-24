@@ -283,7 +283,7 @@ class RoleAndDataScopeUpgradeTest {
         assertEquals(ResolvedDataScope.Kind.ALL, resolver.resolveFor(target, DataScopeTypeEnum.WAREHOUSE_QUERY, rules).kind());
     }
 
-    /** 执行流程：核对目录与互斥 -> 失效项撤销、越界拒绝、只读交集及编辑锁定。 */
+    /** 执行流程：核对目录与互斥 -> 失效项撤销、只读交集及跨范围授权。 */
     @Test
     void warehouseChoicesAndValidationAreIndependent() {
         // 真实规范化校验，固定操作者只管理两个原始主键。
@@ -309,16 +309,17 @@ class RoleAndDataScopeUpgradeTest {
         assertEquals(List.of(7L), original.getInvalidWarehouseIds());
         scopes.verifyWarehouseChange(301, original, null);
         assertThrows(BusinessException.class, () -> scopes.verifyWarehouseChange(301, null, original));
-        assertThrows(BusinessException.class, () -> scopes.verifyWarehouseChange(301, original,
-                scopes.normalizeScope(301, 10, null, null)));
-        // 已授权原项含超界仓时不能编辑，只读不返回超界 ID。
-        RoleDataScopeVO locked = scopes.normalizeScope(301, 4, null, List.of(5L, 8L));
+        RoleDataScopeVO all = scopes.normalizeScope(301, 10, null, null);
+        scopes.verifyWarehouseChange(301, original, all);
+        // 授权编辑可以选择本人范围外的有效仓库，只读仍只显示交集。
+        RoleDataScopeVO selected = scopes.normalizeScope(301, 4, null, List.of(5L, 8L));
         when(dao.listExistingWarehouseIds(List.of(5L, 8L))).thenReturn(List.of(5L, 8L));
-        scopes.describeWarehouses(locked, true);
-        assertEquals(true, locked.getWarehouseLocked());
-        assertThrows(BusinessException.class, () -> scopes.verifyWarehouseChange(301, locked, null));
-        scopes.describeWarehouses(locked, false);
-        assertEquals(List.of(5L), locked.getWarehouseIds());
+        scopes.describeWarehouses(selected, true);
+        assertEquals(List.of(5L, 8L), selected.getWarehouseIds());
+        scopes.verifyWarehouseChange(301, all, selected);
+        scopes.verifyWarehouseChange(301, selected, null);
+        scopes.describeWarehouses(selected, false);
+        assertEquals(List.of(5L), selected.getWarehouseIds());
     }
 
     /** 执行流程：锁后核对缺失原值 -> 不变与更新冲突均不注销 -> 仅改仓库主键也须注销全体角色成员。 */
@@ -344,8 +345,6 @@ class RoleAndDataScopeUpgradeTest {
         ReflectionTestUtils.setField(service, "sessionRevocationService", sessions);
         // 锁定目标角色，当前原值只有查询仓 7。
         when(operator.requireAdmin()).thenReturn(UserEntity.builder().id(1L).disabledFlag(false).build());
-        when(operator.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY))
-                .thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 1L, List.of()));
         when(roles.lockById(2L)).thenReturn(RoleEntity.builder().id(2L).deleted(0).build());
         when(rows.lockScopes(2L)).thenReturn(List.of(RoleDataScopeEntity.builder()
                 .id(3L).roleId(2L).dataScopeType(301).viewType(4).warehouseIds(List.of(7L)).deleted(0).build()));

@@ -518,6 +518,8 @@ public class BasicLocationServiceImpl extends ServiceImpl<BasicLocationDao, Basi
         destination(input.getTargetWarehouseId());
         var rows = batch(input);
         var ids = rows.stream().map(BasicLocationEntity::getId).toList();
+        // 已入库或已建草稿的库位不能移至其他仓库，否则批次实际归属将与单据不符。
+        check(!super.baseMapper.usedBySupply(ids), "库位仍被供货单据引用，不能移仓");
         check(warehouses.selectList(Wrappers.lambdaQuery(BasicWarehouseEntity.class)
                 .select(BasicWarehouseEntity::getId).in(BasicWarehouseEntity::getLocationInId, ids)
                 .last("LIMIT 1 FOR SHARE")).isEmpty(), "请先解除调入库位引用");
@@ -567,6 +569,8 @@ public class BasicLocationServiceImpl extends ServiceImpl<BasicLocationDao, Basi
         restrict(input, Set.of("warehouseId", "rows"));
         lockRoot();
         var rows = batch(input);
+        // 在解除任何关联之前一次校验整批，避免部分删除。
+        check(!super.baseMapper.usedBySupply(rows.stream().map(BasicLocationEntity::getId).toList()), "库位仍被供货单据引用，不能删除");
         for (var row : rows) check(!super.baseMapper.referenced(row.getId()), "库位仍被调入仓库或物料货位引用");
         rows.forEach(self.getObject()::deletePrepared);
     }

@@ -120,4 +120,12 @@ public class MaterialPlanLineVO {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "剩余需求", editable = false, order = 25)
     private BigDecimal remainingQty;
+
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "库存及在途抵扣", editable = false, order = 26)
+    private BigDecimal offsetQty;
+
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "净领料", editable = false, order = 27)
+    private BigDecimal issuedQty;
 }

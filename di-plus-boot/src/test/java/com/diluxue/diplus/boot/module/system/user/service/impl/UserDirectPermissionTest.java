@@ -616,8 +616,6 @@ class UserDirectPermissionTest {
         RoleDataScopeDao warehouses = mock(RoleDataScopeDao.class);
         ReflectionTestUtils.setField(dataScopeService, "roleDataScopeDao", warehouses);
         ReflectionTestUtils.setField(dataScopeService, "dataScopeResolver", dataScopeResolver);
-        when(dataScopeResolver.resolve(DataScopeTypeEnum.WAREHOUSE_OPERATE))
-                .thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.ALL, OPERATOR_ID, List.of()));
         // 非安全整数不能在接口里缩短。
         List<Long> ids = List.of(1234567890123456789L);
         when(warehouses.listExistingWarehouseIds(ids)).thenReturn(ids);

@@ -1,5 +1,8 @@
 package com.diluxue.diplus.boot.module.business.customer.service.impl;
 
+import com.diluxue.diplus.boot.module.business.supply.service.SupplyReferences;
+import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
+
 import com.diluxue.diplus.boot.module.business.customer.service.CustomerArchiveImporter;
 
 import com.diluxue.diplus.boot.module.business.basic.country.service.BasicCountryService;
@@ -118,7 +121,7 @@ import java.util.stream.Collectors;
  * 客户档案核心业务服务实现。
  *
  * <p>内聚客户主档 CRUD、母公司两级防成环、业务员与品牌来源范围保护、启停/两级审核/上下移状态机、
- * 24 列普通导入与 6 列多语言导入事务保存、10,000 行上限受控导出、私有图片归属鉴权以及 B02/B22 跨模块协同。</p>
+ * 26 列普通导入与 6 列多语言导入事务保存、10,000 行上限受控导出、私有图片归属鉴权以及 B02/B22 跨模块协同。</p>
  *
  * @author lzl
  * @since 2026/12/23
@@ -141,22 +144,22 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
     /** 系统配置开关开启值（布尔形态）。 */
     private static final String CONFIG_SWITCH_TRUE = "true";
 
-    /** 普通 24 列导入模板版本号。 */
-    private static final String IMPORT_TEMPLATE_VERSION = "customer-archive-v2-24";
+    /** 普通 26 列导入模板版本号。 */
+    private static final String IMPORT_TEMPLATE_VERSION = "customer-archive-v3-26";
 
     /** 多语言 6 列导入模板版本号。 */
     private static final String TRANSLATION_TEMPLATE_VERSION = "customer-translation-v1-6";
 
-    /** 普通 24 列导入模板固定表头顺序。 */
+    /** 普通 26 列导入模板固定表头顺序。 */
     public static final List<String> IMPORT_COLUMNS = List.of(
             "客户编号", "客户简称", "业务员", "客户全称", "联系人",
             "交期延后（天）", "联系电话", "联系地址", "总公司", "授信额度",
             "品牌", "客户等级", "付款方式", "邮箱地址", "英文联系地址",
             "备注", "税率%", "面料损耗率%", "辅料损耗率%", "预收比例%",
-            "预收天数", "按子款生成制单", "所属国家地区", "默认币种"
+            "预收天数", "按子款生成制单", "所属国家地区", "默认币种", "默认仓库", "凭证科目"
     );
 
-    /** 普通 24 列导入模板必填列集合。 */
+    /** 普通 26 列导入模板必填列集合。 */
     public static final List<String> IMPORT_REQUIRED_COLUMNS = List.of("客户全称");
 
     /** 多语言 6 列导入模板固定表头顺序。 */
@@ -212,9 +215,10 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
     private final BasicWarehouseService warehouseService;
     private final BasicCountryService countries;
     private final BasicCurrencyService currencies;
+    private final SupplyReferences supply;
 
     /**
-     * 查询客户档案页面生效配置（动态多语言开关与 24 列普通 / 6 列多语言模板元信息）。
+     * 查询客户档案页面生效配置（动态多语言开关与 26 列普通 / 6 列多语言模板元信息）。
      *
      * <p>执行流程：步骤一 -> 读取 {@code partner.use_intl} 系统配置判定多语言开关 ->
      * 步骤二 -> 构造客户配置视图并返回普通与多语言模板列契约。</p>
@@ -263,7 +267,8 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
         // 校验表头筛选与排序字段白名单及字段查看权限
         Page<CustomerArchiveVO> page = PageUtil.convert2PageQuery(safeQuery);
         // 执行同源默认排序或表头排序分页查询
-        List<CustomerArchiveVO> records = super.baseMapper.queryPage(page, safeQuery);
+        List<CustomerArchiveVO> records = super.baseMapper.queryPage(page, safeQuery,
+                dataScopeResolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY));
         if (!records.isEmpty()) {
             // 批量组装关联资料、受控图片及两级审计人姓名，避免 N+1 查询
             enrichVos(records, false);
@@ -461,6 +466,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
         // 组装持久化实体并补齐新建默认值（历史全称等于初始名称）
         verifyCountry(input.getCountryId(), false);
         if (input.getDefaultCurrencyId() != null) currencies.verifyReference(input.getDefaultCurrencyId());
+        if (input.getVoucherSubjectId() != null) supply.verify(SupplyKind.Subject, input.getVoucherSubjectId());
         CustomerArchiveEntity entity = buildNewEntity(input, finalCode, autoCode, normalizedName,
                 isParentCompany, parentCompanyId, salesmanUserId, salesmanDepartmentId);
         // 写库前复核当前请求会话有效性
@@ -525,6 +531,9 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
         }
         if (fieldAccess.submitted(input, "defaultCurrencyId")) {
             currencies.verifyReference(merged.getDefaultCurrencyId());
+        }
+        if (fieldAccess.submitted(input, "voucherSubjectId")) {
+            supply.verify(SupplyKind.Subject, merged.getVoucherSubjectId());
         }
 
         // 规范化合并后的编码、名称及利润率跨字段约束
@@ -974,7 +983,8 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
         CustomerArchiveQueryDTO safeQuery = prepareSafeQuery(query == null ? new CustomerArchiveQueryDTO() : query);
         PageUtil.validateHeaders(safeQuery);
         // 多查 1 条做 10,000 行上限判界，命中 10,001 条拒绝导出
-        List<CustomerArchiveVO> rows = super.baseMapper.queryExportList(safeQuery, CustomerStatusEnum.MAX_EXPORT_ROWS + 1);
+        List<CustomerArchiveVO> rows = super.baseMapper.queryExportList(safeQuery, CustomerStatusEnum.MAX_EXPORT_ROWS + 1,
+                dataScopeResolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY));
         if (rows == null || rows.isEmpty()) {
             throw businessError(UserErrorCode.DATA_NOT_EXIST, "暂无符合条件的客户数据可导出", "普通导出", "0");
         }
@@ -1008,7 +1018,8 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
         log.info("{} - 执行多语言导出查询, pageNum: {}", BIZ_NAME, query == null ? 1 : query.getPageNum());
         CustomerArchiveQueryDTO safeQuery = prepareSafeQuery(query == null ? new CustomerArchiveQueryDTO() : query);
         PageUtil.validateHeaders(safeQuery);
-        List<CustomerArchiveVO> rows = super.baseMapper.queryExportList(safeQuery, CustomerStatusEnum.MAX_EXPORT_ROWS + 1);
+        List<CustomerArchiveVO> rows = super.baseMapper.queryExportList(safeQuery, CustomerStatusEnum.MAX_EXPORT_ROWS + 1,
+                dataScopeResolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY));
         if (rows == null || rows.isEmpty()) {
             throw businessError(UserErrorCode.DATA_NOT_EXIST, "暂无符合条件的客户多语言数据可导出", "多语言导出", "0");
         }
@@ -1101,7 +1112,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
     }
 
     /**
-     * 在单个本地事务中整批保存普通 24 列导入预检结果。
+     * 在单个本地事务中整批保存普通 26 列导入预检结果。
      *
      * <p>执行流程：步骤一 -> 复核会话、按行复核新增/更新操作权与全部非空列字段修改权 ->
      * 步骤二 -> 按稳定升序统一锁定全部更新目标客户行、目标母公司行与目标品牌行 ->
@@ -1121,6 +1132,8 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
         RequestUtil.verifyCurrentSession();
 
         // 1. 事务内二次复核每行实际动作操作权与全部非空列字段修改权
+        // 与手工保存一致，先锁仓库根，再锁客户；旧模板或空列不触及仓库。
+        prepareWarehouse(prepared.stream().anyMatch(row -> row.getWarehouseId() != null), false);
         int blankCodeCreateCount = 0;
         Set<Long> customerIdsToLock = new LinkedHashSet<>();
         Set<Long> brandIdsToLock = new LinkedHashSet<>();
@@ -1135,6 +1148,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
             }
             verifyCountry(row.getCountryId(), false);
             if (row.getDefaultCurrencyId() != null) currencies.verifyReference(row.getDefaultCurrencyId());
+            if (row.getVoucherSubjectId() != null) supply.verify(SupplyKind.Subject, row.getVoucherSubjectId());
             if (!row.isUpdateMode() && row.getCode() == null) {
                 blankCodeCreateCount++;
             }
@@ -1196,6 +1210,9 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
                             "第 " + row.getRowNumber() + " 行客户编码已变更，请重新上传导入", "普通导入保存", String.valueOf(before.getId()));
                 }
                 assertEditableState(before, "普通导入保存");
+                if (row.getWarehouseId() != null) {
+                    validateWarehouse(before.getWarehouseId(), row.getWarehouseId());
+                }
                 // 仅在改名时执行 FOR SHARE 当前读核验加工厂绑定保护
                 if (row.getName() != null && !Objects.equals(before.getName(), row.getName())
                         && super.baseMapper.selectActiveFactoryIdByCustomerIdForShare(before.getId()) != null) {
@@ -1214,6 +1231,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
                 }
                 updateImportedCustomer(before, row, latestSalesmanDeptId);
             } else {
+                validateWarehouse(null, row.getWarehouseId());
                 String finalCode = row.getCode() != null ? row.getCode() : generatedCodeIterator.next();
                 int autoCode = row.getCode() != null ? CustomerStatusEnum.FLAG_NO : CustomerStatusEnum.FLAG_YES;
                 // 严格禁止新增冲突被静默转为更新
@@ -2060,7 +2078,8 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
      */
     private void verifyPageAdjacency(CustomerArchiveQueryDTO safeQuery, Long currentId, Long adjacentId, boolean moveUp) {
         Page<CustomerArchiveVO> page = PageUtil.convert2PageQuery(safeQuery);
-        List<CustomerArchiveVO> pageRows = super.baseMapper.queryPage(page, safeQuery);
+        List<CustomerArchiveVO> pageRows = super.baseMapper.queryPage(page, safeQuery,
+                dataScopeResolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY));
         int currentIdx = -1;
         int adjacentIdx = -1;
         for (int i = 0; i < pageRows.size(); i++) {
@@ -2114,6 +2133,8 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
         entity.setIsParentCompany(CustomerStatusEnum.FLAG_NO);
         entity.setParentCompanyId(row.getParentCompanyId());
         entity.setDefaultCurrencyId(row.getDefaultCurrencyId());
+        entity.setWarehouseId(row.getWarehouseId());
+        entity.setVoucherSubjectId(row.getVoucherSubjectId());
         entity.setCountryId(row.getCountryId());
         entity.setDelayDays(row.getDelayDays() == null ? 0 : row.getDelayDays());
         entity.setSalesmanUserId(row.getSalesmanUserId());
@@ -2214,6 +2235,14 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
         if (row.getDefaultCurrencyId() != null && !Objects.equals(before.getDefaultCurrencyId(), row.getDefaultCurrencyId())) {
             patch.setDefaultCurrencyId(row.getDefaultCurrencyId());
             changes.add(AuditFieldChange.builder().field("defaultCurrencyId").label("默认币种").build());
+        }
+        if (row.getWarehouseId() != null && !Objects.equals(before.getWarehouseId(), row.getWarehouseId())) {
+            patch.setWarehouseId(row.getWarehouseId());
+            changes.add(AuditFieldChange.builder().field("warehouseId").label("默认仓库").build());
+        }
+        if (row.getVoucherSubjectId() != null && !Objects.equals(before.getVoucherSubjectId(), row.getVoucherSubjectId())) {
+            patch.setVoucherSubjectId(row.getVoucherSubjectId());
+            changes.add(AuditFieldChange.builder().field("voucherSubjectId").label("凭证科目").build());
         }
         if (row.getParentCompanyId() != null && !Objects.equals(before.getParentCompanyId(), row.getParentCompanyId())) {
             patch.setParentCompanyId(row.getParentCompanyId());
@@ -3014,6 +3043,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
         entity.setParentCompanyId(parentCompanyId);
         entity.setWarehouseId(input.getWarehouseId());
         entity.setDefaultCurrencyId(input.getDefaultCurrencyId());
+        entity.setVoucherSubjectId(input.getVoucherSubjectId());
         entity.setCountryId(input.getCountryId());
         entity.setDelayDays(input.getDelayDays() != null ? input.getDelayDays() : 0);
         entity.setSalesmanUserId(salesmanUserId);
@@ -3123,6 +3153,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
         target.setParentCompanyId(nextParentId);
         target.setWarehouseId(merged.getWarehouseId());
         target.setDefaultCurrencyId(merged.getDefaultCurrencyId());
+        target.setVoucherSubjectId(merged.getVoucherSubjectId());
         target.setCountryId(merged.getCountryId());
         target.setDelayDays(merged.getDelayDays() != null ? merged.getDelayDays() : 0);
         target.setSalesmanUserId(nextSalesmanId);
@@ -3219,6 +3250,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
         changed |= applyChange(before.getParentCompanyId(), target.getParentCompanyId(), updateEntity::setParentCompanyId, updateWrapper, CustomerArchiveEntity::getParentCompanyId);
         changed |= applyChange(before.getWarehouseId(), target.getWarehouseId(), updateEntity::setWarehouseId, updateWrapper, CustomerArchiveEntity::getWarehouseId);
         changed |= applyChange(before.getDefaultCurrencyId(), target.getDefaultCurrencyId(), updateEntity::setDefaultCurrencyId, updateWrapper, CustomerArchiveEntity::getDefaultCurrencyId);
+        changed |= applyChange(before.getVoucherSubjectId(), target.getVoucherSubjectId(), updateEntity::setVoucherSubjectId, updateWrapper, CustomerArchiveEntity::getVoucherSubjectId);
         changed |= applyChange(before.getCountryId(), target.getCountryId(), updateEntity::setCountryId, updateWrapper, CustomerArchiveEntity::getCountryId);
         changed |= applyChange(before.getDelayDays(), target.getDelayDays(), updateEntity::setDelayDays, updateWrapper, CustomerArchiveEntity::getDelayDays);
         changed |= applyChange(before.getSalesmanUserId(), target.getSalesmanUserId(), updateEntity::setSalesmanUserId, updateWrapper, CustomerArchiveEntity::getSalesmanUserId);
@@ -3341,6 +3373,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
         dto.setParentCompanyId(entity.getParentCompanyId());
         dto.setWarehouseId(entity.getWarehouseId());
         dto.setDefaultCurrencyId(entity.getDefaultCurrencyId());
+        dto.setVoucherSubjectId(entity.getVoucherSubjectId());
         dto.setCountryId(entity.getCountryId());
         dto.setDelayDays(entity.getDelayDays());
         dto.setSalesmanUserId(entity.getSalesmanUserId());
@@ -3420,6 +3453,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
         excel.setWarehouseCode(row.getWarehouseCode());
         excel.setWarehouseName(row.getWarehouseName());
         excel.setDefaultCurrencyName(row.getDefaultCurrencyName());
+        excel.setVoucherSubjectName(row.getVoucherSubjectName());
         excel.setCountryName(row.getCountryName());
         excel.setSalesmanName(row.getSalesmanName());
         excel.setSalesmanDepartmentName(row.getSalesmanDepartmentName());
@@ -3572,6 +3606,8 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
                 .filter(key -> switch (key) {
                     case "warehouseCode" -> warehouse && fieldAccess.canView("basicWarehouse", "code");
                     case "warehouseName" -> warehouse && fieldAccess.canView("basicWarehouse", "name");
+                    case "voucherSubjectName" -> fieldAccess.canView("customer", "voucherSubjectId")
+                            && supply.readable(SupplyKind.Subject);
                     default -> true;
                 }).toList();
     }
@@ -3827,6 +3863,12 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
             if (!ids.isEmpty()) regions = countries.listByIds(ids).stream()
                     .collect(Collectors.toMap(BasicCountryEntity::getId, BasicCountryEntity::getName));
         }
+        Map<Long, String> subjects = Map.of();
+        if (fieldAccess.canView("customer", "voucherSubjectId")) {
+            Set<Long> ids = rows.stream().map(CustomerArchiveVO::getVoucherSubjectId)
+                    .filter(Objects::nonNull).collect(Collectors.toSet());
+            if (!ids.isEmpty()) subjects = supply.labels(SupplyKind.Subject, ids);
+        }
         Map<Long, String> money = Map.of();
         if (fieldAccess.canView("customer", "defaultCurrencyId")) {
             Set<Long> ids = rows.stream().map(CustomerArchiveVO::getDefaultCurrencyId)
@@ -3836,6 +3878,8 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
         for (CustomerArchiveVO row : rows) {
             row.setCountryName(row.getCountryId() == null ? null : regions.get(row.getCountryId()));
             if (row.getCountryName() == null) row.setCountryId(null);
+            row.setVoucherSubjectName(row.getVoucherSubjectId() == null ? null : subjects.get(row.getVoucherSubjectId()));
+            if (row.getVoucherSubjectName() == null) row.setVoucherSubjectId(null);
             row.setDefaultCurrencyName(row.getDefaultCurrencyId() == null ? null : money.get(row.getDefaultCurrencyId()));
             if (row.getDefaultCurrencyName() == null) row.setDefaultCurrencyId(null);
         }
@@ -3857,6 +3901,14 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
 
     /** 表头过滤和排序也需来源权，防止通过行数试探被隐藏的档案。 */
     private void checkReferenceFilter(String field) {
+        if ("warehouseName".equals(field) && (!canReadWarehouse() || !fieldAccess.canView("basicWarehouse", "code")
+                || !fieldAccess.canView("basicWarehouse", "name"))) {
+            throw new BusinessException(UserErrorCode.NO_PERMISSION, "无权按默认仓库查询");
+        }
+        if ("voucherSubjectName".equals(field) && (!fieldAccess.canView("customer", "voucherSubjectId")
+                || !supply.readable(SupplyKind.Subject))) {
+            throw new BusinessException(UserErrorCode.NO_PERMISSION, "无权按凭证科目查询");
+        }
         if ("countryName".equals(field) && (!fieldAccess.canView("customer", "countryId") || !canReadCountry())) {
             throw new BusinessException(UserErrorCode.NO_PERMISSION, "无权按国家地区查询");
         }

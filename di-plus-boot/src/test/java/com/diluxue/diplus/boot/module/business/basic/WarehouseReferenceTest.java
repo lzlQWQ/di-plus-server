@@ -80,11 +80,18 @@ class WarehouseReferenceTest {
             assertTrue(sql(type, "lockByIds", Map.of("ids", List.of())).contains("1 = 0"));
             assertTrue(sql(type, "lockByIds", Map.of("ids", List.of(2L, 1L))).endsWith("ORDER BY id FOR UPDATE"));
         }
-        // 四种仓库引用都须以锁定读检查。
+        // 客户、下级仓库、调入仓库、直属库位及供货单据五种引用均须使用锁定读。
         String warehouse = sql(BasicWarehouseDao.class, "referenced", Map.of("id", 1L));
-        assertEquals(4, warehouse.split("FOR SHARE", -1).length - 1);
+        assertEquals(5, warehouse.split("FOR SHARE", -1).length - 1);
         assertTrue(warehouse.contains("customer_archive") && warehouse.contains("warehouse_in_id") && warehouse.contains("basic_location"));
-        // 两种库位引用和两个来源档案均在事务内保护。
+        assertTrue(warehouse.contains("basic_warehouse WHERE parent_id = ? AND deleted = 0 FOR SHARE"));
+        assertTrue(warehouse.contains("supply_record WHERE warehouse_id = ? AND deleted = 0 "
+                + "AND status IN ('DRAFT','APPROVED','POSTED') FOR SHARE"));
+        // 移仓和删除共用整批库位检查，两个主键都须绑定到有效单据的锁定查询。
+        String supply = sql(BasicLocationDao.class, "usedBySupply", Map.of("ids", List.of(2L, 3L)));
+        assertTrue(supply.contains("supply_record WHERE deleted = 0 AND status IN ('DRAFT','APPROVED','POSTED')"));
+        assertTrue(supply.replace(" ", "").contains("bin_idIN(?,?)FORSHARE"));
+        // 调入库位、物料货位和两个来源档案均在事务内保护。
         String location = sql(BasicLocationDao.class, "referenced", Map.of("id", 2L));
         assertTrue(location.contains("location_in_id") && location.contains("material_item_location"));
         assertEquals(2, location.split("FOR SHARE", -1).length - 1);

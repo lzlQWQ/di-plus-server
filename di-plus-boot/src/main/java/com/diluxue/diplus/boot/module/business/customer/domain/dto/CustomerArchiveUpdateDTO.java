@@ -594,4 +594,10 @@ public class CustomerArchiveUpdateDTO {
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     @Positive(groups = FieldAccess.Update.class, message = "默认币种 ID 必须为正数")
     private Long defaultCurrencyId;
+
+    @Schema(description = "凭证科目")
+    @SerializeAsString
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Positive(groups = FieldAccess.Update.class, message = "凭证科目 ID 必须为正数")
+    private Long voucherSubjectId;
 }

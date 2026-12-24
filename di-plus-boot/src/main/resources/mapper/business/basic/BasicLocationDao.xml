@@ -20,6 +20,12 @@
             OR EXISTS(SELECT 1 FROM material_item_location WHERE location_id = #{id} AND deleted = 0 FOR SHARE)
     </select>
 
+    <!-- 在库位行锁内检查全部有效单据，禁止批次失去原仓归属。 -->
+    <select id="usedBySupply" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS(SELECT 1 FROM supply_record WHERE deleted = 0 AND status IN ('DRAFT','APPROVED','POSTED')
+            AND bin_id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach> FOR SHARE)
+    </select>
+
     <!-- 仅审计取历史归属，刻意保留已逻辑删除的库位。 -->
     <select id="auditWarehouseId" resultType="long">
         SELECT warehouse_id FROM basic_location WHERE id = #{id}

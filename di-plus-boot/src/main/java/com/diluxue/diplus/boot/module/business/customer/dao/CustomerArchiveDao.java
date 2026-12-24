@@ -2,6 +2,7 @@ package com.diluxue.diplus.boot.module.business.customer.dao;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.boot.module.business.customer.domain.dto.query.CustomerArchiveQueryDTO;
 import com.diluxue.diplus.boot.module.business.customer.domain.entity.CustomerArchiveEntity;
 import com.diluxue.diplus.boot.module.business.customer.domain.entity.CustomerBrandEntity;
@@ -26,19 +27,23 @@ public interface CustomerArchiveDao extends BaseMapper<CustomerArchiveEntity> {
      *
      * @param page  分页参数对象
      * @param query 已转义 LIKE 通配符且校验表头权限的查询条件
+     * @param dataScope 表头关联仓库的可见范围，不限制客户本身
      * @return 当前页客户档案视图列表
      */
-    List<CustomerArchiveVO> queryPage(Page<?> page, @Param("query") CustomerArchiveQueryDTO query);
+    List<CustomerArchiveVO> queryPage(Page<?> page, @Param("query") CustomerArchiveQueryDTO query,
+                                      @Param("dataScope") ResolvedDataScope dataScope);
 
     /**
      * 按完整筛选条件与排序跨页查询待导出客户档案列表（带上限截断用于 10,000 行判界）。
      *
      * @param query 已转义 LIKE 通配符且校验表头权限的查询条件
+     * @param dataScope 表头关联仓库的可见范围，不限制客户本身
      * @param limit 最大返回行数（调用方传 10,001 判界）
      * @return 符合条件的客户档案视图列表
      */
     List<CustomerArchiveVO> queryExportList(@Param("query") CustomerArchiveQueryDTO query,
-                                            @Param("limit") int limit);
+                                            @Param("limit") int limit,
+                                            @Param("dataScope") ResolvedDataScope dataScope);
 
     /**
      * 按主键查询单个有效客户档案详情视图（同源左连接 {@code partner_factory} 派生加工厂绑定状态）。

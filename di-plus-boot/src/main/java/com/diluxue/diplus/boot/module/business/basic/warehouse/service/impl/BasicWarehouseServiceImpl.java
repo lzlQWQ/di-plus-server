@@ -49,6 +49,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -242,13 +243,10 @@ public class BasicWarehouseServiceImpl extends ServiceImpl<BasicWarehouseDao, Ba
         };
     }
 
-    /** 校验唯一授权对象，角色只读返回配置交集，编辑返回本人可授权的候选。 */
+    /** 校验唯一授权对象，角色只读返回配置交集，编辑返回完整授权目录。 */
     private List<BasicWarehouseVO> grants(BasicWarehouseQueryDTO query) {
         check((query.getRoleId() != null) != (query.getUserId() != null)
                 && query.getWarehouse() == null && query.getProduceUnit() == null, "请指定唯一的授权目标");
-        // 查询权限可以来自操作权限，但授予操作权限时不能借用查询范围。
-        boolean operate = "grantOperate".equals(query.getPurpose());
-        var type = operate ? DataScopeTypeEnum.WAREHOUSE_OPERATE : DataScopeTypeEnum.WAREHOUSE_QUERY;
         Set<Long> configured = null;
         if (query.getRoleId() != null) {
             // 原角色查询自带账号有效性与目标角色检查。
@@ -256,6 +254,7 @@ public class BasicWarehouseServiceImpl extends ServiceImpl<BasicWarehouseDao, Ba
             require(edit || can("system:role:query"));
             var items = roles.getRoleDataScopeList(query.getRoleId());
             if (!edit) {
+                var type = "grantOperate".equals(query.getPurpose()) ? DataScopeTypeEnum.WAREHOUSE_OPERATE : DataScopeTypeEnum.WAREHOUSE_QUERY;
                 // 全部只由授权配置显示文字，不返回候选或主键占位。
                 configured = items.stream().filter(item -> type.equalsValue(item.getDataScopeType())
                                 && DataScopeViewTypeEnum.CUSTOM_WAREHOUSES.equalsValue(item.getViewType()))
@@ -270,11 +269,9 @@ public class BasicWarehouseServiceImpl extends ServiceImpl<BasicWarehouseDao, Ba
             require(users.getOne(dataScope.query(target, DataScopeTypeEnum.USER,
                     UserEntity::getDepartmentId, UserEntity::getId)) != null);
         }
-        // 只读使用本人可查范围，不能把操作候选暴露给只读角色。
-        var scope = configured == null && operate ? writable() : readable();
+        // 只读配置已按本人查询范围裁剪，授权编辑不受本人业务范围限制。
         var result = new ArrayList<BasicWarehouseVO>();
-        for (var row : ordered(scope, true)) {
-            if (configured != null && !configured.contains(row.getId())) continue;
+        for (var row : orderedRows(configured, true)) {
             var item = option(row, false);
             if (item != null) result.add(item);
         }
@@ -295,12 +292,17 @@ public class BasicWarehouseServiceImpl extends ServiceImpl<BasicWarehouseDao, Ba
     /** 只按范围和同级排序读取骨架，迭代先序展开，不按上级推导授权。 */
     private List<BasicWarehouseEntity> ordered(ResolvedDataScope scope, boolean compact) {
         if (scope.kind() != ResolvedDataScope.Kind.ALL && scope.kind() != ResolvedDataScope.Kind.WAREHOUSES) return List.of();
+        return orderedRows(scope.kind() == ResolvedDataScope.Kind.ALL ? null : scope.warehouseIds(), compact);
+    }
+
+    /** 按主键集合读取并排序，null 表示完整目录。 */
+    private List<BasicWarehouseEntity> orderedRows(Collection<Long> ids, boolean compact) {
         // 导出与授权只保留定位、排序和标签，不预加载所有导出字段。
         var query = super.lambdaQuery();
         if (compact) query.select(BasicWarehouseEntity::getId, BasicWarehouseEntity::getParentId,
                 BasicWarehouseEntity::getSortOrder, BasicWarehouseEntity::getCode, BasicWarehouseEntity::getName,
                 BasicWarehouseEntity::getProduceUnit);
-        if (scope.kind() == ResolvedDataScope.Kind.WAREHOUSES) query.in(BasicWarehouseEntity::getId, scope.warehouseIds());
+        if (ids != null) query.in(BasicWarehouseEntity::getId, ids);
         var rows = query.orderByAsc(BasicWarehouseEntity::getSortOrder, BasicWarehouseEntity::getId).list();
         // 隐藏上级下的可见节点独立展示；不可见的父键不参与输出。
         var visible = rows.stream().map(BasicWarehouseEntity::getId).collect(Collectors.toSet());

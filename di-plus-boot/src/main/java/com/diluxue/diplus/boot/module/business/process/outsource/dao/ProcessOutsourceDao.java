@@ -119,4 +119,7 @@ public interface ProcessOutsourceDao extends BaseMapper<ProcessOutsourceEntity> 
         /** 关联档案启停状态（工序为 0/1，工序组恒为 {@code null}）。 */
         private Integer status;
     }
+
+    /** 仅用于已锁定的档案删除校验，不返回下游单号。 */
+    boolean referencedBySupply(@Param("id") Long id);
 }

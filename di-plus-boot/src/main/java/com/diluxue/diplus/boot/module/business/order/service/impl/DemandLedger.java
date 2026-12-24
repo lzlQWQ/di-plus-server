@@ -1,5 +1,11 @@
 package com.diluxue.diplus.boot.module.business.order.service.impl;
 
+import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
+import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
@@ -28,10 +34,12 @@ import static java.math.BigDecimal.ZERO;
 @Component
 @RequiredArgsConstructor
 class DemandLedger {
+    private final com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao supply;
     private final TradeOrderDao orders;
     private final OrderLineDao lines;
     private final ProductionBomDao bom;
     private final DataScopeOperations scopes;
+    private final DataScopeResolver resolver;
     private final FieldAccess fields;
     private final OrderReferences refs;
 
@@ -46,11 +54,13 @@ class DemandLedger {
 
     /** 开放申购先占整笔，转单仅移动其归属。申购结案后按实际采购部分保留。 */
     static class Balances {
+        final Map<Key,BigDecimal> issued = new HashMap<>();
+        final Map<Key,BigDecimal> offsets = new HashMap<>();
         final Map<Key,BigDecimal> pending = new HashMap<>();
         final Map<Key,BigDecimal> purchased = new HashMap<>();
 
         BigDecimal occupied(Key key) {
-            return pending.getOrDefault(key, ZERO).add(purchased.getOrDefault(key, ZERO));
+            return pending.getOrDefault(key, ZERO).add(purchased.getOrDefault(key, ZERO)).add(offsets.getOrDefault(key,ZERO));
         }
 
         void apply(OrderLineEntity row, boolean request, boolean open) {
@@ -72,6 +82,14 @@ class DemandLedger {
     Balances balances(Set<Long> ids, Long except, boolean lock) {
         var totals = new Balances();
         if (ids.isEmpty()) return totals;
+        for (var offset:supply.offsets(ids,lock)) {
+            var key = new Key(offset.bomId,offset.styleLineId.toString());
+            switch (offset.kind) {
+                case "Issue" -> totals.issued.merge(key,offset.quantity,BigDecimal::add);
+                case "Refund" -> totals.issued.merge(key,offset.quantity.negate(),BigDecimal::add);
+                default -> totals.offsets.merge(key,offset.quantity,BigDecimal::add);
+            }
+        }
         var claims = lines.selectList(Wrappers.lambdaQuery(OrderLineEntity.class)
                 .select(OrderLineEntity::getId, OrderLineEntity::getOrderId, OrderLineEntity::getDemandShares,
                         OrderLineEntity::getRequisitionLineId, OrderLineEntity::getSourceBomId)
@@ -152,7 +170,9 @@ class DemandLedger {
 
     /** 仅返回本申购所属的累计转出量或有权查看的申购单号。 */
     void decorate(List<OrderLineEntity> children, Map<Long,List<OrderLineVO>> views) {
-        if (current() == PRODUCTION_ORDER || children.isEmpty()) return;
+        if (children.isEmpty()) return;
+        if (!current().requisition()) decorateExecution(children,views);
+        if (current() == PRODUCTION_ORDER) return;
         if (current().requisition()) {
             if (!fields.canView("fabricPurchaseLine","purchasedQuantity")) return;
             var used = transfers(children.stream().map(OrderLineEntity::getId).collect(Collectors.toSet()), null, false)
@@ -235,6 +255,10 @@ class DemandLedger {
     /** 单据回退前先锁单头，再以当前读检查活动下游。 */
     void guard(TradeOrderEntity owner, List<OrderLineEntity> children) {
         var kind = current();
+        if (!kind.requisition()) {
+            supply.lockOrder(owner.getId());
+            check(!supply.usedOrder(owner.getId()),"已有仓储、生产或结算业务引用，请先撤销后续业务");
+        }
         if (!kind.requisition() && kind != PRODUCTION_ORDER) return;
         lockHeaders(Set.of(owner.getId()),kind);
         if (kind.requisition()) {
@@ -339,5 +363,61 @@ class DemandLedger {
         }
         if (rows.stream().anyMatch(v -> v.getRequisitionLineId()!=null && !fixed.contains(v.getId())))
             bindRequests(owner.getId(),rows);
+    }
+
+    /** 逐项汇总已生效的执行量。来源不完整时整项留空，防止部分可见量被误读为真实在途。 */
+    private void decorateExecution(List<OrderLineEntity> children,Map<Long,List<OrderLineVO>> views) {
+        if (!fields.canView("fabricPurchaseLine","quantity")) return;
+        boolean production=current()==PRODUCTION_ORDER;
+        var expected=production ? List.of(SupplyKind.Schedule,SupplyKind.Progress,SupplyKind.Outsource,SupplyKind.Accept)
+                : List.of(SupplyKind.Receipt,SupplyKind.Quality,SupplyKind.Inbound,SupplyKind.Reject,SupplyKind.Return);
+        var permission=RequestUtil.getUserPermission();
+        boolean admin=Boolean.TRUE.equals(RequestUtil.getRequestUser().getAdministratorFlag());
+        // 操作权已计入仓库查询范围，不能用旧的授权单据扩大可见集合。
+        var warehouses=resolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY);
+        var ids=children.stream().map(OrderLineEntity::getId).toList();
+        var key=production ? "production_id":"purchase_id";
+        for (var k:expected) {
+            if (!admin && (permission==null || permission.getPermissionList()==null ||
+                    !permission.getPermissionList().contains(k.permission+"query"))) continue;
+            boolean qualified=k.inputs.contains("rejected");
+            if (!fields.canView(k.resource,"quantity") || !fields.canView(k.resource,"status") ||
+                    (qualified && !fields.canView(k.resource,"rejected"))) continue;
+            var all=supply.selectList(Wrappers.query(SupplyRecord.class)
+                    .select("id","production_id","purchase_id","warehouse_id","quantity","rejected")
+                    .eq("kind",k.name()).eq("status",k.posting?"POSTED":"APPROVED").in(key,ids));
+            var hidden=new HashSet<Long>();
+            if (!admin && !all.isEmpty()) {
+                var filter=Wrappers.lambdaQuery(SupplyRecord.class).select(SupplyRecord::getId)
+                        .in(SupplyRecord::getId,all.stream().map(SupplyRecord::getId).toList());
+                var visible=supply.selectList(scopes.query(filter,k.scope,SupplyRecord::getDepartmentId,SupplyRecord::getCreateBy))
+                        .stream().map(SupplyRecord::getId).collect(Collectors.toSet());
+                for (var r:all) if (!visible.contains(r.id) || (r.warehouseId!=null
+                        && warehouses.kind()!=ResolvedDataScope.Kind.ALL && !warehouses.warehouseIds().contains(r.warehouseId)))
+                    hidden.add(production?r.productionId:r.purchaseId);
+            }
+            Map<Long,BigDecimal> totals=new HashMap<>();
+            for (var r:all) totals.merge(production?r.productionId:r.purchaseId,
+                    qualified?r.quantity.subtract(r.rejected):r.quantity,BigDecimal::add);
+            for (var group:views.values()) for (var line:group) {
+                if (line.getItemId()==null || hidden.contains(line.getId())) continue;
+                var qty=totals.getOrDefault(line.getId(),ZERO);
+                switch (k) {
+                    case Receipt -> {
+                        line.setReceivedQty(qty);
+                        if (line.getQuantity()!=null) line.setTransitQty(line.getQuantity().subtract(qty).max(ZERO));
+                    }
+                    case Quality -> line.setQualifiedQty(qty);
+                    case Inbound -> line.setStockInQty(qty);
+                    case Reject -> line.setRejectedReturnQty(qty);
+                    case Return -> line.setReturnedQty(qty);
+                    case Schedule -> line.setScheduledQty(qty);
+                    case Progress -> line.setFinishedQty(qty);
+                    case Outsource -> line.setOutsourcedQty(qty);
+                    case Accept -> line.setAcceptedQty(qty);
+                    default -> throw new IllegalStateException("未登记的执行进度");
+                }
+            }
+        }
     }
 }

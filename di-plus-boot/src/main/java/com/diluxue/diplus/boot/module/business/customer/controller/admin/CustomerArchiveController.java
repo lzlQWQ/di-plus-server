@@ -94,7 +94,7 @@ public class CustomerArchiveController {
     @SaCheckPermission(value = CustomerStatusEnum.PERM_QUERY, type = "admin")
     @Operation(summary = "查询客户档案配置")
     public ResponseDTO<CustomerConfigurationVO> queryConfiguration() {
-        // 读取动态多语言开关与 24 列普通/6 列多语言导入模板契约
+        // 读取动态多语言开关与 26 列普通/6 列多语言导入模板契约
         return ResponseDTO.ok(customerArchiveService.queryConfiguration());
     }
 
@@ -305,9 +305,9 @@ public class CustomerArchiveController {
     }
 
     /**
-     * 13. 下载客户档案普通 24 列 Excel 导入模板。
+     * 13. 下载客户档案普通 26 列 Excel 导入模板。
      *
-     * <p>执行流程：步骤一 -> 校验导入权限 -> 步骤二 -> 委托普通导入器输出 24 列模板工作簿。</p>
+     * <p>执行流程：步骤一 -> 校验导入权限 -> 步骤二 -> 委托普通导入器输出 26 列模板工作簿。</p>
      *
      * @param response HTTP 下载响应
      * @throws IOException 写入响应流失败时抛出
@@ -316,12 +316,12 @@ public class CustomerArchiveController {
     @SaCheckPermission(value = CustomerStatusEnum.PERM_IMPORT, type = "admin")
     @Operation(summary = "下载客户档案导入模板")
     public void downloadTemplate(HttpServletResponse response) throws IOException {
-        // 复用公共导入基类生成固定 24 列文本模板与填写说明
+        // 复用公共导入基类生成固定 26 列文本模板与填写说明
         customerArchiveImporter.downloadTemplate(response);
     }
 
     /**
-     * 14. 上传 Excel 文件执行客户档案 24 列整批校验与导入。
+     * 14. 上传 Excel 文件执行客户档案 26 列整批校验与导入。
      *
      * <p>执行流程：步骤一 -> 校验防重与导入权限 -> 步骤二 -> 委托普通导入器解析校验并在全部通过后单事务保存。</p>
      *
@@ -338,7 +338,7 @@ public class CustomerArchiveController {
     }
 
     /**
-     * 15. 修正错误行后全量重传执行客户档案 24 列导入。
+     * 15. 修正错误行后全量重传执行客户档案 26 列导入。
      *
      * <p>执行流程：步骤一 -> 校验防重与导入权限 -> 步骤二 -> 委托普通导入器全量重验并在全部通过后单事务保存。</p>
      *

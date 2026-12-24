@@ -32,7 +32,7 @@ import java.util.Map;
 public interface CustomerArchiveService extends IService<CustomerArchiveEntity> {
 
     /**
-     * 查询客户档案生效配置（多语言动态开关与 24 列普通 / 6 列多语言导入模板元信息）。
+     * 查询客户档案生效配置（多语言动态开关与 26 列普通 / 6 列多语言导入模板元信息）。
      *
      * @return 客户档案生效配置视图
      */
@@ -144,7 +144,7 @@ public interface CustomerArchiveService extends IService<CustomerArchiveEntity> 
     PageResult<CustomerLogVO> queryLogs(Long id, DataChangeLogQueryDTO query);
 
     /**
-     * 在单次本地事务内整批保存普通 24 列导入预检结果（锁行复核版本/动作、空码批量发号、冲突整批回滚并逐档提交后发审计）。
+     * 在单次本地事务内整批保存普通 26 列导入预检结果（锁行复核版本/动作、空码批量发号、冲突整批回滚并逐档提交后发审计）。
      *
      * @param prepared 预检转换后的内部准备对象列表
      */

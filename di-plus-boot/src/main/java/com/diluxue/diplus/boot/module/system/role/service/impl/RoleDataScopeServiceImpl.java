@@ -223,7 +223,7 @@ public class RoleDataScopeServiceImpl extends ServiceImpl<RoleDataScopeDao, Role
             return null;
         }
 
-        // 只在锁后比较出真实变化时，核实操作者的可授边界并检查新增仓库。
+        // 只在锁后比较出真实变化时，检查新增仓库。
         boolean warehouseChanged = false;
         for (DataScopeTypeEnum type : List.of(DataScopeTypeEnum.WAREHOUSE_QUERY, DataScopeTypeEnum.WAREHOUSE_OPERATE)) {
             // 保留未变项，包括已删除但未撤销的原授权。

@@ -591,7 +591,7 @@ public class UserDirectPermissionServiceImpl extends ServiceImpl<UserDirectPermi
      * 在锁内校验单条数据范围类个人授权原值，返回是否存在实际前后差异。
      *
      * <p>执行流程：步骤一 -> 规范化数据库当前有效范围与 beforeScope 并比对，不符抛 30038 ->
-     * 步骤二 -> 比对当前有效范围与 afterScope 是否不同，仓库变化另核可授边界和新增主键。</p>
+     * 步骤二 -> 比对当前有效范围与 afterScope 是否不同，仓库变化另核新增主键。</p>
      *
      * @param userId     目标员工主键
      * @param change     范围变更项

@@ -1,7 +1,12 @@
 package com.diluxue.diplus.boot.module.business.customer.service;
 
+import com.diluxue.diplus.boot.module.business.supply.service.SupplyReferences;
+import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
+
 import com.diluxue.diplus.boot.module.business.basic.country.service.BasicCountryService;
 import com.diluxue.diplus.boot.module.business.basic.currency.service.BasicCurrencyService;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.domain.dto.query.BasicWarehouseQueryDTO;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.service.BasicWarehouseService;
 import com.diluxue.diplus.base.common.domain.SelectOptionVO;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
@@ -51,9 +56,9 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * 客户档案普通 24 列 Excel 导入编排器。
+ * 客户档案普通 26 列 Excel 导入编排器。
  *
- * <p>严格对齐固定 24 列表头顺序（尾部两列在旧模板中可省略）；预检期零写库并记录目标客户 ID、
+ * <p>严格对齐固定 26 列表头顺序（旧模板允许缺最后两列或四列）；预检期零写库并记录目标客户 ID、
  * 乐观锁版本与预期动作（新增或更新），按行校验实际动作操作权及非空列字段修改权，
  * 全部通过后委托外部代理 {@link CustomerArchiveService#saveImported(List)} 单事务保存。</p>
  *
@@ -88,7 +93,7 @@ public class CustomerArchiveImporter extends AbstractExcelImporter<CustomerImpor
     /** 百分数比例列允许的最大小数位数。 */
     private static final int RATE_MAX_FRACTION = 4;
 
-    /** 固定 24 列模板定义（顺序与业务规则严格一致）。 */
+    /** 固定 26 列模板定义（顺序与业务规则严格一致）。 */
     private static final List<ExcelImportTemplateColumnBO> TEMPLATE_COLUMNS = List.of(
             ExcelImportTemplateColumnBO.builder().fieldName("code").title("客户编号")
                     .formatDescription("留空按新增自动生成 CU 编号；填写已存在编码时仅更新非空列").build(),
@@ -128,7 +133,11 @@ public class CustomerArchiveImporter extends AbstractExcelImporter<CustomerImpor
             ExcelImportTemplateColumnBO.builder().fieldName("countryName").title("所属国家地区")
                     .formatDescription("填写档案名称，留空保留原值").build(),
             ExcelImportTemplateColumnBO.builder().fieldName("defaultCurrencyName").title("默认币种")
-                    .formatDescription("填写当前有效的唯一编码、名称或编码 · 名称，留空保留原值").build()
+                    .formatDescription("填写当前有效的唯一编码、名称或编码 · 名称，留空保留原值").build(),
+            ExcelImportTemplateColumnBO.builder().fieldName("warehouseName").title("默认仓库")
+                    .formatDescription("填写可选仓库的编码、名称或编码 · 名称，留空保留原值").build(),
+            ExcelImportTemplateColumnBO.builder().fieldName("voucherSubjectName").title("凭证科目")
+                    .formatDescription("已审核的编号、名称或编号 · 名称，留空保留原值").build()
     );
 
     private final CustomerArchiveService customerArchiveService;
@@ -136,6 +145,8 @@ public class CustomerArchiveImporter extends AbstractExcelImporter<CustomerImpor
     private final UserDao userDao;
     private final ProductBrandDao productBrandDao;
     private final BasicCurrencyService currencies;
+    private final BasicWarehouseService warehouseService;
+    private final SupplyReferences supply;
     private final BasicCountryService countries;
     private final DictDao dictDao;
     private final DictDataDao dictDataDao;
@@ -143,7 +154,7 @@ public class CustomerArchiveImporter extends AbstractExcelImporter<CustomerImpor
     private final FieldAccess fieldAccess;
 
     /**
-     * 构造客户档案 24 列普通导入器。
+     * 构造客户档案 26 列普通导入器。
      *
      * <p>执行流程：步骤一 -> 向父类传递 Jakarta Validator -> 步骤二 -> 保存服务、DAO、字典只读 DAO、数据范围与字段权限依赖。</p>
      *
@@ -156,6 +167,10 @@ public class CustomerArchiveImporter extends AbstractExcelImporter<CustomerImpor
      * @param dictDataDao            字典项只读 DAO
      * @param dataScopeOperations    数据权限查询增强器
      * @param fieldAccess            字段权限注册表
+     * @param countries              国家地区来源
+     * @param currencies             币种来源
+     * @param warehouseService       默认仓库候选
+     * @param supply                 凭证科目来源
      */
     public CustomerArchiveImporter(Validator validator,
                                    CustomerArchiveService customerArchiveService,
@@ -165,7 +180,8 @@ public class CustomerArchiveImporter extends AbstractExcelImporter<CustomerImpor
                                    DictDao dictDao,
                                    DictDataDao dictDataDao,
                                    DataScopeOperations dataScopeOperations,
-                                   FieldAccess fieldAccess, BasicCountryService countries, BasicCurrencyService currencies) {
+                                   FieldAccess fieldAccess, BasicCountryService countries, BasicCurrencyService currencies,
+                                   BasicWarehouseService warehouseService, SupplyReferences supply) {
         super(validator);
         this.customerArchiveService = customerArchiveService;
         this.customerArchiveDao = customerArchiveDao;
@@ -176,6 +192,8 @@ public class CustomerArchiveImporter extends AbstractExcelImporter<CustomerImpor
         this.dataScopeOperations = dataScopeOperations;
         this.fieldAccess = fieldAccess;
         this.currencies = currencies;
+        this.warehouseService = warehouseService;
+        this.supply = supply;
         this.countries = countries;
     }
 
@@ -192,9 +210,9 @@ public class CustomerArchiveImporter extends AbstractExcelImporter<CustomerImpor
     }
 
     /**
-     * 返回固定 24 列模板定义。
+     * 返回固定 26 列模板定义。
      *
-     * <p>执行流程：步骤一 -> 返回不可变 24 列模板元数据列表。</p>
+     * <p>执行流程：步骤一 -> 返回不可变 26 列模板元数据列表。</p>
      *
      * @return 有序列定义列表
      */
@@ -243,7 +261,7 @@ public class CustomerArchiveImporter extends AbstractExcelImporter<CustomerImpor
     }
 
     /**
-     * 无写入地执行客户档案 24 列整批预检，返回与输入等长的准备对象列表。
+     * 无写入地执行客户档案 26 列整批预检，返回与输入等长的准备对象列表。
      *
      * <p>执行流程：步骤一 -> 统计批内非空编码与名称并标出全部重复行 ->
      * 步骤二 -> 只读加载现有有效客户最小列、范围内启用业务员与范围内启用品牌 ->
@@ -349,6 +367,8 @@ public class CustomerArchiveImporter extends AbstractExcelImporter<CustomerImpor
         // 4. 逐行校验权限、状态锁、唯一性、关联档案与数值精度
         Map<String, Long> regions = null;
         Map<String, Long> money = null;
+        Map<String, Long> warehouses = null;
+        Map<String, Long> subjects = null;
         List<CustomerPreparedBO> prepared = new ArrayList<>(rows.size());
         for (ExcelImportRowDTO<CustomerImportDTO> row : rows) {
             Integer rowNumber = row.getRowNumber();
@@ -384,6 +404,14 @@ public class CustomerArchiveImporter extends AbstractExcelImporter<CustomerImpor
                 }
                 if (money == null) money = indexReferences(currencies.importOptions(), true);
                 bo.setDefaultCurrencyId(resolveReference(money, data.getDefaultCurrencyName(), "defaultCurrencyName", rowNumber, errors));
+            }
+            if (StringUtils.isNotBlank(data.getWarehouseName())) {
+                if (warehouses == null) warehouses = warehouseOptions();
+                bo.setWarehouseId(resolveReference(warehouses, data.getWarehouseName(), "warehouseName", rowNumber, errors));
+            }
+            if (StringUtils.isNotBlank(data.getVoucherSubjectName())) {
+                if (subjects == null) subjects = indexReferences(supply.options(SupplyKind.Subject), true);
+                bo.setVoucherSubjectId(resolveReference(subjects, data.getVoucherSubjectName(), "voucherSubjectName", rowNumber, errors));
             }
             bo.setCode(code);
             bo.setName(name);
@@ -543,6 +571,8 @@ public class CustomerArchiveImporter extends AbstractExcelImporter<CustomerImpor
         Set<String> touched = new LinkedHashSet<>();
         if (StringUtils.isNotBlank(data.getCountryName())) touched.add("countryId");
         if (StringUtils.isNotBlank(data.getDefaultCurrencyName())) touched.add("defaultCurrencyId");
+        if (StringUtils.isNotBlank(data.getWarehouseName())) touched.add("warehouseId");
+        if (StringUtils.isNotBlank(data.getVoucherSubjectName())) touched.add("voucherSubjectId");
         if (!updateMode && StringUtils.isNotBlank(data.getCode())) {
             touched.add("code");
         }
@@ -852,24 +882,47 @@ public class CustomerArchiveImporter extends AbstractExcelImporter<CustomerImpor
 
     @Override
     protected Set<Integer> legacyColumnCounts() {
-        return Set.of(22);
+        return Set.of(22, 24);
     }
 
     /** 导入与正式提交共用按行实际动作判定的权限。 */
     public static String writeResource(String key, boolean update) {
-        return !update && ("countryId".equals(key) || "defaultCurrencyId".equals(key))
+        return !update && ("countryId".equals(key) || "defaultCurrencyId".equals(key) || "voucherSubjectId".equals(key))
                 ? "customerCreate" : CustomerStatusEnum.RESOURCE_CUSTOMER;
     }
 
-    /** 编码或名称命中多个有效期间时拒绝推断。 */
-    private static Map<String, Long> indexReferences(List<SelectOptionVO> rows, boolean currency) {
+    /** 与客户表单使用同一组可见、启用且类型适用的仓库，只按已授权的标签匹配。 */
+    private Map<String, Long> warehouseOptions() {
+        if (!fieldAccess.canView("basicWarehouse", "code") && !fieldAccess.canView("basicWarehouse", "name")) {
+            throw new BusinessException(UserErrorCode.NO_PERMISSION, "无权引用默认仓库");
+        }
+        BasicWarehouseQueryDTO query = new BasicWarehouseQueryDTO();
+        query.setPurpose("customer");
+        Map<String, Long> index = new HashMap<>();
+        for (var row : warehouseService.queryTree(query)) {
+            if (row.getCode() != null) indexReference(index, row.getCode(), row.getId());
+            if (row.getName() != null) indexReference(index, row.getName(), row.getId());
+            if (row.getCode() != null && row.getName() != null) {
+                indexReference(index, row.getCode() + " · " + row.getName(), row.getId());
+            }
+        }
+        return index;
+    }
+
+    /** 同一个标签对应多个主键时标记冲突，禁止取第一条。 */
+    private static void indexReference(Map<String, Long> index, String text, Long id) {
+        index.merge(text, id, (a, b) -> a.equals(b) ? a : -1L);
+    }
+
+    /** 国家地区按名称匹配，币种、科目还支持编号和组合标签。 */
+    private static Map<String, Long> indexReferences(List<SelectOptionVO> rows, boolean composite) {
         Map<String, Long> index = new HashMap<>();
         for (SelectOptionVO row : rows) {
             String text = row.getLabel();
-            index.merge(text, row.getValue(), (a, b) -> a.equals(b) ? a : -1L);
-            if (currency) {
+            indexReference(index, text, row.getValue());
+            if (composite) {
                 for (String key : text.split(" · ", 2)) {
-                    index.merge(key, row.getValue(), (a, b) -> a.equals(b) ? a : -1L);
+                    indexReference(index, key, row.getValue());
                 }
             }
         }
