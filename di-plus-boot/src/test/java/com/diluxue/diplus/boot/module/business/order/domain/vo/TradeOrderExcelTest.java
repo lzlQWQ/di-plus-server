@@ -6,6 +6,8 @@ import com.diluxue.diplus.base.module.support.excelimport.domain.dto.ExcelImport
 import com.diluxue.diplus.base.module.support.excelimport.domain.dto.ExcelImportRowDTO;
 import com.diluxue.diplus.boot.module.business.order.domain.dto.TradeOrderImportDTO;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
+import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity;
+import com.diluxue.diplus.boot.config.MvcConfig;
 import com.diluxue.diplus.boot.module.business.order.service.OrderKind;
 import com.diluxue.diplus.boot.module.business.order.service.OrderReferences;
 import com.diluxue.diplus.boot.module.business.order.service.OrderRules;
@@ -175,5 +177,106 @@ class TradeOrderExcelTest {
         var purchaseHeader = new TradeOrderEntity();
         purchaseHeader.setWave("仅生产");
         assertThrows(BusinessException.class, () -> OrderRules.checkColumns(purchaseHeader, List.of(), false));
+    }
+
+    /** 无供应商申购 -> 核验申购类型 -> 拒绝未经授权的导入及文本伪造来源。 */
+    @Test
+    void requisitionRequiresCreateRightsAndTrustedSource() {
+        try (var factory = Validation.buildDefaultValidatorFactory(); var kind = mockStatic(OrderKind.class)) {
+            // 申请部门可以先提需求，再由采购部门选定供应商。
+            kind.when(OrderKind::current).thenReturn(OrderKind.FABRIC_REQUISITION);
+            var importer = importer(factory.getValidator());
+            var request = new ExcelImportRequestDTO<TradeOrderImportDTO>();
+            var row = line(2, "M", "2026-12-28");
+            row.getData().setRequestType("独立申购");
+            row.getData().setPartyId(null);
+            request.setRows(List.of(row));
+            when(fields.canEdit("fabricPurchaseCreate", "partyId")).thenReturn(false);
+            assertEquals(1, importer.importRows(request).getSavedCount());
+            verify(refs, never()).importParties();
+            verify(service).saveImported(argThat(batch -> batch.size() == 1 && batch.getFirst().getPartyId() == null
+                    && "INDEPENDENT".equals(batch.getFirst().getRequestType())));
+            // 订单申购必须从计划或生产单选单。
+            row.getData().setRequestType("ORDER");
+            row.getData().setProductionNo("DEMO");
+            var invalid = importer.importRows(request);
+            assertEquals(0, invalid.getSavedCount());
+            assertTrue(invalid.getRows().getFirst().getInvalidFields().contains("requestType"));
+            // 纠错提交不能夹带采购结算字段，也不能绕过申购类型新增权。
+            row.getData().setRequestType("补料申购");
+            row.getData().setPayType("订金");
+            assertThrows(BusinessException.class, () -> importer.importRows(request));
+            row.getData().setPayType(null);
+            when(fields.canEdit("fabricPurchaseCreate", "requestType")).thenReturn(false);
+            assertThrows(BusinessException.class, () -> importer.importRows(request));
+        }
+    }
+
+    /** 验证导出列 -> 检查申购状态名和已转量。 */
+    @Test
+    void exportsOnlyApplicableRequisitionColumnsAndBalances() {
+        when(fields.canView("fabricPurchase", "lines")).thenReturn(true);
+        var columns = TradeOrderExcelVO.columnKeys(OrderKind.ACCESSORY_REQUISITION, fields);
+        assertTrue(columns.containsAll(List.of("requestType", "purchasedQuantity", "factoryName")));
+        assertFalse(columns.contains("financeAt") || columns.contains("terms") || columns.contains("requisitionNo"));
+        var purchase = TradeOrderExcelVO.columnKeys(OrderKind.FABRIC_PURCHASE, fields);
+        assertTrue(purchase.contains("requisitionNo"));
+        assertFalse(purchase.contains("requestType") || purchase.contains("purchasedQuantity"));
+        var header = new TradeOrderVO();
+        header.setStatus("APPROVED");
+        header.setRequestType("SUPPLEMENT");
+        var detail = new OrderLineVO();
+        detail.setPurchasedQuantity(new BigDecimal("3.50000000"));
+        header.setLines(List.of(detail));
+        var exported = TradeOrderExcelVO.flatten(List.of(header), fields).getFirst();
+        assertEquals("已审核", exported.getStatus());
+        assertEquals("补料申购", exported.getRequestType());
+        assertEquals("3.5", exported.getPurchasedQuantity());
+    }
+
+    /** 复核两个申购资源 -> 核验计算字段只读 -> 确认独立审核、结案和恢复路径。 */
+    @Test
+    void separatesRequisitionPermissionsAndSkipsFinancialApproval() {
+        var registry = MvcConfig.fieldAccess();
+        for (var kind : List.of(OrderKind.FABRIC_REQUISITION, OrderKind.ACCESSORY_REQUISITION)) {
+            assertTrue(registry.definition(kind.resource, "requestType").editable());
+            assertTrue(registry.definition(kind.resource + "Create", "requestType").editable());
+            assertTrue(registry.definition(kind.resource + "LineCreate", "quantity").editable());
+            assertFalse(registry.definition(kind.resource + "Line", "purchasedQuantity").editable());
+            assertNull(registry.definition(kind.resource + "LineCreate", "purchasedQuantity"));
+            assertEquals("APPROVED", OrderRules.next(kind, "DRAFT", "approve"));
+            assertEquals("CLOSED", OrderRules.next(kind, "APPROVED", "close"));
+            assertEquals("APPROVED", OrderRules.next(kind, "CLOSED", "reopen"));
+            assertEquals("DRAFT", OrderRules.next(kind, "CANCELLED", "restore"));
+            assertThrows(BusinessException.class, () -> OrderRules.next(kind, "APPROVED", "finance"));
+            assertThrows(BusinessException.class, () -> OrderRules.next(kind, "DRAFT", "close"));
+        }
+        assertEquals("FINANCED", OrderRules.next(OrderKind.FABRIC_PURCHASE, "CLOSED", "reopen"));
+        assertThrows(BusinessException.class, () -> OrderRules.next(OrderKind.FABRIC_PURCHASE, "APPROVED", "close"));
+    }
+
+    /** 订单申购必须精确关联 -> 独立申购不能挂生产行 -> 采购不能伪装成补料。 */
+    @Test
+    void validatesRequisitionSourceAndExcludesSettlement() {
+        var header = new TradeOrderEntity();
+        var line = new OrderLineEntity();
+        var kind = OrderKind.ACCESSORY_REQUISITION;
+        var rows = List.of(line);
+        header.setRequestType("ORDER");
+        assertThrows(BusinessException.class, () -> OrderRules.checkRequest(kind, header, rows));
+        line.setSourceOrderId(23L);
+        line.setSourceOrderVersion(0);
+        line.setSourceLineIds(List.of("25"));
+        assertThrows(BusinessException.class, () -> OrderRules.checkRequest(kind, header, rows));
+        line.setSourceBomId(24L);
+        OrderRules.checkRequest(kind, header, rows);
+        assertThrows(BusinessException.class, () -> OrderRules.checkRequest(kind, header, List.of(line, new OrderLineEntity())));
+        header.setRequestType("INDEPENDENT");
+        assertThrows(BusinessException.class, () -> OrderRules.checkRequest(kind, header, rows));
+        header.setRequestType("SUPPLEMENT");
+        OrderRules.checkRequest(kind, header, rows);
+        assertThrows(BusinessException.class, () -> OrderRules.checkRequest(OrderKind.ACCESSORY_PURCHASE, header, rows));
+        header.setPaymentStages("单期");
+        assertThrows(BusinessException.class, () -> OrderRules.checkRequest(kind, header, rows));
     }
 }

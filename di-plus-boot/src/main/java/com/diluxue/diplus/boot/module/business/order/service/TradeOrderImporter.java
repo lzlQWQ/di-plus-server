@@ -115,8 +115,13 @@ public class TradeOrderImporter extends AbstractExcelImporter<TradeOrderImportDT
             "mainMark", "originalDueDate", "packingRemark", "processingPrice", "productionRemark",
             "ratio", "ratioQty", "season", "sideMark", "standardId", "transportName",
             "yearName");
+    /** 申购不涉及采购结算、合同及网购单号，纠错提交沿用相同白名单。 */
+    private static final Set<String> EXCLUDED_ON_REQUEST = Set.of(
+            "orderType", "payType", "paymentStages", "supplierAddressId", "bankAccountId", "actualTaxRate",
+            "invoiceType", "payPeriod", "payDate", "onlineOrderNo", "terms", "termsEn", "termsTw", "notice", "covenantId");
     private static final List<Column> COLUMNS = List.of(
             new Column("groupKey", "分组号", false, TradeOrderImportDTO::getGroupKey),
+            new Column("requestType", "申购类型", false, TradeOrderImportDTO::getRequestType),
             new Column("orderDate", "开单日期", false, TradeOrderImportDTO::getOrderDate),
             new Column("deliveryDate", "交货日期", false, TradeOrderImportDTO::getDeliveryDate),
             new Column("partyId", "供应商或客户名称", false, TradeOrderImportDTO::getPartyId),
@@ -244,18 +249,27 @@ public class TradeOrderImporter extends AbstractExcelImporter<TradeOrderImportDT
     @Override
     protected void checkAccess() {
         var keys = allowedKeys();
-        if (!keys.containsAll(List.of("orderDate", "deliveryDate", "partyId", "itemId", "quantity"))) {
+        // 申购必填类型，供应商可在采购时决定。
+        boolean requisition = OrderKind.current() != null && OrderKind.current().requisition();
+        if (!keys.containsAll(List.of("orderDate", "deliveryDate", requisition ? "requestType" : "partyId", "itemId", "quantity"))) {
             throw new BusinessException(UserErrorCode.NO_PERMISSION, "缺少导入必填字段的查看或新增权限");
         }
     }
 
     private Set<String> allowedKeys() {
         boolean production = OrderKind.current() == OrderKind.PRODUCTION_ORDER;
+        // 旧模板不包含申购类型，按实际入口决定是否纳入。
+        boolean requisition = OrderKind.current() != null && OrderKind.current().requisition();
         var keys = new HashSet<String>();
         keys.add("groupKey");
         boolean lines = fields.canView("fabricPurchase", "lines") && fields.canEdit("fabricPurchaseCreate", "lines");
         for (var column : COLUMNS) {
-            if ((production ? PURCHASE : PRODUCTION).contains(column.key()) || column.line() && !lines) continue;
+            // 生产单位在申购时可选，采购合同和付款信息留待正式转单。
+            if (column.line() && !lines) continue;
+            if (!requisition && "requestType".equals(column.key())) continue;
+            if (requisition && EXCLUDED_ON_REQUEST.contains(column.key())) continue;
+            if ((production ? PURCHASE : PRODUCTION).contains(column.key())
+                    && !(requisition && "factoryId".equals(column.key()))) continue;
             String resource = column.line() ? "fabricPurchaseLine" : "fabricPurchase";
             if (fields.canView(resource, column.key()) && fields.canEdit(resource + "Create", column.key())) {
                 keys.add(column.key());
@@ -276,6 +290,13 @@ public class TradeOrderImporter extends AbstractExcelImporter<TradeOrderImportDT
 
     @Override
     protected List<String> templateInstructions() {
+        // 文本导入不根据单号或 PO 猜测明细归属，避免漏占或错占正式需求。
+        if (OrderKind.current() != null && OrderKind.current().requisition()) {
+            return List.of("一行一条明细。同组号的单头信息须一致。日期格式 yyyy-MM-dd。",
+                    "申购类型填独立申购或补料申购。订单申购请通过物料计划选择生产明细。",
+                    "建议供应商可空。档案按唯一可见名称或物料编码匹配。生产单号及 PO 仅保留原文，不分摊订单需求。",
+                    "附件请在保存后使用申购单详情上传。");
+        }
         return List.of("每行一条明细。同一分组号必须重复填写相同的单头信息，分组号留空逐行建单。",
                 "日期格式 yyyy-MM-dd。关联填唯一可见名称、档案编码或款号，不填系统主键。送货地址及供应商地址填地址原文。",
                 "明细交期可与单头交期不同。相同颜色或尺码可分多行填写，不自动合并。",
@@ -287,10 +308,13 @@ public class TradeOrderImporter extends AbstractExcelImporter<TradeOrderImportDT
     @Override
     protected Set<Integer> legacyColumnCounts() {
         var keys = allowedKeys();
+        // 申购不接受截短模板，原采购和生产模板的列数不包含申购类型。
+        if (OrderKind.current() != null && OrderKind.current().requisition()) return Set.of();
         // 既有生产模板含 PO，采购模板的 PO 与选单新增列一起追加，不能改变原列位置。
         boolean production = OrderKind.current() == OrderKind.PRODUCTION_ORDER;
         var counts = new HashSet<Integer>();
-        counts.add((int) COLUMNS.stream().limit(13).filter(column -> keys.contains(column.key())).count());
+        counts.add((int) COLUMNS.stream().filter(column -> !"requestType".equals(column.key()))
+                .limit(13).filter(column -> keys.contains(column.key())).count());
         counts.add((int) COLUMNS.stream().takeWhile(column -> !"orderClass".equals(column.key()))
                 .filter(column -> production || !"po".equals(column.key()))
                 .filter(column -> keys.contains(column.key())).count());
@@ -331,6 +355,16 @@ public class TradeOrderImporter extends AbstractExcelImporter<TradeOrderImportDT
             String key = StringUtils.isBlank(v.getGroupKey()) ? "row:" + n : "group:" + v.getGroupKey().strip();
             var header = new TradeOrderAddDTO();
             var child = new OrderLineAddDTO();
+            // 仅识别独立申请和补料。订单申购必须选择可信来源，不能以文本替代。
+            if (keys.contains("requestType")) {
+                switch (StringUtils.trimToEmpty(v.getRequestType())) {
+                    case "独立申购", "INDEPENDENT" -> header.setRequestType("INDEPENDENT");
+                    case "补料申购", "SUPPLEMENT" -> header.setRequestType("SUPPLEMENT");
+                    default -> errors.add(n, "requestType", "请填独立申购或补料申购。订单申购请从物料计划选单");
+                }
+            } else if (StringUtils.isBlank(v.getPartyId())) {
+                errors.add(n, "partyId", "请填写往来单位");
+            }
             header.setOrderDate(date(v.getOrderDate(), "orderDate", n, errors));
             header.setDeliveryDate(date(v.getDeliveryDate(), "deliveryDate", n, errors));
             header.setPartyId(match(sources, "partyId", v.getPartyId(), null, n, errors));
@@ -574,7 +608,8 @@ public class TradeOrderImporter extends AbstractExcelImporter<TradeOrderImportDT
     /** 每类档案按本批需要的名称一次加载，写入时仍由单据服务复核启用状态、范围与真实归属。 */
     private Map<String, Map<String, Long>> resolve(Map<String, Set<String>> lookups) {
         var sources = new HashMap<String, Map<String, Long>>();
-        sources.put("partyId", refs.importParties());
+        // 申购未指定建议供应商时，无需供应商档案权限。
+        if (lookups.containsKey("partyId")) sources.put("partyId", refs.importParties());
         sources.put("itemId", refs.importItems(lookups.getOrDefault("itemId", Set.of())));
         if (lookups.containsKey("companyId")) {
             requireSource("basic:company", "basicCompany", "name");
