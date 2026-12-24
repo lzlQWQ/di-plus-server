@@ -16,7 +16,10 @@ public enum ApiEntryEnum implements BaseEnum {
     /**
      * 管理后台接口入口。
      */
-    ADMIN("ADMIN", "管理端入口", "/admin/");
+    ADMIN("ADMIN", "管理端入口", "/admin/"),
+
+    /** 仅允许独立应用身份调用的业务接口。 */
+    OPEN_API("OPEN_API", "开放平台入口", "/openapi/");
 
     private final String value;
 

@@ -182,7 +182,7 @@ public class GlobalExceptionHandler {
         // 未识别异常标记为系统错误，Filter 将按权限策略保存受限堆栈和指纹。
         AuditErrorMarker.markCurrent(AuditErrorMarker.SYSTEM_EXCEPTION, AuditErrorMarker.ERROR);
         log.error("捕获全局异常,URL:{}", getCurrentRequestUrl(), e);
-        return ResponseDTO.error(SystemErrorCode.SYSTEM_ERROR, systemEnvironment.isProd() ? null : e.toString());
+        return ResponseDTO.error(SystemErrorCode.SYSTEM_ERROR, systemEnvironment.isProd() || String.valueOf(getCurrentRequestUrl()).startsWith("/openapi/") ? null : e.toString());
     }
 
     /**

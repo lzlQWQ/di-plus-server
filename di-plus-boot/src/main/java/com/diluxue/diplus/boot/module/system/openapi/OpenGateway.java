@@ -43,7 +43,7 @@ public class OpenGateway extends OncePerRequestFilter {
     private static final SecureRandom RANDOM = new SecureRandom();
 
     public static boolean api(HttpServletRequest r) {
-        return r.getHeader("X-App-Id") != null || r.getHeader("X-App-Key") != null || r.getHeader("X-Act-As") != null;
+        return r.getRequestURI().startsWith(r.getContextPath() + "/openapi/") || r.getHeader("X-App-Id") != null || r.getHeader("X-App-Key") != null || r.getHeader("X-Act-As") != null;
     }
 
     static String secret() {
@@ -111,6 +111,13 @@ public class OpenGateway extends OncePerRequestFilter {
         return values.size() == 1 ? values.getFirst() : "";
     }
 
+    /** 静态资源处理器兜底时同样以网关错误结束，避免透出框架错误。 */
+    public boolean notFound(HttpServletRequest request,HttpServletResponse response) throws IOException {
+        Call call = (Call) request.getAttribute(CALL);
+        if (call == null) { response.setStatus(404); return false; }
+        return reject(call,response,404,"ENDPOINT_NOT_FOUND");
+    }
+
     private boolean reject(Call call,HttpServletResponse res,int status,String code) throws IOException {
         call.result = code;
         res.setStatus(status);
@@ -122,6 +129,8 @@ public class OpenGateway extends OncePerRequestFilter {
     public boolean authorize(HttpServletRequest req,HttpServletResponse res,HandlerMethod method) throws IOException {
         Call call = (Call) req.getAttribute(CALL);
         if (call == null) { res.sendError(403); return false; }
+        if (!req.getRequestURI().startsWith(req.getContextPath() + "/openapi/"))
+            return reject(call,res,403,"USE_OPENAPI_PATH");
         String id = single(req,"X-App-Id");
         String key = single(req,"X-App-Key");
         String rid = single(req,"X-Request-Id");
@@ -148,7 +157,7 @@ public class OpenGateway extends OncePerRequestFilter {
             return reject(call,res,409,"DUPLICATE_REQUEST");
         }
         if (route == null || (!"GET".equals(req.getMethod()) && !"WRITE".equals(app.level)) ||
-                db.queryForObject("SELECT count(*) FROM open_endpoint WHERE app_id=? AND route=?",Integer.class,app.id,route.key()) != 1)
+                db.queryForObject("SELECT count(DISTINCT app_id) FROM open_endpoint WHERE app_id=? AND route IN (?,?)",Integer.class,app.id,route.key(),route.key().replace(" /openapi/"," /admin/")) != 1)
             return reject(call,res,403,"ENDPOINT_DENIED");
         long actor = app.account;
         if (req.getHeader("X-Act-As") != null) {

@@ -138,7 +138,7 @@ public class OpenAppService {
     public Map<String,Object> grants(long id) {
         Map<String,Object> data = new HashMap<>();
         if (fields.canView("openApp","routes"))
-            data.put("routes",db.queryForList("SELECT route FROM open_endpoint WHERE app_id=?",String.class,id));
+            data.put("routes",db.queryForList("SELECT DISTINCT REPLACE(route,' /admin/',' /openapi/') FROM open_endpoint WHERE app_id=?",String.class,id));
         if (fields.canView("openApp","delegates") && allowed("system:user:query") && fields.canView("systemUser","realName")) {
             var options = people();
             var saved = db.queryForList("SELECT user_id FROM open_delegate WHERE app_id=?",Long.class,id);
