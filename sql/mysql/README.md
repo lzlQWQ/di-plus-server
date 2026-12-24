@@ -146,6 +146,8 @@
 | `20261223.19` | [`V20261223.19__customer_tables.sql`](migration/versions/V20261223.19__customer_tables.sql) | 新建 `customer_archive`（4 个非主键索引、无冗余绑定列）、`customer_brand` 2 张表；在 `partner_factory` 的 `customer_id` 后追加生成列 `active_customer_id = IF(deleted = 0, customer_id, NULL)`、唯一索引 `uk_active_customer` 及 `CHECK` 约束 `chk_factory_gen_customer` |
 | `20261223.20` | [`V20261223.20__customer_dictionaries.sql`](migration/versions/V20261223.20__customer_dictionaries.sql) | 新增 13 个 `customer_*` 空字典目录（复用 4 个既有 `partner_*` 目录，不预插 `dict_data`） |
 | `20261223.21` | [`V20261223.21__customer_menus.sql`](migration/versions/V20261223.21__customer_menus.sql) | 校验 `PARTNER_FACTORY` 及其所属目录唯一有效、19 条操作权限无重复后，新增 `CUSTOMER_ARCHIVE` 页面与 18 项操作及加工厂 `partner:factory:genCustomer`，不预授 `role_menu` |
+| `20261224.01` | [配送档案建表](migration/versions/V20261224.01__delivery_archives.sql) | 新增运输方式、送货地址、送货公司分类、送货公司和供应商地址 |
+| `20261224.02` | [配送档案菜单](migration/versions/V20261224.02__delivery_menus.sql) | 登记 5 个菜单和 35 个操作，不预授角色 |
 
 - **顺序执行与真库断言核验步骤**：
   1. **升级前核对**：完成可恢复备份，暂停后台对 `dict` 与 `menu` 表的并发写入，确认目标库尚未建立 `customer_archive`/`customer_brand`、尚无同名 `customer_*` 字典编码与客户权限码，并记录升级前 `role_menu` 摘要。
@@ -162,7 +164,7 @@
 
 ## 开发演示数据
 
-[demo.sql](demo.sql) 独立于全量脚本和增量 SQL。仅在开发或测试库使用。备份目标库并按版本顺序手动执行尚未应用的[增量 SQL](migration/versions/) 至 `20261223.18` 后，选中目标库，用支持 DELIMITER 和存储过程的 MySQL 客户端执行整份脚本。命令行客户端已选库时可执行 `SOURCE C:/code/2026H2/di_plus/di-plus-server/sql/mysql/demo.sql`。需要创建、执行、删除临时演示过程的权限。脚本不含删库、删表或清空业务表命令。
+[demo.sql](demo.sql) 独立于全量脚本和增量 SQL。仅在开发或测试库使用。备份目标库并按版本顺序手动执行尚未应用的[增量 SQL](migration/versions/) 至 `20261224.02` 后，选中目标库，用支持 DELIMITER 和存储过程的 MySQL 客户端执行整份脚本。命令行客户端已选库时可执行 `SOURCE C:/code/2026H2/di_plus/di-plus-server/sql/mysql/demo.sql`。需要创建、执行、删除临时演示过程的权限。脚本不含删库、删表或清空业务表命令。
 
 克重换算示例以公斤为采购单位，米为工艺单位。旧脚本曾把两端写反。新版末尾只纠正指定 ID、名称、创建人、版本为 0、未经修改且尚无物料使用的旧样本，存在正向换算时跳过。已手工修改或有引用的记录请先核对，不自动改写。此修正随演示脚本执行，应用启动不会导入或修正演示数据。
 
@@ -191,3 +193,9 @@
 核查 3 个页面、18 个 basic 操作、地区根 1、默认币种唯一索引、往来单位汇率 decimal(24,10)。开发或隔离环境再执行 demo.sql。标记 demo.basic.v18 限制补种一次，在示例本位币可用时提供上月港币，示例加工厂和供应商的空白关联补充接单公司与币种，示例加工厂补付款公司。全新安装预期 6 条币种期间、7 个地区节点（含根）、3 家公司。默认币种不自动指定。
 
 月初任务由应用配置 `basic.currency.monthly-enabled=true` 单独启用，默认关闭。多实例建议仅启用一个调度实例。上海时间每月一日 00:05 执行。停机错过可在列表手工选择补齐，手工会覆盖目标月完整日期范围，已有期间直接跳过。短期间应使用新增汇率期间单独维护。没有自动回写旧业务单。
+
+## 20261224.01～02 配送与供应商地址
+
+在 20261223.21 后备份目标库并验证可恢复性。检查同版本、表名及菜单冲突，确认 BASIC_ROOT 和 PARTNER_ROOT 各有一个有效节点。按顺序执行一次 [配送档案建表](migration/versions/V20261224.01__delivery_archives.sql) 和 [菜单及权限](migration/versions/V20261224.02__delivery_menus.sql)。两份增量都不写角色授权。菜单脚本发现任一同编号页面会跳过整组，部分安装需先核对再修复，不得覆盖已有授权。
+
+核对五个页面各有七个操作，刷新登录态。新库基线未合并本次增量。开发环境可在已有往来单位演示数据后运行 [demo.sql](demo.sql)。不在生产环境执行示例。DDL 会隐式提交，失败后应先核对已完成的表和菜单，按备份恢复或仅补缺项。见[验收与数据关系](../../docs/02-业务领域/基础档案领域/配送与供应商地址.md)。
