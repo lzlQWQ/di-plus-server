@@ -215,6 +215,7 @@ public class BasicCurrencyServiceImpl extends ServiceImpl<BasicCurrencyDao, Basi
         // 删除与停用复用相同的引用校验。
         log.info("币种档案 - 删除, id: {}", input.getId());
         var row = lock(input.getId(), input.getVersion());
+        check(!super.baseMapper.usedByOrder(row.getId()), "已有单据引用，不能删除");
         requireUnused(row);
         persist(row, new BasicCurrencyEntity(), Wrappers.lambdaUpdate(BasicCurrencyEntity.class).eq(BasicCurrencyEntity::getId, row.getId())
                 .set(BasicCurrencyEntity::getDeleted, true));

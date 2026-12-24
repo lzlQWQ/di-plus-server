@@ -18,4 +18,8 @@
         </if>
         ORDER BY a.code, a.id
     </select>
+    <!-- 删除校验只返回是否占用，覆盖所有未删除单据，不返回跨范围的单号。 -->
+    <select id="usedByOrder" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM trade_order WHERE deleted = 0 AND supplier_address_id = #{id} FOR SHARE)
+    </select>
 </mapper>

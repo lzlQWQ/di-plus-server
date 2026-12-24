@@ -1144,6 +1144,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         log.info("款号档案 - 删除, itemId: {}", input.getId());
         // 来自已校验的款号或本次合法创建输入。
         ProductItemEntity item = current(input);
+        check(!super.baseMapper.usedByOrder(item.getId()), "已有单据引用，不能删除");
         check(item.getOwnerSetId() == null, "内建款请从套装组成移除");
         check(super.baseMapper.lockSkus(List.of(item.getId()), scope()).isEmpty(), "已生成规格的款号不能删除");
         check(!partDao.exists(Wrappers.lambdaQuery(ProductSetPartEntity.class)

@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.order.service;
 
+import com.diluxue.diplus.boot.module.business.order.dao.TradeOrderDao;
+
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import com.diluxue.diplus.boot.module.business.basic.company.domain.entity.BasicCompanyEntity;
@@ -58,6 +60,7 @@ import static com.diluxue.diplus.boot.module.business.order.service.OrderKind.*;
 @RequiredArgsConstructor
 public class OrderReferences {
     private final FieldAccess fields;
+    private final TradeOrderDao orders;
     private final UserService users;
     private final CustomerArchiveService customer;
     private final BasicCompanyService basicCompany;
@@ -158,7 +161,7 @@ public class OrderReferences {
         if (id == null) return null;
         var kind = current();
         if ("partyId".equals(key) && kind != PRODUCTION_ORDER) key = "supplier";
-        return switch (key) {
+        String result = switch (key) {
             case "ownerId", "salesmanId", "merchandiserId" -> {
                 require("system:user","systemUser","realName");
                 check(users.queryOptions().stream().anyMatch(u -> id.equals(u.getValue())), "所选人员不可用");
@@ -244,6 +247,12 @@ public class OrderReferences {
             }
             default -> throw new IllegalArgumentException(key);
         };
+        // 客户、供应商与工厂走各自的可见性和启停契约。
+        switch (key) {
+            case "partyId", "supplier", "factoryId" -> { }
+            default -> check(Objects.equals(orders.lockArchive(key, id), id), "来源档案已移除，请重新选择");
+        }
+        return result;
     }
 
     /** 读取历史快照也要复核来源字段及范围，记录缺失视为不可见。 */
@@ -545,7 +554,10 @@ public class OrderReferences {
             scopes.query(query, source.scope, MaterialItemEntity::getDepartmentId).list()
                     .forEach(v -> result.put(v.getId(), snapshot(v.getCode(),v.getName())));
         }
-        if (write) check(result.size() == ids.size(), "物料或款号已停用、不存在或超出范围");
+        if (write) {
+            check(result.size() == ids.size(), "物料或款号已停用、不存在或超出范围");
+            lockItems(ids, production);
+        }
         return result;
     }
 
@@ -638,5 +650,11 @@ public class OrderReferences {
                     .forEach(v -> result.merge(v.getCode(), v.getId(), (a,b) -> 0L));
         }
         return result;
+    }
+
+    /** 只锁定经过范围校验的完整主键集合。框架的数据范围查询不拼接 SQL。 */
+    public void lockItems(Set<Long> ids, boolean product) {
+        if (ids.isEmpty()) return;
+        check(orders.lockItems(ids, product).size() == ids.size(), "来源已被停用或删除，请重新选择");
     }
 }

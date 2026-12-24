@@ -41,4 +41,6 @@ public interface BasicCurrencyDao extends BaseMapper<BasicCurrencyEntity>, DataC
     /** 历史期间也要保护，不限于当天选项。 */
     boolean referenced(@Param("id") Long id);
 
+    /** 在档案行锁内核对未删除单据引用，含草稿和已结束单据。 */
+    boolean usedByOrder(@Param("id") Long id);
 }

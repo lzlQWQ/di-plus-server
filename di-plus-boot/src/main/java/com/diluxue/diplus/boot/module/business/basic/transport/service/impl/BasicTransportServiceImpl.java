@@ -196,6 +196,7 @@ public class BasicTransportServiceImpl extends ServiceImpl<BasicTransportDao, Ba
         // 删除与停用复用相同的引用校验。
         log.info("运输方式档案 - 删除, id: {}", input.getId());
         var row = lock(input.getId(), input.getVersion());
+        check(!super.baseMapper.usedByOrder(row.getId()), "已有单据引用，不能删除");
         persist(row, new BasicTransportEntity(), Wrappers.lambdaUpdate(BasicTransportEntity.class).eq(BasicTransportEntity::getId, row.getId())
                 .set(BasicTransportEntity::getDeleted, true));
     }

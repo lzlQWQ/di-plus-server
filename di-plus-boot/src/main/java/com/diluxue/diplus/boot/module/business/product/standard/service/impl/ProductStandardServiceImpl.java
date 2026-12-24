@@ -218,6 +218,7 @@ public class ProductStandardServiceImpl extends ServiceImpl<ProductStandardDao, 
         // 逻辑删除只影响后续选择，不改写已保存的业务快照。
         log.info("执行标准档案 - 删除, id: {}", input.getId());
         var row = lock(input.getId(), input.getVersion());
+        check(!super.baseMapper.usedByOrder(row.getId()), "已有单据引用，不能删除");
         persist(row, new ProductStandardEntity(), Wrappers.lambdaUpdate(ProductStandardEntity.class).eq(ProductStandardEntity::getId, row.getId())
                 .set(ProductStandardEntity::getDeleted, true));
     }

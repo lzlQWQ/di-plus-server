@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.order.dao.TradeOrderDao">
+    <select id="lockArchive" resultType="java.lang.Long">
+        <choose>
+            <when test="field == 'transportId'">SELECT id FROM basic_transport WHERE id = #{id} AND deleted = 0 FOR SHARE</when>
+            <when test="field == 'companyId'">SELECT id FROM basic_company WHERE id = #{id} AND deleted = 0 FOR SHARE</when>
+            <when test="field == 'currencyId'">SELECT id FROM basic_currency WHERE id = #{id} AND deleted = 0 FOR SHARE</when>
+            <when test="field == 'deliveryAddressId'">SELECT id FROM basic_delivery_address WHERE id = #{id} AND deleted = 0 FOR SHARE</when>
+            <when test="field == 'deliveryCompanyId'">SELECT id FROM basic_delivery_company WHERE id = #{id} AND deleted = 0 FOR SHARE</when>
+            <when test="field == 'bankAccountId'">SELECT id FROM basic_bank_account WHERE id = #{id} AND deleted = 0 FOR SHARE</when>
+            <when test="field == 'covenantId'">SELECT id FROM basic_covenant WHERE id = #{id} AND deleted = 0 FOR SHARE</when>
+            <when test="field == 'standardId'">SELECT id FROM product_standard WHERE id = #{id} AND deleted = 0 FOR SHARE</when>
+            <when test="field == 'brandId'">SELECT id FROM product_brand WHERE id = #{id} AND deleted = 0 FOR SHARE</when>
+            <when test="field == 'supplierAddressId'">SELECT id FROM partner_supplier_address WHERE id = #{id} AND deleted = 0 FOR SHARE</when>
+            <when test="field == 'ownerId' or field == 'salesmanId' or field == 'merchandiserId'">
+                SELECT id FROM `user` WHERE id = #{id} AND deleted = 0 AND disabled_flag = 0 FOR SHARE
+            </when>
+            <otherwise>SELECT NULL</otherwise>
+        </choose>
+    </select>
+    <select id="lockItems" resultType="java.lang.Long">
+        SELECT id FROM
+        <choose>
+            <when test="product">product_item</when>
+            <otherwise>material_item</otherwise>
+        </choose>
+        WHERE deleted = 0 AND disabled_flag = 0 AND id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+        ORDER BY id FOR SHARE
+    </select>
+</mapper>

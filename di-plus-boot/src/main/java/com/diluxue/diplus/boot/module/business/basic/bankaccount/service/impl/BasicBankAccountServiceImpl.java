@@ -204,6 +204,7 @@ public class BasicBankAccountServiceImpl extends ServiceImpl<BasicBankAccountDao
         // 逻辑删除只影响后续选择，不改写已保存的业务快照。
         log.info("银行账号档案 - 删除, id: {}", input.getId());
         var row = lock(input.getId(), input.getVersion());
+        check(!super.baseMapper.usedByOrder(row.getId()), "已有单据引用，不能删除");
         persist(row, new BasicBankAccountEntity(), Wrappers.lambdaUpdate(BasicBankAccountEntity.class).eq(BasicBankAccountEntity::getId, row.getId())
                 .set(BasicBankAccountEntity::getDeleted, true));
     }

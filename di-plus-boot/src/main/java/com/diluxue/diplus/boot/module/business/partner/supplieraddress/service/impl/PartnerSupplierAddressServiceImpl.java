@@ -257,6 +257,7 @@ public class PartnerSupplierAddressServiceImpl extends ServiceImpl<PartnerSuppli
         // 删除与停用复用相同的引用校验。
         log.info("供应商地址档案 - 删除, id: {}", input.getId());
         var row = lock(input.getId(), input.getVersion());
+        check(!super.baseMapper.usedByOrder(row.getId()), "已有单据引用，不能删除");
         persist(row, new PartnerSupplierAddressEntity(), Wrappers.lambdaUpdate(PartnerSupplierAddressEntity.class).eq(PartnerSupplierAddressEntity::getId, row.getId())
                 .set(PartnerSupplierAddressEntity::getDeleted, true));
     }

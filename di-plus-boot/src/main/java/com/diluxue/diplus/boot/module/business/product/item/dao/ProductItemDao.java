@@ -413,4 +413,7 @@ public interface ProductItemDao extends BaseMapper<ProductItemEntity> {
 
     /** 核对归属及版本后停用、恢复或修改关系。 */
     int changeFactory(@Param("row") ProductItemFactoryEntity row, @Param("scope") ResolvedDataScope scope);
+
+    /** 在档案行锁内核对未删除单据引用，含草稿和已结束单据。 */
+    boolean usedByOrder(@Param("id") Long id);
 }

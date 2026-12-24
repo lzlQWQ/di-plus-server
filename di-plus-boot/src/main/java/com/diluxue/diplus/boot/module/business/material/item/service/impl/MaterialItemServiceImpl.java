@@ -359,6 +359,7 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
         // 删除与停用复用相同的引用校验。
         log.info("面辅料档案 - 删除, id: {}", input.getId());
         var row = lock(input.getId(), input.getVersion());
+        check(!super.baseMapper.usedByOrder(row.getId()), "已有单据引用，不能删除");
         persist(row, new MaterialItemEntity(), Wrappers.lambdaUpdate(MaterialItemEntity.class).eq(MaterialItemEntity::getId, row.getId())
                 .set(MaterialItemEntity::getDeleted, true));
         details.save(row, details.read(row), null);

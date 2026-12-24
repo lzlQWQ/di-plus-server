@@ -58,4 +58,7 @@ public interface ProductBrandDao extends BaseMapper<ProductBrandEntity> {
      * @return 是否存在启用规格
      */
     boolean hasEnabledSku(@Param("id") Long id);
+
+    /** 在档案行锁内核对未删除单据引用，含草稿和已结束单据。 */
+    boolean usedByOrder(@Param("id") Long id);
 }

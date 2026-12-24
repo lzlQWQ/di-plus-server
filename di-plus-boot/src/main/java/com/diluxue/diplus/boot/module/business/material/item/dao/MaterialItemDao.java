@@ -26,4 +26,7 @@ public interface MaterialItemDao extends BaseMapper<MaterialItemEntity> {
     Integer lockVersion(@Param("id") Long id, @Param("scope") ResolvedDataScope scope);
     /** 同一事务内锁定启用的字典色号。 */
     java.util.List<String> lockColors(@Param("codes") java.util.List<String> codes);
+
+    /** 在档案行锁内核对未删除单据引用，含草稿和已结束单据。 */
+    boolean usedByOrder(@Param("id") Long id);
 }

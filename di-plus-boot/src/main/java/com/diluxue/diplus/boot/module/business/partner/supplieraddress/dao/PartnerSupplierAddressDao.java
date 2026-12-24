@@ -35,4 +35,7 @@ public interface PartnerSupplierAddressDao extends BaseMapper<PartnerSupplierAdd
     /** 复用供应商主表及身份扩展范围，只读取选项需要的字段。 */
     java.util.List<com.diluxue.diplus.base.common.domain.SelectOptionVO> suppliers(
             @Param("code") boolean code, @Param("active") boolean active, @Param("ids") java.util.Set<Long> ids);
+
+    /** 在档案行锁内核对未删除单据引用，含草稿和已结束单据。 */
+    boolean usedByOrder(@Param("id") Long id);
 }

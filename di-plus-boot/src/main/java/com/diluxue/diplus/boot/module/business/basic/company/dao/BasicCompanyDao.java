@@ -34,4 +34,7 @@ public interface BasicCompanyDao extends BaseMapper<BasicCompanyEntity>, DataCha
     Integer lockVersion(@Param("id") Long id);
 
     boolean referenced(@Param("id") Long id);
+
+    /** 在档案行锁内核对未删除单据引用，含草稿和已结束单据。 */
+    boolean usedByOrder(@Param("id") Long id);
 }
