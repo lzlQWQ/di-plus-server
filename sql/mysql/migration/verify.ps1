@@ -129,6 +129,30 @@ SELECT COUNT(*) FROM menu WHERE api_perms='partner:supplier:rows' AND deleted=1 
     if ((Invoke-FixtureSql "USE di_plus; SELECT checksum FROM flyway_schema_history WHERE version='20261223.11' AND script='$prior';") -ne '1264952937') {
         throw '旧版 .11 成功记录发生变化'
     }
+    # 工序领域增量（V20261223.22/.23）结构、唯一索引、菜单权限与既有授权未变断言。
+    # 注：当前分支已移除独立迁移运行工程，隔离库实际验证可按 sql/mysql/README.md 使用原生 mysql 客户端顺序执行后复用以下 SQL 断言。
+    $checkProcess = @"
+USE di_plus;
+SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()
+  AND table_name IN ('process_group','process_category','process_operation','process_operation_part','process_part','process_outsource');
+SELECT COUNT(*) FROM (
+  SELECT DISTINCT table_name, index_name FROM information_schema.statistics
+  WHERE table_schema=DATABASE() AND non_unique=0
+    AND (
+      (table_name='process_group' AND index_name IN ('uk_active_code','uk_active_name'))
+      OR (table_name='process_category' AND index_name IN ('uk_active_code','uk_active_parent_name'))
+      OR (table_name='process_operation' AND index_name IN ('uk_active_code','uk_active_group_last'))
+      OR (table_name='process_operation_part' AND index_name='uk_active_rel')
+      OR (table_name='process_part' AND index_name IN ('uk_active_type_code','uk_active_type_parent_name'))
+      OR (table_name='process_outsource' AND index_name='uk_active_type_code')
+    )
+) t;
+SELECT COUNT(*) FROM menu WHERE menu_no IN ('ARCHIVE_ROOT','ARCHIVE_PROCESS_ROOT') AND menu_type=1 AND deleted=0;
+SELECT COUNT(*) FROM menu WHERE menu_no IN ('PROCESS_GROUP','PROCESS_OPERATION','PROCESS_OUTSOURCE','PROCESS_PART') AND menu_type=2 AND deleted=0;
+SELECT COUNT(*) FROM menu WHERE menu_type=3 AND deleted=0 AND api_perms LIKE 'process:%' AND api_perms=web_perms AND parent_id=context_menu_id;
+"@
+    if ((Invoke-FixtureSql $checkProcess) -ne "6`n10`n2`n4`n44") { throw '工序领域表结构、唯一索引或菜单权限断言未通过' }
+    if ($grants -cne (Get-GrantDigest)) { throw '工序领域增量导致原有角色授权发生变化' }
 } finally {
     if ($container -match '^[0-9a-f]{64}$') { docker stop -t 5 $container | Out-Null }
     foreach ($key in $previous.Keys) { [Environment]::SetEnvironmentVariable($key, $previous[$key]) }

@@ -24,6 +24,8 @@
 | `migration/versions/V20261223.19__customer_tables.sql` | 客户档案增量建表与加工厂单一事实源约束：新建 `customer_archive`、`customer_brand` 2 张表，并在 `partner_factory` 追加 `active_customer_id`、`uk_active_customer` 与 `chk_factory_gen_customer`（无删表语句） |
 | `migration/versions/V20261223.20__customer_dictionaries.sql` | 客户档案 13 个空字典目录（复用 4 个既有 `partner_*` 目录，不预插 `dict_data`） |
 | `migration/versions/V20261223.21__customer_menus.sql` | 在 `PARTNER_FACTORY` 所属目录（兼容 `PARTNER_ROOT` 与改名后的 `ARCHIVE_ROOT`）下新增「客户档案」页面与 18 项操作，在 `PARTNER_FACTORY` 下补充 `partner:factory:genCustomer`（共 19 项操作，含前置唯一性与冲突核验，不写入 `role_menu`） |
+| `migration/versions/V20261223.22__process_tables.sql` | 工序档案增量建表：新建 `process_group`、`process_category`、`process_operation`、`process_operation_part`、`process_part`、`process_outsource` 共 6 张表（每表非主键索引 `<= 5`，无删表语句） |
+| `migration/versions/V20261223.23__process_menus.sql` | 工序档案目录与操作权限：复用或新建一级目录 `ARCHIVE_ROOT` → 二级目录 `ARCHIVE_PROCESS_ROOT` → 4 个页面（工序组档案、工序档案、外发工序、部位档案）及 44 项操作权（含前置唯一性与冲突核验，不写入 `role_menu`） |
 | `xxl-job/3.4.2/tables_xxl_job.sql` | XXL-JOB 3.4.2 调度中心官方建表脚本（按需部署定时任务调度中心时导入） |
 
 ## 底座表清单（37 张）
@@ -146,6 +148,7 @@
 | `20261223.19` | [`V20261223.19__customer_tables.sql`](migration/versions/V20261223.19__customer_tables.sql) | 新建 `customer_archive`（4 个非主键索引、无冗余绑定列）、`customer_brand` 2 张表；在 `partner_factory` 的 `customer_id` 后追加生成列 `active_customer_id = IF(deleted = 0, customer_id, NULL)`、唯一索引 `uk_active_customer` 及 `CHECK` 约束 `chk_factory_gen_customer` |
 | `20261223.20` | [`V20261223.20__customer_dictionaries.sql`](migration/versions/V20261223.20__customer_dictionaries.sql) | 新增 13 个 `customer_*` 空字典目录（复用 4 个既有 `partner_*` 目录，不预插 `dict_data`） |
 | `20261223.21` | [`V20261223.21__customer_menus.sql`](migration/versions/V20261223.21__customer_menus.sql) | 校验 `PARTNER_FACTORY` 及其所属目录唯一有效、19 条操作权限无重复后，新增 `CUSTOMER_ARCHIVE` 页面与 18 项操作及加工厂 `partner:factory:genCustomer`，不预授 `role_menu` |
+| `20261223.22`、`20261223.23` | [工序档案建表和菜单](#工序档案增量升级) | 新增 6 张表、4 个页面和 44 项操作 |
 | `20261224.01` | [配送档案建表](migration/versions/V20261224.01__delivery_archives.sql) | 新增运输方式、送货地址、送货公司分类、送货公司和供应商地址 |
 | `20261224.02` | [配送档案菜单](migration/versions/V20261224.02__delivery_menus.sql) | 登记 5 个菜单和 35 个操作，不预授角色 |
 | `20261224.03` | [采购与生产基础档案](migration/versions/V20261224.03__order_archives.sql) | 合同条款、银行账号、执行标准，含 3 个菜单、21 个操作 |
@@ -161,6 +164,7 @@
 | `20261224.13` | [单据常用字典](migration/versions/V20261224.13__order_choices.sql) | 按编码补缺，保留已有选项与排序 |
 | `20261224.14` | [单据图片](migration/versions/V20261224.14__order_pictures.sql) | 图片文件引用、顺序和备注分开控制 |
 | `20261224.15` | [采购生产来源](migration/versions/V20261224.15__order_source_binding.sql) | 保留生产版本、明细键和用料行键，旧记录不反推 |
+| `20261224.16` | [工序组历史日志](#工序组历史日志) | 将工序组日志迁至 406，保留单据日志编号 401 |
 
 - **顺序执行与真库断言核验步骤**：
   1. **升级前核对**：完成可恢复备份，暂停后台对 `dict` 与 `menu` 表的并发写入，确认目标库尚未建立 `customer_archive`/`customer_brand`、尚无同名 `customer_*` 字典编码与客户权限码，并记录升级前 `role_menu` 摘要。
@@ -174,6 +178,40 @@
      - `menu` 在 `PARTNER_FACTORY` 所属目录下新增 `CUSTOMER_ARCHIVE` 页面（`/business/customer/list`、`/business/customer/list.vue`）及 18 项成对 `api_perms = web_perms` 操作，在 `PARTNER_FACTORY` 下新增 `partner:factory:genCustomer`（共 19 条，`parent_id = context_menu_id`）；
      - 既有 `role_menu` 授权记录与升级前完全一致。
   4. **中断恢复**：若任一脚本执行失败立即停写，保留错误输出并优先从升级前备份恢复后再排查重试，**严禁整份重放**。
+
+## 工序档案增量升级
+
+工序档案紧接客户档案 `V20261223.21` 顺序追加两个增量版本，不修改全量快照 `di_plus.sql` 与任何已发布版本，不新增字典目录（外发工序直接复用既有 `partner_factory_type` 专管字典），同样改用**原生 `mysql` 客户端**在隔离 MySQL 8 测试库或备份后的目标库按序执行并运行 SQL 断言核验，详见[工序领域表结构设计](../../docs/02-业务领域/工序领域/工序领域表结构设计.md)：
+
+| 版本 | SQL 文件 | 说明 |
+| :--- | :--- | :--- |
+| `20261223.22` | [`V20261223.22__process_tables.sql`](migration/versions/V20261223.22__process_tables.sql) | 新建 `process_group`、`process_category`、`process_operation`、`process_operation_part`、`process_part`、`process_outsource` 共 6 张表（含生成列活跃唯一索引，每表非主键索引均 `<= 5`，不含删表语句） |
+| `20261223.23` | [`V20261223.23__process_menus.sql`](migration/versions/V20261223.23__process_menus.sql) | 前置校验 `ARCHIVE_ROOT` 目录有效（不存在时自动新建、已存在唯一有效目录时直接复用）且 `ARCHIVE_PROCESS_ROOT`、4 个页面编码及 44 项 `process:*` 操作权全局无重复后，挂载 `ARCHIVE_PROCESS_ROOT`、4 页面与 44 项操作（`parent_id = context_menu_id`，`api_perms = web_perms`），不预授 `role_menu` |
+
+- **顺序执行与真库断言核验步骤**：
+  1. **升级前核对**：完成可恢复备份，暂停后台对 `menu` 表的并发写入，确认目标库尚未建立 `process_*` 6 张表、`ARCHIVE_ROOT` 为 0 条或 1 条有效目录、尚无 `ARCHIVE_PROCESS_ROOT`/`PROCESS_*` 菜单与 `process:*` 权限码，并记录升级前 `role_menu` 摘要。
+  2. **原生 `mysql` 客户端顺序执行**：
+     - 全新隔离 MySQL 8 测试库：创建 `di_plus` 库（`utf8mb4` / `utf8mb4_0900_as_cs`）后依次导入 `di_plus.sql`，再按版本升序依次执行 `migration/versions/V20261223.08` 至 `V20261223.23`（均以 `--default-character-set=utf8mb4` 连接，客户端需支持 `DELIMITER` 与存储过程）；
+     - 已完成客户档案 `V20261223.21` 的存量库：在同一目标库按序执行 `V20261223.22` → `V20261223.23`。
+  3. **升级后 SQL 断言核验**：
+     - 业务与底座表合计 88 张（82 张既有表 + 6 张 `process_*` 表），6 张新表均采用 `utf8mb4_0900_as_cs`、无 `AUTO_INCREMENT`、非主键索引均 `<= 5`；
+     - 10 个活跃生成列唯一索引（`process_group` 2 个、`process_category` 2 个、`process_operation` 2 个、`process_operation_part` 1 个、`process_part` 2 个、`process_outsource` 1 个）均存在且 `non_unique = 0`；
+     - `menu` 存在 2 个有效目录（`ARCHIVE_ROOT` → `ARCHIVE_PROCESS_ROOT`）、4 个有效页面（`PROCESS_GROUP`、`PROCESS_OPERATION`、`PROCESS_OUTSOURCE`、`PROCESS_PART`）及 44 项成对 `api_perms = web_perms` 操作（`parent_id = context_menu_id`）；
+     - 既有 `role_menu` 授权记录与升级前完全一致。
+  4. **中断恢复**：若任一脚本执行失败立即停写，保留错误输出并优先从升级前备份恢复后再排查重试，**严禁整份重放**。
+
+### 工序组历史日志
+
+升级前暂停写入并备份数据库。已安装工序档案的库请核对 6 张表和菜单，跳过已执行的 `20261223.22`、`20261223.23`。已升级到配送或单据版本但尚未安装工序档案的库，先按上节补齐建表和菜单脚本。
+
+按版本补齐其余增量至 `20261224.15`，再执行 [工序组日志迁移](migration/versions/V20261224.16__process_group_audit_type.sql)。工序组改用 `406`，采购与生产单据继续使用 `401`。执行前后用以下查询核对，迁移后待处理数应为 0，脚本影响行数应等于迁移前的待处理数。若结果不符，保持停写，核对备份和操作记录后再恢复。
+
+```sql
+SELECT COUNT(*) AS pending FROM data_change_log AS l
+JOIN process_group AS g ON g.id = l.target_data_id
+WHERE l.business_type = 401
+  AND l.operation IN ('新建工序组档案', '编辑工序组档案', '上移工序组排序', '下移工序组排序', '删除工序组档案');
+```
 
 ## 开发演示数据
 
