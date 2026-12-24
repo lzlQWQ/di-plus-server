@@ -38,6 +38,47 @@ public class OrderLineVO {
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "已转采购量", editable = false, order = 207)
     private BigDecimal purchasedQuantity;
 
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "已收货", editable = false, order = 215)
+    private BigDecimal receivedQty;
+
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "未收在途", editable = false, order = 216)
+    private BigDecimal transitQty;
+
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "合格数量", editable = false, order = 217)
+    private BigDecimal qualifiedQty;
+
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "已入库", editable = false, order = 218)
+    private BigDecimal stockInQty;
+
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "不良退货", editable = false, order = 219)
+    private BigDecimal rejectedReturnQty;
+
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "入库后退货", editable = false, order = 220)
+    private BigDecimal returnedQty;
+
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "已排产", editable = false, order = 221)
+    private BigDecimal scheduledQty;
+
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "合格报工", editable = false, order = 222)
+    private BigDecimal finishedQty;
+
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "已外发", editable = false, order = 223)
+    private BigDecimal outsourcedQty;
+
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "验收合格", editable = false, order = 224)
+    private BigDecimal acceptedQty;
+
+
     /** 成衣色号。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "成衣色号", editable = true, order = 180)

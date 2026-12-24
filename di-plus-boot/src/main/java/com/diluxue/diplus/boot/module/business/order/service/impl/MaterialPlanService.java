@@ -163,7 +163,9 @@ public class MaterialPlanService {
             line.setPlannedQty(gross);
             line.setPendingQty(balances.pending.getOrDefault(key,ZERO));
             line.setPurchasedQty(balances.purchased.getOrDefault(key,ZERO));
-            line.setRemainingQty(gross.subtract(balances.occupied(key)).max(ZERO));
+            line.setOffsetQty(balances.offsets.getOrDefault(key,ZERO));
+                line.setIssuedQty(balances.issued.getOrDefault(key,ZERO));
+                line.setRemainingQty(gross.subtract(balances.occupied(key)).max(ZERO));
         }
         return line;
     }
