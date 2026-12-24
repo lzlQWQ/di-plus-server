@@ -22,6 +22,7 @@ import com.diluxue.diplus.boot.interceptor.AuthInterceptor;
 import com.diluxue.diplus.boot.interceptor.PageSizeInterceptor;
 import com.diluxue.diplus.boot.module.business.customer.domain.dto.CustomerArchiveAddDTO;
 import com.diluxue.diplus.boot.module.business.customer.domain.dto.CustomerArchiveUpdateDTO;
+import com.diluxue.diplus.boot.module.system.openapi.OpenFields;
 import com.diluxue.diplus.boot.module.business.customer.domain.vo.CustomerArchiveVO;
 import com.diluxue.diplus.boot.module.business.customer.domain.vo.CustomerExcelVO;
 import com.diluxue.diplus.boot.module.business.customer.domain.vo.CustomerLogVO;
@@ -470,6 +471,7 @@ public class MvcConfig implements WebMvcConfigurer {
                 PartnerSupplierAttachmentAddDTO.class,
                 PartnerSupplierAttachmentUpdateDTO.class,
                 // 客户档案主视图、新增/编辑输入、普通与多语言受控导出及操作日志视图（6 个受控模型）
+                OpenFields.OpenApp.class, OpenFields.OpenAppCreate.class, OpenFields.OpenCall.class,
                 CustomerArchiveVO.class,
                 CustomerArchiveVO.CreateFields.class,
                 CustomerArchiveAddDTO.class,

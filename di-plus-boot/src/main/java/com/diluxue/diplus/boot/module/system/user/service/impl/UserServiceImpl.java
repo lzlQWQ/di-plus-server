@@ -376,6 +376,9 @@ public class UserServiceImpl extends ServiceImpl<UserDao, UserEntity> implements
         boolean departmentChanged = !Objects.equals(existing.getDepartmentId(), merged.getDepartmentId());
         boolean realNameChanged = !Objects.equals(existing.getRealName(), merged.getRealName());
         boolean usernameChanged = !Objects.equals(existing.getUsername(), merged.getUsername());
+        if ((usernameChanged || realNameChanged) && existing.getUserUid() != null && existing.getUserUid().startsWith("open:")) {
+            throw new BusinessException(UserErrorCode.PARAM_ERROR, "API 专用账号与名称由开放平台绑定");
+        }
         String existingPhone = VerificationUtil.normalizePhone(existing.getPhone());
         boolean phoneChanged = !Objects.equals(existingPhone, merged.getPhone());
         String existingEmail = normalizeEmail(existing.getEmail());
@@ -655,6 +658,9 @@ public class UserServiceImpl extends ServiceImpl<UserDao, UserEntity> implements
                 log.error("员工管理 - 批量删除包含超级管理员, userId: {}", target.getId(), exception);
                 throw exception;
             }
+        }
+        if (targets.stream().anyMatch(u -> u.getUserUid() != null && u.getUserUid().startsWith("open:"))) {
+            throw new BusinessException(UserErrorCode.PARAM_ERROR, "API 专用账号请在开放平台停用对应应用");
         }
         if (super.baseMapper.usedByOrder(sortedIds)) {
             throw new BusinessException(UserErrorCode.PARAM_ERROR, "所选人员已有单据引用，不能删除，可改为停用");

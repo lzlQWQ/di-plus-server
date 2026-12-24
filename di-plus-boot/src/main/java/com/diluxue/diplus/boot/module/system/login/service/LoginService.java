@@ -254,7 +254,8 @@ public class LoginService implements StpInterface {
     }
 
     private boolean available(UserEntity account) {
-        return account != null && Integer.valueOf(0).equals(account.getDeleted()) && !Boolean.TRUE.equals(account.getDisabledFlag());
+        return account != null && (account.getUserUid() == null || !account.getUserUid().startsWith("open:"))
+                && Integer.valueOf(0).equals(account.getDeleted()) && !Boolean.TRUE.equals(account.getDisabledFlag());
     }
 
     private void requireUnchangedPassword(UserEntity current, String verifiedPassword, String verifiedUserUid) {
