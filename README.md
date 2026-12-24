@@ -54,3 +54,5 @@ node scripts/check-framework-contracts.mjs all
 ## 菜单、权限与开放平台
 
 [开放平台接入指南](docs/02-业务领域/开放平台接入指南.md) · [演示数据覆盖与核对](sql/mysql/demo.md) · [菜单及开放平台升级](sql/mysql/README.md#菜单及开放平台升级)
+
+[开放平台逐接口示例](docs/02-业务领域/开放接口/README.md) 按业务分类和模块查找，包含每个授权操作的输入、返回样例与权限要求。
