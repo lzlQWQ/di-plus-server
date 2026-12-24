@@ -429,7 +429,7 @@ public class PartnerSupplierController {
     }
 
     /**
-     * 下载供应商普通 25 列导入模板。
+     * 下载供应商普通 30 列导入模板。
      *
      * <p>执行流程：步骤一 -> 校验导入权 -> 步骤二 -> 委托普通导入器输出模板工作簿。</p>
      *
@@ -440,12 +440,12 @@ public class PartnerSupplierController {
     @SaCheckPermission(value = "partner:supplier:import", type = "admin")
     @Operation(summary = "下载供应商导入模板")
     public void downloadTemplate(HttpServletResponse response) throws IOException {
-        // 复用公共导入基类动态生成带下拉与说明的 25 列模板
+        // 复用公共导入基类动态生成带下拉与说明的 30 列模板
         partnerSupplierImporter.downloadTemplate(response);
     }
 
     /**
-     * 上传 Excel 执行供应商普通 25 列整批校验与导入。
+     * 上传 Excel 执行供应商普通 30 列整批校验与导入。
      *
      * <p>执行流程：步骤一 -> 校验防重与导入权 -> 步骤二 -> 委托导入器解析校验并返回统一结果。</p>
      *
@@ -462,7 +462,7 @@ public class PartnerSupplierController {
     }
 
     /**
-     * 修正重传全量行执行供应商普通 25 列导入。
+     * 修正重传全量行执行供应商普通 30 列导入。
      *
      * <p>执行流程：步骤一 -> 校验防重与导入权 -> 步骤二 -> 委托导入器全量重验并在无错时保存。</p>
      *

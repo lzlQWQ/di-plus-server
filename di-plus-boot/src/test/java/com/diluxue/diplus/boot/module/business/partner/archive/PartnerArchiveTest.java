@@ -529,7 +529,7 @@ class PartnerArchiveTest {
      */
     @Test
     void isolatesLogsReadsDynamicConfigurationAndPublishesBatchAuditOnlyAfterCommit() {
-        // 1. 默认未配置参数时：重名关闭、多语言关闭、证书固定关闭；分类无导入，工厂 20 列，供应商 25 列
+        // 1. 默认未配置参数时：重名关闭、多语言关闭、证书固定关闭；分类无导入，工厂 26 列，供应商 30 列
         PartnerConfigurationVO factoryCfg = service.queryConfiguration(PartnerArchiveEnum.FACTORY, false);
         assertTrue(factoryCfg.getAutoCodeEnabled());
         assertFalse(factoryCfg.getAllowDuplicateName());
@@ -537,14 +537,14 @@ class PartnerArchiveTest {
         assertFalse(factoryCfg.getCertificateEnabled());
         assertTrue(factoryCfg.getImportEnabled());
         assertFalse(factoryCfg.getTranslationImportEnabled());
-        assertEquals(25, factoryCfg.getImportColumns().size());
+        assertEquals(26, factoryCfg.getImportColumns().size());
 
         PartnerConfigurationVO categoryCfg = service.queryConfiguration(PartnerArchiveEnum.SUPPLIER, true);
         assertFalse(categoryCfg.getImportEnabled());
         assertFalse(categoryCfg.getTranslationImportEnabled());
         assertTrue(categoryCfg.getImportColumns().isEmpty());
 
-        // 开启多语言与供应商重名配置后验证供应商 25 列 + 6 列多语言，证书依然为 false
+        // 开启多语言与供应商重名配置后验证供应商 30 列 + 6 列多语言，证书依然为 false
         ConfigVO dupConfig = new ConfigVO();
         dupConfig.setConfigValue("1");
         ConfigVO intlConfig = new ConfigVO();
@@ -556,7 +556,7 @@ class PartnerArchiveTest {
         assertTrue(supplierCfg.getAllowDuplicateName());
         assertTrue(supplierCfg.getUseIntl());
         assertFalse(supplierCfg.getCertificateEnabled());
-        assertEquals(29, supplierCfg.getImportColumns().size());
+        assertEquals(30, supplierCfg.getImportColumns().size());
         assertTrue(supplierCfg.getTranslationImportEnabled());
         assertEquals(6, supplierCfg.getTranslationColumns().size());
 

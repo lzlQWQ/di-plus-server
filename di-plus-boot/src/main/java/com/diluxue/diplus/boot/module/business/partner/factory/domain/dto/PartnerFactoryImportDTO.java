@@ -8,9 +8,9 @@ import jakarta.validation.constraints.Size;
 import lombok.Data;
 
 /**
- * 加工厂档案 20 列 Excel 导入原始字符串输入模型。
+ * 加工厂档案 26 列 Excel 导入原始字符串输入模型。
  *
- * <p>严格按已确认 20 列模板顺序声明全部直接 {@link String} 属性（不含 6 个分类列）；
+ * <p>严格按已确认 26 列模板顺序声明全部直接 {@link String} 属性（不含 6 个分类列）；
  * 按 4a 规则仅名称与编码必填，允许缺少邮箱、联系人、电话与地址，空白单元格不覆盖已有档案原值。</p>
  *
  * @author lzl
@@ -110,7 +110,7 @@ public class PartnerFactoryImportDTO implements PartnerBasicReferences.ImportRow
     @Size(max = 255, message = "备用字段1 最多 255 字符")
     private String extendStr1;
 
-    /** 第 20 列：备用字段 3。 */
+    /** 第 26 列：备用字段 3。 */
     @Size(max = 255, message = "备用字段3 最多 255 字符")
     private String extendStr3;
 
@@ -133,4 +133,8 @@ public class PartnerFactoryImportDTO implements PartnerBasicReferences.ImportRow
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @Size(max = 200, message = "付款公司过长")
     private String payCompany;
+
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Size(max = 300, message = "合同条款过长")
+    private String covenantName;
 }

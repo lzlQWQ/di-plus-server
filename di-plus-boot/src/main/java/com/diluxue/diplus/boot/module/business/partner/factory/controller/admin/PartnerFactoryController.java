@@ -77,7 +77,7 @@ public class PartnerFactoryController {
     private final PartnerFactoryImporter partnerFactoryImporter;
 
     /**
-     * 读取加工厂档案入口生效配置与 20 列导入模板契约。
+     * 读取加工厂档案入口生效配置与 26 列导入模板契约。
      *
      * <p>执行流程：步骤一 -> 校验加工厂查询权限 ->
      * 步骤二 -> 调用共用档案服务固定按 FACTORY 身份返回配置。</p>
@@ -333,10 +333,10 @@ public class PartnerFactoryController {
     }
 
     /**
-     * 下载加工厂档案 20 列 Excel 导入模板。
+     * 下载加工厂档案 26 列 Excel 导入模板。
      *
      * <p>执行流程：步骤一 -> 校验加工厂导入权限 ->
-     * 步骤二 -> 委托加工厂导入器直接向响应流输出 20 列模板工作簿。</p>
+     * 步骤二 -> 委托加工厂导入器直接向响应流输出 26 列模板工作簿。</p>
      *
      * @param response HTTP 响应对象
      * @throws IOException 写入响应流失败时抛出
@@ -345,7 +345,7 @@ public class PartnerFactoryController {
     @SaCheckPermission(value = "partner:factory:import", type = "admin")
     @Operation(summary = "下载加工厂导入模板")
     public void downloadTemplate(HttpServletResponse response) throws IOException {
-        // 委托公共导入编排器生成固定 20 列模板及填写说明
+        // 委托公共导入编排器生成固定 26 列模板及填写说明
         partnerFactoryImporter.downloadTemplate(response);
     }
 

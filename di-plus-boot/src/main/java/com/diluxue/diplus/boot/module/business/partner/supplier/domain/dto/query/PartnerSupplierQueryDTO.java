@@ -27,6 +27,11 @@ import lombok.EqualsAndHashCode;
         resource = "partnerSupplier",
         value = {
                 "code",
+                "covenantName:covenantId",
+                "currencyName:currencyId",
+                "exchangeRate",
+                "orderCompanyNames:orderCompanyIds",
+                "countryName:countryId",
                 "externalCode",
                 "name",
                 "shortName",

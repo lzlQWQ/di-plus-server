@@ -435,4 +435,8 @@ public class PartnerSupplierExcelVO {
     @ExcelProperty("汇率")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "exchangeRate")
     private String exchangeRate;
+
+    @ExcelProperty("合同条款")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "covenantId")
+    private String covenantName;
 }

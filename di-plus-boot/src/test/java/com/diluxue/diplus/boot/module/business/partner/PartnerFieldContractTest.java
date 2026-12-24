@@ -171,11 +171,11 @@ class PartnerFieldContractTest {
     }
 
     /**
-     * 验证 MvcConfig.fieldAccess() 启动无冲突，39 个受控模型与 12 个往来单位资源目录完整，
+     * 验证 MvcConfig.fieldAccess() 启动无冲突，39 个受控模型与 14 个往来单位资源目录完整，
      * 未标注公共基类未误注册，且绝对不包含证书、跟单人及备用 4-15/数字/日期未开放字段。
      *
      * <p>执行流程：步骤一 -> 校验 39 个受控模型全部已注册且 3 个分类基类未注册 ->
-     * 步骤二 -> 校验全部 12 个往来单位资源的资源名称、字段总数及可写/只读分类准确 ->
+     * 步骤二 -> 校验全部 14 个往来单位资源的资源名称、字段总数及可写/只读分类准确 ->
      * 步骤三 -> 断言整个目录绝不包含已明确排除的证书资源及未开放字段。</p>
      */
     @Test
@@ -199,6 +199,7 @@ class PartnerFieldContractTest {
                 PartnerAccountAddDTO.class,
                 PartnerAccountUpdateDTO.class,
                 PartnerFactoryVO.class,
+                PartnerFactoryVO.CreateFields.class,
                 PartnerFactoryAddDTO.class,
                 PartnerFactoryUpdateDTO.class,
                 PartnerFactoryExcelVO.class,
@@ -206,6 +207,7 @@ class PartnerFieldContractTest {
                 PartnerFactoryLineAddDTO.class,
                 PartnerFactoryLineUpdateDTO.class,
                 PartnerSupplierVO.class,
+                PartnerSupplierVO.CreateFields.class,
                 PartnerSupplierAddDTO.class,
                 PartnerSupplierUpdateDTO.class,
                 PartnerSupplierExcelVO.class,
@@ -222,7 +224,7 @@ class PartnerFieldContractTest {
                 com.diluxue.diplus.boot.module.business.partner.supplieraddress.domain.dto.PartnerSupplierAddressAddDTO.class,
                 com.diluxue.diplus.boot.module.business.partner.supplieraddress.domain.dto.PartnerSupplierAddressUpdateDTO.class
         );
-        assertEquals(39, expectedControlledTypes.size());
+        assertEquals(41, expectedControlledTypes.size());
         for (Class<?> type : expectedControlledTypes) {
             assertTrue(fieldAccess.isRegistered(type), "缺少受控模型注册：" + type.getSimpleName());
         }
@@ -232,7 +234,7 @@ class PartnerFieldContractTest {
         assertFalse(fieldAccess.isRegistered(PartnerCategoryAddDTO.class));
         assertFalse(fieldAccess.isRegistered(PartnerCategoryUpdateDTO.class));
 
-        // 读取全量字段目录并按资源分组，核对 12 个往来单位资源名称与字段规模
+        // 读取全量字段目录并按资源分组，核对 14 个往来单位资源名称与字段规模
         List<FieldAccess.Definition> allCatalog = fieldAccess.catalog();
         Map<String, List<FieldAccess.Definition>> byResource = allCatalog.stream()
                 .collect(Collectors.groupingBy(FieldAccess.Definition::resourceCode, LinkedHashMap::new, Collectors.toList()));
@@ -251,8 +253,13 @@ class PartnerFieldContractTest {
         expectedResourceNames.put("partnerSupplierAddress", "供应商地址档案");
         expectedResourceNames.put(RESOURCE_SUPPLIER_ATTACHMENT, "供应商附件列表");
 
-        // 校验全部 10 个资源均存在、资源名一致，且工厂分类与供应商分类字段列表结构对称但独立归属
-        assertEquals(12, expectedResourceNames.size());
+        // 校验全部 14 个资源均存在、资源名一致，且工厂分类与供应商分类字段列表结构对称但独立归属
+        expectedResourceNames.put("partnerFactoryCreate", "加工厂档案·新增");
+        expectedResourceNames.put("partnerSupplierCreate", "供应商档案·新增");
+        assertEquals(14, expectedResourceNames.size());
+        for (String code : List.of(RESOURCE_FACTORY, RESOURCE_SUPPLIER, "partnerFactoryCreate", "partnerSupplierCreate")) {
+            assertTrue(byResource.get(code).stream().anyMatch(def -> "covenantId".equals(def.fieldCode()) && def.editable()));
+        }
         for (Map.Entry<String, String> entry : expectedResourceNames.entrySet()) {
             List<FieldAccess.Definition> defs = byResource.get(entry.getKey());
             assertNotNull(defs, "缺少字段资源目录：" + entry.getKey());
@@ -272,11 +279,11 @@ class PartnerFieldContractTest {
         assertEquals(7, byResource.get(RESOURCE_FACTORY_TYPE).size());
         assertEquals(7, byResource.get(RESOURCE_BANK).size());
         assertEquals(20, byResource.get(RESOURCE_ACCOUNT).size());
-        assertEquals(84, byResource.get(RESOURCE_FACTORY).size());
+        assertEquals(85, byResource.get(RESOURCE_FACTORY).size());
         assertEquals(13, byResource.get(RESOURCE_FACTORY_LINE).size());
         assertTrue(fieldAccess.definition(RESOURCE_FACTORY, "isGenCustomer").editable());
         assertFalse(fieldAccess.definition(RESOURCE_FACTORY, "customerId").editable());
-        assertEquals(98, byResource.get(RESOURCE_SUPPLIER).size());
+        assertEquals(99, byResource.get(RESOURCE_SUPPLIER).size());
         assertEquals(6, byResource.get(RESOURCE_SUPPLIER_PAY_TYPE).size());
         assertEquals(10, byResource.get(RESOURCE_SUPPLIER_ATTACHMENT).size());
 
@@ -311,7 +318,7 @@ class PartnerFieldContractTest {
     }
 
     /**
-     * 验证全部 10 个资源的只读系统字段不可授改、超管亦不可写，且启动期拒绝将只读字段映射为写入口。
+     * 验证全部 14 个资源的只读系统字段不可授改、超管亦不可写，且启动期拒绝将只读字段映射为写入口。
      *
      * <p>执行流程：步骤一 -> 逐资源核对全部只读系统字段在目录中 editable=false ->
      * 步骤二 -> 切换超级管理员身份断言对只读字段调用 canEdit 为 false、requireEdit 抛 30005 ->
@@ -366,7 +373,8 @@ class PartnerFieldContractTest {
 
         // 启动期防护：任何 CREATE/UPDATE DTO 试图映射只读字段（如 checkBy/sourceTenantId）均立即阻断启动
         assertThrows(IllegalStateException.class,
-                () -> new FieldAccess(PartnerSupplierVO.class, IllegalReadOnlyWriteDTO.class));
+                () -> new FieldAccess(PartnerSupplierVO.class,
+                PartnerSupplierVO.CreateFields.class, IllegalReadOnlyWriteDTO.class));
 
         // 核对分类建成后编码只读：分类更新基类不得声明 code 可写属性
         assertThrows(NoSuchFieldException.class, () -> PartnerCategoryUpdateDTO.class.getDeclaredField("code"));

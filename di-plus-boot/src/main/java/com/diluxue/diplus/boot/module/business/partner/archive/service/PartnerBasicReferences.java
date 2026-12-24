@@ -1,5 +1,10 @@
 package com.diluxue.diplus.boot.module.business.partner.archive.service;
 
+import com.diluxue.diplus.base.common.domain.PageParam;
+
+import com.diluxue.diplus.boot.module.business.basic.covenant.service.BasicCovenantService;
+import com.diluxue.diplus.boot.module.business.basic.covenant.domain.entity.BasicCovenantEntity;
+
 
 import com.diluxue.diplus.base.module.support.excelimport.service.ExcelImportErrors;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
@@ -35,8 +40,12 @@ public class PartnerBasicReferences {
     private final BasicCompanyService companies;
     private final BasicCountryService countries;
     private final FieldAccess fields;
+    private final BasicCovenantService covenants;
 
     public interface View {
+        Long getCovenantId();
+        void setCovenantId(Long id);
+        void setCovenantName(String value);
         Long getCountryId();
         Long getCurrencyId();
         List<Long> getOrderCompanyIds();
@@ -68,6 +77,10 @@ public class PartnerBasicReferences {
 
     public void fill(List<? extends View> list) {
         if (list == null || list.isEmpty()) return;
+        Set<Long> contracts = list.stream().map(View::getCovenantId).filter(Objects::nonNull).collect(Collectors.toSet());
+        Map<Long, String> names = !contracts.isEmpty() && can("covenant", "name", "covenantType")
+                ? covenants.listByIds(contracts).stream().collect(Collectors.toMap(BasicCovenantEntity::getId,
+                c -> c.getCovenantType() + " · " + c.getName())) : Map.of();
         Set<Long> money = new HashSet<>();
         Set<Long> regions = new HashSet<>();
         Set<Long> orders = new HashSet<>();
@@ -85,6 +98,10 @@ public class PartnerBasicReferences {
                 ? countries.listByIds(regions).stream().collect(Collectors.toMap(BasicCountryEntity::getId, BasicCountryEntity::getName)) : Map.of();
         boolean rate = can("currency", "code", "name", "exchangeRate");
         for (var row : list) {
+            if (row.getCovenantId() != null) {
+                row.setCovenantName(names.get(row.getCovenantId()));
+                if (!names.containsKey(row.getCovenantId())) row.setCovenantId(null);
+            }
             if (!rate) row.setExchangeRate(null);
             if (row.getCurrencyId() != null) {
                 row.setCurrencyName(labels.get(row.getCurrencyId()));
@@ -149,6 +166,7 @@ public class PartnerBasicReferences {
     }
 
     public interface ImportRow {
+        String getCovenantName();
         String getCurrency();
         String getExchangeRate();
         String getOrderCompanies();
@@ -156,7 +174,12 @@ public class PartnerBasicReferences {
     }
 
     /** 非空才修改，旧模板缺列保持既有值。 */
-    public void applyImport(PartnerArchiveEntity archive, ImportRow row) {
+    public void applyImport(PartnerArchiveEntity archive, ImportRow row, boolean update) {
+        if (StringUtils.isNotBlank(row.getCovenantName())) {
+            Long id = resolveCovenant(row, update);
+            check(id != null, "合同条款未匹配或有重名，请核对适用单据与名称");
+            covenant(archive, id);
+        }
         String resource = row instanceof PartnerFactoryImportDTO ? "partnerFactory" : "partnerSupplier";
         Long country = archive.getCountryId();
         Long currency = archive.getCurrencyId();
@@ -253,6 +276,56 @@ public class PartnerBasicReferences {
         } catch (BusinessException ex) {
             errors.add(line, field, "档案不可用或匹配不唯一，请检查编码与有效期");
             return null;
+        }
+    }
+
+    /** 保留未变动的历史条款，新关联只接受启用的明确选项。 */
+    public void covenant(PartnerArchiveEntity archive, Long id) {
+        if (Objects.equals(archive.getCovenantId(), id)) return;
+        require(can("covenant", "name", "covenantType"));
+        if (id != null) {
+            check(covenants.lambdaQuery().eq(BasicCovenantEntity::getId, id)
+                    .eq(BasicCovenantEntity::getDisabledFlag, false).last("FOR SHARE").one() != null,
+                    "合同条款已停用或移除，请重新选择");
+        }
+        archive.setCovenantId(id);
+    }
+
+    public void validateCovenant(ImportRow row, boolean update, int line, ExcelImportErrors errors) {
+        if (resolveCovenant(row, update) == null) {
+            errors.add(line, "covenantName", "合同条款不存在、已停用或重名，请填写“适用单据 · 名称”");
+        }
+    }
+
+    private Long resolveCovenant(ImportRow row, boolean update) {
+        String resource = row instanceof PartnerFactoryImportDTO ? "partnerFactory" : "partnerSupplier";
+        fields.requireEdit(update ? resource : resource + "Create", "covenantId");
+        require(can("covenant", "name", "covenantType"));
+        String text = row.getCovenantName().strip();
+        var matches = covenants.queryOptions().stream().filter(option -> {
+            String label = option.getLabel();
+            return label.equals(text) || label.substring(label.indexOf(" · ") + 3).equals(text);
+        }).toList();
+        return matches.size() == 1 ? matches.getFirst().getValue() : null;
+    }
+
+    /** 表头条件与列表回显共用来源权限，避免仅按排序或返回数量推断隐藏数据。 */
+    public void verifyQuery(PageParam query) {
+        if (query.getHeaderSort() != null) verifyHeader(query.getHeaderSort().getField());
+        if (query.getHeaderFilters() != null) {
+            for (var filter : query.getHeaderFilters()) if (filter != null) verifyHeader(filter.getField());
+        }
+    }
+
+    private void verifyHeader(String field) {
+        if (field == null) return;
+        switch (field) {
+            case "covenantName" -> require(can("covenant", "name", "covenantType"));
+            case "currencyName" -> require(can("currency", "code", "name"));
+            case "exchangeRate" -> require(can("currency", "code", "name", "exchangeRate"));
+            case "orderCompanyNames", "payCompanyName" -> require(can("company", "code", "name"));
+            case "countryName" -> require(can("country", "name"));
+            default -> { }
         }
     }
 }
