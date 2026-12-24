@@ -50,3 +50,7 @@ node scripts/check-framework-contracts.mjs all
 ## 工程规范
 
 服务端编码规范、RESTful 契约、SQL 与数据权限接入指南、审计日志与防重规范见 [`AGENTS.md`](AGENTS.md) 及 `.project-rules/` 目录。
+
+## 菜单、权限与开放平台
+
+[开放平台接入指南](docs/02-业务领域/开放平台接入指南.md) · [演示数据覆盖与核对](sql/mysql/demo.md) · [菜单及开放平台升级](sql/mysql/README.md#菜单及开放平台升级)

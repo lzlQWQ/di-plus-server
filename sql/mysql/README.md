@@ -171,6 +171,9 @@
 | `20261224.20` | [执行单据及权限](migration/versions/V20261224.20__supply_menus.sql) | 4 个目录、23 个页面、167 个操作，含 BOM 带入。保留已有角色和个人授权 |
 | `20261224.21` | [库存台账](migration/versions/V20261224.21__warehouse_stock.sql) | 单列 1 个页面和 1 项操作。业务单据记录范围与库存仓库授权分开 |
 | `20261224.22` | [客户成品仓](migration/versions/V20261224.22__customer_finished_warehouse.sql) | 自动仓关联键和唯一索引，独立登记客户建仓权限 |
+| `20261224.23` | [菜单导航布局](migration/versions/V20261224.23__menu_layout.sql) | 12 个一级目录归并至 7 个。依赖工序等 98 个原菜单编码，不重置原有授权 |
+| `20261224.24` | [开放平台数据表](migration/versions/V20261224.24__open_api.sql) | 应用、接口、代办、防重、限流和日志共 6 张表 |
+| `20261224.25` | [开放平台菜单](migration/versions/V20261224.25__open_api_menu.sql) | 系统管理新增 1 个页面及 10 个操作，不自动授予业务角色 |
 
 - **顺序执行与真库断言核验步骤**：
   1. **升级前核对**：完成可恢复备份，暂停后台对 `dict` 与 `menu` 表的并发写入，确认目标库尚未建立 `customer_archive`/`customer_brand`、尚无同名 `customer_*` 字典编码与客户权限码，并记录升级前 `role_menu` 摘要。
@@ -221,7 +224,7 @@ WHERE l.business_type = 401
 
 ## 开发演示数据
 
-[demo.sql](demo.sql) 独立于全量脚本和增量 SQL。仅在开发或测试库使用。备份目标库并按版本顺序手动执行尚未应用的[增量 SQL](migration/versions/) 至 `20261224.18` 后，选中目标库，用支持 DELIMITER 和存储过程的 MySQL 客户端执行整份脚本。命令行客户端已选库时可执行 `SOURCE C:/code/2026H2/di_plus/di-plus-server/sql/mysql/demo.sql`。需要创建、执行、删除临时演示过程的权限。脚本不含删库、删表或清空业务表命令。
+[demo.sql](demo.sql) 独立于全量脚本和增量 SQL。仅在开发或测试库使用。备份目标库并按版本顺序手动执行尚未应用的[增量 SQL](migration/versions/) 至 `20261224.22` 后，选中目标库，用支持 DELIMITER 和存储过程的 MySQL 客户端执行整份脚本。命令行客户端已选库时可执行 `SOURCE C:/code/2026H2/di_plus/di-plus-server/sql/mysql/demo.sql`。需要创建、执行、删除临时演示过程的权限。脚本不含删库、删表或清空业务表命令。
 
 克重换算示例以公斤为采购单位，米为工艺单位。旧脚本曾把两端写反。新版末尾只纠正指定 ID、名称、创建人、版本为 0、未经修改且尚无物料使用的旧样本，存在正向换算时跳过。已手工修改或有引用的记录请先核对，不自动改写。此修正随演示脚本执行，应用启动不会导入或修正演示数据。
 
@@ -236,7 +239,7 @@ WHERE l.business_type = 401
 
 订单扩展示例段使用独立标志 `demo.order.details.1224`，在原三单基础上补充 DEMO-MO-PO、DEMO-FC-PAY、DEMO-AC-PAY。独立标记 `demo.order.snapshots.1224` 补充 DEMO-MO-BOM，含两个 PO、两行用料、三行分码尺寸、三行配比和四个周期节点。新库完整执行后共 7 单、18 行、4 期付款和 2 项费用。
 
-供应商段依赖 `20261223.16`，运行整份 [demo.sql](demo.sql) 前请先升级到 `20261224.18`。第二段使用独立标志 `demo.partner.v11`，补充两家加工厂、供应商、两类分类、生产线、付款方式、虚拟银行和停用的演示账户，另新增多厂款号 `DEMO-KH-PF` 与已关联供应商的面料 `DEMO-ML-PS`。保留手填示例，原档案和授权不变。两段分别提交，旧库缺少 supplier_id 列时跳过第二段。迁移或应用启动均不会导入样本。
+供应商段依赖 `20261223.16`，运行整份 [demo.sql](demo.sql) 前请先升级到 `20261224.22`。第二段使用独立标志 `demo.partner.v11`，补充两家加工厂、供应商、两类分类、生产线、付款方式、虚拟银行和停用的演示账户，另新增多厂款号 `DEMO-KH-PF` 与已关联供应商的面料 `DEMO-ML-PS`。保留手填示例，原档案和授权不变。两段分别提交，旧库缺少 supplier_id 列时跳过第二段。迁移或应用启动均不会导入样本。
 
 
 ### 基础档案演示数据
@@ -288,3 +291,9 @@ SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND
 SELECT COUNT(*) FROM menu WHERE LEFT(menu_no,7)='SUPPLY_';
 SELECT COUNT(*) FROM menu WHERE api_perms LIKE 'supply:%';
 ```
+
+## 菜单及开放平台升级
+
+先备份并校验可恢复性，停写后按 .23、.24、.25 执行。禁止并发修改菜单。首次 .23 应返回 applied。若提示 check dependencies and menu codes，请先核对旧菜单及工序等依赖，不再继续。已安装后 .23 返回 already present，不覆盖之后拖动的顺序。.24 与 .25 只执行一次。遇到部分建表成功须停止并按备份恢复，核验后再继续。不要覆盖既有角色和个人授权。部署后重新登录。
+
+核对 7 个一级目录、6 张 open_ 表、OPEN_PLATFORM 入口及 10 项 open:app: 操作。角色菜单与个人授权关系应保持不变。开发环境先执行 [demo.sql](demo.sql)，再执行 [demo-open.sql](demo-open.sql) 和 [demo-check.sql](demo-check.sql)。[覆盖清单](demo.md)列出样本范围和环境依赖。实际接入见[开放平台接入指南](../../docs/02-业务领域/开放平台接入指南.md)。
