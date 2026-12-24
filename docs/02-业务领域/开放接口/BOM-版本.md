@@ -63,7 +63,7 @@
   "method": "GET",
   "query": {
     "pageNum": 1,
-    "pageSize": 10
+    "pageSize": 20
   },
   "url": "/openapi/supply/Bom/page"
 }
@@ -97,7 +97,7 @@
 
 `GET /openapi/supply/Bom/versions`
 
-允许只读或读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:transfer
+允许只读或读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:transfer 和 supply:bom:query 和 order:productionorder:query 和 product:item:query
 
 `styleId`（查询，必填）
 
@@ -180,7 +180,7 @@
 
 `GET /openapi/supply/Bom/{id}/snapshot`
 
-允许只读或读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:transfer
+允许只读或读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:transfer 和 supply:bom:query 和 order:productionorder:query 和 product:item:query
 
 `id`（路径，必填）、`styleId`（查询，必填）、`substitute`（查询，选填）
 
@@ -223,7 +223,7 @@
 
 `POST /openapi/supply/Bom`
 
-仅允许读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:add
+仅允许读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:add 和 supply:bom:query
 
 ### 请求示例
 
@@ -263,7 +263,7 @@
 
 `POST /openapi/supply/Bom/transitions/approve`
 
-仅允许读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:approve
+仅允许读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:approve 和 supply:bom:query
 
 ### 请求示例
 
@@ -300,7 +300,7 @@
 
 `POST /openapi/supply/Bom/transitions/reverse`
 
-仅允许读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:reverse
+仅允许读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:reverse 和 supply:bom:query
 
 ### 请求示例
 
@@ -337,7 +337,7 @@
 
 `POST /openapi/supply/Bom/transitions/void`
 
-仅允许读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:void
+仅允许读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:void 和 supply:bom:query
 
 ### 请求示例
 
@@ -374,7 +374,7 @@
 
 `PUT /openapi/supply/Bom`
 
-仅允许读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:update
+仅允许读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:update 和 supply:bom:query
 
 ### 请求示例
 
