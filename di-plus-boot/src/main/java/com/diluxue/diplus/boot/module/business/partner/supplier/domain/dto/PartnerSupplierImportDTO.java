@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.partner.supplier.domain.dto;
 
+import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerBasicReferences;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import jakarta.validation.constraints.NotBlank;
@@ -16,7 +17,7 @@ import lombok.Data;
  * @since 2026/12/23
  */
 @Data
-public class PartnerSupplierImportDTO {
+public class PartnerSupplierImportDTO implements PartnerBasicReferences.ImportRow {
 
     /** 第 1 列：供货类型（面料->1、辅料->2、其余非空->3）。 */
     @NotBlank(message = "类型不能为空")
@@ -132,4 +133,20 @@ public class PartnerSupplierImportDTO {
     /** 第 25 列：交货方式。 */
     @Size(max = 100, message = "交货方式长度不能超过 100 个字符")
     private String deliveryType;
+
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Size(max = 200, message = "国家地区过长")
+    private String country;
+
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Size(max = 200, message = "币种过长")
+    private String currency;
+
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Size(max = 5000, message = "接单公司过长")
+    private String orderCompanies;
+
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Size(max = 200, message = "汇率过长")
+    private String exchangeRate;
 }

@@ -419,4 +419,20 @@ public class PartnerSupplierExcelVO {
     @ExcelProperty("更新时间")
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     private String updateTime;
+
+    @ExcelProperty("国家地区")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "countryId")
+    private String countryName;
+
+    @ExcelProperty("币种")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "currencyId")
+    private String currencyName;
+
+    @ExcelProperty("接单公司")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "orderCompanyIds")
+    private String orderCompanyNames;
+
+    @ExcelProperty("汇率")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "exchangeRate")
+    private String exchangeRate;
 }

@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.partner.supplier;
 
+import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerBasicReferences;
 import cn.dev33.satoken.annotation.SaCheckPermission;
 import cn.dev33.satoken.annotation.SaMode;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
@@ -249,6 +250,7 @@ class PartnerSupplierTest {
                 userDao,
                 roleDao,
                 fieldAccess, org.mockito.Mockito.mock(com.diluxue.diplus.boot.module.system.user.service.UserService.class));
+        ReflectionTestUtils.setField(service, "basicReferences", org.mockito.Mockito.mock(PartnerBasicReferences.class));
         ReflectionTestUtils.setField(service, "baseMapper", partnerSupplierDao);
         ReflectionTestUtils.setField(service, "entityClass", PartnerSupplierEntity.class);
         ReflectionTestUtils.setField(service, "mapperClass", PartnerSupplierDao.class);

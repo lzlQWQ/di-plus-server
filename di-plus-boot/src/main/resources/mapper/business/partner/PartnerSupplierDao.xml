@@ -18,6 +18,12 @@
         <result column="extend_str1" property="extendStr1"/>
         <result column="extend_str2" property="extendStr2"/>
         <result column="extend_str3" property="extendStr3"/>
+        <result column="order_company_ids" property="orderCompanyIds"
+                typeHandler="com.diluxue.diplus.base.common.json.typehandler.LongJsonListTypeHandler"/>
+        <result column="country_id" property="countryId"/>
+        <result column="currency_id" property="currencyId"/>
+        <result column="currency_name" property="currencyName"/>
+        <result column="exchange_rate" property="exchangeRate"/>
         <result column="pc_role_ids" property="pcRoleIds"
                 typeHandler="com.diluxue.diplus.base.common.json.typehandler.LongJsonListTypeHandler"/>
         <result column="quality_grade" property="qualityGrade"
@@ -298,7 +304,7 @@
                a.invoice_type_id, a.invoice_tax, a.alipay_account,
                a.trade, a.pay_tax_type, a.vat_reg_number, a.is_invoice, a.tax_rate,
                a.image_file_id_1, a.image_file_id_2, a.image_file_id_3,
-               a.pc_role_ids, a.extend_str1, a.extend_str2, a.extend_str3, a.remark,
+               a.country_id, a.currency_id, a.currency_name, a.exchange_rate, a.order_company_ids, a.pc_role_ids, a.extend_str1, a.extend_str2, a.extend_str3, a.remark,
                a.status, a.version, a.create_by, a.create_time, a.update_by, a.update_time,
                s.supplier_type, s.supplier_category, s.sort_order,
                s.name_en, s.name_tw, s.name_vi, s.name_ja,

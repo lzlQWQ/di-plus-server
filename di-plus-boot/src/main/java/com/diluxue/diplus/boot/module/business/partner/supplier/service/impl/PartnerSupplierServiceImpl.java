@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.partner.supplier.service.impl;
 
+import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerBasicReferences;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
@@ -144,6 +145,8 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
     );
 
     private final PartnerArchiveService partnerArchiveService;
+    @jakarta.annotation.Resource
+    private PartnerBasicReferences basicReferences;
     private final PartnerCategoryService partnerCategoryService;
     private final PartnerSupplierPayTypeDao partnerSupplierPayTypeDao;
     private final PartnerSupplierAttachmentDao partnerSupplierAttachmentDao;
@@ -1507,6 +1510,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
                 ensureMutableLocalUnchecked(beforeArchive, beforeExt, "saveImported");
                 PartnerArchiveEntity deltaArchive = copyArchiveEntity(beforeArchive);
                 PartnerSupplierEntity deltaExt = copyExtensionEntity(beforeExt);
+                basicReferences.applyImport(deltaArchive, row);
                 applyImportedRowUpdates(deltaArchive, deltaExt, row, enabledPayTypes, enabledInvoiceTypes);
                 boolean renamed = !Objects.equals(beforeArchive.getName(), deltaArchive.getName())
                         || !Objects.equals(beforeArchive.getShortName(), deltaArchive.getShortName());
@@ -1653,6 +1657,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
      * @param list 待装配的供应商视图列表
      */
     private void assembleSupplierDetails(List<PartnerSupplierVO> list) {
+        basicReferences.fill(list);
         List<Long> archiveIds = new ArrayList<>(list.size());
         for (PartnerSupplierVO vo : list) {
             archiveIds.add(vo.getId());
@@ -1865,6 +1870,11 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         vo.setAlipayAccount(archive.getAlipayAccount());
         vo.setPayUnit(extension.getPayUnit());
         vo.setPayTypeId(archive.getPayTypeId());
+        vo.setCountryId(archive.getCountryId());
+        vo.setCurrencyId(archive.getCurrencyId());
+        vo.setExchangeRate(archive.getExchangeRate());
+        vo.setOrderCompanyIds(archive.getOrderCompanyIds());
+        vo.setCurrencyName(archive.getCurrencyName());
         vo.setPayTypeName(archive.getPayTypeName());
         vo.setDiscountRate(archive.getDiscountRate());
         vo.setInvoiceTypeId(archive.getInvoiceTypeId());
@@ -1952,6 +1962,8 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         archive.setFax(StringUtils.trimToNull(input.getFax()));
         archive.setPayee(StringUtils.trimToNull(input.getPayee()));
         archive.setPayTypeId(input.getPayTypeId());
+        basicReferences.apply(archive, input.getCountryId(), input.getCurrencyId(),
+                input.getExchangeRate(), input.getOrderCompanyIds());
         archive.setPayTypeName(null);
         archive.setDiscountRate(input.getDiscountRate());
         archive.setBankName1(StringUtils.trimToNull(input.getBankName1()));
@@ -2115,6 +2127,10 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         baseline.setAlipayAccount(archive.getAlipayAccount());
         baseline.setPayUnit(ext.getPayUnit());
         baseline.setPayTypeId(archive.getPayTypeId());
+        baseline.setCountryId(archive.getCountryId());
+        baseline.setCurrencyId(archive.getCurrencyId());
+        baseline.setExchangeRate(archive.getExchangeRate());
+        baseline.setOrderCompanyIds(archive.getOrderCompanyIds());
         baseline.setDiscountRate(archive.getDiscountRate());
         baseline.setInvoiceTypeId(archive.getInvoiceTypeId());
         baseline.setInvoiceTax(archive.getInvoiceTax());
@@ -2180,6 +2196,8 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         delta.setFax(StringUtils.trimToNull(merged.getFax()));
         delta.setPayee(StringUtils.trimToNull(merged.getPayee()));
         delta.setPayTypeId(merged.getPayTypeId());
+        basicReferences.apply(delta, merged.getCountryId(), merged.getCurrencyId(),
+                merged.getExchangeRate(), merged.getOrderCompanyIds());
         delta.setDiscountRate(merged.getDiscountRate());
         delta.setBankName1(StringUtils.trimToNull(merged.getBankName1()));
         delta.setBankAccount1(StringUtils.trimToNull(merged.getBankAccount1()));
@@ -3468,6 +3486,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         archive.setExtendStr1(StringUtils.trimToNull(row.getExtendStr1()));
         archive.setIsInvoice(PartnerArchiveEnum.FLAG_NO);
         archive.setStatus(PartnerArchiveEnum.STATUS_ENABLED);
+        basicReferences.applyImport(archive, row);
         applyImportPayType(archive, StringUtils.trimToNull(row.getPayType()), enabledPayTypes);
         applyImportInvoiceType(archive, StringUtils.trimToNull(row.getInvoiceType()), enabledInvoiceTypes);
         return archive;
@@ -3732,6 +3751,10 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         excel.setAlipayAccount(vo.getAlipayAccount());
         excel.setPayUnit(vo.getPayUnit());
         excel.setPayTypeName(vo.getPayTypeName());
+        excel.setExchangeRate(vo.getExchangeRate() == null ? null : vo.getExchangeRate().stripTrailingZeros().toPlainString());
+        excel.setOrderCompanyNames(vo.getOrderCompanyNames());
+        excel.setCurrencyName(vo.getCurrencyName());
+        excel.setCountryName(vo.getCountryName());
         excel.setDiscountRate(formatDecimal(vo.getDiscountRate()));
         excel.setInvoiceTypeName(vo.getInvoiceTypeName());
         excel.setInvoiceTax(formatDecimal(vo.getInvoiceTax()));

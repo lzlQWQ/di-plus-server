@@ -264,9 +264,9 @@ class PartnerFieldContractTest {
         assertEquals(7, byResource.get(RESOURCE_FACTORY_TYPE).size());
         assertEquals(7, byResource.get(RESOURCE_BANK).size());
         assertEquals(20, byResource.get(RESOURCE_ACCOUNT).size());
-        assertEquals(77, byResource.get(RESOURCE_FACTORY).size());
+        assertEquals(81, byResource.get(RESOURCE_FACTORY).size());
         assertEquals(13, byResource.get(RESOURCE_FACTORY_LINE).size());
-        assertEquals(94, byResource.get(RESOURCE_SUPPLIER).size());
+        assertEquals(98, byResource.get(RESOURCE_SUPPLIER).size());
         assertEquals(6, byResource.get(RESOURCE_SUPPLIER_PAY_TYPE).size());
         assertEquals(10, byResource.get(RESOURCE_SUPPLIER_ATTACHMENT).size());
 

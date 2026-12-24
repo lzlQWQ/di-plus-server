@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.partner.factory.service.impl;
 
+import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerBasicReferences;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
@@ -123,6 +124,8 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
     private static final Map<String, String> LINE_REQUIRED_CREATE_FIELDS = createLineRequiredFieldsMap();
 
     private final PartnerArchiveService partnerArchiveService;
+    @jakarta.annotation.Resource
+    private PartnerBasicReferences basicReferences;
     private final PartnerArchiveDao partnerArchiveDao;
     private final PartnerCategoryService partnerCategoryService;
     private final PartnerCategoryDao partnerCategoryDao;
@@ -296,6 +299,8 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         archive.setFax(StringUtils.trimToNull(input.getFax()));
         archive.setPayee(StringUtils.trimToNull(input.getPayee()));
         archive.setPayTypeId(input.getPayTypeId());
+        basicReferences.apply(archive, input.getCountryId(), input.getCurrencyId(),
+                input.getExchangeRate(), input.getOrderCompanyIds());
         archive.setPayTypeName(null);
         archive.setDiscountRate(input.getDiscountRate());
         archive.setBankName1(StringUtils.trimToNull(input.getBankName1()));
@@ -309,7 +314,7 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         archive.setVatRegNumber(StringUtils.trimToNull(input.getVatRegNumber()));
         archive.setIsInvoice(defaultFlag(input.getIsInvoice()));
         archive.setTaxRate(input.getTaxRate());
-        archive.setOrderCompanyIds(List.of());
+
         archive.setImageFileId1(input.getImageFileId1());
         archive.setImageFileId2(input.getImageFileId2());
         archive.setImageFileId3(input.getImageFileId3());
@@ -346,7 +351,8 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         extension.setProcessIds(List.of());
         extension.setBankName2(StringUtils.trimToNull(input.getBankName2()));
         extension.setTaxNumber(StringUtils.trimToNull(input.getTaxNumber()));
-        extension.setCountryRegion(StringUtils.trimToNull(input.getCountryRegion()));
+        basicReferences.payment(extension, input.getPayCompanyId());
+        extension.setCountryRegion(input.getCountryId() == null ? StringUtils.trimToNull(input.getCountryRegion()) : null);
         extension.setIsGenCustomer(PartnerArchiveEnum.FLAG_NO);
         extension.setDailyQty(input.getDailyQty());
         extension.setProduceUnit(produceUnitLabel);
@@ -504,6 +510,8 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         deltaArchive.setFax(normalizeChangedText(beforeArchive.getFax(), merged.getFax()));
         deltaArchive.setPayee(normalizeChangedText(beforeArchive.getPayee(), merged.getPayee()));
         deltaArchive.setPayTypeId(nextPayTypeId);
+        basicReferences.apply(deltaArchive, merged.getCountryId(), merged.getCurrencyId(),
+                merged.getExchangeRate(), merged.getOrderCompanyIds());
         // 显式调整付款方式字典 ID 时清空历史未匹配原名，维持两者互斥
         if (payTypeChanged) {
             deltaArchive.setPayTypeName(null);
@@ -563,7 +571,14 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         }
         deltaExt.setBankName2(normalizeChangedText(beforeExt.getBankName2(), merged.getBankName2()));
         deltaExt.setTaxNumber(normalizeChangedText(beforeExt.getTaxNumber(), merged.getTaxNumber()));
-        deltaExt.setCountryRegion(normalizeChangedText(beforeExt.getCountryRegion(), merged.getCountryRegion()));
+        basicReferences.payment(deltaExt, merged.getPayCompanyId());
+        // 旧行可能同时记录地区主键和原文。只有主动变更地区时才替换历史文字。
+        if (!Objects.equals(beforeArchive.getCountryId(), merged.getCountryId())) {
+            deltaExt.setCountryRegion(merged.getCountryId() == null && fieldAccess.submitted(input, "countryRegion")
+                    ? StringUtils.trimToNull(merged.getCountryRegion()) : null);
+        } else if (merged.getCountryId() == null) {
+            deltaExt.setCountryRegion(normalizeChangedText(beforeExt.getCountryRegion(), merged.getCountryRegion()));
+        }
         deltaExt.setDailyQty(merged.getDailyQty());
         deltaExt.setProduceUnit(nextProduceUnit);
         deltaExt.setCpm(merged.getCpm());
@@ -1236,6 +1251,7 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
      * @param skipContactLoad 是否跳过从主表补查其他联系人（详情场景已直接加载主档实体）
      */
     private void enrichFactoryVos(List<PartnerFactoryVO> records, boolean skipContactLoad) {
+        basicReferences.fill(records);
         List<Long> factoryIds = new ArrayList<>(records.size());
         for (PartnerFactoryVO vo : records) {
             factoryIds.add(vo.getId());
@@ -1377,6 +1393,11 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         vo.setFax(archive.getFax());
         vo.setPayee(archive.getPayee());
         vo.setPayTypeId(archive.getPayTypeId());
+        vo.setCountryId(archive.getCountryId());
+        vo.setCurrencyId(archive.getCurrencyId());
+        vo.setExchangeRate(archive.getExchangeRate());
+        vo.setOrderCompanyIds(archive.getOrderCompanyIds());
+        vo.setCurrencyName(archive.getCurrencyName());
         vo.setPayTypeName(archive.getPayTypeName());
         vo.setDiscountRate(archive.getDiscountRate());
         vo.setBankName1(archive.getBankName1());
@@ -1411,6 +1432,7 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         vo.setIsFactorySchedule(extension.getIsFactorySchedule());
         vo.setTaxNumber(extension.getTaxNumber());
         vo.setCountryRegion(extension.getCountryRegion());
+        vo.setPayCompanyId(extension.getPayCompanyId());
         vo.setDailyQty(extension.getDailyQty());
         vo.setProduceUnit(extension.getProduceUnit());
         vo.setCpm(extension.getCpm());
@@ -1470,6 +1492,10 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         excel.setBankAccount2(vo.getBankAccount2());
         excel.setAlipayAccount(vo.getAlipayAccount());
         excel.setPayTypeName(vo.getPayTypeName());
+        excel.setPayCompanyName(vo.getPayCompanyName());
+        excel.setExchangeRate(vo.getExchangeRate() == null ? null : vo.getExchangeRate().stripTrailingZeros().toPlainString());
+        excel.setOrderCompanyNames(vo.getOrderCompanyNames());
+        excel.setCurrencyName(vo.getCurrencyName());
         excel.setDiscountRate(formatDecimal(vo.getDiscountRate()));
         excel.setTaxNumber(vo.getTaxNumber());
         excel.setInvoiceTypeName(vo.getInvoiceTypeName());
@@ -1569,12 +1595,17 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         dto.setAddress(archive.getAddress());
         dto.setOtherAddress(archive.getOtherAddress());
         dto.setCountryRegion(ext.getCountryRegion());
+        dto.setPayCompanyId(ext.getPayCompanyId());
         dto.setWechat(archive.getWechat());
         dto.setQq(archive.getQq());
         dto.setCreditCode(archive.getCreditCode());
         dto.setFax(archive.getFax());
         dto.setPayee(archive.getPayee());
         dto.setPayTypeId(archive.getPayTypeId());
+        dto.setCountryId(archive.getCountryId());
+        dto.setCurrencyId(archive.getCurrencyId());
+        dto.setExchangeRate(archive.getExchangeRate());
+        dto.setOrderCompanyIds(archive.getOrderCompanyIds());
         dto.setDiscountRate(archive.getDiscountRate());
         dto.setBankName1(archive.getBankName1());
         dto.setBankAccount1(archive.getBankAccount1());
@@ -1705,6 +1736,8 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
                 PartnerFactoryEntity::getBankName2, patch::setBankName2, wrapper);
         changed |= applyExtDiff(before.getTaxNumber(), after.getTaxNumber(),
                 PartnerFactoryEntity::getTaxNumber, patch::setTaxNumber, wrapper);
+        changed |= applyExtDiff(before.getPayCompanyId(), after.getPayCompanyId(),
+                PartnerFactoryEntity::getPayCompanyId, patch::setPayCompanyId, wrapper);
         changed |= applyExtDiff(before.getCountryRegion(), after.getCountryRegion(),
                 PartnerFactoryEntity::getCountryRegion, patch::setCountryRegion, wrapper);
         changed |= applyExtDiff(before.getSendRefuse(), after.getSendRefuse(),
@@ -1777,7 +1810,7 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         archive.setIsInvoice(PartnerArchiveEnum.FLAG_NO);
         archive.setStatus(PartnerArchiveEnum.STATUS_ENABLED);
         archive.setOtherContacts(List.of());
-        archive.setOrderCompanyIds(List.of());
+        basicReferences.applyImport(archive, row);
         archive.setPcRoleIds(List.of());
         archive.setMobileRoleIds(List.of());
 
@@ -1786,6 +1819,7 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         PartnerFactoryEntity extension = new PartnerFactoryEntity();
         extension.setId(factoryId);
         // 严格按 4a 规则映射交接点：洗水/成衣外购及其他未识别非空值一律落为 1
+        basicReferences.importExtension(extension, row);
         extension.setHandoverPoint(PartnerFactoryEnum.HandoverPoint.fromImportText(row.getHandoverPoint()));
         extension.setBankName2(StringUtils.trimToNull(row.getBankName2()));
         extension.setTaxNumber(StringUtils.trimToNull(row.getTaxNumber()));
@@ -1896,6 +1930,8 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         }
 
         PartnerFactoryEntity deltaExt = copyExtensionAllFields(beforeExt);
+        basicReferences.applyImport(deltaArchive, row);
+        basicReferences.importExtension(deltaExt, row);
         Integer nextHandover = PartnerFactoryEnum.HandoverPoint.fromImportText(row.getHandoverPoint());
         if (nextHandover != null) {
             deltaExt.setHandoverPoint(nextHandover);

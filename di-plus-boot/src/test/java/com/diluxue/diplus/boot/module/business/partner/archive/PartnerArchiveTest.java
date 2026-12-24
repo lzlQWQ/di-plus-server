@@ -535,7 +535,7 @@ class PartnerArchiveTest {
         assertFalse(factoryCfg.getCertificateEnabled());
         assertTrue(factoryCfg.getImportEnabled());
         assertFalse(factoryCfg.getTranslationImportEnabled());
-        assertEquals(20, factoryCfg.getImportColumns().size());
+        assertEquals(25, factoryCfg.getImportColumns().size());
 
         PartnerConfigurationVO categoryCfg = service.queryConfiguration(PartnerArchiveEnum.SUPPLIER, true);
         assertFalse(categoryCfg.getImportEnabled());
@@ -554,7 +554,7 @@ class PartnerArchiveTest {
         assertTrue(supplierCfg.getAllowDuplicateName());
         assertTrue(supplierCfg.getUseIntl());
         assertFalse(supplierCfg.getCertificateEnabled());
-        assertEquals(25, supplierCfg.getImportColumns().size());
+        assertEquals(29, supplierCfg.getImportColumns().size());
         assertTrue(supplierCfg.getTranslationImportEnabled());
         assertEquals(6, supplierCfg.getTranslationColumns().size());
 

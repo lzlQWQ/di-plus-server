@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.partner.supplier.domain.vo;
 
+import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerBasicReferences;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.common.json.annotation.SerializeElementsAsString;
@@ -29,7 +30,7 @@ import java.util.List;
  */
 @Data
 @FieldResource(value = "partnerSupplier", name = "供应商档案", purpose = FieldResource.Purpose.OUTPUT)
-public class PartnerSupplierVO implements UserService.AuditRow {
+public class PartnerSupplierVO implements UserService.AuditRow, PartnerBasicReferences.View {
 
     /** 往来单位档案主键 ID（技术定位字段，不受字段权限裁剪）。 */
     @Schema(description = "供应商档案主键 ID")
@@ -706,4 +707,35 @@ public class PartnerSupplierVO implements UserService.AuditRow {
     @Schema(description = "更新时间")
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "更新时间", editable = false, order = 94)
     private LocalDateTime updateTime;
+
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "国家地区", editable = true, order = 120)
+    @SerializeAsString
+    private Long countryId;
+
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "币种", editable = true, order = 121)
+    @SerializeAsString
+    private Long currencyId;
+
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "汇率", editable = true, order = 122)
+    private BigDecimal exchangeRate;
+
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "接单公司", editable = true, order = 123)
+    @SerializeElementsAsString
+    private List<Long> orderCompanyIds;
+
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "countryId")
+    private String countryName;
+
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "currencyId")
+    private String currencyName;
+
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "orderCompanyIds")
+    private String orderCompanyNames;
 }

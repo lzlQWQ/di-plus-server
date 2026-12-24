@@ -555,4 +555,30 @@ public class PartnerFactoryUpdateDTO {
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     @Size(groups = FieldAccess.Update.class, max = 500, message = "备注最多 500 字符")
     private String remark;
+
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "countryRegion")
+    @SerializeAsString
+    private Long countryId;
+
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @SerializeAsString
+    private Long currencyId;
+
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @jakarta.validation.constraints.Positive(message = "汇率必须大于零", groups = FieldAccess.Update.class)
+    @jakarta.validation.constraints.Digits(integer = 14, fraction = 10, message = "汇率精度超限", groups = FieldAccess.Update.class)
+    private BigDecimal exchangeRate;
+
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @SerializeElementsAsString
+    private List<Long> orderCompanyIds;
+
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @SerializeAsString
+    private Long payCompanyId;
 }

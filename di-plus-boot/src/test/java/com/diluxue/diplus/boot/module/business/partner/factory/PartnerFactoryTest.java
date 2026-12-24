@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.partner.factory;
 
+import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerBasicReferences;
 import cn.dev33.satoken.annotation.SaCheckPermission;
 import cn.dev33.satoken.annotation.SaMode;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
@@ -303,6 +304,7 @@ class PartnerFactoryTest {
                 roleDao,
                 fileDao,
                 fieldAccess, org.mockito.Mockito.mock(com.diluxue.diplus.boot.module.system.user.service.UserService.class));
+        ReflectionTestUtils.setField(factoryService, "basicReferences", org.mockito.Mockito.mock(PartnerBasicReferences.class));
         ReflectionTestUtils.setField(factoryService, "baseMapper", partnerFactoryDao);
         ReflectionTestUtils.setField(factoryService, "entityClass", PartnerFactoryEntity.class);
         ReflectionTestUtils.setField(factoryService, "mapperClass", PartnerFactoryDao.class);
@@ -857,7 +859,7 @@ class PartnerFactoryTest {
         );
         try (Workbook wb = new XSSFWorkbook(new ByteArrayInputStream(templateResp.getContentAsByteArray()))) {
             Row headerRow = wb.getSheetAt(0).getRow(0);
-            assertEquals(20, headerRow.getLastCellNum());
+            assertEquals(25, headerRow.getLastCellNum());
             List<String> actualHeaders = new ArrayList<>();
             for (int i = 0; i < 20; i++) {
                 actualHeaders.add(headerRow.getCell(i).getStringCellValue());
