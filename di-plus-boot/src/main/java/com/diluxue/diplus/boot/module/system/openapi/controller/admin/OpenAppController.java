@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.system.openapi.controller.admin;
 
+import com.diluxue.diplus.boot.module.system.openapi.OpenSpecification;
+
 import com.diluxue.diplus.boot.module.system.openapi.OpenAppService;
 import com.diluxue.diplus.boot.module.system.openapi.OpenRoutes;
 
@@ -23,6 +25,7 @@ import java.util.*;
 public class OpenAppController {
     private final OpenAppService service;
     private final OpenRoutes routes;
+    private final OpenSpecification docs;
 
     @Operation(summary="查看应用")
     @GetMapping("/apps")
@@ -34,8 +37,24 @@ public class OpenAppController {
     @Operation(summary="查看接口文档")
     @GetMapping("/catalog")
     @SaCheckPermission(value="open:app:catalog",type="admin")
-    public ResponseDTO<List<OpenRoutes.Route>> queryCatalog() {
-        return ResponseDTO.ok(routes.catalog());
+    public ResponseDTO<List<OpenRoutes.Group>> queryCatalog(@RequestParam(defaultValue="") String keyword,
+            @RequestParam(defaultValue="") String verb) {
+        return ResponseDTO.ok(routes.groups(keyword,verb));
+    }
+
+    @Operation(summary="查询单个模块的接口")
+    @GetMapping("/catalog/routes")
+    @SaCheckPermission(value="open:app:catalog",type="admin")
+    public ResponseDTO<List<OpenRoutes.Route>> queryRoutes(@RequestParam String group,
+            @RequestParam(defaultValue="") String keyword,@RequestParam(defaultValue="") String verb) {
+        return ResponseDTO.ok(routes.module(group,keyword,verb));
+    }
+
+    @Operation(summary="读取单个接口的 OpenAPI 文档和示例")
+    @GetMapping("/catalog/document")
+    @SaCheckPermission(value="open:app:catalog",type="admin")
+    public ResponseDTO<Map<String,Object>> queryDocument(@RequestParam String key) {
+        return ResponseDTO.ok(docs.document(key));
     }
 
     @Operation(summary="查看调用日志")
