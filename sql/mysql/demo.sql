@@ -1,6 +1,6 @@
--- DI Plus 开发演示数据 | MySQL 8.4 | 基础样本最低 20261223.07，完整样本请升级到 20261224.15
+-- DI Plus 开发演示数据 | MySQL 8.4 | 基础样本最低 20261223.07，完整样本请升级到 20261224.18
 -- 在目标开发库选中整份脚本执行（客户端需支持 DELIMITER）。不自动执行。已存在的样本仅纠正未经编辑、未被使用的旧版克重示例。
--- 使用专用 ID 段 860723000000001 至 860723000009999、860724000001001 至 860724000002199。冲突回滚。演示人员全部停用、无登录凭据及业务授权。
+-- 使用专用 ID 段 860723000000001 至 860723000009999、860724000001001 至 860724000002499。冲突回滚。演示人员全部停用、无登录凭据及业务授权。
 -- 审计示例均明确标为 DEMO。缓存、心跳、安全策略、菜单和任务运行状态由系统维护。
 -- 本地文件模式随服务包提供 /private/common/di-plus-demo 样本，真实上传、下载仍走统一文件管理。
 SET NAMES utf8mb4;
@@ -640,3 +640,76 @@ END$$
 DELIMITER ;
 CALL demo_order_snapshots_1224();
 DROP PROCEDURE demo_order_snapshots_1224;
+
+-- .17 订单物料计划、两类申购和分批采购。独立样本，重复执行不重置已使用的演示单据。
+DROP PROCEDURE IF EXISTS demo_order_demand_1224;
+DELIMITER $$
+CREATE PROCEDURE demo_order_demand_1224()
+sample: BEGIN
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+    IF EXISTS (SELECT 1 FROM config WHERE config_key='demo.order.demand.1224') THEN LEAVE sample; END IF;
+    IF NOT EXISTS (SELECT 1 FROM config WHERE config_key='demo.order.snapshots.1224') THEN LEAVE sample; END IF;
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE()
+        AND table_name='trade_order_line' AND column_name='demand_shares') THEN LEAVE sample; END IF;
+    IF (SELECT COUNT(*) FROM material_item WHERE id IN (860723000000220,860723000000222) AND deleted=0)<>2
+        OR NOT EXISTS (SELECT 1 FROM product_item WHERE id=860723000000303 AND deleted=0) THEN LEAVE sample; END IF;
+    START TRANSACTION;
+    SET @mo_plan=860724000002400;
+    SET @plan_maker=860723000000030;
+    INSERT INTO trade_order(id,kind,department_id,order_date,delivery_date,party_id,party_name,order_no,status,total_qty,
+        total_amount,local_amount,external_no,create_by,remark,season,year_name,order_class,order_type,approved_by,approved_at)
+    VALUES(@mo_plan,'PRODUCTION_ORDER',860723000000011,CURRENT_DATE,CURRENT_DATE+INTERVAL 26 DAY,
+        860724000002030,'DEMO · 春山服饰','DEMO-MO-PLAN','APPROVED',300,37500,37500,'DEMO-PLAN-01',@plan_maker,
+        '两组 PO 共用面辅料，按成衣行查看占用。','秋','2026','服装','订单',@plan_maker,NOW());
+    INSERT INTO trade_order_line(id,order_id,position_no,item_id,item_code,item_name,po,color,color_code,size_name,quantity,
+        price,amount,unit_name,due_date,create_by)
+    SELECT @mo_plan+n,@mo_plan,n,860723000000303,'DEMO-KH-04','短款猎装夹克',po,'焦糖','01',sz,qty,125,qty*125,
+        '件',CURRENT_DATE+INTERVAL days_due DAY,@plan_maker
+    FROM (VALUES ROW(1,'淘宝','S',50,20),ROW(2,'淘宝','M',100,20),ROW(3,'淘宝','L',50,20),
+        ROW(4,'海外','S',25,26),ROW(5,'海外','M',50,26),ROW(6,'海外','L',25,26)) AS sizes(n,po,sz,qty,days_due);
+    INSERT INTO trade_order_bom(id,order_id,position_no,item_id,item_code,material_id,material_code,material_name,source_version,
+        accessory_flag,usage_name,spec_name,color_number,unit_name,quantity,loss_rate,price,create_by)
+    SELECT @mo_plan+10+n,@mo_plan,n,860723000000303,'DEMO-KH-04',m.id,m.code,m.name,m.version,n-1,
+        part_name,spec,'藏青 (DEMO-01)',unit_name,qty,loss,price,@plan_maker
+    FROM (VALUES ROW(1,860723000000220,'衣身','150cm','米',1.2,3,22),ROW(2,860723000000222,'门襟','15mm','粒',6,1,0.3))
+        AS usage_rows(n,mid,part_name,spec,unit_name,qty,loss,price) JOIN material_item m ON m.id=mid;
+
+    INSERT INTO trade_order(id,kind,request_type,department_id,order_date,delivery_date,party_id,party_name,order_no,status,
+        total_qty,total_amount,local_amount,external_no,create_by,remark,approved_by,approved_at)
+    SELECT @mo_plan+n,k,typ,860723000000011,CURRENT_DATE,CURRENT_DATE+INTERVAL 12 DAY,
+        IF(n IN (30,50),860723000000613,NULL),IF(n IN (30,50),'DEMO · 晴川纺织',NULL),bill,st,qty,amt,amt,
+        CONCAT(bill,'-EXT'),@plan_maker,note,IF(st='APPROVED',@plan_maker,NULL),IF(st='APPROVED',NOW(),NULL)
+    FROM (VALUES
+        ROW(30,'FABRIC_REQUISITION','ORDER','DEMO-FR-PLAN','APPROVED',50,1100,'衣身用料分批采购，第一批 20 米。'),
+        ROW(40,'ACCESSORY_REQUISITION','ORDER','DEMO-AR-PLAN','DRAFT',300,90,'申购门襟纽扣，待核对后转采购。'),
+        ROW(50,'FABRIC_PURCHASE',NULL,'DEMO-FC-PLAN','DRAFT',20,440,'由面料申购转入，首批 20 米。'),
+        ROW(60,'FABRIC_REQUISITION','SUPPLEMENT','DEMO-FR-EXTRA','DRAFT',5,110,'补料原因为试裁损耗，不扣订单需求。'),
+        ROW(70,'ACCESSORY_REQUISITION','INDEPENDENT','DEMO-AR-FREE','APPROVED',100,30,'独立申购样品用扣，供应商待定。'))
+        AS bills(n,k,typ,bill,st,qty,amt,note);
+
+    -- 淘宝 S 面料毛需求 61.8 米，待转 30 米、已转 20 米、未覆盖 11.8 米。辅料毛需求 303 粒，未覆盖 3 粒。
+    INSERT INTO trade_order_line(id,order_id,position_no,item_id,item_code,item_name,spec,color,color_code,unit_name,
+        quantity,price,amount,create_by,production_no,style_code,part,due_date,source_order_id,source_order_version,
+        source_bom_id,source_line_ids,po,order_color,order_color_code,order_size,order_qty,single_qty,usage_unit,loss_rate,
+        planned_qty,requisition_line_id,demand_shares)
+    SELECT t.id+1,t.id,1,b.material_id,b.material_code,b.material_name,b.spec_name,'藏青','DEMO-01',b.unit_name,
+        t.total_qty,b.price,t.total_amount,@plan_maker,'DEMO-MO-PLAN',b.item_code,b.usage_name,t.delivery_date,@mo_plan,0,
+        b.id,JSON_ARRAY(CAST(@mo_plan+1 AS CHAR)),'淘宝','焦糖','01','S',50,b.quantity,b.unit_name,b.loss_rate,
+        50*b.quantity*(1+b.loss_rate/100),IF(t.id=@mo_plan+50,@mo_plan+31,NULL),
+        JSON_OBJECT(CAST(@mo_plan+1 AS CHAR),CAST(t.total_qty AS CHAR))
+    FROM trade_order t JOIN trade_order_bom b ON b.id=@mo_plan+IF(t.id=@mo_plan+40,12,11)
+    WHERE t.id IN (@mo_plan+30,@mo_plan+40,@mo_plan+50);
+
+    INSERT INTO trade_order_line(id,order_id,position_no,item_id,item_code,item_name,spec,color,color_code,unit_name,
+        quantity,price,amount,create_by,part,due_date)
+    SELECT t.id+1,t.id,1,b.material_id,b.material_code,b.material_name,b.spec_name,'藏青','DEMO-01',b.unit_name,
+        t.total_qty,b.price,t.total_amount,@plan_maker,b.usage_name,t.delivery_date
+    FROM trade_order t JOIN trade_order_bom b ON b.id=@mo_plan+IF(t.id=@mo_plan+70,12,11)
+    WHERE t.id IN (@mo_plan+60,@mo_plan+70);
+    INSERT INTO config(id,config_name,config_key,config_value,remark,create_by,create_time)
+    VALUES (@mo_plan+99,'DEMO · 订单需求与申购样本版本','demo.order.demand.1224','20261224.17','仅识别样本',@plan_maker,NOW());
+    COMMIT;
+END$$
+DELIMITER ;
+CALL demo_order_demand_1224();
+DROP PROCEDURE demo_order_demand_1224;
