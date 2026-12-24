@@ -32,7 +32,7 @@ public class RedisKeyConst {
         /** 业务工单唯一单号占位键前缀，value 无语义仅为占位。 */
         public static final String BIZ_NO = "biz-no:";
 
-        /** 防重复提交凭证键前缀，完整形态为 {项目名}:{环境}:repeat-submit:{userId}:{servletPath}。 */
+        /** 防重前缀，网页后接 {userId}:{servletPath}，开放平台后接 api:{accountId}:{requestId}。 */
         public static final String REPEAT_SUBMIT = "repeat-submit:";
 
     }

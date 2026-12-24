@@ -36,7 +36,7 @@ public class RepeatSubmitConfig {
     /**
      * 获取指明某个用户的防重复提交凭证 key。
      * 执行流程：获取当前请求用户 ID -> 未登录时返回空串，表示不启用防重复提交 ->
-     * 已登录时按 repeat-submit 前缀统一包装用户 ID 与请求路径，返回凭证 key。
+     * 网页使用用户与路径，经过开放平台认证和占号的请求使用专属账号与请求号。
      *
      * @param request 当前 HTTP 请求
      * @return 带统一前缀的防重复提交凭证 key；未登录时返回空串
@@ -45,6 +45,12 @@ public class RepeatSubmitConfig {
         Long userId = RequestUtil.getRequestUserId();
         if (null == userId) {
             return StringConst.EMPTY;
+        }
+        // 应用可能同时提交多张单据。身份来自已完成鉴权和数据库占号的网关，不能仅凭客户端请求头切换。
+        Long account = RequestUtil.getOpenAccount();
+        if (account != null) {
+            return redisService.generateRedisKey(RedisKeyConst.Support.REPEAT_SUBMIT,
+                    "api:" + account + ":" + request.getHeader("X-Request-Id"));
         }
         // 按统一前缀规则生成防重复提交凭证 key：{项目名}:{环境}:repeat-submit:{userId}:{servletPath}
         return redisService.generateRedisKey(RedisKeyConst.Support.REPEAT_SUBMIT, userId + ":" + request.getServletPath());

@@ -1,6 +1,12 @@
 package com.diluxue.diplus.base.module.support.repeatsubmit.ticket;
 
+import com.diluxue.diplus.base.common.domain.RequestUser;
+import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.base.config.RepeatSubmitConfig;
+import com.diluxue.diplus.base.constant.RedisKeyConst;
+import com.diluxue.diplus.base.module.support.redis.RedisService;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.core.RedisTemplate;
@@ -23,6 +29,31 @@ import static org.mockito.Mockito.when;
  * @since 2026/11/28
  */
 class RepeatSubmitRedisTicketTest {
+
+    /** 网页自带请求头不改变防连点规则，只有已绑定的应用才按请求号隔离。 */
+    @Test
+    void distinguishConcurrentApiWritesWithoutChangingWebTickets() {
+        var config = new RepeatSubmitConfig();
+        var redis = mock(RedisService.class);
+        ReflectionTestUtils.setField(config, "redisService", redis);
+        var request = mock(HttpServletRequest.class);
+        var user = mock(RequestUser.class);
+        when(user.getUserId()).thenReturn(101L);
+        when(request.getServletPath()).thenReturn("/admin/order");
+        when(request.getHeader("X-Request-Id")).thenReturn("order-A", "order-B");
+        try {
+            RequestUtil.setRequestUser(user);
+            ReflectionTestUtils.invokeMethod(config, "ticket", request);
+            verify(redis).generateRedisKey(RedisKeyConst.Support.REPEAT_SUBMIT, "101:/admin/order");
+            RequestUtil.setOpenAccount(205L);
+            ReflectionTestUtils.invokeMethod(config, "ticket", request);
+            ReflectionTestUtils.invokeMethod(config, "ticket", request);
+            verify(redis).generateRedisKey(RedisKeyConst.Support.REPEAT_SUBMIT, "api:205:order-A");
+            verify(redis).generateRedisKey(RedisKeyConst.Support.REPEAT_SUBMIT, "api:205:order-B");
+        } finally {
+            RequestUtil.remove();
+        }
+    }
 
     /** 示例防重凭证键，保持项目统一冒号分层风格。 */
     private static final String SAMPLE_TICKET = "di-plus-boot:dev:repeat-submit:1001:/admin/department";
