@@ -18,6 +18,7 @@ import com.diluxue.diplus.base.common.util.BeanUtil;
 import com.diluxue.diplus.base.common.util.DateUtil;
 import com.diluxue.diplus.base.common.util.PageUtil;
 import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.process.category.dao.ProcessCategoryDao;
 import com.diluxue.diplus.boot.module.business.product.category.dao.ProductCategoryDao;
 import com.diluxue.diplus.boot.module.business.product.category.domain.dto.ProductCategoryAddDTO;
 import com.diluxue.diplus.boot.module.business.product.category.domain.dto.ProductCategoryUpdateDTO;
@@ -54,6 +55,9 @@ import java.util.stream.Collectors;
 public class ProductCategoryServiceImpl extends ServiceImpl<ProductCategoryDao, ProductCategoryEntity> implements ProductCategoryService {
     @Resource
     private UserService auditUsers;
+
+    @Resource
+    private ProcessCategoryDao processCategoryDao;
 
 
     /** 前移指令，对应从当前排序位置移至上一个可见位置。 */
@@ -553,6 +557,10 @@ public class ProductCategoryServiceImpl extends ServiceImpl<ProductCategoryDao, 
         // 完整性约束覆盖范围外的引用，但不返回引用数据。
         if (super.baseMapper.hasReferences(row.getId())) {
             throw failure(UserErrorCode.PARAM_ERROR, "档案已被引用，无法删除", row.getId());
+        }
+        // 反向删除保护：存在未删除工序分类关联当前款号分类时禁止删除
+        if (processCategoryDao != null && processCategoryDao.existsByItemCategoryId(row.getId())) {
+            throw failure(UserErrorCode.PARAM_ERROR, "款号分类已被工序分类引用，无法删除", row.getId());
         }
         // 逻辑删除保留原业务唯一键。
         changeDeletion(row, true, scope);

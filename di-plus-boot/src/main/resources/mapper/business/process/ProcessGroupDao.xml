@@ -1,0 +1,251 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- 工序组档案分页、导出、悲观锁、调序与删除引用校验 SQL 映射 -->
+<mapper namespace="com.diluxue.diplus.boot.module.business.process.group.dao.ProcessGroupDao">
+
+    <!-- 工序组视图公共投影列 -->
+    <sql id="groupViewColumns">
+        g.id,
+        g.version,
+        g.code,
+        g.auto_code,
+        g.name,
+        g.name_en,
+        g.name_tw,
+        g.name_vi,
+        g.name_ja,
+        g.type,
+        g.sort_order,
+        g.is_hanging,
+        g.is_default_group_default_op,
+        g.logistics_point,
+        g.is_sewing_price,
+        g.remark,
+        g.create_by,
+        g.create_time,
+        g.update_by,
+        g.update_time
+    </sql>
+
+    <!-- 工序组通用筛选与静态表头筛选条件 -->
+    <sql id="groupQueryWhere">
+        WHERE g.deleted = 0
+        <if test="query != null">
+            <if test="query.keyword != null and query.keyword != ''">
+                AND (
+                    g.code LIKE CONCAT('%', #{query.keyword}, '%') ESCAPE '\\'
+                    OR g.name LIKE CONCAT('%', #{query.keyword}, '%') ESCAPE '\\'
+                    OR g.name_en LIKE CONCAT('%', #{query.keyword}, '%') ESCAPE '\\'
+                )
+            </if>
+            <if test="query.code != null and query.code != ''">
+                AND g.code LIKE CONCAT('%', #{query.code}, '%') ESCAPE '\\'
+            </if>
+            <if test="query.name != null and query.name != ''">
+                AND g.name LIKE CONCAT('%', #{query.name}, '%') ESCAPE '\\'
+            </if>
+            <if test="query.type != null">
+                AND g.type = #{query.type}
+            </if>
+            <if test="query.logisticsPoint != null">
+                AND g.logistics_point = #{query.logisticsPoint}
+            </if>
+            <if test="query.headerFilters != null and !query.headerFilters.isEmpty()">
+                <foreach collection="query.headerFilters" item="hf">
+                    <choose>
+                        <when test="hf.field == 'code'">
+                            AND g.code LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'name'">
+                            AND g.name LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'nameEn'">
+                            AND g.name_en LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'nameTw'">
+                            AND g.name_tw LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'nameVi'">
+                            AND g.name_vi LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'nameJa'">
+                            AND g.name_ja LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'type'">
+                            AND CAST(g.type AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'sortOrder'">
+                            AND CAST(g.sort_order AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'isHanging'">
+                            AND CAST(g.is_hanging AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'isDefaultGroupDefaultOp'">
+                            AND CAST(g.is_default_group_default_op AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'logisticsPoint'">
+                            AND CAST(g.logistics_point AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'isSewingPrice'">
+                            AND CAST(g.is_sewing_price AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'remark'">
+                            AND g.remark LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'createByName'">
+                            AND EXISTS (
+                                SELECT 1 FROM `user` u_cb
+                                WHERE u_cb.id = g.create_by AND u_cb.deleted = 0
+                                  AND u_cb.real_name LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                            )
+                        </when>
+                        <when test="hf.field == 'createTime'">
+                            AND DATE_FORMAT(g.create_time, '%Y-%m-%d %H:%i:%s') LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'updateByName'">
+                            AND EXISTS (
+                                SELECT 1 FROM `user` u_ub
+                                WHERE u_ub.id = g.update_by AND u_ub.deleted = 0
+                                  AND u_ub.real_name LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                            )
+                        </when>
+                        <when test="hf.field == 'updateTime'">
+                            AND DATE_FORMAT(g.update_time, '%Y-%m-%d %H:%i:%s') LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <otherwise>
+                            AND 1 = 0
+                        </otherwise>
+                    </choose>
+                </foreach>
+            </if>
+        </if>
+    </sql>
+
+    <!-- 工序组静态表头排序与默认稳定排序 -->
+    <sql id="groupOrderBy">
+        ORDER BY
+        <if test="query != null and query.headerSort != null">
+            <choose>
+                <when test="query.headerSort.field == 'code'">
+                    g.code <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'name'">
+                    g.name <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'type'">
+                    g.type <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'sortOrder'">
+                    g.sort_order <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'logisticsPoint'">
+                    g.logistics_point <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'createTime'">
+                    g.create_time <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'updateTime'">
+                    g.update_time <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+            </choose>
+        </if>
+        g.sort_order ASC, g.create_time DESC, g.id DESC
+    </sql>
+
+    <select id="queryPage" resultType="com.diluxue.diplus.boot.module.business.process.group.domain.vo.ProcessGroupVO">
+        SELECT
+            <include refid="groupViewColumns"/>
+        FROM process_group g
+        <include refid="groupQueryWhere"/>
+        <include refid="groupOrderBy"/>
+    </select>
+
+    <select id="queryExportList" resultType="com.diluxue.diplus.boot.module.business.process.group.domain.vo.ProcessGroupVO">
+        SELECT
+            <include refid="groupViewColumns"/>
+        FROM process_group g
+        <include refid="groupQueryWhere"/>
+        <include refid="groupOrderBy"/>
+        LIMIT #{limit}
+    </select>
+
+    <select id="selectForUpdate" resultType="com.diluxue.diplus.boot.module.business.process.group.domain.entity.ProcessGroupEntity">
+        SELECT
+            id, code, auto_code, name, name_en, name_tw, name_vi, name_ja,
+            type, sort_order, is_hanging, is_default_group_default_op,
+            logistics_point, is_sewing_price, remark, version, deleted,
+            create_by, create_time, update_by, update_time
+        FROM process_group
+        WHERE id = #{id} AND deleted = 0
+        FOR UPDATE
+    </select>
+
+    <select id="selectByIdsForUpdate" resultType="com.diluxue.diplus.boot.module.business.process.group.domain.entity.ProcessGroupEntity">
+        SELECT
+            id, code, auto_code, name, name_en, name_tw, name_vi, name_ja,
+            type, sort_order, is_hanging, is_default_group_default_op,
+            logistics_point, is_sewing_price, remark, version, deleted,
+            create_by, create_time, update_by, update_time
+        FROM process_group
+        WHERE deleted = 0
+          AND id IN
+          <foreach collection="ids" item="itemId" open="(" separator="," close=")">
+              #{itemId}
+          </foreach>
+        ORDER BY id ASC
+        FOR UPDATE
+    </select>
+
+    <select id="selectMaxSortOrder" resultType="java.lang.Integer">
+        SELECT MAX(sort_order)
+        FROM process_group
+        WHERE deleted = 0
+    </select>
+
+    <select id="selectListForOrderMove" resultType="com.diluxue.diplus.boot.module.business.process.group.domain.entity.ProcessGroupEntity">
+        SELECT
+            id, code, auto_code, name, sort_order, version, create_time
+        FROM process_group
+        WHERE deleted = 0
+        ORDER BY sort_order ASC, create_time DESC, id DESC
+        FOR UPDATE
+    </select>
+
+    <select id="existsOperationRef" resultType="boolean">
+        SELECT EXISTS(
+            SELECT 1 FROM process_operation
+            WHERE deleted = 0 AND group_id = #{groupId}
+        )
+    </select>
+
+    <select id="existsOutsourceRef" resultType="boolean">
+        SELECT EXISTS(
+            SELECT 1 FROM process_outsource
+            WHERE deleted = 0
+              AND (JSON_CONTAINS(group_ids, CAST(#{groupId} AS JSON)) OR JSON_CONTAINS(group_ids, JSON_QUOTE(CAST(#{groupId} AS CHAR))))
+        )
+    </select>
+
+    <update id="updateSortOrder">
+        UPDATE process_group
+        SET sort_order = #{sortOrder},
+            version = version + 1,
+            update_by = #{updateBy},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND deleted = 0
+          AND version = #{expectedVersion}
+    </update>
+
+    <update id="softDeleteByIdAndVersion">
+        UPDATE process_group
+        SET deleted = 1,
+            version = version + 1,
+            update_by = #{updateBy},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND deleted = 0
+          AND version = #{expectedVersion}
+    </update>
+
+</mapper>

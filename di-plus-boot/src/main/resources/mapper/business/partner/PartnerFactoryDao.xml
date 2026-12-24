@@ -66,6 +66,8 @@
         <result column="schedule_count" property="scheduleCount"/>
         <result column="is_auto_aps" property="isAutoAps"/>
         <result column="aps_idx" property="apsIdx"/>
+        <result column="process_ids" property="processIds"
+                typeHandler="com.diluxue.diplus.base.common.json.typehandler.LongJsonListTypeHandler"/>
         <result column="tax_number" property="taxNumber"/>
         <result column="country_region" property="countryRegion"/>
         <result column="send_refuse" property="sendRefuse"/>
@@ -192,6 +194,7 @@
             f.schedule_count,
             f.is_auto_aps,
             f.aps_idx,
+            f.process_ids,
             f.tax_number,
             f.country_region,
             f.send_refuse,
@@ -246,6 +249,12 @@
         </if>
         <if test="query.isGroupSchedule != null">
             AND f.is_group_schedule = #{query.isGroupSchedule}
+        </if>
+        <if test="query.processId != null">
+            AND (
+                JSON_CONTAINS(f.process_ids, CAST(#{query.processId} AS JSON))
+                OR JSON_CONTAINS(f.process_ids, JSON_QUOTE(CAST(#{query.processId} AS CHAR)))
+            )
         </if>
         <if test="query.typeId != null">
             AND EXISTS (
@@ -749,4 +758,21 @@
           AND deleted = 0
           AND version = #{expectedVersion}
     </update>
+
+    <!-- 查询引用指定外发工序的未删除加工厂名称（兼容 JSON 数字数组与字符串数组两种存储形态） -->
+    <select id="selectReferencingFactoryNamesByProcessId" resultType="java.lang.String">
+        SELECT a.name
+        FROM partner_factory f
+        INNER JOIN partner_archive a
+            ON a.id = f.id
+           AND a.archive_type = 2
+           AND a.deleted = 0
+        WHERE f.deleted = 0
+          AND (
+              JSON_CONTAINS(f.process_ids, CAST(#{processId} AS JSON))
+              OR JSON_CONTAINS(f.process_ids, JSON_QUOTE(CAST(#{processId} AS CHAR)))
+          )
+        ORDER BY a.id ASC
+        LIMIT #{limit}
+    </select>
 </mapper>

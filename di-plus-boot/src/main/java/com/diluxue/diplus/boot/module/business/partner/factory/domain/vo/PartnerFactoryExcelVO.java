@@ -377,4 +377,9 @@ public class PartnerFactoryExcelVO {
     @ExcelProperty("付款公司")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "payCompanyId")
     private String payCompanyName;
+
+    /** 外发工序名称拼接文本（随 {@code partnerFactory.processIds} 授权，服务层另校外发工序查询与名称查看权）。 */
+    @ExcelProperty("外发工序")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "processIds")
+    private String processNames;
 }

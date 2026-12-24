@@ -163,4 +163,14 @@ public interface PartnerFactoryDao extends BaseMapper<PartnerFactoryEntity> {
                         @Param("expectedVersion") Integer expectedVersion,
                         @Param("updateBy") Long updateBy,
                         @Param("updateTime") LocalDateTime updateTime);
+
+    /**
+     * 查询引用指定外发工序的未删除加工厂名称列表（按主键升序限量返回），供外发工序删除前拦截提示使用。
+     *
+     * @param processId 外发工序主键 ID
+     * @param limit     最多返回的加工厂名称数量
+     * @return 引用该外发工序的未删除加工厂名称列表
+     */
+    List<String> selectReferencingFactoryNamesByProcessId(@Param("processId") Long processId,
+                                                          @Param("limit") int limit);
 }

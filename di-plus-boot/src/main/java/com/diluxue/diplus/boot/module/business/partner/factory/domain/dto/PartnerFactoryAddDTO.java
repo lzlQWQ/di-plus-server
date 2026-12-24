@@ -566,4 +566,11 @@ public class PartnerFactoryAddDTO {
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     @SerializeAsString
     private Long payCompanyId;
+
+    /** 关联外发工序有序 ID 列表（限启用态未删除外发工序，按选择顺序去重保存）。 */
+    @Schema(description = "外发工序 ID 列表")
+    @SerializeElementsAsString
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 200, message = "外发工序最多选择 200 项")
+    private List<@Positive(message = "外发工序 ID 必须为正数") Long> processIds;
 }

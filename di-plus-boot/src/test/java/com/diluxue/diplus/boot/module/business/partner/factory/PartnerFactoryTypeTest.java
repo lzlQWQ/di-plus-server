@@ -33,6 +33,7 @@ import com.diluxue.diplus.boot.module.business.partner.factory.domain.dto.Partne
 import com.diluxue.diplus.boot.module.business.partner.factory.domain.entity.PartnerFactoryTypeEntity;
 import com.diluxue.diplus.boot.module.business.partner.factory.domain.vo.PartnerFactoryTypeVO;
 import com.diluxue.diplus.boot.module.business.partner.factory.service.impl.PartnerFactoryTypeServiceImpl;
+import com.diluxue.diplus.boot.module.business.process.outsource.dao.ProcessOutsourceDao;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.apache.ibatis.builder.xml.XMLMapperBuilder;
 import org.apache.ibatis.io.Resources;
@@ -99,6 +100,9 @@ class PartnerFactoryTypeTest {
     /** 模拟往来单位主档 DAO。 */
     private PartnerArchiveDao partnerArchiveDao;
 
+    /** 模拟外发工序 DAO（验证删前外发工序引用拦截）。 */
+    private ProcessOutsourceDao processOutsourceDao;
+
     /** 模拟缓存管理器。 */
     private CacheManager cacheManager;
 
@@ -145,6 +149,7 @@ class PartnerFactoryTypeTest {
         dictDataDao = mock(DictDataDao.class);
         partnerFactoryTypeDao = mock(PartnerFactoryTypeDao.class);
         partnerArchiveDao = mock(PartnerArchiveDao.class);
+        processOutsourceDao = mock(ProcessOutsourceDao.class);
         cacheManager = mock(CacheManager.class);
         dictCache = mock(Cache.class);
         when(cacheManager.getCache(any())).thenReturn(dictCache);
@@ -155,7 +160,8 @@ class PartnerFactoryTypeTest {
                 PartnerFactoryTypeUpdateDTO.class
         );
         factoryTypeService = new PartnerFactoryTypeServiceImpl(
-                dictDao, dictDataDao, partnerFactoryTypeDao, partnerArchiveDao, fieldAccess, cacheManager, org.mockito.Mockito.mock(com.diluxue.diplus.boot.module.system.user.service.UserService.class));
+                dictDao, dictDataDao, partnerFactoryTypeDao, partnerArchiveDao, processOutsourceDao,
+                fieldAccess, cacheManager, org.mockito.Mockito.mock(com.diluxue.diplus.boot.module.system.user.service.UserService.class));
 
         dictManager = new DictManager();
         ReflectionTestUtils.setField(dictManager, "dictDao", dictDao);
@@ -291,8 +297,17 @@ class PartnerFactoryTypeTest {
                 assertThrows(BusinessException.class, () -> factoryTypeService.delete(deleteInput)).getErrorCode());
         verify(dictDataDao, never()).delete(any());
 
-        // 无有效工厂引用时正常删除
+        // 无有效工厂引用但存在未删除外发工序引用时同样必须阻止删除
         when(partnerFactoryTypeDao.selectList(any())).thenReturn(List.of());
+        when(processOutsourceDao.existsByFactoryTypeId(TYPE_ITEM_ID)).thenReturn(true);
+        BusinessException outsourceRefEx = assertThrows(BusinessException.class,
+                () -> factoryTypeService.delete(deleteInput));
+        assertEquals(UserErrorCode.PARAM_ERROR, outsourceRefEx.getErrorCode());
+        assertTrue(outsourceRefEx.getMessage().contains("外发工序"));
+        verify(dictDataDao, never()).delete(any());
+
+        // 无有效工厂及外发工序引用时正常删除
+        when(processOutsourceDao.existsByFactoryTypeId(TYPE_ITEM_ID)).thenReturn(false);
         when(dictDataDao.delete(any())).thenReturn(1);
         factoryTypeService.delete(deleteInput);
         verify(dictDataDao, times(1)).delete(any());

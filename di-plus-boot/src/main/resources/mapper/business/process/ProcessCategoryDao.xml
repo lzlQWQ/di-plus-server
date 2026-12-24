@@ -1,0 +1,155 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- 工序分类悲观锁、同级调序、款号全局独占核验与反向删除保护 SQL 映射 -->
+<mapper namespace="com.diluxue.diplus.boot.module.business.process.category.dao.ProcessCategoryDao">
+
+    <!-- 工序分类实体完整映射，显式绑定三列 JSON 数组 LongJsonListTypeHandler -->
+    <resultMap id="processCategoryEntityMap"
+               type="com.diluxue.diplus.boot.module.business.process.category.domain.entity.ProcessCategoryEntity">
+        <id column="id" property="id"/>
+        <result column="parent_id" property="parentId"/>
+        <result column="code" property="code"/>
+        <result column="auto_code" property="autoCode"/>
+        <result column="name" property="name"/>
+        <result column="sort_order" property="sortOrder"/>
+        <result column="is_sample_ie" property="isSampleIe"/>
+        <result column="is_sample_add_ie" property="isSampleAddIe"/>
+        <result column="department_ids" property="departmentIds"
+                typeHandler="com.diluxue.diplus.base.common.json.typehandler.LongJsonListTypeHandler"/>
+        <result column="item_ids" property="itemIds"
+                typeHandler="com.diluxue.diplus.base.common.json.typehandler.LongJsonListTypeHandler"/>
+        <result column="item_category_ids" property="itemCategoryIds"
+                typeHandler="com.diluxue.diplus.base.common.json.typehandler.LongJsonListTypeHandler"/>
+        <result column="remark" property="remark"/>
+        <result column="version" property="version"/>
+        <result column="deleted" property="deleted"/>
+        <result column="create_by" property="createBy"/>
+        <result column="create_time" property="createTime"/>
+        <result column="update_by" property="updateBy"/>
+        <result column="update_time" property="updateTime"/>
+    </resultMap>
+
+    <sql id="categoryColumns">
+        id, parent_id, code, auto_code, name, sort_order, is_sample_ie, is_sample_add_ie,
+        department_ids, item_ids, item_category_ids, remark, version, deleted,
+        create_by, create_time, update_by, update_time
+    </sql>
+
+    <select id="selectForUpdate" resultMap="processCategoryEntityMap">
+        SELECT <include refid="categoryColumns"/>
+        FROM process_category
+        WHERE id = #{id} AND deleted = 0
+        FOR UPDATE
+    </select>
+
+    <select id="selectAllForUpdate" resultMap="processCategoryEntityMap">
+        SELECT id, parent_id, code, name, sort_order, item_ids, version, create_time
+        FROM process_category
+        WHERE deleted = 0
+        ORDER BY id ASC
+        FOR UPDATE
+    </select>
+
+    <select id="selectSiblingsForUpdate" resultMap="processCategoryEntityMap">
+        SELECT id, parent_id, code, name, sort_order, version, create_time
+        FROM process_category
+        WHERE deleted = 0 AND parent_id = #{parentId}
+        ORDER BY sort_order ASC, create_time DESC, id DESC
+        FOR UPDATE
+    </select>
+
+    <select id="selectMaxSortOrder" resultType="java.lang.Integer">
+        SELECT MAX(sort_order)
+        FROM process_category
+        WHERE deleted = 0 AND parent_id = #{parentId}
+    </select>
+
+    <select id="existsChild" resultType="boolean">
+        SELECT EXISTS(
+            SELECT 1 FROM process_category
+            WHERE deleted = 0 AND parent_id = #{parentId}
+        )
+    </select>
+
+    <select id="existsOperationByCategoryId" resultType="boolean">
+        SELECT EXISTS(
+            SELECT 1 FROM process_operation
+            WHERE deleted = 0 AND category_id = #{categoryId}
+        )
+    </select>
+
+    <select id="selectCategoriesOccupyingItems" resultMap="processCategoryEntityMap">
+        SELECT id, code, name, item_ids
+        FROM process_category
+        WHERE deleted = 0
+        <if test="excludeCategoryId != null">
+            AND id != #{excludeCategoryId}
+        </if>
+        AND (
+            <foreach collection="itemIds" item="itemId" separator=" OR ">
+                (JSON_CONTAINS(item_ids, CAST(#{itemId} AS JSON)) OR JSON_CONTAINS(item_ids, JSON_QUOTE(CAST(#{itemId} AS CHAR))))
+            </foreach>
+        )
+        ORDER BY id ASC
+        FOR UPDATE
+    </select>
+
+    <select id="existsByDepartmentId" resultType="boolean">
+        SELECT EXISTS(
+            SELECT 1 FROM process_category
+            WHERE deleted = 0
+              AND (JSON_CONTAINS(department_ids, CAST(#{departmentId} AS JSON)) OR JSON_CONTAINS(department_ids, JSON_QUOTE(CAST(#{departmentId} AS CHAR))))
+        )
+    </select>
+
+    <select id="existsByItemId" resultType="boolean">
+        SELECT EXISTS(
+            SELECT 1 FROM process_category
+            WHERE deleted = 0
+              AND (JSON_CONTAINS(item_ids, CAST(#{itemId} AS JSON)) OR JSON_CONTAINS(item_ids, JSON_QUOTE(CAST(#{itemId} AS CHAR))))
+        )
+    </select>
+
+    <select id="existsByItemCategoryId" resultType="boolean">
+        SELECT EXISTS(
+            SELECT 1 FROM process_category
+            WHERE deleted = 0
+              AND (JSON_CONTAINS(item_category_ids, CAST(#{itemCategoryId} AS JSON)) OR JSON_CONTAINS(item_category_ids, JSON_QUOTE(CAST(#{itemCategoryId} AS CHAR))))
+        )
+    </select>
+
+    <update id="updateSortOrder">
+        UPDATE process_category
+        SET sort_order = #{sortOrder},
+            version = version + 1,
+            update_by = #{updateBy},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND deleted = 0
+          AND version = #{expectedVersion}
+    </update>
+
+    <update id="updateParentAndSortOrder">
+        UPDATE process_category
+        SET parent_id = #{parentId},
+            sort_order = #{sortOrder},
+            version = version + 1,
+            update_by = #{updateBy},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND deleted = 0
+          AND version = #{expectedVersion}
+    </update>
+
+    <update id="softDeleteByIdAndVersion">
+        UPDATE process_category
+        SET deleted = 1,
+            version = version + 1,
+            update_by = #{updateBy},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND deleted = 0
+          AND version = #{expectedVersion}
+    </update>
+
+</mapper>

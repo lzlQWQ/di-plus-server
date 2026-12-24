@@ -26,6 +26,31 @@ import com.diluxue.diplus.boot.module.business.customer.domain.vo.CustomerArchiv
 import com.diluxue.diplus.boot.module.business.customer.domain.vo.CustomerExcelVO;
 import com.diluxue.diplus.boot.module.business.customer.domain.vo.CustomerLogVO;
 import com.diluxue.diplus.boot.module.business.customer.domain.vo.CustomerTranslationExcelVO;
+import com.diluxue.diplus.boot.module.business.process.category.domain.dto.ProcessCategoryAddDTO;
+import com.diluxue.diplus.boot.module.business.process.category.domain.dto.ProcessCategoryUpdateDTO;
+import com.diluxue.diplus.boot.module.business.process.category.domain.vo.ProcessCategoryLogVO;
+import com.diluxue.diplus.boot.module.business.process.category.domain.vo.ProcessCategoryVO;
+import com.diluxue.diplus.boot.module.business.process.group.domain.dto.ProcessGroupAddDTO;
+import com.diluxue.diplus.boot.module.business.process.group.domain.dto.ProcessGroupUpdateDTO;
+import com.diluxue.diplus.boot.module.business.process.group.domain.vo.ProcessGroupExcelVO;
+import com.diluxue.diplus.boot.module.business.process.group.domain.vo.ProcessGroupLogVO;
+import com.diluxue.diplus.boot.module.business.process.group.domain.vo.ProcessGroupVO;
+import com.diluxue.diplus.boot.module.business.process.operation.domain.dto.ProcessOperationAddDTO;
+import com.diluxue.diplus.boot.module.business.process.operation.domain.dto.ProcessOperationUpdateDTO;
+import com.diluxue.diplus.boot.module.business.process.operation.domain.vo.ProcessOperationExcelVO;
+import com.diluxue.diplus.boot.module.business.process.operation.domain.vo.ProcessOperationLogVO;
+import com.diluxue.diplus.boot.module.business.process.operation.domain.vo.ProcessOperationPartItemVO;
+import com.diluxue.diplus.boot.module.business.process.operation.domain.vo.ProcessOperationVO;
+import com.diluxue.diplus.boot.module.business.process.outsource.domain.dto.ProcessOutsourceAddDTO;
+import com.diluxue.diplus.boot.module.business.process.outsource.domain.dto.ProcessOutsourceUpdateDTO;
+import com.diluxue.diplus.boot.module.business.process.outsource.domain.vo.ProcessOutsourceExcelVO;
+import com.diluxue.diplus.boot.module.business.process.outsource.domain.vo.ProcessOutsourceLogVO;
+import com.diluxue.diplus.boot.module.business.process.outsource.domain.vo.ProcessOutsourceVO;
+import com.diluxue.diplus.boot.module.business.process.part.domain.dto.ProcessPartAddDTO;
+import com.diluxue.diplus.boot.module.business.process.part.domain.dto.ProcessPartUpdateDTO;
+import com.diluxue.diplus.boot.module.business.process.part.domain.vo.ProcessPartExcelVO;
+import com.diluxue.diplus.boot.module.business.process.part.domain.vo.ProcessPartLogVO;
+import com.diluxue.diplus.boot.module.business.process.part.domain.vo.ProcessPartVO;
 import com.diluxue.diplus.boot.module.business.material.category.domain.dto.MaterialCategoryAddDTO;
 import com.diluxue.diplus.boot.module.business.basic.currency.domain.dto.BasicCurrencyAddDTO;
 import com.diluxue.diplus.boot.module.business.basic.country.domain.dto.BasicCountryAddDTO;
@@ -383,7 +408,34 @@ public class MvcConfig implements WebMvcConfigurer {
                 CustomerArchiveUpdateDTO.class,
                 CustomerExcelVO.class,
                 CustomerTranslationExcelVO.class,
-                CustomerLogVO.class
+                CustomerLogVO.class,
+                // 工序档案领域：工序组、工序分类、工序主档与部位档案全部受控模型（20 个受控模型）
+                ProcessGroupVO.class,
+                ProcessGroupAddDTO.class,
+                ProcessGroupUpdateDTO.class,
+                ProcessGroupExcelVO.class,
+                ProcessGroupLogVO.class,
+                ProcessCategoryVO.class,
+                ProcessCategoryAddDTO.class,
+                ProcessCategoryUpdateDTO.class,
+                ProcessCategoryLogVO.class,
+                ProcessOperationVO.class,
+                ProcessOperationPartItemVO.class,
+                ProcessOperationAddDTO.class,
+                ProcessOperationUpdateDTO.class,
+                ProcessOperationExcelVO.class,
+                ProcessOperationLogVO.class,
+                ProcessPartVO.class,
+                ProcessPartAddDTO.class,
+                ProcessPartUpdateDTO.class,
+                ProcessPartExcelVO.class,
+                ProcessPartLogVO.class,
+                // 外发工序主视图、新增/编辑输入、全量导出及受控变更日志视图（5 个受控模型）
+                ProcessOutsourceVO.class,
+                ProcessOutsourceAddDTO.class,
+                ProcessOutsourceUpdateDTO.class,
+                ProcessOutsourceExcelVO.class,
+                ProcessOutsourceLogVO.class
         );
         // 同步绑定静态默认注册表，使静态导出入口与主 JSON 配置复用同一份只读映射。
         FieldAccess.setDefault(access);

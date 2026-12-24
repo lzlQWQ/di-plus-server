@@ -7,6 +7,7 @@ import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.util.BeanUtil;
+import com.diluxue.diplus.boot.module.business.process.category.dao.ProcessCategoryDao;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.department.dao.DepartmentDao;
@@ -53,6 +54,9 @@ public class DepartmentServiceImpl extends ServiceImpl<DepartmentDao, Department
     @Resource
     @Lazy
     private DataScopeResolver dataScopeResolver;
+
+    @Resource
+    private ProcessCategoryDao processCategoryDao;
 
     /**
      * 查询部门管理树，部门列表不变，负责人姓名按员工数据范围在左连接条件中过滤。
@@ -216,6 +220,10 @@ public class DepartmentServiceImpl extends ServiceImpl<DepartmentDao, Department
         }
         if (super.baseMapper.countUsersByDepartmentId(id) > 0) {
             throw new BusinessException(UserErrorCode.PARAM_ERROR, "该部门下存在关联用户，无法删除");
+        }
+        // 反向删除保护：存在未删除工序分类关联当前部门时禁止删除
+        if (processCategoryDao != null && processCategoryDao.existsByDepartmentId(id)) {
+            throw new BusinessException(UserErrorCode.PARAM_ERROR, "该部门已被工序分类引用，无法删除");
         }
         super.baseMapper.deleteById(id);
     }

@@ -17,7 +17,9 @@ import com.diluxue.diplus.base.common.enumeration.UserTypeEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.json.serializer.LongJsonSerializer;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.permission.FieldRequestAdvice;
+import com.diluxue.diplus.base.common.permission.FieldResource;
 import com.diluxue.diplus.base.common.util.ExcelUtil;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.module.support.dict.dao.DictDao;
@@ -66,6 +68,10 @@ import com.diluxue.diplus.boot.module.business.partner.factory.service.PartnerFa
 import com.diluxue.diplus.boot.module.business.partner.factory.service.PartnerFactoryService;
 import com.diluxue.diplus.boot.module.business.partner.factory.service.PartnerFactoryTypeService;
 import com.diluxue.diplus.boot.module.business.partner.factory.service.impl.PartnerFactoryServiceImpl;
+import com.diluxue.diplus.boot.module.business.process.constant.ProcessEnums;
+import com.diluxue.diplus.boot.module.business.process.outsource.dao.ProcessOutsourceDao;
+import com.diluxue.diplus.boot.module.business.process.outsource.domain.entity.ProcessOutsourceEntity;
+import com.diluxue.diplus.boot.module.business.process.outsource.domain.vo.ProcessOutsourceVO;
 import com.diluxue.diplus.boot.module.system.role.dao.RoleDao;
 import com.diluxue.diplus.boot.module.system.user.dao.UserDao;
 import com.diluxue.diplus.boot.module.system.user.domain.vo.UserVO;
@@ -229,6 +235,9 @@ class PartnerFactoryTest {
     /** 模拟客户档案跨模块服务。 */
     private CustomerArchiveService customerArchiveService;
 
+    /** 模拟外发工序 DAO，用于 B06 加工厂外发工序有序多选读写与权限测试。 */
+    private ProcessOutsourceDao processOutsourceDao;
+
     /** 真实构造的加工厂与生产线字段权限注册表。 */
     private FieldAccess fieldAccess;
 
@@ -252,6 +261,7 @@ class PartnerFactoryTest {
         TableInfoHelper.initTableInfo(assistant, PartnerCategoryEntity.class);
         TableInfoHelper.initTableInfo(assistant, DictEntity.class);
         TableInfoHelper.initTableInfo(assistant, DictDataEntity.class);
+        TableInfoHelper.initTableInfo(assistant, ProcessOutsourceEntity.class);
 
         validatorFactory = Validation.buildDefaultValidatorFactory();
         validator = validatorFactory.getValidator();
@@ -292,6 +302,7 @@ class PartnerFactoryTest {
         fileDao = mock(FileDao.class);
         userDao = mock(UserDao.class);
         customerArchiveService = mock(CustomerArchiveService.class);
+        processOutsourceDao = mock(ProcessOutsourceDao.class);
         // Mockito 对装箱 Long 默认返回 0L 而非 null，显式对齐未命中同码同名客户时返回 null 的真实契约
         when(customerArchiveService.findActiveIdByCodeAndName(anyString(), anyString())).thenReturn(null);
         when(customerArchiveService.findActiveIdByCodeAndNameCurrentRead(anyString(), anyString())).thenReturn(null);
@@ -299,6 +310,9 @@ class PartnerFactoryTest {
         fieldAccess = new FieldAccess(
                 UserVO.class,
                 CustomerArchiveVO.class,
+                StubProcessGroupVO.class,
+                StubProcessOperationVO.class,
+                ProcessOutsourceVO.class,
                 PartnerFactoryVO.class,
                 PartnerFactoryAddDTO.class,
                 PartnerFactoryUpdateDTO.class,
@@ -322,6 +336,7 @@ class PartnerFactoryTest {
                 fileDao,
                 fieldAccess,
                 customerArchiveService,
+                processOutsourceDao,
                 org.mockito.Mockito.mock(com.diluxue.diplus.boot.module.system.user.service.UserService.class));
         ReflectionTestUtils.setField(factoryService, "basicReferences", org.mockito.Mockito.mock(PartnerBasicReferences.class));
         ReflectionTestUtils.setField(factoryService, "baseMapper", partnerFactoryDao);
@@ -1059,6 +1074,7 @@ class PartnerFactoryTest {
         query.setCategorySubtreeIds(List.of(CATEGORY_ID_1));
         query.setIsGroupSchedule(1);
         query.setStatus(1);
+        query.setProcessId(3933058779095909001L);
 
         BoundSql querySql = config.getMappedStatement(PartnerFactoryDao.class.getName() + ".queryPage")
                 .getBoundSql(Map.of("query", query));
@@ -1066,6 +1082,8 @@ class PartnerFactoryTest {
         assertTrue(normalizedQuery.contains("a.archive_type = 2"));
         assertTrue(normalizedQuery.contains("a.deleted = 0"));
         assertTrue(normalizedQuery.contains("f.deleted = 0"));
+        assertTrue(normalizedQuery.contains("f.process_ids"));
+        assertTrue(normalizedQuery.contains("JSON_CONTAINS(f.process_ids"));
         assertTrue(normalizedQuery.contains("EXISTS ( SELECT 1 FROM partner_factory_type pft WHERE pft.factory_id = a.id AND pft.type_id = ? AND pft.deleted = 0 )"));
         assertTrue(normalizedQuery.contains("EXISTS ( SELECT 1 FROM partner_archive_category pac WHERE pac.archive_id = a.id AND pac.deleted = 0 AND pac.category_id IN"));
         assertTrue(normalizedQuery.contains("f.is_group_schedule = ?"));
@@ -1128,6 +1146,15 @@ class PartnerFactoryTest {
         assertTrue(normalizedDelLine.contains("version = version + 1"));
         assertTrue(normalizedDelLine.contains("AND factory_id = ?"));
         assertTrue(normalizedDelLine.contains("AND version = ?"));
+
+        BoundSql refByProcessSql = config.getMappedStatement(PartnerFactoryDao.class.getName()
+                + ".selectReferencingFactoryNamesByProcessId")
+                .getBoundSql(Map.of("processId", 3933058779095909001L, "limit", 5));
+        String normalizedRefByProcess = normalizeSql(refByProcessSql.getSql());
+        assertTrue(normalizedRefByProcess.contains("a.archive_type = 2"));
+        assertTrue(normalizedRefByProcess.contains("a.deleted = 0"));
+        assertTrue(normalizedRefByProcess.contains("f.deleted = 0"));
+        assertTrue(normalizedRefByProcess.contains("JSON_CONTAINS(f.process_ids"));
     }
 
     /**
@@ -2225,5 +2252,150 @@ class PartnerFactoryTest {
         public Boolean getAdministratorFlag() {
             return administratorFlag;
         }
+    }
+
+    /**
+     * 验证 B06 加工厂档案外发工序有序去重保存、历史停用回显与保留、跨模块查询权门禁及按 processId 筛选。
+     *
+     * <p>执行流程：步骤一 -> 新建加工厂传入乱序重复启用外发工序验证按首次选择顺序去重落库，新选停用项被拒绝 ->
+     * 步骤二 -> 查询列表验证具备完整权限时按原序返回名称并给停用项追加“（已停用）”，无外发工序查询权时隐藏并拒绝按 processId 筛选 ->
+     * 步骤三 -> 编辑加工厂其他字段省略 processIds 时保留历史停用项且无需外发工序查询权；无查询权显式提交空集合或非空列表直接抛 30005。</p>
+     */
+    @Test
+    void b06OutsourceProcessOrderRetentionPermissionAndExportContract() {
+        long opEnabled1 = 4933058779095901001L;
+        long opEnabled2 = 4933058779095901002L;
+        long opDisabled = 4933058779095901003L;
+
+        ProcessOutsourceEntity e1 = new ProcessOutsourceEntity();
+        e1.setId(opEnabled1);
+        e1.setCode("001");
+        e1.setName("烫画加工");
+        e1.setStatus(ProcessEnums.EnableStatus.ENABLED.getValue());
+        ProcessOutsourceEntity e2 = new ProcessOutsourceEntity();
+        e2.setId(opEnabled2);
+        e2.setCode("002");
+        e2.setName("激光裁剪");
+        e2.setStatus(ProcessEnums.EnableStatus.ENABLED.getValue());
+        ProcessOutsourceEntity e3 = new ProcessOutsourceEntity();
+        e3.setId(opDisabled);
+        e3.setCode("cost-01");
+        e3.setName("旧绣花加工");
+        e3.setStatus(ProcessEnums.EnableStatus.DISABLED.getValue());
+
+        // 1. 新建有序去重保存，新选已停用外发工序直接拒绝
+        PartnerFactoryAddDTO createDto = buildValidCreateDTO();
+        createDto.setProcessIds(List.of(opEnabled2, opEnabled1, opEnabled2));
+        when(processOutsourceDao.selectList(any())).thenReturn(List.of(e1, e2));
+        when(partnerArchiveService.generateCode(PartnerArchiveEnum.FACTORY)).thenReturn("PF2612240001");
+        when(partnerArchiveService.lockIdentityRange(PartnerArchiveEnum.FACTORY)).thenReturn(List.of());
+        when(partnerFactoryTypeService.lockAndValidateTypeIds(any())).thenReturn(List.of());
+        when(partnerArchiveService.create(any(PartnerArchiveEntity.class), any())).thenReturn(FACTORY_ID_1);
+        when(partnerFactoryDao.insert(any(PartnerFactoryEntity.class))).thenReturn(1);
+
+        factoryService.create(createDto);
+        ArgumentCaptor<PartnerFactoryEntity> extCaptor = ArgumentCaptor.forClass(PartnerFactoryEntity.class);
+        verify(partnerFactoryDao).insert(extCaptor.capture());
+        assertEquals(List.of(opEnabled2, opEnabled1), extCaptor.getValue().getProcessIds());
+
+        PartnerFactoryAddDTO createDisabledDto = buildValidCreateDTO();
+        createDisabledDto.setProcessIds(List.of(opDisabled));
+        when(processOutsourceDao.selectList(any())).thenReturn(List.of(e3));
+        BusinessException disabledAddEx = assertThrows(BusinessException.class,
+                () -> factoryService.create(createDisabledDto));
+        assertEquals(UserErrorCode.PARAM_ERROR, disabledAddEx.getErrorCode());
+
+        // 2. 列表回显有序名称与停用标注；无外发工序查询权隐藏且拒绝按 processId 筛选
+        PartnerFactoryVO pageVo = new PartnerFactoryVO();
+        pageVo.setId(FACTORY_ID_1);
+        pageVo.setCode("PF2612240001");
+        pageVo.setName("顺德厂");
+        pageVo.setProcessIds(List.of(opDisabled, opEnabled1));
+        when(partnerFactoryDao.queryPage(any(Page.class), any(PartnerFactoryQueryDTO.class)))
+                .thenReturn(List.of(pageVo));
+        when(processOutsourceDao.selectList(any())).thenReturn(List.of(e1, e3));
+        setCurrentUser(OPERATOR_ID, false,
+                List.of("partner:factory:query", ProcessEnums.PERM_OUTSOURCE_QUERY),
+                List.of(
+                        grant("partnerFactory", "processIds", true, false),
+                        grant(ProcessEnums.RESOURCE_PROCESS_OUTSOURCE, "name", true, false)
+                ));
+        PartnerFactoryQueryDTO pageQuery = new PartnerFactoryQueryDTO();
+        pageQuery.setPageNum(1L);
+        pageQuery.setPageSize(10L);
+        pageQuery.setProcessId(opEnabled1);
+        PageResult<PartnerFactoryVO> withPermResult = factoryService.queryPage(pageQuery);
+        assertEquals(List.of(opDisabled, opEnabled1), withPermResult.getList().get(0).getProcessIds());
+        assertEquals(List.of("旧绣花加工（已停用）", "烫画加工"), withPermResult.getList().get(0).getProcessNames());
+
+        // 无外发工序查询权：筛选 processId 直接报 30005；无筛选分页隐藏 processIds/processNames
+        setCurrentUser(OPERATOR_ID, false, List.of("partner:factory:query"), List.of(
+                grant("partnerFactory", "processIds", true, true)
+        ));
+        BusinessException noFilterPermEx = assertThrows(BusinessException.class, () -> factoryService.queryPage(pageQuery));
+        assertEquals(UserErrorCode.NO_PERMISSION, noFilterPermEx.getErrorCode());
+
+        PartnerFactoryVO pageVoNoPerm = new PartnerFactoryVO();
+        pageVoNoPerm.setId(FACTORY_ID_1);
+        pageVoNoPerm.setProcessIds(List.of(opDisabled, opEnabled1));
+        when(partnerFactoryDao.queryPage(any(Page.class), any(PartnerFactoryQueryDTO.class)))
+                .thenReturn(List.of(pageVoNoPerm));
+        PartnerFactoryQueryDTO plainQuery = new PartnerFactoryQueryDTO();
+        plainQuery.setPageNum(1L);
+        plainQuery.setPageSize(10L);
+        PageResult<PartnerFactoryVO> noPermResult = factoryService.queryPage(plainQuery);
+        assertNull(noPermResult.getList().get(0).getProcessIds());
+        assertNull(noPermResult.getList().get(0).getProcessNames());
+
+        // 3. 无外发工序查询权时：编辑其他字段省略 processIds 保留历史停用项；显式提交 [] 直接抛 30005
+        setCurrentUser(OPERATOR_ID, false, List.of("partner:factory:update"), List.of(
+                grant("partnerFactory", "remark", true, true),
+                grant("partnerFactory", "processIds", true, true)
+        ));
+        PartnerArchiveEntity beforeArchive = buildArchive(FACTORY_ID_1, "PF2612240001", "顺德厂", 1, 1);
+        PartnerFactoryEntity beforeExt = buildExtension(FACTORY_ID_1, 2, 1);
+        beforeExt.setProcessIds(List.of(opDisabled, opEnabled1));
+        when(partnerArchiveService.lock(PartnerArchiveEnum.FACTORY, FACTORY_ID_1, 1)).thenReturn(beforeArchive);
+        when(partnerFactoryDao.lockExtension(FACTORY_ID_1)).thenReturn(beforeExt);
+        when(partnerArchiveService.queryCategoryIds(FACTORY_ID_1)).thenReturn(List.of());
+        when(partnerFactoryTypeDao.selectList(any())).thenReturn(List.of());
+
+        PartnerFactoryUpdateDTO omitProcessUpdate = new PartnerFactoryUpdateDTO();
+        omitProcessUpdate.setId(FACTORY_ID_1);
+        omitProcessUpdate.setVersion(1);
+        omitProcessUpdate.setExtensionVersion(1);
+        omitProcessUpdate.setRemark("仅改备注");
+        RequestUtil.recordSubmittedProperties(omitProcessUpdate, Set.of("id", "version", "extensionVersion", "remark"));
+        factoryService.update(omitProcessUpdate);
+        verify(partnerFactoryDao, never()).update(any(PartnerFactoryEntity.class), any());
+
+        PartnerFactoryUpdateDTO explicitClearWithoutPerm = new PartnerFactoryUpdateDTO();
+        explicitClearWithoutPerm.setId(FACTORY_ID_1);
+        explicitClearWithoutPerm.setVersion(1);
+        explicitClearWithoutPerm.setExtensionVersion(1);
+        explicitClearWithoutPerm.setProcessIds(List.of());
+        RequestUtil.recordSubmittedProperties(explicitClearWithoutPerm,
+                Set.of("id", "version", "extensionVersion", "processIds"));
+        BusinessException clearNoPermEx = assertThrows(BusinessException.class,
+                () -> factoryService.update(explicitClearWithoutPerm));
+        assertEquals(UserErrorCode.NO_PERMISSION, clearNoPermEx.getErrorCode());
+    }
+
+    /** 仅供单元测试隔离注册 processGroup.name 的极简桩模型。 */
+    @FieldResource(value = ProcessEnums.RESOURCE_PROCESS_GROUP, name = "工序组档案", purpose = FieldResource.Purpose.OUTPUT)
+    private static final class StubProcessGroupVO {
+
+        /** 工序组名称。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "名称", editable = true, order = 1)
+        private String name;
+    }
+
+    /** 仅供单元测试隔离注册 processOperation.name 的极简桩模型。 */
+    @FieldResource(value = ProcessEnums.RESOURCE_PROCESS_OPERATION, name = "工序档案", purpose = FieldResource.Purpose.OUTPUT)
+    private static final class StubProcessOperationVO {
+
+        /** 工序名称。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "名称", editable = true, order = 1)
+        private String name;
     }
 }

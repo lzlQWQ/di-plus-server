@@ -1,0 +1,133 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- 部位档案树查询、悲观锁、同级调序、同类型防环移动、启停与删除引用校验 SQL 映射 -->
+<mapper namespace="com.diluxue.diplus.boot.module.business.process.part.dao.ProcessPartDao">
+
+    <sql id="partColumns">
+        id, part_type, parent_id, code, auto_code, short_code, name,
+        name_en, name_tw, name_vi, name_ja, default_operation_id,
+        is_accessory_bom_part, part_identification, sort_order, status,
+        remark, version, deleted, create_by, create_time, update_by, update_time
+    </sql>
+
+    <select id="selectTreeList" resultType="com.diluxue.diplus.boot.module.business.process.part.domain.entity.ProcessPartEntity">
+        SELECT <include refid="partColumns"/>
+        FROM process_part
+        WHERE deleted = 0
+          AND part_type = #{partType}
+        ORDER BY sort_order ASC, create_time DESC, id DESC
+    </select>
+
+    <select id="selectForUpdate" resultType="com.diluxue.diplus.boot.module.business.process.part.domain.entity.ProcessPartEntity">
+        SELECT <include refid="partColumns"/>
+        FROM process_part
+        WHERE id = #{id} AND deleted = 0
+        FOR UPDATE
+    </select>
+
+    <select id="selectByIdsForUpdate" resultType="com.diluxue.diplus.boot.module.business.process.part.domain.entity.ProcessPartEntity">
+        SELECT <include refid="partColumns"/>
+        FROM process_part
+        WHERE deleted = 0
+          AND id IN
+          <foreach collection="ids" item="itemId" open="(" separator="," close=")">
+              #{itemId}
+          </foreach>
+        ORDER BY id ASC
+        FOR UPDATE
+    </select>
+
+    <select id="selectAllByTypeForUpdate" resultType="com.diluxue.diplus.boot.module.business.process.part.domain.entity.ProcessPartEntity">
+        SELECT id, part_type, parent_id, code, name, sort_order, status, version, create_time
+        FROM process_part
+        WHERE deleted = 0 AND part_type = #{partType}
+        ORDER BY id ASC
+        FOR UPDATE
+    </select>
+
+    <select id="selectSiblingsForUpdate" resultType="com.diluxue.diplus.boot.module.business.process.part.domain.entity.ProcessPartEntity">
+        SELECT id, part_type, parent_id, code, name, sort_order, version, create_time
+        FROM process_part
+        WHERE deleted = 0
+          AND part_type = #{partType}
+          AND parent_id = #{parentId}
+        ORDER BY sort_order ASC, create_time DESC, id DESC
+        FOR UPDATE
+    </select>
+
+    <select id="selectMaxSortOrder" resultType="java.lang.Integer">
+        SELECT MAX(sort_order)
+        FROM process_part
+        WHERE deleted = 0
+          AND part_type = #{partType}
+          AND parent_id = #{parentId}
+    </select>
+
+    <select id="existsChildExcludingBatch" resultType="boolean">
+        SELECT EXISTS(
+            SELECT 1 FROM process_part
+            WHERE deleted = 0
+              AND parent_id = #{parentId}
+              <if test="excludeIds != null and !excludeIds.isEmpty()">
+                  AND id NOT IN
+                  <foreach collection="excludeIds" item="exId" open="(" separator="," close=")">
+                      #{exId}
+                  </foreach>
+              </if>
+        )
+    </select>
+
+    <select id="existsOperationPartRef" resultType="boolean">
+        SELECT EXISTS(
+            SELECT 1 FROM process_operation_part
+            WHERE deleted = 0 AND part_id = #{partId}
+        )
+    </select>
+
+    <update id="updateStatusByIdAndVersion">
+        UPDATE process_part
+        SET status = #{targetStatus},
+            version = version + 1,
+            update_by = #{updateBy},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND deleted = 0
+          AND status = #{expectedStatus}
+          AND version = #{expectedVersion}
+    </update>
+
+    <update id="updateSortOrder">
+        UPDATE process_part
+        SET sort_order = #{sortOrder},
+            version = version + 1,
+            update_by = #{updateBy},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND deleted = 0
+          AND version = #{expectedVersion}
+    </update>
+
+    <update id="updateParentAndSortOrder">
+        UPDATE process_part
+        SET parent_id = #{parentId},
+            sort_order = #{sortOrder},
+            version = version + 1,
+            update_by = #{updateBy},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND deleted = 0
+          AND version = #{expectedVersion}
+    </update>
+
+    <update id="softDeleteByIdAndVersion">
+        UPDATE process_part
+        SET deleted = 1,
+            version = version + 1,
+            update_by = #{updateBy},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND deleted = 0
+          AND version = #{expectedVersion}
+    </update>
+
+</mapper>

@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.product.item.service.impl;
 
+import com.diluxue.diplus.boot.module.business.process.category.dao.ProcessCategoryDao;
 import com.diluxue.diplus.boot.module.business.customer.constant.CustomerStatusEnum;
 import com.diluxue.diplus.boot.module.business.customer.domain.entity.CustomerArchiveEntity;
 import com.diluxue.diplus.boot.module.business.customer.service.CustomerArchiveService;
@@ -126,6 +127,9 @@ import org.springframework.transaction.annotation.Transactional;
 public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductItemEntity> implements ProductItemService {
     @Resource
     private UserService auditUsers;
+
+    @Resource
+    private ProcessCategoryDao processCategoryDao;
 
 
     /** 主档、子表关系和专用动作共用的权限资源。 */
@@ -1145,6 +1149,9 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         check(!partDao.exists(Wrappers.lambdaQuery(ProductSetPartEntity.class)
                 .eq(ProductSetPartEntity::getSetItemId, item.getId()).or().eq(ProductSetPartEntity::getChildItemId, item.getId())),
                 "请先移除套装组成或取消套装引用");
+        // 反向删除保护：存在未删除工序分类关联当前款号时禁止删除
+        check(processCategoryDao == null || !processCategoryDao.existsByItemId(item.getId()),
+                "款号已被工序分类引用，无法删除");
         for (var row : super.baseMapper.readColors(item.getId(), false, scope())) {
             setColorsDeleted(row, true);
         }

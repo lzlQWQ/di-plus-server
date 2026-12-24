@@ -62,8 +62,19 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
     /** 款号档案。 */
     PRODUCT_ITEM(DataChangeLogBusinessTypeEnum.PRODUCT_ITEM_VALUE, "款号档案"),
     /** 面辅料档案。 */
+    MATERIAL_ITEM(DataChangeLogBusinessTypeEnum.MATERIAL_ITEM_VALUE, "面辅料档案"),
+    /** 采购与生产单据。 */
     TRADE_ORDER(DataChangeLogBusinessTypeEnum.TRADE_ORDER_VALUE, "采购与生产单据"),
-    MATERIAL_ITEM(DataChangeLogBusinessTypeEnum.MATERIAL_ITEM_VALUE, "面辅料档案");
+    /** 工序组档案审计。 */
+    PROCESS_GROUP(DataChangeLogBusinessTypeEnum.PROCESS_GROUP_VALUE, "工序组档案"),
+    /** 工序分类审计。 */
+    PROCESS_CATEGORY(DataChangeLogBusinessTypeEnum.PROCESS_CATEGORY_VALUE, "工序分类"),
+    /** 工序档案审计。 */
+    PROCESS_OPERATION(DataChangeLogBusinessTypeEnum.PROCESS_OPERATION_VALUE, "工序档案"),
+    /** 部位档案审计。 */
+    PROCESS_PART(DataChangeLogBusinessTypeEnum.PROCESS_PART_VALUE, "部位档案"),
+    /** 外发工序审计。 */
+    PROCESS_OUTSOURCE(DataChangeLogBusinessTypeEnum.PROCESS_OUTSOURCE_VALUE, "外发工序");
 
     /**
      * 用户个人资料审计编译期编码。
@@ -99,7 +110,6 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
     public static final int PRODUCT_ITEM_VALUE = 101;
 
     /** 面辅料档案审计稳定编码。 */
-    public static final int TRADE_ORDER_VALUE = 401;
     public static final int MATERIAL_ITEM_VALUE = 201;
 
     /** 币种档案审计稳定编码。 */
@@ -116,6 +126,18 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
     public static final int BASIC_DELIVERY_COMPANY_VALUE = 307;
     public static final int PARTNER_SUPPLIER_ADDRESS_VALUE = 308;
     public static final int BASIC_COMPANY_VALUE = 303;
+    /** 采购与生产单据审计稳定编码。 */
+    public static final int TRADE_ORDER_VALUE = 401;
+    /** 工序组档案审计稳定编码。 */
+    public static final int PROCESS_GROUP_VALUE = 406;
+    /** 工序分类审计稳定编码。 */
+    public static final int PROCESS_CATEGORY_VALUE = 402;
+    /** 工序档案审计稳定编码。 */
+    public static final int PROCESS_OPERATION_VALUE = 403;
+    /** 部位档案审计稳定编码。 */
+    public static final int PROCESS_PART_VALUE = 404;
+    /** 外发工序审计稳定编码。 */
+    public static final int PROCESS_OUTSOURCE_VALUE = 405;
     /** 审计业务类型编码。 */
     private final Integer value;
 

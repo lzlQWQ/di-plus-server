@@ -398,7 +398,7 @@ public class DataChangeLogServiceImpl extends ServiceImpl<DataChangeLogDao, Data
     }
 
     /**
-     * 查询单条数据变更日志详情，隔离受业务权限保护的往来单位与客户档案日志。
+     * 查询单条数据变更日志详情，隔离受业务权限保护的往来单位、客户档案、采购与生产单据及工序领域日志。
      *
      * 执行流程：步骤一 -> 按主键读取日志实体并检查存在性与业务隔离边界 ->
      * 步骤二 -> 转换为视图对象 -> 步骤三 -> 根据 includeRaw 控制清空或二次脱敏原始快照后返回。
@@ -411,12 +411,17 @@ public class DataChangeLogServiceImpl extends ServiceImpl<DataChangeLogDao, Data
     public DataChangeLogVO queryDetail(Long id, boolean includeRaw) {
         // 按主键读取数据变更日志原始记录，用于存在性与业务隔离核验
         DataChangeLogEntity entity = super.baseMapper.selectById(id);
-        // 往来单位与客户档案日志受身份与字段权限隔离，禁止通过通用日志详情入口读取
+        // 往来单位、客户档案、采购与生产单据及工序领域日志受身份与字段权限隔离，禁止通过通用日志详情入口读取
         boolean isolatedBusinessLog = entity != null
                 && (DataChangeLogBusinessTypeEnum.TRADE_ORDER.equalsValue(entity.getBusinessType())
                 || DataChangeLogBusinessTypeEnum.PARTNER_FACTORY.equalsValue(entity.getBusinessType())
                 || DataChangeLogBusinessTypeEnum.PARTNER_SUPPLIER.equalsValue(entity.getBusinessType())
-                || DataChangeLogBusinessTypeEnum.CUSTOMER_ARCHIVE.equalsValue(entity.getBusinessType()));
+                || DataChangeLogBusinessTypeEnum.CUSTOMER_ARCHIVE.equalsValue(entity.getBusinessType())
+                || DataChangeLogBusinessTypeEnum.PROCESS_GROUP.equalsValue(entity.getBusinessType())
+                || DataChangeLogBusinessTypeEnum.PROCESS_CATEGORY.equalsValue(entity.getBusinessType())
+                || DataChangeLogBusinessTypeEnum.PROCESS_OPERATION.equalsValue(entity.getBusinessType())
+                || DataChangeLogBusinessTypeEnum.PROCESS_PART.equalsValue(entity.getBusinessType())
+                || DataChangeLogBusinessTypeEnum.PROCESS_OUTSOURCE.equalsValue(entity.getBusinessType()));
         if (entity == null || isolatedBusinessLog || DataChangeLogQueryDTO.excludedBasicTypes().contains(entity.getBusinessType())) {
             // 不区分不存在与受隔离日志，避免通过错误码探测档案日志存在性
             BusinessException exception = new BusinessException(UserErrorCode.DATA_NOT_EXIST);

@@ -1,0 +1,512 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- 工序档案同源分页、导出、悲观锁、状态流转、引用核验与部位关系维护 SQL 映射 -->
+<mapper namespace="com.diluxue.diplus.boot.module.business.process.operation.dao.ProcessOperationDao">
+
+    <!-- 工序档案视图公共投影列 -->
+    <sql id="operationViewColumns">
+        o.id,
+        o.version,
+        o.category_id,
+        o.group_id,
+        o.code,
+        o.auto_code,
+        o.name,
+        o.name_en,
+        o.name_tw,
+        o.name_vi,
+        o.name_ja,
+        o.operation_mark,
+        o.benchmark_price,
+        o.operation_price,
+        o.price,
+        o.dozen_price,
+        o.work_hours,
+        o.input_price_type,
+        o.craft,
+        o.craft_en,
+        o.process_desc,
+        o.pre_operation_id,
+        o.send_type,
+        o.group_completion,
+        o.qty_source,
+        o.seam_allowance,
+        o.using_needle,
+        o.needle_count,
+        o.upper_bottom_thread,
+        o.is_group_last,
+        o.is_inspect,
+        o.is_whole_bed_complete,
+        o.is_whole_order_complete,
+        o.is_cut,
+        o.is_key_operation,
+        o.is_final_operation,
+        o.is_offline,
+        o.is_matching_cut,
+        o.is_default_operation,
+        o.is_knitting,
+        o.is_big_package,
+        o.is_online,
+        o.is_edit_price,
+        o.is_gst_issued,
+        o.has_video,
+        o.is_special,
+        o.is_generate_fabric_out,
+        o.sort_order,
+        o.status,
+        o.check_state,
+        o.check_by,
+        o.check_time,
+        o.remark,
+        o.create_by,
+        o.create_time,
+        o.update_by,
+        o.update_time
+    </sql>
+
+    <!-- 工序档案通用筛选与静态表头筛选条件 -->
+    <sql id="operationQueryWhere">
+        WHERE o.deleted = 0
+        <if test="categoryIds != null and !categoryIds.isEmpty()">
+            AND o.category_id IN
+            <foreach collection="categoryIds" item="catId" open="(" separator="," close=")">
+                #{catId}
+            </foreach>
+        </if>
+        <if test="query != null">
+            <if test="query.groupIds != null and !query.groupIds.isEmpty()">
+                AND o.group_id IN
+                <foreach collection="query.groupIds" item="grpId" open="(" separator="," close=")">
+                    #{grpId}
+                </foreach>
+            </if>
+            <if test="query.partId != null">
+                AND EXISTS (
+                    SELECT 1 FROM process_operation_part pop
+                    WHERE pop.deleted = 0
+                      AND pop.operation_id = o.id
+                      AND pop.part_id = #{query.partId}
+                )
+            </if>
+            <if test="query.keyword != null and query.keyword != ''">
+                AND (
+                    o.code LIKE CONCAT('%', #{query.keyword}, '%') ESCAPE '\\'
+                    OR o.name LIKE CONCAT('%', #{query.keyword}, '%') ESCAPE '\\'
+                    OR o.operation_mark LIKE CONCAT('%', #{query.keyword}, '%') ESCAPE '\\'
+                )
+            </if>
+            <if test="query.code != null and query.code != ''">
+                AND o.code LIKE CONCAT('%', #{query.code}, '%') ESCAPE '\\'
+            </if>
+            <if test="query.name != null and query.name != ''">
+                AND o.name LIKE CONCAT('%', #{query.name}, '%') ESCAPE '\\'
+            </if>
+            <if test="query.status != null">
+                AND o.status = #{query.status}
+            </if>
+            <if test="query.checkState != null">
+                AND o.check_state = #{query.checkState}
+            </if>
+            <if test="query.headerFilters != null and !query.headerFilters.isEmpty()">
+                <foreach collection="query.headerFilters" item="hf">
+                    <choose>
+                        <when test="hf.field == 'code'">
+                            AND o.code LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'name'">
+                            AND o.name LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'nameEn'">
+                            AND o.name_en LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'nameTw'">
+                            AND o.name_tw LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'nameVi'">
+                            AND o.name_vi LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'nameJa'">
+                            AND o.name_ja LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'operationMark'">
+                            AND o.operation_mark LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'benchmarkPrice'">
+                            <choose>
+                                <when test="hf.value == '__NO_MATCH__'">
+                                    AND 1 = 0
+                                </when>
+                                <otherwise>
+                                    AND o.benchmark_price = CAST(#{hf.value} AS DECIMAL(18, 6))
+                                </otherwise>
+                            </choose>
+                        </when>
+                        <when test="hf.field == 'operationPrice'">
+                            <choose>
+                                <when test="hf.value == '__NO_MATCH__'">
+                                    AND 1 = 0
+                                </when>
+                                <otherwise>
+                                    AND o.operation_price = CAST(#{hf.value} AS DECIMAL(18, 6))
+                                </otherwise>
+                            </choose>
+                        </when>
+                        <when test="hf.field == 'price'">
+                            <choose>
+                                <when test="hf.value == '__NO_MATCH__'">
+                                    AND 1 = 0
+                                </when>
+                                <otherwise>
+                                    AND o.price = CAST(#{hf.value} AS DECIMAL(18, 6))
+                                </otherwise>
+                            </choose>
+                        </when>
+                        <when test="hf.field == 'dozenPrice'">
+                            <choose>
+                                <when test="hf.value == '__NO_MATCH__'">
+                                    AND 1 = 0
+                                </when>
+                                <otherwise>
+                                    AND o.dozen_price = CAST(#{hf.value} AS DECIMAL(18, 6))
+                                </otherwise>
+                            </choose>
+                        </when>
+                        <when test="hf.field == 'workHours'">
+                            <choose>
+                                <when test="hf.value == '__NO_MATCH__'">
+                                    AND 1 = 0
+                                </when>
+                                <otherwise>
+                                    AND o.work_hours = CAST(#{hf.value} AS DECIMAL(18, 6))
+                                </otherwise>
+                            </choose>
+                        </when>
+                        <when test="hf.field == 'inputPriceType'">
+                            AND CAST(o.input_price_type AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'sendType'">
+                            AND CAST(o.send_type AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'groupCompletion'">
+                            AND o.group_completion = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'qtySource'">
+                            AND CAST(o.qty_source AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'sortOrder'">
+                            AND CAST(o.sort_order AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'status'">
+                            AND CAST(o.status AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'checkState'">
+                            AND CAST(o.check_state AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'checkTime'">
+                            AND DATE_FORMAT(o.check_time, '%Y-%m-%d %H:%i:%s') LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'remark'">
+                            AND o.remark LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'categoryName'">
+                            AND EXISTS (
+                                SELECT 1 FROM process_category pc
+                                WHERE pc.id = o.category_id AND pc.deleted = 0
+                                  AND pc.name LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                            )
+                        </when>
+                        <when test="hf.field == 'groupName'">
+                            AND EXISTS (
+                                SELECT 1 FROM process_group pg
+                                WHERE pg.id = o.group_id AND pg.deleted = 0
+                                  AND pg.name LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                            )
+                        </when>
+                        <when test="hf.field == 'checkByName'">
+                            AND EXISTS (
+                                SELECT 1 FROM `user` u_ck
+                                WHERE u_ck.id = o.check_by AND u_ck.deleted = 0
+                                  AND u_ck.real_name LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                            )
+                        </when>
+                        <when test="hf.field == 'createByName'">
+                            AND EXISTS (
+                                SELECT 1 FROM `user` u_cb
+                                WHERE u_cb.id = o.create_by AND u_cb.deleted = 0
+                                  AND u_cb.real_name LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                            )
+                        </when>
+                        <when test="hf.field == 'createTime'">
+                            AND DATE_FORMAT(o.create_time, '%Y-%m-%d %H:%i:%s') LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'updateByName'">
+                            AND EXISTS (
+                                SELECT 1 FROM `user` u_ub
+                                WHERE u_ub.id = o.update_by AND u_ub.deleted = 0
+                                  AND u_ub.real_name LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                            )
+                        </when>
+                        <when test="hf.field == 'updateTime'">
+                            AND DATE_FORMAT(o.update_time, '%Y-%m-%d %H:%i:%s') LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <otherwise>
+                            AND 1 = 0
+                        </otherwise>
+                    </choose>
+                </foreach>
+            </if>
+        </if>
+    </sql>
+
+    <!-- 工序档案静态表头排序与默认稳定排序 -->
+    <sql id="operationOrderBy">
+        ORDER BY
+        <if test="query != null and query.headerSort != null">
+            <choose>
+                <when test="query.headerSort.field == 'code'">
+                    o.code <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'name'">
+                    o.name <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'benchmarkPrice'">
+                    o.benchmark_price <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'operationPrice'">
+                    o.operation_price <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'price'">
+                    o.price <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'dozenPrice'">
+                    o.dozen_price <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'workHours'">
+                    o.work_hours <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'sortOrder'">
+                    o.sort_order <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'status'">
+                    o.status <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'checkState'">
+                    o.check_state <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'checkTime'">
+                    o.check_time <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'createTime'">
+                    o.create_time <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'updateTime'">
+                    o.update_time <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+            </choose>
+        </if>
+        o.sort_order ASC, o.create_time DESC, o.id DESC
+    </sql>
+
+    <select id="queryPage" resultType="com.diluxue.diplus.boot.module.business.process.operation.domain.vo.ProcessOperationVO">
+        SELECT
+            <include refid="operationViewColumns"/>
+        FROM process_operation o
+        <include refid="operationQueryWhere"/>
+        <include refid="operationOrderBy"/>
+    </select>
+
+    <select id="queryExportList" resultType="com.diluxue.diplus.boot.module.business.process.operation.domain.vo.ProcessOperationVO">
+        SELECT
+            <include refid="operationViewColumns"/>
+        FROM process_operation o
+        <include refid="operationQueryWhere"/>
+        <include refid="operationOrderBy"/>
+        LIMIT #{limit}
+    </select>
+
+    <select id="selectForUpdate" resultType="com.diluxue.diplus.boot.module.business.process.operation.domain.entity.ProcessOperationEntity">
+        SELECT
+            <include refid="operationViewColumns"/>,
+            o.deleted
+        FROM process_operation o
+        WHERE o.id = #{id} AND o.deleted = 0
+        FOR UPDATE
+    </select>
+
+    <select id="selectByIdsForUpdate" resultType="com.diluxue.diplus.boot.module.business.process.operation.domain.entity.ProcessOperationEntity">
+        SELECT
+            <include refid="operationViewColumns"/>,
+            o.deleted
+        FROM process_operation o
+        WHERE o.deleted = 0
+          AND o.id IN
+          <foreach collection="ids" item="itemId" open="(" separator="," close=")">
+              #{itemId}
+          </foreach>
+        ORDER BY o.id ASC
+        FOR UPDATE
+    </select>
+
+    <select id="selectByCodesForUpdate" resultType="com.diluxue.diplus.boot.module.business.process.operation.domain.entity.ProcessOperationEntity">
+        SELECT
+            <include refid="operationViewColumns"/>,
+            o.deleted
+        FROM process_operation o
+        WHERE o.deleted = 0
+          AND o.code IN
+          <foreach collection="codes" item="itemCode" open="(" separator="," close=")">
+              #{itemCode}
+          </foreach>
+        ORDER BY o.id ASC
+        FOR UPDATE
+    </select>
+
+    <select id="selectByCategoryForOrderMove" resultType="com.diluxue.diplus.boot.module.business.process.operation.domain.entity.ProcessOperationEntity">
+        SELECT
+            id, category_id, group_id, code, name, pre_operation_id, sort_order, check_state, version, create_time
+        FROM process_operation
+        WHERE deleted = 0 AND category_id = #{categoryId}
+        ORDER BY sort_order ASC, create_time DESC, id DESC
+        FOR UPDATE
+    </select>
+
+    <select id="selectMaxSortOrder" resultType="java.lang.Integer">
+        SELECT MAX(sort_order)
+        FROM process_operation
+        WHERE deleted = 0 AND category_id = #{categoryId}
+    </select>
+
+    <select id="existsPreOperationRef" resultType="boolean">
+        SELECT EXISTS(
+            SELECT 1 FROM process_operation
+            WHERE deleted = 0
+              AND pre_operation_id = #{operationId}
+              <if test="excludeIds != null and !excludeIds.isEmpty()">
+                  AND id NOT IN
+                  <foreach collection="excludeIds" item="exId" open="(" separator="," close=")">
+                      #{exId}
+                  </foreach>
+              </if>
+        )
+    </select>
+
+    <select id="existsPartDefaultRef" resultType="boolean">
+        SELECT EXISTS(
+            SELECT 1 FROM process_part
+            WHERE deleted = 0 AND default_operation_id = #{operationId}
+        )
+    </select>
+
+    <select id="existsOutsourceRef" resultType="boolean">
+        SELECT EXISTS(
+            SELECT 1 FROM process_outsource
+            WHERE deleted = 0
+              AND (JSON_CONTAINS(operation_ids, CAST(#{operationId} AS JSON)) OR JSON_CONTAINS(operation_ids, JSON_QUOTE(CAST(#{operationId} AS CHAR))))
+        )
+    </select>
+
+    <select id="selectAllPartsForUpdate" resultType="com.diluxue.diplus.boot.module.business.process.operation.domain.entity.ProcessOperationPartEntity">
+        SELECT id, operation_id, part_id, sort_order, deleted
+        FROM process_operation_part
+        WHERE operation_id = #{operationId}
+        ORDER BY deleted ASC, id ASC
+        FOR UPDATE
+    </select>
+
+    <update id="restorePartRel">
+        UPDATE process_operation_part
+        SET deleted = 0,
+            sort_order = #{sortOrder},
+            update_by = #{updateBy},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+    </update>
+
+    <update id="softDeletePartsByOperationIds">
+        UPDATE process_operation_part
+        SET deleted = 1,
+            update_by = #{updateBy},
+            update_time = #{updateTime}
+        WHERE deleted = 0
+          AND operation_id IN
+          <foreach collection="operationIds" item="opId" open="(" separator="," close=")">
+              #{opId}
+          </foreach>
+    </update>
+
+    <update id="updateStatusByIdAndVersion">
+        UPDATE process_operation
+        SET status = #{targetStatus},
+            version = version + 1,
+            update_by = #{updateBy},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND deleted = 0
+          AND status = #{expectedStatus}
+          AND version = #{expectedVersion}
+    </update>
+
+    <update id="updateCheckStateByIdAndVersion">
+        UPDATE process_operation
+        SET check_state = #{targetCheckState},
+            check_by = #{checkBy},
+            check_time = #{checkTime},
+            version = version + 1,
+            update_by = #{updateBy},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND deleted = 0
+          AND check_state = #{expectedCheckState}
+          AND version = #{expectedVersion}
+    </update>
+
+    <update id="updateSortOrder">
+        UPDATE process_operation
+        SET sort_order = #{sortOrder},
+            version = version + 1,
+            update_by = #{updateBy},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND deleted = 0
+          AND check_state = 0
+          AND version = #{expectedVersion}
+    </update>
+
+    <update id="updateCategoryByIdAndVersion">
+        UPDATE process_operation
+        SET category_id = #{targetCategoryId},
+            sort_order = #{sortOrder},
+            version = version + 1,
+            update_by = #{updateBy},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND deleted = 0
+          AND check_state = 0
+          AND version = #{expectedVersion}
+    </update>
+
+    <update id="updatePreOperationByIdAndVersion">
+        UPDATE process_operation
+        SET pre_operation_id = #{preOperationId},
+            version = version + 1,
+            update_by = #{updateBy},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND deleted = 0
+          AND check_state = 0
+          AND version = #{expectedVersion}
+    </update>
+
+    <update id="softDeleteByIdAndVersion">
+        UPDATE process_operation
+        SET deleted = 1,
+            version = version + 1,
+            update_by = #{updateBy},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND deleted = 0
+          AND check_state = 0
+          AND version = #{expectedVersion}
+    </update>
+
+</mapper>

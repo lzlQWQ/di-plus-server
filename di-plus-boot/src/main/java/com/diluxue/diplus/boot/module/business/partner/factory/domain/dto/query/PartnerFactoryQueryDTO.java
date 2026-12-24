@@ -128,6 +128,12 @@ public class PartnerFactoryQueryDTO extends PageParam {
     @SerializeAsString
     private Long categoryId;
 
+    /** 外发工序 ID 筛选（匹配 {@code partner_factory.process_ids} 中包含该外发工序的加工厂）。 */
+    @Schema(description = "外发工序 ID")
+    @Positive(message = "外发工序 ID 必须为正数")
+    @SerializeAsString
+    private Long processId;
+
     /**
      * 集团排产工厂筛选，0 表示否，1 表示是。
      *

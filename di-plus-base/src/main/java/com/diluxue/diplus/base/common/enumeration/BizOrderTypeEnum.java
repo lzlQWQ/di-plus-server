@@ -63,7 +63,22 @@ public enum BizOrderTypeEnum {
     PARTNER_SUPPLIER("PS", "供应商"),
 
     /** 客户档案编码，仅在新建客户档案且编码留空时自动分配。 */
-    CUSTOMER("CU", "客户档案");
+    CUSTOMER("CU", "客户档案"),
+
+    /** 工序组档案编码，仅在新建工序组且编码留空时自动分配。 */
+    PROCESS_GROUP("PG", "工序组"),
+
+    /** 工序分类编码，仅在新建工序分类且编码留空时自动分配。 */
+    PROCESS_CATEGORY("PC", "工序分类"),
+
+    /** 工序档案编码，仅在新建或导入工序且编码留空时自动分配。 */
+    PROCESS_OPERATION("PO", "工序"),
+
+    /** 部位档案编码，仅在新建或导入部位且编码留空时自动分配。 */
+    PROCESS_PART("PT", "工序部位"),
+
+    /** 外发工序编码，仅在新建外发工序且编码留空时自动分配。 */
+    PROCESS_OUTSOURCE("OW", "外发工序");
 
     /** 业务工单前缀的固定长度。 */
     private static final int PREFIX_LENGTH = 2;

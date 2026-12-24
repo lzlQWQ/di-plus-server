@@ -1,0 +1,491 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- 外发工序档案同源查询、行锁、条件逻辑删除与跨表只读投影 SQL 映射 -->
+<mapper namespace="com.diluxue.diplus.boot.module.business.process.outsource.dao.ProcessOutsourceDao">
+
+    <!-- 外发工序展示视图映射（显式绑定 group_ids、operation_ids 为精确 Long 数组 JSON 处理器） -->
+    <resultMap id="processOutsourceVoMap"
+               type="com.diluxue.diplus.boot.module.business.process.outsource.domain.vo.ProcessOutsourceVO">
+        <id column="id" property="id"/>
+        <result column="version" property="version"/>
+        <result column="outsource_type" property="outsourceType"/>
+        <result column="code" property="code"/>
+        <result column="auto_code" property="autoCode"/>
+        <result column="name" property="name"/>
+        <result column="factory_type_id" property="factoryTypeId"/>
+        <result column="send_type" property="sendType"/>
+        <result column="price" property="price"/>
+        <result column="business_type" property="businessType"/>
+        <result column="special_process_type" property="specialProcessType"/>
+        <result column="group_ids" property="groupIds"
+                typeHandler="com.diluxue.diplus.base.common.json.typehandler.LongJsonListTypeHandler"/>
+        <result column="operation_ids" property="operationIds"
+                typeHandler="com.diluxue.diplus.base.common.json.typehandler.LongJsonListTypeHandler"/>
+        <result column="status" property="status"/>
+        <result column="is_outsource_cut" property="isOutsourceCut"/>
+        <result column="is_whole_sew" property="isWholeSew"/>
+        <result column="is_whole_outsource" property="isWholeOutsource"/>
+        <result column="back_by_second_card" property="backBySecondCard"/>
+        <result column="is_outsourcing_in" property="isOutsourcingIn"/>
+        <result column="is_scan_in_filter" property="isScanInFilter"/>
+        <result column="default_quote" property="defaultQuote"/>
+        <result column="default_item_quote" property="defaultItemQuote"/>
+        <result column="default_order_quote" property="defaultOrderQuote"/>
+        <result column="remark" property="remark"/>
+        <result column="create_by" property="createBy"/>
+        <result column="create_time" property="createTime"/>
+        <result column="update_by" property="updateBy"/>
+        <result column="update_time" property="updateTime"/>
+    </resultMap>
+
+    <!-- 外发工序持久化实体完整映射（含 JSON 有序数组类型处理器） -->
+    <resultMap id="processOutsourceEntityMap"
+               type="com.diluxue.diplus.boot.module.business.process.outsource.domain.entity.ProcessOutsourceEntity">
+        <id column="id" property="id"/>
+        <result column="outsource_type" property="outsourceType"/>
+        <result column="code" property="code"/>
+        <result column="auto_code" property="autoCode"/>
+        <result column="name" property="name"/>
+        <result column="factory_type_id" property="factoryTypeId"/>
+        <result column="send_type" property="sendType"/>
+        <result column="price" property="price"/>
+        <result column="business_type" property="businessType"/>
+        <result column="special_process_type" property="specialProcessType"/>
+        <result column="group_ids" property="groupIds"
+                typeHandler="com.diluxue.diplus.base.common.json.typehandler.LongJsonListTypeHandler"/>
+        <result column="operation_ids" property="operationIds"
+                typeHandler="com.diluxue.diplus.base.common.json.typehandler.LongJsonListTypeHandler"/>
+        <result column="status" property="status"/>
+        <result column="is_outsource_cut" property="isOutsourceCut"/>
+        <result column="is_whole_sew" property="isWholeSew"/>
+        <result column="is_whole_outsource" property="isWholeOutsource"/>
+        <result column="back_by_second_card" property="backBySecondCard"/>
+        <result column="is_outsourcing_in" property="isOutsourcingIn"/>
+        <result column="is_scan_in_filter" property="isScanInFilter"/>
+        <result column="default_quote" property="defaultQuote"/>
+        <result column="default_item_quote" property="defaultItemQuote"/>
+        <result column="default_order_quote" property="defaultOrderQuote"/>
+        <result column="remark" property="remark"/>
+        <result column="version" property="version"/>
+        <result column="deleted" property="deleted"/>
+        <result column="create_by" property="createBy"/>
+        <result column="create_time" property="createTime"/>
+        <result column="update_by" property="updateBy"/>
+        <result column="update_time" property="updateTime"/>
+    </resultMap>
+
+    <!-- 同源筛选与排序条件片段（列表分页与全量导出共享） -->
+    <sql id="outsourceSelectColumns">
+        o.id,
+        o.version,
+        o.outsource_type,
+        o.code,
+        o.auto_code,
+        o.name,
+        o.factory_type_id,
+        o.send_type,
+        o.price,
+        o.business_type,
+        o.special_process_type,
+        o.group_ids,
+        o.operation_ids,
+        o.status,
+        o.is_outsource_cut,
+        o.is_whole_sew,
+        o.is_whole_outsource,
+        o.back_by_second_card,
+        o.is_outsourcing_in,
+        o.is_scan_in_filter,
+        o.default_quote,
+        o.default_item_quote,
+        o.default_order_quote,
+        o.remark,
+        o.create_by,
+        o.create_time,
+        o.update_by,
+        o.update_time
+    </sql>
+
+    <sql id="outsourceFilterConditions">
+        WHERE o.deleted = 0
+        <if test="query.outsourceType != null">
+            AND o.outsource_type = #{query.outsourceType}
+        </if>
+        <if test="query.keyword != null and query.keyword != ''">
+            AND (
+                o.code LIKE CONCAT('%', #{query.keyword}, '%') ESCAPE '\\'
+                OR o.name LIKE CONCAT('%', #{query.keyword}, '%') ESCAPE '\\'
+            )
+        </if>
+        <if test="query.code != null and query.code != ''">
+            AND o.code LIKE CONCAT('%', #{query.code}, '%') ESCAPE '\\'
+        </if>
+        <if test="query.name != null and query.name != ''">
+            AND o.name LIKE CONCAT('%', #{query.name}, '%') ESCAPE '\\'
+        </if>
+        <if test="query.factoryTypeId != null">
+            AND o.factory_type_id = #{query.factoryTypeId}
+        </if>
+        <if test="query.sendType != null">
+            AND o.send_type = #{query.sendType}
+        </if>
+        <if test="query.businessType != null">
+            AND o.business_type = #{query.businessType}
+        </if>
+        <if test="query.status != null">
+            AND o.status = #{query.status}
+        </if>
+        <if test="query.headerFilters != null and !query.headerFilters.isEmpty()">
+            <foreach collection="query.headerFilters" item="filter">
+                <choose>
+                    <when test="filter.field == 'outsourceType'">
+                        AND (
+                            CAST(o.outsource_type AS CHAR) = #{filter.value}
+                            OR (#{filter.value} = '裁片加工' AND o.outsource_type = 2)
+                            OR (#{filter.value} = '外发加工' AND o.outsource_type = 4)
+                            OR (#{filter.value} = '面料加工' AND o.outsource_type = 6)
+                        )
+                    </when>
+                    <when test="filter.field == 'code'">
+                        AND o.code LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'name'">
+                        AND o.name LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'factoryTypeName'">
+                        AND EXISTS (
+                            SELECT 1
+                            FROM dict_data dd
+                            WHERE dd.id = o.factory_type_id
+                              AND dd.deleted = 0
+                              AND dd.data_label LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                        )
+                    </when>
+                    <when test="filter.field == 'sendType'">
+                        AND (
+                            CAST(o.send_type AS CHAR) = #{filter.value}
+                            OR (#{filter.value} = '裁床' AND o.send_type = 1)
+                            OR (#{filter.value} = '裁片加工' AND o.send_type = 2)
+                            OR (#{filter.value} = '车缝' AND o.send_type = 3)
+                            OR (#{filter.value} = '外发加工' AND o.send_type = 4)
+                            OR (#{filter.value} = '尾部' AND o.send_type = 5)
+                            OR (#{filter.value} = '面料加工' AND o.send_type = 6)
+                        )
+                    </when>
+                    <when test="filter.field == 'businessType'">
+                        AND (
+                            CAST(o.business_type AS CHAR) = #{filter.value}
+                            OR (#{filter.value} = '印花' AND o.business_type = 1)
+                            OR (#{filter.value} = '绣花' AND o.business_type = 2)
+                            OR (#{filter.value} = '水洗' AND o.business_type = 3)
+                            OR (#{filter.value} = '特殊工艺' AND o.business_type = 4)
+                            OR (#{filter.value} = '生成生产订单' AND o.business_type = 5)
+                            OR (#{filter.value} = '生成面料生产订单' AND o.business_type = 6)
+                        )
+                    </when>
+                    <when test="filter.field == 'specialProcessType'">
+                        AND (
+                            CAST(o.special_process_type AS CHAR) = #{filter.value}
+                            OR (#{filter.value} = '印花档案' AND o.special_process_type = 1)
+                            OR (#{filter.value} = '绣花档案' AND o.special_process_type = 2)
+                            OR (#{filter.value} = '水洗档案' AND o.special_process_type = 3)
+                            OR (#{filter.value} = '其他加工档案' AND o.special_process_type = 4)
+                        )
+                    </when>
+                    <when test="filter.field == 'status'">
+                        AND (
+                            CAST(o.status AS CHAR) = #{filter.value}
+                            OR (#{filter.value} = '启用' AND o.status = 1)
+                            OR (#{filter.value} = '停用' AND o.status = 0)
+                        )
+                    </when>
+                    <when test="filter.field == 'isOutsourceCut'">
+                        AND (
+                            CAST(o.is_outsource_cut AS CHAR) = #{filter.value}
+                            OR (#{filter.value} = '是' AND o.is_outsource_cut = 1)
+                            OR (#{filter.value} = '否' AND o.is_outsource_cut = 0)
+                        )
+                    </when>
+                    <when test="filter.field == 'isWholeSew'">
+                        AND (
+                            CAST(o.is_whole_sew AS CHAR) = #{filter.value}
+                            OR (#{filter.value} = '是' AND o.is_whole_sew = 1)
+                            OR (#{filter.value} = '否' AND o.is_whole_sew = 0)
+                        )
+                    </when>
+                    <when test="filter.field == 'isWholeOutsource'">
+                        AND (
+                            CAST(o.is_whole_outsource AS CHAR) = #{filter.value}
+                            OR (#{filter.value} = '是' AND o.is_whole_outsource = 1)
+                            OR (#{filter.value} = '否' AND o.is_whole_outsource = 0)
+                        )
+                    </when>
+                    <when test="filter.field == 'backBySecondCard'">
+                        AND (
+                            CAST(o.back_by_second_card AS CHAR) = #{filter.value}
+                            OR (#{filter.value} = '是' AND o.back_by_second_card = 1)
+                            OR (#{filter.value} = '否' AND o.back_by_second_card = 0)
+                        )
+                    </when>
+                    <when test="filter.field == 'isOutsourcingIn'">
+                        AND (
+                            CAST(o.is_outsourcing_in AS CHAR) = #{filter.value}
+                            OR (#{filter.value} = '是' AND o.is_outsourcing_in = 1)
+                            OR (#{filter.value} = '否' AND o.is_outsourcing_in = 0)
+                        )
+                    </when>
+                    <when test="filter.field == 'isScanInFilter'">
+                        AND (
+                            CAST(o.is_scan_in_filter AS CHAR) = #{filter.value}
+                            OR (#{filter.value} = '是' AND o.is_scan_in_filter = 1)
+                            OR (#{filter.value} = '否' AND o.is_scan_in_filter = 0)
+                        )
+                    </when>
+                    <when test="filter.field == 'defaultQuote'">
+                        AND (
+                            CAST(o.default_quote AS CHAR) = #{filter.value}
+                            OR (#{filter.value} = '是' AND o.default_quote = 1)
+                            OR (#{filter.value} = '否' AND o.default_quote = 0)
+                        )
+                    </when>
+                    <when test="filter.field == 'defaultItemQuote'">
+                        AND (
+                            CAST(o.default_item_quote AS CHAR) = #{filter.value}
+                            OR (#{filter.value} = '是' AND o.default_item_quote = 1)
+                            OR (#{filter.value} = '否' AND o.default_item_quote = 0)
+                        )
+                    </when>
+                    <when test="filter.field == 'defaultOrderQuote'">
+                        AND (
+                            CAST(o.default_order_quote AS CHAR) = #{filter.value}
+                            OR (#{filter.value} = '是' AND o.default_order_quote = 1)
+                            OR (#{filter.value} = '否' AND o.default_order_quote = 0)
+                        )
+                    </when>
+                    <when test="filter.field == 'remark'">
+                        AND o.remark LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'createByName'">
+                        AND (SELECT actor.real_name FROM `user` actor WHERE actor.id = o.create_by AND actor.deleted = 0)
+                            LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'updateByName'">
+                        AND (SELECT actor.real_name FROM `user` actor WHERE actor.id = o.update_by AND actor.deleted = 0)
+                            LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <otherwise>
+                        AND 1 = 0
+                    </otherwise>
+                </choose>
+            </foreach>
+        </if>
+    </sql>
+
+    <sql id="outsourceOrderClause">
+        ORDER BY
+        <if test="query.headerSort != null">
+            <choose>
+                <when test="query.headerSort.field == 'outsourceType'">
+                    o.outsource_type <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'code'">
+                    o.code <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'name'">
+                    o.name <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'sendType'">
+                    o.send_type <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'price'">
+                    o.price <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'businessType'">
+                    o.business_type <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'specialProcessType'">
+                    o.special_process_type <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'status'">
+                    o.status <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'isOutsourceCut'">
+                    o.is_outsource_cut <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'isWholeSew'">
+                    o.is_whole_sew <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'isScanInFilter'">
+                    o.is_scan_in_filter <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'createByName'">
+                    (SELECT actor.real_name FROM `user` actor WHERE actor.id = o.create_by AND actor.deleted = 0)
+                    <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'updateByName'">
+                    (SELECT actor.real_name FROM `user` actor WHERE actor.id = o.update_by AND actor.deleted = 0)
+                    <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'createTime'">
+                    o.create_time <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'updateTime'">
+                    o.update_time <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+            </choose>
+        </if>
+        o.create_time DESC, o.id DESC
+    </sql>
+
+    <!-- 同源分页查询外发工序列表 -->
+    <select id="queryPage" resultMap="processOutsourceVoMap">
+        SELECT
+        <include refid="outsourceSelectColumns"/>
+        FROM process_outsource o
+        <include refid="outsourceFilterConditions"/>
+        <include refid="outsourceOrderClause"/>
+    </select>
+
+    <!-- 同源全量筛选导出查询（含上限判界 LIMIT） -->
+    <select id="queryExportList" resultMap="processOutsourceVoMap">
+        SELECT
+        <include refid="outsourceSelectColumns"/>
+        FROM process_outsource o
+        <include refid="outsourceFilterConditions"/>
+        <include refid="outsourceOrderClause"/>
+        LIMIT #{limit}
+    </select>
+
+    <!-- 锁定单条未删除外发工序记录 -->
+    <select id="selectForUpdate" resultMap="processOutsourceEntityMap">
+        SELECT
+            o.id,
+            o.outsource_type,
+            o.code,
+            o.auto_code,
+            o.name,
+            o.factory_type_id,
+            o.send_type,
+            o.price,
+            o.business_type,
+            o.special_process_type,
+            o.group_ids,
+            o.operation_ids,
+            o.status,
+            o.is_outsource_cut,
+            o.is_whole_sew,
+            o.is_whole_outsource,
+            o.back_by_second_card,
+            o.is_outsourcing_in,
+            o.is_scan_in_filter,
+            o.default_quote,
+            o.default_item_quote,
+            o.default_order_quote,
+            o.remark,
+            o.version,
+            o.deleted,
+            o.create_by,
+            o.create_time,
+            o.update_by,
+            o.update_time
+        FROM process_outsource o
+        WHERE o.id = #{id}
+          AND o.deleted = 0
+        FOR UPDATE
+    </select>
+
+    <!-- 按主键升序批量锁定未删除外发工序记录 -->
+    <select id="selectByIdsForUpdate" resultMap="processOutsourceEntityMap">
+        SELECT
+            o.id,
+            o.outsource_type,
+            o.code,
+            o.auto_code,
+            o.name,
+            o.factory_type_id,
+            o.send_type,
+            o.price,
+            o.business_type,
+            o.special_process_type,
+            o.group_ids,
+            o.operation_ids,
+            o.status,
+            o.is_outsource_cut,
+            o.is_whole_sew,
+            o.is_whole_outsource,
+            o.back_by_second_card,
+            o.is_outsourcing_in,
+            o.is_scan_in_filter,
+            o.default_quote,
+            o.default_item_quote,
+            o.default_order_quote,
+            o.remark,
+            o.version,
+            o.deleted,
+            o.create_by,
+            o.create_time,
+            o.update_by,
+            o.update_time
+        FROM process_outsource o
+        WHERE o.deleted = 0
+          AND o.id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">
+            #{id}
+        </foreach>
+        ORDER BY o.id ASC
+        FOR UPDATE
+    </select>
+
+    <!-- 按主键与旧版本号原子逻辑删除外发工序 -->
+    <update id="logicDeleteByIdAndVersion">
+        UPDATE process_outsource
+        SET deleted = 1,
+            version = version + 1,
+            update_by = #{updateBy},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND deleted = 0
+          AND version = #{expectedVersion}
+    </update>
+
+    <!-- 检查专管加工类型字典项是否被未删除外发工序引用 -->
+    <select id="existsByFactoryTypeId" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1
+            FROM process_outsource o
+            WHERE o.deleted = 0
+              AND o.factory_type_id = #{factoryTypeId}
+        )
+    </select>
+
+    <!-- 轻量只读投影查询未删除工序组基础码名 -->
+    <select id="selectGroupsByIds"
+            resultType="com.diluxue.diplus.boot.module.business.process.outsource.dao.ProcessOutsourceDao$RefBasicRow">
+        SELECT
+            g.id,
+            g.code,
+            g.name
+        FROM process_group g
+        WHERE g.deleted = 0
+          AND g.id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">
+            #{id}
+        </foreach>
+    </select>
+
+    <!-- 轻量只读投影查询未删除工序基础码名与启停状态 -->
+    <select id="selectOperationsByIds"
+            resultType="com.diluxue.diplus.boot.module.business.process.outsource.dao.ProcessOutsourceDao$RefBasicRow">
+        SELECT
+            op.id,
+            op.code,
+            op.name,
+            op.status
+        FROM process_operation op
+        WHERE op.deleted = 0
+          AND op.id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">
+            #{id}
+        </foreach>
+    </select>
+</mapper>

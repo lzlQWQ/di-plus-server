@@ -14,6 +14,7 @@ import com.diluxue.diplus.boot.module.business.partner.archive.constant.PartnerA
 import com.diluxue.diplus.boot.module.business.partner.archive.domain.bo.PartnerContactBO;
 import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerArchiveService;
 import com.diluxue.diplus.boot.module.business.partner.factory.constant.PartnerFactoryEnum;
+import com.diluxue.diplus.boot.module.business.process.constant.ProcessEnums;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -670,4 +671,17 @@ public class PartnerFactoryVO implements UserService.AuditRow, PartnerBasicRefer
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "payCompanyId")
     private String payCompanyName;
+
+    /** 关联外发工序有序 ID 列表（按首次选择顺序排列；无外发工序查询权时省略）。 */
+    @Schema(description = "外发工序 ID 列表")
+    @SerializeElementsAsString
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "外发工序", editable = true, order = 125)
+    private List<Long> processIds;
+
+    /** 关联外发工序有序名称列表（跨资源复用 {@code processOutsource.name} 查看权，停用项附带停用标注）。 */
+    @Schema(description = "外发工序名称列表")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, resource = ProcessEnums.RESOURCE_PROCESS_OUTSOURCE, value = "name")
+    private List<String> processNames;
 }

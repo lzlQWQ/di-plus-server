@@ -23,6 +23,7 @@ import com.diluxue.diplus.boot.module.business.partner.factory.domain.dto.Partne
 import com.diluxue.diplus.boot.module.business.partner.factory.domain.entity.PartnerFactoryTypeEntity;
 import com.diluxue.diplus.boot.module.business.partner.factory.domain.vo.PartnerFactoryTypeVO;
 import com.diluxue.diplus.boot.module.business.partner.factory.service.PartnerFactoryTypeService;
+import com.diluxue.diplus.boot.module.business.process.outsource.dao.ProcessOutsourceDao;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
@@ -80,6 +81,7 @@ public class PartnerFactoryTypeServiceImpl implements PartnerFactoryTypeService 
     private final DictDataDao dictDataDao;
     private final PartnerFactoryTypeDao partnerFactoryTypeDao;
     private final PartnerArchiveDao partnerArchiveDao;
+    private final ProcessOutsourceDao processOutsourceDao;
     private final FieldAccess fieldAccess;
     private final CacheManager cacheManager;
 
@@ -291,6 +293,11 @@ public class PartnerFactoryTypeServiceImpl implements PartnerFactoryTypeService 
         // 检查 partner_factory_type 全部有效关联对应的未删除加工厂（含停用与多选非首位）
         if (hasActiveFactoryReferences(current.getId())) {
             throw businessError(UserErrorCode.PARAM_ERROR, "该加工类型已被加工厂引用，无法删除",
+                    "delete", String.valueOf(current.getId()));
+        }
+        // 核对未删除外发工序是否引用该加工类型字典项，防止外发工序引用悬空
+        if (processOutsourceDao.existsByFactoryTypeId(current.getId())) {
+            throw businessError(UserErrorCode.PARAM_ERROR, "该加工类型已被外发工序引用，无法删除",
                     "delete", String.valueOf(current.getId()));
         }
 

@@ -62,6 +62,9 @@ import com.diluxue.diplus.boot.module.business.partner.factory.domain.vo.Partner
 import com.diluxue.diplus.boot.module.business.partner.factory.domain.vo.PartnerFactoryVO;
 import com.diluxue.diplus.boot.module.business.partner.factory.service.PartnerFactoryService;
 import com.diluxue.diplus.boot.module.business.partner.factory.service.PartnerFactoryTypeService;
+import com.diluxue.diplus.boot.module.business.process.constant.ProcessEnums;
+import com.diluxue.diplus.boot.module.business.process.outsource.dao.ProcessOutsourceDao;
+import com.diluxue.diplus.boot.module.business.process.outsource.domain.entity.ProcessOutsourceEntity;
 import com.diluxue.diplus.boot.module.system.role.dao.RoleDao;
 import com.diluxue.diplus.boot.module.system.role.domain.entity.RoleEntity;
 import lombok.RequiredArgsConstructor;
@@ -125,6 +128,9 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
     /** 导出中文拼接分隔符。 */
     private static final String EXPORT_JOIN_SEPARATOR = "、";
 
+    /** 历史已停用关联外发工序的展示标注后缀。 */
+    private static final String OUTSOURCE_DISABLED_SUFFIX = "（已停用）";
+
     /** 生产线新增必填受控字段标识与中文名称有序映射。 */
     private static final Map<String, String> LINE_REQUIRED_CREATE_FIELDS = createLineRequiredFieldsMap();
 
@@ -143,6 +149,7 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
     private final FileDao fileDao;
     private final FieldAccess fieldAccess;
     private final CustomerArchiveService customerArchiveService;
+    private final ProcessOutsourceDao processOutsourceDao;
 
     /**
      * 构造生产线新增必填字段有序映射，用于在缺权时按稳定顺序一次性提示。
@@ -273,6 +280,8 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         validateDictionaryItem(PartnerFactoryEnum.DICT_INVOICE_TYPE, input.getInvoiceTypeId(), "发票类型", "create");
         String produceUnitLabel = resolveProduceUnitLabel(input.getProduceUnit());
         List<Long> normalizedRoleIds = validateAndDeduplicateRoles(input.getPcRoleIds(), "create");
+        // 若提交了外发工序列表（含显式空列表），校验跨模块查询权与字段查看权并核验全部为启用态外发工序
+        List<Long> validProcessIds = resolveCreateOutsourceProcessIds(input);
 
         // 校验三张基本图片属于档案私有目录且归属当前上传人
         verifyNewImageBinding(input.getImageFileId1(), null, PartnerArchiveService.FIELD_IMAGE_FILE_ID_1);
@@ -381,7 +390,7 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         extension.setReturnRefuse(defaultFlag(input.getReturnRefuse()));
         extension.setIsGroupSchedule(defaultFlag(input.getIsGroupSchedule()));
         extension.setIsFactorySchedule(defaultFlag(input.getIsFactorySchedule()));
-        extension.setProcessIds(List.of());
+        extension.setProcessIds(validProcessIds);
         extension.setBankName2(StringUtils.trimToNull(input.getBankName2()));
         extension.setTaxNumber(StringUtils.trimToNull(input.getTaxNumber()));
         basicReferences.payment(extension, input.getPayCompanyId());
@@ -578,6 +587,8 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
                 input, "certificationRequire", beforeExt.getCertificationRequire(), merged.getCertificationRequire());
         List<String> nextQualityReq = resolveSubmittedStringList(
                 input, "qualityRequirement", beforeExt.getQualityRequirement(), merged.getQualityRequirement());
+        // 外发工序列表按跨模块授权门禁解析：未提交保留原值含历史停用项，显式提交须有外发工序查询权且新增项为启用态
+        List<Long> nextProcessIds = resolveUpdateOutsourceProcessIds(input, beforeExt.getProcessIds(), merged.getProcessIds());
 
         // 三张图片发生替换且目标非空时核验私有目录与归属/上传人
         if (!Objects.equals(beforeArchive.getImageFileId1(), merged.getImageFileId1())) {
@@ -693,6 +704,7 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         deltaExt.setIsMaterial(merged.getIsMaterial());
         deltaExt.setCertificationRequire(nextCertRequire);
         deltaExt.setQualityRequirement(nextQualityReq);
+        deltaExt.setProcessIds(nextProcessIds);
         deltaExt.setWorkLineQty(merged.getWorkLineQty());
         deltaExt.setLatheOperatorQty(merged.getLatheOperatorQty());
         deltaExt.setOtherStaffQty(merged.getOtherStaffQty());
@@ -1505,6 +1517,11 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         copy.setCategoryId(source.getCategoryId());
         copy.setIsGroupSchedule(source.getIsGroupSchedule());
         copy.setHandoverPoint(source.getHandoverPoint());
+        if (source.getProcessId() != null) {
+            // 按外发工序筛选须同时满足加工厂字段查看权、外发工序查询权及外发工序编码或名称查看权
+            requireOutsourceReadAccess("queryPage", String.valueOf(source.getProcessId()));
+            copy.setProcessId(source.getProcessId());
+        }
 
         if (source.getHeaderFilters() != null && !source.getHeaderFilters().isEmpty()) {
             List<PageParam.HeaderFilter> escapedFilters = new ArrayList<>(source.getHeaderFilters().size());
@@ -1565,6 +1582,14 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
                 && fieldAccess.canView(CustomerStatusEnum.RESOURCE_CUSTOMER, "code");
         boolean canViewCustomerName = hasCustomerQuery
                 && fieldAccess.canView(CustomerStatusEnum.RESOURCE_CUSTOMER, "name");
+        boolean canViewProcessIds = fieldAccess.canView(PartnerFactoryEnum.RESOURCE_FACTORY, "processIds");
+        boolean hasOutsourceQuery = hasOperationPermission(ProcessEnums.PERM_OUTSOURCE_QUERY);
+        boolean canViewOutsourceCode = hasOutsourceQuery
+                && fieldAccess.canView(ProcessEnums.RESOURCE_PROCESS_OUTSOURCE, "code");
+        boolean canViewOutsourceName = hasOutsourceQuery
+                && fieldAccess.canView(ProcessEnums.RESOURCE_PROCESS_OUTSOURCE, "name");
+        boolean canAccessOutsource = canViewProcessIds && hasOutsourceQuery
+                && (canViewOutsourceCode || canViewOutsourceName);
 
         // 1. 批量查询加工类型有序映射与字典项名称
         Map<Long, List<Long>> typeIdsByFactory = canViewTypes ? queryFactoryTypeIdMap(factoryIds) : Collections.emptyMap();
@@ -1578,6 +1603,7 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         Set<Long> roleIds = new LinkedHashSet<>();
         Set<Long> fileIds = new LinkedHashSet<>();
         Set<Long> customerIds = new LinkedHashSet<>();
+        Set<Long> outsourceIds = new LinkedHashSet<>();
 
         for (List<Long> ids : typeIdsByFactory.values()) {
             dictDataIds.addAll(ids);
@@ -1612,6 +1638,13 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
             } else if ((canViewCustomerCode || canViewCustomerName) && vo.getCustomerId() != null) {
                 customerIds.add(vo.getCustomerId());
             }
+            if (!canAccessOutsource) {
+                // 缺少外发工序查询权或必要查看权时不返回该列且不执行外发工序反查
+                vo.setProcessIds(null);
+                vo.setProcessNames(null);
+            } else if (canViewOutsourceName && vo.getProcessIds() != null && !vo.getProcessIds().isEmpty()) {
+                outsourceIds.addAll(vo.getProcessIds());
+            }
         }
 
         Map<Long, String> dictLabelMap = queryDictLabelMapByIds(dictDataIds);
@@ -1620,6 +1653,7 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         Map<Long, FileVO> fileVoMap = queryFileVoMapByIds(fileIds);
         Map<Long, CustomerArchiveEntity> customerMap = customerIds.isEmpty()
                 ? Collections.emptyMap() : customerArchiveService.queryBasicMapByIds(customerIds);
+        Map<Long, ProcessOutsourceEntity> outsourceMap = queryOutsourceBasicMapByIds(outsourceIds);
 
         // 列表场景仅在具备其他联系人查看权时通过实体映射批量补齐受控联系人
         Map<Long, List<PartnerContactBO>> contactsByFactory = Collections.emptyMap();
@@ -1671,6 +1705,11 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
                     vo.setCustomerCode(canViewCustomerCode ? customer.getCode() : null);
                     vo.setCustomerName(canViewCustomerName ? customer.getName() : null);
                 }
+            }
+            if (canAccessOutsource) {
+                List<Long> pIds = vo.getProcessIds() == null ? List.of() : vo.getProcessIds();
+                vo.setProcessIds(pIds);
+                vo.setProcessNames(canViewOutsourceName ? resolveOutsourceNamesInOrder(pIds, outsourceMap) : null);
             }
         }
     }
@@ -1759,6 +1798,7 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
                 ? List.of() : extension.getCertificationRequire());
         vo.setQualityRequirement(extension.getQualityRequirement() == null
                 ? List.of() : extension.getQualityRequirement());
+        vo.setProcessIds(extension.getProcessIds() == null ? List.of() : extension.getProcessIds());
         vo.setWorkLineQty(extension.getWorkLineQty());
         vo.setLatheOperatorQty(extension.getLatheOperatorQty());
         vo.setOtherStaffQty(extension.getOtherStaffQty());
@@ -1856,6 +1896,7 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         excel.setIsGenCustomer(formatYesNo(vo.getIsGenCustomer()));
         excel.setCustomerCode(vo.getCustomerCode());
         excel.setCustomerName(vo.getCustomerName());
+        excel.setProcessNames(joinTexts(vo.getProcessNames()));
         return excel;
     }
 
@@ -1960,6 +2001,7 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
                 ? null : new ArrayList<>(ext.getCertificationRequire()));
         dto.setQualityRequirement(ext.getQualityRequirement() == null
                 ? null : new ArrayList<>(ext.getQualityRequirement()));
+        dto.setProcessIds(ext.getProcessIds() == null ? null : new ArrayList<>(ext.getProcessIds()));
         dto.setWorkLineQty(ext.getWorkLineQty());
         dto.setLatheOperatorQty(ext.getLatheOperatorQty());
         dto.setOtherStaffQty(ext.getOtherStaffQty());
@@ -2124,6 +2166,13 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
                 PartnerFactoryEntity::getIsGroupSchedule, patch::setIsGroupSchedule, wrapper);
         changed |= applyExtDiff(before.getIsFactorySchedule(), after.getIsFactorySchedule(),
                 PartnerFactoryEntity::getIsFactorySchedule, patch::setIsFactorySchedule, wrapper);
+        List<Long> beforeProcessIds = before.getProcessIds() == null ? List.of() : before.getProcessIds();
+        List<Long> afterProcessIds = after.getProcessIds() == null ? List.of() : after.getProcessIds();
+        if (!Objects.equals(beforeProcessIds, afterProcessIds)) {
+            // process_ids 为非空 JSON 列，变化时交由 LongJsonListTypeHandler 写回有序数组
+            patch.setProcessIds(afterProcessIds);
+            changed = true;
+        }
         return changed;
     }
 
@@ -2960,6 +3009,7 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
             case "pcRoleIds" -> input.getPcRoleIds() != null;
             case "certificationRequire" -> input.getCertificationRequire() != null;
             case "qualityRequirement" -> input.getQualityRequirement() != null;
+            case "processIds" -> input.getProcessIds() != null;
             default -> false;
         };
     }
@@ -4072,6 +4122,190 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         }
         customerArchiveService.lockByIds(sortedIds);
         return new LinkedHashSet<>(sortedIds);
+    }
+
+    /**
+     * 校验跨模块读取或筛选加工厂外发工序所需的操作权与字段查看权，缺权直接抛出 NO_PERMISSION。
+     *
+     * <p>执行流程：步骤一 -> 依次核验 partnerFactory.processIds 查看权、process:outsource:query 操作权、
+     * 以及 processOutsource.code 或 processOutsource.name 至少一项查看权 ->
+     * 步骤二 -> 任一项不满足抛出 NO_PERMISSION（30005）。</p>
+     *
+     * @param action 当前业务操作标识
+     * @param target 安全定位键值
+     */
+    private void requireOutsourceReadAccess(String action, String target) {
+        boolean canViewField = fieldAccess.canView(PartnerFactoryEnum.RESOURCE_FACTORY, "processIds");
+        boolean hasQueryPerm = hasOperationPermission(ProcessEnums.PERM_OUTSOURCE_QUERY);
+        boolean canViewSource = fieldAccess.canView(ProcessEnums.RESOURCE_PROCESS_OUTSOURCE, "code")
+                || fieldAccess.canView(ProcessEnums.RESOURCE_PROCESS_OUTSOURCE, "name");
+        if (!canViewField || !hasQueryPerm || !canViewSource) {
+            throw businessError(UserErrorCode.NO_PERMISSION, "缺少外发工序查询或字段查看权限", action, target);
+        }
+    }
+
+    /**
+     * 校验新建加工厂提交的外发工序有序列表（显式提交含空集合均须具备外发工序访问权限，新选限启用态）。
+     *
+     * <p>执行流程：步骤一 -> 判定客户端是否显式提交了 processIds，未提交直接返回空列表 ->
+     * 步骤二 -> 显式提交时校验外发工序查询权与码名查看权 ->
+     * 步骤三 -> 去重保序并核验全部外发工序存在且处于启用态后返回。</p>
+     *
+     * @param input 加工厂新增请求参数
+     * @return 去重保序的有效外发工序 ID 列表
+     */
+    private List<Long> resolveCreateOutsourceProcessIds(PartnerFactoryAddDTO input) {
+        Set<String> submitted = RequestUtil.getSubmittedProperties(input);
+        boolean processIdsSubmitted = submitted != null
+                ? submitted.contains("processIds")
+                : input.getProcessIds() != null;
+        if (!processIdsSubmitted) {
+            return List.of();
+        }
+        // 无外发工序查询权或码名查看权时，显式提交空集合或列表一律拒绝
+        requireOutsourceWriteAccess("create", "processIds");
+        List<Long> ordered = deduplicateIds(input.getProcessIds());
+        if (ordered.isEmpty()) {
+            return List.of();
+        }
+        validateOutsourceProcessIds(ordered, Collections.emptySet(), "create");
+        return ordered;
+    }
+
+    /**
+     * 校验编辑加工厂提交的外发工序有序列表（未提交保留原值含历史停用项，显式提交须有外发工序权限且新增项为启用态）。
+     *
+     * <p>执行流程：步骤一 -> 读取原外发工序有序列表；未提交时直接原样返回保留历史项 ->
+     * 步骤二 -> 显式提交时核验外发工序查询权与码名查看权（无权提交空集合或列表均直接拒绝） ->
+     * 步骤三 -> 提交值为 null 时保留原值，非 null 时去重保序并仅对新增项要求启用态。</p>
+     *
+     * @param input    原始加工厂更新请求
+     * @param existing 数据库当前外发工序有序 ID 列表
+     * @param merged   经字段权限合并后的外发工序 ID 列表
+     * @return 最终持久化的外发工序有序 ID 列表
+     */
+    private List<Long> resolveUpdateOutsourceProcessIds(PartnerFactoryUpdateDTO input,
+                                                        List<Long> existing,
+                                                        List<Long> merged) {
+        List<Long> currentIds = existing == null ? List.of() : existing;
+        if (!isPropertySubmitted(input, "processIds")) {
+            return currentIds;
+        }
+        // 显式提交 processIds（含 [] 或 null）必须具备外发工序查询权与来源码名查看权
+        requireOutsourceWriteAccess("update", String.valueOf(input.getId()));
+        if (merged == null) {
+            return currentIds;
+        }
+        List<Long> ordered = deduplicateIds(merged);
+        if (ordered.isEmpty()) {
+            return List.of();
+        }
+        Set<Long> retainedLegacySet = new HashSet<>(currentIds);
+        validateOutsourceProcessIds(ordered, retainedLegacySet, "update");
+        return ordered;
+    }
+
+    /**
+     * 校验加工厂写入外发工序列表所需的跨模块查询权与来源字段查看权。
+     *
+     * <p>执行流程：步骤一 -> 校验具备 process:outsource:query 以及 processOutsource.code 或 name 查看权 ->
+     * 步骤二 -> 不满足时抛出 NO_PERMISSION（30005）。</p>
+     *
+     * @param action 操作标识
+     * @param target 安全定位键值
+     */
+    private void requireOutsourceWriteAccess(String action, String target) {
+        boolean hasQueryPerm = hasOperationPermission(ProcessEnums.PERM_OUTSOURCE_QUERY);
+        boolean canViewSource = fieldAccess.canView(ProcessEnums.RESOURCE_PROCESS_OUTSOURCE, "code")
+                || fieldAccess.canView(ProcessEnums.RESOURCE_PROCESS_OUTSOURCE, "name");
+        if (!hasQueryPerm || !canViewSource) {
+            throw businessError(UserErrorCode.NO_PERMISSION, "缺少外发工序查询权限，无法维护加工厂外发工序", action, target);
+        }
+    }
+
+    /**
+     * 核验外发工序 ID 列表有效性：新增项必须存在未删除且为启用态，已关联历史项允许保留停用态。
+     *
+     * <p>执行流程：步骤一 -> 批量查询外发工序最小投影映射 ->
+     * 步骤二 -> 逐项检查存在性，并对不在历史保留集合中的新增项校验 status == 1。</p>
+     *
+     * @param orderedIds        待核验去重有序外发工序 ID 列表
+     * @param retainedLegacyIds 原加工厂已关联的历史外发工序 ID 集合
+     * @param action            操作标识
+     */
+    private void validateOutsourceProcessIds(List<Long> orderedIds, Set<Long> retainedLegacyIds, String action) {
+        Map<Long, ProcessOutsourceEntity> foundMap = queryOutsourceBasicMapByIds(orderedIds);
+        for (Long processId : orderedIds) {
+            ProcessOutsourceEntity outsource = foundMap.get(processId);
+            if (outsource == null) {
+                throw businessError(UserErrorCode.PARAM_ERROR, "所选外发工序不存在或已删除",
+                        action, String.valueOf(processId));
+            }
+            boolean isAdded = !retainedLegacyIds.contains(processId);
+            if (isAdded && !Objects.equals(outsource.getStatus(), ProcessEnums.EnableStatus.ENABLED.getValue())) {
+                throw businessError(UserErrorCode.PARAM_ERROR,
+                        "外发工序【" + outsource.getName() + "】已停用，不可新选关联",
+                        action, String.valueOf(processId));
+            }
+        }
+    }
+
+    /**
+     * 批量查询外发工序最小基础字段（id、code、name、status），供加工厂回显与写入校验复用。
+     *
+     * <p>执行流程：步骤一 -> 空集合直接返回空映射 ->
+     * 步骤二 -> 按主键集合查询未删除外发工序最小投影并构建主键映射返回。</p>
+     *
+     * @param outsourceIds 外发工序主键集合
+     * @return 主键到外发工序精简实体映射
+     */
+    private Map<Long, ProcessOutsourceEntity> queryOutsourceBasicMapByIds(Collection<Long> outsourceIds) {
+        if (outsourceIds == null || outsourceIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        List<ProcessOutsourceEntity> rows = processOutsourceDao.selectList(
+                Wrappers.<ProcessOutsourceEntity>lambdaQuery()
+                        .select(
+                                ProcessOutsourceEntity::getId,
+                                ProcessOutsourceEntity::getCode,
+                                ProcessOutsourceEntity::getName,
+                                ProcessOutsourceEntity::getStatus
+                        )
+                        .in(ProcessOutsourceEntity::getId, outsourceIds));
+        if (rows == null || rows.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<Long, ProcessOutsourceEntity> map = new HashMap<>(rows.size());
+        for (ProcessOutsourceEntity row : rows) {
+            map.put(row.getId(), row);
+        }
+        return map;
+    }
+
+    /**
+     * 按主键列表原序组装外发工序显示名称列表，历史已停用外发工序追加停用标注。
+     *
+     * <p>执行流程：步骤一 -> 空集合返回空列表 ->
+     * 步骤二 -> 逐项读取名称，若状态为停用则追加“（已停用）”后缀，按原选择顺序返回。</p>
+     *
+     * @param orderedIds   有序外发工序主键列表
+     * @param outsourceMap 外发工序精简实体映射
+     * @return 有序外发工序显示名称列表
+     */
+    private List<String> resolveOutsourceNamesInOrder(List<Long> orderedIds,
+                                                      Map<Long, ProcessOutsourceEntity> outsourceMap) {
+        if (orderedIds == null || orderedIds.isEmpty()) {
+            return List.of();
+        }
+        List<String> names = new ArrayList<>(orderedIds.size());
+        for (Long id : orderedIds) {
+            ProcessOutsourceEntity outsource = outsourceMap.get(id);
+            if (outsource != null && outsource.getName() != null) {
+                boolean disabled = Objects.equals(outsource.getStatus(), ProcessEnums.EnableStatus.DISABLED.getValue());
+                names.add(disabled ? outsource.getName() + OUTSOURCE_DISABLED_SUFFIX : outsource.getName());
+            }
+        }
+        return names;
     }
 
     /**
