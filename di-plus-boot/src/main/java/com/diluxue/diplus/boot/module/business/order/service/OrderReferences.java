@@ -1,0 +1,633 @@
+package com.diluxue.diplus.boot.module.business.order.service;
+
+import java.util.function.Function;
+import java.util.stream.Collectors;
+import com.diluxue.diplus.boot.module.business.basic.company.domain.entity.BasicCompanyEntity;
+import com.diluxue.diplus.boot.module.business.basic.currency.domain.entity.BasicCurrencyEntity;
+import com.diluxue.diplus.boot.module.business.basic.deliveryaddress.domain.entity.BasicDeliveryAddressEntity;
+import com.diluxue.diplus.boot.module.business.basic.transport.domain.entity.BasicTransportEntity;
+import com.diluxue.diplus.boot.module.business.basic.deliverycompany.domain.entity.BasicDeliveryCompanyEntity;
+import com.diluxue.diplus.boot.module.business.basic.bankaccount.domain.entity.BasicBankAccountEntity;
+import com.diluxue.diplus.boot.module.business.basic.covenant.domain.entity.BasicCovenantEntity;
+import com.diluxue.diplus.boot.module.business.product.brand.domain.entity.ProductBrandEntity;
+import com.diluxue.diplus.boot.module.business.product.standard.domain.entity.ProductStandardEntity;
+import com.diluxue.diplus.boot.module.business.partner.supplieraddress.domain.entity.PartnerSupplierAddressEntity;
+import com.diluxue.diplus.boot.module.business.partner.archive.domain.entity.PartnerArchiveEntity;
+import com.diluxue.diplus.boot.module.business.partner.factory.domain.entity.PartnerFactoryEntity;
+import com.diluxue.diplus.boot.module.business.partner.supplier.domain.entity.PartnerSupplierEntity;
+import com.diluxue.diplus.boot.module.business.partner.supplier.service.PartnerSupplierService;
+import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity;
+import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
+import com.diluxue.diplus.boot.module.business.order.domain.vo.TradeOrderVO;
+import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.system.user.service.UserService;
+import java.util.*;
+import lombok.RequiredArgsConstructor;
+import org.apache.commons.lang3.StringUtils;
+import org.springframework.stereotype.Service;
+import com.diluxue.diplus.boot.module.business.customer.service.CustomerArchiveService;
+import com.diluxue.diplus.boot.module.business.basic.company.service.BasicCompanyService;
+import com.diluxue.diplus.boot.module.business.basic.currency.service.BasicCurrencyService;
+import com.diluxue.diplus.boot.module.business.basic.deliveryaddress.service.BasicDeliveryAddressService;
+import com.diluxue.diplus.boot.module.business.basic.deliverycompany.service.BasicDeliveryCompanyService;
+import com.diluxue.diplus.boot.module.business.basic.transport.service.BasicTransportService;
+import com.diluxue.diplus.boot.module.business.partner.supplieraddress.service.PartnerSupplierAddressService;
+import com.diluxue.diplus.boot.module.business.basic.bankaccount.service.BasicBankAccountService;
+import com.diluxue.diplus.boot.module.business.basic.covenant.service.BasicCovenantService;
+import com.diluxue.diplus.boot.module.business.partner.factory.service.PartnerFactoryService;
+import com.diluxue.diplus.boot.module.business.product.brand.service.ProductBrandService;
+import com.diluxue.diplus.boot.module.business.product.standard.service.ProductStandardService;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
+import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemEntity;
+import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerArchiveService;
+import com.diluxue.diplus.boot.module.business.partner.archive.constant.PartnerArchiveEnum;
+import com.diluxue.diplus.boot.module.business.partner.supplieraddress.dao.PartnerSupplierAddressDao;
+import com.diluxue.diplus.boot.module.business.customer.domain.entity.CustomerArchiveEntity;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
+import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemService;
+import com.diluxue.diplus.boot.module.business.material.item.service.MaterialItemService;
+import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
+import static com.diluxue.diplus.boot.module.business.order.service.OrderKind.*;
+
+/** 引用按来源权限重新读取。历史快照不随来源更名而被覆盖。 */
+@Service
+@RequiredArgsConstructor
+public class OrderReferences {
+    private final FieldAccess fields;
+    private final UserService users;
+    private final CustomerArchiveService customer;
+    private final BasicCompanyService basicCompany;
+    private final BasicCurrencyService basicCurrency;
+    private final BasicDeliveryAddressService basicDeliveryAddress;
+    private final BasicDeliveryCompanyService basicDeliveryCompany;
+    private final BasicTransportService basicTransport;
+    private final PartnerSupplierAddressService partnerSupplierAddress;
+    private final BasicBankAccountService basicBankAccount;
+    private final BasicCovenantService basicCovenant;
+    private final PartnerFactoryService partnerFactory;
+    private final PartnerSupplierService partnerSupplier;
+    private final ProductBrandService productBrand;
+    private final ProductStandardService productStandard;
+    private final PartnerArchiveService partners;
+    private final PartnerSupplierAddressDao supplierDao;
+    private final DataScopeOperations scopes;
+    private final ProductItemService productItem;
+    private final MaterialItemService materialItem;
+
+    public static void check(boolean valid, String message) {
+        if (!valid) throw new BusinessException(UserErrorCode.PARAM_ERROR, message);
+    }
+
+    private boolean visible(String resource, String key) {
+        return fields.canView(resource, key);
+    }
+
+    private void require(String permission, String resource, String key) {
+        if (!canRead(permission, resource, key)) {
+            throw new BusinessException(UserErrorCode.NO_PERMISSION, "缺少来源查询或字段权限");
+        }
+    }
+
+    /** 与档案模块保持相同的管理员与普通角色边界。 */
+    private boolean canRead(String permission, String resource, String key) {
+        if (!visible(resource, key)) return false;
+        var user = RequestUtil.getRequestUser();
+        if (user != null && Boolean.TRUE.equals(user.getAdministratorFlag())) return true;
+        var grants = RequestUtil.getUserPermission();
+        return grants != null && grants.getPermissionList() != null && grants.getPermissionList().contains(permission + ":query");
+    }
+
+    /** 采购选单必须同时拥有生产订单查询、单号及被带入的来源列查看权。 */
+    public Set<String> productionSourceKeys() {
+        if (!visible("fabricPurchaseLine", "productionNo")
+                || !canRead("order:productionorder", "productionOrder", "orderNo")) return Set.of();
+        Set<String> keys = new HashSet<>();
+        keys.add("productionNo");
+        boolean styles = canRead("product:item", "productItem", "code") && visible("productItem", "name");
+        if (styles && visible("productItem", "colors")) keys.add("styleColors");
+        if (styles && visible("productItem", "sizes")) keys.add("styleSizes");
+        if (styles && visible("productItem", "materials")) keys.add("styleBom");
+        if (visible("productionOrder", "productionBom")) {
+            keys.add("productionBom");
+            for (String name : List.of("materialId", "itemId", "po", "quantity", "styleColor", "styleSize",
+                    "lossRate", "unitName", "usageName", "colorNumber", "specName", "remark"))
+                if (visible("productionOrderBom", name)) keys.add("bom." + name);
+        }
+        if (visible("productionOrder", "season")) keys.add("lineSeason");
+        if (visible("productionOrder", "wave")) keys.add("lineWave");
+        if (visible("productionOrder", "lines")) {
+            if (visible("productionOrderLine", "po")) keys.add("po");
+            if (visible("productionOrderLine", "color")) keys.add("orderColor");
+            if (visible("productionOrderLine", "colorCode")) keys.add("orderColorCode");
+            if (visible("productionOrderLine", "sizeName")) keys.add("orderSize");
+            if (visible("productionOrderLine", "quantity")) keys.add("orderQty");
+            if (styles && visible("productionOrderLine", "itemId")) {
+                keys.add("sourceStyle");
+                if (visible("productionOrderLine", "itemCode")) keys.add("styleCode");
+            }
+        }
+        return keys;
+    }
+
+    /** 采购读取来源生产款号时不能误用采购所属的物料范围。 */
+    public Map<Long, String> sourceStyles(Set<Long> ids, boolean write) {
+        Map<Long, String> result = new HashMap<>();
+        if (ids.isEmpty() || !canRead("product:item", "productItem", "name") || !visible("productItem", "code"))
+            return result;
+        var keys = new ArrayList<>(ids);
+        for (int start = 0; start < keys.size(); start += 1000) {
+            var query = productItem.lambdaQuery().select(ProductItemEntity::getId, ProductItemEntity::getCode)
+                    .in(ProductItemEntity::getId, keys.subList(start, Math.min(start + 1000, keys.size())))
+                    .isNull(ProductItemEntity::getOwnerSetId)
+                    .eq(write, ProductItemEntity::getDisabledFlag, false);
+            scopes.query(query, DataScopeTypeEnum.PRODUCT_ITEM, ProductItemEntity::getDepartmentId).list()
+                    .forEach(v -> result.put(v.getId(), v.getCode()));
+        }
+        return result;
+    }
+
+    private String label(String key, Long id, Long party) {
+        if (id == null) return null;
+        var kind = current();
+        if ("partyId".equals(key) && kind != PRODUCTION_ORDER) key = "supplier";
+        return switch (key) {
+            case "ownerId", "salesmanId", "merchandiserId" -> {
+                require("system:user","systemUser","realName");
+                check(users.queryOptions().stream().anyMatch(u -> id.equals(u.getValue())), "所选人员不可用");
+                String name = users.visibleNames(Set.of(id)).get(id);
+                check(StringUtils.isNotBlank(name), "所选人员不可用");
+                yield name;
+            }
+            case "partyId" -> {
+                require("customer:archive", "customer", "name");
+                var v = customer.queryDetail(id);
+                check(Objects.equals(v.getStatus(), 1), "关联档案已停用");
+                yield v.getName();
+            }
+            case "companyId" -> {
+                require("basic:company", "basicCompany", "name");
+                var v = basicCompany.queryDetail(id);
+                check(!Boolean.TRUE.equals(v.getDisabledFlag()), "关联档案已停用");
+                yield v.getName();
+            }
+            case "currencyId" -> {
+                require("basic:currency", "basicCurrency", "name");
+                var v = basicCurrency.queryDetail(id);
+                yield v.getName();
+            }
+            case "deliveryAddressId" -> {
+                require("basic:deliveryaddress", "basicDeliveryAddress", "address");
+                var v = basicDeliveryAddress.queryDetail(id);
+                check(!Boolean.TRUE.equals(v.getDisabledFlag()), "关联档案已停用");
+                yield v.getAddress();
+            }
+            case "deliveryCompanyId" -> {
+                require("basic:deliverycompany", "basicDeliveryCompany", "name");
+                var v = basicDeliveryCompany.queryDetail(id);
+                check(!Boolean.TRUE.equals(v.getDisabledFlag()), "关联档案已停用");
+                yield v.getName();
+            }
+            case "transportId" -> {
+                require("basic:transport", "basicTransport", "name");
+                var v = basicTransport.queryDetail(id);
+                check(!Boolean.TRUE.equals(v.getDisabledFlag()), "关联档案已停用");
+                yield v.getName();
+            }
+            case "supplierAddressId" -> {
+                require("partner:supplieraddress", "partnerSupplierAddress", "linkAddress");
+                var v = partnerSupplierAddress.queryDetail(id);
+                check(visible("partnerSupplierAddress", "supplierId") && Objects.equals(v.getSupplierId(), party), "地址必须属于当前供应商");
+                check(!Boolean.TRUE.equals(v.getDisabledFlag()), "关联档案已停用");
+                yield v.getLinkAddress();
+            }
+            case "bankAccountId" -> {
+                require("basic:bankaccount", "basicBankAccount", "name");
+                var v = basicBankAccount.queryDetail(id);
+                check(!Boolean.TRUE.equals(v.getDisabledFlag()), "关联档案已停用");
+                yield v.getName();
+            }
+            case "covenantId" -> {
+                require("basic:covenant", "basicCovenant", "name");
+                var v = basicCovenant.queryDetail(id);
+                check(visible("basicCovenant", "covenantType") && kind.title.equals(v.getCovenantType()), "条款不适用于当前单据");
+                check(!Boolean.TRUE.equals(v.getDisabledFlag()), "关联档案已停用");
+                yield v.getName();
+            }
+            case "factoryId" -> {
+                require("partner:factory", "partnerFactory", "name");
+                require("partner:factory", "partnerFactory", "code");
+                yield partners.referenceName(PartnerArchiveEnum.FACTORY, id);
+            }
+            case "brandId" -> {
+                require("product:brand", "productBrand", "name");
+                var v = productBrand.queryDetail(id);
+                check(!Boolean.TRUE.equals(v.getDisabledFlag()), "关联档案已停用");
+                yield v.getName();
+            }
+            case "standardId" -> {
+                require("product:standard", "productStandard", "standard");
+                var v = productStandard.queryDetail(id);
+                check(!Boolean.TRUE.equals(v.getDisabledFlag()), "关联档案已停用");
+                yield v.getStandard();
+            }
+            case "supplier" -> {
+                require("partner:supplier", "partnerSupplier", "name");
+                yield partners.referenceName(PartnerArchiveEnum.SUPPLIER, id);
+            }
+            default -> throw new IllegalArgumentException(key);
+        };
+    }
+
+    /** 读取历史快照也要复核来源字段及范围，记录缺失视为不可见。 */
+    private boolean allowed(Map<String, Boolean> access, String key, Long id, Long party) {
+        if (id == null || !visible("fabricPurchase", key)) return false;
+        String suffix = "supplierAddressId".equals(key) ? ":" + party : "";
+        return Boolean.TRUE.equals(access.get(key + ":" + id + suffix));
+    }
+
+    /** 仅取当前单据可见且非空的关联标识。 */
+    private Set<Long> identifiers(List<TradeOrderVO> rows, String key, Function<TradeOrderVO,Long> read) {
+        if (!visible("fabricPurchase", key)) return Set.of();
+        return rows.stream().map(read).filter(Objects::nonNull).collect(Collectors.toSet());
+    }
+
+    /** 按本次单头范围预取往来单位与人员可见性，避免列表逐条查询用户及供应商详情。 */
+    public Map<String,Boolean> accessFor(List<TradeOrderVO> rows) {
+        Map<String,Boolean> access = new HashMap<>();
+        var partyIds = new HashSet<Long>();
+        var owners = new HashSet<Long>();
+        for (var row : rows) {
+            if (row.getPartyId() != null) partyIds.add(row.getPartyId());
+        }
+        owners.addAll(identifiers(rows, "ownerId", TradeOrderVO::getOwnerId));
+        if (current() == PRODUCTION_ORDER) {
+            owners.addAll(identifiers(rows, "salesmanId", TradeOrderVO::getSalesmanId));
+            owners.addAll(identifiers(rows, "merchandiserId", TradeOrderVO::getMerchandiserId));
+        }
+        if (!owners.isEmpty() && canRead("system:user", "systemUser", "realName")) {
+            users.visibleNames(owners).keySet().forEach(id -> {
+                access.put("ownerId:" + id, true);
+                access.put("salesmanId:" + id, true);
+                access.put("merchandiserId:" + id, true);
+            });
+        }
+        if (!partyIds.isEmpty() && visible("fabricPurchase","partyId")) {
+            if (current() == PRODUCTION_ORDER) {
+                if (canRead("customer:archive","customer","name")) {
+                    customer.lambdaQuery().select(CustomerArchiveEntity::getId).in(CustomerArchiveEntity::getId, partyIds)
+                            .list().forEach(v -> access.put("partyId:" + v.getId(), true));
+                }
+            } else if (canRead("partner:supplier","partnerSupplier","name")) {
+                supplierDao.suppliers(false, false, partyIds).forEach(v -> access.put("partyId:" + v.getValue(), true));
+            }
+        }
+        var companyIds = identifiers(rows, "companyId", TradeOrderVO::getCompanyId);
+        if (!companyIds.isEmpty() && canRead("basic:company", "basicCompany", "name")) {
+            basicCompany.lambdaQuery().select(BasicCompanyEntity::getId)
+                    .in(BasicCompanyEntity::getId, companyIds).list()
+                    .forEach(v -> access.put("companyId:" + v.getId(), true));
+        }
+        var currencyIds = identifiers(rows, "currencyId", TradeOrderVO::getCurrencyId);
+        if (!currencyIds.isEmpty() && canRead("basic:currency", "basicCurrency", "name")) {
+            basicCurrency.lambdaQuery().select(BasicCurrencyEntity::getId)
+                    .in(BasicCurrencyEntity::getId, currencyIds).list()
+                    .forEach(v -> access.put("currencyId:" + v.getId(), true));
+        }
+        var deliveryAddressIds = identifiers(rows, "deliveryAddressId", TradeOrderVO::getDeliveryAddressId);
+        if (!deliveryAddressIds.isEmpty() && canRead("basic:deliveryaddress", "basicDeliveryAddress", "address")) {
+            basicDeliveryAddress.lambdaQuery().select(BasicDeliveryAddressEntity::getId)
+                    .in(BasicDeliveryAddressEntity::getId, deliveryAddressIds).list()
+                    .forEach(v -> access.put("deliveryAddressId:" + v.getId(), true));
+        }
+        var transportIds = identifiers(rows, "transportId", TradeOrderVO::getTransportId);
+        if (!transportIds.isEmpty() && canRead("basic:transport", "basicTransport", "name")) {
+            basicTransport.lambdaQuery().select(BasicTransportEntity::getId)
+                    .in(BasicTransportEntity::getId, transportIds).list()
+                    .forEach(v -> access.put("transportId:" + v.getId(), true));
+        }
+        var deliveryCompanyIds = identifiers(rows, "deliveryCompanyId", TradeOrderVO::getDeliveryCompanyId);
+        if (!deliveryCompanyIds.isEmpty() && canRead("basic:deliverycompany", "basicDeliveryCompany", "name")) {
+            basicDeliveryCompany.lambdaQuery().select(BasicDeliveryCompanyEntity::getId)
+                    .in(BasicDeliveryCompanyEntity::getId, deliveryCompanyIds).list()
+                    .forEach(v -> access.put("deliveryCompanyId:" + v.getId(), true));
+        }
+        var bankAccountIds = identifiers(rows, "bankAccountId", TradeOrderVO::getBankAccountId);
+        if (!bankAccountIds.isEmpty() && canRead("basic:bankaccount", "basicBankAccount", "name")) {
+            basicBankAccount.lambdaQuery().select(BasicBankAccountEntity::getId)
+                    .in(BasicBankAccountEntity::getId, bankAccountIds).list()
+                    .forEach(v -> access.put("bankAccountId:" + v.getId(), true));
+        }
+        var covenantIds = identifiers(rows, "covenantId", TradeOrderVO::getCovenantId);
+        if (!covenantIds.isEmpty() && canRead("basic:covenant", "basicCovenant", "name") && visible("basicCovenant","covenantType")) {
+            basicCovenant.lambdaQuery().select(BasicCovenantEntity::getId)
+                    .in(BasicCovenantEntity::getId, covenantIds)
+                    .eq(BasicCovenantEntity::getCovenantType, current().title).list()
+                    .forEach(v -> access.put("covenantId:" + v.getId(), true));
+        }
+        var brandIds = identifiers(rows, "brandId", TradeOrderVO::getBrandId);
+        if (!brandIds.isEmpty() && canRead("product:brand", "productBrand", "name")) {
+            var query = productBrand.lambdaQuery().select(ProductBrandEntity::getId)
+                    .in(ProductBrandEntity::getId, brandIds);
+            scopes.query(query, DataScopeTypeEnum.PRODUCT_BRAND, ProductBrandEntity::getDepartmentId).list()
+                    .forEach(v -> access.put("brandId:" + v.getId(), true));
+        }
+        var standardIds = identifiers(rows, "standardId", TradeOrderVO::getStandardId);
+        if (!standardIds.isEmpty() && canRead("product:standard", "productStandard", "standard")) {
+            productStandard.lambdaQuery().select(ProductStandardEntity::getId)
+                    .in(ProductStandardEntity::getId, standardIds).list()
+                    .forEach(v -> access.put("standardId:" + v.getId(), true));
+        }
+        var supplierAddressIds = identifiers(rows, "supplierAddressId", TradeOrderVO::getSupplierAddressId);
+        if (!supplierAddressIds.isEmpty() && canRead("partner:supplieraddress", "partnerSupplierAddress", "linkAddress") && visible("partnerSupplierAddress","supplierId")) {
+            partnerSupplierAddress.lambdaQuery().select(PartnerSupplierAddressEntity::getId, PartnerSupplierAddressEntity::getSupplierId)
+                    .in(PartnerSupplierAddressEntity::getId, supplierAddressIds).list()
+                    .forEach(v -> access.put("supplierAddressId:" + v.getId() + ":" + v.getSupplierId(), true));
+        }
+        var factoryIds = identifiers(rows, "factoryId", TradeOrderVO::getFactoryId);
+        if (!factoryIds.isEmpty() && partners.canReference(PartnerArchiveEnum.FACTORY)) {
+            var valid = partners.lambdaQuery().select(PartnerArchiveEntity::getId).in(PartnerArchiveEntity::getId, factoryIds)
+                    .eq(PartnerArchiveEntity::getArchiveType, PartnerArchiveEnum.FACTORY_VALUE)
+                    .list().stream().map(PartnerArchiveEntity::getId).collect(Collectors.toSet());
+            partnerSupplier.lambdaQuery().select(PartnerSupplierEntity::getId).in(PartnerSupplierEntity::getId, factoryIds)
+                    .list().forEach(v -> valid.remove(v.getId()));
+            partnerFactory.lambdaQuery().select(PartnerFactoryEntity::getId).in(PartnerFactoryEntity::getId, factoryIds)
+                    .list().stream().filter(v -> valid.contains(v.getId()))
+                    .forEach(v -> access.put("factoryId:" + v.getId(), true));
+        }
+        return access;
+    }
+
+    /** 使用本次请求的可见性映射保护历史引用。 */
+    public void protect(TradeOrderVO row, Map<String, Boolean> access) {
+        if (!allowed(access, "partyId", row.getPartyId(), row.getPartyId())) {
+            row.setPartyId(null);
+            row.setPartyName(null);
+        }
+        if (!allowed(access, "companyId", row.getCompanyId(), row.getPartyId())) {
+            row.setCompanyId(null);
+            row.setCompanyName(null);
+        }
+        if (!allowed(access, "ownerId", row.getOwnerId(), row.getPartyId())) {
+            row.setOwnerId(null);
+            row.setOwnerName(null);
+        }
+        if (current() != PRODUCTION_ORDER || !allowed(access, "salesmanId", row.getSalesmanId(), row.getPartyId())) {
+            row.setSalesmanId(null);
+            row.setSalesmanName(null);
+        }
+        if (current() != PRODUCTION_ORDER || !allowed(access, "merchandiserId", row.getMerchandiserId(), row.getPartyId())) {
+            row.setMerchandiserId(null);
+            row.setMerchandiserName(null);
+        }
+        if (!allowed(access, "currencyId", row.getCurrencyId(), row.getPartyId())) {
+            row.setCurrencyId(null);
+            row.setCurrencyName(null);
+        }
+        if (!allowed(access, "deliveryAddressId", row.getDeliveryAddressId(), row.getPartyId())) {
+            if (row.getDeliveryAddressId() != null) row.setDeliveryAddress(null);
+            row.setDeliveryAddressId(null);
+            row.setDeliveryAddressName(null);
+        }
+        if (!allowed(access, "transportId", row.getTransportId(), row.getPartyId())) {
+            row.setTransportId(null);
+            row.setTransportName(null);
+        }
+        if (!allowed(access, "deliveryCompanyId", row.getDeliveryCompanyId(), row.getPartyId())) {
+            row.setDeliveryCompanyId(null);
+            row.setDeliveryCompanyName(null);
+        }
+        if (!allowed(access, "supplierAddressId", row.getSupplierAddressId(), row.getPartyId())) {
+            row.setSupplierAddressId(null);
+            row.setSupplierAddressName(null);
+        }
+        if (!allowed(access, "bankAccountId", row.getBankAccountId(), row.getPartyId())) {
+            row.setBankAccountId(null);
+            row.setBankAccountName(null);
+        }
+        if (row.getCovenantId() != null) {
+            boolean readable = allowed(access, "covenantId", row.getCovenantId(), row.getPartyId());
+            if (!readable || !visible("basicCovenant", "covenant")) row.setTerms(null);
+            if (!readable || !visible("basicCovenant", "covenantTw")) row.setTermsTw(null);
+            if (!readable || !visible("basicCovenant", "covenantEn")) row.setTermsEn(null);
+        }
+        if (!allowed(access, "covenantId", row.getCovenantId(), row.getPartyId())) {
+            row.setCovenantId(null);
+            row.setCovenantName(null);
+        }
+        if (!allowed(access, "factoryId", row.getFactoryId(), row.getPartyId())) {
+            row.setFactoryId(null);
+            row.setFactoryName(null);
+        }
+        if (!allowed(access, "brandId", row.getBrandId(), row.getPartyId())) {
+            row.setBrandId(null);
+            row.setBrandName(null);
+        }
+        if (!allowed(access, "standardId", row.getStandardId(), row.getPartyId())) {
+            row.setStandardId(null);
+            row.setStandardName(null);
+        }
+    }
+
+    public void resolve(TradeOrderEntity row, TradeOrderEntity old) {
+        if (current() == PRODUCTION_ORDER) {
+            check(row.getSupplierAddressId() == null && row.getCovenantId() == null, "生产订单不使用采购条款或供应商地址");
+        }
+        if (old != null && !Objects.equals(old.getPartyId(), row.getPartyId()) && row.getSupplierAddressId() != null)
+            label("supplierAddressId", row.getSupplierAddressId(), row.getPartyId());
+        if (old == null || !Objects.equals(row.getPartyId(), old.getPartyId())) {
+            row.setPartyName(label("partyId", row.getPartyId(), row.getPartyId()));
+        } else row.setPartyName(old.getPartyName());
+        if (old == null || !Objects.equals(row.getCompanyId(), old.getCompanyId())) {
+            row.setCompanyName(label("companyId", row.getCompanyId(), row.getPartyId()));
+        } else row.setCompanyName(old.getCompanyName());
+        if (old == null || !Objects.equals(row.getOwnerId(), old.getOwnerId())) {
+            row.setOwnerName(label("ownerId", row.getOwnerId(), row.getPartyId()));
+        } else row.setOwnerName(old.getOwnerName());
+        if (old == null || !Objects.equals(row.getSalesmanId(), old.getSalesmanId())) {
+            row.setSalesmanName(label("salesmanId", row.getSalesmanId(), row.getPartyId()));
+        } else row.setSalesmanName(old.getSalesmanName());
+        if (old == null || !Objects.equals(row.getMerchandiserId(), old.getMerchandiserId())) {
+            row.setMerchandiserName(label("merchandiserId", row.getMerchandiserId(), row.getPartyId()));
+        } else row.setMerchandiserName(old.getMerchandiserName());
+        if (old == null || !Objects.equals(row.getCurrencyId(), old.getCurrencyId())) {
+            row.setCurrencyName(label("currencyId", row.getCurrencyId(), row.getPartyId()));
+        } else row.setCurrencyName(old.getCurrencyName());
+        if (old == null || !Objects.equals(row.getDeliveryAddressId(), old.getDeliveryAddressId())) {
+            row.setDeliveryAddressName(label("deliveryAddressId", row.getDeliveryAddressId(), row.getPartyId()));
+        } else row.setDeliveryAddressName(old.getDeliveryAddressName());
+        if (old == null || !Objects.equals(row.getTransportId(), old.getTransportId())) {
+            row.setTransportName(label("transportId", row.getTransportId(), row.getPartyId()));
+        } else row.setTransportName(old.getTransportName());
+        if (old == null || !Objects.equals(row.getDeliveryCompanyId(), old.getDeliveryCompanyId())) {
+            row.setDeliveryCompanyName(label("deliveryCompanyId", row.getDeliveryCompanyId(), row.getPartyId()));
+        } else row.setDeliveryCompanyName(old.getDeliveryCompanyName());
+        if (old == null || !Objects.equals(row.getSupplierAddressId(), old.getSupplierAddressId())) {
+            row.setSupplierAddressName(label("supplierAddressId", row.getSupplierAddressId(), row.getPartyId()));
+        } else row.setSupplierAddressName(old.getSupplierAddressName());
+        if (old == null || !Objects.equals(row.getBankAccountId(), old.getBankAccountId())) {
+            row.setBankAccountName(label("bankAccountId", row.getBankAccountId(), row.getPartyId()));
+        } else row.setBankAccountName(old.getBankAccountName());
+        // 取消或更换引用时，不能将原本不可见的条款快照转为普通可读文本。
+        if (old != null && old.getCovenantId() != null && !Objects.equals(row.getCovenantId(), old.getCovenantId())) {
+            boolean keep = row.getTerms() != null && Objects.equals(row.getTerms(), old.getTerms());
+            boolean keepTw = row.getTermsTw() != null && Objects.equals(row.getTermsTw(), old.getTermsTw());
+            boolean keepEn = row.getTermsEn() != null && Objects.equals(row.getTermsEn(), old.getTermsEn());
+            if (keep || keepTw || keepEn) {
+                var previous = new TradeOrderVO();
+                previous.setCovenantId(old.getCovenantId());
+                check(allowed(accessFor(List.of(previous)), "covenantId", old.getCovenantId(), old.getPartyId()),
+                        "原合同条款不可见，不能保留其正文");
+                if (keep) require("basic:covenant", "basicCovenant", "covenant");
+                if (keepTw) require("basic:covenant", "basicCovenant", "covenantTw");
+                if (keepEn) require("basic:covenant", "basicCovenant", "covenantEn");
+            }
+        }
+        if (row.getCovenantId() != null && row.getTerms() != null && (old == null
+                || !Objects.equals(row.getCovenantId(), old.getCovenantId()) || !Objects.equals(old.getTerms(), row.getTerms()))) {
+            require("basic:covenant", "basicCovenant", "covenant");
+        }
+        if (row.getCovenantId() != null) {
+            boolean changed = old == null || !Objects.equals(row.getCovenantId(), old.getCovenantId());
+            if (row.getTermsTw() != null && (changed || !Objects.equals(old.getTermsTw(), row.getTermsTw())))
+                require("basic:covenant", "basicCovenant", "covenantTw");
+            if (row.getTermsEn() != null && (changed || !Objects.equals(old.getTermsEn(), row.getTermsEn())))
+                require("basic:covenant", "basicCovenant", "covenantEn");
+        }
+        if (old == null || !Objects.equals(row.getCovenantId(), old.getCovenantId())) {
+            row.setCovenantName(label("covenantId", row.getCovenantId(), row.getPartyId()));
+        } else row.setCovenantName(old.getCovenantName());
+        if (old == null || !Objects.equals(row.getFactoryId(), old.getFactoryId())) {
+            row.setFactoryName(label("factoryId", row.getFactoryId(), row.getPartyId()));
+        } else row.setFactoryName(old.getFactoryName());
+        if (old == null || !Objects.equals(row.getBrandId(), old.getBrandId())) {
+            row.setBrandName(label("brandId", row.getBrandId(), row.getPartyId()));
+        } else row.setBrandName(old.getBrandName());
+        if (old == null || !Objects.equals(row.getStandardId(), old.getStandardId())) {
+            row.setStandardName(label("standardId", row.getStandardId(), row.getPartyId()));
+        } else row.setStandardName(old.getStandardName());
+    }
+
+    /** 仅查询需要的物料或款号字段。新关联要求启用，历史快照保留停用来源的可见性。 */
+    public Map<Long,OrderLineEntity> items(Set<Long> ids, boolean write) {
+        Map<Long,OrderLineEntity> result = new HashMap<>();
+        if (ids.isEmpty()) return result;
+        boolean production = current() == PRODUCTION_ORDER;
+        var source = MaterialArchive.of(current() == ACCESSORY_PURCHASE);
+        String permission = production ? "product:item" : source.permission.substring(0, source.permission.length() - 1);
+        String resource = production ? "productItem" : source.resource;
+        if (!canRead(permission, resource, "name") || !visible(resource, "code")) {
+            if (write) throw new BusinessException(UserErrorCode.NO_PERMISSION, "缺少来源的查询、编码或名称权限");
+            return result;
+        }
+        if (production) {
+            var query = productItem.lambdaQuery().select(ProductItemEntity::getId, ProductItemEntity::getCode, ProductItemEntity::getName)
+                    .in(ProductItemEntity::getId, ids).isNull(ProductItemEntity::getOwnerSetId)
+                    .eq(write, ProductItemEntity::getDisabledFlag, false);
+            scopes.query(query, DataScopeTypeEnum.PRODUCT_ITEM, ProductItemEntity::getDepartmentId).list()
+                    .forEach(v -> result.put(v.getId(), snapshot(v.getCode(),v.getName())));
+        } else {
+            var query = materialItem.lambdaQuery().select(MaterialItemEntity::getId, MaterialItemEntity::getCode, MaterialItemEntity::getName)
+                    .in(MaterialItemEntity::getId, ids).eq(MaterialItemEntity::getAccessoryFlag, source.accessory())
+                    .eq(write, MaterialItemEntity::getDisabledFlag, false);
+            scopes.query(query, source.scope, MaterialItemEntity::getDepartmentId).list()
+                    .forEach(v -> result.put(v.getId(), snapshot(v.getCode(),v.getName())));
+        }
+        if (write) check(result.size() == ids.size(), "物料或款号已停用、不存在或超出范围");
+        return result;
+    }
+
+    /** 不从客户端接收编码与名称快照。 */
+    private OrderLineEntity snapshot(String code, String name) {
+        var line = new OrderLineEntity();
+        line.setItemCode(code);
+        line.setItemName(name);
+        return line;
+    }
+
+    /** 按档案全名匹配。供应商复用身份扩展查询，避免依赖供应商地址额外授权。 */
+    public Map<String,Long> importParties() {
+        Map<String,Long> result = new HashMap<>();
+        if (current() == PRODUCTION_ORDER) {
+            require("customer:archive", "customer", "name");
+            customer.lambdaQuery().select(CustomerArchiveEntity::getId, CustomerArchiveEntity::getName)
+                    .eq(CustomerArchiveEntity::getStatus, 1).list()
+                    .forEach(v -> result.merge(v.getName(), v.getId(), (a,b) -> 0L));
+        } else {
+            require("partner:supplier", "partnerSupplier", "name");
+            supplierDao.suppliers(false, true, null)
+                    .forEach(v -> result.merge(v.getLabel(), v.getValue(), (a,b) -> 0L));
+        }
+        return result;
+    }
+
+    /** 供应商与客户筛选沿用回显的身份、查询和来源字段权限。 */
+    public void requireParty(Long id) {
+        var row = new TradeOrderVO();
+        row.setPartyId(id);
+        if (!allowed(accessFor(List.of(row)), "partyId", id, id)) {
+            throw new BusinessException(UserErrorCode.NO_PERMISSION, "往来单位不存在或不可访问");
+        }
+    }
+
+    /** 先按来源档案类型、范围与双侧字段权筛选，再将结果交给单据的同一行查询。 */
+    public List<Long> matchingItems(String term) {
+        boolean production = current() == PRODUCTION_ORDER;
+        var source = MaterialArchive.of(current() == ACCESSORY_PURCHASE);
+        String permission = production ? "product:item" : source.permission.substring(0, source.permission.length() - 1);
+        String resource = production ? "productItem" : source.resource;
+        boolean code = visible("fabricPurchaseLine", "itemCode");
+        boolean name = visible("fabricPurchaseLine", "itemName");
+        if (!visible("fabricPurchase", "lines") || !visible("fabricPurchaseLine","itemId")
+                || !(code || name) || !canRead(permission, resource, "name") || !visible(resource, "code")) {
+            throw new BusinessException(UserErrorCode.NO_PERMISSION, "无物料或款号筛选权限");
+        }
+        List<Long> matches;
+        if (production) {
+            var query = productItem.lambdaQuery().select(ProductItemEntity::getId)
+                    .isNull(ProductItemEntity::getOwnerSetId)
+                    .and(w -> w.like(code, ProductItemEntity::getCode, term)
+                            .or(code && name).like(name, ProductItemEntity::getName, term));
+            matches = scopes.query(query, DataScopeTypeEnum.PRODUCT_ITEM, ProductItemEntity::getDepartmentId)
+                    .list().stream().map(ProductItemEntity::getId).toList();
+        } else {
+            var query = materialItem.lambdaQuery().select(MaterialItemEntity::getId)
+                    .eq(MaterialItemEntity::getAccessoryFlag, source.accessory())
+                    .and(w -> w.like(code, MaterialItemEntity::getCode, term)
+                            .or(code && name).like(name, MaterialItemEntity::getName, term));
+            matches = scopes.query(query, source.scope, MaterialItemEntity::getDepartmentId)
+                    .list().stream().map(MaterialItemEntity::getId).toList();
+        }
+        check(matches.size() <= 5000, "匹配档案过多，请缩小物料或款号搜索范围");
+        return matches;
+    }
+
+    /** 单次按编码批量反查，先按来源数据范围和档案类型过滤，重名不自动认领。 */
+    public Map<String,Long> importItems(Set<String> codes) {
+        Map<String,Long> result = new HashMap<>();
+        if (codes.isEmpty()) return result;
+        if (current() == PRODUCTION_ORDER) {
+            require("product:item", "productItem", "code");
+            require("product:item", "productItem", "name");
+            var query = productItem.lambdaQuery().select(ProductItemEntity::getId, ProductItemEntity::getCode)
+                    .in(ProductItemEntity::getCode, codes).isNull(ProductItemEntity::getOwnerSetId)
+                    .eq(ProductItemEntity::getDisabledFlag, false);
+            scopes.query(query, DataScopeTypeEnum.PRODUCT_ITEM, ProductItemEntity::getDepartmentId).list()
+                    .forEach(v -> result.merge(v.getCode(), v.getId(), (a,b) -> 0L));
+        } else {
+            var source = MaterialArchive.of(current() == ACCESSORY_PURCHASE);
+            String permission = source.permission.substring(0, source.permission.length() - 1);
+            require(permission, source.resource, "name");
+            require(permission, source.resource, "code");
+            var query = materialItem.lambdaQuery().select(MaterialItemEntity::getId, MaterialItemEntity::getCode)
+                    .in(MaterialItemEntity::getCode, codes).eq(MaterialItemEntity::getAccessoryFlag, source.accessory())
+                    .eq(MaterialItemEntity::getDisabledFlag, false);
+            scopes.query(query, source.scope, MaterialItemEntity::getDepartmentId).list()
+                    .forEach(v -> result.merge(v.getCode(), v.getId(), (a,b) -> 0L));
+        }
+        return result;
+    }
+}

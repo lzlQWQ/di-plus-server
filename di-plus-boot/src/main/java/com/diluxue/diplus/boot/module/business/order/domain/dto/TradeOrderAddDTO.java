@@ -1,0 +1,477 @@
+package com.diluxue.diplus.boot.module.business.order.domain.dto;
+
+import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
+import com.diluxue.diplus.base.common.permission.FieldProperty;
+import com.diluxue.diplus.base.common.permission.FieldResource;
+import com.diluxue.diplus.base.module.support.audit.security.AuditField;
+import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
+import com.baomidou.mybatisplus.annotation.*;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.*;
+import java.time.LocalDate;
+import java.math.BigDecimal;
+import java.util.List;
+import lombok.Data;
+
+/** 面料采购单，新增字段。 */
+@Data
+@FieldResource(value = "fabricPurchaseCreate", purpose = FieldResource.Purpose.CREATE)
+public class TradeOrderAddDTO {
+
+    /** 订单类别。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 100)
+    private String orderClass;
+
+    /** 最晚下线日期。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    private LocalDate plannedOfflineDate;
+
+    /** 尺寸单位。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 50)
+    private String sizeUnit;
+
+    /** 生产周期方案。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 160)
+    private String periodName;
+
+    /** 付款期数。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 10)
+    @Pattern(regexp = "单期|多期")
+    private String paymentStages;
+
+    /** 开单日期。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, requiredOnCreate = true)
+    @NotNull
+    private LocalDate orderDate;
+
+    /** 交货日期。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, requiredOnCreate = true)
+    @NotNull
+    private LocalDate deliveryDate;
+
+    /** 供应商或客户。 */
+    @SerializeAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, requiredOnCreate = true)
+    @NotNull
+    @Positive
+    private Long partyId;
+
+    /** 公司。 */
+    @SerializeAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Positive
+    private Long companyId;
+
+    /** 经办人。 */
+    @SerializeAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Positive
+    private Long ownerId;
+
+    /** 币种。 */
+    @SerializeAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Positive
+    private Long currencyId;
+
+    /** 汇率。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Positive
+    @Digits(integer = 14, fraction = 10)
+    private BigDecimal exchangeRate;
+
+    /** 联系人。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 100)
+    private String contactName;
+
+    /** 联系电话。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 80)
+    private String phone;
+
+    /** 仓库。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 160)
+    private String warehouse;
+
+    /** 外部单号。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 100)
+    private String externalNo;
+
+    /** 业务类型。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 64)
+    private String orderType;
+
+    /** 送货地址。 */
+    @SerializeAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Positive
+    private Long deliveryAddressId;
+
+    /** 收货地址。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 500)
+    private String deliveryAddress;
+
+    /** 运输方式。 */
+    @SerializeAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Positive
+    private Long transportId;
+
+    /** 送货公司。 */
+    @SerializeAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Positive
+    private Long deliveryCompanyId;
+
+    /** 供应商地址。 */
+    @SerializeAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Positive
+    private Long supplierAddressId;
+
+    /** 付款方式。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 80)
+    private String payType;
+
+    /** 本方银行账号。 */
+    @SerializeAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Positive
+    private Long bankAccountId;
+
+    /** 合同条款。 */
+    @SerializeAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Positive
+    private Long covenantId;
+
+    /** 条款正文。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 8000)
+    private String terms;
+
+    /** 税率（%）。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @PositiveOrZero
+    @Max(100)
+    @Digits(integer = 3, fraction = 6)
+    private BigDecimal taxRate;
+
+    /** 指定加工厂。 */
+    @SerializeAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Positive
+    private Long factoryId;
+
+    /** 品牌。 */
+    @SerializeAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Positive
+    private Long brandId;
+
+    /** 执行标准。 */
+    @SerializeAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Positive
+    private Long standardId;
+
+    /** 客户款号。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 100)
+    private String customerStyle;
+
+    /** 备注。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 1000)
+    private String remark;
+
+    /** 附件。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 30)
+    private List<String> attachmentIds;
+
+    /** 图片文件管理编号，按添加顺序存储。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 30)
+    private List<@NotNull @Pattern(regexp = "[1-9][0-9]{0,18}") String> orderPictures;
+
+    /** 按添加顺序对应图片的备注，空白占位不可省略。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 30)
+    private List<@NotNull @Size(max = 300) String> orderPictureNotes;
+
+    /** 展示顺序，必须是当前图片编号的完整排列。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 30)
+    private List<@NotNull @Pattern(regexp = "[1-9][0-9]{0,18}") String> orderPictureSort;
+
+    /** 单据明细。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, requiredOnCreate = true)
+    @NotNull
+    @Size(min = 1, max = 500)
+    private List<@NotNull @Valid OrderLineAddDTO> lines;
+
+
+    /** 注意事项。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 2000)
+    private String notice;
+
+    /** 实收税点（%）。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @PositiveOrZero
+    @Digits(integer = 12, fraction = 8)
+    @Max(100)
+    private BigDecimal actualTaxRate;
+
+    /** 开裁日期。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    private LocalDate cutDate;
+
+    /** 分期付款。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 100)
+    private List<@NotNull @Valid OrderInstallmentAddDTO> installments;
+
+    /** 其他费用。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 100)
+    private List<@NotNull @Valid OrderExpenseAddDTO> expenses;
+
+    /** 生产订单物料清单。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 1000)
+    private List<@NotNull @Valid ProductionBomAddDTO> productionBom;
+
+    /** 生产订单尺寸表。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 1000)
+    private List<@NotNull @Valid ProductionMeasurementAddDTO> measurements;
+
+    /** 生产订单配比方案。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 1000)
+    private List<@NotNull @Valid ProductionRatioPlanAddDTO> ratioPlans;
+
+    /** 生产订单周期节点。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 1000)
+    private List<@NotNull @Valid ProductionMilestoneAddDTO> milestones;
+
+    /** 交货方式。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 100)
+    private String deliveryType;
+
+    /** 发票类型。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 100)
+    private String invoiceType;
+
+    /** 付款日期。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    private LocalDate payDate;
+
+    /** 账期。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 100)
+    private String payPeriod;
+
+    /** 收货人。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 100)
+    private String takeMan;
+
+    /** 收货电话。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 80)
+    private String takePhone;
+
+    /** 收货地点。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 500)
+    private String takeAddress;
+
+    /** 发运地。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 160)
+    private String shipPlace;
+
+    /** 目的地。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 160)
+    private String destination;
+
+    /** 繁体条款。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 8000)
+    private String termsTw;
+
+    /** 英文条款。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 8000)
+    private String termsEn;
+
+    /** 季节。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 100)
+    private String season;
+
+    /** 年份。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 50)
+    private String yearName;
+
+    /** 生产要求。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 2000)
+    private String productionRemark;
+
+    /** 包装要求。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 2000)
+    private String packingRemark;
+
+    /** 出厂日期。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    private LocalDate exFactoryDate;
+
+    /** 发货日期。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    private LocalDate shipDate;
+
+    /** 延期交货日期。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    private LocalDate extendedDate;
+
+    /** 生产周期。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @PositiveOrZero
+    private Integer cycleDays;
+
+    /** 生产难度。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 100)
+    private String difficulty;
+
+    /** 优先级。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 50)
+    private String priority;
+
+    /** 波段。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 100)
+    private String wave;
+
+    /** 业务员。 */
+    @SerializeAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Positive
+    private Long salesmanId;
+
+    /** 生产跟单。 */
+    @SerializeAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Positive
+    private Long merchandiserId;
+
+    /** 网购订单号。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 120)
+    private String onlineOrderNo;
+
+    /** 采购季节。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 100)
+    private String purchaseSeason;
+
+    /** 采购波段。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 100)
+    private String purchaseWave;
+
+}

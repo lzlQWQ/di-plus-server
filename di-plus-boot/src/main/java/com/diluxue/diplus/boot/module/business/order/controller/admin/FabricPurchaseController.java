@@ -1,0 +1,253 @@
+package com.diluxue.diplus.boot.module.business.order.controller.admin;
+
+import org.springframework.web.multipart.MultipartFile;
+import org.springframework.web.bind.annotation.RequestParam;
+import com.diluxue.diplus.base.module.support.excelimport.domain.vo.ExcelImportResultVO;
+import com.diluxue.diplus.base.module.support.excelimport.domain.dto.ExcelImportRequestDTO;
+import com.diluxue.diplus.boot.module.business.order.domain.dto.TradeOrderImportDTO;
+import com.diluxue.diplus.boot.module.business.order.service.TradeOrderImporter;
+import com.diluxue.diplus.base.common.util.ExcelUtil;
+import jakarta.servlet.http.HttpServletResponse;
+import java.io.IOException;
+import com.diluxue.diplus.boot.module.business.order.domain.vo.TradeOrderExcelVO;
+import com.diluxue.diplus.boot.module.business.order.domain.dto.OrderActionDTO;
+import cn.dev33.satoken.annotation.SaCheckPermission;
+import com.diluxue.diplus.base.common.domain.PageResult;
+import com.diluxue.diplus.base.common.domain.ResponseDTO;
+import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
+import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
+import com.diluxue.diplus.boot.module.business.order.domain.dto.TradeOrderAddDTO;
+import com.diluxue.diplus.boot.module.business.order.domain.dto.TradeOrderUpdateDTO;
+import com.diluxue.diplus.boot.module.business.order.domain.dto.query.TradeOrderQueryDTO;
+import com.diluxue.diplus.boot.module.business.order.domain.vo.TradeOrderVO;
+import com.diluxue.diplus.boot.module.business.order.service.TradeOrderService;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.ModelAttribute;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+/**
+ * 面料采购单管理接口。
+ *
+ * @author Codex
+ * @since 2026/12/24
+ */
+@RestController
+@RequiredArgsConstructor
+@Tag(name = "业务单据·面料采购单")
+@OperateLog(recordResponseData = false)
+@RequestMapping("/admin/order/fabric-purchase")
+public class FabricPurchaseController {
+
+    private final TradeOrderService service;
+
+    /**
+     * 分页查询面料采购单。
+     *
+     * 执行流程：步骤一 -> 校验操作权限和输入 -> 步骤二 -> 委托领域服务，失败交由统一异常处理，成功返回标准响应。
+     *
+     * @param query 分页与筛选条件
+     * @return 仅返回授权范围内的记录及其总数
+     */
+    @GetMapping("/page")
+    @SaCheckPermission(value = "order:fabricpurchase:query", type = "admin")
+    @Operation(summary = "分页查询面料采购单")
+    public ResponseDTO<PageResult<TradeOrderVO>> queryPage(@Valid @ModelAttribute TradeOrderQueryDTO query) {
+        // 服务层统一执行数据范围、关联和业务约束校验。
+        return ResponseDTO.ok(service.queryPage(query));
+    }
+
+    /**
+     * 查询面料采购单详情。
+     *
+     * 执行流程：步骤一 -> 校验操作权限和输入 -> 步骤二 -> 委托领域服务，失败交由统一异常处理，成功返回标准响应。
+     *
+     * @param id 待查询主键
+     * @return 范围内的档案
+     */
+    @GetMapping("/{id}")
+    @SaCheckPermission(value = "order:fabricpurchase:query", type = "admin")
+    @Operation(summary = "查询面料采购单详情")
+    public ResponseDTO<TradeOrderVO> queryDetail(@PathVariable Long id) {
+        // 服务层统一执行数据范围、关联和业务约束校验。
+        return ResponseDTO.ok(service.queryDetail(id));
+    }
+
+    /**
+     * 新增面料采购单。
+     *
+     * 执行流程：步骤一 -> 校验操作权限和输入 -> 步骤二 -> 委托领域服务，失败交由统一异常处理，成功返回标准响应。
+     *
+     * @param input 新增资料
+     * @return 新增的档案主键
+     */
+    @PostMapping
+    @RepeatSubmit
+    @SaCheckPermission(value = "order:fabricpurchase:add", type = "admin")
+    @Operation(summary = "新增面料采购单")
+    public ResponseDTO<String> create(@Valid @RequestBody TradeOrderAddDTO input) {
+        // 服务层统一执行数据范围、关联和业务约束校验。
+        return ResponseDTO.ok(service.create(input));
+    }
+
+    /**
+     * 编辑面料采购单。
+     *
+     * 执行流程：步骤一 -> 校验操作权限和输入 -> 步骤二 -> 委托领域服务，失败交由统一异常处理，成功返回标准响应。
+     *
+     * @param input 原版本及本次提交字段
+     * @return 成功响应
+     */
+    @PutMapping
+    @RepeatSubmit
+    @SaCheckPermission(value = "order:fabricpurchase:update", type = "admin")
+    @Operation(summary = "编辑面料采购单")
+    public ResponseDTO<Void> update(@Valid @RequestBody TradeOrderUpdateDTO input) {
+        // 服务层统一执行数据范围、关联和业务约束校验。
+        service.update(input);
+        // 事务成功后统一返回空成功结果。
+        return ResponseDTO.ok();
+    }
+
+    @DeleteMapping
+    @RepeatSubmit
+    @SaCheckPermission(value = "order:fabricpurchase:delete", type = "admin")
+    @Operation(summary = "删除未审核单据")
+    public ResponseDTO<Void> delete(@Valid @RequestBody OrderActionDTO input) {
+        service.delete(input);
+        return ResponseDTO.ok();
+    }
+
+    @PutMapping("/approve")
+    @RepeatSubmit
+    @SaCheckPermission(value = "order:fabricpurchase:approve", type = "admin")
+    @Operation(summary = "审核面料采购单")
+    public ResponseDTO<Void> updateApprove(@Valid @RequestBody OrderActionDTO input) {
+        service.transition(input, "approve");
+        return ResponseDTO.ok();
+    }
+
+    @PutMapping("/reject")
+    @RepeatSubmit
+    @SaCheckPermission(value = "order:fabricpurchase:reject", type = "admin")
+    @Operation(summary = "拒绝面料采购单")
+    public ResponseDTO<Void> updateReject(@Valid @RequestBody OrderActionDTO input) {
+        service.transition(input, "reject");
+        return ResponseDTO.ok();
+    }
+
+    @PutMapping("/unapprove")
+    @RepeatSubmit
+    @SaCheckPermission(value = "order:fabricpurchase:unapprove", type = "admin")
+    @Operation(summary = "反审核面料采购单")
+    public ResponseDTO<Void> updateUnapprove(@Valid @RequestBody OrderActionDTO input) {
+        service.transition(input, "unapprove");
+        return ResponseDTO.ok();
+    }
+
+    @PutMapping("/finance")
+    @RepeatSubmit
+    @SaCheckPermission(value = "order:fabricpurchase:finance", type = "admin")
+    @Operation(summary = "财审面料采购单")
+    public ResponseDTO<Void> updateFinance(@Valid @RequestBody OrderActionDTO input) {
+        service.transition(input, "finance");
+        return ResponseDTO.ok();
+    }
+
+    @PutMapping("/unfinance")
+    @RepeatSubmit
+    @SaCheckPermission(value = "order:fabricpurchase:unfinance", type = "admin")
+    @Operation(summary = "反财审面料采购单")
+    public ResponseDTO<Void> updateUnfinance(@Valid @RequestBody OrderActionDTO input) {
+        service.transition(input, "unfinance");
+        return ResponseDTO.ok();
+    }
+
+    @PutMapping("/close")
+    @RepeatSubmit
+    @SaCheckPermission(value = "order:fabricpurchase:close", type = "admin")
+    @Operation(summary = "结案面料采购单")
+    public ResponseDTO<Void> updateClose(@Valid @RequestBody OrderActionDTO input) {
+        service.transition(input, "close");
+        return ResponseDTO.ok();
+    }
+
+    @PutMapping("/reopen")
+    @RepeatSubmit
+    @SaCheckPermission(value = "order:fabricpurchase:reopen", type = "admin")
+    @Operation(summary = "反结案面料采购单")
+    public ResponseDTO<Void> updateReopen(@Valid @RequestBody OrderActionDTO input) {
+        service.transition(input, "reopen");
+        return ResponseDTO.ok();
+    }
+
+    @PutMapping("/cancel")
+    @RepeatSubmit
+    @SaCheckPermission(value = "order:fabricpurchase:cancel", type = "admin")
+    @Operation(summary = "作废面料采购单")
+    public ResponseDTO<Void> updateCancel(@Valid @RequestBody OrderActionDTO input) {
+        service.transition(input, "cancel");
+        return ResponseDTO.ok();
+    }
+
+    @PutMapping("/restore")
+    @RepeatSubmit
+    @SaCheckPermission(value = "order:fabricpurchase:restore", type = "admin")
+    @Operation(summary = "恢复面料采购单")
+    public ResponseDTO<Void> updateRestore(@Valid @RequestBody OrderActionDTO input) {
+        service.transition(input, "restore");
+        return ResponseDTO.ok();
+    }
+
+    @Operation(summary = "按筛选导出面料采购单")
+    @GetMapping("/exports")
+    @SaCheckPermission(value = {"order:fabricpurchase:query", "order:fabricpurchase:export"}, type = "admin")
+    public void export(@Valid @ModelAttribute TradeOrderQueryDTO query, HttpServletResponse response) throws IOException {
+        ExcelUtil.exportExcel(response, "面料采购单.xlsx", TradeOrderExcelVO.class, service.exportRows(query), TradeOrderExcelVO.columnKeys());
+    }
+
+    private final TradeOrderImporter importer;
+
+    @Operation(summary = "下载面料采购单导入模板")
+    @GetMapping("/import-template")
+    @SaCheckPermission(value = {"order:fabricpurchase:import", "order:fabricpurchase:add"}, type = "admin")
+    public void downloadTemplate(HttpServletResponse response) throws IOException {
+        importer.downloadTemplate(response);
+    }
+
+    /** 执行流程：解析文件，整批校验并保存。 */
+    @Operation(summary = "导入面料采购单")
+    @PostMapping("/imports/excel")
+    @SaCheckPermission(value = {"order:fabricpurchase:import", "order:fabricpurchase:add"}, type = "admin")
+    @RepeatSubmit
+    @OperateLog(recordResponseData = false)
+    public ResponseDTO<ExcelImportResultVO<TradeOrderImportDTO>> importExcel(@RequestParam("file") MultipartFile file) {
+        return ResponseDTO.ok(importer.importExcel(file));
+    }
+
+    /** 执行流程：按原行号重新校验并保存全部修正行。 */
+    @Operation(summary = "提交修正后的面料采购单")
+    @PostMapping("/imports")
+    @SaCheckPermission(value = {"order:fabricpurchase:import", "order:fabricpurchase:add"}, type = "admin")
+    @RepeatSubmit
+    @OperateLog(recordResponseData = false)
+    public ResponseDTO<ExcelImportResultVO<TradeOrderImportDTO>> importRows(@RequestBody ExcelImportRequestDTO<TradeOrderImportDTO> request) {
+        return ResponseDTO.ok(importer.importRows(request));
+    }
+
+    @GetMapping("/{id}/history")
+    @SaCheckPermission(value = {"order:fabricpurchase:query","support:dataChangeLog:query"}, type = "admin")
+    @Operation(summary = "查询当前单据最近一百次操作")
+    public ResponseDTO<java.util.List<com.diluxue.diplus.boot.module.business.order.domain.vo.OrderHistoryVO>> queryHistory(@PathVariable Long id) {
+        return ResponseDTO.ok(service.history(id));
+    }
+}
