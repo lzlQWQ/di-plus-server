@@ -1,6 +1,6 @@
--- DI Plus 开发演示数据 | MySQL 8.4 | 基础样本最低 20261223.07，完整样本请升级到 20261223.16
+-- DI Plus 开发演示数据 | MySQL 8.4 | 基础样本最低 20261223.07，完整样本请升级到 20261224.15
 -- 在目标开发库选中整份脚本执行（客户端需支持 DELIMITER）。不自动执行。已存在的样本仅纠正未经编辑、未被使用的旧版克重示例。
--- 使用专用 ID 段 860723000000001 至 860723000009999。冲突回滚。演示人员全部停用、无登录凭据及业务授权。
+-- 使用专用 ID 段 860723000000001 至 860723000009999、860724000001001 至 860724000002199。冲突回滚。演示人员全部停用、无登录凭据及业务授权。
 -- 审计示例均明确标为 DEMO。缓存、心跳、安全策略、菜单和任务运行状态由系统维护。
 -- 本地文件模式随服务包提供 /private/common/di-plus-demo 样本，真实上传、下载仍走统一文件管理。
 SET NAMES utf8mb4;
@@ -511,3 +511,132 @@ END$$
 DELIMITER ;
 CALL demo_delivery_v24();
 DROP PROCEDURE demo_delivery_v24;
+
+-- 采购与生产订单演示，依赖基础档案和配送样本，生产库禁止执行。
+DROP PROCEDURE IF EXISTS demo_orders_1224;
+DELIMITER $$
+CREATE PROCEDURE demo_orders_1224()
+demo: BEGIN
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+    IF EXISTS (SELECT 1 FROM config WHERE config_key='demo.orders.1224') THEN LEAVE demo; END IF;
+    IF NOT EXISTS (SELECT 1 FROM config WHERE config_key='demo.delivery.v24') THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='请先安装配送档案样本';
+    END IF;
+    START TRANSACTION;
+    SET @creator=860723000000030;
+    INSERT INTO basic_covenant(id,name,covenant_type,pay_type,default_flag,covenant,covenant_tw,covenant_en,create_by)
+    VALUES (860724000002001,'面料验收约定','面料采购单',NULL,1,'按确认色卡和封样验收，分批交货时附批次清单。','按確認色卡和封樣驗收。','Inspect against the approved sample.',@creator),
+           (860724000002002,'辅料包装约定','辅料采购单',NULL,1,'按规格独立装袋，标明数量和批次。',NULL,NULL,@creator);
+    INSERT INTO basic_bank_account(id,name,bank_name,bank_account,account_owner,credit_limit,voucher_subject_name,create_by)
+    VALUES (860724000002010,'示例结算账户','演示银行云梭支行','DEMO-ACCOUNT-01','DEMO · 云梭服饰有限公司',200000,'银行存款 / 结算户',@creator);
+    INSERT INTO product_standard(id,name,standard,safe,create_by)
+    VALUES (860724000002020,'梭织外套（演示）','DEMO-Q01','B 类（示例）',@creator),(860724000002021,'针织上装（演示）','DEMO-Q02','A 类（示例）',@creator);
+    INSERT INTO customer_archive(id,code,name,historical_name,create_by,create_time)
+    VALUES (860724000002030,'DEMO-CU-01','DEMO · 春山服饰','DEMO · 春山服饰',@creator,NOW());
+    INSERT INTO trade_order(id,kind,department_id,order_date,delivery_date,party_id,party_name,company_id,company_name,order_no,status,total_qty,total_amount,local_amount,external_no,remark,create_by,approved_by,approved_at)
+    SELECT n,kind,860723000000011,CURRENT_DATE,CURRENT_DATE+INTERVAL 15 DAY,
+        IF(kind='PRODUCTION_ORDER',860724000002030,860723000000613),
+        IF(kind='PRODUCTION_ORDER','DEMO · 春山服饰','DEMO · 晴川纺织'),860723000001021,'DEMO · 云梭服饰有限公司',
+        num,stage,qty,amount,amount,ext,'演示单据 · 仅供流程验证',@creator,IF(stage='APPROVED',@creator,NULL),IF(stage='APPROVED',NOW(),NULL)
+    FROM (VALUES
+        ROW(860724000002040,'FABRIC_PURCHASE','DEMO-FC-01','DRAFT',150.25,3305.5,'DEMO-M01'),
+        ROW(860724000002041,'ACCESSORY_PURCHASE','DEMO-AC-01','APPROVED',1000,300,'DEMO-A01'),
+        ROW(860724000002042,'PRODUCTION_ORDER','DEMO-MO-01','DRAFT',100,12000,'DEMO-P01')
+    ) AS t(n,kind,num,stage,qty,amount,ext);
+    INSERT INTO trade_order_line(id,order_id,position_no,item_id,item_code,item_name,spec,color,size_name,quantity,price,amount,unit_name,create_by)
+    VALUES (860724000002050,860724000002040,1,860723000000220,'DEMO-ML-01','全棉斜纹布','150cm','藏青',NULL,150.25,22,3305.5,'米',@creator),
+        (860724000002051,860724000002041,1,860723000000222,'DEMO-FL-01','哑光四眼扣','15mm','藏青',NULL,1000,0.3,300,'粒',@creator),
+        (860724000002052,860724000002042,1,860723000000300,'DEMO-KH-01','工装夹克',NULL,'藏青','S',40,120,4800,'件',@creator),
+        (860724000002053,860724000002042,2,860723000000300,'DEMO-KH-01','工装夹克',NULL,'藏青','M',60,120,7200,'件',@creator);
+    INSERT INTO config(id,config_name,config_key,config_value,remark,create_by,create_time)
+    VALUES (860724000002099,'DEMO · 采购生产样本版本','demo.orders.1224','20261224.04','仅识别样本',@creator,NOW());
+    COMMIT;
+END$$
+DELIMITER ;
+CALL demo_orders_1224();
+DROP PROCEDURE demo_orders_1224;
+
+-- 同色多 PO、分批交期及采购结算演示。独立版本标记，保留旧模板样本。
+DELIMITER $$
+CREATE PROCEDURE demo_order_details_1224()
+demo: BEGIN
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+    IF EXISTS (SELECT 1 FROM config WHERE config_key='demo.order.details.1224') THEN LEAVE demo; END IF;
+    IF NOT EXISTS (SELECT 1 FROM config WHERE config_key='demo.orders.1224') THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='缺少订单基础样本';
+    END IF;
+    START TRANSACTION;
+    SET @maker=860723000000030;
+    INSERT INTO trade_order(id,kind,department_id,order_date,delivery_date,party_id,party_name,order_no,status,
+        total_qty,total_amount,local_amount,external_no,create_by,remark,approved_by,approved_at,ex_factory_date,season,year_name,production_remark,packing_remark)
+    VALUES(860724000002100,'PRODUCTION_ORDER',860723000000011,CURRENT_DATE,CURRENT_DATE+INTERVAL 26 DAY,860724000002030,'DEMO · 春山服饰',
+        'DEMO-MO-PO','APPROVED',300,37500,37500,'DEMO-CUSTOMER-01',@maker,'同色同码分批交付，支持调整申请',@maker,NOW(),CURRENT_DATE+INTERVAL 18 DAY,'秋季','2026','焦糖色按确认样车缝。','各 PO 独立装箱。');
+    INSERT INTO trade_order_line(id,order_id,position_no,item_id,item_code,item_name,po,color,color_code,customer_color,customer_color_code,
+        size_name,quantity,price,amount,unit_name,due_date,create_by)
+    SELECT 860724000002100+idx,860724000002100,idx,860723000000303,'DEMO-KH-04','短款猎装夹克',po,'焦糖','01','焦糖棕','BR01',sz,qty,125,qty*125,'件',CURRENT_DATE+INTERVAL days_due DAY,@maker
+    FROM (VALUES ROW(1,'淘宝','S',60,20),ROW(2,'淘宝','M',100,20),ROW(3,'淘宝','L',40,20),
+        ROW(4,'海外','S',30,26),ROW(5,'海外','M',50,26),ROW(6,'海外','L',20,26)) AS sizes(idx,po,sz,qty,days_due);
+    INSERT INTO trade_order(id,kind,department_id,order_date,delivery_date,party_id,party_name,order_no,status,total_qty,total_amount,local_amount,
+        external_no,create_by,delivery_type,pay_period,notice,invoice_type,take_man,take_address,actual_tax_rate)
+    SELECT n,k,860723000000011,CURRENT_DATE,CURRENT_DATE+INTERVAL 12 DAY,860723000000613,'DEMO · 晴川纺织',no_text,'DRAFT',qty,amt,amt,
+        CONCAT(no_text,'-EXT'),@maker,'送货上门','两期','同批次分包贴签，附送货清单。','普通发票','收货组','示例市北区收货仓',3
+    FROM (VALUES ROW(860724000002110,'FABRIC_PURCHASE','DEMO-FC-PAY',180,3960),ROW(860724000002120,'ACCESSORY_PURCHASE','DEMO-AC-PAY',1200,360)) AS purchases(n,k,no_text,qty,amt);
+    INSERT INTO trade_order_line(id,order_id,position_no,item_id,item_code,item_name,spec,color,unit_name,quantity,price,amount,create_by,
+        production_no,style_code,part,batch_no,supplier_unit,unit_rate,supplier_qty,supplier_price,planned_due_date,due_date)
+    VALUES (860724000002111,860724000002110,1,860723000000220,'DEMO-ML-01','全棉斜纹布','150cm','藏青','米',180,22,3960,@maker,'DEMO-MO-PO','DEMO-KH-04','衣身','B01','米',1,180,22,CURRENT_DATE+INTERVAL 10 DAY,CURRENT_DATE+INTERVAL 12 DAY),
+        (860724000002121,860724000002120,1,860723000000222,'DEMO-FL-01','哑光四眼扣','15mm','藏青','粒',1200,0.3,360,@maker,'DEMO-MO-PO','DEMO-KH-04','门襟','A01','包',100,12,30,CURRENT_DATE+INTERVAL 9 DAY,CURRENT_DATE+INTERVAL 12 DAY);
+    INSERT INTO trade_order_installment(id,order_id,position_no,period,percentage,pay_date,amount,create_by)
+    SELECT t.id+i,t.id,i,seq.period_name,pct,CURRENT_DATE+INTERVAL d DAY,t.total_amount*pct/100,@maker FROM trade_order t
+    CROSS JOIN (VALUES ROW(2,'订金',30,1),ROW(3,'尾款',70,14)) AS seq(i,period_name,pct,d)
+    WHERE t.id IN (860724000002110,860724000002120);
+    INSERT INTO trade_order_expense(id,order_id,position_no,name,quantity,price,amount,create_by)
+    SELECT id+4,id,1,'包装费',2,15,30,@maker FROM trade_order WHERE id IN (860724000002110,860724000002120);
+    INSERT INTO config(id,config_name,config_key,config_value,remark,create_by,create_time)
+    VALUES (860724000002199,'DEMO · 订单明细样本版本','demo.order.details.1224','20261224.09','仅识别样本',@maker,NOW());
+    COMMIT;
+END$$
+DELIMITER ;
+CALL demo_order_details_1224();
+DROP PROCEDURE demo_order_details_1224;
+
+-- .14 独立样本，仅新建演示单据，不给已存在的生产单追加或修改任何行。
+DROP PROCEDURE IF EXISTS demo_order_snapshots_1224;
+DELIMITER $$
+CREATE PROCEDURE demo_order_snapshots_1224()
+sample: BEGIN
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+    IF EXISTS (SELECT 1 FROM config WHERE config_key='demo.order.snapshots.1224') THEN LEAVE sample; END IF;
+    IF NOT EXISTS (SELECT 1 FROM config WHERE config_key='demo.order.details.1224') THEN LEAVE sample; END IF;
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='trade_order' AND column_name='order_pictures') THEN LEAVE sample; END IF;
+    IF (SELECT COUNT(*) FROM material_item WHERE id IN (860723000000220,860723000000222) AND deleted=0)<>2
+      OR NOT EXISTS(SELECT 1 FROM product_item WHERE id=860723000000303 AND deleted=0) THEN LEAVE sample; END IF;
+    START TRANSACTION;
+    SET @order_sample=860724000002300;
+    SET @creator_sample=(SELECT create_by FROM trade_order WHERE id=860724000002100);
+    INSERT INTO trade_order(id,kind,department_id,order_date,delivery_date,party_id,party_name,order_no,status,total_qty,total_amount,local_amount,external_no,create_by,remark,season,year_name,order_class,order_type,size_unit,period_name,cycle_days,planned_offline_date)
+    VALUES(@order_sample,'PRODUCTION_ORDER',860723000000011,CURRENT_DATE,CURRENT_DATE+INTERVAL 26 DAY,860724000002030,'DEMO · 春山服饰',
+        'DEMO-MO-BOM','DRAFT',300,37500,37500,'DEMO-SNAPSHOT-01',@creator_sample,'订单独立用料与配比样例','秋','2026','服装','订单','cm','常规',18,CURRENT_DATE+INTERVAL 20 DAY);
+    INSERT INTO trade_order_line(id,order_id,position_no,item_id,item_code,item_name,po,color,color_code,size_name,quantity,price,amount,unit_name,due_date,create_by)
+    SELECT @order_sample+n,@order_sample,n,860723000000303,'DEMO-KH-04','短款猎装夹克',po,'焦糖','01',sz,qty,125,qty*125,'件',CURRENT_DATE+INTERVAL days_due DAY,@creator_sample
+    FROM (VALUES ROW(1,'淘宝','S',50,20),ROW(2,'淘宝','M',100,20),ROW(3,'淘宝','L',50,20),
+        ROW(4,'海外','S',25,26),ROW(5,'海外','M',50,26),ROW(6,'海外','L',25,26)) AS sizes(n,po,sz,qty,days_due);
+    INSERT INTO trade_order_bom(id,order_id,position_no,item_id,item_code,material_id,material_code,material_name,source_version,accessory_flag,usage_name,spec_name,color_number,unit_name,quantity,loss_rate,price,create_by)
+    SELECT @order_sample+10+n,@order_sample,n,860723000000303,'DEMO-KH-04',m.id,m.code,m.name,m.version,n-1,part_name,spec,'藏青 (DEMO-01)',unit_name,qty,loss,price,@creator_sample
+    FROM (VALUES ROW(1,860723000000220,'衣身','150cm','米',1.2,3,22),ROW(2,860723000000222,'门襟','15mm','粒',6,1,0.3))
+      AS usage_rows(n,mid,part_name,spec,unit_name,qty,loss,price) JOIN material_item m ON m.id=mid;
+    INSERT INTO trade_order_ratio_plan(id,order_id,position_no,item_id,item_code,plan_name,po,color,size_name,ratio_value,planned_qty,pack_count,create_by)
+    SELECT @order_sample+20+n,@order_sample,n,860723000000303,'DEMO-KH-04','常规配码','淘宝','焦糖',sz,num,200,50,@creator_sample
+    FROM (VALUES ROW(1,'S',1),ROW(2,'M',2),ROW(3,'L',1)) AS plans(n,sz,num);
+    INSERT INTO trade_order_measurement(id,order_id,position_no,item_id,item_code,measure_position,measure_method,size_code,measure_value,tolerance,create_by)
+    SELECT @order_sample+30+n,@order_sample,n,860723000000303,'DEMO-KH-04','后中衣长','后领中至下摆',sz,num,0.5,@creator_sample
+    FROM (VALUES ROW(1,'S',55),ROW(2,'M',57),ROW(3,'L',59)) AS sizes(n,sz,num);
+    INSERT INTO trade_order_milestone(id,order_id,position_no,node_name,planned_date,create_by)
+    SELECT @order_sample+40+n,@order_sample,n,stage,CURRENT_DATE+INTERVAL days_due DAY,@creator_sample
+    FROM (VALUES ROW(1,'物料到齐',5),ROW(2,'开裁',8),ROW(3,'车缝',14),ROW(4,'质检',20)) AS stages(n,stage,days_due);
+    INSERT INTO config(id,config_name,config_key,config_value,remark,create_by,create_time)
+    VALUES (@order_sample+99,'DEMO · 订单快照样本版本','demo.order.snapshots.1224','20261224.14','仅识别样本',@creator_sample,NOW());
+    COMMIT;
+END$$
+DELIMITER ;
+CALL demo_order_snapshots_1224();
+DROP PROCEDURE demo_order_snapshots_1224;

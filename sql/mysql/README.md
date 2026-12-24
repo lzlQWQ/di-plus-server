@@ -148,6 +148,19 @@
 | `20261223.21` | [`V20261223.21__customer_menus.sql`](migration/versions/V20261223.21__customer_menus.sql) | 校验 `PARTNER_FACTORY` 及其所属目录唯一有效、19 条操作权限无重复后，新增 `CUSTOMER_ARCHIVE` 页面与 18 项操作及加工厂 `partner:factory:genCustomer`，不预授 `role_menu` |
 | `20261224.01` | [配送档案建表](migration/versions/V20261224.01__delivery_archives.sql) | 新增运输方式、送货地址、送货公司分类、送货公司和供应商地址 |
 | `20261224.02` | [配送档案菜单](migration/versions/V20261224.02__delivery_menus.sql) | 登记 5 个菜单和 35 个操作，不预授角色 |
+| `20261224.03` | [采购与生产基础档案](migration/versions/V20261224.03__order_archives.sql) | 合同条款、银行账号、执行标准，含 3 个菜单、21 个操作 |
+| `20261224.04` | [采购与生产单据](migration/versions/V20261224.04__trade_orders.sql) | 单头、明细、订单管理目录、3 个页面、45 个操作，见[接入及验收](../../docs/02-业务领域/采购与生产单据.md) |
+| `20261224.05` | [三单明细](migration/versions/V20261224.05__order_details.sql) | 生产 PO、款色交付、采购换算和结算字段，旧单新列允许空值 |
+| `20261224.06` | [采购分期及费用](migration/versions/V20261224.06__purchase_settlement.sql) | 付款计划、其它费用、注意事项、实收税点和开裁日期 |
+| `20261224.07` | [生产订单调整](migration/versions/V20261224.07__po_adjustment.sql) | 申请状态、原因、驳回说明、逐行申请值 |
+| `20261224.08` | [生产订单调整操作](migration/versions/V20261224.08__po_adjustment_actions.sql) | 申请、通过、驳回各自授权，按权限键判重，不给既有角色自动授权 |
+| `20261224.09` | [生产交付与采购来源](migration/versions/V20261224.09__production_schedule.sql) | 生产岗位、交付计划、采购来源单号与款号快照 |
+| `20261224.10` | [生产订单调整历史](migration/versions/V20261224.10__po_history.sql) | 按单据、版本与明细留存每次调整，不能反推已被覆盖的历史 |
+| `20261224.11` | [单据选项和采购用量](migration/versions/V20261224.11__order_selection.sql) | 新增单头与采购明细字段，保留历史空值 |
+| `20261224.12` | [生产订单独立子表](migration/versions/V20261224.12__production_snapshots.sql) | 订单 BOM、分码尺寸、配比方案和周期节点，按单头范围访问 |
+| `20261224.13` | [单据常用字典](migration/versions/V20261224.13__order_choices.sql) | 按编码补缺，保留已有选项与排序 |
+| `20261224.14` | [单据图片](migration/versions/V20261224.14__order_pictures.sql) | 图片文件引用、顺序和备注分开控制 |
+| `20261224.15` | [采购生产来源](migration/versions/V20261224.15__order_source_binding.sql) | 保留生产版本、明细键和用料行键，旧记录不反推 |
 
 - **顺序执行与真库断言核验步骤**：
   1. **升级前核对**：完成可恢复备份，暂停后台对 `dict` 与 `menu` 表的并发写入，确认目标库尚未建立 `customer_archive`/`customer_brand`、尚无同名 `customer_*` 字典编码与客户权限码，并记录升级前 `role_menu` 摘要。
@@ -164,7 +177,7 @@
 
 ## 开发演示数据
 
-[demo.sql](demo.sql) 独立于全量脚本和增量 SQL。仅在开发或测试库使用。备份目标库并按版本顺序手动执行尚未应用的[增量 SQL](migration/versions/) 至 `20261224.02` 后，选中目标库，用支持 DELIMITER 和存储过程的 MySQL 客户端执行整份脚本。命令行客户端已选库时可执行 `SOURCE C:/code/2026H2/di_plus/di-plus-server/sql/mysql/demo.sql`。需要创建、执行、删除临时演示过程的权限。脚本不含删库、删表或清空业务表命令。
+[demo.sql](demo.sql) 独立于全量脚本和增量 SQL。仅在开发或测试库使用。备份目标库并按版本顺序手动执行尚未应用的[增量 SQL](migration/versions/) 至 `20261224.15` 后，选中目标库，用支持 DELIMITER 和存储过程的 MySQL 客户端执行整份脚本。命令行客户端已选库时可执行 `SOURCE C:/code/2026H2/di_plus/di-plus-server/sql/mysql/demo.sql`。需要创建、执行、删除临时演示过程的权限。脚本不含删库、删表或清空业务表命令。
 
 克重换算示例以公斤为采购单位，米为工艺单位。旧脚本曾把两端写反。新版末尾只纠正指定 ID、名称、创建人、版本为 0、未经修改且尚无物料使用的旧样本，存在正向换算时跳过。已手工修改或有引用的记录请先核对，不自动改写。此修正随演示脚本执行，应用启动不会导入或修正演示数据。
 
@@ -177,7 +190,9 @@
 
 ### 往来单位演示数据
 
-完成 `20261223.16` 后再次执行 [demo.sql](demo.sql)。第二段使用独立标志 `demo.partner.v11`，补充两家加工厂、供应商、两类分类、生产线、付款方式、虚拟银行和停用的演示账户，另新增多厂款号 `DEMO-KH-PF` 与已关联供应商的面料 `DEMO-ML-PS`。保留手填示例，原档案和授权不变。两段分别提交，旧库缺少 supplier_id 列时跳过第二段。迁移或应用启动均不会导入样本。
+订单扩展示例段使用独立标志 `demo.order.details.1224`，在原三单基础上补充 DEMO-MO-PO、DEMO-FC-PAY、DEMO-AC-PAY。独立标记 `demo.order.snapshots.1224` 补充 DEMO-MO-BOM，含两个 PO、两行用料、三行分码尺寸、三行配比和四个周期节点。新库完整执行后共 7 单、18 行、4 期付款和 2 项费用。
+
+供应商段依赖 `20261223.16`，运行整份 [demo.sql](demo.sql) 前请先升级到 `20261224.15`。第二段使用独立标志 `demo.partner.v11`，补充两家加工厂、供应商、两类分类、生产线、付款方式、虚拟银行和停用的演示账户，另新增多厂款号 `DEMO-KH-PF` 与已关联供应商的面料 `DEMO-ML-PS`。保留手填示例，原档案和授权不变。两段分别提交，旧库缺少 supplier_id 列时跳过第二段。迁移或应用启动均不会导入样本。
 
 
 ### 基础档案演示数据
