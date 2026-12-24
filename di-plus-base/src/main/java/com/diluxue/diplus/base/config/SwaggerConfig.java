@@ -95,7 +95,9 @@ public class SwaggerConfig {
                 openApi.getPaths().forEach((s, pathItem) -> {
                     // 为所有接口添加鉴权
                     pathItem.readOperations().forEach(operation -> {
-                        operation.addSecurityItem(new SecurityRequirement().addList(HttpHeaders.AUTHORIZATION));
+                        if (operation.getExtensions() == null || !operation.getExtensions().containsKey("x-open-grants")) {
+                            operation.addSecurityItem(new SecurityRequirement().addList(HttpHeaders.AUTHORIZATION));
+                        }
                     });
                 });
             }
