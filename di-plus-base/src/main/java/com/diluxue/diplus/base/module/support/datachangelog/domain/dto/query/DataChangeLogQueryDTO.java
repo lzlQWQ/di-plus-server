@@ -68,12 +68,21 @@ public class DataChangeLogQueryDTO extends PageParam {
             Map.entry(DataChangeLogBusinessTypeEnum.BASIC_DELIVERY_ADDRESS_VALUE, "basicDeliveryAddress"),
             Map.entry(DataChangeLogBusinessTypeEnum.BASIC_DELIVERY_CATEGORY_VALUE, "basicDeliveryCategory"),
             Map.entry(DataChangeLogBusinessTypeEnum.BASIC_DELIVERY_COMPANY_VALUE, "basicDeliveryCompany"),
+            Map.entry(DataChangeLogBusinessTypeEnum.PARTNER_SUPPLIER_ADDRESS_VALUE, "partnerSupplierAddress"),
             Map.entry(DataChangeLogBusinessTypeEnum.BASIC_COMPANY_VALUE, "basicCompany"));
 
     /** 在 SQL 统计和分页前排除无来源查询权的档案，不能由客户端指定。 */
     public static List<Integer> excludedBasicTypes() {
         var grants = RequestUtil.getUserPermission();
         return BASIC_RESOURCES.entrySet().stream().filter(entry -> {
+            if ("partnerSupplierAddress".equals(entry.getValue())) {
+                var fields = com.diluxue.diplus.base.common.permission.FieldAccess.current();
+                return grants == null || grants.getPermissionList() == null
+                        || !grants.getPermissionList().contains("partner:supplieraddress:query")
+                        || !grants.getPermissionList().contains("partner:supplier:query")
+                        || !fields.canView("partnerSupplier", "name")
+                        || !fields.canView("partnerSupplierAddress", "supplierId");
+            }
             String module = entry.getValue().substring("basic".length()).toLowerCase(java.util.Locale.ROOT);
             return grants == null || grants.getPermissionList() == null
                     || !grants.getPermissionList().contains("basic:" + module + ":query");

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.partner.supplieraddress.dao.PartnerSupplierAddressDao">
+    <select id="lockVersion" resultType="java.lang.Integer">
+        SELECT t.version FROM partner_supplier_address t WHERE t.id=#{id} AND t.deleted=0 FOR UPDATE
+    </select>
+    <select id="suppliers" resultType="com.diluxue.diplus.base.common.domain.SelectOptionVO">
+        SELECT a.id AS value, <choose>
+            <when test="code">CONCAT(a.code, ' · ', a.name)</when>
+            <otherwise>a.name</otherwise>
+        </choose> AS label
+        FROM partner_archive a JOIN partner_supplier s ON s.id=a.id AND s.deleted=0
+        WHERE a.archive_type=1 AND a.deleted=0
+          AND NOT EXISTS (SELECT 1 FROM partner_factory f WHERE f.id=a.id AND f.deleted=0)
+        <if test="active">AND a.status=1</if>
+        <if test="ids != null">AND a.id IN
+            <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
+        </if>
+        ORDER BY a.code, a.id
+    </select>
+</mapper>

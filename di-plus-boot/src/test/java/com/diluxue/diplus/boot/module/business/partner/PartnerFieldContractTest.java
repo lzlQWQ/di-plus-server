@@ -112,7 +112,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * 往来单位领域字段级权限生产契约测试。
  *
  * <p>直接复用生产 {@link MvcConfig#fieldAccess()}、主 {@link ObjectMapper}、{@link FieldRequestAdvice}
- * 与 {@link ExcelUtil} 验证全部 34 个受控模型注册完整性、10 个业务资源目录与未开放字段绝对排除、
+ * 与 {@link ExcelUtil} 验证全部 39 个受控模型注册完整性、12 个业务资源目录与未开放字段绝对排除、
  * 只读系统字段写保护、JSON 序列化省略与跨端字符串契约、请求绑定过滤与双树隔离，以及授权叠加/撤销实时联动。</p>
  *
  * @author lzl
@@ -171,16 +171,16 @@ class PartnerFieldContractTest {
     }
 
     /**
-     * 验证 MvcConfig.fieldAccess() 启动无冲突，34 个受控模型与 10 个往来单位资源目录完整，
+     * 验证 MvcConfig.fieldAccess() 启动无冲突，39 个受控模型与 12 个往来单位资源目录完整，
      * 未标注公共基类未误注册，且绝对不包含证书、跟单人及备用 4-15/数字/日期未开放字段。
      *
-     * <p>执行流程：步骤一 -> 校验 34 个受控模型全部已注册且 3 个分类基类未注册 ->
-     * 步骤二 -> 校验全部 10 个往来单位资源的资源名称、字段总数及可写/只读分类准确 ->
+     * <p>执行流程：步骤一 -> 校验 39 个受控模型全部已注册且 3 个分类基类未注册 ->
+     * 步骤二 -> 校验全部 12 个往来单位资源的资源名称、字段总数及可写/只读分类准确 ->
      * 步骤三 -> 断言整个目录绝不包含已明确排除的证书资源及未开放字段。</p>
      */
     @Test
-    void registersAllThirtyFourControlledModelsAndExcludesUnopenedPartnerFields() {
-        // 核对往来单位领域全部 34 个实际受控模型均已纳入生产注册表
+    void registersAllThirtyNineControlledModelsAndExcludesUnopenedPartnerFields() {
+        // 核对往来单位领域全部 39 个实际受控模型均已纳入生产注册表
         List<Class<?>> expectedControlledTypes = List.of(
                 PartnerLogVO.class,
                 PartnerFactoryCategoryVO.class,
@@ -215,9 +215,14 @@ class PartnerFieldContractTest {
                 PartnerSupplierPayTypeUpdateDTO.class,
                 PartnerSupplierAttachmentVO.class,
                 PartnerSupplierAttachmentAddDTO.class,
-                PartnerSupplierAttachmentUpdateDTO.class
+                PartnerSupplierAttachmentUpdateDTO.class,
+                com.diluxue.diplus.boot.module.business.partner.supplieraddress.domain.vo.PartnerSupplierAddressVO.class,
+                com.diluxue.diplus.boot.module.business.partner.supplieraddress.domain.vo.PartnerSupplierAddressVO.Creation.class,
+                com.diluxue.diplus.boot.module.business.partner.supplieraddress.domain.vo.PartnerSupplierAddressExcelVO.class,
+                com.diluxue.diplus.boot.module.business.partner.supplieraddress.domain.dto.PartnerSupplierAddressAddDTO.class,
+                com.diluxue.diplus.boot.module.business.partner.supplieraddress.domain.dto.PartnerSupplierAddressUpdateDTO.class
         );
-        assertEquals(34, expectedControlledTypes.size());
+        assertEquals(39, expectedControlledTypes.size());
         for (Class<?> type : expectedControlledTypes) {
             assertTrue(fieldAccess.isRegistered(type), "缺少受控模型注册：" + type.getSimpleName());
         }
@@ -227,7 +232,7 @@ class PartnerFieldContractTest {
         assertFalse(fieldAccess.isRegistered(PartnerCategoryAddDTO.class));
         assertFalse(fieldAccess.isRegistered(PartnerCategoryUpdateDTO.class));
 
-        // 读取全量字段目录并按资源分组，核对 10 个往来单位资源名称与字段规模
+        // 读取全量字段目录并按资源分组，核对 12 个往来单位资源名称与字段规模
         List<FieldAccess.Definition> allCatalog = fieldAccess.catalog();
         Map<String, List<FieldAccess.Definition>> byResource = allCatalog.stream()
                 .collect(Collectors.groupingBy(FieldAccess.Definition::resourceCode, LinkedHashMap::new, Collectors.toList()));
@@ -242,10 +247,12 @@ class PartnerFieldContractTest {
         expectedResourceNames.put(RESOURCE_FACTORY_LINE, "加工厂生产线");
         expectedResourceNames.put(RESOURCE_SUPPLIER, "供应商档案");
         expectedResourceNames.put(RESOURCE_SUPPLIER_PAY_TYPE, "供应商付款方式");
+        expectedResourceNames.put("partnerSupplierAddressCreate", "供应商地址档案·新增");
+        expectedResourceNames.put("partnerSupplierAddress", "供应商地址档案");
         expectedResourceNames.put(RESOURCE_SUPPLIER_ATTACHMENT, "供应商附件列表");
 
         // 校验全部 10 个资源均存在、资源名一致，且工厂分类与供应商分类字段列表结构对称但独立归属
-        assertEquals(10, expectedResourceNames.size());
+        assertEquals(12, expectedResourceNames.size());
         for (Map.Entry<String, String> entry : expectedResourceNames.entrySet()) {
             List<FieldAccess.Definition> defs = byResource.get(entry.getKey());
             assertNotNull(defs, "缺少字段资源目录：" + entry.getKey());
@@ -337,6 +344,7 @@ class PartnerFieldContractTest {
                         "createBy", "createTime", "updateBy", "updateTime"));
         readOnlyFieldsByResource.put(RESOURCE_SUPPLIER_PAY_TYPE,
                 List.of("createTime", "updateTime"));
+        readOnlyFieldsByResource.put("partnerSupplierAddress", List.of("createBy", "createTime", "updateBy", "updateTime"));
         readOnlyFieldsByResource.put(RESOURCE_SUPPLIER_ATTACHMENT,
                 List.of("uploadBy", "uploadTime", "sourceId", "createTime", "updateTime"));
 

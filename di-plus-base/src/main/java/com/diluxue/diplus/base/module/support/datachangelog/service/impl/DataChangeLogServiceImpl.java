@@ -628,7 +628,8 @@ public class DataChangeLogServiceImpl extends ServiceImpl<DataChangeLogDao, Data
                 .filter(field -> access.definition(resource, field.getField()) != null && access.canView(resource, field.getField()))
                 .toList();
         for (var field : visible) {
-            if (field.getField().endsWith("Id")) {
+            if (field.getField().endsWith("Id")
+                    || ("partnerSupplierAddress".equals(resource) && "exchangeRate".equals(field.getField()))) {
                 field.setBefore(null);
                 field.setAfter("已变更");
             }
