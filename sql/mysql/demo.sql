@@ -1,6 +1,6 @@
--- DI Plus 开发演示数据 | MySQL 8.4 | 基础样本最低 20261223.07，完整样本请升级到 20261224.18
+-- DI Plus 开发演示数据 | MySQL 8.4 | 基础样本最低 20261223.07，完整样本请升级到 20261224.22，覆盖清单与复核见 demo.md、demo-check.sql
 -- 在目标开发库选中整份脚本执行（客户端需支持 DELIMITER）。不自动执行。已存在的样本仅纠正未经编辑、未被使用的旧版克重示例。
--- 使用专用 ID 段 860723000000001 至 860723000009999、860724000001001 至 860724000002499。冲突回滚。演示人员全部停用、无登录凭据及业务授权。
+-- 使用专用 ID 段 860723000000001 至 860723000009999、860724000001001 至 860724000002499、860724000003000 至 860724000003999。冲突回滚。演示人员全部停用、无登录凭据及业务授权。
 -- 审计示例均明确标为 DEMO。缓存、心跳、安全策略、菜单和任务运行状态由系统维护。
 -- 本地文件模式随服务包提供 /private/common/di-plus-demo 样本，真实上传、下载仍走统一文件管理。
 SET NAMES utf8mb4;
@@ -713,3 +713,267 @@ END$$
 DELIMITER ;
 CALL demo_order_demand_1224();
 DROP PROCEDURE demo_order_demand_1224;
+
+-- 20261223.22 以后的工序档案。独立事务，保留已有的工序、报价、审批和排序。
+DROP PROCEDURE IF EXISTS demo_process_1224;
+DELIMITER $$
+CREATE PROCEDURE demo_process_1224()
+sample: BEGIN
+    DECLARE p BIGINT DEFAULT 860724000003000;
+    DECLARE designer BIGINT DEFAULT 860723000000030;
+    DECLARE stamp DATETIME DEFAULT CURRENT_TIMESTAMP - INTERVAL 45 MINUTE;
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+    IF EXISTS (SELECT 1 FROM config WHERE config_key='demo.process.1224') THEN LEAVE sample; END IF;
+    IF NOT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='process_operation_part')
+        THEN LEAVE sample; END IF;
+    START TRANSACTION;
+    IF NOT EXISTS (SELECT 1 FROM user WHERE id=designer AND username='demo.archive.1'
+        AND disabled_flag=1 AND administrator_flag=0 AND deleted=0) THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='工序样本需原始停用演示人员，请检查 demo.archive.v7';
+    END IF;
+
+    INSERT INTO process_group(id,code,name,type,sort_order,is_sewing_price,create_by,create_time)
+    VALUES (p+1,'DEMO-PG-01','DEMO · 衣身缝制',2,10,1,designer,stamp),
+           (p+2,'DEMO-PG-02','DEMO · 成衣尾查',3,20,0,designer,stamp);
+    INSERT INTO process_category(id,parent_id,code,name,sort_order,create_by,create_time)
+    VALUES (p+3,0,'DEMO-PC-01','DEMO · 梭织成衣',10,designer,stamp),
+           (p+4,p+3,'DEMO-PC-02','DEMO · 夹克',10,designer,stamp);
+    -- 四种部位页签，工序部位含子级。
+    INSERT INTO process_part(id,part_type,parent_id,code,name,sort_order,create_by,create_time)
+    VALUES (p+5,1,0,'DEMO-PT-01','DEMO · 衣身裁片',10,designer,stamp),
+           (p+6,2,0,'DEMO-PT-02','DEMO · 前片',10,designer,stamp),
+           (p+7,2,p+6,'DEMO-PT-03','DEMO · 前门襟',10,designer,stamp),
+           (p+8,3,0,'DEMO-PT-04','DEMO · 纽扣',10,designer,stamp),
+           (p+9,5,0,'DEMO-PT-05','DEMO · 夹克整件',10,designer,stamp);
+
+    INSERT INTO process_operation(id,category_id,group_id,code,name,operation_price,price,work_hours,
+        craft,pre_operation_id,send_type,sort_order,is_inspect,is_group_last,check_state,check_by,check_time,create_by,create_time)
+    VALUES (p+10,p+4,p+1,'DEMO-OP-01','DEMO · 缉门襟明线',1.20,1.20,0.08,'两侧明线等宽',NULL,3,10,0,0,1,designer,stamp,designer,stamp),
+           (p+11,p+4,p+1,'DEMO-OP-02','DEMO · 门襟锁眼钉扣',5.20,5.20,0.16,'按样板定位六粒扣',p+10,4,20,0,1,1,designer,stamp,designer,stamp),
+           (p+12,p+4,p+2,'DEMO-OP-03','DEMO · 成衣检验',0.80,0.80,0.04,'核对扣位和线迹',p+11,5,30,1,1,0,NULL,NULL,designer,stamp);
+    INSERT INTO process_operation_part(id,operation_id,part_id,sort_order,create_by,create_time)
+    VALUES (p+13,p+10,p+7,1,designer,stamp),(p+14,p+11,p+7,1,designer,stamp),(p+15,p+12,p+6,1,designer,stamp);
+
+    INSERT INTO process_outsource(id,outsource_type,code,name,send_type,price,group_ids,operation_ids,status,create_by,create_time)
+    VALUES (p+16,4,'DEMO-OS-01','DEMO · 夹克锁眼钉扣',4,5.20,JSON_ARRAY(p+1),JSON_ARRAY(p+11),1,designer,stamp),
+           (p+17,2,'DEMO-OS-02','DEMO · 裁片压衬',2,1.50,JSON_ARRAY(),JSON_ARRAY(),1,designer,stamp),
+           (p+18,6,'DEMO-OS-03','DEMO · 面料预缩',6,0.65,JSON_ARRAY(),JSON_ARRAY(),1,designer,stamp);
+    INSERT INTO config(id,config_name,config_key,config_value,remark,create_by,create_time)
+    VALUES (p+99,'DEMO · 工序与部位样本版本','demo.process.1224','20261223.22','仅识别样本',designer,NOW());
+    COMMIT;
+END$$
+DELIMITER ;
+CALL demo_process_1224();
+DROP PROCEDURE demo_process_1224;
+
+-- 20261224.22 仓储、生产、内部应付。单独订单、专属批次，既有申购与采购额度不变。
+DROP PROCEDURE IF EXISTS demo_execution_1224;
+DELIMITER $$
+CREATE PROCEDURE demo_execution_1224()
+sample: BEGIN
+    DECLARE designer BIGINT DEFAULT 860723000000030;
+    DECLARE buyer BIGINT DEFAULT 860723000000031;
+    DECLARE dev_dept BIGINT DEFAULT 860723000000011;
+    DECLARE buy_dept BIGINT DEFAULT 860723000000012;
+    DECLARE cust BIGINT DEFAULT 860724000003101;
+    DECLARE factory BIGINT DEFAULT 860723000000611;
+    DECLARE company BIGINT DEFAULT 860723000001021;
+    DECLARE cur_id BIGINT DEFAULT 860723000001001;
+    DECLARE style BIGINT DEFAULT 860723000000303;
+    DECLARE cloth BIGINT DEFAULT 860723000000220;
+    DECLARE button_id BIGINT DEFAULT 860723000000222;
+    DECLARE mo BIGINT DEFAULT 860724000003300;
+    DECLARE s BIGINT DEFAULT 860724000003400;
+    DECLARE stamp DATETIME DEFAULT CURRENT_TIMESTAMP - INTERVAL 30 MINUTE;
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+    IF EXISTS (SELECT 1 FROM config WHERE config_key='demo.execution.1224') THEN LEAVE sample; END IF;
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE()
+        AND table_name='supply_record' AND column_name='customer_id') THEN
+        SELECT '尚未升级至 20261224.22，跳过仓储、生产、结算样本' AS result;
+        LEAVE sample;
+    END IF;
+    START TRANSACTION;
+    IF NOT EXISTS (SELECT 1 FROM config WHERE config_key='demo.order.demand.1224')
+        OR NOT EXISTS (SELECT 1 FROM config WHERE config_key='demo.process.1224')
+        OR (SELECT COUNT(*) FROM user WHERE id IN (buyer,designer) AND disabled_flag=1 AND administrator_flag=0 AND deleted=0
+            AND ((id=buyer AND username='demo.archive.2' AND department_id=buy_dept)
+              OR (id=designer AND username='demo.archive.1' AND department_id=dev_dept)))<>2
+        OR NOT EXISTS (SELECT 1 FROM process_outsource WHERE id=860724000003016 AND code='DEMO-OS-01' AND status=1 AND deleted=0)
+        OR NOT EXISTS (SELECT 1 FROM basic_company WHERE id=company AND code='DEMO-GS-01' AND deleted=0 AND disabled_flag=0)
+        OR NOT EXISTS (SELECT 1 FROM basic_currency WHERE id=cur_id AND code='DEMO-CNY' AND deleted=0)
+        OR NOT EXISTS (SELECT 1 FROM basic_country WHERE id=860723000001011 AND deleted=0)
+        OR NOT EXISTS (SELECT 1 FROM basic_bank_account WHERE id=860724000002010 AND bank_account='DEMO-ACCOUNT-01' AND deleted=0 AND disabled_flag=0)
+        OR NOT EXISTS (SELECT 1 FROM partner_archive a JOIN partner_factory_line l ON a.id=l.factory_id
+            WHERE a.id=factory AND a.code='DEMO-PF-01' AND a.status=1 AND a.deleted=0 AND l.id=860723000000631 AND l.deleted=0)
+        OR NOT EXISTS (SELECT 1 FROM partner_archive WHERE id=860723000000613 AND code='DEMO-PS-01' AND status=1 AND deleted=0)
+        OR NOT EXISTS (SELECT 1 FROM product_brand WHERE id=860723000000111 AND deleted=0)
+        OR NOT EXISTS (SELECT 1 FROM product_item WHERE id=style AND code='DEMO-KH-04' AND disabled_flag=0 AND deleted=0)
+        OR NOT EXISTS (SELECT 1 FROM product_item_color WHERE item_id=style AND code='DEMO-BR' AND name='焦糖' AND deleted=0)
+        OR NOT EXISTS (SELECT 1 FROM product_item_size WHERE item_id=style AND name='M' AND deleted=0)
+        OR (SELECT COUNT(*) FROM material_item m JOIN dict_data u ON u.id=m.process_unit_id AND u.deleted=0
+            WHERE m.disabled_flag=0 AND m.deleted=0 AND (m.id,m.code,u.data_value) IN
+              ((cloth,'DEMO-ML-01','米'),(button_id,'DEMO-FL-01','粒'),(860723000000709,'DEMO-ML-14','米')))<>3
+        OR (SELECT COUNT(*) FROM product_item_material WHERE item_id=style AND deleted=0)<>4
+        OR (SELECT COUNT(*) FROM product_item_material WHERE item_id=style AND deleted=0 AND id BETWEEN 860723000000438 AND 860723000000441
+            AND material_id IN (cloth,button_id))<>4 THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='仓储样本依赖原演示档案，请核对停用账号、工序、工厂、财务和款号用料';
+    END IF;
+    IF EXISTS (SELECT 1 FROM supply_record WHERE id BETWEEN s AND s+99 FOR UPDATE)
+        OR EXISTS (SELECT 1 FROM supply_event WHERE id BETWEEN s+100 AND s+499 FOR UPDATE)
+        OR EXISTS (SELECT 1 FROM trade_order WHERE id BETWEEN mo AND mo+2)
+        OR EXISTS (SELECT 1 FROM trade_order_line WHERE id BETWEEN mo+10 AND mo+12)
+        OR EXISTS (SELECT 1 FROM trade_order_bom WHERE id BETWEEN mo+20 AND mo+21) THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='仓储演示保留编号已被占用，已取消本组写入';
+    END IF;
+
+    INSERT INTO customer_archive(id,code,name,historical_name,country_id,default_currency_id,warehouse_id,
+        voucher_subject_id,contact_name,address,create_by,create_time)
+    VALUES (cust,'DEMO-CU-02','DEMO · 秋岚服饰','DEMO · 秋岚服饰',860723000001011,cur_id,s+5,
+        s+6,'演示跟单员','示例产业园 3 栋',designer,stamp);
+    INSERT INTO customer_brand(id,customer_id,brand_id,sort_order,create_by,create_time)
+    VALUES (cust+1,cust,860723000000111,1,designer,stamp);
+    INSERT INTO product_item_customer(id,item_id,customer_id,customer_item_code,customer_item_name,primary_flag,create_by,create_time)
+    VALUES (cust+2,style,cust,'DEMO-QL-01','秋岚短款夹克',0,designer,stamp);
+
+    INSERT INTO trade_order(id,kind,department_id,order_date,delivery_date,party_id,party_name,company_id,company_name,
+        order_no,status,total_qty,total_amount,local_amount,currency_id,currency_name,exchange_rate,warehouse,
+        external_no,remark,create_by,create_time,approved_by,approved_at)
+    SELECT mo+n,k,IF(n=0,dev_dept,buy_dept),DATE(stamp),DATE(stamp)+INTERVAL IF(n=0,20,7) DAY,
+        IF(n=0,cust,860723000000613),IF(n=0,'DEMO · 秋岚服饰','DEMO · 晴川纺织'),company,'DEMO · 云梭服饰有限公司',
+        bill,'APPROVED',qty,amt,amt,cur_id,'人民币（示例）',1,IF(n=0,NULL,'DEMO · 备料仓'),
+        CONCAT(bill,'-EXT'),'DEMO · 秋岚夹克分批执行',maker,stamp,maker,stamp+INTERVAL 1 SECOND
+    FROM (VALUES ROW(0,'PRODUCTION_ORDER','DEMO-MO-WMS',100,12500,designer),
+                 ROW(1,'FABRIC_PURCHASE','DEMO-FC-WMS',100,2200,buyer),
+                 ROW(2,'ACCESSORY_PURCHASE','DEMO-AC-WMS',1000,300,buyer)) AS h(n,k,bill,qty,amt,maker);
+
+    INSERT INTO trade_order_line(id,order_id,position_no,item_id,item_code,item_name,spec,color,color_code,size_name,
+        quantity,price,amount,unit_name,po,create_by,create_time)
+    VALUES (mo+10,mo,1,style,'DEMO-KH-04','短款猎装夹克',NULL,'焦糖','DEMO-BR','M',100,125,12500,'件','淘宝',designer,stamp),
+           (mo+11,mo+1,1,cloth,'DEMO-ML-01','全棉斜纹布','150cm','焦糖','DEMO-02',NULL,100,22,2200,'米',NULL,buyer,stamp),
+           (mo+12,mo+2,1,button_id,'DEMO-FL-01','哑光四眼扣','15mm','焦糖','DEMO-02',NULL,1000,0.3,300,'粒',NULL,buyer,stamp);
+    INSERT INTO trade_order_bom(id,order_id,position_no,item_id,item_code,material_id,material_code,material_name,
+        source_version,accessory_flag,usage_name,spec_name,color_number,unit_name,quantity,loss_rate,price,create_by,create_time)
+    SELECT mo+19+n,mo,n,style,'DEMO-KH-04',m.id,m.code,m.name,m.version,n-1,part_name,spec,'焦糖 (DEMO-02)',
+        unit_name,qty,loss,price,designer,stamp
+    FROM (VALUES ROW(1,cloth,'大身','150cm','米',1.3,3,22),ROW(2,button_id,'门襟','15mm','粒',6,1,0.30))
+        AS usage_rows(n,mid,part_name,spec,unit_name,qty,loss,price) JOIN material_item m ON m.id=mid;
+
+    -- 仅在本事务新建的演示单据上补齐下列字段。每个动作间隔一秒，先建来源再建下游。
+    INSERT INTO supply_record(id,kind,number,status,department_id,biz_date,quantity,version,create_by,create_time,update_by,update_time,remark)
+    SELECT s+n,k,CONCAT('DEMO-WMS-',label),stage,IF(actor=buyer,buy_dept,dev_dept),DATE(stamp),qty,
+        ver,actor,TIMESTAMPADD(SECOND,n*10,stamp),IF(ver=0,NULL,actor),
+        IF(ver=0,NULL,TIMESTAMPADD(SECOND,n*10+ver,stamp)),note
+    FROM (VALUES
+        ROW(1,'Warehouse','WH-01','APPROVED',NULL,1,buyer,'集中收货，按物料分区'),
+        ROW(2,'Bin','BN-01','APPROVED',NULL,1,buyer,'面料架'),
+        ROW(3,'Grant','GA-01','VOID',NULL,1,buyer,'演示授权已作废，不授予任何仓库访问权'),
+        ROW(4,'Subject','GL-01','APPROVED',NULL,1,buyer,'材料采购与外发结算'),
+        ROW(5,'Warehouse','WH-02','APPROVED',NULL,1,designer,'秋岚服饰专用成品仓'),
+        ROW(6,'Subject','GL-02','APPROVED',NULL,1,buyer,'销售应收'),
+        ROW(7,'Subject','GL-03','APPROVED',NULL,1,buyer,'公司结算户'),
+        ROW(8,'Bin','BN-02','APPROVED',NULL,1,buyer,'辅料格'),
+        ROW(10,'Receipt','RC-01','APPROVED',75,1,buyer,'面料首批，余 25 米未到'),
+        ROW(11,'Quality','IQ-01','APPROVED',75,1,buyer,'全检 75 米，合格 70 米'),
+        ROW(12,'Inbound','IN-01','POSTED',70,2,buyer,'按合格数入库'),
+        ROW(13,'Reject','RJ-01','APPROVED',5,1,buyer,'来料色差，未入库'),
+        ROW(14,'Return','RT-01','POSTED',2,2,buyer,'入库后发现布边破损'),
+        ROW(15,'Hold','HD-01','APPROVED',30,1,designer,'预留大身用布，已领 20 米'),
+        ROW(16,'Transit','TR-01','APPROVED',5,1,designer,'从未分摊在途余量中确认 5 米'),
+        ROW(17,'Issue','IS-01','POSTED',20,2,designer,'按已审核库存抵扣单领用'),
+        ROW(18,'Extra','EX-01','POSTED',1,2,designer,'额外补料，不占原用量'),
+        ROW(19,'Refund','RF-01','POSTED',3,2,designer,'原领料退回，多余裁片余料'),
+        ROW(20,'Receipt','RC-02','APPROVED',650,1,buyer,'纽扣首批'),
+        ROW(21,'Quality','IQ-02','APPROVED',650,1,buyer,'10 粒孔距不符'),
+        ROW(22,'Inbound','IN-02','POSTED',640,2,buyer,'合格纽扣入库'),
+        ROW(23,'Reject','RJ-02','APPROVED',10,1,buyer,'退回孔距不符的纽扣'),
+        ROW(24,'Receipt','RC-03','DRAFT',100,0,buyer,'第二批待审核，保存占用收货额度'),
+        ROW(30,'Bom','BV-01','APPROVED',NULL,1,designer,'审定版，保留款号颜色尺码用料'),
+        ROW(31,'Substitute','SB-01','APPROVED',1.05,1,designer,'同单位替代，按系数折算'),
+        ROW(32,'Rate','PR-01','APPROVED',NULL,1,designer,'每件锁眼钉扣工价'),
+        ROW(33,'Schedule','SC-01','APPROVED',80,1,designer,'缝制一组，当日产能 120 件'),
+        ROW(34,'Progress','PG-01','APPROVED',60,1,designer,'已报工 60 件，2 件返修'),
+        ROW(35,'Outsource','OS-01','APPROVED',40,1,designer,'第一批外发 40 件'),
+        ROW(36,'Accept','AC-01','APPROVED',20,1,designer,'首批验收 20 件，合格 19 件'),
+        ROW(37,'Settlement','ST-01','POSTED',50,2,buyer,'面料首批结算 50 米'),
+        ROW(38,'Payment','PY-01','POSTED',NULL,2,buyer,'内部登记首款 700，余 400'),
+        ROW(39,'Settlement','ST-02','POSTED',19,2,designer,'按外发验收合格数结算'),
+        ROW(40,'Payment','PY-02','REVERSED',NULL,3,designer,'冲销示例，外发应付款未核销')
+    ) AS docs(n,k,label,stage,qty,ver,actor,note);
+
+    UPDATE supply_record SET company_id=company,
+        name=IF(id=s+1,'DEMO · 备料仓','DEMO · 秋岚服饰 · 成品仓'),
+        address=IF(id=s+1,'示例园区 1 栋','示例园区 3 栋'),customer_id=IF(id=s+5,cust,NULL)
+    WHERE id IN (s+1,s+5);
+    UPDATE supply_record SET warehouse_id=s+1,name=IF(id=s+2,'A-01-01','B-01-01') WHERE id IN (s+2,s+8);
+    UPDATE supply_record SET warehouse_id=s+1,employee_id=buyer WHERE id=s+3;
+    UPDATE supply_record SET category=IF(id=s+4,'负债','资产'),
+        name=CASE WHEN id=s+4 THEN 'DEMO · 应付账款' WHEN id=s+6 THEN 'DEMO · 应收账款' ELSE 'DEMO · 银行存款' END
+    WHERE id IN (s+4,s+6,s+7);
+
+    UPDATE supply_record r JOIN trade_order_line l ON l.id=IF(r.id BETWEEN s+20 AND s+24,mo+12,mo+11)
+    SET r.purchase_id=l.id,r.purchase_order_id=l.order_id,r.material_id=l.item_id,r.spec=l.spec,r.color=l.color_code,
+        r.unit=l.unit_name,r.unit_cost=l.price,r.currency_id=cur_id,r.party_id=860723000000613,
+        r.warehouse_id=IF(r.kind='Transit',NULL,s+1),
+        r.bin_id=CASE WHEN r.id=s+22 THEN s+8 WHEN r.id IN (s+12,s+14,s+15,s+17,s+18,s+19,s+37,s+38) THEN s+2 END,
+        r.batch=CASE WHEN r.id=s+24 THEN 'DEMO-K02' WHEN r.id BETWEEN s+20 AND s+23 THEN 'DEMO-K01'
+            WHEN r.kind<>'Transit' THEN 'DEMO-M01' END,
+        r.lot_id=CASE WHEN r.id=s+22 THEN s+22 WHEN r.id IN (s+12,s+14,s+15,s+17,s+18,s+19) THEN s+12 END,
+        r.source_id=CASE WHEN r.id IN (s+11,s+12,s+21,s+22,s+38) THEN r.id-1 WHEN r.id IN (s+13,s+19,s+23) THEN r.id-2
+            WHEN r.id IN (s+14,s+15,s+17,s+18,s+37) THEN s+12 END
+    WHERE r.id BETWEEN s+10 AND s+24 OR r.id IN (s+37,s+38);
+    UPDATE supply_record SET rejected=IF(id=s+11,5,10),defect=IF(id=s+11,'色差','孔距偏差') WHERE id IN (s+11,s+21);
+    UPDATE supply_record SET order_id=mo,bom_id=mo+20,style_line_id=mo+10,
+        reservation_id=IF(id=s+17,s+15,NULL) WHERE id IN (s+15,s+16,s+17,s+19);
+    UPDATE supply_record SET order_id=mo,production_id=mo+10,style_id=style,reason='试裁损耗' WHERE id=s+18;
+
+    -- 与 SupplyService.snapshot 的字段、顺序和字符串类型一致。
+    UPDATE supply_record SET style_id=style,name='DEMO · 秋岚夹克 V1',
+        revision=(SELECT JSON_ARRAYAGG(JSON_OBJECT(
+            'materialId',CAST(m.material_id AS CHAR),'quantity',CAST(m.quantity AS CHAR),
+            'unitName',COALESCE(m.snapshot->>'$.processUnit',''),'specName',COALESCE(m.spec_name,''),
+            'colorNumber',COALESCE(m.color_number,''),'styleColor',COALESCE(m.style_color,''),
+            'styleSize',COALESCE(m.style_size,''),'usageName',COALESCE(m.usage_name,''),
+            'lossRate',COALESCE(CAST(m.loss_rate AS CHAR),'')
+        )) OVER (ORDER BY m.sort_order,m.id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+        FROM product_item_material m WHERE m.item_id=style AND m.deleted=0 LIMIT 1)
+    WHERE id=s+30;
+    UPDATE supply_record SET style_id=style,source_id=s+30,original_id=cloth,material_id=860723000000709 WHERE id=s+31;
+    UPDATE supply_record SET factory_id=factory,
+        process_id=IF(id IN (s+33,s+34),NULL,860724000003016),
+        style_id=IF(id=s+32,NULL,style),order_id=IF(id=s+32,NULL,mo),
+        production_id=IF(id IN (s+33,s+34,s+35,s+36),mo+10,NULL),
+        source_id=CASE WHEN id=s+34 THEN s+33 WHEN id=s+35 THEN s+32 WHEN id=s+36 THEN s+35
+            WHEN id=s+39 THEN s+36 WHEN id=s+40 THEN s+39 END,
+        price=IF(id IN (s+32,s+35,s+36,s+39),5.20,NULL),
+        amount=CASE WHEN id=s+35 THEN 40*5.20 WHEN id IN (s+36,s+39,s+40) THEN 19*5.20 END,
+        rejected=CASE WHEN id=s+34 THEN 2 WHEN id=s+36 THEN 1 END
+    WHERE id BETWEEN s+32 AND s+36 OR id IN (s+39,s+40);
+    UPDATE supply_record SET line_id=860723000000631,capacity=120 WHERE id=s+33;
+    UPDATE supply_record SET due_date=DATE(stamp)+INTERVAL 5 DAY WHERE id=s+35;
+    UPDATE supply_record SET subject_id=s+4 WHERE id IN (s+37,s+39);
+    UPDATE supply_record SET price=22,amount=50*22 WHERE id=s+37;
+    UPDATE supply_record SET account_id=860724000002010,amount=IF(id=s+38,700,19*5.20) WHERE id IN (s+38,s+40);
+
+    -- 单据版本从 0 起，库存只在入退库、领补退料过账时变化。付款冲销没有实物流水。
+    INSERT INTO supply_event(id,record_id,record_version,action_name,lot_id,delta,operator_id,event_time)
+    SELECT s+100+(r.id-s)*4+step,r.id,step,IF(r.status='VOID' AND step=1,'void',act),r.lot_id,
+        CASE WHEN step=2 AND r.kind IN ('Inbound','Refund') THEN r.quantity
+             WHEN step=2 AND r.kind IN ('Return','Issue','Extra') THEN -r.quantity ELSE 0 END,
+        r.create_by,TIMESTAMPADD(SECOND,step,r.create_time)
+    FROM supply_record r JOIN (VALUES ROW(0,'add'),ROW(1,'approve'),ROW(2,'post'),ROW(3,'reverse')) AS steps(step,act)
+        ON step<=r.version WHERE r.id BETWEEN s+1 AND s+40;
+
+    IF (SELECT COUNT(*) FROM supply_event WHERE record_id BETWEEN s+1 AND s+40)<>78
+        OR (SELECT COUNT(DISTINCT kind) FROM supply_record WHERE id BETWEEN s+1 AND s+40)<>23
+        OR (SELECT COALESCE(SUM(delta),0) FROM supply_event WHERE lot_id=s+12)<>50
+        OR (SELECT COALESCE(SUM(delta),0) FROM supply_event WHERE lot_id=s+22)<>640 THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='演示单据版本或实存校验失败，已取消本组写入';
+    END IF;
+    INSERT INTO config(id,config_name,config_key,config_value,remark,create_by,create_time)
+    VALUES (s+599,'DEMO · 仓储、生产与结算样本版本','demo.execution.1224','20261224.22','仅识别样本',designer,NOW());
+    COMMIT;
+    SELECT '已补充 DEMO-WMS 库存、生产、结算样本，可执行 demo-check.sql 复核' AS result;
+END$$
+DELIMITER ;
+CALL demo_execution_1224();
+DROP PROCEDURE demo_execution_1224;

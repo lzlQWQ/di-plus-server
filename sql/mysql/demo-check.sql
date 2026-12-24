@@ -1,0 +1,211 @@
+-- MySQL 8.4，只读。选中已升至 20261224.22、已执行 demo.sql 的开发库。
+-- .22 无开放平台表，.25 只计停用、未发钥、未授权的预置应用。以下只预编译固定 SELECT。
+SET @demo_open_probe=IF((
+    SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()
+        AND table_name IN ('open_app','open_endpoint','open_delegate')
+)=3,
+    'SELECT COUNT(*) INTO @demo_open_qty FROM open_app a WHERE a.id=860724000004001
+        AND a.account_id=860724000004002 AND a.enabled=0 AND a.key_hash IS NULL
+        AND NOT EXISTS (SELECT 1 FROM open_endpoint e WHERE e.app_id=a.id)
+        AND NOT EXISTS (SELECT 1 FROM open_delegate d WHERE d.app_id=a.id)',
+    'SELECT 0 INTO @demo_open_qty');
+PREPARE demo_open_check FROM @demo_open_probe;
+EXECUTE demo_open_check;
+DEALLOCATE PREPARE demo_open_check;
+
+-- 逐页复核，包括隐藏菜单。「未登记」提醒后续开发者给新菜单补充样本及校验。
+WITH samples AS (
+    SELECT 'OPEN_PLATFORM' AS page_no,@demo_open_qty AS qty
+    UNION ALL
+    SELECT 'USER_GROUP', COUNT(*) FROM `user_group` WHERE id BETWEEN 860723000000001 AND 860723000009999
+    UNION ALL
+    SELECT 'USER', COUNT(*) FROM `user` WHERE deleted=0 AND id BETWEEN 860723000000001 AND 860723000009999
+    UNION ALL
+    SELECT 'DEPARTMENT', COUNT(*) FROM `department` WHERE deleted=0 AND id BETWEEN 860723000000001 AND 860723000009999
+    UNION ALL
+    SELECT 'POSITION', COUNT(*) FROM `position` WHERE deleted=0 AND id BETWEEN 860723000000001 AND 860723000009999
+    UNION ALL
+    SELECT 'ROLE', COUNT(*) FROM `role` WHERE deleted=0 AND id BETWEEN 860723000000001 AND 860723000009999
+    UNION ALL
+    SELECT 'MESSAGE', COUNT(*) FROM `business_message` WHERE deleted=0 AND id BETWEEN 860723000000001 AND 860723000009999
+    UNION ALL
+    SELECT 'SUPPORT_CHANGE_LOG', COUNT(*) FROM `change_log` WHERE deleted=0 AND id BETWEEN 860723000000001 AND 860723000009999
+    UNION ALL
+    SELECT 'SUPPORT_CONFIG', COUNT(*) FROM `config` WHERE deleted=0 AND create_by=860723000000030 AND config_key LIKE 'demo.%'
+    UNION ALL
+    SELECT 'SUPPORT_DATA_CHANGE_LOG', COUNT(*) FROM `data_change_log` WHERE deleted=0 AND id BETWEEN 860723000000001 AND 860723000009999
+    UNION ALL
+    SELECT 'SUPPORT_DICT', COUNT(*) FROM `dict_data` WHERE deleted=0 AND id BETWEEN 860723000000001 AND 860723000009999
+    UNION ALL
+    SELECT 'SUPPORT_ERROR_LOG', COUNT(*) FROM `error_log` WHERE deleted=0 AND id BETWEEN 860723000000001 AND 860723000009999
+    UNION ALL
+    SELECT 'SUPPORT_FEEDBACK', COUNT(*) FROM `feedback` WHERE deleted=0 AND id BETWEEN 860723000000001 AND 860723000009999
+    UNION ALL
+    SELECT 'SUPPORT_FILE', COUNT(*) FROM `file` WHERE deleted=0 AND id BETWEEN 860723000000001 AND 860723000009999
+    UNION ALL
+    SELECT 'SUPPORT_HELP_DOC_MANAGEMENT', COUNT(*) FROM `help_doc` WHERE deleted=0 AND id BETWEEN 860723000000001 AND 860723000009999
+    UNION ALL
+    SELECT 'SUPPORT_LOGIN_LOG', COUNT(*) FROM `login_log` WHERE deleted=0 AND id BETWEEN 860723000000001 AND 860723000009999
+    UNION ALL
+    SELECT 'SUPPORT_OPERATE_LOG', COUNT(*) FROM `operate_log` WHERE deleted=0 AND id BETWEEN 860723000000001 AND 860723000009999
+    UNION ALL
+    SELECT 'PRODUCT_CATEGORY', COUNT(*) FROM `product_category` WHERE deleted=0 AND id BETWEEN 860723000000001 AND 860723000009999
+    UNION ALL
+    SELECT 'PRODUCT_STYLE', COUNT(*) FROM `product_style` WHERE deleted=0 AND id BETWEEN 860723000000001 AND 860723000009999
+    UNION ALL
+    SELECT 'PRODUCT_BRAND', COUNT(*) FROM `product_brand` WHERE deleted=0 AND id BETWEEN 860723000000001 AND 860723000009999
+    UNION ALL
+    SELECT 'PRODUCT_COLOR', COUNT(*) FROM `product_color` WHERE deleted=0 AND id BETWEEN 860723000000001 AND 860723000009999
+    UNION ALL
+    SELECT 'PRODUCT_SIZE_GROUP', COUNT(*) FROM `product_size_group` WHERE deleted=0 AND id BETWEEN 860723000000001 AND 860723000009999
+    UNION ALL
+    SELECT 'PRODUCT_ITEM', COUNT(*) FROM `product_item` WHERE deleted=0 AND id BETWEEN 860723000000001 AND 860723000009999
+    UNION ALL
+    SELECT 'MATERIAL_CATEGORY', COUNT(*) FROM `material_category` WHERE deleted=0 AND id BETWEEN 860723000000001 AND 860723000009999
+    UNION ALL
+    SELECT 'MATERIAL_CONVERSION', COUNT(*) FROM `material_conversion` WHERE deleted=0 AND id BETWEEN 860723000000001 AND 860723000009999
+    UNION ALL
+    SELECT 'MATERIAL_ITEM', COUNT(*) FROM `material_item` WHERE deleted=0 AND accessory_flag=0 AND id BETWEEN 860723000000001 AND 860723000009999
+    UNION ALL
+    SELECT 'MATERIAL_ACCESSORY', COUNT(*) FROM `material_item` WHERE deleted=0 AND accessory_flag=1 AND id BETWEEN 860723000000001 AND 860723000009999
+    UNION ALL
+    SELECT 'PARTNER_FACTORY_CATEGORY', COUNT(*) FROM `partner_category` WHERE deleted=0 AND category_type=2 AND id BETWEEN 860723000000001 AND 860723000009999
+    UNION ALL
+    SELECT 'PARTNER_SUPPLIER_CATEGORY', COUNT(*) FROM `partner_category` WHERE deleted=0 AND category_type=1 AND id BETWEEN 860723000000001 AND 860723000009999
+    UNION ALL
+    SELECT 'PARTNER_FACTORY', COUNT(*) FROM `partner_factory` WHERE deleted=0 AND id BETWEEN 860723000000001 AND 860723000009999
+    UNION ALL
+    SELECT 'PARTNER_SUPPLIER', COUNT(*) FROM `partner_supplier` WHERE deleted=0 AND id BETWEEN 860723000000001 AND 860723000009999
+    UNION ALL
+    SELECT 'BASIC_CURRENCY', COUNT(*) FROM `basic_currency` WHERE deleted=0 AND id BETWEEN 860723000001000 AND 860723000001099
+    UNION ALL
+    SELECT 'BASIC_COUNTRY', COUNT(*) FROM `basic_country` WHERE deleted=0 AND id BETWEEN 860723000001000 AND 860723000001099
+    UNION ALL
+    SELECT 'BASIC_COMPANY', COUNT(*) FROM `basic_company` WHERE deleted=0 AND id BETWEEN 860723000001000 AND 860723000001099
+    UNION ALL
+    SELECT 'BASIC_TRANSPORT', COUNT(*) FROM `basic_transport` WHERE deleted=0 AND id BETWEEN 860724000001001 AND 860724000002100
+    UNION ALL
+    SELECT 'BASIC_DELIVERY_ADDRESS', COUNT(*) FROM `basic_delivery_address` WHERE deleted=0 AND id BETWEEN 860724000001001 AND 860724000002100
+    UNION ALL
+    SELECT 'BASIC_DELIVERY_CATEGORY', COUNT(*) FROM `basic_delivery_category` WHERE deleted=0 AND id BETWEEN 860724000001001 AND 860724000002100
+    UNION ALL
+    SELECT 'BASIC_DELIVERY_COMPANY', COUNT(*) FROM `basic_delivery_company` WHERE deleted=0 AND id BETWEEN 860724000001001 AND 860724000002100
+    UNION ALL
+    SELECT 'PARTNER_SUPPLIER_ADDRESS', COUNT(*) FROM `partner_supplier_address` WHERE deleted=0 AND id BETWEEN 860724000001001 AND 860724000002100
+    UNION ALL
+    SELECT 'CUSTOMER_ARCHIVE', COUNT(*) FROM `customer_archive` WHERE deleted=0 AND id IN (860724000002030,860724000003101)
+    UNION ALL
+    SELECT 'BASIC_COVENANT', COUNT(*) FROM `basic_covenant` WHERE deleted=0 AND id BETWEEN 860724000001001 AND 860724000002100
+    UNION ALL
+    SELECT 'BASIC_BANK_ACCOUNT', COUNT(*) FROM `basic_bank_account` WHERE deleted=0 AND id BETWEEN 860724000001001 AND 860724000002100
+    UNION ALL
+    SELECT 'PRODUCT_STANDARD', COUNT(*) FROM `product_standard` WHERE deleted=0 AND id BETWEEN 860724000001001 AND 860724000002100
+    UNION ALL
+    SELECT 'PROCESS_GROUP', COUNT(*) FROM `process_group` WHERE deleted=0 AND id BETWEEN 860724000003001 AND 860724000003018
+    UNION ALL
+    SELECT 'PROCESS_OPERATION', COUNT(*) FROM `process_operation` WHERE deleted=0 AND id BETWEEN 860724000003001 AND 860724000003018
+    UNION ALL
+    SELECT 'PROCESS_OUTSOURCE', COUNT(*) FROM `process_outsource` WHERE deleted=0 AND id BETWEEN 860724000003001 AND 860724000003018
+    UNION ALL
+    SELECT 'PROCESS_PART', COUNT(*) FROM `process_part` WHERE deleted=0 AND id BETWEEN 860724000003001 AND 860724000003018
+    UNION ALL
+    SELECT kind COLLATE utf8mb4_0900_as_cs, COUNT(*) FROM trade_order WHERE deleted=0 AND id BETWEEN 860724000002040 AND 860724000003302
+        AND order_no LIKE 'DEMO-%' GROUP BY kind
+    UNION ALL
+    SELECT 'MATERIAL_PLAN', COUNT(DISTINCT t.id) FROM trade_order t
+        JOIN trade_order_bom b ON b.order_id=t.id AND b.deleted=0
+        JOIN trade_order_line l ON l.order_id=t.id AND l.item_id=b.item_id AND l.deleted=0
+        WHERE t.kind='PRODUCTION_ORDER' AND t.status='APPROVED' AND t.deleted=0
+          AND t.id BETWEEN 860724000002040 AND 860724000003302 AND t.order_no LIKE 'DEMO-%'
+    UNION ALL
+    SELECT CONCAT('SUPPLY_',UPPER(kind)) COLLATE utf8mb4_0900_as_cs, COUNT(*) FROM supply_record
+        WHERE id BETWEEN 860724000003401 AND 860724000003440 AND deleted=0 AND number LIKE 'DEMO-WMS-%'
+        GROUP BY kind
+    UNION ALL
+    SELECT 'SUPPLY_INVENTORY',COUNT(*) FROM supply_record
+        WHERE id IN (860724000003412,860724000003422) AND kind='Inbound' AND status='POSTED' AND deleted=0
+),
+coverage AS (
+    SELECT m.id,m.menu_no,m.menu_name,p.qty,CASE
+        WHEN p.qty>0 THEN '已有样本'
+        WHEN m.menu_no IN ('MENU','SUPPORT_CODE_GENERATOR','SUPPORT_BIZ_NO') THEN '读取系统定义'
+        WHEN m.menu_no IN ('SUPPORT_HEART_BEAT','SUPPORT_RELOAD','SUPPORT_SERIAL_NUMBER','SUPPORT_CACHE',
+            'SUPPORT_LEVEL3PROTECT_CONFIG','SUPPORT_API_ENCRYPT') THEN '仅用运行环境'
+        WHEN p.qty=0 OR m.menu_no LIKE 'SUPPLY%' OR m.menu_no IN
+            ('FABRIC_PURCHASE','ACCESSORY_PURCHASE','PRODUCTION_ORDER','FABRIC_REQUISITION','ACCESSORY_REQUISITION')
+            THEN '缺少样本'
+        ELSE '未登记' END AS result
+    FROM menu m LEFT JOIN samples p ON m.menu_no=p.page_no WHERE m.menu_type=2 AND m.deleted=0
+)
+SELECT menu_no,menu_name,qty,result,COUNT(*) OVER (PARTITION BY result) AS same_result_pages
+FROM coverage ORDER BY FIELD(result,'缺少样本','未登记','已有样本','读取系统定义','仅用运行环境'),id;
+
+-- 按原始样本状态核对。已在页面处理过的演示业务也会出现差异，不会在重放时自动恢复。
+WITH records AS (
+    SELECT * FROM supply_record WHERE id BETWEEN 860724000003401 AND 860724000003440
+        AND deleted=0 AND number LIKE 'DEMO-WMS-%'
+), events AS (
+    SELECT e.* FROM supply_event e JOIN records r ON r.id=e.record_id
+), checks AS (
+    SELECT '停用演示人员' AS item, 2 AS expected, COUNT(*) AS actual FROM user
+        WHERE id IN (860723000000030,860723000000031) AND disabled_flag=1 AND administrator_flag=0 AND deleted=0
+    UNION ALL SELECT '演示员工绑定角色',0,COUNT(*) FROM user_role WHERE user_id IN (860723000000030,860723000000031)
+    UNION ALL SELECT '演示员工直接授权',0,COUNT(*) FROM user_direct_permission WHERE user_id IN (860723000000030,860723000000031) AND deleted=0
+    UNION ALL SELECT '演示角色授予菜单',0,COUNT(*) FROM role_menu WHERE role_id=860723000000034
+    UNION ALL SELECT '有效仓库授权',0,COUNT(*) FROM records WHERE kind='Grant' AND status='APPROVED'
+    UNION ALL SELECT '示例文件',7,COUNT(*) FROM file WHERE id BETWEEN 860723000000130 AND 860723000000136
+        AND file_key LIKE 'private/common/di-plus-demo/%' AND deleted=0
+    UNION ALL SELECT '工序及部位绑定',3,COUNT(*) FROM process_operation_part p
+        JOIN process_operation o ON o.id=p.operation_id AND o.deleted=0
+        JOIN process_part b ON b.id=p.part_id AND b.deleted=0
+        JOIN process_group g ON g.id=o.group_id AND g.deleted=0
+        JOIN process_category c ON c.id=o.category_id AND c.deleted=0
+        WHERE p.id BETWEEN 860724000003013 AND 860724000003015 AND p.deleted=0
+    UNION ALL SELECT '客户成品仓、科目和品牌',1,COUNT(*) FROM customer_archive c
+        JOIN records w ON w.customer_id=c.id AND c.warehouse_id=w.id AND w.kind='Warehouse' AND w.status='APPROVED'
+        JOIN records a ON a.id=c.voucher_subject_id AND a.kind='Subject' AND a.status='APPROVED'
+        JOIN customer_brand b ON b.customer_id=c.id AND b.deleted=0
+        JOIN product_item_customer i ON i.customer_id=c.id AND i.item_id=860723000000303 AND i.deleted=0
+        WHERE c.id=860724000003101 AND c.deleted=0
+    UNION ALL SELECT '仓储关联订单行',3,COUNT(*) FROM trade_order o
+        JOIN trade_order_line l ON l.order_id=o.id AND l.deleted=0 AND l.quantity=o.total_qty AND l.amount=o.total_amount
+        WHERE o.id BETWEEN 860724000003300 AND 860724000003302 AND o.status='APPROVED' AND o.deleted=0
+    UNION ALL SELECT '仓储执行种类',23,COUNT(DISTINCT kind) FROM records
+    UNION ALL SELECT '分批记录',34,COUNT(*) FROM records
+    UNION ALL SELECT '状态事件',78,COUNT(*) FROM events
+    UNION ALL SELECT '缺失版本或审计归属',0,COUNT(*) FROM records r
+        WHERE (SELECT COUNT(*) FROM events e WHERE e.record_id=r.id)<>r.version+1
+           OR NOT EXISTS (SELECT 1 FROM events e WHERE e.record_id=r.id AND e.record_version=r.version
+                AND e.operator_id=COALESCE(r.update_by,r.create_by) AND e.event_time=COALESCE(r.update_time,r.create_time))
+           OR NOT EXISTS (SELECT 1 FROM user u WHERE u.id=r.create_by AND u.department_id=r.department_id)
+    UNION ALL SELECT '缺失下游来源',0,COUNT(*) FROM records r LEFT JOIN records o ON o.id=r.source_id
+        WHERE r.source_id IS NOT NULL AND o.id IS NULL
+    UNION ALL SELECT '不匹配的采购来源',0,COUNT(*) FROM records r
+        WHERE r.purchase_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM trade_order_line l WHERE l.id=r.purchase_id
+            AND l.order_id=r.purchase_order_id AND l.item_id=r.material_id AND l.spec=r.spec COLLATE utf8mb4_0900_as_cs AND l.color_code=r.color COLLATE utf8mb4_0900_as_cs
+            AND l.unit_name=r.unit COLLATE utf8mb4_0900_as_cs AND l.price=r.unit_cost AND l.deleted=0)
+    UNION ALL SELECT '库存及在途对应生产需求',2,COUNT(*) FROM records r
+        JOIN trade_order_bom b ON b.id=r.bom_id AND b.order_id=r.order_id AND b.material_id=r.material_id AND b.deleted=0
+        JOIN trade_order_line l ON l.id=r.style_line_id AND l.order_id=r.order_id AND l.item_id=b.item_id AND l.deleted=0
+        WHERE r.kind IN ('Hold','Transit') AND r.status='APPROVED'
+    UNION ALL SELECT '面料实存（米）',50,SUM(delta) FROM events WHERE lot_id=860724000003412
+    UNION ALL SELECT '纽扣实存（粒）',640,SUM(delta) FROM events WHERE lot_id=860724000003422
+    UNION ALL SELECT '面料未领抵扣（米）',15,SUM(IF(kind='Issue',-quantity,quantity)) FROM records
+        WHERE kind IN ('Hold','Transit','Issue') AND status IN ('APPROVED','POSTED')
+    UNION ALL SELECT '净领料（米，不计补料）',17,SUM(IF(kind='Issue',quantity,-quantity)) FROM records
+        WHERE kind IN ('Issue','Refund') AND status='POSTED'
+    UNION ALL SELECT 'BOM 版本用料',4,MAX(JSON_LENGTH(revision)) FROM records WHERE id=860724000003430
+    UNION ALL SELECT '日排产不超产能',1,COUNT(*) FROM records r JOIN partner_factory_line l
+        ON l.factory_id=r.factory_id AND l.id=r.line_id AND l.deleted=0
+        WHERE r.kind='Schedule' AND r.quantity<=r.capacity
+    UNION ALL SELECT '外发结算金额',98.8,SUM(a.amount) FROM records a
+        JOIN records b ON a.source_id=b.id AND b.kind='Accept' AND a.quantity=b.quantity-b.rejected
+        JOIN records c ON b.source_id=c.id AND c.kind='Outsource' AND c.process_id=b.process_id
+        JOIN records d ON c.source_id=d.id AND d.kind='Rate' AND d.price=a.price
+        WHERE a.kind='Settlement' AND a.status='POSTED'
+    UNION ALL SELECT '已过账应付减已过账付款',498.8,SUM(IF(kind='Payment',-amount,amount)) FROM records
+        WHERE kind IN ('Settlement','Payment') AND status='POSTED'
+)
+SELECT item,TRIM(TRAILING '.' FROM TRIM(TRAILING '0' FROM CAST(expected AS CHAR))) AS expected,
+       TRIM(TRAILING '.' FROM TRIM(TRAILING '0' FROM CAST(actual AS CHAR))) AS actual,
+       IF(expected=actual,'符合','请复核') AS result FROM checks;
