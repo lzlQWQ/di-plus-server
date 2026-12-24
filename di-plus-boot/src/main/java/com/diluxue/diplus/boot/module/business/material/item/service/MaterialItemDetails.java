@@ -214,8 +214,8 @@ public class MaterialItemDetails {
         // 不用物料查询权替代仓库和库位查询权。
         return access.canView(archive.resource, "locations") && access.canView(archive.resource, "locationId")
                 && access.canView("basicLocation", "name")
-                && StpAdminUtil.getLogic().hasPermission("basic:warehouse:query")
-                && StpAdminUtil.getLogic().hasPermission("basic:location:query");
+                && StpAdminUtil.hasPermission("basic:warehouse:query")
+                && StpAdminUtil.hasPermission("basic:location:query");
     }
 
     /** 按档案加载明细，图片和附件按服务端指定的分组分别读取。 */

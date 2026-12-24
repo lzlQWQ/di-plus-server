@@ -238,7 +238,7 @@ class MaterialItemDetailsTest {
     }
 
     private org.mockito.MockedStatic<StpAdminUtil> grantQuery() {
-        var auth = mockStatic(StpAdminUtil.class);
+        var auth = mockStatic(StpAdminUtil.class, org.mockito.Mockito.CALLS_REAL_METHODS);
         var logic = mock(cn.dev33.satoken.stp.StpLogic.class);
         auth.when(StpAdminUtil::getLogic).thenReturn(logic);
         when(logic.hasPermission(anyString())).thenReturn(true);

@@ -45,7 +45,7 @@ public class ProductMaterialService {
     }
 
     private static boolean allowed(String permission) {
-        return StpAdminUtil.getLogic().hasPermission(permission);
+        return StpAdminUtil.hasPermission(permission);
     }
 
     private List<ProductItemMaterialEntity> rows(Long itemId) {

@@ -121,7 +121,7 @@ public class BasicWarehouseServiceImpl extends ServiceImpl<BasicWarehouseDao, Ba
     /** 核对当前账号来源菜单权限，不以字段可见代替。 */
     private static boolean can(String action) {
         // 和管理端登录使用同一权限集合。
-        return StpAdminUtil.getLogic().hasPermission(action);
+        return StpAdminUtil.hasPermission(action);
     }
 
     /** 只接受全部仓库或明确列出的主键，不按部门或上级推断。 */

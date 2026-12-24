@@ -54,7 +54,7 @@ public class BasicWarehouseImporter extends AbstractExcelImporter<BasicWarehouse
     /** 每次下载或提交都核实当前导入操作权。 */
     @Override
     protected void checkAccess() {
-        StpAdminUtil.getLogic().checkPermission("basic:warehouse:import");
+        StpAdminUtil.checkPermission("basic:warehouse:import");
     }
 
     /** 文件及纠错行仅解析模板规定的文本属性。 */
@@ -189,7 +189,7 @@ public class BasicWarehouseImporter extends AbstractExcelImporter<BasicWarehouse
             if (parent == null && "1".equals(parentCode) && rows.stream().noneMatch(other ->
                     "1".equals(StringUtils.strip(other.getData().getCode())))) parent = root;
             if (current == null) {
-                StpAdminUtil.getLogic().checkPermission("basic:warehouse:add");
+                StpAdminUtil.checkPermission("basic:warehouse:add");
                 fields.requireEdit(RESOURCE, "parentId");
                 if (row.getCode() != null) fields.requireEdit(RESOURCE, "code");
                 if (parentCode == null) errors.add(line, "parentCode", "新增必须填写上级编码");
@@ -203,7 +203,7 @@ public class BasicWarehouseImporter extends AbstractExcelImporter<BasicWarehouse
                     row.setParentLabel(parentCode);
                 }
             } else {
-                StpAdminUtil.getLogic().checkPermission("basic:warehouse:update");
+                StpAdminUtil.checkPermission("basic:warehouse:update");
                 if (current == root || !fields.canView(RESOURCE, "code") || !includes(write, current.getId())) {
                     errors.add(line, "code", "该仓库不可更新");
                     continue;

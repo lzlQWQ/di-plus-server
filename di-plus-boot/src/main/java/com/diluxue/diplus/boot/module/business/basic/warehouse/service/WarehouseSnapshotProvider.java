@@ -65,7 +65,7 @@ public class WarehouseSnapshotProvider implements DataChangeLogSnapshotProvider,
     @Override
     public ResolvedDataScope readScope() {
         // 操作范围不单独赋予业务菜单权限。
-        return StpAdminUtil.getLogic().hasPermission("basic:warehouse:query")
+        return StpAdminUtil.hasPermission("basic:warehouse:query")
                 ? resolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY) : null;
     }
 
@@ -73,7 +73,7 @@ public class WarehouseSnapshotProvider implements DataChangeLogSnapshotProvider,
     @Override
     public boolean canQueryLocation() {
         // 只有仓库查询权时不能读取库位记录。
-        return StpAdminUtil.getLogic().hasPermission("basic:location:query");
+        return StpAdminUtil.hasPermission("basic:location:query");
     }
 
     /**
@@ -125,7 +125,7 @@ public class WarehouseSnapshotProvider implements DataChangeLogSnapshotProvider,
         row.setTargetDataName(null);
         // 摘要不显示包含内部字段在内的变更总数。
         row.setChangeSummary(row.getOperation());
-        if (!StpAdminUtil.getLogic().hasPermission("support:dataChangeLog:detail")) {
+        if (!StpAdminUtil.hasPermission("support:dataChangeLog:detail")) {
             row.setChangeDetail(null);
             return;
         }
@@ -171,7 +171,7 @@ public class WarehouseSnapshotProvider implements DataChangeLogSnapshotProvider,
                 .filter(key -> key.startsWith("accessoryIds:")).map(key -> Long.valueOf(key.split(":", 3)[1]))
                 .collect(Collectors.toSet());
         if (ids.isEmpty() || !access.canView(LOCATION, "accessoryIds")
-                || !StpAdminUtil.getLogic().hasPermission("material:accessory:query")) return Set.of();
+                || !StpAdminUtil.hasPermission("material:accessory:query")) return Set.of();
         // 显式指定辅料，不使用日志请求的控制器推断物料类别。
         var query = Wrappers.lambdaQuery(MaterialItemEntity.class).select(MaterialItemEntity::getId)
                 .eq(MaterialItemEntity::getAccessoryFlag, true).in(MaterialItemEntity::getId, ids);
@@ -187,7 +187,7 @@ public class WarehouseSnapshotProvider implements DataChangeLogSnapshotProvider,
         if (!access.canView(LOCATION, key[0])) return false;
         // 客户为企业共享，辅料还须有 202 范围。
         boolean customer = "customerIds".equals(key[0]);
-        if (customer ? !StpAdminUtil.getLogic().hasPermission("customer:archive:query")
+        if (customer ? !StpAdminUtil.hasPermission("customer:archive:query")
                 : !visibleItems.contains(Long.valueOf(key[1]))) return false;
         // 同一成员只显示一列可读标签。
         String source = customer ? "customer" : MaterialArchive.ACCESSORY.resource;
@@ -206,12 +206,12 @@ public class WarehouseSnapshotProvider implements DataChangeLogSnapshotProvider,
         Long id = Long.valueOf(value.substring(0, boundary));
         // 只有该来源允许的标签才可展示。
         boolean allowed = switch (key) {
-            case "customerLabel" -> StpAdminUtil.getLogic().hasPermission("customer:archive:query")
+            case "customerLabel" -> StpAdminUtil.hasPermission("customer:archive:query")
                     && access.canView("customer", "name");
-            case "customerCodeLabel" -> StpAdminUtil.getLogic().hasPermission("customer:archive:query")
+            case "customerCodeLabel" -> StpAdminUtil.hasPermission("customer:archive:query")
                     && !access.canView("customer", "name") && access.canView("customer", "code");
-            case "departmentLabel" -> StpAdminUtil.getLogic().hasPermission("system:department:query");
-            case "companyLabel" -> StpAdminUtil.getLogic().hasPermission("basic:company:query")
+            case "departmentLabel" -> StpAdminUtil.hasPermission("system:department:query");
+            case "companyLabel" -> StpAdminUtil.hasPermission("basic:company:query")
                     && access.canView("basicCompany", "name");
             case "locationInLabel" -> canQueryLocation() && access.canView(LOCATION, "name")
                     && mayRead(locations.auditWarehouseId(id));

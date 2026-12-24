@@ -52,7 +52,8 @@ const originalId=bom.revision[0].materialId,materialId=(await options('Substitut
 await make('Substitute',{sourceId:bom.id,originalId,materialId,quantity:'1.2'});
 const factoryId='860723000000611', lineId=(await options('Schedule','lineId',factoryId))[0].value;
 const rate=await make('Rate',{processId:operation.value,factoryId,price:'5.21'});
-const schedule=await make('Schedule',{factoryId,lineId,productionId,capacity:'30',quantity:'2'});
+// 与 demo.sql 缝制一组的日容量一致。若同日已排演示 80 件，仍可排本次 2 件。
+const schedule=await make('Schedule',{factoryId,lineId,productionId,capacity:'120',quantity:'2'});
 await make('Progress',{sourceId:schedule.id,quantity:'2',rejected:'0'});
 const os=await make('Outsource',{sourceId:rate.id,productionId,quantity:'2',dueDate:'2027-01-01'});
 const ok=await make('Accept',{sourceId:os.id,quantity:'2',rejected:'1'});

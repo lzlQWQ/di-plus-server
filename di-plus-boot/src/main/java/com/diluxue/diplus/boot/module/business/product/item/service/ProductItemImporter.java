@@ -130,7 +130,7 @@ public class ProductItemImporter extends AbstractExcelImporter<ProductItemImport
     }
 
     @Override protected void checkAccess() {
-        if (!StpAdminUtil.getLogic().hasPermission("product:item:add")) throw new BusinessException(UserErrorCode.NO_PERMISSION);
+        if (!StpAdminUtil.hasPermission("product:item:add")) throw new BusinessException(UserErrorCode.NO_PERMISSION);
         fields.requireEdit("productItem", "name");
     }
 

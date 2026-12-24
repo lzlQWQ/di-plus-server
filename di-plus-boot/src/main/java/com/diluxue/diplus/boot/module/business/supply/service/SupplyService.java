@@ -1023,7 +1023,7 @@ public class SupplyService {
                 .eq(SupplyRecord::getStatus,POSTED).eq(id!=null,SupplyRecord::getId,id)
                 .eq(warehouseId!=null,SupplyRecord::getWarehouseId,warehouseId)
                 .orderByDesc(SupplyRecord::getId);
-        // 真实批次按统一仓库数据范围过滤，不读取原仓库授权单。
+        // 应用代办在绑定身份时已按双方仓库范围求交，批次查询与业务单据使用同一权限来源。
         var scope=resolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY);
         if (scope.kind()!=ResolvedDataScope.Kind.ALL) {
             if (scope.warehouseIds().isEmpty()) return Map.of("list",List.of(),"total",0);

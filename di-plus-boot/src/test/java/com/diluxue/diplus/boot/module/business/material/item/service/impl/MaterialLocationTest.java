@@ -1,6 +1,5 @@
 package com.diluxue.diplus.boot.module.business.material.item.service.impl;
 
-import cn.dev33.satoken.stp.StpLogic;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.diluxue.diplus.base.common.auth.StpAdminUtil;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
@@ -54,9 +53,7 @@ class MaterialLocationTest {
         when(scopes.query(same(wrapper), eq(archive.scope), any())).thenReturn(wrapper);
         try (var active = mockStatic(MaterialArchive.class); var auth = mockStatic(StpAdminUtil.class)) {
             active.when(MaterialArchive::current).thenReturn(archive);
-            var logic = mock(StpLogic.class);
-            auth.when(StpAdminUtil::getLogic).thenReturn(logic);
-            when(logic.hasPermission(anyString())).thenReturn(true);
+            auth.when(() -> StpAdminUtil.hasPermission(anyString())).thenReturn(true);
             when(fields.canView(archive.resource, "locations")).thenReturn(true);
             when(fields.canView(archive.resource, "locationId")).thenReturn(true);
             assertThat(importer.exportColumns()).doesNotContain("locationNames");
@@ -66,7 +63,7 @@ class MaterialLocationTest {
             assertThat(importer.exportColumns()).containsOnlyOnce("locationNames");
             ReflectionTestUtils.invokeMethod(service, "selectRows", query, null);
             verify(items).selectWithLocation(null, wrapper, "东区", warehouses);
-            when(logic.hasPermission("basic:location:query")).thenReturn(false);
+            auth.when(() -> StpAdminUtil.hasPermission("basic:location:query")).thenReturn(false);
             assertThat(importer.exportColumns()).doesNotContain("locationNames");
         }
     }

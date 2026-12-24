@@ -104,7 +104,7 @@ class WarehouseExcelTest {
     /** 隔离登录信息，动作仍通过真实服务中的权限分支。 */
     private MockedStatic<StpAdminUtil> permissions() {
         var logic = mock(StpLogic.class);
-        var auth = mockStatic(StpAdminUtil.class);
+        var auth = mockStatic(StpAdminUtil.class, org.mockito.Mockito.CALLS_REAL_METHODS);
         auth.when(StpAdminUtil::getLogic).thenReturn(logic);
         return auth;
     }

@@ -16,6 +16,7 @@ import com.diluxue.diplus.boot.module.system.login.service.SessionRevocationServ
 import com.diluxue.diplus.boot.module.system.menu.constant.MenuTypeEnum;
 import com.diluxue.diplus.boot.module.system.menu.dao.MenuDao;
 import com.diluxue.diplus.boot.module.system.menu.domain.dto.MenuAddDTO;
+import com.diluxue.diplus.boot.module.system.menu.domain.dto.MenuLayoutDTO;
 import com.diluxue.diplus.boot.module.system.menu.domain.dto.MenuUpdateDTO;
 import com.diluxue.diplus.boot.module.system.menu.domain.entity.MenuEntity;
 import com.diluxue.diplus.boot.module.system.role.dao.RoleMenuDao;
@@ -672,5 +673,54 @@ class MenuServiceImplTest {
         menuEntity.setMenuNo(menuNo);
         menuEntity.setDeleted(deleted);
         return menuEntity;
+    }
+
+    /** 同级移动仅调整位置，两行重排后不改动操作授权。 */
+    @Test
+    void reorderOnlyChangesAffectedSiblings() {
+        MenuEntity first = MenuEntity.builder().id(1L).parentId(0L).sort(10).menuType(1).build();
+        MenuEntity second = MenuEntity.builder().id(2L).parentId(0L).sort(20).menuType(1).build();
+        when(menuDao.selectList(any())).thenReturn(List.of(first, second));
+        when(menuDao.update(any(MenuEntity.class), any())).thenReturn(1);
+        menuService.updateLayout(new MenuLayoutDTO(List.of(
+                new MenuLayoutDTO.Item(2L, 0L, 20, 0L), new MenuLayoutDTO.Item(1L, 0L, 10, 0L))));
+        ArgumentCaptor<MenuEntity> patches = ArgumentCaptor.forClass(MenuEntity.class);
+        verify(menuDao, times(2)).update(patches.capture(), any());
+        assertEquals(List.of(10, 20), patches.getAllValues().stream().map(MenuEntity::getSort).toList());
+        assertNull(patches.getValue().getApiPerms());
+        verify(sessionRevocationService, never()).refreshPermissionsAfterCommit(anyCollection());
+    }
+
+    /** 循环目录、遗漏、重复、非法节点和过期快照全部在写入前拒绝。 */
+    @Test
+    void reorderRejectsStaleOrInvalidTreesBeforeUpdates() {
+        MenuEntity root = MenuEntity.builder().id(1L).parentId(0L).sort(10).menuType(1).build();
+        MenuEntity child = MenuEntity.builder().id(2L).parentId(1L).sort(10).menuType(1).build();
+        when(menuDao.selectList(any())).thenReturn(List.of(root, child));
+        MenuLayoutDTO.Item item = new MenuLayoutDTO.Item(2L, 1L, 10, 1L);
+        for (MenuLayoutDTO.Item invalid : List.of(new MenuLayoutDTO.Item(1L, 0L, 10, 2L),
+                new MenuLayoutDTO.Item(1L, 0L, 10, 99L), new MenuLayoutDTO.Item(1L, 0L, 11, 0L),
+                new MenuLayoutDTO.Item(99L, 0L, 1, 0L), item)) {
+            assertThrows(BusinessException.class, () -> menuService.updateLayout(new MenuLayoutDTO(List.of(invalid, item))));
+        }
+        assertThrows(BusinessException.class, () -> menuService.updateLayout(new MenuLayoutDTO(List.of(item))));
+        verify(menuDao, never()).update(any(MenuEntity.class), any());
+    }
+
+    /** 跨目录移动页面时保留页面主键，只迁移目录和排序。 */
+    @Test
+    void reorderMovesPageAndPreventsPageBecomingParent() {
+        MenuEntity folder = MenuEntity.builder().id(1L).parentId(0L).sort(10).menuType(1).menuName("目录").build();
+        MenuEntity page = MenuEntity.builder().id(2L).parentId(0L).sort(20).menuType(2).menuName("页面").build();
+        when(menuDao.selectList(any())).thenReturn(List.of(folder, page));
+        when(menuDao.update(any(MenuEntity.class), any())).thenReturn(1);
+        assertThrows(BusinessException.class, () -> menuService.updateLayout(new MenuLayoutDTO(List.of(
+                new MenuLayoutDTO.Item(1L, 0L, 10, 2L), new MenuLayoutDTO.Item(2L, 0L, 20, 0L)))));
+        menuService.updateLayout(new MenuLayoutDTO(List.of(
+                new MenuLayoutDTO.Item(1L, 0L, 10, 0L), new MenuLayoutDTO.Item(2L, 0L, 20, 1L))));
+        ArgumentCaptor<MenuEntity> patch = ArgumentCaptor.forClass(MenuEntity.class);
+        verify(menuDao).update(patch.capture(), any());
+        assertEquals(1L, patch.getValue().getParentId());
+        assertEquals(10, patch.getValue().getSort());
     }
 }

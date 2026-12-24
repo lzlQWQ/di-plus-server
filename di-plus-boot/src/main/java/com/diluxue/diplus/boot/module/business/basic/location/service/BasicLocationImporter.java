@@ -55,7 +55,7 @@ public class BasicLocationImporter extends AbstractExcelImporter<BasicLocationIm
     /** 每次下载或提交都核实当前导入操作权。 */
     @Override
     protected void checkAccess() {
-        StpAdminUtil.getLogic().checkPermission("basic:location:import");
+        StpAdminUtil.checkPermission("basic:location:import");
     }
 
     /** 文件及纠错行仅解析模板规定的文本属性。 */
@@ -161,7 +161,7 @@ public class BasicLocationImporter extends AbstractExcelImporter<BasicLocationIm
         var scope = resolver.resolve(DataScopeTypeEnum.WAREHOUSE_OPERATE);
         var seen = new HashMap<String, Integer>();
         var prepared = new ArrayList<BasicLocationEntity>();
-        StpAdminUtil.getLogic().checkPermission("basic:warehouse:query");
+        StpAdminUtil.checkPermission("basic:warehouse:query");
         for (var source : rows) {
             var input = source.getData();
             int line = source.getRowNumber();
@@ -178,7 +178,7 @@ public class BasicLocationImporter extends AbstractExcelImporter<BasicLocationIm
             }
             BasicLocationEntity row;
             if (original == null) {
-                StpAdminUtil.getLogic().checkPermission("basic:location:add");
+                StpAdminUtil.checkPermission("basic:location:add");
                 if (!owner.getEnabled()) errors.add(line, "warehouseCode", "停用仓库不能新增库位");
                 fields.requireEdit(RESOURCE, "warehouseId");
                 if (code != null) fields.requireEdit(RESOURCE, "code");
@@ -186,7 +186,7 @@ public class BasicLocationImporter extends AbstractExcelImporter<BasicLocationIm
                 row.setWarehouseId(owner.getId());
                 row.setCode(code);
             } else {
-                StpAdminUtil.getLogic().checkPermission("basic:location:update");
+                StpAdminUtil.checkPermission("basic:location:update");
                 if (!fields.canView(RESOURCE, "code") || !fields.canView(RESOURCE, "warehouseId")
                         || !owner.getId().equals(original.getWarehouseId())) {
                     errors.add(line, "code", "该仓库下无权更新此库位");
@@ -199,7 +199,7 @@ public class BasicLocationImporter extends AbstractExcelImporter<BasicLocationIm
             row.setName(StringUtils.stripToNull(input.getName()));
             Boolean enabled = flag(input.getEnabled(), "enabled", line, errors);
             if (enabled != null && (original == null ? !enabled : !enabled.equals(original.getEnabled()))) {
-                StpAdminUtil.getLogic().checkPermission(enabled ? "basic:location:enable" : "basic:location:disable");
+                StpAdminUtil.checkPermission(enabled ? "basic:location:enable" : "basic:location:disable");
             }
             row.setEnabled(choose("enabled", enabled, row.getEnabled()));
             row.setIsEmptyBox(choose("isEmptyBox", flag(input.getIsEmptyBox(), "isEmptyBox", line, errors), row.getIsEmptyBox()));

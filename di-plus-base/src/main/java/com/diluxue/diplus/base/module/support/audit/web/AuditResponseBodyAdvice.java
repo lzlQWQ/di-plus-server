@@ -92,7 +92,7 @@ public class AuditResponseBodyAdvice implements ResponseBodyAdvice<Object> {
         }
         try {
             // 判断当前端点是否允许采集响应体 data 摘要，防止顶层密码字符串写入任何日志
-            if (!shouldRecordResponseData(returnType)) {
+            if (servletRequest.getServletRequest().getHeader("X-App-Id") != null || !shouldRecordResponseData(returnType)) {
                 // 仅保留安全的状态码与提示文案，彻底跳过对 responseDto.getData() 的采集
                 state.setResponseSummary(new AuditResponseSummary(
                         responseDto.getOk(), responseDto.getCode(), responseDto.getMsg(), null, false));

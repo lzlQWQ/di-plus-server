@@ -62,7 +62,7 @@
                 #{item}
             </foreach>
         </if>
-        order by parent_id desc,sort asc
+        order by parent_id desc,sort asc,id asc
     </select>
     <select id="getPointListByMenuId"
             resultType="com.diluxue.diplus.boot.module.system.menu.domain.entity.MenuEntity">

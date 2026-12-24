@@ -203,7 +203,7 @@ class WarehouseReferenceTest {
         row.setChangeDetail(new DataChangeLogDetail(List.of(
                 DataChangeLogFieldChange.builder().field("warehouseLabel").before("10:A").after("20:B:旧称").build(),
                 DataChangeLogFieldChange.builder().field("name").before("隐藏名称").build()), false));
-        try (var auth = mockStatic(StpAdminUtil.class)) {
+        try (var auth = mockStatic(StpAdminUtil.class, org.mockito.Mockito.CALLS_REAL_METHODS)) {
             // 授予日志详情和仓库查询权限。
             var logic = mock(StpLogic.class);
             auth.when(StpAdminUtil::getLogic).thenReturn(logic);

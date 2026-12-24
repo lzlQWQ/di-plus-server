@@ -8,6 +8,7 @@ import jakarta.annotation.Resource;
 import jakarta.validation.Valid;
 import com.diluxue.diplus.boot.constant.AdminSwaggerTagConst;
 import com.diluxue.diplus.boot.module.system.menu.domain.dto.MenuAddDTO;
+import com.diluxue.diplus.boot.module.system.menu.domain.dto.MenuLayoutDTO;
 import com.diluxue.diplus.boot.module.system.menu.domain.dto.MenuUpdateDTO;
 import com.diluxue.diplus.boot.module.system.menu.domain.vo.MenuTreeVO;
 import com.diluxue.diplus.boot.module.system.menu.domain.vo.MenuVO;
@@ -106,6 +107,22 @@ public class MenuController {
     public ResponseDTO<String> batchDelete(@Valid @RequestBody ValidateList<Long> menuIdList) {
         // 调用 menuService.batchDeleteMenu 处理 当前端点对应的资源；使用 RequestUtil.getRequestUserId 完成当前端点所需的参数解析、数据转换或响应写入
         return ResponseDTO.ok(menuService.batchDeleteMenu(menuIdList, RequestUtil.getRequestUserId()));
+    }
+
+    /**
+     * 校验位置请求 -> 在同一事务内调整目录和同级顺序 -> 返回成功结果。
+     * @param layout 菜单原位置与新位置
+     * @return 保存成功，冲突与非法位置由统一异常处理器返回
+     */
+    @PutMapping("/layout")
+    @RepeatSubmit
+    @OperateLog
+    @Operation(summary = "调整菜单目录与顺序")
+    @SaCheckPermission(value = "system:menu:update", type = "admin")
+    public ResponseDTO<Boolean> updateLayout(@RequestBody @Valid MenuLayoutDTO layout) {
+        // 仅接受位置改动，不复用可写权限串的菜单编辑接口。
+        menuService.updateLayout(layout);
+        return ResponseDTO.ok(Boolean.TRUE);
     }
 
     @Operation(summary = "查询菜单列表")

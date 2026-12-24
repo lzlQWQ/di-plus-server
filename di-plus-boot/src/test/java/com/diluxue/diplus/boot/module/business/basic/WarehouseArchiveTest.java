@@ -272,7 +272,7 @@ class WarehouseArchiveTest {
         var query = new BasicWarehouseQueryDTO();
         var logic = mock(StpLogic.class);
         when(logic.hasPermission(anyString())).thenReturn(true);
-        try (var auth = mockStatic(StpAdminUtil.class)) {
+        try (var auth = mockStatic(StpAdminUtil.class, org.mockito.Mockito.CALLS_REAL_METHODS)) {
             auth.when(StpAdminUtil::getLogic).thenReturn(logic);
             query.setWarehouse("CK3");
             var tree = service.queryTree(query);
@@ -343,7 +343,7 @@ class WarehouseArchiveTest {
         input.setName("东区仓库");
         var logic = mock(StpLogic.class);
         when(logic.hasPermission("basic:warehouse:add")).thenReturn(true);
-        try (var auth = mockStatic(StpAdminUtil.class)) {
+        try (var auth = mockStatic(StpAdminUtil.class, org.mockito.Mockito.CALLS_REAL_METHODS)) {
             auth.when(StpAdminUtil::getLogic).thenReturn(logic);
             assertEquals(1234567890123456789L, endpoint.create(input));
             verify(manager).commit(success);
@@ -382,7 +382,7 @@ class WarehouseArchiveTest {
         when(warehouses.selectOne(any())).thenReturn(node(3, 1L));
         var logic = mock(StpLogic.class);
         when(logic.hasPermission("basic:warehouse:down")).thenReturn(true);
-        try (var auth = mockStatic(StpAdminUtil.class)) {
+        try (var auth = mockStatic(StpAdminUtil.class, org.mockito.Mockito.CALLS_REAL_METHODS)) {
             auth.when(StpAdminUtil::getLogic).thenReturn(logic);
             assertEquals("记录已变更，请刷新后核对",
                     assertThrows(BusinessException.class, () -> service.order(input)).getMessage());
@@ -451,7 +451,7 @@ class WarehouseArchiveTest {
         when(locations.lockByIds(List.of(3L))).thenReturn(List.of(row));
         var logic = mock(StpLogic.class);
         when(logic.hasPermission("basic:location:enable")).thenReturn(true);
-        try (var auth = mockStatic(StpAdminUtil.class)) {
+        try (var auth = mockStatic(StpAdminUtil.class, org.mockito.Mockito.CALLS_REAL_METHODS)) {
             auth.when(StpAdminUtil::getLogic).thenReturn(logic);
             service.updateStatus(input);
             row.setVersion(2);
@@ -482,7 +482,7 @@ class WarehouseArchiveTest {
         });
         var logic = mock(StpLogic.class);
         when(logic.hasPermission("basic:warehouse:add")).thenReturn(true);
-        try (var auth = mockStatic(StpAdminUtil.class)) {
+        try (var auth = mockStatic(StpAdminUtil.class, org.mockito.Mockito.CALLS_REAL_METHODS)) {
             auth.when(StpAdminUtil::getLogic).thenReturn(logic);
             assertEquals(8L, service.create(source));
             verify(logic, never()).hasPermission("customer:archive:query");
