@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.basic.company.dao.BasicCompanyDao">
+    <select id="lockVersion" resultType="java.lang.Integer">
+        SELECT t.version FROM basic_company t WHERE t.id=#{id} AND t.deleted=0 FOR UPDATE
+    </select>
+    <select id="referenced" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM partner_archive a LEFT JOIN partner_factory f ON a.id=f.id
+            WHERE a.deleted=0 AND (f.pay_company_id=#{id} OR JSON_CONTAINS(a.order_company_ids,CAST(#{id} AS JSON))
+                OR JSON_CONTAINS(a.order_company_ids,JSON_QUOTE(CAST(#{id} AS CHAR)))) FOR SHARE)
+    </select>
+</mapper>

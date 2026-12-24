@@ -1,5 +1,8 @@
 package com.diluxue.diplus.boot.config;
 
+import com.diluxue.diplus.boot.module.business.basic.company.domain.vo.BasicCompanyExcelVO;
+import com.diluxue.diplus.boot.module.business.basic.country.domain.vo.BasicCountryExcelVO;
+import com.diluxue.diplus.boot.module.business.basic.currency.domain.vo.BasicCurrencyExcelVO;
 import com.diluxue.diplus.boot.module.business.material.item.domain.bo.MaterialItemParts;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemExcelVO;
 import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
@@ -10,6 +13,9 @@ import com.diluxue.diplus.base.config.SwaggerConfig;
 import com.diluxue.diplus.boot.interceptor.AuthInterceptor;
 import com.diluxue.diplus.boot.interceptor.PageSizeInterceptor;
 import com.diluxue.diplus.boot.module.business.material.category.domain.dto.MaterialCategoryAddDTO;
+import com.diluxue.diplus.boot.module.business.basic.currency.domain.dto.BasicCurrencyAddDTO;
+import com.diluxue.diplus.boot.module.business.basic.country.domain.dto.BasicCountryAddDTO;
+import com.diluxue.diplus.boot.module.business.basic.company.domain.dto.BasicCompanyAddDTO;
 import com.diluxue.diplus.boot.module.business.material.conversion.domain.dto.MaterialConversionAddDTO;
 import com.diluxue.diplus.boot.module.business.material.item.domain.dto.MaterialItemAddDTO;
 import com.diluxue.diplus.boot.module.business.partner.account.domain.dto.PartnerAccountAddDTO;
@@ -48,10 +54,16 @@ import com.diluxue.diplus.boot.module.business.partner.supplier.domain.vo.Partne
 import com.diluxue.diplus.boot.module.business.partner.supplier.domain.vo.PartnerTranslationExcelVO;
 import com.diluxue.diplus.boot.module.business.product.brand.domain.dto.ProductBrandAddDTO;
 import com.diluxue.diplus.boot.module.business.material.category.domain.dto.MaterialCategoryUpdateDTO;
+import com.diluxue.diplus.boot.module.business.basic.currency.domain.dto.BasicCurrencyUpdateDTO;
+import com.diluxue.diplus.boot.module.business.basic.country.domain.dto.BasicCountryUpdateDTO;
+import com.diluxue.diplus.boot.module.business.basic.company.domain.dto.BasicCompanyUpdateDTO;
 import com.diluxue.diplus.boot.module.business.material.conversion.domain.dto.MaterialConversionUpdateDTO;
 import com.diluxue.diplus.boot.module.business.material.item.domain.dto.MaterialItemUpdateDTO;
 import com.diluxue.diplus.boot.module.business.product.brand.domain.dto.ProductBrandUpdateDTO;
 import com.diluxue.diplus.boot.module.business.material.category.domain.vo.MaterialCategoryVO;
+import com.diluxue.diplus.boot.module.business.basic.currency.domain.vo.BasicCurrencyVO;
+import com.diluxue.diplus.boot.module.business.basic.country.domain.vo.BasicCountryVO;
+import com.diluxue.diplus.boot.module.business.basic.company.domain.vo.BasicCompanyVO;
 import com.diluxue.diplus.boot.module.business.material.conversion.domain.vo.MaterialConversionVO;
 import com.diluxue.diplus.boot.module.business.material.item.domain.vo.MaterialItemVO;
 import com.diluxue.diplus.boot.module.business.product.brand.domain.vo.ProductBrandVO;
@@ -141,6 +153,12 @@ public class MvcConfig implements WebMvcConfigurer {
                 ProductStyleUpdateDTO.class,
                 BizNoVO.class,
                 MaterialCategoryVO.class,
+                BasicCurrencyVO.class,
+                BasicCurrencyExcelVO.class,
+                BasicCountryVO.class,
+                BasicCountryExcelVO.class,
+                BasicCompanyVO.class,
+                BasicCompanyExcelVO.class,
                 MaterialConversionVO.class,
                 MaterialItemVO.class,
                 MaterialItemParts.SpecView.class,
@@ -148,10 +166,16 @@ public class MvcConfig implements WebMvcConfigurer {
                 MaterialItemExcelVO.class,
                 ProductBrandVO.class,
                 MaterialCategoryAddDTO.class,
+                BasicCurrencyAddDTO.class,
+                BasicCountryAddDTO.class,
+                BasicCompanyAddDTO.class,
                 MaterialConversionAddDTO.class,
                 MaterialItemAddDTO.class,
                 ProductBrandAddDTO.class,
                 MaterialCategoryUpdateDTO.class,
+                BasicCurrencyUpdateDTO.class,
+                BasicCountryUpdateDTO.class,
+                BasicCompanyUpdateDTO.class,
                 MaterialConversionUpdateDTO.class,
                 MaterialItemUpdateDTO.class,
                 ProductBrandUpdateDTO.class,

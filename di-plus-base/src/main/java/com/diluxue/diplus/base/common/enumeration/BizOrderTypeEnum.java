@@ -26,6 +26,7 @@ public enum BizOrderTypeEnum {
     PRODUCT_ITEM("KH", "款号"),
 
     /** 品牌。 */
+    BASIC_COMPANY("GS", "公司"),
     PRODUCT_BRAND("PP", "品牌"),
 
     /** 款号分类。 */
