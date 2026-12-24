@@ -7,5 +7,6 @@
     <!-- 删除校验只返回是否占用，覆盖所有未删除单据，不返回跨范围的单号。 -->
     <select id="usedByOrder" resultType="boolean">
         SELECT EXISTS(SELECT 1 FROM trade_order WHERE deleted = 0 AND bank_account_id = #{id} FOR SHARE)
+            OR EXISTS(SELECT 1 FROM supply_record WHERE deleted=0 AND account_id = #{id} FOR SHARE)
     </select>
 </mapper>

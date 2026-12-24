@@ -824,4 +824,7 @@
     <sql id="ref_payCompanyName">
         (SELECT CONCAT(c.code, ' · ', c.name) FROM basic_company c WHERE c.id = f.pay_company_id AND c.deleted = 0)
     </sql>
+    <select id="referencedBySupply" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM supply_record WHERE deleted=0 AND line_id=#{id} FOR SHARE)
+    </select>
 </mapper>

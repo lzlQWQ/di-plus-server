@@ -488,4 +488,7 @@
             #{id}
         </foreach>
     </select>
+    <select id="referencedBySupply" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM supply_record WHERE deleted=0 AND process_id=#{id} FOR SHARE)
+    </select>
 </mapper>

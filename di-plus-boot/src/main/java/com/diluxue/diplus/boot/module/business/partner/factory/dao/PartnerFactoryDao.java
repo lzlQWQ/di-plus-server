@@ -173,4 +173,7 @@ public interface PartnerFactoryDao extends BaseMapper<PartnerFactoryEntity> {
      */
     List<String> selectReferencingFactoryNamesByProcessId(@Param("processId") Long processId,
                                                           @Param("limit") int limit);
+
+    /** 仅用于已锁定的档案删除校验，不返回下游单号。 */
+    boolean referencedBySupply(@Param("id") Long id);
 }

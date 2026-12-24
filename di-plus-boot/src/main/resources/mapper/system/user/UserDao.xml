@@ -299,5 +299,6 @@
                 OR merchandiser_id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
             ) FOR SHARE
         )
+            OR EXISTS(SELECT 1 FROM supply_record WHERE deleted=0 AND employee_id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach> AND status IN ('DRAFT','APPROVED') FOR SHARE)
     </select>
 </mapper>

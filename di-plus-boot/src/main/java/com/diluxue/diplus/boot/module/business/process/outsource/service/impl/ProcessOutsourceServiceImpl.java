@@ -561,6 +561,9 @@ public class ProcessOutsourceServiceImpl extends ServiceImpl<ProcessOutsourceDao
                         "外发工序【" + row.getName() + "】已被修改，请刷新后重试",
                         "批量删除", String.valueOf(row.getId()));
             }
+            if (super.baseMapper.referencedBySupply(row.getId())) {
+                throw businessError(UserErrorCode.PARAM_ERROR,"已有生产执行记录引用该工序，请改用停用","批量删除",String.valueOf(row.getId()));
+            }
             // 检查未删除加工厂（partner_factory.process_ids）是否引用当前外发工序
             List<String> refFactories = partnerFactoryDao.selectReferencingFactoryNamesByProcessId(
                     row.getId(), MAX_CONFLICT_FACTORY_NAMES);
