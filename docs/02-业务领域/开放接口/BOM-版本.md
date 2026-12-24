@@ -1,0 +1,413 @@
+# BOM 版本
+
+[返回分类](README.md) · [认证与错误处理](../开放平台接入指南.md)
+
+以下是结构示例。按实际权限和环境替换示例值，应用密钥仅随请求头发送。文件上传使用 multipart/form-data。
+
+## 关联字段选项
+
+`GET /openapi/supply/Bom/options/{field}`
+
+允许只读或读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:query
+
+`field`（路径，必填）、`parent`（查询，选填）、`keyword`（查询，选填）
+
+### 请求示例
+
+```json
+{
+  "headers": {
+    "X-App-Id": "<APP_ID>",
+    "X-App-Key": "<APP_KEY>",
+    "X-Request-Id": "<UNIQUE_REQUEST_ID>"
+  },
+  "method": "GET",
+  "url": "/openapi/supply/Bom/options/styleId"
+}
+```
+
+### 成功返回
+
+```json
+{
+  "code": 0,
+  "data": [
+    {
+      "label": "示例",
+      "value": "示例"
+    }
+  ],
+  "dataType": 1,
+  "msg": "操作成功",
+  "ok": true
+}
+```
+
+## 列表
+
+`GET /openapi/supply/Bom/page`
+
+允许只读或读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:query
+
+`keyword`（查询，选填）、`status`（查询，选填）、`pageNum`（查询，必填）、`pageSize`（查询，必填）
+
+### 请求示例
+
+```json
+{
+  "headers": {
+    "X-App-Id": "<APP_ID>",
+    "X-App-Key": "<APP_KEY>",
+    "X-Request-Id": "<UNIQUE_REQUEST_ID>"
+  },
+  "method": "GET",
+  "query": {
+    "pageNum": 1,
+    "pageSize": 10
+  },
+  "url": "/openapi/supply/Bom/page"
+}
+```
+
+### 成功返回
+
+```json
+{
+  "code": 0,
+  "data": {
+    "list": [
+      {
+        "bizDate": "2026-12-25",
+        "id": "10001",
+        "name": "示例",
+        "status": "DRAFT",
+        "styleId": "10001",
+        "version": 1
+      }
+    ],
+    "total": 1
+  },
+  "dataType": 1,
+  "msg": "操作成功",
+  "ok": true
+}
+```
+
+## 可选版本
+
+`GET /openapi/supply/Bom/versions`
+
+允许只读或读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:transfer
+
+`styleId`（查询，必填）
+
+### 请求示例
+
+```json
+{
+  "headers": {
+    "X-App-Id": "<APP_ID>",
+    "X-App-Key": "<APP_KEY>",
+    "X-Request-Id": "<UNIQUE_REQUEST_ID>"
+  },
+  "method": "GET",
+  "query": {
+    "styleId": "10001"
+  },
+  "url": "/openapi/supply/Bom/versions"
+}
+```
+
+### 成功返回
+
+```json
+{
+  "code": 0,
+  "data": [
+    {
+      "label": "示例",
+      "value": "示例"
+    }
+  ],
+  "dataType": 1,
+  "msg": "操作成功",
+  "ok": true
+}
+```
+
+## 详情
+
+`GET /openapi/supply/Bom/{id}`
+
+允许只读或读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:query
+
+`id`（路径，必填）
+
+### 请求示例
+
+```json
+{
+  "headers": {
+    "X-App-Id": "<APP_ID>",
+    "X-App-Key": "<APP_KEY>",
+    "X-Request-Id": "<UNIQUE_REQUEST_ID>"
+  },
+  "method": "GET",
+  "url": "/openapi/supply/Bom/10001"
+}
+```
+
+### 成功返回
+
+```json
+{
+  "code": 0,
+  "data": {
+    "bizDate": "2026-12-25",
+    "id": "10001",
+    "name": "示例",
+    "status": "DRAFT",
+    "styleId": "10001",
+    "version": 1
+  },
+  "dataType": 1,
+  "msg": "操作成功",
+  "ok": true
+}
+```
+
+## 版本快照
+
+`GET /openapi/supply/Bom/{id}/snapshot`
+
+允许只读或读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:transfer
+
+`id`（路径，必填）、`styleId`（查询，必填）、`substitute`（查询，选填）
+
+### 请求示例
+
+```json
+{
+  "headers": {
+    "X-App-Id": "<APP_ID>",
+    "X-App-Key": "<APP_KEY>",
+    "X-Request-Id": "<UNIQUE_REQUEST_ID>"
+  },
+  "method": "GET",
+  "query": {
+    "styleId": "10001"
+  },
+  "url": "/openapi/supply/Bom/10001/snapshot"
+}
+```
+
+### 成功返回
+
+```json
+{
+  "code": 0,
+  "data": [
+    {
+      "accessoryFlag": "false",
+      "materialId": "10001",
+      "quantity": "1.2"
+    }
+  ],
+  "dataType": 1,
+  "msg": "操作成功",
+  "ok": true
+}
+```
+
+## 新建
+
+`POST /openapi/supply/Bom`
+
+仅允许读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:add
+
+### 请求示例
+
+```json
+{
+  "body": {
+    "values": {
+      "bizDate": "2026-12-25",
+      "name": "示例",
+      "styleId": "10001"
+    }
+  },
+  "contentType": "application/json",
+  "headers": {
+    "X-App-Id": "<APP_ID>",
+    "X-App-Key": "<APP_KEY>",
+    "X-Request-Id": "<UNIQUE_REQUEST_ID>"
+  },
+  "method": "POST",
+  "url": "/openapi/supply/Bom"
+}
+```
+
+### 成功返回
+
+```json
+{
+  "code": 0,
+  "data": "10001",
+  "dataType": 1,
+  "msg": "操作成功",
+  "ok": true
+}
+```
+
+## 审核
+
+`POST /openapi/supply/Bom/transitions/approve`
+
+仅允许读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:approve
+
+### 请求示例
+
+```json
+{
+  "body": {
+    "id": "10001",
+    "version": 1
+  },
+  "contentType": "application/json",
+  "headers": {
+    "X-App-Id": "<APP_ID>",
+    "X-App-Key": "<APP_KEY>",
+    "X-Request-Id": "<UNIQUE_REQUEST_ID>"
+  },
+  "method": "POST",
+  "url": "/openapi/supply/Bom/transitions/approve"
+}
+```
+
+### 成功返回
+
+```json
+{
+  "code": 0,
+  "data": "10001",
+  "dataType": 1,
+  "msg": "操作成功",
+  "ok": true
+}
+```
+
+## 冲销
+
+`POST /openapi/supply/Bom/transitions/reverse`
+
+仅允许读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:reverse
+
+### 请求示例
+
+```json
+{
+  "body": {
+    "id": "10001",
+    "version": 1
+  },
+  "contentType": "application/json",
+  "headers": {
+    "X-App-Id": "<APP_ID>",
+    "X-App-Key": "<APP_KEY>",
+    "X-Request-Id": "<UNIQUE_REQUEST_ID>"
+  },
+  "method": "POST",
+  "url": "/openapi/supply/Bom/transitions/reverse"
+}
+```
+
+### 成功返回
+
+```json
+{
+  "code": 0,
+  "data": "10001",
+  "dataType": 1,
+  "msg": "操作成功",
+  "ok": true
+}
+```
+
+## 作废
+
+`POST /openapi/supply/Bom/transitions/void`
+
+仅允许读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:void
+
+### 请求示例
+
+```json
+{
+  "body": {
+    "id": "10001",
+    "version": 1
+  },
+  "contentType": "application/json",
+  "headers": {
+    "X-App-Id": "<APP_ID>",
+    "X-App-Key": "<APP_KEY>",
+    "X-Request-Id": "<UNIQUE_REQUEST_ID>"
+  },
+  "method": "POST",
+  "url": "/openapi/supply/Bom/transitions/void"
+}
+```
+
+### 成功返回
+
+```json
+{
+  "code": 0,
+  "data": "10001",
+  "dataType": 1,
+  "msg": "操作成功",
+  "ok": true
+}
+```
+
+## 修改
+
+`PUT /openapi/supply/Bom`
+
+仅允许读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:update
+
+### 请求示例
+
+```json
+{
+  "body": {
+    "id": "10001",
+    "values": {
+      "bizDate": "2026-12-25",
+      "name": "示例",
+      "styleId": "10001"
+    },
+    "version": 1
+  },
+  "contentType": "application/json",
+  "headers": {
+    "X-App-Id": "<APP_ID>",
+    "X-App-Key": "<APP_KEY>",
+    "X-Request-Id": "<UNIQUE_REQUEST_ID>"
+  },
+  "method": "PUT",
+  "url": "/openapi/supply/Bom"
+}
+```
+
+### 成功返回
+
+```json
+{
+  "code": 0,
+  "data": "10001",
+  "dataType": 1,
+  "msg": "操作成功",
+  "ok": true
+}
+```

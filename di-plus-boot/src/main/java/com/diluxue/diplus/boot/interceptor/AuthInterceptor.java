@@ -102,6 +102,9 @@ public class AuthInterceptor implements HandlerInterceptor {
             return false;
         }
         if (!(handler instanceof HandlerMethod method)) {
+            if (request.getRequestURI().startsWith(request.getContextPath()+"/openapi/")) {
+                return openGateway.notFound(request,response);
+            }
             return true;
         }
         try {
@@ -110,7 +113,7 @@ public class AuthInterceptor implements HandlerInterceptor {
                 return reject(request, response, UserErrorCode.LOGIN_STATE_INVALID, AuditErrorMarker.AUTHENTICATION);
             }
             RequestUtil.setInterfaceEntry(entry);
-            if (OpenGateway.api(request)) {
+            if (entry == ApiEntryEnum.OPEN_API || OpenGateway.api(request)) {
                 boolean authorized = openGateway.authorize(request,response,method);
                 if (!authorized) clearContext();
                 return authorized;

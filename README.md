@@ -60,3 +60,16 @@ node scripts/check-framework-contracts.mjs all
 ## 菜单、权限与开放平台
 
 [开放平台接入指南](docs/02-业务领域/开放平台接入指南.md) · [演示数据覆盖与核对](sql/mysql/demo.md) · [菜单及开放平台升级](sql/mysql/README.md#菜单及开放平台升级)
+
+[开放平台逐接口示例](docs/02-业务领域/开放接口/README.md) 按业务分类和模块查找，包含每个授权操作的输入、返回样例与权限要求。
+
+### 本地运行与重新打包
+
+本地以 JAR 启动时，先构建完整的 Spring Boot 包，再从独立副本启动。避免对正在运行的 `target` 包执行覆盖，JVM 延迟加载类时可能出现 `NoClassDefFoundError`。在后端仓库根目录的 PowerShell 中运行以下命令，保留本机现有环境变量及启动选项。
+
+```powershell
+$jar = & ./scripts/Get-RuntimeJar.ps1
+java -Duser.timezone=Asia/Shanghai -jar "$jar"
+```
+
+[运行包检查脚本](scripts/Get-RuntimeJar.ps1) 验证启动类和款号字典类，按内容摘要保存独立副本。新版本校验通过后再更换进程，启动后检查款号档案的计量单位、季节、系列等选项与详情回显。旧版本仅在确认无进程使用后清理。

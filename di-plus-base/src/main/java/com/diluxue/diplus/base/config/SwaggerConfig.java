@@ -109,7 +109,7 @@ public class SwaggerConfig {
         return GroupedOpenApi.builder()
                 .group("管理端接口(Admin)")
                 .pathsToMatch("/**")
-                .pathsToExclude(SwaggerTagConst.Support.URL_PREFIX + "/**")
+                .pathsToExclude(SwaggerTagConst.Support.URL_PREFIX + "/**", "/openapi/**")
                 .addOperationCustomizer(new ApiOperationCustomizer())
                 .build();
 

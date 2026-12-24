@@ -12,7 +12,7 @@ BEGIN
         INSERT INTO open_app(id,app_id,name,account_id,enabled,create_by,update_by)
         VALUES(860724000004001,'demo_fabric_sync','DEMO · 采购同步',860724000004002,0,1,1);
         INSERT INTO open_call(id,app_id,request_id,route,result_code,http_status,duration_ms,success) VALUES
-        (860724000004003,860724000004001,'DEMO-OPEN-001','GET /admin/supply/Warehouse/page','INVALID_APP',401,3,0);
+        (860724000004003,860724000004001,'DEMO-OPEN-001','GET /openapi/basic/warehouse/tree','INVALID_APP',401,3,0);
     END IF;
     COMMIT;
 END$$
