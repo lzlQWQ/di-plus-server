@@ -4,6 +4,7 @@ import cn.idev.excel.annotation.ExcelIgnoreUnannotated;
 import cn.idev.excel.annotation.ExcelProperty;
 import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.permission.FieldResource;
+import com.diluxue.diplus.boot.module.business.customer.constant.CustomerStatusEnum;
 import com.diluxue.diplus.boot.module.business.partner.factory.constant.PartnerFactoryEnum;
 import lombok.Data;
 
@@ -345,4 +346,19 @@ public class PartnerFactoryExcelVO {
     @ExcelProperty("更新时间")
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     private String updateTime;
+
+    /** 是否生成客户描述（是 / 否）。 */
+    @ExcelProperty("是否生成客户")
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    private String isGenCustomer;
+
+    /** 关联客户编码（跨资源复用 {@code customer.code} 查看权，服务层另校 {@code customer:archive:query}）。 */
+    @ExcelProperty("客户编码")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, resource = CustomerStatusEnum.RESOURCE_CUSTOMER, value = "code")
+    private String customerCode;
+
+    /** 关联客户名称（跨资源复用 {@code customer.name} 查看权，服务层另校 {@code customer:archive:query}）。 */
+    @ExcelProperty("客户名称")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, resource = CustomerStatusEnum.RESOURCE_CUSTOMER, value = "name")
+    private String customerName;
 }

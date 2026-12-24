@@ -40,6 +40,11 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
      */
     PARTNER_SUPPLIER(DataChangeLogBusinessTypeEnum.PARTNER_SUPPLIER_VALUE, "供应商档案"),
 
+    /**
+     * 客户档案审计。
+     */
+    CUSTOMER_ARCHIVE(DataChangeLogBusinessTypeEnum.CUSTOMER_ARCHIVE_VALUE, "客户档案"),
+
     /** 款号档案。 */
     PRODUCT_ITEM(DataChangeLogBusinessTypeEnum.PRODUCT_ITEM_VALUE, "款号档案"),
     /** 面辅料档案。 */
@@ -69,6 +74,11 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
      * 供应商档案审计编译期编码。
      */
     public static final int PARTNER_SUPPLIER_VALUE = 5;
+
+    /**
+     * 客户档案审计编译期编码。
+     */
+    public static final int CUSTOMER_ARCHIVE_VALUE = 6;
 
     /** 款号档案审计稳定编码。 */
     public static final int PRODUCT_ITEM_VALUE = 101;

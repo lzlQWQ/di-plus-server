@@ -555,4 +555,16 @@ public class PartnerFactoryUpdateDTO {
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     @Size(groups = FieldAccess.Update.class, max = 500, message = "备注最多 500 字符")
     private String remark;
+
+    /**
+     * 是否生成客户标志，0 表示否，1 表示是（开启或取消时另验 {@code partner:factory:genCustomer}）。
+     *
+     * @see PartnerArchiveEnum#FLAG_NO
+     * @see PartnerArchiveEnum#FLAG_YES
+     */
+    @Schema(description = "是否生成客户：0否、1是")
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Min(groups = FieldAccess.Update.class, value = 0, message = "是否生成客户取值不合法")
+    @Max(groups = FieldAccess.Update.class, value = 1, message = "是否生成客户取值不合法")
+    private Integer isGenCustomer;
 }

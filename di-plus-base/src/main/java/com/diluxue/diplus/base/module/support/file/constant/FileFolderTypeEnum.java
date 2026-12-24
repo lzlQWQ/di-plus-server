@@ -37,6 +37,11 @@ public enum FileFolderTypeEnum implements BaseEnum {
      */
     PARTNER_ARCHIVE(13, FileFolderTypeEnum.FOLDER_PRIVATE + "/partner/archive/", "往来单位档案"),
 
+    /**
+     * 客户档案私有目录，预览和下载前必须经客户档案服务校验归属与对应图片字段查看权。
+     */
+    CUSTOMER_ARCHIVE(14, FileFolderTypeEnum.FOLDER_PRIVATE + "/customer/archive/", "客户档案"),
+
     ;
 
     /**
@@ -73,13 +78,40 @@ public enum FileFolderTypeEnum implements BaseEnum {
     /**
      * 识别归属往来单位档案私有目录的对象键。
      *
-     * 执行流程：步骤一 -> 对象键为空或空白时返回 false ->
-     * 步骤二 -> 统一分隔符并剥离前导斜杠 -> 步骤三 -> 判断是否以 PARTNER_ARCHIVE 存储目录前缀开头。
+     * 执行流程：步骤一 -> 委托目录前缀归一化匹配方法判定是否以 PARTNER_ARCHIVE 存储目录开头。
      *
      * @param key 待判定的文件存储对象键
      * @return 属于往来单位档案私有目录返回 {@code true}
      */
     public static boolean isPartnerArchiveKey(String key) {
+        // 统一归一化对象键并核对往来单位档案私有目录前缀
+        return matchesFolderPrefix(key, PARTNER_ARCHIVE.folder);
+    }
+
+    /**
+     * 识别归属客户档案私有目录的对象键。
+     *
+     * 执行流程：步骤一 -> 委托目录前缀归一化匹配方法判定是否以 CUSTOMER_ARCHIVE 存储目录开头。
+     *
+     * @param key 待判定的文件存储对象键
+     * @return 属于客户档案私有目录返回 {@code true}
+     */
+    public static boolean isCustomerArchiveKey(String key) {
+        // 统一归一化对象键并核对客户档案私有目录前缀
+        return matchesFolderPrefix(key, CUSTOMER_ARCHIVE.folder);
+    }
+
+    /**
+     * 按规范化后的存储路径判断对象键是否归属指定私有目录前缀。
+     *
+     * 执行流程：步骤一 -> 对象键为空或空白时直接返回 false ->
+     * 步骤二 -> 统一分隔符并剥离前导斜杠 -> 步骤三 -> 严格匹配目标目录前缀并返回结果。
+     *
+     * @param key 待判定的文件存储对象键
+     * @param folderPrefix 目标存储目录前缀
+     * @return 匹配目标私有目录前缀返回 {@code true}
+     */
+    private static boolean matchesFolderPrefix(String key, String folderPrefix) {
         if (key == null || key.isBlank()) {
             return false;
         }
@@ -88,7 +120,7 @@ public enum FileFolderTypeEnum implements BaseEnum {
         while (normalized.startsWith("/")) {
             normalized = normalized.substring(1);
         }
-        // 严格匹配往来单位档案私有目录前缀
-        return normalized.startsWith(PARTNER_ARCHIVE.folder);
+        // 严格匹配目标私有目录前缀
+        return normalized.startsWith(folderPrefix);
     }
 }

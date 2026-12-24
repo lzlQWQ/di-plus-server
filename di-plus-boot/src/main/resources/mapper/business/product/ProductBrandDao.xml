@@ -48,6 +48,7 @@
 
     <select id="hasReferences" resultType="boolean">
         SELECT EXISTS (SELECT 1 FROM product_item_brand r WHERE r.brand_id = #{id} AND r.deleted = 0 FOR UPDATE)
+            OR EXISTS (SELECT 1 FROM customer_brand cb WHERE cb.brand_id = #{id} AND cb.deleted = 0 FOR UPDATE)
     </select>
 
     <select id="hasEnabledSku" resultType="boolean">

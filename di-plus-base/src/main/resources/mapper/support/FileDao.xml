@@ -27,8 +27,8 @@
         FROM file
         <where>
             <include refid="publicFileCondition"/>
-            <!-- 排除往来单位档案私有目录（folder_type = 13），防止通用文件分页列表越权暴露 -->
-            AND file.folder_type != 13
+            <!-- 排除往来单位与客户档案私有目录（folder_type IN (13, 14)），防止通用文件分页列表越权暴露 -->
+            AND file.folder_type NOT IN (13, 14)
             <!-- 文件夹类型 -->
             <if test="queryDTO.folderType != null">
                 AND file.folder_type = #{queryDTO.folderType}

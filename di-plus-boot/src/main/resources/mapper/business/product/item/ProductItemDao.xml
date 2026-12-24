@@ -65,6 +65,11 @@
             AND EXISTS (SELECT 1 FROM product_item_brand b
                 WHERE b.item_id = p.id AND b.deleted = 0 AND b.brand_id = #{q.brandId})
         </if>
+        <if test="q.customerId != null">
+            AND EXISTS (SELECT 1 FROM product_item_customer c
+                JOIN customer_archive ca ON ca.id = c.customer_id AND ca.deleted = 0
+                WHERE c.item_id = p.id AND c.deleted = 0 AND c.customer_id = #{q.customerId})
+        </if>
         <if test="q.barcode != null and q.barcode != ''">
             AND EXISTS (SELECT 1 FROM product_sku s
                 WHERE s.item_id = p.id AND s.deleted = 0 AND s.barcode = #{q.barcode})
@@ -180,6 +185,49 @@
         SET d.deleted = #{deleted}, d.version = d.version + 1,
             d.update_by = #{row.updateBy}, d.update_time = #{row.updateTime}, d.primary_flag = 0
         WHERE d.id = #{row.id} AND d.item_id = #{row.itemId} AND d.deleted != #{deleted} AND d.version = #{row.version}
+        <include refid="scope"/>
+    </update>
+
+    <!-- 按状态读取款号客户明细，恢复时显式查找历史唯一键 -->
+    <select id="readCustomers" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemCustomerEntity">
+        SELECT d.* FROM product_item_customer d
+         JOIN product_item p ON p.id = d.item_id
+        WHERE d.item_id = #{owner} AND d.deleted = #{deleted} AND p.deleted = 0
+        <include refid="scope"/>
+        ORDER BY d.primary_flag DESC, d.create_time DESC, d.id DESC
+    </select>
+
+    <!-- 按当前页款号批量读取有效客户关系 -->
+    <select id="readCustomersByItems" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemCustomerEntity">
+        SELECT d.* FROM product_item_customer d
+         JOIN product_item p ON p.id = d.item_id AND p.deleted = 0
+        WHERE d.deleted = 0 AND d.item_id IN
+        <foreach collection="owners" item="id" open="(" close=")" separator=",">#{id}</foreach>
+        <include refid="scope"/>
+        ORDER BY d.primary_flag DESC, d.create_time DESC, d.id DESC
+    </select>
+
+    <!-- 仅允许在原归属与版本内软删或恢复款号客户，并归零主客户标记释放唯一键 -->
+    <update id="changeCustomersDeleted">
+        UPDATE product_item_customer d
+         JOIN product_item p ON p.id = d.item_id AND p.deleted = 0
+        SET d.deleted = #{deleted}, d.version = d.version + 1,
+            d.update_by = #{row.updateBy}, d.update_time = #{row.updateTime}, d.primary_flag = 0
+        WHERE d.id = #{row.id} AND d.item_id = #{row.itemId} AND d.deleted != #{deleted} AND d.version = #{row.version}
+        <include refid="scope"/>
+    </update>
+
+    <!-- 限定原款号归属、有效态与行版本，条件更新客户款号、客户款名与主客户标记 -->
+    <update id="updateCustomerRow">
+        UPDATE product_item_customer d
+         JOIN product_item p ON p.id = d.item_id AND p.deleted = 0
+        SET d.customer_item_code = #{row.customerItemCode},
+            d.customer_item_name = #{row.customerItemName},
+            d.primary_flag = #{row.primaryFlag},
+            d.version = d.version + 1,
+            d.update_by = #{row.updateBy},
+            d.update_time = #{row.updateTime}
+        WHERE d.id = #{row.id} AND d.item_id = #{row.itemId} AND d.deleted = 0 AND d.version = #{row.version}
         <include refid="scope"/>
     </update>
 

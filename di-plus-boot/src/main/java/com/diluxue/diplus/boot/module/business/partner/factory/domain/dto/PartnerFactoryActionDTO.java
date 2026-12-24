@@ -16,8 +16,8 @@ import lombok.Data;
 import java.util.List;
 
 /**
- * 加工厂专用批量动作请求参数，供启停（{@code PUT /status}）、快捷修改备用字段 1（{@code PUT /extension}）
- * 与移动加工类型（{@code PUT /types}）三个专用端点复用。
+ * 加工厂专用批量动作请求参数，供启停（{@code PUT /status}）、快捷修改备用字段 1（{@code PUT /extension}）、
+ * 移动加工类型（{@code PUT /types}）与批量生成客户（{@code PUT /gen-customer}）四个专用端点复用。
  *
  * <p>各端点在服务层按自身允许的参数白名单严格校验，拒绝传入其他动作专属字段，
  * 并通过 {@code extendStr1Submitted} 区分显式提交 {@code null} 清空与未提交。</p>

@@ -19,6 +19,7 @@ import com.diluxue.diplus.base.common.util.DateFormatterEnum;
 import com.diluxue.diplus.base.common.util.DateUtil;
 import com.diluxue.diplus.base.common.util.PageUtil;
 import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.base.module.support.audit.event.AuditFieldChange;
 import com.diluxue.diplus.base.module.support.datachangelog.annotation.DataChangeAudit;
 import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogActionEnum;
 import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum;
@@ -29,6 +30,9 @@ import com.diluxue.diplus.base.module.support.dict.domain.entity.DictEntity;
 import com.diluxue.diplus.base.module.support.file.dao.FileDao;
 import com.diluxue.diplus.base.module.support.file.domain.entity.FileEntity;
 import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
+import com.diluxue.diplus.boot.module.business.customer.constant.CustomerStatusEnum;
+import com.diluxue.diplus.boot.module.business.customer.domain.entity.CustomerArchiveEntity;
+import com.diluxue.diplus.boot.module.business.customer.service.CustomerArchiveService;
 import com.diluxue.diplus.boot.module.business.partner.archive.constant.PartnerArchiveEnum;
 import com.diluxue.diplus.boot.module.business.partner.archive.dao.PartnerArchiveDao;
 import com.diluxue.diplus.boot.module.business.partner.archive.domain.bo.PartnerContactBO;
@@ -62,6 +66,7 @@ import com.diluxue.diplus.boot.module.system.role.domain.entity.RoleEntity;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -134,6 +139,7 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
     private final RoleDao roleDao;
     private final FileDao fileDao;
     private final FieldAccess fieldAccess;
+    private final CustomerArchiveService customerArchiveService;
 
     /**
      * 构造生产线新增必填字段有序映射，用于在缺权时按稳定顺序一次性提示。
@@ -270,6 +276,13 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         verifyNewImageBinding(input.getImageFileId2(), null, PartnerArchiveService.FIELD_IMAGE_FILE_ID_2);
         verifyNewImageBinding(input.getImageFileId3(), null, PartnerArchiveService.FIELD_IMAGE_FILE_ID_3);
 
+        // 表单新建勾选生成客户时须同时具备生成客户操作权与字段修改权（防止绕过专用授权）
+        boolean wantGenCustomer = Objects.equals(input.getIsGenCustomer(), PartnerArchiveEnum.FLAG_YES);
+        if (wantGenCustomer) {
+            requireOperationPermission(PartnerFactoryEnum.PERM_GEN_CUSTOMER, "缺少加工厂生成客户权限", "create", "genCustomer");
+            fieldAccess.requireEdit(PartnerFactoryEnum.RESOURCE_FACTORY, "isGenCustomer");
+        }
+
         // 按槽位与子属性权限校验其他联系人列表（保留原位号，不压缩空位）
         List<PartnerContactBO> mergedContacts = partnerArchiveService.mergeContacts(
                 PartnerArchiveEnum.FACTORY, null, input.getOtherContacts(), true);
@@ -321,6 +334,15 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         archive.setRemark(StringUtils.trimToNull(input.getRemark()));
         archive.setStatus(PartnerArchiveEnum.STATUS_ENABLED);
 
+        // 若新建勾选生成客户，遵循全局锁序：在加任何加工厂锁之前先无锁预探同码同名客户并排他锁行
+        Set<Long> lockedCustomerIds = Collections.emptySet();
+        if (wantGenCustomer) {
+            Long preProbedCustomerId = customerArchiveService.findActiveIdByCodeAndName(finalCode, name);
+            if (preProbedCustomerId != null) {
+                lockedCustomerIds = lockCustomersInOrder(List.of(preProbedCustomerId));
+            }
+        }
+
         // 可重复读事务内对加工厂身份加范围锁校验名称唯一（加工厂恒不允许重名）
         List<PartnerArchiveEntity> lockedRange = partnerArchiveService.lockIdentityRange(PartnerArchiveEnum.FACTORY);
         partnerArchiveService.validateUniqueNameAndShortName(lockedRange, archive, false);
@@ -330,6 +352,17 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
 
         // 委托共用档案服务在当前事务落库主档与多选分类关系（内部含会话复核与编码唯一兜底）
         Long factoryId = partnerArchiveService.create(archive, input.getCategoryIds());
+
+        // 若新建时开启生成客户，锁后通过 FOR SHARE NOWAIT 当前读穿透 RR ReadView 防并发漂移，再同事务复用或新建客户
+        Long boundCustomerId = null;
+        if (wantGenCustomer) {
+            Long currentMatchedCustomerId = customerArchiveService.findActiveIdByCodeAndNameCurrentRead(finalCode, name);
+            if (currentMatchedCustomerId != null && !lockedCustomerIds.contains(currentMatchedCustomerId)) {
+                throw businessError(UserErrorCode.AUTHORIZATION_CONFLICT, "关联客户状态已变更，请刷新后重试",
+                        "create", String.valueOf(factoryId));
+            }
+            boundCustomerId = customerArchiveService.bindOrGenerateForFactory(factoryId, finalCode, name, null);
+        }
 
         // 构造共享同一主键的加工厂扩展实体，按业务默认初始化排产 7 项与后置非空 JSON 列
         PartnerFactoryEntity extension = new PartnerFactoryEntity();
@@ -347,7 +380,8 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         extension.setBankName2(StringUtils.trimToNull(input.getBankName2()));
         extension.setTaxNumber(StringUtils.trimToNull(input.getTaxNumber()));
         extension.setCountryRegion(StringUtils.trimToNull(input.getCountryRegion()));
-        extension.setIsGenCustomer(PartnerArchiveEnum.FLAG_NO);
+        extension.setCustomerId(boundCustomerId);
+        extension.setIsGenCustomer(derivedIsGenCustomer(boundCustomerId));
         extension.setDailyQty(input.getDailyQty());
         extension.setProduceUnit(produceUnitLabel);
         extension.setCpm(input.getCpm());
@@ -362,11 +396,16 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         extension.setVersion(INITIAL_VERSION);
         extension.setDeleted(DeletedEnum.NOT_DELETED.getValue());
 
-        // 插入共用主键的工厂扩展记录并校验持久化成功
-        boolean extSaved = super.save(extension);
-        if (!extSaved) {
-            throw businessError(UserErrorCode.AUTHORIZATION_CONFLICT, "保存加工厂扩展资料失败，请重试",
-                    "create", String.valueOf(factoryId));
+        // 插入共用主键的工厂扩展记录并校验持久化成功（uk_active_customer 兜底一对一唯一绑定）
+        try {
+            boolean extSaved = super.save(extension);
+            if (!extSaved) {
+                throw businessError(UserErrorCode.AUTHORIZATION_CONFLICT, "保存加工厂扩展资料失败，请重试",
+                        "create", String.valueOf(factoryId));
+            }
+        } catch (DuplicateKeyException duplicateKeyException) {
+            log.error("加工厂档案 - 新建保存扩展触发客户绑定唯一键冲突, factoryId: {}", factoryId, duplicateKeyException);
+            throw new BusinessException(UserErrorCode.ALREADY_EXIST, "加工厂与客户绑定关系冲突");
         }
 
         // 按首次选择顺序从 1 连续写入加工厂加工类型关系
@@ -396,6 +435,39 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
     public void update(PartnerFactoryUpdateDTO input) {
         Long factoryId = input.getId();
         log.info("加工厂档案 - 编辑加工厂, factoryId: {}", factoryId);
+        // 遵循全局锁序（先 customer_archive 后 partner_archive -> partner_factory）：
+        // 若本次涉及客户绑定/解绑或改码改名，先无锁预探当前绑定或候选复用客户并按主键升序锁客户行
+        Set<String> submittedProps = RequestUtil.getSubmittedProperties(input);
+        boolean codeSubmitted = submittedProps == null ? input.getCode() != null : isPropertySubmitted(input, "code");
+        boolean nameSubmitted = submittedProps == null ? input.getName() != null : isPropertySubmitted(input, "name");
+        boolean isGenSubmitted = submittedProps == null
+                ? input.getIsGenCustomer() != null : isPropertySubmitted(input, "isGenCustomer");
+        Set<Long> lockedCustomerIds = Collections.emptySet();
+        if (codeSubmitted || nameSubmitted || isGenSubmitted) {
+            List<PartnerFactoryVO> precheckList = super.baseMapper.selectBindingPrecheckByIds(List.of(factoryId));
+            PartnerFactoryVO preSnap = (precheckList == null || precheckList.isEmpty()) ? null : precheckList.get(0);
+            if (preSnap != null) {
+                Set<Long> preLockCustomerIds = new LinkedHashSet<>();
+                if (preSnap.getCustomerId() != null) {
+                    preLockCustomerIds.add(preSnap.getCustomerId());
+                } else if (isGenSubmitted && Objects.equals(input.getIsGenCustomer(), PartnerArchiveEnum.FLAG_YES)) {
+                    String probeCode = codeSubmitted && StringUtils.isNotBlank(input.getCode())
+                            ? StringUtils.trimToNull(input.getCode())
+                            : StringUtils.trimToNull(preSnap.getCode());
+                    String probeName = nameSubmitted && StringUtils.isNotBlank(input.getName())
+                            ? StringUtils.trimToNull(input.getName())
+                            : StringUtils.trimToNull(preSnap.getName());
+                    if (probeCode != null && probeName != null) {
+                        Long candidateCustomerId = customerArchiveService.findActiveIdByCodeAndName(probeCode, probeName);
+                        if (candidateCustomerId != null) {
+                            preLockCustomerIds.add(candidateCustomerId);
+                        }
+                    }
+                }
+                lockedCustomerIds = lockCustomersInOrder(preLockCustomerIds);
+            }
+        }
+
         // 严格按主档 -> 扩展顺序加行锁并核对两级乐观锁版本号
         PartnerArchiveEntity beforeArchive = partnerArchiveService.lock(
                 PartnerArchiveEnum.FACTORY, factoryId, input.getVersion());
@@ -422,12 +494,47 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         String nextAddress = normalizeEditableRequiredField(
                 input, "address", beforeArchive.getAddress(), merged.getAddress(), "联系地址");
 
+        boolean codeChanged = !Objects.equals(StringUtils.trimToNull(beforeArchive.getCode()), nextCode);
         boolean nameChanged = !Objects.equals(StringUtils.trimToNull(beforeArchive.getName()), nextName);
         boolean shortNameChanged = !Objects.equals(
                 StringUtils.trimToNull(beforeArchive.getShortName()), StringUtils.trimToNull(nextShortName));
         if (nameChanged || shortNameChanged) {
             // 实际修改加工厂名称或简称时额外校验改名操作权限
             requireOperationPermission(PartnerFactoryEnum.PERM_RENAME, "缺少加工厂改名权限", "update", String.valueOf(factoryId));
+        }
+
+        // 单一事实源：一律以 partner_factory.customer_id IS NOT NULL 判定当前绑定状态；
+        // B02 四分支授权矩阵：表单开启或取消「是否生成客户」均须同时具备生成操作权与字段修改权
+        Long beforeCustomerId = beforeExt.getCustomerId();
+        int beforeIsGen = derivedIsGenCustomer(beforeCustomerId);
+        int nextIsGen = merged.getIsGenCustomer() == null ? beforeIsGen : merged.getIsGenCustomer();
+        boolean genFlagChanged = beforeIsGen != nextIsGen;
+        if (genFlagChanged) {
+            requireOperationPermission(PartnerFactoryEnum.PERM_GEN_CUSTOMER, "缺少加工厂生成客户权限", "update", String.valueOf(factoryId));
+            fieldAccess.requireEdit(PartnerFactoryEnum.RESOURCE_FACTORY, "isGenCustomer");
+        }
+
+        // 锁后重查防并发漂移：凡需写/锁客户行但目标客户未在预锁集合内，严禁回头加锁，直接抛 30038 回滚重试
+        boolean needBindCustomer = nextIsGen == PartnerArchiveEnum.FLAG_YES
+                && (beforeCustomerId == null || codeChanged || nameChanged);
+        boolean needUnbindCustomer = nextIsGen == PartnerArchiveEnum.FLAG_NO && beforeCustomerId != null;
+        if (needBindCustomer) {
+            if (beforeCustomerId != null) {
+                if (!lockedCustomerIds.contains(beforeCustomerId)) {
+                    throw businessError(UserErrorCode.AUTHORIZATION_CONFLICT, "关联客户绑定状态已变更，请刷新后重试",
+                            "update", String.valueOf(factoryId));
+                }
+            } else {
+                // 锁厂后通过 FOR SHARE NOWAIT 当前读穿透 RR ReadView，防止并发新提交同码同名客户绕过漂移检测
+                Long currentMatchedCustomerId = customerArchiveService.findActiveIdByCodeAndNameCurrentRead(nextCode, nextName);
+                if (currentMatchedCustomerId != null && !lockedCustomerIds.contains(currentMatchedCustomerId)) {
+                    throw businessError(UserErrorCode.AUTHORIZATION_CONFLICT, "关联客户状态已变更，请刷新后重试",
+                            "update", String.valueOf(factoryId));
+                }
+            }
+        } else if (needUnbindCustomer && !lockedCustomerIds.contains(beforeCustomerId)) {
+            throw businessError(UserErrorCode.AUTHORIZATION_CONFLICT, "关联客户绑定状态已变更，请刷新后重试",
+                    "update", String.valueOf(factoryId));
         }
 
         // 交接点未变更时允许保留历史 1/3/5；仅当新值不同于旧值且非空时限制必须为 2/4/7/8
@@ -581,11 +688,39 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
                 ? null
                 : partnerFactoryTypeService.lockAndValidateTypeIds(typeIdsToSync);
 
+        // 先判主档与分类是否存在实际变更，用于后续判断仅扩展变化时是否需显式补齐审计事件
+        boolean mainOrCategoryChanged = hasMainOrCategoryChanges(
+                beforeArchive, deltaArchive, currentCategoryIds, categoryIdsToSync);
+
         // 委托共用档案服务同步主档差异与多选分类关系
         partnerArchiveService.update(beforeArchive, deltaArchive, categoryIdsToSync);
 
+        // 同事务执行 B02 客户绑定、原客户码名同步或精准解绑，并由 customer_id 原子派生同步 is_gen_customer
+        if (needBindCustomer) {
+            Long boundCustomerId = customerArchiveService.bindOrGenerateForFactory(
+                    factoryId, nextCode, nextName, beforeCustomerId);
+            deltaExt.setCustomerId(boundCustomerId);
+            deltaExt.setIsGenCustomer(derivedIsGenCustomer(boundCustomerId));
+        } else if (needUnbindCustomer) {
+            customerArchiveService.unbindFromFactory(factoryId, beforeCustomerId);
+            deltaExt.setCustomerId(null);
+            deltaExt.setIsGenCustomer(PartnerArchiveEnum.FLAG_NO);
+        } else {
+            // 维持原绑定不变时也保证 deltaExt 的 is_gen_customer 与单一事实源 customer_id 一致
+            deltaExt.setCustomerId(beforeCustomerId);
+            deltaExt.setIsGenCustomer(derivedIsGenCustomer(beforeCustomerId));
+        }
+
         // 同步加工厂扩展表差异与加工类型关系（完全无变化时不写扩展表也不推进扩展版本）
-        updateExtensionAndTypes(beforeExt, deltaExt, validTypeIds);
+        boolean bindingChanged = !Objects.equals(beforeExt.getCustomerId(), deltaExt.getCustomerId())
+                || (beforeExt.getIsGenCustomer() != null
+                && !Objects.equals(beforeExt.getIsGenCustomer(), deltaExt.getIsGenCustomer()));
+        boolean extOrTypeUpdated = updateExtensionAndTypes(beforeExt, deltaExt, validTypeIds);
+        // 仅非快照扩展列或加工类型变化且主档与客户绑定均未变化时，切面会因空差异跳过，显式补记单条审计且避免重复记账
+        if (!mainOrCategoryChanged && !bindingChanged && extOrTypeUpdated) {
+            partnerArchiveService.publishBatchAuditEvent(
+                    PartnerArchiveEnum.FACTORY, factoryId, DataChangeLogActionEnum.UPDATE, "修改加工厂档案", List.of());
+        }
         log.info("加工厂档案 - 编辑加工厂成功, factoryId: {}", factoryId);
     }
 
@@ -787,6 +922,135 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
     }
 
     /**
+     * 批量将所选加工厂生成或复用绑定为客户档案（单事务按主键升序锁厂并双向绑定，任一失败整体回滚）。
+     *
+     * <p>执行流程：步骤一 -> 校验参数隔离（仅允许 targets，拒绝 status/extendStr1/typeId），
+     * 复核 partner:factory:genCustomer 操作权与 isGenCustomer 字段修改权 ->
+     * 步骤二 -> 按主键升序锁定全部目标加工厂主档与扩展并核对两级版本号 ->
+     * 步骤三 -> 复核会话，逐厂调用 bindOrGenerateForFactory 执行绑定/复用/新建 ->
+     * 步骤四 -> 对绑定状态或客户 ID 变化的加工厂按旧扩展版本原子更新并校验影响行数，投递加工厂侧提交后审计事件。</p>
+     *
+     * @param input 仅含目标加工厂定位列表的批量动作参数
+     */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void genCustomer(PartnerFactoryActionDTO input) {
+        if (input.getStatus() != null || input.isExtendStr1Submitted() || input.getTypeId() != null) {
+            throw businessError(UserErrorCode.PARAM_ERROR, "生成客户不接受状态、备用字段或加工类型参数",
+                    "genCustomer", "extraParam");
+        }
+        log.info("加工厂档案 - 批量生成客户, targetCount: {}", input.getTargets().size());
+        // 批量生成客户强制校验生成操作权与 isGenCustomer 字段修改权
+        requireOperationPermission(PartnerFactoryEnum.PERM_GEN_CUSTOMER, "缺少加工厂生成客户权限", "genCustomer", "batch");
+        fieldAccess.requireEdit(PartnerFactoryEnum.RESOURCE_FACTORY, "isGenCustomer");
+
+        // 校验目标不重复并先无锁预探全部目标厂的已绑客户及候选同码同名客户，按主键升序一次性锁客户行
+        List<PartnerFactoryActionDTO.Target> sortedTargets = sortAndValidateUniqueTargets(input.getTargets(), "genCustomer");
+        List<Long> sortedFactoryIds = sortedTargets.stream()
+                .map(PartnerFactoryActionDTO.Target::getId)
+                .toList();
+        List<PartnerFactoryVO> precheckList = super.baseMapper.selectBindingPrecheckByIds(sortedFactoryIds);
+        Set<Long> preLockCustomerIds = new LinkedHashSet<>();
+        if (precheckList != null) {
+            for (PartnerFactoryVO preSnap : precheckList) {
+                if (preSnap.getCustomerId() != null) {
+                    preLockCustomerIds.add(preSnap.getCustomerId());
+                } else {
+                    String probeCode = StringUtils.trimToNull(preSnap.getCode());
+                    String probeName = StringUtils.trimToNull(preSnap.getName());
+                    if (probeCode != null && probeName != null) {
+                        Long candidateCustomerId = customerArchiveService.findActiveIdByCodeAndName(probeCode, probeName);
+                        if (candidateCustomerId != null) {
+                            preLockCustomerIds.add(candidateCustomerId);
+                        }
+                    }
+                }
+            }
+        }
+        Set<Long> lockedCustomerIds = lockCustomersInOrder(preLockCustomerIds);
+
+        // 再按厂 ID 升序锁定全部目标厂主档与扩展，并在锁内复核 customerId 未漂移（防 AB-BA 死锁）
+        List<PartnerArchiveEntity> lockedArchives = new ArrayList<>(sortedTargets.size());
+        List<PartnerFactoryEntity> lockedExtensions = new ArrayList<>(sortedTargets.size());
+        for (PartnerFactoryActionDTO.Target target : sortedTargets) {
+            PartnerArchiveEntity archive = partnerArchiveService.lock(
+                    PartnerArchiveEnum.FACTORY, target.getId(), target.getVersion());
+            PartnerFactoryEntity ext = lockAndCheckExtension(
+                    target.getId(), target.getExtensionVersion(), "genCustomer");
+            Long currentCustomerId = ext.getCustomerId();
+            if (currentCustomerId != null) {
+                if (!lockedCustomerIds.contains(currentCustomerId)) {
+                    throw businessError(UserErrorCode.AUTHORIZATION_CONFLICT, "关联客户绑定状态已变更，请刷新后重试",
+                            "genCustomer", String.valueOf(target.getId()));
+                }
+            } else {
+                // 锁厂后通过 FOR SHARE NOWAIT 当前读穿透 RR ReadView，检出并发新提交同码同名客户或行锁冲突
+                Long currentMatchedCustomerId = customerArchiveService.findActiveIdByCodeAndNameCurrentRead(
+                        StringUtils.trimToNull(archive.getCode()), StringUtils.trimToNull(archive.getName()));
+                if (currentMatchedCustomerId != null && !lockedCustomerIds.contains(currentMatchedCustomerId)) {
+                    throw businessError(UserErrorCode.AUTHORIZATION_CONFLICT, "关联客户状态已变更，请刷新后重试",
+                            "genCustomer", String.valueOf(target.getId()));
+                }
+            }
+            lockedArchives.add(archive);
+            lockedExtensions.add(ext);
+        }
+
+        // 写库前复核当前会话有效性
+        RequestUtil.verifyCurrentSession();
+        Long operatorId = RequestUtil.getRequestUserId();
+        LocalDateTime now = DateUtil.now();
+        int updatedCount = 0;
+        for (int index = 0; index < sortedTargets.size(); index++) {
+            PartnerArchiveEntity archive = lockedArchives.get(index);
+            PartnerFactoryEntity ext = lockedExtensions.get(index);
+            Long beforeCustomerId = ext.getCustomerId();
+            int beforeIsGen = derivedIsGenCustomer(beforeCustomerId);
+            Long boundCustomerId = customerArchiveService.bindOrGenerateForFactory(
+                    archive.getId(), archive.getCode(), archive.getName(), beforeCustomerId);
+            int targetIsGen = derivedIsGenCustomer(boundCustomerId);
+            boolean extNeedsUpdate = !Objects.equals(ext.getIsGenCustomer(), targetIsGen)
+                    || !Objects.equals(beforeCustomerId, boundCustomerId);
+            if (!extNeedsUpdate) {
+                continue;
+            }
+            try {
+                int affected = super.baseMapper.updateCustomerBinding(
+                        ext.getId(), targetIsGen, boundCustomerId,
+                        ext.getVersion(), operatorId, now);
+                if (affected != EXPECTED_AFFECTED_ROWS) {
+                    throw businessError(UserErrorCode.AUTHORIZATION_CONFLICT, "加工厂扩展资料已变更，请刷新后重试",
+                            "genCustomer", String.valueOf(ext.getId()));
+                }
+            } catch (DuplicateKeyException duplicateKeyException) {
+                log.error("加工厂档案 - 批量生成客户触发唯一键冲突, factoryId: {}", ext.getId(), duplicateKeyException);
+                throw new BusinessException(UserErrorCode.ALREADY_EXIST, "加工厂与客户绑定关系冲突");
+            }
+            List<AuditFieldChange> auditFields = new ArrayList<>(2);
+            if (beforeIsGen != targetIsGen) {
+                auditFields.add(AuditFieldChange.builder()
+                        .field("isGenCustomer")
+                        .label("是否生成客户")
+                        .before(String.valueOf(beforeIsGen))
+                        .after(String.valueOf(targetIsGen))
+                        .build());
+            }
+            if (!Objects.equals(beforeCustomerId, boundCustomerId)) {
+                auditFields.add(AuditFieldChange.builder()
+                        .field("customerId")
+                        .label("关联客户")
+                        .before(beforeCustomerId == null ? null : String.valueOf(beforeCustomerId))
+                        .after(String.valueOf(boundCustomerId))
+                        .build());
+            }
+            partnerArchiveService.publishBatchAuditEvent(
+                    PartnerArchiveEnum.FACTORY, ext.getId(), DataChangeLogActionEnum.UPDATE, "加工厂生成客户", auditFields);
+            updatedCount++;
+        }
+        log.info("加工厂档案 - 批量生成客户成功, updatedCount: {}", updatedCount);
+    }
+
+    /**
      * 按同一读视图重查当前页，严格校验提交行集无重复、无页外或过期行后按提交顺序转换为导出模型。
      *
      * <p>执行流程：步骤一 -> 校验 rowIds 与 columnKeys 无重复并复核会话 ->
@@ -854,6 +1118,35 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         log.info("加工厂档案 - 开始单事务保存导入批次, count: {}", rows.size());
         // 写库前复核当前登录会话有效性
         RequestUtil.verifyCurrentSession();
+
+        // 遵循全局锁序（先 customer_archive 后 partner_archive）：
+        // 在锁加工厂范围之前，先无锁预查本批拟改名既有加工厂的当前绑定客户，去重按升序一次性锁客户行
+        Map<String, String> incomingNameByCode = new LinkedHashMap<>(rows.size());
+        for (PartnerFactoryImportDTO row : rows) {
+            String rowCode = StringUtils.trimToNull(row.getCode());
+            if (rowCode != null) {
+                incomingNameByCode.putIfAbsent(rowCode, StringUtils.trimToNull(row.getName()));
+            }
+        }
+        Set<Long> lockedCustomerIds = Collections.emptySet();
+        if (!incomingNameByCode.isEmpty()) {
+            List<PartnerFactoryVO> precheckList = super.baseMapper.selectBindingPrecheckByCodes(
+                    new ArrayList<>(incomingNameByCode.keySet()));
+            Set<Long> preLockCustomerIds = new LinkedHashSet<>();
+            if (precheckList != null) {
+                for (PartnerFactoryVO preSnap : precheckList) {
+                    if (preSnap.getCustomerId() == null) {
+                        continue;
+                    }
+                    String incomingName = incomingNameByCode.get(StringUtils.trimToNull(preSnap.getCode()));
+                    if (incomingName != null
+                            && !Objects.equals(StringUtils.trimToNull(preSnap.getName()), incomingName)) {
+                        preLockCustomerIds.add(preSnap.getCustomerId());
+                    }
+                }
+            }
+            lockedCustomerIds = lockCustomersInOrder(preLockCustomerIds);
+        }
 
         // 可重复读事务内范围锁定加工厂身份全部有效记录，防止并发同名或同码竞争
         List<PartnerArchiveEntity> lockedRange = partnerArchiveService.lockIdentityRange(PartnerArchiveEnum.FACTORY);
@@ -927,7 +1220,8 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
             if (matched == null) {
                 insertImportedFactory(row, parsedTypeIds, payTypeIdByKey, invoiceTypeIdByKey);
             } else {
-                updateImportedFactory(matched.getId(), row, parsedTypeIds, payTypeIdByKey, invoiceTypeIdByKey);
+                updateImportedFactory(
+                        matched.getId(), row, parsedTypeIds, payTypeIdByKey, invoiceTypeIdByKey, lockedCustomerIds);
             }
         }
         log.info("加工厂档案 - 单事务保存导入批次成功, count: {}", rows.size());
@@ -1250,6 +1544,11 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         boolean canViewImg2 = fieldAccess.canView(PartnerFactoryEnum.RESOURCE_FACTORY, PartnerArchiveService.FIELD_IMAGE_FILE_ID_2);
         boolean canViewImg3 = fieldAccess.canView(PartnerFactoryEnum.RESOURCE_FACTORY, PartnerArchiveService.FIELD_IMAGE_FILE_ID_3);
         boolean canViewContacts = fieldAccess.canView(PartnerFactoryEnum.RESOURCE_FACTORY, PartnerArchiveService.FIELD_OTHER_CONTACT_SLOT);
+        boolean hasCustomerQuery = hasOperationPermission(CustomerStatusEnum.PERM_QUERY);
+        boolean canViewCustomerCode = hasCustomerQuery
+                && fieldAccess.canView(CustomerStatusEnum.RESOURCE_CUSTOMER, "code");
+        boolean canViewCustomerName = hasCustomerQuery
+                && fieldAccess.canView(CustomerStatusEnum.RESOURCE_CUSTOMER, "name");
 
         // 1. 批量查询加工类型有序映射与字典项名称
         Map<Long, List<Long>> typeIdsByFactory = canViewTypes ? queryFactoryTypeIdMap(factoryIds) : Collections.emptyMap();
@@ -1262,6 +1561,7 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         Set<Long> categoryIds = new LinkedHashSet<>();
         Set<Long> roleIds = new LinkedHashSet<>();
         Set<Long> fileIds = new LinkedHashSet<>();
+        Set<Long> customerIds = new LinkedHashSet<>();
 
         for (List<Long> ids : typeIdsByFactory.values()) {
             dictDataIds.addAll(ids);
@@ -1288,12 +1588,22 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
             if (canViewImg3 && vo.getImageFileId3() != null) {
                 fileIds.add(vo.getImageFileId3());
             }
+            if (!hasCustomerQuery) {
+                // 缺少客户查询权限时不返回客户关联键与码名，也不执行客户反查
+                vo.setCustomerId(null);
+                vo.setCustomerCode(null);
+                vo.setCustomerName(null);
+            } else if ((canViewCustomerCode || canViewCustomerName) && vo.getCustomerId() != null) {
+                customerIds.add(vo.getCustomerId());
+            }
         }
 
         Map<Long, String> dictLabelMap = queryDictLabelMapByIds(dictDataIds);
         Map<Long, String> categoryNameMap = queryCategoryNameMapByIds(categoryIds);
         Map<Long, String> roleNameMap = queryRoleNameMapByIds(roleIds);
         Map<Long, FileVO> fileVoMap = queryFileVoMapByIds(fileIds);
+        Map<Long, CustomerArchiveEntity> customerMap = customerIds.isEmpty()
+                ? Collections.emptyMap() : customerArchiveService.queryBasicMapByIds(customerIds);
 
         // 列表场景仅在具备其他联系人查看权时通过实体映射批量补齐受控联系人
         Map<Long, List<PartnerContactBO>> contactsByFactory = Collections.emptyMap();
@@ -1338,6 +1648,13 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
             }
             if (!skipContactLoad && canViewContacts) {
                 vo.setOtherContacts(contactsByFactory.getOrDefault(vo.getId(), List.of()));
+            }
+            if (hasCustomerQuery && vo.getCustomerId() != null && (canViewCustomerCode || canViewCustomerName)) {
+                CustomerArchiveEntity customer = customerMap.get(vo.getCustomerId());
+                if (customer != null) {
+                    vo.setCustomerCode(canViewCustomerCode ? customer.getCode() : null);
+                    vo.setCustomerName(canViewCustomerName ? customer.getName() : null);
+                }
             }
         }
     }
@@ -1424,6 +1741,8 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         vo.setLatheOperatorQty(extension.getLatheOperatorQty());
         vo.setOtherStaffQty(extension.getOtherStaffQty());
         vo.setTotalStaffQty(extension.getTotalStaffQty());
+        vo.setIsGenCustomer(derivedIsGenCustomer(extension.getCustomerId()));
+        vo.setCustomerId(extension.getCustomerId());
         vo.setCreateBy(archive.getCreateBy());
         vo.setCreateTime(archive.getCreateTime());
         vo.setUpdateBy(archive.getUpdateBy());
@@ -1508,6 +1827,9 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         excel.setCreateTime(formatDateTime(vo.getCreateTime()));
         excel.setUpdateByName(vo.getUpdateByName());
         excel.setUpdateTime(formatDateTime(vo.getUpdateTime()));
+        excel.setIsGenCustomer(formatYesNo(vo.getIsGenCustomer()));
+        excel.setCustomerCode(vo.getCustomerCode());
+        excel.setCustomerName(vo.getCustomerName());
         return excel;
     }
 
@@ -1619,27 +1941,34 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         dto.setExtendStr2(archive.getExtendStr2());
         dto.setExtendStr3(archive.getExtendStr3());
         dto.setRemark(archive.getRemark());
+        dto.setIsGenCustomer(derivedIsGenCustomer(ext.getCustomerId()));
         return dto;
     }
 
     /**
      * 对比并同步加工厂扩展表差异列与加工类型有序关系；无任何变化时不写库也不推进扩展版本。
      *
-     * <p>执行流程：步骤一 -> 逐列收集扩展表非空改动与显式置 NULL 列 ->
+     * <p>执行流程：步骤一 -> 逐列收集扩展表非空改动与显式置 NULL 列，并独立检测客户绑定列差异 ->
      * 步骤二 -> 若提交了加工类型列表则锁定全部历史关系行并检测是否存在增删或顺序变化 ->
-     * 步骤三 -> 扩展与类型均无变化直接返回；否则复核会话，按扩展改动执行带版本更新或仅类型变化推进扩展版本，再同步类型关系。</p>
+     * 步骤三 -> 扩展、绑定与类型均无变化直接返回 false；否则复核会话，按变更类型执行单次带旧版本条件更新，再同步类型关系返回 true。</p>
      *
      * @param beforeExt    已锁定扩展原值
      * @param deltaExt     合并后的扩展目标值
      * @param validTypeIds 已校验的有序加工类型 ID 列表（传 {@code null} 表示未提交并保留原关系）
+     * @return 扩展表或加工类型实际发生写入返回 {@code true}
      */
-    private void updateExtensionAndTypes(PartnerFactoryEntity beforeExt,
-                                         PartnerFactoryEntity deltaExt,
-                                         List<Long> validTypeIds) {
+    private boolean updateExtensionAndTypes(PartnerFactoryEntity beforeExt,
+                                            PartnerFactoryEntity deltaExt,
+                                            List<Long> validTypeIds) {
         PartnerFactoryEntity extPatch = new PartnerFactoryEntity();
         LambdaUpdateWrapper<PartnerFactoryEntity> extWrapper = Wrappers.lambdaUpdate(PartnerFactoryEntity.class)
                 .eq(PartnerFactoryEntity::getId, beforeExt.getId());
-        boolean extChanged = collectExtensionChanges(beforeExt, deltaExt, extPatch, extWrapper);
+        boolean otherExtChanged = collectExtensionChanges(beforeExt, deltaExt, extPatch, extWrapper);
+        int targetIsGen = derivedIsGenCustomer(deltaExt.getCustomerId());
+        deltaExt.setIsGenCustomer(targetIsGen);
+        boolean bindingChanged = !Objects.equals(beforeExt.getCustomerId(), deltaExt.getCustomerId())
+                || (beforeExt.getIsGenCustomer() != null
+                && !Objects.equals(beforeExt.getIsGenCustomer(), targetIsGen));
 
         List<PartnerFactoryTypeEntity> lockedTypes = null;
         boolean typeChanged = false;
@@ -1647,18 +1976,42 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
             lockedTypes = super.baseMapper.selectAllFactoryTypesForUpdate(beforeExt.getId());
             typeChanged = hasFactoryTypeChanges(lockedTypes, validTypeIds);
         }
-        if (!extChanged && !typeChanged) {
-            return;
+        if (!otherExtChanged && !bindingChanged && !typeChanged) {
+            return false;
         }
 
         RequestUtil.verifyCurrentSession();
-        if (extChanged) {
+        if (otherExtChanged) {
+            // 将客户绑定列与其他扩展改动合入同一次带旧版本号的更新
+            applyExtDiff(beforeExt.getIsGenCustomer(), deltaExt.getIsGenCustomer(),
+                    PartnerFactoryEntity::getIsGenCustomer, extPatch::setIsGenCustomer, extWrapper);
+            applyExtDiff(beforeExt.getCustomerId(), deltaExt.getCustomerId(),
+                    PartnerFactoryEntity::getCustomerId, extPatch::setCustomerId, extWrapper);
             extPatch.setId(null);
             extPatch.setVersion(beforeExt.getVersion());
-            boolean updated = super.update(extPatch, extWrapper);
-            if (!updated) {
-                throw businessError(UserErrorCode.AUTHORIZATION_CONFLICT, "加工厂扩展资料已变更，请刷新后重试",
-                        "updateExtension", String.valueOf(beforeExt.getId()));
+            try {
+                boolean updated = super.update(extPatch, extWrapper);
+                if (!updated) {
+                    throw businessError(UserErrorCode.AUTHORIZATION_CONFLICT, "加工厂扩展资料已变更，请刷新后重试",
+                            "updateExtension", String.valueOf(beforeExt.getId()));
+                }
+            } catch (DuplicateKeyException duplicateKeyException) {
+                log.error("加工厂档案 - 更新扩展触发客户绑定唯一键冲突, factoryId: {}", beforeExt.getId(), duplicateKeyException);
+                throw new BusinessException(UserErrorCode.ALREADY_EXIST, "加工厂与客户绑定关系冲突");
+            }
+        } else if (bindingChanged) {
+            // 仅客户绑定状态或关联客户 ID 变化时，使用带旧扩展版本的显式条件更新并校验影响行数为 1
+            try {
+                int affected = super.baseMapper.updateCustomerBinding(
+                        beforeExt.getId(), deltaExt.getIsGenCustomer(), deltaExt.getCustomerId(),
+                        beforeExt.getVersion(), RequestUtil.getRequestUserId(), DateUtil.now());
+                if (affected != EXPECTED_AFFECTED_ROWS) {
+                    throw businessError(UserErrorCode.AUTHORIZATION_CONFLICT, "加工厂扩展资料已变更，请刷新后重试",
+                            "updateCustomerBinding", String.valueOf(beforeExt.getId()));
+                }
+            } catch (DuplicateKeyException duplicateKeyException) {
+                log.error("加工厂档案 - 更新客户绑定触发唯一键冲突, factoryId: {}", beforeExt.getId(), duplicateKeyException);
+                throw new BusinessException(UserErrorCode.ALREADY_EXIST, "加工厂与客户绑定关系冲突");
             }
         } else {
             // 仅加工类型关系变化时推进扩展表版本号，防止并发覆盖关系变更
@@ -1672,6 +2025,7 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         if (typeChanged) {
             syncFactoryTypes(beforeExt.getId(), lockedTypes, validTypeIds);
         }
+        return true;
     }
 
     /**
@@ -1795,6 +2149,7 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         extension.setReturnRefuse(PartnerArchiveEnum.FLAG_NO);
         extension.setIsGroupSchedule(PartnerArchiveEnum.FLAG_NO);
         extension.setIsFactorySchedule(PartnerArchiveEnum.FLAG_NO);
+        extension.setCustomerId(null);
         extension.setIsGenCustomer(PartnerArchiveEnum.FLAG_NO);
         extension.setProcessIds(List.of());
         extension.setCertificationRequire(List.of());
@@ -1830,7 +2185,8 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
                                        PartnerFactoryImportDTO row,
                                        List<Long> typeIds,
                                        Map<String, Long> payTypeIdByKey,
-                                       Map<String, Long> invoiceTypeIdByKey) {
+                                       Map<String, Long> invoiceTypeIdByKey,
+                                       Set<Long> lockedCustomerIds) {
         PartnerArchiveEntity beforeArchive = partnerArchiveService.lock(PartnerArchiveEnum.FACTORY, factoryId, null);
         PartnerFactoryEntity beforeExt = lockAndCheckExtension(factoryId, null, "saveImported");
 
@@ -1838,6 +2194,15 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         String nextName = StringUtils.trimToNull(row.getName());
         if (nextName != null) {
             deltaArchive.setName(nextName);
+        }
+        // 单一事实源：以 partner_factory.customer_id IS NOT NULL 判定已绑定客户；
+        // 锁后重查防漂移：若需联动改名但真实绑定客户不在预锁集合内，严禁回头锁客户，立即抛 30038 整批回滚重试
+        boolean importNameChanged = nextName != null
+                && !Objects.equals(StringUtils.trimToNull(beforeArchive.getName()), nextName);
+        Long boundCustomerId = beforeExt.getCustomerId();
+        if (importNameChanged && boundCustomerId != null && !lockedCustomerIds.contains(boundCustomerId)) {
+            throw businessError(UserErrorCode.AUTHORIZATION_CONFLICT, "关联客户绑定状态已变更，请刷新后重试",
+                    "saveImported", String.valueOf(factoryId));
         }
         String nextShortName = StringUtils.trimToNull(row.getShortName());
         if (nextShortName != null) {
@@ -1911,6 +2276,11 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
 
         // 20 列模板不含分类列，传 null 保持已有加工厂分类关系不变
         partnerArchiveService.update(beforeArchive, deltaArchive, null);
+        // 导入改名时若该厂已绑定客户，同事务联动同步原客户名称（遵循客户审核锁，冲突整批回滚）
+        if (importNameChanged && boundCustomerId != null) {
+            customerArchiveService.bindOrGenerateForFactory(
+                    factoryId, beforeArchive.getCode(), nextName, boundCustomerId);
+        }
         updateExtensionAndTypes(beforeExt, deltaExt, typeIds);
         partnerArchiveService.publishBatchAuditEvent(
                 PartnerArchiveEnum.FACTORY, factoryId, DataChangeLogActionEnum.UPDATE, "Excel 导入更新加工厂档案", List.of());
@@ -3006,15 +3376,93 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
      * @param action         操作标识
      * @param target         定位键值
      */
-    private void requireOperationPermission(String permissionCode, String message, String action, String target) {
+    /**
+     * 判断当前登录用户是否具备指定操作权限码（超级管理员默认放行）。
+     *
+     * <p>执行流程：步骤一 -> 超级管理员返回 true ->
+     * 步骤二 -> 检查当前权限快照是否包含目标权限码并返回结果。</p>
+     *
+     * @param permissionCode 目标操作权限码
+     * @return 具备权限返回 {@code true}
+     */
+    private boolean hasOperationPermission(String permissionCode) {
         RequestUser currentUser = RequestUtil.getRequestUser();
         if (currentUser != null && Boolean.TRUE.equals(currentUser.getAdministratorFlag())) {
-            return;
+            return true;
         }
         UserPermission permission = RequestUtil.getUserPermission();
-        if (permission != null
+        return permission != null
                 && permission.getPermissionList() != null
-                && permission.getPermissionList().contains(permissionCode)) {
+                && permission.getPermissionList().contains(permissionCode);
+    }
+
+    /**
+     * 判断加工厂主档开放列或多选分类关系是否存在实际变更，供仅扩展变更补齐审计事件使用。
+     *
+     * <p>执行流程：步骤一 -> 校验分类关系是否提交且有变动 ->
+     * 步骤二 -> 逐项比较主档全部可编辑开放列（小数按数值语义比较），任一变化返回 true。</p>
+     *
+     * @param before             主档锁定原值
+     * @param after              合并后的主档目标值
+     * @param currentCategoryIds 原有序分类 ID 列表
+     * @param categoryIdsToSync  待同步分类 ID 列表（{@code null} 表示未提交）
+     * @return 主档或分类关系发生实际变更返回 {@code true}
+     */
+    private boolean hasMainOrCategoryChanges(PartnerArchiveEntity before,
+                                             PartnerArchiveEntity after,
+                                             List<Long> currentCategoryIds,
+                                             List<Long> categoryIdsToSync) {
+        if (categoryIdsToSync != null && !Objects.equals(currentCategoryIds, deduplicateIds(categoryIdsToSync))) {
+            return true;
+        }
+        return !Objects.equals(before.getCode(), after.getCode())
+                || !Objects.equals(before.getExternalCode(), after.getExternalCode())
+                || !Objects.equals(before.getName(), after.getName())
+                || !Objects.equals(before.getShortName(), after.getShortName())
+                || !Objects.equals(before.getEmail(), after.getEmail())
+                || !Objects.equals(before.getContactName(), after.getContactName())
+                || !Objects.equals(before.getContactPhone(), after.getContactPhone())
+                || !Objects.equals(before.getContactEmail(), after.getContactEmail())
+                || !Objects.equals(before.getContactPosition(), after.getContactPosition())
+                || !Objects.equals(before.getContactRemark(), after.getContactRemark())
+                || !Objects.equals(
+                        before.getOtherContacts() == null ? List.of() : before.getOtherContacts(),
+                        after.getOtherContacts() == null ? List.of() : after.getOtherContacts())
+                || !Objects.equals(before.getAddress(), after.getAddress())
+                || !Objects.equals(before.getOtherAddress(), after.getOtherAddress())
+                || !Objects.equals(before.getWechat(), after.getWechat())
+                || !Objects.equals(before.getQq(), after.getQq())
+                || !Objects.equals(before.getCreditCode(), after.getCreditCode())
+                || !Objects.equals(before.getFax(), after.getFax())
+                || !Objects.equals(before.getPayee(), after.getPayee())
+                || !Objects.equals(before.getPayTypeId(), after.getPayTypeId())
+                || !Objects.equals(before.getPayTypeName(), after.getPayTypeName())
+                || !equalsDecimal(before.getDiscountRate(), after.getDiscountRate())
+                || !Objects.equals(before.getBankName1(), after.getBankName1())
+                || !Objects.equals(before.getBankAccount1(), after.getBankAccount1())
+                || !Objects.equals(before.getBankAccount2(), after.getBankAccount2())
+                || !Objects.equals(before.getInvoiceTypeId(), after.getInvoiceTypeId())
+                || !equalsDecimal(before.getInvoiceTax(), after.getInvoiceTax())
+                || !Objects.equals(before.getAlipayAccount(), after.getAlipayAccount())
+                || !Objects.equals(before.getTrade(), after.getTrade())
+                || !Objects.equals(before.getPayTaxType(), after.getPayTaxType())
+                || !Objects.equals(before.getVatRegNumber(), after.getVatRegNumber())
+                || !Objects.equals(before.getIsInvoice(), after.getIsInvoice())
+                || !equalsDecimal(before.getTaxRate(), after.getTaxRate())
+                || !Objects.equals(before.getImageFileId1(), after.getImageFileId1())
+                || !Objects.equals(before.getImageFileId2(), after.getImageFileId2())
+                || !Objects.equals(before.getImageFileId3(), after.getImageFileId3())
+                || !Objects.equals(
+                        before.getPcRoleIds() == null ? List.of() : before.getPcRoleIds(),
+                        after.getPcRoleIds() == null ? List.of() : after.getPcRoleIds())
+                || !Objects.equals(before.getExtendStr1(), after.getExtendStr1())
+                || !Objects.equals(before.getExtendStr2(), after.getExtendStr2())
+                || !Objects.equals(before.getExtendStr3(), after.getExtendStr3())
+                || !Objects.equals(before.getRemark(), after.getRemark());
+    }
+
+    private void requireOperationPermission(String permissionCode, String message, String action, String target) {
+        if (hasOperationPermission(permissionCode)) {
             return;
         }
         throw businessError(UserErrorCode.NO_PERMISSION, message, action, target);
@@ -3551,6 +3999,43 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
      */
     private String formatDateTime(LocalDateTime time) {
         return time == null ? null : DateUtil.format(time, DateFormatterEnum.YMD_HMS);
+    }
+
+    /**
+     * 按单一事实源 {@code partner_factory.customer_id} 派生「是否生成客户」标志（非空为 1，空为 0）。
+     *
+     * <p>执行流程：步骤一 -> 判断客户主键非空返回 FLAG_YES，否则返回 FLAG_NO。</p>
+     *
+     * @param customerId 关联客户主键 ID
+     * @return 派生的是否生成客户标志（0 否、1 是）
+     */
+    private int derivedIsGenCustomer(Long customerId) {
+        return customerId != null ? PartnerArchiveEnum.FLAG_YES : PartnerArchiveEnum.FLAG_NO;
+    }
+
+    /**
+     * 对拟操作客户主键去重、按升序一次性加行锁并返回已锁客户主键集合（遵循先客后厂全局锁序）。
+     *
+     * <p>执行流程：步骤一 -> 过滤空值并按主键升序去重 ->
+     * 步骤二 -> 非空时调用 customerArchiveService.lockByIds 加排他锁并返回已锁集合。</p>
+     *
+     * @param customerIds 候选客户主键集合
+     * @return 已按升序加排他锁的客户主键集合
+     */
+    private Set<Long> lockCustomersInOrder(Collection<Long> customerIds) {
+        if (customerIds == null || customerIds.isEmpty()) {
+            return Collections.emptySet();
+        }
+        List<Long> sortedIds = customerIds.stream()
+                .filter(Objects::nonNull)
+                .distinct()
+                .sorted()
+                .toList();
+        if (sortedIds.isEmpty()) {
+            return Collections.emptySet();
+        }
+        customerArchiveService.lockByIds(sortedIds);
+        return new LinkedHashSet<>(sortedIds);
     }
 
     /**

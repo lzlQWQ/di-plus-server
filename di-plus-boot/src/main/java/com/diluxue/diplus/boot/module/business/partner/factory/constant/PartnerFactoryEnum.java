@@ -70,6 +70,9 @@ public final class PartnerFactoryEnum {
     /** 加工厂生产线新建操作权限码。 */
     public static final String PERM_LINE_CREATE = "partner:factory:lineCreate";
 
+    /** 加工厂生成客户操作权限码（表单开关与列表批量生成共用）。 */
+    public static final String PERM_GEN_CUSTOMER = "partner:factory:genCustomer";
+
     /** 生产效率允许的最大值（大于 0 且不超过 2）。 */
     public static final BigDecimal MAX_PRODUCE_EFFICIENCY = new BigDecimal("2");
 

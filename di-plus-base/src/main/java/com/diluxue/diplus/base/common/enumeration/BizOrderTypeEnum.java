@@ -53,7 +53,10 @@ public enum BizOrderTypeEnum {
     PARTNER_FACTORY("PF", "加工厂"),
 
     /** 供应商档案编码，仅在新建供应商且编码留空时自动分配。 */
-    PARTNER_SUPPLIER("PS", "供应商");
+    PARTNER_SUPPLIER("PS", "供应商"),
+
+    /** 客户档案编码，仅在新建客户档案且编码留空时自动分配。 */
+    CUSTOMER("CU", "客户档案");
 
     /** 业务工单前缀的固定长度。 */
     private static final int PREFIX_LENGTH = 2;

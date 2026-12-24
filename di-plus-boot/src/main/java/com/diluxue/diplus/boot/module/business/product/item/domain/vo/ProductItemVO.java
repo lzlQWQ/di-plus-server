@@ -358,6 +358,11 @@ public class ProductItemVO implements UserService.AuditRow {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private List<ProductItemFactoryVO> factories;
 
+    /** 款号客户明细。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "款号客户", editable = true, order = 108)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private List<ProductItemCustomerVO> customers;
+
     /** 款号品牌明细。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "款号品牌明细", editable = true, order = 100)
     @AuditField(policy = AuditFieldPolicy.IGNORE)

@@ -1,5 +1,12 @@
 package com.diluxue.diplus.boot.module.business.product.item.service.impl;
 
+import com.diluxue.diplus.boot.module.business.customer.constant.CustomerStatusEnum;
+import com.diluxue.diplus.boot.module.business.customer.domain.entity.CustomerArchiveEntity;
+import com.diluxue.diplus.boot.module.business.customer.service.CustomerArchiveService;
+import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemCustomerDao;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemCustomerUpdateDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemCustomerEntity;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemCustomerVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemFactoryVO;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemFactoryDao;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemFactoryUpdateDTO;
@@ -123,6 +130,8 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
 
     /** 主档、子表关系和专用动作共用的权限资源。 */
     private static final String ITEM = "productItem";
+    /** 款号客户明细逐列权限资源标识。 */
+    private static final String ITEM_CUSTOMER = "productItemCustomer";
     /** 规格自身价格及状态权限独立于款号默认值。 */
     private static final String SKU = "productSku";
 
@@ -136,6 +145,8 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
     private final ProductItemSizeDao sizeDao;
     @Resource
     private ProductItemFactoryDao factoryDao;
+    @Resource
+    private ProductItemCustomerDao customerDao;
     private final ProductItemBrandDao brandDao;
     private final ProductItemImageDao imageDao;
     private final ProductSetPartDao partDao;
@@ -147,6 +158,8 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
     private final BizNoUtil numbers;
     @Resource
     private PartnerArchiveService partnerArchives;
+    @Resource
+    private CustomerArchiveService customerArchives;
     private final FieldAccess fields;
     private final DataScopeResolver resolver;
     private final DataScopeOperations scopes;
@@ -395,6 +408,10 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         if (query.getFactoryId() != null && !canReadFactories()) {
             throw new BusinessException(UserErrorCode.NO_PERMISSION);
         }
+        // 按客户筛选须同时满足客户查询权与款号客户查看权，无权直接拒绝
+        if (query.getCustomerId() != null && !canReadCustomers()) {
+            throw failure(UserErrorCode.NO_PERMISSION, "缺少客户档案查询或款号客户查看权限");
+        }
         query.setSortItemList(null);
         // 分页和总数共用一份范围条件。
         Page<?> page = PageUtil.convert2PageQuery(query);
@@ -417,6 +434,17 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             var groups = super.baseMapper.factoryViews(items.stream().map(ProductItemVO::getId).toList(), range)
                     .stream().collect(Collectors.groupingBy(ProductItemFactoryVO::getItemId));
             items.forEach(item -> item.setFactories(groups.getOrDefault(item.getId(), List.of())));
+        }
+        // 有客户查询权与款号客户查看权时批量组装客户回显，无权时不返回任何客户键
+        if (!items.isEmpty() && canReadCustomers()) {
+            // 收集当前页款号主键用于单次批量查询客户关系
+            List<Long> itemIds = items.stream().map(ProductItemVO::getId).toList();
+            // 批量读取有效客户关系并按客户字段查看权回填客户码名
+            List<ProductItemCustomerVO> customerViews = assembleCustomerViews(super.baseMapper.readCustomersByItems(itemIds, range));
+            // 按款号主键分组挂接到当前页款号视图
+            Map<Long, List<ProductItemCustomerVO>> customerGroups = customerViews.stream()
+                    .collect(Collectors.groupingBy(ProductItemCustomerVO::getItemId));
+            items.forEach(item -> item.setCustomers(customerGroups.getOrDefault(item.getId(), List.of())));
         }
         auditUsers.fillAuditNames(items, ITEM, false);
         for (var row : items) clearStaffIds(row);
@@ -466,6 +494,10 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         }
         if (canReadFactories()) {
             out.setFactories(super.baseMapper.factoryViews(List.of(id), scope()));
+        }
+        // 详情读取款号客户统一走客户查询门禁，无权时保持 null 不返回关联键
+        if (canReadCustomers()) {
+            out.setCustomers(assembleCustomerViews(super.baseMapper.readCustomers(id, false, scope())));
         }
         if (fields.canView(ITEM, "brands")) {
             // 关联主键属于本款，名称仍按品牌自身范围过滤。
@@ -885,6 +917,10 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             check(partnerArchives.canReference(PartnerArchiveEnum.FACTORY), "缺少加工厂查询或编码、名称查看权限");
             changed |= syncFactories(item.getId(), form.getFactories());
         }
+        // 省略 customers 保留原值，显式传入集合（含空集合）进入客户关系同步与逐列权限核验
+        if (form.getCustomers() != null) {
+            changed |= syncCustomers(item, form.getCustomers());
+        }
         if (form.getBrands() != null) {
             changed |= syncBrands(item, form.getBrands(), skus);
         }
@@ -1082,6 +1118,10 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
      */
     private void retire(ProductItemEntity item) {
         syncFactories(item.getId(), List.of());
+        // 删除款号或移除内建子款时同步软删全部有效款号客户关系，释放主选唯一键
+        for (ProductItemCustomerEntity row : super.baseMapper.readCustomers(item.getId(), false, scope())) {
+            setCustomersDeleted(row, true);
+        }
         RequestUtil.verifyCurrentSession();
         matched(super.baseMapper.retireItem(item.getId(), item.getVersion(),
                 RequestUtil.getRequestUserId(), DateUtil.now(), scope()) == 1);
@@ -2660,6 +2700,10 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         if (query.getFactoryId() != null && !canReadFactories()) {
             throw new BusinessException(UserErrorCode.NO_PERMISSION);
         }
+        // 导出按客户筛选与列表共用同一客户查询门禁
+        if (query.getCustomerId() != null && !canReadCustomers()) {
+            throw failure(UserErrorCode.NO_PERMISSION, "缺少客户档案查询或款号客户查看权限");
+        }
         query.setSortItemList(null);
         var result = new java.util.ArrayList<ProductItemVO>();
         var page = new Page<ProductItemVO>(1, 200, false);
@@ -2759,5 +2803,317 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
     /** 查询、列表、详情与导出使用同一组权限。 */
     private boolean canReadFactories() {
         return fields.canView(ITEM, "factories") && partnerArchives.canReference(PartnerArchiveEnum.FACTORY);
+    }
+
+    /**
+     * 判断当前登录用户是否具备客户档案查询操作权限（超级管理员直接放行）。
+     *
+     * <p>执行流程：步骤一 -> 读取当前请求用户判断是否为超管 ->
+     * 步骤二 -> 非超管时核对合并权限列表是否包含客户查询权限码。</p>
+     *
+     * @return 是否具备客户档案查询操作权
+     */
+    private boolean hasCustomerQueryPermission() {
+        // 读取当前会话用户，超级管理员免检菜单操作权
+        var actor = RequestUtil.getRequestUser();
+        if (actor != null && Boolean.TRUE.equals(actor.getAdministratorFlag())) {
+            return true;
+        }
+        // 非超管核对当前会话的合并权限列表是否含 customer:archive:query
+        var permission = RequestUtil.getUserPermission();
+        return permission != null
+                && permission.getPermissionList() != null
+                && permission.getPermissionList().contains(CustomerStatusEnum.PERM_QUERY);
+    }
+
+    /**
+     * 统一判断款号客户关系的读取与筛选门禁（同时校验款号客户字段查看权与客户查询操作权）。
+     *
+     * <p>执行流程：步骤一 -> 校验款号主档 customers 字段查看权 ->
+     * 步骤二 -> 校验客户档案查询操作权。</p>
+     *
+     * @return 是否允许读取或按客户筛选款号客户关系
+     */
+    private boolean canReadCustomers() {
+        return fields.canView(ITEM, "customers") && hasCustomerQueryPermission();
+    }
+
+    /**
+     * 将款号客户关系实体组装为展示视图，并按客户编码与名称查看权批量回填跨模块档案信息。
+     *
+     * <p>执行流程：步骤一 -> 拷贝基础关系实体为展示模型 ->
+     * 步骤二 -> 当列表非空且具备客户编码或名称任一查看权时，批量反查客户最小基础列 ->
+     * 步骤三 -> 仅按各自查看权回填可见编码与名称并返回。</p>
+     *
+     * @param rows 已校验归属与范围的有效款号客户关系列表
+     * @return 按跨资源字段权组装完成的展示视图列表
+     */
+    private List<ProductItemCustomerVO> assembleCustomerViews(List<ProductItemCustomerEntity> rows) {
+        if (rows == null || rows.isEmpty()) {
+            return List.of();
+        }
+        // 复制关系主键、业务列与版本到受控展示模型
+        List<ProductItemCustomerVO> views = BeanUtil.copyList(rows, ProductItemCustomerVO.class);
+        // 核对客户编码与名称的跨资源查看权，均无权时跳过跨模块反查
+        boolean canViewCode = fields.canView(CustomerStatusEnum.RESOURCE_CUSTOMER, "code");
+        boolean canViewName = fields.canView(CustomerStatusEnum.RESOURCE_CUSTOMER, "name");
+        if (!canViewCode && !canViewName) {
+            return views;
+        }
+        // 收集去重后的客户主键集合执行单次批量反查
+        Set<Long> customerIds = views.stream()
+                .map(ProductItemCustomerVO::getCustomerId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+        if (customerIds.isEmpty()) {
+            return views;
+        }
+        // 通过客户服务只读接口获取最小基础列映射
+        Map<Long, CustomerArchiveEntity> customerMap = customerArchives.queryBasicMapByIds(customerIds);
+        for (ProductItemCustomerVO view : views) {
+            // 仅命中有效客户且具备对应查看权时才填充编码或名称
+            CustomerArchiveEntity customer = customerMap.get(view.getCustomerId());
+            if (customer != null) {
+                if (canViewCode) {
+                    view.setCustomerCode(customer.getCode());
+                }
+                if (canViewName) {
+                    view.setCustomerName(customer.getName());
+                }
+            }
+        }
+        return views;
+    }
+
+    /**
+     * 以所属款号主键、旧版本与删除状态为条件软删或恢复款号客户关系，并同步归零主选标记与内存版本。
+     *
+     * <p>执行流程：步骤一 -> 填充当前操作人与业务时间 ->
+     * 步骤二 -> 调用条件更新并校验影响行数为一 -> 步骤三 -> 同步递增内存版本并更新删除与主选状态。</p>
+     *
+     * @param row 已核对归属与版本的款号客户实体
+     * @param deleted 目标逻辑删除状态（true 软删，false 恢复）
+     */
+    private void setCustomersDeleted(ProductItemCustomerEntity row, boolean deleted) {
+        // 写入当前操作人与统一业务时区时间
+        row.setUpdateBy(RequestUtil.getRequestUserId());
+        row.setUpdateTime(DateUtil.now());
+        // 限定款号归属、当前行版本与反向删除态执行条件更新，防并发覆盖
+        matched(super.baseMapper.changeCustomersDeleted(row, deleted, scope()) == 1);
+        // 与数据库保持内存版本及状态一致，供后续步骤继续校验版本
+        row.setVersion(row.getVersion() + 1);
+        row.setDeleted(deleted);
+        row.setPrimaryFlag(false);
+    }
+
+    /**
+     * 按行归属与乐观锁版本条件更新款号客户关系的业务列与主客户标记，无变化时跳过写入。
+     *
+     * <p>执行流程：步骤一 -> 比较目标三列与锁定原值是否一致，一致则直接返回 false ->
+     * 步骤二 -> 构造带原行版本与审计信息的更新对象调用 updateCustomerRow 并核验影响行数为一 ->
+     * 步骤三 -> 同步更新内存实体三列值并递增行版本。</p>
+     *
+     * @param old 已锁定且内存版本与库内一致的原行实体
+     * @param nextCode 合并后的目标客户款号（可空）
+     * @param nextName 合并后的目标客户款名（可空）
+     * @param nextPrimary 合并后的目标主客户标记
+     * @return 是否实际执行了数据库更新
+     */
+    private boolean persistCustomerRow(ProductItemCustomerEntity old, String nextCode, String nextName, boolean nextPrimary) {
+        // 核对三列是否存在真实差异，无差异时不推进乐观锁版本
+        boolean same = Objects.equals(old.getCustomerItemCode(), nextCode)
+                && Objects.equals(old.getCustomerItemName(), nextName)
+                && Objects.equals(Boolean.TRUE.equals(old.getPrimaryFlag()), nextPrimary);
+        if (same) {
+            return false;
+        }
+        // 构造限定原行主键、款号归属与当前版本的条件更新载体
+        ProductItemCustomerEntity patch = new ProductItemCustomerEntity();
+        patch.setId(old.getId());
+        patch.setItemId(old.getItemId());
+        patch.setVersion(old.getVersion());
+        patch.setCustomerItemCode(nextCode);
+        patch.setCustomerItemName(nextName);
+        patch.setPrimaryFlag(nextPrimary);
+        patch.setUpdateBy(RequestUtil.getRequestUserId());
+        patch.setUpdateTime(DateUtil.now());
+        // 条件更新必须命中唯一原行，并发修改导致版本漂移时回滚
+        matched(super.baseMapper.updateCustomerRow(patch, scope()) == 1);
+        // 同步刷新内存中的列值与最新行版本，供后续步骤安全衔接
+        old.setCustomerItemCode(nextCode);
+        old.setCustomerItemName(nextName);
+        old.setPrimaryFlag(nextPrimary);
+        old.setVersion(old.getVersion() + 1);
+        return true;
+    }
+
+    /**
+     * 同步款号主客户与分客户款号关系：执行客户查询与逐列字段权合并，并按四步法零冲突写入 {@code uk_primary_item}。
+     *
+     * <p>执行流程：步骤一 -> 校验客户查询操作权与父字段 productItem.customers 修改权 ->
+     * 步骤二 -> 读取已锁款号下的有效与历史软删客户关系 ->
+     * 步骤三 -> 逐行校验行归属、行版本、禁止已有行原地改配 customerId 及 submittedFields 中各列修改权，基于锁定原值合并并校验客户唯一与唯一主客户 ->
+     * 步骤四 -> 若目标客户非空则按升序锁定客户档案并校验新增绑定处于启用态（编辑保留已有停用客户放行） ->
+     * 步骤五 -> 按四步法写入（降旧主 -> 软删移除行 -> 恢复历史行与以 primary_flag=0 插入新增行 -> 统一提升目标主行）并返回是否有变更。</p>
+     *
+     * @param item 已锁定的当前所属款号主档
+     * @param forms 本次提交的款号客户关系整组请求（非空，空列表表示清空）
+     * @return 是否存在实际数据库变更
+     */
+    private boolean syncCustomers(ProductItemEntity item, List<ProductItemCustomerUpdateDTO> forms) {
+        // 任何新增、修改或清空客户关联均统一校验客户查询权与父字段修改权
+        if (!hasCustomerQueryPermission()) {
+            throw failure(UserErrorCode.NO_PERMISSION, "缺少客户档案查询权限");
+        }
+        fields.requireEdit(ITEM, "customers");
+        // 以本次已锁定主档限定范围读取全部有效及历史软删客户关系
+        Long owner = item.getId();
+        ResolvedDataScope range = scope();
+        List<ProductItemCustomerEntity> existing = super.baseMapper.readCustomers(owner, false, range);
+        List<ProductItemCustomerEntity> deletedHistory = super.baseMapper.readCustomers(owner, true, range);
+        // activeById 随已有行匹配逐条移出，余下集合即为待软删行
+        Map<Long, ProductItemCustomerEntity> activeById = index(existing, ProductItemCustomerEntity::getId);
+        // 保留初始有效行索引，用于定位原行与识别已有有效绑定客户
+        Map<Long, ProductItemCustomerEntity> activeOriginById = index(existing, ProductItemCustomerEntity::getId);
+        Map<Long, ProductItemCustomerEntity> activeByCustomerId = index(existing, ProductItemCustomerEntity::getCustomerId);
+        Set<Long> existingActiveCustomerIds = Set.copyOf(activeByCustomerId.keySet());
+        // 历史软删行仍占用 uk_item_customer 唯一键，重选时走恢复语义
+        Map<Long, ProductItemCustomerEntity> historyByCustomerId = index(deletedHistory, ProductItemCustomerEntity::getCustomerId);
+        // 预先解析子资源 productItemCustomer 四项受控列的修改权
+        boolean canEditCustomerId = fields.canEdit(ITEM_CUSTOMER, "customerId");
+        boolean canEditItemCode = fields.canEdit(ITEM_CUSTOMER, "customerItemCode");
+        boolean canEditItemName = fields.canEdit(ITEM_CUSTOMER, "customerItemName");
+        boolean canEditPrimary = fields.canEdit(ITEM_CUSTOMER, "primaryFlag");
+        // 按锁定原值与行内 submittedFields 逐行合并，先完成全部校验再落库
+        List<ProductItemCustomerEntity> requested = new ArrayList<>(forms.size());
+        Map<Long, ProductItemCustomerEntity> requestedById = new LinkedHashMap<>();
+        Set<Long> uniqueCustomerIds = new LinkedHashSet<>();
+        for (ProductItemCustomerUpdateDTO form : forms) {
+            Set<String> submitted = form.getSubmittedFields();
+            ProductItemCustomerEntity row = new ProductItemCustomerEntity();
+            row.setItemId(owner);
+            if (form.getId() != null) {
+                // 已有行须归属当前款号且不可重复提交，行版本缺失或过期均按版本冲突拒绝
+                ProductItemCustomerEntity old = activeById.remove(form.getId());
+                check(old != null, "款号客户行不属于当前档案或已重复提交");
+                matched(form.getVersion() != null && form.getVersion().equals(old.getVersion()));
+                // 已有关系行禁止原地改配 customerId，更换客户须按删除原行与新增或恢复目标行处理
+                if (submitted.contains("customerId")) {
+                    check(form.getCustomerId() != null && form.getCustomerId().equals(old.getCustomerId()),
+                            "不能原地改配款号客户关系，请移除后重新添加");
+                }
+                row.setId(old.getId());
+                row.setVersion(old.getVersion());
+                row.setCustomerId(old.getCustomerId());
+                // 未提交或无修改权的列保留锁定原值，显式 null 且有权时清空可空列
+                row.setCustomerItemCode(submitted.contains("customerItemCode") && canEditItemCode
+                        ? trim(form.getCustomerItemCode()) : old.getCustomerItemCode());
+                row.setCustomerItemName(submitted.contains("customerItemName") && canEditItemName
+                        ? trim(form.getCustomerItemName()) : old.getCustomerItemName());
+                row.setPrimaryFlag(submitted.contains("primaryFlag") && canEditPrimary
+                        ? Boolean.TRUE.equals(form.getPrimaryFlag()) : Boolean.TRUE.equals(old.getPrimaryFlag()));
+                requestedById.put(row.getId(), row);
+            } else {
+                // 新增或重选历史行须具备 customerId 修改权并明确提供客户主键
+                if (!canEditCustomerId) {
+                    throw failure(UserErrorCode.NO_PERMISSION, "缺少款号客户关联字段修改权限");
+                }
+                check(submitted.contains("customerId") && form.getCustomerId() != null, "请选择关联客户");
+                // 若命中历史软删行或待删同客户原行，以原行作为无权列的回退基线防止越权清空
+                ProductItemCustomerEntity origin = historyByCustomerId.getOrDefault(
+                        form.getCustomerId(), activeByCustomerId.get(form.getCustomerId()));
+                row.setCustomerId(form.getCustomerId());
+                row.setCustomerItemCode(submitted.contains("customerItemCode") && canEditItemCode
+                        ? trim(form.getCustomerItemCode()) : (origin == null ? null : origin.getCustomerItemCode()));
+                row.setCustomerItemName(submitted.contains("customerItemName") && canEditItemName
+                        ? trim(form.getCustomerItemName()) : (origin == null ? null : origin.getCustomerItemName()));
+                // 新增或重选行仅在提交且具备 primaryFlag 修改权时允许设为 true
+                row.setPrimaryFlag(submitted.contains("primaryFlag") && canEditPrimary
+                        && Boolean.TRUE.equals(form.getPrimaryFlag()));
+            }
+            check(uniqueCustomerIds.add(row.getCustomerId()), "同一款号下不能重复关联同一客户");
+            requested.add(row);
+        }
+        // 非空集合必须且仅允许存在一条有效主客户记录
+        long primaryCount = requested.stream().filter(r -> Boolean.TRUE.equals(r.getPrimaryFlag())).count();
+        check(primaryCount == (requested.isEmpty() ? 0 : 1), "已选客户须指定且仅指定一个主客户");
+        // 按升序批量锁定目标客户，新增绑定或重选历史行须校验客户有效且处于启用态
+        if (!uniqueCustomerIds.isEmpty()) {
+            List<CustomerArchiveEntity> lockedCustomers = customerArchives.lockByIds(uniqueCustomerIds);
+            Map<Long, CustomerArchiveEntity> customerMap = index(lockedCustomers, CustomerArchiveEntity::getId);
+            for (Long customerId : uniqueCustomerIds) {
+                if (!existingActiveCustomerIds.contains(customerId)) {
+                    CustomerArchiveEntity targetCustomer = customerMap.get(customerId);
+                    check(targetCustomer != null && Objects.equals(targetCustomer.getStatus(), CustomerStatusEnum.ENABLED.getValue()),
+                            "新增关联的客户不存在或已停用");
+                }
+            }
+        }
+        // 四步法零冲突写入，确保 uk_primary_item 唯一索引在任意切换顺序下均不碰撞
+        boolean changed = false;
+        ProductItemCustomerEntity desiredPrimaryTarget = requested.stream()
+                .filter(r -> Boolean.TRUE.equals(r.getPrimaryFlag()))
+                .findFirst()
+                .orElse(null);
+        // 步骤一：先将被软删或由主降从的旧主行更新为 primary_flag = 0，释放唯一索引
+        for (ProductItemCustomerEntity old : existing) {
+            if (Boolean.TRUE.equals(old.getPrimaryFlag())) {
+                ProductItemCustomerEntity kept = requestedById.get(old.getId());
+                if (kept == null || !Boolean.TRUE.equals(kept.getPrimaryFlag())) {
+                    changed |= persistCustomerRow(old, old.getCustomerItemCode(), old.getCustomerItemName(), false);
+                }
+            }
+        }
+        // 步骤二：软删全部本次移除的原有效行，并收入历史映射供同请求重选恢复
+        for (ProductItemCustomerEntity removed : activeById.values()) {
+            setCustomersDeleted(removed, true);
+            historyByCustomerId.put(removed.getCustomerId(), removed);
+            changed = true;
+        }
+        // 步骤三：更新保留行业务列、恢复重选历史软删行，并以 primary_flag = 0 插入全部新增行
+        ProductItemCustomerEntity finalPrimaryEntity = null;
+        for (ProductItemCustomerEntity target : requested) {
+            if (target.getId() != null) {
+                ProductItemCustomerEntity old = activeOriginById.get(target.getId());
+                // 先同步客户款号与客户款名，保持当前库内主选标记，待步骤四统一升主
+                changed |= persistCustomerRow(old, target.getCustomerItemCode(), target.getCustomerItemName(),
+                        Boolean.TRUE.equals(old.getPrimaryFlag()));
+                if (target == desiredPrimaryTarget) {
+                    finalPrimaryEntity = old;
+                }
+                continue;
+            }
+            ProductItemCustomerEntity historic = historyByCustomerId.get(target.getCustomerId());
+            if (historic != null) {
+                // 恢复历史软删行为 deleted = 0 且 primary_flag = 0，再同步最新业务列
+                setCustomersDeleted(historic, false);
+                changed = true;
+                persistCustomerRow(historic, target.getCustomerItemCode(), target.getCustomerItemName(), false);
+                if (target == desiredPrimaryTarget) {
+                    finalPrimaryEntity = historic;
+                }
+                continue;
+            }
+            // 全部新增行（含首次新增的主客户行）先以 primary_flag = 0 插入，避免撞 uk_primary_item
+            ProductItemCustomerEntity inserted = new ProductItemCustomerEntity();
+            inserted.setItemId(owner);
+            inserted.setCustomerId(target.getCustomerId());
+            inserted.setCustomerItemCode(target.getCustomerItemCode());
+            inserted.setCustomerItemName(target.getCustomerItemName());
+            inserted.setPrimaryFlag(false);
+            inserted.setVersion(0);
+            inserted.setDeleted(false);
+            matched(customerDao.insert(inserted) == 1);
+            changed = true;
+            if (target == desiredPrimaryTarget) {
+                finalPrimaryEntity = inserted;
+            }
+        }
+        // 步骤四：将最终目标主行（已有行、恢复行或刚插入的新行）统一提升为 primary_flag = 1
+        if (finalPrimaryEntity != null && !Boolean.TRUE.equals(finalPrimaryEntity.getPrimaryFlag())) {
+            changed |= persistCustomerRow(finalPrimaryEntity, finalPrimaryEntity.getCustomerItemCode(),
+                    finalPrimaryEntity.getCustomerItemName(), true);
+        }
+        return changed;
     }
 }

@@ -1,0 +1,821 @@
+package com.diluxue.diplus.boot.module.business.customer.service;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.domain.RequestUser;
+import com.diluxue.diplus.base.common.domain.UserPermission;
+import com.diluxue.diplus.base.common.enumeration.DeletedEnum;
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.base.module.support.dict.dao.DictDao;
+import com.diluxue.diplus.base.module.support.dict.dao.DictDataDao;
+import com.diluxue.diplus.base.module.support.dict.domain.entity.DictDataEntity;
+import com.diluxue.diplus.base.module.support.dict.domain.entity.DictEntity;
+import com.diluxue.diplus.base.module.support.excelimport.domain.bo.ExcelImportTemplateColumnBO;
+import com.diluxue.diplus.base.module.support.excelimport.domain.dto.ExcelImportRowDTO;
+import com.diluxue.diplus.base.module.support.excelimport.service.AbstractExcelImporter;
+import com.diluxue.diplus.base.module.support.excelimport.service.ExcelImportErrors;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
+import com.diluxue.diplus.boot.module.business.customer.constant.CustomerAuditStateEnum;
+import com.diluxue.diplus.boot.module.business.customer.constant.CustomerStatusEnum;
+import com.diluxue.diplus.boot.module.business.customer.dao.CustomerArchiveDao;
+import com.diluxue.diplus.boot.module.business.customer.domain.bo.CustomerPreparedBO;
+import com.diluxue.diplus.boot.module.business.customer.domain.dto.CustomerImportDTO;
+import com.diluxue.diplus.boot.module.business.customer.domain.entity.CustomerArchiveEntity;
+import com.diluxue.diplus.boot.module.business.product.brand.dao.ProductBrandDao;
+import com.diluxue.diplus.boot.module.business.product.brand.domain.entity.ProductBrandEntity;
+import com.diluxue.diplus.boot.module.system.user.dao.UserDao;
+import com.diluxue.diplus.boot.module.system.user.domain.entity.UserEntity;
+import jakarta.validation.Validator;
+import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.lang3.StringUtils;
+import org.springframework.stereotype.Component;
+
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+/**
+ * 客户档案普通 22 列 Excel 导入编排器。
+ *
+ * <p>严格对齐固定 22 列表头顺序（不含暂缓的所属地区与科目）；预检期零写库并记录目标客户 ID、
+ * 乐观锁版本与预期动作（新增或更新），按行校验实际动作操作权及非空列字段修改权，
+ * 全部通过后委托外部代理 {@link CustomerArchiveService#saveImported(List)} 单事务保存。</p>
+ *
+ * @author lzl
+ * @since 2026/12/23
+ */
+@Slf4j
+@Component
+public class CustomerArchiveImporter extends AbstractExcelImporter<CustomerImportDTO, CustomerPreparedBO> {
+
+    /** 品牌多值拆分正则（兼容中英文逗号与分号）。 */
+    private static final String MULTI_VALUE_SPLIT_REGEX = "[,，;；]+";
+
+    /** 邮箱基本格式校验正则。 */
+    private static final Pattern EMAIL_PATTERN = Pattern.compile("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$");
+
+    /** 模板下载默认文件名。 */
+    private static final String TEMPLATE_FILE_NAME = "客户档案导入模板.xlsx";
+
+    /** 税率上限值（100%）。 */
+    private static final BigDecimal MAX_TAX_RATE = new BigDecimal("100");
+
+    /** 授信额度允许的最大整数位数。 */
+    private static final int CREDIT_LIMIT_MAX_INT = 12;
+
+    /** 授信额度允许的最大小数位数。 */
+    private static final int CREDIT_LIMIT_MAX_FRACTION = 2;
+
+    /** 百分数比例列允许的最大整数位数。 */
+    private static final int RATE_MAX_INT = 6;
+
+    /** 百分数比例列允许的最大小数位数。 */
+    private static final int RATE_MAX_FRACTION = 4;
+
+    /** 固定 22 列模板定义（顺序与业务规则严格一致）。 */
+    private static final List<ExcelImportTemplateColumnBO> TEMPLATE_COLUMNS = List.of(
+            ExcelImportTemplateColumnBO.builder().fieldName("code").title("客户编号")
+                    .formatDescription("留空按新增自动生成 CU 编号；填写已存在编码时仅更新非空列").build(),
+            ExcelImportTemplateColumnBO.builder().fieldName("shortName").title("客户简称").build(),
+            ExcelImportTemplateColumnBO.builder().fieldName("salesmanName").title("业务员")
+                    .formatDescription("填写当前可见范围内的启用员工姓名").build(),
+            ExcelImportTemplateColumnBO.builder().fieldName("name").title("客户全称").build(),
+            ExcelImportTemplateColumnBO.builder().fieldName("contactName").title("联系人").build(),
+            ExcelImportTemplateColumnBO.builder().fieldName("delayDays").title("交期延后（天）")
+                    .formatDescription("填写非负整数").build(),
+            ExcelImportTemplateColumnBO.builder().fieldName("contactPhone").title("联系电话").build(),
+            ExcelImportTemplateColumnBO.builder().fieldName("address").title("联系地址").build(),
+            ExcelImportTemplateColumnBO.builder().fieldName("parentCompanyName").title("总公司")
+                    .formatDescription("填写已启用且标记为母公司的客户全称或编码").build(),
+            ExcelImportTemplateColumnBO.builder().fieldName("creditLimit").title("授信额度")
+                    .formatDescription("非负数字，最多 12 位整数、2 位小数").build(),
+            ExcelImportTemplateColumnBO.builder().fieldName("brandNames").title("品牌")
+                    .formatDescription("填写当前可见范围内的启用品牌名称，多个用逗号或分号分隔").build(),
+            ExcelImportTemplateColumnBO.builder().fieldName("customerGrade").title("客户等级").build(),
+            ExcelImportTemplateColumnBO.builder().fieldName("payType").title("付款方式").build(),
+            ExcelImportTemplateColumnBO.builder().fieldName("email").title("邮箱地址").build(),
+            ExcelImportTemplateColumnBO.builder().fieldName("englishAddress").title("英文联系地址").build(),
+            ExcelImportTemplateColumnBO.builder().fieldName("remark").title("备注").build(),
+            ExcelImportTemplateColumnBO.builder().fieldName("taxRate").title("税率%")
+                    .formatDescription("0~100 百分数数字，如 13，最多 4 位小数").build(),
+            ExcelImportTemplateColumnBO.builder().fieldName("fabricWasteRate").title("面料损耗率%")
+                    .formatDescription("非负百分数数字，最多 4 位小数").build(),
+            ExcelImportTemplateColumnBO.builder().fieldName("accessoryWasteRate").title("辅料损耗率%")
+                    .formatDescription("非负百分数数字，最多 4 位小数").build(),
+            ExcelImportTemplateColumnBO.builder().fieldName("receivableRate").title("预收比例%")
+                    .formatDescription("非负百分数数字，最多 4 位小数").build(),
+            ExcelImportTemplateColumnBO.builder().fieldName("receivableDays").title("预收天数")
+                    .formatDescription("整数，允许负整数表示提前天数").build(),
+            ExcelImportTemplateColumnBO.builder().fieldName("isSubGenMps").title("按子款生成制单")
+                    .options(List.of("是", "否"))
+                    .formatDescription("填写 是 或 否").build()
+    );
+
+    private final CustomerArchiveService customerArchiveService;
+    private final CustomerArchiveDao customerArchiveDao;
+    private final UserDao userDao;
+    private final ProductBrandDao productBrandDao;
+    private final DictDao dictDao;
+    private final DictDataDao dictDataDao;
+    private final DataScopeOperations dataScopeOperations;
+    private final FieldAccess fieldAccess;
+
+    /**
+     * 构造客户档案 22 列普通导入器。
+     *
+     * <p>执行流程：步骤一 -> 向父类传递 Jakarta Validator -> 步骤二 -> 保存服务、DAO、字典只读 DAO、数据范围与字段权限依赖。</p>
+     *
+     * @param validator              Jakarta 参数校验器
+     * @param customerArchiveService 客户档案外部事务保存代理服务
+     * @param customerArchiveDao     客户档案只读 DAO
+     * @param userDao                系统用户只读 DAO
+     * @param productBrandDao        品牌档案只读 DAO
+     * @param dictDao                字典目录只读 DAO
+     * @param dictDataDao            字典项只读 DAO
+     * @param dataScopeOperations    数据权限查询增强器
+     * @param fieldAccess            字段权限注册表
+     */
+    public CustomerArchiveImporter(Validator validator,
+                                   CustomerArchiveService customerArchiveService,
+                                   CustomerArchiveDao customerArchiveDao,
+                                   UserDao userDao,
+                                   ProductBrandDao productBrandDao,
+                                   DictDao dictDao,
+                                   DictDataDao dictDataDao,
+                                   DataScopeOperations dataScopeOperations,
+                                   FieldAccess fieldAccess) {
+        super(validator);
+        this.customerArchiveService = customerArchiveService;
+        this.customerArchiveDao = customerArchiveDao;
+        this.userDao = userDao;
+        this.productBrandDao = productBrandDao;
+        this.dictDao = dictDao;
+        this.dictDataDao = dictDataDao;
+        this.dataScopeOperations = dataScopeOperations;
+        this.fieldAccess = fieldAccess;
+    }
+
+    /**
+     * 返回普通导入原始字符串 DTO 类型。
+     *
+     * <p>执行流程：步骤一 -> 返回 {@link CustomerImportDTO} 类字面量。</p>
+     *
+     * @return 导入输入 DTO 类
+     */
+    @Override
+    protected Class<CustomerImportDTO> inputType() {
+        return CustomerImportDTO.class;
+    }
+
+    /**
+     * 返回固定 22 列模板定义。
+     *
+     * <p>执行流程：步骤一 -> 返回不可变 22 列模板元数据列表。</p>
+     *
+     * @return 有序列定义列表
+     */
+    @Override
+    protected List<ExcelImportTemplateColumnBO> columns() {
+        return TEMPLATE_COLUMNS;
+    }
+
+    /**
+     * 返回模板下载文件名。
+     *
+     * <p>执行流程：步骤一 -> 返回客户档案模板带后缀文件名。</p>
+     *
+     * @return 模板文件名
+     */
+    @Override
+    protected String templateFileName() {
+        return TEMPLATE_FILE_NAME;
+    }
+
+    /**
+     * 返回客户档案导入专属填写说明。
+     *
+     * <p>执行流程：步骤一 -> 返回编码增改规则、空白不覆盖、范围与数值精度说明。</p>
+     *
+     * @return 填写说明列表
+     */
+    @Override
+    protected List<String> templateInstructions() {
+        return List.of(
+                "「客户全称」为唯一必填项；「客户编号」留空时按新增在写入事务内自动生成 CU 编号，填写已存在编号时仅更新非空列，空白列保留原值。",
+                "已业务审核或外部下发客户禁止导入覆盖；加工厂生成的客户禁止通过导入修改客户全称；批内编码、名称均不得重复。",
+                "「业务员」与「品牌」仅能匹配当前账号可见数据范围内的启用记录；「总公司」须匹配启用且已标记为母公司的客户。",
+                "金额与比例按精确十进制校验，超精度或负数直接报错；仅「预收天数」允许负整数。"
+        );
+    }
+
+    /**
+     * 每次下载模板、上传文件或修正重传前复核当前登录会话有效性。
+     *
+     * <p>执行流程：步骤一 -> 调用 RequestUtil.verifyCurrentSession 核验当前登录态未失效。</p>
+     */
+    @Override
+    protected void checkAccess() {
+        RequestUtil.verifyCurrentSession();
+    }
+
+    /**
+     * 无写入地执行客户档案 22 列整批预检，返回与输入等长的准备对象列表。
+     *
+     * <p>执行流程：步骤一 -> 统计批内非空编码与名称并标出全部重复行 ->
+     * 步骤二 -> 只读加载现有有效客户最小列、范围内启用业务员与范围内启用品牌 ->
+     * 步骤三 -> 逐行判定新增/更新动作、校验对应操作权与非空列字段修改权（缺权直抛 30005） ->
+     * 步骤四 -> 逐行校验唯一性（防跨行名称互换）、状态锁、母公司、业务员、品牌、数值精度与布尔列 ->
+     * 步骤五 -> 组装 CustomerPreparedBO（含匹配 ID、预期版本与预期动作）并返回。</p>
+     *
+     * @param rows   全量原始输入行列表
+     * @param errors 本轮字段级错误收集器
+     * @return 与输入等长的准备对象列表
+     */
+    @Override
+    protected List<CustomerPreparedBO> validateAndConvert(List<ExcelImportRowDTO<CustomerImportDTO>> rows,
+                                                          ExcelImportErrors errors) {
+        // 1. 收集批内非空编码、名称、业务员姓名、品牌名称及是否涉及字典列
+        Map<String, List<Integer>> codeRows = new LinkedHashMap<>();
+        Map<String, List<Integer>> nameRows = new LinkedHashMap<>();
+        Set<String> salesmanNames = new LinkedHashSet<>();
+        Set<String> brandNamesSet = new LinkedHashSet<>();
+        boolean hasCustomerGradeInput = false;
+        boolean hasPayTypeInput = false;
+        for (ExcelImportRowDTO<CustomerImportDTO> row : rows) {
+            CustomerImportDTO data = row.getData();
+            String code = StringUtils.trimToNull(data.getCode());
+            String name = StringUtils.trimToNull(data.getName());
+            if (code != null) {
+                codeRows.computeIfAbsent(code, ignored -> new ArrayList<>()).add(row.getRowNumber());
+            }
+            if (name != null) {
+                nameRows.computeIfAbsent(name, ignored -> new ArrayList<>()).add(row.getRowNumber());
+            }
+            String salesman = StringUtils.trimToNull(data.getSalesmanName());
+            if (salesman != null) {
+                salesmanNames.add(salesman);
+            }
+            for (String brandToken : splitMultiValues(data.getBrandNames())) {
+                brandNamesSet.add(brandToken);
+            }
+            if (StringUtils.isNotBlank(data.getCustomerGrade())) {
+                hasCustomerGradeInput = true;
+            }
+            if (StringUtils.isNotBlank(data.getPayType())) {
+                hasPayTypeInput = true;
+            }
+        }
+        markBatchDuplicates(codeRows, "code", "客户编号在本次导入中重复", errors);
+        markBatchDuplicates(nameRows, "name", "客户全称在本次导入中重复", errors);
+
+        // 按需只读加载启用的客户等级与付款方式字典有效项（支持按项值或显示名匹配并归一为项值）
+        Map<String, String> validCustomerGradeMap = hasCustomerGradeInput
+                ? loadEnabledDictValueMap(CustomerStatusEnum.DICT_CUSTOMER_GRADE) : Map.of();
+        Map<String, String> validPayTypeMap = hasPayTypeInput
+                ? loadEnabledDictValueMap(CustomerStatusEnum.DICT_PAY_TYPE) : Map.of();
+
+        // 2. 只读加载全部有效客户最小列与已绑定加工厂的客户集合，用于定位更新目标、名称查重与总公司匹配
+        List<CustomerArchiveEntity> existingCustomers = customerArchiveDao.selectList(
+                Wrappers.lambdaQuery(CustomerArchiveEntity.class)
+                        .select(CustomerArchiveEntity::getId,
+                                CustomerArchiveEntity::getCode,
+                                CustomerArchiveEntity::getName,
+                                CustomerArchiveEntity::getIsParentCompany,
+                                CustomerArchiveEntity::getStatus,
+                                CustomerArchiveEntity::getCheckState,
+                                CustomerArchiveEntity::getSourceTenantId,
+                                CustomerArchiveEntity::getSourceId,
+                                CustomerArchiveEntity::getVersion));
+        List<Long> boundIds = customerArchiveDao.selectAllBoundCustomerIds();
+        Set<Long> boundCustomerIds = boundIds == null ? Set.of() : new HashSet<>(boundIds);
+        Map<String, CustomerArchiveEntity> existingByCode = new HashMap<>(existingCustomers.size());
+        Map<String, CustomerArchiveEntity> existingByName = new HashMap<>(existingCustomers.size());
+        for (CustomerArchiveEntity entity : existingCustomers) {
+            if (entity.getCode() != null) {
+                existingByCode.put(entity.getCode(), entity);
+            }
+            if (entity.getName() != null) {
+                existingByName.put(entity.getName(), entity);
+            }
+        }
+
+        // 3. 按当前操作者操作权、数据范围与字段查看权预查启用业务员与启用品牌
+        Map<String, UserEntity> uniqueSalesmanByName = new HashMap<>();
+        Set<String> duplicateSalesmanNames = new LinkedHashSet<>();
+        boolean hasSalesmanOpPerm = hasOperationPermission(CustomerStatusEnum.PERM_SYSTEM_USER_QUERY);
+        boolean canResolveSalesman = !salesmanNames.isEmpty()
+                && hasSalesmanOpPerm
+                && fieldAccess.canView(CustomerStatusEnum.RESOURCE_SYSTEM_USER, "realName")
+                && fieldAccess.canView(CustomerStatusEnum.RESOURCE_SYSTEM_USER, "departmentId")
+                && fieldAccess.canView(CustomerStatusEnum.RESOURCE_CUSTOMER, "salesmanDepartmentId");
+        if (canResolveSalesman) {
+            loadEnabledSalesmenInScope(salesmanNames, uniqueSalesmanByName, duplicateSalesmanNames);
+        }
+
+        Map<String, ProductBrandEntity> uniqueBrandByName = new HashMap<>();
+        Set<String> duplicateBrandNames = new LinkedHashSet<>();
+        boolean hasBrandOpPerm = hasOperationPermission(CustomerStatusEnum.PERM_PRODUCT_BRAND_QUERY);
+        boolean canResolveBrand = !brandNamesSet.isEmpty()
+                && hasBrandOpPerm
+                && fieldAccess.canView(CustomerStatusEnum.RESOURCE_PRODUCT_BRAND, "name");
+        if (canResolveBrand) {
+            loadEnabledBrandsInScope(brandNamesSet, uniqueBrandByName, duplicateBrandNames);
+        }
+
+        // 4. 逐行校验权限、状态锁、唯一性、关联档案与数值精度
+        List<CustomerPreparedBO> prepared = new ArrayList<>(rows.size());
+        for (ExcelImportRowDTO<CustomerImportDTO> row : rows) {
+            Integer rowNumber = row.getRowNumber();
+            CustomerImportDTO data = row.getData();
+            String code = StringUtils.trimToNull(data.getCode());
+            String name = StringUtils.trimToNull(data.getName());
+
+            CustomerArchiveEntity existing = code != null ? existingByCode.get(code) : null;
+            boolean updateMode = existing != null;
+
+            // 按行实际动作校验新建或编辑操作权（缺权直接抛 30005）
+            requireOperationPermission(
+                    updateMode ? CustomerStatusEnum.PERM_UPDATE : CustomerStatusEnum.PERM_CREATE,
+                    updateMode ? "缺少客户档案编辑操作权限，无法更新既有客户" : "缺少客户档案新建操作权限，无法新增客户");
+
+            // 收集并校验本行实际非空写入列的字段修改权（缺权直接抛 30005）
+            Set<String> touchedFields = collectAndRequireTouchedFieldPermissions(data, existing, updateMode);
+
+            CustomerPreparedBO bo = new CustomerPreparedBO();
+            bo.setRowNumber(rowNumber);
+            bo.setUpdateMode(updateMode);
+            bo.setCode(code);
+            bo.setName(name);
+            bo.setTouchedFields(touchedFields);
+
+            if (updateMode) {
+                bo.setTargetId(existing.getId());
+                bo.setExpectedVersion(existing.getVersion());
+                if (StringUtils.isNotBlank(existing.getSourceTenantId()) || StringUtils.isNotBlank(existing.getSourceId())) {
+                    errors.add(rowNumber, "code", "外部下发客户不允许导入覆盖");
+                }
+                if (Objects.equals(existing.getCheckState(), CustomerAuditStateEnum.CHECKED.getValue())) {
+                    errors.add(rowNumber, "code", "客户已通过业务审核，不允许导入覆盖");
+                }
+                if (boundCustomerIds.contains(existing.getId())
+                        && name != null && !Objects.equals(existing.getName(), name)) {
+                    errors.add(rowNumber, "name", "加工厂生成的客户不允许通过导入修改客户全称");
+                }
+            }
+
+            // 名称唯一性校验（直接对照数据库现有名，自然拦截跨行名称互换冲突）
+            if (name != null) {
+                CustomerArchiveEntity nameOwner = existingByName.get(name);
+                if (nameOwner != null && (!updateMode || !Objects.equals(nameOwner.getId(), existing.getId()))) {
+                    errors.add(rowNumber, "name", "客户全称已被其他客户占用");
+                }
+            }
+
+            // 普通文本列与字典列规范化（客户等级与付款方式严格校验启用字典项并归一为项值）
+            bo.setShortName(StringUtils.trimToNull(data.getShortName()));
+            bo.setContactName(StringUtils.trimToNull(data.getContactName()));
+            bo.setContactPhone(StringUtils.trimToNull(data.getContactPhone()));
+            bo.setAddress(StringUtils.trimToNull(data.getAddress()));
+            bo.setCustomerGrade(resolveDictValue(data.getCustomerGrade(), validCustomerGradeMap,
+                    rowNumber, "customerGrade", "客户等级", errors));
+            bo.setPayType(resolveDictValue(data.getPayType(), validPayTypeMap,
+                    rowNumber, "payType", "付款方式", errors));
+            String email = StringUtils.trimToNull(data.getEmail());
+            if (email != null && !EMAIL_PATTERN.matcher(email).matches()) {
+                errors.add(rowNumber, "email", "邮箱地址格式不正确");
+            }
+            bo.setEmail(email);
+            bo.setEnglishAddress(StringUtils.trimToNull(data.getEnglishAddress()));
+            bo.setRemark(StringUtils.trimToNull(data.getRemark()));
+
+            // 业务员解析（遵循 system:user:query、部门双字段权、USER 范围、启用态与姓名唯一）
+            String salesmanRaw = StringUtils.trimToNull(data.getSalesmanName());
+            if (salesmanRaw != null) {
+                requireOperationPermission(CustomerStatusEnum.PERM_SYSTEM_USER_QUERY, "缺少系统用户查询权限，无法导入业务员");
+                if (!canResolveSalesman) {
+                    errors.add(rowNumber, "salesmanName", "缺少系统用户姓名或业务部门查看权限，无法解析业务员");
+                } else if (duplicateSalesmanNames.contains(salesmanRaw)) {
+                    errors.add(rowNumber, "salesmanName", "业务员姓名在当前范围内存在重名，无法唯一匹配");
+                } else {
+                    UserEntity user = uniqueSalesmanByName.get(salesmanRaw);
+                    if (user == null) {
+                        errors.add(rowNumber, "salesmanName", "业务员不存在、已停用或超出当前用户数据范围");
+                    } else {
+                        bo.setSalesmanUserId(user.getId());
+                        bo.setSalesmanDepartmentId(user.getDepartmentId());
+                    }
+                }
+            }
+
+            // 总公司解析（优先精确匹配客户全称，其次精确匹配客户编码）
+            String parentRaw = StringUtils.trimToNull(data.getParentCompanyName());
+            if (parentRaw != null) {
+                CustomerArchiveEntity parent = existingByName.get(parentRaw);
+                if (parent == null) {
+                    parent = existingByCode.get(parentRaw);
+                }
+                if (parent == null) {
+                    errors.add(rowNumber, "parentCompanyName", "所填总公司不存在");
+                } else if (!Objects.equals(parent.getStatus(), CustomerStatusEnum.ENABLED.getValue())) {
+                    errors.add(rowNumber, "parentCompanyName", "所填总公司已停用，不可关联");
+                } else if (!Objects.equals(parent.getIsParentCompany(), CustomerStatusEnum.FLAG_YES)) {
+                    errors.add(rowNumber, "parentCompanyName", "所填客户未标记为母公司，不可作为总公司");
+                } else if (updateMode && Objects.equals(parent.getId(), existing.getId())) {
+                    errors.add(rowNumber, "parentCompanyName", "总公司不能选择客户自身");
+                } else if (updateMode && Objects.equals(existing.getIsParentCompany(), CustomerStatusEnum.FLAG_YES)) {
+                    errors.add(rowNumber, "parentCompanyName", "当前客户为母公司，不允许设置总公司");
+                } else {
+                    bo.setParentCompanyId(parent.getId());
+                }
+            }
+
+            // 品牌解析（有序多选，遵循 product:brand:query、PRODUCT_BRAND 范围、启用态与品牌名称查看权）
+            List<String> brandTokens = splitMultiValues(data.getBrandNames());
+            if (!brandTokens.isEmpty()) {
+                requireOperationPermission(CustomerStatusEnum.PERM_PRODUCT_BRAND_QUERY, "缺少品牌查询权限，无法导入品牌");
+                if (!canResolveBrand) {
+                    errors.add(rowNumber, "brandNames", "缺少品牌名称查看权限，无法解析品牌");
+                } else {
+                    List<Long> resolvedBrandIds = new ArrayList<>(brandTokens.size());
+                    for (String token : brandTokens) {
+                        if (duplicateBrandNames.contains(token)) {
+                            errors.add(rowNumber, "brandNames", "品牌「" + token + "」在当前范围内存在重名，无法唯一匹配");
+                        } else {
+                            ProductBrandEntity brand = uniqueBrandByName.get(token);
+                            if (brand == null) {
+                                errors.add(rowNumber, "brandNames", "品牌「" + token + "」不存在、已停用或超出当前品牌数据范围");
+                            } else {
+                                resolvedBrandIds.add(brand.getId());
+                            }
+                        }
+                    }
+                    bo.setBrandIds(resolvedBrandIds);
+                }
+            }
+
+            // 数值、比例与布尔列严格解析（不静默截断）
+            bo.setDelayDays(parseNonNegativeInteger(data.getDelayDays(), rowNumber, "delayDays", "交期延后（天）", errors));
+            bo.setCreditLimit(parseNonNegativeDecimal(data.getCreditLimit(), CREDIT_LIMIT_MAX_INT, CREDIT_LIMIT_MAX_FRACTION,
+                    null, rowNumber, "creditLimit", "授信额度", errors));
+            bo.setTaxRate(parseNonNegativeDecimal(data.getTaxRate(), RATE_MAX_INT, RATE_MAX_FRACTION,
+                    MAX_TAX_RATE, rowNumber, "taxRate", "税率%", errors));
+            bo.setFabricWasteRate(parseNonNegativeDecimal(data.getFabricWasteRate(), RATE_MAX_INT, RATE_MAX_FRACTION,
+                    null, rowNumber, "fabricWasteRate", "面料损耗率%", errors));
+            bo.setAccessoryWasteRate(parseNonNegativeDecimal(data.getAccessoryWasteRate(), RATE_MAX_INT, RATE_MAX_FRACTION,
+                    null, rowNumber, "accessoryWasteRate", "辅料损耗率%", errors));
+            bo.setReceivableRate(parseNonNegativeDecimal(data.getReceivableRate(), RATE_MAX_INT, RATE_MAX_FRACTION,
+                    null, rowNumber, "receivableRate", "预收比例%", errors));
+            bo.setReceivableDays(parseSignedInteger(data.getReceivableDays(), rowNumber, "receivableDays", "预收天数", errors));
+            bo.setIsSubGenMps(parseYesNoFlag(data.getIsSubGenMps(), rowNumber, "isSubGenMps", "按子款生成制单", errors));
+
+            prepared.add(bo);
+        }
+        return prepared;
+    }
+
+    /**
+     * 委托客户档案服务在单个本地事务中整批提交导入结果。
+     *
+     * <p>执行流程：步骤一 -> 调用经 Spring 代理的 {@link CustomerArchiveService#saveImported(List)}。</p>
+     *
+     * @param prepared 已校验通过的全部准备对象
+     */
+    @Override
+    protected void save(List<CustomerPreparedBO> prepared) {
+        customerArchiveService.saveImported(prepared);
+    }
+
+    /**
+     * 收集当前导入行实际非空写入的字段权限标识并逐项校验修改权（缺权直接抛出 30005）。
+     *
+     * <p>执行流程：步骤一 -> 逐列判断是否非空写入并加入集合（新增行非空编码验 code，更新行定位编码不改码不验 code，更新行仅改名验 name） ->
+     * 步骤二 -> 逐项调用 fieldAccess.requireEdit 并返回集合。</p>
+     *
+     * @param data       原始导入行数据
+     * @param existing   更新行命中的既有客户，新增行为 {@code null}
+     * @param updateMode 是否为更新行
+     * @return 本行实际触达的字段权限标识集合
+     */
+    private Set<String> collectAndRequireTouchedFieldPermissions(CustomerImportDTO data,
+                                                                 CustomerArchiveEntity existing,
+                                                                 boolean updateMode) {
+        Set<String> touched = new LinkedHashSet<>();
+        if (!updateMode && StringUtils.isNotBlank(data.getCode())) {
+            touched.add("code");
+        }
+        String normalizedName = StringUtils.trimToNull(data.getName());
+        if (normalizedName != null && (!updateMode || !Objects.equals(existing.getName(), normalizedName))) {
+            touched.add("name");
+        }
+        if (StringUtils.isNotBlank(data.getShortName())) {
+            touched.add("shortName");
+        }
+        if (StringUtils.isNotBlank(data.getSalesmanName())) {
+            touched.add("salesmanUserId");
+        }
+        if (StringUtils.isNotBlank(data.getContactName())) {
+            touched.add("contactName");
+        }
+        if (StringUtils.isNotBlank(data.getDelayDays())) {
+            touched.add("delayDays");
+        }
+        if (StringUtils.isNotBlank(data.getContactPhone())) {
+            touched.add("contactPhone");
+        }
+        if (StringUtils.isNotBlank(data.getAddress())) {
+            touched.add("address");
+        }
+        if (StringUtils.isNotBlank(data.getParentCompanyName())) {
+            touched.add("parentCompanyId");
+        }
+        if (StringUtils.isNotBlank(data.getCreditLimit())) {
+            touched.add("creditLimit");
+        }
+        if (StringUtils.isNotBlank(data.getBrandNames())) {
+            touched.add("brandIds");
+        }
+        if (StringUtils.isNotBlank(data.getCustomerGrade())) {
+            touched.add("customerGrade");
+        }
+        if (StringUtils.isNotBlank(data.getPayType())) {
+            touched.add("payType");
+        }
+        if (StringUtils.isNotBlank(data.getEmail())) {
+            touched.add("email");
+        }
+        if (StringUtils.isNotBlank(data.getEnglishAddress())) {
+            touched.add("englishAddress");
+        }
+        if (StringUtils.isNotBlank(data.getRemark())) {
+            touched.add("remark");
+        }
+        if (StringUtils.isNotBlank(data.getTaxRate())) {
+            touched.add("taxRate");
+        }
+        if (StringUtils.isNotBlank(data.getFabricWasteRate())) {
+            touched.add("fabricWasteRate");
+        }
+        if (StringUtils.isNotBlank(data.getAccessoryWasteRate())) {
+            touched.add("accessoryWasteRate");
+        }
+        if (StringUtils.isNotBlank(data.getReceivableRate())) {
+            touched.add("receivableRate");
+        }
+        if (StringUtils.isNotBlank(data.getReceivableDays())) {
+            touched.add("receivableDays");
+        }
+        if (StringUtils.isNotBlank(data.getIsSubGenMps())) {
+            touched.add("isSubGenMps");
+        }
+        for (String fieldCode : touched) {
+            fieldAccess.requireEdit(CustomerStatusEnum.RESOURCE_CUSTOMER, fieldCode);
+        }
+        return touched;
+    }
+
+    /** 按 USER 数据范围加载当前导入涉及的启用态员工并识别重名。 */
+    private void loadEnabledSalesmenInScope(Set<String> salesmanNames,
+                                            Map<String, UserEntity> uniqueByName,
+                                            Set<String> duplicateNames) {
+        LambdaQueryWrapper<UserEntity> wrapper = Wrappers.lambdaQuery(UserEntity.class)
+                .select(UserEntity::getId, UserEntity::getRealName, UserEntity::getDepartmentId)
+                .in(UserEntity::getRealName, salesmanNames)
+                .eq(UserEntity::getDisabledFlag, false)
+                .eq(UserEntity::getDeleted, DeletedEnum.NOT_DELETED.getValue());
+        List<UserEntity> users = userDao.selectList(dataScopeOperations.query(
+                wrapper, DataScopeTypeEnum.USER, UserEntity::getDepartmentId, UserEntity::getId));
+        for (UserEntity user : users) {
+            String realName = StringUtils.trimToNull(user.getRealName());
+            if (realName == null) {
+                continue;
+            }
+            if (uniqueByName.containsKey(realName)) {
+                duplicateNames.add(realName);
+            } else {
+                uniqueByName.put(realName, user);
+            }
+        }
+    }
+
+    /** 按 PRODUCT_BRAND 数据范围加载当前导入涉及的启用态品牌并识别重名。 */
+    private void loadEnabledBrandsInScope(Set<String> brandNames,
+                                          Map<String, ProductBrandEntity> uniqueByName,
+                                          Set<String> duplicateNames) {
+        LambdaQueryWrapper<ProductBrandEntity> wrapper = Wrappers.lambdaQuery(ProductBrandEntity.class)
+                .select(ProductBrandEntity::getId, ProductBrandEntity::getName)
+                .in(ProductBrandEntity::getName, brandNames)
+                .eq(ProductBrandEntity::getDisabledFlag, false);
+        List<ProductBrandEntity> brands = productBrandDao.selectList(
+                dataScopeOperations.query(wrapper, DataScopeTypeEnum.PRODUCT_BRAND, ProductBrandEntity::getDepartmentId));
+        for (ProductBrandEntity brand : brands) {
+            String name = StringUtils.trimToNull(brand.getName());
+            if (name == null) {
+                continue;
+            }
+            if (uniqueByName.containsKey(name)) {
+                duplicateNames.add(name);
+            } else {
+                uniqueByName.put(name, brand);
+            }
+        }
+    }
+
+    /** 解析非负整数文本。 */
+    private static Integer parseNonNegativeInteger(String raw, Integer rowNumber, String field, String label, ExcelImportErrors errors) {
+        String trimmed = StringUtils.trimToNull(raw);
+        if (trimmed == null) {
+            return null;
+        }
+        try {
+            int value = Integer.parseInt(trimmed);
+            if (value < 0) {
+                errors.add(rowNumber, field, label + "不能小于 0");
+                return null;
+            }
+            return value;
+        } catch (NumberFormatException ex) {
+            errors.add(rowNumber, field, label + "必须为非负整数");
+            return null;
+        }
+    }
+
+    /** 解析允许负值的有符号整数文本。 */
+    private static Integer parseSignedInteger(String raw, Integer rowNumber, String field, String label, ExcelImportErrors errors) {
+        String trimmed = StringUtils.trimToNull(raw);
+        if (trimmed == null) {
+            return null;
+        }
+        try {
+            return Integer.parseInt(trimmed);
+        } catch (NumberFormatException ex) {
+            errors.add(rowNumber, field, label + "必须为整数");
+            return null;
+        }
+    }
+
+    /** 严格解析非负十进制数并校验整数位数、小数位数及可选上限，超精度拒绝不截断。 */
+    private static BigDecimal parseNonNegativeDecimal(String raw,
+                                                      int maxIntDigits,
+                                                      int maxFractionDigits,
+                                                      BigDecimal maxValue,
+                                                      Integer rowNumber,
+                                                      String field,
+                                                      String label,
+                                                      ExcelImportErrors errors) {
+        String trimmed = StringUtils.trimToNull(raw);
+        if (trimmed == null) {
+            return null;
+        }
+        try {
+            BigDecimal value = new BigDecimal(trimmed);
+            if (value.compareTo(BigDecimal.ZERO) < 0) {
+                errors.add(rowNumber, field, label + "不能小于 0");
+                return null;
+            }
+            if (maxValue != null && value.compareTo(maxValue) > 0) {
+                errors.add(rowNumber, field, label + "不能大于 " + maxValue.toPlainString());
+                return null;
+            }
+            BigDecimal stripped = value.stripTrailingZeros();
+            int scale = Math.max(0, stripped.scale());
+            int intDigits = stripped.precision() - stripped.scale();
+            if (intDigits > maxIntDigits || scale > maxFractionDigits) {
+                errors.add(rowNumber, field, label + "最多 " + maxIntDigits + " 位整数且 " + maxFractionDigits + " 位小数");
+                return null;
+            }
+            return value;
+        } catch (NumberFormatException ex) {
+            errors.add(rowNumber, field, label + "必须为合法十进制数字");
+            return null;
+        }
+    }
+
+    /**
+     * 只读加载指定启用字典目录下全部启用字典项映射（支持按 {@code dataValue} 或 {@code dataLabel} 匹配并归一为 {@code dataValue}）。
+     *
+     * <p>执行流程：步骤一 -> 按字典编码查目录，不存在或停用返回空映射 ->
+     * 步骤二 -> 查询启用字典项，优先写入 dataValue 精确映射再补充 dataLabel 映射。</p>
+     *
+     * @param dictCode 字典编码
+     * @return 文本输入到规范字典项值的映射
+     */
+    private Map<String, String> loadEnabledDictValueMap(String dictCode) {
+        DictEntity dict = dictDao.selectByCode(dictCode);
+        if (dict == null || Boolean.TRUE.equals(dict.getDisabledFlag())) {
+            return Map.of();
+        }
+        List<DictDataEntity> items = dictDataDao.selectList(Wrappers.lambdaQuery(DictDataEntity.class)
+                .select(DictDataEntity::getDataLabel, DictDataEntity::getDataValue)
+                .eq(DictDataEntity::getDictId, dict.getId())
+                .eq(DictDataEntity::getDisabledFlag, false));
+        Map<String, String> valueMap = new HashMap<>(items.size() * 2);
+        for (DictDataEntity item : items) {
+            String value = StringUtils.trimToNull(item.getDataValue());
+            String label = StringUtils.trimToNull(item.getDataLabel());
+            if (value == null) {
+                continue;
+            }
+            valueMap.put(value, value);
+            if (label != null) {
+                valueMap.putIfAbsent(label, value);
+            }
+        }
+        return valueMap;
+    }
+
+    /** 校验非空字典输入项是否命中启用字典有效项并归一为项值。 */
+    private static String resolveDictValue(String raw,
+                                           Map<String, String> validMap,
+                                           Integer rowNumber,
+                                           String field,
+                                           String label,
+                                           ExcelImportErrors errors) {
+        String trimmed = StringUtils.trimToNull(raw);
+        if (trimmed == null) {
+            return null;
+        }
+        String normalized = validMap.get(trimmed);
+        if (normalized == null) {
+            errors.add(rowNumber, field, label + "「" + trimmed + "」不在有效字典项中");
+            return null;
+        }
+        return normalized;
+    }
+
+    /** 解析是/否布尔文本为 0 或 1（严格仅接受「是」或「否」）。 */
+    private static Integer parseYesNoFlag(String raw, Integer rowNumber, String field, String label, ExcelImportErrors errors) {
+        String trimmed = StringUtils.trimToNull(raw);
+        if (trimmed == null) {
+            return null;
+        }
+        if ("是".equals(trimmed)) {
+            return CustomerStatusEnum.FLAG_YES;
+        }
+        if ("否".equals(trimmed)) {
+            return CustomerStatusEnum.FLAG_NO;
+        }
+        errors.add(rowNumber, field, label + "仅支持填写「是」或「否」");
+        return null;
+    }
+
+    /** 按逗号与分号拆分多值单元格并去重保序。 */
+    private static List<String> splitMultiValues(String raw) {
+        String trimmed = StringUtils.trimToNull(raw);
+        if (trimmed == null) {
+            return List.of();
+        }
+        Set<String> result = new LinkedHashSet<>();
+        for (String part : trimmed.split(MULTI_VALUE_SPLIT_REGEX)) {
+            String item = StringUtils.trimToNull(part);
+            if (item != null) {
+                result.add(item);
+            }
+        }
+        return new ArrayList<>(result);
+    }
+
+    /** 标注批内重复出现的全部行。 */
+    private static void markBatchDuplicates(Map<String, List<Integer>> bucket,
+                                            String field,
+                                            String reason,
+                                            ExcelImportErrors errors) {
+        for (List<Integer> rowNumbers : bucket.values()) {
+            if (rowNumbers.size() > 1) {
+                for (Integer rowNumber : rowNumbers) {
+                    errors.add(rowNumber, field, reason);
+                }
+            }
+        }
+    }
+
+    /** 校验当前登录用户具备指定操作权。 */
+    private static void requireOperationPermission(String permissionCode, String message) {
+        if (!hasOperationPermission(permissionCode)) {
+            throw new BusinessException(UserErrorCode.NO_PERMISSION, message);
+        }
+    }
+
+    /** 判断当前登录用户是否具备指定操作权限码。 */
+    private static boolean hasOperationPermission(String permissionCode) {
+        RequestUser user = RequestUtil.getRequestUser();
+        if (user != null && Boolean.TRUE.equals(user.getAdministratorFlag())) {
+            return true;
+        }
+        UserPermission permission = RequestUtil.getUserPermission();
+        return permission != null
+                && permission.getPermissionList() != null
+                && permission.getPermissionList().contains(permissionCode);
+    }
+}

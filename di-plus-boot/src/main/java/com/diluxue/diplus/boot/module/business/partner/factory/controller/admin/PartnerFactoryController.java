@@ -16,6 +16,7 @@ import com.diluxue.diplus.boot.module.business.partner.archive.constant.PartnerA
 import com.diluxue.diplus.boot.module.business.partner.archive.domain.vo.PartnerConfigurationVO;
 import com.diluxue.diplus.boot.module.business.partner.archive.domain.vo.PartnerLogVO;
 import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerArchiveService;
+import com.diluxue.diplus.boot.module.business.partner.factory.constant.PartnerFactoryEnum;
 import com.diluxue.diplus.boot.module.business.partner.factory.domain.dto.PartnerFactoryActionDTO;
 import com.diluxue.diplus.boot.module.business.partner.factory.domain.dto.PartnerFactoryAddDTO;
 import com.diluxue.diplus.boot.module.business.partner.factory.domain.dto.PartnerFactoryExportDTO;
@@ -216,6 +217,25 @@ public class PartnerFactoryController {
     public ResponseDTO<Void> updateTypes(@Valid @RequestBody PartnerFactoryActionDTO input) {
         // 委托服务层校验 typeIds 修改权并替换全部加工类型关系
         partnerFactoryService.moveTypes(input);
+        return ResponseDTO.ok();
+    }
+
+    /**
+     * 批量将所选加工厂生成或复用绑定为客户档案（单事务逐厂执行双向绑定）。
+     *
+     * <p>执行流程：步骤一 -> 校验防重与生成客户操作权限 ->
+     * 步骤二 -> 委托加工厂服务核验 isGenCustomer 字段修改权并在单事务内按序锁厂生成或绑定客户，返回空成功响应。</p>
+     *
+     * @param input 仅含定位列表的批量动作请求体
+     * @return 空成功响应
+     */
+    @PutMapping("/gen-customer")
+    @RepeatSubmit
+    @SaCheckPermission(value = PartnerFactoryEnum.PERM_GEN_CUSTOMER, type = "admin")
+    @Operation(summary = "批量生成客户")
+    public ResponseDTO<Void> genCustomer(@Valid @RequestBody PartnerFactoryActionDTO input) {
+        // 委托服务层校验 isGenCustomer 字段修改权并单事务双向绑定客户档案
+        partnerFactoryService.genCustomer(input);
         return ResponseDTO.ok();
     }
 

@@ -65,6 +65,7 @@ import java.util.List;
                 "returnRefuse",
                 "isGroupSchedule",
                 "isFactorySchedule",
+                "isGenCustomer",
                 "outsourceType",
                 "trade",
                 "payTaxType",

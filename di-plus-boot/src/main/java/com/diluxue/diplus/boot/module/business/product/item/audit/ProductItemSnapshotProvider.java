@@ -1,5 +1,9 @@
 package com.diluxue.diplus.boot.module.business.product.item.audit;
 
+import com.diluxue.diplus.base.common.domain.RequestUser;
+import com.diluxue.diplus.base.common.domain.UserPermission;
+import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.customer.constant.CustomerStatusEnum;
 import com.diluxue.diplus.boot.module.business.partner.archive.constant.PartnerArchiveEnum;
 import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerArchiveService;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemTechDao;
@@ -33,7 +37,7 @@ import org.springframework.stereotype.Component;
 @RequiredArgsConstructor
 public class ProductItemSnapshotProvider implements DataChangeLogSnapshotProvider, ProductItemAuditAccess {
     private static final String ITEM = "productItem";
-    private static final Set<String> RELATIONS = Set.of("colors", "sizes", "images", "brands", "factories", "parts", "materials", "measurements", "operations", "attachments", "crafts");
+    private static final Set<String> RELATIONS = Set.of("colors", "sizes", "images", "brands", "factories", "customers", "parts", "materials", "measurements", "operations", "attachments", "crafts");
     @jakarta.annotation.Resource
     private ProductItemTechDao techDao;
     private final ProductItemDao dao;
@@ -93,6 +97,7 @@ public class ProductItemSnapshotProvider implements DataChangeLogSnapshotProvide
                 case "sizes" -> dao.readSizes(id, false, scope);
                 case "images" -> dao.readImages(id, false, scope);
                 case "factories" -> dao.factoryHistory(id, scope).stream().filter(link -> !link.getDeleted()).toList();
+                case "customers" -> hasCustomerQueryPermission() ? dao.readCustomers(id, false, scope) : List.of();
                 case "brands" -> dao.readBrands(id, false, scope);
                 case "parts" -> dao.readParts(id, false, scope);
                 default -> List.of();
@@ -144,6 +149,7 @@ public class ProductItemSnapshotProvider implements DataChangeLogSnapshotProvide
         if (detail != null && detail.getFields() != null) {
             var visible = detail.getFields().stream()
                     .filter(change -> !"factories".equals(change.getField()) || partnerArchives.canReference(PartnerArchiveEnum.FACTORY))
+                    .filter(change -> !"customers".equals(change.getField()) || hasCustomerQueryPermission())
                     .filter(change -> access.definition(ITEM, change.getField()) != null && access.canView(ITEM, change.getField()))
                     .toList();
             for (var change : visible) {
@@ -165,5 +171,26 @@ public class ProductItemSnapshotProvider implements DataChangeLogSnapshotProvide
         }
         int end = value.indexOf('#');
         return end > 0 ? value.substring(0, end) : "明细";
+    }
+
+    /**
+     * 判断当前登录用户是否具备客户档案查询权限（超级管理员放行）。
+     *
+     * <p>执行流程：步骤一 -> 读取当前请求用户判断是否为超管 ->
+     * 步骤二 -> 非超管时检查合并权限列表是否包含客户查询权限码。</p>
+     *
+     * @return 是否具备客户档案查询权限
+     */
+    private static boolean hasCustomerQueryPermission() {
+        // 超级管理员免检菜单操作权
+        RequestUser actor = RequestUtil.getRequestUser();
+        if (actor != null && Boolean.TRUE.equals(actor.getAdministratorFlag())) {
+            return true;
+        }
+        // 普通用户检查合并权限列表中的客户查询权限码
+        UserPermission permission = RequestUtil.getUserPermission();
+        return permission != null
+                && permission.getPermissionList() != null
+                && permission.getPermissionList().contains(CustomerStatusEnum.PERM_QUERY);
     }
 }

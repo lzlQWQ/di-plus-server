@@ -1,19 +1,32 @@
 package com.diluxue.diplus.boot.module.business.product.item.service.impl;
 
+import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.domain.UserPermission;
+import com.diluxue.diplus.base.common.enumeration.UserTypeEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.config.MvcConfig;
+import com.diluxue.diplus.boot.module.business.customer.constant.CustomerStatusEnum;
+import com.diluxue.diplus.boot.module.business.customer.domain.entity.CustomerArchiveEntity;
+import com.diluxue.diplus.boot.module.business.customer.service.CustomerArchiveService;
+import com.diluxue.diplus.boot.module.business.product.item.audit.ProductItemSnapshotProvider;
+import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemCustomerDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductSkuDao;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemActionDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemCustomerUpdateDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemQueryDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemSizeUpdateDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemBrandEntity;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemCustomerEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemSizeEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductSetPartEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductSkuEntity;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemCustomerVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemSizeVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductSetPartVO;
@@ -56,6 +69,10 @@ class ProductItemAccessTest {
     private final ResolvedDataScope scope = new ResolvedDataScope(ResolvedDataScope.Kind.DEPARTMENTS, 8L, List.of(6L, 9L));
     /** 模拟 SQL 对款号、子款及品牌范围的筛选结果。 */
     private final ProductItemDao dao = mock(ProductItemDao.class);
+    /** 模拟款号客户关系写入层。 */
+    private final ProductItemCustomerDao customerDao = mock(ProductItemCustomerDao.class);
+    /** 模拟跨模块客户服务协同。 */
+    private final CustomerArchiveService customerArchives = mock(CustomerArchiveService.class);
     /** 用于断言被拒绝的请求未执行规格写入。 */
     private final ProductSkuDao skuDao = mock(ProductSkuDao.class);
     /** 模拟独立的产品记录范围。 */
@@ -77,6 +94,8 @@ class ProductItemAccessTest {
     void setUp() {
         // 使用受控的范围和关系查询结果。
         ReflectionTestUtils.setField(service, "baseMapper", dao);
+        ReflectionTestUtils.setField(service, "customerDao", customerDao);
+        ReflectionTestUtils.setField(service, "customerArchives", customerArchives);
         when(resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM)).thenReturn(scope);
         when(fields.canView("productItem", "skus")).thenReturn(true);
         // 构造父款、有效组成关系和同版本的操作。
@@ -249,5 +268,189 @@ class ProductItemAccessTest {
         assertFalse(tree.at("/parts/0").has("childName"));
         assertFalse(tree.at("/skus/0").has("costPrice"));
         assertFalse(tree.at("/sizes/0").has("outPrice"));
+    }
+
+    /** 无客户查询权时拒绝按客户筛选、导出与写入客户关系（含空集合），有查询权才放行。 */
+    @Test
+    void customerQueryGateBlocksFilterExportAndWrite() {
+        UserPermission withoutCustomerQuery = new UserPermission();
+        withoutCustomerQuery.setPermissionList(List.of("product:item:query", "product:item:update"));
+        RequestUtil.setRequestUser(requestUser(8L, false));
+        RequestUtil.setPermissionSource(() -> withoutCustomerQuery);
+        when(fields.canView("productItem", "customers")).thenReturn(true);
+
+        ProductItemQueryDTO query = new ProductItemQueryDTO();
+        query.setCustomerId(101L);
+        BusinessException pageDenied = assertThrows(BusinessException.class, () -> service.queryPage(query));
+        assertEquals(UserErrorCode.NO_PERMISSION, pageDenied.getErrorCode());
+        BusinessException exportDenied = assertThrows(BusinessException.class, () -> service.exportDetails(query));
+        assertEquals(UserErrorCode.NO_PERMISSION, exportDenied.getErrorCode());
+        // 写入空集合清空同样受客户查询权门禁拦截
+        BusinessException writeClearDenied = assertThrows(BusinessException.class,
+                () -> ReflectionTestUtils.invokeMethod(service, "syncCustomers", item, List.of()));
+        assertEquals(UserErrorCode.NO_PERMISSION, writeClearDenied.getErrorCode());
+        ProductItemCustomerUpdateDTO added = new ProductItemCustomerUpdateDTO();
+        added.setCustomerId(101L);
+        added.setPrimaryFlag(true);
+        BusinessException writeAddDenied = assertThrows(BusinessException.class,
+                () -> ReflectionTestUtils.invokeMethod(service, "syncCustomers", item, List.of(added)));
+        assertEquals(UserErrorCode.NO_PERMISSION, writeAddDenied.getErrorCode());
+        verifyNoInteractions(customerDao, customerArchives);
+    }
+
+    /** 嵌套客户行逐列权限与业务守卫：越权夹带不改写、禁止原地改配 customerId、停用客户保留/新增区分。 */
+    @Test
+    void customerNestedFieldPermissionsAndRebindGuards() {
+        UserPermission withCustomerQuery = new UserPermission();
+        withCustomerQuery.setPermissionList(List.of(CustomerStatusEnum.PERM_QUERY));
+        RequestUtil.setRequestUser(requestUser(8L, false));
+        RequestUtil.setPermissionSource(() -> withCustomerQuery);
+
+        // 1. 嵌套行越权夹带：无 customerItemCode 与 primaryFlag 改权时保留原值，不触发明细写入
+        ProductItemCustomerEntity existing = new ProductItemCustomerEntity();
+        existing.setId(50L);
+        existing.setItemId(7L);
+        existing.setCustomerId(101L);
+        existing.setCustomerItemCode("KEEP-CODE");
+        existing.setCustomerItemName("KEEP-NAME");
+        existing.setPrimaryFlag(true);
+        existing.setVersion(2);
+        existing.setDeleted(false);
+        when(dao.readCustomers(7L, false, scope)).thenReturn(List.of(existing));
+        when(dao.readCustomers(7L, true, scope)).thenReturn(List.of());
+        // 已有客户即使已停用，保留未更换时仍放行
+        CustomerArchiveEntity disabledExisting = new CustomerArchiveEntity();
+        disabledExisting.setId(101L);
+        disabledExisting.setStatus(CustomerStatusEnum.DISABLED.getValue());
+        when(customerArchives.lockByIds(any())).thenReturn(List.of(disabledExisting));
+
+        ProductItemCustomerUpdateDTO forged = new ProductItemCustomerUpdateDTO();
+        forged.setId(50L);
+        forged.setVersion(2);
+        forged.setCustomerItemCode("HACKED");
+        forged.setPrimaryFlag(false);
+        Boolean changed = ReflectionTestUtils.invokeMethod(service, "syncCustomers", item, List.of(forged));
+        assertFalse(changed);
+        assertEquals("KEEP-CODE", existing.getCustomerItemCode());
+        verify(dao, never()).updateCustomerRow(any(), eq(scope));
+
+        // 2. 已有关系行禁止原地改配 customerId
+        ProductItemCustomerUpdateDTO rebind = new ProductItemCustomerUpdateDTO();
+        rebind.setId(50L);
+        rebind.setVersion(2);
+        rebind.setCustomerId(202L);
+        BusinessException rebindError = assertThrows(BusinessException.class,
+                () -> ReflectionTestUtils.invokeMethod(service, "syncCustomers", item, List.of(rebind)));
+        assertEquals(UserErrorCode.PARAM_ERROR, rebindError.getErrorCode());
+
+        // 3. 新增行缺少 productItemCustomer.customerId 修改权时拒绝
+        ProductItemCustomerUpdateDTO newWithoutGrant = new ProductItemCustomerUpdateDTO();
+        newWithoutGrant.setCustomerId(202L);
+        newWithoutGrant.setPrimaryFlag(false);
+        BusinessException noCustomerIdEdit = assertThrows(BusinessException.class,
+                () -> ReflectionTestUtils.invokeMethod(service, "syncCustomers", item, List.of(forged, newWithoutGrant)));
+        assertEquals(UserErrorCode.NO_PERMISSION, noCustomerIdEdit.getErrorCode());
+
+        // 4. 新增绑定停用客户拒绝
+        when(fields.canEdit("productItemCustomer", "customerId")).thenReturn(true);
+        CustomerArchiveEntity disabledNew = new CustomerArchiveEntity();
+        disabledNew.setId(202L);
+        disabledNew.setStatus(CustomerStatusEnum.DISABLED.getValue());
+        when(customerArchives.lockByIds(any())).thenReturn(List.of(disabledExisting, disabledNew));
+        BusinessException disabledNewError = assertThrows(BusinessException.class,
+                () -> ReflectionTestUtils.invokeMethod(service, "syncCustomers", item, List.of(forged, newWithoutGrant)));
+        assertEquals(UserErrorCode.PARAM_ERROR, disabledNewError.getErrorCode());
+    }
+
+    /** 客户子资源序列化严格按字段权裁剪，跨资源码名沿用客户档案查看权。 */
+    @Test
+    void customerNestedSerializationRespectsColumnAndCrossResourceGrants() throws IOException {
+        FieldAccess access = MvcConfig.fieldAccess();
+        ObjectMapper mapper = new ObjectMapper().registerModule(access.jacksonModule());
+        UserPermission permission = new UserPermission();
+        permission.setFieldPermissions(List.of(
+                new UserPermission.FieldGrant("productItem", "customers", true, false),
+                new UserPermission.FieldGrant("productItemCustomer", "customerItemCode", true, false),
+                new UserPermission.FieldGrant("customer", "name", true, false)));
+        RequestUtil.setPermissionSource(() -> permission);
+
+        ProductItemVO out = new ProductItemVO();
+        ProductItemCustomerVO row = new ProductItemCustomerVO();
+        row.setId(60L);
+        row.setItemId(7L);
+        row.setCustomerId(101L);
+        row.setCustomerCode("CU001");
+        row.setCustomerName("大客户甲");
+        row.setCustomerItemCode("CUST-K1");
+        row.setCustomerItemName("客户款名");
+        row.setPrimaryFlag(true);
+        row.setVersion(0);
+        out.setCustomers(List.of(row));
+
+        var tree = mapper.readTree(mapper.writeValueAsBytes(out));
+        assertEquals("CUST-K1", tree.at("/customers/0/customerItemCode").asText());
+        assertEquals("大客户甲", tree.at("/customers/0/customerName").asText());
+        assertFalse(tree.at("/customers/0").has("customerId"));
+        assertFalse(tree.at("/customers/0").has("customerCode"));
+        assertFalse(tree.at("/customers/0").has("customerItemName"));
+        assertFalse(tree.at("/customers/0").has("primaryFlag"));
+    }
+
+    /** 快照日志在缺少客户查询权时隐藏 customers 变更项。 */
+    @Test
+    void snapshotProviderMasksCustomersWithoutCustomerQueryPermission() {
+        FieldAccess access = MvcConfig.fieldAccess();
+        ProductItemSnapshotProvider provider = new ProductItemSnapshotProvider(dao, null, resolver, access, new ObjectMapper());
+        // 核对私有门禁逻辑：无客户查询权时返回 false，有客户查询权时返回 true
+        RequestUtil.setRequestUser(requestUser(8L, false));
+        UserPermission deniedPerm = new UserPermission();
+        deniedPerm.setPermissionList(List.of("product:item:query"));
+        RequestUtil.setPermissionSource(() -> deniedPerm);
+        assertFalse(Boolean.TRUE.equals(ReflectionTestUtils.invokeMethod(provider, "hasCustomerQueryPermission")));
+
+        UserPermission grantedPerm = new UserPermission();
+        grantedPerm.setPermissionList(List.of("product:item:query", CustomerStatusEnum.PERM_QUERY));
+        RequestUtil.setPermissionSource(() -> grantedPerm);
+        assertEquals(true, ReflectionTestUtils.invokeMethod(provider, "hasCustomerQueryPermission"));
+        // 核对 RELATIONS 常量已纳入 customers，确保日志展示脱敏为条数摘要
+        @SuppressWarnings("unchecked")
+        Set<String> relations = (Set<String>) ReflectionTestUtils.getField(ProductItemSnapshotProvider.class, "RELATIONS");
+        assertEquals(true, relations != null && relations.contains("customers"));
+        assertEquals(true, access.definition("productItem", "customers") != null);
+    }
+
+    /** 构造测试用请求身份。 */
+    private static RequestUser requestUser(long userId, boolean administrator) {
+        return new RequestUser() {
+            @Override
+            public Long getId() {
+                return userId;
+            }
+
+            @Override
+            public String getUserName() {
+                return "tester";
+            }
+
+            @Override
+            public UserTypeEnum getUserType() {
+                return UserTypeEnum.ADMIN_USER;
+            }
+
+            @Override
+            public String getIp() {
+                return "127.0.0.1";
+            }
+
+            @Override
+            public String getUserAgent() {
+                return "junit";
+            }
+
+            @Override
+            public Boolean getAdministratorFlag() {
+                return administrator;
+            }
+        };
     }
 }

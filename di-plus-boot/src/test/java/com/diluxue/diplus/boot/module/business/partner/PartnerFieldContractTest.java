@@ -21,6 +21,7 @@ import com.diluxue.diplus.base.handler.GlobalExceptionHandler;
 import com.diluxue.diplus.base.module.support.audit.security.AuditContentSanitizer;
 import com.diluxue.diplus.base.module.support.audit.security.AuditSanitizationMode;
 import com.diluxue.diplus.boot.config.MvcConfig;
+import com.diluxue.diplus.boot.module.business.customer.constant.CustomerStatusEnum;
 import com.diluxue.diplus.boot.module.business.partner.account.constant.PartnerAccountEnum;
 import com.diluxue.diplus.boot.module.business.partner.account.domain.dto.PartnerAccountAddDTO;
 import com.diluxue.diplus.boot.module.business.partner.account.domain.dto.PartnerAccountUpdateDTO;
@@ -264,8 +265,10 @@ class PartnerFieldContractTest {
         assertEquals(7, byResource.get(RESOURCE_FACTORY_TYPE).size());
         assertEquals(7, byResource.get(RESOURCE_BANK).size());
         assertEquals(20, byResource.get(RESOURCE_ACCOUNT).size());
-        assertEquals(77, byResource.get(RESOURCE_FACTORY).size());
+        assertEquals(79, byResource.get(RESOURCE_FACTORY).size());
         assertEquals(13, byResource.get(RESOURCE_FACTORY_LINE).size());
+        assertTrue(fieldAccess.definition(RESOURCE_FACTORY, "isGenCustomer").editable());
+        assertFalse(fieldAccess.definition(RESOURCE_FACTORY, "customerId").editable());
         assertEquals(94, byResource.get(RESOURCE_SUPPLIER).size());
         assertEquals(6, byResource.get(RESOURCE_SUPPLIER_PAY_TYPE).size());
         assertEquals(10, byResource.get(RESOURCE_SUPPLIER_ATTACHMENT).size());
@@ -323,7 +326,7 @@ class PartnerFieldContractTest {
         readOnlyFieldsByResource.put(RESOURCE_ACCOUNT,
                 List.of("erpId", "sourceTenantId", "sourceId", "externalSync", "createBy", "createTime", "updateBy", "updateTime"));
         readOnlyFieldsByResource.put(RESOURCE_FACTORY,
-                List.of("archiveType", "sourceTenantId", "sourceId", "createBy", "createTime", "updateBy", "updateTime"));
+                List.of("archiveType", "sourceTenantId", "sourceId", "customerId", "createBy", "createTime", "updateBy", "updateTime"));
         readOnlyFieldsByResource.put(RESOURCE_FACTORY_LINE,
                 List.of("createBy", "createTime", "updateBy", "updateTime"));
         readOnlyFieldsByResource.put(RESOURCE_SUPPLIER,
@@ -418,6 +421,24 @@ class PartnerFieldContractTest {
         assertFalse(factoryNode.has("updateByName"));
         assertFalse(factoryNode.has("categoryIds"));
         assertFalse(factoryNode.has("categoryNames"));
+        assertFalse(factoryNode.has("isGenCustomer"));
+        assertFalse(factoryNode.has("customerId"));
+        assertFalse(factoryNode.has("customerCode"));
+        assertFalse(factoryNode.has("customerName"));
+
+        // 1b. 加工厂 B02 关联客户字段：授予 partnerFactory.isGenCustomer/customerId 与 customer.code/name 后正确序列化
+        RequestUtil.setPermissionSource(() -> permissionOf(List.of(
+                grant(RESOURCE_FACTORY, "isGenCustomer", true, false),
+                grant(RESOURCE_FACTORY, "customerId", true, false),
+                grant(CustomerStatusEnum.RESOURCE_CUSTOMER, "code", true, false),
+                grant(CustomerStatusEnum.RESOURCE_CUSTOMER, "name", true, false)
+        )));
+        JsonNode factoryCustomerNode = mapper.readTree(mapper.writeValueAsString(factory));
+        assertEquals(1, factoryCustomerNode.get("isGenCustomer").asInt());
+        assertTrue(factoryCustomerNode.get("customerId").isTextual());
+        assertEquals(String.valueOf(SNOWFLAKE_ID + 8), factoryCustomerNode.get("customerId").asText());
+        assertEquals("CU2612230001", factoryCustomerNode.get("customerCode").asText());
+        assertEquals("示例客户", factoryCustomerNode.get("customerName").asText());
 
         // 2. 加工厂生产线 VO：校验 BigDecimal 工时/效率字段输出字符串且无权列省略
         RequestUtil.setPermissionSource(() -> permissionOf(List.of(
@@ -929,6 +950,10 @@ class PartnerFieldContractTest {
         vo.setCreateByName("创建人张三");
         vo.setUpdateByName("修改人李四");
         vo.setCreateTime(LocalDateTime.of(2026, 12, 23, 10, 0, 0));
+        vo.setIsGenCustomer(1);
+        vo.setCustomerId(SNOWFLAKE_ID + 8);
+        vo.setCustomerCode("CU2612230001");
+        vo.setCustomerName("示例客户");
         return vo;
     }
 

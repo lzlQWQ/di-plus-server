@@ -346,6 +346,13 @@ public class ProductItemUpdateDTO {
     @jakarta.validation.constraints.Size(max = 200)
     private List<@NotNull ProductItemFactoryUpdateDTO> factories;
 
+    /** 款号客户明细，省略保留，空列表清空。 */
+    @FieldProperty
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Valid
+    @Size(max = 200)
+    private List<@NotNull ProductItemCustomerUpdateDTO> customers;
+
     /** 款号品牌明细。 */
     @FieldProperty
     @AuditField(policy = AuditFieldPolicy.IGNORE)

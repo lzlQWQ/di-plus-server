@@ -45,6 +45,10 @@ public class ProductItemQueryDTO extends PageParam {
     @SerializeAsString
     private Long brandId;
 
+    /** 关联客户。 */
+    @SerializeAsString
+    private Long customerId;
+
     /** 尺码组。 */
     @SerializeAsString
     private Long sizeGroupId;

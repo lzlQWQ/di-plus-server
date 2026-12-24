@@ -58,6 +58,40 @@ public interface PartnerFactoryDao extends BaseMapper<PartnerFactoryEntity> {
                              @Param("updateTime") LocalDateTime updateTime);
 
     /**
+     * 按旧扩展版本号原子更新加工厂客户绑定状态、关联客户 ID 与乐观锁版本号（支持置 NULL 解绑）。
+     *
+     * @param id              加工厂主键 ID
+     * @param isGenCustomer   目标是否生成客户标志（0 否、1 是）
+     * @param customerId      目标关联客户主键 ID，解绑时为 {@code null}
+     * @param expectedVersion 期望旧扩展版本号
+     * @param updateBy        操作人用户主键
+     * @param updateTime      更新时间
+     * @return 实际受影响行数（1 表示更新成功）
+     */
+    int updateCustomerBinding(@Param("id") Long id,
+                              @Param("isGenCustomer") Integer isGenCustomer,
+                              @Param("customerId") Long customerId,
+                              @Param("expectedVersion") Integer expectedVersion,
+                              @Param("updateBy") Long updateBy,
+                              @Param("updateTime") LocalDateTime updateTime);
+
+    /**
+     * 按主键集合无锁预查有效加工厂编码、名称与当前关联客户 ID，供跨模块“先客后厂”统一加锁顺序预探测使用。
+     *
+     * @param ids 目标加工厂主键列表
+     * @return 仅含 {@code id}、{@code code}、{@code name}、{@code customerId} 的只读快照列表
+     */
+    List<PartnerFactoryVO> selectBindingPrecheckByIds(@Param("ids") List<Long> ids);
+
+    /**
+     * 按编码集合无锁预查有效加工厂主键、编码、名称与当前关联客户 ID，供导入改名“先客后厂”统一加锁顺序预探测使用。
+     *
+     * @param codes 目标加工厂编码列表
+     * @return 仅含 {@code id}、{@code code}、{@code name}、{@code customerId} 的只读快照列表
+     */
+    List<PartnerFactoryVO> selectBindingPrecheckByCodes(@Param("codes") List<String> codes);
+
+    /**
      * 按稳定主键顺序锁定指定加工厂的全部加工类型关系行（显式包含已逻辑删除行），
      * 用于加工类型重选或移动时原地恢复软删原键，避免 {@code uk_factory_type} 唯一键冲突。
      *

@@ -9,6 +9,12 @@ import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.config.SwaggerConfig;
 import com.diluxue.diplus.boot.interceptor.AuthInterceptor;
 import com.diluxue.diplus.boot.interceptor.PageSizeInterceptor;
+import com.diluxue.diplus.boot.module.business.customer.domain.dto.CustomerArchiveAddDTO;
+import com.diluxue.diplus.boot.module.business.customer.domain.dto.CustomerArchiveUpdateDTO;
+import com.diluxue.diplus.boot.module.business.customer.domain.vo.CustomerArchiveVO;
+import com.diluxue.diplus.boot.module.business.customer.domain.vo.CustomerExcelVO;
+import com.diluxue.diplus.boot.module.business.customer.domain.vo.CustomerLogVO;
+import com.diluxue.diplus.boot.module.business.customer.domain.vo.CustomerTranslationExcelVO;
 import com.diluxue.diplus.boot.module.business.material.category.domain.dto.MaterialCategoryAddDTO;
 import com.diluxue.diplus.boot.module.business.material.conversion.domain.dto.MaterialConversionAddDTO;
 import com.diluxue.diplus.boot.module.business.material.item.domain.dto.MaterialItemAddDTO;
@@ -68,6 +74,7 @@ import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductIt
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemUpdateDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemBrandVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemColorVO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemCustomerVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemImageVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemSizeVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemVO;
@@ -172,6 +179,7 @@ public class MvcConfig implements WebMvcConfigurer {
                 ProductItemColorVO.class,
                 ProductItemSizeVO.class,
                 ProductItemBrandVO.class,
+                ProductItemCustomerVO.class,
                 ProductItemImageVO.class,
                 ProductSetPartVO.class,
                 ProductSetSkuVO.class,
@@ -212,7 +220,14 @@ public class MvcConfig implements WebMvcConfigurer {
                 PartnerSupplierPayTypeUpdateDTO.class,
                 PartnerSupplierAttachmentVO.class,
                 PartnerSupplierAttachmentAddDTO.class,
-                PartnerSupplierAttachmentUpdateDTO.class
+                PartnerSupplierAttachmentUpdateDTO.class,
+                // 客户档案主视图、新增/编辑输入、普通与多语言受控导出及操作日志视图（6 个受控模型）
+                CustomerArchiveVO.class,
+                CustomerArchiveAddDTO.class,
+                CustomerArchiveUpdateDTO.class,
+                CustomerExcelVO.class,
+                CustomerTranslationExcelVO.class,
+                CustomerLogVO.class
         );
         // 同步绑定静态默认注册表，使静态导出入口与主 JSON 配置复用同一份只读映射。
         FieldAccess.setDefault(access);

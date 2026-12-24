@@ -38,6 +38,7 @@ import com.diluxue.diplus.base.module.support.file.domain.vo.FileDownloadVO;
 import com.diluxue.diplus.base.module.support.file.domain.vo.FileMetadataVO;
 import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
 import com.diluxue.diplus.base.module.support.file.service.FileService;
+import com.diluxue.diplus.boot.module.business.customer.service.CustomerArchiveService;
 import com.diluxue.diplus.boot.module.business.partner.archive.constant.PartnerArchiveEnum;
 import com.diluxue.diplus.boot.module.business.partner.archive.dao.PartnerArchiveCategoryDao;
 import com.diluxue.diplus.boot.module.business.partner.archive.dao.PartnerArchiveDao;
@@ -503,6 +504,7 @@ class PartnerArchiveTest {
         FileController fileController = new FileController();
         ReflectionTestUtils.setField(fileController, "fileService", fileService);
         ReflectionTestUtils.setField(fileController, "partnerArchiveService", service);
+        ReflectionTestUtils.setField(fileController, "customerArchiveService", mock(CustomerArchiveService.class));
 
         assertTrue(fileController.queryUrl("/" + commonKey).getOk());
         MockHttpServletResponse commonDownloadResp = new MockHttpServletResponse();
@@ -761,27 +763,27 @@ class PartnerArchiveTest {
         assertTrue(lockFactoryExtSql.contains("deleted = 0"));
         assertTrue(lockFactoryExtSql.contains("FOR UPDATE"));
 
-        // 2. FileDao.xml 分页排除往来单位私有目录，按 key 读取保持原样，绑定前锁行限定未删除与 FOR UPDATE
+        // 2. FileDao.xml 分页排除往来单位与客户档案私有目录，按 key 读取保持原样，绑定前锁行限定未删除与 FOR UPDATE
         Configuration fileConfig = parseXml("mapper/support/FileDao.xml");
         BoundSql filePageSql = fileConfig.getMappedStatement(FileDao.class.getName() + ".queryPage")
                 .getBoundSql(Map.of("queryDTO", new FileQueryDTO()));
-        assertTrue(filePageSql.getSql().contains("folder_type != 13"));
+        assertTrue(filePageSql.getSql().contains("folder_type NOT IN (13, 14)"));
         BoundSql fileKeySql = fileConfig.getMappedStatement(FileDao.class.getName() + ".getByFileKey")
                 .getBoundSql(Map.of("fileKey", "private/partner/archive/demo.png"));
-        assertFalse(fileKeySql.getSql().contains("folder_type != 13"));
+        assertFalse(fileKeySql.getSql().contains("folder_type NOT IN (13, 14)"));
         String fileLockSql = fileConfig.getMappedStatement(FileDao.class.getName() + ".selectByIdForUpdate")
                 .getBoundSql(Map.of("fileId", FILE_ID)).getSql();
         assertTrue(fileLockSql.contains("file.deleted = 0"));
         assertTrue(fileLockSql.contains("FOR UPDATE"));
 
-        // 3. DataChangeLogDao.xml 隔离 4/5 且 queryByTarget 仅取摘要列
+        // 3. DataChangeLogDao.xml 隔离 4/5/6 且 queryByTarget 仅取摘要列
         Configuration logConfig = parseXml("mapper/support/DataChangeLogDao.xml");
         DataChangeLogQueryDTO logQuery = new DataChangeLogQueryDTO();
         logQuery.setBusinessType(DataChangeLogBusinessTypeEnum.PARTNER_SUPPLIER_VALUE);
         logQuery.setTargetDataId(SUPPLIER_ID);
         String pageSql = logConfig.getMappedStatement(DataChangeLogDao.class.getName() + ".queryPage")
                 .getBoundSql(Map.of("query", logQuery)).getSql();
-        assertTrue(pageSql.contains("business_type NOT IN (4, 5)"));
+        assertTrue(pageSql.contains("business_type NOT IN (4, 5, 6)"));
         String targetSql = logConfig.getMappedStatement(DataChangeLogDao.class.getName() + ".queryByTarget")
                 .getBoundSql(Map.of("query", logQuery)).getSql();
         assertFalse(targetSql.contains("before_data"));

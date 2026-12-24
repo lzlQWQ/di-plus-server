@@ -8,11 +8,13 @@ import com.diluxue.diplus.base.common.permission.FieldResource;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
+import com.diluxue.diplus.boot.module.business.customer.constant.CustomerStatusEnum;
 import com.diluxue.diplus.boot.module.business.partner.archive.constant.PartnerArchiveEnum;
 import com.diluxue.diplus.boot.module.business.partner.archive.domain.bo.PartnerContactBO;
 import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerArchiveService;
 import com.diluxue.diplus.boot.module.business.partner.factory.constant.PartnerFactoryEnum;
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Data;
 
@@ -598,4 +600,33 @@ public class PartnerFactoryVO implements UserService.AuditRow {
     @Schema(description = "更新时间")
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "更新时间", editable = false, order = 77)
     private LocalDateTime updateTime;
+
+    /**
+     * 是否生成客户标志，0 表示否，1 表示是。
+     *
+     * @see PartnerArchiveEnum#FLAG_NO
+     * @see PartnerArchiveEnum#FLAG_YES
+     */
+    @Schema(description = "是否生成客户：0否、1是")
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "是否生成客户", editable = true, order = 78)
+    private Integer isGenCustomer;
+
+    /** 关联客户主键 ID（系统只读；无客户查询权限时省略）。 */
+    @Schema(description = "关联客户 ID")
+    @SerializeAsString
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "关联客户", editable = false, order = 79)
+    private Long customerId;
+
+    /** 关联客户编码（跨资源复用 {@code customer.code} 查看权，服务层另校 {@code customer:archive:query}）。 */
+    @Schema(description = "关联客户编码")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, resource = CustomerStatusEnum.RESOURCE_CUSTOMER, value = "code")
+    private String customerCode;
+
+    /** 关联客户名称（跨资源复用 {@code customer.name} 查看权，服务层另校 {@code customer:archive:query}）。 */
+    @Schema(description = "关联客户名称")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, resource = CustomerStatusEnum.RESOURCE_CUSTOMER, value = "name")
+    private String customerName;
 }

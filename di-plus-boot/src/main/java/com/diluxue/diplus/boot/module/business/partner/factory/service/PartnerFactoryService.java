@@ -81,6 +81,13 @@ public interface PartnerFactoryService extends IService<PartnerFactoryEntity> {
     void moveTypes(PartnerFactoryActionDTO input);
 
     /**
+     * 批量将所选加工厂生成或复用绑定为客户档案（单事务按主键升序锁厂并双向绑定，验 {@code isGenCustomer} 修改权）。
+     *
+     * @param input 仅含 {@code targets} 的批量动作参数
+     */
+    void genCustomer(PartnerFactoryActionDTO input);
+
+    /**
      * 按同一读视图重查当前页，校验提交行集与当前页一致后按请求行序构造导出视图列表。
      *
      * @param exportDTO 包含当前页查询条件、有序行 ID 列表与有序导出列键的导出参数

@@ -29,11 +29,16 @@ import com.diluxue.diplus.base.module.support.excelimport.domain.vo.ExcelImportR
 import com.diluxue.diplus.base.module.support.excelimport.enumeration.ExcelImportStatusEnum;
 import com.diluxue.diplus.base.module.support.file.dao.FileDao;
 import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
+import com.diluxue.diplus.boot.module.business.customer.constant.CustomerStatusEnum;
+import com.diluxue.diplus.boot.module.business.customer.domain.entity.CustomerArchiveEntity;
+import com.diluxue.diplus.boot.module.business.customer.domain.vo.CustomerArchiveVO;
+import com.diluxue.diplus.boot.module.business.customer.service.CustomerArchiveService;
 import com.diluxue.diplus.boot.module.business.partner.archive.constant.PartnerArchiveEnum;
 import com.diluxue.diplus.boot.module.business.partner.archive.dao.PartnerArchiveDao;
 import com.diluxue.diplus.boot.module.business.partner.archive.domain.bo.PartnerContactBO;
 import com.diluxue.diplus.boot.module.business.partner.archive.domain.entity.PartnerArchiveEntity;
 import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerArchiveService;
+import com.diluxue.diplus.boot.module.business.partner.archive.service.impl.PartnerArchiveSnapshotProvider;
 import com.diluxue.diplus.boot.module.business.partner.category.dao.PartnerCategoryDao;
 import com.diluxue.diplus.boot.module.business.partner.category.domain.entity.PartnerCategoryEntity;
 import com.diluxue.diplus.boot.module.business.partner.category.service.PartnerCategoryService;
@@ -83,7 +88,9 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.springframework.core.MethodParameter;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpInputMessage;
 import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter;
@@ -123,7 +130,9 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -216,6 +225,9 @@ class PartnerFactoryTest {
     /** 模拟用户 DAO。 */
     private UserDao userDao;
 
+    /** 模拟客户档案跨模块服务。 */
+    private CustomerArchiveService customerArchiveService;
+
     /** 真实构造的加工厂与生产线字段权限注册表。 */
     private FieldAccess fieldAccess;
 
@@ -278,9 +290,14 @@ class PartnerFactoryTest {
         roleDao = mock(RoleDao.class);
         fileDao = mock(FileDao.class);
         userDao = mock(UserDao.class);
+        customerArchiveService = mock(CustomerArchiveService.class);
+        // Mockito 对装箱 Long 默认返回 0L 而非 null，显式对齐未命中同码同名客户时返回 null 的真实契约
+        when(customerArchiveService.findActiveIdByCodeAndName(anyString(), anyString())).thenReturn(null);
+        when(customerArchiveService.findActiveIdByCodeAndNameCurrentRead(anyString(), anyString())).thenReturn(null);
 
         fieldAccess = new FieldAccess(
                 UserVO.class,
+                CustomerArchiveVO.class,
                 PartnerFactoryVO.class,
                 PartnerFactoryAddDTO.class,
                 PartnerFactoryUpdateDTO.class,
@@ -302,7 +319,9 @@ class PartnerFactoryTest {
                 dictDataDao,
                 roleDao,
                 fileDao,
-                fieldAccess, org.mockito.Mockito.mock(com.diluxue.diplus.boot.module.system.user.service.UserService.class));
+                fieldAccess,
+                customerArchiveService,
+                org.mockito.Mockito.mock(com.diluxue.diplus.boot.module.system.user.service.UserService.class));
         ReflectionTestUtils.setField(factoryService, "baseMapper", partnerFactoryDao);
         ReflectionTestUtils.setField(factoryService, "entityClass", PartnerFactoryEntity.class);
         ReflectionTestUtils.setField(factoryService, "mapperClass", PartnerFactoryDao.class);
@@ -1048,6 +1067,41 @@ class PartnerFactoryTest {
         assertTrue(normalizedQuery.contains("EXISTS ( SELECT 1 FROM partner_factory_type pft WHERE pft.factory_id = a.id AND pft.type_id = ? AND pft.deleted = 0 )"));
         assertTrue(normalizedQuery.contains("EXISTS ( SELECT 1 FROM partner_archive_category pac WHERE pac.archive_id = a.id AND pac.deleted = 0 AND pac.category_id IN"));
         assertTrue(normalizedQuery.contains("f.is_group_schedule = ?"));
+        assertTrue(normalizedQuery.contains("CASE WHEN f.customer_id IS NOT NULL THEN 1 ELSE 0 END AS is_gen_customer"));
+        assertTrue(normalizedQuery.contains("f.customer_id"));
+
+        BoundSql precheckByIdsSql = config.getMappedStatement(PartnerFactoryDao.class.getName() + ".selectBindingPrecheckByIds")
+                .getBoundSql(Map.of("ids", List.of(FACTORY_ID_1, FACTORY_ID_2)));
+        String normalizedPrecheckByIds = normalizeSql(precheckByIdsSql.getSql());
+        assertTrue(normalizedPrecheckByIds.contains("a.archive_type = 2"));
+        assertTrue(normalizedPrecheckByIds.contains("a.deleted = 0"));
+        assertTrue(normalizedPrecheckByIds.contains("f.deleted = 0"));
+        assertTrue(normalizedPrecheckByIds.contains("f.customer_id"));
+        assertFalse(normalizedPrecheckByIds.toUpperCase().contains("FOR UPDATE"));
+
+        BoundSql precheckByCodesSql = config.getMappedStatement(PartnerFactoryDao.class.getName() + ".selectBindingPrecheckByCodes")
+                .getBoundSql(Map.of("codes", List.of("PF001", "PF002")));
+        String normalizedPrecheckByCodes = normalizeSql(precheckByCodesSql.getSql());
+        assertTrue(normalizedPrecheckByCodes.contains("a.archive_type = 2"));
+        assertTrue(normalizedPrecheckByCodes.contains("a.deleted = 0"));
+        assertTrue(normalizedPrecheckByCodes.contains("f.deleted = 0"));
+        assertTrue(normalizedPrecheckByCodes.contains("f.customer_id"));
+        assertFalse(normalizedPrecheckByCodes.toUpperCase().contains("FOR UPDATE"));
+
+        BoundSql updateBindingSql = config.getMappedStatement(PartnerFactoryDao.class.getName() + ".updateCustomerBinding")
+                .getBoundSql(Map.of(
+                        "id", FACTORY_ID_1,
+                        "isGenCustomer", 1,
+                        "customerId", 9001L,
+                        "expectedVersion", 2,
+                        "updateBy", OPERATOR_ID,
+                        "updateTime", java.time.LocalDateTime.now()));
+        String normalizedUpdateBinding = normalizeSql(updateBindingSql.getSql());
+        assertTrue(normalizedUpdateBinding.contains("is_gen_customer = ?"));
+        assertTrue(normalizedUpdateBinding.contains("customer_id = ?"));
+        assertTrue(normalizedUpdateBinding.contains("version = version + 1"));
+        assertTrue(normalizedUpdateBinding.contains("deleted = 0"));
+        assertTrue(normalizedUpdateBinding.contains("AND version = ?"));
 
         BoundSql lockExtSql = config.getMappedStatement(PartnerFactoryDao.class.getName() + ".lockExtension")
                 .getBoundSql(Map.of("id", FACTORY_ID_1));
@@ -1121,6 +1175,11 @@ class PartnerFactoryTest {
         assertNotNull(moveMethod.getAnnotation(RepeatSubmit.class));
         assertArrayEquals(new String[]{"partner:factory:move"}, moveMethod.getAnnotation(SaCheckPermission.class).value());
 
+        Method genCustomerMethod = PartnerFactoryController.class.getMethod("genCustomer", PartnerFactoryActionDTO.class);
+        assertArrayEquals(new String[]{"/gen-customer"}, genCustomerMethod.getAnnotation(PutMapping.class).value());
+        assertNotNull(genCustomerMethod.getAnnotation(RepeatSubmit.class));
+        assertArrayEquals(new String[]{"partner:factory:genCustomer"}, genCustomerMethod.getAnnotation(SaCheckPermission.class).value());
+
         Method queryLinesMethod = PartnerFactoryController.class.getMethod("queryLines", Long.class);
         assertArrayEquals(new String[]{"/{id}/lines"}, queryLinesMethod.getAnnotation(GetMapping.class).value());
         assertArrayEquals(new String[]{"partner:factory:lineQuery"}, queryLinesMethod.getAnnotation(SaCheckPermission.class).value());
@@ -1144,6 +1203,697 @@ class PartnerFactoryTest {
                 "exportExcel", PartnerFactoryExportDTO.class, jakarta.servlet.http.HttpServletResponse.class);
         assertArrayEquals(new String[]{"/exports"}, exportMethod.getAnnotation(PostMapping.class).value());
         assertArrayEquals(new String[]{"partner:factory:export"}, exportMethod.getAnnotation(SaCheckPermission.class).value());
+    }
+
+    /**
+     * 验证 B02 表单新建/编辑勾选生成客户、取消解绑、保持开启改码改名联动同步（禁静默换绑与自动编码锁）及四分支授权矩阵。
+     *
+     * <p>执行流程：步骤一 -> 无 partner:factory:genCustomer 权时新建与编辑切换 isGenCustomer 均被拒绝 ->
+     * 步骤二 -> 有权时新建勾选生成客户触发 bindOrGenerateForFactory 并随扩展写入 customerId ->
+     * 步骤三 -> 编辑开启绑定走带旧版本条件更新 updateCustomerBinding 且校验影响行数；编辑取消绑定调 unbindFromFactory 不删客户 ->
+     * 步骤四 -> 保持开启时仅凭工厂编辑/改名权修改编码或名称优先传 oldCustomerId 同步原客户，自动编码锁错误透传回滚。</p>
+     */
+    @Test
+    void formGenCustomerAuthorizationSyncAutoCodeLockAndUnbindContract() {
+        long customerId = 1933058779095909001L;
+
+        // 1. 新建勾选 isGenCustomer=1 但缺少 partner:factory:genCustomer 权限时直接拒绝
+        setCurrentUser(OPERATOR_ID, false, List.of("partner:factory:create"), List.of(
+                grant("partnerFactory", "name", true, true),
+                grant("partnerFactory", "shortName", true, true),
+                grant("partnerFactory", "email", true, true),
+                grant("partnerFactory", "contactName", true, true),
+                grant("partnerFactory", "contactPhone", true, true),
+                grant("partnerFactory", "address", true, true),
+                grant("partnerFactory", "isGenCustomer", true, true)
+        ));
+        PartnerFactoryAddDTO createDto = buildValidCreateDTO();
+        createDto.setIsGenCustomer(1);
+        BusinessException noCreateGenPerm = assertThrows(BusinessException.class, () -> factoryService.create(createDto));
+        assertEquals(UserErrorCode.NO_PERMISSION.getCode(), noCreateGenPerm.getErrorCode().getCode());
+        verify(customerArchiveService, never()).bindOrGenerateForFactory(anyLong(), anyString(), anyString(), any());
+
+        // 2. 授予 partner:factory:genCustomer + isGenCustomer 改权后，新建自动绑定并持久化 customerId
+        setCurrentUser(OPERATOR_ID, false, List.of("partner:factory:create", "partner:factory:genCustomer"), List.of(
+                grant("partnerFactory", "code", true, true),
+                grant("partnerFactory", "name", true, true),
+                grant("partnerFactory", "shortName", true, true),
+                grant("partnerFactory", "email", true, true),
+                grant("partnerFactory", "contactName", true, true),
+                grant("partnerFactory", "contactPhone", true, true),
+                grant("partnerFactory", "address", true, true),
+                grant("partnerFactory", "isGenCustomer", true, true)
+        ));
+        when(partnerArchiveService.lockIdentityRange(PartnerArchiveEnum.FACTORY)).thenReturn(List.of());
+        when(partnerFactoryTypeService.lockAndValidateTypeIds(any())).thenReturn(List.of());
+        when(partnerArchiveService.create(any(PartnerArchiveEntity.class), any())).thenReturn(FACTORY_ID_1);
+        when(customerArchiveService.bindOrGenerateForFactory(FACTORY_ID_1, "PF_MANUAL_01", "华南洗水厂", null))
+                .thenReturn(customerId);
+        when(partnerFactoryDao.insert(any(PartnerFactoryEntity.class))).thenReturn(1);
+
+        Long createdId = factoryService.create(createDto);
+        assertEquals(FACTORY_ID_1, createdId);
+        ArgumentCaptor<PartnerFactoryEntity> extCaptor = ArgumentCaptor.forClass(PartnerFactoryEntity.class);
+        verify(partnerFactoryDao).insert(extCaptor.capture());
+        assertEquals(1, extCaptor.getValue().getIsGenCustomer());
+        assertEquals(customerId, extCaptor.getValue().getCustomerId());
+
+        // 3. 表单编辑开启 isGenCustomer（0 -> 1）：无 genCustomer 权被拒；有权时走 updateCustomerBinding 验影响行数为 1
+        PartnerArchiveEntity archive = buildArchive(FACTORY_ID_1, "PF001", "华南洗水厂", 1, 2);
+        PartnerFactoryEntity extUnbound = buildExtension(FACTORY_ID_1, 2, 3);
+        extUnbound.setIsGenCustomer(0);
+        extUnbound.setCustomerId(null);
+        when(partnerArchiveService.lock(PartnerArchiveEnum.FACTORY, FACTORY_ID_1, 2)).thenReturn(archive);
+        when(partnerFactoryDao.lockExtension(FACTORY_ID_1)).thenReturn(extUnbound);
+        when(partnerArchiveService.queryCategoryIds(FACTORY_ID_1)).thenReturn(List.of());
+        when(partnerFactoryTypeDao.selectList(any())).thenReturn(List.of());
+
+        setCurrentUser(OPERATOR_ID, false, List.of("partner:factory:update"), List.of(
+                grant("partnerFactory", "isGenCustomer", true, true)
+        ));
+        PartnerFactoryUpdateDTO enableDto = new PartnerFactoryUpdateDTO();
+        enableDto.setId(FACTORY_ID_1);
+        enableDto.setVersion(2);
+        enableDto.setExtensionVersion(3);
+        enableDto.setIsGenCustomer(1);
+        RequestUtil.recordSubmittedProperties(enableDto, Set.of("isGenCustomer"));
+        BusinessException noUpdateGenPerm = assertThrows(BusinessException.class, () -> factoryService.update(enableDto));
+        assertEquals(UserErrorCode.NO_PERMISSION.getCode(), noUpdateGenPerm.getErrorCode().getCode());
+
+        setCurrentUser(OPERATOR_ID, false, List.of("partner:factory:update", "partner:factory:genCustomer"), List.of(
+                grant("partnerFactory", "isGenCustomer", true, true)
+        ));
+        RequestUtil.recordSubmittedProperties(enableDto, Set.of("isGenCustomer"));
+        when(customerArchiveService.bindOrGenerateForFactory(FACTORY_ID_1, "PF001", "华南洗水厂", null))
+                .thenReturn(customerId);
+        when(partnerFactoryDao.updateCustomerBinding(eq(FACTORY_ID_1), eq(1), eq(customerId), eq(3), eq(OPERATOR_ID), any()))
+                .thenReturn(1);
+        factoryService.update(enableDto);
+        verify(partnerFactoryDao).updateCustomerBinding(eq(FACTORY_ID_1), eq(1), eq(customerId), eq(3), eq(OPERATOR_ID), any());
+        // isGenCustomer/customerId 已纳入快照提供器，不应重复调 publishBatchAuditEvent
+        verify(partnerArchiveService, never()).publishBatchAuditEvent(any(), any(), any(), any(), any());
+
+        // 4. 已有绑定且保持开启时，仅凭工厂编辑与改名权改码/改名（无需 genCustomer 权），优先传 oldCustomerId 同步原客户
+        PartnerFactoryEntity extBound = buildExtension(FACTORY_ID_1, 2, 4);
+        extBound.setIsGenCustomer(1);
+        extBound.setCustomerId(customerId);
+        when(partnerFactoryDao.selectBindingPrecheckByIds(List.of(FACTORY_ID_1)))
+                .thenReturn(List.of(buildPrecheckVo(FACTORY_ID_1, "PF001", "华南洗水厂", customerId)));
+        when(partnerFactoryDao.lockExtension(FACTORY_ID_1)).thenReturn(extBound);
+        when(partnerArchiveService.lockIdentityRange(PartnerArchiveEnum.FACTORY)).thenReturn(List.of(archive));
+        setCurrentUser(OPERATOR_ID, false, List.of("partner:factory:update", "partner:factory:rename"), List.of(
+                grant("partnerFactory", "code", true, true),
+                grant("partnerFactory", "name", true, true)
+        ));
+        PartnerFactoryUpdateDTO renameDto = new PartnerFactoryUpdateDTO();
+        renameDto.setId(FACTORY_ID_1);
+        renameDto.setVersion(2);
+        renameDto.setExtensionVersion(4);
+        renameDto.setCode("PF001_NEW");
+        renameDto.setName("华南洗水新厂");
+        RequestUtil.recordSubmittedProperties(renameDto, Set.of("code", "name"));
+        when(customerArchiveService.bindOrGenerateForFactory(FACTORY_ID_1, "PF001_NEW", "华南洗水新厂", customerId))
+                .thenReturn(customerId);
+
+        factoryService.update(renameDto);
+        verify(customerArchiveService).bindOrGenerateForFactory(FACTORY_ID_1, "PF001_NEW", "华南洗水新厂", customerId);
+
+        // 5. 自动编码锁场景：原绑定客户拒绝改码时透传异常回滚
+        when(customerArchiveService.bindOrGenerateForFactory(FACTORY_ID_1, "PF001_LOCKED", "华南洗水厂", customerId))
+                .thenThrow(new BusinessException(UserErrorCode.PARAM_ERROR, "关联客户为系统自动编码，不允许随加工厂修改编码"));
+        PartnerFactoryUpdateDTO autoCodeLockedDto = new PartnerFactoryUpdateDTO();
+        autoCodeLockedDto.setId(FACTORY_ID_1);
+        autoCodeLockedDto.setVersion(2);
+        autoCodeLockedDto.setExtensionVersion(4);
+        autoCodeLockedDto.setCode("PF001_LOCKED");
+        RequestUtil.recordSubmittedProperties(autoCodeLockedDto, Set.of("code"));
+        BusinessException autoCodeEx = assertThrows(BusinessException.class, () -> factoryService.update(autoCodeLockedDto));
+        assertTrue(autoCodeEx.getMessage().contains("自动编码"));
+
+        // 6. 表单取消勾选（1 -> 0）：调 unbindFromFactory 解绑并置空 customer_id
+        setCurrentUser(OPERATOR_ID, false, List.of("partner:factory:update", "partner:factory:genCustomer"), List.of(
+                grant("partnerFactory", "isGenCustomer", true, true)
+        ));
+        PartnerFactoryUpdateDTO disableDto = new PartnerFactoryUpdateDTO();
+        disableDto.setId(FACTORY_ID_1);
+        disableDto.setVersion(2);
+        disableDto.setExtensionVersion(4);
+        disableDto.setIsGenCustomer(0);
+        RequestUtil.recordSubmittedProperties(disableDto, Set.of("isGenCustomer"));
+        when(partnerFactoryDao.updateCustomerBinding(eq(FACTORY_ID_1), eq(0), isNull(), eq(4), eq(OPERATOR_ID), any()))
+                .thenReturn(1);
+        factoryService.update(disableDto);
+        verify(customerArchiveService).unbindFromFactory(FACTORY_ID_1, customerId);
+        verify(partnerFactoryDao).updateCustomerBinding(eq(FACTORY_ID_1), eq(0), isNull(), eq(4), eq(OPERATOR_ID), any());
+    }
+
+    /**
+     * 验证 B02 批量生成客户、导入改名联动同步、无客户查权响应裁剪及快照扩展读取。
+     *
+     * <p>执行流程：步骤一 -> 批量 genCustomer 拒绝无关参数、验 isGenCustomer 改权、按升序锁厂绑定并写审计，唯一键冲突转 ALREADY_EXIST ->
+     * 步骤二 -> Excel 导入改名对已绑定厂同步原客户名称，遇客户已审核拒绝整批回滚 ->
+     * 步骤三 -> 列表/详情具备 customer:archive:query 时批量反查填充码名，缺少查权时不反查且清空关联键与码名 ->
+     * 步骤四 -> 核对 PartnerArchiveSnapshotProvider 补读加工厂 isGenCustomer/customerId 与单独非快照扩展改动的审计补记。</p>
+     */
+    @Test
+    void batchGenCustomerImportSyncCustomerQueryClippingAndSnapshotAuditContract() {
+        long customerId1 = 1933058779095909011L;
+        long customerId2 = 1933058779095909012L;
+
+        // 1. 批量生成客户：禁止携带其他动作字段 & 缺 isGenCustomer 修改权报 30005
+        PartnerFactoryActionDTO invalidParam = buildActionTargets(FACTORY_ID_1, 1, 2);
+        invalidParam.setStatus(1);
+        assertThrows(BusinessException.class, () -> factoryService.genCustomer(invalidParam));
+
+        setCurrentUser(OPERATOR_ID, false, List.of("partner:factory:genCustomer"), List.of(
+                grant("partnerFactory", "isGenCustomer", true, false)
+        ));
+        PartnerFactoryActionDTO batchReq = new PartnerFactoryActionDTO();
+        batchReq.setTargets(List.of(
+                buildActionTargets(FACTORY_ID_2, 1, 2).getTargets().get(0),
+                buildActionTargets(FACTORY_ID_1, 1, 2).getTargets().get(0)
+        ));
+        BusinessException noFieldEdit = assertThrows(BusinessException.class, () -> factoryService.genCustomer(batchReq));
+        assertEquals(UserErrorCode.NO_PERMISSION.getCode(), noFieldEdit.getErrorCode().getCode());
+
+        // 2. 批量生成客户：按主键升序锁厂、逐厂调 bindOrGenerateForFactory、原子更新绑定与投递审计
+        setCurrentUser(OPERATOR_ID, false, List.of("partner:factory:genCustomer"), List.of(
+                grant("partnerFactory", "isGenCustomer", true, true)
+        ));
+        PartnerArchiveEntity a1 = buildArchive(FACTORY_ID_1, "PF001", "工厂一", 1, 1);
+        PartnerArchiveEntity a2 = buildArchive(FACTORY_ID_2, "PF002", "工厂二", 1, 1);
+        PartnerFactoryEntity e1 = buildExtension(FACTORY_ID_1, 2, 2);
+        e1.setIsGenCustomer(0);
+        PartnerFactoryEntity e2 = buildExtension(FACTORY_ID_2, 2, 2);
+        e2.setIsGenCustomer(0);
+        when(partnerArchiveService.lock(PartnerArchiveEnum.FACTORY, FACTORY_ID_1, 1)).thenReturn(a1);
+        when(partnerArchiveService.lock(PartnerArchiveEnum.FACTORY, FACTORY_ID_2, 1)).thenReturn(a2);
+        when(partnerFactoryDao.lockExtension(FACTORY_ID_1)).thenReturn(e1);
+        when(partnerFactoryDao.lockExtension(FACTORY_ID_2)).thenReturn(e2);
+        when(customerArchiveService.bindOrGenerateForFactory(FACTORY_ID_1, "PF001", "工厂一", null)).thenReturn(customerId1);
+        when(customerArchiveService.bindOrGenerateForFactory(FACTORY_ID_2, "PF002", "工厂二", null)).thenReturn(customerId2);
+        when(partnerFactoryDao.updateCustomerBinding(eq(FACTORY_ID_1), eq(1), eq(customerId1), eq(2), eq(OPERATOR_ID), any()))
+                .thenReturn(1);
+        when(partnerFactoryDao.updateCustomerBinding(eq(FACTORY_ID_2), eq(1), eq(customerId2), eq(2), eq(OPERATOR_ID), any()))
+                .thenReturn(1);
+
+        factoryService.genCustomer(batchReq);
+        verify(partnerFactoryDao).updateCustomerBinding(eq(FACTORY_ID_1), eq(1), eq(customerId1), eq(2), eq(OPERATOR_ID), any());
+        verify(partnerFactoryDao).updateCustomerBinding(eq(FACTORY_ID_2), eq(1), eq(customerId2), eq(2), eq(OPERATOR_ID), any());
+        verify(partnerArchiveService, times(2)).publishBatchAuditEvent(
+                eq(PartnerArchiveEnum.FACTORY), anyLong(), any(), eq("加工厂生成客户"), anyList());
+
+        // 唯一键冲突兜底转为 ALREADY_EXIST
+        when(partnerFactoryDao.updateCustomerBinding(eq(FACTORY_ID_1), eq(1), eq(customerId1), eq(2), eq(OPERATOR_ID), any()))
+                .thenThrow(new DuplicateKeyException("uk_active_customer"));
+        BusinessException dupEx = assertThrows(BusinessException.class, () -> factoryService.genCustomer(batchReq));
+        assertEquals(UserErrorCode.ALREADY_EXIST.getCode(), dupEx.getErrorCode().getCode());
+
+        // 3. 导入改名同步：已绑定加工厂导入改名时同事务同步原绑定客户名称，遇客户已审核冲突抛异常整批回滚
+        setCurrentUser(OPERATOR_ID, true, List.of(), List.of());
+        PartnerArchiveEntity importExisting = buildArchive(FACTORY_ID_1, "PF_IMP_1", "旧厂名", 1, 1);
+        PartnerFactoryEntity importExtBound = buildExtension(FACTORY_ID_1, 2, 3);
+        importExtBound.setIsGenCustomer(1);
+        importExtBound.setCustomerId(customerId1);
+        when(partnerFactoryDao.selectBindingPrecheckByCodes(anyList()))
+                .thenReturn(List.of(buildPrecheckVo(FACTORY_ID_1, "PF_IMP_1", "旧厂名", customerId1)));
+        when(partnerArchiveService.lockIdentityRange(PartnerArchiveEnum.FACTORY)).thenReturn(List.of(importExisting));
+        when(partnerArchiveService.lock(PartnerArchiveEnum.FACTORY, FACTORY_ID_1, null)).thenReturn(importExisting);
+        when(partnerFactoryDao.lockExtension(FACTORY_ID_1)).thenReturn(importExtBound);
+        when(partnerFactoryDao.update(any(), any())).thenReturn(1);
+        when(dictDao.selectOne(any())).thenReturn(null);
+        when(customerArchiveService.bindOrGenerateForFactory(FACTORY_ID_1, "PF_IMP_1", "新厂名", customerId1))
+                .thenReturn(customerId1);
+
+        PartnerFactoryImportDTO importRow = buildImportRow(2, "新厂名", "PF_IMP_1", "外发加工").getData();
+        importRow.setShortName("新简称");
+        factoryService.saveImported(List.of(importRow));
+        verify(customerArchiveService).bindOrGenerateForFactory(FACTORY_ID_1, "PF_IMP_1", "新厂名", customerId1);
+
+        when(customerArchiveService.bindOrGenerateForFactory(FACTORY_ID_1, "PF_IMP_1", "审核锁新名", customerId1))
+                .thenThrow(new BusinessException(UserErrorCode.PARAM_ERROR, "客户已业务审核，禁止修改"));
+        PartnerFactoryImportDTO lockedImportRow = buildImportRow(2, "审核锁新名", "PF_IMP_1", "外发加工").getData();
+        lockedImportRow.setShortName("新简称");
+        BusinessException importLockedEx = assertThrows(BusinessException.class,
+                () -> factoryService.saveImported(List.of(lockedImportRow)));
+        assertTrue(importLockedEx.getMessage().contains("审核"));
+
+        // 4. 列表查询客户码名裁剪：有 customer:archive:query 时反查填充；无查权时不反查且清空关联键与码名
+        PartnerFactoryVO pageVoWithPerm = new PartnerFactoryVO();
+        pageVoWithPerm.setId(FACTORY_ID_1);
+        pageVoWithPerm.setIsGenCustomer(1);
+        pageVoWithPerm.setCustomerId(customerId1);
+        CustomerArchiveEntity customerBasic = new CustomerArchiveEntity();
+        customerBasic.setId(customerId1);
+        customerBasic.setCode("CU001");
+        customerBasic.setName("顺德客户一");
+
+        setCurrentUser(OPERATOR_ID, false, List.of("partner:factory:query", CustomerStatusEnum.PERM_QUERY), List.of(
+                grant("partnerFactory", "isGenCustomer", true, false),
+                grant("partnerFactory", "customerId", true, false),
+                grant(CustomerStatusEnum.RESOURCE_CUSTOMER, "code", true, false),
+                grant(CustomerStatusEnum.RESOURCE_CUSTOMER, "name", true, false)
+        ));
+        when(partnerFactoryDao.queryPage(any(Page.class), any(PartnerFactoryQueryDTO.class)))
+                .thenReturn(List.of(pageVoWithPerm));
+        when(customerArchiveService.queryBasicMapByIds(anyCollection()))
+                .thenReturn(Map.of(customerId1, customerBasic));
+
+        PartnerFactoryQueryDTO customerPageQuery = new PartnerFactoryQueryDTO();
+        customerPageQuery.setPageNum(1L);
+        customerPageQuery.setPageSize(10L);
+        PageResult<PartnerFactoryVO> withCustomerQuery = factoryService.queryPage(customerPageQuery);
+        assertEquals(customerId1, withCustomerQuery.getList().get(0).getCustomerId());
+        assertEquals("CU001", withCustomerQuery.getList().get(0).getCustomerCode());
+        assertEquals("顺德客户一", withCustomerQuery.getList().get(0).getCustomerName());
+
+        PartnerFactoryVO pageVoWithoutPerm = new PartnerFactoryVO();
+        pageVoWithoutPerm.setId(FACTORY_ID_1);
+        pageVoWithoutPerm.setIsGenCustomer(1);
+        pageVoWithoutPerm.setCustomerId(customerId1);
+        setCurrentUser(OPERATOR_ID, false, List.of("partner:factory:query"), List.of(
+                grant("partnerFactory", "isGenCustomer", true, false),
+                grant("partnerFactory", "customerId", true, false),
+                grant(CustomerStatusEnum.RESOURCE_CUSTOMER, "code", true, false),
+                grant(CustomerStatusEnum.RESOURCE_CUSTOMER, "name", true, false)
+        ));
+        when(partnerFactoryDao.queryPage(any(Page.class), any(PartnerFactoryQueryDTO.class)))
+                .thenReturn(List.of(pageVoWithoutPerm));
+
+        PageResult<PartnerFactoryVO> withoutCustomerQuery = factoryService.queryPage(customerPageQuery);
+        assertNull(withoutCustomerQuery.getList().get(0).getCustomerId());
+        assertNull(withoutCustomerQuery.getList().get(0).getCustomerCode());
+        assertNull(withoutCustomerQuery.getList().get(0).getCustomerName());
+        verify(customerArchiveService, times(1)).queryBasicMapByIds(anyCollection());
+
+        // 5. PartnerArchiveSnapshotProvider 补读加工厂扩展 isGenCustomer 与 customerId
+        PartnerArchiveSnapshotProvider snapshotProvider =
+                new PartnerArchiveSnapshotProvider(partnerArchiveDao, partnerFactoryDao);
+        when(partnerArchiveDao.selectOne(any())).thenReturn(a1);
+        PartnerFactoryEntity snapExt = new PartnerFactoryEntity();
+        snapExt.setId(FACTORY_ID_1);
+        snapExt.setIsGenCustomer(1);
+        snapExt.setCustomerId(customerId1);
+        when(partnerFactoryDao.selectOne(any())).thenReturn(snapExt);
+
+        Object snapshot = snapshotProvider.snapshot(FACTORY_ID_1);
+        assertNotNull(snapshot);
+        assertEquals(1, ReflectionTestUtils.getField(snapshot, "isGenCustomer"));
+        assertEquals(customerId1, ReflectionTestUtils.getField(snapshot, "customerId"));
+
+        // 6. 仅改非快照扩展字段（主档与客户绑定均无变化）时显式补记单条加工厂变更审计
+        setCurrentUser(OPERATOR_ID, false, List.of("partner:factory:update"), List.of(
+                grant("partnerFactory", "dailyQty", true, true)
+        ));
+        when(partnerArchiveService.lock(PartnerArchiveEnum.FACTORY, FACTORY_ID_1, 1)).thenReturn(a1);
+        when(partnerFactoryDao.lockExtension(FACTORY_ID_1)).thenReturn(e1);
+        when(partnerArchiveService.queryCategoryIds(FACTORY_ID_1)).thenReturn(List.of());
+        when(partnerFactoryTypeDao.selectList(any())).thenReturn(List.of());
+        when(partnerFactoryDao.update(any(), any())).thenReturn(1);
+        PartnerFactoryUpdateDTO extOnlyDto = new PartnerFactoryUpdateDTO();
+        extOnlyDto.setId(FACTORY_ID_1);
+        extOnlyDto.setVersion(1);
+        extOnlyDto.setExtensionVersion(2);
+        extOnlyDto.setDailyQty(500);
+        RequestUtil.recordSubmittedProperties(extOnlyDto, Set.of("dailyQty"));
+        factoryService.update(extOnlyDto);
+        verify(partnerArchiveService).publishBatchAuditEvent(
+                eq(PartnerArchiveEnum.FACTORY), eq(FACTORY_ID_1), any(), eq("修改加工厂档案"), eq(List.of()));
+    }
+
+    /**
+     * 验证加工厂 4 个写入口严格遵守全局锁序（先按主键升序锁 customer_archive，再锁 partner_archive 与 partner_factory）。
+     *
+     * <p>执行流程：步骤一 -> create 勾选生成且预探命中同码同名客户时先 lockByIds 再 lockIdentityRange ->
+     * 步骤二 -> update 改码改名、开启复用与取消解绑均先预查并 lockByIds 再锁加工厂主档与扩展 ->
+     * 步骤三 -> genCustomer 混合已绑与复用两厂且客户 ID 逆序时，先按客户 ID 升序一次性 lockByIds 再按厂 ID 升序锁厂 ->
+     * 步骤四 -> saveImported 批量改名两厂且客户 ID 逆序时，先按客户 ID 升序一次性 lockByIds 再 lockIdentityRange。</p>
+     */
+    @Test
+    void b02LockOrderCustomerBeforeFactoryAcrossAllFourWriteEntries() {
+        long customerSmall = 1933058779095909010L;
+        long customerLarge = 1933058779095909020L;
+        setCurrentUser(OPERATOR_ID, true, List.of(), List.of());
+
+        // 1. create：开启生成客户且预探命中同码同名客户 -> 严格先快照预探并 lockByIds，再 lockIdentityRange，锁后走当前读复核
+        PartnerFactoryAddDTO createDto = buildValidCreateDTO();
+        createDto.setIsGenCustomer(1);
+        when(customerArchiveService.findActiveIdByCodeAndName("PF_MANUAL_01", "华南洗水厂"))
+                .thenReturn(customerSmall);
+        when(customerArchiveService.findActiveIdByCodeAndNameCurrentRead("PF_MANUAL_01", "华南洗水厂"))
+                .thenReturn(customerSmall);
+        when(partnerArchiveService.lockIdentityRange(PartnerArchiveEnum.FACTORY)).thenReturn(List.of());
+        when(partnerFactoryTypeService.lockAndValidateTypeIds(any())).thenReturn(List.of());
+        when(partnerArchiveService.create(any(PartnerArchiveEntity.class), any())).thenReturn(FACTORY_ID_1);
+        when(customerArchiveService.bindOrGenerateForFactory(FACTORY_ID_1, "PF_MANUAL_01", "华南洗水厂", null))
+                .thenReturn(customerSmall);
+        when(partnerFactoryDao.insert(any(PartnerFactoryEntity.class))).thenReturn(1);
+
+        factoryService.create(createDto);
+        InOrder createOrder = inOrder(customerArchiveService, partnerArchiveService);
+        createOrder.verify(customerArchiveService).findActiveIdByCodeAndName("PF_MANUAL_01", "华南洗水厂");
+        createOrder.verify(customerArchiveService).lockByIds(List.of(customerSmall));
+        createOrder.verify(partnerArchiveService).lockIdentityRange(PartnerArchiveEnum.FACTORY);
+        createOrder.verify(customerArchiveService).findActiveIdByCodeAndNameCurrentRead("PF_MANUAL_01", "华南洗水厂");
+        createOrder.verify(customerArchiveService).bindOrGenerateForFactory(FACTORY_ID_1, "PF_MANUAL_01", "华南洗水厂", null);
+
+        // 2. update（开启复用预探命中客户）：先预查 -> lockByIds -> 再锁加工厂主档与扩展 -> 锁后当前读复核
+        PartnerArchiveEntity updArchive = buildArchive(FACTORY_ID_1, "PF_UPD_1", "更新厂一", 1, 2);
+        PartnerFactoryEntity updExt = buildExtension(FACTORY_ID_1, 2, 3);
+        when(partnerFactoryDao.selectBindingPrecheckByIds(List.of(FACTORY_ID_1)))
+                .thenReturn(List.of(buildPrecheckVo(FACTORY_ID_1, "PF_UPD_1", "更新厂一", null)));
+        when(customerArchiveService.findActiveIdByCodeAndName("PF_UPD_1", "更新厂一"))
+                .thenReturn(customerLarge);
+        when(customerArchiveService.findActiveIdByCodeAndNameCurrentRead("PF_UPD_1", "更新厂一"))
+                .thenReturn(customerLarge);
+        when(partnerArchiveService.lock(PartnerArchiveEnum.FACTORY, FACTORY_ID_1, 2)).thenReturn(updArchive);
+        when(partnerFactoryDao.lockExtension(FACTORY_ID_1)).thenReturn(updExt);
+        when(partnerArchiveService.queryCategoryIds(FACTORY_ID_1)).thenReturn(List.of());
+        when(partnerFactoryTypeDao.selectList(any())).thenReturn(List.of());
+        when(customerArchiveService.bindOrGenerateForFactory(FACTORY_ID_1, "PF_UPD_1", "更新厂一", null))
+                .thenReturn(customerLarge);
+        when(partnerFactoryDao.updateCustomerBinding(eq(FACTORY_ID_1), eq(1), eq(customerLarge), eq(3), eq(OPERATOR_ID), any()))
+                .thenReturn(1);
+
+        PartnerFactoryUpdateDTO updateDto = new PartnerFactoryUpdateDTO();
+        updateDto.setId(FACTORY_ID_1);
+        updateDto.setVersion(2);
+        updateDto.setExtensionVersion(3);
+        updateDto.setIsGenCustomer(1);
+        RequestUtil.recordSubmittedProperties(updateDto, Set.of("isGenCustomer"));
+        factoryService.update(updateDto);
+
+        InOrder updateOrder = inOrder(partnerFactoryDao, customerArchiveService, partnerArchiveService);
+        updateOrder.verify(partnerFactoryDao).selectBindingPrecheckByIds(List.of(FACTORY_ID_1));
+        updateOrder.verify(customerArchiveService).lockByIds(List.of(customerLarge));
+        updateOrder.verify(partnerArchiveService).lock(PartnerArchiveEnum.FACTORY, FACTORY_ID_1, 2);
+        updateOrder.verify(partnerFactoryDao).lockExtension(FACTORY_ID_1);
+        updateOrder.verify(customerArchiveService).findActiveIdByCodeAndNameCurrentRead("PF_UPD_1", "更新厂一");
+
+        // 3. genCustomer（两厂逆序客户 ID：厂1预探命中 customerLarge，厂2已绑 customerSmall）：
+        // 必须一次性按客户 ID 升序 lockByIds([customerSmall, customerLarge])，再按厂 ID 升序锁两厂并走当前读复核
+        PartnerArchiveEntity a1 = buildArchive(FACTORY_ID_1, "PF_GEN_1", "生成厂一", 1, 1);
+        PartnerArchiveEntity a2 = buildArchive(FACTORY_ID_2, "PF_GEN_2", "生成厂二", 1, 1);
+        PartnerFactoryEntity e1 = buildExtension(FACTORY_ID_1, 2, 2);
+        PartnerFactoryEntity e2 = buildExtension(FACTORY_ID_2, 2, 2);
+        e2.setIsGenCustomer(1);
+        e2.setCustomerId(customerSmall);
+        when(partnerFactoryDao.selectBindingPrecheckByIds(List.of(FACTORY_ID_1, FACTORY_ID_2))).thenReturn(List.of(
+                buildPrecheckVo(FACTORY_ID_1, "PF_GEN_1", "生成厂一", null),
+                buildPrecheckVo(FACTORY_ID_2, "PF_GEN_2", "生成厂二", customerSmall)
+        ));
+        when(customerArchiveService.findActiveIdByCodeAndName("PF_GEN_1", "生成厂一")).thenReturn(customerLarge);
+        when(customerArchiveService.findActiveIdByCodeAndNameCurrentRead("PF_GEN_1", "生成厂一")).thenReturn(customerLarge);
+        when(partnerArchiveService.lock(PartnerArchiveEnum.FACTORY, FACTORY_ID_1, 1)).thenReturn(a1);
+        when(partnerArchiveService.lock(PartnerArchiveEnum.FACTORY, FACTORY_ID_2, 1)).thenReturn(a2);
+        when(partnerFactoryDao.lockExtension(FACTORY_ID_1)).thenReturn(e1);
+        when(partnerFactoryDao.lockExtension(FACTORY_ID_2)).thenReturn(e2);
+        when(customerArchiveService.bindOrGenerateForFactory(FACTORY_ID_1, "PF_GEN_1", "生成厂一", null))
+                .thenReturn(customerLarge);
+        when(customerArchiveService.bindOrGenerateForFactory(FACTORY_ID_2, "PF_GEN_2", "生成厂二", customerSmall))
+                .thenReturn(customerSmall);
+        when(partnerFactoryDao.updateCustomerBinding(eq(FACTORY_ID_1), eq(1), eq(customerLarge), eq(2), eq(OPERATOR_ID), any()))
+                .thenReturn(1);
+
+        PartnerFactoryActionDTO genReq = new PartnerFactoryActionDTO();
+        genReq.setTargets(List.of(
+                buildActionTargets(FACTORY_ID_2, 1, 2).getTargets().get(0),
+                buildActionTargets(FACTORY_ID_1, 1, 2).getTargets().get(0)
+        ));
+        factoryService.genCustomer(genReq);
+
+        InOrder genOrder = inOrder(partnerFactoryDao, customerArchiveService, partnerArchiveService);
+        genOrder.verify(partnerFactoryDao).selectBindingPrecheckByIds(List.of(FACTORY_ID_1, FACTORY_ID_2));
+        genOrder.verify(customerArchiveService).lockByIds(List.of(customerSmall, customerLarge));
+        genOrder.verify(partnerArchiveService).lock(PartnerArchiveEnum.FACTORY, FACTORY_ID_1, 1);
+        genOrder.verify(partnerFactoryDao).lockExtension(FACTORY_ID_1);
+        genOrder.verify(customerArchiveService).findActiveIdByCodeAndNameCurrentRead("PF_GEN_1", "生成厂一");
+        genOrder.verify(partnerArchiveService).lock(PartnerArchiveEnum.FACTORY, FACTORY_ID_2, 1);
+        genOrder.verify(partnerFactoryDao).lockExtension(FACTORY_ID_2);
+
+        // 4. saveImported（两厂批量导入改名且客户 ID 逆序：厂1绑 customerLarge，厂2绑 customerSmall）：
+        // 必须先按客户 ID 升序一次性 lockByIds([customerSmall, customerLarge])，再 lockIdentityRange
+        PartnerArchiveEntity imp1 = buildArchive(FACTORY_ID_1, "PF_IMP_A", "导入旧厂一", 1, 1);
+        PartnerArchiveEntity imp2 = buildArchive(FACTORY_ID_2, "PF_IMP_B", "导入旧厂二", 1, 1);
+        PartnerFactoryEntity impExt1 = buildExtension(FACTORY_ID_1, 2, 1);
+        impExt1.setIsGenCustomer(1);
+        impExt1.setCustomerId(customerLarge);
+        PartnerFactoryEntity impExt2 = buildExtension(FACTORY_ID_2, 2, 1);
+        impExt2.setIsGenCustomer(1);
+        impExt2.setCustomerId(customerSmall);
+        when(partnerFactoryDao.selectBindingPrecheckByCodes(List.of("PF_IMP_A", "PF_IMP_B"))).thenReturn(List.of(
+                buildPrecheckVo(FACTORY_ID_1, "PF_IMP_A", "导入旧厂一", customerLarge),
+                buildPrecheckVo(FACTORY_ID_2, "PF_IMP_B", "导入旧厂二", customerSmall)
+        ));
+        when(partnerArchiveService.lockIdentityRange(PartnerArchiveEnum.FACTORY)).thenReturn(List.of(imp1, imp2));
+        when(partnerArchiveService.lock(PartnerArchiveEnum.FACTORY, FACTORY_ID_1, null)).thenReturn(imp1);
+        when(partnerArchiveService.lock(PartnerArchiveEnum.FACTORY, FACTORY_ID_2, null)).thenReturn(imp2);
+        when(partnerFactoryDao.lockExtension(FACTORY_ID_1)).thenReturn(impExt1);
+        when(partnerFactoryDao.lockExtension(FACTORY_ID_2)).thenReturn(impExt2);
+        when(partnerFactoryDao.update(any(), any())).thenReturn(1);
+        when(dictDao.selectOne(any())).thenReturn(null);
+        when(customerArchiveService.bindOrGenerateForFactory(FACTORY_ID_1, "PF_IMP_A", "导入新厂一", customerLarge))
+                .thenReturn(customerLarge);
+        when(customerArchiveService.bindOrGenerateForFactory(FACTORY_ID_2, "PF_IMP_B", "导入新厂二", customerSmall))
+                .thenReturn(customerSmall);
+
+        PartnerFactoryImportDTO row1 = buildImportRow(2, "导入新厂一", "PF_IMP_A", "外发加工").getData();
+        PartnerFactoryImportDTO row2 = buildImportRow(3, "导入新厂二", "PF_IMP_B", "外发加工").getData();
+        factoryService.saveImported(List.of(row1, row2));
+
+        InOrder importOrder = inOrder(partnerFactoryDao, customerArchiveService, partnerArchiveService);
+        importOrder.verify(partnerFactoryDao).selectBindingPrecheckByCodes(List.of("PF_IMP_A", "PF_IMP_B"));
+        importOrder.verify(customerArchiveService).lockByIds(List.of(customerSmall, customerLarge));
+        importOrder.verify(partnerArchiveService).lockIdentityRange(PartnerArchiveEnum.FACTORY);
+        importOrder.verify(customerArchiveService).bindOrGenerateForFactory(FACTORY_ID_1, "PF_IMP_A", "导入新厂一", customerLarge);
+        importOrder.verify(customerArchiveService).bindOrGenerateForFactory(FACTORY_ID_2, "PF_IMP_B", "导入新厂二", customerSmall);
+    }
+
+    /**
+     * 验证 4 个写入口锁加工厂后若发现真实绑定客户或候选复用客户不在预锁集合内，严禁回头锁客户，立即抛 30038 回滚重试。
+     *
+     * <p>执行流程：步骤一 -> create 预探无客户、锁厂后并发出现同码同名客户时抛 AUTHORIZATION_CONFLICT 且不调 bind ->
+     * 步骤二 -> update 锁厂后真实 customerId 漂移（改名与取消解绑）及开启绑定并发冒出新客户时均抛 30038 ->
+     * 步骤三 -> genCustomer 锁厂后真实 customerId 不在已锁集合时抛 30038 且不调 bind ->
+     * 步骤四 -> saveImported 锁厂后改名厂真实 customerId 不在已锁集合时抛 30038 整批中止且不回头锁客户。</p>
+     */
+    @Test
+    void b02DriftAfterFactoryLockRejectsWithConflictWithoutReLockingCustomer() {
+        long preCustomerId = 1933058779095909031L;
+        long driftedCustomerId = 1933058779095909032L;
+        setCurrentUser(OPERATOR_ID, true, List.of(), List.of());
+
+        // 1. create 漂移：锁前快照读无同码同名客户，锁厂后走当前读（穿透 RR ReadView）检出未锁客户 driftedCustomerId -> 抛 30038 且不锁不绑
+        PartnerFactoryAddDTO createDto = buildValidCreateDTO();
+        createDto.setIsGenCustomer(1);
+        when(customerArchiveService.findActiveIdByCodeAndName("PF_MANUAL_01", "华南洗水厂"))
+                .thenReturn(null);
+        when(customerArchiveService.findActiveIdByCodeAndNameCurrentRead("PF_MANUAL_01", "华南洗水厂"))
+                .thenReturn(driftedCustomerId);
+        when(partnerArchiveService.lockIdentityRange(PartnerArchiveEnum.FACTORY)).thenReturn(List.of());
+        when(partnerFactoryTypeService.lockAndValidateTypeIds(any())).thenReturn(List.of());
+        when(partnerArchiveService.create(any(PartnerArchiveEntity.class), any())).thenReturn(FACTORY_ID_1);
+
+        BusinessException createDriftEx = assertThrows(BusinessException.class, () -> factoryService.create(createDto));
+        assertEquals(UserErrorCode.AUTHORIZATION_CONFLICT.getCode(), createDriftEx.getErrorCode().getCode());
+        verify(customerArchiveService, times(1)).findActiveIdByCodeAndName("PF_MANUAL_01", "华南洗水厂");
+        verify(customerArchiveService, times(1)).findActiveIdByCodeAndNameCurrentRead("PF_MANUAL_01", "华南洗水厂");
+        verify(customerArchiveService, never()).lockByIds(anyCollection());
+        verify(customerArchiveService, never()).bindOrGenerateForFactory(anyLong(), anyString(), anyString(), any());
+
+        // 2. update 漂移（已绑 customerId 由 preCustomerId 漂移为 driftedCustomerId）：改名与解绑均拒并防回头锁
+        PartnerArchiveEntity archive = buildArchive(FACTORY_ID_1, "PF_DRIFT_1", "漂移厂一", 1, 2);
+        PartnerFactoryEntity driftedExt = buildExtension(FACTORY_ID_1, 2, 3);
+        driftedExt.setIsGenCustomer(1);
+        driftedExt.setCustomerId(driftedCustomerId);
+        when(partnerFactoryDao.selectBindingPrecheckByIds(List.of(FACTORY_ID_1)))
+                .thenReturn(List.of(buildPrecheckVo(FACTORY_ID_1, "PF_DRIFT_1", "漂移厂一", preCustomerId)));
+        when(partnerArchiveService.lock(PartnerArchiveEnum.FACTORY, FACTORY_ID_1, 2)).thenReturn(archive);
+        when(partnerFactoryDao.lockExtension(FACTORY_ID_1)).thenReturn(driftedExt);
+        when(partnerArchiveService.queryCategoryIds(FACTORY_ID_1)).thenReturn(List.of());
+        when(partnerFactoryTypeDao.selectList(any())).thenReturn(List.of());
+
+        PartnerFactoryUpdateDTO renameDriftDto = new PartnerFactoryUpdateDTO();
+        renameDriftDto.setId(FACTORY_ID_1);
+        renameDriftDto.setVersion(2);
+        renameDriftDto.setExtensionVersion(3);
+        renameDriftDto.setName("漂移新厂名");
+        RequestUtil.recordSubmittedProperties(renameDriftDto, Set.of("name"));
+        BusinessException updateRenameDriftEx = assertThrows(BusinessException.class,
+                () -> factoryService.update(renameDriftDto));
+        assertEquals(UserErrorCode.AUTHORIZATION_CONFLICT.getCode(), updateRenameDriftEx.getErrorCode().getCode());
+
+        PartnerFactoryUpdateDTO unbindDriftDto = new PartnerFactoryUpdateDTO();
+        unbindDriftDto.setId(FACTORY_ID_1);
+        unbindDriftDto.setVersion(2);
+        unbindDriftDto.setExtensionVersion(3);
+        unbindDriftDto.setIsGenCustomer(0);
+        RequestUtil.recordSubmittedProperties(unbindDriftDto, Set.of("isGenCustomer"));
+        BusinessException updateUnbindDriftEx = assertThrows(BusinessException.class,
+                () -> factoryService.update(unbindDriftDto));
+        assertEquals(UserErrorCode.AUTHORIZATION_CONFLICT.getCode(), updateUnbindDriftEx.getErrorCode().getCode());
+        verify(customerArchiveService, never()).unbindFromFactory(anyLong(), anyLong());
+        verify(customerArchiveService, never()).lockByIds(List.of(driftedCustomerId));
+
+        // 2b. update 未绑转绑：锁厂后当前读检出并发新客户，或当前读 FOR SHARE NOWAIT 遇行锁竞争直抛 30038 -> 均立即终止且不调 bind
+        PartnerFactoryEntity unboundExt = buildExtension(FACTORY_ID_1, 2, 3);
+        when(partnerFactoryDao.selectBindingPrecheckByIds(List.of(FACTORY_ID_1)))
+                .thenReturn(List.of(buildPrecheckVo(FACTORY_ID_1, "PF_DRIFT_1", "漂移厂一", null)));
+        when(partnerFactoryDao.lockExtension(FACTORY_ID_1)).thenReturn(unboundExt);
+        when(customerArchiveService.findActiveIdByCodeAndName("PF_DRIFT_1", "漂移厂一")).thenReturn(null);
+        when(customerArchiveService.findActiveIdByCodeAndNameCurrentRead("PF_DRIFT_1", "漂移厂一"))
+                .thenReturn(driftedCustomerId);
+        PartnerFactoryUpdateDTO enableDriftDto = new PartnerFactoryUpdateDTO();
+        enableDriftDto.setId(FACTORY_ID_1);
+        enableDriftDto.setVersion(2);
+        enableDriftDto.setExtensionVersion(3);
+        enableDriftDto.setIsGenCustomer(1);
+        RequestUtil.recordSubmittedProperties(enableDriftDto, Set.of("isGenCustomer"));
+        BusinessException updateEnableDriftEx = assertThrows(BusinessException.class,
+                () -> factoryService.update(enableDriftDto));
+        assertEquals(UserErrorCode.AUTHORIZATION_CONFLICT.getCode(), updateEnableDriftEx.getErrorCode().getCode());
+
+        when(customerArchiveService.findActiveIdByCodeAndNameCurrentRead("PF_DRIFT_1", "漂移厂一"))
+                .thenThrow(new BusinessException(UserErrorCode.AUTHORIZATION_CONFLICT, "关联客户正被并发修改，请刷新后重试"));
+        BusinessException updateNowaitLockEx = assertThrows(BusinessException.class,
+                () -> factoryService.update(enableDriftDto));
+        assertEquals(UserErrorCode.AUTHORIZATION_CONFLICT.getCode(), updateNowaitLockEx.getErrorCode().getCode());
+        verify(customerArchiveService, never()).bindOrGenerateForFactory(anyLong(), anyString(), anyString(), any());
+
+        // 3. genCustomer 漂移：
+        // 3a. 预探未绑定，锁厂后真实已绑定 driftedCustomerId -> 立即抛 30038
+        when(partnerFactoryDao.lockExtension(FACTORY_ID_1)).thenReturn(driftedExt);
+        when(partnerFactoryDao.selectBindingPrecheckByIds(List.of(FACTORY_ID_1)))
+                .thenReturn(List.of(buildPrecheckVo(FACTORY_ID_1, "PF_DRIFT_1", "漂移厂一", null)));
+        when(customerArchiveService.findActiveIdByCodeAndName("PF_DRIFT_1", "漂移厂一")).thenReturn(null);
+        PartnerFactoryActionDTO genReq = buildActionTargets(FACTORY_ID_1, 2, 3);
+        BusinessException genDriftEx = assertThrows(BusinessException.class, () -> factoryService.genCustomer(genReq));
+        assertEquals(UserErrorCode.AUTHORIZATION_CONFLICT.getCode(), genDriftEx.getErrorCode().getCode());
+        // 3b. 未绑厂锁厂后当前读检出并发新客户 driftedCustomerId -> 立即抛 30038 且不调 bind
+        when(partnerFactoryDao.lockExtension(FACTORY_ID_1)).thenReturn(unboundExt);
+        doReturn(driftedCustomerId).when(customerArchiveService)
+                .findActiveIdByCodeAndNameCurrentRead("PF_DRIFT_1", "漂移厂一");
+        BusinessException genCurrentReadDriftEx = assertThrows(BusinessException.class, () -> factoryService.genCustomer(genReq));
+        assertEquals(UserErrorCode.AUTHORIZATION_CONFLICT.getCode(), genCurrentReadDriftEx.getErrorCode().getCode());
+        verify(customerArchiveService, never()).bindOrGenerateForFactory(anyLong(), anyString(), anyString(), any());
+
+        // 4. saveImported 漂移：预探无绑定未锁客户，锁厂后真实已绑定 driftedCustomerId -> 立即抛 30038 整批回滚且不回头锁
+        when(partnerFactoryDao.selectBindingPrecheckByCodes(List.of("PF_DRIFT_1")))
+                .thenReturn(List.of(buildPrecheckVo(FACTORY_ID_1, "PF_DRIFT_1", "漂移厂一", null)));
+        when(partnerArchiveService.lockIdentityRange(PartnerArchiveEnum.FACTORY)).thenReturn(List.of(archive));
+        when(partnerArchiveService.lock(PartnerArchiveEnum.FACTORY, FACTORY_ID_1, null)).thenReturn(archive);
+        when(partnerFactoryDao.lockExtension(FACTORY_ID_1)).thenReturn(driftedExt);
+        when(dictDao.selectOne(any())).thenReturn(null);
+
+        PartnerFactoryImportDTO driftImportRow = buildImportRow(2, "导入漂移新厂名", "PF_DRIFT_1", "外发加工").getData();
+        BusinessException importDriftEx = assertThrows(BusinessException.class,
+                () -> factoryService.saveImported(List.of(driftImportRow)));
+        assertEquals(UserErrorCode.AUTHORIZATION_CONFLICT.getCode(), importDriftEx.getErrorCode().getCode());
+        verify(customerArchiveService, never()).bindOrGenerateForFactory(anyLong(), anyString(), anyString(), any());
+        verify(customerArchiveService, never()).lockByIds(List.of(driftedCustomerId));
+    }
+
+    /**
+     * 验证加工厂全链路以 {@code partner_factory.customer_id} 为单一事实源派生并判定绑定状态，不信任失配的 {@code isGenCustomer}。
+     *
+     * <p>执行流程：步骤一 -> 构造故意失配扩展行（isGenCustomer=0 但 customerId=C1） ->
+     * 步骤二 -> 验证 queryDetail 与 PartnerArchiveSnapshotProvider 均派生返回 isGenCustomer=1 ->
+     * 步骤三 -> 验证 saveImported 导入改名仍按 customerId 非空触发客户名称同步 ->
+     * 步骤四 -> 验证表单编辑传 isGenCustomer=0 触发 unbindFromFactory 并原子同步置 is_gen_customer=0、customer_id=null。</p>
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void b02SingleSourceOfTruthDerivesIsGenCustomerFromCustomerId() {
+        long customerId = 1933058779095909041L;
+        setCurrentUser(OPERATOR_ID, true, List.of(), List.of());
+
+        PartnerArchiveEntity archive = buildArchive(FACTORY_ID_1, "PF_SOT_1", "事实源厂", 1, 2);
+        PartnerFactoryEntity mismatchedExt = buildExtension(FACTORY_ID_1, 2, 3);
+        mismatchedExt.setIsGenCustomer(0);
+        mismatchedExt.setCustomerId(customerId);
+
+        // 1. queryDetail 派生 isGenCustomer = 1
+        LambdaQueryChainWrapper<PartnerArchiveEntity> archiveQuery = mock(LambdaQueryChainWrapper.class);
+        when(partnerArchiveService.lambdaQuery()).thenReturn(archiveQuery);
+        when(archiveQuery.eq(any(SFunction.class), any())).thenReturn(archiveQuery);
+        when(archiveQuery.one()).thenReturn(archive);
+        when(partnerFactoryDao.selectOne(any())).thenReturn(mismatchedExt);
+        when(partnerFactoryDao.selectOne(any(), anyBoolean())).thenReturn(mismatchedExt);
+        when(partnerFactoryTypeDao.selectList(any())).thenReturn(List.of());
+        when(partnerArchiveService.queryCategoryIdMap(List.of(FACTORY_ID_1))).thenReturn(Map.of());
+        CustomerArchiveEntity customerBasic = new CustomerArchiveEntity();
+        customerBasic.setId(customerId);
+        customerBasic.setCode("CU_SOT_1");
+        customerBasic.setName("事实源客户");
+        when(customerArchiveService.queryBasicMapByIds(anyCollection())).thenReturn(Map.of(customerId, customerBasic));
+
+        PartnerFactoryVO detailVo = factoryService.queryDetail(FACTORY_ID_1);
+        assertEquals(1, detailVo.getIsGenCustomer());
+        assertEquals(customerId, detailVo.getCustomerId());
+        assertEquals("CU_SOT_1", detailVo.getCustomerCode());
+
+        // 2. PartnerArchiveSnapshotProvider 同样按 customerId 非空派生 isGenCustomer = 1
+        PartnerArchiveSnapshotProvider snapshotProvider =
+                new PartnerArchiveSnapshotProvider(partnerArchiveDao, partnerFactoryDao);
+        when(partnerArchiveDao.selectOne(any())).thenReturn(archive);
+        Object snapshot = snapshotProvider.snapshot(FACTORY_ID_1);
+        assertNotNull(snapshot);
+        assertEquals(1, ReflectionTestUtils.getField(snapshot, "isGenCustomer"));
+        assertEquals(customerId, ReflectionTestUtils.getField(snapshot, "customerId"));
+
+        // 3. saveImported 改名不受脏 isGenCustomer=0 影响，按 customerId != null 同步原客户名称
+        when(partnerFactoryDao.selectBindingPrecheckByCodes(List.of("PF_SOT_1")))
+                .thenReturn(List.of(buildPrecheckVo(FACTORY_ID_1, "PF_SOT_1", "事实源厂", customerId)));
+        when(partnerArchiveService.lockIdentityRange(PartnerArchiveEnum.FACTORY)).thenReturn(List.of(archive));
+        when(partnerArchiveService.lock(PartnerArchiveEnum.FACTORY, FACTORY_ID_1, null)).thenReturn(archive);
+        when(partnerFactoryDao.lockExtension(FACTORY_ID_1)).thenReturn(mismatchedExt);
+        when(partnerFactoryDao.update(any(), any())).thenReturn(1);
+        when(dictDao.selectOne(any())).thenReturn(null);
+        when(customerArchiveService.bindOrGenerateForFactory(FACTORY_ID_1, "PF_SOT_1", "事实源新厂", customerId))
+                .thenReturn(customerId);
+
+        PartnerFactoryImportDTO importRow = buildImportRow(2, "事实源新厂", "PF_SOT_1", "外发加工").getData();
+        factoryService.saveImported(List.of(importRow));
+        verify(customerArchiveService).bindOrGenerateForFactory(FACTORY_ID_1, "PF_SOT_1", "事实源新厂", customerId);
+
+        // 4. update 传 isGenCustomer=0 按 customerId 判定当前为已绑定（1 -> 0），执行解绑并同步清空 customer_id
+        when(partnerFactoryDao.selectBindingPrecheckByIds(List.of(FACTORY_ID_1)))
+                .thenReturn(List.of(buildPrecheckVo(FACTORY_ID_1, "PF_SOT_1", "事实源厂", customerId)));
+        when(partnerArchiveService.lock(PartnerArchiveEnum.FACTORY, FACTORY_ID_1, 2)).thenReturn(archive);
+        when(partnerFactoryDao.lockExtension(FACTORY_ID_1)).thenReturn(mismatchedExt);
+        when(partnerArchiveService.queryCategoryIds(FACTORY_ID_1)).thenReturn(List.of());
+        when(partnerFactoryDao.updateCustomerBinding(eq(FACTORY_ID_1), eq(0), isNull(), eq(3), eq(OPERATOR_ID), any()))
+                .thenReturn(1);
+
+        PartnerFactoryUpdateDTO unbindDto = new PartnerFactoryUpdateDTO();
+        unbindDto.setId(FACTORY_ID_1);
+        unbindDto.setVersion(2);
+        unbindDto.setExtensionVersion(3);
+        unbindDto.setIsGenCustomer(0);
+        RequestUtil.recordSubmittedProperties(unbindDto, Set.of("isGenCustomer"));
+        factoryService.update(unbindDto);
+        verify(customerArchiveService).unbindFromFactory(FACTORY_ID_1, customerId);
+        verify(partnerFactoryDao).updateCustomerBinding(eq(FACTORY_ID_1), eq(0), isNull(), eq(3), eq(OPERATOR_ID), any());
+    }
+
+    /**
+     * 构造无锁预探测返回的单条加工厂客户绑定轻量快照。
+     *
+     * <p>执行流程：步骤一 -> 填充加工厂主键、编码、名称与当前客户主键并返回。</p>
+     *
+     * @param id         加工厂主键 ID
+     * @param code       加工厂编码
+     * @param name       加工厂名称
+     * @param customerId 当前绑定客户主键 ID（未绑定传 {@code null}）
+     * @return 轻量快照 VO
+     */
+    private static PartnerFactoryVO buildPrecheckVo(Long id, String code, String name, Long customerId) {
+        PartnerFactoryVO vo = new PartnerFactoryVO();
+        vo.setId(id);
+        vo.setCode(code);
+        vo.setName(name);
+        vo.setCustomerId(customerId);
+        return vo;
     }
 
     /**
@@ -1218,6 +1968,7 @@ class PartnerFactoryTest {
         entity.setReturnRefuse(0);
         entity.setIsGroupSchedule(0);
         entity.setIsFactorySchedule(0);
+        entity.setIsGenCustomer(0);
         entity.setVersion(version);
         entity.setDeleted(DeletedEnum.NOT_DELETED.getValue());
         return entity;

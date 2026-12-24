@@ -1,0 +1,919 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- 客户档案分页、导出、悲观锁、状态流转与品牌关联恢复 SQL 映射 -->
+<mapper namespace="com.diluxue.diplus.boot.module.business.customer.dao.CustomerArchiveDao">
+
+    <!-- 客户档案视图对象映射，显式绑定数据库 JSON 列 JacksonTypeHandler -->
+    <resultMap id="customerArchiveVoMap"
+               type="com.diluxue.diplus.boot.module.business.customer.domain.vo.CustomerArchiveVO">
+        <id column="id" property="id"/>
+        <result column="version" property="version"/>
+        <result column="code" property="code"/>
+        <result column="auto_code" property="autoCode"/>
+        <result column="name" property="name"/>
+        <result column="historical_name" property="historicalName"/>
+        <result column="name_en" property="nameEn"/>
+        <result column="name_tw" property="nameTw"/>
+        <result column="name_vi" property="nameVi"/>
+        <result column="name_ja" property="nameJa"/>
+        <result column="short_name" property="shortName"/>
+        <result column="sort_order" property="sortOrder"/>
+        <result column="is_parent_company" property="isParentCompany"/>
+        <result column="parent_company_id" property="parentCompanyId"/>
+        <result column="delay_days" property="delayDays"/>
+        <result column="salesman_user_id" property="salesmanUserId"/>
+        <result column="salesman_department_id" property="salesmanDepartmentId"/>
+        <result column="team_department_id" property="teamDepartmentId"/>
+        <result column="credit_limit" property="creditLimit"/>
+        <result column="customer_grade" property="customerGrade"/>
+        <result column="pay_type" property="payType"/>
+        <result column="contact_name" property="contactName"/>
+        <result column="contact_phone" property="contactPhone"/>
+        <result column="email" property="email"/>
+        <result column="address" property="address"/>
+        <result column="english_address" property="englishAddress"/>
+        <result column="delivery_address" property="deliveryAddress"/>
+        <result column="order_color" property="orderColor"/>
+        <result column="pre_order_color" property="preOrderColor"/>
+        <result column="tax_rate" property="taxRate"/>
+        <result column="fabric_waste_rate" property="fabricWasteRate"/>
+        <result column="accessory_waste_rate" property="accessoryWasteRate"/>
+        <result column="receivable_rate" property="receivableRate"/>
+        <result column="receivable_days" property="receivableDays"/>
+        <result column="discount_rate" property="discountRate"/>
+        <result column="is_single_code" property="isSingleCode"/>
+        <result column="bank_code" property="bankCode"/>
+        <result column="box_length" property="boxLength"/>
+        <result column="box_width" property="boxWidth"/>
+        <result column="box_height" property="boxHeight"/>
+        <result column="invoice_name" property="invoiceName"/>
+        <result column="taxpayer_id_no" property="taxpayerIdNo"/>
+        <result column="invoice_bank" property="invoiceBank"/>
+        <result column="invoice_account" property="invoiceAccount"/>
+        <result column="customer_type" property="customerType"/>
+        <result column="freight_payment_type" property="freightPaymentType"/>
+        <result column="receive_type" property="receiveType"/>
+        <result column="is_sub_gen_mps" property="isSubGenMps"/>
+        <result column="price_type" property="priceType"/>
+        <result column="trade_mode" property="tradeMode"/>
+        <result column="order_type_preference" property="orderTypePreference"/>
+        <result column="ent_customer_code" property="entCustomerCode"/>
+        <result column="tax_number" property="taxNumber"/>
+        <result column="registration_number" property="registrationNumber"/>
+        <result column="is_factory_audit" property="isFactoryAudit"/>
+        <result column="registration_address" property="registrationAddress"/>
+        <result column="credit_insurance_name" property="creditInsuranceName"/>
+        <result column="credit_rating_remark" property="creditRatingRemark"/>
+        <result column="is_use_rfid" property="isUseRfid"/>
+        <result column="is_self_factory" property="isSelfFactory"/>
+        <result column="main_sales_channels" property="mainSalesChannels"/>
+        <result column="customs_registration_no" property="customsRegistrationNo"/>
+        <result column="test_requirements" property="testRequirements"/>
+        <result column="delivery_type" property="deliveryType"/>
+        <result column="price_tier" property="priceTier"/>
+        <result column="quantity_tier" property="quantityTier"/>
+        <result column="profile_code" property="profileCode"/>
+        <result column="factory_certification_require" property="factoryCertificationRequire"
+                typeHandler="com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler"/>
+        <result column="credit_insurance_status" property="creditInsuranceStatus"/>
+        <result column="intl_trade_pay_method" property="intlTradePayMethod"/>
+        <result column="inspection_requirements" property="inspectionRequirements"/>
+        <result column="profit_up" property="profitUp"/>
+        <result column="profit_down" property="profitDown"/>
+        <result column="workshop_offline" property="workshopOffline"/>
+        <result column="image_file_id_1" property="imageFileId1"/>
+        <result column="image_file_id_2" property="imageFileId2"/>
+        <result column="remark" property="remark"/>
+        <result column="is_factory_gen_customer" property="isFactoryGenCustomer"/>
+        <result column="factory_id" property="factoryId"/>
+        <result column="source_tenant_id" property="sourceTenantId"/>
+        <result column="source_id" property="sourceId"/>
+        <result column="status" property="status"/>
+        <result column="check_state" property="checkState"/>
+        <result column="check_by" property="checkBy"/>
+        <result column="check_time" property="checkTime"/>
+        <result column="finance_state" property="financeState"/>
+        <result column="finance_by" property="financeBy"/>
+        <result column="finance_name" property="financeName"/>
+        <result column="finance_time" property="financeTime"/>
+        <result column="create_by" property="createBy"/>
+        <result column="create_time" property="createTime"/>
+        <result column="update_by" property="updateBy"/>
+        <result column="update_time" property="updateTime"/>
+    </resultMap>
+
+    <!-- 客户档案实体完整映射（含 JSON 列 JacksonTypeHandler 与图片位列名映射） -->
+    <resultMap id="customerArchiveEntityMap"
+               type="com.diluxue.diplus.boot.module.business.customer.domain.entity.CustomerArchiveEntity">
+        <id column="id" property="id"/>
+        <result column="code" property="code"/>
+        <result column="auto_code" property="autoCode"/>
+        <result column="name" property="name"/>
+        <result column="historical_name" property="historicalName"/>
+        <result column="name_en" property="nameEn"/>
+        <result column="name_tw" property="nameTw"/>
+        <result column="name_vi" property="nameVi"/>
+        <result column="name_ja" property="nameJa"/>
+        <result column="short_name" property="shortName"/>
+        <result column="sort_order" property="sortOrder"/>
+        <result column="is_parent_company" property="isParentCompany"/>
+        <result column="parent_company_id" property="parentCompanyId"/>
+        <result column="delay_days" property="delayDays"/>
+        <result column="salesman_user_id" property="salesmanUserId"/>
+        <result column="salesman_department_id" property="salesmanDepartmentId"/>
+        <result column="team_department_id" property="teamDepartmentId"/>
+        <result column="credit_limit" property="creditLimit"/>
+        <result column="customer_grade" property="customerGrade"/>
+        <result column="pay_type" property="payType"/>
+        <result column="contact_name" property="contactName"/>
+        <result column="contact_phone" property="contactPhone"/>
+        <result column="email" property="email"/>
+        <result column="address" property="address"/>
+        <result column="english_address" property="englishAddress"/>
+        <result column="delivery_address" property="deliveryAddress"/>
+        <result column="order_color" property="orderColor"/>
+        <result column="pre_order_color" property="preOrderColor"/>
+        <result column="tax_rate" property="taxRate"/>
+        <result column="fabric_waste_rate" property="fabricWasteRate"/>
+        <result column="accessory_waste_rate" property="accessoryWasteRate"/>
+        <result column="receivable_rate" property="receivableRate"/>
+        <result column="receivable_days" property="receivableDays"/>
+        <result column="discount_rate" property="discountRate"/>
+        <result column="is_single_code" property="isSingleCode"/>
+        <result column="bank_code" property="bankCode"/>
+        <result column="box_length" property="boxLength"/>
+        <result column="box_width" property="boxWidth"/>
+        <result column="box_height" property="boxHeight"/>
+        <result column="invoice_name" property="invoiceName"/>
+        <result column="taxpayer_id_no" property="taxpayerIdNo"/>
+        <result column="invoice_bank" property="invoiceBank"/>
+        <result column="invoice_account" property="invoiceAccount"/>
+        <result column="customer_type" property="customerType"/>
+        <result column="freight_payment_type" property="freightPaymentType"/>
+        <result column="receive_type" property="receiveType"/>
+        <result column="is_sub_gen_mps" property="isSubGenMps"/>
+        <result column="price_type" property="priceType"/>
+        <result column="trade_mode" property="tradeMode"/>
+        <result column="order_type_preference" property="orderTypePreference"/>
+        <result column="ent_customer_code" property="entCustomerCode"/>
+        <result column="tax_number" property="taxNumber"/>
+        <result column="registration_number" property="registrationNumber"/>
+        <result column="is_factory_audit" property="isFactoryAudit"/>
+        <result column="registration_address" property="registrationAddress"/>
+        <result column="credit_insurance_name" property="creditInsuranceName"/>
+        <result column="credit_rating_remark" property="creditRatingRemark"/>
+        <result column="is_use_rfid" property="isUseRfid"/>
+        <result column="is_self_factory" property="isSelfFactory"/>
+        <result column="main_sales_channels" property="mainSalesChannels"/>
+        <result column="customs_registration_no" property="customsRegistrationNo"/>
+        <result column="test_requirements" property="testRequirements"/>
+        <result column="delivery_type" property="deliveryType"/>
+        <result column="price_tier" property="priceTier"/>
+        <result column="quantity_tier" property="quantityTier"/>
+        <result column="profile_code" property="profileCode"/>
+        <result column="factory_certification_require" property="factoryCertificationRequire"
+                typeHandler="com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler"/>
+        <result column="credit_insurance_status" property="creditInsuranceStatus"/>
+        <result column="intl_trade_pay_method" property="intlTradePayMethod"/>
+        <result column="inspection_requirements" property="inspectionRequirements"/>
+        <result column="profit_up" property="profitUp"/>
+        <result column="profit_down" property="profitDown"/>
+        <result column="workshop_offline" property="workshopOffline"/>
+        <result column="image_file_id_1" property="imageFileId1"/>
+        <result column="image_file_id_2" property="imageFileId2"/>
+        <result column="remark" property="remark"/>
+        <result column="source_tenant_id" property="sourceTenantId"/>
+        <result column="source_id" property="sourceId"/>
+        <result column="status" property="status"/>
+        <result column="check_state" property="checkState"/>
+        <result column="check_by" property="checkBy"/>
+        <result column="check_time" property="checkTime"/>
+        <result column="finance_state" property="financeState"/>
+        <result column="finance_by" property="financeBy"/>
+        <result column="finance_name" property="financeName"/>
+        <result column="finance_time" property="financeTime"/>
+        <result column="version" property="version"/>
+        <result column="deleted" property="deleted"/>
+        <result column="create_by" property="createBy"/>
+        <result column="create_time" property="createTime"/>
+        <result column="update_by" property="updateBy"/>
+        <result column="update_time" property="updateTime"/>
+    </resultMap>
+
+    <sql id="baseSelectColumns">
+        c.id,
+        c.version,
+        c.code,
+        c.auto_code,
+        c.name,
+        c.historical_name,
+        c.name_en,
+        c.name_tw,
+        c.name_vi,
+        c.name_ja,
+        c.short_name,
+        c.sort_order,
+        c.is_parent_company,
+        c.parent_company_id,
+        c.delay_days,
+        c.salesman_user_id,
+        c.salesman_department_id,
+        c.team_department_id,
+        c.credit_limit,
+        c.customer_grade,
+        c.pay_type,
+        c.contact_name,
+        c.contact_phone,
+        c.email,
+        c.address,
+        c.english_address,
+        c.delivery_address,
+        c.order_color,
+        c.pre_order_color,
+        c.tax_rate,
+        c.fabric_waste_rate,
+        c.accessory_waste_rate,
+        c.receivable_rate,
+        c.receivable_days,
+        c.discount_rate,
+        c.is_single_code,
+        c.bank_code,
+        c.box_length,
+        c.box_width,
+        c.box_height,
+        c.invoice_name,
+        c.taxpayer_id_no,
+        c.invoice_bank,
+        c.invoice_account,
+        c.customer_type,
+        c.freight_payment_type,
+        c.receive_type,
+        c.is_sub_gen_mps,
+        c.price_type,
+        c.trade_mode,
+        c.order_type_preference,
+        c.ent_customer_code,
+        c.tax_number,
+        c.registration_number,
+        c.is_factory_audit,
+        c.registration_address,
+        c.credit_insurance_name,
+        c.credit_rating_remark,
+        c.is_use_rfid,
+        c.is_self_factory,
+        c.main_sales_channels,
+        c.customs_registration_no,
+        c.test_requirements,
+        c.delivery_type,
+        c.price_tier,
+        c.quantity_tier,
+        c.profile_code,
+        c.factory_certification_require,
+        c.credit_insurance_status,
+        c.intl_trade_pay_method,
+        c.inspection_requirements,
+        c.profit_up,
+        c.profit_down,
+        c.workshop_offline,
+        c.image_file_id_1,
+        c.image_file_id_2,
+        c.remark,
+        c.source_tenant_id,
+        c.source_id,
+        c.status,
+        c.check_state,
+        c.check_by,
+        c.check_time,
+        c.finance_state,
+        c.finance_by,
+        c.finance_name,
+        c.finance_time,
+        c.create_by,
+        c.create_time,
+        c.update_by,
+        c.update_time
+    </sql>
+
+    <!-- 列表分页与跨页导出共用过滤条件（主表与关联子查询逐表限定 deleted = 0） -->
+    <sql id="queryConditions">
+        WHERE c.deleted = 0
+        <if test="query.keyword != null and query.keyword != ''">
+            AND (
+                c.code LIKE CONCAT('%', #{query.keyword}, '%') ESCAPE '\\'
+                OR c.name LIKE CONCAT('%', #{query.keyword}, '%') ESCAPE '\\'
+                OR c.short_name LIKE CONCAT('%', #{query.keyword}, '%') ESCAPE '\\'
+            )
+        </if>
+        <if test="query.code != null and query.code != ''">
+            AND c.code LIKE CONCAT('%', #{query.code}, '%') ESCAPE '\\'
+        </if>
+        <if test="query.name != null and query.name != ''">
+            AND (
+                c.name LIKE CONCAT('%', #{query.name}, '%') ESCAPE '\\'
+                OR c.short_name LIKE CONCAT('%', #{query.name}, '%') ESCAPE '\\'
+            )
+        </if>
+        <if test="query.contactName != null and query.contactName != ''">
+            AND c.contact_name LIKE CONCAT('%', #{query.contactName}, '%') ESCAPE '\\'
+        </if>
+        <if test="query.contactPhone != null and query.contactPhone != ''">
+            AND c.contact_phone LIKE CONCAT('%', #{query.contactPhone}, '%') ESCAPE '\\'
+        </if>
+        <if test="query.address != null and query.address != ''">
+            AND c.address LIKE CONCAT('%', #{query.address}, '%') ESCAPE '\\'
+        </if>
+        <if test="query.salesmanUserId != null">
+            AND c.salesman_user_id = #{query.salesmanUserId}
+        </if>
+        <if test="query.customerGrade != null and query.customerGrade != ''">
+            AND c.customer_grade = #{query.customerGrade}
+        </if>
+        <if test="query.status != null">
+            AND c.status = #{query.status}
+        </if>
+        <if test="query.checkState != null">
+            AND c.check_state = #{query.checkState}
+        </if>
+        <if test="query.financeState != null">
+            AND c.finance_state = #{query.financeState}
+        </if>
+        <if test="query.auditState != null">
+            <choose>
+                <when test="query.auditState == 0">
+                    AND c.check_state = 0
+                </when>
+                <when test="query.auditState == 1">
+                    AND c.check_state = 1 AND c.finance_state = 0
+                </when>
+                <when test="query.auditState == 2">
+                    AND c.check_state = 1 AND c.finance_state = 1
+                </when>
+                <otherwise>
+                    AND 1 = 0
+                </otherwise>
+            </choose>
+        </if>
+        <if test="query.headerFilters != null and !query.headerFilters.isEmpty()">
+            <foreach collection="query.headerFilters" item="filter">
+                <choose>
+                    <when test="filter.field == 'code'">
+                        AND c.code LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'name'">
+                        AND c.name LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'historicalName'">
+                        AND c.historical_name LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'shortName'">
+                        AND c.short_name LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'nameEn'">
+                        AND c.name_en LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'nameTw'">
+                        AND c.name_tw LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'nameVi'">
+                        AND c.name_vi LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'nameJa'">
+                        AND c.name_ja LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'contactName'">
+                        AND c.contact_name LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'contactPhone'">
+                        AND c.contact_phone LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'email'">
+                        AND c.email LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'address'">
+                        AND c.address LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'englishAddress'">
+                        AND c.english_address LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'deliveryAddress'">
+                        AND c.delivery_address LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'customerGrade'">
+                        AND c.customer_grade LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'payType'">
+                        AND c.pay_type LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'customerType'">
+                        AND c.customer_type LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'freightPaymentType'">
+                        AND c.freight_payment_type LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'receiveType'">
+                        AND c.receive_type LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'priceType'">
+                        AND c.price_type LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'tradeMode'">
+                        AND c.trade_mode LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'deliveryType'">
+                        AND c.delivery_type LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'priceTier'">
+                        AND c.price_tier LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'quantityTier'">
+                        AND c.quantity_tier LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'entCustomerCode'">
+                        AND c.ent_customer_code LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'taxNumber'">
+                        AND c.tax_number LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'taxpayerIdNo'">
+                        AND c.taxpayer_id_no LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'invoiceName'">
+                        AND c.invoice_name LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'remark'">
+                        AND c.remark LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'status'">
+                        AND (
+                            CAST(c.status AS CHAR) = #{filter.value}
+                            OR (#{filter.value} = '启用' AND c.status = 1)
+                            OR (#{filter.value} = '停用' AND c.status = 0)
+                        )
+                    </when>
+                    <when test="filter.field == 'checkState'">
+                        AND (
+                            CAST(c.check_state AS CHAR) = #{filter.value}
+                            OR (#{filter.value} = '已审核' AND c.check_state = 1)
+                            OR (#{filter.value} = '已业务审核' AND c.check_state = 1)
+                            OR (#{filter.value} = '未审核' AND c.check_state = 0)
+                        )
+                    </when>
+                    <when test="filter.field == 'financeState'">
+                        AND (
+                            CAST(c.finance_state AS CHAR) = #{filter.value}
+                            OR (#{filter.value} = '已财务审核' AND c.finance_state = 1)
+                            OR (#{filter.value} = '已财审' AND c.finance_state = 1)
+                            OR (#{filter.value} = '未财审' AND c.finance_state = 0)
+                            OR (#{filter.value} = '未审核' AND c.finance_state = 0)
+                        )
+                    </when>
+                    <when test="filter.field == 'isParentCompany'">
+                        AND (
+                            CAST(c.is_parent_company AS CHAR) = #{filter.value}
+                            OR (#{filter.value} = '是' AND c.is_parent_company = 1)
+                            OR (#{filter.value} = '否' AND c.is_parent_company = 0)
+                        )
+                    </when>
+                    <when test="filter.field == 'isFactoryGenCustomer'">
+                        AND (
+                            ((#{filter.value} = '1' OR #{filter.value} = '是') AND pf.id IS NOT NULL)
+                            OR ((#{filter.value} = '0' OR #{filter.value} = '否') AND pf.id IS NULL)
+                        )
+                    </when>
+                    <when test="filter.field == 'parentCompanyName'">
+                        AND EXISTS (
+                            SELECT 1
+                            FROM customer_archive pc
+                            WHERE pc.id = c.parent_company_id
+                              AND pc.deleted = 0
+                              AND pc.name LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                        )
+                    </when>
+                    <when test="filter.field == 'salesmanDepartmentName'">
+                        AND EXISTS (
+                            SELECT 1
+                            FROM department dept
+                            WHERE dept.id = c.salesman_department_id
+                              AND dept.deleted = 0
+                              AND dept.name LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                        )
+                    </when>
+                    <when test="filter.field == 'teamDepartmentName'">
+                        AND EXISTS (
+                            SELECT 1
+                            FROM department dept
+                            WHERE dept.id = c.team_department_id
+                              AND dept.deleted = 0
+                              AND dept.name LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                        )
+                    </when>
+                    <when test="filter.field == 'createByName'">
+                        AND (SELECT actor.real_name FROM `user` actor WHERE actor.id = c.create_by AND actor.deleted = 0) LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'updateByName'">
+                        AND (SELECT actor.real_name FROM `user` actor WHERE actor.id = c.update_by AND actor.deleted = 0) LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'checkByName'">
+                        AND (SELECT actor.real_name FROM `user` actor WHERE actor.id = c.check_by AND actor.deleted = 0) LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="filter.field == 'financeName'">
+                        AND (
+                            c.finance_name LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                            OR (SELECT actor.real_name FROM `user` actor WHERE actor.id = c.finance_by AND actor.deleted = 0) LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                        )
+                    </when>
+                    <otherwise>
+                        AND 1 = 0
+                    </otherwise>
+                </choose>
+            </foreach>
+        </if>
+    </sql>
+
+    <!-- 列表分页与导出共用排序规则：表头排序优先，末尾固定保留业务默认排序与唯一键 -->
+    <sql id="queryOrderBy">
+        ORDER BY
+        <if test="query.headerSort != null">
+            <choose>
+                <when test="query.headerSort.field == 'code'">
+                    c.code <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'name'">
+                    c.name <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'historicalName'">
+                    c.historical_name <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'shortName'">
+                    c.short_name <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'sortOrder'">
+                    c.sort_order <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'delayDays'">
+                    c.delay_days <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'creditLimit'">
+                    c.credit_limit <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'taxRate'">
+                    c.tax_rate <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'status'">
+                    c.status <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'checkState'">
+                    c.check_state <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'financeState'">
+                    c.finance_state <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'checkTime'">
+                    c.check_time <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'financeTime'">
+                    c.finance_time <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'createTime'">
+                    c.create_time <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'updateTime'">
+                    c.update_time <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'isParentCompany'">
+                    c.is_parent_company <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'isFactoryGenCustomer'">
+                    IF(pf.id IS NULL, 0, 1) <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'customerGrade'">
+                    c.customer_grade <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'payType'">
+                    c.pay_type <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'contactName'">
+                    c.contact_name <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'contactPhone'">
+                    c.contact_phone <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'createByName'">
+                    (SELECT actor.real_name FROM `user` actor WHERE actor.id = c.create_by AND actor.deleted = 0)
+                    <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'updateByName'">
+                    (SELECT actor.real_name FROM `user` actor WHERE actor.id = c.update_by AND actor.deleted = 0)
+                    <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'checkByName'">
+                    (SELECT actor.real_name FROM `user` actor WHERE actor.id = c.check_by AND actor.deleted = 0)
+                    <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'financeName'">
+                    COALESCE(c.finance_name, (SELECT actor.real_name FROM `user` actor WHERE actor.id = c.finance_by AND actor.deleted = 0))
+                    <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+            </choose>
+        </if>
+        c.sort_order ASC, c.create_time DESC, c.id DESC
+    </sql>
+
+    <!-- 分页查询客户档案（左连接有效加工厂派生绑定标记与加工厂 ID） -->
+    <select id="queryPage" resultMap="customerArchiveVoMap">
+        SELECT
+        <include refid="baseSelectColumns"/>,
+        IF(pf.id IS NULL, 0, 1) AS is_factory_gen_customer,
+        pf.id AS factory_id
+        FROM customer_archive c
+        LEFT JOIN partner_factory pf ON pf.active_customer_id = c.id AND pf.deleted = 0
+        <include refid="queryConditions"/>
+        <include refid="queryOrderBy"/>
+    </select>
+
+    <!-- 跨页导出查询（含上限截断，同源派生加工厂绑定状态） -->
+    <select id="queryExportList" resultMap="customerArchiveVoMap">
+        SELECT
+        <include refid="baseSelectColumns"/>,
+        IF(pf.id IS NULL, 0, 1) AS is_factory_gen_customer,
+        pf.id AS factory_id
+        FROM customer_archive c
+        LEFT JOIN partner_factory pf ON pf.active_customer_id = c.id AND pf.deleted = 0
+        <include refid="queryConditions"/>
+        <include refid="queryOrderBy"/>
+        LIMIT #{limit}
+    </select>
+
+    <!-- 详情查询（同源左连接有效加工厂派生绑定标记与加工厂 ID） -->
+    <select id="queryDetail" resultMap="customerArchiveVoMap">
+        SELECT
+        <include refid="baseSelectColumns"/>,
+        IF(pf.id IS NULL, 0, 1) AS is_factory_gen_customer,
+        pf.id AS factory_id
+        FROM customer_archive c
+        LEFT JOIN partner_factory pf ON pf.active_customer_id = c.id AND pf.deleted = 0
+        WHERE c.id = #{id}
+          AND c.deleted = 0
+    </select>
+
+    <!-- 当前读查询有效加工厂绑定（FOR SHARE，用于客户改码/改名与 B02 冲突核验防 ReadView 漏保护） -->
+    <select id="selectActiveFactoryIdByCustomerIdForShare" resultType="java.lang.Long">
+        SELECT pf.id
+        FROM partner_factory pf
+        WHERE pf.active_customer_id = #{customerId}
+          AND pf.deleted = 0
+        LIMIT 1
+        FOR SHARE
+    </select>
+
+    <!-- 无锁只读查询有效加工厂绑定（供审计快照只读派生） -->
+    <select id="selectActiveFactoryIdByCustomerId" resultType="java.lang.Long">
+        SELECT pf.id
+        FROM partner_factory pf
+        WHERE pf.active_customer_id = #{customerId}
+          AND pf.deleted = 0
+        LIMIT 1
+    </select>
+
+    <!-- 按有效编码与名称无锁只读预查唯一匹配客户 ID（供 B02 预探测复用客户统一锁序） -->
+    <select id="selectActiveIdByCodeAndName" resultType="java.lang.Long">
+        SELECT c.id
+        FROM customer_archive c
+        WHERE c.deleted = 0
+          AND c.active_code = #{code}
+          AND c.active_name = #{name}
+        LIMIT 1
+    </select>
+
+    <!-- 按有效编码与名称执行非阻塞当前读（FOR SHARE NOWAIT），防止 REPEATABLE_READ 旧 ReadView 掩盖并发新建客户 -->
+    <select id="selectActiveIdByCodeAndNameForShareNowait" resultType="java.lang.Long">
+        SELECT c.id
+        FROM customer_archive c
+        WHERE c.deleted = 0
+          AND c.active_code = #{code}
+          AND c.active_name = #{name}
+        LIMIT 1
+        FOR SHARE NOWAIT
+    </select>
+
+    <!-- 批量只读查询已被有效加工厂绑定的全部客户主键 ID（供普通导入预检使用） -->
+    <select id="selectAllBoundCustomerIds" resultType="java.lang.Long">
+        SELECT pf.active_customer_id
+        FROM partner_factory pf
+        WHERE pf.deleted = 0
+          AND pf.active_customer_id IS NOT NULL
+    </select>
+
+    <!-- 按主键锁定单条未删除客户 -->
+    <select id="selectForUpdate" resultMap="customerArchiveEntityMap">
+        SELECT
+        <include refid="baseSelectColumns"/>,
+        c.deleted
+        FROM customer_archive c
+        WHERE c.id = #{id}
+          AND c.deleted = 0
+        FOR UPDATE
+    </select>
+
+    <!-- 按主键升序批量锁定未删除客户 -->
+    <select id="selectByIdsForUpdate" resultMap="customerArchiveEntityMap">
+        SELECT
+        <include refid="baseSelectColumns"/>,
+        c.deleted
+        FROM customer_archive c
+        WHERE c.deleted = 0
+          AND c.id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">
+            #{id}
+        </foreach>
+        ORDER BY c.id ASC
+        FOR UPDATE
+    </select>
+
+    <!-- 按有效编码与有效名称联合非阻塞锁定同码同名客户（FOR UPDATE NOWAIT，防 B02 持厂锁回头等客户锁形成死锁） -->
+    <select id="selectByCodeAndNameForUpdate" resultMap="customerArchiveEntityMap">
+        SELECT
+        <include refid="baseSelectColumns"/>,
+        c.deleted
+        FROM customer_archive c
+        WHERE c.deleted = 0
+          AND c.active_code = #{code}
+          AND c.active_name = #{name}
+        FOR UPDATE NOWAIT
+    </select>
+
+    <!-- 查询当前有效客户最大排序序号 -->
+    <select id="selectMaxSortOrder" resultType="java.lang.Integer">
+        SELECT COALESCE(MAX(c.sort_order), 0)
+        FROM customer_archive c
+        WHERE c.deleted = 0
+    </select>
+
+    <!-- 检查是否存在其他有效客户引用目标母公司 -->
+    <select id="existsChildCompany" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1
+            FROM customer_archive c
+            WHERE c.deleted = 0
+              AND c.parent_company_id = #{parentCompanyId}
+        )
+    </select>
+
+    <!-- 反查有效引用目标文件的客户档案（覆盖图片 1 与图片 2） -->
+    <select id="findFileOwners" resultMap="customerArchiveEntityMap">
+        SELECT
+            c.id,
+            c.image_file_id_1,
+            c.image_file_id_2
+        FROM customer_archive c
+        WHERE c.deleted = 0
+          AND (c.image_file_id_1 = #{fileId} OR c.image_file_id_2 = #{fileId})
+    </select>
+
+    <!-- 检查文件是否曾被任意客户记录绑定（显式包含已删除记录，防历史已删业务文件被当作临时文件盗用） -->
+    <select id="hasAnyFileBinding" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1
+            FROM customer_archive c
+            WHERE c.image_file_id_1 = #{fileId}
+               OR c.image_file_id_2 = #{fileId}
+        )
+    </select>
+
+    <!-- 锁定指定客户下全部品牌关联（显式包含已删除记录以支持原键恢复） -->
+    <select id="selectAllBrandsForUpdate"
+            resultType="com.diluxue.diplus.boot.module.business.customer.domain.entity.CustomerBrandEntity">
+        SELECT
+            cb.id,
+            cb.customer_id,
+            cb.brand_id,
+            cb.sort_order,
+            cb.version,
+            cb.deleted,
+            cb.create_by,
+            cb.create_time,
+            cb.update_by,
+            cb.update_time
+        FROM customer_brand cb
+        WHERE cb.customer_id = #{customerId}
+        ORDER BY cb.id ASC
+        FOR UPDATE
+    </select>
+
+    <!-- 恢复已逻辑删除的客户品牌关联行 -->
+    <update id="restoreBrand">
+        UPDATE customer_brand
+        SET deleted = 0,
+            sort_order = #{sortOrder},
+            version = version + 1,
+            update_by = #{updateBy},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND deleted = 1
+          AND version = #{expectedVersion}
+    </update>
+
+    <!-- 条件更新启停状态（带前置对立状态、非外部下发与乐观锁版本） -->
+    <update id="updateStatus">
+        UPDATE customer_archive
+        SET status = #{targetStatus},
+            version = version + 1,
+            update_by = #{updateBy},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND deleted = 0
+          AND status = #{expectedStatus}
+          AND source_tenant_id IS NULL
+          AND source_id IS NULL
+          AND version = #{expectedVersion}
+    </update>
+
+    <!-- 条件更新业务审核状态（0/0 <-> 1/0） -->
+    <update id="updateCheckState">
+        UPDATE customer_archive
+        SET check_state = #{patch.checkState},
+            check_by = #{patch.checkBy},
+            check_time = #{patch.checkTime},
+            version = version + 1,
+            update_by = #{patch.updateBy},
+            update_time = #{patch.updateTime}
+        WHERE id = #{patch.id}
+          AND deleted = 0
+          AND check_state = #{expectedCheck}
+          AND finance_state = #{expectedFinance}
+          AND source_tenant_id IS NULL
+          AND source_id IS NULL
+          AND version = #{expectedVersion}
+    </update>
+
+    <!-- 条件更新财务审核状态（1/0 <-> 1/1） -->
+    <update id="updateFinanceState">
+        UPDATE customer_archive
+        SET finance_state = #{patch.financeState},
+            finance_by = #{patch.financeBy},
+            finance_name = #{patch.financeName},
+            finance_time = #{patch.financeTime},
+            version = version + 1,
+            update_by = #{patch.updateBy},
+            update_time = #{patch.updateTime}
+        WHERE id = #{patch.id}
+          AND deleted = 0
+          AND check_state = #{expectedCheck}
+          AND finance_state = #{expectedFinance}
+          AND source_tenant_id IS NULL
+          AND source_id IS NULL
+          AND version = #{expectedVersion}
+    </update>
+
+    <!-- 条件更新排序序号（严格限定未业务审核、非外部下发及期望版本号） -->
+    <update id="updateSortOrder">
+        UPDATE customer_archive
+        SET sort_order = #{sortOrder},
+            version = version + 1,
+            update_by = #{updateBy},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND deleted = 0
+          AND check_state = 0
+          AND source_tenant_id IS NULL
+          AND source_id IS NULL
+          AND version = #{expectedVersion}
+    </update>
+
+    <!-- 主表字段未变仅品牌关系变动时推进主表版本 -->
+    <update id="bumpVersion">
+        UPDATE customer_archive
+        SET version = version + 1,
+            update_by = #{updateBy},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND deleted = 0
+          AND version = #{expectedVersion}
+    </update>
+
+    <!-- 统计同排序号的其他有效客户数量 -->
+    <select id="countOtherBySortOrder" resultType="int">
+        SELECT COUNT(1)
+        FROM customer_archive c
+        WHERE c.deleted = 0
+          AND c.sort_order = #{sortOrder}
+          AND c.id != #{excludeId}
+    </select>
+
+    <!-- 查询排序序号区间内的有效客户最小列集合（按默认序） -->
+    <select id="selectSortSegment" resultMap="customerArchiveEntityMap">
+        SELECT
+            c.id,
+            c.sort_order,
+            c.check_state,
+            c.source_tenant_id,
+            c.source_id,
+            c.version,
+            c.create_time
+        FROM customer_archive c
+        WHERE c.deleted = 0
+          AND c.sort_order &gt;= #{minSort}
+          AND c.sort_order &lt;= #{maxSort}
+        ORDER BY c.sort_order ASC, c.create_time DESC, c.id DESC
+    </select>
+</mapper>

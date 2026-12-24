@@ -10,6 +10,7 @@ import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemQueryDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemBrandEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemColorEntity;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemCustomerEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemImageEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemSizeEntity;
@@ -197,6 +198,50 @@ public interface ProductItemDao extends BaseMapper<ProductItemEntity> {
      */
     int changeBrandsDeleted(@Param("row") ProductItemBrandEntity row,
             @Param("deleted") boolean deleted,
+            @Param("scope") ResolvedDataScope scope);
+
+    /**
+     * 按删除状态读取单个款号的客户关系明细，供详情展示与四步法同步核对历史唯一键使用。
+     *
+     * @param owner 所属款号 ID
+     * @param deleted 要求的逻辑删除状态
+     * @param scope 当前款号记录范围
+     * @return 命中记录列表，未命中返回空集合
+     */
+    List<ProductItemCustomerEntity> readCustomers(@Param("owner") Long owner,
+            @Param("deleted") boolean deleted,
+            @Param("scope") ResolvedDataScope scope);
+
+    /**
+     * 批量读取多个款号的有效客户关系明细，供分页列表批量组装使用。
+     *
+     * @param owners 当前页款号 ID 集合
+     * @param scope 当前款号记录范围
+     * @return 有效客户关系列表
+     */
+    List<ProductItemCustomerEntity> readCustomersByItems(@Param("owners") Collection<Long> owners,
+            @Param("scope") ResolvedDataScope scope);
+
+    /**
+     * 在原归属与版本约束内软删或恢复款号客户关系，并同步将主客户标记归零以释放唯一索引。
+     *
+     * @param row 已核对的客户关系主键、所属款号及旧版本
+     * @param deleted 目标逻辑删除状态
+     * @param scope 当前款号记录范围
+     * @return 实际影响行数，不等于一时由上层回滚
+     */
+    int changeCustomersDeleted(@Param("row") ProductItemCustomerEntity row,
+            @Param("deleted") boolean deleted,
+            @Param("scope") ResolvedDataScope scope);
+
+    /**
+     * 在原归属、有效态与行版本约束下条件更新款号客户关系的业务列与主客户标记并递增版本。
+     *
+     * @param row 包含目标列值、原归属款号及预期行版本的实体
+     * @param scope 当前款号记录范围
+     * @return 实际影响行数，不等于一时由上层回滚
+     */
+    int updateCustomerRow(@Param("row") ProductItemCustomerEntity row,
             @Param("scope") ResolvedDataScope scope);
 
     /**

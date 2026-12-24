@@ -21,6 +21,9 @@
 | `migration/versions/V20261223.09__partner_dictionaries.sql` | 往来单位 17 个空字典目录（含加工厂专管目录 `partner_factory_type`，不含证书字典与 `dict_data`） |
 | `migration/versions/V20261223.10__partner_menus.sql` | 往来单位目录、4 个页面及 80 个操作（含目录共用银行目录操作，不含分类导入及暂缓操作，不预授权） |
 | `migration/versions/V20261223.11__remove_partner_supplier_inline_edit_menu.sql` | 停用并逻辑删除供应商列表行内编辑操作项 `partner:supplier:rows`（供应商列表改为全表只读，统一由详情表单保存） |
+| `migration/versions/V20261223.17__customer_tables.sql` | 客户档案增量建表与加工厂单一事实源约束：新建 `customer_archive`、`customer_brand` 2 张表，并在 `partner_factory` 追加 `active_customer_id`、`uk_active_customer` 与 `chk_factory_gen_customer`（无删表语句） |
+| `migration/versions/V20261223.18__customer_dictionaries.sql` | 客户档案 13 个空字典目录（复用 4 个既有 `partner_*` 目录，不预插 `dict_data`） |
+| `migration/versions/V20261223.19__customer_menus.sql` | 在 `PARTNER_FACTORY` 所属目录（兼容 `PARTNER_ROOT` 与改名后的 `ARCHIVE_ROOT`）下新增「客户档案」页面与 18 项操作，在 `PARTNER_FACTORY` 下补充 `partner:factory:genCustomer`（共 19 项操作，含前置唯一性与冲突核验，不写入 `role_menu`） |
 | `xxl-job/3.4.2/tables_xxl_job.sql` | XXL-JOB 3.4.2 调度中心官方建表脚本（按需部署定时任务调度中心时导入） |
 
 ## 底座表清单（37 张）
@@ -129,6 +132,29 @@
    - 再次执行 `up` 时 `本次执行版本数 0`。
 3. **中断与恢复**：若建表、字典或菜单增量执行中断，立即停写并保存失败日志及 `flyway_schema_history` 状态，优先从升级前备份恢复并复核原因后再重新升级；或经审阅比对 `information_schema.tables`、`dict`、`menu` 实际落地差异制定定向修复版本。**严禁整份重放、手工改写成功记录或清空 `flyway_schema_history`**。
 4. **权限与存量资料**：升级脚本不预授角色、个人权限或数据范围，须由管理员按业务角色逐项授权；存量历史档案按[旧数据迁移](../../docs/02-业务领域/往来单位领域/往来单位领域表结构设计.md#旧数据迁移)核实来源、映射、账户锁和文件后另行迁入。
+
+## 客户档案增量升级
+
+客户档案沿用全量快照 `di_plus.sql` 基线 `20261223.07` 与既有 `.11` 经 `.16` 合流路径，不修改全量初始化脚本与任何已发布版本。原独立迁移工具运行工程已于历史基线中移除，旧 `migration/verify.ps1` 缺少运行依赖不可直接执行，客户档案改用**原生 `mysql` 客户端**在隔离 MySQL 8 测试库或备份后的目标库按序执行并运行 SQL 断言核验，详见[客户领域表结构设计](../../docs/02-业务领域/客户领域/客户领域表结构设计.md)：
+
+| 版本 | SQL 文件 | 说明 |
+| :--- | :--- | :--- |
+| `20261223.17` | [`V20261223.17__customer_tables.sql`](migration/versions/V20261223.17__customer_tables.sql) | 新建 `customer_archive`（4 个非主键索引、无冗余绑定列）、`customer_brand` 2 张表；在 `partner_factory` 的 `customer_id` 后追加生成列 `active_customer_id = IF(deleted = 0, customer_id, NULL)`、唯一索引 `uk_active_customer` 及 `CHECK` 约束 `chk_factory_gen_customer` |
+| `20261223.18` | [`V20261223.18__customer_dictionaries.sql`](migration/versions/V20261223.18__customer_dictionaries.sql) | 新增 13 个 `customer_*` 空字典目录（复用 4 个既有 `partner_*` 目录，不预插 `dict_data`） |
+| `20261223.19` | [`V20261223.19__customer_menus.sql`](migration/versions/V20261223.19__customer_menus.sql) | 校验 `PARTNER_FACTORY` 及其所属目录唯一有效、19 条操作权限无重复后，新增 `CUSTOMER_ARCHIVE` 页面与 18 项操作及加工厂 `partner:factory:genCustomer`，不预授 `role_menu` |
+
+- **顺序执行与真库断言核验步骤**：
+  1. **升级前核对**：完成可恢复备份，暂停后台对 `dict` 与 `menu` 表的并发写入，确认目标库尚未建立 `customer_archive`/`customer_brand`、尚无同名 `customer_*` 字典编码与客户权限码，并记录升级前 `role_menu` 摘要。
+  2. **原生 `mysql` 客户端顺序执行**：
+     - 全新隔离 MySQL 8 测试库：创建 `di_plus` 库（`utf8mb4` / `utf8mb4_0900_as_cs`）后依次导入 `di_plus.sql`，再按版本升序依次执行 `migration/versions/V20261223.08` 至 `V20261223.19`（均以 `--default-character-set=utf8mb4` 连接，客户端需支持 `DELIMITER` 与存储过程）；
+     - 已完成 `V20261223.16` 的存量库：在同一目标库按序执行 `V20261223.17` → `V20261223.18` → `V20261223.19`。
+  3. **升级后 SQL 断言核验**：
+     - 业务与底座表合计 79 张（66 张基线表 + 11 张往来单位表 + `customer_archive`/`customer_brand` 2 张客户表），`customer_archive` 含 2 个生成列与 4 个非主键索引且无冗余加工厂绑定列；
+     - `partner_factory` 存在 `active_customer_id` 生成列、唯一索引 `uk_active_customer`（`non_unique = 0`）与 `CHECK` 约束 `chk_factory_gen_customer`（`ENFORCED`）；
+     - `dict` 新增 13 条有效 `customer_*` 目录且对应 `dict_data` 为 `0` 条；
+     - `menu` 在 `PARTNER_FACTORY` 所属目录下新增 `CUSTOMER_ARCHIVE` 页面（`/business/customer/list`、`/business/customer/list.vue`）及 18 项成对 `api_perms = web_perms` 操作，在 `PARTNER_FACTORY` 下新增 `partner:factory:genCustomer`（共 19 条，`parent_id = context_menu_id`）；
+     - 既有 `role_menu` 授权记录与升级前完全一致。
+  4. **中断恢复**：若任一脚本执行失败立即停写，保留错误输出并优先从升级前备份恢复后再排查重试，**严禁整份重放**。
 
 ## 开发演示数据
 

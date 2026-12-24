@@ -1,10 +1,37 @@
 package com.diluxue.diplus.boot.module.business.product.item.service.impl;
 
+import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.domain.RequestUser;
+import com.diluxue.diplus.base.common.domain.UserPermission;
+import com.diluxue.diplus.base.common.enumeration.UserTypeEnum;
+import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.module.support.dict.domain.vo.DictDataVO;
+import com.diluxue.diplus.boot.config.MvcConfig;
+import com.diluxue.diplus.boot.module.business.customer.constant.CustomerStatusEnum;
+import com.diluxue.diplus.boot.module.business.customer.domain.entity.CustomerArchiveEntity;
+import com.diluxue.diplus.boot.module.business.customer.service.CustomerArchiveService;
 import com.diluxue.diplus.boot.module.business.product.item.constant.ProductItemDictionaries;
+import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemCustomerDao;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemCustomerUpdateDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemCustomerEntity;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemCustomerVO;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.exception.BusinessException;
@@ -36,6 +63,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -154,13 +182,16 @@ class ProductItemServiceImplTest {
     /** 字段注册。执行流程：注册主从模型 -> 检查价格、审核字段与审计只读边界。 */
     @Test
     void nestedPricesHaveIndependentGrants() {
-        // 款价、款码出货价和规格实际发布价绝不可共用一个修改授权
-        FieldAccess access = new FieldAccess(ProductBrandVO.class, ProductItemVO.class, ProductItemAddDTO.class,
-                ProductItemUpdateDTO.class, ProductItemColorVO.class, ProductItemSizeVO.class, ProductItemBrandVO.class,
-                ProductItemImageVO.class, ProductSetPartVO.class, ProductSetSkuVO.class, ProductSkuVO.class);
+        // 款价、款码出货价和规格实际发布价绝不可共用一个修改授权，直接核验生产 FieldAccess 注册表
+        FieldAccess access = MvcConfig.fieldAccess();
         assertEquals(8, ProductItemDictionaries.DICTIONARIES.size());
         ProductItemDictionaries.DICTIONARIES.keySet().forEach(key ->
                 assertTrue(access.definition("productItem", key).editable()));
+        assertTrue(access.definition("productItem", "customers").editable());
+        assertTrue(access.definition("productItemCustomer", "customerId").editable());
+        assertTrue(access.definition("productItemCustomer", "customerItemCode").editable());
+        assertTrue(access.definition("productItemCustomer", "customerItemName").editable());
+        assertTrue(access.definition("productItemCustomer", "primaryFlag").editable());
         assertTrue(access.definition("productItem", "outPrice").editable());
         assertTrue(access.definition("productItemSize", "outPrice").editable());
         assertTrue(access.definition("productSku", "outPrice").editable());
@@ -198,5 +229,425 @@ class ProductItemServiceImplTest {
                 .getBoundSql(Map.of()).getSql();
         assertTrue(denied.contains("d.version = ?"));
         assertTrue(denied.contains("AND 1 = 0"));
+        // 客户筛选必须校验客户关系和客户主档均未逻辑删除
+        ProductItemQueryDTO customerQuery = new ProductItemQueryDTO();
+        customerQuery.setCustomerId(88L);
+        String customerFilteredPage = configuration.getMappedStatement(namespace + "queryPage")
+                .getBoundSql(Map.of("scope", scope, "q", customerQuery)).getSql();
+        assertTrue(customerFilteredPage.contains("product_item_customer"));
+        assertTrue(customerFilteredPage.contains("c.deleted = 0"));
+        assertTrue(customerFilteredPage.contains("ca.deleted = 0"));
+        // 客户关系软删/恢复与条件更新均须限定 item_id、行版本和款号范围
+        String customerUpdateSql = configuration.getMappedStatement(namespace + "updateCustomerRow")
+                .getBoundSql(Map.of("scope", scope, "row", new ProductItemCustomerEntity())).getSql();
+        assertTrue(customerUpdateSql.contains("d.item_id = ?"));
+        assertTrue(customerUpdateSql.contains("d.version = ?"));
+        assertTrue(customerUpdateSql.contains("d.deleted = 0"));
+        String customerDeleteDenied = configuration.getMappedStatement(namespace + "changeCustomersDeleted")
+                .getBoundSql(Map.of()).getSql();
+        assertTrue(customerDeleteDenied.contains("d.primary_flag = 0"));
+        assertTrue(customerDeleteDenied.contains("d.version = ?"));
+        assertTrue(customerDeleteDenied.contains("AND 1 = 0"));
+    }
+
+    /** 嵌套客户行提交标记：区分省略、显式 null 清空与伪造 submittedFields。 */
+    @Test
+    void distinguishesOmittedAndClearedCustomerFields() throws IOException {
+        ObjectMapper mapper = new ObjectMapper();
+        ProductItemCustomerUpdateDTO empty = mapper.readValue("{}", ProductItemCustomerUpdateDTO.class);
+        assertTrue(empty.getSubmittedFields().isEmpty());
+        ProductItemCustomerUpdateDTO cleared = mapper.readValue(
+                "{\"customerItemCode\":null,\"customerItemName\":null,\"primaryFlag\":false}",
+                ProductItemCustomerUpdateDTO.class);
+        assertTrue(cleared.getSubmittedFields().contains("customerItemCode"));
+        assertTrue(cleared.getSubmittedFields().contains("customerItemName"));
+        assertTrue(cleared.getSubmittedFields().contains("primaryFlag"));
+        assertFalse(cleared.getSubmittedFields().contains("customerId"));
+        // 客户端伪造 submittedFields 不生效
+        ProductItemCustomerUpdateDTO forged = mapper.readValue(
+                "{\"submittedFields\":[\"customerId\",\"primaryFlag\"]}",
+                ProductItemCustomerUpdateDTO.class);
+        assertTrue(forged.getSubmittedFields().isEmpty());
+    }
+
+    /** 四步法零冲突写入：覆盖主从互换、旧主删后重选历史行、全新新增主客户、全部清空与并发切主冲突。 */
+    @Test
+    void syncCustomersFourStepPrimarySwapRestoreClearAndConflict() {
+        ResolvedDataScope scope = new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 1L, List.of());
+        ProductItemDao dao = mock(ProductItemDao.class);
+        ProductItemCustomerDao customerDao = mock(ProductItemCustomerDao.class);
+        CustomerArchiveService customerArchives = mock(CustomerArchiveService.class);
+        FieldAccess access = mock(FieldAccess.class);
+        DataScopeResolver resolver = mock(DataScopeResolver.class);
+        ProductItemServiceImpl service = mock(ProductItemServiceImpl.class, CALLS_REAL_METHODS);
+        ReflectionTestUtils.setField(service, "baseMapper", dao);
+        ReflectionTestUtils.setField(service, "customerDao", customerDao);
+        ReflectionTestUtils.setField(service, "customerArchives", customerArchives);
+        ReflectionTestUtils.setField(service, "fields", access);
+        ReflectionTestUtils.setField(service, "resolver", resolver);
+        when(resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM)).thenReturn(scope);
+        when(access.canEdit("productItemCustomer", "customerId")).thenReturn(true);
+        when(access.canEdit("productItemCustomer", "customerItemCode")).thenReturn(true);
+        when(access.canEdit("productItemCustomer", "customerItemName")).thenReturn(true);
+        when(access.canEdit("productItemCustomer", "primaryFlag")).thenReturn(true);
+        UserPermission permission = new UserPermission();
+        permission.setPermissionList(List.of(CustomerStatusEnum.PERM_QUERY));
+        RequestUtil.setRequestUser(requestUser(1L, false));
+        RequestUtil.setPermissionSource(() -> permission);
+        try {
+            ProductItemEntity item = new ProductItemEntity();
+            item.setId(7L);
+
+            // 1. 主从互换：旧主 A(v1) 必须先降为 primary_flag=0，再将从行 B(v2) 升为 primary_flag=1
+            ProductItemCustomerEntity rowA = new ProductItemCustomerEntity();
+            rowA.setId(10L);
+            rowA.setItemId(7L);
+            rowA.setCustomerId(101L);
+            rowA.setCustomerItemCode("C-A");
+            rowA.setPrimaryFlag(true);
+            rowA.setVersion(1);
+            rowA.setDeleted(false);
+            ProductItemCustomerEntity rowB = new ProductItemCustomerEntity();
+            rowB.setId(11L);
+            rowB.setItemId(7L);
+            rowB.setCustomerId(102L);
+            rowB.setCustomerItemCode("C-B");
+            rowB.setPrimaryFlag(false);
+            rowB.setVersion(2);
+            rowB.setDeleted(false);
+            when(dao.readCustomers(7L, false, scope)).thenReturn(List.of(rowA, rowB));
+            when(dao.readCustomers(7L, true, scope)).thenReturn(List.of());
+            when(customerArchives.lockByIds(any())).thenReturn(List.of(enabledCustomer(101L), enabledCustomer(102L)));
+            when(dao.updateCustomerRow(any(), eq(scope))).thenReturn(1);
+
+            ProductItemCustomerUpdateDTO dtoA = new ProductItemCustomerUpdateDTO();
+            dtoA.setId(10L);
+            dtoA.setVersion(1);
+            dtoA.setPrimaryFlag(false);
+            ProductItemCustomerUpdateDTO dtoB = new ProductItemCustomerUpdateDTO();
+            dtoB.setId(11L);
+            dtoB.setVersion(2);
+            dtoB.setPrimaryFlag(true);
+
+            Boolean swapped = ReflectionTestUtils.invokeMethod(service, "syncCustomers", item, List.of(dtoA, dtoB));
+            assertTrue(swapped);
+            ArgumentCaptor<ProductItemCustomerEntity> swapCaptor = ArgumentCaptor.forClass(ProductItemCustomerEntity.class);
+            verify(dao, times(2)).updateCustomerRow(swapCaptor.capture(), eq(scope));
+            List<ProductItemCustomerEntity> swapUpdates = swapCaptor.getAllValues();
+            assertEquals(10L, swapUpdates.get(0).getId());
+            assertFalse(swapUpdates.get(0).getPrimaryFlag());
+            assertEquals(1, swapUpdates.get(0).getVersion());
+            assertEquals(11L, swapUpdates.get(1).getId());
+            assertTrue(swapUpdates.get(1).getPrimaryFlag());
+            assertEquals(2, swapUpdates.get(1).getVersion());
+
+            // 2. 旧主删后重选历史软删客户为新主 + 首次新增行先以 primary_flag=0 插入再升主
+            reset(dao, customerDao, customerArchives);
+            ProductItemCustomerEntity oldPrimary = new ProductItemCustomerEntity();
+            oldPrimary.setId(20L);
+            oldPrimary.setItemId(7L);
+            oldPrimary.setCustomerId(201L);
+            oldPrimary.setPrimaryFlag(true);
+            oldPrimary.setVersion(3);
+            oldPrimary.setDeleted(false);
+            ProductItemCustomerEntity historic = new ProductItemCustomerEntity();
+            historic.setId(21L);
+            historic.setItemId(7L);
+            historic.setCustomerId(202L);
+            historic.setPrimaryFlag(false);
+            historic.setVersion(5);
+            historic.setDeleted(true);
+            List<String> stepTrace = new ArrayList<>();
+            when(dao.readCustomers(7L, false, scope)).thenReturn(List.of(oldPrimary));
+            when(dao.readCustomers(7L, true, scope)).thenReturn(List.of(historic));
+            when(customerArchives.lockByIds(any())).thenReturn(List.of(enabledCustomer(202L), enabledCustomer(203L)));
+            when(dao.updateCustomerRow(any(), eq(scope))).thenAnswer(inv -> {
+                ProductItemCustomerEntity r = inv.getArgument(0);
+                stepTrace.add("update:" + r.getId() + ":p=" + r.getPrimaryFlag() + ":v=" + r.getVersion() + ":code=" + r.getCustomerItemCode());
+                return 1;
+            });
+            when(dao.changeCustomersDeleted(any(), anyBoolean(), eq(scope))).thenAnswer(inv -> {
+                ProductItemCustomerEntity r = inv.getArgument(0);
+                boolean del = inv.getArgument(1);
+                stepTrace.add("del(" + del + "):" + r.getId() + ":v=" + r.getVersion());
+                return 1;
+            });
+            when(customerDao.insert(any(ProductItemCustomerEntity.class))).thenAnswer(inv -> {
+                ProductItemCustomerEntity inserted = inv.getArgument(0);
+                stepTrace.add("insert:c=" + inserted.getCustomerId() + ":p=" + inserted.getPrimaryFlag() + ":v=" + inserted.getVersion());
+                inserted.setId(22L);
+                return 1;
+            });
+
+            ProductItemCustomerUpdateDTO restoreDto = new ProductItemCustomerUpdateDTO();
+            restoreDto.setCustomerId(202L);
+            restoreDto.setCustomerItemCode("HIST-1");
+            restoreDto.setPrimaryFlag(false);
+            ProductItemCustomerUpdateDTO newPrimaryDto = new ProductItemCustomerUpdateDTO();
+            newPrimaryDto.setCustomerId(203L);
+            newPrimaryDto.setCustomerItemCode("NEW-1");
+            newPrimaryDto.setPrimaryFlag(true);
+
+            Boolean restoredAndAdded = ReflectionTestUtils.invokeMethod(
+                    service, "syncCustomers", item, List.of(restoreDto, newPrimaryDto));
+            assertTrue(restoredAndAdded);
+            // 精确验证四步法调用瞬间的顺序与版本号（步骤一降旧主 -> 步骤二软删旧主 -> 步骤三恢复历史行并以 primary_flag=0 插入新行 -> 步骤四升新主）
+            assertEquals(List.of(
+                    "update:20:p=false:v=3:code=null",
+                    "del(true):20:v=4",
+                    "del(false):21:v=5",
+                    "update:21:p=false:v=6:code=HIST-1",
+                    "insert:c=203:p=false:v=0",
+                    "update:22:p=true:v=0:code=NEW-1"
+            ), stepTrace);
+
+            // 3. 全部清空（[]）：先降旧主再软删
+            reset(dao, customerDao, customerArchives);
+            ProductItemCustomerEntity toClear = new ProductItemCustomerEntity();
+            toClear.setId(30L);
+            toClear.setItemId(7L);
+            toClear.setCustomerId(301L);
+            toClear.setPrimaryFlag(true);
+            toClear.setVersion(1);
+            toClear.setDeleted(false);
+            List<String> clearTrace = new ArrayList<>();
+            when(dao.readCustomers(7L, false, scope)).thenReturn(List.of(toClear));
+            when(dao.readCustomers(7L, true, scope)).thenReturn(List.of());
+            when(dao.updateCustomerRow(any(), eq(scope))).thenAnswer(inv -> {
+                ProductItemCustomerEntity r = inv.getArgument(0);
+                clearTrace.add("update:" + r.getId() + ":p=" + r.getPrimaryFlag() + ":v=" + r.getVersion());
+                return 1;
+            });
+            when(dao.changeCustomersDeleted(any(), eq(true), eq(scope))).thenAnswer(inv -> {
+                ProductItemCustomerEntity r = inv.getArgument(0);
+                clearTrace.add("del(true):" + r.getId() + ":v=" + r.getVersion());
+                return 1;
+            });
+
+            Boolean cleared = ReflectionTestUtils.invokeMethod(service, "syncCustomers", item, List.of());
+            assertTrue(cleared);
+            assertEquals(List.of(
+                    "update:30:p=false:v=1",
+                    "del(true):30:v=2"
+            ), clearTrace);
+
+            // 4. 并发切主冲突：行版本不匹配或条件更新影响行数为 0 抛出 AUTHORIZATION_CONFLICT
+            reset(dao, customerDao, customerArchives);
+            ProductItemCustomerEntity staleRow = new ProductItemCustomerEntity();
+            staleRow.setId(40L);
+            staleRow.setItemId(7L);
+            staleRow.setCustomerId(401L);
+            staleRow.setPrimaryFlag(true);
+            staleRow.setVersion(5);
+            staleRow.setDeleted(false);
+            when(dao.readCustomers(7L, false, scope)).thenReturn(List.of(staleRow));
+            when(dao.readCustomers(7L, true, scope)).thenReturn(List.of());
+
+            ProductItemCustomerUpdateDTO staleDto = new ProductItemCustomerUpdateDTO();
+            staleDto.setId(40L);
+            staleDto.setVersion(4);
+            staleDto.setCustomerItemCode("CONFLICT");
+            BusinessException versionConflict = assertThrows(BusinessException.class,
+                    () -> ReflectionTestUtils.invokeMethod(service, "syncCustomers", item, List.of(staleDto)));
+            assertEquals(UserErrorCode.AUTHORIZATION_CONFLICT, versionConflict.getErrorCode());
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
+    /**
+     * 已有关系行版本强校验：缺失 version 或过期 version 均按并发冲突拒绝，新增与历史软删恢复行不要求客户端传版本。
+     *
+     * <p>执行流程：步骤一 -> 校验已有行省略 version 抛出 AUTHORIZATION_CONFLICT 且无写入 ->
+     * 步骤二 -> 校验已有行过期 version 抛出 AUTHORIZATION_CONFLICT 且无写入 ->
+     * 步骤三 -> 校验新增行省略 version 正常插入并升主 ->
+     * 步骤四 -> 校验历史软删恢复行省略 version 按历史版本恢复并升主。</p>
+     */
+    @Test
+    void existingCustomerRowRequiresNonNullMatchingVersion() {
+        // 构造款号全量范围与协作依赖 mock
+        ResolvedDataScope scope = new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 1L, List.of());
+        ProductItemDao dao = mock(ProductItemDao.class);
+        ProductItemCustomerDao customerDao = mock(ProductItemCustomerDao.class);
+        CustomerArchiveService customerArchives = mock(CustomerArchiveService.class);
+        FieldAccess access = mock(FieldAccess.class);
+        DataScopeResolver resolver = mock(DataScopeResolver.class);
+        ProductItemServiceImpl service = mock(ProductItemServiceImpl.class, CALLS_REAL_METHODS);
+        ReflectionTestUtils.setField(service, "baseMapper", dao);
+        ReflectionTestUtils.setField(service, "customerDao", customerDao);
+        ReflectionTestUtils.setField(service, "customerArchives", customerArchives);
+        ReflectionTestUtils.setField(service, "fields", access);
+        ReflectionTestUtils.setField(service, "resolver", resolver);
+        when(resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM)).thenReturn(scope);
+        when(access.canEdit("productItemCustomer", "customerId")).thenReturn(true);
+        when(access.canEdit("productItemCustomer", "customerItemCode")).thenReturn(true);
+        when(access.canEdit("productItemCustomer", "customerItemName")).thenReturn(true);
+        when(access.canEdit("productItemCustomer", "primaryFlag")).thenReturn(true);
+        UserPermission permission = new UserPermission();
+        permission.setPermissionList(List.of(CustomerStatusEnum.PERM_QUERY));
+        RequestUtil.setRequestUser(requestUser(1L, false));
+        RequestUtil.setPermissionSource(() -> permission);
+        try {
+            // 构造所属款号主档
+            ProductItemEntity item = new ProductItemEntity();
+            item.setId(7L);
+
+            // 1. 已有关系行缺失 version（version == null）必须拒绝，且不得产生任何写入或客户加锁
+            ProductItemCustomerEntity existingMissing = new ProductItemCustomerEntity();
+            existingMissing.setId(100L);
+            existingMissing.setItemId(7L);
+            existingMissing.setCustomerId(501L);
+            existingMissing.setCustomerItemCode("OLD-A");
+            existingMissing.setPrimaryFlag(true);
+            existingMissing.setVersion(2);
+            existingMissing.setDeleted(false);
+            when(dao.readCustomers(7L, false, scope)).thenReturn(List.of(existingMissing));
+            when(dao.readCustomers(7L, true, scope)).thenReturn(List.of());
+
+            ProductItemCustomerUpdateDTO missingVersionDto = new ProductItemCustomerUpdateDTO();
+            missingVersionDto.setId(100L);
+            missingVersionDto.setCustomerItemCode("NEW-A");
+            BusinessException missingVersionError = assertThrows(BusinessException.class,
+                    () -> ReflectionTestUtils.invokeMethod(service, "syncCustomers", item, List.of(missingVersionDto)));
+            assertEquals(UserErrorCode.AUTHORIZATION_CONFLICT, missingVersionError.getErrorCode());
+            verify(dao, never()).updateCustomerRow(any(), eq(scope));
+            verify(dao, never()).changeCustomersDeleted(any(), anyBoolean(), eq(scope));
+            verifyNoInteractions(customerDao, customerArchives);
+
+            // 2. 已有关系行传入过期 version 必须拒绝，且不得产生任何写入或客户加锁
+            reset(dao, customerDao, customerArchives);
+            ProductItemCustomerEntity existingStale = new ProductItemCustomerEntity();
+            existingStale.setId(101L);
+            existingStale.setItemId(7L);
+            existingStale.setCustomerId(502L);
+            existingStale.setCustomerItemCode("OLD-B");
+            existingStale.setPrimaryFlag(true);
+            existingStale.setVersion(4);
+            existingStale.setDeleted(false);
+            when(dao.readCustomers(7L, false, scope)).thenReturn(List.of(existingStale));
+            when(dao.readCustomers(7L, true, scope)).thenReturn(List.of());
+
+            ProductItemCustomerUpdateDTO staleVersionDto = new ProductItemCustomerUpdateDTO();
+            staleVersionDto.setId(101L);
+            staleVersionDto.setVersion(3);
+            staleVersionDto.setCustomerItemCode("STALE-B");
+            BusinessException staleVersionError = assertThrows(BusinessException.class,
+                    () -> ReflectionTestUtils.invokeMethod(service, "syncCustomers", item, List.of(staleVersionDto)));
+            assertEquals(UserErrorCode.AUTHORIZATION_CONFLICT, staleVersionError.getErrorCode());
+            verify(dao, never()).updateCustomerRow(any(), eq(scope));
+            verify(dao, never()).changeCustomersDeleted(any(), anyBoolean(), eq(scope));
+            verifyNoInteractions(customerDao, customerArchives);
+
+            // 3. 新增行（id == null）不传 version 正常成功（先以 primary_flag=false 插入再升主）
+            reset(dao, customerDao, customerArchives);
+            List<String> addTrace = new ArrayList<>();
+            when(dao.readCustomers(7L, false, scope)).thenReturn(List.of());
+            when(dao.readCustomers(7L, true, scope)).thenReturn(List.of());
+            when(customerArchives.lockByIds(any())).thenReturn(List.of(enabledCustomer(503L)));
+            when(customerDao.insert(any(ProductItemCustomerEntity.class))).thenAnswer(inv -> {
+                ProductItemCustomerEntity inserted = inv.getArgument(0);
+                addTrace.add("insert:c=" + inserted.getCustomerId() + ":p=" + inserted.getPrimaryFlag() + ":v=" + inserted.getVersion());
+                inserted.setId(102L);
+                return 1;
+            });
+            when(dao.updateCustomerRow(any(), eq(scope))).thenAnswer(inv -> {
+                ProductItemCustomerEntity row = inv.getArgument(0);
+                addTrace.add("update:" + row.getId() + ":p=" + row.getPrimaryFlag() + ":v=" + row.getVersion());
+                return 1;
+            });
+
+            ProductItemCustomerUpdateDTO newRowWithoutVersion = new ProductItemCustomerUpdateDTO();
+            newRowWithoutVersion.setCustomerId(503L);
+            newRowWithoutVersion.setCustomerItemCode("ADD-C");
+            newRowWithoutVersion.setPrimaryFlag(true);
+            Boolean added = ReflectionTestUtils.invokeMethod(service, "syncCustomers", item, List.of(newRowWithoutVersion));
+            assertTrue(added);
+            assertEquals(List.of(
+                    "insert:c=503:p=false:v=0",
+                    "update:102:p=true:v=0"
+            ), addTrace);
+
+            // 4. 历史软删恢复行（id == null）不传 version 正常按库内历史版本恢复并升主
+            reset(dao, customerDao, customerArchives);
+            ProductItemCustomerEntity deletedHistoric = new ProductItemCustomerEntity();
+            deletedHistoric.setId(103L);
+            deletedHistoric.setItemId(7L);
+            deletedHistoric.setCustomerId(504L);
+            deletedHistoric.setCustomerItemCode("OLD-HIST");
+            deletedHistoric.setPrimaryFlag(false);
+            deletedHistoric.setVersion(6);
+            deletedHistoric.setDeleted(true);
+            List<String> restoreTrace = new ArrayList<>();
+            when(dao.readCustomers(7L, false, scope)).thenReturn(List.of());
+            when(dao.readCustomers(7L, true, scope)).thenReturn(List.of(deletedHistoric));
+            when(customerArchives.lockByIds(any())).thenReturn(List.of(enabledCustomer(504L)));
+            when(dao.changeCustomersDeleted(any(), eq(false), eq(scope))).thenAnswer(inv -> {
+                ProductItemCustomerEntity row = inv.getArgument(0);
+                restoreTrace.add("restore:" + row.getId() + ":v=" + row.getVersion());
+                return 1;
+            });
+            when(dao.updateCustomerRow(any(), eq(scope))).thenAnswer(inv -> {
+                ProductItemCustomerEntity row = inv.getArgument(0);
+                restoreTrace.add("update:" + row.getId() + ":p=" + row.getPrimaryFlag() + ":v=" + row.getVersion() + ":code=" + row.getCustomerItemCode());
+                return 1;
+            });
+
+            ProductItemCustomerUpdateDTO restoreWithoutVersion = new ProductItemCustomerUpdateDTO();
+            restoreWithoutVersion.setCustomerId(504L);
+            restoreWithoutVersion.setCustomerItemCode("RESTORED-D");
+            restoreWithoutVersion.setPrimaryFlag(true);
+            Boolean restored = ReflectionTestUtils.invokeMethod(service, "syncCustomers", item, List.of(restoreWithoutVersion));
+            assertTrue(restored);
+            assertEquals(List.of(
+                    "restore:103:v=6",
+                    "update:103:p=false:v=7:code=RESTORED-D",
+                    "update:103:p=true:v=8:code=RESTORED-D"
+            ), restoreTrace);
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
+    /** 构造测试用请求身份。 */
+    private static RequestUser requestUser(long userId, boolean administrator) {
+        return new RequestUser() {
+            @Override
+            public Long getId() {
+                return userId;
+            }
+
+            @Override
+            public String getUserName() {
+                return "tester";
+            }
+
+            @Override
+            public UserTypeEnum getUserType() {
+                return UserTypeEnum.ADMIN_USER;
+            }
+
+            @Override
+            public String getIp() {
+                return "127.0.0.1";
+            }
+
+            @Override
+            public String getUserAgent() {
+                return "junit";
+            }
+
+            @Override
+            public Boolean getAdministratorFlag() {
+                return administrator;
+            }
+        };
+    }
+
+    /** 构造启用态客户测试样本。 */
+    private static CustomerArchiveEntity enabledCustomer(Long id) {
+        CustomerArchiveEntity customer = new CustomerArchiveEntity();
+        customer.setId(id);
+        customer.setStatus(CustomerStatusEnum.ENABLED.getValue());
+        return customer;
     }
 }
