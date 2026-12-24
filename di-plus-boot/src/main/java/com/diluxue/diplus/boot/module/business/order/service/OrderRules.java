@@ -44,6 +44,62 @@ public final class OrderRules {
         };
     }
 
+    /**
+     * 申购审核生效后即可结案。闭环操作按原状态校验 -> 仅结案与反结案例外 -> 其余复用普通单据流转。
+     *
+     * @param kind 当前控制器对应的单据类型
+     * @param status 已保存的原始状态
+     * @param action 入口绑定的动作
+     * @return 合法的目标状态，申购禁止经过财审
+     */
+    public static String next(OrderKind kind, String status, String action) {
+        // 未审核的申购不能直接结案，已结案反结案回到可继续采购的已审核状态。
+        if (kind.requisition()) {
+            check(!"finance".equals(action) && !"unfinance".equals(action) && !"FINANCED".equals(status),
+                    "申购单不使用财审状态");
+            if ("APPROVED".equals(status) && "close".equals(action)) return "CLOSED";
+            if ("CLOSED".equals(status) && "reopen".equals(action)) return "APPROVED";
+        }
+        // 保留生产与采购原有的前置状态限制。
+        return next(status, action);
+    }
+
+    /**
+     * 按入口检查申购类型 -> 剔除采购结算和生产专用项 -> 按类型逐行复核来源键。
+     *
+     * @param kind 实际入口
+     * @param row 合并后的单头
+     * @param lines 完整的申购明细，订单申购需有精确到 BOM 和生产行的来源
+     */
+    public static void checkRequest(OrderKind kind, TradeOrderEntity row, List<OrderLineEntity> lines) {
+        // 采购和生产订单不能伪装为补料绕过用量上限。
+        if (!kind.requisition()) {
+            check(row.getRequestType() == null, "非申购单不能指定申购类型");
+            return;
+        }
+        // 申购支持收货、经办、币种与预估税率，合同及支付在转采购时录入。
+        check(row.getOrderType() == null && row.getPayType() == null && row.getPaymentStages() == null
+                && row.getSupplierAddressId() == null && row.getBankAccountId() == null
+                && row.getActualTaxRate() == null && row.getInvoiceType() == null
+                && row.getPayPeriod() == null && row.getPayDate() == null && row.getOnlineOrderNo() == null
+                && row.getTerms() == null && row.getTermsTw() == null && row.getTermsEn() == null
+                && row.getNotice() == null && row.getCovenantId() == null
+                && row.getBrandId() == null && row.getStandardId() == null && row.getCustomerStyle() == null
+                && (row.getInstallments() == null || row.getInstallments().isEmpty())
+                && (row.getExpenses() == null || row.getExpenses().isEmpty()), "申购单不能填写采购结算或生产专用字段");
+        // 额外补料可追溯生产单，独立申购只保留外部单号文字，均不占用订单用量。
+        switch (Objects.toString(row.getRequestType(), "")) {
+            case "ORDER" -> check(lines.stream().allMatch(line -> line.getSourceOrderId() != null
+                    && line.getSourceOrderVersion() != null && line.getSourceBomId() != null
+                    && line.getSourceLineIds() != null && !line.getSourceLineIds().isEmpty()),
+                    "订单申购每行需选择已审核生产订单的用料和明细");
+            case "INDEPENDENT" -> check(lines.stream().noneMatch(line -> line.getSourceOrderId() != null),
+                    "独立申购不能绑定生产订单，请先解除来源或改为订单申购");
+            case "SUPPLEMENT" -> { /* 来源可选，已关联部分仍由生产单服务复核。 */ }
+            default -> check(false, "请选择订单申购、补料申购或独立申购");
+        }
+    }
+
     /** 两类采购共享扩展，生产订单独立；控制器类型决定接受哪些业务字段。 */
     public static void checkColumns(TradeOrderEntity row, List<OrderLineEntity> lines, boolean production) {
         if (production) {
@@ -205,7 +261,7 @@ public final class OrderRules {
     }
 
     /** 按用量单位计量，不覆盖人工确认的实际采购量。 */
-    static BigDecimal plannedQuantity(BigDecimal orders, BigDecimal unit, BigDecimal lossRate) {
+    public static BigDecimal plannedQuantity(BigDecimal orders, BigDecimal unit, BigDecimal lossRate) {
         if (orders == null || unit == null) return null;
         var loss = lossRate == null ? BigDecimal.ZERO : lossRate.movePointLeft(2);
         return orders.multiply(unit).multiply(BigDecimal.ONE.add(loss)).setScale(8, RoundingMode.HALF_UP);

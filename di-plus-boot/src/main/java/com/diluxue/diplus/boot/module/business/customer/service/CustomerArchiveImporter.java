@@ -1,5 +1,9 @@
 package com.diluxue.diplus.boot.module.business.customer.service;
 
+import com.diluxue.diplus.boot.module.business.basic.country.service.BasicCountryService;
+import com.diluxue.diplus.boot.module.business.basic.currency.service.BasicCurrencyService;
+import com.diluxue.diplus.base.common.domain.SelectOptionVO;
+
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
@@ -47,9 +51,9 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * 客户档案普通 22 列 Excel 导入编排器。
+ * 客户档案普通 24 列 Excel 导入编排器。
  *
- * <p>严格对齐固定 22 列表头顺序（不含暂缓的所属地区与科目）；预检期零写库并记录目标客户 ID、
+ * <p>严格对齐固定 24 列表头顺序（尾部两列在旧模板中可省略）；预检期零写库并记录目标客户 ID、
  * 乐观锁版本与预期动作（新增或更新），按行校验实际动作操作权及非空列字段修改权，
  * 全部通过后委托外部代理 {@link CustomerArchiveService#saveImported(List)} 单事务保存。</p>
  *
@@ -84,7 +88,7 @@ public class CustomerArchiveImporter extends AbstractExcelImporter<CustomerImpor
     /** 百分数比例列允许的最大小数位数。 */
     private static final int RATE_MAX_FRACTION = 4;
 
-    /** 固定 22 列模板定义（顺序与业务规则严格一致）。 */
+    /** 固定 24 列模板定义（顺序与业务规则严格一致）。 */
     private static final List<ExcelImportTemplateColumnBO> TEMPLATE_COLUMNS = List.of(
             ExcelImportTemplateColumnBO.builder().fieldName("code").title("客户编号")
                     .formatDescription("留空按新增自动生成 CU 编号；填写已存在编码时仅更新非空列").build(),
@@ -120,20 +124,26 @@ public class CustomerArchiveImporter extends AbstractExcelImporter<CustomerImpor
                     .formatDescription("整数，允许负整数表示提前天数").build(),
             ExcelImportTemplateColumnBO.builder().fieldName("isSubGenMps").title("按子款生成制单")
                     .options(List.of("是", "否"))
-                    .formatDescription("填写 是 或 否").build()
+                    .formatDescription("填写 是 或 否").build(),
+            ExcelImportTemplateColumnBO.builder().fieldName("countryName").title("所属国家地区")
+                    .formatDescription("填写档案名称，留空保留原值").build(),
+            ExcelImportTemplateColumnBO.builder().fieldName("defaultCurrencyName").title("默认币种")
+                    .formatDescription("填写当前有效的唯一编码、名称或编码 · 名称，留空保留原值").build()
     );
 
     private final CustomerArchiveService customerArchiveService;
     private final CustomerArchiveDao customerArchiveDao;
     private final UserDao userDao;
     private final ProductBrandDao productBrandDao;
+    private final BasicCurrencyService currencies;
+    private final BasicCountryService countries;
     private final DictDao dictDao;
     private final DictDataDao dictDataDao;
     private final DataScopeOperations dataScopeOperations;
     private final FieldAccess fieldAccess;
 
     /**
-     * 构造客户档案 22 列普通导入器。
+     * 构造客户档案 24 列普通导入器。
      *
      * <p>执行流程：步骤一 -> 向父类传递 Jakarta Validator -> 步骤二 -> 保存服务、DAO、字典只读 DAO、数据范围与字段权限依赖。</p>
      *
@@ -155,7 +165,7 @@ public class CustomerArchiveImporter extends AbstractExcelImporter<CustomerImpor
                                    DictDao dictDao,
                                    DictDataDao dictDataDao,
                                    DataScopeOperations dataScopeOperations,
-                                   FieldAccess fieldAccess) {
+                                   FieldAccess fieldAccess, BasicCountryService countries, BasicCurrencyService currencies) {
         super(validator);
         this.customerArchiveService = customerArchiveService;
         this.customerArchiveDao = customerArchiveDao;
@@ -165,6 +175,8 @@ public class CustomerArchiveImporter extends AbstractExcelImporter<CustomerImpor
         this.dictDataDao = dictDataDao;
         this.dataScopeOperations = dataScopeOperations;
         this.fieldAccess = fieldAccess;
+        this.currencies = currencies;
+        this.countries = countries;
     }
 
     /**
@@ -180,9 +192,9 @@ public class CustomerArchiveImporter extends AbstractExcelImporter<CustomerImpor
     }
 
     /**
-     * 返回固定 22 列模板定义。
+     * 返回固定 24 列模板定义。
      *
-     * <p>执行流程：步骤一 -> 返回不可变 22 列模板元数据列表。</p>
+     * <p>执行流程：步骤一 -> 返回不可变 24 列模板元数据列表。</p>
      *
      * @return 有序列定义列表
      */
@@ -231,7 +243,7 @@ public class CustomerArchiveImporter extends AbstractExcelImporter<CustomerImpor
     }
 
     /**
-     * 无写入地执行客户档案 22 列整批预检，返回与输入等长的准备对象列表。
+     * 无写入地执行客户档案 24 列整批预检，返回与输入等长的准备对象列表。
      *
      * <p>执行流程：步骤一 -> 统计批内非空编码与名称并标出全部重复行 ->
      * 步骤二 -> 只读加载现有有效客户最小列、范围内启用业务员与范围内启用品牌 ->
@@ -335,6 +347,8 @@ public class CustomerArchiveImporter extends AbstractExcelImporter<CustomerImpor
         }
 
         // 4. 逐行校验权限、状态锁、唯一性、关联档案与数值精度
+        Map<String, Long> regions = null;
+        Map<String, Long> money = null;
         List<CustomerPreparedBO> prepared = new ArrayList<>(rows.size());
         for (ExcelImportRowDTO<CustomerImportDTO> row : rows) {
             Integer rowNumber = row.getRowNumber();
@@ -356,6 +370,21 @@ public class CustomerArchiveImporter extends AbstractExcelImporter<CustomerImpor
             CustomerPreparedBO bo = new CustomerPreparedBO();
             bo.setRowNumber(rowNumber);
             bo.setUpdateMode(updateMode);
+            if (StringUtils.isNotBlank(data.getCountryName())) {
+                if (!hasOperationPermission("basic:country:query") || !fieldAccess.canView("basicCountry", "name")) {
+                    throw new BusinessException(UserErrorCode.NO_PERMISSION, "无权引用国家地区");
+                }
+                if (regions == null) regions = indexReferences(countries.queryOptions(), false);
+                bo.setCountryId(resolveReference(regions, data.getCountryName(), "countryName", rowNumber, errors));
+            }
+            if (StringUtils.isNotBlank(data.getDefaultCurrencyName())) {
+                if (!hasOperationPermission("basic:currency:query") || !fieldAccess.canView("basicCurrency", "code")
+                        || !fieldAccess.canView("basicCurrency", "name")) {
+                    throw new BusinessException(UserErrorCode.NO_PERMISSION, "无权引用默认币种");
+                }
+                if (money == null) money = indexReferences(currencies.importOptions(), true);
+                bo.setDefaultCurrencyId(resolveReference(money, data.getDefaultCurrencyName(), "defaultCurrencyName", rowNumber, errors));
+            }
             bo.setCode(code);
             bo.setName(name);
             bo.setTouchedFields(touchedFields);
@@ -512,6 +541,8 @@ public class CustomerArchiveImporter extends AbstractExcelImporter<CustomerImpor
                                                                  CustomerArchiveEntity existing,
                                                                  boolean updateMode) {
         Set<String> touched = new LinkedHashSet<>();
+        if (StringUtils.isNotBlank(data.getCountryName())) touched.add("countryId");
+        if (StringUtils.isNotBlank(data.getDefaultCurrencyName())) touched.add("defaultCurrencyId");
         if (!updateMode && StringUtils.isNotBlank(data.getCode())) {
             touched.add("code");
         }
@@ -580,7 +611,7 @@ public class CustomerArchiveImporter extends AbstractExcelImporter<CustomerImpor
             touched.add("isSubGenMps");
         }
         for (String fieldCode : touched) {
-            fieldAccess.requireEdit(CustomerStatusEnum.RESOURCE_CUSTOMER, fieldCode);
+            fieldAccess.requireEdit(writeResource(fieldCode, updateMode), fieldCode);
         }
         return touched;
     }
@@ -817,5 +848,39 @@ public class CustomerArchiveImporter extends AbstractExcelImporter<CustomerImpor
         return permission != null
                 && permission.getPermissionList() != null
                 && permission.getPermissionList().contains(permissionCode);
+    }
+
+    @Override
+    protected Set<Integer> legacyColumnCounts() {
+        return Set.of(22);
+    }
+
+    /** 导入与正式提交共用按行实际动作判定的权限。 */
+    public static String writeResource(String key, boolean update) {
+        return !update && ("countryId".equals(key) || "defaultCurrencyId".equals(key))
+                ? "customerCreate" : CustomerStatusEnum.RESOURCE_CUSTOMER;
+    }
+
+    /** 编码或名称命中多个有效期间时拒绝推断。 */
+    private static Map<String, Long> indexReferences(List<SelectOptionVO> rows, boolean currency) {
+        Map<String, Long> index = new HashMap<>();
+        for (SelectOptionVO row : rows) {
+            String text = row.getLabel();
+            index.merge(text, row.getValue(), (a, b) -> a.equals(b) ? a : -1L);
+            if (currency) {
+                for (String key : text.split(" · ", 2)) {
+                    index.merge(key, row.getValue(), (a, b) -> a.equals(b) ? a : -1L);
+                }
+            }
+        }
+        return index;
+    }
+
+    private static Long resolveReference(Map<String, Long> index, String raw, String key,
+                                         int line, ExcelImportErrors errors) {
+        Long id = index.get(raw.strip());
+        if (id != null && id > 0) return id;
+        errors.add(line, key, "档案不存在、不在有效期或匹配到多条记录，请核对后重试");
+        return null;
     }
 }

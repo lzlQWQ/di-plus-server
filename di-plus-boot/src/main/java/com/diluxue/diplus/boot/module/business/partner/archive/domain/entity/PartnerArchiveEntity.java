@@ -204,13 +204,13 @@ public class PartnerArchiveEntity extends BaseEntity {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private String alipayAccount;
 
-    /** 合同条款 ID（后置模块保留列）。 */
+    /** 合同条款 ID。 */
     @SerializeAsString
     @DataChangeLogFieldLabel("合同条款ID")
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private Long covenantId;
 
-    /** 国家地区 ID（后置模块保留列）。 */
+    /** 国家地区 ID。 */
     @SerializeAsString
     @DataChangeLogFieldLabel("国家地区ID")
     @AuditField(policy = AuditFieldPolicy.IGNORE)

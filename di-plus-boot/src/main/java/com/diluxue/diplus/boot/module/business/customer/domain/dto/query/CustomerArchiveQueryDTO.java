@@ -39,6 +39,8 @@ import lombok.EqualsAndHashCode;
                 "sortOrder",
                 "isParentCompany",
                 "parentCompanyName:parentCompanyId",
+                "countryName:countryId",
+                "defaultCurrencyName:defaultCurrencyId",
                 "delayDays",
                 "salesmanDepartmentName:salesmanDepartmentId",
                 "teamDepartmentName:teamDepartmentId",

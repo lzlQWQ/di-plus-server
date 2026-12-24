@@ -26,7 +26,7 @@ import java.util.List;
  * 客户档案主表持久化实体，映射 {@code customer_archive} 表。
  *
  * <p>承载客户档案表内开放字段（品牌关系由 {@link CustomerBrandEntity} 承载，加工厂关联由
- * {@code partner_factory.active_customer_id} 单一事实源派生）、3 个暂缓预留外键列（本期不开放任何读写与字段权限注册）、
+ * {@code partner_factory.active_customer_id} 单一事实源派生）、凭证科目预留列（本期不开放任何读写与字段权限注册）、
  * 两级审核字段及 2 个数据库生成列。</p>
  *
  * @author lzl
@@ -127,7 +127,8 @@ public class CustomerArchiveEntity extends BaseEntity {
     @SerializeAsString
     private Long warehouseId;
 
-    /** 所属国家地区 ID（因依赖国家地区档案暂缓预留，本期不开放读写与权限注册）。 */
+    /** 所属国家地区。 */
+    @DataChangeLogFieldLabel("所属国家地区")
     @SerializeAsString
     private Long countryId;
 
@@ -135,7 +136,8 @@ public class CustomerArchiveEntity extends BaseEntity {
     @SerializeAsString
     private Long voucherSubjectId;
 
-    /** 默认币种 ID（因依赖币种档案暂缓预留，本期不开放读写与权限注册）。 */
+    /** 默认币种。 */
+    @DataChangeLogFieldLabel("默认币种")
     @SerializeAsString
     private Long defaultCurrencyId;
 

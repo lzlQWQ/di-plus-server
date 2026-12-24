@@ -18,6 +18,26 @@ import lombok.Data;
 @FieldResource(value = "fabricPurchaseLine", purpose = FieldResource.Purpose.OUTPUT, name = "采购单明细")
 public class OrderLineVO {
 
+    /** 各生产明细分摊量。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "需求分摊", editable = false, order = 208)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private com.diluxue.diplus.boot.module.business.order.domain.entity.DemandShares demandShares;
+
+    /** 来源申购行。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "申购来源", editable = true, order = 205)
+    @SerializeAsString
+    private Long requisitionLineId;
+
+    /** 申购单号。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "申购单号", editable = false, order = 206)
+    private String requisitionNo;
+
+    /** 含已保存采购草稿。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "已转采购量", editable = false, order = 207)
+    private BigDecimal purchasedQuantity;
+
     /** 成衣色号。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "成衣色号", editable = true, order = 180)
@@ -443,6 +463,9 @@ public class OrderLineVO {
     /** 新建、复制及导入的独立写权限。 */
     @FieldResource(value = "fabricPurchaseLineCreate", name = "采购单明细·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class Creation {
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "申购来源", editable = true, order = 205)
+        private Boolean requisitionLineId;
+
 
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "成衣色号", editable = true, order = 180)
         private Boolean orderColorCode;

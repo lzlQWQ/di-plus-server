@@ -291,7 +291,7 @@ public interface PartnerSupplierService extends IService<PartnerSupplierEntity> 
     List<PartnerTranslationExcelVO> queryTranslations(PartnerSupplierQueryDTO query);
 
     /**
-     * 在单次可重复读本地事务中整批保存已预检通过的 25 列普通导入供应商数据及完整三级分类路径。
+     * 在单次可重复读本地事务中整批保存已预检通过的 30 列普通导入供应商数据及完整三级分类路径。
      *
      * @param rows 已通过整批预检的原始导入行列表
      */

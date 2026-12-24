@@ -24,6 +24,11 @@ public class TradeOrderExcelVO {
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "orderNo")
     private String orderNo;
 
+    /** 申购单类型按业务名称展示。 */
+    @ExcelProperty("申购类型")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "requestType")
+    private String requestType;
+
     @ExcelProperty("单据状态")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "status")
     private String status;
@@ -376,6 +381,16 @@ public class TradeOrderExcelVO {
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "netPrice", resource = "fabricPurchaseLine")
     private String netPrice;
 
+    /** 采购行仅导出可见的申购单号，不导出主键。 */
+    @ExcelProperty("申购单号")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "requisitionNo", resource = "fabricPurchaseLine")
+    private String requisitionNo;
+
+    /** 已转量包含占用额度的采购草稿。 */
+    @ExcelProperty("已转采购量")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "purchasedQuantity", resource = "fabricPurchaseLine")
+    private String purchasedQuantity;
+
     @ExcelProperty("生产单号")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "productionNo", resource = "fabricPurchaseLine")
     private String productionNo;
@@ -635,7 +650,12 @@ public class TradeOrderExcelVO {
                 "exFactoryDate", "shipDate", "extendedDate", "cycleDays", "difficulty",
                 "priority", "wave", "salesmanName", "merchandiserName",
                 "orderClass", "plannedOfflineDate", "sizeUnit", "periodName"));
-        if (!production) columns.addAll(List.of(
+        // 申购不导出采购条款、结算和财审列。
+        if (kind.requisition()) {
+            columns.removeAll(List.of("financeAt", "financeByName", "orderType"));
+            columns.addAll(List.of("requestType", "taxRate", "factoryName", "deliveryType", "takeMan", "takePhone",
+                    "takeAddress", "shipPlace", "destination", "cutDate", "purchaseSeason", "purchaseWave"));
+        } else if (!production) columns.addAll(List.of(
                 "supplierAddressName", "payType", "bankAccountName", "covenantName", "terms",
                 "taxRate", "deliveryType", "invoiceType", "payDate", "payPeriod",
                 "takeMan", "takePhone", "takeAddress", "shipPlace", "destination",
@@ -651,6 +671,7 @@ public class TradeOrderExcelVO {
                     "arrivalPort", "lineTransportName", "originalDueDate", "factoryDueDate", "channel",
                     "mainMark", "sideMark", "costPrice", "processingPrice", "customsPrice",
                     "ratio", "ratioQty", "requestedPo", "requestedQuantity"));
+            if (!production) columns.add(kind.requisition() ? "purchasedQuantity" : "requisitionNo");
             if (!production) columns.addAll(List.of(
                     "rolls", "supplierColorCode", "supplierItemCode", "batchNo", "weight",
                     "width", "lossRate", "overRate", "supplierUnit", "unitRate",
@@ -680,9 +701,18 @@ public class TradeOrderExcelVO {
             for (var line : children) {
                 var out = new TradeOrderExcelVO();
                 out.setOrderNo(text(row.getOrderNo()));
+                // 申购与采购的来源信息均已在业务查询时按关联范围裁剪。
+                out.setRequisitionNo(line.getRequisitionNo());
+                out.setPurchasedQuantity(text(line.getPurchasedQuantity()));
+                if (row.getRequestType() != null) out.setRequestType(switch (row.getRequestType()) {
+                    case "ORDER" -> "订单申购";
+                    case "SUPPLEMENT" -> "补料申购";
+                    case "INDEPENDENT" -> "独立申购";
+                    default -> row.getRequestType();
+                });
                 if (row.getStatus() != null) out.setStatus(switch (row.getStatus()) {
                     case "DRAFT" -> "待审核";
-                    case "APPROVED" -> "待财审";
+                    case "APPROVED" -> row.getRequestType() == null ? "待财审" : "已审核";
                     case "FINANCED" -> "已财审";
                     case "CLOSED" -> "已结案";
                     case "CANCELLED" -> "已作废";

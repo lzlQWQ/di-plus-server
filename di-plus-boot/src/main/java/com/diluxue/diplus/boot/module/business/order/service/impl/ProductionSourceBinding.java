@@ -39,7 +39,7 @@ class ProductionSourceBinding {
     private final ProductItemSizeDao sizes;
 
     /** 同一用料行可按不同需求分批取用，不能重复计入同一生产行。 */
-    private record Demand(Long order, String line, Long bom, Long material) {}
+    private record Demand(Long order, String line, Long bom, Long material, Long requestLine) {}
 
     /** 明确解除来源时不能让旧行键残留。 */
     static void clear(OrderLineEntity row) {
@@ -85,7 +85,7 @@ class ProductionSourceBinding {
     }
 
     /** 仅可在单头范围检查后读取对应明细，写入验证使用当前读，避免事务旧快照。 */
-    private Map<String, OrderLineEntity> productionLines(Set<Long> ids, boolean lock) {
+    Map<String, OrderLineEntity> productionLines(Set<Long> ids, boolean lock) {
         var query = Wrappers.lambdaQuery(OrderLineEntity.class)
                 .select(OrderLineEntity::getId, OrderLineEntity::getOrderId, OrderLineEntity::getItemId,
                         OrderLineEntity::getItemCode, OrderLineEntity::getPo, OrderLineEntity::getQuantity,
@@ -142,11 +142,11 @@ class ProductionSourceBinding {
                         TradeOrderEntity::getSeason, TradeOrderEntity::getWave)
                 .eq(TradeOrderEntity::getKind, PRODUCTION_ORDER.name()).ne(TradeOrderEntity::getStatus, "CANCELLED")
                 .in(TradeOrderEntity::getId, ids).orderByAsc(TradeOrderEntity::getId);
-        var sources = orders.selectList(scopes.query(header, PRODUCTION_ORDER.scope, TradeOrderEntity::getDepartmentId).last("FOR SHARE"))
+        var sources = orders.selectList(scopes.query(header, PRODUCTION_ORDER.scope, TradeOrderEntity::getDepartmentId).last("FOR UPDATE"))
                 .stream().collect(Collectors.toMap(TradeOrderEntity::getId, Function.identity()));
         for (var row : modified) {
             var order = sources.get(row.getSourceOrderId());
-            check(order != null && order.getVersion().equals(row.getSourceOrderVersion()),
+            check(order != null && (order.getVersion().equals(row.getSourceOrderVersion()) || row.getRequisitionLineId() != null),
                     "生产订单已修改、停用或不在范围内，请重新选单试算");
             check(order.getOrderNo().equals(row.getProductionNo()), "生产单号与来源不匹配");
             check(matches(row.getLineSeason(), order.getSeason()) && matches(row.getLineWave(), order.getWave()),
@@ -205,7 +205,7 @@ class ProductionSourceBinding {
         }
     }
 
-    private static void indexVariant(Map<Long, Map<String, Set<String>>> result, Long id, String code, String name) {
+    static void indexVariant(Map<Long, Map<String, Set<String>>> result, Long id, String code, String name) {
         if (StringUtils.isBlank(code)) return;
         var map = result.computeIfAbsent(id, k -> new HashMap<>());
         map.computeIfAbsent(code, k -> new HashSet<>()).add(code);
@@ -223,7 +223,7 @@ class ProductionSourceBinding {
         return a.isEmpty() || b.isEmpty() ? expected.equals(actual) : a.equals(b);
     }
 
-    private static boolean applies(OrderLineEntity row, Map<String, OrderLineEntity> details, Set<String> keys,
+    static boolean applies(OrderLineEntity row, Map<String, OrderLineEntity> details, Set<String> keys,
             String color, String size, Map<String, Set<String>> colors, Map<String, Set<String>> sizes) {
         if (StringUtils.isNotBlank(color) && !(keys.contains("styleColors") && keys.contains("orderColor"))) return false;
         if (StringUtils.isNotBlank(size) && !(keys.contains("styleSizes") && keys.contains("orderSize"))) return false;
@@ -238,7 +238,7 @@ class ProductionSourceBinding {
     /** 每单每行每个用料来源只允许取用一次。已存历史行之间的重复不阻止无关编辑。 */
     private static void register(Set<Demand> seen, OrderLineEntity row, boolean validate) {
         for (var id : row.getSourceLineIds()) {
-            boolean first = seen.add(new Demand(row.getSourceOrderId(), id, row.getSourceBomId(), row.getItemId()));
+            boolean first = seen.add(new Demand(row.getSourceOrderId(), id, row.getSourceBomId(), row.getItemId(), row.getRequisitionLineId()));
             check(!validate || first, "同一生产行及用料已被重复选入，请核对来源");
         }
     }

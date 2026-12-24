@@ -229,7 +229,10 @@ class ProductionSnapshots {
                     .eq(write, MaterialItemEntity::getDisabledFlag, false).in(MaterialItemEntity::getId, ids);
             scopes.query(condition, kind.scope, MaterialItemEntity::getDepartmentId).list().forEach(v -> result.put(v.getId(), v));
         }
-        if (write) check(result.size() == ids.size(), "物料已停用、不存在或超出可用范围");
+        if (write) {
+            check(result.size() == ids.size(), "物料已停用、不存在或超出可用范围");
+            refs.lockItems(ids, false);
+        }
         return result;
     }
 

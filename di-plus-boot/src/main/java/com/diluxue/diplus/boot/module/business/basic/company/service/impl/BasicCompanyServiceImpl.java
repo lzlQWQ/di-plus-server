@@ -243,6 +243,7 @@ public class BasicCompanyServiceImpl extends ServiceImpl<BasicCompanyDao, BasicC
         warehouseDao.lockRoot();
         // 在根锁内复核公司版本。
         var row = lock(input.getId(), input.getVersion());
+        check(!super.baseMapper.usedByOrder(row.getId()), "已有单据引用，不能删除");
         // 引用检查不限于操作者能查看的档案。
         check(!super.baseMapper.referenced(row.getId()), "已有往来单位或仓库引用，不能删除");
         persist(row, new BasicCompanyEntity(), Wrappers.lambdaUpdate(BasicCompanyEntity.class).eq(BasicCompanyEntity::getId, row.getId())

@@ -383,6 +383,7 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
         log.info("面辅料档案 - 删除, id: {}", input.getId());
         lockWarehouseRoot();
         var row = lock(input.getId(), input.getVersion());
+        check(!super.baseMapper.usedByOrder(row.getId()), "已有单据引用，不能删除");
         if (super.baseMapper.referencedByLocation(row.getId())) {
             throw failure(UserErrorCode.PARAM_ERROR, "请先解除库位对该辅料的引用", row.getId());
         }

@@ -90,4 +90,11 @@
         SET spec_name = #{row.specName}, color_code = #{row.colorCode}, location_id = #{row.locationId}, deleted = 0
         WHERE item_id = #{row.itemId} AND id = #{row.id} AND deleted = 1 AND version = #{row.version} + 1
     </update>
+    <!-- 删除校验只返回是否占用，覆盖所有未删除单据，不返回跨范围的单号。 -->
+    <select id="usedByOrder" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM trade_order_line d JOIN trade_order h ON h.id = d.order_id
+                  WHERE d.item_id = #{id} AND d.deleted = 0 AND h.deleted = 0 AND h.kind != 'PRODUCTION_ORDER' FOR SHARE)
+            OR EXISTS(SELECT 1 FROM trade_order_bom d JOIN trade_order h ON h.id = d.order_id
+                  WHERE d.material_id = #{id} AND d.deleted = 0 AND h.deleted = 0 AND h.kind = 'PRODUCTION_ORDER' FOR SHARE)
+    </select>
 </mapper>

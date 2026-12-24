@@ -214,7 +214,7 @@ public class BasicCountryServiceImpl extends ServiceImpl<BasicCountryDao, BasicC
         // 删除与停用复用相同的引用校验。
         log.info("国家地区档案 - 删除, id: {}", input.getId());
         var row = lock(input.getId(), input.getVersion());
-        check(!baseMapper.referenced(row.getId()), "已有往来单位引用，不能删除");
+        check(!baseMapper.referenced(row.getId()), "已有客户或往来单位引用，不能删除");
         requireUnused(row);
         persist(row, new BasicCountryEntity(), Wrappers.lambdaUpdate(BasicCountryEntity.class).eq(BasicCountryEntity::getId, row.getId())
                 .set(BasicCountryEntity::getDeleted, true));

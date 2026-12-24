@@ -205,6 +205,7 @@ public class BasicCovenantServiceImpl extends ServiceImpl<BasicCovenantDao, Basi
         // 逻辑删除只影响后续选择，不改写已保存的业务快照。
         log.info("合同条款档案 - 删除, id: {}", input.getId());
         var row = lock(input.getId(), input.getVersion());
+        check(!super.baseMapper.usedByOrder(row.getId()), "已有单据或往来单位引用，不能删除");
         persist(row, new BasicCovenantEntity(), Wrappers.lambdaUpdate(BasicCovenantEntity.class).eq(BasicCovenantEntity::getId, row.getId())
                 .set(BasicCovenantEntity::getDeleted, true));
     }

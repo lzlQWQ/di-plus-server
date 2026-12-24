@@ -1444,10 +1444,10 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
     }
 
     /**
-     * 在单次可重复读本地事务中整批保存已预检通过的 25 列普通导入供应商数据及完整三级分类路径。
+     * 在单次可重复读本地事务中整批保存已预检通过的 30 列普通导入供应商数据及完整三级分类路径。
      *
      * <p>执行流程：步骤一 -> 读取重名配置并加同身份范围锁建立编码索引与字典索引 ->
-     * 步骤二 -> 逐行定位编码：不存在则按 25 列新建主档、扩展及可选三级分类末级关系；存在则锁定并仅以非空白列覆盖更新，
+     * 步骤二 -> 逐行定位编码：不存在则按 30 列新建主档、扩展及可选三级分类末级关系；存在则锁定并仅以非空白列覆盖更新，
      * 完整三级路径解析后追加至多选分类末尾不覆盖原项 ->
      * 步骤三 -> 逐档投递批量审计事件，任一冲突整批回滚。</p>
      *
@@ -1510,7 +1510,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
                 ensureMutableLocalUnchecked(beforeArchive, beforeExt, "saveImported");
                 PartnerArchiveEntity deltaArchive = copyArchiveEntity(beforeArchive);
                 PartnerSupplierEntity deltaExt = copyExtensionEntity(beforeExt);
-                basicReferences.applyImport(deltaArchive, row);
+                basicReferences.applyImport(deltaArchive, row, true);
                 applyImportedRowUpdates(deltaArchive, deltaExt, row, enabledPayTypes, enabledInvoiceTypes);
                 boolean renamed = !Objects.equals(beforeArchive.getName(), deltaArchive.getName())
                         || !Objects.equals(beforeArchive.getShortName(), deltaArchive.getShortName());
@@ -1530,7 +1530,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
                 archiveByCode.put(code, deltaArchive);
             }
         }
-        log.info("供应商档案 - 普通 25 列导入事务落库成功, count: {}", rows.size());
+        log.info("供应商档案 - 普通 30 列导入事务落库成功, count: {}", rows.size());
     }
 
     /**
@@ -1871,6 +1871,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         vo.setPayUnit(extension.getPayUnit());
         vo.setPayTypeId(archive.getPayTypeId());
         vo.setCountryId(archive.getCountryId());
+        vo.setCovenantId(archive.getCovenantId());
         vo.setCurrencyId(archive.getCurrencyId());
         vo.setExchangeRate(archive.getExchangeRate());
         vo.setOrderCompanyIds(archive.getOrderCompanyIds());
@@ -1962,6 +1963,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         archive.setFax(StringUtils.trimToNull(input.getFax()));
         archive.setPayee(StringUtils.trimToNull(input.getPayee()));
         archive.setPayTypeId(input.getPayTypeId());
+        basicReferences.covenant(archive, input.getCovenantId());
         basicReferences.apply(archive, input.getCountryId(), input.getCurrencyId(),
                 input.getExchangeRate(), input.getOrderCompanyIds());
         archive.setPayTypeName(null);
@@ -2128,6 +2130,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         baseline.setPayUnit(ext.getPayUnit());
         baseline.setPayTypeId(archive.getPayTypeId());
         baseline.setCountryId(archive.getCountryId());
+        baseline.setCovenantId(archive.getCovenantId());
         baseline.setCurrencyId(archive.getCurrencyId());
         baseline.setExchangeRate(archive.getExchangeRate());
         baseline.setOrderCompanyIds(archive.getOrderCompanyIds());
@@ -2196,6 +2199,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         delta.setFax(StringUtils.trimToNull(merged.getFax()));
         delta.setPayee(StringUtils.trimToNull(merged.getPayee()));
         delta.setPayTypeId(merged.getPayTypeId());
+        basicReferences.covenant(delta, merged.getCovenantId());
         basicReferences.apply(delta, merged.getCountryId(), merged.getCurrencyId(),
                 merged.getExchangeRate(), merged.getOrderCompanyIds());
         delta.setDiscountRate(merged.getDiscountRate());
@@ -3486,7 +3490,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         archive.setExtendStr1(StringUtils.trimToNull(row.getExtendStr1()));
         archive.setIsInvoice(PartnerArchiveEnum.FLAG_NO);
         archive.setStatus(PartnerArchiveEnum.STATUS_ENABLED);
-        basicReferences.applyImport(archive, row);
+        basicReferences.applyImport(archive, row, false);
         applyImportPayType(archive, StringUtils.trimToNull(row.getPayType()), enabledPayTypes);
         applyImportInvoiceType(archive, StringUtils.trimToNull(row.getInvoiceType()), enabledInvoiceTypes);
         return archive;
@@ -3526,7 +3530,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         return archive;
     }
 
-    /** 按非空白覆盖原则将 25 列导入值合入既有供应商主档与扩展副本。 */
+    /** 按非空白覆盖原则将 30 列导入值合入既有供应商主档与扩展副本。 */
     private void applyImportedRowUpdates(PartnerArchiveEntity deltaArchive,
                                          PartnerSupplierEntity deltaExt,
                                          PartnerSupplierImportDTO row,
@@ -3617,12 +3621,13 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
     }
 
     /** 复制查询对象并对模糊查询入参中的通配符（反斜杠、百分号、下划线）进行字面量转义，配合 SQL ESCAPE '\\'。 */
-    private static PartnerSupplierQueryDTO copyQueryWithEscapedLikes(PartnerSupplierQueryDTO source) {
+    private PartnerSupplierQueryDTO copyQueryWithEscapedLikes(PartnerSupplierQueryDTO source) {
         PartnerSupplierQueryDTO copy = new PartnerSupplierQueryDTO();
         copy.setPageNum(source.getPageNum());
         copy.setPageSize(source.getPageSize());
         copy.setSearchCount(source.getSearchCount());
         copy.setSortItemList(source.getSortItemList());
+        basicReferences.verifyQuery(source);
         copy.setHeaderSort(source.getHeaderSort());
         copy.setKeyword(escapeLike(source.getKeyword()));
         copy.setCategoryId(source.getCategoryId());
@@ -3753,6 +3758,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         excel.setPayTypeName(vo.getPayTypeName());
         excel.setExchangeRate(vo.getExchangeRate() == null ? null : vo.getExchangeRate().stripTrailingZeros().toPlainString());
         excel.setOrderCompanyNames(vo.getOrderCompanyNames());
+        excel.setCovenantName(vo.getCovenantName());
         excel.setCurrencyName(vo.getCurrencyName());
         excel.setCountryName(vo.getCountryName());
         excel.setDiscountRate(formatDecimal(vo.getDiscountRate()));

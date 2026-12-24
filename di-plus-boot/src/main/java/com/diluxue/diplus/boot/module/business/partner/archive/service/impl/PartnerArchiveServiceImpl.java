@@ -90,35 +90,35 @@ public class PartnerArchiveServiceImpl extends ServiceImpl<PartnerArchiveDao, Pa
     /** 系统配置布尔开关开启时的字符串字面值（布尔形态）。 */
     private static final String CONFIG_SWITCH_TRUE = "true";
 
-    /** 加工厂 20 列普通导入模板版本号。 */
-    private static final String FACTORY_IMPORT_TEMPLATE_VERSION = "partner-factory-v1-20";
+    /** 加工厂 26 列普通导入模板版本号。 */
+    private static final String FACTORY_IMPORT_TEMPLATE_VERSION = "partner-factory-v3-26";
 
-    /** 供应商 25 列普通导入模板版本号。 */
-    private static final String SUPPLIER_IMPORT_TEMPLATE_VERSION = "partner-supplier-v1-25";
+    /** 供应商 30 列普通导入模板版本号。 */
+    private static final String SUPPLIER_IMPORT_TEMPLATE_VERSION = "partner-supplier-v3-30";
 
     /** 供应商 6 列多语言导入模板版本号。 */
     private static final String SUPPLIER_TRANSLATION_TEMPLATE_VERSION = "partner-supplier-translation-v1-6";
 
-    /** 加工厂普通导入模板固定 20 列顺序（不含 6 个分类列）。 */
+    /** 加工厂普通导入模板固定 26 列顺序（不含 6 个分类列）。 */
     private static final List<String> FACTORY_IMPORT_COLUMNS = List.of(
             "名称", "编码", "简称", "交接点", "类型",
             "开户银行", "银行账号", "开户银行2", "银行账号2", "收款人",
             "联系电话", "联系地址", "联系人", "税号", "付款方式",
             "税率", "票点", "发票类型", "备用字段1", "备用字段3",
-            "付款公司", "汇率", "接单公司", "币种", "国家地区"
+            "付款公司", "汇率", "接单公司", "币种", "国家地区", "合同条款"
     );
 
     /** 加工厂普通导入模板必填列集合。 */
     private static final List<String> FACTORY_IMPORT_REQUIRED_COLUMNS = List.of("编码", "名称");
 
-    /** 供应商普通导入模板固定 25 列顺序。 */
+    /** 供应商普通导入模板固定 30 列顺序。 */
     private static final List<String> SUPPLIER_IMPORT_COLUMNS = List.of(
             "类型", "名称", "编码", "简称", "开户银行",
             "银行账号", "收款人", "联系电话", "联系地址", "备注",
             "供应商分类", "一级分类", "一级分类编码", "二级分类", "二级分类编码",
             "三级分类", "三级分类编码", "联系人", "税率", "付款方式",
             "票点", "企业税号", "发票类型", "备用字段1", "交货方式",
-            "汇率", "接单公司", "币种", "国家地区"
+            "汇率", "接单公司", "币种", "国家地区", "合同条款"
     );
 
     /** 供应商普通导入模板必填列集合。 */

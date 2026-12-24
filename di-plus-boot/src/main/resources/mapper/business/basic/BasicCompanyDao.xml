@@ -10,4 +10,8 @@
                 OR JSON_CONTAINS(a.order_company_ids,JSON_QUOTE(CAST(#{id} AS CHAR)))) FOR SHARE)
             OR EXISTS(SELECT 1 FROM basic_warehouse WHERE company_id = #{id} AND deleted = 0 FOR SHARE)
     </select>
+    <!-- 删除校验只返回是否占用，覆盖所有未删除单据，不返回跨范围的单号。 -->
+    <select id="usedByOrder" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM trade_order WHERE deleted = 0 AND company_id = #{id} FOR SHARE)
+    </select>
 </mapper>

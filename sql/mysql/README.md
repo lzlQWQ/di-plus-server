@@ -167,6 +167,8 @@
 | `20261224.16` | [工序组历史日志](#工序组历史日志) | 将工序组日志迁至 406，保留单据日志编号 401 |
 | 兼容脚本（仅未建仓库表时执行） | [仓库和库位建表](migration/compatibility/V20261224.03__warehouse_tables.sql) | 新增五张表和仓库根，补客户默认仓库索引、角色与个人指定仓库列 |
 | 兼容脚本（仓库表就绪后执行） | [仓库档案菜单](migration/compatibility/V20261224.17__warehouse_menu.sql) | 在基础档案或档案目录下新增仓库档案、20 项操作与关联手册 |
+| `20261224.17` | [订单需求分摊](migration/versions/V20261224.17__material_demand.sql) | 申购类型、可空建议供应商、申购明细键、需求分摊和索引。先做下方历史直采检查 |
+| `20261224.18` | [计划与申购菜单](migration/versions/V20261224.18__material_demand_menus.sql) | 3 个页面、30 个操作，不授予现有角色。见[权限及样例](../../docs/02-业务领域/申购与转单权限验收.md) |
 
 - **顺序执行与真库断言核验步骤**：
   1. **升级前核对**：完成可恢复备份，暂停后台对 `dict` 与 `menu` 表的并发写入，确认目标库尚未建立 `customer_archive`/`customer_brand`、尚无同名 `customer_*` 字典编码与客户权限码，并记录升级前 `role_menu` 摘要。
@@ -217,7 +219,7 @@ WHERE l.business_type = 401
 
 ## 开发演示数据
 
-[demo.sql](demo.sql) 独立于全量脚本和增量 SQL。仅在开发或测试库使用。备份目标库并按版本顺序手动执行尚未应用的[增量 SQL](migration/versions/) 并按[仓库档案](#20261224032026122417-仓库档案)核对安装情况后，选中目标库，用支持 DELIMITER 和存储过程的 MySQL 客户端执行整份脚本。命令行客户端已选库时可执行 `SOURCE C:/code/2026H2/di_plus/di-plus-server/sql/mysql/demo.sql`。需要创建、执行、删除临时演示过程的权限。脚本不含删库、删表或清空业务表命令。
+[demo.sql](demo.sql) 独立于全量脚本和增量 SQL。仅在开发或测试库使用。备份目标库并按版本顺序手动执行尚未应用的[增量 SQL](migration/versions/) 至 `20261224.18`，并按[仓库档案](#20261224032026122417-仓库档案)核对安装情况后，选中目标库，用支持 DELIMITER 和存储过程的 MySQL 客户端执行整份脚本。命令行客户端已选库时可执行 `SOURCE C:/code/2026H2/di_plus/di-plus-server/sql/mysql/demo.sql`。需要创建、执行、删除临时演示过程的权限。脚本不含删库、删表或清空业务表命令。
 
 克重换算示例以公斤为采购单位，米为工艺单位。旧脚本曾把两端写反。新版末尾只纠正指定 ID、名称、创建人、版本为 0、未经修改且尚无物料使用的旧样本，存在正向换算时跳过。已手工修改或有引用的记录请先核对，不自动改写。此修正随演示脚本执行，应用启动不会导入或修正演示数据。
 
@@ -232,7 +234,7 @@ WHERE l.business_type = 401
 
 订单扩展示例段使用独立标志 `demo.order.details.1224`，在原三单基础上补充 DEMO-MO-PO、DEMO-FC-PAY、DEMO-AC-PAY。独立标记 `demo.order.snapshots.1224` 补充 DEMO-MO-BOM，含两个 PO、两行用料、三行分码尺寸、三行配比和四个周期节点。新库完整执行后共 7 单、18 行、4 期付款和 2 项费用。
 
-供应商段依赖 `20261223.16`，运行整份 [demo.sql](demo.sql) 前请先升级到 `20261224.15`。第二段使用独立标志 `demo.partner.v11`，补充两家加工厂、供应商、两类分类、生产线、付款方式、虚拟银行和停用的演示账户，另新增多厂款号 `DEMO-KH-PF` 与已关联供应商的面料 `DEMO-ML-PS`。保留手填示例，原档案和授权不变。两段分别提交，旧库缺少 supplier_id 列时跳过第二段。迁移或应用启动均不会导入样本。
+供应商段依赖 `20261223.16`，运行整份 [demo.sql](demo.sql) 前请先升级到 `20261224.18`。第二段使用独立标志 `demo.partner.v11`，补充两家加工厂、供应商、两类分类、生产线、付款方式、虚拟银行和停用的演示账户，另新增多厂款号 `DEMO-KH-PF` 与已关联供应商的面料 `DEMO-ML-PS`。保留手填示例，原档案和授权不变。两段分别提交，旧库缺少 supplier_id 列时跳过第二段。迁移或应用启动均不会导入样本。
 
 
 ### 基础档案演示数据
@@ -341,3 +343,21 @@ SELECT routine_name FROM information_schema.routines WHERE routine_schema=DATABA
 在完整安装本分支依赖的新建和备份恢复两份隔离测试库中，分别连续两次执行 `SOURCE sql/mysql/demo.sql`，检查已有演示记录及关系未被覆盖。
 
 **中断处理**：任何步骤报错立即停止，保留报错与已生效对象清单。建表和改表会隐式提交，部分生效时优先从备份恢复。菜单事务回滚且核实页面、操作、手册均未写入时，排除原因后只重试第 3 步。若仅清理过程失败，事务可能已提交，应先核对数据，不能重放。
+
+## 20261224.17 订单需求分摊升级前检查
+
+合并工序档案后，工序组历史日志占用 `20261224.16`。曾在开发库执行过临时编号 .16 的需求分摊和 .17 的申购菜单时，按脚本名称及实际结构核对。确认 `trade_order.request_type`、`trade_order_line.requisition_line_id`、`demand_shares`、索引及 3 个菜单和 30 个操作均已落库后，跳过现编号 .17 和 .18，避免重复建列和写入菜单。另核对并按序补齐缺少的工序脚本 `20261223.22`、`20261223.23`、`20261224.16`。只执行过部分脚本的库先核对备份及实际差异。
+
+先确认 .15 已应用，停写并备份。逐条核对以下查询结果，有跨单位差异、缺失来源行或已超额的旧单应先明确真实数量和归属，禁止按 1 比 1 换算。生产草稿已有直采时，须先确认生产资料并审核，或释放直采后再编辑。旧单只有文字或缺少用料键时不猜测分摊。
+
+```sql
+SELECT h.order_no, l.id, l.quantity, l.unit_name, b.unit_name AS bom_unit, s.status
+FROM trade_order_line l JOIN trade_order h ON h.id=l.order_id
+LEFT JOIN trade_order_bom b ON b.id=l.source_bom_id AND b.deleted=0
+LEFT JOIN trade_order s ON s.id=l.source_order_id AND s.deleted=0
+WHERE l.deleted=0 AND h.deleted=0 AND l.source_bom_id IS NOT NULL
+  AND (b.id IS NULL OR s.id IS NULL OR s.status='DRAFT' OR NOT (l.unit_name <=> b.unit_name)
+       OR l.source_line_ids IS NULL OR JSON_LENGTH(l.source_line_ids)=0);
+```
+
+按顺序执行 .16、.17、.18，操作期间不并发编辑菜单。核对来源行键、占用总量、角色授权行数和新菜单。版本脚本只执行一次，失败停止，按备份恢复。演示库再执行 demo.sql 的 demo_order_demand_1224 段。基线与增量不自动创建这些样例。

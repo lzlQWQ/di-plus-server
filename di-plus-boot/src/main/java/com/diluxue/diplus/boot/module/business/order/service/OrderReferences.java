@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.order.service;
 
+import com.diluxue.diplus.boot.module.business.order.dao.TradeOrderDao;
+
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import com.diluxue.diplus.boot.module.business.basic.company.domain.entity.BasicCompanyEntity;
@@ -58,6 +60,7 @@ import static com.diluxue.diplus.boot.module.business.order.service.OrderKind.*;
 @RequiredArgsConstructor
 public class OrderReferences {
     private final FieldAccess fields;
+    private final TradeOrderDao orders;
     private final UserService users;
     private final CustomerArchiveService customer;
     private final BasicCompanyService basicCompany;
@@ -103,7 +106,11 @@ public class OrderReferences {
 
     /** 采购选单必须同时拥有生产订单查询、单号及被带入的来源列查看权。 */
     public Set<String> productionSourceKeys() {
-        if (!visible("fabricPurchaseLine", "productionNo")
+        return productionSourceKeys(false);
+    }
+
+    public Set<String> productionSourceKeys(boolean plan) {
+        if ((!plan && !visible("fabricPurchaseLine", "productionNo"))
                 || !canRead("order:productionorder", "productionOrder", "orderNo")) return Set.of();
         Set<String> keys = new HashSet<>();
         keys.add("productionNo");
@@ -154,7 +161,7 @@ public class OrderReferences {
         if (id == null) return null;
         var kind = current();
         if ("partyId".equals(key) && kind != PRODUCTION_ORDER) key = "supplier";
-        return switch (key) {
+        String result = switch (key) {
             case "ownerId", "salesmanId", "merchandiserId" -> {
                 require("system:user","systemUser","realName");
                 check(users.queryOptions().stream().anyMatch(u -> id.equals(u.getValue())), "所选人员不可用");
@@ -240,6 +247,12 @@ public class OrderReferences {
             }
             default -> throw new IllegalArgumentException(key);
         };
+        // 客户、供应商与工厂走各自的可见性和启停契约。
+        switch (key) {
+            case "partyId", "supplier", "factoryId" -> { }
+            default -> check(Objects.equals(orders.lockArchive(key, id), id), "来源档案已移除，请重新选择");
+        }
+        return result;
     }
 
     /** 读取历史快照也要复核来源字段及范围，记录缺失视为不可见。 */
@@ -513,10 +526,15 @@ public class OrderReferences {
 
     /** 仅查询需要的物料或款号字段。新关联要求启用，历史快照保留停用来源的可见性。 */
     public Map<Long,OrderLineEntity> items(Set<Long> ids, boolean write) {
+        return items(ids, write, current());
+    }
+
+    /** 计划同页可包含两类物料，分别核验各自档案。 */
+    public Map<Long,OrderLineEntity> items(Set<Long> ids, boolean write, OrderKind kind) {
         Map<Long,OrderLineEntity> result = new HashMap<>();
         if (ids.isEmpty()) return result;
-        boolean production = current() == PRODUCTION_ORDER;
-        var source = MaterialArchive.of(current() == ACCESSORY_PURCHASE);
+        boolean production = kind == PRODUCTION_ORDER;
+        var source = MaterialArchive.of(kind.accessory());
         String permission = production ? "product:item" : source.permission.substring(0, source.permission.length() - 1);
         String resource = production ? "productItem" : source.resource;
         if (!canRead(permission, resource, "name") || !visible(resource, "code")) {
@@ -536,7 +554,10 @@ public class OrderReferences {
             scopes.query(query, source.scope, MaterialItemEntity::getDepartmentId).list()
                     .forEach(v -> result.put(v.getId(), snapshot(v.getCode(),v.getName())));
         }
-        if (write) check(result.size() == ids.size(), "物料或款号已停用、不存在或超出范围");
+        if (write) {
+            check(result.size() == ids.size(), "物料或款号已停用、不存在或超出范围");
+            lockItems(ids, production);
+        }
         return result;
     }
 
@@ -576,7 +597,7 @@ public class OrderReferences {
     /** 先按来源档案类型、范围与双侧字段权筛选，再将结果交给单据的同一行查询。 */
     public List<Long> matchingItems(String term) {
         boolean production = current() == PRODUCTION_ORDER;
-        var source = MaterialArchive.of(current() == ACCESSORY_PURCHASE);
+        var source = MaterialArchive.of(current().accessory());
         String permission = production ? "product:item" : source.permission.substring(0, source.permission.length() - 1);
         String resource = production ? "productItem" : source.resource;
         boolean code = visible("fabricPurchaseLine", "itemCode");
@@ -618,7 +639,7 @@ public class OrderReferences {
             scopes.query(query, DataScopeTypeEnum.PRODUCT_ITEM, ProductItemEntity::getDepartmentId).list()
                     .forEach(v -> result.merge(v.getCode(), v.getId(), (a,b) -> 0L));
         } else {
-            var source = MaterialArchive.of(current() == ACCESSORY_PURCHASE);
+            var source = MaterialArchive.of(current().accessory());
             String permission = source.permission.substring(0, source.permission.length() - 1);
             require(permission, source.resource, "name");
             require(permission, source.resource, "code");
@@ -629,5 +650,11 @@ public class OrderReferences {
                     .forEach(v -> result.merge(v.getCode(), v.getId(), (a,b) -> 0L));
         }
         return result;
+    }
+
+    /** 只锁定经过范围校验的完整主键集合。框架的数据范围查询不拼接 SQL。 */
+    public void lockItems(Set<Long> ids, boolean product) {
+        if (ids.isEmpty()) return;
+        check(orders.lockItems(ids, product).size() == ids.size(), "来源已被停用或删除，请重新选择");
     }
 }

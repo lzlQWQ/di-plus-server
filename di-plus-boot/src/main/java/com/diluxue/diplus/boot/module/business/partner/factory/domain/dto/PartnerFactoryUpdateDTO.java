@@ -600,4 +600,10 @@ public class PartnerFactoryUpdateDTO {
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     @Size(groups = FieldAccess.Update.class, max = 200, message = "外发工序最多选择 200 项")
     private List<@Positive(groups = FieldAccess.Update.class, message = "外发工序 ID 必须为正数") Long> processIds;
+
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @SerializeAsString
+    @Positive(message = "合同条款 ID 必须为正数")
+    private Long covenantId;
 }

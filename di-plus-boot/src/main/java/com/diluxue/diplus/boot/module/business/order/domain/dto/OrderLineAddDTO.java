@@ -17,6 +17,13 @@ import lombok.Data;
 @FieldResource(value = "fabricPurchaseLineCreate", purpose = FieldResource.Purpose.CREATE)
 public class OrderLineAddDTO {
 
+    /** 来源申购行。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @SerializeAsString
+    @Positive
+    private Long requisitionLineId;
+
     /** 成衣色号。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP)

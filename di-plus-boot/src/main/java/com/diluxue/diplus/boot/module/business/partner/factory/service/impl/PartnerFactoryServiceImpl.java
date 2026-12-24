@@ -96,7 +96,7 @@ import java.util.function.Consumer;
  *
  * <p>主档写入、多选分类、自动发号 PF、名称范围锁查重、联系人槽位权合并、文件绑定核验及批量审计投递
  * 均复用共用档案服务 {@link PartnerArchiveService}；加工类型锁校验复用 {@link PartnerFactoryTypeService}；
- * 本实现聚焦加工厂扩展资料、加工类型顺序关系、20 列导入单事务落库、当前页受控导出及生产线明细。</p>
+ * 本实现聚焦加工厂扩展资料、加工类型顺序关系、26 列导入单事务落库、当前页受控导出及生产线明细。</p>
  *
  * @author lzl
  * @since 2026/12/23
@@ -321,6 +321,7 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         archive.setFax(StringUtils.trimToNull(input.getFax()));
         archive.setPayee(StringUtils.trimToNull(input.getPayee()));
         archive.setPayTypeId(input.getPayTypeId());
+        basicReferences.covenant(archive, input.getCovenantId());
         basicReferences.apply(archive, input.getCountryId(), input.getCurrencyId(),
                 input.getExchangeRate(), input.getOrderCompanyIds());
         archive.setPayTypeName(null);
@@ -628,6 +629,7 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         deltaArchive.setFax(normalizeChangedText(beforeArchive.getFax(), merged.getFax()));
         deltaArchive.setPayee(normalizeChangedText(beforeArchive.getPayee(), merged.getPayee()));
         deltaArchive.setPayTypeId(nextPayTypeId);
+        basicReferences.covenant(deltaArchive, merged.getCovenantId());
         basicReferences.apply(deltaArchive, merged.getCountryId(), merged.getCurrencyId(),
                 merged.getExchangeRate(), merged.getOrderCompanyIds());
         // 显式调整付款方式字典 ID 时清空历史未匹配原名，维持两者互斥
@@ -1127,14 +1129,14 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
     }
 
     /**
-     * 在单事务可重复读隔离级别下加锁重验并保存整批 20 列加工厂导入数据，任一失败全部回滚。
+     * 在单事务可重复读隔离级别下加锁重验并保存整批 26 列加工厂导入数据，任一失败全部回滚。
      *
      * <p>执行流程：步骤一 -> 复核会话、校验整批非空并再次校验批内编码与名称唯一 ->
      * 步骤二 -> 范围锁锁定全部有效加工厂，加载专管加工类型、付款方式与发票类型有效字典 ->
      * 步骤三 -> 锁内重验每一行的操作权（新建/编辑/改名）、字段修改权、跨行最终名称唯一性与字典映射 ->
      * 步骤四 -> 逐行新建或按非空列增量更新（空白不覆盖原值），同步加工类型并注册提交后审计事件。</p>
      *
-     * @param rows 已通过预检的 20 列加工厂导入行列表
+     * @param rows 已通过预检的 26 列加工厂导入行列表
      */
     @Override
     @Transactional(rollbackFor = Exception.class, isolation = Isolation.REPEATABLE_READ)
@@ -1507,6 +1509,7 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         copy.setPageSize(source.getPageSize());
         copy.setSearchCount(source.getSearchCount());
         copy.setSortItemList(source.getSortItemList());
+        basicReferences.verifyQuery(source);
         copy.setHeaderSort(source.getHeaderSort());
         copy.setKeyword(escapeLikeTerm(source.getKeyword()));
         copy.setCode(escapeLikeTerm(source.getCode()));
@@ -1750,6 +1753,7 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         vo.setPayee(archive.getPayee());
         vo.setPayTypeId(archive.getPayTypeId());
         vo.setCountryId(archive.getCountryId());
+        vo.setCovenantId(archive.getCovenantId());
         vo.setCurrencyId(archive.getCurrencyId());
         vo.setExchangeRate(archive.getExchangeRate());
         vo.setOrderCompanyIds(archive.getOrderCompanyIds());
@@ -1854,6 +1858,7 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         excel.setPayCompanyName(vo.getPayCompanyName());
         excel.setExchangeRate(vo.getExchangeRate() == null ? null : vo.getExchangeRate().stripTrailingZeros().toPlainString());
         excel.setOrderCompanyNames(vo.getOrderCompanyNames());
+        excel.setCovenantName(vo.getCovenantName());
         excel.setCurrencyName(vo.getCurrencyName());
         excel.setDiscountRate(formatDecimal(vo.getDiscountRate()));
         excel.setTaxNumber(vo.getTaxNumber());
@@ -1966,6 +1971,7 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         dto.setPayee(archive.getPayee());
         dto.setPayTypeId(archive.getPayTypeId());
         dto.setCountryId(archive.getCountryId());
+        dto.setCovenantId(archive.getCovenantId());
         dto.setCurrencyId(archive.getCurrencyId());
         dto.setExchangeRate(archive.getExchangeRate());
         dto.setOrderCompanyIds(archive.getOrderCompanyIds());
@@ -2213,7 +2219,7 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         archive.setIsInvoice(PartnerArchiveEnum.FLAG_NO);
         archive.setStatus(PartnerArchiveEnum.STATUS_ENABLED);
         archive.setOtherContacts(List.of());
-        basicReferences.applyImport(archive, row);
+        basicReferences.applyImport(archive, row, false);
         archive.setPcRoleIds(List.of());
         archive.setMobileRoleIds(List.of());
 
@@ -2344,7 +2350,7 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         }
 
         PartnerFactoryEntity deltaExt = copyExtensionAllFields(beforeExt);
-        basicReferences.applyImport(deltaArchive, row);
+        basicReferences.applyImport(deltaArchive, row, true);
         basicReferences.importExtension(deltaExt, row);
         Integer nextHandover = PartnerFactoryEnum.HandoverPoint.fromImportText(row.getHandoverPoint());
         if (nextHandover != null) {
@@ -2359,7 +2365,7 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
             deltaExt.setTaxNumber(nextTaxNumber);
         }
 
-        // 20 列模板不含分类列，传 null 保持已有加工厂分类关系不变
+        // 26 列模板不含分类列，传 null 保持已有加工厂分类关系不变
         partnerArchiveService.update(beforeArchive, deltaArchive, null);
         // 导入改名时若该厂已绑定客户，同事务联动同步原客户名称（遵循客户审核锁，冲突整批回滚）
         if (importNameChanged && boundCustomerId != null) {

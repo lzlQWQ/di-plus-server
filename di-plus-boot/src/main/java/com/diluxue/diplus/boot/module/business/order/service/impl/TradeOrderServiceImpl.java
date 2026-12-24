@@ -42,6 +42,7 @@ import static com.diluxue.diplus.boot.module.business.order.service.OrderReferen
 @Service
 @RequiredArgsConstructor
 public class TradeOrderServiceImpl implements TradeOrderService {
+    private final DemandLedger demand;
     private final TradeOrderDao orders;
     private final OrderLineDao lines;
     private final PurchaseSettlement settlement;
@@ -87,18 +88,20 @@ public class TradeOrderServiceImpl implements TradeOrderService {
     }
 
     /** 单头写入由范围、类型与原版本共同约束，明细必须在成功更新单头后才能变更。 */
-    private LambdaUpdateWrapper<TradeOrderEntity> writable(TradeOrderEntity row) {
+    private LambdaUpdateWrapper<TradeOrderEntity> writable(TradeOrderEntity row, String expectedStatus) {
         var condition = Wrappers.lambdaUpdate(TradeOrderEntity.class)
                 .eq(TradeOrderEntity::getId, row.getId())
+                .eq(TradeOrderEntity::getStatus, expectedStatus)
                 .eq(TradeOrderEntity::getKind, current().name());
         return scopes.update(condition, current().scope, TradeOrderEntity::getDepartmentId);
     }
 
     /** 修改人和时间由统一填充器取当次会话，不能沿用刚查询出的旧审计值。 */
-    private int updateCurrent(TradeOrderEntity row) {
+    private int updateCurrent(TradeOrderEntity row, String expectedStatus) {
         row.setUpdateBy(null);
         row.setUpdateTime(null);
-        return orders.update(row, writable(row));
+        // 状态和版本同时匹配才允许更新，冲突时由调用方回滚关联事务。
+        return orders.update(row, writable(row, expectedStatus));
     }
 
     private List<OrderLineEntity> details(Long id) {
@@ -136,6 +139,8 @@ public class TradeOrderServiceImpl implements TradeOrderService {
                     var allowed = sources.containsKey(child.getSourceOrderId()) ? keys : Set.<String>of();
                     protectSource(line, allowed, styleAccess.contains(child.getId()));
                 }
+                if (line.getSourceLineIds() == null || !fields.canView("fabricPurchaseLine","productionNo")
+                        || !fields.canView("fabricPurchaseLine","quantity")) line.setDemandShares(null);
                 if (!fields.canView("fabricPurchaseLine", "po")) line.setRequestedPo(null);
                 if (!fields.canView("fabricPurchaseLine", "quantity")) line.setRequestedQuantity(null);
                 if (!visible.contains(line.getItemId())) {
@@ -145,10 +150,11 @@ public class TradeOrderServiceImpl implements TradeOrderService {
                 }
                 grouped.computeIfAbsent(child.getOrderId(), ignored -> new ArrayList<>()).add(line);
             }
+            demand.decorate(children,grouped);
         }
         for (var row : result) {
             refs.protect(row, referenceAccess);
-            if (detail && current() != PRODUCTION_ORDER) settlement.detail(row);
+            if (detail && current() != PRODUCTION_ORDER && !current().requisition()) settlement.detail(row);
             if (detail && current() == PRODUCTION_ORDER) snapshots.detail(row);
             row.setLines(grouped.get(row.getId()));
             attachPictures(row, detail);
@@ -337,6 +343,7 @@ public class TradeOrderServiceImpl implements TradeOrderService {
     private OrderLineEntity newLine(OrderLineAddDTO input) {
         fields.requireEdit("fabricPurchaseLineCreate", "itemId");
         fields.requireEdit("fabricPurchaseLineCreate", "quantity");
+        if (input.getRequisitionLineId() != null) fields.requireEdit("fabricPurchaseLineCreate","requisitionLineId");
         var row = BeanUtil.copy(input, OrderLineEntity.class);
         if (!fields.canEdit("fabricPurchaseLineCreate", "orderColorCode")) row.setOrderColorCode(null);
         if (!fields.canEdit("fabricPurchaseLineCreate", "orderColor")) row.setOrderColor(null);
@@ -409,6 +416,8 @@ public class TradeOrderServiceImpl implements TradeOrderService {
     @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.TRADE_ORDER_VALUE,
             action = DataChangeLogActionEnum.INSERT, targetDataId = "#result", operation = "新建单据")
     public String create(TradeOrderAddDTO input) {
+        // 申购可暂不指定供应商，必填改为申购类型。采购和生产仍必须具备往来单位新增权。
+        fields.requireEdit("fabricPurchaseCreate", current().requisition() ? "requestType" : "partyId");
         var scope = resolver.resolve(current().scope);
         Long dept = RequestUtil.getRequestUser().getDepartmentId();
         check(dept != null && dept > 0 && scope.kind() != ResolvedDataScope.Kind.NONE
@@ -421,7 +430,8 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         row.setVersion(0);
         check(input.getLines() != null && !input.getLines().isEmpty(),"请录入明细");
         var list = input.getLines().stream().map(this::newLine).toList();
-        settlement.create(row, input, current() == PRODUCTION_ORDER);
+        // 申购与生产共用禁止录入采购结算子表的规则。
+        settlement.create(row, input, current() == PRODUCTION_ORDER || current().requisition());
         alignPictures(row, null, row.getOrderPictureNotes() != null, row.getOrderPictureSort() != null);
         snapshots.create(row, input, current() == PRODUCTION_ORDER);
         save(row,null,list,List.of());
@@ -471,7 +481,7 @@ public class TradeOrderServiceImpl implements TradeOrderService {
             // 省略已有明细相当于清除整行数量，纵向明细与 PO 矩阵遵守同一授权。
             if (!remaining.isEmpty()) fields.requireEdit("fabricPurchaseLine", "quantity");
         }
-        settlement.update(row, old, input, current() == PRODUCTION_ORDER);
+        settlement.update(row, old, input, current() == PRODUCTION_ORDER || current().requisition());
         boolean notes = fields.submitted(input,"orderPictureNotes") && fields.canEdit("fabricPurchase","orderPictureNotes");
         boolean sort = fields.submitted(input,"orderPictureSort") && fields.canEdit("fabricPurchase","orderPictureSort");
         if (notes || sort) check(fields.canView("fabricPurchase", "orderPictures"), "请先取得单据图片查看权限");
@@ -591,12 +601,17 @@ public class TradeOrderServiceImpl implements TradeOrderService {
     }
 
     private void save(TradeOrderEntity row, TradeOrderEntity old, List<OrderLineEntity> list, List<OrderLineEntity> existing) {
-        check(row.getPartyId() != null && row.getOrderDate() != null && row.getDeliveryDate() != null,"请补全往来单位和日期");
+        // 只有申购允许建议供应商留空，其他入口保留原始约束。
+        check(current().requisition() || row.getPartyId() != null, "请补全往来单位");
+        check(row.getOrderDate() != null && row.getDeliveryDate() != null, "请补全开单和交货日期");
+        // 合并后整单校验，明细省略或仅更新类型时同样检查生产来源。
+        OrderRules.checkRequest(current(), row, list);
         check(!row.getOrderDate().isAfter(row.getDeliveryDate()),"交货日期不能早于开单日期");
         check(row.getCurrencyId() == null || row.getExchangeRate() != null,"选择币种后请填写汇率");
         check(!list.isEmpty() && list.size() <= 500,"每单需 1 至 500 行明细");
         OrderRules.checkColumns(row, list, current() == PRODUCTION_ORDER);
         if (current() != PRODUCTION_ORDER) validateSources(list, existing);
+        demand.reserve(row, list, existing, false);
         refs.resolve(row,old);
         verifyFiles(row.getAttachmentIds(), old == null ? null : old.getAttachmentIds(), false);
         verifyFiles(row.getOrderPictures(), old == null ? null : old.getOrderPictures(), true);
@@ -614,13 +629,15 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         }
         OrderRules.calculate(row, list, current() == PRODUCTION_ORDER);
         for (int i = 0; i < list.size(); i++) list.get(i).setPositionNo(i + 1);
-        if (current() != PRODUCTION_ORDER) settlement.validate(row, old);
-        else snapshots.validate(row, old, list, existing);
+        if (current() == PRODUCTION_ORDER) snapshots.validate(row, old, list, existing);
+        else if (!current().requisition()) settlement.validate(row, old);
         if (old != null && row.equals(old) && existing.equals(list)) return;
+        // 升级前可能已有草稿生产单被直接采购引用，不能修改其生产行或 BOM。
+        if (old != null && current() == PRODUCTION_ORDER) demand.guard(old,existing);
         RequestUtil.verifyCurrentSession();
         if (old == null) check(orders.insert(row) == 1,"新单保存失败");
         else {
-            check(updateCurrent(row) == 1, "单据已变更，请刷新");
+            check(updateCurrent(row, row.getStatus()) == 1, "单据已变更，请刷新");
             var keep = list.stream().map(OrderLineEntity::getId).filter(Objects::nonNull).collect(Collectors.toSet());
             var removed = existing.stream().map(OrderLineEntity::getId).filter(id -> !keep.contains(id)).toList();
             if (!removed.isEmpty()) {
@@ -642,8 +659,8 @@ public class TradeOrderServiceImpl implements TradeOrderService {
                 check(lines.update(l, condition) == 1, "明细已变更");
             }
         }
-        if (current() != PRODUCTION_ORDER) settlement.save(row, old);
-        else snapshots.save(row, old);
+        if (current() == PRODUCTION_ORDER) snapshots.save(row, old);
+        else if (!current().requisition()) settlement.save(row, old);
     }
 
     @Override
@@ -654,16 +671,18 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         var row = read(input.getId(),input.getVersion());
         check("DRAFT".equals(row.getStatus()),"仅未审核单据可删除");
         RequestUtil.verifyCurrentSession();
+        if (current() == PRODUCTION_ORDER) demand.guard(row,details(row.getId()));
         // 删除无实体，不走 @Version 插件，必须在删除条件中显式核对版本。
         var deleting = Wrappers.lambdaQuery(TradeOrderEntity.class)
                 .eq(TradeOrderEntity::getId, row.getId())
                 .eq(TradeOrderEntity::getKind, current().name())
+                .eq(TradeOrderEntity::getStatus, "DRAFT")
                 .eq(TradeOrderEntity::getVersion, row.getVersion());
         check(orders.delete(scopes.query(deleting, current().scope, TradeOrderEntity::getDepartmentId)) == 1,
                 "单据已变更，删除失败");
         lines.delete(Wrappers.lambdaQuery(OrderLineEntity.class).eq(OrderLineEntity::getOrderId,row.getId()));
-        if (current() != PRODUCTION_ORDER) settlement.delete(row.getId());
-        else snapshots.delete(row.getId());
+        if (current() == PRODUCTION_ORDER) snapshots.delete(row.getId());
+        else if (!current().requisition()) settlement.delete(row.getId());
     }
 
     @Override
@@ -675,7 +694,9 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         var row = read(input.getId(),input.getVersion());
         check(fields.canView("fabricPurchase","status"),"无状态查看权限");
         check(!"PENDING".equals(row.getAdjustmentStatus()), "请先处理待审批的 PO 调整申请");
-        var next = OrderRules.next(row.getStatus(),action);
+        // 保留原状态供条件更新使用，申购无需经过采购财审。
+        var previousStatus = row.getStatus();
+        var next = OrderRules.next(current(), previousStatus, action);
         if ("reject".equals(action)) {
             check(StringUtils.isNotBlank(input.getReason()),"请填写拒绝原因");
             fields.requireEdit("fabricPurchase","reason");
@@ -697,9 +718,24 @@ public class TradeOrderServiceImpl implements TradeOrderService {
             row.setFinanceAt(null);
             row.setFinanceBy(null);
         }
+        if ("unapprove".equals(action) || "reject".equals(action) || "cancel".equals(action)) demand.guard(row,details(row.getId()));
+        if (current() != PRODUCTION_ORDER && ("restore".equals(action) || current().requisition() && "reopen".equals(action))) {
+            var detail = details(row.getId());
+            var previous = BeanUtil.copyList(detail,OrderLineEntity.class);
+            validateSources(detail, List.of());
+            demand.reserve(row,detail,"restore".equals(action) ? List.of() : previous,"reopen".equals(action));
+            for (int i = 0; i < detail.size(); i++) {
+                var item = detail.get(i);
+                if (Objects.equals(item.getDemandShares(), previous.get(i).getDemandShares())) continue;
+                check(lines.update(item, Wrappers.lambdaUpdate(OrderLineEntity.class)
+                        .eq(OrderLineEntity::getOrderId,row.getId()).eq(OrderLineEntity::getId,item.getId())) == 1,
+                        "分摊已变化，请刷新");
+            }
+        }
+        if (current().requisition() && "close".equals(action)) demand.beforeClose(row, details(row.getId()));
         row.setStatus(next);
         RequestUtil.verifyCurrentSession();
-        check(updateCurrent(row) == 1,"单据已变更，请刷新");
+        check(updateCurrent(row, previousStatus) == 1,"单据已变更，请刷新");
     }
 
     @Override
@@ -863,7 +899,10 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         check(found, "没有待处理明细");
         row.setAdjustmentStatus(accept ? "ACCEPTED" : "REJECTED");
         var before = BeanUtil.copyList(list, OrderLineEntity.class);
-        if (accept) applyProposed(row, list);
+        if (accept) {
+            demand.guard(row, list);
+            applyProposed(row, list);
+        }
         saveAdjustment(row, before, list, accept ? "通过调整" : "驳回调整");
     }
 
@@ -881,7 +920,7 @@ public class TradeOrderServiceImpl implements TradeOrderService {
                                 List<OrderLineEntity> list, String operation) {
         RequestUtil.verifyCurrentSession();
         var version = row.getVersion();
-        check(updateCurrent(row) == 1, "单据已变更，请刷新");
+        check(updateCurrent(row, row.getStatus()) == 1, "单据已变更，请刷新");
         for (int i = 0; i < list.size(); i++) {
             var item = list.get(i);
             var prior = before.get(i);

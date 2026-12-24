@@ -20,6 +20,16 @@ import lombok.EqualsAndHashCode;
 @TableName(value = "trade_order_line", autoResultMap = true)
 public class OrderLineEntity extends BaseEntity {
 
+    /** 来源申购行。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private Long requisitionLineId;
+
+    /** 本行按生产明细键持久化的精确分摊，客户端不得指定。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @TableField(typeHandler = JacksonTypeHandler.class, updateStrategy = FieldStrategy.ALWAYS)
+    private DemandShares demandShares;
+
     /** 成衣色号。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     @DataChangeLogFieldLabel("成衣色号")

@@ -656,6 +656,9 @@ public class UserServiceImpl extends ServiceImpl<UserDao, UserEntity> implements
                 throw exception;
             }
         }
+        if (super.baseMapper.usedByOrder(sortedIds)) {
+            throw new BusinessException(UserErrorCode.PARAM_ERROR, "所选人员已有单据引用，不能删除，可改为停用");
+        }
         // 全部锁定与校验通过后、首次写库前复核当前请求会话与代次
         RequestUtil.verifyCurrentSession();
 

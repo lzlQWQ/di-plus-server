@@ -227,6 +227,7 @@ class PartnerSupplierTest {
                 TestUserFieldsVO.class,
                 TestSupplierCategoryFieldsVO.class,
                 PartnerSupplierVO.class,
+                PartnerSupplierVO.CreateFields.class,
                 PartnerSupplierAddDTO.class,
                 PartnerSupplierUpdateDTO.class,
                 PartnerSupplierExcelVO.class,

@@ -290,4 +290,14 @@
         FOR UPDATE
     </select>
 
+    <!-- 仅核验单据业务人员，创建、修改等审计轨迹不占用员工档案。 -->
+    <select id="usedByOrder" resultType="boolean">
+        SELECT EXISTS(
+            SELECT 1 FROM trade_order WHERE deleted = 0 AND (
+                owner_id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+                OR salesman_id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+                OR merchandiser_id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+            ) FOR SHARE
+        )
+    </select>
 </mapper>

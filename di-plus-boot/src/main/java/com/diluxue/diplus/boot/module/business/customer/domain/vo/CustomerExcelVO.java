@@ -255,4 +255,12 @@ public class CustomerExcelVO {
     @ExcelProperty(value = "仓库名称", index = 46)
     @FieldProperty(value = "warehouseId")
     private String warehouseName;
+
+    @ExcelProperty(value = "所属国家地区", index = 47)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "countryId")
+    private String countryName;
+
+    @ExcelProperty(value = "默认币种", index = 48)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "defaultCurrencyId")
+    private String defaultCurrencyName;
 }

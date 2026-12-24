@@ -4,4 +4,8 @@
     <select id="lockVersion" resultType="java.lang.Integer">
         SELECT t.version FROM product_standard t WHERE t.id=#{id} AND t.deleted=0 FOR UPDATE
     </select>
+    <!-- 删除校验只返回是否占用，覆盖所有未删除单据，不返回跨范围的单号。 -->
+    <select id="usedByOrder" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM trade_order WHERE deleted = 0 AND standard_id = #{id} FOR SHARE)
+    </select>
 </mapper>

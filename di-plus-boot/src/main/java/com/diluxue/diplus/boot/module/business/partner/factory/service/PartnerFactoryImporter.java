@@ -37,9 +37,9 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * 加工厂档案 20 列 Excel 导入编排器。
+ * 加工厂档案 26 列 Excel 导入编排器。
  *
- * <p>严格沿用已确认的旧模板固定 20 列顺序（不含 6 个分类列）：名称、编码、简称、交接点、类型、
+ * <p>保留旧模板前 20 列顺序，扩展至 26 列（不含 6 个分类列）：名称、编码、简称、交接点、类型、
  * 开户银行、银行账号、开户银行2、银行账号2、收款人、联系电话、联系地址、联系人、税号、付款方式、
  * 税率、票点、发票类型、备用字段1、备用字段3。预检期零写库；权限缺失直接抛出 30005；
  * 全部通过后委托外部代理 {@link PartnerFactoryService#saveImported(List)} 单事务落库。</p>
@@ -60,7 +60,7 @@ public class PartnerFactoryImporter extends AbstractExcelImporter<PartnerFactory
     /** 导入模板默认下载文件名。 */
     private static final String TEMPLATE_FILE_NAME = "加工厂档案导入模板.xlsx";
 
-    /** 固定 20 列模板顺序与字段元数据。 */
+    /** 固定 26 列模板顺序与字段元数据。 */
     private static final List<ExcelImportTemplateColumnBO> TEMPLATE_COLUMNS = List.of(
             ExcelImportTemplateColumnBO.builder().fieldName("name").title("名称").build(),
             ExcelImportTemplateColumnBO.builder().fieldName("code").title("编码").build(),
@@ -103,7 +103,8 @@ public class PartnerFactoryImporter extends AbstractExcelImporter<PartnerFactory
             ExcelImportTemplateColumnBO.builder().fieldName("exchangeRate").title("汇率").build(),
             ExcelImportTemplateColumnBO.builder().fieldName("orderCompanies").title("接单公司").build(),
             ExcelImportTemplateColumnBO.builder().fieldName("currency").title("币种").build(),
-            ExcelImportTemplateColumnBO.builder().fieldName("country").title("国家地区").build()
+            ExcelImportTemplateColumnBO.builder().fieldName("country").title("国家地区").build(),
+            ExcelImportTemplateColumnBO.builder().fieldName("covenantName").title("合同条款").build()
     );
 
     private final PartnerFactoryService partnerFactoryService;
@@ -151,9 +152,9 @@ public class PartnerFactoryImporter extends AbstractExcelImporter<PartnerFactory
     }
 
     /**
-     * 返回加工厂导入固定 20 列定义（不含 6 个分类列）。
+     * 返回加工厂导入固定 26 列定义（不含 6 个分类列）。
      *
-     * <p>执行流程：步骤一 -> 返回不可变的 20 列模板元数据列表。</p>
+     * <p>执行流程：步骤一 -> 返回不可变的 26 列模板元数据列表。</p>
      *
      * @return 有序列定义列表
      */
@@ -203,7 +204,7 @@ public class PartnerFactoryImporter extends AbstractExcelImporter<PartnerFactory
     }
 
     /**
-     * 无写入地执行加工厂整批 20 列导入预检：校验权限、批内重复、跨行名称冲突、字典解析与数值格式。
+     * 无写入地执行加工厂整批 26 列导入预检：校验权限、批内重复、跨行名称冲突、字典解析与数值格式。
      *
      * <p>执行流程：步骤一 -> 扫描批内全部编码与名称并标记批内重复行 ->
      * 步骤二 -> 加载数据库现有加工厂档案快照与加工类型、发票类型有效字典 ->
@@ -281,6 +282,9 @@ public class PartnerFactoryImporter extends AbstractExcelImporter<PartnerFactory
             String code = StringUtils.trimToNull(data.getCode());
             String name = StringUtils.trimToNull(data.getName());
             PartnerArchiveEntity existing = code == null ? null : existingByCode.get(code);
+            if (StringUtils.isNotBlank(data.getCovenantName())) {
+                basicReferences.validateCovenant(data, existing != null, rowNumber, errors);
+            }
 
             // 权限失败属于统一授权异常（30005），不降级为可编辑行错误
             checkRowPermissions(data, existing);
@@ -587,6 +591,6 @@ public class PartnerFactoryImporter extends AbstractExcelImporter<PartnerFactory
     /** 旧版模板列序与前缀完全一致，缺少新增列时不清空已登记的关联。 */
     @Override
     protected java.util.Set<Integer> legacyColumnCounts() {
-        return java.util.Set.of(20);
+        return java.util.Set.of(20, 25);
     }
 }

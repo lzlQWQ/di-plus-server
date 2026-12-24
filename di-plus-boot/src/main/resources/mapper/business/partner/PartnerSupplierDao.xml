@@ -20,6 +20,7 @@
         <result column="extend_str3" property="extendStr3"/>
         <result column="order_company_ids" property="orderCompanyIds"
                 typeHandler="com.diluxue.diplus.base.common.json.typehandler.LongJsonListTypeHandler"/>
+        <result column="covenant_id" property="covenantId"/>
         <result column="country_id" property="countryId"/>
         <result column="currency_id" property="currencyId"/>
         <result column="currency_name" property="currencyName"/>
@@ -92,6 +93,21 @@
         <if test="query != null and query.headerFilters != null and !query.headerFilters.isEmpty()">
             <foreach collection="query.headerFilters" item="hf">
                 <choose>
+                    <when test="hf.field == 'covenantName'">
+                        AND <include refid="ref_covenantName"/> LIKE CONCAT('%', #{hf.term}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="hf.field == 'currencyName'">
+                        AND <include refid="ref_currencyName"/> LIKE CONCAT('%', #{hf.term}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="hf.field == 'exchangeRate'">
+                        AND <include refid="ref_exchangeRate"/> LIKE CONCAT('%', #{hf.term}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="hf.field == 'orderCompanyNames'">
+                        AND <include refid="ref_orderCompanyNames"/> LIKE CONCAT('%', #{hf.term}, '%') ESCAPE '\\'
+                    </when>
+                    <when test="hf.field == 'countryName'">
+                        AND <include refid="ref_countryName"/> LIKE CONCAT('%', #{hf.term}, '%') ESCAPE '\\'
+                    </when>
                     <when test="hf.field == 'code'">
                         AND a.code LIKE CONCAT('%', #{hf.term}, '%') ESCAPE '\\'
                     </when>
@@ -251,6 +267,11 @@
         ORDER BY
         <if test="query != null and query.headerSort != null and query.headerSort.field != null">
             <choose>
+                <when test="query.headerSort.field == 'covenantName'"><include refid="ref_covenantName"/></when>
+                <when test="query.headerSort.field == 'currencyName'"><include refid="ref_currencyName"/></when>
+                <when test="query.headerSort.field == 'exchangeRate'"><include refid="ref_exchangeRate"/></when>
+                <when test="query.headerSort.field == 'orderCompanyNames'"><include refid="ref_orderCompanyNames"/></when>
+                <when test="query.headerSort.field == 'countryName'"><include refid="ref_countryName"/></when>
                 <when test="query.headerSort.field == 'code'">a.code</when>
                 <when test="query.headerSort.field == 'externalCode'">a.external_code</when>
                 <when test="query.headerSort.field == 'name'">a.name</when>
@@ -304,7 +325,7 @@
                a.invoice_type_id, a.invoice_tax, a.alipay_account,
                a.trade, a.pay_tax_type, a.vat_reg_number, a.is_invoice, a.tax_rate,
                a.image_file_id_1, a.image_file_id_2, a.image_file_id_3,
-               a.country_id, a.currency_id, a.currency_name, a.exchange_rate, a.order_company_ids, a.pc_role_ids, a.extend_str1, a.extend_str2, a.extend_str3, a.remark,
+               a.covenant_id, a.country_id, a.currency_id, a.currency_name, a.exchange_rate, a.order_company_ids, a.pc_role_ids, a.extend_str1, a.extend_str2, a.extend_str3, a.remark,
                a.status, a.version, a.create_by, a.create_time, a.update_by, a.update_time,
                s.supplier_type, s.supplier_category, s.sort_order,
                s.name_en, s.name_tw, s.name_vi, s.name_ja,
@@ -603,4 +624,22 @@
           AND version = #{expectedVersion}
     </update>
 
+    <sql id="ref_covenantName">
+        (SELECT CONCAT(c.covenant_type, ' · ', c.name) FROM basic_covenant c WHERE c.id = a.covenant_id AND c.deleted = 0)
+    </sql>
+    <sql id="ref_currencyName">
+        CASE WHEN a.currency_id IS NULL THEN a.currency_name ELSE (SELECT CONCAT(c.code, ' · ', c.name) FROM basic_currency c WHERE c.id = a.currency_id AND c.deleted = 0) END
+    </sql>
+    <sql id="ref_exchangeRate">
+        a.exchange_rate
+    </sql>
+    <sql id="ref_orderCompanyNames">
+        (SELECT GROUP_CONCAT(CONCAT(c.code, ' · ', c.name) ORDER BY ids.pos SEPARATOR '、')
+            FROM JSON_TABLE(a.order_company_ids, '$[*]' COLUMNS(pos FOR ORDINALITY, company_id BIGINT UNSIGNED PATH '$')) ids
+            JOIN basic_company c ON c.id = ids.company_id AND c.deleted = 0
+            HAVING COUNT(*) = JSON_LENGTH(a.order_company_ids))
+    </sql>
+    <sql id="ref_countryName">
+        (SELECT c.name FROM basic_country c WHERE c.id = a.country_id AND c.deleted = 0)
+    </sql>
 </mapper>

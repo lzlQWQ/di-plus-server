@@ -79,4 +79,7 @@ public interface UserDao extends BaseMapper<UserEntity> {
      * @return 锁定的未删除员工实体；目标不存在、已逻辑删除或超出数据范围时返回 {@code null}
      */
     UserEntity lockTarget(@Param("userId") Long userId, @Param("dataScope") ResolvedDataScope dataScope);
+
+    /** 已通过范围校验并锁定的人员是否被业务单据直接选用。 */
+    boolean usedByOrder(@Param("ids") Collection<Long> ids);
 }

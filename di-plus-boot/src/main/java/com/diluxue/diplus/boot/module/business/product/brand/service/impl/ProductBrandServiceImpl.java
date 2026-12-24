@@ -464,6 +464,9 @@ public class ProductBrandServiceImpl extends ServiceImpl<ProductBrandDao, Produc
         // 锁定档案使新增引用和删除串行执行。
         ResolvedDataScope scope = resolver.resolve(DataScopeTypeEnum.PRODUCT_BRAND);
         ProductBrandEntity row = lock(input.getId(), input.getVersion(), scope);
+        if (super.baseMapper.usedByOrder(row.getId())) {
+            throw failure(UserErrorCode.PARAM_ERROR, "已有单据引用，不能删除", row.getId());
+        }
         // 完整性约束覆盖范围外的引用，但不返回引用数据。
         if (super.baseMapper.hasReferences(row.getId())) {
             throw failure(UserErrorCode.PARAM_ERROR, "档案已被引用，无法删除", row.getId());

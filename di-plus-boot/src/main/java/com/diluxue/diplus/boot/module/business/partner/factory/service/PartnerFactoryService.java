@@ -21,7 +21,7 @@ import java.util.List;
  * 加工厂档案及生产线核心业务服务接口。
  *
  * <p>封装加工厂分页查询、详情读取、新建/编辑事务写入、专用批量动作（启停、快捷修改备用字段 1、移动加工类型）、
- * 当前页受控导出、20 列 Excel 导入单事务落库及生产线明细增改删查。</p>
+ * 当前页受控导出、26 列 Excel 导入单事务落库及生产线明细增改删查。</p>
  *
  * @author lzl
  * @since 2026/12/23
@@ -96,9 +96,9 @@ public interface PartnerFactoryService extends IService<PartnerFactoryEntity> {
     List<PartnerFactoryExcelVO> queryExport(PartnerFactoryExportDTO exportDTO);
 
     /**
-     * 在单事务可重复读隔离级别下加锁重验并保存整批 20 列加工厂导入数据，任一失败全部回滚。
+     * 在单事务可重复读隔离级别下加锁重验并保存整批 26 列加工厂导入数据，任一失败全部回滚。
      *
-     * @param rows 已通过整批预检的 20 列导入行列表
+     * @param rows 已通过整批预检的 26 列导入行列表
      */
     void saveImported(List<PartnerFactoryImportDTO> rows);
 

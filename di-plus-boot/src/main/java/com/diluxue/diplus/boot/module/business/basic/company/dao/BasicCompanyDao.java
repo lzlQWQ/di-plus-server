@@ -35,4 +35,7 @@ public interface BasicCompanyDao extends BaseMapper<BasicCompanyEntity>, DataCha
 
     /** 当前读检查往来单位和仓库引用，任一引用存在即阻止删除。 */
     boolean referenced(@Param("id") Long id);
+
+    /** 在档案行锁内核对未删除单据引用，含草稿和已结束单据。 */
+    boolean usedByOrder(@Param("id") Long id);
 }

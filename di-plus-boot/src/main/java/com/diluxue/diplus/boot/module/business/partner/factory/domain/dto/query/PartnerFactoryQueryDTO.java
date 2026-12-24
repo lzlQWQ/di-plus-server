@@ -33,6 +33,11 @@ import java.util.List;
         resource = PartnerFactoryEnum.RESOURCE_FACTORY,
         value = {
                 "code",
+                "covenantName:covenantId",
+                "currencyName:currencyId",
+                "exchangeRate",
+                "orderCompanyNames:orderCompanyIds",
+                "payCompanyName:payCompanyId",
                 "externalCode",
                 "name",
                 "shortName",

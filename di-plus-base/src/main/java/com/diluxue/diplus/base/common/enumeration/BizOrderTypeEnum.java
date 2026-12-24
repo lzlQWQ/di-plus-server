@@ -20,6 +20,10 @@ public enum BizOrderTypeEnum {
     FABRIC_PURCHASE("FC", "面料采购单"),
     ACCESSORY_PURCHASE("AC", "辅料采购单"),
     PRODUCTION_ORDER("MO", "生产订单"),
+    /** 面料申购，仅首次新建时发号。 */
+    FABRIC_REQUISITION("FR", "面料申购单"),
+    /** 辅料申购使用独立编号。 */
+    ACCESSORY_REQUISITION("AR", "辅料申购单"),
     GENERAL("GN", "通用单据"),
 
     /** 货品规格条码，仅在首次生成对应组合时分配。 */

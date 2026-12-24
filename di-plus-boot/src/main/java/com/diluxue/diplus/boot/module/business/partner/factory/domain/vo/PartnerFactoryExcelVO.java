@@ -382,4 +382,8 @@ public class PartnerFactoryExcelVO {
     @ExcelProperty("外发工序")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "processIds")
     private String processNames;
+
+    @ExcelProperty("合同条款")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "covenantId")
+    private String covenantName;
 }

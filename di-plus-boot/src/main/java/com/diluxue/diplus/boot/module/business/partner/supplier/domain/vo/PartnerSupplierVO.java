@@ -738,4 +738,17 @@ public class PartnerSupplierVO implements UserService.AuditRow, PartnerBasicRefe
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "orderCompanyIds")
     private String orderCompanyNames;
+
+    @SerializeAsString
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "合同条款", editable = true, order = 126)
+    private Long covenantId;
+
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "covenantId")
+    private String covenantName;
+
+    @FieldResource(value = "partnerSupplierCreate", name = "供应商档案·新增", purpose = FieldResource.Purpose.OUTPUT)
+    public static class CreateFields {
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "合同条款", editable = true, order = 1)
+        private Boolean covenantId;
+    }
 }

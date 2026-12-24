@@ -570,4 +570,10 @@ public class PartnerSupplierUpdateDTO {
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     @SerializeElementsAsString
     private List<Long> orderCompanyIds;
+
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @SerializeAsString
+    @Positive(message = "合同条款 ID 必须为正数")
+    private Long covenantId;
 }

@@ -314,6 +314,7 @@ class PartnerFactoryTest {
                 StubProcessOperationVO.class,
                 ProcessOutsourceVO.class,
                 PartnerFactoryVO.class,
+                PartnerFactoryVO.CreateFields.class,
                 PartnerFactoryAddDTO.class,
                 PartnerFactoryUpdateDTO.class,
                 PartnerFactoryExcelVO.class,
@@ -893,7 +894,8 @@ class PartnerFactoryTest {
         );
         try (Workbook wb = new XSSFWorkbook(new ByteArrayInputStream(templateResp.getContentAsByteArray()))) {
             Row headerRow = wb.getSheetAt(0).getRow(0);
-            assertEquals(25, headerRow.getLastCellNum());
+            assertEquals(26, headerRow.getLastCellNum());
+            assertEquals("合同条款", headerRow.getCell(25).getStringCellValue());
             List<String> actualHeaders = new ArrayList<>();
             for (int i = 0; i < 20; i++) {
                 actualHeaders.add(headerRow.getCell(i).getStringCellValue());

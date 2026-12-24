@@ -684,4 +684,17 @@ public class PartnerFactoryVO implements UserService.AuditRow, PartnerBasicRefer
     @JsonInclude(JsonInclude.Include.NON_NULL)
     @FieldProperty(kind = FieldProperty.Kind.MAP, resource = ProcessEnums.RESOURCE_PROCESS_OUTSOURCE, value = "name")
     private List<String> processNames;
+
+    @SerializeAsString
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "合同条款", editable = true, order = 126)
+    private Long covenantId;
+
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "covenantId")
+    private String covenantName;
+
+    @FieldResource(value = "partnerFactoryCreate", name = "加工厂档案·新增", purpose = FieldResource.Purpose.OUTPUT)
+    public static class CreateFields {
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "合同条款", editable = true, order = 1)
+        private Boolean covenantId;
+    }
 }
