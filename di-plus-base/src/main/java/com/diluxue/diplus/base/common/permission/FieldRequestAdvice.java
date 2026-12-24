@@ -207,6 +207,17 @@ public class FieldRequestAdvice extends RequestBodyAdviceAdapter {
                 boolean allowed = binding.isPlain()
                         || access.canEdit(binding.resourceCode(), binding.fieldCode());
                 if (!allowed) {
+                    // 无权显式执行动作时终止整次保存，避免静默改用相反默认值。
+                    if (valueToken.isBoolean()) {
+                        // 受控输入通过 MAP 声明具体触发值，未声明时不改变过滤流程。
+                        for (boolean trigger : binding.field().getAnnotation(FieldProperty.class).requireEditWhen()) {
+                            if (trigger == parser.getBooleanValue()) {
+                                // 复用专用动作的授权异常与审计标记。
+                                AuditErrorMarker.markCurrent(AuditErrorMarker.AUTHORIZATION, AuditErrorMarker.WARN);
+                                access.requireEdit(binding.resourceCode(), binding.fieldCode());
+                            }
+                        }
+                    }
                     // 即使无权字段的值类型错误或为复杂嵌套结构，直接跳过不进入 Jackson 类型绑定。
                     parser.skipChildren();
                     continue;

@@ -30,6 +30,10 @@ public enum BizOrderTypeEnum {
     BASIC_DELIVERY_CATEGORY("SC", "送货公司分类"),
     BASIC_DELIVERY_COMPANY("SG", "送货公司"),
     BASIC_COMPANY("GS", "公司"),
+    /** 仓库档案自动编码。 */
+    BASIC_WAREHOUSE("CK", "仓库"),
+    /** 库位档案自动编码。 */
+    BASIC_LOCATION("KW", "库位"),
     PRODUCT_BRAND("PP", "品牌"),
 
     /** 款号分类。 */

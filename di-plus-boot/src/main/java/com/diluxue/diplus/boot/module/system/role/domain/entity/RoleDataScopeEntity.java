@@ -17,7 +17,7 @@ import lombok.experimental.SuperBuilder;
 import java.util.List;
 
 /**
- * 角色与数据范围关联实体，持久化各角色在商户、店铺与产品业务下的可见范围及指定商户集合。
+ * 角色与数据范围关联实体，持久化角色可见范围和独立的部门、仓库集合。
  *
  * @author lzl
  * @date 2026-08-19
@@ -37,14 +37,14 @@ public class RoleDataScopeEntity extends BaseEntity {
     private Long id;
 
     /**
-     * 数据范围业务类型编码，区分商户、店铺与产品经营范围。
+     * 数据范围业务类型编码，区分部门类业务与仓库查询、操作。
      *
      * @see DataScopeTypeEnum
      */
     private Integer dataScopeType;
 
     /**
-     * 数据可见范围编码，限定本人、本商户、指定商户或全部数据。
+     * 数据可见范围编码，限定本人、部门、指定仓库或全部数据。
      *
      * @see DataScopeViewTypeEnum
      */
@@ -56,6 +56,11 @@ public class RoleDataScopeEntity extends BaseEntity {
     @TableField(typeHandler = LongJsonListTypeHandler.class)
     @SerializeElementsAsString
     private List<Long> departmentIds;
+
+    /** 指定仓库主键，不与部门集合混用。 */
+    @TableField(typeHandler = LongJsonListTypeHandler.class)
+    @SerializeElementsAsString
+    private List<Long> warehouseIds;
 
     /**
      * 关联角色主键标识。

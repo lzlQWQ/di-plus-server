@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.basic.location.dao.BasicLocationDao">
+    <!-- 锁定读不能复用事务中较早的查询结果。 -->
+    <select id="lockByIds" resultType="com.diluxue.diplus.boot.module.business.basic.location.domain.entity.BasicLocationEntity" flushCache="true" useCache="false">
+        SELECT * FROM basic_location
+        WHERE deleted = 0
+        <choose>
+            <when test="ids != null and !ids.isEmpty()">
+                AND id IN
+                <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+            </when>
+            <otherwise>AND 1 = 0</otherwise>
+        </choose>
+        ORDER BY id FOR UPDATE
+    </select>
+
+    <select id="referenced" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS(SELECT 1 FROM basic_warehouse WHERE location_in_id = #{id} AND deleted = 0 FOR SHARE)
+            OR EXISTS(SELECT 1 FROM material_item_location WHERE location_id = #{id} AND deleted = 0 FOR SHARE)
+    </select>
+
+    <!-- 仅审计取历史归属，刻意保留已逻辑删除的库位。 -->
+    <select id="auditWarehouseId" resultType="long">
+        SELECT warehouse_id FROM basic_location WHERE id = #{id}
+    </select>
+
+    <!-- 每条关系独立比较，名称含冒号时只按固定前三段切分，避免截断或拼接。 -->
+    <select id="auditLabels" resultType="string">
+        SELECT CONCAT('customerIds:', c.id, ':name:', c.name)
+        FROM basic_location_customer r JOIN customer_archive c ON c.id = r.customer_id AND c.deleted = 0
+        WHERE r.location_id = #{id} AND r.deleted = 0
+        UNION ALL
+        SELECT CONCAT('customerIds:', c.id, ':code:', c.code)
+        FROM basic_location_customer r JOIN customer_archive c ON c.id = r.customer_id AND c.deleted = 0
+        WHERE r.location_id = #{id} AND r.deleted = 0
+        UNION ALL
+        SELECT CONCAT('accessoryIds:', m.id, ':name:', m.name)
+        FROM basic_location_accessory r JOIN material_item m ON m.id = r.item_id AND m.deleted = 0 AND m.accessory_flag = 1
+        WHERE r.location_id = #{id} AND r.deleted = 0
+        UNION ALL
+        SELECT CONCAT('accessoryIds:', m.id, ':code:', m.code)
+        FROM basic_location_accessory r JOIN material_item m ON m.id = r.item_id AND m.deleted = 0 AND m.accessory_flag = 1
+        WHERE r.location_id = #{id} AND r.deleted = 0
+        ORDER BY 1
+    </select>
+
+    <select id="selectRows" resultType="com.diluxue.diplus.boot.module.business.basic.location.domain.entity.BasicLocationEntity">
+        SELECT * FROM basic_location WHERE deleted = 0 AND warehouse_id = #{query.warehouseId}
+        <choose>
+            <when test="scope != null and scope.kind.name() == 'ALL'"/>
+            <when test="scope != null and scope.kind.name() == 'WAREHOUSES' and !scope.warehouseIds.isEmpty()">
+                AND warehouse_id IN
+                <foreach collection="scope.warehouseIds" item="warehouseId" open="(" separator="," close=")">#{warehouseId}</foreach>
+            </when>
+            <otherwise>AND 1 = 0</otherwise>
+        </choose>
+        <if test="query.name != null and query.name != ''">AND INSTR(name, #{query.name})</if>
+        <if test="query.enabled != null">AND enabled = #{query.enabled}</if>
+        ORDER BY
+        <choose>
+            <when test="query.order == 'id'">id</when>
+            <when test="query.order == 'natural'">natural_code_key, code, id</when>
+            <otherwise>code, id</otherwise>
+        </choose>
+    </select>
+</mapper>

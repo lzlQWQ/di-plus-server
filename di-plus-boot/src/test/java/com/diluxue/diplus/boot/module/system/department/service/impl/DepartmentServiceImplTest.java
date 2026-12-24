@@ -10,6 +10,7 @@ import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.dao.BasicWarehouseDao;
 import com.diluxue.diplus.boot.module.system.department.dao.DepartmentDao;
 import com.diluxue.diplus.boot.module.system.department.domain.dto.DepartmentCreateDTO;
 import com.diluxue.diplus.boot.module.system.department.domain.dto.DepartmentUpdateDTO;
@@ -58,6 +59,8 @@ class DepartmentServiceImplTest {
         departmentDao = mock(DepartmentDao.class);
         dataScopeResolver = mock(DataScopeResolver.class);
         departmentService = new DepartmentServiceImpl();
+        // 显式注入仓库根锁，与实际删除事务使用相同入口。
+        ReflectionTestUtils.setField(departmentService, "warehouseDao", mock(BasicWarehouseDao.class));
         ReflectionTestUtils.setField(departmentService, "baseMapper", departmentDao);
         ReflectionTestUtils.setField(departmentService, "dataScopeResolver", dataScopeResolver);
     }
@@ -198,7 +201,8 @@ class DepartmentServiceImplTest {
 
     @Test
     void deleteRejectsWhenChildrenOrUsersExist() {
-        when(departmentDao.selectById(1L)).thenReturn(DepartmentEntity.builder().id(1L).build());
+        // 先取得部门行锁，再依次核对子部门、用户和仓库。
+        when(departmentDao.lockId(1L)).thenReturn(1L);
         when(departmentDao.countChildren(1L)).thenReturn(1L);
         assertThrows(BusinessException.class, () -> departmentService.delete(1L));
 
@@ -207,6 +211,11 @@ class DepartmentServiceImplTest {
         assertThrows(BusinessException.class, () -> departmentService.delete(1L));
 
         when(departmentDao.countUsersByDepartmentId(1L)).thenReturn(0L);
+        // 存在仓库引用时阻止删除，解除后才成功。
+        when(departmentDao.referencedByWarehouse(1L)).thenReturn(true, false);
+        assertThrows(BusinessException.class, () -> departmentService.delete(1L));
+        // 最后一次调用是唯一一次实际写入。
+        when(departmentDao.deleteById(1L)).thenReturn(1);
         departmentService.delete(1L);
         verify(departmentDao).deleteById(1L);
     }

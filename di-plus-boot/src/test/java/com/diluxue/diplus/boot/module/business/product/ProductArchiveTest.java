@@ -179,7 +179,7 @@ class ProductArchiveTest {
         }
     }
 
-    /** 步骤一 -> 遍历七组 Mapper 的行锁与变更语句 -> 步骤二 -> 逐项验证五种范围及缺失时默认拒绝。 */
+    /** 步骤一 -> 遍历七组 Mapper 的行锁与变更语句 -> 步骤二 -> 遍历全部范围，缺失或仅有仓库范围时拒绝。 */
     @Test
     void locksAndDeletesRespectEveryScope() {
         // 相同范围在行锁、恢复和逻辑删除时应产生等价条件。
@@ -193,13 +193,16 @@ class ProductArchiveTest {
                     // 纯部门和并集两种情况才允许传入非空部门集合。
                     boolean departments = kind == ResolvedDataScope.Kind.DEPARTMENTS
                             || kind == ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS;
+                    // 即使拥有有效仓库授权，也不能凭它锁定、删除或恢复产品档案。
+                    boolean warehouses = kind == ResolvedDataScope.Kind.WAREHOUSES;
                     // 真实动态 SQL 必须把部门和本人条件包含在当前档案条件之内。
-                    ResolvedDataScope scope = new ResolvedDataScope(kind, 8L, departments ? List.of(4L, 5L) : List.of());
+                    ResolvedDataScope scope = new ResolvedDataScope(kind, 8L,
+                            departments ? List.of(4L, 5L) : List.of(), null, warehouses ? List.of(6L) : List.of());
                     String sql = statement.getBoundSql(Map.of("scope", scope)).getSql().replaceAll("\\s+", " ");
                     assertEquals(departments, sql.contains("t.department_id IN"));
                     assertEquals(kind == ResolvedDataScope.Kind.SELF || kind == ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS,
                             sql.contains("t.create_by = ?"));
-                    assertEquals(kind == ResolvedDataScope.Kind.NONE, sql.contains("1 = 0"));
+                    assertEquals(kind == ResolvedDataScope.Kind.NONE || warehouses, sql.contains("1 = 0"), sql);
                     if (operation.equals("changeDeletion")) {
                         // 版本检查和原删除标记都要在实际 SQL 中生效。
                         assertTrue(sql.contains("t.version = t.version + 1"));

@@ -3,7 +3,7 @@ package com.diluxue.diplus.boot.module.system.datascope.constant;
 import com.diluxue.diplus.base.common.enumeration.BaseEnum;
 
 /**
- * 数据可见范围类型枚举，定义部门组织体系下的仅本人、本部门、本部门及以下、指定部门与全部数据五种可见边界。
+ * 数据可见范围类型枚举，定义部门类与仓库类业务各自允许的范围。
  *
  * @author lzl
  * @date 2026-08-19
@@ -21,6 +21,9 @@ public enum DataScopeViewTypeEnum implements BaseEnum {
 
     /** 指定部门集合数据。 */
     CUSTOM_DEPARTMENTS(3, 30, "指定部门"),
+
+    /** 仅在仓库查询、仓库操作两类业务中使用。 */
+    CUSTOM_WAREHOUSES(4, 40, "指定仓库"),
 
     /** 全部数据。 */
     ALL(10, 100, "全部");

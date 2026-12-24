@@ -1,6 +1,8 @@
 package com.diluxue.diplus.boot.module.business.material.item.service;
 
 import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.auth.StpAdminUtil;
+import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
 import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemSeasonDao;
 import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemSeasonEntity;
 import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemUnitDao;
@@ -27,6 +29,14 @@ import com.diluxue.diplus.boot.module.business.material.item.domain.dto.Material
 import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialDetailEntity;
 import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemEntity;
 import com.diluxue.diplus.boot.module.business.material.item.domain.vo.MaterialItemVO;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemLocationDao;
+import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemLocationEntity;
+import com.diluxue.diplus.boot.module.business.basic.location.dao.BasicLocationDao;
+import com.diluxue.diplus.boot.module.business.basic.location.domain.entity.BasicLocationEntity;
+import jakarta.annotation.Resource;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -53,6 +63,160 @@ public class MaterialItemDetails {
     private final DictDataDao dictionaries;
     private final MaterialItemDao items;
     private final FieldAccess fields;
+    @Resource
+    private MaterialItemLocationDao bindings;
+    @Resource
+    private BasicLocationDao locations;
+    @Resource
+    private DataScopeResolver resolver;
+
+    /**
+     * 步骤一 -> 锁仓、库位和原行 -> 步骤二 -> 合并可写列并校验全部组合 -> 步骤三 -> 按行写差异。
+     * @param item 已取得主档锁的最终物料
+     * @param submitted 未提交时仅校验，空列表仅清除可维护行
+     * @return 是否实际改变了货位
+     */
+    public boolean saveLocations(MaterialItemEntity item, List<MaterialItemParts.Location> submitted) {
+        var archive = MaterialArchive.of(item.getAccessoryFlag());
+        String resource = archive.resource;
+        if (submitted != null && (!canListLocations(fields, archive) || !fields.canEdit(resource, "locations"))) {
+            throw new BusinessException(UserErrorCode.NO_PERMISSION);
+        }
+        // 根和物料已锁，先确定待锁的来源集合，再按固定顺序取得当前读。
+        var ids = new java.util.TreeSet<Long>();
+        for (var row : bindings.selectList(Wrappers.lambdaQuery(MaterialItemLocationEntity.class)
+                .eq(MaterialItemLocationEntity::getItemId, item.getId()))) ids.add(row.getLocationId());
+        if (submitted != null) {
+            for (var line : submitted) {
+                if (line == null) throw invalid("货位行不能为空");
+                if (line.getLocationId() != null) ids.add(line.getLocationId());
+            }
+        }
+        var enabled = ids.isEmpty() ? List.<Long>of() : items.lockEnabledWarehouses(List.copyOf(ids));
+        var sources = ids.isEmpty() ? List.<BasicLocationEntity>of() : locations.lockByIds(List.copyOf(ids));
+        var scope = resolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY);
+        var visible = sources.stream().filter(source -> scope.kind() == ResolvedDataScope.Kind.ALL
+                || scope.warehouseIds().contains(source.getWarehouseId()))
+                .collect(Collectors.toMap(BasicLocationEntity::getId, source -> source));
+
+        var previous = new LinkedHashMap<Long, MaterialItemLocationEntity>();
+        for (var row : lockedLocations(item.getId())) previous.put(row.getId(), row);
+        var kept = new HashSet<Long>();
+        var rows = new ArrayList<MaterialItemLocationEntity>();
+        boolean spec = fields.canEdit(resource, "locationSpecName") && fields.canView(resource, "specifications");
+        boolean color = fields.canEdit(resource, "locationColorCode") && fields.canView(resource, "colors");
+        boolean location = fields.canEdit(resource, "locationId");
+        if (submitted != null) {
+            for (var line : submitted) {
+                var old = previous.get(line.getId());
+                if (line.getId() != null && (old == null || !kept.add(line.getId()) || !visible.containsKey(old.getLocationId()))) {
+                    throw invalid("货位已变化或不可维护，请刷新后重试");
+                }
+                var row = new MaterialItemLocationEntity();
+                row.setItemId(item.getId());
+                row.setId(line.getId());
+                if (old != null) row.setVersion(old.getVersion());
+                row.setSpecName(spec && line.getSpecName() != null ? line.getSpecName().strip() : old == null ? "" : old.getSpecName());
+                row.setColorCode(color && line.getColorCode() != null ? line.getColorCode().strip() : old == null ? "" : old.getColorCode());
+                if (old == null || (location && line.getLocationId() != null && !line.getLocationId().equals(old.getLocationId()))) {
+                    var source = visible.get(line.getLocationId());
+                    if (!location || source == null || !source.getEnabled() || !enabled.contains(source.getWarehouseId())) {
+                        throw invalid("请选择可用的库位");
+                    }
+                    row.setLocationId(source.getId());
+                } else {
+                    row.setLocationId(old.getLocationId());
+                }
+                rows.add(row);
+            }
+        }
+        var removed = new ArrayList<MaterialItemLocationEntity>();
+        for (var old : previous.values()) {
+            if (kept.contains(old.getId())) continue;
+            // 不能通过省略整行删除无权编辑的已有值。
+            if (submitted != null && location && visible.containsKey(old.getLocationId())
+                    && (spec || old.getSpecName().isEmpty()) && (color || old.getColorCode().isEmpty())) {
+                removed.add(old);
+            } else {
+                rows.add(old);
+            }
+        }
+        var combinations = new HashSet<List<String>>();
+        for (var row : rows) {
+            if (!(item.getSpecifications() == null ? row.getSpecName().isEmpty() : item.getSpecifications().contains(row.getSpecName()))
+                    || !(item.getColors() == null ? row.getColorCode().isEmpty() : item.getColors().contains(row.getColorCode()))
+                    || !combinations.add(List.of(row.getSpecName(), row.getColorCode()))) {
+                throw invalid("货位组合重复或与当前规格、颜色不符，请调整后保存");
+            }
+        }
+        return writeLocations(previous, rows, removed);
+    }
+
+    /** 主档删除时解除全部自有引用，包括当前用户不可维护的行。 */
+    public void clearLocations(Long itemId) {
+        for (var row : lockedLocations(itemId)) updateLocation(row, true);
+    }
+
+    /** 根锁、物料主档锁之后，按主键顺序锁定关系。 */
+    private List<MaterialItemLocationEntity> lockedLocations(Long itemId) {
+        return bindings.selectList(Wrappers.lambdaQuery(MaterialItemLocationEntity.class)
+                .eq(MaterialItemLocationEntity::getItemId, itemId).orderByAsc(MaterialItemLocationEntity::getId).last("FOR UPDATE"));
+    }
+
+    /** 先释放改动的组合，再恢复到原主键，允许同次保存互换组合。 */
+    private boolean writeLocations(Map<Long, MaterialItemLocationEntity> previous, List<MaterialItemLocationEntity> rows,
+                                   List<MaterialItemLocationEntity> removed) {
+        var released = new ArrayList<MaterialItemLocationEntity>();
+        var added = new ArrayList<MaterialItemLocationEntity>();
+        boolean changed = !removed.isEmpty();
+        for (var row : removed) updateLocation(row, true);
+        for (var row : rows) {
+            var old = previous.get(row.getId());
+            if (old == null) {
+                added.add(row);
+            } else if (!old.getSpecName().equals(row.getSpecName()) || !old.getColorCode().equals(row.getColorCode())) {
+                updateLocation(old, true);
+                released.add(row);
+            } else if (!old.getLocationId().equals(row.getLocationId())) {
+                updateLocation(row, false);
+                changed = true;
+            }
+        }
+        for (var row : released) requireChanged(items.restoreCombination(row));
+        for (var row : added) requireChanged(bindings.insert(row));
+        return changed || !released.isEmpty() || !added.isEmpty();
+    }
+
+    /** 逻辑删除和仅改选库位均按主键、物料、未删除状态和原版本写入。 */
+    private void updateLocation(MaterialItemLocationEntity row, boolean remove) {
+        var patch = new MaterialItemLocationEntity();
+        patch.setVersion(row.getVersion());
+        var update = Wrappers.lambdaUpdate(MaterialItemLocationEntity.class)
+                .eq(MaterialItemLocationEntity::getItemId, row.getItemId()).eq(MaterialItemLocationEntity::getId, row.getId());
+        if (remove) update.set(MaterialItemLocationEntity::getDeleted, true);
+        else update.set(MaterialItemLocationEntity::getLocationId, row.getLocationId());
+        requireChanged(bindings.update(patch, update));
+    }
+
+    /** 未命中锁定版本时整个物料事务回滚。 */
+    private static void requireChanged(int count) {
+        if (count != 1) throw new BusinessException(UserErrorCode.AUTHORIZATION_CONFLICT, "货位已变化，请刷新后重试");
+    }
+
+    /**
+     * 筛选、明细、汇总和导出共享的库位访问条件。
+     * 步骤一 -> 复核当前资源的明细组和库位列 -> 步骤二 -> 确认来源查询权及库位名称可读。
+     * @param access 当前字段目录
+     * @param archive 实际物料入口
+     * @return 是否可读取授权范围内的库位名称
+     */
+    public static boolean canListLocations(FieldAccess access, MaterialArchive archive) {
+        // 不用物料查询权替代仓库和库位查询权。
+        return access.canView(archive.resource, "locations") && access.canView(archive.resource, "locationId")
+                && access.canView("basicLocation", "name")
+                && StpAdminUtil.getLogic().hasPermission("basic:warehouse:query")
+                && StpAdminUtil.getLogic().hasPermission("basic:location:query");
+    }
 
     /** 按档案加载明细，图片和附件按服务端指定的分组分别读取。 */
     public MaterialItemUpdateDTO read(MaterialItemEntity item) {

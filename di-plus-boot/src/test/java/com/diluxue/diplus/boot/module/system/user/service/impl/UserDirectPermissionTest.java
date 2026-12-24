@@ -24,6 +24,7 @@ import com.diluxue.diplus.boot.module.system.menu.dao.MenuDao;
 import com.diluxue.diplus.boot.module.system.menu.domain.entity.MenuEntity;
 import com.diluxue.diplus.boot.module.system.menu.domain.vo.MenuSimpleTreeVO;
 import com.diluxue.diplus.boot.module.system.permission.constant.FieldActionEnum;
+import com.diluxue.diplus.boot.module.system.role.dao.RoleDataScopeDao;
 import com.diluxue.diplus.boot.module.system.role.service.RoleMenuService;
 import com.diluxue.diplus.boot.module.system.user.dao.UserDao;
 import com.diluxue.diplus.boot.module.system.user.dao.UserDirectPermissionDao;
@@ -514,6 +515,7 @@ class UserDirectPermissionTest {
                     row.setDeleted(DeletedEnum.NOT_DELETED.getValue());
                     row.setViewType(req.getViewType());
                     row.setDepartmentIds(req.getDepartmentIds());
+                    row.setWarehouseIds(req.getWarehouseIds());
                     row.setUpdateBy(req.getUpdateBy());
                     row.setUpdateTime(req.getUpdateTime());
                     return 1;
@@ -544,6 +546,7 @@ class UserDirectPermissionTest {
                 } else {
                     // 数据范围带实体更新，并按 wrapper 显式置空 department_ids
                     row.setViewType(entity.getViewType());
+                    row.setWarehouseIds(entity.getWarehouseIds());
                     String sqlSet = wrapper.getSqlSet();
                     if (sqlSet != null && sqlSet.contains("department_ids")) {
                         row.setDepartmentIds(null);
@@ -602,5 +605,47 @@ class UserDirectPermissionTest {
         request.setAttribute(AuditRequestState.ATTRIBUTE, state);
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
         return state;
+    }
+
+    /** 执行流程：解析混合提交 -> 保存、并发冲突与无变化 -> 改全部、撤回、恢复并核对注销回调。 */
+    @Test
+    void changesWarehousesAndRevokesOnlyAfterActualChange() throws Exception {
+        // 目标只在已授予用户管理范围内，仓库权限另算。
+        Map<String, UserDirectPermissionEntity> store = new LinkedHashMap<>();
+        bindDirectStore(TARGET_USER_ID, store, new AtomicLong(9000L));
+        RoleDataScopeDao warehouses = mock(RoleDataScopeDao.class);
+        ReflectionTestUtils.setField(dataScopeService, "roleDataScopeDao", warehouses);
+        ReflectionTestUtils.setField(dataScopeService, "dataScopeResolver", dataScopeResolver);
+        when(dataScopeResolver.resolve(DataScopeTypeEnum.WAREHOUSE_OPERATE))
+                .thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.ALL, OPERATOR_ID, List.of()));
+        // 非安全整数不能在接口里缩短。
+        List<Long> ids = List.of(1234567890123456789L);
+        when(warehouses.listExistingWarehouseIds(ids)).thenReturn(ids);
+        UserDirectPermissionUpdateDTO request = objectMapper.readValue("""
+                {"userId":"2001","changes":[{"menuId":"107","before":false,"after":true},
+                {"dataScopeType":302,"before":null,"after":{"viewType":4,"departmentIds":[],
+                "warehouseIds":["1234567890123456789"]}}]}
+                """, UserDirectPermissionUpdateDTO.class);
+        // 一次混合提交只触发一次注销，不另注册权限刷新。
+        UserDirectPermissionVO result = service.update(request);
+        assertEquals(ids, store.get("S:302").getWarehouseIds());
+        assertTrue(objectMapper.valueToTree(result.getDirectPermissions()).at("/dataScopeItemList/0/warehouseIds/0").isTextual());
+        verify(sessionRevocationService, never()).refreshPermissionsAfterCommit(anyCollection());
+        // 不变和冲突均不多注销。
+        UserDirectPermissionUpdateDTO.ScopeState selected = request.getChanges().get(1).getAfterScope();
+        service.update(updateDto(TARGET_USER_ID, List.of(UserDirectPermissionUpdateDTO.ChangeItem.forScope(302, selected, selected))));
+        assertEquals(UserErrorCode.AUTHORIZATION_CONFLICT, assertThrows(BusinessException.class, () ->
+                service.update(updateDto(TARGET_USER_ID, List.of(request.getChanges().get(1))))).getErrorCode());
+        verify(sessionRevocationService).revokeSessionsAfterCommit(anyCollection());
+        // 改为全部须清空仓库，撤销恢复复用原主键。
+        Long id = store.get("S:302").getId();
+        UserDirectPermissionUpdateDTO.ScopeState all = new UserDirectPermissionUpdateDTO.ScopeState(10, List.of());
+        service.update(updateDto(TARGET_USER_ID, List.of(UserDirectPermissionUpdateDTO.ChangeItem.forScope(302, selected, all))));
+        assertEquals(List.of(), store.get("S:302").getWarehouseIds());
+        service.update(updateDto(TARGET_USER_ID, List.of(UserDirectPermissionUpdateDTO.ChangeItem.forScope(302, all, null))));
+        service.update(updateDto(TARGET_USER_ID, List.of(UserDirectPermissionUpdateDTO.ChangeItem.forScope(302, null, selected))));
+        assertEquals(id, store.get("S:302").getId());
+        assertEquals(ids, store.get("S:302").getWarehouseIds());
+        verify(sessionRevocationService, times(4)).revokeSessionsAfterCommit(anyCollection());
     }
 }

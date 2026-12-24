@@ -7,6 +7,7 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 
 import java.io.Serializable;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -61,7 +62,7 @@ public class UserPermission implements Serializable {
         private Integer dataScopeType;
 
         /**
-         * 数据可见范围编码，对应仅本人、本部门、本部门及以下、指定部门或全部。
+         * 数据可见范围编码，对应仅本人、本部门、本部门及以下、指定部门、指定仓库或全部。
          */
         private Integer viewType;
 
@@ -70,6 +71,15 @@ public class UserPermission implements Serializable {
          */
         @SerializeElementsAsString
         private List<Long> departmentIds;
+
+        /** 指定仓库主键，不与部门集合混用。 */
+        @SerializeElementsAsString
+        private List<Long> warehouseIds = new ArrayList<>();
+
+        /** 部门规则保持三参用法。执行流程：沿用原字段 -> 仓库集合置空。 */
+        public ScopeRule(Integer dataScopeType, Integer viewType, List<Long> departmentIds) {
+            this(dataScopeType, viewType, departmentIds, new ArrayList<>());
+        }
     }
 
     /**

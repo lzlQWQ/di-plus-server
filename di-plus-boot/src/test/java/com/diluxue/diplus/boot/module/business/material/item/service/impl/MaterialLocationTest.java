@@ -1,0 +1,94 @@
+package com.diluxue.diplus.boot.module.business.material.item.service.impl;
+
+import cn.dev33.satoken.stp.StpLogic;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.diluxue.diplus.base.common.auth.StpAdminUtil;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.dao.BasicWarehouseDao;
+import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
+import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemDao;
+import com.diluxue.diplus.boot.module.business.material.item.domain.dto.MaterialItemUpdateDTO;
+import com.diluxue.diplus.boot.module.business.material.item.domain.dto.query.MaterialItemQueryDTO;
+import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemEntity;
+import com.diluxue.diplus.boot.module.business.material.item.service.MaterialItemImporter;
+import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerArchiveService;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.springframework.test.util.ReflectionTestUtils;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.*;
+
+/**
+ * 面料、辅料货位筛选、导出与主档并发保护。
+ * @author lzl
+ */
+class MaterialLocationTest {
+    private final FieldAccess fields = mock(FieldAccess.class);
+    private final MaterialItemDao items = mock(MaterialItemDao.class);
+    private final DataScopeOperations scopes = mock(DataScopeOperations.class);
+    private final DataScopeResolver resolver = mock(DataScopeResolver.class);
+    private final MaterialItemServiceImpl service = new MaterialItemServiceImpl(fields, null, null, null, null,
+            null, null, scopes, resolver);
+
+    @ParameterizedTest
+    @EnumSource(MaterialArchive.class)
+    void filterAndHeaderUseCurrentArchiveAndWarehouseScope(MaterialArchive archive) {
+        ReflectionTestUtils.setField(service, "baseMapper", items);
+        ReflectionTestUtils.setField(service, "partnerArchives", mock(PartnerArchiveService.class));
+        var warehouses = new ResolvedDataScope(ResolvedDataScope.Kind.WAREHOUSES, 1L, List.of(), null, List.of(3L));
+        when(resolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY)).thenReturn(warehouses);
+        var importer = new MaterialItemImporter(mock(jakarta.validation.Validator.class), null, fields, null, null, null);
+        var query = mock(MaterialItemQueryDTO.class);
+        when(query.getLocationName()).thenReturn("  东区  ");
+        var wrapper = new LambdaQueryWrapper<>(MaterialItemEntity.class);
+        when(query.toWrapper(false)).thenReturn(wrapper);
+        when(scopes.query(same(wrapper), eq(archive.scope), any())).thenReturn(wrapper);
+        try (var active = mockStatic(MaterialArchive.class); var auth = mockStatic(StpAdminUtil.class)) {
+            active.when(MaterialArchive::current).thenReturn(archive);
+            var logic = mock(StpLogic.class);
+            auth.when(StpAdminUtil::getLogic).thenReturn(logic);
+            when(logic.hasPermission(anyString())).thenReturn(true);
+            when(fields.canView(archive.resource, "locations")).thenReturn(true);
+            when(fields.canView(archive.resource, "locationId")).thenReturn(true);
+            assertThat(importer.exportColumns()).doesNotContain("locationNames");
+            assertThatThrownBy(() -> ReflectionTestUtils.invokeMethod(service, "selectRows", query, null))
+                    .isInstanceOf(BusinessException.class);
+            when(fields.canView("basicLocation", "name")).thenReturn(true);
+            assertThat(importer.exportColumns()).containsOnlyOnce("locationNames");
+            ReflectionTestUtils.invokeMethod(service, "selectRows", query, null);
+            verify(items).selectWithLocation(null, wrapper, "东区", warehouses);
+            when(logic.hasPermission("basic:location:query")).thenReturn(false);
+            assertThat(importer.exportColumns()).doesNotContain("locationNames");
+        }
+    }
+
+    @Test
+    void concurrentChangeBlocksDeleteAndEditBeforeRelationsAreTouched() {
+        var warehouse = mock(BasicWarehouseDao.class);
+        ReflectionTestUtils.setField(service, "baseMapper", items);
+        ReflectionTestUtils.setField(service, "warehouses", warehouse);
+        when(warehouse.lockRoot()).thenReturn(1L);
+        var input = new MaterialItemUpdateDTO();
+        input.setId(7L);
+        input.setVersion(2);
+        when(fields.submitted(input, "locations")).thenReturn(true);
+        when(items.lockVersion(7L, null)).thenReturn(3);
+        assertThatThrownBy(() -> service.delete(input)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> service.update(input)).isInstanceOf(BusinessException.class);
+        var order = inOrder(warehouse, items);
+        order.verify(warehouse).lockRoot();
+        order.verify(items).lockVersion(7L, null);
+        order.verify(warehouse).lockRoot();
+        order.verify(items).lockVersion(7L, null);
+        verify(items, never()).referencedByLocation(any());
+    }
+}

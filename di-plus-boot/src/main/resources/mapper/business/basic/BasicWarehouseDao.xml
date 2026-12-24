@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.basic.warehouse.dao.BasicWarehouseDao">
+    <!-- 锁定读不能复用事务中较早的查询结果。 -->
+    <select id="lockByIds" resultType="com.diluxue.diplus.boot.module.business.basic.warehouse.domain.entity.BasicWarehouseEntity" flushCache="true" useCache="false">
+        SELECT * FROM basic_warehouse
+        WHERE deleted = 0
+        <choose>
+            <when test="ids != null and !ids.isEmpty()">
+                AND id IN
+                <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+            </when>
+            <otherwise>AND 1 = 0</otherwise>
+        </choose>
+        ORDER BY id FOR UPDATE
+    </select>
+
+    <select id="lockRoot" resultType="long" flushCache="true" useCache="false">
+        SELECT id FROM basic_warehouse WHERE active_root = 1 AND parent_id IS NULL AND deleted = 0 FOR UPDATE
+    </select>
+
+    <select id="findByCustomerForUpdate" resultType="com.diluxue.diplus.boot.module.business.basic.warehouse.domain.entity.BasicWarehouseEntity" flushCache="true" useCache="false">
+        SELECT * FROM basic_warehouse WHERE customer_id = #{customerId} AND deleted = 0 ORDER BY id FOR UPDATE
+    </select>
+
+    <select id="referenced" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS(SELECT 1 FROM customer_archive WHERE warehouse_id = #{id} AND deleted = 0 FOR SHARE)
+            OR EXISTS(SELECT 1 FROM basic_warehouse WHERE parent_id = #{id} AND deleted = 0 FOR SHARE)
+            OR EXISTS(SELECT 1 FROM basic_warehouse WHERE warehouse_in_id = #{id} AND id != #{id} AND deleted = 0 FOR SHARE)
+            OR EXISTS(SELECT 1 FROM basic_location WHERE warehouse_id = #{id} AND deleted = 0 FOR SHARE)
+    </select>
+
+    <select id="selectTree" resultType="com.diluxue.diplus.boot.module.business.basic.warehouse.domain.entity.BasicWarehouseEntity">
+        SELECT * FROM basic_warehouse WHERE deleted = 0
+        <choose>
+            <when test="scope != null and scope.kind.name() == 'ALL'"/>
+            <when test="scope != null and scope.kind.name() == 'WAREHOUSES' and !scope.warehouseIds.isEmpty()">
+                AND id IN
+                <foreach collection="scope.warehouseIds" item="warehouseId" open="(" separator="," close=")">#{warehouseId}</foreach>
+            </when>
+            <otherwise>AND 1 = 0</otherwise>
+        </choose>
+        <if test="warehouse != null and warehouse != ''">
+            AND (INSTR(code, #{warehouse}) OR INSTR(name, #{warehouse}))
+        </if>
+        <if test="produceUnit != null and produceUnit != ''">AND INSTR(produce_unit, #{produceUnit})</if>
+        ORDER BY parent_id, sort_order, id
+    </select>
+
+    <!-- 同名对象换绑也需要记录差异，标签随当时的来源主键一并保存。 -->
+    <select id="snapshot" resultType="com.diluxue.diplus.boot.module.business.basic.warehouse.domain.entity.BasicWarehouseEntity">
+        SELECT w.*,
+               CONCAT(p.id, ':', p.name) AS parent_label,
+               CONCAT(c.id, ':', c.name) AS customer_label,
+               CONCAT(c.id, ':', c.code) AS customer_code_label,
+               CONCAT(b.id, ':', b.name) AS company_label,
+               CONCAT(d.id, ':', d.department_name) AS department_label,
+               CONCAT(i.id, ':', i.name) AS warehouse_in_label,
+               CONCAT(l.id, ':', l.name) AS location_in_label
+        FROM basic_warehouse w
+        LEFT JOIN basic_warehouse p ON p.id = w.parent_id AND p.deleted = 0
+        LEFT JOIN customer_archive c ON c.id = w.customer_id AND c.deleted = 0
+        LEFT JOIN basic_company b ON b.id = w.company_id AND b.deleted = 0
+        LEFT JOIN department d ON d.id = w.department_id AND d.deleted = 0
+        LEFT JOIN basic_warehouse i ON i.id = w.warehouse_in_id AND i.deleted = 0
+        LEFT JOIN basic_location l ON l.id = w.location_in_id AND l.deleted = 0
+        WHERE w.id = #{id} AND w.deleted = 0
+    </select>
+</mapper>

@@ -73,6 +73,11 @@ public class UserDirectPermissionEntity extends BaseEntity {
     @SerializeElementsAsString
     private List<Long> departmentIds;
 
+    /** 指定仓库主键，不与部门集合混用。 */
+    @TableField(typeHandler = LongJsonListTypeHandler.class)
+    @SerializeElementsAsString
+    private List<Long> warehouseIds;
+
     /**
      * 字段所属业务资源标识，区分大小写；仅字段动作授权行填写，其余授权行置空。
      */

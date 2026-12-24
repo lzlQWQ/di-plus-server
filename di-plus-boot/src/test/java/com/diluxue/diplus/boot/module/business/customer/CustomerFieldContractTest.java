@@ -71,8 +71,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * 客户档案字段级权限生产契约测试。
  *
  * <p>直接复用生产 {@link MvcConfig#fieldAccess()}、主 {@link ObjectMapper}、{@link FieldRequestAdvice}
- * 与 {@link ExcelUtil}，验证 6 个受控模型注册完整、90 项字段目录（73 可改 + 17 只读）、
- * 4 个暂缓字段绝对排除、无权/只读/可改输出裁剪、直接请求写过滤与受控导出裁剪。</p>
+ * 与 {@link ExcelUtil}，验证 6 个受控模型注册完整、92 项字段目录（75 可改 + 17 只读）、
+ * 3 个暂缓字段绝对排除、无权/只读/可改输出裁剪、直接请求写过滤与受控导出裁剪。</p>
  *
  * @author lzl
  * @since 2026/12/23
@@ -93,23 +93,23 @@ class CustomerFieldContractTest {
     }
 
     /**
-     * 验证 6 个客户受控模型全部已注册，90 项目录分类准确且不包含任何暂缓外键列。
+     * 验证 6 个客户受控模型全部已注册，92 项目录分类准确且不包含任何暂缓外键列。
      *
-     * <p>执行流程：步骤一 -> 过滤 customer 资源目录并校验总数 90（73 可改 + 17 只读） ->
-     * 步骤二 -> 核对 17 项只读字段与 4 个暂缓外键列绝对不存在。</p>
+     * <p>执行流程：步骤一 -> 过滤 customer 资源目录并校验总数 92（75 可改 + 17 只读） ->
+     * 步骤二 -> 核对 17 项只读字段与 3 个暂缓外键列绝对不存在。</p>
      */
     @Test
     void registersSixControlledModelsWithExactNinetyFieldsAndExcludesDeferredColumns() {
         List<FieldAccess.Definition> customerCatalog = fieldAccess.catalog().stream()
                 .filter(item -> CustomerStatusEnum.RESOURCE_CUSTOMER.equals(item.resourceCode()))
                 .toList();
-        assertEquals(90, customerCatalog.size());
+        assertEquals(92, customerCatalog.size());
 
         Map<String, FieldAccess.Definition> byCode = customerCatalog.stream()
                 .collect(Collectors.toMap(FieldAccess.Definition::fieldCode, item -> item));
         long editableCount = customerCatalog.stream().filter(FieldAccess.Definition::editable).count();
         long readOnlyCount = customerCatalog.stream().filter(item -> !item.editable()).count();
-        assertEquals(73, editableCount);
+        assertEquals(75, editableCount);
         assertEquals(17, readOnlyCount);
 
         // 校验全部 17 项仅可授予查看的只读字段
@@ -126,8 +126,9 @@ class CustomerFieldContractTest {
             assertFalse(def.editable(), "字段应为只读：" + code);
         }
 
-        // 绝对排除 4 个暂缓列及 autoCode 独立定义
-        assertNull(byCode.get("warehouseId"));
+        // 绝对排除 3 个暂缓列及 autoCode 独立定义
+        assertTrue(byCode.get("warehouseId").editable());
+        assertTrue(byCode.get("createWarehouse").editable());
         assertNull(byCode.get("countryId"));
         assertNull(byCode.get("voucherSubjectId"));
         assertNull(byCode.get("defaultCurrencyId"));
@@ -295,10 +296,26 @@ class CustomerFieldContractTest {
         assertEquals("改名", capturedUpdate.get().getName());
         assertNull(capturedUpdate.get().getShortName());
 
+        // 自动建仓为显式指令：无权勾选直接拒绝，授权后与默认仓分别接收。
+        mockMvc.perform(put("/test/customer")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":\"1001\",\"version\":1,\"createWarehouse\":true}"))
+                .andExpect(jsonPath("$.code").value(UserErrorCode.NO_PERMISSION.getCode()));
+        RequestUtil.setPermissionSource(() -> permissionOf(List.of(
+                grant("customer", "warehouseId", true, true),
+                grant("customer", "createWarehouse", true, true)
+        )));
+        mockMvc.perform(put("/test/customer")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":\"1001\",\"version\":1,\"warehouseId\":\"88\",\"createWarehouse\":true}"))
+                .andExpect(jsonPath("$.ok").value(true));
+        assertEquals(88L, capturedUpdate.get().getWarehouseId());
+        assertTrue(capturedUpdate.get().getCreateWarehouse());
+
         // 4. 编辑提交未知或暂缓字段返回 30001
         mockMvc.perform(put("/test/customer")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"id\":\"1001\",\"version\":1,\"warehouseId\":\"88\"}"))
+                        .content("{\"id\":\"1001\",\"version\":1,\"unknownWarehouse\":\"88\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(UserErrorCode.PARAM_ERROR.getCode()));
     }
@@ -328,6 +345,20 @@ class CustomerFieldContractTest {
                         CustomerExcelVO.class, List.of(excelRow)));
         assertEquals(UserErrorCode.NO_PERMISSION, ex.getErrorCode());
         assertEquals(0, deniedResp.getContentAsByteArray().length);
+
+        // 只可读仓库名称时，按列导出的表头和内容均不含编码。
+        RequestUtil.setPermissionSource(() -> permissionOf(List.of(grant("customer", "warehouseId", true, false))));
+        excelRow.setWarehouseName("华东成品仓");
+        excelRow.setWarehouseCode("WH001");
+        MockHttpServletResponse warehouseResp = new MockHttpServletResponse();
+        ExcelUtil.exportExcelWithAutoWidth(warehouseResp, "customer.xlsx", "客户档案",
+                CustomerExcelVO.class, List.of(excelRow), List.of("warehouseName"));
+        try (XSSFWorkbook workbook = new XSSFWorkbook(new ByteArrayInputStream(warehouseResp.getContentAsByteArray()))) {
+            Sheet sheet = workbook.getSheetAt(0);
+            assertEquals(1, sheet.getRow(0).getPhysicalNumberOfCells());
+            assertEquals("仓库名称", sheet.getRow(0).getCell(0).getStringCellValue());
+            assertEquals("华东成品仓", sheet.getRow(1).getCell(0).getStringCellValue());
+        }
 
         // 2. 仅授 code 与 nameTw 查看权时多语言导出工作簿精确只含 2 列
         RequestUtil.setPermissionSource(() -> permissionOf(List.of(

@@ -91,7 +91,52 @@
         </choose>
     </sql>
 
+    <sql id="warehouseTypes">
+        <bind name="warehouseType" value="@com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum@BASIC_WAREHOUSE_VALUE"/>
+        <bind name="locationType" value="@com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum@BASIC_LOCATION_VALUE"/>
+    </sql>
+
+    <!-- 日志跟随库位当前归属。逻辑删除后保留该行，以最后所属仓库核权。 -->
+    <sql id="visibleWarehouseLog">
+        <choose>
+            <when test="warehouseScope != null and warehouseScope.kind.name() == 'ALL'">
+                (business_type = #{warehouseType}
+                <if test="canQueryLocation">
+                    OR (business_type = #{locationType} AND EXISTS (
+                        SELECT 1 FROM basic_location l WHERE l.id = data_change_log.target_data_id
+                    ))
+                </if>)
+            </when>
+            <when test="warehouseScope != null and warehouseScope.kind.name() == 'WAREHOUSES' and !warehouseScope.warehouseIds.isEmpty()">
+                ((business_type = #{warehouseType} AND target_data_id IN
+                    <foreach collection="warehouseScope.warehouseIds" item="wid" open="(" separator="," close=")">#{wid}</foreach>)
+                <if test="canQueryLocation">
+                    OR (business_type = #{locationType} AND EXISTS (
+                        SELECT 1 FROM basic_location l WHERE l.id = data_change_log.target_data_id
+                        AND l.warehouse_id IN
+                        <foreach collection="warehouseScope.warehouseIds" item="wid" open="(" separator="," close=")">#{wid}</foreach>
+                    ))
+                </if>)
+            </when>
+            <otherwise>1 = 0</otherwise>
+        </choose>
+    </sql>
+
+    <select id="canReadWarehouseLog" resultType="boolean">
+        <include refid="warehouseTypes"/>
+        SELECT EXISTS(SELECT 1 FROM data_change_log WHERE id = #{id} AND deleted = 0
+            AND <include refid="visibleWarehouseLog"/>)
+    </select>
+
     <sql id="filteredLogs">
+        <include refid="warehouseTypes"/>
+        <bind name="itemType" value="@com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum@PRODUCT_ITEM_VALUE"/>
+        <bind name="materialType" value="@com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum@MATERIAL_ITEM_VALUE"/>
+        <bind name="accessoryType" value="@com.diluxue.diplus.base.module.support.datachangelog.dao.DataChangeLogDao@ACCESSORY_SCOPE"/>
+        <bind name="scope" value="scopes == null ? null : scopes.get(itemType)"/>
+        <bind name="materialScope" value="scopes == null ? null : scopes.get(materialType)"/>
+        <bind name="accessoryScope" value="scopes == null ? null : scopes.get(accessoryType)"/>
+        <bind name="warehouseScope" value="scopes == null ? null : scopes.get(warehouseType)"/>
         SELECT <include refid="dataChangeLogColumns"/> FROM data_change_log
         <where>
             deleted = 0
@@ -102,9 +147,8 @@
                 AND business_type NOT IN
                 <foreach collection="excludedBasic" item="blockedType" open="(" separator="," close=")">#{blockedType}</foreach>
             </if>
-            <bind name="itemType" value="@com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum@PRODUCT_ITEM_VALUE"/>
+            AND (business_type NOT IN (#{warehouseType}, #{locationType}) OR <include refid="visibleWarehouseLog"/>)
             AND (business_type != #{itemType} OR <include refid="visibleProduct"/>)
-            <bind name="materialType" value="@com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum@MATERIAL_ITEM_VALUE"/>
             AND (business_type != #{materialType} OR <include refid="visibleMaterial"/>)
             <if test="query.businessType != null">
                 AND business_type = #{query.businessType}
@@ -144,15 +188,20 @@
         LIMIT 10001
     </select>
 
-    <!-- 按固定业务类型与目标档案主键仅查询受控摘要，不返回结构化差异及原始快照 -->
-    <select id="queryByTarget" resultType="com.diluxue.diplus.base.module.support.datachangelog.domain.vo.DataChangeLogVO">
+    <!-- 仅客户附带内部差异，服务层裁剪后返回安全摘要 -->
+    <select id="queryByTarget" resultMap="dataChangeLogVoMap">
         SELECT id, target_data_id, business_type, change_action, source_type,
                occur_time, operation, change_summary,
+               <if test="query.businessType == @com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum@CUSTOMER_ARCHIVE_VALUE">
+                   change_detail,
+               </if>
                operator_user_id, operator_user_type, operator_user_name,
                create_time
         FROM data_change_log
         <where>
             deleted = 0
+            <include refid="warehouseTypes"/>
+            AND business_type NOT IN (#{warehouseType}, #{locationType})
             AND business_type = #{query.businessType}
             AND target_data_id = #{query.targetDataId}
             <if test="query.keywords != null and query.keywords != ''">

@@ -28,6 +28,11 @@ import lombok.Data;
 @FieldResource(value = "materialItem", purpose = FieldResource.Purpose.UPDATE)
 public class MaterialItemUpdateDTO {
 
+    /** 省略货位不改，空数组只移除可维护的行。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty
+    private List<MaterialItemParts.Location> locations;
+
     /** 规格明细。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "specifications")

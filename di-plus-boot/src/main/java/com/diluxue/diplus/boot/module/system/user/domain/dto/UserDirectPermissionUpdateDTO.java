@@ -91,6 +91,15 @@ public class UserDirectPermissionUpdateDTO {
         @Schema(description = "指定部门ID集合")
         @SerializeElementsAsString
         private List<Long> departmentIds;
+
+        /** 指定仓库主键，不与部门集合混用。 */
+        @SerializeElementsAsString
+        private List<Long> warehouseIds;
+
+        /** 部门授权旧用法。执行流程：保留部门标识 -> 不携带仓库。 */
+        public ScopeState(Integer viewType, List<Long> departmentIds) {
+            this(viewType, departmentIds, List.of());
+        }
     }
 
     /**
@@ -294,7 +303,7 @@ public class UserDirectPermissionUpdateDTO {
                 "menuId", "dataScopeType", "resourceCode", "fieldCode", "before", "after");
 
         /** 数据范围状态对象允许出现的属性名集合。 */
-        private static final Set<String> ALLOWED_SCOPE_KEYS = Set.of("viewType", "departmentIds");
+        private static final Set<String> ALLOWED_SCOPE_KEYS = Set.of("viewType", "departmentIds", "warehouseIds");
 
         /** 字段动作状态对象允许出现的属性名集合。 */
         private static final Set<String> ALLOWED_FIELD_KEYS = Set.of("canView", "canEdit");
@@ -424,7 +433,7 @@ public class UserDirectPermissionUpdateDTO {
          *
          * <p>执行流程：步骤一 -> 节点为 JSON null 时返回 null ->
          * 步骤二 -> 校验节点为对象、无未知属性且 viewType 为合法整数 ->
-         * 步骤三 -> 解析可选 departmentIds 数组为 Long 列表并返回 ScopeState。</p>
+         * 步骤三 -> 分别解析可选 departmentIds 和 warehouseIds 数组为 Long 列表并返回 ScopeState。</p>
          *
          * @param node  待解析节点
          * @param item  承载错误原因的变更项
@@ -452,23 +461,40 @@ public class UserDirectPermissionUpdateDTO {
                 item.setInvalidReason("数据范围" + label + "缺少有效的viewType");
                 return null;
             }
-            List<Long> departmentIds = new ArrayList<>();
-            JsonNode deptNode = scopeObject.get("departmentIds");
-            if (deptNode != null && !deptNode.isNull()) {
-                if (!deptNode.isArray()) {
-                    item.setInvalidReason("数据范围" + label + "的departmentIds必须为数组");
-                    return null;
-                }
-                for (JsonNode element : deptNode) {
-                    Long deptId = parseLongId(element);
-                    if (deptId == null) {
-                        item.setInvalidReason("数据范围" + label + "包含无效的部门ID");
-                        return null;
-                    }
-                    departmentIds.add(deptId);
-                }
+            List<Long> departmentIds = parseScopeIds(scopeObject.get("departmentIds"), item, label, "departmentIds");
+            // 使用同一精度规则解析字符串主键，不能将仓库写入部门集合。
+            List<Long> warehouseIds = parseScopeIds(scopeObject.get("warehouseIds"), item, label, "warehouseIds");
+            return new ScopeState(viewType, departmentIds, warehouseIds);
+        }
+
+        /**
+         * 解析授权主键。执行流程：缺失或空值视为空集合 -> 非数组或非法元素标记整项错误 -> 返回主键。
+         * @param node 对应的数组节点
+         * @param item 保存错误原因的授权项
+         * @param label 原值或目标值
+         * @param field 数组名
+         * @return 精确长整型集合
+         */
+        private List<Long> parseScopeIds(JsonNode node, ChangeItem item, String label, String field) {
+            if (node == null || node.isNull()) {
+                return List.of();
             }
-            return new ScopeState(viewType, departmentIds);
+            if (!node.isArray()) {
+                item.setInvalidReason("数据范围" + label + "的" + field + "必须为数组");
+                return List.of();
+            }
+            // 保留输入标识，交由业务层去重排序。
+            List<Long> ids = new ArrayList<>();
+            for (JsonNode element : node) {
+                // 复用文本和整型主键解析，拒绝溢出或小数。
+                Long id = parseLongId(element);
+                if (id == null) {
+                    item.setInvalidReason("数据范围" + label + "包含无效的" + field);
+                    return List.of();
+                }
+                ids.add(id);
+            }
+            return ids;
         }
 
         /**

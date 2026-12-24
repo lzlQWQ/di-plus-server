@@ -38,6 +38,20 @@ import org.springframework.stereotype.Component;
 /** 面辅料导入与导出共用同一列序和明细转义方式。 */
 @Component
 public class MaterialItemImporter extends AbstractExcelImporter<MaterialItemImportDTO, MaterialItemAddDTO> {
+    /**
+     * 步骤一 -> 保留既有导出列序 -> 步骤二 -> 只有来源与当前物料均可见时追加货位。
+     * @return 交由 ExcelUtil 再按各字段权限裁剪的有序列
+     */
+    public List<String> exportColumns() {
+        // 复用原始整档列，不把货位纳入导入协议。
+        List<String> keys = columns().stream().map(ExcelImportTemplateColumnBO::getFieldName)
+                .collect(Collectors.toCollection(ArrayList::new));
+        if (MaterialItemDetails.canListLocations(fields, MaterialArchive.current())) {
+            keys.add("locationNames");
+        }
+        return keys;
+    }
+
     private final Validator validator;
     private final MaterialItemService service;
     private final FieldAccess fields;
@@ -480,6 +494,8 @@ public class MaterialItemImporter extends AbstractExcelImporter<MaterialItemImpo
             out.setProcessUnit(names.get(row.getProcessUnitId()));
             out.setComposition(row.getComposition());
             out.setRemark(row.getRemark());
+            // 汇总由主档服务按仓库范围裁剪。
+            out.setLocationNames(row.getLocationNames());
             out.setSupplierName(row.getSupplierName());
             if (row.getSupplierId() != null) out.setSupplierId(row.getSupplierId().toString());
             out.setSupplierCode(row.getSupplierCode());

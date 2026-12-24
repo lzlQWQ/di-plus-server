@@ -17,6 +17,8 @@ import com.diluxue.diplus.boot.module.system.department.domain.vo.DepartmentOpti
 import com.diluxue.diplus.boot.module.system.department.domain.vo.DepartmentTreeVO;
 import com.diluxue.diplus.boot.module.system.department.domain.vo.DepartmentVO;
 import com.diluxue.diplus.boot.module.system.department.service.DepartmentService;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.dao.BasicWarehouseDao;
+import org.springframework.transaction.annotation.Transactional;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.collections4.CollectionUtils;
@@ -49,6 +51,9 @@ public class DepartmentServiceImpl extends ServiceImpl<DepartmentDao, Department
 
     /** 顶级部门父主键常量。 */
     public static final long ROOT_PARENT_ID = 0L;
+
+    @Resource
+    private BasicWarehouseDao warehouseDao;
 
     @Resource
     @Lazy
@@ -205,19 +210,35 @@ public class DepartmentServiceImpl extends ServiceImpl<DepartmentDao, Department
         super.baseMapper.updateById(existing);
     }
 
+    /**
+     * 删除部门。执行流程：锁根和部门 -> 有下级、员工或仓库引用时拒绝 -> 其余逻辑删除。
+     * @param id 待删除部门主键
+     */
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public void delete(Long id) {
-        DepartmentEntity existing = super.baseMapper.selectById(id);
-        if (existing == null) {
+        // 与仓库变更保持同样的锁顺序，避免删除和新绑定同时成功。
+        warehouseDao.lockRoot();
+        // 锁内确认部门仍存在。
+        if (super.baseMapper.lockId(id) == null) {
             throw new BusinessException(UserErrorCode.DATA_NOT_EXIST, "部门不存在");
         }
+        // 保留原有子部门限制。
         if (super.baseMapper.countChildren(id) > 0) {
             throw new BusinessException(UserErrorCode.PARAM_ERROR, "请先删除下级子部门");
         }
+        // 保留在职和停用员工的部门归属。
         if (super.baseMapper.countUsersByDepartmentId(id) > 0) {
             throw new BusinessException(UserErrorCode.PARAM_ERROR, "该部门下存在关联用户，无法删除");
         }
-        super.baseMapper.deleteById(id);
+        // 仓库停用后仍保留部门引用。
+        if (super.baseMapper.referencedByWarehouse(id)) {
+            throw new BusinessException(UserErrorCode.PARAM_ERROR, "已有仓库引用该部门，无法删除");
+        }
+        // 全部检查通过后才允许逻辑删除。
+        if (super.baseMapper.deleteById(id) != 1) {
+            throw new BusinessException(UserErrorCode.AUTHORIZATION_CONFLICT, "部门已变化，请刷新");
+        }
     }
 
     @Override

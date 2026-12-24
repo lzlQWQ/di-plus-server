@@ -1,0 +1,37 @@
+package com.diluxue.diplus.boot.module.business.basic.location.dao;
+
+import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.diluxue.diplus.boot.module.business.basic.location.domain.dto.query.BasicLocationQueryDTO;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.boot.module.business.basic.location.domain.entity.BasicLocationEntity;
+import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Param;
+
+import java.util.List;
+
+/**
+ * 库位授权读取、当前读与跨档案引用检查。
+ *
+ * @author lzl
+ * @since 2026/12/24
+ */
+@Mapper
+public interface BasicLocationDao extends BaseMapper<BasicLocationEntity> {
+
+    /** 调入库位历史值按当前或删除前最后所属仓库校验，不读取当前名称。 */
+    Long auditWarehouseId(@Param("id") Long id);
+
+    /** 库位变更时一次取回客户和辅料的历史名称与编码，不按写入者范围缩减。 */
+    List<String> auditLabels(@Param("id") Long id);
+
+    /** 按仓库范围和固定排序分页，导出复用同一顺序。 */
+    List<BasicLocationEntity> selectRows(Page<?> page, @Param("query") BasicLocationQueryDTO query,
+                                         @Param("scope") ResolvedDataScope scope);
+
+    /** 根锁内按主键升序锁定全部未删除目标，由调用方比对版本与权限。 */
+    List<BasicLocationEntity> lockByIds(@Param("ids") List<Long> ids);
+
+    /** 以当前读检查调入库位及面辅料货位，不按当前账号裁剪。 */
+    boolean referenced(@Param("id") Long id);
+}

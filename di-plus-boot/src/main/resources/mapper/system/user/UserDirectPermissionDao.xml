@@ -7,6 +7,7 @@
         <result column="department_ids"
                 property="departmentIds"
                 typeHandler="com.diluxue.diplus.base.common.json.typehandler.LongJsonListTypeHandler"/>
+        <result column="warehouse_ids" property="warehouseIds" typeHandler="com.diluxue.diplus.base.common.json.typehandler.LongJsonListTypeHandler"/>
     </resultMap>
 
     <select id="listByUser" resultMap="UserDirectPermissionResultMap">
@@ -17,6 +18,7 @@
             data_scope_type,
             view_type,
             department_ids,
+            warehouse_ids,
             resource_code,
             field_code,
             action_type,
@@ -41,6 +43,7 @@
         SET deleted = 0,
             view_type = #{viewType},
             department_ids = #{departmentIds, typeHandler=com.diluxue.diplus.base.common.json.typehandler.LongJsonListTypeHandler},
+            warehouse_ids = #{warehouseIds, typeHandler=com.diluxue.diplus.base.common.json.typehandler.LongJsonListTypeHandler},
             update_by = COALESCE(#{updateBy}, 0),
             update_time = COALESCE(#{updateTime}, CURRENT_TIMESTAMP)
         WHERE id = #{id}

@@ -75,16 +75,16 @@ class SupportBoundaryTest {
     }
 
     /**
-     * 用户管理、八种产品资料及面辅料档案必须可独立授权。
+     * 用户管理、八种产品资料、面辅料档案及仓库查询和操作必须可独立授权。
      * 执行流程：步骤一 -> 读取角色数据范围元数据 -> 步骤二 -> 校验业务编码全集与唯一性。
      */
     @Test
-    void dataScopeRegistryContainsUserProductAndMaterialScopes() {
+    void dataScopeRegistryContainsUserProductMaterialAndWarehouseScopes() {
         // 通过授权页面实际使用的服务读取注册项
         var scopes = new DataScopeService().dataScopeList();
         // 验证每项均有独立标识，并且员工管理沿用原值
-        assertEquals(11, scopes.size());
-        assertEquals(Set.of(1, 101, 102, 103, 104, 105, 106, 107, 108, 201, 202),
+        assertEquals(13, scopes.size());
+        assertEquals(Set.of(1, 101, 102, 103, 104, 105, 106, 107, 108, 201, 202, 301, 302),
                 scopes.stream().map(scope -> scope.getDataScopeType()).collect(Collectors.toSet()));
     }
 

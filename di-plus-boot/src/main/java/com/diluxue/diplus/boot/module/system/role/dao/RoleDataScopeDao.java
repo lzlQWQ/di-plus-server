@@ -39,4 +39,10 @@ public interface RoleDataScopeDao extends BaseMapper<RoleDataScopeEntity> {
      */
     List<RoleDataScopeEntity> lockScopes(@Param("roleId") Long roleId);
 
+    /**
+     * 当前读检查未删除仓库，失败交由调用方回滚整个授权。
+     * @param ids 非空候选主键
+     * @return 仍存在的仓库主键，含停用仓库
+     */
+    List<Long> listExistingWarehouseIds(@Param("ids") List<Long> ids);
 }

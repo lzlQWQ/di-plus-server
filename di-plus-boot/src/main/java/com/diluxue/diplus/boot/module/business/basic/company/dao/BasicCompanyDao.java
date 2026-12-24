@@ -33,5 +33,6 @@ public interface BasicCompanyDao extends BaseMapper<BasicCompanyEntity>, DataCha
      */
     Integer lockVersion(@Param("id") Long id);
 
+    /** 当前读检查往来单位和仓库引用，任一引用存在即阻止删除。 */
     boolean referenced(@Param("id") Long id);
 }

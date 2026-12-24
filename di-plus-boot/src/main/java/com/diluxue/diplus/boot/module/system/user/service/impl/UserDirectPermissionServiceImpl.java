@@ -41,6 +41,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
@@ -184,20 +185,21 @@ public class UserDirectPermissionServiceImpl extends ServiceImpl<UserDirectPermi
     }
 
     /**
-     * 在同一数据库事务内按全局锁序锁定菜单与范围内的目标员工，逐项核对个人原值后保存差异并安排本人权限刷新。
+     * 在同一数据库事务内按全局锁序锁定菜单与范围内的目标员工，逐项核对个人原值后保存差异并安排目标员工的会话清理。
      *
      * <p>执行流程：步骤一 -> 校验请求体、定位唯一性、字段及范围目标值合法性 ->
      * 步骤二 -> 解析操作者 USER 范围并核实操作者真实身份 ->
      * 步骤三 -> 按 ID 升序先锁拟授予菜单，再用 UserDao.lockTarget 锁定范围内目标员工，再锁读含已撤销行的全部个人授权 ->
      * 步骤四 -> 逐项比对个人原值与拟新授菜单有效性，原值过期即抛 30038 整批拒绝 ->
      * 步骤五 -> 全无实际差异时直接重算返回；有差异时复核会话后逐项执行新增、恢复、条件更新或撤销并校验影响行数 ->
-     * 步骤六 -> 登记审计差异与目标员工提交后刷新权限，从数据库重算个人与有效两组集合返回（不回传目录）。</p>
+     * 步骤六 -> 登记审计差异，仓库变更提交后注销目标员工，其他变更刷新权限，从数据库重算个人与有效两组集合返回（不回传目录）。</p>
      *
      * @param body 目标员工主键与个人授权按项变更列表
      * @return 保存后从数据库重算的个人与有效权限集合视图（不含三类目录）
      */
     @Override
-    @Transactional(rollbackFor = Exception.class)
+    // 等待目标锁后，成员收集和授权预览须看到刚提交的最新数据。
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     public UserDirectPermissionVO update(UserDirectPermissionUpdateDTO body) {
         // 先校验请求结构、定位唯一性与各维度目标值合法性，并缓存规范化后的范围目标值
         Map<Integer, RoleDataScopeVO> normalizedAfterScopes = validateAndPrepareRequest(body);
@@ -300,8 +302,12 @@ public class UserDirectPermissionServiceImpl extends ServiceImpl<UserDirectPermi
             }
         }
 
-        // 个人授权变更仅影响目标员工本人，在事务提交后统一执行换代清缓存
-        sessionRevocationService.refreshPermissionsAfterCommit(List.of(lockedTarget));
+        // 混合变更仅处理一次，仓库实际变化须在提交后注销所有终端。
+        if (effectiveChanges.stream().anyMatch(change -> DataScopeTypeEnum.isWarehouse(change.getDataScopeType()))) {
+            sessionRevocationService.revokeSessionsAfterCommit(List.of(lockedTarget));
+        } else {
+            sessionRevocationService.refreshPermissionsAfterCommit(List.of(lockedTarget));
+        }
         // 从数据库重读最新有效个人授权并重算有效权限集合，不回传目录且不读写目标登录缓存
         List<UserDirectPermissionEntity> latestRows = super.baseMapper.listByUser(userId, false);
         log.info("个人授权 - 保存变更完成, userId: {}", userId);
@@ -407,7 +413,7 @@ public class UserDirectPermissionServiceImpl extends ServiceImpl<UserDirectPermi
      * 校验单条数据范围变更项的业务类型、唯一性及前后范围结构，并返回规范化后的目标范围。
      *
      * <p>执行流程：步骤一 -> 校验业务类型在枚举内且未重复 ->
-     * 步骤二 -> 若 before 非空则校验其可见范围与部门 ID 格式合法 ->
+     * 步骤二 -> 原值留至锁定目标后作规范化比对 ->
      * 步骤三 -> 若 after 非空则委托 DataScopeService.normalizeScope 核实部门存在性并规范化返回。</p>
      *
      * @param change         数据范围变更项
@@ -425,15 +431,10 @@ public class UserDirectPermissionServiceImpl extends ServiceImpl<UserDirectPermi
         if (!seenScopeTypes.add(scopeType)) {
             throw paramError("存在重复的数据范围变更项", userId);
         }
-        // 原值非空时校验枚举与指定部门正整数格式（不强制已存历史部门仍存在，保证可撤销历史范围）
-        if (change.getBeforeScope() != null) {
-            normalizeScopeWithoutDbCheck(scopeType, change.getBeforeScope().getViewType(),
-                    change.getBeforeScope().getDepartmentIds(), userId);
-        }
-        // 目标值非空时完整核实业务类型、可见范围、指定部门非空及部门存在性
+        // 原值只在锁后规范化核对一次，避免重复校验。
         if (change.getAfterScope() != null) {
             return dataScopeService.normalizeScope(scopeType, change.getAfterScope().getViewType(),
-                    change.getAfterScope().getDepartmentIds());
+                    change.getAfterScope().getDepartmentIds(), change.getAfterScope().getWarehouseIds());
         }
         return null;
     }
@@ -590,7 +591,7 @@ public class UserDirectPermissionServiceImpl extends ServiceImpl<UserDirectPermi
      * 在锁内校验单条数据范围类个人授权原值，返回是否存在实际前后差异。
      *
      * <p>执行流程：步骤一 -> 规范化数据库当前有效范围与 beforeScope 并比对，不符抛 30038 ->
-     * 步骤二 -> 比对当前有效范围与 afterScope 是否不同。</p>
+     * 步骤二 -> 比对当前有效范围与 afterScope 是否不同，仓库变化另核可授边界和新增主键。</p>
      *
      * @param userId     目标员工主键
      * @param change     范围变更项
@@ -605,13 +606,20 @@ public class UserDirectPermissionServiceImpl extends ServiceImpl<UserDirectPermi
         RoleDataScopeVO currentScope = (existing != null && DeletedEnum.NOT_DELETED.getValue().equals(existing.getDeleted()))
                 ? normalizeEntityScope(existing) : null;
         RoleDataScopeVO beforeScope = change.getBeforeScope() == null ? null
-                : normalizeScopeWithoutDbCheck(change.getDataScopeType(),
-                change.getBeforeScope().getViewType(), change.getBeforeScope().getDepartmentIds(), userId);
+                : dataScopeService.normalizeSelection(change.getDataScopeType(), change.getBeforeScope().getViewType(),
+                change.getBeforeScope().getDepartmentIds(), change.getBeforeScope().getWarehouseIds());
         // 按规范化结构核对个人范围原值，明确区分 null 未设与 viewType=0 仅本人
         if (!scopesEqual(currentScope, beforeScope)) {
             throw conflictError(userId);
         }
-        return !scopesEqual(currentScope, afterScope);
+        // 比对通过后再核新增范围，无变化不触发注销。
+        if (scopesEqual(currentScope, afterScope)) {
+            return false;
+        }
+        if (DataScopeTypeEnum.isWarehouse(change.getDataScopeType())) {
+            dataScopeService.verifyWarehouseChange(change.getDataScopeType(), currentScope, afterScope);
+        }
+        return true;
     }
 
     /**
@@ -717,7 +725,7 @@ public class UserDirectPermissionServiceImpl extends ServiceImpl<UserDirectPermi
      * 持久化单条数据范围类个人授权差异并核对影响行数。
      *
      * <p>执行流程：步骤一 -> 撤销分支（afterScope 为 null）：条件撤销当前有效行 ->
-     * 步骤二 -> 有效修改分支（当前存在有效行）：使用带实体条件更新并显式置空非指定部门的 department_ids ->
+     * 步骤二 -> 有效修改分支（当前存在有效行）：使用带实体条件更新并独立覆盖部门与仓库集合 ->
      * 步骤三 -> 恢复或新增分支：存在已撤销行则按原主键恢复并写入新范围值，否则插入新行 ->
      * 步骤四 -> 任一步校验影响行数等于 1。</p>
      *
@@ -745,6 +753,7 @@ public class UserDirectPermissionServiceImpl extends ServiceImpl<UserDirectPermi
             UserDirectPermissionEntity updateEntity = UserDirectPermissionEntity.builder()
                     .viewType(afterScope.getViewType())
                     .departmentIds(storedDepartmentIds)
+                    .warehouseIds(afterScope.getWarehouseIds())
                     .updateBy(template.getUpdateBy())
                     .updateTime(template.getUpdateTime())
                     .build();
@@ -761,6 +770,7 @@ public class UserDirectPermissionServiceImpl extends ServiceImpl<UserDirectPermi
                     .userId(userId)
                     .viewType(afterScope.getViewType())
                     .departmentIds(storedDepartmentIds)
+                    .warehouseIds(afterScope.getWarehouseIds())
                     .updateBy(template.getUpdateBy())
                     .updateTime(template.getUpdateTime())
                     .build();
@@ -772,6 +782,7 @@ public class UserDirectPermissionServiceImpl extends ServiceImpl<UserDirectPermi
                     .dataScopeType(template.getDataScopeType())
                     .viewType(afterScope.getViewType())
                     .departmentIds(storedDepartmentIds)
+                    .warehouseIds(afterScope.getWarehouseIds())
                     .deleted(DeletedEnum.NOT_DELETED.getValue())
                     .createBy(template.getCreateBy())
                     .createTime(template.getCreateTime())
@@ -974,7 +985,7 @@ public class UserDirectPermissionServiceImpl extends ServiceImpl<UserDirectPermi
      * 将目标员工当前有效的个人直接授权行整理为强类型三维度授权集合。
      *
      * <p>执行流程：步骤一 -> 分离菜单、数据范围和字段动作有效行 ->
-     * 步骤二 -> 菜单按主键去重升序，范围按业务类型升序并规范化部门集合，字段按目录顺序合并查看与修改标记 ->
+     * 步骤二 -> 菜单按主键去重升序，范围按业务类型升序并规范化部门或仓库集合，字段按目录顺序合并查看与修改标记 ->
      * 步骤三 -> 返回三数组均非空的 PermissionGrantSet。</p>
      *
      * @param activeRows 个人直接授权有效行列表
@@ -994,7 +1005,12 @@ public class UserDirectPermissionServiceImpl extends ServiceImpl<UserDirectPermi
                 if (row.getMenuId() != null && row.getMenuId() >= MIN_VALID_ID) {
                     menuIds.add(row.getMenuId());
                 } else if (row.getDataScopeType() != null && row.getViewType() != null) {
-                    scopesByType.put(row.getDataScopeType(), normalizeEntityScope(row));
+                    // 编辑个人授权须保留全部原值，提示不可管理或失效的主键。
+                    RoleDataScopeVO item = normalizeEntityScope(row);
+                    if (DataScopeTypeEnum.isWarehouse(row.getDataScopeType())) {
+                        dataScopeService.describeWarehouses(item, true);
+                    }
+                    scopesByType.put(row.getDataScopeType(), item);
                 } else if (row.getResourceCode() != null && row.getFieldCode() != null && row.getActionType() != null) {
                     String key = row.getResourceCode() + "\0" + row.getFieldCode();
                     if (FieldActionEnum.VIEW.equalsValue(row.getActionType())) {
@@ -1039,7 +1055,7 @@ public class UserDirectPermissionServiceImpl extends ServiceImpl<UserDirectPermi
         List<Long> menuIdList = effective == null || effective.getMenuIdList() == null
                 ? new ArrayList<>() : new ArrayList<>(effective.getMenuIdList());
 
-        // 按目录排序逐业务使用目标账号归属展开有效范围（ALL 单列 10，其余分别拆为 0 本人与 3 非空部门）
+        // 按目录排序逐业务使用目标账号归属展开有效范围（仓库按主键合并，部门类保留本人与部门组合）
         List<RoleDataScopeVO> effectiveScopes = new ArrayList<>();
         List<DataScopeTypeEnum> sortedScopeTypes = Arrays.stream(DataScopeTypeEnum.values())
                 .sorted(Comparator.comparing(DataScopeTypeEnum::getSort))
@@ -1052,6 +1068,8 @@ public class UserDirectPermissionServiceImpl extends ServiceImpl<UserDirectPermi
                 vo.setDataScopeType(rule.getDataScopeType());
                 vo.setViewType(rule.getViewType());
                 vo.setDepartmentIds(rule.getDepartmentIds() == null ? new ArrayList<>() : new ArrayList<>(rule.getDepartmentIds()));
+                // 预览使用目标员工的合并仓库范围，不套用操作者的查询权限。
+                vo.setWarehouseIds(rule.getWarehouseIds());
                 effectiveScopes.add(vo);
             }
         }
@@ -1064,67 +1082,22 @@ public class UserDirectPermissionServiceImpl extends ServiceImpl<UserDirectPermi
      * 将数据库持久化的数据范围实体规范化为展示和比较使用的 {@link RoleDataScopeVO}。
      *
      * <p>执行流程：步骤一 -> 复制业务类型与可见范围 ->
-     * 步骤二 -> 指定部门去重升序排列，其他范围统一返回空列表。</p>
+     * 步骤二 -> 指定部门或指定仓库分别去重排序，其余集合为空。</p>
      *
      * @param row 个人授权范围实体
      * @return 规范化后的范围视图对象
      */
     private RoleDataScopeVO normalizeEntityScope(UserDirectPermissionEntity row) {
-        RoleDataScopeVO vo = new RoleDataScopeVO();
-        vo.setDataScopeType(row.getDataScopeType());
-        vo.setViewType(row.getViewType());
-        if (DataScopeViewTypeEnum.CUSTOM_DEPARTMENTS.equalsValue(row.getViewType()) && row.getDepartmentIds() != null) {
-            List<Long> sortedIds = row.getDepartmentIds().stream()
-                    .filter(id -> id != null && id >= MIN_VALID_ID)
-                    .distinct()
-                    .sorted()
-                    .toList();
-            vo.setDepartmentIds(new ArrayList<>(sortedIds));
-        } else {
-            vo.setDepartmentIds(new ArrayList<>());
-        }
-        return vo;
-    }
-
-    /**
-     * 在不查询部门表的情况下校验并规范化单条范围原值，防止已删除历史部门阻断撤权。
-     *
-     * <p>执行流程：步骤一 -> 校验可见范围编码有效 ->
-     * 步骤二 -> 指定部门校验非空正整数并去重排序，其他范围统一为空列表。</p>
-     *
-     * @param dataScopeType 业务类型编码
-     * @param viewType      可见范围编码
-     * @param departmentIds 原始部门主键列表
-     * @param userId        目标员工主键
-     * @return 规范化后的范围视图对象
-     */
-    private RoleDataScopeVO normalizeScopeWithoutDbCheck(Integer dataScopeType,
-                                                         Integer viewType,
-                                                         List<Long> departmentIds,
-                                                         Long userId) {
-        if (!isSupportedViewType(viewType)) {
-            throw paramError("可见范围配置无效", userId);
-        }
-        RoleDataScopeVO vo = new RoleDataScopeVO();
-        vo.setDataScopeType(dataScopeType);
-        vo.setViewType(viewType);
-        if (DataScopeViewTypeEnum.CUSTOM_DEPARTMENTS.equalsValue(viewType)) {
-            if (departmentIds == null || departmentIds.isEmpty()
-                    || departmentIds.stream().anyMatch(id -> id == null || id < MIN_VALID_ID)) {
-                throw paramError("指定部门范围必须包含有效部门", userId);
-            }
-            vo.setDepartmentIds(new ArrayList<>(departmentIds.stream().distinct().sorted().toList()));
-        } else {
-            vo.setDepartmentIds(new ArrayList<>());
-        }
-        return vo;
+        // 保留失效主键，不受候选列表变化影响。
+        return dataScopeService.normalizeSelection(row.getDataScopeType(), row.getViewType(),
+                row.getDepartmentIds(), row.getWarehouseIds());
     }
 
     /**
      * 比较两份规范化后的单业务范围对象是否语义完全一致（支持双方或单方为 {@code null}）。
      *
      * <p>执行流程：步骤一 -> 均为空返回 true，仅一方为空返回 false ->
-     * 步骤二 -> 比对业务类型、可见范围及规范化部门列表是否相等。</p>
+     * 步骤二 -> 比对业务类型、可见范围及规范化后的部门和仓库列表是否相等。</p>
      *
      * @param left  左侧范围对象
      * @param right 右侧范围对象
@@ -1139,7 +1112,8 @@ public class UserDirectPermissionServiceImpl extends ServiceImpl<UserDirectPermi
         }
         return Objects.equals(left.getDataScopeType(), right.getDataScopeType())
                 && Objects.equals(left.getViewType(), right.getViewType())
-                && Objects.equals(left.getDepartmentIds(), right.getDepartmentIds());
+                && Objects.equals(left.getDepartmentIds(), right.getDepartmentIds())
+                && Objects.equals(left.getWarehouseIds(), right.getWarehouseIds());
     }
 
     /**
@@ -1199,21 +1173,6 @@ public class UserDirectPermissionServiceImpl extends ServiceImpl<UserDirectPermi
     }
 
     /**
-     * 校验数据可见范围编码是否在 {@link DataScopeViewTypeEnum} 已定义范围内。
-     *
-     * <p>执行流程：步骤一 -> 匹配枚举值并返回结果。</p>
-     *
-     * @param viewType 可见范围编码
-     * @return 合法返回 {@code true}
-     */
-    private boolean isSupportedViewType(Integer viewType) {
-        if (viewType == null) {
-            return false;
-        }
-        return Arrays.stream(DataScopeViewTypeEnum.values()).anyMatch(type -> type.getValue().equals(viewType));
-    }
-
-    /**
      * 拼接字段动作内部索引复合键。
      *
      * <p>执行流程：步骤一 -> 以空字符拼接资源、字段与动作编码。</p>
@@ -1257,6 +1216,10 @@ public class UserDirectPermissionServiceImpl extends ServiceImpl<UserDirectPermi
         }
         Map<String, Object> map = new LinkedHashMap<>(2);
         map.put(AUDIT_KEY_VIEW_TYPE, scope.getViewType());
+        // 范围变化仅记规范化后的主键集合，不记录仓库资料。
+        if (DataScopeTypeEnum.isWarehouse(scope.getDataScopeType())) {
+            map.put("warehouseIds", scope.getWarehouseIds());
+        }
         map.put(AUDIT_KEY_DEPARTMENT_IDS, scope.getDepartmentIds() == null ? List.of() : List.copyOf(scope.getDepartmentIds()));
         return map;
     }

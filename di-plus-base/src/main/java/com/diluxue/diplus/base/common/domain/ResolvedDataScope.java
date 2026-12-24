@@ -7,17 +7,19 @@ import java.util.List;
 /**
  * 已解析的数据权限范围。
  *
- * <p>通过互斥的范围类型承载全量、拒绝、本人、指定部门集合以及本人与部门并存范围，并在构造时固定不可变状态。</p>
+ * <p>通过互斥的范围类型承载全量、拒绝、本人、指定部门集合、本人与部门并存范围及指定仓库，并在构造时固定不可变状态。</p>
  *
  * @param kind 数据权限范围类型
  * @param userId 已通过数据库验证的当前用户标识，所有范围均必须设置
  * @param departmentIds 部门范围对应的部门标识集合，仅 {@link Kind#DEPARTMENTS} 与 {@link Kind#SELF_OR_DEPARTMENTS} 可设置非空集合
  * @param departmentId 本人范围所属部门边界，仅 {@link Kind#SELF} 允许设置
+ * @param warehouseIds 指定仓库集合，仅 WAREHOUSES 可非空
  * @author lzl
  * @since 2026/12/18
  */
 @Slf4j
-public record ResolvedDataScope(Kind kind, Long userId, List<Long> departmentIds, Long departmentId) {
+public record ResolvedDataScope(Kind kind, Long userId, List<Long> departmentIds, Long departmentId,
+                                List<Long> warehouseIds) {
     /** 支撑模块只能向系统模块请求可信的员工范围，不接收浏览器传入的范围。 */
     public interface EmployeeNames {
         /** @return 具备姓名权时的员工范围，缺少姓名权时返回空并禁止姓名关联，解析异常向上传播 */
@@ -39,7 +41,18 @@ public record ResolvedDataScope(Kind kind, Long userId, List<Long> departmentIds
     }
 
     /**
-     * 校验并固定部门及本人边界。
+     * 创建原部门业务范围。执行流程：传入空仓库集合 -> 由规范构造器校验边界。
+     * @param kind 范围类型
+     * @param userId 当前员工
+     * @param departmentIds 授权部门
+     * @param departmentId 本人归属部门
+     */
+    public ResolvedDataScope(Kind kind, Long userId, List<Long> departmentIds, Long departmentId) {
+        this(kind, userId, departmentIds, departmentId, List.of());
+    }
+
+    /**
+     * 校验并固定部门、仓库及本人边界。
      *
      * 执行流程：步骤一 -> 校验范围类型与当前用户标识为有效正数 ->
      * 步骤二 -> 校验部门集合在部门或本人并存范围内非空、为正数且无重复，其余范围必须为空 ->
@@ -71,8 +84,21 @@ public record ResolvedDataScope(Kind kind, Long userId, List<Long> departmentIds
         if (departmentId != null && (departmentId <= 0L || Kind.SELF != kind)) {
             throw invalidScope(kind, "本人范围所属部门标识配置非法");
         }
+        // 仓库范围只接受非空正数集合，其他范围不得夹带仓库。
+        if (warehouseIds == null || (kind == Kind.WAREHOUSES) == warehouseIds.isEmpty()
+                || warehouseIds.stream().anyMatch(id -> id == null || id <= 0L)
+                || warehouseIds.stream().distinct().count() != warehouseIds.size()) {
+            throw invalidScope(kind, "仓库范围必须独立配置有效且不重复的仓库标识");
+        }
+        // 防止构造后调用方追加授权。
+        warehouseIds = List.copyOf(warehouseIds);
         // 冻结部门集合为不可变副本，防止构造后被外部修改
         departmentIds = List.copyOf(departmentIds);
+    }
+
+    /** 执行流程：直接返回不可变仓库集合，供 XML 表达式读取。 */
+    public List<Long> getWarehouseIds() {
+        return warehouseIds;
     }
 
     public Kind getKind() {
@@ -110,6 +136,8 @@ public record ResolvedDataScope(Kind kind, Long userId, List<Long> departmentIds
         /** 仅可访问指定部门集合数据。 */
         DEPARTMENTS,
         /** 可访问本人记录或指定部门集合数据。 */
-        SELF_OR_DEPARTMENTS
+        SELF_OR_DEPARTMENTS,
+        /** 只允许指定仓库及其直属库位。 */
+        WAREHOUSES
     }
 }

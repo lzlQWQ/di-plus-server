@@ -89,6 +89,14 @@ import com.diluxue.diplus.boot.module.business.basic.deliveryaddress.domain.vo.B
 import com.diluxue.diplus.boot.module.business.basic.deliverycategory.domain.vo.BasicDeliveryCategoryVO;
 import com.diluxue.diplus.boot.module.business.basic.deliverycompany.domain.vo.BasicDeliveryCompanyVO;
 import com.diluxue.diplus.boot.module.business.partner.supplieraddress.domain.vo.PartnerSupplierAddressVO;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.domain.vo.BasicWarehouseVO;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.domain.vo.BasicWarehouseExcelVO;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.domain.dto.BasicWarehouseAddDTO;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.domain.dto.BasicWarehouseUpdateDTO;
+import com.diluxue.diplus.boot.module.business.basic.location.domain.vo.BasicLocationVO;
+import com.diluxue.diplus.boot.module.business.basic.location.domain.vo.BasicLocationExcelVO;
+import com.diluxue.diplus.boot.module.business.basic.location.domain.dto.BasicLocationAddDTO;
+import com.diluxue.diplus.boot.module.business.basic.location.domain.dto.BasicLocationUpdateDTO;
 import com.diluxue.diplus.boot.module.business.basic.company.domain.vo.BasicCompanyVO;
 import com.diluxue.diplus.boot.module.business.material.conversion.domain.vo.MaterialConversionVO;
 import com.diluxue.diplus.boot.module.business.material.item.domain.vo.MaterialItemVO;
@@ -194,6 +202,14 @@ public class MvcConfig implements WebMvcConfigurer {
                 BasicDeliveryCompanyVO.Creation.class,
                 PartnerSupplierAddressVO.class,
                 PartnerSupplierAddressVO.Creation.class,
+                BasicWarehouseVO.class,
+                BasicWarehouseExcelVO.class,
+                BasicWarehouseAddDTO.class,
+                BasicWarehouseUpdateDTO.class,
+                BasicLocationVO.class,
+                BasicLocationExcelVO.class,
+                BasicLocationAddDTO.class,
+                BasicLocationUpdateDTO.class,
                 BasicCompanyVO.class,
                 BasicTransportExcelVO.class,
                 BasicDeliveryAddressExcelVO.class,
@@ -204,6 +220,7 @@ public class MvcConfig implements WebMvcConfigurer {
                 MaterialConversionVO.class,
                 MaterialItemVO.class,
                 MaterialItemParts.SpecView.class,
+                MaterialItemParts.LocationView.class,
                 MaterialItemParts.UnitView.class,
                 MaterialItemExcelVO.class,
                 ProductBrandVO.class,
