@@ -1,0 +1,117 @@
+-- 先核对版本和菜单路径，按顺序执行一次。
+CREATE TABLE basic_currency (
+    id BIGINT UNSIGNED NOT NULL COMMENT '主键',
+    code VARCHAR(48) NOT NULL COMMENT '币种编码',
+    name VARCHAR(80) NOT NULL COMMENT '币种名称',
+    symbol VARCHAR(16) NULL COMMENT '符号',
+    base_flag TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '本位币',
+    exchange_rate DECIMAL(24,10) NOT NULL COMMENT '汇率',
+    exchange_rate_type VARCHAR(60) NULL COMMENT '汇率类型',
+    in_exchange_rate DECIMAL(24,10) NULL COMMENT '买入汇率',
+    out_exchange_rate DECIMAL(24,10) NULL COMMENT '卖出汇率',
+    begin_date DATE NULL COMMENT '生效日期',
+    end_date DATE NULL COMMENT '截止日期',
+    version INT UNSIGNED NOT NULL DEFAULT 0 COMMENT '版本号',
+    deleted TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '逻辑删除',
+    create_by BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '创建人',
+    create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    update_by BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '更新人',
+    update_time DATETIME NULL COMMENT '更新时间',
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_currency_start (code, (IF(deleted=0, COALESCE(begin_date, CAST('1000-01-01' AS DATE)), NULL))),
+    KEY idx_base (base_flag, deleted, code),
+    CHECK (exchange_rate > 0 AND (in_exchange_rate IS NULL OR in_exchange_rate > 0) AND (out_exchange_rate IS NULL OR out_exchange_rate > 0)),
+    CHECK (begin_date IS NULL OR end_date IS NULL OR begin_date <= end_date)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs COMMENT='基础档案·币种档案';
+
+CREATE TABLE basic_country (
+    id BIGINT UNSIGNED NOT NULL COMMENT '主键',
+    name VARCHAR(120) NOT NULL COMMENT '国家地区名称',
+    short_code VARCHAR(48) NULL COMMENT '简称（短码）',
+    en_name VARCHAR(160) NULL COMMENT '英文名称',
+    parent_id BIGINT UNSIGNED NULL COMMENT '上级地区',
+    sort_order INT UNSIGNED NOT NULL DEFAULT 0 COMMENT '排序号',
+    gsp_form_name VARCHAR(160) NULL COMMENT '产地证名称',
+    gsp_form_no VARCHAR(80) NULL COMMENT '产地证号码',
+    category_identification VARCHAR(80) NULL COMMENT '分类标识',
+    tag_category VARCHAR(80) NULL COMMENT '吊牌类别',
+    main_label VARCHAR(120) NULL COMMENT '主唛',
+    washed_label VARCHAR(120) NULL COMMENT '洗水唛',
+    size_label VARCHAR(120) NULL COMMENT '尺码唛',
+    listing_label VARCHAR(120) NULL COMMENT '吊牌',
+    name_en VARCHAR(120) NULL COMMENT '英文名',
+    name_tw VARCHAR(120) NULL COMMENT '繁体中文名',
+    name_ja VARCHAR(120) NULL COMMENT '日文名',
+    name_vi VARCHAR(120) NULL COMMENT '越南语名',
+    version INT UNSIGNED NOT NULL DEFAULT 0 COMMENT '版本号',
+    deleted TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '逻辑删除',
+    create_by BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '创建人',
+    create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    update_by BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '更新人',
+    update_time DATETIME NULL COMMENT '更新时间',
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_sibling ((IF(deleted=0, COALESCE(parent_id, 0), NULL)), name),
+    KEY idx_children (parent_id, deleted, sort_order),
+    CHECK (parent_id IS NULL OR parent_id <> id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs COMMENT='基础档案·国家地区档案';
+
+CREATE TABLE basic_company (
+    id BIGINT UNSIGNED NOT NULL COMMENT '主键',
+    code VARCHAR(48) NOT NULL COMMENT '公司编码',
+    auto_code TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '系统生成编码',
+    name VARCHAR(160) NOT NULL COMMENT '公司名称',
+    short_name VARCHAR(80) NULL COMMENT '简称',
+    disabled_flag TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '停用状态',
+    link_name VARCHAR(60) NULL COMMENT '联系人',
+    link_tel VARCHAR(48) NULL COMMENT '联系电话',
+    company_address VARCHAR(320) NULL COMMENT '公司地址',
+    currency_id BIGINT UNSIGNED NULL COMMENT '本位币',
+    settle_currency_id BIGINT UNSIGNED NULL COMMENT '委外结算币种',
+    multiple_vouchers TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '多张凭证',
+    tax_no VARCHAR(64) NULL COMMENT '税号',
+    bank_name VARCHAR(120) NULL COMMENT '开户银行',
+    bank_account VARCHAR(80) NULL COMMENT '银行账号',
+    bank_address VARCHAR(320) NULL COMMENT '开户地址',
+    seal_file_id BIGINT UNSIGNED NULL COMMENT '公司印章',
+    name_en VARCHAR(120) NULL COMMENT '英文名',
+    name_tw VARCHAR(120) NULL COMMENT '繁体中文名',
+    name_ja VARCHAR(120) NULL COMMENT '日文名',
+    name_vi VARCHAR(120) NULL COMMENT '越南语名',
+    version INT UNSIGNED NOT NULL DEFAULT 0 COMMENT '版本号',
+    deleted TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '逻辑删除',
+    create_by BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '创建人',
+    create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    update_by BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '更新人',
+    update_time DATETIME NULL COMMENT '更新时间',
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_company_code ((IF(deleted=0, code, NULL))),
+    UNIQUE KEY uk_company_name ((IF(deleted=0, name, NULL))),
+    KEY idx_currency (currency_id, deleted),
+    KEY idx_settle (settle_currency_id, deleted)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs COMMENT='基础档案·公司档案';
+
+-- 各库原有菜单编号不同，统一使用连续保留区间。冲突时终止，不覆盖授权。
+START TRANSACTION;
+SET @basic_root = (SELECT MAX(id) + 1 FROM menu);
+INSERT INTO menu (id, menu_no, menu_name, menu_type, parent_id, sort, path, component, api_perms, web_perms, icon, context_menu_id, perms_type, create_by, update_by)
+SELECT @basic_root + n, num, title, kind, IF(kind=1,0,@basic_root + parent), seq, route, page, api, web, glyph, @basic_root + owner_id, 1, 1, 1
+FROM (VALUES
+    ROW(0,'BASIC_ROOT','基础档案',1,0,10,'/business/basic',NULL,NULL,NULL,'FolderOpenOutlined',NULL),
+    ROW(10,'BASIC_CURRENCY','币种档案',2,0,1,'/business/basic/currency/list','/business/basic/currency/list.vue',NULL,NULL,'DollarOutlined',NULL),
+    ROW(11,'','查询',3,10,1,NULL,NULL,'basic:currency:query','basic:currency:query',NULL,10),
+    ROW(12,'','新建',3,10,2,NULL,NULL,'basic:currency:add','basic:currency:add',NULL,10),
+    ROW(13,'','修改',3,10,3,NULL,NULL,'basic:currency:update','basic:currency:update',NULL,10),
+    ROW(14,'','删除',3,10,4,NULL,NULL,'basic:currency:delete','basic:currency:delete',NULL,10),
+    ROW(20,'BASIC_COUNTRY','国家地区档案',2,0,2,'/business/basic/country/list','/business/basic/country/list.vue',NULL,NULL,'GlobalOutlined',NULL),
+    ROW(21,'','查询',3,20,1,NULL,NULL,'basic:country:query','basic:country:query',NULL,20),
+    ROW(22,'','新建',3,20,2,NULL,NULL,'basic:country:add','basic:country:add',NULL,20),
+    ROW(23,'','修改',3,20,3,NULL,NULL,'basic:country:update','basic:country:update',NULL,20),
+    ROW(24,'','删除',3,20,4,NULL,NULL,'basic:country:delete','basic:country:delete',NULL,20),
+    ROW(30,'BASIC_COMPANY','公司档案',2,0,3,'/business/basic/company/list','/business/basic/company/list.vue',NULL,NULL,'BankOutlined',NULL),
+    ROW(31,'','查询',3,30,1,NULL,NULL,'basic:company:query','basic:company:query',NULL,30),
+    ROW(32,'','新建',3,30,2,NULL,NULL,'basic:company:add','basic:company:add',NULL,30),
+    ROW(33,'','修改',3,30,3,NULL,NULL,'basic:company:update','basic:company:update',NULL,30),
+    ROW(34,'','删除',3,30,4,NULL,NULL,'basic:company:delete','basic:company:delete',NULL,30),
+    ROW(35,'','启停',3,30,5,NULL,NULL,'basic:company:disabled','basic:company:disabled',NULL,30)
+) AS nodes(n,num,title,kind,parent,seq,route,page,api,web,glyph,owner_id);
+COMMIT;
