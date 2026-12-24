@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.partner.factory.domain.dto;
 
+import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerBasicReferences;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import jakarta.validation.constraints.NotBlank;
@@ -16,7 +17,7 @@ import lombok.Data;
  * @since 2026/12/23
  */
 @Data
-public class PartnerFactoryImportDTO {
+public class PartnerFactoryImportDTO implements PartnerBasicReferences.ImportRow {
 
     /** 第 1 列：加工厂名称（必填）。 */
     @NotBlank(message = "名称不能为空")
@@ -112,4 +113,24 @@ public class PartnerFactoryImportDTO {
     /** 第 20 列：备用字段 3。 */
     @Size(max = 255, message = "备用字段3 最多 255 字符")
     private String extendStr3;
+
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Size(max = 200, message = "国家地区过长")
+    private String country;
+
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Size(max = 200, message = "币种过长")
+    private String currency;
+
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Size(max = 5000, message = "接单公司过长")
+    private String orderCompanies;
+
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Size(max = 200, message = "汇率过长")
+    private String exchangeRate;
+
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Size(max = 200, message = "付款公司过长")
+    private String payCompany;
 }

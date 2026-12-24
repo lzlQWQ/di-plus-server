@@ -47,6 +47,13 @@
         <result column="image_file_id_1" property="imageFileId1"/>
         <result column="image_file_id_2" property="imageFileId2"/>
         <result column="image_file_id_3" property="imageFileId3"/>
+        <result column="order_company_ids" property="orderCompanyIds"
+                typeHandler="com.diluxue.diplus.base.common.json.typehandler.LongJsonListTypeHandler"/>
+        <result column="country_id" property="countryId"/>
+        <result column="currency_id" property="currencyId"/>
+        <result column="currency_name" property="currencyName"/>
+        <result column="exchange_rate" property="exchangeRate"/>
+        <result column="pay_company_id" property="payCompanyId"/>
         <result column="pc_role_ids" property="pcRoleIds"
                 typeHandler="com.diluxue.diplus.base.common.json.typehandler.LongJsonListTypeHandler"/>
         <result column="extend_str1" property="extendStr1"/>
@@ -174,7 +181,7 @@
             a.image_file_id_1,
             a.image_file_id_2,
             a.image_file_id_3,
-            a.pc_role_ids,
+            a.country_id, a.currency_id, a.currency_name, a.exchange_rate, a.order_company_ids, f.pay_company_id, a.pc_role_ids,
             a.extend_str1,
             a.extend_str2,
             a.extend_str3,

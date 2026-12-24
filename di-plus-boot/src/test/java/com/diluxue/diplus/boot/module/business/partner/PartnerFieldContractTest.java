@@ -265,11 +265,11 @@ class PartnerFieldContractTest {
         assertEquals(7, byResource.get(RESOURCE_FACTORY_TYPE).size());
         assertEquals(7, byResource.get(RESOURCE_BANK).size());
         assertEquals(20, byResource.get(RESOURCE_ACCOUNT).size());
-        assertEquals(79, byResource.get(RESOURCE_FACTORY).size());
+        assertEquals(83, byResource.get(RESOURCE_FACTORY).size());
         assertEquals(13, byResource.get(RESOURCE_FACTORY_LINE).size());
         assertTrue(fieldAccess.definition(RESOURCE_FACTORY, "isGenCustomer").editable());
         assertFalse(fieldAccess.definition(RESOURCE_FACTORY, "customerId").editable());
-        assertEquals(94, byResource.get(RESOURCE_SUPPLIER).size());
+        assertEquals(98, byResource.get(RESOURCE_SUPPLIER).size());
         assertEquals(6, byResource.get(RESOURCE_SUPPLIER_PAY_TYPE).size());
         assertEquals(10, byResource.get(RESOURCE_SUPPLIER_ATTACHMENT).size());
 

@@ -567,4 +567,30 @@ public class PartnerFactoryUpdateDTO {
     @Min(groups = FieldAccess.Update.class, value = 0, message = "是否生成客户取值不合法")
     @Max(groups = FieldAccess.Update.class, value = 1, message = "是否生成客户取值不合法")
     private Integer isGenCustomer;
+
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "countryRegion")
+    @SerializeAsString
+    private Long countryId;
+
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @SerializeAsString
+    private Long currencyId;
+
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @jakarta.validation.constraints.Positive(message = "汇率必须大于零", groups = FieldAccess.Update.class)
+    @jakarta.validation.constraints.Digits(integer = 14, fraction = 10, message = "汇率精度超限", groups = FieldAccess.Update.class)
+    private BigDecimal exchangeRate;
+
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @SerializeElementsAsString
+    private List<Long> orderCompanyIds;
+
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @SerializeAsString
+    private Long payCompanyId;
 }

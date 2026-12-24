@@ -4,7 +4,7 @@
 
 ## 版本管理
 
-本机单一 `dev` 环境可在启动时自动备份并升级。使用[迁移说明](migration/README.md)查看版本、登记基线、核验历史和升级。首次接管前先检查现状。下方手工步骤用于核对历史安装和排障，已纳入版本管理的库只通过迁移工具升级。全量初始化、XXL-JOB 和测试样本均不在增量扫描范围内。
+当前分支已移除开发环境启动迁移工具。备份后按下方清单逐份执行尚未应用的增量。已有库先核对历史记录及实际表结构，避免重放。全量初始化、XXL-JOB 和测试样本独立执行。
 
 ## 脚本清单
 
@@ -21,9 +21,9 @@
 | `migration/versions/V20261223.09__partner_dictionaries.sql` | 往来单位 17 个空字典目录（含加工厂专管目录 `partner_factory_type`，不含证书字典与 `dict_data`） |
 | `migration/versions/V20261223.10__partner_menus.sql` | 往来单位目录、4 个页面及 80 个操作（含目录共用银行目录操作，不含分类导入及暂缓操作，不预授权） |
 | `migration/versions/V20261223.11__remove_partner_supplier_inline_edit_menu.sql` | 停用并逻辑删除供应商列表行内编辑操作项 `partner:supplier:rows`（供应商列表改为全表只读，统一由详情表单保存） |
-| `migration/versions/V20261223.17__customer_tables.sql` | 客户档案增量建表与加工厂单一事实源约束：新建 `customer_archive`、`customer_brand` 2 张表，并在 `partner_factory` 追加 `active_customer_id`、`uk_active_customer` 与 `chk_factory_gen_customer`（无删表语句） |
-| `migration/versions/V20261223.18__customer_dictionaries.sql` | 客户档案 13 个空字典目录（复用 4 个既有 `partner_*` 目录，不预插 `dict_data`） |
-| `migration/versions/V20261223.19__customer_menus.sql` | 在 `PARTNER_FACTORY` 所属目录（兼容 `PARTNER_ROOT` 与改名后的 `ARCHIVE_ROOT`）下新增「客户档案」页面与 18 项操作，在 `PARTNER_FACTORY` 下补充 `partner:factory:genCustomer`（共 19 项操作，含前置唯一性与冲突核验，不写入 `role_menu`） |
+| `migration/versions/V20261223.19__customer_tables.sql` | 客户档案增量建表与加工厂单一事实源约束：新建 `customer_archive`、`customer_brand` 2 张表，并在 `partner_factory` 追加 `active_customer_id`、`uk_active_customer` 与 `chk_factory_gen_customer`（无删表语句） |
+| `migration/versions/V20261223.20__customer_dictionaries.sql` | 客户档案 13 个空字典目录（复用 4 个既有 `partner_*` 目录，不预插 `dict_data`） |
+| `migration/versions/V20261223.21__customer_menus.sql` | 在 `PARTNER_FACTORY` 所属目录（兼容 `PARTNER_ROOT` 与改名后的 `ARCHIVE_ROOT`）下新增「客户档案」页面与 18 项操作，在 `PARTNER_FACTORY` 下补充 `partner:factory:genCustomer`（共 19 项操作，含前置唯一性与冲突核验，不写入 `role_menu`） |
 | `xxl-job/3.4.2/tables_xxl_job.sql` | XXL-JOB 3.4.2 调度中心官方建表脚本（按需部署定时任务调度中心时导入） |
 
 ## 底座表清单（37 张）
@@ -118,6 +118,8 @@
 | `20261223.14` | [面辅料规格与多单位](migration/versions/V20261223.14__material_variant_details.sql) | 新增 16 个可空列，旧档不回填，不自动授权 |
 | `20261223.15` | [往来单位分类](migration/versions/V20261223.15__partner_category_details.sql) | 新增 3 个可空列，旧档不回填，不自动授权 |
 | `20261223.16` | [供应商引用与菜单合流](migration/versions/V20261223.16__reconcile_supplier_reference.sql) | 补齐可空供应商键及索引，停用行内编辑，保留历史手填值。见[引用与待办](../../docs/02-业务领域/往来单位领域/档案引用与后续依赖.md) |
+| `20261223.17` | [币种、国家地区、公司档案及菜单](migration/versions/V20261223.17__basic_archives.sql) | 新增 3 张表、基础档案目录、3 个页面、13 个操作，不预授权。见[表设计](../../docs/02-业务领域/基础档案领域/基础档案领域表结构设计.md) |
+| `20261223.18` | [基础档案联动与月度汇率](migration/versions/V20261223.18__basic_reference_and_currency_month.sql) | 增加默认币种、所属本位币、地区保护根、3 个导出、公司导入及币种复制，扩大往来单位汇率精度，不预授权 |
 
 新增列和权限范围见[业务档案对照与验收](../../docs/02-业务领域/衣智业务档案对照与验收.md)。开发环境升级后重跑演示脚本可获得独立的夹克、尺码、款色及面料规格样本，重复执行不覆盖手工变更。
 
@@ -135,21 +137,23 @@
 
 ## 客户档案增量升级
 
-客户档案沿用全量快照 `di_plus.sql` 基线 `20261223.07` 与既有 `.11` 经 `.16` 合流路径，不修改全量初始化脚本与任何已发布版本。原独立迁移工具运行工程已于历史基线中移除，旧 `migration/verify.ps1` 缺少运行依赖不可直接执行，客户档案改用**原生 `mysql` 客户端**在隔离 MySQL 8 测试库或备份后的目标库按序执行并运行 SQL 断言核验，详见[客户领域表结构设计](../../docs/02-业务领域/客户领域/客户领域表结构设计.md)：
+如已手工执行过客户档案分支的脚本，请按表、字典和菜单逐项核实，只补缺失的增量，不要按新编号重复执行。
+
+客户档案沿用全量快照 `di_plus.sql` 基线 `20261223.07` 与既有 `.11` 经 `.16` 合流并升级到基础档案 `.18` 的路径，不修改全量初始化脚本与任何已发布版本。原独立迁移工具运行工程已于历史基线中移除，旧 `migration/verify.ps1` 缺少运行依赖不可直接执行，客户档案改用**原生 `mysql` 客户端**在隔离 MySQL 8 测试库或备份后的目标库按序执行并运行 SQL 断言核验，详见[客户领域表结构设计](../../docs/02-业务领域/客户领域/客户领域表结构设计.md)：
 
 | 版本 | SQL 文件 | 说明 |
 | :--- | :--- | :--- |
-| `20261223.17` | [`V20261223.17__customer_tables.sql`](migration/versions/V20261223.17__customer_tables.sql) | 新建 `customer_archive`（4 个非主键索引、无冗余绑定列）、`customer_brand` 2 张表；在 `partner_factory` 的 `customer_id` 后追加生成列 `active_customer_id = IF(deleted = 0, customer_id, NULL)`、唯一索引 `uk_active_customer` 及 `CHECK` 约束 `chk_factory_gen_customer` |
-| `20261223.18` | [`V20261223.18__customer_dictionaries.sql`](migration/versions/V20261223.18__customer_dictionaries.sql) | 新增 13 个 `customer_*` 空字典目录（复用 4 个既有 `partner_*` 目录，不预插 `dict_data`） |
-| `20261223.19` | [`V20261223.19__customer_menus.sql`](migration/versions/V20261223.19__customer_menus.sql) | 校验 `PARTNER_FACTORY` 及其所属目录唯一有效、19 条操作权限无重复后，新增 `CUSTOMER_ARCHIVE` 页面与 18 项操作及加工厂 `partner:factory:genCustomer`，不预授 `role_menu` |
+| `20261223.19` | [`V20261223.19__customer_tables.sql`](migration/versions/V20261223.19__customer_tables.sql) | 新建 `customer_archive`（4 个非主键索引、无冗余绑定列）、`customer_brand` 2 张表；在 `partner_factory` 的 `customer_id` 后追加生成列 `active_customer_id = IF(deleted = 0, customer_id, NULL)`、唯一索引 `uk_active_customer` 及 `CHECK` 约束 `chk_factory_gen_customer` |
+| `20261223.20` | [`V20261223.20__customer_dictionaries.sql`](migration/versions/V20261223.20__customer_dictionaries.sql) | 新增 13 个 `customer_*` 空字典目录（复用 4 个既有 `partner_*` 目录，不预插 `dict_data`） |
+| `20261223.21` | [`V20261223.21__customer_menus.sql`](migration/versions/V20261223.21__customer_menus.sql) | 校验 `PARTNER_FACTORY` 及其所属目录唯一有效、19 条操作权限无重复后，新增 `CUSTOMER_ARCHIVE` 页面与 18 项操作及加工厂 `partner:factory:genCustomer`，不预授 `role_menu` |
 
 - **顺序执行与真库断言核验步骤**：
   1. **升级前核对**：完成可恢复备份，暂停后台对 `dict` 与 `menu` 表的并发写入，确认目标库尚未建立 `customer_archive`/`customer_brand`、尚无同名 `customer_*` 字典编码与客户权限码，并记录升级前 `role_menu` 摘要。
   2. **原生 `mysql` 客户端顺序执行**：
-     - 全新隔离 MySQL 8 测试库：创建 `di_plus` 库（`utf8mb4` / `utf8mb4_0900_as_cs`）后依次导入 `di_plus.sql`，再按版本升序依次执行 `migration/versions/V20261223.08` 至 `V20261223.19`（均以 `--default-character-set=utf8mb4` 连接，客户端需支持 `DELIMITER` 与存储过程）；
-     - 已完成 `V20261223.16` 的存量库：在同一目标库按序执行 `V20261223.17` → `V20261223.18` → `V20261223.19`。
+     - 全新隔离 MySQL 8 测试库：创建 `di_plus` 库（`utf8mb4` / `utf8mb4_0900_as_cs`）后依次导入 `di_plus.sql`，再按版本升序依次执行 `migration/versions/V20261223.08` 至 `V20261223.21`（均以 `--default-character-set=utf8mb4` 连接，客户端需支持 `DELIMITER` 与存储过程）；
+     - 已完成基础档案 `V20261223.18` 的存量库：在同一目标库按序执行 `V20261223.19` → `V20261223.20` → `V20261223.21`。
   3. **升级后 SQL 断言核验**：
-     - 业务与底座表合计 79 张（66 张基线表 + 11 张往来单位表 + `customer_archive`/`customer_brand` 2 张客户表），`customer_archive` 含 2 个生成列与 4 个非主键索引且无冗余加工厂绑定列；
+     - 业务与底座表合计 82 张（66 张基线表 + 11 张往来单位表 + 3 张基础档案表 + `customer_archive`/`customer_brand` 2 张客户表），`customer_archive` 含 2 个生成列与 4 个非主键索引且无冗余加工厂绑定列；
      - `partner_factory` 存在 `active_customer_id` 生成列、唯一索引 `uk_active_customer`（`non_unique = 0`）与 `CHECK` 约束 `chk_factory_gen_customer`（`ENFORCED`）；
      - `dict` 新增 13 条有效 `customer_*` 目录且对应 `dict_data` 为 `0` 条；
      - `menu` 在 `PARTNER_FACTORY` 所属目录下新增 `CUSTOMER_ARCHIVE` 页面（`/business/customer/list`、`/business/customer/list.vue`）及 18 项成对 `api_perms = web_perms` 操作，在 `PARTNER_FACTORY` 下新增 `partner:factory:genCustomer`（共 19 条，`parent_id = context_menu_id`）；
@@ -158,7 +162,7 @@
 
 ## 开发演示数据
 
-[demo.sql](demo.sql) 独立于全量脚本和增量 SQL。仅在开发或测试库使用。备份目标库并按版本顺序手动执行尚未应用的[增量 SQL](migration/versions/) 至 `20261223.16` 后，选中目标库，用支持 DELIMITER 和存储过程的 MySQL 客户端执行整份脚本。命令行客户端已选库时可执行 `SOURCE C:/code/2026H2/di_plus/di-plus-server/sql/mysql/demo.sql`。需要创建、执行、删除临时演示过程的权限。脚本不含删库、删表或清空业务表命令。
+[demo.sql](demo.sql) 独立于全量脚本和增量 SQL。仅在开发或测试库使用。备份目标库并按版本顺序手动执行尚未应用的[增量 SQL](migration/versions/) 至 `20261223.18` 后，选中目标库，用支持 DELIMITER 和存储过程的 MySQL 客户端执行整份脚本。命令行客户端已选库时可执行 `SOURCE C:/code/2026H2/di_plus/di-plus-server/sql/mysql/demo.sql`。需要创建、执行、删除临时演示过程的权限。脚本不含删库、删表或清空业务表命令。
 
 克重换算示例以公斤为采购单位，米为工艺单位。旧脚本曾把两端写反。新版末尾只纠正指定 ID、名称、创建人、版本为 0、未经修改且尚无物料使用的旧样本，存在正向换算时跳过。已手工修改或有引用的记录请先核对，不自动改写。此修正随演示脚本执行，应用启动不会导入或修正演示数据。
 
@@ -172,3 +176,18 @@
 ### 往来单位演示数据
 
 完成 `20261223.16` 后再次执行 [demo.sql](demo.sql)。第二段使用独立标志 `demo.partner.v11`，补充两家加工厂、供应商、两类分类、生产线、付款方式、虚拟银行和停用的演示账户，另新增多厂款号 `DEMO-KH-PF` 与已关联供应商的面料 `DEMO-ML-PS`。保留手填示例，原档案和授权不变。两段分别提交，旧库缺少 supplier_id 列时跳过第二段。迁移或应用启动均不会导入样本。
+
+
+### 基础档案演示数据
+
+先备份，核对 `basic_currency`、`basic_country`、`basic_company` 与 `BASIC_ROOT` 等菜单均不存在，再由 MySQL 客户端在 .16 上执行一次 [V20261223.17](migration/versions/V20261223.17__basic_archives.sql)。本分支已移除自动迁移程序。旧库中的 Flyway 历史只反映移除工具前的记录，手工增量以表结构和菜单核对为准，禁止重复执行。确认菜单功能后按需授权并重新登录。
+
+开发库可另执行 [demo.sql](demo.sql)。独立标记 `demo.basic.v17` 控制幂等。5 个币种期间覆盖长期、历史、当期、未来及小数，6 个国家地区包含三级树和产地证，3 家公司包含手填编码、两种凭证方式、双币种、空关联及停用样本。已有本位币时保留原设置。汇率、公司与银行资料均为虚构数据。印章须用测试图片通过文件管理上传。
+
+### 20261223.18 汇率结转、国家地区根与往来单位引用
+
+在 .17 基础上执行 [V20261223.18](migration/versions/V20261223.18__basic_reference_and_currency_month.sql) 一次。执行前备份数据、存储过程、触发器和事件。先确认地区表编号 1 未被旧数据占用、三项 BASIC 菜单各有一个、没有同版本或同名索引。若冲突先核对来源，禁止自动覆盖。MySQL 的 ALTER 会隐式提交，中途失败应暂停应用、用完整备份恢复并核对后重试。不要重复执行 DDL。无额外角色授权。
+
+核查 3 个页面、18 个 basic 操作、地区根 1、默认币种唯一索引、往来单位汇率 decimal(24,10)。开发或隔离环境再执行 demo.sql。标记 demo.basic.v18 限制补种一次，在示例本位币可用时提供上月港币，示例加工厂和供应商的空白关联补充接单公司与币种，示例加工厂补付款公司。全新安装预期 6 条币种期间、7 个地区节点（含根）、3 家公司。默认币种不自动指定。
+
+月初任务由应用配置 `basic.currency.monthly-enabled=true` 单独启用，默认关闭。多实例建议仅启用一个调度实例。上海时间每月一日 00:05 执行。停机错过可在列表手工选择补齐，手工会覆盖目标月完整日期范围，已有期间直接跳过。短期间应使用新增汇率期间单独维护。没有自动回写旧业务单。

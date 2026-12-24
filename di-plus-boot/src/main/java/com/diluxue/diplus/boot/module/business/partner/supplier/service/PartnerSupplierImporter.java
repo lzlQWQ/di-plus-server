@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.partner.supplier.service;
 
+import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerBasicReferences;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.RequestUser;
@@ -54,6 +55,9 @@ import java.util.Set;
 @Slf4j
 @Component
 public class PartnerSupplierImporter extends AbstractExcelImporter<PartnerSupplierImportDTO, PartnerSupplierImportDTO> {
+    @jakarta.annotation.Resource
+    private PartnerBasicReferences basicReferences;
+
 
     /** 供应商普通 25 列导入模板文件名。 */
     private static final String TEMPLATE_FILE_NAME = "供应商档案导入模板.xlsx";
@@ -163,7 +167,11 @@ public class PartnerSupplierImporter extends AbstractExcelImporter<PartnerSuppli
                 ExcelImportTemplateColumnBO.builder().fieldName("enterpriseTaxNumber").title("企业税号").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("invoiceType").title("发票类型").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("extendStr1").title("备用字段1").build(),
-                ExcelImportTemplateColumnBO.builder().fieldName("deliveryType").title("交货方式").build()
+                ExcelImportTemplateColumnBO.builder().fieldName("deliveryType").title("交货方式").build(),
+            ExcelImportTemplateColumnBO.builder().fieldName("exchangeRate").title("汇率").build(),
+            ExcelImportTemplateColumnBO.builder().fieldName("orderCompanies").title("接单公司").build(),
+            ExcelImportTemplateColumnBO.builder().fieldName("currency").title("币种").build(),
+            ExcelImportTemplateColumnBO.builder().fieldName("country").title("国家地区").build()
         );
     }
 
@@ -303,6 +311,10 @@ public class PartnerSupplierImporter extends AbstractExcelImporter<PartnerSuppli
         for (ExcelImportRowDTO<PartnerSupplierImportDTO> row : rows) {
             Integer rowNumber = row.getRowNumber();
             PartnerSupplierImportDTO data = row.getData();
+            if (StringUtils.isNotBlank(data.getCurrency()) || StringUtils.isNotBlank(data.getExchangeRate())
+                    || StringUtils.isNotBlank(data.getCountry()) || StringUtils.isNotBlank(data.getOrderCompanies())) {
+                basicReferences.validateColumns(data, rowNumber, errors);
+            }
             String code = StringUtils.trimToNull(data.getCode());
             String name = StringUtils.trimToNull(data.getName());
             String shortName = StringUtils.trimToNull(data.getShortName());
@@ -745,5 +757,11 @@ public class PartnerSupplierImporter extends AbstractExcelImporter<PartnerSuppli
             byParent.computeIfAbsent(parentKey, ignored -> new ArrayList<>()).add(node);
             return node;
         }
+    }
+
+    /** 旧版模板列序与前缀完全一致，缺少新增列时不清空已登记的关联。 */
+    @Override
+    protected java.util.Set<Integer> legacyColumnCounts() {
+        return java.util.Set.of(25);
     }
 }

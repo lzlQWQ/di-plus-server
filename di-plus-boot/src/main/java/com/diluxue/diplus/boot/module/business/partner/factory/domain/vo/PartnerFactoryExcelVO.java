@@ -361,4 +361,20 @@ public class PartnerFactoryExcelVO {
     @ExcelProperty("客户名称")
     @FieldProperty(kind = FieldProperty.Kind.MAP, resource = CustomerStatusEnum.RESOURCE_CUSTOMER, value = "name")
     private String customerName;
+
+    @ExcelProperty("币种")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "currencyId")
+    private String currencyName;
+
+    @ExcelProperty("接单公司")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "orderCompanyIds")
+    private String orderCompanyNames;
+
+    @ExcelProperty("汇率")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "exchangeRate")
+    private String exchangeRate;
+
+    @ExcelProperty("付款公司")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "payCompanyId")
+    private String payCompanyName;
 }

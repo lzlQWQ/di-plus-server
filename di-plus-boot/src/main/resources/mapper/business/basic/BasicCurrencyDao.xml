@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.basic.currency.dao.BasicCurrencyDao">
+    <select id="lockVersion" resultType="java.lang.Integer">
+        SELECT t.version FROM basic_currency t WHERE t.id=#{id} AND t.deleted=0 FOR UPDATE
+    </select>
+
+    <select id="overlaps" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM basic_currency
+            WHERE deleted=0 AND code=#{row.code} AND standard_id &lt;=> #{row.standardId}
+            <if test="row.id != null">AND id != #{row.id}</if>
+            <if test="row.beginDate != null">AND (end_date IS NULL OR end_date &gt;= #{row.beginDate})</if>
+            <if test="row.endDate != null">AND (begin_date IS NULL OR begin_date &lt;= #{row.endDate})</if>
+            FOR UPDATE)
+    </select>
+    <select id="otherBase" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM basic_currency
+            WHERE deleted=0 AND base_flag=1 AND code != #{row.code}
+            <if test="row.id != null">AND id != #{row.id}</if>
+            FOR UPDATE)
+    </select>
+    <select id="referenced" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM basic_currency WHERE deleted=0 AND standard_id=#{id} FOR SHARE)
+            OR EXISTS(SELECT 1 FROM basic_company
+            WHERE deleted=0 AND (currency_id=#{id} OR settle_currency_id=#{id}) FOR SHARE)
+            OR EXISTS(SELECT 1 FROM partner_archive WHERE deleted=0 AND currency_id=#{id} FOR SHARE)
+    </select>
+</mapper>

@@ -97,6 +97,11 @@
             deleted = 0
             <!-- 往来单位与客户档案变更日志受业务身份与字段权限隔离，禁止经通用日志列表与导出读取 -->
             AND business_type NOT IN (4, 5, 6)
+            <bind name="excludedBasic" value="@com.diluxue.diplus.base.module.support.datachangelog.domain.dto.query.DataChangeLogQueryDTO@excludedBasicTypes()"/>
+            <if test="!excludedBasic.isEmpty()">
+                AND business_type NOT IN
+                <foreach collection="excludedBasic" item="blockedType" open="(" separator="," close=")">#{blockedType}</foreach>
+            </if>
             <bind name="itemType" value="@com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum@PRODUCT_ITEM_VALUE"/>
             AND (business_type != #{itemType} OR <include refid="visibleProduct"/>)
             <bind name="materialType" value="@com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum@MATERIAL_ITEM_VALUE"/>

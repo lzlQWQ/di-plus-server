@@ -1,5 +1,8 @@
 package com.diluxue.diplus.boot.module.support.datachangelog.controller.admin;
 
+import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.module.support.datachangelog.domain.vo.DataChangeLogExcelVO;
 import cn.dev33.satoken.annotation.SaCheckPermission;
 import com.diluxue.diplus.base.common.auth.StpAdminUtil;
 import com.diluxue.diplus.base.common.controller.SupportBaseController;
@@ -68,12 +71,14 @@ public class DataChangeLogController extends SupportBaseController {
     @GetMapping("/exports")
     @SaCheckPermission(value = "support:dataChangeLog:export", type = "admin")
     public void export(@Valid @ModelAttribute DataChangeLogQueryDTO queryDTO, HttpServletResponse response) throws IOException {
-        List<DataChangeLogVO> result = dataChangeLogService.queryExport(queryDTO);
+        List<DataChangeLogExcelVO> result = dataChangeLogService.queryExport(queryDTO);
+        // 响应头未写入时交给统一异常处理器返回标准业务错误。
+        if (result.isEmpty()) throw new BusinessException(UserErrorCode.PARAM_ERROR, "没有符合条件的变更日志");
         RequestUser currentUser = RequestUtil.getRequestUser();
         String userName = currentUser == null ? DEFAULT_EXPORT_USER : currentUser.getUserName();
         String exportTime = DateUtil.format(DateUtil.now(), DateFormatterEnum.YMD_HMS);
         String watermark = "导出人：" + userName + "；导出时间：" + exportTime;
-        ExcelUtil.exportExcelWithWatermark(response, EXPORT_FILE_NAME, EXPORT_SHEET_NAME, DataChangeLogVO.class,
+        ExcelUtil.exportExcelWithWatermark(response, EXPORT_FILE_NAME, EXPORT_SHEET_NAME, DataChangeLogExcelVO.class,
                 result, watermark);
     }
 }
