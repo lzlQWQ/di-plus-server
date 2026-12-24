@@ -475,3 +475,39 @@ END$$
 DELIMITER ;
 CALL demo_basic_v18();
 DROP PROCEDURE demo_basic_v18;
+
+-- 配送与供应商地址，独立样本标记保证重复执行不覆盖用户调整。
+DROP PROCEDURE IF EXISTS demo_delivery_v24;
+DELIMITER $$
+CREATE PROCEDURE demo_delivery_v24()
+samples: BEGIN
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+    IF NOT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='partner_supplier_address')
+       OR EXISTS (SELECT 1 FROM config WHERE config_key='demo.delivery.v24') THEN LEAVE samples; END IF;
+    START TRANSACTION;
+    INSERT INTO basic_transport(id,name,arrival_days,disabled_flag,create_by) VALUES
+        (860724000001001,'DEMO · 同城专送',0,0,860723000000030),
+        (860724000001002,'DEMO · 公路零担',3,0,860723000000030),
+        (860724000001003,'DEMO · 旧线路',7,1,860723000000030);
+    INSERT INTO basic_delivery_address(id,code,name,address,link_name,link_tel,postal_code,factory_delivery_address,name_en,address_en,create_by) VALUES
+        (860724000001011,'DEMO-SD-01','北区收货仓','示例市北区锦棉路 18 号 2 号门','收货组','010-00000001','001100',0,'North warehouse','Gate 2, 18 Jinmian Road',860723000000030),
+        (860724000001012,'DEMO-SD-02','南区加工点','示例市南区样衣园 A 栋','裁剪组','010-00000002','001101',1,NULL,NULL,860723000000030);
+    INSERT INTO basic_delivery_category(id,code,name,parent_id,create_by) VALUES
+        (860724000001021,'DEMO-SC-01','国内配送',NULL,860723000000030),
+        (860724000001022,'DEMO-SC-02','区域专线',860724000001021,860723000000030);
+    INSERT INTO basic_delivery_company(id,code,name,short_name,category_id,address,link_name,link_tel,create_by) VALUES
+        (860724000001031,'DEMO-SG-01','DEMO · 星桥物流','星桥',860724000001021,'示例市联运路 20 号','调度组','010-00000003',860723000000030),
+        (860724000001032,'DEMO-SG-02','DEMO · 江南快运','江南',860724000001022,'示例市联运路 26 号','配载组','010-00000004',860723000000030);
+    INSERT INTO partner_supplier_address(id,supplier_id,name,link_address,link_name,link_tel,delivery_type,pay_type,tax_rate,bank_account,create_by)
+    SELECT v.n,a.id,v.title,v.addr,v.contact,v.tel,'送货上门','月结',13,'0000000000000123',860723000000030
+    FROM partner_archive a JOIN partner_supplier s ON a.id=s.id AND s.deleted=0
+    CROSS JOIN (VALUES ROW(860724000001041,'大货收货点','示例市织造路 8 号一楼','仓管组','010-00000005'),
+        ROW(860724000001042,'样布寄送点','示例市织造路 8 号三楼','样品组','010-00000006')) AS v(n,title,addr,contact,tel)
+    WHERE a.id=860723000000613 AND a.archive_type=1 AND a.code='DEMO-PS-01' AND a.deleted=0;
+    INSERT INTO config(id,config_name,config_key,config_value,remark,create_by,create_time)
+    VALUES (860724000001099,'DEMO · 配送档案样本版本','demo.delivery.v24','20261224.02','只用于识别样本',860723000000030,NOW());
+    COMMIT;
+END$$
+DELIMITER ;
+CALL demo_delivery_v24();
+DROP PROCEDURE demo_delivery_v24;
