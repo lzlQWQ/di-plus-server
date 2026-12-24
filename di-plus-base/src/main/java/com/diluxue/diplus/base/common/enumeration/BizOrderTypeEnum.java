@@ -17,6 +17,9 @@ import java.util.Set;
 public enum BizOrderTypeEnum {
 
     /** 通用编号，供支撑能力生成独立业务标识。 */
+    FABRIC_PURCHASE("FC", "面料采购单"),
+    ACCESSORY_PURCHASE("AC", "辅料采购单"),
+    PRODUCTION_ORDER("MO", "生产订单"),
     GENERAL("GN", "通用单据"),
 
     /** 货品规格条码，仅在首次生成对应组合时分配。 */
