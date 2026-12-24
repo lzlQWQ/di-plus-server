@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.interceptor;
 
+import com.diluxue.diplus.boot.module.system.openapi.OpenGateway;
 import cn.dev33.satoken.annotation.SaCheckPermission;
 import cn.dev33.satoken.annotation.SaIgnore;
 import cn.dev33.satoken.exception.SaTokenException;
@@ -72,6 +73,9 @@ public class AuthInterceptor implements HandlerInterceptor {
     private LoginService loginService;
 
     @Resource
+    private OpenGateway openGateway;
+
+    @Resource
     private ResponseUtil responseUtil;
 
     /**
@@ -106,6 +110,11 @@ public class AuthInterceptor implements HandlerInterceptor {
                 return reject(request, response, UserErrorCode.LOGIN_STATE_INVALID, AuditErrorMarker.AUTHENTICATION);
             }
             RequestUtil.setInterfaceEntry(entry);
+            if (OpenGateway.api(request)) {
+                boolean authorized = openGateway.authorize(request,response,method);
+                if (!authorized) clearContext();
+                return authorized;
+            }
             NoNeedLogin publicAccess = method.getMethodAnnotation(NoNeedLogin.class);
             if (publicAccess != null) {
                 return true;

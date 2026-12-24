@@ -136,6 +136,7 @@ public class AuditHttpFilter extends OncePerRequestFilter {
                 ? state.getHandler() : String.valueOf(request.getAttribute(HandlerMapping.BEST_MATCHING_HANDLER_ATTRIBUTE));
         // 表头值可能含姓名、手机号或业务内容。GET 参数不会经过 DTO 的审计注解。
         Map<String, String[]> parameters = new LinkedHashMap<>(request.getParameterMap());
+        if (request.getHeader("X-App-Id") != null || request.getHeader("X-App-Key") != null) parameters.clear();
         parameters.keySet().removeIf(key -> key.startsWith("headerFilters"));
         SanitizedContent param = sanitizer.sanitize(parameters, AuditSanitizationMode.DEFAULT, 4000);
         // 读取账号安全操作快照与授权变更快照，随请求结束统一发布而不采集原始请求体或凭据
@@ -243,6 +244,8 @@ public class AuditHttpFilter extends OncePerRequestFilter {
      * @return 审计事件来源应用枚举
      */
     private AuditSourceAppEnum detectSourceApp(HttpServletRequest request) {
+        if (request.getHeader("X-App-Id") != null || request.getHeader("X-App-Key") != null
+                || request.getHeader("X-Act-As") != null) return AuditSourceAppEnum.OPEN_API;
         // 读取当前请求的完整 URI 用于前缀判定
         String uri = request.getRequestURI();
         if (uri != null && uri.startsWith("/user/")) {
