@@ -14,6 +14,7 @@ public interface DetailColumn {
                     "measurements","分码尺寸","ratioPlans","配比方案","milestones","周期节点");
             case "fabricPurchase","accessoryPurchase" -> Map.of("lines","采购明细","installments","分期付款","expenses","其他费用");
             case "fabricRequisition","accessoryRequisition" -> Map.of("lines","申购明细");
+            case "sampleQuote","sampleOrder","sampleSchedule","sampleReview","sampleLoan","sampleProgress","sampleCapacity","sampleWage" -> Map.of("lines","单据明细");
             case "productItemRoute" -> Map.of("routes","款工艺路线");
             case "productItem" -> Map.of("colors","款色","sizes","款码","factories","指定加工厂","materials","面辅料",
                     "brands","品牌","parts","套装组成","measurements","尺寸表","crafts","工艺","operations","工序","customers","客户");

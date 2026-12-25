@@ -44,6 +44,14 @@ public enum BizOrderTypeEnum {
     SUPPLY_ACCEPT("OA", "外发验收"),
     SUPPLY_SETTLEMENT("ST", "应付结算"),
     SUPPLY_PAYMENT("PY", "付款登记"),
+    SAMPLE_QUOTE("YQ", "报价单"),
+    SAMPLE_ORDER("YO", "样品订单"),
+    SAMPLE_SCHEDULE("YP", "样板排期"),
+    SAMPLE_REVIEW("YV", "样衣评审"),
+    SAMPLE_LOAN("YL", "样衣借还"),
+    SAMPLE_PROGRESS("YJ", "样板生产进度"),
+    SAMPLE_CAPACITY("YC", "样衣产能登记"),
+    SAMPLE_WAGE("YG", "样衣工工资"),
     GENERAL("GN", "通用单据"),
 
     /** 货品规格条码，仅在首次生成对应组合时分配。 */

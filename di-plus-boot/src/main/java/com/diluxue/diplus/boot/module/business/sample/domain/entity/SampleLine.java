@@ -1,0 +1,94 @@
+package com.diluxue.diplus.boot.module.business.sample.domain.entity;
+
+import com.baomidou.mybatisplus.annotation.*;
+import com.diluxue.diplus.base.common.domain.BaseEntity;
+import com.diluxue.diplus.boot.module.system.design.*;
+import com.diluxue.diplus.base.module.support.audit.security.*;
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Map;
+import lombok.Data;
+import lombok.EqualsAndHashCode;
+
+/** 样衣管理 · 单据明细。仅业务服务使用，禁止作为未裁剪的响应对象。 */
+@Data
+@EqualsAndHashCode(callSuper = true)
+@TableName("sample_line")
+public class SampleLine extends BaseEntity implements DetailColumn {
+    /** 业务行稳定主键。 */
+    @TableId
+    public Long id;
+    /** 样衣单据主键。 */
+    public Long documentId;
+    /** 行位置。 */
+    @TableField(value = "biz_seq")
+    public Integer seq;
+    /** 面辅料。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public Long materialId;
+    /** 规格。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public String spec;
+    /** 数量。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public BigDecimal quantity;
+    /** 单价。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public BigDecimal price;
+    /** 颜色。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public String color;
+    /** 尺码。 */
+    @TableField(value = "biz_size", updateStrategy = FieldStrategy.ALWAYS)
+    public String size;
+    /** 员工。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public Long employeeId;
+    /** 样板节点。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public Long nodeId;
+    /** 开始日期。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public LocalDate startDate;
+    /** 结束日期。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public LocalDate endDate;
+    /** 部位。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public String part;
+    /** 问题。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public String issue;
+    /** 建议。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public String suggestion;
+    /** 进度（%）。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public BigDecimal progress;
+    /** 工时。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public BigDecimal hours;
+    /** 样品订单。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public Long sourceId;
+    /** 工作内容。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public String workName;
+    /** 明细备注。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public String lineRemark;
+    /** 行金额。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public BigDecimal lineAmount;
+    /** 乐观锁版本。 */
+    @Version
+    public Integer version;
+    /** 移除明细后保留原值。 */
+    @TableLogic
+    public Boolean deleted;
+    /** 仅传递经页面设计模块校验的扩展值。 */
+    @TableField(exist = false)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public Map<String, List<String>> rowExtensions;
+}

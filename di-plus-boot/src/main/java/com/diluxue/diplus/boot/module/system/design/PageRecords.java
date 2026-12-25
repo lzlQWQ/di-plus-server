@@ -58,7 +58,7 @@ public class PageRecords {
     }
 
     private boolean writable(PageModule m) {
-        return !m.projection() && granted(m.updatePermission()) && (m.supply()==null || fields.canView(m.source,"status"))
+        return !m.projection() && granted(m.updatePermission()) && (m.supply()==null && !"sample_document".equals(m.table) || fields.canView(m.source,"status"))
                 && (m.supply()==null || !m.supply().requiresTransfer() || granted(m.prefix+"transfer"));
     }
 
