@@ -35,6 +35,118 @@ class PageDesignTest {
         when(dao.choices(eq("ip"),anyBoolean())).thenReturn(List.of(new PageDesignDao.Choice("1","角色一","a")));
     }
 
+    @Test void companyValueRulesCoverMainFieldsExtensionsAndRowsWithoutBlockingLegacyData() {
+        var page=new PageDesignDao.Page(RESOURCE,3,"""
+            {"fields":[{"code":"ext_123","name":"批号","kind":"TEXT","anchor":"name","active":true,
+              "rule":{"kind":"TEXT","pattern":"[A-Z]{2}","message":"请输入两位大写字母"}},
+              {"code":"ext_234","name":"批次","kind":"NUMBER","anchor":"rows.colors","active":true,
+              "rule":{"kind":"NUMBER","min":"1","max":"99","scale":0}}],
+              "actions":[],"appearance":{"order":[],"hidden":[],"formHidden":[],"buttons":[],
+                "valueRules":{"remark":{"kind":"TEXT","max":"5"}}}}
+            """);
+        when(dao.current(RESOURCE)).thenReturn(page);
+        when(dao.pages()).thenReturn(List.of(page));
+        when(access.canView(RESOURCE,KEY)).thenReturn(true);
+        when(access.canEdit(RESOURCE,KEY)).thenReturn(true);
+        when(dao.cells(eq(RESOURCE),any(),any())).thenReturn(List.of(new PageDesignDao.Cell(3L,KEY,"old")));
+        assertFalse(service.save(RESOURCE,3L,Map.of(KEY,List.of("old")),false));
+        var error=assertThrows(BusinessException.class,()->service.save(RESOURCE,3L,Map.of(KEY,List.of("AB1")),false));
+        assertTrue(error.getMessage().contains("请输入两位大写字母"));
+        verify(dao,never()).clear(any(),any(),any());
+        assertTrue(service.save(RESOURCE,3L,Map.of(KEY,List.of("AB")),false));
+        var row=mock(DetailColumn.class);
+        when(access.canView(RESOURCE,"colors")).thenReturn(true);
+        when(access.canEdit(RESOURCE,"colors")).thenReturn(true);
+        when(access.canView(RESOURCE,"ext_234")).thenReturn(true);
+        when(access.canEdit(RESOURCE,"ext_234_new")).thenReturn(true);
+        when(row.getRowExtensions()).thenReturn(Map.of("ext_234",List.of("1.1")));
+        var added=java.util.Collections.singletonList((Long)null);
+        assertTrue(assertThrows(BusinessException.class,()->service.saveRows(RESOURCE,3L,"colors",
+                List.of(row),added,List.of(22L),true)).getMessage().contains("第 1 行"));
+        record Info(String remark) { public String getRemark() { return remark; } }
+        var legacy=new Info("123456");
+        service.validateRequired(RESOURCE,legacy,null);
+        when(access.canView(RESOURCE,"remark")).thenReturn(true);
+        when(access.canEdit(RESOURCE,"remark")).thenReturn(true);
+        var definition=mock(FieldAccess.Definition.class);
+        when(definition.fieldName()).thenReturn("备注");
+        when(access.definition(RESOURCE,"remark")).thenReturn(definition);
+        service.validateRequired(RESOURCE,legacy,legacy);
+        service.validateRequired(RESOURCE,new Info("12345"),legacy);
+        assertThrows(BusinessException.class,()->service.validateRequired(RESOURCE,legacy,null));
+        var limited=new PageDesignRights(true,true,false,true,true,true,true);
+        assertThrows(BusinessException.class,()->limited.verifyRemoval(new Field(KEY,"批号",Kind.TEXT,null,
+                "name",false,false,true,false,true,new FieldRule(Kind.TEXT,"2",null,null,null,null,true))));
+    }
+
+    @Test void valueRulesValidateConfigurationAndUseExactInclusiveBounds() {
+        var amount=new FieldRule(Kind.NUMBER,"-3","99999999999999999999.01",2,null,null,null);
+        amount.verify(Kind.NUMBER,"金额");
+        amount.validate(List.of("99999999999999999999.0100"),"金额");
+        amount.validate(List.of("-3"),"金额");
+        amount.validate(List.of(),"金额");
+        assertThrows(BusinessException.class,()->amount.validate(List.of("99999999999999999999.02"),"金额"));
+        assertThrows(BusinessException.class,()->amount.validate(List.of("0.001"),"金额"));
+        assertThrows(BusinessException.class,()->amount.verify(Kind.TEXT,"金额"));
+        var date=new FieldRule(Kind.DATE,"2024-02-29",null,null,null,null,true);
+        date.verify(Kind.DATE,"日期");
+        assertThrows(BusinessException.class,()->date.validate(List.of("2024-02-28"),"日期"));
+        var multi=new FieldRule(Kind.MULTI,"2","3",null,null,null,true);
+        multi.verify(Kind.MULTI,"标签");
+        assertThrows(BusinessException.class,()->multi.validate(List.of("a"),"标签"));
+        new FieldRule(Kind.TEXT,null,"1",null,null,null,true).validate(List.of("🧵"),"文本");
+        new FieldRule(Kind.TEXT,null,"1",null,null,null,false).validate(List.of("abcd"),"文本");
+        for (var bad:List.of(new FieldRule(Kind.TEXT,null,null,null,"(?=x)",null,false),
+                new FieldRule(Kind.DATE,"2025-02-29",null,null,null,null,true),
+                new FieldRule(Kind.NUMBER,"0","-1",null,null,null,true),
+                new FieldRule(Kind.NUMBER,"1.01","1.09",0,null,null,true),
+                new FieldRule(Kind.MULTI,null,"0",null,null,null,true),
+                new FieldRule(Kind.MULTI,null,null,2,null,null,true))) {
+            assertThrows(BusinessException.class,()->bad.verify(bad.kind(),"字段"));
+        }
+    }
+
+    @Test void publishRulesChecksPermissionsAndRoundTripsWithoutGrantingReadAccess() {
+        var user=mock(RequestUser.class);
+        when(user.getUserId()).thenReturn(17L);
+        RequestUtil.setRequestUser(user);
+        try {
+            when(dao.dictionaries()).thenReturn(List.of(new PageDesignDao.Choice("202","IP","ip")));
+            var definition=mock(FieldAccess.Definition.class);
+            when(definition.resourceCode()).thenReturn(RESOURCE);
+            when(definition.fieldName()).thenReturn("备注");
+            when(definition.fieldCode()).thenReturn("remark");
+            when(definition.editable()).thenReturn(true);
+            when(access.catalog()).thenReturn(List.of(definition));
+            var rule=new FieldRule(Kind.TEXT,null,null,null,"[A-Z]{2}-[0-9]{4}",null,true);
+            var appearance=new Appearance(List.of(),List.of(),List.of(),List.of(),List.of(),List.of(),
+                    Map.of(),Map.of(),Map.of("remark",rule));
+            var field=new Field(KEY,"IP",Kind.MULTI,"ip","name",true,true,true,false,true,
+                    new FieldRule(Kind.MULTI,"2",null,null,null,null,null));
+            var update=new Publication(1,List.of(field),List.of(),appearance);
+            grant("product:item:query","design:productItem:edit","design:productItem:publish","design:productItem:fields");
+            assertThrows(BusinessException.class,()->service.publish(RESOURCE,update));
+            grant("product:item:query","design:productItem:edit","design:productItem:publish","design:productItem:required");
+            var layout=org.mockito.ArgumentCaptor.forClass(String.class);
+            when(dao.publish(eq(RESOURCE),eq(1),layout.capture(),eq(17L))).thenReturn(1);
+            service.publish(RESOURCE,update);
+            var page=new PageDesignDao.Page(RESOURCE,2,layout.getValue());
+            when(dao.pages()).thenReturn(List.of(page));
+            when(dao.current(RESOURCE)).thenReturn(page);
+            grant("product:item:query");
+            assertTrue(service.schema(RESOURCE).appearance().valueRules().isEmpty());
+            when(access.canView(RESOURCE,"remark")).thenReturn(true);
+            when(access.canView(RESOURCE,KEY)).thenReturn(true);
+            when(access.canEdit(RESOURCE,KEY+"_new")).thenReturn(true);
+            assertEquals(rule,service.schema(RESOURCE).appearance().valueRules().get("remark"));
+            assertEquals(field.rule(),service.schema(RESOURCE).fields().getFirst().field().rule());
+            assertThrows(BusinessException.class,()->service.save(RESOURCE,2L,Map.of(KEY,List.of("1")),true));
+        } finally {
+            RequestUtil.setPermissionSource(null);
+            RequestUtil.setRequestUser(null);
+        }
+    }
+
     private void grant(String... points) {
         var permission = new UserPermission();
         permission.setPermissionList(List.of(points));

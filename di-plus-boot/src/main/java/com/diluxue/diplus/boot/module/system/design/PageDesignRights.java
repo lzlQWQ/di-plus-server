@@ -20,7 +20,7 @@ record PageDesignRights(boolean fields, boolean layout, boolean required, boolea
     }
 
     void verifyRemoval(Field field) {
-        require(remove && (field.detail() ? rows : fields) && (!field.required() || required));
+        require(remove && (field.detail() ? rows : fields) && (!field.required() && field.rule()==null || required));
     }
 
     /** 已有字段的键、分组、类型与字典由发布服务校验，明细与主表的相对次序互不影响。 */
@@ -32,7 +32,8 @@ record PageDesignRights(boolean fields, boolean layout, boolean required, boolea
         require(layout || old.order().equals(appearance.order()) && old.hidden().equals(appearance.hidden())
                 && old.formHidden().equals(appearance.formHidden()));
         require(required || old.requiredFields().equals(appearance.requiredFields())
-                && old.clientOnlyFields().equals(appearance.clientOnlyFields()));
+                && old.clientOnlyFields().equals(appearance.clientOnlyFields())
+                && old.valueRules().equals(appearance.valueRules()));
         Map<String, Field> byCode = new HashMap<>();
         Map<String, Integer> positions = new HashMap<>();
         for (var field : before.fields()) {
@@ -44,16 +45,17 @@ record PageDesignRights(boolean fields, boolean layout, boolean required, boolea
             boolean manage = field.detail() ? rows : fields;
             var previous = byCode.get(field.code());
             if (previous == null) {
-                require(manage && (required || !field.required() && field.serverValidate()));
+                require(manage && (required || !field.required() && field.serverValidate() && field.rule()==null));
                 require(field.detail() || layout || !field.inList());
                 continue;
             }
             require(manage || previous.name().equals(field.name()) && previous.active() == field.active()
                     && previous.searchable() == field.searchable());
-            // 不能通过停用字段绕过必填管理。启用已有必填项同样受控。
+            // 启停带必填或值校验的字段也须有规则管理权。
             require(required || previous.required() == field.required()
                     && Objects.equals(previous.serverValidate(), field.serverValidate())
-                    && (!previous.required() || previous.active() == field.active()));
+                    && Objects.equals(previous.rule(),field.rule())
+                    && (!previous.required() && previous.rule()==null || previous.active() == field.active()));
             int position = positions.get(field.code());
             boolean arrange = field.detail() ? rows : layout;
             require(arrange || previous.anchor().equals(field.anchor()) && previous.inList() == field.inList()

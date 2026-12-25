@@ -30,7 +30,12 @@ import static com.diluxue.diplus.boot.module.system.design.PageDesignDao.Choice;
 public class PageDesignService implements DictService.ReferenceGuard {
     public enum Kind { SINGLE, MULTI, TEXT, NUMBER, DATE }
     public record Field(String code, String name, Kind kind, String dictionary, String anchor,
-                        boolean searchable, boolean inList, boolean active, boolean required, Boolean serverValidate) {
+                        boolean searchable, boolean inList, boolean active, boolean required, Boolean serverValidate,
+                        FieldRule rule) {
+        public Field(String code, String name, Kind kind, String dictionary, String anchor,
+                     boolean searchable, boolean inList, boolean active, boolean required, Boolean serverValidate) {
+            this(code,name,kind,dictionary,anchor,searchable,inList,active,required,serverValidate,null);
+        }
         public Field {
             // 兼容历史发布配置，缺少校验开关时默认同步在服务端校验。
             serverValidate = !Boolean.FALSE.equals(serverValidate);
@@ -55,7 +60,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
     }
     public record Visible(Field field, boolean create, boolean edit, List<Choice> options) {}
     public record Schema(int revision, List<Visible> fields, List<String> buttons, Appearance appearance) {}
-    public record Candidate(String value, String label) {}
+    public record Candidate(String value, String label, Kind ruleKind) {}
     public record Designer(Publication page, List<Choice> dictionaries, Set<String> targets,
                            List<Map<String,Object>> events, List<Candidate> requiredCandidates, List<String> usedFields) {}
     public record Filter(String code, List<String> values, boolean partial, List<Filter> sameRow) {
@@ -93,12 +98,18 @@ public class PageDesignService implements DictService.ReferenceGuard {
     /** 当前仅支持末端 Webhook 节点。条件和后续节点须另行声明、校验和授权。 */
     public record Flow(String kind, String hook, String trigger) {}
     public record Appearance(List<String> order,List<String> hidden,List<String> formHidden,List<String> buttons,
-                             List<String> requiredFields, List<String> clientOnlyFields, Map<String,String> aliases, Map<String,Flow> flows) {
+                             List<String> requiredFields, List<String> clientOnlyFields, Map<String,String> aliases, Map<String,Flow> flows,
+                             Map<String,FieldRule> valueRules) {
+        public Appearance(List<String> order,List<String> hidden,List<String> formHidden,List<String> buttons,
+                          List<String> requiredFields,List<String> clientOnlyFields,Map<String,String> aliases,Map<String,Flow> flows) {
+            this(order,hidden,formHidden,buttons,requiredFields,clientOnlyFields,aliases,flows,Map.of());
+        }
         public Appearance(List<String> order,List<String> hidden,List<String> formHidden,List<String> buttons,
                           List<String> requiredFields,List<String> clientOnlyFields) {
             this(order,hidden,formHidden,buttons,requiredFields,clientOnlyFields,Map.of(),Map.of());
         }
         public Appearance {
+            valueRules = valueRules == null ? Map.of() : Map.copyOf(valueRules);
             aliases = aliases == null ? Map.of() : Map.copyOf(aliases);
             flows = flows == null ? Map.of() : Map.copyOf(flows);
             // 旧版布局无附加规则，不影响原先的业务必填约束。
@@ -106,18 +117,20 @@ public class PageDesignService implements DictService.ReferenceGuard {
             if (clientOnlyFields == null) clientOnlyFields = List.of();
         }
         Appearance withFlows(Map<String,Flow> bindings) {
-            return new Appearance(order,hidden,formHidden,buttons,requiredFields,clientOnlyFields,aliases,bindings);
+            return new Appearance(order,hidden,formHidden,buttons,requiredFields,clientOnlyFields,aliases,bindings,valueRules);
         }
-        Appearance runtime() {
-            if(flows.isEmpty())return this;
+        Appearance runtime(java.util.function.Predicate<String> visible) {
+            if(flows.isEmpty() && valueRules.isEmpty())return this;
             var result=new HashMap<String,Flow>();
             flows.forEach((name,flow)->result.put(name,new Flow(flow.kind(),"",flow.trigger())));
-            return withFlows(result);
+            var rules=new LinkedHashMap<String,FieldRule>();
+            valueRules.forEach((key,rule)->{ if(visible.test(key)) rules.put(key,rule); });
+            return new Appearance(order,hidden,formHidden,buttons,requiredFields,clientOnlyFields,aliases,result,rules);
         }
         Appearance without(Set<String> removed) {
             return new Appearance(order.stream().filter(k -> !removed.contains(k)).toList(),
                     hidden.stream().filter(k -> !removed.contains(k)).toList(),
-                    formHidden.stream().filter(k -> !removed.contains(k)).toList(), buttons, requiredFields, clientOnlyFields,aliases,flows);
+                    formHidden.stream().filter(k -> !removed.contains(k)).toList(), buttons, requiredFields, clientOnlyFields,aliases,flows,valueRules);
         }
         static Appearance safe(Appearance input) {
             if (input==null) return new Appearance(List.of(),List.of(),List.of(),List.of(),List.of(),List.of());
@@ -318,7 +331,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
         var keys = configurable(resource);
         return access.catalog().stream().filter(d -> resource.equals(d.resourceCode()) && d.editable()
                         && keys.contains(d.fieldCode()))
-                .map(d -> new Candidate(d.fieldCode(),d.fieldName().replaceFirst("\\s*ID$", ""))).toList();
+                .map(d -> new Candidate(d.fieldCode(),d.fieldName().replaceFirst("\\s*ID$", ""),FieldRule.mainKind(d.fieldCode()))).toList();
     }
 
     private List<Choice> dictionaries() {
@@ -341,7 +354,14 @@ public class PageDesignService implements DictService.ReferenceGuard {
             appearance=appearance.withFlows(before.appearance().flows());
         }
         check(Collections.disjoint(appearance.formHidden(),protectedFields(resource)), "不可隐藏系统必填字段或档案编码");
-        check(candidates(resource).stream().map(Candidate::value).toList().containsAll(appearance.requiredFields()),
+        var mainFields=candidates(resource);
+        var keys=mainFields.stream().map(Candidate::value).toList();
+        check(keys.containsAll(appearance.valueRules().keySet()),"主字段不支持附加校验");
+        for (var candidate:mainFields) {
+            var rule=appearance.valueRules().get(candidate.value());
+            if (rule!=null) rule.verify(candidate.ruleKind(),candidate.label());
+        }
+        check(keys.containsAll(appearance.requiredFields()),
                 "主字段不可设置必填，请重新打开页面设计");
         var available = dictionaries().stream().map(Choice::code).toList();
         Map<String,Field> previous = new HashMap<>();
@@ -365,8 +385,9 @@ public class PageDesignService implements DictService.ReferenceGuard {
             }
             check(!f.required() || !f.active() || !appearance.formHidden().contains(code),
                     "请先显示必填字段「"+f.name()+"」，或取消必填要求");
+            if (f.rule()!=null) f.rule().verify(f.kind(),f.name(),500);
             fields.add(new Field(code,f.name().strip(),f.kind(),f.dictionary(),f.anchor(),f.searchable(),f.inList(),f.active(),
-                    f.required(),f.serverValidate()));
+                    f.required(),f.serverValidate(),f.rule()));
         }
         // 旧客户端漏传、分组编辑漏拼字段均不能触发删除。
         check(previous.keySet().equals(input.removed()), "请明确选择需要删除的字段，或刷新后重试");
@@ -460,7 +481,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
         return new Schema(page.revision(),result,allowed(resource,"webhook") && allowed(resource,"query")
                 // 目标下线后不再展示无法执行的按钮，配置仍保留在设计端，旧页面调用时还会再次检查。
                 ? page.actions().stream().filter(a -> "manual".equals(a.trigger()) && notifications.targets().contains(a.target()))
-                    .map(Action::label).toList() : List.of(),page.appearance().runtime());
+                    .map(Action::label).toList() : List.of(),page.appearance().runtime(key->access.canView(resource,key)));
     }
 
     private boolean visible(String resource, Field field) {
@@ -501,13 +522,23 @@ public class PageDesignService implements DictService.ReferenceGuard {
     public void validateRequired(String resource, Object row, Object old) {
         // 与当前业务写事务共用设计行的共享锁，防止校验期间切换配置。
         var appearance = decode(dao.current(resource)).appearance();
-        if (appearance.requiredFields().isEmpty()) return;
-        // 五类单据的静态字段新增权在独立资源，档案沿用原字段写权。
+        if (appearance.requiredFields().isEmpty() && appearance.valueRules().isEmpty()) return;
+        // 单据的静态字段新增权在独立资源，档案沿用原字段写权。
         String editable = old == null && !PageModule.valueOf(resource).original() ? resource + "Create" : resource;
         // 属性名只从固定白名单取值，不能通过页面配置读取嵌套字段。
         var allowed = configurable(resource);
         var current = new BeanWrapperImpl(row);
         var previous = old == null ? null : new BeanWrapperImpl(old);
+        for (var entry : appearance.valueRules().entrySet()) {
+            String key=entry.getKey();
+            if (!allowed.contains(key) || !entry.getValue().serverValidate() ||
+                    !access.canView(resource,key) || !access.canEdit(editable,key)) continue;
+            var value=current.getPropertyValue(key);
+            if (blank(value)) continue;
+            var prior=previous==null ? null : previous.getPropertyValue(key);
+            if (Objects.equals(value,prior) || value instanceof BigDecimal n && prior instanceof BigDecimal p && n.compareTo(p)==0) continue;
+            entry.getValue().validate(List.of(value.toString()),"「"+access.definition(resource,key).fieldName()+"」");
+        }
         for (String key : appearance.requiredFields()) {
             if (!allowed.contains(key) || appearance.clientOnlyFields().contains(key)
                     || !access.canView(resource,key) || !access.canEdit(editable,key)) continue;
@@ -549,6 +580,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
             var values = normalize(f,entry.getValue(),false);
             if (values.equals(old.getOrDefault(f.code(),List.of()))) continue;
             check(!f.enforced() || !values.isEmpty(),"请填写必填字段「"+f.name()+"」");
+            if (f.rule()!=null) f.rule().validate(values,"「"+f.name()+"」");
             dao.clear(resource,record,f.code());
             for (int i=0; i<values.size(); i++) {
                 dao.store(ids.nextLongId(),resource,record,f.code(),i,values.get(i),RequestUtil.getRequestUserId());
@@ -616,6 +648,8 @@ public class PageDesignService implements DictService.ReferenceGuard {
                 Field f = columns.get(entry.getKey());
                 require(f!=null && visible(resource,f) && access.canEdit(resource,f.code()+(create ? "_new" : "")));
                 var normalized = normalize(f,entry.getValue(),false);
+                if(f.rule()!=null && !normalized.equals(values.get(f.code())))
+                    f.rule().validate(normalized,"第 "+(i+1)+" 行「"+f.title(resource)+"」");
                 if (normalized.isEmpty()) {
                     check(!f.enforced() || !values.containsKey(f.code()),"第 "+(i+1)+" 行不能清空「"+f.title(resource)+"」");
                     values.remove(f.code());
