@@ -57,7 +57,7 @@ import java.util.List;
                 "updateTime"
         }
 )
-public class ProcessOperationQueryDTO extends PageParam {
+public class ProcessOperationQueryDTO extends com.diluxue.diplus.boot.module.system.design.ExtensionQuery {
 
     /** 所属工序分类 ID 筛选。 */
     @Schema(description = "所属工序分类 ID")

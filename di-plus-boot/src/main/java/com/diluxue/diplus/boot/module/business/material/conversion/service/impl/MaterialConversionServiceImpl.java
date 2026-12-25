@@ -71,7 +71,7 @@ public class MaterialConversionServiceImpl extends ServiceImpl<MaterialConversio
         // 当前业务不支持自定义排序。
         query.setSortItemList(null);
         // 由统一工具构造分页，并对列表与总数应用同一范围。
-        Page<MaterialConversionEntity> page = super.page(PageUtil.convert2PageQuery(query), query.toWrapper());
+        Page<MaterialConversionEntity> page = super.page(PageUtil.convert2PageQuery(query), pageFields.restrict(query.toWrapper(), "materialConversion", query.getExtensionFilter()));
         // 转为受字段权限保护的视图。
         return PageUtil.convert2PageResult(page, views(page.getRecords(), false));
     }
@@ -183,7 +183,10 @@ public class MaterialConversionServiceImpl extends ServiceImpl<MaterialConversio
         update.set(!Objects.equals(old.getProcessQty() == null ? null : old.getProcessQty().stripTrailingZeros(), row.getProcessQty() == null ? null : row.getProcessQty().stripTrailingZeros()), MaterialConversionEntity::getProcessQty, row.getProcessQty());
         // 备注按合并结果比较。
         update.set(!Objects.equals(old.getRemark(), row.getRemark()), MaterialConversionEntity::getRemark, row.getRemark());
-        if (StringUtils.isBlank(update.getSqlSet())) return;
+        // 共享本次锁定的主记录与版本，扩展值变化也须推进主版本。
+        boolean extensionsChanged = input.getExtensions() != null
+                && pageFields.save("materialConversion", input.getId(), input.getExtensions(), false);
+        if (!extensionsChanged && StringUtils.isBlank(update.getSqlSet())) return;
         persist(old, patch, update);
     }
 

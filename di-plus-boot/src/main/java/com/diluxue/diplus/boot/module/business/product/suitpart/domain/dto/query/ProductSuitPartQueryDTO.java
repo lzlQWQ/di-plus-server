@@ -34,7 +34,7 @@ import lombok.EqualsAndHashCode;
                 "updateTime"
         }
 )
-public class ProductSuitPartQueryDTO extends PageParam {
+public class ProductSuitPartQueryDTO extends com.diluxue.diplus.boot.module.system.design.ExtensionQuery {
 
     /** 综合模糊关键词（匹配编码、名称、英文名称）。 */
     @Schema(description = "关键词")

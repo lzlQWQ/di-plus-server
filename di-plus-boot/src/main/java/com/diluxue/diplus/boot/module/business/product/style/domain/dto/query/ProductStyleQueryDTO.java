@@ -23,7 +23,7 @@ import org.apache.commons.lang3.StringUtils;
 @Data
 @EqualsAndHashCode(callSuper = true)
 @PageParam.Headers(resource = "productStyle", value = {"id:", "name", "workMinutes", "remark", "createByName:createBy", "createTime", "updateByName:updateBy", "updateTime"})
-public class ProductStyleQueryDTO extends PageParam {
+public class ProductStyleQueryDTO extends com.diluxue.diplus.boot.module.system.design.ExtensionQuery {
 
     /** 档案资料模糊查询词。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)

@@ -35,7 +35,7 @@ import lombok.EqualsAndHashCode;
                 "updateTime"
         }
 )
-public class ProductCraftQueryDTO extends PageParam {
+public class ProductCraftQueryDTO extends com.diluxue.diplus.boot.module.system.design.ExtensionQuery {
 
     /** 所属工艺说明分类 ID（查询时展开含全部子孙分类）。 */
     @Schema(description = "所属工艺说明分类 ID")

@@ -410,7 +410,10 @@ public class ProductSizePartCategoryServiceImpl extends ServiceImpl<ProductSizeP
         wrapper.set(!Objects.equals(current.getSortOrder(), nextSortOrder), ProductSizePartCategoryEntity::getSortOrder, nextSortOrder);
         wrapper.set(!Objects.equals(current.getRemark(), nextRemark), ProductSizePartCategoryEntity::getRemark, nextRemark);
 
-        if (StringUtils.isBlank(wrapper.getSqlSet())) {
+        // 共享本次锁定的主记录与版本，扩展值变化也须推进主版本。
+        boolean extensionsChanged = input.getExtensions() != null
+                && pageFields.save("productSizePartCategory", input.getId(), input.getExtensions(), false);
+        if (!extensionsChanged && StringUtils.isBlank(wrapper.getSqlSet())) {
             return;
         }
 

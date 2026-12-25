@@ -88,7 +88,7 @@ public class ProductColorCategoryServiceImpl extends ServiceImpl<ProductColorCat
         // 当前业务不支持自定义排序。
         query.setSortItemList(null);
         // 由统一工具构造分页，并对列表与总数应用同一范围。
-        Page<ProductColorCategoryEntity> page = super.page(PageUtil.convert2PageQuery(query), scopes.query(query.toWrapper(), DataScopeTypeEnum.PRODUCT_COLOR_CATEGORY, ProductColorCategoryEntity::getDepartmentId));
+        Page<ProductColorCategoryEntity> page = super.page(PageUtil.convert2PageQuery(query), scopes.query(pageFields.restrict(query.toWrapper(), "productColorCategory", query.getExtensionFilter()), DataScopeTypeEnum.PRODUCT_COLOR_CATEGORY, ProductColorCategoryEntity::getDepartmentId));
         // 转为受字段权限保护的视图。
         return PageUtil.convert2PageResult(page, views(page.getRecords(), false));
     }
@@ -109,7 +109,7 @@ public class ProductColorCategoryServiceImpl extends ServiceImpl<ProductColorCat
         // 不能通过筛选条件猜测范围外档案的归属。
         checkFilter(query.getParentId());
         // 完整列表用于树形导航或多行选取，不允许越过当前范围。
-        return views(super.list(scopes.query(query.toWrapper(), DataScopeTypeEnum.PRODUCT_COLOR_CATEGORY, ProductColorCategoryEntity::getDepartmentId)), false);
+        return views(super.list(scopes.query(pageFields.restrict(query.toWrapper(), "productColorCategory", query.getExtensionFilter()), DataScopeTypeEnum.PRODUCT_COLOR_CATEGORY, ProductColorCategoryEntity::getDepartmentId)), false);
     }
 
     /**
@@ -378,7 +378,6 @@ public class ProductColorCategoryServiceImpl extends ServiceImpl<ProductColorCat
             changeDeletion(previous, false, scope);
             // 恢复已递增版本，必须重新锁读最新值。
             applyChanges(super.baseMapper.lockTarget(previous.getId(), scope), patch, scope);
-            if (input.getExtensions()!=null) pageFields.save("productColorCategory",previous.getId(),input.getExtensions(),false);
             return previous.getId().toString();
         }
         // 等待唯一键及关系校验完成后，再复核当前操作者。
@@ -464,7 +463,10 @@ public class ProductColorCategoryServiceImpl extends ServiceImpl<ProductColorCat
         // 排序号仅在实际变化时写入。
         update.set(!Objects.equals(current.getSortOrder(), next.getSortOrder()), ProductColorCategoryEntity::getSortOrder, next.getSortOrder());
         // 纯空白或相同值不改版本和更新时间。
-        if (StringUtils.isBlank(update.getSqlSet())) {
+        // 共享本次锁定的主记录与版本，扩展值变化也须推进主版本。
+        boolean extensionsChanged = input.getExtensions() != null
+                && pageFields.save("productColorCategory", current.getId(), input.getExtensions(), false);
+        if (!extensionsChanged && StringUtils.isBlank(update.getSqlSet())) {
             return;
         }
         try {

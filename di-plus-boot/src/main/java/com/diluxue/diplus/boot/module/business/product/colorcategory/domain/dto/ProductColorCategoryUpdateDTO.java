@@ -26,6 +26,11 @@ import lombok.Data;
 @Data
 @FieldResource(value = "productColorCategory", purpose = FieldResource.Purpose.UPDATE)
 public class ProductColorCategoryUpdateDTO {
+    /** 动态字段仅凭独立修改权增量保存。忽略未提交项，空数组表示显式清空。 */
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private java.util.Map<String, java.util.List<String>> extensions;
+
 
     /** 主键 ID。 */
     @Schema(description = "主键 ID")

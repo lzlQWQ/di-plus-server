@@ -91,6 +91,10 @@
         LEFT JOIN product_category c ON c.id = p.category_id AND c.deleted = 0
         LEFT JOIN product_item_route_header h ON h.item_id = p.id
         WHERE p.deleted = 0
+        <include refid="com.diluxue.diplus.boot.module.system.design.PageRecordDao.businessFilters">
+            <property name="pk" value="p.id"/>
+            <property name="resource" value="productItemRoute"/>
+        </include>
           AND p.owner_set_id IS NULL
           <include refid="productItemScope"/>
         <if test="query != null">

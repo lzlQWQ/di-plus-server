@@ -25,7 +25,7 @@ import org.apache.commons.lang3.StringUtils;
 @Data
 @EqualsAndHashCode(callSuper = true)
 @PageParam.Headers(resource = "productColorCategory", value = {"id:", "code", "name", "categoryType", "nameEn", "nameTw", "nameVi", "nameJa", "threadFlag", "sortOrder", "createByName:createBy", "createTime", "updateByName:updateBy", "updateTime"})
-public class ProductColorCategoryQueryDTO extends PageParam {
+public class ProductColorCategoryQueryDTO extends com.diluxue.diplus.boot.module.system.design.ExtensionQuery {
 
     /** 档案资料模糊查询词。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)

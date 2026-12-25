@@ -641,6 +641,7 @@ class ProcessOutsourceServiceTest {
         Configuration config = new Configuration();
         String resource = "mapper/business/process/ProcessOutsourceDao.xml";
         try (InputStream inputStream = Resources.getResourceAsStream(resource)) {
+            com.diluxue.diplus.boot.module.business.ExtensionSqlFixture.register(config);
             XMLMapperBuilder builder = new XMLMapperBuilder(inputStream, config, resource, config.getSqlFragments());
             builder.parse();
         }

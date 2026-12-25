@@ -120,6 +120,7 @@ public class ProductSuitPartServiceImpl extends ServiceImpl<ProductSuitPartDao, 
         log.info("{} - 分页查询套装部位, pageNum: {}", BIZ_NAME, safeQuery.getPageNum());
         // 构造 MyBatis-Plus 分页对象并执行带表头过滤排序的分页 SQL
         Page<?> page = PageUtil.convert2PageQuery(safeQuery);
+        safeQuery.prepareFilters(pageFields, "productSuitPart", query==null ? null : query.getExtensionFilter());
         List<ProductSuitPartVO> rows = super.baseMapper.queryPage(page, safeQuery);
         // 批量解析审计人姓名，列表视图不透出审计人员 ID
         userService.fillAuditNames(rows, ProductArchiveEnums.RESOURCE_SUIT_PART, false);
@@ -276,7 +277,10 @@ public class ProductSuitPartServiceImpl extends ServiceImpl<ProductSuitPartDao, 
         wrapper.set(!Objects.equals(current.getRemark(), nextRemark), ProductSuitPartEntity::getRemark, nextRemark);
 
         // 无任何实际变化时直接返回，不刷新版本号和更新时间
-        if (StringUtils.isBlank(wrapper.getSqlSet())) {
+        // 共享本次锁定的主记录与版本，扩展值变化也须推进主版本。
+        boolean extensionsChanged = input.getExtensions() != null
+                && pageFields.save("productSuitPart", input.getId(), input.getExtensions(), false);
+        if (!extensionsChanged && StringUtils.isBlank(wrapper.getSqlSet())) {
             return;
         }
 

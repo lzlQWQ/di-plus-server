@@ -392,7 +392,10 @@ public class ProcessCategoryServiceImpl extends ServiceImpl<ProcessCategoryDao, 
             wrapper.set(ProcessCategoryEntity::getRemark, nextRemark);
             changed = true;
         }
-        if (!changed) {
+        // 共享本次锁定的主记录与版本，扩展值变化也须推进主版本。
+        boolean extensionsChanged = input.getExtensions() != null
+                && pageFields.save("processCategory", input.getId(), input.getExtensions(), false);
+        if (!changed && !extensionsChanged) {
             return;
         }
 

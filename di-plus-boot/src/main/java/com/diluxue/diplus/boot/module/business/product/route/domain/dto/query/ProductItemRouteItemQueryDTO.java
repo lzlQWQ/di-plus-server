@@ -28,7 +28,7 @@ import lombok.EqualsAndHashCode;
                 "setFlag"
         }
 )
-public class ProductItemRouteItemQueryDTO extends PageParam {
+public class ProductItemRouteItemQueryDTO extends com.diluxue.diplus.boot.module.system.design.ExtensionQuery {
 
     /** 款号编码模糊筛选。 */
     @Schema(description = "款号编码")

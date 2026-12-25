@@ -50,7 +50,7 @@ import lombok.EqualsAndHashCode;
                 "updateTime"
         }
 )
-public class ProcessOutsourceQueryDTO extends PageParam {
+public class ProcessOutsourceQueryDTO extends com.diluxue.diplus.boot.module.system.design.ExtensionQuery {
 
     /**
      * 加工类型筛选（2 裁片加工、4 外发加工、6 面料加工）。

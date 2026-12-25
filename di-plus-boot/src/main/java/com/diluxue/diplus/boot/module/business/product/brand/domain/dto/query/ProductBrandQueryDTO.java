@@ -24,7 +24,7 @@ import org.apache.commons.lang3.StringUtils;
 @Data
 @EqualsAndHashCode(callSuper = true)
 @PageParam.Headers(resource = "productBrand", value = {"id:", "code", "name", "sortOrder", "nameEn", "nameTw", "nameVi", "nameJa", "tianxinCode", "grossMarginRate", "remark", "disabledFlag", "createByName:createBy", "createTime", "updateByName:updateBy", "updateTime"})
-public class ProductBrandQueryDTO extends PageParam {
+public class ProductBrandQueryDTO extends com.diluxue.diplus.boot.module.system.design.ExtensionQuery {
 
     /** 档案资料模糊查询词。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)

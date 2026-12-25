@@ -82,7 +82,7 @@ public class ProductSizeGroupServiceImpl extends ServiceImpl<ProductSizeGroupDao
         // 当前业务不支持自定义排序。
         query.setSortItemList(null);
         // 由统一工具构造分页，并对列表与总数应用同一范围。
-        Page<ProductSizeGroupEntity> page = super.page(PageUtil.convert2PageQuery(query), scopes.query(query.toWrapper(), DataScopeTypeEnum.PRODUCT_SIZE_GROUP, ProductSizeGroupEntity::getDepartmentId));
+        Page<ProductSizeGroupEntity> page = super.page(PageUtil.convert2PageQuery(query), scopes.query(pageFields.restrict(query.toWrapper(), "productSizeGroup", query.getExtensionFilter()), DataScopeTypeEnum.PRODUCT_SIZE_GROUP, ProductSizeGroupEntity::getDepartmentId));
         // 转为受字段权限保护的视图。
         return PageUtil.convert2PageResult(page, views(page.getRecords(), false));
     }
@@ -101,7 +101,7 @@ public class ProductSizeGroupServiceImpl extends ServiceImpl<ProductSizeGroupDao
         // 只记录调用者，避免记录业务搜索词。
         log.info("尺码组 - 条件列表, userId: {}", RequestUtil.getRequestUserId());
         // 完整列表用于树形导航或多行选取，不允许越过当前范围。
-        return views(super.list(scopes.query(query.toWrapper(), DataScopeTypeEnum.PRODUCT_SIZE_GROUP, ProductSizeGroupEntity::getDepartmentId)), false);
+        return views(super.list(scopes.query(pageFields.restrict(query.toWrapper(), "productSizeGroup", query.getExtensionFilter()), DataScopeTypeEnum.PRODUCT_SIZE_GROUP, ProductSizeGroupEntity::getDepartmentId)), false);
     }
 
     /**
@@ -319,7 +319,6 @@ public class ProductSizeGroupServiceImpl extends ServiceImpl<ProductSizeGroupDao
             changeDeletion(previous, false, scope);
             // 恢复已递增版本，必须重新锁读最新值。
             applyChanges(super.baseMapper.lockTarget(previous.getId(), scope), patch);
-            if (input.getExtensions()!=null) pageFields.save("productSizeGroup",previous.getId(),input.getExtensions(),false);
             return previous.getId().toString();
         }
         // 等待唯一键及关系校验完成后，再复核当前操作者。
@@ -385,7 +384,10 @@ public class ProductSizeGroupServiceImpl extends ServiceImpl<ProductSizeGroupDao
         // 排序号仅在实际变化时写入。
         update.set(!Objects.equals(current.getSortOrder(), next.getSortOrder()), ProductSizeGroupEntity::getSortOrder, next.getSortOrder());
         // 纯空白或相同值不改版本和更新时间。
-        if (StringUtils.isBlank(update.getSqlSet())) {
+        // 共享本次锁定的主记录与版本，扩展值变化也须推进主版本。
+        boolean extensionsChanged = input.getExtensions() != null
+                && pageFields.save("productSizeGroup", current.getId(), input.getExtensions(), false);
+        if (!extensionsChanged && StringUtils.isBlank(update.getSqlSet())) {
             return;
         }
         try {

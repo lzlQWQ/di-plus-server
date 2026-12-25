@@ -134,6 +134,7 @@ public class ProcessGroupServiceImpl extends ServiceImpl<ProcessGroupDao, Proces
         log.info("{} - 分页查询工序组, pageNum: {}", BIZ_NAME, safeQuery.getPageNum());
         // 转换 MyBatis-Plus 分页参数并执行带表头过滤排序的分页 SQL
         Page<?> page = PageUtil.convert2PageQuery(safeQuery);
+        safeQuery.prepareFilters(pageFields, "processGroup", query==null ? null : query.getExtensionFilter());
         List<ProcessGroupVO> rows = super.baseMapper.queryPage(page, safeQuery);
         // 批量解析创建人/更新人姓名并在列表视图清除审计人员主键
         userService.fillAuditNames(rows, ProcessEnums.RESOURCE_PROCESS_GROUP, false);
@@ -313,7 +314,10 @@ public class ProcessGroupServiceImpl extends ServiceImpl<ProcessGroupDao, Proces
         wrapper.set(!Objects.equals(current.getRemark(), nextRemark), ProcessGroupEntity::getRemark, nextRemark);
 
         // 无任何实际变更时直接返回，不刷新版本号和更新时间
-        if (StringUtils.isBlank(wrapper.getSqlSet())) {
+        // 共享本次锁定的主记录与版本，扩展值变化也须推进主版本。
+        boolean extensionsChanged = input.getExtensions() != null
+                && pageFields.save("processGroup", input.getId(), input.getExtensions(), false);
+        if (!extensionsChanged && StringUtils.isBlank(wrapper.getSqlSet())) {
             return;
         }
 

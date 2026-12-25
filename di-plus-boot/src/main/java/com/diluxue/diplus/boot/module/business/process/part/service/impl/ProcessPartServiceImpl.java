@@ -332,7 +332,10 @@ public class ProcessPartServiceImpl extends ServiceImpl<ProcessPartDao, ProcessP
         wrapper.set(!Objects.equals(current.getSortOrder(), nextSort), ProcessPartEntity::getSortOrder, nextSort);
         setTextDiff(wrapper, current.getRemark(), merged.getRemark(), ProcessPartEntity::getRemark);
 
-        if (StringUtils.isBlank(wrapper.getSqlSet())) {
+        // 共享本次锁定的主记录与版本，扩展值变化也须推进主版本。
+        boolean extensionsChanged = input.getExtensions() != null
+                && pageFields.save("processPart", input.getId(), input.getExtensions(), false);
+        if (!extensionsChanged && StringUtils.isBlank(wrapper.getSqlSet())) {
             return;
         }
         ProcessPartEntity patch = new ProcessPartEntity();

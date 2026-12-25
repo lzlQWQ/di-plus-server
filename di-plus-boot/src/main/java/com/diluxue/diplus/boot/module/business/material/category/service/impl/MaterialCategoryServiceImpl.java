@@ -76,7 +76,7 @@ public class MaterialCategoryServiceImpl extends ServiceImpl<MaterialCategoryDao
         // 当前业务不支持自定义排序。
         query.setSortItemList(null);
         // 由统一工具构造分页，并对列表与总数应用同一范围。
-        Page<MaterialCategoryEntity> page = super.page(PageUtil.convert2PageQuery(query), query.toWrapper());
+        Page<MaterialCategoryEntity> page = super.page(PageUtil.convert2PageQuery(query), pageFields.restrict(query.toWrapper(), "materialCategory", query.getExtensionFilter()));
         // 转为受字段权限保护的视图。
         return PageUtil.convert2PageResult(page, views(page.getRecords(), false));
     }
@@ -95,7 +95,7 @@ public class MaterialCategoryServiceImpl extends ServiceImpl<MaterialCategoryDao
         // 只记录调用者，避免记录业务搜索词。
         log.info("物料分类 - 条件列表, userId: {}", RequestUtil.getRequestUserId());
         // 完整列表用于树形导航或多行选取，不允许越过当前范围。
-        return views(super.list(query.toWrapper()), false);
+        return views(super.list(pageFields.restrict(query.toWrapper(), "materialCategory", query.getExtensionFilter())), false);
     }
 
     /**
@@ -239,7 +239,10 @@ public class MaterialCategoryServiceImpl extends ServiceImpl<MaterialCategoryDao
         update.set(!Objects.equals(old.getShelfLife(), row.getShelfLife()), MaterialCategoryEntity::getShelfLife, row.getShelfLife());
         // 备注按合并结果比较。
         update.set(!Objects.equals(old.getRemark(), row.getRemark()), MaterialCategoryEntity::getRemark, row.getRemark());
-        if (StringUtils.isBlank(update.getSqlSet())) return;
+        // 共享本次锁定的主记录与版本，扩展值变化也须推进主版本。
+        boolean extensionsChanged = input.getExtensions() != null
+                && pageFields.save("materialCategory", input.getId(), input.getExtensions(), false);
+        if (!extensionsChanged && StringUtils.isBlank(update.getSqlSet())) return;
         persist(old, patch, update);
     }
 

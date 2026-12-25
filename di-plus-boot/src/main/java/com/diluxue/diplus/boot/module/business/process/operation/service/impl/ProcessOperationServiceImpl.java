@@ -159,6 +159,7 @@ public class ProcessOperationServiceImpl extends ServiceImpl<ProcessOperationDao
         log.info("{} - 分页查询工序档案, pageNum: {}", BIZ_NAME, safeQuery.getPageNum());
         List<Long> categoryIds = resolveCategoryFilterIds(safeQuery.getCategoryId(), safeQuery.getIncludeChildren());
         Page<?> page = PageUtil.convert2PageQuery(safeQuery);
+        safeQuery.prepareFilters(pageFields, "processOperation", query==null ? null : query.getExtensionFilter());
         List<ProcessOperationVO> rows = super.baseMapper.queryPage(page, safeQuery, categoryIds);
         enrichViews(rows, false);
         return PageUtil.convert2PageResult(page, rows);
@@ -451,7 +452,10 @@ public class ProcessOperationServiceImpl extends ServiceImpl<ProcessOperationDao
         setTextDiff(wrapper, current.getRemark(), merged.getRemark(), ProcessOperationEntity::getRemark);
 
         boolean mainChanged = StringUtils.isNotBlank(wrapper.getSqlSet());
-        if (!mainChanged && !partsChanged) {
+        // 共享本次锁定的主记录与版本，扩展值变化也须推进主版本。
+        boolean extensionsChanged = input.getExtensions() != null
+                && pageFields.save("processOperation", input.getId(), input.getExtensions(), false);
+        if (!mainChanged && !partsChanged && !extensionsChanged) {
             return;
         }
 

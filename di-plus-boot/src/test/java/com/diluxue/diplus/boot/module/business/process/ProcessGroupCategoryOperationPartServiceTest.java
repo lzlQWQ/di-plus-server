@@ -1094,6 +1094,7 @@ class ProcessGroupCategoryOperationPartServiceTest {
         Configuration configuration = new Configuration();
         try (InputStream inputStream = Resources.getResourceAsStream(resource)) {
             assertNotNull(inputStream, "未找到 XML 资源：" + resource);
+            com.diluxue.diplus.boot.module.business.ExtensionSqlFixture.register(configuration);
             XMLMapperBuilder builder = new XMLMapperBuilder(inputStream, configuration, resource, configuration.getSqlFragments());
             builder.parse();
         }

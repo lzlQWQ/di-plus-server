@@ -72,7 +72,7 @@ public class ProductStandardServiceImpl extends ServiceImpl<ProductStandardDao, 
         // 当前业务不支持自定义排序。
         query.setSortItemList(null);
         // 由统一工具构造分页，并对列表与总数应用同一范围。
-        Page<ProductStandardEntity> page = super.page(PageUtil.convert2PageQuery(query), query.toWrapper());
+        Page<ProductStandardEntity> page = super.page(PageUtil.convert2PageQuery(query), pageFields.restrict(query.toWrapper(), "productStandard", query.getExtensionFilter()));
         // 转为受字段权限保护的视图。
         return PageUtil.convert2PageResult(page, views(page.getRecords(), false));
     }
@@ -194,7 +194,10 @@ public class ProductStandardServiceImpl extends ServiceImpl<ProductStandardDao, 
         update.set(!Objects.equals(old.getName(), row.getName()), ProductStandardEntity::getName, row.getName());
         update.set(!Objects.equals(old.getStandard(), row.getStandard()), ProductStandardEntity::getStandard, row.getStandard());
         update.set(!Objects.equals(old.getSafe(), row.getSafe()), ProductStandardEntity::getSafe, row.getSafe());
-        if (StringUtils.isBlank(update.getSqlSet())) return;
+        // 共享本次锁定的主记录与版本，扩展值变化也须推进主版本。
+        boolean extensionsChanged = input.getExtensions() != null
+                && pageFields.save("productStandard", input.getId(), input.getExtensions(), false);
+        if (!extensionsChanged && StringUtils.isBlank(update.getSqlSet())) return;
         persist(old, patch, update);
     }
 
@@ -283,7 +286,7 @@ public class ProductStandardServiceImpl extends ServiceImpl<ProductStandardDao, 
     /** 复用列表筛选和来源权限，最终列在 ExcelUtil 写流前再次裁剪。 */
     @Override
     public List<ProductStandardExcelVO> exportRows(ProductStandardQueryDTO query) {
-        var rows = views(super.list(query.toWrapper()), false);
+        var rows = views(super.list(pageFields.restrict(query.toWrapper(), "productStandard", query.getExtensionFilter())), false);
         return rows.stream().map(v -> {
             var row = new ProductStandardExcelVO();
             row.setName(v.getName());

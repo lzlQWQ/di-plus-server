@@ -308,7 +308,10 @@ public class ProductCraftCategoryServiceImpl extends ServiceImpl<ProductCraftCat
         wrapper.set(!Objects.equals(current.getSortOrder(), nextSortOrder), ProductCraftCategoryEntity::getSortOrder, nextSortOrder);
         wrapper.set(!Objects.equals(current.getRemark(), nextRemark), ProductCraftCategoryEntity::getRemark, nextRemark);
 
-        if (StringUtils.isBlank(wrapper.getSqlSet())) {
+        // 共享本次锁定的主记录与版本，扩展值变化也须推进主版本。
+        boolean extensionsChanged = input.getExtensions() != null
+                && pageFields.save("productCraftCategory", input.getId(), input.getExtensions(), false);
+        if (!extensionsChanged && StringUtils.isBlank(wrapper.getSqlSet())) {
             return;
         }
 

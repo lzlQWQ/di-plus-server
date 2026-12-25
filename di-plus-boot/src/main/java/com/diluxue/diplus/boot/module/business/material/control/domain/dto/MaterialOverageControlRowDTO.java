@@ -29,7 +29,7 @@ import java.util.Set;
  */
 @Data
 public class MaterialOverageControlRowDTO {
-    /** 随本次创建在相同事务内按动态字段新增权逐项校验。 */
+    /** 随行保存，按新增或编辑动作逐项校验动态字段权限。 */
     @com.diluxue.diplus.base.common.permission.FieldProperty(kind = com.diluxue.diplus.base.common.permission.FieldProperty.Kind.PLAIN)
     @com.diluxue.diplus.base.module.support.audit.security.AuditField(policy = com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy.IGNORE)
     private java.util.Map<String,java.util.List<String>> extensions;

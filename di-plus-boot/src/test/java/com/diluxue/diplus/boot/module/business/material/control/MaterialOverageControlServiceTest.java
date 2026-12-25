@@ -280,6 +280,25 @@ class MaterialOverageControlServiceTest {
         verify(controlDao, times(1)).update(any(MaterialOverageControlEntity.class), any());
     }
 
+    /** 编辑行仅修改动态字段也必须使用原规则主键和版本，不能被静态差异检查吞掉。 */
+    @Test
+    void extensionOnlyBatchRowUsesExistingRecordAndAdvancesVersion() throws Exception {
+        bindAdmin();
+        var old = existingEntity(5001L, 0, 2, 0L, 1, 0L, 0L, 1,
+                1, null, BigDecimal.ZERO, new BigDecimal("10"), new BigDecimal("100"));
+        when(controlDao.selectByIdsForUpdate(List.of(5001L))).thenReturn(List.of(old));
+        var dto = objectMapper.readValue("""
+                {"billType":2,"mateType":1,"providerId":"0",
+                 "rows":[{"id":"5001","version":0,"extensions":{"ext_1":["春季"]}}]}
+                """, MaterialOverageControlBatchSaveDTO.class);
+        var design = mock(PageDesignService.class);
+        ReflectionTestUtils.setField(service, "pageFields", design);
+        when(design.save("materialControl", 5001L, java.util.Map.of("ext_1", List.of("春季")), false)).thenReturn(true);
+        service.saveBatch(dto);
+        verify(design).save("materialControl", 5001L, java.util.Map.of("ext_1", List.of("春季")), false);
+        verify(controlDao).update(any(MaterialOverageControlEntity.class), any());
+    }
+
     /** 场景 4：同维度区间重叠拦截（部分重叠与双无界）与相邻不重叠 (0,100] + (100,200] 放行。 */
     @Test
     void blocksOverlappingIntervalsAndAllowsAdjacentNonOverlapping() {
@@ -660,6 +679,7 @@ class MaterialOverageControlServiceTest {
         configuration.setMapUnderscoreToCamelCase(true);
         ClassPathResource xml = new ClassPathResource("mapper/business/material/MaterialOverageControlDao.xml");
         try (InputStream in = xml.getInputStream()) {
+            com.diluxue.diplus.boot.module.business.ExtensionSqlFixture.register(configuration);
             new XMLMapperBuilder(in, configuration, xml.getPath(), configuration.getSqlFragments()).parse();
         }
         String ns = MaterialOverageControlDao.class.getName();

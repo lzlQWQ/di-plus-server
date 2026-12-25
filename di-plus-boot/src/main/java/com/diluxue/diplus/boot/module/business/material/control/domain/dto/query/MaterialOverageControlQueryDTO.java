@@ -48,7 +48,7 @@ import lombok.EqualsAndHashCode;
                 "updateTime"
         }
 )
-public class MaterialOverageControlQueryDTO extends PageParam {
+public class MaterialOverageControlQueryDTO extends com.diluxue.diplus.boot.module.system.design.ExtensionQuery {
 
     /**
      * 控制主体编码（必填）：1 供应商、2 物料。

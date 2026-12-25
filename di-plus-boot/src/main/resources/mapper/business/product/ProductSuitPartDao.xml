@@ -24,6 +24,10 @@
     <!-- 套装部位通用筛选与静态表头筛选条件 -->
     <sql id="suitPartQueryWhere">
         WHERE sp.deleted = 0
+        <include refid="com.diluxue.diplus.boot.module.system.design.PageRecordDao.businessFilters">
+            <property name="pk" value="sp.id"/>
+            <property name="resource" value="productSuitPart"/>
+        </include>
         <if test="query != null">
             <if test="query.keyword != null and query.keyword != ''">
                 AND (

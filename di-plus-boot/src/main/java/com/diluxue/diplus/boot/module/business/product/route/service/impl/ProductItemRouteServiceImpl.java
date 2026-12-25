@@ -222,6 +222,7 @@ public class ProductItemRouteServiceImpl extends ServiceImpl<ProductItemRouteDao
         ResolvedDataScope scope = resolveItemScope();
         // 按标准分页参数执行范围分页查询
         Page<?> page = PageUtil.convert2PageQuery(safeQuery);
+        safeQuery.prepareFilters(pageFields, "productItemRoute", query==null ? null : query.getExtensionFilter());
         List<ProductItemRouteItemSummaryVO> rows = super.baseMapper.queryItemSummaryPage(page, safeQuery, scope);
         return PageUtil.convert2PageResult(page, rows);
     }

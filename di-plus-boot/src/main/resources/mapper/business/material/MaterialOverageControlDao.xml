@@ -107,6 +107,10 @@
     <!-- 规则通用筛选与静态白名单表头筛选条件（严格按查看权与 201/202 范围防护侧信道探测） -->
     <sql id="controlQueryWhere">
         WHERE moc.deleted = 0
+        <include refid="com.diluxue.diplus.boot.module.system.design.PageRecordDao.businessFilters">
+            <property name="pk" value="moc.id"/>
+            <property name="resource" value="materialControl"/>
+        </include>
         <if test="query != null">
             <if test="query.billType != null">
                 AND moc.bill_type = #{query.billType}

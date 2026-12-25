@@ -33,7 +33,7 @@ import org.apache.commons.lang3.StringUtils;
 @Data
 @EqualsAndHashCode(callSuper = true)
 @PageParam.Headers(resource = "materialConversion", value = {"id:", "name", "purchaseUnitId", "processUnitId", "byWeight", "purchaseQty", "processQty", "remark", "disabledFlag", "createByName:createBy", "createTime", "updateByName:updateBy", "updateTime"})
-public class MaterialConversionQueryDTO extends PageParam {
+public class MaterialConversionQueryDTO extends com.diluxue.diplus.boot.module.system.design.ExtensionQuery {
 
     /** 档案资料模糊查询词。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)

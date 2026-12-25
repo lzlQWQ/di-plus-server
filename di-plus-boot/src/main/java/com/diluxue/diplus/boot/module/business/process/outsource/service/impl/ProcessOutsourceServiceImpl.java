@@ -175,6 +175,7 @@ public class ProcessOutsourceServiceImpl extends ServiceImpl<ProcessOutsourceDao
         // 统一执行表头过滤、表头排序白名单及实时字段查看权校验
         Page<ProcessOutsourceVO> page = PageUtil.convert2PageQuery(safeQuery);
         // 执行同源分页 SQL 查询未删除外发工序
+        safeQuery.prepareFilters(pageFields, "processOutsource", query==null ? null : query.getExtensionFilter());
         List<ProcessOutsourceVO> records = super.baseMapper.queryPage(page, safeQuery);
         if (!records.isEmpty()) {
             // 批量组装加工厂分类、有序工序组与工序名称/明细，避免 N+1 查询
@@ -439,7 +440,10 @@ public class ProcessOutsourceServiceImpl extends ServiceImpl<ProcessOutsourceDao
                 ProcessOutsourceEntity::getRemark, patch::setRemark, wrapper);
 
         // 无任何字段变化时不写库、不推进版本号
-        if (!changed) {
+        // 共享本次锁定的主记录与版本，扩展值变化也须推进主版本。
+        boolean extensionsChanged = input.getExtensions() != null
+                && pageFields.save("processOutsource", input.getId(), input.getExtensions(), false);
+        if (!changed && !extensionsChanged) {
             return;
         }
         if (codeChanged) {

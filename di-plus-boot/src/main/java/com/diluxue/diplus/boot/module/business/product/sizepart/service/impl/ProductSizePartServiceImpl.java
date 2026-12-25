@@ -193,6 +193,7 @@ public class ProductSizePartServiceImpl extends ServiceImpl<ProductSizePartDao, 
         ProductSizePartQueryDTO safeQuery = prepareSafeQuery(query);
         log.info("{} - 汇总分页查询尺寸部位, pageNum: {}", BIZ_NAME, safeQuery.getPageNum());
         Page<?> page = PageUtil.convert2PageQuery(safeQuery);
+        safeQuery.prepareFilters(pageFields, "productSizePart", query==null ? null : query.getExtensionFilter());
         List<ProductSizePartVO> rows = super.baseMapper.queryPage(page, safeQuery);
         userService.fillAuditNames(rows, ProductArchiveEnums.RESOURCE_SIZE_PART, false);
         fillMeasureImageMetadata(rows);
@@ -609,7 +610,10 @@ public class ProductSizePartServiceImpl extends ServiceImpl<ProductSizePartDao, 
             wrapper.set(!Objects.equals(current.getStatus(), nextStatus), ProductSizePartEntity::getStatus, nextStatus);
             wrapper.set(!Objects.equals(current.getSortOrder(), nextSortOrder), ProductSizePartEntity::getSortOrder, nextSortOrder);
 
-            if (StringUtils.isNotBlank(wrapper.getSqlSet())) {
+            // 已校验本分类归属和行版本；动态值、尺寸值和固定属性共享一次行版本更新。
+            boolean extensionsChanged = row.getExtensions() != null
+                    && pageFields.save("productSizePart", current.getId(), row.getExtensions(), false);
+            if (extensionsChanged || StringUtils.isNotBlank(wrapper.getSqlSet())) {
                 updatedCurrents.add(current);
                 updateWrappers.add(wrapper);
             }

@@ -80,7 +80,7 @@ public class ProductBrandServiceImpl extends ServiceImpl<ProductBrandDao, Produc
         // 当前业务不支持自定义排序。
         query.setSortItemList(null);
         // 由统一工具构造分页，并对列表与总数应用同一范围。
-        Page<ProductBrandEntity> page = super.page(PageUtil.convert2PageQuery(query), scopes.query(query.toWrapper(), DataScopeTypeEnum.PRODUCT_BRAND, ProductBrandEntity::getDepartmentId));
+        Page<ProductBrandEntity> page = super.page(PageUtil.convert2PageQuery(query), scopes.query(pageFields.restrict(query.toWrapper(), "productBrand", query.getExtensionFilter()), DataScopeTypeEnum.PRODUCT_BRAND, ProductBrandEntity::getDepartmentId));
         // 转为受字段权限保护的视图。
         return PageUtil.convert2PageResult(page, views(page.getRecords(), false));
     }
@@ -99,7 +99,7 @@ public class ProductBrandServiceImpl extends ServiceImpl<ProductBrandDao, Produc
         // 只记录调用者，避免记录业务搜索词。
         log.info("品牌档案 - 条件列表, userId: {}", RequestUtil.getRequestUserId());
         // 完整列表用于树形导航或多行选取，不允许越过当前范围。
-        return views(super.list(scopes.query(query.toWrapper(), DataScopeTypeEnum.PRODUCT_BRAND, ProductBrandEntity::getDepartmentId)), false);
+        return views(super.list(scopes.query(pageFields.restrict(query.toWrapper(), "productBrand", query.getExtensionFilter()), DataScopeTypeEnum.PRODUCT_BRAND, ProductBrandEntity::getDepartmentId)), false);
     }
 
     /**
@@ -340,7 +340,6 @@ public class ProductBrandServiceImpl extends ServiceImpl<ProductBrandDao, Produc
             changeDeletion(previous, false, scope);
             // 恢复已递增版本，必须重新锁读最新值。
             applyChanges(super.baseMapper.lockTarget(previous.getId(), scope), patch);
-            if (input.getExtensions()!=null) pageFields.save("productBrand",previous.getId(),input.getExtensions(),false);
             return previous.getId().toString();
         }
         // 等待唯一键及关系校验完成后，再复核当前操作者。
@@ -421,7 +420,10 @@ public class ProductBrandServiceImpl extends ServiceImpl<ProductBrandDao, Produc
         // 备注仅在实际变化时写入。
         update.set(!Objects.equals(current.getRemark(), next.getRemark()), ProductBrandEntity::getRemark, next.getRemark());
         // 纯空白或相同值不改版本和更新时间。
-        if (StringUtils.isBlank(update.getSqlSet())) {
+        // 共享本次锁定的主记录与版本，扩展值变化也须推进主版本。
+        boolean extensionsChanged = input.getExtensions() != null
+                && pageFields.save("productBrand", current.getId(), input.getExtensions(), false);
+        if (!extensionsChanged && StringUtils.isBlank(update.getSqlSet())) {
             return;
         }
         try {

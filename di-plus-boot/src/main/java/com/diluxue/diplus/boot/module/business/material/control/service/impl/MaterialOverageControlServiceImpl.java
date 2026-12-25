@@ -275,6 +275,7 @@ public class MaterialOverageControlServiceImpl
         MaterialOverageControlDao.QueryFilterScope filterScope = buildQueryFilterScope(materialAccess);
         MaterialOverageControlQueryDTO safeQuery = prepareSafeQuery(query, true, filterScope);
         Page<?> page = PageUtil.convert2PageQuery(safeQuery);
+        safeQuery.prepareFilters(pageFields, "materialControl", query==null ? null : query.getExtensionFilter());
         List<MaterialOverageControlVO> rows = super.baseMapper.queryPage(page, safeQuery, filterScope);
         enrichAndProtectViews(rows, materialAccess);
         return PageUtil.convert2PageResult(page, rows);
@@ -457,7 +458,11 @@ public class MaterialOverageControlServiceImpl
                             "新增物料超数控制规则", buildCreateAuditChanges(target));
                 } else {
                     List<AuditFieldChange> diffChanges = collectDiffChanges(old, target);
-                    if (diffChanges.isEmpty()) {
+                    // 以原行号定位本次提交，不能用排序后的下标串行写入其他规则。
+                    var extensions = input.getRows().get(pending.rowNo() - 1).getExtensions();
+                    boolean extensionsChanged = extensions != null
+                            && pageFields.save("materialControl", old.getId(), extensions, false);
+                    if (diffChanges.isEmpty() && !extensionsChanged) {
                         continue;
                     }
                     persistModifiedRow(old, target);

@@ -376,6 +376,37 @@ class ProductArchiveTest {
                 && update.getSqlSet().contains("remark") && !update.getSqlSet().contains("name")));
     }
 
+    /** 混合编辑只推进一个版本，越权动态字段由专用校验器拒绝，固定字段不能先行落库。 */
+    @Test
+    void styleMixedUpdateUsesLockedIdentityAndChecksDynamicValuesBeforeWriting() {
+        // 锁定行已有版本和不同的基准工时。
+        var dao = mock(ProductStyleDao.class);
+        var service = new ProductStyleServiceImpl(FIELDS, scopes, resolver);
+        var design = mock(PageDesignService.class);
+        ReflectionTestUtils.setField(service, "baseMapper", dao);
+        ReflectionTestUtils.setField(service, "pageFields", design);
+        var current = new ProductStyleEntity();
+        current.setId(15L);
+        current.setVersion(1);
+        current.setName("夏季");
+        current.setWorkMinutes(BigDecimal.TEN);
+        when(dao.lockTarget(15L, self)).thenReturn(current);
+        when(dao.update(any(), any())).thenReturn(1);
+        // 扩展容器是权限目录外的增量补丁，单独授权，值不允许穿透至普通字段。
+        var input = new ProductStyleUpdateDTO();
+        input.setId(15L);
+        input.setVersion(1);
+        input.setWorkMinutes(BigDecimal.ZERO);
+        input.setExtensions(Map.of("ext_1", List.of("0.00000011")));
+        RequestUtil.recordSubmittedProperties(input, Set.of("workMinutes", "extensions"));
+        when(design.save("productStyle", 15L, input.getExtensions(), false))
+                .thenThrow(new BusinessException(UserErrorCode.NO_PERMISSION)).thenReturn(true);
+        assertThrows(BusinessException.class, () -> service.update(input));
+        verify(dao, never()).update(any(), any());
+        service.update(input);
+        verify(dao).update(any(), argThat(w -> w.getSqlSet().contains("work_minutes")));
+    }
+
     /** 步骤一 -> 只有分组字段修改权 -> 步骤二 -> 验证无移组操作权时不能通过编辑变更组。 */
     @Test
     void sizeMoveRequiresSeparatePermission() {

@@ -67,6 +67,10 @@
     <!-- 工艺说明筛选与静态表头筛选条件 -->
     <sql id="craftQueryWhere">
         WHERE c.deleted = 0
+        <include refid="com.diluxue.diplus.boot.module.system.design.PageRecordDao.businessFilters">
+            <property name="pk" value="c.id"/>
+            <property name="resource" value="productCraft"/>
+        </include>
         <if test="categoryIds != null and !categoryIds.isEmpty()">
             AND c.category_id IN
             <foreach collection="categoryIds" item="catId" open="(" separator="," close=")">

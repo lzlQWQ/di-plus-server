@@ -27,7 +27,7 @@ import org.apache.commons.lang3.StringUtils;
 @Data
 @EqualsAndHashCode(callSuper = true)
 @PageParam.Headers(resource = "materialCategory", value = {"id:", "code", "name", "nameEn", "nameTw", "nameVi", "nameJa", "qualifiedLine", "weaveType", "inspectionMinutes", "readyMaterials", "seasonal", "fancyShape", "sizeRuleType", "parentId", "kindId", "sortOrder", "inspectionFree", "shelfLife", "remark", "disabledFlag", "createByName:createBy", "createTime", "updateByName:updateBy", "updateTime"})
-public class MaterialCategoryQueryDTO extends PageParam {
+public class MaterialCategoryQueryDTO extends com.diluxue.diplus.boot.module.system.design.ExtensionQuery {
 
     /** 档案资料模糊查询词。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)

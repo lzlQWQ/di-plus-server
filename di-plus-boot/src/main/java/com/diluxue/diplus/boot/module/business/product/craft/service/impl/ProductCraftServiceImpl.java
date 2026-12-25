@@ -164,6 +164,7 @@ public class ProductCraftServiceImpl extends ServiceImpl<ProductCraftDao, Produc
                 ? null
                 : productCraftCategoryService.listSelfAndDescendantIds(safeQuery.getCategoryId());
         Page<?> page = PageUtil.convert2PageQuery(safeQuery);
+        safeQuery.prepareFilters(pageFields, "productCraft", query==null ? null : query.getExtensionFilter());
         List<ProductCraftVO> rows = super.baseMapper.queryPage(page, safeQuery, categoryIds);
         userService.fillAuditNames(rows, ProductArchiveEnums.RESOURCE_CRAFT, false);
         fillFileMetadata(rows);
@@ -372,7 +373,10 @@ public class ProductCraftServiceImpl extends ServiceImpl<ProductCraftDao, Produc
             wrapper.set(ProductCraftEntity::getRemark, nextRemark);
             changed = true;
         }
-        if (!changed) {
+        // 共享本次锁定的主记录与版本，扩展值变化也须推进主版本。
+        boolean extensionsChanged = input.getExtensions() != null
+                && pageFields.save("productCraft", input.getId(), input.getExtensions(), false);
+        if (!changed && !extensionsChanged) {
             return;
         }
 

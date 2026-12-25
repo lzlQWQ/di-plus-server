@@ -38,7 +38,7 @@ import lombok.EqualsAndHashCode;
                 "updateTime"
         }
 )
-public class ProductSizePartQueryDTO extends PageParam {
+public class ProductSizePartQueryDTO extends com.diluxue.diplus.boot.module.system.design.ExtensionQuery {
 
     /** 所属尺寸部位分类 ID（矩阵查询必填，汇总分页与导出可选）。 */
     @Schema(description = "所属尺寸部位分类 ID")
