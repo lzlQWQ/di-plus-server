@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.order.domain.vo;
 
+import com.diluxue.diplus.boot.module.system.design.DetailColumn;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.permission.FieldResource;
@@ -16,7 +17,15 @@ import lombok.Data;
 /** 采购单明细，按字段授权输出。 */
 @Data
 @FieldResource(value = "fabricPurchaseLine", purpose = FieldResource.Purpose.OUTPUT, name = "采购单明细")
-public class OrderLineVO {
+public class OrderLineVO implements DetailColumn {
+    /** 明细动态列，空数组表示显式清空，未提交的键保留原值。 */
+    @com.diluxue.diplus.base.common.permission.FieldProperty(kind = com.diluxue.diplus.base.common.permission.FieldProperty.Kind.PLAIN)
+    @com.diluxue.diplus.base.module.support.audit.security.AuditField(policy = com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy.IGNORE)
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
+    @lombok.EqualsAndHashCode.Exclude
+    @lombok.ToString.Exclude
+    private java.util.Map<String,java.util.List<String>> rowExtensions;
+
 
     /** 各生产明细分摊量。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "需求分摊", editable = false, order = 208)

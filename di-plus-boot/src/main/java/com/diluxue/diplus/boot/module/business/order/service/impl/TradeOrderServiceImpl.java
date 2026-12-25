@@ -91,7 +91,8 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         String prefix = "trade_order.id IN (SELECT pv.record_id FROM support_page_value pv "
                 + "WHERE pv.resource_code={0} AND pv.field_code={1} AND ";
         if (filter.partial()) {
-            wrapper.apply(prefix + "LOCATE({2},pv.stored_value)>0)", resource, filter.code(), filter.values().getFirst());
+            var args = new ArrayList<Object>(List.of(resource, filter.code(), filter.values().getFirst()));
+            wrapper.apply(prefix + "LOCATE({2},pv.stored_value)>0" + filter.correlatedConditions(args) + ")", args.toArray());
             return;
         }
         // 前两个参数固定，字典可多选；每个选项独立绑定。
@@ -101,7 +102,7 @@ public class TradeOrderServiceImpl implements TradeOrderService {
             slots.add("{" + parameters.size() + "}");
             parameters.add(value);
         }
-        wrapper.apply(prefix + "pv.stored_value IN (" + slots + "))", parameters.toArray());
+        wrapper.apply(prefix + "pv.stored_value IN (" + slots + ")" + filter.correlatedConditions(parameters) + ")", parameters.toArray());
     }
 
     @Override
@@ -193,6 +194,15 @@ public class TradeOrderServiceImpl implements TradeOrderService {
             if (detail && current() != PRODUCTION_ORDER && !current().requisition()) settlement.detail(row);
             if (detail && current() == PRODUCTION_ORDER) snapshots.detail(row);
             row.setLines(grouped.get(row.getId()));
+            if (detail) {
+                pageFields.fillRows(current().resource,row.getId(),"lines",row.getLines(), OrderLineVO::getId);
+                pageFields.fillRows(current().resource,row.getId(),"productionBom",row.getProductionBom(), ProductionBomVO::getId);
+                pageFields.fillRows(current().resource,row.getId(),"measurements",row.getMeasurements(), ProductionMeasurementVO::getId);
+                pageFields.fillRows(current().resource,row.getId(),"ratioPlans",row.getRatioPlans(), ProductionRatioPlanVO::getId);
+                pageFields.fillRows(current().resource,row.getId(),"milestones",row.getMilestones(), ProductionMilestoneVO::getId);
+                pageFields.fillRows(current().resource,row.getId(),"installments",row.getInstallments(), OrderInstallmentVO::getId);
+                pageFields.fillRows(current().resource,row.getId(),"expenses",row.getExpenses(), OrderExpenseVO::getId);
+            }
             attachPictures(row, detail);
             if (detail && row.getAttachmentIds() != null && !row.getAttachmentIds().isEmpty()
                     && fields.canView("fabricPurchase","attachmentIds")) {
@@ -471,6 +481,26 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         alignPictures(row, null, row.getOrderPictureNotes() != null, row.getOrderPictureSort() != null);
         snapshots.create(row, input, current() == PRODUCTION_ORDER);
         save(row,null,list,List.of());
+        if (input.getLines() != null) pageFields.saveRows(current().resource,row.getId(),"lines",input.getLines(),
+                Collections.nCopies(input.getLines().size(), null), list.stream().map(r -> r.getId()).toList(),true);
+        if (input.getProductionBom() != null && !input.getProductionBom().isEmpty()) check(row.getProductionBom() != null, "该明细不适用于当前单据");
+        if (input.getProductionBom() != null && !input.getProductionBom().isEmpty()) pageFields.saveRows(current().resource,row.getId(),"productionBom",input.getProductionBom(),
+                Collections.nCopies(input.getProductionBom().size(), null), row.getProductionBom().stream().map(r -> r.getId()).toList(),true);
+        if (input.getMeasurements() != null && !input.getMeasurements().isEmpty()) check(row.getMeasurements() != null, "该明细不适用于当前单据");
+        if (input.getMeasurements() != null && !input.getMeasurements().isEmpty()) pageFields.saveRows(current().resource,row.getId(),"measurements",input.getMeasurements(),
+                Collections.nCopies(input.getMeasurements().size(), null), row.getMeasurements().stream().map(r -> r.getId()).toList(),true);
+        if (input.getRatioPlans() != null && !input.getRatioPlans().isEmpty()) check(row.getRatioPlans() != null, "该明细不适用于当前单据");
+        if (input.getRatioPlans() != null && !input.getRatioPlans().isEmpty()) pageFields.saveRows(current().resource,row.getId(),"ratioPlans",input.getRatioPlans(),
+                Collections.nCopies(input.getRatioPlans().size(), null), row.getRatioPlans().stream().map(r -> r.getId()).toList(),true);
+        if (input.getMilestones() != null && !input.getMilestones().isEmpty()) check(row.getMilestones() != null, "该明细不适用于当前单据");
+        if (input.getMilestones() != null && !input.getMilestones().isEmpty()) pageFields.saveRows(current().resource,row.getId(),"milestones",input.getMilestones(),
+                Collections.nCopies(input.getMilestones().size(), null), row.getMilestones().stream().map(r -> r.getId()).toList(),true);
+        if (input.getInstallments() != null && !input.getInstallments().isEmpty()) check(row.getInstallments() != null, "该明细不适用于当前单据");
+        if (input.getInstallments() != null && !input.getInstallments().isEmpty()) pageFields.saveRows(current().resource,row.getId(),"installments",input.getInstallments(),
+                Collections.nCopies(input.getInstallments().size(), null), row.getInstallments().stream().map(r -> r.getId()).toList(),true);
+        if (input.getExpenses() != null && !input.getExpenses().isEmpty()) check(row.getExpenses() != null, "该明细不适用于当前单据");
+        if (input.getExpenses() != null && !input.getExpenses().isEmpty()) pageFields.saveRows(current().resource,row.getId(),"expenses",input.getExpenses(),
+                Collections.nCopies(input.getExpenses().size(), null), row.getExpenses().stream().map(r -> r.getId()).toList(),true);
         var createdId = row.getId().toString();
         pageFields.save(current().resource, Long.valueOf(createdId), input.getExtensions(), true);
         return createdId;
@@ -535,8 +565,45 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         if (notes || sort) check(fields.canView("fabricPurchase", "orderPictures"), "请先取得单据图片查看权限");
         alignPictures(row, old, notes, sort);
         snapshots.update(row, old, input, current() == PRODUCTION_ORDER);
-        save(row,old,list,existing);
-        if (input.getExtensions() != null) pageFields.save(current().resource, old.getId(), input.getExtensions(), false);
+        boolean changed = save(row,old,list,existing);
+        boolean extra = false;
+        if (input.getLines() != null) {
+            check(list != null && fields.canEdit("fabricPurchase","lines"), "无权修改明细或明细不适用于当前单据");
+            extra |= pageFields.saveRows(current().resource,old.getId(),"lines",input.getLines(),
+                    input.getLines().stream().map(r -> r.getId()).toList(), list.stream().map(r -> r.getId()).toList(),false);
+        }
+        if (input.getProductionBom() != null) {
+            check(row.getProductionBom() != null && fields.canEdit("fabricPurchase","productionBom"), "无权修改明细或明细不适用于当前单据");
+            extra |= pageFields.saveRows(current().resource,old.getId(),"productionBom",input.getProductionBom(),
+                    input.getProductionBom().stream().map(r -> r.getId()).toList(), row.getProductionBom().stream().map(r -> r.getId()).toList(),false);
+        }
+        if (input.getMeasurements() != null) {
+            check(row.getMeasurements() != null && fields.canEdit("fabricPurchase","measurements"), "无权修改明细或明细不适用于当前单据");
+            extra |= pageFields.saveRows(current().resource,old.getId(),"measurements",input.getMeasurements(),
+                    input.getMeasurements().stream().map(r -> r.getId()).toList(), row.getMeasurements().stream().map(r -> r.getId()).toList(),false);
+        }
+        if (input.getRatioPlans() != null) {
+            check(row.getRatioPlans() != null && fields.canEdit("fabricPurchase","ratioPlans"), "无权修改明细或明细不适用于当前单据");
+            extra |= pageFields.saveRows(current().resource,old.getId(),"ratioPlans",input.getRatioPlans(),
+                    input.getRatioPlans().stream().map(r -> r.getId()).toList(), row.getRatioPlans().stream().map(r -> r.getId()).toList(),false);
+        }
+        if (input.getMilestones() != null) {
+            check(row.getMilestones() != null && fields.canEdit("fabricPurchase","milestones"), "无权修改明细或明细不适用于当前单据");
+            extra |= pageFields.saveRows(current().resource,old.getId(),"milestones",input.getMilestones(),
+                    input.getMilestones().stream().map(r -> r.getId()).toList(), row.getMilestones().stream().map(r -> r.getId()).toList(),false);
+        }
+        if (input.getInstallments() != null) {
+            check(row.getInstallments() != null && fields.canEdit("fabricPurchase","installments"), "无权修改明细或明细不适用于当前单据");
+            extra |= pageFields.saveRows(current().resource,old.getId(),"installments",input.getInstallments(),
+                    input.getInstallments().stream().map(r -> r.getId()).toList(), row.getInstallments().stream().map(r -> r.getId()).toList(),false);
+        }
+        if (input.getExpenses() != null) {
+            check(row.getExpenses() != null && fields.canEdit("fabricPurchase","expenses"), "无权修改明细或明细不适用于当前单据");
+            extra |= pageFields.saveRows(current().resource,old.getId(),"expenses",input.getExpenses(),
+                    input.getExpenses().stream().map(r -> r.getId()).toList(), row.getExpenses().stream().map(r -> r.getId()).toList(),false);
+        }
+        if (input.getExtensions() != null) extra |= pageFields.save(current().resource, old.getId(), input.getExtensions(), false);
+        if (extra && !changed) check(updateCurrent(row,old.getStatus())==1,"单据已变更，请刷新");
     }
 
     // 换档不能让受限的旧价格或规格静默转到另一档案。只允许改动有权重填的历史快照。
@@ -649,7 +716,7 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         }
     }
 
-    private void save(TradeOrderEntity row, TradeOrderEntity old, List<OrderLineEntity> list, List<OrderLineEntity> existing) {
+    private boolean save(TradeOrderEntity row, TradeOrderEntity old, List<OrderLineEntity> list, List<OrderLineEntity> existing) {
         pageFields.validateRequired(current().resource, row, old);
         // 只有申购允许建议供应商留空，其他入口保留原始约束。
         check(current().requisition() || row.getPartyId() != null, "请补全往来单位");
@@ -681,7 +748,7 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         for (int i = 0; i < list.size(); i++) list.get(i).setPositionNo(i + 1);
         if (current() == PRODUCTION_ORDER) snapshots.validate(row, old, list, existing);
         else if (!current().requisition()) settlement.validate(row, old);
-        if (old != null && row.equals(old) && existing.equals(list)) return;
+        if (old != null && row.equals(old) && existing.equals(list)) return false;
         // 升级前可能已有草稿生产单被直接采购引用，不能修改其生产行或 BOM。
         if (old != null && current() == PRODUCTION_ORDER) demand.guard(old,existing);
         RequestUtil.verifyCurrentSession();
@@ -711,6 +778,7 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         }
         if (current() == PRODUCTION_ORDER) snapshots.save(row, old);
         else if (!current().requisition()) settlement.save(row, old);
+        return true;
     }
 
     @Override
