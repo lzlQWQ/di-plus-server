@@ -53,6 +53,8 @@ import org.springframework.stereotype.Component;
 @Component
 @RequiredArgsConstructor
 public class MaterialItemDetails {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.diluxue.diplus.boot.module.system.design.PageDesignService pageFields;
     private final MaterialItemSpecDao specDao;
     private final MaterialItemUnitDao unitDao;
     private final MaterialItemSeasonDao seasonDao;
@@ -515,23 +517,36 @@ public class MaterialItemDetails {
     /** 独占明细以整个分组为保存单位。仅替换有变化的分组，失败随主档回滚。 */
     public boolean save(MaterialItemEntity item, MaterialItemUpdateDTO old, MaterialItemUpdateDTO next) {
         boolean changed = false;
-        changed |= replace(item, specDao, MaterialItemSpecEntity.class,
-                old == null ? List.of() : old.getSpecs(), next == null ? List.of() : next.getSpecs(), null);
-        changed |= replace(item, unitDao, MaterialItemUnitEntity.class,
-                old == null ? List.of() : old.getUnits(), next == null ? List.of() : next.getUnits(), null);
-        changed |= replace(item, seasonDao, MaterialItemSeasonEntity.class,
-                old == null ? List.of() : old.getSeasons(), next == null ? List.of() : next.getSeasons(), null);
-        changed |= replace(item, elementDao, MaterialItemElementEntity.class,
-                old == null ? List.of() : old.getElements(), next == null ? List.of() : next.getElements(), null);
-        changed |= replace(item, attributeDao, MaterialItemAttributeEntity.class,
-                old == null ? List.of() : old.getAttributes(), next == null ? List.of() : next.getAttributes(), null);
-        changed |= replace(item, riskDao, MaterialItemRiskEntity.class,
-                old == null ? List.of() : old.getRisks(), next == null ? List.of() : next.getRisks(), null);
+        changed |= replaceRows(item, "specs", old == null, specDao, MaterialItemSpecEntity.class,
+                old == null ? List.of() : old.getSpecs(), next == null ? List.of() : next.getSpecs());
+        changed |= replaceRows(item, "units", old == null, unitDao, MaterialItemUnitEntity.class,
+                old == null ? List.of() : old.getUnits(), next == null ? List.of() : next.getUnits());
+        changed |= replaceRows(item, "seasons", old == null, seasonDao, MaterialItemSeasonEntity.class,
+                old == null ? List.of() : old.getSeasons(), next == null ? List.of() : next.getSeasons());
+        changed |= replaceRows(item, "elements", old == null, elementDao, MaterialItemElementEntity.class,
+                old == null ? List.of() : old.getElements(), next == null ? List.of() : next.getElements());
+        changed |= replaceRows(item, "attributes", old == null, attributeDao, MaterialItemAttributeEntity.class,
+                old == null ? List.of() : old.getAttributes(), next == null ? List.of() : next.getAttributes());
+        changed |= replaceRows(item, "risks", old == null, riskDao, MaterialItemRiskEntity.class,
+                old == null ? List.of() : old.getRisks(), next == null ? List.of() : next.getRisks());
         changed |= replace(item, fileNoteDao, MaterialItemFileNoteEntity.class,
                 old == null ? List.of() : old.getImageNotes(), next == null ? List.of() : next.getImageNotes(), true);
         changed |= replace(item, fileNoteDao, MaterialItemFileNoteEntity.class,
                 old == null ? List.of() : old.getAttachmentNotes(), next == null ? List.of() : next.getAttachmentNotes(), false);
         return changed;
+    }
+
+    /** 原明细按组重建，保留已授权原行与新分配主键的对应关系。 */
+    private <E extends MaterialDetailEntity> boolean replaceRows(MaterialItemEntity item,String group, boolean create,
+            BaseMapper<E> dao, Class<E> type, List<? extends MaterialItemParts.Identified> before,
+            List<? extends MaterialItemParts.Identified> after) {
+        var owned = before.stream().map(MaterialItemParts.Identified::getId).collect(Collectors.toSet());
+        var previous = after.stream().map(r -> create ? null : r.getId()).toList();
+        if (previous.stream().anyMatch(id -> id!=null && !owned.remove(id))) throw invalid("明细重复或不属于本档案");
+        boolean changed = replace(item,dao,type,before,after,null);
+        boolean extras = pageFields.saveRows(MaterialArchive.of(item.getAccessoryFlag()).resource,item.getId(),group,
+                after,previous,after.stream().map(MaterialItemParts.Identified::getId).toList(),create);
+        return changed || extras;
     }
 
     private <E extends MaterialDetailEntity> boolean replace(MaterialItemEntity item, BaseMapper<E> dao,
@@ -557,6 +572,9 @@ public class MaterialItemDetails {
                     if (count == 0 || count == java.sql.Statement.EXECUTE_FAILED) throw invalid("明细保存失败");
                 }
             }
+        }
+        for (int i=0;i<after.size();i++) {
+            if (after.get(i) instanceof MaterialItemParts.Identified input) input.setId(batch.get(i).getId());
         }
         return true;
     }

@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.material.item.domain.bo;
 
+import com.diluxue.diplus.boot.module.system.design.DetailColumn;
 import java.util.HashSet;
 import java.util.Set;
 import lombok.EqualsAndHashCode;
@@ -13,6 +14,10 @@ import lombok.Data;
 
 /** 面辅料独占的有序值列表。关联键、行序与审计字段均由主档维护。 */
 public final class MaterialItemParts {
+    public interface Identified extends DetailColumn {
+        Long getId();
+        void setId(Long id);
+    }
     private MaterialItemParts() {}
 
     /** 物料提交的货位组合。行主键仅用于定位此物料原有行。 */
@@ -62,7 +67,19 @@ public final class MaterialItemParts {
 
     /** 成分明细。 */
     @Data
-    public static class Element {
+    public static class Element implements Identified {
+        /** 明细动态列，空数组表示显式清空，未提交的键保留原值。 */
+        @com.diluxue.diplus.base.common.permission.FieldProperty(kind = com.diluxue.diplus.base.common.permission.FieldProperty.Kind.PLAIN)
+        @com.diluxue.diplus.base.module.support.audit.security.AuditField(policy = com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy.IGNORE)
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
+        @lombok.EqualsAndHashCode.Exclude
+        @lombok.ToString.Exclude
+        private java.util.Map<String,java.util.List<String>> rowExtensions;
+
+        @SerializeAsString
+        @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+        private Long id;
+
 
         /** 层次。 */
         private String levelName;
@@ -82,7 +99,19 @@ public final class MaterialItemParts {
 
     /** 扩展属性。 */
     @Data
-    public static class Attribute {
+    public static class Attribute implements Identified {
+        /** 明细动态列，空数组表示显式清空，未提交的键保留原值。 */
+        @com.diluxue.diplus.base.common.permission.FieldProperty(kind = com.diluxue.diplus.base.common.permission.FieldProperty.Kind.PLAIN)
+        @com.diluxue.diplus.base.module.support.audit.security.AuditField(policy = com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy.IGNORE)
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
+        @lombok.EqualsAndHashCode.Exclude
+        @lombok.ToString.Exclude
+        private java.util.Map<String,java.util.List<String>> rowExtensions;
+
+        @SerializeAsString
+        @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+        private Long id;
+
 
         /** 属性名称。 */
         private String name;
@@ -93,7 +122,19 @@ public final class MaterialItemParts {
 
     /** 风险评估。 */
     @Data
-    public static class Risk {
+    public static class Risk implements Identified {
+        /** 明细动态列，空数组表示显式清空，未提交的键保留原值。 */
+        @com.diluxue.diplus.base.common.permission.FieldProperty(kind = com.diluxue.diplus.base.common.permission.FieldProperty.Kind.PLAIN)
+        @com.diluxue.diplus.base.module.support.audit.security.AuditField(policy = com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy.IGNORE)
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
+        @lombok.EqualsAndHashCode.Exclude
+        @lombok.ToString.Exclude
+        private java.util.Map<String,java.util.List<String>> rowExtensions;
+
+        @SerializeAsString
+        @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+        private Long id;
+
 
         /** 风险类型。 */
         private String riskType;
@@ -131,7 +172,15 @@ public final class MaterialItemParts {
 
     /** 规格明细。 */
     @Data
-    public static class Spec {
+    public static class Spec implements Identified {
+        /** 明细动态列，空数组表示显式清空，未提交的键保留原值。 */
+        @com.diluxue.diplus.base.common.permission.FieldProperty(kind = com.diluxue.diplus.base.common.permission.FieldProperty.Kind.PLAIN)
+        @com.diluxue.diplus.base.module.support.audit.security.AuditField(policy = com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy.IGNORE)
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
+        @lombok.EqualsAndHashCode.Exclude
+        @lombok.ToString.Exclude
+        private java.util.Map<String,java.util.List<String>> rowExtensions;
+
 
         /** 规格名称。 */
         private String name;
@@ -278,7 +327,19 @@ public final class MaterialItemParts {
 
     /** 多单位。 */
     @Data
-    public static class Unit {
+    public static class Unit implements Identified {
+        /** 明细动态列，空数组表示显式清空，未提交的键保留原值。 */
+        @com.diluxue.diplus.base.common.permission.FieldProperty(kind = com.diluxue.diplus.base.common.permission.FieldProperty.Kind.PLAIN)
+        @com.diluxue.diplus.base.module.support.audit.security.AuditField(policy = com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy.IGNORE)
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
+        @lombok.EqualsAndHashCode.Exclude
+        @lombok.ToString.Exclude
+        private java.util.Map<String,java.util.List<String>> rowExtensions;
+
+        @SerializeAsString
+        @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+        private Long id;
+
 
         /** 辅助单位。 */
         @SerializeAsString
@@ -345,7 +406,19 @@ public final class MaterialItemParts {
 
     /** 适用年份季节。 */
     @Data
-    public static class Season {
+    public static class Season implements Identified {
+        /** 明细动态列，空数组表示显式清空，未提交的键保留原值。 */
+        @com.diluxue.diplus.base.common.permission.FieldProperty(kind = com.diluxue.diplus.base.common.permission.FieldProperty.Kind.PLAIN)
+        @com.diluxue.diplus.base.module.support.audit.security.AuditField(policy = com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy.IGNORE)
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
+        @lombok.EqualsAndHashCode.Exclude
+        @lombok.ToString.Exclude
+        private java.util.Map<String,java.util.List<String>> rowExtensions;
+
+        @SerializeAsString
+        @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+        private Long id;
+
 
         /** 年份。 */
         @SerializeAsString
