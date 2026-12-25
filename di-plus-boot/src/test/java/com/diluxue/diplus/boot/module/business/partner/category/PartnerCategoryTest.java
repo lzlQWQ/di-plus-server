@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.partner.category;
 
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
@@ -129,6 +130,7 @@ class PartnerCategoryTest {
                 PartnerSupplierCategoryUpdateDTO.class
         );
         service = new PartnerCategoryServiceImpl(partnerArchiveService, fieldAccess, org.mockito.Mockito.mock(com.diluxue.diplus.boot.module.system.user.service.UserService.class));
+        ReflectionTestUtils.setField(service, "pageFields", org.mockito.Mockito.mock(PageDesignService.class));
         ReflectionTestUtils.setField(service, "baseMapper", partnerCategoryDao);
         ReflectionTestUtils.setField(service, "entityClass", PartnerCategoryEntity.class);
         ReflectionTestUtils.setField(service, "mapperClass", PartnerCategoryDao.class);

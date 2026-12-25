@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.process;
 
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import cn.dev33.satoken.annotation.SaCheckPermission;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
@@ -216,6 +217,7 @@ class ProcessOutsourceServiceTest {
                 auditUsers,
                 productItemRouteDao
         );
+        ReflectionTestUtils.setField(service, "pageFields", org.mockito.Mockito.mock(PageDesignService.class));
         ReflectionTestUtils.setField(service, "baseMapper", processOutsourceDao);
         ReflectionTestUtils.setField(service, "entityClass", ProcessOutsourceEntity.class);
         ReflectionTestUtils.setField(service, "mapperClass", ProcessOutsourceDao.class);

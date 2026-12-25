@@ -263,7 +263,7 @@ public class PartnerCategoryServiceImpl extends ServiceImpl<PartnerCategoryDao, 
         }
         log.info("往来单位分类 - 新增分类成功, categoryId: {}", entity.getId());
         var createdId = entity.getId();
-        if (input.getExtensions()!=null) pageFields.save(type == PartnerArchiveEnum.FACTORY ? "partnerFactoryCategory" : "partnerSupplierCategory",Long.valueOf(createdId),input.getExtensions(),true);
+        pageFields.save(type == PartnerArchiveEnum.FACTORY ? "partnerFactoryCategory" : "partnerSupplierCategory",Long.valueOf(createdId),input.getExtensions(),true);
         return createdId;
     }
 

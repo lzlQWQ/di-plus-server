@@ -272,7 +272,7 @@ public class ProcessCategoryServiceImpl extends ServiceImpl<ProcessCategoryDao, 
         }
         log.info("{} - 新建工序分类成功, categoryId: {}", BIZ_NAME, entity.getId());
         var createdId = entity.getId();
-        if (input.getExtensions()!=null) pageFields.save("processCategory",Long.valueOf(createdId),input.getExtensions(),true);
+        pageFields.save("processCategory",Long.valueOf(createdId),input.getExtensions(),true);
         return createdId;
     }
 

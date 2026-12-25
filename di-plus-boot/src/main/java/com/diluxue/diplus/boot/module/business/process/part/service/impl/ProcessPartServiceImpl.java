@@ -252,7 +252,7 @@ public class ProcessPartServiceImpl extends ServiceImpl<ProcessPartDao, ProcessP
         }
         log.info("{} - 新建部位成功, partId: {}", BIZ_NAME, entity.getId());
         var createdId = entity.getId();
-        if (input.getExtensions()!=null) pageFields.save("processPart",Long.valueOf(createdId),input.getExtensions(),true);
+        pageFields.save("processPart",Long.valueOf(createdId),input.getExtensions(),true);
         return createdId;
     }
 
@@ -861,6 +861,7 @@ public class ProcessPartServiceImpl extends ServiceImpl<ProcessPartDao, ProcessP
             entity.setDeleted(DeletedEnum.NOT_DELETED.getValue());
             try {
                 super.save(entity);
+                pageFields.save("processPart", entity.getId(), null, true);
             } catch (DuplicateKeyException duplicate) {
                 throw businessError(UserErrorCode.ALREADY_EXIST,
                         "第 " + bo.getRowNumber() + " 行部位编码或同级名称已被并发占用",

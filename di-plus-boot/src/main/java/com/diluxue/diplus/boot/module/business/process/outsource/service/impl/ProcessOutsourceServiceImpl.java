@@ -313,7 +313,7 @@ public class ProcessOutsourceServiceImpl extends ServiceImpl<ProcessOutsourceDao
         // 记录新建成功主键
         log.info("{} - 新建外发工序成功, outsourceId: {}", BIZ_NAME, entity.getId());
         var createdId = entity.getId();
-        if (input.getExtensions()!=null) pageFields.save("processOutsource",Long.valueOf(createdId),input.getExtensions(),true);
+        pageFields.save("processOutsource",Long.valueOf(createdId),input.getExtensions(),true);
         return createdId;
     }
 

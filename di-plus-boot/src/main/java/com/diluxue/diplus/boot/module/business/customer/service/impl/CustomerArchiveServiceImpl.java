@@ -486,7 +486,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
         createWarehouseIfNeeded(input.getCreateWarehouse(), entity);
         log.info("{} - 新增客户成功, customerId: {}", BIZ_NAME, entity.getId());
         var createdId = entity.getId();
-        if (input.getExtensions()!=null) pageFields.save("customer",Long.valueOf(createdId),input.getExtensions(),true);
+        pageFields.save("customer",Long.valueOf(createdId),input.getExtensions(),true);
         return createdId;
     }
 
@@ -1548,6 +1548,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
         created.setDeleted(DeletedEnum.NOT_DELETED.getValue());
         try {
             super.save(created);
+            pageFields.save("customer", created.getId(), null, true);
         } catch (DuplicateKeyException duplicateKeyException) {
             log.error("{} - B02新建客户触发唯一键冲突, factoryId: {}", BIZ_NAME, factoryId, duplicateKeyException);
             throw new BusinessException(UserErrorCode.ALREADY_EXIST, "目标客户编码或名称已存在");
@@ -2173,6 +2174,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
 
         try {
             super.save(entity);
+            pageFields.save("customer", entity.getId(), null, true);
         } catch (DuplicateKeyException duplicateKeyException) {
             log.error("{} - 普通导入新增触发唯一键冲突, rowNumber: {}", BIZ_NAME, row.getRowNumber(), duplicateKeyException);
             throw new BusinessException(UserErrorCode.ALREADY_EXIST, "第 " + row.getRowNumber() + " 行客户编码或名称已存在");

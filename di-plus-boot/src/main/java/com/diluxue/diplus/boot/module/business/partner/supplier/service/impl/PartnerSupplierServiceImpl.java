@@ -320,7 +320,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
 
         log.info("供应商档案 - 新建成功, supplierId: {}", archiveId);
         var createdId = archiveId;
-        if (input.getExtensions()!=null) pageFields.save("partnerSupplier",Long.valueOf(createdId),input.getExtensions(),true);
+        pageFields.save("partnerSupplier",Long.valueOf(createdId),input.getExtensions(),true);
         return createdId;
     }
 
@@ -3511,6 +3511,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
 
         List<Long> categoryIds = leafCategoryId == null ? List.of() : List.of(leafCategoryId);
         Long archiveId = partnerArchiveService.create(archive, categoryIds);
+        pageFields.save("partnerSupplier", archiveId, null, true);
         archive.setId(archiveId);
 
         PartnerSupplierEntity ext = new PartnerSupplierEntity();

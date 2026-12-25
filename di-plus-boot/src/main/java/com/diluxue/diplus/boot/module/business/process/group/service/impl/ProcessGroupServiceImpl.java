@@ -235,7 +235,7 @@ public class ProcessGroupServiceImpl extends ServiceImpl<ProcessGroupDao, Proces
         }
         log.info("{} - 新建工序组成功, groupId: {}", BIZ_NAME, entity.getId());
         var createdId = entity.getId();
-        if (input.getExtensions()!=null) pageFields.save("processGroup",Long.valueOf(createdId),input.getExtensions(),true);
+        pageFields.save("processGroup",Long.valueOf(createdId),input.getExtensions(),true);
         return createdId;
     }
 

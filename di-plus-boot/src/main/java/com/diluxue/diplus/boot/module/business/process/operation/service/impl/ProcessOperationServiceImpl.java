@@ -311,7 +311,7 @@ public class ProcessOperationServiceImpl extends ServiceImpl<ProcessOperationDao
         }
         log.info("{} - 新建工序成功, operationId: {}", BIZ_NAME, entity.getId());
         var createdId = entity.getId();
-        if (input.getExtensions()!=null) pageFields.save("processOperation",Long.valueOf(createdId),input.getExtensions(),true);
+        pageFields.save("processOperation",Long.valueOf(createdId),input.getExtensions(),true);
         return createdId;
     }
 
@@ -1352,6 +1352,7 @@ public class ProcessOperationServiceImpl extends ServiceImpl<ProcessOperationDao
                 entity.setDeleted(DeletedEnum.NOT_DELETED.getValue());
                 try {
                     super.save(entity);
+                    pageFields.save("processOperation", entity.getId(), null, true);
                 } catch (DuplicateKeyException duplicate) {
                     throw businessError(UserErrorCode.ALREADY_EXIST,
                             "第 " + bo.getRowNumber() + " 行工序编码已被并发占用：" + finalCode,

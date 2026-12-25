@@ -431,7 +431,7 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         insertFactoryTypes(factoryId, validTypeIds);
         log.info("加工厂档案 - 新增加工厂成功, factoryId: {}", factoryId);
         var createdId = factoryId;
-        if (input.getExtensions()!=null) pageFields.save("partnerFactory",Long.valueOf(createdId),input.getExtensions(),true);
+        pageFields.save("partnerFactory",Long.valueOf(createdId),input.getExtensions(),true);
         return createdId;
     }
 
@@ -2232,6 +2232,7 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         archive.setMobileRoleIds(List.of());
 
         Long factoryId = partnerArchiveService.create(archive, null);
+        pageFields.save("partnerFactory", factoryId, null, true);
 
         PartnerFactoryEntity extension = new PartnerFactoryEntity();
         extension.setId(factoryId);
