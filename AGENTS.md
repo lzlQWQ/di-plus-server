@@ -30,6 +30,7 @@ mvn -pl di-plus-boot -am test
 - **实现决策与反膨胀**：当涉及阅读分析现有实现、设计实现方案、新增/修改/重构代码、修复缺陷或性能优化时，必须先读取 `.project-rules/implementation-decisions.md`，明确上下文证据、复用候选、最小变更范围及非标类豁免依据后再实施。
 - **Java 编码、注释、日志、枚举、时区与业务编号**：当涉及新增或修改 Java 类、接口、枚举、`src/main/resources` 下配置文件，或设计、新增、修改自动生成的业务编号、编码或邀请码时，必须先读取 `.project-rules/java-backend-style.md`，再给出方案或修改代码。
 - **RESTful 路径、Controller/Service 边界与 DTO/VO 契约**：当涉及设计或调整 Controller、DTO、VO、参数校验、HTTP 方法、返回结构或 `/options` 下拉接口时，必须先读取 `.project-rules/api-contract.md`，再给出方案或修改代码。
+- **新业务页面与动态字段**：新建、改造或复制业务档案、单据、分类、矩阵和只读来源页面前，必须读取[动态字段复用规范](.project-rules/dynamic-fields.md)，复用已有设计、授权、保存和筛选能力，交付前逐项验收。
 - **字段权限**：新增业务模块、新增或修改业务字段，或涉及 DTO/VO、列表与详情、关联查询与选项、写入、Excel 导出、角色与个人授权、数据范围或登录态时，必须先读取 [字段权限接入规则](.project-rules/field-permission.md) 再设计、开发或审查。是否接入及各字段可授予的权限须由用户确认；未明确时先询问用户，不得自行决定。交付前按末尾清单核对。
 - **数据库操作、建表归档、SQL、MyBatis-Plus、JSON 字段、主键与数据权限**：当涉及连接数据库、查询数据、查看表结构、设计或修改表结构、生成数据变更 SQL、编写或调整 MP/XML 查询更新、处理数据库 JSON 字段或接入 `DataScopeOperations`/`ResolvedDataScope` 数据权限时，必须先读取 `.project-rules/persistence-and-sql.md`，再连接数据库、执行只读查询、设计或修改文件。
 - **认证、操作审计与数据变更审计**：当涉及登录认证生命周期、`@OperateLog` 操作审计、异常/提前错误响应、数据变更快照与脱敏或审计配置时，必须先读取 `.project-rules/audit-logging.md`，再给出方案或修改代码。
