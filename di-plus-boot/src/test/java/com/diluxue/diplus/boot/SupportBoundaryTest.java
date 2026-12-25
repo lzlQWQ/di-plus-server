@@ -84,7 +84,8 @@ class SupportBoundaryTest {
         var scopes = new DataScopeService().dataScopeList();
         // 验证每项均有独立标识，并且员工管理沿用原值
         var expected = Set.of(1, 101, 102, 103, 104, 105, 106, 107, 108, 201, 202, 301, 302, 401, 402, 403, 404, 405,
-                505, 506, 507, 508, 509, 510, 511, 512, 513, 514, 517, 518, 519, 520, 521, 522, 523);
+                505, 506, 507, 508, 509, 510, 511, 512, 513, 514, 517, 518, 519, 520, 521, 522, 523,
+                601, 602, 603, 604, 605, 606, 607, 608);
         assertEquals(expected.size(), scopes.size());
         assertEquals(expected,
                 scopes.stream().map(scope -> scope.getDataScopeType()).collect(Collectors.toSet()));

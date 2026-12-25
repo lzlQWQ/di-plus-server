@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot.module.business.sample.domain.dto;
 
 import com.diluxue.diplus.base.module.support.audit.security.*;
+import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.fasterxml.jackson.annotation.JsonAnySetter;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.validation.Valid;
@@ -15,6 +16,7 @@ import java.util.*;
 public class SampleUpdateDTO {
     /** 更新时的单据与读取版本。 */
     @Positive
+    @SerializeAsString
     private Long id;
     @PositiveOrZero
     private Integer version;
@@ -40,6 +42,7 @@ public class SampleUpdateDTO {
     @Setter
     public static class Item {
         @Positive
+        @SerializeAsString
         private Long id;
         @AuditField(policy=AuditFieldPolicy.IGNORE)
         private Map<String,List<String>> rowExtensions;

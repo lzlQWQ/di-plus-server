@@ -1,0 +1,20 @@
+-- 为报价与样衣各入口初始化空布局，保留已发布内容。
+START TRANSACTION;
+SET @layout_id=(SELECT COALESCE(MAX(id),0) FROM support_page_design);
+SET @layout_id=@layout_id+1;
+INSERT INTO support_page_design(id,resource_code,layout_text) SELECT @layout_id,'sampleQuote','{"fields":[],"actions":[]}' WHERE NOT EXISTS (SELECT 1 FROM support_page_design WHERE resource_code='sampleQuote');
+SET @layout_id=@layout_id+1;
+INSERT INTO support_page_design(id,resource_code,layout_text) SELECT @layout_id,'sampleOrder','{"fields":[],"actions":[]}' WHERE NOT EXISTS (SELECT 1 FROM support_page_design WHERE resource_code='sampleOrder');
+SET @layout_id=@layout_id+1;
+INSERT INTO support_page_design(id,resource_code,layout_text) SELECT @layout_id,'sampleSchedule','{"fields":[],"actions":[]}' WHERE NOT EXISTS (SELECT 1 FROM support_page_design WHERE resource_code='sampleSchedule');
+SET @layout_id=@layout_id+1;
+INSERT INTO support_page_design(id,resource_code,layout_text) SELECT @layout_id,'sampleReview','{"fields":[],"actions":[]}' WHERE NOT EXISTS (SELECT 1 FROM support_page_design WHERE resource_code='sampleReview');
+SET @layout_id=@layout_id+1;
+INSERT INTO support_page_design(id,resource_code,layout_text) SELECT @layout_id,'sampleLoan','{"fields":[],"actions":[]}' WHERE NOT EXISTS (SELECT 1 FROM support_page_design WHERE resource_code='sampleLoan');
+SET @layout_id=@layout_id+1;
+INSERT INTO support_page_design(id,resource_code,layout_text) SELECT @layout_id,'sampleProgress','{"fields":[],"actions":[]}' WHERE NOT EXISTS (SELECT 1 FROM support_page_design WHERE resource_code='sampleProgress');
+SET @layout_id=@layout_id+1;
+INSERT INTO support_page_design(id,resource_code,layout_text) SELECT @layout_id,'sampleCapacity','{"fields":[],"actions":[]}' WHERE NOT EXISTS (SELECT 1 FROM support_page_design WHERE resource_code='sampleCapacity');
+SET @layout_id=@layout_id+1;
+INSERT INTO support_page_design(id,resource_code,layout_text) SELECT @layout_id,'sampleWage','{"fields":[],"actions":[]}' WHERE NOT EXISTS (SELECT 1 FROM support_page_design WHERE resource_code='sampleWage');
+COMMIT;
