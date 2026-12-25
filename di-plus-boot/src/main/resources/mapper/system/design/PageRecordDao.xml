@@ -159,4 +159,19 @@
         UPDATE <include refid="table"/> t SET version=version+1,update_by=#{user},update_time=NOW()
         WHERE <include refid="pk"/>=#{id} AND version=#{version}
     </update>
+    <!-- resource 和 pk 只从 mapper 的 include 常量读取。 -->
+    <sql id="businessFilters">
+        <if test="query != null">
+            <foreach collection="query.dynamicConditions()" item="f">
+                AND EXISTS (SELECT 1 FROM support_page_value ev
+                WHERE ev.resource_code='${resource}' AND ev.record_id=${pk} AND ev.field_code=#{f.code}
+                <choose>
+                    <when test="f.partial">AND LOCATE(#{f.values[0]}, ev.stored_value) > 0</when>
+                    <otherwise>AND ev.stored_value IN
+                        <foreach collection="f.values" item="option" open="(" separator="," close=")">#{option}</foreach>
+                    </otherwise>
+                </choose>)
+            </foreach>
+        </if>
+    </sql>
 </mapper>

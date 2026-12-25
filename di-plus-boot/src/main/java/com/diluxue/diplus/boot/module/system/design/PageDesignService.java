@@ -462,6 +462,26 @@ public class PageDesignService implements DictService.ReferenceGuard {
         return values;
     }
 
+    /** 将授权条件加入单表查询，分页、总数和导出使用同一条件。 */
+    public <T> com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<T> restrict(
+            com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<T> wrapper,
+            String resource, String raw) {
+        for (Filter f : filters(resource, raw)) {
+            var args = new java.util.ArrayList<Object>(List.of(resource, f.code()));
+            var slots = new java.util.StringJoiner(",");
+            for (String value : f.values()) {
+                slots.add("{" + args.size() + "}");
+                args.add(value);
+            }
+            String test = f.partial() ? "LOCATE({2},pv.stored_value)>0" : "pv.stored_value IN (" + slots + ")";
+            // 保持独立条件组，避免数据范围重组单个 apply 片段时生成空括号。
+            wrapper.and(group -> group.apply("id IN (SELECT pv.record_id FROM support_page_value pv "
+                    + "WHERE pv.resource_code={0} AND pv.field_code={1} AND " + test + ")", args.toArray()));
+        }
+        return wrapper;
+    }
+
+
     public List<Filter> filters(String resource, String raw) {
         if (raw==null || raw.isBlank()) return List.of();
         check(raw.length()<=6000,"筛选条件过长");
