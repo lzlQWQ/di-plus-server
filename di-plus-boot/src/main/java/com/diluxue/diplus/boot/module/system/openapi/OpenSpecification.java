@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot.module.system.openapi;
 
 import com.diluxue.diplus.base.module.support.config.ConfigService;
+import com.diluxue.diplus.boot.module.business.sample.service.SampleKind;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
 import com.fasterxml.jackson.databind.JsonNode;
 import io.swagger.v3.core.converter.AnnotatedType;
@@ -31,6 +32,7 @@ public class OpenSpecification {
         private final OpenRoutes.Binding binding;
         private final String path;
         private final String verb;
+        private final SampleKind sampleKind;
         private final SupplyKind kind;
         private final Map<String,JsonNode> models = new TreeMap<>();
         private final List<Map<String,Object>> parameters = new ArrayList<>();
@@ -45,6 +47,7 @@ public class OpenSpecification {
             verb = key[0];
             path = key[1];
             url = path;
+            sampleKind=path.startsWith("/openapi/sample/")?SampleKind.valueOf(path.split("/")[3]):null;
             kind = path.startsWith("/openapi/supply/") ? SupplyKind.valueOf(path.split("/")[3]) : null;
         }
 
@@ -57,6 +60,11 @@ public class OpenSpecification {
             op.put("description",("GET".equals(verb) ? "允许只读或读写应用。" : "仅允许读写应用。")
                     + "需单独授权该接口，账号仍受字段及记录范围限制。"
                     + "业务权限为 " + String.join(route.any() ? " 或 " : " 和 ",route.permissions()));
+            if (path.contains("/row-fields/")) {
+                op.put("description",op.get("description") + "。section 指定当前详情分组，使用已保存明细的行键和版本。"
+                        + ("GET".equals(verb) ? "导出当前有权查看的动态列。"
+                        : "仅返回按行键分组的草稿补丁，不写库。请合并到原明细的 rowExtensions 后按原单保存。空白保留，#清空 删除值。"));
+            }
             op.put("x-open-grants",List.of(route));
             op.put("parameters",parameters);
             parameters.add(Map.of("in","header","name","X-Request-Id","required",true,"description","每次调用生成新值，应用内唯一",
@@ -106,6 +114,10 @@ public class OpenSpecification {
                         "properties",Map.of(name,Map.of("type","string","format","binary"))),Map.of(name,"@demo.xlsx"),true);
                 return;
             }
+            if (sampleKind!=null && body!=null && !path.contains("/transitions/")) {
+                payload("application/json",sampleContract(),sampleDocument(false),true);
+                return;
+            }
             JsonNode type = schema(p.getParameterizedType());
             if (body != null) {
                 Object example = kind == null ? inputExample(type) : supplyBody();
@@ -121,6 +133,9 @@ public class OpenSpecification {
 
         /** 同一订单 DTO 复用于采购、申购和生产，示例只填对应类型的业务字段。 */
         private Object inputExample(JsonNode type) {
+            if(path.endsWith("/webhook-events")) {
+                return Map.of("button","列表·独立发送","revision",5,"ids",List.of("10001","10002"));
+            }
             if (path.matches("/openapi/order/[^/]+") && !verb.equals("DELETE") && deref(type).path("properties").has("lines")) {
                 Map<String,Object> body = new LinkedHashMap<>();
                 if (verb.equals("PUT")) {
@@ -290,6 +305,15 @@ public class OpenSpecification {
             } else {
                 example = sample(type,name,0,false);
             }
+            if (name.equals("section") && path.contains("/row-fields/")) {
+                example = path.contains("/production-order/") ? "poRows"
+                        : path.contains("/order/") ? "lines"
+                        : path.contains("/product/item-route/") ? "routes"
+                        : path.contains("/product/item/") ? "colors" : "specs";
+            }
+            if (pathValue && sampleKind!=null && name.equals("field")) {
+                example=sampleKind.headers.stream().filter(f->f.endsWith("Id")).findFirst().orElse("employeeId");
+            }
             if (pathValue && kind != null && name.equals("field")) {
                 example = kind.inputs.stream().filter(f -> f.endsWith("Id") || f.equals("demand")).findFirst().orElse("name");
             }
@@ -320,6 +344,62 @@ public class OpenSpecification {
             return Map.of("type","object","properties",fields,"required",List.copyOf(fields.keySet()));
         }
 
+        /** 样衣写入按入口白名单展开，只有新增必须提供整套必填项。 */
+        private Object sampleContract() {
+            var props=new LinkedHashMap<String,Object>();
+            var line=new LinkedHashMap<String,Object>();
+            var str=Map.of("type","string");
+            boolean add=verb.equals("POST");
+            if(!add) {
+                props.put("id",str);
+                props.put("version",Map.of("type","integer"));
+                line.put("id",str);
+            }
+            var extra=Map.of("type","object","additionalProperties",Map.of("type","array","items",str));
+            sampleKind.headers.forEach(k->props.put(k,str));
+            sampleKind.columns.forEach(k->line.put(k,str));
+            line.put("rowExtensions",extra);
+            props.put("extensions",extra);
+            var required=new ArrayList<String>();
+            if(add) {
+                sampleKind.headers.stream().filter(sampleKind.required::contains).forEach(required::add);
+                required.add("lines");
+            } else required.addAll(List.of("id","version"));
+            Map<String,Object> item=new LinkedHashMap<>(Map.of("type","object","properties",line));
+            if(add)item.put("required",sampleKind.columns.stream().filter(sampleKind.required::contains).toList());
+            props.put("lines",Map.of("type","array","items",item,"description","编辑时省略保留，提交时须带齐保留行的 id，新增行省略 id。"));
+            return Map.of("type","object","properties",props,"required",required);
+        }
+
+        private Object sampleDocument(boolean result) {
+            Map<String,Object> body=new LinkedHashMap<>();
+            Map<String,Object> row=new LinkedHashMap<>();
+            if(result || verb.equals("PUT")){
+                body.put("id","10001");
+                body.put("version",1);
+                row.put("id","10002");
+            }
+            if(result) {
+                body.put("number","DEMO-001");
+                body.put("status","DRAFT");
+            }
+            for(String k:sampleKind.required) {
+                String value=switch(k) {
+                    case "date","startDate" -> "2026-12-25";
+                    case "dueDate","endDate" -> "2026-12-30";
+                    case "result" -> "通过";
+                    case "sampleType" -> "初样";
+                    case "color" -> "藏青";
+                    case "size" -> "M";
+                    case "quantity","price","hours","progress" -> "2";
+                    default -> k.endsWith("Id")?"10003":"样例";
+                };
+                (sampleKind.headers.contains(k)?body:row).put(k,value);
+            }
+            if(!result || !path.endsWith("/page"))body.put("lines",List.of(row));
+            return body;
+        }
+
         private Object supplyBody() {
             Map<String,Object> input = new LinkedHashMap<>();
             if (verb.equals("PUT") || path.contains("/transitions/")) {
@@ -344,6 +424,16 @@ public class OpenSpecification {
             } else {
                 JsonNode type = schema(result);
                 Object data = sample(deref(type).path("properties").path("data"),"data",0,true);
+                if(sampleKind!=null) {
+                    if(path.endsWith("/page"))data=Map.of("list",List.of(sampleDocument(true)),"total",1);
+                    else if(path.endsWith("/{id}"))data=sampleDocument(true);
+                    else if(path.contains("/options/"))data=List.of(Map.of("id","10003","label","示例档案"));
+                    else data="10001";
+                }
+                if(path.endsWith("/webhook-events"))data="ff3ab671-41af-4833-81c0-5a801c9c3332";
+                if (path.endsWith("/row-fields/import")) {
+                    data = Map.of("10002", Map.of("ext_10003", List.of("A01")));
+                }
                 boolean importing = result.getTypeName().contains("ExcelImportResultVO");
                 if (importing) {
                     data = Map.of("status","SUCCESS","totalCount",1,"validCount",1,"invalidCount",0,"savedCount",1,

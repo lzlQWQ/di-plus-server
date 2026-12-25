@@ -1,0 +1,27 @@
+package com.diluxue.diplus.boot.module.system.design;
+
+import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Param;
+import java.util.List;
+
+/** 系统管理的密封配置、版本校验和一次性投递队列。 */
+@Mapper
+public interface WebhookDao {
+    record Config(Long id,String resource,String category,String name,String sealed,boolean disabled,int version) {}
+    record Event(Long id,String requestId,Long hookId,int hookVersion,String resource,String button,int count,
+                 String result,String envelope,String keyId,int revision,Long actor) {}
+    record Summary(String requestId,String name,String category,String resource,String button,int count,String result,String time) {}
+    String dictionaryLabel(@Param("id") Long id,@Param("code") String code);
+    List<Config> list(@Param("resource") String resource);
+    Config get(@Param("id") long id);
+    int add(@Param("c") Config c,@Param("user") Long user);
+    int update(@Param("c") Config c,@Param("user") Long user);
+    int status(@Param("id") Long id,@Param("version") int version,@Param("disabled") boolean disabled,@Param("user") Long user);
+    void enqueue(Event event);
+    List<Long> pending(@Param("keyId") String keyId);
+    int claim(@Param("id") long id);
+    Event event(@Param("id") long id);
+    void finish(@Param("id") long id,@Param("result") String result);
+    void expire();
+    List<Summary> logs(@Param("id") Long id,@Param("resource") String resource);
+}

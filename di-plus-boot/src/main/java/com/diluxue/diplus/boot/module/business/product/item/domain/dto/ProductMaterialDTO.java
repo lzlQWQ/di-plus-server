@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.product.item.domain.dto;
 
+import com.diluxue.diplus.boot.module.system.design.DetailColumn;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import jakarta.validation.constraints.*;
 import java.math.BigDecimal;
@@ -7,7 +8,15 @@ import lombok.Data;
 
 /** 款号面辅料输入。只接收来源标识和款号自有信息，快照内容由服务端复制。 */
 @Data
-public class ProductMaterialDTO {
+public class ProductMaterialDTO implements DetailColumn {
+    /** 明细动态列，空数组表示显式清空，未提交的键保留原值。 */
+    @com.diluxue.diplus.base.common.permission.FieldProperty(kind = com.diluxue.diplus.base.common.permission.FieldProperty.Kind.PLAIN)
+    @com.diluxue.diplus.base.module.support.audit.security.AuditField(policy = com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy.IGNORE)
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
+    @lombok.EqualsAndHashCode.Exclude
+    @lombok.ToString.Exclude
+    private java.util.Map<String,java.util.List<String>> rowExtensions;
+
     @SerializeAsString @Positive
     private Long id;
     /** 复制既有款号用料时引用原行，禁止客户端回写快照正文。 */

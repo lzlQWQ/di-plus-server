@@ -104,6 +104,8 @@ class PageRequiredTest {
                 case productItem -> new ProductItemEntity();
                 case materialItem, materialAccessory -> new MaterialItemEntity();
                 case productionOrder, fabricPurchase, accessoryPurchase, fabricRequisition, accessoryRequisition -> new TradeOrderEntity();
+                case sampleQuote,sampleOrder,sampleSchedule,sampleReview,sampleLoan,sampleProgress,sampleCapacity,sampleWage ->
+                        new com.diluxue.diplus.boot.module.business.sample.domain.entity.SampleDocument();
                 default -> fail("不支持主表配置的模块 " + module);
             };
             var bean = new BeanWrapperImpl(row);

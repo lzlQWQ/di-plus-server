@@ -65,11 +65,23 @@ public class MaterialAccessoryController {
         return ResponseDTO.ok(pageDesign.schema("materialAccessory"));
     }
 
+    @jakarta.annotation.Resource
+    private com.diluxue.diplus.boot.module.system.design.WebhookService hooks;
+
+    /** 已发布按钮 -> 批量读取当前资源的已保存详情 -> 按授权映射并排队。 */
+    @PostMapping("/webhook-events")
+    @SaCheckPermission(value = {"material:accessory:query","material:accessory:webhook","system:webhook:send"}, type = "admin")
+    @Operation(summary = "投递已发布按钮通知")
+    @RepeatSubmit
+    public ResponseDTO<String> sendEvents(@RequestBody com.diluxue.diplus.boot.module.system.design.WebhookService.Run input) {
+        return ResponseDTO.ok(hooks.run("materialAccessory",input));
+    }
+
     @PostMapping("/{id}/webhook")
     @SaCheckPermission(value = {"material:accessory:query","material:accessory:webhook"}, type = "admin")
     @Operation(summary = "发送档案独立通知")
     @RepeatSubmit
-    public ResponseDTO<Void> notifyRecord(@PathVariable Long id, @RequestParam int revision) {
+    public ResponseDTO<Void> sendNotification(@PathVariable Long id, @RequestParam int revision) {
         service.queryDetail(id);
         pageDesign.manual("materialAccessory",id,revision);
         return ResponseDTO.ok();
@@ -164,7 +176,7 @@ public class MaterialAccessoryController {
         // 服务层统一执行数据范围、关联和业务约束校验。
         service.updateStatus(input);
         // 事务成功后统一返回空成功结果。
-        pageDesign.notifySuccess("materialAccessory","updateStatus",java.util.List.of(input.getId()));
+        pageDesign.notifySuccess("materialAccessory","updateStatus",java.util.List.of(input.getId()),Boolean.TRUE.equals(input.getDisabledFlag())?"disable":"enable");
         return ResponseDTO.ok();
     }
 
@@ -205,5 +217,28 @@ public class MaterialAccessoryController {
     @Operation(summary = "辅料多单位试算")
     public ResponseDTO<java.math.BigDecimal> queryConversionResult(@Valid @ModelAttribute MaterialBatchDTO.Trial input) {
         return ResponseDTO.ok(service.calculate(input));
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.diluxue.diplus.boot.module.system.design.PageWorkbook rowWorkbook;
+
+    @GetMapping("/{id}/row-fields/export")
+    @Operation(summary = "导出当前记录的明细动态列")
+    @SaCheckPermission(value = {"material:accessory:query","material:accessory:export"},type = "admin")
+    public void exportRowFields(@PathVariable Long id,@RequestParam String section,
+                                jakarta.servlet.http.HttpServletResponse response) throws java.io.IOException {
+        var detail=service.queryDetail(id);
+        rowWorkbook.exportRows(com.diluxue.diplus.boot.module.system.design.PageModule.materialAccessory,section,detail,detail.getVersion(),response);
+    }
+
+    @PostMapping(value = "/{id}/row-fields/import", consumes = "multipart/form-data")
+    @Operation(summary = "预览明细动态列导入，随原单保存生效")
+    @SaCheckPermission(value = {"material:accessory:query","material:accessory:import","material:accessory:update"},type = "admin")
+    @com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog(recordResponseData=false)
+    public ResponseDTO<java.util.Map<String,java.util.Map<String,java.util.List<String>>>> previewRowFields(
+            @PathVariable Long id,@RequestParam String section,@RequestParam("file") org.springframework.web.multipart.MultipartFile file) {
+        var detail=service.queryDetail(id);
+        return ResponseDTO.ok(rowWorkbook.previewRows(com.diluxue.diplus.boot.module.system.design.PageModule.materialAccessory,
+                section,detail,detail.getVersion(),file));
     }
 }

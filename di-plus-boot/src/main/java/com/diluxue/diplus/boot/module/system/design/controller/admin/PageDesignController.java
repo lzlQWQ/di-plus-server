@@ -1,4 +1,6 @@
-package com.diluxue.diplus.boot.module.system.design;
+package com.diluxue.diplus.boot.module.system.design.controller.admin;
+
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
 import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
@@ -7,7 +9,7 @@ import io.swagger.v3.oas.annotations.Operation;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
 
-/** 页面设计为内部特权入口，统一由服务检查管理员，不进入开放业务目录。 */
+/** 页面设计为内部特权入口，统一由服务核验资源与操作授权，不进入开放业务目录。 */
 @RestController
 @RequestMapping("/admin/system/pageDesign")
 @RequiredArgsConstructor
@@ -24,7 +26,7 @@ public class PageDesignController {
     @PutMapping("/{resource}")
     @RepeatSubmit
     @Operation(summary = "发布档案页面设计")
-    public ResponseDTO<Void> publish(@PathVariable String resource,@RequestBody PageDesignService.Publication input) {
+    public ResponseDTO<Void> updatePublication(@PathVariable String resource,@RequestBody PageDesignService.Publication input) {
         service.publish(resource,input);
         return ResponseDTO.ok();
     }

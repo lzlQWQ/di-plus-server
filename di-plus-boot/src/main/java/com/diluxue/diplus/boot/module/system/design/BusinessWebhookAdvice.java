@@ -1,0 +1,146 @@
+package com.diluxue.diplus.boot.module.system.design;
+
+import com.diluxue.diplus.base.common.domain.ResponseDTO;
+import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
+import java.util.*;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.aspectj.lang.JoinPoint;
+import org.aspectj.lang.annotation.AfterReturning;
+import org.aspectj.lang.annotation.Aspect;
+import org.springframework.stereotype.Component;
+import org.springframework.util.ClassUtils;
+
+/** 仅监听有提交结果的业务控制器。资源由服务端控制器确定，主键来自已处理的命令或服务返回值。 */
+@Aspect
+@Component
+@Slf4j
+@RequiredArgsConstructor
+public class BusinessWebhookAdvice {
+    private final PageDesignService design;
+    private static final Map<String,PageModule> HANDLERS=handlers();
+
+    static Map<String,PageModule> handlers() {
+        var result=new HashMap<String,PageModule>();
+        for(var module:PageModule.values()) {
+            if(module.original() || module.projection() || module.supply()!=null) continue;
+            String name=switch(module) {
+                case materialControl -> "MaterialOverageControl";
+                case customer -> "CustomerArchive";
+                default -> Character.toUpperCase(module.name().charAt(0))+module.name().substring(1);
+            };
+            result.put(name+"Controller",module);
+        }
+        return Map.copyOf(result);
+    }
+
+    @AfterReturning(pointcut="execution(public * com.diluxue.diplus.boot.module.business..controller.admin.*Controller.*(..))",returning="result")
+    public void success(JoinPoint point, ResponseDTO<?> result) {
+        if (result==null || !Boolean.TRUE.equals(result.getOk())) return;
+        String method=point.getSignature().getName();
+        if (!method.startsWith("update") && !method.startsWith("create") && !method.startsWith("batch")
+                && !method.equals("executeTransition")) return;
+        try {
+            var args=point.getArgs();
+            if(args.length==0)return;
+            String controller=ClassUtils.getUserClass(point.getTarget()).getSimpleName();
+            PageModule module=HANDLERS.get(controller);
+            if(controller.equals("PageRecordController") && method.equals("updateValues")) {
+                module=(PageModule)args[0];
+            } else if(controller.equals("SupplyController") && args[0] instanceof SupplyKind kind) {
+                module=PageModule.valueOf("supply"+kind.name());
+            } else if(controller.equals("SampleController") && args[0] instanceof Enum<?> kind) {
+                module=PageModule.valueOf("sample"+Character.toUpperCase(kind.name().charAt(0))+kind.name().substring(1));
+            }
+            if(module==null || module.projection() || !PageDesignService.allowed(module.name(),"webhook")
+                    || !PageDesignService.granted("system:webhook:send")) return;
+            Object command=args[args.length-1];
+            String action=action(method,command,args);
+            if(action==null)return;
+            List<Long> ids;
+            if(method.equals("create") || method.equals("createRecord") || method.equals("updateRecord") || method.equals("executeTransition")) {
+                ids=List.of(id(result.getData()));
+            } else if (command instanceof PageRecords.Patch patch) {
+                ids=List.of(patch.id());
+            } else {
+                ids=identifiers(command,module,method);
+            }
+            if(!ids.isEmpty())design.notifySuccess(module.name(),action,ids);
+        } catch (ReflectiveOperationException | RuntimeException failure) {
+            // 主业务已完成，不能因外发错误诱导重试或记录敏感请求体。
+            log.warn("未生成业务通知，动作 {} 原因 {}",method,failure.getClass().getSimpleName());
+        }
+    }
+
+    static String action(String method,Object input,Object[] args) throws ReflectiveOperationException {
+        return switch(method) {
+            case "create","createRecord" -> "create";
+            case "update","updateValues","updateRecord","batchSave" -> "update";
+            case "batchEnable" -> "enable";
+            case "batchDisable" -> "disable";
+            case "updateApprove","batchAudit","updateAudit" -> "approve";
+            case "updateApproval" -> Boolean.TRUE.equals(get(input,"approved","approvedFlag"))?"approve":null;
+            case "executeTransition" -> args.length==3 && Set.of("enable","disable","approve","void","return").contains(args[1]) ? (String)args[1] : null;
+            case "updateStatus" -> {
+                if (get(input,"disabledFlag") instanceof Boolean flag) yield flag?"disable":"enable";
+                if (get(input,"enabled") instanceof Boolean flag) yield flag?"enable":"disable";
+                if (get(input,"status") instanceof Integer status && (status==0 || status==1)) yield status==1?"enable":"disable";
+                yield null;
+            }
+            default -> null;
+        };
+    }
+
+    private static final String MATRIX_IDS=BusinessWebhookAdvice.class.getName()+".inserted";
+
+    /** 批量接口无主键返回，以当前请求内服务生成的主键关联新增行，避免修改调用者 DTO。 */
+    static void inserted(String resource, Long id) {
+        if(!"materialControl".equals(resource) && !"productSizePart".equals(resource))return;
+        var request=org.springframework.web.context.request.RequestContextHolder.getRequestAttributes();
+        if(request==null)return;
+        String key=MATRIX_IDS+resource;
+        var ids=new ArrayList<Long>();
+        if(request.getAttribute(key,0) instanceof List<?> previous)previous.forEach(v->ids.add((Long)v));
+        ids.add(id);
+        request.setAttribute(key,ids,0);
+    }
+
+    static List<Long> identifiers(Object input,PageModule module,String method) throws ReflectiveOperationException {
+        if (method.equals("batchSave")) {
+            var request=org.springframework.web.context.request.RequestContextHolder.currentRequestAttributes();
+            var created=new ArrayDeque<Long>();
+            if(request.getAttribute(MATRIX_IDS+module.name(),0) instanceof List<?> list)
+                list.forEach(v->created.add((Long)v));
+            var ids=new ArrayList<Long>();
+            for(Object row:(Collection<?>) get(input,"rows")) {
+                Object value=get(row,"id");
+                ids.add(value==null?created.remove():id(value));
+            }
+            if(!created.isEmpty())throw new IllegalStateException("保存行数不匹配");
+            return ids;
+        }
+        if(!method.equals("update") && get(input,"targets","items","rows") instanceof Collection<?> rows) {
+            var ids=new LinkedHashSet<Long>();
+            for(Object row:rows)ids.add(id(get(row,"id")));
+            return List.copyOf(ids);
+        }
+        return List.of(id(get(input,module==PageModule.productItemRoute?"itemId":"id")));
+    }
+
+    private static Long id(Object value) {
+        long id=Long.parseLong(String.valueOf(value));
+        if(id<=0)throw new IllegalArgumentException("无效记录");
+        return id;
+    }
+
+    /** 只读取上述命令的固定主键和状态属性，不序列化请求体或解析用户传入的属性路径。 */
+    private static Object get(Object value,String... fields) throws ReflectiveOperationException {
+        for(String key:fields) {
+            Class<?> type=value.getClass();
+            String getter=type.isRecord()?key:"get"+Character.toUpperCase(key.charAt(0))+key.substring(1);
+            try { return type.getMethod(getter).invoke(value); }
+            catch(NoSuchMethodException absent) { /* 不同业务命令的受控别名 */ }
+        }
+        return null;
+    }
+}

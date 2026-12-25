@@ -22,6 +22,38 @@ public class PageRecordController {
     private final PageRecords records;
     private final PageWorkbook workbook;
 
+    private final WebhookService hooks;
+
+    /** 只有这四个服务端处理器可以用路由的 kind 选择共表业务身份。 */
+    public static boolean bindsResource(java.lang.reflect.Method handler) {
+        return switch (handler.getName()) {
+            case "queryWebhookSections", "queryWebhookRows", "sendWebhookEvents", "updateValues" -> true;
+            default -> false;
+        };
+    }
+
+    @GetMapping("/webhook-sections")
+    @Operation(summary="查询可选行通知的明细分组")
+    public ResponseDTO<List<java.util.Map<String,String>>> queryWebhookSections(@PathVariable PageModule kind) {
+        return ResponseDTO.ok(hooks.sections(kind.name()));
+    }
+
+    @GetMapping("/{id}/webhook-rows")
+    @Operation(summary="查询已授权的通知候选行")
+    public ResponseDTO<List<java.util.Map<String,String>>> queryWebhookRows(@PathVariable PageModule kind,
+            @PathVariable long id, @RequestParam String section) {
+        return ResponseDTO.ok(hooks.rows(kind.name(),id,section));
+    }
+
+    @PostMapping("/webhook-events")
+    @Operation(summary="按已发布按钮发送业务记录通知")
+    @RepeatSubmit
+    public ResponseDTO<String> sendWebhookEvents(@PathVariable PageModule kind,@RequestBody WebhookService.Run input) {
+        if (kind.original() || kind.projection()) throw new com.diluxue.diplus.base.common.exception.BusinessException(
+                com.diluxue.diplus.base.common.code.UserErrorCode.PARAM_ERROR,"请使用业务档案原入口");
+        return ResponseDTO.ok(hooks.run(kind.name(),input));
+    }
+
     @GetMapping("/extensions")
     @Operation(summary="读取动态字段与布局")
     public ResponseDTO<PageDesignService.Schema> querySchema(@PathVariable PageModule kind) {

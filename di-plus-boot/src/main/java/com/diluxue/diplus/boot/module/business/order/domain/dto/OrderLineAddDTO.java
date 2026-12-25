@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.order.domain.dto;
 
+import com.diluxue.diplus.boot.module.system.design.DetailColumn;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.permission.FieldResource;
@@ -15,7 +16,15 @@ import lombok.Data;
 /** 采购单明细，新增字段。 */
 @Data
 @FieldResource(value = "fabricPurchaseLineCreate", purpose = FieldResource.Purpose.CREATE)
-public class OrderLineAddDTO {
+public class OrderLineAddDTO implements DetailColumn {
+    /** 明细动态列，空数组表示显式清空，未提交的键保留原值。 */
+    @com.diluxue.diplus.base.common.permission.FieldProperty(kind = com.diluxue.diplus.base.common.permission.FieldProperty.Kind.PLAIN)
+    @com.diluxue.diplus.base.module.support.audit.security.AuditField(policy = com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy.IGNORE)
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
+    @lombok.EqualsAndHashCode.Exclude
+    @lombok.ToString.Exclude
+    private java.util.Map<String,java.util.List<String>> rowExtensions;
+
 
     /** 来源申购行。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)

@@ -146,6 +146,8 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
 
     @jakarta.annotation.Resource
     private ProductItemTechDao techDao;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.diluxue.diplus.base.handler.SnowflakeIdGenerator techIds;
     @jakarta.annotation.Resource
     private org.springframework.beans.factory.ObjectProvider<ProductItemService> auditedItems;
     @jakarta.annotation.Resource
@@ -563,6 +565,16 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             }
         }
         attachImages(out);
+        pageDesign.fillRows(ITEM,id,"colors",out.getColors(), r -> r.getId());
+        pageDesign.fillRows(ITEM,id,"sizes",out.getSizes(), r -> r.getId());
+        pageDesign.fillRows(ITEM,id,"factories",out.getFactories(), r -> r.getFactoryId());
+        pageDesign.fillRows(ITEM,id,"materials",out.getMaterials(), r -> r.getId());
+        pageDesign.fillRows(ITEM,id,"brands",out.getBrands(), r -> r.getId());
+        pageDesign.fillRows(ITEM,id,"customers",out.getCustomers(), r -> r.getId());
+        pageDesign.fillRows(ITEM,id,"parts",out.getParts(), r -> r.getId());
+        pageDesign.fillRows(ITEM,id,"measurements",out.getMeasurements(), r -> r.getId());
+        pageDesign.fillRows(ITEM,id,"crafts",out.getCrafts(), r -> r.getId());
+        pageDesign.fillRows(ITEM,id,"operations",out.getOperations(), r -> r.getId());
         pageDesign.fill(ITEM,List.of(out));
         auditUsers.fillAuditNames(List.of(out), ITEM, true);
         fillStaff(out);
@@ -1402,6 +1414,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             setBrandsDeleted(removed, true);
             history.put(removed.getBrandId(), removed);
         }
+        var submittedOrder = List.copyOf(requested);
         requested.sort(Comparator.comparing(ProductItemBrandEntity::getPrimaryFlag));
         // 通过原始主键定位修改目标，拒绝其他款号的明细。
         Map<Long, ProductItemBrandEntity> current = index(existing, ProductItemBrandEntity::getId);
@@ -1419,7 +1432,10 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
                 changed = true;
             }
             changed |= updateBrands(old, row);
+            row.setId(old.getId());
         }
+        changed |= pageDesign.saveRows(ITEM,owner,"brands",forms,forms.stream().map(r -> r.getId()).toList(),
+                submittedOrder.stream().map(r -> r.getId()).toList(),false);
         return changed;
     }
 
@@ -1678,7 +1694,10 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
                 changed = true;
             }
             changed |= updateColors(old, row);
+            row.setId(old.getId());
         }
+        changed |= pageDesign.saveRows(ITEM,owner,"colors",forms,forms.stream().map(r -> r.getId()).toList(),
+                requested.stream().map(r -> r.getId()).toList(),false);
         return changed;
     }
 
@@ -1833,7 +1852,10 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
                 changed = true;
             }
             changed |= updateSizes(old, row);
+            row.setId(old.getId());
         }
+        changed |= pageDesign.saveRows(ITEM,owner,"sizes",forms,forms.stream().map(r -> r.getId()).toList(),
+                requested.stream().map(r -> r.getId()).toList(),false);
         return changed;
     }
 
@@ -1950,6 +1972,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             setPartsDeleted(removed, true);
             history.put(removed.getChildItemId(), removed);
         }
+        var submittedOrder = List.copyOf(requested);
         requested.sort(Comparator.comparing(ProductSetPartEntity::getPrimaryFlag));
         // 通过原始主键定位修改目标，拒绝其他款号的明细。
         Map<Long, ProductSetPartEntity> current = index(existing, ProductSetPartEntity::getId);
@@ -1967,7 +1990,10 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
                 changed = true;
             }
             changed |= updateParts(old, row);
+            row.setId(old.getId());
         }
+        changed |= pageDesign.saveRows(ITEM,owner,"parts",forms,forms.stream().map(r -> r.getId()).toList(),
+                submittedOrder.stream().map(r -> r.getId()).toList(),false);
         return changed;
     }
 
@@ -2629,6 +2655,22 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         touch(style);
     }
     /** 独立授权的子表只替换本次提交的分组。 */
+    private <T extends com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductTechDTO.TechLine> boolean techValues(
+            Long id, String group, List<T> input, List<T> existing) {
+        if (input == null) return false;
+        var keys = existing == null ? new java.util.HashSet<Long>() : existing.stream()
+                .map(T::getId).collect(java.util.stream.Collectors.toSet());
+        var prior = input.stream().map(T::getId).toList();
+        for (var line : input) {
+            if (line.getId() == null) line.setId(techIds.nextLongId());
+            else check(keys.remove(line.getId()),"技术明细重复或不属于本款号");
+        }
+        boolean changed = pageDesign.saveRows(ITEM,id,group,input,prior,input.stream().map(T::getId).toList(),false);
+        // 技术正文只留行键，动态值不得经 JSON 快照绕过字段权限。
+        input.forEach(line -> line.setRowExtensions(null));
+        return changed;
+    }
+
     private boolean syncTech(Long id, ProductItemUpdateDTO form) {
         if (form.getMeasurements() == null && form.getCrafts() == null && form.getOperations() == null
                 && form.getAttachments() == null && form.getSizes() == null) return false;
@@ -2636,6 +2678,9 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         var next = old == null ? new ProductItemTechEntity() : BeanUtil.copy(old, ProductItemTechEntity.class);
         next.setId(id);
         boolean changed = false;
+        changed |= techValues(id,"measurements",form.getMeasurements(),next.getMeasurements());
+        changed |= techValues(id,"crafts",form.getCrafts(),next.getCrafts());
+        changed |= techValues(id,"operations",form.getOperations(),next.getOperations());
         if (form.getMeasurements() != null && !Objects.equals(form.getMeasurements(), next.getMeasurements())) {
             fields.requireEdit(ITEM, "measurements");
             next.setMeasurements(form.getMeasurements());
@@ -2802,6 +2847,8 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
     /** 以加工厂为关系唯一键，整组替换。主档已按范围和版本加锁，未变更的停用工厂允许原样保留。 */
     private boolean syncFactories(Long itemId, List<ProductItemFactoryUpdateDTO> forms) {
         var previous = index(super.baseMapper.factoryHistory(itemId, scope()), ProductItemFactoryEntity::getFactoryId);
+        var existingKeys = forms.stream().map(r -> previous.get(r.getFactoryId()))
+                .map(r -> r == null || r.getDeleted() ? null : r.getFactoryId()).toList();
         boolean changed = false;
         var seen = new HashSet<Long>();
         for (var form : forms.stream().sorted(Comparator.comparing(ProductItemFactoryUpdateDTO::getFactoryId)).toList()) {
@@ -2829,6 +2876,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
                 changed = true;
             }
         }
+        changed |= pageDesign.saveRows(ITEM,itemId,"factories",forms,existingKeys, forms.stream().map(r -> r.getFactoryId()).toList(),false);
         return changed;
     }
 
@@ -3126,6 +3174,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             ProductItemCustomerEntity historic = historyByCustomerId.get(target.getCustomerId());
             if (historic != null) {
                 // 恢复历史软删行为 deleted = 0 且 primary_flag = 0，再同步最新业务列
+                target.setId(historic.getId());
                 setCustomersDeleted(historic, false);
                 changed = true;
                 persistCustomerRow(historic, target.getCustomerItemCode(), target.getCustomerItemName(), false);
@@ -3144,6 +3193,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             inserted.setVersion(0);
             inserted.setDeleted(false);
             matched(customerDao.insert(inserted) == 1);
+            target.setId(inserted.getId());
             changed = true;
             if (target == desiredPrimaryTarget) {
                 finalPrimaryEntity = inserted;
@@ -3154,6 +3204,8 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             changed |= persistCustomerRow(finalPrimaryEntity, finalPrimaryEntity.getCustomerItemCode(),
                     finalPrimaryEntity.getCustomerItemName(), true);
         }
+        changed |= pageDesign.saveRows(ITEM,owner,"customers",forms,forms.stream().map(r -> r.getId()).toList(),
+                requested.stream().map(r -> r.getId()).toList(),false);
         return changed;
     }
 }

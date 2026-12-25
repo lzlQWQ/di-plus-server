@@ -1,5 +1,8 @@
 package com.diluxue.diplus.boot.module.system.design;
 
+import com.diluxue.diplus.base.common.domain.UserPermission;
+import com.diluxue.diplus.base.common.domain.RequestUser;
+import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
@@ -30,6 +33,134 @@ class PageDesignTest {
         when(dao.pages()).thenReturn(List.of(page));
         when(dao.current(RESOURCE)).thenReturn(page);
         when(dao.choices(eq("ip"),anyBoolean())).thenReturn(List.of(new PageDesignDao.Choice("1","角色一","a")));
+    }
+
+    private void grant(String... points) {
+        var permission = new UserPermission();
+        permission.setPermissionList(List.of(points));
+        RequestUtil.setPermissionSource(() -> permission);
+    }
+
+    @Test void roleDesignerCanPublishOnlyAuthorizedChangesWithoutBusinessFieldAccess() {
+        var user = mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(false);
+        when(user.getUserId()).thenReturn(2L);
+        RequestUtil.setRequestUser(user);
+        String query = "product:item:query", edit = "design:productItem:edit", publish = "design:productItem:publish";
+        try {
+            grant(edit);
+            assertThrows(BusinessException.class, () -> service.design(RESOURCE));
+            grant(query, edit);
+            var page = service.design(RESOURCE);
+            assertTrue(page.targets().isEmpty() && page.events().isEmpty() && page.page().actions().isEmpty());
+            assertTrue(page.dictionaries().isEmpty());
+            assertThrows(BusinessException.class, () -> service.publish(RESOURCE, page.page()));
+            grant("product:color:query", "design:productColor:edit");
+            assertThrows(BusinessException.class, () -> PageDesignRights.current("productColorCategory"));
+            assertDoesNotThrow(() -> PageDesignRights.current("productColor"));
+            grant(query, edit, publish, "design:productItem:layout");
+            when(dao.dictionaries()).thenReturn(List.of(new PageDesignDao.Choice("1","IP","ip")));
+            when(dao.publish(eq(RESOURCE),eq(1),anyString(),eq(2L))).thenReturn(1);
+            var columns = new Appearance(List.of(KEY),List.of(),List.of(),List.of(),List.of(),List.of());
+            service.publish(RESOURCE,new Publication(1,page.page().fields(),List.of(),columns));
+            assertTrue(service.schema(RESOURCE).fields().isEmpty());
+            var omitted = new Publication(1,List.of(),List.of(),columns);
+            assertThrows(BusinessException.class, () -> service.publish(RESOURCE,omitted));
+            var deletion = new Publication(1,List.of(),List.of(),columns,java.util.Set.of(KEY));
+            assertThrows(BusinessException.class, () -> service.publish(RESOURCE,deletion));
+            grant(query,edit,publish,"design:productItem:fields","design:productItem:remove");
+            service.publish(RESOURCE,new Publication(1,List.of(),List.of(),page.page().appearance(),java.util.Set.of(KEY)));
+            verify(dao).retireDirectFields(RESOURCE,java.util.Set.of(KEY,KEY+"_new"),2L);
+            grant(query);
+            assertThrows(BusinessException.class, () -> service.design(RESOURCE));
+        } finally {
+            RequestUtil.setPermissionSource(null);
+            RequestUtil.setRequestUser(null);
+        }
+    }
+
+    /** 发布字典绑定后，普通用户共用位置和版本，但仍逐字段授予查看、填写和修改。 */
+    @Test void sharedDictionaryLayoutKeepsIndependentDataGrants() {
+        var designer = mock(RequestUser.class);
+        when(designer.getUserId()).thenReturn(17L);
+        RequestUtil.setRequestUser(designer);
+        try {
+            // 发布后用实际序列化结果模拟下一次读取。
+            grant("product:item:query", "design:productItem:edit", "design:productItem:fields",
+                    "design:productItem:layout", "design:productItem:publish");
+            when(dao.dictionaries()).thenReturn(List.of(new PageDesignDao.Choice("202", "IP", "ip")));
+            var existing = service.design(RESOURCE).page();
+            var field = new Field(null,"选定 IP",Kind.SINGLE,"ip","categoryId",true,true,true,false,true);
+            var layout = org.mockito.ArgumentCaptor.forClass(String.class);
+            when(dao.publish(eq(RESOURCE),eq(1),layout.capture(),eq(17L))).thenReturn(1);
+            service.publish(RESOURCE,new Publication(1,List.of(existing.fields().getFirst(),field),List.of(),existing.appearance()));
+            var page = new PageDesignDao.Page(RESOURCE, 2, layout.getValue());
+            when(dao.pages()).thenReturn(List.of(page));
+            when(dao.current(RESOURCE)).thenReturn(page);
+            var code = service.design(RESOURCE).page().fields().getLast().code();
+            assertTrue(code.startsWith("ext_"));
+            // 更换账号后，公司发布不附带任何字段读写权。
+            RequestUtil.remove();
+            RequestUtil.setRequestUser(mock(RequestUser.class));
+            grant("product:item:query");
+            assertTrue(service.schema(RESOURCE).fields().isEmpty());
+            when(access.canView(RESOURCE,code)).thenReturn(true);
+            when(access.canEdit(RESOURCE,code+"_new")).thenReturn(true);
+            var schema = service.schema(RESOURCE);
+            assertEquals(2,schema.revision());
+            assertEquals(1,schema.fields().size());
+            var visible = schema.fields().getFirst();
+            assertEquals("categoryId",visible.field().anchor());
+            assertEquals("角色一",visible.options().getFirst().label());
+            assertTrue(visible.create());
+            assertFalse(visible.edit());
+            // 拒绝外字典值、单选多值和没有修改权的写入。
+            assertThrows(BusinessException.class, () -> service.save(RESOURCE,3L,Map.of(code,List.of("2")),true));
+            assertThrows(BusinessException.class, () -> service.save(RESOURCE,3L,Map.of(code,List.of("1","1")),true));
+            assertThrows(BusinessException.class, () -> service.save(RESOURCE,3L,Map.of(code,List.of("1")),false));
+            assertTrue(service.save(RESOURCE,3L,Map.of(code,List.of("1")),true));
+            assertEquals(code,service.filters(RESOURCE,FILTER.replace(KEY,code)).getFirst().code());
+            when(access.canView(RESOURCE,code)).thenReturn(false);
+            assertThrows(BusinessException.class, () -> service.filters(RESOURCE,FILTER.replace(KEY,code)));
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
+    @Test void verifyPublicationByActualChanges() {
+        var rights = new PageDesignRights(true,false,false,false,false,false,true);
+        var page = new Publication(1,List.of(),List.of(), Appearance.safe(null));
+        var added = new Field(KEY,"标题",Kind.TEXT,null,"name",true,false,true,false,true);
+        var row = new Field(KEY,"批色",Kind.TEXT,null,"rows.colors",true,true,true,false,true);
+        var required = new Field(KEY,"标题",Kind.TEXT,null,"name",true,true,true,true,true);
+        var changed = new Appearance(List.of(),List.of(KEY),List.of(),List.of(),List.of(),List.of());
+        var buttons = new Appearance(List.of(),List.of(),List.of(),List.of("导入"),List.of(),List.of());
+        assertDoesNotThrow(() -> rights.verify(page,List.of(added),List.of(),page.appearance()));
+        assertThrows(BusinessException.class, () -> rights.verify(page,List.of(row),List.of(),page.appearance()));
+        assertThrows(BusinessException.class, () -> rights.verify(page,List.of(required),List.of(),page.appearance()));
+        assertThrows(BusinessException.class, () -> rights.verify(page,List.of(),List.of(),changed));
+        assertThrows(BusinessException.class, () -> rights.verify(page,List.of(),List.of(),buttons));
+        assertThrows(BusinessException.class, () -> rights.verify(page,List.of(),List.of(new Action("manual","动作","目标")),page.appearance()));
+        var old = new Publication(1,List.of(required),List.of(),page.appearance());
+        assertThrows(BusinessException.class, () -> rights.verify(old,List.of(added),List.of(),page.appearance()));
+        var layout = new PageDesignRights(false,true,false,false,false,false,true);
+        assertDoesNotThrow(() -> layout.verify(page,List.of(),List.of(),changed));
+        assertThrows(BusinessException.class, () -> layout.verify(page,List.of(added),List.of(),changed));
+        var rows = new PageDesignRights(false,false,false,false,true,false,true);
+        assertDoesNotThrow(() -> rows.verify(page,List.of(row),List.of(),page.appearance()));
+        assertThrows(BusinessException.class, () -> rows.verify(page,List.of(added),List.of(),page.appearance()));
+    }
+
+    @Test void removingAnUnusedFieldAlsoRetiresOnlyItsGrants() {
+        var unused = new Field(KEY,"标题",Kind.TEXT,null,"name",true,false,true,false,true);
+        var fields = Map.of(KEY,unused);
+        when(dao.firstUsed(eq(RESOURCE),any())).thenReturn(KEY,null);
+        assertThrows(BusinessException.class, () -> service.retireUnused(RESOURCE,fields,1L));
+        verify(dao,never()).retireRoleFields(any(),any(),any());
+        verify(dao,never()).retireDirectFields(any(),any(),any());
+        service.retireUnused(RESOURCE,fields,1L);
+        verify(dao).retireRoleFields(RESOURCE,java.util.Set.of(KEY,KEY+"_new"),1L);
+        verify(dao).retireDirectFields(RESOURCE,java.util.Set.of(KEY,KEY+"_new"),1L);
     }
 
     @Test void hiddenCannotReadProbeOrWrite() {
@@ -80,5 +211,60 @@ class PageDesignTest {
         assertEquals("1000",canonical(Kind.NUMBER,"1000.00000"));
         assertThrows(BusinessException.class,() -> canonical(Kind.DATE,"2026-02-29"));
         assertEquals("2028-02-29",canonical(Kind.DATE,"2028-02-29"));
+    }
+
+    @Test void detailColumnsRespectGroupAndSeparateCreationFromEditing() {
+        var page = new PageDesignDao.Page(RESOURCE,2,"""
+            {"fields":[{"code":"ext_123","name":"批色","kind":"TEXT","anchor":"rows.colors",
+            "searchable":true,"active":true,"required":true}],"actions":[]}
+            """);
+        when(dao.current(RESOURCE)).thenReturn(page);
+        when(dao.pages()).thenReturn(List.of(page));
+        when(access.canView(RESOURCE,KEY)).thenReturn(true);
+        when(access.canEdit(RESOURCE,KEY+"_new")).thenReturn(true);
+        var row = mock(DetailColumn.class);
+        var rows = List.of(row);
+        var keys = List.of(22L);
+        var added = java.util.Collections.singletonList((Long)null);
+        when(row.getRowExtensions()).thenReturn(Map.of(KEY,List.of("红")));
+        assertThrows(BusinessException.class, () -> service.filters(RESOURCE,FILTER));
+        assertThrows(BusinessException.class, () -> service.saveRows(RESOURCE,3L,"colors",rows,added,keys,true));
+        when(access.canView(RESOURCE,"colors")).thenReturn(true);
+        when(access.canEdit(RESOURCE,"colors")).thenReturn(true);
+        assertThrows(BusinessException.class, () -> service.saveRows(RESOURCE,3L,"sizes",rows,added,keys,true));
+        assertThrows(BusinessException.class, () -> service.save(RESOURCE,3L,row.getRowExtensions(),true));
+        assertThrows(BusinessException.class, () -> service.saveRows(RESOURCE,3L,"colors",rows,keys,keys,false));
+        assertTrue(service.saveRows(RESOURCE,3L,"colors",rows,added,keys,false));
+        when(row.getRowExtensions()).thenReturn(Map.of());
+        assertThrows(BusinessException.class, () -> service.saveRows(RESOURCE,3L,"colors",rows,added,keys,false));
+        assertFalse(service.saveRows(RESOURCE,3L,"colors",rows,keys,keys,false));
+        when(dao.detailCells(eq(RESOURCE),eq(3L),any())).thenReturn(List.of(new PageDesignDao.DetailCell(22L,KEY,0,"红")));
+        when(access.canEdit(RESOURCE,KEY)).thenReturn(true);
+        when(row.getRowExtensions()).thenReturn(Map.of(KEY,List.of()));
+        assertThrows(BusinessException.class, () -> service.saveRows(RESOURCE,3L,"colors",rows,keys,keys,false));
+        when(access.canView(RESOURCE,KEY)).thenReturn(false);
+        when(row.getRowExtensions()).thenReturn(Map.of());
+        assertFalse(service.saveRows(RESOURCE,3L,"colors",rows,keys,keys,false));
+        assertThrows(BusinessException.class, () -> service.saveRows(RESOURCE,3L,"colors",List.of(),List.of(),List.of(),false));
+        assertTrue(service.saveRows(RESOURCE,3L,"colors",rows,keys,List.of(23L),false));
+    }
+
+    @Test void matchingPoAndSizeConditionsMustReferToOnePhysicalLine() {
+        var resource = "productionOrder";
+        var page = new PageDesignDao.Page(resource,3,"""
+            {"fields":[{"code":"ext_123","name":"包装","kind":"TEXT","anchor":"rows.poRows",
+            "searchable":true,"active":true},{"code":"ext_124","name":"余量","kind":"NUMBER",
+            "anchor":"rows.lines","searchable":true,"active":true}],"actions":[]}
+            """);
+        when(dao.pages()).thenReturn(List.of(page));
+        when(access.canView(eq(resource),anyString())).thenReturn(true);
+        var tests = service.filters(resource,"""
+            {"ext_123":["整箱"],"ext_124":["0.0000001100"]}
+            """);
+        assertEquals(1,tests.size());
+        assertEquals(1,tests.getFirst().sameRow().size());
+        var args = new java.util.ArrayList<Object>();
+        assertTrue(tests.getFirst().correlatedConditions(args).contains("rv.row_id=pv.row_id"));
+        assertEquals(List.of("ext_124","0.00000011"),args);
     }
 }

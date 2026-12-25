@@ -155,6 +155,13 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
         // 同一映射确保详情和列表遵守相同的字段限制。
         var result = views(List.of(row), true, archive).get(0);
         details.fill(row, result);
+        pageDesign.fillRows(MaterialArchive.current().resource,row.getId(),"specs",result.getSpecs(), r -> r.getId());
+        pageDesign.fillRows(MaterialArchive.current().resource,row.getId(),"units",result.getUnits(), r -> r.getId());
+        pageDesign.fillRows(MaterialArchive.current().resource,row.getId(),"seasons",result.getSeasons(), r -> r.getId());
+        pageDesign.fillRows(MaterialArchive.current().resource,row.getId(),"elements",result.getElements(), r -> r.getId());
+        pageDesign.fillRows(MaterialArchive.current().resource,row.getId(),"attributes",result.getAttributes(), r -> r.getId());
+        pageDesign.fillRows(MaterialArchive.current().resource,row.getId(),"risks",result.getRisks(), r -> r.getId());
+
         return result;
     }
 

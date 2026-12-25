@@ -1,0 +1,188 @@
+package com.diluxue.diplus.boot.module.business.sample.service;
+
+import com.diluxue.diplus.base.common.domain.RequestUser;
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.sample.controller.admin.SampleController.Query;
+import com.diluxue.diplus.boot.module.business.sample.domain.dto.SampleUpdateDTO;
+import com.diluxue.diplus.boot.module.business.sample.domain.entity.SampleDocument;
+import com.diluxue.diplus.boot.module.business.sample.domain.entity.SampleLine;
+import com.diluxue.diplus.boot.module.system.design.DetailColumn;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.Test;
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.util.*;
+import static com.diluxue.diplus.boot.module.business.sample.service.SampleKind.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+/** 覆盖入口、字段、借还占用及高精度计薪与报价。 */
+class SampleServiceTest {
+    /** 每类单据须有独立范围和单号、可复用的明细授权。 */
+    @Test void eachDocumentHasItsOwnScope() {
+        Set<Object> scopes=new HashSet<>(), numbers=new HashSet<>();
+        for (var kind:SampleKind.values()) {
+            var page=PageModule.valueOf(kind.resource);
+            assertEquals(kind.permission,page.prefix);
+            assertEquals(kind.scope,page.scope());
+            assertTrue(scopes.add(kind.scope));
+            assertTrue(numbers.add(kind.number));
+            assertTrue(DetailColumn.sections(kind.resource).containsKey("lines"));
+            assertEquals(kind==loan,kind.transitions().contains("return"));
+            assertTrue(kind.required.stream().allMatch(v -> kind.headers.contains(v) || kind.columns.contains(v)));
+            assertFalse(kind.headers.contains("amount"));
+            assertFalse(kind.columns.contains("lineAmount"));
+        }
+        assertEquals(8,scopes.size());
+    }
+
+    /** 字段合并保留空值与缺键区别，行 id 不转为浮点。 */
+    @Test void readExplicitFields() throws Exception {
+        String json="""
+            {"id":"9223372036854775800","version":0,"remark":null,"laborCost":2.05,
+             "lines":[{"id":"101","price":"0.00000011","rowExtensions":{"x":["a"]}}]}
+            """;
+        var dto=new ObjectMapper().readValue(json,SampleUpdateDTO.class);
+        assertEquals(9223372036854775800L,dto.getId());
+        assertTrue(dto.getValues().containsKey("remark"));
+        assertFalse(dto.getValues().containsKey("date"));
+        assertEquals("2.05",dto.getValues().get("laborCost"));
+        assertEquals(101L,dto.getLines().getFirst().getId());
+        assertEquals(List.of("a"),dto.getLines().getFirst().getRowExtensions().get("x"));
+    }
+
+    /** 报价执行八位精度及利润率换算。 */
+    @Test void quoteAddsChargesBeforeMarkup() {
+        var doc=new SampleDocument();
+        doc.laborCost=new BigDecimal("20");
+        doc.otherCost=new BigDecimal("5");
+        doc.profitRate=new BigDecimal("10");
+        var row=sample("蓝","S","1.95");
+        row.price=new BigDecimal("30");
+        SampleService.calculate(quote,doc,List.of(row));
+        assertEquals(new BigDecimal("58.50000000"),row.lineAmount);
+        assertEquals(new BigDecimal("91.85000000"),doc.amount);
+    }
+
+    /** 工资不会套用报价成本或利润。 */
+    @Test void wageUsesOnlyWorkRate() {
+        var doc=new SampleDocument();
+        doc.laborCost=BigDecimal.TEN;
+        var row=sample("蓝","S","3");
+        row.price=new BigDecimal("0.00000011");
+        SampleService.calculate(wage,doc,List.of(row));
+        assertEquals(new BigDecimal("0.00000033"),doc.amount);
+        row.price=new BigDecimal("999999999999999999");
+        assertThrows(BusinessException.class,()->SampleService.calculate(wage,doc,List.of(row)));
+    }
+
+    /** 无来源权限或错误的业务维度必须在读取分页和总数前拒绝。 */
+    @Test void filtersCannotProbeHiddenSourcesOrUseLineIdsAsHeaderFilters() {
+        var fields=mock(FieldAccess.class);
+        when(fields.canView(anyString(),anyString())).thenReturn(true);
+        var service=new SampleService(null,null,fields,null,null,null,null,null,null,null,null,null,null,null);
+        var user=mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(user);
+        try {
+            var byItem=new Query(1,20,null,null,null,15L,null);
+            var byOrder=new Query(1,20,null,null,null,null,25L);
+            assertThrows(BusinessException.class,()->service.page(wage,byOrder));
+            assertThrows(BusinessException.class,()->service.page(quote,byOrder));
+            assertThrows(BusinessException.class,()->service.page(schedule,byItem));
+            when(fields.canView("productItem","materials")).thenReturn(false);
+            assertThrows(BusinessException.class,()->service.options(quote,"materialId",null,15L));
+            when(fields.canView("productItem","code")).thenReturn(false);
+            assertThrows(BusinessException.class,()->service.page(order,byItem));
+            when(fields.canView("sampleQuote","styleId")).thenReturn(false);
+            assertThrows(BusinessException.class,()->service.page(quote,byItem));
+            when(fields.canView("sampleOrder","number")).thenReturn(false);
+            assertThrows(BusinessException.class,()->service.page(review,byOrder));
+        } finally { RequestUtil.remove(); }
+    }
+
+    /** 行字段不能绕过所属明细组，借单也不能绕过来源样品订单和款号。 */
+    @Test void selectionAndLoanFollowSourceRights() {
+        var granted=mock(FieldAccess.class);
+        when(granted.canView(anyString(),anyString())).thenReturn(true);
+        var service=new SampleService(null,null,granted,null,null,null,null,null,null,null,null,null,null,null);
+        var user=mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(user);
+        try {
+            assertTrue(service.authorized(loan,"color"));
+            when(granted.canView("sampleOrder","lines")).thenReturn(false);
+            assertFalse(service.authorized(order,"size"));
+            assertFalse(service.authorized(loan,"color"));
+            when(granted.canView("sampleOrder","lines")).thenReturn(true);
+            when(granted.canView("productItem","colors")).thenReturn(false);
+            assertFalse(service.authorized(loan,"color"));
+            assertTrue(service.authorized(loan,"size"));
+            when(granted.canView("sampleWage","lines")).thenReturn(false);
+            assertFalse(service.authorized(wage,"lineAmount"));
+            assertFalse(service.authorized(wage,"sourceId"));
+            assertTrue(service.authorized(wage,"employeeId"));
+        } finally { RequestUtil.remove(); }
+    }
+
+    /** 开放金额字段但没有工资金额操作点，依旧不能导出工资信息。 */
+    @Test void wageNeedsBothGrants() {
+        var granted=mock(FieldAccess.class);
+        when(granted.canView(anyString(),anyString())).thenReturn(true);
+        var service=new SampleService(null,null,granted,null,null,null,null,null,null,null,null,null,null,null);
+        var user=mock(RequestUser.class);
+        RequestUtil.setRequestUser(user);
+        try {
+            assertFalse(service.authorized(wage,"price"));
+            assertFalse(service.authorized(wage,"amount"));
+            assertTrue(service.authorized(quote,"price"));
+            assertFalse(service.authorized(quote,"materialId"));
+            when(user.getAdministratorFlag()).thenReturn(true);
+            assertTrue(service.authorized(wage,"amount"));
+            when(granted.canView("sampleWage","amount")).thenReturn(false);
+            assertFalse(service.authorized(wage,"amount"));
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
+    /** 借出按颜色和尺码累计，不能通过拆行或换色突破额度。 */
+    @Test void reserveBorrowedQuantity() {
+        var source=List.of(sample("蓝","M","2"),sample("蓝","M","1"));
+        var other=List.of(sample("蓝","M","1"));
+        var request=List.of(sample("蓝","M","1"),sample("蓝","M","1"));
+        assertDoesNotThrow(()->SampleService.checkLoan(source,other,request));
+        assertThrows(BusinessException.class,()->SampleService.checkLoan(source,request,request));
+        assertThrows(BusinessException.class,()->SampleService.checkLoan(source,other,List.of(sample("黑","M","1"))));
+        assertThrows(BusinessException.class,()->SampleService.checkLoan(source,other,List.of(sample("蓝","S","1"))));
+    }
+
+    /** 防止非法日期、数量和百分比。 */
+    @Test void checkNumericsAndDates() {
+        var doc=new SampleDocument();
+        var row=sample("蓝","S","2.5");
+        assertThrows(BusinessException.class,()->SampleService.calculate(order,doc,List.of(row)));
+        row.quantity=BigDecimal.ONE;
+        row.progress=new BigDecimal("100.1");
+        assertThrows(BusinessException.class,()->SampleService.calculate(progress,doc,List.of(row)));
+        row.hours=new BigDecimal("24.1");
+        assertThrows(BusinessException.class,()->SampleService.calculate(capacity,doc,List.of(row)));
+        row.endDate=LocalDate.of(2026,12,21);
+        row.startDate=row.endDate.plusDays(1);
+        assertThrows(BusinessException.class,()->SampleService.calculate(schedule,doc,List.of(row)));
+        assertThrows(BusinessException.class,()->SampleService.parse(BigDecimal.class,"1.000000009","quantity"));
+        assertThrows(BusinessException.class,()->SampleService.parse(LocalDate.class,"2026-02-29","date"));
+    }
+
+    /** 构造独立的款色尺码数量。 */
+    private SampleLine sample(String color,String size,String qty) {
+        var line=new SampleLine();
+        line.color=color;
+        line.size=size;
+        line.quantity=new BigDecimal(qty);
+        return line;
+    }
+}

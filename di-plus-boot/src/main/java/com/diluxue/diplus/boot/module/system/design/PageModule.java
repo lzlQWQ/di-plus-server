@@ -73,6 +73,14 @@ public enum PageModule {
     productCraft("工艺说明", "product:craft:", "productCraft", "product_craft", "", "code", "name", null),
     productCraftCategory("工艺说明分类", "product:craftCategory:", "productCraftCategory", "product_craft_category", "", "code", "name", null),
     productItemRoute("款工艺路线", "product:route:", "productItemRoute", "product_item_route_header", "", "", "", DataScopeTypeEnum.PRODUCT_ITEM),
+    sampleQuote("报价单", "sample:quote:", "sampleQuote", "sample_document", "quote", "number", "", DataScopeTypeEnum.SAMPLE_QUOTE),
+    sampleOrder("样品订单", "sample:order:", "sampleOrder", "sample_document", "order", "number", "", DataScopeTypeEnum.SAMPLE_ORDER),
+    sampleSchedule("样板排期", "sample:schedule:", "sampleSchedule", "sample_document", "schedule", "number", "", DataScopeTypeEnum.SAMPLE_SCHEDULE),
+    sampleReview("样衣评审", "sample:review:", "sampleReview", "sample_document", "review", "number", "", DataScopeTypeEnum.SAMPLE_REVIEW),
+    sampleLoan("样衣借还", "sample:loan:", "sampleLoan", "sample_document", "loan", "number", "", DataScopeTypeEnum.SAMPLE_LOAN),
+    sampleProgress("样板生产进度", "sample:progress:", "sampleProgress", "sample_document", "progress", "number", "", DataScopeTypeEnum.SAMPLE_PROGRESS),
+    sampleCapacity("样衣产能登记", "sample:capacity:", "sampleCapacity", "sample_document", "capacity", "number", "", DataScopeTypeEnum.SAMPLE_CAPACITY),
+    sampleWage("样衣工工资", "sample:wage:", "sampleWage", "sample_document", "wage", "number", "", DataScopeTypeEnum.SAMPLE_WAGE),
     materialControl("物料超数控制", "material:control:", "materialControl", "material_overage_control", "", "minQty", "maxQty", null);
 
     public final String title, prefix, source, table, kind, codeField, nameField;
@@ -145,6 +153,11 @@ public enum PageModule {
 
     public boolean projection() { return !source.equals(name()); }
     public boolean original() { return this==productItem || this==materialItem || this==materialAccessory; }
+    /** 历史三档案保留原有授权键，其他模块与同页分类分别授权。 */
+    public String webhookPermission() {
+        if (projection()) throw new IllegalArgumentException("投影只允许从来源单操作");
+        return original() ? prefix+"webhook" : "design:"+name()+":webhook";
+    }
     public String queryPermission() { return this==supplyInventory ? "supply:inbound:inventory" : prefix+"query"; }
     public String updatePermission() { return prefix+(this==productItemRoute ? "save" : "update"); }
     public SupplyKind supply() { return "supply_record".equals(table) ? SupplyKind.valueOf(kind) : null; }

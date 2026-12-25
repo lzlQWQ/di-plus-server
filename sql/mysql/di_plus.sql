@@ -2385,3 +2385,6 @@ INSERT INTO menu (id,menu_no,menu_name,menu_type,parent_id,sort,perms_type,api_p
 VALUES (@menu_id+2,'','导出',3,@biz_page,92,1,'product:item:export','product:item:export',@biz_page,1,CURRENT_TIMESTAMP);
 INSERT INTO menu (id,menu_no,menu_name,menu_type,parent_id,sort,perms_type,api_perms,web_perms,context_menu_id,create_by,create_time)
 VALUES (@menu_id+3,'','批量导入图片',3,@biz_page,93,1,'product:item:pictures','product:item:pictures',@biz_page,1,CURRENT_TIMESTAMP);
+
+-- 新装库须继续执行 README 主线增量。公司页面设计操作依赖基线之后新增的业务菜单，
+-- 在 V20261225.04 后执行 migration/versions/V20261225.05__page_design_permissions.sql，不预授角色。

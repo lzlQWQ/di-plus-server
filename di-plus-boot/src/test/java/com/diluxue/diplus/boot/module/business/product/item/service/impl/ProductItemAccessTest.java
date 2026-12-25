@@ -93,6 +93,8 @@ class ProductItemAccessTest {
     @BeforeEach
     void setUp() {
         // 使用受控的范围和关系查询结果。
+        ReflectionTestUtils.setField(service, "pageDesign",
+                org.mockito.Mockito.mock(com.diluxue.diplus.boot.module.system.design.PageDesignService.class));
         ReflectionTestUtils.setField(service, "baseMapper", dao);
         ReflectionTestUtils.setField(service, "customerDao", customerDao);
         ReflectionTestUtils.setField(service, "customerArchives", customerArchives);

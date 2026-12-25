@@ -29,7 +29,7 @@ spring:
     # 数据源实现
     type: com.alibaba.druid.pool.DruidDataSource
     # 数据库连接地址（mysql8 实例 di_plus 数据库）
-    url: jdbc:p6spy:mysql://36.212.142.58:3307/di_plus?autoReconnect=true&useServerPreparedStmts=false&rewriteBatchedStatements=true&characterEncoding=UTF-8&useSSL=false&allowMultiQueries=true&serverTimezone=Asia/Shanghai
+    url: jdbc:p6spy:mysql://36.212.142.58:3307/di_plus?autoReconnect=true&useServerPreparedStmts=false&rewriteBatchedStatements=true&characterEncoding=UTF-8&sslMode=REQUIRED&allowMultiQueries=true&serverTimezone=Asia/Shanghai
     # 数据库用户名
     username: di_plus
     # 数据库密码

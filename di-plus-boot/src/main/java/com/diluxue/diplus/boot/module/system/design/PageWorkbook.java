@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.system.design;
 
+import com.diluxue.diplus.boot.module.business.product.route.domain.vo.ProductItemRouteDetailVO;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.util.ExcelUtil;
 import com.diluxue.diplus.base.common.util.ExcelUtil.DynamicColumn;
@@ -21,6 +22,24 @@ import static com.diluxue.diplus.boot.module.system.design.PageDesignService.*;
 @RequiredArgsConstructor
 public class PageWorkbook {
     private final PageRecords records;
+    private final com.diluxue.diplus.base.common.permission.FieldAccess access;
+
+    private List<Object> rowLabels(PageModule module, Collection<DetailColumn> rows) {
+        List<Object> labels = new ArrayList<>();
+        for (var row : rows) {
+            var name = new StringJoiner(" · ").add(String.valueOf(labels.size()+1));
+            if (row instanceof com.diluxue.diplus.boot.module.business.order.domain.vo.OrderLineVO line) {
+                var resource = module.source+"Line";
+                if (access.canView(resource,"itemCode") && line.getItemCode()!=null) name.add(line.getItemCode());
+                if (access.canView(resource,"po") && line.getPo()!=null) name.add(line.getPo());
+                if (access.canView(resource,"color") && line.getColor()!=null) name.add(line.getColor());
+                if (access.canView(resource,"sizeName") && line.getSizeName()!=null) name.add(line.getSizeName());
+            }
+            labels.add(name.toString());
+        }
+        return labels;
+    }
+
     private static final List<String> FIXED=List.of("模块","页面版本","记录主键","记录版本","编码或单号","名称");
     private static final String CLEAR="#清空";
 
@@ -70,10 +89,104 @@ public class PageWorkbook {
         columns.add(column(FIXED.get(4),list,PageRecords.Entry::getCode));
         columns.add(column(FIXED.get(5),list,PageRecords.Entry::getLabel));
         for (var f:schema.fields()) {
+            if (f.field().detail()) continue;
             if (!template || f.edit()) columns.add(column(title(f),list,r -> display(f,r.getExtensions().get(f.field().code()))));
         }
         check(columns.size()>FIXED.size(),"没有可用的动态字段");
         ExcelUtil.exportExcelWithDynamicColumns(response,m.title+(template?"动态字段维护":"动态字段")+".xlsx",null,list,columns);
+    }
+
+    /** 通过原控制器加载已授权详情，不用客户端提供的行号、名称或主键拼出查询。 */
+    private record DetailSheet(int revision, List<Visible> fields, Map<String,DetailColumn> rows) {}
+
+    private DetailSheet details(PageModule module,String section,Object record,boolean writing) {
+        var schema = records.excel(module,writing);
+        check(DetailColumn.sections(module.name()).containsKey(section),"未知明细分组");
+        String group = DetailColumn.group(section);
+        var columns = schema.fields().stream().filter(v -> section.equals(v.field().section()) && (!writing || v.edit())).toList();
+        require(!columns.isEmpty());
+        var result = new LinkedHashMap<String,DetailColumn>();
+        var bean = new org.springframework.beans.BeanWrapperImpl(record);
+        if (record instanceof ProductItemRouteDetailVO r) {
+            check(r.getHeader()!=null && (!writing || Integer.valueOf(0).equals(r.getHeader().getCheckState())),
+                    "尚未保存或已审核的路线不允许导入");
+        }
+        if (writing && bean.isReadableProperty("status")) check("DRAFT".equals(bean.getPropertyValue("status")),"当前状态不允许导入");
+        if (bean.getPropertyValue(group) instanceof List<?> rows) for (Object entry : rows) {
+            var wrapper = new org.springframework.beans.BeanWrapperImpl(entry);
+            Object id = wrapper.getPropertyValue("factories".equals(group) ? "factoryId" : "id");
+            check(id != null,"历史明细没有稳定行键，请先保存明细后再导出");
+            check(result.put(id.toString(),(DetailColumn)entry)==null,"明细主键重复");
+        }
+        check(!result.isEmpty() && result.size()<=1000,"仅支持 1 至 1000 条已保存明细");
+        return new DetailSheet(schema.revision(),columns,result);
+    }
+
+    private static final List<String> ROW_HEADER = List.of("模块","明细分组","页面版本","记录主键","记录版本","明细主键","原行序及识别信息（只读）");
+    private static List<String> identity(PageModule m,String section,int revision,Object record,Integer version) {
+        return List.of(m.name(),section,String.valueOf(revision),(record instanceof ProductItemRouteDetailVO r ? r.getItemId() : ((PageDesignService.Row)record).getId()).toString(),version.toString());
+    }
+
+    /** 只导出所选分组的动态列。PO 按实际尺码明细展开，保证每条有稳定主键。 */
+    public void exportRows(PageModule m,String section,Object record,Integer version,HttpServletResponse response) throws IOException {
+        var data=details(m,section,record,false);
+        var fixed=identity(m,section,data.revision(),record,version);
+        var ids=new ArrayList<>(data.rows.keySet());
+        var columns=new ArrayList<DynamicColumn>();
+        for (int i=0;i<fixed.size();i++) columns.add(new DynamicColumn(ROW_HEADER.get(i),Collections.nCopies(ids.size(),fixed.get(i))));
+        columns.add(new DynamicColumn(ROW_HEADER.get(5),new ArrayList<>(ids)));
+        columns.add(new DynamicColumn(ROW_HEADER.get(6),rowLabels(m,data.rows.values())));
+        for (var f:data.fields) {
+            List<Object> values=new ArrayList<>();
+            for (var row:data.rows.values()) values.add(display(f,row.getRowExtensions()==null ? null : row.getRowExtensions().get(f.field().code())));
+            columns.add(new DynamicColumn(title(f),values));
+        }
+        ExcelUtil.exportExcelWithDynamicColumns(response,m.title+"-"+DetailColumn.sections(m.name()).get(section)+".xlsx",null,ids,columns);
+    }
+
+    /** 导入仅返回草稿补丁。真正写入仍走原表单的版本、状态、范围和逐列权限校验。 */
+    public Map<String,Map<String,List<String>>> previewRows(PageModule m,String section,Object record,Integer version,
+                                                            MultipartFile file) {
+        var data=details(m,section,record,true);
+        check(!file.isEmpty() && file.getSize()<=10485760,"请上传不超过 10 MB 的 xlsx 文件");
+        var fixed=identity(m,section,data.revision(),record,version);
+        var allowed=data.fields.stream().collect(Collectors.toMap(PageWorkbook::title,Function.identity()));
+        var result=new LinkedHashMap<String,Map<String,List<String>>>();
+        try (var input=file.getInputStream();var book=new XSSFWorkbook(input)) {
+            check(book.getNumberOfSheets()==1,"只允许一个工作表");
+            var sheet=book.getSheetAt(0);
+            var header=sheet.getRow(0);
+            int count=header.getLastCellNum();
+            check(count>ROW_HEADER.size() && count<=ROW_HEADER.size()+100 && sheet.getLastRowNum()<=1000,"明细表头或行数不正确");
+            for (int i=0;i<ROW_HEADER.size();i++) check(ROW_HEADER.get(i).equals(text(header.getCell(i))),"请保留明细固定列");
+            var columns=new ArrayList<Visible>();
+            for(int i=ROW_HEADER.size();i<count;i++) {
+                var column=allowed.remove(text(header.getCell(i)));
+                check(column!=null,"存在无修改权、已停用或重复列，请移除后重试");
+                columns.add(column);
+            }
+            for (int n=1;n<=sheet.getLastRowNum();n++) {
+                var row=sheet.getRow(n);
+                if (row==null) continue;
+                check(row.getLastCellNum()<=count,"存在没有标题的列");
+                for (int i=0;i<fixed.size();i++) check(fixed.get(i).equals(text(row.getCell(i))),"记录或布局版本不符，请重新导出");
+                String key=text(row.getCell(5));
+                text(row.getCell(6));
+                var patch=new LinkedHashMap<String,List<String>>();
+                check(data.rows.containsKey(key) && result.put(key,patch)==null,"明细重复或不属于当前记录");
+                for (int i=0;i<columns.size();i++) {
+                    var f=columns.get(i);
+                    var value=text(row.getCell(i+ROW_HEADER.size()));
+                    if (!value.isBlank()) patch.put(f.field().code(),parse(f,value,n+1));
+                }
+            }
+        } catch (BusinessException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new BusinessException("请使用导出的明细 xlsx 文件");
+        }
+        check(!result.isEmpty(),"文件内没有明细");
+        return result;
     }
 
     private static String text(Cell c) {
@@ -93,7 +206,7 @@ public class PageWorkbook {
         var schema=records.excel(m,true);
         check(!file.isEmpty() && file.getSize()<=10485760,"请上传不超过 10 MB 的 xlsx 文件");
         var allowed=new HashMap<String,Visible>();
-        for (var f:schema.fields()) if (f.edit()) allowed.put(title(f),f);
+        for (var f:schema.fields()) if (!f.field().detail() && f.edit()) allowed.put(title(f),f);
         var patches=new ArrayList<PageRecords.Patch>();
         try (var input=file.getInputStream(); var book=new XSSFWorkbook(input)) {
             check(book.getNumberOfSheets()==1,"仅支持一个工作表");

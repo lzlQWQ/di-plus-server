@@ -67,11 +67,23 @@ public class ProductItemController {
         return ResponseDTO.ok(pageDesign.schema("productItem"));
     }
 
+    @jakarta.annotation.Resource
+    private com.diluxue.diplus.boot.module.system.design.WebhookService hooks;
+
+    /** 已发布按钮 -> 批量读取当前资源的已保存详情 -> 按授权映射并排队。 */
+    @PostMapping("/webhook-events")
+    @SaCheckPermission(value = {"product:item:query","product:item:webhook","system:webhook:send"}, type = "admin")
+    @Operation(summary = "投递已发布按钮通知")
+    @RepeatSubmit
+    public ResponseDTO<String> sendEvents(@RequestBody com.diluxue.diplus.boot.module.system.design.WebhookService.Run input) {
+        return ResponseDTO.ok(hooks.run("productItem",input));
+    }
+
     @PostMapping("/{id}/webhook")
     @SaCheckPermission(value = {"product:item:query","product:item:webhook"}, type = "admin")
     @Operation(summary = "发送档案独立通知")
     @RepeatSubmit
-    public ResponseDTO<Void> notifyRecord(@PathVariable Long id, @RequestParam int revision) {
+    public ResponseDTO<Void> sendNotification(@PathVariable Long id, @RequestParam int revision) {
         service.queryDetail(id, null);
         pageDesign.manual("productItem",id,revision);
         return ResponseDTO.ok();
@@ -181,7 +193,7 @@ public class ProductItemController {
         // 交由款号服务执行切换款号启停，拒绝时由全局异常处理器响应
         service.updateStatus(input);
         // 事务成功后无须回传业务数据
-        pageDesign.notifySuccess("productItem","updateStatus",java.util.List.of(input.getId()));
+        pageDesign.notifySuccess("productItem","updateStatus",java.util.List.of(input.getId()),Boolean.TRUE.equals(input.getDisabledFlag())?"disable":"enable");
         return ResponseDTO.ok();
     }
 
@@ -218,7 +230,7 @@ public class ProductItemController {
         // 交由款号服务执行切换规格启停，拒绝时由全局异常处理器响应
         service.updateSkuStatus(input);
         // 事务成功后无须回传业务数据
-        pageDesign.notifySuccess("productItem","updateSkuStatus",java.util.List.of(input.getId()));
+        pageDesign.notifySuccess("productItem","updateSkuStatus",java.util.List.of(input.getId()),Boolean.TRUE.equals(input.getDisabledFlag())?"skuDisable":"skuEnable");
         return ResponseDTO.ok();
     }
 
@@ -255,7 +267,7 @@ public class ProductItemController {
         // 交由款号服务执行变更规格价格审核状态，拒绝时由全局异常处理器响应
         service.approvePrice(input);
         // 事务成功后无须回传业务数据
-        pageDesign.notifySuccess("productItem","updatePriceApproval",java.util.List.of(input.getId()));
+        pageDesign.notifySuccess("productItem","updatePriceApproval",java.util.List.of(input.getId()),Boolean.TRUE.equals(input.getPriceApprovedFlag())?"approvePrice":"revokePrice");
         return ResponseDTO.ok();
     }
 
@@ -348,5 +360,28 @@ public class ProductItemController {
     @Operation(summary = "按当前筛选条件导出款号整档资料")
     public void exportExcel(@Valid @ModelAttribute ProductItemQueryDTO query, HttpServletResponse response) throws IOException {
         ExcelUtil.exportExcel(response, "款号档案.xlsx", "款号档案", ProductItemExcelVO.class, importer.exportRows(query));
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.diluxue.diplus.boot.module.system.design.PageWorkbook rowWorkbook;
+
+    @GetMapping("/{id}/row-fields/export")
+    @Operation(summary = "导出当前记录的明细动态列")
+    @SaCheckPermission(value = {"product:item:query","product:item:export"},type = "admin")
+    public void exportRowFields(@PathVariable Long id,@RequestParam String section,
+                                jakarta.servlet.http.HttpServletResponse response) throws java.io.IOException {
+        var detail=service.queryDetail(id, null);
+        rowWorkbook.exportRows(com.diluxue.diplus.boot.module.system.design.PageModule.productItem,section,detail,detail.getVersion(),response);
+    }
+
+    @PostMapping(value = "/{id}/row-fields/import", consumes = "multipart/form-data")
+    @Operation(summary = "预览明细动态列导入，随原单保存生效")
+    @SaCheckPermission(value = {"product:item:query","product:item:import","product:item:update"},type = "admin")
+    @com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog(recordResponseData=false)
+    public ResponseDTO<java.util.Map<String,java.util.Map<String,java.util.List<String>>>> previewRowFields(
+            @PathVariable Long id,@RequestParam String section,@RequestParam("file") org.springframework.web.multipart.MultipartFile file) {
+        var detail=service.queryDetail(id, null);
+        return ResponseDTO.ok(rowWorkbook.previewRows(com.diluxue.diplus.boot.module.system.design.PageModule.productItem,
+                section,detail,detail.getVersion(),file));
     }
 }
