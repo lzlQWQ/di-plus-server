@@ -32,8 +32,9 @@ public class SupplyController {
     @GetMapping("/page")
     public ResponseDTO<Map<String,Object>> queryPage(@PathVariable SupplyKind kind,
             @RequestParam(required=false) String keyword,@RequestParam(required=false) String status,
-            @RequestParam int pageNum,@RequestParam int pageSize) {
-        return ResponseDTO.ok(service.page(kind,keyword,status,pageNum,pageSize));
+            @RequestParam int pageNum,@RequestParam int pageSize,
+            @RequestParam(required=false) String extensionFilter) {
+        return ResponseDTO.ok(service.page(kind,keyword,status,pageNum,pageSize,extensionFilter));
     }
 
     @GetMapping("/{id}")
@@ -82,7 +83,8 @@ public class SupplyController {
     @GetMapping("/inventory")
     public ResponseDTO<Map<String,Object>> queryInventory(@PathVariable SupplyKind kind,
             @RequestParam(required=false) Long id,@RequestParam(required=false) String keyword,
-            @RequestParam(required=false) Long warehouseId,@RequestParam int pageNum,@RequestParam int pageSize) {
-        return ResponseDTO.ok(service.inventory(kind,id,keyword,warehouseId,pageNum,pageSize));
+            @RequestParam(required=false) Long warehouseId,@RequestParam int pageNum,@RequestParam int pageSize,
+            @RequestParam(required=false) String extensionFilter) {
+        return ResponseDTO.ok(service.inventory(kind,id,keyword,warehouseId,pageNum,pageSize,extensionFilter));
     }
 }

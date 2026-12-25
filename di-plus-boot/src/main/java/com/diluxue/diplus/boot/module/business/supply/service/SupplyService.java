@@ -120,6 +120,9 @@ public class SupplyService {
 
     /** 单据记录范围、仓库可见范围和版本的共同判定。 */
     private Page<SupplyRecord> find(SupplyKind k,Long id,String search,String status,long page,long size) {
+        return find(k,id,search,status,page,size,null);
+    }
+    private Page<SupplyRecord> find(SupplyKind k,Long id,String search,String status,long page,long size,String extensionFilter) {
         require(allowed(k.permission+"query"));
         var query=Wrappers.lambdaQuery(SupplyRecord.class).eq(SupplyRecord::getKind,k.name())
             .eq(id!=null,SupplyRecord::getId,id)
@@ -145,6 +148,7 @@ public class SupplyService {
             query.in(SupplyRecord::getStyleId,ids);
         }
         query.orderByDesc(SupplyRecord::getCreateTime,SupplyRecord::getId);
+        if (!blank(extensionFilter)) pageFields.restrict(query,k.resource,extensionFilter);
         return dao.selectPage(new Page<>(page,size),k.scope==null ? query :
                 scopes.query(query,k.scope,SupplyRecord::getDepartmentId,SupplyRecord::getCreateBy));
     }
@@ -403,8 +407,11 @@ public class SupplyService {
     }
 
     public Map<String,Object> page(SupplyKind k,String search,String status,int page,int size) {
+        return page(k,search,status,page,size,null);
+    }
+    public Map<String,Object> page(SupplyKind k,String search,String status,int page,int size,String extensionFilter) {
         check(page>=1 && size>=1 && size<=500,"页码或每页数量无效");
-        var result=find(k,null,search,status,page,size);
+        var result=find(k,null,search,status,page,size,extensionFilter);
         // 先裁剪单据字段，再批量补齐仓库与库位标签。
         var records=result.getRecords().stream().map(r->project(k,r,false)).toList();
         bindStorage(k,result.getRecords(),records);
@@ -580,9 +587,13 @@ public class SupplyService {
         if (add || update) {
             check(DRAFT.equals(old),"只有草稿可以编辑");
             if (k.requiresTransfer()) require(allowed(k.permission+"transfer"));
-            patch(k,r,command.values(),add);
+            var values=command.values();
+            if (update && values==null && command.extensions()!=null && !command.extensions().isEmpty()) {
+                values=Map.of();
+            }
+            patch(k,r,values,add);
         } else {
-            check(command.values()==null || command.values().isEmpty(),"流程操作不能修改表单");
+            check(command.extensions()==null && (command.values()==null || command.values().isEmpty()),"流程操作不能修改表单");
             r.status=next(k,old,action);
         }
         boolean release="void".equals(action)||"reverse".equals(action);
@@ -621,10 +632,9 @@ public class SupplyService {
             check(dao.balance(r.lotId).add(delta).signum()>=0,"过账后库存不足");
         }
         check(dao.event(IdWorker.getId(),r,action,delta,RequestUtil.getRequestUserId(),java.time.LocalDateTime.now())==1,"记账失败");
-        if (add) {
-            pageFields.save(k.resource,r.id,command.extensions(),true);
-        } else {
-            check(command.extensions()==null,"请通过动态字段入口维护已有记录");
+        // 新增和草稿编辑沿用同一事务、版本与仓库范围，流程操作不得夹带动态字段。
+        if (add || update && command.extensions()!=null) {
+            pageFields.save(k.resource,r.id,command.extensions(),add);
         }
         return txt(r.id);
     }
@@ -1033,6 +1043,9 @@ public class SupplyService {
 
     /** 批次库存按仓库授权读取。禁止借库存查询返回其他部门的采购及入库单头。 */
     public Map<String,Object> inventory(SupplyKind kind,Long id,String keyword,Long warehouseId,int page,int size) {
+        return inventory(kind,id,keyword,warehouseId,page,size,null);
+    }
+    public Map<String,Object> inventory(SupplyKind kind,Long id,String keyword,Long warehouseId,int page,int size,String extensionFilter) {
         require(kind==Inbound && allowed(Inbound.permission+"inventory") && see(Inbound.resource,"warehouseId","materialId")
                 && canReadWarehouse());
         check(size>0 && size<=500 && page>0,"分页范围无效");
@@ -1067,6 +1080,10 @@ public class SupplyService {
                 if (!ids.isEmpty()) filter.in(SupplyRecord::getMaterialId,ids);
                 if (view(kind,"batch")) filter.or().like(SupplyRecord::getBatch,keyword);
             });
+        }
+        if (!blank(extensionFilter)) {
+            require(allowed(Inbound.permission+"query"));
+            pageFields.restrict(q,Inbound.resource,extensionFilter);
         }
         var result=dao.selectPage(new Page<>(page,size),q);
         var records=new ArrayList<Map<String,Object>>();

@@ -32,6 +32,8 @@ import static java.math.BigDecimal.ZERO;
 @RequiredArgsConstructor
 public class MaterialPlanService {
     private final TradeOrderDao orders;
+    @jakarta.annotation.Resource
+    private com.diluxue.diplus.boot.module.system.design.PageDesignService pageFields;
     private final ProductionBomDao bom;
     private final ProductionSourceBinding bindings;
     private final DemandLedger ledger;
@@ -59,6 +61,7 @@ public class MaterialPlanService {
             filter.exists("SELECT 1 FROM trade_order_line d WHERE d.order_id=trade_order.id AND d.deleted=0 AND LOCATE({0},d.po)>0",
                     query.getPo().strip());
         }
+        if (StringUtils.isNotBlank(query.getExtensionFilter())) pageFields.restrict(filter, "productionOrder", query.getExtensionFilter());
         var columns = new HashMap<String,SFunction<TradeOrderEntity,?>>();
         columns.put("orderNo",TradeOrderEntity::getOrderNo);
         if (fields.canView("productionOrder","deliveryDate")) columns.put("deliveryDate",TradeOrderEntity::getDeliveryDate);

@@ -13,7 +13,7 @@ import lombok.EqualsAndHashCode;
 @Data
 @EqualsAndHashCode(callSuper = true)
 @PageParam.Headers(resource = "materialPlan", value = {"orderNo", "deliveryDate"})
-public class MaterialPlanQueryDTO extends PageParam {
+public class MaterialPlanQueryDTO extends com.diluxue.diplus.boot.module.system.design.ExtensionQuery {
     @Positive
     @SerializeAsString
     private Long orderId;
