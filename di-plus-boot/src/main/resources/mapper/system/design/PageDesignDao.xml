@@ -21,7 +21,7 @@
         <if test="lock">FOR SHARE</if>
     </select>
     <select id="cells" resultType="com.diluxue.diplus.boot.module.system.design.PageDesignDao$Cell">
-        SELECT record_id,field_code,stored_value FROM support_page_value WHERE resource_code=#{resource}
+        SELECT record_id,field_code,stored_value FROM support_page_value WHERE resource_code=#{resource} AND row_id=0
         AND record_id IN <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
         AND field_code IN <foreach collection="codes" item="code" open="(" close=")" separator=",">#{code}</foreach>
         ORDER BY record_id, field_code, position_no
@@ -30,11 +30,28 @@
         SELECT EXISTS(SELECT 1 FROM support_page_value WHERE resource_code=#{resource} AND field_code=#{code} AND stored_value=#{value})
     </select>
     <delete id="clear">
-        DELETE FROM support_page_value WHERE resource_code=#{resource} AND record_id=#{record} AND field_code=#{code}
+        DELETE FROM support_page_value WHERE resource_code=#{resource} AND record_id=#{record} AND row_id=0 AND field_code=#{code}
     </delete>
     <insert id="store">
         INSERT INTO support_page_value(id,resource_code,record_id,field_code,position_no,stored_value,update_by)
         VALUES(#{id},#{resource},#{record},#{code},#{position},#{value},#{user})
+    </insert>
+    <sql id="detailScope">
+        resource_code=#{resource} AND record_id=#{parent} AND row_id &gt; 0 AND field_code IN
+        <foreach collection="codes" item="code" open="(" separator="," close=")">#{code}</foreach>
+    </sql>
+    <select id="detailCells" resultType="com.diluxue.diplus.boot.module.system.design.PageDesignDao$DetailCell">
+        SELECT row_id,field_code,position_no,stored_value FROM support_page_value WHERE <include refid="detailScope"/>
+        ORDER BY row_id,field_code,position_no
+    </select>
+    <delete id="clearDetails">
+        DELETE FROM support_page_value WHERE <include refid="detailScope"/>
+    </delete>
+    <insert id="insertDetails">
+        INSERT INTO support_page_value(id,resource_code,record_id,row_id,field_code,position_no,stored_value,update_by) VALUES
+        <foreach collection="values" item="v" index="i" separator=",">
+            (#{v.id},#{resource},#{parent},#{v.rowId},#{v.fieldCode},#{v.position},#{v.storedValue},#{user})
+        </foreach>
     </insert>
     <insert id="enqueue">
         INSERT INTO support_page_event(id,resource_code,action_code,target_key,record_ids,create_by)

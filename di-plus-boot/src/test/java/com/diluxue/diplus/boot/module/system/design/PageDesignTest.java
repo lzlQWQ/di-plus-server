@@ -81,4 +81,58 @@ class PageDesignTest {
         assertThrows(BusinessException.class,() -> canonical(Kind.DATE,"2026-02-29"));
         assertEquals("2028-02-29",canonical(Kind.DATE,"2028-02-29"));
     }
+
+    @Test void detailColumnsRespectGroupAndSeparateCreationFromEditing() {
+        var page = new PageDesignDao.Page(RESOURCE,2,"""
+            {"fields":[{"code":"ext_123","name":"批色","kind":"TEXT","anchor":"rows.colors",
+            "searchable":true,"active":true,"required":true}],"actions":[]}
+            """);
+        when(dao.current(RESOURCE)).thenReturn(page);
+        when(dao.pages()).thenReturn(List.of(page));
+        when(access.canView(RESOURCE,KEY)).thenReturn(true);
+        when(access.canEdit(RESOURCE,KEY+"_new")).thenReturn(true);
+        var row = mock(DetailColumn.class);
+        var rows = List.of(row);
+        var keys = List.of(22L);
+        var added = java.util.Collections.singletonList((Long)null);
+        when(row.getRowExtensions()).thenReturn(Map.of(KEY,List.of("红")));
+        assertThrows(BusinessException.class, () -> service.filters(RESOURCE,FILTER));
+        assertThrows(BusinessException.class, () -> service.saveRows(RESOURCE,3L,"colors",rows,added,keys,true));
+        when(access.canView(RESOURCE,"colors")).thenReturn(true);
+        when(access.canEdit(RESOURCE,"colors")).thenReturn(true);
+        assertThrows(BusinessException.class, () -> service.saveRows(RESOURCE,3L,"sizes",rows,added,keys,true));
+        assertThrows(BusinessException.class, () -> service.save(RESOURCE,3L,row.getRowExtensions(),true));
+        assertThrows(BusinessException.class, () -> service.saveRows(RESOURCE,3L,"colors",rows,keys,keys,false));
+        assertTrue(service.saveRows(RESOURCE,3L,"colors",rows,added,keys,false));
+        when(row.getRowExtensions()).thenReturn(Map.of());
+        assertThrows(BusinessException.class, () -> service.saveRows(RESOURCE,3L,"colors",rows,added,keys,false));
+        assertFalse(service.saveRows(RESOURCE,3L,"colors",rows,keys,keys,false));
+        when(dao.detailCells(eq(RESOURCE),eq(3L),any())).thenReturn(List.of(new PageDesignDao.DetailCell(22L,KEY,0,"红")));
+        when(access.canEdit(RESOURCE,KEY)).thenReturn(true);
+        when(row.getRowExtensions()).thenReturn(Map.of(KEY,List.of()));
+        assertThrows(BusinessException.class, () -> service.saveRows(RESOURCE,3L,"colors",rows,keys,keys,false));
+        when(access.canView(RESOURCE,KEY)).thenReturn(false);
+        when(row.getRowExtensions()).thenReturn(Map.of());
+        assertFalse(service.saveRows(RESOURCE,3L,"colors",rows,keys,keys,false));
+        assertTrue(service.saveRows(RESOURCE,3L,"colors",rows,keys,List.of(23L),false));
+    }
+
+    @Test void matchingPoAndSizeConditionsMustReferToOnePhysicalLine() {
+        var resource = "productionOrder";
+        var page = new PageDesignDao.Page(resource,3,"""
+            {"fields":[{"code":"ext_123","name":"包装","kind":"TEXT","anchor":"rows.poRows",
+            "searchable":true,"active":true},{"code":"ext_124","name":"余量","kind":"NUMBER",
+            "anchor":"rows.lines","searchable":true,"active":true}],"actions":[]}
+            """);
+        when(dao.pages()).thenReturn(List.of(page));
+        when(access.canView(eq(resource),anyString())).thenReturn(true);
+        var tests = service.filters(resource,"""
+            {"ext_123":["整箱"],"ext_124":["0.0000001100"]}
+            """);
+        assertEquals(1,tests.size());
+        assertEquals(1,tests.getFirst().sameRow().size());
+        var args = new java.util.ArrayList<Object>();
+        assertTrue(tests.getFirst().correlatedConditions(args).contains("rv.row_id=pv.row_id"));
+        assertEquals(List.of("ext_124","0.00000011"),args);
+    }
 }

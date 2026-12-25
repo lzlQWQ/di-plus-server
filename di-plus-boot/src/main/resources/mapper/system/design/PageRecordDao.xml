@@ -145,7 +145,17 @@
                     <otherwise>AND ev.stored_value IN
                         <foreach collection="f.values" item="val" open="(" close=")" separator=",">#{val}</foreach>
                     </otherwise>
-                </choose>)
+                </choose>
+                <foreach collection="f.sameRow" item="other">
+                    AND EXISTS (SELECT 1 FROM support_page_value rv WHERE rv.resource_code=ev.resource_code
+                        AND rv.record_id=ev.record_id AND rv.row_id=ev.row_id AND rv.field_code=#{other.code}
+                        <choose>
+                            <when test="other.partial">AND LOCATE(#{other.values[0]},rv.stored_value) &gt; 0</when>
+                            <otherwise>AND rv.stored_value IN
+                                <foreach collection="other.values" item="choice" open="(" close=")" separator=",">#{choice}</foreach>
+                            </otherwise>
+                        </choose>)
+                </foreach>)
         </foreach>
     </sql>
     <select id="count" resultType="long">SELECT COUNT(*) <include refid="from"/></select>
@@ -170,7 +180,17 @@
                     <otherwise>AND ev.stored_value IN
                         <foreach collection="f.values" item="option" open="(" separator="," close=")">#{option}</foreach>
                     </otherwise>
-                </choose>)
+                </choose>
+                <foreach collection="f.sameRow" item="other">
+                    AND EXISTS (SELECT 1 FROM support_page_value rv WHERE rv.resource_code=ev.resource_code
+                        AND rv.record_id=ev.record_id AND rv.row_id=ev.row_id AND rv.field_code=#{other.code}
+                        <choose>
+                            <when test="other.partial">AND LOCATE(#{other.values[0]},rv.stored_value) &gt; 0</when>
+                            <otherwise>AND rv.stored_value IN
+                                <foreach collection="other.values" item="choice" open="(" close=")" separator=",">#{choice}</foreach>
+                            </otherwise>
+                        </choose>)
+                </foreach>)
             </foreach>
         </if>
     </sql>

@@ -27,6 +27,14 @@ public interface PageDesignDao {
     int store(@Param("id") long id, @Param("resource") String resource, @Param("record") Long record,
               @Param("code") String code, @Param("position") int position,
               @Param("value") String value, @Param("user") Long user);
+    record DetailInsert(Long id, Long rowId, String fieldCode, int position, String storedValue) {}
+    record DetailCell(Long rowId, String fieldCode, int position, String storedValue) {}
+    List<DetailCell> detailCells(@Param("resource") String resource, @Param("parent") Long parent,
+                                 @Param("codes") Collection<String> codes);
+    int clearDetails(@Param("resource") String resource, @Param("parent") Long parent,
+                     @Param("codes") Collection<String> codes);
+    int insertDetails(@Param("resource") String resource, @Param("parent") Long parent,
+                      @Param("values") List<DetailInsert> values, @Param("user") Long user);
     int enqueue(@Param("e") Event event, @Param("user") Long user);
     List<Event> pending();
     int transition(@Param("id") long id, @Param("before") String before, @Param("after") String after);

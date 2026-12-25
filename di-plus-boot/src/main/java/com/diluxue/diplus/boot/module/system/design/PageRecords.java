@@ -51,7 +51,10 @@ public class PageRecords {
                 && fields.canView(m.source,"orderNo") && fields.canView(m.source,"status"));
         if (m==supplyInventory) supply.inventory(SupplyKind.Inbound,null,null,null,1,1);
         if (m==partnerSupplierAddress) require(allowed("partnerSupplier","query"));
-        return design.schema(m.source);
+        var result = design.schema(m.source);
+        if (!m.projection()) return result;
+        return new Schema(result.revision(),result.fields().stream().filter(v -> !v.field().detail()).toList(),
+                result.buttons(),result.appearance());
     }
 
     private boolean writable(PageModule m) {
@@ -86,11 +89,16 @@ public class PageRecords {
             if (subset!=null) permitted.retainAll(subset);
             subset=permitted;
         }
+        var criteria = design.filters(m.source,filter);
+        if (m.projection() && !criteria.isEmpty()) {
+            var available = schema(m).fields().stream().map(v -> v.field().code()).toList();
+            require(criteria.stream().allMatch(f -> available.contains(f.code())));
+        }
         return new Query(m.name(),m.source,m.table,m.kind,route,style,
                 route || !m.codeField.isEmpty() && fields.canView(m.source,m.codeField),
                 route || !m.nameField.isEmpty() && fields.canView(m.source,m.nameField),
                 writable(m),scope==null ? null : scopes.resolve(scope),warehouses,subset,keyword,
-                design.filters(m.source,filter),offset,limit,id,id!=null);
+                criteria,offset,limit,id,id!=null);
     }
 
     @Transactional(readOnly=true)
