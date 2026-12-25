@@ -27,7 +27,7 @@
 
 - 存量库的 `20261223.11` 若已用[供应商引用分支](migration/compatibility/V20261223.11__material_supplier_reference.sql)，先核对实际字段及菜单，按 .16 合流，不按同号强制重放。
 - 在主线 `20261224.16` 后检查[仓库和库位](#仓库和库位)，按实际状态补齐建表、菜单。主线 .03 和 .17 分别是订单资料、需求分摊，与仓库分支不是同一脚本。
-- 新装按主线 .23、.24、.25 完成菜单和开放平台，再按[仓库统一](#仓库统一)核对兼容变更，再核对 .26、.27 和 `20261225.01` 至 `20261225.07`。若已先做仓库统一，用该节说明的替代菜单脚本，不能两个菜单脚本都跑。
+- 新装按主线 .23、.24、.25 完成菜单和开放平台，再按[仓库统一](#仓库统一)核对兼容变更，再核对 .26、.27 和 `20261225.01` 至 `20261225.11`。若已先做仓库统一，用该节说明的替代菜单脚本，不能两个菜单脚本都跑。
 
 | 版本 | SQL 文件 | 说明 |
 | :--- | :--- | :--- |
@@ -80,6 +80,10 @@
 | `20261225.05` | [页面设计操作点](migration/versions/V20261225.05__page_design_permissions.sql) | 67 个可编辑资源，9 个含明细列，共 478 个操作点。无需改变表结构，不自动授权 |
 | `20261225.06` | [Webhook 配置和投递队列](migration/versions/V20261225.06__webhook.sql) | 新增 support_webhook、support_webhook_event。执行前备份并确认两表都不存在 |
 | `20261225.07` | [Webhook 管理菜单](migration/versions/V20261225.07__webhook_menu.sql) | 确认 SYSTEM_ROOT 唯一、SYSTEM_WEBHOOK、/system/webhook/list 和 system:webhook:* 均未占用。登记 1 个菜单及 7 个操作点，不自动授权 |
+| `20261225.08` | [报价和样衣单据](migration/versions/V20261225.08__sample_documents.sql) | 确认 sample_document、sample_line 和 sample_node 字典未创建。备份后创建两表及 6 个共用节点 |
+| `20261225.09` | [报价和样衣菜单](migration/versions/V20261225.09__sample_menus.sql) | 确认 ORDER_ROOT、SUPPLY_SETTLEMENT_ROOT 唯一且路径权限未占用。新增 8 个菜单和 130 个操作点，不授予角色 |
+| `20261225.10` | [业务模块 Webhook 调用权](migration/versions/V20261225.10__business_webhook_permissions.sql) | 给已有的 64 个业务模块分别登记 `design:{module}:webhook`。不写角色授权 |
+| `20261225.11` | [报价和样衣页面布局](migration/versions/V20261225.11__sample_layout.sql) | 登记 8 个业务模块的初始布局。核对 support_page_design 中每个资源都有记录 |
 
 ### 明细动态列升级与恢复
 
@@ -434,3 +438,7 @@ SELECT resource_code, revision FROM support_page_design;
 ```
 
 若表或菜单只装了一部分，停止启动和后续脚本。MySQL DDL 会隐式提交，核对备份并在无后续写入时恢复整库，再按前置条件验证。不要重放已成功的版本。样本与迁移分离，见[示例字典](demo/demo-page-design.sql)和[操作验收](../../docs/02-业务领域/系统管理领域/档案页面设计.md)。
+
+## 报价与样衣及 Webhook 授权
+
+执行 .08 至 .11 之前对开发库做可恢复备份，避开菜单、字典及页面设计并发写入。逐版执行，出现错误立即停止，DDL 可能已经提交，须核对实际结构与版本记录，按备份恢复或仅补缺失项。完成后比对角色、个人授权记录，复查样衣两个表、字典节点、八个入口、页面布局和独立调用权。没有权限的账号不会自动获得访问或外发权限。仅在隔离演示库先执行 demo.sql，再执行 [demo-sample.sql](demo/demo-sample.sql)。操作和验收见[报价与样衣](../../docs/02-业务领域/订单与采购领域/报价与样衣.md)。

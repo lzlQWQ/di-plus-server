@@ -91,3 +91,7 @@ SOURCE sql/mysql/demo/demo-check.sql
 ### 明细动态列示例
 
 仅开发演示库完成 V20261225.04、主示例和 demo-page-fields.sql 后可选用 [demo-detail-columns.sql](../demo-detail-columns.sql)。仅接续未自行修改的首版订单演示布局，在 DEMO-MO-PO 展示独立包装、整箱及每码余量。重复执行跳过，不会向其他布局强行追加演示字段。
+
+## 报价与样衣
+
+仅在隔离库完成 `20261225.11` 和 `demo.sql` 后执行 [demo-sample.sql](demo-sample.sql)。要求存在启用的具名员工和样板生产节点。脚本使用已有演示款号、客户与物料，新建 8 张示例单、9 行明细。有 `DEMO-SAMPLE-` 单号时跳过整批，避免覆盖修改。若只剩部分记录，应在独立副本中重新准备样本。核对流程见[报价与样衣](../../../docs/02-业务领域/订单与采购领域/报价与样衣.md)。
