@@ -266,10 +266,25 @@ public class SampleService {
         }).toList();
     }
 
+    /** 历史记录允许回查停用款号，不将不可见来源或错误单据类型降级为全量查询。 */
+    private void requireReference(SampleKind kind, String field, Long id) {
+        require(kind.headers.contains(field) && authorized(kind,field)
+                && !lookup(field,Set.of(id),null,false).isEmpty());
+    }
+
     /** 只支持授权列检索，范围及动态筛选都在分页前执行。 */
     public SampleVO.Listing page(SampleKind k, Query input) {
         require(granted(k.permission+"query"));
         var q=Wrappers.lambdaQuery(SampleDocument.class).eq(SampleDocument::getKind,k.name());
+        // 关联入口与独立列表共用查询。只有单头上的来源可以过滤，先校验来源范围再计数。
+        if (input.styleId()!=null) {
+            requireReference(k,"styleId",input.styleId());
+            q.eq(SampleDocument::getStyleId,input.styleId());
+        }
+        if (input.sourceId()!=null) {
+            requireReference(k,"sourceId",input.sourceId());
+            q.eq(SampleDocument::getSourceId,input.sourceId());
+        }
         if (input.keyword()!=null && !input.keyword().isBlank()) {
             require(authorized(k,"number"));
             q.like(SampleDocument::getNumber,input.keyword().strip());

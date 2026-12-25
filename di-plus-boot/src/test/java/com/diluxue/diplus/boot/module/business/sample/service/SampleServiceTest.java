@@ -4,6 +4,7 @@ import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.sample.controller.admin.SampleController.Query;
 import com.diluxue.diplus.boot.module.business.sample.domain.dto.SampleUpdateDTO;
 import com.diluxue.diplus.boot.module.business.sample.domain.entity.SampleDocument;
 import com.diluxue.diplus.boot.module.business.sample.domain.entity.SampleLine;
@@ -76,6 +77,29 @@ class SampleServiceTest {
         assertEquals(new BigDecimal("0.00000033"),doc.amount);
         row.price=new BigDecimal("999999999999999999");
         assertThrows(BusinessException.class,()->SampleService.calculate(wage,doc,List.of(row)));
+    }
+
+    /** 无来源权限或错误的业务维度必须在读取分页和总数前拒绝。 */
+    @Test void filtersCannotProbeHiddenSourcesOrUseLineIdsAsHeaderFilters() {
+        var fields=mock(FieldAccess.class);
+        when(fields.canView(anyString(),anyString())).thenReturn(true);
+        var service=new SampleService(null,null,fields,null,null,null,null,null,null,null,null,null,null);
+        var user=mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(user);
+        try {
+            var byItem=new Query(1,20,null,null,null,15L,null);
+            var byOrder=new Query(1,20,null,null,null,null,25L);
+            assertThrows(BusinessException.class,()->service.page(wage,byOrder));
+            assertThrows(BusinessException.class,()->service.page(quote,byOrder));
+            assertThrows(BusinessException.class,()->service.page(schedule,byItem));
+            when(fields.canView("productItem","code")).thenReturn(false);
+            assertThrows(BusinessException.class,()->service.page(order,byItem));
+            when(fields.canView("sampleQuote","styleId")).thenReturn(false);
+            assertThrows(BusinessException.class,()->service.page(quote,byItem));
+            when(fields.canView("sampleOrder","number")).thenReturn(false);
+            assertThrows(BusinessException.class,()->service.page(review,byOrder));
+        } finally { RequestUtil.remove(); }
     }
 
     /** 行字段不能绕过所属明细组，借单也不能绕过来源样品订单和款号。 */

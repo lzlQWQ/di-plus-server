@@ -72,7 +72,8 @@ public class SampleController {
         return ResponseDTO.ok(service.transition(kind,transition,input));
     }
 
-    /** 仅开放单号、状态与授权动态列筛选。 */
+    /** 单号、状态、授权动态列以及指定款号或样品订单的精确筛选。 */
     public record Query(@Min(1) @Max(1000000) int pageNum, @Min(1) @Max(500) int pageSize,
-            @Size(max=100) String keyword, @Size(max=20) String status, String extensionFilter) {}
+            @Size(max=100) String keyword, @Size(max=20) String status, String extensionFilter,
+            @Min(1) Long styleId, @Min(1) Long sourceId) {}
 }
