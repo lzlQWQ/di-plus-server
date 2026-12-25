@@ -262,7 +262,7 @@ public class ProductCraftServiceImpl extends ServiceImpl<ProductCraftDao, Produc
         }
         log.info("{} - 新建工艺说明成功, craftId: {}", BIZ_NAME, entity.getId());
         var createdId = entity.getId();
-        if (input.getExtensions()!=null) pageFields.save("productCraft",Long.valueOf(createdId),input.getExtensions(),true);
+        pageFields.save("productCraft",Long.valueOf(createdId),input.getExtensions(),true);
         return createdId;
     }
 

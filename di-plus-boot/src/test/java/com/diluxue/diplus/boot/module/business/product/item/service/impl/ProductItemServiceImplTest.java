@@ -212,7 +212,7 @@ class ProductItemServiceImplTest {
         ResolvedDataScope scope = new ResolvedDataScope(ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS, 8L, List.of(6L));
         String namespace = ProductItemDao.class.getName() + ".";
         String page = configuration.getMappedStatement(namespace + "queryPage")
-                .getBoundSql(Map.of("scope", scope, "q", new ProductItemQueryDTO())).getSql();
+                .getBoundSql(Map.of("scope", scope, "q", new ProductItemQueryDTO(), "filters", List.of())).getSql();
         assertTrue(page.contains("owner_set_id IS NULL"));
         assertTrue(page.contains("p.department_id IN"));
         assertTrue(page.contains("OR p.create_by = ?"));
@@ -233,7 +233,7 @@ class ProductItemServiceImplTest {
         ProductItemQueryDTO customerQuery = new ProductItemQueryDTO();
         customerQuery.setCustomerId(88L);
         String customerFilteredPage = configuration.getMappedStatement(namespace + "queryPage")
-                .getBoundSql(Map.of("scope", scope, "q", customerQuery)).getSql();
+                .getBoundSql(Map.of("scope", scope, "q", customerQuery, "filters", List.of())).getSql();
         assertTrue(customerFilteredPage.contains("product_item_customer"));
         assertTrue(customerFilteredPage.contains("c.deleted = 0"));
         assertTrue(customerFilteredPage.contains("ca.deleted = 0"));

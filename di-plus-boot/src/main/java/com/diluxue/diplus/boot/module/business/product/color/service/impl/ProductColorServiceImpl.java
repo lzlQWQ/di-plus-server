@@ -485,7 +485,7 @@ public class ProductColorServiceImpl extends ServiceImpl<ProductColorDao, Produc
             // 不泄漏冲突行的内容及归属。
             throw failure(UserErrorCode.ALREADY_EXIST, "档案编码已被占用", null);
         }
-        if (input.getExtensions()!=null) pageFields.save("productColor",row.getId(),input.getExtensions(),true);
+        pageFields.save("productColor",row.getId(),input.getExtensions(),true);
         return row.getId().toString();
     }
 

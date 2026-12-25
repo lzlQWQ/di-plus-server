@@ -291,7 +291,7 @@ public class ProductSizePartCategoryServiceImpl extends ServiceImpl<ProductSizeP
         }
         log.info("{} - 新建尺寸部位分类成功, categoryId: {}", BIZ_NAME, entity.getId());
         var createdId = entity.getId();
-        if (input.getExtensions()!=null) pageFields.save("productSizePartCategory",Long.valueOf(createdId),input.getExtensions(),true);
+        pageFields.save("productSizePartCategory",Long.valueOf(createdId),input.getExtensions(),true);
         return createdId;
     }
 

@@ -649,7 +649,7 @@ public class ProductSizePartServiceImpl extends ServiceImpl<ProductSizePartDao, 
                 ProductSizePartEntity entity = toInsertEntities.get(i);
                 super.save(entity);
                 var dynamicValues=createRows.get(i).getExtensions();
-                if (dynamicValues!=null) pageFields.save("productSizePart",entity.getId(),dynamicValues,true);
+                pageFields.save("productSizePart",entity.getId(),dynamicValues,true);
                 List<ProductSizePartBatchRowDTO.SizeValueInput> vals = toInsertValues.get(i);
                 insertSizeValues(entity.getId(), vals);
                 publishAuditEventAfterCommit(DataChangeLogBusinessTypeEnum.PRODUCT_SIZE_PART_VALUE,
@@ -1117,6 +1117,7 @@ public class ProductSizePartServiceImpl extends ServiceImpl<ProductSizePartDao, 
                 entity.setDeleted(DeletedEnum.NOT_DELETED.getValue());
 
                 super.save(entity);
+                pageFields.save("productSizePart", entity.getId(), null, true);
                 publishAuditEventAfterCommit(DataChangeLogBusinessTypeEnum.PRODUCT_SIZE_PART_VALUE,
                         entity.getId(), DataChangeLogActionEnum.INSERT, "导入尺寸部位档案", List.of());
             }

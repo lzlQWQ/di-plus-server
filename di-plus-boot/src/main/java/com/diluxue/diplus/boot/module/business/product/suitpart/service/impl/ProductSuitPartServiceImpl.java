@@ -209,7 +209,7 @@ public class ProductSuitPartServiceImpl extends ServiceImpl<ProductSuitPartDao, 
         }
         log.info("{} - 新建套装部位成功, suitPartId: {}", BIZ_NAME, entity.getId());
         var createdId = entity.getId();
-        if (input.getExtensions()!=null) pageFields.save("productSuitPart",Long.valueOf(createdId),input.getExtensions(),true);
+        pageFields.save("productSuitPart",Long.valueOf(createdId),input.getExtensions(),true);
         return createdId;
     }
 

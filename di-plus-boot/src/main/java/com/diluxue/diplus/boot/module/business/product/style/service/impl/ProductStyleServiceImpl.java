@@ -313,7 +313,7 @@ public class ProductStyleServiceImpl extends ServiceImpl<ProductStyleDao, Produc
             throw failure(UserErrorCode.ALREADY_EXIST, "风格名称已存在", null);
         }
         var createdId = row.getId().toString();
-        if (input.getExtensions()!=null) pageFields.save("productStyle",Long.valueOf(createdId),input.getExtensions(),true);
+        pageFields.save("productStyle",Long.valueOf(createdId),input.getExtensions(),true);
         return createdId;
     }
 

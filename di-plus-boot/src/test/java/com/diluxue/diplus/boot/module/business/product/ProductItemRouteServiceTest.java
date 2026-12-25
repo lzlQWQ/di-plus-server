@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.product;
 
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
@@ -224,6 +225,7 @@ class ProductItemRouteServiceTest {
                 dataChangeLogDao,
                 auditEventPublisher
         );
+        ReflectionTestUtils.setField(service, "pageFields", org.mockito.Mockito.mock(PageDesignService.class));
         ReflectionTestUtils.setField(service, "baseMapper", routeDao);
         ReflectionTestUtils.setField(service, "entityClass", ProductItemRouteEntity.class);
         ReflectionTestUtils.setField(service, "mapperClass", ProductItemRouteDao.class);

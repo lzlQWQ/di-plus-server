@@ -389,7 +389,7 @@ public class ProductSizeServiceImpl extends ServiceImpl<ProductSizeDao, ProductS
             // 不泄漏冲突行的内容及归属。
             throw failure(UserErrorCode.ALREADY_EXIST, "该组已占用此尺码编码", null);
         }
-        if (input.getExtensions()!=null) pageFields.save("productSize",row.getId(),input.getExtensions(),true);
+        pageFields.save("productSize",row.getId(),input.getExtensions(),true);
         return row.getId().toString();
     }
 

@@ -243,7 +243,7 @@ public class ProductCraftCategoryServiceImpl extends ServiceImpl<ProductCraftCat
         }
         log.info("{} - 新建工艺说明分类成功, categoryId: {}", BIZ_NAME, entity.getId());
         var createdId = entity.getId();
-        if (input.getExtensions()!=null) pageFields.save("productCraftCategory",Long.valueOf(createdId),input.getExtensions(),true);
+        pageFields.save("productCraftCategory",Long.valueOf(createdId),input.getExtensions(),true);
         return createdId;
     }
 

@@ -282,10 +282,11 @@ public class ProductItemRouteServiceImpl extends ServiceImpl<ProductItemRouteDao
         ProductItemEntity item = lockVisibleItem(itemId, scope, "保存款工艺路线");
 
         // 锁定或并发兜底创建审核头，并校验未审核状态与乐观锁版本号
-        boolean newHeader=input.getExtensions()!=null && productItemRouteHeaderDao.selectHeaderForUpdate(itemId)==null;
-        ProductItemRouteHeaderEntity header = lockOrInitHeaderForUpdate(itemId, input.getHeaderVersion(), "保存款工艺路线");
+        ProductItemRouteHeaderEntity existingHeader = productItemRouteHeaderDao.selectHeaderForUpdate(itemId);
+        ProductItemRouteHeaderEntity header = lockOrInitHeaderForUpdate(existingHeader, itemId, input.getHeaderVersion(), "保存款工艺路线");
         assertHeaderUnchecked(header, "保存款工艺路线");
-        if (input.getExtensions()!=null) pageFields.save("productItemRoute",itemId,input.getExtensions(),newHeader);
+        // 单改动态字段也要推进审核头版本，避免与业务编辑相互覆盖。
+        boolean fieldsChanged = pageFields.save("productItemRoute", itemId, input.getExtensions(), existingHeader == null);
 
         // 悲观锁定当前款号下全部既有未删除工艺路线
         List<ProductItemRouteEntity> existingRows = super.baseMapper.selectByItemIdForUpdate(itemId);
@@ -379,7 +380,7 @@ public class ProductItemRouteServiceImpl extends ServiceImpl<ProductItemRouteDao
         }
 
         // 无删除、无新增且全部修改行均无实际字段差异时直接返回最新视图，不递增版本号也不写审计日志
-        if (toDeleteById.isEmpty() && toInsert.isEmpty() && mergedUpdates.isEmpty()) {
+        if (!fieldsChanged && toDeleteById.isEmpty() && toInsert.isEmpty() && mergedUpdates.isEmpty()) {
             log.info("{} - 保存款工艺路线无实际变更, itemId: {}", BIZ_NAME, itemId);
             return buildDetailView(item, header, existingRows, scope);
         }
@@ -500,9 +501,11 @@ public class ProductItemRouteServiceImpl extends ServiceImpl<ProductItemRouteDao
         }
 
         // 锁定或初始化目标款审核头，校验未审核状态与期望头版本号
-        ProductItemRouteHeaderEntity targetHeader = lockOrInitHeaderForUpdate(
+        ProductItemRouteHeaderEntity existingHeader = productItemRouteHeaderDao.selectHeaderForUpdate(targetItemId);
+        ProductItemRouteHeaderEntity targetHeader = lockOrInitHeaderForUpdate(existingHeader,
                 targetItemId, input.getTargetHeaderVersion(), "复制款工艺路线");
         assertHeaderUnchecked(targetHeader, "复制款工艺路线");
+        if (existingHeader == null) pageFields.save("productItemRoute", targetItemId, null, true);
 
         // 锁读目标款既有未删除路线
         List<ProductItemRouteEntity> targetExisting = super.baseMapper.selectByItemIdForUpdate(targetItemId);
@@ -1539,8 +1542,7 @@ public class ProductItemRouteServiceImpl extends ServiceImpl<ProductItemRouteDao
     }
 
     /** 锁定或首次并发建头兜底初始化审核头，并校验客户端提交的期望版本号。 */
-    private ProductItemRouteHeaderEntity lockOrInitHeaderForUpdate(Long itemId, Integer expectedVersion, String action) {
-        ProductItemRouteHeaderEntity header = productItemRouteHeaderDao.selectHeaderForUpdate(itemId);
+    private ProductItemRouteHeaderEntity lockOrInitHeaderForUpdate(ProductItemRouteHeaderEntity header, Long itemId, Integer expectedVersion, String action) {
         if (header == null) {
             if (!Objects.equals(expectedVersion, INITIAL_VERSION)) {
                 throw businessError(UserErrorCode.AUTHORIZATION_CONFLICT, "款工艺路线审核头版本已变更，请刷新后重试",

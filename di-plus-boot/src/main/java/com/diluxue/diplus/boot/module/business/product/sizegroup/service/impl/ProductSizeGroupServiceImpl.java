@@ -333,7 +333,7 @@ public class ProductSizeGroupServiceImpl extends ServiceImpl<ProductSizeGroupDao
             // 不泄漏冲突行的内容及归属。
             throw failure(UserErrorCode.ALREADY_EXIST, "档案编码已被占用", null);
         }
-        if (input.getExtensions()!=null) pageFields.save("productSizeGroup",row.getId(),input.getExtensions(),true);
+        pageFields.save("productSizeGroup",row.getId(),input.getExtensions(),true);
         return row.getId().toString();
     }
 

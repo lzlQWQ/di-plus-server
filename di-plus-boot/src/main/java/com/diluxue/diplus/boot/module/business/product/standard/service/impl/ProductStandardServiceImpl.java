@@ -171,7 +171,7 @@ public class ProductStandardServiceImpl extends ServiceImpl<ProductStandardDao, 
             throw failure(UserErrorCode.PARAM_ERROR, "名称已存在", null);
         }
         var createdId = row.getId().toString();
-        if (input.getExtensions()!=null) pageFields.save("productStandard",Long.valueOf(createdId),input.getExtensions(),true);
+        pageFields.save("productStandard",Long.valueOf(createdId),input.getExtensions(),true);
         return createdId;
     }
 

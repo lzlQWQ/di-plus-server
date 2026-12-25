@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.product;
 
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
@@ -175,6 +176,7 @@ class ProductBaseArchivesServiceTest {
         DataChangeLogDao logDao = mock(DataChangeLogDao.class);
         AuditEventPublisher publisher = mock(AuditEventPublisher.class);
         ProductSuitPartServiceImpl service = new ProductSuitPartServiceImpl(fieldAccess, bizNoUtil, userService, logDao, publisher);
+        ReflectionTestUtils.setField(service, "pageFields", org.mockito.Mockito.mock(PageDesignService.class));
         ReflectionTestUtils.setField(service, "baseMapper", dao);
 
         when(bizNoUtil.generateOrderNo(BizOrderTypeEnum.PRODUCT_SUIT_PART)).thenReturn("SP2612240800000001");
@@ -278,6 +280,7 @@ class ProductBaseArchivesServiceTest {
         // 2. 工艺说明保存防跨记录盗绑
         ProductCraftServiceImpl craftService = new ProductCraftServiceImpl(
                 fieldAccess, bizNoUtil, userService, catService, catDao, fileDao, storageService, logDao, publisher);
+        ReflectionTestUtils.setField(craftService, "pageFields", org.mockito.Mockito.mock(PageDesignService.class));
         ReflectionTestUtils.setField(craftService, "baseMapper", craftDao);
 
         when(bizNoUtil.generateOrderNo(BizOrderTypeEnum.PRODUCT_CRAFT)).thenReturn("CR2612240800000001");
@@ -354,6 +357,7 @@ class ProductBaseArchivesServiceTest {
         ProductSizePartCategoryServiceImpl catService = new ProductSizePartCategoryServiceImpl(
                 fieldAccess, bizNoUtil, userService, scopes, groupDao, sizeDao,
                 partDao, valDao, fileDao, logDao, publisher);
+        ReflectionTestUtils.setField(catService, "pageFields", org.mockito.Mockito.mock(PageDesignService.class));
         ReflectionTestUtils.setField(catService, "baseMapper", catDao);
 
         // 1. 新建分类：正背面图独立保存，绝不赋反
@@ -465,6 +469,7 @@ class ProductBaseArchivesServiceTest {
         ProductSizePartServiceImpl service = new ProductSizePartServiceImpl(
                 fieldAccess, bizNoUtil, userService, scopes, catService, catDao, valDao,
                 groupDao, sizeDao, fileDao, storageService, logDao, publisher);
+        ReflectionTestUtils.setField(service, "pageFields", org.mockito.Mockito.mock(PageDesignService.class));
         ReflectionTestUtils.setField(service, "baseMapper", partDao);
 
         ProductSizePartCategoryEntity cat1 = new ProductSizePartCategoryEntity();
@@ -794,6 +799,7 @@ class ProductBaseArchivesServiceTest {
         ProductSizePartServiceImpl service = new ProductSizePartServiceImpl(
                 fieldAccess, bizNoUtil, userService, scopes, catService, catDao, valDao,
                 groupDao, sizeDao, fileDao, storageService, logDao, publisher);
+        ReflectionTestUtils.setField(service, "pageFields", org.mockito.Mockito.mock(PageDesignService.class));
         ReflectionTestUtils.setField(service, "baseMapper", partDao);
 
         ProductSizePartCategoryVO catVo = new ProductSizePartCategoryVO();
