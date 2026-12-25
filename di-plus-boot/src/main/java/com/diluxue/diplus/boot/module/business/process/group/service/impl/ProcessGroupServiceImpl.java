@@ -81,6 +81,9 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class ProcessGroupServiceImpl extends ServiceImpl<ProcessGroupDao, ProcessGroupEntity>
         implements ProcessGroupService {
+    @jakarta.annotation.Resource
+    private com.diluxue.diplus.boot.module.system.design.PageDesignService pageFields;
+
 
     /** 日志归属业务名称常量。 */
     private static final String BIZ_NAME = "工序组档案";
@@ -231,7 +234,9 @@ public class ProcessGroupServiceImpl extends ServiceImpl<ProcessGroupDao, Proces
             throw businessError(UserErrorCode.ALREADY_EXIST, "工序组编码或名称已存在", "新建工序组", finalCode);
         }
         log.info("{} - 新建工序组成功, groupId: {}", BIZ_NAME, entity.getId());
-        return entity.getId();
+        var createdId = entity.getId();
+        if (input.getExtensions()!=null) pageFields.save("processGroup",Long.valueOf(createdId),input.getExtensions(),true);
+        return createdId;
     }
 
     /**

@@ -90,6 +90,9 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class ProcessPartServiceImpl extends ServiceImpl<ProcessPartDao, ProcessPartEntity>
         implements ProcessPartService {
+    @jakarta.annotation.Resource
+    private com.diluxue.diplus.boot.module.system.design.PageDesignService pageFields;
+
 
     /** 日志归属业务名称常量。 */
     private static final String BIZ_NAME = "部位档案";
@@ -248,7 +251,9 @@ public class ProcessPartServiceImpl extends ServiceImpl<ProcessPartDao, ProcessP
             throw businessError(UserErrorCode.ALREADY_EXIST, "同部位类型下编码或同级名称已存在", "新建部位", finalCode);
         }
         log.info("{} - 新建部位成功, partId: {}", BIZ_NAME, entity.getId());
-        return entity.getId();
+        var createdId = entity.getId();
+        if (input.getExtensions()!=null) pageFields.save("processPart",Long.valueOf(createdId),input.getExtensions(),true);
+        return createdId;
     }
 
     /**

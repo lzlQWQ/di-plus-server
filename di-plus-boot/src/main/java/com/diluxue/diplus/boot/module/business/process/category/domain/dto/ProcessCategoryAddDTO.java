@@ -29,6 +29,11 @@ import java.util.List;
 @Data
 @FieldResource(value = ProcessEnums.RESOURCE_PROCESS_CATEGORY, purpose = FieldResource.Purpose.CREATE)
 public class ProcessCategoryAddDTO {
+    /** 随本次创建在相同事务内按动态字段新增权逐项校验。 */
+    @com.diluxue.diplus.base.common.permission.FieldProperty(kind = com.diluxue.diplus.base.common.permission.FieldProperty.Kind.PLAIN)
+    @com.diluxue.diplus.base.module.support.audit.security.AuditField(policy = com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy.IGNORE)
+    private java.util.Map<String,java.util.List<String>> extensions;
+
 
     /** 上级分类 ID（留空或 0 表示顶级分类）。 */
     @Schema(description = "上级分类 ID（0 或留空表示顶级）")
