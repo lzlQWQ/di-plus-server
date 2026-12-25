@@ -1,6 +1,8 @@
 package com.diluxue.diplus.boot.module.system.openapi;
 
 import com.diluxue.diplus.boot.module.business.design.controller.admin.PageRecordController;
+import com.diluxue.diplus.boot.module.business.sample.controller.admin.SampleController;
+import com.diluxue.diplus.boot.module.business.sample.service.SampleKind;
 import com.diluxue.diplus.boot.module.system.design.PageModule;
 import org.springframework.beans.factory.SmartInitializingSingleton;
 import com.diluxue.diplus.base.common.exception.BusinessException;
@@ -57,6 +59,13 @@ public class OpenRoutes implements SmartInitializingSingleton {
                             Route r=describe(method,verb.name(),path,module.name(),"");
                             if (r!=null) all.put(r.key(),new Binding(r,method));
                         }
+                    } else if (method.getBeanType() == SampleController.class) {
+                        for (var sample : SampleKind.values()) {
+                            for (String action : path.contains("{transition}") ? List.of("approve","void","return") : List.of("")) {
+                                Route r=describe(method,verb.name(),path,sample.name(),action);
+                                if(r!=null) all.put(r.key(),new Binding(r,method));
+                            }
+                        }
                     } else if (method.getBeanType() == SupplyController.class) {
                         for (var kind : SupplyKind.values()) {
                             for (String action : path.contains("{transition}") ?
@@ -108,6 +117,12 @@ public class OpenRoutes implements SmartInitializingSingleton {
         if (type == PageRecordController.class) {
             var m=Stream.of(PageModule.values()).filter(v -> v.name().equals(kind)).findFirst().orElse(null);
             if (m==null || m.projection() && !"GET".equals(verb)) return null;
+            if (path.endsWith("/webhook-rows") || path.endsWith("/webhook-sections")) return null;
+            if (path.endsWith("/webhook-events")) {
+                if (m.original() || m.projection()) return null;
+                return new Route(key.replace("{kind}",kind),m.group(),m.title+"按钮通知",
+                        List.of(m.queryPermission(),m.webhookPermission(),"system:webhook:send"),false);
+            }
             var permissions=new ArrayList<String>();
             permissions.add(m.queryPermission());
             if (m.projection()) permissions.add(PageModule.valueOf(m.source).queryPermission());
@@ -121,6 +136,31 @@ public class OpenRoutes implements SmartInitializingSingleton {
             }
             if (path.endsWith("/import")) permissions.add(m.prefix+"import");
             return new Route(key.replace("{kind}",kind),m.group(),method.getMethodAnnotation(Operation.class).summary(),
+                    List.copyOf(permissions),false);
+        }
+        if (type == SampleController.class) {
+            var sample=Stream.of(SampleKind.values()).filter(k->k.name().equals(kind)).findFirst().orElse(null);
+            if (sample==null) return null;
+            String op=switch(method.getMethod().getName()) {
+                case "queryPage","queryDetail","queryOptions" -> "query";
+                case "createRecord" -> "add";
+                case "updateRecord" -> "update";
+                case "executeTransition" -> action;
+                default -> "";
+            };
+            if (!Set.of("query","add","update","approve","void","return").contains(op)
+                    || op.equals("return") && sample!=SampleKind.loan) return null;
+            String title=switch(op){
+                case "approve" -> "审核";
+                case "void" -> "作废";
+                case "return" -> "登记归还";
+                default -> method.getMethodAnnotation(Operation.class).summary().replace("样衣业务单据",sample.title).replace("样衣单据",sample.title);
+            };
+            var permissions = new ArrayList<String>();
+            permissions.add(sample.permission+op);
+            if (!"query".equals(op)) permissions.add(sample.permission+"query");
+            if (sample==SampleKind.wage && "approve".equals(op)) permissions.add(sample.permission+"amount");
+            return new Route(key.replace("{kind}",kind).replace("{transition}",action),sample.title,title,
                     List.copyOf(permissions),false);
         }
         if (type == SupplyController.class) {
@@ -189,6 +229,7 @@ public class OpenRoutes implements SmartInitializingSingleton {
                 String area=module.prefix.split(":")[0];
                 yield category("GET /openapi/"+area+"/"+module.kind);
             }
+            case "sample" -> path[3].equals("wage") ? "财务结算" : "报价与样衣";
             case "basic" -> "基础档案";
             case "product" -> "款号管理";
             case "material" -> "物料管理";

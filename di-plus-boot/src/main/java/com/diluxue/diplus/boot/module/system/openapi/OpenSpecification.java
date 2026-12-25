@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot.module.system.openapi;
 
 import com.diluxue.diplus.base.module.support.config.ConfigService;
+import com.diluxue.diplus.boot.module.business.sample.service.SampleKind;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
 import com.fasterxml.jackson.databind.JsonNode;
 import io.swagger.v3.core.converter.AnnotatedType;
@@ -31,6 +32,7 @@ public class OpenSpecification {
         private final OpenRoutes.Binding binding;
         private final String path;
         private final String verb;
+        private final SampleKind sampleKind;
         private final SupplyKind kind;
         private final Map<String,JsonNode> models = new TreeMap<>();
         private final List<Map<String,Object>> parameters = new ArrayList<>();
@@ -45,6 +47,7 @@ public class OpenSpecification {
             verb = key[0];
             path = key[1];
             url = path;
+            sampleKind=path.startsWith("/openapi/sample/")?SampleKind.valueOf(path.split("/")[3]):null;
             kind = path.startsWith("/openapi/supply/") ? SupplyKind.valueOf(path.split("/")[3]) : null;
         }
 
@@ -109,6 +112,10 @@ public class OpenSpecification {
             if (MultipartFile.class.isAssignableFrom(p.getType())) {
                 payload("multipart/form-data",Map.of("type","object","required",List.of(name),
                         "properties",Map.of(name,Map.of("type","string","format","binary"))),Map.of(name,"@demo.xlsx"),true);
+                return;
+            }
+            if (sampleKind!=null && body!=null && !path.contains("/transitions/")) {
+                payload("application/json",sampleContract(),sampleDocument(false),true);
                 return;
             }
             JsonNode type = schema(p.getParameterizedType());
@@ -304,6 +311,9 @@ public class OpenSpecification {
                         : path.contains("/product/item-route/") ? "routes"
                         : path.contains("/product/item/") ? "colors" : "specs";
             }
+            if (pathValue && sampleKind!=null && name.equals("field")) {
+                example=sampleKind.headers.stream().filter(f->f.endsWith("Id")).findFirst().orElse("employeeId");
+            }
             if (pathValue && kind != null && name.equals("field")) {
                 example = kind.inputs.stream().filter(f -> f.endsWith("Id") || f.equals("demand")).findFirst().orElse("name");
             }
@@ -334,6 +344,62 @@ public class OpenSpecification {
             return Map.of("type","object","properties",fields,"required",List.copyOf(fields.keySet()));
         }
 
+        /** 样衣写入按入口白名单展开，只有新增必须提供整套必填项。 */
+        private Object sampleContract() {
+            var props=new LinkedHashMap<String,Object>();
+            var line=new LinkedHashMap<String,Object>();
+            var str=Map.of("type","string");
+            boolean add=verb.equals("POST");
+            if(!add) {
+                props.put("id",str);
+                props.put("version",Map.of("type","integer"));
+                line.put("id",str);
+            }
+            var extra=Map.of("type","object","additionalProperties",Map.of("type","array","items",str));
+            sampleKind.headers.forEach(k->props.put(k,str));
+            sampleKind.columns.forEach(k->line.put(k,str));
+            line.put("rowExtensions",extra);
+            props.put("extensions",extra);
+            var required=new ArrayList<String>();
+            if(add) {
+                sampleKind.headers.stream().filter(sampleKind.required::contains).forEach(required::add);
+                required.add("lines");
+            } else required.addAll(List.of("id","version"));
+            Map<String,Object> item=new LinkedHashMap<>(Map.of("type","object","properties",line));
+            if(add)item.put("required",sampleKind.columns.stream().filter(sampleKind.required::contains).toList());
+            props.put("lines",Map.of("type","array","items",item,"description","编辑时省略保留，提交时须带齐保留行的 id，新增行省略 id。"));
+            return Map.of("type","object","properties",props,"required",required);
+        }
+
+        private Object sampleDocument(boolean result) {
+            Map<String,Object> body=new LinkedHashMap<>();
+            Map<String,Object> row=new LinkedHashMap<>();
+            if(result || verb.equals("PUT")){
+                body.put("id","10001");
+                body.put("version",1);
+                row.put("id","10002");
+            }
+            if(result) {
+                body.put("number","DEMO-001");
+                body.put("status","DRAFT");
+            }
+            for(String k:sampleKind.required) {
+                String value=switch(k) {
+                    case "date","startDate" -> "2026-12-25";
+                    case "dueDate","endDate" -> "2026-12-30";
+                    case "result" -> "通过";
+                    case "sampleType" -> "初样";
+                    case "color" -> "藏青";
+                    case "size" -> "M";
+                    case "quantity","price","hours","progress" -> "2";
+                    default -> k.endsWith("Id")?"10003":"样例";
+                };
+                (sampleKind.headers.contains(k)?body:row).put(k,value);
+            }
+            if(!result || !path.endsWith("/page"))body.put("lines",List.of(row));
+            return body;
+        }
+
         private Object supplyBody() {
             Map<String,Object> input = new LinkedHashMap<>();
             if (verb.equals("PUT") || path.contains("/transitions/")) {
@@ -358,6 +424,12 @@ public class OpenSpecification {
             } else {
                 JsonNode type = schema(result);
                 Object data = sample(deref(type).path("properties").path("data"),"data",0,true);
+                if(sampleKind!=null) {
+                    if(path.endsWith("/page"))data=Map.of("list",List.of(sampleDocument(true)),"total",1);
+                    else if(path.endsWith("/{id}"))data=sampleDocument(true);
+                    else if(path.contains("/options/"))data=List.of(Map.of("id","10003","label","示例档案"));
+                    else data="10001";
+                }
                 if(path.endsWith("/webhook-events"))data="ff3ab671-41af-4833-81c0-5a801c9c3332";
                 if (path.endsWith("/row-fields/import")) {
                     data = Map.of("10002", Map.of("ext_10003", List.of("A01")));
