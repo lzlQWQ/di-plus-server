@@ -76,6 +76,9 @@ import org.springframework.transaction.annotation.Transactional;
 @Slf4j
 @RequiredArgsConstructor
 public class BasicWarehouseServiceImpl extends ServiceImpl<BasicWarehouseDao, BasicWarehouseEntity> implements BasicWarehouseService {
+    @jakarta.annotation.Resource
+    private com.diluxue.diplus.boot.module.system.design.PageDesignService pageFields;
+
 
     /** 当前档案的字段目录。 */
     private static final String RESOURCE = "basicWarehouse";
@@ -557,7 +560,9 @@ public class BasicWarehouseServiceImpl extends ServiceImpl<BasicWarehouseDao, Ba
     @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.BASIC_WAREHOUSE_VALUE,
             action = DataChangeLogActionEnum.INSERT, targetDataId = "#result", operation = "新增仓库")
     public Long create(BasicWarehouseAddDTO input) {
-        return create(input, false);
+        var createdId = create(input, false);
+        if (input.getExtensions()!=null) pageFields.save("basicWarehouse",Long.valueOf(createdId),input.getExtensions(),true);
+        return createdId;
     }
 
     /** 两个受审入口共用必填权限、普通仓默认值、上级范围、顺序和编号。 */

@@ -74,6 +74,9 @@ import org.springframework.transaction.annotation.Transactional;
 @Slf4j
 @RequiredArgsConstructor
 public class BasicLocationServiceImpl extends ServiceImpl<BasicLocationDao, BasicLocationEntity> implements BasicLocationService {
+    @jakarta.annotation.Resource
+    private com.diluxue.diplus.boot.module.system.design.PageDesignService pageFields;
+
 
     /** 当前档案的字段目录。 */
     private static final String RESOURCE = "basicLocation";
@@ -459,7 +462,9 @@ public class BasicLocationServiceImpl extends ServiceImpl<BasicLocationDao, Basi
         row.setName(input.getName().strip());
         Long id = insert(row);
         links(id, customerIds, accessoryIds);
-        return id;
+        var createdId = id;
+        if (input.getExtensions()!=null) pageFields.save("basicLocation",Long.valueOf(createdId),input.getExtensions(),true);
+        return createdId;
     }
 
     /** 局部编辑先按原始提交判断是否锁根，未提交的两组关系不参与覆盖。 */

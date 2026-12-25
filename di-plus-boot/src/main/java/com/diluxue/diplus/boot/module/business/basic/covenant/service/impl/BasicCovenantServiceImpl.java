@@ -44,6 +44,9 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @RequiredArgsConstructor
 public class BasicCovenantServiceImpl extends ServiceImpl<BasicCovenantDao, BasicCovenantEntity> implements BasicCovenantService {
+    @jakarta.annotation.Resource
+    private com.diluxue.diplus.boot.module.system.design.PageDesignService pageFields;
+
     @Resource
     private UserService auditUsers;
 
@@ -150,7 +153,9 @@ public class BasicCovenantServiceImpl extends ServiceImpl<BasicCovenantDao, Basi
         } catch (DuplicateKeyException duplicate) {
             throw failure(UserErrorCode.PARAM_ERROR, "名称或默认设置重复", null);
         }
-        return row.getId().toString();
+        var createdId = row.getId().toString();
+        if (input.getExtensions()!=null) pageFields.save("basicCovenant",Long.valueOf(createdId),input.getExtensions(),true);
+        return createdId;
     }
 
     /** 执行流程：锁定原行 -> 仅合并有权修改的提交属性 -> 验证依赖 -> 仅写差异。 */

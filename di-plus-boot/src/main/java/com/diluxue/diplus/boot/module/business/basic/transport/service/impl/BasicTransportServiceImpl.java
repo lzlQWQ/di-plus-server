@@ -44,6 +44,9 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @RequiredArgsConstructor
 public class BasicTransportServiceImpl extends ServiceImpl<BasicTransportDao, BasicTransportEntity> implements BasicTransportService {
+    @jakarta.annotation.Resource
+    private com.diluxue.diplus.boot.module.system.design.PageDesignService pageFields;
+
     @Resource
     private UserService auditUsers;
 
@@ -145,7 +148,9 @@ public class BasicTransportServiceImpl extends ServiceImpl<BasicTransportDao, Ba
         } catch (DuplicateKeyException duplicate) {
             throw failure(UserErrorCode.PARAM_ERROR, "运输方式已存在", null);
         }
-        return row.getId().toString();
+        var createdId = row.getId().toString();
+        if (input.getExtensions()!=null) pageFields.save("basicTransport",Long.valueOf(createdId),input.getExtensions(),true);
+        return createdId;
     }
 
     /** 执行流程：锁定原行 -> 仅合并有权修改的提交属性 -> 验证依赖 -> 仅写差异。 */
