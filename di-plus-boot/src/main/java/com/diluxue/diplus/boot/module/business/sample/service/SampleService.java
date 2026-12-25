@@ -21,7 +21,8 @@ import com.diluxue.diplus.boot.module.business.sample.domain.vo.SampleVO;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.*;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
-import com.diluxue.diplus.boot.module.system.user.service.UserService;
+import com.diluxue.diplus.boot.module.system.user.dao.UserDao;
+import com.diluxue.diplus.boot.module.system.user.domain.entity.UserEntity;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
@@ -52,7 +53,7 @@ public class SampleService {
     private final ProductItemSizeDao sizes;
     private final MaterialItemDao materials;
     private final CustomerArchiveService customers;
-    private final UserService users;
+    private final UserDao users;
     private final BizNoUtil numbers;
     /** 审核前可编辑，已借记录必须归还，不能作废逃避占用。 */
     private static final String DRAFT="DRAFT", APPROVED="APPROVED", RETURNED="RETURNED", VOID="VOID";
@@ -161,10 +162,14 @@ public class SampleService {
                     .like(filter,CustomerArchiveEntity::getName,keyword).orderByDesc(CustomerArchiveEntity::getId)
                     .page(new Page<>(1,limit,false)).getRecords().forEach(v -> values.add(new Option(v.getId().toString(),v.getName())));
             case "employeeId" -> {
-                if (exact && !active) users.visibleNames(ids).forEach((id,name) -> values.add(new Option(id.toString(),name)));
-                else users.queryOptions().stream().filter(v -> !exact || ids.contains(v.getValue()))
-                        .filter(v -> !filter || v.getLabel().contains(keyword)).limit(limit)
-                        .forEach(v -> values.add(new Option(v.getValue().toString(),v.getLabel())));
+                var q=Wrappers.lambdaQuery(UserEntity.class).select(UserEntity::getId,UserEntity::getRealName)
+                        .eq(UserEntity::getDeleted,0).eq(active,UserEntity::getDisabledFlag,false)
+                        .isNotNull(UserEntity::getRealName).ne(UserEntity::getRealName,"")
+                        .notLikeRight(UserEntity::getUserUid,"open:")
+                        .like(filter,UserEntity::getRealName,keyword).in(exact,UserEntity::getId,ids)
+                        .orderByDesc(UserEntity::getId);
+                users.selectPage(new Page<>(1,limit,false),scopes.query(q,DataScopeTypeEnum.USER,UserEntity::getDepartmentId,UserEntity::getId))
+                        .getRecords().forEach(v -> values.add(new Option(v.getId().toString(),v.getRealName())));
             }
             case "materialId" -> {
                 for (var type:MaterialArchive.values()) {
@@ -295,6 +300,11 @@ public class SampleService {
             if (k==wage || k==quote) keys.add("lineAmount");
             var names=labels(k,rows,keys,false);
             design.fillRows(k.resource,id,"lines",rows,SampleLine::getId);
+            // 已失去来源记录范围时不允许穿透单头单独读取款色与尺码。
+            if (k==order && !result.containsKey("styleId") || k==loan && !result.containsKey("sourceId")) {
+                if (strict) require(false);
+                keys.removeAll(List.of("color","size"));
+            }
             var data=new ArrayList<Map<String,Object>>();
             for (var row:rows) {
                 var dataRow=visible(k,row,keys,names,strict);
@@ -446,6 +456,17 @@ public class SampleService {
         if (doc.sourceId!=null) ids.add(doc.sourceId);
         for (var row:rows) if (row.sourceId!=null) ids.add(row.sourceId);
         for (var id:ids) require(documents.lock(id)!=null);
+        // 与删除入口的排他锁互斥，避免来源校验后到写入前档案被移除。
+        if (doc.styleId!=null) require(documents.lockStyle(doc.styleId)!=null);
+        var employees=new TreeSet<Long>();
+        var supplies=new TreeSet<Long>();
+        if (doc.employeeId!=null) employees.add(doc.employeeId);
+        for (var row:rows) {
+            if (row.employeeId!=null) employees.add(row.employeeId);
+            if (row.materialId!=null) supplies.add(row.materialId);
+        }
+        if (!employees.isEmpty()) require(documents.lockEmployees(employees).size()==employees.size());
+        if (!supplies.isEmpty()) require(documents.lockMaterials(supplies).size()==supplies.size());
     }
 
     /** 同一单头使用原状态与版本条件，二次核验操作范围。 */
