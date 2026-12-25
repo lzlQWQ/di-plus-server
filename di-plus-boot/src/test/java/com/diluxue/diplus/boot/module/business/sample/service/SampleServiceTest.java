@@ -83,7 +83,7 @@ class SampleServiceTest {
     @Test void filtersCannotProbeHiddenSourcesOrUseLineIdsAsHeaderFilters() {
         var fields=mock(FieldAccess.class);
         when(fields.canView(anyString(),anyString())).thenReturn(true);
-        var service=new SampleService(null,null,fields,null,null,null,null,null,null,null,null,null,null);
+        var service=new SampleService(null,null,fields,null,null,null,null,null,null,null,null,null,null,null);
         var user=mock(RequestUser.class);
         when(user.getAdministratorFlag()).thenReturn(true);
         RequestUtil.setRequestUser(user);
@@ -93,6 +93,8 @@ class SampleServiceTest {
             assertThrows(BusinessException.class,()->service.page(wage,byOrder));
             assertThrows(BusinessException.class,()->service.page(quote,byOrder));
             assertThrows(BusinessException.class,()->service.page(schedule,byItem));
+            when(fields.canView("productItem","materials")).thenReturn(false);
+            assertThrows(BusinessException.class,()->service.options(quote,"materialId",null,15L));
             when(fields.canView("productItem","code")).thenReturn(false);
             assertThrows(BusinessException.class,()->service.page(order,byItem));
             when(fields.canView("sampleQuote","styleId")).thenReturn(false);
@@ -106,7 +108,7 @@ class SampleServiceTest {
     @Test void selectionAndLoanFollowSourceRights() {
         var granted=mock(FieldAccess.class);
         when(granted.canView(anyString(),anyString())).thenReturn(true);
-        var service=new SampleService(null,null,granted,null,null,null,null,null,null,null,null,null,null);
+        var service=new SampleService(null,null,granted,null,null,null,null,null,null,null,null,null,null,null);
         var user=mock(RequestUser.class);
         when(user.getAdministratorFlag()).thenReturn(true);
         RequestUtil.setRequestUser(user);
@@ -130,7 +132,7 @@ class SampleServiceTest {
     @Test void wageNeedsBothGrants() {
         var granted=mock(FieldAccess.class);
         when(granted.canView(anyString(),anyString())).thenReturn(true);
-        var service=new SampleService(null,null,granted,null,null,null,null,null,null,null,null,null,null);
+        var service=new SampleService(null,null,granted,null,null,null,null,null,null,null,null,null,null,null);
         var user=mock(RequestUser.class);
         RequestUtil.setRequestUser(user);
         try {

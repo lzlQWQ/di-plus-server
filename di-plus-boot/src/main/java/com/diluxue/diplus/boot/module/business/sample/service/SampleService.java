@@ -51,6 +51,7 @@ public class SampleService {
     private final ProductItemDao styles;
     private final ProductItemColorDao colors;
     private final ProductItemSizeDao sizes;
+    private final ProductItemMaterialDao styleMaterials;
     private final MaterialItemDao materials;
     private final CustomerArchiveService customers;
     private final UserDao users;
@@ -131,6 +132,16 @@ public class SampleService {
         if (field.equals("color") || field.equals("size")) {
             if (parent==null) return List.of();
             return variants(k,field,parent).stream().map(name -> new Option(name,name)).toList();
+        }
+        if (field.equals("materialId") && parent!=null) {
+            require(k==quote && authorized(k,"styleId") && fields.canView("productItem","materials")
+                    && !lookup("styleId",Set.of(parent),null,true).isEmpty());
+            // 款号快照保留历史用料。转作新报价时，按原档案类型、当前范围和启用状态重新取交集。
+            var ids=styleMaterials.selectList(Wrappers.lambdaQuery(ProductItemMaterialEntity.class)
+                    .select(ProductItemMaterialEntity::getMaterialId)
+                    .eq(ProductItemMaterialEntity::getItemId,parent))
+                    .stream().map(ProductItemMaterialEntity::getMaterialId).collect(Collectors.toSet());
+            return lookup(field,ids,keyword,true);
         }
         return lookup(field,null,keyword,true);
     }
