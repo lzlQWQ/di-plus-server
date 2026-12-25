@@ -82,6 +82,9 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class ProductCraftCategoryServiceImpl extends ServiceImpl<ProductCraftCategoryDao, ProductCraftCategoryEntity>
         implements ProductCraftCategoryService {
+    @jakarta.annotation.Resource
+    private com.diluxue.diplus.boot.module.system.design.PageDesignService pageFields;
+
 
     /** 日志归属业务名称常量。 */
     private static final String BIZ_NAME = "工艺说明分类";
@@ -239,7 +242,9 @@ public class ProductCraftCategoryServiceImpl extends ServiceImpl<ProductCraftCat
             throw businessError(UserErrorCode.ALREADY_EXIST, "工艺说明分类编码或同级名称已存在", "新建工艺说明分类", finalCode);
         }
         log.info("{} - 新建工艺说明分类成功, categoryId: {}", BIZ_NAME, entity.getId());
-        return entity.getId();
+        var createdId = entity.getId();
+        if (input.getExtensions()!=null) pageFields.save("productCraftCategory",Long.valueOf(createdId),input.getExtensions(),true);
+        return createdId;
     }
 
     /**

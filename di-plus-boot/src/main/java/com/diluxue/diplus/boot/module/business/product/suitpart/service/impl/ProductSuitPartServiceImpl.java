@@ -76,6 +76,9 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class ProductSuitPartServiceImpl extends ServiceImpl<ProductSuitPartDao, ProductSuitPartEntity>
         implements ProductSuitPartService {
+    @jakarta.annotation.Resource
+    private com.diluxue.diplus.boot.module.system.design.PageDesignService pageFields;
+
 
     /** 日志归属业务名称常量。 */
     private static final String BIZ_NAME = "套装部位档案";
@@ -205,7 +208,9 @@ public class ProductSuitPartServiceImpl extends ServiceImpl<ProductSuitPartDao, 
             throw businessError(UserErrorCode.ALREADY_EXIST, "套装部位编码已存在", "新建套装部位", finalCode);
         }
         log.info("{} - 新建套装部位成功, suitPartId: {}", BIZ_NAME, entity.getId());
-        return entity.getId();
+        var createdId = entity.getId();
+        if (input.getExtensions()!=null) pageFields.save("productSuitPart",Long.valueOf(createdId),input.getExtensions(),true);
+        return createdId;
     }
 
     /**

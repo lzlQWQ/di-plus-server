@@ -902,7 +902,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         RequestUtil.verifyCurrentSession();
         // 归集实际写入，全部相同时不递增主档版本。
         boolean changed = syncDetails(item, merged, locked, skus, groupChanged);
-        changed |= pageDesign.save(ITEM,old.getId(),input.getExtensions(),restoring);
+        changed |= pageDesign.save(ITEM,old.getId(),input.getExtensions(),false);
         saveChanges(old, item, changed);
     }
 

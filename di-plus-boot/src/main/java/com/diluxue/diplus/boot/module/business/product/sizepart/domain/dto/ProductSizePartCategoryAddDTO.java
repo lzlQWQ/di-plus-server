@@ -22,6 +22,11 @@ import lombok.Data;
 @Data
 @FieldResource(value = ProductArchiveEnums.RESOURCE_SIZE_PART_CATEGORY, purpose = FieldResource.Purpose.CREATE)
 public class ProductSizePartCategoryAddDTO {
+    /** 随本次创建在相同事务内按动态字段新增权逐项校验。 */
+    @com.diluxue.diplus.base.common.permission.FieldProperty(kind = com.diluxue.diplus.base.common.permission.FieldProperty.Kind.PLAIN)
+    @com.diluxue.diplus.base.module.support.audit.security.AuditField(policy = com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy.IGNORE)
+    private java.util.Map<String,java.util.List<String>> extensions;
+
 
     /** 上级分类 ID（0 或留空建顶级）。 */
     @Schema(description = "上级分类 ID（0 为顶级）")

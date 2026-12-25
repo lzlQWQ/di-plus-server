@@ -119,6 +119,9 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class ProductItemRouteServiceImpl extends ServiceImpl<ProductItemRouteDao, ProductItemRouteEntity>
         implements ProductItemRouteService {
+    @jakarta.annotation.Resource
+    private com.diluxue.diplus.boot.module.system.design.PageDesignService pageFields;
+
 
     /** 统一日志所属业务名称。 */
     private static final String BIZ_NAME = "款工艺路线";
@@ -279,8 +282,10 @@ public class ProductItemRouteServiceImpl extends ServiceImpl<ProductItemRouteDao
         ProductItemEntity item = lockVisibleItem(itemId, scope, "保存款工艺路线");
 
         // 锁定或并发兜底创建审核头，并校验未审核状态与乐观锁版本号
+        boolean newHeader=input.getExtensions()!=null && productItemRouteHeaderDao.selectHeaderForUpdate(itemId)==null;
         ProductItemRouteHeaderEntity header = lockOrInitHeaderForUpdate(itemId, input.getHeaderVersion(), "保存款工艺路线");
         assertHeaderUnchecked(header, "保存款工艺路线");
+        if (input.getExtensions()!=null) pageFields.save("productItemRoute",itemId,input.getExtensions(),newHeader);
 
         // 悲观锁定当前款号下全部既有未删除工艺路线
         List<ProductItemRouteEntity> existingRows = super.baseMapper.selectByItemIdForUpdate(itemId);

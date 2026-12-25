@@ -58,6 +58,9 @@ import java.util.stream.Collectors;
 @Service
 @RequiredArgsConstructor
 public class ProductColorServiceImpl extends ServiceImpl<ProductColorDao, ProductColorEntity> implements ProductColorService {
+    @jakarta.annotation.Resource
+    private com.diluxue.diplus.boot.module.system.design.PageDesignService pageFields;
+
     @Resource
     private UserService auditUsers;
 
@@ -468,6 +471,7 @@ public class ProductColorServiceImpl extends ServiceImpl<ProductColorDao, Produc
             changeDeletion(previous, false, scope);
             // 恢复已递增版本，必须重新锁读最新值。
             applyChanges(super.baseMapper.lockTarget(previous.getId(), scope), patch);
+            if (input.getExtensions()!=null) pageFields.save("productColor",previous.getId(),input.getExtensions(),false);
             return previous.getId().toString();
         }
         // 等待唯一键及关系校验完成后，再复核当前操作者。
@@ -481,6 +485,7 @@ public class ProductColorServiceImpl extends ServiceImpl<ProductColorDao, Produc
             // 不泄漏冲突行的内容及归属。
             throw failure(UserErrorCode.ALREADY_EXIST, "档案编码已被占用", null);
         }
+        if (input.getExtensions()!=null) pageFields.save("productColor",row.getId(),input.getExtensions(),true);
         return row.getId().toString();
     }
 

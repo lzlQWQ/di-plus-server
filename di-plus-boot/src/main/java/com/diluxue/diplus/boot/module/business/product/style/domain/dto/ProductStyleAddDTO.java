@@ -22,6 +22,11 @@ import java.math.BigDecimal;
 @Data
 @FieldResource(value = "productStyle", purpose = FieldResource.Purpose.CREATE)
 public class ProductStyleAddDTO {
+    /** 随本次创建在相同事务内按动态字段新增权逐项校验。 */
+    @com.diluxue.diplus.base.common.permission.FieldProperty(kind = com.diluxue.diplus.base.common.permission.FieldProperty.Kind.PLAIN)
+    @com.diluxue.diplus.base.module.support.audit.security.AuditField(policy = com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy.IGNORE)
+    private java.util.Map<String,java.util.List<String>> extensions;
+
 
     /** 风格名称。 */
     @Schema(description = "风格名称")
