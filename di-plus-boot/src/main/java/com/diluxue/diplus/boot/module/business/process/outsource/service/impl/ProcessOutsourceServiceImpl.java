@@ -38,6 +38,7 @@ import com.diluxue.diplus.base.module.support.dict.domain.entity.DictDataEntity;
 import com.diluxue.diplus.base.module.support.dict.domain.entity.DictEntity;
 import com.diluxue.diplus.boot.module.business.partner.factory.dao.PartnerFactoryDao;
 import com.diluxue.diplus.boot.module.business.partner.factory.service.PartnerFactoryTypeService;
+import com.diluxue.diplus.boot.module.business.product.route.dao.ProductItemRouteDao;
 import com.diluxue.diplus.boot.module.business.process.constant.ProcessEnums;
 import com.diluxue.diplus.boot.module.business.process.outsource.dao.ProcessOutsourceDao;
 import com.diluxue.diplus.boot.module.business.process.outsource.domain.dto.ProcessOutsourceActionDTO;
@@ -149,6 +150,7 @@ public class ProcessOutsourceServiceImpl extends ServiceImpl<ProcessOutsourceDao
     private final DataChangeLogDao dataChangeLogDao;
     private final AuditEventPublisher auditEventPublisher;
     private final UserService auditUsers;
+    private final ProductItemRouteDao productItemRouteDao;
 
     /**
      * 按加工类型、查询区与表头条件分页查询外发工序列表，并批量补齐关联名称、明细与审计人姓名。
@@ -573,6 +575,15 @@ public class ProcessOutsourceServiceImpl extends ServiceImpl<ProcessOutsourceDao
                         "外发工序【" + row.getName() + "】已被加工厂【" + factorySummary + "】引用，无法删除",
                         "批量删除", String.valueOf(row.getId()));
             }
+        }
+        // 反向引用锁检：存在未删除款工艺路线引用待删外发工序时整批拒绝并提示关联款号
+        List<String> refRouteItemCodes = productItemRouteDao.selectReferencingItemCodesByOutsourceIds(
+                sortedIds, MAX_CONFLICT_FACTORY_NAMES);
+        if (refRouteItemCodes != null && !refRouteItemCodes.isEmpty()) {
+            String itemSummary = String.join(EXPORT_JOIN_SEPARATOR, refRouteItemCodes);
+            throw businessError(UserErrorCode.PARAM_ERROR,
+                    "外发工序已被款号【" + itemSummary + "】的工艺路线引用，无法删除",
+                    "批量删除", itemSummary);
         }
 
         // 写库前复核当前会话并逐条按旧版本号执行原子逻辑删除

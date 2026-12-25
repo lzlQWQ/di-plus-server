@@ -66,8 +66,11 @@ import java.awt.geom.AffineTransform;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.lang.reflect.Field;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.io.InputStream;
@@ -417,6 +420,226 @@ public final class ExcelUtil {
                 .registerWriteHandler(createAutoFilterSheetHandler(visibleColumnCount, rowCount))
                 .sheet(sheetName)
                 .doWrite(filtered.rows());
+    }
+
+    /**
+     * 业务无关的动态追加导出列载体，由调用方完成业务授权后构造并按导出行序对齐传值。
+     *
+     * @param title  动态列表头展示名称（非空白）
+     * @param values 与导出数据集合按行一一对应的单元格值列表
+     * @author lzl
+     * @since 2026/12/24
+     */
+    public record DynamicColumn(String title, List<Object> values) {
+    }
+
+    /**
+     * 受控固定列与业务已授权动态追加列合并导出，文件基础名兼作页签名。
+     *
+     * <p>执行流程：步骤一 -> 校验动态列结构（非空标题与行数对齐） ->
+     * 步骤二 -> 复用 FieldAccess 裁剪固定受控表头（当固定列全无权但存在已授权动态列时允许继续，均无可见列抛 30005） ->
+     * 步骤三 -> 校验导出数据非空并在开流前复核当前会话 ->
+     * 步骤四 -> 合并固定列与动态列表头及行单元格，设置下载头并应用统一系统样式与自适应列宽写出。</p>
+     *
+     * @param response       HTTP 响应对象
+     * @param fileName       下载文件名（去除扩展名后的基础名兼作工作表页签名）
+     * @param head           固定列导出表头模型类型（支持受控 {@code @FieldResource} 模型）
+     * @param data           待导出业务数据集合
+     * @param dynamicColumns 业务层已鉴权准备的动态追加列清单，可为空
+     * @throws IOException 写入响应流失败时抛出
+     */
+    public static void exportExcelWithDynamicColumns(HttpServletResponse response, String fileName,
+                                                     Class<?> head, Collection<?> data,
+                                                     List<DynamicColumn> dynamicColumns) throws IOException {
+        // 规范化并校验动态追加列定义，确保业务层传入的标题合法且行数对齐
+        List<DynamicColumn> safeDynamicColumns = normalizeDynamicColumns(dynamicColumns, data);
+        // 先核验已声明受控模型是否完成启动期注册，禁止未注册受控模型降级输出
+        FieldAccess access = FieldAccess.current();
+        if (head != null && head.isAnnotationPresent(FieldResource.class) && (access == null || !access.isRegistered(head))) {
+            BusinessException exception = new BusinessException(UserErrorCode.NO_PERMISSION, "导出字段授权未配置");
+            log.error("Excel动态追加列导出 - 受控表头未注册, headType: {}", head.getName(), exception);
+            throw exception;
+        }
+
+        // 存放裁剪后的固定表头与固定行数据，供后续与动态列合并
+        List<List<String>> fixedHeads;
+        List<List<Object>> fixedRows;
+        if (access != null && head != null && access.isRegistered(head)) {
+            // 已注册受控模型先委托 FieldAccess 按当前查看权裁剪固定列
+            try {
+                FieldAccess.FilteredExport filtered = access.prepareExport(head, data);
+                fixedHeads = filtered.heads();
+                fixedRows = filtered.rows();
+            } catch (BusinessException exception) {
+                // 仅当固定列全不可见但存在已授权动态列时放行仅导出动态列；否则保持原 30005/30002 异常
+                if (exception.getErrorCode() == UserErrorCode.NO_PERMISSION && !safeDynamicColumns.isEmpty()) {
+                    fixedHeads = Collections.emptyList();
+                    fixedRows = buildEmptyRows(data);
+                } else {
+                    throw exception;
+                }
+            }
+        } else {
+            // 未接入字段权限的普通模型先复核当前会话，再按 @ExcelProperty 读取固定列
+            RequestUtil.verifyCurrentSession();
+            FieldAccess.FilteredExport plainExport = extractPlainExport(head, data);
+            fixedHeads = plainExport.heads();
+            fixedRows = plainExport.rows();
+        }
+
+        // 合并前再次核验总可见列数，固定列与动态列均为空时返回 30005 无权异常且不写响应流
+        int totalColumns = fixedHeads.size() + safeDynamicColumns.size();
+        if (totalColumns == 0) {
+            BusinessException exception = new BusinessException(UserErrorCode.NO_PERMISSION, "当前账号没有可导出的字段权限");
+            log.error("Excel动态追加列导出 - 固定列与动态列均无可见列, fileName: {}", fileName, exception);
+            throw exception;
+        }
+        // 空数据统一按原业务契约返回 DATA_NOT_EXIST，禁止输出空工作簿文件
+        if (data == null || data.isEmpty()) {
+            BusinessException exception = new BusinessException(UserErrorCode.DATA_NOT_EXIST, "暂无可导出的数据");
+            log.error("Excel动态追加列导出 - 导出数据为空, fileName: {}", fileName, exception);
+            throw exception;
+        }
+
+        // 开流前复核当前请求会话有效性，防止导出准备阶段后会话失效仍写出文件
+        RequestUtil.verifyCurrentSession();
+
+        // 合并固定列与动态列表头，动态列统一采用单层标题
+        List<List<String>> mergedHeads = new ArrayList<>(totalColumns);
+        mergedHeads.addAll(fixedHeads);
+        for (DynamicColumn dynamicColumn : safeDynamicColumns) {
+            mergedHeads.add(List.of(dynamicColumn.title()));
+        }
+
+        // 逐行合并固定列单元格与动态列单元格
+        int rowCount = fixedRows.size();
+        List<List<Object>> mergedRows = new ArrayList<>(rowCount);
+        for (int rowIndex = 0; rowIndex < rowCount; rowIndex++) {
+            List<Object> mergedRow = new ArrayList<>(totalColumns);
+            mergedRow.addAll(fixedRows.get(rowIndex));
+            for (DynamicColumn dynamicColumn : safeDynamicColumns) {
+                mergedRow.add(dynamicColumn.values().get(rowIndex));
+            }
+            mergedRows.add(mergedRow);
+        }
+
+        // 由文件名解析合法工作表名称，仅在全部校验通过后写入下载响应头
+        String sheetName = resolveSheetName(fileName);
+        ResponseUtil.setDownloadFileHeader(response, fileName, null);
+        // 使用统一系统表头样式、自适应列宽与表头筛选区写出合并后的工作簿
+        FastExcel.write(response.getOutputStream())
+                .head(mergedHeads)
+                .autoCloseStream(false)
+                .registerWriteHandler(createSystemStyleStrategy())
+                .registerWriteHandler(new SystemAutoWidthHandler())
+                .registerWriteHandler(createAutoFilterSheetHandler(mergedHeads.size(), mergedRows.size()))
+                .sheet(sheetName)
+                .doWrite(mergedRows);
+    }
+
+    /**
+     * 校验并规范化动态追加列清单。
+     *
+     * <p>执行流程：步骤一 -> 动态列列表为空时返回空集合 ->
+     * 步骤二 -> 逐列校验对象非空、标题非空白及值列表非空 ->
+     * 步骤三 -> 当导出数据非空时核验每列值数量与数据行数严格一致。</p>
+     *
+     * @param dynamicColumns 原始动态列清单
+     * @param data           待导出业务数据集合
+     * @return 校验通过的动态列列表
+     */
+    private static List<DynamicColumn> normalizeDynamicColumns(List<DynamicColumn> dynamicColumns, Collection<?> data) {
+        if (dynamicColumns == null || dynamicColumns.isEmpty()) {
+            return Collections.emptyList();
+        }
+        // 目标导出行数，用于核验每个动态列的单元格值列表长度严格对齐
+        int expectedRows = data == null ? 0 : data.size();
+        List<DynamicColumn> normalized = new ArrayList<>(dynamicColumns.size());
+        for (DynamicColumn column : dynamicColumns) {
+            if (column == null || column.title() == null || column.title().isBlank()) {
+                BusinessException exception = new BusinessException(UserErrorCode.PARAM_ERROR, "动态导出列标题不能为空");
+                log.error("Excel动态追加列导出 - 动态列标题非法, columnCount: {}", dynamicColumns.size(), exception);
+                throw exception;
+            }
+            if (column.values() == null) {
+                BusinessException exception = new BusinessException(UserErrorCode.PARAM_ERROR, "动态导出列数据不能为空");
+                log.error("Excel动态追加列导出 - 动态列值列表为空, title: {}", column.title(), exception);
+                throw exception;
+            }
+            if (expectedRows > 0 && column.values().size() != expectedRows) {
+                BusinessException exception = new BusinessException(UserErrorCode.PARAM_ERROR, "动态导出列行数与数据不一致");
+                log.error("Excel动态追加列导出 - 动态列行数不匹配, title: {}", column.title(), exception);
+                throw exception;
+            }
+            normalized.add(new DynamicColumn(column.title().trim(), column.values()));
+        }
+        return normalized;
+    }
+
+    /**
+     * 为无可见固定列但存在动态列的导出场景构造等长空行骨架。
+     *
+     * <p>执行流程：步骤一 -> 数据为空时返回空列表 -> 步骤二 -> 按数据条数生成空行占位列表。</p>
+     *
+     * @param data 待导出数据集合
+     * @return 与数据条数等长的空行占位列表
+     */
+    private static List<List<Object>> buildEmptyRows(Collection<?> data) {
+        if (data == null || data.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<List<Object>> rows = new ArrayList<>(data.size());
+        for (int i = 0; i < data.size(); i++) {
+            rows.add(Collections.emptyList());
+        }
+        return rows;
+    }
+
+    /**
+     * 为未登记字段权限的普通模型按 {@code @ExcelProperty} 提取固定表头与单元格值。
+     *
+     * <p>执行流程：步骤一 -> 表头类为空时返回空表头与空行骨架 ->
+     * 步骤二 -> 收集带 @ExcelProperty 的声明字段作为固定列 ->
+     * 步骤三 -> 遍历导出数据通过反射读取各列值并封装返回。</p>
+     *
+     * @param head 普通导出表头模型类型
+     * @param data 待导出业务数据集合
+     * @return 提取后的固定表头与单元格数据
+     */
+    private static FieldAccess.FilteredExport extractPlainExport(Class<?> head, Collection<?> data) {
+        if (head == null) {
+            return new FieldAccess.FilteredExport(Collections.emptyList(), buildEmptyRows(data));
+        }
+        // 收集标注了 @ExcelProperty 的导出字段及其标题定义
+        List<Field> exportFields = new ArrayList<>();
+        List<List<String>> heads = new ArrayList<>();
+        for (Field field : head.getDeclaredFields()) {
+            ExcelProperty property = field.getAnnotation(ExcelProperty.class);
+            if (property == null) {
+                continue;
+            }
+            field.trySetAccessible();
+            exportFields.add(field);
+            heads.add(property.value().length > 0 ? Arrays.asList(property.value()) : List.of(field.getName()));
+        }
+        if (data == null || data.isEmpty()) {
+            return new FieldAccess.FilteredExport(heads, Collections.emptyList());
+        }
+        // 按行读取普通导出模型的固定列字段值
+        List<List<Object>> rows = new ArrayList<>(data.size());
+        for (Object item : data) {
+            List<Object> row = new ArrayList<>(exportFields.size());
+            for (Field field : exportFields) {
+                try {
+                    row.add(item == null ? null : field.get(item));
+                } catch (IllegalAccessException exception) {
+                    log.error("Excel动态追加列导出 - 读取普通模型字段失败, field: {}", field.getName(), exception);
+                    throw new IllegalStateException("读取导出字段失败：" + field.getName(), exception);
+                }
+            }
+            rows.add(row);
+        }
+        return new FieldAccess.FilteredExport(heads, rows);
     }
 
     /**

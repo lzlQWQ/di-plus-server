@@ -1,12 +1,18 @@
 package com.diluxue.diplus.boot.module.support.file.controller.admin;
 
 import cn.dev33.satoken.annotation.SaCheckPermission;
+import cn.hutool.core.util.StrUtil;
 import cn.hutool.extra.servlet.JakartaServletUtil;
+import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.constant.StringConst;
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.module.support.file.constant.FileFolderTypeEnum;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.annotation.Resource;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import lombok.extern.slf4j.Slf4j;
 import com.diluxue.diplus.base.common.constant.RequestHeaderConst;
 import com.diluxue.diplus.base.common.controller.SupportBaseController;
 import com.diluxue.diplus.base.common.domain.RequestUser;
@@ -30,6 +36,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.io.IOException;
+import java.util.List;
 
 /**
  * 文件服务
@@ -37,6 +44,7 @@ import java.io.IOException;
  * @author lzl
  * @date 2026-08-19
  */
+@Slf4j
 @OperateLog
 @RestController
 @Tag(name = SwaggerTagConst.Support.FILE)
@@ -85,11 +93,10 @@ public class FileController extends SupportBaseController {
      */
     @SaCheckPermission(value = "support:file:query", type = "admin")
     public ResponseDTO<String> queryUrl(@PathVariable String fileKey) {
-        // {*fileKey} 捕获的多段路径带前导斜杠，剥离后还原真实对象键。
-        String normalizedFileKey = fileKey.startsWith("/") ? fileKey.substring(1) : fileKey;
-        // 往来单位与客户档案私有目录文件须先核验归属、操作权及对应字段查看权，普通文件保持原契约。
-        partnerArchiveService.checkFileAccess(normalizedFileKey);
-        customerArchiveService.checkFileAccess(normalizedFileKey);
+        // {*fileKey} 捕获的多段路径带前导斜杠，剥离后还原真实对象键
+        String normalizedFileKey = stripLeadingSlashes(fileKey);
+        // 拆分逗号拼接的多对象键并逐个拦截受保护目录及私有档案权限
+        validateGeneralAccessKeys(normalizedFileKey);
         return fileService.getUrl(normalizedFileKey);
     }
 
@@ -98,7 +105,8 @@ public class FileController extends SupportBaseController {
     /**
      * Controller 端点 download 的资源操作入口。
      *
-     * 执行流程：步骤一 -> 校验往来单位档案私有文件访问权 -> 步骤二 -> 调用文件服务下载文件流 -> 步骤三 -> 写入响应流或错误结果。
+     * <p>执行流程：步骤一 -> 拆分并校验对象键不包含受保护目录且通过私有档案权限核验 ->
+     * 步骤二 -> 调用文件服务下载文件流 -> 步骤三 -> 写入响应流或错误结果。</p>
      *
      * @param fileKey 请求参数
      * @param request 请求参数
@@ -107,9 +115,8 @@ public class FileController extends SupportBaseController {
      */
     @SaCheckPermission(value = "support:file:query", type = "admin")
     public void download(@PathVariable String fileKey, HttpServletRequest request, HttpServletResponse response) throws IOException {
-        // 往来单位与客户档案私有文件下载前核验归属、操作权与字段查看权，无权时直接拒绝而不设置下载头。
-        partnerArchiveService.checkFileAccess(fileKey);
-        customerArchiveService.checkFileAccess(fileKey);
+        // 通用下载入口前置拦截受保护目录与无权私有档案，拒绝时绝不设置下载头
+        validateGeneralAccessKeys(fileKey);
         String userAgent = JakartaServletUtil.getHeaderIgnoreCase(request, RequestHeaderConst.USER_AGENT);
         ResponseDTO<FileDownloadVO> downloadFileResult = fileService.download(fileKey, userAgent);
         if (!downloadFileResult.getOk()) {
@@ -122,5 +129,55 @@ public class FileController extends SupportBaseController {
         ResponseUtil.setDownloadFileHeader(response, fileDownloadVO.getMetadata().getFileName(), fileDownloadVO.getMetadata().getFileSize());
         // 下载
         response.getOutputStream().write(fileDownloadVO.getData());
+    }
+
+    /**
+     * 对通用文件入口传入的单键或逗号拼接多键逐个校验受保护目录与私有档案访问权限。
+     *
+     * <p>执行流程：步骤一 -> 按逗号拆分对象键列表 ->
+     * 步骤二 -> 逐项剥离空白与前导斜杠，若命中受保护目录立即记录错误并抛出无权异常 ->
+     * 步骤三 -> 依次调用往来单位与客户档案文件权限校验服务。</p>
+     *
+     * @param rawFileKeys 原始单键或逗号拼接多键
+     */
+    private void validateGeneralAccessKeys(String rawFileKeys) {
+        if (rawFileKeys == null) {
+            return;
+        }
+        // 拆分逗号拼接的多对象键，防止借普通键混入受保护键或无权私有键绕过鉴权
+        List<String> segments = StrUtil.split(rawFileKeys, StringConst.SEPARATOR);
+        for (String segment : segments) {
+            // 剥离空白与前导斜杠还原规范对象键
+            String candidate = stripLeadingSlashes(segment == null ? "" : segment.trim());
+            // 受保护目录文件一律禁止经通用文件入口读取或下载，必须走各自业务受控流式接口
+            if (FileFolderTypeEnum.isProtectedKey(candidate)) {
+                BusinessException exception = new BusinessException(UserErrorCode.NO_PERMISSION, "受保护附件请从对应业务入口读取");
+                log.error("通用文件入口 - 拒绝读取受保护目录文件, fileKey: {}", candidate, exception);
+                throw exception;
+            }
+            // 往来单位与客户档案私有目录文件须先核验归属、操作权及对应字段查看权，普通文件保持原契约
+            partnerArchiveService.checkFileAccess(candidate);
+            customerArchiveService.checkFileAccess(candidate);
+        }
+    }
+
+    /**
+     * 剥离路径段可能携带的前导斜杠。
+     *
+     * <p>执行流程：步骤一 -> 空串原样返回 -> 步骤二 -> 循环剥离前导斜杠后返回。</p>
+     *
+     * @param value 待处理的路径字符串
+     * @return 剥离前导斜杠后的对象键
+     */
+    private String stripLeadingSlashes(String value) {
+        if (value == null) {
+            return "";
+        }
+        // 循环剥离多余前导斜杠，避免 //private/... 绕过前缀匹配
+        String normalized = value;
+        while (normalized.startsWith("/")) {
+            normalized = normalized.substring(1);
+        }
+        return normalized;
     }
 }

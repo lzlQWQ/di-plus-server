@@ -144,6 +144,8 @@
             AND business_type NOT IN (4, 5, 6)
             <!-- 采购与生产单据、工序档案仅通过各自的受控日志接口读取 -->
             AND business_type NOT IN (401, 402, 403, 404, 405, 406)
+            <!-- 产品基础档案、款工艺路线与物料超数控制变更日志仅通过各自的受控日志接口读取 -->
+            AND business_type NOT IN (102, 103, 104, 105, 106, 107, 202)
             <bind name="excludedBasic" value="@com.diluxue.diplus.base.module.support.datachangelog.domain.dto.query.DataChangeLogQueryDTO@excludedBasicTypes()"/>
             <if test="!excludedBasic.isEmpty()">
                 AND business_type NOT IN

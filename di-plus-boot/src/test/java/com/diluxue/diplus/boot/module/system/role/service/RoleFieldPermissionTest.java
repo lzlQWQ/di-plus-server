@@ -1,7 +1,6 @@
 package com.diluxue.diplus.boot.module.system.role.service;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
-import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.enumeration.DeletedEnum;
@@ -66,6 +65,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
@@ -244,7 +244,7 @@ class RoleFieldPermissionTest {
                 () -> roleFieldPermissionService.update(staleSameTarget));
         assertEquals(UserErrorCode.AUTHORIZATION_CONFLICT, conflict.getErrorCode());
 
-        // 4. 撤销 phone 查看（连带撤销修改）后再次授予 phone 查看，必须复用原行主键调用 restore
+        // 4. 撤销 phone 查看（连带撤销修改）后再次授予 phone 查看，必须复用原行主键
         roleFieldPermissionService.update(fieldUpdate(ROLE_ID, List.of(
                 fieldChange("systemUser", "phone", actionState(true, true), actionState(false, false))
         )));
@@ -269,6 +269,78 @@ class RoleFieldPermissionTest {
                 ))));
         assertEquals(UserErrorCode.LOGIN_STATE_INVALID, sessionInvalid.getErrorCode());
         assertEquals(countBeforeVerifyFail, store.size());
+    }
+
+    /**
+     * 验证按动作行而非字段数分批，重新授予和撤销均保留既有授权行。
+     *
+     * <p>执行流程：步骤一 -> 251 个字段共授予 501 个动作 -> 步骤二 -> 全部撤销并恢复，核对每批行数及原主键。</p>
+     */
+    @Test
+    void splitsInsertRevokeAndRestoreByActionRowCount() {
+        // 用内存行存储核对每一批的实际动作，不依赖真实业务目录的字段总数。
+        Map<String, RoleFieldPermissionEntity> store = new LinkedHashMap<>();
+        bindFieldStore(store, new AtomicLong(7000L));
+        RoleFieldPermissionUpdateDTO grants = largeFieldUpdate();
+
+        // 前 250 个字段各两行，最后一个字段只查看，拆为 500 行及 1 行。
+        roleFieldPermissionService.update(grants);
+        assertEquals(501, store.size());
+        verify(roleFieldPermissionDao).batchInsertFields(argThat(rows -> rows.size() == 500));
+        verify(roleFieldPermissionDao).batchInsertFields(argThat(rows -> rows.size() == 1));
+        List<Long> originalIds = store.values().stream().map(RoleFieldPermissionEntity::getId).toList();
+
+        // 反向提交全部动作，撤销后重新授予时不得重复新增历史记录。
+        List<RoleFieldPermissionUpdateDTO.FieldChange> revocations = grants.getChanges().stream()
+                .map(change -> fieldChange(change.getResourceCode(), change.getFieldCode(),
+                        change.getAfter(), change.getBefore())).toList();
+        roleFieldPermissionService.update(fieldUpdate(ROLE_ID, revocations));
+        assertTrue(store.values().stream().allMatch(row -> DeletedEnum.DELETED.getValue().equals(row.getDeleted())));
+        roleFieldPermissionService.update(grants);
+        assertTrue(store.values().stream().allMatch(row -> DeletedEnum.NOT_DELETED.getValue().equals(row.getDeleted())));
+        assertEquals(originalIds, store.values().stream().map(RoleFieldPermissionEntity::getId).toList());
+        // 每次变更只登记一次刷新，不随 SQL 批次数重复。
+        for (Integer deleted : List.of(DeletedEnum.DELETED.getValue(), DeletedEnum.NOT_DELETED.getValue())) {
+            verify(roleFieldPermissionDao).batchUpdateFieldStatus(eq(ROLE_ID), argThat(ids -> ids.size() == 500),
+                    eq(deleted), eq(OPERATOR_ID), any());
+            verify(roleFieldPermissionDao).batchUpdateFieldStatus(eq(ROLE_ID), argThat(ids -> ids.size() == 1),
+                    eq(deleted), eq(OPERATOR_ID), any());
+        }
+        verify(sessionRevocationService, times(3)).refreshPermissionsAfterCommit(anyCollection());
+    }
+
+    /**
+     * 第二批行数异常时，抛出冲突交给外层事务回滚，不能登记权限刷新。
+     *
+     * <p>执行流程：步骤一 -> 第一批返回 500 行、第二批返回 0 行 -> 步骤二 -> 断言冲突及副作用边界。</p>
+     */
+    @Test
+    void rejectsShortSecondBatchBeforeSchedulingPermissionRefresh() {
+        // 预期第二批写入一行，模拟数据库未写入。
+        RoleFieldPermissionUpdateDTO grants = largeFieldUpdate();
+        when(roleFieldPermissionDao.batchInsertFields(any())).thenReturn(500, 0);
+        BusinessException conflict = assertThrows(BusinessException.class, () -> roleFieldPermissionService.update(grants));
+        assertEquals(UserErrorCode.AUTHORIZATION_CONFLICT, conflict.getErrorCode());
+        verify(roleFieldPermissionDao, times(2)).batchInsertFields(any());
+        verify(sessionRevocationService, never()).refreshPermissionsAfterCommit(anyCollection());
+    }
+
+    /**
+     * 用可编辑字段定义模拟大目录，构造跨越批次边界的 501 行授权。
+     *
+     * <p>执行流程：步骤一 -> 注册模拟目录 -> 步骤二 -> 构造 250 个双动作字段和一个仅查看字段。</p>
+     */
+    private RoleFieldPermissionUpdateDTO largeFieldUpdate() {
+        // 沿用真实字段的可编辑约束，为大批量用例提供独立的字段标识。
+        FieldAccess catalog = mock(FieldAccess.class);
+        when(catalog.definition(eq("systemUser"), any())).thenReturn(fieldAccess.definition("systemUser", "phone"));
+        ReflectionTestUtils.setField(roleFieldPermissionService, "fieldAccess", catalog);
+        // 前 250 个字段形成完整批次，最后一个字段单独验证尾批。
+        List<RoleFieldPermissionUpdateDTO.FieldChange> changes = new ArrayList<>();
+        for (int i = 0; i < 251; i++) {
+            changes.add(fieldChange("systemUser", "field" + i, actionState(false, false), actionState(true, i < 250)));
+        }
+        return fieldUpdate(ROLE_ID, changes);
     }
 
     /**
@@ -305,8 +377,8 @@ class RoleFieldPermissionTest {
                     () -> roleFieldPermissionService.update(request));
             assertEquals(UserErrorCode.PARAM_ERROR, ex.getErrorCode());
         }
-        verify(roleFieldPermissionDao, never()).insert(any(RoleFieldPermissionEntity.class));
-        verify(roleFieldPermissionDao, never()).restore(any());
+        verify(roleFieldPermissionDao, never()).batchInsertFields(any());
+        verify(roleFieldPermissionDao, never()).batchUpdateFieldStatus(any(), any(), any(), any(), any());
         verify(sessionRevocationService, never()).refreshPermissionsAfterCommit(anyCollection());
     }
 
@@ -520,7 +592,7 @@ class RoleFieldPermissionTest {
         RoleFieldPermissionVO afterRecreate = roleFieldPermissionService.query(ROLE_ID);
         assertFalse(findField(afterRecreate, "systemUser", "phone").getCanView());
 
-        // 3. 强制写入失败（insert 返回 0）触发异常回滚且不调用权限刷新
+        // 3. 强制写入失败（批量新增返回 0）触发异常回滚且不调用权限刷新
         RoleFieldPermissionDao failingDao = mock(RoleFieldPermissionDao.class);
         SessionRevocationService neverRevoke = mock(SessionRevocationService.class);
         RoleFieldPermissionServiceImpl failService = new RoleFieldPermissionServiceImpl();
@@ -532,7 +604,7 @@ class RoleFieldPermissionTest {
         ReflectionTestUtils.setField(failService, "userService", userService);
         ReflectionTestUtils.setField(failService, "sessionRevocationService", neverRevoke);
         when(failingDao.listByRoles(List.of(ROLE_ID), true)).thenReturn(List.of());
-        when(failingDao.insert(any(RoleFieldPermissionEntity.class))).thenReturn(0);
+        when(failingDao.batchInsertFields(any())).thenReturn(0);
 
         BusinessException writeFail = assertThrows(BusinessException.class, () ->
                 failService.update(fieldUpdate(ROLE_ID, List.of(
@@ -567,7 +639,7 @@ class RoleFieldPermissionTest {
     }
 
     /**
-     * 将角色字段 DAO Mock 绑定到内存行存储，真实模拟 listByRoles、insert、restore 与条件撤销。
+     * 将角色字段 DAO Mock 绑定到内存行存储，真实模拟 锁读、批量新增、恢复与条件撤销。
      *
      * <p>执行流程：步骤一 -> 绑定读取、新增、恢复与逻辑撤销桩方法。</p>
      *
@@ -581,44 +653,30 @@ class RoleFieldPermissionTest {
                 .thenAnswer(invocation -> store.values().stream()
                         .filter(row -> DeletedEnum.NOT_DELETED.getValue().equals(row.getDeleted()))
                         .toList());
-        when(roleFieldPermissionDao.insert(any(RoleFieldPermissionEntity.class))).thenAnswer(invocation -> {
-            RoleFieldPermissionEntity row = invocation.getArgument(0);
-            row.setId(idSeq.incrementAndGet());
-            store.put(row.getResourceCode() + "\0" + row.getFieldCode() + "\0" + row.getActionType(), row);
-            return 1;
-        });
-        when(roleFieldPermissionDao.restore(any(RoleFieldPermissionEntity.class))).thenAnswer(invocation -> {
-            RoleFieldPermissionEntity target = invocation.getArgument(0);
-            for (RoleFieldPermissionEntity row : store.values()) {
-                if (row.getId().equals(target.getId())
-                        && row.getRoleId().equals(target.getRoleId())
-                        && DeletedEnum.DELETED.getValue().equals(row.getDeleted())) {
-                    row.setDeleted(DeletedEnum.NOT_DELETED.getValue());
-                    row.setUpdateBy(target.getUpdateBy());
-                    row.setUpdateTime(target.getUpdateTime());
-                    return 1;
-                }
+        when(roleFieldPermissionDao.batchInsertFields(any())).thenAnswer(invocation -> {
+            List<RoleFieldPermissionEntity> rows = invocation.getArgument(0);
+            for (RoleFieldPermissionEntity row : rows) {
+                row.setId(idSeq.incrementAndGet());
+                store.put(row.getResourceCode() + "\0" + row.getFieldCode() + "\0" + row.getActionType(), row);
             }
-            return 0;
+            return rows.size();
         });
-        doAnswer(invocation -> {
-            @SuppressWarnings("unchecked")
-            LambdaUpdateWrapper<RoleFieldPermissionEntity> wrapper = invocation.getArgument(1);
-            // 触发 MyBatis-Plus 惰性 SQL 片段求值，填充 paramNameValuePairs 参数表
-            String sqlSegment = wrapper.getSqlSegment();
-            assertTrue(sqlSegment.contains("id ="));
-            assertTrue(sqlSegment.contains("role_id ="));
-            Map<String, Object> params = wrapper.getParamNameValuePairs();
-            int updated = 0;
-            for (RoleFieldPermissionEntity row : store.values()) {
-                if (DeletedEnum.NOT_DELETED.getValue().equals(row.getDeleted())
-                        && params != null && params.containsValue(row.getId())) {
-                    row.setDeleted(DeletedEnum.DELETED.getValue());
-                    updated++;
-                }
-            }
-            return updated;
-        }).when(roleFieldPermissionDao).update(isNull(), any());
+        when(roleFieldPermissionDao.batchUpdateFieldStatus(eq(ROLE_ID), any(), any(), any(), any()))
+                .thenAnswer(invocation -> {
+                    List<Long> ids = invocation.getArgument(1);
+                    Integer deleted = invocation.getArgument(2);
+                    int updated = 0;
+                    for (RoleFieldPermissionEntity row : store.values()) {
+                        if (ids.contains(row.getId()) && ROLE_ID.equals(row.getRoleId())
+                                && !deleted.equals(row.getDeleted())) {
+                            row.setDeleted(deleted);
+                            row.setUpdateBy(invocation.getArgument(3));
+                            row.setUpdateTime(invocation.getArgument(4));
+                            updated++;
+                        }
+                    }
+                    return updated;
+                });
     }
 
     /**

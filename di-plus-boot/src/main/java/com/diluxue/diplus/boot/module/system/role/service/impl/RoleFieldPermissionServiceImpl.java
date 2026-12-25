@@ -42,6 +42,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.ToIntFunction;
 
 /**
  * 角色字段权限领域服务实现，负责角色字段配置查询、按项原值校验与行锁并发保存及角色删除联动撤销。
@@ -58,6 +59,9 @@ public class RoleFieldPermissionServiceImpl extends ServiceImpl<RoleFieldPermiss
      * 有效业务主键的最小正整数边界。
      */
     private static final long MIN_VALID_ID = 1L;
+
+    /** 单条 SQL 最多写入的字段动作行数，限制参数规模。 */
+    private static final int FIELD_BATCH_SIZE = 500;
 
     /**
      * 审计差异明细中标识角色字段授权来源的固定编码。
@@ -131,7 +135,7 @@ public class RoleFieldPermissionServiceImpl extends ServiceImpl<RoleFieldPermiss
      * <p>执行流程：步骤一 -> 核实操作者身份并逐项校验输入结构、重复定位、未知字段、只改不看及只读字段写约束 ->
      * 步骤二 -> 锁定未删除角色并锁读全部历史与有效字段动作行 ->
      * 步骤三 -> 逐项比对变更前原值，任一项过期均抛出 30038 整批拒绝 ->
-     * 步骤四 -> 筛选实际有差异的变更项；全无差异时直接重读视图返回；存在差异时先复核会话，再逐动作执行新增、恢复或撤销并核对影响行数 ->
+     * 步骤四 -> 筛选实际有差异的变更项；全无差异时直接重读视图返回；存在差异时先复核会话，再分类批量新增、恢复或撤销并逐批核对影响行数 ->
      * 步骤五 -> 登记审计差异与该角色全部有效成员提交后权限刷新，重读最新有效配置并返回。</p>
      *
      * @param body 目标角色与本次字段权限变更项请求体
@@ -193,9 +197,9 @@ public class RoleFieldPermissionServiceImpl extends ServiceImpl<RoleFieldPermiss
         LocalDateTime now = DateUtil.now();
         // 获取当前 HTTP 请求审计状态用于登记锁后实际差异
         AuditRequestState auditState = currentAuditState();
-        // 逐项应用查看与修改动作的真实差异，每步核对受影响行数确保失败整批回滚
+        // 所有动作写入成功后，按字段登记真实差异，避免批次拆分导致审计重复。
+        applyFieldChanges(roleId, effectiveChanges, rowByActionKey, operatorId, now);
         for (RoleFieldPermissionUpdateDTO.FieldChange change : effectiveChanges) {
-            applyFieldChange(roleId, change, rowByActionKey, operatorId, now);
             if (auditState != null) {
                 // 记录锁后真实字段授权前后值，不采集原始请求体或业务资料
                 auditState.recordGrantChange(
@@ -329,136 +333,95 @@ public class RoleFieldPermissionServiceImpl extends ServiceImpl<RoleFieldPermiss
     }
 
     /**
-     * 对单个业务字段的查看与修改两个动作分别执行差异持久化。
+     * 将已核对原值的字段差异拆为动作行，同一角色的全部批次由外层事务统一提交。
      *
-     * <p>执行流程：步骤一 -> 分别比对查看与修改动作前后值 ->
-     * 步骤二 -> 存在差异的动作构造持久化实体模板并委托 applySingleAction 执行新增、恢复或撤销。</p>
+     * <p>执行流程：步骤一 -> 跳过未变动作，按历史记录分为首次授予、恢复及撤销 ->
+     * 步骤二 -> 分类分批写入，仅更新实际变化的动作。</p>
      *
-     * @param roleId         目标角色主键
-     * @param change         单字段变更项
-     * @param rowByActionKey 锁读得到的动作行索引
-     * @param operatorId     当前操作人主键
-     * @param now            当前业务时间
+     * @param roleId 目标角色主键
+     * @param changes 实际发生变化的字段
+     * @param rowByActionKey 锁定的历史及有效授权
+     * @param operatorId 操作人主键
+     * @param now 本次保存统一的操作时间
      */
-    private void applyFieldChange(Long roleId,
-                                  RoleFieldPermissionUpdateDTO.FieldChange change,
-                                  Map<String, RoleFieldPermissionEntity> rowByActionKey,
-                                  Long operatorId,
-                                  LocalDateTime now) {
-        boolean beforeView = Boolean.TRUE.equals(change.getBefore().getCanView());
-        boolean afterView = Boolean.TRUE.equals(change.getAfter().getCanView());
-        if (beforeView != afterView) {
-            RoleFieldPermissionEntity viewExisting = rowByActionKey.get(
-                    buildActionKey(change.getResourceCode(), change.getFieldCode(), FieldActionEnum.VIEW.getValue()));
-            RoleFieldPermissionEntity viewTarget = buildActionTemplate(
-                    roleId, change.getResourceCode(), change.getFieldCode(), FieldActionEnum.VIEW, operatorId);
-            viewTarget.setCreateTime(now);
-            viewTarget.setUpdateTime(now);
-            applySingleAction(viewExisting, viewTarget, afterView);
-        }
-        boolean beforeEdit = Boolean.TRUE.equals(change.getBefore().getCanEdit());
-        boolean afterEdit = Boolean.TRUE.equals(change.getAfter().getCanEdit());
-        if (beforeEdit != afterEdit) {
-            RoleFieldPermissionEntity editExisting = rowByActionKey.get(
-                    buildActionKey(change.getResourceCode(), change.getFieldCode(), FieldActionEnum.EDIT.getValue()));
-            RoleFieldPermissionEntity editTarget = buildActionTemplate(
-                    roleId, change.getResourceCode(), change.getFieldCode(), FieldActionEnum.EDIT, operatorId);
-            editTarget.setCreateTime(now);
-            editTarget.setUpdateTime(now);
-            applySingleAction(editExisting, editTarget, afterEdit);
-        }
-    }
-
-    /**
-     * 构造单个字段动作持久化实体模板，避免在内部调用链中传递过多散落参数。
-     *
-     * <p>执行流程：步骤一 -> 组装角色、资源、字段、动作与审计操作人后返回实体。</p>
-     *
-     * @param roleId       目标角色主键
-     * @param resourceCode 资源标识
-     * @param fieldCode    字段标识
-     * @param action       字段动作枚举
-     * @param operatorId   当前操作人主键
-     * @return 持久化实体模板
-     */
-    private RoleFieldPermissionEntity buildActionTemplate(Long roleId,
-                                                          String resourceCode,
-                                                          String fieldCode,
-                                                          FieldActionEnum action,
-                                                          Long operatorId) {
-        return RoleFieldPermissionEntity.builder()
-                .roleId(roleId)
-                .resourceCode(resourceCode)
-                .fieldCode(fieldCode)
-                .actionType(action.getValue())
-                .deleted(DeletedEnum.NOT_DELETED.getValue())
-                .createBy(operatorId)
-                .updateBy(operatorId)
-                .build();
-    }
-
-    /**
-     * 执行单个字段动作的新增、同主键恢复或带原状态逻辑撤销，并核对受影响行数等于 1。
-     *
-     * <p>执行流程：步骤一 -> 授予分支：存在历史撤销行时复用原主键 restore，否则插入新行 ->
-     * 步骤二 -> 撤销分支：核实有效行存在并按主键与角色条件更新置为已撤销 ->
-     * 步骤三 -> 任一步影响行数不为 1 时抛出冲突异常触发整体回滚。</p>
-     *
-     * @param existing 锁读得到的既有记录（可能为 null 或已撤销行）
-     * @param target   承载目标定位与审计字段的实体模板
-     * @param grant    true 表示授予，false 表示撤销
-     */
-    private void applySingleAction(RoleFieldPermissionEntity existing,
-                                   RoleFieldPermissionEntity target,
-                                   boolean grant) {
-        if (grant) {
-            if (existing != null) {
-                // 已存在撤销历史行时按原主键、所属角色及 deleted=1 条件恢复，复用原主键
-                RoleFieldPermissionEntity restoreRow = RoleFieldPermissionEntity.builder()
-                        .id(existing.getId())
-                        .roleId(target.getRoleId())
-                        .updateBy(target.getUpdateBy())
-                        .updateTime(target.getUpdateTime())
-                        .build();
-                int restored = super.baseMapper.restore(restoreRow);
-                if (restored != 1) {
-                    BusinessException exception = new BusinessException(
-                            UserErrorCode.AUTHORIZATION_CONFLICT, "角色字段权限状态已变化，请刷新后重试");
-                    log.error("角色字段权限 - 恢复历史授权行受影响行数异常, rowId: {}", existing.getId(), exception);
-                    throw exception;
+    private void applyFieldChanges(Long roleId, List<RoleFieldPermissionUpdateDTO.FieldChange> changes,
+                                   Map<String, RoleFieldPermissionEntity> rowByActionKey,
+                                   Long operatorId, LocalDateTime now) {
+        // 仅首次授予的动作需要分配新主键。
+        List<RoleFieldPermissionEntity> inserts = new ArrayList<>();
+        // 重新授权时复用已撤销行，保留原始创建信息。
+        List<Long> restoreIds = new ArrayList<>();
+        // 仅撤销锁后确认仍然有效的授权。
+        List<Long> revokeIds = new ArrayList<>();
+        for (RoleFieldPermissionUpdateDTO.FieldChange change : changes) {
+            // 查看与修改各占一行，只收集发生变化的动作，以动作行数控制每批大小。
+            for (FieldActionEnum action : FieldActionEnum.values()) {
+                // 各动作分别比对，避免只修改编辑权时重写查看权。
+                boolean before = action == FieldActionEnum.VIEW
+                        ? change.getBefore().getCanView() : change.getBefore().getCanEdit();
+                // 目标值决定历史行是恢复还是撤销。
+                boolean after = action == FieldActionEnum.VIEW
+                        ? change.getAfter().getCanView() : change.getAfter().getCanEdit();
+                if (before == after) {
+                    continue;
                 }
-                return;
+                // 锁后已核对原值，撤销必有有效行，重新授予沿用历史行主键。
+                RoleFieldPermissionEntity existing = rowByActionKey.get(
+                        buildActionKey(change.getResourceCode(), change.getFieldCode(), action.getValue()));
+                if (!after) {
+                    // 仅更新已核对的原行，不能撤销同字段的其他动作。
+                    revokeIds.add(existing.getId());
+                } else if (existing != null) {
+                    // 复用原主键，避免新增行与历史授权唯一键冲突。
+                    restoreIds.add(existing.getId());
+                } else {
+                    // 首次授权由全局雪花策略分配主键，各批次共用本次操作的审计信息。
+                    inserts.add(RoleFieldPermissionEntity.builder()
+                            .roleId(roleId)
+                            .resourceCode(change.getResourceCode())
+                            .fieldCode(change.getFieldCode())
+                            .actionType(action.getValue())
+                            .deleted(DeletedEnum.NOT_DELETED.getValue())
+                            .createBy(operatorId).createTime(now)
+                            .updateBy(operatorId).updateTime(now)
+                            .build());
+                }
             }
-            // 无历史记录时插入全新有效字段动作行，主键由全局雪花策略分配
-            int inserted = super.baseMapper.insert(target);
-            if (inserted != 1) {
+        }
+        // 新增使用多行 VALUES；恢复和撤销分别限定角色、主键及原状态。
+        writeBatches(roleId, inserts, super.baseMapper::batchInsertFields);
+        writeBatches(roleId, restoreIds, ids -> super.baseMapper.batchUpdateFieldStatus(
+                roleId, ids, DeletedEnum.NOT_DELETED.getValue(), operatorId, now));
+        writeBatches(roleId, revokeIds, ids -> super.baseMapper.batchUpdateFieldStatus(
+                roleId, ids, DeletedEnum.DELETED.getValue(), operatorId, now));
+    }
+
+    /**
+     * 分批执行同类授权变更，每批严格核对写入行数。
+     *
+     * <p>执行流程：步骤一 -> 截取本批动作行并写入 -> 步骤二 -> 影响行数不符时抛出冲突，回滚全部批次。</p>
+     *
+     * @param roleId 目标角色主键
+     * @param rows 待写入的授权实体或主键
+     * @param writer 执行单批写入并返回实际影响行数
+     * @param <T> 授权实体或主键类型
+     */
+    private <T> void writeBatches(Long roleId, List<T> rows, ToIntFunction<List<T>> writer) {
+        // 所有批次共用角色锁和外层事务。
+        for (int start = 0; start < rows.size(); start += FIELD_BATCH_SIZE) {
+            // 最后一批只取剩余行，空集合不执行 SQL。
+            List<T> batch = rows.subList(start, Math.min(start + FIELD_BATCH_SIZE, rows.size()));
+            // 使用实际影响行数检测写入不完整的批次。
+            int affected = writer.applyAsInt(batch);
+            if (affected != batch.size()) {
+                // 抛出授权冲突使前面已经执行的批次一并回滚。
                 BusinessException exception = new BusinessException(
-                        UserErrorCode.AUTHORIZATION_CONFLICT, "角色字段权限写入失败，请重试");
-                log.error("角色字段权限 - 新增授权行受影响行数异常, roleId: {}", target.getRoleId(), exception);
+                        UserErrorCode.AUTHORIZATION_CONFLICT, "角色字段权限状态已变化，请刷新后重试");
+                // 只记录目标角色和行数，避免将授权明细写入错误日志。
+                log.error("角色字段权限 - 批量写入行数异常, roleId: {}, expected: {}, affected: {}",
+                        roleId, batch.size(), affected, exception);
                 throw exception;
             }
-            return;
-        }
-        // 目标为撤销时必须存在当前有效行，并带主键、角色与未删除前提执行条件更新
-        if (existing == null || !DeletedEnum.NOT_DELETED.getValue().equals(existing.getDeleted())) {
-            BusinessException exception = new BusinessException(
-                    UserErrorCode.AUTHORIZATION_CONFLICT, "角色字段权限状态已变化，请刷新后重试");
-            log.error("角色字段权限 - 待撤销有效行缺失, roleId: {}", target.getRoleId(), exception);
-            throw exception;
-        }
-        LambdaUpdateWrapper<RoleFieldPermissionEntity> revokeWrapper = Wrappers.lambdaUpdate(RoleFieldPermissionEntity.class)
-                .set(RoleFieldPermissionEntity::getDeleted, DeletedEnum.DELETED.getValue())
-                .set(RoleFieldPermissionEntity::getUpdateBy, target.getUpdateBy())
-                .set(RoleFieldPermissionEntity::getUpdateTime, target.getUpdateTime())
-                .eq(RoleFieldPermissionEntity::getId, existing.getId())
-                .eq(RoleFieldPermissionEntity::getRoleId, target.getRoleId());
-        // 核对条件更新精确命中 1 行，确保并发冲突时整批回滚
-        int revoked = super.baseMapper.update(null, revokeWrapper);
-        if (revoked != 1) {
-            BusinessException exception = new BusinessException(
-                    UserErrorCode.AUTHORIZATION_CONFLICT, "角色字段权限撤销冲突，请刷新后重试");
-            log.error("角色字段权限 - 撤销授权行受影响行数异常, rowId: {}", existing.getId(), exception);
-            throw exception;
         }
     }
 

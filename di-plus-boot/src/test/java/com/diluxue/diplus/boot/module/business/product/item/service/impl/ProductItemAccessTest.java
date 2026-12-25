@@ -81,7 +81,7 @@ class ProductItemAccessTest {
     private final FieldAccess fields = mock(FieldAccess.class);
     /** 触发真实的套装归属和启用验证。 */
     private final ProductItemServiceImpl service = new ProductItemServiceImpl(null, null, null, null, null,
-            skuDao, null, null, null, null, null, fields, resolver, null);
+            skuDao, null, null, null, null, null, fields, resolver, null, null);
     /** 测试操作的目标款号。 */
     private final ProductItemEntity item = new ProductItemEntity();
     /** 模拟父子关系在当前部门范围内存在。 */

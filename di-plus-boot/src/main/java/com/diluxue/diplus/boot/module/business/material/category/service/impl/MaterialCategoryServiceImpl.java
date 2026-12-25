@@ -23,6 +23,7 @@ import com.diluxue.diplus.boot.module.business.material.category.domain.dto.quer
 import com.diluxue.diplus.boot.module.business.material.category.domain.entity.MaterialCategoryEntity;
 import com.diluxue.diplus.boot.module.business.material.category.domain.vo.MaterialCategoryVO;
 import com.diluxue.diplus.boot.module.business.material.category.service.MaterialCategoryService;
+import com.diluxue.diplus.boot.module.business.material.control.dao.MaterialOverageControlDao;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
@@ -51,6 +52,7 @@ public class MaterialCategoryServiceImpl extends ServiceImpl<MaterialCategoryDao
     private final FieldAccess fields;
     private final DictDataDao dictionaries;
     private final BizNoUtil numbers;
+    private final MaterialOverageControlDao materialOverageControlDao;
     /**
      * 分页查询物料分类。
      *
@@ -318,6 +320,9 @@ public class MaterialCategoryServiceImpl extends ServiceImpl<MaterialCategoryDao
     /** 执行流程：检查下级、规则及档案 -> 存在引用时拒绝破坏关联。 */
     private void requireUnused(MaterialCategoryEntity row) {
         check(!super.baseMapper.referenced(row.getId()), "该分类仍有下级或物料引用");
+        // 锁内反向拦截：存在未删除的物料超数控制规则引用时禁止删除或停用物料分类
+        check(!materialOverageControlDao.existsByCategoryId(row.getId()),
+                "该物料分类已被物料超数控制规则引用，请先解除引用后再操作");
     }
     /**
      * 统一记录并构造业务拒绝。

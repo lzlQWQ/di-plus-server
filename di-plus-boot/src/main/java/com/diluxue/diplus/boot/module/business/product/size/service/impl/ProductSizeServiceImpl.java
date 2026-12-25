@@ -25,6 +25,8 @@ import com.diluxue.diplus.boot.module.business.product.size.domain.entity.Produc
 import com.diluxue.diplus.boot.module.business.product.size.domain.vo.ProductSizeVO;
 import com.diluxue.diplus.boot.module.business.product.size.service.ProductSizeService;
 import com.diluxue.diplus.boot.module.business.product.sizegroup.dao.ProductSizeGroupDao;
+import com.diluxue.diplus.boot.module.business.product.sizepart.dao.ProductSizePartCategoryDao;
+import com.diluxue.diplus.boot.module.business.product.sizepart.dao.ProductSizePartValueDao;
 import com.diluxue.diplus.boot.module.business.product.sizegroup.domain.entity.ProductSizeGroupEntity;
 import com.diluxue.diplus.boot.module.business.product.sizegroup.service.ProductSizeGroupService;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
@@ -62,6 +64,8 @@ public class ProductSizeServiceImpl extends ServiceImpl<ProductSizeDao, ProductS
     private final ProductSizeGroupService parents;
     private final ProductSizeGroupDao parentDao;
     private final BizNoUtil numbers;
+    private final ProductSizePartCategoryDao productSizePartCategoryDao;
+    private final ProductSizePartValueDao productSizePartValueDao;
 
     /**
      * 分页查询尺码档案。
@@ -428,6 +432,11 @@ public class ProductSizeServiceImpl extends ServiceImpl<ProductSizeDao, ProductS
             // 禁止利用越界的来源或目标绕开独立的关联范围。
             checkParent(current.getGroupId());
             checkParent(next.getGroupId());
+            // 已被尺寸部位分类基准尺码或尺寸明细引用的尺码禁止跨组移动，避免矩阵尺码与尺码组错位。
+            if (productSizePartCategoryDao.existsByBaseSizeId(current.getId())
+                    || productSizePartValueDao.existsBySizeId(current.getId())) {
+                throw failure(UserErrorCode.PARAM_ERROR, "尺码已被尺寸部位档案引用，无法跨尺码组移动", current.getId());
+            }
         }
         // 移入前预先检查目标组有效行和历史保留键。并发冲突最终仍由唯一索引兜底。
         if ((!Objects.equals(current.getGroupId(), next.getGroupId()) || !Objects.equals(current.getCode(), next.getCode()))
@@ -509,8 +518,10 @@ public class ProductSizeServiceImpl extends ServiceImpl<ProductSizeDao, ProductS
         // 锁定档案使新增引用和删除串行执行。
         ResolvedDataScope scope = resolver.resolve(DataScopeTypeEnum.PRODUCT_SIZE);
         ProductSizeEntity row = lock(input.getId(), input.getVersion(), scope);
-        // 完整性约束覆盖范围外的引用，但不返回引用数据。
-        if (super.baseMapper.hasReferences(row.getId())) {
+        // 完整性约束覆盖范围外的引用，但不返回引用数据；同步锁检尺寸部位基准尺码与尺寸明细引用。
+        if (super.baseMapper.hasReferences(row.getId())
+                || productSizePartCategoryDao.existsByBaseSizeId(row.getId())
+                || productSizePartValueDao.existsBySizeId(row.getId())) {
             throw failure(UserErrorCode.PARAM_ERROR, "档案已被引用，无法删除", row.getId());
         }
         // 逻辑删除保留原业务唯一键。

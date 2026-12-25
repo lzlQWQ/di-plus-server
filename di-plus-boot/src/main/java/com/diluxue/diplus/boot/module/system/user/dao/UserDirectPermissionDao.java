@@ -5,6 +5,7 @@ import com.diluxue.diplus.boot.module.system.user.domain.entity.UserDirectPermis
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 
+import java.time.LocalDateTime;
 import java.util.Collection;
 import java.util.List;
 import java.util.Set;
@@ -37,6 +38,28 @@ public interface UserDirectPermissionDao extends BaseMapper<UserDirectPermission
      * @return 实际受影响行数；返回 {@code 1} 表示恢复成功，返回 {@code 0} 表示原记录不存在、归属不符或非已撤销状态
      */
     int restore(UserDirectPermissionEntity row);
+
+    /**
+     * 一次插入一批首次授予的个人字段动作，主键由全局策略生成，唯一键冲突由事务回滚。
+     *
+     * @param entityList 非空的新增字段动作集合
+     * @return 实际新增行数，与提交行数不符时由调用方终止保存
+     */
+    int batchInsertFields(@Param("entityList") List<UserDirectPermissionEntity> entityList);
+
+    /**
+     * 按员工、原状态和锁读主键批量恢复或撤销个人字段动作，不修改菜单和数据范围。
+     *
+     * @param userId 所属员工主键
+     * @param ids 非空的字段动作主键集合
+     * @param deleted 目标删除状态，只允许从相反状态转入
+     * @param updateBy 本次授权操作人
+     * @param updateTime 同一次授权的统一操作时间
+     * @return 实际变更行数，与提交行数不符时由调用方终止保存
+     */
+    int batchUpdateFieldStatus(@Param("userId") Long userId, @Param("ids") List<Long> ids,
+                               @Param("deleted") Integer deleted, @Param("updateBy") Long updateBy,
+                               @Param("updateTime") LocalDateTime updateTime);
 
     /**
      * 收集直接获授指定菜单集合的有效用户主键，用于菜单变更或删除时确定需重新登录的账号名单。

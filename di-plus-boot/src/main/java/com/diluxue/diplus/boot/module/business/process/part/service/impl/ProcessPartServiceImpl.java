@@ -48,6 +48,7 @@ import com.diluxue.diplus.boot.module.business.process.part.domain.vo.ProcessPar
 import com.diluxue.diplus.boot.module.business.process.part.domain.vo.ProcessPartLogVO;
 import com.diluxue.diplus.boot.module.business.process.part.domain.vo.ProcessPartVO;
 import com.diluxue.diplus.boot.module.business.process.part.service.ProcessPartService;
+import com.diluxue.diplus.boot.module.business.product.route.dao.ProductItemRouteDao;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -111,12 +112,16 @@ public class ProcessPartServiceImpl extends ServiceImpl<ProcessPartDao, ProcessP
     private static final String TEXT_YES = "是";
     private static final String TEXT_NO = "否";
 
+    /** 删前工艺路线引用冲突提示最多附带的款号数量。 */
+    private static final int MAX_CONFLICT_ITEM_CODES = 5;
+
     private final FieldAccess fieldAccess;
     private final BizNoUtil bizNoUtil;
     private final UserService userService;
     private final ProcessOperationDao processOperationDao;
     private final DataChangeLogDao dataChangeLogDao;
     private final AuditEventPublisher auditEventPublisher;
+    private final ProductItemRouteDao productItemRouteDao;
 
     /**
      * 按部位类型查询无虚拟根多级树表（带筛选条件时仅基于有查看权的字段匹配并保留命中分支祖先链）。
@@ -575,6 +580,15 @@ public class ProcessPartServiceImpl extends ServiceImpl<ProcessPartDao, ProcessP
                 throw businessError(UserErrorCode.PARAM_ERROR, "该部位已被工序档案关联，无法删除",
                         "删除部位档案", String.valueOf(id));
             }
+        }
+        // 反向引用锁检：存在未删除款工艺路线引用待删工序部位时整批拒绝并提示关联款号
+        List<String> refRouteItemCodes = productItemRouteDao.selectReferencingItemCodesByPartIds(
+                sortedIds, MAX_CONFLICT_ITEM_CODES);
+        if (refRouteItemCodes != null && !refRouteItemCodes.isEmpty()) {
+            String itemSummary = String.join("、", refRouteItemCodes);
+            throw businessError(UserErrorCode.PARAM_ERROR,
+                    "该部位已被款号【" + itemSummary + "】的工艺路线引用，无法删除",
+                    "删除部位档案", itemSummary);
         }
 
         RequestUtil.verifyCurrentSession();

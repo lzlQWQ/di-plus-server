@@ -119,6 +119,10 @@ public class FileServiceImpl extends ServiceImpl<FileDao, FileEntity> implements
         }
 
         FileUploadVO uploadVO = response.getData();
+        // 受保护目录上传响应严禁返回直读静态或签名 URL，确保统一经业务受控流式接口访问
+        if (FileFolderTypeEnum.isProtectedKey(uploadVO.getFileKey())) {
+            uploadVO.setFileUrl(null);
+        }
         FileEntity fileEntity = new FileEntity();
         fileEntity.setFolderType(folderTypeEnum.getValue());
         fileEntity.setBusinessId(businessId);
@@ -168,6 +172,11 @@ public class FileServiceImpl extends ServiceImpl<FileDao, FileEntity> implements
                 .stream().collect(Collectors.toMap(FileVO::getFileKey, Function.identity()));
 
         for (FileVO fileVO : fileMap.values()) {
+            // 受保护目录文件不签发直读 URL，仅返回文件元数据供业务模块拼接受控流地址
+            if (FileFolderTypeEnum.isProtectedKey(fileVO.getFileKey())) {
+                fileVO.setFileUrl(null);
+                continue;
+            }
             ResponseDTO<String> fileUrlResponse = storage().getFileUrl(fileVO.getFileKey());
             if (fileUrlResponse.getOk()) {
                 fileVO.setFileUrl(fileUrlResponse.getData());
@@ -226,16 +235,21 @@ public class FileServiceImpl extends ServiceImpl<FileDao, FileEntity> implements
                 // 将长整型文件大小转换为整型写入展示对象
                 fileVO.setFileSize(entityFileSize.intValue());
             }
-            // 读取文件存储键，用于向存储服务换取可访问的签名地址
+            // 读取文件存储键，受保护目录文件不签发直读 URL，普通文件向存储服务换取访问地址
             String currentFileKey = fileVO.getFileKey();
-            // 获取存储服务实例并查询当前文件的访问地址
-            ResponseDTO<String> fileUrlResponse = storage().getFileUrl(currentFileKey);
-            // 判断签名地址是否获取成功，仅在成功时写入展示对象
-            if (Boolean.TRUE.equals(fileUrlResponse.getOk())) {
-                // 提取存储服务返回的文件访问地址
-                String signedUrl = fileUrlResponse.getData();
-                // 将签名后的文件访问地址写入展示对象
-                fileVO.setFileUrl(signedUrl);
+            if (FileFolderTypeEnum.isProtectedKey(currentFileKey)) {
+                // 受保护文件强制清空访问地址，避免经批量元数据查询泄漏直链
+                fileVO.setFileUrl(null);
+            } else {
+                // 获取存储服务实例并查询当前文件的访问地址
+                ResponseDTO<String> fileUrlResponse = storage().getFileUrl(currentFileKey);
+                // 判断签名地址是否获取成功，仅在成功时写入展示对象
+                if (Boolean.TRUE.equals(fileUrlResponse.getOk())) {
+                    // 提取存储服务返回的文件访问地址
+                    String signedUrl = fileUrlResponse.getData();
+                    // 将签名后的文件访问地址写入展示对象
+                    fileVO.setFileUrl(signedUrl);
+                }
             }
             // 读取当前展示对象的文件主键作为映射键
             Long currentFileId = fileVO.getId();
@@ -279,38 +293,46 @@ public class FileServiceImpl extends ServiceImpl<FileDao, FileEntity> implements
             return ResponseDTO.error(UserErrorCode.PARAM_ERROR);
         }
 
-        // 保存当前步骤的中间结果，供后续分页转换或响应封装使用
+        // 拆分逗号拼接的多对象键并先全量拦截受保护键，避免部分普通键提前触发签名
         List<String> fileKeyArray = StrUtil.split(fileKeys, StringConst.SEPARATOR);
-        // 保存当前步骤的中间结果，供后续分页转换或响应封装使用
+        for (String rawFileKey : fileKeyArray) {
+            // 去除可能夹带的首尾空白后再判定受保护目录，防止借逗号拼接绕过鉴权
+            String trimmedKey = rawFileKey == null ? "" : rawFileKey.trim();
+            if (FileFolderTypeEnum.isProtectedKey(trimmedKey)) {
+                return ResponseDTO.userErrorParam("请从对应业务入口读取受保护附件");
+            }
+        }
+        // 保存逐个合法对象键对应的访问地址列表
         List<String> fileUrlList = Lists.newArrayListWithCapacity(fileKeyArray.size());
-        for (String fileKey : fileKeyArray) {
-            // 方案专用键不进入普通签名入口。
-            if (FileFolderTypeEnum.isProtectedKey(fileKey)) return ResponseDTO.userErrorParam("请从对应业务入口读取附件");
-        // 保存当前步骤的中间结果，供后续分页转换或响应封装使用
+        for (String rawFileKey : fileKeyArray) {
+            // 去除多余空白后向存储适配器查询访问地址
+            String fileKey = rawFileKey == null ? "" : rawFileKey.trim();
             ResponseDTO<String> fileUrlResponse = storage().getFileUrl(fileKey);
             if (fileUrlResponse.getOk()) {
-        // 调用协作组件执行当前步骤，保证数据访问链路与公开方法命名一致
+                // 仅收集成功换取到的访问地址
                 fileUrlList.add(fileUrlResponse.getData());
             }
         }
-        // 调用协作组件完成当前资源处理，并将结果返回给调用方
+        // 按逗号重新拼接多文件访问地址返回调用方
         return ResponseDTO.ok(StringUtil.join(StringConst.SEPARATOR, fileUrlList));
     }
 
 
     /**
-     * 根据文件服务类型 和 FileKey 下载文件
-     */
-    /**
-     * download 方法按资源条件执行数据访问。
+     * 根据文件服务类型和 fileKey 下载文件（拒绝受保护目录文件经通用入口下载）。
      *
-     * 执行流程：步骤一 -> 接收并校验业务参数 -> 步骤二 -> 调用数据访问或领域组件完成资源处理 -> 步骤三 -> 返回处理结果。
+     * <p>执行流程：步骤一 -> 检查对象键是否命中受保护目录，命中则直接拒绝 ->
+     * 步骤二 -> 查询文件记录校验存在性 -> 步骤三 -> 委托存储适配器读取字节并回填原文件名返回。</p>
      *
-     * @param fileKey 业务请求参数
-     * @param userAgent 业务请求参数
-     * @return 资源处理结果
+     * @param fileKey 文件存储对象键
+     * @param userAgent 请求客户端 User-Agent
+     * @return 文件下载响应
      */
     public ResponseDTO<FileDownloadVO> download(String fileKey, String userAgent) {
+        // 受保护目录文件禁止经通用下载入口读取，防止绕过业务数据范围与字段权限
+        if (FileFolderTypeEnum.isProtectedKey(fileKey)) {
+            return ResponseDTO.userErrorParam("请从对应业务入口读取受保护附件");
+        }
         // 保存当前步骤的中间结果，供后续分页转换或响应封装使用
         FileVO fileVO = super.baseMapper.getByFileKey(fileKey);
         if (fileVO == null) {

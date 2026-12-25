@@ -78,7 +78,21 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
     /** 部位档案审计。 */
     PROCESS_PART(DataChangeLogBusinessTypeEnum.PROCESS_PART_VALUE, "部位档案"),
     /** 外发工序审计。 */
-    PROCESS_OUTSOURCE(DataChangeLogBusinessTypeEnum.PROCESS_OUTSOURCE_VALUE, "外发工序");
+    PROCESS_OUTSOURCE(DataChangeLogBusinessTypeEnum.PROCESS_OUTSOURCE_VALUE, "外发工序"),
+    /** 套装部位档案审计。 */
+    PRODUCT_SUIT_PART(DataChangeLogBusinessTypeEnum.PRODUCT_SUIT_PART_VALUE, "套装部位档案"),
+    /** 工艺说明分类审计。 */
+    PRODUCT_CRAFT_CATEGORY(DataChangeLogBusinessTypeEnum.PRODUCT_CRAFT_CATEGORY_VALUE, "工艺说明分类"),
+    /** 工艺说明审计。 */
+    PRODUCT_CRAFT(DataChangeLogBusinessTypeEnum.PRODUCT_CRAFT_VALUE, "工艺说明"),
+    /** 尺寸部位分类审计。 */
+    PRODUCT_SIZE_PART_CATEGORY(DataChangeLogBusinessTypeEnum.PRODUCT_SIZE_PART_CATEGORY_VALUE, "尺寸部位分类"),
+    /** 尺寸部位档案审计。 */
+    PRODUCT_SIZE_PART(DataChangeLogBusinessTypeEnum.PRODUCT_SIZE_PART_VALUE, "尺寸部位档案"),
+    /** 款工艺路线审计。 */
+    PRODUCT_ITEM_ROUTE(DataChangeLogBusinessTypeEnum.PRODUCT_ITEM_ROUTE_VALUE, "款工艺路线"),
+    /** 物料超数控制审计。 */
+    MATERIAL_OVERAGE_CONTROL(DataChangeLogBusinessTypeEnum.MATERIAL_OVERAGE_CONTROL_VALUE, "物料超数控制");
 
     /**
      * 用户个人资料审计编译期编码。
@@ -112,9 +126,23 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
 
     /** 款号档案审计稳定编码。 */
     public static final int PRODUCT_ITEM_VALUE = 101;
+    /** 套装部位档案审计稳定编码。 */
+    public static final int PRODUCT_SUIT_PART_VALUE = 102;
+    /** 工艺说明分类审计稳定编码。 */
+    public static final int PRODUCT_CRAFT_CATEGORY_VALUE = 103;
+    /** 工艺说明审计稳定编码。 */
+    public static final int PRODUCT_CRAFT_VALUE = 104;
+    /** 尺寸部位分类审计稳定编码。 */
+    public static final int PRODUCT_SIZE_PART_CATEGORY_VALUE = 105;
+    /** 尺寸部位档案审计稳定编码。 */
+    public static final int PRODUCT_SIZE_PART_VALUE = 106;
+    /** 款工艺路线审计稳定编码。 */
+    public static final int PRODUCT_ITEM_ROUTE_VALUE = 107;
 
     /** 面辅料档案审计稳定编码。 */
     public static final int MATERIAL_ITEM_VALUE = 201;
+    /** 物料超数控制审计稳定编码。 */
+    public static final int MATERIAL_OVERAGE_CONTROL_VALUE = 202;
 
     /** 币种档案审计稳定编码。 */
     public static final int BASIC_CURRENCY_VALUE = 301;

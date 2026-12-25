@@ -59,6 +59,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.function.ToIntFunction;
 
 /**
  * 用户个人直接授权领域服务实现，负责管理范围内员工个人授权查询、实时有效权限预览及按项并发安全保存。
@@ -75,6 +76,9 @@ public class UserDirectPermissionServiceImpl extends ServiceImpl<UserDirectPermi
      * 有效业务主键的最小正整数边界。
      */
     private static final long MIN_VALID_ID = 1L;
+
+    /** 单条 SQL 最多写入的个人字段动作行数，查看与修改分别计数。 */
+    private static final int FIELD_BATCH_SIZE = 500;
 
     /**
      * 审计差异明细中标识个人直接授权来源的固定编码。
@@ -191,7 +195,7 @@ public class UserDirectPermissionServiceImpl extends ServiceImpl<UserDirectPermi
      * 步骤二 -> 解析操作者 USER 范围并核实操作者真实身份 ->
      * 步骤三 -> 按 ID 升序先锁拟授予菜单，再用 UserDao.lockTarget 锁定范围内目标员工，再锁读含已撤销行的全部个人授权 ->
      * 步骤四 -> 逐项比对个人原值与拟新授菜单有效性，原值过期即抛 30038 整批拒绝 ->
-     * 步骤五 -> 全无实际差异时直接重算返回；有差异时复核会话后逐项执行新增、恢复、条件更新或撤销并校验影响行数 ->
+     * 步骤五 -> 全无实际差异时直接重算返回；有差异时复核会话后分批写入字段动作，逐项保存菜单与范围，并校验影响行数 ->
      * 步骤六 -> 登记审计差异，仓库变更提交后注销目标员工，其他变更刷新权限，从数据库重算个人与有效两组集合返回（不回传目录）。</p>
      *
      * @param body 目标员工主键与个人授权按项变更列表
@@ -258,7 +262,9 @@ public class UserDirectPermissionServiceImpl extends ServiceImpl<UserDirectPermi
         // 获取当前请求审计状态以记录锁后实际变更差异
         AuditRequestState auditState = currentAuditState();
 
-        // 按实际差异逐项执行新增、同主键恢复、带原状态更新或逻辑撤销，每步校验影响行数
+        // 字段动作在同一员工锁内分批落库，任一批次冲突均中止整个混合保存。
+        applyFieldChanges(userId, effectiveChanges, fieldActionRows, operatorId, now);
+        // 菜单和范围仍按原规则逐项写入，三类授权按原请求顺序登记审计差异。
         for (UserDirectPermissionUpdateDTO.ChangeItem change : effectiveChanges) {
             if (change.getKind() == UserDirectPermissionUpdateDTO.ChangeKind.MENU) {
                 applyMenuChange(userId, change, menuRows.get(change.getMenuId()), operatorId, now);
@@ -287,7 +293,6 @@ public class UserDirectPermissionServiceImpl extends ServiceImpl<UserDirectPermi
                             toAuditScopeMap(beforeScope), toAuditScopeMap(afterScope));
                 }
             } else if (change.getKind() == UserDirectPermissionUpdateDTO.ChangeKind.FIELD) {
-                applyFieldChange(userId, change, fieldActionRows, operatorId, now);
                 if (auditState != null) {
                     auditState.recordGrantChange(
                             AUDIT_SOURCE_USER_DIRECT,
@@ -794,105 +799,91 @@ public class UserDirectPermissionServiceImpl extends ServiceImpl<UserDirectPermi
     }
 
     /**
-     * 持久化单条字段类个人授权差异（分别处理查看与修改两个动作）。
+     * 按动作批量保存个人字段授权，历史行只切换有效状态并保留原主键。
      *
-     * <p>执行流程：步骤一 -> 对有差异的 VIEW 与 EDIT 动作分别构造实体模板并委托 applySingleFieldAction 持久化。</p>
+     * <p>执行流程：步骤一 -> 跳过菜单、范围及未变化的字段动作 ->
+     * 步骤二 -> 首次授予构造新增行，历史行按目标状态收集恢复或撤销主键 ->
+     * 步骤三 -> 依次写入各批次，影响行数不符即抛出冲突，交由外层事务整体回滚。</p>
      *
-     * @param userId          目标员工主键
-     * @param change          字段变更项
-     * @param fieldActionRows 个人字段动作行索引
-     * @param operatorId      当前操作人主键
-     * @param now             当前业务时间
+     * @param userId 目标员工主键
+     * @param changes 已通过原值核对的实际变更项
+     * @param fieldActionRows 该员工锁读的字段动作行索引，包含已撤销行
+     * @param operatorId 当前操作人主键
+     * @param now 本次授权的统一操作时间
      */
-    private void applyFieldChange(Long userId,
-                                  UserDirectPermissionUpdateDTO.ChangeItem change,
-                                  Map<String, UserDirectPermissionEntity> fieldActionRows,
-                                  Long operatorId,
-                                  LocalDateTime now) {
-        boolean beforeView = Boolean.TRUE.equals(change.getBeforeField().getCanView());
-        boolean afterView = Boolean.TRUE.equals(change.getAfterField().getCanView());
-        if (beforeView != afterView) {
-            UserDirectPermissionEntity viewExisting = fieldActionRows.get(
-                    buildFieldActionKey(change.getResourceCode(), change.getFieldCode(), FieldActionEnum.VIEW.getValue()));
-            UserDirectPermissionEntity viewTemplate = buildFieldTemplate(
-                    userId, change.getResourceCode(), change.getFieldCode(), FieldActionEnum.VIEW, operatorId);
-            viewTemplate.setCreateTime(now);
-            viewTemplate.setUpdateTime(now);
-            applySingleFieldAction(viewExisting, viewTemplate, afterView);
-        }
-        boolean beforeEdit = Boolean.TRUE.equals(change.getBeforeField().getCanEdit());
-        boolean afterEdit = Boolean.TRUE.equals(change.getAfterField().getCanEdit());
-        if (beforeEdit != afterEdit) {
-            UserDirectPermissionEntity editExisting = fieldActionRows.get(
-                    buildFieldActionKey(change.getResourceCode(), change.getFieldCode(), FieldActionEnum.EDIT.getValue()));
-            UserDirectPermissionEntity editTemplate = buildFieldTemplate(
-                    userId, change.getResourceCode(), change.getFieldCode(), FieldActionEnum.EDIT, operatorId);
-            editTemplate.setCreateTime(now);
-            editTemplate.setUpdateTime(now);
-            applySingleFieldAction(editExisting, editTemplate, afterEdit);
-        }
-    }
-
-    /**
-     * 构造个人字段动作持久化实体模板。
-     *
-     * <p>执行流程：步骤一 -> 填充用户、资源、字段、动作及审计操作人后返回实体。</p>
-     *
-     * @param userId       目标员工主键
-     * @param resourceCode 资源标识
-     * @param fieldCode    字段标识
-     * @param action       字段动作枚举
-     * @param operatorId   当前操作人主键
-     * @return 个人字段动作实体模板
-     */
-    private UserDirectPermissionEntity buildFieldTemplate(Long userId,
-                                                          String resourceCode,
-                                                          String fieldCode,
-                                                          FieldActionEnum action,
-                                                          Long operatorId) {
-        return UserDirectPermissionEntity.builder()
-                .userId(userId)
-                .resourceCode(resourceCode)
-                .fieldCode(fieldCode)
-                .actionType(action.getValue())
-                .deleted(DeletedEnum.NOT_DELETED.getValue())
-                .createBy(operatorId)
-                .updateBy(operatorId)
-                .build();
-    }
-
-    /**
-     * 执行单个个人字段动作（查看或修改）的新增、同主键恢复或条件撤销并核对影响行数。
-     *
-     * <p>执行流程：步骤一 -> 授予分支：存在已撤销历史行则按原主键 restore，否则插入新行 ->
-     * 步骤二 -> 撤销分支：带主键与用户条件撤销有效行并核对行数。</p>
-     *
-     * @param existing 锁读得到的既有记录（可为空或已撤销）
-     * @param template 承载目标定位与审计字段的实体模板
-     * @param grant    true 表示授予，false 表示撤销
-     */
-    private void applySingleFieldAction(UserDirectPermissionEntity existing,
-                                        UserDirectPermissionEntity template,
-                                        boolean grant) {
-        Long userId = template.getUserId();
-        if (grant) {
-            if (existing != null) {
-                UserDirectPermissionEntity restoreRow = UserDirectPermissionEntity.builder()
-                        .id(existing.getId())
-                        .userId(userId)
-                        .updateBy(template.getUpdateBy())
-                        .updateTime(template.getUpdateTime())
-                        .build();
-                requireSingleRowAffected(super.baseMapper.restore(restoreRow), userId, "恢复个人字段授权失败");
-                return;
+    private void applyFieldChanges(Long userId, List<UserDirectPermissionUpdateDTO.ChangeItem> changes,
+                                   Map<String, UserDirectPermissionEntity> fieldActionRows,
+                                   Long operatorId, LocalDateTime now) {
+        // 仅首次授予的动作需要生成新主键。
+        List<UserDirectPermissionEntity> inserts = new ArrayList<>();
+        // 已撤销的历史行必须保留创建信息和原主键。
+        List<Long> restoreIds = new ArrayList<>();
+        // 仅撤销本次明确取消的有效动作。
+        List<Long> revokeIds = new ArrayList<>();
+        for (UserDirectPermissionUpdateDTO.ChangeItem change : changes) {
+            // 菜单和数据范围由各自的保存逻辑处理。
+            if (change.getKind() != UserDirectPermissionUpdateDTO.ChangeKind.FIELD) {
+                continue;
             }
-            requireSingleRowAffected(super.baseMapper.insert(template), userId, "新增个人字段授权失败");
-            return;
+            // 同一个字段的查看和修改可能分别需要恢复与新增。
+            for (FieldActionEnum action : FieldActionEnum.values()) {
+                // 从已核对的原值与目标值中提取当前动作，跳过保留不变的授权。
+                boolean before = action == FieldActionEnum.VIEW
+                        ? change.getBeforeField().getCanView() : change.getBeforeField().getCanEdit();
+                // 目标值决定历史行是恢复还是撤销。
+                boolean after = action == FieldActionEnum.VIEW
+                        ? change.getAfterField().getCanView() : change.getAfterField().getCanEdit();
+                if (before == after) {
+                    continue;
+                }
+                // 原值核对已保证撤销动作存在有效行；首次授予才可能没有历史记录。
+                UserDirectPermissionEntity existing = fieldActionRows.get(
+                        buildFieldActionKey(change.getResourceCode(), change.getFieldCode(), action.getValue()));
+                if (!after) {
+                    // 通过锁读主键精确撤销，避免影响同字段的其他动作。
+                    revokeIds.add(existing.getId());
+                } else if (existing != null) {
+                    // 恢复原行，防止与历史授权唯一键冲突。
+                    restoreIds.add(existing.getId());
+                } else {
+                    // 字段授权只填充动作维度及审计列，主键由全局雪花策略分配。
+                    inserts.add(UserDirectPermissionEntity.builder()
+                            .userId(userId).resourceCode(change.getResourceCode()).fieldCode(change.getFieldCode())
+                            .actionType(action.getValue()).deleted(DeletedEnum.NOT_DELETED.getValue())
+                            .createBy(operatorId).createTime(now).updateBy(operatorId).updateTime(now).build());
+                }
+            }
         }
-        if (existing == null || !DeletedEnum.NOT_DELETED.getValue().equals(existing.getDeleted())) {
-            throw conflictError(userId);
+
+        // 新增使用多行 VALUES；恢复和撤销分别限定员工、主键及原状态。
+        writeBatches(userId, inserts, super.baseMapper::batchInsertFields);
+        writeBatches(userId, restoreIds, ids -> super.baseMapper.batchUpdateFieldStatus(
+                userId, ids, DeletedEnum.NOT_DELETED.getValue(), operatorId, now));
+        writeBatches(userId, revokeIds, ids -> super.baseMapper.batchUpdateFieldStatus(
+                userId, ids, DeletedEnum.DELETED.getValue(), operatorId, now));
+    }
+
+    /**
+     * 分批保存同一员工的个人字段动作。
+     *
+     * <p>执行流程：步骤一 -> 按动作行拆批，空集合跳过 ->
+     * 步骤二 -> 核对各批写入行数，不符时抛出冲突，交由外层事务整批回滚。</p>
+     *
+     * @param userId 目标员工主键
+     * @param rows 待写入的授权实体或主键
+     * @param writer 执行单批写入并返回实际影响行数
+     * @param <T> 授权实体或主键类型
+     */
+    private <T> void writeBatches(Long userId, List<T> rows, ToIntFunction<List<T>> writer) {
+        // 只拆分 SQL，不拆分事务，空集合不执行写入。
+        for (int start = 0; start < rows.size(); start += FIELD_BATCH_SIZE) {
+            // 末批可能小于批次上限，按实际动作数核对受影响行数。
+            List<T> batch = rows.subList(start, Math.min(start + FIELD_BATCH_SIZE, rows.size()));
+            // 任一批写入不完整时，菜单、数据范围和字段变更一并回滚。
+            if (writer.applyAsInt(batch) != batch.size()) {
+                throw conflictError(userId);
+            }
         }
-        revokeDirectRow(existing.getId(), userId, template.getUpdateBy(), template.getUpdateTime());
     }
 
     /**

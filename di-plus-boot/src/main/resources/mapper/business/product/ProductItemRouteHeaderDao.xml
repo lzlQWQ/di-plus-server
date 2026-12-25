@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- 款工艺路线聚合审核头悲观锁与条件审核流转 SQL 映射 -->
+<mapper namespace="com.diluxue.diplus.boot.module.business.product.route.dao.ProductItemRouteHeaderDao">
+
+    <select id="selectHeaderForUpdate"
+            resultType="com.diluxue.diplus.boot.module.business.product.route.domain.entity.ProductItemRouteHeaderEntity">
+        SELECT
+            item_id, check_state, check_by, check_time, version,
+            create_by, create_time, update_by, update_time
+        FROM product_item_route_header
+        WHERE item_id = #{itemId}
+        FOR UPDATE
+    </select>
+
+    <update id="conditionalUpdateAudit">
+        UPDATE product_item_route_header
+        SET check_state = #{targetCheckState},
+            check_by = #{checkBy},
+            check_time = #{checkTime},
+            version = version + 1,
+            update_by = #{operatorId},
+            update_time = #{updateTime}
+        WHERE item_id = #{itemId}
+          AND check_state = #{expectedCheckState}
+          AND version = #{expectedVersion}
+    </update>
+
+    <update id="incrementVersionIfUnchecked">
+        UPDATE product_item_route_header
+        SET version = version + 1,
+            update_by = #{operatorId},
+            update_time = #{updateTime}
+        WHERE item_id = #{itemId}
+          AND check_state = 0
+          AND version = #{expectedVersion}
+    </update>
+</mapper>

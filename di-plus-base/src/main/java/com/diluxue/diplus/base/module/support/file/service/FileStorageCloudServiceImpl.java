@@ -210,8 +210,10 @@ public class FileStorageCloudServiceImpl implements IFileStorageService {
      */
     @Override
     public ResponseDTO<String> getFileUrl(String fileKey) {
-        // 健康方案永不签名外发，避免链接在权限变化后继续可用。
-        if (FileFolderTypeEnum.isProtectedKey(fileKey)) return ResponseDTO.userErrorParam("方案附件请从方案入口读取");
+        // 受保护私有目录永不经通用签名入口外发，避免链接在权限收回后仍可访问
+        if (FileFolderTypeEnum.isProtectedKey(fileKey)) {
+            return ResponseDTO.userErrorParam("请从对应业务入口读取受保护附件");
+        }
         if (StringUtils.isBlank(fileKey)) {
             // 拒绝空对象键，避免生成桶根目录链接。
             return ResponseDTO.userErrorParam("文件不存在，key为空");
@@ -255,8 +257,10 @@ public class FileStorageCloudServiceImpl implements IFileStorageService {
      */
     @Override
     public ResponseDTO<FileDownloadVO> download(String key) {
-        // 方案内容只开放业务授权后的流式入口。
-        if (FileFolderTypeEnum.isProtectedKey(key)) return ResponseDTO.userErrorParam("方案附件请从方案入口读取");
+        // 受保护私有目录仅开放业务鉴权后的流式读取入口
+        if (FileFolderTypeEnum.isProtectedKey(key)) {
+            return ResponseDTO.userErrorParam("请从对应业务入口读取受保护附件");
+        }
 
         // 获取文件 meta
         HeadObjectRequest objectRequest = HeadObjectRequest.builder().bucket(this.cloudConfig.getBucketName()).key(key).build();
@@ -310,8 +314,10 @@ public class FileStorageCloudServiceImpl implements IFileStorageService {
      */
     @Override
     public ResponseDTO<String> delete(String fileKey) {
-        // 防止通用存储调用删除历史发布引用。
-        if (FileFolderTypeEnum.isProtectedKey(fileKey)) return ResponseDTO.userErrorParam("方案附件不允许删除");
+        // 产品技术档案允许在上传入库失败时由 FileService 清理孤儿对象，其他受保护类型仍禁止直接删除
+        if (FileFolderTypeEnum.isProtectedKey(fileKey) && !FileFolderTypeEnum.isProductTechArchiveKey(fileKey)) {
+            return ResponseDTO.userErrorParam("受保护附件不允许直接删除");
+        }
         // 使用已绑定的业务桶删除指定对象，避免操作其他桶。
         DeleteObjectRequest deleteObjectRequest = DeleteObjectRequest.builder().bucket(cloudConfig.getBucketName()).key(fileKey).build();
         s3Client.deleteObject(deleteObjectRequest);

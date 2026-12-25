@@ -19,6 +19,7 @@ import com.diluxue.diplus.base.common.util.DateUtil;
 import com.diluxue.diplus.base.common.util.PageUtil;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.boot.module.business.product.sizegroup.dao.ProductSizeGroupDao;
+import com.diluxue.diplus.boot.module.business.product.sizepart.dao.ProductSizePartCategoryDao;
 import com.diluxue.diplus.boot.module.business.product.sizegroup.domain.dto.ProductSizeGroupAddDTO;
 import com.diluxue.diplus.boot.module.business.product.sizegroup.domain.dto.ProductSizeGroupUpdateDTO;
 import com.diluxue.diplus.boot.module.business.product.sizegroup.domain.dto.query.ProductSizeGroupQueryDTO;
@@ -56,6 +57,7 @@ public class ProductSizeGroupServiceImpl extends ServiceImpl<ProductSizeGroupDao
     private final DataScopeOperations scopes;
     private final DataScopeResolver resolver;
     private final BizNoUtil numbers;
+    private final ProductSizePartCategoryDao productSizePartCategoryDao;
 
     /**
      * 分页查询尺码组。
@@ -426,8 +428,9 @@ public class ProductSizeGroupServiceImpl extends ServiceImpl<ProductSizeGroupDao
         // 锁定档案使新增引用和删除串行执行。
         ResolvedDataScope scope = resolver.resolve(DataScopeTypeEnum.PRODUCT_SIZE_GROUP);
         ProductSizeGroupEntity row = lock(input.getId(), input.getVersion(), scope);
-        // 完整性约束覆盖范围外的引用，但不返回引用数据。
-        if (super.baseMapper.hasReferences(row.getId())) {
+        // 完整性约束覆盖范围外的引用，但不返回引用数据；同步锁检尺寸部位分类尺码组引用。
+        if (super.baseMapper.hasReferences(row.getId())
+                || productSizePartCategoryDao.existsBySizeGroupId(row.getId())) {
             throw failure(UserErrorCode.PARAM_ERROR, "档案已被引用，无法删除", row.getId());
         }
         // 逻辑删除保留原业务唯一键。

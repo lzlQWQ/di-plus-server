@@ -34,6 +34,7 @@ import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
 import com.diluxue.diplus.base.module.support.file.service.FileService;
 import com.diluxue.diplus.boot.module.business.material.category.service.MaterialCategoryService;
+import com.diluxue.diplus.boot.module.business.material.control.dao.MaterialOverageControlDao;
 import com.diluxue.diplus.boot.module.business.material.conversion.service.MaterialConversionService;
 import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemDao;
 import com.diluxue.diplus.boot.module.business.material.item.domain.dto.MaterialItemAddDTO;
@@ -95,6 +96,7 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
     private final FileService files;
     private final DataScopeOperations scopes;
     private final DataScopeResolver resolver;
+    private final MaterialOverageControlDao materialOverageControlDao;
     /**
      * 分页查询面辅料档案。
      *
@@ -386,6 +388,10 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
         check(!super.baseMapper.usedByOrder(row.getId()), "已有单据引用，不能删除");
         if (super.baseMapper.referencedByLocation(row.getId())) {
             throw failure(UserErrorCode.PARAM_ERROR, "请先解除库位对该辅料的引用", row.getId());
+        }
+        // 锁内反向拦截：存在未删除的物料超数控制规则引用时禁止删除面辅料
+        if (materialOverageControlDao.existsByMaterialIds(List.of(row.getId()))) {
+            throw failure(UserErrorCode.PARAM_ERROR, "该面辅料已被物料超数控制规则引用，请先解除引用后再删除", row.getId());
         }
         details.clearLocations(row.getId());
         persist(row, new MaterialItemEntity(), Wrappers.lambdaUpdate(MaterialItemEntity.class).eq(MaterialItemEntity::getId, row.getId())

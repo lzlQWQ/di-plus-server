@@ -386,7 +386,7 @@ class ProductArchiveTest {
         RequestUtil.setPermissionSource(() -> grants);
         // 修改有效尺码行，确保拒绝发生在新组写入之前。
         ProductSizeDao dao = mock(ProductSizeDao.class);
-        ProductSizeServiceImpl service = new ProductSizeServiceImpl(FIELDS, scopes, resolver, null, null, null);
+        ProductSizeServiceImpl service = new ProductSizeServiceImpl(FIELDS, scopes, resolver, null, null, null, null, null);
         ReflectionTestUtils.setField(service, "baseMapper", dao);
         ProductSizeEntity row = new ProductSizeEntity();
         row.setId(21L);

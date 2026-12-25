@@ -37,14 +37,27 @@
         </if>
     </select>
 
-    <update id="restore">
+    <insert id="batchInsertFields">
+        INSERT INTO role_field_permission
+            (id, role_id, resource_code, field_code, action_type, deleted, create_by, create_time, update_by, update_time)
+        VALUES
+        <foreach collection="entityList" item="row" separator=",">
+            (#{row.id}, #{row.roleId}, #{row.resourceCode}, #{row.fieldCode}, #{row.actionType},
+             #{row.deleted}, #{row.createBy}, #{row.createTime}, #{row.updateBy}, #{row.updateTime})
+        </foreach>
+    </insert>
+
+    <update id="batchUpdateFieldStatus">
         UPDATE role_field_permission
-        SET deleted = 0,
-            update_by = COALESCE(#{updateBy}, 0),
-            update_time = COALESCE(#{updateTime}, CURRENT_TIMESTAMP)
-        WHERE id = #{id}
-          AND role_id = #{roleId}
-          AND deleted = 1
+        SET deleted = #{deleted},
+            update_by = #{updateBy},
+            update_time = #{updateTime}
+        WHERE role_id = #{roleId}
+          AND deleted = <choose><when test="deleted == 0">1</when><otherwise>0</otherwise></choose>
+          AND id IN
+          <foreach collection="ids" item="id" open="(" separator="," close=")">
+              #{id}
+          </foreach>
     </update>
 
 </mapper>

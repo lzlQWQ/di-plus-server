@@ -1,0 +1,321 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- 款工艺路线左侧款号摘要分页、款内路线锁查、文件绑定反查与反向引用锁检 SQL 映射 -->
+<mapper namespace="com.diluxue.diplus.boot.module.business.product.route.dao.ProductItemRouteDao">
+
+    <!-- 款工艺路线明细行实体 resultMap（显式绑定精确泛型 LongJsonListTypeHandler 解析 5 个 JSON 数组列） -->
+    <resultMap id="RouteEntityResultMap"
+               type="com.diluxue.diplus.boot.module.business.product.route.domain.entity.ProductItemRouteEntity">
+        <id column="id" property="id"/>
+        <result column="item_id" property="itemId"/>
+        <result column="sub_item_id" property="subItemId"/>
+        <result column="outsource_id" property="outsourceId"/>
+        <result column="factory_id" property="factoryId"/>
+        <result column="part_id" property="partId"/>
+        <result column="pattern_code" property="patternCode"/>
+        <result column="pattern_name" property="patternName"/>
+        <result column="currency_id" property="currencyId"/>
+        <result column="exchange_rate" property="exchangeRate"/>
+        <result column="original_price" property="originalPrice"/>
+        <result column="price" property="price"/>
+        <result column="other_cost" property="otherCost"/>
+        <result column="color_ids" property="colorIds"
+                typeHandler="com.diluxue.diplus.base.common.json.typehandler.LongJsonListTypeHandler"/>
+        <result column="craft_remark" property="craftRemark"/>
+        <result column="remark" property="remark"/>
+        <result column="image_file_ids" property="imageFileIds"
+                typeHandler="com.diluxue.diplus.base.common.json.typehandler.LongJsonListTypeHandler"/>
+        <result column="color_image_file_ids" property="colorImageFileIds"
+                typeHandler="com.diluxue.diplus.base.common.json.typehandler.LongJsonListTypeHandler"/>
+        <result column="position_image_file_ids" property="positionImageFileIds"
+                typeHandler="com.diluxue.diplus.base.common.json.typehandler.LongJsonListTypeHandler"/>
+        <result column="attachment_file_ids" property="attachmentFileIds"
+                typeHandler="com.diluxue.diplus.base.common.json.typehandler.LongJsonListTypeHandler"/>
+        <result column="sort_order" property="sortOrder"/>
+        <result column="active_route_key" property="activeRouteKey"/>
+        <result column="version" property="version"/>
+        <result column="deleted" property="deleted"/>
+        <result column="create_by" property="createBy"/>
+        <result column="create_time" property="createTime"/>
+        <result column="update_by" property="updateBy"/>
+        <result column="update_time" property="updateTime"/>
+    </resultMap>
+
+    <!-- 款号 PRODUCT_ITEM 数据范围条件片段（表别名固定为 p） -->
+    <sql id="productItemScope">
+        <choose>
+            <when test="scope != null and scope.kind != null and scope.kind.name() == 'ALL'"/>
+            <when test="scope != null and scope.kind != null and scope.kind.name() == 'SELF' and scope.userId != null">
+                AND p.create_by = #{scope.userId}
+            </when>
+            <when test="scope != null and scope.kind != null and scope.departmentIds != null and !scope.departmentIds.isEmpty()
+                    and (scope.kind.name() == 'DEPARTMENTS' or (scope.kind.name() == 'SELF_OR_DEPARTMENTS' and scope.userId != null))">
+                AND (
+                    p.department_id IN
+                    <foreach collection="scope.departmentIds" item="dep" open="(" separator="," close=")">
+                        #{dep}
+                    </foreach>
+                    <if test="scope.kind.name() == 'SELF_OR_DEPARTMENTS'">
+                        OR p.create_by = #{scope.userId}
+                    </if>
+                )
+            </when>
+            <otherwise>
+                AND 1 = 0
+            </otherwise>
+        </choose>
+    </sql>
+
+    <!-- 款工艺路线明细行查询列 -->
+    <sql id="routeEntityColumns">
+        r.id, r.item_id, r.sub_item_id, r.outsource_id, r.factory_id, r.part_id,
+        r.pattern_code, r.pattern_name, r.currency_id, r.exchange_rate,
+        r.original_price, r.price, r.other_cost, r.color_ids, r.craft_remark, r.remark,
+        r.image_file_ids, r.color_image_file_ids, r.position_image_file_ids, r.attachment_file_ids,
+        r.sort_order, r.active_route_key, r.version, r.deleted,
+        r.create_by, r.create_time, r.update_by, r.update_time
+    </sql>
+
+    <select id="queryItemSummaryPage"
+            resultType="com.diluxue.diplus.boot.module.business.product.route.domain.vo.ProductItemRouteItemSummaryVO">
+        SELECT
+            p.id,
+            p.code,
+            p.name,
+            p.category_id,
+            c.name AS category_name,
+            p.set_flag,
+            (SELECT COUNT(*) FROM product_item_route r WHERE r.item_id = p.id AND r.deleted = 0) AS route_count,
+            COALESCE(h.check_state, 0) AS route_check_state
+        FROM product_item p
+        LEFT JOIN product_category c ON c.id = p.category_id AND c.deleted = 0
+        LEFT JOIN product_item_route_header h ON h.item_id = p.id
+        WHERE p.deleted = 0
+          AND p.owner_set_id IS NULL
+          <include refid="productItemScope"/>
+        <if test="query != null">
+            <if test="query.code != null and query.code != ''">
+                AND p.code LIKE CONCAT('%', #{query.code}, '%') ESCAPE '\\'
+            </if>
+            <if test="query.name != null and query.name != ''">
+                AND p.name LIKE CONCAT('%', #{query.name}, '%') ESCAPE '\\'
+            </if>
+            <if test="query.categoryId != null">
+                AND p.category_id = #{query.categoryId}
+            </if>
+            <if test="query.noPriceOnly != null and query.noPriceOnly">
+                AND EXISTS (
+                    SELECT 1
+                    FROM product_item_route r_np
+                    WHERE r_np.item_id = p.id
+                      AND r_np.deleted = 0
+                      AND r_np.price IS NULL
+                )
+            </if>
+            <if test="query.headerFilters != null and !query.headerFilters.isEmpty()">
+                <foreach collection="query.headerFilters" item="hf">
+                    <choose>
+                        <when test="hf.field == 'code'">
+                            AND p.code LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'name'">
+                            AND p.name LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'categoryName'">
+                            AND c.name LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'setFlag'">
+                            AND (CASE WHEN p.set_flag = 1 THEN '是' ELSE '否' END) LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <otherwise>
+                            AND 1 = 0
+                        </otherwise>
+                    </choose>
+                </foreach>
+            </if>
+        </if>
+        ORDER BY
+        <if test="query != null and query.headerSort != null">
+            <choose>
+                <when test="query.headerSort.field == 'code'">
+                    p.code <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'name'">
+                    p.name <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'categoryName'">
+                    c.name <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'setFlag'">
+                    p.set_flag <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+            </choose>
+        </if>
+        p.create_time DESC, p.id DESC
+    </select>
+
+    <select id="selectByItemId" resultMap="RouteEntityResultMap">
+        SELECT
+            <include refid="routeEntityColumns"/>
+        FROM product_item_route r
+        WHERE r.item_id = #{itemId}
+          AND r.deleted = 0
+        ORDER BY r.sort_order ASC, r.create_time DESC, r.id DESC
+    </select>
+
+    <select id="selectByItemIdForUpdate" resultMap="RouteEntityResultMap">
+        SELECT
+            <include refid="routeEntityColumns"/>
+        FROM product_item_route r
+        WHERE r.item_id = #{itemId}
+          AND r.deleted = 0
+        ORDER BY r.sort_order ASC, r.create_time DESC, r.id DESC
+        FOR UPDATE
+    </select>
+
+    <update id="softDeleteByIdAndVersion">
+        UPDATE product_item_route
+        SET deleted = 1,
+            version = version + 1,
+            update_by = #{operatorId},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND item_id = #{itemId}
+          AND version = #{expectedVersion}
+          AND deleted = 0
+    </update>
+
+    <update id="softDeleteByItemId">
+        UPDATE product_item_route
+        SET deleted = 1,
+            version = version + 1,
+            update_by = #{operatorId},
+            update_time = #{updateTime}
+        WHERE item_id = #{itemId}
+          AND deleted = 0
+    </update>
+
+    <!-- 兼容 JSON 数组中数字与字符串两种存储形态，覆盖全部 4 类受保护文件列 -->
+    <select id="existsOtherFileBinding" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1
+            FROM product_item_route r
+            WHERE r.deleted = 0
+              <if test="excludeRouteId != null">
+                  AND r.id != #{excludeRouteId}
+              </if>
+              AND (
+                  JSON_CONTAINS(r.image_file_ids, CAST(#{fileId} AS JSON))
+                  OR JSON_CONTAINS(r.image_file_ids, JSON_QUOTE(CAST(#{fileId} AS CHAR)))
+                  OR JSON_CONTAINS(r.color_image_file_ids, CAST(#{fileId} AS JSON))
+                  OR JSON_CONTAINS(r.color_image_file_ids, JSON_QUOTE(CAST(#{fileId} AS CHAR)))
+                  OR JSON_CONTAINS(r.position_image_file_ids, CAST(#{fileId} AS JSON))
+                  OR JSON_CONTAINS(r.position_image_file_ids, JSON_QUOTE(CAST(#{fileId} AS CHAR)))
+                  OR JSON_CONTAINS(r.attachment_file_ids, CAST(#{fileId} AS JSON))
+                  OR JSON_CONTAINS(r.attachment_file_ids, JSON_QUOTE(CAST(#{fileId} AS CHAR)))
+              )
+        )
+    </select>
+
+    <select id="selectByFileId" resultMap="RouteEntityResultMap">
+        SELECT
+            <include refid="routeEntityColumns"/>
+        FROM product_item_route r
+        WHERE r.deleted = 0
+          AND (
+              JSON_CONTAINS(r.image_file_ids, CAST(#{fileId} AS JSON))
+              OR JSON_CONTAINS(r.image_file_ids, JSON_QUOTE(CAST(#{fileId} AS CHAR)))
+              OR JSON_CONTAINS(r.color_image_file_ids, CAST(#{fileId} AS JSON))
+              OR JSON_CONTAINS(r.color_image_file_ids, JSON_QUOTE(CAST(#{fileId} AS CHAR)))
+              OR JSON_CONTAINS(r.position_image_file_ids, CAST(#{fileId} AS JSON))
+              OR JSON_CONTAINS(r.position_image_file_ids, JSON_QUOTE(CAST(#{fileId} AS CHAR)))
+              OR JSON_CONTAINS(r.attachment_file_ids, CAST(#{fileId} AS JSON))
+              OR JSON_CONTAINS(r.attachment_file_ids, JSON_QUOTE(CAST(#{fileId} AS CHAR)))
+          )
+    </select>
+
+    <select id="selectVisibleItemIds" resultType="java.lang.Long">
+        SELECT p.id
+        FROM product_item p
+        WHERE p.deleted = 0
+          AND p.id IN
+          <foreach collection="itemIds" item="itemId" open="(" separator="," close=")">
+              #{itemId}
+          </foreach>
+          <include refid="productItemScope"/>
+    </select>
+
+    <select id="selectReferencingItemCodesByOutsourceIds" resultType="java.lang.String">
+        SELECT DISTINCT COALESCE(p.code, CAST(r.item_id AS CHAR)) AS item_code
+        FROM product_item_route r
+        LEFT JOIN product_item p ON p.id = r.item_id AND p.deleted = 0
+        WHERE r.deleted = 0
+          AND r.outsource_id IN
+          <foreach collection="outsourceIds" item="outsourceId" open="(" separator="," close=")">
+              #{outsourceId}
+          </foreach>
+        ORDER BY item_code ASC
+        LIMIT #{limit}
+        FOR SHARE
+    </select>
+
+    <select id="selectReferencingItemCodesByPartIds" resultType="java.lang.String">
+        SELECT DISTINCT COALESCE(p.code, CAST(r.item_id AS CHAR)) AS item_code
+        FROM product_item_route r
+        LEFT JOIN product_item p ON p.id = r.item_id AND p.deleted = 0
+        WHERE r.deleted = 0
+          AND r.part_id IN
+          <foreach collection="partIds" item="partId" open="(" separator="," close=")">
+              #{partId}
+          </foreach>
+        ORDER BY item_code ASC
+        LIMIT #{limit}
+        FOR SHARE
+    </select>
+
+    <select id="existsByCurrencyId" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1
+            FROM product_item_route r
+            WHERE r.deleted = 0
+              AND r.currency_id = #{currencyId}
+            FOR SHARE
+        )
+    </select>
+
+    <select id="existsByItemIdOrSubItemId" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1
+            FROM product_item_route r
+            WHERE r.deleted = 0
+              AND (r.item_id = #{itemId} OR r.sub_item_id = #{itemId})
+            FOR SHARE
+        )
+    </select>
+
+    <select id="existsBySubItemId" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1
+            FROM product_item_route r
+            WHERE r.deleted = 0
+              <if test="setItemId != null">
+                  AND r.item_id = #{setItemId}
+              </if>
+              AND r.sub_item_id = #{subItemId}
+            FOR SHARE
+        )
+    </select>
+
+    <select id="existsByItemColorId" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1
+            FROM product_item_route r
+            WHERE r.deleted = 0
+              AND (
+                  JSON_CONTAINS(r.color_ids, CAST(#{itemColorId} AS JSON))
+                  OR JSON_CONTAINS(r.color_ids, JSON_QUOTE(CAST(#{itemColorId} AS CHAR)))
+              )
+            FOR SHARE
+        )
+    </select>
+</mapper>

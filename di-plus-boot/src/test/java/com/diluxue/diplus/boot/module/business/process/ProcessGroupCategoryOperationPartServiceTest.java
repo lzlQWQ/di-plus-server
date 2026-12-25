@@ -66,6 +66,7 @@ import com.diluxue.diplus.boot.module.business.process.part.domain.vo.ProcessPar
 import com.diluxue.diplus.boot.module.business.process.part.service.ProcessPartImporter;
 import com.diluxue.diplus.boot.module.business.process.part.service.ProcessPartService;
 import com.diluxue.diplus.boot.module.business.process.part.service.impl.ProcessPartServiceImpl;
+import com.diluxue.diplus.boot.module.business.product.route.dao.ProductItemRouteDao;
 import com.diluxue.diplus.boot.module.business.product.category.dao.ProductCategoryDao;
 import com.diluxue.diplus.boot.module.business.product.category.domain.dto.ProductCategoryUpdateDTO;
 import com.diluxue.diplus.boot.module.business.product.category.domain.entity.ProductCategoryEntity;
@@ -579,7 +580,8 @@ class ProcessGroupCategoryOperationPartServiceTest {
 
         ProcessPartServiceImpl service = new ProcessPartServiceImpl(
                 fieldAccess, bizNoUtil, mock(UserService.class), opDao,
-                mock(DataChangeLogDao.class), mock(AuditEventPublisher.class));
+                mock(DataChangeLogDao.class), mock(AuditEventPublisher.class),
+                mock(ProductItemRouteDao.class));
         ReflectionTestUtils.setField(service, "baseMapper", partDao);
         ReflectionTestUtils.setField(service, "entityClass", ProcessPartEntity.class);
         ReflectionTestUtils.setField(service, "mapperClass", ProcessPartDao.class);

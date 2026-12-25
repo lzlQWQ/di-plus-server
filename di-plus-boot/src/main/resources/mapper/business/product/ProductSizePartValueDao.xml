@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- 尺寸部位尺码与跳码明细反向引用锁检、D01 存在性判断与级联软删 SQL 映射 -->
+<mapper namespace="com.diluxue.diplus.boot.module.business.product.sizepart.dao.ProductSizePartValueDao">
+
+    <select id="existsBySizeId" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1
+            FROM product_size_part_value v
+            INNER JOIN product_size_part sp ON sp.id = v.size_part_id AND sp.deleted = 0
+            WHERE v.size_id = #{sizeId} AND v.deleted = 0
+            FOR UPDATE
+        )
+    </select>
+
+    <select id="existsNonEmptyByCategoryIdForUpdate" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1
+            FROM product_size_part_value v
+            INNER JOIN product_size_part sp ON sp.id = v.size_part_id AND sp.deleted = 0
+            WHERE sp.category_id = #{categoryId}
+              AND v.deleted = 0
+              AND (v.size_value IS NOT NULL OR v.skip_value IS NOT NULL)
+            FOR UPDATE
+        )
+    </select>
+
+    <select id="existsNonEmptyBySizePartIdsForUpdate" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1
+            FROM product_size_part_value v
+            WHERE v.deleted = 0
+              AND (v.size_value IS NOT NULL OR v.skip_value IS NOT NULL)
+              AND v.size_part_id IN
+              <foreach collection="sizePartIds" item="partId" open="(" separator="," close=")">
+                  #{partId}
+              </foreach>
+            FOR UPDATE
+        )
+    </select>
+
+    <select id="selectBySizePartIds" resultType="com.diluxue.diplus.boot.module.business.product.sizepart.domain.entity.ProductSizePartValueEntity">
+        SELECT
+            id, size_part_id, size_id, size_value, skip_value,
+            deleted, create_by, create_time, update_by, update_time
+        FROM product_size_part_value
+        WHERE deleted = 0
+          AND size_part_id IN
+          <foreach collection="sizePartIds" item="partId" open="(" separator="," close=")">
+              #{partId}
+          </foreach>
+        ORDER BY size_part_id ASC, id ASC
+    </select>
+
+    <update id="softDeleteByCategoryId">
+        UPDATE product_size_part_value v
+        INNER JOIN product_size_part sp ON sp.id = v.size_part_id AND sp.deleted = 0
+        SET v.deleted = 1,
+            v.update_by = #{operatorId},
+            v.update_time = #{updateTime}
+        WHERE sp.category_id = #{categoryId}
+          AND v.deleted = 0
+    </update>
+
+    <update id="softDeleteBySizePartIds">
+        UPDATE product_size_part_value
+        SET deleted = 1,
+            update_by = #{operatorId},
+            update_time = #{updateTime}
+        WHERE deleted = 0
+          AND size_part_id IN
+          <foreach collection="sizePartIds" item="partId" open="(" separator="," close=")">
+              #{partId}
+          </foreach>
+    </update>
+</mapper>

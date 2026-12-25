@@ -5,11 +5,12 @@ import com.diluxue.diplus.boot.module.system.role.domain.entity.RoleFieldPermiss
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 
+import java.time.LocalDateTime;
 import java.util.Collection;
 import java.util.List;
 
 /**
- * 角色字段授权数据访问接口，负责按角色集合查询与按原主键恢复字段动作授权关系。
+ * 角色字段授权数据访问接口，负责批量查询、新增、恢复与撤销字段动作授权。
  *
  * @author lzl
  * @since 2026/12/21
@@ -30,11 +31,24 @@ public interface RoleFieldPermissionDao extends BaseMapper<RoleFieldPermissionEn
                                                 @Param("includeRevoked") boolean includeRevoked);
 
     /**
-     * 复用原主键恢复已撤销的角色字段授权行并更新审计信息。
-     * 更新条件严格限定原主键、所属角色及已撤销状态，避免误覆盖有效记录或跨角色写入。
+     * 一条 SQL 写入本批首次授予的字段动作。
      *
-     * @param row 携带原主键、所属角色主键及审计信息的实体对象
-     * @return 实际受影响行数；返回 {@code 1} 表示恢复成功，返回 {@code 0} 表示原记录不存在、归属不符或非已撤销状态
+     * @param entityList 待新增的字段授权行
+     * @return 实际新增行数
      */
-    int restore(RoleFieldPermissionEntity row);
+    int batchInsertFields(@Param("entityList") List<RoleFieldPermissionEntity> entityList);
+
+    /**
+     * 按主键、角色和原状态批量恢复或撤销，保留原主键及创建信息。
+     *
+     * @param roleId   目标角色主键
+     * @param ids      锁定的字段授权行主键
+     * @param deleted  目标状态，0 恢复、1 撤销
+     * @param updateBy 操作人主键
+     * @param updateTime 操作时间
+     * @return 实际发生状态变更的行数
+     */
+    int batchUpdateFieldStatus(@Param("roleId") Long roleId, @Param("ids") List<Long> ids,
+                               @Param("deleted") Integer deleted, @Param("updateBy") Long updateBy,
+                               @Param("updateTime") LocalDateTime updateTime);
 }

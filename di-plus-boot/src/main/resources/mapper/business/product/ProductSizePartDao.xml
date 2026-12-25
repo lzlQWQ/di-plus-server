@@ -1,0 +1,332 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- 尺寸部位档案汇总分页、矩阵查询、导出、调序、启停、移动与逻辑删除 SQL 映射 -->
+<mapper namespace="com.diluxue.diplus.boot.module.business.product.sizepart.dao.ProductSizePartDao">
+
+    <!-- 尺寸部位视图投影列 -->
+    <sql id="sizePartViewColumns">
+        sp.id,
+        sp.version,
+        sp.category_id,
+        spc.name AS category_name,
+        sp.code,
+        sp.auto_code,
+        sp.name,
+        sp.unit,
+        sp.measure_method,
+        sp.positive_error,
+        sp.negative_error,
+        sp.error_text,
+        sp.permissible_tolerance,
+        sp.pre_skip_rule,
+        sp.next_skip_rule,
+        sp.location_remark,
+        sp.measure_image_file_id,
+        sp.status,
+        sp.sort_order,
+        sp.create_by,
+        sp.create_time,
+        sp.update_by,
+        sp.update_time
+    </sql>
+
+    <!-- 尺寸部位通用筛选与静态表头筛选条件 -->
+    <sql id="sizePartQueryWhere">
+        WHERE sp.deleted = 0
+        <if test="query != null">
+            <if test="query.categoryId != null">
+                AND sp.category_id = #{query.categoryId}
+            </if>
+            <if test="query.keyword != null and query.keyword != ''">
+                AND (
+                    sp.code LIKE CONCAT('%', #{query.keyword}, '%') ESCAPE '\\'
+                    OR sp.name LIKE CONCAT('%', #{query.keyword}, '%') ESCAPE '\\'
+                    OR sp.measure_method LIKE CONCAT('%', #{query.keyword}, '%') ESCAPE '\\'
+                )
+            </if>
+            <if test="query.code != null and query.code != ''">
+                AND sp.code LIKE CONCAT('%', #{query.code}, '%') ESCAPE '\\'
+            </if>
+            <if test="query.name != null and query.name != ''">
+                AND sp.name LIKE CONCAT('%', #{query.name}, '%') ESCAPE '\\'
+            </if>
+            <if test="query.status != null">
+                AND sp.status = #{query.status}
+            </if>
+            <if test="query.headerFilters != null and !query.headerFilters.isEmpty()">
+                <foreach collection="query.headerFilters" item="hf">
+                    <choose>
+                        <when test="hf.field == 'categoryName'">
+                            AND spc.name LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'code'">
+                            AND sp.code LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'name'">
+                            AND sp.name LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'unit'">
+                            AND sp.unit LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'measureMethod'">
+                            AND sp.measure_method LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'errorText'">
+                            AND sp.error_text LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'permissibleTolerance'">
+                            AND sp.permissible_tolerance LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'locationRemark'">
+                            AND sp.location_remark LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'status'">
+                            AND CAST(sp.status AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'sortOrder'">
+                            AND CAST(sp.sort_order AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'createByName'">
+                            AND EXISTS (
+                                SELECT 1 FROM `user` u_cb
+                                WHERE u_cb.id = sp.create_by AND u_cb.deleted = 0
+                                  AND u_cb.real_name LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                            )
+                        </when>
+                        <when test="hf.field == 'createTime'">
+                            AND DATE_FORMAT(sp.create_time, '%Y-%m-%d %H:%i:%s') LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'updateByName'">
+                            AND EXISTS (
+                                SELECT 1 FROM `user` u_ub
+                                WHERE u_ub.id = sp.update_by AND u_ub.deleted = 0
+                                  AND u_ub.real_name LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                            )
+                        </when>
+                        <when test="hf.field == 'updateTime'">
+                            AND DATE_FORMAT(sp.update_time, '%Y-%m-%d %H:%i:%s') LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <otherwise>
+                            AND 1 = 0
+                        </otherwise>
+                    </choose>
+                </foreach>
+            </if>
+        </if>
+    </sql>
+
+    <!-- 汇总分页与导出排序（表头指定优先，随后固定默认稳定排序） -->
+    <sql id="sizePartOrderBy">
+        ORDER BY
+        <if test="query != null and query.headerSort != null">
+            <choose>
+                <when test="query.headerSort.field == 'categoryName'">
+                    spc.name <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'code'">
+                    sp.code <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'name'">
+                    sp.name <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'status'">
+                    sp.status <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'sortOrder'">
+                    sp.sort_order <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'createTime'">
+                    sp.create_time <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'updateTime'">
+                    sp.update_time <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+            </choose>
+        </if>
+        sp.category_id ASC, sp.sort_order ASC, sp.create_time DESC, sp.id DESC
+    </sql>
+
+    <select id="queryPage" resultType="com.diluxue.diplus.boot.module.business.product.sizepart.domain.vo.ProductSizePartVO">
+        SELECT
+            <include refid="sizePartViewColumns"/>
+        FROM product_size_part sp
+        LEFT JOIN product_size_part_category spc ON spc.id = sp.category_id AND spc.deleted = 0
+        <include refid="sizePartQueryWhere"/>
+        <include refid="sizePartOrderBy"/>
+    </select>
+
+    <select id="queryExportList" resultType="com.diluxue.diplus.boot.module.business.product.sizepart.domain.vo.ProductSizePartVO">
+        SELECT
+            <include refid="sizePartViewColumns"/>
+        FROM product_size_part sp
+        LEFT JOIN product_size_part_category spc ON spc.id = sp.category_id AND spc.deleted = 0
+        <include refid="sizePartQueryWhere"/>
+        <include refid="sizePartOrderBy"/>
+        LIMIT #{limit}
+    </select>
+
+    <select id="queryMatrixRows" resultType="com.diluxue.diplus.boot.module.business.product.sizepart.domain.vo.ProductSizePartVO">
+        SELECT
+            <include refid="sizePartViewColumns"/>
+        FROM product_size_part sp
+        LEFT JOIN product_size_part_category spc ON spc.id = sp.category_id AND spc.deleted = 0
+        WHERE sp.deleted = 0
+          AND sp.category_id = #{categoryId}
+        <if test="query != null">
+            <if test="query.keyword != null and query.keyword != ''">
+                AND (
+                    sp.code LIKE CONCAT('%', #{query.keyword}, '%') ESCAPE '\\'
+                    OR sp.name LIKE CONCAT('%', #{query.keyword}, '%') ESCAPE '\\'
+                    OR sp.measure_method LIKE CONCAT('%', #{query.keyword}, '%') ESCAPE '\\'
+                )
+            </if>
+            <if test="query.code != null and query.code != ''">
+                AND sp.code LIKE CONCAT('%', #{query.code}, '%') ESCAPE '\\'
+            </if>
+            <if test="query.name != null and query.name != ''">
+                AND sp.name LIKE CONCAT('%', #{query.name}, '%') ESCAPE '\\'
+            </if>
+            <if test="query.status != null">
+                AND sp.status = #{query.status}
+            </if>
+        </if>
+        ORDER BY sp.sort_order ASC, sp.create_time DESC, sp.id DESC
+    </select>
+
+    <select id="selectForUpdate" resultType="com.diluxue.diplus.boot.module.business.product.sizepart.domain.entity.ProductSizePartEntity">
+        SELECT
+            id, category_id, code, auto_code, name, unit, measure_method,
+            positive_error, negative_error, error_text, permissible_tolerance,
+            pre_skip_rule, next_skip_rule, location_remark, measure_image_file_id,
+            status, sort_order, version, deleted, create_by, create_time, update_by, update_time
+        FROM product_size_part
+        WHERE id = #{id} AND deleted = 0
+        FOR UPDATE
+    </select>
+
+    <select id="selectByIdsForUpdate" resultType="com.diluxue.diplus.boot.module.business.product.sizepart.domain.entity.ProductSizePartEntity">
+        SELECT
+            id, category_id, code, auto_code, name, unit, measure_method,
+            positive_error, negative_error, error_text, permissible_tolerance,
+            pre_skip_rule, next_skip_rule, location_remark, measure_image_file_id,
+            status, sort_order, version, deleted, create_by, create_time, update_by, update_time
+        FROM product_size_part
+        WHERE deleted = 0
+          AND id IN
+          <foreach collection="ids" item="itemId" open="(" separator="," close=")">
+              #{itemId}
+          </foreach>
+        ORDER BY id ASC
+        FOR UPDATE
+    </select>
+
+    <select id="selectByCategoryForOrderMove" resultType="com.diluxue.diplus.boot.module.business.product.sizepart.domain.entity.ProductSizePartEntity">
+        SELECT
+            id, category_id, code, auto_code, name, unit, measure_method,
+            positive_error, negative_error, error_text, permissible_tolerance,
+            pre_skip_rule, next_skip_rule, location_remark, measure_image_file_id,
+            status, sort_order, version, deleted, create_by, create_time, update_by, update_time
+        FROM product_size_part
+        WHERE category_id = #{categoryId} AND deleted = 0
+        ORDER BY sort_order ASC, create_time DESC, id DESC
+        FOR UPDATE
+    </select>
+
+    <select id="selectMaxSortOrder" resultType="java.lang.Integer">
+        SELECT MAX(sort_order)
+        FROM product_size_part
+        WHERE category_id = #{categoryId} AND deleted = 0
+    </select>
+
+    <select id="countByCategoryIdForUpdate" resultType="int">
+        SELECT COUNT(*)
+        FROM product_size_part
+        WHERE category_id = #{categoryId} AND deleted = 0
+        FOR UPDATE
+    </select>
+
+    <select id="existsCodeInCategory" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1
+            FROM product_size_part
+            WHERE category_id = #{categoryId}
+              AND code = #{code}
+              AND deleted = 0
+              <if test="excludeIds != null and !excludeIds.isEmpty()">
+                  AND id NOT IN
+                  <foreach collection="excludeIds" item="excludeId" open="(" separator="," close=")">
+                      #{excludeId}
+                  </foreach>
+              </if>
+        )
+    </select>
+
+    <select id="existsOtherFileBinding" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1
+            FROM product_size_part
+            WHERE deleted = 0
+              <if test="excludeId != null">
+                  AND id != #{excludeId}
+              </if>
+              AND measure_image_file_id = #{fileId}
+        )
+    </select>
+
+    <select id="selectByFileId" resultType="com.diluxue.diplus.boot.module.business.product.sizepart.domain.entity.ProductSizePartEntity">
+        SELECT
+            id, category_id, code, auto_code, name, unit, measure_method,
+            positive_error, negative_error, error_text, permissible_tolerance,
+            pre_skip_rule, next_skip_rule, location_remark, measure_image_file_id,
+            status, sort_order, version, deleted, create_by, create_time, update_by, update_time
+        FROM product_size_part
+        WHERE deleted = 0
+          AND measure_image_file_id = #{fileId}
+    </select>
+
+    <update id="updateSortOrder">
+        UPDATE product_size_part
+        SET sort_order = #{sortOrder},
+            version = version + 1,
+            update_by = #{operatorId},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND version = #{expectedVersion}
+          AND deleted = 0
+    </update>
+
+    <update id="conditionalUpdateStatus">
+        UPDATE product_size_part
+        SET status = #{targetStatus},
+            version = version + 1,
+            update_by = #{operatorId},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND status = #{expectedStatus}
+          AND version = #{expectedVersion}
+          AND deleted = 0
+    </update>
+
+    <update id="updateCategoryAndSortOrder">
+        UPDATE product_size_part
+        SET category_id = #{targetCategoryId},
+            sort_order = #{sortOrder},
+            version = version + 1,
+            update_by = #{operatorId},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND version = #{expectedVersion}
+          AND deleted = 0
+    </update>
+
+    <update id="softDeleteByIdAndVersion">
+        UPDATE product_size_part
+        SET deleted = 1,
+            version = version + 1,
+            update_by = #{operatorId},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND version = #{expectedVersion}
+          AND deleted = 0
+    </update>
+</mapper>

@@ -138,6 +138,10 @@ import com.diluxue.diplus.boot.module.business.basic.location.domain.dto.BasicLo
 import com.diluxue.diplus.boot.module.business.basic.location.domain.dto.BasicLocationUpdateDTO;
 import com.diluxue.diplus.boot.module.business.basic.company.domain.vo.BasicCompanyVO;
 import com.diluxue.diplus.boot.module.business.material.conversion.domain.vo.MaterialConversionVO;
+import com.diluxue.diplus.boot.module.business.material.control.domain.vo.MaterialOverageControlExcelVO;
+import com.diluxue.diplus.boot.module.business.material.control.domain.vo.MaterialOverageControlLogVO;
+import com.diluxue.diplus.boot.module.business.material.control.domain.vo.MaterialOverageControlSupplierVO;
+import com.diluxue.diplus.boot.module.business.material.control.domain.vo.MaterialOverageControlVO;
 import com.diluxue.diplus.boot.module.business.material.item.domain.vo.MaterialItemVO;
 import com.diluxue.diplus.boot.module.business.product.brand.domain.vo.ProductBrandVO;
 import com.diluxue.diplus.boot.module.business.product.category.domain.dto.ProductCategoryAddDTO;
@@ -166,6 +170,33 @@ import com.diluxue.diplus.boot.module.business.product.size.domain.vo.ProductSiz
 import com.diluxue.diplus.boot.module.business.product.sizegroup.domain.dto.ProductSizeGroupAddDTO;
 import com.diluxue.diplus.boot.module.business.product.sizegroup.domain.dto.ProductSizeGroupUpdateDTO;
 import com.diluxue.diplus.boot.module.business.product.sizegroup.domain.vo.ProductSizeGroupVO;
+import com.diluxue.diplus.boot.module.business.product.craft.domain.dto.ProductCraftAddDTO;
+import com.diluxue.diplus.boot.module.business.product.craft.domain.dto.ProductCraftCategoryAddDTO;
+import com.diluxue.diplus.boot.module.business.product.craft.domain.dto.ProductCraftCategoryUpdateDTO;
+import com.diluxue.diplus.boot.module.business.product.craft.domain.dto.ProductCraftUpdateDTO;
+import com.diluxue.diplus.boot.module.business.product.craft.domain.vo.ProductCraftCategoryLogVO;
+import com.diluxue.diplus.boot.module.business.product.craft.domain.vo.ProductCraftCategoryVO;
+import com.diluxue.diplus.boot.module.business.product.craft.domain.vo.ProductCraftExcelVO;
+import com.diluxue.diplus.boot.module.business.product.craft.domain.vo.ProductCraftLogVO;
+import com.diluxue.diplus.boot.module.business.product.craft.domain.vo.ProductCraftVO;
+import com.diluxue.diplus.boot.module.business.product.sizepart.domain.dto.ProductSizePartCategoryAddDTO;
+import com.diluxue.diplus.boot.module.business.product.sizepart.domain.dto.ProductSizePartCategoryUpdateDTO;
+import com.diluxue.diplus.boot.module.business.product.sizepart.domain.vo.ProductSizePartCategoryLogVO;
+import com.diluxue.diplus.boot.module.business.product.sizepart.domain.vo.ProductSizePartCategoryVO;
+import com.diluxue.diplus.boot.module.business.product.sizepart.domain.vo.ProductSizePartExcelVO;
+import com.diluxue.diplus.boot.module.business.product.sizepart.domain.vo.ProductSizePartLogVO;
+import com.diluxue.diplus.boot.module.business.product.sizepart.domain.vo.ProductSizePartMatrixVO;
+import com.diluxue.diplus.boot.module.business.product.sizepart.domain.vo.ProductSizePartVO;
+import com.diluxue.diplus.boot.module.business.product.route.domain.vo.ProductItemRouteDetailVO;
+import com.diluxue.diplus.boot.module.business.product.route.domain.vo.ProductItemRouteHeaderVO;
+import com.diluxue.diplus.boot.module.business.product.route.domain.vo.ProductItemRouteItemSummaryVO;
+import com.diluxue.diplus.boot.module.business.product.route.domain.vo.ProductItemRouteLogVO;
+import com.diluxue.diplus.boot.module.business.product.route.domain.vo.ProductItemRouteVO;
+import com.diluxue.diplus.boot.module.business.product.suitpart.domain.dto.ProductSuitPartAddDTO;
+import com.diluxue.diplus.boot.module.business.product.suitpart.domain.dto.ProductSuitPartUpdateDTO;
+import com.diluxue.diplus.boot.module.business.product.suitpart.domain.vo.ProductSuitPartExcelVO;
+import com.diluxue.diplus.boot.module.business.product.suitpart.domain.vo.ProductSuitPartLogVO;
+import com.diluxue.diplus.boot.module.business.product.suitpart.domain.vo.ProductSuitPartVO;
 import com.diluxue.diplus.boot.module.business.product.style.domain.dto.ProductStyleAddDTO;
 import com.diluxue.diplus.boot.module.business.product.style.domain.dto.ProductStyleUpdateDTO;
 import com.diluxue.diplus.boot.module.business.product.style.domain.vo.ProductStyleVO;
@@ -516,7 +547,42 @@ public class MvcConfig implements WebMvcConfigurer {
                 ProcessOutsourceAddDTO.class,
                 ProcessOutsourceUpdateDTO.class,
                 ProcessOutsourceExcelVO.class,
-                ProcessOutsourceLogVO.class
+                ProcessOutsourceLogVO.class,
+                // 产品基础 3 档案（套装部位、工艺说明及分类、尺寸部位及分类）全部受控模型（22 个受控模型）
+                ProductSuitPartVO.class,
+                ProductSuitPartAddDTO.class,
+                ProductSuitPartUpdateDTO.class,
+                ProductSuitPartExcelVO.class,
+                ProductSuitPartLogVO.class,
+                ProductCraftCategoryVO.class,
+                ProductCraftCategoryAddDTO.class,
+                ProductCraftCategoryUpdateDTO.class,
+                ProductCraftCategoryLogVO.class,
+                ProductCraftVO.class,
+                ProductCraftAddDTO.class,
+                ProductCraftUpdateDTO.class,
+                ProductCraftExcelVO.class,
+                ProductCraftLogVO.class,
+                ProductSizePartCategoryVO.class,
+                ProductSizePartCategoryAddDTO.class,
+                ProductSizePartCategoryUpdateDTO.class,
+                ProductSizePartCategoryLogVO.class,
+                ProductSizePartVO.class,
+                ProductSizePartMatrixVO.SizeColumnVO.class,
+                ProductSizePartExcelVO.class,
+                ProductSizePartLogVO.class,
+                // 款工艺路线（第 2 阶段注册）：明细行主模型、聚合审核头、整款详情及子款候选、左侧款号摘要、变更日志（6 个受控模型）
+                ProductItemRouteVO.class,
+                ProductItemRouteHeaderVO.class,
+                ProductItemRouteDetailVO.class,
+                ProductItemRouteDetailVO.SubItemOptionVO.class,
+                ProductItemRouteItemSummaryVO.class,
+                ProductItemRouteLogVO.class,
+                // 物料超数控制（第 3 阶段注册）：左侧供应商摘要、规则主输出、全量导出与变更日志（4 个受控模型）
+                MaterialOverageControlSupplierVO.class,
+                MaterialOverageControlVO.class,
+                MaterialOverageControlExcelVO.class,
+                MaterialOverageControlLogVO.class
         );
         // 同步绑定静态默认注册表，使静态导出入口与主 JSON 配置复用同一份只读映射。
         FieldAccess.setDefault(access);

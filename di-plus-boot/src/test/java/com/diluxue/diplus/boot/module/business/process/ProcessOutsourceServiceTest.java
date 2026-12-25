@@ -29,6 +29,7 @@ import com.diluxue.diplus.base.module.support.dict.domain.entity.DictEntity;
 import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
 import com.diluxue.diplus.boot.module.business.partner.factory.dao.PartnerFactoryDao;
 import com.diluxue.diplus.boot.module.business.partner.factory.service.PartnerFactoryTypeService;
+import com.diluxue.diplus.boot.module.business.product.route.dao.ProductItemRouteDao;
 import com.diluxue.diplus.boot.module.business.process.constant.ProcessEnums;
 import com.diluxue.diplus.boot.module.business.process.outsource.controller.admin.ProcessOutsourceController;
 import com.diluxue.diplus.boot.module.business.process.outsource.dao.ProcessOutsourceDao;
@@ -152,6 +153,9 @@ class ProcessOutsourceServiceTest {
     /** 模拟审计人姓名装配服务。 */
     private UserService auditUsers;
 
+    /** 模拟款工艺路线 DAO（用于删前反向引用锁检）。 */
+    private ProductItemRouteDao productItemRouteDao;
+
     /** 被测外发工序服务实现。 */
     private ProcessOutsourceServiceImpl service;
 
@@ -187,6 +191,7 @@ class ProcessOutsourceServiceTest {
         dataChangeLogDao = mock(DataChangeLogDao.class);
         auditEventPublisher = mock(AuditEventPublisher.class);
         auditUsers = mock(UserService.class);
+        productItemRouteDao = mock(ProductItemRouteDao.class);
 
         fieldAccess = new FieldAccess(
                 UserVO.class,
@@ -208,7 +213,8 @@ class ProcessOutsourceServiceTest {
                 partnerFactoryDao,
                 dataChangeLogDao,
                 auditEventPublisher,
-                auditUsers
+                auditUsers,
+                productItemRouteDao
         );
         ReflectionTestUtils.setField(service, "baseMapper", processOutsourceDao);
         ReflectionTestUtils.setField(service, "entityClass", ProcessOutsourceEntity.class);

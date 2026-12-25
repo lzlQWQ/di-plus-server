@@ -60,6 +60,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.doAnswer;
@@ -347,6 +348,7 @@ class UserDirectPermissionTest {
             assertEquals(UserErrorCode.PARAM_ERROR, ex.getErrorCode());
         }
         verify(userDirectPermissionDao, never()).insert(any(UserDirectPermissionEntity.class));
+        verify(userDirectPermissionDao, never()).batchInsertFields(anyList());
         verify(sessionRevocationService, never()).refreshPermissionsAfterCommit(anyCollection());
     }
 
@@ -485,6 +487,94 @@ class UserDirectPermissionTest {
     }
 
     /**
+     * 个人授权按动作行而非字段数拆批，末批写入不足时中止保存。
+     *
+     * <p>执行流程：步骤一 -> 构造 250 个查看和修改授权及一个查看授权 ->
+     * 步骤二 -> 首批写入成功，末批少写一行，核对冲突错误且不刷新权限。</p>
+     */
+    @Test
+    void splitsFieldActionsAtFiveHundredAndRejectsIncompleteLastBatch() {
+        // 模拟可授权字段目录，使批次边界不依赖实际业务目录的增长。
+        FieldAccess catalog = mock(FieldAccess.class);
+        when(catalog.definition(eq("resource"), any())).thenAnswer(invocation ->
+                new FieldAccess.Definition("resource", "资源", invocation.getArgument(1), "字段", true));
+        ReflectionTestUtils.setField(service, "fieldAccess", catalog);
+        // 前 250 个字段每个占两行，最后一个字段只占一行。
+        List<UserDirectPermissionUpdateDTO.ChangeItem> changes = new ArrayList<>();
+        for (int i = 0; i <= 250; i++) {
+            changes.add(UserDirectPermissionUpdateDTO.ChangeItem.forField("resource", "field" + i,
+                    new UserDirectPermissionUpdateDTO.FieldState(false, false),
+                    new UserDirectPermissionUpdateDTO.FieldState(true, i < 250)));
+        }
+        // 记录每条新增 SQL 的动作数，并让最后一批实际写入零行。
+        List<Integer> sizes = new ArrayList<>();
+        when(userDirectPermissionDao.batchInsertFields(anyList())).thenAnswer(invocation -> {
+            // 同一字段的查看和修改必须拆成独立记录。
+            List<UserDirectPermissionEntity> rows = invocation.getArgument(0);
+            sizes.add(rows.size());
+            return sizes.size() == 1 ? rows.size() : 0;
+        });
+        // 写入失败必须终止保存，不得继续按成功处理。
+        BusinessException failure = assertThrows(BusinessException.class,
+                () -> service.update(updateDto(TARGET_USER_ID, changes)));
+        assertEquals(List.of(500, 1), sizes);
+        assertEquals(UserErrorCode.AUTHORIZATION_CONFLICT, failure.getErrorCode());
+        verify(sessionRevocationService, never()).refreshPermissionsAfterCommit(anyCollection());
+    }
+
+    /**
+     * 同一字段可同时恢复查看和新增修改，撤销其他字段仅使用原主键。
+     *
+     * <p>执行流程：步骤一 -> 准备已撤销的查看与仍有效的查看 ->
+     * 步骤二 -> 混合提交，核对新增、恢复、撤销的分组及统一刷新。</p>
+     */
+    @Test
+    void separatesFieldInsertsRestoresAndRevocationsForOneUser() {
+        // 用真实字段目录校验两项变更，首次授予的修改权不能覆盖已撤销的查看行。
+        Map<String, UserDirectPermissionEntity> store = new LinkedHashMap<>();
+        bindDirectStore(TARGET_USER_ID, store, new AtomicLong(10L));
+        // 手机号查看行已撤销，邮箱查看行仍然有效。
+        UserDirectPermissionEntity phone = UserDirectPermissionEntity.builder().id(1L).userId(TARGET_USER_ID)
+                .resourceCode("systemUser").fieldCode("phone").actionType(FieldActionEnum.VIEW.getValue())
+                .deleted(DeletedEnum.DELETED.getValue()).build();
+        UserDirectPermissionEntity email = UserDirectPermissionEntity.builder().id(2L).userId(TARGET_USER_ID)
+                .resourceCode("systemUser").fieldCode("email").actionType(FieldActionEnum.VIEW.getValue())
+                .deleted(DeletedEnum.NOT_DELETED.getValue()).build();
+        store.put(rowKey(phone), phone);
+        store.put(rowKey(email), email);
+        // 仅允许目标用户、原主键与正确的状态迁移匹配。
+        when(userDirectPermissionDao.batchUpdateFieldStatus(eq(TARGET_USER_ID), eq(List.of(1L)),
+                eq(DeletedEnum.NOT_DELETED.getValue()), eq(OPERATOR_ID), any())).thenAnswer(invocation -> {
+            phone.setDeleted(DeletedEnum.NOT_DELETED.getValue());
+            return 1;
+        });
+        when(userDirectPermissionDao.batchUpdateFieldStatus(eq(TARGET_USER_ID), eq(List.of(2L)),
+                eq(DeletedEnum.DELETED.getValue()), eq(OPERATOR_ID), any())).thenAnswer(invocation -> {
+            email.setDeleted(DeletedEnum.DELETED.getValue());
+            return 1;
+        });
+        // 重算有效授权时使用目标用户自身的数据范围。
+        when(loginManager.resolveUserPermission(TARGET_USER_ID)).thenReturn(emptyPermission());
+        when(dataScopeResolver.resolveFor(any(), eq(DataScopeTypeEnum.USER), any()))
+                .thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.SELF, TARGET_USER_ID, List.of()));
+        // 两个字段的三项动作只触发一次权限刷新。
+        service.update(updateDto(TARGET_USER_ID, List.of(
+                UserDirectPermissionUpdateDTO.ChangeItem.forField("systemUser", "phone",
+                        new UserDirectPermissionUpdateDTO.FieldState(false, false),
+                        new UserDirectPermissionUpdateDTO.FieldState(true, true)),
+                UserDirectPermissionUpdateDTO.ChangeItem.forField("systemUser", "email",
+                        new UserDirectPermissionUpdateDTO.FieldState(true, false),
+                        new UserDirectPermissionUpdateDTO.FieldState(false, false)))));
+        // 查看权沿用原行，修改权单独新增，邮箱查看权已撤销。
+        assertEquals(DeletedEnum.NOT_DELETED.getValue(), phone.getDeleted());
+        assertEquals(DeletedEnum.DELETED.getValue(), email.getDeleted());
+        assertEquals(11L, store.get("F:systemUser\0phone\0" + FieldActionEnum.EDIT.getValue()).getId());
+        verify(userDirectPermissionDao).batchInsertFields(anyList());
+        verify(userDirectPermissionDao, never()).insert(any(UserDirectPermissionEntity.class));
+        verify(sessionRevocationService).refreshPermissionsAfterCommit(anyCollection());
+    }
+
+    /**
      * 将个人授权 DAO Mock 绑定到内存存储，完整模拟 listByUser、insert、restore、条件更新与逻辑撤销。
      *
      * <p>执行流程：步骤一 -> 分别配置查询、插入、按原主键恢复、带实体更新及条件撤销桩逻辑。</p>
@@ -505,6 +595,16 @@ class UserDirectPermissionTest {
             row.setId(idSeq.incrementAndGet());
             store.put(rowKey(row), row);
             return 1;
+        });
+        // 模拟多行插入时为每个新增字段动作分配独立主键。
+        when(userDirectPermissionDao.batchInsertFields(anyList())).thenAnswer(invocation -> {
+            // 仅首次授权的字段动作应出现在新增集合中。
+            List<UserDirectPermissionEntity> rows = invocation.getArgument(0);
+            for (UserDirectPermissionEntity row : rows) {
+                row.setId(idSeq.incrementAndGet());
+                assertNull(store.put(rowKey(row), row));
+            }
+            return rows.size();
         });
         when(userDirectPermissionDao.restore(any(UserDirectPermissionEntity.class))).thenAnswer(invocation -> {
             UserDirectPermissionEntity req = invocation.getArgument(0);

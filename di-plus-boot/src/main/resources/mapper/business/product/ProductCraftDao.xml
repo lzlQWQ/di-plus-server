@@ -1,0 +1,256 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- 工艺说明分页、导出、悲观锁、JSON 文件绑定反查与逻辑删除 SQL 映射 -->
+<mapper namespace="com.diluxue.diplus.boot.module.business.product.craft.dao.ProductCraftDao">
+
+    <!-- 工艺说明视图 resultMap（显式绑定精确泛型 LongJsonListTypeHandler 解析 JSON 数组） -->
+    <resultMap id="CraftViewResultMap" type="com.diluxue.diplus.boot.module.business.product.craft.domain.vo.ProductCraftVO">
+        <id column="id" property="id"/>
+        <result column="version" property="version"/>
+        <result column="category_id" property="categoryId"/>
+        <result column="category_name" property="categoryName"/>
+        <result column="code" property="code"/>
+        <result column="auto_code" property="autoCode"/>
+        <result column="name" property="name"/>
+        <result column="description" property="description"/>
+        <result column="image_file_ids" property="imageFileIds"
+                typeHandler="com.diluxue.diplus.base.common.json.typehandler.LongJsonListTypeHandler"/>
+        <result column="attachment_file_ids" property="attachmentFileIds"
+                typeHandler="com.diluxue.diplus.base.common.json.typehandler.LongJsonListTypeHandler"/>
+        <result column="remark" property="remark"/>
+        <result column="create_by" property="createBy"/>
+        <result column="create_time" property="createTime"/>
+        <result column="update_by" property="updateBy"/>
+        <result column="update_time" property="updateTime"/>
+    </resultMap>
+
+    <!-- 工艺说明实体 resultMap（用于加锁与文件反查 SQL 正确解析 JSON 文件数组） -->
+    <resultMap id="CraftEntityResultMap" type="com.diluxue.diplus.boot.module.business.product.craft.domain.entity.ProductCraftEntity">
+        <id column="id" property="id"/>
+        <result column="category_id" property="categoryId"/>
+        <result column="code" property="code"/>
+        <result column="auto_code" property="autoCode"/>
+        <result column="name" property="name"/>
+        <result column="description" property="description"/>
+        <result column="image_file_ids" property="imageFileIds"
+                typeHandler="com.diluxue.diplus.base.common.json.typehandler.LongJsonListTypeHandler"/>
+        <result column="attachment_file_ids" property="attachmentFileIds"
+                typeHandler="com.diluxue.diplus.base.common.json.typehandler.LongJsonListTypeHandler"/>
+        <result column="remark" property="remark"/>
+        <result column="version" property="version"/>
+        <result column="deleted" property="deleted"/>
+        <result column="create_by" property="createBy"/>
+        <result column="create_time" property="createTime"/>
+        <result column="update_by" property="updateBy"/>
+        <result column="update_time" property="updateTime"/>
+    </resultMap>
+
+    <!-- 工艺说明视图投影列 -->
+    <sql id="craftViewColumns">
+        c.id,
+        c.version,
+        c.category_id,
+        cc.name AS category_name,
+        c.code,
+        c.auto_code,
+        c.name,
+        c.description,
+        c.image_file_ids,
+        c.attachment_file_ids,
+        c.remark,
+        c.create_by,
+        c.create_time,
+        c.update_by,
+        c.update_time
+    </sql>
+
+    <!-- 工艺说明筛选与静态表头筛选条件 -->
+    <sql id="craftQueryWhere">
+        WHERE c.deleted = 0
+        <if test="categoryIds != null and !categoryIds.isEmpty()">
+            AND c.category_id IN
+            <foreach collection="categoryIds" item="catId" open="(" separator="," close=")">
+                #{catId}
+            </foreach>
+        </if>
+        <if test="query != null">
+            <if test="query.keyword != null and query.keyword != ''">
+                AND (
+                    c.code LIKE CONCAT('%', #{query.keyword}, '%') ESCAPE '\\'
+                    OR c.name LIKE CONCAT('%', #{query.keyword}, '%') ESCAPE '\\'
+                    OR c.description LIKE CONCAT('%', #{query.keyword}, '%') ESCAPE '\\'
+                )
+            </if>
+            <if test="query.code != null and query.code != ''">
+                AND c.code LIKE CONCAT('%', #{query.code}, '%') ESCAPE '\\'
+            </if>
+            <if test="query.name != null and query.name != ''">
+                AND c.name LIKE CONCAT('%', #{query.name}, '%') ESCAPE '\\'
+            </if>
+            <if test="query.headerFilters != null and !query.headerFilters.isEmpty()">
+                <foreach collection="query.headerFilters" item="hf">
+                    <choose>
+                        <when test="hf.field == 'categoryName'">
+                            AND cc.name LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'code'">
+                            AND c.code LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'name'">
+                            AND c.name LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'description'">
+                            AND c.description LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'remark'">
+                            AND c.remark LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'createByName'">
+                            AND EXISTS (
+                                SELECT 1 FROM `user` u_cb
+                                WHERE u_cb.id = c.create_by AND u_cb.deleted = 0
+                                  AND u_cb.real_name LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                            )
+                        </when>
+                        <when test="hf.field == 'createTime'">
+                            AND DATE_FORMAT(c.create_time, '%Y-%m-%d %H:%i:%s') LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'updateByName'">
+                            AND EXISTS (
+                                SELECT 1 FROM `user` u_ub
+                                WHERE u_ub.id = c.update_by AND u_ub.deleted = 0
+                                  AND u_ub.real_name LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                            )
+                        </when>
+                        <when test="hf.field == 'updateTime'">
+                            AND DATE_FORMAT(c.update_time, '%Y-%m-%d %H:%i:%s') LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <otherwise>
+                            AND 1 = 0
+                        </otherwise>
+                    </choose>
+                </foreach>
+            </if>
+        </if>
+    </sql>
+
+    <!-- 工艺说明表头排序与默认稳定排序（create_time DESC, id DESC） -->
+    <sql id="craftOrderBy">
+        ORDER BY
+        <if test="query != null and query.headerSort != null">
+            <choose>
+                <when test="query.headerSort.field == 'categoryName'">
+                    cc.name <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'code'">
+                    c.code <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'name'">
+                    c.name <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'createTime'">
+                    c.create_time <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'updateTime'">
+                    c.update_time <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+            </choose>
+        </if>
+        c.create_time DESC, c.id DESC
+    </sql>
+
+    <select id="queryPage" resultMap="CraftViewResultMap">
+        SELECT
+            <include refid="craftViewColumns"/>
+        FROM product_craft c
+        LEFT JOIN product_craft_category cc ON cc.id = c.category_id AND cc.deleted = 0
+        <include refid="craftQueryWhere"/>
+        <include refid="craftOrderBy"/>
+    </select>
+
+    <select id="queryExportList" resultMap="CraftViewResultMap">
+        SELECT
+            <include refid="craftViewColumns"/>
+        FROM product_craft c
+        LEFT JOIN product_craft_category cc ON cc.id = c.category_id AND cc.deleted = 0
+        <include refid="craftQueryWhere"/>
+        <include refid="craftOrderBy"/>
+        LIMIT #{limit}
+    </select>
+
+    <select id="selectForUpdate" resultMap="CraftEntityResultMap">
+        SELECT
+            id, category_id, code, auto_code, name, description,
+            image_file_ids, attachment_file_ids, remark,
+            version, deleted, create_by, create_time, update_by, update_time
+        FROM product_craft
+        WHERE id = #{id} AND deleted = 0
+        FOR UPDATE
+    </select>
+
+    <select id="selectByIdsForUpdate" resultMap="CraftEntityResultMap">
+        SELECT
+            id, category_id, code, auto_code, name, description,
+            image_file_ids, attachment_file_ids, remark,
+            version, deleted, create_by, create_time, update_by, update_time
+        FROM product_craft
+        WHERE deleted = 0
+          AND id IN
+          <foreach collection="ids" item="itemId" open="(" separator="," close=")">
+              #{itemId}
+          </foreach>
+        ORDER BY id ASC
+        FOR UPDATE
+    </select>
+
+    <select id="countByCategoryIdForUpdate" resultType="int">
+        SELECT COUNT(*)
+        FROM product_craft
+        WHERE category_id = #{categoryId} AND deleted = 0
+        FOR UPDATE
+    </select>
+
+    <!-- 兼容 JSON 数组中数字与字符串两种存储形态，防止跨记录盗绑 -->
+    <select id="existsOtherFileBinding" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1
+            FROM product_craft c
+            WHERE c.deleted = 0
+              <if test="excludeId != null">
+                  AND c.id != #{excludeId}
+              </if>
+              AND (
+                  JSON_CONTAINS(c.image_file_ids, CAST(#{fileId} AS JSON))
+                  OR JSON_CONTAINS(c.image_file_ids, JSON_QUOTE(CAST(#{fileId} AS CHAR)))
+                  OR JSON_CONTAINS(c.attachment_file_ids, CAST(#{fileId} AS JSON))
+                  OR JSON_CONTAINS(c.attachment_file_ids, JSON_QUOTE(CAST(#{fileId} AS CHAR)))
+              )
+        )
+    </select>
+
+    <select id="selectByFileId" resultMap="CraftEntityResultMap">
+        SELECT
+            id, category_id, code, auto_code, name, description,
+            image_file_ids, attachment_file_ids, remark,
+            version, deleted, create_by, create_time, update_by, update_time
+        FROM product_craft c
+        WHERE c.deleted = 0
+          AND (
+              JSON_CONTAINS(c.image_file_ids, CAST(#{fileId} AS JSON))
+              OR JSON_CONTAINS(c.image_file_ids, JSON_QUOTE(CAST(#{fileId} AS CHAR)))
+              OR JSON_CONTAINS(c.attachment_file_ids, CAST(#{fileId} AS JSON))
+              OR JSON_CONTAINS(c.attachment_file_ids, JSON_QUOTE(CAST(#{fileId} AS CHAR)))
+          )
+    </select>
+
+    <update id="softDeleteByIdAndVersion">
+        UPDATE product_craft
+        SET deleted = 1,
+            version = version + 1,
+            update_by = #{operatorId},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND version = #{expectedVersion}
+          AND deleted = 0
+    </update>
+</mapper>

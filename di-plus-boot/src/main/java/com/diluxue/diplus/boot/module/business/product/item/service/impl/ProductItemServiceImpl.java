@@ -86,6 +86,7 @@ import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductSet
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductSetSkuVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductSkuVO;
 import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemService;
+import com.diluxue.diplus.boot.module.business.product.route.dao.ProductItemRouteDao;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
@@ -167,6 +168,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
     private final FieldAccess fields;
     private final DataScopeResolver resolver;
     private final DataScopeOperations scopes;
+    private final ProductItemRouteDao productItemRouteDao;
 
     /**
      * 解析当前登录人的款号范围，明细以此款号为权限主体。
@@ -1097,6 +1099,9 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
      * @param child 当前组成对应的子款
      */
     private void detach(ProductSetPartEntity part, ProductItemEntity child) {
+        // 反向移除保护：当前套装存在未删除款工艺路线引用该子款时禁止移除套装组成
+        check(productItemRouteDao == null || !productItemRouteDao.existsBySubItemId(part.getSetItemId(), part.getChildItemId()),
+                "套装子款已被款工艺路线引用，无法移除");
         for (ProductSetSkuEntity link : super.baseMapper.listMappings(part.getSetItemId(), scope())) {
             if (link.getPartId().equals(part.getId())) {
                 // 移除组成会同时删除映射，必须复核映射功能和对应字段。
@@ -1109,6 +1114,9 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             requireAction("delete");
             check(super.baseMapper.lockSkus(List.of(child.getId()), scope()).stream().allMatch(ProductSkuEntity::getDisabledFlag),
                     "请先停用内建款的启用规格");
+            // 反向移除保护：内建子款退出前额外核验其自身作为主款或子款无未删除款工艺路线
+            check(productItemRouteDao == null || !productItemRouteDao.existsByItemIdOrSubItemId(child.getId()),
+                    "内建子款存在未删除的款工艺路线，无法移除");
             retire(child);
         }
     }
@@ -1153,6 +1161,9 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         // 反向删除保护：存在未删除工序分类关联当前款号时禁止删除
         check(processCategoryDao == null || !processCategoryDao.existsByItemId(item.getId()),
                 "款号已被工序分类引用，无法删除");
+        // 反向删除保护：存在未删除款工艺路线（主款或子款）引用当前款号时禁止删除
+        check(productItemRouteDao == null || !productItemRouteDao.existsByItemIdOrSubItemId(item.getId()),
+                "款号已被款工艺路线引用，无法删除");
         for (var row : super.baseMapper.readColors(item.getId(), false, scope())) {
             setColorsDeleted(row, true);
         }
@@ -1627,6 +1638,9 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         boolean changed = !active.isEmpty();
         for (var removed : active.values()) {
             check(skus.stream().noneMatch(s -> removed.getId().equals(s.getItemColorId())), "规格已经引用款色，不能移除");
+            // 反向移除保护：存在未删除款工艺路线成衣颜色引用当前款色时禁止移除
+            check(productItemRouteDao == null || !productItemRouteDao.existsByItemColorId(removed.getId()),
+                    "款色已被款工艺路线引用，不能移除");
             setColorsDeleted(removed, true);
             history.put(removed.getCode(), removed);
         }

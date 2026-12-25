@@ -1,0 +1,455 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- 物料超数控制分页、导出、维度悲观锁、条件审核删除及反向引用校验 SQL 映射 -->
+<mapper namespace="com.diluxue.diplus.boot.module.business.material.control.dao.MaterialOverageControlDao">
+
+    <!-- 规则联表视图投影列 -->
+    <sql id="controlViewColumns">
+        moc.id,
+        moc.version,
+        moc.bill_type,
+        moc.provider_id,
+        pa.code AS provider_code,
+        pa.name AS provider_name,
+        moc.mate_type,
+        moc.material_id,
+        mi.code AS material_code,
+        mi.name AS material_name,
+        CASE WHEN mi.id IS NULL THEN NULL WHEN mi.accessory_flag = 1 THEN 1 ELSE 0 END AS accessory_flag,
+        moc.category_id,
+        mc.code AS category_code,
+        mc.name AS category_name,
+        CASE
+            WHEN mc.id IS NULL OR dd.id IS NULL THEN NULL
+            WHEN dd.data_value IN ('面料', '纱线') THEN 0
+            ELSE 1
+        END AS category_accessory_flag,
+        moc.data_type,
+        moc.super_number_type,
+        moc.sort_order,
+        moc.min_qty,
+        moc.max_qty,
+        moc.control_type,
+        moc.over_rate,
+        moc.over_qty,
+        moc.over_limit,
+        moc.remark,
+        moc.check_state,
+        moc.check_by,
+        moc.check_time,
+        moc.create_by,
+        moc.create_time,
+        moc.update_by,
+        moc.update_time
+    </sql>
+
+    <!-- 规则联表数据源（关联表的 deleted = 0 均置于 LEFT JOIN ON 中避免误过滤主表） -->
+    <sql id="controlViewFrom">
+        FROM material_overage_control moc
+        LEFT JOIN partner_archive pa ON pa.id = moc.provider_id AND pa.archive_type = 1 AND pa.deleted = 0
+        LEFT JOIN material_item mi ON mi.id = moc.material_id AND mi.deleted = 0
+        LEFT JOIN material_category mc ON mc.id = moc.category_id AND mc.deleted = 0
+        LEFT JOIN dict_data dd ON dd.id = mc.kind_id AND dd.deleted = 0
+    </sql>
+
+    <!-- 面料（201）数据权限条件片段（作用于表别名 mi） -->
+    <sql id="fabricScopeCondition">
+        <choose>
+            <when test="filterScope != null and filterScope.fabricScope != null and filterScope.fabricScope.kind != null and filterScope.fabricScope.kind.name() == 'ALL'"/>
+            <when test="filterScope != null and filterScope.fabricScope != null and filterScope.fabricScope.kind != null and filterScope.fabricScope.kind.name() == 'SELF' and filterScope.fabricScope.userId != null">
+                AND mi.create_by = #{filterScope.fabricScope.userId}
+            </when>
+            <when test="filterScope != null and filterScope.fabricScope != null and filterScope.fabricScope.kind != null and filterScope.fabricScope.kind.name() == 'DEPARTMENTS' and filterScope.fabricScope.departmentIds != null and !filterScope.fabricScope.departmentIds.isEmpty()">
+                AND mi.department_id IN
+                <foreach collection="filterScope.fabricScope.departmentIds" item="deptId" open="(" separator="," close=")">
+                    #{deptId}
+                </foreach>
+            </when>
+            <when test="filterScope != null and filterScope.fabricScope != null and filterScope.fabricScope.kind != null and filterScope.fabricScope.kind.name() == 'SELF_OR_DEPARTMENTS' and filterScope.fabricScope.userId != null and filterScope.fabricScope.departmentIds != null and !filterScope.fabricScope.departmentIds.isEmpty()">
+                AND (mi.create_by = #{filterScope.fabricScope.userId} OR mi.department_id IN
+                    <foreach collection="filterScope.fabricScope.departmentIds" item="deptId" open="(" separator="," close=")">
+                        #{deptId}
+                    </foreach>
+                )
+            </when>
+            <otherwise>
+                AND 1 = 0
+            </otherwise>
+        </choose>
+    </sql>
+
+    <!-- 辅料（202）数据权限条件片段（作用于表别名 mi） -->
+    <sql id="accessoryScopeCondition">
+        <choose>
+            <when test="filterScope != null and filterScope.accessoryScope != null and filterScope.accessoryScope.kind != null and filterScope.accessoryScope.kind.name() == 'ALL'"/>
+            <when test="filterScope != null and filterScope.accessoryScope != null and filterScope.accessoryScope.kind != null and filterScope.accessoryScope.kind.name() == 'SELF' and filterScope.accessoryScope.userId != null">
+                AND mi.create_by = #{filterScope.accessoryScope.userId}
+            </when>
+            <when test="filterScope != null and filterScope.accessoryScope != null and filterScope.accessoryScope.kind != null and filterScope.accessoryScope.kind.name() == 'DEPARTMENTS' and filterScope.accessoryScope.departmentIds != null and !filterScope.accessoryScope.departmentIds.isEmpty()">
+                AND mi.department_id IN
+                <foreach collection="filterScope.accessoryScope.departmentIds" item="deptId" open="(" separator="," close=")">
+                    #{deptId}
+                </foreach>
+            </when>
+            <when test="filterScope != null and filterScope.accessoryScope != null and filterScope.accessoryScope.kind != null and filterScope.accessoryScope.kind.name() == 'SELF_OR_DEPARTMENTS' and filterScope.accessoryScope.userId != null and filterScope.accessoryScope.departmentIds != null and !filterScope.accessoryScope.departmentIds.isEmpty()">
+                AND (mi.create_by = #{filterScope.accessoryScope.userId} OR mi.department_id IN
+                    <foreach collection="filterScope.accessoryScope.departmentIds" item="deptId" open="(" separator="," close=")">
+                        #{deptId}
+                    </foreach>
+                )
+            </when>
+            <otherwise>
+                AND 1 = 0
+            </otherwise>
+        </choose>
+    </sql>
+
+    <!-- 规则通用筛选与静态白名单表头筛选条件（严格按查看权与 201/202 范围防护侧信道探测） -->
+    <sql id="controlQueryWhere">
+        WHERE moc.deleted = 0
+        <if test="query != null">
+            <if test="query.billType != null">
+                AND moc.bill_type = #{query.billType}
+            </if>
+            <if test="query.mateType != null">
+                AND moc.mate_type = #{query.mateType}
+            </if>
+            <if test="query.providerId != null">
+                AND moc.provider_id = #{query.providerId}
+            </if>
+            <if test="query.checkState != null">
+                AND moc.check_state = #{query.checkState}
+            </if>
+            <if test="query.keyword != null and query.keyword != ''">
+                AND (
+                    1 = 0
+                    <if test="filterScope != null and filterScope.canSearchSupplierCode">
+                        OR pa.code LIKE CONCAT('%', #{query.keyword}, '%') ESCAPE '\\'
+                    </if>
+                    <if test="filterScope != null and filterScope.canSearchSupplierName">
+                        OR pa.name LIKE CONCAT('%', #{query.keyword}, '%') ESCAPE '\\'
+                    </if>
+                    <if test="filterScope != null and filterScope.canSearchFabricCode">
+                        OR (mi.accessory_flag = 0 <include refid="fabricScopeCondition"/> AND mi.code LIKE CONCAT('%', #{query.keyword}, '%') ESCAPE '\\')
+                    </if>
+                    <if test="filterScope != null and filterScope.canSearchFabricName">
+                        OR (mi.accessory_flag = 0 <include refid="fabricScopeCondition"/> AND mi.name LIKE CONCAT('%', #{query.keyword}, '%') ESCAPE '\\')
+                    </if>
+                    <if test="filterScope != null and filterScope.canSearchAccessoryCode">
+                        OR (mi.accessory_flag = 1 <include refid="accessoryScopeCondition"/> AND mi.code LIKE CONCAT('%', #{query.keyword}, '%') ESCAPE '\\')
+                    </if>
+                    <if test="filterScope != null and filterScope.canSearchAccessoryName">
+                        OR (mi.accessory_flag = 1 <include refid="accessoryScopeCondition"/> AND mi.name LIKE CONCAT('%', #{query.keyword}, '%') ESCAPE '\\')
+                    </if>
+                    <if test="filterScope != null and filterScope.canSearchCategoryCode">
+                        OR mc.code LIKE CONCAT('%', #{query.keyword}, '%') ESCAPE '\\'
+                    </if>
+                    <if test="filterScope != null and filterScope.canSearchCategoryName">
+                        OR mc.name LIKE CONCAT('%', #{query.keyword}, '%') ESCAPE '\\'
+                    </if>
+                    <if test="filterScope != null and filterScope.canSearchRemark">
+                        OR moc.remark LIKE CONCAT('%', #{query.keyword}, '%') ESCAPE '\\'
+                    </if>
+                )
+            </if>
+            <if test="query.headerFilters != null and !query.headerFilters.isEmpty()">
+                <foreach collection="query.headerFilters" item="hf">
+                    <choose>
+                        <when test="hf.field == 'providerCode'">
+                            AND pa.code LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'providerName'">
+                            AND pa.name LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'materialCode'">
+                            AND (
+                                1 = 0
+                                <if test="filterScope != null and filterScope.canSearchFabricCode">
+                                    OR (mi.accessory_flag = 0 <include refid="fabricScopeCondition"/> AND mi.code LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\')
+                                </if>
+                                <if test="filterScope != null and filterScope.canSearchAccessoryCode">
+                                    OR (mi.accessory_flag = 1 <include refid="accessoryScopeCondition"/> AND mi.code LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\')
+                                </if>
+                            )
+                        </when>
+                        <when test="hf.field == 'materialName'">
+                            AND (
+                                1 = 0
+                                <if test="filterScope != null and filterScope.canSearchFabricName">
+                                    OR (mi.accessory_flag = 0 <include refid="fabricScopeCondition"/> AND mi.name LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\')
+                                </if>
+                                <if test="filterScope != null and filterScope.canSearchAccessoryName">
+                                    OR (mi.accessory_flag = 1 <include refid="accessoryScopeCondition"/> AND mi.name LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\')
+                                </if>
+                            )
+                        </when>
+                        <when test="hf.field == 'categoryCode'">
+                            AND mc.code LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'categoryName'">
+                            AND mc.name LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'dataType'">
+                            AND CAST(moc.data_type AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'superNumberType'">
+                            AND CAST(moc.super_number_type AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'sortOrder'">
+                            AND CAST(moc.sort_order AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'controlType'">
+                            AND CAST(moc.control_type AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'remark'">
+                            AND moc.remark LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'checkState'">
+                            AND CAST(moc.check_state AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'checkByName'">
+                            AND EXISTS (
+                                SELECT 1 FROM `user` u_ck
+                                WHERE u_ck.id = moc.check_by AND u_ck.deleted = 0
+                                  AND u_ck.real_name LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                            )
+                        </when>
+                        <when test="hf.field == 'checkTime'">
+                            AND DATE_FORMAT(moc.check_time, '%Y-%m-%d %H:%i:%s') LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'createByName'">
+                            AND EXISTS (
+                                SELECT 1 FROM `user` u_cb
+                                WHERE u_cb.id = moc.create_by AND u_cb.deleted = 0
+                                  AND u_cb.real_name LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                            )
+                        </when>
+                        <when test="hf.field == 'createTime'">
+                            AND DATE_FORMAT(moc.create_time, '%Y-%m-%d %H:%i:%s') LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'updateByName'">
+                            AND EXISTS (
+                                SELECT 1 FROM `user` u_ub
+                                WHERE u_ub.id = moc.update_by AND u_ub.deleted = 0
+                                  AND u_ub.real_name LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                            )
+                        </when>
+                        <when test="hf.field == 'updateTime'">
+                            AND DATE_FORMAT(moc.update_time, '%Y-%m-%d %H:%i:%s') LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <otherwise>
+                            AND 1 = 0
+                        </otherwise>
+                    </choose>
+                </foreach>
+            </if>
+        </if>
+    </sql>
+
+    <!-- 表头排序优先，随后固定默认稳定排序 sort_order ASC, create_time DESC, id DESC -->
+    <sql id="controlOrderBy">
+        ORDER BY
+        <if test="query != null and query.headerSort != null">
+            <choose>
+                <when test="query.headerSort.field == 'providerCode'">
+                    pa.code <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'providerName'">
+                    pa.name <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'materialCode'">
+                    CASE
+                        WHEN 1 = 0
+                        <if test="filterScope != null and filterScope.canSearchFabricCode">
+                            OR (mi.accessory_flag = 0 <include refid="fabricScopeCondition"/>)
+                        </if>
+                        <if test="filterScope != null and filterScope.canSearchAccessoryCode">
+                            OR (mi.accessory_flag = 1 <include refid="accessoryScopeCondition"/>)
+                        </if>
+                        THEN mi.code
+                        ELSE NULL
+                    END <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'materialName'">
+                    CASE
+                        WHEN 1 = 0
+                        <if test="filterScope != null and filterScope.canSearchFabricName">
+                            OR (mi.accessory_flag = 0 <include refid="fabricScopeCondition"/>)
+                        </if>
+                        <if test="filterScope != null and filterScope.canSearchAccessoryName">
+                            OR (mi.accessory_flag = 1 <include refid="accessoryScopeCondition"/>)
+                        </if>
+                        THEN mi.name
+                        ELSE NULL
+                    END <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'categoryCode'">
+                    mc.code <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'categoryName'">
+                    mc.name <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'dataType'">
+                    moc.data_type <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'superNumberType'">
+                    moc.super_number_type <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'sortOrder'">
+                    moc.sort_order <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'minQty'">
+                    moc.min_qty <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'maxQty'">
+                    moc.max_qty <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'controlType'">
+                    moc.control_type <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'overRate'">
+                    moc.over_rate <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'overQty'">
+                    moc.over_qty <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'overLimit'">
+                    moc.over_limit <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'checkState'">
+                    moc.check_state <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'checkTime'">
+                    moc.check_time <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'createTime'">
+                    moc.create_time <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'updateTime'">
+                    moc.update_time <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+            </choose>
+        </if>
+        moc.sort_order ASC, moc.create_time DESC, moc.id DESC
+    </sql>
+
+    <!-- 规则主实体基础投影列 -->
+    <sql id="controlEntityColumns">
+        id, bill_type, provider_id, mate_type, material_id, category_id, data_type,
+        super_number_type, sort_order, min_qty, max_qty, control_type,
+        over_rate, over_qty, over_limit, remark,
+        check_state, check_by, check_time,
+        version, deleted, create_by, create_time, update_by, update_time
+    </sql>
+
+    <select id="queryPage"
+            resultType="com.diluxue.diplus.boot.module.business.material.control.domain.vo.MaterialOverageControlVO">
+        SELECT
+            <include refid="controlViewColumns"/>
+        <include refid="controlViewFrom"/>
+        <include refid="controlQueryWhere"/>
+        <include refid="controlOrderBy"/>
+    </select>
+
+    <select id="queryExportList"
+            resultType="com.diluxue.diplus.boot.module.business.material.control.domain.vo.MaterialOverageControlVO">
+        SELECT
+            <include refid="controlViewColumns"/>
+        <include refid="controlViewFrom"/>
+        <include refid="controlQueryWhere"/>
+        <include refid="controlOrderBy"/>
+        LIMIT #{limit}
+    </select>
+
+    <select id="selectByIdsForUpdate"
+            resultType="com.diluxue.diplus.boot.module.business.material.control.domain.entity.MaterialOverageControlEntity"
+            flushCache="true" useCache="false">
+        SELECT
+            <include refid="controlEntityColumns"/>
+        FROM material_overage_control
+        WHERE deleted = 0
+          AND id IN
+          <foreach collection="ids" item="itemId" open="(" separator="," close=")">
+              #{itemId}
+          </foreach>
+        ORDER BY id ASC
+        FOR UPDATE
+    </select>
+
+    <!-- 严格按 idx_dimension 复合索引列序加锁，在 REPEATABLE_READ 隔离级别下激活 Next-Key/Gap Lock -->
+    <select id="selectByDimensionForUpdate"
+            resultType="com.diluxue.diplus.boot.module.business.material.control.domain.entity.MaterialOverageControlEntity"
+            flushCache="true" useCache="false">
+        SELECT
+            <include refid="controlEntityColumns"/>
+        FROM material_overage_control
+        WHERE bill_type = #{billType}
+          AND provider_id = #{providerId}
+          AND mate_type = #{mateType}
+          AND material_id = #{materialId}
+          AND category_id = #{categoryId}
+          AND data_type = #{dataType}
+          AND deleted = 0
+        ORDER BY id ASC
+        FOR UPDATE
+    </select>
+
+    <update id="conditionalUpdateAudit">
+        UPDATE material_overage_control
+        SET check_state = #{targetCheckState},
+            check_by = #{checkBy},
+            check_time = #{checkTime},
+            version = version + 1,
+            update_by = #{updateBy},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND check_state = #{expectedCheckState}
+          AND version = #{expectedVersion}
+          AND deleted = 0
+    </update>
+
+    <update id="softDeleteByIdAndVersion">
+        UPDATE material_overage_control
+        SET deleted = 1,
+            version = version + 1,
+            update_by = #{updateBy},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND check_state = 0
+          AND version = #{expectedVersion}
+          AND deleted = 0
+    </update>
+
+    <select id="existsByMaterialIds" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS (
+            SELECT 1
+            FROM material_overage_control
+            WHERE deleted = 0
+              AND material_id IN
+              <foreach collection="materialIds" item="mid" open="(" separator="," close=")">
+                  #{mid}
+              </foreach>
+            FOR SHARE
+        )
+    </select>
+
+    <select id="existsByCategoryId" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS (
+            SELECT 1
+            FROM material_overage_control
+            WHERE category_id = #{categoryId}
+              AND deleted = 0
+            FOR SHARE
+        )
+    </select>
+
+    <select id="existsByProviderId" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS (
+            SELECT 1
+            FROM material_overage_control
+            WHERE provider_id = #{providerId}
+              AND deleted = 0
+            FOR SHARE
+        )
+    </select>
+</mapper>

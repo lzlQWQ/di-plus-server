@@ -51,6 +51,29 @@
           AND deleted = 1
     </update>
 
+    <insert id="batchInsertFields">
+        INSERT INTO user_direct_permission
+            (id, user_id, resource_code, field_code, action_type, deleted, create_by, create_time, update_by, update_time)
+        VALUES
+        <foreach collection="entityList" item="row" separator=",">
+            (#{row.id}, #{row.userId}, #{row.resourceCode}, #{row.fieldCode}, #{row.actionType},
+             #{row.deleted}, #{row.createBy}, #{row.createTime}, #{row.updateBy}, #{row.updateTime})
+        </foreach>
+    </insert>
+
+    <update id="batchUpdateFieldStatus">
+        UPDATE user_direct_permission
+        SET deleted = #{deleted}, update_by = #{updateBy}, update_time = #{updateTime}
+        WHERE user_id = #{userId}
+          AND action_type IS NOT NULL
+          AND menu_id IS NULL AND data_scope_type IS NULL
+          AND deleted = <choose><when test="deleted == 0">1</when><otherwise>0</otherwise></choose>
+          AND id IN
+          <foreach collection="ids" item="id" open="(" separator="," close=")">
+              #{id}
+          </foreach>
+    </update>
+
     <select id="listUserIdsByMenus" resultType="java.lang.Long">
         SELECT DISTINCT user_id
         FROM user_direct_permission

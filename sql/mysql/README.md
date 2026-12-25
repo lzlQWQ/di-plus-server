@@ -26,6 +26,8 @@
 | `migration/versions/V20261223.21__customer_menus.sql` | 在 `PARTNER_FACTORY` 所属目录（兼容 `PARTNER_ROOT` 与改名后的 `ARCHIVE_ROOT`）下新增「客户档案」页面与 18 项操作，在 `PARTNER_FACTORY` 下补充 `partner:factory:genCustomer`（共 19 项操作，含前置唯一性与冲突核验，不写入 `role_menu`） |
 | `migration/versions/V20261223.22__process_tables.sql` | 工序档案增量建表：新建 `process_group`、`process_category`、`process_operation`、`process_operation_part`、`process_part`、`process_outsource` 共 6 张表（每表非主键索引 `<= 5`，无删表语句） |
 | `migration/versions/V20261223.23__process_menus.sql` | 工序档案目录与操作权限：复用或新建一级目录 `ARCHIVE_ROOT` → 二级目录 `ARCHIVE_PROCESS_ROOT` → 4 个页面（工序组档案、工序档案、外发工序、部位档案）及 44 项操作权（含前置唯一性与冲突核验，不写入 `role_menu`） |
+| `migration/versions/V20261224.26__archive_tech_route_control_tables.sql` | 产品基础档案、款工艺路线与物料超数控制建表增量：新建 `product_suit_part`、`product_craft_category`、`product_craft`、`product_size_part_category`、`product_size_part`、`product_size_part_value`、`product_item_route_header`、`product_item_route`、`material_overage_control` 共 9 张表（每表非主键索引 `<= 5`，无删表语句） |
+| `migration/versions/V20261224.27__archive_tech_route_control_menus.sql` | 产品基础档案、款工艺路线与物料超数控制目录与权限：优先复用 `ARCHIVE_ROOT` / `PRODUCT_ROOT` / `BASIC_ROOT`（缺失时兜底新建），新增 5 个页面与 51 项操作权（含 `product:route:delete`，前后端权限码一致，不写入 `role_menu`） |
 | `xxl-job/3.4.2/tables_xxl_job.sql` | XXL-JOB 3.4.2 调度中心官方建表脚本（按需部署定时任务调度中心时导入） |
 
 ## 底座表清单（37 张）
@@ -176,6 +178,7 @@
 | `20261224.23` | [菜单导航布局](migration/versions/V20261224.23__menu_layout.sql) | 12 个一级目录归并至 7 个。依赖工序等 98 个原菜单编码，不重置原有授权 |
 | `20261224.24` | [开放平台数据表](migration/versions/V20261224.24__open_api.sql) | 应用、接口、代办、防重、限流和日志共 6 张表 |
 | `20261224.25` | [开放平台菜单](migration/versions/V20261224.25__open_api_menu.sql) | 系统管理新增 1 个页面及 10 个操作，不自动授予业务角色 |
+| `20261224.26`、`20261224.27` | [产品基础、款工艺路线与物料超数控制](#产品基础款工艺路线与物料超数控制增量升级) | 新增 9 张表、5 个页面与 51 项操作，优先复用 `PRODUCT_ROOT`/`BASIC_ROOT`/`ARCHIVE_ROOT`，不预授角色 |
 
 - **顺序执行与真库断言核验步骤**：
   1. **升级前核对**：完成可恢复备份，暂停后台对 `dict` 与 `menu` 表的并发写入，确认目标库尚未建立 `customer_archive`/`customer_brand`、尚无同名 `customer_*` 字典编码与客户权限码，并记录升级前 `role_menu` 摘要。
@@ -225,8 +228,6 @@ WHERE l.business_type = 401
 ```
 
 ## 开发演示数据
-
-[demo.sql](demo.sql) 独立于全量脚本和增量 SQL。仅在开发或测试库使用。备份目标库并按版本顺序手动执行尚未应用的[增量 SQL](migration/versions/) 至 `20261224.18`，并按[仓库档案](#20261224032026122417-仓库档案)核对安装情况后，选中目标库，用支持 DELIMITER 和存储过程的 MySQL 客户端执行整份脚本。命令行客户端已选库时可执行 `SOURCE C:/code/2026H2/di_plus/di-plus-server/sql/mysql/demo.sql`。需要创建、执行、删除临时演示过程的权限。脚本不含删库、删表或清空业务表命令。
 
 [demo.sql](demo.sql) 独立于全量脚本和增量 SQL。仅在开发或测试库使用。备份目标库并按版本顺序手动执行尚未应用的[增量 SQL](migration/versions/) 至 `20261224.22` 后，选中目标库，用支持 DELIMITER 和存储过程的 MySQL 客户端执行整份脚本。命令行客户端已选库时可执行 `SOURCE C:/code/2026H2/di_plus/di-plus-server/sql/mysql/demo.sql`。需要创建、执行、删除临时演示过程的权限。脚本不含删库、删表或清空业务表命令。
 
@@ -401,3 +402,24 @@ FROM supply_record WHERE deleted=0 AND kind IN ('Warehouse','Bin','Grant') ORDER
 先备份并校验可恢复性，停写后按 .23、.24、.25 执行。禁止并发修改菜单。首次 .23 应返回 applied。若提示 check dependencies and menu codes，请先核对旧菜单及工序等依赖，不再继续。已安装后 .23 返回 already present，不覆盖之后拖动的顺序。.24 与 .25 只执行一次。遇到部分建表成功须停止并按备份恢复，核验后再继续。不要覆盖既有角色和个人授权。部署后重新登录。
 
 核对 7 个一级目录、6 张 open_ 表、OPEN_PLATFORM 入口及 10 项 open:app: 操作。角色菜单与个人授权关系应保持不变。开发环境先执行 [demo.sql](demo.sql)，再执行 [demo-open.sql](demo-open.sql) 和 [demo-check.sql](demo-check.sql)。[覆盖清单](demo.md)列出样本范围和环境依赖。实际接入见[开放平台接入指南](../../docs/02-业务领域/开放平台接入指南.md)。
+
+## 产品基础、款工艺路线与物料超数控制增量升级
+
+本批两份增量紧接 `V20261224.25` 之后顺序编号为 `20261224.26`、`20261224.27`，不修改全量基线 `di_plus.sql`（`20261223.07`）与任何已发布脚本，不预授 `role_menu`。详见[产品领域表结构设计](../../docs/02-业务领域/产品领域/产品领域表结构设计.md)与[物料领域表结构设计](../../docs/02-业务领域/物料领域/物料领域表结构设计.md)：
+
+| 版本 | SQL 文件 | 说明 |
+| :--- | :--- | :--- |
+| `20261224.26` | [`V20261224.26__archive_tech_route_control_tables.sql`](migration/versions/V20261224.26__archive_tech_route_control_tables.sql) | 新建 9 张表：`product_suit_part`、`product_craft_category`、`product_craft`、`product_size_part_category`、`product_size_part`、`product_size_part_value`、`product_item_route_header`、`product_item_route`（`exchange_rate` 为 `decimal(24,10) unsigned`）、`material_overage_control`；全部 `InnoDB` / `utf8mb4_0900_as_cs`，无 `AUTO_INCREMENT`、无物理外键、无 `DROP TABLE`，每表非主键索引 `<= 5` |
+| `20261224.27` | [`V20261224.27__archive_tech_route_control_menus.sql`](migration/versions/V20261224.27__archive_tech_route_control_menus.sql) | 前置存储过程校验 `ARCHIVE_ROOT`、`PRODUCT_ROOT`、`BASIC_ROOT` 均无异常残留且全部 5 个新页面与 51 项操作权限全局无冲突；优先复用 `V20261224.23` 归并后的 `PRODUCT_ROOT`（挂载套装部位/尺寸部位/工艺说明）与 `BASIC_ROOT`（挂载款工艺路线），缺失时兜底新建 `ARCHIVE_PRODUCT_ROOT` / `ARCHIVE_BASIC_ROOT`，物料超数控制平级挂于 `ARCHIVE_ROOT`；单会话 `SET @menu_id` 递增插入，不写 `role_menu` |
+
+- **顺序执行与真库断言核验步骤**：
+  1. **升级前核对**：完成可恢复备份，暂停后台对 `menu` 表的并发写入，确认目标库尚未建立上述 9 张新表、`ARCHIVE_ROOT`/`PRODUCT_ROOT`/`BASIC_ROOT` 各自为 0 条或 1 条有效启用目录、尚无上述 5 个新页面编码及 51 项权限码，并记录升级前 `role_menu` 记录数与摘要。
+  2. **原生 `mysql` 客户端顺序执行**（连接须启用 `--default-character-set=utf8mb4` 且支持 `DELIMITER` 与存储过程）：
+     - 全新隔离 MySQL 8 测试库：导入 `di_plus.sql` 后按版本升序执行 `V20261223.08` 至 `V20261224.25`（及按需兼容库脚本），再顺序执行 `V20261224.26` → `V20261224.27`；
+     - 已升级至 `V20261224.25` 的存量库：在同一目标库顺序执行 `V20261224.26` → `V20261224.27`。
+  3. **升级后 SQL 断言核验**：
+     - 9 张新表均存在，字符集均为 `utf8mb4`、排序规则均为 `utf8mb4_0900_as_cs`，均无 `AUTO_INCREMENT` 与物理外键，且每张表非主键索引数 `<= 5`；
+     - `product_item_route.exchange_rate` 为 `decimal(24,10) unsigned`；`product_size_part` 的 `positive_error`/`negative_error`/`pre_skip_rule`/`next_skip_rule` 与 `product_size_part_value.skip_value` 不带 `unsigned`；
+     - `menu` 在产品档案目录（`PRODUCT_ROOT`）下新增 `PRODUCT_SUIT_PART`、`PRODUCT_SIZE_PART`、`PRODUCT_CRAFT`，在基础档案目录（`BASIC_ROOT`）下新增 `PRODUCT_ITEM_ROUTE`，在 `ARCHIVE_ROOT` 下新增平级页面 `MATERIAL_OVERAGE_CONTROL`，共 51 项 `menu_type = 3` 操作（`api_perms = web_perms`，`parent_id = context_menu_id`）；
+     - 既有 `role_menu` 授权记录与升级前完全一致，临时存储过程 `di_plus_check_archive_tech_route_control_menus_20261224_27` 已自动清理。
+  4. **中断恢复**：若建表或菜单执行失败立即停写，保留错误日志并优先从升级前备份恢复后再排查重试，**严禁整份重放**。

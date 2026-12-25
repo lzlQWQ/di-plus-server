@@ -36,7 +36,7 @@ import com.diluxue.diplus.boot.module.business.basic.currency.domain.dto.BasicCu
 import com.diluxue.diplus.boot.module.business.basic.currency.domain.dto.query.BasicCurrencyQueryDTO;
 import com.diluxue.diplus.boot.module.business.basic.currency.domain.entity.BasicCurrencyEntity;
 import com.diluxue.diplus.boot.module.business.basic.currency.domain.vo.BasicCurrencyVO;
-import com.diluxue.diplus.boot.module.business.basic.currency.service.BasicCurrencyService;
+import com.diluxue.diplus.boot.module.business.product.route.dao.ProductItemRouteDao;
 import java.util.List;
 import java.util.Objects;
 import lombok.RequiredArgsConstructor;
@@ -62,6 +62,7 @@ public class BasicCurrencyServiceImpl extends ServiceImpl<BasicCurrencyDao, Basi
 
     private final FieldAccess fields;
     private final ObjectProvider<BasicCurrencyService> self;
+    private final ProductItemRouteDao productItemRouteDao;
 
     /**
      * 分页查询币种档案。
@@ -298,6 +299,8 @@ public class BasicCurrencyServiceImpl extends ServiceImpl<BasicCurrencyDao, Basi
     /** 公司持有币种记录的外部引用，修改编码及删除前检查。 */
     private void requireUnused(BasicCurrencyEntity row) {
         check(!baseMapper.referenced(row.getId()), "币种已被引用，不能删除或更换编码");
+        // 反向引用锁检：存在未删除款工艺路线引用当前币种时禁止删除或更换编码
+        check(!productItemRouteDao.existsByCurrencyId(row.getId()), "币种已被款工艺路线引用，不能删除或更换编码");
     }
 
     /** 来源权限独立于公司档案授权。 */

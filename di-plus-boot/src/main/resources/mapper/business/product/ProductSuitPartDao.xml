@@ -1,0 +1,178 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- 套装部位档案分页、导出、悲观锁与带版本逻辑删除 SQL 映射 -->
+<mapper namespace="com.diluxue.diplus.boot.module.business.product.suitpart.dao.ProductSuitPartDao">
+
+    <!-- 套装部位视图公共投影列 -->
+    <sql id="suitPartViewColumns">
+        sp.id,
+        sp.version,
+        sp.code,
+        sp.auto_code,
+        sp.name,
+        sp.name_en,
+        sp.name_tw,
+        sp.name_vi,
+        sp.name_ja,
+        sp.remark,
+        sp.create_by,
+        sp.create_time,
+        sp.update_by,
+        sp.update_time
+    </sql>
+
+    <!-- 套装部位通用筛选与静态表头筛选条件 -->
+    <sql id="suitPartQueryWhere">
+        WHERE sp.deleted = 0
+        <if test="query != null">
+            <if test="query.keyword != null and query.keyword != ''">
+                AND (
+                    sp.code LIKE CONCAT('%', #{query.keyword}, '%') ESCAPE '\\'
+                    OR sp.name LIKE CONCAT('%', #{query.keyword}, '%') ESCAPE '\\'
+                    OR sp.name_en LIKE CONCAT('%', #{query.keyword}, '%') ESCAPE '\\'
+                )
+            </if>
+            <if test="query.code != null and query.code != ''">
+                AND sp.code LIKE CONCAT('%', #{query.code}, '%') ESCAPE '\\'
+            </if>
+            <if test="query.name != null and query.name != ''">
+                AND sp.name LIKE CONCAT('%', #{query.name}, '%') ESCAPE '\\'
+            </if>
+            <if test="query.headerFilters != null and !query.headerFilters.isEmpty()">
+                <foreach collection="query.headerFilters" item="hf">
+                    <choose>
+                        <when test="hf.field == 'code'">
+                            AND sp.code LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'name'">
+                            AND sp.name LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'nameEn'">
+                            AND sp.name_en LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'nameTw'">
+                            AND sp.name_tw LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'nameVi'">
+                            AND sp.name_vi LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'nameJa'">
+                            AND sp.name_ja LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'remark'">
+                            AND sp.remark LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'createByName'">
+                            AND EXISTS (
+                                SELECT 1 FROM `user` u_cb
+                                WHERE u_cb.id = sp.create_by AND u_cb.deleted = 0
+                                  AND u_cb.real_name LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                            )
+                        </when>
+                        <when test="hf.field == 'createTime'">
+                            AND DATE_FORMAT(sp.create_time, '%Y-%m-%d %H:%i:%s') LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'updateByName'">
+                            AND EXISTS (
+                                SELECT 1 FROM `user` u_ub
+                                WHERE u_ub.id = sp.update_by AND u_ub.deleted = 0
+                                  AND u_ub.real_name LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                            )
+                        </when>
+                        <when test="hf.field == 'updateTime'">
+                            AND DATE_FORMAT(sp.update_time, '%Y-%m-%d %H:%i:%s') LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <otherwise>
+                            AND 1 = 0
+                        </otherwise>
+                    </choose>
+                </foreach>
+            </if>
+        </if>
+    </sql>
+
+    <!-- 套装部位静态表头排序与默认稳定排序（create_time DESC, id DESC） -->
+    <sql id="suitPartOrderBy">
+        ORDER BY
+        <if test="query != null and query.headerSort != null">
+            <choose>
+                <when test="query.headerSort.field == 'code'">
+                    sp.code <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'name'">
+                    sp.name <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'nameEn'">
+                    sp.name_en <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'nameTw'">
+                    sp.name_tw <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'nameVi'">
+                    sp.name_vi <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'nameJa'">
+                    sp.name_ja <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'createTime'">
+                    sp.create_time <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'updateTime'">
+                    sp.update_time <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+            </choose>
+        </if>
+        sp.create_time DESC, sp.id DESC
+    </sql>
+
+    <select id="queryPage" resultType="com.diluxue.diplus.boot.module.business.product.suitpart.domain.vo.ProductSuitPartVO">
+        SELECT
+            <include refid="suitPartViewColumns"/>
+        FROM product_suit_part sp
+        <include refid="suitPartQueryWhere"/>
+        <include refid="suitPartOrderBy"/>
+    </select>
+
+    <select id="queryExportList" resultType="com.diluxue.diplus.boot.module.business.product.suitpart.domain.vo.ProductSuitPartVO">
+        SELECT
+            <include refid="suitPartViewColumns"/>
+        FROM product_suit_part sp
+        <include refid="suitPartQueryWhere"/>
+        <include refid="suitPartOrderBy"/>
+        LIMIT #{limit}
+    </select>
+
+    <select id="selectForUpdate" resultType="com.diluxue.diplus.boot.module.business.product.suitpart.domain.entity.ProductSuitPartEntity">
+        SELECT
+            id, code, auto_code, name, name_en, name_tw, name_vi, name_ja,
+            remark, version, deleted, create_by, create_time, update_by, update_time
+        FROM product_suit_part
+        WHERE id = #{id} AND deleted = 0
+        FOR UPDATE
+    </select>
+
+    <select id="selectByIdsForUpdate" resultType="com.diluxue.diplus.boot.module.business.product.suitpart.domain.entity.ProductSuitPartEntity">
+        SELECT
+            id, code, auto_code, name, name_en, name_tw, name_vi, name_ja,
+            remark, version, deleted, create_by, create_time, update_by, update_time
+        FROM product_suit_part
+        WHERE deleted = 0
+          AND id IN
+          <foreach collection="ids" item="itemId" open="(" separator="," close=")">
+              #{itemId}
+          </foreach>
+        ORDER BY id ASC
+        FOR UPDATE
+    </select>
+
+    <update id="softDeleteByIdAndVersion">
+        UPDATE product_suit_part
+        SET deleted = 1,
+            version = version + 1,
+            update_by = #{operatorId},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND version = #{expectedVersion}
+          AND deleted = 0
+    </update>
+</mapper>

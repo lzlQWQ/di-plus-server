@@ -6,6 +6,7 @@ import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
+import jakarta.validation.groups.Default;
 import lombok.Data;
 import org.hibernate.validator.constraints.Length;
 
@@ -24,6 +25,15 @@ import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 @Data
 public class PageParam {
 
+    /**
+     * 非分页筛选校验分组（适用于导出、矩阵、列表等复用分页查询 DTO 但无需分页参数的端点）。
+     *
+     * <p>启用该分组时跳过 {@code pageNum} / {@code pageSize} 的默认非空约束，
+     * 仍保留表头筛选、排序与业务过滤字段校验。</p>
+     */
+    public interface Filter {
+    }
+
     @Schema(description = "页码(不能为空)", example = "1")
     @NotNull(message = "分页参数不能为空")
     private Long pageNum;
@@ -37,15 +47,15 @@ public class PageParam {
     protected Boolean searchCount;
 
     @Schema(description = "排序字段集合")
-    @Size(max = 10, message = "排序字段最多10")
+    @Size(max = 10, groups = {Default.class, Filter.class}, message = "排序字段最多10")
     @Valid
     private List<SortItem> sortItemList;
 
     /** 每个表头至多一个条件，筛选文本可能包含个人信息，禁止写入审计日志。 */
-    @Size(max = 64)
+    @Size(max = 64, groups = {Default.class, Filter.class})
     @Valid
     @AuditField(policy = AuditFieldPolicy.IGNORE)
-    private List<@NotNull HeaderFilter> headerFilters;
+    private List<@NotNull(groups = {Default.class, Filter.class}) HeaderFilter> headerFilters;
 
     /** 采用页面字段名，不接收数据库列名或 SQL 片段。 */
     @Valid
@@ -61,12 +71,12 @@ public class PageParam {
     /** 文字为包含匹配，布尔值支持页面展示名称。 */
     @Data
     public static class HeaderFilter {
-        @NotBlank
-        @Size(max = 64)
+        @NotBlank(groups = {Default.class, Filter.class})
+        @Size(max = 64, groups = {Default.class, Filter.class})
         private String field;
 
-        @NotBlank
-        @Size(max = 120)
+        @NotBlank(groups = {Default.class, Filter.class})
+        @Size(max = 120, groups = {Default.class, Filter.class})
         @AuditField(policy = AuditFieldPolicy.IGNORE)
         private String value;
 
@@ -87,10 +97,10 @@ public class PageParam {
     /** 单列排序。业务默认顺序保留为次排序。 */
     @Data
     public static class HeaderSort {
-        @NotBlank
-        @Size(max = 64)
+        @NotBlank(groups = {Default.class, Filter.class})
+        @Size(max = 64, groups = {Default.class, Filter.class})
         private String field;
-        @NotNull
+        @NotNull(groups = {Default.class, Filter.class})
         private Boolean asc;
     }
 
@@ -101,12 +111,12 @@ public class PageParam {
     public static class SortItem {
 
         @Schema(description = "true正序|false倒序")
-        @NotNull(message = "排序规则不能为空")
+        @NotNull(groups = {Default.class, Filter.class}, message = "排序规则不能为空")
         private Boolean isAsc;
 
         @Schema(description = "排序字段")
-        @NotBlank(message = "排序字段不能为空")
-        @Length(max = 30, message = "排序字段最多30")
+        @NotBlank(groups = {Default.class, Filter.class}, message = "排序字段不能为空")
+        @Length(max = 30, groups = {Default.class, Filter.class}, message = "排序字段最多30")
         private String column;
     }
 }

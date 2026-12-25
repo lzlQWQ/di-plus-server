@@ -106,7 +106,22 @@ public enum BizOrderTypeEnum {
     PROCESS_PART("PT", "工序部位"),
 
     /** 外发工序编码，仅在新建外发工序且编码留空时自动分配。 */
-    PROCESS_OUTSOURCE("OW", "外发工序");
+    PROCESS_OUTSOURCE("OW", "外发工序"),
+
+    /** 套装部位档案编码，仅在新建套装部位且编码留空时自动分配。 */
+    PRODUCT_SUIT_PART("SP", "套装部位"),
+
+    /** 工艺说明分类编码，仅在新建工艺说明分类且编码留空时自动分配。 */
+    PRODUCT_CRAFT_CATEGORY("CF", "工艺说明分类"),
+
+    /** 工艺说明编码，仅在新建工艺说明且编码留空时自动分配。 */
+    PRODUCT_CRAFT("CR", "工艺说明"),
+
+    /** 尺寸部位分类编码，仅在新建尺寸部位分类且编码留空时自动分配。 */
+    PRODUCT_SIZE_PART_CATEGORY("ZC", "尺寸部位分类"),
+
+    /** 尺寸部位档案编码，仅在新建或导入尺寸部位且编码留空时自动分配。 */
+    PRODUCT_SIZE_PART("ZP", "尺寸部位");
 
     /** 业务工单前缀的固定长度。 */
     private static final int PREFIX_LENGTH = 2;

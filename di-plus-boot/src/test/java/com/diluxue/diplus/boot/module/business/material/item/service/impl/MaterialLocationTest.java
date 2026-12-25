@@ -6,6 +6,7 @@ import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.boot.module.business.basic.warehouse.dao.BasicWarehouseDao;
+import com.diluxue.diplus.boot.module.business.material.control.dao.MaterialOverageControlDao;
 import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
 import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemDao;
 import com.diluxue.diplus.boot.module.business.material.item.domain.dto.MaterialItemUpdateDTO;
@@ -35,8 +36,9 @@ class MaterialLocationTest {
     private final MaterialItemDao items = mock(MaterialItemDao.class);
     private final DataScopeOperations scopes = mock(DataScopeOperations.class);
     private final DataScopeResolver resolver = mock(DataScopeResolver.class);
+    private final MaterialOverageControlDao overageControls = mock(MaterialOverageControlDao.class);
     private final MaterialItemServiceImpl service = new MaterialItemServiceImpl(fields, null, null, null, null,
-            null, null, scopes, resolver);
+            null, null, scopes, resolver, overageControls);
 
     @ParameterizedTest
     @EnumSource(MaterialArchive.class)

@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- 工艺说明分类树悲观锁、调序、移动与删除引用校验 SQL 映射 -->
+<mapper namespace="com.diluxue.diplus.boot.module.business.product.craft.dao.ProductCraftCategoryDao">
+
+    <select id="selectForUpdate" resultType="com.diluxue.diplus.boot.module.business.product.craft.domain.entity.ProductCraftCategoryEntity">
+        SELECT
+            id, parent_id, code, auto_code, name, sort_order, remark,
+            version, deleted, create_by, create_time, update_by, update_time
+        FROM product_craft_category
+        WHERE id = #{id} AND deleted = 0
+        FOR UPDATE
+    </select>
+
+    <select id="selectAllForUpdate" resultType="com.diluxue.diplus.boot.module.business.product.craft.domain.entity.ProductCraftCategoryEntity">
+        SELECT
+            id, parent_id, code, auto_code, name, sort_order, remark,
+            version, deleted, create_by, create_time, update_by, update_time
+        FROM product_craft_category
+        WHERE deleted = 0
+        ORDER BY id ASC
+        FOR UPDATE
+    </select>
+
+    <select id="selectSiblingsForUpdate" resultType="com.diluxue.diplus.boot.module.business.product.craft.domain.entity.ProductCraftCategoryEntity">
+        SELECT
+            id, parent_id, code, auto_code, name, sort_order, remark,
+            version, deleted, create_by, create_time, update_by, update_time
+        FROM product_craft_category
+        WHERE parent_id = #{parentId} AND deleted = 0
+        ORDER BY sort_order ASC, create_time DESC, id DESC
+        FOR UPDATE
+    </select>
+
+    <select id="selectMaxSortOrder" resultType="java.lang.Integer">
+        SELECT MAX(sort_order)
+        FROM product_craft_category
+        WHERE parent_id = #{parentId} AND deleted = 0
+    </select>
+
+    <select id="countChildrenForUpdate" resultType="int">
+        SELECT COUNT(*)
+        FROM product_craft_category
+        WHERE parent_id = #{parentId} AND deleted = 0
+        FOR UPDATE
+    </select>
+
+    <update id="updateSortOrder">
+        UPDATE product_craft_category
+        SET sort_order = #{sortOrder},
+            version = version + 1,
+            update_by = #{operatorId},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND version = #{expectedVersion}
+          AND deleted = 0
+    </update>
+
+    <update id="updateParentAndSortOrder">
+        UPDATE product_craft_category
+        SET parent_id = #{parentId},
+            sort_order = #{sortOrder},
+            version = version + 1,
+            update_by = #{operatorId},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND version = #{expectedVersion}
+          AND deleted = 0
+    </update>
+
+    <update id="softDeleteByIdAndVersion">
+        UPDATE product_craft_category
+        SET deleted = 1,
+            version = version + 1,
+            update_by = #{operatorId},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND version = #{expectedVersion}
+          AND deleted = 0
+    </update>
+</mapper>

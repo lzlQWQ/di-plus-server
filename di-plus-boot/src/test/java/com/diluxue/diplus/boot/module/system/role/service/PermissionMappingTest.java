@@ -3,6 +3,7 @@ package com.diluxue.diplus.boot.module.system.role.service;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.MybatisXMLMapperBuilder;
 import com.baomidou.mybatisplus.core.config.GlobalConfig;
+import com.baomidou.mybatisplus.core.incrementer.DefaultIdentifierGenerator;
 import com.baomidou.mybatisplus.core.toolkit.GlobalConfigUtils;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope.Kind;
@@ -16,6 +17,7 @@ import com.diluxue.diplus.boot.module.system.user.dao.UserDirectPermissionDao;
 import com.diluxue.diplus.boot.module.system.user.domain.entity.UserDirectPermissionEntity;
 import org.apache.ibatis.io.Resources;
 import org.apache.ibatis.mapping.BoundSql;
+import org.apache.ibatis.mapping.MappedStatement;
 import org.apache.ibatis.mapping.ParameterMapping;
 import org.apache.ibatis.mapping.ResultMapping;
 import org.junit.jupiter.api.BeforeEach;
@@ -26,6 +28,8 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.PreparedStatement;
+import java.sql.SQLException;
 import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.List;
@@ -36,7 +40,11 @@ import java.util.regex.Pattern;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
 /**
  * 离线验证字段级权限的 SQL 脚本一致性、两表与主体锁的 MyBatis 动态 SQL 及大整数 JSON 映射。
@@ -76,6 +84,8 @@ class PermissionMappingTest {
         // 配置默认逻辑删除与主键约定，与生产环境保持一致
         GlobalConfig globalConfig = new GlobalConfig();
         globalConfig.setDbConfig(new GlobalConfig.DbConfig());
+        // 使用固定测试节点，验证 XML 集合参数也走 ASSIGN_ID 主键分配。
+        globalConfig.setIdentifierGenerator(new DefaultIdentifierGenerator(1L, 1L));
         GlobalConfigUtils.setGlobalConfig(configuration, globalConfig);
         // 启用下划线到驼峰自动映射，匹配生产配置
         configuration.setMapUnderscoreToCamelCase(true);
@@ -257,14 +267,13 @@ class PermissionMappingTest {
     }
 
     /**
-     * 验证角色字段授权枚举与 DAO 的普通读、保存锁读、同主键恢复及空角色集合防全表查询行为。
+     * 验证角色字段授权枚举与 DAO 的普通读、保存锁读及空角色集合防全表查询行为。
      *
      * 执行流程：步骤一 -> 校验 FieldActionEnum 查看/修改编码与描述 ->
-     * 步骤二 -> 校验 listByRoles 在有效角色、空角色集合和 null 角色集合下的 SQL ->
-     * 步骤三 -> 校验 restore 的原主键、所属角色与已撤销前置条件。
+     * 步骤二 -> 校验 listByRoles 在有效角色、空角色集合和 null 角色集合下的 SQL。
      */
     @Test
-    void roleFieldPermissionSqlExcludesRevokedOnReadLocksOnSaveRestoresByIdAndGuardsEmptyRoles() {
+    void roleFieldPermissionSqlExcludesRevokedOnReadLocksOnSaveAndGuardsEmptyRoles() {
         // 核对字段动作枚举值与业务定义完全一致
         assertEquals(1, FieldActionEnum.VIEW.getValue());
         assertEquals("查看", FieldActionEnum.VIEW.getDesc());
@@ -299,17 +308,91 @@ class PermissionMappingTest {
         assertTrue(normalize(boundSql(namespace + ".listByRoles", nullRoleParams).getSql())
                 .contains("WHERE 1 = 0 AND deleted = 0"));
 
-        // 恢复已撤销的角色字段授权行必须限定原主键、角色归属与已撤销状态
-        RoleFieldPermissionEntity restoreRow = RoleFieldPermissionEntity.builder()
-                .id(9001L)
-                .roleId(2L)
-                .updateBy(1L)
-                .updateTime(LocalDateTime.of(2026, 12, 21, 10, 0))
-                .build();
-        BoundSql restoreBound = boundSql(namespace + ".restore", restoreRow);
-        String restoreSql = normalize(restoreBound.getSql());
-        assertTrue(restoreSql.contains("SET deleted = 0, update_by = COALESCE(?, 0), update_time = COALESCE(?, CURRENT_TIMESTAMP)"), restoreSql);
-        assertTrue(restoreSql.contains("WHERE id = ? AND role_id = ? AND deleted = 1"), restoreSql);
+    }
+
+    /**
+     * 验证同一字段的两个动作在一条 SQL 中分别获得并绑定独立主键。
+     *
+     * <p>执行流程：步骤一 -> 分别构造角色及个人的查看、修改记录 ->
+     * 步骤二 -> 通过各自真实 XML 绑定 JDBC 参数并核对主键。</p>
+     *
+     * @throws SQLException 参数绑定失败时抛出
+     */
+    @Test
+    void batchInsertsBindSeparateGeneratedIdsForEachAction() throws SQLException {
+        // 两个动作共享业务字段，不能因主键缺失或复用而丢失任一授权。
+        List<RoleFieldPermissionEntity> roles = List.of(FieldActionEnum.VIEW, FieldActionEnum.EDIT).stream()
+                .<RoleFieldPermissionEntity>map(action -> RoleFieldPermissionEntity.builder().roleId(2L).resourceCode("systemUser")
+                        .fieldCode("realName").actionType(action.getValue()).deleted(0).build()).toList();
+        // 在绑定后读取实体主键，与语句收到的实际值比较。
+        PreparedStatement roleStatement = bindFieldInsert(RoleFieldPermissionDao.class, roles);
+        assertBoundIds(roleStatement, roles.getFirst().getId(), roles.getLast().getId());
+
+        // 个人直接授权使用独立表和实体映射，同样需要逐行分配主键。
+        List<UserDirectPermissionEntity> users = List.of(FieldActionEnum.VIEW, FieldActionEnum.EDIT).stream()
+                .<UserDirectPermissionEntity>map(action -> UserDirectPermissionEntity.builder().userId(101L).resourceCode("systemUser")
+                        .fieldCode("realName").actionType(action.getValue()).deleted(0).build()).toList();
+        // 验证个人授权的两个动作也仅生成一条插入语句。
+        PreparedStatement userStatement = bindFieldInsert(UserDirectPermissionDao.class, users);
+        assertBoundIds(userStatement, users.getFirst().getId(), users.getLast().getId());
+    }
+
+    /**
+     * 使用实际参数处理器绑定批量 SQL，只替换 JDBC 连接上的语句对象。
+     *
+     * <p>执行流程：步骤一 -> 渲染两行多值插入 -> 步骤二 -> 触发主键填充和参数绑定。</p>
+     *
+     * @throws SQLException 参数绑定失败时抛出
+     */
+    private PreparedStatement bindFieldInsert(Class<?> dao, List<?> rows) throws SQLException {
+        // 按 DAO 集合参数名加载真实的批量新增映射。
+        MappedStatement insert = configuration.getMappedStatement(dao.getName() + ".batchInsertFields");
+        // 使用与 Mapper 方法相同的参数别名，确保 foreach 能取到两个实体。
+        Map<String, Object> params = Map.of("entityList", rows, "param1", rows);
+        // 两行必须共用一个 VALUES 子句，禁止拆为多条独立语句。
+        BoundSql bound = insert.getBoundSql(params);
+        assertTrue(normalize(bound.getSql()).matches("INSERT INTO .* VALUES \\(.*\\)\\s*,\\s*\\(.*\\)"), bound.getSql());
+        // 保留真实 MyBatis-Plus 处理器，只模拟最终 JDBC 调用。
+        PreparedStatement statement = mock(PreparedStatement.class);
+        configuration.newParameterHandler(insert, params, bound).setParameters(statement);
+        return statement;
+    }
+
+    /**
+     * 检查两行主键的唯一性和实际绑定值。
+     * <p>执行流程：步骤一 -> 核对主键都已生成且不同 -> 步骤二 -> 检查各自只绑定一次。</p>
+     */
+    private void assertBoundIds(PreparedStatement statement, Long first, Long second) throws SQLException {
+        // 主键不能只回填到实体，还必须传入数据库语句。
+        assertNotNull(first);
+        assertNotNull(second);
+        assertNotEquals(first, second);
+        // 两种授权每行均绑定十列，主键应分别位于第一行和第二行的首列。
+        verify(statement).setLong(1, first);
+        verify(statement).setLong(11, second);
+    }
+
+    /**
+     * 验证批量恢复和撤销不能越过目标主体、原始状态与主键集合。
+     * <p>执行流程：步骤一 -> 分别渲染恢复与撤销 SQL -> 步骤二 -> 核对角色归属及个人字段限定条件。</p>
+     */
+    @Test
+    void batchUpdatesRestrictOwnerOriginalStatusAndActionIds() {
+        // 目标为有效时仅能恢复已撤销行，目标为撤销时仅能处理有效行。
+        for (int deleted : List.of(0, 1)) {
+            // 使用相同的主键集合覆盖个人、角色两份 SQL 的条件分支。
+            Map<String, Object> params = Map.of("roleId", 2L, "userId", 101L, "ids", List.of(9001L, 9002L),
+                    "deleted", deleted, "updateBy", 1L, "updateTime", LocalDateTime.of(2026, 12, 21, 10, 0));
+            // 从原状态到当前状态只允许一次更新。
+            String guard = "AND deleted = " + (1 - deleted) + " AND id IN ( ? , ? )";
+            // 角色授权按角色主键限制。
+            String role = normalize(boundSql(RoleFieldPermissionDao.class.getName() + ".batchUpdateFieldStatus", params).getSql());
+            assertTrue(role.contains("WHERE role_id = ?") && role.contains(guard), role);
+            // 个人授权与菜单、数据范围共表，只能修改字段动作。
+            String user = normalize(boundSql(UserDirectPermissionDao.class.getName() + ".batchUpdateFieldStatus", params).getSql());
+            assertTrue(user.contains("WHERE user_id = ?") && user.contains("action_type IS NOT NULL")
+                    && user.contains("menu_id IS NULL") && user.contains("data_scope_type IS NULL") && user.contains(guard), user);
+        }
     }
 
     /**

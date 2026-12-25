@@ -60,6 +60,7 @@ public enum DataScopeTypeEnum implements BaseEnum {
 
     /**
      * 判断是否独立按仓库授权。执行流程：比较查询和操作编码 -> 其他类型返回否。
+     *
      * @param type 业务编码
      * @return 是否使用仓库范围
      */
@@ -100,6 +101,5 @@ public enum DataScopeTypeEnum implements BaseEnum {
     public String getName() {
         return name;
     }
-
 
 }

@@ -169,11 +169,17 @@ class MybatisInfrastructureConfigurationTest {
                     assertTrue(sqlSessionFactory.getConfiguration().hasStatement(
                             "com.diluxue.diplus.boot.module.system.role.dao.RoleFieldPermissionDao.listByRoles", false));
                     assertTrue(sqlSessionFactory.getConfiguration().hasStatement(
-                            "com.diluxue.diplus.boot.module.system.role.dao.RoleFieldPermissionDao.restore", false));
+                            "com.diluxue.diplus.boot.module.system.role.dao.RoleFieldPermissionDao.batchInsertFields", false));
+                    assertTrue(sqlSessionFactory.getConfiguration().hasStatement(
+                            "com.diluxue.diplus.boot.module.system.role.dao.RoleFieldPermissionDao.batchUpdateFieldStatus", false));
                     assertTrue(sqlSessionFactory.getConfiguration().hasStatement(
                             "com.diluxue.diplus.boot.module.system.user.dao.UserDirectPermissionDao.listByUser", false));
                     assertTrue(sqlSessionFactory.getConfiguration().hasStatement(
                             "com.diluxue.diplus.boot.module.system.user.dao.UserDirectPermissionDao.restore", false));
+                    assertTrue(sqlSessionFactory.getConfiguration().hasStatement(
+                            "com.diluxue.diplus.boot.module.system.user.dao.UserDirectPermissionDao.batchInsertFields", false));
+                    assertTrue(sqlSessionFactory.getConfiguration().hasStatement(
+                            "com.diluxue.diplus.boot.module.system.user.dao.UserDirectPermissionDao.batchUpdateFieldStatus", false));
                     assertTrue(sqlSessionFactory.getConfiguration().hasStatement(
                             "com.diluxue.diplus.boot.module.system.user.dao.UserDirectPermissionDao.listUserIdsByMenus", false));
                     assertTrue(sqlSessionFactory.getConfiguration().hasStatement(

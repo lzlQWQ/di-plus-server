@@ -41,6 +41,9 @@ public class FileStorageLocalServiceImpl implements IFileStorageService {
 
     public static final String UPLOAD_MAPPING = "/upload";
 
+    /** 本地受保护产品技术档案同级隔离目录后缀，位于 /upload/** 静态映射之外。 */
+    private static final String PRODUCT_TECH_PRIVATE_SUFFIX = "-product-tech-private";
+
     /** 未配置端口时，沿用内嵌服务器默认的 HTTP 端口。 */
     private static final int DEFAULT_SERVER_PORT = 8080;
 
@@ -92,14 +95,18 @@ public class FileStorageLocalServiceImpl implements IFileStorageService {
         if (null == multipartFile) {
             return ResponseDTO.userErrorParam("上传文件不能为空");
         }
-        String filePath = storageRoot(path).resolve(path).toString() + FILE_SEPARATOR;
-        File directory = new File(filePath);
+        // 规范化上传子目录路径，确保末尾带分隔符后再解析隔离存储根目录
+        String normalizedPath = path.endsWith(FILE_SEPARATOR) ? path : path + FILE_SEPARATOR;
+        // 按对象路径选择普通目录或受保护隔离目录，并拦截越界路径
+        Path root = storageRoot(normalizedPath);
+        Path targetDirectory = root.resolve(normalizeRelativeKey(normalizedPath)).normalize();
+        if (!targetDirectory.startsWith(root)) {
+            return ResponseDTO.userErrorParam("上传路径不合法");
+        }
+        File directory = targetDirectory.toFile();
         if (!directory.exists()) {
             // 目录不存在，新建
             directory.mkdirs();
-        }
-        if (!path.endsWith(FILE_SEPARATOR)) {
-            path = path + FILE_SEPARATOR;
         }
         FileUploadVO fileUploadVO = new FileUploadVO();
         //原文件名
@@ -113,11 +120,12 @@ public class FileStorageLocalServiceImpl implements IFileStorageService {
             newFileName = newFileName + "." + fileType;
         }
         //生成文件key
-        String fileKey = path + newFileName;
+        String fileKey = normalizedPath + newFileName;
         //创建文件
-        File fileTemp = new File(new File(filePath + newFileName).getAbsolutePath());
+        File fileTemp = targetDirectory.resolve(newFileName).toAbsolutePath().toFile();
         try {
             multipartFile.transferTo(fileTemp);
+            // 受保护文件不签发本地静态直读 URL，统一经业务受控流式接口读取
             fileUploadVO.setFileUrl(FileFolderTypeEnum.isProtectedKey(fileKey) ? null : this.generateFileUrl(fileKey));
             fileUploadVO.setFileName(newFileName);
             fileUploadVO.setFileKey(fileKey);
@@ -140,8 +148,12 @@ public class FileStorageLocalServiceImpl implements IFileStorageService {
      * @return
      */
     public String generateFileUrl(String filePath) {
-        // 专用内容不生成任何可转交的本地地址。
-        if (FileFolderTypeEnum.isProtectedKey(filePath)) throw new BusinessException("方案附件请从方案入口读取");
+        // 受保护私有目录不生成任何可绕过鉴权的本地静态直链
+        if (FileFolderTypeEnum.isProtectedKey(filePath)) {
+            BusinessException exception = new BusinessException("请从对应业务入口读取受保护附件");
+            log.error("本地文件存储 - 拒绝为受保护对象生成直链, fileKey: {}", filePath, exception);
+            throw exception;
+        }
         return urlPrefix + filePath;
     }
 
@@ -153,8 +165,10 @@ public class FileStorageLocalServiceImpl implements IFileStorageService {
      */
     @Override
     public ResponseDTO<String> getFileUrl(String fileKey) {
-        // 普通链接入口不承担会员范围检查。
-        if (FileFolderTypeEnum.isProtectedKey(fileKey)) return ResponseDTO.userErrorParam("方案附件请从方案入口读取");
+        // 受保护私有目录不经通用链接入口返回本地直读 URL
+        if (FileFolderTypeEnum.isProtectedKey(fileKey)) {
+            return ResponseDTO.userErrorParam("请从对应业务入口读取受保护附件");
+        }
         if (StringUtils.isBlank(fileKey)) {
             return ResponseDTO.userErrorParam("文件不存在，key为空");
         }
@@ -171,8 +185,10 @@ public class FileStorageLocalServiceImpl implements IFileStorageService {
      */
     @Override
     public ResponseDTO<FileDownloadVO> download(String fileKey) {
-        // 通用下载不承担方案授权。
-        if (FileFolderTypeEnum.isProtectedKey(fileKey)) return ResponseDTO.userErrorParam("方案附件请从方案入口读取");
+        // 受保护私有目录禁止经通用下载入口读取
+        if (FileFolderTypeEnum.isProtectedKey(fileKey)) {
+            return ResponseDTO.userErrorParam("请从对应业务入口读取受保护附件");
+        }
         String filePath = uploadPath + fileKey;
         File localFile = new File(filePath);
         InputStream in = null;
@@ -210,42 +226,99 @@ public class FileStorageLocalServiceImpl implements IFileStorageService {
         }
     }
 
+    /**
+     * 删除本地存储中的指定对象文件（包含受保护隔离目录的上传失败回滚清理）。
+     *
+     * <p>执行流程：步骤一 -> 校验对象键非空并定位所属存储根目录 ->
+     * 步骤二 -> 规范化路径并验证仍在存储根目录边界内 ->
+     * 步骤三 -> 目标文件存在时执行删除，失败仅记录错误日志并返回成功。</p>
+     *
+     * @param fileKey 存储对象键
+     * @return 删除处理响应
+     */
     @Override
     public ResponseDTO<String> delete(String fileKey) {
-        // 已保存的方案文件长期保留，不能通过普通存储删除。
-        if (FileFolderTypeEnum.isProtectedKey(fileKey)) return ResponseDTO.userErrorParam("方案附件不允许删除");
-        String filePath = uploadPath + fileKey;
-        File localFile = new File(filePath);
+        if (StringUtils.isBlank(fileKey)) {
+            return ResponseDTO.userErrorParam("文件不存在，key为空");
+        }
+        // 按对象键解析对应存储根目录（普通目录或产品技术档案隔离目录）
+        Path root = storageRoot(fileKey);
+        // 规范化目标路径并校验不能逃离对应根目录
+        Path target = root.resolve(normalizeRelativeKey(fileKey)).normalize();
+        if (!target.startsWith(root)) {
+            return ResponseDTO.userErrorParam("文件路径不合法");
+        }
+        File localFile = target.toFile();
+        if (!localFile.exists()) {
+            return ResponseDTO.ok();
+        }
         try {
+            // 物理删除目标文件，用于上传入库失败等孤儿文件清理
             FileUtils.forceDelete(localFile);
         } catch (IOException e) {
-            log.error("删除本地文件失败：{}", filePath, e);
+            log.error("本地文件存储 - 删除本地文件失败, filePath: {}", target, e);
         }
         return ResponseDTO.ok();
     }
-    /** 选择对象根目录。执行流程：方案使用公开根目录的同级独立目录 -> 普通文件保持原根目录。
+
+    /**
+     * 选择对象根目录：产品技术档案受保护键落入 /upload/** 映射之外的同级隔离目录，普通文件保持原根目录。
+     *
+     * <p>执行流程：步骤一 -> 规范化本地上传根目录 ->
+     * 步骤二 -> 若对象键命中受保护目录则返回同级隔离目录，否则返回原根目录。</p>
+     *
      * @param key 存储键
      * @return 内容根目录
      */
     private Path storageRoot(String key) {
-        // 独立同级目录不在/upload/**映射范围内，避免静态读取绕过授权。
+        // 独立同级隔离目录不在 /upload/** 静态资源映射范围内，彻底阻断静态直读绕过鉴权
         Path root = Path.of(uploadPath).toAbsolutePath().normalize();
-        return FileFolderTypeEnum.isProtectedKey(key) ? root.resolveSibling(root.getFileName() + "-member-plan-private") : root;
+        if (FileFolderTypeEnum.isProductTechArchiveKey(key)) {
+            return root.resolveSibling(root.getFileName() + PRODUCT_TECH_PRIVATE_SUFFIX);
+        }
+        return root;
     }
 
-    /** 打开已授权对象。执行流程：选择隔离目录 -> 检查规范路径仍在根目录内 -> 打开流。
+    /**
+     * 打开已授权对象内容流，统一从对应普通目录或隔离目录读取。
+     *
+     * <p>执行流程：步骤一 -> 校验对象键非空并选择对应存储根目录 ->
+     * 步骤二 -> 规范化相对路径并校验未逃离根目录 -> 步骤三 -> 打开只读输入流返回。</p>
+     *
      * @param fileKey 业务授权后的存储键
      * @return 内容流
-     * @throws IOException 内容不存在或无法读取
+     * @throws IOException 内容不存在或路径不合法时抛出
      */
     @Override
     public InputStream openStream(String fileKey) throws IOException {
-        // 路径仅来自已保存的可信文件记录，仍保证不能逃离配置根目录。
+        if (StringUtils.isBlank(fileKey)) {
+            throw new IOException("文件路径不能为空");
+        }
+        // 路径仅来自已保存的可信文件记录，仍保证不能逃离配置根目录
         Path root = storageRoot(fileKey);
-        // 规范化后核对真实读取边界。
-        Path target = root.resolve(fileKey).normalize();
-        if (!target.startsWith(root)) throw new IOException("文件路径不合法");
-        // 输出流由HTTP读取方在发送完成后关闭。
+        // 统一剥离前导斜杠并规范化，核对真实读取边界
+        Path target = root.resolve(normalizeRelativeKey(fileKey)).normalize();
+        if (!target.startsWith(root)) {
+            throw new IOException("文件路径不合法");
+        }
+        // 输出流由 HTTP 读取方在发送完成后关闭
         return Files.newInputStream(target);
+    }
+
+    /**
+     * 将对象键规范化为无前导斜杠的相对路径片段。
+     *
+     * <p>执行流程：步骤一 -> 去除首尾空白并统一分隔符为正斜杠 -> 步骤二 -> 剥离全部前导斜杠返回。</p>
+     *
+     * @param fileKey 原始对象键
+     * @return 规范化后的相对路径字符串
+     */
+    private String normalizeRelativeKey(String fileKey) {
+        // 统一分隔符并剥离前导斜杠，防止 Path.resolve 将前导斜杠解释为磁盘根路径
+        String normalized = fileKey.trim().replace('\\', '/');
+        while (normalized.startsWith(FILE_SEPARATOR)) {
+            normalized = normalized.substring(1);
+        }
+        return normalized;
     }
 }

@@ -418,7 +418,7 @@ class ProcessCoreFieldContractTest {
         assertNoPermission(() -> opService.moveOrder(opOrder));
 
         ProcessPartServiceImpl partService = new ProcessPartServiceImpl(
-                fieldAccess, null, null, null, null, null);
+                fieldAccess, null, null, null, null, null, null);
         ProcessPartBatchDTO partBatch = new ProcessPartBatchDTO();
         assertNoPermission(() -> partService.changeStatus(partBatch, 0));
         ProcessPartOrderMoveDTO partOrder = new ProcessPartOrderMoveDTO();
