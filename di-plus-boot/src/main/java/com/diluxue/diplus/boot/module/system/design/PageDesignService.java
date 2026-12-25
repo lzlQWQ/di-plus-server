@@ -11,6 +11,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PostConstruct;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.BeanWrapperImpl;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.context.request.RequestAttributes;
@@ -29,16 +30,22 @@ import static com.diluxue.diplus.boot.module.system.design.PageDesignDao.Choice;
 public class PageDesignService implements DictService.ReferenceGuard {
     public enum Kind { SINGLE, MULTI, TEXT, NUMBER, DATE }
     public record Field(String code, String name, Kind kind, String dictionary, String anchor,
-                        boolean searchable, boolean inList, boolean active) {
+                        boolean searchable, boolean inList, boolean active, boolean required, Boolean serverValidate) {
+        public Field {
+            // 兼容历史发布配置，缺少校验开关时默认同步在服务端校验。
+            serverValidate = !Boolean.FALSE.equals(serverValidate);
+        }
         boolean choice() { return kind == Kind.SINGLE || kind == Kind.MULTI; }
+        boolean enforced() { return active && required && serverValidate; }
     }
     public record Action(String trigger, String label, String target) {}
     public record Layout(List<Field> fields, List<Action> actions, Appearance appearance) {}
     public record Publication(int revision, List<Field> fields, List<Action> actions, Appearance appearance) {}
     public record Visible(Field field, boolean create, boolean edit, List<Choice> options) {}
     public record Schema(int revision, List<Visible> fields, List<String> buttons, Appearance appearance) {}
+    public record Candidate(String value, String label) {}
     public record Designer(Publication page, List<Choice> dictionaries, Set<String> targets,
-                           List<Map<String,Object>> events) {}
+                           List<Map<String,Object>> events, List<Candidate> requiredCandidates) {}
     public record Filter(String code, List<String> values, boolean partial) {}
     private static final Map<String,String> PREFIX = new LinkedHashMap<>();
     private static final Map<String,String> TITLES = new LinkedHashMap<>();
@@ -49,13 +56,22 @@ public class PageDesignService implements DictService.ReferenceGuard {
             TITLES.put(module.name(),module.title);
         }
     }
-    public record Appearance(List<String> order,List<String> hidden,List<String> formHidden,List<String> buttons) {
+    public record Appearance(List<String> order,List<String> hidden,List<String> formHidden,List<String> buttons,
+                             List<String> requiredFields, List<String> clientOnlyFields) {
+        public Appearance {
+            // 旧版布局无附加规则，不影响原先的业务必填约束。
+            if (requiredFields == null) requiredFields = List.of();
+            if (clientOnlyFields == null) clientOnlyFields = List.of();
+        }
         static Appearance safe(Appearance input) {
-            if (input==null) return new Appearance(List.of(),List.of(),List.of(),List.of());
-            for (var list : Arrays.asList(input.order,input.hidden,input.formHidden,input.buttons)) {
+            if (input==null) return new Appearance(List.of(),List.of(),List.of(),List.of(),List.of(),List.of());
+            for (var list : Arrays.asList(input.order,input.hidden,input.formHidden,input.buttons,
+                    input.requiredFields,input.clientOnlyFields)) {
                 check(list!=null && list.size()<=500 && list.stream().allMatch(s -> s!=null && !s.isBlank() && s.length()<=100)
                         && list.stream().distinct().count()==list.size(),"页面设置包含重复或无效项");
             }
+            check(input.requiredFields.containsAll(input.clientOnlyFields),"仅可关闭公司新增必填项的后端校验");
+            check(Collections.disjoint(input.requiredFields,input.formHidden),"请先显示必填字段，或取消公司必填要求");
             return input;
         }
     }
@@ -75,6 +91,65 @@ public class PageDesignService implements DictService.ReferenceGuard {
             "shrinkWeft", "lossRate", "supplierName", "supplierCode", "costPrice",
             "purchasePrice", "netPrice", "minOrder", "leadDays", "safetyStock",
             "imageIds", "attachmentIds", "remark");
+    // 单据五个入口仅共用局部字段，排除单号、日期、状态及权限和来源联动产生的只读信息。
+    private static final List<String> ORDER_COMMON = List.of(
+            "companyId", "ownerId", "externalNo", "currencyId", "exchangeRate", "transportId", "deliveryCompanyId",
+            "deliveryAddressId", "warehouse", "contactName", "phone", "deliveryAddress", "remark");
+    // 物料单据的送货与税务设置，生产订单不适用。
+    private static final List<String> DELIVERY = List.of("taxRate", "cutDate", "deliveryType", "purchaseSeason",
+            "purchaseWave", "takeMan", "takePhone", "takeAddress", "shipPlace", "destination");
+
+    /**
+     * 按服务端模块白名单返回可配置字段，禁止由前端传入任意属性或取消原系统必填条件。
+     * @param resource 已登记的业务模块
+     * @return 可选主表属性，未接入主字段配置的模块返回空集合
+     */
+    static Set<String> configurable(String resource) {
+        // 取本模块可编辑的单头或档案资料，排除系统必填和受内部状态控制的值。
+        var keys = new LinkedHashSet<String>();
+        switch (PageModule.valueOf(resource)) {
+            case productItem -> {
+                keys.addAll(PRODUCT_ANCHORS);
+                keys.removeAll(List.of("code","name","setFlag","splitBrandFlag"));
+            }
+            case materialItem, materialAccessory -> {
+                keys.addAll(MATERIAL_ANCHORS);
+                keys.removeAll(List.of("code","name","categoryId","purchaseUnitId","processUnitId"));
+            }
+            case productionOrder -> {
+                keys.addAll(ORDER_COMMON);
+                keys.addAll(List.of("orderType", "customerStyle", "exFactoryDate", "merchandiserId", "salesmanId",
+                        "brandId", "factoryId", "standardId", "yearName", "season", "wave", "orderClass", "sizeUnit",
+                        "periodName", "plannedOfflineDate", "cycleDays", "difficulty", "priority", "shipDate",
+                        "extendedDate", "productionRemark", "packingRemark"));
+            }
+            case fabricRequisition, accessoryRequisition -> {
+                keys.addAll(ORDER_COMMON);
+                keys.addAll(DELIVERY);
+                keys.addAll(List.of("partyId", "factoryId"));
+            }
+            case fabricPurchase, accessoryPurchase -> {
+                keys.addAll(ORDER_COMMON);
+                keys.addAll(DELIVERY);
+                keys.addAll(List.of("orderType", "payType", "supplierAddressId", "bankAccountId", "actualTaxRate",
+                        "invoiceType", "paymentStages", "payPeriod", "payDate", "onlineOrderNo", "covenantId",
+                        "terms", "termsTw", "termsEn", "notice"));
+            }
+            default -> { }
+        }
+        return keys;
+    }
+
+    /** 固定必填项及档案编码由业务页面管理，发布时不得隐藏或转为仅前端提示。 */
+    static Set<String> protectedFields(String resource) {
+        return switch (PageModule.valueOf(resource)) {
+            case productItem -> Set.of("code", "name");
+            case materialItem, materialAccessory -> Set.of("code", "name", "categoryId", "purchaseUnitId", "processUnitId");
+            case productionOrder, fabricPurchase, accessoryPurchase -> Set.of("partyId", "orderDate", "deliveryDate");
+            case fabricRequisition, accessoryRequisition -> Set.of("requestType", "orderDate", "deliveryDate");
+            default -> Set.of();
+        };
+    }
     private static final String CACHE = PageDesignService.class.getName();
     private final PageDesignDao dao;
     private final FieldAccess access;
@@ -149,7 +224,21 @@ public class PageDesignService implements DictService.ReferenceGuard {
 
     public Designer design(String resource) {
         require(administrator() && PREFIX.containsKey(resource));
-        return new Designer(pages().get(resource), dictionaries(), notifications.targets(), dao.recent(resource));
+        return new Designer(pages().get(resource), dictionaries(), notifications.targets(), dao.recent(resource),
+                candidates(resource));
+    }
+
+    /**
+     * 从原字段权限目录取名称与可写性，不允许附加必填触及只读字段。
+     * @param resource 本次设计的资源名
+     * @return 标签按实际目录顺序展示
+     */
+    private List<Candidate> candidates(String resource) {
+        // 使用固定目录的字段编号，标题仅作展示。
+        var keys = configurable(resource);
+        return access.catalog().stream().filter(d -> resource.equals(d.resourceCode()) && d.editable()
+                        && keys.contains(d.fieldCode()))
+                .map(d -> new Candidate(d.fieldCode(),d.fieldName().replaceFirst("\\s*ID$", ""))).toList();
     }
 
     private List<Choice> dictionaries() {
@@ -164,6 +253,11 @@ public class PageDesignService implements DictService.ReferenceGuard {
                 && (PageModule.valueOf(resource).original() || input.actions().isEmpty()) && input.actions().size()<=24,"字段或动作数量不正确");
         var before = pages().get(resource);
         check(input.revision()==before.revision(),"页面已更新，请重新打开设计");
+        // 发布入口和表单校验共用白名单，后端校验可独立关闭，但仅限新增的公司规则。
+        var appearance = input.appearance()==null ? before.appearance() : Appearance.safe(input.appearance());
+        check(Collections.disjoint(appearance.formHidden(),protectedFields(resource)), "不可隐藏系统必填字段或档案编码");
+        check(candidates(resource).stream().map(Candidate::value).toList().containsAll(appearance.requiredFields()),
+                "主字段不可设置必填，请重新打开页面设计");
         var available = dictionaries().stream().map(Choice::code).toList();
         Map<String,Field> previous = new HashMap<>();
         before.fields().forEach(f -> previous.put(f.code(),f));
@@ -183,7 +277,10 @@ public class PageDesignService implements DictService.ReferenceGuard {
                 var old = previous.remove(code);
                 check(old!=null && old.kind()==f.kind() && Objects.equals(old.dictionary(),f.dictionary()),"不可替换已有字段的类型或字典");
             }
-            fields.add(new Field(code,f.name().strip(),f.kind(),f.dictionary(),f.anchor(),f.searchable(),f.inList(),f.active()));
+            check(!f.required() || !f.active() || !appearance.formHidden().contains(code),
+                    "请先显示必填字段「"+f.name()+"」，或取消必填要求");
+            fields.add(new Field(code,f.name().strip(),f.kind(),f.dictionary(),f.anchor(),f.searchable(),f.inList(),f.active(),
+                    f.required(),f.serverValidate()));
         }
         check(previous.isEmpty(),"请停用不再使用的字段，不能删除历史定义");
         var triggers = new HashSet<String>();
@@ -196,7 +293,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
         RequestUtil.verifyCurrentSession();
         String layout;
         try {
-            layout = JSON.writeValueAsString(new Layout(fields,input.actions(),input.appearance()==null ? before.appearance() : Appearance.safe(input.appearance())));
+            layout = JSON.writeValueAsString(new Layout(fields,input.actions(),appearance));
         } catch (Exception ex) {
             throw new IllegalStateException("页面配置序列化失败",ex);
         }
@@ -267,11 +364,54 @@ public class PageDesignService implements DictService.ReferenceGuard {
         return result;
     }
 
+    /**
+     * 校验公司对主字段追加的约束，不代替业务规则。仅处理本次有权填写的项目。
+     * @param resource 业务入口确定的资源
+     * @param row 已按权限合并及规范化的完整实体
+     * @param old 锁定或按版本读取的原实体，新增时为空
+     * @throws BusinessException 新建时缺值，或编辑时清空已填写的必填属性
+     */
+    public void validateRequired(String resource, Object row, Object old) {
+        // 与当前业务写事务共用设计行的共享锁，防止校验期间切换配置。
+        var appearance = decode(dao.current(resource)).appearance();
+        if (appearance.requiredFields().isEmpty()) return;
+        // 五类单据的静态字段新增权在独立资源，档案沿用原字段写权。
+        String editable = old == null && !PageModule.valueOf(resource).original() ? resource + "Create" : resource;
+        // 属性名只从固定白名单取值，不能通过页面配置读取嵌套字段。
+        var allowed = configurable(resource);
+        var current = new BeanWrapperImpl(row);
+        var previous = old == null ? null : new BeanWrapperImpl(old);
+        for (String key : appearance.requiredFields()) {
+            if (!allowed.contains(key) || appearance.clientOnlyFields().contains(key)
+                    || !access.canView(resource,key) || !access.canEdit(editable,key)) continue;
+            // 历史空值允许原样保留，但填写后不可再清空。
+            if (!blank(current.getPropertyValue(key)) || previous != null && blank(previous.getPropertyValue(key))) continue;
+            throw new BusinessException(UserErrorCode.PARAM_ERROR, "请填写必填字段「"
+                    + access.definition(resource,key).fieldName().replaceFirst("\\s*ID$", "") + "」");
+        }
+    }
+
+    /** 判断实体原值是否为空。数字零、布尔假都是有效的业务值。 */
+    private static boolean blank(Object value) {
+        return value == null || value instanceof CharSequence text && text.toString().isBlank()
+                || value instanceof Collection<?> list && list.isEmpty();
+    }
+
     /** 主档事务内增量保存，缺键保留原值，空数组明确清空。 */
     public boolean save(String resource, Long record, Map<String,List<String>> patch, boolean create) {
-        if (patch==null || patch.isEmpty()) return false;
+        // 新建即使没有扩展容器也必须检查，不可通过省略请求属性跳过必填。
+        if (patch==null) patch=Map.of();
+        if (!create && patch.isEmpty()) return false;
         check(patch.size()<=100,"字段过多");
+        // 单独校验动态字段的新建权限；编辑时允许未填写的旧数据继续为空。
         var layout = decode(dao.current(resource));
+        if (create) {
+            for (var f : layout.fields()) {
+                if (!f.enforced() || !visible(resource,f) || !access.canEdit(resource,f.code()+"_new")) continue;
+                check(patch.get(f.code())!=null && !patch.get(f.code()).isEmpty(),"请填写必填字段「"+f.name()+"」");
+            }
+        }
+        if (patch.isEmpty()) return false;
         var old = read(resource,List.of(record),patch.keySet()).getOrDefault(record,Map.of());
         boolean changed = false;
         for (var entry : patch.entrySet()) {
@@ -279,6 +419,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
             require(access.canEdit(resource,f.code()+(create ? "_new" : "")));
             var values = normalize(f,entry.getValue(),false);
             if (values.equals(old.getOrDefault(f.code(),List.of()))) continue;
+            check(!f.enforced() || !values.isEmpty(),"请填写必填字段「"+f.name()+"」");
             dao.clear(resource,record,f.code());
             for (int i=0; i<values.size(); i++) {
                 dao.store(ids.nextLongId(),resource,record,f.code(),i,values.get(i),RequestUtil.getRequestUserId());

@@ -1,0 +1,113 @@
+package com.diluxue.diplus.boot.module.system.design;
+
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemEntity;
+import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.BeanWrapperImpl;
+
+import java.math.BigDecimal;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+
+import static com.diluxue.diplus.boot.module.system.design.PageDesignService.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+/** 只验证附加规则，不依赖实际数据库或登录态。 */
+class PageRequiredTest {
+    private static final String ORDER = "productionOrder";
+    private static final String KEY = "ext_1";
+    private final PageDesignDao dao = mock(PageDesignDao.class);
+    private final FieldAccess access = mock(FieldAccess.class);
+    private final PageDesignService service = new PageDesignService(dao,access,null,null);
+
+    private void layout(String json) {
+        when(dao.current(ORDER)).thenReturn(new PageDesignDao.Page(ORDER,1,json));
+    }
+
+    @Test void requiredCreateChecksOmissionButNotInvisibleOrReadOnlyFields() {
+        layout("""
+                {"fields":[{"code":"ext_1","name":"跟进组","kind":"TEXT","active":true,"required":true}],"actions":[]}
+                """);
+        assertFalse(service.save(ORDER,1L,null,true));
+        when(access.canView(ORDER,KEY)).thenReturn(true);
+        when(access.canEdit(ORDER,KEY)).thenReturn(true);
+        assertFalse(service.save(ORDER,1L,null,true));
+        when(access.canEdit(ORDER,KEY+"_new")).thenReturn(true);
+        assertThrows(BusinessException.class,() -> service.save(ORDER,1L,null,true));
+        assertThrows(BusinessException.class,() -> service.save(ORDER,1L,Map.of(),true));
+        assertThrows(BusinessException.class,() -> service.save(ORDER,1L,Map.of(KEY,List.of()),true));
+        assertThrows(BusinessException.class,() -> service.save(ORDER,1L,Map.of(KEY,List.of("   ")),true));
+        verify(dao,never()).clear(any(),any(),any());
+    }
+
+    @Test void emptyLegacyValueSurvivesButExplicitClearOfFilledValueIsRejected() {
+        layout("""
+                {"fields":[{"code":"ext_1","name":"件数","kind":"NUMBER","active":true,"required":true}],"actions":[]}
+                """);
+        when(access.canView(ORDER,KEY)).thenReturn(true);
+        when(access.canEdit(ORDER,KEY)).thenReturn(true);
+        Map<String,List<String>> clear = Map.of(KEY,List.of());
+        assertFalse(service.save(ORDER,1L,clear,false));
+        when(dao.cells(eq(ORDER),any(),any())).thenReturn(List.of(new PageDesignDao.Cell(1L,KEY,"0")));
+        assertFalse(service.save(ORDER,1L,null,false));
+        assertThrows(BusinessException.class,() -> service.save(ORDER,1L,clear,false));
+        verify(dao,never()).clear(any(),any(),any());
+        layout("""
+                {"fields":[{"code":"ext_1","name":"件数","kind":"NUMBER","active":true,
+                "required":true,"serverValidate":false}],"actions":[]}
+                """);
+        assertTrue(service.save(ORDER,1L,clear,false));
+        assertThrows(BusinessException.class,() -> service.save(ORDER,1L,Map.of(KEY,List.of("非数字")),false));
+    }
+
+    @Test void orderCreationAndEditingUseSeparateWriteGrantsAndZeroIsNotBlank() {
+        layout("""
+                {"fields":[],"actions":[],"appearance":{"order":[],"hidden":[],"formHidden":[],"buttons":[],
+                "requiredFields":["exchangeRate","remark"],"clientOnlyFields":["remark"]}}
+                """);
+        var current = new TradeOrderEntity();
+        var old = new TradeOrderEntity();
+        when(access.canView(eq(ORDER),anyString())).thenReturn(true);
+        when(access.canEdit(eq(ORDER),anyString())).thenReturn(true);
+        when(access.definition(ORDER,"exchangeRate")).thenReturn(new FieldAccess.Definition(ORDER,"生产订单","exchangeRate","汇率",true));
+        service.validateRequired(ORDER,current,null);
+        when(access.canEdit(eq(ORDER+"Create"),anyString())).thenReturn(true);
+        assertThrows(BusinessException.class,() -> service.validateRequired(ORDER,current,null));
+        service.validateRequired(ORDER,current,old);
+        old.setExchangeRate(BigDecimal.ONE);
+        assertThrows(BusinessException.class,() -> service.validateRequired(ORDER,current,old));
+        current.setExchangeRate(BigDecimal.ZERO);
+        service.validateRequired(ORDER,current,null);
+        service.validateRequired(ORDER,current,old);
+    }
+
+    @Test void requiredCannotBeHiddenAndClientOnlyMustBelongToAdditionalRules() {
+        List<String> none = List.of();
+        List<String> remark = List.of("remark");
+        assertThrows(BusinessException.class,() -> Appearance.safe(new Appearance(none,none,remark,none,remark,none)));
+        assertThrows(BusinessException.class,() -> Appearance.safe(new Appearance(none,none,none,none,none,remark)));
+        assertEquals(none,Appearance.safe(new Appearance(none,none,none,none,null,null)).requiredFields());
+    }
+
+    @Test void configurableFieldsBelongToActualEntitiesAndExcludeFixedRequirements() {
+        for (var module : PageModule.values()) {
+            var keys = configurable(module.name());
+            assertTrue(Collections.disjoint(keys,protectedFields(module.name())));
+            assertTrue(Collections.disjoint(keys,List.of("id","orderNo","version","createTime","status")));
+            if (keys.isEmpty()) continue;
+            Object row = switch (module) {
+                case productItem -> new ProductItemEntity();
+                case materialItem, materialAccessory -> new MaterialItemEntity();
+                case productionOrder, fabricPurchase, accessoryPurchase, fabricRequisition, accessoryRequisition -> new TradeOrderEntity();
+                default -> fail("不支持主表配置的模块 " + module);
+            };
+            var bean = new BeanWrapperImpl(row);
+            for (var key : keys) assertTrue(bean.isReadableProperty(key), module + "." + key);
+        }
+    }
+}

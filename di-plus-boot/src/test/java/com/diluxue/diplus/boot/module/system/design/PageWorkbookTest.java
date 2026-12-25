@@ -8,7 +8,7 @@ import static com.diluxue.diplus.boot.module.system.design.PageDesignService.*;
 
 class PageWorkbookTest {
     private Visible field(Kind kind) {
-        return new Visible(new Field("ext_1","渠道",kind,"channel","record",true,true,true),true,true,
+        return new Visible(new Field("ext_1","渠道",kind,"channel","record",true,true,true,false,true),true,true,
                 List.of(new PageDesignDao.Choice("1","线下","A"),new PageDesignDao.Choice("2","线下","B")));
     }
 
