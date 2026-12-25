@@ -621,9 +621,10 @@ public class SupplyService {
             check(dao.balance(r.lotId).add(delta).signum()>=0,"过账后库存不足");
         }
         check(dao.event(IdWorker.getId(),r,action,delta,RequestUtil.getRequestUserId(),java.time.LocalDateTime.now())==1,"记账失败");
-        if (command.extensions()!=null) {
-            check(add,"请通过动态字段入口维护已有记录");
+        if (add) {
             pageFields.save(k.resource,r.id,command.extensions(),true);
+        } else {
+            check(command.extensions()==null,"请通过动态字段入口维护已有记录");
         }
         return txt(r.id);
     }
