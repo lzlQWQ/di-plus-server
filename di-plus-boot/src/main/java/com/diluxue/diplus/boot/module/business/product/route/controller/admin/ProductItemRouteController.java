@@ -187,4 +187,26 @@ public class ProductItemRouteController {
             @Valid @ModelAttribute DataChangeLogQueryDTO query) {
         return ResponseDTO.ok(productItemRouteService.queryLogs(itemId, query));
     }
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.diluxue.diplus.boot.module.system.design.PageWorkbook rowWorkbook;
+
+    @GetMapping("/{id}/row-fields/export")
+    @Operation(summary = "导出当前记录的明细动态列")
+    @SaCheckPermission(value = {"product:route:query","product:route:export"},type = "admin")
+    public void exportRowFields(@PathVariable Long id,@RequestParam String section,
+                                jakarta.servlet.http.HttpServletResponse response) throws java.io.IOException {
+        var detail=productItemRouteService.queryDetail(id);
+        rowWorkbook.exportRows(com.diluxue.diplus.boot.module.system.design.PageModule.productItemRoute,section,detail,detail.getHeader()==null ? null : detail.getHeader().getVersion(),response);
+    }
+
+    @PostMapping(value = "/{id}/row-fields/import", consumes = "multipart/form-data")
+    @Operation(summary = "预览明细动态列导入，随原单保存生效")
+    @SaCheckPermission(value = {"product:route:query","product:route:import","product:route:save"},type = "admin")
+    @com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog(recordResponseData=false)
+    public ResponseDTO<java.util.Map<String,java.util.Map<String,java.util.List<String>>>> previewRowFields(
+            @PathVariable Long id,@RequestParam String section,@RequestParam("file") org.springframework.web.multipart.MultipartFile file) {
+        var detail=productItemRouteService.queryDetail(id);
+        return ResponseDTO.ok(rowWorkbook.previewRows(com.diluxue.diplus.boot.module.system.design.PageModule.productItemRoute,
+                section,detail,detail.getHeader()==null ? null : detail.getHeader().getVersion(),file));
+    }
 }

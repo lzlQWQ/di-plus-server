@@ -69,7 +69,7 @@ public class MaterialItemController {
     @SaCheckPermission(value = {"material:item:query","material:item:webhook"}, type = "admin")
     @Operation(summary = "发送档案独立通知")
     @RepeatSubmit
-    public ResponseDTO<Void> notifyRecord(@PathVariable Long id, @RequestParam int revision) {
+    public ResponseDTO<Void> sendNotification(@PathVariable Long id, @RequestParam int revision) {
         service.queryDetail(id);
         pageDesign.manual("materialItem",id,revision);
         return ResponseDTO.ok();
@@ -261,5 +261,28 @@ public class MaterialItemController {
     @Operation(summary = "面料多单位试算")
     public ResponseDTO<java.math.BigDecimal> queryConversionResult(@Valid @ModelAttribute MaterialBatchDTO.Trial input) {
         return ResponseDTO.ok(service.calculate(input));
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.diluxue.diplus.boot.module.system.design.PageWorkbook rowWorkbook;
+
+    @GetMapping("/{id}/row-fields/export")
+    @Operation(summary = "导出当前记录的明细动态列")
+    @SaCheckPermission(value = {"material:item:query","material:item:export"},type = "admin")
+    public void exportRowFields(@PathVariable Long id,@RequestParam String section,
+                                jakarta.servlet.http.HttpServletResponse response) throws java.io.IOException {
+        var detail=service.queryDetail(id);
+        rowWorkbook.exportRows(com.diluxue.diplus.boot.module.system.design.PageModule.materialItem,section,detail,detail.getVersion(),response);
+    }
+
+    @PostMapping(value = "/{id}/row-fields/import", consumes = "multipart/form-data")
+    @Operation(summary = "预览明细动态列导入，随原单保存生效")
+    @SaCheckPermission(value = {"material:item:query","material:item:import","material:item:update"},type = "admin")
+    @com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog(recordResponseData=false)
+    public ResponseDTO<java.util.Map<String,java.util.Map<String,java.util.List<String>>>> previewRowFields(
+            @PathVariable Long id,@RequestParam String section,@RequestParam("file") org.springframework.web.multipart.MultipartFile file) {
+        var detail=service.queryDetail(id);
+        return ResponseDTO.ok(rowWorkbook.previewRows(com.diluxue.diplus.boot.module.system.design.PageModule.materialItem,
+                section,detail,detail.getVersion(),file));
     }
 }

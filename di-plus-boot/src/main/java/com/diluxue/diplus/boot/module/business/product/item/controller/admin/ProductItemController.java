@@ -71,7 +71,7 @@ public class ProductItemController {
     @SaCheckPermission(value = {"product:item:query","product:item:webhook"}, type = "admin")
     @Operation(summary = "发送档案独立通知")
     @RepeatSubmit
-    public ResponseDTO<Void> notifyRecord(@PathVariable Long id, @RequestParam int revision) {
+    public ResponseDTO<Void> sendNotification(@PathVariable Long id, @RequestParam int revision) {
         service.queryDetail(id, null);
         pageDesign.manual("productItem",id,revision);
         return ResponseDTO.ok();
@@ -348,5 +348,28 @@ public class ProductItemController {
     @Operation(summary = "按当前筛选条件导出款号整档资料")
     public void exportExcel(@Valid @ModelAttribute ProductItemQueryDTO query, HttpServletResponse response) throws IOException {
         ExcelUtil.exportExcel(response, "款号档案.xlsx", "款号档案", ProductItemExcelVO.class, importer.exportRows(query));
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.diluxue.diplus.boot.module.system.design.PageWorkbook rowWorkbook;
+
+    @GetMapping("/{id}/row-fields/export")
+    @Operation(summary = "导出当前记录的明细动态列")
+    @SaCheckPermission(value = {"product:item:query","product:item:export"},type = "admin")
+    public void exportRowFields(@PathVariable Long id,@RequestParam String section,
+                                jakarta.servlet.http.HttpServletResponse response) throws java.io.IOException {
+        var detail=service.queryDetail(id, null);
+        rowWorkbook.exportRows(com.diluxue.diplus.boot.module.system.design.PageModule.productItem,section,detail,detail.getVersion(),response);
+    }
+
+    @PostMapping(value = "/{id}/row-fields/import", consumes = "multipart/form-data")
+    @Operation(summary = "预览明细动态列导入，随原单保存生效")
+    @SaCheckPermission(value = {"product:item:query","product:item:import","product:item:update"},type = "admin")
+    @com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog(recordResponseData=false)
+    public ResponseDTO<java.util.Map<String,java.util.Map<String,java.util.List<String>>>> previewRowFields(
+            @PathVariable Long id,@RequestParam String section,@RequestParam("file") org.springframework.web.multipart.MultipartFile file) {
+        var detail=service.queryDetail(id, null);
+        return ResponseDTO.ok(rowWorkbook.previewRows(com.diluxue.diplus.boot.module.system.design.PageModule.productItem,
+                section,detail,detail.getVersion(),file));
     }
 }
