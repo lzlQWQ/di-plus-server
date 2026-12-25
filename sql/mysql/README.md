@@ -423,3 +423,22 @@ FROM supply_record WHERE deleted=0 AND kind IN ('Warehouse','Bin','Grant') ORDER
      - `menu` 在产品档案目录（`PRODUCT_ROOT`）下新增 `PRODUCT_SUIT_PART`、`PRODUCT_SIZE_PART`、`PRODUCT_CRAFT`，在基础档案目录（`BASIC_ROOT`）下新增 `PRODUCT_ITEM_ROUTE`，在 `ARCHIVE_ROOT` 下新增平级页面 `MATERIAL_OVERAGE_CONTROL`，共 51 项 `menu_type = 3` 操作（`api_perms = web_perms`，`parent_id = context_menu_id`）；
      - 既有 `role_menu` 授权记录与升级前完全一致，临时存储过程 `di_plus_check_archive_tech_route_control_menus_20261224_27` 已自动清理。
   4. **中断恢复**：若建表或菜单执行失败立即停写，保留错误日志并优先从升级前备份恢复后再排查重试，**严禁整份重放**。
+
+## 档案页面设计与按钮通知
+
+在 `20261224.27` 基础上执行。当前分支不自动跑迁移。停写后备份并在隔离库验证恢复，先核对版本、实际表、权限码和既有授权。只执行尚未安装的脚本，同一连接执行完整文件，禁止并发写菜单。
+
+| 顺序 | 文件 | 安装条件与验收 |
+| :--- | :--- | :--- |
+| 1 | [20261225.01](migration/versions/V20261225.01__page_design.sql) | 三张表均不存在。安装后 `support_page_design` 有三条空布局，`support_page_value` 与 `support_page_event` 为空 |
+| 2 | [20261225.02](migration/versions/V20261225.02__page_webhook_permissions.sql) | PRODUCT_ITEM、MATERIAL_ITEM、MATERIAL_ACCESSORY 各有一个未删除菜单。下方查询中的权限码均应未占用。执行一次后每个权限码仅一行，既有角色和个人授权不变 |
+
+```sql
+SELECT menu_no, COUNT(*) FROM menu WHERE deleted=0
+  AND menu_no IN ('PRODUCT_ITEM','MATERIAL_ITEM','MATERIAL_ACCESSORY') GROUP BY menu_no;
+SELECT web_perms, COUNT(*) FROM menu WHERE web_perms IN
+  ('product:item:webhook','material:item:webhook','material:accessory:webhook') GROUP BY web_perms;
+SELECT resource_code, revision FROM support_page_design;
+```
+
+若表或菜单只装了一部分，停止启动和后续脚本。MySQL DDL 会隐式提交，核对备份并在无后续写入时恢复整库，再按前置条件验证。不要重放已成功的版本。样本与迁移分离，见[示例字典](demo-page-design.sql)和[操作验收](../../docs/02-业务领域/档案页面设计.md)。
