@@ -179,7 +179,10 @@ public class BasicLocationServiceImpl extends ServiceImpl<BasicLocationDao, Basi
     @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.BASIC_LOCATION_VALUE,
             action = DataChangeLogActionEnum.INSERT, targetDataId = "#result", operation = "导入新增库位")
     public Long insertPrepared(BasicLocationEntity row) {
-        return insert(row);
+        // Excel 走独立插入路径，不能省略模块必填校验。
+        Long id = insert(row);
+        pageFields.save("basicLocation", id, null, true);
+        return id;
     }
 
     /** 更新时以原版本和原授权归属限定写入，只有实际差异触发修改。 */
@@ -463,7 +466,7 @@ public class BasicLocationServiceImpl extends ServiceImpl<BasicLocationDao, Basi
         Long id = insert(row);
         links(id, customerIds, accessoryIds);
         var createdId = id;
-        if (input.getExtensions()!=null) pageFields.save("basicLocation",Long.valueOf(createdId),input.getExtensions(),true);
+        pageFields.save("basicLocation",Long.valueOf(createdId),input.getExtensions(),true);
         return createdId;
     }
 

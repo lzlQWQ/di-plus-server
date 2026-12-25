@@ -181,7 +181,10 @@ public class BasicWarehouseServiceImpl extends ServiceImpl<BasicWarehouseDao, Ba
     @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.BASIC_WAREHOUSE_VALUE,
             action = DataChangeLogActionEnum.INSERT, targetDataId = "#result", operation = "导入新增仓库")
     public Long insertPrepared(BasicWarehouseEntity row) {
-        return insert(row);
+        // Excel 走独立插入路径，不能省略模块必填校验。
+        Long id = insert(row);
+        pageFields.save("basicWarehouse", id, null, true);
+        return id;
     }
 
     /** 更新时以原版本和原授权归属限定写入，只有实际差异触发修改。 */
@@ -560,9 +563,7 @@ public class BasicWarehouseServiceImpl extends ServiceImpl<BasicWarehouseDao, Ba
     @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.BASIC_WAREHOUSE_VALUE,
             action = DataChangeLogActionEnum.INSERT, targetDataId = "#result", operation = "新增仓库")
     public Long create(BasicWarehouseAddDTO input) {
-        var createdId = create(input, false);
-        if (input.getExtensions()!=null) pageFields.save("basicWarehouse",Long.valueOf(createdId),input.getExtensions(),true);
-        return createdId;
+        return create(input, false);
     }
 
     /** 两个受审入口共用必填权限、普通仓默认值、上级范围、顺序和编号。 */
@@ -584,7 +585,10 @@ public class BasicWarehouseServiceImpl extends ServiceImpl<BasicWarehouseDao, Ba
         row.setSortOrder(append(row.getParentId()));
         validateType(row, null);
         transfer(row, null);
-        return insert(row);
+        // 客户自动建仓与手工建仓使用同一套动态字段规则。
+        Long id = insert(row);
+        pageFields.save("basicWarehouse", id, input.getExtensions(), true);
+        return id;
     }
 
     /** 合并已授权的输入，联动修改必须经过相应字段的修改权检查。 */

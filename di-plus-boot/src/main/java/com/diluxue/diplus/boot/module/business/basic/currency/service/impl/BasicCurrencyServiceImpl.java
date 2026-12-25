@@ -176,7 +176,7 @@ public class BasicCurrencyServiceImpl extends ServiceImpl<BasicCurrencyDao, Basi
             throw failure(UserErrorCode.PARAM_ERROR, "币种编码与期间冲突", null);
         }
         var createdId = row.getId().toString();
-        if (input.getExtensions()!=null) pageFields.save("basicCurrency",Long.valueOf(createdId),input.getExtensions(),true);
+        pageFields.save("basicCurrency",Long.valueOf(createdId),input.getExtensions(),true);
         return createdId;
     }
 
@@ -476,6 +476,7 @@ public class BasicCurrencyServiceImpl extends ServiceImpl<BasicCurrencyDao, Basi
             action = DataChangeLogActionEnum.INSERT, targetDataId = "#result", operation = "月度汇率复制")
     public String insertPeriod(BasicCurrencyEntity period) {
         check(super.save(period), "汇率复制失败");
+        pageFields.save("basicCurrency", period.getId(), null, true);
         return period.getId().toString();
     }
 

@@ -175,7 +175,7 @@ public class BasicCompanyServiceImpl extends ServiceImpl<BasicCompanyDao, BasicC
             throw failure(UserErrorCode.PARAM_ERROR, "公司编码或名称已存在", null);
         }
         var createdId = row.getId().toString();
-        if (input.getExtensions()!=null) pageFields.save("basicCompany",Long.valueOf(createdId),input.getExtensions(),true);
+        pageFields.save("basicCompany",Long.valueOf(createdId),input.getExtensions(),true);
         return createdId;
     }
 

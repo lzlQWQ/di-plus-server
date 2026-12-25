@@ -154,7 +154,7 @@ public class BasicCovenantServiceImpl extends ServiceImpl<BasicCovenantDao, Basi
             throw failure(UserErrorCode.PARAM_ERROR, "名称或默认设置重复", null);
         }
         var createdId = row.getId().toString();
-        if (input.getExtensions()!=null) pageFields.save("basicCovenant",Long.valueOf(createdId),input.getExtensions(),true);
+        pageFields.save("basicCovenant",Long.valueOf(createdId),input.getExtensions(),true);
         return createdId;
     }
 

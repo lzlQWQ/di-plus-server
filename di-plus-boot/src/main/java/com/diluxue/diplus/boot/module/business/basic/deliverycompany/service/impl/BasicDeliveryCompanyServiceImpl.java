@@ -171,7 +171,7 @@ public class BasicDeliveryCompanyServiceImpl extends ServiceImpl<BasicDeliveryCo
             throw failure(UserErrorCode.PARAM_ERROR, "编码或名称已存在", null);
         }
         var createdId = row.getId().toString();
-        if (input.getExtensions()!=null) pageFields.save("basicDeliveryCompany",Long.valueOf(createdId),input.getExtensions(),true);
+        pageFields.save("basicDeliveryCompany",Long.valueOf(createdId),input.getExtensions(),true);
         return createdId;
     }
 
