@@ -66,35 +66,51 @@ public class PageNotifications {
         if (!configured) dao.transition(event.id(),"PENDING","NOT_CONFIGURED");
     }
 
-    /** 仅领取一次，未收到明确响应的请求不可盲目重放。轮询只处理已提交事件。 */
+    /**
+     * 仅处理已提交的事件，不自动重发。
+     * 回收超时任务 -> 按事件号领取 -> 目标下线时标记缺失，否则投递并记录响应码。
+     * 并发领取失败时跳过，响应不确定时标记 UNKNOWN，中断后结束本轮。
+     */
     @Scheduled(fixedDelay = 3000, initialDelay = 8000)
     public void dispatch() {
-        if (destinations.isEmpty()) return;
+        // 最后一个目标移除后也要回收旧事件，避免恢复配置时将积压的通知投向新地址。
         dao.expire();
+        // 每轮只读一批已提交的待处理事件，多个实例可能同时看到相同记录。
         for (var event : dao.pending()) {
+            // 只有成功取得发送权的实例可以执行网络请求。
             if (dao.transition(event.id(),"PENDING","SENDING")!=1) continue;
+            // 记录结果码，不保存对端响应内容或地址。
             String result;
             try {
+                // 以当前实例的服务端配置解析别名，空配置与单个目标缺失均不外发。
                 URI uri = destinations.get(event.target());
                 if (uri==null) {
                     result = "NOT_CONFIGURED";
                 } else {
+                    // 事件号以字符串同时放入请求头与正文，便于接收端核对和去重。
                     String key = event.id().toString();
+                    // 仅包含固定元数据和字符串主键，避免发送未授权字段或丢失长整数精度。
                     String body = json.writeValueAsString(Map.of("eventId",key,"resource",event.resource(),
                             "action",event.action(),"recordIds",event.ids().split(",")));
+                    // 限制单次请求等待时间，沿用禁止重定向的客户端。
                     var request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(5))
                             .header("Content-Type","application/json").header("X-Request-Id",key)
                             .POST(HttpRequest.BodyPublishers.ofString(body)).build();
+                    // 对端拒绝时同样保留原始状态码，以免误报成功。
                     result = "HTTP_"+client.send(request,HttpResponse.BodyHandlers.discarding()).statusCode();
                 }
             } catch (InterruptedException ex) {
+                // 请求可能已到达接收方，恢复中断标记并保留不确定结果。
                 Thread.currentThread().interrupt();
                 result = "UNKNOWN";
             } catch (Exception ex) {
+                // 异常消息可能含有地址参数，仅记录用于核查的事件号。
                 log.warn("页面通知未取得响应，事件号 {}",event.id());
                 result = "UNKNOWN";
             }
+            // 条件更新不能覆盖其他实例已经回收的超时结果。
             dao.transition(event.id(),"SENDING",result);
+            // 已被中断时停止领取下一条任务。
             if (Thread.currentThread().isInterrupted()) return;
         }
     }

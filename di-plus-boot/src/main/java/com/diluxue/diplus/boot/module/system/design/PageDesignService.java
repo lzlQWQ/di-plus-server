@@ -364,12 +364,26 @@ public class PageDesignService implements DictService.ReferenceGuard {
         dao.retireDirectFields(resource, codes, user);
     }
 
-    /** 由原控制器在操作成功后调用，无外发授权时不产生事件。 */
+    /**
+     * 原业务提交成功后才尝试联动。检查调用权限 -> 读取当前发布的绑定 -> 有匹配动作时复核会话并入队。
+     * 缺少权限或未绑定时不发送，复核或入队失败仅记录告警，避免重试已提交的业务。
+     *
+     * @param resource 原档案资源
+     * @param trigger 控制器已成功执行的业务动作
+     * @param records 经原操作校验的记录主键
+     */
     public void notifySuccess(String resource, String trigger, List<Long> records) {
         try {
-            if (!allowed(resource,"webhook")) return;
-            pages().get(resource).actions().stream().filter(a -> a.trigger().equals(trigger))
-                    .findFirst().ifPresent(a -> notifications.enqueue(resource,a,records));
+            // 独立按钮需要额外核对记录、查询权和页面版本，不能从业务成功联动进入。
+            if (!allowed(resource, "webhook") || "manual".equals(trigger)) return;
+            // 主操作可能已缓存旧布局，提交后重新核对绑定，避免继续使用已撤销的目标。
+            decode(dao.current(resource)).actions().stream().filter(a -> a.trigger().equals(trigger))
+                    .findFirst().ifPresent(action -> {
+                        // 在业务事务期间撤销的会话不能触发额外外发。
+                        RequestUtil.verifyCurrentSession();
+                        // 仅按已发布的服务端别名入队，不传递表单内容。
+                        notifications.enqueue(resource, action, records);
+                    });
         } catch (RuntimeException error) {
             // 业务事务已提交，附加通知异常不得诱发用户重试新建等主操作。
             log.warn("页面通知未入队，资源 {} 动作 {} 原因 {}",resource,trigger,error.getClass().getSimpleName());
@@ -398,7 +412,9 @@ public class PageDesignService implements DictService.ReferenceGuard {
             result.add(new Visible(f,access.canEdit(resource,f.code()+"_new"),access.canEdit(resource,f.code()),values));
         }
         return new Schema(page.revision(),result,allowed(resource,"webhook") && allowed(resource,"query")
-                ? page.actions().stream().filter(a -> "manual".equals(a.trigger())).map(Action::label).toList() : List.of(),page.appearance());
+                // 目标下线后不再展示无法执行的按钮，配置仍保留在设计端，旧页面调用时还会再次检查。
+                ? page.actions().stream().filter(a -> "manual".equals(a.trigger()) && notifications.targets().contains(a.target()))
+                    .map(Action::label).toList() : List.of(),page.appearance());
     }
 
     private boolean visible(String resource, Field field) {
