@@ -57,6 +57,9 @@ import java.util.Set;
 @RequiredArgsConstructor
 public class PartnerCategoryServiceImpl extends ServiceImpl<PartnerCategoryDao, PartnerCategoryEntity>
         implements PartnerCategoryService {
+    @jakarta.annotation.Resource
+    private com.diluxue.diplus.boot.module.system.design.PageDesignService pageFields;
+
 
     /** 分类编码允许的最大字符长度，与数据库 {@code varchar(64)} 保持一致。 */
     private static final int CODE_MAX_LENGTH = 64;
@@ -259,7 +262,9 @@ public class PartnerCategoryServiceImpl extends ServiceImpl<PartnerCategoryDao, 
             throw new BusinessException(UserErrorCode.ALREADY_EXIST, "分类编码已存在");
         }
         log.info("往来单位分类 - 新增分类成功, categoryId: {}", entity.getId());
-        return entity.getId();
+        var createdId = entity.getId();
+        if (input.getExtensions()!=null) pageFields.save(type == PartnerArchiveEnum.FACTORY ? "partnerFactoryCategory" : "partnerSupplierCategory",Long.valueOf(createdId),input.getExtensions(),true);
+        return createdId;
     }
 
     /**

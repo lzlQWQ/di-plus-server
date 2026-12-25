@@ -131,6 +131,9 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, CustomerArchiveEntity>
         implements CustomerArchiveService {
+    @jakarta.annotation.Resource
+    private com.diluxue.diplus.boot.module.system.design.PageDesignService pageFields;
+
 
     /** 业务名称日志前缀。 */
     private static final String BIZ_NAME = "客户档案";
@@ -482,7 +485,9 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
         insertCustomerBrands(entity.getId(), brandIds);
         createWarehouseIfNeeded(input.getCreateWarehouse(), entity);
         log.info("{} - 新增客户成功, customerId: {}", BIZ_NAME, entity.getId());
-        return entity.getId();
+        var createdId = entity.getId();
+        if (input.getExtensions()!=null) pageFields.save("customer",Long.valueOf(createdId),input.getExtensions(),true);
+        return createdId;
     }
 
     /**
