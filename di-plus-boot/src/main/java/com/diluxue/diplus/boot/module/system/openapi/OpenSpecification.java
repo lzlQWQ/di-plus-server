@@ -57,6 +57,11 @@ public class OpenSpecification {
             op.put("description",("GET".equals(verb) ? "允许只读或读写应用。" : "仅允许读写应用。")
                     + "需单独授权该接口，账号仍受字段及记录范围限制。"
                     + "业务权限为 " + String.join(route.any() ? " 或 " : " 和 ",route.permissions()));
+            if (path.contains("/row-fields/")) {
+                op.put("description",op.get("description") + "。section 指定当前详情分组，使用已保存明细的行键和版本。"
+                        + ("GET".equals(verb) ? "导出当前有权查看的动态列。"
+                        : "仅返回按行键分组的草稿补丁，不写库。请合并到原明细的 rowExtensions 后按原单保存。空白保留，#清空 删除值。"));
+            }
             op.put("x-open-grants",List.of(route));
             op.put("parameters",parameters);
             parameters.add(Map.of("in","header","name","X-Request-Id","required",true,"description","每次调用生成新值，应用内唯一",
@@ -290,6 +295,12 @@ public class OpenSpecification {
             } else {
                 example = sample(type,name,0,false);
             }
+            if (name.equals("section") && path.contains("/row-fields/")) {
+                example = path.contains("/production-order/") ? "poRows"
+                        : path.contains("/order/") ? "lines"
+                        : path.contains("/product/item-route/") ? "routes"
+                        : path.contains("/product/item/") ? "colors" : "specs";
+            }
             if (pathValue && kind != null && name.equals("field")) {
                 example = kind.inputs.stream().filter(f -> f.endsWith("Id") || f.equals("demand")).findFirst().orElse("name");
             }
@@ -344,6 +355,9 @@ public class OpenSpecification {
             } else {
                 JsonNode type = schema(result);
                 Object data = sample(deref(type).path("properties").path("data"),"data",0,true);
+                if (path.endsWith("/row-fields/import")) {
+                    data = Map.of("10002", Map.of("ext_10003", List.of("A01")));
+                }
                 boolean importing = result.getTypeName().contains("ExcelImportResultVO");
                 if (importing) {
                     data = Map.of("status","SUCCESS","totalCount",1,"validCount",1,"invalidCount",0,"savedCount",1,
