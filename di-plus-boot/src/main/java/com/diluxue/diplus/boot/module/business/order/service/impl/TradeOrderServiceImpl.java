@@ -42,6 +42,9 @@ import static com.diluxue.diplus.boot.module.business.order.service.OrderReferen
 @Service
 @RequiredArgsConstructor
 public class TradeOrderServiceImpl implements TradeOrderService {
+    @jakarta.annotation.Resource
+    private com.diluxue.diplus.boot.module.system.design.PageDesignService pageFields;
+
     private final DemandLedger demand;
     private final TradeOrderDao orders;
     private final OrderLineDao lines;
@@ -435,7 +438,9 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         alignPictures(row, null, row.getOrderPictureNotes() != null, row.getOrderPictureSort() != null);
         snapshots.create(row, input, current() == PRODUCTION_ORDER);
         save(row,null,list,List.of());
-        return row.getId().toString();
+        var createdId = row.getId().toString();
+        if (input.getExtensions()!=null) pageFields.save(current().resource,Long.valueOf(createdId),input.getExtensions(),true);
+        return createdId;
     }
 
     @Override
