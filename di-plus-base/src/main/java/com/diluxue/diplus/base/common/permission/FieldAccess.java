@@ -68,6 +68,12 @@ public class FieldAccess {
 
     /** 按目录排序冻结的全部业务字段定义列表。 */
     private final List<Definition> catalog;
+    private volatile Supplier<List<Definition>> extensionDefinitions = List::of;
+
+    /** 动态字段按请求加载。静态字段仍由启动注册表校验，扩展标识永久不复用。 */
+    public void setExtensionDefinitions(Supplier<List<Definition>> source) {
+        this.extensionDefinitions = source;
+    }
 
     /** 按资源标识与字段标识索引的字段定义只读映射。 */
     private final Map<FieldKey, Definition> definitionMap;
@@ -365,7 +371,9 @@ public class FieldAccess {
      * @return 按目录顺序排列的不可变字段定义列表
      */
     public List<Definition> catalog() {
-        return catalog;
+        var all = new ArrayList<>(catalog);
+        all.addAll(extensionDefinitions.get());
+        return List.copyOf(all);
     }
 
     /**
@@ -382,7 +390,10 @@ public class FieldAccess {
         if (resourceCode == null || fieldCode == null) {
             return null;
         }
-        return definitionMap.get(new FieldKey(resourceCode, fieldCode));
+        var fixed = definitionMap.get(new FieldKey(resourceCode, fieldCode));
+        if (fixed != null || !fieldCode.startsWith("ext_")) return fixed;
+        return extensionDefinitions.get().stream().filter(d -> d.resourceCode().equals(resourceCode)
+                && d.fieldCode().equals(fieldCode)).findFirst().orElse(null);
     }
 
     /**
