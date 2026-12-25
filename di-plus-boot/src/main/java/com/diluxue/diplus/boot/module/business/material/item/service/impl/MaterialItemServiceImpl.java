@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.material.item.service.impl;
 
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.boot.module.business.partner.archive.constant.PartnerArchiveEnum;
 import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerArchiveService;
 import jakarta.annotation.Resource;
@@ -73,6 +74,9 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @RequiredArgsConstructor
 public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, MaterialItemEntity> implements MaterialItemService {
+    @Resource
+    private PageDesignService pageDesign;
+
     @Resource
     private UserService auditUsers;
 
@@ -171,6 +175,7 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
         attach(result, detail);
         // 跨入口查询使用来源物料的实际类别。
         fillLocations(result, archive, detail);
+        pageDesign.fill(archive.resource,result);
         return result;
     }
 
@@ -260,6 +265,7 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
         }
         if (data.getLocations() != null) details.saveLocations(row, data.getLocations());
         details.save(row, null, data);
+        pageDesign.save(MaterialArchive.current().resource,row.getId(),data.getExtensions(),true);
         return row.getId().toString();
     }
 
@@ -348,7 +354,8 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
         // 备注按合并结果比较。
         update.set(!Objects.equals(old.getRemark(), row.getRemark()), MaterialItemEntity::getRemark, row.getRemark());
         // 纯明细更新也推进主档版本，防止并发覆盖。
-        if ((details.save(old, original, merged) || locationsChanged) && StringUtils.isBlank(update.getSqlSet())) {
+        boolean extraChanged = pageDesign.save(MaterialArchive.current().resource,old.getId(),input.getExtensions(),false);
+        if ((details.save(old, original, merged) || locationsChanged || extraChanged) && StringUtils.isBlank(update.getSqlSet())) {
             update.set(MaterialItemEntity::getName, old.getName());
         }
         if (StringUtils.isBlank(update.getSqlSet()) && patch.getImageIds() == null && patch.getSpecifications() == null && patch.getColors() == null && patch.getAttachmentIds() == null) return;
@@ -575,6 +582,14 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
         var wrapper = query.toWrapper(partnerArchives.canReference(PartnerArchiveEnum.SUPPLIER))
                 .eq(MaterialItemEntity::getAccessoryFlag, archive.accessory());
         String name = StringUtils.stripToNull(query.getLocationName());
+        if (StringUtils.isNotBlank(query.getExtensionFilter())) {
+            if (name != null && !MaterialItemDetails.canListLocations(fields, archive)) {
+                throw failure(UserErrorCode.NO_PERMISSION, "无权按货位查询", null);
+            }
+            return super.baseMapper.selectExtended(page, scopes.query(wrapper, archive.scope, MaterialItemEntity::getDepartmentId),
+                    name, name == null ? null : resolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY),
+                    archive.resource,pageDesign.filters(archive.resource,query.getExtensionFilter()));
+        }
         if (name == null) {
             // 不带货位条件时不关联库位表。
             return super.baseMapper.selectList(page, scopes.query(wrapper, archive.scope, MaterialItemEntity::getDepartmentId));

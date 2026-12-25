@@ -29,6 +29,10 @@ import org.apache.commons.lang3.StringUtils;
 @EqualsAndHashCode(callSuper = true)
 @PageParam.Headers(resource = "materialItem", value = {"id:", "code", "imageIds", "name", "categoryId", "specifications", "colors", "composition", "gramWeight", "fabricWidth", "shrinkWarp", "shrinkWeft", "lossRate", "purchaseUnitId", "processUnitId", "supplierName", "supplierCode", "costPrice", "purchasePrice", "netPrice", "minOrder", "leadDays", "safetyStock", "attachmentIds", "remark", "disabledFlag", "createByName:createBy", "createTime", "updateByName:updateBy", "updateTime"})
 public class MaterialItemQueryDTO extends PageParam {
+    /** 动态筛选，JSON 对象，按字段编码指定字符串数组。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String extensionFilter;
+
 
     /** 档案资料模糊查询词。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)

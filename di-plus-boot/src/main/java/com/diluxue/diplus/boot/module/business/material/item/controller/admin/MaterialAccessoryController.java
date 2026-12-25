@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.material.item.controller.admin;
 
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import jakarta.annotation.Resource;
 import com.diluxue.diplus.boot.module.business.material.item.domain.vo.MaterialItemExcelVO;
 import com.diluxue.diplus.base.common.util.ExcelUtil;
 import com.diluxue.diplus.boot.module.business.material.item.domain.dto.MaterialBatchDTO;
@@ -52,6 +54,27 @@ import org.springframework.web.bind.annotation.RestController;
 public class MaterialAccessoryController {
 
     private final MaterialItemService service;
+    @Resource
+    private PageDesignService pageDesign;
+
+    @GetMapping("/extensions")
+    @SaCheckPermission(value = {"material:accessory:query","material:accessory:add"}, mode = cn.dev33.satoken.annotation.SaMode.OR, type = "admin")
+    @Operation(summary = "查询动态字段、选项和可用按钮")
+    @OperateLog(recordResponseData = false)
+    public ResponseDTO<PageDesignService.Schema> queryExtensions() {
+        return ResponseDTO.ok(pageDesign.schema("materialAccessory"));
+    }
+
+    @PostMapping("/{id}/webhook")
+    @SaCheckPermission(value = {"material:accessory:query","material:accessory:webhook"}, type = "admin")
+    @Operation(summary = "发送档案独立通知")
+    @RepeatSubmit
+    public ResponseDTO<Void> notifyRecord(@PathVariable Long id, @RequestParam int revision) {
+        service.queryDetail(id);
+        pageDesign.manual("materialAccessory",id,revision);
+        return ResponseDTO.ok();
+    }
+
     private final MaterialItemImporter importer;
     private final ProductMaterialService links;
 
@@ -61,6 +84,7 @@ public class MaterialAccessoryController {
     @Operation(summary = "批量移动辅料分类")
     public ResponseDTO<Void> updateCategory(@Valid @RequestBody MaterialBatchDTO.Move input) {
         service.move(input);
+        pageDesign.notifySuccess("materialAccessory","updateCategory",input.getRows().stream().map(row -> row.getId()).toList());
         return ResponseDTO.ok();
     }
 
@@ -77,6 +101,7 @@ public class MaterialAccessoryController {
     @Operation(summary = "同步选中的款号辅料快照")
     public ResponseDTO<Void> updateReferences(@Valid @RequestBody MaterialBatchDTO.Sync input) {
         links.sync(input);
+        pageDesign.notifySuccess("materialAccessory","updateReferences",java.util.List.of(input.getMaterialId()));
         return ResponseDTO.ok();
     }
 
@@ -102,7 +127,9 @@ public class MaterialAccessoryController {
     @Operation(summary = "新增辅料档案")
     public ResponseDTO<String> create(@Valid @RequestBody MaterialItemAddDTO input) {
         // 服务层统一执行数据范围、关联和业务约束校验。
-        return ResponseDTO.ok(service.create(input));
+        var result = service.create(input);
+        pageDesign.notifySuccess("materialAccessory","create",java.util.List.of(Long.valueOf(result)));
+        return ResponseDTO.ok(result);
     }
 
     @PutMapping
@@ -113,6 +140,7 @@ public class MaterialAccessoryController {
         // 服务层统一执行数据范围、关联和业务约束校验。
         service.update(input);
         // 事务成功后统一返回空成功结果。
+        pageDesign.notifySuccess("materialAccessory","update",java.util.List.of(input.getId()));
         return ResponseDTO.ok();
     }
 
@@ -124,6 +152,7 @@ public class MaterialAccessoryController {
         // 服务层统一执行数据范围、关联和业务约束校验。
         service.delete(input);
         // 事务成功后统一返回空成功结果。
+        pageDesign.notifySuccess("materialAccessory","delete",java.util.List.of(input.getId()));
         return ResponseDTO.ok();
     }
 
@@ -135,6 +164,7 @@ public class MaterialAccessoryController {
         // 服务层统一执行数据范围、关联和业务约束校验。
         service.updateStatus(input);
         // 事务成功后统一返回空成功结果。
+        pageDesign.notifySuccess("materialAccessory","updateStatus",java.util.List.of(input.getId()));
         return ResponseDTO.ok();
     }
 

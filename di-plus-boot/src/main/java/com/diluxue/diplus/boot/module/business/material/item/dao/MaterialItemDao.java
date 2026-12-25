@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.material.item.dao;
 
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
@@ -36,6 +37,10 @@ public interface MaterialItemDao extends BaseMapper<MaterialItemEntity> {
      * @param warehouseScope 仓库查询范围，未授权不返回记录
      * @return 满足条件的物料，每个主档一行
      */
+    List<MaterialItemEntity> selectExtended(Page<?> page, @Param("ew") Wrapper<MaterialItemEntity> wrapper,
+            @Param("locationName") String locationName, @Param("warehouseScope") ResolvedDataScope warehouseScope,
+            @Param("resource") String resource, @Param("filters") List<PageDesignService.Filter> filters);
+
     List<MaterialItemEntity> selectWithLocation(Page<?> page, @Param("ew") Wrapper<MaterialItemEntity> wrapper,
             @Param("locationName") String locationName, @Param("warehouseScope") ResolvedDataScope warehouseScope);
 

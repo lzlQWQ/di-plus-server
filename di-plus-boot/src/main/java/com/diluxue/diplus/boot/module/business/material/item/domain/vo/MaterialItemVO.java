@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.material.item.domain.vo;
 
+import java.util.Map;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.diluxue.diplus.boot.module.business.material.item.domain.bo.MaterialItemParts;
@@ -21,7 +23,12 @@ import lombok.Data;
  */
 @Data
 @FieldResource(value = "materialItem", purpose = FieldResource.Purpose.OUTPUT, name = "面料档案")
-public class MaterialItemVO implements UserService.AuditRow {
+public class MaterialItemVO implements UserService.AuditRow, PageDesignService.Row {
+    /** 扩展容器由页面服务按动态定义逐键裁剪与校验，禁止记录原值。 */
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Map<String,List<String>> extensions;
+
 
     /** 明细组与各列同时鉴权。 */
     @JsonInclude(JsonInclude.Include.NON_NULL)

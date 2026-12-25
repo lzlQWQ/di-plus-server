@@ -60,6 +60,24 @@
         </choose>
     </sql>
     <!-- ew 为服务端构建的已授权 Wrapper，始终包含类别条件，排序置于 EXISTS 之后。 -->
+    <select id="selectExtended" resultMap="locationItem">
+        SELECT t.* FROM material_item t WHERE t.deleted=0
+        <if test="locationName != null">
+            AND EXISTS (SELECT 1 <include refid="currentLocations"/>
+                AND r.item_id=t.id AND INSTR(l.name, #{locationName}) &gt; 0)
+        </if>
+        <foreach collection="filters" item="f">
+            AND EXISTS (SELECT 1 FROM support_page_value ev
+            WHERE ev.resource_code=#{resource} AND ev.record_id=t.id AND ev.field_code=#{f.code}
+            <choose>
+                <when test="f.partial">AND INSTR(ev.stored_value,#{f.values[0]}) &gt; 0</when>
+                <otherwise>AND ev.stored_value IN
+                    <foreach collection="f.values" item="value" open="(" close=")" separator=",">#{value}</foreach>
+                </otherwise>
+            </choose>)
+        </foreach>
+        AND ${ew.sqlSegment}
+    </select>
     <select id="selectWithLocation" resultMap="locationItem">
         SELECT t.* FROM material_item t
         WHERE t.deleted = 0 AND EXISTS (
