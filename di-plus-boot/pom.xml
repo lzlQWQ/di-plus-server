@@ -16,6 +16,12 @@
     <description>DiPlus 启动与业务模块</description>
 
     <dependencies>
+        <!-- 公司配置的正则来自页面设计，使用与管理端一致的非回溯匹配引擎。 -->
+        <dependency>
+            <groupId>com.google.re2j</groupId>
+            <artifactId>re2j</artifactId>
+            <version>1.8</version>
+        </dependency>
         <!-- 测试依赖仅在当前模块的测试编译和执行时可见 -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
