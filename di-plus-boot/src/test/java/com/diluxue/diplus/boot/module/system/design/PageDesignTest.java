@@ -79,6 +79,54 @@ class PageDesignTest {
         }
     }
 
+    /** 发布字典绑定后，普通用户共用位置和版本，但仍逐字段授予查看、填写和修改。 */
+    @Test void sharedDictionaryLayoutKeepsIndependentDataGrants() {
+        var designer = mock(RequestUser.class);
+        when(designer.getUserId()).thenReturn(17L);
+        RequestUtil.setRequestUser(designer);
+        try {
+            // 发布后用实际序列化结果模拟下一次读取。
+            grant("product:item:query", "design:productItem:edit", "design:productItem:fields",
+                    "design:productItem:layout", "design:productItem:publish");
+            when(dao.dictionaries()).thenReturn(List.of(new PageDesignDao.Choice("202", "IP", "ip")));
+            var existing = service.design(RESOURCE).page();
+            var field = new Field(null,"选定 IP",Kind.SINGLE,"ip","categoryId",true,true,true,false,true);
+            var layout = org.mockito.ArgumentCaptor.forClass(String.class);
+            when(dao.publish(eq(RESOURCE),eq(1),layout.capture(),eq(17L))).thenReturn(1);
+            service.publish(RESOURCE,new Publication(1,List.of(existing.fields().getFirst(),field),List.of(),existing.appearance()));
+            var page = new PageDesignDao.Page(RESOURCE, 2, layout.getValue());
+            when(dao.pages()).thenReturn(List.of(page));
+            when(dao.current(RESOURCE)).thenReturn(page);
+            var code = service.design(RESOURCE).page().fields().getLast().code();
+            assertTrue(code.startsWith("ext_"));
+            // 更换账号后，公司发布不附带任何字段读写权。
+            RequestUtil.remove();
+            RequestUtil.setRequestUser(mock(RequestUser.class));
+            grant("product:item:query");
+            assertTrue(service.schema(RESOURCE).fields().isEmpty());
+            when(access.canView(RESOURCE,code)).thenReturn(true);
+            when(access.canEdit(RESOURCE,code+"_new")).thenReturn(true);
+            var schema = service.schema(RESOURCE);
+            assertEquals(2,schema.revision());
+            assertEquals(1,schema.fields().size());
+            var visible = schema.fields().getFirst();
+            assertEquals("categoryId",visible.field().anchor());
+            assertEquals("角色一",visible.options().getFirst().label());
+            assertTrue(visible.create());
+            assertFalse(visible.edit());
+            // 拒绝外字典值、单选多值和没有修改权的写入。
+            assertThrows(BusinessException.class, () -> service.save(RESOURCE,3L,Map.of(code,List.of("2")),true));
+            assertThrows(BusinessException.class, () -> service.save(RESOURCE,3L,Map.of(code,List.of("1","1")),true));
+            assertThrows(BusinessException.class, () -> service.save(RESOURCE,3L,Map.of(code,List.of("1")),false));
+            assertTrue(service.save(RESOURCE,3L,Map.of(code,List.of("1")),true));
+            assertEquals(code,service.filters(RESOURCE,FILTER.replace(KEY,code)).getFirst().code());
+            when(access.canView(RESOURCE,code)).thenReturn(false);
+            assertThrows(BusinessException.class, () -> service.filters(RESOURCE,FILTER.replace(KEY,code)));
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
     @Test void verifyPublicationByActualChanges() {
         var rights = new PageDesignRights(true,false,false,false,false,false,true);
         var page = new Publication(1,List.of(),List.of(), Appearance.safe(null));
