@@ -1,0 +1,162 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.system.design.PageRecordDao">
+    <!-- 只用固定表名，客户端不能指定表、字段名或 SQL。 -->
+    <sql id="table">
+        <choose>
+            <when test="table == 'product_category'">product_category</when>
+            <when test="table == 'product_style'">product_style</when>
+            <when test="table == 'product_brand'">product_brand</when>
+            <when test="table == 'product_color'">product_color</when>
+            <when test="table == 'product_color_category'">product_color_category</when>
+            <when test="table == 'product_size_group'">product_size_group</when>
+            <when test="table == 'product_size'">product_size</when>
+            <when test="table == 'product_item'">product_item</when>
+            <when test="table == 'material_category'">material_category</when>
+            <when test="table == 'material_conversion'">material_conversion</when>
+            <when test="table == 'material_item'">material_item</when>
+            <when test="table == 'partner_category'">partner_category</when>
+            <when test="table == 'partner_archive'">partner_archive</when>
+            <when test="table == 'basic_currency'">basic_currency</when>
+            <when test="table == 'basic_country'">basic_country</when>
+            <when test="table == 'basic_company'">basic_company</when>
+            <when test="table == 'basic_transport'">basic_transport</when>
+            <when test="table == 'basic_delivery_address'">basic_delivery_address</when>
+            <when test="table == 'basic_delivery_category'">basic_delivery_category</when>
+            <when test="table == 'basic_delivery_company'">basic_delivery_company</when>
+            <when test="table == 'partner_supplier_address'">partner_supplier_address</when>
+            <when test="table == 'customer_archive'">customer_archive</when>
+            <when test="table == 'basic_covenant'">basic_covenant</when>
+            <when test="table == 'basic_bank_account'">basic_bank_account</when>
+            <when test="table == 'product_standard'">product_standard</when>
+            <when test="table == 'trade_order'">trade_order</when>
+            <when test="table == 'process_group'">process_group</when>
+            <when test="table == 'process_operation'">process_operation</when>
+            <when test="table == 'process_category'">process_category</when>
+            <when test="table == 'process_outsource'">process_outsource</when>
+            <when test="table == 'process_part'">process_part</when>
+            <when test="table == 'supply_record'">supply_record</when>
+            <when test="table == 'basic_warehouse'">basic_warehouse</when>
+            <when test="table == 'basic_location'">basic_location</when>
+            <when test="table == 'product_suit_part'">product_suit_part</when>
+            <when test="table == 'product_size_part'">product_size_part</when>
+            <when test="table == 'product_size_part_category'">product_size_part_category</when>
+            <when test="table == 'product_craft'">product_craft</when>
+            <when test="table == 'product_craft_category'">product_craft_category</when>
+            <when test="table == 'product_item_route_header'">product_item_route_header</when>
+            <when test="table == 'material_overage_control'">material_overage_control</when>
+            <otherwise>unsupported_page_module</otherwise>
+        </choose>
+    </sql>
+    <sql id="pk"><choose><when test="route">t.item_id</when><otherwise>t.id</otherwise></choose></sql>
+    <sql id="code">
+        <choose>
+            <when test="!showCode">NULL</when>
+            <when test="route">pi.code</when>
+            <when test="table == 'trade_order'">t.order_no</when>
+            <when test="table == 'supply_record'">t.number</when>
+            <when test="source == 'materialControl'">CAST(t.min_qty AS CHAR)</when>
+            <otherwise>t.code</otherwise>
+        </choose>
+    </sql>
+    <sql id="label">
+        <choose>
+            <when test="!showName">NULL</when>
+            <when test="route">pi.name</when>
+            <when test="source == 'materialControl'">CAST(t.max_qty AS CHAR)</when>
+            <otherwise>t.name</otherwise>
+        </choose>
+    </sql>
+    <sql id="editable">
+        <choose>
+            <when test="!writable">FALSE</when>
+            <when test="table == 'supply_record' or table == 'trade_order'">t.status='DRAFT'</when>
+            <when test="source == 'productColor'">t.approved_flag=0</when>
+            <when test="source == 'partnerSupplier'">EXISTS (SELECT 1 FROM partner_supplier ps WHERE ps.id=t.id AND ps.deleted=0 AND ps.check_state=0)</when>
+            <when test="source == 'customer'">t.check_state=0</when>
+            <when test="source == 'processOperation'">t.check_state=0</when>
+            <when test="source == 'productItemRoute'">t.check_state=0</when>
+            <when test="source == 'materialControl'">t.check_state=0</when>
+            <otherwise>TRUE</otherwise>
+        </choose>
+    </sql>
+    <sql id="from">
+        FROM <include refid="table"/> t
+        <if test="route"> JOIN product_item pi ON pi.id=t.item_id </if>
+        <if test="style"> JOIN product_item pi ON pi.id=t.style_id AND pi.deleted=0 </if>
+        WHERE 1=1
+        <if test="!route">AND t.deleted=0</if>
+        <if test="source == 'basicCountry'">AND t.id != 1</if>
+        <if test="kind != ''">AND t.kind=#{kind}</if>
+        <if test="id != null">AND <include refid="pk"/>=#{id}</if>
+        <if test="module == 'materialPlan'">AND t.status IN ('APPROVED','FINANCED')</if>
+        <if test="module == 'supplyInventory'">AND t.status='POSTED'</if>
+        <if test="source == 'materialItem'">AND t.accessory_flag=0</if>
+        <if test="source == 'materialAccessory'">AND t.accessory_flag=1</if>
+        <if test="source == 'partnerFactoryCategory'">AND t.category_type=2</if>
+        <if test="source == 'partnerSupplierCategory'">AND t.category_type=1</if>
+        <if test="source == 'partnerFactory'">AND t.archive_type=2</if>
+        <if test="source == 'partnerSupplier'">AND t.archive_type=1</if>
+        <if test="source == 'partnerSupplierAddress'">AND EXISTS (SELECT 1 FROM partner_archive ps WHERE ps.id=t.supplier_id AND ps.archive_type=1 AND ps.deleted=0)</if>
+        <if test="source == 'productItemRoute'">AND pi.deleted=0</if>
+        <if test="scope != null">
+            AND <choose>
+                <when test="scope.kind.name() == 'ALL'">1=1</when>
+                <when test="scope.kind.name() == 'SELF'">
+                    <choose><when test="style or route">pi</when><otherwise>t</otherwise></choose>.create_by=#{scope.userId}
+                </when>
+                <when test="scope.kind.name() == 'DEPARTMENTS' or scope.kind.name() == 'SELF_OR_DEPARTMENTS'">
+                    (<choose><when test="style or route">pi</when><otherwise>t</otherwise></choose>.department_id IN
+                    <foreach collection="scope.departmentIds" item="dept" open="(" close=")" separator=",">#{dept}</foreach>
+                    <if test="scope.kind.name() == 'SELF_OR_DEPARTMENTS'">
+                        OR <choose><when test="style or route">pi</when><otherwise>t</otherwise></choose>.create_by=#{scope.userId}
+                    </if>)
+                </when>
+                <otherwise>1=0</otherwise>
+            </choose>
+        </if>
+        <foreach collection="warehouses" item="w">
+            <if test="w.kind.name() != 'ALL'">
+                AND (1=0
+                <if test="table == 'supply_record'"> OR t.warehouse_id IS NULL</if>
+                <if test="w.kind.name() == 'WAREHOUSES'">
+                    OR <choose><when test="source == 'basicWarehouse'">t.id</when><otherwise>t.warehouse_id</otherwise></choose> IN
+                    <foreach collection="w.warehouseIds" item="wid" open="(" close=")" separator=",">#{wid}</foreach>
+                </if>)
+            </if>
+        </foreach>
+        <if test="ids != null">
+            <choose>
+                <when test="ids.size > 0">AND <include refid="pk"/> IN
+                    <foreach collection="ids" item="rid" open="(" close=")" separator=",">#{rid}</foreach>
+                </when>
+                <otherwise>AND 1=0</otherwise>
+            </choose>
+        </if>
+        <if test="keyword != null and keyword != ''">
+            AND (INSTR(<include refid="code"/>,#{keyword})>0 OR INSTR(<include refid="label"/>,#{keyword})>0
+                OR CAST(<include refid="pk"/> AS CHAR)=#{keyword})
+        </if>
+        <foreach collection="filters" item="f">
+            AND EXISTS (SELECT 1 FROM support_page_value ev WHERE ev.resource_code=#{source}
+                AND ev.record_id=<include refid="pk"/> AND ev.field_code=#{f.code}
+                <choose>
+                    <when test="f.partial">AND INSTR(ev.stored_value,#{f.values[0]}) > 0</when>
+                    <otherwise>AND ev.stored_value IN
+                        <foreach collection="f.values" item="val" open="(" close=")" separator=",">#{val}</foreach>
+                    </otherwise>
+                </choose>)
+        </foreach>
+    </sql>
+    <select id="count" resultType="long">SELECT COUNT(*) <include refid="from"/></select>
+    <select id="rows" resultType="com.diluxue.diplus.boot.module.system.design.PageRecords$Entry">
+        SELECT <include refid="pk"/> id,t.version,<include refid="code"/> code,<include refid="label"/> label,
+               (<include refid="editable"/>) editable
+        <include refid="from"/> ORDER BY <include refid="pk"/> DESC LIMIT #{limit} OFFSET #{offset}
+        <if test="lock">FOR UPDATE</if>
+    </select>
+    <update id="touch">
+        UPDATE <include refid="table"/> t SET version=version+1,update_by=#{user},update_time=NOW()
+        WHERE <include refid="pk"/>=#{id} AND version=#{version}
+    </update>
+</mapper>
