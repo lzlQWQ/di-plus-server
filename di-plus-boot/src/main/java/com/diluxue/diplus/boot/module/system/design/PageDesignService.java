@@ -33,17 +33,32 @@ public class PageDesignService implements DictService.ReferenceGuard {
         boolean choice() { return kind == Kind.SINGLE || kind == Kind.MULTI; }
     }
     public record Action(String trigger, String label, String target) {}
-    public record Layout(List<Field> fields, List<Action> actions) {}
-    public record Publication(int revision, List<Field> fields, List<Action> actions) {}
+    public record Layout(List<Field> fields, List<Action> actions, Appearance appearance) {}
+    public record Publication(int revision, List<Field> fields, List<Action> actions, Appearance appearance) {}
     public record Visible(Field field, boolean create, boolean edit, List<Choice> options) {}
-    public record Schema(int revision, List<Visible> fields, List<String> buttons) {}
+    public record Schema(int revision, List<Visible> fields, List<String> buttons, Appearance appearance) {}
     public record Designer(Publication page, List<Choice> dictionaries, Set<String> targets,
                            List<Map<String,Object>> events) {}
     public record Filter(String code, List<String> values, boolean partial) {}
-    private static final Map<String,String> PREFIX = Map.of("productItem","product:item:",
-            "materialItem","material:item:","materialAccessory","material:accessory:");
-    private static final Map<String,String> TITLES = Map.of("productItem","款号主档",
-            "materialItem","面料档案","materialAccessory","辅料档案");
+    private static final Map<String,String> PREFIX = new LinkedHashMap<>();
+    private static final Map<String,String> TITLES = new LinkedHashMap<>();
+    static {
+        for (var module : PageModule.values()) {
+            if (module.projection()) continue;
+            PREFIX.put(module.name(),module.prefix);
+            TITLES.put(module.name(),module.title);
+        }
+    }
+    public record Appearance(List<String> order,List<String> hidden,List<String> formHidden,List<String> buttons) {
+        static Appearance safe(Appearance input) {
+            if (input==null) return new Appearance(List.of(),List.of(),List.of(),List.of());
+            for (var list : Arrays.asList(input.order,input.hidden,input.formHidden,input.buttons)) {
+                check(list!=null && list.size()<=500 && list.stream().allMatch(s -> s!=null && !s.isBlank() && s.length()<=100)
+                        && list.stream().distinct().count()==list.size(),"页面设置包含重复或无效项");
+            }
+            return input;
+        }
+    }
     private static final Set<String> PRODUCT_ANCHORS = Set.of(
             "code", "name", "categoryId", "styleId", "sizeGroupId",
             "unitId", "setFlag", "splitBrandFlag", "productYear", "seasonId",
@@ -88,16 +103,20 @@ public class PageDesignService implements DictService.ReferenceGuard {
 
     static boolean allowed(String resource, String op) {
         if (!PREFIX.containsKey(resource)) return false;
+        return granted(PREFIX.get(resource)+op);
+    }
+
+    static boolean granted(String permission) {
         if (administrator()) return true;
         var grants = RequestUtil.getUserPermission();
         return grants != null && grants.getPermissionList() != null
-                && grants.getPermissionList().contains(PREFIX.get(resource)+op);
+                && grants.getPermissionList().contains(permission);
     }
 
     private static Publication decode(PageDesignDao.Page row) {
         try {
             Layout value = JSON.readValue(row.layout(),Layout.class);
-            return new Publication(row.revision(),value.fields(),value.actions());
+            return new Publication(row.revision(),value.fields(),value.actions(),Appearance.safe(value.appearance()));
         } catch (Exception ex) {
             throw new IllegalStateException("无法读取已发布页面",ex);
         }
@@ -142,7 +161,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
     public void publish(String resource, Publication input) {
         require(administrator() && PREFIX.containsKey(resource));
         check(input != null && input.fields()!=null && input.fields().size()<=100 && input.actions()!=null
-                && input.actions().size()<=24,"字段或动作数量不正确");
+                && (PageModule.valueOf(resource).original() || input.actions().isEmpty()) && input.actions().size()<=24,"字段或动作数量不正确");
         var before = pages().get(resource);
         check(input.revision()==before.revision(),"页面已更新，请重新打开设计");
         var available = dictionaries().stream().map(Choice::code).toList();
@@ -152,7 +171,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
         List<Field> fields = new ArrayList<>();
         for (Field f : input.fields()) {
             check(f!=null && f.name()!=null && !f.name().isBlank() && f.name().length()<=32 && f.kind()!=null
-                    && names.add(f.name().strip()) && f.anchor()!=null && ("productItem".equals(resource) ? PRODUCT_ANCHORS : MATERIAL_ANCHORS).contains(f.anchor()),
+                    && names.add(f.name().strip()) && f.anchor()!=null && ("productItem".equals(resource) ? PRODUCT_ANCHORS : PageModule.valueOf(resource).original() ? MATERIAL_ANCHORS : Set.of("record")).contains(f.anchor()),
                     "请检查字段名称、位置、类型及重名");
             if (f.active() || f.code()==null || f.code().isBlank()) {
                 check(f.choice() ? f.dictionary()!=null && available.contains(f.dictionary()) : f.dictionary()==null,"请选择有效字典");
@@ -177,7 +196,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
         RequestUtil.verifyCurrentSession();
         String layout;
         try {
-            layout = JSON.writeValueAsString(new Layout(fields,input.actions()));
+            layout = JSON.writeValueAsString(new Layout(fields,input.actions(),input.appearance()==null ? before.appearance() : Appearance.safe(input.appearance())));
         } catch (Exception ex) {
             throw new IllegalStateException("页面配置序列化失败",ex);
         }
@@ -208,7 +227,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
     }
 
     public Schema schema(String resource) {
-        require(allowed(resource,"query") || allowed(resource,"add"));
+        require(allowed(resource,"query") || allowed(resource,"add") || allowed(resource,"create"));
         var page = pages().get(resource);
         var result = new ArrayList<Visible>();
         Map<String,List<Choice>> options = new HashMap<>();
@@ -218,7 +237,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
             result.add(new Visible(f,access.canEdit(resource,f.code()+"_new"),access.canEdit(resource,f.code()),values));
         }
         return new Schema(page.revision(),result,allowed(resource,"webhook") && allowed(resource,"query")
-                ? page.actions().stream().filter(a -> "manual".equals(a.trigger())).map(Action::label).toList() : List.of());
+                ? page.actions().stream().filter(a -> "manual".equals(a.trigger())).map(Action::label).toList() : List.of(),page.appearance());
     }
 
     private boolean visible(String resource, Field field) {
