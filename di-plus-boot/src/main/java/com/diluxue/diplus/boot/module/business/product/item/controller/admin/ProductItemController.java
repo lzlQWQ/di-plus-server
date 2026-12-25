@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.product.item.controller.admin;
 
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import jakarta.annotation.Resource;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemExcelVO;
 import com.diluxue.diplus.base.common.util.ExcelUtil;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductBatchDTO;
@@ -54,6 +56,27 @@ import org.springframework.web.bind.annotation.RestController;
 public class ProductItemController {
 
     private final ProductItemService service;
+    @Resource
+    private PageDesignService pageDesign;
+
+    @GetMapping("/extensions")
+    @SaCheckPermission(value = {"product:item:query","product:item:add"}, mode = cn.dev33.satoken.annotation.SaMode.OR, type = "admin")
+    @Operation(summary = "查询动态字段、选项和可用按钮")
+    @OperateLog(recordResponseData = false)
+    public ResponseDTO<PageDesignService.Schema> queryExtensions() {
+        return ResponseDTO.ok(pageDesign.schema("productItem"));
+    }
+
+    @PostMapping("/{id}/webhook")
+    @SaCheckPermission(value = {"product:item:query","product:item:webhook"}, type = "admin")
+    @Operation(summary = "发送档案独立通知")
+    @RepeatSubmit
+    public ResponseDTO<Void> notifyRecord(@PathVariable Long id, @RequestParam int revision) {
+        service.queryDetail(id, null);
+        pageDesign.manual("productItem",id,revision);
+        return ResponseDTO.ok();
+    }
+
     private final ProductItemImporter importer;
 
     /**
@@ -100,7 +123,9 @@ public class ProductItemController {
     @RepeatSubmit
     public ResponseDTO<String> create(@Valid @RequestBody ProductItemAddDTO input) {
         // 交由款号服务执行新增款号，拒绝时由全局异常处理器响应
-        return ResponseDTO.ok(service.create(input));
+        var result = service.create(input);
+        pageDesign.notifySuccess("productItem","create",java.util.List.of(Long.valueOf(result)));
+        return ResponseDTO.ok(result);
     }
 
     /**
@@ -118,6 +143,7 @@ public class ProductItemController {
         // 交由款号服务执行编辑款号，拒绝时由全局异常处理器响应
         service.update(input);
         // 事务成功后无须回传业务数据
+        pageDesign.notifySuccess("productItem","update",java.util.List.of(input.getId()));
         return ResponseDTO.ok();
     }
 
@@ -136,6 +162,7 @@ public class ProductItemController {
         // 交由款号服务执行删除款号，拒绝时由全局异常处理器响应
         service.delete(input);
         // 事务成功后无须回传业务数据
+        pageDesign.notifySuccess("productItem","delete",java.util.List.of(input.getId()));
         return ResponseDTO.ok();
     }
 
@@ -154,6 +181,7 @@ public class ProductItemController {
         // 交由款号服务执行切换款号启停，拒绝时由全局异常处理器响应
         service.updateStatus(input);
         // 事务成功后无须回传业务数据
+        pageDesign.notifySuccess("productItem","updateStatus",java.util.List.of(input.getId()));
         return ResponseDTO.ok();
     }
 
@@ -170,7 +198,9 @@ public class ProductItemController {
     @RepeatSubmit
     public ResponseDTO<Integer> generateSkus(@Valid @RequestBody ProductItemActionDTO input) {
         // 交由款号服务执行生成缺失规格，拒绝时由全局异常处理器响应
-        return ResponseDTO.ok(service.generateSkus(input));
+        var result = service.generateSkus(input);
+        pageDesign.notifySuccess("productItem","generateSkus",java.util.List.of(input.getId()));
+        return ResponseDTO.ok(result);
     }
 
     /**
@@ -188,6 +218,7 @@ public class ProductItemController {
         // 交由款号服务执行切换规格启停，拒绝时由全局异常处理器响应
         service.updateSkuStatus(input);
         // 事务成功后无须回传业务数据
+        pageDesign.notifySuccess("productItem","updateSkuStatus",java.util.List.of(input.getId()));
         return ResponseDTO.ok();
     }
 
@@ -204,7 +235,9 @@ public class ProductItemController {
     @RepeatSubmit
     public ResponseDTO<Integer> updatePrices(@Valid @RequestBody ProductItemActionDTO input) {
         // 交由款号服务执行按默认价刷新未审规格，拒绝时由全局异常处理器响应
-        return ResponseDTO.ok(service.updatePrices(input));
+        var result = service.updatePrices(input);
+        pageDesign.notifySuccess("productItem","updatePrices",java.util.List.of(input.getId()));
+        return ResponseDTO.ok(result);
     }
 
     /**
@@ -222,6 +255,7 @@ public class ProductItemController {
         // 交由款号服务执行变更规格价格审核状态，拒绝时由全局异常处理器响应
         service.approvePrice(input);
         // 事务成功后无须回传业务数据
+        pageDesign.notifySuccess("productItem","updatePriceApproval",java.util.List.of(input.getId()));
         return ResponseDTO.ok();
     }
 
@@ -240,6 +274,7 @@ public class ProductItemController {
         // 交由款号服务执行维护套装规格对照，拒绝时由全局异常处理器响应
         service.updateMappings(input);
         // 事务成功后无须回传业务数据
+        pageDesign.notifySuccess("productItem","updateMappings",java.util.List.of(input.getId()));
         return ResponseDTO.ok();
     }
 
@@ -295,6 +330,7 @@ public class ProductItemController {
     @Operation(summary = "批量移动款号分类")
     public ResponseDTO<Void> updateCategory(@Valid @RequestBody ProductBatchDTO input) {
         service.batch(input, false);
+        pageDesign.notifySuccess("productItem","updateCategory",input.getRows().stream().map(row -> row.getId()).toList());
         return ResponseDTO.ok();
     }
 
@@ -304,6 +340,7 @@ public class ProductItemController {
     @Operation(summary = "批量导入款式图与款色图")
     public ResponseDTO<Void> updatePictures(@Valid @RequestBody ProductBatchDTO input) {
         service.batch(input, true);
+        pageDesign.notifySuccess("productItem","updatePictures",input.getRows().stream().map(row -> row.getId()).toList());
         return ResponseDTO.ok();
     }
     @GetMapping("/exports")

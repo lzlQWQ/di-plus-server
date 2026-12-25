@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.product.item.domain.vo;
 
+import java.util.Map;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
@@ -23,7 +25,12 @@ import lombok.Data;
  */
 @Data
 @FieldResource(value = "productItem", name = "款号主档", purpose = FieldResource.Purpose.OUTPUT)
-public class ProductItemVO implements UserService.AuditRow {
+public class ProductItemVO implements UserService.AuditRow, PageDesignService.Row {
+    /** 扩展容器由页面服务按动态定义逐键裁剪与校验，禁止记录原值。 */
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Map<String,List<String>> extensions;
+
 
     /** 主键 ID。 */
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)

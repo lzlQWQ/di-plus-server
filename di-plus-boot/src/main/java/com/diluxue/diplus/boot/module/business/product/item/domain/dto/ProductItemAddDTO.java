@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.product.item.domain.dto;
 
+import java.util.Map;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.permission.FieldResource;
@@ -28,6 +29,11 @@ import lombok.Data;
 @Data
 @FieldResource(value = "productItem", purpose = FieldResource.Purpose.CREATE)
 public class ProductItemAddDTO {
+    /** 扩展容器由页面服务按动态定义逐键裁剪与校验，禁止记录原值。 */
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Map<String,List<String>> extensions;
+
 
     /** 款号。 */
     @FieldProperty

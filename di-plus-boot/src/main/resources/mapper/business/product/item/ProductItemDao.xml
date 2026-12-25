@@ -46,6 +46,16 @@
     <select id="queryPage" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemVO">
         SELECT p.* FROM product_item p
         WHERE p.deleted = 0 AND p.owner_set_id IS NULL
+        <foreach collection="filters" item="f">
+            AND EXISTS (SELECT 1 FROM support_page_value ev
+            WHERE ev.resource_code='productItem' AND ev.record_id=p.id AND ev.field_code=#{f.code}
+            <choose>
+                <when test="f.partial">AND INSTR(ev.stored_value,#{f.values[0]}) &gt; 0</when>
+                <otherwise>AND ev.stored_value IN
+                    <foreach collection="f.values" item="value" open="(" close=")" separator=",">#{value}</foreach>
+                </otherwise>
+            </choose>)
+        </foreach>
         <include refid="scope"/>
         <if test="q.keyword != null and q.keyword != ''">
             AND (INSTR(p.code, #{q.keyword}) OR INSTR(p.name, #{q.keyword}))

@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.product.item.dao;
 
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemFactoryVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemFactoryEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemMaterialEntity;
@@ -48,7 +49,7 @@ public interface ProductItemDao extends BaseMapper<ProductItemEntity> {
      */
     List<ProductItemVO> queryPage(@Param("page") Page<?> page,
             @Param("q") ProductItemQueryDTO q,
-            @Param("scope") ResolvedDataScope scope);
+            @Param("scope") ResolvedDataScope scope, @Param("filters") List<PageDesignService.Filter> filters);
 
     /**
      * 批量查询当前页每款的第一张有效图片，优先正面，其次背面及其他。

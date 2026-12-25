@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.product.item.service.impl;
 
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.boot.module.business.process.category.dao.ProcessCategoryDao;
 import com.diluxue.diplus.boot.module.business.customer.constant.CustomerStatusEnum;
 import com.diluxue.diplus.boot.module.business.customer.domain.entity.CustomerArchiveEntity;
@@ -126,6 +127,9 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @RequiredArgsConstructor
 public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductItemEntity> implements ProductItemService {
+    @Resource
+    private PageDesignService pageDesign;
+
     @Resource
     private UserService auditUsers;
 
@@ -422,7 +426,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         // 分页和总数共用一份范围条件。
         Page<?> page = PageUtil.convert2PageQuery(query);
         ResolvedDataScope range = scope();
-        List<ProductItemVO> items = super.baseMapper.queryPage(page, query, range);
+        List<ProductItemVO> items = super.baseMapper.queryPage(page, query, range, pageDesign.filters(ITEM,query.getExtensionFilter()));
         // 只为已授权的分页结果批量取一张封面，完整图片仍从详情加载。
         if (!items.isEmpty() && fields.canView(ITEM, "images")) {
             Map<Long, ProductItemVO> pageItems = index(items, ProductItemVO::getId);
@@ -452,6 +456,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
                     .collect(Collectors.groupingBy(ProductItemCustomerVO::getItemId));
             items.forEach(item -> item.setCustomers(customerGroups.getOrDefault(item.getId(), List.of())));
         }
+        pageDesign.fill(ITEM,items);
         auditUsers.fillAuditNames(items, ITEM, false);
         for (var row : items) clearStaffIds(row);
         return PageUtil.convert2PageResult(page, items);
@@ -558,6 +563,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             }
         }
         attachImages(out);
+        pageDesign.fill(ITEM,List.of(out));
         auditUsers.fillAuditNames(List.of(out), ITEM, true);
         fillStaff(out);
         return out;
@@ -815,7 +821,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             patch.setId(restored.getId());
             patch.setVersion(restored.getVersion());
             RequestUtil.recordSubmittedProperties(patch, RequestUtil.getSubmittedProperties(input));
-            updateAggregate(patch);
+            updateAggregate(patch,true);
             return restored.getId().toString();
         }
         // 仅取本次涉及且授权可见的子款。
@@ -825,6 +831,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         // 先锁定所有新增品牌，避免与停用检查交叉持锁。
         lockAddedBrands(input.getBrands());
         insertItem(item);
+        pageDesign.save(ITEM,item.getId(),input.getExtensions(),true);
         log.info("款号档案 - 创建, itemId: {}", item.getId());
         syncDetails(item, BeanUtil.copy(input, ProductItemUpdateDTO.class), children, List.of(), false);
         RequestUtil.verifyCurrentSession();
@@ -844,7 +851,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             action = DataChangeLogActionEnum.UPDATE, targetDataId = "#args[0].id", operation = "修改款号")
     public void update(ProductItemUpdateDTO input) {
         try {
-            updateAggregate(input);
+            updateAggregate(input,false);
         } catch (DuplicateKeyException duplicate) {
             throw failure(UserErrorCode.PARAM_ERROR, "款号编码或明细关系已存在，请核对后重试");
         }
@@ -857,7 +864,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
      *
      * @param input 已经绑定并校验的编辑请求
      */
-    private void updateAggregate(ProductItemUpdateDTO input) {
+    private void updateAggregate(ProductItemUpdateDTO input, boolean restoring) {
         log.info("款号档案 - 编辑, itemId: {}", input.getId());
         // 锁定主档及关联目标后才可核实旧值。
         Map<Long, ProductItemEntity> locked = lock(input.getId(), input.getVersion(), input.getOwnerSetId(), input.getParts());
@@ -895,6 +902,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         RequestUtil.verifyCurrentSession();
         // 归集实际写入，全部相同时不递增主档版本。
         boolean changed = syncDetails(item, merged, locked, skus, groupChanged);
+        changed |= pageDesign.save(ITEM,old.getId(),input.getExtensions(),restoring);
         saveChanges(old, item, changed);
     }
 
@@ -2730,7 +2738,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         var result = new java.util.ArrayList<ProductItemVO>();
         var page = new Page<ProductItemVO>(1, 200, false);
         while (true) {
-            var batch = super.baseMapper.queryPage(page, query, scope());
+            var batch = super.baseMapper.queryPage(page, query, scope(), pageDesign.filters(ITEM,query.getExtensionFilter()));
             for (var row : batch) result.add(queryDetail(row.getId(), null));
             if (batch.size() < page.getSize()) return result;
             page.setCurrent(page.getCurrent() + 1);
