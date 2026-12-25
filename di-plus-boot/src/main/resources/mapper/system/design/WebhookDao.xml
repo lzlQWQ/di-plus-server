@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.system.design.WebhookDao">
+  <select id="dictionaryLabel" resultType="string">SELECT v.data_label FROM dict_data v JOIN dict d ON d.id=v.dict_id
+    WHERE v.id=#{id} AND d.dict_code=#{code} AND d.deleted=0 AND v.deleted=0 AND d.disabled_flag=0 AND v.disabled_flag=0</select>
+  <select id="list" resultType="com.diluxue.diplus.boot.module.system.design.WebhookDao$Config">
+    SELECT id,resource_code,category,name,NULL AS sealed,disabled,version FROM support_webhook
+    <if test="resource != null">WHERE resource_code=#{resource}</if> ORDER BY category,name,id
+  </select>
+  <select id="get" resultType="com.diluxue.diplus.boot.module.system.design.WebhookDao$Config">
+    SELECT id,resource_code,category,name,sealed_config,disabled,version FROM support_webhook WHERE id=#{id}
+  </select>
+  <insert id="add">
+    INSERT INTO support_webhook(id,resource_code,category,name,sealed_config,create_by,update_by)
+    VALUES(#{c.id},#{c.resource},#{c.category},#{c.name},#{c.sealed},#{user},#{user})
+  </insert>
+  <update id="update">
+    UPDATE support_webhook SET category=#{c.category},name=#{c.name},sealed_config=#{c.sealed},version=version+1,update_by=#{user}
+    WHERE id=#{c.id} AND version=#{c.version}
+  </update>
+  <update id="status">
+    UPDATE support_webhook SET disabled=#{disabled},version=version+1,update_by=#{user} WHERE id=#{id} AND version=#{version}
+  </update>
+  <insert id="enqueue">
+    INSERT INTO support_webhook_event (id,request_id,hook_id,hook_version,resource_code,button_key,row_count,result,envelope,key_id,revision,create_by)
+    VALUES(#{id},#{requestId},#{hookId},#{hookVersion},#{resource},#{button},#{count},#{result},#{envelope},#{keyId},#{revision},#{actor})
+  </insert>
+  <select id="pending" resultType="long">
+    SELECT id FROM support_webhook_event WHERE result='PENDING' AND key_id=#{keyId} ORDER BY id LIMIT 10
+  </select>
+  <update id="claim">
+    UPDATE support_webhook_event SET result='SENDING' WHERE id=#{id} AND result='PENDING'
+  </update>
+  <select id="event" resultType="com.diluxue.diplus.boot.module.system.design.WebhookDao$Event">
+    SELECT id,request_id,hook_id,hook_version,resource_code,button_key,row_count,result,envelope,key_id,revision,create_by
+    FROM support_webhook_event WHERE id=#{id} AND result='SENDING'
+  </select>
+  <update id="finish">
+    UPDATE support_webhook_event SET result=#{result},envelope=NULL WHERE id=#{id} AND result='SENDING'
+  </update>
+  <update id="expire">
+    UPDATE support_webhook_event SET result=IF(result='SENDING','UNKNOWN','EXPIRED'),envelope=NULL
+    WHERE result IN ('PENDING','SENDING') AND update_time &lt; CURRENT_TIMESTAMP - INTERVAL 10 MINUTE
+  </update>
+  <select id="logs" resultType="com.diluxue.diplus.boot.module.system.design.WebhookDao$Summary">
+    SELECT e.request_id,c.name,c.category,e.resource_code,e.button_key,e.row_count,e.result,DATE_FORMAT(e.create_time,'%Y-%m-%d %H:%i:%s')
+    FROM support_webhook_event e JOIN support_webhook c ON c.id=e.hook_id WHERE 1=1
+    <if test="id != null">AND e.hook_id=#{id}</if><if test="resource != null">AND e.resource_code=#{resource}</if>
+    ORDER BY e.id DESC LIMIT 200
+  </select>
+</mapper>

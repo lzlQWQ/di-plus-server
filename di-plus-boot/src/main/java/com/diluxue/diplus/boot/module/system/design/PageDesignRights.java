@@ -27,7 +27,8 @@ record PageDesignRights(boolean fields, boolean layout, boolean required, boolea
     void verify(Publication before, List<Field> next, List<Action> actions, Appearance appearance) {
         require(publish);
         var old = before.appearance();
-        require(buttons || actions.isEmpty() && old.buttons().equals(appearance.buttons()));
+        require(buttons || actions.isEmpty() && old.buttons().equals(appearance.buttons())
+                && old.aliases().equals(appearance.aliases()) && old.flows().equals(appearance.flows()));
         require(layout || old.order().equals(appearance.order()) && old.hidden().equals(appearance.hidden())
                 && old.formHidden().equals(appearance.formHidden()));
         require(required || old.requiredFields().equals(appearance.requiredFields())

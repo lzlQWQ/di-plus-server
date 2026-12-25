@@ -1,0 +1,340 @@
+package com.diluxue.diplus.boot.module.system.design;
+
+import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
+import com.diluxue.diplus.base.module.support.audit.security.*;
+import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemService;
+import com.diluxue.diplus.boot.module.business.material.item.service.MaterialItemService;
+import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+import org.springframework.scheduling.annotation.Scheduled;
+import java.util.*;
+import static com.diluxue.diplus.boot.module.system.design.PageDesignService.*;
+
+/** 内部配置按角色独立管理；按钮只引用配置 ID，发送时重新从业务服务取得数据。 */
+@Service
+@lombok.extern.slf4j.Slf4j
+@RequiredArgsConstructor
+public class WebhookService {
+    private final com.diluxue.diplus.base.module.support.redis.RedisService redis;
+    private record Snapshot(Long account,String accountGeneration,String actorGeneration,byte[] body){}
+    private final WebhookDao dao;
+    private final WebhookTransport transport;
+    private final WebhookPayload payload;
+    private final PageDesignDao layouts;
+    private final PageDesignService design;
+    private final PageNotifications notifications;
+    private final ProductItemService products;
+    private final MaterialItemService materials;
+    private final FieldAccess access;
+    private final SnowflakeIdGenerator ids;
+    private static final ObjectMapper JSON=new ObjectMapper();
+    private static final Map<String,String> FIELDS=Map.of("category","分类","name","名称","address","接收地址","headers","请求头","mapping","JSON 映射");
+    private static final Set<String> RESERVED=Set.of("host","connection","content-length","transfer-encoding","te","trailer",
+            "upgrade","expect","proxy-authorization","proxy-connection","content-type","x-request-id","cookie","forwarded","content-encoding");
+    public record Header(String key,@AuditField(policy=AuditFieldPolicy.IGNORE) String value) {}
+    public record Input(int version,String resource,String category,String name,
+            @AuditField(policy=AuditFieldPolicy.IGNORE) String address,
+            @AuditField(policy=AuditFieldPolicy.IGNORE) List<Header> headers,
+            @AuditField(policy=AuditFieldPolicy.IGNORE) List<WebhookPayload.Node> mapping) {}
+    record Secret(String address,Map<String,String> headers,List<WebhookPayload.Node> mapping) {}
+    public record View(String id,String resource,String category,String name,boolean disabled,int version,
+                       String origin,List<String> headers,List<WebhookPayload.Node> mapping) {}
+    public record Options(List<View> items,List<WebhookPayload.Source> sources,List<String> view,List<String> add,List<String> edit) {}
+    public record Run(String button,int revision,List<Long> ids,WebhookPayload.Selection selection) {}
+    public record Status(int version,boolean disabled) {}
+
+    /** 同页面字段目录注册 -> 新增填写和修改各自授权。 */
+    static void register(List<FieldAccess.Definition> fields){
+        FIELDS.forEach((key,label)->{
+            fields.add(new FieldAccess.Definition("systemWebhook","Webhook 管理","ext_"+key,label,true));
+            fields.add(new FieldAccess.Definition("systemWebhook","Webhook 管理","ext_"+key+"_new",label+" · 新增填写",true));
+        });
+    }
+
+    /** 检查独立操作权限。 */
+    static void permit(String op){require(granted("system:webhook:"+op));}
+    private boolean view(String key){return access.canView("systemWebhook","ext_"+key);}
+    private boolean write(String key,boolean add){return view(key) && access.canEdit("systemWebhook","ext_"+key+(add?"_new":""));}
+    private static void resource(String key){require(Set.of("productItem","materialItem","materialAccessory").contains(key) && allowed(key,"query"));}
+    private WebhookDao.Config read(long id){
+        var config=dao.get(id);
+        check(config!=null,"配置不可用");
+        resource(config.resource());
+        return config;
+    }
+
+    /** 分类与列表共用同一可见集合，不向普通调用者泄露地址及头部。 */
+    public Options list(String resource){
+        permit("query");
+        if(resource!=null)resource(resource);
+        var items=dao.list(resource).stream().filter(c->allowed(c.resource(),"query")).map(c->model(c,null)).toList();
+        var sources=resource!=null && view("mapping")?List.copyOf(payload.catalog(resource,design.schema(resource)).values()):List.<WebhookPayload.Source>of();
+        return new Options(items,sources,FIELDS.keySet().stream().filter(this::view).toList(),
+                FIELDS.keySet().stream().filter(k->write(k,true)).toList(),FIELDS.keySet().stream().filter(k->write(k,false)).toList());
+    }
+
+    /** 查询详情 -> 地址只显示主机，请求头只显示名称。 */
+    public View detail(long id){
+        permit("query");
+        var config=read(id);
+        return model(config,secret(config));
+    }
+
+    private View model(WebhookDao.Config c,Secret detail){
+        return new View(c.id().toString(),c.resource(),view("category")?c.category():null,view("name")?c.name():null,
+                c.disabled(),c.version(),detail!=null && view("address")?"https://"+java.net.URI.create(detail.address()).getRawAuthority():null,
+                detail!=null && view("headers")?List.copyOf(detail.headers().keySet()):null,
+                detail!=null && view("mapping")?detail.mapping():null);
+    }
+
+    private Secret secret(WebhookDao.Config config){
+        try{return JSON.readValue(transport.open("config:"+config.id(),config.sealed()),Secret.class);}
+        catch(Exception e){throw new IllegalStateException("无法读取配置，请核对实例密钥");}
+    }
+
+    /** 按字段合并 -> 复核来源和地址 -> 使用密封配置及版本条件落库。 */
+    public String save(Long id,Input input){
+        boolean add=id==null;
+        permit("query");permit(add?"add":"update");
+        resource(input.resource());
+        var previous=add?null:read(id);
+        String resource=input.resource();
+        check(add || previous.version()==input.version() && previous.resource().equals(resource),"配置已更新，请刷新后重试");
+        Secret old=add?null:secret(previous);
+        String category=field("category",input.category(),add?null:previous.category(),48,add);
+        String name=field("name",input.name(),add?null:previous.name(),64,add);
+        boolean replace=input.address()!=null && !input.address().isBlank();
+        if(replace || add)require(write("address",add));
+        String address=replace?input.address().trim():add?null:old.address();
+        WebhookTransport.validate(address);
+        boolean moved=!add && !address.equals(old.address());
+        if(moved)require(granted("system:webhook:bind") && write("headers",false) && write("mapping",false) && view("mapping"));
+        var headers=add?Map.<String,String>of():old.headers();
+        if(input.headers()!=null){
+            require(write("headers",add));
+            headers=mergeHeaders(input.headers(),moved?Map.of():headers);
+        }else check(!moved || headers.isEmpty(),"地址变更后必须重新填写或移除全部请求头");
+        var mapping=input.mapping();
+        if(mapping!=null || add)require(write("mapping",add) && view("mapping"));
+        else mapping=old.mapping();
+        payload.validate(mapping,payload.catalog(resource,design.schema(resource)),"",0,new int[1]);
+        long key=add?ids.nextLongId():id;
+        String sealed;
+        try{sealed=transport.seal("config:"+key,JSON.writeValueAsBytes(new Secret(address,headers,mapping)));}
+        catch(Exception ex){throw new IllegalStateException("配置密封失败");}
+        var next=new WebhookDao.Config(key,resource,category,name,sealed,false,input.version());
+        RequestUtil.verifyCurrentSession();
+        try{
+            int rows=add?dao.add(next,RequestUtil.getRequestUserId()):dao.update(next,RequestUtil.getRequestUserId());
+            check(rows==1,"版本冲突，请刷新后重试");
+        }catch(org.springframework.dao.DuplicateKeyException duplicate){check(false,"该分类下已有同名配置");}
+        return Long.toString(key);
+    }
+
+    private String field(String key,String value,String old,int limit,boolean add){
+        if(value==null && !add)return old;
+        require(write(key,add));
+        check(value!=null && !value.isBlank() && value.trim().length()<=limit,"请检查分类和名称");
+        return value.trim();
+    }
+
+    /** 拦截协议控制头、重名和换行 -> 空值只沿用同名密钥。 */
+    static Map<String,String> mergeHeaders(List<Header> list,Map<String,String> old){
+        check(list.size()<=20,"最多 20 个请求头");
+        var result=new TreeMap<String,String>(String.CASE_INSENSITIVE_ORDER);
+        for(var item:list){
+            check(item!=null && item.key()!=null && item.key().matches("[a-zA-Z][a-zA-Z0-9_-]{0,63}"),"请检查请求头名称");
+            String name=item.key().toLowerCase(Locale.ROOT);
+            check(!RESERVED.contains(name) && !name.startsWith("proxy-") && !name.startsWith("x-forwarded-") && !result.containsKey(name),"请求头重复或由系统管理");
+            String value=item.value()==null || item.value().isBlank()?old.get(item.key()):item.value();
+            check(value!=null && value.matches("[ -~]{1,2048}"),"请求头需填写有效值，更换地址或键名后须重新输入");
+            result.put(item.key(),value);
+        }
+        return result;
+    }
+
+    public void status(long id,Status input){
+        permit("query");permit("status");
+        read(id);
+        RequestUtil.verifyCurrentSession();
+        check(dao.status(id,input.version(),input.disabled(),RequestUtil.getRequestUserId())==1,"版本冲突，请刷新");
+    }
+
+    public List<WebhookDao.Summary> logs(Long id,String resource){
+        permit("logs");
+        require(view("name") && view("category"));
+        if(id!=null)read(id);
+        return dao.logs(id,resource).stream().filter(e->allowed(e.resource(),"query")).toList();
+    }
+
+    /** 比较新旧快照 -> 逐个检查绑定和触发时机 -> 不允许跨资源绑定。 */
+    void verifyBindings(String resource,Appearance old,Appearance next){
+        permit("bind");permit("query");
+        resource(resource);
+        require(view("name") && view("category"));
+        for(var entry:next.flows().entrySet()){
+            var flow=entry.getValue();
+            if(flow.equals(old.flows().get(entry.getKey())))continue;
+            check(!entry.getKey().isBlank() && entry.getKey().length()<=100 && "WEBHOOK".equals(flow.kind())
+                    && flow.hook()!=null && flow.hook().matches("[1-9][0-9]{0,18}") && flow.trigger()!=null &&
+                    !"delete".equals(flow.trigger()) && (Set.of("click","saved","save","enable","disable","copy").contains(flow.trigger())
+                    || resource.equals("productItem") && Set.of("skuEnable","skuDisable","approvePrice","revokePrice").contains(flow.trigger())
+                    || notifications.supported(resource,flow.trigger())),
+                    "不支持的按钮动作");
+            String key=entry.getKey();
+            String expected=switch(flow.trigger()){
+                case "enable" -> "启用";
+                case "disable" -> "停用";
+                case "updateCategory" -> "批量移动分类";
+                case "updateReferences" -> "同步款号";
+                case "generateSkus" -> "详情·生成规格";
+                case "skuEnable" -> "详情·货品规格·启用";
+                case "skuDisable" -> "详情·货品规格·停用";
+                case "approvePrice" -> "详情·审核价格";
+                case "revokePrice" -> "详情·撤审价格";
+                case "updatePrices" -> "详情·更新未审核价格";
+                case "updateMappings" -> "详情·套装对照";
+                case "updatePictures" -> "批量导图";
+                case "update","updateSkuStatus","updatePriceApproval","updateStatus" -> "";
+                default -> key;
+            };
+            require(expected.equals(key));
+            if(flow.trigger().equals("manual"))require(Set.of("列表·独立发送","详情·独立发送","明细·sizes","明细·colors").contains(key));
+            if(flow.trigger().equals("click"))require(Set.of("详情","详情·查看款色","详情·查看款码","详情·译名与配色").contains(key));
+            if(flow.trigger().equals("saved"))require(key.startsWith("详情·") && !key.equals("详情·保存"));
+            if(flow.trigger().equals("save"))require(key.equals("详情·保存"));
+            if(flow.trigger().equals("create"))require(key.equals("新建"));
+            if(flow.trigger().equals("copy"))require(key.equals("复制新增"));
+            var target=read(Long.parseLong(flow.hook()));
+            if(entry.getKey().startsWith("明细·")){
+                String section=entry.getKey().substring(3);
+                require(resource.equals("productItem") && Set.of("sizes","colors").contains(section) && flow.trigger().equals("manual"));
+                check(containsArray(secret(target).mapping(),section),"请在正文中添加对应的款码或款色数组");
+            }
+            check(!target.disabled() && resource.equals(target.resource()),"配置已停用或资源不匹配");
+        }
+    }
+
+    private static boolean containsArray(List<WebhookPayload.Node> nodes,String section){
+        return nodes.stream().anyMatch(n->"ARRAY".equals(n.kind()) && section.equals(n.path()) ||
+                Set.of("OBJECT","ARRAY").contains(n.kind()) && containsArray(n.children(),section));
+    }
+
+    record SaveContext(int revision,boolean copy,List<String> buttons) {}
+    private SaveContext saveContext(Publication page){
+        var attrs=org.springframework.web.context.request.RequestContextHolder.getRequestAttributes();
+        if(!(attrs instanceof org.springframework.web.context.request.ServletRequestAttributes servlet))return null;
+        String raw=servlet.getRequest().getParameter("pageActions");
+        if(raw==null || raw.length()>6000)return null;
+        try{
+            var context=JSON.readValue(raw,SaveContext.class);
+            if(context.revision()==page.revision() && context.buttons()!=null && context.buttons().size()<=100)return context;
+        } catch(Exception invalid){log.warn("页面动作参数无效，忽略额外联动");}
+        return null;
+    }
+
+    /** 原业务成功后通知 -> 仅处理当前已发布并且未隐藏的服务端动作。 */
+    void afterSuccess(String resource,Publication page,String trigger,List<Long> records){
+        if(!granted("system:webhook:send"))return;
+        boolean saving=Set.of("create","update").contains(trigger);
+        var context=saving?saveContext(page):null;
+        String action=context!=null && context.copy() && trigger.equals("create")?"copy":trigger;
+        var seen=new HashSet<String>();
+        for(var entry:page.appearance().flows().entrySet()){
+            var node=entry.getValue();
+            if(!action.equals(node.trigger()) && !(saving && "save".equals(node.trigger())) &&
+                    !(context!=null && "saved".equals(node.trigger()) && context.buttons().contains(entry.getKey())))continue;
+            if(page.appearance().buttons().contains(entry.getKey()) || !seen.add(node.hook()))continue;
+            try{send(resource,new Run(entry.getKey(),page.revision(),records,null),node,trigger);}
+            catch(RuntimeException rejected){log.warn("Webhook 未入队，资源 {}，动作 {}",resource,trigger);}
+        }
+    }
+
+    /** 入口绑定到具体业务 Controller，防止客户端切换面辅料上下文或指定任意接收方。 */
+    public String run(String resource,Run input){
+        resource(resource);
+        permit("send");
+        require(allowed(resource,"webhook"));
+        var page=decode(layouts.current(resource));
+        check(page.revision()==input.revision(),"页面已更新，请刷新");
+        var flow=page.appearance().flows().get(input.button());
+        require(flow!=null && Set.of("manual","click").contains(flow.trigger()) && !page.appearance().buttons().contains(input.button()));
+        return send(resource,input,flow,flow.trigger());
+    }
+
+    /** 重查范围与字段 -> 将稳定快照一次入队 -> 失败仅记摘要，绝不部分投递。 */
+    private String send(String resource,Run run,Flow flow,String action){
+        require(allowed(resource,"query") && allowed(resource,"webhook") && granted("system:webhook:send"));
+        var list=run.ids();
+        check(list!=null && !list.isEmpty() && list.size()<=100 && list.stream().allMatch(i->i!=null && i>0),"请选择 1 至 100 条已保存记录");
+        var unique=new LinkedHashSet<>(list);
+        var target=read(Long.parseLong(flow.hook()));
+        require(resource.equals(target.resource()));
+        String requestId=UUID.randomUUID().toString();
+        long event=ids.nextLongId();
+        String envelope;
+        try{
+            check(!target.disabled(),"Webhook 已停用");
+            var secret=secret(target);
+            if(run.button().startsWith("明细·")){
+                String section=run.button().substring(3);
+                check(run.selection()!=null && section.equals(run.selection().section()) && containsArray(secret.mapping(),section),"请核对所选明细与 JSON 数组");
+            }else require(run.selection()==null);
+            var schema=design.schema(resource);
+            check(schema.revision()==run.revision(),"页面版本不一致");
+            payload.validate(secret.mapping(),payload.catalog(resource,schema),"",0,new int[1]);
+            var rows=new ArrayList<Object>();
+            for(var id:unique){
+                if(resource.equals("productItem"))rows.add(products.queryDetail(id,null));
+                else {
+                    require(MaterialArchive.current().resource.equals(resource));
+                    rows.add(materials.queryDetail(id));
+                }
+            }
+            byte[] body=payload.render(secret.mapping(),rows,schema,run.selection(),requestId,action);
+            RequestUtil.verifyCurrentSession();
+            Long account=RequestUtil.getOpenAccount();
+            var snapshot=new Snapshot(account,account==null?null:redis.getOrInitLoginGeneration(account),
+                    redis.getOrInitLoginGeneration(RequestUtil.getRequestUserId()),body);
+            RequestUtil.verifyCurrentSession();
+            envelope=transport.seal("event:"+event,JSON.writeValueAsBytes(snapshot));
+        }catch(Exception error){
+            dao.enqueue(new WebhookDao.Event(event,requestId,target.id(),target.version(),resource,run.button(),unique.size(),
+                    "REJECTED",null,transport.keyId(),run.revision(),RequestUtil.getRequestUserId()));
+            if(error instanceof com.diluxue.diplus.base.common.exception.BusinessException business)throw business;
+            throw new IllegalStateException("通知未入队，请检查数据和配置");
+        }
+        dao.enqueue(new WebhookDao.Event(event,requestId,target.id(),target.version(),resource,run.button(),unique.size(),
+                "PENDING",envelope,transport.keyId(),run.revision(),RequestUtil.getRequestUserId()));
+        return requestId;
+    }
+
+    /** 原子领取 -> 核对配置和页面未撤销 -> 一次投递后清除正文，超时状态不自动重试。 */
+    @Scheduled(fixedDelay=4000,initialDelay=12000)
+    public void dispatch(){
+        dao.expire();
+        for(long id:dao.pending(transport.keyId())){
+            if(dao.claim(id)!=1)continue;
+            String result="CANCELLED";
+            try{
+                var event=dao.event(id);
+                if(event==null)continue;
+                var config=dao.get(event.hookId());
+                if(config!=null && !config.disabled() && config.version()==event.hookVersion() && decode(layouts.current(event.resource())).revision()==event.revision()){
+                    var secret=secret(config);
+                    var snapshot=JSON.readValue(transport.open("event:"+id,event.envelope()),Snapshot.class);
+                    if(snapshot.actorGeneration().equals(redis.getOrInitLoginGeneration(event.actor())) &&
+                            (snapshot.account()==null || snapshot.accountGeneration().equals(redis.getOrInitLoginGeneration(snapshot.account())))){
+                        result=transport.post(secret.address(),secret.headers(),event.requestId(),snapshot.body());
+                    }
+                }
+            }catch(java.net.SocketTimeoutException timeout){result="TIMEOUT";}
+            catch(Exception error){result="FAILED";}
+            dao.finish(id,result);
+        }
+    }
+}

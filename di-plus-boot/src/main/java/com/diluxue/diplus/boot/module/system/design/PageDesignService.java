@@ -90,17 +90,34 @@ public class PageDesignService implements DictService.ReferenceGuard {
             TITLES.put(module.name(),module.title);
         }
     }
+    /** 当前仅支持末端 Webhook 节点。条件和后续节点须另行声明、校验和授权。 */
+    public record Flow(String kind, String hook, String trigger) {}
     public record Appearance(List<String> order,List<String> hidden,List<String> formHidden,List<String> buttons,
-                             List<String> requiredFields, List<String> clientOnlyFields) {
+                             List<String> requiredFields, List<String> clientOnlyFields, Map<String,String> aliases, Map<String,Flow> flows) {
+        public Appearance(List<String> order,List<String> hidden,List<String> formHidden,List<String> buttons,
+                          List<String> requiredFields,List<String> clientOnlyFields) {
+            this(order,hidden,formHidden,buttons,requiredFields,clientOnlyFields,Map.of(),Map.of());
+        }
         public Appearance {
+            aliases = aliases == null ? Map.of() : Map.copyOf(aliases);
+            flows = flows == null ? Map.of() : Map.copyOf(flows);
             // 旧版布局无附加规则，不影响原先的业务必填约束。
             if (requiredFields == null) requiredFields = List.of();
             if (clientOnlyFields == null) clientOnlyFields = List.of();
         }
+        Appearance withFlows(Map<String,Flow> bindings) {
+            return new Appearance(order,hidden,formHidden,buttons,requiredFields,clientOnlyFields,aliases,bindings);
+        }
+        Appearance runtime() {
+            if(flows.isEmpty())return this;
+            var result=new HashMap<String,Flow>();
+            flows.forEach((name,flow)->result.put(name,new Flow(flow.kind(),"",flow.trigger())));
+            return withFlows(result);
+        }
         Appearance without(Set<String> removed) {
             return new Appearance(order.stream().filter(k -> !removed.contains(k)).toList(),
                     hidden.stream().filter(k -> !removed.contains(k)).toList(),
-                    formHidden.stream().filter(k -> !removed.contains(k)).toList(), buttons, requiredFields, clientOnlyFields);
+                    formHidden.stream().filter(k -> !removed.contains(k)).toList(), buttons, requiredFields, clientOnlyFields,aliases,flows);
         }
         static Appearance safe(Appearance input) {
             if (input==null) return new Appearance(List.of(),List.of(),List.of(),List.of(),List.of(),List.of());
@@ -111,6 +128,10 @@ public class PageDesignService implements DictService.ReferenceGuard {
             }
             check(input.requiredFields.containsAll(input.clientOnlyFields),"仅可关闭公司新增必填项的后端校验");
             check(Collections.disjoint(input.requiredFields,input.formHidden),"请先显示必填字段，或取消公司必填要求");
+            check(input.aliases.size()<=200 && input.flows.size()<=100 && input.aliases.entrySet().stream().allMatch(e->
+                    !e.getKey().isBlank() && e.getKey().length()<=100 && !e.getValue().isBlank() && e.getValue().length()<=24
+                    && !e.getValue().matches(".*[\\p{Cntrl}<>].*")),"按钮名称需为 1 至 24 个字符");
+            check(!input.buttons.contains("详情·保存"),"保存入口必须可见");
             return input;
         }
     }
@@ -194,6 +215,9 @@ public class PageDesignService implements DictService.ReferenceGuard {
     private final FieldAccess access;
     private final SnowflakeIdGenerator ids;
     private final PageNotifications notifications;
+    @jakarta.annotation.Resource
+    @org.springframework.context.annotation.Lazy
+    private WebhookService webhooks;
     // 只编码服务端固定结构和字符串数组，不继承外部多态或权限序列化配置。
     private static final ObjectMapper JSON = new ObjectMapper();
 
@@ -227,7 +251,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
                 && grants.getPermissionList().contains(permission);
     }
 
-    private static Publication decode(PageDesignDao.Page row) {
+    static Publication decode(PageDesignDao.Page row) {
         try {
             Layout value = JSON.readValue(row.layout(),Layout.class);
             return new Publication(row.revision(),value.fields(),value.actions(),Appearance.safe(value.appearance()));
@@ -251,6 +275,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
 
     private List<FieldAccess.Definition> definitions() {
         List<FieldAccess.Definition> defs = new ArrayList<>();
+        WebhookService.register(defs);
         pages().forEach((resource,page) -> {
             for (var field : page.fields()) {
                 // 沿用现有查看/修改矩阵。新增单独成项，避免授予修改时隐式放开新增。
@@ -266,7 +291,9 @@ public class PageDesignService implements DictService.ReferenceGuard {
         var page = pages().get(resource);
         // 没有按钮管理权时不返回投递目标、绑定及历史，发布时由服务端保留。
         boolean hooks = rights.buttons() && PageModule.valueOf(resource).original();
-        var visible = hooks ? page : new Publication(page.revision(),page.fields(),List.of(),page.appearance());
+        boolean bindings=hooks && granted("system:webhook:bind") && granted("system:webhook:query");
+        var visible = new Publication(page.revision(),page.fields(),hooks?page.actions():List.of(),
+                bindings?page.appearance():page.appearance().withFlows(Map.of()));
         return new Designer(visible, rights.fields() || rights.rows() ? dictionaries() : List.of(),
                 hooks ? notifications.targets() : Set.of(), hooks ? dao.recent(resource) : List.of(),
                 rights.required() ? candidates(resource) : List.of(),
@@ -301,6 +328,10 @@ public class PageDesignService implements DictService.ReferenceGuard {
         check(input.revision()==before.revision(),"页面已更新，请重新打开设计");
         // 发布入口和表单校验共用白名单，后端校验可独立关闭，但仅限新增的公司规则。
         var appearance = input.appearance()==null ? before.appearance() : Appearance.safe(input.appearance());
+        if(!rights.buttons() || !granted("system:webhook:bind") || !granted("system:webhook:query")){
+            require(appearance.flows().isEmpty() || appearance.flows().equals(before.appearance().flows()));
+            appearance=appearance.withFlows(before.appearance().flows());
+        }
         check(Collections.disjoint(appearance.formHidden(),protectedFields(resource)), "不可隐藏系统必填字段或档案编码");
         check(candidates(resource).stream().map(Candidate::value).toList().containsAll(appearance.requiredFields()),
                 "主字段不可设置必填，请重新打开页面设计");
@@ -333,6 +364,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
         check(previous.keySet().equals(input.removed()), "请明确选择需要删除的字段，或刷新后重试");
         previous.values().forEach(rights::verifyRemoval);
         rights.verify(before, fields, input.actions(), appearance);
+        if (!appearance.flows().equals(before.appearance().flows())) webhooks.verifyBindings(resource,before.appearance(),appearance);
         var actions = rights.buttons() ? input.actions() : before.actions();
         var triggers = new HashSet<String>();
         for (var action : input.actions()) {
@@ -373,11 +405,17 @@ public class PageDesignService implements DictService.ReferenceGuard {
      * @param records 经原操作校验的记录主键
      */
     public void notifySuccess(String resource, String trigger, List<Long> records) {
+        notifySuccess(resource,trigger,records,trigger);
+    }
+
+    public void notifySuccess(String resource, String trigger, List<Long> records,String buttonAction) {
         try {
             // 独立按钮需要额外核对记录、查询权和页面版本，不能从业务成功联动进入。
             if (!allowed(resource, "webhook") || "manual".equals(trigger)) return;
             // 主操作可能已缓存旧布局，提交后重新核对绑定，避免继续使用已撤销的目标。
-            decode(dao.current(resource)).actions().stream().filter(a -> a.trigger().equals(trigger))
+            var current=decode(dao.current(resource));
+            if (!current.appearance().flows().isEmpty()) webhooks.afterSuccess(resource,current,buttonAction,records);
+            current.actions().stream().filter(a -> a.trigger().equals(trigger))
                     .findFirst().ifPresent(action -> {
                         // 在业务事务期间撤销的会话不能触发额外外发。
                         RequestUtil.verifyCurrentSession();
@@ -414,7 +452,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
         return new Schema(page.revision(),result,allowed(resource,"webhook") && allowed(resource,"query")
                 // 目标下线后不再展示无法执行的按钮，配置仍保留在设计端，旧页面调用时还会再次检查。
                 ? page.actions().stream().filter(a -> "manual".equals(a.trigger()) && notifications.targets().contains(a.target()))
-                    .map(Action::label).toList() : List.of(),page.appearance());
+                    .map(Action::label).toList() : List.of(),page.appearance().runtime());
     }
 
     private boolean visible(String resource, Field field) {
