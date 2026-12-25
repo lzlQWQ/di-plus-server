@@ -150,6 +150,14 @@
         sp.category_id ASC, sp.sort_order ASC, sp.create_time DESC, sp.id DESC
     </sql>
 
+    <select id="queryDetail" resultType="com.diluxue.diplus.boot.module.business.product.sizepart.domain.vo.ProductSizePartVO">
+        SELECT
+            <include refid="sizePartViewColumns"/>
+        FROM product_size_part sp
+        LEFT JOIN product_size_part_category spc ON spc.id = sp.category_id AND spc.deleted = 0
+        WHERE sp.deleted = 0 AND sp.id = #{id}
+    </select>
+
     <select id="queryPage" resultType="com.diluxue.diplus.boot.module.business.product.sizepart.domain.vo.ProductSizePartVO">
         SELECT
             <include refid="sizePartViewColumns"/>

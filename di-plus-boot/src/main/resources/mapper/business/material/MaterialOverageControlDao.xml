@@ -346,6 +346,14 @@
         version, deleted, create_by, create_time, update_by, update_time
     </sql>
 
+    <select id="queryDetail"
+            resultType="com.diluxue.diplus.boot.module.business.material.control.domain.vo.MaterialOverageControlVO">
+        SELECT
+            <include refid="controlViewColumns"/>
+        <include refid="controlViewFrom"/>
+        WHERE moc.deleted = 0 AND moc.id = #{id}
+    </select>
+
     <select id="queryPage"
             resultType="com.diluxue.diplus.boot.module.business.material.control.domain.vo.MaterialOverageControlVO">
         SELECT

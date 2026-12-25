@@ -2039,4 +2039,20 @@ public class MaterialOverageControlServiceImpl
                     bo.getMaxQty());
         }
     }
+
+    /** 使用原查询列 -> 核对记录存在性 -> 套用物料超数控制原详情保护。 */
+    @Override
+    public MaterialOverageControlVO queryDetail(Long id) {
+        // 该档案全公司共享，关联字段按下方原服务规则复核。
+        MaterialOverageControlVO row = super.baseMapper.queryDetail(id);
+        if (row == null) {
+            throw businessError(UserErrorCode.DATA_NOT_EXIST, "物料超数控制记录不可用", "查询物料超数控制", String.valueOf(id));
+        }
+        // 与列表共用关联物料范围和审计姓名裁剪，越界关联禁止整条投递。
+        enrichAndProtectViews(List.of(row), resolveMaterialAccessContext());
+        if (Boolean.TRUE.equals(row.getMaterialReadonly())) {
+            throw businessError(UserErrorCode.DATA_NOT_EXIST, "关联物料不可用", "查询规则详情", String.valueOf(id));
+        }
+        return row;
+    }
 }

@@ -3,8 +3,11 @@ package com.diluxue.diplus.boot.module.system.design;
 import com.diluxue.diplus.base.common.permission.*;
 import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
 import com.diluxue.diplus.base.module.support.file.service.FileService;
-import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemVO;
-import com.diluxue.diplus.boot.module.business.material.item.domain.vo.MaterialItemVO;
+import com.diluxue.diplus.boot.module.business.supply.domain.vo.SupplyFields;
+import static com.diluxue.diplus.boot.module.system.design.PageDesignService.allowed;
+import com.diluxue.diplus.boot.module.business.sample.service.SampleKind;
+import com.diluxue.diplus.boot.module.business.sample.service.SampleService;
+import org.springframework.beans.factory.ObjectProvider;
 import com.fasterxml.jackson.databind.*;
 import com.fasterxml.jackson.databind.node.*;
 import lombok.RequiredArgsConstructor;
@@ -22,11 +25,16 @@ public class WebhookPayload {
     private final FieldAccess access;
     private final FileService files;
     private final WebhookDao dao;
+    private final ObjectProvider<SampleService> samples;
 
     public record Source(String path,String label,String type) {}
     public record Node(String key,String kind,String path,String value,List<Node> children) {}
     public record Selection(String section,List<String> ids) {}
-    private static final Set<String> PRIVATE=Set.of("submitted","fileKey","creatorUserType","createBy","updateBy","ownerSetId","departmentId","version","deleted");
+    private static final Set<String> MODULES=Arrays.stream(PageModule.values()).map(PageModule::name)
+            .collect(java.util.stream.Collectors.toUnmodifiableSet());
+    private static final Set<String> PRIVATE=Set.of("submitted","submittedFields","fileKey","creatorUserType","createBy","updateBy",
+            "ownerSetId","departmentId","version","extensionVersion","deleted","checkBy","approvedBy","financeBy","uploadBy",
+            "children","subItemOptions","colorOptions","materialReadonly","autoCode");
     private static final Set<String> MODES=Set.of("RAW","DISPLAY","URL","BASE64","CONST","OBJECT","ARRAY","REQUEST_ID","ACTION","TIME");
     private static final Map<String,String> LABELS=Map.ofEntries(Map.entry("id","主键"),Map.entry("code","编码"),Map.entry("name","名称"),
             Map.entry("sizeId","尺码 ID"),Map.entry("imageType","图片类型"),Map.entry("sortOrder","排序"),Map.entry("file","图片"),
@@ -37,14 +45,55 @@ public class WebhookPayload {
     Map<String,Source> catalog(String resource,PageDesignService.Schema schema) {
         var result=new LinkedHashMap<String,Source>();
         result.put("records",new Source("records","所选主记录","ARRAY"));
-        describe(resource,resource.equals("productItem")?ProductItemVO.class:MaterialItemVO.class,"","",result,0);
+        // DTO、供应链投影和独立授权的子表共用相同的来源目录。
+        PageModule module = PageModule.valueOf(resource);
+        result.put("id",new Source("id","主键","Long"));
+        if ("sample_document".equals(module.table)) sampleCatalog(module,result);
+        else describe(resource,WebhookSources.model(module),"","",result,0);
+        if (module == PageModule.supplyBom && result.containsKey("revision") && allowed("productItem","query")
+                && access.canView("productItem","materials")) {
+            result.put("revision",new Source("revision","版本用料","ARRAY"));
+            describe(resource,SupplyFields.BomLine.class,"revision.","版本用料 / ",result,1);
+        } else if (module == PageModule.supplyBom) result.remove("revision");
+        WebhookSources.additional(module,access).forEach((section,type) -> {
+            String label = type.getAnnotation(FieldResource.class).name();
+            result.put(section,new Source(section,label,"ARRAY"));
+            describe(resource,type,section+".",label+" / ",result,1);
+        });
         for(var visible:schema.fields()){
             var f=visible.field();
-            if(f.detail() && !result.containsKey(f.section())) continue;
-            String path=(f.detail()?f.section()+".rowExtensions.":"extensions.")+f.code();
+            // PO 配码值随分码行保存，两个层级使用不同的动态字段代码。
+            String group = f.detail() ? DetailColumn.group(f.section()) : "";
+            if(f.detail() && !result.containsKey(group)) continue;
+            String path=(f.detail()?group+".rowExtensions.":"extensions.")+f.code();
             result.put(path,new Source(path,f.name()+" · 动态",f.kind().name()));
         }
         return result;
+    }
+
+    /** 样衣字段与普通 Map 投影不同，头和行共用目录，工资金额和关联字段复用原服务的额外鉴权。 */
+    private void sampleCatalog(PageModule module,Map<String,Source> result) {
+        SampleKind kind=SampleKind.valueOf(module.kind);
+        SampleService service=samples.getObject();
+        boolean visible=service.authorized(kind,"lines");
+        if (visible) {
+            result.put("lines",new Source("lines","单据明细","ARRAY"));
+            result.put("lines.id",new Source("lines.id","单据明细 / 主键","Long"));
+        }
+        for (var field:WebhookSources.model(module).getDeclaredFields()) {
+            FieldProperty property=field.getAnnotation(FieldProperty.class);
+            String key=field.getName();
+            if (property==null || key.equals("lines") || !service.authorized(kind,key)) continue;
+            boolean child=kind.columns.contains(key) || key.equals("lineAmount");
+            if (child && !visible) continue;
+            String path=(child?"lines.":"")+key;
+            String label=(child?"单据明细 / ":"")+property.name();
+            result.put(path,new Source(path,label,"String"));
+            if (key.endsWith("Id")) {
+                String name=path.substring(0,path.length()-2)+"Name";
+                result.put(name,new Source(name,label+"名称","String"));
+            }
+        }
     }
 
     /** 只遍历 DTO 声明的输出字段 -> 逐层核对权限 -> 建立明细路径。 */
@@ -61,27 +110,144 @@ public class WebhookPayload {
             var prop=field.getAnnotation(FieldProperty.class);
             if(annotation!=null && prop==null && !Arrays.asList(annotation.plain()).contains(key))continue;
             String label=LABELS.getOrDefault(key,key);
-            if(prop!=null && prop.kind()!=FieldProperty.Kind.PLAIN){
+            // 联系人槽位下每个属性独立授权，不能仅检查外层数组。
+            if (prefix.equals("otherContacts.")) {
+                String code = "otherContact" + Character.toUpperCase(key.charAt(0)) + key.substring(1);
+                if (!access.canView(resource,code)) continue;
+                if (access.definition(resource,code)!=null) label=access.definition(resource,code).fieldName();
+            }
+            if (resource.equals("materialControl") && (key.equals("accessoryFlag") && !access.canView(resource,"materialId")
+                    || key.equals("categoryAccessoryFlag") && !access.canView(resource,"categoryId"))) continue;
+            if (prop!=null && prop.kind()!=FieldProperty.Kind.PLAIN){
                 String scope=!prop.resource().isEmpty()?prop.resource():depth==0?resource:annotation==null?resource:annotation.value();
                 String code=prop.value().isEmpty()?key:prop.value();
                 if(resource.equals("materialAccessory") && scope.equals("materialItem"))scope=resource;
+                // 配置页不处于原业务 Controller 上下文，订单明细必须显式切到实际资源。
+                if (scope.startsWith("fabricPurchase") && isOrder(resource)) {
+                    scope=resource+scope.substring("fabricPurchase".length());
+                }
+                // 跨档案映射除字段权外，仍需来源查询权；独立行资源沿用单头操作权限。
+                if (!scope.equals(resource) && MODULES.contains(scope) && !allowed(scope,"query")) continue;
                 if(!access.canView(scope,code))continue;
                 var def=access.definition(scope,code);
                 if(def!=null)label=def.fieldName();
             }
             String path=prefix+key;
+            // 部分明细自身无字段注解，按所属档案与关联来源双重复核。
+            if (!nestedVisible(resource,prefix,key)) continue;
+            if (type.getEnclosingClass()==SupplyFields.class) {
+                // SupplyFields 布尔值只用于权限登记，详情服务输出规范化字符串。
+                result.put(path,new Source(path,title+label,"String"));
+                continue;
+            }
+            if (depth==0) label=DetailColumn.sections(resource).getOrDefault(key,label);
             Class<?> child=field.getType();
             boolean array=Collection.class.isAssignableFrom(child);
             if(array){
                 if(!(field.getGenericType() instanceof ParameterizedType params && params.getActualTypeArguments()[0] instanceof Class<?> element))continue;
                 child=element;
             }
+            // 移除候选树自引用和不属于当前单据的明细集合。
+            if (child==type || (depth==0 && isOrder(resource) && array && child.getName().contains(".order.domain.vo.")
+                    && !DetailColumn.sections(resource).containsKey(key))) continue;
             boolean detail=child.getName().startsWith("com.diluxue.") && !child.isEnum();
             boolean image=FileVO.class.equals(child) && !path.toLowerCase(Locale.ROOT).contains("attachment");
             if(FileVO.class.equals(child)&&!image)continue;
             if(!detail || array || image)result.put(path,new Source(path,title+label,image?(array?"IMAGES":"IMAGE"):detail?"ARRAY":array?"VALUES":child.getSimpleName()));
             if(detail && !FileVO.class.equals(child))describe(resource,child,path+".",title+label+" / ",result,depth+1);
         }
+    }
+
+    /** 订单共用采购输出模型，非单据资源不参与资源别名转换。 */
+    private static boolean isOrder(String resource) {
+        return "trade_order".equals(PageModule.valueOf(resource).table);
+    }
+
+    /** 仅登记业务服务允许返回的未单独注册投影属性。 */
+    private boolean nestedVisible(String resource,String prefix,String key) {
+        String linked = switch (resource+"/"+prefix) {
+            case "processOutsource/groupItems." -> "processGroup";
+            case "processOutsource/operationItems." -> "processOperation";
+            case "basicLocation/customers." -> "customer";
+            case "basicLocation/accessories." -> "materialAccessory";
+            default -> null;
+        };
+        return linked==null || allowed(linked,"query") && ("id".equals(key) || access.canView(linked,key));
+    }
+
+    /** 返回具有可校验稳定行键的直接明细，避免把记录集合、内部对象或嵌套数组误列作选择入口。 */
+    public List<Map<String,String>> selectable(Map<String,Source> sources) {
+        return sources.values().stream()
+                .filter(s -> "ARRAY".equals(s.type()) && !s.path().contains(".") && !s.path().equals("records"))
+                .filter(s -> sources.containsKey(s.path()+"."+rowKey(s.path())))
+                .map(s -> Map.of("value",s.path(),"label",s.label())).toList();
+    }
+
+    /** 使用原明细的主键或业务约束下唯一的归属键，禁止使用列表下标。 */
+    private static String rowKey(String section) {
+        return switch(section) {
+            case "factories" -> "factoryId";
+            case "sizeValues" -> "sizeId";
+            case "otherContacts" -> "slot";
+            case "revision" -> "materialId";
+            default -> "id";
+        };
+    }
+
+    /**
+     * 旧款技术资料可能没有 id，BOM 同种物料可按不同部位重复出现。
+     * 只对这两类快照生成父记录范围内的选行凭据。重读时内容或相同行数改变则旧选择失效。
+     * 凭据只用于比对，既不回写业务表，也不作为实际值发给接收方。
+     */
+    private static List<String> selectionKeys(JsonNode root, String section) {
+        var keys = new ArrayList<String>();
+        var totals = new HashMap<String,Integer>();
+        var unique = new HashSet<String>();
+        for (var child : root.path(section)) {
+            String key = child.path(rowKey(section)).asText("");
+            if ("revision".equals(section) || key.isBlank() && Set.of("crafts","measurements","operations").contains(section)) {
+                String parent = root.path("id").asText("");
+                check(!parent.isBlank() && child.isObject(),"明细没有所属记录");
+                try {
+                    var digest = java.security.MessageDigest.getInstance("SHA-256");
+                    String identity = parent + "/" + section + "/" + child;
+                    key = "snapshot-" + HexFormat.of().formatHex(digest.digest(identity.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+                } catch (java.security.NoSuchAlgorithmException unexpected) {
+                    throw new IllegalStateException(unexpected);
+                }
+                totals.merge(key,1,Integer::sum);
+            } else check(!key.isBlank() && unique.add(key),"明细没有唯一行键，无法按行发送");
+            keys.add(key);
+        }
+        var seen = new HashMap<String,Integer>();
+        keys.replaceAll(k -> totals.containsKey(k) ? k+"-"+totals.get(k)+"-"+seen.merge(k,1,Integer::sum) : k);
+        return keys;
+    }
+
+    /** 核对候选数组 -> 从原详情读取行键和可见摘要 -> 键冲突时拒绝选择。 */
+    public List<Map<String,String>> choices(String section,Object row,Map<String,Source> sources) {
+        require(selectable(sources).stream().anyMatch(s->s.get("value").equals(section)));
+        JsonNode root=json.valueToTree(row);
+        JsonNode rows=root.path(section);
+        if (rows.isMissingNode() || rows.isNull()) return List.of();
+        check(rows.isArray(),"明细数据不可用");
+        var result=new ArrayList<Map<String,String>>();
+        var keys=selectionKeys(root,section).iterator();
+        for (JsonNode child:rows) {
+            String id=keys.next();
+            var values=new LinkedHashSet<String>();
+            for (String key:List.of("itemCode","po","color","sizeName","itemName","materialCode","materialName","specName",
+                    "code","name","position","groupName","factoryName","customerName","brandName","operationName","sizeCode",
+                    "fileName","usageName","dueDate","quantity","sizeValue","sortOrder")) {
+                if (!sources.containsKey(section+"."+key)) continue;
+                String value=child.path(key).asText("").strip();
+                if (!value.isEmpty()) values.add(value.substring(0,Math.min(value.length(),60)));
+                if (values.size()==5) break;
+            }
+            String label="第 "+(result.size()+1)+" 行";
+            result.add(Map.of("id",id,"label",values.isEmpty()?label:label+" · "+String.join(" · ",values)));
+        }
+        return result;
     }
 
     /** 校验层级、键、数组归属及模式 -> 所有映射先整体通过，再读取业务数据。 */
@@ -115,6 +281,20 @@ public class WebhookPayload {
                 check(!"ARRAY".equals(src.type()) && image==Set.of("URL","BASE64").contains(mode),"请为图片选择 URL 或 Base64，明细请选择数组");
             }
         }
+    }
+
+    /** 从已校验模板递归提取业务来源 -> 跳过常量和系统生成值 -> 保留完整数组路径。 */
+    static Set<String> mappedPaths(List<Node> nodes) {
+        // 同一个字段的实际值和显示值只核对一次。
+        Set<String> paths = new HashSet<>();
+        for (var node : nodes) {
+            if ("ARRAY".equals(node.kind()) || "OBJECT".equals(node.kind())) {
+                paths.addAll(mappedPaths(node.children()));
+            }
+            if (Set.of("RAW", "DISPLAY", "URL", "BASE64", "ARRAY").contains(node.kind())
+                    && !"records".equals(node.path())) paths.add(node.path());
+        }
+        return paths;
     }
 
     // 款号用料可能混合面料和辅料。来源服务会将不可见的字段置空，不能把裁剪当成正常空值。
@@ -162,7 +342,11 @@ public class WebhookPayload {
             check(root.path(selected.section()).isArray(),"明细不可访问");
             var ids=new HashSet<>(selected.ids());
             var rows=json.createArrayNode();
-            for(var row:root.path(selected.section())) if(row.hasNonNull("id") && ids.remove(row.get("id").asText()))rows.add(row);
+            var keys=selectionKeys(root,selected.section()).iterator();
+            for(var row:root.path(selected.section())) {
+                String key=keys.next();
+                if (ids.remove(key)) rows.add(row);
+            }
             check(ids.isEmpty() && rows.size()==selected.ids().size(),"所选明细已变更，请刷新后重试");
             root.set(selected.section(),rows);
         }
@@ -215,7 +399,8 @@ public class WebhookPayload {
                     else {
                         check(value.isValueNode() || value.isArray() && java.util.stream.StreamSupport.stream(value.spliterator(),false).allMatch(JsonNode::isValueNode),"不支持整对象直传");
                         String code=node.path().substring(node.path().lastIndexOf('.')+1);
-                        var field=ctx.schema().fields().stream().map(PageDesignService.Visible::field).filter(f->code.equals(f.code())).findFirst().orElse(null);
+                        var field=extension(node.path()) ? ctx.schema().fields().stream().map(PageDesignService.Visible::field)
+                                .filter(f->code.equals(f.code())).findFirst().orElse(null) : null;
                         if(field!=null && field.kind()!=PageDesignService.Kind.MULTI)out.set(key,value.path(0).isMissingNode()?NullNode.instance:value.path(0));
                         else out.set(key,value);
                     }
@@ -223,6 +408,10 @@ public class WebhookPayload {
             }
         }
         return out;
+    }
+
+    private static boolean extension(String path) {
+        return path.startsWith("extensions.") || path.contains(".rowExtensions.");
     }
 
     /** 字典走已授权选项；关联显示名只使用详情已返回的名称。 */
@@ -234,8 +423,10 @@ public class WebhookPayload {
             return String.join("、",labels);
         }
         if(value.isBoolean())return key.equals("disabledFlag")?(value.asBoolean()?"停用":"启用"):(value.asBoolean()?"是":"否");
-        for(var f:ctx.schema().fields())if(key.equals(f.field().code()) && f.field().choice())
+        for(var f:ctx.schema().fields())if(extension(path) && key.equals(f.field().code()) && f.field().choice())
             return f.options().stream().filter(o->o.id().equals(value.asText())).map(PageDesignDao.Choice::label).findFirst().orElse("已失效");
+        // 供应链服务只为已授权且范围内的引用返回对应 Label。
+        if ((key.endsWith("Id") || key.equals("demand")) && row.hasNonNull(key+"Label")) return row.get(key+"Label").asText();
         if(key.endsWith("Id") && row.hasNonNull(key.substring(0,key.length()-2)+"Name")){
             if(path.equals("customers.customerId"))require(access.canView("customer","name"));
             return row.get(key.substring(0,key.length()-2)+"Name").asText();

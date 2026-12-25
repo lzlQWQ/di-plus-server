@@ -21,6 +21,13 @@ import java.util.List;
 public interface ProductSizePartDao extends BaseMapper<ProductSizePartEntity> {
 
     /**
+     * 查询单条尺寸部位已保存记录，用于授权页面按钮。
+     * @param id 主记录标识
+     * @return 尺寸部位视图
+     */
+    ProductSizePartVO queryDetail(@Param("id") Long id);
+
+    /**
      * 汇总分页查询尺寸部位档案（默认按 category_id ASC, sort_order ASC, create_time DESC, id DESC）。
      *
      * @param page  MyBatis-Plus 分页对象

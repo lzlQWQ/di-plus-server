@@ -26,6 +26,13 @@ import java.util.List;
 public interface MaterialOverageControlDao extends BaseMapper<MaterialOverageControlEntity> {
 
     /**
+     * 查询单条物料超数控制已保存记录，用于授权页面按钮。
+     * @param id 主记录标识
+     * @return 物料超数控制视图
+     */
+    MaterialOverageControlVO queryDetail(@Param("id") Long id);
+
+    /**
      * 按筛选条件、静态表头过滤与排序分页查询物料超数控制规则视图（仅在当前账号授权与 201/202 范围内匹配文本）。
      *
      * @param page        MyBatis-Plus 分页参数

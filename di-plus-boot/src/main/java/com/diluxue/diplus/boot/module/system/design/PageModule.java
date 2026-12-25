@@ -153,6 +153,11 @@ public enum PageModule {
 
     public boolean projection() { return !source.equals(name()); }
     public boolean original() { return this==productItem || this==materialItem || this==materialAccessory; }
+    /** 历史三档案保留原有授权键，其他模块与同页分类分别授权。 */
+    public String webhookPermission() {
+        if (projection()) throw new IllegalArgumentException("投影只允许从来源单操作");
+        return original() ? prefix+"webhook" : "design:"+name()+":webhook";
+    }
     public String queryPermission() { return this==supplyInventory ? "supply:inbound:inventory" : prefix+"query"; }
     public String updatePermission() { return prefix+(this==productItemRoute ? "save" : "update"); }
     public SupplyKind supply() { return "supply_record".equals(table) ? SupplyKind.valueOf(kind) : null; }

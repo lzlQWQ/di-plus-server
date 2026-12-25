@@ -1,0 +1,321 @@
+package com.diluxue.diplus.boot.module.system.design;
+
+import com.diluxue.diplus.boot.module.business.basic.bankaccount.domain.vo.BasicBankAccountVO;
+import com.diluxue.diplus.boot.module.business.basic.bankaccount.service.BasicBankAccountService;
+import com.diluxue.diplus.boot.module.business.basic.company.domain.vo.BasicCompanyVO;
+import com.diluxue.diplus.boot.module.business.basic.company.service.BasicCompanyService;
+import com.diluxue.diplus.boot.module.business.basic.country.domain.vo.BasicCountryVO;
+import com.diluxue.diplus.boot.module.business.basic.country.service.BasicCountryService;
+import com.diluxue.diplus.boot.module.business.basic.covenant.domain.vo.BasicCovenantVO;
+import com.diluxue.diplus.boot.module.business.basic.covenant.service.BasicCovenantService;
+import com.diluxue.diplus.boot.module.business.basic.currency.domain.vo.BasicCurrencyVO;
+import com.diluxue.diplus.boot.module.business.basic.currency.service.BasicCurrencyService;
+import com.diluxue.diplus.boot.module.business.basic.deliveryaddress.domain.vo.BasicDeliveryAddressVO;
+import com.diluxue.diplus.boot.module.business.basic.deliveryaddress.service.BasicDeliveryAddressService;
+import com.diluxue.diplus.boot.module.business.basic.deliverycategory.domain.vo.BasicDeliveryCategoryVO;
+import com.diluxue.diplus.boot.module.business.basic.deliverycategory.service.BasicDeliveryCategoryService;
+import com.diluxue.diplus.boot.module.business.basic.deliverycompany.domain.vo.BasicDeliveryCompanyVO;
+import com.diluxue.diplus.boot.module.business.basic.deliverycompany.service.BasicDeliveryCompanyService;
+import com.diluxue.diplus.boot.module.business.basic.location.domain.vo.BasicLocationVO;
+import com.diluxue.diplus.boot.module.business.basic.location.service.BasicLocationService;
+import com.diluxue.diplus.boot.module.business.basic.transport.domain.vo.BasicTransportVO;
+import com.diluxue.diplus.boot.module.business.basic.transport.service.BasicTransportService;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.domain.vo.BasicWarehouseVO;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.service.BasicWarehouseService;
+import com.diluxue.diplus.boot.module.business.customer.domain.vo.CustomerArchiveVO;
+import com.diluxue.diplus.boot.module.business.customer.service.CustomerArchiveService;
+import com.diluxue.diplus.boot.module.business.material.category.domain.vo.MaterialCategoryVO;
+import com.diluxue.diplus.boot.module.business.material.category.service.MaterialCategoryService;
+import com.diluxue.diplus.boot.module.business.material.control.domain.vo.MaterialOverageControlVO;
+import com.diluxue.diplus.boot.module.business.material.control.service.MaterialOverageControlService;
+import com.diluxue.diplus.boot.module.business.material.conversion.domain.vo.MaterialConversionVO;
+import com.diluxue.diplus.boot.module.business.material.conversion.service.MaterialConversionService;
+import com.diluxue.diplus.boot.module.business.material.item.domain.vo.MaterialItemVO;
+import com.diluxue.diplus.boot.module.business.order.domain.vo.TradeOrderVO;
+import com.diluxue.diplus.boot.module.business.order.service.OrderKind;
+import com.diluxue.diplus.boot.module.business.order.service.TradeOrderService;
+import com.diluxue.diplus.boot.module.business.partner.archive.constant.PartnerArchiveEnum;
+import com.diluxue.diplus.boot.module.business.partner.category.domain.vo.PartnerFactoryCategoryVO;
+import com.diluxue.diplus.boot.module.business.partner.category.domain.vo.PartnerSupplierCategoryVO;
+import com.diluxue.diplus.boot.module.business.partner.category.service.PartnerCategoryService;
+import com.diluxue.diplus.boot.module.business.partner.factory.domain.vo.PartnerFactoryLineVO;
+import com.diluxue.diplus.boot.module.business.partner.factory.domain.vo.PartnerFactoryVO;
+import com.diluxue.diplus.boot.module.business.partner.factory.service.PartnerFactoryService;
+import com.diluxue.diplus.boot.module.business.partner.supplier.domain.vo.PartnerSupplierAttachmentVO;
+import com.diluxue.diplus.boot.module.business.partner.supplier.domain.vo.PartnerSupplierPayTypeVO;
+import com.diluxue.diplus.boot.module.business.partner.supplier.domain.vo.PartnerSupplierVO;
+import com.diluxue.diplus.boot.module.business.partner.supplier.service.PartnerSupplierService;
+import com.diluxue.diplus.boot.module.business.partner.supplieraddress.domain.vo.PartnerSupplierAddressVO;
+import com.diluxue.diplus.boot.module.business.partner.supplieraddress.service.PartnerSupplierAddressService;
+import com.diluxue.diplus.boot.module.business.process.category.domain.vo.ProcessCategoryVO;
+import com.diluxue.diplus.boot.module.business.process.category.service.ProcessCategoryService;
+import com.diluxue.diplus.boot.module.business.process.group.domain.vo.ProcessGroupVO;
+import com.diluxue.diplus.boot.module.business.process.group.service.ProcessGroupService;
+import com.diluxue.diplus.boot.module.business.process.operation.domain.vo.ProcessOperationVO;
+import com.diluxue.diplus.boot.module.business.process.operation.service.ProcessOperationService;
+import com.diluxue.diplus.boot.module.business.process.outsource.domain.vo.ProcessOutsourceVO;
+import com.diluxue.diplus.boot.module.business.process.outsource.service.ProcessOutsourceService;
+import com.diluxue.diplus.boot.module.business.process.part.domain.vo.ProcessPartVO;
+import com.diluxue.diplus.boot.module.business.process.part.service.ProcessPartService;
+import com.diluxue.diplus.boot.module.business.product.brand.domain.vo.ProductBrandVO;
+import com.diluxue.diplus.boot.module.business.product.brand.service.ProductBrandService;
+import com.diluxue.diplus.boot.module.business.product.category.domain.vo.ProductCategoryVO;
+import com.diluxue.diplus.boot.module.business.product.category.service.ProductCategoryService;
+import com.diluxue.diplus.boot.module.business.product.color.domain.vo.ProductColorVO;
+import com.diluxue.diplus.boot.module.business.product.color.service.ProductColorService;
+import com.diluxue.diplus.boot.module.business.product.colorcategory.domain.vo.ProductColorCategoryVO;
+import com.diluxue.diplus.boot.module.business.product.colorcategory.service.ProductColorCategoryService;
+import com.diluxue.diplus.boot.module.business.product.craft.domain.vo.ProductCraftCategoryVO;
+import com.diluxue.diplus.boot.module.business.product.craft.domain.vo.ProductCraftVO;
+import com.diluxue.diplus.boot.module.business.product.craft.service.ProductCraftCategoryService;
+import com.diluxue.diplus.boot.module.business.product.craft.service.ProductCraftService;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemVO;
+import com.diluxue.diplus.boot.module.business.product.route.domain.vo.ProductItemRouteDetailVO;
+import com.diluxue.diplus.boot.module.business.product.route.service.ProductItemRouteService;
+import com.diluxue.diplus.boot.module.business.product.size.domain.vo.ProductSizeVO;
+import com.diluxue.diplus.boot.module.business.product.size.service.ProductSizeService;
+import com.diluxue.diplus.boot.module.business.product.sizegroup.domain.vo.ProductSizeGroupVO;
+import com.diluxue.diplus.boot.module.business.product.sizegroup.service.ProductSizeGroupService;
+import com.diluxue.diplus.boot.module.business.product.sizepart.domain.vo.ProductSizePartCategoryVO;
+import com.diluxue.diplus.boot.module.business.product.sizepart.domain.vo.ProductSizePartVO;
+import com.diluxue.diplus.boot.module.business.product.sizepart.service.ProductSizePartCategoryService;
+import com.diluxue.diplus.boot.module.business.product.sizepart.service.ProductSizePartService;
+import com.diluxue.diplus.boot.module.business.product.standard.domain.vo.ProductStandardVO;
+import com.diluxue.diplus.boot.module.business.product.standard.service.ProductStandardService;
+import com.diluxue.diplus.boot.module.business.product.style.domain.vo.ProductStyleVO;
+import com.diluxue.diplus.boot.module.business.product.style.service.ProductStyleService;
+import com.diluxue.diplus.boot.module.business.product.suitpart.domain.vo.ProductSuitPartVO;
+import com.diluxue.diplus.boot.module.business.product.suitpart.service.ProductSuitPartService;
+import com.diluxue.diplus.boot.module.business.supply.domain.vo.SupplyFields;
+import com.diluxue.diplus.boot.module.business.supply.service.SupplyService;
+import com.diluxue.diplus.boot.module.business.product.size.domain.dto.query.ProductSizeQueryDTO;
+import com.diluxue.diplus.boot.module.business.partner.supplieraddress.domain.dto.query.PartnerSupplierAddressQueryDTO;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.boot.module.business.sample.service.SampleKind;
+import com.diluxue.diplus.boot.module.business.sample.service.SampleService;
+import com.diluxue.diplus.boot.module.business.sample.domain.vo.SampleFields;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.BeanFactory;
+import org.springframework.stereotype.Component;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import static com.diluxue.diplus.boot.module.system.design.PageDesignService.*;
+
+/** 业务详情白名单。只复用原服务及其权限语义，禁止通过外部类名、表名或表达式读取数据。 */
+@Component
+@RequiredArgsConstructor
+public class WebhookSources {
+    private final BeanFactory beans;
+    private final ObjectMapper json;
+    private final FieldAccess access;
+
+    /** 收敛到可审查的输出模型；只读投影不得借来源模块名扩大范围。 */
+    static Class<?> model(PageModule module) {
+        if ("sample_document".equals(module.table)) {
+            for (Class<?> type : SampleFields.class.getDeclaredClasses()) {
+                if (type.getSimpleName().equalsIgnoreCase(module.kind)) return type;
+            }
+        }
+        if (module.supply() != null && !module.projection()) {
+            // 供应链原详情是 Map，目录取业务已注册的对应投影类。
+            for (Class<?> type : SupplyFields.class.getDeclaredClasses()) {
+                if (type.getSimpleName().equals(module.kind)) return type;
+            }
+        }
+        return switch (module) {
+            case productItem -> ProductItemVO.class;
+            case materialItem, materialAccessory -> MaterialItemVO.class;
+            case partnerSupplierCategory -> PartnerSupplierCategoryVO.class;
+            case partnerFactoryCategory -> PartnerFactoryCategoryVO.class;
+            case productionOrder, fabricPurchase, accessoryPurchase, fabricRequisition, accessoryRequisition -> TradeOrderVO.class;
+            case basicBankAccount -> BasicBankAccountVO.class;
+            case basicCompany -> BasicCompanyVO.class;
+            case basicCountry -> BasicCountryVO.class;
+            case basicCovenant -> BasicCovenantVO.class;
+            case basicCurrency -> BasicCurrencyVO.class;
+            case basicDeliveryAddress -> BasicDeliveryAddressVO.class;
+            case basicDeliveryCategory -> BasicDeliveryCategoryVO.class;
+            case basicDeliveryCompany -> BasicDeliveryCompanyVO.class;
+            case basicLocation -> BasicLocationVO.class;
+            case basicTransport -> BasicTransportVO.class;
+            case basicWarehouse -> BasicWarehouseVO.class;
+            case customer -> CustomerArchiveVO.class;
+            case materialCategory -> MaterialCategoryVO.class;
+            case materialControl -> MaterialOverageControlVO.class;
+            case materialConversion -> MaterialConversionVO.class;
+            case partnerFactory -> PartnerFactoryVO.class;
+            case partnerSupplier -> PartnerSupplierVO.class;
+            case partnerSupplierAddress -> PartnerSupplierAddressVO.class;
+            case processCategory -> ProcessCategoryVO.class;
+            case processGroup -> ProcessGroupVO.class;
+            case processOperation -> ProcessOperationVO.class;
+            case processOutsource -> ProcessOutsourceVO.class;
+            case processPart -> ProcessPartVO.class;
+            case productBrand -> ProductBrandVO.class;
+            case productCategory -> ProductCategoryVO.class;
+            case productColor -> ProductColorVO.class;
+            case productColorCategory -> ProductColorCategoryVO.class;
+            case productCraftCategory -> ProductCraftCategoryVO.class;
+            case productCraft -> ProductCraftVO.class;
+            case productItemRoute -> ProductItemRouteDetailVO.class;
+            case productSize -> ProductSizeVO.class;
+            case productSizeGroup -> ProductSizeGroupVO.class;
+            case productSizePartCategory -> ProductSizePartCategoryVO.class;
+            case productSizePart -> ProductSizePartVO.class;
+            case productStandard -> ProductStandardVO.class;
+            case productStyle -> ProductStyleVO.class;
+            case productSuitPart -> ProductSuitPartVO.class;
+            default -> throw new IllegalArgumentException("未注册的 Webhook 来源");
+        };
+    }
+
+    /** 独立操作控制的明细，同时约束配置目录与真实快照。 */
+    static Map<String, Class<?>> additional(PageModule module,FieldAccess access) {
+        if (module == PageModule.productSizeGroup && allowed("productSize","query") && access.canView("productSize","groupId")) {
+            return Map.of("sizes", ProductSizeVO.class);
+        }
+        if (module == PageModule.partnerFactory && granted("partner:factory:lineQuery")) {
+            return Map.of("lines", PartnerFactoryLineVO.class);
+        }
+        if (module != PageModule.partnerSupplier) return Map.of();
+        // 附件列表仅暴露已授权业务元数据，不读取存储键。
+        Map<String, Class<?>> child = new java.util.LinkedHashMap<>();
+        if (allowed("partnerSupplierAddress","query") && allowed("partnerSupplier","query")
+                && access.canView("partnerSupplierAddress","supplierId") && access.canView("partnerSupplier","name")) {
+            child.put("addresses",PartnerSupplierAddressVO.class);
+        }
+        if (granted("partner:supplier:payTypeQuery")) child.put("payTypes", PartnerSupplierPayTypeVO.class);
+        if (granted("partner:supplier:attachmentQuery") && granted("partner:supplier:attachmentList")) {
+            child.put("attachments", PartnerSupplierAttachmentVO.class);
+        }
+        return child;
+    }
+
+    /** 核对模块权限 -> 原服务重读主记录及明细 -> 在请求上下文中裁剪后拼接可见的扩展值。 */
+    public Object load(String resource, Long id, Set<String> paths) {
+        // 按枚举固定来源，禁止通过其他控制器的订单身份读取共享业务表。
+        PageModule module = PageModule.valueOf(resource);
+        require(!module.projection() && !module.original() && granted(module.queryPermission()));
+        // 业务服务同样依赖页面设计，按请求延迟获取以避免启动时循环注入。
+        Object detail = read(module, id, paths);
+        require(detail != null);
+        ObjectNode output = json.valueToTree(detail);
+        if (module == PageModule.productItemRoute) {
+            // 款工艺路线的详情会为空白款生成临时表头，只有已落库且可见的表头允许投递。
+            var persisted=beans.getBean(PageRecords.class).list(module,null,null,1,1,List.of(id));
+            require(persisted.rows().size()==1 && id.equals(persisted.rows().getFirst().getId()));
+            require(output.hasNonNull("header") && output.path("itemId").asText().equals(id.toString()));
+            output.put("id",id.toString());
+        }
+        require(id.toString().equals(output.path("id").asText()));
+        // 使用动态字段服务校验可见列；绝不接受浏览器回传的扩展值。
+        if (!(detail instanceof PageDesignService.Row) && !output.has("extensions")) {
+            PageRecords.Entry entry = new PageRecords.Entry();
+            entry.setId(id);
+            beans.getBean(PageDesignService.class).fill(resource,List.of(entry));
+            output.set("extensions",json.valueToTree(entry.getExtensions()));
+        }
+        for (String section : additional(module,access).keySet()) {
+            Object rows = switch (section) {
+                case "sizes" -> {
+                    // 组内尺码仍由原查询同时核对组与子行的范围。
+                    ProductSizeQueryDTO filter = new ProductSizeQueryDTO();
+                    filter.setGroupId(id);
+                    yield beans.getBean(ProductSizeService.class).queryList(filter);
+                }
+                case "addresses" -> addresses(id);
+                case "lines" -> beans.getBean(PartnerFactoryService.class).queryLines(id);
+                case "payTypes" -> beans.getBean(PartnerSupplierService.class).queryPayTypes(id);
+                case "attachments" -> beans.getBean(PartnerSupplierService.class).queryAttachments(id);
+                default -> throw new IllegalArgumentException("未注册的明细");
+            };
+            output.set(section,json.valueToTree(rows));
+        }
+        return output;
+    }
+
+    /** 按原供应商地址筛选读取可见地址，拒绝分页期间发生归属变化的结果。 */
+    private List<PartnerSupplierAddressVO> addresses(Long supplierId) {
+        PartnerSupplierAddressQueryDTO query = new PartnerSupplierAddressQueryDTO();
+        query.setSupplierId(supplierId);
+        query.setPageSize(200L);
+        List<PartnerSupplierAddressVO> result = new ArrayList<>();
+        for (long page=1; ; page++) {
+            query.setPageNum(page);
+            var batch = beans.getBean(PartnerSupplierAddressService.class).queryPage(query);
+            for (var row : batch.getList()) {
+                require(supplierId.equals(row.getSupplierId()));
+                result.add(row);
+            }
+            if (page >= batch.getPages()) {
+                check(result.size()==batch.getTotal() && result.stream().map(PartnerSupplierAddressVO::getId)
+                        .distinct().count()==result.size(),"供应商地址已变动，请重新选择");
+                return result;
+            }
+        }
+    }
+
+    /** 固定服务分派。分类沿用原业务树按身份隔离，供应链沿用原仓库和单据范围。 */
+    private Object read(PageModule module, Long id, Set<String> paths) {
+        if ("sample_document".equals(module.table)) {
+            // 样衣对工资、行金额、来源范围另有约束，必须使用严格投影。
+            SampleKind kind = SampleKind.valueOf(module.kind);
+            require(kind.resource.equals(module.name()));
+            return beans.getBean(SampleService.class).snapshot(kind,id);
+        }
+        if (module.supply() != null) return beans.getBean(SupplyService.class).webhookSnapshot(module.supply(), id, paths);
+        return switch (module) {
+            case partnerSupplierCategory, partnerFactoryCategory -> beans.getBean(PartnerCategoryService.class)
+                    .queryTree(module == PageModule.partnerSupplierCategory ? PartnerArchiveEnum.SUPPLIER : PartnerArchiveEnum.FACTORY)
+                    .stream().filter(row -> id.equals(row.getId())).findFirst().orElse(null);
+            case productionOrder, fabricPurchase, accessoryPurchase, fabricRequisition, accessoryRequisition -> {
+                require(OrderKind.current() == OrderKind.valueOf(module.kind));
+                yield beans.getBean(TradeOrderService.class).queryDetail(id);
+            }
+            case basicBankAccount -> beans.getBean(BasicBankAccountService.class).queryDetail(id);
+            case basicCompany -> beans.getBean(BasicCompanyService.class).queryDetail(id);
+            case basicCountry -> beans.getBean(BasicCountryService.class).queryDetail(id);
+            case basicCovenant -> beans.getBean(BasicCovenantService.class).queryDetail(id);
+            case basicCurrency -> beans.getBean(BasicCurrencyService.class).queryDetail(id);
+            case basicDeliveryAddress -> beans.getBean(BasicDeliveryAddressService.class).queryDetail(id);
+            case basicDeliveryCategory -> beans.getBean(BasicDeliveryCategoryService.class).queryDetail(id);
+            case basicDeliveryCompany -> beans.getBean(BasicDeliveryCompanyService.class).queryDetail(id);
+            case basicLocation -> beans.getBean(BasicLocationService.class).queryDetail(id);
+            case basicTransport -> beans.getBean(BasicTransportService.class).queryDetail(id);
+            case basicWarehouse -> beans.getBean(BasicWarehouseService.class).queryDetail(id);
+            case customer -> beans.getBean(CustomerArchiveService.class).queryDetail(id);
+            case materialCategory -> beans.getBean(MaterialCategoryService.class).queryDetail(id);
+            case materialControl -> beans.getBean(MaterialOverageControlService.class).queryDetail(id);
+            case materialConversion -> beans.getBean(MaterialConversionService.class).queryDetail(id);
+            case partnerFactory -> beans.getBean(PartnerFactoryService.class).queryDetail(id);
+            case partnerSupplier -> beans.getBean(PartnerSupplierService.class).queryDetail(id);
+            case partnerSupplierAddress -> beans.getBean(PartnerSupplierAddressService.class).queryDetail(id);
+            case processCategory -> beans.getBean(ProcessCategoryService.class).queryDetail(id);
+            case processGroup -> beans.getBean(ProcessGroupService.class).queryDetail(id);
+            case processOperation -> beans.getBean(ProcessOperationService.class).queryDetail(id);
+            case processOutsource -> beans.getBean(ProcessOutsourceService.class).queryDetail(id);
+            case processPart -> beans.getBean(ProcessPartService.class).queryDetail(id);
+            case productBrand -> beans.getBean(ProductBrandService.class).queryDetail(id);
+            case productCategory -> beans.getBean(ProductCategoryService.class).queryDetail(id);
+            case productColor -> beans.getBean(ProductColorService.class).queryDetail(id);
+            case productColorCategory -> beans.getBean(ProductColorCategoryService.class).queryDetail(id);
+            case productCraftCategory -> beans.getBean(ProductCraftCategoryService.class).queryDetail(id);
+            case productCraft -> beans.getBean(ProductCraftService.class).queryDetail(id);
+            case productItemRoute -> beans.getBean(ProductItemRouteService.class).queryDetail(id);
+            case productSize -> beans.getBean(ProductSizeService.class).queryDetail(id);
+            case productSizeGroup -> beans.getBean(ProductSizeGroupService.class).queryDetail(id);
+            case productSizePartCategory -> beans.getBean(ProductSizePartCategoryService.class).queryDetail(id);
+            case productSizePart -> beans.getBean(ProductSizePartService.class).queryDetail(id);
+            case productStandard -> beans.getBean(ProductStandardService.class).queryDetail(id);
+            case productStyle -> beans.getBean(ProductStyleService.class).queryDetail(id);
+            case productSuitPart -> beans.getBean(ProductSuitPartService.class).queryDetail(id);
+            default -> throw new IllegalArgumentException("未注册的 Webhook 来源");
+        };
+    }
+}

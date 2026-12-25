@@ -1,7 +1,21 @@
 package com.diluxue.diplus.boot.module.system.design;
 
 import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.domain.RequestUser;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.design.controller.admin.PageRecordController;
+import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
+import com.diluxue.diplus.boot.module.business.order.service.OrderKind;
+import com.diluxue.diplus.boot.module.business.sample.service.SampleKind;
+import com.diluxue.diplus.boot.module.business.sample.service.SampleService;
+import org.springframework.beans.factory.ObjectProvider;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
+import org.springframework.web.method.HandlerMethod;
+import org.springframework.web.servlet.HandlerMapping;
 import org.junit.jupiter.api.Test;
 import java.util.*;
 import java.net.InetAddress;
@@ -12,7 +26,7 @@ import static com.diluxue.diplus.boot.module.system.design.WebhookService.*;
 
 class WebhookPayloadTest {
     private final ObjectMapper json=new ObjectMapper();
-    private final WebhookPayload mapper=new WebhookPayload(json,null,null,null);
+    private final WebhookPayload mapper=new WebhookPayload(json,null,null,null,null);
     private final PageDesignService.Schema schema=new PageDesignService.Schema(1,List.of(),List.of(),null);
     private final Map<String,Source> fields=Map.of("id",new Source("id","主键","String"),
             "disabledFlag",new Source("disabledFlag","状态","Boolean"),"records",new Source("records","主记录","ARRAY"),
@@ -23,6 +37,14 @@ class WebhookPayloadTest {
                     new Node("明细","ARRAY","sizes",null,List.of(new Node("码","RAW","sizes.name",null,null))))));
     private final Object row=Map.of("id","999999999999999991","disabledFlag",false,
             "sizes",List.of(Map.of("id","10","name","M"),Map.of("id","20","name","L")));
+    /** 展开主记录和子行模板 -> 仅提取实际读取的数据路径，常量和请求标识不触发来源校验。 */
+    @Test void mappedPathsIgnoreUnusedConfiguration() {
+        assertEquals(Set.of("id", "disabledFlag", "sizes", "sizes.name"), mappedPaths(template));
+        assertEquals(Set.of("sourceId"), mappedPaths(List.of(new Node("obj", "OBJECT", null, null, List.of(
+                new Node("id", "RAW", "sourceId", null, null),
+                new Node("fixed", "CONST", "amount", "ok", null))))));
+    }
+
     @Test void nestedArrayAndSelection() throws Exception {
         mapper.validate(template,fields,"",0,new int[1]);
         var result=json.readTree(mapper.render(template,List.of(row),schema,new Selection("sizes",List.of("20")),"unique","manual"));
@@ -37,7 +59,7 @@ class WebhookPayloadTest {
     @Test void inheritedSpecAndUnitFields() {
         var access=mock(com.diluxue.diplus.base.common.permission.FieldAccess.class);
         when(access.canView(anyString(),anyString())).thenReturn(true);
-        var sources=new WebhookPayload(json,access,null,null).catalog("materialAccessory",schema);
+        var sources=new WebhookPayload(json,access,null,null,null).catalog("materialAccessory",schema);
         assertTrue(sources.containsKey("specs.name"));
         assertTrue(sources.keySet().stream().anyMatch(k->k.startsWith("units.")));
         assertFalse(sources.keySet().stream().anyMatch(k->k.contains("submitted")));
@@ -50,6 +72,148 @@ class WebhookPayloadTest {
         assertThrows(BusinessException.class,()->mapper.validate(template,limited,"",0,new int[1]));
         assertThrows(BusinessException.class,()->mapper.validate(List.of(new Node("n","RAW","sizes.name",null,null)),fields,"",0,new int[1]));
     }
+    /** 检查所有已登记详情的模型、明细与审计主键保护，避免新增模块静默沿用其他模型。 */
+    @Test void registeredDetailsUseTheirOwnSources() throws Exception {
+        var user=mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(user);
+        try {
+            var access=mock(FieldAccess.class);
+            when(access.canView(anyString(),anyString())).thenReturn(true);
+            var service=mock(SampleService.class);
+            when(service.authorized(any(),anyString())).thenReturn(true);
+            when(service.authorized(SampleKind.wage,"price")).thenReturn(false);
+            when(service.authorized(SampleKind.wage,"lineAmount")).thenReturn(false);
+            @SuppressWarnings("unchecked")
+            ObjectProvider<SampleService> provider=mock(ObjectProvider.class);
+            when(provider.getObject()).thenReturn(service);
+            var payload=new WebhookPayload(json,access,null,null,provider);
+            assertFalse(payload.catalog("sampleWage",schema).containsKey("lines.price"));
+            assertFalse(payload.catalog("sampleWage",schema).containsKey("lines.lineAmount"));
+            assertTrue(payload.catalog("sampleQuote",schema).containsKey("lines.price"));
+            assertTrue(payload.catalog("sampleQuote",schema).containsKey("lines.materialName"));
+            for (PageModule module:PageModule.values()) {
+                if (module.projection()) continue;
+                var catalog=payload.catalog(module.name(),schema);
+                assertTrue(catalog.size()>2,module.name());
+                assertFalse(catalog.containsKey("createBy"),module.name());
+                assertFalse(catalog.containsKey("fileKey"),module.name());
+                if (!module.original()) assertFalse(catalog.containsKey("specs.name"),module.name());
+                var sections=payload.selectable(catalog).stream().map(s->s.get("value")).toList();
+                // 对无演示行的分组也构造三条授权记录，验证首尾两项可独立选择。
+                for (String section : sections) {
+                    var key=switch(section) {
+                        case "factories" -> "factoryId";
+                        case "sizeValues" -> "sizeId";
+                        case "otherContacts" -> "slot";
+                        case "revision" -> "materialId";
+                        default -> "id";
+                    };
+                    var data=Map.of("id","51",section,List.of(Map.of(key,"71"),Map.of(key,"72"),Map.of(key,"73")));
+                    var options=payload.choices(section,data,catalog);
+                    var pick=new Selection(section,List.of(options.getFirst().get("id"),options.getLast().get("id")));
+                    var template=List.of(new Node("selected","ARRAY",section,null,
+                            List.of(new Node("code","RAW",section+"."+key,null,null))));
+                    payload.validate(template,catalog,"",0,new int[1]);
+                    var output=json.readTree(payload.render(template,List.of(data),schema,pick,"req","manual")).path("selected");
+                    assertEquals(2,output.size(),module.name()+"."+section);
+                    assertEquals("73",output.get(1).path("code").asText());
+                }
+                for (String name:DetailColumn.sections(module.name()).keySet()) {
+                    assertTrue(sections.contains(DetailColumn.group(name)),module+"."+name);
+                }
+            }
+            assertTrue(payload.catalog("partnerFactory",schema).containsKey("lines.factoryPremises"));
+            assertTrue(payload.catalog("partnerSupplier",schema).containsKey("payTypes.name"));
+            assertTrue(payload.catalog("partnerSupplier",schema).containsKey("addresses.name"));
+            assertTrue(payload.catalog("productSizeGroup",schema).containsKey("sizes.code"));
+            assertFalse(payload.catalog("partnerSupplier",schema).containsKey("attachments.fileKey"));
+            assertFalse(payload.catalog("productionOrder",schema).containsKey("expenses"));
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
+    /** 采购和生产明细不可借用另一个单据的字段授权。 */
+    @Test void orderAndContactColumnsUseTheirOwnGrants() {
+        var access=mock(FieldAccess.class);
+        when(access.canView(anyString(),anyString())).thenReturn(true);
+        when(access.canView("productionOrderLine","quantity")).thenReturn(false);
+        when(access.canView("partnerSupplier","otherContactPhone")).thenReturn(false);
+        var payload=new WebhookPayload(json,access,null,null,null);
+        assertFalse(payload.catalog("productionOrder",schema).containsKey("lines.quantity"));
+        assertTrue(payload.catalog("accessoryPurchase",schema).containsKey("lines.quantity"));
+        assertFalse(payload.catalog("productSizePartCategory",schema).containsKey("sizeGroupName"));
+        assertFalse(payload.catalog("supplyBom",schema).containsKey("revision"));
+        var contacts=payload.catalog("partnerSupplier",schema);
+        assertFalse(contacts.containsKey("otherContacts.phone"));
+        assertTrue(contacts.containsKey("otherContacts.name"));
+        assertFalse(contacts.containsKey("attachments.name"));
+    }
+
+    /** 只用授权的字段生成行摘要，禁止重名行键产生歧义。 */
+    @Test void choicesAndRenderingShareBusinessRowKeys() throws Exception {
+        var available=Map.of("factories",new Source("factories","加工厂","ARRAY"),
+                "factories.factoryId",new Source("factories.factoryId","厂","Long"),
+                "factories.factoryName",new Source("factories.factoryName","厂名","String"));
+        var first=Map.of("factoryId","9223372036854775806","factoryName","A","name","secret");
+        var source=Map.of("factories",List.of(first,Map.of("factoryId","20","factoryName","B")));
+        var choices=mapper.choices("factories",source,available);
+        assertFalse(choices.getFirst().get("label").contains("secret"));
+        assertEquals("9223372036854775806",choices.getFirst().get("id"));
+        var selected=new Selection("factories",List.of(choices.getLast().get("id")));
+        var mapping=List.of(new Node("rows","ARRAY","factories",null,
+                List.of(new Node("key","RAW","factories.factoryId",null,null))));
+        var output=json.readTree(mapper.render(mapping,List.of(source),schema,selected,"req","manual"));
+        assertEquals("20",output.at("/rows/0/key").asText());
+        assertEquals(1,output.path("rows").size());
+        assertThrows(BusinessException.class,()->mapper.choices("factories",Map.of("factories",List.of(first,first)),available));
+        assertThrows(BusinessException.class,()->mapper.choices("other",source,available));
+    }
+
+    @Test void snapshotSelectionRejectsChangedOrForeignLegacyLinesAndSupportsRepeatedMaterial() throws Exception {
+        for (String group:List.of("crafts","measurements","operations","revision")) {
+            var key=group.equals("revision")?"materialId":"id";
+            var columns=Map.of(group,new Source(group,"行","ARRAY"),group+"."+key,new Source(group+"."+key,"主键","Long"));
+            var line=Map.of("materialId","33","name","同款");
+            var input=Map.of("id","1",group,List.of(line,line));
+            var choices=mapper.choices(group,input,columns);
+            assertNotEquals(choices.getFirst().get("id"),choices.getLast().get("id"));
+            var selection=new Selection(group,List.of(choices.getLast().get("id")));
+            var template=List.of(new Node("rows","ARRAY",group,null,List.of(new Node("text","RAW",group+".name",null,null))));
+            assertEquals(1,json.readTree(mapper.render(template,List.of(input),schema,selection,"req","manual")).path("rows").size());
+            for (var changed : List.of(Map.of("id","1",group,List.of(line)), Map.of("id","2",group,List.of(line,line)))) {
+                assertThrows(BusinessException.class,()->mapper.render(template,List.of(changed),schema,selection,"req","manual"));
+            }
+        }
+    }
+
+    /** 仅匹配到的选行、发送入口允许绑定单据和面辅料权限变体。 */
+    @Test void matchedWebhookPathBindsOnlyItsOwnResource() throws Exception {
+        var request=new MockHttpServletRequest();
+        var previous=RequestContextHolder.getRequestAttributes();
+        RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
+        try {
+            var controller=mock(PageRecordController.class);
+            for (var method:PageRecordController.class.getDeclaredMethods()) {
+                var mapping=org.springframework.core.annotation.AnnotatedElementUtils.findMergedAnnotation(
+                        method,org.springframework.web.bind.annotation.RequestMapping.class);
+                if (mapping==null) continue;
+                boolean scoped=java.util.Arrays.stream(mapping.path()).anyMatch(path ->
+                        path.contains("/webhook-") || path.equals("/values"));
+                request.setAttribute(HandlerMapping.BEST_MATCHING_HANDLER_ATTRIBUTE,new HandlerMethod(controller,method));
+                for (var kind:OrderKind.values()) {
+                    request.setAttribute(HandlerMapping.URI_TEMPLATE_VARIABLES_ATTRIBUTE,Map.of("kind",kind.resource));
+                    assertEquals(scoped?kind:null,OrderKind.current());
+                }
+                request.setAttribute(HandlerMapping.URI_TEMPLATE_VARIABLES_ATTRIBUTE,Map.of("kind","materialAccessory"));
+                assertEquals(scoped,MaterialArchive.current().accessory());
+            }
+        } finally {
+            RequestContextHolder.setRequestAttributes(previous);
+        }
+    }
+
     @Test void headerSafetyAndPrivacy(){
         Map<String,String> previous=Map.of("Authorization","example");
         assertEquals(previous,mergeHeaders(List.of(new Header("Authorization","")),previous));

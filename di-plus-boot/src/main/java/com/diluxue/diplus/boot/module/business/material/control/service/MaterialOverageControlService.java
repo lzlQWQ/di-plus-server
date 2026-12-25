@@ -29,6 +29,13 @@ import java.util.List;
 public interface MaterialOverageControlService extends IService<MaterialOverageControlEntity> {
 
     /**
+     * 查询单条物料超数控制已保存记录，用于授权页面按钮。
+     * @param id 主记录标识
+     * @return 物料超数控制视图
+     */
+    MaterialOverageControlVO queryDetail(Long id);
+
+    /**
      * 分页查询「供应商」模式下的左侧供应商摘要列表。
      *
      * @param query 分页与供应商编码/名称筛选参数

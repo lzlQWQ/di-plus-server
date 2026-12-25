@@ -3,6 +3,8 @@ package com.diluxue.diplus.boot.module.business.order.service;
 import com.diluxue.diplus.boot.module.business.order.controller.admin.*;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
+import com.diluxue.diplus.boot.module.business.design.controller.admin.PageRecordController;
+import java.util.Map;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 import org.springframework.web.method.HandlerMethod;
@@ -38,6 +40,13 @@ public enum OrderKind {
         if (RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attrs
                 && attrs.getRequest().getAttribute(HandlerMapping.BEST_MATCHING_HANDLER_ATTRIBUTE) instanceof HandlerMethod handler) {
             Class<?> type = handler.getBeanType();
+            // 仅 Webhook 明细选择及发送入口按 Spring 已匹配的路径变量切换单据权限，忽略请求体和查询参数。
+            if (PageRecordController.class.isAssignableFrom(type) && PageRecordController.bindsResource(handler.getMethod())
+                    && attrs.getRequest().getAttribute(HandlerMapping.URI_TEMPLATE_VARIABLES_ATTRIBUTE) instanceof Map<?, ?> variables) {
+                for (OrderKind kind : values()) {
+                    if (kind.resource.equals(variables.get("kind"))) return kind;
+                }
+            }
             if (FabricPurchaseController.class.isAssignableFrom(type)) return FABRIC_PURCHASE;
             if (AccessoryPurchaseController.class.isAssignableFrom(type)) return ACCESSORY_PURCHASE;
             // 根据实际入口选择申购范围，客户端无法改写业务类别。

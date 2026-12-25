@@ -417,9 +417,72 @@ public class SupplyService {
         bindStorage(k,result.getRecords(),records);
         return Map.of("list",records,"total",result.getTotal());
     }
+    /** 读取授权记录 -> 沿用列表可见性与历史标签，不因未授权关联影响普通详情。 */
     public Map<String,Object> detail(SupplyKind k,Long id) {
-        // 明细和列表使用相同的可见性与历史标签规则。
-        var row=read(k,id,false);
+        return detail(k,read(k,id,false));
+    }
+
+    /** 核验原单范围 -> 以同一记录组装详情 -> 仅检查模板实际引用的字段是否被裁剪。 */
+    public Map<String,Object> webhookSnapshot(SupplyKind k, Long id, Set<String> paths) {
+        // 原值只作权限裁剪判断，不向外发模块暴露实体或未授权主键。
+        var row = read(k, id, false);
+        // 完成仓库和库位授权后再比对，防止把未填充的标签认成无权限。
+        var output = detail(k, row);
+        verifySnapshot(row, output, paths);
+        return output;
+    }
+
+    /** 按已验证路径检查来源 -> 原记录为空允许留空 -> 非空却不可见、用料缺行或缺列均拒发。 */
+    static void verifySnapshot(SupplyRecord row, Map<String,Object> output, Set<String> paths) {
+        for (String path : paths) {
+            if (path.equals("revision") || path.startsWith("revision.")) {
+                // 保存时 BOM 必须有用料，任一物料超出范围时 visibleRevision 会裁剪成空数组。
+                require(output.get("revision") instanceof List<?> rows && !rows.isEmpty());
+                if (path.startsWith("revision.")) {
+                    // revisionFields 对每一行按面、辅料各自的来源权限移除列。
+                    String key = path.substring("revision.".length());
+                    for (Object line : (List<?>) output.get("revision")) {
+                        require(line instanceof Map<?,?> fields && fields.containsKey(key));
+                    }
+                }
+                continue;
+            }
+            if (output.containsKey(path)) continue;
+            // 仅检查投影中会因关联、价格或仓库权限消失的键，不执行模板提供的属性表达式。
+            boolean hasSource = switch (path) {
+                case "sourceId" -> row.sourceId != null;
+                case "reservationId" -> row.reservationId != null;
+                case "subjectId" -> row.subjectId != null;
+                case "warehouseId" -> row.warehouseId != null;
+                case "binId" -> row.binId != null;
+                case "productionId" -> row.productionId != null;
+                case "demand" -> row.orderId != null;
+                case "processId" -> row.processId != null;
+                case "factoryId" -> row.factoryId != null;
+                case "lineId" -> row.lineId != null;
+                case "accountId" -> row.accountId != null;
+                case "styleId" -> row.styleId != null;
+                case "originalId" -> row.originalId != null;
+                case "materialId" -> row.materialId != null;
+                case "purchaseId" -> row.purchaseId != null;
+                case "unit" -> row.unit != null;
+                case "spec" -> row.spec != null;
+                case "color" -> row.color != null;
+                case "batch" -> row.batch != null;
+                case "price" -> row.price != null;
+                case "amount" -> row.amount != null;
+                case "currency" -> row.currencyId != null;
+                case "party" -> row.partyId != null || row.factoryId != null;
+                case "balance", "available" -> true;
+                default -> false;
+            };
+            require(!hasSource);
+        }
+    }
+
+    /** 按业务字段组装静态值 -> 补全已授权仓库与库位标签。 */
+    private Map<String,Object> detail(SupplyKind k, SupplyRecord row) {
+        // 列表、详情和外发均通过同一字段裁剪入口。
         var output=project(k,row,true);
         bindStorage(k,List.of(row),List.of(output));
         return output;

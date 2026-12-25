@@ -176,6 +176,8 @@ public class PageDesignService implements DictService.ReferenceGuard {
                 keys.addAll(MATERIAL_ANCHORS);
                 keys.removeAll(List.of("code","name","categoryId","purchaseUnitId","processUnitId"));
             }
+            case sampleQuote -> keys.addAll(List.of("customerId","laborCost","otherCost","profitRate","remark"));
+            case sampleOrder,sampleSchedule,sampleReview,sampleLoan,sampleProgress,sampleCapacity,sampleWage -> keys.add("remark");
             case productionOrder -> {
                 keys.addAll(ORDER_COMMON);
                 keys.addAll(List.of("orderType", "customerStyle", "exFactoryDate", "merchandiserId", "salesmanId",
@@ -205,6 +207,12 @@ public class PageDesignService implements DictService.ReferenceGuard {
         return switch (PageModule.valueOf(resource)) {
             case productItem -> Set.of("code", "name");
             case materialItem, materialAccessory -> Set.of("code", "name", "categoryId", "purchaseUnitId", "processUnitId");
+            case sampleQuote -> Set.of("number","date","styleId","lines");
+            case sampleOrder -> Set.of("number","date","styleId","customerId","dueDate","sampleType","lines");
+            case sampleSchedule,sampleProgress,sampleCapacity -> Set.of("number","date","sourceId","lines");
+            case sampleReview -> Set.of("number","date","sourceId","employeeId","result","lines");
+            case sampleLoan -> Set.of("number","date","sourceId","employeeId","dueDate","lines");
+            case sampleWage -> Set.of("number","date","employeeId","lines");
             case productionOrder, fabricPurchase, accessoryPurchase -> Set.of("partyId", "orderDate", "deliveryDate");
             case fabricRequisition, accessoryRequisition -> Set.of("requestType", "orderDate", "deliveryDate");
             default -> Set.of();
@@ -241,7 +249,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
 
     static boolean allowed(String resource, String op) {
         if (!PREFIX.containsKey(resource)) return false;
-        return granted(PREFIX.get(resource)+op);
+        return granted("webhook".equals(op) ? PageModule.valueOf(resource).webhookPermission() : PREFIX.get(resource)+op);
     }
 
     static boolean granted(String permission) {
@@ -291,7 +299,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
         var page = pages().get(resource);
         // 没有按钮管理权时不返回投递目标、绑定及历史，发布时由服务端保留。
         boolean hooks = rights.buttons() && PageModule.valueOf(resource).original();
-        boolean bindings=hooks && granted("system:webhook:bind") && granted("system:webhook:query");
+        boolean bindings=rights.buttons() && granted("system:webhook:bind") && granted("system:webhook:query");
         var visible = new Publication(page.revision(),page.fields(),hooks?page.actions():List.of(),
                 bindings?page.appearance():page.appearance().withFlows(Map.of()));
         return new Designer(visible, rights.fields() || rights.rows() ? dictionaries() : List.of(),
@@ -518,6 +526,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
 
     /** 主档事务内增量保存，缺键保留原值，空数组明确清空。 */
     public boolean save(String resource, Long record, Map<String,List<String>> patch, boolean create) {
+        if(create) BusinessWebhookAdvice.inserted(resource,record);
         // 新建即使没有扩展容器也必须检查，不可通过省略请求属性跳过必填。
         if (patch==null) patch=Map.of();
         if (!create && patch.isEmpty()) return false;
@@ -617,6 +626,13 @@ public class PageDesignService implements DictService.ReferenceGuard {
                     check(values.containsKey(f.code()),"第 "+(i+1)+" 行请填写「"+f.title(resource)+"」");
             }
             if (!values.isEmpty()) after.put(id,values);
+        }
+        // 删除整行也会清除其动态值，必须检查原行上每个已有值的权限。
+        for (var entry : before.entrySet()) {
+            if (seen.contains(entry.getKey())) continue;
+            for (String code : entry.getValue().keySet()) {
+                require(editable && visible(resource,columns.get(code)) && access.canEdit(resource,code));
+            }
         }
         if (after.equals(before)) return false;
         RequestUtil.verifyCurrentSession();

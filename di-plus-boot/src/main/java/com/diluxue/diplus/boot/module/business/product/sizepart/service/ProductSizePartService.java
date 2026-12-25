@@ -29,6 +29,13 @@ import java.util.List;
 public interface ProductSizePartService extends IService<ProductSizePartEntity> {
 
     /**
+     * 查询单条尺寸部位已保存记录，用于授权页面按钮。
+     * @param id 主记录标识
+     * @return 尺寸部位视图
+     */
+    ProductSizePartVO queryDetail(Long id);
+
+    /**
      * 汇总分页查询尺寸部位档案（未选定具体分类时使用）。
      *
      * @param query 分页与筛选参数

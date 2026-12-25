@@ -2,6 +2,8 @@ package com.diluxue.diplus.boot.module.business.material.item;
 
 import com.diluxue.diplus.boot.module.business.material.item.controller.admin.MaterialAccessoryController;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
+import com.diluxue.diplus.boot.module.business.design.controller.admin.PageRecordController;
+import java.util.Map;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 import org.springframework.web.method.HandlerMethod;
@@ -29,7 +31,12 @@ public enum MaterialArchive {
     public static MaterialArchive current() {
         if (RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attrs
                 && attrs.getRequest().getAttribute(HandlerMapping.BEST_MATCHING_HANDLER_ATTRIBUTE) instanceof HandlerMethod target
-                && MaterialAccessoryController.class.isAssignableFrom(target.getBeanType())) return ACCESSORY;
+                && (MaterialAccessoryController.class.isAssignableFrom(target.getBeanType())
+                    // 仅已匹配的 Webhook 路径可以按业务模块切换档案边界，禁止请求体覆盖。
+                    || PageRecordController.class.isAssignableFrom(target.getBeanType())
+                        && PageRecordController.bindsResource(target.getMethod())
+                        && attrs.getRequest().getAttribute(HandlerMapping.URI_TEMPLATE_VARIABLES_ATTRIBUTE) instanceof Map<?, ?> variables
+                        && ACCESSORY.resource.equals(variables.get("kind")))) return ACCESSORY;
         return FABRIC;
     }
 

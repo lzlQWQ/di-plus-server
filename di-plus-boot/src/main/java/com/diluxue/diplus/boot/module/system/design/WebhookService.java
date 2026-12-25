@@ -21,6 +21,9 @@ import static com.diluxue.diplus.boot.module.system.design.PageDesignService.*;
 public class WebhookService {
     private final com.diluxue.diplus.base.module.support.redis.RedisService redis;
     private record Snapshot(Long account,String accountGeneration,String actorGeneration,byte[] body){}
+    @org.springframework.beans.factory.annotation.Autowired
+    @org.springframework.context.annotation.Lazy
+    private WebhookSources business;
     private final WebhookDao dao;
     private final WebhookTransport transport;
     private final WebhookPayload payload;
@@ -59,7 +62,7 @@ public class WebhookService {
     static void permit(String op){require(granted("system:webhook:"+op));}
     private boolean view(String key){return access.canView("systemWebhook","ext_"+key);}
     private boolean write(String key,boolean add){return view(key) && access.canEdit("systemWebhook","ext_"+key+(add?"_new":""));}
-    private static void resource(String key){require(Set.of("productItem","materialItem","materialAccessory").contains(key) && allowed(key,"query"));}
+    private static void resource(String key){require(key!=null && allowed(key,"query"));}
     private WebhookDao.Config read(long id){
         var config=dao.get(id);
         check(config!=null,"配置不可用");
@@ -181,13 +184,18 @@ public class WebhookService {
             if(flow.equals(old.flows().get(entry.getKey())))continue;
             check(!entry.getKey().isBlank() && entry.getKey().length()<=100 && "WEBHOOK".equals(flow.kind())
                     && flow.hook()!=null && flow.hook().matches("[1-9][0-9]{0,18}") && flow.trigger()!=null &&
-                    !"delete".equals(flow.trigger()) && (Set.of("click","saved","save","enable","disable","copy").contains(flow.trigger())
+                    !"delete".equals(flow.trigger()) && (Set.of("click","saved","save","enable","disable","copy","create","manual","approve").contains(flow.trigger())
+                    || resource.startsWith("sample") && flow.trigger().equals("void")
+                    || resource.equals("sampleLoan") && flow.trigger().equals("return")
                     || resource.equals("productItem") && Set.of("skuEnable","skuDisable","approvePrice","revokePrice").contains(flow.trigger())
                     || notifications.supported(resource,flow.trigger())),
                     "不支持的按钮动作");
             String key=entry.getKey();
             String expected=switch(flow.trigger()){
                 case "enable" -> "启用";
+                case "void" -> "作废";
+                case "return" -> "归还";
+                case "approve" -> "审核";
                 case "disable" -> "停用";
                 case "updateCategory" -> "批量移动分类";
                 case "updateReferences" -> "同步款号";
@@ -203,17 +211,18 @@ public class WebhookService {
                 default -> key;
             };
             require(expected.equals(key));
-            if(flow.trigger().equals("manual"))require(Set.of("列表·独立发送","详情·独立发送","明细·sizes","明细·colors").contains(key));
+            if(flow.trigger().equals("manual"))require(Set.of("列表·独立发送","详情·独立发送").contains(key) || key.startsWith("明细·"));
             if(flow.trigger().equals("click"))require(Set.of("详情","详情·查看款色","详情·查看款码","详情·译名与配色").contains(key));
             if(flow.trigger().equals("saved"))require(key.startsWith("详情·") && !key.equals("详情·保存"));
-            if(flow.trigger().equals("save"))require(key.equals("详情·保存"));
+            if(flow.trigger().equals("save"))require(key.equals("详情·保存") ||
+                    key.equals("保存") && Set.of("materialControl","productSizePart").contains(resource));
             if(flow.trigger().equals("create"))require(key.equals("新建"));
             if(flow.trigger().equals("copy"))require(key.equals("复制新增"));
             var target=read(Long.parseLong(flow.hook()));
             if(entry.getKey().startsWith("明细·")){
                 String section=entry.getKey().substring(3);
-                require(resource.equals("productItem") && Set.of("sizes","colors").contains(section) && flow.trigger().equals("manual"));
-                check(containsArray(secret(target).mapping(),section),"请在正文中添加对应的款码或款色数组");
+                require(flow.trigger().equals("manual") && sections(resource).stream().anyMatch(s->section.equals(s.get("value"))));
+                check(containsArray(secret(target).mapping(),section),"请在正文中添加对应的明细数组");
             }
             check(!target.disabled() && resource.equals(target.resource()),"配置已停用或资源不匹配");
         }
@@ -254,6 +263,47 @@ public class WebhookService {
         }
     }
 
+    /** 核对已保存主键 -> 按资源分派 -> 在来源服务中复核实际映射的字段范围。 */
+    private Object loaded(String resource,long id,Set<String> paths) {
+        check(id>0,"请先保存记录");
+        Object value=switch(resource) {
+            case "productItem" -> products.queryDetail(id,null);
+            case "materialItem","materialAccessory" -> {
+                require(MaterialArchive.current().resource.equals(resource));
+                yield materials.queryDetail(id);
+            }
+            default -> business.load(resource,id,paths);
+        };
+        check(value!=null,"记录不可用，请刷新后重试");
+        return value;
+    }
+
+    /** 设计时仅返回有查看权且具有稳定行键的明细分组。 */
+    public List<Map<String,String>> sections(String resource) {
+        resource(resource);
+        permit("query"); permit("bind");
+        require(PageDesignRights.current(resource).buttons() && view("mapping"));
+        return payload.selectable(payload.catalog(resource,design.schema(resource)));
+    }
+
+    /** 不提供任意的明细查询入口，只在已发布的独立选行动作上复核权限与可用状态。 */
+    public List<Map<String,String>> rows(String resource,long id,String section) {
+        resource(resource);
+        permit("send");
+        require(allowed(resource,"webhook"));
+        var page=decode(layouts.current(resource));
+        var key="明细·"+section;
+        Flow flow=page.appearance().flows().get(key);
+        require(flow!=null && "manual".equals(flow.trigger()) && !page.appearance().buttons().contains(key));
+        var target=read(Long.parseLong(flow.hook()));
+        require(resource.equals(target.resource()) && !target.disabled());
+        var catalog=payload.catalog(resource,design.schema(resource));
+        var mapping=secret(target).mapping();
+        payload.validate(mapping,catalog,"",0,new int[1]);
+        require(containsArray(mapping,section));
+        return payload.choices(section,loaded(resource,id,WebhookPayload.mappedPaths(mapping)),catalog);
+    }
+
     /** 入口绑定到具体业务 Controller，防止客户端切换面辅料上下文或指定任意接收方。 */
     public String run(String resource,Run input){
         resource(resource);
@@ -288,13 +338,9 @@ public class WebhookService {
             check(schema.revision()==run.revision(),"页面版本不一致");
             payload.validate(secret.mapping(),payload.catalog(resource,schema),"",0,new int[1]);
             var rows=new ArrayList<Object>();
-            for(var id:unique){
-                if(resource.equals("productItem"))rows.add(products.queryDetail(id,null));
-                else {
-                    require(MaterialArchive.current().resource.equals(resource));
-                    rows.add(materials.queryDetail(id));
-                }
-            }
+            // 整批共享同一套经目录验证的来源路径，任一记录被权限裁剪即拒绝整批。
+            var paths=WebhookPayload.mappedPaths(secret.mapping());
+            for(var id:unique) rows.add(loaded(resource,id,paths));
             byte[] body=payload.render(secret.mapping(),rows,schema,run.selection(),requestId,action);
             RequestUtil.verifyCurrentSession();
             Long account=RequestUtil.getOpenAccount();

@@ -1886,4 +1886,23 @@ public class ProductSizePartServiceImpl extends ServiceImpl<ProductSizePartDao, 
         log.error("{} - {}, target: {}", BIZ_NAME, operation, keyValue, exception);
         return exception;
     }
+
+    /** 使用原查询列 -> 核对记录存在性 -> 套用尺寸部位原详情保护。 */
+    @Override
+    public ProductSizePartVO queryDetail(Long id) {
+        // 该档案全公司共享，关联字段按下方原服务规则复核。
+        ProductSizePartVO row = super.baseMapper.queryDetail(id);
+        if (row == null) {
+            throw businessError(UserErrorCode.DATA_NOT_EXIST, "尺寸部位记录不可用", "查询尺寸部位", String.valueOf(id));
+        }
+        // 与原矩阵共用分类、可见尺码及附件元数据校验。
+        List<ProductSizePartVO> rows = List.of(row);
+        userService.fillAuditNames(rows, ProductArchiveEnums.RESOURCE_SIZE_PART, false);
+        fillMeasureImageMetadata(rows);
+        if (row.getCategoryId() != null) {
+            ProductSizePartCategoryVO category = productSizePartCategoryService.queryDetail(row.getCategoryId());
+            fillSizeValues(rows, loadVisibleEnabledSizes(category.getSizeGroupId()));
+        }
+        return row;
+    }
 }

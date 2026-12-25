@@ -5,6 +5,9 @@ import com.diluxue.diplus.base.common.exception.BusinessException;
 import java.math.BigDecimal;
 import java.util.Locale;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
@@ -18,6 +21,34 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class SupplyServiceTest {
+    /** 同一模板核验空关联、可见关联和被裁剪的关联 -> 只拒绝被裁剪的已映射字段。 */
+    @Test
+    void snapshotRejectsRedactedSourcesButAllowsActualNullAndUnmappedFields() {
+        // 未填写的预留单允许以空值发送，收货来源必须可见。
+        var row = new SupplyRecord();
+        row.sourceId = 42L;
+        row.price = BigDecimal.ZERO;
+        // 价格为零仍是实际值，不可按空值放行。
+        var paths = Set.of("sourceId", "reservationId", "extensions.ext_batch");
+        assertDoesNotThrow(() -> SupplyService.verifySnapshot(row, Map.of("sourceId", "42"), paths));
+        assertThrows(BusinessException.class, () -> SupplyService.verifySnapshot(row, Map.of(), paths));
+        assertThrows(BusinessException.class, () -> SupplyService.verifySnapshot(row, Map.of(), Set.of("price")));
+        assertDoesNotThrow(() -> SupplyService.verifySnapshot(row, Map.of(), Set.of("remark")));
+    }
+
+    /** 选中 BOM -> 验证多物料授权不一致及全部被裁剪 -> 拒发任一缺失的已映射列。 */
+    @Test
+    void snapshotRejectsMissingRevisionAndPartialMaterialColumns() {
+        // 原 BOM 保有已落库的材料行。
+        var row = new SupplyRecord();
+        // 面辅料权限独立，第二行的规格不可见。
+        Map<String,Object> partial = Map.of("revision", List.of(
+                Map.of("materialId", "1", "specName", ""), Map.of("materialId", "2")));
+        assertDoesNotThrow(() -> SupplyService.verifySnapshot(row, partial, Set.of("revision", "revision.materialId")));
+        assertThrows(BusinessException.class, () -> SupplyService.verifySnapshot(row, partial, Set.of("revision.specName")));
+        assertThrows(BusinessException.class, () -> SupplyService.verifySnapshot(row, Map.of("revision", List.of()), Set.of("revision")));
+    }
+
     @Test
     void everyDocumentHasARegisteredNumberAndResolvableSources() {
         for (var k: SupplyKind.values()) {

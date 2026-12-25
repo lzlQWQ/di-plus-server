@@ -245,6 +245,7 @@ class PageDesignTest {
         when(access.canView(RESOURCE,KEY)).thenReturn(false);
         when(row.getRowExtensions()).thenReturn(Map.of());
         assertFalse(service.saveRows(RESOURCE,3L,"colors",rows,keys,keys,false));
+        assertThrows(BusinessException.class, () -> service.saveRows(RESOURCE,3L,"colors",List.of(),List.of(),List.of(),false));
         assertTrue(service.saveRows(RESOURCE,3L,"colors",rows,keys,List.of(23L),false));
     }
 
