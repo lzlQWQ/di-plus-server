@@ -68,8 +68,40 @@ public class TradeOrderServiceImpl implements TradeOrderService {
                 : refs.matchingItems(query.getItemKeyword().strip());
         var sourceScope = current() != PRODUCTION_ORDER && StringUtils.isNotBlank(query.getPo())
                 && refs.productionSourceKeys().contains("po") ? resolver.resolve(PRODUCTION_ORDER.scope) : null;
-        return scopes.query(query.toWrapper(itemIds, sourceScope).eq(TradeOrderEntity::getKind, current().name()),
-                current().scope, TradeOrderEntity::getDepartmentId);
+        // 先校验动态字段可见性、可筛选性与值类型，再与单头范围共同参与计数、分页和导出。
+        var wrapper = query.toWrapper(itemIds, sourceScope).eq(TradeOrderEntity::getKind, current().name());
+        if (StringUtils.isNotBlank(query.getExtensionFilter())) {
+            for (var filter : pageFields.filters(current().resource, query.getExtensionFilter())) {
+                applyExtensionFilter(wrapper, current().resource, filter);
+            }
+        }
+        return scopes.query(wrapper, current().scope, TradeOrderEntity::getDepartmentId);
+    }
+
+    /**
+     * 将单个已授权条件追加到单头查询。文本按字面包含，字典、规范化数值与日期走等值索引。
+     * 同字段多项取并集，不同字段取交集。只生成参数占位符，用户输入一律绑定传值。
+     * @param wrapper 当前类型的查询条件
+     * @param resource 控制器绑定的业务资源
+     * @param filter 已复核的非空条件
+     */
+    static void applyExtensionFilter(LambdaQueryWrapper<TradeOrderEntity> wrapper, String resource,
+            com.diluxue.diplus.boot.module.system.design.PageDesignService.Filter filter) {
+        // 子查询仅返回主键，多选命中多项时也不放大行数或分页总数。
+        String prefix = "trade_order.id IN (SELECT pv.record_id FROM support_page_value pv "
+                + "WHERE pv.resource_code={0} AND pv.field_code={1} AND ";
+        if (filter.partial()) {
+            wrapper.apply(prefix + "LOCATE({2},pv.stored_value)>0)", resource, filter.code(), filter.values().getFirst());
+            return;
+        }
+        // 前两个参数固定，字典可多选；每个选项独立绑定。
+        List<Object> parameters = new ArrayList<>(List.of(resource, filter.code()));
+        StringJoiner slots = new StringJoiner(",");
+        for (String value : filter.values()) {
+            slots.add("{" + parameters.size() + "}");
+            parameters.add(value);
+        }
+        wrapper.apply(prefix + "pv.stored_value IN (" + slots + "))", parameters.toArray());
     }
 
     @Override
@@ -120,6 +152,7 @@ public class TradeOrderServiceImpl implements TradeOrderService {
 
     private List<TradeOrderVO> views(List<TradeOrderEntity> rows, boolean includeLines, boolean detail) {
         var result = BeanUtil.copyList(rows, TradeOrderVO.class);
+        if (detail || !includeLines) pageFields.fill(current().resource, result);
         users.fillAuditNames(result, current().resource, detail);
         fillFinanceNames(result, detail);
         var referenceAccess = refs.accessFor(result);
@@ -439,7 +472,7 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         snapshots.create(row, input, current() == PRODUCTION_ORDER);
         save(row,null,list,List.of());
         var createdId = row.getId().toString();
-        if (input.getExtensions()!=null) pageFields.save(current().resource,Long.valueOf(createdId),input.getExtensions(),true);
+        pageFields.save(current().resource, Long.valueOf(createdId), input.getExtensions(), true);
         return createdId;
     }
 
@@ -450,6 +483,16 @@ public class TradeOrderServiceImpl implements TradeOrderService {
     public void update(TradeOrderUpdateDTO input) {
         var old = read(input.getId(),input.getVersion());
         check("DRAFT".equals(old.getStatus()),"仅未审核单据可修改");
+        // 纯扩展修改沿用单据锁与版本，避免触发历史明细重算或重新占用需求。
+        var submitted = RequestUtil.getSubmittedProperties(input);
+        if (input.getExtensions() != null && submitted != null
+                && Set.of("id", "version", "extensions").containsAll(submitted)) {
+            if (pageFields.save(current().resource, old.getId(), input.getExtensions(), false)) {
+                check(updateCurrent(old, "DRAFT") == 1, "单据已变更，请刷新");
+            }
+            RequestUtil.verifyCurrentSession();
+            return;
+        }
         var patch = fields.merge(BeanUtil.copy(old,TradeOrderUpdateDTO.class), input);
         var row = BeanUtil.copy(old,TradeOrderEntity.class);
         BeanUtil.copyProperties(patch,row);
@@ -493,6 +536,7 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         alignPictures(row, old, notes, sort);
         snapshots.update(row, old, input, current() == PRODUCTION_ORDER);
         save(row,old,list,existing);
+        if (input.getExtensions() != null) pageFields.save(current().resource, old.getId(), input.getExtensions(), false);
     }
 
     // 换档不能让受限的旧价格或规格静默转到另一档案。只允许改动有权重填的历史快照。
@@ -606,6 +650,7 @@ public class TradeOrderServiceImpl implements TradeOrderService {
     }
 
     private void save(TradeOrderEntity row, TradeOrderEntity old, List<OrderLineEntity> list, List<OrderLineEntity> existing) {
+        pageFields.validateRequired(current().resource, row, old);
         // 只有申购允许建议供应商留空，其他入口保留原始约束。
         check(current().requisition() || row.getPartyId() != null, "请补全往来单位");
         check(row.getOrderDate() != null && row.getDeliveryDate() != null, "请补全开单和交货日期");
