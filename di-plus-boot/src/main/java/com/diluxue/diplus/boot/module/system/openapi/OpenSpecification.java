@@ -126,6 +126,9 @@ public class OpenSpecification {
 
         /** 同一订单 DTO 复用于采购、申购和生产，示例只填对应类型的业务字段。 */
         private Object inputExample(JsonNode type) {
+            if(path.endsWith("/webhook-events")) {
+                return Map.of("button","列表·独立发送","revision",5,"ids",List.of("10001","10002"));
+            }
             if (path.matches("/openapi/order/[^/]+") && !verb.equals("DELETE") && deref(type).path("properties").has("lines")) {
                 Map<String,Object> body = new LinkedHashMap<>();
                 if (verb.equals("PUT")) {
@@ -355,6 +358,7 @@ public class OpenSpecification {
             } else {
                 JsonNode type = schema(result);
                 Object data = sample(deref(type).path("properties").path("data"),"data",0,true);
+                if(path.endsWith("/webhook-events"))data="ff3ab671-41af-4833-81c0-5a801c9c3332";
                 if (path.endsWith("/row-fields/import")) {
                     data = Map.of("10002", Map.of("ext_10003", List.of("A01")));
                 }

@@ -65,6 +65,18 @@ public class MaterialItemController {
         return ResponseDTO.ok(pageDesign.schema("materialItem"));
     }
 
+    @jakarta.annotation.Resource
+    private com.diluxue.diplus.boot.module.system.design.WebhookService hooks;
+
+    /** 已发布按钮 -> 批量读取当前资源的已保存详情 -> 按授权映射并排队。 */
+    @PostMapping("/webhook-events")
+    @SaCheckPermission(value = {"material:item:query","material:item:webhook","system:webhook:send"}, type = "admin")
+    @Operation(summary = "投递已发布按钮通知")
+    @RepeatSubmit
+    public ResponseDTO<String> sendEvents(@RequestBody com.diluxue.diplus.boot.module.system.design.WebhookService.Run input) {
+        return ResponseDTO.ok(hooks.run("materialItem",input));
+    }
+
     @PostMapping("/{id}/webhook")
     @SaCheckPermission(value = {"material:item:query","material:item:webhook"}, type = "admin")
     @Operation(summary = "发送档案独立通知")
@@ -215,7 +227,7 @@ public class MaterialItemController {
         // 服务层统一执行数据范围、关联和业务约束校验。
         service.updateStatus(input);
         // 事务成功后统一返回空成功结果。
-        pageDesign.notifySuccess("materialItem","updateStatus",java.util.List.of(input.getId()));
+        pageDesign.notifySuccess("materialItem","updateStatus",java.util.List.of(input.getId()),Boolean.TRUE.equals(input.getDisabledFlag())?"disable":"enable");
         return ResponseDTO.ok();
     }
 
