@@ -830,6 +830,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         RequestUtil.verifyCurrentSession();
         // 先锁定所有新增品牌，避免与停用检查交叉持锁。
         lockAddedBrands(input.getBrands());
+        pageDesign.validateRequired(ITEM, item, null);
         insertItem(item);
         pageDesign.save(ITEM,item.getId(),input.getExtensions(),true);
         log.info("款号档案 - 创建, itemId: {}", item.getId());
@@ -870,6 +871,14 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         Map<Long, ProductItemEntity> locked = lock(input.getId(), input.getVersion(), input.getOwnerSetId(), input.getParts());
         // 持久化原值用于版本判断与差异比较。
         ProductItemEntity old = locked.get(input.getId());
+        // 只对实际请求没有任何固定字段的普通编辑走短路径，历史恢复和混合提交仍校验档案关系。
+        var submitted = RequestUtil.getSubmittedProperties(input);
+        if (!restoring && input.getExtensions() != null && submitted != null
+                && Set.of("id", "version", "ownerSetId", "extensions").containsAll(submitted)) {
+            // 动态值逐项验权，真实变更才推进已锁定的款号版本，避免重写旧客户、尺码与款色。
+            if (pageDesign.save(ITEM, old.getId(), input.getExtensions(), false)) touch(old);
+            return;
+        }
         // 缺失或无权属性继续沿用库内原值。
         ProductItemUpdateDTO merged = fields.merge(BeanUtil.copy(old, ProductItemUpdateDTO.class), input);
         // 来自已校验的款号或本次合法创建输入。
@@ -898,11 +907,12 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         if (old.getSetFlag() && !item.getSetFlag()) {
             check(super.baseMapper.readParts(old.getId(), false, scope()).isEmpty(), "请先移除全部组成");
         }
+        pageDesign.validateRequired(ITEM, item, old);
         verifyReferences(old, item);
         RequestUtil.verifyCurrentSession();
         // 归集实际写入，全部相同时不递增主档版本。
         boolean changed = syncDetails(item, merged, locked, skus, groupChanged);
-        changed |= pageDesign.save(ITEM,old.getId(),input.getExtensions(),restoring);
+        changed |= pageDesign.save(ITEM,old.getId(),input.getExtensions(),false);
         saveChanges(old, item, changed);
     }
 

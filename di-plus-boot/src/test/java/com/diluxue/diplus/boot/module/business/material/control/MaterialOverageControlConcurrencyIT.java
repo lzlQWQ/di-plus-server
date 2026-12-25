@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.material.control;
 
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.baomidou.mybatisplus.annotation.DbType;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.config.GlobalConfig;
@@ -184,6 +185,7 @@ class MaterialOverageControlConcurrencyIT {
                 mock(MaterialCategoryDao.class), mock(DictDataDao.class),
                 mock(UserService.class), mock(DataChangeLogDao.class),
                 mock(AuditEventPublisher.class));
+        ReflectionTestUtils.setField(service, "pageFields", org.mockito.Mockito.mock(PageDesignService.class));
         ReflectionTestUtils.setField(service, "baseMapper", controlDao);
         ReflectionTestUtils.setField(service, "entityClass", MaterialOverageControlEntity.class);
     }

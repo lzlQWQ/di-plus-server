@@ -54,6 +54,9 @@ import java.util.stream.Collectors;
 @Service
 @RequiredArgsConstructor
 public class ProductSizeServiceImpl extends ServiceImpl<ProductSizeDao, ProductSizeEntity> implements ProductSizeService {
+    @jakarta.annotation.Resource
+    private com.diluxue.diplus.boot.module.system.design.PageDesignService pageFields;
+
     @Resource
     private UserService auditUsers;
 
@@ -372,6 +375,7 @@ public class ProductSizeServiceImpl extends ServiceImpl<ProductSizeDao, ProductS
             changeDeletion(previous, false, scope);
             // 恢复已递增版本，必须重新锁读最新值。
             applyChanges(super.baseMapper.lockTarget(previous.getId(), scope), patch);
+            if (input.getExtensions()!=null) pageFields.save("productSize",previous.getId(),input.getExtensions(),false);
             return previous.getId().toString();
         }
         // 等待唯一键及关系校验完成后，再复核当前操作者。
@@ -385,6 +389,7 @@ public class ProductSizeServiceImpl extends ServiceImpl<ProductSizeDao, ProductS
             // 不泄漏冲突行的内容及归属。
             throw failure(UserErrorCode.ALREADY_EXIST, "该组已占用此尺码编码", null);
         }
+        pageFields.save("productSize",row.getId(),input.getExtensions(),true);
         return row.getId().toString();
     }
 

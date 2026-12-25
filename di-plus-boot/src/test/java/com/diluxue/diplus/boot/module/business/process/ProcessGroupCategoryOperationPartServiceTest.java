@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.process;
 
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
@@ -205,6 +206,7 @@ class ProcessGroupCategoryOperationPartServiceTest {
         AuditEventPublisher publisher = mock(AuditEventPublisher.class);
         ProcessGroupServiceImpl service = new ProcessGroupServiceImpl(
                 fieldAccess, bizNoUtil, mock(UserService.class), mock(DataChangeLogDao.class), publisher);
+        ReflectionTestUtils.setField(service, "pageFields", org.mockito.Mockito.mock(PageDesignService.class));
         ReflectionTestUtils.setField(service, "baseMapper", groupDao);
         ReflectionTestUtils.setField(service, "entityClass", ProcessGroupEntity.class);
         ReflectionTestUtils.setField(service, "mapperClass", ProcessGroupDao.class);
@@ -295,6 +297,7 @@ class ProcessGroupCategoryOperationPartServiceTest {
                 fieldAccess, mock(BizNoUtil.class), mock(UserService.class),
                 mock(DepartmentDao.class), itemDao, mock(ProductCategoryDao.class),
                 scopeOps, mock(DataChangeLogDao.class), mock(AuditEventPublisher.class));
+        ReflectionTestUtils.setField(categoryService, "pageFields", org.mockito.Mockito.mock(PageDesignService.class));
         ReflectionTestUtils.setField(categoryService, "baseMapper", categoryDao);
         ReflectionTestUtils.setField(categoryService, "entityClass", ProcessCategoryEntity.class);
         ReflectionTestUtils.setField(categoryService, "mapperClass", ProcessCategoryDao.class);
@@ -413,6 +416,7 @@ class ProcessGroupCategoryOperationPartServiceTest {
                 fieldAccess, bizNoUtil, mock(UserService.class), mock(UserDao.class),
                 mock(ProcessCategoryService.class), catDao, grpDao, partDao, opPartDao,
                 mock(DataChangeLogDao.class), mock(AuditEventPublisher.class));
+        ReflectionTestUtils.setField(service, "pageFields", org.mockito.Mockito.mock(PageDesignService.class));
         ReflectionTestUtils.setField(service, "baseMapper", opDao);
         ReflectionTestUtils.setField(service, "entityClass", ProcessOperationEntity.class);
         ReflectionTestUtils.setField(service, "mapperClass", ProcessOperationDao.class);
@@ -582,6 +586,7 @@ class ProcessGroupCategoryOperationPartServiceTest {
                 fieldAccess, bizNoUtil, mock(UserService.class), opDao,
                 mock(DataChangeLogDao.class), mock(AuditEventPublisher.class),
                 mock(ProductItemRouteDao.class));
+        ReflectionTestUtils.setField(service, "pageFields", org.mockito.Mockito.mock(PageDesignService.class));
         ReflectionTestUtils.setField(service, "baseMapper", partDao);
         ReflectionTestUtils.setField(service, "entityClass", ProcessPartEntity.class);
         ReflectionTestUtils.setField(service, "mapperClass", ProcessPartDao.class);

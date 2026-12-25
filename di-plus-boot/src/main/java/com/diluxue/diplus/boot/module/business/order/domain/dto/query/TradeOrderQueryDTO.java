@@ -35,6 +35,11 @@ import org.apache.commons.lang3.StringUtils;
 @PageParam.Headers(resource = "fabricPurchase", value = {"orderNo", "requestType", "status", "orderDate", "deliveryDate", "externalNo", "onlineOrderNo", "purchaseSeason", "purchaseWave",
         "orderClass", "plannedOfflineDate", "sizeUnit", "periodName", "paymentStages", "exFactoryDate", "shipDate", "extendedDate", "cycleDays", "difficulty", "priority", "wave", "totalQty", "totalAmount", "localAmount", "createTime", "updateTime"})
 public class TradeOrderQueryDTO extends PageParam {
+    /** 动态筛选使用字段编码到字符串数组的 JSON 映射，实际授权和类型由设计服务校验。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Size(max = 6000)
+    private String extensionFilter;
+
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @Size(max = 120)
     private String keyword;

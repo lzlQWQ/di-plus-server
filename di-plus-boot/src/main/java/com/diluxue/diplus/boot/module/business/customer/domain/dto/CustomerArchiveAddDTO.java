@@ -33,6 +33,11 @@ import java.util.List;
 @Data
 @FieldResource(value = CustomerStatusEnum.RESOURCE_CUSTOMER, purpose = FieldResource.Purpose.CREATE)
 public class CustomerArchiveAddDTO {
+    /** 随本次创建在相同事务内按动态字段新增权逐项校验。 */
+    @com.diluxue.diplus.base.common.permission.FieldProperty(kind = com.diluxue.diplus.base.common.permission.FieldProperty.Kind.PLAIN)
+    @com.diluxue.diplus.base.module.support.audit.security.AuditField(policy = com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy.IGNORE)
+    private java.util.Map<String,java.util.List<String>> extensions;
+
 
     /** 客户编码（留空自动生成 CU 编号，手填时按原文去首尾空白保存）。 */
     @Schema(description = "客户编码（留空自动生成 CU 编号）")

@@ -96,6 +96,9 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class ProductCraftServiceImpl extends ServiceImpl<ProductCraftDao, ProductCraftEntity>
         implements ProductCraftService {
+    @jakarta.annotation.Resource
+    private com.diluxue.diplus.boot.module.system.design.PageDesignService pageFields;
+
 
     /** 日志归属业务名称常量。 */
     private static final String BIZ_NAME = "工艺说明";
@@ -258,7 +261,9 @@ public class ProductCraftServiceImpl extends ServiceImpl<ProductCraftDao, Produc
             throw businessError(UserErrorCode.ALREADY_EXIST, "工艺说明编码已存在", "新建工艺说明", finalCode);
         }
         log.info("{} - 新建工艺说明成功, craftId: {}", BIZ_NAME, entity.getId());
-        return entity.getId();
+        var createdId = entity.getId();
+        pageFields.save("productCraft",Long.valueOf(createdId),input.getExtensions(),true);
+        return createdId;
     }
 
     /**

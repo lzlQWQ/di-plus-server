@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.partner.factory;
 
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerBasicReferences;
 import cn.dev33.satoken.annotation.SaCheckPermission;
 import cn.dev33.satoken.annotation.SaMode;
@@ -339,6 +340,7 @@ class PartnerFactoryTest {
                 customerArchiveService,
                 processOutsourceDao,
                 org.mockito.Mockito.mock(com.diluxue.diplus.boot.module.system.user.service.UserService.class));
+        ReflectionTestUtils.setField(factoryService, "pageFields", org.mockito.Mockito.mock(PageDesignService.class));
         ReflectionTestUtils.setField(factoryService, "basicReferences", org.mockito.Mockito.mock(PartnerBasicReferences.class));
         ReflectionTestUtils.setField(factoryService, "baseMapper", partnerFactoryDao);
         ReflectionTestUtils.setField(factoryService, "entityClass", PartnerFactoryEntity.class);

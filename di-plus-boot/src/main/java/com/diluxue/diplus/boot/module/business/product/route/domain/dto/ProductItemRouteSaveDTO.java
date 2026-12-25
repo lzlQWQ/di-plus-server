@@ -21,6 +21,11 @@ import java.util.List;
  */
 @Data
 public class ProductItemRouteSaveDTO {
+    /** 随本次创建在相同事务内按动态字段新增权逐项校验。 */
+    @com.diluxue.diplus.base.common.permission.FieldProperty(kind = com.diluxue.diplus.base.common.permission.FieldProperty.Kind.PLAIN)
+    @com.diluxue.diplus.base.module.support.audit.security.AuditField(policy = com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy.IGNORE)
+    private java.util.Map<String,java.util.List<String>> extensions;
+
 
     /** 所属款号主键 ID。 */
     @Schema(description = "所属款号 ID")

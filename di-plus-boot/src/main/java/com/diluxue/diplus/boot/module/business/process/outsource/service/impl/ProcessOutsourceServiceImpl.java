@@ -92,6 +92,9 @@ import java.util.function.Consumer;
 @RequiredArgsConstructor
 public class ProcessOutsourceServiceImpl extends ServiceImpl<ProcessOutsourceDao, ProcessOutsourceEntity>
         implements ProcessOutsourceService {
+    @jakarta.annotation.Resource
+    private com.diluxue.diplus.boot.module.system.design.PageDesignService pageFields;
+
 
     /** 统一日志所属业务名称。 */
     private static final String BIZ_NAME = "外发工序档案";
@@ -309,7 +312,9 @@ public class ProcessOutsourceServiceImpl extends ServiceImpl<ProcessOutsourceDao
         }
         // 记录新建成功主键
         log.info("{} - 新建外发工序成功, outsourceId: {}", BIZ_NAME, entity.getId());
-        return entity.getId();
+        var createdId = entity.getId();
+        pageFields.save("processOutsource",Long.valueOf(createdId),input.getExtensions(),true);
+        return createdId;
     }
 
     /**

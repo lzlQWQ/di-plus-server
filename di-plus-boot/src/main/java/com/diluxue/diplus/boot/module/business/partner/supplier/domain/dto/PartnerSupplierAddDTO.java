@@ -34,6 +34,11 @@ import java.util.List;
 @Data
 @FieldResource(value = "partnerSupplier", purpose = FieldResource.Purpose.CREATE)
 public class PartnerSupplierAddDTO {
+    /** 随本次创建在相同事务内按动态字段新增权逐项校验。 */
+    @com.diluxue.diplus.base.common.permission.FieldProperty(kind = com.diluxue.diplus.base.common.permission.FieldProperty.Kind.PLAIN)
+    @com.diluxue.diplus.base.module.support.audit.security.AuditField(policy = com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy.IGNORE)
+    private java.util.Map<String,java.util.List<String>> extensions;
+
 
     /** 供应商编码，留空时由服务端调用平台自动发号（PS 前缀）。 */
     @Schema(description = "供应商编码（留空自动生成）")

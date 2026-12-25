@@ -22,6 +22,11 @@ import lombok.Data;
  */
 @Data
 public class PartnerCategoryAddDTO {
+    /** 随本次创建在相同事务内按动态字段新增权逐项校验。 */
+    @com.diluxue.diplus.base.common.permission.FieldProperty(kind = com.diluxue.diplus.base.common.permission.FieldProperty.Kind.PLAIN)
+    @com.diluxue.diplus.base.module.support.audit.security.AuditField(policy = com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy.IGNORE)
+    private java.util.Map<String,java.util.List<String>> extensions;
+
 
     /** 上级分类 ID，一级分类请留空。 */
     @Schema(description = "上级分类 ID，一级分类请留空")

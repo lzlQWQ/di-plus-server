@@ -106,6 +106,9 @@ import java.util.stream.Collectors;
 public class MaterialOverageControlServiceImpl
         extends ServiceImpl<MaterialOverageControlDao, MaterialOverageControlEntity>
         implements MaterialOverageControlService {
+    @jakarta.annotation.Resource
+    private com.diluxue.diplus.boot.module.system.design.PageDesignService pageFields;
+
 
     /** 日志所属业务名称。 */
     private static final String BIZ_NAME = "物料超数控制";
@@ -448,6 +451,8 @@ public class MaterialOverageControlServiceImpl
                         throw businessError(UserErrorCode.AUTHORIZATION_CONFLICT,
                                 "保存物料超数控制规则失败，请刷新后重试", "批量保存", String.valueOf(pending.rowNo()));
                     }
+                    var dynamicValues=input.getRows().get(pending.rowNo()-1).getExtensions();
+                    pageFields.save("materialControl",target.getId(),dynamicValues,true);
                     publishAuditEventAfterCommit(target.getId(), DataChangeLogActionEnum.INSERT,
                             "新增物料超数控制规则", buildCreateAuditChanges(target));
                 } else {
@@ -580,6 +585,7 @@ public class MaterialOverageControlServiceImpl
                     throw businessError(UserErrorCode.AUTHORIZATION_CONFLICT,
                             "导入第 " + bo.getRowNumber() + " 行写入失败，请重试", "导入保存", String.valueOf(bo.getRowNumber()));
                 }
+                pageFields.save("materialControl", entity.getId(), null, true);
                 publishAuditEventAfterCommit(entity.getId(), DataChangeLogActionEnum.INSERT,
                         "导入物料超数控制规则", buildCreateAuditChanges(entity));
             }

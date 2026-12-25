@@ -31,6 +31,11 @@ import java.util.List;
 @Data
 @FieldResource(value = ProcessEnums.RESOURCE_PROCESS_OUTSOURCE, purpose = FieldResource.Purpose.CREATE)
 public class ProcessOutsourceAddDTO {
+    /** 随本次创建在相同事务内按动态字段新增权逐项校验。 */
+    @com.diluxue.diplus.base.common.permission.FieldProperty(kind = com.diluxue.diplus.base.common.permission.FieldProperty.Kind.PLAIN)
+    @com.diluxue.diplus.base.module.support.audit.security.AuditField(policy = com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy.IGNORE)
+    private java.util.Map<String,java.util.List<String>> extensions;
+
 
     /**
      * 加工类型编码（必填：2 裁片加工、4 外发加工、6 面料加工）。

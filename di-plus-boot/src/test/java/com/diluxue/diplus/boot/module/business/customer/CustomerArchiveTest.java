@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.customer;
 
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyReferences;
 
 import com.diluxue.diplus.boot.module.business.basic.country.service.BasicCountryService;
@@ -243,6 +244,7 @@ class CustomerArchiveTest {
                 auditEventPublisher, warehouseDao, warehouseService,
                 mock(BasicCountryService.class), mock(BasicCurrencyService.class), mock(SupplyReferences.class)
         );
+        ReflectionTestUtils.setField(service, "pageFields", org.mockito.Mockito.mock(PageDesignService.class));
         ReflectionTestUtils.setField(service, "baseMapper", customerArchiveDao);
         ReflectionTestUtils.setField(service, "entityClass", CustomerArchiveEntity.class);
         ReflectionTestUtils.setField(service, "mapperClass", CustomerArchiveDao.class);

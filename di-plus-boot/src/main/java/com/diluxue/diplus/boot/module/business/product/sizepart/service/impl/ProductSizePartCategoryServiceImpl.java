@@ -91,6 +91,9 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class ProductSizePartCategoryServiceImpl extends ServiceImpl<ProductSizePartCategoryDao, ProductSizePartCategoryEntity>
         implements ProductSizePartCategoryService {
+    @jakarta.annotation.Resource
+    private com.diluxue.diplus.boot.module.system.design.PageDesignService pageFields;
+
 
     /** 日志归属业务名称常量。 */
     private static final String BIZ_NAME = "尺寸部位分类";
@@ -287,7 +290,9 @@ public class ProductSizePartCategoryServiceImpl extends ServiceImpl<ProductSizeP
             throw businessError(UserErrorCode.ALREADY_EXIST, "尺寸部位分类编码或同级名称已存在", "新建尺寸部位分类", finalCode);
         }
         log.info("{} - 新建尺寸部位分类成功, categoryId: {}", BIZ_NAME, entity.getId());
-        return entity.getId();
+        var createdId = entity.getId();
+        pageFields.save("productSizePartCategory",Long.valueOf(createdId),input.getExtensions(),true);
+        return createdId;
     }
 
     /**

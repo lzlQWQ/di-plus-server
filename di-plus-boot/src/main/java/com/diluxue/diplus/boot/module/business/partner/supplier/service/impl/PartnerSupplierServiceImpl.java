@@ -105,6 +105,9 @@ import java.util.function.Consumer;
 @RequiredArgsConstructor
 public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, PartnerSupplierEntity>
         implements PartnerSupplierService {
+    @jakarta.annotation.Resource
+    private com.diluxue.diplus.boot.module.system.design.PageDesignService pageFields;
+
 
     /** 企业税号组合查重槽位：银行账号一。 */
     private static final int BANK_ACCOUNT_SLOT_FIRST = 1;
@@ -316,7 +319,9 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         insertExtensionWithConflictHandling(extension);
 
         log.info("供应商档案 - 新建成功, supplierId: {}", archiveId);
-        return archiveId;
+        var createdId = archiveId;
+        pageFields.save("partnerSupplier",Long.valueOf(createdId),input.getExtensions(),true);
+        return createdId;
     }
 
     /**
@@ -3506,6 +3511,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
 
         List<Long> categoryIds = leafCategoryId == null ? List.of() : List.of(leafCategoryId);
         Long archiveId = partnerArchiveService.create(archive, categoryIds);
+        pageFields.save("partnerSupplier", archiveId, null, true);
         archive.setId(archiveId);
 
         PartnerSupplierEntity ext = new PartnerSupplierEntity();

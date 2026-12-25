@@ -19,7 +19,12 @@ import lombok.Data;
 /** 面料采购单，按字段授权输出。 */
 @Data
 @FieldResource(value = "fabricPurchase", purpose = FieldResource.Purpose.OUTPUT, name = "面料采购单")
-public class TradeOrderVO implements UserService.ApprovedRow {
+public class TradeOrderVO implements UserService.ApprovedRow, com.diluxue.diplus.boot.module.system.design.PageDesignService.Row {
+    /** 只返回当前用户有权读取的单头扩展值。 */
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private java.util.Map<String, List<String>> extensions;
 
     /** 仅申购单展示，区分订单需求、额外补料和独立申请。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)

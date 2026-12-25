@@ -52,6 +52,9 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @RequiredArgsConstructor
 public class BasicDeliveryCategoryServiceImpl extends ServiceImpl<BasicDeliveryCategoryDao, BasicDeliveryCategoryEntity> implements BasicDeliveryCategoryService {
+    @jakarta.annotation.Resource
+    private com.diluxue.diplus.boot.module.system.design.PageDesignService pageFields;
+
     @Resource
     private UserService auditUsers;
 
@@ -155,7 +158,9 @@ public class BasicDeliveryCategoryServiceImpl extends ServiceImpl<BasicDeliveryC
         } catch (DuplicateKeyException duplicate) {
             throw failure(UserErrorCode.PARAM_ERROR, "编码或名称已存在", null);
         }
-        return row.getId().toString();
+        var createdId = row.getId().toString();
+        pageFields.save("basicDeliveryCategory",Long.valueOf(createdId),input.getExtensions(),true);
+        return createdId;
     }
 
     /** 执行流程：锁定原行 -> 仅合并有权修改的提交属性 -> 验证依赖 -> 仅写差异。 */

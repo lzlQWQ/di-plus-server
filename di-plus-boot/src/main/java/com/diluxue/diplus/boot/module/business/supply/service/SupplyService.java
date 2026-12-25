@@ -47,6 +47,9 @@ import static com.diluxue.diplus.boot.module.business.supply.service.SupplyKind.
 @Service
 @RequiredArgsConstructor
 public class SupplyService {
+    @jakarta.annotation.Resource
+    private com.diluxue.diplus.boot.module.system.design.PageDesignService pageFields;
+
     private final SupplyDao dao;
     private final com.diluxue.diplus.boot.module.business.partner.supplieraddress.dao.PartnerSupplierAddressDao suppliers;
     private final FieldAccess fields;
@@ -65,7 +68,10 @@ public class SupplyService {
     private static final List<String> ACTIVE = List.of("DRAFT","APPROVED","POSTED");
     private static final String DRAFT = "DRAFT", APPROVED = "APPROVED", POSTED = "POSTED";
 
-    public record Command(Long id, Integer version, Map<String,String> values) {}
+    public record Command(Long id, Integer version, Map<String,String> values,
+                          @com.diluxue.diplus.base.module.support.audit.security.AuditField(
+                                  policy=com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy.IGNORE)
+                          Map<String,List<String>> extensions) {}
     public record Option(String value, String label) {}
     static void check(boolean valid, String message) {
         if (!valid) throw new BusinessException(UserErrorCode.PARAM_ERROR, message);
@@ -615,6 +621,11 @@ public class SupplyService {
             check(dao.balance(r.lotId).add(delta).signum()>=0,"过账后库存不足");
         }
         check(dao.event(IdWorker.getId(),r,action,delta,RequestUtil.getRequestUserId(),java.time.LocalDateTime.now())==1,"记账失败");
+        if (add) {
+            pageFields.save(k.resource,r.id,command.extensions(),true);
+        } else {
+            check(command.extensions()==null,"请通过动态字段入口维护已有记录");
+        }
         return txt(r.id);
     }
 

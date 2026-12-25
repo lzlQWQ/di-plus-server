@@ -36,6 +36,11 @@ import java.util.List;
 @Data
 @FieldResource(value = PartnerFactoryEnum.RESOURCE_FACTORY, purpose = FieldResource.Purpose.CREATE)
 public class PartnerFactoryAddDTO {
+    /** 随本次创建在相同事务内按动态字段新增权逐项校验。 */
+    @com.diluxue.diplus.base.common.permission.FieldProperty(kind = com.diluxue.diplus.base.common.permission.FieldProperty.Kind.PLAIN)
+    @com.diluxue.diplus.base.module.support.audit.security.AuditField(policy = com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy.IGNORE)
+    private java.util.Map<String,java.util.List<String>> extensions;
+
 
     /** 手工加工厂编码（留空自动生成 PF 编号；手工填写时同加工厂身份唯一）。 */
     @Schema(description = "编码（留空自动生成 PF 编号）")

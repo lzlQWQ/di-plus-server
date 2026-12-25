@@ -102,6 +102,9 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class ProcessOperationServiceImpl extends ServiceImpl<ProcessOperationDao, ProcessOperationEntity>
         implements ProcessOperationService {
+    @jakarta.annotation.Resource
+    private com.diluxue.diplus.boot.module.system.design.PageDesignService pageFields;
+
 
     /** 日志归属业务名称常量。 */
     private static final String BIZ_NAME = "工序档案";
@@ -307,7 +310,9 @@ public class ProcessOperationServiceImpl extends ServiceImpl<ProcessOperationDao
             syncOperationParts(entity.getId(), partIds);
         }
         log.info("{} - 新建工序成功, operationId: {}", BIZ_NAME, entity.getId());
-        return entity.getId();
+        var createdId = entity.getId();
+        pageFields.save("processOperation",Long.valueOf(createdId),input.getExtensions(),true);
+        return createdId;
     }
 
     /**
@@ -1347,6 +1352,7 @@ public class ProcessOperationServiceImpl extends ServiceImpl<ProcessOperationDao
                 entity.setDeleted(DeletedEnum.NOT_DELETED.getValue());
                 try {
                     super.save(entity);
+                    pageFields.save("processOperation", entity.getId(), null, true);
                 } catch (DuplicateKeyException duplicate) {
                     throw businessError(UserErrorCode.ALREADY_EXIST,
                             "第 " + bo.getRowNumber() + " 行工序编码已被并发占用：" + finalCode,

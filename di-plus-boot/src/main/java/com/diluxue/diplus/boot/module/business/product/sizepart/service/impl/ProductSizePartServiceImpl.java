@@ -111,6 +111,9 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class ProductSizePartServiceImpl extends ServiceImpl<ProductSizePartDao, ProductSizePartEntity>
         implements ProductSizePartService {
+    @jakarta.annotation.Resource
+    private com.diluxue.diplus.boot.module.system.design.PageDesignService pageFields;
+
 
     /** 日志归属业务名称常量。 */
     private static final String BIZ_NAME = "尺寸部位档案";
@@ -645,6 +648,8 @@ public class ProductSizePartServiceImpl extends ServiceImpl<ProductSizePartDao, 
             for (int i = 0; i < toInsertEntities.size(); i++) {
                 ProductSizePartEntity entity = toInsertEntities.get(i);
                 super.save(entity);
+                var dynamicValues=createRows.get(i).getExtensions();
+                pageFields.save("productSizePart",entity.getId(),dynamicValues,true);
                 List<ProductSizePartBatchRowDTO.SizeValueInput> vals = toInsertValues.get(i);
                 insertSizeValues(entity.getId(), vals);
                 publishAuditEventAfterCommit(DataChangeLogBusinessTypeEnum.PRODUCT_SIZE_PART_VALUE,
@@ -1112,6 +1117,7 @@ public class ProductSizePartServiceImpl extends ServiceImpl<ProductSizePartDao, 
                 entity.setDeleted(DeletedEnum.NOT_DELETED.getValue());
 
                 super.save(entity);
+                pageFields.save("productSizePart", entity.getId(), null, true);
                 publishAuditEventAfterCommit(DataChangeLogBusinessTypeEnum.PRODUCT_SIZE_PART_VALUE,
                         entity.getId(), DataChangeLogActionEnum.INSERT, "导入尺寸部位档案", List.of());
             }

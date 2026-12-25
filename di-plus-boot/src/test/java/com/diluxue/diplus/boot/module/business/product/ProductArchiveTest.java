@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.product;
 
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.config.GlobalConfig;
 import com.baomidou.mybatisplus.core.toolkit.GlobalConfigUtils;
@@ -408,6 +409,7 @@ class ProductArchiveTest {
         // 固定真实的登录部门为 4，范围仅允许部门 9。
         ProductStyleDao dao = mock(ProductStyleDao.class);
         ProductStyleServiceImpl service = new ProductStyleServiceImpl(FIELDS, scopes, resolver);
+        ReflectionTestUtils.setField(service, "pageFields", org.mockito.Mockito.mock(PageDesignService.class));
         ReflectionTestUtils.setField(service, "baseMapper", dao);
         when(resolver.resolve(any())).thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.DEPARTMENTS, 8L, List.of(9L)));
         // 客户端新增资料不含部门字段，不允许创建到他人部门。
@@ -434,6 +436,7 @@ class ProductArchiveTest {
         // 模拟同名历史风格，原备注不在本次提交范围内。
         ProductStyleDao dao = mock(ProductStyleDao.class);
         ProductStyleServiceImpl service = new ProductStyleServiceImpl(FIELDS, scopes, resolver);
+        ReflectionTestUtils.setField(service, "pageFields", org.mockito.Mockito.mock(PageDesignService.class));
         ReflectionTestUtils.setField(service, "baseMapper", dao);
         ProductStyleEntity archived = new ProductStyleEntity();
         archived.setId(84L);

@@ -20,6 +20,11 @@ import lombok.Data;
 @Data
 @FieldResource(value = ProductArchiveEnums.RESOURCE_SUIT_PART, purpose = FieldResource.Purpose.CREATE)
 public class ProductSuitPartAddDTO {
+    /** 随本次创建在相同事务内按动态字段新增权逐项校验。 */
+    @com.diluxue.diplus.base.common.permission.FieldProperty(kind = com.diluxue.diplus.base.common.permission.FieldProperty.Kind.PLAIN)
+    @com.diluxue.diplus.base.module.support.audit.security.AuditField(policy = com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy.IGNORE)
+    private java.util.Map<String,java.util.List<String>> extensions;
+
 
     /** 套装部位编码（留空自动发 SP 码，手填按原文去首尾空白保存）。 */
     @Schema(description = "套装部位编码（留空自动生成 SP 编号）")

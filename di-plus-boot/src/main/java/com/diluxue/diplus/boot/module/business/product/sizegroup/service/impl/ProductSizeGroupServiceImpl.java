@@ -49,6 +49,9 @@ import java.util.Objects;
 @Service
 @RequiredArgsConstructor
 public class ProductSizeGroupServiceImpl extends ServiceImpl<ProductSizeGroupDao, ProductSizeGroupEntity> implements ProductSizeGroupService {
+    @jakarta.annotation.Resource
+    private com.diluxue.diplus.boot.module.system.design.PageDesignService pageFields;
+
     @Resource
     private UserService auditUsers;
 
@@ -316,6 +319,7 @@ public class ProductSizeGroupServiceImpl extends ServiceImpl<ProductSizeGroupDao
             changeDeletion(previous, false, scope);
             // 恢复已递增版本，必须重新锁读最新值。
             applyChanges(super.baseMapper.lockTarget(previous.getId(), scope), patch);
+            if (input.getExtensions()!=null) pageFields.save("productSizeGroup",previous.getId(),input.getExtensions(),false);
             return previous.getId().toString();
         }
         // 等待唯一键及关系校验完成后，再复核当前操作者。
@@ -329,6 +333,7 @@ public class ProductSizeGroupServiceImpl extends ServiceImpl<ProductSizeGroupDao
             // 不泄漏冲突行的内容及归属。
             throw failure(UserErrorCode.ALREADY_EXIST, "档案编码已被占用", null);
         }
+        pageFields.save("productSizeGroup",row.getId(),input.getExtensions(),true);
         return row.getId().toString();
     }
 

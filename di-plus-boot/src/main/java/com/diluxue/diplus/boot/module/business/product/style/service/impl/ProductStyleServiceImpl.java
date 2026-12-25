@@ -46,6 +46,9 @@ import java.util.Objects;
 @Service
 @RequiredArgsConstructor
 public class ProductStyleServiceImpl extends ServiceImpl<ProductStyleDao, ProductStyleEntity> implements ProductStyleService {
+    @jakarta.annotation.Resource
+    private com.diluxue.diplus.boot.module.system.design.PageDesignService pageFields;
+
     @Resource
     private UserService auditUsers;
 
@@ -294,7 +297,9 @@ public class ProductStyleServiceImpl extends ServiceImpl<ProductStyleDao, Produc
             changeDeletion(previous, false, scope);
             // 恢复已递增版本，必须重新锁读最新值。
             applyChanges(super.baseMapper.lockTarget(previous.getId(), scope), patch);
-            return previous.getId().toString();
+            var createdId = previous.getId().toString();
+            if (input.getExtensions()!=null) pageFields.save("productStyle",Long.valueOf(createdId),input.getExtensions(),false);
+            return createdId;
         }
         // 等待唯一键及关系校验完成后，再复核当前操作者。
         RequestUtil.verifyCurrentSession();
@@ -307,7 +312,9 @@ public class ProductStyleServiceImpl extends ServiceImpl<ProductStyleDao, Produc
             // 不泄漏冲突行的内容及归属。
             throw failure(UserErrorCode.ALREADY_EXIST, "风格名称已存在", null);
         }
-        return row.getId().toString();
+        var createdId = row.getId().toString();
+        pageFields.save("productStyle",Long.valueOf(createdId),input.getExtensions(),true);
+        return createdId;
     }
 
     /**

@@ -74,6 +74,9 @@ import org.springframework.transaction.annotation.Transactional;
 @Slf4j
 @RequiredArgsConstructor
 public class BasicLocationServiceImpl extends ServiceImpl<BasicLocationDao, BasicLocationEntity> implements BasicLocationService {
+    @jakarta.annotation.Resource
+    private com.diluxue.diplus.boot.module.system.design.PageDesignService pageFields;
+
 
     /** 当前档案的字段目录。 */
     private static final String RESOURCE = "basicLocation";
@@ -176,7 +179,10 @@ public class BasicLocationServiceImpl extends ServiceImpl<BasicLocationDao, Basi
     @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.BASIC_LOCATION_VALUE,
             action = DataChangeLogActionEnum.INSERT, targetDataId = "#result", operation = "导入新增库位")
     public Long insertPrepared(BasicLocationEntity row) {
-        return insert(row);
+        // Excel 走独立插入路径，不能省略模块必填校验。
+        Long id = insert(row);
+        pageFields.save("basicLocation", id, null, true);
+        return id;
     }
 
     /** 更新时以原版本和原授权归属限定写入，只有实际差异触发修改。 */
@@ -459,7 +465,9 @@ public class BasicLocationServiceImpl extends ServiceImpl<BasicLocationDao, Basi
         row.setName(input.getName().strip());
         Long id = insert(row);
         links(id, customerIds, accessoryIds);
-        return id;
+        var createdId = id;
+        pageFields.save("basicLocation",Long.valueOf(createdId),input.getExtensions(),true);
+        return createdId;
     }
 
     /** 局部编辑先按原始提交判断是否锁根，未提交的两组关系不参与覆盖。 */

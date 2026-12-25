@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.system.openapi;
 
+import com.diluxue.diplus.boot.module.business.design.controller.admin.PageRecordController;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
 import org.springframework.beans.factory.SmartInitializingSingleton;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
@@ -50,7 +52,12 @@ public class OpenRoutes implements SmartInitializingSingleton {
                     if (!original.startsWith("/admin/")) continue;
                     String path = "/openapi/" + original.substring("/admin/".length());
                     int before = all.size();
-                    if (method.getBeanType() == SupplyController.class) {
+                    if (method.getBeanType() == PageRecordController.class) {
+                        for (var module : PageModule.values()) {
+                            Route r=describe(method,verb.name(),path,module.name(),"");
+                            if (r!=null) all.put(r.key(),new Binding(r,method));
+                        }
+                    } else if (method.getBeanType() == SupplyController.class) {
                         for (var kind : SupplyKind.values()) {
                             for (String action : path.contains("{transition}") ?
                                     List.of("approve","void","disable","enable","reverse","post") : List.of("")) {
@@ -98,6 +105,24 @@ public class OpenRoutes implements SmartInitializingSingleton {
         if (!type.getPackageName().startsWith("com.diluxue.diplus.boot.module.business.") ||
                 !path.startsWith("/openapi/") || !List.of("GET","PUT","POST","DELETE","PATCH").contains(verb)) return null;
         String key = verb + " " + path;
+        if (type == PageRecordController.class) {
+            var m=Stream.of(PageModule.values()).filter(v -> v.name().equals(kind)).findFirst().orElse(null);
+            if (m==null || m.projection() && !"GET".equals(verb)) return null;
+            var permissions=new ArrayList<String>();
+            permissions.add(m.queryPermission());
+            if (m.projection()) permissions.add(PageModule.valueOf(m.source).queryPermission());
+            if (!"GET".equals(verb)) {
+                permissions.add(m.updatePermission());
+                if (m.supply()!=null && m.supply().requiresTransfer()) permissions.add(m.prefix+"transfer");
+            }
+            if (path.endsWith("/export")) {
+                permissions.add(m.prefix+"export");
+                if (m.projection()) permissions.add(PageModule.valueOf(m.source).prefix+"export");
+            }
+            if (path.endsWith("/import")) permissions.add(m.prefix+"import");
+            return new Route(key.replace("{kind}",kind),m.group(),method.getMethodAnnotation(Operation.class).summary(),
+                    List.copyOf(permissions),false);
+        }
         if (type == SupplyController.class) {
             SupplyKind k = Stream.of(SupplyKind.values()).filter(v -> v.name().equals(kind)).findFirst().orElse(null);
             if (k == null) return null;
@@ -159,6 +184,11 @@ public class OpenRoutes implements SmartInitializingSingleton {
     private String category(String key) {
         String[] path = key.split("/");
         return switch (path[2]) {
+            case "pageFields" -> {
+                var module=PageModule.valueOf(path[3]);
+                String area=module.prefix.split(":")[0];
+                yield category("GET /openapi/"+area+"/"+module.kind);
+            }
             case "basic" -> "基础档案";
             case "product" -> "款号管理";
             case "material" -> "物料管理";

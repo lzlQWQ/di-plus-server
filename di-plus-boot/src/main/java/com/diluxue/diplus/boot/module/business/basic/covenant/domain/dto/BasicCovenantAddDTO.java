@@ -16,6 +16,11 @@ import lombok.Data;
 @Data
 @FieldResource(value = "basicCovenantCreate", purpose = FieldResource.Purpose.CREATE)
 public class BasicCovenantAddDTO {
+    /** 随本次创建在相同事务内按动态字段新增权逐项校验。 */
+    @com.diluxue.diplus.base.common.permission.FieldProperty(kind = com.diluxue.diplus.base.common.permission.FieldProperty.Kind.PLAIN)
+    @com.diluxue.diplus.base.module.support.audit.security.AuditField(policy = com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy.IGNORE)
+    private java.util.Map<String,java.util.List<String>> extensions;
+
 
     /** 条款名称。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)

@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.material.control;
 
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
@@ -152,6 +153,7 @@ class MaterialOverageControlServiceTest {
         service = new MaterialOverageControlServiceImpl(
                 fieldAccess, dataScopeResolver, partnerArchiveDao, materialItemDao,
                 materialCategoryDao, dictDataDao, userService, dataChangeLogDao, auditEventPublisher);
+        ReflectionTestUtils.setField(service, "pageFields", org.mockito.Mockito.mock(PageDesignService.class));
         ReflectionTestUtils.setField(service, "baseMapper", controlDao);
         ReflectionTestUtils.setField(service, "entityClass", MaterialOverageControlEntity.class);
 

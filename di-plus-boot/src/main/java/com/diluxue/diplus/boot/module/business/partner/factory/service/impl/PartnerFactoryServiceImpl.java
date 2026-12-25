@@ -106,6 +106,9 @@ import java.util.function.Consumer;
 @RequiredArgsConstructor
 public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, PartnerFactoryEntity>
         implements PartnerFactoryService {
+    @jakarta.annotation.Resource
+    private com.diluxue.diplus.boot.module.system.design.PageDesignService pageFields;
+
 
     /** 单条条件更新或删除语句期望受影响的行数。 */
     private static final int EXPECTED_AFFECTED_ROWS = 1;
@@ -427,7 +430,9 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         // 按首次选择顺序从 1 连续写入加工厂加工类型关系
         insertFactoryTypes(factoryId, validTypeIds);
         log.info("加工厂档案 - 新增加工厂成功, factoryId: {}", factoryId);
-        return factoryId;
+        var createdId = factoryId;
+        pageFields.save("partnerFactory",Long.valueOf(createdId),input.getExtensions(),true);
+        return createdId;
     }
 
     /**
@@ -2227,6 +2232,7 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         archive.setMobileRoleIds(List.of());
 
         Long factoryId = partnerArchiveService.create(archive, null);
+        pageFields.save("partnerFactory", factoryId, null, true);
 
         PartnerFactoryEntity extension = new PartnerFactoryEntity();
         extension.setId(factoryId);

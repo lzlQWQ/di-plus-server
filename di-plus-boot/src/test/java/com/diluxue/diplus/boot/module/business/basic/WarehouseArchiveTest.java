@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.basic;
 
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import cn.dev33.satoken.stp.StpLogic;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
@@ -168,6 +169,7 @@ class WarehouseArchiveTest {
         ObjectProvider<BasicLocationService> self = mock(ObjectProvider.class);
         when(self.getObject()).thenReturn(proxy);
         var service = new BasicLocationServiceImpl(self, access, scopes, null, null, null, null, null, owners, null, null);
+        ReflectionTestUtils.setField(service, "pageFields", org.mockito.Mockito.mock(PageDesignService.class));
         ReflectionTestUtils.setField(service, "baseMapper", rows);
         return service;
     }
@@ -241,6 +243,7 @@ class WarehouseArchiveTest {
                 null, null, null, locations, roles, null);
         ReflectionTestUtils.setField(service, "entityClass", BasicWarehouseEntity.class);
         ReflectionTestUtils.setField(service, "mapperClass", BasicWarehouseDao.class);
+        ReflectionTestUtils.setField(service, "pageFields", org.mockito.Mockito.mock(PageDesignService.class));
         ReflectionTestUtils.setField(service, "baseMapper", warehouses);
         return service;
     }
