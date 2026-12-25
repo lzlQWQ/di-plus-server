@@ -45,6 +45,9 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @RequiredArgsConstructor
 public class MaterialCategoryServiceImpl extends ServiceImpl<MaterialCategoryDao, MaterialCategoryEntity> implements MaterialCategoryService {
+    @jakarta.annotation.Resource
+    private com.diluxue.diplus.boot.module.system.design.PageDesignService pageFields;
+
     @Resource
     private UserService auditUsers;
 
@@ -165,7 +168,9 @@ public class MaterialCategoryServiceImpl extends ServiceImpl<MaterialCategoryDao
     @Override
     @Transactional(rollbackFor = Exception.class)
     public String create(MaterialCategoryAddDTO input) {
-        return insertArchive(input);
+        var createdId = insertArchive(input);
+        if (input.getExtensions()!=null) pageFields.save("materialCategory",Long.valueOf(createdId),input.getExtensions(),true);
+        return createdId;
     }
 
     /** 执行流程：复用单笔建档的锁、归属和审计写入。 */
