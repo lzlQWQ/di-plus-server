@@ -71,6 +71,6 @@ if(require.main===module) {
     const result=await response.json();
     assert(response.ok && result.code===0,'请核对会话和接口文档查看权限');
     return result.data;
-  },process.argv.includes('--write')?join(__dirname,'../docs/02-业务领域/开放接口'):undefined)
+  },process.argv.includes('--write')?join(__dirname,'../docs/03-开放平台/开放接口'):undefined)
     .catch(error=>{ console.error(error.message); process.exitCode=1; });
 }

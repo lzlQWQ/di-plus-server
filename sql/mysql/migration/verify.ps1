@@ -1,5 +1,11 @@
 # 只连接本次新建的 MySQL 容器。迁移文件复制到 target，测试不会修改仓库中的脚本。
 $ErrorActionPreference = 'Stop'
+# 旧迁移工程已从主线移除，缺失依赖时不创建临时目录或容器。
+foreach ($required in 'pom.xml', 'src') {
+    if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot $required))) {
+        throw '此脚本只适用于保留独立迁移工程的历史分支。当前分支请按 sql/mysql/README.md 在隔离库核对升级。'
+    }
+}
 $source = (Get-Item -LiteralPath "$PSScriptRoot/..").FullName
 $work = Join-Path $PSScriptRoot ('target/verify-' + [guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path "$work/migration/versions" -Force
@@ -13,11 +19,6 @@ $base += "`nALTER TABLE dict_data DROP INDEX uk_dict_active_value;`n"
 $versions = @(Get-ChildItem -LiteralPath "$PSScriptRoot/versions" -File | Where-Object { $_.Name -match '^V[0-9]' })
 $versions | Where-Object { $_.Name.Substring(1, 11) -le '20261223.07' } | Copy-Item -Destination "$work/migration/versions"
 if (($base -split 'CREATE TABLE ').Count -ne 38) { throw '底座脚本已变化，请核对测试基线' }
-foreach ($name in '261222_款号管理.sql','261222_款号管理_字典.sql','261222_款号管理_菜单.sql') {
-    $a = [IO.File]::ReadAllText("$source/$name").Replace("`r`n", "`n")
-    $b = [IO.File]::ReadAllText("$source/../../docs/02-业务领域/产品领域/$name").Replace("`r`n", "`n")
-    if ($a -cne $b) { throw "产品分册脚本不一致 $name" }
-}
 function Invoke-FixtureSql([string]$sql) {
     $lines = $sql | docker exec -i $container sh -c 'MYSQL_PWD=$MYSQL_ROOT_PASSWORD mysql --default-character-set=utf8mb4 -uroot -BN'
     if ($LASTEXITCODE) { throw '隔离库 SQL 执行失败' }
