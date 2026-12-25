@@ -11,6 +11,26 @@
         UPDATE support_page_design SET revision=revision+1, layout_text=#{layout},update_by=#{user}
         WHERE resource_code=#{resource} AND revision=#{revision}
     </update>
+    <select id="usedFields" resultType="string">
+        SELECT DISTINCT field_code FROM support_page_value WHERE resource_code=#{resource}
+    </select>
+    <!-- 发布事务已锁住资源版本行，当前读包含等待期间提交的主表和明细值。 -->
+    <select id="firstUsed" resultType="string">
+        SELECT field_code FROM support_page_value WHERE resource_code=#{resource} AND field_code IN
+        <foreach collection="codes" item="key" open="(" separator="," close=")">#{key}</foreach>
+        LIMIT 1 FOR SHARE
+    </select>
+    <sql id="retireFields">
+        SET deleted=1, update_by=#{user}, update_time=CURRENT_TIMESTAMP
+        WHERE deleted=0 AND resource_code=#{resource} AND field_code IN
+        <foreach collection="codes" item="key" open="(" separator="," close=")">#{key}</foreach>
+    </sql>
+    <update id="retireRoleFields">
+        UPDATE role_field_permission <include refid="retireFields"/>
+    </update>
+    <update id="retireDirectFields">
+        UPDATE user_direct_permission <include refid="retireFields"/>
+    </update>
     <select id="dictionaries" resultType="com.diluxue.diplus.boot.module.system.design.PageDesignDao$Choice">
         SELECT CAST(id AS CHAR),dict_name,dict_code FROM dict WHERE deleted=0 AND disabled_flag=0 ORDER BY dict_name,id
     </select>

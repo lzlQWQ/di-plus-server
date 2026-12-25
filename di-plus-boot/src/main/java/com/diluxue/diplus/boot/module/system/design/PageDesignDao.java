@@ -18,6 +18,10 @@ public interface PageDesignDao {
     Page current(@Param("resource") String resource);
     int publish(@Param("resource") String resource, @Param("revision") int revision,
                 @Param("layout") String layout, @Param("user") Long user);
+    List<String> usedFields(@Param("resource") String resource);
+    String firstUsed(@Param("resource") String resource, @Param("codes") Collection<String> codes);
+    void retireRoleFields(@Param("resource") String resource, @Param("codes") Collection<String> codes, @Param("user") Long user);
+    void retireDirectFields(@Param("resource") String resource, @Param("codes") Collection<String> codes, @Param("user") Long user);
     List<Choice> dictionaries();
     List<Choice> choices(@Param("code") String code, @Param("lock") boolean lock);
     List<Cell> cells(@Param("resource") String resource, @Param("ids") Collection<Long> ids,

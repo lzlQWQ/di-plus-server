@@ -45,12 +45,19 @@ public class PageDesignService implements DictService.ReferenceGuard {
     }
     public record Action(String trigger, String label, String target) {}
     public record Layout(List<Field> fields, List<Action> actions, Appearance appearance) {}
-    public record Publication(int revision, List<Field> fields, List<Action> actions, Appearance appearance) {}
+    public record Publication(int revision, List<Field> fields, List<Action> actions, Appearance appearance, Set<String> removed) {
+        public Publication(int revision, List<Field> fields, List<Action> actions, Appearance appearance) {
+            this(revision, fields, actions, appearance, Set.of());
+        }
+        public Publication {
+            if (removed == null) removed = Set.of();
+        }
+    }
     public record Visible(Field field, boolean create, boolean edit, List<Choice> options) {}
     public record Schema(int revision, List<Visible> fields, List<String> buttons, Appearance appearance) {}
     public record Candidate(String value, String label) {}
     public record Designer(Publication page, List<Choice> dictionaries, Set<String> targets,
-                           List<Map<String,Object>> events, List<Candidate> requiredCandidates) {}
+                           List<Map<String,Object>> events, List<Candidate> requiredCandidates, List<String> usedFields) {}
     public record Filter(String code, List<String> values, boolean partial, List<Filter> sameRow) {
         public Filter(String code, List<String> values, boolean partial) {
             this(code, values, partial, List.of());
@@ -89,6 +96,11 @@ public class PageDesignService implements DictService.ReferenceGuard {
             // 旧版布局无附加规则，不影响原先的业务必填约束。
             if (requiredFields == null) requiredFields = List.of();
             if (clientOnlyFields == null) clientOnlyFields = List.of();
+        }
+        Appearance without(Set<String> removed) {
+            return new Appearance(order.stream().filter(k -> !removed.contains(k)).toList(),
+                    hidden.stream().filter(k -> !removed.contains(k)).toList(),
+                    formHidden.stream().filter(k -> !removed.contains(k)).toList(), buttons, requiredFields, clientOnlyFields);
         }
         static Appearance safe(Appearance input) {
             if (input==null) return new Appearance(List.of(),List.of(),List.of(),List.of(),List.of(),List.of());
@@ -250,9 +262,15 @@ public class PageDesignService implements DictService.ReferenceGuard {
     }
 
     public Designer design(String resource) {
-        require(administrator() && PREFIX.containsKey(resource));
-        return new Designer(pages().get(resource), dictionaries(), notifications.targets(), dao.recent(resource),
-                candidates(resource));
+        var rights = PageDesignRights.current(resource);
+        var page = pages().get(resource);
+        // 没有按钮管理权时不返回投递目标、绑定及历史，发布时由服务端保留。
+        boolean hooks = rights.buttons() && PageModule.valueOf(resource).original();
+        var visible = hooks ? page : new Publication(page.revision(),page.fields(),List.of(),page.appearance());
+        return new Designer(visible, rights.fields() || rights.rows() ? dictionaries() : List.of(),
+                hooks ? notifications.targets() : Set.of(), hooks ? dao.recent(resource) : List.of(),
+                rights.required() ? candidates(resource) : List.of(),
+                rights.remove() && (rights.rows() || rights.fields()) ? dao.usedFields(resource) : List.of());
     }
 
     /**
@@ -272,10 +290,11 @@ public class PageDesignService implements DictService.ReferenceGuard {
         return dao.dictionaries().stream().filter(c -> !DictManager.isIsolatedDictCode(c.code())).toList();
     }
 
-    /** 原子发布。已有类型、来源和永久键不可变，移除只能停用。 */
+    /** 原子发布。历史字段的类型、来源和永久键不可变，有数据只能停用。 */
     @Transactional(rollbackFor = Exception.class)
     public void publish(String resource, Publication input) {
-        require(administrator() && PREFIX.containsKey(resource));
+        var rights = PageDesignRights.current(resource);
+        require(rights.publish());
         check(input != null && input.fields()!=null && input.fields().size()<=100 && input.actions()!=null
                 && (PageModule.valueOf(resource).original() || input.actions().isEmpty()) && input.actions().size()<=24,"字段或动作数量不正确");
         var before = pages().get(resource);
@@ -310,7 +329,11 @@ public class PageDesignService implements DictService.ReferenceGuard {
             fields.add(new Field(code,f.name().strip(),f.kind(),f.dictionary(),f.anchor(),f.searchable(),f.inList(),f.active(),
                     f.required(),f.serverValidate()));
         }
-        check(previous.isEmpty(),"请停用不再使用的字段，不能删除历史定义");
+        // 旧客户端漏传、分组编辑漏拼字段均不能触发删除。
+        check(previous.keySet().equals(input.removed()), "请明确选择需要删除的字段，或刷新后重试");
+        previous.values().forEach(rights::verifyRemoval);
+        rights.verify(before, fields, input.actions(), appearance);
+        var actions = rights.buttons() ? input.actions() : before.actions();
         var triggers = new HashSet<String>();
         for (var action : input.actions()) {
             check(action!=null && action.trigger()!=null && triggers.add(action.trigger())
@@ -321,11 +344,24 @@ public class PageDesignService implements DictService.ReferenceGuard {
         RequestUtil.verifyCurrentSession();
         String layout;
         try {
-            layout = JSON.writeValueAsString(new Layout(fields,input.actions(),appearance));
+            if (!previous.isEmpty()) appearance = appearance.without(previous.keySet());
+            layout = JSON.writeValueAsString(new Layout(fields,actions,appearance));
         } catch (Exception ex) {
             throw new IllegalStateException("页面配置序列化失败",ex);
         }
-        check(dao.publish(resource,input.revision(),layout,RequestUtil.getRequestUserId())==1,"页面已被其他人更新，请重新打开");
+        Long user = RequestUtil.getRequestUserId();
+        check(dao.publish(resource,input.revision(),layout,user)==1,"页面已被其他人更新，请重新打开");
+        if (!previous.isEmpty()) retireUnused(resource, previous, user);
+    }
+
+    /** 业务写入先共享锁定设计行。发布取得独占锁之后再查值，有数据就回滚整个发布。 */
+    void retireUnused(String resource, Map<String, Field> removed, Long user) {
+        String used = dao.firstUsed(resource, removed.keySet());
+        if (used != null) check(false, "「" + removed.get(used).name() + "」已有数据，只能停用");
+        var codes = new HashSet<>(removed.keySet());
+        removed.keySet().forEach(code -> codes.add(code + "_new"));
+        dao.retireRoleFields(resource, codes, user);
+        dao.retireDirectFields(resource, codes, user);
     }
 
     /** 由原控制器在操作成功后调用，无外发授权时不产生事件。 */
