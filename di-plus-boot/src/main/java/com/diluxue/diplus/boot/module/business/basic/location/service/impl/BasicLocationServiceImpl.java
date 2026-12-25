@@ -214,6 +214,7 @@ public class BasicLocationServiceImpl extends ServiceImpl<BasicLocationDao, Basi
         var warehouse = warehouses.selectById(query.getWarehouseId());
         check(warehouse != null && warehouse.getParentId() != null, "请选择有效仓库");
         Page<BasicLocationEntity> page = PageUtil.convert2PageQuery(query);
+        query.prepareFilters(pageFields, "basicLocation", query==null ? null : query.getExtensionFilter());
         var rows = super.baseMapper.selectRows(page, query, scope);
         return PageUtil.convert2PageResult(page, views(rows, false));
     }
@@ -497,7 +498,10 @@ public class BasicLocationServiceImpl extends ServiceImpl<BasicLocationDao, Basi
         var patch = changes(old, row);
         RequestUtil.verifyCurrentSession();
         // 仅关系有差异也通过插件推进版本并更新审计时间。
-        if (links(old.getId(), customerIds, accessoryIds) || StringUtils.isNotBlank(patch.getSqlSet())) persist(old, patch);
+        // 共享本次锁定的主记录与版本，扩展值变化也须推进主版本。
+        boolean extensionsChanged = input.getExtensions() != null
+                && pageFields.save("basicLocation", input.getId(), input.getExtensions(), false);
+        if (links(old.getId(), customerIds, accessoryIds) || extensionsChanged || StringUtils.isNotBlank(patch.getSqlSet())) persist(old, patch);
     }
 
     /** 所有批量操作先锁定全批，复核版本及真实归属再执行第一笔变更。 */

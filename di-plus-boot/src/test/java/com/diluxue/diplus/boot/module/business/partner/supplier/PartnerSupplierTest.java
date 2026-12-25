@@ -1090,6 +1090,7 @@ class PartnerSupplierTest {
 
         Configuration config = new MybatisConfiguration();
         try (InputStream stream = Resources.getResourceAsStream(resource)) {
+            com.diluxue.diplus.boot.module.business.ExtensionSqlFixture.register(config);
             XMLMapperBuilder builder = new XMLMapperBuilder(stream, config, resource, config.getSqlFragments());
             builder.parse();
         }

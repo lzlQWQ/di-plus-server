@@ -14,6 +14,7 @@ import com.diluxue.diplus.base.module.support.datachangelog.domain.vo.DataChange
 import com.diluxue.diplus.boot.module.business.basic.company.dao.BasicCompanyDao;
 import com.diluxue.diplus.boot.module.business.basic.location.dao.BasicLocationDao;
 import com.diluxue.diplus.boot.module.business.basic.location.domain.dto.query.BasicLocationQueryDTO;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.boot.module.business.basic.location.domain.entity.BasicLocationEntity;
 import com.diluxue.diplus.boot.module.business.basic.warehouse.dao.BasicWarehouseDao;
 import com.diluxue.diplus.boot.module.business.basic.warehouse.domain.entity.BasicWarehouseEntity;
@@ -58,6 +59,7 @@ class WarehouseReferenceTest {
             String path = "mapper/" + mapper + ".xml";
             try (var stream = Resources.getResourceAsStream(path)) {
                 // 解析真实映射，错误直接使测试失败。
+                com.diluxue.diplus.boot.module.business.ExtensionSqlFixture.register(config);
                 new XMLMapperBuilder(stream, config, path, config.getSqlFragments()).parse();
             }
         }
@@ -126,6 +128,21 @@ class WarehouseReferenceTest {
     }
 
     /** 执行流程：拒绝缺失或部门范围 -> 用指定仓范围查直属库位 -> 验证排序、停用和名称条件。 */
+    @Test
+    void locationFilterCorrelatesToBusinessRowAndBindsValues() {
+        var query = new BasicLocationQueryDTO();
+        query.setWarehouseId(20L);
+        var design = org.mockito.Mockito.mock(PageDesignService.class);
+        org.mockito.Mockito.when(design.filters("basicLocation", "raw")).thenReturn(List.of(
+                new PageDesignService.Filter("ext_12", List.of("A%_"), true),
+                new PageDesignService.Filter("ext_34", List.of("11", "12"), false)));
+        query.prepareFilters(design, "basicLocation", "raw");
+        String page = sql(BasicLocationDao.class, "selectRows", Map.of("query", query, "scope", ONLY_B));
+        assertTrue(page.contains("ev.record_id=basic_location.id"));
+        assertTrue(page.contains("LOCATE(?, ev.stored_value)") && !page.contains("A%_"));
+        assertTrue(page.contains("ev.stored_value IN") && page.contains("warehouse_id IN"));
+    }
+
     @Test
     void listUsesOnlyAuthorizedWarehouseAndStableOrder() {
         // 非仓库范围不允许返回记录。

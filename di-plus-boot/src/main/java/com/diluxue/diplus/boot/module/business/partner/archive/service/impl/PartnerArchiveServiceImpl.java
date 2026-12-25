@@ -378,6 +378,14 @@ public class PartnerArchiveServiceImpl extends ServiceImpl<PartnerArchiveDao, Pa
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void update(PartnerArchiveEntity before, PartnerArchiveEntity delta, List<Long> categoryIds) {
+        update(before, delta, categoryIds, false);
+    }
+
+    /** 复用主档锁与范围，主档、分类及动态值均无新变化才跳过更新。有冲突则整笔回滚。 */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void update(PartnerArchiveEntity before, PartnerArchiveEntity delta, List<Long> categoryIds,
+                       boolean extensionsChanged) {
         if (before == null || delta == null || before.getId() == null) {
             throw businessError(UserErrorCode.PARAM_ERROR, "更新参数不能为空", "update", "null");
         }
@@ -411,8 +419,8 @@ public class PartnerArchiveServiceImpl extends ServiceImpl<PartnerArchiveDao, Pa
             categoryChanged = hasCategoryChanges(lockedRelations, normalizedCategoryIds);
         }
 
-        // 主表与分类关系均未发生变化时不写库、不推进版本号
-        if (!mainChanged && !categoryChanged) {
+        // 主表、分类和动态值都未变化时不推进版本号。
+        if (!mainChanged && !categoryChanged && !extensionsChanged) {
             return;
         }
 
@@ -433,7 +441,7 @@ public class PartnerArchiveServiceImpl extends ServiceImpl<PartnerArchiveDao, Pa
                 throw new BusinessException(UserErrorCode.ALREADY_EXIST, "档案编码或来源标识已存在");
             }
         } else {
-            // 仅分类关系发生变化时同步推进主表版本，防止并发编辑丢失关系变更
+            // 仅分类或动态字段变化时同步推进主表版本，防止并发覆盖。
             int affected = super.baseMapper.bumpVersion(
                     before.getArchiveType(), before.getId(), before.getVersion(),
                     RequestUtil.getRequestUserId(), DateUtil.now());

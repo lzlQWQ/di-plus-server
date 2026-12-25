@@ -84,7 +84,7 @@ import java.util.List;
                 "updateTime"
         }
 )
-public class PartnerFactoryQueryDTO extends PageParam {
+public class PartnerFactoryQueryDTO extends com.diluxue.diplus.boot.module.system.design.ExtensionQuery {
 
     /** 综合模糊搜索词（匹配编码、名称、简称、外部编码）。 */
     @Schema(description = "关键字")

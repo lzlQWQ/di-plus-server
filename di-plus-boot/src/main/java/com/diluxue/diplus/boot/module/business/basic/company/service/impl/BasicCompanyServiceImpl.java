@@ -83,7 +83,7 @@ public class BasicCompanyServiceImpl extends ServiceImpl<BasicCompanyDao, BasicC
         // 当前业务不支持自定义排序。
         query.setSortItemList(null);
         // 由统一工具构造分页，并对列表与总数应用同一范围。
-        Page<BasicCompanyEntity> page = super.page(PageUtil.convert2PageQuery(query), query.toWrapper());
+        Page<BasicCompanyEntity> page = super.page(PageUtil.convert2PageQuery(query), pageFields.restrict(query.toWrapper(), "basicCompany", query.getExtensionFilter()));
         // 转为受字段权限保护的视图。
         return PageUtil.convert2PageResult(page, views(page.getRecords(), false));
     }
@@ -213,7 +213,10 @@ public class BasicCompanyServiceImpl extends ServiceImpl<BasicCompanyDao, BasicC
         update.set(!Objects.equals(old.getNameTw(), row.getNameTw()), BasicCompanyEntity::getNameTw, row.getNameTw());
         update.set(!Objects.equals(old.getNameJa(), row.getNameJa()), BasicCompanyEntity::getNameJa, row.getNameJa());
         update.set(!Objects.equals(old.getNameVi(), row.getNameVi()), BasicCompanyEntity::getNameVi, row.getNameVi());
-        if (StringUtils.isBlank(update.getSqlSet())) return;
+        // 共享本次锁定的主记录与版本，扩展值变化也须推进主版本。
+        boolean extensionsChanged = input.getExtensions() != null
+                && pageFields.save("basicCompany", input.getId(), input.getExtensions(), false);
+        if (!extensionsChanged && StringUtils.isBlank(update.getSqlSet())) return;
         persist(old, patch, update);
     }
 
@@ -366,7 +369,7 @@ public class BasicCompanyServiceImpl extends ServiceImpl<BasicCompanyDao, BasicC
     /** 复用列表筛选和来源权限，最终列在 ExcelUtil 写流前再次裁剪。 */
     @Override
     public List<BasicCompanyExcelVO> exportRows(BasicCompanyQueryDTO query) {
-        var rows = views(super.list(query.toWrapper()), false);
+        var rows = views(super.list(pageFields.restrict(query.toWrapper(), "basicCompany", query.getExtensionFilter())), false);
         return rows.stream().map(v -> {
             var row = new BasicCompanyExcelVO();
             row.setCode(v.getCode());

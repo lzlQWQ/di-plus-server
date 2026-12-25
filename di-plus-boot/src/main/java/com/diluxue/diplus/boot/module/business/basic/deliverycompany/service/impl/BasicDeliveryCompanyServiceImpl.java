@@ -204,7 +204,10 @@ public class BasicDeliveryCompanyServiceImpl extends ServiceImpl<BasicDeliveryCo
         update.set(!Objects.equals(old.getTin(), row.getTin()), BasicDeliveryCompanyEntity::getTin, row.getTin());
         update.set(!Objects.equals(old.getSealFileId(), row.getSealFileId()), BasicDeliveryCompanyEntity::getSealFileId, row.getSealFileId());
         update.set(!Objects.equals(old.getRemark(), row.getRemark()), BasicDeliveryCompanyEntity::getRemark, row.getRemark());
-        if (StringUtils.isBlank(update.getSqlSet())) return;
+        // 共享本次锁定的主记录与版本，扩展值变化也须推进主版本。
+        boolean extensionsChanged = input.getExtensions() != null
+                && pageFields.save("basicDeliveryCompany", input.getId(), input.getExtensions(), false);
+        if (!extensionsChanged && StringUtils.isBlank(update.getSqlSet())) return;
         persist(old, patch, update);
     }
 
@@ -321,7 +324,7 @@ public class BasicDeliveryCompanyServiceImpl extends ServiceImpl<BasicDeliveryCo
     }
 
     private com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<BasicDeliveryCompanyEntity> scope(BasicDeliveryCompanyQueryDTO query) {
-        var wrapper = query.toWrapper();
+        var wrapper = pageFields.restrict(query.toWrapper(), "basicDeliveryCompany", query.getExtensionFilter());
         if (query.getCategoryId() != null && !(fields.canView("basicDeliveryCompany", "categoryId") && categoryAccess()))
             throw failure(UserErrorCode.NO_PERMISSION, "无权使用此筛选条件", null);
         if (query.getCategoryId() != null) {

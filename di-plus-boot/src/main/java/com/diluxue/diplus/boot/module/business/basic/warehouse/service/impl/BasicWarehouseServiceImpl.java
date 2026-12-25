@@ -622,7 +622,10 @@ public class BasicWarehouseServiceImpl extends ServiceImpl<BasicWarehouseDao, Ba
         validateType(row, old);
         transfer(row, old);
         var patch = changes(old, row);
-        if (StringUtils.isNotBlank(patch.getSqlSet())) persist(old, patch);
+        // 共享本次锁定的主记录与版本，扩展值变化也须推进主版本。
+        boolean extensionsChanged = input.getExtensions() != null
+                && pageFields.save("basicWarehouse", input.getId(), input.getExtensions(), false);
+        if (extensionsChanged || StringUtils.isNotBlank(patch.getSqlSet())) persist(old, patch);
     }
 
     /** 从指定顶点按层核实完整分支的操作权，并检查新上级是否位于其中。 */

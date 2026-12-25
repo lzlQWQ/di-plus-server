@@ -72,7 +72,7 @@ public class BasicTransportServiceImpl extends ServiceImpl<BasicTransportDao, Ba
         // 当前业务不支持自定义排序。
         query.setSortItemList(null);
         // 由统一工具构造分页，并对列表与总数应用同一范围。
-        Page<BasicTransportEntity> page = super.page(PageUtil.convert2PageQuery(query), query.toWrapper());
+        Page<BasicTransportEntity> page = super.page(PageUtil.convert2PageQuery(query), pageFields.restrict(query.toWrapper(), "basicTransport", query.getExtensionFilter()));
         // 转为受字段权限保护的视图。
         return PageUtil.convert2PageResult(page, views(page.getRecords(), false));
     }
@@ -172,7 +172,10 @@ public class BasicTransportServiceImpl extends ServiceImpl<BasicTransportDao, Ba
         update.set(!Objects.equals(old.getName(), row.getName()), BasicTransportEntity::getName, row.getName());
         update.set(!Objects.equals(old.getArrivalDays(), row.getArrivalDays()), BasicTransportEntity::getArrivalDays, row.getArrivalDays());
         update.set(!Objects.equals(old.getRemark(), row.getRemark()), BasicTransportEntity::getRemark, row.getRemark());
-        if (StringUtils.isBlank(update.getSqlSet())) return;
+        // 共享本次锁定的主记录与版本，扩展值变化也须推进主版本。
+        boolean extensionsChanged = input.getExtensions() != null
+                && pageFields.save("basicTransport", input.getId(), input.getExtensions(), false);
+        if (!extensionsChanged && StringUtils.isBlank(update.getSqlSet())) return;
         persist(old, patch, update);
     }
 
@@ -259,7 +262,7 @@ public class BasicTransportServiceImpl extends ServiceImpl<BasicTransportDao, Ba
     /** 复用列表筛选和来源权限，最终列在 ExcelUtil 写流前再次裁剪。 */
     @Override
     public List<BasicTransportExcelVO> exportRows(BasicTransportQueryDTO query) {
-        var rows = views(super.list(query.toWrapper()), false);
+        var rows = views(super.list(pageFields.restrict(query.toWrapper(), "basicTransport", query.getExtensionFilter())), false);
         return rows.stream().map(v -> {
             var row = new BasicTransportExcelVO();
             row.setName(v.getName());

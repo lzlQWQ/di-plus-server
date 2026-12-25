@@ -27,7 +27,7 @@ import org.apache.commons.lang3.StringUtils;
 @Data
 @EqualsAndHashCode(callSuper = true)
 @PageParam.Headers(resource = "basicDeliveryAddress", value = {"id:", "code", "name", "shortName", "address", "linkName", "linkTel", "fax", "postalCode", "factoryDeliveryAddress", "nameEn", "addressEn", "nameJa", "addressJa", "remark", "disabledFlag", "createTime", "updateTime", "createByName:createBy", "updateByName:updateBy"})
-public class BasicDeliveryAddressQueryDTO extends PageParam {
+public class BasicDeliveryAddressQueryDTO extends com.diluxue.diplus.boot.module.system.design.ExtensionQuery {
 
     /** 档案资料模糊查询词。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)

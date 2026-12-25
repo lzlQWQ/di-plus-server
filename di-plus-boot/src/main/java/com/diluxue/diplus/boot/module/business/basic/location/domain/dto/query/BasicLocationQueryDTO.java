@@ -1,6 +1,5 @@
 package com.diluxue.diplus.boot.module.business.basic.location.domain.dto.query;
 
-import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
@@ -21,7 +20,7 @@ import lombok.EqualsAndHashCode;
  */
 @Data
 @EqualsAndHashCode(callSuper = true)
-public class BasicLocationQueryDTO extends PageParam {
+public class BasicLocationQueryDTO extends com.diluxue.diplus.boot.module.system.design.ExtensionQuery {
 
     /** 导出按当前筛选读取全部记录，不要求客户端携带页码和页大小。 */
     public interface Export {

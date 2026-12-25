@@ -187,6 +187,7 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         // 统一执行表头过滤与表头排序的白名单与字段权限校验
         Page<PartnerFactoryVO> page = PageUtil.convert2PageQuery(safeQuery);
         // 执行同源分页查询（主档与扩展内连接，分类与类型用 EXISTS 避免重复计行）
+        safeQuery.prepareFilters(pageFields, "partnerFactory", query==null ? null : query.getExtensionFilter());
         List<PartnerFactoryVO> records = super.baseMapper.queryPage(page, safeQuery);
         if (!records.isEmpty()) {
             // 批量组装有序关联名称、受控图片与受控其他联系人，避免 N+1 查询
@@ -727,7 +728,14 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
                 beforeArchive, deltaArchive, currentCategoryIds, categoryIdsToSync);
 
         // 委托共用档案服务同步主档差异与多选分类关系
-        partnerArchiveService.update(beforeArchive, deltaArchive, categoryIdsToSync);
+        // 共享本次锁定的主记录与版本，扩展值变化也须推进主版本。
+        boolean extensionsChanged = input.getExtensions() != null
+                && pageFields.save("partnerFactory", beforeArchive.getId(), input.getExtensions(), false);
+        if (extensionsChanged) {
+            partnerArchiveService.update(beforeArchive, deltaArchive, categoryIdsToSync, true);
+        } else {
+            partnerArchiveService.update(beforeArchive, deltaArchive, categoryIdsToSync);
+        }
 
         // 同事务执行 B02 客户绑定、原客户码名同步或精准解绑，并由 customer_id 原子派生同步 is_gen_customer
         if (needBindCustomer) {

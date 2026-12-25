@@ -87,7 +87,7 @@ public class BasicCurrencyServiceImpl extends ServiceImpl<BasicCurrencyDao, Basi
         // 当前业务不支持自定义排序。
         query.setSortItemList(null);
         // 由统一工具构造分页，并对列表与总数应用同一范围。
-        Page<BasicCurrencyEntity> page = super.page(PageUtil.convert2PageQuery(query), query.toWrapper());
+        Page<BasicCurrencyEntity> page = super.page(PageUtil.convert2PageQuery(query), pageFields.restrict(query.toWrapper(), "basicCurrency", query.getExtensionFilter()));
         // 转为受字段权限保护的视图。
         return PageUtil.convert2PageResult(page, views(page.getRecords(), false));
     }
@@ -208,7 +208,10 @@ public class BasicCurrencyServiceImpl extends ServiceImpl<BasicCurrencyDao, Basi
         update.set(rateChanged(old.getOutExchangeRate(), row.getOutExchangeRate()), BasicCurrencyEntity::getOutExchangeRate, row.getOutExchangeRate());
         update.set(!Objects.equals(old.getBeginDate(), row.getBeginDate()), BasicCurrencyEntity::getBeginDate, row.getBeginDate());
         update.set(!Objects.equals(old.getEndDate(), row.getEndDate()), BasicCurrencyEntity::getEndDate, row.getEndDate());
-        if (StringUtils.isBlank(update.getSqlSet())) return;
+        // 共享本次锁定的主记录与版本，扩展值变化也须推进主版本。
+        boolean extensionsChanged = input.getExtensions() != null
+                && pageFields.save("basicCurrency", input.getId(), input.getExtensions(), false);
+        if (!extensionsChanged && StringUtils.isBlank(update.getSqlSet())) return;
         persist(old, patch, update);
     }
 
@@ -483,7 +486,7 @@ public class BasicCurrencyServiceImpl extends ServiceImpl<BasicCurrencyDao, Basi
     /** 复用列表筛选和来源权限，最终列在 ExcelUtil 写流前再次裁剪。 */
     @Override
     public List<BasicCurrencyExcelVO> exportRows(BasicCurrencyQueryDTO query) {
-        var rows = views(super.list(query.toWrapper()), false);
+        var rows = views(super.list(pageFields.restrict(query.toWrapper(), "basicCurrency", query.getExtensionFilter())), false);
         return rows.stream().map(v -> {
             var row = new BasicCurrencyExcelVO();
             row.setCode(v.getCode());

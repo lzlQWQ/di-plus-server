@@ -27,7 +27,7 @@ import org.apache.commons.lang3.StringUtils;
 @Data
 @EqualsAndHashCode(callSuper = true)
 @PageParam.Headers(resource = "basicCovenant", value = {"id:", "name", "covenantType", "payType", "defaultFlag", "covenant", "covenantTw", "covenantEn", "disabledFlag", "createTime", "updateTime", "createByName:createBy", "updateByName:updateBy"})
-public class BasicCovenantQueryDTO extends PageParam {
+public class BasicCovenantQueryDTO extends com.diluxue.diplus.boot.module.system.design.ExtensionQuery {
 
     /** 档案资料模糊查询词。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)

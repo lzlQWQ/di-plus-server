@@ -197,6 +197,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         }
         // 执行联表分页查询（内置逐表逻辑删除条件、LIKE 转义与稳定排序）
         PartnerSupplierQueryDTO escapedQuery = copyQueryWithEscapedLikes(safeQuery);
+        escapedQuery.prepareFilters(pageFields, "partnerSupplier", query==null ? null : query.getExtensionFilter());
         List<PartnerSupplierVO> records = super.baseMapper.queryPage(page, escapedQuery, categoryIds);
         if (records != null && !records.isEmpty()) {
             // 批量装配关联展示信息，避免逐行 N+1 查询
@@ -425,7 +426,14 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
                 : null;
 
         // 差异更新主档与分类关系
-        partnerArchiveService.update(beforeArchive, deltaArchive, targetCategoryIds);
+        // 共享本次锁定的主记录与版本，扩展值变化也须推进主版本。
+        boolean extensionsChanged = input.getExtensions() != null
+                && pageFields.save("partnerSupplier", beforeArchive.getId(), input.getExtensions(), false);
+        if (extensionsChanged) {
+            partnerArchiveService.update(beforeArchive, deltaArchive, targetCategoryIds, true);
+        } else {
+            partnerArchiveService.update(beforeArchive, deltaArchive, targetCategoryIds);
+        }
         // 差异更新供应商扩展表（支持显式置空与版本推进）
         persistExtensionDiff(beforeExtension, deltaExtension);
 

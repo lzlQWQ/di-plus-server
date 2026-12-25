@@ -90,7 +90,7 @@ public class PartnerCategoryServiceImpl extends ServiceImpl<PartnerCategoryDao, 
 
     /** 普通编辑端点允许提交的属性名白名单。 */
     private static final Set<String> UPDATE_ALLOWED_FIELDS = Set.of(
-            "id", "version", "name", "nameTw", "nameEn", "nameVi", "nameJa", "erpMappingId", "customized", "industryCode", "remark", "sortOrder"
+            "id", "version", "extensions", "name", "nameTw", "nameEn", "nameVi", "nameJa", "erpMappingId", "customized", "industryCode", "remark", "sortOrder"
     );
 
     /** 移动上级端点允许提交的属性名白名单。 */
@@ -371,7 +371,10 @@ public class PartnerCategoryServiceImpl extends ServiceImpl<PartnerCategoryDao, 
             wrapper.set(PartnerCategoryEntity::getSortOrder, nextSortOrder);
             changed = true;
         }
-        if (!changed) {
+        // 共享本次锁定的主记录与版本，扩展值变化也须推进主版本。
+        boolean extensionsChanged = input.getExtensions() != null
+                && pageFields.save(type == PartnerArchiveEnum.FACTORY ? "partnerFactoryCategory" : "partnerSupplierCategory", input.getId(), input.getExtensions(), false);
+        if (!changed && !extensionsChanged) {
             return;
         }
 

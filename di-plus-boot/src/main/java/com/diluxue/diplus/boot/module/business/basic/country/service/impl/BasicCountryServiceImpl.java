@@ -76,7 +76,7 @@ public class BasicCountryServiceImpl extends ServiceImpl<BasicCountryDao, BasicC
         // 当前业务不支持自定义排序。
         query.setSortItemList(null);
         // 由统一工具构造分页，并对列表与总数应用同一范围。
-        Page<BasicCountryEntity> page = super.page(PageUtil.convert2PageQuery(query), query.toWrapper());
+        Page<BasicCountryEntity> page = super.page(PageUtil.convert2PageQuery(query), pageFields.restrict(query.toWrapper(), "basicCountry", query.getExtensionFilter()));
         // 转为受字段权限保护的视图。
         return PageUtil.convert2PageResult(page, views(page.getRecords(), false));
     }
@@ -206,7 +206,10 @@ public class BasicCountryServiceImpl extends ServiceImpl<BasicCountryDao, BasicC
         update.set(!Objects.equals(old.getNameTw(), row.getNameTw()), BasicCountryEntity::getNameTw, row.getNameTw());
         update.set(!Objects.equals(old.getNameJa(), row.getNameJa()), BasicCountryEntity::getNameJa, row.getNameJa());
         update.set(!Objects.equals(old.getNameVi(), row.getNameVi()), BasicCountryEntity::getNameVi, row.getNameVi());
-        if (StringUtils.isBlank(update.getSqlSet())) return;
+        // 共享本次锁定的主记录与版本，扩展值变化也须推进主版本。
+        boolean extensionsChanged = input.getExtensions() != null
+                && pageFields.save("basicCountry", input.getId(), input.getExtensions(), false);
+        if (!extensionsChanged && StringUtils.isBlank(update.getSqlSet())) return;
         persist(old, patch, update);
     }
 
@@ -292,7 +295,7 @@ public class BasicCountryServiceImpl extends ServiceImpl<BasicCountryDao, BasicC
 
     @Override
     public List<BasicCountryVO> queryList(BasicCountryQueryDTO query) {
-        return views(super.list(query.toWrapper()), false);
+        return views(super.list(pageFields.restrict(query.toWrapper(), "basicCountry", query.getExtensionFilter())), false);
     }
 
     @Override
@@ -351,7 +354,7 @@ public class BasicCountryServiceImpl extends ServiceImpl<BasicCountryDao, BasicC
     /** 复用列表筛选和来源权限，最终列在 ExcelUtil 写流前再次裁剪。 */
     @Override
     public List<BasicCountryExcelVO> exportRows(BasicCountryQueryDTO query) {
-        var rows = views(super.list(query.toWrapper()), false);
+        var rows = views(super.list(pageFields.restrict(query.toWrapper(), "basicCountry", query.getExtensionFilter())), false);
         var parents = new java.util.HashMap<Long, String>();
         if (fields.canView("basicCountry", "parentId") && fields.canView("basicCountry", "name")) {
             super.list().forEach(p -> parents.put(p.getId(), p.getName()));

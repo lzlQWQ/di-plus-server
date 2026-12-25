@@ -136,6 +136,15 @@ public interface PartnerArchiveService extends IService<PartnerArchiveEntity> {
     void update(PartnerArchiveEntity before, PartnerArchiveEntity delta, List<Long> categoryIds);
 
     /**
+     * 混合编辑时合并动态字段、主档和分类变化，同一版本最多递增一次。
+     * @param before 已锁定主档
+     * @param delta 合并后的目标主档
+     * @param categoryIds 目标分类，未提交时为空引用
+     * @param extensionsChanged 调用方在本事务中已实际写入动态字段
+     */
+    void update(PartnerArchiveEntity before, PartnerArchiveEntity delta, List<Long> categoryIds, boolean extensionsChanged);
+
+    /**
      * 仅服务于首次新建且编码留空时的平台统一自动编码分配，并核对不与同身份有效编码碰撞。
      *
      * @param type 可信业务身份枚举（工厂使用 PF 前缀，供应商使用 PS 前缀）

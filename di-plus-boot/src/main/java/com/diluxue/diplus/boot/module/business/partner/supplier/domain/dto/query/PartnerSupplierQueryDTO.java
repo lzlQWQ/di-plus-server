@@ -65,7 +65,7 @@ import lombok.EqualsAndHashCode;
                 "updateTime"
         }
 )
-public class PartnerSupplierQueryDTO extends PageParam {
+public class PartnerSupplierQueryDTO extends com.diluxue.diplus.boot.module.system.design.ExtensionQuery {
 
     /** 关键字，按编码、外部编码、名称、简称、联系人、电话或企业税号模糊检索。 */
     @Schema(description = "关键字")

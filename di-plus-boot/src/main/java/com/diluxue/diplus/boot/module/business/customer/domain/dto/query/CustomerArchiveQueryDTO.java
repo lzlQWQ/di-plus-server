@@ -83,7 +83,7 @@ import lombok.EqualsAndHashCode;
                 "updateTime"
         }
 )
-public class CustomerArchiveQueryDTO extends PageParam {
+public class CustomerArchiveQueryDTO extends com.diluxue.diplus.boot.module.system.design.ExtensionQuery {
 
     /** 综合模糊搜索词（匹配客户编码、客户名称、客户简称）。 */
     @Schema(description = "关键字")

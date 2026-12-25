@@ -1326,6 +1326,7 @@ class CustomerArchiveTest {
         Configuration configuration = new MybatisConfiguration();
         try (InputStream inputStream = CustomerArchiveTest.class.getClassLoader().getResourceAsStream(resource)) {
             assertNotNull(inputStream, "未找到 Mapper XML：" + resource);
+            com.diluxue.diplus.boot.module.business.ExtensionSqlFixture.register(configuration);
             XMLMapperBuilder builder = new XMLMapperBuilder(inputStream, configuration, resource, configuration.getSqlFragments());
             builder.parse();
         }

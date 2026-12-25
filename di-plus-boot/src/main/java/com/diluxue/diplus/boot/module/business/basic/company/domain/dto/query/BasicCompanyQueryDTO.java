@@ -27,7 +27,7 @@ import org.apache.commons.lang3.StringUtils;
 @Data
 @EqualsAndHashCode(callSuper = true)
 @PageParam.Headers(resource = "basicCompany", value = {"id:", "code", "name", "shortName", "disabledFlag", "linkName", "linkTel", "companyAddress", "multipleVouchers", "taxNo", "bankName", "bankAccount", "bankAddress", "nameEn", "nameTw", "nameJa", "nameVi", "createTime", "updateTime", "createByName:createBy", "updateByName:updateBy"})
-public class BasicCompanyQueryDTO extends PageParam {
+public class BasicCompanyQueryDTO extends com.diluxue.diplus.boot.module.system.design.ExtensionQuery {
 
     /** 档案资料模糊查询词。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)

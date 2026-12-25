@@ -28,7 +28,7 @@ import org.apache.commons.lang3.StringUtils;
 @Data
 @EqualsAndHashCode(callSuper = true)
 @PageParam.Headers(resource = "basicCurrency", value = {"id:", "code", "name", "symbol", "baseFlag", "exchangeRate", "exchangeRateType", "inExchangeRate", "outExchangeRate", "beginDate", "endDate", "createTime", "updateTime", "createByName:createBy", "updateByName:updateBy"})
-public class BasicCurrencyQueryDTO extends PageParam {
+public class BasicCurrencyQueryDTO extends com.diluxue.diplus.boot.module.system.design.ExtensionQuery {
 
     /** 档案资料模糊查询词。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)

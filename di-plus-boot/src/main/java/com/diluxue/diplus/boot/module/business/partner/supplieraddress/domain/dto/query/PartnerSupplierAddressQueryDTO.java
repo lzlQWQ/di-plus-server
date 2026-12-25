@@ -28,7 +28,7 @@ import org.apache.commons.lang3.StringUtils;
 @Data
 @EqualsAndHashCode(callSuper = true)
 @PageParam.Headers(resource = "partnerSupplierAddress", value = {"id:", "name", "linkAddress", "linkName", "linkTel", "email", "faxNumber", "otherAddress", "placeOrigin", "purchasePeriod", "deliveryType", "payType", "invoiceType", "taxRate", "exchangeRate", "standardMoney", "payee", "bankName", "bankAccount", "bankAccountTwo", "alipayAccount", "creditCode", "enterpriseTaxNumber", "voucherSubjectName", "covenantName", "remark", "disabledFlag", "createTime", "updateTime", "createByName:createBy", "updateByName:updateBy"})
-public class PartnerSupplierAddressQueryDTO extends PageParam {
+public class PartnerSupplierAddressQueryDTO extends com.diluxue.diplus.boot.module.system.design.ExtensionQuery {
 
     /** 档案资料模糊查询词。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)

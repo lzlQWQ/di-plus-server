@@ -233,7 +233,10 @@ public class PartnerSupplierAddressServiceImpl extends ServiceImpl<PartnerSuppli
         update.set(!Objects.equals(old.getVoucherSubjectName(), row.getVoucherSubjectName()), PartnerSupplierAddressEntity::getVoucherSubjectName, row.getVoucherSubjectName());
         update.set(!Objects.equals(old.getCovenantName(), row.getCovenantName()), PartnerSupplierAddressEntity::getCovenantName, row.getCovenantName());
         update.set(!Objects.equals(old.getRemark(), row.getRemark()), PartnerSupplierAddressEntity::getRemark, row.getRemark());
-        if (StringUtils.isBlank(update.getSqlSet())) return;
+        // 共享本次锁定的主记录与版本，扩展值变化也须推进主版本。
+        boolean extensionsChanged = input.getExtensions() != null
+                && pageFields.save("partnerSupplierAddress", input.getId(), input.getExtensions(), false);
+        if (!extensionsChanged && StringUtils.isBlank(update.getSqlSet())) return;
         persist(old, patch, update);
     }
 
@@ -360,7 +363,7 @@ public class PartnerSupplierAddressServiceImpl extends ServiceImpl<PartnerSuppli
     }
 
     private com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<PartnerSupplierAddressEntity> scope(PartnerSupplierAddressQueryDTO query) {
-        var wrapper = query.toWrapper();
+        var wrapper = pageFields.restrict(query.toWrapper(), "partnerSupplierAddress", query.getExtensionFilter());
         if (!rateAccess() && ((query.getHeaderFilters() != null && query.getHeaderFilters().stream()
                 .anyMatch(f -> "exchangeRate".equals(f.getField()))) || (query.getHeaderSort() != null
                 && "exchangeRate".equals(query.getHeaderSort().getField())))) {

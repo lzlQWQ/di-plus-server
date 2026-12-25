@@ -327,6 +327,10 @@
     <!-- 列表分页与跨页导出共用过滤条件（主表与关联子查询逐表限定 deleted = 0） -->
     <sql id="queryConditions">
         WHERE c.deleted = 0
+        <include refid="com.diluxue.diplus.boot.module.system.design.PageRecordDao.businessFilters">
+            <property name="pk" value="c.id"/>
+            <property name="resource" value="customer"/>
+        </include>
         <if test="query.keyword != null and query.keyword != ''">
             AND (
                 c.code LIKE CONCAT('%', #{query.keyword}, '%') ESCAPE '\\'

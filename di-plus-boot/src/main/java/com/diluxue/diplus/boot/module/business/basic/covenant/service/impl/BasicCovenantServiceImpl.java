@@ -72,7 +72,7 @@ public class BasicCovenantServiceImpl extends ServiceImpl<BasicCovenantDao, Basi
         // 当前业务不支持自定义排序。
         query.setSortItemList(null);
         // 由统一工具构造分页，并对列表与总数应用同一范围。
-        Page<BasicCovenantEntity> page = super.page(PageUtil.convert2PageQuery(query), query.toWrapper());
+        Page<BasicCovenantEntity> page = super.page(PageUtil.convert2PageQuery(query), pageFields.restrict(query.toWrapper(), "basicCovenant", query.getExtensionFilter()));
         // 转为受字段权限保护的视图。
         return PageUtil.convert2PageResult(page, views(page.getRecords(), false));
     }
@@ -181,7 +181,10 @@ public class BasicCovenantServiceImpl extends ServiceImpl<BasicCovenantDao, Basi
         update.set(!Objects.equals(old.getCovenant(), row.getCovenant()), BasicCovenantEntity::getCovenant, row.getCovenant());
         update.set(!Objects.equals(old.getCovenantTw(), row.getCovenantTw()), BasicCovenantEntity::getCovenantTw, row.getCovenantTw());
         update.set(!Objects.equals(old.getCovenantEn(), row.getCovenantEn()), BasicCovenantEntity::getCovenantEn, row.getCovenantEn());
-        if (StringUtils.isBlank(update.getSqlSet())) return;
+        // 共享本次锁定的主记录与版本，扩展值变化也须推进主版本。
+        boolean extensionsChanged = input.getExtensions() != null
+                && pageFields.save("basicCovenant", input.getId(), input.getExtensions(), false);
+        if (!extensionsChanged && StringUtils.isBlank(update.getSqlSet())) return;
         persist(old, patch, update);
     }
 
@@ -286,7 +289,7 @@ public class BasicCovenantServiceImpl extends ServiceImpl<BasicCovenantDao, Basi
     /** 复用列表筛选和来源权限，最终列在 ExcelUtil 写流前再次裁剪。 */
     @Override
     public List<BasicCovenantExcelVO> exportRows(BasicCovenantQueryDTO query) {
-        var rows = views(super.list(query.toWrapper()), false);
+        var rows = views(super.list(pageFields.restrict(query.toWrapper(), "basicCovenant", query.getExtensionFilter())), false);
         return rows.stream().map(v -> {
             var row = new BasicCovenantExcelVO();
             row.setName(v.getName());

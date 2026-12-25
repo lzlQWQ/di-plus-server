@@ -27,7 +27,7 @@ import org.apache.commons.lang3.StringUtils;
 @Data
 @EqualsAndHashCode(callSuper = true)
 @PageParam.Headers(resource = "basicBankAccount", value = {"id:", "name", "bankName", "bankAccount", "accountOwner", "creditLimit", "voucherSubjectName", "remark", "disabledFlag", "createTime", "updateTime", "createByName:createBy", "updateByName:updateBy"})
-public class BasicBankAccountQueryDTO extends PageParam {
+public class BasicBankAccountQueryDTO extends com.diluxue.diplus.boot.module.system.design.ExtensionQuery {
 
     /** 档案资料模糊查询词。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)

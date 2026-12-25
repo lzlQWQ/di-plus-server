@@ -270,6 +270,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
         // 校验表头筛选与排序字段白名单及字段查看权限
         Page<CustomerArchiveVO> page = PageUtil.convert2PageQuery(safeQuery);
         // 执行同源默认排序或表头排序分页查询
+        safeQuery.prepareFilters(pageFields, "customer", query==null ? null : query.getExtensionFilter());
         List<CustomerArchiveVO> records = super.baseMapper.queryPage(page, safeQuery,
                 dataScopeResolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY));
         if (!records.isEmpty()) {
@@ -638,7 +639,10 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
         boolean mainChanged = collectMainChanges(before, target, updateEntity, updateWrapper);
 
         // 仅勾选建仓时不推进客户版本号
-        if (!mainChanged && !brandChanged) {
+        // 共享本次锁定的主记录与版本，扩展值变化也须推进主版本。
+        boolean extensionsChanged = input.getExtensions() != null
+                && pageFields.save("customer", customerId, input.getExtensions(), false);
+        if (!mainChanged && !brandChanged && !extensionsChanged) {
             createWarehouseIfNeeded(input.getCreateWarehouse(), before);
             return;
         }

@@ -224,6 +224,10 @@
             ON f.id = a.id
            AND f.deleted = 0
         WHERE a.archive_type = 2
+        <include refid="com.diluxue.diplus.boot.module.system.design.PageRecordDao.businessFilters">
+            <property name="pk" value="a.id"/>
+            <property name="resource" value="partnerFactory"/>
+        </include>
           AND a.deleted = 0
         <if test="query.keyword != null and query.keyword != ''">
             AND (

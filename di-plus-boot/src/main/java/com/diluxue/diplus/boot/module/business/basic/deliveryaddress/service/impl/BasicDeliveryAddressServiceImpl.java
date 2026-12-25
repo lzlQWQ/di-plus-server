@@ -75,7 +75,7 @@ public class BasicDeliveryAddressServiceImpl extends ServiceImpl<BasicDeliveryAd
         // 当前业务不支持自定义排序。
         query.setSortItemList(null);
         // 由统一工具构造分页，并对列表与总数应用同一范围。
-        Page<BasicDeliveryAddressEntity> page = super.page(PageUtil.convert2PageQuery(query), query.toWrapper());
+        Page<BasicDeliveryAddressEntity> page = super.page(PageUtil.convert2PageQuery(query), pageFields.restrict(query.toWrapper(), "basicDeliveryAddress", query.getExtensionFilter()));
         // 转为受字段权限保护的视图。
         return PageUtil.convert2PageResult(page, views(page.getRecords(), false));
     }
@@ -198,7 +198,10 @@ public class BasicDeliveryAddressServiceImpl extends ServiceImpl<BasicDeliveryAd
         update.set(!Objects.equals(old.getNameJa(), row.getNameJa()), BasicDeliveryAddressEntity::getNameJa, row.getNameJa());
         update.set(!Objects.equals(old.getAddressJa(), row.getAddressJa()), BasicDeliveryAddressEntity::getAddressJa, row.getAddressJa());
         update.set(!Objects.equals(old.getRemark(), row.getRemark()), BasicDeliveryAddressEntity::getRemark, row.getRemark());
-        if (StringUtils.isBlank(update.getSqlSet())) return;
+        // 共享本次锁定的主记录与版本，扩展值变化也须推进主版本。
+        boolean extensionsChanged = input.getExtensions() != null
+                && pageFields.save("basicDeliveryAddress", input.getId(), input.getExtensions(), false);
+        if (!extensionsChanged && StringUtils.isBlank(update.getSqlSet())) return;
         persist(old, patch, update);
     }
 
@@ -292,7 +295,7 @@ public class BasicDeliveryAddressServiceImpl extends ServiceImpl<BasicDeliveryAd
     /** 复用列表筛选和来源权限，最终列在 ExcelUtil 写流前再次裁剪。 */
     @Override
     public List<BasicDeliveryAddressExcelVO> exportRows(BasicDeliveryAddressQueryDTO query) {
-        var rows = views(super.list(query.toWrapper()), false);
+        var rows = views(super.list(pageFields.restrict(query.toWrapper(), "basicDeliveryAddress", query.getExtensionFilter())), false);
         return rows.stream().map(v -> {
             var row = new BasicDeliveryAddressExcelVO();
             row.setCode(v.getCode());

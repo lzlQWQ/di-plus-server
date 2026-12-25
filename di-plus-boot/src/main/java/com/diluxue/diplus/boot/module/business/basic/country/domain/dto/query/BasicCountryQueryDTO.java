@@ -24,7 +24,7 @@ import org.apache.commons.lang3.StringUtils;
 @Data
 @EqualsAndHashCode(callSuper = true)
 @PageParam.Headers(resource = "basicCountry", value = {"id:", "name", "shortCode", "enName", "parentId", "sortOrder", "gspFormName", "gspFormNo", "categoryIdentification", "tagCategory", "mainLabel", "washedLabel", "sizeLabel", "listingLabel", "nameEn", "nameTw", "nameJa", "nameVi", "createTime", "updateTime", "createByName:createBy", "updateByName:updateBy"})
-public class BasicCountryQueryDTO extends PageParam {
+public class BasicCountryQueryDTO extends com.diluxue.diplus.boot.module.system.design.ExtensionQuery {
 
     /** 档案资料模糊查询词。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)

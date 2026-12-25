@@ -53,6 +53,10 @@
 
     <select id="selectRows" resultType="com.diluxue.diplus.boot.module.business.basic.location.domain.entity.BasicLocationEntity">
         SELECT * FROM basic_location WHERE deleted = 0 AND warehouse_id = #{query.warehouseId}
+        <include refid="com.diluxue.diplus.boot.module.system.design.PageRecordDao.businessFilters">
+            <property name="pk" value="basic_location.id"/>
+            <property name="resource" value="basicLocation"/>
+        </include>
         <choose>
             <when test="scope != null and scope.kind.name() == 'ALL'"/>
             <when test="scope != null and scope.kind.name() == 'WAREHOUSES' and !scope.warehouseIds.isEmpty()">
