@@ -78,6 +78,30 @@ class SampleServiceTest {
         assertThrows(BusinessException.class,()->SampleService.calculate(wage,doc,List.of(row)));
     }
 
+    /** 行字段不能绕过所属明细组，借单也不能绕过来源样品订单和款号。 */
+    @Test void selectionAndLoanFollowSourceRights() {
+        var granted=mock(FieldAccess.class);
+        when(granted.canView(anyString(),anyString())).thenReturn(true);
+        var service=new SampleService(null,null,granted,null,null,null,null,null,null,null,null,null,null);
+        var user=mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(user);
+        try {
+            assertTrue(service.authorized(loan,"color"));
+            when(granted.canView("sampleOrder","lines")).thenReturn(false);
+            assertFalse(service.authorized(order,"size"));
+            assertFalse(service.authorized(loan,"color"));
+            when(granted.canView("sampleOrder","lines")).thenReturn(true);
+            when(granted.canView("productItem","colors")).thenReturn(false);
+            assertFalse(service.authorized(loan,"color"));
+            assertTrue(service.authorized(loan,"size"));
+            when(granted.canView("sampleWage","lines")).thenReturn(false);
+            assertFalse(service.authorized(wage,"lineAmount"));
+            assertFalse(service.authorized(wage,"sourceId"));
+            assertTrue(service.authorized(wage,"employeeId"));
+        } finally { RequestUtil.remove(); }
+    }
+
     /** 开放金额字段但没有工资金额操作点，依旧不能导出工资信息。 */
     @Test void wageNeedsBothGrants() {
         var granted=mock(FieldAccess.class);

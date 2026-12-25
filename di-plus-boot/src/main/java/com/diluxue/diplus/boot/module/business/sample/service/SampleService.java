@@ -94,6 +94,7 @@ public class SampleService {
     /** 映射目录和真实读写共用字段权限，关联名称继承其来源字段。 */
     public boolean authorized(SampleKind k,String key) {
         if (!fields.canView(k.resource,key) || k==wage && MONEY.contains(key) && !granted(k.permission+"amount")) return false;
+        if ((k.columns.contains(key) || key.equals("lineAmount")) && !fields.canView(k.resource,"lines")) return false;
         return switch (key) {
             case "sourceId" -> granted(order.permission+"query") && fields.canView(order.resource,"number")
                     && fields.canView(order.resource,"status");
@@ -103,7 +104,7 @@ public class SampleService {
             case "materialId" -> Arrays.stream(MaterialArchive.values()).anyMatch(this::materialAllowed);
             case "nodeId" -> granted("support:dict:query");
             case "color","size" -> k==loan ? authorized(k,"sourceId") && fields.canView(order.resource,"lines")
-                    && fields.canView(order.resource,key) : authorized(k,"styleId") && fields.canView("productItem",key+"s");
+                    && authorized(order,key) : authorized(k,"styleId") && fields.canView("productItem",key+"s");
             default -> true;
         };
     }
@@ -196,16 +197,22 @@ public class SampleService {
         if (k==loan) {
             var src=read(order,parent,false);
             check(APPROVED.equals(src.status),"请选择已审核样品订单");
+            require(sourceStyleVisible(src));
             return children(parent).stream().map(v -> color?v.color:v.size).collect(Collectors.toCollection(LinkedHashSet::new));
         }
         require(k==order && !lookup("styleId",Set.of(parent),null,true).isEmpty());
         var result=new LinkedHashSet<String>();
         if (color) colors.selectList(Wrappers.lambdaQuery(ProductItemColorEntity.class)
-                .eq(ProductItemColorEntity::getItemId,parent)).forEach(v -> result.add(v.getName()));
+                .eq(ProductItemColorEntity::getItemId,parent).eq(ProductItemColorEntity::getDisabledFlag,false)).forEach(v -> result.add(v.getName()));
         else sizes.selectList(Wrappers.lambdaQuery(ProductItemSizeEntity.class)
-                .eq(ProductItemSizeEntity::getItemId,parent)).forEach(v -> result.add(v.getName()));
+                .eq(ProductItemSizeEntity::getItemId,parent).eq(ProductItemSizeEntity::getDisabledFlag,false)).forEach(v -> result.add(v.getName()));
         result.removeIf(s -> s==null || s.isBlank());
         return result;
+    }
+
+    /** 款色、尺码即使经借单引用，也不得穿透原款号范围。 */
+    private boolean sourceStyleVisible(SampleDocument orderDoc) {
+        return orderDoc.styleId!=null && !lookup("styleId",Set.of(orderDoc.styleId),null,false).isEmpty();
     }
 
     /** 按记录批量取关联标签，避免列表逐行跨模块查询。 */
@@ -301,7 +308,8 @@ public class SampleService {
             var names=labels(k,rows,keys,false);
             design.fillRows(k.resource,id,"lines",rows,SampleLine::getId);
             // 已失去来源记录范围时不允许穿透单头单独读取款色与尺码。
-            if (k==order && !result.containsKey("styleId") || k==loan && !result.containsKey("sourceId")) {
+            if (k==order && !result.containsKey("styleId") || k==loan && (!result.containsKey("sourceId")
+                    || !sourceStyleVisible(read(order,doc.sourceId,false)))) {
                 if (strict) require(false);
                 keys.removeAll(List.of("color","size"));
             }
@@ -402,6 +410,7 @@ public class SampleService {
         }
         if (k==loan) {
             require(authorized(k,"color") && authorized(k,"size") && fields.canView(order.resource,"quantity"));
+            require(sourceStyleVisible(read(order,doc.sourceId,false)));
             checkLoan(children(doc.sourceId),lines.outstanding(doc.sourceId,doc.id==null?0:doc.id),rows);
         }
         calculate(k,doc,rows);
