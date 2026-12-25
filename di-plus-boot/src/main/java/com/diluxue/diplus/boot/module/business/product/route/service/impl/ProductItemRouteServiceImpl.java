@@ -359,7 +359,7 @@ public class ProductItemRouteServiceImpl extends ServiceImpl<ProductItemRouteDao
                         merged.getImageFileIds(), merged.getColorImageFileIds(),
                         merged.getPositionImageFileIds(), merged.getAttachmentFileIds());
                 verifyRouteFileBindings(targetRouteFiles, ownExistingFiles, existing.getId(), claimedDraftFiles);
-                if (hasRouteFieldChanges(existing, merged)) {
+                if (hasRouteFieldChanges(existing, merged) || rowInput.getRowExtensions() != null && !rowInput.getRowExtensions().isEmpty()) {
                     mergedUpdates.add(merged);
                     originalForUpdate.put(routeId, existing);
                     auditChanges.add(AuditFieldChange.builder()
@@ -423,6 +423,22 @@ public class ProductItemRouteServiceImpl extends ServiceImpl<ProductItemRouteDao
             for (ProductItemRouteEntity created : toInsert) {
                 super.save(created);
             }
+            // 增量保存，未提交的老路线也保留其动态列。新路线用入库后分配的行键。
+            var byId = submittedRows.stream().filter(r -> r.getId() != null)
+                    .collect(Collectors.toMap(ProductItemRouteRowDTO::getId, Function.identity()));
+            var patches = new ArrayList<ProductItemRouteRowDTO>();
+            var oldKeys = new ArrayList<Long>();
+            for (var old : existingRows) {
+                if (toDeleteById.containsKey(old.getId())) continue;
+                patches.add(byId.getOrDefault(old.getId(), new ProductItemRouteRowDTO()));
+                oldKeys.add(old.getId());
+            }
+            for (var inputRow : submittedRows) if (inputRow.getId() == null) {
+                patches.add(inputRow);
+                oldKeys.add(null);
+            }
+            pageFields.saveRows("productItemRoute", itemId, "routes", patches, oldKeys,
+                    finalRows.stream().map(ProductItemRouteEntity::getId).toList(), false);
             // 第四步递增审核头聚合版本号，确保并发写串行可感知
             int headerAffected = productItemRouteHeaderDao.incrementVersionIfUnchecked(
                     itemId, header.getVersion(), operatorId, now);
@@ -594,6 +610,27 @@ public class ProductItemRouteServiceImpl extends ServiceImpl<ProductItemRouteDao
             for (ProductItemRouteEntity copy : copiedRows) {
                 super.save(copy);
             }
+            var incoming = sourceRoutes.stream().map(src -> {
+                var dto = new ProductItemRouteRowDTO();
+                dto.setId(src.getId());
+                return dto;
+            }).toList();
+            pageFields.fillRows("productItemRoute", sourceItemId, "routes", incoming, ProductItemRouteRowDTO::getId);
+            var patches = new ArrayList<ProductItemRouteRowDTO>();
+            var oldKeys = new ArrayList<Long>();
+            if (!coverFlag) for (var old : targetExisting) {
+                oldKeys.add(old.getId());
+                patches.add(new ProductItemRouteRowDTO());
+            }
+            for (var src : incoming) {
+                if (src.getRowExtensions() != null) src.setRowExtensions(src.getRowExtensions().entrySet().stream()
+                        .filter(e -> fieldAccess.canEdit("productItemRoute", e.getKey() + "_new"))
+                        .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue)));
+                patches.add(src);
+                oldKeys.add(null);
+            }
+            pageFields.saveRows("productItemRoute", targetItemId, "routes", patches, oldKeys,
+                    finalRows.stream().map(ProductItemRouteEntity::getId).toList(), false);
             int headerAffected = productItemRouteHeaderDao.incrementVersionIfUnchecked(
                     targetItemId, targetHeader.getVersion(), operatorId, now);
             if (headerAffected != EXPECTED_AFFECTED_ROWS) {
@@ -913,6 +950,7 @@ public class ProductItemRouteServiceImpl extends ServiceImpl<ProductItemRouteDao
 
         List<ProductItemRouteEntity> safeEntities = routeEntities == null ? List.of() : routeEntities;
         List<ProductItemRouteVO> routeViews = buildRouteViews(safeEntities, canViewSubItem, visibleSubItemMap, canViewColors, colorById);
+        pageFields.fillRows("productItemRoute", item.getId(), "routes", routeViews, ProductItemRouteVO::getId);
         detail.setRoutes(routeViews);
 
         // 仅套装且具备双重授权时返回子款候选，否则省略

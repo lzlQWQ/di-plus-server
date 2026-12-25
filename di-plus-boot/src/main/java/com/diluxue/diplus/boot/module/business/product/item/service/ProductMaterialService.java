@@ -31,6 +31,8 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @RequiredArgsConstructor
 public class ProductMaterialService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.diluxue.diplus.boot.module.system.design.PageDesignService pageFields;
     private final ProductItemMaterialDao links;
     private final ProductItemDao styles;
     private final ObjectProvider<ProductItemService> service;
@@ -167,10 +169,12 @@ public class ProductMaterialService {
         boolean changed = false;
         require(input.stream().filter(v -> Boolean.TRUE.equals(v.getPrimaryFlag())).count() <= 1, "每款最多指定一条主面料");
         int order = 0;
+        var savedRows = new java.util.ArrayList<ProductItemMaterialEntity>();
         for (var form : input) {
             var old = form.getId() == null ? null : existing.remove(form.getId());
             require(form.getId() == null || old != null, "用料行重复或不属于本款号");
             var row = BeanUtil.copy(form, ProductItemMaterialEntity.class);
+            savedRows.add(row);
             row.setPrimaryFlag(Boolean.TRUE.equals(form.getPrimaryFlag()));
             row.setItemId(itemId);
             row.setSortOrder(order++);
@@ -205,6 +209,8 @@ public class ProductMaterialService {
             require(links.deleteById(row.getId()) == 1, "用料已变化，请刷新");
             changed = true;
         }
+        changed |= pageFields.saveRows("productItem",itemId,"materials",input,input.stream().map(r -> r.getId()).toList(),
+                savedRows.stream().map(r -> r.getId()).toList(), false);
         return changed;
     }
 

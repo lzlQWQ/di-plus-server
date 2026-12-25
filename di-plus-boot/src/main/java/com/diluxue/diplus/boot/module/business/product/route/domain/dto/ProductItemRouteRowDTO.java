@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.product.route.domain.dto;
 
+import com.diluxue.diplus.boot.module.system.design.DetailColumn;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.common.json.annotation.SerializeElementsAsString;
 import com.fasterxml.jackson.annotation.JsonIgnore;
@@ -28,7 +29,15 @@ import java.util.Set;
  * @since 2026/12/24
  */
 @Data
-public class ProductItemRouteRowDTO {
+public class ProductItemRouteRowDTO implements DetailColumn {
+    /** 明细动态列，空数组表示显式清空，未提交的键保留原值。 */
+    @com.diluxue.diplus.base.common.permission.FieldProperty(kind = com.diluxue.diplus.base.common.permission.FieldProperty.Kind.PLAIN)
+    @com.diluxue.diplus.base.module.support.audit.security.AuditField(policy = com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy.IGNORE)
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
+    @lombok.EqualsAndHashCode.Exclude
+    @lombok.ToString.Exclude
+    private java.util.Map<String,java.util.List<String>> rowExtensions;
+
 
     /** 工艺路线主键 ID（留空视为新增行，非空视为修改行且必须携带 version）。 */
     @Schema(description = "路线主键 ID（新增留空，编辑必填）")

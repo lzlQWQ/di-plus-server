@@ -87,6 +87,8 @@ class ProductItemServiceImplTest {
         FieldAccess access = mock(FieldAccess.class);
         ProductItemServiceImpl service = mock(ProductItemServiceImpl.class, org.mockito.Mockito.CALLS_REAL_METHODS);
         ReflectionTestUtils.setField(service, "baseMapper", dao);
+        ReflectionTestUtils.setField(service, "pageDesign",
+                org.mockito.Mockito.mock(com.diluxue.diplus.boot.module.system.design.PageDesignService.class));
         ReflectionTestUtils.setField(service, "fields", access);
         assertTrue(service.options().isEmpty());
         when(access.canView("productItem", "theme")).thenReturn(true);
@@ -283,6 +285,8 @@ class ProductItemServiceImplTest {
         ReflectionTestUtils.setField(service, "baseMapper", dao);
         ReflectionTestUtils.setField(service, "customerDao", customerDao);
         ReflectionTestUtils.setField(service, "customerArchives", customerArchives);
+        ReflectionTestUtils.setField(service, "pageDesign",
+                org.mockito.Mockito.mock(com.diluxue.diplus.boot.module.system.design.PageDesignService.class));
         ReflectionTestUtils.setField(service, "fields", access);
         ReflectionTestUtils.setField(service, "resolver", resolver);
         when(resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM)).thenReturn(scope);
@@ -476,6 +480,8 @@ class ProductItemServiceImplTest {
         ReflectionTestUtils.setField(service, "baseMapper", dao);
         ReflectionTestUtils.setField(service, "customerDao", customerDao);
         ReflectionTestUtils.setField(service, "customerArchives", customerArchives);
+        ReflectionTestUtils.setField(service, "pageDesign",
+                org.mockito.Mockito.mock(com.diluxue.diplus.boot.module.system.design.PageDesignService.class));
         ReflectionTestUtils.setField(service, "fields", access);
         ReflectionTestUtils.setField(service, "resolver", resolver);
         when(resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM)).thenReturn(scope);
