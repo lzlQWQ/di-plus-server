@@ -151,7 +151,7 @@ public class MaterialConversionServiceImpl extends ServiceImpl<MaterialConversio
             throw failure(UserErrorCode.PARAM_ERROR, "这两个单位已有换算，正反向无需重复配置", null);
         }
         var createdId = row.getId().toString();
-        if (input.getExtensions()!=null) pageFields.save("materialConversion",Long.valueOf(createdId),input.getExtensions(),true);
+        pageFields.save("materialConversion",Long.valueOf(createdId),input.getExtensions(),true);
         return createdId;
     }
 

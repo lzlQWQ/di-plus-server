@@ -169,7 +169,7 @@ public class MaterialCategoryServiceImpl extends ServiceImpl<MaterialCategoryDao
     @Transactional(rollbackFor = Exception.class)
     public String create(MaterialCategoryAddDTO input) {
         var createdId = insertArchive(input);
-        if (input.getExtensions()!=null) pageFields.save("materialCategory",Long.valueOf(createdId),input.getExtensions(),true);
+        pageFields.save("materialCategory",Long.valueOf(createdId),input.getExtensions(),true);
         return createdId;
     }
 

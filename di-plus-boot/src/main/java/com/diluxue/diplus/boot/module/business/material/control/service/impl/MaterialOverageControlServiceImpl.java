@@ -452,7 +452,7 @@ public class MaterialOverageControlServiceImpl
                                 "保存物料超数控制规则失败，请刷新后重试", "批量保存", String.valueOf(pending.rowNo()));
                     }
                     var dynamicValues=input.getRows().get(pending.rowNo()-1).getExtensions();
-                    if (dynamicValues!=null) pageFields.save("materialControl",target.getId(),dynamicValues,true);
+                    pageFields.save("materialControl",target.getId(),dynamicValues,true);
                     publishAuditEventAfterCommit(target.getId(), DataChangeLogActionEnum.INSERT,
                             "新增物料超数控制规则", buildCreateAuditChanges(target));
                 } else {
@@ -585,6 +585,7 @@ public class MaterialOverageControlServiceImpl
                     throw businessError(UserErrorCode.AUTHORIZATION_CONFLICT,
                             "导入第 " + bo.getRowNumber() + " 行写入失败，请重试", "导入保存", String.valueOf(bo.getRowNumber()));
                 }
+                pageFields.save("materialControl", entity.getId(), null, true);
                 publishAuditEventAfterCommit(entity.getId(), DataChangeLogActionEnum.INSERT,
                         "导入物料超数控制规则", buildCreateAuditChanges(entity));
             }

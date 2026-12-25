@@ -256,6 +256,7 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
         validate(row, null, true);
         var data = BeanUtil.copy(input, MaterialItemUpdateDTO.class);
         details.prepare(data, row, null);
+        pageDesign.validateRequired(MaterialArchive.current().resource, row, null);
         // 事务中校验当前会话，失败同步回滚关联更新。
         RequestUtil.verifyCurrentSession();
         try {
@@ -281,6 +282,16 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
                 || fields.submitted(input, "specifications") || fields.submitted(input, "colors");
         if (checkLocations) lockWarehouseRoot();
         var old = lock(input.getId(), input.getVersion());
+        // 从实际请求键判定纯动态修改，混合提交（包括显式清空）仍走下方完整业务校验。
+        var submitted = RequestUtil.getSubmittedProperties(input);
+        if (input.getExtensions() != null && submitted != null && Set.of("id", "version", "extensions").containsAll(submitted)) {
+            // 无需重验或改写既有规格、供应商、货位。真实变更仍与主档版本及审计列同事务提交。
+            if (pageDesign.save(MaterialArchive.current().resource, old.getId(), input.getExtensions(), false)) {
+                persist(old, new MaterialItemEntity(), Wrappers.lambdaUpdate(MaterialItemEntity.class)
+                        .eq(MaterialItemEntity::getId, old.getId()));
+            }
+            return;
+        }
         var original = details.read(old);
         org.springframework.beans.BeanUtils.copyProperties(old, original);
         var merged = fields.merge(original, input);
@@ -289,6 +300,7 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
         resolveSupplier(row, old);
         validate(row, old, false);
         details.prepare(merged, row, original);
+        pageDesign.validateRequired(MaterialArchive.current().resource, row, old);
         row.setId(old.getId());
         boolean locationsChanged = checkLocations && details.saveLocations(row, merged.getLocations());
         // 只更新改变的列，包括显式清空。
