@@ -27,9 +27,38 @@ PREPARE demo_coop_check FROM @demo_coop_probe;
 EXECUTE demo_coop_check;
 DEALLOCATE PREPARE demo_coop_check;
 
+-- 仅在已安装库存扩展的库核对五个新入口。隔离草稿按单号识别，页面办理的样本按备注识别。
+SET @demo_ext_probe=IF(EXISTS (
+    SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='basic_warehouse_rule'
+),
+    'SELECT
+      (SELECT COUNT(*) FROM basic_warehouse_rule WHERE deleted=0 AND name LIKE ''DEMO-EXT-%''),
+      (SELECT COUNT(*) FROM stock_document d WHERE d.deleted=0 AND d.kind=''selfin''
+       AND (d.number LIKE ''DEMO-EXT-%'' OR d.remark LIKE ''DEMO-EXT-%'')
+       AND EXISTS (SELECT 1 FROM stock_line l WHERE l.document_id=d.id AND l.deleted=0 AND l.progress_id IS NOT NULL)),
+      (SELECT COUNT(*) FROM cooperation_document d JOIN cooperation_line l ON l.document_id=d.id AND l.deleted=0
+       WHERE d.deleted=0 AND d.status=''POSTED'' AND d.kind IN (''fabricpick'',''accessorypick'',''fabricissue'',''accessoryissue'')
+         AND (d.number LIKE ''DEMO-COOP-%'' OR d.remark LIKE ''DEMO-EXT-%''
+              OR EXISTS (SELECT 1 FROM cooperation_document c WHERE c.source_id=d.id AND c.deleted=0
+                         AND c.remark LIKE ''DEMO-EXT-%''))),
+      COUNT(IF(h.kind=''refund'',1,NULL)),COUNT(IF(h.kind=''consume'',1,NULL))
+     INTO @rule_qty,@selfin_qty,@outside_qty,@refund_qty,@consume_qty
+     FROM cooperation_document h
+     WHERE h.deleted=0 AND (h.number LIKE ''DEMO-EXT-%'' OR h.remark LIKE ''DEMO-EXT-%'')
+       AND EXISTS (SELECT 1 FROM cooperation_line l WHERE l.document_id=h.id AND l.deleted=0)',
+    'SELECT 0,0,0,0,0 INTO @rule_qty,@selfin_qty,@outside_qty,@refund_qty,@consume_qty');
+PREPARE demo_ext_check FROM @demo_ext_probe;
+EXECUTE demo_ext_check;
+DEALLOCATE PREPARE demo_ext_check;
+
 -- 逐页复核，包括隐藏菜单。「未登记」提醒后续开发者给新菜单补充样本及校验。
 WITH samples AS (
     SELECT 'OPEN_PLATFORM' AS page_no,@demo_open_qty AS qty
+    UNION ALL SELECT 'BASIC_WAREHOUSE_RULE',@rule_qty
+    UNION ALL SELECT 'STOCK_SELFIN',@selfin_qty
+    UNION ALL SELECT 'COOPERATION_OUTSIDE',@outside_qty
+    UNION ALL SELECT 'COOPERATION_REFUND',@refund_qty
+    UNION ALL SELECT 'COOPERATION_CONSUME',@consume_qty
     UNION ALL
     SELECT CONCAT('COOPERATION_',UPPER(kind)) COLLATE utf8mb4_0900_as_cs,COUNT(*)
     FROM JSON_TABLE(@demo_coop_kinds,'$[*]' COLUMNS(kind VARCHAR(32) PATH '$')) AS coop GROUP BY kind

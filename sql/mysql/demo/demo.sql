@@ -982,3 +982,6 @@ END$$
 DELIMITER ;
 CALL demo_execution_1224();
 DROP PROCEDURE demo_execution_1224;
+
+-- 自制入库、仓库规则、外协库位与在外用料须分阶段通过页面办理，不能由主脚本直接过账。
+-- 仅本机隔离副本按 demo.md「外协在外与自制入库」运行 demo-stock-extension.sql。
