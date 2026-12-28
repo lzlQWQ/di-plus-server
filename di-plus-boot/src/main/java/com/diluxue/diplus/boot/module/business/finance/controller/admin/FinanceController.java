@@ -41,7 +41,7 @@ public class FinanceController {
 
     /** 按单据方向核对来源、往来单位、币种和可用余额。 */
     @GetMapping("/origins")
-    @Operation(summary="选择待对账或待核销的来源")
+    @Operation(summary="选择预付、对账或核销来源")
     public ResponseDTO<List<FinanceVO.Origin>> queryOrigins(@PathVariable FinanceKind kind,
              @RequestParam @NotBlank @Size(max=32) String sourceType,
              @RequestParam @NotBlank @Size(max=16) String partnerType,
@@ -98,7 +98,7 @@ public class FinanceController {
 
     /** 按原单匹配目标类型、对象和币种 -> 排除无可用额的单据。 */
     @GetMapping("/{id}/matches/candidates")
-    @Operation(summary="查询可用于异常费用挂账或预收核销的单据")
+    @Operation(summary="查询可用于异常费用挂账、预收或预付核销的单据")
     public ResponseDTO<List<FinanceVO.Match>> queryCandidates(@PathVariable FinanceKind kind, @PathVariable @Positive Long id,
                                                               @RequestParam(required=false) @Size(max=100) String keyword) {
         return ResponseDTO.ok(matching.candidates(kind, id, keyword));

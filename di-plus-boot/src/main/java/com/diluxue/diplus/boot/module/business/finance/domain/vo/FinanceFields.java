@@ -1170,6 +1170,160 @@ public final class FinanceFields {
         private Boolean receiptNo;
     }
 
+    /** 预付款单。 */
+    @FieldResource(value = "financePrepayment", name = "预付款单", purpose = FieldResource.Purpose.OUTPUT)
+    public static class Prepayment {
+        /** 核销关联单据。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核销关联单据", editable = false, order = 30)
+        private Boolean matchTargetId;
+        /** 核销金额。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核销金额", editable = true, order = 31)
+        private Boolean matchAmount;
+        /** 核销备注。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核销备注", editable = true, order = 32)
+        private Boolean matchRemark;
+        /** 核销状态。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核销状态", editable = false, order = 33)
+        private Boolean matchStatus;
+        /** 核销可用额。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核销可用额", editable = false, order = 34)
+        private Boolean matchRemaining;
+        /** 单号。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单号", editable = false, order = 1)
+        private Boolean number;
+        /** 状态。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "状态", editable = false, order = 2)
+        private Boolean status;
+        /** 原币合计。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "原币合计", editable = false, order = 3)
+        private Boolean totalAmount;
+        /** 本币合计。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "本币合计", editable = false, order = 4)
+        private Boolean baseAmount;
+        /** 可见往来余额。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "可见往来余额", editable = false, order = 5)
+        private Boolean balance;
+        /** 创建时间。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "创建时间", editable = false, order = 6)
+        private Boolean createTime;
+        /** 更新时间。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "更新时间", editable = false, order = 7)
+        private Boolean updateTime;
+        /** 审核时间。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "审核时间", editable = false, order = 8)
+        private Boolean approveTime;
+        /** 过账时间。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "过账时间", editable = false, order = 9)
+        private Boolean postTime;
+        /** 冲销时间。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "冲销时间", editable = false, order = 10)
+        private Boolean reverseTime;
+        /** 业务日期。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "业务日期", editable = true, order = 11)
+        private Boolean date;
+        /** 往来类型。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "往来类型", editable = true, order = 12)
+        private Boolean partnerType;
+        /** 往来单位。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "往来单位", editable = true, order = 13)
+        private Boolean partnerId;
+        /** 币种。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "币种", editable = true, order = 14)
+        private Boolean currencyId;
+        /** 汇率。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "汇率", editable = true, order = 15)
+        private Boolean exchangeRate;
+        /** 备注。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "备注", editable = true, order = 18)
+        private Boolean remark;
+        /** 明细。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "明细", editable = true, order = 19)
+        private Boolean lines;
+        /** 凭证科目。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "凭证科目", editable = true, order = 20)
+        private Boolean subjectId;
+        /** 原币金额。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "原币金额", editable = true, order = 21)
+        private Boolean amount;
+        /** 原因。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "原因", editable = true, order = 22)
+        private Boolean reason;
+        /** 来源类型。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "来源类型", editable = true, order = 40)
+        private Boolean sourceType;
+        /** 来源单据。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "来源单据", editable = true, order = 41)
+        private Boolean sourceId;
+        /** 来源原额。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "来源原额", editable = false, order = 42)
+        private Boolean sourceAmount;
+        /** 来源可用额。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "来源可用额", editable = false, order = 43)
+        private Boolean sourceRemaining;
+        /** 付款账户。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "付款账户", editable = true, order = 16)
+        private Boolean accountId;
+        /** 付款参考号。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "付款参考号", editable = true, order = 17)
+        private Boolean receiptNo;
+    }
+
+    /** 预付款单·新增。 */
+    @FieldResource(value = "financePrepaymentCreate", name = "预付款单·新增", purpose = FieldResource.Purpose.OUTPUT)
+    public static class PrepaymentCreate {
+        /** 核销关联单据。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核销关联单据", editable = true, order = 30)
+        private Boolean matchTargetId;
+        /** 核销金额。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核销金额", editable = true, order = 31)
+        private Boolean matchAmount;
+        /** 核销备注。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核销备注", editable = true, order = 32)
+        private Boolean matchRemark;
+        /** 业务日期。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "业务日期", editable = true, order = 11)
+        private Boolean date;
+        /** 往来类型。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "往来类型", editable = true, order = 12)
+        private Boolean partnerType;
+        /** 往来单位。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "往来单位", editable = true, order = 13)
+        private Boolean partnerId;
+        /** 币种。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "币种", editable = true, order = 14)
+        private Boolean currencyId;
+        /** 汇率。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "汇率", editable = true, order = 15)
+        private Boolean exchangeRate;
+        /** 备注。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "备注", editable = true, order = 18)
+        private Boolean remark;
+        /** 明细。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "明细", editable = true, order = 19)
+        private Boolean lines;
+        /** 凭证科目。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "凭证科目", editable = true, order = 20)
+        private Boolean subjectId;
+        /** 原币金额。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "原币金额", editable = true, order = 21)
+        private Boolean amount;
+        /** 原因。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "原因", editable = true, order = 22)
+        private Boolean reason;
+        /** 来源类型。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "来源类型", editable = true, order = 40)
+        private Boolean sourceType;
+        /** 来源单据。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "来源单据", editable = true, order = 41)
+        private Boolean sourceId;
+        /** 付款账户。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "付款账户", editable = true, order = 16)
+        private Boolean accountId;
+        /** 付款参考号。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "付款参考号", editable = true, order = 17)
+        private Boolean receiptNo;
+    }
+
     /** 付款单。 */
     @FieldResource(value = "financePayout", name = "付款单", purpose = FieldResource.Purpose.OUTPUT)
     public static class Payout {

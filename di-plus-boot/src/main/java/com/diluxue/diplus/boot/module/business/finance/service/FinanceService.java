@@ -170,9 +170,8 @@ public class FinanceService {
         if (ids.isEmpty()) return used;
         for (var row : lines.allocations(type, ids, excluding)) used.put(row.sourceId, row.amount);
         if (k.cash()) {
-            var q = FinanceMatchService.active(FinanceKind.valueOf(type), ids)
-                    .select(FinanceMatch::getTargetId, FinanceMatch::getAmount);
-            for (var row : matches.selectList(q)) used.merge(row.targetId, row.amount, BigDecimal::add);
+            FinanceMatchService.claims(FinanceKind.valueOf(type), ids, null, documents, matches)
+                    .forEach((id, amount) -> used.merge(id, amount, BigDecimal::add));
         }
         return used;
     }
@@ -180,7 +179,7 @@ public class FinanceService {
     /** 财务单号全局唯一，旧核销查询可同时含多个目标类别，逐类合并收付款占用。 */
     Map<Long,BigDecimal> cashOccupied(FinanceKind k, Collection<Long> ids) {
         var result = new HashMap<Long,BigDecimal>();
-        if (k.matchSource() || k.cash() || ids.isEmpty()) return result;
+        if ((k.matchSource() && k != FinanceKind.payableexpense) || k.cash() || ids.isEmpty()) return result;
         for (var type : (k.payable ? FinanceKind.payout : FinanceKind.receipt).sourceTypes()) {
             for (var row : lines.allocations(type, ids, null)) result.merge(row.sourceId, row.amount, BigDecimal::add);
         }
@@ -211,7 +210,16 @@ public class FinanceService {
 
     /** 对账金额直接复制上游原额。上游撤权后，核销及收付款均不能借财务单号继续读取。 */
     boolean statementReadable(FinanceKind k, FinanceDocument doc) {
-        if (!k.statement()) return true;
+        if (k == FinanceKind.payableexpense) {
+            // 异常费用被选入付款或核销时，原费用上挂接的采购与外协也须在范围内。
+            try {
+                expenses.verify(doc, false, doc);
+                return true;
+            } catch (BusinessException unavailable) {
+                return false;
+            }
+        }
+        if (!k.externalOrigin()) return true;
         if (!authorized(k, "sourceType") || !authorized(k, "sourceId")
                 || !authorized(k, "partnerId") || !authorized(k, "currencyId")) return false;
         var rows = children(List.of(doc.id));
@@ -226,6 +234,8 @@ public class FinanceService {
 
     /** 已释放的记录仍逐字段复核来源，显示原始对账金额。 */
     private StatementSources.Origin statementOrigin(FinanceDocument doc, FinanceLine row, boolean lock) {
+        if (FinanceKind.prepayment.name().equals(doc.kind))
+            return statementSources.prepaymentOrigin(doc, row, lock, !lock && historical(doc));
         if (!lock && historical(doc))
             return statementSources.history(row.sourceType, doc.partnerType, doc.partnerId, doc.currencyId, row.sourceId);
         return statementSources.resolve(row.sourceType, doc.partnerType, doc.partnerId, doc.currencyId, row.sourceId, lock);
@@ -266,7 +276,7 @@ public class FinanceService {
     public List<FinanceVO.Origin> origins(FinanceKind k, String type, String partnerType, Long partnerId,
                                           Long currencyId, String keyword) {
         selection(k, type, partnerType, partnerId, currencyId);
-        if (k.statement()) return candidates(k, type, statementSources.options(type, partnerType, partnerId, currencyId, keyword));
+        if (k.externalOrigin()) return candidates(k, type, statementSources.options(type, partnerType, partnerId, currencyId, keyword));
         return cashOptions(k, type, partnerType, partnerId, currencyId, keyword, false);
     }
 
@@ -301,7 +311,7 @@ public class FinanceService {
         var currency = (Long) parse(Long.class, head.get("currencyId"), "currencyId");
         if (type == null || !k.sourceTypes().contains(type) || id == null || currency == null || !validType(k, partner)) return null;
         selection(k, type, partner, id, currency);
-        if (k.statement()) {
+        if (k.externalOrigin()) {
             var row = statementSources.find(type, partner, id, currency, number);
             return row == null ? null : candidates(k, type, List.of(row)).stream().findFirst().orElse(null);
         }
@@ -314,7 +324,7 @@ public class FinanceService {
         if (type == null || row.sourceId == null || !k.sourceTypes().contains(type)) return null;
         StatementSources.Origin origin;
         boolean history = !lock && historical(doc);
-        if (k.statement()) {
+        if (k.externalOrigin()) {
             origin = statementOrigin(doc, row, lock);
         } else {
             var target = FinanceKind.valueOf(type);
@@ -363,7 +373,8 @@ public class FinanceService {
         check(row.sourceVersion == null || row.sourceVersion.equals(origin.sourceVersion()), "来源版本已变更，请刷新");
         var remaining = new BigDecimal(origin.sourceRemaining());
         if (k.statement()) check(remaining.signum() != 0 && row.amount.compareTo(remaining) == 0, "请按未占用来源的整行金额对账");
-        else check(row.amount.signum() > 0 && row.amount.compareTo(remaining) <= 0, "收付款超过来源可用额");
+        else check(row.amount.signum() > 0 && row.amount.compareTo(remaining) <= 0,
+                k == FinanceKind.prepayment ? "预付金额超过来源可用额" : "收付款超过来源可用额");
     }
 
     /** 核对本单和有效往来对象，候选同时受来源查询和原始记录范围约束。 */
@@ -405,12 +416,12 @@ public class FinanceService {
     }
 
     /** 受控表头 -> 来源键复核 -> 动态字段及日期 -> 稳定排序后按当前范围计数。 */
-    private LambdaQueryWrapper<FinanceDocument> query(FinanceKind k, FinanceQueryDTO input) {
+    private LambdaQueryWrapper<FinanceDocument> query(FinanceKind k, FinanceQueryDTO input, boolean display) {
         // 导出和分页共用完全相同的过滤条件。
         require(k, "query");
         var q = Wrappers.lambdaQuery(FinanceDocument.class).eq(FinanceDocument::getKind, k.name());
         // 受控字段不能用于无权限筛选或排序。
-        applyHeaders(k, input, q);
+        applyHeaders(k, input, q, display);
         // 关联键必须回到允许查询的档案，而非仅按任意 ID 过滤。
         if (input.getPartnerType() != null && !input.getPartnerType().isBlank()) {
             permit(authorized(k, "partnerType") && validType(k, input.getPartnerType()));
@@ -426,7 +437,7 @@ public class FinanceService {
                     Set.of(input.getCurrencyId()), false).containsKey(input.getCurrencyId()));
             q.eq(FinanceDocument::getCurrencyId, input.getCurrencyId());
         }
-        // 账户仅限预收、收款、付款，其他模块不得借筛选条件匹配记录数。
+        // 账户仅限预收、预付、收款、付款，其他模块不得借筛选条件匹配记录数。
         if (input.getAccountId() != null) {
             permit(authorized(k, "accountId") && sources.names(k, "accountId", null,
                     Set.of(input.getAccountId()), false).containsKey(input.getAccountId()));
@@ -451,11 +462,18 @@ public class FinanceService {
         // 动态筛选先于总数、分页和导出。
         design.restrict(q, k.resource, input.getExtensionFilter());
         q.orderByDesc(FinanceDocument::getCreateTime, FinanceDocument::getId);
-        return scopes.read(q, k.scope, FinanceDocument::getDepartmentId);
+        return scoped(k, q, display);
+    }
+
+    /** 关联本人只扩充页面可读范围，批量导出与隐藏金额预检必须按同一授权口径。 */
+    private LambdaQueryWrapper<FinanceDocument> scoped(FinanceKind k, LambdaQueryWrapper<FinanceDocument> q,
+                                                        boolean display) {
+        return display ? scopes.read(q, k.scope, FinanceDocument::getDepartmentId)
+                : scopes.query(q, k.scope, FinanceDocument::getDepartmentId);
     }
 
     /** 表头白名单和权限 -> 中文名称匹配所有对应编码 -> 其他列及排序使用公共表头能力。 */
-    private void applyHeaders(FinanceKind k, FinanceQueryDTO input, LambdaQueryWrapper<FinanceDocument> q) {
+    private void applyHeaders(FinanceKind k, FinanceQueryDTO input, LambdaQueryWrapper<FinanceDocument> q, boolean display) {
         // 先验证整体请求，避免重复的枚举条件被拆分后逃过校验。
         PageUtil.validateHeaders(input);
         if (input.getHeaderSort() != null) permit(authorized(k, input.getHeaderSort().getField()));
@@ -487,12 +505,17 @@ public class FinanceService {
             }
         }
         // 已撤权的原单不得借合计金额的排序或过滤探测。
-        if (k.statement() && (ordinary.getHeaderSort() != null
+        if (k.externalOrigin() && (ordinary.getHeaderSort() != null
                 && Set.of("totalAmount","baseAmount").contains(ordinary.getHeaderSort().getField())
                 || filters.stream().anyMatch(filter -> Set.of("totalAmount","baseAmount").contains(filter.getField())))) {
             var all = Wrappers.lambdaQuery(FinanceDocument.class).eq(FinanceDocument::getKind, k.name());
-            var hidden = documents.selectList(scopes.read(all, k.scope, FinanceDocument::getDepartmentId))
-                    .stream().filter(d -> !statementReadable(k, d)).map(FinanceDocument::getId).toList();
+            var groups = documents.selectList(scoped(k, all, display)).stream()
+                    .collect(Collectors.groupingBy(FinanceDocument::getPartnerType));
+            var hidden = new ArrayList<Long>();
+            for (var group : groups.values()) {
+                var labels = labels(k, group, List.of("partnerId", "currencyId"));
+                for (var doc : group) if (!amountVisible(k, doc, labels)) hidden.add(doc.id);
+            }
             if (!hidden.isEmpty()) q.notIn(FinanceDocument::getId, hidden);
         }
         // 非枚举列保留统一转义与字段映射。
@@ -500,12 +523,31 @@ public class FinanceService {
         PageUtil.applyHeaders(ordinary, q, HEADERS);
     }
 
+    /** 头部按相同对象类型批量校验标签，避免逐单查询，也防止供应商和工厂同键串用。 */
+    private Map<String,Map<Long,String>> labels(FinanceKind k, List<FinanceDocument> group, List<String> keys) {
+        var result = new HashMap<String,Map<Long,String>>();
+        for (var key : keys) {
+            if (!key.endsWith("Id") || FinanceExpenseSources.extra(key) || !authorized(k, key)) continue;
+            var ids = group.stream().map(d -> (Long) new BeanWrapperImpl(d).getPropertyValue(key))
+                    .filter(Objects::nonNull).collect(Collectors.toSet());
+            result.put(key, sources.names(k, key, group.getFirst().partnerType, ids, false));
+        }
+        return result;
+    }
+
+    /** 列表回显、排序和表头筛选都须保留对象与币种可见性，不能用行数判断隐藏金额。 */
+    private boolean amountVisible(FinanceKind k, FinanceDocument doc, Map<String,Map<Long,String>> labels) {
+        return labels.getOrDefault("partnerId", Map.of()).get(doc.partnerId) != null
+                && labels.getOrDefault("currencyId", Map.of()).get(doc.currencyId) != null
+                && statementReadable(k, doc);
+    }
+
     /** 先分页 -> 批量解析主表字段、标签及可见余额。 */
     @Transactional(readOnly = true)
     public FinanceVO.Listing page(FinanceKind k, FinanceQueryDTO input) {
         // 防止负页长绕过分页限制。
         check(input.getPageNum() > 0 && input.getPageSize() > 0, "请输入有效页码和每页条数");
-        var page = documents.selectPage(new Page<>(input.getPageNum(), input.getPageSize()), query(k, input));
+        var page = documents.selectPage(new Page<>(input.getPageNum(), input.getPageSize()), query(k, input, true));
         return new FinanceVO.Listing(page.getTotal(), project(k, page.getRecords(), false, false).stream().map(FinanceVO::new).toList());
     }
 
@@ -518,7 +560,7 @@ public class FinanceService {
         final int batchSize = 50;
         // 同一事务内采用稳定顺序分批，任一工作表超限时回调抛错，中止后续查询。
         for (int i = 1; ; i++) {
-            var batch = documents.selectPage(new Page<>(i, batchSize, false), query(k, input)).getRecords();
+            var batch = documents.selectPage(new Page<>(i, batchSize, false), query(k, input, false)).getRecords();
             project(k, batch, true, false).forEach(consume);
             if (batch.size() < batchSize) return;
         }
@@ -564,7 +606,7 @@ public class FinanceService {
             if (source.payable != k.payable || !granted(source.permission + "query")
                     || !BALANCE_FIELDS.stream().allMatch(key -> authorized(source, key))) continue;
             // 已入账对账单必须保留上游可见性，不能凭其他模块的余额反推被隐藏的销售或结算金额。
-            if (source.statement()) {
+            if (source.externalOrigin()) {
                 var q = Wrappers.lambdaQuery(FinanceDocument.class).eq(FinanceDocument::getKind, source.name())
                         .eq(FinanceDocument::getStatus, POSTED.name())
                         .in(FinanceDocument::getPartnerId, docs.stream().map(d -> d.partnerId).distinct().toList())
@@ -625,18 +667,11 @@ public class FinanceService {
         design.fill(k.resource, docs);
         for (var group : byType.values()) {
             // 每一类对象集中查询一次来源，不按单头逐条访问。
-            var labels = new HashMap<String, Map<Long, String>>();
-            for (var key : k.headers) {
-                if (!key.endsWith("Id") || FinanceExpenseSources.extra(key) || !authorized(k, key)) continue;
-                var ids = group.stream().map(d -> (Long) new BeanWrapperImpl(d).getPropertyValue(key))
-                        .filter(Objects::nonNull).collect(Collectors.toSet());
-                labels.put(key, sources.names(k, key, group.getFirst().partnerType, ids, false));
-            }
+            var labels = labels(k, group, k.headers);
             for (var d : group) {
                 // 版本为写入定位条件，扩展字段由设计模块单独裁剪。
                 var out = visible(k, d, keys, labels, strict);
-                if (k.statement() && (!out.containsKey("partnerId") || !out.containsKey("currencyId")
-                        || !statementReadable(k, d))) {
+                if (k.externalOrigin() && !amountVisible(k, d, labels)) {
                     if (strict) permit(false);
                     hidden.add(d.id);
                     out.remove("totalAmount");
@@ -791,7 +826,7 @@ public class FinanceService {
         check(doc.exchangeRate != null && doc.exchangeRate.signum() > 0, "汇率必须大于零");
         check(!k.hasAccount() || doc.accountId != null, "请选择收付账户");
         check(!rows.isEmpty() && rows.size() <= MAX_DOCUMENT_LINES, "请提交1至500行明细");
-        // 期初、调账和异常费用保留正负方向。预收只录正数，过账时由系统扣减应收。
+        // 期初、调账和异常费用保留正负方向。预收预付只录正数，过账时分别扣减应收和应付。
         BigDecimal sum = BigDecimal.ZERO;
         for (var row : rows) {
             check(row.subjectId != null && row.amount != null && row.amount.signum() != 0, "请填写明细科目和非零金额");
@@ -846,7 +881,8 @@ public class FinanceService {
         // 导入预览同样使用普通写范围。
         require(k, writing ? "import" : "export");
         permit(authorized(k, "lines"));
-        var doc = read(k, id, false, !writing);
+        // 人员关联只扩充界面展示范围，不允许用明细工作簿获取不可导出的动态值。
+        var doc = read(k, id, false, false);
         doc.lines = children(List.of(id));
         if (writing) {
             // 草稿预览不写数据库，提交时重查并加锁。

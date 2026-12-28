@@ -20,6 +20,9 @@ import com.diluxue.diplus.boot.module.business.finance.dao.FinanceDocumentDao;
 import com.diluxue.diplus.boot.module.business.finance.dao.FinanceLineDao;
 import com.diluxue.diplus.boot.module.business.finance.domain.entity.FinanceDocument;
 import com.diluxue.diplus.boot.module.business.finance.domain.entity.FinanceLine;
+import com.diluxue.diplus.boot.module.business.order.dao.TradeOrderDao;
+import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
+import com.diluxue.diplus.boot.module.business.order.service.OrderKind;
 import com.diluxue.diplus.boot.module.business.stock.dao.StockDocumentDao;
 import com.diluxue.diplus.boot.module.business.stock.dao.StockLineDao;
 import com.diluxue.diplus.boot.module.business.stock.domain.entity.StockDocument;
@@ -65,6 +68,7 @@ public class StatementSources {
     private final CooperationDocumentDao cooperation;
     private final CooperationLineDao cooperationLines;
     private final SupplyDao supply;
+    private final TradeOrderDao purchases;
     private final DataScopeOperations scopes;
     private final BasicCurrencyDao currencies;
     private final FieldAccess fields;
@@ -80,7 +84,13 @@ public class StatementSources {
     public record Origin(Long id, String number, BigDecimal amount, Integer version) {}
 
     /** 候选、单条复核和工作簿匹配复用同一组来源限制。 */
-    private record Filter(Long partner, Long currency, Long id, boolean lock, String keyword, boolean exact, boolean history) {
+    private record Filter(Long partner, Long currency, Long id, boolean lock, String keyword, boolean exact, boolean history,
+                          Long retainedLine, BigDecimal requested) {
+        /** 常规查单不保留已结案采购来源。 */
+        Filter(Long partner, Long currency, Long id, boolean lock, String keyword, boolean exact, boolean history) {
+            this(partner, currency, id, lock, keyword, exact, history, null, null);
+        }
+
         /** 带行号时仅按单号部分查库，行号在授权后比对。 */
         String number() { return StringUtils.substringBefore(keyword, "#"); }
     }
@@ -95,6 +105,14 @@ public class StatementSources {
         if (id == null) return null;
         var matches = lookup(type, partnerType, new Filter(partnerId, currencyId, id, lock, null, false, false));
         return matches.size() == 1 ? matches.getFirst() : null;
+    }
+
+    /** 结案采购单只允许先前已占用的同一预付行保留，禁止追加金额。 */
+    Origin prepaymentOrigin(FinanceDocument doc, FinanceLine row, boolean lock, boolean history) {
+        if (row.sourceId == null || !FinanceKind.prepayment.sourceTypes().contains(row.sourceType)) return null;
+        var rows = lookup(row.sourceType, doc.partnerType,
+                new Filter(doc.partnerId, doc.currencyId, row.sourceId, lock, null, false, history, row.id, row.amount));
+        return rows.size() == 1 ? rows.getFirst() : null;
     }
 
     /** 作废及冲销后的只读追溯保留原标签，按原授权查询，永远不参与新选单。 */
@@ -122,6 +140,11 @@ public class StatementSources {
         if (currency == null) return List.of();
         boolean base = Boolean.TRUE.equals(currency.getBaseFlag()) && fields.canView("basicCurrency", "baseFlag");
         return switch (type) {
+            case "FABRIC_PURCHASE", "ACCESSORY_PURCHASE" -> "SUPPLIER".equals(partnerType)
+                    ? purchase(filter, OrderKind.valueOf(type), base, currency) : List.of();
+            case "BUY" -> base && "SUPPLIER".equals(partnerType) ? contract(filter, CooperationKind.buy) : List.of();
+            case "PROCESS", "MATERIAL" -> base && "FACTORY".equals(partnerType)
+                    ? contract(filter, CooperationKind.valueOf(type.toLowerCase(Locale.ROOT))) : List.of();
             case SALE, SALE_RETURN -> base && "CUSTOMER".equals(partnerType)
                     ? stock(filter, SALE.equals(type) ? StockKind.sale : StockKind.salereturn) : List.of();
             case COOP -> base && "FACTORY".equals(partnerType) ? cooperation(filter) : List.of();
@@ -149,7 +172,14 @@ public class StatementSources {
             Set<Long> claimed = new HashSet<>();
             if (filter.id == null && !filter.exact && !candidates.isEmpty()) {
                 var ids = candidates.stream().map(Origin::id).toList();
-                lines.allocations(type, ids, null).forEach(line -> claimed.add(line.sourceId));
+                var used = new HashMap<Long, BigDecimal>();
+                lines.allocations(type, ids, null).forEach(line -> used.put(line.sourceId, line.amount));
+                for (var item : candidates) {
+                    var amount = used.get(item.id);
+                    // 对账只能整行占用；预付按累计金额占用，尚有余额则继续展示。
+                    if (amount != null && (!FinanceKind.prepayment.sourceTypes().contains(type)
+                            || amount.compareTo(item.amount) >= 0)) claimed.add(item.id);
+                }
             }
             for (var item : candidates) {
                 if (claimed.contains(item.id)) continue;
@@ -299,6 +329,79 @@ public class StatementSources {
         return cooperation.selectList(scopes.query(query, kind.scope, CooperationDocument::getDepartmentId, CooperationDocument::getCreateBy));
     }
 
+    /** 同币种跨汇率期认同一币别及本位币，不以名称或换算金额替代。 */
+    private List<Long> compatibleCurrencies(BasicCurrencyEntity currency) {
+        return currencies.selectList(Wrappers.lambdaQuery(BasicCurrencyEntity.class)
+                .select(BasicCurrencyEntity::getId)
+                .eq(BasicCurrencyEntity::getCode, currency.getCode())
+                .eq(BasicCurrencyEntity::getBaseFlag, currency.getBaseFlag())
+                .eq(currency.getStandardId() != null, BasicCurrencyEntity::getStandardId, currency.getStandardId())
+                .isNull(currency.getStandardId() == null, BasicCurrencyEntity::getStandardId))
+                .stream().map(BasicCurrencyEntity::getId).toList();
+    }
+
+    /** 预付款只按可见的采购单原币货款计算，不把税费、分期计划再相加。 */
+    private List<Origin> purchase(Filter filter, OrderKind kind, boolean base, BasicCurrencyEntity currency) {
+        if (!granted("order:" + kind.resource.toLowerCase(Locale.ROOT) + ":query")
+                || !see(kind.resource, "orderNo", "status", "partyId", "currencyId", "totalAmount", "lines")
+                || !see(kind.resource + "Line", "quantity", "price", "amount")) return List.of();
+        var compatible = compatibleCurrencies(currency);
+        if (compatible.isEmpty()) return List.of();
+        var query = Wrappers.lambdaQuery(TradeOrderEntity.class)
+                .select(TradeOrderEntity::getId, TradeOrderEntity::getOrderNo, TradeOrderEntity::getVersion,
+                        TradeOrderEntity::getStatus, TradeOrderEntity::getTotalAmount)
+                .eq(TradeOrderEntity::getKind, kind.name()).eq(TradeOrderEntity::getPartyId, filter.partner)
+                .eq(filter.id != null, TradeOrderEntity::getId, filter.id)
+                .in(!filter.history, TradeOrderEntity::getStatus, filter.retainedLine == null
+                        ? List.of("APPROVED", "FINANCED") : List.of("APPROVED", "FINANCED", "CLOSED"))
+                .eq(filter.exact, TradeOrderEntity::getOrderNo, filter.number())
+                .like(!filter.exact && filter.number() != null, TradeOrderEntity::getOrderNo, filter.number())
+                .orderByDesc(TradeOrderEntity::getId);
+        if (base) query.and(q -> q.in(TradeOrderEntity::getCurrencyId, compatible).or().isNull(TradeOrderEntity::getCurrencyId));
+        else query.in(TradeOrderEntity::getCurrencyId, compatible);
+        scopes.query(query, kind.scope, TradeOrderEntity::getDepartmentId, TradeOrderEntity::getCreateBy);
+        return load(kind.name(), purchases, query, filter, docs -> {
+            var result = new ArrayList<Origin>();
+            for (var doc : docs) {
+                var amount = limit(doc.getTotalAmount());
+                if (!filter.history && "CLOSED".equals(doc.getStatus())) {
+                    // 行 ID 在明细合并时已复核所属，新增、换绑、增加金额均不可借结案单扩大占用。
+                    var original = lines.selectById(filter.retainedLine);
+                    if (original == null || !kind.name().equals(original.sourceType) || !doc.getId().equals(original.sourceId)) continue;
+                    if (filter.lock) check(filter.requested.compareTo(original.amount) <= 0, "结案采购单不能增加预付金额");
+                }
+                if (filter.history || amount.signum() > 0)
+                    result.add(new Origin(doc.getId(), doc.getOrderNo(), amount, doc.getVersion()));
+            }
+            return result;
+        });
+    }
+
+    /** 成品外购、外协和物料加工分别绑定真实供应商或工厂，源单无币别只接受本位币。 */
+    private List<Origin> contract(Filter filter, CooperationKind kind) {
+        var buy = kind == CooperationKind.buy;
+        if (!permitted(cooperationService.getObject(), kind, buy ? "supplierId" : "factoryId", "totalAmount")) return List.of();
+        var query = Wrappers.lambdaQuery(CooperationDocument.class)
+                .select(CooperationDocument::getId, CooperationDocument::getNumber,
+                        CooperationDocument::getVersion, CooperationDocument::getTotalAmount)
+                .eq(CooperationDocument::getKind, kind.name()).eq(!filter.history, CooperationDocument::getStatus, "APPROVED")
+                .eq(buy, CooperationDocument::getSupplierId, filter.partner)
+                .eq(!buy, CooperationDocument::getFactoryId, filter.partner)
+                .eq(filter.id != null, CooperationDocument::getId, filter.id)
+                .eq(filter.exact, CooperationDocument::getNumber, filter.number())
+                .like(!filter.exact && filter.number() != null, CooperationDocument::getNumber, filter.number())
+                .orderByDesc(CooperationDocument::getId);
+        scopes.query(query, kind.scope, CooperationDocument::getDepartmentId, CooperationDocument::getCreateBy);
+        return load(kind.name().toUpperCase(Locale.ROOT), cooperation, query, filter, docs -> docs.stream()
+                .map(d -> new Origin(d.id, d.number, limit(d.totalAmount), d.version))
+                .filter(d -> filter.history || d.amount.signum() > 0).toList());
+    }
+
+    /** 来源保留高精度，预付上限向下截到分，禁止多预付。 */
+    static BigDecimal limit(BigDecimal amount) {
+        return amount == null ? BigDecimal.ZERO : amount.setScale(2, RoundingMode.DOWN);
+    }
+
     /** 采购和外发应付结算按本单币种及往来单位匹配，原币缺失时只允许本位币。 */
     private List<Origin> supply(Filter filter, boolean factory, boolean base, BasicCurrencyEntity currency) {
         var kind = SupplyKind.Settlement;
@@ -317,13 +420,7 @@ public class StatementSources {
                 .like(!filter.exact && filter.number() != null, SupplyRecord::getNumber, filter.number())
                 .orderByDesc(SupplyRecord::getCreateTime, SupplyRecord::getId);
         // 同一币种每月可能有新档案。币种编码和所属本位币必须匹配，旧汇率期不改写。
-        var compatible = currencies.selectList(Wrappers.lambdaQuery(BasicCurrencyEntity.class)
-                .select(BasicCurrencyEntity::getId)
-                .eq(BasicCurrencyEntity::getCode, currency.getCode())
-                .eq(BasicCurrencyEntity::getBaseFlag, currency.getBaseFlag())
-                .eq(currency.getStandardId() != null, BasicCurrencyEntity::getStandardId, currency.getStandardId())
-                .isNull(currency.getStandardId() == null, BasicCurrencyEntity::getStandardId))
-                .stream().map(BasicCurrencyEntity::getId).toList();
+        var compatible = compatibleCurrencies(currency);
         if (compatible.isEmpty()) return List.of();
         if (base) query.and(c -> c.in(SupplyRecord::getCurrencyId, compatible).or().isNull(SupplyRecord::getCurrencyId));
         else query.in(SupplyRecord::getCurrencyId, compatible);

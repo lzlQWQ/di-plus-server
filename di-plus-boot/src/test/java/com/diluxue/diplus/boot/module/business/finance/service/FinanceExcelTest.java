@@ -166,9 +166,11 @@ class FinanceExcelTest {
     /** 付款模板不能与预收、收款混用账户标签。 */
     @Test
     void payoutLabelsUsePaymentDirection() {
-        var columns = importer.forKind(FinanceKind.payout).editableColumns().stream().map(FinanceExcelVO.Column::title).toList();
-        assertTrue(columns.containsAll(List.of("付款账户", "付款参考号")));
-        assertFalse(columns.contains("收款账户"));
+        for (var kind : List.of(payout, prepayment)) {
+            var columns = importer.forKind(kind).editableColumns().stream().map(FinanceExcelVO.Column::title).toList();
+            assertTrue(columns.containsAll(List.of("付款账户", "付款参考号")));
+            assertFalse(columns.contains("收款账户"));
+        }
     }
 
     /** 执行流程：按全部入口分别加载纠错列 -> 同组只保存一张草稿 -> 复核档案和权限。 */

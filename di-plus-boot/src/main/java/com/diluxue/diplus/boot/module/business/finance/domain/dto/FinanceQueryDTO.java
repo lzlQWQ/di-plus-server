@@ -37,7 +37,7 @@ public class FinanceQueryDTO extends ExtensionQuery {
     @Positive(groups = {Default.class, PageParam.Filter.class})
     @SerializeAsString
     private Long currencyId;
-    /** 仅预收款可按收款账户精确查询。 */
+    /** 预收、预付及收付款可按本公司账户精确查询。 */
     @Positive(groups = {Default.class, PageParam.Filter.class})
     @SerializeAsString
     private Long accountId;

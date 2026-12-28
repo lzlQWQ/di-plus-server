@@ -1,5 +1,9 @@
 package com.diluxue.diplus.boot.module.business.finance.service;
 
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.diluxue.diplus.base.common.domain.PageParam;
+import com.diluxue.diplus.boot.module.business.finance.domain.dto.FinanceQueryDTO;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.boot.module.business.finance.dao.FinanceDocumentDao;
@@ -95,6 +99,25 @@ class FinanceServiceTest {
         assertThrows(BusinessException.class, () -> FinanceService.validateAllocation(receivablestatement, row, open));
     }
 
+    /** 预付按原始精度向下保留分，不用四舍五入放宽上限；核对过账和冲销方向。 */
+    @Test
+    void prepaymentQuotaAndDirection() {
+        assertTrue(prepayment.linked() && prepayment.matchSource() && prepayment.hasAccount());
+        assertTrue(prepayment.sourceTypes().containsAll(List.of("FABRIC_PURCHASE", "ACCESSORY_PURCHASE", "BUY", "PROCESS", "MATERIAL")));
+        assertFalse(prepayment.sourceTypes().contains("SUPPLY"));
+        var amount = StatementSources.limit(new BigDecimal("100.99999999"));
+        assertEquals(new BigDecimal("100.99"), amount);
+        var source = new StatementSources.Origin(8L, "PO-8", amount, 7);
+        var offer = FinanceService.quote("MATERIAL", source, new BigDecimal("40.00"), false);
+        FinanceService.validateAllocation(prepayment, line("60.99"), offer);
+        assertThrows(BusinessException.class, () -> FinanceService.validateAllocation(prepayment, line("61.00"), offer));
+        var doc = document(prepayment);
+        FinanceService.calculate(prepayment, doc, List.of(line("60.99")));
+        assertEquals(new BigDecimal("-60.99"), FinanceService.entry(prepayment, doc, POSTED).amount);
+        assertEquals(new BigDecimal("60.99"), FinanceService.entry(prepayment, doc, REVERSED).amount);
+        assertThrows(BusinessException.class, () -> FinanceService.calculate(prepayment, doc, List.of(line("-1"))));
+    }
+
     /** 普通收付只扣剩余额，零额和超出一分都拒绝。 */
     @Test
     void receiptsShareTheRemainingCapacityWithMatches() {
@@ -139,6 +162,49 @@ class FinanceServiceTest {
         when(fields.canView(k.resource, "amount")).thenReturn(false);
         assertFalse(reader.authorized(k, "sourceRemaining"));
         assertFalse(reader.authorized(k, "sourceAmount"));
+    }
+
+    /** 仅人员关联的预付款不可导出。对象撤权时表头排序和筛选不能保留该单。 */
+    @Test
+    void exportAndHeaderRespectOriginalScopeAndPartner() {
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "headers"), FinanceDocument.class);
+        var docs = mock(FinanceDocumentDao.class);
+        var sources = mock(FinanceSources.class);
+        var resolver = mock(DataScopeResolver.class);
+        var finance = new FinanceService(docs, null, null, sources, fields, new DataScopeOperations(resolver), resolver,
+                mock(PageDesignService.class), null, null, null, null, null, null);
+        var grants = new UserPermission();
+        grants.setPermissionList(List.of(prepayment.permission + "query", prepayment.permission + "export"));
+        RequestUtil.setRequestUser(mock(RequestUser.class));
+        RequestUtil.setPermissionSource(() -> grants);
+        when(resolver.resolve(prepayment.scope)).thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 5L, List.of()));
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        var doc = document(prepayment);
+        when(docs.selectList(any())).thenReturn(List.of(doc));
+        when(sources.names(eq(prepayment), eq("currencyId"), any(), any(), eq(false))).thenReturn(Map.of(4L, "人民币"));
+        when(docs.selectPage(any(Page.class), any())).thenAnswer(call -> {
+            var query = call.getArgument(1, com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper.class);
+            var sql = query.getSqlSegment();
+            assertTrue(sql.contains("create_by") && sql.contains("NOT IN"), sql);
+            assertTrue(query.getParamNameValuePairs().containsValue(doc.id));
+            return new Page<FinanceDocument>();
+        });
+        var input = new FinanceQueryDTO();
+        var sort = new PageParam.HeaderSort();
+        sort.setField("totalAmount");
+        sort.setAsc(true);
+        input.setHeaderSort(sort);
+        finance.exportRows(prepayment, input, ignored -> fail());
+        input.setHeaderSort(null);
+        var filter = new PageParam.HeaderFilter();
+        filter.setField("baseAmount");
+        filter.setValue("100");
+        input.setHeaderFilters(List.of(filter));
+        finance.exportRows(prepayment, input, ignored -> fail());
+        // 仅有扩展阅读范围而原范围查不到该单时，明细动态导出同样拒绝。
+        assertThrows(BusinessException.class, () -> finance.workbook(prepayment, doc.id, false));
+        verify(resolver, never()).read(prepayment.scope);
+        verify(docs, times(2)).selectPage(any(Page.class), any());
     }
 
     /** 各类单据逐项试算 -> 原币和本币均按原额完整冲回。 */
@@ -355,6 +421,12 @@ class FinanceServiceTest {
         }
         var allocation = config.getMappedStatement("allocations");
         var sql = allocation.getBoundSql(Map.of("type","receivablestatement","ids",List.of(1L,2L),"excluding",7L)).getSql();
+        var reverse = config.getMappedStatement(FinanceDocumentDao.class.getName() + ".prepaymentReferences");
+        for (boolean deleting : List.of(true, false)) {
+            var guard = reverse.getBoundSql(Map.of("type", "MATERIAL", "id", 22L, "deleting", deleting)).getSql();
+            assertTrue(guard.contains("source_type = ?") && guard.contains("source_id = ?") && guard.contains("FOR SHARE"));
+            assertEquals(!deleting, guard.contains("d.status IN"));
+        }
         assertTrue(sql.contains("l.document_id != ?"));
         assertTrue(sql.contains("DRAFT") && sql.contains("APPROVED") && sql.contains("POSTED"));
         assertFalse(sql.contains("REVERSED") || sql.contains("VOID"));

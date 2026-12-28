@@ -23,6 +23,8 @@ public enum FinanceKind implements BaseEnum {
     payableexpense("应付异常费用单", "financePayableexpense", true, false, true),
     /** 应收款期初。 */
     receivableopening("应收款期初", "financeReceivableopening", false, true, false),
+    /** 预付款单。 */
+    prepayment("预付款单", "financePrepayment", true, false, false),
     /** 预收款单。 */
     advance("预收款单", "financeAdvance", false, false, false),
     /** 应收调账单。 */
@@ -69,7 +71,7 @@ public enum FinanceKind implements BaseEnum {
         String key = "FINANCE_" + name().toUpperCase(Locale.ROOT);
         scope = DataScopeTypeEnum.valueOf(key);
         number = BizOrderTypeEnum.valueOf(key);
-        // 来源行只用于对账和收付款，预收及本次收付款另需本公司账户。
+        // 来源行用于对账、预付款和收付款，预收预付及普通收付款另需本公司账户。
         columns = linked() ? List.of("sourceType","sourceId","subjectId","amount","reason")
                 : List.of("subjectId","amount","reason");
         headers = hasAccount()
@@ -91,10 +93,13 @@ public enum FinanceKind implements BaseEnum {
     public boolean cash() { return "receipt".equals(name()) || "payout".equals(name()); }
 
     /** 收付账户填写入口。 */
-    public boolean hasAccount() { return cash() || "advance".equals(name()); }
+    public boolean hasAccount() { return cash() || "advance".equals(name()) || "prepayment".equals(name()); }
 
     /** 每行必须有可追溯的来源。 */
-    public boolean linked() { return cash() || statement(); }
+    public boolean linked() { return cash() || statement() || "prepayment".equals(name()); }
+
+    /** 从非财务原单取数，查询和操作均须复核原业务范围。 */
+    public boolean externalOrigin() { return statement() || this == prepayment; }
 
     /** 只接受与入口方向相符的固定来源。 */
     public List<String> sourceTypes() {
@@ -102,23 +107,24 @@ public enum FinanceKind implements BaseEnum {
             case receivablestatement -> List.of("SALE", "SALE_RETURN");
             case payablestatement -> List.of("SUPPLY", "COOP");
             case receipt -> List.of("receivablestatement", "receivableopening", "receivableadjust");
-            case payout -> List.of("payablestatement", "payableopening", "payableadjust");
+            case payout -> List.of("payablestatement", "payableopening", "payableadjust", "payableexpense");
+            case prepayment -> List.of("FABRIC_PURCHASE", "ACCESSORY_PURCHASE", "BUY", "PROCESS", "MATERIAL");
             default -> List.of();
         };
     }
 
-    /** 发起方仅限异常费用和预收。 */
+    /** 发起方仅限异常费用、预收和预付。 */
     public boolean matchSource() {
-        return this == payableexpense || this == advance;
+        return this == payableexpense || this == advance || this == prepayment;
     }
 
     /** 按当前方向确定另一侧的有效入口，禁止跨应收和应付关联。 */
     public List<FinanceKind> counterparts() {
         return switch (this) {
-            case payableexpense -> List.of(payableopening, payableadjust, payablestatement);
+            case payableexpense, prepayment -> List.of(payableopening, payableadjust, payablestatement);
             case advance -> List.of(receivableopening, receivableadjust, receivablestatement);
             case receipt, payout -> List.of();
-            case payableopening, payableadjust, payablestatement -> List.of(payableexpense);
+            case payableopening, payableadjust, payablestatement -> List.of(payableexpense, prepayment);
             case receivableopening, receivableadjust, receivablestatement -> List.of(advance);
         };
     }
@@ -143,9 +149,9 @@ public enum FinanceKind implements BaseEnum {
         public String getDesc() { return title; }
     }
 
-    /** 预收和普通收付款逐行限正数，其他单据直接按正负方向入账。 */
+    /** 预收预付和普通收付款逐行限正数，其他单据直接按正负方向入账。 */
     public boolean positiveOnly() {
-        return this == advance || cash();
+        return this == advance || this == prepayment || cash();
     }
 
     /** 固定状态动作 -> 输出与后台授权一致的操作码。 */

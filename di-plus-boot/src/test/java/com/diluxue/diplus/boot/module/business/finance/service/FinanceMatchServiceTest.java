@@ -121,6 +121,74 @@ class FinanceMatchServiceTest {
         }
     }
 
+    /** 只授予此次核销和可见目标，和应收路径完全分开。 */
+    private void payableAccess(FinanceKind kind) {
+        src.kind = kind.name();
+        src.partnerType = "SUPPLIER";
+        dest.kind = payableopening.name();
+        dest.partnerType = "SUPPLIER";
+        var grants = new UserPermission();
+        grants.setPermissionList(List.of(kind.permission + "query", kind.permission + "matchQuery",
+                payableopening.permission + "query", payableopening.permission + "matchQuery"));
+        RequestUtil.setPermissionSource(() -> grants);
+        when(finance.read(kind, src.id, true, false)).thenReturn(src);
+        when(finance.read(payableopening, dest.id, true, false)).thenReturn(dest);
+        when(finance.statementReadable(kind, src)).thenReturn(true);
+        when(rows.insert(any(FinanceMatch.class))).thenAnswer(call -> {
+            call.getArgument(0, FinanceMatch.class).id = 772L;
+            return 1;
+        });
+    }
+
+    /** 预付款只能抵正数，同一目标的普通付款草稿与抵扣同时占用。来源撤权立即失效。 */
+    @Test
+    void prepaymentObeysBothPermissionsAndRemaining() {
+        payableAccess(prepayment);
+        when(finance.cashOccupied(payableopening, List.of(dest.id))).thenReturn(Map.of(dest.id, new BigDecimal("40.00")));
+        assertThrows(BusinessException.class, () -> service.save(prepayment, input("50.01"), true));
+        assertEquals("772", service.save(prepayment, input("50.00"), true));
+        dest.totalAmount = dest.totalAmount.negate();
+        assertThrows(BusinessException.class, () -> service.save(prepayment, input("1.00"), true));
+        dest.totalAmount = dest.totalAmount.negate();
+        when(finance.statementReadable(prepayment, src)).thenReturn(false);
+        assertThrows(BusinessException.class, () -> service.save(prepayment, input("1.00"), true));
+        verify(rows, times(1)).insert(any(FinanceMatch.class));
+    }
+
+    /** 正向费用先扣直接付款。草稿只占发起方，确认才增加目标可付金额。 */
+    @Test
+    void positiveFeeSharesDirectAndTransferredAmounts() {
+        payableAccess(payableexpense);
+        when(finance.cashOccupied(payableexpense, List.of(src.id))).thenReturn(Map.of(src.id, new BigDecimal("10.00")));
+        assertThrows(BusinessException.class, () -> service.save(payableexpense, input("90.21"), true));
+        assertEquals("772", service.save(payableexpense, input("90.20"), true));
+        var transfer = new FinanceMatch();
+        transfer.amount = new BigDecimal("90.20");
+        transfer.status = DRAFT.name();
+        assertEquals(BigDecimal.ZERO, FinanceMatchService.targetClaim(true, transfer));
+        transfer.status = CONFIRMED.name();
+        assertEquals(transfer.amount.negate(), FinanceMatchService.targetClaim(true, transfer));
+        assertEquals(transfer.amount, FinanceMatchService.targetClaim(false, transfer));
+    }
+
+    /** 已确认的加费已被支付或抵扣时，撤回会使目标超额，必须先退回下游。 */
+    @Test
+    void cannotWithdrawUsedSurcharge() {
+        payableAccess(payableexpense);
+        var transfer = new FinanceMatch();
+        transfer.id = 773L;
+        transfer.version = 1;
+        transfer.status = CONFIRMED.name();
+        transfer.amount = new BigDecimal("10.00");
+        transfer.sourceId = src.id;
+        transfer.targetId = dest.id;
+        when(rows.selectById(transfer.id)).thenReturn(transfer);
+        when(finance.cashOccupied(payableopening, List.of(dest.id))).thenReturn(Map.of(dest.id, new BigDecimal("90.01")));
+        var input = new FinanceUpdateDTO.Transition(transfer.id, transfer.version);
+        assertThrows(BusinessException.class, () -> service.transition(payableexpense, "withdraw", input));
+        verify(rows, never()).updateById(any(FinanceMatch.class));
+    }
+
     /** 所有允许和不允许的流转边逐一检查。 */
     @Test
     void transitionsAreTerminal() {

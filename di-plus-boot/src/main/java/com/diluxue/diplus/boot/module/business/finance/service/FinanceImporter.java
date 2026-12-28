@@ -33,7 +33,7 @@ import org.springframework.stereotype.Component;
 import static com.diluxue.diplus.boot.module.business.finance.domain.vo.FinanceExcelVO.TITLES;
 
 /**
- * 六类往来单据共用的工作簿。每个请求独立构造，按当前用户重算模板、选项和导出列。
+ * 往来单据共用的工作簿。每个请求独立构造，按当前用户重算模板、选项和导出列。
  * @author Codex
  * @since 2026/12/28
  */
@@ -79,8 +79,8 @@ public class FinanceImporter extends AbstractExcelImporter<FinanceImportDTO, Fin
 
     /** 模板、纠错和导出采用同一收付方向的标签。 */
     private String title(String key) {
-        if (kind == FinanceKind.payout && key.equals("accountId")) return "付款账户";
-        if (kind == FinanceKind.payout && key.equals("receiptNo")) return "付款参考号";
+        if (kind.payable && kind.hasAccount() && key.equals("accountId")) return "付款账户";
+        if (kind.payable && kind.hasAccount() && key.equals("receiptNo")) return "付款参考号";
         return TITLES.get(key);
     }
 
@@ -156,8 +156,15 @@ public class FinanceImporter extends AbstractExcelImporter<FinanceImportDTO, Fin
                 kind.positiveOnly() ? "每行金额必须大于零。" : "每行金额及同组金额合计均不能为零，减少余额填负数。"));
         if (kind.linked()) {
             tips.add("来源类型填 " + String.join("、", kind.sourceTypes()) + " 之一，来源编号填写选单所示原单号或单号#行序。");
-            tips.add(kind.statement() ? "来源逐行全额对账，客户退货按负数填写，同一来源只能使用一次。"
-                    : "仅可核销已结算的对账单、已过账期初或调账单。同单同一来源只填一行，可分单收付。");
+            if (kind == FinanceKind.prepayment) {
+                tips.add("按已审原单号预付。供应商填 FABRIC_PURCHASE 面料采购、ACCESSORY_PURCHASE 辅料采购或 BUY 成品外购。");
+                tips.add("加工厂填 PROCESS 外协加工或 MATERIAL 物料加工。同一来源在一单内只填一行，分次累计不得超过原单金额。");
+            } else if (kind.statement()) {
+                tips.add("来源逐行全额对账，客户退货按负数填写，同一来源只能使用一次。");
+            } else {
+                tips.add("可核销已结算的对账单、已过账期初或调账单。同单同一来源只填一行，可分单收付。");
+                if (kind == FinanceKind.payout) tips.add("正额应付异常费填 payableexpense，只能支付未转单且未被其他付款占用的部分。");
+            }
         }
         // 加款与减款均须逐行填写原因，避免只在整单备注中说明。
         if (kind.required.contains("reason")) tips.add("每行须填写原因，不能用单头备注代替。");

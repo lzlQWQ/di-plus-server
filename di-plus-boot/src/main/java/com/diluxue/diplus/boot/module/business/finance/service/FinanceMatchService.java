@@ -27,7 +27,7 @@ import static com.diluxue.diplus.boot.module.business.finance.service.FinanceKin
 import static com.diluxue.diplus.boot.module.business.finance.service.FinanceService.*;
 
 /**
- * 异常费用挂账与预收核销。双方均已入账，匹配只改变未核金额，绝不新增收付款流水。
+ * 异常费用挂账、预收和预付核销。双方均已入账，匹配只改变未核金额，绝不新增收付款流水。
  * @author DiPlus
  * @since 2026/12/28
  */
@@ -71,17 +71,45 @@ public class FinanceMatchService {
         return related(k, ids).in(FinanceMatch::getStatus, RESERVED);
     }
 
+    /** 正数费用已通过原单过账。转单仅重新分配付款资格，不改变账面应付。 */
+    static boolean surcharge(FinanceDocument source) {
+        return FinanceKind.payableexpense.name().equals(source.kind) && source.totalAmount.signum() > 0;
+    }
+
+    /** 同一核销在发起侧始终占额。正向加费确认后扩大目标可付金额，草稿不产生付款资格。 */
+    static BigDecimal targetClaim(boolean surcharge, FinanceMatch row) {
+        if (!surcharge) return row.amount;
+        return MatchStatus.CONFIRMED.name().equals(row.status) ? row.amount.negate() : BigDecimal.ZERO;
+    }
+
+    /** 核销与普通收付款共用一套符号规则，不能因查看人、入口或部门不同而释放下游金额。 */
+    static Map<Long,BigDecimal> claims(FinanceKind k, Collection<Long> ids, Long excluding,
+                                       FinanceDocumentDao documents, FinanceMatchDao matches) {
+        var q = active(k, ids).ne(excluding != null, FinanceMatch::getId, excluding)
+                .select(FinanceMatch::getSourceId, FinanceMatch::getTargetId, FinanceMatch::getAmount, FinanceMatch::getStatus);
+        var rows = matches.selectList(q);
+        var additions = new HashSet<Long>();
+        if (k.payable && !k.matchSource() && !rows.isEmpty()) {
+            var keys = rows.stream().map(FinanceMatch::getSourceId).distinct().toList();
+            var fees = documents.selectList(Wrappers.lambdaQuery(FinanceDocument.class).select(FinanceDocument::getId)
+                    .in(FinanceDocument::getId, keys).eq(FinanceDocument::getKind, FinanceKind.payableexpense.name())
+                    .gt(FinanceDocument::getTotalAmount, BigDecimal.ZERO));
+            for (var fee : fees) additions.add(fee.id);
+        }
+        var totals = new HashMap<Long,BigDecimal>();
+        for (var row : rows) {
+            if (k.matchSource()) totals.merge(row.sourceId, row.amount, BigDecimal::add);
+            else totals.merge(row.targetId, targetClaim(additions.contains(row.sourceId), row), BigDecimal::add);
+        }
+        return totals;
+    }
+
     /** 计算可用额仅使用行金额和当前单据标识，不返回其他部门的单号或明细。 */
     private Map<Long, BigDecimal> occupied(FinanceKind k, Collection<Long> ids, Long excluding) {
         if (ids.isEmpty()) return Map.of();
-        var q = active(k, ids).ne(excluding != null, FinanceMatch::getId, excluding)
-                .select(FinanceMatch::getSourceId, FinanceMatch::getTargetId, FinanceMatch::getAmount);
-        var totals = new HashMap<Long,BigDecimal>();
-        for (var row : matches.selectList(q)) {
-            totals.merge(k.matchSource() ? row.sourceId : row.targetId, row.amount, BigDecimal::add);
-        }
+        var totals = claims(k, ids, excluding, documents, matches);
         // 另一条扣减路径是普通收付款，所有部门的草稿、审核、过账都应占用。
-        if (!k.matchSource()) finance.cashOccupied(k, ids).forEach((id, value) -> totals.merge(id, value, BigDecimal::add));
+        if (!k.matchSource() || k == FinanceKind.payableexpense) finance.cashOccupied(k, ids).forEach((id, value) -> totals.merge(id, value, BigDecimal::add));
         return totals;
     }
 
@@ -102,6 +130,7 @@ public class FinanceMatchService {
 
     /** 查询已授权双方共用的往来对象、币种，不借联动接口传递其他科目或账户资料。 */
     private void references(FinanceKind kind, FinanceDocument doc) {
+        if (kind.externalOrigin() || kind == FinanceKind.payableexpense) permit(finance.statementReadable(kind, doc));
         permit(sources.names(kind, "partnerId", doc.partnerType, List.of(doc.partnerId), false).containsKey(doc.partnerId));
         permit(sources.names(kind, "currencyId", null, List.of(doc.currencyId), false).containsKey(doc.currencyId));
     }
@@ -124,7 +153,8 @@ public class FinanceMatchService {
             var others = documents.selectList(query(kind, doc, !export).in(FinanceDocument::getId, ids));
             var currencies = sources.names(kind, "currencyId", null, others.stream().map(d -> d.currencyId).distinct().toList(), false);
             for (var other : others) {
-                if (currencies.containsKey(other.currencyId) && (!kind.statement() || finance.statementReadable(kind, other))) result.put(other.id, other);
+                if (currencies.containsKey(other.currencyId) && (!(kind.externalOrigin() || kind == FinanceKind.payableexpense)
+                        || finance.statementReadable(kind, other))) result.put(other.id, other);
             }
         }
         return result;
@@ -211,7 +241,8 @@ public class FinanceMatchService {
         var doc = finance.read(k, id, false, false);
         references(k, doc);
         var sourceRemaining = available(doc, occupied(k, List.of(id), null));
-        if (sourceRemaining.signum() <= 0) return List.of();
+        if (!POSTED.name().equals(doc.status) || sourceRemaining.signum() <= 0) return List.of();
+        boolean addition = surcharge(doc);
         var result = new ArrayList<FinanceVO.Match>();
         String term = StringUtils.trimToNull(keyword);
         for (var kind : k.counterparts()) {
@@ -222,7 +253,7 @@ public class FinanceMatchService {
                 var q = query(kind, doc, false).eq(FinanceDocument::getStatus, POSTED.name())
                         .eq(kind.statement(), FinanceDocument::getSettled, true)
                         .like(term != null, FinanceDocument::getNumber, term)
-                        .gt(!kind.payable, FinanceDocument::getTotalAmount, BigDecimal.ZERO)
+                        .gt(!kind.payable || k == FinanceKind.prepayment || addition, FinanceDocument::getTotalAmount, BigDecimal.ZERO)
                         .lt(before != null, FinanceDocument::getId, before).orderByDesc(FinanceDocument::getId);
                 var batch = documents.selectPage(new Page<>(1, LIMIT, false), q).getRecords();
                 if (batch.isEmpty()) break;
@@ -230,7 +261,7 @@ public class FinanceMatchService {
                 var used = occupied(kind, batch.stream().map(d -> d.id).toList(), null);
                 for (var target : batch) {
                     var remaining = available(target, used);
-                    if (remaining.signum() <= 0 || !currencies.containsKey(target.currencyId)
+                    if ((!addition && remaining.signum() <= 0) || !currencies.containsKey(target.currencyId)
                             || kind.statement() && !finance.statementReadable(kind, target)) continue;
                     result.add(new FinanceVO.Match(null, null, doc.id.toString(), doc.kind, doc.number, doc.version,
                             target.id.toString(), target.kind, target.number, target.version,
@@ -273,7 +304,14 @@ public class FinanceMatchService {
     private String persistMatch(FinanceDocument source, FinanceDocument target, FinanceMatch row, String action) {
         if (RESERVED.contains(row.status)) {
             verifyLimit(source, row);
-            verifyLimit(target, row);
+            boolean addition = surcharge(source);
+            if (addition || FinanceKind.prepayment.name().equals(source.kind))
+                check(target.totalAmount.signum() > 0, "预付款及加费仅可核销正额应付单据");
+            if (!addition) verifyLimit(target, row);
+        } else if (surcharge(source) && MatchStatus.WITHDRAWN.name().equals(row.status)) {
+            // 去掉本行确认的加费后要能覆盖全部付款、预付抵扣和扣费草稿。
+            var used = occupied(FinanceKind.valueOf(target.kind), List.of(target.id), row.id);
+            check(available(target, used).signum() >= 0, "加费已用于付款或抵扣，请先撤销相关业务");
         }
         var sourceKind = FinanceKind.valueOf(source.kind);
         var targetKind = FinanceKind.valueOf(target.kind);

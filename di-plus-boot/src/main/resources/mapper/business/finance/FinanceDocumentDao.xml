@@ -25,6 +25,17 @@
         FOR UPDATE
     </select>
 
+    <!-- 来源单先持行锁，所有部门的草稿均占额，已撤销只保留删除保护。 -->
+    <select id="prepaymentReferences" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS(
+            SELECT 1 FROM finance_line l JOIN finance_document d ON d.id = l.document_id
+            WHERE l.source_type = #{type} AND l.source_id = #{id} AND l.deleted = 0
+              AND d.kind = 'prepayment' AND d.deleted = 0
+            <if test="!deleting">AND d.status IN ('DRAFT','APPROVED','POSTED')</if>
+            FOR SHARE
+        )
+    </select>
+
     <select id="balances" resultType="com.diluxue.diplus.boot.module.business.finance.domain.entity.FinanceDocument">
         SELECT d.partner_type, d.partner_id, d.currency_code, SUM(e.amount) AS total_amount
         FROM finance_document d JOIN finance_entry e ON e.document_id = d.id

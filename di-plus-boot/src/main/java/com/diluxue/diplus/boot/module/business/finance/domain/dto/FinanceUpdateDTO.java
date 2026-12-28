@@ -44,7 +44,7 @@ public class FinanceUpdateDTO {
     }
 
     /** 独立行键，避免按显示顺序回写无权字段。 */
-    @Schema(description = "明细需填 subjectId 和非零 amount。异常费用正数增加应付，负数减少应付，异常费用及调账须逐行填写 reason。预收与收付款只允许正数。对账或收付款的新增行及更换来源需要 sourceType、sourceId 和整数 sourceVersion。")
+    @Schema(description = "明细需填 subjectId 和非零 amount。异常费用正数增加应付，负数减少应付，异常费用及调账须逐行填写 reason。预收、预付与收付款只允许正数。对账、预付或收付款的新增行及更换来源需要 sourceType、sourceId 和整数 sourceVersion。")
     @Getter
     @Setter
     public static class Item {

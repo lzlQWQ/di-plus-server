@@ -15,6 +15,15 @@ import java.util.List;
 @Mapper
 public interface FinanceDocumentDao extends BaseMapper<FinanceDocument> {
     /**
+     * 原业务单头已锁定，反向检查未删除预付款。删除时同时检查历史引用。
+     * @param type 预付款来源类别
+     * @param id 原单主键
+     * @param deleting 是否删除原单
+     * @return 是否仍有引用
+     */
+    boolean prepaymentReferences(@Param("type") String type, @Param("id") Long id, @Param("deleting") boolean deleting);
+
+    /**
      * 锁定当前模块授权记录，不存在或越权时返回空。
      * @param kind 单据类型
      * @param id 原单主键
