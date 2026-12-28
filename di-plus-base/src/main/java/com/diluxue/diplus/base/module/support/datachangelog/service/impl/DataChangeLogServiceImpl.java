@@ -441,9 +441,11 @@ public class DataChangeLogServiceImpl extends ServiceImpl<DataChangeLogDao, Data
     public DataChangeLogVO queryDetail(Long id, boolean includeRaw) {
         // 按主键读取数据变更日志原始记录，用于存在性与业务隔离核验
         DataChangeLogEntity entity = super.baseMapper.selectById(id);
-        // 往来单位、客户档案、采购与生产单据、工序领域、产品技术档案、款工艺路线及物料超数控制日志受身份与字段权限隔离，禁止通过通用日志详情入口读取
+        // 外协、库存、客户、采购与生产等业务日志受原业务身份与字段权限隔离，禁止通过通用日志详情入口读取
         boolean isolatedBusinessLog = entity != null
                 && (DataChangeLogBusinessTypeEnum.TRADE_ORDER.equalsValue(entity.getBusinessType())
+                || DataChangeLogBusinessTypeEnum.COOPERATION.equalsValue(entity.getBusinessType())
+                || DataChangeLogBusinessTypeEnum.STOCK.equalsValue(entity.getBusinessType())
                 || DataChangeLogBusinessTypeEnum.PARTNER_FACTORY.equalsValue(entity.getBusinessType())
                 || DataChangeLogBusinessTypeEnum.PARTNER_SUPPLIER.equalsValue(entity.getBusinessType())
                 || DataChangeLogBusinessTypeEnum.CUSTOMER_ARCHIVE.equalsValue(entity.getBusinessType())

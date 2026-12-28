@@ -69,6 +69,10 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
     MATERIAL_ITEM(DataChangeLogBusinessTypeEnum.MATERIAL_ITEM_VALUE, "面辅料档案"),
     /** 采购与生产单据。 */
     TRADE_ORDER(DataChangeLogBusinessTypeEnum.TRADE_ORDER_VALUE, "采购与生产单据"),
+    /** 成品外购、外协加工及物料加工单据，按单据权限查看。 */
+    COOPERATION(DataChangeLogBusinessTypeEnum.COOPERATION_VALUE, "外协单据"),
+    /** 库存单据按业务单号、仓库和记录范围授权查看。 */
+    STOCK(DataChangeLogBusinessTypeEnum.STOCK_VALUE, "库存单据"),
     /** 工序组档案审计。 */
     PROCESS_GROUP(DataChangeLogBusinessTypeEnum.PROCESS_GROUP_VALUE, "工序组档案"),
     /** 工序分类审计。 */
@@ -160,6 +164,10 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
     public static final int BASIC_COMPANY_VALUE = 303;
     /** 采购与生产单据审计稳定编码。 */
     public static final int TRADE_ORDER_VALUE = 401;
+    /** 外协单据审计稳定编码，单据类型由已授权的单头确定。 */
+    public static final int COOPERATION_VALUE = 715;
+    /** 库存单据审计稳定编码。 */
+    public static final int STOCK_VALUE = 716;
     /** 工序组档案审计稳定编码。 */
     public static final int PROCESS_GROUP_VALUE = 406;
     /** 工序分类审计稳定编码。 */

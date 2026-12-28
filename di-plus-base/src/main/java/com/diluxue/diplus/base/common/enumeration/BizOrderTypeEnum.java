@@ -44,6 +44,50 @@ public enum BizOrderTypeEnum {
     SUPPLY_ACCEPT("OA", "外发验收"),
     SUPPLY_SETTLEMENT("ST", "应付结算"),
     SUPPLY_PAYMENT("PY", "付款登记"),
+    /** 成品外购单的独立单号前缀。 */
+    COOP_BUY("WB", "成品外购单"),
+    /** 外购入库单的独立单号前缀。 */
+    COOP_BUYIN("WI", "外购入库单"),
+    /** 外购退货单的独立单号前缀。 */
+    COOP_BUYRETURN("WR", "外购退货单"),
+    /** 外协加工单的独立单号前缀。 */
+    COOP_PROCESS("XP", "外协加工单"),
+    /** 外协领面料单的独立单号前缀。 */
+    COOP_FABRICPICK("XF", "外协领面料单"),
+    /** 外协领辅料单的独立单号前缀。 */
+    COOP_ACCESSORYPICK("XA", "外协领辅料单"),
+    /** 外协入库单的独立单号前缀。 */
+    COOP_PROCESSIN("XI", "外协入库单"),
+    /** 外协退货单的独立单号前缀。 */
+    COOP_PROCESSRETURN("XR", "外协退货单"),
+    /** 外协结算单的独立单号前缀。 */
+    COOP_SETTLE("XS", "外协结算单"),
+    /** 物料加工单的独立单号前缀。 */
+    COOP_MATERIAL("MP", "物料加工单"),
+    /** 加工领面料单的独立单号前缀。 */
+    COOP_FABRICISSUE("MF", "加工领面料单"),
+    /** 加工领辅料单的独立单号前缀。 */
+    COOP_ACCESSORYISSUE("MA", "加工领辅料单"),
+    /** 加工面料入库单的独立单号前缀。 */
+    COOP_FABRICIN("FI", "加工面料入库单"),
+    /** 加工辅料入库单的独立单号前缀。 */
+    COOP_ACCESSORYIN("AI", "加工辅料入库单"),
+    /** 库存调拨单。 */
+    STOCK_TRANSFER("KT", "库存调拨单"),
+    /** 库存盘点单。 */
+    STOCK_COUNT("KP", "库存盘点单"),
+    /** 库存调整单。 */
+    STOCK_ADJUST("KJ", "库存调整单"),
+    /** 其他入库单。 */
+    STOCK_OTHERIN("KI", "其他入库单"),
+    /** 其他出库单。 */
+    STOCK_OTHEROUT("KO", "其他出库单"),
+    /** 成品销售出库单。 */
+    STOCK_SALE("KS", "成品销售出库单"),
+    /** 面料卷匹登记。 */
+    STOCK_ROLL("KX", "面料卷匹登记"),
+    /** 安全库存设置。 */
+    STOCK_SAFETY("KA", "安全库存设置"),
     SAMPLE_QUOTE("YQ", "报价单"),
     SAMPLE_ORDER("YO", "样品订单"),
     SAMPLE_SCHEDULE("YP", "样板排期"),
