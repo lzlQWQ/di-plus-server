@@ -123,6 +123,20 @@ public enum DataScopeTypeEnum implements BaseEnum {
     SUPPLY_FABRIC_QUALITY(751, 751, "面料检验单", "按建档部门和创建人控制"),
     /** 辅料检验单。 */
     SUPPLY_ACCESSORY_QUALITY(752, 752, "辅料检验单", "按建档部门和创建人控制"),
+    /** 销售订单。 */
+    SALES_ORDER(760, 760, "销售订单", "按建档部门和创建人控制"),
+    /** 面料送货单。 */
+    SUPPLY_FABRIC_DELIVERY(761, 761, "面料送货单", "按建档部门和创建人控制"),
+    /** 辅料送货单。 */
+    SUPPLY_ACCESSORY_DELIVERY(762, 762, "辅料送货单", "按建档部门和创建人控制"),
+    /** 应收对账单。 */
+    FINANCE_RECEIVABLESTATEMENT(764, 764, "应收对账单", "按建档部门和创建人控制"),
+    /** 应付对账单。 */
+    FINANCE_PAYABLESTATEMENT(765, 765, "应付对账单", "按建档部门和创建人控制"),
+    /** 收款单。 */
+    FINANCE_RECEIPT(766, 766, "收款单", "按建档部门和创建人控制"),
+    /** 付款单。 */
+    FINANCE_PAYOUT(767, 767, "付款单", "按建档部门和创建人控制"),
     SAMPLE_QUOTE(601, 601, "报价单", "按建档部门和创建人控制"),
     SAMPLE_ORDER(602, 602, "样品订单", "按建档部门和创建人控制"),
     SAMPLE_SCHEDULE(603, 603, "样板排期", "按建档部门和创建人控制"),

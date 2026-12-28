@@ -26,6 +26,10 @@ public enum BizOrderTypeEnum {
     ACCESSORY_REQUISITION("AR", "辅料申购单"),
     SUPPLY_SUBJECT("VS", "凭证科目"),
     SUPPLY_RECEIPT("RC", "采购收货"),
+    /** 供应商面料送货。 */
+    SUPPLY_FABRICDELIVERY("FD", "面料送货单"),
+    /** 供应商辅料送货。 */
+    SUPPLY_ACCESSORYDELIVERY("AD", "辅料送货单"),
     SUPPLY_QUALITY("IQ", "来料质检"),
     SUPPLY_INBOUND("IN", "采购入库"),
     SUPPLY_REJECT("RJ", "不良退货"),
@@ -100,6 +104,16 @@ public enum BizOrderTypeEnum {
     STOCK_ALLOCATE("KD", "配货单"),
     /** 客户退货单。 */
     STOCK_SALERETURN("KR", "客户退货单"),
+    /** 销售订单。 */
+    SALES_ORDER("SO", "销售订单"),
+    /** 应收对账单。 */
+    FINANCE_RECEIVABLESTATEMENT("DZ", "应收对账单"),
+    /** 应付对账单。 */
+    FINANCE_PAYABLESTATEMENT("DF", "应付对账单"),
+    /** 收款单。 */
+    FINANCE_RECEIPT("SR", "收款单"),
+    /** 付款单。 */
+    FINANCE_PAYOUT("FK", "付款单"),
     /** 应付款期初。 */
     FINANCE_PAYABLEOPENING("FQ", "应付款期初"),
     /** 应付调账单。 */

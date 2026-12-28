@@ -88,7 +88,7 @@ class SupportBoundaryTest {
                 601, 602, 603, 604, 605, 606, 607, 608,
                 701, 702, 703, 704, 705, 706, 707, 708, 709, 710, 711, 712, 713, 714, 715, 716,
                 721, 722, 723, 724, 725, 726, 727, 728, 729, 730, 731, 732,
-                741, 742, 743, 744, 745, 746, 751, 752);
+                741, 742, 743, 744, 745, 746, 751, 752, 760, 761, 762, 764, 765, 766, 767);
         assertEquals(expected.size(), scopes.size());
         assertEquals(expected,
                 scopes.stream().map(scope -> scope.getDataScopeType()).collect(Collectors.toSet()));
