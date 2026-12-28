@@ -29,7 +29,7 @@
 
 - 存量库的 `20261223.11` 若已用[供应商引用分支](migration/compatibility/V20261223.11__material_supplier_reference.sql)，先核对实际字段及菜单，按 .16 合流，不按同号强制重放。
 - 在主线 `20261224.16` 后检查[仓库和库位](#仓库和库位)，按实际状态补齐建表、菜单。主线 .03 和 .17 分别是订单资料、需求分摊，与仓库分支不是同一脚本。
-- 新装按主线 .23、.24、.25 完成菜单和开放平台，再按[仓库统一](#仓库统一)核对兼容变更，再核对 .26、.27 和 `20261225.01` 至 `20261225.11`。若已先做仓库统一，用该节说明的替代菜单脚本，不能两个菜单脚本都跑。
+- 新装按主线 .23、.24、.25 完成菜单和开放平台，再按[仓库统一](#仓库统一)核对兼容变更，再核对 .26、.27 和 `20261225.01` 至 `20261225.11`，最后依次执行[外协管理升级](#外协管理升级)和[库存管理升级](#库存管理升级)。若已先做仓库统一，用该节说明的替代菜单脚本，不能两个菜单脚本都跑。
 
 | 版本 | SQL 文件 | 说明 |
 | :--- | :--- | :--- |
@@ -86,6 +86,12 @@
 | `20261225.09` | [报价和样衣菜单](migration/versions/V20261225.09__sample_menus.sql) | 确认 ORDER_ROOT、SUPPLY_SETTLEMENT_ROOT 唯一且路径权限未占用。新增 8 个菜单和 130 个操作点，不授予角色 |
 | `20261225.10` | [业务模块 Webhook 调用权](migration/versions/V20261225.10__business_webhook_permissions.sql) | 给已有的 64 个业务模块分别登记 `design:{module}:webhook`。不写角色授权 |
 | `20261225.11` | [报价和样衣页面布局](migration/versions/V20261225.11__sample_layout.sql) | 登记 8 个业务模块的初始布局。核对 support_page_design 中每个资源都有记录 |
+| `20261228.01` | [外协单据](migration/versions/V20261228.01__cooperation.sql) | 新建 cooperation_document、cooperation_line。各单独立控制记录范围，明细继承单头 |
+| `20261228.02` | [外协管理菜单及权限](migration/versions/V20261228.02__cooperation_menus.sql) | 新增 4 个目录、14 个页面及 286 个操作点。原外发、验收入口不变，不授予角色或个人 |
+| `20261228.03` | [外协页面布局](migration/versions/V20261228.03__cooperation_layout.sql) | 为 14 个单据各初始化一份空布局，字段与调用权另行分配 |
+| `20261228.04` | [库存单据及流水防重](migration/versions/V20261228.04__stock.sql) | 新建 stock_document、stock_line，调整 supply_event 唯一键以支持同一行同时记出库和入库 |
+| `20261228.05` | [库存管理菜单及权限](migration/versions/V20261228.05__stock_menus.sql) | 在原库存管理目录新增 8 个单据、4 个报表页面及 166 个操作点，不分配角色或个人权限 |
+| `20261228.06` | [库存页面布局](migration/versions/V20261228.06__stock_layout.sql) | 初始化 8 个可编辑页面的空布局，4 个报表只读 |
 
 ### 明细动态列升级与恢复
 
@@ -444,3 +450,93 @@ SELECT resource_code, revision FROM support_page_design;
 ## 报价与样衣及 Webhook 授权
 
 执行 .08 至 .11 之前对开发库做可恢复备份，避开菜单、字典及页面设计并发写入。逐版执行，出现错误立即停止，DDL 可能已经提交，须核对实际结构与版本记录，按备份恢复或仅补缺失项。完成后比对角色、个人授权记录，复查样衣两个表、字典节点、八个入口、页面布局和独立调用权。没有权限的账号不会自动获得访问或外发权限。仅在隔离演示库先执行 demo.sql，再执行 [demo-sample.sql](demo/demo-sample.sql)。操作和验收见[报价与样衣](../../docs/02-业务领域/订单与采购领域/报价与样衣.md)。
+
+## 外协管理升级
+
+适用于已完成 `20261225.11` 的库。升级前停写并留存可恢复备份，核对 `supply_record`、`supply_event`、`support_page_design` 和授权表齐备。确认外协两表尚未创建，以下三项检查均应为 0。发现冲突先核对版本、同名节点或残留授权，不重放脚本。
+
+```sql
+SELECT COUNT(*) AS occupied_menu_keys FROM menu
+WHERE menu_no REGEXP '^COOPERATION_' OR path LIKE '/business/cooperation/%'
+   OR web_perms REGEXP '^(cooperation:|design:cooperation)'
+   OR api_perms REGEXP '^(cooperation:|design:cooperation)';
+SELECT COUNT(*) AS occupied_layouts FROM support_page_design WHERE resource_code LIKE 'cooperation%';
+WITH base AS (SELECT COALESCE(MAX(id),0) AS last_id FROM menu)
+SELECT
+  (SELECT COUNT(*) FROM role_menu, base WHERE deleted=0 AND menu_id BETWEEN last_id+1 AND last_id+304)
+  + (SELECT COUNT(*) FROM role_data_scope WHERE deleted=0 AND data_scope_type BETWEEN 701 AND 714)
+  + (SELECT COUNT(*) FROM role_field_permission WHERE deleted=0 AND resource_code LIKE 'cooperation%')
+  + (SELECT COUNT(*) FROM user_direct_permission, base WHERE deleted=0
+     AND (menu_id BETWEEN last_id+1 AND last_id+304 OR data_scope_type BETWEEN 701 AND 714
+          OR resource_code LIKE 'cooperation%')) AS conflicting_grants;
+```
+
+逐份执行 `20261228.01` 至 `.03`，每份脚本在同一会话内完整执行且只执行一次。菜单表没有业务键唯一索引，.02 遇到重复键时会拒绝分配主键，首条插入报错即停。核对单号唯一索引 `uk_coop_number`、两表的来源追溯索引、授权表与备份一致。外协管理下成品外购、外协加工、物料加工分别有 3、6、5 个页面。以下查询应返回 14 行，每页一个初始布局、9 个设计与调用操作点。成品外购单与物料加工单各有 9 个业务操作点，外协加工单另含从生产单转入的转单权，共 10 个。其余 11 个页面各有 12 个，包含转单、过账与冲销。
+
+```sql
+SELECT p.path, COUNT(DISTINCT d.id) AS layouts,
+       COUNT(DISTINCT CASE WHEN a.web_perms LIKE 'cooperation:%' THEN a.web_perms END) AS business_actions,
+       COUNT(DISTINCT CASE WHEN a.web_perms LIKE 'design:cooperation%' THEN a.web_perms END) AS design_actions
+FROM menu p
+LEFT JOIN menu a ON a.parent_id=p.id AND a.context_menu_id=p.id AND a.menu_type=3
+  AND a.deleted=0 AND a.api_perms=a.web_perms
+LEFT JOIN support_page_design d ON d.resource_code=CONCAT('cooperation',SUBSTRING(p.menu_no,13,1),LOWER(SUBSTRING(p.menu_no,14)))
+WHERE p.deleted=0 AND p.menu_type=2 AND p.menu_no REGEXP '^COOPERATION_'
+GROUP BY p.id,p.path ORDER BY p.path;
+```
+
+失败立即停止。仅对确认尚未提交的当前事务回滚，DDL 可能已提交。核对对象、行数和版本记录后，按备份恢复或单独审核缺失项。若已有业务写入，先保全增量并核对外协单据、库存批次和流水，须成套恢复 `supply_record`、`supply_event` 及相关业务、设计和授权数据，禁止只移除外协表。
+
+仅在本机隔离库 `di_plus_coop_qa` 按[演示手册](demo/demo.md)运行[外协样本](demo/demo-cooperation.sql)。首次生成 11 单，通过业务页面审核并过账外购入库和外协入库样本，再次执行样本脚本补齐其余 3 单。样本不参加版本升级。
+
+## 库存管理升级
+
+流水表更换唯一索引时，表级物理校验值可能变化。升级前后按主键排序，逐行比较所有原字段和行数，另核对原有角色、人员、字段和数据范围授权。盘点以批次非零流水笔数为版本，先收后发净额为零也须复盘。
+
+仅在隔离库按[库存演示脚本](demo/demo-stock.sql)的分阶段说明生成样例。共享开发库从页面录单，统一使用 `DEMO-STOCK-` 备注前缀。[库存流程核对](checks/库存演示_流程核对.sql)可检查原始记录、双向流水、冲销净额和余额，第三组应为空。
+
+适用于已完成 `20261228.03` 的库。停写后备份全库并验证可恢复，保留授权表及 `supply_event` 的升级前校验值。确认支持函数索引，核对外协两表、仓库与批次表 `supply_record`、页面布局及授权表齐备。以下检查中，库存目录应恰有 1 个，`uk_supply_event` 应为 `record_id,record_version` 两列唯一索引，其余各项均应为 0。冲突时先核对业务键、旧授权和已执行版本。
+
+```sql
+SELECT COUNT(*) AS stock_roots FROM menu WHERE menu_no='MATERIAL_STOCK_ROOT' AND menu_type=1 AND deleted=0;
+SHOW INDEX FROM supply_event WHERE Key_name='uk_supply_event';
+SELECT COUNT(*) AS occupied_tables FROM information_schema.tables
+WHERE table_schema=DATABASE() AND table_name IN ('stock_document','stock_line');
+SELECT COUNT(*) AS occupied_events FROM supply_event WHERE action_name IN ('stock-in','stock-out','stock-revin','stock-revout');
+SELECT COUNT(*) AS occupied_menu_keys FROM menu
+WHERE menu_no REGEXP '^STOCK_' OR path LIKE '/business/stock/%'
+   OR web_perms REGEXP '^(stock:|design:stock)'
+   OR api_perms REGEXP '^(stock:|design:stock)';
+SELECT COUNT(*) AS occupied_layouts FROM support_page_design WHERE resource_code LIKE 'stock%';
+WITH base AS (SELECT COALESCE(MAX(id),0) AS last_id FROM menu)
+SELECT
+  (SELECT COUNT(*) FROM role_menu, base WHERE deleted=0 AND menu_id BETWEEN last_id+1 AND last_id+178)
+  + (SELECT COUNT(*) FROM role_data_scope WHERE deleted=0 AND data_scope_type BETWEEN 721 AND 728)
+  + (SELECT COUNT(*) FROM role_field_permission WHERE deleted=0 AND resource_code LIKE 'stock%')
+  + (SELECT COUNT(*) FROM user_direct_permission, base WHERE deleted=0
+     AND (menu_id BETWEEN last_id+1 AND last_id+178 OR data_scope_type BETWEEN 721 AND 728
+          OR resource_code LIKE 'stock%')) AS conflicting_grants;
+```
+
+按 `20261228.04` 至 `.06` 逐份执行，每份在同一会话完整执行一次，遇错即停。单号、卷匹条码各自唯一，非卷匹行的条码为 NULL，作废、删除及冲销均不释放历史条码。数量和合计允许调减，盘点差异允许盘亏。流水继续以业务记录和操作后版本防重，第三个索引项仅把 `stock-in`、`stock-revin` 分到入库侧，调拨和卷匹可以同版本同时记出入两笔，旧业务仍只能记一笔。报表按仓库及来源权限实时读取，未创建数据库视图。
+
+升级后先核对授权表及存量流水与备份一致，两个新表为空，单号、卷匹条码唯一索引生效，`uk_supply_event` 第三项为方向表达式。下方页面查询应有 12 行。7 类过账单据各有 11 个业务操作点，安全库存设置有 9 个，以上 8 页各有 9 个设计与调用操作点及 1 份布局。4 个报表各有查询、导出两项，无设计操作及布局。
+
+```sql
+SHOW INDEX FROM stock_document WHERE Key_name='uk_stock_number';
+SHOW INDEX FROM stock_line WHERE Key_name='uk_stock_barcode';
+SHOW INDEX FROM supply_event WHERE Key_name='uk_supply_event';
+SELECT (SELECT COUNT(*) FROM stock_document) AS documents, (SELECT COUNT(*) FROM stock_line) AS line_count;
+SELECT p.path, COUNT(DISTINCT d.id) AS layouts,
+       COUNT(DISTINCT CASE WHEN a.web_perms LIKE 'stock:%' THEN a.web_perms END) AS business_actions,
+       COUNT(DISTINCT CASE WHEN a.web_perms LIKE 'design:stock%' THEN a.web_perms END) AS design_actions
+FROM menu p
+JOIN menu r ON r.id=p.parent_id AND r.menu_no='MATERIAL_STOCK_ROOT' AND r.deleted=0
+LEFT JOIN menu a ON a.parent_id=p.id AND a.context_menu_id=p.id AND a.menu_type=3
+  AND a.deleted=0 AND a.api_perms=a.web_perms
+LEFT JOIN support_page_design d ON d.resource_code=CONCAT('stock',SUBSTRING(p.menu_no,7,1),LOWER(SUBSTRING(p.menu_no,8)))
+WHERE p.deleted=0 AND p.menu_type=2 AND p.menu_no REGEXP '^STOCK_'
+GROUP BY p.id,p.path ORDER BY p.path;
+```
+
+失败时回滚当前未提交事务。建表与变更索引会隐式提交，先核对每一步的实际结果，按备份恢复或单独审核缺失步骤，不重放已执行脚本。若已有业务写入，先保全增量并核对单据、仓库、批次、实存及流水。同一行同一版本可能已有两笔流水，禁止直接恢复旧唯一键或删除任一侧流水。恢复时保持库存、外协、供货单据及 `supply_record`、`supply_event`、菜单、布局、授权与版本记录同一时点。

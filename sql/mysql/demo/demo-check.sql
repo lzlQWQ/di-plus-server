@@ -13,9 +13,26 @@ PREPARE demo_open_check FROM @demo_open_probe;
 EXECUTE demo_open_check;
 DEALLOCATE PREPARE demo_open_check;
 
+-- 未装外协增量的旧库没有这两张表。仅按演示单号和有效明细统计，不依赖连续主键。
+SET @demo_coop_probe=IF((
+    SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()
+        AND table_name IN ('cooperation_document','cooperation_line')
+)=2,
+    'SELECT COALESCE(JSON_ARRAYAGG(h.kind),JSON_ARRAY()) INTO @demo_coop_kinds
+     FROM cooperation_document h
+     WHERE h.deleted=0 AND h.number LIKE ''DEMO-COOP-%'' AND h.number=CONCAT(''DEMO-COOP-'',UPPER(h.kind))
+         AND EXISTS (SELECT 1 FROM cooperation_line l WHERE l.document_id=h.id AND l.deleted=0)',
+    'SELECT JSON_ARRAY() INTO @demo_coop_kinds');
+PREPARE demo_coop_check FROM @demo_coop_probe;
+EXECUTE demo_coop_check;
+DEALLOCATE PREPARE demo_coop_check;
+
 -- 逐页复核，包括隐藏菜单。「未登记」提醒后续开发者给新菜单补充样本及校验。
 WITH samples AS (
     SELECT 'OPEN_PLATFORM' AS page_no,@demo_open_qty AS qty
+    UNION ALL
+    SELECT CONCAT('COOPERATION_',UPPER(kind)) COLLATE utf8mb4_0900_as_cs,COUNT(*)
+    FROM JSON_TABLE(@demo_coop_kinds,'$[*]' COLUMNS(kind VARCHAR(32) PATH '$')) AS coop GROUP BY kind
     UNION ALL
     SELECT 'USER_GROUP', COUNT(*) FROM `user_group` WHERE id BETWEEN 860723000000001 AND 860723000009999
     UNION ALL
@@ -133,7 +150,7 @@ coverage AS (
         WHEN m.menu_no IN ('MENU','SUPPORT_CODE_GENERATOR','SUPPORT_BIZ_NO') THEN '读取系统定义'
         WHEN m.menu_no IN ('SUPPORT_HEART_BEAT','SUPPORT_RELOAD','SUPPORT_SERIAL_NUMBER','SUPPORT_CACHE',
             'SUPPORT_LEVEL3PROTECT_CONFIG','SUPPORT_API_ENCRYPT') THEN '仅用运行环境'
-        WHEN p.qty=0 OR m.menu_no LIKE 'SUPPLY%' OR m.menu_no IN
+        WHEN p.qty=0 OR m.menu_no LIKE 'SUPPLY%' OR m.menu_no REGEXP '^COOPERATION_' OR m.menu_no IN
             ('FABRIC_PURCHASE','ACCESSORY_PURCHASE','PRODUCTION_ORDER','FABRIC_REQUISITION','ACCESSORY_REQUISITION')
             THEN '缺少样本'
         ELSE '未登记' END AS result
