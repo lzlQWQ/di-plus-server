@@ -487,7 +487,7 @@ class CooperationAllocationTest {
         when(quota.mpsUsed(88L, 90L, 6L, 1L)).thenReturn(List.of(used));
         var choices = service.mpsOptions(88L, 90L, 6L, List.of(
                 new HashMap<>(Map.of("value", "11", "available", "5")),
-                new HashMap<>(Map.of("value", "12", "available", "5"))), 1L);
+                new HashMap<>(Map.of("value", "12", "available", "5"))), 1L, List.of(line));
         assertEquals(1, choices.size());
         assertEquals("2", choices.getFirst().get("available"));
         when(supply.lockOrder(88L)).thenReturn(88L);
@@ -504,6 +504,85 @@ class CooperationAllocationTest {
         output.productionLineId = 12L;
         assertThrows(BusinessException.class, () ->
                 CooperationAllocation.bindMps(List.of(output), List.of(line), List.of(), true));
+    }
+
+    /** 三套各需两件，已加工一件后可再加工五件。整套直转和其他子件都不能占用本配码。 */
+    @Test void childUsesItsOwnPieceCountAndBlocksWholeSuit() {
+        var child = mpsLine();
+        child.setItemId = 72L;
+        child.piecesPerSet = 2;
+        var used = row("1");
+        used.id = child.id;
+        when(references.execution(90L, 88L, true)).thenReturn(List.of(child));
+        when(references.splitProductionLines(Set.of(11L))).thenReturn(Set.of(11L));
+        when(quota.mpsUsed(88L, 90L, 6L, 1L)).thenReturn(List.of(used));
+        when(supply.lockOrder(88L)).thenReturn(88L);
+        when(quota.productionAvailable(88L, 6L, 1L, true)).thenReturn(List.of(row("3")));
+        var options = service.mpsOptions(88L, 90L, 6L, List.of(new HashMap<>(Map.of("value", "11", "available", "3"))),
+                1L, List.of(child));
+        assertEquals("5", options.getFirst().get("available"));
+        doc.sourceId = null;
+        doc.productionId = 88L;
+        doc.processId = 6L;
+        doc.mpsId = 90L;
+        var output = row("5");
+        output.sourceLineId = null;
+        output.productionLineId = 11L;
+        service.verify(process, doc, List.of(output), "update");
+        assertEquals(51L, output.mpsLineId);
+        output.quantity = BigDecimal.valueOf(6);
+        assertThrows(BusinessException.class, () -> service.verify(process, doc, List.of(output), "approve"));
+        output.quantity = BigDecimal.ONE;
+        output.styleId = 99L;
+        assertThrows(BusinessException.class, () -> service.verify(process, doc, List.of(output), "update"));
+        doc.mpsId = null;
+        output.styleId = child.setItemId;
+        assertThrows(BusinessException.class, () -> service.verify(process, doc, List.of(output), "update"));
+    }
+
+    /** 原单三套。两个子件工序和自制共用同一配码，按实际件数入库且不可换用同色同码的其他规格。 */
+    @Test void childReceiptRequiresAssignedSkuAndIgnoresSiblingReceipts() {
+        var child = mpsLine();
+        child.setItemId = 72L;
+        child.childSkuId = 61L;
+        child.piecesPerSet = 2;
+        parent.status = "APPROVED";
+        parent.sourceId = null;
+        parent.productionId = 88L;
+        parent.mpsId = 90L;
+        var original = row("6");
+        original.sourceLineId = null;
+        original.mpsLineId = child.id;
+        original.productionLineId = child.productionLineId;
+        when(lines.selectList(any())).thenReturn(List.of(original));
+        var source = new SupplyRecord();
+        source.sourceId = original.id;
+        source.orderId = parent.productionId;
+        source.productionId = child.productionLineId;
+        source.quantity = BigDecimal.valueOf(3);
+        when(supply.receiptSources(2L, false)).thenReturn(List.of(source));
+        when(supply.lockOrder(88L)).thenReturn(88L);
+        when(references.execution(eq(90L), eq(88L), anyBoolean())).thenReturn(List.of(child));
+        when(references.receiptSkus(any())).thenReturn(Map.of(61L, "子款规格"));
+        when(quota.reserved(2L, 1L)).thenReturn(List.of());
+        var prior = row("1");
+        prior.id = child.id;
+        when(quota.mpsReceived(Set.of(51L), null, 1L)).thenReturn(List.of(prior));
+        var option = service.options(processin, "sourceLineId", "", 2L, 1L).getFirst();
+        assertEquals("5", option.get("available"));
+        assertEquals("61", option.get("skuId"));
+        assertEquals("子款规格", option.get("skuName"));
+        var receipt = row("5");
+        receipt.skuId = child.childSkuId;
+        service.verify(processin, doc, List.of(receipt), "post");
+        receipt.quantity = BigDecimal.valueOf(6);
+        assertThrows(BusinessException.class, () -> service.verify(processin, doc, List.of(receipt), "create"));
+        receipt.quantity = BigDecimal.ONE;
+        receipt.skuId = 62L;
+        assertThrows(BusinessException.class, () -> service.verify(processin, doc, List.of(receipt), "post"));
+        verify(supply, never()).finishedUsedBatch(any(), any(), any());
+        when(references.receiptSkus(any())).thenReturn(Map.of());
+        assertFalse(service.options(processin, "sourceLineId", "", 2L, 1L).getFirst().containsKey("skuId"));
     }
 
     /** 已退的一件被自制入库再次使用时，即使工序和生产行仍有空间，也不能冲销退货。 */

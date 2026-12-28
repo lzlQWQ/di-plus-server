@@ -39,6 +39,8 @@
             JOIN cooperation_line l ON l.document_id=h.id AND l.deleted=0 AND l.line_type='OUTPUT'
             WHERE h.deleted=0 AND h.kind='process' AND h.production_id=#{orderId}
               AND h.status IN ('DRAFT','APPROVED','POSTED') AND h.process_id &lt;=> #{processId}
+              <!-- 拆成子件后，按制单配码单独核算，不能从原单套数中扣减实际件数。 -->
+              AND NOT EXISTS (SELECT 1 FROM mps_line m WHERE m.id=l.mps_line_id AND m.set_item_id IS NOT NULL)
             <if test="exclude != null">AND h.id != #{exclude}</if>
             GROUP BY l.production_line_id
         ) used ON used.production_line_id=p.id

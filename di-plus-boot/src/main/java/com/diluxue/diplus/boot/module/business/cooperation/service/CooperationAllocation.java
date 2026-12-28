@@ -17,6 +17,7 @@ import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperatio
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -290,9 +291,14 @@ public class CooperationAllocation {
         // 批量验证对应类别的档案，避免每行往返查询同一款号。
         var rows = children(doc.id);
         preloadTransfer(k, from, doc, rows);
+        // 选子件和计算余量共用一次已授权的制单读取，规格沿用入库及货品档案权限。
+        var selected = k == processin && doc.mpsId != null && rows.stream().anyMatch(row ->
+                OUTPUT.equals(row.lineType) && readableOrigin(from, doc, row))
+                ? receiptLines(doc, false) : Map.<Long, MpsLine>of();
+        var skus = selected.isEmpty() ? Map.<Long, String>of() : references.receiptSkus(selected.values());
         // 仅在获授产出行与生产行数量时读取跨工序、跨自制来源的剩余额度。
         var production = showAvailable && k == processin && doc.productionId != null
-                ? receiptRemaining(doc, rows, editingId) : Map.<Long, BigDecimal>of();
+                ? receiptRemaining(doc, rows, editingId, selected) : Map.<Long, BigDecimal>of();
         // 英文款号、PO 保留大小写回显，搜索不区分大小写。
         String needle = filter.toLowerCase(Locale.ROOT);
         for (var row : rows) {
@@ -303,6 +309,13 @@ public class CooperationAllocation {
             // 先投影再过滤，无权字段即使猜中内容也不能探测命中。
             if (item.isEmpty() || !needle.isEmpty() && LINE_SEARCH.stream().map(item::get).filter(Objects::nonNull)
                     .noneMatch(value -> value.toString().toLowerCase(Locale.ROOT).contains(needle))) continue;
+            // 子款同色同码也可能有多个规格，入库应带入制单锁定的规格。
+            var line = row.mpsLineId == null ? null : selected.get(row.mpsLineId);
+            if (line != null && line.setItemId != null && line.childSkuId != null && skus.containsKey(line.childSkuId)
+                    && canCopy(k, from, "color") && canCopy(k, from, "size")) {
+                item.put("skuId", line.childSkuId.toString());
+                item.put("skuName", skus.get(line.childSkuId));
+            }
             if (showAvailable) {
                 // 跨权限统计仅返回净数，不展示占用方信息。零余额行保留以便已有草稿编辑。
                 var remaining = row.quantity.subtract(reserved.getOrDefault(row.id, BigDecimal.ZERO));
@@ -322,7 +335,8 @@ public class CooperationAllocation {
     }
 
     /** 对有权的生产明细批量汇总跨单占用，只返回每个加工行对应的剩余数。 */
-    private Map<Long, BigDecimal> receiptRemaining(CooperationDocument doc, List<CooperationLine> rows, Long editingId) {
+    private Map<Long, BigDecimal> receiptRemaining(CooperationDocument doc, List<CooperationLine> rows, Long editingId,
+                                                   Map<Long, MpsLine> selected) {
         // 生产行可见性包含生产单、数量字段及建档范围。未获授权不查询跨单占用。
         var readable = rows.stream().filter(row -> OUTPUT.equals(row.lineType) && row.productionLineId != null
                         && readableOrigin(process, doc, row))
@@ -337,21 +351,28 @@ public class CooperationAllocation {
             }
         }
         if (remaining.isEmpty()) return Map.of();
-        for (var used:supply.finishedUsedBatch(remaining.keySet(), null, editingId)) {
-            remaining.computeIfPresent(used.productionId, (id, total) -> total.subtract(used.quantity));
-        }
-        if (doc.mpsId != null) {
-            // 制单可能只覆盖生产行的一部分。不同工序及自制入库共用该制单行额度。
-            var byMps = mpsRemaining(doc, editingId, false);
-            for (var row : rows) {
-                if (!readable.containsKey(row.id)) continue;
-                remaining.computeIfPresent(row.productionLineId,
-                        (id, total) -> total.min(byMps.getOrDefault(row.mpsLineId, BigDecimal.ZERO)));
+        // 子件只消耗已锁定的制单配码，不能与其他子件按生产行合并。
+        var ordinary = new HashSet<>(remaining.keySet());
+        selected.values().stream().filter(line -> line.setItemId != null).forEach(line -> ordinary.remove(line.productionLineId));
+        if (!ordinary.isEmpty()) {
+            for (var used : supply.finishedUsedBatch(ordinary, null, editingId)) {
+                remaining.computeIfPresent(used.productionId, (id, total) -> total.subtract(used.quantity));
             }
         }
         // 保存时仍由 ProductionReceiptLimit 在生产单锁中汇总本次所有拆分行重新校验。
+        var byMps = selected.isEmpty() ? Map.<Long, BigDecimal>of() : mpsRemaining(selected, editingId);
         Map<Long, BigDecimal> result = new HashMap<>();
-        readable.forEach((line, production) -> result.put(line, remaining.getOrDefault(production, BigDecimal.ZERO)));
+        for (var row : rows) {
+            if (!readable.containsKey(row.id) || !remaining.containsKey(row.productionLineId)) continue;
+            var total = remaining.get(row.productionLineId);
+            if (doc.mpsId != null) {
+                var line = row.mpsLineId == null ? null : selected.get(row.mpsLineId);
+                if (line == null || !row.productionLineId.equals(line.productionLineId)) continue;
+                var rest = byMps.get(line.id);
+                total = line.setItemId == null ? total.min(rest) : rest;
+            }
+            result.put(row.id, total);
+        }
         return result;
     }
 
@@ -518,9 +539,10 @@ public class CooperationAllocation {
      * @param doc 已合并的单头
      * @param rows 已合并的有效明细
      * @param action 保存或状态动作
+     * @return 本事务已锁定并核对占用的加工制单行，供档案校验复用，不直接对外返回
      */
     @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
-    public void verify(CooperationKind k, CooperationDocument doc, List<CooperationLine> rows, String action) {
+    public Map<Long, MpsLine> verify(CooperationKind k, CooperationDocument doc, List<CooperationLine> rows, String action) {
         // 仅记录单据类别，避免泄露其他部门单号或数量。
         log.info("外协转单 - 复核来源, 单据类别: {}", k);
         // 领料冲销、作废不删除历史，原加工单不能再反审转厂或换料。兼顾升级前已退回草稿的旧单。
@@ -537,7 +559,7 @@ public class CooperationAllocation {
                     .eq(CooperationDocument::getSourceId, doc.id).ne(CooperationDocument::getStatus, VOID)) == 0,
                     "已有有效下游单据，请先处理下游");
             // 作废已经释放所有占用，清理历史记录不能要求原单仍然生效。
-            if ("delete".equals(action) && VOID.equals(doc.status)) return;
+            if ("delete".equals(action) && VOID.equals(doc.status)) return Map.of();
         }
         // 仅首次转入与草稿修改需额外转单操作权，审核等走各自独立操作点。
         if (EDITING.contains(action) && (k.posting || doc.productionId != null)) {
@@ -551,15 +573,14 @@ public class CooperationAllocation {
                     // 生产订单结案或调整中仍允许撤审、释放，不用可执行状态阻断旧单退出。
                     references.lockMpsHistory(doc);
                 } else {
-                    verifyProduction(doc, rows);
-                    verifyMps(doc, rows, EDITING.contains(action));
+                    return verifyProduction(doc, rows, EDITING.contains(action));
                 }
             } else {
                 check(doc.productionId == null && doc.mpsId == null && rows.stream().noneMatch(r -> r.productionLineId != null),
                         "请核对生产订单与生产明细的归属");
                 if (EDITING.contains(action)) rows.forEach(row -> row.mpsLineId = null);
             }
-            return;
+            return Map.of();
         }
         // 来源明细组、数量与单据状态都是有效转单必需的读取权限。
         require(visible(k, "sourceLineId"));
@@ -579,7 +600,7 @@ public class CooperationAllocation {
             }
         }
         // 删除和作废仅释放，不以旧额不足阻止释放。
-        if ("delete".equals(action) || "void".equals(action)) return;
+        if ("delete".equals(action) || "void".equals(action)) return Map.of();
         // 原始行必须取自同一来源单，不能只信提交的行主键。
         var origin = children(parent.id);
         // 按整单预取关联授权，并在每次使用前按当前单据品类校验。
@@ -615,8 +636,10 @@ public class CooperationAllocation {
         if (k == processin && (EDITING.contains(action) || "approve".equals(action) || "post".equals(action))
                 || k == processreturn && "reverse".equals(action)) {
             // 与自制成品入库共用生产行上限，见同一数据库事务内的锁定查询。
-            ProductionReceiptLimit.verify(supply, k, doc, rows, action);
-            verifyMpsReceipts(k, doc, rows, parent, byId);
+            Set<Long> children = new HashSet<>();
+            var batches = verifyMpsReceipts(k, doc, rows, parent, byId, children);
+            ProductionReceiptLimit.verify(supply, k, doc, rows, action, children);
+            return batches;
         } else if (k == processin && "reverse".equals(action)
                 || k == processreturn && "post".equals(action)
                 || k == CooperationKind.consume && (from == fabricpick || from == accessorypick)
@@ -626,6 +649,7 @@ public class CooperationAllocation {
             require(work != null);
             if (work.mpsId != null) references.lockMpsHistory(work);
         }
+        return Map.of();
     }
 
     /** 从实存扣库存单和其他未过账退货 -> 不重复扣已过账退货，不把结算当作出库。 */
@@ -672,29 +696,37 @@ public class CooperationAllocation {
     }
 
     /** 先按生产来源权限确认单号 -> 锁生产单及生产行 -> 按工序、生产行累计产出，用料不占生产件数。 */
-    private void verifyProduction(CooperationDocument doc, List<CooperationLine> rows) {
+    private Map<Long, MpsLine> verifyProduction(CooperationDocument doc, List<CooperationLine> rows, boolean editing) {
         // 共用生产订单锁，具体款色码、PO 和调整状态在调用方同事务内复核。
         require(references.visible(process, "productionLineId")
                 && fields.canView("productionOrderLine", "quantity") && references.label(process, "productionId", doc.productionId) != null);
         require(supply.lockOrder(doc.productionId) != null);
         // 以生产行 + 工序为粒度，整单排除自身后重算每条产出行。
         var remaining = quantities(allocations.productionAvailable(doc.productionId, doc.processId, doc.id, true));
+        // 整套与子件互斥。制单行先逐条核验归属及本工序件数，再判断是否还须扣减整套数量。
+        var split = references.splitProductionLines(remaining.keySet());
+        var selected = verifyMps(doc, rows, editing);
         for (var row : rows) {
             if (OUTPUT.equals(row.lineType)) {
                 // 不允许伪造无权款色、款码，再借数量反馈反推生产明细。
                 require((row.color == null || references.visible(process, "color"))
                         && (row.size == null || references.visible(process, "size")));
-                consume(remaining, row.productionLineId, row.quantity);
+                var line = row.mpsLineId == null ? null : selected.get(row.mpsLineId);
+                boolean child = line != null && line.setItemId != null;
+                check(row.productionLineId != null && remaining.containsKey(row.productionLineId)
+                        && split.contains(row.productionLineId) == child, "生产行已拆分或配码已变化，请按对应制单带入");
+                if (!child) consume(remaining, row.productionLineId, row.quantity);
             } else {
                 check(row.productionLineId == null, "BOM 用料不能占用生产订单行数量");
             }
         }
+        return selected;
     }
 
-    /** 只保留制单已下达的生产行。可用数取生产行和制单行的较小者。 */
+    /** 普通行取生产行与制单行较小余额，子件按制单配码独立扣减，不能拿套数限制件数。 */
     List<Map<String, Object>> mpsOptions(Long productionId, Long mpsId, Long processId,
-                                         List<Map<String, Object>> options, Long editingId) {
-        var selected = references.execution(mpsId, productionId, false).stream()
+                                         List<Map<String, Object>> options, Long editingId, List<MpsLine> lines) {
+        var selected = lines.stream()
                 .collect(Collectors.toMap(MpsLine::getProductionLineId, row -> row));
         boolean available = options.stream().anyMatch(item -> item.containsKey("available"));
         var used = available ? quantities(allocations.mpsUsed(productionId, mpsId, processId, editingId))
@@ -705,7 +737,7 @@ public class CooperationAllocation {
             if (line == null) continue;
             if (option.containsKey("available")) {
                 var rest = line.quantity.subtract(used.getOrDefault(line.id, BigDecimal.ZERO));
-                var total = new BigDecimal(option.get("available").toString());
+                var total = line.setItemId == null ? new BigDecimal(option.get("available").toString()) : line.quantity;
                 option.put("available", total.min(rest).max(BigDecimal.ZERO).stripTrailingZeros().toPlainString());
             }
             result.add(option);
@@ -714,14 +746,15 @@ public class CooperationAllocation {
     }
 
     /** 原生产单和制单两道上限分别校验。制单行由服务端推导，审核不改写已保存的来源。 */
-    private void verifyMps(CooperationDocument doc, List<CooperationLine> rows, boolean editing) {
+    private Map<Long, MpsLine> verifyMps(CooperationDocument doc, List<CooperationLine> rows, boolean editing) {
         if (doc.mpsId == null) {
             if (editing) rows.forEach(row -> row.mpsLineId = null);
-            return;
+            return Map.of();
         }
         var selected = references.execution(doc.mpsId, doc.productionId, true);
         var used = allocations.mpsUsed(doc.productionId, doc.mpsId, doc.processId, doc.id);
         bindMps(rows, selected, used, editing);
+        return selected.stream().collect(Collectors.toMap(MpsLine::getId, row -> row));
     }
 
     /** 合并同一生产行的分批加工，本工序其他单据已占用的数量不能再次使用。 */
@@ -742,9 +775,15 @@ public class CooperationAllocation {
         }
     }
 
+    /** 已选制单整单取行，历史加工行只允许匹配原制单内的同一条配码。 */
+    private Map<Long, MpsLine> receiptLines(CooperationDocument source, boolean lock) {
+        return references.execution(source.mpsId, source.productionId, lock).stream()
+                .collect(Collectors.toMap(MpsLine::getId, line -> line));
+    }
+
     /** 同一生产单锁内计算制单净入库剩余，选单时只作预览。 */
-    private Map<Long, BigDecimal> mpsRemaining(CooperationDocument source, Long exclude, boolean lock) {
-        var limits = references.execution(source.mpsId, source.productionId, lock).stream()
+    private Map<Long, BigDecimal> mpsRemaining(Map<Long, MpsLine> selected, Long exclude) {
+        var limits = selected.values().stream()
                 .collect(Collectors.toMap(MpsLine::getId, MpsLine::getQuantity));
         for (var used : allocations.mpsReceived(limits.keySet(), null, exclude)) {
             limits.computeIfPresent(used.id, (id, total) -> total.subtract(used.quantity));
@@ -753,21 +792,32 @@ public class CooperationAllocation {
     }
 
     /** 退货冲销按退货行→入库行→加工行还原制单份额，已抵减的库存必须能全部加回。 */
-    private void verifyMpsReceipts(CooperationKind kind, CooperationDocument doc, List<CooperationLine> rows,
-                                   CooperationDocument parent, Map<Long, CooperationLine> origin) {
+    private Map<Long, MpsLine> verifyMpsReceipts(CooperationKind kind, CooperationDocument doc, List<CooperationLine> rows,
+                                   CooperationDocument parent, Map<Long, CooperationLine> origin, Set<Long> children) {
         boolean returning = kind == processreturn;
         var work = returning ? source(process, parent.sourceId) : parent;
         require(work != null);
-        if (work.mpsId == null) return;
+        if (work.mpsId == null) return Map.of();
         var output = returning ? children(work.id).stream()
                 .collect(Collectors.toMap(CooperationLine::getId, row -> row)) : origin;
-        var limits = mpsRemaining(work, returning ? null : doc.id, true);
+        var selected = receiptLines(work, true);
+        var limits = mpsRemaining(selected, returning ? null : doc.id);
         for (var row : rows) {
             var direct = origin.get(row.sourceLineId);
             var line = returning ? output.get(direct.sourceLineId) : direct;
             check(line != null && line.mpsLineId != null, "加工来源已变化，请核对制单配码");
+            var batch = selected.get(line.mpsLineId);
+            check(batch != null && batch.productionLineId.equals(line.productionLineId)
+                    && batch.itemId.equals(line.styleId), "加工来源与制单配码不符");
+            if (batch.setItemId != null) {
+                // 冲销退货按原入库行核规格，前端不提交退货行规格。
+                var receipt = returning ? direct : row;
+                check(batch.childSkuId != null && batch.childSkuId.equals(receipt.skuId), "请按子款制单选择对应的货品规格");
+                children.add(row.sourceLineId);
+            }
             consume(limits, line.mpsLineId, row.quantity);
         }
+        return selected;
     }
 
     /** 查询同一来源行上次扣减后的余额 -> 仅接受正数 -> 本批次累计超量即整单失败。 */

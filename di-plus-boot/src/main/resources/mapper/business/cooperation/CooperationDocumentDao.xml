@@ -5,6 +5,51 @@
     <select id="lock" resultType="java.lang.Long" flushCache="true" useCache="false">
         SELECT d.id FROM cooperation_document d WHERE d.id = #{id} AND d.deleted = 0 FOR UPDATE
     </select>
+    <!-- 生产单锁内排除整套与子件重复下达。历史作废单释放，草稿也占用。 -->
+    <select id="inUseWithoutMps" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS(
+            SELECT 1 FROM cooperation_line l JOIN cooperation_document h ON h.id=l.document_id
+            WHERE h.deleted=0 AND h.kind='process' AND h.status != 'VOID' AND h.mps_id IS NULL
+              AND l.deleted=0 AND l.line_type='OUTPUT'
+            <choose>
+                <when test="productionLineIds != null and !productionLineIds.isEmpty()">
+                    AND l.production_line_id IN
+                    <foreach collection="productionLineIds" item="line" open="(" separator="," close=")">#{line}</foreach>
+                </when>
+                <otherwise>AND 1=0</otherwise>
+            </choose>
+        )
+    </select>
+    <!-- 来源加工单锁内查有效采购数量。不能用当前人可见范围缩小占用。 -->
+    <select id="processingPurchases" flushCache="true" useCache="false"
+            resultType="com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity">
+        SELECT l.processing_line_id AS processingLineId, l.order_id AS orderId, SUM(l.quantity) AS quantity
+        FROM trade_order_line l JOIN trade_order h ON h.id = l.order_id
+        WHERE h.deleted = 0 AND l.deleted = 0 AND h.status != 'CANCELLED'
+          AND l.requisition_line_id IS NULL AND l.processing_line_id IN
+          <foreach collection="ids" item="key" open="(" separator="," close=")">#{key}</foreach>
+          <if test="except != null">AND l.order_id != #{except}</if>
+        GROUP BY l.processing_line_id, l.order_id
+    </select>
+    <!-- 反审后仍需保留原料行，避免作废采购的追溯关系失效。 -->
+    <select id="processingHistory" useCache="false" flushCache="true"
+            resultType="com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationLine">
+        SELECT s.id, s.line_type, s.material_id, s.spec
+        FROM cooperation_line s
+        WHERE s.document_id = #{id} AND s.deleted = 0
+          AND EXISTS (SELECT 1 FROM trade_order_line l JOIN trade_order h ON h.id = l.order_id
+                      WHERE l.processing_line_id = s.id AND l.requisition_line_id IS NULL AND l.deleted = 0 AND h.deleted = 0)
+    </select>
+    <!-- 保护加工来源，删除时不允许有作废但仍存在的采购单。 -->
+    <select id="processingReferenced" resultType="boolean" useCache="false" flushCache="true">
+        SELECT EXISTS(
+            SELECT 1 FROM cooperation_line s JOIN trade_order_line l ON l.processing_line_id = s.id
+            JOIN trade_order h ON h.id = l.order_id
+            WHERE s.document_id = #{id} AND s.deleted = 0 AND l.deleted = 0 AND h.deleted = 0
+              AND l.requisition_line_id IS NULL
+            <if test="!deleting">AND h.status != 'CANCELLED'</if>
+        )
+    </select>
     <!-- 只要产生过库存流水，就要保留原行及归属。不能根据净额、当前单据状态或删除标记排除历史。 -->
     <select id="inventoryHistory" flushCache="true" useCache="false"
             resultType="com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationLine">
@@ -84,10 +129,10 @@
             FROM cooperation_document d
             WHERE d.mps_id=#{id} AND d.kind='process' AND d.status='APPROVED' AND d.deleted=0
         ), required AS (
-            SELECT b.document_id, ROW_NUMBER() OVER w AS rn,
-                   JSON_ARRAYAGG(b.material_id) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS materials
+            SELECT b.document_id, ROW_NUMBER() OVER (PARTITION BY b.document_id ORDER BY b.id) AS rn,
+                   JSON_ARRAYAGG(b.material_id) OVER (PARTITION BY b.document_id ORDER BY b.id
+                       ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS materials
             FROM roots r JOIN cooperation_line b ON b.document_id=r.id AND b.line_type='BOM' AND b.deleted=0
-            WINDOW w AS (PARTITION BY b.document_id ORDER BY b.id)
         ), receipts AS (
             SELECT h.id, h.number, h.kind, h.version, h.create_time, h.warehouse_id, r.id AS root_id,
                    l.id AS line_id, l.quantity, l.style_id, l.sku_id, ordered.mps_line_id,

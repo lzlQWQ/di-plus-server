@@ -10,6 +10,7 @@ import java.math.BigDecimal;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 外协加工可分多道工序，成品入库与自制入库却共用同一份生产数量。
@@ -34,6 +35,12 @@ final class ProductionReceiptLimit {
      */
     static void verify(SupplyDao supply, CooperationKind kind, CooperationDocument doc,
                        List<CooperationLine> rows, String action) {
+        verify(supply, kind, doc, rows, action, Set.of());
+    }
+
+    /** 已锁定并核销制单配码的子件仍须校验生产来源，但不再消耗整套额度。 */
+    static void verify(SupplyDao supply, CooperationKind kind, CooperationDocument doc,
+                       List<CooperationLine> rows, String action, Set<Long> childSources) {
         boolean returning = kind == CooperationKind.processreturn;
         if (returning && !"reverse".equals(action)) return;
         // 一张外协加工单最多绑定一张生产单。未关联的独立加工仍按原始加工行限量。
@@ -50,7 +57,7 @@ final class ProductionReceiptLimit {
             if (source.orderId == null || source.productionId == null || source.quantity == null
                     || orderId != null && !orderId.equals(source.orderId)) throw invalidSource();
             orderId = source.orderId;
-            claims.merge(source.productionId, line.quantity, BigDecimal::add);
+            if (!childSources.contains(line.sourceLineId)) claims.merge(source.productionId, line.quantity, BigDecimal::add);
         }
         if (claims.isEmpty()) return;
         // 与自制入库使用同一把生产单锁。锁后重取生产数量，避免使用等待期间的旧值。

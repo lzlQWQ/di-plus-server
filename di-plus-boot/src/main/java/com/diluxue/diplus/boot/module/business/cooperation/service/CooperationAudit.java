@@ -44,7 +44,11 @@ public class CooperationAudit {
     private enum Operation {
         add("新建", DataChangeLogActionEnum.INSERT),
         update("修改", DataChangeLogActionEnum.UPDATE),
+        adjust("申请调整", DataChangeLogActionEnum.UPDATE),
+        approveAdjustment("通过调整", DataChangeLogActionEnum.UPDATE),
+        rejectAdjustment("驳回调整", DataChangeLogActionEnum.UPDATE),
         approve("审核", DataChangeLogActionEnum.UPDATE),
+        approveNoIn("免入库审核", DataChangeLogActionEnum.UPDATE),
         unapprove("反审核", DataChangeLogActionEnum.UPDATE),
         post("过账", DataChangeLogActionEnum.UPDATE),
         reverse("冲销", DataChangeLogActionEnum.UPDATE),
@@ -62,16 +66,24 @@ public class CooperationAudit {
      * 按核验后的单头定位审计记录 -> 取最近摘要 -> 仅投影时间和动作。
      *
      * @param id 已授权的单头主键
+     * @param showExemption 仅物料加工单且拥有本次免入库字段查看权时显示免入库动作
      * @return 最近的单据操作，查询失败交由统一异常链处理
      */
-    List<CooperationVO.History> history(Long id) {
+    List<CooperationVO.History> history(Long id, boolean showExemption) {
         // 固定日志类型与目标，不允许调用方附带其他日志条件。
         var query = new DataChangeLogQueryDTO();
         query.setBusinessType(DataChangeLogBusinessTypeEnum.COOPERATION_VALUE);
         query.setTargetDataId(id);
         // 不透传系统审计实体中的操作者身份或请求上下文。
         return logs.queryByTarget(new Page<>(1, HISTORY_LIMIT, false), query).stream()
-                .map(row -> new CooperationVO.History(row.getOccurTime(), row.getOperation())).toList();
+                .map(row -> {
+                    // 缺少免入库字段授权时只返回普通审核，不能通过动作名称反推申请人的选择。
+                    String operation = row.getOperation();
+                    if (!showExemption && (Operation.approveNoIn.title + CooperationKind.material.title).equals(operation)) {
+                        operation = Operation.approve.title + CooperationKind.material.title;
+                    }
+                    return new CooperationVO.History(row.getOccurTime(), operation);
+                }).toList();
     }
 
     /**
@@ -86,7 +98,8 @@ public class CooperationAudit {
         // void 是 Java 保留字，作废操作使用专用的枚举项。
         var op = "void".equals(action) ? Operation.cancel : Operation.valueOf(action);
         // 单据名称固定取自系统目录，单号、人员、业务内容及扩展字段均不进入事件。
-        String operation = op.title + CooperationKind.valueOf(doc.kind).title;
+        String operation = (op == Operation.add && doc.autoTriggerId != null ? "自动生成" : op.title)
+                + CooperationKind.valueOf(doc.kind).title;
         // 删除时不传后值，以免把作废记录误记成再次流转。
         String after = op == Operation.delete ? null : doc.status;
         // 仅记录两个系统字段，不构造完整单据快照。

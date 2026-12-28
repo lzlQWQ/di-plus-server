@@ -437,6 +437,33 @@ public final class CooperationFields {
     /** 外协加工单查看及修改字段。 */
     @FieldResource(value = "cooperationProcess", name = "外协加工单", purpose = FieldResource.Purpose.OUTPUT)
     public static class Process extends ProcessCreate {
+        /** 调整原因。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "调整原因", editable = true, order = 50)
+        private Boolean adjustmentReason;
+        /** 合同正文。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "合同正文", editable = true, order = 51)
+        private Boolean contractText;
+        /** 计价工序。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "计价工序", editable = true, order = 52)
+        private Boolean craftName;
+        /** 工序单价。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "工序单价", editable = true, order = 53)
+        private Boolean craftPrice;
+        /** 分期付款日期。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "分期付款日期", editable = true, order = 54)
+        private Boolean installmentDate;
+        /** 分期付款金额。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "分期付款金额", editable = true, order = 55)
+        private Boolean installmentAmount;
+        /** 分期付款备注。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "分期付款备注", editable = true, order = 56)
+        private Boolean installmentNote;
+        /** 调整状态。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "调整状态", editable = false, order = 57)
+        private Boolean adjustmentStatus;
+        /** 调整时间。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "调整时间", editable = false, order = 58)
+        private Boolean adjustmentTime;
         /** 单号只读。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单号", editable = false, order = 1)
         private Boolean number;
@@ -647,6 +674,54 @@ public final class CooperationFields {
     /** 物料加工单查看及修改字段。 */
     @FieldResource(value = "cooperationMaterial", name = "物料加工单", purpose = FieldResource.Purpose.OUTPUT)
     public static class Material extends MaterialCreate {
+        /** 仅在审核启用自动入库的加工单时填写，不能从草稿修改或新增接口传入。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "本次审核免入库", editable = true, order = 87)
+        private Boolean noNeedIn;
+        /** 已过账领料数量。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "已领数量", editable = false, order = 81)
+        private Boolean issuedQty;
+        /** 已过账退料数量。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "已退数量", editable = false, order = 82)
+        private Boolean returnedQty;
+        /** 已过账加工入库数量。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "已收数量", editable = false, order = 83)
+        private Boolean receivedQty;
+        /** 有效采购占用，含草稿。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "已转采购数量", editable = false, order = 84)
+        private Boolean purchasedQty;
+        /** 草稿及已审核领料占用。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "待领数量", editable = false, order = 86)
+        private Boolean reservedQty;
+        /** 扣除净领料、待领和已转量后的可转数量。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "可转采购数量", editable = false, order = 85)
+        private Boolean availablePurchaseQty;
+        /** 调整原因。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "调整原因", editable = true, order = 50)
+        private Boolean adjustmentReason;
+        /** 合同正文。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "合同正文", editable = true, order = 51)
+        private Boolean contractText;
+        /** 计价工序。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "计价工序", editable = true, order = 52)
+        private Boolean craftName;
+        /** 工序单价。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "工序单价", editable = true, order = 53)
+        private Boolean craftPrice;
+        /** 分期付款日期。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "分期付款日期", editable = true, order = 54)
+        private Boolean installmentDate;
+        /** 分期付款金额。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "分期付款金额", editable = true, order = 55)
+        private Boolean installmentAmount;
+        /** 分期付款备注。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "分期付款备注", editable = true, order = 56)
+        private Boolean installmentNote;
+        /** 调整状态。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "调整状态", editable = false, order = 57)
+        private Boolean adjustmentStatus;
+        /** 调整时间。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "调整时间", editable = false, order = 58)
+        private Boolean adjustmentTime;
         /** 单号只读。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单号", editable = false, order = 1)
         private Boolean number;

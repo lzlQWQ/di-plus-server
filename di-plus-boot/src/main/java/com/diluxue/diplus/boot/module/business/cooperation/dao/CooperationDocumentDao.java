@@ -4,7 +4,10 @@ import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationDocument;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationLine;
 import com.diluxue.diplus.boot.module.business.cost.domain.bo.CostSourceBO;
+import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity;
+import java.util.Collection;
 import java.util.List;
+import java.util.Set;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 
@@ -24,8 +27,39 @@ public interface CooperationDocumentDao extends BaseMapper<CooperationDocument> 
      */
     Long lock(@Param("id") Long id);
 
+    /**
+     * 原料行关联的有效采购占用，含草稿。展示前须另行校验关联采购范围。
+     * @param ids 已授权的加工原料行主键，非空
+     * @param except 修改或恢复采购时排除自身
+     * @return 每张采购单的来源行及累计数量，失败时回滚
+     */
+    List<OrderLineEntity> processingPurchases(@Param("ids") Collection<Long> ids, @Param("except") Long except);
+
+    /**
+     * 反审和作废校验有效采购。删除时同时保护作废单的历史来源。
+     * @param id 原加工单主键
+     * @param deleting 是否删除原单
+     * @return 是否存在引用，查询失败中止操作
+     */
+    boolean processingReferenced(@Param("id") Long id, @Param("deleting") boolean deleting);
+
+    /**
+     * 读取曾经转采购的原料行，保护作废采购单的历史来源。
+     * @param id 已授权并锁定的加工单主键
+     * @return 未删除采购单关联的原料行，查询失败回滚加工单修改
+     */
+    List<CooperationLine> processingHistory(@Param("id") Long id);
+
     /** 制单锁内复核跨部门占用，删除制单时包含已作废的历史单。 */
     boolean inUseByMps(@Param("mpsId") Long mpsId, @Param("deleting") boolean deleting);
+
+    /**
+     * 生产单锁内检查整套外协占用，避免拆单后重复加工。
+     * @param productionLineIds 本次拟拆分的已授权生产行
+     * @return 跨部门是否仍有未绑定制单的有效产出行，查询失败终止拆单
+     */
+    boolean inUseWithoutMps(@Param("productionLineIds") Set<Long> productionLineIds);
+
     /**
      * 单头锁内查询曾产生库存流水的明细，仅返回需保留的批次和来源维度。
      *

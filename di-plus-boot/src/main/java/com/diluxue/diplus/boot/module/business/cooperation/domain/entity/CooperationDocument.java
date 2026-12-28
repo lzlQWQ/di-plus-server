@@ -48,6 +48,9 @@ public class CooperationDocument extends BaseEntity implements PageDesignService
     /** 来源单据。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public Long sourceId;
+    /** 自动转单的审核触发单，仅用于业务追踪与撤销保护。来源额度仍由 sourceId 控制。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public Long autoTriggerId;
     /** 供应商。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public Long supplierId;
@@ -94,6 +97,14 @@ public class CooperationDocument extends BaseEntity implements PageDesignService
     @TableField(exist = false)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     public List<CooperationLine> lines;
+    /** 仅在已审调整工作簿装填生效行，不将申请快照写入原单。 */
+    @TableField(exist = false)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public List<com.diluxue.diplus.boot.module.business.cooperation.domain.bo.CooperationAdjustmentBO.Craft> adjustmentCrafts;
+    /** 付款分期的稳定行键，与原单明细隔离。 */
+    @TableField(exist = false)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public List<com.diluxue.diplus.boot.module.business.cooperation.domain.bo.CooperationAdjustmentBO.Installment> adjustmentTerms;
     /** 经页面设计服务校验的扩展值，不写入业务表及日志。 */
     @TableField(exist = false)
     @AuditField(policy = AuditFieldPolicy.IGNORE)

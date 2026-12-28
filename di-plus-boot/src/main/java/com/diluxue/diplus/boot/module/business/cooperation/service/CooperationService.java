@@ -2,6 +2,7 @@ package com.diluxue.diplus.boot.module.business.cooperation.service;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
@@ -17,6 +18,7 @@ import com.diluxue.diplus.boot.module.business.cooperation.domain.vo.Cooperation
 import com.diluxue.diplus.boot.module.business.finance.dao.FinanceDocumentDao;
 import com.diluxue.diplus.boot.module.business.finance.domain.entity.FinanceDocument;
 import com.diluxue.diplus.boot.module.business.finance.service.FinanceKind;
+import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsLine;
 import com.diluxue.diplus.boot.module.business.notice.dao.NoticeClaimDao;
 import jakarta.annotation.Resource;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
@@ -48,6 +50,8 @@ import static java.math.BigDecimal.ZERO;
 public class CooperationService {
     @Resource
     private NoticeClaimDao noticeClaims;
+    @Resource
+    private CooperationAdjustmentDao adjustments;
     @org.springframework.beans.factory.annotation.Autowired
     private com.diluxue.diplus.boot.module.business.finance.service.StatementSources statements;
     private final CooperationDocumentDao documents;
@@ -65,6 +69,7 @@ public class CooperationService {
     private final CooperationAudit audit;
     private final UserDao users;
     private final BizNoUtil numbers;
+    private final ProcessingAutomation processingAutomation;
     /** 统一按业务时区已经转换好的审计时间输出到秒。 */
     private static final DateTimeFormatter AUDIT_TIME=DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     /** 单据生命周期，作废为终止状态。 */
@@ -75,7 +80,7 @@ public class CooperationService {
     private static final List<String> READ_ONLY = List.of("number","status","totalQuantity","totalAmount","createTime","updateTime");
 
     /** 失败信息不包含受限单号、人员或金额。 */
-    private static void check(boolean ok, String reason) {
+    static void check(boolean ok, String reason) {
         if (!ok) {
             log.error("外协管理 - 校验未通过, 原因: {}",reason);
             throw new BusinessException(UserErrorCode.PARAM_ERROR,reason);
@@ -83,7 +88,7 @@ public class CooperationService {
     }
 
     /** 有效权限交集不允许用数据存在性提示绕过。 */
-    private static void require(boolean ok) {
+    static void require(boolean ok) {
         if (!ok) {
             log.error("外协管理 - 权限被拒绝, 操作人: {}", RequestUtil.getRequestUserId());
             throw new BusinessException(UserErrorCode.NO_PERMISSION,"请核对操作、来源、记录范围和字段权限");
@@ -132,7 +137,7 @@ public class CooperationService {
     }
 
     /** 记录范围和库存可见仓库取交集，人员关联只扩大查看。 */
-    private LambdaQueryWrapper<CooperationDocument> criteria(CooperationKind k) {
+    LambdaQueryWrapper<CooperationDocument> criteria(CooperationKind k) {
         var q=Wrappers.lambdaQuery(CooperationDocument.class).eq(CooperationDocument::getKind,k.name());
         if (k.headers.contains("warehouseId")) {
             var scope=resolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY);
@@ -146,13 +151,13 @@ public class CooperationService {
     }
 
     /** 范围增强后直接执行，避免 OR 条件改变权限边界。 */
-    private LambdaQueryWrapper<CooperationDocument> scoped(CooperationKind k,LambdaQueryWrapper<CooperationDocument> q,boolean display) {
+    LambdaQueryWrapper<CooperationDocument> scoped(CooperationKind k,LambdaQueryWrapper<CooperationDocument> q,boolean display) {
         return display ? scopes.read(q,k.scope,CooperationDocument::getDepartmentId,CooperationDocument::getCreateBy)
                 : scopes.query(q,k.scope,CooperationDocument::getDepartmentId,CooperationDocument::getCreateBy);
     }
 
     /** 加锁前仅检查可访问性，取得锁后再读当前版本，避免等待期间读取旧值。 */
-    private CooperationDocument read(CooperationKind k,Long id,boolean lock,boolean display) {
+    CooperationDocument read(CooperationKind k,Long id,boolean lock,boolean display) {
         require(k,"query");
         require(id!=null && id>0);
         if (lock) {
@@ -165,7 +170,7 @@ public class CooperationService {
     }
 
     /** 子行只由已校验的单头主键读取。 */
-    private List<CooperationLine> children(long id) {
+    List<CooperationLine> children(long id) {
         return lines.selectList(Wrappers.lambdaQuery(CooperationLine.class)
                 .eq(CooperationLine::getDocumentId,id).orderByAsc(CooperationLine::getSeq));
     }
@@ -218,12 +223,16 @@ public class CooperationService {
             case "stockId" -> stock.options(k,keyword,warehouseId,materialId);
             default -> {
                 // 行库位只能在本次入库的主仓下选择。
-                var options=references.options(k,field,keyword,"binId".equals(field) && warehouseId!=null ? warehouseId : parent);
+                // 制单配码先按来源授权过滤，再带入实际子件；无制单时沿用普通选单。
+                var selected=mpsId==null ? List.<MpsLine>of()
+                        : references.execution(mpsId,parent,false);
+                var options=mpsId!=null ? references.productionOptions(k,parent,keyword,selected)
+                        : references.options(k,field,keyword,"binId".equals(field) && warehouseId!=null ? warehouseId : parent);
                 if ("productionLineId".equals(field) && parent!=null && authorized(k,"available")) {
                     if (processId!=null) require(authorized(k,"processId"));
                     allocation.productionAvailability(parent,processId,options,editingId);
                 }
-                if (mpsId!=null) options=allocation.mpsOptions(parent,mpsId,processId,options,editingId);
+                if (mpsId!=null) options=allocation.mpsOptions(parent,mpsId,processId,options,editingId,selected);
                 yield options;
             }
         };
@@ -286,6 +295,14 @@ public class CooperationService {
         references.preload(k,docs,rows);
         allocation.preload(k,docs,rows);
         var names=names(k,docs);
+        // 仅在已授权的本页加工单中标注待审申请，不读取合同、分期或数价。
+        Set<Long> pending = k.bom() && authorized(k, "status") && authorized(k, "adjustmentStatus")
+                ? adjustments.selectList(Wrappers.lambdaQuery(CooperationAdjustment.class)
+                        .select(CooperationAdjustment::getDocumentId)
+                        .in(CooperationAdjustment::getDocumentId, docs.stream().map(CooperationDocument::getId).toList())
+                        .eq(CooperationAdjustment::getStatus, "PENDING"))
+                        .stream().map(CooperationAdjustment::getDocumentId).collect(Collectors.toSet())
+                : Set.of();
         var headers=new ArrayList<>(k.headers);
         headers.addAll(READ_ONLY);
         var columns=new ArrayList<>(k.columns);
@@ -297,6 +314,8 @@ public class CooperationService {
             var out=visible(k,doc,headers,strict);
             if (doc.mpsId!=null && !out.containsKey("mpsId") && strict && authorized(k,"mpsId")) require(false);
             out.put("version",doc.version);
+            // 仅待审原单出现操作提示，用户可直接定位审批入口。
+            if (pending.contains(doc.id)) out.put("adjustmentStatus", "PENDING");
             out.put("extensions",doc.extensions==null ? Map.of() : doc.extensions);
             if (authorized(k,"createByName") && doc.getCreateBy()!=null) out.put("createByName",names.get(doc.getCreateBy()));
             if (authorized(k,"updateByName") && doc.getUpdateBy()!=null) out.put("updateByName",names.get(doc.getUpdateBy()));
@@ -349,10 +368,11 @@ public class CooperationService {
     }
 
     /** 款号使用记录只查加工单本身，不能通过其他来源类型复用加工单授权。 */
-    public CooperationVO.Listing styleUsage(Long styleId,int page,int size) {
+    public CooperationVO.Listing styleUsage(Long styleId, PageParam input) {
         require(styleId != null && authorized(CooperationKind.process,"styleId")
                 && references.label(CooperationKind.process,"styleId",styleId)!=null);
-        return list(CooperationKind.process,new Query(page,size,null,null,null,null,null,null,null,null,null,null),false,styleId);
+        return list(CooperationKind.process, new Query(input.getPageNum().intValue(), input.getPageSize().intValue(),
+                null,null,null,null,null,null,null,null,null,null, input.getHeaderFilters(), input.getHeaderSort()), false, styleId);
     }
 
     /** 按款号精确匹配未删除的加工行，复用原列表的单头范围和字段裁剪。 */
@@ -400,12 +420,67 @@ public class CooperationService {
             q.eq(CooperationDocument::getStatus,input.status());
         }
         if (input.extensionFilter()!=null && !input.extensionFilter().isBlank()) design.restrict(q,k.resource,input.extensionFilter());
+        // 客户端只传页面列名。档案、人员和来源按原关联字段复核，过滤先于限定范围和分页。
+        var headers=new CooperationHeaders(input.headerFilters(),input.headerSort(),key -> headerVisible(k,key)).apply(q);
         q.orderByDesc(CooperationDocument::getCreateTime,CooperationDocument::getId);
-        var page=documents.selectPage(new Page<>(input.pageNum(),input.pageSize()),scoped(k,q,true));
+        var scoped=scoped(k,q,true);
+        if (headers!=null) return displayedPage(k,input,export,scoped,headers);
+        var page=documents.selectPage(new Page<>(input.pageNum(),input.pageSize()),scoped);
         return new CooperationVO.Listing(page.getTotal(),project(k,page.getRecords(),export,false));
     }
 
+    /** 只允许当前单据实际显示的单头列，关联名称映射为原来源权限。 */
+    boolean headerVisible(CooperationKind k,String key) {
+        String field=key.endsWith("Name") && !READ_ONLY.contains(key) ? key.substring(0,key.length()-4)+"Id" : key;
+        return (READ_ONLY.contains(field) || k.headers.contains(field)) && authorized(k,field);
+    }
+
+    /** 直接取已裁剪的展示值，不借用 ID。状态与表格及导出保持相同的中文名称。 */
+    static String headerValue(Map<String,Object> fields,String key) {
+        var value=fields.get(key);
+        if (value==null) return null;
+        if ("status".equals(key)) {
+            return CooperationExcelService.display(key,value)
+                    + ("PENDING".equals(fields.get("adjustmentStatus")) ? " 调整待审" : "");
+        }
+        return value.toString();
+    }
+
+    /**
+     * 分段复用单头投影 → 过滤已授权文字 → 对完整匹配集稳定排序 → 最后截取请求页。
+     * 没有二次排序时只保留当前页，导出明细同样只在最终命中页读取。
+     */
+    private CooperationVO.Listing displayedPage(CooperationKind k,Query input,boolean export,
+            LambdaQueryWrapper<CooperationDocument> scoped,CooperationHeaders headers) {
+        long offset=(long)(input.pageNum()-1)*input.pageSize();
+        long total=0;
+        var sort=headers.getHeaderSort();
+        var values=new HashMap<Long,String>();
+        List<CooperationDocument> rows=new ArrayList<>();
+        // 分段大小与导出一致，不按候选总量截断，最终总数只统计已鉴权且命中的单据。
+        for (long batch=1; ; batch++) {
+            var docs=documents.selectPage(new Page<>(batch,500,false),scoped).getRecords();
+            var view=project(k,docs,false,false);
+            for (int i=0;i<docs.size();i++) {
+                var fields=view.get(i).fields();
+                if (!headers.matches(key -> headerValue(fields,key))) continue;
+                var doc=docs.get(i);
+                if (sort!=null) values.put(doc.id,headerValue(fields,sort.getField()));
+                if (sort!=null || total>=offset && rows.size()<input.pageSize()) rows.add(doc);
+                total++;
+            }
+            if (docs.size()<500) break;
+        }
+        if (sort!=null) {
+            // 空标签最后，同名时保持单据创建时间和主键的稳定次序。
+            rows.sort(Comparator.comparing(doc -> values.get(doc.id),headers.order()));
+            rows=rows.stream().skip(offset).limit(input.pageSize()).toList();
+        }
+        return new CooperationVO.Listing(total,project(k,rows,export,false));
+    }
+
     /** 普通列表不附带明细。 */
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
     public CooperationVO.Listing page(CooperationKind k,Query input) {
         return list(k,input,false);
     }
@@ -439,6 +514,8 @@ public class CooperationService {
         require(k,writing ? "import" : "export");
         require(authorized(k,"lines"));
         var doc=read(k,id,writing,!writing);
+        // 导出明细工作簿也不能借加工来源绕过实际触发入库单的范围。
+        if (!writing) processingAutomation.verifyTrigger(this, k, doc, "export");
         if (writing) {
             require(k,"update");
             require(authorized(k,"status") && fields.canEdit(k.resource,"lines"));
@@ -462,7 +539,7 @@ public class CooperationService {
     /** 仅允许在能查看单据及其状态的情况下查看日志。 */
     public List<CooperationVO.History> history(CooperationKind k,Long id) {
         require(authorized(k,"status"));
-        return audit.history(read(k,id,false,true).id);
+        return audit.history(read(k,id,false,true).id, k == material && authorized(material, "noNeedIn"));
     }
 
     /** 按字段声明的实际 Java 类型转换，拒绝超精度、越界日期和未知属性。 */
@@ -604,7 +681,7 @@ public class CooperationService {
     }
 
     /** 释放和冲销时仍需原仓权限，避免停用档案导致永远无法释放。 */
-    private void warehouse(Long id) {
+    void warehouse(Long id) {
         if (id==null) return;
         var scope=resolver.resolve(DataScopeTypeEnum.WAREHOUSE_OPERATE);
         require(references.canSeeWarehouse(id) && (scope.kind()==ResolvedDataScope.Kind.ALL
@@ -612,19 +689,21 @@ public class CooperationService {
     }
 
     /** 同一事务内先锁来源再锁库存，库存事件以原版本加一记账。 */
-    private void verify(CooperationKind k,CooperationDocument doc,List<CooperationLine> rows,String action) {
+    void verify(CooperationKind k,CooperationDocument doc,List<CooperationLine> rows,String action) {
         warehouse(doc.warehouseId);
         boolean forward=Set.of("create","update","approve","post").contains(action);
         if (forward) calculate(k,doc,rows);
-        allocation.verify(k,doc,rows,action);
-        if (forward) references.verify(k,doc,rows);
+        // 入库触发领料时，加工单是额度来源，入库单是另一项必须独立复核的授权来源。
+        processingAutomation.verifyTrigger(this, k, doc, action);
+        var selected=allocation.verify(k,doc,rows,action);
+        if (forward) references.verify(k,doc,rows,selected);
         // 仅在原仓和上游授权均通过后提示财务占用，拦截必须先于库存冲销。
         guardExpense(k,action,doc.id,finance);
         stock.verify(k,doc,rows,action);
     }
 
     /** 同一单头使用原状态与版本条件，二次核验操作范围。 */
-    private void persist(CooperationKind k,CooperationDocument doc,String previous) {
+    void persist(CooperationKind k,CooperationDocument doc,String previous) {
         RequestUtil.verifyCurrentSession();
         if (previous==null) {
             check(documents.insert(doc)==1,"创建失败，请刷新重试");
@@ -632,6 +711,8 @@ public class CooperationService {
         }
         var q=Wrappers.lambdaUpdate(CooperationDocument.class).eq(CooperationDocument::getId,doc.id)
                 .eq(CooperationDocument::getKind,k.name()).eq(CooperationDocument::getStatus,previous);
+        // 原单从库中读出时已有时间，须清空以便公共填充器写入本次操作时间。
+        doc.setUpdateTime(null);
         check(documents.update(doc,scopes.update(q,k.scope,CooperationDocument::getDepartmentId,CooperationDocument::getCreateBy))==1,
                 "单据状态、版本或授权已变更，请刷新重试");
     }
@@ -650,7 +731,11 @@ public class CooperationService {
                 row.version=0;
                 row.deleted=false;
                 check(lines.insert(row)==1,"新建明细失败");
-            } else check(lines.updateById(row)==1,"明细已变化，请刷新");
+            } else {
+                // 旧行沿用主键，更新时间由本次保存重新填充。
+                row.setUpdateTime(null);
+                check(lines.updateById(row)==1,"明细已变化，请刷新");
+            }
         }
         design.saveRows(k.resource,doc.id,"lines",rows,oldKeys,rows.stream().map(CooperationLine::getId).toList(),add);
     }
@@ -703,7 +788,7 @@ public class CooperationService {
         // 按原行序保持批次映射；单价和备注仍允许依授权填写。
         check(Objects.equals(previous.warehouseId, current.warehouseId)
                 && Objects.equals(previous.sourceId, current.sourceId) && original.size() == rows.size(),
-                "通知转出的领料单不能换仓、换来源或增删明细");
+                "自动转出的单据不能换仓、换来源或增删明细");
         // 按顺序一对一核验，防止以同批次新行替换既有分配。
         for (int index = 0; index < rows.size(); index++) {
             // 原行取独立的数据库查询，避免复用 merge 已经改过的对象。
@@ -716,13 +801,18 @@ public class CooperationService {
                     && Objects.equals(before.stockId, after.stockId) && Objects.equals(before.materialId, after.materialId)
                     && Objects.equals(before.spec, after.spec) && after.quantity != null
                     && before.quantity.compareTo(after.quantity) == 0,
-                    "通知转出的领料行不能替换、重排或更改配量");
+                    "自动转出的明细不能替换、重排或更改配量");
         }
     }
 
     /** 仅草稿允许修改，原单无权字段从数据库保留。 */
     @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
     public String save(CooperationKind k,CooperationUpdateDTO input,boolean add) {
+        return save(k, input, add, null);
+    }
+
+    /** 进入现有保存流程 -> 自动转出仅允许新建时附带服务端触发键 -> 逐列授权并写入。 */
+    String save(CooperationKind k, CooperationUpdateDTO input, boolean add, Long triggerId) {
         require(k,add?"add":"update");
         require(authorized(k,"status"));
         check(add ? input.getId()==null && input.getVersion()==null : input.getId()!=null && input.getVersion()!=null,
@@ -731,6 +821,7 @@ public class CooperationService {
         var doc=add ? init(k) : new CooperationDocument();
         if (add) {
             doc.id=ids.nextLongId();
+            doc.autoTriggerId=triggerId;
         } else {
             check(DRAFT.equals(previous.status) && Objects.equals(previous.version,input.getVersion()),"只允许修改当前版本的草稿");
             warehouse(previous.warehouseId);
@@ -750,9 +841,13 @@ public class CooperationService {
             if (row.id==null) row.id=ids.nextLongId();
             row.documentId=doc.id;
         }
+        // 作废采购释放数量，保留原加工行的物料和规格，防止反审后来源被改挂。
+        if (!add && k == material && input.getLines() != null) {
+            ProcessingService.protectSources(documents.processingHistory(doc.id), rows);
+        }
         if (!add && k.posting && k!=settle) {
             // 未过账的领料草稿尚无流水，也必须保留配库通知原始承接关系。
-            if (k.pick() && noticeClaims.transferred(k.name(), doc.id)) {
+            if (previous.autoTriggerId != null || k.pick() && noticeClaims.transferred(k.name(), doc.id)) {
                 // 按锁定单头复核通知转出的原有来源、批次和数量。
                 protectNotice(previous, doc, children(doc.id), rows);
             }
@@ -802,6 +897,19 @@ public class CooperationService {
                         : "外协单仍被应付异常费用单引用，请先解除关联、作废或冲销费用单");
     }
 
+    /** 复核审批范围 -> 仅预览当前版本草稿 -> 提交时仍须在锁内重新计算。 */
+    @Transactional(readOnly = true)
+    public CooperationVO.ApprovalPlan approvalPlan(CooperationKind k, Long id) {
+        check(ProcessingAutomation.supports(k), "仅物料加工及其入库单提供审核配库");
+        require(k, "approve");
+        require(authorized(k, "status"));
+        // 不开放人员关联的扩大查看范围。
+        var doc = read(k, id, false, false);
+        warehouse(doc.warehouseId);
+        check(DRAFT.equals(doc.status), "只允许预览草稿的审核配库");
+        return processingAutomation.plan(this, k, doc);
+    }
+
     /** 逐操作校验，不允许通过指定状态绕过审批或库存处理。 */
     @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
     public String transition(CooperationKind k,String action,CooperationUpdateDTO.Transition input) {
@@ -811,16 +919,36 @@ public class CooperationService {
         check(Objects.equals(doc.version,input.version()),"单据版本已更新，请刷新");
         String previous=doc.status;
         String target=next(k,previous,action);
+        // 自动化参数不得用于其他单据或状态。普通审批保持原先的双字段报文。
+        boolean processingApproval = ProcessingAutomation.supports(k) && "approve".equals(action);
+        check(processingApproval || input.rawPicks() == null && input.inWarehouseId() == null
+                && input.noNeedIn() == null, "本操作不接收加工配库");
+        if (k.bom() && Set.of("delete", "unapprove", "void").contains(action)) {
+            // 调整待审不可撤单，生效后只允许再申请差量。即使已驳回也需为审计保留原单。
+            var linked = Wrappers.lambdaQuery(CooperationAdjustment.class)
+                    .eq(CooperationAdjustment::getDocumentId, doc.id)
+                    .eq("void".equals(action), CooperationAdjustment::getStatus, "PENDING")
+                    .in("unapprove".equals(action), CooperationAdjustment::getStatus, "PENDING", APPROVED);
+            check(!adjustments.exists(linked), "存在关联调整申请，请先处理待审申请并保留已生效的调整历史");
+        }
         if (k==settle && Set.of("post","approve","reverse").contains(action)) require(authorized(k,"totalAmount"));
         // 同一组受锁保护的行同时用于原仓过账与在外流水。
         var rows=children(doc.id);
         if (Set.of(buy, process, material).contains(k) && Set.of("unapprove", "delete", "void").contains(action)) {
             boolean deleting = "delete".equals(action);
+            if (k == material) {
+                check(!documents.processingReferenced(doc.id, deleting),
+                        deleting ? "已有采购记录，须保留来源单" : "请先撤销加工用料对应的有效采购单");
+            }
             check(!finance.prepaymentReferences(k.name().toUpperCase(java.util.Locale.ROOT), doc.id, deleting),
                     deleting ? "已有预付款记录，须保留来源单" : "请先作废或冲销关联预付款单");
         }
         if (k == settle && Set.of("reverse", "unapprove", "delete", "void").contains(action)) {
             statements.guardCooperation(doc, "delete".equals(action));
+        }
+        if (Set.of("unapprove", "void", "delete").contains(action)) {
+            // 处理入库触发的领料。其业务来源仍是加工单，不能只依据直接来源判断。
+            processingAutomation.beforeRelease(this, k, doc, action);
         }
         verify(k, doc, rows, action);
         if ("delete".equals(action)) {
@@ -842,7 +970,12 @@ public class CooperationService {
                 outside.record(k,doc,rows,action);
             }
         }
-        audit.record(doc,action,previous);
+        // 免入库仅为本次审核选择。沿用原审批事件留痕，业务历史按字段查看权限裁剪。
+        audit.record(doc, Boolean.TRUE.equals(input.noNeedIn()) ? "approveNoIn" : action, previous);
+        if (processingApproval) {
+            // 来源先达到已审状态，子单复用正常转单路径。任何一步失败都在本事务回滚。
+            processingAutomation.generate(this, k, doc, input);
+        }
         log.info("{} - {}, id: {}",k.title,action,doc.id);
         return doc.id.toString();
     }

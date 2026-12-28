@@ -1,6 +1,9 @@
 package com.diluxue.diplus.boot.module.business.cooperation.service;
 
 import com.diluxue.diplus.base.common.domain.RequestUser;
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.boot.module.business.basic.location.dao.BasicLocationDao;
@@ -11,6 +14,14 @@ import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.Coopera
 import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationLine;
 import com.diluxue.diplus.boot.module.business.mps.service.MpsService;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity;
+import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsLine;
+import com.diluxue.diplus.boot.module.business.order.dao.OrderLineDao;
+import com.diluxue.diplus.boot.module.business.order.dao.TradeOrderDao;
+import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
+import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
+import java.math.BigDecimal;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.user.dao.UserDao;
@@ -172,7 +183,7 @@ class CooperationReferencesTest {
         // 直接夹带查询可见仓也必须拒绝。
         var doc = new CooperationDocument();
         doc.warehouseId = 12L;
-        assertThrows(BusinessException.class, () -> references.verify(buyin, doc, List.of()));
+        assertThrows(BusinessException.class, () -> references.verify(buyin, doc, List.of(), Map.of()));
         when(fields.canView("basicWarehouse", "name")).thenReturn(false);
         assertFalse(references.canSeeWarehouse(12L));
         assertNull(references.label(buyin, "warehouseId", 12L));
@@ -191,15 +202,112 @@ class CooperationReferencesTest {
         person.setDisabledFlag(false);
         person.setUserUid("open:example");
         when(users.lockTarget(1L, scope)).thenReturn(person);
-        assertThrows(BusinessException.class, () -> references.verify(process, doc, List.of()));
+        assertThrows(BusinessException.class, () -> references.verify(process, doc, List.of(), Map.of()));
         // 禁用和范围外均不可用，普通在职授权员工可通过。
         person.setUserUid("regular");
         person.setDisabledFlag(true);
-        assertThrows(BusinessException.class, () -> references.verify(process, doc, List.of()));
+        assertThrows(BusinessException.class, () -> references.verify(process, doc, List.of(), Map.of()));
         person.setDisabledFlag(false);
-        assertDoesNotThrow(() -> references.verify(process, doc, List.of()));
+        assertDoesNotThrow(() -> references.verify(process, doc, List.of(), Map.of()));
         when(users.lockTarget(1L, scope)).thenReturn(null);
-        assertThrows(BusinessException.class, () -> references.verify(process, doc, List.of()));
+        assertThrows(BusinessException.class, () -> references.verify(process, doc, List.of(), Map.of()));
+    }
+
+    /** 已经拆分的生产行不能整套带入。内建款须与制单的原套装一致，不复制套装工价。 */
+    @Test
+    void productionOptionsRequireMatchingSetAndShowChildWithoutSetPrice() {
+        var assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "cooperation-child-selection");
+        TableInfoHelper.initTableInfo(assistant, TradeOrderEntity.class);
+        TableInfoHelper.initTableInfo(assistant, OrderLineEntity.class);
+        TableInfoHelper.initTableInfo(assistant, ProductItemEntity.class);
+        var mps = mock(MpsService.class);
+        var orders = mock(TradeOrderDao.class);
+        var lines = mock(OrderLineDao.class);
+        var styles = mock(ProductItemDao.class);
+        var refs = new CooperationReferences(fields, mock(DataScopeOperations.class), resolver, styles, null,
+                null, null, null, null, null, null, null, null, users, orders, lines, bins);
+        ReflectionTestUtils.setField(refs, "mps", mps);
+        when(mps.authorized("lines")).thenReturn(true);
+        when(mps.splitProductionLines(Set.of(42L))).thenReturn(Set.of(42L));
+        var head = new TradeOrderEntity();
+        head.setId(1L);
+        head.setOrderNo("P1");
+        when(orders.selectList(any())).thenReturn(List.of(head));
+        var row = new OrderLineEntity();
+        row.setId(42L);
+        row.setItemId(72L);
+        row.setPositionNo(1);
+        row.setPo("PO1");
+        row.setProcessingPrice(BigDecimal.TEN);
+        row.setQuantity(BigDecimal.valueOf(3));
+        when(lines.selectList(any())).thenReturn(List.of(row));
+        var suit = new ProductItemEntity();
+        suit.setId(72L);
+        suit.setCode("T1");
+        suit.setName("套装");
+        var part = new ProductItemEntity();
+        part.setId(73L);
+        part.setOwnerSetId(72L);
+        part.setCode("K1");
+        part.setName("上衣");
+        when(styles.selectList(any())).thenReturn(List.of(suit, part));
+        var child = new MpsLine();
+        child.productionLineId = 42L;
+        child.itemId = 73L;
+        child.setItemId = 72L;
+        child.color = "蓝";
+        child.sizeName = "M";
+        child.quantity = BigDecimal.valueOf(6);
+        assertTrue(refs.options(process, "productionLineId", "", 1L).isEmpty());
+        var choice = refs.productionOptions(process, 1L, "K1", List.of(child)).getFirst();
+        assertEquals("P1 · 第1行 · T1 · 套装", choice.get("label"));
+        assertEquals("K1 · 上衣", choice.get("styleName"));
+        assertEquals("73", choice.get("styleId"));
+        assertEquals("6", choice.get("quantity"));
+        assertEquals("蓝", choice.get("color"));
+        assertEquals("M", choice.get("size"));
+        assertEquals("PO1", choice.get("po"));
+        assertFalse(choice.containsKey("price"));
+        part.setOwnerSetId(71L);
+        assertTrue(refs.productionOptions(process, 1L, "K1", List.of(child)).isEmpty());
+        part.setOwnerSetId(72L);
+        when(fields.canView("productItem", "parts")).thenReturn(false);
+        assertTrue(refs.productionOptions(process, 1L, "K1", List.of(child)).isEmpty());
+    }
+
+    /** 套装生产行保留 PO，实际子款采用独立配码。 */
+    @Test
+    void childMatchesOriginalSetAndPoButUsesChildColorsAndSizes() {
+        var source = new OrderLineEntity();
+        source.setId(42L);
+        source.setItemId(72L);
+        source.setPo("PO1");
+        source.setColor("灰");
+        source.setSizeName("S");
+        var child = new MpsLine();
+        child.id = 53L;
+        child.productionLineId = 42L;
+        child.itemId = 73L;
+        child.setItemId = 72L;
+        child.color = "蓝";
+        child.sizeName = "M";
+        var row = new CooperationLine();
+        row.lineType = "OUTPUT";
+        row.styleId = 73L;
+        row.mpsLineId = child.id;
+        row.productionLineId = child.productionLineId;
+        row.color = "蓝";
+        row.size = "M";
+        row.po = "PO1";
+        assertTrue(CooperationReferences.matchesChild(row, source, child));
+        row.color = "灰";
+        assertFalse(CooperationReferences.matchesChild(row, source, child));
+        row.color = "蓝";
+        row.po = "PO2";
+        assertFalse(CooperationReferences.matchesChild(row, source, child));
+        row.po = "PO1";
+        child.setItemId = 70L;
+        assertFalse(CooperationReferences.matchesChild(row, source, child));
     }
 
     /** 同款生产行 -> 逐项更改来源、PO、颜色及尺码 -> 校验 BOM 不混用生产额度。 */

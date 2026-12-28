@@ -117,6 +117,18 @@ public class CooperationReferences {
         return mps.execution(mpsId, productionId, lock);
     }
 
+    /** 只用于过滤已鉴权的生产行和锁内防重，不向客户端返回其他制单的标识。 */
+    Set<Long> splitProductionLines(Set<Long> lineIds) {
+        return lineIds.isEmpty() ? Set.of() : mps.splitProductionLines(lineIds);
+    }
+
+    /** 仅按当前可见配码批量查询入库规格，实际保存时由库存档案复查启停和归属。 */
+    Map<Long, String> receiptSkus(Collection<MpsLine> lines) {
+        var ids = keys(lines, MpsLine::getChildSkuId);
+        if (ids.isEmpty() || !visible(CooperationKind.processin, "skuId")) return Map.of();
+        return lookup(CooperationKind.processin, "skuId", ids, null, true);
+    }
+
     /** 历史冲销、撤审及成本来源变动与核算使用同一锁序，不要求原生产订单仍可新增业务。 */
     void lockMpsHistory(CooperationDocument work) {
         require(work.productionId != null && label(CooperationKind.process, "mpsId", work.mpsId) != null);
@@ -220,7 +232,7 @@ public class CooperationReferences {
             require(visible(k, "productionLineId"));
             return mps.executions(parent, keyword, null).stream().map(row -> option(row.id(), row.number())).toList();
         }
-        if ("productionLineId".equals(field)) return productionOptions(k, parent, keyword);
+        if ("productionLineId".equals(field)) return productionOptions(k, parent, keyword, List.of());
         // 款色款码实际值为名称，兼容历史手填。
         if ("color".equals(field) || "size".equals(field)) return variants(k, field, parent, keyword);
         if ("binId".equals(field)) {
@@ -308,6 +320,12 @@ public class CooperationReferences {
 
     /** 可信字段白名单 -> 分别按主体查询授权档案 -> 历史保留停用标签，新关联限定启用。 */
     private Map<Long, String> lookup(CooperationKind k, String field, Set<Long> ids, String keyword, boolean active) {
+        return lookup(k, field, ids, keyword, active, Map.of(), false);
+    }
+
+    /** 内建款只能从已授权制单、原入库单或历史精确键回显。普通款号选项永不返回内建款。 */
+    private Map<Long, String> lookup(CooperationKind k, String field, Set<Long> ids, String keyword, boolean active,
+                                     Map<Long, Long> owners, boolean fromReceipt) {
         // 空集合禁止退化为无条件扫描，历史来源撤权时整列无标签。
         if (ids != null && ids.isEmpty() || !sourceAllowed(k, field)) return Map.of();
         if ("skuId".equals(field)) return ids == null ? Map.of() : skus.labels(ids).values().stream()
@@ -325,16 +343,29 @@ public class CooperationReferences {
                 return partnerLabels(field, ids, term, active);
             }
             case "styleId" -> {
-                // 套装内隐藏款号不可作为独立外协款。
+                // 内建款限定已核验的制单行。退货、结算与历史回显仅可查精确来源，不允许独立搜索。
+                boolean inherited = fromReceipt || !active && Set.of(CooperationKind.process, CooperationKind.processin,
+                        CooperationKind.processreturn, CooperationKind.settle).contains(k);
+                boolean nested = exact && (!owners.isEmpty() || inherited)
+                        && see("productItem", "setFlag", "parts", "mappings", "skus") && visible(CooperationKind.process, "mpsId");
                 var q = Wrappers.lambdaQuery(ProductItemEntity.class)
-                        .select(ProductItemEntity::getId, ProductItemEntity::getCode, ProductItemEntity::getName)
-                        .in(exact, ProductItemEntity::getId, ids).isNull(ProductItemEntity::getOwnerSetId)
+                        .select(ProductItemEntity::getId, ProductItemEntity::getCode, ProductItemEntity::getName,
+                                ProductItemEntity::getOwnerSetId)
+                        .in(exact, ProductItemEntity::getId, ids).isNull(!nested, ProductItemEntity::getOwnerSetId)
                         .eq(active, ProductItemEntity::getDisabledFlag, false)
                         .and(term != null, w -> w.like(ProductItemEntity::getCode, code).or().like(ProductItemEntity::getName, term))
                         .orderByDesc(ProductItemEntity::getId);
                 // 来源范围使用原授权，不能用本人参与查看权限占用关联。
-                fetch(styles, scopes.query(q, DataScopeTypeEnum.PRODUCT_ITEM, ProductItemEntity::getDepartmentId), exact)
-                        .forEach(v -> out.put(v.getId(), v.getCode() + SEP + v.getName()));
+                var found = fetch(styles, scopes.query(q, DataScopeTypeEnum.PRODUCT_ITEM, ProductItemEntity::getDepartmentId), exact);
+                // 复核套装范围。即使已持有子款主键，也不允许借用另一套装下的内建款。
+                var sets = nested ? keys(found, ProductItemEntity::getOwnerSetId) : Set.<Long>of();
+                var allowed = sets.isEmpty() ? Set.<Long>of() : lookup(CooperationKind.process, field, sets, null, true).keySet();
+                for (var style : found) {
+                    var owner = style.getOwnerSetId();
+                    if (owner != null && (!nested || !allowed.contains(owner)
+                            || !inherited && !owner.equals(owners.get(style.getId())))) continue;
+                    out.put(style.getId(), style.getCode() + SEP + style.getName());
+                }
             }
             case "materialId" -> {
                 // 两种档案分别应用范围及字段授权，再合并结果。
@@ -481,7 +512,7 @@ public class CooperationReferences {
     }
 
     /** 从合法行集合取关联主键 -> 去空并按主键排序，供批量回查或锁定。 */
-    private static <T> Set<Long> keys(List<T> rows, Function<T, Long> id) {
+    private static <T> Set<Long> keys(Collection<T> rows, Function<T, Long> id) {
         // 相同款号或物料只查一次。
         return rows.stream().map(id).filter(Objects::nonNull).collect(Collectors.toCollection(TreeSet::new));
     }
@@ -506,14 +537,20 @@ public class CooperationReferences {
     }
 
     /** 单头实名授权 -> 全部生产行批量复查款号 -> 逐列裁剪生产行带入值。 */
-    private List<Map<String, Object>> productionOptions(CooperationKind k, Long parent, String keyword) {
+    List<Map<String, Object>> productionOptions(CooperationKind k, Long parent, String keyword, List<MpsLine> selected) {
         if (parent == null) return List.of();
+        require(visible(k, "productionLineId") && granted(k.permission + "transfer"));
         // 查询生产单时复核已审核、无待调整和建档范围。
         String number = lookup(k, "productionId", Set.of(parent), null, true).get(parent);
         require(number != null);
         // 先查明细，再按当前授权款号批量取标签。
         var rows = productionRows(null, parent);
-        var labels = lookup(k, "styleId", keys(rows, OrderLineEntity::getItemId), null, true);
+        // 同一制单每个生产行只对应一条配码。成套直转需排除其他部门已下达的子件。
+        var bySource = selected.stream().collect(Collectors.toMap(MpsLine::getProductionLineId, Function.identity()));
+        var split = splitProductionLines(keys(rows, OrderLineEntity::getId));
+        var styles = new HashSet<>(keys(rows, OrderLineEntity::getItemId));
+        styles.addAll(keys(selected, MpsLine::getItemId));
+        var labels = lookup(k, "styleId", styles, null, true, childOwners(selected, MpsLine::getItemId), false);
         // 不复用订单售价，单价仅允许取生产加工单价。
         boolean price = see(k.resource, "price") && see(PRODUCTION_LINE, "processingPrice");
         // 与本单回显共用款色、款码来源权限，不能通过生产行选项读取未授权字段。
@@ -528,18 +565,28 @@ public class CooperationReferences {
             // 停用款号或无权款号一律跳过。
             String style = labels.get(row.getItemId());
             if (style == null) continue;
+            var line = bySource.get(row.getId());
+            boolean child = line != null && line.setItemId != null;
+            if (!selected.isEmpty() && line == null || split.contains(row.getId()) != child) continue;
+            if (child && !row.getItemId().equals(line.setItemId)) continue;
+            // 保留生产单和套装的来源标签，实际加工款号、色码和件数来自已授权的子件配码。
+            Long itemId = child ? line.itemId : row.getItemId();
+            String name = labels.get(itemId);
             String label = lineLabel(row, number, style);
-            if (!matches(label, keyword)) continue;
-            // 只返回生产行和外协行双方可见的值。
+            if (name == null || !matches(label, keyword) && !matches(name, keyword)) continue;
+            var hue = child ? line.color : row.getColor();
+            var code = child ? line.sizeName : row.getSizeName();
+            var count = child ? line.quantity : row.getQuantity();
             var item = option(row.getId().toString(), label);
-            item.put("styleId", row.getItemId().toString());
-            item.put("styleName", style);
+            item.put("styleId", itemId.toString());
+            item.put("styleName", name);
             if (lineType) item.put("lineType", "OUTPUT");
             if (po && row.getPo() != null) item.put("po", row.getPo());
-            if (color && row.getColor() != null) item.put("color", row.getColor());
-            if (size && row.getSizeName() != null) item.put("size", row.getSizeName());
-            if (quantity && row.getQuantity() != null) item.put("quantity", row.getQuantity().toPlainString());
-            if (price && row.getProcessingPrice() != null) item.put("price", row.getProcessingPrice().toPlainString());
+            if (color && hue != null) item.put("color", hue);
+            if (size && code != null) item.put("size", code);
+            if (quantity && count != null) item.put("quantity", count.toPlainString());
+            // 整套工价不能作为单个子件的工价。
+            if (!child && price && row.getProcessingPrice() != null) item.put("price", row.getProcessingPrice().toPlainString());
             result.add(item);
         }
         return result;
@@ -646,7 +693,7 @@ public class CooperationReferences {
     }
 
     /** 单据存盘或流转 -> 锁定关联档案并核验来源 -> 复核生产行归属、款号及 PO 配码。 */
-    public void verify(CooperationKind k, CooperationDocument doc, List<CooperationLine> lines) {
+    void verify(CooperationKind k, CooperationDocument doc, List<CooperationLine> lines, Map<Long, MpsLine> selected) {
         // 调用方完成单据本身的写权限和来源锁定，不能信任来源回显值或历史标签缓存。
         log.info("外协管理 - 复核关联, kind: {}", k);
         if (doc.supplierId != null) {
@@ -689,15 +736,16 @@ public class CooperationReferences {
             verifyBins(k, doc.warehouseId, keys(lines, CooperationLine::getBinId));
         }
         // 批量复核实际关联的全体款号和物料，不能按任一可用行判断整单可用。
-        verifyItems(k, "styleId", keys(lines, CooperationLine::getStyleId));
+        verifyItems(k, "styleId", keys(lines, CooperationLine::getStyleId), childOwners(selected.values(), MpsLine::getItemId));
         var skuIds = keys(lines, CooperationLine::getSkuId);
         if (!skuIds.isEmpty()) {
             require(visible(k, "skuId"));
-            var entries = skus.lock(skuIds, true);
+            var owners = childOwners(selected.values(), MpsLine::getChildSkuId);
+            var entries = owners.isEmpty() ? skus.lock(skuIds, true) : skus.lock(skuIds, true, owners);
             lines.forEach(row -> com.diluxue.diplus.boot.module.business.stock.service.StockSkuCatalog.verify(
                     entries, row.skuId, row.styleId, row.color, row.size));
         }
-        verifyItems(k, "materialId", keys(lines, CooperationLine::getMaterialId));
+        verifyItems(k, "materialId", keys(lines, CooperationLine::getMaterialId), Map.of());
         if (doc.productionId == null) {
             // 手工外协不允许夹带生产行。
             require(lines.stream().noneMatch(row -> row.productionLineId != null));
@@ -708,9 +756,12 @@ public class CooperationReferences {
                 && lookup(k, "productionId", Set.of(doc.productionId), null, true).containsKey(doc.productionId));
         var ids = keys(lines, CooperationLine::getProductionLineId);
         var byId = productionRows(ids, doc.productionId).stream().collect(Collectors.toMap(OrderLineEntity::getId, Function.identity()));
-        // 一个 PO 可拆多次领用，每个 OUTPUT 均须严格对应所选生产行。
+        // 复用本事务已锁定的制单行。子件按子款配码核对，普通行仍按原生产行逐项核对。
         for (var line : lines) {
-            if (!matchesProduction(line, byId)) {
+            var batch = line.mpsLineId == null ? null : selected.get(line.mpsLineId);
+            boolean matches = batch != null && batch.setItemId != null
+                    ? matchesChild(line, byId.get(line.productionLineId), batch) : matchesProduction(line, byId);
+            if (!matches) {
                 // 只提示本单业务字段，不呈现越权的生产行或数量。
                 log.error("外协管理 - 生产明细校验未通过, kind: {}", k);
                 throw new BusinessException(UserErrorCode.PARAM_ERROR, "生产行与款号、PO、颜色或尺码不一致，请重新选择生产行");
@@ -730,12 +781,22 @@ public class CooperationReferences {
     }
 
     /** 检查业务列与类别范围 -> 集合必须完整匹配 -> 在同事务内锁定有效档案。 */
-    private void verifyItems(CooperationKind k, String field, Set<Long> ids) {
+    private void verifyItems(CooperationKind k, String field, Set<Long> ids, Map<Long, Long> owners) {
         if (ids.isEmpty()) return;
         // 防止跨模块伪造物料或款号，范围不全时不发起无授权的锁操作。
-        require(k.columns.contains(field) && lookup(k, field, ids, null, true).keySet().equals(ids));
+        boolean fromReceipt = k == CooperationKind.processreturn || k == CooperationKind.settle;
+        require(k.columns.contains(field) && lookup(k, field, ids, null, true, owners, fromReceipt).keySet().equals(ids));
         // 复用采购及生产模块同一批量锁，防止档案同时停用或删除。
         require(orders.lockItems(ids, "styleId".equals(field)).size() == ids.size());
+    }
+
+    /** 按已锁定或已核权的制单行生成款号或规格所属套装映射，禁止从调用方提交值构造。 */
+    private static Map<Long, Long> childOwners(Collection<MpsLine> rows, Function<MpsLine, Long> key) {
+        Map<Long, Long> result = new HashMap<>();
+        for (var line : rows) {
+            if (line.setItemId != null && key.apply(line) != null) result.put(key.apply(line), line.setItemId);
+        }
+        return result;
     }
 
     /** BOM 不占生产数量 -> 产出按已过滤的生产单行核对 -> 仅忽略空白兼容旧单。 */
@@ -748,5 +809,16 @@ public class CooperationReferences {
                 && Objects.equals(StringUtils.stripToNull(row.po), StringUtils.stripToNull(source.getPo()))
                 && Objects.equals(StringUtils.stripToNull(row.color), StringUtils.stripToNull(source.getColor()))
                 && Objects.equals(StringUtils.stripToNull(row.size), StringUtils.stripToNull(source.getSizeName()));
+    }
+
+    /** 原生产行校验套装和 PO，子件行校验实际加工的款色码，禁止串用其他子单。 */
+    static boolean matchesChild(CooperationLine row, OrderLineEntity source, MpsLine child) {
+        return "OUTPUT".equals(row.lineType) && child != null && source != null && child.setItemId != null
+                && child.setItemId.equals(source.getItemId()) && source.getId().equals(child.productionLineId)
+                && child.productionLineId.equals(row.productionLineId)
+                && child.id.equals(row.mpsLineId) && child.itemId.equals(row.styleId)
+                && Objects.equals(StringUtils.stripToNull(row.po), StringUtils.stripToNull(source.getPo()))
+                && Objects.equals(StringUtils.stripToNull(row.color), StringUtils.stripToNull(child.color))
+                && Objects.equals(StringUtils.stripToNull(row.size), StringUtils.stripToNull(child.sizeName));
     }
 }

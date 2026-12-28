@@ -1,6 +1,9 @@
 package com.diluxue.diplus.boot.module.business.cooperation.service;
 
 import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.domain.RequestUser;
+import com.diluxue.diplus.base.common.domain.PageParam;
+import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.module.support.excelimport.domain.dto.ExcelImportRequestDTO;
 import com.diluxue.diplus.base.module.support.excelimport.domain.dto.ExcelImportRowDTO;
@@ -64,6 +67,45 @@ class CooperationExcelTest {
             return row;
         }).toList());
         return input;
+    }
+
+    /** 同一套装生产行分两张子件制单导入，不能跨制单命中生产行选项缓存。 */
+    @Test
+    void importProductionRowsUnderEachMps() {
+        var user = mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(user);
+        try {
+            var kind = CooperationKind.process;
+            var input = request();
+            when(service.options(kind, "factoryId", "F1", null, null, null, null))
+                    .thenReturn(List.of(Map.of("label", "F1 · 加工厂", "value", "110")));
+            when(service.options(kind, "productionId", "P1", null, null, null, null))
+                    .thenReturn(List.of(Map.of("label", "P1", "value", "220")));
+            for (var record : input.getRows()) {
+                var data = record.getData();
+                var number = record.getRowNumber();
+                data.setGroupKey("子款" + number);
+                data.setSupplierId(null);
+                data.setFactoryId("F1");
+                data.setProductionId("P1");
+                data.setMpsId("M" + number);
+                data.setProductionLineId("P1 · 第1行 · 套装");
+                data.setStyleId("K" + number);
+                when(service.options(kind, "mpsId", data.getMpsId(), 220L, null, null, null))
+                        .thenReturn(List.of(Map.of("label", data.getMpsId(), "value", "1" + number)));
+                when(service.options(kind, "productionLineId", data.getProductionLineId(), 220L,
+                        null, null, null, null, Long.valueOf("1" + number)))
+                        .thenReturn(List.of(Map.of("label", data.getProductionLineId(), "value", "330",
+                                "styleId", "2" + number, "styleName", data.getStyleId() + " · 套装内建款")));
+            }
+            assertEquals(2, importer.forKind(kind).importRows(input).getSavedCount());
+            verify(service, times(2)).options(eq(kind), eq("productionLineId"), anyString(), eq(220L),
+                    isNull(), isNull(), isNull(), isNull(), anyLong());
+            verify(service, never()).options(eq(kind), eq("styleId"), anyString(), any(), any(), any(), any());
+        } finally {
+            RequestUtil.remove();
+        }
     }
 
     /** 执行流程：第一行动态值为零 -> 同一单据逐行保留动态列。 */
@@ -154,12 +196,19 @@ class CooperationExcelTest {
                 "lines", List.of(Map.of("price", "999"), Map.of("price", "111"))));
         when(service.exportPage(eq(buy), any())).thenReturn(new CooperationVO.Listing(2, List.of(record)),
                 new CooperationVO.Listing(2, List.of(new CooperationVO(Map.of("id", "2", "employeeId", "99887766")))));
-        var query = new Query(4, 20, "K1", "DRAFT", "{}", null, 100L, null, 7L, null, null, null);
+        var sort = new PageParam.HeaderSort();
+        sort.setField("employeeName");
+        sort.setAsc(false);
+        var filter = new PageParam.HeaderFilter();
+        filter.setField("status");
+        filter.setValue("草稿");
+        var query = new Query(4, 20, "K1", "DRAFT", "{}", null, 100L, null, 7L, null, null, null, List.of(filter), sort);
         var result = new CooperationExcelService(service, design).export(buy, query);
         assertEquals(2, result.rows().size());
         assertEquals("甲", result.rows().getFirst().get("employeeId"));
         assertEquals("", result.rows().getLast().get("employeeId"));
         assertFalse(result.rows().getFirst().containsKey("price"));
-        verify(service).exportPage(buy, new Query(2, 500, "K1", "DRAFT", "{}", null, 100L, null, 7L, null, null, null));
+        verify(service).exportPage(buy, new Query(2, 500, "K1", "DRAFT", "{}", null, 100L, null, 7L, null, null, null,
+                List.of(filter), sort));
     }
 }

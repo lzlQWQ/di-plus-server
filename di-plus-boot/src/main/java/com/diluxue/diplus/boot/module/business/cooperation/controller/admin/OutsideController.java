@@ -2,6 +2,8 @@ package com.diluxue.diplus.boot.module.business.cooperation.controller.admin;
 
 import cn.dev33.satoken.annotation.SaCheckPermission;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
+import com.diluxue.diplus.base.common.domain.PageParam;
+import com.diluxue.diplus.base.common.domain.PageParam.HeaderFilter;
 import com.diluxue.diplus.base.common.util.ExcelUtil;
 import com.diluxue.diplus.base.common.util.ResponseUtil;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
@@ -16,10 +18,12 @@ import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 import java.io.IOException;
 import java.time.LocalDate;
+import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.ModelAttribute;
@@ -47,7 +51,15 @@ public class OutsideController {
                         @Size(max = 100) String keyword, @Size(max = 160) String factory,
                         @Size(max = 160) String warehouse, @Size(max = 32) String kind,
                         Boolean hideZero, LocalDate dateStart, LocalDate dateEnd,
-                        @AuditField(policy = AuditFieldPolicy.IGNORE) String extensionFilter) {}
+                        @AuditField(policy = AuditFieldPolicy.IGNORE) String extensionFilter,
+                        @AuditField(policy = AuditFieldPolicy.IGNORE) @Valid @Size(max=64)
+                        List<@NotNull HeaderFilter> headerFilters, @Valid PageParam.HeaderSort headerSort) {
+        /** 流水定位复用台账范围，不附加外层列表条件。 */
+        public Query(int pageNum, int pageSize, String keyword, String factory, String warehouse, String kind,
+                     Boolean hideZero, LocalDate dateStart, LocalDate dateEnd, String extensionFilter) {
+            this(pageNum, pageSize, keyword, factory, warehouse, kind, hideZero, dateStart, dateEnd, extensionFilter, null, null);
+        }
+    }
 
     /** 执行流程：校验筛选条件 -> 按来源与仓库取可读领料行 -> 返回在外余额及待过账占用。 */
     @GetMapping("/page")

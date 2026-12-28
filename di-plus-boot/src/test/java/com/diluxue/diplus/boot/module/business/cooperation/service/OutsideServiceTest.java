@@ -9,6 +9,7 @@ import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.boot.module.business.cooperation.controller.admin.OutsideController.Query;
+import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocumentDao;
 import com.diluxue.diplus.boot.module.business.cooperation.dao.OutsideDao;
 import com.diluxue.diplus.boot.module.business.cooperation.dao.OutsideDao.Pick;
@@ -228,7 +229,8 @@ class OutsideServiceTest {
         when(ledger.totals(any())).thenAnswer(invocation -> {
             java.util.Collection<Long> ids = invocation.getArgument(0);
             assertEquals(1, ids.size());
-            return List.of(new Totals(ids.iterator().next(), BigDecimal.TEN, ZERO, ZERO, ZERO, ZERO));
+            Long id = ids.iterator().next();
+            return List.of(new Totals(id, id == 1L ? BigDecimal.valueOf(2) : BigDecimal.TEN, ZERO, ZERO, ZERO, ZERO));
         });
         var query = new Query(2, 1, null, null, null, null, false, null, null, null);
         var result = service.page(query);
@@ -236,6 +238,22 @@ class OutsideServiceTest {
         assertEquals("1", result.list().getFirst().id);
         assertEquals(List.of("张0", "张500"), service.export(query).rows().stream().map(row -> row.number).toList());
         verify(ledger, times(2)).picks(any(), isNull(), eq(data.get(499)), eq(500));
+        // 第 501 条按数值应排在 10 之前，导出保留全量。单号列筛选仅最后一个分段命中。
+        var sort = new PageParam.HeaderSort();
+        sort.setField("available");
+        sort.setAsc(true);
+        var sorted = new Query(1, 1, null, null, null, null, false, null, null, null, null, sort);
+        assertEquals("张500", service.page(sorted).list().getFirst().number);
+        assertEquals(List.of("2", "10"), service.export(sorted).rows().stream().map(row -> row.available).toList());
+        var term = new PageParam.HeaderFilter();
+        term.setField("number");
+        term.setValue("张500");
+        var filtered = new Query(1, 1, null, null, null, null, false, null, null, null, List.of(term), sort);
+        assertEquals(1, service.page(filtered).total());
+        assertEquals("张500", service.export(filtered).rows().getFirst().number);
+        when(fields.canView("cooperationOutside", "available")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> service.page(sorted));
+        assertThrows(BusinessException.class, () -> service.export(filtered));
         // 无领料类型与单号授权时流水仍展示基本动作，不通过标题或技术键透露原单身份。
         when(fields.canView("cooperationOutside", "kind")).thenReturn(false);
         when(fields.canView("cooperationOutside", "number")).thenReturn(false);

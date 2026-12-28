@@ -50,6 +50,7 @@ public class CooperationExcelService {
     }
 
     /** 执行流程：确定可见列 -> 遍历完整筛选结果 -> 展开已授权明细 -> 转成文本列。 */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public CooperationExcelVO export(CooperationKind kind, Query query) {
         // 导出与普通查询独立授权，行级范围和来源复核由 exportPage 内部执行。
         service.require(kind, "query");
@@ -67,7 +68,7 @@ public class CooperationExcelService {
             // 替换分页，不丢失动态筛选、人员和业务日期等已执行条件。
             var current = service.exportPage(kind, new Query(page, PAGE_SIZE, query.keyword(), query.status(),
                     query.extensionFilter(), query.sourceId(), query.employeeId(), query.factoryId(), query.supplierId(),
-                    query.startDate(), query.endDate(), query.mpsNo()));
+                    query.startDate(), query.endDate(), query.mpsNo(), query.headerFilters(), query.headerSort()));
             if (page == 1) expected = current.total();
             if (expected != current.total() || expected > records.size() && current.list().isEmpty()) {
                 throw new BusinessException(UserErrorCode.PARAM_ERROR, "筛选结果已变化，请刷新后重新导出");
@@ -140,7 +141,7 @@ public class CooperationExcelService {
     }
 
     /** 执行流程：转人类可读标签 -> 十进制去末尾零，其余原样显示。 */
-    private static String display(String key, Object value) {
+    static String display(String key, Object value) {
         if (value == null) return "";
         String text = value.toString();
         return switch (key) {

@@ -198,6 +198,8 @@ public class CooperationImporter extends AbstractExcelImporter<CooperationImport
         // 两个可写映射仅接收固定目录内的字段。
         var document = new CooperationUpdateDTO();
         var item = new CooperationUpdateDTO.Item();
+        // 只复用本行已唯一定位且经授权的来源字段，不能借助通用档案搜索探测隐藏的内建款。
+        Map<String, Object> source = new HashMap<>();
         int number = row.getRowNumber();
         for (String key : keys) {
             if (!kind.headers.contains(key) && !kind.columns.contains(key)) continue;
@@ -209,7 +211,7 @@ public class CooperationImporter extends AbstractExcelImporter<CooperationImport
             }
             try {
                 // 仅关联字段查询权限范围内的候选项；普通字符串按原值保存。
-                String value = key.endsWith("Id") ? resolve(key, text, document.getValues(), item.getValues())
+                String value = key.endsWith("Id") ? resolve(key, text, document.getValues(), item.getValues(), source)
                         : normalize(key, text);
                 if (kind.headers.contains(key)) document.put(key, value);
                 else item.put(key, value);
@@ -271,7 +273,14 @@ public class CooperationImporter extends AbstractExcelImporter<CooperationImport
     }
 
     /** 执行流程：按所属单据或仓库物料确定选项范围 -> 校验可见匹配唯一 -> 返回内部关联键。 */
-    private String resolve(String key, String raw, Map<String, String> header, Map<String, String> line) {
+    private String resolve(String key, String raw, Map<String, String> header, Map<String, String> line,
+                           Map<String, Object> source) {
+        // 已指定子件制单或加工来源时，款号、入库规格须与本行带出的授权值一致。
+        if (("styleId".equals(key) || "skuId".equals(key)) && source.get(key) != null) {
+            var label = Objects.toString(source.get("styleId".equals(key) ? "styleName" : "skuName"), "");
+            if (label.equals(raw) || "styleId".equals(key) && label.startsWith(raw + " · ")) return source.get(key).toString();
+            throw new IllegalArgumentException();
+        }
         // 先把原始文字解到单头，再查询其明细；人员仅接受完整姓名。
         Long parent = switch (key) {
             case "sourceLineId" -> Long.valueOf(header.get("sourceId"));
@@ -286,9 +295,12 @@ public class CooperationImporter extends AbstractExcelImporter<CooperationImport
         // 编码查询只取标签首段；有相同编码时仍以完整文字区分。
         boolean coded = Set.of("styleId", "materialId", "warehouseId", "binId", "supplierId", "factoryId").contains(key);
         String keyword = coded || key.equals("stockId") ? StringUtils.substringBefore(raw, " · ") : raw;
-        var context = Arrays.<Object>asList(key, keyword, parent, warehouse, material, process);
+        // 两张子件制单可引用同一套装生产行，候选缓存和查询都必须按单头制单分开。
+        Long mps = key.equals("productionLineId") && header.containsKey("mpsId") ? Long.valueOf(header.get("mpsId")) : null;
+        var context = Arrays.<Object>asList(key, keyword, parent, warehouse, material, process, mps);
         var options = references.computeIfAbsent(context,
-                ignored -> service.options(kind, key, keyword, parent, warehouse, material, process));
+                ignored -> mps == null ? service.options(kind, key, keyword, parent, warehouse, material, process)
+                        : service.options(kind, key, keyword, parent, warehouse, material, process, null, mps));
         if (parent == null && options.size() >= OPTIONS_LIMIT) throw new IllegalArgumentException();
         // 对歧义、超出授权和不存在使用相同提示，不透露候选项。
         var matches = options.stream().filter(option -> {
@@ -296,6 +308,8 @@ public class CooperationImporter extends AbstractExcelImporter<CooperationImport
             return label.equals(raw) || coded && label.startsWith(raw + " · ");
         }).toList();
         if (matches.size() != 1) throw new IllegalArgumentException();
+        if (mps != null || "sourceLineId".equals(key) && (kind == CooperationKind.processin
+                || kind == CooperationKind.processreturn || kind == CooperationKind.settle)) source.putAll(matches.getFirst());
         return matches.getFirst().get("value").toString();
     }
 

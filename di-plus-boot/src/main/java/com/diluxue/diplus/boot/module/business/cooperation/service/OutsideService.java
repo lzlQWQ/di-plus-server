@@ -30,6 +30,7 @@ import com.diluxue.diplus.boot.module.system.design.PageWorkbook;
 import java.math.BigDecimal;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -65,6 +66,17 @@ public class OutsideService {
     private static final int CHUNK = 500;
     /** 单工作表扣除表头后可用的最大行数。 */
     private static final int MAX_ROWS = 1_048_575;
+    /** 只允许已裁剪的台账展示列，排除技术主键、流水列和其他单据的字段。 */
+    private static final Map<String, Function<OutsideVO, String>> COLUMNS = Map.ofEntries(
+            Map.entry("factoryName", OutsideVO::getFactoryName), Map.entry("materialName", OutsideVO::getMaterialName),
+            Map.entry("batch", OutsideVO::getBatch), Map.entry("unit", OutsideVO::getUnit),
+            Map.entry("balance", OutsideVO::getBalance), Map.entry("reserved", OutsideVO::getReserved),
+            Map.entry("available", OutsideVO::getAvailable), Map.entry("quantity", OutsideVO::getQuantity),
+            Map.entry("returned", OutsideVO::getReturned), Map.entry("consumed", OutsideVO::getConsumed),
+            Map.entry("lossQuantity", OutsideVO::getLossQuantity), Map.entry("warehouseName", OutsideVO::getWarehouseName),
+            Map.entry("spec", OutsideVO::getSpec), Map.entry("number", OutsideVO::getNumber),
+            Map.entry("date", OutsideVO::getDate), Map.entry("sourceNumber", OutsideVO::getSourceNumber),
+            Map.entry("kind", row -> row.kind == null ? null : CooperationKind.valueOf(row.kind).title));
     private final OutsideDao ledger;
     private final CooperationDocumentDao documents;
     private final SupplyDao supply;
@@ -329,8 +341,30 @@ public class OutsideService {
         return value.stripTrailingZeros().toPlainString();
     }
 
+    /** 台账列和实际可读来源授权缺一不可。混合类型只在至少一个可见来源支持该字段时允许查询。 */
+    private boolean headerVisible(String key, CooperationKind selected) {
+        if (!COLUMNS.containsKey(key) || !see(key)) return false;
+        for (var kind : CooperationKind.values()) {
+            if (!kind.pick() || selected != null && selected != kind || !readable(kind)) continue;
+            boolean visible = switch (key) {
+                case "number", "date" -> fields.canView(kind.resource, key);
+                case "spec" -> see("materialName") && fields.canView(kind.resource, key)
+                        && fields.canView(CooperationKind.valueOf(kind.source).resource, key);
+                case "batch" -> stock.visible(kind);
+                case "unit" -> stock.visible(kind) && fields.canView(SupplyKind.Inbound.resource, key)
+                        && fields.canView(("fabric".equals(kind.materialType()) ? MaterialArchive.FABRIC
+                        : MaterialArchive.ACCESSORY).resource, "purchaseUnitId");
+                default -> true;
+            };
+            if (visible) return true;
+        }
+        return false;
+    }
+
     /** 授权范围内按明细批量装载 -> 校验全部来源 -> 汇总、零值过滤、计数后才分页。 */
     private OutsideVO.Page results(Query query, CooperationKind selected, Long lineId, boolean export) {
+        var criteria = new CooperationHeaders(query.headerFilters(), query.headerSort(), key -> headerVisible(key, selected));
+        var sort = criteria.getHeaderSort();
         // 同一条件用于列表、流水定位和导出，从第一段起就在数据库校验原仓及各领料类型的单头范围。
         var scope = pickups(selected, query);
         if (scope == null) return new OutsideVO.Page(List.of(), 0);
@@ -353,7 +387,9 @@ public class OutsideService {
                     // 冲销后的零余额仍可下钻，除非明确选择隐藏。
                     var row = permitted.get(totals.id());
                     if (!quantities(row, totals, Boolean.TRUE.equals(query.hideZero()))) continue;
-                    if (export || total >= offset && rows.size() < query.pageSize()) rows.add(row);
+                    // 可退量等计算列必须先完成全来源净额核对，再按有权展示的文字筛选。
+                    if (!criteria.matches(key -> COLUMNS.get(key).apply(row))) continue;
+                    if (export || sort != null || total >= offset && rows.size() < query.pageSize()) rows.add(row);
                     total++;
                 }
             }
@@ -366,6 +402,11 @@ public class OutsideService {
                 visible.forEach(row -> row.extensions = headers.get(Long.valueOf(row.documentId)).extensions);
             }
             if (chunk.size() < CHUNK) break;
+        }
+        if (sort != null) {
+            // 跨全部扫描段比较可见值。先确定完整顺序和总数，再按页截取；导出保留全部结果。
+            rows.sort(Comparator.comparing(COLUMNS.get(sort.getField()), criteria.order()));
+            if (!export) return new OutsideVO.Page(rows.stream().skip(offset).limit(query.pageSize()).toList(), total);
         }
         return new OutsideVO.Page(rows, total);
     }

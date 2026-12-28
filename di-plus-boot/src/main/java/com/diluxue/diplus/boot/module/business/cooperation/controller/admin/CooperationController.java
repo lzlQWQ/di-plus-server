@@ -2,6 +2,10 @@ package com.diluxue.diplus.boot.module.business.cooperation.controller.admin;
 
 import cn.dev33.satoken.annotation.SaCheckLogin;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
+import com.diluxue.diplus.base.common.domain.PageParam;
+import com.diluxue.diplus.base.common.domain.PageParam.HeaderFilter;
+import com.diluxue.diplus.base.module.support.audit.security.AuditField;
+import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
 import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.dto.CooperationUpdateDTO;
@@ -59,6 +63,14 @@ public class CooperationController {
         return ResponseDTO.ok(service.history(kind,id));
     }
 
+    /** 核对当前草稿审批权 -> 检查下游权限 -> 仅返回本次需要选择的仓库类型及用料。 */
+    @GetMapping("/{id}/approval-plan")
+    @Operation(summary = "预览物料加工审核所需的入库和领料信息")
+    public ResponseDTO<CooperationVO.ApprovalPlan> queryApprovalPlan(@PathVariable CooperationKind kind,
+                                                                    @PathVariable @Positive Long id) {
+        return ResponseDTO.ok(service.approvalPlan(kind, id));
+    }
+
     /** 新建业务单并返回字符串主键。 */
     @PostMapping
     @RepeatSubmit
@@ -88,5 +100,14 @@ public class CooperationController {
     public record Query(@Min(1) @Max(1000000) int pageNum, @Min(1) @Max(500) int pageSize,
             @Size(max=100) String keyword, @Size(max=20) String status, String extensionFilter,
             @Positive Long sourceId, @Positive Long employeeId, @Positive Long factoryId, @Positive Long supplierId,
-            LocalDate startDate, LocalDate endDate, @Size(max=100) String mpsNo) {}
+            LocalDate startDate, LocalDate endDate, @Size(max=100) String mpsNo,
+            @AuditField(policy = AuditFieldPolicy.IGNORE) @Valid @Size(max=64)
+            List<@NotNull HeaderFilter> headerFilters, @Valid PageParam.HeaderSort headerSort) {
+        /** 内部使用记录沿用默认排序，不附加表头。 */
+        public Query(int pageNum, int pageSize, String keyword, String status, String extensionFilter, Long sourceId,
+                     Long employeeId, Long factoryId, Long supplierId, LocalDate startDate, LocalDate endDate, String mpsNo) {
+            this(pageNum, pageSize, keyword, status, extensionFilter, sourceId, employeeId, factoryId, supplierId,
+                    startDate, endDate, mpsNo, null, null);
+        }
+    }
 }

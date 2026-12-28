@@ -113,12 +113,32 @@ class CooperationAuditTest {
         row.setOperation("审核外协加工单");
         row.setOperatorUserId(222L);
         when(logs.queryByTarget(any(), any())).thenReturn(List.of(row));
-        assertEquals(List.of(new CooperationVO.History(null, row.getOperation())), audit.history(123L));
+        assertEquals(List.of(new CooperationVO.History(null, row.getOperation())), audit.history(123L, false));
         // 检查传给 Mapper 的目标，不从浏览器接收业务类型。
         var query = ArgumentCaptor.forClass(DataChangeLogQueryDTO.class);
         verify(logs).queryByTarget(any(), query.capture());
         assertEquals(123L, query.getValue().getTargetDataId());
         assertEquals(DataChangeLogBusinessTypeEnum.COOPERATION_VALUE, query.getValue().getBusinessType());
+    }
+
+    /** 提交免入库审核 -> 同一条历史按权限显隐例外，普通审批仍然可见。 */
+    @Test
+    void exemptionActionIsVisibleOnlyWithFieldPermission() {
+        var doc = new CooperationDocument();
+        doc.id = 19L;
+        doc.kind = "material";
+        doc.status = "APPROVED";
+        doc.version = 2;
+        TransactionSynchronizationManager.initSynchronization();
+        audit.record(doc, "approveNoIn", "DRAFT");
+        TransactionSynchronizationManager.getSynchronizations().forEach(TransactionSynchronization::afterCommit);
+        var captor = ArgumentCaptor.forClass(DataChangeAuditEventCommand.class);
+        verify(publisher).publish(captor.capture());
+        var row = new DataChangeLogVO();
+        row.setOperation(captor.getValue().operation());
+        when(logs.queryByTarget(any(), any())).thenReturn(List.of(row));
+        assertEquals("免入库审核物料加工单", audit.history(doc.id, true).getFirst().operation());
+        assertEquals("审核物料加工单", audit.history(doc.id, false).getFirst().operation());
     }
 
     /** 校验列表及导出的 SQL 隔离 -> 验证直接猜测日志 ID 也无法取原文。 */

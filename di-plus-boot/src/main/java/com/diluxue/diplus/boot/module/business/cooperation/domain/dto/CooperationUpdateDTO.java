@@ -57,6 +57,25 @@ public class CooperationUpdateDTO {
         }
     }
 
-    /** 专用操作仅接收标识和版本。 */
-    public record Transition(@Positive @NotNull Long id, @NotNull @PositiveOrZero Integer version) {}
+    /** 加工审核时选择的实际用料，仅传加工原料行、批次、仓库和数量。 */
+    public record RawPick(@Positive @NotNull Long sourceLineId, @Positive @NotNull Long warehouseId,
+                          @Positive @NotNull Long stockId,
+                          @NotBlank @Pattern(regexp = "[0-9]{1,18}(\\.[0-9]{1,8})?") String quantity) {}
+
+    /** 仅加工和加工入库审核可带配库，其余动作严格限定标识与版本。 */
+    public record Transition(@Positive @NotNull Long id, @NotNull @PositiveOrZero Integer version,
+                             @Positive Long inWarehouseId,
+                             @AuditField(policy = AuditFieldPolicy.IGNORE)
+                             @Size(min = 1, max = 500) List<@Valid @NotNull RawPick> rawPicks,
+                             @AuditField(policy = AuditFieldPolicy.IGNORE) Boolean noNeedIn) {
+        /** 下游自动流转 -> 不继承上级单据的免入库选择。 */
+        public Transition(Long id, Integer version, Long warehouse, List<RawPick> picks) {
+            this(id, version, warehouse, picks, null);
+        }
+
+        /** 普通操作 -> 不提交任何自动化字段。 */
+        public Transition(Long id, Integer version) {
+            this(id, version, null, null);
+        }
+    }
 }

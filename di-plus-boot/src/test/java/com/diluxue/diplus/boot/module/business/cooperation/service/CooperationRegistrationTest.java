@@ -40,6 +40,18 @@ class CooperationRegistrationTest {
             assertEquals(expected, catalog.get(kind.resource + "Create"), kind.title);
             // 查询和修改共用主资源，计算列不得授权修改。
             readonly.forEach(key -> expected.put(key, false));
+            if (kind == CooperationKind.material) {
+                expected.put("noNeedIn", true);
+                Set.of("issuedQty", "reservedQty", "returnedQty", "receivedQty", "purchasedQty", "availablePurchaseQty")
+                        .forEach(key -> expected.put(key, false));
+            }
+            if (kind.bom()) {
+                // 已审后才能提交调整，这些列不得借原单新增通道写入。
+                Set.of("adjustmentReason", "contractText", "craftName", "craftPrice", "installmentDate",
+                        "installmentAmount", "installmentNote").forEach(key -> expected.put(key, true));
+                expected.put("adjustmentStatus", false);
+                expected.put("adjustmentTime", false);
+            }
             if (kind.outside()) {
                 expected.remove("amount");
                 expected.remove("totalAmount");
