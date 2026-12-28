@@ -987,3 +987,4 @@ DROP PROCEDURE demo_execution_1224;
 -- 仅本机隔离副本按 demo.md「外协在外与自制入库」运行 demo-stock-extension.sql。
 -- V20261228.16 后按 demo.md「财务检验成品与条码价格」分阶段运行 demo-business.sql，核对见 demo-business-check.sql。
 -- V20261228.30 后仅本机独立副本按 demo.md「跨模块联动」运行 demo-cross.sql，核对见 demo-cross-check.sql。
+-- V20261228.41 后仅本机独立副本按 demo.md「销售送货与样衣联动」运行 demo-flow.sql，核对见 demo-flow-check.sql。

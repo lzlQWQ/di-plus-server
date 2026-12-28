@@ -18,7 +18,7 @@ WITH counts AS (
         WHERE s.id=860728000007020 AND s.item_id=860723000000303 AND s.deleted=0 AND p.id IN (860728000007021,860728000007022)
     UNION ALL SELECT '技术资料',4,COUNT(DISTINCT t.group_code) FROM product_item_tech_version v
         JOIN product_item_tech_line t ON t.item_id=v.item_id AND t.group_code=v.group_code AND t.deleted=0
-        WHERE v.item_id=860723000000303
+        WHERE v.item_id=860723000000303 AND v.group_code IN ('consumption','pack','wash','fee')
     UNION ALL SELECT '财务草稿及后续办理',4,COUNT(DISTINCT d.id) FROM finance_document d
         JOIN finance_line l ON l.document_id=d.id AND l.deleted=0
         WHERE d.id BETWEEN 860728000007041 AND 860728000007044 AND d.number LIKE 'DEMO-CROSS-%' AND d.deleted=0
