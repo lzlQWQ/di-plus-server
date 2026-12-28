@@ -125,6 +125,40 @@ class FieldAccessTest {
         assertThrows(IllegalStateException.class, () -> new FieldAccess(TooLongCodeVO.class));
     }
 
+    /** 登记固定及动态人员关联 -> 按字段核对目录与实际查看权 -> 即使是管理员也不能授予关联修改权。 */
+    @Test
+    void resolvesOnlyRegisteredReadOnlyPersonLinks() {
+        // 模拟页面发布的款号人员关联目录，原业务动态字段另有独立的可写定义。
+        var access = new FieldAccess(SampleVO.class);
+        var fixed = new FieldAccess.Definition("productItemRelated", "本人关联只读·款号", "draftsmanId", "绘图师", false);
+        var dynamic = new FieldAccess.Definition("productItemRelated", "本人关联只读·款号", "ext_123", "跟单员", false);
+        var business = new FieldAccess.Definition("productItem", "款号", "ext_123", "跟单员", true);
+        access.setExtensionDefinitions(() -> List.of(fixed, dynamic, business));
+        // 角色及个人授权保存均按目录提供的二元标识回查。
+        for (var definition : access.catalog()) {
+            assertEquals(definition, access.definition(definition.resourceCode(), definition.fieldCode()));
+        }
+        // 用户仅获内置人员关联，不应因此获动态关联或原字段的读写权限。
+        RequestUtil.setPermissionSource(() -> permissionOf(List.of(
+                new UserPermission.FieldGrant("productItemRelated", "draftsmanId", true, false))));
+        assertTrue(access.canView("productItemRelated", "draftsmanId"));
+        assertFalse(access.canView("productItemRelated", "ext_123"));
+        assertFalse(access.canView("productItem", "ext_123"));
+        // 超级管理员也只能查看目录已登记的关联项，原业务字段仍按自身声明可写。
+        RequestUtil.setRequestUser(new StubRequestUser(1L, true));
+        assertFalse(access.canEdit("productItemRelated", "draftsmanId"));
+        assertFalse(access.canEdit("productItemRelated", "ext_123"));
+        assertTrue(access.canEdit("productItem", "ext_123"));
+        assertFalse(access.canView("productionOrderRelated", "draftsmanId"));
+        assertFalse(access.canView("productItemRelated", "unknown"));
+        assertFalse(access.canView("productItemRelated", "ext_123_new"));
+        // 模拟目录撤销和错误发布，禁止沿用旧关联或将带后缀的可写定义当作关联权限。
+        access.setExtensionDefinitions(() -> List.of(
+                new FieldAccess.Definition("productItemRelated", "本人关联只读·款号", "draftsmanId", "绘图师", true)));
+        assertNull(access.definition("productItemRelated", "ext_123"));
+        assertNull(access.definition("productItemRelated", "draftsmanId"));
+    }
+
     /**
      * 验证请求内权限延迟加载复用一次、异常不放行及超级管理员对只读字段的写保护。
      *

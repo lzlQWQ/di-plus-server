@@ -380,7 +380,7 @@ public class FieldAccess {
      * 按资源标识与字段标识查询已登记的字段定义。
      *
      * <p>执行流程：步骤一 -> 任一标识为空时返回 null ->
-     * 步骤二 -> 从只读定义映射表查找并返回对应定义。</p>
+     * 步骤二 -> 优先返回静态定义 -> 步骤三 -> 动态列及本人关联只读项按资源和字段查当前扩展目录，未登记时返回空。</p>
      *
      * @param resourceCode 业务资源标识
      * @param fieldCode    业务字段标识
@@ -390,10 +390,15 @@ public class FieldAccess {
         if (resourceCode == null || fieldCode == null) {
             return null;
         }
+        // 静态声明不受扩展目录覆盖。
         var fixed = definitionMap.get(new FieldKey(resourceCode, fieldCode));
-        if (fixed != null || !fieldCode.startsWith("ext_")) return fixed;
+        if (fixed != null) return fixed;
+        // 本人关联项由页面目录统一登记，内置人员字段沿用原字段名，仅动态人员字段带 ext_ 前缀。
+        boolean related = resourceCode.endsWith("Related");
+        if (!related && !fieldCode.startsWith("ext_")) return null;
+        // 后缀只决定是否查目录。资源和字段必须成对命中，本人关联不接受可写定义。
         return extensionDefinitions.get().stream().filter(d -> d.resourceCode().equals(resourceCode)
-                && d.fieldCode().equals(fieldCode)).findFirst().orElse(null);
+                && d.fieldCode().equals(fieldCode) && (!related || !d.editable())).findFirst().orElse(null);
     }
 
     /**
