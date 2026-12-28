@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.stock.dao.StockMonthDao">
+    <!-- 历史范围与收发存一致。只读已过账成品，不计算预留，不将冲销过的批次从往期移除。 -->
+    <select id="batches" resultType="com.diluxue.diplus.boot.module.business.stock.dao.StockMonthDao$Batch">
+        <bind name="history" value="true"/>
+        WITH finished AS (
+            SELECT src.id, src.warehouse_id, src.bin_id, src.style_id, src.batch, src.po,
+                   src.color, src.biz_size AS size, src.spec, src.unit
+            FROM (<include refid="com.diluxue.diplus.boot.module.business.stock.dao.StockLotDao.sources"/>) src
+            WHERE src.warehouse_id = #{warehouseId} AND src.style_id IS NOT NULL
+        ), first_post AS (
+            SELECT e.lot_id, MIN(e.event_time) AS first_event
+            FROM finished f JOIN supply_event e ON e.lot_id = f.id
+            WHERE e.delta != 0
+            GROUP BY e.lot_id
+        )
+        SELECT f.id, f.warehouse_id, f.bin_id, f.style_id, f.batch, f.po, f.color, f.size, f.spec,
+               f.unit, p.first_event
+        FROM finished f JOIN first_post p ON p.lot_id = f.id
+        ORDER BY f.id DESC
+    </select>
+
+    <!-- 月结独占仓库，成品过账并发共享仓库。当前读禁止复用锁前的旧结果。 -->
+    <select id="latest" resultType="java.time.LocalDate" useCache="false" flushCache="true">
+        SELECT period_start FROM stock_month
+        WHERE closed = 1 AND warehouse_id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+        ORDER BY period_start DESC LIMIT 1 FOR SHARE
+    </select>
+    <!-- 反月结保留原记录，历史期间持续引用仓库。 -->
+    <sql id="referencesWarehouse">
+        EXISTS(SELECT 1 FROM stock_month WHERE warehouse_id = #{id} FOR SHARE)
+    </sql>
+</mapper>

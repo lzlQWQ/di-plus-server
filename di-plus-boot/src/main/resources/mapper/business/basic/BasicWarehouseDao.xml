@@ -39,6 +39,7 @@
             OR EXISTS(SELECT 1 FROM supply_record WHERE warehouse_id = #{id} AND deleted = 0 FOR SHARE)
             OR EXISTS(SELECT 1 FROM stock_document WHERE warehouse_id = #{id} AND deleted = 0 FOR SHARE)
             OR EXISTS(SELECT 1 FROM stock_document WHERE target_warehouse_id = #{id} AND deleted = 0 FOR SHARE)
+            OR <include refid="com.diluxue.diplus.boot.module.business.stock.dao.StockMonthDao.referencesWarehouse"/>
             OR <include refid="com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocumentDao.referencesWarehouse"/>
     </select>
 

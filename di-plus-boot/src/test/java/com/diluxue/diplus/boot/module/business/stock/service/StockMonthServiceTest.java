@@ -1,0 +1,303 @@
+package com.diluxue.diplus.boot.module.business.stock.service;
+
+import com.diluxue.diplus.base.common.domain.RequestUser;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.base.common.domain.UserPermission;
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.util.DateUtil;
+import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.base.module.support.audit.async.AuditEventPublisher;
+import com.diluxue.diplus.base.module.support.audit.event.DataChangeAuditEventCommand;
+import com.diluxue.diplus.base.module.support.datachangelog.dao.DataChangeLogDao;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.dao.BasicWarehouseDao;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.domain.entity.BasicWarehouseEntity;
+import com.diluxue.diplus.boot.module.business.stock.controller.admin.StockMonthController.Change;
+import com.diluxue.diplus.boot.module.business.stock.controller.admin.StockMonthController.Query;
+import com.diluxue.diplus.boot.module.business.stock.dao.StockMonthDao;
+import com.diluxue.diplus.boot.module.business.stock.dao.StockMonthDao.Batch;
+import com.diluxue.diplus.boot.module.business.stock.dao.StockReportDao;
+import com.diluxue.diplus.boot.module.business.stock.domain.entity.StockMonth;
+import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockMonthExcelVO;
+import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockMonthVO;
+import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockReportVO;
+import com.diluxue.diplus.boot.module.business.stock.service.StockReportSources.Item;
+import com.diluxue.diplus.boot.module.business.stock.service.StockReportSources.Product;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import com.diluxue.diplus.boot.module.system.user.dao.UserDao;
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.YearMonth;
+import java.util.*;
+import org.apache.ibatis.builder.xml.XMLMapperBuilder;
+import org.apache.ibatis.io.Resources;
+import org.apache.ibatis.session.Configuration;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+
+import static com.diluxue.diplus.boot.module.business.stock.service.StockReportKind.finished;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+/**
+ * 验证仓库期间、整仓锁、来源过滤、流水窗口、连续补结、反结与提交后审计。
+ *
+ * @author DiPlus
+ * @since 2026/12/28
+ */
+class StockMonthServiceTest {
+    /** 历史期间固定在两个相邻年度，检查跨年窗口。 */
+    private static final LocalDate FIRST = LocalDate.of(2024, 12, 1);
+    /** 查询月份为首次过账的下个月。 */
+    private static final Query QUERY = new Query(1L, "2025-01", 1, 1, null, null, null, null, false);
+    /** 操作人只拥有显式列出的权限。 */
+    private final UserPermission permissions = new UserPermission();
+    /** 模拟状态版本、仓月唯一约束以及成品流水来源。 */
+    private final StockMonthDao months = mock(StockMonthDao.class);
+    /** 按月重算复用已有收发存。 */
+    private final StockReportDao reports = mock(StockReportDao.class);
+    /** 台账与款号来源范围。 */
+    private final StockReportSources sources = mock(StockReportSources.class);
+    /** 记录共享锁与独占锁。 */
+    private final BasicWarehouseDao warehouses = mock(BasicWarehouseDao.class);
+    /** 独立仓库操作范围。 */
+    private final DataScopeResolver scopes = mock(DataScopeResolver.class);
+    /** 模拟字段撤权。 */
+    private final FieldAccess fields = mock(FieldAccess.class);
+    /** 检测提交前不发布审计。 */
+    private final AuditEventPublisher publisher = mock(AuditEventPublisher.class);
+    /** 真实编排，替换持久化及鉴权依赖。 */
+    private final StockMonthService service = new StockMonthService(months, reports, sources, warehouses, scopes,
+            fields, mock(UserDao.class), publisher, mock(DataChangeLogDao.class));
+
+    /** 授权一个仓库和一个款号 -> 初始无结账记录 -> 注册事务回调容器。 */
+    @BeforeEach
+    void setUp() {
+        // 普通身份，实际校验每一个独立操作。
+        permissions.setPermissionList(List.of("stock:month:query", "stock:month:export", "stock:month:close",
+                "stock:month:reopen", "product:item:query"));
+        RequestUtil.setRequestUser(mock(RequestUser.class));
+        RequestUtil.setPermissionSource(() -> permissions);
+        TransactionSynchronizationManager.initSynchronization();
+        // 允许所有明细字段，可在单个测试内撤销。
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        var columns = new HashSet<>(finished.columns);
+        columns.addAll(finished.eventFields);
+        when(sources.access(finished, false)).thenReturn(columns);
+        when(sources.warehouses(1L)).thenReturn(Map.of(1L, "一号仓"));
+        when(sources.items(eq(finished), anySet(), anySet())).thenAnswer(call ->
+                Map.of(new Product(null, 7L), new Item("成品", "S-1", "样衣", call.getArgument(1))));
+        // 主仓具备操作范围与实际仓库锁。
+        when(scopes.resolve(DataScopeTypeEnum.WAREHOUSE_OPERATE))
+                .thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 1L, List.of()));
+        when(warehouses.lockByIds(List.of(1L))).thenReturn(List.of(new BasicWarehouseEntity()));
+        when(months.batches(1L)).thenReturn(List.of(batch(101L, 7L)));
+        when(months.insert(any(StockMonth.class))).thenReturn(1);
+    }
+
+    /** 结束每个模拟事务 -> 清理会话，防止权限污染其他用例。 */
+    @AfterEach
+    void clear() {
+        TransactionSynchronizationManager.clearSynchronization();
+        RequestUtil.remove();
+    }
+
+    /** 构造成品历史批次 -> 使用指定款号核验分范围过滤。 */
+    private static Batch batch(long id, long style) {
+        // 只设置期间归属及查询使用的字段。
+        var row = new Batch();
+        row.id = id;
+        row.warehouseId = 1L;
+        row.styleId = style;
+        row.batch = "LOT-" + id;
+        row.color = "红";
+        row.firstEvent = FIRST.atStartOfDay();
+        return row;
+    }
+
+    /** 按月份建立模拟已封账行 -> 版本默认一。 */
+    private static StockMonth closed(LocalDate month) {
+        // 与仓月唯一键一致。
+        var state = new StockMonth();
+        state.id = month.toEpochDay();
+        state.warehouseId = 1L;
+        state.periodStart = month;
+        state.closed = true;
+        state.version = 1;
+        return state;
+    }
+
+    /** 生成期间聚合结果 -> 保留小数精度，入库包含冲销方向的增量。 */
+    private static StockReportVO amounts(String id) {
+        var row = new StockReportVO();
+        row.id = id;
+        row.opening = new BigDecimal("7.11111111");
+        row.inbound = new BigDecimal("2.5");
+        row.outbound = new BigDecimal("3");
+        row.closing = new BigDecimal("6.61111111");
+        return row;
+    }
+
+    /** 真实注册所有输出及导出字段 -> 检测遗漏和越权映射。 */
+    @Test
+    void registersReadOnlyFields() {
+        // 当前页面、明细、导出需要能同时登记。
+        var registry = new FieldAccess(StockMonthVO.class, StockMonthVO.Page.class, StockMonthExcelVO.class);
+        assertTrue(registry.isRegistered(StockMonthExcelVO.class));
+    }
+
+    /** 延迟加载公用批次来源 -> 验证历史模式及仓库参数绑定 -> 检查两仓期间为当前读。 */
+    @Test
+    void mapperReusesHistoryAndBindsBothWarehouses() throws Exception {
+        // 先装载月结，验证启动时不依赖 XML 的扫描顺序。
+        var config = new Configuration();
+        for (String name : List.of("stock/StockMonthDao.xml", "stock/StockLotDao.xml", "supply/SupplyDao.xml")) {
+            // 与服务启动使用同一份映射资源，不连接数据库。
+            var path = "mapper/business/" + name;
+            try (var input = Resources.getResourceAsStream(path)) {
+                new XMLMapperBuilder(input, config, path, config.getSqlFragments()).parse();
+            }
+        }
+        // 反向流水批次不会因单据状态已回退而丢失。
+        var lots = config.getMappedStatement(StockMonthDao.class.getName() + ".batches")
+                .getBoundSql(Map.of("warehouseId", 1L));
+        assertEquals(1, lots.getParameterMappings().size());
+        assertTrue(lots.getSql().contains("src.style_id IS NOT NULL"));
+        assertTrue(lots.getSql().contains("MIN(e.event_time)"));
+        assertFalse(lots.getSql().contains("AND d.status='POSTED' AND d.deleted=0 AND l.deleted=0"));
+        // 两侧仓库都进入锁定读。
+        var lock = config.getMappedStatement(StockMonthDao.class.getName() + ".latest")
+                .getBoundSql(Map.of("ids", List.of(2L, 3L)));
+        assertEquals(2, lock.getParameterMappings().size());
+        assertTrue(lock.getSql().contains("FOR SHARE"));
+    }
+
+    /** 按主键顺序共享锁两仓 -> 任一仓已结阻断边界内业务 -> 边界后允许。 */
+    @Test
+    void locksBothWarehousesBeforeCheckingPeriod() {
+        // 故意以反序传入调出、调入仓。
+        var ids = List.of(1L, 9L);
+        when(warehouses.shareByIds(ids)).thenReturn(List.of(new BasicWarehouseEntity(), new BasicWarehouseEntity()));
+        when(months.latest(ids)).thenReturn(FIRST);
+        assertThrows(BusinessException.class, () -> service.requireOpen(9L, 1L, FIRST.plusDays(30)));
+        service.requireOpen(9L, 1L, FIRST.plusMonths(1));
+        // 锁后方可读取最新边界。
+        var order = inOrder(warehouses, months);
+        order.verify(warehouses).shareByIds(ids);
+        order.verify(months).latest(ids);
+    }
+
+    /** 无状态试算 -> 按来源排除隐含款号 -> 仅授权批次按自然月重算并排除未来。 */
+    @Test
+    void trialExcludesMissingSourcesAndFutureBatches() {
+        // 隐藏款号、尚未入库的批次不得参加当期聚合。
+        var later = batch(102L, 7L);
+        later.firstEvent = FIRST.plusMonths(2).atStartOfDay();
+        when(months.batches(1L)).thenReturn(List.of(batch(101L, 7L), batch(103L, 8L), later));
+        when(fields.canView("stockMonth", "outbound")).thenReturn(false);
+        when(reports.periods(List.of(101L), FIRST.plusMonths(1).atStartOfDay(), FIRST.plusMonths(2).atStartOfDay()))
+                .thenReturn(List.of(amounts("101")));
+        var result = service.page(QUERY);
+        assertEquals(1, result.total);
+        assertFalse(result.closed);
+        assertFalse(result.canOperate);
+        assertEquals("2024-12", result.nextMonth);
+        assertEquals(new BigDecimal("6.61111111"), result.list.getFirst().closing);
+        assertNull(result.list.getFirst().outbound);
+        // 可查部分款号不得整仓封账。
+        assertThrows(BusinessException.class, () -> service.change(new Change(1L, "2024-12", 0, false), true));
+    }
+
+    /** 库位标识与批次标识不同 -> 试算和导出都须按批次匹配核准库位。 */
+    @Test
+    void trialAndExportReadLocationByBatchKey() {
+        // 模拟库位 300 的批次 101，来源校验完成后按批次返回名称。
+        var located = batch(101L, 7L);
+        located.binId = 300L;
+        when(months.batches(1L)).thenReturn(List.of(located));
+        when(sources.bins(anyList())).thenReturn(Map.of(101L, "A · 货架"));
+        when(reports.periods(anyCollection(), any(), any())).thenReturn(List.of(amounts("101")));
+        // 两个入口都应输出匹配的可读库位。
+        assertEquals("A · 货架", service.page(QUERY).list.getFirst().binName);
+        assertEquals(List.of("A · 货架"), service.export(QUERY).columns().stream()
+                .filter(c -> c.title().equals("库位")).findFirst().orElseThrow().values());
+    }
+
+    /** 整页无库位 -> 不进入空键查找 -> 字段撤权后列表与导出一并移除库位。 */
+    @Test
+    void emptyLocationMapIsSafeWithAndWithoutPermission() {
+        // 生产来源在没有任何库位时返回不接受空键的不可变空表。
+        when(sources.bins(anyList())).thenReturn(Map.of());
+        when(reports.periods(anyCollection(), any(), any())).thenReturn(List.of(amounts("101")));
+        assertNull(service.page(QUERY).list.getFirst().binName);
+        assertNull(service.export(QUERY).columns().stream().filter(c -> c.title().equals("库位"))
+                .findFirst().orElseThrow().values().getFirst());
+        // 缺少库位查看权限时，不能再加载来源也不能输出表头。
+        when(fields.canView("stockMonth", "binName")).thenReturn(false);
+        assertNull(service.page(QUERY).list.getFirst().binName);
+        assertTrue(service.export(QUERY).columns().stream().noneMatch(c -> c.title().equals("库位")));
+        verify(sources, times(2)).bins(anyList());
+    }
+
+    /** 同一查询只显示一行 -> 导出完整筛选范围 -> 过滤无权字段和导出动作。 */
+    @Test
+    void exportRespectsSourcesAndIgnoresPagination() {
+        // 台账来源隐藏颜色，月结不得导出颜色表头。
+        when(fields.canView("productItem", "colors")).thenReturn(false);
+        when(months.batches(1L)).thenReturn(List.of(batch(101L, 7L), batch(100L, 7L)));
+        when(reports.periods(anyCollection(), any(), any())).thenReturn(List.of(amounts("101"), amounts("100")));
+        assertEquals(1, service.page(QUERY).list.size());
+        var sheet = service.export(QUERY);
+        assertEquals(2, sheet.rows().size());
+        assertTrue(sheet.columns().stream().noneMatch(c -> c.title().equals("颜色")));
+        assertThrows(BusinessException.class, () -> service.page(new Query(1L, "2025-01", 1, 10, null, "红", null, null, false)));
+        // 仅有查询权时拒绝导出。
+        permissions.setPermissionList(List.of("stock:month:query", "product:item:query"));
+        assertThrows(BusinessException.class, () -> service.export(QUERY));
+    }
+
+    /** 普通月结不得跳月 -> 显式补结顺序覆盖空月 -> 仅提交后逐月发布。 */
+    @Test
+    void catchUpIsExplicitAndAuditedOnlyAfterCommit() {
+        assertThrows(BusinessException.class, () -> service.change(new Change(1L, "2025-02", 0, false), true));
+        service.change(new Change(1L, "2025-02", 0, true), true);
+        var records = ArgumentCaptor.forClass(StockMonth.class);
+        verify(months, times(3)).insert(records.capture());
+        assertEquals(List.of(FIRST, FIRST.plusMonths(1), FIRST.plusMonths(2)),
+                records.getAllValues().stream().map(StockMonth::getPeriodStart).toList());
+        verifyNoInteractions(publisher);
+        // 模拟最外层提交才出现三条业务变更。
+        TransactionSynchronizationManager.getSynchronizations().forEach(TransactionSynchronization::afterCommit);
+        verify(publisher, times(3)).publish(any(DataChangeAuditEventCommand.class));
+    }
+
+    /** 过期版本、非最后月份和批量反结全部拒绝 -> 仅最后月份可单独反结。 */
+    @Test
+    void reopenMustBeLatestAndVersioned() {
+        when(months.selectList(any())).thenReturn(List.of(closed(FIRST), closed(FIRST.plusMonths(1))));
+        assertThrows(BusinessException.class, () -> service.change(new Change(1L, "2025-01", 1, false), false));
+        assertThrows(BusinessException.class, () -> service.change(new Change(1L, "2024-12", 2, false), false));
+        assertThrows(BusinessException.class, () -> service.change(new Change(1L, "2025-01", 2, true), false));
+        when(months.update(any(StockMonth.class), any())).thenReturn(1);
+        service.change(new Change(1L, "2025-01", 2, false), false);
+        verify(months).update(argThat((StockMonth state) -> !state.closed && state.version == 1), any());
+    }
+
+    /** 不可提前封账 -> 空仓无待结期间 -> 操作范围与查询权限独立。 */
+    @Test
+    void refusesCurrentMonthEmptyWarehouseAndMissingWarehouseGrant() {
+        var today = YearMonth.from(DateUtil.today()).toString();
+        assertThrows(BusinessException.class, () -> service.change(new Change(1L, today, 0, false), true));
+        when(months.batches(1L)).thenReturn(List.of());
+        assertThrows(BusinessException.class, () -> service.change(new Change(1L, "2024-12", 0, false), true));
+        when(scopes.resolve(DataScopeTypeEnum.WAREHOUSE_OPERATE))
+                .thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.NONE, 1L, List.of()));
+        assertThrows(BusinessException.class, () -> service.change(new Change(1L, "2024-12", 0, false), true));
+        verify(months, never()).insert(any(StockMonth.class));
+    }
+}
