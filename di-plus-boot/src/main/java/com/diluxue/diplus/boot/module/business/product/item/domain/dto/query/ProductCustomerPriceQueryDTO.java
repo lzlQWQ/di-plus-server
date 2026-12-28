@@ -22,7 +22,15 @@ import org.springframework.format.annotation.DateTimeFormat;
  */
 @Data
 @EqualsAndHashCode(callSuper = true)
+@PageParam.Headers({"itemCode","itemName","colorName","sizeName","brandName","subItemCode","barcode",
+        "customerName","priceType","price","approvedFlag","effectiveFrom","effectiveTo","remark",
+        "approveTime","createTime","updateTime"})
 public class ProductCustomerPriceQueryDTO extends PageParam {
+
+    /** 规格选择不连接客户价表，禁止按客户、金额或审核状态筛选和排序。 */
+    @PageParam.Headers({"itemCode","itemName","colorName","sizeName","brandName","subItemCode","barcode"})
+    public static class Sku extends ProductCustomerPriceQueryDTO {
+    }
 
     /** customer 客户授权价，tier 价格类型等级价；规格选择不传，见 {@link ProductPriceSourceEnum}。 */
     @Pattern(regexp = "customer|tier", groups = {Default.class, Filter.class})

@@ -1,10 +1,13 @@
 package com.diluxue.diplus.boot.module.business.product.item.service;
 
+import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.common.domain.UserPermission;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.cooperation.domain.vo.CooperationVO;
+import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationService;
 import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity;
 import com.diluxue.diplus.boot.module.business.order.service.OrderKind;
@@ -36,11 +39,12 @@ class ProductUsageServiceTest {
     private final OrderReferences references = mock(OrderReferences.class);
     private final ProductSkuService sku = mock(ProductSkuService.class);
     private final StockService stock = mock(StockService.class);
+    private final CooperationService cooperation = mock(CooperationService.class);
     private final SupplyService supply = mock(SupplyService.class);
     private final StockReportService reports = mock(StockReportService.class);
     private final SalesService sales = mock(SalesService.class);
     private final ProductUsageService service = new ProductUsageService(fields, null, references, null, null,
-            null, null, sku, supply, null, stock, reports, sales);
+            null, null, sku, supply, cooperation, stock, reports, sales);
 
     @AfterEach
     void clearPermissions() {
@@ -95,7 +99,7 @@ class ProductUsageServiceTest {
         when(stock.authorized(eq(StockKind.allocate), anyString())).thenReturn(true);
         var page = service.queryStyle(51L, new ProductUsageQueryDTO("stockAllocate", 1, 20));
         assertEquals(0L, page.getTotal());
-        verify(stock, never()).styleUsage(any(), anyLong(), anyInt(), anyInt());
+        verify(stock, never()).styleUsage(any(), anyLong(), any());
     }
 
     @Test
@@ -108,7 +112,72 @@ class ProductUsageServiceTest {
         allow("sales:order:query");
         when(sales.authorized("number")).thenReturn(true);
         assertEquals(0L, service.queryStyle(51L, query).getTotal());
-        verify(sales, never()).styleUsage(anyLong(), anyInt(), anyInt());
+        verify(sales, never()).styleUsage(anyLong(), any());
+    }
+
+    @Test
+    void salesHeaderProjectionPrecedesPaginationAndNeverMutatesSummaryKeys() {
+        style();
+        allow("sales:order:query");
+        when(sales.authorized(anyString())).thenReturn(true);
+        var query = new ProductUsageQueryDTO("salesOrder", 3, 50);
+        var filter = new PageParam.HeaderFilter();
+        filter.setField("code");
+        filter.setValue("SO_100%");
+        var sort = new PageParam.HeaderSort();
+        sort.setField("amount");
+        sort.setAsc(false);
+        query.setHeaderFilters(List.of(filter));
+        query.setHeaderSort(sort);
+        when(sales.styleUsage(eq(51L), any())).thenReturn(new SalesVO.Listing(130, List.of()));
+        assertEquals(130L, service.queryStyle(51L, query).getTotal());
+        verify(sales).styleUsage(eq(51L), argThat(q -> q.getPageNum() == 3L && q.getPageSize() == 50L
+                && "number".equals(q.getHeaderFilters().getFirst().getField())
+                && "SO_100%".equals(q.getHeaderFilters().getFirst().getValue())
+                && "totalAmount".equals(q.getHeaderSort().getField()) && !q.getHeaderSort().getAsc()));
+        assertEquals("code", filter.getField());
+        assertEquals("amount", sort.getField());
+    }
+
+    @Test
+    void rejectsHiddenDuplicateAndInternalColumnsBeforeLoadingAnyPage() {
+        style();
+        allow("sales:order:query");
+        when(sales.authorized(anyString())).thenReturn(true);
+        when(sales.authorized("totalAmount")).thenReturn(false);
+        var query = new ProductUsageQueryDTO("salesOrder", 1, 20);
+        var sort = new PageParam.HeaderSort();
+        sort.setAsc(true);
+        query.setHeaderSort(sort);
+        for (var field : List.of("amount", "totalQuantity", "subItemName", "id")) {
+            sort.setField(field);
+            assertThrows(BusinessException.class, () -> service.queryStyle(51L, query));
+        }
+        query.setHeaderSort(null);
+        var filter = new PageParam.HeaderFilter();
+        filter.setValue("10");
+        filter.setField("amount");
+        query.setHeaderFilters(List.of(filter));
+        assertThrows(BusinessException.class, () -> service.queryStyle(51L, query));
+        filter.setField("quantity");
+        query.setHeaderFilters(List.of(filter, filter));
+        assertThrows(BusinessException.class, () -> service.queryStyle(51L, query));
+        verify(sales, never()).styleUsage(anyLong(), any());
+    }
+
+    @Test
+    void summaryStatusLabelsMatchOriginalSalesAndCooperationSearch() {
+        style();
+        allow("sales:order:query", "cooperation:process:query");
+        when(sales.authorized(anyString())).thenReturn(true);
+        when(cooperation.authorized(any(), anyString())).thenReturn(true);
+        var order = new SalesVO(Map.of("id", "201", "number", "SO201", "status", "CLOSED"));
+        var process = new CooperationVO(Map.of("id", "301", "number", "CO301", "status", "APPROVED",
+                "adjustmentStatus", "PENDING"));
+        when(sales.styleUsage(eq(51L), any())).thenReturn(new SalesVO.Listing(1, List.of(order)));
+        when(cooperation.styleUsage(eq(51L), any())).thenReturn(new CooperationVO.Listing(1, List.of(process)));
+        assertEquals("已结案", service.queryStyle(51L, new ProductUsageQueryDTO("salesOrder", 1, 20)).getList().getFirst().status());
+        assertEquals("已审核 调整待审", service.queryStyle(51L, new ProductUsageQueryDTO("cooperationProcess", 1, 20)).getList().getFirst().status());
     }
 
     @Test
@@ -119,7 +188,8 @@ class ProductUsageServiceTest {
         when(sales.authorized("totalAmount")).thenReturn(false);
         var order = new SalesVO(Map.of("id", "99999", "number", "SO012", "status", "APPROVED",
                 "totalQuantity", "27", "totalAmount", "200"));
-        when(sales.styleUsage(51L, 2, 20)).thenReturn(new SalesVO.Listing(21, List.of(order)));
+        when(sales.styleUsage(eq(51L), argThat(q -> q.getPageNum() == 2L && q.getPageSize() == 20L)))
+                .thenReturn(new SalesVO.Listing(21, List.of(order)));
         var page = service.queryStyle(51L, new ProductUsageQueryDTO("salesOrder", 2, 20));
         assertEquals(List.of("code", "date", "status", "quantity"), page.getColumns());
         assertEquals(21L, page.getTotal());
@@ -143,8 +213,11 @@ class ProductUsageServiceTest {
         lot.brandName = "来源品牌不可见";
         lot.subItemName = "台账子款名不可见";
         lot.subItemCode = "001";
-        when(reports.styleUsage(51L, 1, 20)).thenReturn(new StockReportVO.Page(List.of(lot), 1));
-        when(reports.styleUsage(51L, 2, 20)).thenReturn(new StockReportVO.Page(List.of(), 1));
+        when(reports.styleUsage(eq(51L), any())).thenAnswer(inv -> {
+            PageParam q = inv.getArgument(1);
+            assertEquals(20L, q.getPageSize());
+            return new StockReportVO.Page(q.getPageNum() == 1L ? List.of(lot) : List.of(), 1);
+        });
         var page = service.queryStyle(51L, new ProductUsageQueryDTO("stockFinished", 1, 20));
         assertEquals(List.of("code","name","quantity","color","size","subItemCode"), page.getColumns());
         var result = page.getList().getFirst();

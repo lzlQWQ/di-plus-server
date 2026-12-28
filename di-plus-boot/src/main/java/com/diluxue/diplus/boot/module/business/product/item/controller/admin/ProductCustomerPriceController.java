@@ -74,7 +74,7 @@ public class ProductCustomerPriceController {
     @SaCheckPermission(value = {"product:item:query", "product:price:query", "customer:archive:query", "product:customerPrice:query"}, type = "admin")
     @Operation(summary = "查询可选货品规格")
     @OperateLog(recordResponseData = false)
-    public ResponseDTO<PageResult<ProductCustomerPriceVO>> querySkuPage(@Valid @ModelAttribute ProductCustomerPriceQueryDTO query) {
+    public ResponseDTO<PageResult<ProductCustomerPriceVO>> querySkuPage(@Valid @ModelAttribute ProductCustomerPriceQueryDTO.Sku query) {
         // 交给款号聚合校验归属、字段与业务状态。
         return ResponseDTO.ok(service.queryPrices(query, true));
     }

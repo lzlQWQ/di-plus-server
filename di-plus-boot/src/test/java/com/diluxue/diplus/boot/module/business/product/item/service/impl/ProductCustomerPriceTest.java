@@ -19,6 +19,7 @@ import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnu
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import com.diluxue.diplus.base.common.domain.PageParam;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
@@ -94,6 +95,34 @@ class ProductCustomerPriceTest {
         ProductCustomerPriceServiceImpl.validate(row);
         row.setEffectiveTo(row.getEffectiveFrom().minusDays(1));
         assertThrows(BusinessException.class, () -> ProductCustomerPriceServiceImpl.validate(row));
+    }
+
+    /** 来源任一权限失效后，候选表头和排序均不能绕过授权反查记录数量。 */
+    @Test
+    void deniesHiddenSkuHeadersBeforeReading() {
+        try (var permissions = mockStatic(StpAdminUtil.class)) {
+            when(fields.canView(anyString(),anyString())).thenReturn(true);
+            when(fields.canView("productItem","name")).thenReturn(false);
+            var candidates = new ProductCustomerPriceQueryDTO.Sku();
+            candidates.setPageNum(1L);
+            candidates.setPageSize(20L);
+            var sort = new PageParam.HeaderSort();
+            sort.setAsc(false);
+            candidates.setHeaderSort(sort);
+            for (String key:List.of("brandName","subItemCode","barcode","itemName","price","customerName")) {
+                sort.setField(key);
+                assertThrows(BusinessException.class,()->service.queryPrices(candidates,true),key);
+            }
+            var query = new ProductCustomerPriceQueryDTO();
+            query.setKind("tier");
+            query.setPageNum(1L);
+            query.setPageSize(20L);
+            query.setHeaderSort(sort);
+            assertThrows(BusinessException.class,()->service.queryPrices(query,false));
+            sort.setField("itemName");
+            assertThrows(BusinessException.class,()->service.exportPrices(query));
+            verifyNoInteractions(prices);
+        }
     }
 
     /** 执行流程：关闭客户的价格类型查看权 -> 拒绝等级筛选及自动匹配。 */

@@ -3,6 +3,8 @@ package com.diluxue.diplus.boot.module.business.product.item.service;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.domain.PageParam;
+import com.diluxue.diplus.base.common.util.PageUtil;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
@@ -23,12 +25,14 @@ import com.diluxue.diplus.boot.module.business.product.item.domain.entity.Produc
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductUsagePageVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductUsageVO;
 import com.diluxue.diplus.boot.module.business.sales.service.SalesService;
+import com.diluxue.diplus.boot.module.business.sales.domain.dto.SalesQueryDTO;
 import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
 import com.diluxue.diplus.boot.module.business.stock.service.StockReportKind;
 import com.diluxue.diplus.boot.module.business.stock.service.StockReportService;
 import com.diluxue.diplus.boot.module.business.stock.service.StockService;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyService;
+import com.diluxue.diplus.boot.module.business.supply.domain.dto.SupplyQueryDTO;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import java.math.BigDecimal;
@@ -57,6 +61,8 @@ import static com.diluxue.diplus.boot.module.business.order.service.OrderKind.*;
 @RequiredArgsConstructor
 @Transactional(readOnly = true)
 public class ProductUsageService {
+    private static final Map<String,String> DOCUMENT_FIELDS = Map.of(
+            "code", "number", "quantity", "totalQuantity", "amount", "totalAmount");
     private final FieldAccess fields;
     private final DataScopeOperations scopes;
     private final OrderReferences references;
@@ -81,7 +87,7 @@ public class ProductUsageService {
     public ProductUsagePageVO queryStyle(Long id, ProductUsageQueryDTO q) {
         // 复用订单关联查询，套装内的隐藏子款不能脱离父款使用。
         require(references.items(Set.of(id), false, PRODUCTION_ORDER).containsKey(id));
-        return switch (q.target()) {
+        return switch (q.getTarget()) {
             case "productionOrder" -> trade(id, q, PRODUCTION_ORDER, null);
             case "supplyBom" -> supply(id, q, SupplyKind.Bom);
             case "cooperationProcess" -> documents(id, q, null);
@@ -112,10 +118,10 @@ public class ProductUsageService {
         var inspection = archive.accessory() ? SupplyKind.AccessoryQuality : SupplyKind.FabricQuality;
         // 按原历史来源选择逻辑校验，已停用仍能查阅。
         require(references.items(Set.of(id), false, purchase).containsKey(id));
-        if (purchase.resource.equals(q.target())) return trade(id, q, purchase, null);
-        if (request.resource.equals(q.target())) return trade(id, q, request, null);
-        if (inspection.resource.equals(q.target())) return supply(id, q, inspection);
-        return switch (q.target()) {
+        if (purchase.resource.equals(q.getTarget())) return trade(id, q, purchase, null);
+        if (request.resource.equals(q.getTarget())) return trade(id, q, request, null);
+        if (inspection.resource.equals(q.getTarget())) return supply(id, q, inspection);
+        return switch (q.getTarget()) {
             case "productItem" -> products(id, q);
             case "productionOrder", "materialPlan" -> trade(id, q, PRODUCTION_ORDER, archive);
             default -> throw unsupported();
@@ -134,10 +140,19 @@ public class ProductUsageService {
                         ProductItemEntity::getDisabledFlag)
                 .isNull(ProductItemEntity::getOwnerSetId)
                 .exists("SELECT 1 FROM product_item_material m WHERE m.item_id=product_item.id"
-                        + " AND m.deleted=0 AND m.material_id={0}", id)
+                        + " AND m.deleted=0 AND m.material_id={0}", id);
+        var headers = q.project(new ProductUsageQueryDTO(), columns, Map.of());
+        String statusTerm = removeStatusFilter(headers);
+        if (statusTerm != null) {
+            var states = List.of(false, true).stream().filter(v -> enabled(v).contains(statusTerm)).toList();
+            if (states.isEmpty()) filter.isNull(ProductItemEntity::getId);
+            else filter.in(ProductItemEntity::getDisabledFlag, states);
+        }
+        PageUtil.applyHeaders(headers, filter, Map.of("code", ProductItemEntity::getCode,
+                "name", ProductItemEntity::getName, "status", ProductItemEntity::getDisabledFlag))
                 .orderByAsc(ProductItemEntity::getCode, ProductItemEntity::getId);
         // 所有组织、本人和关联本人条件在计数前生效。
-        var page = styles.selectPage(new Page<>(q.pageNum(), q.pageSize()),
+        var page = styles.selectPage(new Page<>(q.getPageNum(), q.getPageSize()),
                 scopes.read(filter, DataScopeTypeEnum.PRODUCT_ITEM, ProductItemEntity::getDepartmentId));
         return page(q, columns, page.getTotal(), page.getRecords().stream().map(item ->
                 row(columns, item.getId(), item.getCode(), item.getName(), null,
@@ -151,7 +166,7 @@ public class ProductUsageService {
         if (!granted("order:" + resource.toLowerCase(Locale.ROOT) + ":query")
                 || !see(resource, "orderNo", "lines") || !fields.canView(resource + "Line", "itemId")) return empty(q);
         // 计划只按原单范围，且不得泄露订单金额和数量。
-        boolean plan = "materialPlan".equals(q.target());
+        boolean plan = "materialPlan".equals(q.getTarget());
         // 物料反查会按面辅类型筛订单 BOM，入口本身不能替代该来源字段的查看权。
         if (archive != null && !see("productionOrderBom", "accessoryFlag")) return empty(q);
         // 必须有单号查看权才能展示，不预设其他列。
@@ -177,6 +192,17 @@ public class ProductUsageService {
                 if (see(resource, "totalAmount") && see(resource + "Line", "price", "amount")) columns.add("amount");
             }
         }
+        var headers = q.project(new ProductUsageQueryDTO(), columns, Map.of());
+        var statusTerm = removeStatusFilter(headers);
+        if (statusTerm != null) {
+            var states = List.of("DRAFT", "APPROVED", "FINANCED", "CLOSED", "CANCELLED").stream()
+                    .filter(s -> orderStatus(s, kind).contains(statusTerm)).toList();
+            if (states.isEmpty()) filter.isNull(TradeOrderEntity::getId);
+            else filter.in(TradeOrderEntity::getStatus, states);
+        }
+        PageUtil.applyHeaders(headers, filter, Map.of(
+                "code", TradeOrderEntity::getOrderNo, "date", plan ? TradeOrderEntity::getDeliveryDate : TradeOrderEntity::getOrderDate,
+                "status", TradeOrderEntity::getStatus, "quantity", TradeOrderEntity::getTotalQty, "amount", TradeOrderEntity::getTotalAmount));
         if (archive == null) {
             // 款号查生产单，物料查申购和采购单，均与单头类别条件取交集。
             filter.exists("SELECT 1 FROM trade_order_line d WHERE d.order_id=trade_order.id AND d.deleted=0 AND d.item_id={0}", id);
@@ -205,12 +231,22 @@ public class ProductUsageService {
         }
         // 计划服务使用原始生产范围。普通单据查看可额外命中显式授权的本人关联。
         filter.orderByDesc(TradeOrderEntity::getCreateTime, TradeOrderEntity::getId);
-        var page = orders.selectPage(new Page<>(q.pageNum(), q.pageSize()), plan
+        var page = orders.selectPage(new Page<>(q.getPageNum(), q.getPageSize()), plan
                 ? scopes.query(filter, kind.scope, TradeOrderEntity::getDepartmentId)
                 : scopes.read(filter, kind.scope, TradeOrderEntity::getDepartmentId));
         return page(q, columns, page.getTotal(), page.getRecords().stream().map(v ->
                 row(columns, v.getId(), v.getOrderNo(), null, plan ? v.getDeliveryDate() : v.getOrderDate(),
                         orderStatus(v.getStatus(), kind), v.getTotalQty(), v.getTotalAmount(), null, null)).toList());
+    }
+
+    /** 先按摘要的中文状态匹配原值，避免把业务文案当作数据库状态码。 */
+    private String removeStatusFilter(ProductUsageQueryDTO headers) {
+        if (headers.getHeaderFilters() == null) return null;
+        String term = headers.getHeaderFilters().stream().filter(v -> "status".equals(v.getField()))
+                .map(v -> v.getValue().trim()).findFirst().orElse(null);
+        if (term != null) headers.setHeaderFilters(headers.getHeaderFilters().stream()
+                .filter(v -> !"status".equals(v.getField())).toList());
+        return term;
     }
 
     /** 识别加工或库存入口 -> 核验仓库和业务字段 -> 由原服务完成来源可见性裁剪。 */
@@ -229,22 +265,29 @@ public class ProductUsageService {
         var columns = new ArrayList<>(List.of("code"));
         if (allowed.test("date")) columns.add("date");
         if (allowed.test("status")) columns.add("status");
-        if (allowed.test("totalQuantity")) columns.add("quantity");
-        if (allowed.test("totalAmount")) columns.add("amount");
+        if (allowed.test("totalQuantity") && (process || allowed.test("unit"))) columns.add("quantity");
+        if (allowed.test("totalAmount") && (process || kind.priced())) columns.add("amount");
+        var query = q.project(new PageParam(), columns, DOCUMENT_FIELDS);
         if (process) {
             // 加工单按款号匹配明细，再按单头范围分页。
-            var page = cooperation.styleUsage(id, q.pageNum(), q.pageSize());
-            return page(q, columns, page.total(), page.list().stream().map(v -> document(columns, v.fields())).toList());
+            var page = cooperation.styleUsage(id, query);
+            return page(q, columns, page.total(), page.list().stream().map(v -> document(q.getTarget(), columns, v.fields())).toList());
         }
         // 库存单的无权批次及上游来源在总数计算前移除。
-        var page = stock.styleUsage(kind, id, q.pageNum(), q.pageSize());
-        return page(q, columns, page.total(), page.list().stream().map(v -> document(columns, v.fields())).toList());
+        var page = stock.styleUsage(kind, id, query);
+        return page(q, columns, page.total(), page.list().stream().map(v -> document(q.getTarget(), columns, v.fields())).toList());
     }
 
     /** 只取单头摘要。明细受限导致的合计缺失不从实体回补。 */
-    private ProductUsageVO document(List<String> columns, Map<String, Object> item) {
+    private ProductUsageVO document(String target, List<String> columns, Map<String, Object> item) {
+        // 销售结案、库存关闭区分显示。调整状态只读外协原服务已授权的投影。
+        var label = status(item.get("status"));
+        if ("salesOrder".equals(target) && "CLOSED".equals(item.get("status"))) label = "已结案";
+        if ("cooperationProcess".equals(target) && label != null && "PENDING".equals(item.get("adjustmentStatus"))) {
+            label += " 调整待审";
+        }
         return row(columns, item.get("id"), item.get("number"), null, item.get("date"),
-                status(item.get("status")), item.get("totalQuantity"), item.get("totalAmount"), null, null);
+                label, item.get("totalQuantity"), item.get("totalAmount"), null, null);
     }
 
     /** 单号和销售明细规格均可见才能查询，合计另验数量、价格和单头汇总字段。 */
@@ -255,8 +298,8 @@ public class ProductUsageService {
         if (sales.authorized("status")) columns.add("status");
         if (sales.authorized("totalQuantity")) columns.add("quantity");
         if (sales.authorized("totalAmount")) columns.add("amount");
-        var page = sales.styleUsage(id, q.pageNum(), q.pageSize());
-        return page(q, columns, page.total(), page.list().stream().map(v -> document(columns, v.fields())).toList());
+        var page = sales.styleUsage(id, q.project(new SalesQueryDTO(), columns, DOCUMENT_FIELDS));
+        return page(q, columns, page.total(), page.list().stream().map(v -> document(q.getTarget(), columns, v.fields())).toList());
     }
 
     /** 按原台账批次展示实存，未授权颜色、尺码不能从款号回推。 */
@@ -272,7 +315,8 @@ public class ProductUsageService {
         for (var key : List.of("brandName", "subItemCode", "subItemName")) {
             if (keys.contains(key) && see(kind.resource, key)) columns.add(key);
         }
-        var page = reports.styleUsage(id, q.pageNum(), q.pageSize());
+        var page = reports.styleUsage(id, q.project(new PageParam(), columns, Map.of(
+                "code", "batch", "name", "warehouseName", "quantity", "balance")));
         return page(q, columns, page.total(), page.list().stream().map(v ->
                 new ProductUsageVO(v.id, v.batch, v.warehouseName, null, null,
                         columns.contains("quantity") ? text(v.balance) : null, null,
@@ -294,7 +338,8 @@ public class ProductUsageService {
         if (see(k.resource, "status")) columns.add("status");
         if (version && see(k.resource, "name")) columns.add("name");
         if (!version && see(k.resource, "quantity")) columns.add("quantity");
-        var page = supply.archiveUsage(k, id, q.pageNum(), q.pageSize());
+        var page = supply.archiveUsage(k, id, q.project(new SupplyQueryDTO(), columns, Map.of(
+                "code", "number", "date", "bizDate")));
         // 只对服务已经完成裁剪的投影取固定键，不暴露其他检验数据。
         var rows = ((List<?>) page.get("list")).stream().map(value -> {
             var item = (Map<?, ?>) value;
@@ -306,8 +351,8 @@ public class ProductUsageService {
 
     /** 条码和价格共用原款号规格列表，品牌名称保留原服务的品牌记录范围检查。 */
     private ProductUsagePageVO sku(Long id, ProductUsageQueryDTO q) {
-        boolean price = "productPrice".equals(q.target());
-        var resource = q.target();
+        boolean price = "productPrice".equals(q.getTarget());
+        var resource = q.getTarget();
         if (!granted(price ? "product:price:query" : "product:barcode:query")
                 || !see("productItem", "skus") || !see(resource, "itemId")) return empty(q);
         var columns = new ArrayList<String>();
@@ -322,11 +367,12 @@ public class ProductUsageService {
         if (price && see(resource, "effectiveFrom")) columns.add("date");
         if (price && see(resource, "outPrice")) columns.add("amount");
         if (columns.isEmpty()) return empty(q);
-        // 不接收其他筛选，以免跨入口传递隐藏字段。
+        // 仅映射当前目标可见的摘要字段，关联款号由来源档案锁定。
         ProductSkuQueryDTO query = price ? new ProductSkuQueryDTO.Price() : new ProductSkuQueryDTO();
         query.setItemId(id);
-        query.setPageNum((long) q.pageNum());
-        query.setPageSize((long) q.pageSize());
+        q.project(query, columns, Map.of("code", "barcode", "name", "brandName", "color", "colorName",
+                "size", "sizeName", "amount", "outPrice", "date", "effectiveFrom",
+                "status", price ? "priceApprovedFlag" : "disabledFlag"));
         if (query instanceof ProductSkuQueryDTO.Price prices) {
             var page = skus.queryPrices(prices, false);
             return page(q, columns, page.getTotal(), page.getList().stream().map(v ->
@@ -392,7 +438,7 @@ public class ProductUsageService {
 
     /** 已授权的列与记录使用同一次只读事务计算。 */
     private ProductUsagePageVO page(ProductUsageQueryDTO q, List<String> columns, long total, List<ProductUsageVO> rows) {
-        return new ProductUsagePageVO(q.pageNum(), q.pageSize(), total, rows, columns);
+        return new ProductUsagePageVO(q.getPageNum().intValue(), q.getPageSize().intValue(), total, rows, columns);
     }
 
     /** 目标字段未获准时不暴露数量及字段值。 */

@@ -6,6 +6,7 @@ import com.diluxue.diplus.base.common.domain.ResolvedDataScope.Kind;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductCustomerPriceDao.Visibility;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.query.ProductCustomerPriceQueryDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductCustomerPriceEntity;
+import com.diluxue.diplus.base.common.domain.PageParam;
 import java.io.IOException;
 import java.time.LocalDate;
 import java.util.List;
@@ -77,6 +78,34 @@ class ProductCustomerPriceQueryTest {
             assertTrue(statement.contains("b.create_by = ?"));
             assertTrue(statement.contains("s.id = ?"));
         }
+    }
+
+    /** 候选与主列表共用规格表头，筛选值通过绑定参数传入；等级目标按显示名，价格按数值排序。 */
+    @Test
+    void filtersAndOrdersBeforePagination() {
+        var query = new ProductCustomerPriceQueryDTO.Sku();
+        query.setSkuId(33L);
+        var filter = new PageParam.HeaderFilter();
+        filter.setField("subItemCode");
+        filter.setValue("示例子款");
+        query.setHeaderFilters(List.of(filter));
+        var sort = new PageParam.HeaderSort();
+        sort.setField("brandName");
+        sort.setAsc(true);
+        query.setHeaderSort(sort);
+        Map<String,Object> params = Map.of("scope",OWN,"visibility",new Visibility(OWN,true),"query",query,"active",true);
+        String candidates = sql("querySkus",params);
+        assertTrue(candidates.contains("s.id = ?") && candidates.contains("s.sub_item_code AS CHAR"));
+        assertTrue(candidates.contains("ORDER BY b.name ASC, p.code") && !candidates.contains("示例子款"),candidates);
+        var prices = new ProductCustomerPriceQueryDTO();
+        prices.setKind("tier");
+        filter.setField("priceType");
+        sort.setField("price");
+        prices.setHeaderFilters(List.of(filter));
+        prices.setHeaderSort(sort);
+        String list = sql("queryPrices",Map.of("scope",OWN,"visibility",new Visibility(OWN,true),"query",prices));
+        assertTrue(list.contains("d.data_label") && list.contains("customer_price_type"));
+        assertTrue(list.contains("ORDER BY cp.price ASC, cp.create_time DESC, cp.id DESC"),list);
     }
 
     /** 执行流程：检查客户、价格类型与常规出货价的匹配优先级和生效边界。 */

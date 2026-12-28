@@ -7,6 +7,11 @@
         <bind name="brandScope" value="visibility.brandScope"/>
         FROM product_sku s
         JOIN product_item p ON p.id = s.item_id AND p.deleted = 0 AND p.owner_set_id IS NULL
+        <include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductCustomerPriceDao.skuAttributes"/>
+    </sql>
+
+    <!-- 复用款色、款码和品牌授权，库存对已有制单子件另行限制套装范围。 -->
+    <sql id="skuAttributes">
         JOIN product_item_color c ON c.id = s.item_color_id AND c.item_id = p.id AND c.deleted = 0
         JOIN product_item_size z ON z.id = s.item_size_id AND z.item_id = p.id AND z.deleted = 0
         LEFT JOIN product_item_brand r ON r.id = s.item_brand_id AND r.item_id = p.id AND r.deleted = 0
@@ -46,7 +51,18 @@
         WHERE <include refid="visible"/>
         <if test="active"><include refid="enabled"/></if>
         <include refid="skuFilters"/>
-        ORDER BY p.code, c.sort_order, z.sort_order, s.id
+        <!-- 只使用候选 DTO 白名单授权的原规格列，筛选与排序均在品牌、子款和款号范围内执行。 -->
+        <foreach collection="query.headerFilters" item="header" nullable="true">
+            AND INSTR(CAST(<include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductSkuDao.headerColumn"/>
+                AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_0900_as_cs, #{header.term}) > 0
+        </foreach>
+        ORDER BY
+        <if test="query.headerSort != null">
+            <bind name="header" value="query.headerSort"/>
+            <include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductSkuDao.headerColumn"/>
+            <choose><when test="header.asc">ASC,</when><otherwise>DESC,</otherwise></choose>
+        </if>
+        p.code, c.sort_order, z.sort_order, s.id
     </select>
 
     <select id="queryBarcode" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductCustomerPriceVO">
@@ -57,6 +73,27 @@
         AND s.barcode_approved_flag = 1 AND s.barcode = #{barcode}
         ORDER BY s.id
     </select>
+
+    <!-- 客户价与等级价按各自目标显示名查排，共有规格列使用已校验的原价表达式。 -->
+    <sql id="priceHeader">
+        <choose>
+            <when test="header.field == 'customerName'">a.name</when>
+            <when test="header.field == 'priceType'">
+                COALESCE((SELECT d.data_label FROM dict_data d JOIN dict k ON d.dict_id=k.id
+                          WHERE k.dict_code='customer_price_type' AND k.deleted=0 AND d.deleted=0
+                            AND d.data_value=cp.price_type ORDER BY d.id LIMIT 1), cp.price_type)
+            </when>
+            <when test="header.field == 'price'">cp.price</when>
+            <when test="header.field == 'approvedFlag'">cp.approved_flag</when>
+            <when test="header.field == 'effectiveFrom'">cp.effective_from</when>
+            <when test="header.field == 'effectiveTo'">cp.effective_to</when>
+            <when test="header.field == 'remark'">cp.remark</when>
+            <when test="header.field == 'approveTime'">cp.approve_time</when>
+            <when test="header.field == 'createTime'">cp.create_time</when>
+            <when test="header.field == 'updateTime'">cp.update_time</when>
+            <otherwise><include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductSkuDao.headerColumn"/></otherwise>
+        </choose>
+    </sql>
 
     <!-- 客户主档全公司共享，历史停用仍保留。新选、定价和报价必须另验启用。 -->
     <select id="queryPrices" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductCustomerPriceVO">
@@ -82,7 +119,17 @@
             AND (cp.effective_from IS NULL OR cp.effective_from &lt;= #{query.effectiveDate})
             AND (cp.effective_to IS NULL OR cp.effective_to >= #{query.effectiveDate})
         </if>
-        ORDER BY cp.create_time DESC, cp.id DESC
+        <foreach collection="query.headerFilters" item="header" nullable="true">
+            AND INSTR(CAST(<include refid="priceHeader"/> AS CHAR CHARACTER SET utf8mb4)
+                COLLATE utf8mb4_0900_as_cs, #{header.term}) > 0
+        </foreach>
+        ORDER BY
+        <if test="query.headerSort != null">
+            <bind name="header" value="query.headerSort"/>
+            <include refid="priceHeader"/>
+            <choose><when test="header.asc">ASC,</when><otherwise>DESC,</otherwise></choose>
+        </if>
+        cp.create_time DESC, cp.id DESC
     </select>
 
     <select id="queryCustomers" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductCustomerPriceVO">

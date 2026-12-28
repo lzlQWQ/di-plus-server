@@ -184,6 +184,11 @@ public class ProductCustomerPriceServiceImpl implements ProductCustomerPriceServ
         // 候选读取完整身份，列表的普通字段按实际条件复核。
         if (candidates) {
             identity(ORIGINAL);
+            // 表头查排和来源选取的身份权限相同，款名、条码、品牌及子款号仍需各自的来源授权。
+            if (query.getHeaderFilters() != null) {
+                query.getHeaderFilters().forEach(filter -> checkSkuHeader(filter.getField()));
+            }
+            if (query.getHeaderSort() != null) checkSkuHeader(query.getHeaderSort().getField());
             return;
         }
         // 定价身份仅允许选择一种，拒绝未识别的分支。
@@ -191,6 +196,11 @@ public class ProductCustomerPriceServiceImpl implements ProductCustomerPriceServ
         check(customer || ProductPriceSourceEnum.TIER.equalsValue(query.getKind()), "请选择客户授权价或等级价");
         check(customer ? query.getPriceType() == null : query.getCustomerId() == null, "筛选目标与价格分类不符");
         target(customer);
+        // 主列表与导出使用同一入口白名单及逐列授权，不跨客户和等级两种价格身份。
+        if (query.getHeaderFilters() != null) {
+            query.getHeaderFilters().forEach(filter -> checkPriceHeader(filter.getField(), customer));
+        }
+        if (query.getHeaderSort() != null) checkPriceHeader(query.getHeaderSort().getField(), customer);
         // 主档关联键及名称按来源字段分别复核。
         if (query.getSkuId() != null) require(PRICE, "skuId");
         if (query.getItemId() != null || query.getKeyword() != null) {
@@ -211,6 +221,53 @@ public class ProductCustomerPriceServiceImpl implements ProductCustomerPriceServ
         // 生效日查询须同时能看见两端。
         if (query.getEffectiveDate() != null) require(PRICE, "effectiveFrom", "effectiveTo");
         if (query.getApprovedFlag() != null) require(PRICE, "approvedFlag");
+    }
+
+    /**
+     * 复核页面查看权 -> 检查原价及档案来源 -> 未授权的筛选和排序均在分页前拒绝。
+     * @param field 经白名单校验的候选列
+     */
+    private void checkSkuHeader(String field) {
+        // 款号编码与款号主键共用权限，必备的款、色、码身份已由 identity 校验。
+        require(PRICE, "itemCode".equals(field) ? "itemId" : field);
+        switch (field) {
+            case "itemName" -> {
+                require(ORIGINAL, "itemName");
+                require(ITEM, "name");
+            }
+            case "barcode" -> check(barcodeVisible(), "无权使用条码表头");
+            case "subItemCode" -> check(visibility(ORIGINAL).subItem(), "无权使用子款号表头");
+            case "brandName" -> check(brands(ORIGINAL) != null, "无权使用品牌表头");
+            case "itemCode" -> {
+                require(ORIGINAL, "itemId");
+                require(ITEM, "code");
+            }
+            case "colorName" -> {
+                require(ORIGINAL, "itemColorId");
+                require(ITEM, "colors");
+            }
+            case "sizeName" -> {
+                require(ORIGINAL, "itemSizeId");
+                require(ITEM, "sizes");
+            }
+            default -> throw new BusinessException(UserErrorCode.NO_PERMISSION, "不可用的规格表头");
+        }
+    }
+
+    /**
+     * 按已授权的价格类型匹配目标 -> 校验价格自有列或规格共享来源。
+     * @param field 经过白名单校验的表头字段
+     * @param customer 是否客户授权价
+     */
+    private void checkPriceHeader(String field, boolean customer) {
+        switch (field) {
+            // 客户名称、等级字典的字段权已由 target 复核。
+            case "customerName" -> check(customer, "等级价不能按客户查询");
+            case "priceType" -> check(!customer, "客户授权价不能按等级查询");
+            case "price", "approvedFlag", "effectiveFrom", "effectiveTo", "remark", "approveTime",
+                    "createTime", "updateTime" -> require(PRICE, field);
+            default -> checkSkuHeader(field);
+        }
     }
 
     /**
