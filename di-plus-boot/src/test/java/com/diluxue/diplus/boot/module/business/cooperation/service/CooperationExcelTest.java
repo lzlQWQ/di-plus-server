@@ -83,6 +83,41 @@ class CooperationExcelTest {
                 && batch.getFirst().getLines().getLast().getRowExtensions().get("dyn_number").equals(List.of("12.5"))));
     }
 
+    /** 执行流程：核销只填损耗 -> 校验零合计与只读批次 -> 保留逐行原始精度。 */
+    @Test
+    void consumeAcceptsLossOnlyButNeverImportsLotIdentity() {
+        var k = CooperationKind.consume;
+        importer = importer.forKind(k);
+        when(service.options(k, "sourceId", "LL01", null, null, null, null))
+                .thenReturn(List.of(Map.of("label", "LL01", "value", "100")));
+        when(service.options(k, "warehouseId", "WH", null, null, null, null))
+                .thenReturn(List.of(Map.of("label", "WH · 原料仓", "value", "200")));
+        when(service.options(k, "sourceLineId", "LL01 · 第1行", 100L, null, null, null))
+                .thenReturn(List.of(Map.of("label", "LL01 · 第1行", "value", "101")));
+        when(service.options(k, "materialId", "ML", null, null, null, null))
+                .thenReturn(List.of(Map.of("label", "ML · 棉布", "value", "300")));
+        var input = request();
+        input.setRows(List.of(input.getRows().getFirst()));
+        var data = input.getRows().getFirst().getData();
+        data.setDueDate(null);
+        data.setStyleId(null);
+        data.setSupplierId(null);
+        data.setSourceId("LL01");
+        data.setWarehouseId("WH");
+        data.setSourceLineId("LL01 · 第1行");
+        data.setMaterialId("ML");
+        data.setQuantity("0.00");
+        data.setStockId("批次");
+        assertThrows(BusinessException.class, () -> importer.importRows(input));
+        data.setStockId(null);
+        assertEquals(0, importer.importRows(input).getSavedCount());
+        verifyNoInteractions(writer);
+        data.setLossQuantity("0.00000011");
+        assertEquals(1, importer.importRows(input).getSavedCount());
+        verify(writer).saveAll(eq(k), argThat(batch -> "0.00000011".equals(
+                batch.getFirst().getLines().getFirst().getValues().get("lossQuantity"))));
+    }
+
     /** 执行流程：纠错请求伪造未授权单价 -> 拒绝整个批次。 */
     @Test
     void rejectHiddenCell() {

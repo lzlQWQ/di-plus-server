@@ -128,7 +128,8 @@
             OR EXISTS(SELECT 1 FROM supply_record WHERE deleted=0 AND (material_id = #{id} OR original_id = #{id}
                   OR (kind='Bom' AND JSON_CONTAINS(revision, JSON_OBJECT('materialId',CAST(#{id} AS CHAR))))) FOR SHARE)
             OR EXISTS(SELECT 1 FROM stock_line l JOIN stock_document h ON h.id = l.document_id
-                  WHERE l.material_id = #{id} AND l.deleted = 0 AND h.deleted = 0 FOR SHARE)
+                  WHERE COALESCE(l.style_id, l.material_id) = #{id} AND l.material_id = #{id}
+                    AND l.deleted = 0 AND h.deleted = 0 FOR SHARE)
             OR <include refid="com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocumentDao.referencesMaterial"/>
     </select>
 </mapper>

@@ -40,6 +40,11 @@ class CooperationRegistrationTest {
             assertEquals(expected, catalog.get(kind.resource + "Create"), kind.title);
             // 查询和修改共用主资源，计算列不得授权修改。
             readonly.forEach(key -> expected.put(key, false));
+            if (kind.outside()) {
+                expected.remove("amount");
+                expected.remove("totalAmount");
+                expected.put("stockId", false);
+            }
             assertEquals(expected, catalog.get(kind.resource), kind.title);
         }
     }
@@ -51,7 +56,7 @@ class CooperationRegistrationTest {
         var scopes = DataScopeTypeEnum.values();
         assertEquals(scopes.length, Arrays.stream(scopes).map(DataScopeTypeEnum::getValue).distinct().count());
         // 每个序号固定对应独立资源，已有序号不得与其他单据复用。
-        assertEquals(14, CooperationKind.values().length);
+        assertEquals(16, CooperationKind.values().length);
         for (var kind : CooperationKind.values()) {
             assertEquals(701 + kind.ordinal(), kind.scope.getValue());
             assertEquals(kind.title, kind.scope.getName());

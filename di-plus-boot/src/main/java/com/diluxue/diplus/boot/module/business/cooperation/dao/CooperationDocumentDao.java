@@ -30,6 +30,9 @@ public interface CooperationDocumentDao extends BaseMapper<CooperationDocument> 
      */
     List<CooperationLine> inventoryHistory(@Param("id") Long id);
 
+    /** 原工单一旦产生领料库存流水，冲销和作废后仍须保留其工厂及用料行。 */
+    boolean hasIssueHistory(@Param("id") Long id);
+
     /**
      * 生产单锁内检查是否仍有外协引用，仅返回跨部门占用标志，不返回关联单号。
      *

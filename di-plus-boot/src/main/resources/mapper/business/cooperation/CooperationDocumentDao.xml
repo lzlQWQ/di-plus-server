@@ -9,11 +9,22 @@
     <select id="inventoryHistory" flushCache="true" useCache="false"
             resultType="com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationLine">
         SELECT l.id, l.biz_seq AS seq, l.line_type, l.source_line_id, l.style_id, l.po, l.color,
-               l.biz_size AS size, l.material_id, l.spec, l.stock_id
+               l.biz_size AS size, l.material_id, l.spec, l.stock_id, l.bin_id
         FROM cooperation_line l
-        WHERE l.document_id = #{id}
-          AND EXISTS (SELECT 1 FROM supply_event e WHERE e.record_id = l.id)
+        WHERE l.document_id = #{id} AND l.deleted = 0
+          AND (EXISTS (SELECT 1 FROM supply_event e WHERE e.record_id = l.id)
+               OR EXISTS (SELECT 1 FROM cooperation_outside_event o WHERE o.line_id = l.id))
         FOR SHARE
+    </select>
+    <!-- 只返回是否产生过流水，不暴露其他部门的领料单号。已冲销、作废的历史仍需按原工厂追踪。 -->
+    <select id="hasIssueHistory" resultType="boolean" useCache="false" flushCache="true">
+        SELECT EXISTS(
+            SELECT 1 FROM cooperation_document h
+            JOIN cooperation_line l ON l.document_id=h.id
+            JOIN supply_event e ON e.record_id=l.id
+            WHERE h.source_id=#{id} AND h.kind IN ('fabricpick','accessorypick','fabricissue','accessoryissue')
+            FOR SHARE
+        )
     </select>
     <!-- 删除保留作废单历史，普通变更只检查有效占用。锁定读忽略事务中的旧快照。 -->
     <select id="referencesProduction" resultType="boolean" flushCache="true" useCache="false">

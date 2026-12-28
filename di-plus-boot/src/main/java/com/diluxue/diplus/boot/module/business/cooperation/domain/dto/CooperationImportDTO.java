@@ -108,6 +108,14 @@ public class CooperationImportDTO {
     @Size(max = 1000, message = "库存批次过长")
     private String stockId;
 
+    /** 入库仓下的库位编码或完整名称。 */
+    @Size(max = 1000, message = "入库库位过长")
+    private String binId;
+
+    /** 用料核销行中单列的损耗。 */
+    @Size(max = 1000, message = "损耗数量过长")
+    private String lossQuantity;
+
     /** 数量。 */
     @NotBlank(message = "数量必填")
     @Size(max = 1000, message = "数量过长")

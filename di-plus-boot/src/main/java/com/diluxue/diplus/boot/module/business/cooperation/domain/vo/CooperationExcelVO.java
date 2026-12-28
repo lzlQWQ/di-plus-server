@@ -38,6 +38,8 @@ public record CooperationExcelVO(List<Map<String, String>> rows, List<DynamicCol
             Map.entry("materialId", "物料编码"),
             Map.entry("spec", "规格"),
             Map.entry("stockId", "库存批次"),
+            Map.entry("binId", "入库库位"),
+            Map.entry("lossQuantity", "损耗数量"),
             Map.entry("quantity", "数量"),
             Map.entry("price", "单价"),
             Map.entry("lineRemark", "明细备注"),

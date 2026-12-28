@@ -335,11 +335,19 @@ public final class CooperationFields {
 
     /** 外购入库单新增填写字段。 */
     @FieldResource(value = "cooperationBuyinCreate", name = "外购入库单·新增", purpose = FieldResource.Purpose.OUTPUT)
-    public static class BuyinCreate extends GoodsMovementCreate {}
+    public static class BuyinCreate extends GoodsMovementCreate {
+        /** 本次入库行所属库位，按单据的新增和编辑分别授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "入库库位", editable = true, order = 25)
+        private Boolean binId;
+    }
 
     /** 外购入库单查看及修改字段。 */
     @FieldResource(value = "cooperationBuyin", name = "外购入库单", purpose = FieldResource.Purpose.OUTPUT)
-    public static class Buyin extends GoodsMovement {}
+    public static class Buyin extends GoodsMovement {
+        /** 本次入库行所属库位，按单据的新增和编辑分别授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "入库库位", editable = true, order = 25)
+        private Boolean binId;
+    }
 
     /** 外购退货单新增填写字段。 */
     @FieldResource(value = "cooperationBuyreturnCreate", name = "外购退货单·新增", purpose = FieldResource.Purpose.OUTPUT)
@@ -470,11 +478,19 @@ public final class CooperationFields {
 
     /** 外协入库单新增填写字段。 */
     @FieldResource(value = "cooperationProcessinCreate", name = "外协入库单·新增", purpose = FieldResource.Purpose.OUTPUT)
-    public static class ProcessinCreate extends GoodsMovementCreate {}
+    public static class ProcessinCreate extends GoodsMovementCreate {
+        /** 本次入库行所属库位，按单据的新增和编辑分别授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "入库库位", editable = true, order = 25)
+        private Boolean binId;
+    }
 
     /** 外协入库单查看及修改字段。 */
     @FieldResource(value = "cooperationProcessin", name = "外协入库单", purpose = FieldResource.Purpose.OUTPUT)
-    public static class Processin extends GoodsMovement {}
+    public static class Processin extends GoodsMovement {
+        /** 本次入库行所属库位，按单据的新增和编辑分别授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "入库库位", editable = true, order = 25)
+        private Boolean binId;
+    }
 
     /** 外协退货单新增填写字段。 */
     @FieldResource(value = "cooperationProcessreturnCreate", name = "外协退货单·新增", purpose = FieldResource.Purpose.OUTPUT)
@@ -666,17 +682,136 @@ public final class CooperationFields {
 
     /** 加工面料入库单新增填写字段。 */
     @FieldResource(value = "cooperationFabricinCreate", name = "加工面料入库单·新增", purpose = FieldResource.Purpose.OUTPUT)
-    public static class FabricinCreate extends MaterialReceiptCreate {}
+    public static class FabricinCreate extends MaterialReceiptCreate {
+        /** 本次入库行所属库位，按单据的新增和编辑分别授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "入库库位", editable = true, order = 25)
+        private Boolean binId;
+    }
 
     /** 加工面料入库单查看及修改字段。 */
     @FieldResource(value = "cooperationFabricin", name = "加工面料入库单", purpose = FieldResource.Purpose.OUTPUT)
-    public static class Fabricin extends MaterialReceipt {}
+    public static class Fabricin extends MaterialReceipt {
+        /** 本次入库行所属库位，按单据的新增和编辑分别授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "入库库位", editable = true, order = 25)
+        private Boolean binId;
+    }
 
     /** 加工辅料入库单新增填写字段。 */
     @FieldResource(value = "cooperationAccessoryinCreate", name = "加工辅料入库单·新增", purpose = FieldResource.Purpose.OUTPUT)
-    public static class AccessoryinCreate extends MaterialReceiptCreate {}
+    public static class AccessoryinCreate extends MaterialReceiptCreate {
+        /** 本次入库行所属库位，按单据的新增和编辑分别授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "入库库位", editable = true, order = 25)
+        private Boolean binId;
+    }
 
     /** 加工辅料入库单查看及修改字段。 */
     @FieldResource(value = "cooperationAccessoryin", name = "加工辅料入库单", purpose = FieldResource.Purpose.OUTPUT)
-    public static class Accessoryin extends MaterialReceipt {}
+    public static class Accessoryin extends MaterialReceipt {
+        /** 本次入库行所属库位，按单据的新增和编辑分别授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "入库库位", editable = true, order = 25)
+        private Boolean binId;
+    }
+
+    /** 外协退料和核销共用原始输入，原库存批次仅由服务端继承。 */
+    private abstract static class OutsideCreate {
+        /** 业务日期按业务单据独立授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "业务日期", editable = true, order = 11)
+        private Boolean date;
+        /** 来源领料单按业务单据独立授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "来源领料单", editable = true, order = 12)
+        private Boolean sourceId;
+        /** 原领料仓库按业务单据独立授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "原领料仓库", editable = true, order = 13)
+        private Boolean warehouseId;
+        /** 备注按业务单据独立授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "备注", editable = true, order = 14)
+        private Boolean remark;
+        /** 单据明细按业务单据独立授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单据明细", editable = true, order = 15)
+        private Boolean lines;
+        /** 行类型按业务单据独立授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "行类型", editable = true, order = 16)
+        private Boolean lineType;
+        /** 领料明细按业务单据独立授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "领料明细", editable = true, order = 17)
+        private Boolean sourceLineId;
+        /** 面辅料按业务单据独立授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "面辅料", editable = true, order = 18)
+        private Boolean materialId;
+        /** 物料规格按业务单据独立授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "物料规格", editable = true, order = 19)
+        private Boolean spec;
+        /** 明细备注按业务单据独立授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "明细备注", editable = true, order = 20)
+        private Boolean lineRemark;
+    }
+
+    /** 关联批次、计算结果和审计信息禁止写入。 */
+    private abstract static class Outside extends OutsideCreate {
+        /** 单号只读。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单号", editable = false, order = 1)
+        private Boolean number;
+        /** 状态只读。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "状态", editable = false, order = 2)
+        private Boolean status;
+        /** 合计数量只读。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "合计数量", editable = false, order = 3)
+        private Boolean totalQuantity;
+        /** 可退核数量只读。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "可退核数量", editable = false, order = 4)
+        private Boolean available;
+        /** 创建人只读。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "创建人", editable = false, order = 5)
+        private Boolean createByName;
+        /** 创建时间只读。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "创建时间", editable = false, order = 6)
+        private Boolean createTime;
+        /** 更新人只读。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "更新人", editable = false, order = 7)
+        private Boolean updateByName;
+        /** 更新时间只读。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "更新时间", editable = false, order = 8)
+        private Boolean updateTime;
+        /** 原领料库存批次只读。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "原领料库存批次", editable = false, order = 9)
+        private Boolean stockId;
+    }
+
+    /** 外协退料单·新增字段目录。 */
+    @FieldResource(value = "cooperationRefundCreate", name = "外协退料单·新增", purpose = FieldResource.Purpose.OUTPUT)
+    public static class RefundCreate extends OutsideCreate {
+        /** 退料数量按业务单据独立授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "退料数量", editable = true, order = 21)
+        private Boolean quantity;
+    }
+
+    /** 外协退料单字段目录。 */
+    @FieldResource(value = "cooperationRefund", name = "外协退料单", purpose = FieldResource.Purpose.OUTPUT)
+    public static class Refund extends Outside {
+        /** 退料数量按业务单据独立授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "退料数量", editable = true, order = 21)
+        private Boolean quantity;
+    }
+
+    /** 外协用料核销单·新增字段目录。 */
+    @FieldResource(value = "cooperationConsumeCreate", name = "外协用料核销单·新增", purpose = FieldResource.Purpose.OUTPUT)
+    public static class ConsumeCreate extends OutsideCreate {
+        /** 实耗数量按业务单据独立授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "实耗数量", editable = true, order = 21)
+        private Boolean quantity;
+        /** 损耗数量按业务单据独立授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "损耗数量", editable = true, order = 22)
+        private Boolean lossQuantity;
+    }
+
+    /** 外协用料核销单字段目录。 */
+    @FieldResource(value = "cooperationConsume", name = "外协用料核销单", purpose = FieldResource.Purpose.OUTPUT)
+    public static class Consume extends Outside {
+        /** 实耗数量按业务单据独立授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "实耗数量", editable = true, order = 21)
+        private Boolean quantity;
+        /** 损耗数量按业务单据独立授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "损耗数量", editable = true, order = 22)
+        private Boolean lossQuantity;
+    }
 }

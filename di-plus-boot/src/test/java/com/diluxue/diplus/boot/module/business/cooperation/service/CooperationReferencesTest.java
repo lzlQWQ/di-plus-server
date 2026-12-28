@@ -3,6 +3,8 @@ package com.diluxue.diplus.boot.module.business.cooperation.service;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.boot.module.business.basic.location.dao.BasicLocationDao;
+import com.diluxue.diplus.boot.module.business.basic.location.domain.entity.BasicLocationEntity;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationDocument;
@@ -14,6 +16,7 @@ import com.diluxue.diplus.boot.module.system.user.dao.UserDao;
 import com.diluxue.diplus.boot.module.system.user.domain.entity.UserEntity;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -39,8 +42,9 @@ class CooperationReferencesTest {
     /** 员工锁模拟停用、系统账号和普通员工。 */
     private final UserDao users = mock(UserDao.class);
     /** 其他依赖留空，若失权后仍进入数据库查询会直接失败。 */
+    private final BasicLocationDao bins = mock(BasicLocationDao.class);
     private final CooperationReferences references = new CooperationReferences(fields, null, resolver,
-            null, null, null, null, null, null, null, null, null, null, users, null, null);
+            null, null, null, null, null, null, null, null, null, null, users, null, null, bins);
 
     /** 开放菜单 -> 模拟字段独立授权 -> 用例按需撤回字段。 */
     @BeforeEach
@@ -80,6 +84,25 @@ class CooperationReferencesTest {
         when(user.getUserId()).thenReturn(6L);
         assertTrue(references.canSeeWarehouse(22L));
         verify(resolver, times(3)).resolve(DataScopeTypeEnum.WAREHOUSE_QUERY);
+    }
+
+    /** 先验证启用直属库位 -> 跨仓、停用、撤权和退货入口均不可指定。 */
+    @Test
+    void binMustBelongToAuthorizedReceiptWarehouse() {
+        when(resolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY))
+                .thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 9L, List.of()));
+        var bin = new BasicLocationEntity();
+        bin.setWarehouseId(22L);
+        bin.setEnabled(true);
+        when(bins.shareByIds(List.of(110L))).thenReturn(List.of(bin));
+        references.verifyBins(processin,22L,Set.of(110L));
+        assertThrows(BusinessException.class,() -> references.verifyBins(buyin,21L,Set.of(110L)));
+        assertThrows(BusinessException.class,() -> references.verifyBins(buyreturn,22L,Set.of(110L)));
+        bin.setEnabled(false);
+        assertThrows(BusinessException.class,() -> references.verifyBins(fabricin,22L,Set.of(110L)));
+        bin.setEnabled(true);
+        when(fields.canView("basicLocation","name")).thenReturn(false);
+        assertThrows(BusinessException.class,() -> references.verifyBins(accessoryin,22L,Set.of(110L)));
     }
 
     /** 核验单头、子表与来源逐层授权 -> 任意缺失即禁止候选及历史回显。 */

@@ -11,6 +11,9 @@ import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.boot.module.business.basic.covenant.dao.BasicCovenantDao;
 import com.diluxue.diplus.boot.module.business.basic.covenant.domain.entity.BasicCovenantEntity;
+import com.diluxue.diplus.boot.module.business.basic.location.dao.BasicLocationDao;
+import com.diluxue.diplus.boot.module.business.basic.location.domain.entity.BasicLocationEntity;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.service.WarehouseUsage;
 import com.diluxue.diplus.boot.module.business.basic.warehouse.dao.BasicWarehouseDao;
 import com.diluxue.diplus.boot.module.business.basic.warehouse.domain.entity.BasicWarehouseEntity;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationDocument;
@@ -92,6 +95,7 @@ public class CooperationReferences {
     private final UserDao users;
     private final TradeOrderDao orders;
     private final OrderLineDao orderLines;
+    private final BasicLocationDao locations;
 
     /** 来源不可用时统一拒绝 -> 不透露无权主键、人员姓名、单号及状态。 */
     private static void require(boolean allowed) {
@@ -136,6 +140,8 @@ public class CooperationReferences {
             case "processId" -> granted(ProcessEnums.PERM_OUTSOURCE_QUERY) && see(ProcessEnums.RESOURCE_PROCESS_OUTSOURCE, "name");
             case "contractId" -> granted("basic:covenant:query") && see("basicCovenant", "name", "covenantType");
             case "employeeId" -> granted("system:user:query") && see("systemUser", "realName");
+            case "binId" -> sourceAllowed(k, "warehouseId")
+                    && granted("basic:location:query") && see("basicLocation", "code", "name");
             case "warehouseId" -> granted("basic:warehouse:query") && see("basicWarehouse", "code", "name");
             case "styleId" -> granted("product:item:query") && see("productItem", "code", "name");
             case "materialId" -> Arrays.stream(MaterialArchive.values()).anyMatch(type -> materialAllowed(k, type));
@@ -157,6 +163,7 @@ public class CooperationReferences {
                         && (!k.bom() || see(k.resource, "lineType")))
                 && see(k.resource, field) && sourceAllowed(k, field)
                 && switch (field) {
+                    case "binId" -> see(k.resource, "warehouseId");
                     case "productionLineId" -> see(k.resource, "productionId", "styleId");
                     case "color", "size" -> see(k.resource, "styleId");
                     default -> true;
@@ -174,9 +181,41 @@ public class CooperationReferences {
         if ("productionLineId".equals(field)) return productionOptions(k, parent, keyword);
         // 款色款码实际值为名称，兼容历史手填。
         if ("color".equals(field) || "size".equals(field)) return variants(k, field, parent, keyword);
+        if ("binId".equals(field)) {
+            // 当前仓须启用且同时具备操作范围和查询范围，未选仓库不提供跨仓候选。
+            if (parent == null || !canSeeWarehouse(parent)
+                    || !lookup(k,"warehouseId",Set.of(parent),null,true).containsKey(parent)) return List.of();
+            return bins(null, parent, keyword).entrySet().stream()
+                    .map(e -> option(e.getKey().toString(), e.getValue())).toList();
+        }
         // 基础档案只返回标识与可见的标签。
         return lookup(k, field, null, keyword, true).entrySet().stream()
                 .map(e -> option(e.getKey().toString(), e.getValue())).toList();
+    }
+
+    /** 查询可见仓范围 -> 候选限当前启用仓直属库位，历史回显仅查给定库位 -> 按编码输出。 */
+    private Map<Long, String> bins(Set<Long> ids, Long warehouseId, String keyword) {
+        // 只允许指定仓候选或按已保存的行批查。
+        if (warehouseId == null && (ids == null || ids.isEmpty())) return Map.of();
+        // 所有展示场景均取仓库查询范围，选项另已校验操作范围。
+        var scope = warehouseQuery();
+        if (scope.kind() != ResolvedDataScope.Kind.ALL && (scope.kind() != ResolvedDataScope.Kind.WAREHOUSES
+                || scope.warehouseIds().isEmpty())) return Map.of();
+        // 支持导入时按业务编码精确匹配。
+        var term = StringUtils.trimToNull(keyword);
+        var query = Wrappers.lambdaQuery(BasicLocationEntity.class)
+                .select(BasicLocationEntity::getId, BasicLocationEntity::getCode, BasicLocationEntity::getName)
+                .in(ids != null, BasicLocationEntity::getId, ids)
+                .in(scope.kind() == ResolvedDataScope.Kind.WAREHOUSES, BasicLocationEntity::getWarehouseId, scope.warehouseIds())
+                .eq(warehouseId != null, BasicLocationEntity::getWarehouseId, warehouseId)
+                .eq(warehouseId != null, BasicLocationEntity::getEnabled, true)
+                .and(term != null, q -> q.like(BasicLocationEntity::getCode, StringUtils.substringBefore(term, SEP))
+                        .or().like(BasicLocationEntity::getName, term))
+                .orderByAsc(BasicLocationEntity::getCode, BasicLocationEntity::getId);
+        // 逐仓选择，候选上限与其他关联档案一致。
+        Map<Long, String> result = new LinkedHashMap<>();
+        fetch(locations, query, ids != null).forEach(bin -> result.put(bin.getId(), bin.getCode() + SEP + bin.getName()));
+        return result;
     }
 
     /** 建立独立的选项 -> 生产行由后续分支按权限追加字段。 */
@@ -301,6 +340,9 @@ public class CooperationReferences {
                         .like(term != null, ProcessOutsourceEntity::getName, term).orderByDesc(ProcessOutsourceEntity::getId);
                 fetch(processes, q, exact).forEach(v -> out.put(v.getId(), v.getName()));
             }
+            case "binId" -> {
+                return bins(ids, null, null);
+            }
             case "warehouseId" -> {
                 // 操作范围属于查询范围的子集，历史仅需查看。
                 var scope = active ? resolver.resolve(DataScopeTypeEnum.WAREHOUSE_OPERATE) : warehouseQuery();
@@ -315,6 +357,10 @@ public class CooperationReferences {
                         .eq(active, BasicWarehouseEntity::getEnabled, true)
                         .and(term != null, w -> w.like(BasicWarehouseEntity::getCode, code).or().like(BasicWarehouseEntity::getName, term))
                         .orderByAsc(BasicWarehouseEntity::getCode, BasicWarehouseEntity::getId);
+                // 仅对新选仓做用途限制；退货、退料和核销必须回到原仓。
+                if (active && (k.pick() || k.columns.contains("binId"))) {
+                    q.in(BasicWarehouseEntity::getType, WarehouseUsage.types(k.name(), null));
+                }
                 fetch(warehouses, q, exact).forEach(v -> out.put(v.getId(), v.getCode() + SEP + v.getName()));
             }
             case "productionId" -> {
@@ -481,6 +527,7 @@ public class CooperationReferences {
         // 仅当前页返回的子行涉及款号、物料与生产行。
         preload(k, "styleId", keys(lines, CooperationLine::getStyleId));
         preload(k, "materialId", keys(lines, CooperationLine::getMaterialId));
+        preload(k, "binId", keys(lines, CooperationLine::getBinId));
         preload(k, "productionLineId", keys(lines, CooperationLine::getProductionLineId));
     }
 
@@ -582,6 +629,9 @@ public class CooperationReferences {
             require(lookup(k, "warehouseId", Set.of(doc.warehouseId), null, true).containsKey(doc.warehouseId));
             var locked = warehouses.shareByIds(List.of(doc.warehouseId));
             require(locked.size() == 1 && locked.getFirst().getParentId() != null && Boolean.TRUE.equals(locked.getFirst().getEnabled()));
+            // 按已锁定仓库类型判断用途，接口、转单和 Excel 均不能绕过候选范围。
+            if (k.pick() || k.columns.contains("binId")) WarehouseUsage.check(locked.getFirst().getType(), k.name(), null);
+            verifyBins(k, doc.warehouseId, keys(lines, CooperationLine::getBinId));
         }
         // 批量复核实际关联的全体款号和物料，不能按任一可用行判断整单可用。
         verifyItems(k, "styleId", keys(lines, CooperationLine::getStyleId));
@@ -604,6 +654,17 @@ public class CooperationReferences {
                 throw new BusinessException(UserErrorCode.PARAM_ERROR, "生产行与款号、PO、颜色或尺码不一致，请重新选择生产行");
             }
         }
+    }
+
+    /** 按库位升序共享锁 -> 复核库位启用状态与直属仓，防止跨仓或同时移仓。 */
+    void verifyBins(CooperationKind k, Long warehouseId, Set<Long> ids) {
+        if (ids.isEmpty()) return;
+        // 只能通过指定入库单的已授权字段关联库位。
+        require(visible(k, "binId") && canSeeWarehouse(warehouseId));
+        // 锁后重验，整个单据的库位须全部属于本仓。
+        var locked = locations.shareByIds(List.copyOf(ids));
+        require(locked.size() == ids.size() && locked.stream().allMatch(bin ->
+                warehouseId.equals(bin.getWarehouseId()) && Boolean.TRUE.equals(bin.getEnabled())));
     }
 
     /** 检查业务列与类别范围 -> 集合必须完整匹配 -> 在同事务内锁定有效档案。 */

@@ -501,7 +501,8 @@
                   WHERE d.item_id = #{id} AND d.deleted = 0 AND h.deleted = 0 AND h.kind = 'PRODUCTION_ORDER' FOR SHARE)
             OR EXISTS(SELECT 1 FROM supply_record WHERE deleted=0 AND style_id = #{id} FOR SHARE)
             OR EXISTS(SELECT 1 FROM stock_line l JOIN stock_document h ON h.id = l.document_id
-                  WHERE l.style_id = #{id} AND l.deleted = 0 AND h.deleted = 0 FOR SHARE)
+                  WHERE COALESCE(l.style_id, l.material_id) = #{id} AND l.style_id = #{id}
+                    AND l.deleted = 0 AND h.deleted = 0 FOR SHARE)
             OR <include refid="com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocumentDao.referencesStyle"/>
     </select>
 </mapper>

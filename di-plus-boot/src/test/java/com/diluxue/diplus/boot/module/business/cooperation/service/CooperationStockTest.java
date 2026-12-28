@@ -85,6 +85,24 @@ class CooperationStockTest {
         return row;
     }
 
+    /** 退料回到原批次 -> 冲销计负流水，累计数量不得挤占库存 -> 核销只影响在外。 */
+    @Test
+    void refundReversalChecksWholeBatchAndConsumptionNeverPostsTwice() {
+        when(supply.canUseLot(lot,null,true)).thenReturn(true);
+        // 同批次可用 6 米，不能把两条合计 7 米的退料一起冲回。
+        assertThrows(BusinessException.class, () -> service.verify(CooperationKind.refund,doc,
+                List.of(line(11,3),line(12,4)),"reverse"));
+        var rows = List.of(line(11,4));
+        service.verify(CooperationKind.consume,doc,rows,"post");
+        service.verify(CooperationKind.consume,doc,rows,"reverse");
+        service.verify(CooperationKind.refund,doc,rows,"approve");
+        verify(dao,never()).event(anyLong(),any(),anyString(),any(),any(),any());
+        service.verify(CooperationKind.refund,doc,rows,"post");
+        service.verify(CooperationKind.refund,doc,rows,"reverse");
+        verify(dao).event(anyLong(),argThat(record -> lot.id.equals(record.lotId)),eq("coop-post"),eq(BigDecimal.valueOf(4)),any(),any());
+        verify(dao).event(anyLong(),argThat(record -> lot.id.equals(record.lotId)),eq("coop-reverse"),eq(BigDecimal.valueOf(-4)),any(),any());
+    }
+
     /** 同批整单重算 -> 超额拒绝 -> 额度内存草稿不记实存。 */
     @Test
     void sumBeforeClaims() {

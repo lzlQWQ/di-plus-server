@@ -13,6 +13,7 @@ import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationLineDa
 import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationDocument;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationLine;
 import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
+import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import java.math.BigDecimal;
 import java.util.HashMap;
@@ -38,8 +39,9 @@ class CooperationAllocationTest {
     private final SupplyDao supply = mock(SupplyDao.class);
     private final CooperationReferences references = mock(CooperationReferences.class);
     private final FieldAccess fields = mock(FieldAccess.class);
+    private final CooperationStock stock = mock(CooperationStock.class);
     private final CooperationAllocation service = new CooperationAllocation(docs, lines, quota, supply,
-            mock(DataScopeOperations.class), fields, references);
+            mock(DataScopeOperations.class), fields, references, stock);
     /** 模拟可见的入库单。 */
     private final CooperationDocument parent = new CooperationDocument();
     /** 模拟编辑中的结算或退货单。 */
@@ -54,7 +56,7 @@ class CooperationAllocationTest {
         when(fields.canView(anyString(), anyString())).thenReturn(true);
         // 真实的分组权限逻辑，避免用固定 true 掩盖遗漏的款色/尺码授权。
         var visibility = new CooperationReferences(fields, null, null, null, null, null, null, null,
-                null, null, null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null, null);
         when(references.visible(any(), anyString())).thenAnswer(call ->
                 visibility.visible(call.getArgument(0), call.getArgument(1)));
         when(references.canSeeWarehouse(1L)).thenReturn(true);
@@ -63,6 +65,9 @@ class CooperationAllocationTest {
         doc.id = 1L;
         doc.sourceId = 2L;
         doc.warehouseId = 1L;
+        var manual = new SupplyRecord();
+        manual.sourceId = 11L;
+        when(supply.receiptSources(eq(2L), anyBoolean())).thenReturn(List.of(manual));
         parent.id = 2L;
         parent.sourceId = 3L;
         parent.number = "QA-01";
@@ -107,6 +112,76 @@ class CooperationAllocationTest {
         row.quantity = new BigDecimal(quantity);
         row.price = BigDecimal.TEN;
         return row;
+    }
+
+    /** 实耗、损耗和退料共用同一笔已领数量，批次仅从真实来源继承。 */
+    @Test void refundAndConsumptionShareOriginalIssue() {
+        // 原领料十米，其他草稿已占四米。
+        var original = row("10");
+        original.lineType = "OUTPUT";
+        original.styleId = null;
+        original.materialId = 411L;
+        original.stockId = 21L;
+        original.sourceLineId = 12L;
+        when(lines.selectList(any())).thenReturn(List.of(original));
+        when(stock.visible(any())).thenReturn(true);
+        var claim = row("5");
+        claim.materialId = original.materialId;
+        claim.styleId = null;
+        claim.lossQuantity = BigDecimal.ONE;
+        claim.stockId = 999L;
+        service.verify(consume,doc,List.of(claim),"create");
+        assertEquals(21L,claim.stockId);
+        claim.lossQuantity = new BigDecimal("1.00000001");
+        assertThrows(BusinessException.class, () -> service.verify(consume,doc,List.of(claim),"post"));
+        // 冲销退料不能使已重新领料的上游行重新超额。
+        claim.lossQuantity = null;
+        when(quota.reserved(3L,1L)).thenReturn(List.of(row("11")));
+        assertThrows(BusinessException.class, () -> service.verify(refund,doc,List.of(claim),"reverse"));
+        doc.warehouseId = 2L;
+        assertThrows(BusinessException.class, () -> service.verify(refund,doc,List.of(claim),"create"));
+    }
+
+    /** 原工单出现过领料流水即保留来源，冲销并作废也不能再改厂或换料。 */
+    @Test void historicalIssuesKeepFactoryAndBom() {
+        when(docs.hasIssueHistory(doc.id)).thenReturn(true);
+        for (var kind : List.of(process, material)) {
+            for (var action : List.of("unapprove", "delete", "update")) {
+                assertThrows(BusinessException.class, () -> service.verify(kind, doc, List.of(row("1")), action));
+            }
+        }
+    }
+
+    /** 工单余量与生产余量取小，编辑时两层同时排除本单，失权时不再读取生产占用。 */
+    @Test void receiptOptionsLimitByProductionAndCurrentDraft() {
+        parent.status = "APPROVED";
+        parent.productionId = 19L;
+        parent.sourceId = null;
+        var source = row("10");
+        source.sourceLineId = null;
+        source.productionLineId = 22L;
+        when(lines.selectList(any())).thenReturn(List.of(source));
+        var linked = new SupplyRecord();
+        linked.sourceId = source.id;
+        linked.orderId = parent.productionId;
+        linked.productionId = source.productionLineId;
+        linked.quantity = BigDecimal.TEN;
+        var occupied = new SupplyRecord();
+        occupied.productionId = linked.productionId;
+        occupied.quantity = new BigDecimal("8.00000001");
+        when(supply.receiptSources(parent.id,false)).thenReturn(List.of(linked));
+        when(supply.finishedUsedBatch(any(),isNull(),isNull())).thenReturn(List.of(occupied));
+        when(quota.reserved(2L,null)).thenReturn(List.of(row("6")));
+        assertEquals("1.99999999",service.options(processin,"sourceLineId",null,parent.id).getFirst().get("available"));
+        assertEquals("6",service.options(processin,"sourceLineId",null,parent.id,doc.id).getFirst().get("available"));
+        verify(supply).finishedUsedBatch(eq(java.util.Set.of(22L)),isNull(),eq(doc.id));
+        clearInvocations(supply);
+        when(fields.canView(processin.resource,"available")).thenReturn(false);
+        assertFalse(service.options(processin,"sourceLineId",null,parent.id).getFirst().containsKey("available"));
+        when(fields.canView(processin.resource,"available")).thenReturn(true);
+        when(references.label(process,"productionLineId",22L)).thenReturn(null);
+        assertTrue(service.options(processin,"sourceLineId",null,parent.id).isEmpty());
+        verifyNoInteractions(supply);
     }
 
     /** 退货与结算共用同一入库行 -> 可拆行但不能累计超量。 */

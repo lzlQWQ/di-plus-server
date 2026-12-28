@@ -51,6 +51,7 @@ public class CooperationService {
     private final CooperationReferences references;
     private final CooperationAllocation allocation;
     private final CooperationStock stock;
+    private final OutsideService outside;
     private final CooperationAudit audit;
     private final UserDao users;
     private final BizNoUtil numbers;
@@ -100,14 +101,18 @@ public class CooperationService {
         if (k.columns.contains(key) || "amount".equals(key) || "available".equals(key)) {
             if (!fields.canView(k.resource,"lines")) return false;
         }
+        // 多类领料单互不借权。这里决定候选列，回显、选单和保存还须按每张单的真实来源复核。
         if (k.posting && DIMENSIONS.contains(key)
-                && (!authorized(k,"sourceLineId") || !authorized(valueOf(k.source),key))) return false;
+                && (!authorized(k,"sourceLineId") || k.sources().stream().noneMatch(from -> authorized(from,key)))) return false;
+        // 核销按实耗与损耗计算总量。缺失损耗查看权时不得由合计反推。
+        if (k==consume && "totalQuantity".equals(key) && !authorized(k,"lossQuantity")) return false;
+        if (k.outside() && ("amount".equals(key) || "totalAmount".equals(key))) return false;
         return switch (key) {
             case "po" -> authorized(k,"styleId");
             case "spec" -> authorized(k,"materialId");
             case "sourceId","sourceLineId" -> allocation.visible(k,key);
             case "stockId" -> stock.visible(k);
-            case "styleId","materialId","warehouseId","factoryId","supplierId","employeeId","processId",
+            case "styleId","materialId","warehouseId","binId","factoryId","supplierId","employeeId","processId",
                     "productionId","productionLineId","contractId","color","size" -> references.visible(k,key);
             case "totalQuantity", "available" -> authorized(k,"quantity");
             case "amount" -> authorized(k,"quantity") && authorized(k,"price");
@@ -158,14 +163,36 @@ public class CooperationService {
     /** 来源、批次和档案选项分别复核范围，生产行按工序返回剩余可加工数量。 */
     public List<Map<String,Object>> options(CooperationKind k,String field,String keyword,Long parent,
                                             Long warehouseId,Long materialId,Long processId) {
+        return options(k,field,keyword,parent,warehouseId,materialId,processId,null);
+    }
+
+    /** 仅允许排除本人能修改的外协入库草稿，防止通过指定其他单号探测占用。 */
+    public List<Map<String,Object>> options(CooperationKind k,String field,String keyword,Long parent,
+                                            Long warehouseId,Long materialId,Long processId,Long editingId) {
         require(k,"query");
         require((k.headers.contains(field) || k.columns.contains(field)) && authorized(k,field));
         if (Set.of("sourceLineId","productionId","productionLineId").contains(field)) require(k,"transfer");
+        if (editingId!=null) {
+            // 当前草稿可能已切换加工来源，原始加工单和新选择的加工单都需有权访问。
+            require(k==processin && "sourceLineId".equals(field) && parent!=null);
+            require(k,"update");
+            require(authorized(k,"status") && authorized(k,"quantity") && fields.canEdit(k.resource,"lines"));
+            var existing=read(k,editingId,false,false);
+            warehouse(existing.warehouseId);
+            require(DRAFT.equals(existing.status));
+            // 批量核对原行权限，不得用草稿中已失权的生产行反推其实际占用。
+            var original=children(editingId);
+            allocation.preload(k,List.of(existing),original);
+            require(allocation.label(k,"sourceId",existing.sourceId)!=null);
+            for (var line:original) require(allocation.label(k,"sourceLineId",line.sourceLineId)!=null);
+            return allocation.options(k,field,keyword,parent,editingId);
+        }
         return switch (field) {
             case "sourceId","sourceLineId" -> allocation.options(k,field,keyword,parent);
             case "stockId" -> stock.options(k,keyword,warehouseId,materialId);
             default -> {
-                var options=references.options(k,field,keyword,parent);
+                // 行库位只能在本次入库的主仓下选择。
+                var options=references.options(k,field,keyword,"binId".equals(field) && warehouseId!=null ? warehouseId : parent);
                 if ("productionLineId".equals(field) && parent!=null && authorized(k,"available")) {
                     if (processId!=null) require(authorized(k,"processId"));
                     allocation.productionAvailability(parent,processId,options);
@@ -235,7 +262,8 @@ public class CooperationService {
         var headers=new ArrayList<>(k.headers);
         headers.addAll(READ_ONLY);
         var columns=new ArrayList<>(k.columns);
-        columns.add("amount");
+        // 本次退料和核销没有单价金额，批次是从原领料继承的只读列。
+        columns.add(k.outside() ? "stockId" : "amount");
         design.fill(k.resource,docs);
         var result=new ArrayList<CooperationVO>();
         for (var doc:docs) {
@@ -246,17 +274,31 @@ public class CooperationService {
             if (authorized(k,"updateByName") && doc.getUpdateBy()!=null) out.put("updateByName",names.get(doc.getUpdateBy()));
             if (showLines) {
                 var items=grouped.getOrDefault(doc.id,List.of());
+                // 明细逐单复核真实领料类别的字段权，避免一种领料有权就返回其他类别隐藏列。
+                var permitted=columns;
+                if (k.outside()) {
+                    permitted=new ArrayList<>(columns);
+                    for (var key:List.of("materialId","spec","stockId")) {
+                        if (!items.isEmpty() && authorized(k,key) && !allocation.dimension(k,doc.sourceId,key)) {
+                            if (strict) require(false);
+                            permitted.remove(key);
+                        }
+                    }
+                }
                 design.fillRows(k.resource,doc.id,"lines",items,CooperationLine::getId);
                 var data=new ArrayList<Map<String,Object>>();
                 for (var row:items) {
-                    var item=visible(k,row,columns,strict);
+                    var item=visible(k,row,permitted,strict);
                     if (row.productionLineId!=null && (!item.containsKey("productionLineId") || !out.containsKey("productionId"))
                             || row.sourceLineId!=null && (!item.containsKey("sourceLineId") || !out.containsKey("sourceId"))) {
                         if (strict) require(false);
-                        item.keySet().removeAll(List.of("styleId","styleName","materialId","materialName","po","color","size","spec"));
+                        item.keySet().removeAll(List.of("styleId","styleName","materialId","materialName","po","color","size","spec","stockId","stockName"));
                     }
                     if (row.styleId!=null && !item.containsKey("styleId")) item.keySet().removeAll(List.of("po","color","size"));
-                    if (row.materialId!=null && !item.containsKey("materialId")) item.remove("spec");
+                    if (row.materialId!=null && !item.containsKey("materialId")) {
+                        item.remove("spec");
+                        if (k.outside()) item.keySet().removeAll(List.of("stockId","stockName"));
+                    }
                     item.put("rowExtensions",row.rowExtensions==null ? Map.of() : row.rowExtensions);
                     data.add(item);
                 }
@@ -328,6 +370,18 @@ public class CooperationService {
         return project(k,List.of(read(k,id,false,true)),true,false).getFirst().fields();
     }
 
+    /** 动态字段单独更新 -> 锁草稿和原来源 -> 按原单据范围、仓库、批次和可用额度复核。 */
+    @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
+    public void verifyExtensionUpdate(CooperationKind k, Long id) {
+        // 仅本人关联的查看权不能用于批量修改。
+        require(k,"update");
+        require(authorized(k,"status"));
+        // 动态值修改不能绕过正常转单的多级来源校验。
+        var doc=read(k,id,true,false);
+        check(DRAFT.equals(doc.status),"只有草稿可以修改动态字段");
+        verify(k,doc,children(id),"update");
+    }
+
     /** 明细工作簿内部使用原行键，写入锁定草稿并复核转单、行组和仓库权限。 */
     @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
     public CooperationDocument workbook(CooperationKind k,Long id,boolean writing) {
@@ -342,6 +396,8 @@ public class CooperationService {
             if (k.posting || doc.productionId!=null) require(k,"transfer");
         }
         doc.lines=children(id);
+        // 工作簿路径与普通编辑共用真实来源、仓库和额度校验。
+        if (writing) verify(k,doc,doc.lines,"update");
         design.fillRows(k.resource,id,"lines",doc.lines,CooperationLine::getId);
         return doc;
     }
@@ -409,7 +465,17 @@ public class CooperationService {
             var row=item.getId()==null ? new CooperationLine() : existing.remove(item.getId());
             check(row!=null,"明细行重复或不属于当前单据");
             // 换款或换料必须同步处理旧款色、尺码、规格，隐藏的值不能静默带到新对象。
-            if (row.id!=null) checkReplacement(row,item.getValues());
+            if (row.id!=null) {
+                checkReplacement(row,item.getValues());
+                if (k.outside() && item.getValues().containsKey("sourceLineId")
+                        && !Objects.equals(row.sourceLineId,parse(Long.class,item.getValues().get("sourceLineId"),"sourceLineId"))) {
+                    // 换领料行等同删除原占用再登记，原损耗、实耗等非空字段须全部具备修改权。
+                    require(allocation.label(k,"sourceLineId",row.sourceLineId)!=null);
+                    var bean=new BeanWrapperImpl(row);
+                    require(k.columns.stream().filter(key -> bean.getPropertyValue(key)!=null)
+                            .allMatch(key -> authorized(k,key) && fields.canEdit(k.resource,key)));
+                }
+            }
             patch(k,row,item.getValues(),add);
             row.seq=result.size()+1;
             row.rowExtensions=item.getRowExtensions();
@@ -429,6 +495,11 @@ public class CooperationService {
         if (patch.containsKey("styleId") && !Objects.equals(old.styleId,parse(Long.class,patch.get("styleId"),"styleId"))) {
             check((old.color==null || patch.containsKey("color")) && (old.size==null || patch.containsKey("size")),
                     "更换款号时须同时更新原颜色和尺码，请核对字段权限");
+        }
+        // 换领料行会改变损耗归属，不得把无权操作的历史损耗静默转记到另一批次。
+        if (old.lossQuantity!=null && patch.containsKey("sourceLineId")
+                && !Objects.equals(old.sourceLineId,parse(Long.class,patch.get("sourceLineId"),"sourceLineId"))) {
+            check(patch.containsKey("lossQuantity"),"更换领料行时须同时核对损耗数量及字段权限");
         }
         if (patch.containsKey("materialId") && !Objects.equals(old.materialId,parse(Long.class,patch.get("materialId"),"materialId"))) {
             check(old.spec==null || patch.containsKey("spec"),"更换物料时须同时更新原规格，请核对字段权限");
@@ -457,12 +528,15 @@ public class CooperationService {
             check(raw ? line.materialId!=null && line.styleId==null && line.productionLineId==null
                         && line.po==null && line.color==null && line.size==null
                     : line.styleId!=null && line.materialId==null && line.spec==null,"请核对行类型和款号、物料归属");
-            check(line.quantity.signum()>0,"明细数量必须大于零");
+            // 实耗与损耗可单独登记。普通退料必须有实际退回数量。
+            check(line.quantity.signum()>=0 && (line.lossQuantity==null || k==consume && line.lossQuantity.signum()>=0)
+                    && line.occupiedQuantity().signum()>0,
+                    k==consume ? "实耗和损耗不能为负，合计必须大于零" : "明细数量必须大于零");
             check(k!=settle || line.price!=null,"请填写结算单价");
             line.amount=line.price==null ? null : line.quantity.multiply(line.price).setScale(8,RoundingMode.HALF_UP);
             if (line.amount!=null) check(line.amount.precision()<=26,"行金额超出范围");
             if (bom) continue;
-            quantity=quantity.add(line.quantity);
+            quantity=quantity.add(line.occupiedQuantity());
             if (line.amount==null) priced=false;
             else total=total.add(line.amount);
         }
@@ -550,7 +624,7 @@ public class CooperationService {
             var row=current.get(prior.id);
             check(row!=null && Objects.equals(prior.seq,row.seq) && Objects.equals(prior.lineType,row.lineType)
                     && Objects.equals(prior.sourceLineId,row.sourceLineId) && Objects.equals(prior.stockId,row.stockId)
-                    && Objects.equals(prior.styleId,row.styleId) && Objects.equals(prior.po,row.po)
+                    && Objects.equals(prior.binId,row.binId) && Objects.equals(prior.styleId,row.styleId) && Objects.equals(prior.po,row.po)
                     && Objects.equals(prior.color,row.color) && Objects.equals(prior.size,row.size)
                     && Objects.equals(prior.materialId,row.materialId) && Objects.equals(prior.spec,row.spec),
                     "已有库存流水，不能删除、重排行或更换原批次资料，请保留原单并另开新单");
@@ -623,7 +697,9 @@ public class CooperationService {
         String previous=doc.status;
         String target=next(k,previous,action);
         if (k==settle && Set.of("post","approve","reverse").contains(action)) require(authorized(k,"totalAmount"));
-        verify(k,doc,children(doc.id),action);
+        // 同一组受锁保护的行同时用于原仓过账与在外流水。
+        var rows=children(doc.id);
+        verify(k,doc,rows,action);
         if ("delete".equals(action)) {
             // 已冲销的单据仍是历史流水来源，允许作废释放占用，但禁止删除原单。
             if (k.posting && k!=settle) check(documents.inventoryHistory(doc.id).isEmpty(),"已有库存流水，请保留单据并作废");
@@ -636,6 +712,10 @@ public class CooperationService {
         } else {
             doc.status=target;
             persist(k,doc,previous);
+            if (k.outside() && ("post".equals(action) || "reverse".equals(action))) {
+                // 单头乐观锁更新完成后以新版本追加不可变流水，失败随本次库存变化一起回滚。
+                outside.record(k,doc,rows,action);
+            }
         }
         audit.record(doc,action,previous);
         log.info("{} - {}, id: {}",k.title,action,doc.id);

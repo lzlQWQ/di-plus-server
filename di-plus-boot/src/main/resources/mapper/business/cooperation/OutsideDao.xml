@@ -1,0 +1,98 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.cooperation.dao.OutsideDao">
+    <!-- 只接收服务端 LambdaWrapper，所有条件值由 MyBatis 绑定。单独派生表避免权限列与明细重名。 -->
+    <select id="picks" resultType="com.diluxue.diplus.boot.module.business.cooperation.dao.OutsideDao$Pick">
+        SELECT l.id, l.document_id, l.source_line_id, l.stock_id, l.material_id, l.spec, l.create_time,
+               d.kind, d.number, d.source_id, d.warehouse_id, d.biz_date AS `date`
+          FROM cooperation_line l
+          JOIN (SELECT id, kind, number, source_id, warehouse_id, biz_date
+                  FROM cooperation_document WHERE deleted = 0
+                  <choose>
+                      <when test="ew != null and ew.nonEmptyOfNormal">AND (${ew.sqlSegment})</when>
+                      <otherwise>AND 1 = 0</otherwise>
+                  </choose>
+               ) d ON l.document_id = d.id
+          JOIN cooperation_line origin ON origin.id = l.source_line_id AND origin.document_id = d.source_id
+               AND origin.material_id = l.material_id AND origin.deleted = 0
+         WHERE l.deleted = 0
+           AND EXISTS (SELECT 1 FROM supply_event e WHERE e.record_id = l.id AND e.lot_id = l.stock_id
+                       AND e.action_name IN ('coop-post','coop-reverse'))
+        <if test="lineId != null">AND l.id = #{lineId}</if>
+        <if test="cursor != null">
+            AND (l.create_time &lt; #{cursor.createTime}
+                 OR (l.create_time = #{cursor.createTime} AND l.id &lt; #{cursor.id}))
+        </if>
+         ORDER BY l.create_time DESC, l.id DESC
+         LIMIT #{limit}
+    </select>
+
+    <!-- 范围由服务层先收敛到真实领料行。不可见的下游占用也要扣减，不能因部门隔离虚增可退量。 -->
+    <select id="totals" resultType="com.diluxue.diplus.boot.module.business.cooperation.dao.OutsideDao$Totals">
+        WITH picks AS (
+            SELECT l.id, l.document_id, l.create_time, -SUM(e.delta) AS issued
+              FROM cooperation_line l
+              JOIN supply_event e ON e.record_id = l.id AND e.lot_id = l.stock_id
+                   AND e.action_name IN ('coop-post', 'coop-reverse')
+             WHERE l.deleted = 0
+            <choose>
+                <when test="ids != null and !ids.isEmpty()">
+                    AND l.id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+                </when>
+                <otherwise>AND 1 = 0</otherwise>
+            </choose>
+             GROUP BY l.id, l.document_id, l.create_time
+        ), outside_totals AS (
+            SELECT e.pick_line_id, d.kind,
+                   IF(e.action = 'reverse', -1, 1) * CAST(e.quantity AS DECIMAL(36,10)) AS qty,
+                   IF(e.action = 'reverse', -1, 1) * CAST(e.loss_quantity AS DECIMAL(36,10)) AS loss
+              FROM picks p
+              JOIN cooperation_outside_event e ON e.pick_line_id = p.id
+              JOIN cooperation_document d ON d.id = e.document_id AND d.source_id = p.document_id
+                   AND d.kind IN ('consume', 'refund') AND d.deleted = 0
+        ), actual AS (
+            SELECT pick_line_id,
+                   SUM(IF(kind = 'refund', qty, 0)) AS refunded,
+                   SUM(IF(kind = 'consume', qty, 0)) AS used_qty,
+                   SUM(loss) AS loss_qty
+              FROM outside_totals GROUP BY pick_line_id
+        ), pending AS (
+            SELECT p.id, SUM(l.quantity + COALESCE(l.loss_quantity, 0)) AS held
+              FROM picks p
+              JOIN cooperation_line l ON l.source_line_id = p.id AND l.deleted = 0
+              JOIN cooperation_document d ON d.id = l.document_id AND d.source_id = p.document_id
+                   AND d.kind IN ('consume', 'refund') AND d.deleted = 0 AND d.status IN ('DRAFT', 'APPROVED')
+             GROUP BY p.id
+        )
+        SELECT p.id, p.issued AS quantity, COALESCE(a.refunded, 0) AS returned,
+               COALESCE(a.used_qty, 0) AS consumed, COALESCE(a.loss_qty, 0) AS loss_quantity, COALESCE(h.held, 0) AS `reserved`
+          FROM picks p
+          LEFT JOIN actual a ON p.id = a.pick_line_id
+          LEFT JOIN pending h ON p.id = h.id
+         ORDER BY p.create_time DESC, p.id DESC
+    </select>
+
+    <!-- 原仓是负向领出，在外是正向增加。退料的原仓入库流水不得再计作在外领料。 -->
+    <select id="history" resultType="com.diluxue.diplus.boot.module.business.cooperation.dao.OutsideDao$Movement">
+        WITH movement AS (
+            SELECT e.id, d.id AS document_id, d.kind, IF(e.action_name = 'coop-post','post','reverse') AS action,
+                   e.event_time, -e.delta AS delta, NULL AS loss_quantity
+              FROM cooperation_line l
+              JOIN cooperation_document d ON d.id = l.document_id AND d.deleted = 0
+              JOIN supply_event e ON e.record_id = l.id AND e.lot_id = l.stock_id
+                   AND e.action_name IN ('coop-post', 'coop-reverse')
+             WHERE l.id = #{lineId} AND l.deleted = 0
+            UNION ALL
+            SELECT e.id, e.document_id, d.kind, IF(e.action = 'post','post','reverse'), e.create_time,
+                   IF(e.action = 'reverse', 1, -1) * CAST(e.quantity + e.loss_quantity AS DECIMAL(36,10)),
+                   IF(d.kind = 'consume', e.loss_quantity, NULL)
+              FROM cooperation_outside_event e
+              JOIN cooperation_document d ON d.id = e.document_id AND d.deleted = 0 AND d.kind IN ('consume','refund')
+              JOIN cooperation_line l ON l.id = e.pick_line_id AND l.document_id = d.source_id AND l.deleted = 0
+             WHERE e.pick_line_id = #{lineId}
+        )
+        SELECT id, document_id, kind, action, event_time, delta, loss_quantity,
+               SUM(delta) OVER (ORDER BY event_time, id ROWS UNBOUNDED PRECEDING) AS running_balance
+          FROM movement ORDER BY event_time DESC, id DESC
+    </select>
+</mapper>

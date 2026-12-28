@@ -63,7 +63,13 @@ public class CooperationLine extends BaseEntity implements DetailColumn {
     /** 领料库存批次。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public Long stockId;
-    /** 本行数量。 */
+    /** 入库时选择的直属库位，未分配或历史记录可空。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public Long binId;
+    /** 核销时与实耗分开登记，按原领料库存单位计量。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public BigDecimal lossQuantity;
+    /** 本行数量，核销单表示实耗。 */
     public BigDecimal quantity;
     /** 本行单价。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
@@ -71,6 +77,11 @@ public class CooperationLine extends BaseEntity implements DetailColumn {
     /** 本行金额。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public BigDecimal amount;
+    /** 按原料单位计算占用 -> 实耗加损耗，其余单据无损耗直接取原数量。 */
+    public BigDecimal occupiedQuantity() {
+        return lossQuantity == null ? quantity : quantity.add(lossQuantity);
+    }
+
     /** 明细备注。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public String lineRemark;

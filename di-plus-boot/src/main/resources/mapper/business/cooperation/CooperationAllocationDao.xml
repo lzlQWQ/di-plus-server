@@ -6,20 +6,21 @@
             resultType="com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationLine">
         SELECT movement.source_line_id AS id, SUM(movement.qty) AS quantity
         FROM (
-            SELECT l.source_line_id, l.quantity AS qty
+            SELECT l.source_line_id, l.quantity + COALESCE(l.loss_quantity, 0) AS qty
             FROM cooperation_document h
             JOIN cooperation_line l ON l.document_id=h.id AND l.deleted=0
             WHERE h.deleted=0 AND h.source_id=#{source} AND h.status IN ('DRAFT','APPROVED','POSTED')
             <if test="exclude != null">AND h.id != #{exclude}</if>
             UNION ALL
-            <!-- 仅向入库的上游释放，不增加同一入库行的可退/可结数量。冲销模拟排除本退货单。 -->
+            <!-- 已过账退货、退料仅释放原加工或采购额度。核销永不释放，冲销模拟排除本退单。 -->
             SELECT l.source_line_id, -r.quantity AS qty
             FROM cooperation_document h
             JOIN cooperation_line l ON l.document_id=h.id AND l.deleted=0
             JOIN cooperation_document t ON t.source_id=h.id AND t.deleted=0 AND t.status='POSTED'
             JOIN cooperation_line r ON r.document_id=t.id AND r.source_line_id=l.id AND r.deleted=0
             WHERE h.deleted=0 AND h.source_id=#{source} AND h.status='POSTED'
-              AND ((h.kind='buyin' AND t.kind='buyreturn') OR (h.kind='processin' AND t.kind='processreturn'))
+              AND ((h.kind='buyin' AND t.kind='buyreturn') OR (h.kind='processin' AND t.kind='processreturn')
+                   OR (h.kind IN ('fabricpick','accessorypick','fabricissue','accessoryissue') AND t.kind='refund'))
             <if test="exclude != null">AND h.id != #{exclude} AND t.id != #{exclude}</if>
         ) movement
         GROUP BY movement.source_line_id

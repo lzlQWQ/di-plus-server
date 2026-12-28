@@ -105,7 +105,7 @@ public class CooperationExcelService {
         keys.addAll(List.of("totalQuantity", "totalAmount", "createByName", "createTime", "updateByName", "updateTime"));
         if (showLines) {
             keys.addAll(kind.columns);
-            keys.add("amount");
+            keys.add(kind.outside() ? "stockId" : "amount");
         }
         keys.stream().filter(key -> service.authorized(kind, key)).forEach(key -> titles.put(key, TITLES.get(key)));
         // 只有授权的单头和行字段可输出，标题含代码以区分重名项。
@@ -156,7 +156,7 @@ public class CooperationExcelService {
                 case "BOM" -> "用料";
                 default -> text;
             };
-            case "extraFee", "quantity", "price", "amount", "totalQuantity", "totalAmount", "available" ->
+            case "extraFee", "quantity", "lossQuantity", "price", "amount", "totalQuantity", "totalAmount", "available" ->
                     text.isBlank() ? "" : new BigDecimal(text).stripTrailingZeros().toPlainString();
             case "createTime", "updateTime" -> text.replace('T', ' ');
             default -> text;

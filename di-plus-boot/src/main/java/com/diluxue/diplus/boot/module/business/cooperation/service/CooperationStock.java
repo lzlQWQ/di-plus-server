@@ -55,7 +55,7 @@ public class CooperationStock {
     /** 检查本单主从字段 -> 按仓库和物料筛选库存 -> 只返回有权读取的标签和可用量。 */
     public List<Map<String,Object>> options(CooperationKind k, String keyword, Long warehouseId, Long materialId) {
         // 非领料入口和被隐藏的关联字段都不能反查库存批次。
-        if (!visible(k) || warehouseId == null || materialId == null) return List.of();
+        if (!k.pick() || !visible(k) || warehouseId == null || materialId == null) return List.of();
         // 可用量须同时具备库存和外协单据的查看授权。
         boolean quantities = fields.canView(k.resource,"quantity") && fields.canView(k.resource,"available")
                 && fields.canView(SupplyKind.Inbound.resource,"available");
@@ -78,13 +78,15 @@ public class CooperationStock {
         if (id == null || !visible(k)) return null;
         // 候选和回显复用同一来源检查，回显无需操作仓库权限。
         var lot = dao.selectById(id);
+        // 退料、核销只回显批号，不附加其他受限字段。
+        if (k.outside()) return supply.canUseLot(lot,null,false) ? lot.batch : null;
         return supply.canUseLot(lot,archive(k),false) ? title(k,lot) : null;
     }
 
     /** 限定四种领料入口 -> 逐项检查批次关联涉及的主从列。 */
     boolean visible(CooperationKind k) {
         // 仓库和物料均影响选项，缺少授权时不能由标签逆推。
-        return k.pick() && supply.canReadLots() && fields.canView(k.resource,"lines") && fields.canView(k.resource,"stockId")
+        return (k.pick() || k.outside()) && supply.canReadLots() && fields.canView(k.resource,"lines") && fields.canView(k.resource,"stockId")
                 && fields.canView(k.resource,"warehouseId") && fields.canView(k.resource,"materialId");
     }
 
@@ -121,7 +123,7 @@ public class CooperationStock {
         boolean reverse = "reverse".equals(action);
         // 其他操作只核验预占，不产生实存流水。
         boolean movement = reverse || "post".equals(action);
-        if (k.pick()) {
+        if (k.pick() || k.outside()) {
             // 同批合并后再校验，避免多条明细各自校验通过导致超额。
             picks(k,doc,lines,action);
             return;
@@ -171,10 +173,10 @@ public class CooperationStock {
             check(dao.lock(entry.getKey()) != null,"批次不可用");
             // 锁后按当前记录重查，不能接受已冲销或跨仓、跨档案的批次。
             var lot = dao.selectById(entry.getKey());
-            check(supply.canUseLot(lot,archive(k),true) && Objects.equals(lot.warehouseId,doc.warehouseId),
+            check(supply.canUseLot(lot,k.outside() ? null : archive(k),true) && Objects.equals(lot.warehouseId,doc.warehouseId),
                     "请重新选择有权操作的本仓批次");
             // 领料未提供换算参数，禁止按其他计量单位直接扣数。
-            if (!reverse) check(lot.unit != null && lot.unit.equals(dao.cooperationUnit(lot.materialId)),
+            if (!reverse && k.pick()) check(lot.unit != null && lot.unit.equals(dao.cooperationUnit(lot.materialId)),
                     "本批次与当前物料的采购单位不一致，请核对计量单位");
             // 逐行确认实际物料与选定批次相符，并防止同一批次多行重复占量。
             BigDecimal required = BigDecimal.ZERO;
@@ -186,12 +188,16 @@ public class CooperationStock {
                 required = required.add(line.quantity);
             }
             // 过账前整单仍占预留，自身旧行从计算中排除，其他全部保留。
-            if (!reverse) check(supply.cooperationAvailable(lot,doc.id).compareTo(required) >= 0,
+            // 退料冲销等同出库，须复核已扣除其他业务预占的剩余量。
+            if (k.pick() && !reverse || k == CooperationKind.refund && reverse) check(supply.cooperationAvailable(lot,doc.id).compareTo(required) >= 0,
                     "批次可用量不足，已扣除其他领料、退货、预留及草稿");
         }
-        if (reverse || "post".equals(action)) {
+        // 实耗和损耗只记在外流水，不能再次扣减实存。
+        if (k != CooperationKind.consume && (reverse || "post".equals(action))) {
+            // 原领料正向为扣减，退料正向为增加，冲销方向相反。
+            boolean increase = (k == CooperationKind.refund) != reverse;
             // 全部批次核验通过后再计入不可变流水。
-            for (var line : lines) record(doc,line,line.stockId,action,reverse ? line.quantity : line.quantity.negate());
+            for (var line : lines) record(doc,line,line.stockId,action,increase ? line.quantity : line.quantity.negate());
         }
     }
 
@@ -213,6 +219,7 @@ public class CooperationStock {
         lot.departmentId = doc.departmentId;
         lot.bizDate = doc.date;
         lot.warehouseId = doc.warehouseId;
+        lot.binId = line.binId;
         lot.materialId = line.materialId;
         lot.spec = line.spec;
         lot.quantity = line.quantity;
@@ -231,7 +238,7 @@ public class CooperationStock {
         // 只接受本行在原仓创建的有效库存批次。
         var lot = dao.lockProcessedLot(line.id);
         check(lot != null && Objects.equals(lot.warehouseId,doc.warehouseId)
-                && Objects.equals(lot.materialId,line.materialId),"本仓未找到可冲销的加工批次");
+                && Objects.equals(lot.binId,line.binId) && Objects.equals(lot.materialId,line.materialId),"本仓未找到可冲销的加工批次");
         // 即使实存尚未变动，草稿和已审领料仍占用库存。
         check(!dao.cooperationUsed(lot.id) && !dao.usedRecord(lot.id) && !dao.stockUsed(lot.id)
                 && dao.balance(lot.id).compareTo(line.quantity) == 0,"加工批次已被占用或发生领用，不能冲销");

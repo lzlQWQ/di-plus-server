@@ -28,6 +28,7 @@ class CooperationServiceTest {
         prior.lineType="OUTPUT";
         prior.sourceLineId=30L;
         prior.styleId=40L;
+        prior.binId=88L;
         prior.po="门店";
         prior.color="白";
         prior.size="M";
@@ -49,7 +50,7 @@ class CooperationServiceTest {
         doc.sourceId=old.sourceId;
         assertThrows(BusinessException.class,()->CooperationService.protectHistory(old,doc,history,List.of(added)));
         // 逐列变动和清空均要拦截，不能靠新行替换原有已记账行。
-        for (var field:List.of("seq","lineType","sourceLineId","styleId","po","color","size")) {
+        for (var field:List.of("seq","lineType","sourceLineId","styleId","binId","po","color","size")) {
             org.springframework.beans.BeanUtils.copyProperties(prior,row);
             new org.springframework.beans.BeanWrapperImpl(row).setPropertyValue(field,null);
             assertThrows(BusinessException.class,()->CooperationService.protectHistory(old,doc,history,rows),field);
@@ -88,6 +89,12 @@ class CooperationServiceTest {
         row.materialId=3L;
         row.spec="30cm";
         assertThrows(BusinessException.class,()->CooperationService.checkReplacement(row,Map.of("materialId","4")));
+        // 允许改同一来源的实耗，禁止把旧损耗静默转到不同领料行。
+        row.sourceLineId=5L;
+        row.lossQuantity=BigDecimal.ONE;
+        CooperationService.checkReplacement(row,Map.of("sourceLineId","5","quantity","2"));
+        assertThrows(BusinessException.class,()->CooperationService.checkReplacement(row,Map.of("sourceLineId","6")));
+        CooperationService.checkReplacement(row,Map.of("sourceLineId","6","lossQuantity",""));
     }
 
     @Test
@@ -118,6 +125,30 @@ class CooperationServiceTest {
         assertThrows(BusinessException.class,()->CooperationService.calculate(process,head,List.of(bom)));
         head.dueDate=head.date.minusDays(1);
         assertThrows(BusinessException.class,()->CooperationService.calculate(process,head,rows));
+    }
+
+    /** 核销允许纯损耗 -> 零合计、负数和向普通退料提交损耗均拒绝。 */
+    @Test
+    void lossOnlyDoesNotBecomeQuantityOrPrice() {
+        var head = new CooperationDocument();
+        head.sourceId=1L;
+        head.date=LocalDate.of(2026,12,28);
+        head.warehouseId=3L;
+        var row = new CooperationLine();
+        row.materialId=4L;
+        row.sourceLineId=5L;
+        row.quantity=BigDecimal.ZERO;
+        row.lineType="OUTPUT";
+        row.lossQuantity=new BigDecimal("0.00000011");
+        CooperationService.calculate(consume,head,List.of(row));
+        assertEquals(row.lossQuantity,head.totalQuantity);
+        assertNull(head.totalAmount);
+        assertThrows(BusinessException.class,()->CooperationService.calculate(refund,head,List.of(row)));
+        row.lossQuantity=BigDecimal.ZERO;
+        assertThrows(BusinessException.class,()->CooperationService.calculate(consume,head,List.of(row)));
+        row.quantity=BigDecimal.TEN;
+        row.lossQuantity=BigDecimal.ONE.negate();
+        assertThrows(BusinessException.class,()->CooperationService.calculate(consume,head,List.of(row)));
     }
 
     @Test

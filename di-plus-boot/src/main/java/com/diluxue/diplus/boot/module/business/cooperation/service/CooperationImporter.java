@@ -126,7 +126,10 @@ public class CooperationImporter extends AbstractExcelImporter<CooperationImport
                 "每行一条明细。同一分组号合成一张草稿，每行重复填写相同单头。分组号留空则逐行建单。",
                 "日期按 yyyy-MM-dd 填写。关联填可见完整标签或档案编码，跟单员只填唯一姓名，不填系统主键。",
                 "来源明细示例：来源单号 · 第1行。库存批次按选择器中的完整文字填写。",
-                "明细数量必须大于零，单价和其他费用不能为负数。单号由系统分配，整批只新增。"));
+                kind == CooperationKind.consume ? "数量列填写实耗，可为零。损耗数量可空，实耗与损耗合计必须大于零。"
+                        : "明细数量必须大于零，单价和其他费用不能为负数。单号由系统分配，整批只新增。"));
+        if (kind.outside()) tips.add("仅引用已过账的领料明细，仓库填原领料仓库。批次自动继承，无需填写。");
+        if (kind.columns.contains("binId")) tips.add("入库库位可空，填写时须为本仓启用的库位编码或完整标签。");
         if (!dynamic.isEmpty()) {
             // 沿用整档明细转义和动态工作簿字典、人员输入格式。
             tips.add("动态字段一格多行，每行填 字段名|值。多选用 \\n 分隔，竖线写 \\|，反斜杠写 \\\\。人员填姓名。");
@@ -226,6 +229,11 @@ public class CooperationImporter extends AbstractExcelImporter<CooperationImport
         }
         // 两类加工单允许用料，成品、物料各自使用对应档案。
         var values = item.getValues();
+        // 核销允许纯损耗行，实耗和损耗同时为零时定位原工作表行。
+        if (kind == CooperationKind.consume && "0".equals(values.get("quantity"))
+                && "0".equals(values.getOrDefault("lossQuantity", "0"))) {
+            errors.add(number, "quantity", "实耗和损耗合计必须大于零");
+        }
         if (kind.bom()) {
             boolean rawLine = "BOM".equals(values.get("lineType")) || kind == CooperationKind.material;
             String reference = rawLine ? "materialId" : "styleId";
@@ -253,10 +261,10 @@ public class CooperationImporter extends AbstractExcelImporter<CooperationImport
             throw new IllegalArgumentException();
         }
         if ("date".equals(key) || "dueDate".equals(key)) return CooperationService.parse(LocalDate.class, text, key).toString();
-        if (Set.of("quantity", "price", "extraFee").contains(key)) {
+        if (Set.of("quantity", "lossQuantity", "price", "extraFee").contains(key)) {
             // 只接受十进制文本，避免指数展开、舍入或浮点丢失精度。
             BigDecimal decimal = (BigDecimal) CooperationService.parse(BigDecimal.class, text, key);
-            if ("quantity".equals(key) && decimal.signum() == 0) throw new IllegalArgumentException();
+            if (kind != CooperationKind.consume && "quantity".equals(key) && decimal.signum() == 0) throw new IllegalArgumentException();
             return decimal.stripTrailingZeros().toPlainString();
         }
         return CooperationService.parse(String.class, text, key).toString();
@@ -270,12 +278,12 @@ public class CooperationImporter extends AbstractExcelImporter<CooperationImport
             case "productionLineId" -> Long.valueOf(header.get("productionId"));
             default -> null;
         };
-        Long warehouse = key.equals("stockId") ? Long.valueOf(header.get("warehouseId")) : null;
+        Long warehouse = key.equals("stockId") || key.equals("binId") ? Long.valueOf(header.get("warehouseId")) : null;
         Long material = key.equals("stockId") ? Long.valueOf(line.get("materialId")) : null;
         Long process = key.equals("productionLineId") && header.containsKey("processId")
                 ? Long.valueOf(header.get("processId")) : null;
         // 编码查询只取标签首段；有相同编码时仍以完整文字区分。
-        boolean coded = Set.of("styleId", "materialId", "warehouseId", "supplierId", "factoryId").contains(key);
+        boolean coded = Set.of("styleId", "materialId", "warehouseId", "binId", "supplierId", "factoryId").contains(key);
         String keyword = coded || key.equals("stockId") ? StringUtils.substringBefore(raw, " · ") : raw;
         var context = Arrays.<Object>asList(key, keyword, parent, warehouse, material, process);
         var options = references.computeIfAbsent(context,

@@ -18,7 +18,7 @@ public enum CooperationKind {
             "date supplierId dueDate lineType quantity styleId"),
     /** 外购入库单。 */
     buyin("外购入库单", "buy", "date sourceId warehouseId remark",
-            "lineType sourceLineId styleId po color size quantity price lineRemark",
+            "lineType sourceLineId styleId po color size binId quantity price lineRemark",
             "date sourceId warehouseId lineType sourceLineId quantity styleId"),
     /** 外购退货单。 */
     buyreturn("外购退货单", "buyin", "date sourceId warehouseId remark",
@@ -38,7 +38,7 @@ public enum CooperationKind {
             "date sourceId warehouseId lineType sourceLineId quantity materialId stockId"),
     /** 外协入库单。 */
     processin("外协入库单", "process", "date sourceId warehouseId remark",
-            "lineType sourceLineId styleId po color size quantity price lineRemark",
+            "lineType sourceLineId styleId po color size binId quantity price lineRemark",
             "date sourceId warehouseId lineType sourceLineId quantity styleId"),
     /** 外协退货单。 */
     processreturn("外协退货单", "processin", "date sourceId warehouseId remark",
@@ -62,11 +62,19 @@ public enum CooperationKind {
             "date sourceId warehouseId lineType sourceLineId quantity materialId stockId"),
     /** 加工面料入库单。 */
     fabricin("加工面料入库单", "material", "date sourceId warehouseId remark",
-            "lineType sourceLineId materialId spec quantity price lineRemark",
+            "lineType sourceLineId materialId spec binId quantity price lineRemark",
             "date sourceId warehouseId lineType sourceLineId quantity materialId"),
     /** 加工辅料入库单。 */
     accessoryin("加工辅料入库单", "material", "date sourceId warehouseId remark",
-            "lineType sourceLineId materialId spec quantity price lineRemark",
+            "lineType sourceLineId materialId spec binId quantity price lineRemark",
+            "date sourceId warehouseId lineType sourceLineId quantity materialId"),
+    /** 退料退回对应领料行的原批次。 */
+    refund("外协退料单", "fabricpick accessorypick fabricissue accessoryissue", "date sourceId warehouseId remark",
+            "lineType sourceLineId materialId spec quantity lineRemark",
+            "date sourceId warehouseId lineType sourceLineId quantity materialId"),
+    /** 实耗和损耗共同扣减在外量，不重复扣减仓内实存。 */
+    consume("外协用料核销单", "fabricpick accessorypick fabricissue accessoryissue", "date sourceId warehouseId remark",
+            "lineType sourceLineId materialId spec quantity lossQuantity lineRemark",
             "date sourceId warehouseId lineType sourceLineId quantity materialId");
 
     /** 界面和审计显示的单据名称。 */
@@ -110,6 +118,17 @@ public enum CooperationKind {
         this.headers = List.of(headers.split(" "));
         this.columns = List.of(columns.split(" "));
         this.required = List.of(required.split(" "));
+    }
+
+    /** 解析本枚举的直接上游白名单 -> 独立开单无上游，退料和核销按实际领料单分别鉴权。 */
+    public List<CooperationKind> sources() {
+        // 枚举实例全部初始化后才解析名称，禁止绑定客户端提交的来源类型。
+        return source.isEmpty() ? List.of() : List.of(source.split(" ")).stream().map(CooperationKind::valueOf).toList();
+    }
+
+    /** 校验所属业务 -> 在外消耗和退回均继承原领料仓与批次。 */
+    public boolean outside() {
+        return this == refund || this == consume;
     }
 
     /** 领料判定。执行流程：比对四类领料单 -> 命中时要求核对库存批次，其余返回否。 */

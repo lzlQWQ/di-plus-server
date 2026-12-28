@@ -47,8 +47,8 @@ public class CooperationController {
     public ResponseDTO<List<Map<String,Object>>> queryOptions(@PathVariable CooperationKind kind, @PathVariable String field,
             @RequestParam(required=false) @Size(max=100) String keyword, @RequestParam(required=false) @Positive Long parent,
             @RequestParam(required=false) @Positive Long warehouseId, @RequestParam(required=false) @Positive Long materialId,
-            @RequestParam(required=false) @Positive Long processId) {
-        return ResponseDTO.ok(service.options(kind,field,keyword,parent,warehouseId,materialId,processId));
+            @RequestParam(required=false) @Positive Long processId, @RequestParam(required=false) @Positive Long editingId) {
+        return ResponseDTO.ok(service.options(kind,field,keyword,parent,warehouseId,materialId,processId,editingId));
     }
 
     /** 记录查看与详情复用同一数据范围。 */
