@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.progress.dao.PurchaseProgressDao">
+    <!-- 仅查询追加式事件表，无逻辑删除和 JSON 列。采购行主键先经业务来源权限校验。 -->
+    <select id="latest" resultType="com.diluxue.diplus.boot.module.business.progress.domain.entity.PurchaseProgressEvent">
+        SELECT e.id, e.order_id, e.purchase_id, e.revision, e.reviewed, e.reviewer_id, e.review_time,
+               e.remark1, e.remark2, e.remark3, e.remark4, e.remark5
+        FROM purchase_progress_event e
+        JOIN (
+            SELECT purchase_id, MAX(revision) AS revision
+            FROM purchase_progress_event
+            WHERE purchase_id IN
+            <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+            GROUP BY purchase_id
+        ) current_event ON current_event.purchase_id=e.purchase_id AND current_event.revision=e.revision
+    </select>
+</mapper>
