@@ -106,8 +106,9 @@ public class SupplyController {
 
     @GetMapping("/options/{field}")
     public ResponseDTO<List<SupplyService.Option>> queryOptions(@PathVariable SupplyKind kind,@PathVariable String field,
-            @RequestParam(required=false) Long parent,@RequestParam(required=false) String keyword) {
-        return ResponseDTO.ok(service.options(kind,field,parent,keyword));
+            @RequestParam(required=false) Long parent,@RequestParam(required=false) String keyword,
+            @RequestParam(required=false) Long bomId) {
+        return ResponseDTO.ok(service.options(kind,field,parent,keyword,bomId));
     }
 
     @PostMapping

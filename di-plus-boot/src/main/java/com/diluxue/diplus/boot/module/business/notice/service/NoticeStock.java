@@ -263,8 +263,10 @@ class NoticeStock {
             var line = lines.get(row.lineId);
             if ("plan".equals(doc.sourceType)) {
                 row.targetKind=SupplyKind.Issue.name();
-                var patch = Map.of("bizDate",doc.date.toString(),"sourceId",row.lotId.toString(),
-                        "quantity",row.quantity.stripTrailingZeros().toPlainString(),"demand",NoticeService.demandKey(doc,line));
+                var patch = new LinkedHashMap<>(Map.of("bizDate",doc.date.toString(),"sourceId",row.lotId.toString(),
+                        "quantity",row.quantity.stripTrailingZeros().toPlainString(),"demand",NoticeService.demandKey(doc,line)));
+                // 通知已交出占量，逐批次创建的领料在当前事务内接管同一制单行。
+                if (doc.mpsId != null) patch.put("mpsId", doc.mpsId.toString());
                 row.targetId = Long.valueOf(supply.execute(SupplyKind.Issue,"add",new SupplyService.Command(null,null,patch,null)));
             } else {
                 var kind = CooperationKind.valueOf(k.name()+("process".equals(doc.sourceType)?"pick":"issue"));

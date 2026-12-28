@@ -18,12 +18,8 @@
                <if test="mps != null">AND d.mps_id=#{mps}</if>
             UNION ALL
             SELECT s.bom_id, s.style_line_id, s.quantity FROM supply_record s
-            <if test="mps != null">
-              JOIN notice_allocation a ON a.target_id=s.id AND a.target_kind='Issue'
-              JOIN notice_document d ON d.id=a.document_id AND d.mps_id=#{mps} AND d.deleted=0
-                AND d.source_type='plan' AND d.source_id=#{order} AND d.status='TRANSFERRED'
-            </if>
              WHERE s.order_id=#{order} AND s.kind='Issue' AND s.deleted=0
+               <if test="mps != null">AND s.mps_id=#{mps}</if>
                AND s.status IN ('DRAFT','APPROVED','POSTED')
         ) claim
         GROUP BY claim.bom_id, claim.style_line_id

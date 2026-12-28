@@ -9,6 +9,10 @@ import java.util.Map;
 import java.util.Set;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
 import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
+import com.diluxue.diplus.boot.module.business.mps.service.MpsService;
+import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsOrder;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.UserPermission;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
@@ -25,6 +29,190 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class SupplyServiceTest {
+    /** 旧退料未关联制单，换到另一领料时仍须可改数量并可见原来源。 */
+    @Test
+    void historicalRefundRequiresQuantityAndPreviousSourceWhenReassigned() {
+        var fields = mock(FieldAccess.class);
+        var service = new SupplyService(null,null,fields,null,null,null,null,null,null,null,null,null,null,null,null);
+        var original = claim(3, "Refund", "DRAFT", 4);
+        var draft = claim(3, "Refund", "DRAFT", 4);
+        original.sourceId = draft.sourceId = 11L;
+        service.requireMaterialChange(SupplyKind.Refund, original, draft);
+        verifyNoInteractions(fields);
+        draft.sourceId = 12L;
+        doThrow(new IllegalStateException("无数量编辑权")).doNothing().when(fields).requireEdit("supplyRefund", "quantity");
+        assertThrows(IllegalStateException.class, () -> service.requireMaterialChange(SupplyKind.Refund, original, draft));
+        assertThrows(BusinessException.class, () -> service.requireMaterialChange(SupplyKind.Refund, original, draft));
+        verify(fields).canView("supplyRefund", "sourceId");
+    }
+
+    /** 同一生产行曾拆单，只有同配码行计入制单限额，历史排产仍计入订单限额。 */
+    @Test
+    void productionAndMpsCapsAreCheckedWithoutDoubleCounting() {
+        // 历史排产 2 件、第一份制单 3 件、第二份制单 4 件。
+        var previous = claim(1, "Schedule", "APPROVED", 2);
+        var issued = claim(2, "Schedule", "DRAFT", 3);
+        issued.mpsLineId = 41L;
+        var other = claim(3, "Schedule", "APPROVED", 4);
+        other.mpsLineId = 42L;
+        var rows = List.of(previous, issued, other);
+        // 本次排 1 件，生产总量 10 件、第一份制单 4 件，两个额度均刚好用尽。
+        var draft = claim(4, "Schedule", "DRAFT", 1);
+        draft.mpsLineId = 41L;
+        assertDoesNotThrow(() -> SupplyService.checkExecutionQuota(draft, rows, BigDecimal.TEN, BigDecimal.valueOf(4)));
+        assertThrows(BusinessException.class, () -> SupplyService.checkExecutionQuota(draft, rows, BigDecimal.TEN, BigDecimal.valueOf(3)));
+        assertThrows(BusinessException.class, () -> SupplyService.checkExecutionQuota(draft, rows, BigDecimal.valueOf(9), BigDecimal.TEN));
+        assertThrows(BusinessException.class, () -> SupplyService.checkExecutionQuota(draft, rows, BigDecimal.TEN, null));
+        draft.mpsLineId = null;
+        assertDoesNotThrow(() -> SupplyService.checkExecutionQuota(draft, rows, BigDecimal.TEN, null));
+    }
+
+    /** 报工与验收不可伪造制单，来源换为历史单时也不能沿用原制单。 */
+    @Test
+    void reportingInheritsOnlyTheSelectedAllocation() {
+        // 仅测试已授权来源继承逻辑，制单服务负责锁和范围校验。
+        var fields = mock(FieldAccess.class);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        var service = new SupplyService(null,null,fields,null,null,null,null,null,null,null,null,null,null,null,null);
+        var mps = mock(MpsService.class);
+        ReflectionTestUtils.setField(service, "mps", mps);
+        for (var kind : List.of(SupplyKind.Progress, SupplyKind.Accept)) {
+            // 继承字段不进入写入白名单。
+            assertFalse(kind.inputs.contains("mpsLineId"));
+            var parent = claim(2, kind.sources.getFirst(), "APPROVED", 2);
+            parent.purchaseId = null;
+            parent.productionId = 12L;
+            parent.mpsLineId = 56L;
+            var draft = claim(3, kind.name(), "DRAFT", 2);
+            ReflectionTestUtils.invokeMethod(service, "inherit", kind, draft, parent);
+            assertEquals(56L, draft.mpsLineId);
+            assertEquals(12L, draft.productionId);
+            // 原值或制单号任何一个因无权被裁剪都要拒绝外发。
+            for (String path : List.of("mpsLineId", "mpsLineIdLabel")) {
+                assertThrows(BusinessException.class, () -> SupplyService.verifySnapshot(draft, Map.of(), Set.of(path)));
+            }
+            parent.mpsLineId = null;
+            ReflectionTestUtils.invokeMethod(service, "inherit", kind, draft, parent);
+            assertNull(draft.mpsLineId);
+        }
+        verify(mps, times(2)).executionLine(56L, 12L, true);
+    }
+
+    /** 试算与冲销共享制单排他锁，历史无制单记录保持原有撤销路径。 */
+    @Test
+    void reportingAndAcceptanceReleaseLockTheSameMpsAsCostConfirmation() {
+        var user = mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(user);
+        try {
+            // 分别模拟报工和外发验收的已审上游，源单及制单权限完整。
+            for (var kind : List.of(SupplyKind.Progress, SupplyKind.Accept)) {
+                var dao = mock(SupplyDao.class);
+                var fields = mock(FieldAccess.class);
+                when(fields.canView(anyString(), anyString())).thenReturn(true);
+                var resolver = mock(DataScopeResolver.class);
+                when(resolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY))
+                        .thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 1L, List.of()));
+                var service = new SupplyService(dao,null,fields,null,mock(DataScopeOperations.class),resolver,
+                        null,null,null,null,null,null,null,null,null);
+                var mps = mock(MpsService.class);
+                ReflectionTestUtils.setField(service, "mps", mps);
+                var parent = claim(2, kind.sources.getFirst(), "APPROVED", 2);
+                parent.mpsLineId = 56L;
+                when(dao.selectById(2L)).thenReturn(parent);
+                var page = new Page<SupplyRecord>(1, 1);
+                page.setRecords(List.of(parent));
+                doReturn(page).when(dao).selectPage(any(), any());
+                var row = claim(3, kind.name(), "APPROVED", 1);
+                row.sourceId = 2L;
+                row.orderId = 12L;
+                service.lockExecutionRelease(kind, row);
+                verifyNoInteractions(mps);
+                // 制单行 56 归属制单 8，锁必须使用单头键且按原生产单复核。
+                row.mpsLineId = 56L;
+                var doc = new MpsOrder();
+                doc.productionId = 12L;
+                when(mps.historyLines(Set.of(56L))).thenReturn(Map.of(56L,
+                        new MpsService.Source(8L, "MPS", 12L, List.of())));
+                when(mps.get(8L, true)).thenReturn(doc);
+                service.lockExecutionRelease(kind, row);
+                var calls = inOrder(mps, dao);
+                calls.verify(mps).historyLines(Set.of(56L));
+                calls.verify(dao).selectById(2L);
+                calls.verify(mps).get(8L, true);
+                // 锁内重新读取时，原生产单不匹配必须拒绝释放。
+                doc.productionId = 13L;
+                assertThrows(BusinessException.class, () -> service.lockExecutionRelease(kind, row));
+            }
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
+    /** 报工的来源字段被撤销后禁止继承，避免仅授予报工修改权就能关联制单。 */
+    @Test
+    void reportingRequiresOriginalMpsFieldAccess() {
+        // 只撤销直接来源上的制单权限。
+        var fields = mock(FieldAccess.class);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        when(fields.canView("supplySchedule", "mpsLineId")).thenReturn(false);
+        var service = new SupplyService(null,null,fields,null,null,null,null,null,null,null,null,null,null,null,null);
+        var parent = claim(1, "Schedule", "APPROVED", 2);
+        parent.purchaseId = null;
+        parent.mpsLineId = 56L;
+        assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "inherit",
+                SupplyKind.Progress, new SupplyRecord(), parent));
+    }
+
+    /** 只计算同制单、同用料、同配码行 -> 编辑不双扣 -> 跨制单换行不借用旧占额。 */
+    @Test
+    void materialOrderCapsRespectNoticeAndDirectClaims() {
+        var order = new MpsService.Source(
+                17L, "MO", 1L, List.of(
+                        new MpsService.Bom(2L, 3L, BigDecimal.TEN),
+                        new MpsService.Bom(2L, 4L, BigDecimal.TEN),
+                        new MpsService.Bom(5L, 3L, BigDecimal.TEN)));
+        var limit = SupplyService.materialLimit(order, 2L, 3L);
+        assertEquals(BigDecimal.TEN, limit);
+        assertEquals(BigDecimal.ZERO, SupplyService.materialLimit(order, 2L, 99L));
+        var row = new SupplyRecord();
+        row.orderId = 1L;
+        row.mpsId = 17L;
+        row.bomId = 2L;
+        row.styleLineId = 3L;
+        row.status = "DRAFT";
+        row.quantity = new BigDecimal("4");
+        // 其他通知已占六米，四米领用刚好不超量。
+        assertTrue(SupplyService.materialFits(row, null, limit, new BigDecimal("6")));
+        assertFalse(SupplyService.materialFits(row, null, limit, new BigDecimal("6.0000000001")));
+        var before = new SupplyRecord();
+        org.springframework.beans.BeanUtils.copyProperties(row, before);
+        assertTrue(SupplyService.materialFits(row, before, limit, BigDecimal.TEN));
+        row.mpsId = 18L;
+        assertTrue(SupplyService.changesAllocation(before, row));
+        assertFalse(SupplyService.materialFits(row, before, limit, BigDecimal.TEN));
+        row.mpsId = 17L;
+        row.styleLineId = 4L;
+        assertFalse(SupplyService.materialFits(row, before, limit, BigDecimal.TEN));
+        assertFalse(SupplyService.materialFits(row, before, BigDecimal.ZERO, BigDecimal.ZERO));
+    }
+
+    /** 退料制单只读 -> 映射到无权的制单键或显示值均拒发。 */
+    @Test
+    void inheritedMaterialOrderIsNotWritableOrVisibleWithoutPermission() {
+        assertFalse(SupplyKind.Refund.inputs.contains("mpsId"));
+        for (var kind : List.of(SupplyKind.Issue, SupplyKind.Extra)) {
+            assertTrue(kind.inputs.contains("mpsId"));
+            assertFalse(kind.required.contains("mpsId"));
+        }
+        var row = new SupplyRecord();
+        row.mpsId = 71L;
+        for (var key : List.of("mpsId", "mpsIdLabel")) {
+            assertThrows(BusinessException.class, () -> SupplyService.verifySnapshot(row, Map.of(), Set.of(key)));
+        }
+        assertDoesNotThrow(() -> SupplyService.verifySnapshot(row, Map.of("mpsId", "71"), Set.of("mpsId")));
+    }
+
     /** 配库转领料 -> 仅编辑非来源字段或保留等值小数 -> 更换批次、抵扣、需求或调整数量必须拦截。 */
     @Test
     void noticeTransferredIssueKeepsItsOriginalClaim() {

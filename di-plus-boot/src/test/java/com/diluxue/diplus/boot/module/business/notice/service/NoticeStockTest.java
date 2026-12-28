@@ -275,6 +275,7 @@ class NoticeStockTest {
     /** 转单前可用数变少 -> 禁止生成下游 -> 恢复额度后只生成一次生产领料。 */
     @Test
     void transferRechecksCapacityAndBindsProductionIssueExactlyOnce() {
+        doc.mpsId = 9007199254740993L;
         // 首次锁后不足三米，重试时恢复。
         when(supply.availableForStock(red, null)).thenReturn(BigDecimal.ONE, first.quantity);
         assertThrows(BusinessException.class, () -> stock.transfer(NoticeKind.fabric, doc, source()));
@@ -289,6 +290,7 @@ class NoticeStockTest {
         var command = ArgumentCaptor.forClass(SupplyService.Command.class);
         verify(supply).execute(eq(SupplyKind.Issue), eq("add"), command.capture());
         assertEquals("20/30/40", command.getValue().values().get("demand"));
+        assertEquals("9007199254740993", command.getValue().values().get("mpsId"));
         assertEquals("11", command.getValue().values().get("sourceId"));
         assertEquals("Issue", claim.targetKind);
         assertEquals(101L, claim.targetId);

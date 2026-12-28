@@ -37,9 +37,9 @@ public enum SupplyKind {
     Transit("在途抵扣", DataScopeTypeEnum.SUPPLY_TRANSIT, false,
             "bizDate purchaseId demand quantity remark", "bizDate purchaseId demand quantity", ""),
     Issue("生产领料", DataScopeTypeEnum.SUPPLY_ISSUE, true,
-            "bizDate sourceId demand reservationId quantity remark", "bizDate sourceId demand quantity", "Inbound"),
+            "bizDate sourceId demand mpsId reservationId quantity remark", "bizDate sourceId demand quantity", "Inbound"),
     Extra("生产补料", DataScopeTypeEnum.SUPPLY_EXTRA, true,
-            "bizDate sourceId productionId quantity reason remark", "bizDate sourceId productionId quantity reason", "Inbound"),
+            "bizDate sourceId productionId mpsId quantity reason remark", "bizDate sourceId productionId quantity reason", "Inbound"),
     Refund("生产退料", DataScopeTypeEnum.SUPPLY_REFUND, true,
             "bizDate sourceId quantity remark", "bizDate sourceId quantity", "Issue Extra"),
     Bom("BOM 版本", null, false,
@@ -49,11 +49,11 @@ public enum SupplyKind {
     Rate("工价审批", DataScopeTypeEnum.SUPPLY_RATE, false,
             "bizDate processId factoryId price remark", "bizDate processId factoryId price", ""),
     Schedule("生产排产", DataScopeTypeEnum.SUPPLY_SCHEDULE, false,
-            "bizDate productionId factoryId lineId capacity quantity remark", "bizDate productionId factoryId lineId capacity quantity", ""),
+            "bizDate productionId mpsLineId factoryId lineId capacity quantity remark", "bizDate productionId factoryId lineId capacity quantity", ""),
     Progress("生产报工", DataScopeTypeEnum.SUPPLY_PROGRESS, false,
             "bizDate sourceId quantity rejected remark", "bizDate sourceId quantity rejected", "Schedule"),
     Outsource("外发加工", DataScopeTypeEnum.SUPPLY_OUTSOURCE, false,
-            "bizDate sourceId productionId quantity dueDate remark", "bizDate sourceId productionId quantity dueDate", "Rate"),
+            "bizDate sourceId productionId mpsLineId quantity dueDate remark", "bizDate sourceId productionId quantity dueDate", "Rate"),
     Accept("外发验收", DataScopeTypeEnum.SUPPLY_ACCEPT, false,
             "bizDate sourceId quantity rejected remark", "bizDate sourceId quantity rejected", "Outsource"),
     Settlement("应付结算", DataScopeTypeEnum.SUPPLY_SETTLEMENT, true,
@@ -88,6 +88,16 @@ public enum SupplyKind {
     /** 判定是否为送货入口，不含实际收货。 */
     public boolean delivery() {
         return this == FabricDelivery || this == AccessoryDelivery;
+    }
+
+    /** 制单配码行沿排产与外发两条执行路径传递。 */
+    public boolean mpsExecution() {
+        return this == Schedule || this == Outsource || this == Progress || this == Accept;
+    }
+
+    /** 工作簿的动态字段更新也要锁原单，按普通保存入口复核来源。 */
+    public boolean verifyExtensions() {
+        return inspection() || delivery() || mpsExecution() || this == Issue || this == Extra || this == Refund;
     }
 
     public boolean archive() {

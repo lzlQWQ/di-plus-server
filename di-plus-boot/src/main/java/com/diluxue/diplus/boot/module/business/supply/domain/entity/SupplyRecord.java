@@ -123,6 +123,9 @@ public class SupplyRecord extends BaseEntity {
     /** 生产明细 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public Long productionId;
+    /** 排产与外发选择的制单配码行，报工与验收只能继承。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public Long mpsLineId;
     /** 生产单 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public Long orderId;
@@ -132,6 +135,9 @@ public class SupplyRecord extends BaseEntity {
     /** 需求款色行 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public Long styleLineId;
+    /** 领料与补料可指定生产制单，退料继承原领补料的制单。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public Long mpsId;
     /** 原因 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public String reason;
@@ -159,6 +165,8 @@ public class SupplyRecord extends BaseEntity {
     /** 当日产能 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public BigDecimal capacity;
+    /** 生产排产独立锁定标记，与审批状态分开，不能通过普通表单写入。 */
+    public Boolean scheduleLocked;
     /** 交期 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public LocalDate dueDate;

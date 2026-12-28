@@ -713,6 +713,8 @@ public final class SupplyFields {
 
     @FieldResource(value = "supplyIssue", name = "生产领料", purpose = FieldResource.Purpose.OUTPUT)
     public static class Issue {
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "生产制单", editable = true, order = 20)
+        private Boolean mpsId;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "编号", editable = false, order = 1)
         private Boolean number;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "状态", editable = false, order = 2)
@@ -755,6 +757,8 @@ public final class SupplyFields {
 
     @FieldResource(value = "supplyIssueCreate", name = "生产领料·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class IssueCreate {
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "生产制单", editable = true, order = 7)
+        private Boolean mpsId;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "业务日期", editable = true, order = 1)
         private Boolean bizDate;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "来源单据", editable = true, order = 2)
@@ -771,6 +775,8 @@ public final class SupplyFields {
 
     @FieldResource(value = "supplyExtra", name = "生产补料", purpose = FieldResource.Purpose.OUTPUT)
     public static class Extra {
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "生产制单", editable = true, order = 20)
+        private Boolean mpsId;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "编号", editable = false, order = 1)
         private Boolean number;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "状态", editable = false, order = 2)
@@ -813,6 +819,8 @@ public final class SupplyFields {
 
     @FieldResource(value = "supplyExtraCreate", name = "生产补料·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class ExtraCreate {
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "生产制单", editable = true, order = 7)
+        private Boolean mpsId;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "业务日期", editable = true, order = 1)
         private Boolean bizDate;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "来源单据", editable = true, order = 2)
@@ -829,6 +837,8 @@ public final class SupplyFields {
 
     @FieldResource(value = "supplyRefund", name = "生产退料", purpose = FieldResource.Purpose.OUTPUT)
     public static class Refund {
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "生产制单", editable = false, order = 18)
+        private Boolean mpsId;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "编号", editable = false, order = 1)
         private Boolean number;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "状态", editable = false, order = 2)
@@ -1001,6 +1011,9 @@ public final class SupplyFields {
         private Boolean bizDate;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "生产明细", editable = true, order = 6)
         private Boolean productionId;
+        /** 制单配码行按本表操作授权选择。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "生产制单", editable = true, order = 14)
+        private Boolean mpsLineId;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "加工厂", editable = true, order = 7)
         private Boolean factoryId;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "生产线", editable = true, order = 8)
@@ -1011,6 +1024,15 @@ public final class SupplyFields {
         private Boolean quantity;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "备注", editable = true, order = 11)
         private Boolean remark;
+        /** 锁排操作由独立按钮授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "锁排", editable = false, order = 15)
+        private Boolean scheduleLocked;
+        /** 全公司共享的产线日占用汇总，不显示其他单据明细。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "当日已排", editable = false, order = 16)
+        private Boolean occupied;
+        /** 当日可继续排产数量。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "当日可排", editable = false, order = 17)
+        private Boolean available;
     }
 
     @FieldResource(value = "supplyScheduleCreate", name = "生产排产·新增", purpose = FieldResource.Purpose.OUTPUT)
@@ -1019,6 +1041,9 @@ public final class SupplyFields {
         private Boolean bizDate;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "生产明细", editable = true, order = 2)
         private Boolean productionId;
+        /** 制单配码行按本表操作授权选择。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "生产制单", editable = true, order = 8)
+        private Boolean mpsLineId;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "加工厂", editable = true, order = 3)
         private Boolean factoryId;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "生产线", editable = true, order = 4)
@@ -1045,6 +1070,9 @@ public final class SupplyFields {
         private Boolean bizDate;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "来源单据", editable = true, order = 6)
         private Boolean sourceId;
+        /** 制单配码行由上游继承，不可单独填写。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "生产制单", editable = false, order = 10)
+        private Boolean mpsLineId;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "数量", editable = true, order = 7)
         private Boolean quantity;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "不合格数", editable = true, order = 8)
@@ -1091,6 +1119,9 @@ public final class SupplyFields {
         private Boolean sourceId;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "生产明细", editable = true, order = 11)
         private Boolean productionId;
+        /** 制单配码行按本表操作授权选择。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "生产制单", editable = true, order = 15)
+        private Boolean mpsLineId;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "数量", editable = true, order = 12)
         private Boolean quantity;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "交期", editable = true, order = 13)
@@ -1107,6 +1138,9 @@ public final class SupplyFields {
         private Boolean sourceId;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "生产明细", editable = true, order = 3)
         private Boolean productionId;
+        /** 制单配码行按本表操作授权选择。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "生产制单", editable = true, order = 7)
+        private Boolean mpsLineId;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "数量", editable = true, order = 4)
         private Boolean quantity;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "交期", editable = true, order = 5)
@@ -1137,6 +1171,9 @@ public final class SupplyFields {
         private Boolean bizDate;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "来源单据", editable = true, order = 10)
         private Boolean sourceId;
+        /** 制单配码行由上游继承，不可单独填写。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "生产制单", editable = false, order = 14)
+        private Boolean mpsLineId;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "数量", editable = true, order = 11)
         private Boolean quantity;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "不合格数", editable = true, order = 12)
