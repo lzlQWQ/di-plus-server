@@ -51,9 +51,58 @@ PREPARE demo_ext_check FROM @demo_ext_probe;
 EXECUTE demo_ext_check;
 DEALLOCATE PREPARE demo_ext_check;
 
+-- 按真实来源统计 14 个入口。旧库没有财务、检验或成品月结表时跳过新表查询。
+SET @demo_business_probe=IF((
+    SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()
+      AND table_name IN ('finance_document','finance_line','stock_document','stock_line','stock_month')
+)=5,
+    'SELECT COALESCE(JSON_ARRAYAGG(x.page_no),JSON_ARRAY()) INTO @demo_business_pages FROM (
+         SELECT CONCAT(''FINANCE_'',UPPER(d.kind)) AS page_no FROM finance_document d
+         WHERE d.deleted=0 AND (d.number LIKE ''DEMO-BIZ-%'' OR d.remark LIKE ''DEMO-BIZ-%'')
+           AND EXISTS (SELECT 1 FROM finance_line l WHERE l.document_id=d.id AND l.deleted=0)
+         UNION ALL
+         SELECT CONCAT(''STOCK_'',UPPER(d.kind)) FROM stock_document d
+         WHERE d.deleted=0 AND d.kind IN (''factoryreject'',''allocate'',''salereturn'')
+           AND (d.number LIKE ''DEMO-BIZ-%'' OR d.remark LIKE ''DEMO-BIZ-%'')
+           AND EXISTS (SELECT 1 FROM stock_line l WHERE l.document_id=d.id AND l.deleted=0 AND l.lot_id IS NOT NULL
+                       AND (d.kind<>''salereturn'' OR l.source_line_id IS NOT NULL))
+         UNION ALL
+         SELECT IF(q.kind=''FabricQuality'',''SUPPLY_FABRIC_QUALITY'',''SUPPLY_ACCESSORY_QUALITY'')
+         FROM supply_record q JOIN supply_record r ON r.id=q.source_id AND r.kind=''Receipt'' AND r.deleted=0
+         WHERE q.deleted=0 AND q.kind IN (''FabricQuality'',''AccessoryQuality'') AND q.inspector_id IS NOT NULL
+           AND (q.number LIKE ''DEMO-BIZ-%'' OR q.remark LIKE ''DEMO-BIZ-%'')
+         UNION ALL
+         SELECT DISTINCT ''STOCK_MONTH'' FROM supply_event e
+         JOIN (
+             SELECT l.id FROM cooperation_line l JOIN cooperation_document d ON d.id=l.document_id
+             WHERE d.kind IN (''processin'',''buyin'') AND l.style_id IS NOT NULL
+               AND (d.number LIKE ''DEMO-COOP-%'' OR d.remark LIKE ''DEMO-COOP-%'')
+             UNION ALL
+             SELECT l.id FROM stock_line l JOIN stock_document d ON d.id=l.document_id
+             WHERE d.kind IN (''otherin'',''selfin'',''transfer'') AND l.style_id IS NOT NULL
+               AND (d.number LIKE ''DEMO-%'' OR d.remark LIKE ''DEMO-%'')
+         ) lots ON lots.id=e.lot_id WHERE e.delta<>0
+     ) x',
+    'SELECT JSON_ARRAY() INTO @demo_business_pages');
+PREPARE demo_business_check FROM @demo_business_probe;
+EXECUTE demo_business_check;
+DEALLOCATE PREPARE demo_business_check;
+
 -- 逐页复核，包括隐藏菜单。「未登记」提醒后续开发者给新菜单补充样本及校验。
-WITH samples AS (
+WITH demo_skus AS (
+    SELECT s.id,s.tag_price,s.out_price,s.cost_price,s.price_approved_flag
+    FROM product_sku s
+    JOIN product_item i ON i.id=s.item_id AND i.deleted=0 AND i.owner_set_id IS NULL
+    JOIN product_item_color c ON c.id=s.item_color_id AND c.item_id=i.id AND c.deleted=0
+    JOIN product_item_size z ON z.id=s.item_size_id AND z.item_id=i.id AND z.deleted=0
+    WHERE s.deleted=0 AND i.code LIKE 'DEMO-KH-%' AND s.barcode LIKE 'DEMO-SKU-%'
+), samples AS (
     SELECT 'OPEN_PLATFORM' AS page_no,@demo_open_qty AS qty
+    UNION ALL SELECT 'PRODUCT_BARCODE',COUNT(*) FROM demo_skus
+    UNION ALL SELECT 'PRODUCT_PRICE',COUNT(*) FROM demo_skus
+        WHERE tag_price IS NOT NULL OR out_price IS NOT NULL OR cost_price IS NOT NULL OR price_approved_flag=1
+    UNION ALL SELECT b.page_no COLLATE utf8mb4_0900_as_cs,COUNT(*)
+        FROM JSON_TABLE(@demo_business_pages,'$[*]' COLUMNS(page_no VARCHAR(64) PATH '$')) b GROUP BY b.page_no
     UNION ALL SELECT 'BASIC_WAREHOUSE_RULE',@rule_qty
     UNION ALL SELECT 'STOCK_SELFIN',@selfin_qty
     UNION ALL SELECT 'COOPERATION_OUTSIDE',@outside_qty
@@ -179,7 +228,10 @@ coverage AS (
         WHEN m.menu_no IN ('MENU','SUPPORT_CODE_GENERATOR','SUPPORT_BIZ_NO') THEN '读取系统定义'
         WHEN m.menu_no IN ('SUPPORT_HEART_BEAT','SUPPORT_RELOAD','SUPPORT_SERIAL_NUMBER','SUPPORT_CACHE',
             'SUPPORT_LEVEL3PROTECT_CONFIG','SUPPORT_API_ENCRYPT') THEN '仅用运行环境'
-        WHEN p.qty=0 OR m.menu_no LIKE 'SUPPLY%' OR m.menu_no REGEXP '^COOPERATION_' OR m.menu_no IN
+        WHEN p.qty=0 OR m.menu_no LIKE 'SUPPLY%' OR m.menu_no REGEXP '^COOPERATION_'
+            OR m.menu_no IN ('FINANCE_PAYABLEOPENING','FINANCE_PAYABLEADJUST','FINANCE_PAYABLEEXPENSE',
+                'FINANCE_RECEIVABLEOPENING','FINANCE_ADVANCE','FINANCE_RECEIVABLEADJUST',
+                'STOCK_FACTORYREJECT','STOCK_ALLOCATE','STOCK_SALERETURN','STOCK_MONTH') OR m.menu_no IN
             ('FABRIC_PURCHASE','ACCESSORY_PURCHASE','PRODUCTION_ORDER','FABRIC_REQUISITION','ACCESSORY_REQUISITION')
             THEN '缺少样本'
         ELSE '未登记' END AS result

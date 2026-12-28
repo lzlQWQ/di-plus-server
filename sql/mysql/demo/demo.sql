@@ -985,3 +985,4 @@ DROP PROCEDURE demo_execution_1224;
 
 -- 自制入库、仓库规则、外协库位与在外用料须分阶段通过页面办理，不能由主脚本直接过账。
 -- 仅本机隔离副本按 demo.md「外协在外与自制入库」运行 demo-stock-extension.sql。
+-- V20261228.16 后按 demo.md「财务检验成品与条码价格」分阶段运行 demo-business.sql，核对见 demo-business-check.sql。
