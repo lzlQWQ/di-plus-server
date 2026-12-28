@@ -49,7 +49,7 @@ public class StockEngine {
     private final SupplyDao supply;
     private final SnowflakeIdGenerator ids;
     private final BizNoUtil numbers;
-    private final StockMonthService months;
+    private final StockPeriodGuard months;
 
     /**
      * 主流程先校验版本、状态、仓库和来源权限 -> 按批次顺序锁定并整单核量 -> 仅过账和冲销写实存。
@@ -115,9 +115,12 @@ public class StockEngine {
             protectHistory(doc, rows, shipped);
         }
         if (!reverse && !"post".equals(action)) return;
-        // 仅成品触发月结拦截。先取得真实批次维度，再校验两侧仓库和期间，晚于此处才能追加流水。
+        // 对实际批次分别复核两侧仓库，混合单必须同时满足成品和物料期间。
         if (rows.stream().anyMatch(row -> row.styleId != null)) {
             months.requireOpen(doc.warehouseId, doc.targetWarehouseId, doc.date);
+        }
+        if (rows.stream().anyMatch(row -> row.materialId != null)) {
+            months.requireMaterialOpen(doc.warehouseId, doc.targetWarehouseId, doc.date);
         }
         // 配货不记实存流水，已过账状态仅开放销售承接，冲销恢复待发状态并保留预占。
         if (kind == StockKind.allocate) return;

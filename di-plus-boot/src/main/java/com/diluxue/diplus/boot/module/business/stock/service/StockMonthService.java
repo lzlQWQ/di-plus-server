@@ -23,10 +23,13 @@ import com.diluxue.diplus.base.module.support.datachangelog.domain.dto.query.Dat
 import com.diluxue.diplus.boot.module.business.basic.warehouse.dao.BasicWarehouseDao;
 import com.diluxue.diplus.boot.module.business.stock.controller.admin.StockMonthController.Change;
 import com.diluxue.diplus.boot.module.business.stock.controller.admin.StockMonthController.Query;
+import com.diluxue.diplus.boot.module.business.stock.controller.admin.StockMaterialMonthController.MaterialQuery;
 import com.diluxue.diplus.boot.module.business.stock.dao.StockMonthDao;
 import com.diluxue.diplus.boot.module.business.stock.dao.StockMonthDao.Batch;
 import com.diluxue.diplus.boot.module.business.stock.dao.StockReportDao;
 import com.diluxue.diplus.boot.module.business.stock.domain.entity.StockMonth;
+import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockMaterialMonthExcelVO;
+import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockMaterialMonthVO;
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockMonthExcelVO;
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockMonthVO;
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockReportVO;
@@ -41,12 +44,10 @@ import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.*;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 import lombok.RequiredArgsConstructor;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
-import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -56,7 +57,7 @@ import static com.diluxue.diplus.boot.module.business.stock.service.StockReportS
 import static com.diluxue.diplus.boot.module.business.stock.service.StockService.granted;
 
 /**
- * 按成品实际过账时间重算各月。只持久化仓库封账状态，绝不改写库存或复制余额。
+ * 按成品和物料各自实际过账时间重算各月。只持久化仓库封账状态，绝不改写库存或复制余额。
  * 过账和冲销共享仓库锁，结账和反结独占同一仓库，锁后再次读取期间。
  *
  * @author DiPlus
@@ -66,6 +67,27 @@ import static com.diluxue.diplus.boot.module.business.stock.service.StockService
 @RequiredArgsConstructor
 @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
 public class StockMonthService {
+    /** 只有受控路由可决定账簿，禁止把旧成品路由当作物料授权入口。 */
+    private enum Book {
+        FINISHED("finished", "成品", "stockMonth", "stock:month:", DataChangeLogBusinessTypeEnum.STOCK_MONTH_VALUE),
+        MATERIAL("material", "物料", "stockMaterialMonth", "stock:materialMonth:", DataChangeLogBusinessTypeEnum.STOCK_MATERIAL_MONTH_VALUE);
+
+        /** 封账类型、中文标题、字段授权资源、按钮前缀和审计业务类型。 */
+        final String type, title, resource, prefix;
+        final int auditType;
+
+        Book(String type, String title, String resource, String prefix, int auditType) {
+            this.type = type;
+            this.title = title;
+            this.resource = resource;
+            this.prefix = prefix;
+            this.auditType = auditType;
+        }
+    }
+
+    /** 物料按来源仓库、批次、规格、颜色展示，不混用成品款色码字段。 */
+    private static final List<String> MATERIAL_COLUMNS = List.of("warehouseName", "category", "itemCode", "itemName",
+            "batch", "binName", "unit", "color", "spec", "opening", "inbound", "outbound", "closing");
     /** 成品批次的导出顺序，保留独立的来源权限。 */
     private static final List<String> COLUMNS = List.of("warehouseName", "itemCode", "itemName",
             "skuId", "brandName", "subItemCode", "subItemName", "batch",
@@ -114,6 +136,11 @@ public class StockMonthService {
     public List<SelectOptionVO> options(String keyword) {
         // 仓库字段与来源同样适用于下拉框。
         access();
+        return warehouseOptions(keyword);
+    }
+
+    /** 物料和成品入口分别鉴权后，使用同一套实际仓库查询范围。 */
+    private List<SelectOptionVO> warehouseOptions(String keyword) {
         return sources.warehouses(null).entrySet().stream()
                 .filter(e -> StringUtils.isBlank(keyword) || StringUtils.containsIgnoreCase(e.getValue(), keyword.trim()))
                 .limit(100).map(e -> new SelectOptionVO(e.getKey(), e.getValue())).toList();
@@ -163,11 +190,138 @@ public class StockMonthService {
         var visible = batches.stream().filter(b -> skus.containsKey(b.id)).toList();
         // 状态与试算的范围是整仓，不受关键字和分页影响。
         page.canOperate = visible.size() == batches.size() && canOperate(q.warehouseId());
-        status(page, states(q.warehouseId()), start, visible, export);
+        var header = status(Book.FINISHED, q.warehouseId(), start, visible, export);
+        page.version = header.version;
+        page.closed = header.closed;
+        page.nextMonth = header.nextMonth;
+        page.closedTime = header.closedTime;
+        page.closedBy = header.closedBy;
+        page.history = header.history;
         // 批次尚未首次过账时，不应出现空行或计入汇总。
         var end = start.plusMonths(1).atStartOfDay();
         var selected = visible.stream().filter(b -> b.firstEvent.isBefore(end))
                 .filter(b -> matches(q, b, items.get(new Product(null, b.styleId)), skus.get(b.id))).toList();
+        var window = window(selected, start, keys, q.hideZero(), false, q.pageNum(), q.pageSize(), export);
+        page.total = window.total();
+        // 库位来源按批次主键保存已核准标签，无库位或不可见时仍使用非空批次键。
+        page.list = window.rows().stream().map(b -> row(b, items.get(new Product(null, b.styleId)), skus.get(b.id), page.warehouseName,
+                window.bins().get(b.id), window.amounts().get(b.id.toString()))).toList();
+        return page;
+    }
+
+    /** 物料导出只含实际可见的来源列。 */
+    public record MaterialSheet(List<StockMaterialMonthExcelVO> rows, List<DynamicColumn> columns) {}
+
+    /** 查询入口、台账、仓库与面辅料档案缺一不可。 */
+    private Set<String> materialAccess() {
+        require(granted("stock:materialMonth:query"));
+        return sources.materialMonthKeys(MATERIAL_COLUMNS);
+    }
+
+    /** 仓库候选与分页、试算复用同一授权。 */
+    public List<SelectOptionVO> materialOptions(String keyword) {
+        materialAccess();
+        return warehouseOptions(keyword);
+    }
+
+    /** 按已授权仓库、物料档案与批次筛选，计算单月收发存。 */
+    public StockMaterialMonthVO.Page materialPage(MaterialQuery query) {
+        return materialResult(query, materialAccess(), false);
+    }
+
+    /** 独立复核导出权，按当前查询条件构造完整工作簿列。 */
+    public MaterialSheet materialExport(MaterialQuery query) {
+        require(granted("stock:materialMonth:export"));
+        var keys = materialAccess();
+        var page = materialResult(query, keys, true);
+        var rows = Collections.nCopies(page.total, new StockMaterialMonthExcelVO(page));
+        var columns = MATERIAL_COLUMNS.stream().filter(keys::contains).toList();
+        return new MaterialSheet(rows, StockMaterialMonthExcelVO.columns(columns, page.list));
+    }
+
+    /** 复用收发存的面辅料授权，按档案去重，不把一个档案的字段权带到另一个档案。 */
+    private Map<Product, Item> materialItems(List<Batch> batches, Set<String> keys) {
+        var products = batches.stream().map(b -> new Product(b.materialId, null)).collect(Collectors.toSet());
+        return sources.items(StockReportKind.report, keys, products);
+    }
+
+    /** 仓库、期间和筛选项鉴权，历史批次先裁剪再按流水计算。 */
+    private StockMaterialMonthVO.Page materialResult(MaterialQuery q, Set<String> keys, boolean export) {
+        // 缺少查询条件对应的列权限时拒绝，不允许通过条数推测隐藏值。
+        require((StringUtils.isBlank(q.category()) || keys.contains("category"))
+                && (StringUtils.isBlank(q.color()) || keys.contains("color"))
+                && (StringUtils.isBlank(q.spec()) || keys.contains("spec"))
+                && (!Boolean.TRUE.equals(q.hideZero()) || keys.contains("closing"))
+                && (!Boolean.TRUE.equals(q.abnormalOnly()) || keys.containsAll(List.of("opening", "closing"))));
+        var start = YearMonth.parse(q.month()).atDay(1);
+        check(!start.isAfter(DateUtil.today()), "不能试算未来月份");
+        var page = new StockMaterialMonthVO.Page();
+        page.month = q.month();
+        page.warehouseName = sources.warehouses(q.warehouseId()).get(q.warehouseId());
+        require(page.warehouseName != null);
+        // 不可见物料不参加试算和统计，整仓月结另需全部可见。
+        var batches = months.materialBatches(q.warehouseId());
+        var items = materialItems(batches, keys);
+        var visible = batches.stream().filter(b -> items.containsKey(new Product(b.materialId, null))).toList();
+        page.canOperate = visible.size() == batches.size() && canOperate(q.warehouseId());
+        var header = status(Book.MATERIAL, q.warehouseId(), start, visible, export);
+        page.version = header.version;
+        page.closed = header.closed;
+        page.nextMonth = header.nextMonth;
+        page.closedTime = header.closedTime;
+        page.closedBy = header.closedBy;
+        page.history = header.history;
+        // 先排除结算月末尚未产生流水的批次，再筛选可见维度。
+        var end = start.plusMonths(1).atStartOfDay();
+        var selected = visible.stream().filter(b -> b.firstEvent.isBefore(end))
+                .filter(b -> matchesMaterial(q, b, items.get(new Product(b.materialId, null)))).toList();
+        var window = window(selected, start, keys, q.hideZero(), Boolean.TRUE.equals(q.abnormalOnly()), q.pageNum(), q.pageSize(), export);
+        page.total = window.total();
+        page.list = window.rows().stream().map(b -> materialRow(b, items.get(new Product(b.materialId, null)),
+                page.warehouseName, window.bins().get(b.id), window.amounts().get(b.id.toString()))).toList();
+        return page;
+    }
+
+    /** 混合查询只匹配该物料来源有权的列；不允许使用面料颜色权限查辅料颜色。 */
+    private static boolean matchesMaterial(MaterialQuery q, Batch batch, Item item) {
+        var keys = item.visible();
+        if (!StringUtils.isBlank(q.category()) && (!keys.contains("category") || !q.category().equals(item.category()))) return false;
+        if (!StringUtils.isBlank(q.color()) && (!keys.contains("color") || !matchesPart(q.color(), batch.color))) return false;
+        if (!StringUtils.isBlank(q.spec()) && (!keys.contains("spec") || !matchesPart(q.spec(), batch.spec))) return false;
+        return StringUtils.isBlank(q.keyword())
+                || keys.contains("itemCode") && matchesPart(q.keyword(), item.code())
+                || keys.contains("itemName") && matchesPart(q.keyword(), item.name())
+                || keys.contains("batch") && matchesPart(q.keyword(), batch.batch);
+    }
+
+    /** 试算、已结、导出均只写入当前档案可见的维度及数量。 */
+    private static StockMaterialMonthVO materialRow(Batch batch, Item item, String warehouse, String bin, StockReportVO amounts) {
+        var keys = item.visible();
+        var row = new StockMaterialMonthVO();
+        row.id = amounts.id;
+        row.warehouseName = warehouse;
+        if (keys.contains("category")) row.category = item.category();
+        if (keys.contains("itemCode")) row.itemCode = item.code();
+        if (keys.contains("itemName")) row.itemName = item.name();
+        if (keys.contains("batch")) row.batch = batch.batch;
+        if (keys.contains("binName")) row.binName = bin;
+        if (keys.contains("unit")) row.unit = batch.unit;
+        if (keys.contains("color")) row.color = batch.color;
+        if (keys.contains("spec")) row.spec = batch.spec;
+        if (keys.contains("opening")) row.opening = amounts.opening;
+        if (keys.contains("inbound")) row.inbound = amounts.inbound;
+        if (keys.contains("outbound")) row.outbound = amounts.outbound;
+        if (keys.contains("closing")) row.closing = amounts.closing;
+        return row;
+    }
+
+    /** 两本账共用同一流水计算及分页口径，批次已在调用处按各自来源授权。 */
+    private record Window(int total, List<Batch> rows, Map<Long, String> bins, Map<String, StockReportVO> amounts) {}
+
+    /** 按期间批量聚合已授权批次，先过滤零结存再分页，导出按相同条件返回全量。 */
+    private Window window(List<Batch> selected, LocalDate start, Set<String> keys, Boolean hideZero,
+                          boolean abnormalOnly, int pageNum, int pageSize, boolean export) {
+        var end = start.plusMonths(1).atStartOfDay();
         // 复用收发存的有符号流水聚合，跨期冲销计入实际发生月。
         var amounts = new HashMap<String, StockReportVO>();
         for (int i = 0; i < selected.size(); i += CHUNK) {
@@ -176,19 +330,20 @@ public class StockMonthService {
             reports.periods(ids, start.atStartOfDay(), end).forEach(row -> amounts.put(row.id, row));
         }
         // 非零流水批次必须与期间聚合一一匹配，避免来源冲突被悄悄忽略。
-        check(amounts.size() == selected.size(), "成品批次流水不一致，请核对来源");
-        var filtered = Boolean.TRUE.equals(q.hideZero()) ? selected.stream()
-                .filter(b -> amounts.get(b.id.toString()).closing.signum() != 0).toList() : selected;
-        page.total = filtered.size();
-        if (export) check(page.total <= EXPORT_LIMIT, "月结明细超过 Excel 容量，请缩小筛选范围");
+        check(amounts.size() == selected.size(), "库存批次流水不一致，请核对来源");
+        var filtered = selected.stream().filter(b -> {
+            var row = amounts.get(b.id.toString());
+            // 异常查询保留月初为负、月末已归零的批次，优先于隐藏零结存。
+            if (abnormalOnly) return row.opening.signum() < 0 || row.closing.signum() < 0;
+            return !Boolean.TRUE.equals(hideZero) || row.closing.signum() != 0;
+        }).toList();
+        int total = filtered.size();
+        if (export) check(total <= EXPORT_LIMIT, "月结明细超过 Excel 容量，请缩小筛选范围");
         // 分页之后一次性回填库位，避免跨仓读取或逐批访问。
-        int offset = export ? 0 : Math.min((q.pageNum() - 1) * q.pageSize(), page.total);
-        var rows = filtered.subList(offset, export ? page.total : Math.min(offset + q.pageSize(), page.total));
+        int offset = export ? 0 : Math.min((pageNum - 1) * pageSize, total);
+        var rows = filtered.subList(offset, export ? total : Math.min(offset + pageSize, total));
         var bins = keys.contains("binName") ? sources.bins(new ArrayList<>(rows)) : Map.<Long, String>of();
-        // 库位来源按批次主键保存已核准标签，无库位或不可见时仍使用非空批次键。
-        page.list = rows.stream().map(b -> row(b, items.get(new Product(null, b.styleId)), skus.get(b.id), page.warehouseName,
-                bins.get(b.id), amounts.get(b.id.toString()))).toList();
-        return page;
+        return new Window(total, rows, bins, amounts);
     }
 
     /** 取成品款号集合 -> 按来源档案和当前人员范围批量复核。 */
@@ -263,9 +418,10 @@ public class StockMonthService {
     }
 
     /** 已校验的仓库 -> 按创建时间读取全部月结状态，包括反结后的月份。 */
-    private Map<LocalDate, StockMonth> states(Long warehouseId) {
+    private Map<LocalDate, StockMonth> states(Book book, Long warehouseId) {
         // 按仓唯一的月份键可直接定位重结目标。
         return months.selectList(Wrappers.lambdaQuery(StockMonth.class).eq(StockMonth::getWarehouseId, warehouseId)
+                .eq(StockMonth::getStockType, book.type)
                 .orderByDesc(StockMonth::getCreateTime, StockMonth::getId)).stream()
                 .collect(Collectors.toMap(StockMonth::getPeriodStart, state -> state));
     }
@@ -276,7 +432,7 @@ public class StockMonthService {
         return states.values().stream().mapToInt(StockMonth::getVersion).reduce(0, Math::addExact);
     }
 
-    /** 找出最后已结月 -> 已结则顺延一个月，否则从首笔成品流水开始，无流水不得封账。 */
+    /** 找出最后已结月 -> 已结则顺延一个月，否则从本账簿首笔流水开始，无流水不得封账。 */
     private static LocalDate next(Map<LocalDate, StockMonth> states, List<Batch> batches) {
         // 反月结保留行，不计入最后已结月。
         return states.values().stream().filter(StockMonth::getClosed).map(StockMonth::getPeriodStart)
@@ -286,37 +442,39 @@ public class StockMonthService {
     }
 
     /** 填写整仓版本 -> 独立裁剪结账人、状态和时间 -> 页面按当月记录读取操作摘要。 */
-    private void status(StockMonthVO.Page page, Map<LocalDate, StockMonth> states, LocalDate start,
-                        List<Batch> visible, boolean export) {
+    private StockMonthVO.Page status(Book book, Long warehouseId, LocalDate start, List<Batch> visible, boolean export) {
+        var page = new StockMonthVO.Page();
+        var states = states(book, warehouseId);
         // 状态权不包含历史变更摘要权限。
         var state = states.get(start);
         page.version = revision(states);
-        if (fields.canView("stockMonth", "closed")) {
+        if (fields.canView(book.resource, "closed")) {
             // 没有状态记录或已经反结时均显示试算。
             page.closed = state != null && state.closed;
             var next = next(states, visible);
             if (next != null) page.nextMonth = DateUtil.format(next, DateFormatterEnum.YM);
         }
-        if (state == null) return;
-        if (state.closed && fields.canView("stockMonth", "closedTime")) {
+        if (state == null) return page;
+        if (state.closed && fields.canView(book.resource, "closedTime")) {
             // 初结和重结的时间都来自审计自动填充。
             page.closedTime = DateUtil.format(state.getUpdateTime(), DateFormatterEnum.YMD_HMS);
         }
-        if (state.closed && fields.canView("stockMonth", "closedBy")) {
+        if (state.closed && fields.canView(book.resource, "closedBy")) {
             // 审计姓名按当前用户目录解析，人员已删除时不得以主键代替。
             var user = users.selectOne(Wrappers.lambdaQuery(UserEntity.class)
                     .select(UserEntity::getRealName).eq(UserEntity::getId, state.getUpdateBy()));
             if (user != null) page.closedBy = user.getRealName();
         }
-        if (!export && fields.canView("stockMonth", "history")) {
+        if (!export && fields.canView(book.resource, "history")) {
             // 仅由本仓本月的持久化主键定位，不接受外部传入日志目标。
             var query = new DataChangeLogQueryDTO();
-            query.setBusinessType(DataChangeLogBusinessTypeEnum.STOCK_MONTH_VALUE);
+            query.setBusinessType(book.auditType);
             query.setTargetDataId(state.id);
             page.history = logs.queryByTarget(new Page<>(1, HISTORY_LIMIT, false), query).stream()
                     .map(row -> new StockMonthVO.History(DateUtil.format(row.getOccurTime(), DateFormatterEnum.YMD_HMS),
                             row.getOperation())).toList();
         }
+        return page;
     }
 
     /** 获取独立操作范围 -> 限定整仓写入，查询授权不能代替操作授权。 */
@@ -328,36 +486,26 @@ public class StockMonthService {
     }
 
     /**
-     * 在过账原事务内锁定源仓及目标仓 -> 当前读检查封账边界 -> 已封账则整单回滚。
-     * @param warehouseId 受控单据的实际仓库
-     * @param targetWarehouseId 调拨目标仓，其余操作传空
-     * @param date 原单业务日期，不能以当前过账时间绕过历史单据封账
-     */
-    @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
-    public void requireOpen(Long warehouseId, Long targetWarehouseId, LocalDate date) {
-        // 原单缺失仓库或日期时禁止继续变更实存。
-        check(warehouseId != null && date != null, "成品记账需要有效仓库和单据日期");
-        // 与原单验证相同的主键顺序，双向跨仓调拨不会逆序等待。
-        var ids = Stream.of(warehouseId, targetWarehouseId).filter(Objects::nonNull).distinct().sorted().toList();
-        require(warehouses.shareByIds(ids).size() == ids.size());
-        // 共享锁保持至过账完成，不能在检查和记账之间封账。
-        var latest = months.latest(ids);
-        if (latest == null) return;
-        // 业务日期和实际过账日期都不能落到已封账区间。
-        var open = latest.plusMonths(1);
-        check(!date.isBefore(open) && !DateUtil.today().isBefore(open), "成品库存期间已月结，请先反月结");
-    }
-
-    /**
      * 复核操作与整仓范围 -> 独占仓库并读取版本 -> 顺序封账或反结最后一月 -> 提交后逐月记审计。
      * @param change 页面确认的仓库、月份、版本和补结指示
      * @param close 由独立路由确定动作，不能从请求覆盖
      */
     @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     public void change(Change change, boolean close) {
+        change(Book.FINISHED, change, close);
+    }
+
+    /** 独立物料月结或反结，复用成品的锁仓、顺序、版本及审计机制。 */
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    public void changeMaterial(Change change, boolean close) {
+        change(Book.MATERIAL, change, close);
+    }
+
+    /** 受控账簿内独占整仓，锁后重查本账簿所有来源，不允许仅按筛选结果结账。 */
+    private void change(Book book, Change change, boolean close) {
         // 独立操作权与状态字段查看权均不可缺失。
-        require(granted(close ? "stock:month:close" : "stock:month:reopen") && fields.canView("stockMonth", "closed"));
-        var keys = access();
+        require(granted(book.prefix + (close ? "close" : "reopen")) && fields.canView(book.resource, "closed"));
+        var keys = book == Book.MATERIAL ? materialAccess() : access();
         var id = change.warehouseId();
         require(sources.warehouses(id).containsKey(id) && canOperate(id));
         // 不允许通过补结参数反结多月。
@@ -365,38 +513,53 @@ public class StockMonthService {
         check(close || !catchUp, "反月结必须从最后已结月逐月进行");
         var target = YearMonth.parse(change.month()).atDay(1);
         check(target.isBefore(DateUtil.today().withDayOfMonth(1)), "仅允许操作已结束的自然月");
-        // 独占仓库，等待已开始的成品记账结束后再确定整仓期间。
+        // 独占仓库，等待已开始的记账结束后再确定整仓期间。
         require(warehouses.lockByIds(List.of(id)).size() == 1);
         RequestUtil.verifyCurrentSession();
-        var states = states(id);
+        var states = states(book, id);
         check(revision(states) == change.version(), "仓库月结状态已变化，请刷新");
         // 操作影响整个仓库，不能只按操作者可见的一部分商品完成封账。
-        var batches = months.batches(id);
-        var items = items(batches, keys);
-        require(visibleSkus(batches, items).size() == batches.size());
+        List<Batch> batches;
+        if (book == Book.MATERIAL) {
+            batches = months.materialBatches(id);
+            var materials = materialItems(batches, keys);
+            require(batches.stream().allMatch(b -> materials.containsKey(new Product(b.materialId, null))));
+        } else {
+            batches = months.batches(id);
+            require(visibleSkus(batches, items(batches, keys)).size() == batches.size());
+        }
         var next = next(states, batches);
-        check(next != null, "本仓没有成品流水，无法月结");
+        check(next != null, "本仓没有" + book.title + "流水，无法月结");
         if (close) {
             // 默认仅允许顺序结一月，显式补结才可跨月，任一失败全程回滚。
             check(target.equals(next) || catchUp && target.isAfter(next), "请从待结月开始按顺序月结");
+            // 整仓锁内核验全部物料期间，任何中间月出现负结存，都不能用后续入库掩盖。
+            if (book == Book.MATERIAL) {
+                var end = target.plusMonths(1).atStartOfDay();
+                for (int i = 0; i < batches.size(); i += CHUNK) {
+                    var ids = batches.subList(i, Math.min(i + CHUNK, batches.size())).stream().map(b -> b.id).toList();
+                    check(!months.hasDeficit(ids, end), "存在月末数量为负的物料批次，请逐月查询异常并核对流水");
+                }
+            }
             for (LocalDate month = next; !month.isAfter(target); month = month.plusMonths(1)) {
-                persist(id, month, states.get(month), true, catchUp);
+                persist(book, id, month, states.get(month), true, catchUp);
             }
         } else {
             // 只恢复最新封账期，更早期间仍受封账约束。
             check(target.plusMonths(1).equals(next) && states.containsKey(target) && states.get(target).closed,
                     "只允许反月结最后已结月");
-            persist(id, target, states.get(target), false, false);
+            persist(book, id, target, states.get(target), false, false);
         }
         // 补结耗时期间会话发生撤权时，撤销整批状态变更。
         RequestUtil.verifyCurrentSession();
     }
 
     /** 首结依赖仓月唯一键 -> 重结或反结同时限制原状态、版本、仓库和期间 -> 登记提交后事件。 */
-    private void persist(Long warehouseId, LocalDate month, StockMonth prior, boolean closed, boolean catchUp) {
+    private void persist(Book book, Long warehouseId, LocalDate month, StockMonth prior, boolean closed, boolean catchUp) {
         // 新建干净的实体，避免旧更新人和时间覆盖自动填充。
         var state = new StockMonth();
         state.warehouseId = warehouseId;
+        state.stockType = book.type;
         state.periodStart = month;
         state.closed = closed;
         if (prior == null) {
@@ -409,17 +572,17 @@ public class StockMonthService {
             state.version = prior.version;
             check(months.update(state, Wrappers.lambdaUpdate(StockMonth.class)
                     .eq(StockMonth::getId, prior.id).eq(StockMonth::getWarehouseId, warehouseId)
-                    .eq(StockMonth::getPeriodStart, month).eq(StockMonth::getClosed, !closed)) == 1,
+                    .eq(StockMonth::getStockType, book.type).eq(StockMonth::getPeriodStart, month).eq(StockMonth::getClosed, !closed)) == 1,
                     "月结记录已变化，请刷新");
         }
         // 各月动作单独记录，失败回滚不产生成功审计。
-        audit(state, prior == null, catchUp);
+        audit(book, state, prior == null, catchUp);
     }
 
     /** 固化当次身份与状态 -> 只在整笔事务提交后发布统一审计，不保存商品、仓库名和库存数量。 */
-    private void audit(StockMonth state, boolean create, boolean catchUp) {
+    private void audit(Book book, StockMonth state, boolean create, boolean catchUp) {
         // 动作来自受控路由，保留补结与普通月结的区别。
-        String operation = !state.closed ? "成品反月结" : catchUp ? "成品补月结" : "成品月结";
+        String operation = book.title + (!state.closed ? "反月结" : catchUp ? "补月结" : "月结");
         // 只保留封账状态差异，禁止整仓流水进入通用日志。
         var field = AuditFieldChange.builder().field("closed").label("月结状态")
                 .before(state.closed ? "试算" : "已月结").after(state.closed ? "已月结" : "试算").build();
@@ -427,7 +590,7 @@ public class StockMonthService {
         var source = RequestUtil.getOpenAccount() == null ? AuditChangeSourceTypeEnum.HUMAN : AuditChangeSourceTypeEnum.THIRD_PARTY;
         var action = create ? DataChangeLogActionEnum.INSERT : DataChangeLogActionEnum.UPDATE;
         var event = new DataChangeAuditEventCommand(AuditContextHolder.get(), state.id,
-                DataChangeLogBusinessTypeEnum.STOCK_MONTH_VALUE, action.getValue(), source.getValue(), null,
+                book.auditType, action.getValue(), source.getValue(), null,
                 operation, null, null, null, null, operation, List.of(field));
         // 不得在提交前写入成功记录。
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {

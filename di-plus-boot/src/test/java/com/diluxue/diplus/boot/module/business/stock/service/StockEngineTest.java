@@ -36,7 +36,7 @@ class StockEngineTest {
     private final SnowflakeIdGenerator ids = mock(SnowflakeIdGenerator.class);
     private final BizNoUtil numbers = mock(BizNoUtil.class);
     /** 已结期间拦截与记账使用同一事务。 */
-    private final StockMonthService months = mock(StockMonthService.class);
+    private final StockPeriodGuard months = mock(StockPeriodGuard.class);
     private final StockEngine engine = new StockEngine(lots, documents, lines, supply, ids, numbers, months);
     private final StockDocument doc = new StockDocument();
     private final StockLots.Lot source = new StockLots.Lot();
@@ -210,6 +210,23 @@ class StockEngineTest {
                 eq("stock-out"), eq(BigDecimal.valueOf(-6)), any(), any());
         verify(supply).event(eq(131L), argThat(r -> r.lotId == 51L && r.id == 51L && r.version == 4),
                 eq("stock-in"), eq(BigDecimal.valueOf(6)), any(), any());
+    }
+
+    /** 已封物料仓阻断调拨和拆卷的正反记账，不留下出库或入库单边流水。 */
+    @Test
+    void materialPeriodBlocksTransferAndRollBeforeEvents() {
+        var item = line(52, "3");
+        item.barcode = "R100";
+        for (var kind : List.of(StockKind.transfer, StockKind.roll)) {
+            doc.targetWarehouseId = kind == StockKind.transfer ? 14L : null;
+            doThrow(BusinessException.class).when(months).requireMaterialOpen(doc.warehouseId, doc.targetWarehouseId, doc.date);
+            for (String action : List.of("post", "reverse")) {
+                assertThrows(BusinessException.class, () -> engine.verify(kind, doc, List.of(item), action));
+            }
+            verify(months, times(2)).requireMaterialOpen(doc.warehouseId, doc.targetWarehouseId, doc.date);
+        }
+        verify(supply, never()).event(anyLong(), any(), anyString(), any(), any(), any());
+        verify(supply, never()).insert(any(SupplyRecord.class));
     }
 
     /** 一行一卷，拦截同单重复、历史卷号、同批超额及成品拆卷。 */

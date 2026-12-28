@@ -23,6 +23,8 @@ public class StockMonth extends BaseEntity {
     public Long id;
     /** 受查询及操作范围保护的实际仓库。 */
     public Long warehouseId;
+    /** 业务域由服务端路由确定，成品与物料同仓也各自结账。 */
+    public String stockType;
     /** 上海自然月第一天。 */
     public LocalDate periodStart;
     /** 本月是否仍然封账。 */

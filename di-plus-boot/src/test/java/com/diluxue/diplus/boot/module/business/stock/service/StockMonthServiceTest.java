@@ -12,7 +12,11 @@ import com.diluxue.diplus.base.module.support.audit.event.DataChangeAuditEventCo
 import com.diluxue.diplus.base.module.support.datachangelog.dao.DataChangeLogDao;
 import com.diluxue.diplus.boot.module.business.basic.warehouse.dao.BasicWarehouseDao;
 import com.diluxue.diplus.boot.module.business.basic.warehouse.domain.entity.BasicWarehouseEntity;
+import com.diluxue.diplus.boot.module.business.stock.controller.admin.StockMaterialMonthController.MaterialQuery;
 import com.diluxue.diplus.boot.module.business.stock.controller.admin.StockMonthController.Change;
+import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockMaterialMonthExcelVO;
+import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockMaterialMonthVO;
+import com.diluxue.diplus.boot.module.business.supply.service.SupplyService;
 import com.diluxue.diplus.boot.module.business.stock.controller.admin.StockMonthController.Query;
 import com.diluxue.diplus.boot.module.business.stock.dao.StockMonthDao;
 import com.diluxue.diplus.boot.module.business.stock.dao.StockMonthDao.Batch;
@@ -159,7 +163,8 @@ class StockMonthServiceTest {
     void mapperReusesHistoryAndBindsBothWarehouses() throws Exception {
         // 先装载月结，验证启动时不依赖 XML 的扫描顺序。
         var config = new Configuration();
-        for (String name : List.of("stock/StockMonthDao.xml", "stock/StockLotDao.xml", "supply/SupplyDao.xml")) {
+        for (String name : List.of("stock/StockMonthDao.xml", "stock/StockLotDao.xml", "supply/SupplyDao.xml",
+                "notice/NoticeClaimDao.xml")) {
             // 与服务启动使用同一份映射资源，不连接数据库。
             var path = "mapper/business/" + name;
             try (var input = Resources.getResourceAsStream(path)) {
@@ -180,17 +185,32 @@ class StockMonthServiceTest {
                 .getBoundSql(Map.of("ids", List.of(2L, 3L)));
         assertEquals(2, lock.getParameterMappings().size());
         assertTrue(lock.getSql().contains("FOR SHARE"));
+        assertTrue(lock.getSql().contains("stock_type = 'finished'"));
+        var material = config.getMappedStatement(StockMonthDao.class.getName() + ".materialBatches")
+                .getBoundSql(Map.of("warehouseId", 1L));
+        assertTrue(material.getSql().contains("src.material_id IS NOT NULL AND src.style_id IS NULL"));
+        assertTrue(material.getSql().contains("MIN(e.event_time)"));
+        assertFalse(material.getSql().contains("AND d.status='POSTED' AND d.deleted=0 AND l.deleted=0"));
+        var materialLock = config.getMappedStatement(StockMonthDao.class.getName() + ".latestMaterial")
+                .getBoundSql(Map.of("ids", List.of(2L, 3L)));
+        assertEquals(2, materialLock.getParameterMappings().size());
+        assertTrue(materialLock.getSql().contains("stock_type = 'material'"));
+        assertTrue(materialLock.getSql().contains("FOR SHARE"));
+        var deficit = config.getMappedStatement(StockMonthDao.class.getName() + ".hasDeficit")
+                .getBoundSql(Map.of("ids", List.of(), "end", FIRST.atStartOfDay()));
+        assertTrue(deficit.getSql().contains("1 = 0"));
     }
 
     /** 按主键顺序共享锁两仓 -> 任一仓已结阻断边界内业务 -> 边界后允许。 */
     @Test
     void locksBothWarehousesBeforeCheckingPeriod() {
+        var guard = new StockPeriodGuard(warehouses, months);
         // 故意以反序传入调出、调入仓。
         var ids = List.of(1L, 9L);
         when(warehouses.shareByIds(ids)).thenReturn(List.of(new BasicWarehouseEntity(), new BasicWarehouseEntity()));
         when(months.latest(ids)).thenReturn(FIRST);
-        assertThrows(BusinessException.class, () -> service.requireOpen(9L, 1L, FIRST.plusDays(30)));
-        service.requireOpen(9L, 1L, FIRST.plusMonths(1));
+        assertThrows(BusinessException.class, () -> guard.requireOpen(9L, 1L, FIRST.plusDays(30)));
+        guard.requireOpen(9L, 1L, FIRST.plusMonths(1));
         // 锁后方可读取最新边界。
         var order = inOrder(warehouses, months);
         order.verify(warehouses).shareByIds(ids);
@@ -355,5 +375,134 @@ class StockMonthServiceTest {
                 .thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.NONE, 1L, List.of()));
         assertThrows(BusinessException.class, () -> service.change(new Change(1L, "2024-12", 0, false), true));
         verify(months, never()).insert(any(StockMonth.class));
+    }
+
+    /** 仅给物料页权限，另设可见面料、无颜色权限的辅料。 */
+    private void materialSetup() {
+        permissions.setPermissionList(List.of("stock:materialMonth:query", "stock:materialMonth:export",
+                "stock:materialMonth:close", "stock:materialMonth:reopen", "material:item:query"));
+        var visible = Set.of("warehouseName", "category", "itemCode", "itemName", "batch", "spec", "unit",
+                "color", "opening", "closing");
+        when(sources.materialMonthKeys(anyList())).thenReturn(visible);
+        var restricted = new HashSet<>(visible);
+        restricted.remove("color");
+        when(sources.items(eq(StockReportKind.report), anySet(), anySet())).thenReturn(Map.of(
+                new Product(17L, null), new Item("面料", "M-1", "棉布", visible),
+                new Product(18L, null), new Item("辅料", "F-1", "纽扣", restricted)));
+        var fabric = batch(101L, 0L);
+        fabric.styleId = null;
+        fabric.materialId = 17L;
+        fabric.spec = "150cm";
+        var accessory = batch(102L, 0L);
+        accessory.styleId = null;
+        accessory.materialId = 18L;
+        when(months.materialBatches(1L)).thenReturn(List.of(accessory, fabric));
+    }
+
+    /** 同仓物料和成品期间独立；调入仓已封账时不可继续。 */
+    @Test
+    void materialAndFinishedPeriodsAreIndependent() {
+        var guard = new StockPeriodGuard(warehouses, months);
+        var ids = List.of(1L, 9L);
+        when(warehouses.shareByIds(ids)).thenReturn(List.of(new BasicWarehouseEntity(), new BasicWarehouseEntity()));
+        when(months.latestMaterial(ids)).thenReturn(FIRST);
+        assertThrows(BusinessException.class, () -> guard.requireMaterialOpen(9L, 1L, FIRST.plusDays(30)));
+        guard.requireOpen(9L, 1L, FIRST);
+        guard.requireMaterialOpen(9L, 1L, FIRST.plusMonths(1));
+        var order = inOrder(warehouses, months);
+        order.verify(warehouses).shareByIds(ids);
+        order.verify(months).latestMaterial(ids);
+    }
+
+    /** 面料颜色和规格权限不能用于辅料，未授权维度不可由筛选及导出间接读取。 */
+    @Test
+    void materialRowsRespectPerArchiveVisibilityAndExport() {
+        var q = new MaterialQuery(1L, "2025-01", 1, 20, null, null, "红", null, false, false);
+        assertThrows(BusinessException.class, () -> service.materialPage(q));
+        materialSetup();
+        assertThrows(BusinessException.class, () -> service.page(QUERY));
+        when(reports.periods(eq(List.of(101L)), any(), any())).thenReturn(List.of(amounts("101")));
+        var page = service.materialPage(q);
+        assertEquals(1, page.total);
+        assertEquals("棉布", page.list.getFirst().itemName);
+        assertNull(page.list.getFirst().inbound);
+        assertTrue(page.canOperate);
+        assertEquals("2024-12", page.nextMonth);
+        var sheet = service.materialExport(q);
+        assertTrue(sheet.columns().stream().noneMatch(c -> c.title().equals("入库数量")));
+        assertEquals(List.of("6.61111111"), sheet.columns().stream().filter(c -> c.title().equals("期末数量"))
+                .findFirst().orElseThrow().values());
+        permissions.setPermissionList(List.of("stock:materialMonth:query"));
+        assertThrows(BusinessException.class, () -> service.materialExport(q));
+        assertThrows(BusinessException.class, () -> service.changeMaterial(new Change(1L, "2024-12", 0, false), true));
+    }
+
+    /** 任一档案超出范围时只返回可见批次，但不能按部分商品办理整仓月结。 */
+    @Test
+    void partialMaterialAccessCannotCloseOrReadHiddenAmounts() {
+        materialSetup();
+        var fabric = batch(101L, 0L);
+        fabric.styleId = null;
+        fabric.materialId = 17L;
+        var hidden = batch(105L, 0L);
+        hidden.styleId = null;
+        hidden.materialId = 23L;
+        when(months.materialBatches(1L)).thenReturn(List.of(fabric, hidden));
+        var negative = amounts("101");
+        negative.opening = BigDecimal.ONE.negate();
+        negative.closing = BigDecimal.ZERO;
+        when(reports.periods(eq(List.of(101L)), any(), any())).thenReturn(List.of(negative));
+        var abnormal = new MaterialQuery(1L, "2025-01", 1, 10, null, "面料", null, null, true, true);
+        var result = service.materialPage(abnormal);
+        assertFalse(result.canOperate);
+        assertEquals(1, result.total);
+        assertEquals(BigDecimal.ZERO, result.list.getFirst().closing);
+        assertThrows(BusinessException.class, () -> service.changeMaterial(new Change(1L, "2024-12", 0, false), true));
+        when(sources.materialMonthKeys(anyList())).thenReturn(Set.of("category", "closing"));
+        assertThrows(BusinessException.class, () -> service.materialPage(abnormal));
+        verify(months, never()).insert(any(StockMonth.class));
+    }
+
+    /** 中间月份负数拒绝补结，正常后按月创建独立状态；反结不得跨月或使用旧版本。 */
+    @Test
+    void materialCloseChecksIntermediateMonthsAndOnlyReopensLatest() {
+        materialSetup();
+        var ids = List.of(102L, 101L);
+        var catchUp = new Change(1L, "2025-01", 0, true);
+        when(months.hasDeficit(ids, FIRST.plusMonths(2).atStartOfDay())).thenReturn(true, false);
+        assertThrows(BusinessException.class, () -> service.changeMaterial(catchUp, true));
+        verify(months, never()).insert(any(StockMonth.class));
+        service.changeMaterial(catchUp, true);
+        var records = ArgumentCaptor.forClass(StockMonth.class);
+        verify(months, times(2)).insert(records.capture());
+        assertTrue(records.getAllValues().stream().allMatch(row -> "material".equals(row.stockType)));
+        verify(months, never()).batches(anyLong());
+        when(months.selectList(any())).thenReturn(List.of(closed(FIRST), closed(FIRST.plusMonths(1))));
+        assertThrows(BusinessException.class, () -> service.changeMaterial(new Change(1L, "2024-12", 2, false), false));
+        assertThrows(BusinessException.class, () -> service.changeMaterial(new Change(1L, "2025-01", 1, false), false));
+        when(months.update(any(StockMonth.class), any())).thenReturn(1);
+        service.changeMaterial(new Change(1L, "2025-01", 2, false), false);
+        verify(months).update(argThat((StockMonth state) -> !state.closed && "material".equals(state.stockType)), any());
+        verifyNoInteractions(publisher);
+        TransactionSynchronizationManager.getSynchronizations().forEach(TransactionSynchronization::afterCommit);
+        verify(publisher, times(3)).publish(any(DataChangeAuditEventCommand.class));
+    }
+
+    /** 真实注册字段，复核仓库、物料档案、入库数量和来源字段撤权。 */
+    @Test
+    void materialFieldsRequireSourceAndReadonlyRegistry() {
+        var registry = new FieldAccess(StockMaterialMonthVO.class, StockMaterialMonthVO.Page.class, StockMaterialMonthExcelVO.class);
+        assertTrue(registry.isRegistered(StockMaterialMonthExcelVO.class));
+        assertFalse(registry.definition("stockMaterialMonth", "closing").editable());
+        materialSetup();
+        var supply = mock(SupplyService.class);
+        var real = new StockReportSources(fields, scopes, null, warehouses, null, null, null, null, reports, supply, null);
+        var keys = List.of("warehouseName", "category", "closing", "spec", "binName");
+        assertThrows(BusinessException.class, () -> real.materialMonthKeys(keys));
+        when(supply.canReadLots()).thenReturn(true);
+        when(fields.canView("materialItem", "specifications")).thenReturn(false);
+        assertEquals(Set.of("warehouseName", "category", "closing"), real.materialMonthKeys(keys));
+        when(fields.canView("supplyInbound", "quantity")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> real.materialMonthKeys(keys));
     }
 }

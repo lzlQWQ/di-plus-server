@@ -12,7 +12,7 @@ import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationDocument;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationLine;
 import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
-import com.diluxue.diplus.boot.module.business.stock.service.StockMonthService;
+import com.diluxue.diplus.boot.module.business.stock.service.StockPeriodGuard;
 import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
@@ -52,7 +52,7 @@ public class CooperationStock {
     private final FieldAccess fields;
     private final SnowflakeIdGenerator ids;
     private final BizNoUtil numbers;
-    private final StockMonthService months;
+    private final StockPeriodGuard months;
 
     /** 检查本单主从字段 -> 按仓库和物料筛选库存 -> 只返回有权读取的标签和可用量。 */
     public List<Map<String,Object>> options(CooperationKind k, String keyword, Long warehouseId, Long materialId) {
@@ -125,6 +125,11 @@ public class CooperationStock {
         boolean reverse = "reverse".equals(action);
         // 其他操作只核验预占，不产生实存流水。
         boolean movement = reverse || "post".equals(action);
+        // 在外实耗与损耗不再扣仓库实存。面辅料加工入库、领退料及其冲销按物料期间校验。
+        if (movement && (k.pick() || k == CooperationKind.refund
+                || k == CooperationKind.fabricin || k == CooperationKind.accessoryin)) {
+            months.requireMaterialOpen(doc.warehouseId, null, doc.date);
+        }
         if (k.pick() || k.outside()) {
             // 同批合并后再校验，避免多条明细各自校验通过导致超额。
             picks(k,doc,lines,action);

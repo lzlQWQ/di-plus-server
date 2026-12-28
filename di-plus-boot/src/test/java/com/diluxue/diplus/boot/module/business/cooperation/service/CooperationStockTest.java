@@ -8,7 +8,7 @@ import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationDocument;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationLine;
 import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
-import com.diluxue.diplus.boot.module.business.stock.service.StockMonthService;
+import com.diluxue.diplus.boot.module.business.stock.service.StockPeriodGuard;
 import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
@@ -39,7 +39,7 @@ class CooperationStockTest {
     /** 统一入库号池。 */
     private final BizNoUtil numbers = mock(BizNoUtil.class);
     /** 外协成品与仓储共用的期间限制。 */
-    private final StockMonthService months = mock(StockMonthService.class);
+    private final StockPeriodGuard months = mock(StockPeriodGuard.class);
     /** 本轮被测的跨模块库存编排。 */
     private final CooperationStock service = new CooperationStock(supply,dao,fields,ids,numbers,months);
     /** 同一仓库下的外协单。 */
@@ -254,6 +254,21 @@ class CooperationStockTest {
         service.verify(CooperationKind.processin,doc,rows,"reverse");
         verify(dao).event(eq(500L),argThat(r -> r.lotId.equals(48L)),eq("coop-reverse"),
                 eq(BigDecimal.valueOf(-5)),any(),any());
+    }
+
+    /** 加工出入、外协领料与退料均按物料期间控制，任何一侧拒绝后不产生部分流水。 */
+    @Test
+    void closedMaterialPeriodBlocksPicksReceiptsAndRefunds() {
+        doThrow(BusinessException.class).when(months).requireMaterialOpen(doc.warehouseId, null, doc.date);
+        for (var kind : List.of(CooperationKind.fabricpick, CooperationKind.accessorypick,
+                CooperationKind.fabricissue, CooperationKind.accessoryissue, CooperationKind.fabricin,
+                CooperationKind.accessoryin, CooperationKind.refund)) {
+            for (String action : List.of("post", "reverse")) {
+                assertThrows(BusinessException.class, () -> service.verify(kind, doc, List.of(line(22, 5)), action));
+            }
+        }
+        verify(months, times(14)).requireMaterialOpen(doc.warehouseId, null, doc.date);
+        verify(dao, never()).event(anyLong(), any(), anyString(), any(), any(), any());
     }
 
     /** 已封账拒绝外协及外购入库、退货 -> 正反两个方向都不会写入流水。 */

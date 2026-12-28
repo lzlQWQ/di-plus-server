@@ -248,6 +248,23 @@ class StockReportSources {
         return visible;
     }
 
+    /** 核实台账及仓库授权，只有可见面辅料档案的字段才可用作物料月结筛选或表头。 */
+    Set<String> materialMonthKeys(List<String> columns) {
+        // 实存和出入量的来源与采购入库流水一致。
+        require(supply.canReadLots() && see("supplyInbound", "balance", "quantity"));
+        Set<String> keys = new HashSet<>();
+        // 不把一种物料的授权套在另一种上。这里仅决定可提供的列，输出每行仍由 items 复核。
+        for (var type : MaterialArchive.values()) {
+            if (granted(type.permission + "query") && see(type.resource, "code", "name")) {
+                keys.addAll(materialKeys(type, new HashSet<>(columns)));
+            }
+        }
+        if (!granted("basic:location:query") || !see("basicLocation", "code", "name")) keys.remove("binName");
+        keys.removeIf(key -> !fields.canView("stockMaterialMonth", key));
+        require(keys.contains("warehouseName") && see("stockMaterialMonth", "month"));
+        return keys;
+    }
+
     /** 面辅料沿用采购入库库存台账及各自档案的维度授权。 */
     private Set<String> materialKeys(MaterialArchive type, Set<String> keys) {
         var visible = new HashSet<>(keys);

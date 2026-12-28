@@ -1,4 +1,4 @@
--- 只读。MySQL 8.4，适用于 V20261228.16 及 demo-business.sql。仅核对指定样本，按 demo.md 区分各阶段。
+-- 只读。MySQL 8.4，适用于 V20261228.16 及 demo-business.sql，第 4 项需完成 V20261228.47。仅核对指定样本，按 demo.md 区分各阶段。
 -- 1. 明细合计、汇率和过账/冲销方向。余额仅合计六张样本，不能代表该往来单位的全部余额。
 WITH docs AS (
     SELECT d.id,d.number,d.status,d.kind,d.partner_type,d.partner_id,d.currency_code,d.exchange_rate,d.total_amount,d.base_amount,
@@ -71,7 +71,7 @@ WITH monthly AS (
 )
 SELECT CONCAT('PC-',l.lot_id) AS batch,l.period_start,l.closing-l.change_qty AS opening,l.received,l.shipped,l.closing,
        IF(s.closed=1,'已月结','试算') AS month_status
-FROM ledger l LEFT JOIN stock_month s ON s.warehouse_id=l.warehouse_id AND s.period_start=l.period_start
+FROM ledger l LEFT JOIN stock_month s ON s.warehouse_id=l.warehouse_id AND s.stock_type='finished' AND s.period_start=l.period_start
 ORDER BY l.period_start,l.lot_id;
 
 -- 5. 仅统计演示公开款。有效期两端留空时不限制起止日。
