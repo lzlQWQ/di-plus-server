@@ -604,7 +604,7 @@ class PageDesignTest {
                 var inspection = new PageRecords.Query(module.name(),module.source,module.table,module.kind,
                         false,false,true,false,true,self,List.of(warehouses),List.of(15L),null,List.of(),0,20,null,false,false,operation);
                 String statement=rows.getBoundSql(inspection).getSql().replaceAll("\\s+"," ");
-                assertTrue(statement.contains("t.status='DRAFT' AND ((t.warehouse_id IS NULL AND t.source_type IN ('MATERIAL','PURCHASE'))"),statement);
+                assertTrue(statement.contains("t.status='DRAFT' AND ((t.warehouse_id IS NULL AND t.source_type IN ('MATERIAL','PURCHASE','DELIVERY'))"),statement);
                 assertEquals(operation==warehouses ? 2 : 1,statement.split("OR t.warehouse_id IN",-1).length-1,statement);
             }
         }
@@ -642,6 +642,19 @@ class PageDesignTest {
                     && sql.contains("t.deleted=0") && sql.contains("version=?"),sql);
             assertEquals(module==PageModule.stockSale,sql.contains("sl.source_line_idISNOTNULL"),sql);
             assertEquals(module.finance()==null ? 2 : 0,sql.split("t.warehouse_idIN",-1).length-1,sql);
+        }
+        // 送货和销售不依赖仓库，独立的销售表没有共表类别列。
+        for (var module:List.of(PageModule.salesOrder, PageModule.supplyFabricDelivery, PageModule.supplyAccessoryDelivery,
+                PageModule.financeReceivablestatement, PageModule.financePayablestatement, PageModule.financeReceipt, PageModule.financePayout)) {
+            var lock=new PageRecords.Query(module.name(),module.source,module.table,module.kind,false,false,true,false,true,
+                    self,List.of(),null,null,List.of(),0,1,6L,true,false,null);
+            var update=touch.getBoundSql(Map.of("q",lock,"version",1,"user",17L)).getSql().replaceAll("\\s+","");
+            assertTrue(update.contains("UPDATE"+module.table+"tSET") && update.contains("t.create_by=?")
+                    && update.contains("t.status='DRAFT'") && update.contains("t.deleted=0") && !update.contains("warehouse_id"),update);
+            assertEquals(module!=PageModule.salesOrder,update.contains("t.kind=?"),update);
+            var select=rows.getBoundSql(lock).getSql().replaceAll("\\s+","");
+            assertTrue(select.contains("t.number") && select.contains("t.create_by=?") && select.contains("FORUPDATE"),select);
+            assertEquals(module!=PageModule.salesOrder,select.contains("t.kind=?"),select);
         }
         // 检验员使用真实主表人员列，不进入自定义字段值表。
         var inspection=new PageRecords.Query("supplyAccessoryQuality","supplyAccessoryQuality","supply_record","AccessoryQuality",

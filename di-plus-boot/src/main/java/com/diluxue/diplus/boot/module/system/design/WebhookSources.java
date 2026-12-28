@@ -98,6 +98,8 @@ import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.vo.CooperationFields;
 import com.diluxue.diplus.boot.module.business.finance.domain.vo.FinanceFields;
 import com.diluxue.diplus.boot.module.business.finance.service.FinanceService;
+import com.diluxue.diplus.boot.module.business.sales.service.SalesService;
+import com.diluxue.diplus.boot.module.business.sales.domain.vo.SalesFields;
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockFields;
 import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationService;
 import com.diluxue.diplus.boot.module.business.stock.service.StockService;
@@ -127,6 +129,7 @@ public class WebhookSources {
 
     /** 确定业务模块 -> 共表按资源匹配独立输出模型，单表匹配固定类型 -> 未登记的来源拒绝。 */
     static Class<?> model(PageModule module) {
+        if (module==PageModule.salesOrder) return SalesFields.Edit.class;
         if (module.stock() != null || module.cooperation() != null || module.finance() != null) {
             // 共表单据的字段模型按授权资源精确对应，不能复用相邻单据的字段清单。
             Class<?> fields = module.finance() != null ? FinanceFields.class
@@ -203,6 +206,10 @@ public class WebhookSources {
             groups.put("techPack", ProductItemTechFields.Pack.class);
             groups.put("techWash", ProductItemTechFields.Wash.class);
             groups.put("techFee", ProductItemTechFields.Fee.class);
+            groups.put("techGrade", ProductItemTechFields.Grade.class);
+            groups.put("techFitting", ProductItemTechFields.Fitting.class);
+            groups.put("techFill", ProductItemTechFields.Fill.class);
+            groups.put("techBox", ProductItemTechFields.Box.class);
             groups.keySet().removeIf(section -> !ProductItemTechService.canViewGroup(access,
                     DetailColumn.technicalGroup(module.name(),section)));
             return groups;
@@ -322,6 +329,8 @@ public class WebhookSources {
 
     /** 按白名单分派原业务服务 -> 共表按单据类型复核权限及来源，其他页面按原服务读取 -> 返回授权详情。 */
     private Object read(PageModule module, Long id, Set<String> paths) {
+        // 销售单按当前身份复核来源，禁止使用客户端提供的行内容。
+        if (module==PageModule.salesOrder) return beans.getBean(SalesService.class).snapshot(id);
         if (module.finance() != null) {
             // 会计科目、往来单位、币种和资金账户须重新按当前身份核验。
             return beans.getBean(FinanceService.class).snapshot(module.finance(), id);

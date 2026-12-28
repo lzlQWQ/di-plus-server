@@ -17,7 +17,8 @@ public interface DetailColumn {
             case "stockTransfer","stockCount","stockAdjust","stockOtherin",
                  "stockOtherout","stockSale","stockRoll","stockSafety","stockSelfin",
                  "stockFactoryreject","stockAllocate","stockSalereturn" -> Map.of("lines","单据明细");
-            case "financePayableopening","financePayableadjust","financePayableexpense",
+            case "salesOrder","financeReceivablestatement","financePayablestatement","financeReceipt","financePayout",
+                 "financePayableopening","financePayableadjust","financePayableexpense",
                  "financeReceivableopening","financeAdvance","financeReceivableadjust" -> Map.of("lines","单据明细");
             case "cooperationBuy","cooperationBuyin","cooperationBuyreturn",
                  "cooperationProcess","cooperationFabricpick","cooperationAccessorypick",
@@ -31,7 +32,8 @@ public interface DetailColumn {
                     Map.entry("factories","指定加工厂"),Map.entry("materials","面辅料"),Map.entry("brands","品牌"),
                     Map.entry("parts","套装组成"),Map.entry("measurements","尺寸表"),Map.entry("crafts","工艺"),
                     Map.entry("operations","工序"),Map.entry("customers","客户"),Map.entry("techConsumption","配色分码"),
-                    Map.entry("techPack","包装"),Map.entry("techWash","洗唛"),Map.entry("techFee","其他费用"));
+                    Map.entry("techPack","包装"),Map.entry("techWash","洗唛"),Map.entry("techFee","其他费用"),
+                    Map.entry("techGrade","尺寸推码"),Map.entry("techFitting","定制量体"),Map.entry("techFill","充绒"),Map.entry("techBox","箱规"));
             case "materialItem","materialAccessory" -> Map.of("specs","规格","units","辅助单位","seasons","年份季节",
                     "elements","成分","attributes","扩展属性","risks","风险评估");
             default -> Map.of();
@@ -46,6 +48,10 @@ public interface DetailColumn {
             case "techPack" -> "pack";
             case "techWash" -> "wash";
             case "techFee" -> "fee";
+            case "techGrade" -> "grade";
+            case "techFitting" -> "fitting";
+            case "techFill" -> "fill";
+            case "techBox" -> "box";
             default -> null;
         };
     }

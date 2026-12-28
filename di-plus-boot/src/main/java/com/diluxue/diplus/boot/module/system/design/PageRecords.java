@@ -8,6 +8,7 @@ import com.diluxue.diplus.base.module.support.audit.security.*;
 import com.diluxue.diplus.boot.module.business.stock.service.StockService;
 import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationService;
 import com.diluxue.diplus.boot.module.business.finance.service.FinanceService;
+import com.diluxue.diplus.boot.module.business.sales.service.SalesService;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.diluxue.diplus.boot.module.business.supply.service.*;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
@@ -38,6 +39,7 @@ public class PageRecords {
     private final ObjectProvider<CooperationService> cooperation;
     private final ObjectProvider<BasicWarehouseRuleService> warehouseRules;
     private final ObjectProvider<FinanceService> finance;
+    private final ObjectProvider<SalesService> sales;
     private final PlatformTransactionManager transactions;
 
     @Data
@@ -96,7 +98,8 @@ public class PageRecords {
     /** 核对编辑权和状态字段 -> 需要转单的入口附加转单要求，投影一律拒绝。 */
     private boolean writable(PageModule m) {
         // 财务单据按自身状态控制，禁止通过工作簿绕开状态查看权。
-        if (m.finance()!=null) return granted(m.updatePermission()) && fields.canView(m.source,"status");
+        if (m.finance()!=null || m==salesOrder) return granted(m.updatePermission()) && fields.canView(m.source,"status")
+                && (m.finance()==null || !m.finance().linked() || granted(m.prefix+"source"));
         if (m==basicWarehouseRule) return granted(m.updatePermission()) && granted("basic:warehouse:query")
                 && fields.canView("basicWarehouse","code") && fields.canView("basicWarehouse","name");
         // 自制入库、退厂和客户退货均强制关联来源，销售出库的可选配货来源另在 SQL 逐单检查。
@@ -133,7 +136,7 @@ public class PageRecords {
         ResolvedDataScope warehouseEdit=null;
         // 默认规则在全公司共享，仓库操作范围只限制编辑，不限制规则查询。
         if (m==basicWarehouseRule) warehouseEdit=scopes.resolve(WAREHOUSE_OPERATE);
-        if (m.stock()!=null || m==basicWarehouse || m==basicLocation || m.supply()!=null && m!=supplySubject
+        if (m.stock()!=null || m==basicWarehouse || m==basicLocation || m.supply()!=null && m!=supplySubject && !m.supply().delivery()
                 || m.cooperation()!=null && m.cooperation().headers.contains("warehouseId")) {
             warehouses.add(scopes.resolve(WAREHOUSE_QUERY));
             if (id!=null) warehouses.add(scopes.resolve(WAREHOUSE_OPERATE));
@@ -147,6 +150,10 @@ public class PageRecords {
         if (id==null && m.supply()!=null && m.supply().inspection()) {
             // 既有指定主键只允许取交集。
             subset=supply.inspectionIds(m.supply(),subset);
+        }
+        if (id==null && m.supply()!=null && m.supply().delivery()) {
+            // 送货不产生仓库记录，读取范围由采购来源和送货单共同决定。
+            subset=supply.deliveryIds(m.supply(),subset);
         }
         var scope=style ? PRODUCT_ITEM : m.scope();
         if (m==supplyInventory) {
@@ -205,7 +212,8 @@ public class PageRecords {
         // 有来源的单据等待锁后需要重读来源与状态，其他模块沿用默认隔离级别。
         var tx=new TransactionTemplate(transactions);
         // 各请求独立设置事务隔离级别，避免影响并发请求。
-        if (m.stock()!=null || m.cooperation()!=null || m.finance()!=null || m.supply()!=null && m.supply().inspection())
+        if (m.stock()!=null || m.cooperation()!=null || m.finance()!=null || m==salesOrder
+                || m.supply()!=null && (m.supply().inspection() || m.supply().delivery()))
             tx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         return tx.execute(status -> updateLocked(m,patches));
     }
@@ -224,12 +232,14 @@ public class PageRecords {
         }
         // 库存统一先锁涉及的仓库，再锁单据并复核来源，和原单保存、过账保持同一顺序。
         if (m.stock()!=null) stock.getObject().lockExtensionUpdates(m.stock(),sorted.keySet());
+        // 批改销售订单复用原单的锁顺序和客户、规格、状态复核。
+        if (m==salesOrder) sales.getObject().lockExtensionUpdates(sorted.keySet());
         int changed=0;
         for (var p:sorted.values()) {
             // 财务动态值只能修改仍可维护的单据，引用权限也以锁定后的原单为准。
             if (m.finance()!=null) finance.getObject().verifyExtensionUpdate(m.finance(),p.id());
             // 面料与辅料必须分别复核采购来源及收货范围。
-            if (m.supply()!=null && m.supply().inspection()) supply.verifyExtensionUpdate(m.supply(),p.id());
+            if (m.supply()!=null && (m.supply().inspection() || m.supply().delivery())) supply.verifyExtensionUpdate(m.supply(),p.id());
             // 外协单据含多级来源，写入前按原单锁定并核对仓库、来源权限和可用额度。
             if (m.cooperation()!=null) cooperation.getObject().verifyExtensionUpdate(m.cooperation(),p.id());
             // 默认规则共享查看，但修改同原档案一样要求所指仓库的操作范围。
@@ -249,6 +259,7 @@ public class PageRecords {
                 if (m.stock()!=null) stock.getObject().recordExtensionChange(m.stock(),p.id(),p.version()+1);
                 // 仅实际发生动态值变更的财务单记录新版本，审计不保存字段明文。
                 if (m.finance()!=null) finance.getObject().recordExtensionChange(m.finance(),p.id(),p.version()+1);
+                if (m==salesOrder) sales.getObject().recordExtensionChange(p.id(),p.version()+1);
                 changed++;
             }
         }

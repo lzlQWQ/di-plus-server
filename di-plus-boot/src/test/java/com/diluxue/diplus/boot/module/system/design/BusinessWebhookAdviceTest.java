@@ -22,7 +22,25 @@ class BusinessWebhookAdviceTest {
         assertNull(BusinessWebhookAdvice.action("createBatch",null,new Object[]{SupplyKind.Inbound,null}));
     }
 
-    /** 遍历六种财务单据 -> 比对页面、字段及明细组授权 -> 验证只有真实流程动作允许触发通知。 */
+    /** 批量送货只接受送货入口，销售只使用独立的命令类型与状态白名单。 */
+    @Test void salesAndDeliveriesDoNotBorrowOtherActions() throws Exception {
+        for (var kind:List.of(SupplyKind.FabricDelivery,SupplyKind.AccessoryDelivery)) {
+            assertEquals("deliveryBatch",BusinessWebhookAdvice.action("createDeliveries",null,new Object[]{kind,null}));
+            assertNull(BusinessWebhookAdvice.action("createBatch",null,new Object[]{kind,null}));
+            assertEquals("reverse",BusinessWebhookAdvice.action("executeTransition",null,new Object[]{kind,"reverse",null}));
+            assertNull(BusinessWebhookAdvice.action("executeTransition",null,new Object[]{kind,"post",null}));
+            assertEquals(Set.of("supplierNo","dueDate","grossWeight","netWeight","rollNumber","remark"),
+                    PageDesignService.configurable(kind.resource));
+        }
+        assertNull(BusinessWebhookAdvice.action("createDeliveries",null,new Object[]{SupplyKind.FabricQuality,null}));
+        var sale=new com.diluxue.diplus.boot.module.business.sales.domain.dto.SalesUpdateDTO.Transition(1L,0);
+        for (var action:List.of("approve","unapprove","close","reopen","void"))
+            assertEquals(action,BusinessWebhookAdvice.action("executeTransition",sale,new Object[]{action,sale}));
+        assertNull(BusinessWebhookAdvice.action("executeTransition",sale,new Object[]{"post",sale}));
+        assertNull(BusinessWebhookAdvice.action("executeTransition",null,new Object[]{"close",null}));
+    }
+
+    /** 遍历各类财务单据 -> 比对页面、字段及明细组授权 -> 验证只有真实流程动作允许触发通知。 */
     @Test void financeUsesItsOwnHeaderLineAndTransitionPermissions() throws Exception {
         // 启动时注册的目录包含各单据独立的新增和修改权。
         var fields=MvcConfig.fieldAccess();
@@ -53,7 +71,7 @@ class BusinessWebhookAdviceTest {
             assertNull(FieldRule.mainKind("imageFileId1"));
             assertNull(FieldRule.mainKind("imageFileId2"));
             // 删除、归还均不属于财务已保存状态。
-            for (String action:List.of("approve","unapprove","post","reverse","void","delete","return")) {
+            for (String action:List.of("approve","unapprove","post","reverse","void","settle","unsettle","delete","return")) {
                 // 仅登记过的同类流程动作允许通知。
                 assertEquals(kind.transitions().contains(action) ? action : null,
                         BusinessWebhookAdvice.action("executeTransition",null,new Object[]{kind,action,null}));

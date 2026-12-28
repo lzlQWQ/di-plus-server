@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.system.design;
 
+import com.diluxue.diplus.boot.module.business.sales.service.SalesService;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
@@ -196,6 +197,8 @@ public class WebhookService {
                     || cooperation!=null && cooperation.transitions().contains(flow.trigger())
                     || stock!=null && stock.transitions().contains(flow.trigger())
                     || finance!=null && finance.transitions().contains(flow.trigger())
+                    || module==PageModule.salesOrder && SalesService.TRANSITIONS.contains(flow.trigger())
+                    || module.supply()!=null && module.supply().delivery() && Set.of("void","reverse","deliveryBatch").contains(flow.trigger())
                     || module.supply()!=null && module.supply().inspection() && Set.of("void","reverse","inspectionBatch").contains(flow.trigger())
                     || resource.startsWith("sample") && flow.trigger().equals("void")
                     || resource.equals("sampleLoan") && flow.trigger().equals("return")
@@ -204,7 +207,13 @@ public class WebhookService {
                         case "techPackApprove" -> allowed(resource,"packApprove");
                         case "techPackRevoke" -> allowed(resource,"packRevoke");
                         case "techFeeApprove" -> allowed(resource,"feeApprove");
+                        case "techGradeApprove" -> allowed(resource,"gradeApprove");
+                        case "techFillApprove" -> allowed(resource,"fillApprove");
+                        case "techBoxApprove" -> allowed(resource,"boxApprove");
                         case "techFeeRevoke" -> allowed(resource,"feeRevoke");
+                        case "techGradeRevoke" -> allowed(resource,"gradeRevoke");
+                        case "techFillRevoke" -> allowed(resource,"fillRevoke");
+                        case "techBoxRevoke" -> allowed(resource,"boxRevoke");
                         default -> DetailColumn.technicalGroup(resource,flow.trigger()) != null
                                 && allowed(resource,"update") && allowed(resource,"techSave");
                     }
@@ -216,6 +225,9 @@ public class WebhookService {
                 case "void" -> "作废";
                 case "return" -> "归还";
                 case "inspectionBatch" -> "批量检验";
+                case "deliveryBatch" -> "批量送货";
+                case "settle" -> "结算";
+                case "unsettle" -> "撤销结算";
                 case "close" -> "关闭余量";
                 case "reopen" -> "恢复余量";
                 case "approve" -> "审核";
@@ -233,11 +245,17 @@ public class WebhookService {
                 case "updatePrices" -> "详情·更新未审核价格";
                 case "updateMappings" -> "详情·套装对照";
                 case "updatePictures" -> "批量导图";
-                case "techConsumption","techPack","techWash","techFee" -> "详情·"+DetailColumn.sections(resource).get(flow.trigger())+"·保存";
+                case "techConsumption","techPack","techWash","techFee","techGrade","techFitting","techFill","techBox" -> "详情·"+DetailColumn.sections(resource).get(flow.trigger())+"·保存";
                 case "techPackApprove" -> "详情·包装·审核";
                 case "techPackRevoke" -> "详情·包装·撤审";
                 case "techFeeApprove" -> "详情·其他费用·审核";
+                case "techGradeApprove" -> "详情·尺寸推码·审核";
+                case "techFillApprove" -> "详情·充绒·审核";
+                case "techBoxApprove" -> "详情·箱规·审核";
                 case "techFeeRevoke" -> "详情·其他费用·撤审";
+                case "techGradeRevoke" -> "详情·尺寸推码·撤审";
+                case "techFillRevoke" -> "详情·充绒·撤审";
+                case "techBoxRevoke" -> "详情·箱规·撤审";
                 case "update","updateSkuStatus","updatePriceApproval","updateStatus" -> "";
                 default -> key;
             };
@@ -280,7 +298,7 @@ public class WebhookService {
     /** 原业务成功后通知 -> 仅处理当前已发布并且未隐藏的服务端动作。 */
     void afterSuccess(String resource,Publication page,String trigger,List<Long> records){
         if(!granted("system:webhook:send"))return;
-        boolean saving=Set.of("create","update","inspectionBatch").contains(trigger);
+        boolean saving=Set.of("create","update","inspectionBatch","deliveryBatch").contains(trigger);
         var context=saving?saveContext(page):null;
         String action=context!=null && context.copy() && trigger.equals("create")?"copy":trigger;
         var seen=new HashSet<String>();

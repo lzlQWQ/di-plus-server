@@ -14,6 +14,7 @@ import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKi
 import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationService;
 import com.diluxue.diplus.boot.module.business.finance.service.FinanceKind;
 import com.diluxue.diplus.boot.module.business.finance.service.FinanceService;
+import com.diluxue.diplus.boot.module.business.sales.service.SalesService;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyService;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
@@ -48,6 +49,7 @@ class StockPageRecordsTest {
     private final PageRecordDao dao = mock(PageRecordDao.class);
     private final PlatformTransactionManager tx = mock(PlatformTransactionManager.class);
     private final TransactionStatus status = mock(TransactionStatus.class);
+    private final SalesService sales=mock(SalesService.class);
     private PageRecords records;
 
     /** 配置已登录用户 -> 准备各业务服务、页面和事务 -> 保持其他模块默认无权。 */
@@ -67,7 +69,8 @@ class StockPageRecordsTest {
         when(fields.canView("stockTransfer","status")).thenReturn(true);
         when(fields.canView("stockSelfin","status")).thenReturn(true);
         // 新单据授予状态查看权，避免对来源权限的断言被其他权限提前拦截。
-        for (var module:List.of(PageModule.financeAdvance, PageModule.supplyFabricQuality,
+        for (var module:List.of(PageModule.financeAdvance, PageModule.supplyFabricQuality, PageModule.salesOrder,
+                PageModule.supplyFabricDelivery, PageModule.financePayout,
                 PageModule.stockFactoryreject, PageModule.stockSalereturn)) {
             // 统一页面版本便于覆盖批量写入和来源撤权。
             when(layouts.current(module.name())).thenReturn(new PageDesignDao.Page(module.name(),7,"{}"));
@@ -93,7 +96,10 @@ class StockPageRecordsTest {
         ObjectProvider<FinanceService> financeProvider=mock(ObjectProvider.class);
         // 所有财务入口共用业务服务，具体类别由请求路径的枚举决定。
         when(financeProvider.getObject()).thenReturn(finance);
-        records = new PageRecords(design,layouts,dao,fields,scopes,supply,provider,coopProvider,ruleProvider,financeProvider,tx);
+        @SuppressWarnings("unchecked")
+        ObjectProvider<SalesService> salesProvider=mock(ObjectProvider.class);
+        when(salesProvider.getObject()).thenReturn(sales);
+        records = new PageRecords(design,layouts,dao,fields,scopes,supply,provider,coopProvider,ruleProvider,financeProvider,salesProvider,tx);
     }
 
     @AfterEach
@@ -188,6 +194,38 @@ class StockPageRecordsTest {
             grants.setPermissionList(List.of(prefix+"query",prefix+"import",prefix+"update",prefix+"transfer"));
             assertDoesNotThrow(() -> records.excel(module,true));
         }
+    }
+
+    /** 送货查询按采购来源收窄且不套仓库，批改与财务对账都不能省略来源权限。 */
+    @Test void deliveryAndAccountWorkbookRequireSourcePermission() {
+        var grants=new UserPermission();
+        RequestUtil.setPermissionSource(() -> grants);
+        for (var module:List.of(PageModule.supplyFabricDelivery,PageModule.financePayout)) {
+            var prefix=module.prefix;
+            grants.setPermissionList(List.of(prefix+"query",prefix+"import",prefix+"update"));
+            assertThrows(BusinessException.class,()->records.excel(module,true));
+            String action=module.finance()!=null ? "source" : "transfer";
+            grants.setPermissionList(List.of(prefix+"query",prefix+"import",prefix+"update",prefix+action));
+            assertDoesNotThrow(()->records.excel(module,true));
+            if (module.supply()!=null) {
+                when(supply.deliveryIds(module.supply(),List.of(1L,2L))).thenReturn(List.of(1L));
+                records.list(module,null,null,1,20,List.of(1L,2L));
+                verify(dao).count(argThat(q->q.ids().equals(List.of(1L)) && q.warehouses().isEmpty()));
+            }
+        }
+    }
+
+    /** 撤销销售规格权限，必须在读取动态值之前按主键顺序复核并回滚。 */
+    @Test void revokedSalesSkuStopsWholeBatch() {
+        var grants=new UserPermission();
+        grants.setPermissionList(List.of("sales:order:query","sales:order:update"));
+        RequestUtil.setPermissionSource(() -> grants);
+        doThrow(BusinessException.class).when(sales).lockExtensionUpdates(any());
+        assertThrows(BusinessException.class,()->records.update(PageModule.salesOrder,List.of(
+                new PageRecords.Patch(8L,1,7,Map.of()),new PageRecords.Patch(2L,1,7,Map.of()))));
+        verify(sales).lockExtensionUpdates(argThat(keys->List.copyOf(keys).equals(List.of(2L,8L))));
+        verify(tx).rollback(status);
+        verifyNoInteractions(dao);
     }
 
     /** 来源撤权 -> 检验单列表只能返回来源交集 -> 写入时原服务拒绝并回滚。 */

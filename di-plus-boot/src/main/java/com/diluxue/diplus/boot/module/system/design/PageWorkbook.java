@@ -127,7 +127,7 @@ public class PageWorkbook {
             // 独立保存的技术资料按分组版本验旧，不能使用款号主表版本覆盖并发修改。
             var detail = technical.queryDetail(((PageDesignService.Row) record).getId(),technicalGroup);
             require(detail != null && detail.getVersion() != null);
-            check(!writing || !Set.of("pack","fee").contains(technicalGroup) || Boolean.FALSE.equals(detail.getApprovedFlag()),
+            check(!writing || !ProductItemTechService.reviewable(technicalGroup) || Boolean.FALSE.equals(detail.getApprovedFlag()),
                     "审核状态不可见或已审核的技术资料不允许导入");
             groupVersion = detail.getVersion();
             source = detail.getRows();

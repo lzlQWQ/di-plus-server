@@ -33,8 +33,8 @@ public record FieldRule(Kind kind, String min, String max, Integer scale, String
             case "productYear","tagPrice","outPrice","costPrice","processingPrice","developmentPrice","bulkPrice",
                  "productionMinutes","gramWeight","fabricWidth","shrinkWarp","shrinkWeft","lossRate","purchasePrice",
                  "netPrice","minOrder","leadDays","safetyStock","exchangeRate","taxRate","actualTaxRate","cycleDays",
-                 "laborCost","otherCost","profitRate","extraFee" -> Kind.NUMBER;
-            case "cutDate","exFactoryDate","plannedOfflineDate","shipDate","extendedDate","payDate" -> Kind.DATE;
+                 "laborCost","otherCost","profitRate","extraFee","grossWeight","netWeight" -> Kind.NUMBER;
+            case "cutDate","exFactoryDate","plannedOfflineDate","shipDate","extendedDate","payDate","dueDate" -> Kind.DATE;
             default -> Kind.TEXT;
         };
     }

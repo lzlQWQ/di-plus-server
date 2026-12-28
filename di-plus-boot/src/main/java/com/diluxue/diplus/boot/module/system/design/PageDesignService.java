@@ -247,11 +247,12 @@ public class PageDesignService implements DictService.ReferenceGuard {
             return keys;
         }
         // 抽检量只在抽检时存在，不允许公司规则使全检也必须填写。
-        if (module.supply() != null && module.supply().inspection()) {
+        if (module.supply() != null && (module.supply().inspection() || module.supply().delivery())) {
             // 排除系统必填和条件性数量，检验项目、不良说明、备注可追加规则。
             keys.addAll(module.supply().inputs);
             keys.removeAll(module.supply().required);
-            keys.remove("sampleQuantity");
+            // 抽样配置、卷匹和疵点取决于检验方式及来源，不能作为所有单据的固定要求。
+            keys.removeAll(Set.of("sampleQuantity","samplingLevel","qualityLevel","rolls","flaws"));
             return keys;
         }
         var stock = module.stock();
@@ -270,7 +271,8 @@ public class PageDesignService implements DictService.ReferenceGuard {
                 keys.addAll(MATERIAL_ANCHORS);
                 keys.removeAll(List.of("code","name","categoryId","purchaseUnitId","processUnitId"));
             }
-            case sampleQuote -> keys.addAll(List.of("customerId","laborCost","otherCost","profitRate","remark"));
+            case salesOrder -> keys.addAll(List.of("shop","remark"));
+            case sampleQuote -> keys.addAll(List.of("customerId","color","size","laborCost","otherCost","profitRate","remark"));
             case sampleOrder,sampleSchedule,sampleReview,sampleLoan,sampleProgress,sampleCapacity,sampleWage -> keys.add("remark");
             case productionOrder -> {
                 keys.addAll(ORDER_COMMON);
@@ -309,8 +311,8 @@ public class PageDesignService implements DictService.ReferenceGuard {
             fixed.addAll(List.of("number", "lines"));
             return fixed;
         }
-        // 两种检验单没有独立明细表，单号与固定检验项均保留。
-        if (module.supply() != null && module.supply().inspection()) {
+        // 送货与检验均按供应链原单保护单号和固定字段。
+        if (module.supply() != null && (module.supply().inspection() || module.supply().delivery())) {
             // 使用原检验单必填集合副本，避免修改共享目录。
             var fixed = new LinkedHashSet<>(module.supply().required);
             // 自动生成的检验单号不能隐藏。
@@ -329,6 +331,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
             case productItem -> Set.of("code", "name");
             case basicWarehouseRule -> Set.of("name", "business", "warehouseId");
             case materialItem, materialAccessory -> Set.of("code", "name", "categoryId", "purchaseUnitId", "processUnitId");
+            case salesOrder -> Set.of("number","date","customerId","dueDate","lines");
             case sampleQuote -> Set.of("number","date","styleId","lines");
             case sampleOrder -> Set.of("number","date","styleId","customerId","dueDate","sampleType","lines");
             case sampleSchedule,sampleProgress,sampleCapacity -> Set.of("number","date","sourceId","lines");
@@ -585,7 +588,9 @@ public class PageDesignService implements DictService.ReferenceGuard {
                     if (module.finance()!=null) {
                         // 以业务状态枚举为准，阻止保存当前页面无法识别的默认值。
                         check(Arrays.stream(FinanceKind.Status.values()).anyMatch(status -> status.name().equals(value)), "状态无效");
-                    } else if (module.supply()!=null && module.supply().inspection()) {
+                    } else if (module==PageModule.salesOrder) {
+                        check(Set.of("DRAFT","APPROVED","CLOSED","VOID").contains(value),"状态无效");
+                    } else if (module.supply()!=null && (module.supply().inspection() || module.supply().delivery())) {
                         // 检验单审核后可直接冲销，不使用库存过账状态。
                         check(Set.of("DRAFT","APPROVED","VOID","REVERSED").contains(value),"状态无效");
                     } else check(stock==null && cooperation==null ? value.matches("[A-Za-z0-9_]{1,32}")
@@ -704,11 +709,12 @@ public class PageDesignService implements DictService.ReferenceGuard {
     private Set<String> baseFilters(String resource) {
         var allowed=new HashSet<String>();
         var module=PageModule.valueOf(resource);
-        if (module.cooperation()!=null || module.stock()!=null || module.finance()!=null
-                || module.supply()!=null && module.supply().inspection()) {
+        if (module.cooperation()!=null || module.stock()!=null || module.finance()!=null || module==PageModule.salesOrder
+                || module.supply()!=null && (module.supply().inspection() || module.supply().delivery())) {
             if (!allowed(resource,"query")) return allowed;
             if (access.canView(resource,"status")) allowed.add("status");
             if (access.canView(resource,"number")) allowed.add("keyword");
+            if (module==PageModule.salesOrder && access.canView(resource,"shop")) allowed.add("shop");
             if (module.supply()!=null && module.supply().inspection()) {
                 if (access.canView(resource,"sourceType")) allowed.add("sourceType");
                 if (access.canView(resource,"inspectionType")) allowed.add("inspectionType");
@@ -716,7 +722,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
             // 检验列表无日期区间，财务区间起点与库存的请求参数不同。
             if (module.supply()==null && access.canView(resource,"date")) {
                 // 使用各自分页接口的参数，不能将一个页面的筛选条件套给另一个页面。
-                allowed.addAll(List.of(module.finance()!=null ? "startDate" : "beginDate","endDate"));
+                allowed.addAll(List.of(module.finance()!=null || module==PageModule.salesOrder ? "startDate" : "beginDate","endDate"));
             }
             return allowed;
         }

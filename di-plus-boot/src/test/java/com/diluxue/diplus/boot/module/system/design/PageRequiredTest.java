@@ -111,7 +111,9 @@ class PageRequiredTest {
                         new com.diluxue.diplus.boot.module.business.sample.domain.entity.SampleDocument();
                 case stockTransfer,stockCount,stockAdjust,stockOtherin,stockOtherout,stockSale,stockRoll,stockSafety,stockSelfin,
                         stockFactoryreject,stockAllocate,stockSalereturn -> new StockDocument();
-                case supplyFabricQuality,supplyAccessoryQuality -> new SupplyRecord();
+                case supplyFabricQuality,supplyAccessoryQuality,supplyFabricDelivery,supplyAccessoryDelivery -> new SupplyRecord();
+                case salesOrder -> new com.diluxue.diplus.boot.module.business.sales.domain.entity.SalesOrder();
+                case financeReceivablestatement,financePayablestatement,financeReceipt,financePayout -> new FinanceDocument();
                 case financePayableopening,financePayableadjust,financePayableexpense,
                         financeReceivableopening,financeAdvance,financeReceivableadjust -> new FinanceDocument();
                 default -> module.cooperation()!=null

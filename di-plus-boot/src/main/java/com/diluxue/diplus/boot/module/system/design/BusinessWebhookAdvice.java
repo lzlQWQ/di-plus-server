@@ -1,10 +1,12 @@
 package com.diluxue.diplus.boot.module.system.design;
 
+import com.diluxue.diplus.boot.module.business.sales.service.SalesService;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
 import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKind;
 import com.diluxue.diplus.boot.module.business.finance.service.FinanceKind;
 import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
+import com.diluxue.diplus.boot.module.business.sales.domain.dto.SalesUpdateDTO;
 import java.util.*;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -31,6 +33,7 @@ public class BusinessWebhookAdvice {
             if(module.original() || module.projection() || module.supply()!=null || module.cooperation()!=null
                     || module.stock()!=null || module.finance()!=null) continue;
             String name=switch(module) {
+                case salesOrder -> "Sales";
                 case materialControl -> "MaterialOverageControl";
                 case customer -> "CustomerArchive";
                 default -> Character.toUpperCase(module.name().charAt(0))+module.name().substring(1);
@@ -72,8 +75,8 @@ public class BusinessWebhookAdvice {
             String action=action(method,command,args);
             if(action==null)return;
             List<Long> ids;
-            if (action.equals("inspectionBatch")) {
-                // 仅从批量检验成功响应取真实单据主键，禁止使用请求中的收货来源键。
+            if (action.equals("inspectionBatch") || action.equals("deliveryBatch")) {
+                // 仅从批量检验或送货成功响应取真实主键，禁止使用请求中的来源键。
                 if (!(result.getData() instanceof List<?> saved)) return;
                 ids=saved.stream().map(BusinessWebhookAdvice::id).toList();
             } else if(method.equals("create") || method.equals("createRecord") || method.equals("updateRecord") || method.equals("executeTransition")) {
@@ -94,6 +97,7 @@ public class BusinessWebhookAdvice {
     static String action(String method,Object input,Object[] args) throws ReflectiveOperationException {
         return switch(method) {
             case "create","createRecord" -> "create";
+            case "createDeliveries" -> args.length == 2 && args[0] instanceof SupplyKind kind && kind.delivery() ? "deliveryBatch" : null;
             case "createBatch" -> args.length == 2 && args[0] instanceof SupplyKind kind && kind.inspection() ? "inspectionBatch" : null;
             case "update","updateValues","updateRecord","batchSave" -> "update";
             case "batchEnable","updateEnable" -> "enable";
@@ -101,6 +105,9 @@ public class BusinessWebhookAdvice {
             case "updateApprove","batchAudit","updateAudit" -> "approve";
             case "updateApproval" -> Boolean.TRUE.equals(get(input,"approved","approvedFlag"))?"approve":null;
             case "executeTransition" -> {
+                // 销售单的独立控制器不传共表类别，必须同时匹配销售命令和白名单。
+                if (args.length==2 && input instanceof SalesUpdateDTO.Transition && args[0] instanceof String action)
+                    yield SalesService.TRANSITIONS.contains(action) ? action : null;
                 if (args.length!=3 || !(args[1] instanceof String transition)) yield null;
                 // 仅分派本单据实际可执行的动作，删除后不可重读或投递。
                 if (args[0] instanceof CooperationKind kind) yield !"delete".equals(transition) && kind.transitions().contains(transition) ? transition : null;
@@ -108,7 +115,7 @@ public class BusinessWebhookAdvice {
                 // 财务过账、反审核和冲销只能在原操作成功后通知。
                 if (args[0] instanceof FinanceKind kind) yield kind.transitions().contains(transition) ? transition : null;
                 // 检验单可由已审核直接冲销，不经过库存过账步骤。
-                if (args[0] instanceof SupplyKind kind && kind.inspection())
+                if (args[0] instanceof SupplyKind kind && (kind.inspection() || kind.delivery()))
                     yield Set.of("approve","void","reverse").contains(transition) ? transition : null;
                 yield Set.of("enable","disable","approve","void","return").contains(transition) ? transition : null;
             }

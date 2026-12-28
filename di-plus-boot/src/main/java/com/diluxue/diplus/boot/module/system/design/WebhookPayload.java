@@ -10,6 +10,7 @@ import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductIte
 import static com.diluxue.diplus.boot.module.system.design.PageDesignService.allowed;
 import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationService;
 import com.diluxue.diplus.boot.module.business.finance.service.FinanceService;
+import com.diluxue.diplus.boot.module.business.sales.service.SalesService;
 import com.diluxue.diplus.boot.module.business.stock.service.StockService;
 import com.diluxue.diplus.boot.module.business.sample.service.SampleKind;
 import com.diluxue.diplus.boot.module.business.sample.service.SampleService;
@@ -35,6 +36,7 @@ public class WebhookPayload {
     private final ObjectProvider<CooperationService> cooperation;
     private final ObjectProvider<StockService> stock;
     private final ObjectProvider<FinanceService> finance;
+    private final ObjectProvider<SalesService> sales;
 
     public record Source(String path,String label,String type) {}
     public record Node(String key,String kind,String path,String value,List<Node> children) {}
@@ -58,7 +60,7 @@ public class WebhookPayload {
         PageModule module = PageModule.valueOf(resource);
         result.put("id",new Source("id","主键","Long"));
         if (module.stock()!=null || module.cooperation()!=null || module.finance()!=null
-                || "sample_document".equals(module.table)) documentCatalog(module,result);
+                || module==PageModule.salesOrder || "sample_document".equals(module.table)) documentCatalog(module,result);
         else describe(resource,WebhookSources.model(module),"","",result,0);
         if (module == PageModule.supplyBom && result.containsKey("revision") && allowed("productItem","query")
                 && access.canView("productItem","materials")) {
@@ -87,15 +89,19 @@ public class WebhookPayload {
     private void documentCatalog(PageModule module,Map<String,Source> result) {
         java.util.function.Predicate<String> authorized;
         java.util.function.Predicate<String> lineColumn;
-        if (module.finance()!=null) {
+        if (module==PageModule.salesOrder) {
+            // 销售价格、金额和使用额度必须同时具备明细组和各自字段权。
+            authorized=sales.getObject()::authorized;
+            lineColumn=Set.of("skuId","po","quantity","price","amount","used","available","lineRemark")::contains;
+        } else if (module.finance()!=null) {
             // 每类往来单据的操作身份、头和行字段由同一目录给出。
             var kind=module.finance();
             // 延迟读取原单服务，避免与页面设计形成循环依赖。
             var service=finance.getObject();
             // 余额是实时计算值。异常费凭据仅供受权人员在原单内查看，文件主键、名称和内容均不向 Webhook 开放。
-            authorized=key -> !key.equals("balance") && !key.startsWith("imageFile") && service.authorized(kind,key);
+            authorized=key -> !Set.of("balance","sourceVersion").contains(key) && !key.startsWith("imageFile") && service.authorized(kind,key);
             // 科目、金额和原因均须通过明细整组权限。
-            lineColumn=kind.columns::contains;
+            lineColumn=key -> kind.columns.contains(key) || Set.of("sourceAmount","sourceRemaining").contains(key);
         } else if (module.stock()!=null) {
             var kind=module.stock();
             var service=stock.getObject();
@@ -111,13 +117,23 @@ public class WebhookPayload {
         } else {
             SampleKind kind=SampleKind.valueOf(module.kind);
             SampleService service=samples.getObject();
-            authorized=key -> service.authorized(kind,key);
+            // 逐件标签仅可在借还明细使用，评审图片必须由文件管理交付，禁止外发内部文件键。
+            authorized=key -> !(kind==SampleKind.order && key.equals("pieceCode"))
+                    && !key.equals("reviewImageId") && service.authorized(kind,key);
             lineColumn=key -> kind.columns.contains(key) || key.equals("lineAmount");
         }
         boolean visible=authorized.test("lines");
         if (visible) {
             result.put("lines",new Source("lines","单据明细","ARRAY"));
             result.put("lines.id",new Source("lines.id","单据明细 / 主键","Long"));
+        }
+        // 销售明细支持单独映射款色码与条码，关联字段由原单同时检查款号、规格及品牌权限。
+        if (visible && module==PageModule.salesOrder && authorized.test("skuId")) {
+            var labels=Map.of("styleCode","款号","styleName","款名","color","颜色","size","尺码",
+                    "brandName","品牌","subItemCode","子款号","barcode","条码");
+            for (var key:List.of("styleCode","styleName","color","size","brandName","subItemCode","barcode")) {
+                if (authorized.test(key)) result.put("lines."+key,new Source("lines."+key,"单据明细 / "+labels.get(key),"String"));
+            }
         }
         // 共享的出入库字段声明在父类中，也必须逐个复核。
         var declared=new ArrayList<java.lang.reflect.Field>();
@@ -135,6 +151,8 @@ public class WebhookPayload {
             result.put(path,new Source(path,label,"String"));
             if (key.endsWith("Id")) {
                 String name=path.substring(0,path.length()-2)+"Name";
+                if (module==PageModule.salesOrder && key.equals("skuId")) name="lines.skuLabel";
+                if (module.finance()!=null && key.equals("sourceId")) name="lines.sourceLabel";
                 result.put(name,new Source(name,label+"名称","String"));
             }
         }
@@ -179,7 +197,7 @@ public class WebhookPayload {
             String path=prefix+key;
             // 部分明细自身无字段注解，按所属档案与关联来源双重复核。
             if (!nestedVisible(resource,prefix,key)) continue;
-            // 四类技术资料共用行模型，但只登记各自权限目录中的字段，文件按原图片字段授权。
+            // 多组技术资料共用行模型，但只登记各自权限目录中的字段，文件按原图片字段授权。
             if (type.getEnclosingClass()==ProductItemTechFields.class) {
                 if ("approvedFlag".equals(key)) {
                     String status = prefix.substring(0,prefix.length()-1)+"ApprovedFlag";
@@ -188,11 +206,21 @@ public class WebhookPayload {
                 }
                 if ("styleColor".equals(key) && !access.canView(resource,"colors")
                         || "styleSize".equals(key) && !access.canView(resource,"sizes")) continue;
+                if (type == ProductItemTechFields.Fill.class && "fillWeight".equals(key)
+                        && (!access.canView("productItemTechFill", "fillArea")
+                            || !access.canView("productItemTechFill", "fillRate"))) continue;
+                if (type == ProductItemTechFields.Box.class && "volume".equals(key)
+                        && (!access.canView("productItemTechBox", "boxLength")
+                            || !access.canView("productItemTechBox", "boxWidth")
+                            || !access.canView("productItemTechBox", "boxHeight"))) continue;
                 result.put(path,new Source(path,title+prop.name(),"String"));
                 if ("picture".equals(key)) result.put(path+"File",new Source(path+"File",title+"图片","IMAGE"));
                 continue;
             }
             if (type.getEnclosingClass()==SupplyFields.class) {
+                // 卷匹和疵点是结构化登记，不能按单一标量读取组内数据或文件键。
+                if (Set.of("rolls","flaws","rollNo","rollQuantity","rollRejected","flawRollNo",
+                        "flawName","flawPosition","flawPoints","flawQuantity","flawImages").contains(key)) continue;
                 // 检验员的关联键和姓名都要求人员查看权，记录范围由供应链服务按已保存单据复核。
                 if (key.equals("inspectorId") && !(PageDesignService.granted("system:user:query")
                         && access.canView("systemUser","realName"))) continue;
@@ -505,6 +533,9 @@ public class WebhookPayload {
         if(value.isBoolean())return key.equals("disabledFlag")?(value.asBoolean()?"停用":"启用"):(value.asBoolean()?"是":"否");
         for(var f:ctx.schema().fields())if(extension(path) && key.equals(f.field().code()) && f.field().choice())
             return f.options().stream().filter(o->o.id().equals(value.asText())).map(PageDesignDao.Choice::label).findFirst().orElse("已失效");
+        // 严格快照内的引用名称与原键同权。
+        if ("skuId".equals(key) && row.hasNonNull("skuLabel")) return row.get("skuLabel").asText();
+        if ("sourceId".equals(key) && row.hasNonNull("sourceLabel")) return row.get("sourceLabel").asText();
         // 供应链服务只为已授权且范围内的引用返回对应 Label。
         if ((key.endsWith("Id") || key.equals("demand")) && row.hasNonNull(key+"Label")) return row.get(key+"Label").asText();
         if(key.endsWith("Id") && row.hasNonNull(key.substring(0,key.length()-2)+"Name")){

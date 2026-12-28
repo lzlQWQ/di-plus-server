@@ -59,6 +59,10 @@ public enum PageModule {
     supplyFabricQuality(SupplyKind.FabricQuality),
     /** 辅料检验独立使用辅料采购来源及对应检验权限。 */
     supplyAccessoryQuality(SupplyKind.AccessoryQuality),
+    /** 按采购类型独立授权送货，不以库存仓库决定范围。 */
+    supplyFabricDelivery(SupplyKind.FabricDelivery),
+    /** 辅料送货仅使用辅料采购来源。 */
+    supplyAccessoryDelivery(SupplyKind.AccessoryDelivery),
     supplyInbound("采购入库", "supply:inbound:", "supplyInbound", "supply_record", "Inbound", "number", "", null),
     supplyReject("不良退货", "supply:reject:", "supplyReject", "supply_record", "Reject", "number", "", null),
     supplyReturn("采购退货", "supply:return:", "supplyReturn", "supply_record", "Return", "number", "", null),
@@ -85,6 +89,8 @@ public enum PageModule {
     productCraft("工艺说明", "product:craft:", "productCraft", "product_craft", "", "code", "name", null),
     productCraftCategory("工艺说明分类", "product:craftCategory:", "productCraftCategory", "product_craft_category", "", "code", "name", null),
     productItemRoute("款工艺路线", "product:route:", "productItemRoute", "product_item_route_header", "", "", "", DataScopeTypeEnum.PRODUCT_ITEM),
+    /** 销售单在独立表维护，明细继承单据范围。 */
+    salesOrder("销售订单", "sales:order:", "salesOrder", "sales_order", "", "number", "", DataScopeTypeEnum.SALES_ORDER),
     sampleQuote("报价单", "sample:quote:", "sampleQuote", "sample_document", "quote", "number", "", DataScopeTypeEnum.SAMPLE_QUOTE),
     sampleOrder("样品订单", "sample:order:", "sampleOrder", "sample_document", "order", "number", "", DataScopeTypeEnum.SAMPLE_ORDER),
     sampleSchedule("样板排期", "sample:schedule:", "sampleSchedule", "sample_document", "schedule", "number", "", DataScopeTypeEnum.SAMPLE_SCHEDULE),
@@ -124,6 +130,14 @@ public enum PageModule {
     stockAllocate(StockKind.allocate),
     /** 客户退货以实际销售行为来源。 */
     stockSalereturn(StockKind.salereturn),
+    /** 应收对账与应付对账按单据分别授权。 */
+    financeReceivablestatement(FinanceKind.receivablestatement),
+    /** 应付对账。 */
+    financePayablestatement(FinanceKind.payablestatement),
+    /** 内部收款。 */
+    financeReceipt(FinanceKind.receipt),
+    /** 内部付款。 */
+    financePayout(FinanceKind.payout),
     /** 应付期初余额。 */
     financePayableopening(FinanceKind.payableopening),
     /** 应付调账。 */

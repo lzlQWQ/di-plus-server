@@ -39,6 +39,7 @@
             <when test="table == 'sample_document'">sample_document</when>
             <when test="table == 'cooperation_document'">cooperation_document</when>
             <when test="table == 'stock_document'">stock_document</when>
+            <when test="table == 'sales_order'">sales_order</when>
             <when test="table == 'finance_document'">finance_document</when>
             <when test="table == 'supply_record'">supply_record</when>
             <when test="table == 'basic_warehouse'">basic_warehouse</when>
@@ -66,7 +67,7 @@
             <when test="!showCode">NULL</when>
             <when test="route">pi.code</when>
             <when test="table == 'trade_order'">t.order_no</when>
-            <when test="table == 'supply_record' or table == 'sample_document' or table == 'cooperation_document' or table == 'stock_document' or table == 'finance_document'">t.number</when>
+            <when test="table == 'supply_record' or table == 'sample_document' or table == 'cooperation_document' or table == 'stock_document' or table == 'finance_document' or table == 'sales_order'">t.number</when>
             <when test="source == 'materialControl'">CAST(t.min_qty AS CHAR)</when>
             <otherwise>t.code</otherwise>
         </choose>
@@ -128,7 +129,7 @@
                     <choose>
                         <!-- 物料与采购前检没有仓库。无仓例外仅作用于仓库条件，不能越过草稿、建档范围和来源权限。 -->
                         <when test="module == 'supplyFabricQuality' or module == 'supplyAccessoryQuality'">
-                            AND ((t.warehouse_id IS NULL AND t.source_type IN ('MATERIAL','PURCHASE'))
+                            AND ((t.warehouse_id IS NULL AND t.source_type IN ('MATERIAL','PURCHASE','DELIVERY'))
                             <if test="warehouseEdit.kind.name() == 'WAREHOUSES'">
                                 OR t.warehouse_id IN
                                 <foreach collection="warehouseEdit.warehouseIds" item="wid" open="(" close=")" separator=",">#{wid}</foreach>
@@ -146,7 +147,7 @@
                     </choose>
                 </if>
             </when>
-            <when test="table == 'sample_document' or table == 'supply_record' or table == 'trade_order' or table == 'finance_document'">t.status='DRAFT'</when>
+            <when test="table == 'sample_document' or table == 'supply_record' or table == 'trade_order' or table == 'finance_document' or table == 'sales_order'">t.status='DRAFT'</when>
             <when test="source == 'productColor'">t.approved_flag=0</when>
             <when test="source == 'partnerSupplier'">EXISTS (SELECT 1 FROM partner_supplier ps WHERE ps.id=t.id AND ps.deleted=0 AND ps.check_state=0)</when>
             <when test="source == 'customer'">t.check_state=0</when>
@@ -256,7 +257,8 @@
                (<include refid="editable"/><if test="scope != null and scope.links != null"> AND (<include refid="baseRange"/>)</if>) editable
         <include refid="from"/> ORDER BY
         <if test="table == 'cooperation_document' or table == 'stock_document' or table == 'finance_document'
-                or module == 'supplyFabricQuality' or module == 'supplyAccessoryQuality'">t.create_time DESC,</if>
+                or module == 'supplyFabricQuality' or module == 'supplyAccessoryQuality'
+                or module == 'supplyFabricDelivery' or module == 'supplyAccessoryDelivery' or table == 'sales_order'">t.create_time DESC,</if>
         <if test="module == 'productBarcode' or module == 'productPrice'">sku.create_time DESC,</if>
         <include refid="selectionKey"/> DESC LIMIT #{limit} OFFSET #{offset}
         <if test="lock">FOR UPDATE</if>
@@ -268,7 +270,7 @@
                 AND (1=0
                 <if test="table == 'supply_record'"> OR (t.warehouse_id IS NULL
                     <if test="module == 'supplyFabricQuality' or module == 'supplyAccessoryQuality'">
-                        AND t.source_type IN ('MATERIAL','PURCHASE')
+                        AND t.source_type IN ('MATERIAL','PURCHASE','DELIVERY')
                     </if>)
                 </if>
                 <if test="w.kind.name() == 'WAREHOUSES'">
@@ -291,7 +293,8 @@
         <if test="!route">AND t.deleted=0</if>
         <!-- 已锁定的单据仍按实际类别、写入范围、仓库和草稿状态更新，不使用本人关联的额外查看范围。 -->
         <if test="table == 'finance_document' or table == 'stock_document'
-                or module == 'supplyFabricQuality' or module == 'supplyAccessoryQuality'">
+                or module == 'supplyFabricQuality' or module == 'supplyAccessoryQuality'
+                or module == 'supplyFabricDelivery' or module == 'supplyAccessoryDelivery' or table == 'sales_order'">
             <bind name="scope" value="q.scope"/>
             <bind name="style" value="q.style"/>
             <bind name="source" value="q.source"/>
@@ -299,7 +302,8 @@
             <bind name="canTransfer" value="q.canTransfer"/>
             <bind name="writable" value="q.writable"/>
             <bind name="warehouseEdit" value="q.warehouseEdit"/>
-            AND t.kind=#{q.kind} AND (<include refid="editable"/>)
+            <if test="table != 'sales_order'">AND t.kind=#{q.kind}</if>
+            AND (<include refid="editable"/>)
             <choose>
                 <when test="scope != null">AND (<include refid="baseRange"/>)</when>
                 <otherwise>AND 1=0</otherwise>
