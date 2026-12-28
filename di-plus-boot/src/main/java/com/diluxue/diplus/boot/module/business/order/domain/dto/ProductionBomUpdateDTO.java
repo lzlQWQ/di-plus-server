@@ -33,6 +33,19 @@ public class ProductionBomUpdateDTO extends ProductionSnapshotPatch implements D
     @SerializeAsString
     private Long itemId;
 
+    /** 用料所属套装子款。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Positive
+    @SerializeAsString
+    private Long childItemId;
+
+    /** 记录字段提交 → 区分主动清空与未修改。 */
+    public void setChildItemId(Long input) {
+        record("childItemId");
+        this.childItemId = input;
+    }
+
     /** 记录款号显式提交。 */
     public void setItemId(Long input) {
         record("itemId");

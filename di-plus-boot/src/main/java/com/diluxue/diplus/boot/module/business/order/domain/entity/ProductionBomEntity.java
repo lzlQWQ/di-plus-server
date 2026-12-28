@@ -14,10 +14,19 @@ import java.math.BigDecimal;
 @EqualsAndHashCode(callSuper = true)
 @TableName("trade_order_bom")
 public class ProductionBomEntity extends ProductionSnapshotEntity {
+    /** 自动结案本行余量的采购单，用于撤审时核验归属。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @TableField(updateStrategy = FieldStrategy.NEVER)
+    private Long closedByPurchaseId;
     /** 款号。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private Long itemId;
+
+    /** 用料所属套装子款，留空由主件承接。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private Long childItemId;
 
     /** 款号编码。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)

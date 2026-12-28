@@ -17,6 +17,11 @@ import lombok.Data;
 @Data
 @FieldResource(value = "fabricPurchaseCreate", purpose = FieldResource.Purpose.CREATE)
 public class TradeOrderAddDTO {
+    /** 仅面辅采购可在审核时结案余料。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    private Boolean autoCloseOddments;
+
     /** 随本次创建在相同事务内按动态字段新增权逐项校验。 */
     @com.diluxue.diplus.base.common.permission.FieldProperty(kind = com.diluxue.diplus.base.common.permission.FieldProperty.Kind.PLAIN)
     @com.diluxue.diplus.base.module.support.audit.security.AuditField(policy = com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy.IGNORE)

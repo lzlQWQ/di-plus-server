@@ -9,6 +9,8 @@ import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
 import com.diluxue.diplus.boot.module.business.supply.constant.InspectionSource;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyService;
 import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
+import com.diluxue.diplus.boot.module.business.sample.dao.SampleDocumentDao;
+import com.diluxue.diplus.boot.module.business.sample.domain.entity.SampleDocument;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
@@ -33,6 +35,8 @@ import static com.diluxue.diplus.boot.module.business.order.service.OrderKind.*;
 import static com.diluxue.diplus.boot.module.business.order.service.OrderReferences.check;
 import com.diluxue.diplus.boot.module.business.mps.dao.MpsOrderDao;
 import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsOrder;
+import com.diluxue.diplus.boot.module.business.task.dao.OrderTaskDao;
+import org.springframework.beans.factory.annotation.Autowired;
 import static java.math.BigDecimal.ZERO;
 
 /**
@@ -43,6 +47,18 @@ import static java.math.BigDecimal.ZERO;
 @Component
 @RequiredArgsConstructor
 class DemandLedger {
+    /** 仅用于生产单反向检查，任务本身不占用配码或物料。 */
+    @Autowired
+    private OrderTaskDao tasks;
+    /** 生产订单转报价须保留来源，撤审或删除不得留下失效关联。 */
+    @Autowired
+    private SampleDocumentDao sampleDocuments;
+
+    /** 结案也与指派串行，在办任务需先完成或撤销。 */
+    void guardCloseTasks(Long id) {
+        supply.lockOrder(id);
+        check(!tasks.references(id, false), "请先完成或撤销在办订单任务");
+    }
     /** 生产需求锁内复核通知占用，避免审批中的通知在重算后引用失效行。 */
     @org.springframework.beans.factory.annotation.Autowired
     private com.diluxue.diplus.boot.module.business.notice.dao.NoticeDao noticeDocuments;
@@ -56,6 +72,8 @@ class DemandLedger {
     private final DataScopeResolver resolver;
     private final FieldAccess fields;
     private final OrderReferences refs;
+    @jakarta.annotation.Resource
+    private com.diluxue.diplus.boot.module.business.automation.service.AutomationService planSettings;
     private final MpsOrderDao mps;
 
     static boolean allowed(String permission) {
@@ -95,6 +113,11 @@ class DemandLedger {
 
     /** 仅内部汇总已授权生产需求的占用。查询显示使用一致读，写入必须在锁定生产单后当前读。 */
     Balances balances(Set<Long> ids, Long except, boolean lock) {
+        return balances(ids, except, lock, false);
+    }
+
+    /** 采购阈值只按已审单据判断，防止其他草稿临时占量使尾数提前结案。普通计划及保存继续统计全部占用。 */
+    Balances balances(Set<Long> ids, Long except, boolean lock, boolean approvedOnly) {
         var totals = new Balances();
         if (ids.isEmpty()) return totals;
         for (var offset:supply.offsets(ids,lock)) {
@@ -114,6 +137,7 @@ class DemandLedger {
         var headers = orders.selectList(Wrappers.lambdaQuery(TradeOrderEntity.class)
                 .select(TradeOrderEntity::getId, TradeOrderEntity::getKind, TradeOrderEntity::getStatus)
                 .in(TradeOrderEntity::getId, claims.stream().map(OrderLineEntity::getOrderId).collect(Collectors.toSet()))
+                .in(approvedOnly, TradeOrderEntity::getStatus, "APPROVED", "FINANCED", "CLOSED")
                 .ne(TradeOrderEntity::getStatus, "CANCELLED").last(lock, "FOR SHARE"))
                 .stream().collect(Collectors.toMap(TradeOrderEntity::getId, Function.identity()));
         Set<Long> open = new HashSet<>();
@@ -167,7 +191,7 @@ class DemandLedger {
                 .stream().collect(Collectors.toMap(TradeOrderEntity::getId, Function.identity()));
     }
 
-    private List<OrderLineEntity> transfers(Set<Long> requestLines, Long except, boolean lock) {
+    List<OrderLineEntity> transfers(Set<Long> requestLines, Long except, boolean lock) {
         if (requestLines.isEmpty()) return List.of();
         var query = Wrappers.lambdaQuery(OrderLineEntity.class)
                 .select(OrderLineEntity::getRequisitionLineId, OrderLineEntity::getOrderId, OrderLineEntity::getQuantity,
@@ -189,6 +213,12 @@ class DemandLedger {
         if (!current().requisition()) decorateExecution(children,views);
         if (current() == PRODUCTION_ORDER) return;
         if (current().requisition()) {
+            // 结案状态与已转量分别授权，结案不篡改真实转单量。
+            if (fields.canView("fabricPurchaseLine","requisitionClosed")) {
+                var closed = children.stream().filter(row -> row.getClosedByPurchaseId() != null)
+                        .map(OrderLineEntity::getId).collect(Collectors.toSet());
+                views.values().forEach(list -> list.forEach(v -> v.setRequisitionClosed(closed.contains(v.getId()))));
+            }
             if (!fields.canView("fabricPurchaseLine","purchasedQuantity")) return;
             var used = transfers(children.stream().map(OrderLineEntity::getId).collect(Collectors.toSet()), null, false)
                     .stream().collect(Collectors.toMap(OrderLineEntity::getRequisitionLineId, OrderLineEntity::getQuantity, BigDecimal::add));
@@ -235,6 +265,7 @@ class DemandLedger {
             check(seen.add(key), "同一申购行请合并录入");
             var source = requested.get(key);
             check(source != null && "APPROVED".equals(headers.get(source.getOrderId()).getStatus()), "仅可转入已审核、未结案且可见的申购");
+            check(source.getClosedByPurchaseId() == null, "申购余料已结案，不能继续转采购");
             var original = new org.springframework.beans.BeanWrapperImpl(source);
             var actual = new org.springframework.beans.BeanWrapperImpl(row);
             for (var name : List.of("itemId","spec","color","colorCode","unitName","sourceOrderId","sourceOrderVersion","sourceBomId","sourceLineIds","po")) {
@@ -295,10 +326,16 @@ class DemandLedger {
             check(!supply.usedOrder(owner.getId()),"已有仓储、生产或结算业务引用，请先撤销后续业务");
             if (kind == PRODUCTION_ORDER) {
                 // 只返回有无引用，不泄露其他部门单号、人员或数量。
+                check(!sampleDocuments.exists(Wrappers.lambdaQuery(SampleDocument.class)
+                                .eq(SampleDocument::getProductionOrderId, owner.getId())
+                                .ne(!deleting, SampleDocument::getStatus, "VOID")),
+                        deleting ? "已关联报价单，不能删除生产订单" : "请先处理生产订单关联的报价单");
                 check(!cooperation.referencesProduction(owner.getId(), deleting),
                         deleting ? "已有外协单据引用，不能删除" : "已有外协加工占用，请先作废或删除相关外协单");
                 check(!noticeDocuments.inUseBySource("plan", owner.getId(), deleting),
                         "生产单已有领料通知引用，请先处理相关通知");
+                check(!tasks.references(owner.getId(), deleting),
+                        deleting ? "已有订单任务历史，不能删除" : "请先完成或撤销在办订单任务");
                 // 来源锁与制单下达共用，变更时检查活动额度，删除时还保护历史。
                 check(mps.selectList(Wrappers.lambdaQuery(MpsOrder.class).select(MpsOrder::getId)
                         .eq(MpsOrder::getProductionId, owner.getId())
@@ -328,7 +365,7 @@ class DemandLedger {
         }
     }
 
-    private List<TradeOrderEntity> lockHeaders(Set<Long> ids, OrderKind kind) {
+    List<TradeOrderEntity> lockHeaders(Set<Long> ids, OrderKind kind) {
         var query = Wrappers.lambdaQuery(TradeOrderEntity.class).eq(TradeOrderEntity::getKind, kind.name())
                 .in(TradeOrderEntity::getId, ids).orderByAsc(TradeOrderEntity::getId);
         var result = orders.selectList(scopes.query(query, kind.scope, TradeOrderEntity::getDepartmentId).last("FOR UPDATE"));
@@ -363,6 +400,7 @@ class DemandLedger {
         var originals = prior.stream().collect(Collectors.toMap(OrderLineEntity::getId, Function.identity()));
         var fixed = new HashSet<Long>();
         var ids = new TreeSet<Long>();
+        var transferred = new TreeSet<Long>();
         for (var row : rows) {
             var old = originals.get(row.getId());
             if (!reopening && old != null && ProductionSourceBinding.unchanged(old,row)
@@ -375,7 +413,11 @@ class DemandLedger {
                 row.setDemandShares(old.getDemandShares());
                 continue;
             }
-            if (row.getRequisitionLineId() != null) continue;
+            if (row.getRequisitionLineId() != null) {
+                // 开启审核前已存在的申购也可能继续转采购，生产来源需要按当前规则复核。
+                if (row.getSourceOrderId() != null && row.getSourceBomId() != null) transferred.add(row.getSourceOrderId());
+                continue;
+            }
             if (row.getSourceOrderId() == null || current().requisition() && !"ORDER".equals(owner.getRequestType())) {
                 row.setDemandShares(null);
                 continue;
@@ -385,6 +427,8 @@ class DemandLedger {
                     "请选择生产订单中已保存的 BOM");
             ids.add(row.getSourceOrderId());
         }
+        boolean needsApproval = (!ids.isEmpty() || !transferred.isEmpty()) && planSettings.get(OrderBomPolicies.APPROVAL);
+        if (needsApproval) ids.addAll(transferred);
         if (!ids.isEmpty()) {
             check(allowed("order:materialplan:query") && allowed("order:materialplan:transfer")
                     && fields.canView("materialPlan","lines") && fields.canView("materialPlanLine","remainingQty")
@@ -395,6 +439,12 @@ class DemandLedger {
             var pending = new HashSet<Long>();
             for (var source : lockHeaders(ids,PRODUCTION_ORDER)) {
                 check("APPROVED".equals(source.getStatus()) || "FINANCED".equals(source.getStatus()), "请先审核生产订单，已结案不能新增需求");
+                // 原有占用可以释放。新增及恢复与计划撤审使用同一生产单行锁。
+                if (needsApproval) {
+                    check(fields.canView("materialPlan", "approvalRequired") && fields.canView("materialPlan", "approved"),
+                            "缺少物料计划审核状态查看权限");
+                    check(Boolean.TRUE.equals(source.getMaterialPlanApproved()), "请先审核订单物料计划");
+                }
                 // 与调整审批共用生产单头锁，防止本次分摊期间调整状态发生变化。
                 if ("PENDING".equals(source.getAdjustmentStatus())) pending.add(source.getId());
             }
@@ -414,6 +464,7 @@ class DemandLedger {
                 var material = items.get(row.getSourceBomId());
                 check(material != null && Objects.equals(material.getOrderId(),row.getSourceOrderId())
                         && Objects.equals(material.getMaterialId(),row.getItemId()), "订单用料已变化，请重新选单");
+                check(material.getClosedByPurchaseId() == null, "订单用料余量已结案，不可再占用");
                 check(StringUtils.isNotBlank(material.getUnitName()) && material.getUnitName().equals(row.getUnitName()),
                         "占用需求须按生产 BOM 用量单位录入，请检查单位");
                 check(StringUtils.isBlank(material.getSpecName()) || material.getSpecName().equals(row.getSpec()),

@@ -21,6 +21,7 @@ import com.diluxue.diplus.boot.module.business.order.domain.dto.TradeOrderUpdate
 import com.diluxue.diplus.boot.module.business.order.domain.dto.query.TradeOrderQueryDTO;
 import com.diluxue.diplus.boot.module.business.order.domain.vo.TradeOrderVO;
 import com.diluxue.diplus.boot.module.business.order.service.TradeOrderService;
+import com.diluxue.diplus.boot.module.business.stock.service.StockWarningPurchaseService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -49,6 +50,25 @@ import org.springframework.web.bind.annotation.RestController;
 public class FabricPurchaseController {
 
     private final TradeOrderService service;
+    private final StockWarningPurchaseService warnings;
+
+    /**
+     * 执行流程：复核预警及采购权限 -> 锁内重算缺口 -> 创建面料采购草稿并绑定原预警。
+     *
+     * @param id 生效的安全库存明细主键
+     * @param input 采购草稿，仅允许本次测算的单条明细
+     * @return 新采购单主键，来源或数量变化时事务回滚
+     */
+    @PostMapping("/warnings/{id}")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"order:fabricpurchase:add", "order:fabricpurchase:query", "stock:warning:purchase",
+            "stock:warning:query", "stock:safety:query", "basic:warehouse:query", "supply:inbound:inventory",
+            "material:item:query"}, type = "admin")
+    @Operation(summary = "库存预警转面料采购草稿")
+    public ResponseDTO<String> createFromWarning(@PathVariable Long id, @Valid @RequestBody TradeOrderAddDTO input) {
+        // 采购服务统一复核新增字段、动态资料、单价和单号。
+        return ResponseDTO.ok(warnings.create(id, input));
+    }
 
     /**
      * 分页查询面料采购单。

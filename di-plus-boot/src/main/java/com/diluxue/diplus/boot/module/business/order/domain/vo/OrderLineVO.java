@@ -38,6 +38,17 @@ public class OrderLineVO implements DetailColumn {
     @SerializeAsString
     private Long requisitionLineId;
 
+    /** 来源原料行，与加工单号共用查看权。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "物料加工来源", editable = false, order = 209)
+    @SerializeAsString
+    private Long processingLineId;
+
+    /** 已复核加工单范围和单号权限的展示值。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "processingLineId")
+    private String processingNo;
+
     /** 申购单号。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "申购单号", editable = false, order = 206)
@@ -46,6 +57,10 @@ public class OrderLineVO implements DetailColumn {
     /** 含已保存采购草稿。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "已转采购量", editable = false, order = 207)
     private BigDecimal purchasedQuantity;
+
+    /** 仅显示是否结案，隐藏关联采购主键。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "申购余料已结案", editable = false, order = 208)
+    private Boolean requisitionClosed;
 
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "已收货", editable = false, order = 215)
@@ -515,6 +530,10 @@ public class OrderLineVO implements DetailColumn {
     public static class Creation {
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "申购来源", editable = true, order = 205)
         private Boolean requisitionLineId;
+
+        /** 物料加工转采购仅允许新增时指定。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "物料加工来源", editable = true, order = 209)
+        private Boolean processingLineId;
 
 
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "成衣色号", editable = true, order = 180)

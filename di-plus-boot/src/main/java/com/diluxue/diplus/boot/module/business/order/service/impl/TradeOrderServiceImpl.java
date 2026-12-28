@@ -5,7 +5,10 @@ import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeL
 import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum;
 import com.diluxue.diplus.base.module.support.datachangelog.dao.DataChangeLogDao;
 import com.diluxue.diplus.base.module.support.datachangelog.domain.dto.query.DataChangeLogQueryDTO;
+import com.diluxue.diplus.boot.module.business.cooperation.service.ProcessingService;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.service.WarehouseMaterialPolicies;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.*;
+import jakarta.annotation.Resource;
 import com.diluxue.diplus.boot.module.business.order.domain.dto.*;
 import com.diluxue.diplus.boot.module.business.order.domain.dto.query.TradeOrderQueryDTO;
 import com.diluxue.diplus.boot.module.business.order.domain.vo.*;
@@ -43,13 +46,36 @@ import static com.diluxue.diplus.boot.module.business.order.service.OrderReferen
 @Service
 @RequiredArgsConstructor
 public class TradeOrderServiceImpl implements TradeOrderService {
+    @Resource
+    private com.diluxue.diplus.boot.module.business.mps.service.MpsService mpsService;
+    @Resource
+    private MaterialPlanService materialPlans;
     @jakarta.annotation.Resource
     private com.diluxue.diplus.boot.module.system.design.PageDesignService pageFields;
+    /** 在采购金额计算前和生产用料落库前统一匹配。 */
+    @jakarta.annotation.Resource
+    private com.diluxue.diplus.boot.module.business.material.pricing.service.PricingMatch pricingMatch;
+
+    /** 预警转单关联只在面辅料采购入口使用。 */
+    @jakarta.annotation.Resource
+    private com.diluxue.diplus.boot.module.business.stock.service.StockWarningPurchaseService warningPurchases;
+    @Resource
+    private ProcessingService processing;
+    /** 采购审核按真实关联的生产单和收货仓核对结案。 */
+    @Resource
+    private WarehouseMaterialPolicies warehouseMaterialPolicies;
+    @Resource
+    private PurchaseAutomation purchases;
+    @Resource
+    private PurchaseReview purchaseReview;
 
     private final DemandLedger demand;
     private final TradeOrderDao orders;
     private final OrderLineDao lines;
     private final PurchaseSettlement settlement;
+    /** 仅在实际采购入口触发分期和预付款，保持与采购事务一致。 */
+    @Resource
+    private PurchasePaymentAutomation paymentAutomation;
     private final ProductionSnapshots snapshots;
     private final ProductionSourceBinding bindings;
     private final ProductionAdjustmentHistory adjustments;
@@ -75,6 +101,13 @@ public class TradeOrderServiceImpl implements TradeOrderService {
             for (var filter : pageFields.filters(current().resource, query.getExtensionFilter())) {
                 applyExtensionFilter(wrapper, current().resource, filter);
             }
+        }
+        // 审批队列采用原单审核动作的可写范围，不能把关联只读记录计入待办。
+        if (Boolean.TRUE.equals(query.getApprovalOnly())) {
+            check(current() == PRODUCTION_ORDER && DemandLedger.allowed("order:productionorder:approve")
+                    && fields.canView("fabricPurchase", "status"), "请检查生产订单审核和状态权限");
+            wrapper.eq(TradeOrderEntity::getStatus, "DRAFT");
+            return scopes.query(wrapper, current().scope, TradeOrderEntity::getDepartmentId);
         }
         return scopes.read(wrapper, current().scope, TradeOrderEntity::getDepartmentId);
     }
@@ -154,7 +187,12 @@ public class TradeOrderServiceImpl implements TradeOrderService {
     @Override
     @Transactional(readOnly = true)
     public TradeOrderVO queryDetail(Long id) {
-        return views(List.of(read(id,null,true)),true, true).getFirst();
+        var result = views(List.of(read(id,null,true)),true, true).getFirst();
+        // 原采购范围及字段权限核对完成后，才提示草稿的不可变来源维度。
+        if (current() != PRODUCTION_ORDER && !current().requisition() && warningPurchases.linked(id)) {
+            result.setWarningLinked(true);
+        }
+        return result;
     }
 
     /** 本人关联的额外查看权不能用于转单。目标业务保存时仍走各自的来源、状态和额度校验。 */
@@ -247,11 +285,17 @@ public class TradeOrderServiceImpl implements TradeOrderService {
                 grouped.computeIfAbsent(child.getOrderId(), ignored -> new ArrayList<>()).add(line);
             }
             demand.decorate(children,grouped);
+            // 原料采购按加工单权限回显单号，隐藏来源时同时去掉关联键。
+            if (children.stream().anyMatch(v -> v.getProcessingLineId() != null)) processing.decorate(grouped);
         }
         for (var row : result) {
             refs.protect(row, referenceAccess);
             if (detail && current() != PRODUCTION_ORDER && !current().requisition()) settlement.detail(row);
-            if (detail && current() == PRODUCTION_ORDER) snapshots.detail(row);
+            if (detail && current() == PRODUCTION_ORDER) {
+                // 只把本单冻结组成传给可见用料选择器，禁止原始配码对照进入通用响应。
+                var source = rows.stream().filter(order -> order.getId().equals(row.getId())).findFirst().orElseThrow();
+                snapshots.detail(row, source.getSuitData());
+            }
             row.setLines(grouped.get(row.getId()));
             if (detail) {
                 pageFields.fillRows(current().resource,row.getId(),"lines",row.getLines(), OrderLineVO::getId);
@@ -449,6 +493,8 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         fields.requireEdit("fabricPurchaseLineCreate", "itemId");
         fields.requireEdit("fabricPurchaseLineCreate", "quantity");
         if (input.getRequisitionLineId() != null) fields.requireEdit("fabricPurchaseLineCreate","requisitionLineId");
+        // 绑定加工单必须单独授权，创建后不允许覆盖该字段。
+        if (input.getProcessingLineId() != null) fields.requireEdit("fabricPurchaseLineCreate","processingLineId");
         var row = BeanUtil.copy(input, OrderLineEntity.class);
         if (!fields.canEdit("fabricPurchaseLineCreate", "orderColorCode")) row.setOrderColorCode(null);
         if (!fields.canEdit("fabricPurchaseLineCreate", "orderColor")) row.setOrderColor(null);
@@ -517,7 +563,7 @@ public class TradeOrderServiceImpl implements TradeOrderService {
     }
 
     @Override
-    @Transactional(rollbackFor = Exception.class)
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.TRADE_ORDER_VALUE,
             action = DataChangeLogActionEnum.INSERT, targetDataId = "#result", operation = "新建单据")
     public String create(TradeOrderAddDTO input) {
@@ -562,11 +608,12 @@ public class TradeOrderServiceImpl implements TradeOrderService {
                 Collections.nCopies(input.getExpenses().size(), null), row.getExpenses().stream().map(r -> r.getId()).toList(),true);
         var createdId = row.getId().toString();
         pageFields.save(current().resource, Long.valueOf(createdId), input.getExtensions(), true);
+        if (current() == FABRIC_PURCHASE || current() == ACCESSORY_PURCHASE) paymentAutomation.generate(row, "save", true);
         return createdId;
     }
 
     @Override
-    @Transactional(rollbackFor = Exception.class)
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.TRADE_ORDER_VALUE,
             action = DataChangeLogActionEnum.UPDATE, targetDataId = "#input.id", operation = "修改单据")
     public void update(TradeOrderUpdateDTO input) {
@@ -663,6 +710,8 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         }
         if (input.getExtensions() != null) extra |= pageFields.save(current().resource, old.getId(), input.getExtensions(), false);
         if (extra && !changed) check(updateCurrent(row,old.getStatus())==1,"单据已变更，请刷新");
+        if ((changed || extra) && (current() == FABRIC_PURCHASE || current() == ACCESSORY_PURCHASE))
+            paymentAutomation.generate(row, "save", false);
     }
 
     // 换档不能让受限的旧价格或规格静默转到另一档案。只允许改动有权重填的历史快照。
@@ -782,12 +831,39 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         check(row.getOrderDate() != null && row.getDeliveryDate() != null, "请补全开单和交货日期");
         // 合并后整单校验，明细省略或仅更新类型时同样检查生产来源。
         OrderRules.checkRequest(current(), row, list);
+        if (row.getAutoCloseOddments() != null) {
+            check(current() == FABRIC_PURCHASE || current() == ACCESSORY_PURCHASE, "仅采购单可以指定余料结案");
+            if (old == null || !Objects.equals(row.getAutoCloseOddments(), old.getAutoCloseOddments())) {
+                fields.requireEdit(old == null ? "fabricPurchaseCreate" : "fabricPurchase", "autoCloseOddments");
+                purchaseReview.requireOddments(row);
+            }
+        }
         check(!row.getOrderDate().isAfter(row.getDeliveryDate()),"交货日期不能早于开单日期");
         check(row.getCurrencyId() == null || row.getExchangeRate() != null,"选择币种后请填写汇率");
         check(!list.isEmpty() && list.size() <= 500,"每单需 1 至 500 行明细");
         OrderRules.checkColumns(row, list, current() == PRODUCTION_ORDER);
+        // 转产行以双方行键关联，不允许替换成其他规格后接收销售调整。
+        if (old != null && current() == PRODUCTION_ORDER && orders.hasSalesOrigin(old.getId())) {
+            var originals = existing.stream().collect(Collectors.toMap(OrderLineEntity::getId, line -> line));
+            check(Objects.equals(row.getPartyId(), old.getPartyId()) && Objects.equals(row.getExternalNo(), old.getExternalNo())
+                    && existing.size() == list.size(), "销售转产不可替换客户、来源或增删明细");
+            for (var item : list) {
+                var original = originals.remove(item.getId());
+                check(original != null && Objects.equals(item.getItemId(), original.getItemId())
+                        && Objects.equals(item.getColor(), original.getColor())
+                        && Objects.equals(item.getSizeName(), original.getSizeName()), "销售转产不可替换款色码");
+            }
+        }
+        if (old != null && current() != PRODUCTION_ORDER && !current().requisition()) {
+            warningPurchases.guardUpdate(row, old, list, existing);
+        }
         if (current() != PRODUCTION_ORDER) validateSources(list, existing);
         demand.reserve(row, list, existing, false);
+        // 新单、调整数量和删行都要在加工来源锁内核算，避免多张草稿同时占用。
+        if (list.stream().anyMatch(v -> v.getProcessingLineId() != null)
+                || existing.stream().anyMatch(v -> v.getProcessingLineId() != null)) {
+            processing.reserve(current(), row.getId(), list, existing);
+        }
         refs.resolve(row,old);
         verifyFiles(row.getAttachmentIds(), old == null ? null : old.getAttachmentIds(), false);
         verifyFiles(row.getOrderPictures(), old == null ? null : old.getOrderPictures(), true);
@@ -803,10 +879,20 @@ public class TradeOrderServiceImpl implements TradeOrderService {
             }
             check(l.getDueDate() == null || !l.getDueDate().isBefore(row.getOrderDate()),"明细交期不能早于开单日期");
         }
+        int adjusted = current() == PRODUCTION_ORDER || current().requisition() ? 0
+                : pricingMatch.purchase(row, list, existing);
         OrderRules.calculate(row, list, current() == PRODUCTION_ORDER);
         for (int i = 0; i < list.size(); i++) list.get(i).setPositionNo(i + 1);
-        if (current() == PRODUCTION_ORDER) snapshots.validate(row, old, list, existing);
-        else if (!current().requisition()) settlement.validate(row, old);
+        if (current() == PRODUCTION_ORDER) {
+            snapshots.validate(row, old, list, existing);
+            // 冻结套装用量与规格对照并核验用料归属，防止审核时从变更后的档案静默重算。
+            mpsService.freezeSuit(row, old, list);
+            pricingMatch.production(row, list);
+        }
+        else if (!current().requisition()) {
+            if (old != null) paymentAutomation.refreshPlan(row, old);
+            settlement.validate(row, old);
+        }
         if (old != null && row.equals(old) && existing.equals(list)) return false;
         // 升级前可能已有草稿生产单被直接采购引用，不能修改其生产行或 BOM。
         if (old != null && current() == PRODUCTION_ORDER) demand.guard(old,existing);
@@ -837,6 +923,7 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         }
         if (current() == PRODUCTION_ORDER) snapshots.save(row, old);
         else if (!current().requisition()) settlement.save(row, old);
+        if (adjusted > 0) pricingMatch.recordAdjustment(row.getId(), adjusted);
         return true;
     }
 
@@ -875,12 +962,27 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         // 保留原状态供条件更新使用，申购无需经过采购财审。
         var previousStatus = row.getStatus();
         var next = OrderRules.next(current(), previousStatus, action);
+        if (current() == PRODUCTION_ORDER && "restore".equals(action)) {
+            check(!orders.hasSalesOrigin(row.getId()), "销售转产作废已释放来源，不能直接恢复，请从销售订单重新审核");
+        }
+        if (current() == PRODUCTION_ORDER && "DRAFT".equals(next)) {
+            check(!Boolean.TRUE.equals(row.getMaterialPlanApproved()), "请先撤审订单物料计划");
+        }
+        // 已释放额度不能因恢复或反结案绕过预警采购上限。
+        if (current() != PRODUCTION_ORDER && !current().requisition()
+                && ("restore".equals(action) || "reopen".equals(action))) {
+            warningPurchases.guardRestore(row.getId());
+        }
         if ("reject".equals(action)) {
             check(StringUtils.isNotBlank(input.getReason()),"请填写拒绝原因");
             fields.requireEdit("fabricPurchase","reason");
         }
         row.setReason("reject".equals(action) ? input.getReason().strip() : null);
         if ("approve".equals(action)) {
+            // 申购与生产单自身不属于仓库物料采购审核。
+            if (current() == FABRIC_PURCHASE || current() == ACCESSORY_PURCHASE) {
+                warehouseMaterialPolicies.guardPurchase(row);
+            }
             row.setApprovedAt(LocalDateTime.now());
             row.setApprovedBy(RequestUtil.getRequestUserId());
         }
@@ -896,24 +998,48 @@ public class TradeOrderServiceImpl implements TradeOrderService {
             row.setFinanceAt(null);
             row.setFinanceBy(null);
         }
+        if (current() == FABRIC_PURCHASE || current() == ACCESSORY_PURCHASE) paymentAutomation.undo(row, action);
         if ("unapprove".equals(action) || "reject".equals(action) || "cancel".equals(action)) demand.guard(row,details(row.getId()));
         if (current() != PRODUCTION_ORDER && ("restore".equals(action) || current().requisition() && "reopen".equals(action))) {
             var detail = details(row.getId());
             var previous = BeanUtil.copyList(detail,OrderLineEntity.class);
             validateSources(detail, List.of());
             demand.reserve(row,detail,"restore".equals(action) ? List.of() : previous,"reopen".equals(action));
+            // 作废已释放占用，恢复必须重新核实加工状态、用量和角色权限。
+            if (detail.stream().anyMatch(v -> v.getProcessingLineId() != null)) {
+                processing.reserve(current(), row.getId(), detail, List.of());
+            }
             for (int i = 0; i < detail.size(); i++) {
                 var item = detail.get(i);
                 if (Objects.equals(item.getDemandShares(), previous.get(i).getDemandShares())) continue;
+                // 分摊重建属于本次恢复操作，由自动填充器记录当前人和当前时间。
+                item.setUpdateTime(null);
+                item.setUpdateBy(null);
                 check(lines.update(item, Wrappers.lambdaUpdate(OrderLineEntity.class)
                         .eq(OrderLineEntity::getOrderId,row.getId()).eq(OrderLineEntity::getId,item.getId())) == 1,
                         "分摊已变化，请刷新");
             }
         }
         if (current().requisition() && "close".equals(action)) demand.beforeClose(row, details(row.getId()));
+        if (current() == PRODUCTION_ORDER && "close".equals(action)) demand.guardCloseTasks(row.getId());
         row.setStatus(next);
         RequestUtil.verifyCurrentSession();
         check(updateCurrent(row, previousStatus) == 1,"单据已变更，请刷新");
+        // 当前审批取得版本写锁后再执行，所有衍生动作失败随本次审批整体回滚。
+        if (current().requisition() && "approve".equals(action)) {
+            purchases.requisition(row, details(row.getId()));
+        }
+        if ((current() == FABRIC_PURCHASE || current() == ACCESSORY_PURCHASE)
+                && ("approve".equals(action) || "unapprove".equals(action) || "reject".equals(action) && "APPROVED".equals(previousStatus))) {
+            purchaseReview.afterTransition(row, details(row.getId()), "approve".equals(action));
+        }
+        // 先通过采购价和授权校验，才可建立分期及预付款。
+        if (current() == FABRIC_PURCHASE || current() == ACCESSORY_PURCHASE) paymentAutomation.generate(row, action, false);
+        if (current() == PRODUCTION_ORDER && "approve".equals(action)) {
+            // 先锁定审核版本，再在同一事务下达制单和处理订单用料。任一步失败均撤销。
+            mpsService.generateOnApproval(row);
+            materialPlans.onProductionApproved(row);
+        }
     }
 
     @Override
@@ -1018,6 +1144,7 @@ public class TradeOrderServiceImpl implements TradeOrderService {
             action = DataChangeLogActionEnum.UPDATE, targetDataId = "#input.id", operation = "申请调整")
     public void applyAdjustment(ProductionAdjustmentDTO input) {
         var row = adjustmentOrder(input, false);
+        check(!Boolean.TRUE.equals(row.getMaterialPlanApproved()), "请先撤审订单物料计划再调整 PO 或数量");
         fields.requireEdit("fabricPurchase", "adjustmentReason");
         fields.requireEdit("fabricPurchase", "lines");
         check(StringUtils.isNotBlank(input.getReason()), "请填写调整原因");
@@ -1084,6 +1211,44 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         saveAdjustment(row, before, list, accept ? "通过调整" : "驳回调整");
     }
 
+    /** 已获双端授权 -> 校验销售来源、生产状态与下游占用 -> 重算并按版本保存。 */
+    @Override
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.TRADE_ORDER_VALUE,
+            action = DataChangeLogActionEnum.UPDATE, targetDataId = "#input.id", operation = "销售调整同步生产")
+    public void synchronizeSale(OrderActionDTO input, Long lineId, java.math.BigDecimal value, boolean quantity) {
+        check(current() == PRODUCTION_ORDER && orders.hasSalesOrigin(input.getId()), "生产单无销售关联");
+        var row = read(input.getId(), input.getVersion());
+        check(Set.of("DRAFT", "APPROVED").contains(row.getStatus())
+                && !"PENDING".equals(row.getAdjustmentStatus()), "生产单已财审、结案或正在审批，无法联动");
+        check(!Boolean.TRUE.equals(row.getMaterialPlanApproved()), "订单物料计划已审核，无法直接同步销售调整");
+        var key = quantity ? "quantity" : "price";
+        check(fields.canView("fabricPurchase", "lines") && fields.canView("fabricPurchaseLine", key)
+                && fields.canView("fabricPurchaseLine", "itemId"), "无权查看关联生产明细");
+        fields.requireEdit("fabricPurchase", "lines");
+        fields.requireEdit("fabricPurchaseLine", key);
+        var list = details(row.getId());
+        var original = BeanUtil.copyList(list, OrderLineEntity.class);
+        demand.guard(row, list);
+        var line = list.stream().filter(item -> lineId.equals(item.getId())).findFirst().orElse(null);
+        check(line != null, "生产关联明细已变化");
+        if (quantity) line.setQuantity(value);
+        else line.setPrice(value);
+        OrderRules.calculate(row, list, true);
+        // 保留最近一次调整申请，严禁将历史 requestedPo、requestedQuantity 再次追加为本次审批。
+        if (quantity && "APPROVED".equals(row.getStatus())) {
+            var approval = BeanUtil.copy(row, TradeOrderEntity.class);
+            approval.setAdjustmentReason("销售订单审核后调量");
+            approval.setAdjustmentReply(null);
+            var proposed = BeanUtil.copy(line, OrderLineEntity.class);
+            proposed.setRequestedPo(null);
+            proposed.setRequestedQuantity(value);
+            var prior = original.stream().filter(item -> lineId.equals(item.getId())).findFirst().orElseThrow();
+            adjustments.append(approval, row.getVersion(), prior, proposed, "销售调量同步");
+        }
+        saveAdjustment(row, original, list, null);
+    }
+
     /** 将本次申请作用到传入的行上，试算与接受共用同一个金额算法。 */
     static void applyProposed(TradeOrderEntity row, List<OrderLineEntity> list) {
         for (var item : list) {
@@ -1102,7 +1267,7 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         for (int i = 0; i < list.size(); i++) {
             var item = list.get(i);
             var prior = before.get(i);
-            if (item.getRequestedPo() != null || item.getRequestedQuantity() != null)
+            if (operation != null && (item.getRequestedPo() != null || item.getRequestedQuantity() != null))
                 adjustments.append(row, version, prior, item, operation);
             if (item.equals(prior)) continue;
             item.setUpdateBy(null);

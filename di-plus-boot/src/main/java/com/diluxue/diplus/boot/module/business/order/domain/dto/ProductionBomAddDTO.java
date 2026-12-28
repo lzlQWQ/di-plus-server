@@ -30,6 +30,13 @@ public class ProductionBomAddDTO implements DetailColumn {
     @SerializeAsString
     private Long itemId;
 
+    /** 可选的用料归属子款，按套装组成复核。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Positive
+    @SerializeAsString
+    private Long childItemId;
+
     /** 物料。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP, requiredOnCreate = true)

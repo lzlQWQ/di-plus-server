@@ -33,6 +33,13 @@ public class OrderLineAddDTO implements DetailColumn {
     @Positive
     private Long requisitionLineId;
 
+    /** 物料加工单的原料行，须有加工转采购及新增来源权限。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @SerializeAsString
+    @Positive
+    private Long processingLineId;
+
     /** 成衣色号。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP)

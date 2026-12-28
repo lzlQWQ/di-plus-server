@@ -14,6 +14,10 @@ import lombok.Data;
 @Data
 @FieldResource(value = "materialPlanLine", purpose = FieldResource.Purpose.OUTPUT, name = "订单物料计划明细")
 public class MaterialPlanLineVO {
+    /** 待采购余料已由采购审核结案。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "采购余料已结案", editable = false, order = 218)
+    private Boolean purchaseClosed;
+
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
     @SerializeAsString

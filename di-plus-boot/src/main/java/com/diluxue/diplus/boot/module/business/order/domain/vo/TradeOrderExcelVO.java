@@ -386,6 +386,11 @@ public class TradeOrderExcelVO {
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "requisitionNo", resource = "fabricPurchaseLine")
     private String requisitionNo;
 
+    /** 只输出已核验来源权限的物料加工单号，不输出加工行主键。 */
+    @ExcelProperty("物料加工单号")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "processingLineId", resource = "fabricPurchaseLine")
+    private String processingNo;
+
     /** 已转量包含占用额度的采购草稿。 */
     @ExcelProperty("已转采购量")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "purchasedQuantity", resource = "fabricPurchaseLine")
@@ -672,6 +677,8 @@ public class TradeOrderExcelVO {
                     "mainMark", "sideMark", "costPrice", "processingPrice", "customsPrice",
                     "ratio", "ratioQty", "requestedPo", "requestedQuantity"));
             if (!production) columns.add(kind.requisition() ? "purchasedQuantity" : "requisitionNo");
+            // 申购和生产订单不具备加工来源。
+            if (!production && !kind.requisition()) columns.add("processingNo");
             if (!production) columns.addAll(List.of(
                     "rolls", "supplierColorCode", "supplierItemCode", "batchNo", "weight",
                     "width", "lossRate", "overRate", "supplierUnit", "unitRate",
@@ -703,6 +710,8 @@ public class TradeOrderExcelVO {
                 out.setOrderNo(text(row.getOrderNo()));
                 // 申购与采购的来源信息均已在业务查询时按关联范围裁剪。
                 out.setRequisitionNo(line.getRequisitionNo());
+                // 同时检查采购明细来源权限，避免脱离原详情单独调用时越权。
+                if (fields.canView("fabricPurchaseLine", "processingLineId")) out.setProcessingNo(line.getProcessingNo());
                 out.setPurchasedQuantity(text(line.getPurchasedQuantity()));
                 if (row.getRequestType() != null) out.setRequestType(switch (row.getRequestType()) {
                     case "ORDER" -> "订单申购";

@@ -19,11 +19,20 @@ import lombok.EqualsAndHashCode;
 @EqualsAndHashCode(callSuper = true)
 @TableName(value = "trade_order_line", autoResultMap = true)
 public class OrderLineEntity extends BaseEntity {
+    /** 申购行余量归属的采购单，仅结案及撤审在锁内更新。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @TableField(updateStrategy = FieldStrategy.NEVER)
+    private Long closedByPurchaseId;
 
     /** 来源申购行。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private Long requisitionLineId;
+
+    /** 物料加工耗用行。仅创建时绑定，采购单修改不可改挂。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @TableField(updateStrategy = FieldStrategy.NEVER)
+    private Long processingLineId;
 
     /** 本行按生产明细键持久化的精确分摊，客户端不得指定。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)

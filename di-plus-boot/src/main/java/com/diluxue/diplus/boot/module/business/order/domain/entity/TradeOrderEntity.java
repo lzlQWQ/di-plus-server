@@ -21,6 +21,44 @@ import lombok.EqualsAndHashCode;
 @TableName(value = "trade_order", autoResultMap = true)
 public class TradeOrderEntity extends BaseEntity {
 
+    /** 仅生产订单保留组成、用量和规格对照，禁止由客户端传入。 */
+    @TableField(typeHandler = JacksonTypeHandler.class)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private SuitData suitData;
+
+    /** 订单套装版本，普通订单或历史未冻结订单可为空。 */
+    public record SuitData(List<SuitPart> parts) {}
+
+    /** 子款归属和计量固定于订单，档案仅用于再次核对有效性和范围。 */
+    public record SuitPart(Long id, Long setItemId, Long childItemId, Integer quantity,
+                           Boolean primaryFlag, Integer sortOrder, List<SuitPair> mappings) {}
+
+    /** 只冻结本单可用的规格主键关系，不携带条码、名称或价格。 */
+    public record SuitPair(Long setSkuId, Long childSkuId) {}
+
+    /** 自动预付款关联仅由锁定采购单后的自动化流程维护。 */
+    @TableField(updateStrategy = FieldStrategy.NEVER)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Long autoPrepaymentId;
+
+    /** 用生成时的最终版本识别后续人工改动。 */
+    @TableField(updateStrategy = FieldStrategy.NEVER)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Integer autoPrepaymentVersion;
+
+    /** 即使公司配置变化，仍按原触发节点处理反向操作。 */
+    @TableField(updateStrategy = FieldStrategy.NEVER)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String autoPrepaymentStage;
+
+    /** 计划与生产订单共用版本，避免审批期间调整生产明细。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @DataChangeLogFieldLabel("物料计划已审核")
+    private Boolean materialPlanApproved;
+    /** 审核时按来源结案余料。 */
+    @DataChangeLogFieldLabel("采购余料结案")
+    private Boolean autoCloseOddments;
+
     /** 申购区分订单需求、补料及独立申请，其他单据保持空值。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     @DataChangeLogFieldLabel("申购类型")

@@ -12,6 +12,8 @@ import com.diluxue.diplus.boot.module.business.order.domain.entity.*;
 import com.diluxue.diplus.boot.module.business.order.domain.vo.*;
 import com.diluxue.diplus.boot.module.business.order.service.OrderReferences;
 import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemService;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import java.math.BigDecimal;
 import java.util.*;
@@ -48,7 +50,7 @@ class ProductionSnapshots {
         this.scopes = scopes;
         sectionProductionBom = new ProductionSection<>(productionBom, fields, "productionBom", "productionOrderBom", "quantity",
                 ProductionBomEntity.class, ProductionBomUpdateDTO.class,
-                List.of("itemId", "materialId", "usageName", "specName", "colorNumber", "styleColor", "styleSize", "po", "unitName", "quantity", "lossRate", "price", "remark"));
+                List.of("itemId", "childItemId", "materialId", "usageName", "specName", "colorNumber", "styleColor", "styleSize", "po", "unitName", "quantity", "lossRate", "price", "remark"));
         sectionMeasurements = new ProductionSection<>(measurements, fields, "measurements", "productionOrderMeasurement", "value",
                 ProductionMeasurementEntity.class, ProductionMeasurementUpdateDTO.class,
                 List.of("itemId", "position", "method", "sizeCode", "value", "tolerance", "remark"));
@@ -115,7 +117,7 @@ class ProductionSnapshots {
     }
 
     /** 有组权限而无数据时返回空数组，未授权组不返回。 */
-    void detail(TradeOrderVO row) {
+    void detail(TradeOrderVO row, TradeOrderEntity.SuitData suitData) {
         if (fields.canView("fabricPurchase", "productionBom"))
             row.setProductionBom(BeanUtil.copyList(sectionProductionBom.load(row.getId()), ProductionBomVO.class));
         if (fields.canView("fabricPurchase", "measurements"))
@@ -124,7 +126,7 @@ class ProductionSnapshots {
             row.setRatioPlans(BeanUtil.copyList(sectionRatioPlans.load(row.getId()), ProductionRatioPlanVO.class));
         if (fields.canView("fabricPurchase", "milestones"))
             row.setMilestones(BeanUtil.copyList(sectionMilestones.load(row.getId()), ProductionMilestoneVO.class));
-        protect(row);
+        protect(row, suitData);
     }
 
     /** 未提交的子表不写回，但删除款号时仍需防止留下悬空快照。 */
@@ -237,18 +239,51 @@ class ProductionSnapshots {
     }
 
     /** 复核明细来源。被裁掉来源的原有行保留行号，避免编辑其他组时误删。 */
-    private void protect(TradeOrderVO row) {
+    private void protect(TradeOrderVO row, TradeOrderEntity.SuitData suitData) {
         var itemIds = new HashSet<Long>();
+        // 尚未选择 BOM 的草稿也要允许从本单组成选择子款。
+        var parts = suitData != null && fields.canView("fabricPurchase", "productionBom")
+                && fields.canView("productionOrderBom", "itemId") && fields.canView("productionOrderBom", "childItemId")
+                ? suitData.parts() : List.<TradeOrderEntity.SuitPart>of();
+        parts.forEach(part -> itemIds.add(part.setItemId()));
         rows(row.getProductionBom()).forEach(v -> itemIds.add(v.getItemId()));
         rows(row.getMeasurements()).forEach(v -> itemIds.add(v.getItemId()));
         rows(row.getRatioPlans()).forEach(v -> itemIds.add(v.getItemId()));
         var styles = refs.items(itemIds, false);
+        // 独立款与内建款都需受款号档案范围约束，内建款还必须归属对应的套装。
+        var childIds = rows(row.getProductionBom()).stream().map(ProductionBomVO::getChildItemId)
+                .filter(Objects::nonNull).collect(Collectors.toSet());
+        parts.forEach(part -> childIds.add(part.childItemId()));
+        var children = new HashMap<Long, ProductItemEntity>();
+        if (!childIds.isEmpty() && !styles.isEmpty() && fields.canView("productionOrderBom", "childItemId")
+                && fields.canView("productItem", "parts") && fields.canView("productItem", "code")) {
+            var query = products.lambdaQuery().select(ProductItemEntity::getId, ProductItemEntity::getOwnerSetId,
+                    ProductItemEntity::getDisabledFlag,
+                    ProductItemEntity::getCode).in(ProductItemEntity::getId, childIds).eq(ProductItemEntity::getSetFlag, false);
+            scopes.query(query, DataScopeTypeEnum.PRODUCT_ITEM, ProductItemEntity::getDepartmentId)
+                    .list().forEach(child -> children.put(child.getId(), child));
+            row.setSuitChoices(parts.stream().filter(part -> {
+                // 独立子款可被多个套装复用，内建子款只可被本套装引用。
+                var child = children.get(part.childItemId());
+                return styles.containsKey(part.setItemId()) && child != null && !Boolean.TRUE.equals(child.getDisabledFlag())
+                        && (child.getOwnerSetId() == null || child.getOwnerSetId().equals(part.setItemId()));
+            }).map(part -> new TradeOrderVO.SuitChoice(part.setItemId().toString(), part.childItemId().toString(),
+                    children.get(part.childItemId()).getCode())).toList());
+        }
         var materialIds = rows(row.getProductionBom()).stream().map(ProductionBomVO::getMaterialId).collect(Collectors.toSet());
         var valid = materialRows(materialIds, false);
         for (var v : rows(row.getProductionBom())) {
             if (!styles.containsKey(v.getItemId()) || !fields.canView("productionOrderBom", "itemId")) {
                 v.setItemId(null);
                 v.setItemCode(null);
+            }
+            var child = children.get(v.getChildItemId());
+            if (v.getItemId() == null || child == null || child.getOwnerSetId() != null
+                    && !child.getOwnerSetId().equals(v.getItemId())) {
+                v.setChildItemId(null);
+                v.setChildItemCode(null);
+            } else {
+                v.setChildItemCode(child.getCode());
             }
             if (!valid.containsKey(v.getMaterialId()) || !fields.canView("productionOrderBom", "materialId")) {
                 v.setMaterialId(null);

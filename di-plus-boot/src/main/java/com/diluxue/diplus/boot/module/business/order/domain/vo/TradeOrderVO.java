@@ -32,6 +32,11 @@ public class TradeOrderVO implements UserService.ApprovedRow, com.diluxue.diplus
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private String requestType;
 
+    /** 勾选后按来源结案余料。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "采购余料结案", editable = true, order = 186)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Boolean autoCloseOddments;
+
     /** 订单类别。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "订单类别", editable = true, order = 180)
@@ -139,6 +144,12 @@ public class TradeOrderVO implements UserService.ApprovedRow, com.diluxue.diplus
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "仓库", editable = true, order = 10)
     private String warehouse;
+
+    /** 已绑定预警的采购草稿禁止换仓或修改占用维度，来源主键不对外返回。 */
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Boolean warningLinked;
 
     /** 外部单号。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
@@ -507,6 +518,17 @@ public class TradeOrderVO implements UserService.ApprovedRow, com.diluxue.diplus
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private List<ProductionBomVO> productionBom;
 
+    /** 本单可见套装组成，供用料子款选择，避免把后加的档案组成写进已保存的订单。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "productionBom")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private List<SuitChoice> suitChoices;
+
+    /** 子款候选只携带必要的父子主键和可见编码。 */
+    @FieldResource(value = "productionOrderBom", purpose = FieldResource.Purpose.OUTPUT)
+    public record SuitChoice(@FieldProperty("itemId") String setItemId, @FieldProperty String childItemId,
+                             @FieldProperty("childItemId") String childItemCode) {}
+
     /** 生产订单尺寸表。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "尺寸表", editable = true, order = 187)
@@ -708,6 +730,10 @@ public class TradeOrderVO implements UserService.ApprovedRow, com.diluxue.diplus
         /** 申购类型新增权独立于编辑。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "申购类型", editable = true, order = 185)
         private Boolean requestType;
+
+        /** 新增时必须单独授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "采购余料结案", editable = true, order = 186)
+        private Boolean autoCloseOddments;
 
 
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "订单类别", editable = true, order = 180)

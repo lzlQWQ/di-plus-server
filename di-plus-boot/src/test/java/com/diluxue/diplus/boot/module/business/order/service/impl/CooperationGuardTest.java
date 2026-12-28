@@ -15,11 +15,14 @@ import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemDao
 import com.diluxue.diplus.boot.module.business.mps.dao.MpsOrderDao;
 import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsOrder;
 import com.diluxue.diplus.boot.module.business.notice.dao.NoticeDao;
+import com.diluxue.diplus.boot.module.business.sample.dao.SampleDocumentDao;
+import com.diluxue.diplus.boot.module.business.sample.domain.entity.SampleDocument;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
 import com.diluxue.diplus.boot.module.business.order.service.OrderKind;
 import com.diluxue.diplus.boot.module.business.process.outsource.dao.ProcessOutsourceDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao;
 import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
+import com.diluxue.diplus.boot.module.business.task.dao.OrderTaskDao;
 import com.diluxue.diplus.boot.module.system.user.dao.UserDao;
 import java.io.IOException;
 import java.util.List;
@@ -28,6 +31,7 @@ import org.apache.ibatis.builder.xml.XMLMapperBuilder;
 import org.apache.ibatis.io.Resources;
 import org.apache.ibatis.session.Configuration;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -38,6 +42,38 @@ import static org.mockito.Mockito.*;
  * @since 2026/12/28
  */
 class CooperationGuardTest {
+    /** 生产订单转报价后，撤审检查有效报价，删除还须保护作废记录。 */
+    @Test
+    void productionQuoteProtectsSourceWithoutDisclosingNumbers() {
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), SampleDocument.class);
+        var supply = mock(SupplyDao.class);
+        var quotes = mock(SampleDocumentDao.class);
+        var ledger = new DemandLedger(supply, null, null, null, null, null, null, null, null, null, null);
+        ReflectionTestUtils.setField(ledger, "sampleDocuments", quotes);
+        var source = new TradeOrderEntity();
+        source.setId(775L);
+        OrderKind.PRODUCTION_ORDER.withTarget(() -> {
+            for (var deleting : List.of(false, true)) {
+                doAnswer(invocation -> {
+                    LambdaQueryWrapper<SampleDocument> filter = invocation.getArgument(0);
+                    assertTrue(filter.getSqlSegment().contains("production_order_id"));
+                    assertTrue(filter.getParamNameValuePairs().containsValue(775L));
+                    assertEquals(!deleting, filter.getParamNameValuePairs().containsValue("VOID"));
+                    return true;
+                }).when(quotes).exists(any());
+                var error = assertThrows(BusinessException.class, () -> ledger.guard(source, List.of(), deleting));
+                assertTrue(error.getMessage().contains("报价"));
+                assertFalse(error.getMessage().contains("775"));
+            }
+            return null;
+        });
+        var sequence = inOrder(supply, quotes);
+        for (int i = 0; i < 2; i++) {
+            sequence.verify(supply).lockOrder(775L);
+            sequence.verify(quotes).exists(any());
+        }
+    }
+
     /** 订单锁串行化制单下达与订单变更。删除保护作废历史，普通回退只保护有效制单。 */
     @Test
     void dispatchPreventsProductionRollbackAndPreservesHistoryOnDelete() {
@@ -48,7 +84,11 @@ class CooperationGuardTest {
         var mps = mock(MpsOrderDao.class);
         var ledger = new DemandLedger(supply, mock(CooperationDocumentDao.class), null, null, null, null,
                 null, null, null, null, mps);
-        org.springframework.test.util.ReflectionTestUtils.setField(ledger,"noticeDocuments",mock(NoticeDao.class));
+        // 通知和任务各自检查占用，均未占用时才能进入本用例覆盖的制单锁校验。
+        ReflectionTestUtils.setField(ledger, "noticeDocuments", mock(NoticeDao.class));
+        ReflectionTestUtils.setField(ledger, "sampleDocuments", mock(SampleDocumentDao.class));
+        var tasks = mock(OrderTaskDao.class);
+        ReflectionTestUtils.setField(ledger, "tasks", tasks);
         try (var route = mockStatic(OrderKind.class)) {
             route.when(OrderKind::current).thenReturn(OrderKind.PRODUCTION_ORDER);
             for (var deleting : List.of(false,true)) {
@@ -64,9 +104,11 @@ class CooperationGuardTest {
                 assertTrue(error.getMessage().contains("生产制单"));
                 assertFalse(error.getMessage().contains("762"));
             }
-            var sequence = inOrder(supply,mps);
-            for (int i=0;i<2;i++) {
+            // 每次都在来源锁后先核在办任务，删除时同时核任务历史。
+            var sequence = inOrder(supply, tasks, mps);
+            for (var deleting : List.of(false, true)) {
                 sequence.verify(supply).lockOrder(762L);
+                sequence.verify(tasks).references(762L, deleting);
                 sequence.verify(mps).selectList(any());
             }
         }
@@ -81,6 +123,7 @@ class CooperationGuardTest {
         var cooperation = mock(CooperationDocumentDao.class);
         // 未用到的依赖保持空，若越过保护继续查询，则测试失败。
         var ledger = new DemandLedger(supply, cooperation, null, null, null, null, null, null, null, null, null);
+        ReflectionTestUtils.setField(ledger, "sampleDocuments", mock(SampleDocumentDao.class));
         // 代表已通过范围检查的生产单。
         var source = new TradeOrderEntity();
         // 使用固定测试主键以核对绑定。
@@ -157,7 +200,8 @@ class CooperationGuardTest {
         // 故意先解析消费方以覆盖实际 Mapper 加载顺序不确定的场景。
         var config = new Configuration();
         // 仅核对实际存在删除入口的主档。
-        for (String file : List.of("business/basic/BasicCovenant", "business/basic/BasicWarehouse",
+        // 仓库与预警采购双向复用引用判断，只在加载仓库的测试注册该依赖。
+        for (String file : List.of("business/basic/BasicCovenant", "business/basic/BasicWarehouse", "business/order/WarningPurchase",
                 "business/process/ProcessOutsource", "business/product/item/ProductItem",
                 "business/material/MaterialItem", "system/user/User")) {
             // 解析生产环境使用的映射。
@@ -203,6 +247,16 @@ class CooperationGuardTest {
             assertTrue(sql.contains("production_id = ? AND deleted = 0") && sql.contains("FOR SHARE"));
             // 作废只在非删除场景释放。
             assertEquals(!deleting, sql.contains("status != 'VOID'"));
+            // 物料加工同样保护采购历史，作废单仅在非删除场景释放占用。
+            var purchase = config.getMappedStatement(CooperationDocumentDao.class.getName() + ".processingReferenced")
+                    .getBoundSql(Map.of("id", 751L, "deleting", deleting)).getSql();
+            assertEquals(!deleting, purchase.contains("h.status != 'CANCELLED'"));
+            assertTrue(purchase.contains("l.processing_line_id = s.id") && purchase.contains("l.requisition_line_id IS NULL"));
         }
+        // 改单排除自身，其他采购草稿继续占用。校验索引左前缀及精准行键过滤。
+        var purchases = config.getMappedStatement(CooperationDocumentDao.class.getName() + ".processingPurchases")
+                .getBoundSql(Map.of("ids", List.of(881L, 882L), "except", 992L)).getSql();
+        assertTrue(purchases.contains("l.order_id != ?") && purchases.contains("l.requisition_line_id IS NULL"));
+        assertTrue(purchases.contains("l.processing_line_id IN") && purchases.contains("GROUP BY l.processing_line_id, l.order_id"));
     }
 }

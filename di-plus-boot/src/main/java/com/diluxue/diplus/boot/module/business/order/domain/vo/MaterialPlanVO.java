@@ -34,4 +34,14 @@ public class MaterialPlanVO {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "需求明细", editable = false, order = 5)
     private List<MaterialPlanLineVO> lines;
+
+    /** 公司是否要求转单前审核计划。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "须审核计划", editable = false, order = 6)
+    private Boolean approvalRequired;
+
+    /** 生产单冻结的物料计划审核结果。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "计划已审核", editable = false, order = 7)
+    private Boolean approved;
 }

@@ -34,6 +34,17 @@ public class ProductionBomVO implements DetailColumn {
     @SerializeAsString
     private Long itemId;
 
+    /** 用料所属套装子款。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "用料所属子款", editable = true, order = 19)
+    @SerializeAsString
+    private Long childItemId;
+
+    /** 只展示仍在档案范围内的子款编码。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "childItemId")
+    private String childItemCode;
+
     /** 款号编码。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "款号编码", editable = false, order = 2)
@@ -129,6 +140,10 @@ public class ProductionBomVO implements DetailColumn {
         /** 款号。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "款号", editable = true, order = 1)
         private Boolean itemId;
+
+        /** 新增时单独控制子款归属。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "用料所属子款", editable = true, order = 19)
+        private Boolean childItemId;
 
         /** 物料。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "物料", editable = true, order = 3)

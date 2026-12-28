@@ -234,6 +234,25 @@ class TradeOrderExcelTest {
         assertEquals("3.5", exported.getPurchasedQuantity());
     }
 
+    /** 加工单号仅出现在采购明细 -> 缺来源权限时清空 -> 获取权限后导出单号。 */
+    @Test
+    void processingNumberBelongsOnlyToVisiblePurchaseSources() {
+        // 即便能查看明细也不能向申购和生产订单扩散加工来源。
+        when(fields.canView("fabricPurchase", "lines")).thenReturn(true);
+        assertFalse(TradeOrderExcelVO.columnKeys(OrderKind.PRODUCTION_ORDER, fields).contains("processingNo"));
+        assertFalse(TradeOrderExcelVO.columnKeys(OrderKind.FABRIC_REQUISITION, fields).contains("processingNo"));
+        assertTrue(TradeOrderExcelVO.columnKeys(OrderKind.ACCESSORY_PURCHASE, fields).contains("processingNo"));
+        // 模拟服务返回可见的来源标签，导出仍需本地字段查看权。
+        var detail = new OrderLineVO();
+        detail.setProcessingNo("JG-DEMO-01");
+        var header = new TradeOrderVO();
+        header.setLines(List.of(detail));
+        when(fields.canView("fabricPurchaseLine", "processingLineId")).thenReturn(false);
+        assertNull(TradeOrderExcelVO.flatten(List.of(header), fields).getFirst().getProcessingNo());
+        when(fields.canView("fabricPurchaseLine", "processingLineId")).thenReturn(true);
+        assertEquals("JG-DEMO-01", TradeOrderExcelVO.flatten(List.of(header), fields).getFirst().getProcessingNo());
+    }
+
     /** 复核两个申购资源 -> 核验计算字段只读 -> 确认独立审核、结案和恢复路径。 */
     @Test
     void separatesRequisitionPermissionsAndSkipsFinancialApproval() {

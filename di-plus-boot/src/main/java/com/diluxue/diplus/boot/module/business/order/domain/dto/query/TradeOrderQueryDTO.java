@@ -44,6 +44,8 @@ public class TradeOrderQueryDTO extends PageParam {
     @Size(max = 120)
     private String keyword;
     private String status;
+    /** 生产订单审批待办，排除仅具关联查看权限的单据。 */
+    private Boolean approvalOnly;
 
     /** 订单、独立或补料申购，非申购入口不得按此字段检索。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)

@@ -5,6 +5,7 @@ import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnu
 import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
 import com.diluxue.diplus.boot.module.business.design.controller.admin.PageRecordController;
 import java.util.Map;
+import java.util.function.Supplier;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 import org.springframework.web.method.HandlerMethod;
@@ -36,7 +37,28 @@ public enum OrderKind {
         return this == ACCESSORY_PURCHASE || this == ACCESSORY_REQUISITION;
     }
 
+    /** 仅供同步转单使用，调用方不能由请求体指定目标。 */
+    private static final ThreadLocal<OrderKind> TARGET = new ThreadLocal<>();
+
+    /**
+     * 转单前保存来源 → 在目标的字段、数据范围及审计上下文执行业务 → 无论成功失败恢复原上下文。
+     * @param work 已核验目标操作权限的服务端操作
+     * @param <T> 操作的返回类型
+     * @return 业务操作结果
+     */
+    public <T> T withTarget(Supplier<T> work) {
+        var previous = TARGET.get();
+        TARGET.set(this);
+        try {
+            return work.get();
+        } finally {
+            if (previous == null) TARGET.remove();
+            else TARGET.set(previous);
+        }
+    }
+
     public static OrderKind current() {
+        if (TARGET.get() != null) return TARGET.get();
         if (RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attrs
                 && attrs.getRequest().getAttribute(HandlerMapping.BEST_MATCHING_HANDLER_ATTRIBUTE) instanceof HandlerMethod handler) {
             Class<?> type = handler.getBeanType();

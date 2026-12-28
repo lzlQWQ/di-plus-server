@@ -157,7 +157,7 @@ class ProductionSnapshotsTest {
         assertNull(result.getProductionBom());
         var detail = new TradeOrderVO();
         detail.setId(1L);
-        section.detail(detail);
+        section.detail(detail, null);
         assertTrue(detail.getMeasurements().isEmpty());
         assertNull(detail.getRatioPlans());
     }

@@ -25,6 +25,8 @@ public interface TradeOrderService {
     PageResult<AdjustmentHistoryVO> adjustmentHistory(Long id, long pageNum, long pageSize);
     void applyAdjustment(ProductionAdjustmentDTO input);
     void reviewAdjustment(OrderActionDTO input, boolean accept);
+    /** 仅由已授权的销售调整服务传入已核实的生产单及其行键。 */
+    void synchronizeSale(OrderActionDTO input, Long lineId, java.math.BigDecimal value, boolean quantity);
     void transition(OrderActionDTO input, String action);
     List<TradeOrderExcelVO> exportRows(TradeOrderQueryDTO query);
     List<OrderHistoryVO> history(Long id);

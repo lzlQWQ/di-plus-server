@@ -3,6 +3,16 @@ package com.diluxue.diplus.boot.module.business.order.service.impl;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.DemandShares;
+import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
+import com.diluxue.diplus.boot.module.business.order.dao.OrderLineDao;
+import com.diluxue.diplus.boot.module.business.order.dao.TradeOrderDao;
+import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import java.util.Set;
+import static org.mockito.Mockito.*;
 import java.util.List;
 import java.math.BigDecimal;
 import java.util.LinkedHashMap;
@@ -11,6 +21,46 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class DemandLedgerTest {
+    /** 10 米需求已审 8 米、草稿 1.5 米。计划剩 0.5 米，按 1 米阈值审核时实际还剩 2 米。 */
+    @Test
+    void draftDoesNotTriggerEarlyClosure() {
+        var config = new MapperBuilderAssistant(new MybatisConfiguration(), "");
+        TableInfoHelper.initTableInfo(config, TradeOrderEntity.class);
+        TableInfoHelper.initTableInfo(config, OrderLineEntity.class);
+        var headers = mock(TradeOrderDao.class);
+        var lines = mock(OrderLineDao.class);
+        var ledger = new DemandLedger(mock(SupplyDao.class), null, null, headers, lines, null, null, null, null, null, null);
+        var approved = new TradeOrderEntity();
+        approved.setId(81L);
+        approved.setKind("FABRIC_PURCHASE");
+        approved.setStatus("APPROVED");
+        var draft = new TradeOrderEntity();
+        draft.setId(82L);
+        draft.setKind("FABRIC_PURCHASE");
+        draft.setStatus("DRAFT");
+        var first = new OrderLineEntity();
+        first.setOrderId(81L);
+        first.setSourceBomId(64L);
+        first.setDemandShares(DemandLedger.split(n("8"), Map.of("21", n("10"))));
+        var second = new OrderLineEntity();
+        second.setOrderId(82L);
+        second.setSourceBomId(64L);
+        second.setDemandShares(DemandLedger.split(n("1.5"), Map.of("21", n("10"))));
+        when(lines.selectList(any())).thenReturn(List.of(first,second));
+        doAnswer(call -> {
+            LambdaQueryWrapper<TradeOrderEntity> query = call.getArgument(0);
+            query.getSqlSegment();
+            var values = query.getParamNameValuePairs().values();
+            assertTrue(values.contains("CANCELLED"));
+            return values.containsAll(List.of("APPROVED","FINANCED","CLOSED")) ? List.of(approved) : List.of(approved,draft);
+        }).when(headers).selectList(any());
+        var key = new DemandLedger.Key(64L,"21");
+        assertEquals(0, n("9.5").compareTo(ledger.balances(Set.of(74L),null,true).occupied(key)));
+        var remaining = n("10").subtract(ledger.balances(Set.of(74L),null,true,true).occupied(key));
+        assertEquals(0, n("2").compareTo(remaining));
+        assertFalse(PurchaseReview.closeable(remaining, BigDecimal.ONE, false));
+    }
+
     /** 调整待批时先尝试新增、恢复、增量或改订单 -> 均拒绝 -> 等量及减量不能增加任何一个尺码。 */
     @Test
     void pendingProductionAllowsOnlyPriorClaimWithoutIncreasingAnySize() {

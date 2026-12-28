@@ -4,6 +4,9 @@ import cn.dev33.satoken.annotation.SaCheckPermission;
 import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
 import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
+import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
+import com.diluxue.diplus.boot.module.business.order.domain.dto.OrderActionDTO;
+import com.diluxue.diplus.boot.module.business.order.service.OrderKind;
 import com.diluxue.diplus.boot.module.business.order.domain.dto.query.MaterialPlanQueryDTO;
 import com.diluxue.diplus.boot.module.business.order.domain.vo.MaterialPlanVO;
 import com.diluxue.diplus.boot.module.business.order.service.impl.MaterialPlanService;
@@ -28,5 +31,23 @@ public class MaterialPlanController {
     @Operation(summary = "分页查询订单物料计划")
     public ResponseDTO<PageResult<MaterialPlanVO>> queryPage(@Valid @ModelAttribute MaterialPlanQueryDTO query) {
         return ResponseDTO.ok(service.queryPage(query));
+    }
+
+    /** 审核整张计划，单头上下文同时用于数据变更日志。 */
+    @PutMapping("/approve")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"order:materialplan:query", "order:productionorder:query", "order:materialplan:approve"}, type = "admin")
+    @Operation(summary = "审核订单物料计划")
+    public ResponseDTO<String> updateApprove(@Valid @RequestBody OrderActionDTO input) {
+        return ResponseDTO.ok(OrderKind.PRODUCTION_ORDER.withTarget(() -> service.review(input, true)));
+    }
+
+    /** 允许关闭开关后撤回已审核的历史计划。 */
+    @PutMapping("/unapprove")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"order:materialplan:query", "order:productionorder:query", "order:materialplan:unapprove"}, type = "admin")
+    @Operation(summary = "撤审订单物料计划")
+    public ResponseDTO<String> updateUnapprove(@Valid @RequestBody OrderActionDTO input) {
+        return ResponseDTO.ok(OrderKind.PRODUCTION_ORDER.withTarget(() -> service.review(input, false)));
     }
 }

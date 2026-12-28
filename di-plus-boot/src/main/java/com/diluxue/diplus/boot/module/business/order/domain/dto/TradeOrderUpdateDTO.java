@@ -18,6 +18,11 @@ import lombok.Data;
 @Data
 @FieldResource(value = "fabricPurchase", purpose = FieldResource.Purpose.UPDATE)
 public class TradeOrderUpdateDTO {
+    /** 仅面辅采购可在审核时结案余料。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    private Boolean autoCloseOddments;
+
     /** 扩展值按实际单据资源逐键复核，未提交的字段保持原值。 */
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
