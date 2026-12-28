@@ -200,6 +200,8 @@ public class WebhookService {
                     || finance!=null && finance.transitions().contains(flow.trigger())
                     || module==PageModule.salesOrder && SalesService.TRANSITIONS.contains(flow.trigger())
                     || module==PageModule.mpsOrder && MpsService.TRANSITIONS.contains(flow.trigger())
+                    || module==PageModule.supplySchedule && (BusinessWebhookAdvice.SCHEDULE_ACTIONS.containsKey(flow.trigger())
+                            || Set.of("void","reverse").contains(flow.trigger()))
                     || module.notice()!=null && module.notice().transitions().contains(flow.trigger())
                     || module.supply()!=null && module.supply().delivery() && Set.of("void","reverse","deliveryBatch").contains(flow.trigger())
                     || module.supply()!=null && module.supply().inspection() && Set.of("void","reverse","inspectionBatch").contains(flow.trigger())
@@ -266,7 +268,7 @@ public class WebhookService {
                 case "techFillRevoke" -> "详情·充绒·撤审";
                 case "techBoxRevoke" -> "详情·箱规·撤审";
                 case "update","updateSkuStatus","updatePriceApproval","updateStatus" -> "";
-                default -> key;
+                default -> BusinessWebhookAdvice.SCHEDULE_ACTIONS.getOrDefault(flow.trigger(),key);
             };
             require(expected.equals(key));
             if(flow.trigger().equals("manual"))require(Set.of("列表·独立发送","详情·独立发送").contains(key) || key.startsWith("明细·"));

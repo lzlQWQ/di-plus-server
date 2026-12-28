@@ -84,6 +84,8 @@ class StockPageRecordsTest {
         for (var module:List.of(PageModule.financeAdvance, PageModule.supplyFabricQuality, PageModule.salesOrder,
                 PageModule.supplyFabricDelivery, PageModule.financePayout, PageModule.financePrepayment,
                 PageModule.mpsOrder, PageModule.noticeFabric, PageModule.noticeAccessory,
+                PageModule.supplySchedule, PageModule.supplyProgress, PageModule.supplyOutsource, PageModule.supplyAccept,
+                PageModule.supplyIssue, PageModule.supplyExtra, PageModule.supplyRefund,
                 PageModule.stockFactoryreject, PageModule.stockSalereturn)) {
             // 统一页面版本便于覆盖批量写入和来源撤权。
             when(layouts.current(module.name())).thenReturn(new PageDesignDao.Page(module.name(),7,"{}"));
@@ -334,6 +336,25 @@ class StockPageRecordsTest {
                 new PageRecords.Patch(8L,1,7,Map.of()),new PageRecords.Patch(2L,1,7,Map.of()))));
         verify(sales).lockExtensionUpdates(argThat(keys->List.copyOf(keys).equals(List.of(2L,8L))));
         verify(tx).rollback(status);
+        verifyNoInteractions(dao);
+    }
+
+    /** 分别授予各执行模块操作权 -> 模拟原服务拒绝制单来源或锁排 -> 拒绝更改扩展且回滚事务。 */
+    @Test void executionExtensionsRecheckProductionSourcesBeforeAnyWrite() {
+        for (var kind:List.of(SupplyKind.Schedule,SupplyKind.Progress,SupplyKind.Outsource,SupplyKind.Accept,
+                SupplyKind.Issue,SupplyKind.Extra,SupplyKind.Refund)) {
+            // 各单据不能借用排产单的操作权。
+            var grants = new UserPermission();
+            grants.setPermissionList(List.of(kind.permission+"query",kind.permission+"update",kind.permission+"transfer"));
+            RequestUtil.setPermissionSource(() -> grants);
+            // 原业务判定为锁排或来源失效，工作簿不得改写动态值。
+            doThrow(BusinessException.class).when(supply).verifyExtensionUpdate(kind,2L);
+            assertThrows(BusinessException.class, () -> records.update(PageModule.valueOf(kind.resource),
+                    List.of(new PageRecords.Patch(2L,1,7,Map.of()))));
+            verify(supply).verifyExtensionUpdate(kind,2L);
+        }
+        // 每一批均应在进入通用更新前终止。
+        verify(tx,times(7)).rollback(status);
         verifyNoInteractions(dao);
     }
 

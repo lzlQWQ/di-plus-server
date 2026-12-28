@@ -152,6 +152,8 @@
                     </choose>
                 </if>
             </when>
+            <!-- 排期锁定后，动态工作簿与原排产单同时只读，不能只看草稿状态。 -->
+            <when test="module == 'supplySchedule'">t.status='DRAFT' AND t.schedule_locked=0</when>
             <when test="table == 'sample_document' or table == 'supply_record' or table == 'trade_order' or table == 'finance_document' or table == 'sales_order' or table == 'mps_order'">t.status='DRAFT'</when>
             <when test="source == 'productColor'">t.approved_flag=0</when>
             <when test="source == 'partnerSupplier'">EXISTS (SELECT 1 FROM partner_supplier ps WHERE ps.id=t.id AND ps.deleted=0 AND ps.check_state=0)</when>
@@ -304,6 +306,8 @@
         <!-- 已锁定的单据仍按实际类别、写入范围、仓库和草稿状态更新，不使用本人关联的额外查看范围。 -->
         <if test="table == 'finance_document' or table == 'stock_document'
                 or table == 'notice_document' or table == 'mps_order'
+                or module == 'supplySchedule' or module == 'supplyProgress' or module == 'supplyOutsource' or module == 'supplyAccept'
+                or module == 'supplyIssue' or module == 'supplyExtra' or module == 'supplyRefund'
                 or module == 'supplyFabricQuality' or module == 'supplyAccessoryQuality'
                 or module == 'supplyFabricDelivery' or module == 'supplyAccessoryDelivery' or table == 'sales_order'">
             <bind name="scope" value="q.scope"/>

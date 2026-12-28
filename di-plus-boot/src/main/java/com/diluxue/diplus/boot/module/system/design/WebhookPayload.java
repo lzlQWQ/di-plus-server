@@ -305,6 +305,10 @@ public class WebhookPayload {
                 continue;
             }
             if (type.getEnclosingClass()==SupplyFields.class) {
+                // 产能维护的实时占用量不是生产排产单的持久化字段。
+                if (resource.equals("supplySchedule") && Set.of("occupied","available").contains(key)) continue;
+                // 制单编号与配码行键必须通过实际来源授权，报工与验收还需上级单据的授权。
+                if ((key.equals("mpsId") || key.equals("mpsLineId")) && !executionVisible(resource,key)) continue;
                 // 卷匹和疵点是结构化登记，不能按单一标量读取组内数据或文件键。
                 if (Set.of("rolls","flaws","rollNo","rollQuantity","rollRejected","flawRollNo",
                         "flawName","flawPosition","flawPoints","flawQuantity","flawImages").contains(key)) continue;
@@ -312,7 +316,7 @@ public class WebhookPayload {
                 if (key.equals("inspectorId") && !(PageDesignService.granted("system:user:query")
                         && access.canView("systemUser","realName"))) continue;
                 // SupplyFields 布尔值只用于权限登记，详情服务输出规范化字符串。
-                result.put(path,new Source(path,title+label,"String"));
+                result.put(path,new Source(path,title+label,key.equals("scheduleLocked") ? "Boolean" : "String"));
                 if ("defectImages".equals(key)) result.put("defectFiles",new Source("defectFiles","缺陷图片","IMAGES"));
                 continue;
             }
@@ -332,6 +336,24 @@ public class WebhookPayload {
             if(!detail || array || image)result.put(path,new Source(path,title+label,image?(array?"IMAGES":"IMAGE"):detail?"ARRAY":array?"VALUES":child.getSimpleName()));
             if(detail && !FileVO.class.equals(child))describe(resource,child,path+".",title+label+" / ",result,depth+1);
         }
+    }
+
+    /** 校验制单的查询和单号权限 -> 配码来源另查制单明细 -> 间接引用再核对排产或外发。 */
+    private boolean executionVisible(String resource,String key) {
+        // 原单输出时还会对每一条记录复核单据范围，任一不可见即拒发整批。
+        if (!allowed("mpsOrder","query")) return false;
+        // 与制单追溯接口共用字段授权，撤权后不再提供旧配置引用的字段。
+        var service=mps.getObject();
+        if (!service.authorized("number") || !service.authorized("status")) return false;
+        if (key.equals("mpsId")) return true;
+        if (!service.authorized("productionLineId")) return false;
+        // 报工和验收继承上级配码，不能借子单读取不可见来源。
+        String parent=switch (resource) {
+            case "supplyProgress" -> "supplySchedule";
+            case "supplyAccept" -> "supplyOutsource";
+            default -> null;
+        };
+        return parent==null || access.canView(resource,"sourceId") && allowed(parent,"query") && access.canView(parent,key);
     }
 
     /** 订单共用采购输出模型，非单据资源不参与资源别名转换。 */

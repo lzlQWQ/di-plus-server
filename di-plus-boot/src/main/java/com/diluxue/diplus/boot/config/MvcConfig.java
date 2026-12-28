@@ -10,12 +10,23 @@ import com.diluxue.diplus.boot.module.business.basic.warehouse.domain.vo.BasicWa
 import com.diluxue.diplus.boot.module.business.supply.domain.vo.SupplyFields;
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockFields;
 import com.diluxue.diplus.boot.module.business.sales.domain.vo.SalesFields;
+import com.diluxue.diplus.boot.module.business.cost.domain.vo.MpsCostExcelVO;
+import com.diluxue.diplus.boot.module.business.cost.domain.vo.MpsCostLineVO;
+import com.diluxue.diplus.boot.module.business.cost.domain.vo.MpsCostVO;
 import com.diluxue.diplus.boot.module.business.finance.domain.vo.FinanceFields;
+import com.diluxue.diplus.boot.module.business.finance.domain.vo.FinanceLedgerExcelVO;
+import com.diluxue.diplus.boot.module.business.finance.domain.vo.FinanceLedgerVO;
 import com.diluxue.diplus.boot.module.business.mps.domain.vo.MpsFields;
+import com.diluxue.diplus.boot.module.business.mps.domain.vo.MpsVO;
 import com.diluxue.diplus.boot.module.business.notice.domain.vo.NoticeFields;
 import com.diluxue.diplus.boot.module.business.progress.domain.vo.PurchaseProgressExcelVO;
 import com.diluxue.diplus.boot.module.business.progress.domain.vo.PurchaseProgressVO;
 import com.diluxue.diplus.boot.module.business.progress.domain.vo.PurchaseTraceVO;
+import com.diluxue.diplus.boot.module.business.schedule.domain.vo.ScheduleCapacityVO;
+import com.diluxue.diplus.boot.module.business.schedule.domain.vo.ScheduleExcelVO;
+import com.diluxue.diplus.boot.module.business.track.domain.vo.OrderTrackExcelVO;
+import com.diluxue.diplus.boot.module.business.track.domain.vo.OrderTrackMaterialVO;
+import com.diluxue.diplus.boot.module.business.track.domain.vo.OrderTrackVO;
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockMaterialMonthExcelVO;
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockMaterialMonthVO;
 import com.diluxue.diplus.boot.module.business.workday.domain.vo.WorkdayExcelVO;
@@ -365,10 +376,17 @@ public class MvcConfig implements WebMvcConfigurer {
                 SalesFields.Edit.class, SalesFields.Create.class,
                 // 分批制单和两种领料通知独立授予新增填写与已有记录修改权。
                 MpsFields.Edit.class, MpsFields.Create.class,
+                // 配码行与选单头分别按制单字段裁剪，不能通过下游的选择器获得额外查看权。
+                MpsVO.Execution.class, MpsVO.ExecutionLine.class,
                 NoticeFields.Fabric.class, NoticeFields.FabricCreate.class,
                 NoticeFields.Accessory.class, NoticeFields.AccessoryCreate.class,
                 // 报表追溯、导出和工作日历统一使用字段目录，禁止通过 Excel 绕过查看权。
                 PurchaseProgressVO.class, PurchaseTraceVO.class, PurchaseProgressExcelVO.class,
+                // 订单进度、分色分码和齐料明细均按当前操作人可见列输出。
+                OrderTrackVO.class, OrderTrackMaterialVO.class, OrderTrackExcelVO.class,
+                // 往来与制单成本独立授予只读字段，导出模型映射到各自报表。
+                FinanceLedgerVO.class, FinanceLedgerExcelVO.class,
+                MpsCostVO.class, MpsCostLineVO.class, MpsCostExcelVO.class,
                 WorkdayVO.class, WorkdayVO.Create.class, WorkdayExcelVO.class,
                 StockFields.Count.class, StockFields.CountCreate.class,
                 StockFields.Adjust.class, StockFields.AdjustCreate.class,
@@ -445,6 +463,8 @@ public class MvcConfig implements WebMvcConfigurer {
                 com.diluxue.diplus.boot.module.business.sample.domain.vo.SampleFields.WageCreate.class,
                 SupplyFields.Schedule.class,
                 SupplyFields.ScheduleCreate.class,
+                // 产能及排期导出复用排产字段授权，工作日属性沿用日历查看权。
+                ScheduleCapacityVO.class, ScheduleExcelVO.class,
                 SupplyFields.Progress.class,
                 SupplyFields.ProgressCreate.class,
                 SupplyFields.Outsource.class,

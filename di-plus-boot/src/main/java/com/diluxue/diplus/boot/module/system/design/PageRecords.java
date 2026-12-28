@@ -245,7 +245,7 @@ public class PageRecords {
         var tx=new TransactionTemplate(transactions);
         // 各请求独立设置事务隔离级别，避免影响并发请求。
         if (m.stock()!=null || m.cooperation()!=null || m.finance()!=null || m==salesOrder || m==mpsOrder || m.notice()!=null
-                || m.supply()!=null && (m.supply().inspection() || m.supply().delivery()))
+                || m.supply()!=null && m.supply().verifyExtensions())
             tx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         return tx.execute(status -> updateLocked(m,patches));
     }
@@ -278,8 +278,8 @@ public class PageRecords {
                 if (workdays.getObject().updateExtensions(p.id(),p.version(),p.values())) changed++;
                 continue;
             }
-            // 面料与辅料必须分别复核采购来源及收货范围。
-            if (m.supply()!=null && (m.supply().inspection() || m.supply().delivery())) supply.verifyExtensionUpdate(m.supply(),p.id());
+            // 执行单据复核制单行、来源、锁排状态及仓库，检验和送货分别复核采购来源。
+            if (m.supply()!=null && m.supply().verifyExtensions()) supply.verifyExtensionUpdate(m.supply(),p.id());
             // 外协单据含多级来源，写入前按原单锁定并核对仓库、来源权限和可用额度。
             if (m.cooperation()!=null) cooperation.getObject().verifyExtensionUpdate(m.cooperation(),p.id());
             // 默认规则共享查看，但修改同原档案一样要求所指仓库的操作范围。

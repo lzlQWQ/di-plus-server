@@ -214,6 +214,21 @@ class WebhookPayloadTest {
             var payload=new WebhookPayload(json,access,null,null,provider,outsourcing,inventory,accounts,orders,production,picking);
             // 明细按原分组映射，不允许跨组发送被隐藏的价格和实时余额。
             var work=payload.catalog("mpsOrder",schema);
+            // 已授权排产单公开制单行和锁排状态，产能维护的实时统计不在单据中。
+            var schedule=payload.catalog("supplySchedule",schema);
+            assertTrue(schedule.containsKey("mpsLineId"));
+            assertEquals("Boolean",schedule.get("scheduleLocked").type());
+            assertTrue(Collections.disjoint(schedule.keySet(),List.of("occupied","available")));
+            // 撤销配码行权限不影响按单头关联的领退料。
+            when(mps.authorized("productionLineId")).thenReturn(false);
+            assertFalse(payload.catalog("supplyProgress",schema).containsKey("mpsLineId"));
+            assertTrue(payload.catalog("supplyRefund",schema).containsKey("mpsId"));
+            when(mps.authorized("productionLineId")).thenReturn(true);
+            // 上游撤权后，不允许从报工单继续读取排产继承的制单。
+            when(access.canView("supplySchedule","mpsLineId")).thenReturn(false);
+            assertFalse(payload.catalog("supplyProgress",schema).containsKey("mpsLineId"));
+            assertTrue(payload.catalog("supplyAccept",schema).containsKey("mpsLineId"));
+            when(access.canView("supplySchedule","mpsLineId")).thenReturn(true);
             assertTrue(work.keySet().containsAll(List.of("lines.itemCode","steps.operationName","materials.requiredQty","productionNo")));
             assertTrue(Collections.disjoint(work.keySet(),List.of("price","steps.price","lines.available","lines.used")));
             var fabricNotice=payload.catalog("noticeFabric",schema);

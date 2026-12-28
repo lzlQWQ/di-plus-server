@@ -7,6 +7,7 @@ import com.diluxue.diplus.boot.module.business.finance.service.FinanceKind;
 import com.diluxue.diplus.boot.module.business.mps.domain.dto.MpsUpdateDTO;
 import com.diluxue.diplus.boot.module.business.mps.service.MpsService;
 import com.diluxue.diplus.boot.module.business.notice.service.NoticeKind;
+import com.diluxue.diplus.boot.module.business.schedule.controller.admin.ScheduleController;
 import com.diluxue.diplus.boot.module.business.workday.domain.dto.WorkdayDTO;
 import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
@@ -28,6 +29,12 @@ import org.springframework.util.ClassUtils;
 public class BusinessWebhookAdvice {
     private final PageDesignService design;
     private static final Map<String,PageModule> HANDLERS=handlers();
+    /** 排产专用控制器和页面发布共用原按钮标识。试排、查询、产能设置均不触发单据通知。 */
+    static final Map<String,String> SCHEDULE_ACTIONS=Map.of(
+            "split","拆分排期", "lock","锁排", "unlock","解锁", "shift","顺延");
+    /** 将控制器方法映射到稳定的按钮标识，避免方法命名影响已发布的动作。 */
+    private static final Map<String,String> SCHEDULE_METHODS=Map.of(
+            "executeSplit","split", "executeLock","lock", "executeUnlock","unlock", "executeShift","shift");
 
     /** 遍历页面 -> 跳过共用控制器和投影 -> 只记录可由类名直接确定的单资源入口。 */
     static Map<String,PageModule> handlers() {
@@ -53,13 +60,15 @@ public class BusinessWebhookAdvice {
     public void success(JoinPoint point, ResponseDTO<?> result) {
         if (result==null || !Boolean.TRUE.equals(result.getOk())) return;
         String method=point.getSignature().getName();
-        if (!method.startsWith("update") && !method.startsWith("create") && !method.startsWith("batch")
+        // 锁排与拆单只匹配独立排产控制器，不拦截其他模块的同名方法。
+        boolean schedule=SCHEDULE_METHODS.containsKey(method) && point.getTarget() instanceof ScheduleController;
+        if (!schedule && !method.startsWith("update") && !method.startsWith("create") && !method.startsWith("batch")
                 && !method.equals("executeTransition")) return;
         try {
             var args=point.getArgs();
             if(args.length==0)return;
             String controller=ClassUtils.getUserClass(point.getTarget()).getSimpleName();
-            PageModule module=HANDLERS.get(controller);
+            PageModule module=schedule ? PageModule.supplySchedule : HANDLERS.get(controller);
             if(controller.equals("PageRecordController") && method.equals("updateValues")) {
                 module=(PageModule)args[0];
             } else if(controller.equals("SupplyController") && args[0] instanceof SupplyKind kind) {
@@ -80,11 +89,11 @@ public class BusinessWebhookAdvice {
             if(module==null || module.projection() || !PageDesignService.allowed(module.name(),"webhook")
                     || !PageDesignService.granted("system:webhook:send")) return;
             Object command=args[args.length-1];
-            String action=action(method,command,args);
+            String action=schedule ? SCHEDULE_METHODS.get(method) : action(method,command,args);
             if(action==null)return;
             List<Long> ids;
-            if (action.equals("inspectionBatch") || action.equals("deliveryBatch")) {
-                // 仅从批量检验或送货成功响应取真实主键，禁止使用请求中的来源键。
+            if (action.equals("inspectionBatch") || action.equals("deliveryBatch") || action.equals("split")) {
+                // 仅从拆分排期、批量检验或送货成功响应取真实主键，禁止使用请求中的来源键。
                 if (!(result.getData() instanceof List<?> saved)) return;
                 ids=saved.stream().map(BusinessWebhookAdvice::id).toList();
             } else if(method.equals("create") || method.equals("createRecord") || method.equals("updateRecord") || method.equals("executeTransition")) {
@@ -126,8 +135,8 @@ public class BusinessWebhookAdvice {
                 if (args[0] instanceof NoticeKind kind) yield !"delete".equals(transition) && kind.transitions().contains(transition) ? transition : null;
                 // 财务过账、反审核和冲销只能在原操作成功后通知。
                 if (args[0] instanceof FinanceKind kind) yield kind.transitions().contains(transition) ? transition : null;
-                // 检验单可由已审核直接冲销，不经过库存过账步骤。
-                if (args[0] instanceof SupplyKind kind && (kind.inspection() || kind.delivery()))
+                // 这些单据可由已审核直接冲销，不经过库存过账步骤。
+                if (args[0] instanceof SupplyKind kind && (kind.inspection() || kind.delivery() || kind==SupplyKind.Schedule))
                     yield Set.of("approve","void","reverse").contains(transition) ? transition : null;
                 yield Set.of("enable","disable","approve","void","return").contains(transition) ? transition : null;
             }

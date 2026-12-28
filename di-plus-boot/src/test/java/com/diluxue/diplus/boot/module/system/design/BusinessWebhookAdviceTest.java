@@ -1,6 +1,11 @@
 package com.diluxue.diplus.boot.module.system.design;
 
 import com.diluxue.diplus.boot.config.MvcConfig;
+import com.diluxue.diplus.base.common.domain.RequestUser;
+import com.diluxue.diplus.base.common.domain.ResponseDTO;
+import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.schedule.controller.admin.ScheduleController;
+import com.diluxue.diplus.boot.module.business.schedule.domain.dto.ScheduleDTO;
 import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKind;
 import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
 import com.diluxue.diplus.boot.module.business.sample.service.SampleKind;
@@ -11,12 +16,64 @@ import com.diluxue.diplus.boot.module.business.workday.domain.dto.WorkdayDTO;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
 import java.util.List;
 import java.util.Set;
+import java.time.LocalDate;
+import org.aspectj.lang.JoinPoint;
+import org.aspectj.lang.Signature;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
 class BusinessWebhookAdviceTest {
     record Command(boolean disabledFlag,List<Target> targets) {}
     record Target(long id) {}
+
+    /** 成功拆单取实际新主键 -> 锁排与顺延取原单键 -> 排除失败、试排、产能维护和同名跨模块调用。 */
+    @Test void scheduleNotificationsUseOnlyCommittedScheduleIds() throws ReflectiveOperationException {
+        // 仅验证动作及主键分派，具体映射权限由目录用例覆盖。
+        var user=mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(user);
+        try {
+            // 排产服务返回日期、批量主键或单一主键，不能把日期及订单号误作排产标识。
+            var design=mock(PageDesignService.class);
+            var advice=new BusinessWebhookAdvice(design);
+            // 只应由真实的排产控制器触发。
+            var point=mock(JoinPoint.class);
+            var signature=mock(Signature.class);
+            when(point.getTarget()).thenReturn(new ScheduleController(null));
+            when(point.getSignature()).thenReturn(signature);
+            when(point.getArgs()).thenReturn(new Object[]{mock(ScheduleDTO.class)});
+            when(signature.getName()).thenReturn("executeSplit");
+            advice.success(point,ResponseDTO.ok(List.of("9007199254740993","17")));
+            verify(design).notifySuccess("supplySchedule","split",List.of(9007199254740993L,17L));
+            // 顺延返回排产日期，仍按命令中的原排产键触发。
+            var day=LocalDate.of(2027,1,10);
+            when(signature.getName()).thenReturn("executeShift");
+            when(point.getArgs()).thenReturn(new Object[]{new ScheduleDTO.Shift(41L,1,day)});
+            advice.success(point,ResponseDTO.ok(day));
+            verify(design).notifySuccess("supplySchedule","shift",List.of(41L));
+            // 锁排和解锁仅在各自成功后触发一次。
+            when(point.getArgs()).thenReturn(new Object[]{new ScheduleDTO.Lock(41L,2)});
+            for (String action:List.of("lock","unlock")) {
+                when(signature.getName()).thenReturn(action.equals("lock") ? "executeLock" : "executeUnlock");
+                advice.success(point,ResponseDTO.userErrorParam());
+                advice.success(point,ResponseDTO.ok("41"));
+                verify(design).notifySuccess("supplySchedule",action,List.of(41L));
+            }
+            // 不携带排产动作的产能调整不对应某张单。
+            when(signature.getName()).thenReturn("preview","updateCapacities","shift");
+            advice.success(point,ResponseDTO.ok());
+            advice.success(point,ResponseDTO.ok(2));
+            when(point.getTarget()).thenReturn(new Object());
+            advice.success(point,ResponseDTO.ok(day));
+            verifyNoMoreInteractions(design);
+            for (String transition:List.of("approve","void","reverse"))
+                assertEquals(transition,BusinessWebhookAdvice.action("executeTransition",null,new Object[]{SupplyKind.Schedule,transition,null}));
+            assertNull(BusinessWebhookAdvice.action("executeTransition",null,new Object[]{SupplyKind.Schedule,"post",null}));
+        } finally {
+            RequestUtil.remove();
+        }
+    }
 
     /** 检查控制器归属 -> 对照制单和通知动作 -> 验证日期批量主键只来自成功保存的行。 */
     @Test void productionAndCalendarUseTheirOwnActions() throws Exception {

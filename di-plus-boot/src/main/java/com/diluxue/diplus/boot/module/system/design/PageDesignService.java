@@ -247,6 +247,8 @@ public class PageDesignService implements DictService.ReferenceGuard {
             if (finance == FinanceKind.payableexpense) keys.removeAll(EXPENSE_SOURCES);
             return keys;
         }
+        // 排产只允许制单明细和备注追加必填，锁排与产能余量由独立操作维护。
+        if (module==PageModule.supplySchedule) return Set.of("mpsLineId","remark");
         // 抽检量只在抽检时存在，不允许公司规则使全检也必须填写。
         if (module.supply() != null && (module.supply().inspection() || module.supply().delivery())) {
             // 排除系统必填和条件性数量，检验项目、不良说明、备注可追加规则。
@@ -315,11 +317,11 @@ public class PageDesignService implements DictService.ReferenceGuard {
             fixed.addAll(List.of("number", "lines"));
             return fixed;
         }
-        // 送货与检验均按供应链原单保护单号和固定字段。
-        if (module.supply() != null && (module.supply().inspection() || module.supply().delivery())) {
-            // 使用原检验单必填集合副本，避免修改共享目录。
+        // 排产、送货与检验均按供应链原单保护单号和固定字段。
+        if (module.supply() != null && (module.supply().inspection() || module.supply().delivery() || module==PageModule.supplySchedule)) {
+            // 使用原单必填集合副本，避免修改共享目录。
             var fixed = new LinkedHashSet<>(module.supply().required);
-            // 自动生成的检验单号不能隐藏。
+            // 自动生成的单号不能隐藏。
             fixed.add("number");
             return fixed;
         }
@@ -582,6 +584,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
             preset.base().forEach((key,value)->{
                 check(!value.isBlank() && value.length()<=120,"单据默认值为空或超过 120 字");
                 if(key.endsWith("Date")) canonical(Kind.DATE,value);
+                if("scheduleLocked".equals(key)) check(Set.of("true","false").contains(value),"锁排条件无效");
                 if("requestType".equals(key)) check(Set.of("ORDER","SUPPLEMENT","INDEPENDENT").contains(value),"申购类型无效");
                 if ("sourceType".equals(key)) {
                     // 通知单和检验单用同名参数，各自只接受业务枚举内的来源。
@@ -607,8 +610,8 @@ public class PageDesignService implements DictService.ReferenceGuard {
                     } else if (module.notice()!=null) {
                         // 两类通知共用配库和转领料状态。
                         check(Arrays.stream(NoticeKind.Status.values()).anyMatch(status -> status.name().equals(value)), "通知状态无效");
-                    } else if (module.supply()!=null && (module.supply().inspection() || module.supply().delivery())) {
-                        // 检验单审核后可直接冲销，不使用库存过账状态。
+                    } else if (module.supply()!=null && (module.supply().inspection() || module.supply().delivery() || module==PageModule.supplySchedule)) {
+                        // 这些单据审核后可直接冲销，不使用库存过账状态。
                         check(Set.of("DRAFT","APPROVED","VOID","REVERSED").contains(value),"状态无效");
                     } else check(stock==null && cooperation==null ? value.matches("[A-Za-z0-9_]{1,32}")
                             : Set.of("DRAFT","APPROVED","VOID").contains(value)
@@ -616,6 +619,10 @@ public class PageDesignService implements DictService.ReferenceGuard {
                             || (stock!=null ? stock.posting : cooperation.posting) && "POSTED".equals(value),"状态无效");
                 }
             });
+            if (PageModule.valueOf(resource)==PageModule.supplySchedule) {
+                String start=preset.base().get("startDate"), end=preset.base().get("endDate");
+                check(start==null && end==null || start!=null && end!=null && start.compareTo(end)<=0,"请指定有效的排产日期区间");
+            }
             for(String code:preset.pins()) require(searchField(resource,before,code).searchable());
             int length=0;
             for(var entry:preset.values().entrySet()){
@@ -728,11 +735,15 @@ public class PageDesignService implements DictService.ReferenceGuard {
         var module=PageModule.valueOf(resource);
         // 新单据的日期参数名和销售单一致。
         boolean startDate = module.finance()!=null || module==PageModule.salesOrder || module==PageModule.mpsOrder || module.notice()!=null;
-        if (module.cooperation()!=null || module.stock()!=null || startDate
+        if (module.cooperation()!=null || module.stock()!=null || startDate || module==PageModule.supplySchedule
                 || module.supply()!=null && (module.supply().inspection() || module.supply().delivery())) {
             if (!allowed(resource,"query")) return allowed;
             if (access.canView(resource,"status")) allowed.add("status");
             if (access.canView(resource,"number")) allowed.add("keyword");
+            if (module==PageModule.supplySchedule) {
+                if (access.canView(resource,"scheduleLocked")) allowed.add("scheduleLocked");
+                if (access.canView(resource,"bizDate")) allowed.addAll(List.of("startDate","endDate"));
+            }
             if (module==PageModule.salesOrder && access.canView(resource,"shop")) allowed.add("shop");
             // 来源类型本身也受字段权保护，不把仓库和具体来源主键写入全公司默认值。
             if (module.notice()!=null && access.canView(resource,"sourceType")) allowed.add("sourceType");

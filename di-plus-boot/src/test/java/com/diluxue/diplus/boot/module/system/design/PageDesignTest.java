@@ -499,6 +499,38 @@ class PageDesignTest {
         } finally { RequestUtil.setPermissionSource(null); RequestUtil.setRequestUser(null); }
     }
 
+    @Test void scheduleDefaultsRespectDateLockAndStatusPermissions() {
+        String resource="supplySchedule";
+        assertEquals(java.util.Set.of("mpsLineId","remark"),configurable(resource));
+        assertEquals(java.util.Set.of("number","bizDate","productionId","factoryId","lineId","capacity","quantity"),protectedFields(resource));
+        var page=new PageDesignDao.Page(resource,1,"{\"fields\":[],\"actions\":[]}");
+        when(dao.current(resource)).thenReturn(page);
+        when(dao.pages()).thenReturn(List.of(page));
+        var user=mock(RequestUser.class);
+        when(user.getUserId()).thenReturn(17L);
+        RequestUtil.setRequestUser(user);
+        try {
+            grant("supply:schedule:query","design:supplySchedule:edit","design:supplySchedule:publish","design:supplySchedule:layout");
+            var before=service.design(resource).page();
+            java.util.function.Function<Map<String,String>,Publication> submission=base->
+                    new Publication(1,before.fields(),List.of(),before.appearance().withPreset(new FilterPreset(List.of(),Map.of(),base)));
+            var base=Map.of("scheduleLocked","false","startDate","2027-01-01","endDate","2027-01-31","status","DRAFT");
+            assertThrows(BusinessException.class,()->service.publish(resource,submission.apply(base)));
+            for(String key:List.of("scheduleLocked","bizDate","status")) when(access.canView(resource,key)).thenReturn(true);
+            for(var invalid:List.of(Map.of("scheduleLocked","Y"),Map.of("status","POSTED"),Map.of("startDate","2027-01-01"),
+                    Map.of("startDate","2027-01-31","endDate","2027-01-01")))
+                assertThrows(BusinessException.class,()->service.publish(resource,submission.apply(invalid)));
+            var captured=org.mockito.ArgumentCaptor.forClass(String.class);
+            when(dao.publish(eq(resource),eq(1),captured.capture(),eq(17L))).thenReturn(1);
+            service.publish(resource,submission.apply(base));
+            when(dao.pages()).thenReturn(List.of(new PageDesignDao.Page(resource,2,captured.getValue())));
+            assertEquals(base,service.schema(resource).appearance().preset().base());
+            when(access.canView(resource,"scheduleLocked")).thenReturn(false);
+            when(access.canView(resource,"bizDate")).thenReturn(false);
+            assertEquals(Map.of("status","DRAFT"),service.schema(resource).appearance().preset().base());
+        } finally { RequestUtil.setPermissionSource(null); RequestUtil.setRequestUser(null); }
+    }
+
     @Test void companyDefaultsRequireLayoutPermissionAndAreFilteredForEachReader() {
         var user=mock(RequestUser.class);
         when(user.getUserId()).thenReturn(17L);
@@ -643,6 +675,20 @@ class PageDesignTest {
                     && sql.contains("t.deleted=0") && sql.contains("version=?"),sql);
             assertEquals(module==PageModule.stockSale,sql.contains("sl.source_line_idISNOTNULL"),sql);
             assertEquals(module.finance()==null ? 2 : 0,sql.split("t.warehouse_idIN",-1).length-1,sql);
+        }
+        // 排产动态列修改与批量导入只允许未锁排草稿，锁排限制不能误用于其他类型。
+        for (var module:List.of(PageModule.supplySchedule, PageModule.supplyProgress, PageModule.supplyOutsource,
+                PageModule.supplyAccept, PageModule.supplyIssue, PageModule.supplyExtra, PageModule.supplyRefund)) {
+            // 使用本人原始写范围模拟单行锁定。
+            var lock=new PageRecords.Query(module.name(),module.source,module.table,module.kind,false,false,true,false,true,
+                    self,List.of(),null,null,List.of(),0,1,6L,true,false,null);
+            // 读取和版本更新生成的两个 SQL 必须同时保护状态、类别、范围与锁排。
+            for (var statement:List.of(rows.getBoundSql(lock),touch.getBoundSql(Map.of("q",lock,"version",1,"user",17L)))) {
+                // 归一化动态片段两侧空白后比较。
+                var sql=statement.getSql().replaceAll("\\s+","");
+                assertTrue(sql.contains("t.status='DRAFT'") && sql.contains("t.create_by=?") && sql.contains("t.kind=?"),sql);
+                assertEquals(module==PageModule.supplySchedule,sql.contains("t.schedule_locked=0"),sql);
+            }
         }
         // 送货、制单和销售不依赖仓库，独立的销售、制单表没有共表类别列。
         for (var module:List.of(PageModule.salesOrder, PageModule.mpsOrder, PageModule.financePrepayment,

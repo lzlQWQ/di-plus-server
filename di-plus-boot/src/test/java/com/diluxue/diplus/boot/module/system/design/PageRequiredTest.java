@@ -100,6 +100,34 @@ class PageRequiredTest {
         assertEquals(none,Appearance.safe(new Appearance(none,none,none,none,null,null)).requiredFields());
     }
 
+    @Test void scheduleValidatesOptionalLineAndRemarkWithoutBackfillingOldOrders() {
+        String resource=PageModule.supplySchedule.name();
+        when(dao.current(resource)).thenReturn(new PageDesignDao.Page(resource,1,"""
+                {"fields":[],"actions":[],"appearance":{"order":[],"hidden":[],"formHidden":[],"buttons":[],
+                "requiredFields":["mpsLineId"],"valueRules":{"remark":{"kind":"TEXT","pattern":"[A-Z]{2}"}}}}
+                """));
+        for (String key:List.of("mpsLineId","remark")) {
+            when(access.canView(resource,key)).thenReturn(true);
+            when(access.definition(resource,key)).thenReturn(new FieldAccess.Definition(resource,"生产排产",key,key,true));
+            when(access.canEdit(resource,key)).thenReturn(true);
+        }
+        var current=new SupplyRecord();
+        var old=new SupplyRecord();
+        // 仅授修改权，新增时免填。历史空值不强制补录。
+        service.validateRequired(resource,current,null);
+        service.validateRequired(resource,current,old);
+        when(access.canEdit(resource+"Create","mpsLineId")).thenReturn(true);
+        assertThrows(BusinessException.class,()->service.validateRequired(resource,current,null));
+        old.setMpsLineId(17L);
+        assertThrows(BusinessException.class,()->service.validateRequired(resource,current,old));
+        current.setMpsLineId(17L);
+        current.setRemark("A1");
+        assertThrows(BusinessException.class,()->service.validateRequired(resource,current,old));
+        current.setRemark("AB");
+        service.validateRequired(resource,current,old);
+        service.validateRequired(resource,current,null);
+    }
+
     @Test void configurableFieldsBelongToActualEntitiesAndExcludeFixedRequirements() {
         for (var module : PageModule.values()) {
             var keys = configurable(module.name());
@@ -114,7 +142,7 @@ class PageRequiredTest {
                         new com.diluxue.diplus.boot.module.business.sample.domain.entity.SampleDocument();
                 case stockTransfer,stockCount,stockAdjust,stockOtherin,stockOtherout,stockSale,stockRoll,stockSafety,stockSelfin,
                         stockFactoryreject,stockAllocate,stockSalereturn -> new StockDocument();
-                case supplyFabricQuality,supplyAccessoryQuality,supplyFabricDelivery,supplyAccessoryDelivery -> new SupplyRecord();
+                case supplyFabricQuality,supplyAccessoryQuality,supplyFabricDelivery,supplyAccessoryDelivery,supplySchedule -> new SupplyRecord();
                 case salesOrder -> new com.diluxue.diplus.boot.module.business.sales.domain.entity.SalesOrder();
                 case mpsOrder -> new MpsOrder();
                 case noticeFabric,noticeAccessory -> new NoticeDocument();

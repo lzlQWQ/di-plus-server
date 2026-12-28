@@ -6,11 +6,19 @@ import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.boot.config.MvcConfig;
+import com.diluxue.diplus.boot.module.business.cost.domain.vo.MpsCostExcelVO;
+import com.diluxue.diplus.boot.module.business.finance.domain.vo.FinanceLedgerExcelVO;
+import com.diluxue.diplus.boot.module.business.mps.domain.vo.MpsVO;
 import com.diluxue.diplus.boot.module.business.progress.domain.vo.PurchaseProgressExcelVO;
+import com.diluxue.diplus.boot.module.business.schedule.domain.vo.ScheduleCapacityVO;
+import com.diluxue.diplus.boot.module.business.schedule.domain.vo.ScheduleExcelVO;
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockMaterialMonthExcelVO;
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockMaterialMonthVO;
+import com.diluxue.diplus.boot.module.business.track.domain.vo.OrderTrackExcelVO;
 import com.diluxue.diplus.boot.module.business.workday.domain.vo.WorkdayExcelVO;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.math.BigDecimal;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -26,6 +34,103 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** 验证业务单据、日历和报表的字段目录、业务编号及建档范围。 */
 class WorkflowRegistrationTest {
+    /** 配置共享产能视图 -> 单独授予产能 -> 加授工作日类型，验证占用与余量不随之开放。 */
+    @Test
+    void capacityUsesScheduleAndCalendarFields() {
+        // 通过生产字段目录裁剪产能接口返回值。
+        var json = new ObjectMapper().registerModule(MvcConfig.fieldAccess().jacksonModule());
+        // 构造非空占用和余量，不允许从共享日历权限读取这些数值。
+        var day = new ScheduleCapacityVO(1L, 2, null, BigDecimal.TEN, BigDecimal.ONE, BigDecimal.valueOf(9), true);
+        // 排产单产能和工作日类型属于两个不同模块。
+        var capacity = new UserPermission.FieldGrant("supplySchedule", "capacity", true, false);
+        var calendar = new UserPermission.FieldGrant("workday", "kind", true, false);
+        try {
+            // 两组身份共享同一个输出模型，逐次切换授权。
+            for (var grants : List.of(List.of(capacity), List.of(capacity, calendar))) {
+                // 仅将当前测试列添加到普通用户。
+                var user = new UserPermission();
+                user.setFieldPermissions(grants);
+                // 应用本次授权后序列化已装配的同一条记录。
+                RequestUtil.setPermissionSource(() -> user);
+                var view = json.valueToTree(day);
+                // 产能始终可见，工作日取决于来源权限，占用和余量分别受控。
+                assertEquals(10, view.get("capacity").asInt());
+                assertEquals(grants.contains(calendar), view.has("working"));
+                assertFalse(view.has("occupied"));
+                assertFalse(view.has("available"));
+            }
+        } finally {
+            // 清除本次请求身份，避免影响其他授权测试。
+            RequestUtil.remove();
+        }
+    }
+
+    /** 序列化制单和配码行 -> 只授单号及配码中的颜色 -> 撤回明细组后整个子表消失。 */
+    @Test
+    void executionSelectorUsesMpsFields() {
+        // 使用 MVC 实际注册表，能同时检测选择器模型遗漏与别名映射错误。
+        var json = new ObjectMapper().registerModule(MvcConfig.fieldAccess().jacksonModule());
+        // 所有受控列均有值，排除空值序列化规则造成的误通过。
+        var line = new MpsVO.ExecutionLine("2", "3", "4", "KH", "款号", "渠道", "蓝", "M", "8");
+        // 生产订单号与内部来源键都需生产订单字段可见，不能随制单号越权带出。
+        var order = new MpsVO.Execution("1", "ZD", "5", "MO", List.of(line));
+        // 普通账号未授生产行、款号及生产订单字段。
+        var user = new UserPermission();
+        try {
+            // 分开授予制单号、明细组和一列行数据。
+            user.setFieldPermissions(List.of(
+                    new UserPermission.FieldGrant("mpsOrder", "number", true, false),
+                    new UserPermission.FieldGrant("mpsOrder", "lines", true, false),
+                    new UserPermission.FieldGrant("mpsOrder", "color", true, false)));
+            // 使用真实请求权限，验证同一层级不能串权。
+            RequestUtil.setPermissionSource(() -> user);
+            // 主键作为关联定位键保留，未授权列整体省略。
+            assertEquals(json.valueToTree(Map.of("id", "1", "number", "ZD",
+                    "lines", List.of(Map.of("id", "2", "color", "蓝")))), json.valueToTree(order));
+            // 只给颜色权不能打开整个明细组。
+            user.setFieldPermissions(List.of(new UserPermission.FieldGrant("mpsOrder", "color", true, false)));
+            // 更换当前身份，排除之前已缓存的权限。
+            RequestUtil.setPermissionSource(() -> user);
+            // 相同序列化器不可缓存上一身份可读的单号或明细数据。
+            assertEquals(json.valueToTree(Map.of("id", "1")), json.valueToTree(order));
+        } finally {
+            // 释放当前测试身份。
+            RequestUtil.remove();
+        }
+    }
+
+    /** 汇总制单关联目录 -> 检查可选来源分开授予新增和修改 -> 检查由报工或库存继承的来源始终不可录入。 */
+    @Test
+    void mpsReferencesSeparateSelectionFromInheritance() {
+        // 同名字段按业务资源独立控制，现有单的修改权不能替代新单的填写权。
+        var access = MvcConfig.fieldAccess();
+        // 明确选用制单或配码行的业务单据允许两种写入。
+        var selections = Map.of("cooperationProcess", "mpsId", "supplySchedule", "mpsLineId",
+                "supplyOutsource", "mpsLineId", "supplyIssue", "mpsId", "supplyExtra", "mpsId");
+        // 缺少其中任何一份目录都会导致非管理员无法独立授权。
+        selections.forEach((resource, key) -> {
+            // 两个目录都必须存在且允许受权填写。
+            assertTrue(access.definition(resource, key).editable(), resource);
+            assertTrue(access.definition(resource + "Create", key).editable(), resource);
+        });
+        // 锁排走独立操作，占用和剩余由系统计算，不能在排产单上直接填写。
+        for (String key : List.of("scheduleLocked", "occupied", "available")) {
+            // 检查修改、新增两个目录均未开放写入。
+            assertFalse(access.definition("supplySchedule", key).editable(), key);
+            assertNull(access.definition("supplyScheduleCreate", key), key);
+        }
+        // 退料继承原单，报工、外发验收和成品各单据继承原配码行，禁止另报制单。
+        for (var resource : List.of("supplyRefund", "supplyProgress", "supplyAccept", "stockSelfin", "stockSale",
+                "stockTransfer", "stockCount", "stockAdjust", "stockOtherout", "stockFactoryreject",
+                "stockAllocate", "stockSalereturn")) {
+            // 退料只涉及制单头，其余业务追溯至款色码行。
+            String key = "supplyRefund".equals(resource) ? "mpsId" : "mpsLineId";
+            // 已有记录必须是只读授权，新增目录不应提供覆盖入口。
+            assertFalse(access.definition(resource, key).editable(), resource);
+            assertNull(access.definition(resource + "Create", key), resource);
+        }
+    }
+
     /** 对照真实权限目录验证新增与编辑分开，不开放状态、单号与计算列。 */
     @Test
     void separateCreationAndEditByDocument() {
@@ -111,6 +216,8 @@ class WorkflowRegistrationTest {
         Map<String, Set<String>> expected = Map.of(
                 "purchaseProgress", Set.of("remark1", "remark2", "remark3", "remark4", "remark5"),
                 "purchaseTrace", Set.of(), "stockMaterialMonth", Set.of(),
+                "orderTrack", Set.of(), "orderTrackMaterial", Set.of(),
+                "financeLedger", Set.of(), "mpsCost", Set.of(), "mpsCostLine", Set.of(),
                 "workday", Set.of("kind", "remark"), "workdayCreate", Set.of("day", "kind"));
         // 资源存在与可写列均须核实，避免未注册资源被误判为只读。
         var actual = MvcConfig.fieldAccess().catalog().stream()
@@ -139,8 +246,27 @@ class WorkflowRegistrationTest {
         var progress = new PurchaseProgressExcelVO();
         progress.setOrderNo("PO-001");
         progress.setSupplierName("不可见");
+        // 同名的采购单号和生产单号沿用各自的授权，排除其他进度指标。
+        var track = new OrderTrackExcelVO();
+        track.setOrderNo("MO-001");
+        track.setReportedQty("123");
+        // 成本与台账均有金额，不能由单号或币种查看权打开金额列。
+        var cost = new MpsCostExcelVO();
+        cost.setNumber("ZD-001");
+        cost.setTotalAmount("123");
+        // 只授台账币种，不能通过同名字段取得来源单号。
+        var ledger = new FinanceLedgerExcelVO();
+        ledger.setCurrencyCode("CNY");
+        ledger.setNumber("FK-001");
+        ledger.setClosing("456");
+        // 导出排期只授锁排状态，不开放关联制单或排产单号。
+        var schedule = new ScheduleExcelVO();
+        schedule.setScheduleLocked("已锁排");
+        schedule.setNumber("PA-001");
+        schedule.setMpsLineId("ZD-001");
         // 期间信息列与批次明细分开，固定表头通过统一目录校验。
-        var sheets = Map.of(new StockMaterialMonthExcelVO(page), "2026-12", calendar, "补班", progress, "PO-001");
+        var sheets = Map.of(new StockMaterialMonthExcelVO(page), "2026-12", calendar, "补班", progress, "PO-001",
+                track, "MO-001", cost, "ZD-001", ledger, "CNY", schedule, "已锁排");
         try {
             // 无权时禁止生成工作簿，不能回退到未裁剪的导出路径。
             RequestUtil.setPermissionSource(UserPermission::new);
@@ -151,6 +277,10 @@ class WorkflowRegistrationTest {
             permission.setFieldPermissions(List.of(
                     new UserPermission.FieldGrant("stockMaterialMonth", "month", true, false),
                     new UserPermission.FieldGrant("workday", "remark", true, false),
+                    new UserPermission.FieldGrant("orderTrack", "orderNo", true, false),
+                    new UserPermission.FieldGrant("mpsCost", "number", true, false),
+                    new UserPermission.FieldGrant("financeLedger", "currencyCode", true, false),
+                    new UserPermission.FieldGrant("supplySchedule", "scheduleLocked", true, false),
                     new UserPermission.FieldGrant("purchaseProgress", "orderNo", true, false)));
             // 模拟新的已授权请求，避免复用空权限快照。
             RequestUtil.setPermissionSource(() -> permission);
