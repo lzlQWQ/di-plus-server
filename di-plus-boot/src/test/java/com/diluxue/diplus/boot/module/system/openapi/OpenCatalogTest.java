@@ -103,6 +103,8 @@ class OpenCatalogTest {
             // 验证生产、通知及仓月和日历的独立授权与调用示例。
             verifyProductionAndNotices(routes, docs);
             verifyProgressAndWorkday(routes, docs);
+            // 校验固定报表前缀、制单追溯和锁排各自的外部授权，不依赖应用已有授权。
+            verifyExecutionFlows(routes, docs);
             assertTrue(unique.contains("GET /openapi/basic/warehouse/tree"));
             assertTrue(unique.contains("GET /openapi/basic/location/page"));
             assertTrue(unique.contains("GET /openapi/supply/Inbound/inventory"));
@@ -153,7 +155,9 @@ class OpenCatalogTest {
                 "POST /openapi/notice/fabric/transitions/allocate", "POST /openapi/notice/accessory/transitions/transfer",
                 "POST /openapi/notice/fabric/10001/row-fields/import", "GET /openapi/mps/order/10001/row-fields/export",
                 "GET /openapi/notice/accessory/import-columns", "POST /openapi/finance/prepayment/matches/transitions/confirm",
-                "GET /openapi/order/purchase-progress/page", "GET /openapi/stock/material-month/page", "GET /openapi/workday/estimates")) {
+                "GET /openapi/order/purchase-progress/page", "GET /openapi/stock/material-month/page", "GET /openapi/workday/estimates",
+                "GET /openapi/mps/order/executions", "GET /openapi/order/track/page", "GET /openapi/finance/ledger/page",
+                "GET /openapi/finance/ledger/exports", "POST /openapi/production/schedule/splits", "POST /openapi/mps/cost/confirm")) {
             // Mock 请求只调用映射器，不调用业务处理器。
             String[] parts = key.split(" ");
             var request = new MockHttpServletRequest(parts[0], parts[1]);
@@ -571,6 +575,79 @@ class OpenCatalogTest {
             verifyGrants(routes, "GET " + base + "/export", Set.of(prefix + "query", prefix + "export"));
             verifyGrants(routes, "POST " + base + "/webhook-events", Set.of(prefix + "query", "system:webhook:send", "design:" + module.getKey() + ":webhook"));
         }
+    }
+
+    /**
+     * 执行流程：核验执行选单与各只读报表 -> 区分试排和正式拆分 -> 比对确认和撤销核算的示例。
+     * @param routes 由真实业务映射展开的目录
+     * @param docs 每个授权键独立生成的示例
+     */
+    private void verifyExecutionFlows(OpenRoutes routes, OpenSpecification docs) {
+        // 下游选制单不能同时获得转单能力。
+        verifyGrants(routes, "GET /openapi/mps/order/executions",
+                Set.of("mps:order:query", "order:productionorder:query", "product:item:query"));
+        // 固定报表与共享财务单据前缀不能混淆。
+        verifyGrants(routes, "GET /openapi/finance/ledger/page", Set.of("finance:ledger:query"));
+        verifyGrants(routes, "GET /openapi/finance/ledger/exports", Set.of("finance:ledger:query", "finance:ledger:export"));
+        verifyGrants(routes, "GET /openapi/mps/cost/page", Set.of("mps:cost:query"));
+        verifyGrants(routes, "GET /openapi/mps/cost/exports", Set.of("mps:cost:query", "mps:cost:export", "mps:order:export"));
+        // 分码明细、期初和期末只能按当前账户有权查看的来源查询。
+        verifyGrants(routes, "GET /openapi/order/track/page", Set.of("order:track:query", "order:productionorder:query"));
+        verifyGrants(routes, "GET /openapi/order/track/{id}", Set.of("order:track:query", "order:productionorder:query"));
+        verifyGrants(routes, "GET /openapi/order/track/exports", Set.of("order:track:query", "order:track:export",
+                "order:productionorder:query", "order:productionorder:export"));
+        // 进度详情的用料示例必须能关联同一次响应内的生产配码行。
+        var track = (Map<?, ?>) operation(docs, "GET /openapi/order/track/{id}").get("x-response-example");
+        // 读取示例单头，区分订单、配码行和用料各自的标识。
+        var detail = (Map<?, ?>) track.get("data");
+        // 只用示例中真实列出的配码行核对用料归属。
+        var lineId = ((Map<?, ?>) ((List<?>) detail.get("lines")).getFirst()).get("id");
+        // 长整型关联键按字符串返回，防止两边缺值时比较误通过。
+        assertInstanceOf(String.class, lineId);
+        assertEquals(lineId, ((Map<?, ?>) ((List<?>) detail.get("materials")).getFirst()).get("productionLineId"));
+        var ledger = (Map<?, ?>) operation(docs, "GET /openapi/finance/ledger/page").get("x-request-example");
+        assertEquals("QUARTER", ((Map<?, ?>) ledger.get("query")).get("view"));
+        // 锁排和解锁互相独立，拆分回传试排计算的天数和数量，不能携带任意排产结果。
+        String schedule = "/openapi/production/schedule";
+        // 产能保存按提交的日期另验新增或修改权限，查询能力本身不能代替日期写权限。
+        for (String method : List.of("GET", "PUT")) {
+            verifyGrants(routes, method + " " + schedule + "/capacities",
+                    Set.of("supply:schedule:query", "supply:schedule:capacityQuery"));
+        }
+        // 试排不会落库，但同样读取产能、制单与生产明细，只向能拆单的调用人开放。
+        for (String action : List.of("preview", "splits")) {
+            verifyGrants(routes, "POST " + schedule + "/" + action, Set.of("supply:schedule:query",
+                    "supply:schedule:capacityQuery", "supply:schedule:split", "supply:schedule:add", "supply:schedule:transfer"));
+        }
+        // 更新排期和锁定不共享修改权限。
+        verifyGrants(routes, "PUT " + schedule + "/shifts", Set.of("supply:schedule:query", "supply:schedule:capacityQuery",
+                "supply:schedule:shift", "supply:schedule:update", "supply:schedule:transfer"));
+        verifyGrants(routes, "PUT " + schedule + "/locks", Set.of("supply:schedule:query", "supply:schedule:lock"));
+        verifyGrants(routes, "PUT " + schedule + "/unlocks", Set.of("supply:schedule:query", "supply:schedule:unlock"));
+        verifyGrants(routes, "GET " + schedule + "/exports", Set.of("supply:schedule:query", "supply:schedule:exportPlan"));
+        // 只有排产能按生产单及锁定状态筛选，共用查询 DTO 不得在领料页面提示错误参数。
+        for (String path : List.of("/supply/Schedule/page", "/production/schedule/exports", "/supply/Issue/page")) {
+            // 通过公开参数检查实际契约，避开同名 DTO 的内部属性。
+            var parameters = (List<?>) operation(docs, "GET /openapi" + path).get("parameters");
+            var names = parameters.stream().map(p -> ((Map<?, ?>) p).get("name")).toList();
+            for (String name : List.of("scheduleLocked", "orderId", "startDate", "endDate")) {
+                assertEquals(!path.contains("/Issue/"), names.contains(name), path + "/" + name);
+            }
+        }
+        // 正式提交的每日计划与预览完全一致。
+        var preview = (Map<?, ?>) operation(docs, "POST " + schedule + "/preview").get("x-response-example");
+        assertFalse(stockRequest(docs, schedule + "/preview").containsKey("days"));
+        assertEquals(preview.get("data"), stockRequest(docs, schedule + "/splits").get("days"));
+        // 确认与撤销均需查询，但各自使用独立的授权键。历史也要单独授权。
+        String cost = "/openapi/mps/cost";
+        verifyGrants(routes, "GET " + cost + "/{id}", Set.of("mps:cost:query"));
+        verifyGrants(routes, "GET " + cost + "/{id}/history", Set.of("mps:cost:query", "mps:cost:history"));
+        verifyGrants(routes, "POST " + cost + "/confirm", Set.of("mps:cost:query", "mps:cost:confirm"));
+        verifyGrants(routes, "POST " + cost + "/revoke", Set.of("mps:cost:query", "mps:cost:revoke"));
+        // 试算指纹按原文带回，撤销不能按同一版本重复确认。
+        var trial = (Map<?, ?>) operation(docs, "GET " + cost + "/{id}").get("x-response-example");
+        assertEquals(((Map<?, ?>) trial.get("data")).get("fingerprint"), stockRequest(docs, cost + "/confirm").get("fingerprint"));
+        assertFalse(stockRequest(docs, cost + "/revoke").containsKey("fingerprint"));
     }
 
     /**

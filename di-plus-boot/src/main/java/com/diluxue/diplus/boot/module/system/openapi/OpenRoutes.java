@@ -397,7 +397,8 @@ public class OpenRoutes implements SmartInitializingSingleton {
         // 预览在编辑时还须复核当前草稿和更新权，在新建时另验双方转单权，由业务服务区分。
         var permissions = new ArrayList<>(List.of("mps:order:query", "order:productionorder:query", "product:item:query"));
         switch (key) {
-            case "GET /openapi/mps/order/page", "GET /openapi/mps/order/{id}" -> {}
+            // 下游选择已审核制单只需双方来源查询，不借用从生产订单新建制单的转单权限。
+            case "GET /openapi/mps/order/page", "GET /openapi/mps/order/{id}", "GET /openapi/mps/order/executions" -> {}
             case "GET /openapi/mps/order/options", "POST /openapi/mps/order" ->
                     permissions.addAll(List.of("mps:order:add", "mps:order:transfer", "order:productionorder:transfer"));
             case "GET /openapi/mps/order/sources/{id}" -> {}
@@ -758,7 +759,8 @@ public class OpenRoutes implements SmartInitializingSingleton {
             case "finance" -> "财务结算";
             case "stock" -> "仓储与库存";
             case "basic", "workday" -> "基础档案";
-            case "mps" -> "生产执行";
+            // 单独的产线排期与供应链排产单同属生产执行。
+            case "mps", "production" -> "生产执行";
             case "notice" -> "物料管理";
             case "product" -> "款号管理";
             case "material" -> "物料管理";
