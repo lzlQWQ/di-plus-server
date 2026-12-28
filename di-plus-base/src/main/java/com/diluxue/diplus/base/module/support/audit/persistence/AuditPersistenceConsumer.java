@@ -7,6 +7,7 @@ import com.diluxue.diplus.base.module.support.audit.event.DataChangeAuditEventCo
 import com.diluxue.diplus.base.module.support.audit.event.ErrorAuditEventCommand;
 import com.diluxue.diplus.base.module.support.audit.event.LoginAuditEventCommand;
 import com.diluxue.diplus.base.module.support.audit.event.OperateAuditEventCommand;
+import com.diluxue.diplus.base.module.support.audit.security.AuditContentSanitizer;
 import com.diluxue.diplus.base.module.support.datachangelog.dao.DataChangeLogDao;
 import com.diluxue.diplus.base.module.support.datachangelog.domain.DataChangeLogDetail;
 import com.diluxue.diplus.base.module.support.datachangelog.domain.DataChangeLogFieldChange;
@@ -159,7 +160,7 @@ public class AuditPersistenceConsumer implements AuditEventConsumer {
                 .responseCode(command.responseCode())
                 .httpStatus(command.httpStatus())
                 .successFlag(command.successFlag())
-                .failReason(command.failReason())
+                .failReason(AuditContentSanitizer.auditMessage(command.failReason()).value())
                 .durationMs(command.durationMs())
                 .build();
     }
@@ -197,12 +198,12 @@ public class AuditPersistenceConsumer implements AuditEventConsumer {
                 .method(command.method())
                 .param(command.param())
                 .responseCode(command.responseCode())
-                .responseMessage(command.responseMessage())
+                .responseMessage(AuditContentSanitizer.auditMessage(command.responseMessage()).value())
                 .httpStatus(command.httpStatus())
                 .errorType(command.errorType())
                 .errorLevel(command.errorLevel())
                 .exceptionClass(command.exceptionClass())
-                .exceptionMessage(command.exceptionMessage())
+                .exceptionMessage(AuditContentSanitizer.auditMessage(command.exceptionMessage()).value())
                 .exceptionFingerprint(command.exceptionFingerprint())
                 .stackTrace(command.stackTrace())
                 .durationMs(command.durationMs())

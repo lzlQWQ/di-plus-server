@@ -1,17 +1,28 @@
 package com.diluxue.diplus.base.handler;
 
+import com.diluxue.diplus.base.common.code.SystemErrorCode;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
+import com.diluxue.diplus.base.module.support.audit.web.AuditErrorMarker;
+import com.diluxue.diplus.base.module.support.audit.web.AuditRequestState;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.MethodParameter;
+import org.springframework.dao.CannotAcquireLockException;
+import org.springframework.jdbc.UncategorizedSQLException;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.validation.BeanPropertyBindingResult;
 import org.springframework.validation.BindException;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 
 import java.lang.reflect.Method;
+import java.sql.SQLException;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * 全局参数校验异常的响应契约测试。
@@ -25,6 +36,53 @@ class GlobalExceptionHandlerValidationTest {
      * 被测全局异常处理器，用于验证参数校验响应而不启动完整 Web 上下文。
      */
     private final GlobalExceptionHandler exceptionHandler = new GlobalExceptionHandler();
+
+    /**
+     * 执行流程：模拟库存查询的 JDBC 异常 -> 通过全局处理器 -> 校验仅返回统一系统文案并标记审计错误。
+     */
+    @Test
+    void hidesQueryDetailsAndMarksSystemError() {
+        // 创建与 HTTP 过滤器相同的审计请求状态，避免依赖真实服务。
+        var state = new AuditRequestState("test", null, null, false, null, null, null, "test");
+        // 使用模拟请求复核管理端路径。
+        var request = new MockHttpServletRequest("GET", "/admin/stock/finished/page");
+        // 提供错误标记的目标容器并绑定当前请求线程。
+        request.setAttribute(AuditRequestState.ATTRIBUTE, state);
+        RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
+        try {
+            // SQL 文本只用于确认响应不会包含死锁代码样式的无关文字。
+            var result = exceptionHandler.errorHandler(new UncategorizedSQLException("query",
+                    "SELECT 1213", new SQLException("Illegal mix of collations", "HY000", 1271)));
+            // 确认不同环境均只返回安全文案和原错误码。
+            assertFalse(result.getOk());
+            assertEquals(SystemErrorCode.SYSTEM_ERROR.getCode(), result.getCode());
+            assertEquals(SystemErrorCode.SYSTEM_ERROR.getMsg(), result.getMsg());
+            // 过滤器仍能区分系统错误与业务拒绝。
+            assertEquals(AuditErrorMarker.SYSTEM_EXCEPTION, state.getErrorType());
+            assertEquals(AuditErrorMarker.ERROR, state.getErrorLevel());
+        } finally {
+            // 清理线程请求状态，防止影响其他测试。
+            RequestContextHolder.resetRequestAttributes();
+        }
+    }
+
+    /**
+     * 执行流程：覆盖驱动原生错误、框架包装和翻译后异常 -> 检查不重放操作且提示用户刷新确认。
+     */
+    @Test
+    void suggestsRefreshForLockConflicts() {
+        // 验证错误号及异常类型而非根据异常文案进行判断。
+        for (Throwable conflict : List.of(new SQLException("test", "HY000", 1205),
+                new IllegalStateException(new SQLException("test", "40001", 1213)),
+                new CannotAcquireLockException("test"))) {
+            // 业务结果保持失败，避免用户误以为已提交。
+            var response = exceptionHandler.errorHandler(conflict);
+            // 只检查可操作的提示与失败状态。
+            assertFalse(response.getOk());
+            assertTrue(response.getMsg().contains("刷新") && response.getMsg().contains("重试"));
+            assertFalse(response.getMsg().contains("test"));
+        }
+    }
 
     /**
      * 验证 JSON 请求体出现多条校验错误时使用协议分隔符聚合消息。

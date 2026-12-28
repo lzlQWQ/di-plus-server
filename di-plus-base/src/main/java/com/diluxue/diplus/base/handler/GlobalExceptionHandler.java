@@ -12,8 +12,10 @@ import com.diluxue.diplus.base.common.domain.SystemEnvironment;
 import com.diluxue.diplus.base.common.enumeration.SystemEnvironmentEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.module.support.audit.web.AuditErrorMarker;
+import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.springframework.beans.TypeMismatchException;
 import org.springframework.context.MessageSourceResolvable;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.validation.BindException;
 import org.springframework.validation.FieldError;
@@ -25,6 +27,7 @@ import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
 
+import java.sql.SQLException;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -40,6 +43,12 @@ public class GlobalExceptionHandler {
 
     /** 参数校验文案之间的协议分隔符，与管理端错误消息解析约定保持一致。 */
     private static final String VALIDATION_MESSAGE_SEPARATOR = "|#|";
+
+    /** MySQL 未取得行锁时返回的锁等待超时错误号。 */
+    private static final int MYSQL_LOCK_WAIT_TIMEOUT = 1205;
+
+    /** MySQL 为解除死锁而中止事务时返回的错误号。 */
+    private static final int MYSQL_DEADLOCK = 1213;
 
     @Resource
     private SystemEnvironment systemEnvironment;
@@ -171,7 +180,9 @@ public class GlobalExceptionHandler {
     }
 
     /**
-     * 其他全部异常
+     * 未识别异常在所有环境只返回安全提示，避免泄露 SQL、路径及内部类名。
+     *
+     * 执行流程：标记系统异常 -> 写服务端错误日志 -> 锁冲突提示刷新后重试，其他异常返回统一系统文案。
      *
      * @param e 全局异常
      * @return 错误结果
@@ -181,8 +192,20 @@ public class GlobalExceptionHandler {
     public ResponseDTO<?> errorHandler(Throwable e) {
         // 未识别异常标记为系统错误，Filter 将按权限策略保存受限堆栈和指纹。
         AuditErrorMarker.markCurrent(AuditErrorMarker.SYSTEM_EXCEPTION, AuditErrorMarker.ERROR);
-        log.error("捕获全局异常,URL:{}", getCurrentRequestUrl(), e);
-        return ResponseDTO.error(SystemErrorCode.SYSTEM_ERROR, systemEnvironment.isProd() || String.valueOf(getCurrentRequestUrl()).startsWith("/openapi/") ? null : e.toString());
+        // 保留服务端定位信息，禁止将异常文本拼入客户端响应或操作日志。
+        log.error("全局异常 - 请求失败, path: {}", getCurrentRequestUrl(), e);
+        // Spring、MyBatis 和 JDBC 的包装层可能不同，不依赖会随语言环境变化的异常文案。
+        for (Throwable cause : ExceptionUtils.getThrowableList(e)) {
+            // 已翻译的悲观锁冲突与底层驱动冲突使用相同提示，避免自动重放非幂等操作。
+            if (cause instanceof PessimisticLockingFailureException
+                    || cause instanceof SQLException sql
+                    && (sql.getErrorCode() == MYSQL_LOCK_WAIT_TIMEOUT || sql.getErrorCode() == MYSQL_DEADLOCK)) {
+                // 保留系统错误码和失败状态，先请用户核对最新记录。
+                return ResponseDTO.error(SystemErrorCode.SYSTEM_ERROR, "数据正在被其他操作占用，请刷新确认最新状态后重试");
+            }
+        }
+        // 对未识别的错误使用系统统一失败响应。
+        return ResponseDTO.error(SystemErrorCode.SYSTEM_ERROR);
     }
 
     /**

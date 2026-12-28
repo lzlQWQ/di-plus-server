@@ -12,6 +12,7 @@ import com.diluxue.diplus.base.module.support.audit.event.ErrorAuditEventCommand
 import com.diluxue.diplus.base.module.support.audit.event.LoginAuditEventCommand;
 import com.diluxue.diplus.base.module.support.audit.event.OperateAuditEventCommand;
 import com.diluxue.diplus.base.module.support.audit.web.AuditRequestState;
+import com.diluxue.diplus.base.module.support.audit.web.AuditResponseSummary;
 import com.diluxue.diplus.base.module.support.datachangelog.dao.DataChangeLogDao;
 import com.diluxue.diplus.base.module.support.datachangelog.domain.entity.DataChangeLogEntity;
 import com.diluxue.diplus.base.module.support.errorlog.ErrorLogDao;
@@ -28,6 +29,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 
@@ -118,6 +120,38 @@ class AuditPersistenceConsumerTest {
         verify(dataChangeLogDao).insert(changeCaptor.capture());
         assertEquals(20L, changeCaptor.getValue().getOperatorUserId());
         assertEquals(500L, changeCaptor.getValue().getTargetDataId());
+    }
+
+    /**
+     * 执行流程：模拟超长校验与错误消息 -> 检查响应摘要 -> 捕获非 HTTP 命令的错误日志实体并复核列长及凭据清洗。
+     */
+    @Test
+    void boundsAuditMessagesBeforeSerializationAndPersistence() {
+        // 最后一位是代理对起点，截断不能留下孤立字符。
+        String prefix = "校".repeat(1999);
+        // 构造跨过列长的消息，模拟批量参数校验。
+        String message = prefix + "📦" + "超长".repeat(5000);
+        // 操作摘要应保留截断提示。
+        var summary = new AuditResponseSummary(false, 10001, message, null, false);
+        // 验证裁剪边界和完整文案的区别。
+        assertEquals(prefix, summary.message());
+        assertTrue(summary.truncated());
+        // 直接提交事件以覆盖绕开 Web 层的错误日志。
+        ErrorLogDao dao = mock(ErrorLogDao.class);
+        // 测试真实持久化转换，只替换底层数据库。
+        AuditPersistenceConsumer consumer = new AuditPersistenceConsumer();
+        // 注入模拟对象后发布长度超限的消息及内部异常。
+        ReflectionTestUtils.setField(consumer, "errorLogDao", dao);
+        consumer.consume(new ErrorAuditEventCommand(AuditContext.builder().build(), "库存", "查询", "/test", "/test",
+                "GET", "test", null, "10001", message, 200, 5, 2,
+                "test", "Authorization: Bearer test, " + message, "fp", null, 1L));
+        // 捕获写入参数，不连接实际数据库。
+        var entity = ArgumentCaptor.forClass(ErrorLogEntity.class);
+        // 检查对外文案和内部异常均按列上限保留且敏感值已移除。
+        verify(dao).insert(entity.capture());
+        assertEquals(prefix, entity.getValue().getResponseMessage());
+        assertEquals(2000, entity.getValue().getExceptionMessage().length());
+        assertTrue(entity.getValue().getExceptionMessage().startsWith("Authorization=[REDACTED], "));
     }
 
     private RequestUser createRequestUser(Long userId, String userName) {

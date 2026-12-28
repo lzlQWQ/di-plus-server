@@ -24,6 +24,7 @@ import java.util.Iterator;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * 审计请求、响应、异常和变更内容的统一安全清洗器。
@@ -37,6 +38,13 @@ import java.util.Set;
 @Slf4j
 @Component
 public class AuditContentSanitizer {
+
+    /** 错误日志的响应、内部消息和操作日志的失败原因均为 varchar(2000)。 */
+    private static final int MESSAGE_MAX_LENGTH = 2000;
+
+    /** 错误文本及响应摘要共用的凭据格式，按类编译一次，避免每个正常请求重新构造正则。 */
+    private static final Pattern MESSAGE_CREDENTIAL = Pattern.compile(
+            "(?i)(password|token|secret|authorization|cookie)\\s*[=:]\\s*(?:(?:Bearer|Basic)\\s+)?[^,;\\s]+");
 
     private static final Set<String> HARD_REJECT_NAMES = Set.of(
             "password", "oldpassword", "newpassword", "pwd", "passwd", "token", "accesstoken",
@@ -141,6 +149,8 @@ public class AuditContentSanitizer {
     /**
      * 清洗异常文本，避免连接串、密钥和凭据随堆栈进入日志。
      *
+     * 执行流程：空文本直接返回 -> 清洗凭据 -> 按调用者指定的消息或堆栈上限截断。
+     *
      * @param message 异常文本
      * @param maxLength 最大字符数
      * @return 清洗结果
@@ -149,8 +159,29 @@ public class AuditContentSanitizer {
         if (message == null) {
             return new SanitizedContent(null, false);
         }
-        String sanitized = message.replaceAll("(?i)(password|token|secret|authorization|cookie)\\s*[=:]\\s*[^,;\\s]+", "$1=[REDACTED]");
-        return limit(sanitized, maxLength);
+        // 在截断前清洗完整内容，防止敏感字段在边界处被拆分。
+        return limit(maskSecrets(message), maxLength);
+    }
+
+    /**
+     * 将不受业务字数限制的消息转为安全、可入库的审计摘要，不改变客户端收到的校验明细。
+     *
+     * 执行流程：空值直接保留 -> 先清洗敏感项 -> 按列长裁剪并保留截断标志。
+     *
+     * @param message 原消息
+     * @return 适用于审计摘要和消息列的文本
+     */
+    public static SanitizedContent auditMessage(String message) {
+        // 表字段针对所有事件来源限制长度，包括未经过 HTTP 响应处理的异步命令。
+        return limit(message == null ? null : maskSecrets(message), MESSAGE_MAX_LENGTH);
+    }
+
+    /**
+     * 执行流程：匹配异常或消息中的凭据赋值 -> 用固定标记替代敏感内容。
+     */
+    private static String maskSecrets(String message) {
+        // 标准认证头在凭据前可能带有认证方案，必须一并移除。
+        return MESSAGE_CREDENTIAL.matcher(message).replaceAll("$1=[REDACTED]");
     }
 
     /**
@@ -340,11 +371,18 @@ public class AuditContentSanitizer {
         }
     }
 
-    private SanitizedContent limit(String value, int maxLength) {
+    /**
+     * 执行流程：未超长或未设上限时保留文本 -> 截断点若拆分代理对则前移一位 -> 标记截断。
+     */
+    private static SanitizedContent limit(String value, int maxLength) {
+        // 原样保留空值与边界内的内容。
         if (value == null || maxLength <= 0 || value.length() <= maxLength) {
             return new SanitizedContent(value, false);
         }
-        return new SanitizedContent(value.substring(0, maxLength), true);
+        // 避免留下孤立的高代理字符导致 UTF-8 编码错误。
+        int end = Character.isHighSurrogate(value.charAt(maxLength - 1)) ? maxLength - 1 : maxLength;
+        // 截断标记供审计详情区分完整和部分内容。
+        return new SanitizedContent(value.substring(0, end), true);
     }
 
     private String normalize(String value) {
