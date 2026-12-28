@@ -13,7 +13,9 @@ public enum BusinessMessageBusinessTypeEnum implements BaseEnum {
     /**
      * 手工及历史未分类消息。
      */
-    GENERAL(0, "通用消息");
+    GENERAL(0, "通用消息"),
+    /** 订单任务站内提醒，跳转后重新校验任务权限。 */
+    ORDER_TASK(1, "订单任务");
     /**
      * 稳定持久化编码。
      */

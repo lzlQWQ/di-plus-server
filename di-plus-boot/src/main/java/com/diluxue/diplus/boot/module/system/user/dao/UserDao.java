@@ -80,6 +80,9 @@ public interface UserDao extends BaseMapper<UserEntity> {
      */
     UserEntity lockTarget(@Param("userId") Long userId, @Param("dataScope") ResolvedDataScope dataScope);
 
+    /** 人员已加锁，按当前责任人检查在办任务。已完成、已撤销的历史记录不限制停用或删除。 */
+    boolean hasOpenOrderTasks(@Param("ids") Collection<Long> ids);
+
     /** 已通过范围校验并锁定的人员是否被业务单据直接选用。 */
     boolean usedByOrder(@Param("ids") Collection<Long> ids);
 }

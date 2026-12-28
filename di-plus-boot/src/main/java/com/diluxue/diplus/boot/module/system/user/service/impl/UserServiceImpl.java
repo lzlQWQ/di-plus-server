@@ -397,6 +397,7 @@ public class UserServiceImpl extends ServiceImpl<UserDao, UserEntity> implements
             log.error("员工管理 - 表单编辑尝试禁用超级管理员, userId: {}", userId, exception);
             throw exception;
         }
+        if (disabledChanged && newDisabled) requireNoOpenTasks(List.of(userId));
         // 仅所属部门变化时校验目标部门存在
         if (departmentChanged) {
             requireDepartmentExists(merged.getDepartmentId());
@@ -566,6 +567,17 @@ public class UserServiceImpl extends ServiceImpl<UserDao, UserEntity> implements
     }
 
     /**
+     * 人员锁内复查在办订单任务，命中时拒绝整次停用或删除。
+     * @param ids 已按范围检验并锁定的非空人员主键集合
+     */
+    private void requireNoOpenTasks(List<Long> ids) {
+        if (super.baseMapper.hasOpenOrderTasks(ids)) {
+            log.error("员工管理 - 所选人员仍有在办订单任务");
+            throw new BusinessException(UserErrorCode.PARAM_ERROR, "所选人员仍有在办订单任务，请先改派、完成或撤销任务");
+        }
+    }
+
+    /**
      * 快捷切换范围内单个员工的启用/禁用状态，要求具备状态字段修改权并带范围与前置状态条件更新。
      *
      * 执行流程：步骤一 -> 校验当前请求具备 systemUser.disabledFlag 修改权 ->
@@ -598,6 +610,7 @@ public class UserServiceImpl extends ServiceImpl<UserDao, UserEntity> implements
         // 以锁读当前状态取反计算目标状态
         boolean currentDisabled = Boolean.TRUE.equals(existing.getDisabledFlag());
         boolean nextDisabled = !currentDisabled;
+        if (nextDisabled) requireNoOpenTasks(List.of(userId));
         // 锁后校验通过、首次写库前复核当前会话与代次
         RequestUtil.verifyCurrentSession();
 
@@ -662,6 +675,7 @@ public class UserServiceImpl extends ServiceImpl<UserDao, UserEntity> implements
         if (targets.stream().anyMatch(u -> u.getUserUid() != null && u.getUserUid().startsWith("open:"))) {
             throw new BusinessException(UserErrorCode.PARAM_ERROR, "API 专用账号请在开放平台停用对应应用");
         }
+        requireNoOpenTasks(sortedIds);
         if (super.baseMapper.usedByOrder(sortedIds)) {
             throw new BusinessException(UserErrorCode.PARAM_ERROR, "所选人员已有单据引用，不能删除，可改为停用");
         }

@@ -396,6 +396,29 @@ class UserServiceImplTest {
                         .getErrorCode().getCode());
     }
 
+    /** 责任人仍有在办任务时，快捷停用、编辑停用和批量删除均在任何写入前拒绝。 */
+    @Test
+    void openTasksPreventDisablingOrDeletingAssignees() {
+        grantFields(grant("disabledFlag", true, true));
+        var scope = new ResolvedDataScope(Kind.ALL, OPERATOR_ID, List.of());
+        when(userDao.lockTarget(TARGET_USER_ID, scope)).thenReturn(buildExistingUser(TARGET_USER_ID, 1L, false, false));
+        when(userDao.lockTarget(201L, scope)).thenReturn(buildExistingUser(201L, 1L, false, false));
+        when(userDao.hasOpenOrderTasks(List.of(TARGET_USER_ID))).thenReturn(true);
+        when(userDao.hasOpenOrderTasks(List.of(TARGET_USER_ID, 201L))).thenReturn(true);
+        var input = new UserUpdateDTO();
+        input.setId(TARGET_USER_ID);
+        input.setDisabledFlag(true);
+        RequestUtil.recordSubmittedProperties(input, Set.of("id", "disabledFlag"));
+        assertThrows(BusinessException.class, () -> userService.updateUser(input));
+        assertThrows(BusinessException.class, () -> userService.updateDisableFlag(TARGET_USER_ID));
+        assertThrows(BusinessException.class, () -> userService.batchUpdateDeleteFlag(List.of(201L, TARGET_USER_ID)));
+        verify(userDao, times(2)).hasOpenOrderTasks(List.of(TARGET_USER_ID));
+        verify(userDao).hasOpenOrderTasks(List.of(TARGET_USER_ID, 201L));
+        verify(userDao, never()).update(any(UserEntity.class), any(LambdaUpdateWrapper.class));
+        verify(userDao, never()).deleteAccounts(anyList(), any(), any(), any());
+        verify(sessionVerifier, never()).run();
+    }
+
     /**
      * 验证列表启停与批量调部门校验字段修改权、保护超管、整批拒绝越界及处理 30039 缓存清理失败。
      *
