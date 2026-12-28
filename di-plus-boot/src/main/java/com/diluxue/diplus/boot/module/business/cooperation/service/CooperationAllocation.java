@@ -44,6 +44,9 @@ import static com.diluxue.diplus.boot.module.business.cooperation.service.Cooper
 @RequiredArgsConstructor
 @Slf4j
 public class CooperationAllocation {
+    /** 反向保护外协加工、物料加工通知的单头与需求行。 */
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.diluxue.diplus.boot.module.business.notice.dao.NoticeDao noticeDocuments;
     private final CooperationDocumentDao documents;
     private final CooperationLineDao details;
     private final CooperationAllocationDao allocations;
@@ -509,6 +512,10 @@ public class CooperationAllocation {
             check(!documents.hasIssueHistory(doc.id), "加工单已有领料流水，请保留原工厂和用料明细，另开新单");
         }
         if (doc.id != null && INVALIDATING.contains(action)) {
+            if (k.bom()) {
+                check(!noticeDocuments.inUseBySource(k.name(), doc.id, "delete".equals(action)),
+                        "加工单已被领料通知引用，请先处理相关通知");
+            }
             // 当前单头已被外层锁定，取全部部门有效引用的存在性，不返回任何一张下游单。
             check(documents.selectCount(Wrappers.lambdaQuery(CooperationDocument.class)
                     .eq(CooperationDocument::getSourceId, doc.id).ne(CooperationDocument::getStatus, VOID)) == 0,

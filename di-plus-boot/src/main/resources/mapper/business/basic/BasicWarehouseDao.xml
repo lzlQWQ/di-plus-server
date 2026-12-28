@@ -50,6 +50,7 @@
             OR EXISTS(SELECT 1 FROM stock_document WHERE (warehouse_id = #{id} OR target_warehouse_id = #{id})
                 AND deleted = 0 AND status != 'VOID' FOR SHARE)
             OR EXISTS(SELECT 1 FROM cooperation_document WHERE warehouse_id = #{id} AND deleted = 0 AND status != 'VOID' FOR SHARE)
+            OR EXISTS(SELECT 1 FROM notice_document WHERE warehouse_id = #{id} AND deleted = 0 FOR SHARE)
     </select>
 
     <select id="selectTree" resultType="com.diluxue.diplus.boot.module.business.basic.warehouse.domain.entity.BasicWarehouseEntity">

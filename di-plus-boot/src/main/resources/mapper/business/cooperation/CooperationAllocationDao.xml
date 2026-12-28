@@ -12,6 +12,9 @@
             WHERE h.deleted=0 AND h.source_id=#{source} AND h.status IN ('DRAFT','APPROVED','POSTED')
             <if test="exclude != null">AND h.id != #{exclude}</if>
             UNION ALL
+            <!-- 排除本领料单的旧用量不影响其他部门正在申请、已审或已配库的通知。 -->
+            <include refid="com.diluxue.diplus.boot.module.business.notice.dao.NoticeClaimDao.cooperationDemands"/>
+            UNION ALL
             <!-- 已过账退货、退料仅释放原加工或采购额度。核销永不释放，冲销模拟排除本退单。 -->
             SELECT l.source_line_id, -r.quantity AS qty
             FROM cooperation_document h

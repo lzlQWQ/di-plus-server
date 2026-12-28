@@ -252,13 +252,14 @@
         WHERE t.remaining>0
         ORDER BY t.create_time DESC,t.id DESC LIMIT 100
     </select>
-    <select id="lock" resultType="long">
+    <!-- 配库和领料必须锁后重读，不能沿用候选查询时的会话缓存。 -->
+    <select id="lock" resultType="long" useCache="false" flushCache="true">
         SELECT id FROM supply_record WHERE id=#{id} AND deleted=0 FOR UPDATE
     </select>
     <select id="lockLine" resultType="long">
         SELECT id FROM partner_factory_line WHERE id=#{id} AND factory_id=#{factory} AND deleted=0 FOR UPDATE
     </select>
-    <select id="lockOrder" resultType="long">
+    <select id="lockOrder" resultType="long" useCache="false" flushCache="true">
         SELECT id FROM trade_order WHERE id=#{id} AND deleted=0 FOR UPDATE
     </select>
     <!-- 直连加工行，退货则经原入库行追溯。独立加工没有生产来源，不参与生产单额度。 -->
@@ -362,14 +363,21 @@
             ELSE 0 END
     </sql>
     <select id="stockPending" resultType="java.math.BigDecimal" useCache="false" flushCache="true">
-        SELECT COALESCE(SUM(<include refid="stockPendingQuantity"/>),0)
-        <include refid="stockClaims"/>
-        AND (d.status IN ('DRAFT','APPROVED') OR (d.status='POSTED' AND d.kind='allocate'))
-        <if test="except != null">AND d.id != #{except}</if>
+        <!-- 非采购物料批次共用此入口，排除库存单本身时不能排除领料通知。 -->
+        SELECT (SELECT COALESCE(SUM(<include refid="stockPendingQuantity"/>),0)
+                <include refid="stockClaims"/>
+                AND (d.status IN ('DRAFT','APPROVED') OR (d.status='POSTED' AND d.kind='allocate'))
+                <if test="except != null">AND d.id != #{except}</if>)
+             + (SELECT COALESCE(SUM(na.quantity),0)
+                <include refid="com.diluxue.diplus.boot.module.business.notice.dao.NoticeClaimDao.allocatedLots"/>
+                AND na.lot_id=#{lot})
     </select>
     <select id="stockUsed" resultType="boolean" useCache="false" flushCache="true">
         SELECT EXISTS(SELECT 1 <include refid="stockClaims"/>
             AND d.status IN ('DRAFT','APPROVED','POSTED'))
+            OR EXISTS(SELECT 1
+                <include refid="com.diluxue.diplus.boot.module.business.notice.dao.NoticeClaimDao.allocatedLots"/>
+                AND na.lot_id=#{lot})
     </select>
     <select id="finishedReturnPending" resultType="java.math.BigDecimal" useCache="false" flushCache="true">
         SELECT COALESCE(SUM(l.quantity),0)
@@ -411,6 +419,10 @@
                       JOIN stock_document d ON d.id=l.document_id AND d.deleted=0
                       WHERE l.lot_id=r.id AND l.deleted=0 AND d.status IN ('DRAFT','APPROVED')
                         <if test="stockDoc != null">AND d.id != #{stockDoc}</if>)
+                   <!-- 先扣本批已配库数量，再分摊同采购行的在途预留。 -->
+                   - (SELECT COALESCE(SUM(na.quantity),0)
+                      <include refid="com.diluxue.diplus.boot.module.business.notice.dao.NoticeClaimDao.allocatedLots"/>
+                      AND na.lot_id=r.id)
                ELSE 0 END AS beforeSupply
         FROM supply_record r
         WHERE r.purchase_id=#{purchase} AND r.deleted=0 AND r.status IN ('DRAFT','APPROVED','POSTED')

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.notice.dao.NoticeDao">
+    <select id="lock" resultType="java.lang.Long" flushCache="true" useCache="false">
+        SELECT id FROM notice_document WHERE id=#{id} AND deleted=0 FOR UPDATE
+    </select>
+    <!-- 不附加操作人的部门过滤，仅返回是否存在。 -->
+    <select id="inUseByMps" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS(SELECT 1 FROM notice_document WHERE mps_id=#{id} AND deleted=0
+            <if test="!deleting">AND status != 'VOID'</if>)
+    </select>
+    <select id="inUseBySource" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS(SELECT 1 FROM notice_document WHERE source_type=#{type} AND source_id=#{id} AND deleted=0
+            <if test="!deleting">AND status != 'VOID'</if>)
+    </select>
+    <!-- 生产领料冲销即终止，外协领料冲销后仍为已审草稿，继续占量，必须先作废。丢失目标时禁止静默放行。 -->
+    <select id="activeTargets" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS(SELECT 1 FROM notice_allocation a
+        LEFT JOIN supply_record s ON a.target_kind='Issue' AND s.id=a.target_id AND s.kind='Issue'
+        LEFT JOIN cooperation_document c ON a.target_kind!='Issue' AND c.id=a.target_id AND c.kind=a.target_kind
+        WHERE a.document_id=#{id} AND
+        ((a.target_kind='Issue' AND (s.id IS NULL OR s.status NOT IN ('VOID','REVERSED')))
+          OR (a.target_kind!='Issue' AND (c.id IS NULL OR c.status!='VOID')) OR a.target_id IS NULL))
+    </select>
+</mapper>

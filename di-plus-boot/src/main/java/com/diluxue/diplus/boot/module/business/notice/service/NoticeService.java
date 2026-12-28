@@ -1,0 +1,750 @@
+package com.diluxue.diplus.boot.module.business.notice.service;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.util.BizNoUtil;
+import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.dao.BasicWarehouseDao;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.domain.entity.BasicWarehouseEntity;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.service.WarehouseUsage;
+import com.diluxue.diplus.boot.module.business.notice.controller.admin.NoticeController.OptionQuery;
+import com.diluxue.diplus.boot.module.business.notice.controller.admin.NoticeController.Query;
+import com.diluxue.diplus.boot.module.business.notice.dao.NoticeDao;
+import com.diluxue.diplus.boot.module.business.notice.dao.NoticeLineDao;
+import com.diluxue.diplus.boot.module.business.notice.domain.dto.NoticeUpdateDTO;
+import com.diluxue.diplus.boot.module.business.notice.domain.entity.NoticeDocument;
+import com.diluxue.diplus.boot.module.business.notice.domain.entity.NoticeLine;
+import com.diluxue.diplus.boot.module.business.notice.domain.vo.NoticeVO;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.user.dao.UserDao;
+import com.diluxue.diplus.boot.module.system.user.domain.entity.UserEntity;
+import java.math.BigDecimal;
+import java.time.DateTimeException;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.*;
+import java.util.stream.Collectors;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.BeanUtils;
+import org.springframework.beans.BeanWrapperImpl;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * 面辅料通知共用服务。授权按档案、领料入口、仓库和单据范围取交集。
+ * 需求、库存、转出分别由通知、配库行和标准领料单接管，通知不生成实存流水。
+ *
+ * @author DiPlus
+ * @since 2026/12/28
+ */
+@Service
+@RequiredArgsConstructor
+@Slf4j
+public class NoticeService {
+    /** 头及下游约束。 */
+    private final NoticeDao documents;
+    /** 需求行。 */
+    private final NoticeLineDao lines;
+    /** 生产及外协来源。 */
+    private final NoticeSource sources;
+    /** 共享库存占用。 */
+    private final NoticeStock stock;
+    /** 记录范围。 */
+    private final DataScopeOperations scopes;
+    /** 仓库范围及建档部门。 */
+    private final DataScopeResolver resolver;
+    /** 字段访问控制。 */
+    private final FieldAccess fields;
+    /** 头行动态字段。 */
+    private final PageDesignService design;
+    /** 审计事件记录。 */
+    private final NoticeAudit audit;
+    /** 仓库档案。 */
+    private final BasicWarehouseDao warehouses;
+    /** 审计姓名。 */
+    private final UserDao users;
+    /** 通用业务单号。 */
+    private final BizNoUtil numbers;
+    /** 主键生成器。 */
+    private final SnowflakeIdGenerator ids;
+    /** 明细与配库需要组授权的派生字段。 */
+    private static final Set<String> DETAILS=Set.of("demand","quantity","lineRemark","materialId","spec","color","unit","remaining");
+    private static final Set<String> STOCK=Set.of("lotId","allocatedQuantity","targetId");
+    /** 单据流程只接受声明的合法转换。 */
+    private static final String DRAFT="DRAFT", APPROVED="APPROVED", ALLOCATED="ALLOCATED", TRANSFERRED="TRANSFERRED", VOID="VOID";
+
+    /** 只返回可公开的失败原因。 */
+    static void check(boolean ok,String message) {
+        if (!ok) throw new BusinessException(UserErrorCode.PARAM_ERROR,message);
+    }
+
+    /** 权限不足不区分不存在、越权和已撤销。 */
+    static void require(boolean ok) {
+        if (!ok) throw new BusinessException(UserErrorCode.NO_PERMISSION,"请核对通知、来源单、仓库和字段权限");
+    }
+
+    /** 在当前请求身份下校验，不能用 API 权限替代账号权限。 */
+    private static boolean granted(String permission) {
+        var user=RequestUtil.getRequestUser();
+        var grants=RequestUtil.getUserPermission();
+        return user!=null && (Boolean.TRUE.equals(user.getAdministratorFlag())
+                || grants!=null && grants.getPermissionList()!=null && grants.getPermissionList().contains(permission));
+    }
+
+    /** 入口、按钮同时授权。 */
+    public void require(NoticeKind k,String action) {
+        require(granted(k.permission+"query") && granted(k.permission+action));
+    }
+
+    /** 计算列不允许反推隐藏数量，来源单据还须在实际记录上复核。 */
+    public boolean authorized(NoticeKind k,String key) {
+        if (!fields.canView(k.resource,key)) return false;
+        if (DETAILS.contains(key) && !fields.canView(k.resource,"lines")) return false;
+        if (STOCK.contains(key) && !fields.canView(k.resource,"allocations")) return false;
+        return switch (key) {
+            case "warehouseId" -> granted("basic:warehouse:query") && fields.canView("basicWarehouse","name")
+                    && fields.canView("basicWarehouse","code");
+            case "sourceId" -> fields.canView(k.resource,"sourceType");
+            case "mpsId" -> authorized(k,"sourceId") && granted("mps:order:query") && fields.canView("mpsOrder","number");
+            case "demand" -> authorized(k,"sourceId") && fields.canView(k.resource,"materialId");
+            case "materialId" -> authorized(k,"demand");
+            case "lotId" -> authorized(k,"warehouseId") && authorized(k,"materialId") && granted("supply:inbound:inventory");
+            case "spec","color","unit" -> authorized(k,"materialId");
+            case "totalQuantity","allocatedQuantity" -> authorized(k,"quantity");
+            case "remaining" -> authorized(k,"demand") && authorized(k,"quantity");
+            default -> true;
+        };
+    }
+
+    /** 列表、工作簿与详情复用同一仓库限定，再由统一组件附加记录范围。 */
+    private LambdaQueryWrapper<NoticeDocument> criteria(NoticeKind k) {
+        var q=Wrappers.lambdaQuery(NoticeDocument.class).eq(NoticeDocument::getKind,k.name());
+        var scope=resolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY);
+        if (scope.kind()==ResolvedDataScope.Kind.WAREHOUSES && !scope.warehouseIds().isEmpty()) {
+            q.in(NoticeDocument::getWarehouseId,scope.warehouseIds());
+        } else if (scope.kind()!=ResolvedDataScope.Kind.ALL) q.isNull(NoticeDocument::getId);
+        return q;
+    }
+
+    /** 本人关联只扩大普通查询，外发和写入走原范围。 */
+    private LambdaQueryWrapper<NoticeDocument> scoped(NoticeKind k,LambdaQueryWrapper<NoticeDocument> q,boolean display) {
+        return display ? scopes.read(q,k.scope,NoticeDocument::getDepartmentId,NoticeDocument::getCreateBy)
+                : scopes.query(q,k.scope,NoticeDocument::getDepartmentId,NoticeDocument::getCreateBy);
+    }
+
+    /** 写操作按授权记录主键加锁，取得当前版本。 */
+    private NoticeDocument read(NoticeKind k,Long id,boolean lock,boolean display) {
+        require(k,"query");
+        require(id!=null && id>0);
+        var q=scoped(k,criteria(k).eq(NoticeDocument::getId,id),display);
+        if (lock) require(documents.exists(q) && documents.lock(id)!=null);
+        var doc=documents.selectOne(q);
+        require(doc!=null);
+        return doc;
+    }
+
+    /** 控制可见仓、可操作仓和仓库用途，旧单可读停用仓。 */
+    private List<BasicWarehouseEntity> warehouseOptions(NoticeKind k, Long id,String keyword,boolean writing) {
+        require(authorized(k,"warehouseId"));
+        var query=Wrappers.lambdaQuery(BasicWarehouseEntity.class).isNotNull(BasicWarehouseEntity::getParentId)
+                .eq(id!=null,BasicWarehouseEntity::getId,id)
+                .eq(writing,BasicWarehouseEntity::getEnabled,true)
+                .in(writing,BasicWarehouseEntity::getType,WarehouseUsage.types(k.name()+"pick",null))
+                .and(keyword!=null && !keyword.isBlank(),w->w.like(BasicWarehouseEntity::getCode,keyword)
+                        .or().like(BasicWarehouseEntity::getName,keyword))
+                .orderByAsc(BasicWarehouseEntity::getCode);
+        for (var key : List.of(DataScopeTypeEnum.WAREHOUSE_QUERY,DataScopeTypeEnum.WAREHOUSE_OPERATE)) {
+            if (!writing && key==DataScopeTypeEnum.WAREHOUSE_OPERATE) continue;
+            var scope=resolver.resolve(key);
+            if (scope.kind()==ResolvedDataScope.Kind.ALL) continue;
+            if (scope.kind()!=ResolvedDataScope.Kind.WAREHOUSES || scope.warehouseIds().isEmpty()) return List.of();
+            query.in(BasicWarehouseEntity::getId,scope.warehouseIds());
+        }
+        return warehouses.selectList(query);
+    }
+
+    /** 查询与写入复用同一仓库标签和权限，释放历史占用无需启用原仓。 */
+    private String warehouse(NoticeKind k,Long id,boolean writing,boolean release) {
+        require(id!=null);
+        var rows=warehouseOptions(k,id,null,writing && !release);
+        require(!rows.isEmpty());
+        var row=rows.getFirst();
+        if (writing) {
+            var scope=resolver.resolve(DataScopeTypeEnum.WAREHOUSE_OPERATE);
+            require(scope.kind()==ResolvedDataScope.Kind.ALL || scope.kind()==ResolvedDataScope.Kind.WAREHOUSES
+                    && scope.warehouseIds().contains(id));
+            var locked=warehouses.shareByIds(List.of(id));
+            require(!locked.isEmpty());
+            if (!release) {
+                require(Boolean.TRUE.equals(locked.getFirst().getEnabled()));
+                WarehouseUsage.check(locked.getFirst().getType(),k.name()+"pick",null);
+            }
+        }
+        return row.getCode()+" · "+row.getName();
+    }
+
+    /** 选批必须来自本单已保存需求，不能传入任意物料主键枚举其他库存。 */
+    public List<Map<String,Object>> options(NoticeKind k, OptionQuery q) {
+        require(k,"query");
+        require(Set.of("sourceId","warehouseId","mpsId","demand","lotId").contains(q.field()) && authorized(k,q.field()));
+        if ("warehouseId".equals(q.field())) {
+            return warehouseOptions(k,null,q.keyword(),true).stream().map(row -> Map.<String,Object>of(
+                    "value",row.getId().toString(),"label",row.getCode()+" · "+row.getName())).toList();
+        }
+        var doc=q.id()==null ? null : read(k,q.id(),false,false);
+        if ("lotId".equals(q.field())) {
+            require(k,"allocate");
+            require(doc!=null && APPROVED.equals(doc.status) && authorized(k,"allocatedQuantity")
+                    && authorized(k,"warehouseId") && authorized(k,"demand") && authorized(k,"materialId"));
+            check(q.demand()!=null && children(doc.id).stream().anyMatch(row -> q.demand().equals(demandKey(doc,row))),
+                    "请先选择本单有权明细");
+            var demand=sources.load(k,doc,false).rows().get(q.demand());
+            check(demand!=null,"来源已失效，请刷新");
+            return stock.options(k,doc,demand,q.keyword());
+        }
+        if ("demand".equals(q.field())) require(authorized(k,"remaining"));
+        if (doc!=null && "demand".equals(q.field())) {
+            require(k,"update");
+            check(DRAFT.equals(doc.status),"请先选择可编辑草稿");
+        }
+        return sources.options(k,q);
+    }
+
+    /** 单据明细以稳定行号排序。 */
+    private List<NoticeLine> children(Long id) {
+        return lines.selectList(Wrappers.lambdaQuery(NoticeLine.class)
+                .eq(NoticeLine::getDocumentId,id).orderByAsc(NoticeLine::getSortOrder));
+    }
+
+    /** 查询条件逐字段校验，来源筛选再校验来源可见范围。 */
+    private NoticeVO.Listing list(NoticeKind k,Query input,boolean export) {
+        require(k,export?"export":"query");
+        var q=criteria(k);
+        if (input.keyword()!=null && !input.keyword().isBlank()) {
+            require(authorized(k,"number"));
+            q.like(NoticeDocument::getNumber,input.keyword().strip());
+        }
+        if (input.status()!=null && !input.status().isBlank()) {
+            require(authorized(k,"status"));
+            q.eq(NoticeDocument::getStatus,input.status());
+        }
+        if (input.sourceType()!=null && !input.sourceType().isBlank()) {
+            require(authorized(k,"sourceType"));
+            q.eq(NoticeDocument::getSourceType,input.sourceType());
+        }
+        if (input.sourceId()!=null) {
+            require(authorized(k,"sourceId"));
+            sources.requireSource(k,input.sourceType(),input.sourceId());
+            q.eq(NoticeDocument::getSourceId,input.sourceId());
+        }
+        if (input.warehouseId()!=null) {
+            warehouse(k,input.warehouseId(),false,false);
+            q.eq(NoticeDocument::getWarehouseId,input.warehouseId());
+        }
+        if (input.startDate()!=null || input.endDate()!=null) {
+            require(authorized(k,"date"));
+            check(input.startDate()==null || input.endDate()==null || !input.startDate().isAfter(input.endDate()),"开始日期不能晚于结束日期");
+            q.ge(input.startDate()!=null,NoticeDocument::getDate,input.startDate())
+                    .le(input.endDate()!=null,NoticeDocument::getDate,input.endDate());
+        }
+        if (input.extensionFilter()!=null && !input.extensionFilter().isBlank()) {
+            design.restrict(q,k.resource,input.extensionFilter());
+        }
+        q.orderByDesc(NoticeDocument::getCreateTime,NoticeDocument::getId);
+        var page=documents.selectPage(new Page<>(input.pageNum(),input.pageSize()),scoped(k,q,!export));
+        return new NoticeVO.Listing(page.getTotal(),project(k,page.getRecords(),export,false));
+    }
+
+    /** 列表不带整单明细。 */
+    public NoticeVO.Listing page(NoticeKind k,Query input) {
+        return list(k,input,false);
+    }
+
+    /** 导出重新查询明细，授权不继承选择器。 */
+    public NoticeVO.Listing exportPage(NoticeKind k,Query input) {
+        return list(k,input,true);
+    }
+
+    /** 详情从授权范围裁剪真实来源。 */
+    public Map<String,Object> detail(NoticeKind k,Long id) {
+        return project(k,List.of(read(k,id,false,true)),true,false).getFirst().fields();
+    }
+
+    /** Webhook 不允许降级为隐藏来源后的部分外发。 */
+    public Map<String,Object> webhook(NoticeKind k,Long id) {
+        return project(k,List.of(read(k,id,false,false)),true,true).getFirst().fields();
+    }
+
+    /** 按原范围限制查看历史，不输出字段原文。 */
+    public List<NoticeVO.History> history(NoticeKind k,Long id) {
+        require(k,"history");
+        require(authorized(k,"status"));
+        return audit.history(read(k,id,false,true).id);
+    }
+
+    /** 审计姓名沿用本单授权，不回传员工 ID。 */
+    private Map<Long,String> names(NoticeKind k,List<NoticeDocument> docs) {
+        var keys=new HashSet<Long>();
+        for (var doc : docs) {
+            if (authorized(k,"createByName")) keys.add(doc.getCreateBy());
+            if (authorized(k,"updateByName")) keys.add(doc.getUpdateBy());
+        }
+        keys.removeIf(value -> value==null || value<=0);
+        if (keys.isEmpty()) return Map.of();
+        var result=new HashMap<Long,String>();
+        users.selectList(Wrappers.lambdaQuery(UserEntity.class).select(UserEntity::getId,UserEntity::getRealName)
+                .in(UserEntity::getId,keys)).forEach(user -> result.put(user.getId(),user.getRealName()));
+        return result;
+    }
+
+    /** 金额数量保持精确字符串，关联主键只作组件值。 */
+    private void put(NoticeKind k,Map<String,Object> out,String key,Object value) {
+        if (value==null || !authorized(k,key)) return;
+        if (value instanceof BigDecimal n) value=n.stripTrailingZeros().toPlainString();
+        if (value instanceof LocalDateTime at) value=at.format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"));
+        out.put(key,value.toString());
+    }
+
+    /** 原标识与授权标签成对写出，不能在缺少标签时降级为内部 ID。 */
+    private void link(NoticeKind k,Map<String,Object> out,String key,Object id,String label) {
+        if (id==null || label==null || !authorized(k,key)) return;
+        out.put(key,id.toString());
+        out.put(key+"Label",label);
+    }
+
+    /** 跨模块引用撤权时列表、详情仅保留本单有权字段，外发整体拒绝。 */
+    private List<NoticeVO> project(NoticeKind k,List<NoticeDocument> docs,boolean full,boolean strict) {
+        if (docs.isEmpty()) return List.of();
+        var names=names(k,docs);
+        design.fill(k.resource,docs);
+        var output=new ArrayList<NoticeVO>();
+        var labels=new HashMap<Long,String>();
+        var headers=authorized(k,"sourceId") ? sources.headers(k,docs) : Map.<Long,NoticeSource.Source>of();
+        for (var doc:docs) {
+            var out=new LinkedHashMap<String,Object>();
+            out.put("id",doc.id.toString());
+            out.put("version",doc.version);
+            out.put("extensions",doc.extensions==null ? Map.of() : doc.extensions);
+            put(k,out,"number",doc.number);
+            put(k,out,"status",doc.status);
+            put(k,out,"date",doc.date);
+            put(k,out,"dueDate",doc.dueDate);
+            put(k,out,"sourceType",doc.sourceType);
+            put(k,out,"remark",doc.remark);
+            put(k,out,"totalQuantity",doc.totalQuantity);
+            put(k,out,"createTime",doc.getCreateTime());
+            put(k,out,"updateTime",doc.getUpdateTime());
+            if (doc.getCreateBy()!=null) put(k,out,"createByName",names.get(doc.getCreateBy()));
+            if (doc.getUpdateBy()!=null) put(k,out,"updateByName",names.get(doc.getUpdateBy()));
+            if (authorized(k,"warehouseId")) {
+                try {
+                    link(k,out,"warehouseId",doc.warehouseId,labels.computeIfAbsent(doc.warehouseId,
+                            id -> warehouse(k,id,false,false)));
+                } catch (BusinessException denied) {
+                    if (strict) throw denied;
+                }
+            }
+            NoticeSource.Source visible=null;
+            if (authorized(k,"sourceId")) {
+                try {
+                    visible=headers.get(doc.id);
+                    if (visible!=null) {
+                        link(k,out,"sourceId",doc.sourceId,visible.label());
+                        link(k,out,"mpsId",doc.mpsId,visible.mpsLabel());
+                        // 已关闭的来源仍允许释放占用，按原单权限保留表头，不复原失效的需求行。
+                        if (full && authorized(k,"lines")) visible=sources.load(k,doc,false);
+                    } else if (strict) require(false);
+                } catch (BusinessException denied) {
+                    if (strict) throw denied;
+                }
+            }
+            if (full && authorized(k,"lines")) out.put("lines",projectLines(k,doc,visible,strict));
+            if (full && authorized(k,"allocations") && authorized(k,"lines")) {
+                out.put("allocations",projectStock(k,doc,strict));
+            }
+            output.add(new NoticeVO(out));
+        }
+        return output;
+    }
+
+    /** 动态列随本通知明细组授权，来源派生字段要求父单及原需求键仍有权。 */
+    private List<Map<String,Object>> projectLines(NoticeKind k,NoticeDocument doc,NoticeSource.Source source,boolean strict) {
+        var rows=children(doc.id);
+        design.fillRows(k.resource,doc.id,"lines",rows,NoticeLine::getId);
+        var output=new ArrayList<Map<String,Object>>();
+        for (var row:rows) {
+            var item=new LinkedHashMap<String,Object>();
+            item.put("id",row.id.toString());
+            item.put("rowExtensions",row.rowExtensions==null ? Map.of() : row.rowExtensions);
+            put(k,item,"lineRemark",row.lineRemark);
+            put(k,item,"quantity",row.quantity);
+            var origin=source==null ? null : source.rows().get(demandKey(doc,row));
+            if (origin!=null && Objects.equals(row.materialId,origin.materialId())) {
+                link(k,item,"demand",origin.key(),origin.label());
+                link(k,item,"materialId",row.materialId,origin.materialLabel());
+                put(k,item,"spec",origin.spec());
+                put(k,item,"color",origin.color());
+                put(k,item,"unit",origin.unit());
+                put(k,item,"remaining",origin.remaining());
+            } else if (strict) require(false);
+            output.add(item);
+        }
+        return output;
+    }
+
+    /** 目标单详情无权时不显示目标键，也不影响原通知及其余有权批次。 */
+    private List<Map<String,Object>> projectStock(NoticeKind k,NoticeDocument doc,boolean strict) {
+        var output=new ArrayList<Map<String,Object>>();
+        for (var row:stock.claims(doc.id)) {
+            var item=new LinkedHashMap<String,Object>();
+            item.put("lineId",row.lineId.toString());
+            put(k,item,"allocatedQuantity",row.quantity);
+            if (authorized(k,"lotId")) {
+                var label=stock.label(k,row.lotId);
+                if (strict) require(label!=null);
+                link(k,item,"lotId",row.lotId,label);
+            }
+            if (row.targetId!=null && authorized(k,"targetId")) {
+                try {
+                    String label=stock.target(row);
+                    if (strict) require(label!=null);
+                    link(k,item,"targetId",row.targetId,label);
+                    if (label!=null) item.put("targetKind",row.targetKind);
+                } catch (BusinessException denied) {
+                    if (strict) throw denied;
+                }
+            }
+            output.add(item);
+        }
+        return output;
+    }
+
+    /** 只接受已登记字段类型，空值与缺键分别表示清空和保留。 */
+    static Object parse(String key,String value) {
+        if (value==null || value.isBlank()) return null;
+        String text=value.strip();
+        try {
+            return switch (key) {
+                case "date","dueDate" -> {
+                    var day=LocalDate.parse(text);
+                    check(day.getYear()>=1000 && day.getYear()<=9999,"请核对日期年份");
+                    yield day;
+                }
+                case "sourceId","mpsId","warehouseId" -> {
+                    long id=Long.parseLong(text);
+                    check(id>0,"关联标识无效");
+                    yield id;
+                }
+                case "quantity" -> {
+                    check(text.matches("[0-9]{1,16}(\\.[0-9]{1,8})?"),"请填写不超过 16 位整数和 8 位小数的数量");
+                    var n=new BigDecimal(text);
+                    check(n.signum()>0,"领料数量必须为正数");
+                    yield n;
+                }
+                case "sourceType" -> {
+                    check(Set.of("plan","process","material").contains(text),"不支持该来源类型");
+                    yield text;
+                }
+                default -> {
+                    check(text.length()<=500,"备注不能超过 500 字");
+                    yield text;
+                }
+            };
+        } catch (NumberFormatException | DateTimeException invalid) {
+            throw new BusinessException(UserErrorCode.PARAM_ERROR,"请核对日期或关联资料");
+        }
+    }
+
+    /** 只允许使用当前来源类型的稳定键，生产行由订单、BOM、款色码共同标识。 */
+    static String demandKey(NoticeDocument doc,NoticeLine row) {
+        return "plan".equals(doc.sourceType) ? doc.sourceId+"/"+row.bomId+"/"+row.styleLineId
+                : String.valueOf(row.sourceLineId);
+    }
+
+    /** 关联字段由服务端解析，不能把顺序号作为身份。 */
+    static void bind(NoticeDocument doc,NoticeLine row,String value) {
+        check(value!=null && value.length()<=64,"请选择来源行");
+        String[] keys=value.split("/",-1);
+        boolean plan="plan".equals(doc.sourceType);
+        check(keys.length==(plan?3:1) && (!plan || keys[0].equals(doc.sourceId.toString())),"明细与来源单不匹配");
+        for (String key:keys) check(key.matches("[1-9][0-9]{0,18}"),"请重新选择来源行");
+        try {
+            row.sourceLineId=plan?null:Long.valueOf(keys[0]);
+            row.bomId=plan?Long.valueOf(keys[1]):null;
+            row.styleLineId=plan?Long.valueOf(keys[2]):null;
+        } catch (NumberFormatException invalid) {
+            throw new BusinessException(UserErrorCode.PARAM_ERROR,"无效来源行");
+        }
+    }
+
+    /** 按所在单据动作分别核对新增填写和修改权限，禁止传隐藏键。 */
+    private void writable(NoticeKind k,String key,boolean add) {
+        require(authorized(k,key) && fields.canEdit(k.resource+(add?"Create":""),key));
+    }
+
+    /** 替换来源或删除明细不能转移其他人的只读用量及备注。 */
+    private void allowReplacement(NoticeKind k,NoticeLine row) {
+        writable(k,"demand",false);
+        writable(k,"quantity",false);
+        if (row.lineRemark!=null) writable(k,"lineRemark",false);
+    }
+
+    /** 合并补丁并按稳定行键回写动态列。 */
+    private List<NoticeLine> merge(NoticeKind k,NoticeDocument doc,NoticeUpdateDTO input,List<NoticeLine> old,boolean add) {
+        if (input.getLines()==null) {
+            check(!add,"请添加通知明细");
+            return old;
+        }
+        writable(k,"lines",add);
+        var existing=old.stream().collect(Collectors.toMap(NoticeLine::getId,row -> row));
+        var rows=new ArrayList<NoticeLine>();
+        for (var item:input.getLines()) {
+            var row=item.getId()==null?new NoticeLine():existing.remove(item.getId());
+            check(row!=null,"请核对明细行归属或重复项");
+            if (row.id!=null && item.getValues().containsKey("demand")
+                    && !Objects.equals(demandKey(doc,row),item.getValues().get("demand"))) allowReplacement(k,row);
+            var bean=new BeanWrapperImpl(row);
+            for (var patch:item.getValues().entrySet()) {
+                var key=patch.getKey();
+                require(k.columns.contains(key));
+                writable(k,key,add);
+                if ("demand".equals(key)) bind(doc,row,patch.getValue());
+                else bean.setPropertyValue(key,parse(key,patch.getValue()));
+            }
+            check(row.id!=null || item.getValues().containsKey("demand"),"请填写新行的来源明细");
+            if (row.id==null) row.id=ids.nextLongId();
+            row.documentId=doc.id;
+            row.sortOrder=rows.size()+1;
+            row.rowExtensions=item.getRowExtensions();
+            rows.add(row);
+        }
+        existing.values().forEach(row -> allowReplacement(k,row));
+        return rows;
+    }
+
+    /** 重算每个需求和制单的实际可用量，拒绝未授权、跨物料、重复、超额来源。 */
+    static void validateLines(NoticeDocument doc,NoticeSource.Source source) {
+        check(!doc.lines.isEmpty() && doc.lines.size()<=500,"请填写 1 至 500 行领料需求");
+        var used=new HashSet<String>();
+        BigDecimal total=BigDecimal.ZERO;
+        for (var row:doc.lines) {
+            var key=demandKey(doc,row);
+            var demand=source.rows().get(key);
+            check(demand!=null && used.add(key),"来源明细已失效、重复或没有权限");
+            check(row.quantity!=null && row.quantity.signum()>0 && row.quantity.compareTo(demand.remaining())<=0,
+                    "第 "+row.sortOrder+" 行数量必须为正且不能超过来源剩余量");
+            row.materialId=demand.materialId();
+            total=total.add(row.quantity);
+        }
+        check(total.precision()-total.scale()<=16,"通知数量合计超过上限，请拆单");
+        doc.totalQuantity=total;
+    }
+
+    /** 锁定来源和发料仓，只有草稿保存时可以刷新来源物料。 */
+    private NoticeSource.Source verify(NoticeKind k,NoticeDocument doc,boolean saving) {
+        var source=sources.load(k,doc,true);
+        warehouse(k,doc.warehouseId,true,false);
+        if (!saving) {
+            for (var row:doc.lines) {
+                var d=source.rows().get(demandKey(doc,row));
+                check(d!=null && Objects.equals(row.materialId,d.materialId()),"来源物料已变化，请重新核对");
+            }
+        }
+        validateLines(doc,source);
+        return source;
+    }
+
+    /** 先校验表单与来源，最后以版本和记录范围共同保护当前状态。 */
+    private void update(NoticeKind k,NoticeDocument doc,String oldStatus) {
+        RequestUtil.verifyCurrentSession();
+        var q=Wrappers.lambdaUpdate(NoticeDocument.class).eq(NoticeDocument::getId,doc.id)
+                .eq(NoticeDocument::getKind,k.name()).eq(NoticeDocument::getStatus,oldStatus);
+        check(documents.update(doc,scopes.update(q,k.scope,NoticeDocument::getDepartmentId,NoticeDocument::getCreateBy))==1,
+                "版本或授权已经变化，请刷新");
+    }
+
+    /** 新建时只能使用本人建档部门。 */
+    private NoticeDocument create(NoticeKind k) {
+        var doc=new NoticeDocument();
+        doc.departmentId=RequestUtil.getRequestUser().getDepartmentId();
+        check(doc.departmentId!=null,"请先配置建档部门");
+        var scope=resolver.resolve(k.scope);
+        require(!"NONE".equals(scope.kind().name())
+                && (!"DEPARTMENTS".equals(scope.kind().name()) || scope.departmentIds().contains(doc.departmentId)));
+        doc.kind=k.name();
+        doc.id=ids.nextLongId();
+        doc.version=0;
+        doc.deleted=false;
+        doc.status=DRAFT;
+        return doc;
+    }
+
+    /** 在主单锁中合并可编辑字段并写入整单。 */
+    @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
+    public String save(NoticeKind k,NoticeUpdateDTO input,boolean add) {
+        require(k,add?"add":"update");
+        require(authorized(k,"status"));
+        check(add ? input.getId()==null && input.getVersion()==null : input.getId()!=null && input.getVersion()!=null,
+                "请核对单据标识和版本");
+        var before=add ? null : read(k,input.getId(),true,false);
+        var doc=add ? create(k) : new NoticeDocument();
+        if (!add) {
+            check(DRAFT.equals(before.status) && Objects.equals(before.version,input.getVersion()),"仅允许编辑当前版本的草稿");
+            sources.header(k,before);
+            warehouse(k,before.warehouseId,true,true);
+            BeanUtils.copyProperties(before,doc);
+        }
+        var bean=new BeanWrapperImpl(doc);
+        for (var item:input.getValues().entrySet()) {
+            require(k.headers.contains(item.getKey()));
+            writable(k,item.getKey(),add);
+            bean.setPropertyValue(item.getKey(),parse(item.getKey(),item.getValue()));
+        }
+        check(doc.date!=null && doc.sourceId!=null && doc.sourceType!=null && doc.warehouseId!=null,"请填写开单日期、来源和发料仓");
+        check(doc.dueDate==null || !doc.dueDate.isBefore(doc.date),"需料日期不能早于开单日期");
+        check(doc.mpsId==null || "plan".equals(doc.sourceType),"只有生产订单可选制单");
+        var old=add ? List.<NoticeLine>of() : children(doc.id);
+        if (!add && (!Objects.equals(before.sourceType,doc.sourceType) || !Objects.equals(before.sourceId,doc.sourceId)
+                || !Objects.equals(before.mpsId,doc.mpsId))) {
+            check(input.getLines()!=null && input.getLines().stream().allMatch(row->row.getValues().containsKey("demand")),
+                    "变更来源时请重新选择每一条明细");
+            old.forEach(row->allowReplacement(k,row));
+        }
+        var oldKeys=old.stream().map(NoticeLine::getId).toList();
+        doc.lines=merge(k,doc,input,old,add);
+        verify(k,doc,true);
+        design.validateRequired(k.resource,doc,before);
+        if (add) {
+            doc.number=numbers.generateOrderNo(k.number);
+            RequestUtil.verifyCurrentSession();
+            check(documents.insert(doc)==1,"领料通知创建失败");
+        } else update(k,doc,DRAFT);
+        if (input.getLines()!=null) {
+            // 删除后按原键写回，避免调序时唯一键碰撞。动态值由统一服务按原键差异校验和保留。
+            if (!oldKeys.isEmpty()) check(lines.deleteByIds(oldKeys)==oldKeys.size(),"明细版本已变化");
+            for (var row:doc.lines) check(lines.insert(row)==1,"领料明细保存失败");
+            design.saveRows(k.resource,doc.id,"lines",doc.lines,oldKeys,doc.lines.stream().map(NoticeLine::getId).toList(),add);
+        }
+        design.save(k.resource,doc.id,input.getExtensions(),add);
+        audit.record(doc,add?"add":"update",add?null:DRAFT);
+        return doc.id.toString();
+    }
+
+    /** 工作簿与交互入口共享写入校验，任一行有误整批回滚。 */
+    @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
+    public void importBatch(NoticeKind k,List<NoticeUpdateDTO> docs) {
+        require(k,"import");
+        for (var input:docs) save(k,input,true);
+    }
+
+    /** 明确状态迁移，已转单不允许直接反审或释放批次。 */
+    static String next(String old,String action) {
+        var target=switch (action) {
+            case "approve" -> DRAFT.equals(old) ? APPROVED : null;
+            case "unapprove" -> APPROVED.equals(old) ? DRAFT : null;
+            case "allocate" -> APPROVED.equals(old) ? ALLOCATED : null;
+            case "release" -> ALLOCATED.equals(old) ? APPROVED : null;
+            case "transfer" -> ALLOCATED.equals(old) ? TRANSFERRED : null;
+            case "void" -> Set.of(DRAFT,APPROVED,ALLOCATED,TRANSFERRED).contains(old) ? VOID : null;
+            case "delete" -> DRAFT.equals(old) || VOID.equals(old) ? old : null;
+            default -> null;
+        };
+        check(target!=null,"当前状态不支持此操作，请刷新");
+        return target;
+    }
+
+    /** 配库不写实存，转领料先在本事务内移交额度，再调用原业务服务。未提交前其他连接仍见原占用。 */
+    @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
+    public String transition(NoticeKind k,String action,NoticeUpdateDTO.Transition input) {
+        check(k.transitions().contains(action),"不支持此操作");
+        require(k,action);
+        require(authorized(k,"status"));
+        check(input.allocations()==null || "allocate".equals(action),"仅配库允许指定批次");
+        var doc=read(k,input.id(),true,false);
+        check(Objects.equals(input.version(),doc.version),"通知已变化，请刷新");
+        String old=doc.status;
+        String target=next(old,action);
+        doc.lines=children(doc.id);
+        boolean releasing=Set.of("release","void","delete","unapprove").contains(action);
+        NoticeSource.Source source;
+        if ("approve".equals(action)) require(authorized(k,"demand") && authorized(k,"quantity"));
+        if (releasing) {
+            source=sources.header(k,doc);
+            warehouse(k,doc.warehouseId,true,true);
+        } else source=verify(k,doc,false);
+        if (Set.of("allocate","transfer").contains(action)) {
+            require(authorized(k,"lotId") && authorized(k,"allocatedQuantity") && authorized(k,"demand")
+                    && authorized(k,"materialId"));
+        }
+        if ("delete".equals(action)) {
+            check(stock.claims(doc.id).isEmpty(),"通知已有领料记录，请保留追溯历史");
+            RequestUtil.verifyCurrentSession();
+            check(documents.delete(scoped(k,criteria(k).eq(NoticeDocument::getId,doc.id)
+                    .eq(NoticeDocument::getVersion,input.version()).eq(NoticeDocument::getStatus,old),false))==1,"删除失败，请刷新");
+        } else {
+            if (TRANSFERRED.equals(old)) check(!documents.activeTargets(doc.id),"请先冲销或作废全部下游领料单");
+            if (ALLOCATED.equals(old) && releasing) stock.release(doc.id);
+            if ("allocate".equals(action)) stock.allocate(k,doc,source,input.allocations());
+            doc.status=target;
+            update(k,doc,old);
+            if ("transfer".equals(action)) stock.transfer(k,doc,source);
+        }
+        audit.record(doc,action,old);
+        log.info("领料通知流转完成，入口={}，动作={}，记录={}",k,action,doc.id);
+        return doc.id.toString();
+    }
+
+    /** 导出或筛选动态字段时，候选键必须仍在实际通知范围及来源范围内。 */
+    public List<Long> extensionIds(NoticeKind k,List<Long> subset) {
+        require(k,"query");
+        if (subset!=null && subset.isEmpty()) return List.of();
+        var q=scoped(k,criteria(k).in(subset!=null,NoticeDocument::getId,subset),false);
+        return List.copyOf(sources.headers(k,documents.selectList(q)).keySet());
+    }
+
+    /** 工作簿只允许修改草稿。 */
+    @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
+    public void verifyExtensionUpdate(NoticeKind k,Long id) {
+        require(k,"update");
+        require(authorized(k,"status"));
+        var doc=read(k,id,true,false);
+        check(DRAFT.equals(doc.status),"仅支持修改草稿的动态字段");
+        doc.lines=children(doc.id);
+        verify(k,doc,false);
+    }
+
+    /** 明细动态列按本单范围与明细组权限二次拦截。 */
+    @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
+    public NoticeDocument workbook(NoticeKind k,Long id,boolean writing) {
+        require(k,writing?"import":"export");
+        require(authorized(k,"lines"));
+        if (writing) {
+            writable(k,"lines",false);
+            verifyExtensionUpdate(k,id);
+        }
+        var doc=read(k,id,writing,false);
+        sources.load(k,doc,false);
+        doc.lines=children(id);
+        design.fillRows(k.resource,id,"lines",doc.lines,NoticeLine::getId);
+        return doc;
+    }
+
+    /** 工作簿更新已通过主单范围、版本和写权限检查，仅附加审计摘要。 */
+    public void recordExtensionChange(NoticeKind k,Long id,int version) {
+        var doc=read(k,id,false,false);
+        check(DRAFT.equals(doc.status) && Objects.equals(doc.version,version),"版本已更新，请刷新");
+        audit.record(doc,"update",DRAFT);
+    }
+}

@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.notice.dao.NoticeSourceDao">
+    <!-- 来源先由 NoticeSource 按当前人原始生产范围验证，锁后再复核状态和范围。 -->
+    <select id="lockPlan" resultType="long" useCache="false" flushCache="true">
+        SELECT id FROM trade_order WHERE id=#{order} AND kind='PRODUCTION_ORDER' AND deleted=0 FOR UPDATE
+    </select>
+    <!-- 生产限额按 BOM 和成衣行算。转出后仅领料占用。作废的领料不占，冲销回已审仍占。 -->
+    <select id="occupied" useCache="false" flushCache="true"
+            resultType="com.diluxue.diplus.boot.module.business.notice.domain.entity.NoticeLine">
+        SELECT claim.bom_id, claim.style_line_id, SUM(claim.quantity) AS quantity
+        FROM (
+            SELECT l.bom_id, l.style_line_id, l.quantity
+              FROM notice_document d JOIN notice_line l ON l.document_id=d.id
+             WHERE d.deleted=0 AND d.source_type='plan' AND d.source_id=#{order}
+               AND d.status IN ('DRAFT','APPROVED','ALLOCATED')
+               <if test="except != null">AND d.id != #{except}</if>
+               <if test="mps != null">AND d.mps_id=#{mps}</if>
+            UNION ALL
+            SELECT s.bom_id, s.style_line_id, s.quantity FROM supply_record s
+            <if test="mps != null">
+              JOIN notice_allocation a ON a.target_id=s.id AND a.target_kind='Issue'
+              JOIN notice_document d ON d.id=a.document_id AND d.mps_id=#{mps} AND d.deleted=0
+                AND d.source_type='plan' AND d.source_id=#{order} AND d.status='TRANSFERRED'
+            </if>
+             WHERE s.order_id=#{order} AND s.kind='Issue' AND s.deleted=0
+               AND s.status IN ('DRAFT','APPROVED','POSTED')
+        ) claim
+        GROUP BY claim.bom_id, claim.style_line_id
+    </select>
+    <!-- 外协共享占用查询含全部通知。当前草稿或已审配库记录按来源加回，避免修改时重复扣减。 -->
+    <select id="original" useCache="false" flushCache="true"
+            resultType="com.diluxue.diplus.boot.module.business.notice.domain.entity.NoticeLine">
+        SELECT l.source_line_id, l.quantity FROM notice_document d JOIN notice_line l ON l.document_id=d.id
+         WHERE d.id=#{except} AND d.source_id=#{source} AND d.source_type IN ('process','material')
+           AND d.status IN ('DRAFT','APPROVED','ALLOCATED') AND d.deleted=0
+    </select>
+</mapper>

@@ -88,6 +88,11 @@
         JOIN cooperation_document d ON d.id=l.document_id AND d.deleted=0 AND d.status IN ('DRAFT','APPROVED')
         WHERE d.kind IN ('fabricpick','accessorypick','fabricissue','accessoryissue')
         UNION ALL
+        <!-- 同一批已配给领料通知的数量只算一次，转单后由实际领料行接管。 -->
+        SELECT na.lot_id,na.quantity
+        <include refid="com.diluxue.diplus.boot.module.business.notice.dao.NoticeClaimDao.allocatedLots"/>
+        AND na.lot_id IN (SELECT id FROM ledger_ids)
+        UNION ALL
         SELECT r.source_id,r.quantity
         FROM ledger_ids s
         JOIN supply_record r ON r.source_id=s.id AND r.deleted=0 AND r.status IN ('DRAFT','APPROVED')

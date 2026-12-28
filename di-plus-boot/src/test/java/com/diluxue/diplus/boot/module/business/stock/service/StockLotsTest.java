@@ -1,6 +1,8 @@
 package com.diluxue.diplus.boot.module.business.stock.service;
 
 import com.diluxue.diplus.boot.module.business.stock.dao.StockLineDao;
+import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationAllocationDao;
+import com.diluxue.diplus.boot.module.business.notice.dao.NoticeClaimDao;
 import com.diluxue.diplus.boot.module.business.stock.dao.StockLotDao;
 import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
@@ -93,13 +95,50 @@ class StockLotsTest {
     /** 按库存、供货的顺序加载正式 XML，供映射校验和隔离库只读验收共用。 */
     static MappedStatement snapshotsQuery() throws Exception {
         var config = new Configuration();
-        for (var file : List.of("stock/StockLotDao.xml", "supply/SupplyDao.xml", "stock/StockLineDao.xml")) {
+        for (var file : List.of("stock/StockLotDao.xml", "supply/SupplyDao.xml", "stock/StockLineDao.xml",
+                "notice/NoticeClaimDao.xml", "cooperation/CooperationAllocationDao.xml")) {
             String path = "mapper/business/" + file;
             try (var input = Resources.getResourceAsStream(path)) {
                 new XMLMapperBuilder(input, config, path, config.getSqlFragments()).parse();
             }
         }
         return config.getMappedStatement(StockLotDao.class.getName() + ".snapshots");
+    }
+
+    /** 解析正式映射 -> 复核不同来源额度 -> 校验库存和冲销保护只计已配未转的通知。 */
+    @Test
+    void noticeStockAndDemandOccupyAtDifferentStages() throws Exception {
+        // 使用真正的 XML 片段展开，避免单批查询、前序批次和库存报表出现口径偏差。
+        var snapshots = snapshotsQuery();
+        // 用同一配置解析供应、外协及领料通知的所有引用。
+        var config = snapshots.getConfiguration();
+        // 采购行和物料内部批次各有独立入口，冲销也必须检查对应批次。
+        var supply = SupplyDao.class.getName();
+        // 只注入业务层已核验的批次、采购和外协单号。
+        for (var query : List.of(
+                snapshots.getBoundSql(Map.of("history", false, "pending", true, "ids", List.of(43L))),
+                config.getMappedStatement(supply + ".stockPending").getBoundSql(Map.of("lot", 43L)),
+                config.getMappedStatement(supply + ".purchasePool").getBoundSql(Map.of("purchase", 44L)),
+                config.getMappedStatement(supply + ".stockUsed").getBoundSql(Map.of("lot", 43L)))) {
+            // 分配表的批次必须和当前库存批次关联，通知转出后仅计算下游。
+            var sql = query.getSql();
+            assertTrue(sql.contains("notice_allocation na"));
+            assertTrue(sql.contains("n.deleted=0 AND n.status='ALLOCATED'"));
+            assertTrue(sql.contains("na.target_id IS NULL") && sql.contains("na.lot_id"));
+        }
+        // 两类来源一律从草稿起占用，转单后让实际领料接管。
+        var plan = config.getMappedStatement(NoticeClaimDao.class.getName() + ".planned")
+                .getBoundSql(Map.of("source", 1L, "bom", 2L, "style", 3L));
+        // 外协的编辑单标识只能排除下游占用，不能排除其他通知。
+        var process = config.getMappedStatement(CooperationAllocationDao.class.getName() + ".reserved")
+                .getBoundSql(Map.of("source", 5L, "exclude", 6L));
+        for (var sql : List.of(plan.getSql(), process.getSql())) {
+            // 作废、删除、已转状态均不再占用通知额度。
+            assertTrue(sql.contains("n.deleted=0 AND n.status IN ('DRAFT','APPROVED','ALLOCATED')"));
+        }
+        // 同一生产订单的各制单合并核对，同一加工单不同用料行各自占用。
+        assertTrue(plan.getSql().contains("n.source_type='plan' AND nl.bom_id=? AND nl.style_line_id=?"));
+        assertTrue(process.getSql().contains("n.source_type IN ('process','material')"));
     }
 
     /** 执行流程：绑定单批核量和跨仓报表 -> 核对预留抵扣和销售承接 -> 核对按原行批量排除本单。 */
@@ -119,7 +158,8 @@ class StockLotsTest {
             assertTrue(sql.contains("'factoryreject'"));
         }
         // 单批排除文档键，跨部门累计只排除已授权的编辑单。
-        assertEquals(2, pending.getParameterMappings().size());
+        assertEquals(List.of("lot", "except", "lot"), pending.getParameterMappings().stream()
+                .map(mapping -> mapping.getProperty()).toList());
         var used = config.getMappedStatement(StockLineDao.class.getName() + ".sourceUsed")
                 .getBoundSql(Map.of("ids", List.of(11L, 12L), "exclude", 102L));
         assertEquals(3, used.getParameterMappings().size());

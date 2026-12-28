@@ -26,6 +26,8 @@ public final class ExtensionSqlFixture {
      * @param config 当前用例的独立映射配置
      */
     public static void registerCooperation(Configuration config) {
+        // 供货批次与库存台账都使用通知配库的状态片段。
+        register(config, "mapper/business/notice/NoticeClaimDao.xml");
         // 系统管理测试无需加载页面设计映射。
         register(config, "mapper/business/cooperation/CooperationDocumentDao.xml");
         register(config, "mapper/business/sales/SalesReferencesDao.xml");

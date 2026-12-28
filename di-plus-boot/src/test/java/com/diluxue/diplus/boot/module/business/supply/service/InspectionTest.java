@@ -276,10 +276,12 @@ class InspectionTest {
         // 加载生产 XML，验证静态 include 和参数绑定后的结果。
         var configuration = new Configuration();
         // 仅使用类路径映射，不创建数据库会话。
-        String path = "mapper/business/supply/SupplyDao.xml";
-        try (var input = Resources.getResourceAsStream(path)) {
-            // 注册查询供离线渲染。
-            new XMLMapperBuilder(input, configuration, path, configuration.getSqlFragments()).parse();
+        for (String path : List.of("mapper/business/notice/NoticeClaimDao.xml", "mapper/business/supply/SupplyDao.xml")) {
+            // 使用实际的供货查询及其配库片段，不连接数据库。
+            try (var input = Resources.getResourceAsStream(path)) {
+                // 注册查询供离线渲染。
+                new XMLMapperBuilder(input, configuration, path, configuration.getSqlFragments()).parse();
+            }
         }
         return configuration;
     }

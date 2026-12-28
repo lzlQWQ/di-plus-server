@@ -21,6 +21,44 @@ import static org.mockito.Mockito.*;
 
 /** 外协单据跨入口的状态、金额和字段联动约束。 */
 class CooperationServiceTest {
+    /** 领料通知转外协 -> 仅改备注可通过 -> 换仓、改量、换批次、增删行均拒绝。 */
+    @Test
+    void transferredNoticeCannotBeDetachedFromItsLot() {
+        // 原仓与来源行对应已配出的数量。
+        var original = new CooperationDocument();
+        original.warehouseId = 5L;
+        original.sourceId = 6L;
+        // 草稿从授权范围内读取原单。
+        var draft = new CooperationDocument();
+        draft.warehouseId = original.warehouseId;
+        draft.sourceId = original.sourceId;
+        // 转出时保留库存批次和十米数量。
+        var before = new CooperationLine();
+        before.id = 100L;
+        before.stockId = 200L;
+        before.quantity = BigDecimal.TEN;
+        // 仅编辑备注，保留等值小数。
+        var after = new CooperationLine();
+        after.id = before.id;
+        after.stockId = before.stockId;
+        after.quantity = new BigDecimal("10.000000");
+        after.lineRemark = "已查";
+        // 备注可保存，不应误报占用变化。
+        CooperationService.protectNotice(original, draft, List.of(before), List.of(after));
+        // 增删或改变原数量均禁止。
+        assertThrows(BusinessException.class, () -> CooperationService.protectNotice(original, draft, List.of(before), List.of()));
+        assertThrows(BusinessException.class, () -> CooperationService.protectNotice(original, draft, List.of(before), List.of(after, after)));
+        after.quantity = BigDecimal.ONE;
+        assertThrows(BusinessException.class, () -> CooperationService.protectNotice(original, draft, List.of(before), List.of(after)));
+        after.quantity = before.quantity;
+        after.stockId = 201L;
+        // 换批或换仓都会使历史配库失真。
+        assertThrows(BusinessException.class, () -> CooperationService.protectNotice(original, draft, List.of(before), List.of(after)));
+        after.stockId = before.stockId;
+        draft.warehouseId = 7L;
+        assertThrows(BusinessException.class, () -> CooperationService.protectNotice(original, draft, List.of(before), List.of(after)));
+    }
+
     /** 加工单撤审和入库冲销须查对应来源，其他单种、正向状态流转不查异常费。 */
     @Test
     void activeExpenseBlocksWithdrawalOnlyForItsOwnSourceKind() {

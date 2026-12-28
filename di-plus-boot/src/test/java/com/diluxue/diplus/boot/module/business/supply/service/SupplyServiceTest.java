@@ -25,6 +25,40 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class SupplyServiceTest {
+    /** 配库转领料 -> 仅编辑非来源字段或保留等值小数 -> 更换批次、抵扣、需求或调整数量必须拦截。 */
+    @Test
+    void noticeTransferredIssueKeepsItsOriginalClaim() {
+        // 配库已承接十米需求。
+        var original = new SupplyRecord();
+        original.quantity = BigDecimal.TEN;
+        original.sourceId = 601L;
+        // 补填备注不改变批次和数量。
+        var edited = new SupplyRecord();
+        edited.sourceId = original.sourceId;
+        edited.quantity = new BigDecimal("10.0000");
+        edited.remark = "已核验";
+        // 数值相同，允许按权限保存。
+        assertFalse(SupplyService.changesAllocation(original, edited));
+        // 任何增减都破坏通知与下游对应关系。
+        for (var value : List.of("9.99999999", "10.00000001")) {
+            edited.quantity = new BigDecimal(value);
+            // 最小精度也要核验。
+            assertTrue(SupplyService.changesAllocation(original, edited));
+        }
+        edited.quantity = BigDecimal.TEN;
+        edited.reservationId = 80L;
+        // 防止把配库转成抵扣单领用。
+        assertTrue(SupplyService.changesAllocation(original, edited));
+        edited.reservationId = null;
+        edited.styleLineId = 81L;
+        // 不能移到同订单下其他尺码。
+        assertTrue(SupplyService.changesAllocation(original, edited));
+        edited.styleLineId = null;
+        edited.sourceId = 602L;
+        // 不能改领其他批次。
+        assertTrue(SupplyService.changesAllocation(original, edited));
+    }
+
     /** 仅有目标转单和计划查看权 -> 拒绝三种来源候选及新建绕过 -> 原有释放路径保留。 */
     @Test
     void demandNeedsIndependentPlanTransferBeforeSaving() {

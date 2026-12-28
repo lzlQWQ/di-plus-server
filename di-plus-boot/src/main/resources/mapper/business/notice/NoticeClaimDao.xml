@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.notice.dao.NoticeClaimDao">
+    <!-- 草稿即占来源，整单转出时先改变状态，再在本事务内由领料单接管。 -->
+    <sql id="activeDemands">
+        FROM notice_document n
+        JOIN notice_line nl ON nl.document_id=n.id
+        WHERE n.deleted=0 AND n.status IN ('DRAFT','APPROVED','ALLOCATED')
+          AND n.source_id=#{source}
+    </sql>
+    <!-- 已按生产订单范围核验，按需求三元组累计所有部门和制单的占用。 -->
+    <select id="planned" resultType="java.math.BigDecimal" useCache="false" flushCache="true">
+        SELECT COALESCE(SUM(nl.quantity),0)
+        <include refid="activeDemands"/>
+        AND n.source_type='plan' AND nl.bom_id=#{bom} AND nl.style_line_id=#{style}
+    </select>
+    <!-- 外协/物料加工按来源行占量，供原领料和退料冲销共用。 -->
+    <sql id="cooperationDemands">
+        SELECT nl.source_line_id,nl.quantity
+        <include refid="com.diluxue.diplus.boot.module.business.notice.dao.NoticeClaimDao.activeDemands"/>
+        AND n.source_type IN ('process','material')
+    </sql>
+    <!-- 只有已配库但未转出的通知占实物批次，台账和写入复用相同状态口径。 -->
+    <sql id="allocatedLots">
+        FROM notice_allocation na
+        JOIN notice_document n ON n.id=na.document_id AND n.deleted=0 AND n.status='ALLOCATED'
+        WHERE na.target_id IS NULL
+    </sql>
+    <!-- 按目标类别和主键核对。目标冲销、作废不应解除历史关系。 -->
+    <select id="transferred" resultType="boolean" useCache="false" flushCache="true">
+        SELECT EXISTS(SELECT 1 FROM notice_allocation na
+            WHERE na.target_kind=#{kind} AND na.target_id=#{id})
+    </select>
+</mapper>

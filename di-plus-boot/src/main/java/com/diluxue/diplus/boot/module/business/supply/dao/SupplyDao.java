@@ -106,17 +106,17 @@ public interface SupplyDao extends BaseMapper<SupplyRecord> {
     boolean cooperationUsed(@Param("lot") Long lot);
 
     /**
-     * 按已核验的物料或成品批次汇总库存单据的负向预占。
+     * 按已核验的物料或成品批次汇总库存单据和已配库领料通知的负向预占。
      * @param lot 来源批次主键
      * @param except 重算中的库存单头主键，其他入口传空
-     * @return 未过账的出库量、调减量和盘亏量之和，无占用返回零
+     * @return 未过账的出库量、调减量、盘亏量和未转出的配库量之和，无占用返回零，查询失败终止业务
      */
     BigDecimal stockPending(@Param("lot") Long lot, @Param("except") Long except);
 
     /**
-     * 核验批次是否仍有库存业务引用，包括不扣减实存的盘点和调增。
+     * 核验批次是否仍有库存业务引用，包括未转出配库、不扣减实存的盘点和调增。
      * @param lot 已锁定的来源批次主键
-     * @return 存在未作废、未删除的引用时返回真
+     * @return 存在有效引用时返回真，查询失败拒绝冲销
      */
     boolean stockUsed(@Param("lot") Long lot);
 
