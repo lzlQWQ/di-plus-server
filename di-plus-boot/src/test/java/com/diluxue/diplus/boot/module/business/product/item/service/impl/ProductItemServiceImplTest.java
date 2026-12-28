@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.product.item.service.impl;
 
+import com.diluxue.diplus.boot.module.business.ExtensionSqlFixture;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.UserPermission;
@@ -207,6 +208,8 @@ class ProductItemServiceImplTest {
         // 不依赖数据库，绑定正式 MyBatis 模板验证产品分支的 SQL
         String xml = "mapper/business/product/item/ProductItemDao.xml";
         MybatisConfiguration configuration = new MybatisConfiguration();
+        // ProductItemDao 的删除检查包含共享外协反向引用，独立测试也需注册该片段。
+        ExtensionSqlFixture.registerCooperation(configuration);
         try (var input = Resources.getResourceAsStream(xml)) {
             new XMLMapperBuilder(input, configuration, xml, configuration.getSqlFragments()).parse();
         }

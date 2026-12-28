@@ -291,7 +291,7 @@
     </select>
 
     <!-- 仅核验单据业务人员，创建、修改等审计轨迹不占用员工档案。 -->
-    <select id="usedByOrder" resultType="boolean">
+    <select id="usedByOrder" resultType="boolean" flushCache="true" useCache="false">
         SELECT EXISTS(
             SELECT 1 FROM sample_document WHERE deleted=0 AND employee_id IN
                 <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach> FOR SHARE
@@ -305,5 +305,6 @@
                 OR merchandiser_id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
             ) FOR SHARE
         )
+            OR <include refid="com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocumentDao.referencesEmployees"/>
     </select>
 </mapper>

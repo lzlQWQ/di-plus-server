@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.system.user.service.impl;
 
+import com.diluxue.diplus.boot.module.business.ExtensionSqlFixture;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
@@ -83,6 +84,8 @@ class UserPermissionSqlTest {
     @BeforeAll
     static void initMappers() throws Exception {
         configuration = new MybatisConfiguration();
+        // UserDao 的删除检查包含共享外协反向引用，独立测试也需注册该片段。
+        ExtensionSqlFixture.registerCooperation(configuration);
         // 依次解析本次 T5 涉及的四份真实 DAO XML 映射文件
         String[] resources = {
                 "mapper/system/user/UserDao.xml",

@@ -5,6 +5,24 @@
     <!-- 范围主体统一用别名 p，只有显式全部才不附加条件。 -->
     <sql id="scope">
         <choose>
+            <when test="scope != null and scope.links != null and scope.links.resource == 'productItem'">
+                AND (1=0
+                <if test="scope.kind.name() == 'SELF' or scope.kind.name() == 'SELF_OR_DEPARTMENTS'">OR p.create_by=#{scope.userId}</if>
+                <if test="!scope.departmentIds.isEmpty()">OR p.department_id IN
+                    <foreach collection="scope.departmentIds" item="department" open="(" separator="," close=")">#{department}</foreach>
+                </if>
+                <if test="scope.links.fields.contains('technologistId')">OR p.technologist_id=#{scope.userId}</if>
+                <if test="scope.links.fields.contains('markerMakerId')">OR p.marker_maker_id=#{scope.userId}</if>
+                <if test="scope.links.fields.contains('patternMakerId')">OR p.pattern_maker_id=#{scope.userId}</if>
+                <if test="scope.links.fields.contains('draftsmanId')">OR p.draftsman_id=#{scope.userId}</if>
+                <if test="!scope.links.dynamic.isEmpty()">
+                    OR EXISTS (SELECT 1 FROM support_page_value pv WHERE pv.resource_code='productItem'
+                        AND pv.record_id=p.id AND pv.stored_value=CAST(#{scope.userId} AS CHAR) AND pv.field_code IN
+                        <foreach collection="scope.links.dynamic" item="code" open="(" separator="," close=")">#{code}</foreach>)
+                </if>)
+            </when>
+            <otherwise>
+        <choose>
             <when test="scope != null and scope.kind != null and scope.kind.name() == 'ALL'"/>
             <when test="scope != null and scope.kind != null and scope.kind.name() == 'SELF' and scope.userId != null">
                 AND p.create_by = #{scope.userId}
@@ -16,6 +34,8 @@
                 <if test="scope.kind.name() == 'SELF_OR_DEPARTMENTS'">OR p.create_by = #{scope.userId}</if>)
             </when>
             <otherwise>AND 1 = 0</otherwise>
+        </choose>
+            </otherwise>
         </choose>
     </sql>
 
@@ -47,6 +67,20 @@
         SELECT p.* FROM product_item p
         WHERE p.deleted = 0 AND p.owner_set_id IS NULL
         <foreach collection="filters" item="f">
+            <choose>
+                <when test="f.code == 'person_technologistId'">AND p.technologist_id IN
+                    <foreach collection="f.values" item="uid" open="(" close=")" separator=",">#{uid}</foreach>
+                </when>
+                <when test="f.code == 'person_markerMakerId'">AND p.marker_maker_id IN
+                    <foreach collection="f.values" item="uid" open="(" close=")" separator=",">#{uid}</foreach>
+                </when>
+                <when test="f.code == 'person_patternMakerId'">AND p.pattern_maker_id IN
+                    <foreach collection="f.values" item="uid" open="(" close=")" separator=",">#{uid}</foreach>
+                </when>
+                <when test="f.code == 'person_draftsmanId'">AND p.draftsman_id IN
+                    <foreach collection="f.values" item="uid" open="(" close=")" separator=",">#{uid}</foreach>
+                </when>
+                <otherwise>
             AND EXISTS (SELECT 1 FROM support_page_value ev
             WHERE ev.resource_code='productItem' AND ev.record_id=p.id AND ev.field_code=#{f.code}
             <choose>
@@ -65,6 +99,8 @@
                         </otherwise>
                     </choose>)
             </foreach>)
+                </otherwise>
+            </choose>
         </foreach>
         <include refid="scope"/>
         <if test="q.keyword != null and q.keyword != ''">
@@ -453,7 +489,7 @@
         <include refid="scope"/>
     </update>
     <!-- 删除校验只返回是否占用，覆盖所有未删除单据，不返回跨范围的单号。 -->
-    <select id="usedByOrder" resultType="boolean">
+    <select id="usedByOrder" resultType="boolean" flushCache="true" useCache="false">
         SELECT EXISTS(SELECT 1 FROM sample_document WHERE deleted=0 AND style_id=#{id} FOR SHARE)
             OR EXISTS(SELECT 1 FROM trade_order_line d JOIN trade_order h ON h.id = d.order_id
                   WHERE d.item_id = #{id} AND d.deleted = 0 AND h.deleted = 0 AND h.kind = 'PRODUCTION_ORDER' FOR SHARE)
@@ -464,5 +500,8 @@
             OR EXISTS(SELECT 1 FROM trade_order_ratio_plan d JOIN trade_order h ON h.id = d.order_id
                   WHERE d.item_id = #{id} AND d.deleted = 0 AND h.deleted = 0 AND h.kind = 'PRODUCTION_ORDER' FOR SHARE)
             OR EXISTS(SELECT 1 FROM supply_record WHERE deleted=0 AND style_id = #{id} FOR SHARE)
+            OR EXISTS(SELECT 1 FROM stock_line l JOIN stock_document h ON h.id = l.document_id
+                  WHERE l.style_id = #{id} AND l.deleted = 0 AND h.deleted = 0 FOR SHARE)
+            OR <include refid="com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocumentDao.referencesStyle"/>
     </select>
 </mapper>

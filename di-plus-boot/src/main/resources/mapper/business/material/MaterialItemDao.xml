@@ -119,7 +119,7 @@
         WHERE item_id = #{row.itemId} AND id = #{row.id} AND deleted = 1 AND version = #{row.version} + 1
     </update>
     <!-- 删除校验只返回是否占用，覆盖所有未删除单据，不返回跨范围的单号。 -->
-    <select id="usedByOrder" resultType="boolean">
+    <select id="usedByOrder" resultType="boolean" flushCache="true" useCache="false">
         SELECT EXISTS(SELECT 1 FROM sample_line WHERE deleted=0 AND material_id=#{id} FOR SHARE)
             OR EXISTS(SELECT 1 FROM trade_order_line d JOIN trade_order h ON h.id = d.order_id
                   WHERE d.item_id = #{id} AND d.deleted = 0 AND h.deleted = 0 AND h.kind != 'PRODUCTION_ORDER' FOR SHARE)
@@ -127,5 +127,8 @@
                   WHERE d.material_id = #{id} AND d.deleted = 0 AND h.deleted = 0 AND h.kind = 'PRODUCTION_ORDER' FOR SHARE)
             OR EXISTS(SELECT 1 FROM supply_record WHERE deleted=0 AND (material_id = #{id} OR original_id = #{id}
                   OR (kind='Bom' AND JSON_CONTAINS(revision, JSON_OBJECT('materialId',CAST(#{id} AS CHAR))))) FOR SHARE)
+            OR EXISTS(SELECT 1 FROM stock_line l JOIN stock_document h ON h.id = l.document_id
+                  WHERE l.material_id = #{id} AND l.deleted = 0 AND h.deleted = 0 FOR SHARE)
+            OR <include refid="com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocumentDao.referencesMaterial"/>
     </select>
 </mapper>

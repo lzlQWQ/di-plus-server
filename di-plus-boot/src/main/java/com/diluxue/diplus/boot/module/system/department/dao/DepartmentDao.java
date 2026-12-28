@@ -41,6 +41,9 @@ public interface DepartmentDao extends BaseMapper<DepartmentEntity> {
     /** 根锁内检查当前有效仓库是否仍引用该部门。 */
     boolean referencedByWarehouse(@Param("id") Long id);
 
+    /** 在部门行锁内保留未删除库存单据的数据范围归属。 */
+    boolean referencedByStock(@Param("id") Long id);
+
     /**
      * 统计指定部门下未删除的子部门数量。
      */

@@ -215,7 +215,7 @@ public class DepartmentServiceImpl extends ServiceImpl<DepartmentDao, Department
     }
 
     /**
-     * 删除部门。执行流程：锁根和部门 -> 有下级、员工或仓库引用时拒绝 -> 其余逻辑删除。
+     * 删除部门。执行流程：锁根和部门 -> 有下级、员工、仓库或库存单据等引用时拒绝 -> 其余逻辑删除。
      * @param id 待删除部门主键
      */
     @Override
@@ -242,6 +242,10 @@ public class DepartmentServiceImpl extends ServiceImpl<DepartmentDao, Department
         // 仓库停用后仍保留部门引用。
         if (super.baseMapper.referencedByWarehouse(id)) {
             throw new BusinessException(UserErrorCode.PARAM_ERROR, "已有仓库引用该部门，无法删除");
+        }
+        // 人员转岗后也不能移除库存单据的原建档部门。
+        if (super.baseMapper.referencedByStock(id)) {
+            throw new BusinessException(UserErrorCode.PARAM_ERROR, "已有库存单据引用该部门，无法删除");
         }
         // 全部检查通过后才允许逻辑删除。
         if (super.baseMapper.deleteById(id) != 1) {

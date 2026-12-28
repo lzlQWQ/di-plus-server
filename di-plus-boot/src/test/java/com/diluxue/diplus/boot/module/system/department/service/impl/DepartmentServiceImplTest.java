@@ -214,6 +214,9 @@ class DepartmentServiceImplTest {
         // 存在仓库引用时阻止删除，解除后才成功。
         when(departmentDao.referencedByWarehouse(1L)).thenReturn(true, false);
         assertThrows(BusinessException.class, () -> departmentService.delete(1L));
+        // 仓库解绑后，未删除库存单仍需保留建档归属。
+        when(departmentDao.referencedByStock(1L)).thenReturn(true, false);
+        assertThrows(BusinessException.class, () -> departmentService.delete(1L));
         // 最后一次调用是唯一一次实际写入。
         when(departmentDao.deleteById(1L)).thenReturn(1);
         departmentService.delete(1L);

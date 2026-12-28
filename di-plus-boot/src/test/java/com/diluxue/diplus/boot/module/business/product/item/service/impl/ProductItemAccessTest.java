@@ -421,6 +421,22 @@ class ProductItemAccessTest {
         assertEquals(true, access.definition("productItem", "customers") != null);
     }
 
+    /** 执行流程：管理员移除已被单据引用的内建子款 -> 在解除映射前拦截，保留所有历史关系。 */
+    @Test
+    void referencedBuiltInStyleCannotBeRetiredThroughItsParent() {
+        // 使用有删除权限的管理员，以验证业务引用约束本身。
+        RequestUtil.setRequestUser(requestUser(8L, true));
+        var child = new ProductItemEntity();
+        child.setId(12L);
+        child.setOwnerSetId(7L);
+        // 只有子款被引用，套装本身不被引用。
+        when(dao.usedByOrder(12L)).thenReturn(true);
+        var error = assertThrows(BusinessException.class,
+                () -> ReflectionTestUtils.invokeMethod(service, "detach", part, child));
+        assertEquals("已有单据引用内建款，无法移除", error.getMessage());
+        verify(dao, never()).listMappings(7L, scope);
+    }
+
     /** 构造测试用请求身份。 */
     private static RequestUser requestUser(long userId, boolean administrator) {
         return new RequestUser() {

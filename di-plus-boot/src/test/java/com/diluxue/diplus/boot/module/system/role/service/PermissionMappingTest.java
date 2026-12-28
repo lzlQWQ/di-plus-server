@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.system.role.service;
 
+import com.diluxue.diplus.boot.module.business.ExtensionSqlFixture;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.MybatisXMLMapperBuilder;
 import com.baomidou.mybatisplus.core.config.GlobalConfig;
@@ -93,6 +94,8 @@ class PermissionMappingTest {
         parseMapper("mapper/system/user/UserDirectPermissionDao.xml");
         parseMapper("mapper/system/role/RoleFieldPermissionDao.xml");
         parseMapper("mapper/system/role/RoleDao.xml");
+        // UserDao 的删除检查包含共享外协反向引用，独立测试也需注册该片段。
+        ExtensionSqlFixture.registerCooperation(configuration);
         parseMapper("mapper/system/user/UserDao.xml");
     }
 

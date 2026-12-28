@@ -437,6 +437,36 @@ class WarehouseArchiveTest {
         verifyNoInteractions(proxy);
     }
 
+    /** 执行流程：原仓及版本通过校验 -> 整批库存占用命中 -> 拒绝移仓和删除且不返回下游单号。 */
+    @Test
+    void rejectMovingAndDeletingBinsUsedByStock() {
+        // 对真实服务仅隔离数据库及批量写代理。
+        var proxy = mock(BasicLocationService.class);
+        var service = locationService(warehouses, locations, resolver, fields, proxy);
+        // 从同一原仓选取两个库位。
+        var input = new BasicLocationUpdateDTO();
+        input.setWarehouseId(2L);
+        input.setRows(List.of(new BasicLocationUpdateDTO.Row(3L, 1), new BasicLocationUpdateDTO.Row(4L, 1)));
+        var ids = List.of(3L, 4L);
+        // 仅库存引用命中，供货表没有引用。
+        when(locations.lockByIds(ids)).thenReturn(ids.stream().map(id -> {
+            var row = new BasicLocationEntity();
+            row.setId(id);
+            row.setWarehouseId(2L);
+            row.setVersion(1);
+            return row;
+        }).toList());
+        when(locations.usedByStock(2L, ids)).thenReturn(true);
+        assertEquals("库位仍被库存单据引用，不能删除",
+                assertThrows(BusinessException.class, () -> service.delete(input)).getMessage());
+        // 移仓必须检查原仓下的库位，不能误用目标仓。
+        input.setTargetWarehouseId(5L);
+        when(warehouses.lockByIds(List.of(5L))).thenReturn(List.of(node(5, 1L)));
+        assertEquals("库位仍被库存单据引用，不能移仓",
+                assertThrows(BusinessException.class, () -> service.move(input)).getMessage());
+        verifyNoInteractions(proxy);
+    }
+
     /** 同状态行不写不审计，陈旧版本即使状态相同也拒绝。 */
     @Test
     void skipUnchangedStatusAfterCheckingVersion() {
