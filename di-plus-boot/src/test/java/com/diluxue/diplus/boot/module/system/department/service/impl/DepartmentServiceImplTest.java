@@ -33,6 +33,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -199,6 +200,7 @@ class DepartmentServiceImplTest {
         assertThrows(BusinessException.class, () -> departmentService.update(1L, childParent));
     }
 
+    /** 执行流程：依次命中下级、员工、仓库与单据引用 -> 校验拒绝时不回显单号 -> 解除所有引用后只删除一次。 */
     @Test
     void deleteRejectsWhenChildrenOrUsersExist() {
         // 先取得部门行锁，再依次核对子部门、用户和仓库。
@@ -214,9 +216,15 @@ class DepartmentServiceImplTest {
         // 存在仓库引用时阻止删除，解除后才成功。
         when(departmentDao.referencedByWarehouse(1L)).thenReturn(true, false);
         assertThrows(BusinessException.class, () -> departmentService.delete(1L));
-        // 仓库解绑后，未删除库存单仍需保留建档归属。
-        when(departmentDao.referencedByStock(1L)).thenReturn(true, false);
-        assertThrows(BusinessException.class, () -> departmentService.delete(1L));
+        // 仓库解绑后，未删除单据仍需保留建档归属。
+        when(departmentDao.referencedByDocuments(1L)).thenReturn(true, false);
+        // 记录范围外的单据也会阻止删除，只能给出不含具体业务数据的固定提示。
+        var failure = assertThrows(BusinessException.class, () -> departmentService.delete(1L));
+        // 限制错误文本与附加响应，避免跨部门泄露单号。
+        assertEquals("已有单据引用该部门，无法删除", failure.getMessage());
+        assertNull(failure.getData());
+        // 此前任一检查失败均不得尝试删除。
+        verify(departmentDao, never()).deleteById(1L);
         // 最后一次调用是唯一一次实际写入。
         when(departmentDao.deleteById(1L)).thenReturn(1);
         departmentService.delete(1L);

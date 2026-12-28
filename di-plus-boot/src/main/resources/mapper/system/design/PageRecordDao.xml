@@ -39,6 +39,7 @@
             <when test="table == 'sample_document'">sample_document</when>
             <when test="table == 'cooperation_document'">cooperation_document</when>
             <when test="table == 'stock_document'">stock_document</when>
+            <when test="table == 'finance_document'">finance_document</when>
             <when test="table == 'supply_record'">supply_record</when>
             <when test="table == 'basic_warehouse'">basic_warehouse</when>
             <when test="table == 'basic_location'">basic_location</when>
@@ -53,12 +54,19 @@
         </choose>
     </sql>
     <sql id="pk"><choose><when test="route">t.item_id</when><otherwise>t.id</otherwise></choose></sql>
+    <!-- 规格页按 SKU 定位，范围和动态值仍使用款号主键。 -->
+    <sql id="selectionKey">
+        <choose>
+            <when test="module == 'productBarcode' or module == 'productPrice'">sku.id</when>
+            <otherwise><include refid="pk"/></otherwise>
+        </choose>
+    </sql>
     <sql id="code">
         <choose>
             <when test="!showCode">NULL</when>
             <when test="route">pi.code</when>
             <when test="table == 'trade_order'">t.order_no</when>
-            <when test="table == 'supply_record' or table == 'sample_document' or table == 'cooperation_document' or table == 'stock_document'">t.number</when>
+            <when test="table == 'supply_record' or table == 'sample_document' or table == 'cooperation_document' or table == 'stock_document' or table == 'finance_document'">t.number</when>
             <when test="source == 'materialControl'">CAST(t.min_qty AS CHAR)</when>
             <otherwise>t.code</otherwise>
         </choose>
@@ -81,6 +89,7 @@
             <when test="person == 'patternMakerId'">t.pattern_maker_id</when>
             <when test="person == 'draftsmanId'">t.draftsman_id</when>
             <when test="person == 'employeeId'">t.employee_id</when>
+            <when test="person == 'inspectorId'">t.inspector_id</when>
             <otherwise>NULL</otherwise>
         </choose>
     </sql>
@@ -103,12 +112,18 @@
     <sql id="editable">
         <choose>
             <when test="!writable">FALSE</when>
-            <when test="table == 'cooperation_document' or table == 'stock_document' or table == 'basic_warehouse_rule'">
+            <when test="table == 'cooperation_document' or table == 'stock_document' or table == 'basic_warehouse_rule'
+                    or module == 'supplyFabricQuality' or module == 'supplyAccessoryQuality'">
                 <choose>
                     <when test="table == 'basic_warehouse_rule'">TRUE</when>
                     <otherwise>t.status='DRAFT'</otherwise>
                 </choose>
                 <if test="module == 'cooperationProcess' and !canTransfer"> AND t.production_id IS NULL</if>
+                <!-- 手工销售单仍允许独立维护，任一销售行引用配货单则要求转单权限。 -->
+                <if test="module == 'stockSale' and !canTransfer">
+                    AND NOT EXISTS (SELECT 1 FROM stock_line sl WHERE sl.document_id=t.id
+                        AND sl.deleted=0 AND sl.source_line_id IS NOT NULL)
+                </if>
                 <if test="warehouseEdit != null and warehouseEdit.kind.name() != 'ALL'">
                     <choose>
                         <when test="warehouseEdit.kind.name() == 'WAREHOUSES'">
@@ -123,7 +138,7 @@
                     </choose>
                 </if>
             </when>
-            <when test="table == 'sample_document' or table == 'supply_record' or table == 'trade_order'">t.status='DRAFT'</when>
+            <when test="table == 'sample_document' or table == 'supply_record' or table == 'trade_order' or table == 'finance_document'">t.status='DRAFT'</when>
             <when test="source == 'productColor'">t.approved_flag=0</when>
             <when test="source == 'partnerSupplier'">EXISTS (SELECT 1 FROM partner_supplier ps WHERE ps.id=t.id AND ps.deleted=0 AND ps.check_state=0)</when>
             <when test="source == 'customer'">t.check_state=0</when>
@@ -135,13 +150,22 @@
     </sql>
     <sql id="from">
         FROM <include refid="table"/> t
+        <if test="module == 'productBarcode' or module == 'productPrice'">
+            JOIN product_sku sku ON sku.item_id=t.id AND sku.deleted=0
+            JOIN product_item_color c ON c.id=sku.item_color_id AND c.item_id=t.id AND c.deleted=0
+            JOIN product_item_size z ON z.id=sku.item_size_id AND z.item_id=t.id AND z.deleted=0
+        </if>
         <if test="route"> JOIN product_item pi ON pi.id=t.item_id </if>
         <if test="style"> JOIN product_item pi ON pi.id=t.style_id AND pi.deleted=0 </if>
         WHERE 1=1
         <if test="!route">AND t.deleted=0</if>
+        <if test="module == 'productBarcode' or module == 'productPrice'">AND t.owner_set_id IS NULL</if>
+        <if test="module == 'productPrice'">
+            AND (sku.tag_price IS NOT NULL OR sku.out_price IS NOT NULL OR sku.cost_price IS NOT NULL OR sku.price_approved_flag=1)
+        </if>
         <if test="source == 'basicCountry'">AND t.id != 1</if>
         <if test="kind != ''">AND t.kind=#{kind}</if>
-        <if test="id != null">AND <include refid="pk"/>=#{id}</if>
+        <if test="id != null">AND <include refid="selectionKey"/>=#{id}</if>
         <if test="module == 'materialPlan'">AND t.status IN ('APPROVED','FINANCED')</if>
         <if test="module == 'supplyInventory'">AND t.status='POSTED'</if>
         <if test="source == 'materialItem'">AND t.accessory_flag=0</if>
@@ -170,23 +194,10 @@
                     </if>
                 </if>)
         </if>
-        <foreach collection="warehouses" item="w">
-            <if test="w.kind.name() != 'ALL'">
-                AND (1=0
-                <if test="table == 'supply_record'"> OR t.warehouse_id IS NULL</if>
-                <if test="w.kind.name() == 'WAREHOUSES'">
-                    OR <choose><when test="source == 'basicWarehouse'">t.id</when><otherwise>t.warehouse_id</otherwise></choose> IN
-                    <foreach collection="w.warehouseIds" item="wid" open="(" close=")" separator=",">#{wid}</foreach>
-                    <if test="module == 'stockTransfer'">
-                        AND t.target_warehouse_id IN
-                        <foreach collection="w.warehouseIds" item="wid" open="(" close=")" separator=",">#{wid}</foreach>
-                    </if>
-                </if>)
-            </if>
-        </foreach>
+        <include refid="warehouseRange"/>
         <if test="ids != null">
             <choose>
-                <when test="ids.size > 0">AND <include refid="pk"/> IN
+                <when test="ids.size > 0">AND <include refid="selectionKey"/> IN
                     <foreach collection="ids" item="rid" open="(" close=")" separator=",">#{rid}</foreach>
                 </when>
                 <otherwise>AND 1=0</otherwise>
@@ -194,7 +205,7 @@
         </if>
         <if test="keyword != null and keyword != ''">
             AND (INSTR(<include refid="code"/>,#{keyword})>0 OR INSTR(<include refid="label"/>,#{keyword})>0
-                OR CAST(<include refid="pk"/> AS CHAR)=#{keyword})
+                OR CAST(<include refid="selectionKey"/> AS CHAR)=#{keyword})
         </if>
         <foreach collection="filters" item="f">
             <choose>
@@ -232,15 +243,57 @@
     </sql>
     <select id="count" resultType="long">SELECT COUNT(*) <include refid="from"/></select>
     <select id="rows" resultType="com.diluxue.diplus.boot.module.system.design.PageRecords$Entry">
-        SELECT <include refid="pk"/> id,t.version,<include refid="code"/> code,<include refid="label"/> label,
+        SELECT <include refid="selectionKey"/> id,t.version,<include refid="code"/> code,<include refid="label"/> label,
+               <if test="module == 'productBarcode' or module == 'productPrice'">t.id item_id,</if>
                (<include refid="editable"/><if test="scope != null and scope.links != null"> AND (<include refid="baseRange"/>)</if>) editable
-        <include refid="from"/> ORDER BY <if test="table == 'cooperation_document' or table == 'stock_document'">t.create_time DESC,</if>
-        <include refid="pk"/> DESC LIMIT #{limit} OFFSET #{offset}
+        <include refid="from"/> ORDER BY
+        <if test="table == 'cooperation_document' or table == 'stock_document' or table == 'finance_document'
+                or module == 'supplyFabricQuality' or module == 'supplyAccessoryQuality'">t.create_time DESC,</if>
+        <if test="module == 'productBarcode' or module == 'productPrice'">sku.create_time DESC,</if>
+        <include refid="selectionKey"/> DESC LIMIT #{limit} OFFSET #{offset}
         <if test="lock">FOR UPDATE</if>
     </select>
+    <!-- 工作区查询、锁定和单据版本推进复用相同仓库条件。 -->
+    <sql id="warehouseRange">
+        <foreach collection="warehouses" item="w">
+            <if test="w.kind.name() != 'ALL'">
+                AND (1=0
+                <if test="table == 'supply_record'"> OR t.warehouse_id IS NULL</if>
+                <if test="w.kind.name() == 'WAREHOUSES'">
+                    OR <choose><when test="source == 'basicWarehouse'">t.id</when><otherwise>t.warehouse_id</otherwise></choose> IN
+                    <foreach collection="w.warehouseIds" item="wid" open="(" close=")" separator=",">#{wid}</foreach>
+                    <if test="module == 'stockTransfer'">
+                        AND t.target_warehouse_id IN
+                        <foreach collection="w.warehouseIds" item="wid" open="(" close=")" separator=",">#{wid}</foreach>
+                    </if>
+                </if>)
+            </if>
+        </foreach>
+    </sql>
     <update id="touch">
+        <bind name="table" value="q.table"/>
+        <bind name="route" value="q.route"/>
+        <bind name="module" value="q.module"/>
         UPDATE <include refid="table"/> t SET version=version+1,update_by=#{user},update_time=NOW()
-        WHERE <include refid="pk"/>=#{id} AND version=#{version}
+        WHERE <include refid="pk"/>=#{q.id} AND version=#{version}
+        <if test="!route">AND t.deleted=0</if>
+        <!-- 已锁定的单据仍按实际类别、写入范围、仓库和草稿状态更新，不使用本人关联的额外查看范围。 -->
+        <if test="table == 'finance_document' or table == 'stock_document'
+                or module == 'supplyFabricQuality' or module == 'supplyAccessoryQuality'">
+            <bind name="scope" value="q.scope"/>
+            <bind name="style" value="q.style"/>
+            <bind name="source" value="q.source"/>
+            <bind name="warehouses" value="q.warehouses"/>
+            <bind name="canTransfer" value="q.canTransfer"/>
+            <bind name="writable" value="q.writable"/>
+            <bind name="warehouseEdit" value="q.warehouseEdit"/>
+            AND t.kind=#{q.kind} AND (<include refid="editable"/>)
+            <choose>
+                <when test="scope != null">AND (<include refid="baseRange"/>)</when>
+                <otherwise>AND 1=0</otherwise>
+            </choose>
+            <include refid="warehouseRange"/>
+        </if>
     </update>
     <!-- resource 和 pk 只从 mapper 的 include 常量读取。 -->
     <sql id="businessFilters">

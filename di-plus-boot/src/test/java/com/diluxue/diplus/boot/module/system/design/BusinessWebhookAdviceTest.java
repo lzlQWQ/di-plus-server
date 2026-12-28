@@ -4,13 +4,68 @@ import com.diluxue.diplus.boot.config.MvcConfig;
 import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKind;
 import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
 import com.diluxue.diplus.boot.module.business.sample.service.SampleKind;
+import com.diluxue.diplus.boot.module.business.finance.service.FinanceKind;
+import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
 import java.util.List;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class BusinessWebhookAdviceTest {
     record Command(boolean disabledFlag,List<Target> targets) {}
     record Target(long id) {}
+
+    /** 遍历六种财务单据 -> 比对页面、字段及明细组授权 -> 验证只有真实流程动作允许触发通知。 */
+    @Test void financeUsesItsOwnHeaderLineAndTransitionPermissions() throws Exception {
+        // 启动时注册的目录包含各单据独立的新增和修改权。
+        var fields=MvcConfig.fieldAccess();
+        // 通过财务枚举核对所有业务入口，避免漏登记造成跨单据读写。
+        for (var kind : FinanceKind.values()) {
+            // 当前单据对应的页面设计入口。
+            var module=PageModule.valueOf(kind.resource);
+            // 模块、操作、范围与独立调用权互相对应。
+            assertSame(kind,module.finance());
+            assertEquals(kind.permission,module.prefix);
+            assertEquals(kind.scope,module.scope());
+            assertEquals("design:"+kind.resource+":webhook",module.webhookPermission());
+            assertEquals("单据明细",DetailColumn.sections(kind.resource).get("lines"));
+            // 计算列不可编辑，明细金额的新增填写与修改分别登记。
+            assertFalse(fields.definition(kind.resource,"totalAmount").editable());
+            assertTrue(fields.definition(kind.resource+"Create","amount").editable());
+            assertTrue(fields.definition(kind.resource,"amount").editable());
+            // 单头强制项由业务约束决定。
+            for (String key:kind.headers) {
+                // 仅非强制项可以增设公司规则。
+                assertEquals(kind.required.contains(key),PageDesignService.protectedFields(kind.resource).contains(key));
+                assertEquals(!kind.required.contains(key),PageDesignService.configurable(kind.resource).contains(key));
+            }
+            // 删除、归还均不属于财务已保存状态。
+            for (String action:List.of("approve","unapprove","post","reverse","void","delete","return")) {
+                // 仅登记过的同类流程动作允许通知。
+                assertEquals(kind.transitions().contains(action) ? action : null,
+                        BusinessWebhookAdvice.action("executeTransition",null,new Object[]{kind,action,null}));
+            }
+        }
+    }
+
+    /** 核对检验单归属 -> 保留检验必填与本人关联 -> 全检不强制要求填写抽检量。 */
+    @Test void inspectionsDoNotShareTheirSourceOrApprovalFields() throws Exception {
+        // 两类检验单都不得混用旧来料质检权限。
+        for (var kind : List.of(SupplyKind.FabricQuality, SupplyKind.AccessoryQuality)) {
+            // 目录和操作权限均来自实际入口。
+            var module=PageModule.valueOf(kind.resource);
+            // 主键仅用于定位，派生字段不能启用公司必填规则。
+            assertSame(kind,module.supply());
+            assertEquals(kind.scope,module.scope());
+            assertEquals(kind.permission,module.prefix);
+            assertTrue(PageDesignService.staffFields(kind.resource).containsKey("inspectorId"));
+            assertTrue(PageDesignService.protectedFields(kind.resource).containsAll(kind.required));
+            assertEquals(Set.of("defect","inspectionItems","remark"),PageDesignService.configurable(kind.resource));
+            // 检验单允许审核后冲销，不存在过账通知。
+            assertEquals("reverse",BusinessWebhookAdvice.action("executeTransition",null,new Object[]{kind,"reverse",null}));
+            assertNull(BusinessWebhookAdvice.action("executeTransition",null,new Object[]{kind,"post",null}));
+        }
+    }
 
     @Test void registersEverySampleForLoginAndSeparatesAmountFromEdits() {
         var fields = MvcConfig.fieldAccess();

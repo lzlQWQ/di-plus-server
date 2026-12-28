@@ -88,7 +88,9 @@
             OR EXISTS(SELECT 1 FROM basic_warehouse_rule WHERE department_id = #{id} AND deleted = 0 FOR SHARE)
     </select>
 
-    <select id="referencedByStock" resultType="boolean" useCache="false" flushCache="true">
+    <select id="referencedByDocuments" resultType="boolean" useCache="false" flushCache="true">
         SELECT EXISTS(SELECT 1 FROM stock_document WHERE department_id = #{id} AND deleted = 0 FOR SHARE)
+            OR <include refid="com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao.referencesDepartment"/>
+            OR <include refid="com.diluxue.diplus.boot.module.business.finance.dao.FinanceDocumentDao.referencesDepartment"/>
     </select>
 </mapper>

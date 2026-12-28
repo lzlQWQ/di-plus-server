@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot.module.system.design;
 
 import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKind;
+import com.diluxue.diplus.boot.module.business.finance.service.FinanceKind;
 import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
@@ -15,6 +16,10 @@ public enum PageModule {
     productSizeGroup("尺码组档案", "product:sizeGroup:", "productSizeGroup", "product_size_group", "", "code", "name", DataScopeTypeEnum.PRODUCT_SIZE_GROUP),
     productSize("尺码档案", "product:sizeGroup:", "productSize", "product_size", "", "code", "name", DataScopeTypeEnum.PRODUCT_SIZE),
     productItem("款号档案", "product:item:", "productItem", "product_item", "", "code", "name", DataScopeTypeEnum.PRODUCT_ITEM),
+    /** 规格条码按 SKU 主键选择，仅读取所属款号的主档动态字段。 */
+    productBarcode("条码管理", "product:barcode:", "productItem", "product_item", "", "code", "name", DataScopeTypeEnum.PRODUCT_ITEM),
+    /** 价格维护共用款号资源，限定已经录有价格的规格。 */
+    productPrice("价格管理", "product:price:", "productItem", "product_item", "", "code", "name", DataScopeTypeEnum.PRODUCT_ITEM),
     materialCategory("物料分类", "material:category:", "materialCategory", "material_category", "", "code", "name", null),
     materialConversion("单位换算", "material:conversion:", "materialConversion", "material_conversion", "", "", "name", null),
     materialItem("面料档案", "material:item:", "materialItem", "material_item", "", "code", "name", DataScopeTypeEnum.MATERIAL_ITEM),
@@ -50,6 +55,10 @@ public enum PageModule {
     supplySubject("凭证科目", "supply:subject:", "supplySubject", "supply_record", "Subject", "number", "name", null),
     supplyReceipt("采购收货", "supply:receipt:", "supplyReceipt", "supply_record", "Receipt", "number", "", null),
     supplyQuality("来料质检", "supply:quality:", "supplyQuality", "supply_record", "Quality", "number", "", null),
+    /** 面料检验的范围和来源来自面料检验单，不继承通用来料质检。 */
+    supplyFabricQuality(SupplyKind.FabricQuality),
+    /** 辅料检验独立使用辅料采购来源及对应检验权限。 */
+    supplyAccessoryQuality(SupplyKind.AccessoryQuality),
     supplyInbound("采购入库", "supply:inbound:", "supplyInbound", "supply_record", "Inbound", "number", "", null),
     supplyReject("不良退货", "supply:reject:", "supplyReject", "supply_record", "Reject", "number", "", null),
     supplyReturn("采购退货", "supply:return:", "supplyReturn", "supply_record", "Return", "number", "", null),
@@ -109,10 +118,53 @@ public enum PageModule {
     stockRoll(StockKind.roll),
     stockSafety(StockKind.safety),
     stockSelfin(StockKind.selfin),
+    /** 按加工厂及原入库批次复核次品退回。 */
+    stockFactoryreject(StockKind.factoryreject),
+    /** 配货预占与销售出库分别授权。 */
+    stockAllocate(StockKind.allocate),
+    /** 客户退货以实际销售行为来源。 */
+    stockSalereturn(StockKind.salereturn),
+    /** 应付期初余额。 */
+    financePayableopening(FinanceKind.payableopening),
+    /** 应付调账。 */
+    financePayableadjust(FinanceKind.payableadjust),
+    /** 应付异常费用。 */
+    financePayableexpense(FinanceKind.payableexpense),
+    /** 应收期初余额。 */
+    financeReceivableopening(FinanceKind.receivableopening),
+    /** 预收款。 */
+    financeAdvance(FinanceKind.advance),
+    /** 应收调账。 */
+    financeReceivableadjust(FinanceKind.receivableadjust),
     materialControl("物料超数控制", "material:control:", "materialControl", "material_overage_control", "", "minQty", "maxQty", null);
 
     public final String title, prefix, source, table, kind, codeField, nameField;
     private final DataScopeTypeEnum scope;
+
+    /** 读取检验目录 -> 使用共表固定类别和独立的操作权限。 */
+    PageModule(SupplyKind document) {
+        // 主键和单号来自供应链主表，禁止通过同表的其他单据借读。
+        this(document.title, document.permission, document.resource, "supply_record", document.name(),
+                "number", "", document.scope);
+    }
+
+    /** 读取财务目录 -> 绑定独立单据权限、数据范围和共表类别。 */
+    PageModule(FinanceKind document) {
+        // 按业务目录登记，保持通用工作簿与财务原单一致。
+        this(document.title, document.permission, document.resource, "finance_document", document.name(),
+                "number", "", document.scope);
+    }
+
+    /** 判断表归属 -> 财务单据返回固定类别，其他模块返回空。 */
+    public FinanceKind finance() {
+        // 只允许使用枚举初始化时指定的类别。
+        return "finance_document".equals(table) ? FinanceKind.valueOf(kind) : null;
+    }
+
+    /** 按入口识别 SKU 投影 -> 仅这两个页面采用规格定位、款号取值。 */
+    public boolean sku() {
+        return this == productBarcode || this == productPrice;
+    }
 
     /** 外协单据共用表，资源、权限和记录范围取自同一单据目录。 */
     PageModule(CooperationKind document) {

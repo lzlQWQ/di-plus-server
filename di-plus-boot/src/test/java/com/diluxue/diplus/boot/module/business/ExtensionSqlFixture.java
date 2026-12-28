@@ -14,14 +14,22 @@ public final class ExtensionSqlFixture {
     public static void register(Configuration config) {
         // 同一测试配置可能先后解析多份档案映射。
         registerCooperation(config);
+        // 仓库删除保护依赖月结，月结取数又依赖成品批次来源。
+        register(config, "mapper/business/stock/StockLotDao.xml");
+        register(config, "mapper/business/stock/StockMonthDao.xml");
         // 业务筛选按正式映射加载。
         register(config, "mapper/system/design/PageRecordDao.xml");
     }
 
-    /** 执行流程：定位正式外协单据映射 -> 首次注册引用片段，沿用已有映射。 */
+    /**
+     * 执行流程：注册外协引用 -> 补齐员工和部门检查依赖的供货、财务引用，已加载的映射沿用。
+     * @param config 当前用例的独立映射配置
+     */
     public static void registerCooperation(Configuration config) {
-        // 员工、款号等映射只需要反向引用片段。
+        // 系统管理测试无需加载页面设计映射。
         register(config, "mapper/business/cooperation/CooperationDocumentDao.xml");
+        register(config, "mapper/business/supply/SupplyDao.xml");
+        register(config, "mapper/business/finance/FinanceDocumentDao.xml");
     }
 
     /** 执行流程：跳过已加载的资源 -> 读取真实映射 -> 解析失败时终止测试。 */

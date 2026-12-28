@@ -7,6 +7,7 @@ import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
 import com.diluxue.diplus.base.module.support.dict.manager.DictManager;
 import com.diluxue.diplus.base.module.support.dict.service.DictService;
+import com.diluxue.diplus.boot.module.business.finance.service.FinanceKind;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PostConstruct;
@@ -20,6 +21,7 @@ import org.springframework.web.context.request.RequestContextHolder;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.*;
+import java.util.function.Function;
 
 import static com.diluxue.diplus.boot.module.system.design.PageDesignDao.Choice;
 
@@ -221,6 +223,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
 
     /**
      * 按服务端模块白名单返回可配置字段，禁止由前端传入任意属性或取消原系统必填条件。
+     * 读取单据目录 -> 对共表单据剔除固定项和条件项，其他档案取各自清单 -> 返回本页可设置的字段。
      * @param resource 已登记的业务模块
      * @return 可选主表属性，未接入主字段配置的模块返回空集合
      */
@@ -228,6 +231,22 @@ public class PageDesignService implements DictService.ReferenceGuard {
         // 取本模块可编辑的单头或档案资料，排除系统必填和受内部状态控制的值。
         var keys = new LinkedHashSet<String>();
         var module = PageModule.valueOf(resource);
+        // 财务明细列由明细组控制，额外要求只作用于可填写的单头。
+        var finance = module.finance();
+        if (finance != null) {
+            // 保留应收预收款参考号和各单备注，固定字段由原单校验。
+            keys.addAll(finance.headers);
+            keys.removeAll(finance.required);
+            return keys;
+        }
+        // 抽检量只在抽检时存在，不允许公司规则使全检也必须填写。
+        if (module.supply() != null && module.supply().inspection()) {
+            // 排除系统必填和条件性数量，检验项目、不良说明、备注可追加规则。
+            keys.addAll(module.supply().inputs);
+            keys.removeAll(module.supply().required);
+            keys.remove("sampleQuantity");
+            return keys;
+        }
         var stock = module.stock();
         var document = module.cooperation();
         if (stock != null || document != null) {
@@ -270,9 +289,27 @@ public class PageDesignService implements DictService.ReferenceGuard {
         return keys;
     }
 
-    /** 固定必填项及档案编码由业务页面管理，发布时不得隐藏或转为仅前端提示。 */
+    /** 取原单固定项 -> 共表单据移除明细列并保护单号及明细组，独立档案使用本页清单 -> 返回不可隐藏的字段。 */
     static Set<String> protectedFields(String resource) {
         var module = PageModule.valueOf(resource);
+        // 财务单据的明细列不属于单头，保护整组入口。
+        var finance = module.finance();
+        if (finance != null) {
+            // 业务强制项始终由原单写入校验。
+            var fixed = new LinkedHashSet<>(finance.required);
+            // 过滤掉只在明细出现的科目、金额及原因。
+            fixed.retainAll(finance.headers);
+            fixed.addAll(List.of("number", "lines"));
+            return fixed;
+        }
+        // 两种检验单没有独立明细表，单号与固定检验项均保留。
+        if (module.supply() != null && module.supply().inspection()) {
+            // 使用原检验单必填集合副本，避免修改共享目录。
+            var fixed = new LinkedHashSet<>(module.supply().required);
+            // 自动生成的检验单号不能隐藏。
+            fixed.add("number");
+            return fixed;
+        }
         var stock = module.stock();
         var document = module.cooperation();
         if (stock != null || document != null) {
@@ -359,13 +396,14 @@ public class PageDesignService implements DictService.ReferenceGuard {
         return result;
     }
 
-    // 固定人员字段只登记真实员工主键，避免把名称、审核记录或字典值解释为人员。
+    /** 根据资源匹配实际员工主键 -> 仅登记可参与筛选与本人关联的字段，没有员工的页面返回空目录。 */
     static Map<String,String> staffFields(String resource) {
         return switch(resource) {
             case "productionOrder" -> Map.of("ownerId","经办人","merchandiserId","生产跟单","salesmanId","业务员");
             case "fabricPurchase","accessoryPurchase","fabricRequisition","accessoryRequisition" -> Map.of("ownerId","经办人");
             case "productItem" -> Map.of("technologistId","工艺师","markerMakerId","排版师","patternMakerId","打版师","draftsmanId","绘图师");
             case "cooperationBuy","cooperationProcess","cooperationMaterial" -> Map.of("employeeId","跟单员");
+            case "supplyFabricQuality","supplyAccessoryQuality" -> Map.of("inspectorId","检验员");
             case "sampleReview","sampleLoan","sampleWage" -> Map.of("employeeId","员工");
             case "sampleSchedule","sampleProgress","sampleCapacity" -> Map.of("lineEmployee","明细员工");
             default -> Map.of();
@@ -522,7 +560,14 @@ public class PageDesignService implements DictService.ReferenceGuard {
                     var module=PageModule.valueOf(resource);
                     var stock=module.stock();
                     var cooperation=module.cooperation();
-                    check(stock==null && cooperation==null ? value.matches("[A-Za-z0-9_]{1,32}")
+                    // 财务有独立的已冲销终态，检验单不允许套用库存的过账状态。
+                    if (module.finance()!=null) {
+                        // 以业务状态枚举为准，阻止保存当前页面无法识别的默认值。
+                        check(Arrays.stream(FinanceKind.Status.values()).anyMatch(status -> status.name().equals(value)), "状态无效");
+                    } else if (module.supply()!=null && module.supply().inspection()) {
+                        // 检验单审核后可直接冲销，不使用库存过账状态。
+                        check(Set.of("DRAFT","APPROVED","VOID","REVERSED").contains(value),"状态无效");
+                    } else check(stock==null && cooperation==null ? value.matches("[A-Za-z0-9_]{1,32}")
                             : Set.of("DRAFT","APPROVED","VOID").contains(value)
                             || (stock!=null ? stock.posting : cooperation.posting) && "POSTED".equals(value),"状态无效");
                 }
@@ -625,14 +670,20 @@ public class PageDesignService implements DictService.ReferenceGuard {
         notifications.enqueue(resource,action,List.of(id));
     }
 
+    /** 复核查询和字段权限 -> 依据单据实际参数名收集默认筛选项 -> 无权或未接入的模块返回空集合。 */
     private Set<String> baseFilters(String resource) {
         var allowed=new HashSet<String>();
         var module=PageModule.valueOf(resource);
-        if (module.cooperation()!=null || module.stock()!=null) {
+        if (module.cooperation()!=null || module.stock()!=null || module.finance()!=null
+                || module.supply()!=null && module.supply().inspection()) {
             if (!allowed(resource,"query")) return allowed;
             if (access.canView(resource,"status")) allowed.add("status");
             if (access.canView(resource,"number")) allowed.add("keyword");
-            if (access.canView(resource,"date")) allowed.addAll(List.of("beginDate","endDate"));
+            // 检验列表无日期区间，财务区间起点与库存的请求参数不同。
+            if (module.supply()==null && access.canView(resource,"date")) {
+                // 使用各自分页接口的参数，不能将一个页面的筛选条件套给另一个页面。
+                allowed.addAll(List.of(module.finance()!=null ? "startDate" : "beginDate","endDate"));
+            }
             return allowed;
         }
         if(!"trade_order".equals(module.table) || !allowed(resource,"query")) return allowed;
@@ -747,14 +798,30 @@ public class PageDesignService implements DictService.ReferenceGuard {
         void setExtensions(Map<String,List<String>> values);
     }
 
-    /** 主档服务只传本页可见主键，无权字段不查询、不回传。 */
+    /** 使用本页可见的主记录主键 -> 批量读取该主记录的动态值。 */
     public void fill(String resource, List<? extends Row> rows) {
+        // 普通业务单据的展示主键就是动态字段归属键。
+        fill(resource, rows, Row::getId);
+    }
+
+    /**
+     * 读取可见主表字段 -> 按可信来源主键去重批量读取 -> 裁剪人员再按行回填，空页或无权时直接返回。
+     * @param resource 持有动态值的业务资源
+     * @param rows 已由业务查询核验权限的记录
+     * @param owner 取动态值归属主键，SKU 映射使用所属款号
+     */
+    <T extends Row> void fill(String resource, List<T> rows, Function<T, Long> owner) {
+        // 未命中记录时不加载布局和值。
         if (rows.isEmpty()) return;
+        // 排除明细、停用和当前身份不可见的列。
         List<String> codes = pages().get(resource).fields().stream().filter(f -> !f.detail() && visible(resource,f)).map(Field::code).toList();
         if (codes.isEmpty()) return;
-        var data = read(resource,rows.stream().map(Row::getId).toList(),codes);
+        // 同款不同规格只查一份值，避免重复参数和重复读取。
+        var data = read(resource, rows.stream().map(owner).distinct().toList(), codes);
+        // 在回填前剔除不可见的人员值。
         protectPeople(resource,data,codes);
-        rows.forEach(r -> r.setExtensions(data.getOrDefault(r.getId(),Map.of())));
+        // 保持业务行自身的主键不变，按来源取值。
+        rows.forEach(r -> r.setExtensions(data.getOrDefault(owner.apply(r),Map.of())));
     }
 
     private Map<Long,Map<String,List<String>>> read(String resource, List<Long> records, Collection<String> codes) {

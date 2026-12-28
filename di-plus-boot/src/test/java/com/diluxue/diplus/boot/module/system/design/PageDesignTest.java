@@ -1,5 +1,8 @@
 package com.diluxue.diplus.boot.module.system.design;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.MybatisXMLMapperBuilder;
+import org.apache.ibatis.io.Resources;
 import com.diluxue.diplus.base.common.domain.UserPermission;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.domain.RequestUser;
@@ -488,6 +491,79 @@ class PageDesignTest {
                 false,false,false,false,true,self,List.of(warehouses),null,null,List.of(),0,20,null,false,false,warehouses);
         sql=rows.getBoundSql(count).getSql();
         assertFalse(sql.contains("target_warehouse_id") || sql.contains("t.number"),sql);
+    }
+
+    /** 生成真实映射 SQL -> 检查财务写入范围、检验员列和配货转单约束 -> 规格按款号关联并按 SKU 定位。 */
+    @Test void businessPageSqlKeepsOwnersAndTransitionsSeparate() throws Exception {
+        // 只编译映射，不连接数据库。
+        var configuration=new MybatisConfiguration();
+        // 与主入口相同的工作区 mapper。
+        String path="mapper/system/design/PageRecordDao.xml";
+        // 解析包含复用片段的完整 XML。
+        try (var in=Resources.getResourceAsStream(path)) {
+            // 主表条件、写入范围及仓库条件需支持同一份参数。
+            new MybatisXMLMapperBuilder(in,configuration,path,configuration.getSqlFragments()).parse();
+        }
+        // 读取和写入分开验证，不能让本人关联的附加查询权变成写权。
+        var rows=configuration.getMappedStatement(PageRecordDao.class.getName()+".rows");
+        // 写入的实际绑定参数以 q 接收原锁定查询。
+        var touch=configuration.getMappedStatement(PageRecordDao.class.getName()+".touch");
+        // 为单据指定仅本人权限，方便发现漏掉创建人条件的 SQL。
+        var self=new ResolvedDataScope(ResolvedDataScope.Kind.SELF,17L,List.of());
+        // 仓库查与改须同时生效。
+        var warehouse=new ResolvedDataScope(ResolvedDataScope.Kind.WAREHOUSES,17L,List.of(),null,List.of(5L));
+        // 验证新类型单据在共表中按类型、状态与归属隔离。
+        for (var module : List.of(PageModule.financeAdvance, PageModule.stockSale, PageModule.supplyFabricQuality)) {
+            // 模拟无转单权限、已锁定的动态字段更新。
+            var lock=new PageRecords.Query(module.name(),module.source,module.table,module.kind,false,false,true,false,true,
+                    self,module.finance()!=null ? List.of() : List.of(warehouse,warehouse),null,null,List.of(),0,1,6L,true,false,null);
+            // 只允许草稿命中，来源转单与本人范围均应在更新 SQL 中继续生效。
+            var sql=touch.getBoundSql(Map.of("q",lock,"version",1,"user",17L)).getSql().replaceAll("\\s+","");
+            // 业务类别、逻辑删除和版本条件均须存在。
+            assertTrue(sql.contains("UPDATE"+module.table+"tSET") && sql.contains("t.kind=?")
+                    && sql.contains("t.create_by=?") && sql.contains("t.status='DRAFT'")
+                    && sql.contains("t.deleted=0") && sql.contains("version=?"),sql);
+            assertEquals(module==PageModule.stockSale,sql.contains("sl.source_line_idISNOTNULL"),sql);
+            assertEquals(module.finance()==null ? 2 : 0,sql.split("t.warehouse_idIN",-1).length-1,sql);
+        }
+        // 检验员使用真实主表人员列，不进入自定义字段值表。
+        var inspection=new PageRecords.Query("supplyAccessoryQuality","supplyAccessoryQuality","supply_record","AccessoryQuality",
+                false,false,true,false,true,self,List.of(warehouse),List.of(1L),null,
+                List.of(new Filter("person_inspectorId",List.of("9"),false)),0,20,null,false,true,warehouse);
+        // 两类检验单的人员筛选都由同一白名单片段处理。
+        assertTrue(rows.getBoundSql(inspection).getSql().contains("t.inspector_id"));
+        // 价格只读投影按规格筛选、按款号取值，不能把空价候选行误作价格记录。
+        var price=new PageRecords.Query("productPrice","productItem","product_item","",false,false,true,true,false,
+                self,List.of(),List.of(7L),null,List.of(new Filter(KEY,List.of("a"),true)),0,20,null,false,false,null);
+        // 来源主键、行主键及权限约束应互相独立。
+        var sql=rows.getBoundSql(price).getSql().replaceAll("\\s+","");
+        assertTrue(sql.contains("sku.idIN") && sql.contains("ev.record_id=t.id") && sql.contains("t.owner_set_idISNULL")
+                && sql.contains("sku.price_approved_flag=1") && sql.contains("t.create_by=?"),sql);
+    }
+
+    /** 同款双规格 -> 一次读取授权字段 -> 不替换两行的 SKU 主键。 */
+    @Test void skuProjectionReadsOnlyDistinctVisibleParentKeys() {
+        // 两个规格引用同一款号，产品字段只授权一列。
+        var first=new PageRecords.Entry();
+        // 保留展示用 SKU 主键与取值用来源主键。
+        first.setId(11L);
+        first.setItemId(9L);
+        // 第二个规格有独立身份。
+        var second=new PageRecords.Entry();
+        // 相同所属款号应复用同一份值。
+        second.setId(12L);
+        second.setItemId(9L);
+        // 仅返回产品档案下授权的原值。
+        when(access.canView(RESOURCE,KEY)).thenReturn(true);
+        when(dao.cells(RESOURCE,List.of(9L),List.of(KEY))).thenReturn(List.of(new PageDesignDao.Cell(9L,KEY,"1")));
+        // 回填使用去重款号主键。
+        service.fill(RESOURCE,List.of(first,second),PageRecords.Entry::getItemId);
+        // 独立选行身份不受影响，两个 SKU 都应读到父记录的授权值。
+        assertEquals(11L,first.getId());
+        assertEquals(12L,second.getId());
+        assertEquals(Map.of(KEY,List.of("1")),first.getExtensions());
+        assertEquals(first.getExtensions(),second.getExtensions());
+        verify(dao).cells(RESOURCE,List.of(9L),List.of(KEY));
     }
 
     @Test void exactDecimalsAndValidDates() {

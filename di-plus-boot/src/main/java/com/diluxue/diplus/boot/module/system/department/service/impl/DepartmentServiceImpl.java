@@ -215,8 +215,10 @@ public class DepartmentServiceImpl extends ServiceImpl<DepartmentDao, Department
     }
 
     /**
-     * 删除部门。执行流程：锁根和部门 -> 有下级、员工、仓库或库存单据等引用时拒绝 -> 其余逻辑删除。
+     * 删除部门。执行流程：锁根和部门 -> 不存在或仍有下级、员工、工序分类、仓库或单据引用时拒绝 ->
+     * 无引用时逻辑删除，影响行数不符则回滚。
      * @param id 待删除部门主键
+     * @throws BusinessException 部门不存在、已被引用或并发冲突
      */
     @Override
     @Transactional(rollbackFor = Exception.class)
@@ -243,9 +245,13 @@ public class DepartmentServiceImpl extends ServiceImpl<DepartmentDao, Department
         if (super.baseMapper.referencedByWarehouse(id)) {
             throw new BusinessException(UserErrorCode.PARAM_ERROR, "已有仓库引用该部门，无法删除");
         }
-        // 人员转岗后也不能移除库存单据的原建档部门。
-        if (super.baseMapper.referencedByStock(id)) {
-            throw new BusinessException(UserErrorCode.PARAM_ERROR, "已有库存单据引用该部门，无法删除");
+        // 人员转岗后也要保留单据的建档部门，提示不暴露权限范围外的单据。
+        if (super.baseMapper.referencedByDocuments(id)) {
+            // 所有业务域使用同一提示，不查询单号或关联人员。
+            var exception = new BusinessException(UserErrorCode.PARAM_ERROR, "已有单据引用该部门，无法删除");
+            // 仅记录本次删除目标，便于定位失败操作。
+            log.error("部门管理 - 删除受单据引用限制, departmentId: {}", id, exception);
+            throw exception;
         }
         // 全部检查通过后才允许逻辑删除。
         if (super.baseMapper.deleteById(id) != 1) {

@@ -178,8 +178,14 @@ public class WebhookService {
     void verifyBindings(String resource,Appearance old,Appearance next){
         permit("bind");permit("query");
         resource(resource);
-        var cooperation=PageModule.valueOf(resource).cooperation();
-        var stock=PageModule.valueOf(resource).stock();
+        // 后续只使用已经核验的业务入口。
+        var module=PageModule.valueOf(resource);
+        // 外协按单据是否记账区分可用动作。
+        var cooperation=module.cooperation();
+        // 库存按原单支持的动作登记。
+        var stock=module.stock();
+        // 财务单据以业务枚举实际允许的流程动作作为绑定范围。
+        var finance=module.finance();
         require(view("name") && view("category"));
         for(var entry:next.flows().entrySet()){
             var flow=entry.getValue();
@@ -189,6 +195,8 @@ public class WebhookService {
                     !"delete".equals(flow.trigger()) && (Set.of("click","saved","save","enable","disable","copy","create","manual","approve").contains(flow.trigger())
                     || cooperation!=null && cooperation.transitions().contains(flow.trigger())
                     || stock!=null && stock.transitions().contains(flow.trigger())
+                    || finance!=null && finance.transitions().contains(flow.trigger())
+                    || module.supply()!=null && module.supply().inspection() && Set.of("void","reverse").contains(flow.trigger())
                     || resource.startsWith("sample") && flow.trigger().equals("void")
                     || resource.equals("sampleLoan") && flow.trigger().equals("return")
                     || resource.equals("productItem") && Set.of("skuEnable","skuDisable","approvePrice","revokePrice").contains(flow.trigger())

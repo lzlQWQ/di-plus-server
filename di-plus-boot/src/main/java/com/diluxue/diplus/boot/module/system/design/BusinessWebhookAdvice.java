@@ -2,6 +2,7 @@ package com.diluxue.diplus.boot.module.system.design;
 
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
 import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKind;
+import com.diluxue.diplus.boot.module.business.finance.service.FinanceKind;
 import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
 import java.util.*;
@@ -22,10 +23,13 @@ public class BusinessWebhookAdvice {
     private final PageDesignService design;
     private static final Map<String,PageModule> HANDLERS=handlers();
 
+    /** 遍历页面 -> 跳过共用控制器和投影 -> 只记录可由类名直接确定的单资源入口。 */
     static Map<String,PageModule> handlers() {
         var result=new HashMap<String,PageModule>();
         for(var module:PageModule.values()) {
-            if(module.original() || module.projection() || module.supply()!=null || module.cooperation()!=null || module.stock()!=null) continue;
+            // 多种单据共享同一控制器，必须依据请求已绑定的枚举确定实际业务。
+            if(module.original() || module.projection() || module.supply()!=null || module.cooperation()!=null
+                    || module.stock()!=null || module.finance()!=null) continue;
             String name=switch(module) {
                 case materialControl -> "MaterialOverageControl";
                 case customer -> "CustomerArchive";
@@ -36,6 +40,7 @@ public class BusinessWebhookAdvice {
         return Map.copyOf(result);
     }
 
+    /** 过滤失败和非写操作 -> 按实际处理器及类别确认资源 -> 核权并取已提交主键，异常只记录摘要。 */
     @AfterReturning(pointcut="execution(public * com.diluxue.diplus.boot.module.business..controller.admin.*Controller.*(..))",returning="result")
     public void success(JoinPoint point, ResponseDTO<?> result) {
         if (result==null || !Boolean.TRUE.equals(result.getOk())) return;
@@ -54,6 +59,9 @@ public class BusinessWebhookAdvice {
             } else if(controller.equals("CooperationController") && args[0] instanceof CooperationKind kind) {
                 module=PageModule.valueOf(kind.resource);
             } else if(controller.equals("StockController") && args[0] instanceof StockKind kind) {
+                module=PageModule.valueOf(kind.resource);
+            } else if(controller.equals("FinanceController") && args[0] instanceof FinanceKind kind) {
+                // 避免同表应收和应付单据共用错误的按钮配置。
                 module=PageModule.valueOf(kind.resource);
             } else if(controller.equals("SampleController") && args[0] instanceof Enum<?> kind) {
                 module=PageModule.valueOf("sample"+Character.toUpperCase(kind.name().charAt(0))+kind.name().substring(1));
@@ -78,6 +86,7 @@ public class BusinessWebhookAdvice {
         }
     }
 
+    /** 匹配成功写操作 -> 流程命令按本单动作白名单筛选 -> 未登记或删除返回空，不触发联动。 */
     static String action(String method,Object input,Object[] args) throws ReflectiveOperationException {
         return switch(method) {
             case "create","createRecord" -> "create";
@@ -91,6 +100,11 @@ public class BusinessWebhookAdvice {
                 // 仅分派本单据实际可执行的动作，删除后不可重读或投递。
                 if (args[0] instanceof CooperationKind kind) yield !"delete".equals(transition) && kind.transitions().contains(transition) ? transition : null;
                 if (args[0] instanceof StockKind kind) yield !"delete".equals(transition) && kind.transitions().contains(transition) ? transition : null;
+                // 财务过账、反审核和冲销只能在原操作成功后通知。
+                if (args[0] instanceof FinanceKind kind) yield kind.transitions().contains(transition) ? transition : null;
+                // 检验单可由已审核直接冲销，不经过库存过账步骤。
+                if (args[0] instanceof SupplyKind kind && kind.inspection())
+                    yield Set.of("approve","void","reverse").contains(transition) ? transition : null;
                 yield Set.of("enable","disable","approve","void","return").contains(transition) ? transition : null;
             }
             case "updateStatus" -> {

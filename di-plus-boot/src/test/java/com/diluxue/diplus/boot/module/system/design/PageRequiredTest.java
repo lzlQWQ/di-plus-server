@@ -5,6 +5,9 @@ import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemEntity;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
+import com.diluxue.diplus.boot.module.business.finance.domain.entity.FinanceDocument;
+import com.diluxue.diplus.boot.module.business.stock.domain.entity.StockDocument;
+import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.BeanWrapperImpl;
 
@@ -106,8 +109,11 @@ class PageRequiredTest {
                 case productionOrder, fabricPurchase, accessoryPurchase, fabricRequisition, accessoryRequisition -> new TradeOrderEntity();
                 case sampleQuote,sampleOrder,sampleSchedule,sampleReview,sampleLoan,sampleProgress,sampleCapacity,sampleWage ->
                         new com.diluxue.diplus.boot.module.business.sample.domain.entity.SampleDocument();
-                case stockTransfer,stockCount,stockAdjust,stockOtherin,stockOtherout,stockSale,stockRoll,stockSafety,stockSelfin ->
-                        new com.diluxue.diplus.boot.module.business.stock.domain.entity.StockDocument();
+                case stockTransfer,stockCount,stockAdjust,stockOtherin,stockOtherout,stockSale,stockRoll,stockSafety,stockSelfin,
+                        stockFactoryreject,stockAllocate,stockSalereturn -> new StockDocument();
+                case supplyFabricQuality,supplyAccessoryQuality -> new SupplyRecord();
+                case financePayableopening,financePayableadjust,financePayableexpense,
+                        financeReceivableopening,financeAdvance,financeReceivableadjust -> new FinanceDocument();
                 default -> module.cooperation()!=null
                         ? new com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationDocument()
                         : fail("不支持主表配置的模块 " + module);

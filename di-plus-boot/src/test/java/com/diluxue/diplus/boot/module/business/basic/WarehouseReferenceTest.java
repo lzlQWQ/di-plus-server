@@ -11,7 +11,10 @@ import com.diluxue.diplus.base.module.support.datachangelog.domain.DataChangeLog
 import com.diluxue.diplus.base.module.support.datachangelog.domain.DataChangeLogFieldChange;
 import com.diluxue.diplus.base.module.support.datachangelog.domain.dto.query.DataChangeLogQueryDTO;
 import com.diluxue.diplus.base.module.support.datachangelog.domain.vo.DataChangeLogVO;
+import com.diluxue.diplus.boot.module.business.ExtensionSqlFixture;
+import com.diluxue.diplus.boot.module.business.basic.bankaccount.dao.BasicBankAccountDao;
 import com.diluxue.diplus.boot.module.business.basic.company.dao.BasicCompanyDao;
+import com.diluxue.diplus.boot.module.business.basic.currency.dao.BasicCurrencyDao;
 import com.diluxue.diplus.boot.module.business.basic.location.dao.BasicLocationDao;
 import com.diluxue.diplus.boot.module.business.basic.location.domain.dto.query.BasicLocationQueryDTO;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
@@ -25,6 +28,7 @@ import com.diluxue.diplus.boot.module.business.stock.dao.StockDocumentDao;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.department.dao.DepartmentDao;
+import com.diluxue.diplus.boot.module.system.user.dao.UserDao;
 import org.apache.ibatis.builder.xml.XMLMapperBuilder;
 import org.apache.ibatis.io.Resources;
 import org.apache.ibatis.session.Configuration;
@@ -55,15 +59,17 @@ class WarehouseReferenceTest {
     /** 执行流程：逐个解析仓库与引用来源映射 -> 供各用例绑定业务查询条件。 */
     @BeforeEach
     void loadSql() throws IOException {
+        // 按实际依赖一次性加载引用锁及动态字段片段。
+        ExtensionSqlFixture.register(config);
         // 仓储模块与被引用档案的 Mapper 共享同一测试配置。
         for (String mapper : List.of("business/basic/BasicWarehouseDao", "business/basic/BasicLocationDao",
+                "business/basic/BasicBankAccountDao", "business/basic/BasicCurrencyDao", "system/user/UserDao",
                 "business/material/MaterialItemDao", "business/product/item/ProductItemDao", "business/stock/StockDocumentDao",
                 "business/basic/BasicCompanyDao", "system/department/DepartmentDao", "support/DataChangeLogDao")) {
             // 每个资源只注册一次。
             String path = "mapper/" + mapper + ".xml";
             try (var stream = Resources.getResourceAsStream(path)) {
                 // 解析真实映射，错误直接使测试失败。
-                com.diluxue.diplus.boot.module.business.ExtensionSqlFixture.register(config);
                 new XMLMapperBuilder(stream, config, path, config.getSqlFragments()).parse();
             }
         }
@@ -88,13 +94,16 @@ class WarehouseReferenceTest {
             assertTrue(sql(type, "shareByIds", Map.of("ids", List.of())).contains("1 = 0"));
             assertTrue(sql(type, "shareByIds", Map.of("ids", List.of(2L, 1L))).endsWith("ORDER BY id FOR SHARE"));
         }
-        // 客户、下级仓库、调入仓库、直属库位及供货单据、外协单据和库存出入两仓和默认仓规则九种引用均须使用锁定读。
+        // 月结、客户、下级仓库、调入仓库、直属库位、供货单据、外协单据、库存出入两仓及默认仓规则均须使用锁定读。
         String warehouse = sql(BasicWarehouseDao.class, "referenced", Map.of("id", 1L));
+        // 反月结仍保留原记录，不能按封账状态释放仓库。
+        assertTrue(warehouse.contains("EXISTS(SELECT 1 FROM stock_month WHERE warehouse_id = ? FOR SHARE)"));
+        assertFalse(warehouse.contains("closed"));
         assertTrue(warehouse.contains("cooperation_document WHERE warehouse_id = ? AND deleted = 0 FOR SHARE"));
         assertTrue(warehouse.contains("stock_document WHERE warehouse_id = ? AND deleted = 0 FOR SHARE"));
         assertTrue(warehouse.contains("stock_document WHERE target_warehouse_id = ? AND deleted = 0 FOR SHARE"));
         assertTrue(warehouse.contains("basic_warehouse_rule WHERE warehouse_id = ? AND deleted = 0 FOR SHARE"));
-        assertEquals(9, warehouse.split("FOR SHARE", -1).length - 1);
+        assertEquals(10, warehouse.split("FOR SHARE", -1).length - 1);
         assertTrue(warehouse.contains("customer_archive") && warehouse.contains("warehouse_in_id") && warehouse.contains("basic_location"));
         assertTrue(warehouse.contains("basic_warehouse WHERE parent_id = ? AND deleted = 0 FOR SHARE"));
         // 冲销与作废只影响数量，保留历史仓库及库位引用。
@@ -141,7 +150,7 @@ class WarehouseReferenceTest {
         });
     }
 
-    /** 执行流程：绑定移仓和删除的同批库位 -> 验证调出及调入两端的未删除明细与建档部门。 */
+    /** 执行流程：绑定移仓和删除的同批库位 -> 验证调出及调入两端的未删除明细。 */
     @Test
     void stockReferencesIncludeTargetBinsAndVoidedHistory() {
         // 独立的原仓和目标仓条件必须各自绑定两个主键，不能按状态或操作者过滤。
@@ -157,9 +166,40 @@ class WarehouseReferenceTest {
                 + "warehouse_id=?ANDh.deleted=0ANDl.deleted=0ANDl.bin_idIN(?,?)FORSHARE"));
         // 操作失败的提示无需查单号，作废单仍属历史。
         assertFalse(sql.contains("number") || sql.contains("status") || sql.contains("create_by"));
-        // 建档部门与库位所属仓库是不同的维度。
-        assertTrue(sql(DepartmentDao.class, "referencedByStock", Map.of("id", 1L))
-                .contains("stock_document WHERE department_id = ? AND deleted = 0 FOR SHARE"));
+    }
+
+    /** 执行流程：分别绑定币种与收款账户 -> 核对财务主单引用键、删除标志与当前读 -> 排除状态及单号。 */
+    @Test
+    void financeHistoryProtectsCurrencyAndAccount() {
+        // 两个档案可能同主键，分别检查所属业务列。
+        Map.of(BasicCurrencyDao.class, "currency_id", BasicBankAccountDao.class, "account_id").forEach((type, column) -> {
+            // 币种改码与删除共用相同检查，账户只保护删除操作。
+            var check = sql(type, type == BasicCurrencyDao.class ? "referenced" : "usedByOrder", Map.of("id", 5L));
+            // 已作废和已冲销单据都保留原始关联。
+            assertTrue(check.contains("EXISTS(SELECT 1 FROM finance_document WHERE " + column
+                    + " = ? AND deleted = 0 FOR SHARE)"));
+            // 不按人员或状态缩小检查范围，不查单号。
+            assertFalse(check.contains("number") || check.contains("status") || check.contains("create_by"));
+        });
+    }
+
+    /** 执行流程：绑定待删部门 -> 核对三类建档归属 -> 绑定整批待删员工 -> 检查检验员引用。 */
+    @Test
+    void preserveDocumentDepartmentsAndInspectors() {
+        // 员工转岗或离职后，原部门仍由历史业务单据占用。
+        var department = sql(DepartmentDao.class, "referencedByDocuments", Map.of("id", 1L));
+        // 每类来源都必须核对未删除标志，且不按状态或读者范围裁剪。
+        for (var table : List.of("stock_document", "supply_record", "finance_document")) {
+            // 每个来源都用当前读保护并发新增的引用。
+            assertTrue(department.contains("EXISTS(SELECT 1 FROM " + table
+                    + " WHERE department_id = ? AND deleted = 0 FOR SHARE)"));
+        }
+        // 批量删除须检查所有目标人员，不能只检查第一人。
+        var employees = sql(UserDao.class, "usedByOrder", Map.of("ids", List.of(3L, 8L))).replace(" ", "");
+        // 面辅料检验共用检验员字段，作废后同样受保护。
+        assertTrue(employees.contains("EXISTS(SELECT1FROMsupply_recordWHEREdeleted=0ANDinspector_idIN(?,?)FORSHARE)"));
+        // 检验员以业务字段判定，审计人员不构成此处的业务占用。
+        assertFalse(employees.contains("number") || employees.contains("status") || employees.contains("create_by"));
     }
 
     /** 执行流程：分别验证导出和分页 -> 只允许导出省略页码 -> 复查非法排序和缺仓条件。 */

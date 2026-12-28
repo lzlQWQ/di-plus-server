@@ -7,6 +7,8 @@ import com.diluxue.diplus.boot.module.business.basic.warehouse.service.BasicWare
 import com.diluxue.diplus.base.module.support.audit.security.*;
 import com.diluxue.diplus.boot.module.business.stock.service.StockService;
 import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationService;
+import com.diluxue.diplus.boot.module.business.finance.service.FinanceService;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.diluxue.diplus.boot.module.business.supply.service.*;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import lombok.Data;
@@ -35,11 +37,16 @@ public class PageRecords {
     private final ObjectProvider<StockService> stock;
     private final ObjectProvider<CooperationService> cooperation;
     private final ObjectProvider<BasicWarehouseRuleService> warehouseRules;
+    private final ObjectProvider<FinanceService> finance;
     private final PlatformTransactionManager transactions;
 
     @Data
     public static class Entry implements Row {
         private Long id;
+        /** 仅用于 SKU 读取来源款号动态值，不将内部关联键带到响应或操作日志。 */
+        @JsonIgnore
+        @AuditField(policy=AuditFieldPolicy.IGNORE)
+        private Long itemId;
         private Integer version;
         private String code;
         private String label;
@@ -55,8 +62,11 @@ public class PageRecords {
                         List<ResolvedDataScope> warehouses,List<Long> ids,String keyword,List<Filter> filters,
                         int offset,int limit,Long id,boolean lock,boolean canTransfer,ResolvedDataScope warehouseEdit) {}
 
+    /** 核对入口和实际来源 -> 校验仓库、规格或来源限制 -> 普通页面返回原配置，SKU 只提供已授权的只读主字段及列布局。 */
     public Schema schema(PageModule m) {
         require(granted(m.queryPermission()) && allowed(m.source,"query"));
+        // 规格列表还受款号的规格组查看权约束。
+        if (m.sku()) require(fields.canView(m.source, "skus"));
 
         // 通用工作区和动态列工作簿也要求仓库档案、编码和名称权限。
         if (m.stock()!=null) stock.getObject().requirePageQuery(m.stock());
@@ -66,16 +76,32 @@ public class PageRecords {
         if (m==partnerSupplierAddress) require(allowed("partnerSupplier","query"));
         var result = design.schema(m.source);
         if (!m.projection()) return result;
+        if (m.sku()) {
+            // 规格不能直接修改款号字段，也不能从这里触发款号业务按钮。
+            var visible = result.fields().stream().filter(v -> !v.field().detail())
+                    .map(v -> new Visible(v.field(), false, false, v.options())).toList();
+            // 仅保留可见动态列的顺序与显隐，排除款号的内置字段、绑定、默认筛选及必填配置。
+            var keys = visible.stream().map(v -> v.field().code()).toList();
+            // 原布局中的固定字段顺序不适用于规格页。
+            var layout = result.appearance();
+            // 只读页面不得继承款号的新增和编辑能力。
+            return new Schema(result.revision(), visible, List.of(), new Appearance(
+                    layout.order().stream().filter(keys::contains).toList(),
+                    layout.hidden().stream().filter(keys::contains).toList(), List.of(), List.of(), List.of(), List.of()));
+        }
         return new Schema(result.revision(),result.fields().stream().filter(v -> !v.field().detail()).toList(),
                 result.buttons(),result.appearance().withPreset(null));
     }
 
+    /** 核对编辑权和状态字段 -> 需要转单的入口附加转单要求，投影一律拒绝。 */
     private boolean writable(PageModule m) {
+        // 财务单据按自身状态控制，禁止通过工作簿绕开状态查看权。
+        if (m.finance()!=null) return granted(m.updatePermission()) && fields.canView(m.source,"status");
         if (m==basicWarehouseRule) return granted(m.updatePermission()) && granted("basic:warehouse:query")
                 && fields.canView("basicWarehouse","code") && fields.canView("basicWarehouse","name");
-        // 自制入库必须从已审报工转入，动态工作簿同样不能跳过转单权限。
+        // 自制入库、退厂和客户退货均强制关联来源，销售出库的可选配货来源另在 SQL 逐单检查。
         if (m.stock()!=null) return granted(m.updatePermission()) && fields.canView(m.source,"status")
-                && (m!=stockSelfin || granted(m.prefix+"transfer"));
+                && (m!=stockSelfin && m!=stockFactoryreject && m!=stockSalereturn || granted(m.prefix+"transfer"));
         if (m.cooperation()!=null) {
             // 根单 process 可能手工开单，仅关联生产单的行需要转单权，由 SQL 逐单判定。
             return granted(m.updatePermission()) && fields.canView(m.source,"status")
@@ -96,6 +122,7 @@ public class PageRecords {
         }
     }
 
+    /** 解析单据、仓库和来源范围 -> 交集筛选指定主键 -> 读取仅附加本人查看范围，锁定修改仅使用基础范围。 */
     private Query query(PageModule m,Long id,List<Long> subset,String keyword,String filter,int offset,int limit) {
         boolean route=m==productItemRoute;
         boolean style=m==supplyBom || m==supplySubstitute;
@@ -110,7 +137,16 @@ public class PageRecords {
                 || m.cooperation()!=null && m.cooperation().headers.contains("warehouseId")) {
             warehouses.add(scopes.resolve(WAREHOUSE_QUERY));
             if (id!=null) warehouses.add(scopes.resolve(WAREHOUSE_OPERATE));
-            else if (m.stock()!=null || m.cooperation()!=null) warehouseEdit=scopes.resolve(WAREHOUSE_OPERATE);
+            // 检验单的模板也应剔除仅有仓库查看权的记录。
+            else if (m.stock()!=null || m.cooperation()!=null || m.supply()!=null && m.supply().inspection()) {
+                // 用于工作区可编辑标识，写入时仍需重新复核。
+                warehouseEdit=scopes.resolve(WAREHOUSE_OPERATE);
+            }
+        }
+        // 只读检验单列表和模板均在计数前按收货、采购及物料的可见范围收敛。写入由原业务服务锁定并复核。
+        if (id==null && m.supply()!=null && m.supply().inspection()) {
+            // 既有指定主键只允许取交集。
+            subset=supply.inspectionIds(m.supply(),subset);
         }
         var scope=style ? PRODUCT_ITEM : m.scope();
         if (m==supplyInventory) {
@@ -131,14 +167,18 @@ public class PageRecords {
             var available = schema(m).fields().stream().map(v -> v.field().code()).toList();
             require(criteria.stream().allMatch(f -> available.contains(f.code())));
         }
+        // 投影展示款号与款名须同时获得规格页和款号原档字段权，隐藏时也禁止关键字推断。
         return new Query(m.name(),m.source,m.table,m.kind,route,style,
-                route || !m.codeField.isEmpty() && fields.canView(m.source,m.codeField),
-                route || !m.nameField.isEmpty() && fields.canView(m.source,m.nameField),
+                route || !m.codeField.isEmpty() && fields.canView(m.source,m.codeField)
+                        && (!m.sku() || fields.canView(m.name(),"itemId")),
+                route || !m.nameField.isEmpty() && fields.canView(m.source,m.nameField)
+                        && (!m.sku() || fields.canView(m.name(),"itemName")),
                 writable(m),scope==null ? null : id==null && !style && !route && !m.projection()
                         ? scopes.read(scope) : scopes.resolve(scope),warehouses,subset,keyword,
-                criteria,offset,limit,id,id!=null,m==cooperationProcess && granted(m.prefix+"transfer"),warehouseEdit);
+                criteria,offset,limit,id,id!=null,(m==cooperationProcess || m==stockSale) && granted(m.prefix+"transfer"),warehouseEdit);
     }
 
+    /** 核对主表及来源权限 -> 按相同条件计数与分页 -> 规格按款号回填，普通单据按主键回填。 */
     @Transactional(readOnly=true)
     public Listing list(PageModule m,String keyword,String filter,int page,int size,List<Long> ids) {
         schema(m);
@@ -147,7 +187,9 @@ public class PageRecords {
         var q=query(m,null,ids,keyword,filter,(page-1)*size,size);
         long total=dao.count(q);
         List<Entry> rows=total==0 ? List.of() : dao.rows(q);
-        design.fill(m.source,rows);
+        // SKU 投影的选行主键和取值主键不同。
+        if (m.sku()) design.fill(m.source,rows,Entry::getItemId);
+        else design.fill(m.source,rows);
         return new Listing(total,rows);
     }
 
@@ -158,14 +200,17 @@ public class PageRecords {
         return schema(m);
     }
 
-    /** 按主键顺序加锁，共享原单版本。任一行不可写或有冲突，全批回滚。 */
+    /** 选择原单隔离级别 -> 按主键顺序加锁并写入，任一行不可写或有冲突则全批回滚。 */
     public int update(PageModule m,List<Patch> patches) {
-        // 库存和外协等待仓锁后需要重读来源与状态，其他模块沿用默认隔离级别。每次创建独立模板，避免影响并发请求。
+        // 有来源的单据等待锁后需要重读来源与状态，其他模块沿用默认隔离级别。
         var tx=new TransactionTemplate(transactions);
-        if (m.stock()!=null || m.cooperation()!=null) tx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+        // 各请求独立设置事务隔离级别，避免影响并发请求。
+        if (m.stock()!=null || m.cooperation()!=null || m.finance()!=null || m.supply()!=null && m.supply().inspection())
+            tx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         return tx.execute(status -> updateLocked(m,patches));
     }
 
+    /** 检查页面版本和批量主键 -> 原服务锁定并复核来源 -> 更新动态值和单据版本，失败整批回滚。 */
     private int updateLocked(PageModule m,List<Patch> patches) {
         schema(m);
         require(writable(m));
@@ -181,19 +226,29 @@ public class PageRecords {
         if (m.stock()!=null) stock.getObject().lockExtensionUpdates(m.stock(),sorted.keySet());
         int changed=0;
         for (var p:sorted.values()) {
+            // 财务动态值只能修改仍可维护的单据，引用权限也以锁定后的原单为准。
+            if (m.finance()!=null) finance.getObject().verifyExtensionUpdate(m.finance(),p.id());
+            // 面料与辅料必须分别复核采购来源及收货范围。
+            if (m.supply()!=null && m.supply().inspection()) supply.verifyExtensionUpdate(m.supply(),p.id());
             // 外协单据含多级来源，写入前按原单锁定并核对仓库、来源权限和可用额度。
             if (m.cooperation()!=null) cooperation.getObject().verifyExtensionUpdate(m.cooperation(),p.id());
             // 默认规则共享查看，但修改同原档案一样要求所指仓库的操作范围。
             if (m==basicWarehouseRule) warehouseRules.getObject().verifyExtensionUpdate(p.id(),p.version());
-            var matches=dao.rows(query(m,p.id(),null,null,null,0,1));
+            // 锁定和更新复用同一份服务端范围，不能由请求指定部门、仓库或单据类别。
+            var locked=query(m,p.id(),null,null,null,0,1);
+            // 只处理同一模块和可写范围内唯一命中的原单。
+            var matches=dao.rows(locked);
             require(matches.size()==1);
             var record=matches.getFirst();
             check(record.isEditable(),"记录已锁定，不能修改动态字段");
             check(Objects.equals(record.version,p.version()),"记录版本已变化，请刷新或重新导出");
             if (design.save(m.source,p.id(),p.values(),false)) {
-                check(dao.touch(m.table,m==productItemRoute,p.id(),p.version(),RequestUtil.getRequestUserId())==1,
+                // 版本或可写范围变化时回滚前面的动态值。
+                check(dao.touch(locked,p.version(),RequestUtil.getRequestUserId())==1,
                         "记录版本已变化，请刷新或重新导出");
                 if (m.stock()!=null) stock.getObject().recordExtensionChange(m.stock(),p.id(),p.version()+1);
+                // 仅实际发生动态值变更的财务单记录新版本，审计不保存字段明文。
+                if (m.finance()!=null) finance.getObject().recordExtensionChange(m.finance(),p.id(),p.version()+1);
                 changed++;
             }
         }

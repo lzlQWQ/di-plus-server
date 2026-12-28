@@ -8,6 +8,17 @@ import com.diluxue.diplus.boot.module.business.basic.warehouse.domain.dto.BasicW
 import com.diluxue.diplus.boot.module.business.basic.warehouse.domain.vo.BasicWarehouseRuleVO;
 import com.diluxue.diplus.boot.module.business.basic.warehouse.domain.vo.BasicWarehouseRuleExcelVO;
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockFields;
+import com.diluxue.diplus.boot.module.business.finance.domain.vo.FinanceFields;
+import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockMonthVO;
+import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockMonthExcelVO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductBarcodeVO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductBarcodeExcelVO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductBarcodeAddDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductBarcodeUpdateDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductPriceVO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductPriceExcelVO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductPriceAddDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductPriceUpdateDTO;
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockReportFields;
 import com.diluxue.diplus.boot.module.business.basic.covenant.domain.vo.BasicCovenantExcelVO;
 import com.diluxue.diplus.boot.module.business.basic.bankaccount.domain.vo.BasicBankAccountExcelVO;
@@ -298,6 +309,10 @@ public class MvcConfig implements WebMvcConfigurer {
                 com.diluxue.diplus.boot.module.business.supply.domain.vo.SupplyFields.ReceiptCreate.class,
                 com.diluxue.diplus.boot.module.business.supply.domain.vo.SupplyFields.Quality.class,
                 com.diluxue.diplus.boot.module.business.supply.domain.vo.SupplyFields.QualityCreate.class,
+                com.diluxue.diplus.boot.module.business.supply.domain.vo.SupplyFields.FabricQuality.class,
+                com.diluxue.diplus.boot.module.business.supply.domain.vo.SupplyFields.FabricQualityCreate.class,
+                com.diluxue.diplus.boot.module.business.supply.domain.vo.SupplyFields.AccessoryQuality.class,
+                com.diluxue.diplus.boot.module.business.supply.domain.vo.SupplyFields.AccessoryQualityCreate.class,
                 com.diluxue.diplus.boot.module.business.supply.domain.vo.SupplyFields.Inbound.class,
                 com.diluxue.diplus.boot.module.business.supply.domain.vo.SupplyFields.InboundCreate.class,
                 com.diluxue.diplus.boot.module.business.supply.domain.vo.SupplyFields.Reject.class,
@@ -332,6 +347,20 @@ public class MvcConfig implements WebMvcConfigurer {
                 StockFields.Roll.class, StockFields.RollCreate.class,
                 StockFields.Safety.class, StockFields.SafetyCreate.class,
                 StockFields.Selfin.class, StockFields.SelfinCreate.class,
+                StockFields.Factoryreject.class, StockFields.FactoryrejectCreate.class,
+                StockFields.Allocate.class, StockFields.AllocateCreate.class,
+                StockFields.Salereturn.class, StockFields.SalereturnCreate.class,
+                FinanceFields.Payableopening.class, FinanceFields.PayableopeningCreate.class,
+                FinanceFields.Payableadjust.class, FinanceFields.PayableadjustCreate.class,
+                FinanceFields.Payableexpense.class, FinanceFields.PayableexpenseCreate.class,
+                FinanceFields.Receivableopening.class, FinanceFields.ReceivableopeningCreate.class,
+                FinanceFields.Advance.class, FinanceFields.AdvanceCreate.class,
+                FinanceFields.Receivableadjust.class, FinanceFields.ReceivableadjustCreate.class,
+                StockMonthVO.class, StockMonthVO.Page.class, StockMonthExcelVO.class,
+                ProductBarcodeVO.class, ProductBarcodeVO.Create.class, ProductBarcodeExcelVO.class,
+                ProductBarcodeAddDTO.class, ProductBarcodeUpdateDTO.class,
+                ProductPriceVO.class, ProductPriceVO.Create.class, ProductPriceExcelVO.class,
+                ProductPriceAddDTO.class, ProductPriceUpdateDTO.class,
                 CooperationFields.Buy.class, CooperationFields.BuyCreate.class,
                 CooperationFields.Buyin.class, CooperationFields.BuyinCreate.class,
                 CooperationFields.Buyreturn.class, CooperationFields.BuyreturnCreate.class,

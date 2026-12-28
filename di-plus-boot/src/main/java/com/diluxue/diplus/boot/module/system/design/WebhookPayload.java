@@ -6,6 +6,7 @@ import com.diluxue.diplus.base.module.support.file.service.FileService;
 import com.diluxue.diplus.boot.module.business.supply.domain.vo.SupplyFields;
 import static com.diluxue.diplus.boot.module.system.design.PageDesignService.allowed;
 import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationService;
+import com.diluxue.diplus.boot.module.business.finance.service.FinanceService;
 import com.diluxue.diplus.boot.module.business.stock.service.StockService;
 import com.diluxue.diplus.boot.module.business.sample.service.SampleKind;
 import com.diluxue.diplus.boot.module.business.sample.service.SampleService;
@@ -30,6 +31,7 @@ public class WebhookPayload {
     private final ObjectProvider<SampleService> samples;
     private final ObjectProvider<CooperationService> cooperation;
     private final ObjectProvider<StockService> stock;
+    private final ObjectProvider<FinanceService> finance;
 
     public record Source(String path,String label,String type) {}
     public record Node(String key,String kind,String path,String value,List<Node> children) {}
@@ -52,7 +54,8 @@ public class WebhookPayload {
         // DTO、供应链投影和独立授权的子表共用相同的来源目录。
         PageModule module = PageModule.valueOf(resource);
         result.put("id",new Source("id","主键","Long"));
-        if (module.stock()!=null || module.cooperation()!=null || "sample_document".equals(module.table)) documentCatalog(module,result);
+        if (module.stock()!=null || module.cooperation()!=null || module.finance()!=null
+                || "sample_document".equals(module.table)) documentCatalog(module,result);
         else describe(resource,WebhookSources.model(module),"","",result,0);
         if (module == PageModule.supplyBom && result.containsKey("revision") && allowed("productItem","query")
                 && access.canView("productItem","materials")) {
@@ -75,11 +78,20 @@ public class WebhookPayload {
         return result;
     }
 
-    /** 样衣、库存和外协的单头与行共用权限目录。由各业务服务复核来源授权，金额按明细列处理，来源选项的剩余量不属于已保存数据。 */
+    /** 选择原单的授权目录 -> 核对明细整组权限 -> 按单头及明细分配字段路径，未授权的列和临时余额不参与投递。 */
     private void documentCatalog(PageModule module,Map<String,Source> result) {
         java.util.function.Predicate<String> authorized;
         java.util.function.Predicate<String> lineColumn;
-        if (module.stock()!=null) {
+        if (module.finance()!=null) {
+            // 每类往来单据的操作身份、头和行字段由同一目录给出。
+            var kind=module.finance();
+            // 延迟读取原单服务，避免与页面设计形成循环依赖。
+            var service=finance.getObject();
+            // 余额是范围内实时计算值，不属于已保存的财务单据。
+            authorized=key -> !key.equals("balance") && service.authorized(kind,key);
+            // 科目、金额和原因均须通过明细整组权限。
+            lineColumn=kind.columns::contains;
+        } else if (module.stock()!=null) {
             var kind=module.stock();
             var service=stock.getObject();
             // 现存和可用是选批时的实时提示，流水标记只用于盘点并发校验，均不能作为历史快照发送。
@@ -163,6 +175,9 @@ public class WebhookPayload {
             // 部分明细自身无字段注解，按所属档案与关联来源双重复核。
             if (!nestedVisible(resource,prefix,key)) continue;
             if (type.getEnclosingClass()==SupplyFields.class) {
+                // 检验员的关联键和姓名都要求人员查看权，记录范围由供应链服务按已保存单据复核。
+                if (key.equals("inspectorId") && !(PageDesignService.granted("system:user:query")
+                        && access.canView("systemUser","realName"))) continue;
                 // SupplyFields 布尔值只用于权限登记，详情服务输出规范化字符串。
                 result.put(path,new Source(path,title+label,"String"));
                 continue;

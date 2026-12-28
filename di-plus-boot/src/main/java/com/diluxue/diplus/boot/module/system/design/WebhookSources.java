@@ -94,6 +94,8 @@ import com.diluxue.diplus.boot.module.business.product.size.domain.dto.query.Pro
 import com.diluxue.diplus.boot.module.business.partner.supplieraddress.domain.dto.query.PartnerSupplierAddressQueryDTO;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.vo.CooperationFields;
+import com.diluxue.diplus.boot.module.business.finance.domain.vo.FinanceFields;
+import com.diluxue.diplus.boot.module.business.finance.service.FinanceService;
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockFields;
 import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationService;
 import com.diluxue.diplus.boot.module.business.stock.service.StockService;
@@ -121,11 +123,12 @@ public class WebhookSources {
     private final ObjectMapper json;
     private final FieldAccess access;
 
-    /** 收敛到可审查的输出模型；只读投影不得借来源模块名扩大范围。 */
+    /** 确定业务模块 -> 共表按资源匹配独立输出模型，单表匹配固定类型 -> 未登记的来源拒绝。 */
     static Class<?> model(PageModule module) {
-        if (module.stock() != null || module.cooperation() != null) {
+        if (module.stock() != null || module.cooperation() != null || module.finance() != null) {
             // 共表单据的字段模型按授权资源精确对应，不能复用相邻单据的字段清单。
-            Class<?> fields = module.stock() != null ? StockFields.class : CooperationFields.class;
+            Class<?> fields = module.finance() != null ? FinanceFields.class
+                    : module.stock() != null ? StockFields.class : CooperationFields.class;
             for (Class<?> type : fields.getDeclaredClasses()) {
                 var registration = type.getAnnotation(com.diluxue.diplus.base.common.permission.FieldResource.class);
                 if (registration != null && module.name().equals(registration.value())) return type;
@@ -276,8 +279,12 @@ public class WebhookSources {
         }
     }
 
-    /** 固定服务分派。分类沿用原业务树按身份隔离，供应链沿用原仓库和单据范围。 */
+    /** 按白名单分派原业务服务 -> 共表按单据类型复核权限及来源，其他页面按原服务读取 -> 返回授权详情。 */
     private Object read(PageModule module, Long id, Set<String> paths) {
+        if (module.finance() != null) {
+            // 会计科目、往来单位、币种和资金账户须重新按当前身份核验。
+            return beans.getBean(FinanceService.class).snapshot(module.finance(), id);
+        }
         if (module.stock() != null) {
             // 逐单复核部门、调出和调入仓库、批次来源；明细仅取已保存的授权行。
             return beans.getBean(StockService.class).webhook(module.stock(), id, paths);

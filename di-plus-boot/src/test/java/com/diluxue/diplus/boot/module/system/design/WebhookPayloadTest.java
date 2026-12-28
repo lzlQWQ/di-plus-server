@@ -10,6 +10,8 @@ import com.diluxue.diplus.boot.module.business.order.service.OrderKind;
 import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKind;
 import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
 import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationService;
+import com.diluxue.diplus.boot.module.business.finance.service.FinanceKind;
+import com.diluxue.diplus.boot.module.business.finance.service.FinanceService;
 import com.diluxue.diplus.boot.module.business.stock.service.StockService;
 import com.diluxue.diplus.boot.module.business.sample.service.SampleKind;
 import com.diluxue.diplus.boot.module.business.sample.service.SampleService;
@@ -30,7 +32,7 @@ import static com.diluxue.diplus.boot.module.system.design.WebhookService.*;
 
 class WebhookPayloadTest {
     private final ObjectMapper json=new ObjectMapper();
-    private final WebhookPayload mapper=new WebhookPayload(json,null,null,null,null,null,null);
+    private final WebhookPayload mapper=new WebhookPayload(json,null,null,null,null,null,null,null);
     private final PageDesignService.Schema schema=new PageDesignService.Schema(1,List.of(),List.of(),null);
     private final Map<String,Source> fields=Map.of("id",new Source("id","主键","String"),
             "disabledFlag",new Source("disabledFlag","状态","Boolean"),"records",new Source("records","主记录","ARRAY"),
@@ -63,7 +65,7 @@ class WebhookPayloadTest {
     @Test void inheritedSpecAndUnitFields() {
         var access=mock(com.diluxue.diplus.base.common.permission.FieldAccess.class);
         when(access.canView(anyString(),anyString())).thenReturn(true);
-        var sources=new WebhookPayload(json,access,null,null,null,null,null).catalog("materialAccessory",schema);
+        var sources=new WebhookPayload(json,access,null,null,null,null,null,null).catalog("materialAccessory",schema);
         assertTrue(sources.containsKey("specs.name"));
         assertTrue(sources.keySet().stream().anyMatch(k->k.startsWith("units.")));
         assertFalse(sources.keySet().stream().anyMatch(k->k.contains("submitted")));
@@ -106,7 +108,30 @@ class WebhookPayloadTest {
             @SuppressWarnings("unchecked")
             ObjectProvider<StockService> inventory=mock(ObjectProvider.class);
             when(inventory.getObject()).thenReturn(stock);
-            var payload=new WebhookPayload(json,access,null,null,provider,outsourcing,inventory);
+            // 预收款只授权科目，撤销金额与收款账户的查看权。
+            var finance=mock(FinanceService.class);
+            // 仿照真实服务按不同财务类别授权，验证可见属性与选行整组分别生效。
+            when(finance.authorized(any(),anyString())).thenReturn(true);
+            when(finance.authorized(FinanceKind.advance,"amount")).thenReturn(false);
+            when(finance.authorized(FinanceKind.advance,"accountId")).thenReturn(false);
+            // 模拟运行时按需读取的财务原单服务。
+            @SuppressWarnings("unchecked")
+            ObjectProvider<FinanceService> accounts=mock(ObjectProvider.class);
+            // 使用与生产环境相同的来源目录分派。
+            when(accounts.getObject()).thenReturn(finance);
+            // 验证不能从其他财务单据借用被撤销的权限。
+            var payload=new WebhookPayload(json,access,null,null,provider,outsourcing,inventory,accounts);
+            // 明细列仅能从授权行内取值，实时余额不属于历史单据。
+            var advance=payload.catalog("financeAdvance",schema);
+            // 关联名称也必须跟随主键权限裁剪。
+            assertTrue(advance.keySet().containsAll(List.of("lines.subjectId","lines.subjectName","receiptNo")));
+            assertTrue(Collections.disjoint(advance.keySet(),List.of("amount","lines.amount","accountId","accountName","balance")));
+            assertTrue(payload.catalog("financePayableadjust",schema).containsKey("lines.amount"));
+            // 检验员需要额外的员工资料授权，质检本身的字段权无法替代。
+            assertTrue(payload.catalog("supplyFabricQuality",schema).containsKey("inspectorId"));
+            when(access.canView("systemUser","realName")).thenReturn(false);
+            assertFalse(payload.catalog("supplyAccessoryQuality",schema).containsKey("inspectorId"));
+            when(access.canView("systemUser","realName")).thenReturn(true);
             var count=payload.catalog("stockCount",schema);
             assertTrue(count.keySet().containsAll(List.of("warehouseName","lines.lotName","lines.bookQuantity","lines.difference")));
             assertTrue(Collections.disjoint(count.keySet(),List.of("lines.balance","lines.available","lines.eventMark","difference")));
@@ -180,7 +205,7 @@ class WebhookPayloadTest {
         when(access.canView(anyString(),anyString())).thenReturn(true);
         when(access.canView("productionOrderLine","quantity")).thenReturn(false);
         when(access.canView("partnerSupplier","otherContactPhone")).thenReturn(false);
-        var payload=new WebhookPayload(json,access,null,null,null,null,null);
+        var payload=new WebhookPayload(json,access,null,null,null,null,null,null);
         assertFalse(payload.catalog("productionOrder",schema).containsKey("lines.quantity"));
         assertTrue(payload.catalog("accessoryPurchase",schema).containsKey("lines.quantity"));
         assertFalse(payload.catalog("productSizePartCategory",schema).containsKey("sizeGroupName"));
