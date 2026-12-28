@@ -1,5 +1,16 @@
 package com.diluxue.diplus.boot.module.business.basic;
 
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.boot.module.business.basic.bankaccount.dao.BasicBankAccountDao;
+import com.diluxue.diplus.boot.module.business.basic.bankaccount.domain.dto.BasicBankAccountUpdateDTO;
+import com.diluxue.diplus.boot.module.business.basic.bankaccount.domain.entity.BasicBankAccountEntity;
+import com.diluxue.diplus.boot.module.business.basic.bankaccount.service.impl.BasicBankAccountServiceImpl;
+import com.diluxue.diplus.boot.module.business.basic.currency.dao.BasicCurrencyDao;
+import com.diluxue.diplus.boot.module.business.basic.currency.domain.entity.BasicCurrencyEntity;
+import com.diluxue.diplus.boot.module.business.customer.controller.admin.CustomerArchiveController;
+import com.diluxue.diplus.boot.module.business.partner.factory.controller.admin.PartnerFactoryController;
+import com.diluxue.diplus.boot.module.business.partner.supplier.controller.admin.PartnerSupplierController;
+import com.diluxue.diplus.boot.module.business.supply.controller.admin.SupplyController;
 import com.diluxue.diplus.boot.module.business.basic.company.service.impl.BasicCompanyServiceImpl;
 import com.diluxue.diplus.boot.module.business.basic.company.domain.dto.BasicCompanyUpdateDTO;
 import com.diluxue.diplus.boot.module.business.basic.company.domain.dto.BasicCompanyAddDTO;
@@ -15,8 +26,18 @@ import com.diluxue.diplus.boot.config.MvcConfig;
 import jakarta.validation.Validation;
 import java.math.BigDecimal;
 import org.junit.jupiter.api.Test;
+import org.springframework.core.annotation.AnnotatedElementUtils;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestMethod;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
 /**
  * 基础档案授权、输入和审计契约。
@@ -24,6 +45,85 @@ import static org.junit.jupiter.api.Assertions.*;
  * @since 2026/12/23
  */
 class BasicArchiveTest {
+    /** 执行流程：锁定已引用的币种 -> 尝试删除和改码 -> 检查两次拒绝均使用固定提示。 */
+    @Test
+    void financeCurrencyCannotBeDeletedOrRecoded() {
+        // 模拟调用者有改码权限，避免字段裁剪掩盖引用校验。
+        var fields = mock(FieldAccess.class);
+        // 仅替换底层映射，实际走币种编辑和删除入口。
+        var dao = mock(BasicCurrencyDao.class);
+        // 命中引用后不应进入默认币种替换或工艺路线查询。
+        var service = new BasicCurrencyServiceImpl(fields, null, null);
+        // 使用与实际服务相同的父类映射入口。
+        ReflectionTestUtils.setField(service, "baseMapper", dao);
+        // 同一主键的历史财务单据仍按旧编码归集。
+        var old = new BasicCurrencyEntity();
+        // 标识待改码的历史期间。
+        old.setId(71L);
+        old.setCode("CNY");
+        // 锁内版本匹配，仅财务引用阻止保存。
+        when(dao.lockVersion(71L)).thenReturn(2);
+        when(dao.selectById(71L)).thenReturn(old);
+        when(dao.referenced(71L)).thenReturn(true);
+        // 两种操作共用同一版本。
+        var input = new BasicCurrencyUpdateDTO();
+        // 以新编码触发编辑入口的引用检查。
+        input.setId(71L);
+        input.setVersion(2);
+        input.setCode("USD");
+        // 仅模拟字段合并，其余校验走真实服务。
+        when(fields.merge(any(BasicCurrencyUpdateDTO.class), same(input))).thenReturn(input);
+        // 删除和改码均拒绝，不回传单号、旧币种或业务金额。
+        assertEquals("币种已被引用，不能删除或更换编码", assertThrows(BusinessException.class, () -> service.delete(input)).getMessage());
+        assertEquals("币种已被引用，不能删除或更换编码", assertThrows(BusinessException.class, () -> service.update(input)).getMessage());
+        // 两次独立操作各自执行引用检查。
+        verify(dao, times(2)).referenced(71L);
+    }
+
+    /** 执行流程：锁定收款账户 -> 模拟命中历史单据 -> 仅返回固定提示并终止写入。 */
+    @Test
+    void financeAccountCannotBeDeleted() {
+        // 删除入口仅需要档案行和引用存在性。
+        var dao = mock(BasicBankAccountDao.class);
+        // 操作不改写业务字段。
+        var service = new BasicBankAccountServiceImpl(mock(FieldAccess.class));
+        // 复用真实删除流程。
+        ReflectionTestUtils.setField(service, "baseMapper", dao);
+        // 历史收款关联的独立主键。
+        var row = new BasicBankAccountEntity();
+        // 在行锁及版本匹配后命中引用。
+        row.setId(72L);
+        when(dao.lockVersion(72L)).thenReturn(1);
+        when(dao.selectById(72L)).thenReturn(row);
+        when(dao.usedByOrder(72L)).thenReturn(true);
+        // 提交前端读取到的版本。
+        var input = new BasicBankAccountUpdateDTO();
+        // 匹配同一账户，排除版本冲突等其他失败。
+        input.setId(72L);
+        input.setVersion(1);
+        // 拒绝时不带账户或单号。
+        assertEquals("已有单据引用，不能删除", assertThrows(BusinessException.class, () -> service.delete(input)).getMessage());
+    }
+
+    /** 执行流程：读取往来单位及科目控制器 -> 筛出删除路由 -> 仅允许独立明细的既有删除入口。 */
+    @Test
+    void partnerAndSubjectMastersHaveNoDeleteRoute() {
+        // 财务及库存按主档键保留历史，生产线、付款方式与附件另有独立约束。
+        Map.of(CustomerArchiveController.class, List.of(), SupplyController.class, List.of(),
+                PartnerSupplierController.class, List.of("/attachments", "/pay-types"),
+                PartnerFactoryController.class, List.of("/lines")).forEach((type, allowed) -> {
+            // 解析 Spring 组合注解，覆盖 DeleteMapping 和显式 DELETE 方法。
+            var paths = Arrays.stream(type.getDeclaredMethods())
+                    .map(method -> AnnotatedElementUtils.findMergedAnnotation(method, RequestMapping.class))
+                    .filter(Objects::nonNull)
+                    .filter(mapping -> Arrays.asList(mapping.method()).contains(RequestMethod.DELETE))
+                    .flatMap(mapping -> mapping.path().length == 0 ? Stream.of("") : Arrays.stream(mapping.path()))
+                    .sorted().toList();
+            // 若将来增加主档删除，须先实现相应反向引用保护。
+            assertEquals(allowed, paths, type.getSimpleName());
+        });
+    }
+
     /** 新增、编辑和输出必须在真实授权目录可解析。 */
     @Test
     void everyFieldRegistered() {

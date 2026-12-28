@@ -1,0 +1,72 @@
+package com.diluxue.diplus.boot.module.business.finance.domain.dto;
+
+import com.diluxue.diplus.base.module.support.audit.security.*;
+import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
+import com.fasterxml.jackson.annotation.JsonAnySetter;
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.*;
+import lombok.Getter;
+import lombok.Setter;
+import java.util.*;
+
+/**
+ * 只有明确提交的键进入变更集，字段类型与授权按入口独立校验。
+ * @author DiPlus
+ * @since 2026/12/28
+ */
+@Getter
+@Setter
+public class FinanceUpdateDTO {
+    /** 更新时的单据与读取版本。 */
+    @Positive
+    @SerializeAsString
+    private Long id;
+    /** 原单版本，仅编辑使用。 */
+    @PositiveOrZero
+    private Integer version;
+    /** 缺省保留原明细，提交时要求完整的可见行键。 */
+    @Size(min=1,max=500)
+    private List<@NotNull @Valid Item> lines;
+    /** 单头动态值走设计模块存储。 */
+    @AuditField(policy=AuditFieldPolicy.IGNORE)
+    private Map<String,List<String>> extensions;
+    /** 金额和关联档案等受控值永不作为原始请求记入日志。 */
+    @JsonIgnore
+    @AuditField(policy=AuditFieldPolicy.IGNORE)
+    private final Map<String,String> values = new LinkedHashMap<>();
+
+    /** 接收单头键值 -> 保留空字符串与缺键的区别。 */
+    @JsonAnySetter
+    public void put(String key, String value) {
+        values.put(key, value);
+    }
+
+    /** 独立行键，避免按显示顺序回写无权字段。 */
+    @Schema(description = "明细需填 subjectId 和非零 amount。异常费用正数增加应付，负数减少应付，异常费用及调账须逐行填写 reason。预收款仅允许正数。")
+    @Getter
+    @Setter
+    public static class Item {
+        /** 原明细主键，新增行为空。 */
+        @Positive
+        @SerializeAsString
+        private Long id;
+        /** 按稳定行键提交的动态列。 */
+        @AuditField(policy=AuditFieldPolicy.IGNORE)
+        private Map<String,List<String>> rowExtensions;
+        /** 实际提交的明细字段名与文本值。 */
+        @JsonIgnore
+        @AuditField(policy=AuditFieldPolicy.IGNORE)
+        private final Map<String,String> values = new LinkedHashMap<>();
+
+        /** 记录指定行的键值 -> 留待合并到原行前进行权限校验。 */
+        @JsonAnySetter
+        public void put(String key, String value) {
+            values.put(key, value);
+        }
+    }
+
+    /** 专用操作仅接收标识和版本。 */
+    public record Transition(@Positive @NotNull Long id, @NotNull @PositiveOrZero Integer version) {}
+}

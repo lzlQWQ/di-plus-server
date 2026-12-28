@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.finance.dao.FinanceDocumentDao">
+    <!-- 锁和台账不借用额外人员查看授权。 -->
+    <sql id="scope">
+        <choose>
+            <when test="dataScope != null and dataScope.kind.name() == 'ALL'"/>
+            <when test="dataScope != null and dataScope.kind.name() == 'SELF'">
+                AND d.create_by = #{dataScope.userId}
+            </when>
+            <when test="dataScope != null and (dataScope.kind.name() == 'DEPARTMENTS' or dataScope.kind.name() == 'SELF_OR_DEPARTMENTS') and dataScope.departmentIds != null and !dataScope.departmentIds.isEmpty()">
+                AND (d.department_id IN
+                <foreach collection="dataScope.departmentIds" item="department" open="(" close=")" separator=",">#{department}</foreach>
+                <if test="dataScope.kind.name() == 'SELF_OR_DEPARTMENTS'">OR d.create_by = #{dataScope.userId}</if>)
+            </when>
+            <otherwise>AND 1 = 0</otherwise>
+        </choose>
+    </sql>
+
+    <select id="lock" resultType="long">
+        SELECT d.id FROM finance_document d
+        WHERE d.deleted = 0 AND d.kind = #{kind} AND d.id = #{id}
+        <include refid="scope"/>
+        FOR UPDATE
+    </select>
+
+    <select id="balances" resultType="com.diluxue.diplus.boot.module.business.finance.domain.entity.FinanceDocument">
+        SELECT d.partner_type, d.partner_id, d.currency_code, SUM(e.amount) AS total_amount
+        FROM finance_document d JOIN finance_entry e ON e.document_id = d.id
+        WHERE d.deleted = 0 AND d.kind = #{kind}
+        <include refid="scope"/>
+        AND (d.partner_type, d.partner_id, d.currency_code) IN
+        <foreach collection="items" item="v" open="(" close=")" separator=",">
+            (#{v.partnerType}, #{v.partnerId}, #{v.currencyCode})
+        </foreach>
+        GROUP BY d.partner_type, d.partner_id, d.currency_code
+    </select>
+    <!-- 档案删除检查覆盖全部未删除单据，冲销或作废不解除历史关联。 -->
+    <sql id="referencesCurrency">
+        EXISTS(SELECT 1 FROM finance_document WHERE currency_id = #{id} AND deleted = 0 FOR SHARE)
+    </sql>
+    <sql id="referencesAccount">
+        EXISTS(SELECT 1 FROM finance_document WHERE account_id = #{id} AND deleted = 0 FOR SHARE)
+    </sql>
+    <sql id="referencesDepartment">
+        EXISTS(SELECT 1 FROM finance_document WHERE department_id = #{id} AND deleted = 0 FOR SHARE)
+    </sql>
+</mapper>

@@ -19,13 +19,15 @@
             <if test="row.id != null">AND id != #{row.id}</if>
             FOR UPDATE)
     </select>
-    <select id="referenced" resultType="boolean">
+    <!-- 财务按币种编码跨期间归集，已有财务单据时改码和删除均须阻止。 -->
+    <select id="referenced" resultType="boolean" flushCache="true" useCache="false">
         SELECT EXISTS(SELECT 1 FROM basic_currency WHERE deleted=0 AND standard_id=#{id} FOR SHARE)
             OR EXISTS(SELECT 1 FROM basic_company
             WHERE deleted=0 AND (currency_id=#{id} OR settle_currency_id=#{id}) FOR SHARE)
             OR EXISTS(SELECT 1 FROM partner_archive WHERE deleted=0 AND currency_id=#{id} FOR SHARE)
             OR EXISTS(SELECT 1 FROM customer_archive WHERE deleted=0 AND default_currency_id=#{id} FOR SHARE)
             OR EXISTS(SELECT 1 FROM partner_supplier_address WHERE deleted=0 AND currency_id=#{id} FOR SHARE)
+            OR <include refid="com.diluxue.diplus.boot.module.business.finance.dao.FinanceDocumentDao.referencesCurrency"/>
     </select>
     <!-- 删除校验只返回是否占用，覆盖所有未删除单据，不返回跨范围的单号。 -->
     <select id="usedByOrder" resultType="boolean">

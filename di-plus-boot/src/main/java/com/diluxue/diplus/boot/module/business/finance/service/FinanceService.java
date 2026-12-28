@@ -1,0 +1,842 @@
+package com.diluxue.diplus.boot.module.business.finance.service;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.baomidou.mybatisplus.core.toolkit.support.SFunction;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.domain.PageParam;
+import com.diluxue.diplus.base.common.domain.SelectOptionVO;
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.util.*;
+import com.diluxue.diplus.base.module.support.audit.async.AuditEventPublisher;
+import com.diluxue.diplus.base.module.support.audit.context.AuditContext;
+import com.diluxue.diplus.base.module.support.audit.context.AuditContextHolder;
+import com.diluxue.diplus.base.module.support.audit.event.*;
+import com.diluxue.diplus.base.module.support.datachangelog.constant.*;
+import com.diluxue.diplus.base.module.support.datachangelog.dao.DataChangeLogDao;
+import com.diluxue.diplus.base.module.support.datachangelog.domain.dto.query.DataChangeLogQueryDTO;
+import com.diluxue.diplus.boot.module.business.finance.dao.*;
+import com.diluxue.diplus.boot.module.business.finance.domain.dto.*;
+import com.diluxue.diplus.boot.module.business.finance.domain.entity.*;
+import com.diluxue.diplus.boot.module.business.finance.domain.vo.FinanceVO;
+import com.diluxue.diplus.boot.module.business.finance.service.FinanceKind.Partner;
+import com.diluxue.diplus.boot.module.business.finance.service.FinanceKind.Status;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.BeanUtils;
+import org.springframework.beans.BeanWrapperImpl;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.LocalDate;
+import java.time.DateTimeException;
+import java.util.*;
+import java.util.function.Consumer;
+import java.util.stream.Collectors;
+
+import static com.diluxue.diplus.boot.module.business.finance.service.FinanceKind.Status.*;
+
+/**
+ * 应收与应付内部台账。业务入口、行身份、对象和币种由服务端复核，不调用任何资金通道。
+ * @author DiPlus
+ * @since 2026/12/28
+ */
+@Service
+@RequiredArgsConstructor
+@Slf4j
+public class FinanceService {
+    private final FinanceDocumentDao documents;
+    private final FinanceLineDao lines;
+    private final FinanceEntryDao ledger;
+    private final FinanceSources sources;
+    private final FieldAccess fields;
+    private final DataScopeOperations scopes;
+    private final DataScopeResolver resolver;
+    private final PageDesignService design;
+    private final BizNoUtil numbers;
+    private final AuditEventPublisher publisher;
+    private final DataChangeLogDao logs;
+
+    /** 各单据公用的只读主表列，余额需独立查账。 */
+    private static final List<String> READ_ONLY = List.of("number", "status", "totalAmount", "baseAmount",
+            "createTime", "updateTime", "approveTime", "postTime", "reverseTime");
+    /** 同一对象和币种只能合计有权查看金额、身份和状态的模块。 */
+    private static final List<String> BALANCE_FIELDS = List.of("balance", "totalAmount", "status", "partnerType", "partnerId", "currencyId");
+    /** 限制每张单据可保存的最大科目明细数。 */
+    private static final int MAX_DOCUMENT_LINES = 500;
+    /** 表头由静态属性映射，不接收外部 SQL 表达式。 */
+    private static final Map<String, SFunction<FinanceDocument, ?>> HEADERS = Map.ofEntries(
+            Map.entry("number", FinanceDocument::getNumber),
+            Map.entry("status", FinanceDocument::getStatus),
+            Map.entry("date", FinanceDocument::getDate),
+            Map.entry("partnerType", FinanceDocument::getPartnerType),
+            Map.entry("exchangeRate", FinanceDocument::getExchangeRate),
+            Map.entry("totalAmount", FinanceDocument::getTotalAmount),
+            Map.entry("baseAmount", FinanceDocument::getBaseAmount),
+            Map.entry("remark", FinanceDocument::getRemark),
+            Map.entry("receiptNo", FinanceDocument::getReceiptNo),
+            Map.entry("createTime", FinanceDocument::getCreateTime),
+            Map.entry("updateTime", FinanceDocument::getUpdateTime),
+            Map.entry("approveTime", FinanceDocument::getApproveTime),
+            Map.entry("postTime", FinanceDocument::getPostTime),
+            Map.entry("reverseTime", FinanceDocument::getReverseTime));
+
+    /** 校验财务条件 -> 失败仅返回可定位的规则说明，不包含受限金额。 */
+    static void check(boolean valid, String message) {
+        if (!valid) {
+            // 日志只使用服务端的固定规则说明。
+            log.error("往来财务 - 单据校验未通过, 原因: {}", message);
+            throw new BusinessException(UserErrorCode.PARAM_ERROR, message);
+        }
+    }
+
+    /** 区分业务错误和越权 -> 拒绝时隐藏记录是否存在。 */
+    private static void permit(boolean valid) {
+        if (!valid) {
+            // 不泄露对象与账户标识。
+            log.error("往来财务 - 拒绝访问, 操作人: {}", RequestUtil.getRequestUserId());
+            throw new BusinessException(UserErrorCode.NO_PERMISSION, "请核对财务操作、字段、记录范围及来源权限");
+        }
+    }
+
+    /** 获取当前身份 -> 校验管理员或当前请求的有效操作授权。 */
+    private static boolean granted(String permission) {
+        // 不缓存权限，开放平台与网页共享有效身份。
+        var user = RequestUtil.getRequestUser();
+        if (user == null) return false;
+        if (Boolean.TRUE.equals(user.getAdministratorFlag())) return true;
+        // 非管理账号逐项核对本次授权。
+        var grants = RequestUtil.getUserPermission();
+        return grants != null && grants.getPermissionList() != null && grants.getPermissionList().contains(permission);
+    }
+
+    /** 入口查询权 -> 独立操作授权，两者缺一不可。 */
+    public void require(FinanceKind k, String action) {
+        // 不按其他同表单据的授权放行。
+        permit(granted(k.permission + "query") && granted(k.permission + action));
+    }
+
+    /** 固定目录 -> 当前字段 -> 明细整组或对象类型，来源标签另由档案服务核验。 */
+    public boolean authorized(FinanceKind k, String key) {
+        // 跨入口的独有字段不能借同名权限读取。
+        if (!k.headers.contains(key) && !k.columns.contains(key) && !READ_ONLY.contains(key)
+                && !key.equals("lines") && !key.equals("balance")) return false;
+        // 合计与余额还原自明细金额，必须同时具备原值的查看权限，不能借导出、筛选或通知反推。
+        if (key.equals("totalAmount") && !authorized(k, "amount")) return false;
+        if (key.equals("baseAmount") && (!authorized(k, "totalAmount") || !authorized(k, "exchangeRate"))) return false;
+        if (key.equals("balance") && BALANCE_FIELDS.stream().filter(f -> !f.equals("balance"))
+                .anyMatch(f -> !authorized(k, f))) return false;
+        // 先检查整组和对应类型，再允许导出与展示指定键。
+        return fields.canView(k.resource, key)
+                && (!k.columns.contains(key) || fields.canView(k.resource, "lines"))
+                && (!key.equals("partnerId") || fields.canView(k.resource, "partnerType"));
+    }
+
+    /** 按单据字段 -> 二次验证档案来源 -> 返回可选标签。 */
+    public List<SelectOptionVO> options(FinanceKind k, String field, String partnerType, String keyword, Long selectedId) {
+        // 防止用关联选项探测隐藏的往来单位。
+        require(k, "query");
+        permit(authorized(k, field));
+        return sources.options(k, field, partnerType, keyword, selectedId);
+    }
+
+    /** 限定类型和主键 -> 写入时先在普通范围锁定 -> 读取时仅展示可使用人员扩展范围。 */
+    private FinanceDocument read(FinanceKind k, Long id, boolean lock, boolean display) {
+        // 锁定、外发和展示的额外查看权分开处理。
+        require(k, "query");
+        if (lock) permit(documents.lock(k.name(), id, resolver.resolve(k.scope)) != null);
+        // 同表记录不可错用另一模块的范围。
+        var q = Wrappers.lambdaQuery(FinanceDocument.class).eq(FinanceDocument::getKind, k.name()).eq(FinanceDocument::getId, id);
+        // 锁定后重查原值，用于版本和合并校验。
+        var doc = documents.selectOne(display ? scopes.read(q, k.scope, FinanceDocument::getDepartmentId)
+                : scopes.query(q, k.scope, FinanceDocument::getDepartmentId));
+        permit(doc != null);
+        return doc;
+    }
+
+    /** 受控表头 -> 来源键复核 -> 动态字段及日期 -> 稳定排序后按当前范围计数。 */
+    private LambdaQueryWrapper<FinanceDocument> query(FinanceKind k, FinanceQueryDTO input) {
+        // 导出和分页共用完全相同的过滤条件。
+        require(k, "query");
+        var q = Wrappers.lambdaQuery(FinanceDocument.class).eq(FinanceDocument::getKind, k.name());
+        // 受控字段不能用于无权限筛选或排序。
+        applyHeaders(k, input, q);
+        // 关联键必须回到允许查询的档案，而非仅按任意 ID 过滤。
+        if (input.getPartnerType() != null && !input.getPartnerType().isBlank()) {
+            permit(authorized(k, "partnerType") && validType(k, input.getPartnerType()));
+            q.eq(FinanceDocument::getPartnerType, input.getPartnerType());
+        }
+        if (input.getPartnerId() != null) {
+            permit(authorized(k, "partnerId") && validType(k, input.getPartnerType())
+                    && sources.names(k, "partnerId", input.getPartnerType(), Set.of(input.getPartnerId()), false).containsKey(input.getPartnerId()));
+            q.eq(FinanceDocument::getPartnerId, input.getPartnerId());
+        }
+        if (input.getCurrencyId() != null) {
+            permit(authorized(k, "currencyId") && sources.names(k, "currencyId", null,
+                    Set.of(input.getCurrencyId()), false).containsKey(input.getCurrencyId()));
+            q.eq(FinanceDocument::getCurrencyId, input.getCurrencyId());
+        }
+        // 收款账户只属于预收款，隐藏或其他模块不能通过条件匹配记录数。
+        if (input.getAccountId() != null) {
+            permit(authorized(k, "accountId") && sources.names(k, "accountId", null,
+                    Set.of(input.getAccountId()), false).containsKey(input.getAccountId()));
+            q.eq(FinanceDocument::getAccountId, input.getAccountId());
+        }
+        // 单号用字面条件，日期包含首尾两日。
+        if (input.getKeyword() != null && !input.getKeyword().isBlank()) {
+            permit(authorized(k, "number"));
+            q.like(FinanceDocument::getNumber, input.getKeyword().trim().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_"));
+        }
+        if (input.getStatus() != null && !input.getStatus().isBlank()) {
+            permit(authorized(k, "status"));
+            q.eq(FinanceDocument::getStatus, input.getStatus());
+        }
+        if (input.getStartDate() != null || input.getEndDate() != null) {
+            permit(authorized(k, "date"));
+            check(input.getStartDate() == null || input.getEndDate() == null || !input.getEndDate().isBefore(input.getStartDate()),
+                    "日期区间无效");
+            q.ge(input.getStartDate() != null, FinanceDocument::getDate, input.getStartDate())
+                    .le(input.getEndDate() != null, FinanceDocument::getDate, input.getEndDate());
+        }
+        // 动态筛选先于总数、分页和导出。
+        design.restrict(q, k.resource, input.getExtensionFilter());
+        q.orderByDesc(FinanceDocument::getCreateTime, FinanceDocument::getId);
+        return scopes.read(q, k.scope, FinanceDocument::getDepartmentId);
+    }
+
+    /** 表头白名单和权限 -> 中文名称匹配所有对应编码 -> 其他列及排序使用公共表头能力。 */
+    private void applyHeaders(FinanceKind k, FinanceQueryDTO input, LambdaQueryWrapper<FinanceDocument> q) {
+        // 先验证整体请求，避免重复的枚举条件被拆分后逃过校验。
+        PageUtil.validateHeaders(input);
+        if (input.getHeaderSort() != null) permit(authorized(k, input.getHeaderSort().getField()));
+        // 分批导出会再次使用原始条件，不在原 DTO 中替换用户提交的中文。
+        var ordinary = new FinanceQueryDTO();
+        ordinary.setHeaderSort(input.getHeaderSort());
+        var filters = new ArrayList<PageParam.HeaderFilter>();
+        if (input.getHeaderFilters() != null) for (var filter : input.getHeaderFilters()) {
+            String field = filter.getField();
+            permit(authorized(k, field));
+            // 中文模糊匹配可能对应多个状态，如“已”对应已审核、已过账、已冲销和已作废。
+            String text = filter.getValue().strip();
+            if (field.equals("status")) {
+                var codes = Arrays.stream(Status.values()).filter(s -> s.title.contains(text) || s.name().contains(text))
+                        .map(Status::name).toList();
+                q.in(FinanceDocument::getStatus, codes.isEmpty() ? List.of("") : codes);
+            } else if (field.equals("partnerType")) {
+                var codes = Arrays.stream(Partner.values()).filter(p -> p.title.contains(text) || p.name().contains(text))
+                        .map(Partner::name).toList();
+                q.in(FinanceDocument::getPartnerType, codes.isEmpty() ? List.of("") : codes);
+            } else {
+                filters.add(filter);
+            }
+        }
+        // 非枚举列保留统一转义与字段映射。
+        ordinary.setHeaderFilters(filters);
+        PageUtil.applyHeaders(ordinary, q, HEADERS);
+    }
+
+    /** 先分页 -> 批量解析主表字段、标签及可见余额。 */
+    @Transactional(readOnly = true)
+    public FinanceVO.Listing page(FinanceKind k, FinanceQueryDTO input) {
+        // 防止负页长绕过分页限制。
+        check(input.getPageNum() > 0 && input.getPageSize() > 0, "请输入有效页码和每页条数");
+        var page = documents.selectPage(new Page<>(input.getPageNum(), input.getPageSize()), query(k, input));
+        return new FinanceVO.Listing(page.getTotal(), project(k, page.getRecords(), false, false).stream().map(FinanceVO::new).toList());
+    }
+
+    /** 读取完整筛选范围 -> 每批解析关联及行值 -> 按单消费，超限立即停止后续查询。 */
+    @Transactional(readOnly = true)
+    public void exportRows(FinanceKind k, FinanceQueryDTO input, Consumer<Map<String, Object>> consume) {
+        // 检查整单导出动作，不接受页码缩窄范围。
+        require(k, "export");
+        // 限制中间批次的单据数，按单最多 500 行计算，原始明细最多暂存 25,000 行。
+        final int batchSize = 50;
+        // 同一事务内采用稳定顺序分批，任一工作表超限时回调抛错，中止后续查询。
+        for (int i = 1; ; i++) {
+            var batch = documents.selectPage(new Page<>(i, batchSize, false), query(k, input)).getRecords();
+            project(k, batch, true, false).forEach(consume);
+            if (batch.size() < batchSize) return;
+        }
+    }
+
+    /** 原单展示范围 -> 按本单和来源权限裁剪明细。 */
+    @Transactional(readOnly = true)
+    public Map<String, Object> detail(FinanceKind k, Long id) {
+        // 展示允许已获授的关联人员查看。
+        return project(k, List.of(read(k, id, false, true)), true, false).getFirst();
+    }
+
+    /** 通知使用原始范围 -> 已引用的关联档案不可见时整单拒发。 */
+    @Transactional(readOnly = true)
+    public Map<String, Object> snapshot(FinanceKind k, Long id) {
+        // 不把额外人员查看权转为外发权。
+        return project(k, List.of(read(k, id, false, false)), true, true).getFirst();
+    }
+
+    /** 仅按已授权父单查询 -> 以稳定行序排列。 */
+    private List<FinanceLine> children(List<Long> ids) {
+        // 主键由上游受控查询产生，空列表不得退化为全表读取。
+        if (ids.isEmpty()) return List.of();
+        return lines.selectList(Wrappers.lambdaQuery(FinanceLine.class).in(FinanceLine::getDocumentId, ids)
+                .orderByAsc(FinanceLine::getDocumentId, FinanceLine::getSeq));
+    }
+
+    /** 对象身份、主键和跨期币种编码 -> 同组余额键。 */
+    private static List<Object> account(FinanceDocument doc) {
+        // 同名供应商和加工厂各自记账。
+        return List.of(doc.partnerType, doc.partnerId, doc.currencyCode);
+    }
+
+    /** 过滤不可见对象和币种 -> 各来源模块独立授权汇总 -> 按方向合并。 */
+    private Map<List<Object>, BigDecimal> balances(FinanceKind k, List<FinanceDocument> docs) {
+        // 金额与余额独立授权，缺一项则不允许用合计反推。
+        var values = new HashMap<List<Object>, BigDecimal>();
+        if (docs.isEmpty() || !BALANCE_FIELDS.stream().allMatch(key -> authorized(k, key))) return values;
+        // 有权但暂无过账时应显示零余额。
+        docs.forEach(d -> values.put(account(d), BigDecimal.ZERO));
+        for (var source : FinanceKind.values()) {
+            // 禁止仅凭当前模块的查询权汇总其他模块的往来。
+            if (source.payable != k.payable || !granted(source.permission + "query")
+                    || !BALANCE_FIELDS.stream().allMatch(key -> authorized(source, key))) continue;
+            // 每种单据分别应用其自身部门和创建人范围。
+            for (var v : documents.balances(source.name(), docs, resolver.resolve(source.scope))) {
+                values.merge(account(v), v.totalAmount, BigDecimal::add);
+            }
+        }
+        return values;
+    }
+
+    /** 读取授权字段 -> 关联主键和名称同时可见才输出 -> 金额按十进制文本返回。 */
+    private Map<String, Object> visible(FinanceKind k, Object row, List<String> keys,
+                                        Map<String, Map<Long, String>> labels, boolean strict) {
+        // 只读模型由受控列生成，不直接序列化含敏感信息的实体。
+        var result = new LinkedHashMap<String, Object>();
+        var bean = new BeanWrapperImpl(row);
+        result.put("id", bean.getPropertyValue("id").toString());
+        for (var key : keys) {
+            // 未授权列不输出键。
+            if (!authorized(k, key)) continue;
+            var value = bean.getPropertyValue(key);
+            if (value == null) continue;
+            if (key.endsWith("Id")) {
+                // 发送通知时引用失效不能以空值降级。
+                var label = labels.getOrDefault(key, Map.of()).get(value);
+                if (strict) permit(label != null);
+                if (label == null) continue;
+                result.put(key.substring(0, key.length() - 2) + "Name", label);
+            }
+            // 不丢失长整数和十进制精度。
+            result.put(key, value instanceof BigDecimal n ? n.toPlainString() : value.toString());
+        }
+        return result;
+    }
+
+    /** 批量准备档案标签 -> 裁剪单头 -> 按需填充授权明细和动态值。 */
+    private List<Map<String, Object>> project(FinanceKind k, List<FinanceDocument> docs, boolean detail, boolean strict) {
+        if (docs.isEmpty()) return List.of();
+        // 开放通知必须同时验证原始来源，不能使用历史回显作为授权依据。
+        if (strict) verifySources(k, docs.getFirst(), children(List.of(docs.getFirst().id)), false);
+        // 以对象类别隔离同一个主键在不同档案下的标签。
+        var byType = docs.stream().collect(Collectors.groupingBy(FinanceDocument::getPartnerType));
+        var result = new HashMap<Long, Map<String, Object>>();
+        var keys = new ArrayList<>(k.headers);
+        keys.addAll(READ_ONLY);
+        design.fill(k.resource, docs);
+        for (var group : byType.values()) {
+            // 每一类对象集中查询一次来源，不按单头逐条访问。
+            var labels = new HashMap<String, Map<Long, String>>();
+            for (var key : k.headers) {
+                if (!key.endsWith("Id") || !authorized(k, key)) continue;
+                var ids = group.stream().map(d -> (Long) new BeanWrapperImpl(d).getPropertyValue(key))
+                        .filter(Objects::nonNull).collect(Collectors.toSet());
+                labels.put(key, sources.names(k, key, group.getFirst().partnerType, ids, false));
+            }
+            for (var d : group) {
+                // 版本为写入定位条件，扩展字段由设计模块单独裁剪。
+                var out = visible(k, d, keys, labels, strict);
+                out.put("version", d.version);
+                out.put("extensions", Objects.requireNonNullElse(d.extensions, Map.of()));
+                result.put(d.id, out);
+            }
+        }
+        // 只有两项来源均可见才能取得该账户余额。
+        var amounts = balances(k, docs.stream().filter(d -> result.get(d.id).containsKey("partnerId")
+                && result.get(d.id).containsKey("currencyId")).toList());
+        for (var d : docs) {
+            var amount = amounts.get(account(d));
+            if (amount != null) result.get(d.id).put("balance", amount.toPlainString());
+        }
+        if (detail && authorized(k, "lines")) {
+            // 同批加载明细与科目；页面明细扩展只在单据详情和工作簿中处理。
+            var rows = children(docs.stream().map(FinanceDocument::getId).toList());
+            var grouped = rows.stream().collect(Collectors.groupingBy(FinanceLine::getDocumentId));
+            var labels = new HashMap<String, Map<Long, String>>();
+            if (authorized(k, "subjectId")) labels.put("subjectId", sources.names(k, "subjectId", null,
+                    rows.stream().map(FinanceLine::getSubjectId).collect(Collectors.toSet()), false));
+            for (var d : docs) {
+                var items = grouped.getOrDefault(d.id, List.of());
+                design.fillRows(k.resource, d.id, "lines", items, FinanceLine::getId);
+                // 行主键只在整组可见后返回。
+                var linesOut = new ArrayList<Map<String, Object>>();
+                for (var row : items) {
+                    var out = visible(k, row, k.columns, labels, strict);
+                    out.put("rowExtensions", Objects.requireNonNullElse(row.rowExtensions, Map.of()));
+                    linesOut.add(out);
+                }
+                result.get(d.id).put("lines", linesOut);
+            }
+        }
+        // 输出顺序使用数据库稳定排序，不能按分类重排。
+        return docs.stream().map(d -> result.get(d.id)).toList();
+    }
+
+    /** 往来方向 -> 允许的来源档案类型。 */
+    static boolean validType(FinanceKind k, String type) {
+        // 应付只接受供应商或加工厂，应收只接受客户。
+        return k.payable ? Partner.SUPPLIER.name().equals(type) || Partner.FACTORY.name().equals(type)
+                : Partner.CUSTOMER.name().equals(type);
+    }
+
+    /** 解析显式输入 -> 按字段校验精度和长度 -> 不允许日期或金额被数据库截断。 */
+    static Object parse(Class<?> type, String value, String key) {
+        if (value == null || value.isBlank()) return null;
+        // 原始值仅用于当前字段的转换，不写入日志。
+        String raw = value.strip();
+        try {
+            if (type == Long.class) {
+                long id = Long.parseLong(raw);
+                check(id > 0, "档案标识无效");
+                return id;
+            }
+            if (type == LocalDate.class) {
+                var day = LocalDate.parse(raw);
+                check(day.getYear() >= 1000 && day.getYear() <= 9999, "日期超出范围");
+                return day;
+            }
+            if (type == BigDecimal.class) {
+                // 拒绝科学计数法及溢出，不做隐式舍入。
+                if (key.equals("amount")) check(raw.matches("-?[0-9]{1,12}(\\.[0-9]{1,2})?"), "金额最多12位整数、2位小数");
+                else check(raw.matches("[0-9]{1,6}(\\.[0-9]{1,6})?"), "汇率最多6位整数、6位小数");
+                return new BigDecimal(raw);
+            }
+            // 参考号为外部文本，保留前导零。
+            check(raw.length() <= (key.equals("receiptNo") ? 80 : 500), "财务单据文本超过长度限制");
+            return raw;
+        } catch (DateTimeException | NumberFormatException e) {
+            log.error("往来财务 - 日期或档案标识无效, 字段: {}", key);
+            throw new BusinessException(UserErrorCode.PARAM_ERROR, "请检查日期或档案标识");
+        }
+    }
+
+    /** 区分新增填写和编辑 -> 校验白名单 -> 仅覆盖实际提交的字段。 */
+    private void patch(FinanceKind k, Object target, Map<String, String> changes, boolean add) {
+        // 主表与独占明细的字段不可混用。
+        var keys = target instanceof FinanceDocument ? k.headers : k.columns;
+        var bean = new BeanWrapperImpl(target);
+        for (var change : changes.entrySet()) {
+            // 只对已授权目标属性执行类型转换。
+            String key = change.getKey();
+            permit(keys.contains(key) && authorized(k, key) && fields.canEdit(k.resource + (add ? "Create" : ""), key));
+            bean.setPropertyValue(key, parse(bean.getPropertyType(key), change.getValue(), key));
+        }
+    }
+
+    /** 根据稳定主键合并原行 -> 删除时核对所有列 -> 未提交明细则整组保留。 */
+    List<FinanceLine> merge(FinanceKind k, FinanceUpdateDTO input, List<FinanceLine> stored, boolean add) {
+        if (input.getLines() == null) return stored;
+        // 禁止通过增删整行间接修改隐藏金额。
+        permit(authorized(k, "lines") && fields.canEdit(k.resource + (add ? "Create" : ""), "lines"));
+        var existing = stored.stream().collect(Collectors.toMap(FinanceLine::getId, v -> v));
+        var result = new ArrayList<FinanceLine>();
+        for (var item : input.getLines()) {
+            // 单据内每个原行只能提交一次，新行不接受伪造的主键。
+            var row = new FinanceLine();
+            if (item.getId() != null) {
+                var old = existing.remove(item.getId());
+                check(old != null, "明细重复或不属于该单据");
+                BeanUtils.copyProperties(old, row);
+            }
+            // 原科目只在已有行中存在。仅修改原因时无需金额查看权。
+            Long oldSubject = row.subjectId;
+            patch(k, row, item.getValues(), add);
+            // 实际改换科目才复核金额，禁止借原行标识转移无权查看的款项。
+            if (item.getId() != null && !Objects.equals(oldSubject, row.subjectId)) permit(authorized(k, "amount"));
+            row.seq = result.size() + 1;
+            row.rowExtensions = item.getRowExtensions();
+            result.add(row);
+        }
+        if (!existing.isEmpty()) {
+            permit(k.columns.stream().allMatch(key -> authorized(k, key) && fields.canEdit(k.resource, key)));
+        }
+        return result;
+    }
+
+    /** 非空和正负规则 -> 原币合计 -> 按整单汇率四舍五入到本币分。 */
+    static void calculate(FinanceKind k, FinanceDocument doc, List<FinanceLine> rows) {
+        // 必填字段在合并后核对，兼容仅更新备注和动态列。
+        check(doc.date != null && validType(k, doc.partnerType) && doc.partnerId != null && doc.currencyId != null,
+                "请填写业务日期、有效往来对象和币种");
+        check(doc.exchangeRate != null && doc.exchangeRate.signum() > 0, "汇率必须大于零");
+        check(k != FinanceKind.advance || doc.accountId != null, "预收款必须选择收款账户");
+        check(!rows.isEmpty() && rows.size() <= MAX_DOCUMENT_LINES, "请提交1至500行明细");
+        // 期初、调账和异常费用保留正负方向。预收只录正数，过账时由系统扣减应收。
+        BigDecimal sum = BigDecimal.ZERO;
+        for (var row : rows) {
+            check(row.subjectId != null && row.amount != null && row.amount.signum() != 0, "请填写明细科目和非零金额");
+            if (k.positiveOnly()) check(row.amount.signum() > 0, "预收款金额须为正数");
+            if (k.required.contains("reason")) check(row.reason != null && !row.reason.isBlank(), "请填写每行的原因");
+            sum = sum.add(row.amount);
+        }
+        // 不允许分录合计为零或换算到本币后没有有效金额。
+        check(sum.signum() != 0, "单据合计不能为零");
+        doc.totalAmount = sum;
+        doc.baseAmount = sum.multiply(doc.exchangeRate).setScale(2, RoundingMode.HALF_UP);
+        check(doc.baseAmount.signum() != 0, "折算本币后金额为零，请检查汇率和金额");
+    }
+    /** 复核对象、账户与币种 -> 按主键顺序复核科目 -> 历史冲销只需档案仍可查。 */
+    private void verifySources(FinanceKind k, FinanceDocument doc, List<FinanceLine> rows, boolean active) {
+        // 任何关联来源无权时，都不允许利用历史主键改写或外发。
+        for (var key : k.headers) {
+            if (!key.endsWith("Id")) continue;
+            var id = (Long) new BeanWrapperImpl(doc).getPropertyValue(key);
+            permit(id != null && authorized(k, key) && sources.names(k, key, doc.partnerType, List.of(id), active).containsKey(id));
+        }
+        // 凭证科目按整组与明细列联合授权，整单的所有科目必须命中。
+        var ids = rows.stream().map(FinanceLine::getSubjectId).collect(Collectors.toCollection(TreeSet::new));
+        permit(!ids.isEmpty() && authorized(k, "subjectId") && sources.names(k, "subjectId", null, ids, active).keySet().containsAll(ids));
+    }
+
+    /** 锁定原单 -> 校验状态和来源，供通用页面动态列更新调用。 */
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    public void verifyExtensionUpdate(FinanceKind k, Long id) {
+        // 额外人员查看权不得用于通用更新。
+        require(k, "update");
+        permit(authorized(k, "status"));
+        var doc = read(k, id, true, false);
+        check(DRAFT.name().equals(doc.status), "仅草稿允许维护动态字段");
+        verifySources(k, doc, children(List.of(id)), true);
+    }
+
+    /** 复核原单范围和行活动权限 -> 仅已保存明细可进入动态列工作簿。 */
+    @Transactional(readOnly = true)
+    public FinanceDocument workbook(FinanceKind k, Long id, boolean writing) {
+        // 导入预览同样使用普通写范围。
+        require(k, writing ? "import" : "export");
+        permit(authorized(k, "lines"));
+        var doc = read(k, id, false, !writing);
+        doc.lines = children(List.of(id));
+        if (writing) {
+            // 草稿预览不写数据库，提交时重查并加锁。
+            require(k, "update");
+            permit(authorized(k, "status") && fields.canEdit(k.resource, "lines"));
+            check(DRAFT.name().equals(doc.status), "仅草稿可预览导入");
+            verifySources(k, doc, doc.lines, false);
+        }
+        design.fillRows(k.resource, id, "lines", doc.lines, FinanceLine::getId);
+        return doc;
+    }
+
+    /** 登录部门与实际范围核验 -> 初始化草稿，单号仅在业务校验通过后生成。 */
+    private FinanceDocument init(FinanceKind k) {
+        // 不接受客户端指定部门或创建人。
+        var doc = new FinanceDocument();
+        doc.departmentId = RequestUtil.getRequestUser().getDepartmentId();
+        check(doc.departmentId != null, "请先配置建档部门");
+        var scope = resolver.resolve(k.scope);
+        permit(switch (scope.kind()) {
+            case ALL, SELF, SELF_OR_DEPARTMENTS -> true;
+            case DEPARTMENTS -> scope.departmentIds().contains(doc.departmentId);
+            default -> false;
+        });
+        doc.kind = k.name();
+        doc.status = DRAFT.name();
+        doc.version = 0;
+        doc.deleted = false;
+        return doc;
+    }
+
+    /** 再验会话 -> 创建或按状态与版本更新 -> 期初占位冲突则整单回滚。 */
+    private void persist(FinanceKind k, FinanceDocument doc, String previous) {
+        // 清空可空列时不能依赖 MP 默认忽略空值的策略。
+        RequestUtil.verifyCurrentSession();
+        if (previous == null) {
+            check(documents.insert(doc) == 1, "新建财务单据失败");
+            return;
+        }
+        // 数据权限、状态和乐观锁必须在同一条更新中命中。
+        var q = Wrappers.lambdaUpdate(FinanceDocument.class).eq(FinanceDocument::getId, doc.id)
+                .eq(FinanceDocument::getKind, k.name()).eq(FinanceDocument::getStatus, previous)
+                .set(doc.remark == null, FinanceDocument::getRemark, null)
+                .set(doc.receiptNo == null, FinanceDocument::getReceiptNo, null)
+                .set(doc.approveTime == null, FinanceDocument::getApproveTime, null);
+        try {
+            // 使用带实体更新，版本由框架原子递增。
+            check(documents.update(doc, scopes.update(q, k.scope, FinanceDocument::getDepartmentId)) == 1,
+                    "单据版本、状态或授权已变化，请刷新");
+        } catch (DuplicateKeyException error) {
+            // 唯一约束拦截并发新增的第二张有效期初，不透露其他部门的单号。
+            log.error("往来财务 - 单据唯一性冲突, id: {}", doc.id);
+            if (k.opening && POSTED.name().equals(doc.status)) {
+                throw new BusinessException(UserErrorCode.PARAM_ERROR, "该对象和币种已有生效期初，请先核对原账");
+            }
+            throw error;
+        }
+    }
+
+    /** 比较持久化明细 -> 保存变化列与新增行 -> 按主键同步授权动态列。 */
+    private boolean persistLines(FinanceKind k, Long parent, List<FinanceLine> old, List<FinanceLine> rows, boolean add) {
+        // 先保留原行键，用于动态列权限和移除校验。
+        var keys = rows.stream().map(FinanceLine::getId).toList();
+        var original = old.stream().collect(Collectors.toMap(FinanceLine::getId, v -> v));
+        var removed = original.keySet().stream().filter(id -> !keys.contains(id)).toList();
+        boolean changed = !removed.isEmpty();
+        if (changed) check(lines.deleteByIds(removed) == removed.size(), "单据明细已变化");
+        for (var row : rows) {
+            // 新行由框架分配稳定主键，原行必须能匹配到本单。
+            row.documentId = parent;
+            if (row.id == null) {
+                row.version = 0;
+                row.deleted = false;
+                check(lines.insert(row) == 1, "保存财务明细失败");
+                changed = true;
+            } else {
+                // 只改动态列无须重写原始科目和金额。
+                var before = original.get(row.id);
+                if (Objects.equals(before.seq, row.seq) && Objects.equals(before.subjectId, row.subjectId)
+                        && before.amount.compareTo(row.amount) == 0 && Objects.equals(before.reason, row.reason)) continue;
+                var q = Wrappers.lambdaUpdate(FinanceLine.class).eq(FinanceLine::getId, row.id)
+                        .eq(FinanceLine::getDocumentId, parent).set(row.reason == null, FinanceLine::getReason, null);
+                check(lines.update(row, q) == 1, "明细版本已更新，请刷新");
+                changed = true;
+            }
+        }
+        // 先同步明细动态列，再合并静态变化标志，禁止短路跳过保存。
+        return design.saveRows(k.resource, parent, "lines", rows, keys, rows.stream().map(FinanceLine::getId).toList(), add) || changed;
+    }
+
+    /** 导入动作授权 -> 同事务逐单重验并保存 -> 任一失败整批回滚。 */
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    public void saveImported(FinanceKind k, List<FinanceUpdateDTO> inputs) {
+        // 复用网页新建时的原始权限与来源检查。
+        require(k, "import");
+        for (var input : inputs) saveDraft(k, input, true);
+    }
+
+    /** 先确定单头身份 -> 合并授权字段 -> 重算金额并锁来源 -> 同事务保存单据和扩展。 */
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    public String save(FinanceKind k, FinanceUpdateDTO input, boolean add) {
+        // 入口统一使用事务内保存核心，导入和单张操作共享业务规则。
+        return saveDraft(k, input, add);
+    }
+
+    /** 检查授权 -> 合并原单 -> 原子保存头行和动态字段；发生任意错误时由外层事务回滚。 */
+    private String saveDraft(FinanceKind k, FinanceUpdateDTO input, boolean add) {
+        // 审核状态只允许查看，普通保存不能通过字段改状态。
+        require(k, add ? "add" : "update");
+        permit(authorized(k, "status"));
+        check(add ? input.getId() == null && input.getVersion() == null : input.getId() != null && input.getVersion() != null,
+                "请核对单据标识和版本");
+        // 先锁定旧版本，新增单据使用当前人的建档部门。
+        var previous = add ? null : read(k, input.getId(), true, false);
+        var doc = add ? init(k) : new FinanceDocument();
+        // 只有锁定原单并验证版本后，才能使用原明细作为变更基线。
+        List<FinanceLine> stored;
+        if (add) {
+            // 必填项缺新增权须直接拒绝，不能等到必填校验才反馈。
+            permit(k.required.stream().allMatch(key -> authorized(k, key) && fields.canEdit(k.resource + "Create", key)));
+            stored = List.of();
+        } else {
+            check(DRAFT.name().equals(previous.status) && Objects.equals(previous.version, input.getVersion()), "只允许修改当前版本的草稿");
+            // 改绑、删除明细前先复核原单全部来源。停用仍可回查，但已撤权时不能借换绑转移原金额。
+            stored = children(List.of(previous.id));
+            verifySources(k, previous, stored, false);
+            BeanUtils.copyProperties(previous, doc);
+        }
+        // 主键及只读合计不在可写白名单中。
+        patch(k, doc, input.getValues(), add);
+        var rows = merge(k, input, stored, add);
+        // 任何重新指定对象类型的操作都须同时确认对象主键，避免无权移账。
+        if (!add && !Objects.equals(previous.partnerType, doc.partnerType)) permit(input.getValues().containsKey("partnerId"));
+        calculate(k, doc, rows);
+        verifySources(k, doc, rows, true);
+        doc.currencyCode = sources.currencyCode(doc.currencyId);
+        design.validateRequired(k.resource, doc, previous);
+        if (add) {
+            // 仅新建分配单号，主键留给明细及扩展字段。
+            doc.number = numbers.generateOrderNo(k.number);
+            persist(k, doc, null);
+        }
+        // 同事务中先识别明细和扩展的实际差异，避免重复保存改变版本。
+        boolean changed = input.getLines() != null && persistLines(k, doc.id, stored, rows, add);
+        changed = design.save(k.resource, doc.id, input.getExtensions(), add) || changed;
+        if (!add) {
+            // 十进制比较不受提交格式尾零影响。
+            if (!changed && !headChanged(k, previous, doc)) return doc.id.toString();
+            persist(k, doc, DRAFT.name());
+        }
+        record(doc, add ? "新建" : "修改", add ? null : DRAFT.name());
+        log.info("往来财务 - 保存草稿, id: {}", doc.id);
+        return doc.id.toString();
+    }
+
+    /** 读取可写单头属性 -> 逐项比较规范化值，避免无变化刷新版本。 */
+    private boolean headChanged(FinanceKind k, FinanceDocument old, FinanceDocument doc) {
+        // 使用相同白名单避免把由框架填充的审计数据纳入比较。
+        var left = new BeanWrapperImpl(old);
+        var right = new BeanWrapperImpl(doc);
+        for (var key : k.headers) {
+            var before = left.getPropertyValue(key);
+            var after = right.getPropertyValue(key);
+            if (before instanceof BigDecimal a && after instanceof BigDecimal b && a.compareTo(b) == 0) continue;
+            if (!Objects.equals(before, after)) return true;
+        }
+        return false;
+    }
+
+    /** 校验原状态 -> 每个动作只允许一个前置状态 -> 返回不可由客户端指定的目标状态。 */
+    static Status next(String previous, String action) {
+        // 过账以后的单据只能追加冲销，禁止改回草稿或删除。
+        return switch (action) {
+            case "approve" -> { check(DRAFT.name().equals(previous), "仅草稿可审核"); yield APPROVED; }
+            case "unapprove" -> { check(APPROVED.name().equals(previous), "仅已审核单据可反审核"); yield DRAFT; }
+            case "post" -> { check(APPROVED.name().equals(previous), "仅已审核单据可过账"); yield POSTED; }
+            case "reverse" -> { check(POSTED.name().equals(previous), "仅已过账单据可冲销"); yield REVERSED; }
+            case "void" -> { check(DRAFT.name().equals(previous), "仅草稿可作废"); yield VOID; }
+            default -> {
+                log.error("往来财务 - 非法流转, 原状态: {}", previous);
+                throw new BusinessException(UserErrorCode.PARAM_ERROR, "无效财务动作");
+            }
+        };
+    }
+
+    /** 确定往来方向 -> 预收减少应收 -> 冲销以原金额的反向值入账。 */
+    static FinanceEntry entry(FinanceKind k, FinanceDocument doc, Status target) {
+        check(target == POSTED || target == REVERSED, "仅过账与冲销产生流水");
+        // 原币与本币必须同向，冲销不使用当前汇率。
+        boolean negate = (k == FinanceKind.advance) != (target == REVERSED);
+        var row = new FinanceEntry();
+        row.documentId = doc.id;
+        row.eventType = target.name();
+        row.amount = negate ? doc.totalAmount.negate() : doc.totalAmount;
+        row.baseAmount = negate ? doc.baseAmount.negate() : doc.baseAmount;
+        return row;
+    }
+
+    /** 独立操作授权 -> 锁单校验状态、来源与金额 -> 条件更新成功后同事务追加唯一流水。 */
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    public String transition(FinanceKind k, String action, FinanceUpdateDTO.Transition input) {
+        // 只允许受控动作，版本过旧时不执行任何资金变动。
+        permit(k.transitions().contains(action) && authorized(k, "status"));
+        require(k, action);
+        var doc = read(k, input.id(), true, false);
+        check(Objects.equals(doc.version, input.version()), "单据版本已变化，请刷新");
+        String previous = doc.status;
+        var target = next(previous, action);
+        // 审核、过账必须重查可用来源；已停用档案仍可通过可见的原身份冲销。
+        var rows = children(List.of(doc.id));
+        verifySources(k, doc, rows, target == APPROVED || target == POSTED);
+        if (target == APPROVED || target == POSTED || target == REVERSED) {
+            // 执行经济动作时必须可以核对原币、本币及明细。
+            permit(authorized(k, "totalAmount") && authorized(k, "baseAmount") && authorized(k, "amount")
+                    && authorized(k, "exchangeRate") && authorized(k, "date"));
+            var original = doc.totalAmount;
+            var base = doc.baseAmount;
+            calculate(k, doc, rows);
+            check(original.compareTo(doc.totalAmount) == 0 && base.compareTo(doc.baseAmount) == 0
+                    && doc.currencyCode.equals(sources.currencyCode(doc.currencyId)), "单据金额或币种已变化，请核对");
+        }
+        // 动作名和时间只由服务端给出，反审清空本轮审核时间。
+        doc.status = target.name();
+        String operation = switch (target) {
+            case APPROVED -> { doc.approveTime = DateUtil.now(); yield "审核"; }
+            case DRAFT -> { doc.approveTime = null; yield "反审核"; }
+            case POSTED -> { doc.postTime = DateUtil.now(); yield "过账"; }
+            case REVERSED -> { doc.reverseTime = DateUtil.now(); yield "冲销"; }
+            case VOID -> "作废";
+        };
+        // 单据前置状态和版本成功命中后才写流水，任一失败回滚。
+        persist(k, doc, previous);
+        if (target == POSTED || target == REVERSED) {
+            check(ledger.insert(entry(k, doc, target)) == 1, "财务流水登记失败");
+        }
+        record(doc, operation, previous);
+        log.info("往来财务 - 单据流转, id: {}", doc.id);
+        return doc.id.toString();
+    }
+
+    /** 校验日志和原单权限 -> 只返回可信主键下的最近百条动作摘要。 */
+    public List<FinanceVO.History> history(FinanceKind k, Long id) {
+        // 不能从通用审计查询反推单据状态。
+        permit(granted("support:dataChangeLog:query") && authorized(k, "status"));
+        var doc = read(k, id, false, true);
+        var query = new DataChangeLogQueryDTO();
+        query.setBusinessType(DataChangeLogBusinessTypeEnum.FINANCE_VALUE);
+        query.setTargetDataId(doc.id);
+        return logs.queryByTarget(new Page<>(1, 100, false), query).stream()
+                .map(row -> new FinanceVO.History(row.getOccurTime(), row.getOperation())).toList();
+    }
+
+    /** 页面批量更新已校验范围和影响行数 -> 按实际变更后的版本登记审计。 */
+    public void recordExtensionChange(FinanceKind k, Long id, Integer version) {
+        // 仅记录经同一事务校验后的单据系统字段，不包含动态值。
+        var doc = new FinanceDocument();
+        doc.kind = k.name();
+        doc.id = id;
+        doc.version = version;
+        doc.status = DRAFT.name();
+        record(doc, "修改动态字段", doc.status);
+    }
+
+    /** 冻结已授权动作摘要 -> 事务提交后异步投递，失败或回滚不生成业务审计。 */
+    private void record(FinanceDocument doc, String verb, String previous) {
+        // 单号、往来单位和金额均不进入日志。
+        String operation = verb + FinanceKind.valueOf(doc.kind).title;
+        var action = previous == null ? DataChangeLogActionEnum.INSERT : DataChangeLogActionEnum.UPDATE;
+        var changes = new ArrayList<AuditFieldChange>();
+        if (!Objects.equals(previous, doc.status)) {
+            changes.add(AuditFieldChange.builder().field("status").label("状态").before(previous).after(doc.status).build());
+        }
+        // 乐观锁由 MP 自动递增，仅保存系统版本差异。
+        changes.add(AuditFieldChange.builder().field("version").label("版本")
+                .before(previous == null ? null : Integer.toString(doc.version - 1)).after(doc.version.toString()).build());
+        var source = RequestUtil.getOpenAccount() == null ? AuditChangeSourceTypeEnum.HUMAN : AuditChangeSourceTypeEnum.THIRD_PARTY;
+        var event = new DataChangeAuditEventCommand(context(), doc.id, DataChangeLogBusinessTypeEnum.FINANCE_VALUE,
+                action.getValue(), source.getValue(), null, operation, null, null, null, null, operation, changes);
+        // 回调只持有冻结的摘要，不保留业务实体。
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            /** 交易提交 -> 统一异步审计。 */
+            @Override
+            public void afterCommit() {
+                // 沿用系统审计重试机制。
+                publisher.publish(event);
+            }
+        });
+    }
+
+    /**
+     * 优先读取请求链的不可变快照 -> 若调用不经过 HTTP，按当前身份补齐日志归属。
+     *
+     * @return 事件使用的审计上下文
+     */
+    private AuditContext context() {
+        // 网页与开放平台均由各自认证链绑定快照。
+        var context = AuditContextHolder.get();
+        if (context != null) return context;
+        // 非 HTTP 的业务调用仍使用经过认证的当前用户。
+        var user = RequestUtil.getRequestUser();
+        // 新建事件关联标识，不保存登录凭据。
+        return AuditContext.builder().requestId(UUID.randomUUID().toString()).occurTime(DateUtil.now())
+                .userId(user == null ? null : user.getUserId()).userName(user == null ? null : user.getUserName())
+                .userType(user == null || user.getUserType() == null ? null : user.getUserType().getValue()).build();
+    }
+}

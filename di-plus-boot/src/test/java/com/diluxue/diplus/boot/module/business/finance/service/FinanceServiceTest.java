@@ -1,0 +1,305 @@
+package com.diluxue.diplus.boot.module.business.finance.service;
+
+import com.diluxue.diplus.base.common.domain.RequestUser;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.boot.module.business.finance.dao.FinanceDocumentDao;
+import com.diluxue.diplus.boot.module.business.finance.dao.FinanceLineDao;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import org.apache.ibatis.builder.xml.XMLMapperBuilder;
+import org.apache.ibatis.io.Resources;
+import org.apache.ibatis.session.Configuration;
+import java.io.IOException;
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import java.util.HashMap;
+import com.diluxue.diplus.base.common.domain.UserPermission;
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.finance.domain.dto.FinanceUpdateDTO;
+import com.diluxue.diplus.boot.module.business.finance.domain.entity.FinanceDocument;
+import com.diluxue.diplus.boot.module.business.finance.domain.entity.FinanceLine;
+import com.diluxue.diplus.boot.module.business.finance.service.FinanceKind.Status;
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+
+import static com.diluxue.diplus.boot.module.business.finance.service.FinanceKind.*;
+import static com.diluxue.diplus.boot.module.business.finance.service.FinanceKind.Status.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+/**
+ * 财务单据授权、状态、金额方向与精度。
+ * @author DiPlus
+ * @since 2026/12/28
+ */
+class FinanceServiceTest {
+    /** 单独模拟字段权限，确保查看和新增分开。 */
+    private final FieldAccess fields = mock(FieldAccess.class);
+    /** 金额与权限拒绝用例不得访问数据库。 */
+    private final FinanceService service = new FinanceService(null, null, null, null, fields,
+            null, null, null, null, null, null);
+
+    /** 测试结束 -> 清理当前线程身份。 */
+    @AfterEach
+    void clear() {
+        // 防止模拟的授权污染其他测试。
+        RequestUtil.remove();
+    }
+
+    /** 构造单头 -> 设置按应收应付方向区分的有效对象。 */
+    private FinanceDocument document(FinanceKind kind) {
+        // 小数边界采用单据汇总后舍入才能得出正确值。
+        var doc = new FinanceDocument();
+        doc.id = 10L;
+        doc.date = LocalDate.of(2026, 12, 28);
+        doc.currencyId = 4L;
+        doc.partnerId = 9L;
+        doc.partnerType = kind.payable ? "FACTORY" : "CUSTOMER";
+        doc.exchangeRate = new BigDecimal("1.25");
+        if (kind == advance) doc.accountId = 1L;
+        return doc;
+    }
+
+    /** 原币金额文本 -> 带科目和原因的明细。 */
+    private FinanceLine line(String amount) {
+        // 不访问真实财务数据。
+        var row = new FinanceLine();
+        row.subjectId = 1L;
+        row.amount = new BigDecimal(amount);
+        row.reason = "测试";
+        return row;
+    }
+
+    /** 六类单据逐项试算 -> 原币和本币均按原额完整冲回。 */
+    @Test
+    void directionsAndWholeDocumentRounding() {
+        for (var kind : FinanceKind.values()) {
+            // 每行 0.02 单独舍入得 0.03，整单应为 0.05。
+            var doc = document(kind);
+            FinanceService.calculate(kind, doc, List.of(line("0.02"), line("0.02")));
+            assertEquals(new BigDecimal("0.05"), doc.baseAmount);
+            // 预收款以负方向记账，冲销金额与原值完全相反。
+            var post = FinanceService.entry(kind, doc, POSTED);
+            var reverse = FinanceService.entry(kind, doc, REVERSED);
+            assertEquals(kind == advance ? "-0.04" : "0.04", post.amount.toPlainString());
+            assertEquals(post.amount.negate(), reverse.amount);
+            assertEquals(post.baseAmount.negate(), reverse.baseAmount);
+            assertThrows(BusinessException.class, () -> FinanceService.entry(kind, doc, APPROVED));
+        }
+    }
+
+    /** 负数调账、异常费用与期初 -> 核验预收强制正数、其他单据非零合计。 */
+    @Test
+    void rejectsInvalidSignsAndZeroTotal() {
+        for (var kind : List.of(payableadjust, payableopening, payableexpense, receivableadjust, receivableopening)) {
+            // 负向期初和调账的符号必须保留。
+            var doc = document(kind);
+            FinanceService.calculate(kind, doc, List.of(line("-1.02")));
+            assertEquals(new BigDecimal("-1.28"), doc.baseAmount);
+            assertThrows(BusinessException.class, () -> FinanceService.calculate(kind, doc, List.of(line("1"), line("-1"))));
+        }
+        // 不以负数预收单模拟退款。
+        assertThrows(BusinessException.class, () -> FinanceService.calculate(advance, document(advance), List.of(line("-1"))));
+    }
+
+    /** 异常费用减款与加款相抵 -> 按负合计过账 -> 原币与本币均反向冲销。 */
+    @Test
+    void negativeExpenseReducesPayableAndReversesExactly() {
+        // 两行共调减 19.98，按整单汇率 1.25 折合本币 24.975，四舍五入为 24.98。
+        var doc = document(payableexpense);
+        var deduction = line("-20.01");
+        var addition = line("0.03");
+        var rows = List.of(deduction, addition);
+        // 减款即使有另一行已填写原因，也必须说明本行原因。
+        deduction.reason = " ";
+        assertThrows(BusinessException.class, () -> FinanceService.calculate(payableexpense, doc, rows));
+        deduction.reason = "退回重复计费";
+        FinanceService.calculate(payableexpense, doc, rows);
+        var posted = FinanceService.entry(payableexpense, doc, POSTED);
+        assertEquals(new BigDecimal("-19.98"), posted.amount);
+        assertEquals(new BigDecimal("-24.98"), posted.baseAmount);
+        var reverse = FinanceService.entry(payableexpense, doc, REVERSED);
+        assertEquals(new BigDecimal("19.98"), reverse.amount);
+        assertEquals(new BigDecimal("24.98"), reverse.baseAmount);
+        assertThrows(BusinessException.class, () -> FinanceService.calculate(payableexpense, doc, List.of(line("0"))));
+    }
+
+    /** 检查入口对象类型 -> 核对预收账户、调账及异常费用原因。 */
+    @Test
+    void validatesModuleSpecificFields() {
+        // 记录类型即使主键相同也不可交叉。
+        assertFalse(FinanceService.validType(advance, "SUPPLIER"));
+        assertFalse(FinanceService.validType(payableopening, "CUSTOMER"));
+        assertTrue(FinanceService.validType(payableadjust, "SUPPLIER"));
+        var doc = document(advance);
+        doc.accountId = null;
+        assertThrows(BusinessException.class, () -> FinanceService.calculate(advance, doc, List.of(line("1"))));
+        // 必填原因不能提交纯空白。
+        var row = line("7.33");
+        row.reason = " ";
+        for (var kind : List.of(payableadjust, receivableadjust, payableexpense)) {
+            assertThrows(BusinessException.class, () -> FinanceService.calculate(kind, document(kind), List.of(row)));
+        }
+    }
+
+    /** 穷举所有前置状态与流转 -> 验证过账、反审核和冲销不可重放。 */
+    @Test
+    void transitionMatrixIsClosed() {
+        // 每个动作仅对应唯一前态和后态。
+        var actions = Map.of("approve", List.of(DRAFT, APPROVED), "unapprove", List.of(APPROVED, DRAFT),
+                "post", List.of(APPROVED, POSTED), "reverse", List.of(POSTED, REVERSED), "void", List.of(DRAFT, VOID));
+        for (var current : Status.values()) {
+            for (var action : advance.transitions()) {
+                var path = actions.get(action);
+                if (path.getFirst() == current) assertEquals(path.getLast(), FinanceService.next(current.name(), action));
+                else assertThrows(BusinessException.class, () -> FinanceService.next(current.name(), action));
+            }
+        }
+        // 未注册动作不得绕过状态转换。
+        assertThrows(BusinessException.class, () -> FinanceService.next("POSTED", "delete"));
+    }
+
+    /** 测试精度上界 -> 拒绝科学计数法和超限金额 -> 保留外部编号前导零。 */
+    @Test
+    void enforcesDecimalAndReferenceBoundaries() {
+        // 汇率允许六位小数，金额只允许两位。
+        assertEquals(new BigDecimal("999999.999999"), FinanceService.parse(BigDecimal.class, "999999.999999", "exchangeRate"));
+        for (var value : List.of("0.00001", "1e8", "1000000000000.00")) {
+            assertThrows(BusinessException.class, () -> FinanceService.parse(BigDecimal.class, value, "amount"));
+        }
+        assertEquals("0002", FinanceService.parse(String.class, "0002", "receiptNo"));
+    }
+
+    /** 逐项撤销明细、金额和汇率 -> 合计及余额不能用于反推受限值。 */
+    @Test
+    void derivedFieldsFollowOriginalColumnAccess() {
+        // 先授予基础字段。
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        assertTrue(service.authorized(advance, "balance"));
+        when(fields.canView(advance.resource, "exchangeRate")).thenReturn(false);
+        assertFalse(service.authorized(advance, "baseAmount"));
+        assertTrue(service.authorized(advance, "totalAmount"));
+        // 隐藏原币金额时原币合计和可见余额同时消失。
+        when(fields.canView(advance.resource, "amount")).thenReturn(false);
+        assertFalse(service.authorized(advance, "totalAmount"));
+        assertFalse(service.authorized(advance, "balance"));
+        when(fields.canView(advance.resource, "lines")).thenReturn(false);
+        assertFalse(service.authorized(advance, "subjectId"));
+        assertFalse(service.authorized(receivableadjust, "accountId"));
+    }
+
+    /** 只授审核权 -> 直接调用过账和冲销 -> 在查询数据库前拒绝。 */
+    @Test
+    void dedicatedActionPermissionsAreIndependent() {
+        // 普通用户没有预收款过账、冲销权限。
+        RequestUtil.setRequestUser(mock(RequestUser.class));
+        var grants = new UserPermission();
+        grants.setPermissionList(List.of(advance.permission + "query", advance.permission + "approve"));
+        RequestUtil.setPermissionSource(() -> grants);
+        when(fields.canView(advance.resource, "status")).thenReturn(true);
+        var input = new FinanceUpdateDTO.Transition(1L, 1);
+        assertDoesNotThrow(() -> service.require(advance, "approve"));
+        for (var action : List.of("post", "reverse", "unapprove", "void")) {
+            assertThrows(BusinessException.class, () -> service.transition(advance, action, input));
+        }
+    }
+
+    /** 撤回金额查看权 -> 修改科目被拒，原科目不变时仍可编辑原因。 */
+    @Test
+    void changingSubjectNeedsAmountVisibilityButReasonDoesNot() {
+        // 仍有整组和科目授权，只撤销明细金额。
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        when(fields.canView(payableadjust.resource, "amount")).thenReturn(false);
+        when(fields.canEdit(anyString(), anyString())).thenReturn(true);
+        var before = line("95.01");
+        before.id = 70L;
+        var item = new FinanceUpdateDTO.Item();
+        item.setId(before.id);
+        item.put("subjectId", "2");
+        var input = new FinanceUpdateDTO();
+        input.setLines(List.of(item));
+        assertThrows(BusinessException.class, () -> service.merge(payableadjust, input, List.of(before), false));
+        // 相同科目的完整表单不应被误拒，金额保持精确原值。
+        item.put("subjectId", "1");
+        item.put("reason", "补充说明");
+        var kept = service.merge(payableadjust, input, List.of(before), false).getFirst();
+        assertEquals("补充说明", kept.reason);
+        assertEquals(before.amount, kept.amount);
+    }
+
+    /** 旧供应商权限被撤销 -> 提交新的可见加工厂 -> 在转移原金额之前拒绝。 */
+    @Test
+    void cannotRebindHiddenSupplierToVisibleFactory() {
+        // 普通用户仅持有当前单据的编辑授权。
+        RequestUtil.setRequestUser(mock(RequestUser.class));
+        var grants = new UserPermission();
+        grants.setPermissionList(List.of(payableadjust.permission + "query", payableadjust.permission + "update"));
+        RequestUtil.setPermissionSource(() -> grants);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        when(fields.canEdit(anyString(), anyString())).thenReturn(true);
+        // 初始化离线 Lambda 条件使用的实体列映射。
+        var assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "finance");
+        TableInfoHelper.initTableInfo(assistant, FinanceDocument.class);
+        TableInfoHelper.initTableInfo(assistant, FinanceLine.class);
+        // 模拟已锁定且版本正确的原单。
+        var docs = mock(FinanceDocumentDao.class);
+        var lines = mock(FinanceLineDao.class);
+        var sources = mock(FinanceSources.class);
+        var resolver = mock(DataScopeResolver.class);
+        var scope = new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 7L, List.of());
+        when(resolver.resolve(payableadjust.scope)).thenReturn(scope);
+        var original = document(payableadjust);
+        original.status = DRAFT.name();
+        original.version = 2;
+        original.partnerType = "SUPPLIER";
+        when(docs.lock(payableadjust.name(), original.id, scope)).thenReturn(original.id);
+        when(docs.selectOne(any())).thenReturn(original);
+        when(lines.selectList(any())).thenReturn(List.of(line("33.00")));
+        // 即使可访问新对象，也不能跳过旧供应商可见性检查。
+        when(sources.names(payableadjust, "partnerId", "FACTORY", List.of(12L), true)).thenReturn(Map.of(12L, "工厂"));
+        var finance = new FinanceService(docs, lines, null, sources, fields, new DataScopeOperations(resolver),
+                resolver, null, null, null, null);
+        var input = new FinanceUpdateDTO();
+        input.setId(original.id);
+        input.setVersion(original.version);
+        input.put("partnerType", "FACTORY");
+        input.put("partnerId", "12");
+        assertThrows(BusinessException.class, () -> finance.save(payableadjust, input, false));
+        verify(sources).names(payableadjust, "partnerId", "SUPPLIER", List.of(9L), false);
+        verifyNoMoreInteractions(sources);
+    }
+
+    /** 离线解析真实 XML -> 检查混合、本人及无权范围在锁单与聚合中均有效。 */
+    @Test
+    void mapperScopesAreBoundBeforeLedgerAggregation() throws IOException {
+        // 仅读取映射，不创建数据库连接。
+        var config = new Configuration();
+        String path = "mapper/business/finance/FinanceDocumentDao.xml";
+        try (var stream = Resources.getResourceAsStream(path)) {
+            new XMLMapperBuilder(stream, config, path, config.getSqlFragments()).parse();
+        }
+        // 同一份授权条件应同时传给单据锁及跨模块余额。
+        var params = new HashMap<String, Object>();
+        params.put("kind", advance.name());
+        params.put("id", 10L);
+        params.put("items", List.of(document(advance)));
+        for (String method : List.of("balances", "lock")) {
+            var query = config.getMappedStatement(FinanceDocumentDao.class.getName() + "." + method);
+            params.put("dataScope", new ResolvedDataScope(ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS, 7L, List.of(8L)));
+            String mixed = query.getBoundSql(params).getSql().replaceAll("\\s+", " ");
+            assertTrue(mixed.contains("d.deleted = 0 AND d.kind = ?"));
+            assertTrue(mixed.contains("AND (d.department_id IN") && mixed.replace(" ", "").contains("ORd.create_by=?)"), mixed);
+            params.put("dataScope", new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 7L, List.of()));
+            assertTrue(query.getBoundSql(params).getSql().contains("AND d.create_by = ?"));
+            params.put("dataScope", new ResolvedDataScope(ResolvedDataScope.Kind.NONE, 7L, List.of()));
+            assertTrue(query.getBoundSql(params).getSql().contains("AND 1 = 0"));
+        }
+    }
+}

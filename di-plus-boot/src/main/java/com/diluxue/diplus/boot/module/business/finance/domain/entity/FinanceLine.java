@@ -1,0 +1,46 @@
+package com.diluxue.diplus.boot.module.business.finance.domain.entity;
+
+import com.baomidou.mybatisplus.annotation.*;
+import com.diluxue.diplus.base.common.domain.BaseEntity;
+import com.diluxue.diplus.base.module.support.audit.security.AuditField;
+import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
+import com.diluxue.diplus.boot.module.system.design.DetailColumn;
+import java.util.List;
+import java.util.Map;
+import java.math.BigDecimal;
+import lombok.Data;
+import lombok.EqualsAndHashCode;
+
+/**
+ * 财务往来·单据科目明细，不直接对外序列化。
+ * @author DiPlus
+ * @since 2026/12/28
+ */
+@Data
+@EqualsAndHashCode(callSuper = true)
+@TableName("finance_line")
+public class FinanceLine extends BaseEntity implements DetailColumn {
+    /** 主键。 */
+    @TableId
+    public Long id;
+    /** 所属财务单据。 */
+    public Long documentId;
+    /** 单据内显示顺序。 */
+    public Integer seq;
+    /** 凭证科目。 */
+    public Long subjectId;
+    /** 原币金额。 */
+    public BigDecimal amount;
+    /** 原因。 */
+    public String reason;
+    /** 乐观锁版本。 */
+    @Version
+    public Integer version;
+    /** 逻辑删除标志。 */
+    @TableLogic
+    public Boolean deleted;
+    /** 动态值由页面设计模块按当前权限读取。 */
+    @TableField(exist = false)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public Map<String, List<String>> rowExtensions;
+}
