@@ -102,6 +102,26 @@
 | `20261228.14` | [成品月结](migration/versions/V20261228.14__stock_month.sql) | 新建 stock_month，按实际仓库和月份记录月结状态，不重写库存流水 |
 | `20261228.15` | [财务、检验、成品与产品菜单](migration/versions/V20261228.15__business_menus.sql) | 既有目录下新增 14 个页面和 226 个操作点，含原销售出库单的转单权，不预授角色或个人 |
 | `20261228.16` | [财务、库存与检验布局](migration/versions/V20261228.16__business_layout.sql) | 初始化 6 种财务、3 种库存及 2 种检验单的 11 份空布局 |
+| `20261228.17` | [往来核销](migration/versions/V20261228.17__finance_match.sql) | 异常费用挂账、预收抵扣及双向额度核验 |
+| `20261228.18` | [子款与条码](migration/versions/V20261228.18__sku_variants.sql) | 保留原规格主键，扩展子款、外部条码与审码状态 |
+| `20261228.19` | [客户价格](migration/versions/V20261228.19__product_customer_price.sql) | 客户与价格类型分别维护，按生效区间人工选用 |
+| `20261228.20` | [检验来源](migration/versions/V20261228.20__inspection_link.sql) | 区分收货、前置及复检，增加缺陷图片关联 |
+| `20261228.21` | [科目与合同](migration/versions/V20261228.21__account_links.sql) | 开户、供应商与地址补充来源键，兼容旧文字 |
+| `20261228.22` | [款号技术明细](migration/versions/V20261228.22__product_tech.sql) | 分色分码用料、包装、洗唛、费用 |
+| `20261228.23` | [面辅料关联](migration/versions/V20261228.23__material_links.sql) | 适用客户、款号和科目等档案引用 |
+| `20261228.24` | [客户关联](migration/versions/V20261228.24__customer_links.sql) | 客户地址及主营系列 |
+| `20261228.25` | [样衣计件来源](migration/versions/V20261228.25__sample_work.sql) | 关联进度或产能行，不猜测历史归属 |
+| `20261228.26` | [跨模块操作](migration/versions/V20261228.26__cross_actions.sql) | 18 个既有页面下添加 41 项操作，不授予角色或个人 |
+| `20261228.27` | [样衣分次归还](migration/versions/V20261228.27__sample_return.sql) | 按借出明细追溯每次归还 |
+| `20261228.28` | [技术资料审核](migration/versions/V20261228.28__tech_review.sql) | 包装与费用独立审核，既有明细保留未审核 |
+| `20261228.29` | [技术资料审核权限](migration/versions/V20261228.29__tech_review_actions.sql) | 包装审核、撤审，费用审核、撤审分别授权 |
+| `20261228.30` | [异常费用凭据](migration/versions/V20261228.30__expense_sources.sql) | 同对象采购、外协来源和两项文件引用，仅异常费允许非空 |
+
+### 跨模块联动升级与恢复
+
+确认已完成 .16，暂停写入并保留结构、数据和授权的整库备份。在历史副本上按 .17 至 .30 逐份预演，再使用同一批文件升级目标库。核对新增 7 张表和 ALTER 补充的 28 列（其中 3 列加在新技术资料版本表），执行[操作核对](checks/跨模块操作_升级核对.sql)与[审核权限核对](checks/款号包装与费用审核_升级核对.sql)，确认新增 45 项操作且没有隐式授权，保留原菜单主键和角色关系。
+
+完成后再启动配套版本。升级前已登录的用户请重新登录，获取最新字段目录和操作权限。出现中断应先核对已生效的 DDL 与数据，必要时恢复配套备份和旧程序，禁止直接重跑全部脚本。跨模块演示脚本仅供隔离库，见[演示说明](demo/demo.md)。
 
 ### 明细动态列升级与恢复
 
