@@ -63,6 +63,9 @@ public final class StockFields {
     /** 自制成品入库单查看和修改。 */
     @FieldResource(value = "stockSelfin", name = "自制成品入库单", purpose = FieldResource.Purpose.OUTPUT)
     public static class Selfin extends SelfinCreate {
+        /** 按报工或原库存批次追溯制单，不能直接编辑。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "制单号", editable = false, order = 149)
+        private Boolean mpsLineId;
         /** 单号，仅可查看。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单号", editable = false, order = 10)
         private Boolean number;
@@ -127,6 +130,9 @@ public final class StockFields {
     /** 库存调拨单查看和修改。 */
     @FieldResource(value = "stockTransfer", name = "库存调拨单", purpose = FieldResource.Purpose.OUTPUT)
     public static class Transfer extends TransferCreate {
+        /** 按报工或原库存批次追溯制单，不能直接编辑。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "制单号", editable = false, order = 149)
+        private Boolean mpsLineId;
         /** 货品规格。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "货品规格", editable = false, order = 113)
         private Boolean skuId;
@@ -197,6 +203,9 @@ public final class StockFields {
     /** 库存盘点单查看和修改。 */
     @FieldResource(value = "stockCount", name = "库存盘点单", purpose = FieldResource.Purpose.OUTPUT)
     public static class Count extends CountCreate {
+        /** 按报工或原库存批次追溯制单，不能直接编辑。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "制单号", editable = false, order = 149)
+        private Boolean mpsLineId;
         /** 货品规格。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "货品规格", editable = false, order = 113)
         private Boolean skuId;
@@ -273,6 +282,9 @@ public final class StockFields {
     /** 库存调整单查看和修改。 */
     @FieldResource(value = "stockAdjust", name = "库存调整单", purpose = FieldResource.Purpose.OUTPUT)
     public static class Adjust extends AdjustCreate {
+        /** 按报工或原库存批次追溯制单，不能直接编辑。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "制单号", editable = false, order = 149)
+        private Boolean mpsLineId;
         /** 货品规格。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "货品规格", editable = false, order = 113)
         private Boolean skuId;
@@ -419,6 +431,9 @@ public final class StockFields {
     /** 其他出库单查看和修改。 */
     @FieldResource(value = "stockOtherout", name = "其他出库单", purpose = FieldResource.Purpose.OUTPUT)
     public static class Otherout extends OtheroutCreate {
+        /** 按报工或原库存批次追溯制单，不能直接编辑。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "制单号", editable = false, order = 149)
+        private Boolean mpsLineId;
         /** 货品规格。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "货品规格", editable = false, order = 113)
         private Boolean skuId;
@@ -507,6 +522,9 @@ public final class StockFields {
     /** 成品销售出库单查看和修改。 */
     @FieldResource(value = "stockSale", name = "成品销售出库单", purpose = FieldResource.Purpose.OUTPUT)
     public static class Sale extends SaleCreate {
+        /** 按报工或原库存批次追溯制单，不能直接编辑。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "制单号", editable = false, order = 149)
+        private Boolean mpsLineId;
         /** 货品规格。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "货品规格", editable = false, order = 113)
         private Boolean skuId;
@@ -580,6 +598,9 @@ public final class StockFields {
     /** 成品次品退厂单查看和修改。 */
     @FieldResource(value = "stockFactoryreject", name = "成品次品退厂单", purpose = FieldResource.Purpose.OUTPUT)
     public static class Factoryreject extends FactoryrejectCreate {
+        /** 按报工或原库存批次追溯制单，不能直接编辑。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "制单号", editable = false, order = 149)
+        private Boolean mpsLineId;
         /** 货品规格。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "货品规格", editable = false, order = 113)
         private Boolean skuId;
@@ -650,6 +671,9 @@ public final class StockFields {
     /** 配货单查看和修改。 */
     @FieldResource(value = "stockAllocate", name = "配货单", purpose = FieldResource.Purpose.OUTPUT)
     public static class Allocate extends AllocateCreate {
+        /** 按报工或原库存批次追溯制单，不能直接编辑。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "制单号", editable = false, order = 149)
+        private Boolean mpsLineId;
         /** 货品规格。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "货品规格", editable = false, order = 113)
         private Boolean skuId;
@@ -717,6 +741,9 @@ public final class StockFields {
     /** 客户退货单查看和修改。 */
     @FieldResource(value = "stockSalereturn", name = "客户退货单", purpose = FieldResource.Purpose.OUTPUT)
     public static class Salereturn extends SalereturnCreate {
+        /** 按报工或原库存批次追溯制单，不能直接编辑。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "制单号", editable = false, order = 149)
+        private Boolean mpsLineId;
         /** 货品规格。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "货品规格", editable = false, order = 113)
         private Boolean skuId;

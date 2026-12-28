@@ -139,7 +139,7 @@ public class StockService {
         return switch (key) {
             case "po", "size" -> authorized(k, "styleId");
             case "spec" -> authorized(k, "materialId");
-            case "styleId", "skuId", "salesLineId", "materialId", "warehouseId", "targetWarehouseId", "customerId", "factoryId", "sourceLineId", "lotId", "progressId",
+            case "mpsLineId", "styleId", "skuId", "salesLineId", "materialId", "warehouseId", "targetWarehouseId", "customerId", "factoryId", "sourceLineId", "lotId", "progressId",
                     "binId", "targetBinId" -> references.visible(k, key);
             case "totalQuantity", "balance", "available", "bookQuantity" -> authorized(k, "quantity");
             case "difference" -> authorized(k, "quantity") && authorized(k, "bookQuantity");
@@ -413,7 +413,7 @@ public class StockService {
                 .in(StockLine::getDocumentId, docs.stream().map(StockDocument::getId).toList())
                 .orderByAsc(StockLine::getDocumentId, StockLine::getSequence);
         // 列表只读取验证合计所需的来源键，避免通过减法推算无权批次的数量或价格。
-        if (!showLines) lineQuery.select(StockLine::getDocumentId, StockLine::getLotId, StockLine::getProgressId, StockLine::getSourceLineId,
+        if (!showLines) lineQuery.select(StockLine::getDocumentId, StockLine::getLotId, StockLine::getProgressId, StockLine::getMpsLineId, StockLine::getSourceLineId,
                 StockLine::getMaterialId, StockLine::getStyleId, StockLine::getSalesLineId, StockLine::getSkuId, StockLine::getUnit);
         // 不展示行和合计时避免读取额外来源信息。
         List<StockLine> rows = showLines || totals ? lines.selectList(lineQuery) : List.of();
@@ -492,6 +492,9 @@ public class StockService {
         if (row.salesLineId != null && references.label(k, "salesLineId", row.salesLineId) == null) return false;
         if (row.skuId != null && references.label(k, "skuId", row.skuId) == null) return false;
         if (k == selfin && references.label(k, "progressId", row.progressId) == null) return false;
+        // 已关联制单的配码行按当前制单及上游范围重验，历史空值沿用原规则。
+        if (row.mpsLineId != null && (!references.canSeeDimension(k, row, "mpsLineId")
+                || references.label(k, "mpsLineId", row.mpsLineId) == null)) return false;
         // 退货及配货承接按原单范围逐行复查。工厂来源还需外协入库与加工单范围。
         if (row.sourceLineId != null && references.label(k, "sourceLineId", row.sourceLineId) == null) return false;
         if (k == factoryreject && references.label(k, "lotId", row.lotId) == null) return false;
@@ -529,20 +532,27 @@ public class StockService {
 
     /** 明细筛选和款号反查共用上游来源授权，严禁将隐藏行计入总数。 */
     private List<Long> visibleDocuments(StockKind k, LambdaQueryWrapper<StockDocument> q) {
+        return visibleDocuments(k, q, null);
+    }
+
+    /** 仅匹配已授权制单的编号；数据库预筛命中的隐藏关联不得进入总数。 */
+    private List<Long> visibleDocuments(StockKind k, LambdaQueryWrapper<StockDocument> q, String mpsNo) {
         var matching = documents.selectList(scoped(k, q, true));
         // 分段预取来源，避免一次性查询超过批次参数容量。
         var accepted = new ArrayList<Long>();
         for (int i = 0; i < matching.size(); i += 100) {
             var group = matching.subList(i, Math.min(i + 100, matching.size()));
             var candidates = lines.selectList(Wrappers.lambdaQuery(StockLine.class)
-                    .select(StockLine::getDocumentId, StockLine::getLotId, StockLine::getProgressId, StockLine::getSourceLineId, StockLine::getStyleId, StockLine::getMaterialId,
+                    .select(StockLine::getDocumentId, StockLine::getLotId, StockLine::getProgressId, StockLine::getMpsLineId, StockLine::getSourceLineId, StockLine::getStyleId, StockLine::getMaterialId,
                             StockLine::getSalesLineId, StockLine::getSkuId)
                     .in(StockLine::getDocumentId, group.stream().map(StockDocument::getId).toList()));
             references.preload(k, group, candidates);
             // 混合授权单据不参与明细动态筛选，避免用筛选结果探测隐藏行的值。
             var grouped = candidates.stream().collect(Collectors.groupingBy(StockLine::getDocumentId));
             grouped.forEach((id, items) -> {
-                if (items.stream().allMatch(row -> sourceVisible(k, row))) accepted.add(id);
+                if (items.stream().allMatch(row -> sourceVisible(k, row))
+                        && (mpsNo == null || items.stream().anyMatch(row -> row.mpsLineId != null
+                        && references.label(k, "mpsLineId", row.mpsLineId).contains(mpsNo)))) accepted.add(id);
             });
         }
         return accepted;
@@ -584,7 +594,16 @@ public class StockService {
         }
         if (input.keyword() != null && !input.keyword().isBlank()) {
             require(authorized(k, "number"));
-            q.like(StockDocument::getNumber, input.keyword().strip());
+            var keyword = input.keyword().strip();
+            if (k.derived.contains("mpsLineId") && authorized(k, "mpsLineId")) {
+                // 按单头范围先缩小候选，再逐行核对制单可见性，列表与导出走同一条件。
+                var matches = visibleDocuments(k, criteria(k).select(StockDocument::getId).exists(
+                        "SELECT 1 FROM stock_line l JOIN mps_line ml ON ml.id=l.mps_line_id AND ml.deleted=0 "
+                                + "JOIN mps_order mo ON mo.id=ml.order_id AND mo.deleted=0 "
+                                + "WHERE l.document_id=stock_document.id AND l.deleted=0 AND LOCATE({0},mo.number)>0", keyword), keyword);
+                q.and(w -> w.like(StockDocument::getNumber, keyword)
+                        .or(!matches.isEmpty()).in(!matches.isEmpty(), StockDocument::getId, matches));
+            } else q.like(StockDocument::getNumber, keyword);
         }
         if (input.status() != null && !input.status().isBlank()) {
             require(authorized(k, "status"));

@@ -37,6 +37,8 @@ public class StockLots {
         public Long styleId;
         /** 成品规格。历史未分账批次为空。 */
         public Long skuId;
+        /** 制单配码行，仅由自制、外协、调拨原批继承。 */
+        public Long mpsLineId;
         /** 批号，卷匹为卷号。 */
         public String batch;
         /** 订单 PO。 */

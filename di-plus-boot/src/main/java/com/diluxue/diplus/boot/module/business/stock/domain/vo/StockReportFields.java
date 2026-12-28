@@ -102,7 +102,11 @@ public final class StockReportFields {
 
     /** 成品库存台账。 */
     @FieldResource(value = "stockFinished", name = "成品库存台账", purpose = FieldResource.Purpose.OUTPUT)
-    public static class Finished extends Aged {}
+    public static class Finished extends Aged {
+        /** 成品原批所关联的制单编号。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "制单号", editable = false, order = 39)
+        private Boolean mpsNo;
+    }
 
     /** 库存汇总。 */
     @FieldResource(value = "stockSummary", name = "库存汇总", purpose = FieldResource.Purpose.OUTPUT)

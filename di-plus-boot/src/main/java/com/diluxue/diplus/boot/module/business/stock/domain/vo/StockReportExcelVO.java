@@ -15,7 +15,7 @@ import java.util.function.Function;
 public record StockReportExcelVO(
         String warehouseName, String category, String itemCode, String itemName,
         String brandName, String subItemCode, String subItemName,
-        String unit, String po, String color, String size, String spec, String binName, String batch,
+        String unit, String mpsNo, String po, String color, String size, String spec, String binName, String batch,
         String balance, String reserved, String available, String lastInboundTime, String lastOutboundTime, String ageDays,
         String opening, String inbound, String outbound, String closing,
         String lowerQuantity, String upperQuantity, String warningStatus) {
@@ -32,6 +32,7 @@ public record StockReportExcelVO(
             Map.entry("subItemCode", new Column("子款号", StockReportExcelVO::subItemCode)),
             Map.entry("subItemName", new Column("子款名", StockReportExcelVO::subItemName)),
             Map.entry("unit", new Column("单位", StockReportExcelVO::unit)),
+            Map.entry("mpsNo", new Column("制单号", StockReportExcelVO::mpsNo)),
             Map.entry("po", new Column("PO", StockReportExcelVO::po)),
             Map.entry("color", new Column("颜色", StockReportExcelVO::color)),
             Map.entry("size", new Column("尺码", StockReportExcelVO::size)),
@@ -57,7 +58,7 @@ public record StockReportExcelVO(
         return new StockReportExcelVO(
                 row.warehouseName, row.category, row.itemCode, row.itemName,
                 row.brandName, row.subItemCode, row.subItemName,
-                row.unit, row.po, row.color, row.size, row.spec, row.binName, row.batch,
+                row.unit, row.mpsNo, row.po, row.color, row.size, row.spec, row.binName, row.batch,
                 number(row.balance), number(row.reserved), number(row.available),
                 row.lastInboundTime, row.lastOutboundTime, row.ageDays,
                 number(row.opening), number(row.inbound), number(row.outbound), number(row.closing),

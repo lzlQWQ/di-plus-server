@@ -36,6 +36,8 @@ public class StockReportVO {
     public String subItemName;
     /** 单位。 */
     public String unit;
+    /** 原库存批次关联的制单编号。 */
+    public String mpsNo;
     /** PO。 */
     public String po;
     /** 颜色。 */

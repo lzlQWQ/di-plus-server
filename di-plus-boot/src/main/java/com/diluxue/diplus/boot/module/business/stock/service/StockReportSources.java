@@ -26,6 +26,7 @@ import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperatio
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import java.util.*;
 import java.util.stream.Collectors;
+import com.diluxue.diplus.boot.module.business.mps.service.MpsService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
@@ -44,6 +45,15 @@ import static com.diluxue.diplus.boot.module.business.stock.service.StockService
 @Service
 @RequiredArgsConstructor
 class StockReportSources {
+    @org.springframework.beans.factory.annotation.Autowired
+    private MpsService mps;
+
+    /** 按批量来源范围裁剪制单号，其他维度仍按仓库及商品授权。 */
+    Map<Long, String> mpsNumbers(Set<Long> ids) {
+        if (ids.isEmpty()) return Map.of();
+        return mps.historyLines(ids).entrySet().stream().collect(Collectors.toMap(Map.Entry::getKey, e -> e.getValue().number()));
+    }
+
     private final FieldAccess fields;
     private final DataScopeResolver resolver;
     private final DataScopeOperations scopes;
@@ -136,6 +146,10 @@ class StockReportSources {
         var keys = new HashSet<>(kind.columns);
         keys.addAll(kind.eventFields);
         keys.removeIf(key -> !fields.canView(kind.resource, key));
+        if (keys.contains("mpsNo") && (!granted("mps:order:query") || !mps.authorized("number")
+                || !mps.authorized("productionId") || !mps.authorized("productionLineId") || !mps.authorized("status"))) {
+            keys.remove("mpsNo");
+        }
         // 独立筛选、导出表头和空列表都必须受规格来源及成品台账约束。
         keys.removeIf(key -> SKU_KEYS.contains(key) && (!catalog.canRead(key)
                 || kind != finished && (!granted(finished.permission + "query") || !see(finished.resource, key))));

@@ -7,7 +7,10 @@ import com.diluxue.diplus.base.common.domain.UserPermission;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsOrder;
+import com.diluxue.diplus.boot.module.business.mps.service.MpsService;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity;
+import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductCustomerPriceVO;
 import com.diluxue.diplus.boot.module.business.product.item.service.ProductCustomerPriceService;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
@@ -138,6 +141,65 @@ class StockServiceTest {
         } finally {
             // 清除线程上的模拟用户，避免污染其他权限用例。
             RequestUtil.remove();
+        }
+    }
+
+    /** 有目标字段权、缺来源制单列时，逐行查选过滤，列表批转和保存均拒绝。 */
+    @Test
+    void mpsCandidateAndSaveShareDirectAndIndirectSourceGrants() {
+        var fields = mock(FieldAccess.class);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        var refs = new StockReferences(fields, null, null, null, null, null, null, null, null, null, null, null,
+                null, null, null, null, null, null, null, null, null, null, null, null);
+        var row = new StockLine();
+        when(fields.canView(allocate.resource, "mpsLineId")).thenReturn(false);
+        // 旧配货没有制单，不额外要求制单列。
+        assertTrue(refs.allowedSourceMps(sale, row, true));
+        row.mpsLineId = 91L;
+        assertFalse(refs.allowedSourceMps(sale, row, false));
+        assertThrows(BusinessException.class, () -> refs.allowedSourceMps(sale, row, true));
+        // 直接销售退货只查销售，配货承接的退货还要查配货。
+        assertTrue(refs.allowedSourceMps(salereturn, row, true));
+        row.sourceLineId = 92L;
+        assertFalse(refs.allowedSourceMps(salereturn, row, false));
+        assertThrows(BusinessException.class, () -> refs.allowedSourceMps(salereturn, row, true));
+        when(fields.canView(allocate.resource, "mpsLineId")).thenReturn(true);
+        assertTrue(refs.allowedSourceMps(salereturn, row, true));
+        when(fields.canView(sale.resource, "mpsLineId")).thenReturn(false);
+        assertFalse(refs.allowedSourceMps(salereturn, row, false));
+        assertThrows(BusinessException.class, () -> refs.allowedSourceMps(salereturn, row, true));
+    }
+
+    /** 同一制单多退厂行只取一把制单锁，先锁生产单，冲销也不能与核算并发写入。 */
+    @Test
+    void rejectCostLocksMatchCostConfirmationOrder() {
+        var supply = mock(SupplyDao.class);
+        var mps = mock(MpsService.class);
+        var refs = new StockReferences(null, null, null, null, null, null, null, null, null, null, null, null,
+                null, null, supply, null, null, null, null, null, null, null, null, null);
+        org.springframework.test.util.ReflectionTestUtils.setField(refs, "mps", mps);
+        var low = new MpsService.Source(11L, "A", 22L, List.of());
+        var high = new MpsService.Source(12L, "B", 21L, List.of());
+        var sources = Map.of(1L, high, 2L, low, 3L, high);
+        refs.lockRejectCosts(factoryreject, "save", sources);
+        refs.lockRejectCosts(transfer, "post", sources);
+        verifyNoInteractions(supply, mps);
+        when(supply.lockOrder(anyLong())).thenAnswer(call -> call.getArgument(0));
+        var a = new MpsOrder();
+        a.productionId = 22L;
+        var b = new MpsOrder();
+        b.productionId = 21L;
+        when(mps.get(11L, true)).thenReturn(a);
+        when(mps.get(12L, true)).thenReturn(b);
+        for (String action : List.of("post", "reverse")) {
+            refs.lockRejectCosts(factoryreject, action, sources);
+            var order = inOrder(supply, mps);
+            order.verify(supply).lockOrder(21L);
+            order.verify(supply).lockOrder(22L);
+            order.verify(mps).get(11L, true);
+            order.verify(mps).get(12L, true);
+            order.verifyNoMoreInteractions();
+            clearInvocations(supply, mps);
         }
     }
 
@@ -402,6 +464,30 @@ class StockServiceTest {
         last.quantity = BigDecimal.ZERO;
         assertThrows(BusinessException.class,
                 () -> StockReferences.checkReceipts(receipts, sources, reports, prior, combined));
+    }
+
+    /** 两次报工同制单行合并校验，不挤占同生产单的另一批制单；历史无制单行仍只受原限额约束。 */
+    @Test
+    void mpsReceiptBalancesDoNotPoolAcrossLines() {
+        var first = new StockLine();
+        first.progressId = 1L;
+        first.mpsLineId = 11L;
+        first.quantity = new BigDecimal("3.0000000001");
+        var second = new StockLine();
+        second.progressId = 2L;
+        second.mpsLineId = 11L;
+        second.quantity = BigDecimal.ONE;
+        var legacy = new StockLine();
+        legacy.quantity = BigDecimal.TEN;
+        var rows = List.of(first, second, legacy);
+        var remaining = Map.of(11L, BigDecimal.valueOf(4), 12L, BigDecimal.TEN);
+        assertThrows(BusinessException.class, () -> StockReferences.checkMpsReceipts(rows, remaining));
+        second.mpsLineId = 12L;
+        StockReferences.checkMpsReceipts(rows, remaining);
+        first.quantity = BigDecimal.valueOf(4);
+        StockReferences.checkMpsReceipts(rows, remaining);
+        assertThrows(BusinessException.class, () -> StockReferences.checkMpsReceipts(rows, Map.of(11L, BigDecimal.TEN)));
+        StockReferences.checkMpsReceipts(List.of(legacy), Map.of());
     }
 
     /** 未传并发标识的新增盘点、伪造标识绕过期间变化均拒绝，重新选批次才重建快照。 */

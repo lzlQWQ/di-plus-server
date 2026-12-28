@@ -230,6 +230,8 @@ public class StockEngine {
                 row.materialId = lot.materialId;
                 row.styleId = lot.styleId;
                 row.skuId = lot.skuId;
+                // 以持锁批次为准，调拨后继续携带原制单，不另占制单入库额度。
+                check(Objects.equals(row.mpsLineId, lot.mpsLineId), "批次制单来源已变化，请重新选批");
                 row.binId = lot.binId;
                 row.po = lot.po;
                 row.color = lot.color;
@@ -308,7 +310,7 @@ public class StockEngine {
             check(row != null && (shipped.isEmpty() || Objects.equals(prior.sequence, row.sequence))
                     && Objects.equals(prior.lotId, row.lotId)
                     && Objects.equals(prior.skuId, row.skuId) && Objects.equals(prior.salesLineId, row.salesLineId)
-                    && Objects.equals(prior.progressId, row.progressId)
+                    && Objects.equals(prior.progressId, row.progressId) && Objects.equals(prior.mpsLineId, row.mpsLineId)
                     && Objects.equals(prior.sourceLineId, row.sourceLineId)
                     && Objects.equals(prior.materialId, row.materialId) && Objects.equals(prior.styleId, row.styleId)
                     && Objects.equals(prior.binId, row.binId) && Objects.equals(prior.targetBinId, row.targetBinId)
@@ -323,6 +325,7 @@ public class StockEngine {
     private void verifyReceipt(StockLine row) {
         StockLots.Lot lot = lots.lock(row.id, row.documentId);
         check(lot != null && Objects.equals(lot.materialId, row.materialId) && Objects.equals(lot.styleId, row.styleId) && Objects.equals(lot.skuId, row.skuId)
+                && Objects.equals(lot.mpsLineId, row.mpsLineId)
                 && lot.balance.compareTo(row.quantity) == 0 && lot.available.compareTo(row.quantity) >= 0
                 && !supply.stockUsed(row.id) && !lines.hasMovement(row.id)
                 && (row.materialId == null || !supply.usedRecord(row.id) && !supply.cooperationUsed(row.id)),

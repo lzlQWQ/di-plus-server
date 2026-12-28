@@ -35,6 +35,8 @@ public enum StockReportKind {
         resource = "stock" + Character.toUpperCase(name().charAt(0)) + name().substring(1);
         permission = "stock:" + name() + ":";
         String dimensions = "warehouseName category itemCode itemName skuId brandName subItemCode subItemName unit po color size spec binName batch";
+        // 制单属批次来源，汇总视图不使用任意一笔制单代替多批。
+        if ("finished".equals(name())) dimensions += " mpsNo";
         columns = List.of((dimensions + " " + metrics).split(" "));
     }
 }

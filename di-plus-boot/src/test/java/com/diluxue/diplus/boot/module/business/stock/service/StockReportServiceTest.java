@@ -185,6 +185,8 @@ class StockReportServiceTest {
         var fields = mock(FieldAccess.class);
         when(fields.canView(anyString(), anyString())).thenReturn(true);
         var real = new StockReportSources(fields, null, null, null, null, null, null, null, dao, null, mock(StockSkuCatalog.class));
+        var mps = mock(com.diluxue.diplus.boot.module.business.mps.service.MpsService.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(real, "mps", mps);
         try (var grants = mockStatic(StockService.class)) {
             grants.when(() -> StockService.granted(anyString())).thenReturn(true);
             grants.when(() -> StockService.granted(finished.permission + "export")).thenReturn(false);
@@ -193,6 +195,11 @@ class StockReportServiceTest {
             when(fields.canView("stockFinished", "balance")).thenReturn(false);
             when(fields.canView("basicLocation", "code")).thenReturn(false);
             var visible = real.access(finished, false);
+            assertFalse(visible.contains("mpsNo"));
+            when(mps.authorized(anyString())).thenReturn(true);
+            assertTrue(real.access(finished, false).contains("mpsNo"));
+            when(fields.canView("stockFinished", "mpsNo")).thenReturn(false);
+            assertFalse(real.access(finished, false).contains("mpsNo"));
             assertFalse(visible.contains("ageDays"));
             assertFalse(visible.contains("binName"));
             assertFalse(visible.contains("reserved"));

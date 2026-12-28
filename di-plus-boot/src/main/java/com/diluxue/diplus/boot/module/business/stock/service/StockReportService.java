@@ -177,6 +177,10 @@ public class StockReportService {
         if (items.isEmpty()) return empty;
         // 规格复核先于数量汇总、关键词、分页和导出。
         var skus = sources.skus(stock, items);
+        // 只将已核准仓库和商品的批次交给制单服务，禁止按裸主键或无权编号匹配。
+        var mpsNumbers = kind == finished && keys.contains("mpsNo") ? sources.mpsNumbers(stock.stream()
+                .filter(l -> l.mpsLineId != null && items.containsKey(stock(l).product()))
+                .map(l -> l.mpsLineId).collect(Collectors.toSet())) : Map.<Long, String>of();
         // 安全库存以整仓商品判定，缺少任一规格时不能把部分余额误报为低库存。
         var incomplete = new HashSet<Stock>();
         var entries = new ArrayList<Entry>();
@@ -189,6 +193,7 @@ public class StockReportService {
                 continue;
             }
             var row = dimensions(lot, item, sku, warehouses.get(lot.warehouseId));
+            if (lot.mpsLineId != null && item.visible().contains("mpsNo")) row.mpsNo = mpsNumbers.get(lot.mpsLineId);
             if (!matches(kind, q, row, sku)) continue;
             if (kind == report) {
                 if ((q.dateStart() != null || q.dateEnd() != null) && !item.visible().contains("eventTime")) continue;
@@ -382,6 +387,7 @@ public class StockReportService {
                 && (StringUtils.isBlank(q.po()) || contains(r.po, q.po()))
                 && sku.matches(q.brandName(), q.subItemCode(), q.subItemName())
                 && (StringUtils.isBlank(q.keyword()) || contains(r.itemCode, q.keyword()) || contains(r.itemName, q.keyword())
+                    || kind == finished && contains(r.mpsNo, q.keyword())
                     || kind != warning && (contains(r.batch, q.keyword()) || contains(r.po, q.keyword())
                         || sku.contains(q.keyword())));
     }
@@ -406,7 +412,7 @@ public class StockReportService {
         if (StringUtils.isNotBlank(q.category())) require(keys.contains("category"));
         if (StringUtils.isNotBlank(q.keyword())) {
             require(!Collections.disjoint(keys, kind == warning ? List.of("itemCode", "itemName")
-                    : List.of("itemCode", "itemName", "po", "batch", "brandName", "subItemCode", "subItemName")));
+                    : List.of("itemCode", "itemName", "mpsNo", "po", "batch", "brandName", "subItemCode", "subItemName")));
         }
         if (StringUtils.isNotBlank(q.brandName())) require(kind != warning && keys.contains("brandName"));
         if (StringUtils.isNotBlank(q.subItemCode())) require(kind != warning && keys.contains("subItemCode"));
