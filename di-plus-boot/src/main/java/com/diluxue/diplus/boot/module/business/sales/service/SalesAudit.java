@@ -44,6 +44,8 @@ public class SalesAudit {
     private enum Operation {
         add("新建", DataChangeLogActionEnum.INSERT),
         update("修改", DataChangeLogActionEnum.UPDATE),
+        adjust("审核后调量", DataChangeLogActionEnum.UPDATE),
+        reprice("审核后调价", DataChangeLogActionEnum.UPDATE),
         approve("审核", DataChangeLogActionEnum.UPDATE),
         unapprove("反审核", DataChangeLogActionEnum.UPDATE),
         post("过账", DataChangeLogActionEnum.UPDATE),

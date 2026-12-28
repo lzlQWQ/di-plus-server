@@ -10,7 +10,7 @@ import com.diluxue.diplus.base.module.support.excelimport.service.AbstractExcelI
 import com.diluxue.diplus.base.module.support.excelimport.service.ExcelDetailCells;
 import com.diluxue.diplus.base.module.support.excelimport.service.ExcelImportErrors;
 import com.diluxue.diplus.boot.module.business.sales.domain.dto.SalesImportDTO;
-import com.diluxue.diplus.boot.module.business.sales.controller.admin.SalesController;
+import com.diluxue.diplus.boot.module.business.sales.domain.dto.SalesQueryDTO;
 import com.diluxue.diplus.boot.module.business.sales.domain.dto.SalesUpdateDTO;
 import com.diluxue.diplus.boot.module.business.sales.domain.entity.SalesLine;
 import com.diluxue.diplus.boot.module.business.sales.domain.entity.SalesOrder;
@@ -324,7 +324,7 @@ public class SalesImporter extends AbstractExcelImporter<SalesImportDTO, SalesUp
     }
 
     /** 执行流程：核验查询和导出 -> 按权限确定列 -> 复用列表范围及来源检查 -> 仅写授权文本。 */
-    public SalesExcelVO export(SalesController.Query query) {
+    public SalesExcelVO export(SalesQueryDTO query) {
         service.require("query");
         service.require("export");
         boolean showLines = service.authorized("lines");

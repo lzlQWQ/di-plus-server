@@ -14,10 +14,11 @@ import com.diluxue.diplus.boot.module.business.customer.dao.CustomerArchiveDao;
 import com.diluxue.diplus.boot.module.business.customer.domain.entity.CustomerArchiveEntity;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductCustomerPriceDao.Visibility;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductCustomerPriceVO;
-import com.diluxue.diplus.boot.module.business.sales.controller.admin.SalesController.Query;
+import com.diluxue.diplus.boot.module.business.sales.domain.dto.SalesQueryDTO;
 import com.diluxue.diplus.boot.module.business.sales.dao.SalesLineDao;
 import com.diluxue.diplus.boot.module.business.sales.dao.SalesOrderDao;
 import com.diluxue.diplus.boot.module.business.sales.domain.dto.SalesUpdateDTO;
+import com.diluxue.diplus.boot.module.business.sales.domain.dto.SalesCorrectionDTO;
 import com.diluxue.diplus.boot.module.business.sales.domain.entity.SalesLine;
 import com.diluxue.diplus.boot.module.business.sales.domain.entity.SalesOrder;
 import com.diluxue.diplus.boot.module.business.sales.domain.vo.SalesVO;
@@ -26,6 +27,7 @@ import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperatio
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
 import org.springframework.beans.BeanWrapperImpl;
 import org.springframework.stereotype.Service;
@@ -41,6 +43,7 @@ import static com.diluxue.diplus.boot.module.system.datascope.constant.DataScope
 /** 销售单按客户、店铺和订单明细核算，库存和价格不从文字猜配。 */
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class SalesService {
     public static final List<String> TRANSITIONS = List.of("approve","unapprove","close","reopen","void");
     private static final String RESOURCE = "salesOrder";
@@ -56,6 +59,8 @@ public class SalesService {
     private final BizNoUtil numbers;
     private final PageDesignService design;
     private final SalesAudit audit;
+    /** 配货服务也引用销售校验，在业务流转时再解析编排器。 */
+    private final org.springframework.beans.factory.ObjectProvider<SalesAutomation> automation;
 
     static void check(boolean ok, String message) {
         if (!ok) throw new BusinessException(UserErrorCode.PARAM_ERROR, message);
@@ -185,55 +190,60 @@ public class SalesService {
         return lines.selectList(Wrappers.lambdaQuery(SalesLine.class).eq(SalesLine::getOrderId,id).orderByAsc(SalesLine::getSeq));
     }
 
-    /** 明细动态值命中时也须复核完整来源，禁止用命中数量探测不可见行。 */
-    private void restrict(LambdaQueryWrapper<SalesOrder> q,String raw) {
-        design.restrict(q,RESOURCE,raw);
-        var columns = design.schema(RESOURCE).fields().stream().filter(v->v.field().detail())
-                .map(v->v.field().code()).collect(Collectors.toSet());
-        if (design.filters(RESOURCE,raw).stream().noneMatch(v->columns.contains(v.code()))) return;
-        permit(authorized("skuId"));
-        var heads = orders.selectList(q.clone().select(SalesOrder::getId));
-        List<Long> allowed = new ArrayList<>();
-        for (int offset=0; offset<heads.size(); offset+=50) {
-            var keys = heads.subList(offset,Math.min(offset+50,heads.size())).stream().map(SalesOrder::getId).toList();
-            var rows = lines.selectList(Wrappers.lambdaQuery(SalesLine.class)
-                    .select(SalesLine::getOrderId,SalesLine::getSkuId).in(SalesLine::getOrderId,keys));
-            var skus = products(rows.stream().map(SalesLine::getSkuId).distinct().toList(),null,false,false,false)
-                    .stream().map(ProductCustomerPriceVO::getSkuId).collect(Collectors.toSet());
-            rows.stream().collect(Collectors.groupingBy(SalesLine::getOrderId)).forEach((id,items)->{
-                if (items.stream().allMatch(row->skus.contains(row.skuId))) allowed.add(id);
-            });
-        }
-        if (allowed.isEmpty()) q.eq(SalesOrder::getId,0L);
-        else q.in(SalesOrder::getId,allowed);
+    /** 加入授权扩展条件 -> 若涉及明细，要求全部规格可见并启用来源投影。 */
+    private boolean restrict(LambdaQueryWrapper<SalesOrder> q, String raw) {
+        // 动态值包含、组选项及同一明细行筛选统一使用页面设计能力。
+        design.restrict(q, RESOURCE, raw);
+        // 明细动态值不可用于推断不可见规格。
+        var columns = design.schema(RESOURCE).fields().stream().filter(v -> v.field().detail())
+                .map(v -> v.field().code()).collect(Collectors.toSet());
+        if (design.filters(RESOURCE, raw).stream().noneMatch(v -> columns.contains(v.code()))) return false;
+        q.apply("all_lines_visible = 1");
+        return true;
     }
 
-    private Page<SalesOrder> search(Query input, boolean export) {
+    /** 应用销售范围及查询区 -> 校验并叠加表头 -> 合计或明细筛选查完整来源，其余查单表 -> 同序分页。 */
+    private Page<SalesOrder> search(SalesQueryDTO input, boolean export) {
         var q = query(true);
-        if (input.keyword()!=null && !input.keyword().isBlank()) {
+        if (input.getKeyword()!=null && !input.getKeyword().isBlank()) {
             permit(authorized("number"));
-            q.like(SalesOrder::getNumber,input.keyword().trim());
+            q.like(SalesOrder::getNumber,input.getKeyword().trim());
         }
-        if (input.shop()!=null && !input.shop().isBlank()) {
+        if (input.getShop()!=null && !input.getShop().isBlank()) {
             permit(authorized("shop"));
-            q.like(SalesOrder::getShop,input.shop().trim());
+            q.like(SalesOrder::getShop,input.getShop().trim());
         }
-        if (input.customerId()!=null) {
-            permit(!clients(List.of(input.customerId()),null,false,false,false).isEmpty());
-            q.eq(SalesOrder::getCustomerId,input.customerId());
+        if (input.getCustomerId()!=null) {
+            permit(!clients(List.of(input.getCustomerId()),null,false,false,false).isEmpty());
+            q.eq(SalesOrder::getCustomerId,input.getCustomerId());
         }
-        if (input.status()!=null && !input.status().isBlank()) {
+        if (input.getStatus()!=null && !input.getStatus().isBlank()) {
             permit(authorized("status"));
-            q.eq(SalesOrder::getStatus,input.status());
+            q.eq(SalesOrder::getStatus,input.getStatus());
         }
-        if (input.startDate()!=null || input.endDate()!=null) {
+        if (input.getStartDate()!=null || input.getEndDate()!=null) {
             permit(authorized("date"));
-            q.ge(input.startDate()!=null,SalesOrder::getDate,input.startDate())
-                    .le(input.endDate()!=null,SalesOrder::getDate,input.endDate());
+            q.ge(input.getStartDate()!=null,SalesOrder::getDate,input.getStartDate())
+                    .le(input.getEndDate()!=null,SalesOrder::getDate,input.getEndDate());
         }
-        if (input.extensionFilter()!=null && !input.extensionFilter().isBlank()) restrict(q,input.extensionFilter());
-        q.orderByDesc(SalesOrder::getCreateTime,SalesOrder::getId);
-        return orders.selectPage(new Page<>(export?1:input.pageNum(),export?1001:input.pageSize()),q);
+        // 先验证单头字段和依赖的关联查看权，禁止无权限条件进入数据查询。
+        var headers = input.requestedHeaders();
+        headers.forEach(key -> permit(authorized(key)));
+        // 动态明细、数量、金额都依赖完整的可见规格集合。
+        boolean detail = input.getExtensionFilter() != null && !input.getExtensionFilter().isBlank()
+                && restrict(q, input.getExtensionFilter());
+        boolean scoped = detail || headers.contains("totalAmount") || headers.contains("totalQuantity");
+        if (scoped) permit(authorized("skuId"));
+        // 表头为首排序，同值保留创建时间和主键倒序。
+        if (!headers.isEmpty()) input.applyHeaders(q);
+        q.orderByDesc(SalesOrder::getCreateTime, SalesOrder::getId);
+        // 导出使用完整条件从第一页读取，原 1000 单上限由调用方检查。
+        var page = new Page<SalesOrder>(export ? 1 : input.getPageNum(), export ? 1001 : input.getPageSize());
+        if (!scoped) return orders.selectPage(page, q);
+        // 授权表达式与详情读取规格的品牌和子款来源一致。
+        var visibility = new Visibility(authorized("brandName") ? resolver.resolve(DataScopeTypeEnum.PRODUCT_BRAND) : null,
+                authorized("subItemCode"));
+        return orders.selectScopedPage(page, q, resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM), visibility);
     }
 
     private void project(Map<String,Object> target, Object source, String... keys) {
@@ -311,9 +321,11 @@ public class SalesService {
     }
 
     /** 款号反查。限定可读规格后，在原销售订单范围内按单头分页，多个款色码只计一次。 */
-    public SalesVO.Listing styleUsage(Long styleId, int page, int size) {
+    public SalesVO.Listing styleUsage(Long styleId, SalesQueryDTO input) {
         require("query");
         permit(styleId != null && authorized("number") && authorized("skuId"));
+        var headers = input.requestedHeaders();
+        headers.forEach(key -> permit(authorized(key)));
         var visibility = new Visibility(authorized("brandName") ? resolver.resolve(DataScopeTypeEnum.PRODUCT_BRAND) : null,
                 authorized("subItemCode"));
         var skus = lines.usageSkus(resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM), visibility, styleId);
@@ -323,18 +335,23 @@ public class SalesService {
         for (int i = 0; i < skus.size(); i++) slots.add("{" + i + "}");
         var filter = Wrappers.lambdaQuery(SalesOrder.class)
                 .exists("SELECT 1 FROM sales_order_line sl WHERE sl.order_id = sales_order.id"
-                        + " AND sl.deleted = 0 AND sl.sku_id IN (" + slots + ")", skus.toArray())
-                .orderByDesc(SalesOrder::getCreateTime, SalesOrder::getId);
-        var result = orders.selectPage(new Page<>(page, size),
-                scopes.read(filter, SALES_ORDER, SalesOrder::getDepartmentId, SalesOrder::getCreateBy));
+                        + " AND sl.deleted = 0 AND sl.sku_id IN (" + slots + ")", skus.toArray());
+        if (!headers.isEmpty()) input.applyHeaders(filter);
+        filter.orderByDesc(SalesOrder::getCreateTime, SalesOrder::getId);
+        var scoped = scopes.read(filter, SALES_ORDER, SalesOrder::getDepartmentId, SalesOrder::getCreateBy);
+        var page = new Page<SalesOrder>(input.getPageNum(), input.getPageSize());
+        // 金额与数量需复用整单规格可见性，避免通过表头反推已遮蔽的行。
+        var result = headers.contains("totalAmount") || headers.contains("totalQuantity")
+                ? orders.selectScopedPage(page, scoped, resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM), visibility)
+                : orders.selectPage(page, scoped);
         return new SalesVO.Listing(result.getTotal(), output(result.getRecords(), false).stream().map(SalesVO::new).toList());
     }
 
-    public SalesVO.Listing page(Query q) {
+    public SalesVO.Listing page(SalesQueryDTO q) {
         var page = search(q,false);
         return new SalesVO.Listing(page.getTotal(),output(page.getRecords(),false).stream().map(SalesVO::new).toList());
     }
-    public List<Map<String,Object>> export(Query q) {
+    public List<Map<String,Object>> export(SalesQueryDTO q) {
         require("export");
         var page = search(q,true);
         check(page.getTotal()<=1000,"单次最多导出 1000 张销售订单，请缩小查询条件");
@@ -342,6 +359,42 @@ public class SalesService {
     }
     public Map<String,Object> detail(Long id) {
         return output(List.of(get(id,false)),true).getFirst();
+    }
+
+    /**
+     * 加载已保存销售明细供工作簿使用，不将原实体直接返回调用方。
+     * 执行流程：检查查询、工作簿及明细组权限 -> 按原范围查单 ->
+     * 导入时额外要求可改草稿，导出时保留历史状态 -> 复核全部来源并按原行主键回填授权列。
+     *
+     * @param id 已保存销售订单主键
+     * @param writing 为真时只解析草稿补丁，原单保存再加锁校验
+     * @return 销售单及其完整可用明细
+     * @throws BusinessException 单据、来源或字段无权，或草稿状态不符
+     */
+    @Transactional(readOnly = true)
+    public SalesOrder rowWorkbook(Long id, boolean writing) {
+        // 仅凭工作簿权限不能越过销售查询权限或访问隐藏的明细组。
+        require(writing ? "import" : "export");
+        permit(authorized("lines"));
+        // 排除仅通过人员关联可查看的单据，避免扩大批量导出和维护范围。
+        var document = orders.selectOne(query(false).eq(SalesOrder::getId, id));
+        check(document != null, "订单不存在或不可用");
+        if (writing) {
+            // 已审单的调价与调整是独立操作，工作簿不接受此类变更。
+            require("update");
+            writable("lines", false);
+            permit(authorized("status"));
+            check("DRAFT".equals(document.status), "仅销售订单草稿可导入明细动态列");
+        }
+        // 按保存顺序整批读取，禁止只保留可见规格后将部分明细误当作整单。
+        document.lines = children(id);
+        // 与原单保存使用同一套客户及规格验证，预览要求来源仍可用。
+        verifySources(document, document.lines, writing, false);
+        // 行身份取自本单主键关系，不信任上传的顺序和显示说明。
+        design.fillRows(RESOURCE, id, "lines", document.lines, SalesLine::getId);
+        // 日志仅标记读取的订单，明细值不记录。
+        log.info("销售订单明细工作簿 - 读取原单, orderId: {}", id);
+        return document;
     }
 
     public List<SalesVO.History> history(Long id) {
@@ -570,10 +623,48 @@ public class SalesService {
         check(Objects.equals(doc.version,input.version()),"版本已变化，请刷新");
         var previous = doc.status;
         doc.status = next(previous,action);
-        verifySources(doc,children(doc.id),"APPROVED".equals(doc.status),true);
+        var rows = children(doc.id);
+        verifySources(doc,rows,"APPROVED".equals(doc.status),true);
         if ("unapprove".equals(action)) check(!lines.hasDownstream(doc.id),"下游单据仍有引用，不能反审核");
         persist(doc,previous);
+        // 只在草稿审核触发，不在重新打开余量时重复下达。
+        if ("approve".equals(action)) automation.getObject().approved(doc,rows);
         audit.record(doc,action,previous);
+        return doc.id.toString();
+    }
+
+    /** 锁定已审订单 -> 逐字段授权 -> 校验有效占用 -> 重算金额并按公司配置同步下游。 */
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    public String adjust(SalesCorrectionDTO input) {
+        require("update");
+        permit(authorized("status"));
+        writable("lines", false);
+        var doc = get(input.id(), true);
+        check("APPROVED".equals(doc.status) && Objects.equals(doc.version, input.version()), "仅可调整当前版本的已审核订单");
+        var rows = children(doc.id);
+        verifySources(doc, rows, true, true);
+        var row = rows.stream().filter(line -> line.id.equals(input.lineId())).findFirst().orElse(null);
+        check(row != null && (input.quantity() != null ^ input.price() != null), "请选择单行并且每次只调整数量或单价");
+        boolean quantity = input.quantity() != null;
+        require(quantity ? "adjust" : "reprice");
+        writable(quantity ? "quantity" : "price", false);
+        if (quantity) {
+            permit(authorized("used"));
+            var value = decimal(input.quantity());
+            check(value.compareTo(row.quantity) != 0, "数量未变化");
+            check(value.compareTo(used(List.of(row.id), null).getOrDefault(row.id, BigDecimal.ZERO)) >= 0,
+                    "调整后数量不能低于已占用数量");
+            row.quantity = value;
+        } else {
+            var value = decimal(input.price());
+            check(value.compareTo(row.price) != 0, "价格未变化");
+            row.price = value;
+        }
+        calculate(doc, rows);
+        persist(doc, doc.status);
+        check(lines.updateById(row) == 1, "销售明细已变化，请刷新");
+        automation.getObject().synchronize(doc, row, quantity);
+        audit.record(doc, quantity ? "adjust" : "reprice", doc.status);
         return doc.id.toString();
     }
 

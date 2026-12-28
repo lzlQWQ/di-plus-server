@@ -58,5 +58,15 @@
             JOIN stock_line l ON l.sales_line_id=o.id AND l.deleted=0
             JOIN stock_document d ON d.id=l.document_id AND d.deleted=0
             WHERE o.order_id=#{orderId} AND o.deleted=0 AND d.status!='VOID')
+            OR EXISTS(SELECT 1 FROM sales_production sp
+                JOIN trade_order p ON p.id=sp.production_id AND p.deleted=0 AND p.kind='PRODUCTION_ORDER'
+                WHERE sp.sales_id=#{orderId} AND p.status!='CANCELLED')
+    </select>
+    <select id="activeProduction" resultType="com.diluxue.diplus.boot.module.business.sales.domain.entity.SalesProduction">
+        SELECT sp.id, sp.production_id
+          FROM sales_production sp
+          JOIN trade_order p ON p.id=sp.production_id AND p.kind='PRODUCTION_ORDER'
+         WHERE sp.sales_id=#{salesId} AND sp.sales_line_id=#{lineId} AND p.deleted=0 AND p.status!='CANCELLED'
+         FOR UPDATE
     </select>
 </mapper>

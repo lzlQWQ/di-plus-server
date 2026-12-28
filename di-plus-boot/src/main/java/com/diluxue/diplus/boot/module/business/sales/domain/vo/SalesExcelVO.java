@@ -1,6 +1,9 @@
 package com.diluxue.diplus.boot.module.business.sales.domain.vo;
 
 import com.diluxue.diplus.base.common.util.ExcelUtil.DynamicColumn;
+import com.diluxue.diplus.base.module.support.audit.security.AuditField;
+import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
+import com.fasterxml.jackson.annotation.JsonValue;
 import java.util.List;
 import java.util.Map;
 
@@ -13,6 +16,10 @@ import java.util.Map;
 public record SalesExcelVO(List<Map<String, String>> rows, List<DynamicColumn> columns) {
     /** 模板与在线纠错的列定义。 */
     public record Column(String field, String title) {}
+
+    /** 仅回传给发起预览的编辑器，使用字符串行键，避免浏览器丢失长整数精度。 */
+    public record RowPreview(@JsonValue @AuditField(policy = AuditFieldPolicy.IGNORE)
+                             Map<String, Map<String, List<String>>> patches) {}
 
     /** 模板使用客户名称与款色码条码反查，导出仅使用授权的关联展示字段。 */
     public static final Map<String, String> TITLES = Map.ofEntries(

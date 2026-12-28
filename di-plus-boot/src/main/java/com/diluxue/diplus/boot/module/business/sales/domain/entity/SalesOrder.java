@@ -53,4 +53,8 @@ public class SalesOrder extends BaseEntity implements PageDesignService.Row {
     @TableField(exist = false)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     public Map<String, List<String>> extensions;
+    /** 工作簿仅读取本单已授权的原始行键及动态列，不参与订单表写入或审计快照。 */
+    @TableField(exist = false)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public List<SalesLine> lines;
 }

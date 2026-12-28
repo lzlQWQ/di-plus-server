@@ -6,12 +6,17 @@ import com.diluxue.diplus.base.common.util.ExcelUtil;
 import com.diluxue.diplus.base.common.util.ResponseUtil;
 import com.diluxue.diplus.base.module.support.excelimport.domain.dto.ExcelImportRequestDTO;
 import com.diluxue.diplus.base.module.support.excelimport.domain.dto.ExcelImportRowDTO;
-import com.diluxue.diplus.boot.module.business.sales.controller.admin.SalesController;
+import com.diluxue.diplus.boot.module.business.sales.domain.dto.SalesQueryDTO;
 import com.diluxue.diplus.boot.module.business.sales.controller.admin.SalesExcelController;
 import com.diluxue.diplus.boot.module.business.sales.domain.dto.SalesImportDTO;
+import com.diluxue.diplus.boot.module.business.sales.domain.entity.SalesLine;
+import com.diluxue.diplus.boot.module.business.sales.domain.entity.SalesOrder;
 import com.diluxue.diplus.boot.module.system.design.PageDesignDao.Choice;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService.*;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
+import com.diluxue.diplus.boot.module.system.design.PageRecords;
+import com.diluxue.diplus.boot.module.system.design.PageWorkbook;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.validation.Validation;
 import jakarta.validation.ValidatorFactory;
@@ -34,6 +39,7 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
@@ -47,7 +53,7 @@ class SalesExcelTest {
     private final SalesService service = mock(SalesService.class);
     private final FieldAccess access = mock(FieldAccess.class);
     private final PageDesignService design = mock(PageDesignService.class);
-    private final SalesController.Query query = new SalesController.Query(1, 20, null, null, null, null, null, null, null);
+    private final SalesQueryDTO query = new SalesQueryDTO();
     private SalesImporter importer;
 
     /** 执行流程：完成全部测试 -> 释放校验器。 */
@@ -263,12 +269,76 @@ class SalesExcelTest {
     @Test
     void exportUsesValidatedBusinessFiltersWithoutRequiringPageNumber() throws Exception {
         var beans = new StaticListableBeanFactory(Map.of("salesImporter", importer));
-        var controller = new SalesExcelController(beans.getBeanProvider(SalesImporter.class), mock(ResponseUtil.class));
+        var controller = new SalesExcelController(beans.getBeanProvider(SalesImporter.class), mock(ResponseUtil.class),
+                service, mock(PageWorkbook.class));
         var mvc = MockMvcBuilders.standaloneSetup(controller).build();
         when(service.export(any())).thenReturn(List.of(Map.of("number", "XS01")));
-        mvc.perform(get("/admin/sales/order/exports").param("keyword", "XS").param("extensionFilter", "[]")).andExpect(status().isOk());
+        mvc.perform(get("/admin/sales/order/exports").param("keyword", "XS").param("extensionFilter", "[]")
+                .param("headerFilters[0].field", "shop").param("headerFilters[0].value", "店铺")
+                .param("headerSort.field", "totalAmount").param("headerSort.asc", "false")).andExpect(status().isOk());
         mvc.perform(get("/admin/sales/order/exports").param("customerId", "-1")).andExpect(status().isBadRequest());
-        verify(service).export(argThat(q -> "XS".equals(q.keyword()) && "[]".equals(q.extensionFilter())));
+        verify(service).export(argThat(q -> "XS".equals(q.getKeyword()) && "[]".equals(q.getExtensionFilter())
+                && "shop".equals(q.getHeaderFilters().getFirst().getField())
+                && "店铺".equals(q.getHeaderFilters().getFirst().getValue())
+                && "totalAmount".equals(q.getHeaderSort().getField()) && !q.getHeaderSort().getAsc()));
+    }
+
+    /** 执行流程：真实路由下载并回传工作簿 -> 核对两个同规格行的补丁 -> 拒绝跨单、重复、撤权及过期文件。 */
+    @Test
+    void rowWorkbookPreservesLongKeysAndOnlyPreviewsEditableValues() throws Exception {
+        // 读取原单时返回两条同规格明细，主键超过浏览器安全整数上限。
+        var document = new SalesOrder();
+        document.id = 91L;
+        document.version = 3;
+        document.status = "DRAFT";
+        document.lines = List.of(new SalesLine(), new SalesLine());
+        for (int i = 0; i < document.lines.size(); i++) {
+            // 两行分别验证数值零和空白保留。
+            var line = document.lines.get(i);
+            line.id = 9007199254740993L + i;
+            line.skuId = 42L;
+            line.rowExtensions = Map.of("dyn_qty", List.of(i == 0 ? "0" : "0.00000011"));
+        }
+        // 来源检查在销售服务测试中独立验证，工作簿解析及导出使用公共实现。
+        when(service.rowWorkbook(eq(91L), anyBoolean())).thenReturn(document);
+        var records = mock(PageRecords.class);
+        var field = new Field("dyn_qty", "配货系数", Kind.NUMBER, null, "rows.lines", true, true, true, false, true);
+        var schema = new Schema(7, List.of(new Visible(field, true, true, List.of())), List.of(), null);
+        when(records.excel(eq(PageModule.salesOrder), anyBoolean())).thenReturn(schema);
+        var beans = new StaticListableBeanFactory(Map.of("salesImporter", importer));
+        var controller = new SalesExcelController(beans.getBeanProvider(SalesImporter.class), mock(ResponseUtil.class),
+                service, new PageWorkbook(records, access));
+        var mvc = MockMvcBuilders.standaloneSetup(controller).build();
+        // 与前端公共组件保持同一组相对路径与 section 值。
+        var path = "/admin/sales/order/91/row-fields/";
+        var bytes = mvc.perform(get(path + "export").param("section", "lines")).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsByteArray();
+        var file = new MockMultipartFile("file", "sales.xlsx", null, bytes);
+        var response = mvc.perform(multipart(path + "import").file(file).param("section", "lines"))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        var mapper = new ObjectMapper();
+        var preview = mapper.readTree(response.getContentAsByteArray()).path("data");
+        assertEquals("0", preview.path("9007199254740993").path("dyn_qty").get(0).asText());
+        assertEquals("0.00000011", preview.path("9007199254740994").path("dyn_qty").get(0).asText());
+        // 同一文件在读取时若行键、状态、布局或授权变化，不能回填到当前草稿。
+        document.lines.getFirst().id = 51L;
+        assertThrows(BusinessException.class, () -> controller.previewRowFields(91L, "lines", file));
+        document.lines.getFirst().id = document.lines.getLast().id;
+        assertThrows(BusinessException.class, () -> controller.previewRowFields(91L, "lines", file));
+        document.lines.getFirst().id = 9007199254740993L;
+        document.status = "APPROVED";
+        assertThrows(BusinessException.class, () -> controller.previewRowFields(91L, "lines", file));
+        document.status = "DRAFT";
+        document.version++;
+        assertThrows(BusinessException.class, () -> controller.previewRowFields(91L, "lines", file));
+        document.version--;
+        when(records.excel(PageModule.salesOrder, true)).thenReturn(new Schema(8, schema.fields(), List.of(), null));
+        assertThrows(BusinessException.class, () -> controller.previewRowFields(91L, "lines", file));
+        when(records.excel(PageModule.salesOrder, true)).thenReturn(new Schema(7,
+                List.of(new Visible(field, false, false, List.of())), List.of(), null));
+        assertThrows(BusinessException.class, () -> controller.previewRowFields(91L, "lines", file));
+        verify(service, never()).save(any(), anyBoolean());
+        verify(service, never()).importBatch(anyList());
     }
 
     /** 执行流程：导出两行 -> 重读实际文件，验证无权价格不出现且数量精确。 */

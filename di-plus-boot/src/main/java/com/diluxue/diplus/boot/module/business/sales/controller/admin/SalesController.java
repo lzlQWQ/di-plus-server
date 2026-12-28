@@ -5,13 +5,15 @@ import com.diluxue.diplus.base.common.domain.ResponseDTO;
 import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
 import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
 import com.diluxue.diplus.boot.module.business.sales.domain.dto.SalesUpdateDTO;
+import com.diluxue.diplus.boot.module.business.sales.domain.dto.SalesQueryDTO;
+import com.diluxue.diplus.boot.module.business.sales.domain.dto.SalesCorrectionDTO;
+import com.diluxue.diplus.boot.module.business.sales.domain.vo.SalesProductionVO;
+import com.diluxue.diplus.boot.module.business.sales.service.SalesAutomation;
 import com.diluxue.diplus.boot.module.business.sales.domain.vo.SalesVO;
 import com.diluxue.diplus.boot.module.business.sales.service.SalesService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
-import jakarta.validation.constraints.*;
-import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
@@ -26,21 +28,12 @@ import org.springframework.web.bind.annotation.*;
 @OperateLog(recordResponseData = false)
 public class SalesController {
     private final SalesService service;
-
-    /** 关键字、店铺与日期由服务端统一过滤。 */
-    public record Query(@Min(1) @Max(1000000) Integer pageNum, @Min(1) @Max(500) Integer pageSize,
-                        @Size(max=100) String keyword, @Size(max=120) String shop, @Positive Long customerId,
-                        @Size(max=16) String status, LocalDate startDate, LocalDate endDate, String extensionFilter) {
-        public Query {
-            if (pageNum == null) pageNum = 1;
-            if (pageSize == null) pageSize = 20;
-        }
-    }
+    private final SalesAutomation automation;
 
     /** 只读查询，登录会话与开放应用均受单据和字段范围裁剪。 */
     @GetMapping("/page")
     @Operation(summary = "查询销售订单列表")
-    public ResponseDTO<SalesVO.Listing> queryPage(@Valid Query query) {
+    public ResponseDTO<SalesVO.Listing> queryPage(@ModelAttribute @Valid SalesQueryDTO query) {
         return ResponseDTO.ok(service.page(query));
     }
 
@@ -87,6 +80,21 @@ public class SalesController {
     @Operation(summary = "修改销售订单")
     public ResponseDTO<String> updateRecord(@Valid @RequestBody SalesUpdateDTO input) {
         return ResponseDTO.ok(service.save(input,false));
+    }
+
+    /** 验证销售单及生产单双边权限 -> 返回可追溯的生产订单。 */
+    @GetMapping("/{id}/production")
+    @Operation(summary = "查询销售订单关联的生产订单")
+    public ResponseDTO<List<SalesProductionVO>> queryProduction(@PathVariable Long id) {
+        return ResponseDTO.ok(automation.trace(id));
+    }
+
+    /** 审核后仅允许专门授权的调量或调价，联动失败整单回滚。 */
+    @PutMapping("/adjust")
+    @RepeatSubmit
+    @Operation(summary = "调整已审核销售订单数量或价格")
+    public ResponseDTO<String> updateApprovedRecord(@Valid @RequestBody SalesCorrectionDTO input) {
+        return ResponseDTO.ok(service.adjust(input));
     }
 
     /** 专用动作只提交单据键与版本。 */
