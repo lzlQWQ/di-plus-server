@@ -67,6 +67,8 @@ class CodeGeneratorPermissionTest {
         String sql = templates.generate("sample_record", "sql/Menu.sql", config);
         // 列表包含顶部操作、详情与自动查询入口。
         String list = templates.generate("sample_record", language + "/list.vue", config);
+        assertTrue(list.contains("TABLE_ID_CONST.GENERATED['sample/sample-record'] ?? null"));
+        assertFalse(list.contains(":table-id=\"null\""));
         // 修改权限在详情窗口内部生效，禁用增改时不生成表单。
         String form = writeEnabled ? templates.generate("sample_record", language + "/form.vue", config) : "";
         // 从注解独立取出实际权限，不能用生成器的提取方法自证。

@@ -79,7 +79,7 @@
 #end
             </div>
             <div class="table-setting-block">
-                <TableOperator v-model="columns" :table-id="null" :refresh="refreshList" />
+                <TableOperator v-model="columns" :table-id="TABLE_ID_CONST.GENERATED['$!{name.moduleName}/$!{name.lowerHyphenCamel}'] ?? null" :refresh="refreshList" />
             </div>
         </a-row>
         <a-alert v-if="failed" type="error" show-icon message="加载失败，请刷新重试" />
@@ -180,6 +180,7 @@
     import { useUserStore } from '/@/store/modules/system/user';
     import { errorReporter } from '/@/lib/error-reporter';
     import TableOperator from '/@/components/support/table-operator/index.vue';
+    import { TABLE_ID_CONST } from '/@/constants/support/table-id-const';
 #foreach ($import in $frontImportList)
 #if(!$import.contains("DICT_CODE_ENUM"))
     $!{import}
