@@ -7,6 +7,7 @@ import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.boot.module.business.finance.dao.FinanceDocumentDao;
+import com.diluxue.diplus.boot.module.business.finance.dao.FinanceEntryDao;
 import com.diluxue.diplus.boot.module.business.finance.dao.FinanceLineDao;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
@@ -431,6 +432,44 @@ class FinanceServiceTest {
         assertTrue(sql.contains("DRAFT") && sql.contains("APPROVED") && sql.contains("POSTED"));
         assertFalse(sql.contains("REVERSED") || sql.contains("VOID"));
         assertTrue(allocation.getBoundSql(Map.of("type","SALE","ids",List.of())).getSql().contains("1 = 0"));
+    }
+
+    /** 解析台账流水 SQL -> 核对范围和截止日期绑定 -> 验证缺参时不扩大读取。 */
+    @Test
+    void ledgerMovementsUseOnlyAuthorizedDocumentsThroughTheCutoff() throws IOException {
+        // 仅加载财务流水的 XML，避免为了检查授权边界依赖开发库中的现存单据。
+        var config = new Configuration();
+        // 与运行时 MyBatis 使用同一个资源路径。
+        var path = "mapper/business/finance/FinanceEntryDao.xml";
+        try (var stream = Resources.getResourceAsStream(path)) {
+            // 解析实际动态 SQL 和参数映射。
+            new XMLMapperBuilder(stream, config, path, config.getSqlFragments()).parse();
+        }
+        // 以两张已授权单据和季度末为例，原过账不能随次季冲销而消失。
+        var statement = config.getMappedStatement(FinanceEntryDao.class.getName() + ".movements");
+        // 截止日仅约束流水时间，期初不能按业务日期预先截断。
+        var args = new HashMap<String, Object>();
+        // 缺少截止日或没有授权来源单时不应产生全表读取。
+        args.put("ids", List.of(1L, 2L));
+        assertTrue(statement.getBoundSql(args).getSql().contains("1 = 0"));
+        args.put("endDate", LocalDate.of(2026, 9, 30));
+        // 两个来源及一个截止日均应作为参数绑定，不能以原始文本拼接。
+        var bound = statement.getBoundSql(args);
+        assertEquals(3, bound.getParameterMappings().size());
+        // 过账与冲销分别取数，不得按当前状态剔除冲销单或按明细行重复累计。
+        var sql = bound.getSql().replaceAll("\\s+", " ");
+        assertTrue(sql.contains("d.deleted = 0") && sql.contains("e.document_id IN"));
+        assertTrue(sql.contains("'POSTED', 'REVERSED'") && sql.contains("e.create_time <= CONCAT(?"));
+        assertFalse(sql.contains("d.status") || sql.contains("finance_line") || sql.contains("finance_match"));
+        assertFalse(sql.contains("e.create_time >="));
+        // 发生额无须结转初始余额，起始日必须和截止日一起绑定到流水查询。
+        args.put("startDate", LocalDate.of(2026, 7, 1));
+        var activity = statement.getBoundSql(args);
+        assertEquals(4, activity.getParameterMappings().size());
+        assertTrue(activity.getSql().contains("e.create_time >= ?"));
+        // 空集合也必须明确拒读。
+        args.put("ids", List.of());
+        assertTrue(statement.getBoundSql(args).getSql().contains("1 = 0"));
     }
 
     /** 离线解析真实 XML -> 检查混合、本人及无权范围在锁单与聚合中均有效。 */

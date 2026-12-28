@@ -227,6 +227,80 @@ public class FinanceService {
                 statementOrigin(doc, row, false) != null);
     }
 
+    /**
+     * 按批复核报表来源。单头均来自调用方同一类别、同一权限范围内的结果。
+     * 执行流程：普通往来复用原有引用核验 -> 关联单集中读取子表 -> 对账及预付按业务来源复核，
+     * 收付款按同对象的目标财务单复核，任一来源失权就不计入该单。
+     */
+    Set<Long> ledgerReadable(FinanceKind kind, List<FinanceDocument> docs) {
+        // 无单时不允许退化成无条件子表查询。
+        if (docs.isEmpty()) return Set.of();
+        if (!kind.linked()) {
+            // 普通调账直接读取，异常费用另由原单核实采购和外协。
+            return docs.stream().filter(doc -> statementReadable(kind, doc))
+                    .map(FinanceDocument::getId).collect(Collectors.toSet());
+        }
+        // 科目组、来源类型和具体来源均需授权。
+        if (!authorized(kind, "sourceType") || !authorized(kind, "sourceId")) return Set.of();
+        // 以单头为边界批量加载，不按每笔过账或冲销重复读取同一组行。
+        var rows = children(docs.stream().map(FinanceDocument::getId).toList());
+        var groups = rows.stream().collect(Collectors.groupingBy(FinanceLine::getDocumentId));
+        // 收付款只需要确认目标是否可追溯，避免逐行重新计算与台账无关的可用额度。
+        var targets = kind.cash() ? ledgerTargets(kind, rows) : Map.<Long, FinanceDocument>of();
+        var allowed = new HashSet<Long>();
+        for (var doc : docs) {
+            // 任何关联行无法复核时，隐藏整笔记账金额。
+            var linked = groups.getOrDefault(doc.id, List.of());
+            if (linked.isEmpty() || linked.stream().anyMatch(row -> row.sourceId == null
+                    || row.sourceType == null || !kind.sourceTypes().contains(row.sourceType))) continue;
+            if (kind.externalOrigin()) {
+                // 沿用原业务的出入库、仓库、采购和外协引用校验。
+                if (linked.stream().allMatch(row -> statementOrigin(doc, row, false) != null)) allowed.add(doc.id);
+            } else if (linked.stream().allMatch(row -> sameTarget(doc, row, targets.get(row.sourceId)))) {
+                allowed.add(doc.id);
+            }
+        }
+        return allowed;
+    }
+
+    /** 筛出收付款允许的目标种类 -> 按源类型和权限分批查单 -> 复核业务来源与币种。 */
+    private Map<Long, FinanceDocument> ledgerTargets(FinanceKind kind, List<FinanceLine> rows) {
+        // 同一目标有多次分批收付，只校验一次。
+        var allowed = new HashMap<Long, FinanceDocument>();
+        for (var type : kind.sourceTypes()) {
+            // 目标白名单来自财务入口枚举，不接受任意表名。
+            var target = FinanceKind.valueOf(type);
+            if (!canCollect(target)) continue;
+            var ids = rows.stream().filter(row -> type.equals(row.sourceType)).map(FinanceLine::getSourceId)
+                    .filter(Objects::nonNull).distinct().toList();
+            for (int offset = 0; offset < ids.size(); offset += MAX_DOCUMENT_LINES) {
+                // 原单过账有效，已冲销目标只允许被历史冲销单追溯，逐行再验证。
+                var wrapper = Wrappers.lambdaQuery(FinanceDocument.class).eq(FinanceDocument::getKind, type)
+                        .in(FinanceDocument::getStatus, POSTED.name(), REVERSED.name())
+                        .in(FinanceDocument::getId, ids.subList(offset, Math.min(offset + MAX_DOCUMENT_LINES, ids.size())));
+                var docs = documents.selectList(scopes.query(wrapper, target.scope, FinanceDocument::getDepartmentId));
+                if (docs.isEmpty()) continue;
+                // 目标种类限定为期初、调账、费用和对账，均不包含收付款自身，不存在循环引用。
+                var currencies = sources.names(target, "currencyId", null,
+                        docs.stream().map(FinanceDocument::getCurrencyId).distinct().toList(), false);
+                var readable = ledgerReadable(target, docs);
+                for (var doc : docs) {
+                    if (readable.contains(doc.id) && currencies.containsKey(doc.currencyId)) allowed.put(doc.id, doc);
+                }
+            }
+        }
+        return allowed;
+    }
+
+    /** 复核对象与原币 -> 按历史或现行业务状态分别验证被收付的单据。 */
+    private static boolean sameTarget(FinanceDocument doc, FinanceLine row, FinanceDocument target) {
+        // 两类关联必须在同一种类、往来身份与币种下。
+        if (target == null || !target.kind.equals(row.sourceType) || !account(doc).equals(account(target))) return false;
+        // 已冲销记录允许追溯此后撤销的原单；生效记录沿用可收付目标的条件。
+        return historical(doc) || POSTED.name().equals(target.status) && target.totalAmount.signum() > 0
+                && (!FinanceKind.valueOf(target.kind).statement() || Boolean.TRUE.equals(target.settled));
+    }
+
     /** 终态历史追溯不能变成可选资格。 */
     private static boolean historical(FinanceDocument doc) {
         return VOID.name().equals(doc.status) || REVERSED.name().equals(doc.status);

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.finance.dao.FinanceEntryDao">
+    <!-- 只在服务端已授权的原单集合内读取。已冲销单的原过账仍参与历史结余，不能按原单当前状态抹掉。
+         记账事件本身已带符号，不联明细或核销记录，避免同一笔金额按行数重复计算。 -->
+    <select id="movements" resultType="com.diluxue.diplus.boot.module.business.finance.domain.entity.FinanceEntry">
+        SELECT e.id, e.document_id, e.event_type, e.amount, e.base_amount, e.create_time
+        FROM finance_entry e
+        JOIN finance_document d ON d.id = e.document_id AND d.deleted = 0
+        WHERE e.event_type IN ('POSTED', 'REVERSED')
+        <choose>
+            <when test="ids != null and !ids.isEmpty() and endDate != null">
+                AND e.document_id IN
+                <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+                <if test="startDate != null">AND e.create_time &gt;= #{startDate}</if>
+                AND e.create_time &lt;= CONCAT(#{endDate}, ' 23:59:59.999999')
+            </when>
+            <otherwise>AND 1 = 0</otherwise>
+        </choose>
+        ORDER BY e.create_time DESC, e.id DESC
+    </select>
+</mapper>

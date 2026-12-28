@@ -451,6 +451,24 @@ public final class ExcelUtil {
     public static void exportExcelWithDynamicColumns(HttpServletResponse response, String fileName,
                                                      Class<?> head, Collection<?> data,
                                                      List<DynamicColumn> dynamicColumns) throws IOException {
+        // 原有调用沿用模型全部可见固定列及仅动态列导出规则。
+        exportExcelWithDynamicColumns(response, fileName, head, data, null, dynamicColumns);
+    }
+
+    /**
+     * 按业务视图指定固定列，追加已授权动态列。
+     * 执行流程：检查追加列行数 -> 指定列序时按受控模型复核，否则沿用默认列 -> 合并列并写入工作簿。
+     * @param response 下载响应
+     * @param fileName 文件名及页签名来源
+     * @param head 固定列模型，指定列序时必须登记字段权限
+     * @param data 本次导出的全部记录
+     * @param columnKeys 当前视图的固定列键及顺序，为 null 时沿用模型默认列
+     * @param dynamicColumns 逐行对齐的已授权追加列
+     * @throws IOException 写入响应流失败
+     */
+    public static void exportExcelWithDynamicColumns(HttpServletResponse response, String fileName,
+                                                     Class<?> head, Collection<?> data, List<String> columnKeys,
+                                                     List<DynamicColumn> dynamicColumns) throws IOException {
         // 规范化并校验动态追加列定义，确保业务层传入的标题合法且行数对齐
         List<DynamicColumn> safeDynamicColumns = normalizeDynamicColumns(dynamicColumns, data);
         // 先核验已声明受控模型是否完成启动期注册，禁止未注册受控模型降级输出
@@ -464,7 +482,12 @@ public final class ExcelUtil {
         // 存放裁剪后的固定表头与固定行数据，供后续与动态列合并
         List<List<String>> fixedHeads;
         List<List<Object>> fixedRows;
-        if (access != null && head != null && access.isRegistered(head)) {
+        if (columnKeys != null) {
+            // 和无动态列的选列导出使用同一校验，拒绝未登记、重复或全部不可见的固定列。
+            FieldAccess.FilteredExport filtered = prepareSelectedExport(head, data, columnKeys);
+            fixedHeads = filtered.heads();
+            fixedRows = filtered.rows();
+        } else if (access != null && head != null && access.isRegistered(head)) {
             // 已注册受控模型先委托 FieldAccess 按当前查看权裁剪固定列
             try {
                 FieldAccess.FilteredExport filtered = access.prepareExport(head, data);
