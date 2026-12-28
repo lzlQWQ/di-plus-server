@@ -19,7 +19,7 @@
 
 ## 文档与数据库
 
-[整体架构和领域文档](docs/README.md) · [表结构](docs/01-全局架构/数据库表结构.md) · [MySQL 安装与升级](sql/mysql/README.md) · [演示数据](sql/mysql/demo/demo.md) · [开放平台](docs/03-开放平台/开放平台接入指南.md)
+[整体架构和领域文档](docs/README.md) · [业务联动功能清单](docs/02-业务领域/README.md#业务联动功能清单) · [表结构](docs/01-全局架构/数据库表结构.md) · [MySQL 安装与升级](sql/mysql/README.md) · [演示数据](sql/mysql/demo/demo.md) · [开放平台](docs/03-开放平台/开放平台接入指南.md)
 
 新库先导入全量基线，存量库须核对已应用的版本和兼容分支。应用启动前按 MySQL 说明完成所需升级。
 
