@@ -1,0 +1,31 @@
+package com.diluxue.diplus.boot.module.business.schedule.domain.entity;
+
+import com.baomidou.mybatisplus.annotation.TableId;
+import com.baomidou.mybatisplus.annotation.TableName;
+import com.baomidou.mybatisplus.annotation.Version;
+import com.diluxue.diplus.base.common.domain.BaseEntity;
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import lombok.Data;
+import lombok.EqualsAndHashCode;
+
+/** 生产排产的产线日设置。工作日优先，休假日不因配置容量而自动开工。 */
+@Data
+@EqualsAndHashCode(callSuper = true)
+@TableName("supply_schedule_capacity")
+public class ScheduleCapacityEntity extends BaseEntity {
+    /** 配置主键。 */
+    @TableId
+    private Long id;
+    /** 已复核可见的加工厂。 */
+    private Long factoryId;
+    /** 加工厂下属生产线。 */
+    private Long lineId;
+    /** 唯一性按产线和自然日判断。 */
+    private LocalDate bizDate;
+    /** 当日最大排产件数。 */
+    private BigDecimal capacity;
+    /** 并发修改以客户端读到的版本作为前提。 */
+    @Version
+    private Integer version;
+}

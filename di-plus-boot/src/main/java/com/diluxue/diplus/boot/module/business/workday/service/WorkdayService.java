@@ -7,6 +7,7 @@ import com.diluxue.diplus.boot.module.business.workday.domain.vo.WorkdayVO;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 共享日期配置与排程计算，各业务单据仍独立校验来源及权限。
@@ -29,6 +30,13 @@ public interface WorkdayService {
     ExportData exportRows(WorkdayDTO input);
     /** 按工序串行计算，遇休息顺延。 */
     List<Period> plan(LocalDate start, List<Integer> durations);
+    /**
+     * 读取已配置的非工作日，不追加查询区间之外的日期。
+     * @param start 自然日起点，含
+     * @param end 自然日终点，含
+     * @return 休息日及节假日日期。未授权或日期越界时拒绝查询。
+     */
+    Set<LocalDate> closedDates(LocalDate start, LocalDate end);
     /** 生产排产内部约束，只验证可安排性，无日历字段输出。 */
     void validateProductionDate(LocalDate date);
     /** Webhook 按主键重读，缺失时拒绝。 */

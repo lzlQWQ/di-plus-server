@@ -73,6 +73,7 @@ import com.diluxue.diplus.boot.module.business.process.constant.ProcessEnums;
 import com.diluxue.diplus.boot.module.business.process.outsource.dao.ProcessOutsourceDao;
 import com.diluxue.diplus.boot.module.business.process.outsource.domain.entity.ProcessOutsourceEntity;
 import com.diluxue.diplus.boot.module.business.process.outsource.domain.vo.ProcessOutsourceVO;
+import com.diluxue.diplus.boot.module.business.schedule.dao.ScheduleCapacityDao;
 import com.diluxue.diplus.boot.module.system.role.dao.RoleDao;
 import com.diluxue.diplus.boot.module.system.user.dao.UserDao;
 import com.diluxue.diplus.boot.module.system.user.domain.vo.UserVO;
@@ -218,6 +219,9 @@ class PartnerFactoryTest {
     /** 模拟加工厂生产线 DAO。 */
     private PartnerFactoryLineDao partnerFactoryLineDao;
 
+    /** 模拟已设产能但尚未排产的生产线引用。 */
+    private ScheduleCapacityDao scheduleCapacityDao;
+
     /** 模拟字典目录 DAO。 */
     private DictDao dictDao;
 
@@ -297,6 +301,8 @@ class PartnerFactoryTest {
         partnerFactoryTypeDao = mock(PartnerFactoryTypeDao.class);
         partnerFactoryDao = mock(PartnerFactoryDao.class);
         partnerFactoryLineDao = mock(PartnerFactoryLineDao.class);
+        // 单独控制当日产能设置的引用结果。
+        scheduleCapacityDao = mock(ScheduleCapacityDao.class);
         dictDao = mock(DictDao.class);
         dictDataDao = mock(DictDataDao.class);
         roleDao = mock(RoleDao.class);
@@ -332,6 +338,7 @@ class PartnerFactoryTest {
                 partnerFactoryTypeService,
                 partnerFactoryTypeDao,
                 partnerFactoryLineDao,
+                scheduleCapacityDao,
                 dictDao,
                 dictDataDao,
                 roleDao,
@@ -764,7 +771,7 @@ class PartnerFactoryTest {
      * <p>执行流程：步骤一 -> 批量新增两条生产线并断言不改写主档/扩展表 workLineQty ->
      * 步骤二 -> 验证超 2 位小数默认工时被拒绝 ->
      * 步骤三 -> 验证无 remarks 修改权却提交 remark 被 30005 拒绝 ->
-     * 步骤四 -> 验证批量删除生产线按厂+版本条件删除且不反写 workLineQty。</p>
+     * 步骤四 -> 验证有日容量设置时禁止删除，无引用时按厂+版本条件删除且不反写 workLineQty。</p>
      */
     @Test
     void factoryLinesCreateUpdateDeleteAndWorkLineQtyIsolation() {
@@ -860,6 +867,12 @@ class PartnerFactoryTest {
         delReq.setVersion(1);
         delReq.setExtensionVersion(2);
         delReq.setRows(List.of(delRow));
+        // 仅配置日容量时也应拦截，后续模拟无配置以验证原正常流程。
+        when(scheduleCapacityDao.referencesLines(Set.of(LINE_ID_1))).thenReturn(true, false);
+        // 命中引用时整批不写库。
+        assertThrows(BusinessException.class, () -> factoryService.deleteLines(delReq));
+        verify(partnerFactoryDao, never()).logicDeleteLine(any(), any(), any(), any(), any());
+        // 无引用时允许按版本删除。
         factoryService.deleteLines(delReq);
         verify(partnerFactoryDao).logicDeleteLine(eq(LINE_ID_1), eq(FACTORY_ID_1), eq(1), eq(OPERATOR_ID), any());
         verify(partnerFactoryDao, never()).updateById(any(PartnerFactoryEntity.class));
@@ -1061,7 +1074,7 @@ class PartnerFactoryTest {
      *
      * <p>执行流程：步骤一 -> 使用 MyBatis XMLMapperBuilder 解析 PartnerFactoryDao.xml ->
      * 步骤二 -> 渲染 queryPage 动态 SQL（携带 typeId、categoryIds、isGroupSchedule 与表头过滤），验证 EXISTS 子查询与未删过滤 ->
-     * 步骤三 -> 渲染 lockExtension、lockLineRows 与 logicDeleteLine SQL，验证 FOR UPDATE 与乐观锁条件。</p>
+     * 步骤三 -> 验证日产能引用使用当前读，父档及生产线锁定与删除保留乐观锁条件。</p>
      */
     @Test
     void partnerFactoryMapperXmlDynamicSqlContract() throws Exception {
@@ -1072,6 +1085,20 @@ class PartnerFactoryTest {
             XMLMapperBuilder builder = new XMLMapperBuilder(inputStream, config, resource, config.getSqlFragments());
             builder.parse();
         }
+
+        // 解析排期域的反向引用查询，验证整批绑定产线 ID，并在获取产线锁后使用当前读。
+        String capacityResource = "mapper/business/schedule/ScheduleCapacityDao.xml";
+        try (InputStream stream = Resources.getResourceAsStream(capacityResource)) {
+            // 与加工厂删除接口共用同一个 MyBatis 配置，避免命名空间冲突。
+            new XMLMapperBuilder(stream, config, capacityResource, config.getSqlFragments()).parse();
+        }
+        // 两条生产线均须参与检查，查询只返回是否存在配置。
+        BoundSql capacityReference = config.getMappedStatement(ScheduleCapacityDao.class.getName() + ".referencesLines")
+                .getBoundSql(Map.of("lineIds", Set.of(LINE_ID_1, LINE_ID_2)));
+        // 排除只检查首条或无行锁读取的回归。
+        assertEquals(2, capacityReference.getParameterMappings().size());
+        assertTrue(capacityReference.getSql().contains("FROM supply_schedule_capacity WHERE line_id IN"));
+        assertTrue(capacityReference.getSql().contains("FOR SHARE"));
 
         PartnerFactoryQueryDTO query = new PartnerFactoryQueryDTO();
         query.setKeyword("顺德");

@@ -65,6 +65,7 @@ import com.diluxue.diplus.boot.module.business.partner.factory.service.PartnerFa
 import com.diluxue.diplus.boot.module.business.process.constant.ProcessEnums;
 import com.diluxue.diplus.boot.module.business.process.outsource.dao.ProcessOutsourceDao;
 import com.diluxue.diplus.boot.module.business.process.outsource.domain.entity.ProcessOutsourceEntity;
+import com.diluxue.diplus.boot.module.business.schedule.dao.ScheduleCapacityDao;
 import com.diluxue.diplus.boot.module.system.role.dao.RoleDao;
 import com.diluxue.diplus.boot.module.system.role.domain.entity.RoleEntity;
 import lombok.RequiredArgsConstructor;
@@ -146,6 +147,7 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
     private final PartnerFactoryTypeService partnerFactoryTypeService;
     private final PartnerFactoryTypeDao partnerFactoryTypeDao;
     private final PartnerFactoryLineDao partnerFactoryLineDao;
+    private final ScheduleCapacityDao scheduleCapacityDao;
     private final DictDao dictDao;
     private final DictDataDao dictDataDao;
     private final RoleDao roleDao;
@@ -1450,7 +1452,7 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
      *
      * <p>执行流程：步骤一 -> 校验删除行仅包含定位 ID 与版本号，拒绝夹带业务变更字段及重复 ID ->
      * 步骤二 -> 锁定父档两级表与按升序锁定目标生产线行，核对归属与版本 ->
-     * 步骤三 -> 复核会话后逐条条件逻辑删除并校验影响行数 ->
+     * 步骤三 -> 复核会话，日容量或排产已引用时整批拒绝，否则逐条条件逻辑删除并校验影响行数 ->
      * 步骤四 -> 向父档投递提交后审计事件。</p>
      *
      * @param input 生产线批量删除请求体
@@ -1484,6 +1486,12 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         Map<Long, PartnerFactoryLineEntity> lockedMap = lockAndValidateExistingLines(factoryId, input.getRows());
 
         RequestUtil.verifyCurrentSession();
+        // 复用日容量写入时的产线锁，整批检查已设置但尚未排产的日期，不回传配置详情。
+        if (scheduleCapacityDao.referencesLines(lockedMap.keySet())) {
+            // 仅提示存在引用，避免透露未授权的产能和排期。
+            throw businessError(UserErrorCode.PARAM_ERROR, "所选生产线已有日产能设置，无法删除",
+                    "deleteLines", String.valueOf(factoryId));
+        }
         Long operatorId = RequestUtil.getRequestUserId();
         LocalDateTime now = DateUtil.now();
         for (PartnerFactoryLineUpdateDTO.Row row : input.getRows()) {

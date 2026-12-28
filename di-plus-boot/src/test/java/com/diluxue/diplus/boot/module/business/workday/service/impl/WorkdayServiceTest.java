@@ -64,6 +64,19 @@ class WorkdayServiceTest {
         RequestUtil.remove();
     }
 
+    /** 产能日历只读指定区间，末日是休假时不需要继续查找下一工作日。 */
+    @Test
+    void closedDatesRespectStorageBoundary() {
+        var end = LocalDate.of(9999, 12, 31);
+        when(dao.selectList(any())).thenReturn(List.of(row("9999-12-31", "REST")));
+        assertEquals(java.util.Set.of(end), service.closedDates(end, end));
+        verify(dao).selectList(any());
+        assertThrows(BusinessException.class, () -> service.closedDates(end, end.plusDays(1)));
+        when(access.canView("workday", "kind")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> service.closedDates(end, end));
+        verifyNoMoreInteractions(dao);
+    }
+
     /** 构造具有版本号的单日记录。 */
     private WorkdayEntity row(String day, String kind) {
         var row = new WorkdayEntity();

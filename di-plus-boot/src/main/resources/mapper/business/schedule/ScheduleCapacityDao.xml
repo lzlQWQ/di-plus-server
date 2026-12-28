@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.schedule.dao.ScheduleCapacityDao">
+    <!-- 获得生产线锁后按唯一索引前缀检查当前引用，避免等待期间其他事务已提交的日容量被忽略。 -->
+    <select id="referencesLines" resultType="boolean" useCache="false" flushCache="true">
+        SELECT EXISTS(
+            SELECT 1 FROM supply_schedule_capacity WHERE line_id IN
+            <foreach collection="lineIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+            FOR SHARE
+        )
+    </select>
+</mapper>

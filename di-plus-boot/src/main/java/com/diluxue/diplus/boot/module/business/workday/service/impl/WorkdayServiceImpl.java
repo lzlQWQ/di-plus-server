@@ -268,10 +268,7 @@ public class WorkdayServiceImpl implements WorkdayService {
                     // 已消费的日期不再读取。仅查询假日，缺失日期自然兼容。
                     through = cursor.plusDays(window - 1L);
                     if (through.isAfter(LAST)) through = LAST;
-                    closed = dao.selectList(Wrappers.lambdaQuery(WorkdayEntity.class).select(WorkdayEntity::getDay)
-                            .between(WorkdayEntity::getDay, cursor, through)
-                            .in(WorkdayEntity::getKind, "REST", "HOLIDAY"))
-                            .stream().map(WorkdayEntity::getDay).collect(Collectors.toSet());
+                    closed = closedDates(cursor, through);
                 }
                 if (!closed.contains(cursor)) {
                     if (begin == null) begin = cursor;
@@ -282,6 +279,19 @@ public class WorkdayServiceImpl implements WorkdayService {
             result.add(new Period(begin, cursor.minusDays(1)));
         }
         return result;
+    }
+
+    /** 核验日期性质查看权 -> 按自然日闭区间读取休息日期，不为补齐工作日越过末日。 */
+    @Override
+    @Transactional(readOnly = true)
+    public Set<LocalDate> closedDates(LocalDate start, LocalDate end) {
+        canQuery();
+        require(fields.canView(RESOURCE, "kind"));
+        check(start.getYear() >= 1000 && !end.isAfter(LAST) && !end.isBefore(start), "工作日历区间无效");
+        // 未配置的自然日按既有规则可排产。
+        return dao.selectList(Wrappers.lambdaQuery(WorkdayEntity.class).select(WorkdayEntity::getDay)
+                .between(WorkdayEntity::getDay, start, end).in(WorkdayEntity::getKind, "REST", "HOLIDAY"))
+                .stream().map(WorkdayEntity::getDay).collect(Collectors.toSet());
     }
 
     /** 查询、工作簿、样衣试排及外发来源均先检查日历可见性。 */
