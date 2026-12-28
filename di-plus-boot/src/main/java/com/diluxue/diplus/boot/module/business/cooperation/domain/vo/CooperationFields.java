@@ -336,6 +336,9 @@ public final class CooperationFields {
     /** 外购入库单新增填写字段。 */
     @FieldResource(value = "cooperationBuyinCreate", name = "外购入库单·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class BuyinCreate extends GoodsMovementCreate {
+        /** 货品规格。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "货品规格", editable = true, order = 113)
+        private Boolean skuId;
         /** 本次入库行所属库位，按单据的新增和编辑分别授权。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "入库库位", editable = true, order = 25)
         private Boolean binId;
@@ -344,6 +347,9 @@ public final class CooperationFields {
     /** 外购入库单查看及修改字段。 */
     @FieldResource(value = "cooperationBuyin", name = "外购入库单", purpose = FieldResource.Purpose.OUTPUT)
     public static class Buyin extends GoodsMovement {
+        /** 货品规格。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "货品规格", editable = true, order = 113)
+        private Boolean skuId;
         /** 本次入库行所属库位，按单据的新增和编辑分别授权。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "入库库位", editable = true, order = 25)
         private Boolean binId;
@@ -479,6 +485,9 @@ public final class CooperationFields {
     /** 外协入库单新增填写字段。 */
     @FieldResource(value = "cooperationProcessinCreate", name = "外协入库单·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class ProcessinCreate extends GoodsMovementCreate {
+        /** 货品规格。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "货品规格", editable = true, order = 113)
+        private Boolean skuId;
         /** 本次入库行所属库位，按单据的新增和编辑分别授权。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "入库库位", editable = true, order = 25)
         private Boolean binId;
@@ -487,6 +496,9 @@ public final class CooperationFields {
     /** 外协入库单查看及修改字段。 */
     @FieldResource(value = "cooperationProcessin", name = "外协入库单", purpose = FieldResource.Purpose.OUTPUT)
     public static class Processin extends GoodsMovement {
+        /** 货品规格。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "货品规格", editable = true, order = 113)
+        private Boolean skuId;
         /** 本次入库行所属库位，按单据的新增和编辑分别授权。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "入库库位", editable = true, order = 25)
         private Boolean binId;

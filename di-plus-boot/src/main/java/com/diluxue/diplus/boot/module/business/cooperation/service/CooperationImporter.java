@@ -275,6 +275,7 @@ public class CooperationImporter extends AbstractExcelImporter<CooperationImport
         // 先把原始文字解到单头，再查询其明细；人员仅接受完整姓名。
         Long parent = switch (key) {
             case "sourceLineId" -> Long.valueOf(header.get("sourceId"));
+            case "skuId" -> Long.valueOf(line.get("styleId"));
             case "productionLineId" -> Long.valueOf(header.get("productionId"));
             default -> null;
         };

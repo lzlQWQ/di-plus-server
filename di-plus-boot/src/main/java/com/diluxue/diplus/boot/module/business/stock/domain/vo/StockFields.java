@@ -43,6 +43,9 @@ public final class StockFields {
     /** 自制成品入库单新增填写。 */
     @FieldResource(value = "stockSelfinCreate", name = "自制成品入库单·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class SelfinCreate extends BaseEntry {
+        /** 货品规格。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "货品规格", editable = true, order = 113)
+        private Boolean skuId;
         /** 来源报工单号。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "生产报工单号", editable = true, order = 100)
         private Boolean progressId;
@@ -124,6 +127,9 @@ public final class StockFields {
     /** 库存调拨单查看和修改。 */
     @FieldResource(value = "stockTransfer", name = "库存调拨单", purpose = FieldResource.Purpose.OUTPUT)
     public static class Transfer extends TransferCreate {
+        /** 货品规格。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "货品规格", editable = false, order = 113)
+        private Boolean skuId;
         /** 单号，仅可查看。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单号", editable = false, order = 10)
         private Boolean number;
@@ -191,6 +197,9 @@ public final class StockFields {
     /** 库存盘点单查看和修改。 */
     @FieldResource(value = "stockCount", name = "库存盘点单", purpose = FieldResource.Purpose.OUTPUT)
     public static class Count extends CountCreate {
+        /** 货品规格。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "货品规格", editable = false, order = 113)
+        private Boolean skuId;
         /** 单号，仅可查看。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单号", editable = false, order = 10)
         private Boolean number;
@@ -264,6 +273,9 @@ public final class StockFields {
     /** 库存调整单查看和修改。 */
     @FieldResource(value = "stockAdjust", name = "库存调整单", purpose = FieldResource.Purpose.OUTPUT)
     public static class Adjust extends AdjustCreate {
+        /** 货品规格。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "货品规格", editable = false, order = 113)
+        private Boolean skuId;
         /** 单号，仅可查看。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单号", editable = false, order = 10)
         private Boolean number;
@@ -320,6 +332,9 @@ public final class StockFields {
     /** 其他入库单新增填写。 */
     @FieldResource(value = "stockOtherinCreate", name = "其他入库单·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class OtherinCreate extends Entry {
+        /** 货品规格。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "货品规格", editable = true, order = 113)
+        private Boolean skuId;
         /** 面辅料，可单独授权填写。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "面辅料", editable = true, order = 110)
         private Boolean materialId;
@@ -404,6 +419,9 @@ public final class StockFields {
     /** 其他出库单查看和修改。 */
     @FieldResource(value = "stockOtherout", name = "其他出库单", purpose = FieldResource.Purpose.OUTPUT)
     public static class Otherout extends OtheroutCreate {
+        /** 货品规格。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "货品规格", editable = false, order = 113)
+        private Boolean skuId;
         /** 单号，仅可查看。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单号", editable = false, order = 10)
         private Boolean number;
@@ -466,6 +484,9 @@ public final class StockFields {
     /** 成品销售出库单新增填写。 */
     @FieldResource(value = "stockSaleCreate", name = "成品销售出库单·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class SaleCreate extends Entry {
+        /** 销售订单明细。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "销售订单明细", editable = true, order = 114)
+        private Boolean salesLineId;
         /** 客户，可单独授权填写。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "客户", editable = true, order = 60)
         private Boolean customerId;
@@ -486,6 +507,9 @@ public final class StockFields {
     /** 成品销售出库单查看和修改。 */
     @FieldResource(value = "stockSale", name = "成品销售出库单", purpose = FieldResource.Purpose.OUTPUT)
     public static class Sale extends SaleCreate {
+        /** 货品规格。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "货品规格", editable = false, order = 113)
+        private Boolean skuId;
         /** 单号，仅可查看。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单号", editable = false, order = 10)
         private Boolean number;
@@ -556,6 +580,9 @@ public final class StockFields {
     /** 成品次品退厂单查看和修改。 */
     @FieldResource(value = "stockFactoryreject", name = "成品次品退厂单", purpose = FieldResource.Purpose.OUTPUT)
     public static class Factoryreject extends FactoryrejectCreate {
+        /** 货品规格。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "货品规格", editable = false, order = 113)
+        private Boolean skuId;
         /** 单号，仅可查看。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单号", editable = false, order = 10)
         private Boolean number;
@@ -606,6 +633,9 @@ public final class StockFields {
     /** 配货单新增填写。 */
     @FieldResource(value = "stockAllocateCreate", name = "配货单·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class AllocateCreate extends Entry {
+        /** 销售订单明细。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "销售订单明细", editable = true, order = 114)
+        private Boolean salesLineId;
         /** 客户，可单独授权填写。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "客户", editable = true, order = 60)
         private Boolean customerId;
@@ -620,6 +650,9 @@ public final class StockFields {
     /** 配货单查看和修改。 */
     @FieldResource(value = "stockAllocate", name = "配货单", purpose = FieldResource.Purpose.OUTPUT)
     public static class Allocate extends AllocateCreate {
+        /** 货品规格。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "货品规格", editable = false, order = 113)
+        private Boolean skuId;
         /** 单号，仅可查看。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单号", editable = false, order = 10)
         private Boolean number;
@@ -684,6 +717,9 @@ public final class StockFields {
     /** 客户退货单查看和修改。 */
     @FieldResource(value = "stockSalereturn", name = "客户退货单", purpose = FieldResource.Purpose.OUTPUT)
     public static class Salereturn extends SalereturnCreate {
+        /** 货品规格。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "货品规格", editable = false, order = 113)
+        private Boolean skuId;
         /** 单号，仅可查看。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单号", editable = false, order = 10)
         private Boolean number;

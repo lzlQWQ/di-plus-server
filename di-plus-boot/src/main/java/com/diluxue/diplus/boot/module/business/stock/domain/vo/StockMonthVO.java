@@ -30,6 +30,18 @@ public class StockMonthVO {
     /** 款名，受月结和来源双重授权。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "款名", editable = false, order = 12)
     public String itemName;
+    /** 货品规格，复核成品批次及来源档案权限。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "货品规格", editable = false, order = 24)
+    public String skuId;
+    /** 品牌，复核成品批次及来源档案权限。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "品牌", editable = false, order = 25)
+    public String brandName;
+    /** 子款号，复核成品批次及来源档案权限。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "子款号", editable = false, order = 26)
+    public String subItemCode;
+    /** 子款名，复核成品批次及来源档案权限。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "子款名", editable = false, order = 27)
+    public String subItemName;
     /** 批号，受月结和来源双重授权。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "批号", editable = false, order = 13)
     public String batch;

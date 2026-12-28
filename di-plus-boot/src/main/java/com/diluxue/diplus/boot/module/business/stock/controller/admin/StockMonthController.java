@@ -11,6 +11,7 @@ import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockMonthExcelVO
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockMonthVO;
 import com.diluxue.diplus.boot.module.business.stock.service.StockMonthService;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
@@ -42,7 +43,10 @@ public class StockMonthController {
     public record Query(@NotNull @Positive Long warehouseId, @NotBlank @Pattern(regexp = MONTH) String month,
             @Min(1) @Max(1000000) int pageNum, @Min(1) @Max(500) int pageSize,
             @Size(max = 255) String keyword, @Size(max = 255) String color, @Size(max = 255) String size,
-            @Size(max = 255) String po, Boolean hideZero) {}
+            @Size(max = 255) String po, Boolean hideZero,
+            @Schema(description = "品牌名称模糊匹配", example = "春山") @Size(max = 255) String brandName,
+            @Schema(description = "子款号模糊匹配", example = "A01") @Size(max = 255) String subItemCode,
+            @Schema(description = "子款名模糊匹配", example = "短款") @Size(max = 255) String subItemName) {}
 
     /** 月结仅接受仓库、月份、整仓状态版本和是否连续补结。 */
     public record Change(@NotNull @Positive Long warehouseId, @NotBlank @Pattern(regexp = MONTH) String month,

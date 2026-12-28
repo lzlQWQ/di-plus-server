@@ -67,6 +67,12 @@ public class StockImportDTO {
     /** 款号，不接收系统主键。 */
     @Size(max = 1000, message = "款号过长")
     private String styleId;
+    /** 销售订单明细，使用授权的完整标签。 */
+    @Size(max = 1000, message = "销售订单明细过长")
+    private String salesLineId;
+    /** 货品规格，使用授权的完整标签。 */
+    @Size(max = 1000, message = "货品规格过长")
+    private String skuId;
 
     /** 库位，不接收系统主键。 */
     @Size(max = 1000, message = "库位过长")

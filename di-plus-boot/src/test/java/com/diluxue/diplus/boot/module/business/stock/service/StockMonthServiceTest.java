@@ -54,7 +54,7 @@ class StockMonthServiceTest {
     /** 历史期间固定在两个相邻年度，检查跨年窗口。 */
     private static final LocalDate FIRST = LocalDate.of(2024, 12, 1);
     /** 查询月份为首次过账的下个月。 */
-    private static final Query QUERY = new Query(1L, "2025-01", 1, 1, null, null, null, null, false);
+    private static final Query QUERY = new Query(1L, "2025-01", 1, 1, null, null, null, null, false, null, null, null);
     /** 操作人只拥有显式列出的权限。 */
     private final UserPermission permissions = new UserPermission();
     /** 模拟状态版本、仓月唯一约束以及成品流水来源。 */
@@ -149,6 +149,9 @@ class StockMonthServiceTest {
         // 当前页面、明细、导出需要能同时登记。
         var registry = new FieldAccess(StockMonthVO.class, StockMonthVO.Page.class, StockMonthExcelVO.class);
         assertTrue(registry.isRegistered(StockMonthExcelVO.class));
+        for (var key : StockReportSources.SKU_KEYS) {
+            assertFalse(registry.definition("stockMonth", key).editable());
+        }
     }
 
     /** 延迟加载公用批次来源 -> 验证历史模式及仓库参数绑定 -> 检查两仓期间为当前读。 */
@@ -168,6 +171,8 @@ class StockMonthServiceTest {
                 .getBoundSql(Map.of("warehouseId", 1L));
         assertEquals(1, lots.getParameterMappings().size());
         assertTrue(lots.getSql().contains("src.style_id IS NOT NULL"));
+        assertTrue(lots.getSql().contains("src.sku_id"));
+        assertTrue(lots.getSql().contains("f.sku_id"));
         assertTrue(lots.getSql().contains("MIN(e.event_time)"));
         assertFalse(lots.getSql().contains("AND d.status='POSTED' AND d.deleted=0 AND l.deleted=0"));
         // 两侧仓库都进入锁定读。
@@ -255,10 +260,61 @@ class StockMonthServiceTest {
         var sheet = service.export(QUERY);
         assertEquals(2, sheet.rows().size());
         assertTrue(sheet.columns().stream().noneMatch(c -> c.title().equals("颜色")));
-        assertThrows(BusinessException.class, () -> service.page(new Query(1L, "2025-01", 1, 10, null, "红", null, null, false)));
+        assertThrows(BusinessException.class, () -> service.page(new Query(1L, "2025-01", 1, 10, null, "红", null, null, false, null, null, null)));
         // 仅有查询权时拒绝导出。
         permissions.setPermissionList(List.of("stock:month:query", "product:item:query"));
         assertThrows(BusinessException.class, () -> service.export(QUERY));
+    }
+
+    /** 仅授权批次计入试算。不可见品牌不可以通过整仓封账、关键字或直接导出旁路。 */
+    @Test
+    void trialAndClosingShareSkuScopeAndFilters() {
+        var visible = batch(101L, 7L);
+        visible.skuId = 9007199254740993L;
+        var hidden = batch(102L, 7L);
+        hidden.skuId = 302L;
+        when(months.batches(1L)).thenReturn(List.of(visible, hidden, batch(103L, 7L)));
+        when(sources.skus(anyList(), anyMap())).thenReturn(Map.of(visible.skuId,
+                new StockSkuCatalog.Entry(visible.skuId, 7L, "春山", "A01", "短款", "红", "L")));
+        when(reports.periods(eq(List.of(101L)), any(), any())).thenReturn(List.of(amounts("101")));
+        var query = new Query(1L, "2025-01", 1, 20, "a01", null, null, null, false, "春山", "A0", "短");
+        var page = service.page(query);
+        assertEquals(1, page.total);
+        assertFalse(page.canOperate);
+        assertEquals("9007199254740993", page.list.getFirst().skuId);
+        assertEquals("春山", page.list.getFirst().brandName);
+        var sheet = service.export(query);
+        assertEquals(1, sheet.rows().size());
+        assertTrue(sheet.columns().stream().noneMatch(c -> c.title().equals("货品规格")));
+        assertEquals(List.of("A01"), sheet.columns().stream().filter(c -> c.title().equals("子款号"))
+                .findFirst().orElseThrow().values());
+        assertThrows(BusinessException.class, () -> service.change(new Change(1L, "2024-12", 0, false), true));
+        verify(months, never()).insert(any(StockMonth.class));
+    }
+
+    /** 月结自身字段无权和台账字段无权均必须裁剪，独立筛选拒绝，关键字不命中。 */
+    @Test
+    void monthlySkuFieldsRespectOriginAndOwnPermissionSeparately() {
+        var batch = batch(101L, 7L);
+        batch.skuId = 301L;
+        when(months.batches(1L)).thenReturn(List.of(batch));
+        when(sources.skus(anyList(), anyMap())).thenReturn(Map.of(batch.skuId,
+                new StockSkuCatalog.Entry(batch.skuId, 7L, "春山", "A01", "短款", "红", "L")));
+        when(fields.canView("stockMonth", "subItemName")).thenReturn(false);
+        var allowed = new HashSet<>(finished.columns);
+        allowed.addAll(finished.eventFields);
+        allowed.remove("brandName");
+        when(sources.access(finished, false)).thenReturn(allowed);
+        when(reports.periods(eq(List.of(101L)), any(), any())).thenReturn(List.of(amounts("101")));
+        var row = service.page(QUERY).list.getFirst();
+        assertNull(row.brandName);
+        assertNull(row.subItemName);
+        assertEquals("A01", row.subItemCode);
+        assertTrue(service.export(QUERY).columns().stream().noneMatch(c -> Set.of("品牌", "子款名").contains(c.title())));
+        var query = new Query(1L, "2025-01", 1, 20, "春山", null, null, null, false, null, null, null);
+        assertEquals(0, service.page(query).total);
+        var denied = new Query(1L, "2025-01", 1, 20, null, null, null, null, false, "春山", null, null);
+        assertThrows(BusinessException.class, () -> service.export(denied));
     }
 
     /** 普通月结不得跳月 -> 显式补结顺序覆盖空月 -> 仅提交后逐月发布。 */

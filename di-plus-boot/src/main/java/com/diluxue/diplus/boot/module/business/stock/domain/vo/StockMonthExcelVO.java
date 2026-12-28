@@ -47,10 +47,13 @@ public class StockMonthExcelVO {
     /** 接收业务层与来源交集 -> 按白名单逐列填入同序的可见批次，不允许导出定位主键。 */
     public static List<DynamicColumn> columns(List<String> keys, List<StockMonthVO> rows) {
         // 筛选后顺序与固定列完全相同。高精度数量直接以十进制文本输出。
-        return keys.stream().map(key -> switch (key) {
+        return keys.stream().filter(key -> !"skuId".equals(key)).map(key -> switch (key) {
             case "warehouseName" -> new DynamicColumn("仓库", rows.stream().<Object>map(r -> r.warehouseName).toList());
             case "itemCode" -> new DynamicColumn("款号", rows.stream().<Object>map(r -> r.itemCode).toList());
             case "itemName" -> new DynamicColumn("款名", rows.stream().<Object>map(r -> r.itemName).toList());
+            case "brandName" -> new DynamicColumn("品牌", rows.stream().<Object>map(r -> r.brandName).toList());
+            case "subItemCode" -> new DynamicColumn("子款号", rows.stream().<Object>map(r -> r.subItemCode).toList());
+            case "subItemName" -> new DynamicColumn("子款名", rows.stream().<Object>map(r -> r.subItemName).toList());
             case "batch" -> new DynamicColumn("批号", rows.stream().<Object>map(r -> r.batch).toList());
             case "binName" -> new DynamicColumn("库位", rows.stream().<Object>map(r -> r.binName).toList());
             case "unit" -> new DynamicColumn("单位", rows.stream().<Object>map(r -> r.unit).toList());

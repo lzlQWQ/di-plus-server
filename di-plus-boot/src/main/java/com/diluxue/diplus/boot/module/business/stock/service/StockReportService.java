@@ -11,6 +11,7 @@ import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockReportVO;
 import com.diluxue.diplus.boot.module.business.stock.service.StockLots.Lot;
 import com.diluxue.diplus.boot.module.business.stock.service.StockReportSources.Item;
 import com.diluxue.diplus.boot.module.business.stock.service.StockReportSources.Product;
+import com.diluxue.diplus.boot.module.business.stock.service.StockReportSources.Sku;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -58,11 +59,11 @@ public class StockReportService {
     /** 安全库存按仓库和商品的实际计量单位匹配。不同单位绝不相加。 */
     private record Stock(Long warehouse, Product product, String unit) {}
 
-    /** 同仓同商品再按有权查看的款色尺码、规格和 PO 分组。 */
-    private record Group(Stock stock, String po, String color, String size, String spec) {}
+    /** 同仓同商品再按有权查看的货品、品牌、子款、款色尺码、规格和 PO 分组。 */
+    private record Group(Stock stock, Sku sku, String po, String color, String size, String spec) {}
 
     /** 内部保留商品可见字段，用于分页后回填库位和日期。 */
-    private record Entry(Lot lot, Item item, StockReportVO row) {}
+    private record Entry(Lot lot, Item item, Sku sku, StockReportVO row) {}
 
     /** 仅用命中行的实际可见字段生成导出列，避免导出整列未获来源授权的空白。 */
     private record Result(StockReportVO.Page page, Set<String> visible) {}
@@ -79,7 +80,10 @@ public class StockReportService {
     public Sheet export(StockReportKind kind, Query query) {
         var keys = sources.access(kind, true);
         var data = results(kind, query, true, keys);
-        return new Sheet(columns(kind, query.groupKey() != null, data.visible()), data.page().list());
+        // 规格主键只供客户端定位，不在工作簿中展示。
+        var headers = columns(kind, query.groupKey() != null, data.visible()).stream()
+                .filter(key -> !"skuId".equals(key)).toList();
+        return new Sheet(headers, data.page().list());
     }
 
     /** 执行流程：筛选有效授权仓库 -> 按标签搜索，停用仓库允许查历史。 */
@@ -114,6 +118,8 @@ public class StockReportService {
         var product = new Product(lot.materialId, lot.styleId);
         var item = sources.items(kind, keys, Set.of(product)).get(product);
         require(item != null && !Collections.disjoint(kind.eventFields, item.visible()));
+        // 禁止通过直接传入批次主键绕过品牌及货品来源授权。
+        require(Sku.read(lot, item, sources.skus(found, Map.of(product, item))) != null);
         if (dateStart != null || dateEnd != null) require(item.visible().contains("eventTime"));
         if (kind == warning) {
             require(sources.safety(Set.of(lot.warehouseId)).stream().anyMatch(r -> stock(r).equals(stock(lot))));
@@ -139,8 +145,13 @@ public class StockReportService {
     public StockReportVO.Page styleUsage(Long styleId, int page, int size) {
         var keys = sources.access(finished, false);
         require(styleId != null && keys.contains("itemCode") && keys.contains("itemName"));
-        var query = new Query(page, size, null, null, null, null, null, null, null, null, null, null, null, null);
+        var query = new Query(page, size, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
         return results(finished, query, false, keys, styleId).page();
+    }
+
+    /** 反查列沿用成品台账的来源字段复核，即使结果为空也不推断列权限。 */
+    public Set<String> styleUsageColumns() {
+        return Set.copyOf(sources.access(finished, false));
     }
 
     /** 精确过滤发生于台账来源校验、分页及总数计算之前，禁止按可能重名的款名匹配。 */
@@ -164,19 +175,29 @@ public class StockReportService {
         // 不能用仅剩主键的空行泄露隐藏来源的数量或挤占可见记录的分页。
         items.values().removeIf(item -> Collections.disjoint(displayed, item.visible()));
         if (items.isEmpty()) return empty;
+        // 规格复核先于数量汇总、关键词、分页和导出。
+        var skus = sources.skus(stock, items);
+        // 安全库存以整仓商品判定，缺少任一规格时不能把部分余额误报为低库存。
+        var incomplete = new HashSet<Stock>();
         var entries = new ArrayList<Entry>();
         for (var lot : stock) {
             var item = items.get(stock(lot).product());
             if (item == null || !warehouses.containsKey(lot.warehouseId)) continue;
-            var row = dimensions(lot, item, warehouses.get(lot.warehouseId));
-            if (!matches(kind, q, row)) continue;
+            var sku = Sku.read(lot, item, skus);
+            if (sku == null) {
+                if (kind == warning) incomplete.add(stock(lot));
+                continue;
+            }
+            var row = dimensions(lot, item, sku, warehouses.get(lot.warehouseId));
+            if (!matches(kind, q, row, sku)) continue;
             if (kind == report) {
                 if ((q.dateStart() != null || q.dateEnd() != null) && !item.visible().contains("eventTime")) continue;
             } else {
                 current(row, lot.balance, lot.available, item.visible());
             }
-            entries.add(new Entry(lot, item, row));
+            entries.add(new Entry(lot, item, sku, row));
         }
+        if (!incomplete.isEmpty()) limits = limits.stream().filter(limit -> !incomplete.contains(stock(limit))).toList();
         if (kind == report) applyPeriod(entries, range);
         var rows = group(kind, q, entries, limits, warehouses, items, keys);
         rows.sort(Comparator.comparing((Entry e) -> StringUtils.defaultString(e.row.warehouseName))
@@ -193,7 +214,7 @@ public class StockReportService {
     }
 
     /** 从授权后的批次建立输出行，筛选和分组不使用隐藏字段。 */
-    private static StockReportVO dimensions(Lot lot, Item item, String warehouse) {
+    private static StockReportVO dimensions(Lot lot, Item item, Sku sku, String warehouse) {
         var keys = item.visible();
         var row = new StockReportVO();
         row.id = lot.id.toString();
@@ -201,6 +222,10 @@ public class StockReportService {
         if (keys.contains("category")) row.category = item.category();
         if (keys.contains("itemCode")) row.itemCode = item.code();
         if (keys.contains("itemName")) row.itemName = item.name();
+        row.skuId = sku.id();
+        row.brandName = sku.brandName();
+        row.subItemCode = sku.subItemCode();
+        row.subItemName = sku.subItemName();
         if (keys.contains("unit")) row.unit = lot.unit;
         if (keys.contains("po")) row.po = lot.po;
         if (keys.contains("size")) row.size = lot.size;
@@ -272,8 +297,8 @@ public class StockReportService {
                 var lot = new Lot();
                 lot.id = limit.id();
                 lot.unit = limit.unit();
-                var row = dimensions(lot, item, warehouses.get(limit.warehouseId()));
-                if (!matches(kind, q, row)) continue;
+                var row = dimensions(lot, item, Sku.UNKNOWN, warehouses.get(limit.warehouseId()));
+                if (!matches(kind, q, row, Sku.UNKNOWN)) continue;
                 var members = byStock.getOrDefault(key, List.of());
                 var balance = members.stream().map(e -> e.lot.balance).reduce(BigDecimal.ZERO, BigDecimal::add);
                 var available = members.stream().map(e -> e.lot.available).reduce(BigDecimal.ZERO, BigDecimal::add);
@@ -282,20 +307,20 @@ public class StockReportService {
                 if (item.visible().contains("upperQuantity")) row.upperQuantity = limit.upperQuantity();
                 if (item.visible().contains("warningStatus")) row.warningStatus = warningStatus(available, limit);
                 if (!showWarning(q.warningStatus(), row.warningStatus, keys)) continue;
-                if (q.groupKey() == null) result.add(new Entry(lot, item, row));
+                if (q.groupKey() == null) result.add(new Entry(lot, item, Sku.UNKNOWN, row));
                 else if (limit.id().equals(q.groupKey())) result.addAll(members);
             }
         } else {
-            var groups = entries.stream().collect(Collectors.groupingBy(e -> new Group(stock(e.lot),
+            var groups = entries.stream().collect(Collectors.groupingBy(e -> new Group(stock(e.lot), e.sku,
                     e.row.po, e.row.color, e.row.size, e.row.spec)));
             for (var members : groups.values()) {
                 var first = Collections.min(members, Comparator.comparing(e -> e.lot.id));
                 if (q.groupKey() != null && !first.lot.id.equals(q.groupKey())) continue;
-                var row = dimensions(first.lot, first.item, first.row.warehouseName);
+                var row = dimensions(first.lot, first.item, first.sku, first.row.warehouseName);
                 row.batch = null;
                 for (var member : members) accumulate(row, member.row);
                 if (!keep(kind, q, row)) continue;
-                if (q.groupKey() == null) result.add(new Entry(first.lot, first.item, row));
+                if (q.groupKey() == null) result.add(new Entry(first.lot, first.item, first.sku, row));
                 else result.addAll(members);
             }
         }
@@ -349,14 +374,16 @@ public class StockReportService {
     }
 
     /** 只有可见字段才进入候选词和筛选条件。 */
-    private static boolean matches(StockReportKind kind, Query q, StockReportVO r) {
+    private static boolean matches(StockReportKind kind, Query q, StockReportVO r, Sku sku) {
         return (StringUtils.isBlank(q.category()) || q.category().equals(r.category))
                 && (StringUtils.isBlank(q.color()) || contains(r.color, q.color()))
                 && (StringUtils.isBlank(q.size()) || contains(r.size, q.size()))
                 && (StringUtils.isBlank(q.spec()) || contains(r.spec, q.spec()))
                 && (StringUtils.isBlank(q.po()) || contains(r.po, q.po()))
+                && sku.matches(q.brandName(), q.subItemCode(), q.subItemName())
                 && (StringUtils.isBlank(q.keyword()) || contains(r.itemCode, q.keyword()) || contains(r.itemName, q.keyword())
-                    || kind != warning && (contains(r.batch, q.keyword()) || contains(r.po, q.keyword())));
+                    || kind != warning && (contains(r.batch, q.keyword()) || contains(r.po, q.keyword())
+                        || sku.contains(q.keyword())));
     }
 
     /** 中文原样匹配，英文忽略大小写。 */
@@ -368,7 +395,8 @@ public class StockReportService {
     static List<String> columns(StockReportKind kind, boolean drill, Set<String> keys) {
         return kind.columns.stream().filter(keys::contains)
                 .filter(key -> drill || kind == finished || !LOT_COLUMNS.contains(key))
-                .filter(key -> kind != warning || (drill ? !ALERT_COLUMNS.contains(key) : !VARIANTS.contains(key))).toList();
+                .filter(key -> kind != warning || (drill ? !ALERT_COLUMNS.contains(key)
+                        : !VARIANTS.contains(key) && !StockReportSources.SKU_KEYS.contains(key))).toList();
     }
 
     /** 拒绝无权条件，不能用汇总总数侧查隐藏字段。 */
@@ -378,8 +406,11 @@ public class StockReportService {
         if (StringUtils.isNotBlank(q.category())) require(keys.contains("category"));
         if (StringUtils.isNotBlank(q.keyword())) {
             require(!Collections.disjoint(keys, kind == warning ? List.of("itemCode", "itemName")
-                    : List.of("itemCode", "itemName", "po", "batch")));
+                    : List.of("itemCode", "itemName", "po", "batch", "brandName", "subItemCode", "subItemName")));
         }
+        if (StringUtils.isNotBlank(q.brandName())) require(kind != warning && keys.contains("brandName"));
+        if (StringUtils.isNotBlank(q.subItemCode())) require(kind != warning && keys.contains("subItemCode"));
+        if (StringUtils.isNotBlank(q.subItemName())) require(kind != warning && keys.contains("subItemName"));
         if (StringUtils.isNotBlank(q.po())) require(kind != warning && keys.contains("po"));
         if (StringUtils.isNotBlank(q.color())) require(kind != warning && keys.contains("color"));
         if (StringUtils.isNotBlank(q.size())) require(kind != warning && keys.contains("size"));

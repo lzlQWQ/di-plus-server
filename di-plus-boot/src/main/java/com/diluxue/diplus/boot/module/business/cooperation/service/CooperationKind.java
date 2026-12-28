@@ -18,7 +18,7 @@ public enum CooperationKind {
             "date supplierId dueDate lineType quantity styleId"),
     /** 外购入库单。 */
     buyin("外购入库单", "buy", "date sourceId warehouseId remark",
-            "lineType sourceLineId styleId po color size binId quantity price lineRemark",
+            "lineType sourceLineId styleId skuId po color size binId quantity price lineRemark",
             "date sourceId warehouseId lineType sourceLineId quantity styleId"),
     /** 外购退货单。 */
     buyreturn("外购退货单", "buyin", "date sourceId warehouseId remark",
@@ -38,7 +38,7 @@ public enum CooperationKind {
             "date sourceId warehouseId lineType sourceLineId quantity materialId stockId"),
     /** 外协入库单。 */
     processin("外协入库单", "process", "date sourceId warehouseId remark",
-            "lineType sourceLineId styleId po color size binId quantity price lineRemark",
+            "lineType sourceLineId styleId skuId po color size binId quantity price lineRemark",
             "date sourceId warehouseId lineType sourceLineId quantity styleId"),
     /** 外协退货单。 */
     processreturn("外协退货单", "processin", "date sourceId warehouseId remark",

@@ -254,6 +254,9 @@ class StockServiceTest {
             // 先由产品服务返回一个已授权条码，库存旧账仍有多个可能来源。
             var refs = new StockReferences(fields, null, null, null, null, null, null, null, null, null, null, lots,
                     null, null, null, null, lines, null, null, null, null, null, null, prices);
+            var skus = mock(StockSkuCatalog.class);
+            when(skus.scan("00071")).thenReturn(null);
+            org.springframework.test.util.ReflectionTestUtils.setField(refs, "skus", skus);
             var input = new Lookup(null, null, 4L, null, null, "00071");
             when(prices.queryBarcode("00071")).thenReturn(List.of(sku));
             when(lines.uniqueVariant(21L, "海蓝", "S", "00071")).thenReturn(false);

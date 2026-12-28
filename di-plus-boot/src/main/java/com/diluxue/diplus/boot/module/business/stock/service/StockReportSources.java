@@ -28,6 +28,7 @@ import java.util.*;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Service;
 
 import static com.diluxue.diplus.boot.module.business.stock.service.StockReportKind.*;
@@ -53,6 +54,61 @@ class StockReportSources {
     private final StockDocumentDao documents;
     private final StockReportDao dao;
     private final SupplyService supply;
+    private final StockSkuCatalog catalog;
+
+    /** 控制单次查询的 IN 参数数量，整仓月结时仍使用同一事务。 */
+    private static final int SKU_CHUNK = 1000;
+    /** 货品维度属于成品，面辅料和无来源权的角色不展示这些列。 */
+    static final Set<String> SKU_KEYS = Set.of("skuId", "brandName", "subItemCode", "subItemName");
+
+    /** 进入分组、搜索、API 与 Excel 的均是已裁剪值。旧批次不推断规格。 */
+    record Sku(String id, String brandName, String subItemCode, String subItemName) {
+        /** 无规格的历史批次和商品级预警不含任何规格标签。 */
+        static final Sku UNKNOWN = new Sku(null, null, null, null);
+
+        /** 区分无关联的旧批次和已有规格但来源拒绝访问的批次，后者整批跳过。 */
+        static Sku read(Lot lot, Item item, Map<Long, StockSkuCatalog.Entry> labels) {
+            if (lot.skuId == null) return UNKNOWN;
+            // 复核批次款号，拒绝将异常数据关联到其他款号的货品。
+            var entry = labels.get(lot.skuId);
+            if (entry == null || lot.styleId == null || !lot.styleId.equals(entry.styleId())) return null;
+            var keys = item.visible();
+            return new Sku(keys.contains("skuId") ? lot.skuId.toString() : null,
+                    keys.contains("brandName") ? entry.brandName() : null,
+                    keys.contains("subItemCode") ? entry.subItemCode() : null,
+                    keys.contains("subItemName") ? entry.subItemName() : null);
+        }
+
+        /** 无筛选时允许未分配品牌或子款的批次。 */
+        boolean matches(String brand, String code, String name) {
+            return matchesPart(brand, brandName) && matchesPart(code, subItemCode) && matchesPart(name, subItemName);
+        }
+
+        /** 仅可见的来源文字参与关键词搜索。 */
+        boolean contains(String keyword) {
+            return matchesPart(keyword, brandName) || matchesPart(keyword, subItemCode) || matchesPart(keyword, subItemName);
+        }
+
+        /** 文字条件按普通子串匹配，不支持通配符。 */
+        private static boolean matchesPart(String query, String value) {
+            return StringUtils.isBlank(query)
+                    || StringUtils.containsIgnoreCase(value, query.trim());
+        }
+    }
+
+    /** 只为通过商品范围校验的批次收集规格，按规格主键去重后批量核对来源。 */
+    Map<Long, StockSkuCatalog.Entry> skus(Collection<? extends Lot> lots, Map<Product, Item> items) {
+        // 旧批次和面辅料无需货品档案权限，不应因此阻塞查询。
+        var ids = lots.stream().filter(l -> l.skuId != null && items.containsKey(new Product(null, l.styleId)))
+                .map(l -> l.skuId).distinct().toList();
+        if (ids.isEmpty() || !catalog.allowed()) return Map.of();
+        // 一批历史记录可能包含多个品牌和子款。不可见的规格不填充，也不从当前款色反推。
+        var labels = new HashMap<Long, StockSkuCatalog.Entry>();
+        for (int offset = 0; offset < ids.size(); offset += SKU_CHUNK) {
+            labels.putAll(catalog.labels(ids.subList(offset, Math.min(offset + SKU_CHUNK, ids.size()))));
+        }
+        return labels;
+    }
 
     /** 不同档案的主键即使恰巧相同也不互相代替。 */
     record Product(Long materialId, Long styleId) {}
@@ -80,6 +136,9 @@ class StockReportSources {
         var keys = new HashSet<>(kind.columns);
         keys.addAll(kind.eventFields);
         keys.removeIf(key -> !fields.canView(kind.resource, key));
+        // 独立筛选、导出表头和空列表都必须受规格来源及成品台账约束。
+        keys.removeIf(key -> SKU_KEYS.contains(key) && (!catalog.canRead(key)
+                || kind != finished && (!granted(finished.permission + "query") || !see(finished.resource, key))));
         if (!granted("basic:location:query") || !see("basicLocation", "code", "name")) keys.remove("binName");
         if (!keys.containsAll(List.of("balance", "available"))) keys.remove("reserved");
         if (!keys.contains("lastInboundTime")) keys.remove("ageDays");
@@ -192,6 +251,7 @@ class StockReportSources {
     /** 面辅料沿用采购入库库存台账及各自档案的维度授权。 */
     private Set<String> materialKeys(MaterialArchive type, Set<String> keys) {
         var visible = new HashSet<>(keys);
+        visible.removeAll(SKU_KEYS);
         String source = "supplyInbound";
         if (!see(source, "binId")) visible.remove("binName");
         if (!see(source, "spec") || !see(type.resource, "specifications")) visible.remove("spec");

@@ -29,6 +29,8 @@ public record StockExcelVO(List<Map<String, String>> rows, List<DynamicColumn> c
             Map.entry("lotId", "来源批次"),
             Map.entry("materialId", "物料编码"),
             Map.entry("styleId", "款号"),
+            Map.entry("salesLineId", "销售订单明细"),
+            Map.entry("skuId", "货品规格"),
             Map.entry("binId", "库位"),
             Map.entry("targetBinId", "目标库位"),
             Map.entry("po", "PO"),

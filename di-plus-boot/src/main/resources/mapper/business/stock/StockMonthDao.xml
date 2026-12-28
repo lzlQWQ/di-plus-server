@@ -5,7 +5,7 @@
     <select id="batches" resultType="com.diluxue.diplus.boot.module.business.stock.dao.StockMonthDao$Batch">
         <bind name="history" value="true"/>
         WITH finished AS (
-            SELECT src.id, src.warehouse_id, src.bin_id, src.style_id, src.batch, src.po,
+            SELECT src.id, src.warehouse_id, src.bin_id, src.style_id, src.sku_id, src.batch, src.po,
                    src.color, src.biz_size AS size, src.spec, src.unit
             FROM (<include refid="com.diluxue.diplus.boot.module.business.stock.dao.StockLotDao.sources"/>) src
             WHERE src.warehouse_id = #{warehouseId} AND src.style_id IS NOT NULL
@@ -15,7 +15,7 @@
             WHERE e.delta != 0
             GROUP BY e.lot_id
         )
-        SELECT f.id, f.warehouse_id, f.bin_id, f.style_id, f.batch, f.po, f.color, f.size, f.spec,
+        SELECT f.id, f.warehouse_id, f.bin_id, f.style_id, f.sku_id, f.batch, f.po, f.color, f.size, f.spec,
                f.unit, p.first_event
         FROM finished f JOIN first_post p ON p.lot_id = f.id
         ORDER BY f.id DESC

@@ -54,7 +54,13 @@ public class StockController {
     public record Lookup(@Size(max = 255) String keyword, @Positive Long parent,
                          @Positive Long warehouseId, @Positive Long documentId,
                          @Size(min = 1, max = 50) List<@NotNull @Positive Long> sourceDocumentIds,
-                         @Size(max = 160) String barcode) {}
+                         @Size(max = 160) String barcode, @Positive Long skuId) {
+        /** 兼容未指定销售规格的导入及内部查询。 */
+        public Lookup(String keyword, Long parent, Long warehouseId, Long documentId,
+                      List<Long> sourceDocumentIds, String barcode) {
+            this(keyword, parent, warehouseId, documentId, sourceDocumentIds, barcode, null);
+        }
+    }
 
     /** 接收父档案或仓库 -> 复核来源权限 -> 返回关联候选。 */
     @GetMapping("/options/{field}")

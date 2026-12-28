@@ -59,4 +59,12 @@ public interface ProductSkuDao extends BaseMapper<ProductSkuEntity> {
      * @return 存在定价时为真
      */
     boolean hasCustomerPrice(@Param("id") Long id);
+
+    /**
+     * 执行流程：锁定来源规格后，检查未删除的销售、库存或外协单是否引用该规格。
+     *
+     * @param id 已核对来源范围并锁定的规格主键
+     * @return 存在引用时为真，禁止改配
+     */
+    boolean hasDocumentReferences(@Param("id") Long id);
 }

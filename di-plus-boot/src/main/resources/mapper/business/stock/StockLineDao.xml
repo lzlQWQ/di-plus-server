@@ -16,7 +16,7 @@
         FROM stock_line l JOIN stock_document d ON d.id=l.document_id
         WHERE d.deleted=0 AND l.deleted=0 AND d.kind='selfin' AND d.status IN ('DRAFT','APPROVED','POSTED')
         <if test="exclude != null">AND d.id != #{exclude}</if>
-        AND l.progress_id IS NOT NULL AND COALESCE(l.progress_id, l.source_line_id) IN
+        AND l.progress_id IS NOT NULL AND COALESCE(l.progress_id, l.source_line_id, l.sales_line_id) IN
         <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
         GROUP BY l.progress_id
     </select>
@@ -28,7 +28,7 @@
         FROM stock_line l JOIN stock_document d ON d.id=l.document_id
         WHERE d.deleted=0 AND l.deleted=0 AND d.kind IN ('sale','salereturn') AND d.status IN ('DRAFT','APPROVED','POSTED')
         <if test="exclude != null">AND d.id != #{exclude}</if>
-        AND l.source_line_id IS NOT NULL AND COALESCE(l.progress_id, l.source_line_id) IN
+        AND l.source_line_id IS NOT NULL AND COALESCE(l.progress_id, l.source_line_id, l.sales_line_id) IN
         <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
         GROUP BY l.source_line_id
     </select>
@@ -37,7 +37,7 @@
     <select id="pendingSale" resultType="boolean" useCache="false" flushCache="true">
         SELECT EXISTS (
             SELECT 1 FROM stock_line p
-            JOIN stock_line l ON COALESCE(l.progress_id, l.source_line_id)=p.id
+            JOIN stock_line l ON COALESCE(l.progress_id, l.source_line_id, l.sales_line_id)=p.id
                 AND l.source_line_id IS NOT NULL AND l.deleted=0
             JOIN stock_document d ON d.id=l.document_id AND d.deleted=0 AND d.kind='sale'
             WHERE p.document_id=#{document} AND p.deleted=0 AND d.status IN ('DRAFT','APPROVED')
@@ -66,7 +66,7 @@
               SELECT 1 FROM stock_line l
               JOIN stock_document d ON d.id=l.document_id AND d.deleted=0 AND d.kind='sale'
               JOIN supply_event e ON e.record_id=l.id AND e.action_name='stock-out'
-              WHERE COALESCE(l.progress_id, l.source_line_id)=p.id AND l.source_line_id IS NOT NULL AND l.deleted=0
+              WHERE COALESCE(l.progress_id, l.source_line_id, l.sales_line_id)=p.id AND l.source_line_id IS NOT NULL AND l.deleted=0
           )
     </select>
 
@@ -106,4 +106,10 @@
             FOR SHARE
         )
     </select>
+    <!-- 仅明确选过规格的成品单据锁定组合，历史未分规格批次不推断对应关系。 -->
+    <sql id="referencesSku">
+        EXISTS(SELECT 1 FROM stock_line l JOIN stock_document h ON h.id = l.document_id
+               WHERE COALESCE(l.style_id, l.material_id) = s.item_id AND l.style_id = s.item_id
+                 AND l.sku_id = s.id AND l.deleted = 0 AND h.deleted = 0)
+    </sql>
 </mapper>

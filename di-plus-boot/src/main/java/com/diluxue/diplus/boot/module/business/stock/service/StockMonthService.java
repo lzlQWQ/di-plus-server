@@ -32,6 +32,7 @@ import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockMonthVO;
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockReportVO;
 import com.diluxue.diplus.boot.module.business.stock.service.StockReportSources.Item;
 import com.diluxue.diplus.boot.module.business.stock.service.StockReportSources.Product;
+import com.diluxue.diplus.boot.module.business.stock.service.StockReportSources.Sku;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.user.dao.UserDao;
@@ -66,7 +67,8 @@ import static com.diluxue.diplus.boot.module.business.stock.service.StockService
 @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
 public class StockMonthService {
     /** 成品批次的导出顺序，保留独立的来源权限。 */
-    private static final List<String> COLUMNS = List.of("warehouseName", "itemCode", "itemName", "batch",
+    private static final List<String> COLUMNS = List.of("warehouseName", "itemCode", "itemName",
+            "skuId", "brandName", "subItemCode", "subItemName", "batch",
             "binName", "unit", "po", "color", "size", "spec", "opening", "inbound", "outbound", "closing");
     /** 每批明细使用相同历史窗口，限制单次 IN 参数数量。 */
     private static final int CHUNK = 1000;
@@ -142,6 +144,9 @@ public class StockMonthService {
         require((StringUtils.isBlank(q.po()) || keys.contains("po"))
                 && (StringUtils.isBlank(q.color()) || keys.contains("color"))
                 && (StringUtils.isBlank(q.size()) || keys.contains("size"))
+                && (StringUtils.isBlank(q.brandName()) || keys.contains("brandName"))
+                && (StringUtils.isBlank(q.subItemCode()) || keys.contains("subItemCode"))
+                && (StringUtils.isBlank(q.subItemName()) || keys.contains("subItemName"))
                 && (!Boolean.TRUE.equals(q.hideZero()) || keys.contains("closing")));
         // 试算允许当前自然月，未来月份没有可核对期间。
         var start = YearMonth.parse(q.month()).atDay(1);
@@ -154,14 +159,15 @@ public class StockMonthService {
         // 只有可读款号参加首期推算及明细分页，不能由隐藏记录改变总数。
         var batches = months.batches(q.warehouseId());
         var items = items(batches, keys);
-        var visible = batches.stream().filter(b -> items.containsKey(new Product(null, b.styleId))).toList();
+        var skus = visibleSkus(batches, items);
+        var visible = batches.stream().filter(b -> skus.containsKey(b.id)).toList();
         // 状态与试算的范围是整仓，不受关键字和分页影响。
         page.canOperate = visible.size() == batches.size() && canOperate(q.warehouseId());
         status(page, states(q.warehouseId()), start, visible, export);
         // 批次尚未首次过账时，不应出现空行或计入汇总。
         var end = start.plusMonths(1).atStartOfDay();
         var selected = visible.stream().filter(b -> b.firstEvent.isBefore(end))
-                .filter(b -> matches(q, b, items.get(new Product(null, b.styleId)))).toList();
+                .filter(b -> matches(q, b, items.get(new Product(null, b.styleId)), skus.get(b.id))).toList();
         // 复用收发存的有符号流水聚合，跨期冲销计入实际发生月。
         var amounts = new HashMap<String, StockReportVO>();
         for (int i = 0; i < selected.size(); i += CHUNK) {
@@ -180,7 +186,7 @@ public class StockMonthService {
         var rows = filtered.subList(offset, export ? page.total : Math.min(offset + q.pageSize(), page.total));
         var bins = keys.contains("binName") ? sources.bins(new ArrayList<>(rows)) : Map.<Long, String>of();
         // 库位来源按批次主键保存已核准标签，无库位或不可见时仍使用非空批次键。
-        page.list = rows.stream().map(b -> row(b, items.get(new Product(null, b.styleId)), page.warehouseName,
+        page.list = rows.stream().map(b -> row(b, items.get(new Product(null, b.styleId)), skus.get(b.id), page.warehouseName,
                 bins.get(b.id), amounts.get(b.id.toString()))).toList();
         return page;
     }
@@ -192,12 +198,28 @@ public class StockMonthService {
         return sources.items(finished, keys, products);
     }
 
-    /** 先按独立筛选项匹配 -> 再在可见款号、款名、批号与 PO 内搜索。 */
-    private static boolean matches(Query q, Batch b, Item item) {
+    /** 试算、导出及整仓封账必须复核相同的款号与规格范围。 */
+    private Map<Long, Sku> visibleSkus(List<Batch> batches, Map<Product, Item> items) {
+        // 对仓内已通过款号范围的批次只执行一次来源查询。
+        var labels = sources.skus(batches, items);
+        var visible = new HashMap<Long, Sku>();
+        for (var batch : batches) {
+            // 旧批次不补造规格，已有规格但来源无权时不能读到其数量。
+            var item = items.get(new Product(null, batch.styleId));
+            if (item == null) continue;
+            var sku = Sku.read(batch, item, labels);
+            if (sku != null) visible.put(batch.id, sku);
+        }
+        return visible;
+    }
+
+    /** 先按独立筛选项匹配 -> 再在可见款号、款名、批号、品牌、子款与 PO 内搜索。 */
+    private static boolean matches(Query q, Batch b, Item item, Sku sku) {
         // 调用方已经复核独立参数的字段权。
+        if (!sku.matches(q.brandName(), q.subItemCode(), q.subItemName())) return false;
         if (!matchesPart(q.po(), b.po) || !matchesPart(q.size(), b.size) || !matchesPart(q.color(), b.color)) return false;
         // 隐藏的标签不参加关键词查找。
-        return StringUtils.isBlank(q.keyword())
+        return StringUtils.isBlank(q.keyword()) || sku.contains(q.keyword())
                 || item.visible().contains("itemCode") && matchesPart(q.keyword(), item.code())
                 || item.visible().contains("itemName") && matchesPart(q.keyword(), item.name())
                 || item.visible().contains("batch") && matchesPart(q.keyword(), b.batch)
@@ -211,7 +233,7 @@ public class StockMonthService {
     }
 
     /** 构造授权批次行 -> 只填写独立可读的标签和期间数量。 */
-    private static StockMonthVO row(Batch batch, Item item, String warehouse, String bin, StockReportVO amounts) {
+    private static StockMonthVO row(Batch batch, Item item, Sku sku, String warehouse, String bin, StockReportVO amounts) {
         // 权限由月结、台账和款号三者共同决定。
         var keys = item.visible();
         // 唯一行键来自服务端批次。
@@ -221,6 +243,10 @@ public class StockMonthService {
         // 标签不泄漏被隐藏的编码、名称或规格。
         if (keys.contains("itemCode")) row.itemCode = item.code();
         if (keys.contains("itemName")) row.itemName = item.name();
+        row.skuId = sku.id();
+        row.brandName = sku.brandName();
+        row.subItemCode = sku.subItemCode();
+        row.subItemName = sku.subItemName();
         if (keys.contains("batch")) row.batch = batch.batch;
         if (keys.contains("binName")) row.binName = bin;
         if (keys.contains("unit")) row.unit = batch.unit;
@@ -347,7 +373,7 @@ public class StockMonthService {
         // 操作影响整个仓库，不能只按操作者可见的一部分商品完成封账。
         var batches = months.batches(id);
         var items = items(batches, keys);
-        require(batches.stream().allMatch(b -> items.containsKey(new Product(null, b.styleId))));
+        require(visibleSkus(batches, items).size() == batches.size());
         var next = next(states, batches);
         check(next != null, "本仓没有成品流水，无法月结");
         if (close) {

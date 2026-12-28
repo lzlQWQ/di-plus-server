@@ -26,6 +26,14 @@ public class StockReportVO {
     public String itemCode;
     /** 商品名称。 */
     public String itemName;
+    /** 货品规格，复核成品批次及来源档案权限。 */
+    public String skuId;
+    /** 品牌，复核成品批次及来源档案权限。 */
+    public String brandName;
+    /** 子款号，复核成品批次及来源档案权限。 */
+    public String subItemCode;
+    /** 子款名，复核成品批次及来源档案权限。 */
+    public String subItemName;
     /** 单位。 */
     public String unit;
     /** PO。 */

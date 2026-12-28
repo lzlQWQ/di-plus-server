@@ -44,6 +44,8 @@ import static java.math.BigDecimal.ZERO;
 @RequiredArgsConstructor
 @Slf4j
 public class CooperationService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.diluxue.diplus.boot.module.business.finance.service.StatementSources statements;
     private final CooperationDocumentDao documents;
     private final FinanceDocumentDao finance;
     private final CooperationLineDao lines;
@@ -116,7 +118,7 @@ public class CooperationService {
             case "spec" -> authorized(k,"materialId");
             case "sourceId","sourceLineId" -> allocation.visible(k,key);
             case "stockId" -> stock.visible(k);
-            case "styleId","materialId","warehouseId","binId","factoryId","supplierId","employeeId","processId",
+            case "styleId","skuId","materialId","warehouseId","binId","factoryId","supplierId","employeeId","processId",
                     "productionId","productionLineId","contractId","color","size" -> references.visible(k,key);
             case "totalQuantity", "available" -> authorized(k,"quantity");
             case "amount" -> authorized(k,"quantity") && authorized(k,"price");
@@ -296,9 +298,9 @@ public class CooperationService {
                     if (row.productionLineId!=null && (!item.containsKey("productionLineId") || !out.containsKey("productionId"))
                             || row.sourceLineId!=null && (!item.containsKey("sourceLineId") || !out.containsKey("sourceId"))) {
                         if (strict) require(false);
-                        item.keySet().removeAll(List.of("styleId","styleName","materialId","materialName","po","color","size","spec","stockId","stockName"));
+                        item.keySet().removeAll(List.of("styleId","styleName","skuId","skuName","materialId","materialName","po","color","size","spec","stockId","stockName"));
                     }
-                    if (row.styleId!=null && !item.containsKey("styleId")) item.keySet().removeAll(List.of("po","color","size"));
+                    if (row.styleId!=null && !item.containsKey("styleId")) item.keySet().removeAll(List.of("skuId","skuName","po","color","size"));
                     if (row.materialId!=null && !item.containsKey("materialId")) {
                         item.remove("spec");
                         if (k.outside()) item.keySet().removeAll(List.of("stockId","stockName"));
@@ -496,7 +498,12 @@ public class CooperationService {
                             .allMatch(key -> authorized(k,key) && fields.canEdit(k.resource,key)));
                 }
             }
+            Long oldStyle = row.styleId, oldSource = row.sourceLineId, oldSku = row.skuId;
             patch(k,row,item.getValues(),add);
+            if (k.columns.contains("skuId") && row.skuId == null) {
+                check(row.id != null && oldSku == null && Objects.equals(oldStyle, row.styleId)
+                        && Objects.equals(oldSource, row.sourceLineId), "新成品入库请先选择货品规格");
+            }
             row.seq=result.size()+1;
             row.rowExtensions=item.getRowExtensions();
             result.add(row);
@@ -606,6 +613,7 @@ public class CooperationService {
                               List<CooperationLine> rows,List<Long> oldKeys,boolean add) {
         var retained=new HashSet<>(oldKeys);
         var removed=stored.stream().map(CooperationLine::getId).filter(id -> !retained.contains(id)).toList();
+        if (!removed.isEmpty() && k == settle) statements.guardRemoved(k, removed);
         if (!removed.isEmpty()) check(lines.deleteByIds(removed)==removed.size(),"删除明细时版本已变化");
         for (var row:rows) {
             row.documentId=doc.id;
@@ -646,7 +654,7 @@ public class CooperationService {
             var row=current.get(prior.id);
             check(row!=null && Objects.equals(prior.seq,row.seq) && Objects.equals(prior.lineType,row.lineType)
                     && Objects.equals(prior.sourceLineId,row.sourceLineId) && Objects.equals(prior.stockId,row.stockId)
-                    && Objects.equals(prior.binId,row.binId) && Objects.equals(prior.styleId,row.styleId) && Objects.equals(prior.po,row.po)
+                    && Objects.equals(prior.binId,row.binId) && Objects.equals(prior.styleId,row.styleId) && Objects.equals(prior.skuId,row.skuId) && Objects.equals(prior.po,row.po)
                     && Objects.equals(prior.color,row.color) && Objects.equals(prior.size,row.size)
                     && Objects.equals(prior.materialId,row.materialId) && Objects.equals(prior.spec,row.spec),
                     "已有库存流水，不能删除、重排行或更换原批次资料，请保留原单并另开新单");
@@ -737,7 +745,10 @@ public class CooperationService {
         if (k==settle && Set.of("post","approve","reverse").contains(action)) require(authorized(k,"totalAmount"));
         // 同一组受锁保护的行同时用于原仓过账与在外流水。
         var rows=children(doc.id);
-        verify(k,doc,rows,action);
+        if (k == settle && Set.of("reverse", "unapprove", "delete", "void").contains(action)) {
+            statements.guardCooperation(doc, "delete".equals(action));
+        }
+        verify(k, doc, rows, action);
         if ("delete".equals(action)) {
             // 已冲销的单据仍是历史流水来源，允许作废释放占用，但禁止删除原单。
             if (k.posting && k!=settle) check(documents.inventoryHistory(doc.id).isEmpty(),"已有库存流水，请保留单据并作废");

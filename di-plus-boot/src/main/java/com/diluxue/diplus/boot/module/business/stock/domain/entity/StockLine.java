@@ -49,6 +49,12 @@ public class StockLine extends BaseEntity implements DetailColumn {
     /** 成品款号。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public Long styleId;
+    /** 销售订单明细。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public Long salesLineId;
+    /** 货品规格。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public Long skuId;
     /** 所属库位。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public Long binId;

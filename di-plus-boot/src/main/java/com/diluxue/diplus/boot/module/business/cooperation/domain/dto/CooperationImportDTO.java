@@ -83,6 +83,9 @@ public class CooperationImportDTO {
     /** 款号，不接收系统主键。 */
     @Size(max = 1000, message = "款号过长")
     private String styleId;
+    /** 货品规格，使用授权的完整标签。 */
+    @Size(max = 1000, message = "货品规格过长")
+    private String skuId;
 
     /** PO。 */
     @Size(max = 1000, message = "PO过长")

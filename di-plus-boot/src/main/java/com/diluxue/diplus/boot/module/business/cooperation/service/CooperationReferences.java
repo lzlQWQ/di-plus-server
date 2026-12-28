@@ -67,6 +67,8 @@ import org.springframework.web.context.request.RequestContextHolder;
 @Service
 @RequiredArgsConstructor
 public class CooperationReferences {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.diluxue.diplus.boot.module.business.stock.service.StockSkuCatalog skus;
     /** 关键词候选上限，单据完整明细与历史 ID 回查不受此限制。 */
     private static final int OPTION_LIMIT = 100;
     /** 生产单只有已审核或已财审且无待调整时允许外协。 */
@@ -143,6 +145,8 @@ public class CooperationReferences {
             case "binId" -> sourceAllowed(k, "warehouseId")
                     && granted("basic:location:query") && see("basicLocation", "code", "name");
             case "warehouseId" -> granted("basic:warehouse:query") && see("basicWarehouse", "code", "name");
+            case "skuId" -> see(k.resource, "styleId", "color", "size") && sourceAllowed(k, "styleId")
+                    && skus.allowed();
             case "styleId" -> granted("product:item:query") && see("productItem", "code", "name");
             case "materialId" -> Arrays.stream(MaterialArchive.values()).anyMatch(type -> materialAllowed(k, type));
             case "productionId" -> granted("order:productionorder:query")
@@ -174,6 +178,10 @@ public class CooperationReferences {
     public List<Map<String, Object>> options(CooperationKind k, String field, String keyword, Long parent) {
         // 不能通过切换路由、字段或父记录探测无权来源。
         require(visible(k, field));
+        if ("skuId".equals(field)) {
+            require(k.columns.contains(field));
+            return skus.options(parent, keyword);
+        }
         // 生产单和行的整单带入独立于普通档案查询。
         if ("productionId".equals(field) || "productionLineId".equals(field)) require(granted(k.permission + "transfer"));
         log.info("外协管理 - 读取关联选项, field: {}", field);
@@ -268,6 +276,8 @@ public class CooperationReferences {
     private Map<Long, String> lookup(CooperationKind k, String field, Set<Long> ids, String keyword, boolean active) {
         // 空集合禁止退化为无条件扫描，历史来源撤权时整列无标签。
         if (ids != null && ids.isEmpty() || !sourceAllowed(k, field)) return Map.of();
+        if ("skuId".equals(field)) return ids == null ? Map.of() : skus.labels(ids).values().stream()
+                .collect(java.util.stream.Collectors.toMap(e -> e.id(), e -> e.label()));
         // ID 模式按需要的所有主键查询，关键词模式用于下拉框。
         boolean exact = ids != null;
         // 用完整标签反查时先按编码筛选，精确匹配交给导入契约。
@@ -526,6 +536,7 @@ public class CooperationReferences {
         preload(k, "warehouseId", keys(heads, CooperationDocument::getWarehouseId));
         // 仅当前页返回的子行涉及款号、物料与生产行。
         preload(k, "styleId", keys(lines, CooperationLine::getStyleId));
+        preload(k, "skuId", keys(lines, CooperationLine::getSkuId));
         preload(k, "materialId", keys(lines, CooperationLine::getMaterialId));
         preload(k, "binId", keys(lines, CooperationLine::getBinId));
         preload(k, "productionLineId", keys(lines, CooperationLine::getProductionLineId));
@@ -635,6 +646,13 @@ public class CooperationReferences {
         }
         // 批量复核实际关联的全体款号和物料，不能按任一可用行判断整单可用。
         verifyItems(k, "styleId", keys(lines, CooperationLine::getStyleId));
+        var skuIds = keys(lines, CooperationLine::getSkuId);
+        if (!skuIds.isEmpty()) {
+            require(visible(k, "skuId"));
+            var entries = skus.lock(skuIds, true);
+            lines.forEach(row -> com.diluxue.diplus.boot.module.business.stock.service.StockSkuCatalog.verify(
+                    entries, row.skuId, row.styleId, row.color, row.size));
+        }
         verifyItems(k, "materialId", keys(lines, CooperationLine::getMaterialId));
         if (doc.productionId == null) {
             // 手工外协不允许夹带生产行。

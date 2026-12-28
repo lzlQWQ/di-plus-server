@@ -13,11 +13,13 @@ import java.io.IOException;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.ibatis.builder.xml.XMLMapperBuilder;
 import org.apache.ibatis.io.Resources;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -50,10 +52,10 @@ class ProductSkuQueryTest {
     static void loadMappers() throws IOException {
         // 注册页面设计和反向引用所需的跨模块片段。
         ExtensionSqlFixture.register(CONFIG);
-        // 按真实命名空间绑定款号范围，防止仅测试复制的 SQL。
-        for (String mapper : List.of("ProductItemDao", "ProductSkuDao")) {
-            // 映射文件均位于款号聚合下。
-            String path = "mapper/business/product/item/" + mapper + ".xml";
+        // 按真实命名空间绑定库存引用和款号范围，防止仅测试复制的 SQL。
+        for (String mapper : List.of("stock/StockLineDao", "product/item/ProductItemDao", "product/item/ProductSkuDao")) {
+            // 库存片段限定成品单据引用。
+            String path = "mapper/business/" + mapper + ".xml";
             // 加载测试与服务运行时共用的 XML。
             try (var input = Resources.getResourceAsStream(path)) {
                 // 提前暴露片段缺失或 DTO/VO 命名冲突。
@@ -73,6 +75,30 @@ class ProductSkuQueryTest {
         // 不实际连接数据库，检查解析完成的 SQL 和占位符。
         return CONFIG.getMappedStatement(ProductSkuDao.class.getName() + "." + method)
                 .getBoundSql(arguments).getSql().replaceAll("\\s+", " ").trim();
+    }
+
+    /** 执行流程：比对条码详情与提交的引用条件 -> 检查列表不做逐行的改配判断。 */
+    @Test
+    void documentReferencesProtectTheSameSkuOnReadAndUpdate() {
+        // 两个入口都要识别所有未删除的单据，作废不解除历史引用。
+        var query = new ProductSkuQueryDTO();
+        query.setId(90L);
+        String detail = sql("queryBarcodes", Map.of("query", query, "candidates", false, "scope", ITEM_SCOPE));
+        String update = sql("hasDocumentReferences", Map.of("id", 90L));
+        for (String statement : List.of(detail, update)) {
+            // 历史未分规格的批次不能仅因款号相同就锁定其他规格。
+            assertTrue(statement.contains("sales_order_line l JOIN sales_order h ON h.id = l.order_id"));
+            assertTrue(statement.contains("stock_line l JOIN stock_document h ON h.id = l.document_id"));
+            assertTrue(statement.contains("cooperation_line l JOIN cooperation_document h ON h.id = l.document_id"));
+            assertEquals(3, StringUtils.countMatches(statement, "l.sku_id = s.id AND l.deleted = 0 AND h.deleted = 0"));
+            assertFalse(statement.contains("h.status"));
+        }
+        assertTrue(detail.contains("AND NOT ( EXISTS(SELECT 1 FROM sales_order_line"));
+        assertTrue(detail.contains("AS combination_editable"));
+        assertTrue(update.contains("FROM product_sku s WHERE s.id = ?"));
+        // 分页和导出不展示组合编辑状态。
+        String page = sql("queryBarcodes", Map.of("query", query, "candidates", false, "scope", ITEM_SCOPE, "page", true));
+        assertFalse(page.contains("sales_order_line"));
     }
 
     /** 执行流程：限定同款候选 -> 检查组合唯一键和品牌范围 -> 确认未泄露价格。 */

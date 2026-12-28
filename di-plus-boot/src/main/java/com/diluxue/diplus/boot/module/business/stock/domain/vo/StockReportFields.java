@@ -27,6 +27,18 @@ public final class StockReportFields {
         /** 商品名称的独立查看权限。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "商品名称", editable = false, order = 13)
         private Boolean itemName;
+        /** 货品规格，复核成品批次及来源档案权限。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "货品规格", editable = false, order = 35)
+        private Boolean skuId;
+        /** 品牌，复核成品批次及来源档案权限。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "品牌", editable = false, order = 36)
+        private Boolean brandName;
+        /** 子款号，复核成品批次及来源档案权限。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "子款号", editable = false, order = 37)
+        private Boolean subItemCode;
+        /** 子款名，复核成品批次及来源档案权限。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "子款名", editable = false, order = 38)
+        private Boolean subItemName;
         /** 单位的独立查看权限。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单位", editable = false, order = 14)
         private Boolean unit;

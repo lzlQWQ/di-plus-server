@@ -32,6 +32,7 @@ public record CooperationExcelVO(List<Map<String, String>> rows, List<DynamicCol
             Map.entry("sourceLineId", "来源明细"),
             Map.entry("productionLineId", "生产明细"),
             Map.entry("styleId", "款号"),
+            Map.entry("skuId", "货品规格"),
             Map.entry("po", "PO"),
             Map.entry("color", "颜色"),
             Map.entry("size", "尺码"),

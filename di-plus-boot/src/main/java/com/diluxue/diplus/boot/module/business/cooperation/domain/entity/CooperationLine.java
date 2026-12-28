@@ -45,6 +45,9 @@ public class CooperationLine extends BaseEntity implements DetailColumn {
     /** 成品款号。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public Long styleId;
+    /** 货品规格。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public Long skuId;
     /** 订单PO。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public String po;

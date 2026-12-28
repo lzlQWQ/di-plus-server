@@ -11,6 +11,7 @@ import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockReportVO;
 import com.diluxue.diplus.boot.module.business.stock.service.StockReportKind;
 import com.diluxue.diplus.boot.module.business.stock.service.StockReportService;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
@@ -96,5 +97,8 @@ public class StockReportController {
             @Size(max = 255) String keyword, @Positive Long warehouseId, @Size(max = 10) String category,
             @Size(max = 255) String color, @Size(max = 255) String size, @Size(max = 255) String spec,
             @Size(max = 255) String po, Boolean hideZero, @Size(max = 10) String warningStatus,
-            LocalDate dateStart, LocalDate dateEnd, @Positive Long groupKey) {}
+            LocalDate dateStart, LocalDate dateEnd, @Positive Long groupKey,
+            @Schema(description = "品牌名称模糊匹配", example = "春山") @Size(max = 255) String brandName,
+            @Schema(description = "子款号模糊匹配", example = "A01") @Size(max = 255) String subItemCode,
+            @Schema(description = "子款名模糊匹配", example = "短款") @Size(max = 255) String subItemName) {}
 }

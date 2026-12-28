@@ -15,32 +15,32 @@ public enum StockKind {
     /** 库存调拨单。 */
     transfer("库存调拨单", "date warehouseId targetWarehouseId reason remark",
             "lotId targetBinId batch quantity lineRemark",
-            "materialId styleId binId po color size spec unit balance available",
+            "materialId styleId skuId binId po color size spec unit balance available",
             "date warehouseId targetWarehouseId lotId quantity"),
     /** 库存盘点单。 */
     count("库存盘点单", "date warehouseId reason remark",
             "lotId quantity lineRemark",
-            "materialId styleId binId po color size spec unit balance available bookQuantity difference",
+            "materialId styleId skuId binId po color size spec unit balance available bookQuantity difference",
             "date warehouseId lotId quantity"),
     /** 库存调整单。 */
     adjust("库存调整单", "date warehouseId reason remark",
             "lotId quantity lineRemark",
-            "materialId styleId binId po color size spec unit balance available",
+            "materialId styleId skuId binId po color size spec unit balance available",
             "date warehouseId reason lotId quantity"),
     /** 其他入库单。 */
     otherin("其他入库单", "date warehouseId reason remark",
-            "materialId styleId binId po color size spec batch quantity price lineRemark",
+            "materialId styleId skuId binId po color size spec batch quantity price lineRemark",
             "unit amount",
             "date warehouseId quantity"),
     /** 其他出库单。 */
     otherout("其他出库单", "date warehouseId reason remark",
             "lotId quantity price lineRemark",
-            "materialId styleId binId po color size spec unit balance available amount",
+            "materialId styleId skuId binId po color size spec unit balance available amount",
             "date warehouseId lotId quantity"),
     /** 成品销售出库单，允许部分或全部行承接配货。 */
     sale("成品销售出库单", "date warehouseId customerId reason remark",
-            "sourceLineId lotId quantity price lineRemark",
-            "styleId binId po color size unit balance available amount",
+            "sourceLineId lotId salesLineId quantity price lineRemark",
+            "styleId skuId binId po color size unit balance available amount",
             "date warehouseId customerId lotId quantity"),
     /** 面料卷匹登记。 */
     roll("面料卷匹登记", "date warehouseId reason remark",
@@ -54,23 +54,23 @@ public enum StockKind {
             "date warehouseId quantity"),
     /** 自制成品入库单。商品和款色码从已审报工的生产行取得。 */
     selfin("自制成品入库单", "date warehouseId remark",
-            "progressId binId batch quantity lineRemark",
+            "progressId skuId binId batch quantity lineRemark",
             "styleId po color size unit available",
             "date warehouseId progressId quantity"),
     /** 仅能退回从原加工厂入库的成品批次。 */
     factoryreject("成品次品退厂单", "date warehouseId factoryId reason remark",
             "lotId quantity lineRemark",
-            "styleId binId po color size unit balance available",
+            "styleId skuId binId po color size unit balance available",
             "date warehouseId factoryId lotId quantity"),
     /** 配货过账只确认预占，实际发货沿用销售出库。 */
     allocate("配货单", "date warehouseId customerId reason remark",
-            "lotId quantity lineRemark",
-            "styleId binId po color size unit balance available",
+            "lotId salesLineId quantity lineRemark",
+            "styleId skuId binId po color size unit balance available",
             "date warehouseId customerId lotId quantity"),
     /** 客户退货回原销售批次，价格继承销售行。 */
     salereturn("客户退货单", "date warehouseId customerId reason remark",
             "sourceLineId quantity lineRemark",
-            "lotId styleId binId po color size unit balance available price amount",
+            "lotId styleId skuId binId po color size unit balance available price amount",
             "date warehouseId customerId sourceLineId quantity");
 
     /** 界面和审计显示的单据名称。 */

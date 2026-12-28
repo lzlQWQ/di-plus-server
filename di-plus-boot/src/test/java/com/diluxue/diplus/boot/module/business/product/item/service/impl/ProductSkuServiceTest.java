@@ -2,6 +2,9 @@ package com.diluxue.diplus.boot.module.business.product.item.service.impl;
 
 import cn.dev33.satoken.annotation.SaCheckPermission;
 import cn.dev33.satoken.annotation.SaMode;
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.diluxue.diplus.base.common.auth.StpAdminUtil;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
@@ -12,6 +15,7 @@ import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.boot.module.business.product.item.controller.admin.ProductBarcodeController;
 import com.diluxue.diplus.boot.module.business.product.item.controller.admin.ProductItemController;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao;
+import com.diluxue.diplus.boot.module.business.product.item.dao.ProductSetSkuDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductSkuDao;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductBarcodeAddDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductBarcodeUpdateDTO;
@@ -30,6 +34,7 @@ import com.diluxue.diplus.boot.module.business.product.item.domain.entity.Produc
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductSkuVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductSkuEntity;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
@@ -38,9 +43,11 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Set;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentMatchers;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -388,6 +395,60 @@ class ProductSkuServiceTest {
         assertEquals(0, entry.generateSkus(action));
         assertEquals(0, entry.updatePrices(action));
         verifyNoInteractions(skus);
+    }
+
+    /** 执行流程：已停用的未定价规格被单据引用 -> 拒绝换子款 -> 仍可修正旧条码。 */
+    @Test
+    void documentReferencesBlockReassignmentButAllowMetadataUpdates() {
+        // 通过真实局部更新路径构造变更，初始化 Lambda 属性所用的表元数据。
+        var assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "barcode-references");
+        TableInfoHelper.initTableInfo(assistant, ProductSkuEntity.class);
+        TableInfoHelper.initTableInfo(assistant, ProductItemEntity.class);
+        var access = mock(FieldAccess.class);
+        when(access.canView(anyString(), anyString())).thenReturn(true);
+        when(access.merge(any(ProductBarcodeUpdateDTO.class), any(ProductBarcodeUpdateDTO.class)))
+                .thenAnswer(call -> fields.merge(call.getArgument(0), call.getArgument(1)));
+        var scopes = mock(DataScopeOperations.class);
+        when(scopes.update(ArgumentMatchers.<LambdaUpdateWrapper<ProductItemEntity>>any(), any(), any()))
+                .thenAnswer(call -> call.getArgument(0));
+        var entry = new ProductItemServiceImpl(null, null, null, null, null,
+                skus, mock(ProductSetSkuDao.class), null, null, null, null, access, resolver, scopes, null);
+        ReflectionTestUtils.setField(entry, "baseMapper", items);
+        var scope = resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM);
+        // 同款色码通过来源检查，只有下游单据阻止改配。
+        var color = new ProductItemColorEntity();
+        color.setId(51L);
+        color.setDisabledFlag(false);
+        var size = new ProductItemSizeEntity();
+        size.setId(52L);
+        size.setDisabledFlag(false);
+        when(items.readColors(10L, false, scope)).thenReturn(List.of(color));
+        when(items.readSizes(10L, false, scope)).thenReturn(List.of(size));
+        first.setItemColorId(51L);
+        first.setItemSizeId(52L);
+        first.setBarcode("0001");
+        first.setSubItemCode("");
+        first.setOutPrice(null);
+        first.setDisabledFlag(true);
+        first.setBarcodeApprovedFlag(false);
+        when(skus.hasDocumentReferences(20L)).thenReturn(true);
+        var patch = new ProductBarcodeUpdateDTO();
+        patch.setItemId(10L);
+        patch.setId(20L);
+        patch.setVersion(3);
+        patch.setSubItemCode("NEW");
+        RequestUtil.recordSubmittedProperties(patch, Set.of("subItemCode"));
+        assertEquals("已有单据引用该规格，不可更换款色、尺码、品牌或子款号",
+                assertThrows(BusinessException.class, () -> entry.updateBarcode(patch)).getMessage());
+        verify(skus, never()).update(any(), any());
+        // 修改旧条码不改变规格归属，不能连带锁死所有信息。
+        patch.setOldBarcode("LEGACY");
+        RequestUtil.recordSubmittedProperties(patch, Set.of("oldBarcode"));
+        when(skus.update(any(), any())).thenReturn(1);
+        when(items.update(any(), any())).thenReturn(1);
+        entry.updateBarcode(patch);
+        verify(skus).update(any(), any());
+        verify(skus).hasDocumentReferences(20L);
     }
 
     /** 执行流程：校验审码防重、错版本、已审修改及无权查看的子款。 */

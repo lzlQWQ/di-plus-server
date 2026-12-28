@@ -6,6 +6,7 @@ import com.diluxue.diplus.boot.module.business.stock.controller.admin.StockRepor
 import com.diluxue.diplus.boot.module.business.stock.dao.StockReportDao;
 import com.diluxue.diplus.boot.module.business.stock.dao.StockReportDao.Safety;
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockReportExcelVO;
+import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockReportFields;
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockReportVO;
 import com.diluxue.diplus.boot.module.business.stock.service.StockLots.Lot;
 import com.diluxue.diplus.boot.module.business.stock.service.StockReportSources.Item;
@@ -59,7 +60,7 @@ class StockReportServiceTest {
 
     /** 列表和下钻用完全相同的筛选。 */
     private static Query filter(String keyword, Long group) {
-        return new Query(1, 20, keyword, null, null, null, null, null, null, false, null, null, null, group);
+        return new Query(1, 20, keyword, null, null, null, null, null, null, false, null, null, null, group, null, null, null);
     }
 
     /** 数量精度、异尺码/异仓分组、伪造分组和不可见商品。 */
@@ -132,7 +133,7 @@ class StockReportServiceTest {
         var start = LocalDate.of(2026, 12, 1);
         var end = LocalDate.of(2026, 12, 31);
         var after = end.plusDays(1).atStartOfDay();
-        var query = new Query(1, 20, null, null, null, null, null, null, null, true, null, start, end, null);
+        var query = new Query(1, 20, null, null, null, null, null, null, null, true, null, start, end, null, null, null, null);
         var a = lot(1, "15");
         when(lots.list(Set.of(1L), true)).thenReturn(List.of(a, lot(2, "19")));
         var period = new StockReportVO();
@@ -183,7 +184,7 @@ class StockReportServiceTest {
     void exportAndSourceDependenciesAreEnforced() {
         var fields = mock(FieldAccess.class);
         when(fields.canView(anyString(), anyString())).thenReturn(true);
-        var real = new StockReportSources(fields, null, null, null, null, null, null, null, dao, null);
+        var real = new StockReportSources(fields, null, null, null, null, null, null, null, dao, null, mock(StockSkuCatalog.class));
         try (var grants = mockStatic(StockService.class)) {
             grants.when(() -> StockService.granted(anyString())).thenReturn(true);
             grants.when(() -> StockService.granted(finished.permission + "export")).thenReturn(false);
@@ -217,7 +218,7 @@ class StockReportServiceTest {
         dates.lastInboundTime = "2026-01-01 09:23:10";
         dates.lastOutboundTime = "2026-01-02 13:00:00";
         when(dao.ages(eq(List.of(2L)), any(LocalDate.class))).thenReturn(List.of(dates));
-        var query = new Query(2, 1, null, null, null, null, null, null, null, false, null, null, null, null);
+        var query = new Query(2, 1, null, null, null, null, null, null, null, false, null, null, null, null, null, null, null);
         var page = service.page(finished, query);
         assertEquals(2, page.total());
         assertEquals("15", page.list().getFirst().ageDays);
@@ -261,11 +262,153 @@ class StockReportServiceTest {
         when(sources.items(eq(warning), anySet(), anySet())).thenReturn(Map.of(new Product(null, 9L),
                 new Item("成品", "SC-01", "套装", Set.of("itemCode"))));
         assertEquals(0, service.page(warning, filter(null, null)).total());
-        var all = new Query(1, 20, null, null, null, null, null, null, null, false, "全部", null, null, null);
+        var all = new Query(1, 20, null, null, null, null, null, null, null, false, "全部", null, null, null, null, null, null);
         var sheet = service.export(warning, all);
         assertEquals(List.of("itemCode"), sheet.columns());
         assertEquals("SC-01", sheet.rows().getFirst().itemCode);
         assertNull(sheet.rows().getFirst().warningStatus);
+    }
+
+    /** 四种报表分别登记只读列，具体权限同时依赖来源与成品台账。 */
+    @Test
+    void skuFieldPermissionsAreReadOnlyAndRequireBothSources() {
+        var registry = new FieldAccess(StockReportFields.Finished.class, StockReportFields.Report.class,
+                StockReportFields.Summary.class, StockReportFields.Warning.class);
+        for (var kind : StockReportKind.values()) {
+            for (var key : StockReportSources.SKU_KEYS) {
+                assertFalse(registry.definition(kind.resource, key).editable());
+            }
+        }
+        var fields = mock(FieldAccess.class);
+        var catalog = mock(StockSkuCatalog.class);
+        var real = new StockReportSources(fields, null, null, null, null, null, null, null, dao, null, catalog);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        when(fields.canView("stockFinished", "subItemCode")).thenReturn(false);
+        when(fields.canView("stockSummary", "skuId")).thenReturn(false);
+        when(catalog.canRead(anyString())).thenReturn(true);
+        when(catalog.canRead("brandName")).thenReturn(false);
+        try (var grants = mockStatic(StockService.class)) {
+            grants.when(() -> StockService.granted(anyString())).thenReturn(true);
+            var keys = real.access(summary, true);
+            assertFalse(keys.contains("brandName"));
+            assertFalse(keys.contains("subItemCode"));
+            assertFalse(keys.contains("skuId"));
+            assertTrue(keys.contains("subItemName"));
+            grants.when(() -> StockService.granted(finished.permission + "query")).thenReturn(false);
+            assertTrue(Collections.disjoint(real.access(summary, false), StockReportSources.SKU_KEYS));
+        }
+    }
+
+    /** 同款色码的不同品牌和子款拆账，旧批次不从现存款号反推。 */
+    @Test
+    void groupsByAuthorizedSkuAndFiltersBeforeDrillingOrExport() {
+        visible(summary, Set.copyOf(summary.columns));
+        var first = lot(1, "10");
+        var same = lot(2, "3");
+        var other = lot(3, "6");
+        var legacy = lot(4, "5");
+        first.skuId = same.skuId = 9007199254740993L;
+        other.skuId = 202L;
+        when(lots.list(Set.of(1L), false)).thenReturn(List.of(first, same, other, legacy));
+        when(sources.skus(anyList(), anyMap())).thenReturn(Map.of(
+                first.skuId, new StockSkuCatalog.Entry(first.skuId, 9L, "春山", "A01", "短款", "蓝色", "L"),
+                other.skuId, new StockSkuCatalog.Entry(other.skuId, 9L, "星河", "B01", "长款", "蓝色", "L")));
+        var page = service.page(summary, filter(null, null));
+        assertEquals(3, page.total());
+        var a = page.list().getFirst();
+        assertEquals("9007199254740993", a.skuId);
+        assertEquals("春山", a.brandName);
+        assertEquals(new BigDecimal("13"), a.balance);
+        assertNull(page.list().getLast().skuId);
+        assertNull(page.list().getLast().brandName);
+        assertEquals(2, service.page(summary, filter("a01", 1L)).total());
+        assertEquals(0, service.page(summary, filter("星河", 1L)).total());
+
+        // 独立条件按交集匹配；导出业务文字，定位主键不进入工作簿。
+        var query = new Query(1, 20, null, null, null, null, null, null, null, false,
+                null, null, null, null, "春", "a01", "短");
+        var sheet = service.export(summary, query);
+        assertEquals(1, sheet.rows().size());
+        assertFalse(sheet.columns().contains("skuId"));
+        var columns = StockReportExcelVO.columns(sheet.columns(), sheet.rows().stream().map(StockReportExcelVO::of).toList());
+        assertEquals(List.of("短款"), columns.stream().filter(c -> c.title().equals("子款名")).findFirst().orElseThrow().values());
+        assertThrows(BusinessException.class, () -> StockReportService.validate(warning, query, Set.copyOf(warning.columns)));
+    }
+
+    /** 裁剪后不允许通过关键词、独立条件、分组条数、导出表头或 API 恢复不可见字段。 */
+    @Test
+    void hiddenSkuDimensionsCannotBeInferredFromGroupingOrSearch() {
+        visible(summary, Set.of("balance", "itemCode"));
+        var a = lot(1, "3");
+        var b = lot(2, "6");
+        a.skuId = 201L;
+        b.skuId = 202L;
+        when(lots.list(Set.of(1L), false)).thenReturn(List.of(a, b));
+        when(sources.skus(anyList(), anyMap())).thenReturn(Map.of(
+                201L, new StockSkuCatalog.Entry(201L, 9L, "春山", "A01", "短款", "蓝色", "L"),
+                202L, new StockSkuCatalog.Entry(202L, 9L, "星河", "B01", "长款", "蓝色", "L")));
+        var sheet = service.export(summary, filter(null, null));
+        assertEquals(List.of("itemCode", "balance"), sheet.columns());
+        assertEquals(1, sheet.rows().size());
+        var row = sheet.rows().getFirst();
+        assertEquals(new BigDecimal("9"), row.balance);
+        assertNull(row.skuId);
+        assertNull(row.brandName);
+        assertNull(row.subItemCode);
+        assertNull(row.subItemName);
+        assertEquals(0, service.page(summary, filter("春山", null)).total());
+        var query = new Query(1, 20, null, null, null, null, null, null, null, false,
+                null, null, null, null, null, null, "短");
+        assertThrows(BusinessException.class, () -> service.page(summary, query));
+    }
+
+    /** 品牌范围外和错款的批次均不得进入预警、历史流水、期间数量和任意直接钻取。 */
+    @Test
+    void inaccessibleSkuSuppressesPartialWarningsAndDirectEvents() {
+        var denied = lot(1, "99");
+        denied.skuId = 301L;
+        var mismatched = lot(2, "66");
+        mismatched.skuId = 302L;
+        var stock = List.of(denied, mismatched, lot(3, "2"));
+        when(lots.list(Set.of(1L), false)).thenReturn(stock);
+        when(lots.list(Set.of(1L), true)).thenReturn(stock);
+        when(sources.skus(anyList(), anyMap())).thenReturn(Map.of(302L,
+                new StockSkuCatalog.Entry(302L, 99L, "春山", "A01", "短款", "蓝色", "L")));
+        visible(finished, Set.of("itemName", "balance", "eventTime"));
+        assertEquals(1, service.page(finished, filter(null, null)).total());
+        when(lots.byIds(List.of(1L), false)).thenReturn(List.of(denied));
+        when(sources.warehouses(1L)).thenReturn(Map.of(1L, "一号仓"));
+        assertThrows(BusinessException.class, () -> service.exportEvents(finished, 1L, null, null));
+        visible(warning, Set.copyOf(warning.columns));
+        when(sources.safety(Set.of(1L))).thenReturn(List.of(LIMIT));
+        assertEquals(0, service.page(warning, filter(null, null)).total());
+        verifyNoInteractions(dao);
+        visible(report, Set.of("itemName", "closing"));
+        service.page(report, filter(null, null));
+        verify(dao).periods(List.of(3L), null, null);
+    }
+
+    /** 复核来源权限，按已授权款号集合去重分批查询，未分账历史批次不触发目录查询。 */
+    @Test
+    void catalogReadsAreBoundedAndRequireSourceAccess() {
+        var catalog = mock(StockSkuCatalog.class);
+        var real = new StockReportSources(null, null, null, null, null, null, null, null, dao, null, catalog);
+        var items = Map.of(new Product(null, 9L), new Item("成品", "SC", "套装", Set.of("brandName")));
+        assertTrue(real.skus(List.of(lot(1, "3")), items).isEmpty());
+        verifyNoInteractions(catalog);
+        var batches = new ArrayList<Lot>();
+        for (long id = 1; id <= 1001; id++) {
+            var batch = lot(id, "3");
+            batch.skuId = id;
+            batches.add(batch);
+        }
+        batches.add(batches.getFirst());
+        assertTrue(real.skus(batches, items).isEmpty());
+        verify(catalog, never()).labels(anyCollection());
+        when(catalog.allowed()).thenReturn(true);
+        real.skus(batches, items);
+        verify(catalog).labels(argThat(ids -> ids.size() == 1000));
+        verify(catalog).labels(List.of(1001L));
     }
 
     /** 接口文本必须与导出一致，保留极小量及负数，不能出现 0E-10。 */

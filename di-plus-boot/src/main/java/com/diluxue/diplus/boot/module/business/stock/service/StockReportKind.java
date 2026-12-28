@@ -34,7 +34,7 @@ public enum StockReportKind {
         this.title = title;
         resource = "stock" + Character.toUpperCase(name().charAt(0)) + name().substring(1);
         permission = "stock:" + name() + ":";
-        String dimensions = "warehouseName category itemCode itemName unit po color size spec binName batch";
+        String dimensions = "warehouseName category itemCode itemName skuId brandName subItemCode subItemName unit po color size spec binName batch";
         columns = List.of((dimensions + " " + metrics).split(" "));
     }
 }

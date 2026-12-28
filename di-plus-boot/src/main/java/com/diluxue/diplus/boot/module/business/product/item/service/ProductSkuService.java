@@ -11,6 +11,7 @@ import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductBar
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductPriceExcelVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductPriceVO;
 import java.util.List;
+import java.math.BigDecimal;
 
 /**
  * 款内规格的独立页面操作，在原款号聚合内复用现有版本、套装和状态校验。
@@ -19,6 +20,12 @@ import java.util.List;
  * @since 2026/12/28
  */
 public interface ProductSkuService {
+
+    /** 授权报价服务锁单后生成的内部定价指令。 */
+    record QuotedPrice(Long skuId, Integer version, String color, String size, BigDecimal price, boolean replace) {}
+
+    /** 逐规格复核权限、版本与款色码，按款记录变更前后值。 */
+    void applyQuotedPrices(Long itemId, List<QuotedPrice> prices);
 
     /**
      * 分页查询条码管理及相应状态分支，越权或版本异常时拒绝。

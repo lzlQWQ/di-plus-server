@@ -226,6 +226,7 @@ public class StockEngine {
             for (StockLine row : group.getValue()) {
                 row.materialId = lot.materialId;
                 row.styleId = lot.styleId;
+                row.skuId = lot.skuId;
                 row.binId = lot.binId;
                 row.po = lot.po;
                 row.color = lot.color;
@@ -303,6 +304,7 @@ public class StockEngine {
             var row = current.get(prior.id);
             check(row != null && (shipped.isEmpty() || Objects.equals(prior.sequence, row.sequence))
                     && Objects.equals(prior.lotId, row.lotId)
+                    && Objects.equals(prior.skuId, row.skuId) && Objects.equals(prior.salesLineId, row.salesLineId)
                     && Objects.equals(prior.progressId, row.progressId)
                     && Objects.equals(prior.sourceLineId, row.sourceLineId)
                     && Objects.equals(prior.materialId, row.materialId) && Objects.equals(prior.styleId, row.styleId)
@@ -317,7 +319,7 @@ public class StockEngine {
     /** 冲销入库必须锁定原批次。除实存、预留外，已被其他业务引用或净流转未撤回的批次也不能撤销。 */
     private void verifyReceipt(StockLine row) {
         StockLots.Lot lot = lots.lock(row.id, row.documentId);
-        check(lot != null && Objects.equals(lot.materialId, row.materialId) && Objects.equals(lot.styleId, row.styleId)
+        check(lot != null && Objects.equals(lot.materialId, row.materialId) && Objects.equals(lot.styleId, row.styleId) && Objects.equals(lot.skuId, row.skuId)
                 && lot.balance.compareTo(row.quantity) == 0 && lot.available.compareTo(row.quantity) >= 0
                 && !supply.stockUsed(row.id) && !lines.hasMovement(row.id)
                 && (row.materialId == null || !supply.usedRecord(row.id) && !supply.cooperationUsed(row.id)),

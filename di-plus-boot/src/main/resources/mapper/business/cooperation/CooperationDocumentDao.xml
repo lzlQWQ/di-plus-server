@@ -58,4 +58,9 @@
         EXISTS(SELECT 1 FROM cooperation_document WHERE deleted = 0 AND employee_id IN
                <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach> FOR SHARE)
     </sql>
+    <!-- 外协入库引用按规格主键保护，不能将历史批次改配到另一品牌或子款。 -->
+    <sql id="referencesSku">
+        EXISTS(SELECT 1 FROM cooperation_line l JOIN cooperation_document h ON h.id = l.document_id
+               WHERE l.style_id = s.item_id AND l.sku_id = s.id AND l.deleted = 0 AND h.deleted = 0)
+    </sql>
 </mapper>

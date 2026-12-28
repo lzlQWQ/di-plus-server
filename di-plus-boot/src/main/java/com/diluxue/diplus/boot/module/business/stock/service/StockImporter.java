@@ -254,6 +254,7 @@ public class StockImporter extends AbstractExcelImporter<StockImportDTO, StockUp
         int number = row.getRowNumber();
         // 已选的配货或销售行唯一确定原批次和可转数量，不再从同名的其他批次中选取。
         Map<String, Object> source = null;
+        Long progressStyle = null;
         for (String key : keys) {
             if (!kind.headers.contains(key) && !kind.columns.contains(key)) continue;
             // 空白选填项不构造赋值，防止以空值写入只读列。
@@ -275,7 +276,10 @@ public class StockImporter extends AbstractExcelImporter<StockImportDTO, StockUp
                     value = source.get("lotId").toString();
                 } else if (key.endsWith("Id")) {
                     // 仅关联字段查询权限范围内的候选项。
-                    var match = resolve(key, text, document.getValues());
+                    var match = resolve(key, text, document.getValues(), item.getValues(), progressStyle);
+                    if ("progressId".equals(key) && match.get("styleId") != null) {
+                        progressStyle = Long.valueOf(match.get("styleId").toString());
+                    }
                     // 后续批次列必须与配货来源一致，退货单则由业务服务直接派生。
                     if ("sourceLineId".equals(key)) source = match;
                     // 盘点版本取候选批次的非零流水条数，拒绝表格自行指定。
@@ -370,7 +374,7 @@ public class StockImporter extends AbstractExcelImporter<StockImportDTO, StockUp
      * @return 仅包含当前授权值的唯一候选
      * @throws IllegalArgumentException 未选择上级、候选不唯一或查询截断时返回行级错误
      */
-    private Map<String, Object> resolve(String key, String raw, Map<String, String> header) {
+    private Map<String, Object> resolve(String key, String raw, Map<String, String> header, Map<String, String> line, Long progressStyle) {
         // 不允许在仓库尚未通过校验时回退到全仓查批次。
         Long warehouse = switch (key) {
             case "lotId", "binId", "sourceLineId" -> Long.valueOf(header.get("warehouseId"));
@@ -379,13 +383,14 @@ public class StockImporter extends AbstractExcelImporter<StockImportDTO, StockUp
         };
         // 不同客户或加工厂即便填写相同单号或批号也必须分别核验。
         Long parent = switch (key) {
-            case "sourceLineId" -> Long.valueOf(header.get("customerId"));
+            case "sourceLineId", "salesLineId" -> Long.valueOf(header.get("customerId"));
+            case "skuId" -> kind == StockKind.selfin ? progressStyle : Long.valueOf(line.get("styleId"));
             case "lotId" -> kind == StockKind.factoryreject ? Long.valueOf(header.get("factoryId")) : null;
             default -> null;
         };
         // 允许原批号含有标签分隔符，其他关联使用首段业务编号检索。
         boolean lot = "lotId".equals(key);
-        String keyword = lot ? raw : StringUtils.substringBefore(raw, " · ");
+        String keyword = lot || "skuId".equals(key) || "salesLineId".equals(key) ? raw : StringUtils.substringBefore(raw, " · ");
         if (keyword.isBlank() || keyword.length() > 1000) throw new IllegalArgumentException();
         // 工作簿内按完整查询范围去重，避免选项跨仓或跨客户串用。
         var context = Arrays.<Object>asList(key, keyword, warehouse, parent);
@@ -402,7 +407,7 @@ public class StockImporter extends AbstractExcelImporter<StockImportDTO, StockUp
                 case "lotId" -> Objects.toString(option.get("lotName"), StringUtils.substringBefore(label, " · "));
                 default -> StringUtils.substringBefore(label, " · ");
             };
-            return label.equals(raw) || raw.equals(code);
+            return label.equals(raw) || !Set.of("skuId", "salesLineId").contains(key) && raw.equals(code);
         }).toList();
         // 显式条码不得静默解释为恰好同名的历史批号；完整标签由批号和商品组成，可以独立消歧。
         if (lot && (raw.startsWith("条码:") || raw.startsWith("条码："))) {

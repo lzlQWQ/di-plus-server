@@ -62,6 +62,10 @@ import static java.math.BigDecimal.ZERO;
 @RequiredArgsConstructor
 @Slf4j
 public class StockService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.diluxue.diplus.boot.module.business.finance.service.StatementSources statements;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.diluxue.diplus.boot.module.business.sales.service.SalesBridge sales;
     private final StockDocumentDao documents;
     private final StockLineDao lines;
     private final FieldAccess fields;
@@ -135,7 +139,7 @@ public class StockService {
         return switch (key) {
             case "po", "size" -> authorized(k, "styleId");
             case "spec" -> authorized(k, "materialId");
-            case "styleId", "materialId", "warehouseId", "targetWarehouseId", "customerId", "factoryId", "sourceLineId", "lotId", "progressId",
+            case "styleId", "skuId", "salesLineId", "materialId", "warehouseId", "targetWarehouseId", "customerId", "factoryId", "sourceLineId", "lotId", "progressId",
                     "binId", "targetBinId" -> references.visible(k, key);
             case "totalQuantity", "balance", "available", "bookQuantity" -> authorized(k, "quantity");
             case "difference" -> authorized(k, "quantity") && authorized(k, "bookQuantity");
@@ -291,12 +295,16 @@ public class StockService {
         // 禁止传错字段后退化为不受条件限制的普通选项。
         require(lookup.sourceDocumentIds() == null || "sourceLineId".equals(field));
         require(lookup.barcode() == null || "lotId".equals(field));
+        require(lookup.skuId() == null || "salesLineId".equals(field));
         if ("warehouseFilter".equals(field)) {
             require(authorized(k, "warehouseId"));
             return references.options(k, field, keyword, null, null);
         }
         require((k.headers.contains(field) || k.columns.contains(field)) && authorized(k, field));
         switch (field) {
+            case "salesLineId" -> {
+                return references.salesOptions(k, parent, lookup.skuId(), keyword);
+            }
             case "sourceLineId" -> {
                 // 只有原操作范围内且可编辑的草稿能要求排除已有占用。
                 require(k, "transfer");
@@ -406,11 +414,12 @@ public class StockService {
                 .orderByAsc(StockLine::getDocumentId, StockLine::getSequence);
         // 列表只读取验证合计所需的来源键，避免通过减法推算无权批次的数量或价格。
         if (!showLines) lineQuery.select(StockLine::getDocumentId, StockLine::getLotId, StockLine::getProgressId, StockLine::getSourceLineId,
-                StockLine::getMaterialId, StockLine::getStyleId, StockLine::getUnit);
+                StockLine::getMaterialId, StockLine::getStyleId, StockLine::getSalesLineId, StockLine::getSkuId, StockLine::getUnit);
         // 不展示行和合计时避免读取额外来源信息。
         List<StockLine> rows = showLines || totals ? lines.selectList(lineQuery) : List.of();
         // 分组键只来自数据库，防止把相邻单据的动态列混入当前单据。
         var grouped = rows.stream().collect(Collectors.groupingBy(StockLine::getDocumentId));
+        if (strict) requireSalesSources(rows);
         references.preload(k, docs, rows);
         // 只查有查看权限的审计姓名。
         var names = names(k, docs);
@@ -480,6 +489,8 @@ public class StockService {
     /** 根据单据类型选择批次或商品 -> 按已预载的来源范围判定行可见性。 */
     private boolean sourceVisible(StockKind k, StockLine row) {
         // 自制成品须同时拥有报工、排产、生产单及款号的来源权限。
+        if (row.salesLineId != null && references.label(k, "salesLineId", row.salesLineId) == null) return false;
+        if (row.skuId != null && references.label(k, "skuId", row.skuId) == null) return false;
         if (k == selfin && references.label(k, "progressId", row.progressId) == null) return false;
         // 退货及配货承接按原单范围逐行复查。工厂来源还需外协入库与加工单范围。
         if (row.sourceLineId != null && references.label(k, "sourceLineId", row.sourceLineId) == null) return false;
@@ -489,8 +500,15 @@ public class StockService {
                 : row.materialId != null && references.label(k, "materialId", row.materialId) != null;
     }
 
+    /** 严格外发、变更及解绑须按销售单实际操作范围复核整组来源。 */
+    private void requireSalesSources(List<StockLine> rows) {
+        var ids = rows.stream().map(StockLine::getSalesLineId).filter(Objects::nonNull).collect(Collectors.toSet());
+        if (!ids.isEmpty()) require(sales.operationLabels(ids).keySet().containsAll(ids));
+    }
+
     /** 预取历史行的全部来源 -> 任一失权则拒绝整单改写，禁止误删隐藏行。 */
     private void verifyStored(StockKind k, StockDocument doc, List<StockLine> rows) {
+        requireSalesSources(rows);
         references.preload(k, List.of(doc), rows);
         require(rows.stream().allMatch(row -> sourceVisible(k, row)));
     }
@@ -517,7 +535,8 @@ public class StockService {
         for (int i = 0; i < matching.size(); i += 100) {
             var group = matching.subList(i, Math.min(i + 100, matching.size()));
             var candidates = lines.selectList(Wrappers.lambdaQuery(StockLine.class)
-                    .select(StockLine::getDocumentId, StockLine::getLotId, StockLine::getProgressId, StockLine::getSourceLineId, StockLine::getStyleId, StockLine::getMaterialId)
+                    .select(StockLine::getDocumentId, StockLine::getLotId, StockLine::getProgressId, StockLine::getSourceLineId, StockLine::getStyleId, StockLine::getMaterialId,
+                            StockLine::getSalesLineId, StockLine::getSkuId)
                     .in(StockLine::getDocumentId, group.stream().map(StockDocument::getId).toList()));
             references.preload(k, group, candidates);
             // 混合授权单据不参与明细动态筛选，避免用筛选结果探测隐藏行的值。
@@ -749,8 +768,14 @@ public class StockService {
             var changes = new LinkedHashMap<>(item.getValues());
             if (k == count) snapshot(row, changes);
             patch(k, row, changes, add);
+            if (k.receipt() && (k == selfin || row.styleId != null) && row.skuId == null) {
+                check(previous != null && previous.skuId == null && Objects.equals(previous.styleId, row.styleId)
+                        && Objects.equals(previous.progressId, row.progressId) && Objects.equals(previous.color, row.color)
+                        && Objects.equals(previous.size, row.size), "新成品入库请先选择货品规格");
+            }
             // 不允许仅靠修改来源字段把旧行受限数量转给另一个来源。
             if (previous != null && k.finishedOnly() && (!Objects.equals(previous.sourceLineId, row.sourceLineId)
+                    || !Objects.equals(previous.salesLineId, row.salesLineId)
                     || !Objects.equals(previous.lotId, row.lotId))) {
                 require(authorized(k, "quantity") && fields.canEdit(k.resource, "quantity"));
                 if (k == sale && previous.price != null) require(authorized(k, "price") && fields.canEdit(k.resource, "price"));
@@ -889,7 +914,8 @@ public class StockService {
     private boolean requiresTransfer(StockKind k, List<StockLine> rows) {
         // 草稿带任一配货行均按转单校验。
         return k == selfin || k == factoryreject || k == salereturn
-                || k == sale && rows.stream().anyMatch(row -> row.sourceLineId != null);
+                || k == sale && rows.stream().anyMatch(row -> row.sourceLineId != null)
+                || rows.stream().anyMatch(row -> row.salesLineId != null);
     }
 
     /** 验证仓库和必填 -> 锁定来源 -> 再锁批次并写流水，失败整笔回滚。 */
@@ -904,6 +930,10 @@ public class StockService {
         if (k == salereturn && Set.of("save", "approve", "post").contains(action)) calculate(k, doc, rows);
         // 再由库存引擎锁定实际批次并核对预占和账面。
         engine.verify(k, doc, rows, action);
+        if (rows.stream().anyMatch(row -> row.salesLineId != null)) {
+            require(authorized(k, "salesLineId"));
+            sales.verify(k, doc, rows, action);
+        }
         // 计量基准由库存引擎按来源回填，只有在核对完这些基准后才能决定是否使用合计。
         if (Set.of("save", "approve", "post").contains(action) && !singleUnit(rows)) doc.totalQuantity = null;
     }
@@ -929,6 +959,7 @@ public class StockService {
         var retained = new HashSet<>(oldKeys);
         // 差集只包含当前单头下已核验过权限的删除行。
         var removed = stored.stream().map(StockLine::getId).filter(id -> !retained.contains(id)).toList();
+        if (!removed.isEmpty() && (k == sale || k == salereturn)) statements.guardRemoved(k, removed);
         if (!removed.isEmpty()) check(lines.deleteByIds(removed) == removed.size(), "删除明细时版本已变化");
         for (var row : rows) {
             row.documentId = doc.id;
@@ -985,7 +1016,7 @@ public class StockService {
         var stored = add ? List.<StockLine>of() : children(doc.id);
         if (!add) {
             // 解除配货或删除全部承接行也需要转单权。
-            if (k == sale && requiresTransfer(k, stored)) require(k, "transfer");
+            if ((k == sale || k == allocate) && requiresTransfer(k, stored)) require(k, "transfer");
             verifyStored(k, previous, stored);
         }
         // 按提交的行主键合并，无写权字段保持原值。
@@ -1052,6 +1083,9 @@ public class StockService {
         // 库存引擎按持久化明细过账，不能在审批请求中附带行值。
         var rows = children(doc.id);
         // 冲销与过账共用同一锁顺序，删除还须排除已有流水的单据。
+        if ((k == sale || k == salereturn) && Set.of("reverse", "unapprove", "delete", "void").contains(action)) {
+            statements.guardStock(doc, "delete".equals(action));
+        }
         verify(k, doc, rows, action);
         if ("delete".equals(action)) {
             RequestUtil.verifyCurrentSession();
