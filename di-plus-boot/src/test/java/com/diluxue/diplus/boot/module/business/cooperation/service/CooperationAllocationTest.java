@@ -12,6 +12,7 @@ import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocume
 import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationLineDao;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationDocument;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationLine;
+import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsLine;
 import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
@@ -19,6 +20,7 @@ import java.math.BigDecimal;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -444,6 +446,133 @@ class CooperationAllocationTest {
         Map<String, Object> option = new HashMap<>(Map.of("value", "11", "quantity", "5"));
         service.productionAvailability(88L, 6L, List.of(option));
         assertEquals("2", option.get("available"));
+    }
+
+    private MpsLine mpsLine() {
+        var line = new MpsLine();
+        line.id = 51L;
+        line.productionLineId = 11L;
+        line.quantity = new BigDecimal("6");
+        line.itemId = 13L;
+        return line;
+    }
+
+    /** 已审外协的生产单即使暂停接单，撤审及释放也要按历史来源权限而非新增条件判断。 */
+    @Test void releasingClaimsLocksHistoricalMpsWithoutCheckingActiveStatus() {
+        var notices = mock(com.diluxue.diplus.boot.module.business.notice.dao.NoticeDao.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "noticeDocuments", notices);
+        doc.sourceId = null;
+        doc.productionId = 88L;
+        doc.mpsId = 90L;
+        var output = row("1");
+        output.sourceLineId = null;
+        output.productionLineId = 11L;
+        output.mpsLineId = 51L;
+        for (var action : List.of("unapprove", "void", "delete")) {
+            doc.status = "unapprove".equals(action) ? "APPROVED" : "DRAFT";
+            service.verify(process, doc, List.of(output), action);
+        }
+        verify(references, times(3)).lockMpsHistory(doc);
+        verify(references, never()).execution(anyLong(), anyLong(), anyBoolean());
+    }
+
+    @Test void mpsRestrictsLinesAndExcludesCurrentClaim() {
+        var line = mpsLine();
+        var used = row("4");
+        used.id = 51L;
+        var output = row("2");
+        output.productionLineId = 11L;
+        output.sourceLineId = null;
+        when(references.execution(eq(90L), eq(88L), anyBoolean())).thenReturn(List.of(line));
+        when(quota.mpsUsed(88L, 90L, 6L, 1L)).thenReturn(List.of(used));
+        var choices = service.mpsOptions(88L, 90L, 6L, List.of(
+                new HashMap<>(Map.of("value", "11", "available", "5")),
+                new HashMap<>(Map.of("value", "12", "available", "5"))), 1L);
+        assertEquals(1, choices.size());
+        assertEquals("2", choices.getFirst().get("available"));
+        when(supply.lockOrder(88L)).thenReturn(88L);
+        when(quota.productionAvailable(88L, 6L, 1L, true)).thenReturn(List.of(row("5")));
+        doc.sourceId = null;
+        doc.productionId = 88L;
+        doc.processId = 6L;
+        doc.mpsId = 90L;
+        service.verify(process, doc, List.of(output), "update");
+        assertEquals(51L, output.mpsLineId);
+        assertThrows(BusinessException.class, () -> service.verify(process, doc, List.of(output, output), "update"));
+        output.mpsLineId = 52L;
+        assertThrows(BusinessException.class, () -> service.verify(process, doc, List.of(output), "approve"));
+        output.productionLineId = 12L;
+        assertThrows(BusinessException.class, () ->
+                CooperationAllocation.bindMps(List.of(output), List.of(line), List.of(), true));
+    }
+
+    /** 已退的一件被自制入库再次使用时，即使工序和生产行仍有空间，也不能冲销退货。 */
+    @Test void reversalRestoresMpsQuotaOnlyIfNoReplacementReceipt() {
+        var work = new CooperationDocument();
+        work.id = 3L;
+        work.productionId = 88L;
+        work.mpsId = 90L;
+        work.number = "QA-MPS";
+        work.status = "APPROVED";
+        var output = lines.selectById(12L);
+        output.id = 12L;
+        output.productionLineId = 11L;
+        output.mpsLineId = 51L;
+        var receipt = lines.selectById(11L);
+        var source = new SupplyRecord();
+        source.sourceId = 11L;
+        source.productionId = 11L;
+        source.orderId = 88L;
+        source.quantity = BigDecimal.TEN;
+        when(supply.receiptSources(2L, true)).thenReturn(List.of(source));
+        when(supply.lockOrder(88L)).thenReturn(88L);
+        when(references.execution(90L, 88L, true)).thenReturn(List.of(mpsLine()));
+        var total = row("6");
+        total.id = 51L;
+        when(quota.mpsReceived(Set.of(51L), null, null)).thenReturn(List.of(total));
+        for (int net : List.of(6, 5)) {
+            total.quantity = BigDecimal.valueOf(net);
+            // 锁前、锁后取入库单，再回查加工单。退货额度与制单配码都按加工行复核。
+            when(docs.selectOne(any())).thenReturn(parent, parent, work);
+            when(lines.selectList(any())).thenReturn(List.of(output)).thenReturn(List.of(receipt)).thenReturn(List.of(output));
+            if (net == 6) {
+                assertThrows(BusinessException.class, () -> service.verify(processreturn, doc, List.of(row("1")), "reverse"));
+            } else {
+                service.verify(processreturn, doc, List.of(row("1")), "reverse");
+            }
+        }
+        verify(quota, times(2)).mpsReceived(Set.of(51L), null, null);
+    }
+
+    @Test void mpsNetReceiptsShareLimitAndRespectSourceRevocation() {
+        var line = mpsLine();
+        parent.status = "APPROVED";
+        parent.mpsId = 90L;
+        parent.productionId = 88L;
+        parent.sourceId = null;
+        var original = row("10");
+        original.sourceLineId = null;
+        original.mpsLineId = 51L;
+        original.productionLineId = 11L;
+        when(lines.selectList(any())).thenReturn(List.of(original));
+        var src = new SupplyRecord();
+        src.sourceId = 11L;
+        src.productionId = 11L;
+        src.orderId = 88L;
+        src.quantity = BigDecimal.TEN;
+        when(supply.receiptSources(2L, false)).thenReturn(List.of(src));
+        when(supply.lockOrder(88L)).thenReturn(88L);
+        when(references.execution(eq(90L), eq(88L), anyBoolean())).thenReturn(List.of(line));
+        var prior = row("4");
+        prior.id = 51L;
+        when(quota.mpsReceived(Set.of(51L), null, 1L)).thenReturn(List.of(prior));
+        var options = service.options(processin, "sourceLineId", "", 2L, 1L);
+        assertEquals("2", options.getFirst().get("available"));
+        service.verify(processin, doc, List.of(row("2")), "post");
+        assertThrows(BusinessException.class, () -> service.verify(processin, doc, List.of(row("1"), row("2")), "create"));
+        when(references.label(process, "mpsId", 90L)).thenReturn(null);
+        assertTrue(service.options(processin, "sourceLineId", "", 2L).isEmpty());
+        assertThrows(BusinessException.class, () -> service.verify(processin, doc, List.of(row("1")), "post"));
     }
 
     /** 材料领用只能引用对应类别的用料，不能跨成品或跨面辅料。 */

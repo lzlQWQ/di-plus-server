@@ -21,6 +21,7 @@ public record CooperationExcelVO(List<Map<String, String>> rows, List<DynamicCol
             Map.entry("factoryId", "加工厂"),
             Map.entry("dueDate", "交期"),
             Map.entry("productionId", "生产单号"),
+            Map.entry("mpsId", "制单号"),
             Map.entry("processId", "外发工序"),
             Map.entry("employeeId", "跟单员姓名"),
             Map.entry("contractId", "合同条款"),

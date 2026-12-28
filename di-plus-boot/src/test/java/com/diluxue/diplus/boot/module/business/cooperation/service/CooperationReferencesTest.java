@@ -9,6 +9,7 @@ import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationDocument;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationLine;
+import com.diluxue.diplus.boot.module.business.mps.service.MpsService;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
@@ -21,6 +22,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 
@@ -129,6 +131,31 @@ class CooperationReferencesTest {
         when(fields.canView("systemUser", "realName")).thenReturn(false);
         assertNull(references.label(process, "contractId", 1L));
         assertThrows(BusinessException.class, () -> references.options(material, "employeeId", null, null));
+    }
+
+    /** 混合预载历史单与带制单的加工单 -> 撤销配码权限 -> 隐藏关联并拒绝用制单号筛选。 */
+    @Test
+    void revokedMpsLinesDoNotBlockOtherRecordsInTheSamePage() {
+        // 只模拟查询所需的制单列，其他档案不参与本次预载。
+        var linked = new CooperationDocument();
+        linked.mpsId = 19L;
+        // 旧单没有制单，和新单在同一页读取。
+        var page = List.of(new CooperationDocument(), linked);
+        // 制单自身按配码和款号权限判定，初始允许，随后撤销。
+        var mps = mock(MpsService.class);
+        ReflectionTestUtils.setField(references, "mps", mps);
+        when(mps.authorized("lines")).thenReturn(true);
+        assertTrue(references.visible(process, "mpsId"));
+        // 模拟撤权之后的新请求，历史查询不再接收无权主键。
+        when(mps.authorized("lines")).thenReturn(false);
+        RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()));
+        assertDoesNotThrow(() -> references.preload(process, page, List.of()));
+        assertNull(references.label(process, "mpsId", linked.mpsId));
+        verify(mps, never()).historySources(anySet());
+        // 生产单自身仍可见，不能借筛选或转单获知已隐藏的制单。
+        assertTrue(references.visible(process, "productionId"));
+        assertThrows(BusinessException.class, () -> references.mpsIds("QA"));
+        assertThrows(BusinessException.class, () -> references.options(process, "mpsId", null, 2L));
     }
 
     /** 仅获准查看单个仓 -> 不能选仓或保存 -> 缺名称权时连仓库标签也不返回。 */

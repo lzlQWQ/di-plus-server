@@ -42,6 +42,9 @@ public class CooperationLine extends BaseEntity implements DetailColumn {
     /** 生产订单行。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public Long productionLineId;
+    /** 单头制单内唯一匹配的生产行，由服务端推导。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public Long mpsLineId;
     /** 成品款号。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public Long styleId;

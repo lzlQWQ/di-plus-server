@@ -123,7 +123,7 @@ public class CooperationService {
             case "sourceId","sourceLineId" -> allocation.visible(k,key);
             case "stockId" -> stock.visible(k);
             case "styleId","skuId","materialId","warehouseId","binId","factoryId","supplierId","employeeId","processId",
-                    "productionId","productionLineId","contractId","color","size" -> references.visible(k,key);
+                    "productionId","productionLineId","mpsId","contractId","color","size" -> references.visible(k,key);
             case "totalQuantity", "available" -> authorized(k,"quantity");
             case "amount" -> authorized(k,"quantity") && authorized(k,"price");
             case "totalAmount" -> authorized(k,"amount") && (k.posting || authorized(k,"extraFee"));
@@ -179,10 +179,26 @@ public class CooperationService {
     /** 仅允许排除本人能修改的外协入库草稿，防止通过指定其他单号探测占用。 */
     public List<Map<String,Object>> options(CooperationKind k,String field,String keyword,Long parent,
                                             Long warehouseId,Long materialId,Long processId,Long editingId) {
+        return options(k,field,keyword,parent,warehouseId,materialId,processId,editingId,null);
+    }
+
+    /** 制单仅限定生产订单的工序行，不能作为其他类别的来源。 */
+    public List<Map<String,Object>> options(CooperationKind k,String field,String keyword,Long parent,
+                                            Long warehouseId,Long materialId,Long processId,Long editingId,Long mpsId) {
         require(k,"query");
+        if (mpsId!=null) require(k==process && "productionLineId".equals(field) && parent!=null && authorized(k,"mpsId"));
         require((k.headers.contains(field) || k.columns.contains(field)) && authorized(k,field));
-        if (Set.of("sourceLineId","productionId","productionLineId").contains(field)) require(k,"transfer");
-        if (editingId!=null) {
+        if (Set.of("sourceLineId","productionId","productionLineId","mpsId").contains(field)) require(k,"transfer");
+        if (editingId!=null && k==process) {
+            // 切换制单时只应从生产总量中释放原行，不应把原制单的份额叠加给另一张制单。
+            require("productionLineId".equals(field) && parent!=null && authorized(k,"quantity"));
+            require(k,"update");
+            require(authorized(k,"status") && fields.canEdit(k.resource,"lines"));
+            var old=read(k,editingId,false,false);
+            require(DRAFT.equals(old.status));
+            if (old.mpsId!=null) require(references.label(k,"mpsId",old.mpsId)!=null);
+            if (old.productionId!=null) require(references.label(k,"productionId",old.productionId)!=null);
+        } else if (editingId!=null) {
             // 当前草稿可能已切换加工来源，原始加工单和新选择的加工单都需有权访问。
             require(k==processin && "sourceLineId".equals(field) && parent!=null);
             require(k,"update");
@@ -205,8 +221,9 @@ public class CooperationService {
                 var options=references.options(k,field,keyword,"binId".equals(field) && warehouseId!=null ? warehouseId : parent);
                 if ("productionLineId".equals(field) && parent!=null && authorized(k,"available")) {
                     if (processId!=null) require(authorized(k,"processId"));
-                    allocation.productionAvailability(parent,processId,options);
+                    allocation.productionAvailability(parent,processId,options,editingId);
                 }
+                if (mpsId!=null) options=allocation.mpsOptions(parent,mpsId,processId,options,editingId);
                 yield options;
             }
         };
@@ -278,6 +295,7 @@ public class CooperationService {
         var result=new ArrayList<CooperationVO>();
         for (var doc:docs) {
             var out=visible(k,doc,headers,strict);
+            if (doc.mpsId!=null && !out.containsKey("mpsId") && strict && authorized(k,"mpsId")) require(false);
             out.put("version",doc.version);
             out.put("extensions",doc.extensions==null ? Map.of() : doc.extensions);
             if (authorized(k,"createByName") && doc.getCreateBy()!=null) out.put("createByName",names.get(doc.getCreateBy()));
@@ -299,7 +317,8 @@ public class CooperationService {
                 var data=new ArrayList<Map<String,Object>>();
                 for (var row:items) {
                     var item=visible(k,row,permitted,strict);
-                    if (row.productionLineId!=null && (!item.containsKey("productionLineId") || !out.containsKey("productionId"))
+                    if (row.productionLineId!=null && (!item.containsKey("productionLineId") || !out.containsKey("productionId")
+                            || doc.mpsId!=null && !out.containsKey("mpsId"))
                             || row.sourceLineId!=null && (!item.containsKey("sourceLineId") || !out.containsKey("sourceId"))) {
                         if (strict) require(false);
                         item.keySet().removeAll(List.of("styleId","styleName","skuId","skuName","materialId","materialName","po","color","size","spec","stockId","stockName"));
@@ -333,7 +352,7 @@ public class CooperationService {
     public CooperationVO.Listing styleUsage(Long styleId,int page,int size) {
         require(styleId != null && authorized(CooperationKind.process,"styleId")
                 && references.label(CooperationKind.process,"styleId",styleId)!=null);
-        return list(CooperationKind.process,new Query(page,size,null,null,null,null,null,null,null,null,null),false,styleId);
+        return list(CooperationKind.process,new Query(page,size,null,null,null,null,null,null,null,null,null,null),false,styleId);
     }
 
     /** 按款号精确匹配未删除的加工行，复用原列表的单头范围和字段裁剪。 */
@@ -343,6 +362,12 @@ public class CooperationService {
         if (styleId!=null) {
             q.exists("SELECT 1 FROM cooperation_line l WHERE l.document_id=cooperation_document.id"
                     + " AND l.deleted=0 AND l.style_id={0}",styleId);
+        }
+        if (input.mpsNo()!=null && !input.mpsNo().isBlank()) {
+            require(k==process && authorized(k,"mpsId"));
+            var ids=references.mpsIds(input.mpsNo());
+            if (ids.isEmpty()) q.isNull(CooperationDocument::getId);
+            else q.in(CooperationDocument::getMpsId,ids);
         }
         if (input.sourceId()!=null) {
             filter(k,"sourceId",input.sourceId());
@@ -713,6 +738,11 @@ public class CooperationService {
             BeanUtils.copyProperties(previous,doc);
         }
         patch(k,doc,input.getValues(),add);
+        if (previous!=null && !Objects.equals(doc.mpsId,previous.mpsId)) {
+            // 切换制单需整组重核生产行，禁止只改头导致原行和新制单脱节。
+            require(input.getLines()!=null && fields.canEdit(k.resource,"productionLineId"));
+            if (previous.mpsId!=null) require(references.label(k,"mpsId",previous.mpsId)!=null);
+        }
         var stored=add ? List.<CooperationLine>of() : children(doc.id);
         var rows=merge(k,input,stored,add);
         var oldKeys=rows.stream().map(CooperationLine::getId).toList();

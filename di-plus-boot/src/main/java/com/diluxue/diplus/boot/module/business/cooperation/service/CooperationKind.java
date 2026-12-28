@@ -25,7 +25,7 @@ public enum CooperationKind {
             "lineType sourceLineId styleId po color size quantity price lineRemark",
             "date sourceId warehouseId lineType sourceLineId quantity styleId"),
     /** 外协加工单。 */
-    process("外协加工单", "", "date factoryId dueDate productionId processId employeeId contractId extraFee remark",
+    process("外协加工单", "", "date factoryId dueDate productionId mpsId processId employeeId contractId extraFee remark",
             "lineType productionLineId styleId po color size materialId spec quantity price lineRemark",
             "date factoryId dueDate lineType quantity"),
     /** 外协领面料单。 */

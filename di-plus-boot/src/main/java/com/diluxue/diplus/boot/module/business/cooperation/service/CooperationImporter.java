@@ -77,7 +77,7 @@ public class CooperationImporter extends AbstractExcelImporter<CooperationImport
     /** 执行流程：检查查看及来源 -> 检查新增填写。 */
     private boolean writable(String key) {
         // 手开加工单无须生产转单权，但生产关联列必须单独授权。
-        if (("productionId".equals(key) || "productionLineId".equals(key))
+        if (Set.of("productionId", "productionLineId", "mpsId").contains(key)
                 && !CooperationService.granted(kind.permission + "transfer")) return false;
         // 单头和明细共用所属单据的新增资源。
         return service.authorized(kind, key) && access.canEdit(kind.resource + "Create", key);
@@ -276,7 +276,7 @@ public class CooperationImporter extends AbstractExcelImporter<CooperationImport
         Long parent = switch (key) {
             case "sourceLineId" -> Long.valueOf(header.get("sourceId"));
             case "skuId" -> Long.valueOf(line.get("styleId"));
-            case "productionLineId" -> Long.valueOf(header.get("productionId"));
+            case "productionLineId", "mpsId" -> Long.valueOf(header.get("productionId"));
             default -> null;
         };
         Long warehouse = key.equals("stockId") || key.equals("binId") ? Long.valueOf(header.get("warehouseId")) : null;

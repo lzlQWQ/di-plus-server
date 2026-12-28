@@ -60,6 +60,9 @@ public class CooperationDocument extends BaseEntity implements PageDesignService
     /** 生产订单。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public Long productionId;
+    /** 可选制单，历史生产单及手工外协保持为空。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public Long mpsId;
     /** 跟单员。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public Long employeeId;

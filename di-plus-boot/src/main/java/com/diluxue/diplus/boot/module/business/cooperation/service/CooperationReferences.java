@@ -1,6 +1,8 @@
 package com.diluxue.diplus.boot.module.business.cooperation.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsLine;
+import com.diluxue.diplus.boot.module.business.mps.service.MpsService;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
@@ -98,6 +100,29 @@ public class CooperationReferences {
     private final TradeOrderDao orders;
     private final OrderLineDao orderLines;
     private final BasicLocationDao locations;
+    /** 来源按生产单和制单原范围取交集，不能借人员关联查看转单。 */
+    @org.springframework.beans.factory.annotation.Autowired
+    private MpsService mps;
+
+    /** 历史制单文字筛选仅在有权访问的生产单、制单及款号范围内进行。 */
+    List<Long> mpsIds(String keyword) {
+        require(visible(CooperationKind.process, "mpsId"));
+        return mps.historyIdsByNo(keyword);
+    }
+
+    /** 制单行只供服务端核量，禁止直接将实体拼入选项。 */
+    List<MpsLine> execution(Long mpsId, Long productionId, boolean lock) {
+        require(productionId != null && visible(CooperationKind.process, "mpsId")
+                && visible(CooperationKind.process, "productionLineId"));
+        return mps.execution(mpsId, productionId, lock);
+    }
+
+    /** 历史冲销、撤审及成本来源变动与核算使用同一锁序，不要求原生产订单仍可新增业务。 */
+    void lockMpsHistory(CooperationDocument work) {
+        require(work.productionId != null && label(CooperationKind.process, "mpsId", work.mpsId) != null);
+        var head = mps.get(work.mpsId, true);
+        require(work.productionId.equals(head.productionId));
+    }
 
     /** 来源不可用时统一拒绝 -> 不透露无权主键、人员姓名、单号及状态。 */
     private static void require(boolean allowed) {
@@ -149,6 +174,10 @@ public class CooperationReferences {
                     && skus.allowed();
             case "styleId" -> granted("product:item:query") && see("productItem", "code", "name");
             case "materialId" -> Arrays.stream(MaterialArchive.values()).anyMatch(type -> materialAllowed(k, type));
+            // 批量回显要与制单历史查询的配码、生产明细及款号授权一致，失权时只隐藏关联。
+            case "mpsId" -> sourceAllowed(k, "productionId") && see(k.resource, "productionId")
+                    && granted("mps:order:query") && see("mpsOrder", "number", "status", "productionId")
+                    && mps.authorized("lines");
             case "productionId" -> granted("order:productionorder:query")
                     && see(OrderKind.PRODUCTION_ORDER.resource, "orderNo", "status", "adjustmentStatus");
             case "productionLineId" -> sourceAllowed(k, "productionId") && sourceAllowed(k, "styleId")
@@ -183,9 +212,14 @@ public class CooperationReferences {
             return skus.options(parent, keyword);
         }
         // 生产单和行的整单带入独立于普通档案查询。
-        if ("productionId".equals(field) || "productionLineId".equals(field)) require(granted(k.permission + "transfer"));
+        if (Set.of("productionId", "productionLineId", "mpsId").contains(field)) require(granted(k.permission + "transfer"));
         log.info("外协管理 - 读取关联选项, field: {}", field);
         // 生产行支持整单带入，不受普通搜索条数上限截断。
+        if ("mpsId".equals(field)) {
+            if (parent == null) return List.of();
+            require(visible(k, "productionLineId"));
+            return mps.executions(parent, keyword, null).stream().map(row -> option(row.id(), row.number())).toList();
+        }
         if ("productionLineId".equals(field)) return productionOptions(k, parent, keyword);
         // 款色款码实际值为名称，兼容历史手填。
         if ("color".equals(field) || "size".equals(field)) return variants(k, field, parent, keyword);
@@ -373,6 +407,15 @@ public class CooperationReferences {
                 }
                 fetch(warehouses, q, exact).forEach(v -> out.put(v.getId(), v.getCode() + SEP + v.getName()));
             }
+            case "mpsId" -> {
+                if (ids == null) return Map.of();
+                var sources = mps.historySources(ids);
+                var parents = sources.values().stream().map(MpsService.Source::productionId).collect(Collectors.toSet());
+                var labels = lookup(k, "productionId", parents, null, false);
+                sources.forEach((id, src) -> {
+                    if (labels.containsKey(src.productionId())) out.put(id, src.number());
+                });
+            }
             case "productionId" -> {
                 // 类型与部门范围必须在分页前限定。
                 var q = Wrappers.lambdaQuery(TradeOrderEntity.class).select(TradeOrderEntity::getId, TradeOrderEntity::getOrderNo)
@@ -533,6 +576,7 @@ public class CooperationReferences {
         preload(k, "contractId", keys(heads, CooperationDocument::getContractId));
         preload(k, "processId", keys(heads, CooperationDocument::getProcessId));
         preload(k, "productionId", keys(heads, CooperationDocument::getProductionId));
+        preload(k, "mpsId", keys(heads, CooperationDocument::getMpsId));
         preload(k, "warehouseId", keys(heads, CooperationDocument::getWarehouseId));
         // 仅当前页返回的子行涉及款号、物料与生产行。
         preload(k, "styleId", keys(lines, CooperationLine::getStyleId));

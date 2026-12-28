@@ -39,6 +39,10 @@ public class CooperationImportDTO {
     @Size(max = 1000, message = "生产单号过长")
     private String productionId;
 
+    /** 制单号，仅接受本生产订单的已审来源。 */
+    @Size(max = 100, message = "制单号过长")
+    private String mpsId;
+
     /** 外发工序，不接收系统主键。 */
     @Size(max = 1000, message = "外发工序过长")
     private String processId;

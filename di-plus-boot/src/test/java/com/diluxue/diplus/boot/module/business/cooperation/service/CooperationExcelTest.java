@@ -154,12 +154,12 @@ class CooperationExcelTest {
                 "lines", List.of(Map.of("price", "999"), Map.of("price", "111"))));
         when(service.exportPage(eq(buy), any())).thenReturn(new CooperationVO.Listing(2, List.of(record)),
                 new CooperationVO.Listing(2, List.of(new CooperationVO(Map.of("id", "2", "employeeId", "99887766")))));
-        var query = new Query(4, 20, "K1", "DRAFT", "{}", null, 100L, null, 7L, null, null);
+        var query = new Query(4, 20, "K1", "DRAFT", "{}", null, 100L, null, 7L, null, null, null);
         var result = new CooperationExcelService(service, design).export(buy, query);
         assertEquals(2, result.rows().size());
         assertEquals("甲", result.rows().getFirst().get("employeeId"));
         assertEquals("", result.rows().getLast().get("employeeId"));
         assertFalse(result.rows().getFirst().containsKey("price"));
-        verify(service).exportPage(buy, new Query(2, 500, "K1", "DRAFT", "{}", null, 100L, null, 7L, null, null));
+        verify(service).exportPage(buy, new Query(2, 500, "K1", "DRAFT", "{}", null, 100L, null, 7L, null, null, null));
     }
 }

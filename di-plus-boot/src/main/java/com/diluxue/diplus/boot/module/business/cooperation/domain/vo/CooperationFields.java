@@ -378,6 +378,9 @@ public final class CooperationFields {
         /** 生产订单的独立填写权限。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "生产订单", editable = true, order = 14)
         private Boolean productionId;
+        /** 制单号，独立于生产订单授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "生产制单", editable = true, order = 36)
+        private Boolean mpsId;
         /** 外发工序的独立填写权限。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "外发工序", editable = true, order = 15)
         private Boolean processId;

@@ -47,8 +47,9 @@ public class CooperationController {
     public ResponseDTO<List<Map<String,Object>>> queryOptions(@PathVariable CooperationKind kind, @PathVariable String field,
             @RequestParam(required=false) @Size(max=100) String keyword, @RequestParam(required=false) @Positive Long parent,
             @RequestParam(required=false) @Positive Long warehouseId, @RequestParam(required=false) @Positive Long materialId,
-            @RequestParam(required=false) @Positive Long processId, @RequestParam(required=false) @Positive Long editingId) {
-        return ResponseDTO.ok(service.options(kind,field,keyword,parent,warehouseId,materialId,processId,editingId));
+            @RequestParam(required=false) @Positive Long processId, @RequestParam(required=false) @Positive Long editingId,
+            @RequestParam(required=false) @Positive Long mpsId) {
+        return ResponseDTO.ok(service.options(kind,field,keyword,parent,warehouseId,materialId,processId,editingId,mpsId));
     }
 
     /** 记录查看与详情复用同一数据范围。 */
@@ -87,5 +88,5 @@ public class CooperationController {
     public record Query(@Min(1) @Max(1000000) int pageNum, @Min(1) @Max(500) int pageSize,
             @Size(max=100) String keyword, @Size(max=20) String status, String extensionFilter,
             @Positive Long sourceId, @Positive Long employeeId, @Positive Long factoryId, @Positive Long supplierId,
-            LocalDate startDate, LocalDate endDate) {}
+            LocalDate startDate, LocalDate endDate, @Size(max=100) String mpsNo) {}
 }
