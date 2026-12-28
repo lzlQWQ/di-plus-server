@@ -3100,6 +3100,9 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         changed |= assign(update, ProductSkuEntity::getSubItemCode, old, row);
         check(!changed || (!priced(old) && !skuDao.hasCustomerPrice(old.getId())),
                 "已定价的规格不可更换款色、尺码、品牌或子款号");
+        // 仅改配时复核下游引用，允许修订旧条码等非组合信息。
+        check(!changed || !skuDao.hasDocumentReferences(old.getId()),
+                "已有单据引用该规格，不可更换款色、尺码、品牌或子款号");
         changed |= assign(update, ProductSkuEntity::getSubItemName, old, row);
         changed |= assign(update, ProductSkuEntity::getBrandItemCode, old, row);
         changed |= assign(update, ProductSkuEntity::getOldBarcode, old, row);
@@ -3151,6 +3154,54 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
     private static boolean priced(ProductSkuEntity sku) {
         // 不能用金额大于零判断新增或修改。
         return sku.getTagPrice() != null || sku.getOutPrice() != null || sku.getCostPrice() != null;
+    }
+
+    /**
+     * 执行流程：按父档范围锁定规格 -> 复核来源款色码和规格版本 -> 仅更新用户确认的出货价。
+     * 报价金额由来源服务从已审单读取，不覆盖既有的生效期、客户价或其他价格。
+     *
+     * @param itemId 已审报价所属款号
+     * @param prices 当前款号明确勾选的规格和授权金额
+     */
+    @Override
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.PRODUCT_ITEM_VALUE,
+            action = DataChangeLogActionEnum.UPDATE, targetDataId = "#args[0]", operation = "已审报价回写规格出货价")
+    public void applyQuotedPrices(Long itemId, List<QuotedPrice> prices) {
+        StpAdminUtil.checkPermission("sample:quote:transferPrice");
+        StpAdminUtil.checkPermission("product:price:query");
+        requireView(PRICE, "outPrice", "priceApprovedFlag");
+        var item = skuOwner(itemId, PRICE);
+        var brands = skuBrands(item, PRICE);
+        var skus = index(super.baseMapper.lockSkus(List.of(itemId), scope()), ProductSkuEntity::getId);
+        var colors = index(super.baseMapper.readColors(itemId, false, scope()), ProductItemColorEntity::getId);
+        var sizes = index(super.baseMapper.readSizes(itemId, false, scope()), ProductItemSizeEntity::getId);
+        boolean changed = false;
+        for (var row : prices) {
+            var sku = skus.get(row.skuId());
+            check(sku != null && itemId.equals(sku.getItemId()), "目标规格不属于所选报价款号");
+            matched(row.version().equals(sku.getVersion()));
+            requirePriceIdentity(sku, brands);
+            check(!sku.getPriceApprovedFlag(), "请先撤审规格价格");
+            var color = colors.get(sku.getItemColorId());
+            var size = sizes.get(sku.getItemSizeId());
+            check(color != null && !color.getDisabledFlag() && (row.color() == null || row.color().equals(color.getName())),
+                    "目标款色已停用或不符合报价");
+            check(size != null && !size.getDisabledFlag() && (row.size() == null || row.size().equals(size.getName())),
+                    "目标尺码已停用或不符合报价");
+            check(item.getSplitBrandFlag() == (sku.getItemBrandId() != null) && StringUtils.isNotBlank(sku.getBarcode()),
+                    "目标规格品牌或条码不符合当前要求");
+            boolean existing = priced(sku);
+            StpAdminUtil.checkPermission(existing ? "product:price:update" : "product:price:add");
+            fields.requireEdit(existing ? PRICE : "productPriceCreate", "outPrice");
+            check(!sameAmount(sku.getOutPrice(), row.price()), "存在与原出货价相同的规格，请取消勾选后重试");
+            check(sku.getOutPrice() == null || row.replace(), "规格已有出货价，请确认后替换");
+            saveSku(sku, Wrappers.lambdaUpdate(ProductSkuEntity.class).set(ProductSkuEntity::getOutPrice, row.price()));
+            changed = true;
+        }
+        if (changed) {
+            touch(item);
+        }
     }
 
     /**

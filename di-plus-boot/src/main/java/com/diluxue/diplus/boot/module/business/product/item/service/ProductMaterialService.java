@@ -229,7 +229,8 @@ public class ProductMaterialService {
     public void verifyVariants(Long id) {
         var values = rows(id);
         var variants = techLines.rows(id, "consumption");
-        if (values.isEmpty() && variants.isEmpty()) return;
+        var sized = techLines.sizedRows(id);
+        if (values.isEmpty() && variants.isEmpty() && sized.isEmpty()) return;
         var scope = resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM);
         var colors = styles.readColors(id, false, scope).stream().map(v -> v.getCode()).toList();
         var sizes = styles.readSizes(id, false, scope).stream().map(v -> v.getCode()).toList();
@@ -237,6 +238,7 @@ public class ProductMaterialService {
             require(row.getStyleColor() == null || colors.contains(row.getStyleColor()), "用料引用了不存在的款色，请检查款色对应");
             require(row.getStyleSize() == null || sizes.contains(row.getStyleSize()), "用料引用了不存在的款码，请检查款码对应");
         }
+        require(sized.stream().allMatch(row -> sizes.contains(row.getStyleSize())), "尺寸、充绒或箱规正在引用款码，请先调整对应资料");
         // 独立保存的配色分码也引用本款用料行。禁止借删除、改码或重建行破坏引用。
         if (!variants.isEmpty()) {
             var active = new HashSet<>(values.stream().map(ProductItemMaterialEntity::getId).toList());

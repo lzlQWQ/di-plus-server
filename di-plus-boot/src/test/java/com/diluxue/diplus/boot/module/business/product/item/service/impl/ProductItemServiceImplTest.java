@@ -216,6 +216,12 @@ class ProductItemServiceImplTest {
         // 公共分页隐藏内建子款，部门与本人同时保留
         ResolvedDataScope scope = new ResolvedDataScope(ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS, 8L, List.of(6L));
         String namespace = ProductItemDao.class.getName() + ".";
+        // 销售单保存规格主键，删除款号前按规格所属款号追溯到未删除的单头和行。
+        String references = configuration.getMappedStatement(namespace + "usedByOrder")
+                .getBoundSql(Map.of("id", 1L)).getSql().replaceAll("\\s+", " ");
+        assertTrue(references.contains("FROM product_sku s WHERE s.item_id = ?"));
+        assertTrue(references.contains("sales_order_line l JOIN sales_order h ON h.id = l.order_id"
+                + " WHERE l.sku_id = s.id AND l.deleted = 0 AND h.deleted = 0"));
         String page = configuration.getMappedStatement(namespace + "queryPage")
                 .getBoundSql(Map.of("scope", scope, "q", new ProductItemQueryDTO(), "filters", List.of())).getSql();
         assertTrue(page.contains("owner_set_id IS NULL"));

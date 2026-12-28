@@ -15,6 +15,9 @@ import io.swagger.v3.oas.annotations.media.Schema;
  * @param amount 整单金额或出货价
  * @param color 款色
  * @param size 款码
+ * @param brandName 成品品牌
+ * @param subItemCode 成品子款号
+ * @param subItemName 成品子款名
  * @author Codex
  * @since 2026/12/28
  */
@@ -28,5 +31,8 @@ public record ProductUsageVO(
         @Schema(description = "单据合计数量或库存余额") String quantity,
         @Schema(description = "单据合计金额或出货价") String amount,
         @Schema(description = "款色") String color,
-        @Schema(description = "款码") String size) {
+        @Schema(description = "款码") String size,
+        @Schema(description = "成品品牌") String brandName,
+        @Schema(description = "成品子款号") String subItemCode,
+        @Schema(description = "成品子款名") String subItemName) {
 }

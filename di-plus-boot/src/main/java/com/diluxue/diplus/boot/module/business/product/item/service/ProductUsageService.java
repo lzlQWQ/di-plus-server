@@ -22,6 +22,7 @@ import com.diluxue.diplus.boot.module.business.product.item.domain.dto.query.Pro
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductUsagePageVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductUsageVO;
+import com.diluxue.diplus.boot.module.business.sales.service.SalesService;
 import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
 import com.diluxue.diplus.boot.module.business.stock.service.StockReportKind;
 import com.diluxue.diplus.boot.module.business.stock.service.StockReportService;
@@ -68,6 +69,7 @@ public class ProductUsageService {
     private final CooperationService cooperation;
     private final StockService stock;
     private final StockReportService reports;
+    private final SalesService sales;
 
     /**
      * 来源款号 -> 独立核对实际目标权限 -> 读取单个使用记录页。
@@ -84,6 +86,7 @@ public class ProductUsageService {
             case "supplyBom" -> supply(id, q, SupplyKind.Bom);
             case "cooperationProcess" -> documents(id, q, null);
             case "stockFinished" -> finished(id, q);
+            case "salesOrder" -> salesOrders(id, q);
             case "stockAllocate" -> documents(id, q, StockKind.allocate);
             case "stockSale" -> documents(id, q, StockKind.sale);
             case "stockSalereturn" -> documents(id, q, StockKind.salereturn);
@@ -244,6 +247,18 @@ public class ProductUsageService {
                 status(item.get("status")), item.get("totalQuantity"), item.get("totalAmount"), null, null);
     }
 
+    /** 单号和销售明细规格均可见才能查询，合计另验数量、价格和单头汇总字段。 */
+    private ProductUsagePageVO salesOrders(Long id, ProductUsageQueryDTO q) {
+        if (!granted("sales:order:query") || !sales.authorized("number") || !sales.authorized("skuId")) return empty(q);
+        var columns = new ArrayList<>(List.of("code"));
+        if (sales.authorized("date")) columns.add("date");
+        if (sales.authorized("status")) columns.add("status");
+        if (sales.authorized("totalQuantity")) columns.add("quantity");
+        if (sales.authorized("totalAmount")) columns.add("amount");
+        var page = sales.styleUsage(id, q.pageNum(), q.pageSize());
+        return page(q, columns, page.total(), page.list().stream().map(v -> document(columns, v.fields())).toList());
+    }
+
     /** 按原台账批次展示实存，未授权颜色、尺码不能从款号回推。 */
     private ProductUsagePageVO finished(Long id, ProductUsageQueryDTO q) {
         var kind = StockReportKind.finished;
@@ -253,9 +268,19 @@ public class ProductUsageService {
         if (see(kind.resource, "balance")) columns.add("quantity");
         if (see(kind.resource, "color") && see("productItem", "colors")) columns.add("color");
         if (see(kind.resource, "size") && see("productItem", "sizes")) columns.add("size");
+        var keys = reports.styleUsageColumns();
+        for (var key : List.of("brandName", "subItemCode", "subItemName")) {
+            if (keys.contains(key) && see(kind.resource, key)) columns.add(key);
+        }
         var page = reports.styleUsage(id, q.pageNum(), q.pageSize());
         return page(q, columns, page.total(), page.list().stream().map(v ->
-                row(columns, v.id, v.batch, v.warehouseName, null, null, v.balance, null, v.color, v.size)).toList());
+                new ProductUsageVO(v.id, v.batch, v.warehouseName, null, null,
+                        columns.contains("quantity") ? text(v.balance) : null, null,
+                        columns.contains("color") ? v.color : null,
+                        columns.contains("size") ? v.size : null,
+                        columns.contains("brandName") ? v.brandName : null,
+                        columns.contains("subItemCode") ? v.subItemCode : null,
+                        columns.contains("subItemName") ? v.subItemName : null)).toList());
     }
 
     /** 沿用 BOM 款号授权和每个检验来源的完整授权，不能由检验结果反推无权采购单。 */
@@ -326,7 +351,7 @@ public class ProductUsageService {
                 columns.contains("quantity") ? text(quantity) : null,
                 columns.contains("amount") ? text(amount) : null,
                 columns.contains("color") ? text(color) : null,
-                columns.contains("size") ? text(size) : null);
+                columns.contains("size") ? text(size) : null, null, null, null);
     }
 
     /** 保留十进制精度和前导零，空字段不造默认值。 */

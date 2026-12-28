@@ -513,5 +513,7 @@
                   WHERE COALESCE(l.style_id, l.material_id) = #{id} AND l.style_id = #{id}
                     AND l.deleted = 0 AND h.deleted = 0 FOR SHARE)
             OR <include refid="com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocumentDao.referencesStyle"/>
+            OR EXISTS(SELECT 1 FROM product_sku s WHERE s.item_id = #{id}
+                AND <include refid="com.diluxue.diplus.boot.module.business.sales.dao.SalesReferences.referencesSku"/> FOR SHARE)
     </select>
 </mapper>
