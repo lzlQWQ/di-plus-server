@@ -427,7 +427,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         query.setSortItemList(null);
         // 分页和总数共用一份范围条件。
         Page<?> page = PageUtil.convert2PageQuery(query);
-        ResolvedDataScope range = scope();
+        ResolvedDataScope range = resolver.read(DataScopeTypeEnum.PRODUCT_ITEM);
         List<ProductItemVO> items = super.baseMapper.queryPage(page, query, range, pageDesign.filters(ITEM,query.getExtensionFilter()));
         // 只为已授权的分页结果批量取一张封面，完整图片仍从详情加载。
         if (!items.isEmpty() && fields.canView(ITEM, "images")) {
@@ -478,7 +478,11 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
     public ProductItemVO queryDetail(Long id, Long ownerSetId) {
         log.info("款号档案 - 查询详情, itemId: {}", id);
         // 来自已校验的款号或本次合法创建输入。
-        ProductItemEntity item = target(visible(ownerSetId == null ? List.of(id) : List.of(id, ownerSetId)), id, ownerSetId);
+        var displayScope=resolver.read(DataScopeTypeEnum.PRODUCT_ITEM);
+        var selection=Wrappers.lambdaQuery(ProductItemEntity.class).eq(ProductItemEntity::getId,id);
+        var items=ownerSetId==null ? index(super.list(scopes.read(selection,DataScopeTypeEnum.PRODUCT_ITEM,
+                ProductItemEntity::getDepartmentId)),ProductItemEntity::getId) : visible(List.of(id,ownerSetId));
+        ProductItemEntity item = target(items,id,ownerSetId);
         // 仅按登记的输出模型组装，避免直接返回实体。
         ProductItemVO out = BeanUtil.copy(item, ProductItemVO.class);
         var tech = techDao.selectById(id);
@@ -497,24 +501,24 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             out.setMaterials(materials.read(item.getId()));
         }
         if (fields.canView(ITEM, "colors")) {
-            out.setColors(BeanUtil.copyList(super.baseMapper.readColors(id, false, scope()), ProductItemColorVO.class));
+            out.setColors(BeanUtil.copyList(super.baseMapper.readColors(id, false, displayScope), ProductItemColorVO.class));
         }
         if (fields.canView(ITEM, "sizes")) {
-            out.setSizes(BeanUtil.copyList(super.baseMapper.readSizes(id, false, scope()), ProductItemSizeVO.class));
+            out.setSizes(BeanUtil.copyList(super.baseMapper.readSizes(id, false, displayScope), ProductItemSizeVO.class));
         }
         if (fields.canView(ITEM, "images")) {
-            out.setImages(BeanUtil.copyList(super.baseMapper.readImages(id, false, scope()), ProductItemImageVO.class));
+            out.setImages(BeanUtil.copyList(super.baseMapper.readImages(id, false, displayScope), ProductItemImageVO.class));
         }
         if (canReadFactories()) {
-            out.setFactories(super.baseMapper.factoryViews(List.of(id), scope()));
+            out.setFactories(super.baseMapper.factoryViews(List.of(id), displayScope));
         }
         // 详情读取款号客户统一走客户查询门禁，无权时保持 null 不返回关联键
         if (canReadCustomers()) {
-            out.setCustomers(assembleCustomerViews(super.baseMapper.readCustomers(id, false, scope())));
+            out.setCustomers(assembleCustomerViews(super.baseMapper.readCustomers(id, false, displayScope)));
         }
         if (fields.canView(ITEM, "brands")) {
             // 关联主键属于本款，名称仍按品牌自身范围过滤。
-            List<ProductItemBrandVO> brands = BeanUtil.copyList(super.baseMapper.readBrands(id, false, scope()), ProductItemBrandVO.class);
+            List<ProductItemBrandVO> brands = BeanUtil.copyList(super.baseMapper.readBrands(id, false, displayScope), ProductItemBrandVO.class);
             if (!brands.isEmpty() && fields.canView("productBrand", "name")) {
                 // 按共同业务主键去重，保证锁顺序一致。
                 List<Long> ids = brands.stream().map(ProductItemBrandVO::getBrandId).toList();
@@ -538,7 +542,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         }
         if (fields.canView(ITEM, "parts") && item.getSetFlag()) {
             // 按组成行主键定位实际对应的规格。
-            List<ProductSetPartVO> links = BeanUtil.copyList(super.baseMapper.readParts(id, false, scope()), ProductSetPartVO.class);
+            List<ProductSetPartVO> links = BeanUtil.copyList(super.baseMapper.readParts(id, false, displayScope), ProductSetPartVO.class);
             // 仅取本次涉及且授权可见的子款。
             Map<Long, ProductItemEntity> children = visible(links.stream().map(ProductSetPartVO::getChildItemId).toList());
             // 只有归属合法且能读取的子款才可回显规格对照。
@@ -560,7 +564,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             out.setParts(links);
             if (fields.canView(ITEM, "mappings") && fields.canView(ITEM, "skus")) {
                 // 跨范围子款不能借拆件对照泄漏子规格。
-                out.setMappings(BeanUtil.copyList(super.baseMapper.listMappings(id, scope()).stream()
+                out.setMappings(BeanUtil.copyList(super.baseMapper.listMappings(id, displayScope).stream()
                         .filter(m -> visibleParts.contains(m.getPartId())).toList(), ProductSetSkuVO.class));
             }
         }
@@ -1132,6 +1136,11 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         // 反向移除保护：当前套装存在未删除款工艺路线引用该子款时禁止移除套装组成
         check(productItemRouteDao == null || !productItemRouteDao.existsBySubItemId(part.getSetItemId(), part.getChildItemId()),
                 "套装子款已被款工艺路线引用，无法移除");
+        // 退出套装会连带删除内建款，须先检查与独立删除相同的单据引用；普通组成仅解除关系。
+        if (child.getOwnerSetId() != null) {
+            requireAction("delete");
+            check(!super.baseMapper.usedByOrder(child.getId()), "已有单据引用内建款，无法移除");
+        }
         for (ProductSetSkuEntity link : super.baseMapper.listMappings(part.getSetItemId(), scope())) {
             if (link.getPartId().equals(part.getId())) {
                 // 移除组成会同时删除映射，必须复核映射功能和对应字段。
@@ -1141,7 +1150,6 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             }
         }
         if (child.getOwnerSetId() != null) {
-            requireAction("delete");
             check(super.baseMapper.lockSkus(List.of(child.getId()), scope()).stream().allMatch(ProductSkuEntity::getDisabledFlag),
                     "请先停用内建款的启用规格");
             // 反向移除保护：内建子款退出前额外核验其自身作为主款或子款无未删除款工艺路线
@@ -2793,7 +2801,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         var result = new java.util.ArrayList<ProductItemVO>();
         var page = new Page<ProductItemVO>(1, 200, false);
         while (true) {
-            var batch = super.baseMapper.queryPage(page, query, scope(), pageDesign.filters(ITEM,query.getExtensionFilter()));
+            var batch = super.baseMapper.queryPage(page, query, resolver.read(DataScopeTypeEnum.PRODUCT_ITEM), pageDesign.filters(ITEM,query.getExtensionFilter()));
             for (var row : batch) result.add(queryDetail(row.getId(), null));
             if (batch.size() < page.getSize()) return result;
             page.setCurrent(page.getCurrent() + 1);

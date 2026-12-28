@@ -75,7 +75,7 @@ public class TradeOrderServiceImpl implements TradeOrderService {
                 applyExtensionFilter(wrapper, current().resource, filter);
             }
         }
-        return scopes.query(wrapper, current().scope, TradeOrderEntity::getDepartmentId);
+        return scopes.read(wrapper, current().scope, TradeOrderEntity::getDepartmentId);
     }
 
     /**
@@ -87,6 +87,7 @@ public class TradeOrderServiceImpl implements TradeOrderService {
      */
     static void applyExtensionFilter(LambdaQueryWrapper<TradeOrderEntity> wrapper, String resource,
             com.diluxue.diplus.boot.module.system.design.PageDesignService.Filter filter) {
+        if(filter.applyStaff(wrapper)) return;
         // 子查询仅返回主键，多选命中多项时也不放大行数或分页总数。
         String prefix = "trade_order.id IN (SELECT pv.record_id FROM support_page_value pv "
                 + "WHERE pv.resource_code={0} AND pv.field_code={1} AND ";
@@ -114,10 +115,14 @@ public class TradeOrderServiceImpl implements TradeOrderService {
     }
 
     private TradeOrderEntity read(Long id, Integer version) {
+        return read(id,version,false);
+    }
+
+    private TradeOrderEntity read(Long id, Integer version, boolean display) {
         // 写入时在同一条 UPDATE 中复核原版本，竞争失败整批回滚。
         var w = Wrappers.lambdaQuery(TradeOrderEntity.class)
                 .eq(TradeOrderEntity::getKind, current().name()).eq(TradeOrderEntity::getId, id);
-        var row = orders.selectOne(scopes.query(w, current().scope, TradeOrderEntity::getDepartmentId));
+        var row = orders.selectOne(display ? scopes.read(w,current().scope,TradeOrderEntity::getDepartmentId) : scopes.query(w, current().scope, TradeOrderEntity::getDepartmentId));
         check(row != null, "单据不存在或不可访问");
         check(version == null || version.equals(row.getVersion()), "单据已变更，请刷新");
         return row;
@@ -148,7 +153,7 @@ public class TradeOrderServiceImpl implements TradeOrderService {
     @Override
     @Transactional(readOnly = true)
     public TradeOrderVO queryDetail(Long id) {
-        return views(List.of(read(id,null)),true, true).getFirst();
+        return views(List.of(read(id,null,true)),true, true).getFirst();
     }
 
     private List<TradeOrderVO> views(List<TradeOrderEntity> rows, boolean includeLines, boolean detail) {
@@ -789,7 +794,8 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         var row = read(input.getId(),input.getVersion());
         check("DRAFT".equals(row.getStatus()),"仅未审核单据可删除");
         RequestUtil.verifyCurrentSession();
-        if (current() == PRODUCTION_ORDER) demand.guard(row,details(row.getId()));
+        // 作废已释放额度，但未删除的外协单仍需要回溯来源。
+        if (current() == PRODUCTION_ORDER) demand.guard(row, details(row.getId()), true);
         // 删除无实体，不走 @Version 插件，必须在删除条件中显式核对版本。
         var deleting = Wrappers.lambdaQuery(TradeOrderEntity.class)
                 .eq(TradeOrderEntity::getId, row.getId())

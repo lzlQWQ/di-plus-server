@@ -88,7 +88,7 @@ public class ProductColorCategoryServiceImpl extends ServiceImpl<ProductColorCat
         // 当前业务不支持自定义排序。
         query.setSortItemList(null);
         // 由统一工具构造分页，并对列表与总数应用同一范围。
-        Page<ProductColorCategoryEntity> page = super.page(PageUtil.convert2PageQuery(query), scopes.query(pageFields.restrict(query.toWrapper(), "productColorCategory", query.getExtensionFilter()), DataScopeTypeEnum.PRODUCT_COLOR_CATEGORY, ProductColorCategoryEntity::getDepartmentId));
+        Page<ProductColorCategoryEntity> page = super.page(PageUtil.convert2PageQuery(query), scopes.read(pageFields.restrict(query.toWrapper(), "productColorCategory", query.getExtensionFilter()), DataScopeTypeEnum.PRODUCT_COLOR_CATEGORY, ProductColorCategoryEntity::getDepartmentId));
         // 转为受字段权限保护的视图。
         return PageUtil.convert2PageResult(page, views(page.getRecords(), false));
     }
@@ -109,7 +109,7 @@ public class ProductColorCategoryServiceImpl extends ServiceImpl<ProductColorCat
         // 不能通过筛选条件猜测范围外档案的归属。
         checkFilter(query.getParentId());
         // 完整列表用于树形导航或多行选取，不允许越过当前范围。
-        return views(super.list(scopes.query(pageFields.restrict(query.toWrapper(), "productColorCategory", query.getExtensionFilter()), DataScopeTypeEnum.PRODUCT_COLOR_CATEGORY, ProductColorCategoryEntity::getDepartmentId)), false);
+        return views(super.list(scopes.read(pageFields.restrict(query.toWrapper(), "productColorCategory", query.getExtensionFilter()), DataScopeTypeEnum.PRODUCT_COLOR_CATEGORY, ProductColorCategoryEntity::getDepartmentId)), false);
     }
 
     /**
@@ -126,7 +126,7 @@ public class ProductColorCategoryServiceImpl extends ServiceImpl<ProductColorCat
         // 详情和列表使用相同的范围来源。
         log.info("颜色分类 - 查询详情, id: {}", id);
         // 范围外与不存在保持相同结果。
-        ProductColorCategoryEntity row = scopes.query(super.lambdaQuery().eq(ProductColorCategoryEntity::getId, id), DataScopeTypeEnum.PRODUCT_COLOR_CATEGORY, ProductColorCategoryEntity::getDepartmentId).one();
+        ProductColorCategoryEntity row = scopes.read(super.lambdaQuery().eq(ProductColorCategoryEntity::getId, id), DataScopeTypeEnum.PRODUCT_COLOR_CATEGORY, ProductColorCategoryEntity::getDepartmentId).one();
         if (row == null) {
             throw failure(UserErrorCode.DATA_NOT_EXIST, "档案不存在或不可访问", id);
         }

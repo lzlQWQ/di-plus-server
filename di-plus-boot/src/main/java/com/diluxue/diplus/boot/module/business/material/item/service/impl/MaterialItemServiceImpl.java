@@ -139,16 +139,21 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
     @Override
     @Transactional(readOnly = true)
     public MaterialItemVO queryDetail(Long id) {
-        return querySource(id, MaterialArchive.current());
+        return loadSource(id, MaterialArchive.current(),true);
     }
 
     /** 款号选料使用按来源确定的范围，档案入口只使用自身范围。 */
     @Override
     public MaterialItemVO querySource(Long id, MaterialArchive archive) {
+        return loadSource(id,archive,false);
+    }
+    private MaterialItemVO loadSource(Long id, MaterialArchive archive,boolean display) {
         // 详情和列表使用相同的范围来源。
         log.info("面辅料档案 - 查询详情, id: {}", id);
         // 范围外与不存在保持相同结果。
-        MaterialItemEntity row = scopes.query(super.lambdaQuery().eq(MaterialItemEntity::getAccessoryFlag, archive.accessory()).eq(MaterialItemEntity::getId, id), archive.scope, MaterialItemEntity::getDepartmentId).one();
+        var query=super.lambdaQuery().eq(MaterialItemEntity::getAccessoryFlag, archive.accessory()).eq(MaterialItemEntity::getId,id);
+        MaterialItemEntity row = (display ? scopes.read(query,archive.scope,MaterialItemEntity::getDepartmentId)
+                : scopes.query(query,archive.scope,MaterialItemEntity::getDepartmentId)).one();
         if (row == null) {
             throw failure(UserErrorCode.DATA_NOT_EXIST, "档案不存在或不可访问", id);
         }
@@ -605,13 +610,13 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
             if (name != null && !MaterialItemDetails.canListLocations(fields, archive)) {
                 throw failure(UserErrorCode.NO_PERMISSION, "无权按货位查询", null);
             }
-            return super.baseMapper.selectExtended(page, scopes.query(wrapper, archive.scope, MaterialItemEntity::getDepartmentId),
+            return super.baseMapper.selectExtended(page, scopes.read(wrapper, archive.scope, MaterialItemEntity::getDepartmentId),
                     name, name == null ? null : resolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY),
                     archive.resource,pageDesign.filters(archive.resource,query.getExtensionFilter()));
         }
         if (name == null) {
             // 不带货位条件时不关联库位表。
-            return super.baseMapper.selectList(page, scopes.query(wrapper, archive.scope, MaterialItemEntity::getDepartmentId));
+            return super.baseMapper.selectList(page, scopes.read(wrapper, archive.scope, MaterialItemEntity::getDepartmentId));
         }
         if (!MaterialItemDetails.canListLocations(fields, archive)) {
             // 即使请求伪造筛选也不得通过计数推测其他仓库内容。
@@ -619,7 +624,7 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
         }
         // 主档和仓库分别按当前账号实际可查范围限制。
         var scope = resolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY);
-        return super.baseMapper.selectWithLocation(page, scopes.query(wrapper, archive.scope, MaterialItemEntity::getDepartmentId), name, scope);
+        return super.baseMapper.selectWithLocation(page, scopes.read(wrapper, archive.scope, MaterialItemEntity::getDepartmentId), name, scope);
     }
 
     /**

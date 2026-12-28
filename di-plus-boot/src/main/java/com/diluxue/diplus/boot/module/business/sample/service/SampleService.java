@@ -112,10 +112,13 @@ public class SampleService {
 
     /** 从已授权单据中读取指定记录。主键、业务类别、部门与创建人共同限定范围。 */
     private SampleDocument read(SampleKind k, Long id, boolean lock) {
+        return read(k,id,lock,false);
+    }
+    private SampleDocument read(SampleKind k,Long id,boolean lock,boolean display) {
         require(granted(k.permission+"query") && id!=null && id>0);
         if (lock) require(documents.lock(id)!=null);
         var where=Wrappers.lambdaQuery(SampleDocument.class).eq(SampleDocument::getKind,k.name()).eq(SampleDocument::getId,id);
-        var doc=documents.selectOne(scopes.query(where,k.scope,SampleDocument::getDepartmentId,SampleDocument::getCreateBy));
+        var doc=documents.selectOne(display ? scopes.read(where,k.scope,SampleDocument::getDepartmentId,SampleDocument::getCreateBy) : scopes.query(where,k.scope,SampleDocument::getDepartmentId,SampleDocument::getCreateBy));
         require(doc!=null);
         return doc;
     }
@@ -307,7 +310,7 @@ public class SampleService {
         if (input.extensionFilter()!=null && !input.extensionFilter().isBlank()) design.restrict(q,k.resource,input.extensionFilter());
         q.orderByDesc(SampleDocument::getCreateTime,SampleDocument::getId);
         var page=documents.selectPage(new Page<>(input.pageNum(),input.pageSize()),
-                scopes.query(q,k.scope,SampleDocument::getDepartmentId,SampleDocument::getCreateBy));
+                scopes.read(q,k.scope,SampleDocument::getDepartmentId,SampleDocument::getCreateBy));
         return new SampleVO.Listing(page.getTotal(),headers(k,page.getRecords(),false).stream().map(SampleVO::new).toList());
     }
 
@@ -325,7 +328,7 @@ public class SampleService {
 
     /** 先核对原单再取明细及子表动态值，无整组权限时不返回任何行标识。 */
     private Map<String,Object> project(SampleKind k, Long id, boolean strict) {
-        var doc=read(k,id,false);
+        var doc=read(k,id,false,!strict);
         var result=headers(k,List.of(doc),strict).getFirst();
         if (authorized(k,"lines")) {
             var rows=children(id);

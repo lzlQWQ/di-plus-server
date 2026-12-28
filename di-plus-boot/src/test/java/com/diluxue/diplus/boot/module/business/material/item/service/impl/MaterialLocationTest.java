@@ -52,7 +52,7 @@ class MaterialLocationTest {
         when(query.getLocationName()).thenReturn("  东区  ");
         var wrapper = new LambdaQueryWrapper<>(MaterialItemEntity.class);
         when(query.toWrapper(false)).thenReturn(wrapper);
-        when(scopes.query(same(wrapper), eq(archive.scope), any())).thenReturn(wrapper);
+        when(scopes.read(same(wrapper), eq(archive.scope), any())).thenReturn(wrapper);
         try (var active = mockStatic(MaterialArchive.class); var auth = mockStatic(StpAdminUtil.class)) {
             active.when(MaterialArchive::current).thenReturn(archive);
             auth.when(() -> StpAdminUtil.hasPermission(anyString())).thenReturn(true);
