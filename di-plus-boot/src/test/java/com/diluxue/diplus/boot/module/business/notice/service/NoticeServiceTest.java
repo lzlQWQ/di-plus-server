@@ -1,6 +1,24 @@
 package com.diluxue.diplus.boot.module.business.notice.service;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.diluxue.diplus.base.common.domain.PageParam;
+import com.diluxue.diplus.base.common.domain.RequestUser;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.notice.controller.admin.NoticeController.Query;
+import com.diluxue.diplus.boot.module.business.notice.dao.NoticeDao;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.web.bind.ServletRequestDataBinder;
+import java.util.stream.LongStream;
 import com.diluxue.diplus.boot.module.business.notice.domain.entity.NoticeDocument;
 import com.diluxue.diplus.boot.module.business.notice.domain.entity.NoticeLine;
 import java.math.BigDecimal;
@@ -9,6 +27,7 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
 /**
  * 主单审批、资格、联合来源键及精度边界。
@@ -17,6 +36,94 @@ import static org.junit.jupiter.api.Assertions.*;
  * @since 2026/12/28
  */
 class NoticeServiceTest {
+    /** 按实际 GET 参数绑定，过滤中文状态和来源，同时使用数量数值排序。 */
+    @Test
+    void bindsHeadersAndRejectsUnknownDuplicateOrHiddenColumns() {
+        if (TableInfoHelper.getTableInfo(NoticeDocument.class) == null) {
+            TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "notice"), NoticeDocument.class);
+        }
+        var fields = mock(FieldAccess.class);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        var service = new NoticeService(null, null, null, null, null, null, fields, null, null, null, null, null, null);
+        var request = new MockHttpServletRequest();
+        request.addParameter("pageNum", "1");
+        request.addParameter("pageSize", "20");
+        request.addParameter("headerFilters[0].field", "status");
+        request.addParameter("headerFilters[0].value", "已配库");
+        request.addParameter("headerFilters[1].field", "sourceType");
+        request.addParameter("headerFilters[1].value", "生产%订单");
+        request.addParameter("headerSort.field", "totalQuantity");
+        request.addParameter("headerSort.asc", "false");
+        var input = new Query();
+        var binder = new ServletRequestDataBinder(input);
+        binder.bind(request);
+        assertFalse(binder.getBindingResult().hasErrors());
+        var query = Wrappers.lambdaQuery(NoticeDocument.class);
+        assertNull(service.applyHeaders(NoticeKind.fabric, input, query));
+        var sql = query.getSqlSegment();
+        assertTrue(sql.contains("已配库") && sql.contains("物料加工") && sql.contains("total_quantity DESC"));
+        assertFalse(sql.contains("生产%订单"));
+        assertTrue(query.getParamNameValuePairs().containsValue("%生产\\%订单%"));
+        when(fields.canView("noticeFabric", "quantity")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> service.applyHeaders(NoticeKind.fabric, input, query));
+        input.getHeaderSort().setField("sourceId");
+        assertThrows(BusinessException.class, () -> service.applyHeaders(NoticeKind.accessory, input, query));
+        input.getHeaderSort().setField("remark");
+        input.getHeaderFilters().getLast().setField("status");
+        assertThrows(BusinessException.class, () -> service.applyHeaders(NoticeKind.accessory, input, query));
+    }
+
+    /** 最后一批可见制单排在前页。无标签的内部编号不能参与筛选。 */
+    @Test
+    void filtersVisibleSourceLabelsAcrossBatchesBeforePaging() {
+        var user = mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(user);
+        try {
+            var fields = mock(FieldAccess.class);
+            when(fields.canView(anyString(), anyString())).thenReturn(true);
+            when(fields.canView("noticeAccessory","warehouseId")).thenReturn(false);
+            var scopes = mock(DataScopeOperations.class, call -> call.getArgument(0));
+            var resolver = mock(DataScopeResolver.class);
+            when(resolver.resolve(any())).thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 1L, List.of()));
+            var docs = mock(NoticeDao.class);
+            var sources = mock(NoticeSource.class);
+            var service = new NoticeService(docs, null, sources, null, scopes, resolver, fields,
+                    mock(PageDesignService.class), null, null, null, null, null);
+            var rows = LongStream.rangeClosed(1, 501).mapToObj(i -> {
+                var doc = new NoticeDocument();
+                doc.id = i;
+                doc.kind = "accessory";
+                doc.sourceType = "plan";
+                doc.sourceId = 123L;
+                doc.mpsId = i;
+                return doc;
+            }).toList();
+            when(docs.selectPage(any(), any())).thenReturn(new Page<NoticeDocument>().setRecords(rows.subList(0,500)))
+                    .thenReturn(new Page<NoticeDocument>().setRecords(rows.subList(500,501)));
+            when(docs.selectList(any())).thenReturn(List.of(rows.getLast()));
+            when(sources.headers(eq(NoticeKind.accessory), anyList())).thenReturn(Map.of(
+                    1L, new NoticeSource.Source("MO-123", "ZD-2", Map.of()),
+                    501L, new NoticeSource.Source("MO-123", "ZD-1", Map.of())));
+            var input = new Query(1, 1, null, null, null, null, null, null, null, null);
+            var filter = new PageParam.HeaderFilter();
+            filter.setField("sourceIdLabel");
+            filter.setValue("123");
+            var sort = new PageParam.HeaderSort();
+            sort.setField("mpsIdLabel");
+            sort.setAsc(true);
+            input.setHeaderFilters(List.of(filter));
+            input.setHeaderSort(sort);
+            var result = service.page(NoticeKind.accessory, input);
+            assertEquals(2, result.total());
+            assertEquals("501", result.list().getFirst().fields().get("id"));
+            verify(sources).requireHeaderAccess(NoticeKind.accessory, true);
+            verify(docs, times(2)).selectPage(any(), any());
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
     /** 不可穿透审核，也不可将已转单的配库再转一次。 */
     @Test
     void requireApprovalAndSingleTransfer() {

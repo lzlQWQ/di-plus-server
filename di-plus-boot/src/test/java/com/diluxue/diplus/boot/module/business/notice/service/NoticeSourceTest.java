@@ -249,6 +249,16 @@ class NoticeSourceTest {
         verifyNoInteractions(plans, mps, materials);
     }
 
+    /** 部分来源不可见时允许用其他授权单号查询，制单必须另有生产订单权限。 */
+    @Test void sourceHeaderRequiresAnAuthorizedOrigin() {
+        when(fields.canView("materialPlan", "orderNo")).thenReturn(false);
+        service.requireHeaderAccess(fabric, false);
+        assertThrows(BusinessException.class, () -> service.requireHeaderAccess(fabric, true));
+        when(fields.canView("cooperationProcess", "number")).thenReturn(false);
+        when(fields.canView("cooperationMaterial", "number")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> service.requireHeaderAccess(fabric, false));
+    }
+
     /** 批量单据有同一生产来源 -> 严格排除撤权、串单和其他档案记录。 */
     @Test void headerBatchKeepsOnlyVisiblePairs() {
         doc.kind = "fabric";

@@ -416,8 +416,7 @@ public class NoticeImporter extends AbstractExcelImporter<NoticeImportDTO, Notic
         long expected = -1;
         for (int page = 1; page == 1 || records.size() < expected; page++) {
             // 保留全部筛选条件，忽略用户当前页码。
-            var current = service.exportPage(kind, new NoticeController.Query(page, 500, query.keyword(), query.status(),
-                    query.sourceType(), query.warehouseId(), query.extensionFilter(), query.startDate(), query.endDate(), query.sourceId()));
+            var current = service.exportPage(kind, query.exportPage(page));
             if (page == 1) expected = current.total();
             if (expected != current.total() || expected > records.size() && current.list().isEmpty()) {
                 throw new BusinessException(UserErrorCode.PARAM_ERROR, "筛选结果已变化，请刷新后重新导出");

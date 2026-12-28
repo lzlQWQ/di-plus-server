@@ -112,6 +112,23 @@ public class NoticeSource {
         require(Arrays.stream(keys).allMatch(key -> fields.canView(resource, key)));
     }
 
+    /** 来源表头须有可查看的上游入口，制单只接受生产订单授权。记录范围仍由 headers 逐单核对。 */
+    void requireHeaderAccess(NoticeKind kind, boolean productionOnly) {
+        if (productionOnly) {
+            access(kind, PLAN);
+            return;
+        }
+        for (var type : NoticeKind.Source.values()) {
+            try {
+                access(kind, type.name());
+                return;
+            } catch (BusinessException denied) {
+                // 同一来源编号列可能只允许其中一种入口。
+            }
+        }
+        require(false);
+    }
+
     /** 校验通知的来源入口 -> 生产单复核计划与原单权限，外协单按固定两类根单分流。 */
     private void access(NoticeKind kind, String type) {
         // 来源类型也参与筛选，必须同时可见。

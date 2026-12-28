@@ -60,7 +60,7 @@ class NoticeStock {
     private final OrderLineDao orders;
 
     /** 不允许借另一个物料入口选择批次。 */
-    private static MaterialArchive archive(NoticeKind k) {
+    static MaterialArchive archive(NoticeKind k) {
         return MaterialArchive.of(k == NoticeKind.accessory);
     }
 
@@ -92,7 +92,7 @@ class NoticeStock {
     }
 
     /** 仓库、库存维度和物料档案须同时授权，避免经筛选反推批次特征。 */
-    private void access(NoticeKind k) {
+    void access(NoticeKind k) {
         require(supply.canReadLots() && fields.canView(SupplyKind.Inbound.resource,"quantity")
                 && fields.canView(SupplyKind.Inbound.resource,"available")
                 && fields.canView(SupplyKind.Inbound.resource,"spec") && fields.canView(SupplyKind.Inbound.resource,"unit")
@@ -126,6 +126,16 @@ class NoticeStock {
     private static List<Allocation> distribute(List<NoticeLine> lines, Map<Long,Demand> needs,
                                       Map<Long,SupplyRecord> pool, Map<Long,BigDecimal> remaining,
                                       BiPredicate<Demand,SupplyRecord> match) {
+        // 普通通知仍按可用量优先，智能调拨另按本仓、余料、先入库、小余量排序。
+        return distribute(lines, needs, pool, remaining, match,
+                Comparator.<SupplyRecord,BigDecimal>comparing(lot -> remaining.get(lot.id))
+                        .reversed().thenComparing(lot -> lot.id));
+    }
+
+    /** 按调用场景指定的批次顺序逐行分摊，同一批可分多行但共享一份实时可用量。 */
+    static List<Allocation> distribute(List<NoticeLine> lines, Map<Long,Demand> needs,
+                                      Map<Long,SupplyRecord> pool, Map<Long,BigDecimal> remaining,
+                                      BiPredicate<Demand,SupplyRecord> match, Comparator<SupplyRecord> priority) {
         var results = new ArrayList<Allocation>();
         // 先满足颜色和规格受限的需求，避免不限规格行抢占唯一可用批次。
         var sorted = lines.stream().sorted(Comparator.comparingLong(row ->
@@ -133,8 +143,7 @@ class NoticeStock {
         for (var row : sorted) {
             var demand = needs.get(row.id);
             var lots = pool.values().stream().filter(lot -> match.test(demand,lot))
-                    .sorted(Comparator.<SupplyRecord,BigDecimal>comparing(lot -> remaining.get(lot.id))
-                            .reversed().thenComparing(lot -> lot.id)).toList();
+                    .sorted(priority).toList();
             BigDecimal left = row.quantity;
             for (var lot : lots) {
                 var take = left.min(usable(remaining.get(lot.id)));

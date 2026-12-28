@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.notice.service;
 
+import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.ExcelUtil;
@@ -247,10 +248,20 @@ class NoticeExcelTest {
                 "allocations", List.of(Map.of("lineId", "2", "lotIdLabel", "红一", "allocatedQuantity", "0.00000011"),
                         Map.of("lineId", "2", "lotIdLabel", "红二", "allocatedQuantity", "999.99999989"))));
         // 同时核实分页重置和动态筛选保留。
-        when(service.exportPage(eq(KIND), argThat(q -> q.pageNum() == 1 && q.sourceId() == 11L && "[]".equals(q.extensionFilter()))))
+        var query = QUERY.exportPage(8);
+        var filter = new PageParam.HeaderFilter();
+        filter.setField("sourceIdLabel");
+        filter.setValue("MO");
+        var sort = new PageParam.HeaderSort();
+        sort.setField("totalQuantity");
+        sort.setAsc(false);
+        query.setHeaderFilters(List.of(filter));
+        query.setHeaderSort(sort);
+        when(service.exportPage(eq(KIND), argThat(q -> q.getPageNum() == 1 && q.getSourceId() == 11L
+                && "[]".equals(q.getExtensionFilter()) && List.of(filter).equals(q.getHeaderFilters()) && sort.equals(q.getHeaderSort()))))
                 .thenReturn(new NoticeVO.Listing(1, List.of(order)));
         // 真实下载输出，与正式控制器共用组件。
-        var data = importer.export(QUERY);
+        var data = importer.export(query);
         var response = new MockHttpServletResponse();
         ExcelUtil.exportExcelWithDynamicColumns(response, "面料领料通知.xlsx", null, data.rows(), data.columns());
         try (var workbook = new XSSFWorkbook(new ByteArrayInputStream(response.getContentAsByteArray()))) {

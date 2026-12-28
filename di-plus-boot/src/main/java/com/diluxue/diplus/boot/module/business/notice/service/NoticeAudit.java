@@ -51,6 +51,8 @@ public class NoticeAudit {
         add("新建", DataChangeLogActionEnum.INSERT),
         /** 修改领料通知。 */
         update("修改", DataChangeLogActionEnum.UPDATE),
+        /** 按生产需求生成跨仓调拨，通知本身保留草稿。 */
+        autoAllot("智能调拨", DataChangeLogActionEnum.UPDATE),
         /** 审核领料通知。 */
         approve("审核", DataChangeLogActionEnum.UPDATE),
         /** 反审核领料通知。 */

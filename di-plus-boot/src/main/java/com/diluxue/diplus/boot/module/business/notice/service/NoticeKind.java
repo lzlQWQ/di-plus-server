@@ -47,7 +47,7 @@ public enum NoticeKind {
     /** 限定状态动作 -> 供操作鉴权和开放接口共同使用。 */
     public List<String> transitions() {
         // 实存过账与冲销仍由下游领料单负责。
-        return List.of("approve", "unapprove", "allocate", "release", "transfer", "void", "delete");
+        return List.of("autoAllot", "approve", "unapprove", "allocate", "release", "transfer", "void", "delete");
     }
 
     /**

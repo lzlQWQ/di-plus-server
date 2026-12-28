@@ -1,7 +1,11 @@
 package com.diluxue.diplus.boot.module.business.notice.controller.admin;
 
 import cn.dev33.satoken.annotation.SaCheckLogin;
+import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
+import com.diluxue.diplus.base.module.support.audit.security.AuditField;
+import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
+import com.diluxue.diplus.boot.module.system.design.ExtensionQuery;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
 import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
@@ -20,6 +24,9 @@ import jakarta.validation.constraints.Size;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
+import lombok.Getter;
+import lombok.Setter;
+import lombok.NoArgsConstructor;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -110,11 +117,64 @@ public class NoticeController {
      * @author DiPlus
      * @since 2026/12/28
      */
-    public record Query(@Min(1) @Max(1000000) int pageNum, @Min(1) @Max(500) int pageSize,
-                        @Size(max = 100) String keyword, @Size(max = 20) String status,
-                        @Size(max = 20) String sourceType, @Positive @SerializeAsString Long warehouseId,
-                        String extensionFilter, LocalDate startDate, LocalDate endDate,
-                        @Positive @SerializeAsString Long sourceId) {}
+    @Getter
+    @Setter
+    @NoArgsConstructor
+    @PageParam.Headers({"number","status","date","dueDate","sourceType","sourceIdLabel:sourceId","mpsIdLabel:mpsId",
+            "warehouseIdLabel:warehouseId","totalQuantity","remark","createTime","updateTime","createByName","updateByName"})
+    public static class Query extends ExtensionQuery {
+        /** 通知单号。 */
+        @Size(max = 100)
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        private String keyword;
+        /** 通知状态。 */
+        @Size(max = 20)
+        private String status;
+        /** 来源单种类。 */
+        @Size(max = 20)
+        private String sourceType;
+        /** 发料仓。 */
+        @Positive @SerializeAsString
+        private Long warehouseId;
+        /** 起始开单日。 */
+        private LocalDate startDate;
+        /** 截止开单日。 */
+        private LocalDate endDate;
+        /** 来源记录。 */
+        @Positive @SerializeAsString
+        private Long sourceId;
+
+        /** 沿用原分页上限，继承分页对象的非空校验。 */
+        @Override @Min(1) @Max(1000000)
+        public Long getPageNum() { return super.getPageNum(); }
+
+        /** 不接受零或负页容量。 */
+        @Override @Min(1)
+        public Long getPageSize() { return super.getPageSize(); }
+
+        /** 按已执行的业务条件初始化查询。 */
+        public Query(int pageNum, int pageSize, String keyword, String status, String sourceType, Long warehouseId,
+                     String extensionFilter, LocalDate startDate, LocalDate endDate, Long sourceId) {
+            setPageNum((long) pageNum);
+            setPageSize((long) pageSize);
+            setExtensionFilter(extensionFilter);
+            this.keyword = keyword;
+            this.status = status;
+            this.sourceType = sourceType;
+            this.warehouseId = warehouseId;
+            this.startDate = startDate;
+            this.endDate = endDate;
+            this.sourceId = sourceId;
+        }
+
+        /** 导出按稳定顺序重新分页，同时保留已授权表头条件。 */
+        public Query exportPage(int page) {
+            var copy = new Query(page, 500, keyword, status, sourceType, warehouseId, getExtensionFilter(), startDate, endDate, sourceId);
+            copy.setHeaderFilters(getHeaderFilters());
+            copy.setHeaderSort(getHeaderSort());
+            return copy;
+        }
+    }
 
     /**
      * 选择条件。按 {@link NoticeKind.Source} 区分需求复合键和加工来源行键。
