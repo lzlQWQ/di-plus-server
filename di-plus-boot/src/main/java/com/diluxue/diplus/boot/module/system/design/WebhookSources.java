@@ -91,6 +91,10 @@ import com.diluxue.diplus.boot.module.business.supply.service.SupplyService;
 import com.diluxue.diplus.boot.module.business.product.size.domain.dto.query.ProductSizeQueryDTO;
 import com.diluxue.diplus.boot.module.business.partner.supplieraddress.domain.dto.query.PartnerSupplierAddressQueryDTO;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.boot.module.business.cooperation.domain.vo.CooperationFields;
+import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockFields;
+import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationService;
+import com.diluxue.diplus.boot.module.business.stock.service.StockService;
 import com.diluxue.diplus.boot.module.business.sample.service.SampleKind;
 import com.diluxue.diplus.boot.module.business.sample.service.SampleService;
 import com.diluxue.diplus.boot.module.business.sample.domain.vo.SampleFields;
@@ -117,6 +121,14 @@ public class WebhookSources {
 
     /** 收敛到可审查的输出模型；只读投影不得借来源模块名扩大范围。 */
     static Class<?> model(PageModule module) {
+        if (module.stock() != null || module.cooperation() != null) {
+            // 共表单据的字段模型按授权资源精确对应，不能复用相邻单据的字段清单。
+            Class<?> fields = module.stock() != null ? StockFields.class : CooperationFields.class;
+            for (Class<?> type : fields.getDeclaredClasses()) {
+                var registration = type.getAnnotation(com.diluxue.diplus.base.common.permission.FieldResource.class);
+                if (registration != null && module.name().equals(registration.value())) return type;
+            }
+        }
         if ("sample_document".equals(module.table)) {
             for (Class<?> type : SampleFields.class.getDeclaredClasses()) {
                 if (type.getSimpleName().equalsIgnoreCase(module.kind)) return type;
@@ -263,6 +275,14 @@ public class WebhookSources {
 
     /** 固定服务分派。分类沿用原业务树按身份隔离，供应链沿用原仓库和单据范围。 */
     private Object read(PageModule module, Long id, Set<String> paths) {
+        if (module.stock() != null) {
+            // 逐单复核部门、调出和调入仓库、批次来源；明细仅取已保存的授权行。
+            return beans.getBean(StockService.class).webhook(module.stock(), id, paths);
+        }
+        if (module.cooperation() != null) {
+            // 使用业务授权快照，复核来源、仓库及关联记录，禁止直接发送前端传值。
+            return beans.getBean(CooperationService.class).webhook(module.cooperation(), id);
+        }
         if ("sample_document".equals(module.table)) {
             // 样衣对工资、行金额、来源范围另有约束，必须使用严格投影。
             SampleKind kind = SampleKind.valueOf(module.kind);

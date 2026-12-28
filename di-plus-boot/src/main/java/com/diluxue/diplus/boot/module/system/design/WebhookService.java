@@ -178,6 +178,8 @@ public class WebhookService {
     void verifyBindings(String resource,Appearance old,Appearance next){
         permit("bind");permit("query");
         resource(resource);
+        var cooperation=PageModule.valueOf(resource).cooperation();
+        var stock=PageModule.valueOf(resource).stock();
         require(view("name") && view("category"));
         for(var entry:next.flows().entrySet()){
             var flow=entry.getValue();
@@ -185,6 +187,8 @@ public class WebhookService {
             check(!entry.getKey().isBlank() && entry.getKey().length()<=100 && "WEBHOOK".equals(flow.kind())
                     && flow.hook()!=null && flow.hook().matches("[1-9][0-9]{0,18}") && flow.trigger()!=null &&
                     !"delete".equals(flow.trigger()) && (Set.of("click","saved","save","enable","disable","copy","create","manual","approve").contains(flow.trigger())
+                    || cooperation!=null && cooperation.transitions().contains(flow.trigger())
+                    || stock!=null && stock.transitions().contains(flow.trigger())
                     || resource.startsWith("sample") && flow.trigger().equals("void")
                     || resource.equals("sampleLoan") && flow.trigger().equals("return")
                     || resource.equals("productItem") && Set.of("skuEnable","skuDisable","approvePrice","revokePrice").contains(flow.trigger())
@@ -196,6 +200,9 @@ public class WebhookService {
                 case "void" -> "作废";
                 case "return" -> "归还";
                 case "approve" -> "审核";
+                case "unapprove" -> "反审核";
+                case "post" -> "过账";
+                case "reverse" -> "冲销";
                 case "disable" -> "停用";
                 case "updateCategory" -> "批量移动分类";
                 case "updateReferences" -> "同步款号";
@@ -342,6 +349,7 @@ public class WebhookService {
             var paths=WebhookPayload.mappedPaths(secret.mapping());
             for(var id:unique) rows.add(loaded(resource,id,paths));
             byte[] body=payload.render(secret.mapping(),rows,schema,run.selection(),requestId,action);
+            design.requireMappedPeople(resource,schema,paths,unique,run.selection());
             RequestUtil.verifyCurrentSession();
             Long account=RequestUtil.getOpenAccount();
             var snapshot=new Snapshot(account,account==null?null:redis.getOrInitLoginGeneration(account),

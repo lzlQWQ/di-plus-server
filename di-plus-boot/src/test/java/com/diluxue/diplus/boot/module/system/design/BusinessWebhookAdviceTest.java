@@ -1,6 +1,8 @@
 package com.diluxue.diplus.boot.module.system.design;
 
 import com.diluxue.diplus.boot.config.MvcConfig;
+import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKind;
+import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
 import com.diluxue.diplus.boot.module.business.sample.service.SampleKind;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -20,6 +22,76 @@ class BusinessWebhookAdviceTest {
             assertTrue(fields.definition(code+"Create", "lines").editable());
         }
         assertFalse(fields.definition("sampleWage","amount").editable());
+    }
+
+    @Test void cooperationSharesModuleMetadataButNotTransferOrPostingRights() throws Exception {
+        var fields=MvcConfig.fieldAccess();
+        var cmd=new Command(false,List.of());
+        for (var kind:CooperationKind.values()) {
+            var module=PageModule.valueOf(kind.resource);
+            assertSame(kind,module.cooperation());
+            assertEquals(kind.permission,module.prefix);
+            assertEquals(kind.scope,module.scope());
+            assertEquals("cooperation_document",module.table);
+            assertEquals("design:"+kind.resource+":webhook",module.webhookPermission());
+            assertTrue(fields.definition(kind.resource+"Create","lines").editable());
+            assertFalse(fields.definition(kind.resource,"amount").editable());
+            assertEquals("单据明细",DetailColumn.sections(kind.resource).get("lines"));
+            assertEquals(kind.headers.contains("employeeId"),PageDesignService.staffFields(kind.resource).containsKey("employeeId"));
+            for (String key:kind.headers) {
+                assertEquals(kind.required.contains(key),PageDesignService.protectedFields(kind.resource).contains(key));
+                assertEquals(!kind.required.contains(key),PageDesignService.configurable(kind.resource).contains(key));
+            }
+            for (String action:List.of("approve","unapprove","void","post","reverse","delete","return")) {
+                assertEquals(!"delete".equals(action) && kind.transitions().contains(action) ? action : null,
+                        BusinessWebhookAdvice.action("executeTransition",cmd,new Object[]{kind,action,cmd}));
+            }
+        }
+    }
+
+    @Test void stockUsesIndependentFieldAndTransitionCatalogs() throws Exception {
+        var fields=MvcConfig.fieldAccess();
+        var cmd=new Command(false,List.of());
+        for (var kind:StockKind.values()) {
+            var module=PageModule.valueOf(kind.resource);
+            assertSame(kind,module.stock());
+            assertEquals(kind.permission,module.prefix);
+            assertEquals(kind.scope,module.scope());
+            assertEquals("stock_document",module.table);
+            assertEquals("design:"+kind.resource+":webhook",module.webhookPermission());
+            assertTrue(fields.definition(kind.resource+"Create","lines").editable());
+            for (String key:List.of("number","status","totalQuantity","createByName","createTime","updateByName","updateTime")) {
+                assertFalse(fields.definition(kind.resource,key).editable(),kind.resource+"."+key);
+            }
+            for (String key:kind.derived) {
+                assertFalse(fields.definition(kind.resource,key).editable(),kind.resource+"."+key);
+            }
+            for (String key:kind.columns) {
+                assertTrue(fields.definition(kind.resource,key).editable(),kind.resource+"."+key);
+                assertTrue(fields.definition(kind.resource+"Create",key).editable(),kind.resource+"Create."+key);
+            }
+            assertEquals("单据明细",DetailColumn.sections(kind.resource).get("lines"));
+            assertTrue(PageDesignService.protectedFields(kind.resource).containsAll(List.of("number","lines")));
+            for (String key:kind.headers) {
+                assertEquals(kind.required.contains(key),PageDesignService.protectedFields(kind.resource).contains(key));
+                assertEquals(!kind.required.contains(key),PageDesignService.configurable(kind.resource).contains(key));
+            }
+            for (String action:List.of("approve","unapprove","void","post","reverse","delete","return")) {
+                assertEquals(!"delete".equals(action) && kind.transitions().contains(action) ? action : null,
+                        BusinessWebhookAdvice.action("executeTransition",cmd,new Object[]{kind,action,cmd}));
+            }
+        }
+    }
+
+    @Test void stockReportsNeverGrantWriteAccess() {
+        var fields=MvcConfig.fieldAccess();
+        for (String resource:List.of("stockFinished","stockSummary","stockReport","stockWarning")) {
+            for (String key:List.of("warehouseName","itemName","delta","runningBalance")) {
+                assertFalse(fields.definition(resource,key).editable(),resource+"."+key);
+            }
+        }
+        assertFalse(fields.definition("stockWarning","warningStatus").editable());
+        assertFalse(fields.definition("stockReport","closing").editable());
     }
 
     @Test void preservesBatchOrderAndIgnoresUnsupportedTransitions() throws Exception {

@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.system.design;
 
+import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKind;
+import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 
@@ -81,10 +83,54 @@ public enum PageModule {
     sampleProgress("样板生产进度", "sample:progress:", "sampleProgress", "sample_document", "progress", "number", "", DataScopeTypeEnum.SAMPLE_PROGRESS),
     sampleCapacity("样衣产能登记", "sample:capacity:", "sampleCapacity", "sample_document", "capacity", "number", "", DataScopeTypeEnum.SAMPLE_CAPACITY),
     sampleWage("样衣工工资", "sample:wage:", "sampleWage", "sample_document", "wage", "number", "", DataScopeTypeEnum.SAMPLE_WAGE),
+    cooperationBuy(CooperationKind.buy),
+    cooperationBuyin(CooperationKind.buyin),
+    cooperationBuyreturn(CooperationKind.buyreturn),
+    cooperationProcess(CooperationKind.process),
+    cooperationFabricpick(CooperationKind.fabricpick),
+    cooperationAccessorypick(CooperationKind.accessorypick),
+    cooperationProcessin(CooperationKind.processin),
+    cooperationProcessreturn(CooperationKind.processreturn),
+    cooperationSettle(CooperationKind.settle),
+    cooperationMaterial(CooperationKind.material),
+    cooperationFabricissue(CooperationKind.fabricissue),
+    cooperationAccessoryissue(CooperationKind.accessoryissue),
+    cooperationFabricin(CooperationKind.fabricin),
+    cooperationAccessoryin(CooperationKind.accessoryin),
+    stockTransfer(StockKind.transfer),
+    stockCount(StockKind.count),
+    stockAdjust(StockKind.adjust),
+    stockOtherin(StockKind.otherin),
+    stockOtherout(StockKind.otherout),
+    stockSale(StockKind.sale),
+    stockRoll(StockKind.roll),
+    stockSafety(StockKind.safety),
     materialControl("物料超数控制", "material:control:", "materialControl", "material_overage_control", "", "minQty", "maxQty", null);
 
     public final String title, prefix, source, table, kind, codeField, nameField;
     private final DataScopeTypeEnum scope;
+
+    /** 外协单据共用表，资源、权限和记录范围取自同一单据目录。 */
+    PageModule(CooperationKind document) {
+        this(document.title, document.permission, document.resource, "cooperation_document", document.name(),
+                "number", "", document.scope);
+    }
+
+    /** 本页面对应的外协单据类型，非外协资源返回空。 */
+    public CooperationKind cooperation() {
+        return "cooperation_document".equals(table) ? CooperationKind.valueOf(kind) : null;
+    }
+
+    /** 库存单据共用表，资源、权限和记录范围取自同一单据目录。 */
+    PageModule(StockKind document) {
+        this(document.title, document.permission, document.resource, "stock_document", document.name(),
+                "number", "", document.scope);
+    }
+
+    /** 本页面对应的库存单据类型，非库存资源返回空。 */
+    public StockKind stock() {
+        return "stock_document".equals(table) ? StockKind.valueOf(kind) : null;
+    }
 
     PageModule(String title, String prefix, String source, String table, String kind,
                String codeField, String nameField, DataScopeTypeEnum scope) {

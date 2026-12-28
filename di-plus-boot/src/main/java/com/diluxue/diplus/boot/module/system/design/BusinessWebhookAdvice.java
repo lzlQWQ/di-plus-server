@@ -1,6 +1,8 @@
 package com.diluxue.diplus.boot.module.system.design;
 
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
+import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKind;
+import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
 import java.util.*;
 import lombok.RequiredArgsConstructor;
@@ -23,7 +25,7 @@ public class BusinessWebhookAdvice {
     static Map<String,PageModule> handlers() {
         var result=new HashMap<String,PageModule>();
         for(var module:PageModule.values()) {
-            if(module.original() || module.projection() || module.supply()!=null) continue;
+            if(module.original() || module.projection() || module.supply()!=null || module.cooperation()!=null || module.stock()!=null) continue;
             String name=switch(module) {
                 case materialControl -> "MaterialOverageControl";
                 case customer -> "CustomerArchive";
@@ -49,6 +51,10 @@ public class BusinessWebhookAdvice {
                 module=(PageModule)args[0];
             } else if(controller.equals("SupplyController") && args[0] instanceof SupplyKind kind) {
                 module=PageModule.valueOf("supply"+kind.name());
+            } else if(controller.equals("CooperationController") && args[0] instanceof CooperationKind kind) {
+                module=PageModule.valueOf(kind.resource);
+            } else if(controller.equals("StockController") && args[0] instanceof StockKind kind) {
+                module=PageModule.valueOf(kind.resource);
             } else if(controller.equals("SampleController") && args[0] instanceof Enum<?> kind) {
                 module=PageModule.valueOf("sample"+Character.toUpperCase(kind.name().charAt(0))+kind.name().substring(1));
             }
@@ -80,7 +86,13 @@ public class BusinessWebhookAdvice {
             case "batchDisable" -> "disable";
             case "updateApprove","batchAudit","updateAudit" -> "approve";
             case "updateApproval" -> Boolean.TRUE.equals(get(input,"approved","approvedFlag"))?"approve":null;
-            case "executeTransition" -> args.length==3 && Set.of("enable","disable","approve","void","return").contains(args[1]) ? (String)args[1] : null;
+            case "executeTransition" -> {
+                if (args.length!=3 || !(args[1] instanceof String transition)) yield null;
+                // 仅分派本单据实际可执行的动作，删除后不可重读或投递。
+                if (args[0] instanceof CooperationKind kind) yield !"delete".equals(transition) && kind.transitions().contains(transition) ? transition : null;
+                if (args[0] instanceof StockKind kind) yield !"delete".equals(transition) && kind.transitions().contains(transition) ? transition : null;
+                yield Set.of("enable","disable","approve","void","return").contains(transition) ? transition : null;
+            }
             case "updateStatus" -> {
                 if (get(input,"disabledFlag") instanceof Boolean flag) yield flag?"disable":"enable";
                 if (get(input,"enabled") instanceof Boolean flag) yield flag?"enable":"disable";

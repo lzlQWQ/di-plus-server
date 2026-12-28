@@ -106,7 +106,11 @@ class PageRequiredTest {
                 case productionOrder, fabricPurchase, accessoryPurchase, fabricRequisition, accessoryRequisition -> new TradeOrderEntity();
                 case sampleQuote,sampleOrder,sampleSchedule,sampleReview,sampleLoan,sampleProgress,sampleCapacity,sampleWage ->
                         new com.diluxue.diplus.boot.module.business.sample.domain.entity.SampleDocument();
-                default -> fail("不支持主表配置的模块 " + module);
+                case stockTransfer,stockCount,stockAdjust,stockOtherin,stockOtherout,stockSale,stockRoll,stockSafety ->
+                        new com.diluxue.diplus.boot.module.business.stock.domain.entity.StockDocument();
+                default -> module.cooperation()!=null
+                        ? new com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationDocument()
+                        : fail("不支持主表配置的模块 " + module);
             };
             var bean = new BeanWrapperImpl(row);
             for (var key : keys) assertTrue(bean.isReadableProperty(key), module + "." + key);

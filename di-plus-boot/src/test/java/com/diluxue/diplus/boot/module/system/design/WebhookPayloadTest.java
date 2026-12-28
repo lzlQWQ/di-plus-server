@@ -7,6 +7,10 @@ import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.boot.module.business.design.controller.admin.PageRecordController;
 import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
 import com.diluxue.diplus.boot.module.business.order.service.OrderKind;
+import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKind;
+import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
+import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationService;
+import com.diluxue.diplus.boot.module.business.stock.service.StockService;
 import com.diluxue.diplus.boot.module.business.sample.service.SampleKind;
 import com.diluxue.diplus.boot.module.business.sample.service.SampleService;
 import org.springframework.beans.factory.ObjectProvider;
@@ -26,7 +30,7 @@ import static com.diluxue.diplus.boot.module.system.design.WebhookService.*;
 
 class WebhookPayloadTest {
     private final ObjectMapper json=new ObjectMapper();
-    private final WebhookPayload mapper=new WebhookPayload(json,null,null,null,null);
+    private final WebhookPayload mapper=new WebhookPayload(json,null,null,null,null,null,null);
     private final PageDesignService.Schema schema=new PageDesignService.Schema(1,List.of(),List.of(),null);
     private final Map<String,Source> fields=Map.of("id",new Source("id","主键","String"),
             "disabledFlag",new Source("disabledFlag","状态","Boolean"),"records",new Source("records","主记录","ARRAY"),
@@ -59,7 +63,7 @@ class WebhookPayloadTest {
     @Test void inheritedSpecAndUnitFields() {
         var access=mock(com.diluxue.diplus.base.common.permission.FieldAccess.class);
         when(access.canView(anyString(),anyString())).thenReturn(true);
-        var sources=new WebhookPayload(json,access,null,null,null).catalog("materialAccessory",schema);
+        var sources=new WebhookPayload(json,access,null,null,null,null,null).catalog("materialAccessory",schema);
         assertTrue(sources.containsKey("specs.name"));
         assertTrue(sources.keySet().stream().anyMatch(k->k.startsWith("units.")));
         assertFalse(sources.keySet().stream().anyMatch(k->k.contains("submitted")));
@@ -87,7 +91,38 @@ class WebhookPayloadTest {
             @SuppressWarnings("unchecked")
             ObjectProvider<SampleService> provider=mock(ObjectProvider.class);
             when(provider.getObject()).thenReturn(service);
-            var payload=new WebhookPayload(json,access,null,null,provider);
+            var cooperation=mock(CooperationService.class);
+            when(cooperation.authorized(any(),anyString())).thenReturn(true);
+            when(cooperation.authorized(CooperationKind.buyin,"price")).thenReturn(false);
+            when(cooperation.authorized(CooperationKind.process,"factoryId")).thenReturn(false);
+            @SuppressWarnings("unchecked")
+            ObjectProvider<CooperationService> outsourcing=mock(ObjectProvider.class);
+            when(outsourcing.getObject()).thenReturn(cooperation);
+            var stock=mock(StockService.class);
+            when(stock.authorized(any(),anyString())).thenReturn(true);
+            when(stock.authorized(StockKind.sale,"customerId")).thenReturn(false);
+            when(stock.authorized(StockKind.sale,"price")).thenReturn(false);
+            when(stock.authorized(StockKind.transfer,"lines")).thenReturn(false);
+            @SuppressWarnings("unchecked")
+            ObjectProvider<StockService> inventory=mock(ObjectProvider.class);
+            when(inventory.getObject()).thenReturn(stock);
+            var payload=new WebhookPayload(json,access,null,null,provider,outsourcing,inventory);
+            var count=payload.catalog("stockCount",schema);
+            assertTrue(count.keySet().containsAll(List.of("warehouseName","lines.lotName","lines.bookQuantity","lines.difference")));
+            assertTrue(Collections.disjoint(count.keySet(),List.of("lines.balance","lines.available","lines.eventMark","difference")));
+            var sale=payload.catalog("stockSale",schema);
+            assertTrue(Collections.disjoint(sale.keySet(),List.of("customerId","customerName","lines.price","price")));
+            var transfer=payload.catalog("stockTransfer",schema);
+            assertTrue(transfer.containsKey("targetWarehouseName"));
+            assertFalse(transfer.keySet().stream().anyMatch(key -> key.startsWith("lines")));
+            // 恢复明细授权，后续逐项验证全部模块的多选和投递。
+            when(stock.authorized(StockKind.transfer,"lines")).thenReturn(true);
+            var inbound=payload.catalog("cooperationBuyin",schema);
+            assertTrue(inbound.containsKey("lines.styleName") && inbound.containsKey("lines.amount"));
+            assertFalse(inbound.containsKey("lines.price") || inbound.containsKey("amount") || inbound.containsKey("lines.available"));
+            var process=payload.catalog("cooperationProcess",schema);
+            assertFalse(process.containsKey("factoryId") || process.containsKey("factoryName"));
+            assertTrue(process.containsKey("lines.materialName") && process.containsKey("employeeName"));
             assertFalse(payload.catalog("sampleWage",schema).containsKey("lines.price"));
             assertFalse(payload.catalog("sampleWage",schema).containsKey("lines.lineAmount"));
             assertTrue(payload.catalog("sampleQuote",schema).containsKey("lines.price"));
@@ -140,7 +175,7 @@ class WebhookPayloadTest {
         when(access.canView(anyString(),anyString())).thenReturn(true);
         when(access.canView("productionOrderLine","quantity")).thenReturn(false);
         when(access.canView("partnerSupplier","otherContactPhone")).thenReturn(false);
-        var payload=new WebhookPayload(json,access,null,null,null);
+        var payload=new WebhookPayload(json,access,null,null,null,null,null);
         assertFalse(payload.catalog("productionOrder",schema).containsKey("lines.quantity"));
         assertTrue(payload.catalog("accessoryPurchase",schema).containsKey("lines.quantity"));
         assertFalse(payload.catalog("productSizePartCategory",schema).containsKey("sizeGroupName"));

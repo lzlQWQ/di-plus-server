@@ -4,11 +4,16 @@ import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.module.support.audit.security.*;
+import com.diluxue.diplus.boot.module.business.stock.service.StockService;
 import com.diluxue.diplus.boot.module.business.supply.service.*;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.*;
@@ -25,6 +30,8 @@ public class PageRecords {
     private final FieldAccess fields;
     private final DataScopeResolver scopes;
     private final SupplyService supply;
+    private final ObjectProvider<StockService> stock;
+    private final PlatformTransactionManager transactions;
 
     @Data
     public static class Entry implements Row {
@@ -42,11 +49,13 @@ public class PageRecords {
     public record Query(String module,String source,String table,String kind,boolean route,boolean style,
                         boolean showCode,boolean showName,boolean writable,ResolvedDataScope scope,
                         List<ResolvedDataScope> warehouses,List<Long> ids,String keyword,List<Filter> filters,
-                        int offset,int limit,Long id,boolean lock) {}
+                        int offset,int limit,Long id,boolean lock,boolean canTransfer,ResolvedDataScope warehouseEdit) {}
 
     public Schema schema(PageModule m) {
         require(granted(m.queryPermission()) && allowed(m.source,"query"));
 
+        // 通用工作区和动态列工作簿也要求仓库档案、编码和名称权限。
+        if (m.stock()!=null) stock.getObject().requirePageQuery(m.stock());
         if (m==materialPlan) require(fields.canView("materialPlan","orderNo")
                 && fields.canView(m.source,"orderNo") && fields.canView(m.source,"status"));
         if (m==supplyInventory) supply.inventory(SupplyKind.Inbound,null,null,null,1,1);
@@ -54,10 +63,16 @@ public class PageRecords {
         var result = design.schema(m.source);
         if (!m.projection()) return result;
         return new Schema(result.revision(),result.fields().stream().filter(v -> !v.field().detail()).toList(),
-                result.buttons(),result.appearance());
+                result.buttons(),result.appearance().withPreset(null));
     }
 
     private boolean writable(PageModule m) {
+        if (m.stock()!=null) return granted(m.updatePermission()) && fields.canView(m.source,"status");
+        if (m.cooperation()!=null) {
+            // 根单 process 可能手工开单，仅关联生产单的行需要转单权，由 SQL 逐单判定。
+            return granted(m.updatePermission()) && fields.canView(m.source,"status")
+                    && (!m.cooperation().posting || granted(m.prefix+"transfer"));
+        }
         return !m.projection() && granted(m.updatePermission()) && (m.supply()==null && !"sample_document".equals(m.table) || fields.canView(m.source,"status"))
                 && (m.supply()==null || !m.supply().requiresTransfer() || granted(m.prefix+"transfer"));
     }
@@ -79,9 +94,13 @@ public class PageRecords {
         if (style || route) require(allowed("productItem","query") && fields.canView("productItem","code")
                 && fields.canView("productItem","name"));
         var warehouses=new ArrayList<ResolvedDataScope>();
-        if (m==basicWarehouse || m==basicLocation || m.supply()!=null && m!=supplySubject) {
+        // 工作区和维护模板需要区分仓库可查与可操作。写入时另在锁定查询的 WHERE 中强制应用操作范围。
+        ResolvedDataScope warehouseEdit=null;
+        if (m.stock()!=null || m==basicWarehouse || m==basicLocation || m.supply()!=null && m!=supplySubject
+                || m.cooperation()!=null && m.cooperation().headers.contains("warehouseId")) {
             warehouses.add(scopes.resolve(WAREHOUSE_QUERY));
             if (id!=null) warehouses.add(scopes.resolve(WAREHOUSE_OPERATE));
+            else if (m.stock()!=null || m.cooperation()!=null) warehouseEdit=scopes.resolve(WAREHOUSE_OPERATE);
         }
         var scope=style ? PRODUCT_ITEM : m.scope();
         if (m==supplyInventory) {
@@ -90,6 +109,14 @@ public class PageRecords {
             subset=permitted;
         }
         var criteria = design.filters(m.source,filter);
+        if (m.stock()!=null && !criteria.isEmpty()) {
+            // 明细动态筛选只接受来源可见的命中行，业务入口已同时复核同一行上的组合条件。
+            var matches=stock.getObject().filterDocuments(m.stock(),filter);
+            if (matches!=null) {
+                var selected=subset==null ? null : new HashSet<>(subset);
+                subset=selected==null ? matches : matches.stream().filter(selected::contains).toList();
+            }
+        }
         if (m.projection() && !criteria.isEmpty()) {
             var available = schema(m).fields().stream().map(v -> v.field().code()).toList();
             require(criteria.stream().allMatch(f -> available.contains(f.code())));
@@ -97,8 +124,9 @@ public class PageRecords {
         return new Query(m.name(),m.source,m.table,m.kind,route,style,
                 route || !m.codeField.isEmpty() && fields.canView(m.source,m.codeField),
                 route || !m.nameField.isEmpty() && fields.canView(m.source,m.nameField),
-                writable(m),scope==null ? null : scopes.resolve(scope),warehouses,subset,keyword,
-                criteria,offset,limit,id,id!=null);
+                writable(m),scope==null ? null : id==null && !style && !route && !m.projection()
+                        ? scopes.read(scope) : scopes.resolve(scope),warehouses,subset,keyword,
+                criteria,offset,limit,id,id!=null,m==cooperationProcess && granted(m.prefix+"transfer"),warehouseEdit);
     }
 
     @Transactional(readOnly=true)
@@ -121,8 +149,14 @@ public class PageRecords {
     }
 
     /** 按主键顺序加锁，共享原单版本。任一行不可写或有冲突，全批回滚。 */
-    @Transactional(rollbackFor=Exception.class)
     public int update(PageModule m,List<Patch> patches) {
+        // 库存等待仓锁后需要重读来源与状态，其他模块沿用默认隔离级别。每次创建独立模板，避免影响并发请求。
+        var tx=new TransactionTemplate(transactions);
+        if (m.stock()!=null) tx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+        return tx.execute(status -> updateLocked(m,patches));
+    }
+
+    private int updateLocked(PageModule m,List<Patch> patches) {
         schema(m);
         require(writable(m));
         check(patches!=null && !patches.isEmpty() && patches.size()<=1000,"请提交 1 至 1000 条记录");
@@ -133,6 +167,8 @@ public class PageRecords {
                     && sorted.put(p.id(),p)==null,"记录重复或缺少版本");
             check(Objects.equals(p.revision(),revision),"页面设计已变更，请刷新后重新导出");
         }
+        // 库存统一先锁涉及的仓库，再锁单据并复核来源，和原单保存、过账保持同一顺序。
+        if (m.stock()!=null) stock.getObject().lockExtensionUpdates(m.stock(),sorted.keySet());
         int changed=0;
         for (var p:sorted.values()) {
             var matches=dao.rows(query(m,p.id(),null,null,null,0,1));
@@ -143,6 +179,7 @@ public class PageRecords {
             if (design.save(m.source,p.id(),p.values(),false)) {
                 check(dao.touch(m.table,m==productItemRoute,p.id(),p.version(),RequestUtil.getRequestUserId())==1,
                         "记录版本已变化，请刷新或重新导出");
+                if (m.stock()!=null) stock.getObject().recordExtensionChange(m.stock(),p.id(),p.version()+1);
                 changed++;
             }
         }

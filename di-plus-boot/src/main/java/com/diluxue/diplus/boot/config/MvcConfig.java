@@ -1,5 +1,8 @@
 package com.diluxue.diplus.boot.config;
 
+import com.diluxue.diplus.boot.module.business.cooperation.domain.vo.CooperationFields;
+import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockFields;
+import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockReportFields;
 import com.diluxue.diplus.boot.module.business.basic.covenant.domain.vo.BasicCovenantExcelVO;
 import com.diluxue.diplus.boot.module.business.basic.bankaccount.domain.vo.BasicBankAccountExcelVO;
 import com.diluxue.diplus.boot.module.business.product.standard.domain.vo.ProductStandardExcelVO;
@@ -312,6 +315,30 @@ public class MvcConfig implements WebMvcConfigurer {
                 com.diluxue.diplus.boot.module.business.supply.domain.vo.SupplyFields.SubstituteCreate.class,
                 com.diluxue.diplus.boot.module.business.supply.domain.vo.SupplyFields.Rate.class,
                 com.diluxue.diplus.boot.module.business.supply.domain.vo.SupplyFields.RateCreate.class,
+                StockReportFields.Finished.class, StockReportFields.Summary.class,
+                StockReportFields.Report.class, StockReportFields.Warning.class,
+                StockFields.Transfer.class, StockFields.TransferCreate.class,
+                StockFields.Count.class, StockFields.CountCreate.class,
+                StockFields.Adjust.class, StockFields.AdjustCreate.class,
+                StockFields.Otherin.class, StockFields.OtherinCreate.class,
+                StockFields.Otherout.class, StockFields.OtheroutCreate.class,
+                StockFields.Sale.class, StockFields.SaleCreate.class,
+                StockFields.Roll.class, StockFields.RollCreate.class,
+                StockFields.Safety.class, StockFields.SafetyCreate.class,
+                CooperationFields.Buy.class, CooperationFields.BuyCreate.class,
+                CooperationFields.Buyin.class, CooperationFields.BuyinCreate.class,
+                CooperationFields.Buyreturn.class, CooperationFields.BuyreturnCreate.class,
+                CooperationFields.Process.class, CooperationFields.ProcessCreate.class,
+                CooperationFields.Fabricpick.class, CooperationFields.FabricpickCreate.class,
+                CooperationFields.Accessorypick.class, CooperationFields.AccessorypickCreate.class,
+                CooperationFields.Processin.class, CooperationFields.ProcessinCreate.class,
+                CooperationFields.Processreturn.class, CooperationFields.ProcessreturnCreate.class,
+                CooperationFields.Settle.class, CooperationFields.SettleCreate.class,
+                CooperationFields.Material.class, CooperationFields.MaterialCreate.class,
+                CooperationFields.Fabricissue.class, CooperationFields.FabricissueCreate.class,
+                CooperationFields.Accessoryissue.class, CooperationFields.AccessoryissueCreate.class,
+                CooperationFields.Fabricin.class, CooperationFields.FabricinCreate.class,
+                CooperationFields.Accessoryin.class, CooperationFields.AccessoryinCreate.class,
                 com.diluxue.diplus.boot.module.business.sample.domain.vo.SampleFields.Quote.class,
                 com.diluxue.diplus.boot.module.business.sample.domain.vo.SampleFields.QuoteCreate.class,
                 com.diluxue.diplus.boot.module.business.sample.domain.vo.SampleFields.Order.class,

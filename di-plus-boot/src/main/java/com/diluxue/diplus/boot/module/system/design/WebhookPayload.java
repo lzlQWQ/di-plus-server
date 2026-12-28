@@ -5,6 +5,8 @@ import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
 import com.diluxue.diplus.base.module.support.file.service.FileService;
 import com.diluxue.diplus.boot.module.business.supply.domain.vo.SupplyFields;
 import static com.diluxue.diplus.boot.module.system.design.PageDesignService.allowed;
+import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationService;
+import com.diluxue.diplus.boot.module.business.stock.service.StockService;
 import com.diluxue.diplus.boot.module.business.sample.service.SampleKind;
 import com.diluxue.diplus.boot.module.business.sample.service.SampleService;
 import org.springframework.beans.factory.ObjectProvider;
@@ -26,6 +28,8 @@ public class WebhookPayload {
     private final FileService files;
     private final WebhookDao dao;
     private final ObjectProvider<SampleService> samples;
+    private final ObjectProvider<CooperationService> cooperation;
+    private final ObjectProvider<StockService> stock;
 
     public record Source(String path,String label,String type) {}
     public record Node(String key,String kind,String path,String value,List<Node> children) {}
@@ -48,7 +52,7 @@ public class WebhookPayload {
         // DTO、供应链投影和独立授权的子表共用相同的来源目录。
         PageModule module = PageModule.valueOf(resource);
         result.put("id",new Source("id","主键","Long"));
-        if ("sample_document".equals(module.table)) sampleCatalog(module,result);
+        if (module.stock()!=null || module.cooperation()!=null || "sample_document".equals(module.table)) documentCatalog(module,result);
         else describe(resource,WebhookSources.model(module),"","",result,0);
         if (module == PageModule.supplyBom && result.containsKey("revision") && allowed("productItem","query")
                 && access.canView("productItem","materials")) {
@@ -71,20 +75,42 @@ public class WebhookPayload {
         return result;
     }
 
-    /** 样衣字段与普通 Map 投影不同，头和行共用目录，工资金额和关联字段复用原服务的额外鉴权。 */
-    private void sampleCatalog(PageModule module,Map<String,Source> result) {
-        SampleKind kind=SampleKind.valueOf(module.kind);
-        SampleService service=samples.getObject();
-        boolean visible=service.authorized(kind,"lines");
+    /** 样衣、库存和外协的单头与行共用权限目录。由各业务服务复核来源授权，金额按明细列处理，来源选项的剩余量不属于已保存数据。 */
+    private void documentCatalog(PageModule module,Map<String,Source> result) {
+        java.util.function.Predicate<String> authorized;
+        java.util.function.Predicate<String> lineColumn;
+        if (module.stock()!=null) {
+            var kind=module.stock();
+            var service=stock.getObject();
+            // 现存和可用是选批时的实时提示，流水标记只用于盘点并发校验，均不能作为历史快照发送。
+            authorized=key -> !Set.of("available","balance","eventMark").contains(key) && service.authorized(kind,key);
+            lineColumn=key -> kind.columns.contains(key) || kind.derived.contains(key);
+        } else if (module.cooperation()!=null) {
+            var kind=module.cooperation();
+            var service=cooperation.getObject();
+            authorized=key -> !key.equals("available") && service.authorized(kind,key);
+            lineColumn=key -> kind.columns.contains(key) || key.equals("amount");
+        } else {
+            SampleKind kind=SampleKind.valueOf(module.kind);
+            SampleService service=samples.getObject();
+            authorized=key -> service.authorized(kind,key);
+            lineColumn=key -> kind.columns.contains(key) || key.equals("lineAmount");
+        }
+        boolean visible=authorized.test("lines");
         if (visible) {
             result.put("lines",new Source("lines","单据明细","ARRAY"));
             result.put("lines.id",new Source("lines.id","单据明细 / 主键","Long"));
         }
-        for (var field:WebhookSources.model(module).getDeclaredFields()) {
+        // 共享的出入库字段声明在父类中，也必须逐个复核。
+        var declared=new ArrayList<java.lang.reflect.Field>();
+        for (Class<?> part=WebhookSources.model(module);part!=null && part!=Object.class;part=part.getSuperclass()) {
+            Collections.addAll(declared,part.getDeclaredFields());
+        }
+        for (var field:declared) {
             FieldProperty property=field.getAnnotation(FieldProperty.class);
             String key=field.getName();
-            if (property==null || key.equals("lines") || !service.authorized(kind,key)) continue;
-            boolean child=kind.columns.contains(key) || key.equals("lineAmount");
+            if (property==null || key.equals("lines") || !authorized.test(key)) continue;
+            boolean child=lineColumn.test(key);
             if (child && !visible) continue;
             String path=(child?"lines.":"")+key;
             String label=(child?"单据明细 / ":"")+property.name();
@@ -401,7 +427,7 @@ public class WebhookPayload {
                         String code=node.path().substring(node.path().lastIndexOf('.')+1);
                         var field=extension(node.path()) ? ctx.schema().fields().stream().map(PageDesignService.Visible::field)
                                 .filter(f->code.equals(f.code())).findFirst().orElse(null) : null;
-                        if(field!=null && field.kind()!=PageDesignService.Kind.MULTI)out.set(key,value.path(0).isMissingNode()?NullNode.instance:value.path(0));
+                        if(field!=null && !field.multiple())out.set(key,value.path(0).isMissingNode()?NullNode.instance:value.path(0));
                         else out.set(key,value);
                     }
                 }
