@@ -1,0 +1,66 @@
+package com.diluxue.diplus.boot.module.business.stock.domain.vo;
+
+import com.diluxue.diplus.base.common.util.ExcelUtil.DynamicColumn;
+import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 由当前单据权限生成的最终工作表。行只保留已经转换为单元格文字的授权值。
+ * @author Codex
+ * @since 2026/12/28
+ */
+public record StockExcelVO(List<Map<String, String>> rows, List<DynamicColumn> columns) {
+    /** 导入纠错列来自生成模板时的同一份有序声明。 */
+    public record Column(String field, String title) {}
+
+    /** 导入和导出的中文列名，键与库存单据字段目录一致。 */
+    public static final Map<String, String> TITLES = Map.ofEntries(
+            Map.entry("groupKey", "分组号"),
+            Map.entry("date", "开单日期"),
+            Map.entry("warehouseId", "仓库"),
+            Map.entry("targetWarehouseId", "目标仓库"),
+            Map.entry("customerId", "客户"),
+            Map.entry("reason", "原因"),
+            Map.entry("remark", "备注"),
+            Map.entry("lotId", "来源批次"),
+            Map.entry("materialId", "物料编码"),
+            Map.entry("styleId", "款号"),
+            Map.entry("binId", "库位"),
+            Map.entry("targetBinId", "目标库位"),
+            Map.entry("po", "PO"),
+            Map.entry("color", "颜色"),
+            Map.entry("size", "尺码"),
+            Map.entry("spec", "规格"),
+            Map.entry("batch", "新批号"),
+            Map.entry("barcode", "卷匹条码"),
+            Map.entry("quantity", "数量"),
+            Map.entry("upperQuantity", "安全上限"),
+            Map.entry("price", "单价"),
+            Map.entry("lineRemark", "明细备注"),
+            Map.entry("extensions", "单头动态字段"),
+            Map.entry("rowExtensions", "明细动态字段"),
+            Map.entry("number", "单据编号"),
+            Map.entry("status", "状态"),
+            Map.entry("unit", "单位"),
+            Map.entry("bookQuantity", "账面数量"),
+            Map.entry("difference", "盘盈亏数量"),
+            Map.entry("amount", "明细金额"),
+            Map.entry("totalQuantity", "总数量"),
+            Map.entry("totalAmount", "总金额"),
+            Map.entry("createByName", "创建人"),
+            Map.entry("createTime", "创建时间"),
+            Map.entry("updateByName", "更新人"),
+            Map.entry("updateTime", "更新时间"));
+
+    /** 执行流程：按单据解释数量的业务含义 -> 生成模板、纠错和导出共同使用的标题。 */
+    public static String title(StockKind kind, String key) {
+        if (!"quantity".equals(key)) return TITLES.get(key);
+        return switch (kind) {
+            case count -> "实盘数量";
+            case adjust -> "调整数量";
+            case safety -> "安全下限";
+            default -> "数量";
+        };
+    }
+}
