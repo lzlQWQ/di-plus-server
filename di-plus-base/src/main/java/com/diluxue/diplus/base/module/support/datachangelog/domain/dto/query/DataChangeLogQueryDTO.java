@@ -68,6 +68,7 @@ public class DataChangeLogQueryDTO extends PageParam {
             Map.entry(DataChangeLogBusinessTypeEnum.BASIC_BANK_ACCOUNT_VALUE, "basicBankAccount"),
             Map.entry(DataChangeLogBusinessTypeEnum.PRODUCT_STANDARD_VALUE, "productStandard"),
             Map.entry(DataChangeLogBusinessTypeEnum.BASIC_TRANSPORT_VALUE, "basicTransport"),
+            Map.entry(DataChangeLogBusinessTypeEnum.BASIC_WAREHOUSE_RULE_VALUE, "basicWarehouseRule"),
             Map.entry(DataChangeLogBusinessTypeEnum.BASIC_DELIVERY_ADDRESS_VALUE, "basicDeliveryAddress"),
             Map.entry(DataChangeLogBusinessTypeEnum.BASIC_DELIVERY_CATEGORY_VALUE, "basicDeliveryCategory"),
             Map.entry(DataChangeLogBusinessTypeEnum.BASIC_DELIVERY_COMPANY_VALUE, "basicDeliveryCompany"),
@@ -90,7 +91,9 @@ public class DataChangeLogQueryDTO extends PageParam {
                 return grants == null || grants.getPermissionList() == null
                         || !grants.getPermissionList().contains("product:standard:query");
             }
-            String module = entry.getValue().substring("basic".length()).toLowerCase(java.util.Locale.ROOT);
+            // 仓库规则保留已登记的驼峰权限，不能沿用早期档案的全小写转换。
+            String module = "basicWarehouseRule".equals(entry.getValue()) ? "warehouseRule"
+                    : entry.getValue().substring("basic".length()).toLowerCase(java.util.Locale.ROOT);
             return grants == null || grants.getPermissionList() == null
                     || !grants.getPermissionList().contains("basic:" + module + ":query");
         }).map(Map.Entry::getKey).toList();

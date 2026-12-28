@@ -72,6 +72,10 @@ public enum BizOrderTypeEnum {
     COOP_FABRICIN("FI", "加工面料入库单"),
     /** 加工辅料入库单的独立单号前缀。 */
     COOP_ACCESSORYIN("AI", "加工辅料入库单"),
+    /** 已发物料由外协单位退回原仓。 */
+    COOP_REFUND("XT", "外协退料单"),
+    /** 记录外协单位的实际耗用及损耗。 */
+    COOP_CONSUME("XH", "外协用料核销单"),
     /** 库存调拨单。 */
     STOCK_TRANSFER("KT", "库存调拨单"),
     /** 库存盘点单。 */
@@ -88,6 +92,8 @@ public enum BizOrderTypeEnum {
     STOCK_ROLL("KX", "面料卷匹登记"),
     /** 安全库存设置。 */
     STOCK_SAFETY("KA", "安全库存设置"),
+    /** 自制成品按合格报工量入库。 */
+    STOCK_SELFIN("KZ", "自制成品入库单"),
     SAMPLE_QUOTE("YQ", "报价单"),
     SAMPLE_ORDER("YO", "样品订单"),
     SAMPLE_SCHEDULE("YP", "样板排期"),

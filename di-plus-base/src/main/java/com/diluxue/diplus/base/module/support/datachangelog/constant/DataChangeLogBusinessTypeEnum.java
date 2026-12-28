@@ -63,6 +63,8 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
     BASIC_WAREHOUSE(DataChangeLogBusinessTypeEnum.BASIC_WAREHOUSE_VALUE, "仓库档案"),
     /** 库位档案，继承当前或删除前最后所属仓库的范围。 */
     BASIC_LOCATION(DataChangeLogBusinessTypeEnum.BASIC_LOCATION_VALUE, "库位档案"),
+    /** 默认仓库规则和仓库档案分开授权。 */
+    BASIC_WAREHOUSE_RULE(DataChangeLogBusinessTypeEnum.BASIC_WAREHOUSE_RULE_VALUE, "默认仓库规则"),
     /** 款号档案。 */
     PRODUCT_ITEM(DataChangeLogBusinessTypeEnum.PRODUCT_ITEM_VALUE, "款号档案"),
     /** 面辅料档案。 */
@@ -182,6 +184,8 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
     public static final int BASIC_WAREHOUSE_VALUE = 312;
     /** 库位变更记录的持久化编码。 */
     public static final int BASIC_LOCATION_VALUE = 313;
+    /** 默认仓库规则的持久化编码。 */
+    public static final int BASIC_WAREHOUSE_RULE_VALUE = 314;
     /** 审计业务类型编码。 */
     private final Integer value;
 
