@@ -132,6 +132,9 @@ public class ProcessOperationServiceImpl extends ServiceImpl<ProcessOperationDao
     private static final String TEXT_NO = "否";
 
     private final FieldAccess fieldAccess;
+    /** 删除工序档案时保护制单工序历史，独立于当前用户的制单查询范围。 */
+    @jakarta.annotation.Resource
+    private com.diluxue.diplus.boot.module.business.mps.dao.MpsStepDao mpsSteps;
     private final BizNoUtil bizNoUtil;
     private final UserService userService;
     private final UserDao userDao;
@@ -923,6 +926,11 @@ public class ProcessOperationServiceImpl extends ServiceImpl<ProcessOperationDao
                 throw businessError(UserErrorCode.PARAM_ERROR, "工序已被外发工序关联，无法删除",
                         "删除工序档案", String.valueOf(id));
             }
+        }
+
+        if (mpsSteps.referenced(sortedIds)) {
+            throw businessError(UserErrorCode.PARAM_ERROR, "工序已被生产制单引用，请保留档案或停用",
+                    "删除工序档案", String.valueOf(sortedIds.size()));
         }
 
         RequestUtil.verifyCurrentSession();

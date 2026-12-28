@@ -28,7 +28,7 @@ import static com.diluxue.diplus.boot.module.business.order.service.OrderReferen
 /** 采购取用生产明细的边界。独立手工采购、旧单号文本和已有无版本关联不自动绑定。 */
 @Component
 @RequiredArgsConstructor
-class ProductionSourceBinding {
+public class ProductionSourceBinding {
     private final TradeOrderDao orders;
     private final OrderLineDao lines;
     private final ProductionBomDao bom;
@@ -205,7 +205,8 @@ class ProductionSourceBinding {
         }
     }
 
-    static void indexVariant(Map<Long, Map<String, Set<String>>> result, Long id, String code, String name) {
+    /** 供计划与生产制单使用同一款色、款码编码和名称索引。 */
+    public static void indexVariant(Map<Long, Map<String, Set<String>>> result, Long id, String code, String name) {
         if (StringUtils.isBlank(code)) return;
         var map = result.computeIfAbsent(id, k -> new HashMap<>());
         map.computeIfAbsent(code, k -> new HashSet<>()).add(code);
@@ -213,7 +214,7 @@ class ProductionSourceBinding {
     }
 
     /** 与前端一致，优先当前色名而非残留色号。名称歧义时禁止试算。 */
-    static boolean variant(String expected, String actual, Map<String, Set<String>> options) {
+    public static boolean variant(String expected, String actual, Map<String, Set<String>> options) {
         if (StringUtils.isBlank(expected)) return true;
         if (StringUtils.isBlank(actual)) return false;
         if (options == null) return expected.equals(actual);
