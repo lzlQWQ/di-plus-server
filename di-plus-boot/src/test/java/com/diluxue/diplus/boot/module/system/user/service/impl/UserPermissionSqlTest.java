@@ -112,6 +112,12 @@ class UserPermissionSqlTest {
     @Test
     void userDaoStatementsApplyUserDataScopeAcrossReadAndWriteOperations() {
         String ns = UserDao.class.getName();
+        // 在任员工只限制未完结且未删除的本人任务，历史保留不应妨碍停用。
+        var tasks = boundSql(ns + ".hasOpenOrderTasks", Map.of("ids", List.of(STAFF_A_ID, 1002L)));
+        var taskSql = normalize(tasks.getSql());
+        assertTrue(taskSql.contains("FROM trade_order_task WHERE deleted = 0 AND status IN ('PENDING', 'ACCEPTED') AND assignee_id IN"), taskSql);
+        assertTrue(taskSql.contains("FOR SHARE"), taskSql);
+        assertEquals(2, tasks.getParameterMappings().size());
         // 确认旧的无范围 updateDisableFlag 已从映射中彻底移除
         assertFalse(configuration.hasStatement(ns + ".updateDisableFlag"));
         // 确认 lockTarget 保留且读取重置密码所需的 user_uid

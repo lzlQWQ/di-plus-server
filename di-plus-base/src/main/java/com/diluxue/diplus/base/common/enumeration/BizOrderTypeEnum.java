@@ -122,6 +122,10 @@ public enum BizOrderTypeEnum {
     NOTICE_FABRIC("NF", "面料领料通知单"),
     /** 辅料通知与面料通知按单据类别区分。 */
     NOTICE_ACCESSORY("NA", "辅料领料通知单"),
+    /** 订单任务编号独立于来源生产订单。 */
+    ORDER_TASK("OT", "订单任务"),
+    /** 成品初检与复检各自生成独立检验单号。 */
+    FINISHED_INSPECTION("QC", "成品检验单"),
     /** 应付款期初。 */
     FINANCE_PAYABLEOPENING("FQ", "应付款期初"),
     /** 应付调账单。 */

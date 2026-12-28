@@ -58,6 +58,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -123,6 +124,31 @@ class FieldAccessTest {
         assertThrows(IllegalStateException.class, () -> new FieldAccess(SampleVO.class, ReadOnlyWriteDTO.class));
         // 字段标识超出 64 字符上限。
         assertThrows(IllegalStateException.class, () -> new FieldAccess(TooLongCodeVO.class));
+        // 排除项必须能在来源目录找到，否则业务专用字段可能被误授权。
+        var unknown = new FieldAccess.Variant("sample", "copy", "复用示例", () -> true, Set.of("unknown"));
+        assertThrows(IllegalStateException.class, () -> new FieldAccess(List.of(unknown), SampleVO.class));
+    }
+
+    /** 排除来源专用字段 -> 模拟过期授权与管理员 -> 核对复用入口拒绝读写，原始目录保持可用。 */
+    @Test
+    void variantRejectsExcludedFieldsEvenForAdministrators() {
+        // 模拟共用视图，但目标业务不提供金额。
+        var copy = new FieldAccess.Variant("sample", "copy", "复用示例", () -> true, Set.of("amount"));
+        // 共用同一套授权与序列化元数据。
+        var access = new FieldAccess(List.of(copy), SampleVO.class);
+        // 即使历史授权残留也不能打开目标目录缺失的字段。
+        RequestUtil.setPermissionSource(() -> permissionOf(List.of(
+                new UserPermission.FieldGrant("copy", "amount", true, true),
+                new UserPermission.FieldGrant("copy", "remark", true, true))));
+        assertTrue(access.canEdit("sample", "remark"));
+        assertFalse(access.canView("sample", "amount"));
+        assertFalse(access.canEdit("sample", "amount"));
+        // 超级管理员也只能访问复用后的合法字段，来源目录本身未被修改。
+        RequestUtil.setRequestUser(new StubRequestUser(1L, true));
+        assertTrue(access.definition("sample", "amount").editable());
+        assertFalse(access.canView("sample", "amount"));
+        assertFalse(access.canEdit("sample", "amount"));
+        assertTrue(access.canView("sample", "remark"));
     }
 
     /** 登记固定及动态人员关联 -> 按字段核对目录与实际查看权 -> 即使是管理员也不能授予关联修改权。 */

@@ -102,7 +102,18 @@ public class FieldAccess {
     }
 
     /** 同一组模型在独立业务入口复用，字段目录和授权按入口隔离。 */
-    public record Variant(String source, String target, String name, java.util.function.BooleanSupplier active) {}
+    public record Variant(String source, String target, String name, java.util.function.BooleanSupplier active,
+                          Set<String> excludedFields) {
+        /** 默认复用全部字段，保持已有资源的授权范围。 */
+        public Variant(String source, String target, String name, java.util.function.BooleanSupplier active) {
+            this(source, target, name, active, Set.of());
+        }
+
+        /** 冻结排除项，避免构造后被外部修改。 */
+        public Variant {
+            excludedFields = Set.copyOf(excludedFields);
+        }
+    }
 
     private final List<Variant> variants;
 
@@ -202,7 +213,18 @@ public class FieldAccess {
         for (var variant : variants) {
             var originals = sortedCatalog.stream().filter(d -> d.resourceCode().equals(variant.source())).toList();
             if (originals.isEmpty()) throw new IllegalStateException("缺少复用字段来源 " + variant.source());
+            // 排除项必须是来源已登记的字段，防止拼写错误把专用字段复制给其他入口。
+            for (String excluded : variant.excludedFields()) {
+                // 错误配置必须在注册阶段暴露，不能等用户访问时才发现。
+                if (!definitions.containsKey(new FieldKey(variant.source(), excluded))) {
+                    throw new IllegalStateException("未知排除字段 " + variant.source() + "." + excluded);
+                }
+            }
             for (var field : originals) {
+                // 未复制到目标目录的专用字段，查看与写入均按未知字段拒绝。
+                if (variant.excludedFields().contains(field.fieldCode())) {
+                    continue;
+                }
                 var definition = new Definition(variant.target(), variant.name(), field.fieldCode(), field.fieldName(), field.editable());
                 if (definitions.putIfAbsent(new FieldKey(variant.target(), field.fieldCode()), definition) != null) {
                     throw new IllegalStateException("重复注册复用字段 " + variant.target());

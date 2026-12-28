@@ -164,7 +164,9 @@ class WorkflowRegistrationTest {
         var access = MvcConfig.fieldAccess();
         // 各组至少选一个实际可写的明细列验证录入和修改权限。
         var columns = Map.of("mpsOrder", "price", "noticeFabric", "quantity",
-                "noticeAccessory", "quantity", "financePrepayment", "matchAmount");
+                "noticeAccessory", "quantity", "financePrepayment", "matchAmount",
+                "orderTask", "assigneeId", "finishedInspection", "inspectionQty",
+                "qualityPlan", "name", "materialPricing", "price");
         try {
             // 每轮只授予一个单据的查看和新增填写权。
             columns.forEach((resource, key) -> {
@@ -185,7 +187,8 @@ class WorkflowRegistrationTest {
                 assertTrue(access.canEdit(resource + "Create", key), resource);
                 // 强制只读的单号、状态、审计和计算列不进入新增填写目录。
                 for (String readOnly : List.of("number", "status", "createTime", "updateTime", "totalQuantity",
-                        "totalAmount", "matchRemaining", "remaining", "allocatedQuantity")) {
+                        "totalAmount", "matchRemaining", "remaining", "allocatedQuantity", "published",
+                        "overdue", "createBy", "updateBy")) {
                     // 业务目录不得打开已生成字段写入能力。
                     assertFalse(access.canEdit(resource, readOnly), resource + "." + readOnly);
                     // 已登记的计算列只可查看，未登记的字段也禁止写入。
@@ -206,6 +209,43 @@ class WorkflowRegistrationTest {
         } finally {
             // 防止线程复用污染后续测试。
             RequestUtil.remove();
+        }
+    }
+
+    /** 核对成品送检和实检分别授权 -> 确认可送检数与合格数不允许写入。 */
+    @Test
+    void inspectionSeparatesLotAndSampleFromCalculatedQuantities() {
+        // 在新增、复检与编辑时分开核对两种数量。
+        var access = MvcConfig.fieldAccess();
+        for (String key : List.of("batchQty", "inspectionQty")) {
+            // 送检与实检分别定义，不能因字段复用而相互放行。
+            assertTrue(access.definition("finishedInspectionCreate", key).editable(), key);
+            assertTrue(access.definition("finishedInspection", key).editable(), key);
+        }
+        for (String key : List.of("availableQty", "goodQty")) {
+            // 可送检数由来源和已占用量计算，合格数由检验结果计算。
+            assertNull(access.definition("finishedInspectionCreate", key), key);
+            assertFalse(access.definition("finishedInspection", key).editable(), key);
+        }
+    }
+
+    /** 读取共用的订单明细目录 -> 核对加工行仅采购可在新增时指定，其他单据保留通用数量权限。 */
+    @Test
+    void processingSourceOnlyAppliesToPurchaseCreation() {
+        // 实际生产字段目录必须同时覆盖面料、辅料采购的查看和新增场景。
+        var access = MvcConfig.fieldAccess();
+        for (String line : List.of("fabricPurchaseLine", "accessoryPurchaseLine")) {
+            // 允许新建时指定来源，保存后不得替换。
+            assertFalse(access.definition(line, "processingLineId").editable(), line);
+            assertTrue(access.definition(line + "Create", "processingLineId").editable(), line);
+        }
+        for (String line : List.of("fabricRequisitionLine", "accessoryRequisitionLine", "productionOrderLine")) {
+            // 申购、生产同样使用采购明细模型，但没有加工行来源。
+            assertNull(access.definition(line, "processingLineId"), line);
+            assertNull(access.definition(line + "Create", "processingLineId"), line);
+            // 已有通用列不受影响。
+            assertTrue(access.definition(line, "quantity").editable(), line);
+            assertTrue(access.definition(line + "Create", "quantity").editable(), line);
         }
     }
 
@@ -301,10 +341,12 @@ class WorkflowRegistrationTest {
     void independentDocumentScopesAndNumbers() {
         // 数据范围键作为持久化授权标识，不随菜单排序改变。
         var ids = Map.of(DataScopeTypeEnum.FINANCE_PREPAYMENT, 768, DataScopeTypeEnum.MPS_ORDER, 769,
-                DataScopeTypeEnum.NOTICE_FABRIC, 770, DataScopeTypeEnum.NOTICE_ACCESSORY, 771);
+                DataScopeTypeEnum.NOTICE_FABRIC, 770, DataScopeTypeEnum.NOTICE_ACCESSORY, 771,
+                DataScopeTypeEnum.ORDER_TASK, 772, DataScopeTypeEnum.FINISHED_INSPECTION, 773);
         // 比对明细所属单头的编号，不能沿用来源生产单、领料单或付款单。
         var prefixes = Map.of(BizOrderTypeEnum.FINANCE_PREPAYMENT, "YF", BizOrderTypeEnum.MPS_ORDER, "ZD",
-                BizOrderTypeEnum.NOTICE_FABRIC, "NF", BizOrderTypeEnum.NOTICE_ACCESSORY, "NA");
+                BizOrderTypeEnum.NOTICE_FABRIC, "NF", BizOrderTypeEnum.NOTICE_ACCESSORY, "NA",
+                BizOrderTypeEnum.ORDER_TASK, "OT", BizOrderTypeEnum.FINISHED_INSPECTION, "QC");
         // 独立单据均按建档部门、创建人授权，不纳入仓库授权类别。
         ids.forEach((type, id) -> {
             // 同一编码只能对应一个业务类型。
