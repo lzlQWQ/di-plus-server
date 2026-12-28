@@ -1,6 +1,15 @@
 <?xml version="1.0" encoding="UTF-8" ?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.diluxue.diplus.boot.module.business.supply.dao.InspectionDetailDao">
+    <!-- 发布时已排除同日区间交集。后续发布仅替换对应数量段。 -->
+    <select id="versionRule" resultType="com.diluxue.diplus.boot.module.business.supply.domain.vo.AqlVO">
+        SELECT sample_qty AS aqlSample, accept_limit AS aqlAc, reject_limit AS aqlRe
+        FROM quality_plan
+        WHERE kind='AQL' AND published=1 AND deleted=0 AND effective_date &lt;= #{date}
+          AND sampling_level=#{sampling} AND quality_level=#{quality} AND #{qty} BETWEEN first_qty AND last_qty
+        ORDER BY effective_date DESC, id DESC
+        LIMIT 1
+    </select>
     <!-- 两端均含，超过一档时禁止调用方任取一档。 -->
     <select id="matchRule" resultType="com.diluxue.diplus.boot.module.business.supply.domain.vo.AqlVO">
         SELECT r.sample_qty AS aqlSample,r.accept_limit AS aqlAc,r.reject_limit AS aqlRe

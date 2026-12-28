@@ -9,7 +9,12 @@ import com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler;
 import com.diluxue.diplus.base.common.domain.BaseEntity;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
+import com.diluxue.diplus.boot.module.system.design.DetailColumn;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import java.util.List;
+import java.util.Map;
+import lombok.AllArgsConstructor;
+import lombok.NoArgsConstructor;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 
@@ -31,6 +36,10 @@ public class InspectionDetailEntity extends BaseEntity {
     @TableField(typeHandler = JacksonTypeHandler.class)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private List<Flaw> flaws = List.of();
+    /** 理化实测，判定由服务端按保存的上下限计算。 */
+    @TableField(typeHandler = JacksonTypeHandler.class)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private List<LabTest> tests = List.of();
     /** 独立乐观锁。 */
     @Version
     private Integer version;
@@ -38,10 +47,77 @@ public class InspectionDetailEntity extends BaseEntity {
     @TableLogic
     private Boolean deleted;
 
-    /** 卷号、实测数量与不良数量均按检验单单位填写。 */
-    public record Roll(String rollNo, String rollQuantity, String rollRejected) {}
+    /** 各组行键由服务端分配，动态值另表按行授权持久化，不随业务 JSON 落库。 */
+    @Data
+    public abstract static class Line implements DetailColumn {
+        /** 跨单、跨组和重复键拒绝写入。 */
+        private Long id;
+        /** 只接收表单增量。详情按当前用户可见字段组装。 */
+        @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        private Map<String, List<String>> rowExtensions;
+    }
+
+    /** 逐卷实测，保留原始录入精度。 */
+    @Data
+    @EqualsAndHashCode(callSuper = true)
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class Roll extends Line {
+        /** 卷号。 */
+        private String rollNo;
+        /** 实测量。 */
+        private String rollQuantity;
+        /** 不合格量。 */
+        private String rollRejected;
+        /** 缸号。 */
+        private String dyeLot;
+        /** 色组。 */
+        private String shade;
+        /** 色差值 ΔE。 */
+        private String deltaE;
+
+        /** 历史逐卷记录不带分缸和色差数据。 */
+        public Roll(String rollNo, String rollQuantity, String rollRejected) {
+            this(rollNo, rollQuantity, rollRejected, null, null, null);
+        }
+    }
+
+    /** 项目名称、单位、合格区间和实测值，保留录入精度。 */
+    @Data
+    @EqualsAndHashCode(callSuper = true)
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class LabTest extends Line {
+        /** 项目。 */
+        private String testName;
+        /** 计量单位。 */
+        private String testUnit;
+        /** 合格下限。 */
+        private String testMin;
+        /** 合格上限。 */
+        private String testMax;
+        /** 实测值。 */
+        private String testValue;
+    }
 
     /** 缺陷分项，图片存本单文件主键串，不存路径。 */
-    public record Flaw(String flawRollNo, String flawName, String flawPosition, String flawPoints,
-                       String flawQuantity, String flawImages) {}
+    @Data
+    @EqualsAndHashCode(callSuper = true)
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class Flaw extends Line {
+        /** 所属卷号。 */
+        private String flawRollNo;
+        /** 缺陷名称。 */
+        private String flawName;
+        /** 位置。 */
+        private String flawPosition;
+        /** 扣分。 */
+        private String flawPoints;
+        /** 缺陷数量。 */
+        private String flawQuantity;
+        /** 已关联的本单图片。 */
+        private String flawImages;
+    }
 }

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.quality.dao.QualityPlanDao">
+    <!-- 基础档位不可变，各抽样水平固定从 2 件开始。 -->
+    <select id="lockLevel" resultType="java.lang.Long">
+        SELECT id FROM supply_aql_band WHERE sampling_level=#{sampling} AND first_qty=2 FOR UPDATE
+    </select>
+    <!-- 基础字码和接收质量限构成唯一键。 -->
+    <select id="baselines" resultType="com.diluxue.diplus.boot.module.business.quality.domain.vo.QualityPlanVO">
+        SELECT b.sampling_level AS samplingLevel, r.quality_level AS qualityLevel,
+               b.first_qty AS firstQty, b.last_qty AS lastQty, r.sample_qty AS sampleQty,
+               r.accept_limit AS acceptLimit, r.reject_limit AS rejectLimit
+        FROM supply_aql_band b
+        INNER JOIN supply_aql_rule r ON r.sample_code=b.sample_code AND r.quality_level=#{quality}
+        WHERE b.sampling_level=#{sampling}
+        ORDER BY b.first_qty
+    </select>
+    <!-- 停用客户时保留方案关联，删除保护仅返回是否被引用，不暴露其他用户的方案。 -->
+    <sql id="referencesCustomer">
+        EXISTS(SELECT 1 FROM quality_plan WHERE customer_id = #{customerId} AND deleted = 0)
+    </sql>
+</mapper>
