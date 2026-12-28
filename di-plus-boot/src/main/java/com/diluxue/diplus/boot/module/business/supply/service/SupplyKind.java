@@ -8,17 +8,23 @@ import java.util.Locale;
 public enum SupplyKind {
     Subject("凭证科目", null, false,
             "bizDate name category remark", "bizDate name category", ""),
+    /** 供应商送货按采购行、批次和卷号拆分，审核不记实存。 */
+    FabricDelivery("面料送货单", DataScopeTypeEnum.SUPPLY_FABRIC_DELIVERY, false,
+            "bizDate purchaseId batch rollNumber quantity supplierNo dueDate grossWeight netWeight remark", "bizDate purchaseId batch quantity", ""),
+    /** 辅料送货独立授权，不能关联面料采购。 */
+    AccessoryDelivery("辅料送货单", DataScopeTypeEnum.SUPPLY_ACCESSORY_DELIVERY, false,
+            "bizDate purchaseId batch rollNumber quantity supplierNo dueDate grossWeight netWeight remark", "bizDate purchaseId batch quantity", ""),
     Receipt("采购收货", DataScopeTypeEnum.SUPPLY_RECEIPT, false,
-            "bizDate purchaseId warehouseId batch quantity remark", "bizDate purchaseId warehouseId batch quantity", ""),
+            "bizDate purchaseId sourceId warehouseId batch quantity remark", "bizDate purchaseId warehouseId batch quantity", ""),
     Quality("来料质检", DataScopeTypeEnum.SUPPLY_QUALITY, false,
             "bizDate sourceId quantity rejected defect remark", "bizDate sourceId quantity rejected", "Receipt"),
     /** 面料收货批次，来源限定面料采购和面料档案。 */
     FabricQuality("面料检验单", DataScopeTypeEnum.SUPPLY_FABRIC_QUALITY, false,
-            "bizDate sourceId sourceType inspectorId inspectionType quantity sampleQuantity rejected defect defectImages inspectionItems remark",
+            "bizDate sourceId sourceType inspectorId inspectionType quantity sampleQuantity rejected defect defectImages inspectionItems rolls flaws remark",
             "bizDate sourceId inspectorId inspectionType quantity rejected", "Receipt"),
     /** 辅料检验独立授权，与面料检验共用收货占量算法。 */
     AccessoryQuality("辅料检验单", DataScopeTypeEnum.SUPPLY_ACCESSORY_QUALITY, false,
-            "bizDate sourceId sourceType inspectorId inspectionType quantity sampleQuantity rejected defect defectImages inspectionItems remark",
+            "bizDate sourceId sourceType inspectorId inspectionType quantity sampleQuantity rejected defect defectImages inspectionItems samplingLevel qualityLevel flaws remark",
             "bizDate sourceId inspectorId inspectionType quantity rejected", "Receipt"),
     Inbound("采购入库", DataScopeTypeEnum.SUPPLY_INBOUND, true,
             "bizDate sourceId binId quantity remark", "bizDate sourceId binId quantity", "Quality FabricQuality AccessoryQuality"),
@@ -76,7 +82,12 @@ public enum SupplyKind {
     }
     /** 单据新建和修改涉及来源额度时，开放接口和原业务服务共用转单授权条件。 */
     public boolean requiresTransfer() {
-        return !sources.isEmpty() || this == Receipt || this == Transit || this == Schedule;
+        return !sources.isEmpty() || delivery() || this == Receipt || this == Transit || this == Schedule;
+    }
+
+    /** 判定是否为送货入口，不含实际收货。 */
+    public boolean delivery() {
+        return this == FabricDelivery || this == AccessoryDelivery;
     }
 
     public boolean archive() {

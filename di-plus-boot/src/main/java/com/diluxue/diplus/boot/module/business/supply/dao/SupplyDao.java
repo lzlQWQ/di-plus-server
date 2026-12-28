@@ -37,6 +37,10 @@ public interface SupplyDao extends BaseMapper<SupplyRecord> {
                                          @Param("access") Map<String, ResolvedDataScope> access,
                                          @Param("filter") InspectionSearchDTO filter, @Param("showName") boolean showName);
 
+    /** 按真实采购行和物料复核送货记录，两种来源均须落入授权范围。 */
+    List<Long> deliveryReferences(@Param("accessory") boolean accessory, @Param("purchase") ResolvedDataScope purchase,
+                                  @Param("material") ResolvedDataScope material, @Param("subset") List<Long> subset);
+
     /**
      * 批量确认启用物料的实际分类免检标志。
      * @param ids 已核权的物料

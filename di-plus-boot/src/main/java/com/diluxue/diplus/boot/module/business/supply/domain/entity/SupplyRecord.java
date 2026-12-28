@@ -63,6 +63,18 @@ public class SupplyRecord extends BaseEntity {
     /** 批次 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public String batch;
+    /** 供应商送货卷号，同一采购明细内有效记录不能重复。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public String rollNumber;
+    /** 供应商原送货单号。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public String supplierNo;
+    /** 送货毛重，单位千克。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public BigDecimal grossWeight;
+    /** 送货净重，单位千克。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public BigDecimal netWeight;
     /** 数量 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public BigDecimal quantity;
@@ -87,6 +99,21 @@ public class SupplyRecord extends BaseEntity {
     /** 仅抽检时记录实抽量，全检按批次数计算。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public BigDecimal sampleQuantity;
+    /** 辅料抽样水平。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public String samplingLevel;
+    /** 接收质量限。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public String qualityLevel;
+    /** 选档时的应抽数量。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public Integer aqlSample;
+    /** 选档时的接收上限。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public Integer aqlAc;
+    /** 选档时的拒收下限。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public Integer aqlRe;
     /** 该批次检验项目与实测记录，保留换行。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public String inspectionItems;

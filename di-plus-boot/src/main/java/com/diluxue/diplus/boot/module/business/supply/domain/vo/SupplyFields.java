@@ -41,8 +41,82 @@ public final class SupplyFields {
         private Boolean remark;
     }
 
+    @FieldResource(value = "supplyFabricDelivery", name = "面料送货单", purpose = FieldResource.Purpose.OUTPUT)
+    public static class FabricDelivery {
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "编号", editable = false, order = 1)
+        private Boolean number;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "状态", editable = false, order = 2)
+        private Boolean status;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "创建时间", editable = false, order = 3)
+        private Boolean createTime;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "更新时间", editable = false, order = 4)
+        private Boolean updateTime;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "物料", editable = false, order = 5)
+        private Boolean materialId;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单位", editable = false, order = 6)
+        private Boolean unit;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "规格", editable = false, order = 7)
+        private Boolean spec;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "颜色色号", editable = false, order = 8)
+        private Boolean color;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "供应商", editable = false, order = 9)
+        private Boolean party;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "送货日期", editable = true, order = 10)
+        private Boolean bizDate;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "采购明细", editable = true, order = 11)
+        private Boolean purchaseId;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "批次", editable = true, order = 12)
+        private Boolean batch;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "卷号", editable = true, order = 13)
+        private Boolean rollNumber;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "送货数量", editable = true, order = 14)
+        private Boolean quantity;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "供应商送货单号", editable = true, order = 15)
+        private Boolean supplierNo;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "预计到货日期", editable = true, order = 16)
+        private Boolean dueDate;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "毛重（千克）", editable = true, order = 17)
+        private Boolean grossWeight;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "净重（千克）", editable = true, order = 18)
+        private Boolean netWeight;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "备注", editable = true, order = 19)
+        private Boolean remark;
+    }
+
+    @FieldResource(value = "supplyFabricDeliveryCreate", name = "面料送货单·新增", purpose = FieldResource.Purpose.OUTPUT)
+    public static class FabricDeliveryCreate {
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "送货日期", editable = true, order = 1)
+        private Boolean bizDate;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "采购明细", editable = true, order = 2)
+        private Boolean purchaseId;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "批次", editable = true, order = 3)
+        private Boolean batch;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "卷号", editable = true, order = 4)
+        private Boolean rollNumber;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "送货数量", editable = true, order = 5)
+        private Boolean quantity;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "供应商送货单号", editable = true, order = 6)
+        private Boolean supplierNo;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "预计到货日期", editable = true, order = 7)
+        private Boolean dueDate;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "毛重（千克）", editable = true, order = 8)
+        private Boolean grossWeight;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "净重（千克）", editable = true, order = 9)
+        private Boolean netWeight;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "备注", editable = true, order = 10)
+        private Boolean remark;
+    }
+
+    @FieldResource(value = "supplyAccessoryDelivery", name = "辅料送货单", purpose = FieldResource.Purpose.OUTPUT)
+    public static class AccessoryDelivery extends FabricDelivery {}
+
+    @FieldResource(value = "supplyAccessoryDeliveryCreate", name = "辅料送货单·新增", purpose = FieldResource.Purpose.OUTPUT)
+    public static class AccessoryDeliveryCreate extends FabricDeliveryCreate {}
+
     @FieldResource(value = "supplyReceipt", name = "采购收货", purpose = FieldResource.Purpose.OUTPUT)
     public static class Receipt {
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "供应商送货单", editable = true, order = 16)
+        private Boolean sourceId;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "编号", editable = false, order = 1)
         private Boolean number;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "状态", editable = false, order = 2)
@@ -77,6 +151,8 @@ public final class SupplyFields {
 
     @FieldResource(value = "supplyReceiptCreate", name = "采购收货·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class ReceiptCreate {
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "供应商送货单", editable = true, order = 7)
+        private Boolean sourceId;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "业务日期", editable = true, order = 1)
         private Boolean bizDate;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "采购明细", editable = true, order = 2)
@@ -150,6 +226,39 @@ public final class SupplyFields {
     /** 面料检验单，沿用来料质检的字段定义，授权按本资源独立登记。 */
     @FieldResource(value = "supplyFabricQuality", name = "面料检验单", purpose = FieldResource.Purpose.OUTPUT)
     public static class FabricQuality extends Quality {
+        /** 逐卷明细。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "逐卷明细", editable = true, order = 27)
+        private Boolean rolls;
+        /** 受检卷号。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "受检卷号", editable = true, order = 28)
+        private Boolean rollNo;
+        /** 卷实测数量。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "卷实测数量", editable = true, order = 29)
+        private Boolean rollQuantity;
+        /** 卷不良数量。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "卷不良数量", editable = true, order = 30)
+        private Boolean rollRejected;
+        /** 缺陷明细。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "缺陷明细", editable = true, order = 31)
+        private Boolean flaws;
+        /** 缺陷卷号。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "缺陷卷号", editable = true, order = 32)
+        private Boolean flawRollNo;
+        /** 缺陷名称。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "缺陷名称", editable = true, order = 33)
+        private Boolean flawName;
+        /** 缺陷位置。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "缺陷位置", editable = true, order = 34)
+        private Boolean flawPosition;
+        /** 缺陷扣分。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "缺陷扣分", editable = true, order = 35)
+        private Boolean flawPoints;
+        /** 缺陷数量。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "缺陷数量", editable = true, order = 36)
+        private Boolean flawQuantity;
+        /** 分项缺陷图片。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "分项缺陷图片", editable = true, order = 37)
+        private Boolean flawImages;
         /** 来源类型授权，见 {@link InspectionSource}。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "检验来源类型", editable = true, order = 25)
         private Boolean sourceType;
@@ -179,6 +288,39 @@ public final class SupplyFields {
     /** 面料检验单·新增，沿用来料质检的字段定义，授权按本资源独立登记。 */
     @FieldResource(value = "supplyFabricQualityCreate", name = "面料检验单·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class FabricQualityCreate extends QualityCreate {
+        /** 逐卷明细。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "逐卷明细", editable = true, order = 27)
+        private Boolean rolls;
+        /** 受检卷号。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "受检卷号", editable = true, order = 28)
+        private Boolean rollNo;
+        /** 卷实测数量。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "卷实测数量", editable = true, order = 29)
+        private Boolean rollQuantity;
+        /** 卷不良数量。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "卷不良数量", editable = true, order = 30)
+        private Boolean rollRejected;
+        /** 缺陷明细。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "缺陷明细", editable = true, order = 31)
+        private Boolean flaws;
+        /** 缺陷卷号。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "缺陷卷号", editable = true, order = 32)
+        private Boolean flawRollNo;
+        /** 缺陷名称。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "缺陷名称", editable = true, order = 33)
+        private Boolean flawName;
+        /** 缺陷位置。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "缺陷位置", editable = true, order = 34)
+        private Boolean flawPosition;
+        /** 缺陷扣分。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "缺陷扣分", editable = true, order = 35)
+        private Boolean flawPoints;
+        /** 缺陷数量。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "缺陷数量", editable = true, order = 36)
+        private Boolean flawQuantity;
+        /** 分项缺陷图片。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "分项缺陷图片", editable = true, order = 37)
+        private Boolean flawImages;
         /** 来源类型授权，见 {@link InspectionSource}。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "检验来源类型", editable = true, order = 25)
         private Boolean sourceType;
@@ -202,6 +344,42 @@ public final class SupplyFields {
     /** 辅料检验单，沿用来料质检的字段定义，授权按本资源独立登记。 */
     @FieldResource(value = "supplyAccessoryQuality", name = "辅料检验单", purpose = FieldResource.Purpose.OUTPUT)
     public static class AccessoryQuality extends Quality {
+        /** 抽样水平。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "抽样水平", editable = true, order = 27)
+        private Boolean samplingLevel;
+        /** 接收质量限。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "接收质量限", editable = true, order = 28)
+        private Boolean qualityLevel;
+        /** 缺陷明细。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "缺陷明细", editable = true, order = 29)
+        private Boolean flaws;
+        /** 缺陷名称。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "缺陷名称", editable = true, order = 31)
+        private Boolean flawName;
+        /** 缺陷位置。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "缺陷位置", editable = true, order = 32)
+        private Boolean flawPosition;
+        /** 缺陷扣分。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "缺陷扣分", editable = true, order = 33)
+        private Boolean flawPoints;
+        /** 缺陷数量。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "缺陷数量", editable = true, order = 34)
+        private Boolean flawQuantity;
+        /** 分项缺陷图片。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "分项缺陷图片", editable = true, order = 35)
+        private Boolean flawImages;
+        /** 应抽样本量。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "应抽样本量", editable = false, order = 36)
+        private Boolean aqlSample;
+        /** 接收数上限。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "接收数上限", editable = false, order = 37)
+        private Boolean aqlAc;
+        /** 拒收数下限。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "拒收数下限", editable = false, order = 38)
+        private Boolean aqlRe;
+        /** 抽样判定。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "抽样判定", editable = false, order = 39)
+        private Boolean aqlResult;
         /** 来源类型授权，见 {@link InspectionSource}。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "检验来源类型", editable = true, order = 25)
         private Boolean sourceType;
@@ -231,6 +409,30 @@ public final class SupplyFields {
     /** 辅料检验单·新增，沿用来料质检的字段定义，授权按本资源独立登记。 */
     @FieldResource(value = "supplyAccessoryQualityCreate", name = "辅料检验单·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class AccessoryQualityCreate extends QualityCreate {
+        /** 抽样水平。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "抽样水平", editable = true, order = 27)
+        private Boolean samplingLevel;
+        /** 接收质量限。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "接收质量限", editable = true, order = 28)
+        private Boolean qualityLevel;
+        /** 缺陷明细。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "缺陷明细", editable = true, order = 29)
+        private Boolean flaws;
+        /** 缺陷名称。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "缺陷名称", editable = true, order = 31)
+        private Boolean flawName;
+        /** 缺陷位置。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "缺陷位置", editable = true, order = 32)
+        private Boolean flawPosition;
+        /** 缺陷扣分。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "缺陷扣分", editable = true, order = 33)
+        private Boolean flawPoints;
+        /** 缺陷数量。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "缺陷数量", editable = true, order = 34)
+        private Boolean flawQuantity;
+        /** 分项缺陷图片。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "分项缺陷图片", editable = true, order = 35)
+        private Boolean flawImages;
         /** 来源类型授权，见 {@link InspectionSource}。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "检验来源类型", editable = true, order = 25)
         private Boolean sourceType;

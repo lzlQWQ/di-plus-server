@@ -9,6 +9,9 @@ import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmi
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyService;
 import com.diluxue.diplus.boot.module.business.supply.domain.dto.InspectionBatchDTO;
+import com.diluxue.diplus.boot.module.business.supply.domain.dto.AqlQueryDTO;
+import com.diluxue.diplus.boot.module.business.supply.domain.vo.AqlVO;
+import com.diluxue.diplus.boot.module.business.supply.domain.dto.DeliveryBatchDTO;
 import com.diluxue.diplus.boot.module.business.supply.domain.dto.InspectionSearchDTO;
 import com.diluxue.diplus.boot.module.business.supply.domain.dto.SupplyQueryDTO;
 import com.diluxue.diplus.boot.module.business.supply.domain.vo.InspectionOptionVO;
@@ -31,6 +34,21 @@ import org.springframework.web.bind.annotation.*;
 public class SupplyController {
     private final SupplyService service;
     private final com.diluxue.diplus.boot.module.business.supply.service.SupplyReferences references;
+
+    /** 校验面辅料入口及逐行授权，在同一事务内保存送货批次。 */
+    @Operation(summary = "按批次或卷号批量新建送货单")
+    @PostMapping("/deliveries")
+    @RepeatSubmit
+    public ResponseDTO<List<String>> createDeliveries(@PathVariable SupplyKind kind, @RequestBody @Valid DeliveryBatchDTO request) {
+        return ResponseDTO.ok(service.deliveries(kind, request));
+    }
+
+    /** 查询当前批量匹配的辅料抽样规则，实际保存时由服务端重新计算。 */
+    @Operation(summary = "查询辅料抽样数量与判定阈值")
+    @GetMapping("/aql")
+    public ResponseDTO<AqlVO> queryAql(@PathVariable SupplyKind kind, @ModelAttribute @Valid AqlQueryDTO input) {
+        return ResponseDTO.ok(service.aql(kind, input));
+    }
 
     @GetMapping("/options")
     public ResponseDTO<List<com.diluxue.diplus.base.common.domain.SelectOptionVO>> queryReferences(@PathVariable SupplyKind kind) {

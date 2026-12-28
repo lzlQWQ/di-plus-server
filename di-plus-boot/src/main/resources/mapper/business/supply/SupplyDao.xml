@@ -31,6 +31,23 @@
         </choose>
         <if test="lock">FOR SHARE</if>
     </select>
+    <!-- 送货记录的采购、物料和实际面辅料类别都须匹配，记录自身范围另由调用方收紧。 -->
+    <select id="deliveryReferences" resultType="long">
+        SELECT d.id FROM supply_record d
+        JOIN trade_order_line l ON l.id=d.purchase_id AND l.deleted=0 AND l.item_id=d.material_id
+        JOIN trade_order p ON p.id=l.order_id AND p.id=d.purchase_order_id AND p.deleted=0
+        JOIN material_item m ON m.id=d.material_id AND m.deleted=0 AND m.accessory_flag=#{accessory}
+        WHERE d.deleted=0
+        <choose>
+            <when test="accessory">AND d.kind='AccessoryDelivery' AND p.kind='ACCESSORY_PURCHASE'</when>
+            <otherwise>AND d.kind='FabricDelivery' AND p.kind='FABRIC_PURCHASE'</otherwise>
+        </choose>
+        <include refid="inspectionScope"><property name="scope" value="purchase"/><property name="owner" value="p"/></include>
+        <include refid="inspectionScope"><property name="scope" value="material"/><property name="owner" value="m"/></include>
+        <if test="subset != null and !subset.isEmpty()">
+            AND d.id IN <foreach collection="subset" item="key" open="(" close=")" separator=",">#{key}</foreach>
+        </if>
+    </select>
     <!-- 非收货检验必须按实际来源表连接。物料直检无需采购和仓库权限；复检须匹配真实入库批次。 -->
     <select id="independentInspections" resultType="long">
         SELECT q.id FROM supply_record q
@@ -38,6 +55,8 @@
         LEFT JOIN trade_order_line l ON l.id=q.purchase_id AND l.item_id=m.id AND l.deleted=0
         LEFT JOIN trade_order p ON p.id=l.order_id AND p.id=q.purchase_order_id AND p.deleted=0
         LEFT JOIN supply_record i ON i.id=q.source_id AND i.kind='Inbound' AND i.deleted=0
+        LEFT JOIN supply_record d ON d.id=q.source_id AND d.deleted=0 AND d.kind=
+            <choose><when test="accessory">'AccessoryDelivery'</when><otherwise>'FabricDelivery'</otherwise></choose>
         WHERE q.deleted=0 AND q.kind=<choose><when test="accessory">'AccessoryQuality'</when><otherwise>'FabricQuality'</otherwise></choose>
         <include refid="inspectionScope"><property name="scope" value="access.material"/><property name="owner" value="m"/></include>
         <if test="!documents.isEmpty()">
@@ -47,6 +66,10 @@
           OR (p.kind=<choose><when test="accessory">'ACCESSORY_PURCHASE'</when><otherwise>'FABRIC_PURCHASE'</otherwise></choose>
             <include refid="inspectionScope"><property name="scope" value="access.purchase"/><property name="owner" value="p"/></include>
             AND ((q.source_type='PURCHASE' AND q.source_id=l.id AND q.warehouse_id IS NULL)
+                OR (q.source_type='DELIVERY' AND d.material_id=m.id AND q.warehouse_id IS NULL
+                    AND d.purchase_id=l.id AND d.purchase_order_id=p.id
+                    <include refid="inspectionScope"><property name="scope" value="access.delivery"/><property name="owner" value="d"/></include>
+                )
                 OR (q.source_type='INBOUND' AND i.material_id=m.id AND i.warehouse_id=q.warehouse_id
                     AND i.purchase_id=l.id AND i.purchase_order_id=p.id
                     <include refid="inspectionScope"><property name="scope" value="access.inbound"/><property name="owner" value="i"/></include>
@@ -67,6 +90,10 @@
             SELECT m.id AS material_id, CONCAT(m.code,' · ',m.name) AS name,
             <choose>
                 <when test="mode == 'MATERIAL'">m.id, NULL AS quantity, NULL AS number, NULL AS batch</when>
+                <when test="mode == 'DELIVERY'">
+                    r.id, r.quantity, r.number, r.batch
+                    <if test="access.deliveryRoll != null">, r.roll_number</if>
+                </when>
                 <when test="mode == 'PURCHASE'">
                     l.id,l.quantity,CONCAT(p.order_no,' · 第',l.position_no,'行') AS number,NULL AS batch
                 </when>
@@ -75,6 +102,7 @@
                         <when test="mode == 'RECEIPT'"><include refid="uninspectedQuantity"/></when>
                         <otherwise>r.quantity</otherwise>
                     </choose> AS quantity, r.number, r.batch
+                    <if test="mode == 'RECEIPT' and access.deliveryRoll != null">, d.roll_number</if>
                 </otherwise>
             </choose>
             FROM material_item m
@@ -83,9 +111,22 @@
                 JOIN trade_order p ON p.id=l.order_id AND p.deleted=0 AND p.status IN ('APPROVED','FINANCED')
                     AND p.kind=<choose><when test="accessory">'ACCESSORY_PURCHASE'</when><otherwise>'FABRIC_PURCHASE'</otherwise></choose>
             </if>
+            <if test="mode == 'DELIVERY'">
+                JOIN supply_record r ON r.purchase_id=l.id AND r.purchase_order_id=p.id AND r.material_id=m.id AND r.deleted=0
+                    AND r.status='APPROVED' AND r.kind=
+                    <choose><when test="accessory">'AccessoryDelivery'</when><otherwise>'FabricDelivery'</otherwise></choose>
+                <include refid="inspectionScope"><property name="scope" value="access.delivery"/><property name="owner" value="r"/></include>
+            </if>
             <if test="mode == 'RECEIPT' or mode == 'INBOUND'">
                 JOIN supply_record r ON r.purchase_id=l.id AND r.purchase_order_id=p.id AND r.material_id=m.id AND r.deleted=0
                 JOIN basic_warehouse w ON w.id=r.warehouse_id AND w.deleted=0 AND w.enabled=1 AND w.parent_id IS NOT NULL
+                <!-- 仅关联真实同批送货行，送货不可见、已冲销或原直收时仍保留收货候选。 -->
+                <if test="mode == 'RECEIPT' and access.deliveryRoll != null">
+                    LEFT JOIN supply_record d ON d.id=r.source_id AND d.deleted=0 AND d.status='APPROVED'
+                        AND d.purchase_id=l.id AND d.purchase_order_id=p.id AND d.material_id=m.id AND d.batch=r.batch
+                        AND d.kind=<choose><when test="accessory">'AccessoryDelivery'</when><otherwise>'FabricDelivery'</otherwise></choose>
+                    <include refid="inspectionScope"><property name="scope" value="access.deliveryRoll"/><property name="owner" value="d"/></include>
+                </if>
             </if>
             WHERE m.deleted=0 AND m.disabled_flag=0 AND m.accessory_flag=#{accessory}
             <include refid="inspectionScope"><property name="scope" value="access.material"/><property name="owner" value="m"/></include>
@@ -263,7 +304,7 @@
             SELECT p.id, l.quantity AS qty
             FROM production p
             JOIN supply_record r ON r.order_id=p.order_id AND r.production_id=p.id AND r.kind='Progress' AND r.deleted=0
-            JOIN stock_line l ON l.progress_id IS NOT NULL AND COALESCE(l.progress_id, l.source_line_id)=r.id AND l.deleted=0
+            JOIN stock_line l ON l.progress_id IS NOT NULL AND COALESCE(l.progress_id, l.source_line_id, l.sales_line_id)=r.id AND l.deleted=0
             JOIN stock_document d ON d.id=l.document_id AND d.kind='selfin' AND d.deleted=0
                 AND d.status IN ('DRAFT','APPROVED','POSTED')
             <if test="exceptStockId != null">WHERE d.id != #{exceptStockId}</if>
@@ -311,7 +352,7 @@
             <!-- 配货一直占用至销售过账。关联销售草稿不再重复占用，销售冲销后配货自动恢复占用。 -->
             WHEN d.kind='allocate' THEN l.quantity - COALESCE((
                 SELECT SUM(u.quantity) FROM stock_line u JOIN stock_document h ON h.id=u.document_id
-                WHERE COALESCE(u.progress_id, u.source_line_id)=l.id AND u.source_line_id IS NOT NULL
+                WHERE COALESCE(u.progress_id, u.source_line_id, u.sales_line_id)=l.id AND u.source_line_id IS NOT NULL
                   AND u.deleted=0 AND h.deleted=0 AND h.kind='sale' AND h.status='POSTED'
             ),0)
             WHEN d.kind='sale' AND l.source_line_id IS NOT NULL THEN 0
@@ -400,7 +441,7 @@
             AND id != #{id} AND <include refid="active"/> FOR SHARE)
             <!-- 报工已持排他锁，新建与编辑自制入库须持同一锁。此处按读已提交查询，避免反向锁库存单。 -->
             OR EXISTS(SELECT 1 FROM stock_line l JOIN stock_document d ON d.id=l.document_id
-                WHERE l.progress_id IS NOT NULL AND COALESCE(l.progress_id, l.source_line_id)=#{id} AND l.deleted=0 AND d.deleted=0 AND d.kind='selfin'
+                WHERE l.progress_id IS NOT NULL AND COALESCE(l.progress_id, l.source_line_id, l.sales_line_id)=#{id} AND l.deleted=0 AND d.deleted=0 AND d.kind='selfin'
                   AND d.status IN ('DRAFT','APPROVED','POSTED'))
     </select>
     <insert id="event">
