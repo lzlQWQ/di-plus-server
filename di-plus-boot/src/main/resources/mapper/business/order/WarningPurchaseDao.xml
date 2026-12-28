@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.order.dao.WarningPurchaseDao">
+    <!-- 转单关联需长期追溯，即使原安全库存明细不再生效也不能丢失仓库身份。 -->
+    <sql id="referencesWarehouse">
+        EXISTS(SELECT 1 FROM stock_warning_purchase WHERE warehouse_id = #{id} FOR SHARE)
+    </sql>
+    <!-- 对每个必要来源判断采购范围，不把看不见的在途或草稿当成零。 -->
+    <sql id="visible">
+        <choose>
+            <when test="dataScope != null and dataScope.kind.name() == 'ALL'">1</when>
+            <when test="dataScope != null and dataScope.kind.name() == 'SELF'">p.create_by = #{dataScope.userId}</when>
+            <when test="dataScope != null and (dataScope.kind.name() == 'DEPARTMENTS' or dataScope.kind.name() == 'SELF_OR_DEPARTMENTS')
+                         and dataScope.departmentIds != null and !dataScope.departmentIds.isEmpty()">
+                (p.department_id IN
+                <foreach collection="dataScope.departmentIds" item="department" open="(" close=")" separator=",">#{department}</foreach>
+                <if test="dataScope.kind.name() == 'SELF_OR_DEPARTMENTS'">OR p.create_by = #{dataScope.userId}</if>)
+            </when>
+            <otherwise>0</otherwise>
+        </choose>
+    </sql>
+    <!-- 已转单用不可变仓库主键。普通采购按全局唯一的完整标签、编码或名称精确识别。 -->
+    <select id="purchases" resultType="com.diluxue.diplus.boot.module.business.order.dao.WarningPurchaseDao$Purchase"
+            useCache="false" flushCache="true">
+        SELECT IF(v.visible, v.id, NULL) AS id, IF(v.visible, v.line_id, NULL) AS line_id,
+               IF(v.visible, v.order_no, NULL) AS order_no, IF(v.visible, v.status, NULL) AS status,
+               IF(v.visible, v.quantity, NULL) AS quantity, IF(v.visible, v.safety_line_id, NULL) AS safety_line_id,
+               v.visible, v.ambiguous
+        FROM (
+            SELECT p.id, l.id AS line_id, p.order_no, IF(p.deleted = 1, 'DELETED', p.status) AS status,
+                   l.quantity, w.safety_line_id, <include refid="visible"/> AS visible, p.create_time,
+                   (w.id IS NULL AND EXISTS(
+                       <include refid="com.diluxue.diplus.boot.module.business.basic.warehouse.dao.BasicWarehouseDao.purchaseWarehouseMatch"/>
+                       AND wh.id != #{warehouseId}
+                   )) AS ambiguous
+            FROM trade_order_line l
+            JOIN trade_order p ON p.id = l.order_id AND p.kind = #{kind}
+            LEFT JOIN stock_warning_purchase w ON w.id = p.id
+            WHERE l.item_id = #{itemId} AND l.unit_name = #{unit}
+              AND ((w.warehouse_id = #{warehouseId} AND w.line_id = l.id)
+                OR (w.id IS NULL AND EXISTS(
+                    <include refid="com.diluxue.diplus.boot.module.business.basic.warehouse.dao.BasicWarehouseDao.purchaseWarehouseMatch"/>
+                    AND wh.id = #{warehouseId}
+                )))
+              AND ((p.deleted = 0 AND l.deleted = 0 AND p.status IN ('DRAFT','APPROVED','FINANCED'))
+                OR (w.safety_line_id = #{safetyLineId} AND w.line_id = l.id))
+        ) v
+        ORDER BY v.create_time DESC, v.id DESC, v.line_id DESC
+    </select>
+    <!-- 调用方必须先在当前采购范围内取得单据，外部接口不直接返回来源主键。 -->
+    <select id="source" resultType="long">
+        SELECT safety_line_id FROM stock_warning_purchase WHERE id = #{id}
+    </select>
+    <!-- 原采购新增可能裁剪未授权字段，仅允许绑定当前人本次刚创建且维度、数量完全吻合的采购草稿。 -->
+    <insert id="bind">
+        INSERT INTO stock_warning_purchase (id, safety_line_id, warehouse_id, line_id, create_by)
+        SELECT p.id, #{safetyLineId}, #{warehouseId}, l.id, #{userId}
+        FROM trade_order p
+        JOIN trade_order_line l ON l.order_id = p.id AND l.deleted = 0
+        WHERE p.id = #{id} AND p.kind IN ('FABRIC_PURCHASE','ACCESSORY_PURCHASE')
+          AND p.deleted = 0 AND p.status = 'DRAFT' AND p.create_by = #{userId}
+          AND p.warehouse = #{warehouseName} AND l.item_id = #{itemId} AND l.unit_name = #{unit}
+          AND l.quantity = #{quantity}
+    </insert>
+</mapper>
