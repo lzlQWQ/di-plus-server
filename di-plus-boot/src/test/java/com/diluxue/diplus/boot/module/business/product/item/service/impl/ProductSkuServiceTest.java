@@ -9,6 +9,7 @@ import com.diluxue.diplus.base.common.domain.UserPermission;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.product.item.controller.admin.ProductBarcodeController;
 import com.diluxue.diplus.boot.module.business.product.item.controller.admin.ProductItemController;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductSkuDao;
@@ -22,7 +23,9 @@ import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductBar
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductBarcodeVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductPriceExcelVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductPriceVO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemColorEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemSizeEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemBrandEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductSkuVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductSkuEntity;
@@ -98,6 +101,7 @@ class ProductSkuServiceTest {
         var item = new ProductItemEntity();
         item.setId(10L);
         item.setDisabledFlag(false);
+        item.setSplitBrandFlag(false);
         when(items.lockItems(List.of(10L), scope)).thenReturn(List.of(item));
         // 同款不同规格，不可将同款下第一条记录当作目标行。
         first.setId(20L);
@@ -295,5 +299,236 @@ class ProductSkuServiceTest {
         assertTrue(fields.canView("productPrice", "barcode"));
         assertEquals(Boolean.FALSE, ReflectionTestUtils.invokeMethod(service, "readableSku", "productPrice", "barcode"));
         verifyNoInteractions(skus);
+    }
+
+    /** 执行流程：核对新增、查看、编辑、审码分别授权，价格只展示子款。 */
+    @Test
+    void variantCatalogAndReviewActionsAreIndependent() throws ReflectiveOperationException {
+        // 价格页面不得通过投影获得改码能力。
+        for (var key : List.of("subItemCode", "subItemName", "brandItemCode", "oldBarcode", "externalBarcode")) {
+            assertTrue(fields.canEdit("productBarcodeCreate", key));
+            assertTrue(fields.canEdit("productBarcode", key));
+            assertFalse(fields.canEdit("productPrice", key));
+        }
+        assertTrue(fields.canEdit("productBarcode", "barcodeApprovedFlag"));
+        assertFalse(fields.canEdit("productBarcodeCreate", "barcodeApprovedFlag"));
+        assertFalse(fields.canEdit("productBarcode", "barcodeApproverName"));
+        assertFalse(fields.canEdit("productBarcode", "barcodeApproveTime"));
+        // 两个审批动作不共用价格审核、启停或普通编辑权限。
+        for (var operation : List.of("approve", "revoke")) {
+            String method = "approve".equals(operation) ? "updateApproval" : "updateRevocation";
+            var grant = ProductBarcodeController.class.getMethod(method, ProductBarcodeUpdateDTO.Review.class)
+                    .getAnnotation(SaCheckPermission.class);
+            assertEquals(SaMode.AND, grant.mode());
+            assertEquals(Set.of("product:item:query", "product:barcode:query", "product:barcode:" + operation),
+                    Set.of(grant.value()));
+        }
+    }
+
+    /** 执行流程：局部编辑外部码，保留其余旧值，检查空子款号及子款名约束。 */
+    @Test
+    void normalizesSubmittedFieldsOnly() {
+        // 不清洗未提交的历史值，前导零为编码的一部分。
+        first.setSubItemCode("001 ");
+        first.setOldBarcode(" 009 ");
+        first.setExternalBarcode(" 007 ");
+        ReflectionTestUtils.invokeMethod(ProductItemServiceImpl.class, "normalizeVariant", first, Set.of("externalBarcode"));
+        assertEquals("007", first.getExternalBarcode());
+        assertEquals(" 009 ", first.getOldBarcode());
+        assertEquals("001 ", first.getSubItemCode());
+        first.setSubItemCode(null);
+        first.setSubItemName("子款");
+        assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(ProductItemServiceImpl.class,
+                "normalizeVariant", first, Set.of("subItemCode")));
+        first.setSubItemName(null);
+        ReflectionTestUtils.invokeMethod(ProductItemServiceImpl.class, "normalizeVariant", first, Set.of("subItemCode"));
+        assertEquals("", first.getSubItemCode());
+    }
+
+    /** 执行流程：构造具有相同款色码的原款与两个子款，批量发号和调价均不得覆盖子款。 */
+    @Test
+    void originalBatchActionsDoNotOverwriteVariants() {
+        // 原款及两个子款的款色、款码、品牌完全相同，仅子款号不同。
+        var scope = resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM);
+        var item = new ProductItemEntity();
+        item.setId(10L);
+        item.setVersion(6);
+        item.setSplitBrandFlag(false);
+        item.setDisabledFlag(false);
+        item.setOutPrice(BigDecimal.ZERO);
+        when(items.lockItems(Set.of(10L), scope)).thenReturn(List.of(item));
+        var color = new ProductItemColorEntity();
+        color.setId(51L);
+        color.setDisabledFlag(false);
+        var size = new ProductItemSizeEntity();
+        size.setId(52L);
+        size.setDisabledFlag(false);
+        when(items.readColors(10L, false, scope)).thenReturn(List.of(color));
+        when(items.readSizes(10L, false, scope)).thenReturn(List.of(size));
+        var rows = List.of(first, new ProductSkuEntity(), new ProductSkuEntity());
+        for (int index = 0; index < rows.size(); index++) {
+            ProductSkuEntity row = rows.get(index);
+            row.setId(20L + index);
+            row.setItemId(10L);
+            row.setItemColorId(51L);
+            row.setItemSizeId(52L);
+            row.setPriceApprovedFlag(false);
+            row.setSubItemCode(index == 0 ? "" : "0" + index);
+            row.setOutPrice(BigDecimal.valueOf(index));
+        }
+        when(items.lockSkus(List.of(10L), scope)).thenReturn(rows);
+        var access = mock(FieldAccess.class);
+        when(access.canView(anyString(), anyString())).thenReturn(true);
+        var entry = new ProductItemServiceImpl(null, null, null, null, null,
+                skus, null, null, null, null, null, access, resolver, null, null);
+        ReflectionTestUtils.setField(entry, "baseMapper", items);
+        var action = new ProductItemActionDTO();
+        action.setId(10L);
+        action.setVersion(6);
+        assertEquals(0, entry.generateSkus(action));
+        assertEquals(0, entry.updatePrices(action));
+        verifyNoInteractions(skus);
+    }
+
+    /** 执行流程：校验审码防重、错版本、已审修改及无权查看的子款。 */
+    @Test
+    void reviewedAndHiddenBarcodesCannotBeChanged() {
+        // 审码只看本条规格的版本及审核状态，不用价格审核代替。
+        var scope = resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM);
+        var item = new ProductItemEntity();
+        item.setId(10L);
+        item.setDisabledFlag(false);
+        item.setSplitBrandFlag(false);
+        when(items.lockItems(List.of(10L), scope)).thenReturn(List.of(item));
+        var access = mock(FieldAccess.class);
+        when(access.canView(anyString(), anyString())).thenReturn(true);
+        var entry = new ProductItemServiceImpl(null, null, null, null, null,
+                skus, null, null, null, null, null, access, resolver, null, null);
+        ReflectionTestUtils.setField(entry, "baseMapper", items);
+        first.setBarcodeApprovedFlag(true);
+        var review = new ProductBarcodeUpdateDTO.Review();
+        review.setItemId(10L);
+        review.setId(20L);
+        review.setVersion(4);
+        assertThrows(BusinessException.class, () -> entry.reviewBarcode(review, false));
+        review.setVersion(3);
+        assertTrue(assertThrows(BusinessException.class, () -> entry.reviewBarcode(review, true))
+                .getMessage().contains("条码审核状态"));
+        var patch = new ProductBarcodeUpdateDTO();
+        patch.setItemId(10L);
+        patch.setId(20L);
+        patch.setVersion(3);
+        assertTrue(assertThrows(BusinessException.class, () -> entry.updateBarcode(patch))
+                .getMessage().contains("撤销条码审核"));
+        first.setSubItemCode("0001");
+        when(access.canView("productBarcode", "subItemCode")).thenReturn(false);
+        assertTrue(assertThrows(BusinessException.class, () -> entry.reviewBarcode(review, false))
+                .getMessage().contains("字段查看权限"));
+        verifyNoInteractions(skus);
+    }
+
+    /** 执行流程：价格页获同名列，撤销条码查询后不允许按子款过滤或导出数据。 */
+    @Test
+    void variantReadRequiresBarcodeQuery() {
+        // 价格自身与来源字段都可读，但缺少来源查询。
+        var row = new ProductPriceVO();
+        row.setSubItemCode("001");
+        row.setBarcodeApprovedFlag(true);
+        try (var actions = mockStatic(StpAdminUtil.class)) {
+            assertEquals(Boolean.FALSE, ReflectionTestUtils.invokeMethod(service, "readableSku", "productPrice", "barcode"));
+            assertEquals(Boolean.FALSE, ReflectionTestUtils.invokeMethod(service, "readableSku", "productPrice", "subItemCode"));
+            ReflectionTestUtils.invokeMethod(service, "protectSkuRows", List.of(row), "productPrice", false);
+            assertNull(row.getSubItemCode());
+            assertNull(row.getBarcodeApprovedFlag());
+            actions.when(() -> StpAdminUtil.hasPermission("product:barcode:query")).thenReturn(true);
+            assertEquals(Boolean.TRUE, ReflectionTestUtils.invokeMethod(service, "readableSku", "productPrice", "subItemCode"));
+        }
+    }
+
+    /** 执行流程：授予部分品牌，使用另一个品牌的已知规格主键尝试改价、审价、撤审及停用。 */
+    @Test
+    void hiddenBrandRejectedByPriceAndLegacyActions() {
+        // 款号本身可见且有一个可选品牌，但待修改的规格属于另一个品牌。
+        var access = mock(FieldAccess.class);
+        when(access.canView(anyString(), anyString())).thenReturn(true);
+        var entry = new ProductItemServiceImpl(null, null, null, null, null,
+                skus, null, null, null, null, null, access, resolver, null, null);
+        ReflectionTestUtils.setField(entry, "baseMapper", items);
+        var scope = resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM);
+        var item = new ProductItemEntity();
+        item.setId(10L);
+        item.setVersion(5);
+        item.setDisabledFlag(false);
+        item.setSplitBrandFlag(true);
+        when(items.lockItems(List.of(10L), scope)).thenReturn(List.of(item));
+        when(items.lockItems(Set.of(10L), scope)).thenReturn(List.of(item));
+        when(items.lockSkus(Set.of(10L), scope)).thenReturn(List.of(first));
+        var allowed = new ProductItemBrandEntity();
+        allowed.setId(42L);
+        allowed.setBrandId(82L);
+        when(resolver.resolve(DataScopeTypeEnum.PRODUCT_BRAND)).thenReturn(scope);
+        when(items.readBrands(10L, false, scope)).thenReturn(List.of(allowed));
+        when(items.lockBrandDisabled(82L, scope)).thenReturn(false);
+        first.setItemBrandId(41L);
+        first.setDisabledFlag(false);
+        var legacy = new ProductItemActionDTO();
+        legacy.setId(10L);
+        legacy.setVersion(5);
+        legacy.setSkuId(20L);
+        legacy.setPriceApprovedFlag(true);
+        legacy.setDisabledFlag(true);
+        var edit = new ProductPriceUpdateDTO();
+        edit.setId(20L);
+        edit.setItemId(10L);
+        edit.setVersion(3);
+        var review = new ProductPriceUpdateDTO.Approval();
+        review.setId(20L);
+        review.setItemId(10L);
+        review.setVersion(3);
+        try (var grants = mockStatic(StpAdminUtil.class)) {
+            grants.when(() -> StpAdminUtil.hasPermission("product:brand:query")).thenReturn(true);
+            assertTrue(assertThrows(BusinessException.class, () -> entry.updatePrice(edit)).getMessage().contains("原规格品牌"));
+            assertTrue(assertThrows(BusinessException.class, () -> entry.reviewPrice(review, true)).getMessage().contains("原规格品牌"));
+            assertTrue(assertThrows(BusinessException.class, () -> entry.reviewPrice(review, false)).getMessage().contains("原规格品牌"));
+            assertTrue(assertThrows(BusinessException.class, () -> entry.updatePrices(legacy)).getMessage().contains("原规格品牌"));
+            assertTrue(assertThrows(BusinessException.class, () -> entry.approvePrice(legacy)).getMessage().contains("原规格品牌"));
+            assertTrue(assertThrows(BusinessException.class, () -> entry.updateSkuStatus(legacy)).getMessage().contains("原规格品牌"));
+        }
+        verifyNoInteractions(skus);
+    }
+
+    /** 执行流程：单独撤销来源查询、来源子款查看和价格子款查看，任一缺失都应拒绝。 */
+    @Test
+    void variantPriceRequiresBothSubItemFieldsAndSourceAction() {
+        var access = mock(FieldAccess.class);
+        when(access.canView(anyString(), anyString())).thenReturn(true);
+        var entry = new ProductItemServiceImpl(null, null, null, null, null,
+                skus, null, null, null, null, null, access, resolver, null, null);
+        ReflectionTestUtils.setField(entry, "baseMapper", items);
+        first.setSubItemCode("01");
+        var edit = new ProductPriceUpdateDTO();
+        edit.setId(20L);
+        edit.setItemId(10L);
+        edit.setVersion(3);
+        try (var grants = mockStatic(StpAdminUtil.class)) {
+            assertTrue(assertThrows(BusinessException.class, () -> entry.updatePrice(edit)).getMessage().contains("子款号"));
+            grants.when(() -> StpAdminUtil.hasPermission("product:barcode:query")).thenReturn(true);
+            when(access.canView("productBarcode", "subItemCode")).thenReturn(false);
+            assertTrue(assertThrows(BusinessException.class, () -> entry.updatePrice(edit)).getMessage().contains("子款号"));
+            when(access.canView("productBarcode", "subItemCode")).thenReturn(true);
+            when(access.canView("productPrice", "subItemCode")).thenReturn(false);
+            assertTrue(assertThrows(BusinessException.class, () -> entry.updatePrice(edit)).getMessage().contains("子款号"));
+        }
+        verifyNoInteractions(skus);
+    }
+
+    /** 执行流程：对比关联本人可读的范围与可操作范围，候选不得扩大。 */
+    @Test
+    void candidateScopeDoesNotWidenWithReadScope() {
+        // 模拟按部门和创建人扩大的只读结果，写入仍保持配置的本人范围。
+        var display = new ResolvedDataScope(ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS, 9L, List.of(11L));
+        when(resolver.read(DataScopeTypeEnum.PRODUCT_ITEM)).thenReturn(display);
+        assertEquals(display, ReflectionTestUtils.invokeMethod(service, "skuReadScope", false));
+        assertEquals(resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM), ReflectionTestUtils.invokeMethod(service, "skuReadScope", true));
     }
 }

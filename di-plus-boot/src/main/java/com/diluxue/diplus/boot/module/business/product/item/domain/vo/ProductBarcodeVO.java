@@ -87,6 +87,46 @@ public class ProductBarcodeVO {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private String barcode;
 
+    /** 子款号。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "子款号", editable = true, order = 31)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String subItemCode;
+
+    /** 子款名。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "子款名", editable = true, order = 32)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String subItemName;
+
+    /** 品牌款号。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "品牌款号", editable = true, order = 33)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String brandItemCode;
+
+    /** 原条码。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "原条码", editable = true, order = 34)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String oldBarcode;
+
+    /** 外部码。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "外部码", editable = true, order = 35)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String externalBarcode;
+
+    /** 条码审核。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "条码审核", editable = true, order = 36)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Boolean barcodeApprovedFlag;
+
+    /** 条码审核人。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "条码审核人", editable = false, order = 37)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String barcodeApproverName;
+
+    /** 条码审核时间。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "条码审核时间", editable = false, order = 38)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private LocalDateTime barcodeApproveTime;
+
     /** 条码停用。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "条码停用", editable = true, order = 14)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
@@ -139,5 +179,25 @@ public class ProductBarcodeVO {
         /** 条码。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "条码", editable = true, order = 105)
         private Boolean barcode;
+
+        /** 子款号。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "子款号", editable = true, order = 106)
+        private Boolean subItemCode;
+
+        /** 子款名。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "子款名", editable = true, order = 107)
+        private Boolean subItemName;
+
+        /** 品牌款号。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "品牌款号", editable = true, order = 108)
+        private Boolean brandItemCode;
+
+        /** 原条码。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "原条码", editable = true, order = 109)
+        private Boolean oldBarcode;
+
+        /** 外部码。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "外部码", editable = true, order = 110)
+        private Boolean externalBarcode;
     }
 }

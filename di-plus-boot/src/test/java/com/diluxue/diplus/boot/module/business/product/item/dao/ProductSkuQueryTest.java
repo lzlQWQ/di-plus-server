@@ -178,4 +178,28 @@ class ProductSkuQueryTest {
         // 未登记字段不进入后续 SQL。
         assertThrows(BusinessException.class, () -> PageUtil.validateHeaders(barcode));
     }
+
+    /** 执行流程：绑定子款号和独立审码条件，候选按完整组合排除，存量使用字面筛选。 */
+    @Test
+    void subItemCandidatesAndExistingBarcodeFiltersAreDistinct() {
+        // 未发号候选判断唯一约束，不能通过模糊匹配排除其他子款。
+        var query = new ProductSkuQueryDTO();
+        query.setSubItemCode("001%_");
+        String pending = sql("queryBarcodes", Map.of("query", query, "scope", ITEM_SCOPE,
+                "brandScope", BRAND_SCOPE, "candidates", true));
+        assertTrue(pending.contains("s.sub_item_code = COALESCE(?, '')"));
+        assertFalse(pending.contains("INSTR(s.sub_item_code"));
+        query.setId(9L);
+        query.setOldBarcode("0001");
+        query.setExternalBarcode("007");
+        query.setBarcodeApprovedFlag(false);
+        String existing = sql("queryBarcodes", Map.of("query", query, "scope", ITEM_SCOPE,
+                "brandScope", BRAND_SCOPE, "candidates", false));
+        assertTrue(existing.contains("INSTR(s.sub_item_code, ?)"));
+        assertTrue(existing.contains("INSTR(s.old_barcode, ?)"));
+        assertTrue(existing.contains("INSTR(s.external_barcode, ?)"));
+        assertTrue(existing.contains("s.barcode_approved_flag = ?"));
+        assertTrue(existing.contains("product_customer_price cp WHERE cp.sku_id = s.id AND cp.deleted = 0"));
+        assertFalse(existing.contains("001%_"));
+    }
 }

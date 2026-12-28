@@ -74,6 +74,36 @@ public class ProductBarcodeUpdateDTO {
     @Size(max = 64, groups = FieldAccess.Update.class)
     private String barcode;
 
+    /** 子款号。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 64, groups = FieldAccess.Update.class)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String subItemCode;
+
+    /** 子款名。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 128, groups = FieldAccess.Update.class)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String subItemName;
+
+    /** 品牌款号。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 64, groups = FieldAccess.Update.class)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String brandItemCode;
+
+    /** 原条码。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 64, groups = FieldAccess.Update.class)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String oldBarcode;
+
+    /** 外部码。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 64, groups = FieldAccess.Update.class)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String externalBarcode;
+
     /** 启停不能夹带改码内容。 */
     @Data
     @Schema(name = "ProductBarcodeStatus")
@@ -99,5 +129,27 @@ public class ProductBarcodeUpdateDTO {
         @AuditField(policy = AuditFieldPolicy.IGNORE)
         @NotNull
         private Boolean disabledFlag;
+    }
+
+    /** 审码独立于启停和价格审核，仅接收目标及版本。 */
+    @Data
+    @Schema(name = "ProductBarcodeReview")
+    public static class Review {
+        /** 规格主键。 */
+        @SerializeAsString
+        @NotNull
+        @Positive
+        private Long id;
+
+        /** 规格版本。 */
+        @NotNull
+        @PositiveOrZero
+        private Integer version;
+
+        /** 款号。 */
+        @SerializeAsString
+        @NotNull
+        @Positive
+        private Long itemId;
     }
 }

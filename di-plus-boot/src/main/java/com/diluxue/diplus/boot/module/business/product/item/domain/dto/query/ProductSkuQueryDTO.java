@@ -25,6 +25,7 @@ import org.springframework.format.annotation.DateTimeFormat;
 @EqualsAndHashCode(callSuper = true)
 @PageParam.Headers(resource = "productBarcode", value = {
         "itemCode:itemId", "itemName", "colorName:itemColorId", "sizeName:itemSizeId", "brandName:itemBrandId",
+        "subItemCode", "subItemName", "brandItemCode", "oldBarcode", "externalBarcode", "barcodeApprovedFlag",
         "barcode", "disabledFlag", "priceApprovedFlag", "createTime", "updateTime"
 })
 public class ProductSkuQueryDTO extends ExtensionQuery {
@@ -74,6 +75,35 @@ public class ProductSkuQueryDTO extends ExtensionQuery {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private String barcode;
 
+    /** 子款号。 */
+    @Size(max = 64, groups = {Default.class, Filter.class})
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String subItemCode;
+
+    /** 子款名。 */
+    @Size(max = 128, groups = {Default.class, Filter.class})
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String subItemName;
+
+    /** 品牌款号。 */
+    @Size(max = 64, groups = {Default.class, Filter.class})
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String brandItemCode;
+
+    /** 原条码。 */
+    @Size(max = 64, groups = {Default.class, Filter.class})
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String oldBarcode;
+
+    /** 外部码。 */
+    @Size(max = 64, groups = {Default.class, Filter.class})
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String externalBarcode;
+
+    /** 条码审核。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Boolean barcodeApprovedFlag;
+
     /** 已生成规格的停用状态。 */
     private Boolean disabledFlag;
 
@@ -116,6 +146,7 @@ public class ProductSkuQueryDTO extends ExtensionQuery {
      */
     @PageParam.Headers(resource = "productPrice", value = {
             "itemCode:itemId", "itemName", "colorName:itemColorId", "sizeName:itemSizeId", "brandName:itemBrandId",
+            "subItemCode", "subItemName", "brandItemCode", "oldBarcode", "externalBarcode", "barcodeApprovedFlag",
             "barcode", "disabledFlag", "priceApprovedFlag", "createTime", "updateTime",
             "tagPrice", "outPrice", "costPrice", "effectiveFrom", "effectiveTo"
     })

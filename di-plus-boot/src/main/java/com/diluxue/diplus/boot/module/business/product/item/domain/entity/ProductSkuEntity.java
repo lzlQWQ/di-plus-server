@@ -8,6 +8,7 @@ import com.diluxue.diplus.base.common.domain.BaseEntity;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 
@@ -45,6 +46,31 @@ public class ProductSkuEntity extends BaseEntity {
 
     /** 条码。 */
     private String barcode;
+
+    /** 子款号。 */
+    private String subItemCode;
+
+    /** 子款名。 */
+    private String subItemName;
+
+    /** 品牌款号。 */
+    private String brandItemCode;
+
+    /** 原条码。 */
+    private String oldBarcode;
+
+    /** 外部码。 */
+    private String externalBarcode;
+
+    /** 条码审核。 */
+    private Boolean barcodeApprovedFlag;
+
+    /** 条码审核人。 */
+    @SerializeAsString
+    private Long barcodeApproverId;
+
+    /** 条码审核时间。 */
+    private LocalDateTime barcodeApproveTime;
 
     /** 吊牌价（元）。 */
     private BigDecimal tagPrice;

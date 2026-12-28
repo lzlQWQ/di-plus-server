@@ -47,6 +47,12 @@
             <when test="header.field == 'sizeName'">z.name</when>
             <when test="header.field == 'brandName'">b.name</when>
             <when test="header.field == 'barcode'">s.barcode</when>
+            <when test="header.field == 'subItemCode'">s.sub_item_code</when>
+            <when test="header.field == 'subItemName'">s.sub_item_name</when>
+            <when test="header.field == 'brandItemCode'">s.brand_item_code</when>
+            <when test="header.field == 'oldBarcode'">s.old_barcode</when>
+            <when test="header.field == 'externalBarcode'">s.external_barcode</when>
+            <when test="header.field == 'barcodeApprovedFlag'">s.barcode_approved_flag</when>
             <when test="header.field == 'disabledFlag'">s.disabled_flag</when>
             <when test="header.field == 'priceApprovedFlag'">s.price_approved_flag</when>
             <when test="header.field == 'createTime'">s.create_time</when>
@@ -78,6 +84,14 @@
         <if test="query.sizeName != null and query.sizeName != ''">AND INSTR(z.name, #{query.sizeName}) > 0</if>
         <if test="query.brandName != null and query.brandName != ''">AND INSTR(b.name, #{query.brandName}) > 0</if>
         <if test="query.barcode != null and query.barcode != ''">AND INSTR(s.barcode, #{query.barcode}) > 0</if>
+        <if test="prices or !candidates">
+            <if test="query.subItemCode != null and query.subItemCode != ''">AND INSTR(s.sub_item_code, #{query.subItemCode}) > 0</if>
+            <if test="query.subItemName != null and query.subItemName != ''">AND INSTR(s.sub_item_name, #{query.subItemName}) > 0</if>
+            <if test="query.brandItemCode != null and query.brandItemCode != ''">AND INSTR(s.brand_item_code, #{query.brandItemCode}) > 0</if>
+            <if test="query.oldBarcode != null and query.oldBarcode != ''">AND INSTR(s.old_barcode, #{query.oldBarcode}) > 0</if>
+            <if test="query.externalBarcode != null and query.externalBarcode != ''">AND INSTR(s.external_barcode, #{query.externalBarcode}) > 0</if>
+            <if test="query.barcodeApprovedFlag != null">AND s.barcode_approved_flag = #{query.barcodeApprovedFlag}</if>
+        </if>
         <if test="query.disabledFlag != null">AND s.disabled_flag = #{query.disabledFlag}</if>
         <if test="query.priceApprovedFlag != null">AND s.price_approved_flag = #{query.priceApprovedFlag}</if>
         <if test="!candidates">
@@ -116,6 +130,16 @@
         </choose>
     </sql>
 
+    <!-- 定价关系跟随规格主键，改配会错误转移到另一子款。调用前已锁定来源款号及该规格。 -->
+    <select id="hasCustomerPrice" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM product_customer_price cp WHERE cp.sku_id = #{id} AND cp.deleted = 0)
+    </select>
+
+    <!-- 两个页面使用同一组子款和条码属性，分别裁剪查看权限。 -->
+    <sql id="variantColumns">
+        s.sub_item_code, s.sub_item_name, s.brand_item_code, s.old_barcode, s.external_barcode, s.barcode_approved_flag
+    </sql>
+
     <select id="queryBarcodes" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductBarcodeVO">
         <bind name="prices" value="false"/>
         SELECT <include refid="identity"/>
@@ -128,13 +152,18 @@
                 LEFT JOIN product_item_brand r ON p.split_brand_flag = 1 AND r.item_id = p.id AND r.deleted = 0
                 <include refid="visibleBrand"/>
                 LEFT JOIN product_sku s ON s.item_id = p.id AND s.item_color_id = c.id AND s.item_size_id = z.id
-                    AND s.brand_scope = COALESCE(r.id, 0) AND s.deleted = 0
+                    AND s.brand_scope = COALESCE(r.id, 0) AND s.sub_item_code = COALESCE(#{query.subItemCode}, '')
+                    AND s.deleted = 0
                 WHERE p.deleted = 0 AND s.id IS NULL
             </when>
             <otherwise>
                 , s.id, s.version, s.barcode, s.disabled_flag, s.price_approved_flag, s.create_time, s.update_time
+                , <include refid="variantColumns"/>, s.barcode_approve_time
+                , (SELECT u.real_name FROM `user` u WHERE u.id = s.barcode_approver_id AND u.deleted = 0) AS barcode_approver_name
                 <if test="page == null and query.id != null">
                     , (p.disabled_flag = 0 AND s.disabled_flag = 1 AND s.price_approved_flag = 0
+                        AND s.barcode_approved_flag = 0
+                        AND NOT EXISTS (SELECT 1 FROM product_customer_price cp WHERE cp.sku_id = s.id AND cp.deleted = 0)
                         AND s.tag_price IS NULL AND s.out_price IS NULL AND s.cost_price IS NULL
                         AND NOT EXISTS (SELECT 1 FROM product_set_sku link WHERE link.deleted = 0
                             AND (link.set_sku_id = s.id OR link.child_sku_id = s.id))) AS combination_editable
@@ -149,7 +178,7 @@
         <bind name="prices" value="true"/>
         SELECT <include refid="identity"/>,
             s.id, s.version, s.barcode, s.disabled_flag, s.price_approved_flag, s.create_time, s.update_time,
-            s.tag_price, s.out_price, s.cost_price, s.effective_from, s.effective_to
+            <include refid="variantColumns"/>, s.tag_price, s.out_price, s.cost_price, s.effective_from, s.effective_to
         <include refid="existing"/>
         <!-- 候选与正式价格互斥，零价和已审核历史行均保留在正式列表。 -->
         <choose>

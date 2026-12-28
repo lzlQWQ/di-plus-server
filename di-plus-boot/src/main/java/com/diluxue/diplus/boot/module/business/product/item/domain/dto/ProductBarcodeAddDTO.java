@@ -65,4 +65,34 @@ public class ProductBarcodeAddDTO {
     @NotBlank
     @Size(max = 64)
     private String barcode;
+
+    /** 子款号。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 64)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String subItemCode;
+
+    /** 子款名。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 128)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String subItemName;
+
+    /** 品牌款号。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 64)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String brandItemCode;
+
+    /** 原条码。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 64)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String oldBarcode;
+
+    /** 外部码。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 64)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String externalBarcode;
 }

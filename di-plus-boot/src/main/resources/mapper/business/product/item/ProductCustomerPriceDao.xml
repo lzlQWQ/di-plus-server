@@ -1,0 +1,145 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.product.item.dao.ProductCustomerPriceDao">
+
+    <!-- 分品牌规格只在关联品牌也可见时使用。颜色、尺码按所属款号连接，不能跨款拼装。 -->
+    <sql id="sku">
+        <bind name="brandScope" value="visibility.brandScope"/>
+        FROM product_sku s
+        JOIN product_item p ON p.id = s.item_id AND p.deleted = 0 AND p.owner_set_id IS NULL
+        JOIN product_item_color c ON c.id = s.item_color_id AND c.item_id = p.id AND c.deleted = 0
+        JOIN product_item_size z ON z.id = s.item_size_id AND z.item_id = p.id AND z.deleted = 0
+        LEFT JOIN product_item_brand r ON r.id = s.item_brand_id AND r.item_id = p.id AND r.deleted = 0
+        <include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductSkuDao.visibleBrand"/>
+    </sql>
+
+    <sql id="visible">
+        s.deleted = 0 AND (s.item_brand_id IS NULL OR b.id IS NOT NULL)
+        <!-- 无子款号读权时在分页和取价前排除非空子款，防止同款色码误选。 -->
+        <if test="!visibility.subItem">AND s.sub_item_code = ''</if>
+        <include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao.scope"/>
+    </sql>
+
+    <sql id="enabled">
+        AND p.disabled_flag = 0 AND s.disabled_flag = 0 AND c.disabled_flag = 0 AND z.disabled_flag = 0
+        AND ((p.split_brand_flag = 0 AND s.item_brand_id IS NULL)
+            OR (p.split_brand_flag = 1 AND b.id IS NOT NULL AND b.disabled_flag = 0))
+    </sql>
+
+    <sql id="identity">
+        s.id AS sku_id, s.version AS sku_version, p.id AS item_id, p.code AS item_code, p.name AS item_name,
+        c.name AS color_name, z.name AS size_name, b.name AS brand_name, s.sub_item_code, s.barcode
+    </sql>
+
+    <sql id="skuFilters">
+        <if test="query.skuId != null">AND s.id = #{query.skuId}</if>
+        <if test="query.itemId != null">AND p.id = #{query.itemId}</if>
+        <if test="query.keyword != null and query.keyword != ''">AND INSTR(p.code, #{query.keyword}) > 0</if>
+        <if test="query.barcode != null and query.barcode != ''">AND s.barcode = #{query.barcode}</if>
+        <if test="query.colorName != null and query.colorName != ''">AND c.name = #{query.colorName}</if>
+        <if test="query.sizeName != null and query.sizeName != ''">AND z.name = #{query.sizeName}</if>
+    </sql>
+
+    <select id="querySkus" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductCustomerPriceVO">
+        SELECT <include refid="identity"/>
+        <include refid="sku"/>
+        WHERE <include refid="visible"/>
+        <if test="active"><include refid="enabled"/></if>
+        <include refid="skuFilters"/>
+        ORDER BY p.code, c.sort_order, z.sort_order, s.id
+    </select>
+
+    <select id="queryBarcode" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductCustomerPriceVO">
+        SELECT p.id AS item_id, c.name AS color_name, z.name AS size_name
+        <include refid="sku"/>
+        WHERE <include refid="visible"/>
+        <include refid="enabled"/>
+        AND s.barcode_approved_flag = 1 AND s.barcode = #{barcode}
+        ORDER BY s.id
+    </select>
+
+    <!-- 客户主档全公司共享，历史停用仍保留。新选、定价和报价必须另验启用。 -->
+    <select id="queryPrices" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductCustomerPriceVO">
+        SELECT <include refid="identity"/>, cp.id, cp.version, cp.customer_id, a.name AS customer_name,
+            cp.price_type, cp.price, cp.effective_from, cp.effective_to, cp.remark, cp.approved_flag,
+            cp.approve_time, cp.create_time, cp.update_time
+        <include refid="sku"/>
+        JOIN product_customer_price cp ON cp.sku_id = s.id AND cp.deleted = 0
+        LEFT JOIN customer_archive a ON a.id = cp.customer_id AND a.deleted = 0
+        WHERE <include refid="visible"/>
+        AND (cp.customer_id IS NULL OR a.id IS NOT NULL)
+        <include refid="skuFilters"/>
+        <choose>
+            <when test="id != null">AND cp.id = #{id}</when>
+            <when test="query.kind == 'customer'">AND cp.customer_id IS NOT NULL</when>
+            <when test="query.kind == 'tier'">AND cp.price_type IS NOT NULL</when>
+            <otherwise>AND 1 = 0</otherwise>
+        </choose>
+        <if test="query.customerId != null">AND cp.customer_id = #{query.customerId}</if>
+        <if test="query.priceType != null and query.priceType != ''">AND cp.price_type = #{query.priceType}</if>
+        <if test="query.approvedFlag != null">AND cp.approved_flag = #{query.approvedFlag}</if>
+        <if test="query.effectiveDate != null">
+            AND (cp.effective_from IS NULL OR cp.effective_from &lt;= #{query.effectiveDate})
+            AND (cp.effective_to IS NULL OR cp.effective_to >= #{query.effectiveDate})
+        </if>
+        ORDER BY cp.create_time DESC, cp.id DESC
+    </select>
+
+    <select id="queryCustomers" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductCustomerPriceVO">
+        SELECT id AS customer_id, name AS customer_name FROM customer_archive WHERE deleted = 0 AND status = 1
+        <if test="keyword != null and keyword != ''">AND INSTR(name, #{keyword}) > 0</if>
+        ORDER BY name, id LIMIT 100
+    </select>
+
+    <sql id="priceTypes">
+        SELECT v.data_value FROM dict_data v JOIN dict d ON d.id = v.dict_id
+        WHERE d.dict_code = 'customer_price_type'
+            AND d.deleted = 0 AND d.disabled_flag = 0 AND v.deleted = 0 AND v.disabled_flag = 0
+    </sql>
+
+    <select id="validTarget" resultType="boolean">
+        SELECT EXISTS(
+            <choose>
+                <when test="row.customerId != null">
+                    SELECT 1 FROM customer_archive WHERE id = #{row.customerId} AND deleted = 0 AND status = 1
+                </when>
+                <otherwise>
+                    <include refid="priceTypes"/> AND v.data_value = #{row.priceType}
+                </otherwise>
+            </choose>
+            FOR SHARE)
+    </select>
+
+    <!-- 同一规格的审批由所属款号串行化，已审价覆盖区间不得相交。 -->
+    <select id="overlaps" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM product_customer_price
+            WHERE sku_id = #{row.skuId} AND deleted = 0 AND approved_flag = 1 AND id != #{row.id}
+            <choose>
+                <when test="row.customerId != null">AND customer_id = #{row.customerId}</when>
+                <otherwise>AND price_type = #{row.priceType}</otherwise>
+            </choose>
+            <if test="row.effectiveFrom != null">AND (effective_to IS NULL OR effective_to >= #{row.effectiveFrom})</if>
+            <if test="row.effectiveTo != null">AND (effective_from IS NULL OR effective_from &lt;= #{row.effectiveTo})</if>)
+    </select>
+
+    <!-- 一条语句完成原子读。零元照常返回，只有没有匹配的专属价时才取常规出货价。 -->
+    <select id="queryQuote" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductCustomerPriceVO">
+        SELECT s.id AS sku_id, s.version AS sku_version, COALESCE(cp.price, s.out_price) AS price,
+            CASE WHEN cp.customer_id IS NOT NULL THEN 'customer'
+                WHEN cp.price_type IS NOT NULL THEN 'tier' ELSE 'regular' END AS source
+        <include refid="sku"/>
+        JOIN customer_archive a ON a.id = #{customerId} AND a.deleted = 0 AND a.status = 1
+        LEFT JOIN product_customer_price cp ON cp.sku_id = s.id AND cp.deleted = 0 AND cp.approved_flag = 1
+            AND (cp.customer_id = a.id OR (cp.price_type = a.price_type AND cp.price_type IN (<include refid="priceTypes"/>)))
+            AND (cp.effective_from IS NULL OR cp.effective_from &lt;= #{date})
+            AND (cp.effective_to IS NULL OR cp.effective_to >= #{date})
+        WHERE <include refid="visible"/>
+        <include refid="enabled"/>
+        AND s.id = #{skuId}
+        AND (cp.id IS NOT NULL OR (s.price_approved_flag = 1 AND s.out_price IS NOT NULL
+            AND (s.effective_from IS NULL OR s.effective_from &lt;= #{date})
+            AND (s.effective_to IS NULL OR s.effective_to >= #{date})))
+        ORDER BY cp.customer_id IS NULL, cp.id DESC
+        LIMIT 1
+    </select>
+</mapper>

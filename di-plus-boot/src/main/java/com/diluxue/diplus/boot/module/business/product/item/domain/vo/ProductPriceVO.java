@@ -89,6 +89,36 @@ public class ProductPriceVO {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private String barcode;
 
+    /** 子款号。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "子款号", editable = false, order = 31)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String subItemCode;
+
+    /** 子款名。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "子款名", editable = false, order = 32)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String subItemName;
+
+    /** 品牌款号。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "品牌款号", editable = false, order = 33)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String brandItemCode;
+
+    /** 原条码。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "原条码", editable = false, order = 34)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String oldBarcode;
+
+    /** 外部码。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "外部码", editable = false, order = 35)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String externalBarcode;
+
+    /** 条码审核。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "条码审核", editable = false, order = 36)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Boolean barcodeApprovedFlag;
+
     /** 条码停用。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "条码停用", editable = false, order = 14)
     @AuditField(policy = AuditFieldPolicy.IGNORE)

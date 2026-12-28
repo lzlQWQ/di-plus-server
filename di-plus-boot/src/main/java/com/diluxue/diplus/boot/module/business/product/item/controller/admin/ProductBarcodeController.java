@@ -162,4 +162,38 @@ public class ProductBarcodeController {
         service.changeBarcodeStatus(input);
         return ResponseDTO.ok();
     }
+
+    /**
+     * 审核条码。执行流程：校验请求 -> 读取或写入已授权规格 -> 返回统一响应。
+     *
+     * @param input 目标规格及版本
+     * @return 审核条码结果
+     */
+    @PutMapping("/approval")
+    @SaCheckPermission(value = {"product:item:query", "product:barcode:query", "product:barcode:approve"}, type = "admin")
+    @Operation(summary = "审核条码")
+    @OperateLog(recordResponseData = false)
+    @RepeatSubmit
+    public ResponseDTO<Void> updateApproval(@Valid @RequestBody ProductBarcodeUpdateDTO.Review input) {
+        // 交给款号聚合校验归属、字段与业务状态。
+        service.reviewBarcode(input, true);
+        return ResponseDTO.ok();
+    }
+
+    /**
+     * 撤销条码审核。执行流程：校验请求 -> 读取或写入已授权规格 -> 返回统一响应。
+     *
+     * @param input 目标规格及版本
+     * @return 撤销条码审核结果
+     */
+    @PutMapping("/revocation")
+    @SaCheckPermission(value = {"product:item:query", "product:barcode:query", "product:barcode:revoke"}, type = "admin")
+    @Operation(summary = "撤销条码审核")
+    @OperateLog(recordResponseData = false)
+    @RepeatSubmit
+    public ResponseDTO<Void> updateRevocation(@Valid @RequestBody ProductBarcodeUpdateDTO.Review input) {
+        // 交给款号聚合校验归属、字段与业务状态。
+        service.reviewBarcode(input, false);
+        return ResponseDTO.ok();
+    }
 }

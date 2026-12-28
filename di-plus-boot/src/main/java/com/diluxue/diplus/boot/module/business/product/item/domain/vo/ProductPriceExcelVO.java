@@ -48,6 +48,36 @@ public class ProductPriceExcelVO {
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     private String barcode;
 
+    /** 子款号。 */
+    @ExcelProperty("子款号")
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    private String subItemCode;
+
+    /** 子款名。 */
+    @ExcelProperty("子款名")
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    private String subItemName;
+
+    /** 品牌款号。 */
+    @ExcelProperty("品牌款号")
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    private String brandItemCode;
+
+    /** 原条码。 */
+    @ExcelProperty("原条码")
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    private String oldBarcode;
+
+    /** 外部码。 */
+    @ExcelProperty("外部码")
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    private String externalBarcode;
+
+    /** 条码审核。 */
+    @ExcelProperty("条码审核")
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    private String barcodeApprovedFlag;
+
     /** 条码停用。 */
     @ExcelProperty("条码停用")
     @FieldProperty(kind = FieldProperty.Kind.MAP)

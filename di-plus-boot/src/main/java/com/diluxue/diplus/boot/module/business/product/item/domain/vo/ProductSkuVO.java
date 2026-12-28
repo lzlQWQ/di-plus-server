@@ -49,10 +49,40 @@ public class ProductSkuVO {
     @SerializeAsString
     private Long itemBrandId;
 
-    /** 条码。 */
-    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    /** 条码，仅在独立条码查询及来源字段授权均可用时展示。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, resource = "productBarcode", value = "barcode")
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private String barcode;
+
+    /** 子款号。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, resource = "productBarcode", value = "subItemCode")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String subItemCode;
+
+    /** 子款名。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, resource = "productBarcode", value = "subItemName")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String subItemName;
+
+    /** 品牌款号。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, resource = "productBarcode", value = "brandItemCode")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String brandItemCode;
+
+    /** 原条码。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, resource = "productBarcode", value = "oldBarcode")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String oldBarcode;
+
+    /** 外部码。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, resource = "productBarcode", value = "externalBarcode")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String externalBarcode;
+
+    /** 条码审核。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, resource = "productBarcode", value = "barcodeApprovedFlag")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Boolean barcodeApprovedFlag;
 
     /** 吊牌价（元）。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "吊牌价（元）", editable = true, order = 7)

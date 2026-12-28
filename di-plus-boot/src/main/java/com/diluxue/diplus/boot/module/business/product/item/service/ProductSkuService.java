@@ -114,4 +114,12 @@ public interface ProductSkuService {
      * @param approved 审核时为真，撤审时为假
      */
     void reviewPrice(ProductPriceUpdateDTO.Approval input, boolean approved);
+
+    /**
+     * 审核条码及相应状态分支，越权或版本异常时拒绝。
+     *
+     * @param input 目标规格及版本
+     * @param approved 审核时为真，撤审时为假
+     */
+    void reviewBarcode(ProductBarcodeUpdateDTO.Review input, boolean approved);
 }

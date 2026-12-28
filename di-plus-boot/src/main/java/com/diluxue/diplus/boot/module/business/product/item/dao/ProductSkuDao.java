@@ -51,4 +51,12 @@ public interface ProductSkuDao extends BaseMapper<ProductSkuEntity> {
             @Param("scope") ResolvedDataScope scope,
             @Param("candidates") boolean candidates,
             @Param("brandScope") ResolvedDataScope brandScope);
+
+    /**
+     * 判断已锁定的规格是否已有未删除的客户定价，防止更换子款、款色或尺码后历史定价串用。
+     *
+     * @param id 已核对来源范围的规格主键
+     * @return 存在定价时为真
+     */
+    boolean hasCustomerPrice(@Param("id") Long id);
 }
