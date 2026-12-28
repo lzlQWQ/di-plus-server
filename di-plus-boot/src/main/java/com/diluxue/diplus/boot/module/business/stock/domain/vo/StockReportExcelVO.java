@@ -65,6 +65,11 @@ public record StockReportExcelVO(
                 number(row.lowerQuantity), number(row.upperQuantity), row.warningStatus);
     }
 
+    /** 表头筛选和排序复用工作簿列白名单，不读取主键或未展示的来源字段。 */
+    public String display(String key) {
+        return COLUMNS.get(key).reader().apply(this);
+    }
+
     /** 执行流程：区分空白与零值 -> 去掉无效尾零并保留全部有效小数。 */
     private static String number(BigDecimal value) {
         return value == null ? "" : value.stripTrailingZeros().toPlainString();

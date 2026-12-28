@@ -142,6 +142,30 @@
         )
     </sql>
 
+    <!-- 已分配到实存批次的在途预留已从可用量扣除，只有未落批次部分才能继续冲减未来补货。 -->
+    <select id="pendingTransit" useCache="false" flushCache="true"
+            resultType="com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord">
+        WITH purchases AS (
+            SELECT DISTINCT purchase_id FROM supply_record
+            WHERE kind='Transit' AND deleted=0 AND status IN ('DRAFT','APPROVED')
+              AND purchase_id IN <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
+        ), selected AS (
+            SELECT r.id,r.material_id,r.purchase_id FROM purchases p JOIN supply_record r ON r.purchase_id=p.purchase_id
+            WHERE r.kind='Inbound' AND r.deleted=0 AND r.status='POSTED'
+        ), ledger_ids AS (SELECT id FROM selected),
+        moves AS (
+            SELECT s.id AS lot_id,SUM(e.delta) AS balance
+            FROM ledger_ids s JOIN supply_event e ON e.lot_id=s.id GROUP BY s.id
+        ), claims AS (SELECT lot_id,SUM(qty) AS qty FROM (<include refid="claims"/>) c GROUP BY lot_id),
+        <include refid="reservations"/>
+        SELECT t.purchase_id,
+               GREATEST(t.qty-SUM(GREATEST(COALESCE(m.balance,0)-COALESCE(h.qty,0)-COALESCE(c.qty,0),0)),0) AS quantity
+        FROM transit t LEFT JOIN selected s ON s.purchase_id=t.purchase_id
+        LEFT JOIN moves m ON m.lot_id=s.id
+        LEFT JOIN claims c ON c.lot_id=s.id
+        LEFT JOIN reserved_here h ON h.source_id=s.id
+        GROUP BY t.purchase_id,t.qty
+    </select>
     <select id="snapshots" useCache="false" flushCache="true"
             resultType="com.diluxue.diplus.boot.module.business.stock.service.StockLots$Lot">
         WITH selected AS (

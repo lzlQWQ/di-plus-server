@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.stock.service;
 
+import com.diluxue.diplus.base.common.domain.PageParam.HeaderFilter;
+import com.diluxue.diplus.base.common.domain.PageParam.HeaderSort;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.boot.module.business.stock.controller.admin.StockReportController.Query;
@@ -194,6 +196,12 @@ class StockReportServiceTest {
             when(fields.canView("stockFinished", "lastInboundTime")).thenReturn(false);
             when(fields.canView("stockFinished", "balance")).thenReturn(false);
             when(fields.canView("basicLocation", "code")).thenReturn(false);
+            when(fields.canView("productItem", "colors")).thenReturn(false);
+            assertThrows(BusinessException.class,
+                    () -> real.requireHeaderAccess(finished, null, Set.of("color"), Set.of("color")));
+            assertThrows(BusinessException.class,
+                    () -> real.requireHeaderAccess(report, "成品", Set.of("closing"), Set.of("closing")));
+            real.requireHeaderAccess(report, "成品", Set.of("itemCode"), Set.of("itemCode"));
             var visible = real.access(finished, false);
             assertFalse(visible.contains("mpsNo"));
             when(mps.authorized(anyString())).thenReturn(true);
@@ -416,6 +424,87 @@ class StockReportServiceTest {
         real.skus(batches, items);
         verify(catalog).labels(argThat(ids -> ids.size() == 1000));
         verify(catalog).labels(List.of(1001L));
+    }
+
+    /** 每页一行，验证整组筛选与跨页降序。 */
+    private static Query header(int page, String key, String value, String sort, Long group) {
+        var filter = new HeaderFilter();
+        filter.setField(key);
+        filter.setValue(value);
+        var order = new HeaderSort();
+        order.setField(sort);
+        order.setAsc(false);
+        return new Query(page, 1, null, null, null, null, null, null, null, null,
+                null, null, null, group, null, null, null, List.of(filter), order);
+    }
+
+    /** 每批都不含数字 12，合计恰好为 12。筛选不改变组内占用，导出复用完整次序。 */
+    @Test
+    void headersUseVisibleGroupAmountsBeforePaginationAndExport() {
+        visible(summary, Set.of("itemCode", "balance", "available", "reserved", "size", "batch"));
+        var small = lot(1, "2");
+        small.size = "S";
+        when(lots.list(Set.of(1L), false)).thenReturn(List.of(small, lot(2, "7"), lot(3, "5")));
+        var query = header(1, "itemCode", "sc-", "balance", null);
+        var first = service.page(summary, query);
+        assertEquals(2, first.total());
+        assertEquals("2", first.list().getFirst().id);
+        assertEquals("1", service.page(summary, header(2, "itemCode", "sc-", "balance", null)).list().getFirst().id);
+        assertEquals(List.of("2", "1"), service.export(summary, query).rows().stream().map(r -> r.id).toList());
+        var row = service.page(summary, header(1, "balance", "12", "available", null)).list().getFirst();
+        assertEquals(row.balance, row.reserved.add(row.available));
+        assertEquals(BigDecimal.TEN, row.available);
+        assertEquals(1, service.page(summary, header(1, "batch", "lot-3", "available", 2L)).total());
+    }
+
+    /** 库位与库龄也要完整回填后再分页，不能按字符串把 9 排在 100 前面。 */
+    @Test
+    void finishedLoadsDelayedFieldsBeforeFilteringAndSorting() {
+        visible(finished, Set.of("itemCode", "binName", "ageDays", "lastInboundTime"));
+        when(lots.list(Set.of(1L), false)).thenReturn(List.of(lot(1, "3"), lot(2, "4"), lot(3, "8")));
+        when(sources.bins(anyList())).thenReturn(Map.of(1L, "东 A", 2L, "东 B", 3L, "西 A"));
+        var first = new StockReportVO();
+        first.id = "1";
+        first.ageDays = "9";
+        var second = new StockReportVO();
+        second.id = "2";
+        second.ageDays = "100";
+        when(dao.ages(anyList(), any())).thenReturn(List.of(first, second));
+        var query = header(1, "binName", "东", "ageDays", null);
+        assertEquals("2", service.page(finished, query).list().getFirst().id);
+        assertEquals(List.of("2", "1"), service.export(finished, query).rows().stream().map(r -> r.id).toList());
+    }
+
+    /** 两批期间收发合并后再按期末筛选。授权范围以外的来源不进入合计。 */
+    @Test
+    void periodHeaderKeepsTheOpeningAndMovementEquation() {
+        visible(report, Set.of("itemCode", "opening", "inbound", "outbound", "closing"));
+        when(lots.list(Set.of(1L), true)).thenReturn(List.of(lot(1, "3"), lot(2, "5")));
+        var periods = List.of("1", "2").stream().map(id -> {
+            var row = new StockReportVO();
+            row.id = id;
+            row.opening = new BigDecimal("1.00000001");
+            row.inbound = BigDecimal.TEN;
+            row.outbound = BigDecimal.ONE;
+            row.closing = new BigDecimal("10.00000001");
+            return row;
+        }).toList();
+        when(dao.periods(List.of(1L, 2L), null, null)).thenReturn(periods);
+        var query = header(1, "closing", "20.00000002", "inbound", null);
+        var row = service.page(report, query).list().getFirst();
+        assertEquals(row.opening.add(row.inbound).subtract(row.outbound), row.closing);
+        assertEquals(row.closing, service.export(report, query).rows().getFirst().closing);
+    }
+
+    /** 无数据也必须拒绝隐藏列、批次专属列、主键和伪造字段。 */
+    @Test
+    void rejectsForbiddenReportHeadersOnListAndExport() {
+        visible(summary, Set.of("itemCode", "batch", "skuId"));
+        for (var key : List.of("available", "batch", "skuId", "id", "eventTime", "itemCode desc")) {
+            assertThrows(BusinessException.class, () -> service.page(summary, header(1, key, "1", "itemCode", null)));
+            assertThrows(BusinessException.class, () -> service.export(summary, header(1, "itemCode", "1", key, null)));
+        }
+        verifyNoInteractions(lots, dao);
     }
 
     /** 接口文本必须与导出一致，保留极小量及负数，不能出现 0E-10。 */

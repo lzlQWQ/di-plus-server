@@ -1,6 +1,9 @@
 package com.diluxue.diplus.boot.module.business.stock.controller.admin;
 
 import cn.dev33.satoken.annotation.SaCheckPermission;
+import com.diluxue.diplus.base.common.domain.PageParam;
+import com.diluxue.diplus.base.module.support.audit.security.AuditField;
+import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
 import com.diluxue.diplus.base.common.domain.SelectOptionVO;
 import com.diluxue.diplus.base.common.util.ExcelUtil;
@@ -19,6 +22,9 @@ import jakarta.validation.constraints.*;
 import java.io.IOException;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.Setter;
 import org.springframework.web.bind.annotation.*;
 
 /**
@@ -39,14 +45,72 @@ public class StockMonthController {
     private final StockMonthService service;
     private final ResponseUtil responses;
 
-    /** 明细筛选不会改变整仓封账范围。 */
-    public record Query(@NotNull @Positive Long warehouseId, @NotBlank @Pattern(regexp = MONTH) String month,
-            @Min(1) @Max(1000000) int pageNum, @Min(1) @Max(500) int pageSize,
-            @Size(max = 255) String keyword, @Size(max = 255) String color, @Size(max = 255) String size,
-            @Size(max = 255) String po, Boolean hideZero,
-            @Schema(description = "品牌名称模糊匹配", example = "春山") @Size(max = 255) String brandName,
-            @Schema(description = "子款号模糊匹配", example = "A01") @Size(max = 255) String subItemCode,
-            @Schema(description = "子款名模糊匹配", example = "短款") @Size(max = 255) String subItemName) {}
+    /** 月结明细查询共用仓库、期间及表头协议，整仓封账只接收 Change。 */
+    @Getter
+    @Setter
+    @NoArgsConstructor
+    public abstract static class MonthQuery extends PageParam {
+        @NotNull @Positive
+        private Long warehouseId;
+        @NotBlank @Pattern(regexp = MONTH)
+        private String month;
+        @Size(max = 255)
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        private String keyword;
+        @Size(max = 255)
+        private String color;
+        /** 隐藏期末数量为零的批次。 */
+        private Boolean hideZero;
+
+        /** 保留原分页边界，非空和单页上限沿用 PageParam。 */
+        @Override @Min(1) @Max(1000000)
+        public Long getPageNum() { return super.getPageNum(); }
+
+        @Override @Min(1)
+        public Long getPageSize() { return super.getPageSize(); }
+
+        /** 初始化查询参数，表头条件随分页对象单独设置。 */
+        protected MonthQuery(Long warehouseId, String month, int pageNum, int pageSize, String keyword,
+                             String color, Boolean hideZero) {
+            this.warehouseId = warehouseId;
+            this.month = month;
+            setPageNum((long) pageNum);
+            setPageSize((long) pageSize);
+            this.keyword = keyword;
+            this.color = color;
+            this.hideZero = hideZero;
+        }
+    }
+
+    /** 成品可查询款号和可见的子款标签，定位主键不能作为筛选项。 */
+    @Getter
+    @Setter
+    @NoArgsConstructor
+    @PageParam.Headers({"warehouseName", "itemCode", "itemName", "brandName", "subItemCode", "subItemName",
+            "batch", "binName", "unit", "po", "color", "size", "spec", "opening", "inbound", "outbound", "closing"})
+    public static class Query extends MonthQuery {
+        @Size(max = 255)
+        private String size;
+        @Size(max = 255)
+        private String po;
+        @Schema(description = "品牌名称模糊匹配", example = "春山") @Size(max = 255)
+        private String brandName;
+        @Schema(description = "子款号模糊匹配", example = "A01") @Size(max = 255)
+        private String subItemCode;
+        @Schema(description = "子款名模糊匹配", example = "短款") @Size(max = 255)
+        private String subItemName;
+
+        /** 保留原业务参数顺序。 */
+        public Query(Long warehouseId, String month, int pageNum, int pageSize, String keyword, String color,
+                     String size, String po, Boolean hideZero, String brandName, String subItemCode, String subItemName) {
+            super(warehouseId, month, pageNum, pageSize, keyword, color, hideZero);
+            this.size = size;
+            this.po = po;
+            this.brandName = brandName;
+            this.subItemCode = subItemCode;
+            this.subItemName = subItemName;
+        }
+    }
 
     /** 月结仅接受仓库、月份、整仓状态版本和是否连续补结。 */
     public record Change(@NotNull @Positive Long warehouseId, @NotBlank @Pattern(regexp = MONTH) String month,

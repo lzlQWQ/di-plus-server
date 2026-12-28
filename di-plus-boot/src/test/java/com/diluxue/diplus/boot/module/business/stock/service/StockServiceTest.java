@@ -8,6 +8,7 @@ import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsOrder;
+import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsLine;
 import com.diluxue.diplus.boot.module.business.mps.service.MpsService;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity;
 import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
@@ -45,6 +46,100 @@ import static org.mockito.Mockito.*;
  * @since 2026/12/28
  */
 class StockServiceTest {
+    /** 同一套装订单 -> 核对排产、报工和子件归属 -> 禁止无制单整套入库和配码串用。 */
+    @Test
+    void selfInRequiresExactSetAndChildAllocation() {
+        var order = new OrderLineEntity();
+        order.setId(11L);
+        order.setOrderId(12L);
+        order.setItemId(13L);
+        order.setColor("套装色");
+        order.setSizeName("M");
+        var child = new MpsLine();
+        child.id = 14L;
+        child.productionLineId = order.getId();
+        child.itemId = 15L;
+        child.setItemId = order.getItemId();
+        child.piecesPerSet = 2;
+        child.color = "子件色";
+        child.sizeName = "L";
+        child.childSkuId = 16L;
+        var report = new SupplyRecord();
+        var schedule = new SupplyRecord();
+        for (var row : List.of(report, schedule)) {
+            row.productionId = order.getId();
+            row.orderId = order.getOrderId();
+            row.styleId = child.itemId;
+            row.mpsLineId = child.id;
+        }
+        var source = new StockReferences.ReceiptSource(order, child, "ZD-01");
+        assertTrue(source.matches(report, schedule, true, true));
+        assertEquals("子件色", source.color());
+        assertEquals("L", source.size());
+        assertFalse(source.matches(report, schedule, true, false));
+        // 当前锁定的规格即便色码相同也不得换成另一规格。
+        var changed = new MpsLine();
+        changed.itemId = child.itemId;
+        changed.setItemId = child.setItemId;
+        changed.childSkuId = 17L;
+        changed.piecesPerSet = child.piecesPerSet;
+        changed.color = child.color;
+        changed.sizeName = child.sizeName;
+        assertThrows(BusinessException.class, () -> source.checkLocked(changed));
+        source.checkLocked(child);
+        child.setItemId = 18L;
+        assertFalse(source.matches(report, schedule, true, true));
+        child.setItemId = order.getItemId();
+        schedule.mpsLineId = 19L;
+        assertFalse(source.matches(report, schedule, true, true));
+        // 可追溯历史整套来源，拆单后不允许继续用整套报工新增入库。
+        report.mpsLineId = schedule.mpsLineId = null;
+        report.styleId = schedule.styleId = order.getItemId();
+        var whole = new StockReferences.ReceiptSource(order, null, null);
+        assertFalse(whole.matches(report, schedule, true, true));
+        assertTrue(whole.matches(report, schedule, false, true));
+        assertTrue(whole.matches(report, schedule, true, false));
+    }
+
+    /** 三套各需两件上衣、一件裤子 -> 核销九件 -> 任一配码或报工超量时整单拒绝。 */
+    @Test
+    void selfInCountsPiecesByChildInsteadOfSummingAsSuits() {
+        var order = new OrderLineEntity();
+        order.setId(11L);
+        order.setQuantity(BigDecimal.valueOf(3));
+        var top = new MpsLine();
+        top.id = 30L;
+        top.setItemId = 23L;
+        var pants = new MpsLine();
+        pants.id = 31L;
+        pants.setItemId = 23L;
+        var first = new SupplyRecord();
+        first.id = 1L;
+        first.quantity = BigDecimal.valueOf(6);
+        var second = new SupplyRecord();
+        second.id = 2L;
+        second.quantity = BigDecimal.valueOf(3);
+        var a = new StockLine();
+        a.progressId = first.id;
+        a.quantity = first.quantity;
+        a.mpsLineId = top.id;
+        var b = new StockLine();
+        b.progressId = second.id;
+        b.quantity = second.quantity;
+        b.mpsLineId = pants.id;
+        var sources = Map.of(first.id, new StockReferences.ReceiptSource(order, top, "ZD-01"),
+                second.id, new StockReferences.ReceiptSource(order, pants, "ZD-02"));
+        var rows = List.of(a, b);
+        var reports = List.of(first, second);
+        StockReferences.checkReceipts(rows, sources, reports, Map.of(), Map.of());
+        StockReferences.checkMpsReceipts(rows, Map.of(top.id, a.quantity, pants.id, b.quantity));
+        // 裤子多余的额度不抵扣上衣已被外协占用的件数。
+        assertThrows(BusinessException.class, () -> StockReferences.checkMpsReceipts(rows,
+                Map.of(top.id, BigDecimal.valueOf(5), pants.id, BigDecimal.valueOf(4))));
+        first.rejected = BigDecimal.ONE;
+        assertThrows(BusinessException.class, () -> StockReferences.checkReceipts(rows, sources, reports, Map.of(), Map.of()));
+    }
+
     /** 执行流程：已售十件、其他单已占三件 -> 同单多行正好七件 -> 拒绝超额、串客、错仓及已撤回来源。 */
     @Test
     void returnedLinesShareOneSaleLimitAndInheritPrice() {
@@ -432,7 +527,8 @@ class StockServiceTest {
         production.setId(3L);
         production.setQuantity(BigDecimal.valueOf(15));
         // 同一来源行合计不可按两笔报工重复入库。
-        var sources = Map.of(1L, production, 2L, production);
+        var source = new StockReferences.ReceiptSource(production, null, null);
+        var sources = Map.of(1L, source, 2L, source);
         // 报工按原主键分别限制。
         var reports = List.of(first, second);
         // 另单预占首次报工一件。

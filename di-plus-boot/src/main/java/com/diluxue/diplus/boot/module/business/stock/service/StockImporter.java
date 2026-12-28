@@ -137,7 +137,7 @@ public class StockImporter extends AbstractExcelImporter<StockImportDTO, StockUp
         } else if (kind.columns.contains("lotId")) {
             tips.add("来源批次须属于所填仓库。相同批号请填完整标签，仍有重名时请在页面选取，避免扣错批次。");
         } else if (kind == StockKind.selfin) {
-            tips.add("按已审核的生产报工单号填写。款号、PO、颜色和尺码自动带入，可分批或分库位填写。");
+            tips.add("填写已审核的生产报工单号。款号、PO、颜色和尺码自动带入。子款制单的货品规格留空即可按配码带入。");
         } else if (kind == StockKind.salereturn) {
             // 退货只承接原单，不能在表格变更销售批次或单价。
             tips.add("销售出库单行填已过账单号#行号，客户和仓库须与原单一致。按原批次和单价退货。");
@@ -151,7 +151,7 @@ public class StockImporter extends AbstractExcelImporter<StockImportDTO, StockUp
             case factoryreject -> "退厂数量须大于零。批次须来自所填加工厂的已过账入库单，调拨批次逐级核对原厂。";
             case allocate -> "配货数量须大于零。保存即预占库存，配货过账后由销售出库承接。";
             case salereturn -> "数量须大于零，原销售行的累计退货量不能超过已出库数量。";
-            case selfin -> "入库量须大于零。同一报工合计不超过合格余量，同一生产行合计还要扣除已占用的外协入库量。";
+            case selfin -> "入库量须大于零且不超过报工合格余量。普通生产行按总量、子款按制单配码件数分别扣除自制和外协占用。";
             case count -> "实盘数量允许为零，导入时锁定账面快照，过账前库存变动须重新盘点。";
             case adjust -> "调整数量为正表示增加，为负表示减少，不能为零。请填写原因。";
             case safety -> "安全下限允许为零，安全上限可不填，填写时不能低于下限。";
@@ -255,6 +255,9 @@ public class StockImporter extends AbstractExcelImporter<StockImportDTO, StockUp
         // 已选的配货或销售行唯一确定原批次和可转数量，不再从同名的其他批次中选取。
         Map<String, Object> source = null;
         Long progressStyle = null;
+        // 子单明确指定唯一规格，不能用同色同码的其他规格替代。
+        String childSku = null;
+        String childLabel = null;
         for (String key : keys) {
             if (!kind.headers.contains(key) && !kind.columns.contains(key)) continue;
             // 空白选填项不构造赋值，防止以空值写入只读列。
@@ -274,11 +277,22 @@ public class StockImporter extends AbstractExcelImporter<StockImportDTO, StockUp
                     }
                     // 保留完整的长整型主键。
                     value = source.get("lotId").toString();
+                } else if ("skuId".equals(key) && childSku != null) {
+                    // 内建子件不进入独立款下拉，只接受已授权报工返回的完整规格标签。
+                    if (!text.equals(childLabel)) {
+                        errors.add(number, key, "请填写子款制单对应的货品规格，或留空自动带入");
+                        continue;
+                    }
+                    value = childSku;
                 } else if (key.endsWith("Id")) {
                     // 仅关联字段查询权限范围内的候选项。
                     var match = resolve(key, text, document.getValues(), item.getValues(), progressStyle);
                     if ("progressId".equals(key) && match.get("styleId") != null) {
                         progressStyle = Long.valueOf(match.get("styleId").toString());
+                        if (match.get("skuId") != null && keys.contains("skuId")) {
+                            childSku = match.get("skuId").toString();
+                            childLabel = Objects.toString(match.get("skuName"), null);
+                        }
                     }
                     // 后续批次列必须与配货来源一致，退货单则由业务服务直接派生。
                     if ("sourceLineId".equals(key)) source = match;
@@ -310,6 +324,8 @@ public class StockImporter extends AbstractExcelImporter<StockImportDTO, StockUp
             errors.add(number, "targetWarehouseId", "目标仓库不能与来源仓库相同");
         }
         var values = item.getValues();
+        // 只回填获准新增的规格列，显式填写的值已在上方核对。
+        if (childSku != null && !values.containsKey("skuId")) item.put("skuId", childSku);
         // 只使用候选中可见的余量做提前纠错，隐藏余量和并发变动均由建单事务持锁复核。
         if (source != null && source.get("available") != null && values.containsKey("quantity")) {
             // 同一授权来源的分拆行按精确十进制合并，不依赖单头分组号。

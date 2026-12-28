@@ -17,6 +17,13 @@ import org.apache.ibatis.annotations.Param;
 @Mapper
 public interface StockLotDao {
     /**
+     * 按台账同一占用口径计算未落到实存批次的在途预留。
+     * @param ids 来源、仓库及进度范围都已复核的采购明细
+     * @return 每个采购行尚不能作为补货的在途数量
+     */
+    List<SupplyRecord> pendingTransit(@Param("ids") Collection<Long> ids);
+
+    /**
      * 锁定与生产领料、外协领料共用的入库批次。
      * @param id 批次主键
      * @return 有效物料批次，不存在时为空

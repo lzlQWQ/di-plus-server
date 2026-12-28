@@ -16,7 +16,6 @@ import com.diluxue.diplus.boot.module.business.basic.warehouse.dao.BasicWarehous
 import com.diluxue.diplus.boot.module.business.basic.warehouse.domain.entity.BasicWarehouseEntity;
 import com.diluxue.diplus.boot.module.business.basic.warehouse.service.WarehouseUsage;
 import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationAllocationDao;
-import com.diluxue.diplus.boot.module.business.mps.dao.MpsLineDao;
 import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsLine;
 import com.diluxue.diplus.boot.module.business.mps.service.MpsService;
 import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocumentDao;
@@ -86,8 +85,6 @@ public class StockReferences {
     private com.diluxue.diplus.boot.module.business.sales.service.SalesBridge sales;
     @org.springframework.beans.factory.annotation.Autowired
     private MpsService mps;
-    @org.springframework.beans.factory.annotation.Autowired
-    private MpsLineDao mpsLines;
     @org.springframework.beans.factory.annotation.Autowired
     private CooperationAllocationDao receipts;
     /** 关键词候选上限，单据完整明细与历史 ID 回查不受此限制。 */
@@ -290,11 +287,58 @@ public class StockReferences {
                 SupplyRecord::getCreateBy), ids != null);
     }
 
+    /** 报工来源。子件使用制单上的实际款色码和件数，PO 始终属于生产订单。 */
+    record ReceiptSource(OrderLineEntity order, MpsLine line, String number) {
+        /** 有制单不一定是子件，普通制单仍受生产总数限制。 */
+        boolean split() {
+            return line != null && line.setItemId != null;
+        }
+
+        /** 按制单快照取子件颜色，普通行沿用原生产单。 */
+        String color() {
+            return split() ? line.color : order.getColor();
+        }
+
+        /** 按制单快照取子件尺码，普通行沿用原生产单。 */
+        String size() {
+            return split() ? line.sizeName : order.getSizeName();
+        }
+
+        /** 先核排产、报工和制单归属 -> 再核整套互斥和实际子款，历史追溯不要求现仍在执行。 */
+        boolean matches(SupplyRecord report, SupplyRecord schedule, boolean active, boolean splitOrder) {
+            if (schedule == null || order.getItemId() == null || report.styleId == null
+                    || !order.getOrderId().equals(report.orderId) || !order.getOrderId().equals(schedule.orderId)
+                    || !order.getId().equals(schedule.productionId) || !order.getId().equals(report.productionId)
+                    || !report.styleId.equals(schedule.styleId) || !Objects.equals(schedule.mpsLineId, report.mpsLineId)
+                    || !Objects.equals(line == null ? null : line.id, report.mpsLineId)
+                    || active && splitOrder != split()) return false;
+            if (line != null && (!order.getId().equals(line.productionLineId) || !report.styleId.equals(line.itemId))) return false;
+            if (!split()) return order.getItemId().equals(report.styleId);
+            return order.getItemId().equals(line.setItemId) && line.childSkuId != null
+                    && line.piecesPerSet != null && line.piecesPerSet > 0;
+        }
+
+        /** 锁后复核当前制单配码，禁止用其他子件或同色同码的其他规格替代。 */
+        void checkLocked(MpsLine locked) {
+            StockService.check(Objects.equals(line.itemId, locked.itemId) && Objects.equals(line.setItemId, locked.setItemId)
+                    && (!split() || Objects.equals(line.childSkuId, locked.childSkuId)
+                    && Objects.equals(line.piecesPerSet, locked.piecesPerSet)
+                    && Objects.equals(line.color, locked.color) && Objects.equals(line.sizeName, locked.sizeName)),
+                    "制单配码已变更，请重新选择报工");
+        }
+    }
+
+    /** 子件的身份及标签只能在套装对照、制单配码、目标规格均可见时使用。 */
+    private boolean canReadChild() {
+        return visible(StockKind.selfin, "skuId") && see("productItem", "parts", "mappings", "skus")
+                && mps.authorized("itemId") && mps.authorized("color") && mps.authorized("sizeName");
+    }
+
     /**
      * 执行流程：从报工取直接排产及生产单 -> 按各自部门、创建人限制 -> 核对行归属、款号和来源状态。
      * @return 以报工主键为键的有效生产明细，缺失或失权的来源不返回
      */
-    private Map<Long, OrderLineEntity> production(List<SupplyRecord> reports, boolean active) {
+    private Map<Long, ReceiptSource> production(List<SupplyRecord> reports, boolean active) {
         // 每笔报工的直接来源只能是同一生产行的排产单。
         var parents = keys(reports, SupplyRecord::getSourceId);
         // 生产单主键先过单头记录范围，避免跨部门借用生产行。
@@ -327,18 +371,30 @@ public class StockReferences {
                         OrderLineEntity::getPo, OrderLineEntity::getColor, OrderLineEntity::getSizeName, OrderLineEntity::getQuantity)
                 .in(OrderLineEntity::getOrderId, allowed).in(OrderLineEntity::getId, lineIds)).stream()
                 .collect(Collectors.toMap(OrderLineEntity::getId, Function.identity()));
+        // 只从已通过制单、来源订单及款号范围的键读取配码，缺少权限不能降级成普通行。
+        var linked = keys(reports, SupplyRecord::getMpsLineId);
+        var heads = !linked.isEmpty() && visible(StockKind.selfin, "mpsLineId")
+                ? mps.historyLines(linked) : Map.<Long, MpsService.Source>of();
+        // 已结案制单仍能追溯，不能再进入新入库候选。
+        var lines = heads.isEmpty() ? Map.<Long, MpsLine>of() : stockLines.progressMps(heads.keySet(), active)
+                .stream().collect(Collectors.toMap(MpsLine::getId, Function.identity()));
+        // 整套互斥按所有部门的有效制单判断，不能因看不到其他部门子单而继续按整套入库。
+        var split = active ? mps.splitProductionLines(details.keySet()) : Set.<Long>of();
         // 结果按报工主键区分，两次报工可能共享同一条生产明细。
-        var result = new HashMap<Long, OrderLineEntity>();
+        var result = new HashMap<Long, ReceiptSource>();
         for (var report : reports) {
             // 排产与报工的款号、生产单和生产行都要一致。
             var schedule = scheduleMap.get(report.sourceId);
             // 生产行已删除或发生归属变化时禁止继续转单。
             var row = details.get(report.productionId);
-            if (schedule != null && row != null && Objects.equals(schedule.mpsLineId, report.mpsLineId)
-                    && row.getOrderId().equals(report.orderId)
-                    && row.getItemId() != null && row.getItemId().equals(report.styleId)
-                    && row.getItemId().equals(schedule.styleId) && row.getOrderId().equals(schedule.orderId)
-                    && row.getId().equals(schedule.productionId)) result.put(report.id, row);
+            if (row == null) continue;
+            // 制单必须属于当前生产单。未带制单的历史报工保留原逻辑。
+            var head = report.mpsLineId == null ? null : heads.get(report.mpsLineId);
+            var line = head == null ? null : lines.get(report.mpsLineId);
+            if (line != null && (!head.id().equals(line.orderId) || !row.getOrderId().equals(head.productionId()))) continue;
+            var source = new ReceiptSource(row, line, head == null ? null : head.number());
+            if (source.matches(report, schedule, active, split.contains(row.getId()))
+                    && (!source.split() || canReadChild())) result.put(report.id, source);
         }
         // 调用方还要按自身入口核对款号档案的可见性和启用状态。
         return result;
@@ -363,19 +419,22 @@ public class StockReferences {
                 // 报工维度只扣已占用的合格数。
                 var byReport = usedReports(sources.keySet(), exclude);
                 // 生产行维度还要扣除外协成品净占用。
-                var byLine = usedProduction(keys(page, SupplyRecord::getProductionId), exclude);
+                var byLine = usedProduction(sources.values(), exclude);
                 // 同一制单分码行即使经多次报工，也只享有一份自制和外协共用的入库余量。
-                var linked = keys(page, SupplyRecord::getMpsLineId);
-                var numbers = !linked.isEmpty() && visible(k, "mpsLineId") ? lookup(k, "mpsLineId", linked, null, false) : Map.<Long, String>of();
-                var remaining = numbers.isEmpty() || !mps.authorized("quantity")
-                        ? Map.<Long, BigDecimal>of() : mpsRemaining(numbers.keySet(), exclude);
+                var linked = sources.values().stream().map(ReceiptSource::line).filter(Objects::nonNull).toList();
+                var remaining = linked.isEmpty() || !mps.authorized("quantity")
+                        ? Map.<Long, BigDecimal>of() : mpsRemaining(linked, exclude);
+                // 精确取制单映射的子件规格，停用或不在当前范围内的规格不可转单。
+                var owners = childOwners(sources.values());
+                var catalog = owners.isEmpty() ? Map.<Long, StockSkuCatalog.Entry>of() : skus.activeLabels(owners);
                 for (var report : page) {
                     // 三层来源均有效时才生成可转单选项。
                     var row = sources.get(report.id);
                     if (row == null || !labels.containsKey(report.styleId)) continue;
-                    // 报工和生产行先取小，存在制单时再叠加制单行上限。
-                    var available = goodRemaining(report, byReport)
-                            .min(row.getQuantity().subtract(byLine.getOrDefault(row.getId(), BigDecimal.ZERO)));
+                    // 子件数不能与整套数比较；普通行仍检查生产行总量。
+                    var available = goodRemaining(report, byReport);
+                    if (!row.split()) available = available.min(row.order().getQuantity()
+                            .subtract(byLine.getOrDefault(row.order().getId(), BigDecimal.ZERO)));
                     if (report.mpsLineId != null) {
                         if (!remaining.containsKey(report.mpsLineId)) continue;
                         available = available.min(remaining.get(report.mpsLineId));
@@ -385,16 +444,23 @@ public class StockReferences {
                     var out = option(report.id.toString(), report.number);
                     if (report.mpsLineId != null) {
                         out.put("mpsLineId", report.mpsLineId.toString());
-                        out.put("mpsLineName", numbers.get(report.mpsLineId));
+                        out.put("mpsLineName", row.number());
+                    }
+                    if (row.split()) {
+                        // 入库选择器只携带获授权的标签与精确规格键。
+                        var sku = catalog.get(row.line().childSkuId);
+                        if (sku == null || !sku.matches(report.styleId, row.color(), row.size())) continue;
+                        out.put("skuId", sku.id().toString());
+                        out.put("skuName", sku.label());
                     }
                     out.put("styleId", report.styleId.toString());
                     out.put("styleName", labels.get(report.styleId));
                     // 复用出入库候选的字段授权与数字序列化，禁止在标签中拼接受限字段。
                     var lot = new Lot();
-                    lot.styleId = row.getItemId();
-                    put(k, lot, out, "po", row.getPo());
-                    put(k, lot, out, "color", row.getColor());
-                    put(k, lot, out, "size", row.getSizeName());
+                    lot.styleId = report.styleId;
+                    put(k, lot, out, "po", row.order().getPo());
+                    put(k, lot, out, "color", row.color());
+                    put(k, lot, out, "size", row.size());
                     put(k, lot, out, "unit", "件");
                     if (see(k.resource, "quantity")) put(k, lot, out, "available", available);
                     result.add(out);
@@ -414,15 +480,19 @@ public class StockReferences {
     }
 
     /** 按同一生产行扣除自制和外协共用的净入库量 -> 自制编辑只排除自身。 */
-    private Map<Long, BigDecimal> usedProduction(Set<Long> ids, Long exclude) {
+    private Map<Long, BigDecimal> usedProduction(Collection<ReceiptSource> sources, Long exclude) {
+        // 拆单生产行只按实际子件的制单行累计，禁止把不同子件相加当作套数。
+        var ids = sources.stream().filter(source -> !source.split()).map(source -> source.order().getId()).collect(Collectors.toSet());
+        if (ids.isEmpty()) return Map.of();
         return supplyRecords.finishedUsedBatch(ids, exclude, null).stream()
                 .collect(Collectors.toMap(SupplyRecord::getProductionId, SupplyRecord::getQuantity));
     }
 
     /** 已核权的分码行扣除外协和自制共用占用，负余量不能用于抵减其他行。 */
-    private Map<Long, BigDecimal> mpsRemaining(Set<Long> ids, Long exclude) {
-        var remaining = mpsLines.selectByIds(ids).stream().collect(Collectors.toMap(MpsLine::getId, MpsLine::getQuantity));
-        for (var row : receipts.mpsReceived(ids, exclude, null)) {
+    private Map<Long, BigDecimal> mpsRemaining(Collection<MpsLine> lines, Long exclude) {
+        // 多次报工可共用一条制单行，初始件数只取一次。写入用持锁重读的值。
+        var remaining = lines.stream().collect(Collectors.toMap(MpsLine::getId, MpsLine::getQuantity, (first, other) -> first));
+        for (var row : receipts.mpsReceived(remaining.keySet(), exclude, null)) {
             remaining.computeIfPresent(row.id, (id, quantity) -> quantity.subtract(row.quantity));
         }
         return remaining;
@@ -444,22 +514,27 @@ public class StockReferences {
                 .subtract(used.getOrDefault(report.id, BigDecimal.ZERO));
     }
 
+    /** 从核实后的子件提取规格与套装关联；独立款可供多个套装引用，内建款须唯一归属。 */
+    private static Map<Long, Long> childOwners(Collection<ReceiptSource> sources) {
+        return sources.stream().filter(ReceiptSource::split).map(ReceiptSource::line)
+                .collect(Collectors.toMap(MpsLine::getChildSkuId, MpsLine::getSetItemId, (first, other) -> first));
+    }
+
     /**
      * 先按范围验证来源 -> 与外协共锁生产单，按报工主键升序加锁 -> 重查归属和状态 -> 校验报工、生产行及已关联的制单行额度。
      * 释放历史占用仍要复核来源权限，不因报工已用尽而禁止冲销。
      */
-    private void verifyProgress(StockDocument doc, List<StockLine> rows, String action, boolean active) {
+    private Map<Long, Long> verifyProgress(StockDocument doc, List<StockLine> rows, String action, boolean active) {
         require(visible(StockKind.selfin, "progressId") && rows.stream().allMatch(row -> row.progressId != null));
         // 同一张报工可分批、分库位入库，只需锁定一次。
         var ids = keys(rows, StockLine::getProgressId);
         // 先验证可见状态再申请锁，避免锁住无权操作的生产单。
         var before = reports(ids, null, null, active);
-        require(production(before, active).keySet().equals(ids));
+        var priorSources = production(before, active);
+        require(priorSources.keySet().equals(ids));
         var priorLinks = keys(before, SupplyRecord::getMpsLineId);
-        if (!priorLinks.isEmpty()) {
-            require(visible(StockKind.selfin, "mpsLineId") && mps.historyLines(priorLinks).keySet().equals(priorLinks));
-        }
-        if (!active) return;
+        // 上一步已同时核对制单、生产单和款号范围，释放时无需再限制可用数。
+        if (!active) return childOwners(priorSources.values());
         // 生产单锁与外协共用，主键升序防止同一批订单反向持锁。
         var orderIds = keys(before, SupplyRecord::getOrderId);
         // 顺序与外协收货一致。锁后清除预读，再读库存额度和报工状态。
@@ -473,7 +548,7 @@ public class StockReferences {
         // 同单可以从同一报工拆出多个批号或库位，也可以从同一订单收多次报工。
         var byReport = usedReports(ids, doc.id);
         // 共用额度排除本单原来的占用，重复保存不会双扣。
-        var byLine = usedProduction(keys(current, SupplyRecord::getProductionId), doc.id);
+        var byLine = usedProduction(sources.values(), doc.id);
         // 先校验整批总量，再回填任一行，避免部分更新。
         checkReceipts(rows, sources, current, byReport, byLine);
         // 生产单已按序锁定。制单行按编号去重，再复核来源和制单状态。
@@ -486,34 +561,41 @@ public class StockReferences {
             require(previous == null || previous.equals(report.productionId));
         }
         require(links.keySet().equals(priorLinks));
-        links.forEach((line, production) -> mps.executionLine(line, production, true));
+        // 以锁定后的实际配码数量核销，不能继续使用候选时的件数。
+        var locked = new HashMap<Long, MpsLine>();
+        links.forEach((line, production) -> locked.put(line, mps.executionLine(line, production, true)));
         for (var row : rows) {
             // 每一入库行都绑定其已核准的生产单明细。
             var source = sources.get(row.progressId);
-            var mpsLineId = reportsById.get(row.progressId).mpsLineId;
+            var report = reportsById.get(row.progressId);
+            var mpsLineId = report.mpsLineId;
+            if (mpsLineId != null) source.checkLocked(locked.get(mpsLineId));
+            if (source.split()) StockService.check(source.line().childSkuId.equals(row.skuId),
+                    "入库规格必须与子款制单配码一致，请重新选择报工");
             if ("save".equals(action)) row.mpsLineId = mpsLineId;
             else StockService.check(Objects.equals(row.mpsLineId, mpsLineId), "制单来源已变化，请重新保存并核对");
             if ("save".equals(action)) {
                 // 按用户选定的报工关联生成款色码，不接受前端传值。
-                row.styleId = source.getItemId();
-                row.po = source.getPo();
-                row.color = source.getColor();
-                row.size = source.getSizeName();
+                row.styleId = report.styleId;
+                row.po = source.order().getPo();
+                row.color = source.color();
+                row.size = source.size();
             } else {
                 // 审核、过账不自动改写原单快照，要求重新保存核对。
-                StockService.check(Objects.equals(row.styleId, source.getItemId()) && Objects.equals(row.po, source.getPo())
-                        && Objects.equals(row.color, source.getColor()) && Objects.equals(row.size, source.getSizeName()),
+                StockService.check(Objects.equals(row.styleId, report.styleId) && Objects.equals(row.po, source.order().getPo())
+                        && Objects.equals(row.color, source.color()) && Objects.equals(row.size, source.size()),
                         "生产行资料已变化，请重新保存并核对款色尺码");
             }
         }
-        if (!links.isEmpty()) checkMpsReceipts(rows, mpsRemaining(links.keySet(), doc.id));
+        if (!links.isEmpty()) checkMpsReceipts(rows, mpsRemaining(locked.values(), doc.id));
+        return childOwners(sources.values());
     }
 
     /**
      * 同报工合并行数 -> 检查本次合格余量 -> 同生产行汇总，叠加其他自制和外协入库净占用。
      * @throws BusinessException 任一上限不足，拒绝整单且不泄露其他部门数量
      */
-    static void checkReceipts(List<StockLine> rows, Map<Long, OrderLineEntity> sources, List<SupplyRecord> reports,
+    static void checkReceipts(List<StockLine> rows, Map<Long, ReceiptSource> sources, List<SupplyRecord> reports,
                               Map<Long, BigDecimal> byReport, Map<Long, BigDecimal> byLine) {
         // 合格量按报工分开累计，避免同单拆行突破剩余额度。
         var demand = new HashMap<Long, BigDecimal>();
@@ -522,16 +604,18 @@ public class StockReferences {
         for (var row : rows) {
             // 禁止用零数或负数抵消入库占用。
             StockService.check(row.quantity != null && row.quantity.signum() > 0, "入库数量必须大于零");
-            // 同一行分别计入报工和生产行的额度。
+            // 每条报工都要校验，子件只累计制单配码的额度。
             demand.merge(row.progressId, row.quantity, BigDecimal::add);
-            total.merge(sources.get(row.progressId).getId(), row.quantity, BigDecimal::add);
+            var source = sources.get(row.progressId);
+            if (!source.split()) total.merge(source.order().getId(), row.quantity, BigDecimal::add);
         }
         for (var report : reports) {
             // 报工不可超出自身合格数，提示不列出其他来源的编号或数量。
             StockService.check(demand.get(report.id).compareTo(goodRemaining(report, byReport)) <= 0,
                     "同一报工合计入库数超出剩余合格数量，请核对已保存的入库单");
-            // 实际生产行是自制与外协订单共同的最终上限。
-            var row = sources.get(report.id);
+            // 整套或普通生产行仍是自制与外协订单共同的最终上限。
+            if (sources.get(report.id).split()) continue;
+            var row = sources.get(report.id).order();
             StockService.check(total.get(row.getId()).add(byLine.getOrDefault(row.getId(), BigDecimal.ZERO))
                     .compareTo(row.getQuantity()) <= 0, "同一生产明细合计超过剩余数量，请核对自制和外协入库占用");
         }
@@ -671,7 +755,7 @@ public class StockReferences {
         Map<Long, String> out = new LinkedHashMap<>();
         switch (field) {
             case "styleId" -> {
-                // 套装内隐藏款号不可作为独立库存商品。
+                // 套装内隐藏款号不可作为独立库存商品，只有报工与批次的精确引用可回显。
                 var q = Wrappers.lambdaQuery(ProductItemEntity.class)
                         .select(ProductItemEntity::getId, ProductItemEntity::getCode, ProductItemEntity::getName)
                         .in(exact, ProductItemEntity::getId, ids).isNull(ProductItemEntity::getOwnerSetId)
@@ -681,6 +765,11 @@ public class StockReferences {
                 // 来源范围使用原授权，不能用本人参与查看权限占用关联。
                 fetch(styles, scopes.query(q, DataScopeTypeEnum.PRODUCT_ITEM, ProductItemEntity::getDepartmentId), exact)
                         .forEach(v -> out.put(v.getId(), v.getCode() + SEP + v.getName()));
+                if (exact && (k == StockKind.selfin || k.lot()) && out.size() < ids.size()) {
+                    // 缺失的款号还须有可追溯的子件配码，所属套装也须可见。
+                    var missing = ids.stream().filter(id -> !out.containsKey(id)).toList();
+                    skus.embeddedStyles(missing, active).forEach(v -> out.put(v.getId(), v.getCode() + SEP + v.getName()));
+                }
             }
             case "materialId" -> {
                 return materials(k, ids, term, active, null);
@@ -749,7 +838,10 @@ public class StockReferences {
                 var reports = reports(ids, null, null, false);
                 var sources = production(reports, false);
                 for (var report : reports) {
-                    if (sources.containsKey(report.id)) out.put(report.id, report.number);
+                    if (!sources.containsKey(report.id)) continue;
+                    // 仅供同请求的详情标识不可换规格，写入时另查制单与真实配码。
+                    remember("selfin.childSku", report.id, sources.get(report.id).split());
+                    out.put(report.id, report.number);
                 }
             }
             case "lotId" -> {
@@ -1081,6 +1173,11 @@ public class StockReferences {
         return value;
     }
 
+    /** 读取已过来源授权的报工标记，仅作规格编辑提示。 */
+    boolean pinnedSku(Long progressId) {
+        return progressId != null && Boolean.TRUE.equals(cached("selfin.childSku", progressId));
+    }
+
     /** 行投影和下拉共用来源字段校验 -> 防止在单据回显中绕开台账和档案字段。 */
     public boolean canSeeDimension(StockKind k, StockLine row, String field) {
         // 直接销售无上游配货。客户退货通过本次请求预载的销售行标记复核间接配货字段。
@@ -1160,13 +1257,14 @@ public class StockReferences {
         // 先核验授权及已审条码，再确认旧批次有限的维度能唯一定位规格。禁止按用户可见品牌推断历史归属。
         var barcode = lookup.barcode().strip();
         var variants = customerPrices.queryBarcode(barcode);
-        if (variants.isEmpty()) return List.of();
-        var sku = variants.getFirst();
-        StockService.check(variants.size() == 1 && sku.getItemId() != null
+        // 取价目录排除内建款。对子件只允许匹配当前仓获授权的制单批次，禁止回推旧批次。
+        var sku = variants.isEmpty() ? null : variants.getFirst();
+        StockService.check(sku == null || variants.size() == 1 && sku.getItemId() != null
                         && StringUtils.isNotBlank(sku.getColorName()) && StringUtils.isNotBlank(sku.getSizeName()),
                 "该条码无法唯一对应库存规格，请改用完整批次标签选择");
-        boolean legacy = stockLines.uniqueVariant(sku.getItemId(), sku.getColorName(), sku.getSizeName(), barcode);
+        boolean legacy = sku != null && stockLines.uniqueVariant(sku.getItemId(), sku.getColorName(), sku.getSizeName(), barcode);
         Long scanned = skus.scan(barcode);
+        if (sku == null && (scanned == null || !visible(k, "mpsLineId") || !visible(k, "skuId"))) return List.of();
         StockService.check(scanned != null, "该条码无法唯一对应库存规格，请改用完整批次标签选择");
         if ((k == StockKind.allocate || k == StockKind.sale) && lookup.parent() != null
                 && !lookup.parent().equals(scanned)) return List.of();
@@ -1174,7 +1272,8 @@ public class StockReferences {
         var factory = k == StockKind.factoryreject ? lookup.parent() : null;
         var keyword = StringUtils.trimToNull(lookup.keyword());
         return visibleLots(k, lookup.warehouseId(), factory).stream()
-                .filter(row -> matchesScan(row, scanned, legacy, sku.getItemId(), sku.getColorName(), sku.getSizeName()))
+                .filter(row -> sku == null ? row.get("mpsLineId") != null && scanned.toString().equals(row.get("skuId"))
+                        : matchesScan(row, scanned, legacy, sku.getItemId(), sku.getColorName(), sku.getSizeName()))
                 .filter(row -> matches(row.get("label").toString(), keyword)).limit(OPTION_LIMIT).toList();
     }
 
@@ -1210,6 +1309,14 @@ public class StockReferences {
                     && !text.equals(row.get("label"))));
         }
         return rows.limit(OPTION_LIMIT).toList();
+    }
+
+    /** 锁仓后为销售自动配货重读完整授权批次，不复用下拉缓存或截断到搜索上限。 */
+    public List<Map<String, Object>> allocationLots(Long warehouseId) {
+        require(warehouseId != null && visible(StockKind.allocate, "lotId"));
+        var warehouse = lockWarehouses(List.of(warehouseId), true, false).getFirst();
+        WarehouseUsage.check(warehouse.getType(), StockKind.allocate.name(), "finished");
+        return buildOptions(StockKind.allocate, warehouseId, null, null);
     }
 
     /** 业务单据和台账双重授权 -> 按商品类别附加已授权的派生值 -> 生成可搜索标签。 */
@@ -1550,7 +1657,7 @@ public class StockReferences {
         require(!rows.isEmpty());
         var lockedWarehouses = verifyWarehouses(k, doc, active);
         // 自制成品由报工填充真实款号，然后复用共用档案和仓库校验。
-        if (k == StockKind.selfin) verifyProgress(doc, rows, action, active);
+        var owners = k == StockKind.selfin ? verifyProgress(doc, rows, action, active) : Map.<Long, Long>of();
         if (k == StockKind.factoryreject) {
             // 原厂必须拥有加工厂身份并仍在授权范围，冲销不因档案停用受阻。
             require(doc.factoryId != null && visible(k, "factoryId") && visible(k, "lotId"));
@@ -1619,7 +1726,7 @@ public class StockReferences {
             var skuIds = keys(rows, StockLine::getSkuId);
             if (!skuIds.isEmpty()) {
                 require(visible(k, "skuId"));
-                var entries = skus.lock(skuIds, active);
+                var entries = owners.isEmpty() ? skus.lock(skuIds, active) : skus.lock(skuIds, active, owners);
                 rows.forEach(row -> StockSkuCatalog.verify(entries, row.skuId, row.styleId, row.color, row.size));
             }
         }
@@ -1638,6 +1745,29 @@ public class StockReferences {
     /** 锁单前先锁新旧仓库，防止相反方向调拨、批次冲销时反序持锁。此处允许停用仓释放。 */
     public void lockWarehouses(StockKind k, List<Long> warehouseIds) {
         lockWarehouses(warehouseIds, false, k == StockKind.safety);
+    }
+
+    /** 预警转单和恢复都属于新增占用，先按安全库存的锁顺序复核操作范围与有效仓库。 */
+    void lockWarningWarehouse(Long warehouseId) {
+        lockWarehouses(List.of(warehouseId), true, true);
+    }
+
+    /**
+     * 采购单历史仓库为文本 → 精确匹配唯一子仓 → 锁定并复核启用、查询及操作范围。
+     * @param label 仓库编码、名称或预警转采购的仓库显示值，未指定仓库则无关联
+     */
+    public void requirePurchaseWarehouse(String label) {
+        if (StringUtils.isBlank(label)) return;
+        require(granted("basic:warehouse:query") && see("basicWarehouse", "code", "name"));
+        // 单用名称无法区分同名仓，不可先按个人范围过滤后选中错误仓库。
+        var matches = warehouses.selectList(Wrappers.lambdaQuery(BasicWarehouseEntity.class)
+                .select(BasicWarehouseEntity::getId).isNotNull(BasicWarehouseEntity::getParentId)
+                .and(q -> q.eq(BasicWarehouseEntity::getCode, label).or().eq(BasicWarehouseEntity::getName, label)
+                        .or().apply("CONCAT(code, ' · ', name) = {0}", label)).last("LIMIT 2"));
+        require(matches.size() == 1);
+        var locked = lockWarehouses(List.of(matches.get(0).getId()), true, false).get(0);
+        require(label.equals(locked.getCode()) || label.equals(locked.getName())
+                || label.equals(locked.getCode() + " · " + locked.getName()));
     }
 
     /** 执行流程：多单成品写入先按仓库升序独占 -> 再允许逐单锁定上游与批次，避免跨单反向等待。 */

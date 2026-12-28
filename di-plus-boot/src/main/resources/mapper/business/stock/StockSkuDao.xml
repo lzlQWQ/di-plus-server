@@ -1,13 +1,55 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.diluxue.diplus.boot.module.business.stock.dao.StockSkuDao">
+    <!-- 内建款和所属套装分别核对款号范围，只有关联制单配码的精确引用可回显。 -->
+    <sql id="embeddedOwner">
+        p.owner_set_id IN (
+            SELECT p.id FROM product_item p WHERE p.deleted=0 AND p.owner_set_id IS NULL
+            <if test="active">AND p.disabled_flag=0</if>
+            <include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao.scope"/>
+        )
+    </sql>
+
+    <select id="embeddedStyles" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity">
+        SELECT p.id,p.code,p.name FROM product_item p
+        WHERE p.deleted=0 AND <include refid="embeddedOwner"/>
+        <if test="active">AND p.disabled_flag=0</if>
+        <include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao.scope"/>
+        AND EXISTS (SELECT 1 FROM mps_line l WHERE l.deleted=0 AND l.item_id=p.id AND l.set_item_id=p.owner_set_id)
+        <choose>
+            <when test="ids != null and !ids.isEmpty()">
+                AND p.id IN <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
+            </when>
+            <otherwise>AND 1=0</otherwise>
+        </choose>
+    </select>
+
     <!-- 订单选单和成品库存一律以规格主键为准。历史无主键批次不走当前款色码反推。 -->
     <select id="list" resultType="com.diluxue.diplus.boot.module.business.stock.service.StockSkuCatalog$Entry" useCache="false">
         SELECT s.id, s.item_id AS style_id, b.name AS brand_name, s.sub_item_code,
                <choose><when test="name">s.sub_item_name</when><otherwise>NULL</otherwise></choose> AS sub_item_name,
                c.name AS color, z.name AS size
-        <include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductCustomerPriceDao.sku"/>
+        <bind name="brandScope" value="visibility.brandScope"/>
+        FROM product_sku s JOIN product_item p ON p.id=s.item_id AND p.deleted=0
+        <include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductCustomerPriceDao.skuAttributes"/>
         WHERE <include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductCustomerPriceDao.visible"/>
+        AND (p.owner_set_id IS NULL
+            <if test="embedded and ((ids != null and !ids.isEmpty()) or barcode != null)">
+                OR (<include refid="embeddedOwner"/>
+                    AND EXISTS (SELECT 1 FROM mps_line l WHERE l.deleted=0 AND l.item_id=p.id
+                        AND l.child_sku_id=s.id AND l.set_item_id=p.owner_set_id)
+                    <choose>
+                        <when test="owners != null and !owners.isEmpty()">
+                            AND (s.id,p.owner_set_id) IN
+                            <foreach collection="owners" index="sku" item="owner" open="(" separator="," close=")">
+                                (#{sku},#{owner})
+                            </foreach>
+                        </when>
+                        <when test="lock or (active and barcode == null)">AND 1=0</when>
+                    </choose>
+                )
+            </if>
+        )
         <if test="active"><include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductCustomerPriceDao.enabled"/></if>
         <choose>
             <when test="ids != null and !ids.isEmpty()">AND s.id IN

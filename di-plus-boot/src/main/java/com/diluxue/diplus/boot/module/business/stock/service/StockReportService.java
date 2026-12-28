@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot.module.business.stock.service;
 
 import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.common.domain.SelectOptionVO;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.util.DateUtil;
@@ -142,10 +143,12 @@ public class StockReportService {
     }
 
     /** 款号详情下的成品批次必须通过原成品台账和仓库授权。 */
-    public StockReportVO.Page styleUsage(Long styleId, int page, int size) {
+    public StockReportVO.Page styleUsage(Long styleId, PageParam input) {
         var keys = sources.access(finished, false);
         require(styleId != null && keys.contains("itemCode") && keys.contains("itemName"));
-        var query = new Query(page, size, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+        var query = new Query(input.getPageNum().intValue(), input.getPageSize().intValue(),
+                null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
+                input.getHeaderFilters(), input.getHeaderSort());
         return results(finished, query, false, keys, styleId).page();
     }
 
@@ -157,6 +160,9 @@ public class StockReportService {
     /** 精确过滤发生于台账来源校验、分页及总数计算之前，禁止按可能重名的款名匹配。 */
     private Result results(StockReportKind kind, Query q, boolean export, Set<String> keys, Long styleId) {
         var range = validate(kind, q, keys);
+        var displayed = columns(kind, q.groupKey() != null, keys);
+        var headers = new StockReportHeaders(q, displayed);
+        sources.requireHeaderAccess(kind, q.category(), keys, headers.requested());
         var warehouses = sources.warehouses(q.warehouseId());
         var empty = new Result(new StockReportVO.Page(List.of(), 0), Set.of());
         if (warehouses.isEmpty()) return empty;
@@ -170,7 +176,6 @@ public class StockReportService {
         } else {
             stock.forEach(l -> products.add(stock(l).product()));
         }
-        var displayed = columns(kind, q.groupKey() != null, keys);
         var items = new HashMap<>(sources.items(kind, keys, products));
         // 不能用仅剩主键的空行泄露隐藏来源的数量或挤占可见记录的分页。
         items.values().removeIf(item -> Collections.disjoint(displayed, item.visible()));
@@ -208,11 +213,15 @@ public class StockReportService {
         rows.sort(Comparator.comparing((Entry e) -> StringUtils.defaultString(e.row.warehouseName))
                 .thenComparing(e -> StringUtils.defaultString(e.row.itemCode))
                 .thenComparing(e -> StringUtils.defaultString(e.row.batch)).thenComparing(e -> e.row.id));
+        // 汇总数、预警和期间数量先完成计算。批号及库龄条件不得倒推到台账分组之前。
+        boolean details = headers.needsDetails();
+        if (details) fillDetails(rows);
+        headers.apply(rows, Entry::row);
         if (export) check(rows.size() <= 1_048_575, "导出行数超过 Excel 容量，请缩小筛选范围");
         int start = export ? 0 : Math.min(rows.size(), (q.pageNum() - 1) * q.pageSize());
         int end = export ? rows.size() : Math.min(rows.size(), start + q.pageSize());
         var slice = rows.subList(start, end);
-        if (kind == finished || q.groupKey() != null) fillDetails(slice);
+        if (!details && (kind == finished || q.groupKey() != null)) fillDetails(slice);
         Set<String> visible = export ? slice.stream().map(e -> e.item.visible()).distinct()
                 .flatMap(Set::stream).collect(Collectors.toSet()) : Set.of();
         return new Result(new StockReportVO.Page(slice.stream().map(Entry::row).toList(), rows.size()), visible);
@@ -268,7 +277,11 @@ public class StockReportService {
 
     /** 一页内批量回填，避免每个批次各跑一次流水统计。 */
     private void fillDetails(List<Entry> rows) {
-        var bins = sources.bins(rows.stream().filter(e -> e.item.visible().contains("binName")).map(Entry::lot).toList());
+        var bins = new HashMap<Long, String>();
+        for (int i = 0; i < rows.size(); i += CHUNK) {
+            bins.putAll(sources.bins(rows.subList(i, Math.min(i + CHUNK, rows.size())).stream()
+                    .filter(e -> e.item.visible().contains("binName")).map(Entry::lot).toList()));
+        }
         var ids = rows.stream().filter(e -> e.item.visible().contains("lastInboundTime")
                 || e.item.visible().contains("lastOutboundTime")).map(e -> e.lot.id).toList();
         var dates = new HashMap<String, StockReportVO>();

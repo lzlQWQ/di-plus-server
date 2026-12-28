@@ -1,6 +1,9 @@
 package com.diluxue.diplus.boot.module.business.stock.service;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.diluxue.diplus.base.common.domain.PageParam;
+import com.diluxue.diplus.base.common.util.PageUtil;
+import com.diluxue.diplus.boot.module.business.stock.controller.admin.StockMonthController.MonthQuery;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
@@ -40,6 +43,7 @@ import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnu
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.user.dao.UserDao;
 import com.diluxue.diplus.boot.module.system.user.domain.entity.UserEntity;
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.*;
@@ -167,30 +171,31 @@ public class StockMonthService {
 
     /** 核实可见筛选 -> 复核来源和月份 -> 按流水重算 -> 过滤零结余后分页或导出。 */
     private StockMonthVO.Page result(Query q, Set<String> keys, boolean export) {
+        validateHeaders(q, keys);
         // 禁止借筛选或计数推断隐藏字段。
-        require((StringUtils.isBlank(q.po()) || keys.contains("po"))
-                && (StringUtils.isBlank(q.color()) || keys.contains("color"))
-                && (StringUtils.isBlank(q.size()) || keys.contains("size"))
-                && (StringUtils.isBlank(q.brandName()) || keys.contains("brandName"))
-                && (StringUtils.isBlank(q.subItemCode()) || keys.contains("subItemCode"))
-                && (StringUtils.isBlank(q.subItemName()) || keys.contains("subItemName"))
-                && (!Boolean.TRUE.equals(q.hideZero()) || keys.contains("closing")));
+        require((StringUtils.isBlank(q.getPo()) || keys.contains("po"))
+                && (StringUtils.isBlank(q.getColor()) || keys.contains("color"))
+                && (StringUtils.isBlank(q.getSize()) || keys.contains("size"))
+                && (StringUtils.isBlank(q.getBrandName()) || keys.contains("brandName"))
+                && (StringUtils.isBlank(q.getSubItemCode()) || keys.contains("subItemCode"))
+                && (StringUtils.isBlank(q.getSubItemName()) || keys.contains("subItemName"))
+                && (!Boolean.TRUE.equals(q.getHideZero()) || keys.contains("closing")));
         // 试算允许当前自然月，未来月份没有可核对期间。
-        var start = YearMonth.parse(q.month()).atDay(1);
+        var start = YearMonth.parse(q.getMonth()).atDay(1);
         check(!start.isAfter(DateUtil.today()), "不能试算未来月份");
         // 页头仓库来自当前查询权限，确认和导出均不信任客户端文字。
         var page = new StockMonthVO.Page();
-        page.month = q.month();
-        page.warehouseName = sources.warehouses(q.warehouseId()).get(q.warehouseId());
+        page.month = q.getMonth();
+        page.warehouseName = sources.warehouses(q.getWarehouseId()).get(q.getWarehouseId());
         require(page.warehouseName != null);
         // 只有可读款号参加首期推算及明细分页，不能由隐藏记录改变总数。
-        var batches = months.batches(q.warehouseId());
+        var batches = months.batches(q.getWarehouseId());
         var items = items(batches, keys);
         var skus = visibleSkus(batches, items);
         var visible = batches.stream().filter(b -> skus.containsKey(b.id)).toList();
         // 状态与试算的范围是整仓，不受关键字和分页影响。
-        page.canOperate = visible.size() == batches.size() && canOperate(q.warehouseId());
-        var header = status(Book.FINISHED, q.warehouseId(), start, visible, export);
+        page.canOperate = visible.size() == batches.size() && canOperate(q.getWarehouseId());
+        var header = status(Book.FINISHED, q.getWarehouseId(), start, visible, export);
         page.version = header.version;
         page.closed = header.closed;
         page.nextMonth = header.nextMonth;
@@ -201,7 +206,7 @@ public class StockMonthService {
         var end = start.plusMonths(1).atStartOfDay();
         var selected = visible.stream().filter(b -> b.firstEvent.isBefore(end))
                 .filter(b -> matches(q, b, items.get(new Product(null, b.styleId)), skus.get(b.id))).toList();
-        var window = window(selected, start, keys, q.hideZero(), false, q.pageNum(), q.pageSize(), export);
+        var window = window(selected, start, keys, q, false, export, items, skus, page.warehouseName);
         page.total = window.total();
         // 库位来源按批次主键保存已核准标签，无库位或不可见时仍使用非空批次键。
         page.list = window.rows().stream().map(b -> row(b, items.get(new Product(null, b.styleId)), skus.get(b.id), page.warehouseName,
@@ -247,24 +252,25 @@ public class StockMonthService {
 
     /** 仓库、期间和筛选项鉴权，历史批次先裁剪再按流水计算。 */
     private StockMaterialMonthVO.Page materialResult(MaterialQuery q, Set<String> keys, boolean export) {
+        validateHeaders(q, keys);
         // 缺少查询条件对应的列权限时拒绝，不允许通过条数推测隐藏值。
-        require((StringUtils.isBlank(q.category()) || keys.contains("category"))
-                && (StringUtils.isBlank(q.color()) || keys.contains("color"))
-                && (StringUtils.isBlank(q.spec()) || keys.contains("spec"))
-                && (!Boolean.TRUE.equals(q.hideZero()) || keys.contains("closing"))
-                && (!Boolean.TRUE.equals(q.abnormalOnly()) || keys.containsAll(List.of("opening", "closing"))));
-        var start = YearMonth.parse(q.month()).atDay(1);
+        require((StringUtils.isBlank(q.getCategory()) || keys.contains("category"))
+                && (StringUtils.isBlank(q.getColor()) || keys.contains("color"))
+                && (StringUtils.isBlank(q.getSpec()) || keys.contains("spec"))
+                && (!Boolean.TRUE.equals(q.getHideZero()) || keys.contains("closing"))
+                && (!Boolean.TRUE.equals(q.getAbnormalOnly()) || keys.containsAll(List.of("opening", "closing"))));
+        var start = YearMonth.parse(q.getMonth()).atDay(1);
         check(!start.isAfter(DateUtil.today()), "不能试算未来月份");
         var page = new StockMaterialMonthVO.Page();
-        page.month = q.month();
-        page.warehouseName = sources.warehouses(q.warehouseId()).get(q.warehouseId());
+        page.month = q.getMonth();
+        page.warehouseName = sources.warehouses(q.getWarehouseId()).get(q.getWarehouseId());
         require(page.warehouseName != null);
         // 不可见物料不参加试算和统计，整仓月结另需全部可见。
-        var batches = months.materialBatches(q.warehouseId());
+        var batches = months.materialBatches(q.getWarehouseId());
         var items = materialItems(batches, keys);
         var visible = batches.stream().filter(b -> items.containsKey(new Product(b.materialId, null))).toList();
-        page.canOperate = visible.size() == batches.size() && canOperate(q.warehouseId());
-        var header = status(Book.MATERIAL, q.warehouseId(), start, visible, export);
+        page.canOperate = visible.size() == batches.size() && canOperate(q.getWarehouseId());
+        var header = status(Book.MATERIAL, q.getWarehouseId(), start, visible, export);
         page.version = header.version;
         page.closed = header.closed;
         page.nextMonth = header.nextMonth;
@@ -275,7 +281,8 @@ public class StockMonthService {
         var end = start.plusMonths(1).atStartOfDay();
         var selected = visible.stream().filter(b -> b.firstEvent.isBefore(end))
                 .filter(b -> matchesMaterial(q, b, items.get(new Product(b.materialId, null)))).toList();
-        var window = window(selected, start, keys, q.hideZero(), Boolean.TRUE.equals(q.abnormalOnly()), q.pageNum(), q.pageSize(), export);
+        var window = window(selected, start, keys, q, Boolean.TRUE.equals(q.getAbnormalOnly()), export,
+                items, Map.of(), page.warehouseName);
         page.total = window.total();
         page.list = window.rows().stream().map(b -> materialRow(b, items.get(new Product(b.materialId, null)),
                 page.warehouseName, window.bins().get(b.id), window.amounts().get(b.id.toString()))).toList();
@@ -285,13 +292,13 @@ public class StockMonthService {
     /** 混合查询只匹配该物料来源有权的列；不允许使用面料颜色权限查辅料颜色。 */
     private static boolean matchesMaterial(MaterialQuery q, Batch batch, Item item) {
         var keys = item.visible();
-        if (!StringUtils.isBlank(q.category()) && (!keys.contains("category") || !q.category().equals(item.category()))) return false;
-        if (!StringUtils.isBlank(q.color()) && (!keys.contains("color") || !matchesPart(q.color(), batch.color))) return false;
-        if (!StringUtils.isBlank(q.spec()) && (!keys.contains("spec") || !matchesPart(q.spec(), batch.spec))) return false;
-        return StringUtils.isBlank(q.keyword())
-                || keys.contains("itemCode") && matchesPart(q.keyword(), item.code())
-                || keys.contains("itemName") && matchesPart(q.keyword(), item.name())
-                || keys.contains("batch") && matchesPart(q.keyword(), batch.batch);
+        if (!StringUtils.isBlank(q.getCategory()) && (!keys.contains("category") || !q.getCategory().equals(item.category()))) return false;
+        if (!StringUtils.isBlank(q.getColor()) && (!keys.contains("color") || !matchesPart(q.getColor(), batch.color))) return false;
+        if (!StringUtils.isBlank(q.getSpec()) && (!keys.contains("spec") || !matchesPart(q.getSpec(), batch.spec))) return false;
+        return StringUtils.isBlank(q.getKeyword())
+                || keys.contains("itemCode") && matchesPart(q.getKeyword(), item.code())
+                || keys.contains("itemName") && matchesPart(q.getKeyword(), item.name())
+                || keys.contains("batch") && matchesPart(q.getKeyword(), batch.batch);
     }
 
     /** 试算、已结、导出均只写入当前档案可见的维度及数量。 */
@@ -318,9 +325,58 @@ public class StockMonthService {
     /** 两本账共用同一流水计算及分页口径，批次已在调用处按各自来源授权。 */
     private record Window(int total, List<Batch> rows, Map<Long, String> bins, Map<String, StockReportVO> amounts) {}
 
-    /** 按期间批量聚合已授权批次，先过滤零结存再分页，导出按相同条件返回全量。 */
-    private Window window(List<Batch> selected, LocalDate start, Set<String> keys, Boolean hideZero,
-                          boolean abnormalOnly, int pageNum, int pageSize, boolean export) {
+    /** 固定列目录和实际来源权限均需通过。无可见批次时仍拒绝越权字段，避免空结果旁路。 */
+    private static void validateHeaders(MonthQuery query, Set<String> keys) {
+        PageUtil.validateHeaders(query);
+        if (query.getHeaderFilters() != null) {
+            for (var filter : query.getHeaderFilters()) require(keys.contains(filter.getField()));
+        }
+        if (query.getHeaderSort() != null) require(keys.contains(query.getHeaderSort().getField()));
+    }
+
+    /** 月结明细按已授权的批次及其档案取值，未授权的面料或辅料维度始终为空。 */
+    private record Cells(Batch batch, Item item, Sku sku, String warehouse, String bin, StockReportVO amounts) {
+        /** 表头仅允许读取可见标签和期间统计，不从库存实体反射路径或读取内部主键。 */
+        Object value(String field) {
+            if (!item.visible().contains(field)) return null;
+            return switch (field) {
+                case "warehouseName" -> warehouse;
+                case "category" -> item.category();
+                case "itemCode" -> item.code();
+                case "itemName" -> item.name();
+                case "brandName" -> sku.brandName();
+                case "subItemCode" -> sku.subItemCode();
+                case "subItemName" -> sku.subItemName();
+                case "batch" -> batch.batch;
+                case "binName" -> bin;
+                case "unit" -> batch.unit;
+                case "po" -> batch.po;
+                case "color" -> batch.color;
+                case "size" -> batch.size;
+                case "spec" -> batch.spec;
+                case "opening" -> amounts.opening;
+                case "inbound" -> amounts.inbound;
+                case "outbound" -> amounts.outbound;
+                case "closing" -> amounts.closing;
+                default -> throw new IllegalArgumentException("未知月结表头");
+            };
+        }
+
+        /** 数量按与导出一致的普通十进制文本匹配，多个条件同时成立才保留批次。 */
+        boolean matches(List<PageParam.HeaderFilter> filters) {
+            for (var filter : filters) {
+                Object raw = value(filter.getField());
+                if (raw == null) return false;
+                String text = raw instanceof BigDecimal number ? number.stripTrailingZeros().toPlainString() : raw.toString();
+                if (!StringUtils.containsIgnoreCase(text, filter.getValue().strip())) return false;
+            }
+            return true;
+        }
+    }
+
+    /** 聚合已授权批次，过滤零结存及表头条件后按全量排序，最后分页。导出复用同一执行路径。 */
+    private Window window(List<Batch> selected, LocalDate start, Set<String> keys, MonthQuery query,
+                          boolean abnormalOnly, boolean export, Map<Product, Item> items, Map<Long, Sku> skus, String warehouse) {
         var end = start.plusMonths(1).atStartOfDay();
         // 复用收发存的有符号流水聚合，跨期冲销计入实际发生月。
         var amounts = new HashMap<String, StockReportVO>();
@@ -335,14 +391,34 @@ public class StockMonthService {
             var row = amounts.get(b.id.toString());
             // 异常查询保留月初为负、月末已归零的批次，优先于隐藏零结存。
             if (abnormalOnly) return row.opening.signum() < 0 || row.closing.signum() < 0;
-            return !Boolean.TRUE.equals(hideZero) || row.closing.signum() != 0;
+            return !Boolean.TRUE.equals(query.getHideZero()) || row.closing.signum() != 0;
         }).toList();
+        // 仅当库位参与表头查询时提前批量查询。其余请求继续只加载当前页的库位。
+        var filters = query.getHeaderFilters() == null ? List.<PageParam.HeaderFilter>of() : query.getHeaderFilters();
+        var order = query.getHeaderSort();
+        boolean byBin = filters.stream().anyMatch(filter -> "binName".equals(filter.getField()))
+                || order != null && "binName".equals(order.getField());
+        var labels = byBin ? sources.bins(new ArrayList<>(filtered)) : Map.<Long, String>of();
+        if (order != null || !filters.isEmpty()) {
+            // 每个批次的商品和规格均来自已授权字典，严禁用原始库位编号、商品编号替代无权标签。
+            var cells = filtered.stream().map(batch -> new Cells(batch,
+                    items.get(new Product(batch.materialId, batch.styleId)), skus.getOrDefault(batch.id, Sku.UNKNOWN),
+                    warehouse, labels.get(batch.id), amounts.get(batch.id.toString()))).filter(row -> row.matches(filters));
+            if (order != null) {
+                // 数量按实际精度比较，空值永远置后，同值保持原批次查询顺序，保证分页稳定。
+                Comparator<Object> comparator = (a, b) -> a instanceof BigDecimal number
+                        ? number.compareTo((BigDecimal) b) : String.CASE_INSENSITIVE_ORDER.compare(a.toString(), b.toString());
+                cells = cells.sorted(Comparator.comparing(row -> row.value(order.getField()),
+                        Comparator.nullsLast(order.getAsc() ? comparator : comparator.reversed())));
+            }
+            filtered = cells.map(Cells::batch).toList();
+        }
         int total = filtered.size();
         if (export) check(total <= EXPORT_LIMIT, "月结明细超过 Excel 容量，请缩小筛选范围");
         // 分页之后一次性回填库位，避免跨仓读取或逐批访问。
-        int offset = export ? 0 : Math.min((pageNum - 1) * pageSize, total);
-        var rows = filtered.subList(offset, export ? total : Math.min(offset + pageSize, total));
-        var bins = keys.contains("binName") ? sources.bins(new ArrayList<>(rows)) : Map.<Long, String>of();
+        int offset = export ? 0 : (int) Math.min((query.getPageNum() - 1) * query.getPageSize(), total);
+        var rows = filtered.subList(offset, export ? total : (int) Math.min(offset + query.getPageSize(), total));
+        var bins = !byBin && keys.contains("binName") ? sources.bins(new ArrayList<>(rows)) : labels;
         return new Window(total, rows, bins, amounts);
     }
 
@@ -371,14 +447,14 @@ public class StockMonthService {
     /** 先按独立筛选项匹配 -> 再在可见款号、款名、批号、品牌、子款与 PO 内搜索。 */
     private static boolean matches(Query q, Batch b, Item item, Sku sku) {
         // 调用方已经复核独立参数的字段权。
-        if (!sku.matches(q.brandName(), q.subItemCode(), q.subItemName())) return false;
-        if (!matchesPart(q.po(), b.po) || !matchesPart(q.size(), b.size) || !matchesPart(q.color(), b.color)) return false;
+        if (!sku.matches(q.getBrandName(), q.getSubItemCode(), q.getSubItemName())) return false;
+        if (!matchesPart(q.getPo(), b.po) || !matchesPart(q.getSize(), b.size) || !matchesPart(q.getColor(), b.color)) return false;
         // 隐藏的标签不参加关键词查找。
-        return StringUtils.isBlank(q.keyword()) || sku.contains(q.keyword())
-                || item.visible().contains("itemCode") && matchesPart(q.keyword(), item.code())
-                || item.visible().contains("itemName") && matchesPart(q.keyword(), item.name())
-                || item.visible().contains("batch") && matchesPart(q.keyword(), b.batch)
-                || item.visible().contains("po") && matchesPart(q.keyword(), b.po);
+        return StringUtils.isBlank(q.getKeyword()) || sku.contains(q.getKeyword())
+                || item.visible().contains("itemCode") && matchesPart(q.getKeyword(), item.code())
+                || item.visible().contains("itemName") && matchesPart(q.getKeyword(), item.name())
+                || item.visible().contains("batch") && matchesPart(q.getKeyword(), b.batch)
+                || item.visible().contains("po") && matchesPart(q.getKeyword(), b.po);
     }
 
     /** 空查询不限制 -> 其余作为字面文本匹配。 */

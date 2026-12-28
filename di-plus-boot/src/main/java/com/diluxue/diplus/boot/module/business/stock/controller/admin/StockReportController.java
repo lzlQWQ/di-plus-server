@@ -1,10 +1,13 @@
 package com.diluxue.diplus.boot.module.business.stock.controller.admin;
 
 import cn.dev33.satoken.annotation.SaCheckLogin;
+import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
 import com.diluxue.diplus.base.common.domain.SelectOptionVO;
 import com.diluxue.diplus.base.common.util.ExcelUtil;
 import com.diluxue.diplus.base.common.util.ResponseUtil;
+import com.diluxue.diplus.base.module.support.audit.security.AuditField;
+import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockReportExcelVO;
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockReportVO;
@@ -17,6 +20,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 import java.io.IOException;
@@ -73,6 +77,10 @@ public class StockReportController {
             @RequestParam(required = false) @Positive Long lotId, HttpServletResponse response)
             throws IOException {
         if (lotId != null) {
+            if (query.headerSort() != null || query.headerFilters() != null && !query.headerFilters().isEmpty()) {
+                responses.write(response, ResponseDTO.userErrorParam("批次流水不接受报表或批次表头条件"));
+                return;
+            }
             var events = service.exportEvents(kind, lotId, query.dateStart(), query.dateEnd());
             if (events.rows().isEmpty()) {
                 responses.write(response, ResponseDTO.userErrorParam("该批次在当前期间内没有可导出的流水"));
@@ -100,5 +108,15 @@ public class StockReportController {
             LocalDate dateStart, LocalDate dateEnd, @Positive Long groupKey,
             @Schema(description = "品牌名称模糊匹配", example = "春山") @Size(max = 255) String brandName,
             @Schema(description = "子款号模糊匹配", example = "A01") @Size(max = 255) String subItemCode,
-            @Schema(description = "子款名模糊匹配", example = "短款") @Size(max = 255) String subItemName) {}
+            @Schema(description = "子款名模糊匹配", example = "短款") @Size(max = 255) String subItemName,
+            @AuditField(policy = AuditFieldPolicy.IGNORE) @Valid @Size(max = 64)
+            List<PageParam.@NotNull HeaderFilter> headerFilters, @Valid PageParam.HeaderSort headerSort) {
+        /** 款号反查和原有查询不带表头条件。 */
+        public Query(int pageNum, int pageSize, String keyword, Long warehouseId, String category, String color,
+                     String size, String spec, String po, Boolean hideZero, String warningStatus, LocalDate dateStart,
+                     LocalDate dateEnd, Long groupKey, String brandName, String subItemCode, String subItemName) {
+            this(pageNum, pageSize, keyword, warehouseId, category, color, size, spec, po, hideZero, warningStatus,
+                    dateStart, dateEnd, groupKey, brandName, subItemCode, subItemName, null, null);
+        }
+    }
 }

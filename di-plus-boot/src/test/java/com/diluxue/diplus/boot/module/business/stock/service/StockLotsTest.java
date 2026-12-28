@@ -105,6 +105,20 @@ class StockLotsTest {
         return config.getMappedStatement(StockLotDao.class.getName() + ".snapshots");
     }
 
+    /** 空集合不得返回任何制单，正常候选仅含已审制单，结案后仍可追溯原配码。 */
+    @Test
+    void progressMpsSeparatesSelectionFromHistory() throws Exception {
+        var statement = snapshotsQuery().getConfiguration().getMappedStatement(StockLineDao.class.getName() + ".progressMps");
+        var current = statement.getBoundSql(Map.of("ids", List.of(1L, 2L), "active", true));
+        assertEquals(2, current.getParameterMappings().size());
+        assertTrue(current.getSql().contains("h.status='APPROVED'"));
+        assertTrue(current.getSql().contains("h.split_item_id=l.item_id"));
+        var history = statement.getBoundSql(Map.of("ids", List.of(1L), "active", false)).getSql();
+        assertFalse(history.contains("h.status"));
+        assertTrue(history.contains("l.child_sku_id"));
+        assertTrue(statement.getBoundSql(Map.of("ids", List.of(), "active", true)).getSql().contains("1=0"));
+    }
+
     /** 解析正式映射 -> 复核不同来源额度 -> 校验库存和冲销保护只计已配未转的通知。 */
     @Test
     void noticeStockAndDemandOccupyAtDifferentStages() throws Exception {

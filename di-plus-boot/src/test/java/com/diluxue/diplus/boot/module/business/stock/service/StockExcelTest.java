@@ -1,6 +1,8 @@
 package com.diluxue.diplus.boot.module.business.stock.service;
 
 import com.diluxue.diplus.base.common.domain.UserPermission;
+import com.diluxue.diplus.base.common.domain.PageParam.HeaderFilter;
+import com.diluxue.diplus.base.common.domain.PageParam.HeaderSort;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
@@ -77,6 +79,27 @@ class StockExcelTest {
             return row;
         }).toList());
         return input;
+    }
+
+    /** 子款报工导入 -> 只依据授权的唯一规格带入，拒绝其他同色同码的规格。 */
+    @Test
+    void importChildProgressUsesOnlyTheAssignedSku() {
+        var kind = StockKind.selfin;
+        when(service.options(kind, "progressId", "BG-01", null, null)).thenReturn(List.of(Map.of(
+                "label", "BG-01", "value", "307", "styleId", "309", "skuId", "9007199254740999", "skuName", "甲 · 红 · M")));
+        importer.forKind(kind);
+        var input = request();
+        for (var row : input.getRows()) {
+            row.getData().setStyleId(null);
+            row.getData().setProgressId("BG-01");
+        }
+        input.getRows().getLast().getData().setSkuId("乙 · 红 · M");
+        importer.importRows(input);
+        verifyNoInteractions(writer);
+        input.getRows().getLast().getData().setSkuId("甲 · 红 · M");
+        assertEquals(2, importer.importRows(input).getSavedCount());
+        verify(writer).saveAll(eq(kind), argThat(batch -> batch.getFirst().getLines().stream()
+                .allMatch(line -> "9007199254740999".equals(line.getValues().get("skuId")))));
     }
 
     /** 执行流程：第一行动态值为零 -> 同一单据逐行保留动态列。 */
@@ -383,7 +406,7 @@ class StockExcelTest {
         var record = new StockVO(Map.of("id", "1", "totalAmount", "10.0000", "lines", List.of(Map.of(
                 "sourceLineId", "201", "sourceLineName", "KS01#3", "lotId", "301", "lotName", "B-01",
                 "price", "5.00", "quantity", "2", "amount", "10.00"))));
-        when(service.exportPage(eq(kind), any())).thenReturn(new StockVO.Listing(1, List.of(record)));
+        when(service.exportPage(eq(kind), any(), anyList())).thenReturn(new StockVO.Listing(1, List.of(record)));
         // 金额合计不依赖单价的可编辑性。
         var sheet = new StockExcelService(service, design).export(kind, new Query(1, 20, null, null, null, null, null, null));
         var row = sheet.rows().getFirst();
@@ -472,15 +495,22 @@ class StockExcelTest {
         when(service.authorized(otherin, "lines")).thenReturn(false);
         var record = new StockVO(Map.of("id", "1", "warehouseId", "1122334455", "warehouseName", "甲",
                 "lines", List.of(Map.of("price", "999"), Map.of("price", "111"))));
-        when(service.exportPage(eq(otherin), any())).thenReturn(new StockVO.Listing(2, List.of(record)),
+        when(service.exportPage(eq(otherin), any(), anyList())).thenReturn(new StockVO.Listing(2, List.of(record)),
                 new StockVO.Listing(2, List.of(new StockVO(Map.of("id", "2", "warehouseId", "99887766")))));
-        var query = new Query(4, 20, "K1", "DRAFT", 100L, null, null, "{}");
+        var filter = new HeaderFilter();
+        filter.setField("status");
+        filter.setValue("草稿");
+        var sort = new HeaderSort();
+        sort.setField("warehouseName");
+        sort.setAsc(false);
+        var query = new Query(4, 20, "K1", "DRAFT", 100L, null, null, "{}", List.of(filter), sort);
         var result = new StockExcelService(service, design).export(otherin, query);
         assertEquals(2, result.rows().size());
         assertEquals("甲", result.rows().getFirst().get("warehouseId"));
         assertEquals("", result.rows().getLast().get("warehouseId"));
         assertFalse(result.rows().getFirst().containsKey("price"));
-        verify(service).exportPage(otherin, new Query(2, 500, "K1", "DRAFT", 100L, null, null, "{}"));
+        verify(service).exportPage(eq(otherin), eq(new Query(2, 500, "K1", "DRAFT", 100L, null, null,
+                "{}", List.of(filter), sort)), anyList());
     }
 
     /** 执行流程：盘点导出保留授权账面数 -> 排除技术字段、实时结存、未授权差异和内部主键。 */
@@ -491,7 +521,7 @@ class StockExcelTest {
         var record = new StockVO(Map.of("id", "1", "lines", List.of(Map.of(
                 "lotId", "1", "lotName", "A · 款一", "eventMark", "123", "balance", "9.00",
                 "available", "8.00", "bookQuantity", "10.0", "difference", "-1.200"))));
-        when(service.exportPage(eq(kind), any())).thenReturn(new StockVO.Listing(1, List.of(record)));
+        when(service.exportPage(eq(kind), any(), anyList())).thenReturn(new StockVO.Listing(1, List.of(record)));
         var sheet = new StockExcelService(service, design).export(kind, new Query(1, 20, null, null, null, null, null, null));
         var row = sheet.rows().getFirst();
         assertEquals("10", row.get("bookQuantity"));

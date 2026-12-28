@@ -2,6 +2,7 @@ package com.diluxue.diplus.boot.module.business.stock.service;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
@@ -10,6 +11,7 @@ import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.BizNoUtil;
 import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.notice.service.NoticeService;
 import com.diluxue.diplus.boot.module.business.stock.controller.admin.StockController.Lookup;
 import com.diluxue.diplus.boot.module.business.stock.controller.admin.StockController.Query;
 import com.diluxue.diplus.boot.module.business.stock.dao.StockDocumentDao;
@@ -62,6 +64,9 @@ import static java.math.BigDecimal.ZERO;
 @RequiredArgsConstructor
 @Slf4j
 public class StockService {
+    /** 手动审核、过账时按需回查领料通知，避免两个业务服务在启动时互相构造。 */
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.springframework.beans.factory.ObjectProvider<NoticeService> notices;
     @org.springframework.beans.factory.annotation.Autowired
     private com.diluxue.diplus.boot.module.business.finance.service.StatementSources statements;
     @org.springframework.beans.factory.annotation.Autowired
@@ -102,7 +107,7 @@ public class StockService {
     }
 
     /** 检查权限交集 -> 失败时不暴露具体来源或记录的存在性。 */
-    private static void require(boolean ok) {
+    static void require(boolean ok) {
         if (!ok) {
             log.error("库存管理 - 权限被拒绝, 操作人: {}", RequestUtil.getRequestUserId());
             throw new BusinessException(UserErrorCode.NO_PERMISSION, "请核对操作、来源、记录范围和字段权限");
@@ -246,6 +251,11 @@ public class StockService {
         else references.lockWarehouses(k, keys);
     }
 
+    /** 自动创建的调拨只接受状态流转。主表、工作簿和动态字段入口都以锁后的真实来源判定。 */
+    private static void checkManualEdit(StockDocument doc) {
+        check(doc.noticeAllotId == null, "智能调拨单不能改写，请作废后重新调拨");
+    }
+
     /** 动态批改先校验编辑权限 -> 按仓、单、批次顺序锁定整批 -> 复核草稿及来源权限。 */
     @Transactional(propagation = Propagation.MANDATORY)
     public void lockExtensionUpdates(StockKind k, Collection<Long> keys) {
@@ -253,6 +263,7 @@ public class StockService {
         require(authorized(k, "status"));
         for (var doc : lockDocuments(k, keys, null)) {
             check(DRAFT.equals(doc.status), "只有草稿可以修改动态字段");
+            checkManualEdit(doc);
             // 扩展值写入不触发真实过账，但不可跳过原单仓库与批次授权。
             var existing = children(doc.id);
             verifyStored(k, doc, existing);
@@ -267,6 +278,7 @@ public class StockService {
         // 只在调用方已取得原单锁并更新完成后登记。
         var current = read(k, id, false);
         check(DRAFT.equals(current.status) && Objects.equals(current.version, version), "单据已变化，请刷新重试");
+        checkManualEdit(current);
         audit.record(current, "update", DRAFT);
     }
 
@@ -440,6 +452,10 @@ public class StockService {
             // 按当前身份裁剪单头和关联标签。
             var out = visible(k, doc, headers, strict);
             out.put("version", doc.version);
+            // 操作限制随状态权限返回，不暴露通知主键、来源单号或审批人。
+            if (k == transfer && doc.noticeAllotId != null && out.containsKey("status")) {
+                out.put("manualEditLocked", true);
+            }
             out.put("extensions", doc.extensions == null ? Map.of() : doc.extensions);
             if (authorized(k, "createByName") && doc.getCreateBy() != null) out.put("createByName", names.get(doc.getCreateBy()));
             if (authorized(k, "updateByName") && doc.getUpdateBy() != null) out.put("updateByName", names.get(doc.getUpdateBy()));
@@ -466,6 +482,9 @@ public class StockService {
                     if (!paths.isEmpty()) verifyMappings(k, row, paths);
                     // 关联标识与标签必须成对出现。
                     var item = visible(k, row, columns, strict);
+                    // 子款规格随报工固定。只有同屏可见制单与规格时才能提示，禁止作为输入属性提交。
+                    if (k == selfin && item.containsKey("skuId") && item.containsKey("mpsLineId")
+                            && references.pinnedSku(row.progressId)) item.put("skuPinned", true);
                     // 只为已授权的物料返回分类，前端据此区分面料、辅料的颜色和规格授权。
                     if (item.containsKey("materialId")) {
                         // 通过真实物料归属判定面料或辅料，不能信任表单声明。
@@ -558,23 +577,21 @@ public class StockService {
         return accepted;
     }
 
-    /** 校验操作权限及筛选字段 -> 叠加组织、仓库和动态条件 -> 分页投影。 */
-    private StockVO.Listing list(StockKind k, Query input, boolean export) {
-        return list(k, input, export, null);
-    }
-
     /** 只查询配货、销售、客户退货中可见的款号来源，复用列表的批次和来源授权。 */
-    public StockVO.Listing styleUsage(StockKind k, Long styleId, int page, int size) {
+    public StockVO.Listing styleUsage(StockKind k, Long styleId, PageParam input) {
         require(styleId != null && Set.of(StockKind.allocate, StockKind.sale, StockKind.salereturn).contains(k)
                 && authorized(k, "styleId"));
-        return list(k, new Query(page, size, null, null, null, null, null, null), false, styleId);
+        return list(k, new Query(input.getPageNum().intValue(), input.getPageSize().intValue(),
+                null, null, null, null, null, null, input.getHeaderFilters(), input.getHeaderSort()), false, styleId, new ArrayList<>());
     }
 
     /** 款号查询先排除不可见的来源，再按单据分页，重复款色尺码不重复计单。 */
-    private StockVO.Listing list(StockKind k, Query input, boolean export, Long styleId) {
+    private StockVO.Listing list(StockKind k, Query input, boolean export, Long styleId, List<Long> orderedIds) {
         require(k, export ? "export" : "query");
         // 仓库和类别条件先于用户筛选生效。
         var q = criteria(k);
+        // 无数据也要拒绝未知列或撤权条件，不能由查询结果推断访问范围。
+        var headers = StockHeaders.apply(k, input, q, key -> authorized(k, key));
         if (styleId != null) {
             var candidates = criteria(k).select(StockDocument::getId).exists(
                     "SELECT 1 FROM stock_line l WHERE l.document_id=stock_document.id AND l.deleted=0 AND l.style_id={0}", styleId);
@@ -618,18 +635,46 @@ public class StockService {
         }
         q.orderByDesc(StockDocument::getCreateTime, StockDocument::getId);
         // 查询和计数复用相同范围，关联本人仅增加查看。
-        var page = documents.selectPage(new Page<>(input.pageNum(), input.pageSize()), scoped(k, q, true));
+        var allowed = scoped(k, q, true);
+        if (headers != null) return displayedPage(k, input, export, allowed, headers, orderedIds);
+        var page = documents.selectPage(new Page<>(input.pageNum(), input.pageSize()), allowed);
         return new StockVO.Listing(page.getTotal(), project(k, page.getRecords(), export, false));
     }
 
-    /** 按查看权限查询 -> 返回裁剪后的单头。 */
-    public StockVO.Listing page(StockKind k, Query input) {
-        return list(k, input, false);
+    /**
+     * 在同一只读事务内分批裁剪全量候选 -> 只保留授权命中的有序主键 -> 按页重查并输出。
+     * 导出各页共用本次导出的顺序，避免反复扫描。任何一页仍须通过当前记录、仓库和字段权限。
+     */
+    private StockVO.Listing displayedPage(StockKind k, Query input, boolean export, LambdaQueryWrapper<StockDocument> allowed,
+                                           StockHeaders headers, List<Long> orderedIds) {
+        if (orderedIds.isEmpty()) {
+            // 不截断超出单页容量的候选，按稳定次序分组取授权展示值。
+            final int batchSize = 200;
+            for (int n = 1; ; n++) {
+                var candidates = documents.selectPage(new Page<>(n, batchSize, false), allowed).getRecords();
+                headers.collect(project(k, candidates, false, false));
+                if (candidates.size() < batchSize) break;
+            }
+            orderedIds.addAll(headers.orderedIds());
+        }
+        // 同一排序窗口内仅对实际页重新展开明细和动态列，保留裁剪前后的对应顺序。
+        var ids = orderedIds.stream().skip((long) (input.pageNum() - 1) * input.pageSize()).limit(input.pageSize()).toList();
+        if (ids.isEmpty()) return new StockVO.Listing(orderedIds.size(), List.of());
+        var docs = documents.selectList(allowed.in(StockDocument::getId, ids)).stream()
+                .collect(Collectors.toMap(StockDocument::getId, row -> row));
+        check(docs.size() == ids.size(), "筛选结果已变化，请刷新后重新查询");
+        return new StockVO.Listing(orderedIds.size(), project(k, ids.stream().map(docs::get).toList(), export, false));
     }
 
-    /** 叠加导出权限 -> 分页返回可见单据和明细。 */
-    public StockVO.Listing exportPage(StockKind k, Query input) {
-        return list(k, input, true);
+    /** 按查看权限查询 -> 返回裁剪后的单头。 */
+    @Transactional(readOnly = true)
+    public StockVO.Listing page(StockKind k, Query input) {
+        return list(k, input, false, null, new ArrayList<>());
+    }
+
+    /** 叠加导出权限 -> 复用本次工作簿独有的表头排序 -> 分页返回可见单据和明细。 */
+    StockVO.Listing exportPage(StockKind k, Query input, List<Long> orderedIds) {
+        return list(k, input, true, null, orderedIds);
     }
 
     /** 按查看范围取当前单据 -> 只返回授权投影。 */
@@ -662,6 +707,7 @@ public class StockService {
             require(k, "update");
             require(authorized(k, "status") && fields.canEdit(k.resource, "lines"));
             check(DRAFT.equals(doc.status), "只有草稿可以导入明细动态列");
+            checkManualEdit(doc);
             warehouses(doc);
         }
         doc.lines = children(id);
@@ -708,6 +754,16 @@ public class StockService {
     public List<StockVO.History> history(StockKind k, Long id) {
         require(authorized(k, "status"));
         return audit.history(read(k, id, true).id);
+    }
+
+    /** 领料通知详情只读追溯，按调入仓定位有效调拨，再叠加调出仓、部门、创建人及单号授权。 */
+    public List<String> noticeTransfers(Long noticeId, Long targetWarehouseId) {
+        if (!granted("stock:transfer:query") || !authorized(transfer, "number") || !authorized(transfer, "status")
+                || !authorized(transfer, "warehouseId") || !authorized(transfer, "targetWarehouseId")) return List.of();
+        var query = criteria(transfer).select(StockDocument::getNumber)
+                .eq(StockDocument::getTargetWarehouseId, targetWarehouseId).eq(StockDocument::getNoticeAllotId, noticeId)
+                .ne(StockDocument::getStatus, VOID).orderByAsc(StockDocument::getId);
+        return documents.selectList(scoped(transfer, query, true)).stream().map(row -> row.number).toList();
     }
 
     /** 去除首尾空白 -> 按白名单字段的目标类型校验范围 -> 转换或拒绝。 */
@@ -1015,6 +1071,18 @@ public class StockService {
     /** 锁定已有草稿或分配新键 -> 合并授权字段并核量 -> 保存头行和扩展 -> 提交后审计。 */
     @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     public String save(StockKind k, StockUpdateDTO input, boolean add) {
+        return save(k, input, add, null);
+    }
+
+    /** 只允许由已锁定通知生成调拨，普通新增与修改请求均不能传入通知键。 */
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    public String createNoticeTransfer(StockUpdateDTO input, Long noticeId) {
+        check(noticeId != null && noticeId > 0, "领料通知无效");
+        return save(transfer, input, true, noticeId);
+    }
+
+    /** 校验字段权限和版本、锁定批次并保存，智能调拨也必须通过全部原库存约束。 */
+    private String save(StockKind k, StockUpdateDTO input, boolean add, Long noticeId) {
         require(k, add ? "add" : "update");
         require(authorized(k, "status"));
         check(add ? input.getId() == null && input.getVersion() == null : input.getId() != null && input.getVersion() != null,
@@ -1024,8 +1092,10 @@ public class StockService {
         // 新单使用当前部门，原单复制到独立实体供设计校验比较前后值。
         var doc = add ? init(k) : new StockDocument();
         if (add) {
+            doc.noticeAllotId = noticeId;
             doc.id = ids.nextLongId();
         } else {
+            checkManualEdit(previous);
             check(DRAFT.equals(previous.status) && Objects.equals(previous.version, input.getVersion()), "只允许修改当前版本的草稿");
             warehouses(previous);
             BeanUtils.copyProperties(previous, doc);
@@ -1099,6 +1169,12 @@ public class StockService {
         String previous = doc.status;
         // 状态由服务端推导，禁止直接提交目标状态。
         String target = next(k, previous, action);
+        // 所有智能调拨动作均复核通知。撤销只按历史来源检查授权，不以仓库开关阻断释放。
+        if (k == transfer && doc.noticeAllotId != null) {
+            boolean releasing = Set.of("unapprove", "reverse", "void", "delete").contains(action);
+            notices.getObject().guardAllot(doc.noticeAllotId, doc.warehouseId, doc.targetWarehouseId, releasing);
+            check(!"unapprove".equals(action), "智能调拨单不能反审核，已过账时请先冲销，再作废调拨单");
+        }
         // 库存引擎按持久化明细过账，不能在审批请求中附带行值。
         var rows = children(doc.id);
         // 冲销与过账共用同一锁顺序，删除还须排除已有流水的单据。

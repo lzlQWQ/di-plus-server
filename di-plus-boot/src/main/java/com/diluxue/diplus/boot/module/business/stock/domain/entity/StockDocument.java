@@ -47,6 +47,11 @@ public class StockDocument extends BaseEntity implements PageDesignService.Row {
     /** 调入仓库。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public Long targetWarehouseId;
+    /** 智能调拨的通知来源，服务端赋值，库存页面不得提交或透出此内部关联。 */
+    @TableField(updateStrategy = FieldStrategy.NEVER)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    public Long noticeAllotId;
     /** 销售客户。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public Long customerId;

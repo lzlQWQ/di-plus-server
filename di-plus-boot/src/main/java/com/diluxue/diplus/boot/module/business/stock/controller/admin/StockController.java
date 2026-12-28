@@ -1,7 +1,10 @@
 package com.diluxue.diplus.boot.module.business.stock.controller.admin;
 
 import cn.dev33.satoken.annotation.SaCheckLogin;
+import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
+import com.diluxue.diplus.base.module.support.audit.security.AuditField;
+import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
 import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
 import com.diluxue.diplus.boot.module.business.stock.domain.dto.StockUpdateDTO;
@@ -107,8 +110,16 @@ public class StockController {
         return ResponseDTO.ok(service.transition(kind, transition, input));
     }
 
-    /** 按单号、状态、仓库、业务日期和授权动态字段筛选。 */
+    /** 按单号、状态、仓库、业务日期、动态字段和已授权的列表显示列筛选。 */
     public record Query(@Min(1) @Max(1000000) int pageNum, @Min(1) @Max(500) int pageSize,
             @Size(max = 100) String keyword, @Size(max = 20) String status, @Positive Long warehouseId,
-            LocalDate dateStart, LocalDate dateEnd, String extensionFilter) {}
+            LocalDate dateStart, LocalDate dateEnd, String extensionFilter,
+            @AuditField(policy = AuditFieldPolicy.IGNORE) @Valid @Size(max = 64)
+            List<PageParam.@NotNull HeaderFilter> headerFilters, @Valid PageParam.HeaderSort headerSort) {
+        /** 旧调用和款号使用记录未提供表头条件，保持原顺序。 */
+        public Query(int pageNum, int pageSize, String keyword, String status, Long warehouseId,
+                     LocalDate dateStart, LocalDate dateEnd, String extensionFilter) {
+            this(pageNum, pageSize, keyword, status, warehouseId, dateStart, dateEnd, extensionFilter, null, null);
+        }
+    }
 }

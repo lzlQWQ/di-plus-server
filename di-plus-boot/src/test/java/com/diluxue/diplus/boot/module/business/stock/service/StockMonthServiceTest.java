@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot.module.business.stock.service;
 
 import com.diluxue.diplus.base.common.domain.RequestUser;
+import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.domain.UserPermission;
 import com.diluxue.diplus.base.common.exception.BusinessException;
@@ -43,6 +44,8 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.beans.MutablePropertyValues;
+import org.springframework.web.bind.WebDataBinder;
 
 import static com.diluxue.diplus.boot.module.business.stock.service.StockReportKind.finished;
 import static org.junit.jupiter.api.Assertions.*;
@@ -145,6 +148,101 @@ class StockMonthServiceTest {
         row.outbound = new BigDecimal("3");
         row.closing = new BigDecimal("6.61111111");
         return row;
+    }
+
+    /** 构造与管理端一致的单列表头条件。 */
+    private static PageParam.HeaderFilter filter(String key, String value) {
+        var filter = new PageParam.HeaderFilter();
+        filter.setField(key);
+        filter.setValue(value);
+        return filter;
+    }
+
+    /** 使用页面字段名而非数据库列名。 */
+    private static PageParam.HeaderSort sort(String key, boolean asc) {
+        var sort = new PageParam.HeaderSort();
+        sort.setField(key);
+        sort.setAsc(asc);
+        return sort;
+    }
+
+    @Test
+    void bothMonthQueriesBindIndexedGetHeadersAndKeepLongWarehouseIds() {
+        for (var query : List.of(new Query(), new MaterialQuery())) {
+            // 与统一 axios 参数序列化保持一致，避免整仓参数成功而表头条件被绑定器静默忽略。
+            var binder = new WebDataBinder(query);
+            binder.bind(new MutablePropertyValues(Map.of("warehouseId", "9007199254740993701",
+                    "month", "2025-01", "pageNum", "2", "pageSize", "20",
+                    "headerFilters[0].field", "batch", "headerFilters[0].value", "004",
+                    "headerFilters[1].field", "itemName", "headerFilters[1].value", "样品",
+                    "headerSort.field", "closing", "headerSort.asc", "false")));
+            assertFalse(binder.getBindingResult().hasErrors());
+            assertEquals(9007199254740993701L, query.getWarehouseId());
+            assertEquals(2L, query.getPageNum());
+            assertEquals(20L, query.getPageSize());
+            assertEquals("004", query.getHeaderFilters().getFirst().getValue());
+            assertEquals("样品", query.getHeaderFilters().getLast().getValue());
+            assertEquals("closing", query.getHeaderSort().getField());
+            assertEquals(false, query.getHeaderSort().getAsc());
+        }
+    }
+
+    @Test
+    void finishedHeadersUsePeriodValuesAndBinLabelsBeforePagingAndExport() {
+        var query = new Query(1L, "2025-01", 1, 1, null, null, null, null, false, null, null, null);
+        when(months.batches(1L)).thenReturn(List.of(batch(101L, 7L), batch(102L, 7L), batch(103L, 7L)));
+        var small = amounts("101");
+        small.closing = new BigDecimal("2.00000001");
+        var large = amounts("102");
+        large.closing = new BigDecimal("10.10000000");
+        when(reports.periods(anyCollection(), any(), any())).thenReturn(List.of(small, large, amounts("103")));
+        when(sources.bins(anyList())).thenReturn(Map.of(101L, "东 A", 102L, "东 B", 103L, "西 A"));
+        query.setHeaderFilters(List.of(filter("binName", "东"), filter("batch", "lot-10")));
+        query.setHeaderSort(sort("closing", false));
+        var page = service.page(query);
+        assertEquals(2, page.total);
+        assertEquals("102", page.list.getFirst().id);
+        query.setPageNum(2L);
+        assertEquals("101", service.page(query).list.getFirst().id);
+        assertEquals(List.of("10.1", "2.00000001"), service.export(query).columns().stream()
+                .filter(column -> column.title().equals("期末数量")).findFirst().orElseThrow().values());
+        query.setHeaderFilters(List.of(filter("closing", "10.1")));
+        query.setPageNum(1L);
+        assertEquals(1, service.page(query).total);
+    }
+
+    @Test
+    void materialHeadersCannotReadAnotherArchiveColorOrHiddenAmounts() {
+        materialSetup();
+        var query = new MaterialQuery(1L, "2025-01", 1, 1, null, null, null, null, false, false);
+        when(reports.periods(anyCollection(), any(), any())).thenReturn(List.of(amounts("101"), amounts("102")));
+        query.setHeaderSort(sort("color", false));
+        assertEquals("101", service.materialPage(query).list.getFirst().id);
+        query.setHeaderFilters(List.of(filter("color", "红")));
+        var page = service.materialPage(query);
+        assertEquals(1, page.total);
+        assertEquals("面料", page.list.getFirst().category);
+        assertEquals(1, service.materialExport(query).rows().size());
+        for (var key : List.of("inbound", "skuId", "id", "brandName")) {
+            query.setHeaderSort(sort(key, true));
+            assertThrows(BusinessException.class, () -> service.materialPage(query));
+            assertThrows(BusinessException.class, () -> service.materialExport(query));
+        }
+    }
+
+    @Test
+    void headersRejectRevokedSourceAndDuplicateFieldsEvenForEmptyWarehouse() {
+        when(months.batches(1L)).thenReturn(List.of());
+        when(fields.canView("productItem", "colors")).thenReturn(false);
+        var query = new Query(1L, "2025-01", 1, 1, null, null, null, null, false, null, null, null);
+        query.setHeaderFilters(List.of(filter("color", "红")));
+        assertThrows(BusinessException.class, () -> service.page(query));
+        assertThrows(BusinessException.class, () -> service.export(query));
+        query.setHeaderFilters(List.of(filter("batch", "LOT"), filter("batch", "1")));
+        assertThrows(BusinessException.class, () -> service.page(query));
+        query.setHeaderFilters(null);
+        query.setHeaderSort(sort("skuId", true));
+        assertThrows(BusinessException.class, () -> service.export(query));
     }
 
     /** 真实注册所有输出及导出字段 -> 检测遗漏和越权映射。 */

@@ -49,6 +49,7 @@ public class StockExcelService {
     }
 
     /** 执行流程：确定可见列 -> 遍历完整筛选结果 -> 展开已授权明细 -> 转成文本列。 */
+    @Transactional(readOnly = true)
     public StockExcelVO export(StockKind kind, Query query) {
         // 导出与普通查询独立授权，行级范围和来源复核由 exportPage 内部执行。
         service.require(kind, "query");
@@ -60,12 +61,15 @@ public class StockExcelService {
         if (titles.isEmpty()) throw new BusinessException(UserErrorCode.NO_PERMISSION, "没有可导出的字段");
         // 结果发生并发换页时拒绝输出重复或残缺的工作簿。
         var records = new HashSet<String>();
+        // 仅本次导出可复用已通过表头筛选及排序的主键，禁止跨工作簿或身份缓存。
+        var orderedIds = new ArrayList<Long>();
         var rows = new ArrayList<Map<String, String>>();
         long expected = -1;
         for (int page = 1; page == 1 || records.size() < expected; page++) {
             // 替换分页，不丢失动态筛选、仓库和业务日期等已执行条件。
             var current = service.exportPage(kind, new Query(page, PAGE_SIZE, query.keyword(), query.status(),
-                    query.warehouseId(), query.dateStart(), query.dateEnd(), query.extensionFilter()));
+                    query.warehouseId(), query.dateStart(), query.dateEnd(), query.extensionFilter(),
+                    query.headerFilters(), query.headerSort()), orderedIds);
             if (page == 1) expected = current.total();
             if (expected != current.total() || expected > records.size() && current.list().isEmpty()) {
                 throw new BusinessException(UserErrorCode.PARAM_ERROR, "筛选结果已变化，请刷新后重新导出");
@@ -142,7 +146,7 @@ public class StockExcelService {
     }
 
     /** 执行流程：转人类可读标签 -> 十进制去末尾零，其余原样显示。 */
-    private static String display(String key, Object value) {
+    static String display(String key, Object value) {
         if (value == null) return "";
         String text = value.toString();
         return switch (key) {

@@ -141,5 +141,17 @@ public final class StockReportFields {
         /** 预警状态的独立查看权限。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "预警状态", editable = false, order = 30)
         private Boolean warningStatus;
+        /** 在途抵扣只在转单测算中按授权返回。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "在途量", editable = false, order = 31)
+        private Boolean transitQuantity;
+        /** 同仓同物料尚未审核的采购量。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "草稿占用量", editable = false, order = 32)
+        private Boolean draftQuantity;
+        /** 采购建议受所有参与计算的字段共同约束。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "建议采购量", editable = false, order = 33)
+        private Boolean suggestedQuantity;
+        /** 本预警对应的已转采购记录。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "转单历史", editable = false, order = 34)
+        private Boolean purchaseHistory;
     }
 }

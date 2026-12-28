@@ -184,6 +184,16 @@ class StockReportSources {
         return labels;
     }
 
+    /** 采购单仓库文字上限为 160。超长标签使用已核验仓库的完整名称，转单关联仍保存仓库主键。 */
+    String purchaseWarehouseName(Long warehouseId) {
+        require(warehouses(warehouseId).containsKey(warehouseId));
+        var warehouse = warehouses.selectOne(Wrappers.lambdaQuery(BasicWarehouseEntity.class)
+                .select(BasicWarehouseEntity::getName).eq(BasicWarehouseEntity::getId, warehouseId)
+                .isNotNull(BasicWarehouseEntity::getParentId));
+        require(warehouse != null && StringUtils.isNotBlank(warehouse.getName()) && warehouse.getName().length() <= 160);
+        return warehouse.getName();
+    }
+
     /** 库位主键还必须与该批次仓库匹配，避免串仓。 */
     Map<Long, String> bins(List<Lot> lots) {
         var ids = lots.stream().map(l -> l.binId).filter(Objects::nonNull).collect(Collectors.toSet());
@@ -218,13 +228,39 @@ class StockReportSources {
                 .filter(r -> r.styleId() != null ? style : material).toList();
     }
 
+    /** 在仓库和结果数可知前验证表头来源权。混合类别按来源并集允许请求，实际行仍逐类裁剪。 */
+    void requireHeaderAccess(StockReportKind kind, String category, Set<String> keys, Set<String> requested) {
+        if (requested.isEmpty()) return;
+        var visible = new HashSet<String>();
+        var safety = StockKind.safety;
+        if ((StringUtils.isBlank(category) || "成品".equals(category))
+                && (kind != warning || see(safety.resource, "styleId")) && canReadStyles(kind)) {
+            visible.addAll(styleKeys(kind, keys));
+        }
+        if (kind != finished && !"成品".equals(category) && !visible.containsAll(requested)
+                && (kind != warning || see(safety.resource, "materialId")) && supply.canReadLots()) {
+            for (var type : MaterialArchive.values()) {
+                if (StringUtils.isNotBlank(category) && !category.equals(type.accessory() ? "辅料" : "面料")) continue;
+                if (granted(type.permission + "query") && see(type.resource, "code", "name")) {
+                    visible.addAll(materialKeys(type, keys));
+                }
+            }
+        }
+        require(visible.containsAll(requested));
+    }
+
+    /** 成品来源的查询前置条件同时用于表头和逐款复核。 */
+    private boolean canReadStyles(StockReportKind kind) {
+        return granted("product:item:query") && see("productItem", "code", "name")
+                && (kind == finished || granted(finished.permission + "query")
+                    && see(finished.resource, "warehouseName", "itemCode", "itemName", "batch"));
+    }
+
     /** 按成品、面料和辅料分别核验入口、记录范围及字段授权。 */
     Map<Product, Item> items(StockReportKind kind, Set<String> keys, Set<Product> products) {
         var out = new HashMap<Product, Item>();
         var styleIds = products.stream().map(Product::styleId).filter(Objects::nonNull).collect(Collectors.toSet());
-        if (!styleIds.isEmpty() && granted("product:item:query") && see("productItem", "code", "name")
-                && (kind == finished || granted(finished.permission + "query")
-                    && see(finished.resource, "warehouseName", "itemCode", "itemName", "batch"))) {
+        if (!styleIds.isEmpty() && canReadStyles(kind)) {
             var visible = styleKeys(kind, keys);
             var q = Wrappers.lambdaQuery(ProductItemEntity.class)
                     .select(ProductItemEntity::getId, ProductItemEntity::getCode, ProductItemEntity::getName)
@@ -232,6 +268,10 @@ class StockReportSources {
             styles.selectList(scopes.query(q, DataScopeTypeEnum.PRODUCT_ITEM, ProductItemEntity::getDepartmentId))
                     .forEach(row -> out.put(new Product(null, row.getId()),
                             new Item("成品", row.getCode(), row.getName(), visible)));
+            // 内建子件仅允许按真实库存引用回查，仍需核对子件、所属套装及配码授权。
+            var missing = styleIds.stream().filter(id -> !out.containsKey(new Product(null, id))).toList();
+            if (!missing.isEmpty()) catalog.embeddedStyles(missing, false)
+                    .forEach(row -> out.put(new Product(null, row.getId()), new Item("成品", row.getCode(), row.getName(), visible)));
         }
         var materialIds = products.stream().map(Product::materialId).filter(Objects::nonNull).collect(Collectors.toSet());
         if (kind == finished || materialIds.isEmpty() || !supply.canReadLots()) return out;

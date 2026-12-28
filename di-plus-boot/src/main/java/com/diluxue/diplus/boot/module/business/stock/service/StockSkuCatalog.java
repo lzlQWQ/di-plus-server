@@ -3,6 +3,7 @@ package com.diluxue.diplus.boot.module.business.stock.service;
 import com.diluxue.diplus.base.common.auth.StpAdminUtil;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductCustomerPriceDao.Visibility;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
 import com.diluxue.diplus.boot.module.business.stock.dao.StockSkuDao;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
@@ -64,28 +65,53 @@ public class StockSkuCatalog {
     }
 
     /** 根据用途选择只读或实际操作范围；空查询从不扫描档案。 */
-    private List<Entry> select(Collection<Long> ids, Long style, boolean active, boolean lock, String barcode) {
+    private List<Entry> select(Collection<Long> ids, Long style, boolean active, boolean lock, String barcode,
+                               Map<Long, Long> owners) {
         if (ids != null && ids.isEmpty() || !allowed()) return List.of();
         var brand = canRead("brandName") ? scopes.resolve(DataScopeTypeEnum.PRODUCT_BRAND) : null;
         var visibility = new Visibility(brand, canRead("subItemCode"));
         var scope = lock ? scopes.resolve(DataScopeTypeEnum.PRODUCT_ITEM) : scopes.read(DataScopeTypeEnum.PRODUCT_ITEM);
-        return dao.list(ids, style, scope, visibility, canRead("subItemName"), active, lock, barcode);
+        // 内建款仅允许精确键回显，正向执行还必须匹配从制单复核得到的所属套装。
+        boolean embedded = (barcode != null || ids != null && (!lock || !owners.isEmpty())) && canReadSet();
+        return dao.list(ids, style, scope, visibility, canRead("subItemName"), active, lock, barcode, embedded, owners);
+    }
+
+    /** 套装组成与映射均为来源，授权不完整时只读取原有独立款。 */
+    private boolean canReadSet() {
+        return Stream.of("setFlag", "parts", "mappings").allMatch(field -> fields.canView("productItem", field));
+    }
+
+    /** 已核权报工、存货和流水的精确款号标签，不能作为独立款号候选。 */
+    List<ProductItemEntity> embeddedStyles(Collection<Long> ids, boolean active) {
+        if (ids.isEmpty() || !allowed() || !canReadSet()) return List.of();
+        return dao.embeddedStyles(ids, scopes.resolve(DataScopeTypeEnum.PRODUCT_ITEM), active);
     }
 
     /** 按原单的实际键查历史规格。停用不抹去显示，未分账不推断。 */
     public Map<Long, Entry> labels(Collection<Long> ids) {
-        return select(ids, null, false, false, null).stream().collect(Collectors.toMap(Entry::id, Function.identity()));
+        return select(ids, null, false, false, null, Map.of()).stream().collect(Collectors.toMap(Entry::id, Function.identity()));
+    }
+
+    /** 批量核对报工来源的可用子款规格，选择时不锁定，保存及审核另行锁定复核。 */
+    Map<Long, Entry> activeLabels(Map<Long, Long> owners) {
+        return select(owners.keySet(), null, true, false, null, owners).stream()
+                .collect(Collectors.toMap(Entry::id, Function.identity()));
     }
 
     /** 仅供已通过条码、审核状态及相关列权限核验的扫码接口调用。 */
     Long scan(String barcode) {
-        var matches = select(null, null, true, false, barcode);
+        var matches = select(null, null, true, false, barcode, Map.of());
         return matches.size() == 1 ? matches.getFirst().id : null;
     }
 
     /** 入库、复核及退回均按实际操作范围校验。 */
     public Map<Long, Entry> lock(Collection<Long> ids, boolean active) {
-        return select(ids, null, active, true, null).stream().collect(Collectors.toMap(Entry::id, Function.identity()));
+        return lock(ids, active, Map.of());
+    }
+
+    /** 已核权制单配码 -> 核对子件规格与所属套装 -> 锁定实际使用的规格，手工单不得传入映射。 */
+    public Map<Long, Entry> lock(Collection<Long> ids, boolean active, Map<Long, Long> owners) {
+        return select(ids, null, active, true, null, owners).stream().collect(Collectors.toMap(Entry::id, Function.identity()));
     }
 
     /** 整组校验所选规格，既有未拆账批次可继续以原维度流转。 */
@@ -99,7 +125,7 @@ public class StockSkuCatalog {
     /** 选择器及导入共用相同的可见标签。 */
     public List<Map<String, Object>> options(Long style, String keyword) {
         if (style == null) return List.of();
-        return select(null, style, true, false, null).stream()
+        return select(null, style, true, false, null, Map.of()).stream()
                 .filter(e -> StringUtils.isBlank(keyword) || StringUtils.containsIgnoreCase(e.label(), keyword.trim()))
                 .limit(100).map(e -> Map.<String, Object>of("label", e.label(), "value", e.id.toString(),
                         "color", StringUtils.defaultString(e.color), "size", StringUtils.defaultString(e.size))).toList();

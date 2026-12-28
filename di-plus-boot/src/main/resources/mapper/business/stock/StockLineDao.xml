@@ -1,6 +1,23 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.diluxue.diplus.boot.module.business.stock.dao.StockLineDao">
+    <!-- 仅允许业务层传入已通过制单、订单及款号范围裁剪的行键。作废和结案后仍可查历史。 -->
+    <select id="progressMps" resultType="com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsLine"
+            useCache="false" flushCache="true">
+        SELECT l.id,l.order_id,l.production_line_id,l.item_id,l.set_item_id,l.child_sku_id,
+               l.pieces_per_set,l.color,l.size_name,l.quantity
+        FROM mps_line l JOIN mps_order h ON h.id=l.order_id AND h.deleted=0
+        WHERE l.deleted=0 AND ((h.split_item_id IS NULL AND l.set_item_id IS NULL)
+              OR (h.split_item_id=l.item_id AND l.set_item_id IS NOT NULL))
+        <if test="active">AND h.status='APPROVED'</if>
+        <choose>
+            <when test="ids != null and !ids.isEmpty()">
+                AND l.id IN <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
+            </when>
+            <otherwise>AND 1=0</otherwise>
+        </choose>
+    </select>
+
     <!-- 仅供持有制单锁的业务层判断反向引用，不返回任何仓库和单号。 -->
     <select id="inUseByMps" resultType="boolean" useCache="false" flushCache="true">
         SELECT EXISTS(

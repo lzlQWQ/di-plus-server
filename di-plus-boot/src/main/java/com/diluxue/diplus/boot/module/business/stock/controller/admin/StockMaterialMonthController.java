@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot.module.business.stock.controller.admin;
 
 import cn.dev33.satoken.annotation.SaCheckPermission;
+import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
 import com.diluxue.diplus.base.common.domain.SelectOptionVO;
 import com.diluxue.diplus.base.common.util.ExcelUtil;
@@ -20,6 +21,9 @@ import jakarta.validation.constraints.*;
 import java.io.IOException;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.Setter;
 import org.springframework.web.bind.annotation.*;
 
 /**
@@ -34,21 +38,32 @@ import org.springframework.web.bind.annotation.*;
 @Tag(name = "物料月结报表")
 @OperateLog(recordResponseData = false)
 public class StockMaterialMonthController {
-    /** 固定年月格式，拒绝无效年月及日期后缀。 */
-    private static final String MONTH = "[1-9][0-9]{3}-(0[1-9]|1[0-2])";
-
     private final StockMonthService service;
     private final ResponseUtil responses;
 
-    /** 明细筛选不会改变整仓封账范围。 */
-    public record MaterialQuery(@NotNull @Positive Long warehouseId, @NotBlank @Pattern(regexp = MONTH) String month,
-            @Min(1) @Max(1000000) int pageNum, @Min(1) @Max(500) int pageSize,
-            @Schema(description = "物料编码、名称或批号", example = "ML-01") @Size(max = 255) String keyword,
-            @Schema(description = "物料类别", example = "面料") @Pattern(regexp = "面料|辅料|") String category,
-            @Schema(description = "颜色", example = "藏青") @Size(max = 255) String color,
-            @Schema(description = "规格", example = "150cm") @Size(max = 255) String spec,
-            @Schema(description = "隐藏期末数量为零的批次") Boolean hideZero,
-            @Schema(description = "只查期初或期末为负的批次") Boolean abnormalOnly) {}
+    /** 仅接受物料报表实际展示的明细列，面辅料的来源权限在服务层逐行复核。 */
+    @Getter
+    @Setter
+    @NoArgsConstructor
+    @PageParam.Headers({"warehouseName", "category", "itemCode", "itemName", "batch", "binName", "unit",
+            "color", "spec", "opening", "inbound", "outbound", "closing"})
+    public static class MaterialQuery extends StockMonthController.MonthQuery {
+        @Schema(description = "物料类别", example = "面料") @Pattern(regexp = "面料|辅料|")
+        private String category;
+        @Schema(description = "规格", example = "150cm") @Size(max = 255)
+        private String spec;
+        @Schema(description = "只查期初或期末为负的批次")
+        private Boolean abnormalOnly;
+
+        /** 保留原业务参数顺序。 */
+        public MaterialQuery(Long warehouseId, String month, int pageNum, int pageSize, String keyword, String category,
+                             String color, String spec, Boolean hideZero, Boolean abnormalOnly) {
+            super(warehouseId, month, pageNum, pageSize, keyword, color, hideZero);
+            this.category = category;
+            this.spec = spec;
+            this.abnormalOnly = abnormalOnly;
+        }
+    }
 
     /** 解析仓库筛选 -> 仅返回当前账号可查询的实际仓库。 */
     @GetMapping("/options/warehouseId")

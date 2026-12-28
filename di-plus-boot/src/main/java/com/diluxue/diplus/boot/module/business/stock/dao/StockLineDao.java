@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot.module.business.stock.dao;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsLine;
 import com.diluxue.diplus.boot.module.business.stock.domain.entity.StockLine;
 import java.util.Collection;
 import java.util.List;
@@ -17,6 +18,14 @@ import org.apache.ibatis.annotations.Param;
 public interface StockLineDao extends BaseMapper<StockLine> {
     /** 制单撤审、作废或删除前核对全部仓库及部门的成品来源，删除还需保护作废历史。 */
     boolean inUseByMps(@Param("mpsId") Long mpsId, @Param("deleting") boolean deleting);
+
+    /**
+     * 执行流程：授权报工的制单行 -> 核对单头和行的子款归属 -> 限定可继续入库的制单状态。
+     * @param ids 已经制单与生产单范围裁剪的行主键
+     * @param active 正向选单或执行时只允许已审核制单
+     * @return 库存核量与规格所需的配码信息，不直接输出
+     */
+    List<MpsLine> progressMps(@Param("ids") Collection<Long> ids, @Param("active") boolean active);
 
     /**
      * 执行流程：按来源行限定下游 -> 排除正在修改的整单 -> 汇总草稿、审核和过账数量。
