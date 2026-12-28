@@ -48,6 +48,7 @@
 
     <select id="hasReferences" resultType="boolean">
         SELECT EXISTS (SELECT 1 FROM product_category r WHERE r.parent_id = #{id} AND r.deleted = 0 FOR UPDATE)
+            OR EXISTS (SELECT 1 FROM material_item r WHERE r.clothing_category_id = #{id} AND r.deleted = 0 FOR UPDATE)
             OR EXISTS (SELECT 1 FROM product_item r WHERE r.category_id = #{id} AND r.deleted = 0 FOR UPDATE)
     </select>
 

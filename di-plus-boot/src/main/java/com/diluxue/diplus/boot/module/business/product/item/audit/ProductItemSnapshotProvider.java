@@ -7,6 +7,10 @@ import com.diluxue.diplus.boot.module.business.customer.constant.CustomerStatusE
 import com.diluxue.diplus.boot.module.business.partner.archive.constant.PartnerArchiveEnum;
 import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerArchiveService;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemTechDao;
+import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemTechVersionDao;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemTechVersionEntity;
+import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemTechService;
+import com.diluxue.diplus.boot.module.system.design.DetailColumn;
 import static com.diluxue.diplus.boot.module.business.product.item.constant.ProductItemDictionaries.DICTIONARIES;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -40,6 +44,8 @@ public class ProductItemSnapshotProvider implements DataChangeLogSnapshotProvide
     private static final Set<String> RELATIONS = Set.of("colors", "sizes", "images", "brands", "factories", "customers", "parts", "materials", "measurements", "operations", "attachments", "crafts", "skus");
     @jakarta.annotation.Resource
     private ProductItemTechDao techDao;
+    @jakarta.annotation.Resource
+    private ProductItemTechVersionDao techVersions;
     private final ProductItemDao dao;
     private final DataScopeOperations scopes;
     private final DataScopeResolver resolver;
@@ -125,6 +131,18 @@ public class ProductItemSnapshotProvider implements DataChangeLogSnapshotProvide
                 });
             }
         }
+        // 技术资料仅比较分组版本和审核锁。行内容、人员、价格、动态值、图片和来源均不进入日志。
+        if (StpAdminUtil.hasPermission("product:item:techQuery")) {
+            for (var version : techVersions.selectList(Wrappers.lambdaQuery(ProductItemTechVersionEntity.class)
+                    .eq(ProductItemTechVersionEntity::getItemId, id))) {
+                String group = version.getGroupCode();
+                if (!ProductItemTechService.canViewGroup(access, group) || !ProductItemTechService.canViewState(access, group)) continue;
+                String key = "tech" + org.springframework.util.StringUtils.capitalize(group);
+                String state = Set.of("pack", "fee").contains(group)
+                        ? Boolean.TRUE.equals(version.getApprovedFlag()) ? "已审核" : "未审核" : "已保存";
+                result.put(key, state + "#" + version.getVersion());
+            }
+        }
         return result;
     }
 
@@ -152,10 +170,16 @@ public class ProductItemSnapshotProvider implements DataChangeLogSnapshotProvide
             var visible = detail.getFields().stream()
                     .filter(change -> !"factories".equals(change.getField()) || partnerArchives.canReference(PartnerArchiveEnum.FACTORY))
                     .filter(change -> !"customers".equals(change.getField()) || hasCustomerQueryPermission())
-                    .filter(change -> access.definition(ITEM, change.getField()) != null && access.canView(ITEM, change.getField()))
+                    .filter(change -> canViewChange(change.getField()))
                     .toList();
             for (var change : visible) {
                 String key = change.getField();
+                if (DetailColumn.technicalGroup(ITEM, key) != null) {
+                    change.setLabel(DetailColumn.sections(ITEM).get(key));
+                    change.setBefore(techState(change.getBefore()));
+                    change.setAfter(techState(change.getAfter()) + "（已更新）");
+                    continue;
+                }
                 change.setLabel(access.definition(ITEM, key).fieldName().replace("字典项 ID", ""));
                 if (RELATIONS.contains(key)) {
                     change.setBefore(count(change.getBefore()));
@@ -164,6 +188,22 @@ public class ProductItemSnapshotProvider implements DataChangeLogSnapshotProvide
             }
             detail.setFields(visible);
         }
+    }
+
+    /** 按当前读者的分组、来源和字段权限重新裁剪，拒绝曾有授权但现已撤销的技术明细摘要。 */
+    private boolean canViewChange(String key) {
+        var group = DetailColumn.technicalGroup(ITEM, key);
+        if (group == null) return access.definition(ITEM, key) != null && access.canView(ITEM, key);
+        return StpAdminUtil.hasPermission("product:item:techQuery") && ProductItemTechService.canViewGroup(access, group)
+                && ProductItemTechService.canViewState(access, group);
+    }
+
+    /** 仅接受服务端定义的状态，绝不原样回传历史版本或异常内容。 */
+    private static String techState(String value) {
+        if (value == null) return "未保存";
+        if (value.startsWith("已审核#")) return "已审核";
+        if (value.startsWith("未审核#")) return "未审核";
+        return "已保存";
     }
 
     /** 执行流程：从关联摘要中取出行数，未识别的格式不回显。 */

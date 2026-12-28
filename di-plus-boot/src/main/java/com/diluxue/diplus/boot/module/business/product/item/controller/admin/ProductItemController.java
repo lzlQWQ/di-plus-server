@@ -205,7 +205,7 @@ public class ProductItemController {
      */
     @PostMapping("/sku")
     @SaCheckPermission(value = "product:item:generate", type = "admin")
-    @Operation(summary = "生成缺失规格")
+    @Operation(summary = "生成缺失规格", description = "仅补齐子款号为空的原款组合，子款通过条码管理单独发号。")
     @OperateLog(recordResponseData = false)
     @RepeatSubmit
     public ResponseDTO<Integer> generateSkus(@Valid @RequestBody ProductItemActionDTO input) {
@@ -242,7 +242,7 @@ public class ProductItemController {
      */
     @PutMapping("/sku/price")
     @SaCheckPermission(value = "product:item:price", type = "admin")
-    @Operation(summary = "按默认价刷新未审规格")
+    @Operation(summary = "按默认价刷新未审规格", description = "仅刷新子款号为空且价格未审的原款，子款通过价格管理独立调价。")
     @OperateLog(recordResponseData = false)
     @RepeatSubmit
     public ResponseDTO<Integer> updatePrices(@Valid @RequestBody ProductItemActionDTO input) {

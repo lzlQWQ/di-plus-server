@@ -434,6 +434,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         if (StringUtils.isNotEmpty(query.getBarcode())) {
             requireView(ITEM, "skus");
             requireView(BARCODE, "barcode");
+            check(StpAdminUtil.hasPermission("product:barcode:query"), "缺少条码查询权限");
         }
         if (query.getFactoryId() != null && !canReadFactories()) {
             throw new BusinessException(UserErrorCode.NO_PERMISSION);
@@ -558,7 +559,17 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
                     .eq(ProductSkuEntity::getItemId, id).orderByDesc(ProductSkuEntity::getCreateTime, ProductSkuEntity::getId)),
                     ProductSkuVO.class));
             // 原款号内嵌规格沿用原字段权限，并与独立条码、价格页取交集。
-            if (!fields.canView(BARCODE, "barcode")) out.getSkus().forEach(s -> s.setBarcode(null));
+            // 条码、审码和子款列由独立条码页面授权，原规格入口不能绕过来源查询权。
+            boolean barcodeVisible = StpAdminUtil.hasPermission("product:barcode:query");
+            if (!barcodeVisible || !fields.canView(BARCODE, "barcode")) out.getSkus().forEach(s -> s.setBarcode(null));
+            for (String key : VARIANT_TEXT) {
+                if (!barcodeVisible || !fields.canView(BARCODE, key)) {
+                    out.getSkus().forEach(s -> new BeanWrapperImpl(s).setPropertyValue(key, null));
+                }
+            }
+            if (!barcodeVisible || !fields.canView(BARCODE, "barcodeApprovedFlag")) {
+                out.getSkus().forEach(s -> s.setBarcodeApprovedFlag(null));
+            }
             if (!fields.canView(PRICE, "tagPrice")) out.getSkus().forEach(s -> s.setTagPrice(null));
             if (!fields.canView(PRICE, "outPrice")) out.getSkus().forEach(s -> s.setOutPrice(null));
             if (!fields.canView(PRICE, "costPrice")) out.getSkus().forEach(s -> s.setCostPrice(null));
@@ -1165,7 +1176,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         // 退出套装会连带删除内建款，须先检查与独立删除相同的单据引用；普通组成仅解除关系。
         if (child.getOwnerSetId() != null) {
             requireAction("delete");
-            check(!super.baseMapper.usedByOrder(child.getId()), "已有单据引用内建款，无法移除");
+            check(!super.baseMapper.usedByOrder(child.getId()), "已有档案、技术资料或单据引用内建款，无法移除");
         }
         for (ProductSetSkuEntity link : super.baseMapper.listMappings(part.getSetItemId(), scope())) {
             if (link.getPartId().equals(part.getId())) {
@@ -1216,7 +1227,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         log.info("款号档案 - 删除, itemId: {}", input.getId());
         // 来自已校验的款号或本次合法创建输入。
         ProductItemEntity item = current(input);
-        check(!super.baseMapper.usedByOrder(item.getId()), "已有单据引用，不能删除");
+        check(!super.baseMapper.usedByOrder(item.getId()), "已有档案、技术资料或单据引用，不能删除");
         check(item.getOwnerSetId() == null, "内建款请从套装组成移除");
         check(super.baseMapper.lockSkus(List.of(item.getId()), scope()).isEmpty(), "已生成规格的款号不能删除");
         check(!partDao.exists(Wrappers.lambdaQuery(ProductSetPartEntity.class)
@@ -2274,6 +2285,8 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         sku.setItemSizeId(size.getId());
         sku.setItemBrandId(brandId);
         sku.setBarcode(barcode);
+        sku.setSubItemCode("");
+        sku.setBarcodeApprovedFlag(false);
         sku.setDisabledFlag(true);
         sku.setPriceApprovedFlag(false);
         sku.setTagPrice(item.getTagPrice());
@@ -2328,8 +2341,10 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         }
         // 仅加载归属已确认的当前明细。
         List<ProductSkuEntity> existing = super.baseMapper.lockSkus(List.of(item.getId()), scope());
-        // 已有规格即使停用也不允许重新发号。
-        Map<List<Long>, ProductSkuEntity> taken = index(existing, s -> spec(s.getItemColorId(), s.getItemSizeId(), s.getItemBrandId()));
+        // 批量生成只补原款。历史子款可有相同款色码和品牌，不能合并，也不能挡住原款发号。
+        Map<List<Long>, ProductSkuEntity> taken = index(existing.stream()
+                .filter(s -> StringUtils.isEmpty(s.getSubItemCode())).toList(),
+                s -> spec(s.getItemColorId(), s.getItemSizeId(), s.getItemBrandId()));
         // 仅保存本次缺失的组合，保留历史价格和状态。
         List<ProductSkuEntity> drafts = new ArrayList<>();
         for (var color : colors) {
@@ -2400,12 +2415,13 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         patch.setVersion(old.getVersion());
         update.eq(ProductSkuEntity::getId, old.getId()).eq(ProductSkuEntity::getItemId, old.getItemId())
                 .eq(ProductSkuEntity::getPriceApprovedFlag, old.getPriceApprovedFlag())
+                .eq(ProductSkuEntity::getBarcodeApprovedFlag, old.getBarcodeApprovedFlag())
                 .eq(ProductSkuEntity::getDisabledFlag, old.getDisabledFlag());
         matched(skuDao.update(patch, update) == 1);
     }
 
     /**
-     * 显式刷新未审核价格，款码零出货价要优先于款号出货价。
+     * 显式刷新原款未审核价格，款码零出货价要优先于款号出货价。
      *
      * 执行流程：核验来源与目标权限 -> 跳过已审核规格 -> 仅写变化的价格。
      *
@@ -2430,6 +2446,8 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         ProductItemEntity item = current(input);
         // 锁定后按实际状态核对，禁止通过整款刷新绕过价格页的停用限制。
         check(!item.getDisabledFlag(), "所属款号已停用");
+        // 与单条定价使用相同的品牌锁顺序和范围，防止从款号入口批量改动无权品牌。
+        var brands = skuBrands(item, PRICE);
         // 锁定实际规格，避免并发改配或启停。
         List<ProductSkuEntity> skus = super.baseMapper.lockSkus(List.of(item.getId()), scope());
         // 价格和组合以款内实际尺码为准。
@@ -2437,9 +2455,11 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         // 仅累计真正刷新价格的未审规格。
         int affected = 0;
         for (ProductSkuEntity sku : skus) {
-            if (sku.getPriceApprovedFlag()) {
+            // 款号默认价只适用于原款。子款即使尚未审价，也只能通过明确选定的规格调价。
+            if (sku.getPriceApprovedFlag() || StringUtils.isNotEmpty(sku.getSubItemCode())) {
                 continue;
             }
+            requirePriceIdentity(sku, brands);
             // 按规格来源款码获取生效的分码价格。
             ProductItemSizeEntity size = sizes.get(sku.getItemSizeId());
             check(size != null, "规格所属款码不可用");
@@ -2490,8 +2510,10 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         fields.requireEdit(PRICE, "priceApprovedFlag");
         // 来自已校验的款号或本次合法创建输入。
         ProductItemEntity item = current(input);
-        // 由款号与规格双重定位，禁止跨款操作。
+        // 旧款号审价入口不能绕过独立价格页面上的品牌、子款号来源授权。
+        var brands = skuBrands(item, PRICE);
         ProductSkuEntity sku = ownedSku(super.baseMapper.lockSkus(List.of(item.getId()), scope()), item.getId(), input.getSkuId());
+        requirePriceIdentity(sku, brands);
         // 保留历史空价的反审入口，但不能审核没有价格的记录。
         check(!item.getDisabledFlag(), "所属款号已停用");
         check(!input.getPriceApprovedFlag() || priced(sku), "未填写价格的规格不能审核");
@@ -2601,12 +2623,14 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         // 独立条码和旧款号两个入口均以加锁后的所属款号状态为准。
         check(!Boolean.TRUE.equals(item.getDisabledFlag()), "所属款号已停用");
         // 先锁品牌再锁规格，与品牌档案停用时的加锁顺序一致。
-        List<Long> brands = input.getDisabledFlag() ? List.of() : availableBrands(item, false);
+        List<Long> brands = skuBrands(item, BARCODE);
         List<ProductSkuEntity> skus = super.baseMapper.lockSkus(items.keySet(), scope());
         // 由款号与规格双重定位，禁止跨款操作。
         ProductSkuEntity sku = ownedSku(skus, item.getId(), input.getSkuId());
         // 独立页面必须核对用户打开时的规格版本，而不能使用刚从数据库读取的版本替代。
         if (expectedVersion != null) matched(expectedVersion.equals(sku.getVersion()));
+        check(brands.contains(sku.getItemBrandId()), "原规格品牌已停用或超出授权范围");
+        requireVariantSource(sku, BARCODE);
         if (sku.getDisabledFlag().equals(input.getDisabledFlag())) {
             return;
         }
@@ -2630,6 +2654,10 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
 
     /** 条码页面独立字段授权。 */
     private static final String BARCODE = "productBarcode";
+
+    /** 按条码字段逐一校验首次填写、审码及来源查看权限，不将文字作为外键。 */
+    private static final List<String> VARIANT_TEXT = List.of("subItemCode", "subItemName", "brandItemCode",
+            "oldBarcode", "externalBarcode");
 
     /** 价格页面独立字段授权。 */
     private static final String PRICE = "productPrice";
@@ -2683,9 +2711,22 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             case "itemSizeId" -> fields.canView(ITEM, "sizes");
             case "itemBrandId" -> fields.canView(ITEM, "brands") && fields.canView("productBrand", "name")
                     && StpAdminUtil.hasPermission("product:brand:query");
-            case "barcode" -> fields.canView(BARCODE, "barcode");
+            case "barcode", "subItemCode", "subItemName", "brandItemCode", "oldBarcode", "externalBarcode", "barcodeApprovedFlag" ->
+                    BARCODE.equals(resource) || (fields.canView(BARCODE, grant)
+                            && StpAdminUtil.hasPermission("product:barcode:query"));
             default -> true;
         };
+    }
+
+    /**
+     * 执行流程：列表、详情和导出沿用款号本人关联只读范围，发号与首次定价候选只取原操作范围。
+     *
+     * @param candidates 是否为将要写入的规格候选
+     * @return 规格所属款号的授权范围
+     */
+    private ResolvedDataScope skuReadScope(boolean candidates) {
+        // 关联本人只扩展查看范围，不因此允许向该款号追加规格或价格。
+        return candidates ? scope() : resolver.read(DataScopeTypeEnum.PRODUCT_ITEM);
     }
 
     /**
@@ -2712,6 +2753,13 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         if (StringUtils.isNotEmpty(query.getSizeName())) keys.add("itemSizeId");
         if (StringUtils.isNotEmpty(query.getBrandName())) keys.add("itemBrandId");
         if (StringUtils.isNotEmpty(query.getBarcode())) keys.add("barcode");
+        query.setSubItemCode(trim(query.getSubItemCode()));
+        if (query.getSubItemCode() != null) keys.add("subItemCode");
+        if (StringUtils.isNotEmpty(query.getSubItemName())) keys.add("subItemName");
+        if (StringUtils.isNotEmpty(query.getBrandItemCode())) keys.add("brandItemCode");
+        if (StringUtils.isNotEmpty(query.getOldBarcode())) keys.add("oldBarcode");
+        if (StringUtils.isNotEmpty(query.getExternalBarcode())) keys.add("externalBarcode");
+        if (query.getBarcodeApprovedFlag() != null) keys.add("barcodeApprovedFlag");
         if (query.getDisabledFlag() != null) keys.add("disabledFlag");
         if (query.getPriceApprovedFlag() != null) keys.add("priceApprovedFlag");
         if (query.getEffectiveDate() != null) {
@@ -2723,6 +2771,11 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         // 来源权限同样约束表头筛选、排序与可选组合。
         if (query.getHeaderFilters() != null) query.getHeaderFilters().forEach(f -> keys.add(f.getField()));
         if (query.getHeaderSort() != null) keys.add(query.getHeaderSort().getField());
+        if (candidates && BARCODE.equals(resource)) {
+            // 发号候选定位未占用的组合，不允许按已存规格的值反推。
+            check(Set.of("itemId", "itemName", "itemColorId", "itemSizeId", "itemBrandId", "subItemCode",
+                    "itemCode", "colorName", "sizeName", "brandName").containsAll(keys), "发号候选仅支持款色码、品牌及子款号");
+        }
         if (candidates) keys.addAll(List.of("itemId", "itemColorId", "itemSizeId"));
         check(keys.stream().allMatch(key -> readableSku(resource, key)), "无权使用所选规格字段");
         // 来源动态字段只允许使用已有款号的主档值，明细条件不可通过投影页面传入。
@@ -2763,7 +2816,8 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         }
         // 读者不具备来源查看权时，授权列对应的真实值不能流入导出和详情。
         for (String key : List.of("itemId", "itemCode", "itemColorId", "colorName", "itemSizeId", "sizeName",
-                "itemName", "itemBrandId", "brandName", "barcode")) {
+                "itemName", "itemBrandId", "brandName", "barcode", "subItemCode", "subItemName", "brandItemCode",
+                "oldBarcode", "externalBarcode", "barcodeApprovedFlag")) {
             if (!readableSku(resource, key)) {
                 // 关联键与名称同步清除。
                 beans.forEach(b -> b.setPropertyValue(key, null));
@@ -2786,7 +2840,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         var brands = prepareSkuQuery(query, BARCODE, candidates);
         // 共用计数条件，停用组合保持占用。
         Page<?> page = PageUtil.convert2PageQuery(query);
-        var rows = skuDao.queryBarcodes(page, query, scope(), candidates, brands);
+        var rows = skuDao.queryBarcodes(page, query, skuReadScope(candidates), candidates, brands);
         // 规格的动态字段只读取实际款号的主档数据。
         protectSkuRows(rows, BARCODE, !candidates);
         return PageUtil.convert2PageResult(page, rows);
@@ -2806,7 +2860,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         query.setId(id);
         var brands = prepareSkuQuery(query, BARCODE, false);
         // 使用已授权数据集定位，越界与不存在采用同一响应。
-        var rows = skuDao.queryBarcodes(null, query, scope(), false, brands);
+        var rows = skuDao.queryBarcodes(null, query, skuReadScope(false), false, brands);
         check(rows.size() == 1, "规格条码不存在或超出授权范围");
         protectSkuRows(rows, BARCODE, true);
         return rows.get(0);
@@ -2822,7 +2876,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
     public List<ProductBarcodeExcelVO> exportBarcodes(ProductSkuQueryDTO query) {
         // 复用页面的过滤条件，不沿用用户当前页。
         var brands = prepareSkuQuery(query, BARCODE, false);
-        var rows = skuDao.queryBarcodes(new Page<>(1, SKU_EXPORT_LIMIT + 1, false), query, scope(), false, brands);
+        var rows = skuDao.queryBarcodes(new Page<>(1, SKU_EXPORT_LIMIT + 1, false), query, skuReadScope(false), false, brands);
         // 上限以实际授权结果计算，不能截断成伪完整文件。
         log.info("规格条码 - 导出, rows: {}", rows.size());
         check(rows.size() <= SKU_EXPORT_LIMIT, "导出最多一万行，请缩小筛选范围");
@@ -2833,6 +2887,8 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             var out = BeanUtil.copy(row, ProductBarcodeExcelVO.class);
             out.setDisabledFlag(row.getDisabledFlag() ? "停用" : "启用");
             out.setPriceApprovedFlag(row.getPriceApprovedFlag() ? "已审核" : "未审核");
+            out.setBarcodeApprovedFlag(row.getBarcodeApprovedFlag() == null ? null
+                    : row.getBarcodeApprovedFlag() ? "已审核" : "未审核");
             return out;
         }).toList();
     }
@@ -2852,7 +2908,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         var brands = prepareSkuQuery(query, PRICE, candidates);
         // 共用计数条件，停用组合保持占用。
         Page<?> page = PageUtil.convert2PageQuery(query);
-        var rows = skuDao.queryPrices(page, query, scope(), candidates, brands);
+        var rows = skuDao.queryPrices(page, query, skuReadScope(candidates), candidates, brands);
         // 规格的动态字段只读取实际款号的主档数据。
         protectSkuRows(rows, PRICE, !candidates);
         return PageUtil.convert2PageResult(page, rows);
@@ -2872,7 +2928,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         query.setId(id);
         var brands = prepareSkuQuery(query, PRICE, false);
         // 使用已授权数据集定位，越界与不存在采用同一响应。
-        var rows = skuDao.queryPrices(null, query, scope(), false, brands);
+        var rows = skuDao.queryPrices(null, query, skuReadScope(false), false, brands);
         check(rows.size() == 1, "规格价格不存在或超出授权范围");
         protectSkuRows(rows, PRICE, true);
         return rows.get(0);
@@ -2888,7 +2944,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
     public List<ProductPriceExcelVO> exportPrices(ProductSkuQueryDTO.Price query) {
         // 复用页面的过滤条件，不沿用用户当前页。
         var brands = prepareSkuQuery(query, PRICE, false);
-        var rows = skuDao.queryPrices(new Page<>(1, SKU_EXPORT_LIMIT + 1, false), query, scope(), false, brands);
+        var rows = skuDao.queryPrices(new Page<>(1, SKU_EXPORT_LIMIT + 1, false), query, skuReadScope(false), false, brands);
         // 上限以实际授权结果计算，不能截断成伪完整文件。
         log.info("规格价格 - 导出, rows: {}", rows.size());
         check(rows.size() <= SKU_EXPORT_LIMIT, "导出最多一万行，请缩小筛选范围");
@@ -2899,6 +2955,8 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             var out = BeanUtil.copy(row, ProductPriceExcelVO.class);
             out.setDisabledFlag(row.getDisabledFlag() ? "停用" : "启用");
             out.setPriceApprovedFlag(row.getPriceApprovedFlag() ? "已审核" : "未审核");
+            out.setBarcodeApprovedFlag(row.getBarcodeApprovedFlag() == null ? null
+                    : row.getBarcodeApprovedFlag() ? "已审核" : "未审核");
             return out;
         }).toList();
     }
@@ -2977,6 +3035,16 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         var brands = skuBrands(item, BARCODE);
         var row = BeanUtil.copy(input, ProductSkuEntity.class);
         row.setBarcode(trim(input.getBarcode()));
+        normalizeVariant(row, VARIANT_TEXT);
+        var supplied = new BeanWrapperImpl(row);
+        for (String key : VARIANT_TEXT) {
+            // 非空附加值只允许写到获得首次填写权的字段。
+            if (StringUtils.isNotEmpty((String) supplied.getPropertyValue(key))) {
+                requireView(BARCODE, key);
+                fields.requireEdit("productBarcodeCreate", key);
+            }
+        }
+        row.setBarcodeApprovedFlag(false);
         row.setDisabledFlag(true);
         row.setPriceApprovedFlag(false);
         validateIdentity(item, row, brands);
@@ -3006,9 +3074,11 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         var item = skuOwner(input.getItemId(), BARCODE);
         var brands = skuBrands(item, BARCODE);
         var old = currentSku(item, input.getId(), input.getVersion());
+        check(!Boolean.TRUE.equals(old.getBarcodeApprovedFlag()), "请先撤销条码审核");
         check(old.getDisabledFlag() && !old.getPriceApprovedFlag(), "请先停用条码并撤销价格审核");
         // 先按锁定的原品牌核对来源权限，再校验合并后的目标品牌，防止借合法新品牌移走越界规格。
         check(brands.contains(old.getItemBrandId()), "原规格品牌已停用或超出授权范围");
+        requireVariantSource(old, BARCODE);
         // 有套装引用或作为套装已有配套关系时，不允许改换其组合。
         check(mappingDao.selectCount(Wrappers.lambdaQuery(ProductSetSkuEntity.class)
                 .eq(ProductSetSkuEntity::getSetSkuId, old.getId()).or()
@@ -3016,14 +3086,24 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         // 未提交字段保留原值，修改入口不接收换款或改价。
         var merged = fields.merge(BeanUtil.copy(old, ProductBarcodeUpdateDTO.class), input);
         var row = BeanUtil.copy(merged, ProductSkuEntity.class);
-        row.setBarcode(trim(row.getBarcode()));
+        var submitted = RequestUtil.getSubmittedProperties(input);
+        if (submitted == null) submitted = Set.of();
+        // 兼容已有非标准条码及子款文字。局部修改不得顺带清洗未提交或无权字段。
+        if (submitted.contains("barcode")) row.setBarcode(trim(row.getBarcode()));
+        normalizeVariant(row, submitted);
         validateIdentity(item, row, brands);
         // 有定价的规格不能通过重绑转移到另一颜色、尺码或品牌。
         var update = Wrappers.lambdaUpdate(ProductSkuEntity.class);
         boolean changed = assign(update, ProductSkuEntity::getItemColorId, old, row);
         changed |= assign(update, ProductSkuEntity::getItemSizeId, old, row);
         changed |= assign(update, ProductSkuEntity::getItemBrandId, old, row);
-        check(!changed || !priced(old), "已定价的规格不可更换款色、尺码或品牌");
+        changed |= assign(update, ProductSkuEntity::getSubItemCode, old, row);
+        check(!changed || (!priced(old) && !skuDao.hasCustomerPrice(old.getId())),
+                "已定价的规格不可更换款色、尺码、品牌或子款号");
+        changed |= assign(update, ProductSkuEntity::getSubItemName, old, row);
+        changed |= assign(update, ProductSkuEntity::getBrandItemCode, old, row);
+        changed |= assign(update, ProductSkuEntity::getOldBarcode, old, row);
+        changed |= assign(update, ProductSkuEntity::getExternalBarcode, old, row);
         changed |= assign(update, ProductSkuEntity::getBarcode, old, row);
         if (!changed) return;
         try {
@@ -3100,6 +3180,32 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
     }
 
     /**
+     * 执行流程：按原品牌有效范围核实规格，存在子款时还须能识别真实子款号。
+     *
+     * @param sku 已确认归属及版本的规格
+     * @param brands 在规格之前锁定的本款可用品牌
+     */
+    private void requirePriceIdentity(ProductSkuEntity sku, List<Long> brands) {
+        // 价格编辑不重新指定颜色或尺码，但不能使用已停用或超出本人范围的品牌。
+        check(brands.contains(sku.getItemBrandId()), "原规格品牌已停用或超出授权范围");
+        requireVariantSource(sku, PRICE);
+    }
+
+    /**
+     * 执行流程：原款沿用原来的授权，子款必须同时有当前入口及来源条码的查询和子款号查看权。
+     *
+     * @param sku 目标规格
+     * @param resource 独立价格或条码权限资源
+     */
+    private void requireVariantSource(ProductSkuEntity sku, String resource) {
+        // 同款色码可能有多个子款，无法查看子款号时禁止仅凭主键修改。
+        if (StringUtils.isNotEmpty(sku.getSubItemCode())) {
+            check(StpAdminUtil.hasPermission("product:barcode:query") && fields.canView(BARCODE, "subItemCode")
+                    && fields.canView(resource, "subItemCode"), "无权识别目标规格的子款号");
+        }
+    }
+
+    /**
      * 执行流程：复核可选款色码 -> 仅对未定价且未审核规格首次填价 -> 推进版本。
      *
      * @param input 首次定价
@@ -3115,6 +3221,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         var item = skuOwner(input.getItemId(), PRICE);
         var brands = skuBrands(item, PRICE);
         var old = currentSku(item, input.getId(), input.getVersion());
+        requirePriceIdentity(old, brands);
         validateIdentity(item, old, brands);
         check(!old.getPriceApprovedFlag() && !priced(old), "已有价格或价格已审核，不能重复新增");
         // 首次填写同时要求页面可见，有权清空与未提交分开处理。
@@ -3141,11 +3248,65 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         // 目标必须是已定价的本款规格，禁止通过编辑接口代替首次填写。
         log.info("价格管理 - 修改价格, id: {}", input.getId());
         var item = skuOwner(input.getItemId(), PRICE);
+        var brands = skuBrands(item, PRICE);
         var old = currentSku(item, input.getId(), input.getVersion());
+        requirePriceIdentity(old, brands);
         check(!old.getPriceApprovedFlag() && priced(old), "仅可修改未审核的已有价格");
         // 通过字段登记的提交集合区分未提交、零值及主动清空。
         var merged = fields.merge(BeanUtil.copy(old, ProductPriceUpdateDTO.class), input);
         persistPrice(item, old, BeanUtil.copy(merged, ProductSkuEntity.class));
+    }
+
+    /**
+     * 执行流程：保留文字及前导零，统一空子款索引值，校验子款名与子款号。
+     *
+     * @param row 已合并本次提交值的规格
+     * @param submitted 允许标准化的字段，编辑时只处理本次实际提交的属性
+     */
+    private static void normalizeVariant(ProductSkuEntity row, Collection<String> submitted) {
+        // 历史子款可脱离当前套装组成存在，不能按子款名称反查或自动改绑。
+        if (submitted.contains("subItemCode")) row.setSubItemCode(StringUtils.stripToEmpty(row.getSubItemCode()));
+        if (submitted.contains("subItemName")) row.setSubItemName(trim(row.getSubItemName()));
+        if (submitted.contains("brandItemCode")) row.setBrandItemCode(trim(row.getBrandItemCode()));
+        if (submitted.contains("oldBarcode")) row.setOldBarcode(trim(row.getOldBarcode()));
+        if (submitted.contains("externalBarcode")) row.setExternalBarcode(trim(row.getExternalBarcode()));
+        if (submitted.contains("subItemCode") || submitted.contains("subItemName")) {
+            check(StringUtils.isBlank(row.getSubItemName()) || StringUtils.isNotBlank(row.getSubItemCode()),
+                    "填写子款名时须同时提供子款号");
+        }
+    }
+
+    /**
+     * 执行流程：确认审码权限，锁住来源和规格，按当前版本更新审码信息与款号版本。
+     *
+     * @param input 目标规格、所属款号及规格版本
+     * @param approved 独立路由确定审核或撤审
+     */
+    @Override
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.PRODUCT_ITEM_VALUE,
+            action = DataChangeLogActionEnum.UPDATE, targetDataId = "#args[0].itemId", operation = "变更规格条码审核")
+    public void reviewBarcode(ProductBarcodeUpdateDTO.Review input, boolean approved) {
+        // 独立动作不授予改码权，也不代替价格审核。
+        log.info("条码管理 - 变更审核状态, id: {}", input.getId());
+        requireView(BARCODE, "barcode", "barcodeApprovedFlag");
+        fields.requireEdit(BARCODE, "barcodeApprovedFlag");
+        var item = skuOwner(input.getItemId(), BARCODE);
+        var brands = skuBrands(item, BARCODE);
+        var old = currentSku(item, input.getId(), input.getVersion());
+        check(brands.contains(old.getItemBrandId()), "原规格品牌已停用或超出授权范围");
+        check(Boolean.TRUE.equals(old.getBarcodeApprovedFlag()) != approved, "当前条码审核状态已变更");
+        if (approved) validateIdentity(item, old, brands);
+        // 一个已填写的属性不可见时，不能在看不全条码信息的情况下作出审核决定。
+        var supplied = new BeanWrapperImpl(old);
+        for (String key : VARIANT_TEXT) {
+            if (StringUtils.isNotEmpty((String) supplied.getPropertyValue(key))) requireView(BARCODE, key);
+        }
+        saveSku(old, Wrappers.lambdaUpdate(ProductSkuEntity.class)
+                .set(ProductSkuEntity::getBarcodeApprovedFlag, approved)
+                .set(ProductSkuEntity::getBarcodeApproverId, approved ? RequestUtil.getRequestUserId() : null)
+                .set(ProductSkuEntity::getBarcodeApproveTime, approved ? DateUtil.now() : null));
+        touch(item);
     }
 
     /**
@@ -3164,7 +3325,9 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         requireView(PRICE, "tagPrice", "outPrice", "costPrice", "effectiveFrom", "effectiveTo");
         fields.requireEdit(PRICE, "priceApprovedFlag");
         var item = skuOwner(input.getItemId(), PRICE);
+        var brands = skuBrands(item, PRICE);
         var old = currentSku(item, input.getId(), input.getVersion());
+        requirePriceIdentity(old, brands);
         check(!approved || priced(old), "未填写价格的规格不能审核");
         check(old.getPriceApprovedFlag() != approved, "当前价格审核状态已变更");
         // 保留单一规格的数据和版本；重复或并发操作不覆盖已审核内容。
@@ -3421,6 +3584,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         if (StringUtils.isNotEmpty(query.getBarcode())) {
             requireView(ITEM, "skus");
             requireView(BARCODE, "barcode");
+            check(StpAdminUtil.hasPermission("product:barcode:query"), "缺少条码查询权限");
         }
         if (query.getFactoryId() != null && !canReadFactories()) {
             throw new BusinessException(UserErrorCode.NO_PERMISSION);

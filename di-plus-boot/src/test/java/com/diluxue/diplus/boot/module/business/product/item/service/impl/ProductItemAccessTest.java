@@ -26,6 +26,7 @@ import com.diluxue.diplus.boot.module.business.product.item.domain.entity.Produc
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemSizeEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductSetPartEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductSkuEntity;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductBarcodeVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemCustomerVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemSizeVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemVO;
@@ -163,8 +164,14 @@ class ProductItemAccessTest {
     /** 即使套装不在当前范围，反向依赖仍须阻止停用被其引用的子规格。 */
     @Test
     void referencedChildCannotBeDisabled() {
-        // 普通款规格已被其他套装使用。
+        // 已授权的普通不分品牌规格仍受套装反向引用约束。
         item.setSetFlag(false);
+        item.setDisabledFlag(false);
+        item.setSplitBrandFlag(false);
+        when(fields.canView("productItem", "colors")).thenReturn(true);
+        when(fields.canView("productItem", "sizes")).thenReturn(true);
+        when(fields.canView("productBarcode", "itemColorId")).thenReturn(true);
+        when(fields.canView("productBarcode", "itemSizeId")).thenReturn(true);
         // 构造一条当前启用的规格，确保拒绝依据为反向引用。
         ProductSkuEntity sku = new ProductSkuEntity();
         sku.setId(47L);
@@ -174,9 +181,10 @@ class ProductItemAccessTest {
         when(dao.lockItems(Set.of(7L), scope)).thenReturn(List.of(item));
         when(dao.lockSkus(Set.of(7L), scope)).thenReturn(List.of(sku));
         when(dao.inEnabledSet(47L)).thenReturn(true);
-        // 停用不得修改仍有引用的规格。
+        // 必须命中反向引用，不能把权限不足或其他校验误判成已覆盖。
         action.setDisabledFlag(true);
-        assertThrows(BusinessException.class, () -> service.updateSkuStatus(action));
+        var error = assertThrows(BusinessException.class, () -> service.updateSkuStatus(action));
+        assertEquals("仍有启用套装引用当前规格", error.getMessage());
         verify(dao).inEnabledSet(47L);
         verifyNoInteractions(skuDao);
     }
@@ -236,15 +244,16 @@ class ProductItemAccessTest {
     /** 真实序列化器仅放行已授权的关系和业务字段，标识保留可定位。 */
     @Test
     void visibleRowsDoNotImplyVisibleNestedPricesOrNames() throws IOException {
-        // 规格的价格日期直接引用价格管理的原字段授权，测试注册同一目录。
+        // 规格的价格日期、条码及子款号引用独立页面字段，测试注册与服务相同的映射来源。
         FieldAccess access = new FieldAccess(ProductItemVO.class, ProductItemSizeVO.class, ProductSetPartVO.class,
-                ProductSkuVO.class, ProductPriceVO.class);
+                ProductSkuVO.class, ProductPriceVO.class, ProductBarcodeVO.class);
         // 以真实字段过滤模块进行嵌套对象序列化。
         ObjectMapper mapper = new ObjectMapper().registerModule(access.jacksonModule());
         // 只开放三个关系和编码查看权，名称及价格均未授权。
         UserPermission permission = new UserPermission();
         permission.setFieldPermissions(List.of(
                 new UserPermission.FieldGrant("productItem", "skus", true, false),
+                new UserPermission.FieldGrant("productBarcode", "barcode", true, false),
                 new UserPermission.FieldGrant("productItem", "sizes", true, false),
                 new UserPermission.FieldGrant("productItem", "parts", true, false),
                 new UserPermission.FieldGrant("productItem", "code", true, false)));
@@ -258,6 +267,8 @@ class ProductItemAccessTest {
         // 规格中条码可见，成本价未获授权。
         ProductSkuVO sku = new ProductSkuVO();
         sku.setBarcode("00037");
+        sku.setSubItemCode("隐藏子款");
+        sku.setBarcodeApprovedFlag(true);
         sku.setCostPrice(BigDecimal.TEN);
         out.setSkus(List.of(sku));
         // 编码和名称分别继承款号字段授权。
@@ -271,6 +282,8 @@ class ProductItemAccessTest {
         assertEquals("A", tree.at("/parts/0/childCode").asText());
         assertFalse(tree.at("/parts/0").has("childName"));
         assertFalse(tree.at("/skus/0").has("costPrice"));
+        assertFalse(tree.at("/skus/0").has("subItemCode"));
+        assertFalse(tree.at("/skus/0").has("barcodeApprovedFlag"));
         assertFalse(tree.at("/sizes/0").has("outPrice"));
     }
 
@@ -435,7 +448,7 @@ class ProductItemAccessTest {
         when(dao.usedByOrder(12L)).thenReturn(true);
         var error = assertThrows(BusinessException.class,
                 () -> ReflectionTestUtils.invokeMethod(service, "detach", part, child));
-        assertEquals("已有单据引用内建款，无法移除", error.getMessage());
+        assertEquals("已有档案、技术资料或单据引用内建款，无法移除", error.getMessage());
         verify(dao, never()).listMappings(7L, scope);
     }
 

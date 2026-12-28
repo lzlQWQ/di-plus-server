@@ -14,6 +14,7 @@ import com.diluxue.diplus.boot.module.business.material.item.domain.dto.Material
 import com.diluxue.diplus.boot.module.business.material.item.service.MaterialItemService;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemMaterialDao;
+import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemTechLineDao;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductMaterialDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemMaterialEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemVO;
@@ -33,6 +34,8 @@ import org.springframework.transaction.annotation.Transactional;
 public class ProductMaterialService {
     @org.springframework.beans.factory.annotation.Autowired
     private com.diluxue.diplus.boot.module.system.design.PageDesignService pageFields;
+    @org.springframework.beans.factory.annotation.Autowired
+    private ProductItemTechLineDao techLines;
     private final ProductItemMaterialDao links;
     private final ProductItemDao styles;
     private final ObjectProvider<ProductItemService> service;
@@ -225,13 +228,22 @@ public class ProductMaterialService {
     /** 当前事务中以保存后的款色和款码核对所有用料，包括未提交的既有行。 */
     public void verifyVariants(Long id) {
         var values = rows(id);
-        if (values.isEmpty()) return;
+        var variants = techLines.rows(id, "consumption");
+        if (values.isEmpty() && variants.isEmpty()) return;
         var scope = resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM);
         var colors = styles.readColors(id, false, scope).stream().map(v -> v.getCode()).toList();
         var sizes = styles.readSizes(id, false, scope).stream().map(v -> v.getCode()).toList();
         for (var row : values) {
             require(row.getStyleColor() == null || colors.contains(row.getStyleColor()), "用料引用了不存在的款色，请检查款色对应");
             require(row.getStyleSize() == null || sizes.contains(row.getStyleSize()), "用料引用了不存在的款码，请检查款码对应");
+        }
+        // 独立保存的配色分码也引用本款用料行。禁止借删除、改码或重建行破坏引用。
+        if (!variants.isEmpty()) {
+            var active = new HashSet<>(values.stream().map(ProductItemMaterialEntity::getId).toList());
+            for (var variant : variants) {
+                require(active.contains(variant.getMaterialLineId()), "用料已被配色分码引用，请先调整配色分码");
+                ProductItemTechRules.checkVariant(variant, colors, sizes);
+            }
         }
     }
 
@@ -278,9 +290,13 @@ public class ProductMaterialService {
     /** 调用方已锁定款号与来源，保留部位、用量、备注和排序。 */
     public void refresh(Long itemId, Long materialId, Integer sourceVersion, ProductMaterialVO.Snapshot snapshot) {
         int count = 0;
+        var variants = techLines.rows(itemId, "consumption");
         for (var row : rows(itemId)) {
             if (row.getMaterialId().equals(materialId) && row.getSourceVersion() < sourceVersion) {
                 verifySelection(row, snapshot);
+                for (var variant : variants) {
+                    if (row.getId().equals(variant.getMaterialLineId())) ProductItemTechRules.checkSnapshot(variant, snapshot);
+                }
                 row.setSnapshot(snapshot);
                 row.setSourceVersion(sourceVersion);
                 require(links.updateById(row) == 1, "用料已变化，请刷新");
