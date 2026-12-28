@@ -85,8 +85,10 @@ public class OpenRoutes implements SmartInitializingSingleton {
                     } else if (financeController(method.getBeanType())) {
                         // 财务单据共用控制器，按真实单据逐个展开允许的动作，禁止复用未展开的授权键。
                         for (var document : FinanceKind.values()) {
-                            // 普通入口只登记一次，状态入口仅允许本单据的动作。
-                            for (String action : path.contains("{transition}") ? document.transitions() : List.of("")) {
+                            // 对账动作和原单流转分别展开，作废核销绝不沿用作废原单的授权。
+                            var actions = path.contains("{matchAction}") ? List.of("confirm", "withdraw", "void")
+                                    : path.contains("{transition}") ? document.transitions() : List.of("");
+                            for (String action : actions) {
                                 // 注册与网关重新解析时使用同一套类型和路径校验。
                                 var route = describe(method, verb.name(), path, document.name(), action);
                                 if (route != null) all.put(route.key(), new Binding(route, method));
@@ -150,7 +152,7 @@ public class OpenRoutes implements SmartInitializingSingleton {
         Map<?,?> vars = (Map<?,?>) request.getAttribute(HandlerMapping.URI_TEMPLATE_VARIABLES_ATTRIBUTE);
         Route match = describe(method,request.getMethod(),String.valueOf(path),
                 vars == null ? "" : Objects.toString(vars.get("kind"),""),
-                vars == null ? "" : Objects.toString(vars.get("transition"),""));
+                vars == null ? "" : Objects.toString(vars.get(vars.containsKey("matchAction") ? "matchAction" : "transition"), ""));
         if (match == null) return null;
         Binding registered = bindings.get(match.key());
         return registered != null && registered.handler().getMethod().equals(method.getMethod()) ? registered.route() : null;
@@ -200,8 +202,11 @@ public class OpenRoutes implements SmartInitializingSingleton {
         if (financeController(type)) {
             // 财务只接受准确的枚举名称，错误大小写或其他单据前缀不能共享授权。
             var document = Stream.of(FinanceKind.values()).filter(k -> k.name().equals(kind)).findFirst().orElse(null);
+            if (document == null) return null;
+            // 来源科目和跨单核销都有独立的来源约束，不能误走普通单据读写。
+            if (key.contains("/matches") || key.contains("/partners/")) return financeLink(key, action, document);
             // 动作、行导入和整单导入共用单据白名单，服务层另验往来方向和字段范围。
-            return document == null ? null : documentRoute(key, action, null, null, document);
+            return documentRoute(key, action, null, null, document);
         }
         if (stockController(type) || type == StockReportController.class) {
             // MVC 匹配结果包含类型正则。只在识别已登记的库存控制器后才归一化该段。
@@ -240,18 +245,37 @@ public class OpenRoutes implements SmartInitializingSingleton {
             SupplyKind k = Stream.of(SupplyKind.values()).filter(v -> v.name().equals(kind)).findFirst().orElse(null);
             if (k == null) return null;
             if (method.getMethod().getName().equals("queryReferences") && k != SupplyKind.Subject) return null;
-            String op = switch (method.getMethod().getName()) {
-                case "executeTransition" -> action;
-                case "querySnapshot", "queryVersions" -> "transfer";
-                case "queryInventory" -> "inventory";
-                default -> verb.equals("GET") ? "query" : verb.equals("POST") ? "add" : "update";
+            // 共享处理器按方法和完整路径限定，新增业务入口须先声明可用单据和动作。
+            String op = switch (key) {
+                case "GET /openapi/supply/{kind}/options", "GET /openapi/supply/{kind}/page",
+                        "GET /openapi/supply/{kind}/{id}", "GET /openapi/supply/{kind}/options/{field}" -> "query";
+                case "POST /openapi/supply/{kind}" -> "add";
+                case "PUT /openapi/supply/{kind}" -> "update";
+                case "POST /openapi/supply/{kind}/transitions/{transition}" ->
+                        Set.of("approve", "void", "disable", "enable", "reverse", "post").contains(action) ? action : "";
+                case "GET /openapi/supply/{kind}/{id}/snapshot", "GET /openapi/supply/{kind}/versions" -> "transfer";
+                case "GET /openapi/supply/{kind}/inventory" -> "inventory";
+                case "GET /openapi/supply/{kind}/inspection-sources", "GET /openapi/supply/{kind}/inspections" -> k.inspection() ? "query" : "";
+                case "GET /openapi/supply/{kind}/{id}/links" ->
+                        k.quality() || k == SupplyKind.Receipt || k == SupplyKind.Inbound || k == SupplyKind.Reject ? "query" : "";
+                case "POST /openapi/supply/{kind}/batches" -> k.inspection() ? "batch" : "";
+                default -> "";
             };
             if ("inventory".equals(op) && k != SupplyKind.Inbound || "transfer".equals(op) && k != SupplyKind.Bom
                     || "post".equals(op) && !k.posting || "reverse".equals(op) && k.archive()
                     || ("enable".equals(op) || "disable".equals(op)) && !k.archive()) return null;
             key = key.replace("{kind}",kind).replace("{transition}",action);
             String title = switch (op) {
-                case "query" -> path.endsWith("/page") ? "列表" : path.endsWith("/{field}") ? "关联字段选项" : path.contains("options") ? "档案选项" : "详情";
+                case "query" -> switch (path.substring(path.lastIndexOf('/') + 1)) {
+                    case "page" -> "列表";
+                    case "{field}" -> "关联字段选项";
+                    case "options" -> "档案选项";
+                    case "inspection-sources" -> "查询检验来源";
+                    case "inspections" -> "按物料或采购单查询检验记录";
+                    case "links" -> "查询关联单据";
+                    default -> "详情";
+                };
+                case "batch" -> "批量新增检验单";
                 case "transfer" -> path.endsWith("/versions") ? "可选版本" : "版本快照";
                 case "add" -> "新建";
                 case "update" -> "修改";
@@ -269,15 +293,22 @@ public class OpenRoutes implements SmartInitializingSingleton {
             var permissions = new ArrayList<String>();
             permissions.add(k.permission+op);
             // 检验选人、收货批次和入库退货选来源（含来源库位）均需目标单据转单权，普通列表与详情不附加。
-            if (path.endsWith("/options/{field}") && (k.inspection() || k == SupplyKind.Inbound || k == SupplyKind.Reject)) {
+            if (path.endsWith("/inspection-sources")
+                    || path.endsWith("/options/{field}") && (k.inspection() || k == SupplyKind.Inbound || k == SupplyKind.Reject)) {
                 permissions.add(k.permission + "transfer");
             }
+            // 批量检验与单张新增要求相同的录入及来源权，另需独立批量权限。
+            if ("batch".equals(op)) permissions.addAll(List.of(k.permission + "add", k.permission + "transfer"));
             if ("inventory".equals(op)) {
                 permissions.add("basic:warehouse:query");
             } else if (!"query".equals(op)) {
                 permissions.add(k.permission+"query");
                 if (("add".equals(op) || "update".equals(op)) && k.requiresTransfer()) {
                     permissions.add(k.permission+"transfer");
+                }
+                // 新增抵扣或领料必然占新需求。编辑时是否更换来源、扩大占用由服务按原单复核。
+                if ("add".equals(op) && k.required.contains("demand")) {
+                    permissions.addAll(List.of("order:materialplan:query", "order:materialplan:transfer"));
                 }
                 if ("transfer".equals(op)) {
                     permissions.add("order:productionorder:query");
@@ -290,7 +321,14 @@ public class OpenRoutes implements SmartInitializingSingleton {
         if (grant == null || grant.value().length == 0 || grant.orRole().length > 0) return null;
         var operation = method.getMethodAnnotation(Operation.class);
         var tag = type.getAnnotation(Tag.class);
-        return new Route(key, tag == null ? grant.value()[0].replaceFirst(":[^:]+$","") : tag.name(),
+        // 档案反查共用处理器，按发起档案归类，物料记录不会落入款号目录。
+        String group = switch (key) {
+            case "GET /openapi/product/item/{id}/usage" -> "款号档案";
+            case "GET /openapi/material/item/{id}/usage" -> "物料管理·面料档案";
+            case "GET /openapi/material/accessory/{id}/usage" -> "物料管理·辅料档案";
+            default -> tag == null ? grant.value()[0].replaceFirst(":[^:]+$", "") : tag.name();
+        };
+        return new Route(key, group,
                 operation == null ? method.getMethod().getName() : operation.summary(),
                 List.of(grant.value()),grant.mode() == SaMode.OR);
     }
@@ -320,6 +358,58 @@ public class OpenRoutes implements SmartInitializingSingleton {
      */
     private boolean financeController(Class<?> type) {
         return type == FinanceController.class || type == FinanceExcelController.class;
+    }
+
+    /**
+     * 执行流程：按原单类型限制来源和目标 -> 区分关联查询与核销动作 -> 登记独立权限。
+     * @param key MVC 方法和原始路径
+     * @param action 核销状态动作
+     * @param document 发起调用的财务单据
+     * @return 授权路由，未开放的组合返回空
+     */
+    private Route financeLink(String key, String action, FinanceKind document) {
+        // 往来单位主键、核销记录主键和财务单主键分别由业务层复核。
+        String path = key.replace("{kind}", document.name()).replace("{matchAction}", action);
+        // 查询来源科目须同时具备凭证科目查询权。
+        String prefix = document.permission;
+        if (key.equals("GET /openapi/finance/{kind}/partners/{id}/subject")) {
+            return new Route(path, document.title, "查询往来单位凭证科目", List.of(prefix + "query", "supply:subject:query"), false);
+        }
+        // 关联双方都能按各自权限读取历史，只有异常费和预收款能发起操作。
+        var permissions = new ArrayList<>(List.of(prefix + "query", prefix + "matchQuery"));
+        if (key.equals("GET /openapi/finance/{kind}/{id}/matches")) {
+            return new Route(path, document.title, "查询关联核销记录", List.copyOf(permissions), false);
+        }
+        if (key.equals("GET /openapi/finance/{kind}/{id}/matches/exports")) {
+            // 对端单据类型按每条关联读取，业务层同时复核其导出权。
+            permissions.add(prefix + "export");
+            return new Route(path, document.title, "导出关联核销记录", List.copyOf(permissions), false);
+        }
+        if (!document.matchSource()) return null;
+        // 只允许后端明确声明的核销动作，阻止使用普通单据流转权限。
+        String operation = switch (key) {
+            case "GET /openapi/finance/{kind}/{id}/matches/candidates", "POST /openapi/finance/{kind}/matches" -> "matchAdd";
+            case "PUT /openapi/finance/{kind}/matches" -> "matchUpdate";
+            case "POST /openapi/finance/{kind}/matches/transitions/{matchAction}" -> switch (action) {
+                case "confirm" -> "matchConfirm";
+                case "withdraw" -> "matchWithdraw";
+                case "void" -> "matchVoid";
+                default -> "";
+            };
+            default -> "";
+        };
+        // 候选与新增权限相同，应用仍需逐个授权路径。
+        String title = switch (operation) {
+            case "matchAdd" -> key.endsWith("/candidates") ? "查询核销候选" : "新增核销草稿";
+            case "matchUpdate" -> "修改核销草稿";
+            case "matchConfirm" -> "确认核销";
+            case "matchWithdraw" -> "撤销核销";
+            case "matchVoid" -> "作废核销草稿";
+            default -> null;
+        };
+        if (title == null) return null;
+        permissions.add(prefix + operation);
+        return new Route(path, document.title, title, List.copyOf(permissions), false);
     }
 
     /**
@@ -398,6 +488,8 @@ public class OpenRoutes implements SmartInitializingSingleton {
             case "update" -> "修改草稿";
             case "approve" -> "审核";
             case "unapprove" -> "反审核";
+            case "close" -> "关闭配货";
+            case "reopen" -> "重开配货";
             case "void" -> "作废";
             case "delete" -> "删除";
             case "post" -> "过账";

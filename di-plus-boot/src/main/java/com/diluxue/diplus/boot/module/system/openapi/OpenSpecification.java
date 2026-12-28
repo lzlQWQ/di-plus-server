@@ -10,6 +10,7 @@ import com.diluxue.diplus.boot.module.business.sample.service.SampleKind;
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockExcelVO;
 import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
 import com.diluxue.diplus.boot.module.business.stock.service.StockReportKind;
+import com.diluxue.diplus.boot.module.business.supply.constant.InspectionSource;
 import com.diluxue.diplus.boot.module.business.supply.constant.InspectionType;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -48,10 +49,14 @@ public class OpenSpecification {
         private final CooperationKind cooperation;
         /** 财务单据共享通用处理方法，按入口限定账户、往来类型和行字段。 */
         private final FinanceKind finance;
+        /** 异常费用的图片接口与单据选项共用 field 占位符，但不共享取值。 */
+        private final boolean evidence;
         /** 月结包含独立的结账和反结账操作，不属于库存只读报表。 */
         private final boolean month;
         /** 条码与价格共用规格定位，页面设计仅投影来源款号。 */
         private final boolean sku;
+        /** 客户及等级价使用独立价格记录，不能套用规格版本。 */
+        private final boolean customerPrice;
         /** 在外台账按原领料行投影，不能将 outside 当作可写单据。 */
         private final boolean outside;
         /** 基础档案的规则维护和业务端取得推荐仓库使用不同授权。 */
@@ -81,7 +86,9 @@ public class OpenSpecification {
             cooperation = !outside && path.startsWith("/openapi/cooperation/") ? CooperationKind.valueOf(path.split("/")[3]) : null;
             // 以固定业务前缀识别财务、规格与月结，通用页面字段接口仍按页面资源解析。
             finance = path.startsWith("/openapi/finance/") ? FinanceKind.valueOf(path.split("/")[3]) : null;
+            evidence = finance == FinanceKind.payableexpense && (path.endsWith("/uploads") || path.contains("/files/"));
             sku = path.matches("/openapi/product/(barcode|price)(/.*)?");
+            customerPrice = path.startsWith("/openapi/product/customer-price");
             month = path.startsWith("/openapi/stock/month/");
             // 不根据路径后缀猜测权限类型，单据与报表均有 page 和 exports。
             String stockKey = path.startsWith("/openapi/stock/") ? path.split("/")[3] : "";
@@ -118,7 +125,7 @@ public class OpenSpecification {
                         : path.endsWith("/barcode") && verb.equals("POST") ? "使用候选款号的 itemVersion、款色和尺码主键，条码按文本传递。"
                         : verb.equals("GET") ? "动态字段按款号来源只读展示。"
                         : "id、version 取当前规格，itemId 取所属款号。"
-                        + (path.endsWith("/barcode") ? "改码前先停用条码并撤销价格审核。"
+                        + (path.endsWith("/barcode") ? "改码前先停用条码并撤销条码和价格审核。"
                         : path.endsWith("/price") ? "至少填写一项非负价格。仅未审核的已有价格可修改。"
                         : "启停、审核与反审核分别调用专用接口。")));
             }
@@ -128,6 +135,44 @@ public class OpenSpecification {
                         + (path.endsWith("/approval") ? "priceApprovedFlag 为 true 时另需 product:price:approve，为 false 时另需 product:price:revoke。"
                         : "disabledFlag 为 true 表示停用，false 表示启用。"));
             }
+            if (customerPrice) {
+                // 客户和等级各有独立定价范围，目标价格仅供人工选取。
+                op.put("description", op.get("description") + "。另验款号、客户和价格来源权限。"
+                        + (path.endsWith("/quote") ? "按客户、规格及版本、业务日期查询可用报价。取价不改原单。"
+                        : verb.equals("GET") ? "列表和导出传 kind=customer 查客户价，kind=tier 查等级价。"
+                        : verb.equals("POST") ? "skuId、skuVersion 取已有规格及版本，customerId、priceType 二选一。"
+                        : "使用价格记录自身的 id、version，审核及撤审不可携带改价内容。"));
+            }
+            if (sampleKind != null && path.endsWith("/{id}") &&
+                    Set.of(SampleKind.quote, SampleKind.progress, SampleKind.capacity).contains(sampleKind)) {
+                // 普通详情读取与可写来源的适用范围不同。
+                op.put("description", op.get("description") + "。forTransfer=true 仅取有操作权限的已审核来源，工资候选排除已占用行。");
+            }
+            if (path.equals("/openapi/customer")) {
+                op.put("description", op.get("description") + "。mainCategories 使用系列字典值数组。addresses 传收货地址行，"
+                        + "shippingAddress 为地址，preferred 为默认标记，已保存行传 id，动态列使用 rowExtensions。");
+            }
+            if (path.endsWith("/usage")) {
+                // 使用记录只返回当前用户在关联双方可查的列。
+                op.put("description", op.get("description") + "。target 每次指定一种关联资源，按双方范围复核。columns 为可见列。");
+            }
+            if (path.contains("/tech/")) {
+                // 当前版本来自该分组查询结果。
+                op.put("description", op.get("description") + (verb.equals("POST")
+                        ? "。提交分组最新 version，审核与撤审按组分别授权，不提交明细。"
+                        : "。consumption 配色分码、pack 包装、wash 洗唛、fee 其他费用。按组先读后写，提交最新版本与全部保留行，已有行携带 id。"));
+            }
+            if (path.endsWith("/transfer-preview")) {
+                // 预览只读，实际转单仍经目标单接口校验。
+                op.put("description", op.get("description") + "。仅预览正常授权范围内已审核的生产单。另验目标查询、新增及适用的转单权。");
+            }
+            if (sampleKind == SampleKind.loan && path.endsWith("/returns")) {
+                // 分次归还与全部归还分权。
+                op.put("description", op.get("description") + "。使用借样单 id。分次归还传最新 version、原借样行 lineId 和本次正整数量。");
+            }
+            if (sampleKind == SampleKind.wage) {
+                op.put("description", op.get("description") + "。工资来源行 workLineId 取已审进度或产能明细。关联时另验转单和来源权限。");
+            }
             if (month) {
                 // 月结以仓库和月份定位，不能使用库存单据的 id 和 version。
                 op.put("description", op.get("description") + "。按仓库和来源款号权限核验。"
@@ -136,15 +181,21 @@ public class OpenSpecification {
                         : "先查最新整仓 version。须能操作本仓并查看整仓成品，只允许已结束的自然月。"
                         + (path.endsWith("/closures") ? "按待结月份顺序结账，补结时传 catchUp=true。" : "仅反结最后已结月，不传 catchUp。"))));
             }
-            if (kind != null && kind.inspection() && !path.contains("/transitions/")) {
-                // 仅分档检验单支持检验员和抽检协议。
-                op.put("description", op.get("description") + "。sourceId 取本类采购收货单，inspectorId 取有权选择的检验员。"
-                        + "FULL 为全检，SAMPLE 为抽检。抽检时 rejected ≤ sampleQuantity ≤ quantity，不合格时须填 defect。"
-                        + "accepted 和 result 为只读。");
+            if (kind != null && path.endsWith("/links")) {
+                // 关联单据只返回双向复核后的内容，不把不可见的额度当成零。
+                op.put("description", op.get("description") + "。按来源、目标范围及字段授权查询关联单据，数量与剩余额度可能省略。");
+            } else if (kind != null && kind.inspection() && !path.contains("/transitions/")) {
+                // 前置检验和入库复检与库存记账隔离。
+                op.put("description", op.get("description") + "。" + inspectionNotes());
             }
             if ((kind == SupplyKind.Inbound || kind == SupplyKind.Reject) && !path.contains("/transitions/")) {
                 // 保留通用质检历史来源，新增两个分档来源均受对应记录和字段范围限制。
                 op.put("description", op.get("description") + "。可选来源包括来料质检、面料检验单和辅料检验单，按来源权限和剩余额度筛选。");
+            }
+            if (kind != null && kind.required.contains("demand")) {
+                // 库存抵扣、在途抵扣和领料的需求占用与生产单调整互斥。
+                op.put("description", op.get("description") + "。选择需求、新建、更换来源或扩大占用另验订单物料计划查询及转单权。"
+                        + "生产订单有待批调整时禁止新建、编辑、审核和过账，历史仍可查看和释放。");
             }
             if (outside) {
                 // 业务行键和库存批次键分别用于追踪在外余额和仓内实存。
@@ -169,7 +220,9 @@ public class OpenSpecification {
             if (path.contains("/row-fields/")) {
                 op.put("description",op.get("description") + "。section 指定当前详情分组，使用已保存明细的行键和版本。"
                         + ("GET".equals(verb) ? "导出当前有权查看的动态列。"
-                        : "仅返回按行键分组的草稿补丁，不写库。请合并到原明细的 rowExtensions 后按原单保存。空白保留，#清空 删除值。"));
+                        : "仅返回按行键分组的草稿补丁，不写库。请合并到原明细的 rowExtensions 后按原单保存。空白保留，#清空 删除值。")
+                        + (path.startsWith("/openapi/product/item/") ? "技术资料分别传 techConsumption、techPack、techWash 或 techFee，合并后按分组版本保存。"
+                        : path.startsWith("/openapi/customer/") ? "客户收货地址传 addresses。" : ""));
             }
             op.put("x-open-grants",List.of(route));
             op.put("parameters",parameters);
@@ -217,11 +270,11 @@ public class OpenSpecification {
             if (variable != null && !path.contains("{"+name+"}")) return;
             if (MultipartFile.class.isAssignableFrom(p.getType())) {
                 payload("multipart/form-data",Map.of("type","object","required",List.of(name),
-                        "properties",Map.of(name,Map.of("type","string","format","binary"))),Map.of(name,"@demo.xlsx"),true);
+                        "properties",Map.of(name,Map.of("type","string","format","binary"))),Map.of(name,evidence ? "@receipt.png" : "@demo.xlsx"),true);
                 return;
             }
             if (body != null && (sampleKind != null || cooperation != null || stock != null || finance != null)
-                    && !path.contains("/transitions/") && !path.endsWith("/imports")) {
+                    && path.matches("/openapi/[^/]+/[^/]+")) {
                 // 扁平单头和明细按各自枚举声明，纠错行另走导入契约。
                 payload("application/json", documentContract(false), sampleKind != null ? sampleDocument(false) : businessDocument(false), true);
                 return;
@@ -253,6 +306,29 @@ public class OpenSpecification {
 
         /** 同一订单 DTO 复用于采购、申购和生产，示例只填对应类型的业务字段。 */
         private Object inputExample(JsonNode type) {
+            if (sampleKind == SampleKind.loan && path.endsWith("/returns")) {
+                // 行主键来自本借样单，未提交行保持不变。
+                return Map.of("version", 1, "lines", List.of(Map.of("lineId", "10002", "quantity", "1")));
+            }
+            if (path.contains("/tech/")) return verb.equals("POST") ? Map.of("version", 1)
+                    : Map.of("version", 1, "rows", List.of(Map.of("name", "套袋包装", "remark", "每袋一件")));
+            if (customerPrice) {
+                // 示例按客户新增，已发布的记录沿用原适用对象。
+                if (verb.equals("POST")) return Map.of("skuId", "10002", "skuVersion", 1, "customerId", "10003", "price", 120, "effectiveFrom", "2026-12-01");
+                if (path.endsWith("/customer-price")) return Map.of("id", "10001", "version", 1, "price", 122);
+                return Map.of("id", "10001", "version", 1);
+            }
+            if (finance != null && path.endsWith("/matches")) {
+                // 对账单与双方原单有三个版本，修改仅额外提交核销草稿的主键和版本。
+                var input = new LinkedHashMap<String, Object>(Map.of("sourceId", "10001", "sourceVersion", 3,
+                        "targetId", "10002", "targetVersion", 2, "amount", 25));
+                if (verb.equals("PUT")) input.putAll(Map.of("id", "10003", "version", 1));
+                return input;
+            }
+            if (finance != null && path.contains("/matches/transitions/")) {
+                // 确认、撤回和作废定位的是核销记录。
+                return Map.of("id", "10003", "version", 1);
+            }
             if (warehouseRule && !path.endsWith("/imports")) {
                 // 仅新增和编辑传业务资料，删除和启停必须带原版本。
                 if (verb.equals("DELETE") || path.endsWith("/enable") || path.endsWith("/disable")) {
@@ -272,7 +348,8 @@ public class OpenSpecification {
             if (sku) {
                 // 建码依据款号版本，价格录入和后续操作均依据已有规格版本。
                 if (path.endsWith("/barcode") && verb.equals("POST")) {
-                    return Map.of("itemId", "10006", "itemVersion", 2, "itemColorId", "10007", "itemSizeId", "10008", "barcode", "DEMO-001");
+                    return Map.of("itemId", "10006", "itemVersion", 2, "itemColorId", "10007", "itemSizeId", "10008",
+                            "subItemCode", "DEMO-SUB-01", "barcode", "DEMO-001");
                 }
                 // 专用动作只接收定位参数和目标状态。
                 var input = new LinkedHashMap<String, Object>(Map.of("id", "10001", "version", 1, "itemId", "10006"));
@@ -526,7 +603,53 @@ public class OpenSpecification {
                 example = path.contains("/production-order/") ? "poRows"
                         : path.contains("/order/") || cooperation != null || stock != null || finance != null ? "lines"
                         : path.contains("/product/item-route/") ? "routes"
-                        : path.contains("/product/item/") ? "colors" : "specs";
+                        : path.contains("/product/item/") ? "colors" : path.startsWith("/openapi/customer/") ? "addresses" : "specs";
+            }
+            if (path.endsWith("/usage")) {
+                // 使用记录要求具体目标，不提交任意资源名。
+                if (name.equals("target")) {
+                    type = Json.mapper().valueToTree(Map.of("type", "string", "enum", usageTargets()));
+                    example = "productionOrder";
+                }
+                if (Set.of("pageNum", "pageSize", "target").contains(name)) required = true;
+            }
+            if (name.equals("target") && path.endsWith("/transfer-preview")) {
+                // 控制器根据准确的大小写分别校验目标权限。
+                type = Json.mapper().valueToTree(Map.of("type", "string", "enum",
+                        List.of("quote", "order", "cooperation", "Schedule", "Outsource", "Extra")));
+                example = "quote";
+            }
+            if (name.equals("group") && path.contains("/tech/")) {
+                type = Json.mapper().valueToTree(Map.of("type", "string", "enum", List.of("consumption", "pack", "wash", "fee")));
+                example = "pack";
+            }
+            if (customerPrice && name.equals("kind")) {
+                type = Json.mapper().valueToTree(Map.of("type", "string", "enum", List.of("customer", "tier")));
+                required = path.endsWith("/customer-price/page") || path.endsWith("/exports");
+                example = "customer";
+            }
+            if (customerPrice && path.endsWith("/quote")) {
+                // 报价和建价示例共用一对规格和客户。
+                if (name.equals("skuId")) example = "10002";
+                if (name.equals("skuVersion")) example = 1;
+                if (name.equals("customerId")) example = "10003";
+            }
+            if (kind != null && Set.of("sourceType", "inspectionType").contains(name)) {
+                // 通用质检和其他供应链单据没有分档检验筛选。
+                if (!kind.inspection()) return;
+                var modes = name.equals("sourceType") ? Arrays.stream(InspectionSource.values()).map(Enum::name).toList()
+                        : Arrays.stream(InspectionType.values()).map(Enum::name).toList();
+                type = Json.mapper().valueToTree(Map.of("type", "string", "enum", modes));
+                example = modes.getFirst();
+            }
+            if (sampleKind != null) {
+                // 仅公开实际可筛选的人员与转单来源，避免拿普通历史详情当可用候选。
+                if (Set.of("employeeId", "styleId", "sourceId").contains(name)
+                        && !sampleKind.headers.contains(name) && !sampleKind.columns.contains(name)) return;
+                if (name.equals("forTransfer")) {
+                    if (!Set.of(SampleKind.quote, SampleKind.progress, SampleKind.capacity).contains(sampleKind)) return;
+                    example = true;
+                }
             }
             if (pathValue && sampleKind!=null && name.equals("field")) {
                 example=sampleKind.headers.stream().filter(f->f.endsWith("Id")).findFirst().orElse("employeeId");
@@ -554,7 +677,7 @@ public class OpenSpecification {
                     type = Json.mapper().valueToTree(Map.of("type", "string", "enum",
                             Arrays.stream(WarehouseUsage.values()).map(Enum::name).toList()));
                     example = StockKind.selfin.name();
-                    if (path.endsWith("/options")) query.put(name, example);
+                    if (path.endsWith("/options") || path.endsWith("/subject")) query.put(name, example);
                     if (path.endsWith("/recommendation")) required = true;
                 }
                 if (name.equals("field")) {
@@ -577,9 +700,23 @@ public class OpenSpecification {
                     // 只有预收款可以选择收款账户。
                     var selectors = new ArrayList<>(List.of("partnerId", "currencyId", "subjectId"));
                     if (finance == FinanceKind.advance) selectors.add("accountId");
+                    if (finance == FinanceKind.payableexpense) {
+                        // 关联候选与私有凭据分开授权。
+                        selectors.addAll(List.of("fabricPurchaseId", "accessoryPurchaseId", "processId", "processInId"));
+                    }
+                    if (evidence) selectors = new ArrayList<>(List.of("imageFileId1", "imageFileId2"));
                     type = Json.mapper().valueToTree(Map.of("type", "string", "enum", selectors));
-                    example = "partnerId";
+                    example = selectors.getFirst();
                 }
+                if (evidence && name.equals("fileId")) example = "10008";
+                if (evidence && name.equals("documentId")) {
+                    // 展示修改草稿和已绑定预览的关联方式。
+                    example = "10001";
+                    query.put(name, example);
+                }
+                if (evidence && name.equals("download")) example = false;
+                if (path.endsWith("/options") && finance != FinanceKind.payableexpense
+                        && Set.of("partnerId", "processId").contains(name)) return;
                 if (name.equals("partnerType")) {
                     // 其他关联选项不要求对象类别，示例只演示往来对象。
                     type = Json.mapper().valueToTree(documentProperty(name));
@@ -616,6 +753,16 @@ public class OpenSpecification {
                     if (stock != StockKind.sale) query.put(name, example);
                 }
                 if (name.equals("documentId") && stock != StockKind.sale && stock != StockKind.salereturn) return;
+                if (name.equals("sourceDocumentIds")) {
+                    // 批选原单仅用于可承接销售和配货的来源行。
+                    if (stock == null || stock.source() == null) return;
+                    example = List.of("10004", "10008");
+                }
+                if (name.equals("barcode")) {
+                    // 只有按成品批次选货才可扫描条码，不能给原销售行附加此条件。
+                    if (stock == null || !stock.columns.contains("lotId") || !stock.derived.contains("styleId")) return;
+                    example = "DEMO-001";
+                }
                 if (name.equals("print")) {
                     if (stock != StockKind.roll) return;
                     example = false;
@@ -657,6 +804,10 @@ public class OpenSpecification {
                 // Query 使用带下限约束的原生 int，不传时会绑定为零。
                 if (name.equals("pageNum") || name.equals("pageSize")) required = true;
             }
+            if (kind != null && kind.inspection() && path.endsWith("/inspections") && name.equals("materialId")) {
+                // 物料与采购明细至少传一项，示例从物料档案出发。
+                query.put(name, example);
+            }
             if (pathValue && kind != null && name.equals("field")) {
                 example = kind.inputs.stream().filter(f -> f.endsWith("Id") || f.equals("demand")).findFirst().orElse("name");
                 // 分档检验仅开放收货批次及授权人员选项。
@@ -668,11 +819,42 @@ public class OpenSpecification {
             else if (required || name.equals("pageNum") || name.equals("pageSize")) query.put(name,example);
         }
 
+        /**
+         * 执行流程：识别档案来源 -> 限定款号或对应物料类型可选的反查目标。
+         * @return 该档案支持的目标键
+         */
+        private List<String> usageTargets() {
+            if (path.startsWith("/openapi/product/")) {
+                return List.of("productionOrder", "supplyBom", "cooperationProcess", "stockFinished", "stockAllocate",
+                        "stockSale", "stockSalereturn", "productBarcode", "productPrice");
+            }
+            // 面辅料采购、申购和检验入口各自授权。
+            boolean fabric = path.startsWith("/openapi/material/item/");
+            return List.of("productItem", "productionOrder", "materialPlan", fabric ? "fabricRequisition" : "accessoryRequisition",
+                    fabric ? "fabricPurchase" : "accessoryPurchase", fabric ? "supplyFabricQuality" : "supplyAccessoryQuality");
+        }
+
         private void payload(String contentType,Object type,Object example,boolean required) {
             op.put("requestBody",Map.of("required",required,"content",Map.of(contentType,Map.of("schema",type,"example",example))));
             request.put("contentType",contentType);
             request.put("body",example);
         }
+
+        /**
+         * 执行流程：识别检验来源与反查 -> 区分单张和批量 -> 说明独立权限及额度限制。
+         * @return 当前分档检验操作的字段口径
+         */
+        private String inspectionNotes() {
+            if (path.endsWith("/inspections")) return "materialId 和 purchaseId 至少传一个。purchaseId 为采购明细主键。";
+            if (path.endsWith("/inspection-sources")) return "sourceType 默认 RECEIPT。按物料或采购明细筛选，value 用于 sourceId。"
+                    + "PURCHASE 对应采购行，MATERIAL 对应物料，INBOUND 对应入库复检。仅收货批次涉及可检余额。";
+            // 命令仅在创建与编辑时允许携带可写字段。
+            return (path.endsWith("/batches") ? "rows 传 1 至 50 张新检验单，每张单独填 values，按提交顺序返回主键。" : "")
+                    + "sourceType 和 sourceId 对应检验来源，只有收货检验生成入退额度。inspectorId 取可选检验员。"
+                    + "FULL 为全检，SAMPLE 为抽检，EXEMPT 仅收货可用且要求分类允许并另验免检权限。抽检时 rejected ≤ sampleQuantity ≤ quantity。"
+                    + "免检不填抽检数且 rejected 为 0。不合格时填写 defect，缺陷图片 defectImages 传逗号分隔的文件主键。accepted 和 result 只读。";
+        }
+
         /** 动态业务单据按枚举白名单细化 values，状态动作只携带定位和并发控制参数。 */
         private Map<String,Object> supplySchema() {
             Map<String,Object> fields = new LinkedHashMap<>();
@@ -685,6 +867,8 @@ public class OpenSpecification {
                 Map<String,Object> props = new LinkedHashMap<>();
                 // 分档检验为固定选项，抽检实检数与缺陷说明由条件控制。
                 for (String input : kind.inputs) props.put(input, switch (input) {
+                    case "sourceType" -> Map.of("type", "string", "enum", Arrays.stream(InspectionSource.values()).map(Enum::name).toList());
+                    case "defectImages" -> Map.of("type", "string", "description", "缺陷图片文件主键，多个用逗号分隔");
                     case "inspectionType" -> Map.of("type", "string", "enum", Arrays.stream(InspectionType.values()).map(Enum::name).toList());
                     case "sampleQuantity" -> Map.of("type", "string", "description", "抽检必填，不得超过本批覆盖量");
                     case "inspectionItems" -> Map.of("type", "string", "maxLength", 2000);
@@ -699,8 +883,14 @@ public class OpenSpecification {
                 // 动态字段与 values 同级，修改可只提交扩展字段。
                 fields.put("extensions", Map.of("type", "object", "additionalProperties",
                         Map.of("type", "array", "items", Map.of("type", "string"))));
-                return Map.of("type", "object", "properties", fields,
+                // 批量接口嵌套相同的新增契约，不允许出现业务主键或版本。
+                Map<String, Object> command = Map.of("type", "object", "properties", fields,
                         "required", verb.equals("POST") ? List.of("values") : List.of("id", "version"));
+                if (path.endsWith("/batches")) {
+                    return Map.of("type", "object", "required", List.of("rows"), "properties",
+                            Map.of("rows", Map.of("type", "array", "minItems", 1, "maxItems", 50, "items", command)));
+                }
+                return command;
             }
             return Map.of("type","object","properties",fields,"required",List.copyOf(fields.keySet()));
         }
@@ -736,6 +926,11 @@ public class OpenSpecification {
                         "description","新行或换批次时原样传入对应 lotId 候选项的 eventMark"));
             }
             if (output) {
+                if (sampleKind == SampleKind.loan) {
+                    // 归还数量由登记历史计算，不能作为借样单的录入参数。
+                    line.put("returnedQuantity", Map.of("type", "string", "readOnly", true));
+                    line.put("remainingQuantity", Map.of("type", "string", "readOnly", true));
+                }
                 if (stock != null) {
                     // 实时库存仅属于候选项，单据只展示保存的商品维度和计算结果。
                     stock.derived.stream().filter(k -> !Set.of("balance", "available").contains(k))
@@ -745,6 +940,13 @@ public class OpenSpecification {
                 if (cooperation != null && cooperation.outside()) line.put("stockId", documentProperty("stockId"));
                 // 返回时标签需要关联数据可见，不能将标签设为必填字段。
                 headers.stream().filter(k -> k.endsWith("Id")).forEach(k -> props.put(k.substring(0, k.length()-2) + "Name", str));
+                if (finance == FinanceKind.payableexpense) {
+                    // 列表只带文件名，详情可带受控元数据。
+                    for (int slot = 1; slot <= 2; slot++) {
+                        props.put("imageFileName" + slot, str);
+                        if (path.endsWith("/{id}")) props.put("imageFile" + slot, evidenceMetadata());
+                    }
+                }
                 line.keySet().stream().filter(k -> k.endsWith("Id")).toList()
                         .forEach(k -> line.put(k.substring(0, k.length()-2) + "Name", str));
                 // 计算和审计信息依查看权返回。
@@ -813,7 +1015,7 @@ public class OpenSpecification {
             // 核销数量不包含损耗，合计包含损耗，两个概念在契约中分开。
             if (cooperation == CooperationKind.consume && "quantity".equals(key)) label = "实耗数量，可为零";
             if (cooperation == CooperationKind.consume && "totalQuantity".equals(key)) label = "实耗和损耗合计";
-            if (key.endsWith("Id")) label += "（传关联主键字符串）";
+            if (key.endsWith("Id") || key.startsWith("imageFileId")) label += "（传关联主键字符串）";
             return switch (key) {
                 case "date", "dueDate" -> Map.of("type", "string", "description", label, "format", "date");
                 case "lineType" -> Map.of("type", "string", "description", label,
@@ -830,11 +1032,26 @@ public class OpenSpecification {
          * @return 当前财务入口的接入说明
          */
         private String financeNotes() {
+            if (evidence) {
+                return path.endsWith("/uploads")
+                        ? "上传小于 10 MiB 的 PNG、JPEG 或 WebP 图片。新建省略 documentId，修改传草稿主键，另验新增或修改权、状态及图片字段权限。保存时把返回的 data.id 写入同一图片字段。"
+                        : "绑定后需传 documentId，并校验单据范围与图片字段。未绑定限原上传人且仍有写权。默认内联预览，download=true 下载，不提供直链。";
+            }
+            if (path.endsWith("/subject")) return "id 是往来单位主键。partnerType 须与所选对象一致，另验来源档案、科目及关联字段。";
+            if (path.contains("/matches")) {
+                // 核销与原单动作分别授权、分别校验版本。
+                if (path.endsWith("/exports")) return "按财务单据 id 导出核销记录，按双方查询、核销查询和导出权复核。";
+                if (path.contains("/transitions/")) return "使用核销记录 id、version。草稿可确认或作废，已确认可撤回。作废或撤回释放额度。";
+                if (verb.equals("GET") && path.endsWith("/matches")) return "按原单 id 双向查核销记录，关联双方范围、字段与操作权限分别复核。";
+                return (finance == FinanceKind.advance ? "预收款抵扣应收。" : "应付异常费用转单。")
+                        + "仅同对象同币种，草稿占额度。按候选返回的双方主键和版本提交，修改另需核销草稿 id、version，不换关联。";
+            }
             // 专用动作只能按原单状态及版本执行，不能借此修改金额。
             if (path.contains("/transitions/")) return "传最新 id、version。仅草稿可审核或作废，已审核可过账或反审核，已过账可冲销。";
             // 类型和往来对象必须配套，不允许以另一类单位的同名标签代替。
             String partners = finance.payable ? "应付对象限 SUPPLIER 或 FACTORY。" : "应收对象限 CUSTOMER。";
-            if (path.endsWith("/options")) return partners + "查询 partnerId 需传 partnerType，selectedId 用于回显。只选有权引用的来源。";
+            if (path.endsWith("/options")) return partners + "查询 partnerId 需传 partnerType，selectedId 用于回显。只选有权引用的来源。"
+                    + (finance == FinanceKind.payableexpense ? "来源候选必传 partnerType 和 partnerId。SUPPLIER 选 fabricPurchaseId 或 accessoryPurchaseId，FACTORY 选 processId 或 processInId。收货可传 processId 限定外协单。" : "");
             if (path.contains("/import")) return partners + "导入按 groupKey 分单，关联档案使用模板可见标签，纠错需重传全部行。";
             if (path.endsWith("/exports")) return "按列表筛选和字段权限导出可见明细，无数据时返回 JSON 提示。";
             if (path.endsWith("/history")) return "按原单可见范围查询操作摘要，不返回金额和操作者主键。";
@@ -964,7 +1181,8 @@ public class OpenSpecification {
             // 区分库存状态与账务状态，安全线没有过账动作。
             if (path.contains("/transitions/")) {
                 // 配货不直接出库，避免将占用误读为库存扣减。
-                if (stock == StockKind.allocate) return "传最新 id、version。配货过账确认预占，实际出库由销售单办理。冲销前先处理承接该行的销售单。";
+                if (stock == StockKind.allocate) return "传最新 id、version。配货过账确认预占，实际出库由销售单办理。"
+                        + "关闭释放未承接的余量，重开须重新核验可用量。冲销前先处理承接该行的销售单。";
                 return "请先读取单据最新 id 和 version。" + switch (path.substring(path.lastIndexOf('/') + 1)) {
                     case "approve" -> stock.posting ? "草稿审核不记流水，过账后才改变实存。" : "审核后生效，同仓商品不能重复生效。";
                     case "unapprove" -> "已审核单据退回草稿。";
@@ -977,6 +1195,9 @@ public class OpenSpecification {
             if (path.contains("/options/")) {
                 return "field 取本单支持的关联字段键，保存时传 value。warehouseFilter 查询筛选仓（含停用），warehouseId 查询开单仓。"
                         + (stock.columns.contains("lotId") ? "lotId 需同传 warehouseId，按仓库和来源权限筛选。" : "")
+                        + (stock.columns.contains("lotId") && stock.derived.contains("styleId")
+                        ? "barcode 可精确筛选成品批次，另验款号、条码及其审核状态权限。" : "")
+                        + (stock.source() != null ? "批选时 sourceDocumentIds 可传至多 50 个逗号分隔的原单主键。" : "")
                         + (stock == StockKind.factoryreject ? "lotId 的 parent 传加工厂主键，只选原厂批次。" : "")
                         + (stock.source() != null ? "sourceLineId 需转单权，parent 传客户主键，同时传 warehouseId。keyword 可填单号或单号#行号，编辑时可传 documentId 排除本单占用。" : "")
                         + (stock == StockKind.count ? "盘点新行或换批次时带回 eventMark，即该批次的非零流水条数字符串快照。" : "")
@@ -1142,14 +1363,22 @@ public class OpenSpecification {
             if (!path.contains("/transitions/")) {
                 Map<String,String> values = new LinkedHashMap<>();
                 for (String key : kind.required) values.put(key,text(key));
+                if (kind.inspection()) values.put("sourceType", InspectionSource.RECEIPT.name());
                 input.put("values",values);
             }
+            if (path.endsWith("/batches")) return Map.of("rows", List.of(input));
             return input;
         }
 
         private void response(Type result) {
             Map<String,Object> responses = new LinkedHashMap<>();
-            if (result == void.class) {
+            if (evidence && result == void.class) {
+                // 预览使用实际图片类型，另存为时响应二进制附件。
+                var image = Map.of("schema", Map.of("type", "string", "format", "binary"));
+                responses.put("200", Map.of("description", "凭据图片流，download=true 时为附件",
+                        "content", Map.of("image/png", image, "image/jpeg", image, "image/webp", image, "application/octet-stream", image)));
+                op.put("x-response-example", "HTTP 200 · Content-Type: image/png · Content-Disposition: inline; filename*=UTF-8''receipt.png · 二进制图片");
+            } else if (result == void.class) {
                 responses.put("200",Map.of("description","Excel 文件流，按 Content-Disposition 保存",
                         "content",Map.of("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                         Map.of("schema",Map.of("type","string","format","binary")))));
@@ -1171,6 +1400,16 @@ public class OpenSpecification {
                             properties.set("data", Json.mapper().valueToTree(documentContract(true)));
                             data = businessDocument(true);
                         }
+                    } else if (evidence) {
+                        // 上传只返回受控元数据，通用存储键和下载地址不能出现在字段模型中。
+                        ((ObjectNode) deref(type).path("properties")).set("data", Json.mapper().valueToTree(evidenceMetadata()));
+                        models.remove("FileVO");
+                        data = Map.of("id", "10008", "fileName", "receipt.png", "fileSize", 2048, "fileType", "png");
+                    } else if (finance != null && path.contains("/matches")) {
+                        // 单据状态与核销记录状态独立。
+                        data = financeMatchExample();
+                    } else if (finance != null && path.endsWith("/subject")) {
+                        data = Map.of("subjectId", "10005", "subjectName", "示例科目");
                     } else if (path.contains("/options/") || path.endsWith("/options")) {
                         if (stock == StockKind.salereturn) {
                             // 返回的是原销售行的定位键，不能将批次键当作来源行提交。
@@ -1220,8 +1459,10 @@ public class OpenSpecification {
                     // 未建码的候选只有款号版本，已建码的规格才有自己的主键和版本。
                     var row = new LinkedHashMap<String, Object>(Map.of("itemId", "10006", "itemVersion", 2,
                             "itemColorId", "10007", "itemSizeId", "10008", "itemCode", "DEMO-KH-01", "colorName", "藏青", "sizeName", "M"));
+                    row.put("subItemCode", "DEMO-SUB-01");
                     if (!path.endsWith("/barcode/candidates")) {
                         row.putAll(Map.of("id", "10001", "version", 1, "barcode", "DEMO-001", "disabledFlag", false));
+                        if (path.contains("/barcode/")) row.put("barcodeApprovedFlag", false);
                     }
                     if (path.contains("/price/") && !path.endsWith("/candidates")) {
                         // 价格字段不出现在条码和待定价候选中。
@@ -1244,7 +1485,29 @@ public class OpenSpecification {
                         data = path.endsWith("/page") ? Map.of("total", 1, "list", List.of(rule)) : rule;
                     }
                 }
-                if(sampleKind!=null) {
+                if (customerPrice && verb.equals("GET")) data = customerPriceExample();
+                if (path.endsWith("/transfer-preview")) {
+                    // 预览按已审生产单许可字段返回，不生成下游单据。
+                    data = Map.of("id", "10001", "version", 1, "orderNo", "DEMO-MO-01", "status", "APPROVED", "lines",
+                            List.of(Map.of("id", "10002", "itemId", "10006", "itemName", "示例款", "po", "海外",
+                                    "color", "藏青", "sizeName", "M", "quantity", 10)));
+                }
+                if (path.endsWith("/usage")) {
+                    // 列名示例与展示字段一致，未获授权的数量、金额均不推算。
+                    data = Map.of("total", 1, "columns", List.of("code", "date"), "list",
+                            List.of(Map.of("id", "10002", "code", "DEMO-MO-01", "date", "2026-12-25")));
+                }
+                if (path.contains("/tech/")) {
+                    // 审核和撤审均回传当前分组状态，费用示例与包装使用不同明细。
+                    var row = path.contains("/fee/") ? Map.of("id", "10002", "name", "打样费", "price", 50)
+                            : Map.of("id", "10002", "name", "套袋包装", "remark", "每袋一件");
+                    data = Map.of("version", verb.equals("GET") ? 1 : 2, "approvedFlag", path.endsWith("/approve"), "rows", List.of(row));
+                }
+                if (sampleKind == SampleKind.loan && path.endsWith("/returns") && verb.equals("GET")) {
+                    // 返回归还记录，原单号和人员按借样单授权读取。
+                    data = Map.of("total", 1, "list", List.of(Map.of("id", "10003", "lineId", "10002",
+                            "returnQuantity", "1", "returnDate", "2026-12-25 10:00:00")));
+                } else if(sampleKind!=null) {
                     if(path.endsWith("/page"))data=Map.of("list",List.of(sampleDocument(true)),"total",1);
                     else if(path.endsWith("/{id}"))data=sampleDocument(true);
                     else if(path.contains("/options/"))data=List.of(Map.of("id","10003","label","示例档案"));
@@ -1281,6 +1544,15 @@ public class OpenSpecification {
                 if (kind != null && path.endsWith("/snapshot")) data = List.of(Map.of("materialId","10001","quantity","1.2","accessoryFlag","false"));
                 if (kind != null && path.endsWith("/page")) data = Map.of("list",List.of(supplyRow()),"total",1);
                 if (kind != null && path.endsWith("/{id}")) data = supplyRow();
+                if (kind != null && path.endsWith("/batches")) data = List.of("10001");
+                if (kind != null && path.endsWith("/inspection-sources")) {
+                    data = List.of(Map.of("value", "10001", "label", "示例收货批次", "remaining", "10", "exempt", false));
+                }
+                if (kind != null && (path.endsWith("/inspections") || path.endsWith("/links"))) {
+                    // 反查展示检验结果，已选检验单的关联查询展示原收货单。
+                    String linked = path.endsWith("/inspections") ? kind.name() : kind.quality() ? "Receipt" : "FabricQuality";
+                    data = List.of(Map.of("id", "10002", "kind", linked, "number", "DEMO-001", "status", "APPROVED", "quantity", "10"));
+                }
                 if (kind != null && kind.inspection() && (path.endsWith("/{id}") || path.endsWith("/page"))) {
                     // 分档检验使用 Map 按权限裁剪。仅当前响应展开可选业务键，派生字段不能进入输入模型。
                     var fields = new LinkedHashMap<String, Object>();
@@ -1291,6 +1563,13 @@ public class OpenSpecification {
                         fields.put(key, Map.of("type", "string", "readOnly", true));
                     }
                     fields.put("version", Map.of("type", "integer"));
+                    if (path.endsWith("/{id}")) {
+                        // 文件管理仅返回预览所需的文件标识、名称、类型及短时 URL。
+                        fields.put("defectFiles", Map.of("type", "array", "readOnly", true,
+                                "items", Map.of("type", "object", "properties", Map.of(
+                                        "id", Map.of("type", "string"), "fileName", Map.of("type", "string"),
+                                        "fileType", Map.of("type", "string"), "fileUrl", Map.of("type", "string")))));
+                    }
                     // 列表和详情保留一致的业务结构，分页另含总数。
                     var item = Map.of("type", "object", "properties", fields);
                     var responseFields = (ObjectNode) deref(type).path("properties");
@@ -1379,6 +1658,50 @@ public class OpenSpecification {
                 if (report == StockReportKind.warning) row.putAll(Map.of("lowerQuantity", "15", "upperQuantity", "60", "warningStatus", "低于下限"));
             }
             return Map.of("total", 1, "list", List.of(row));
+        }
+
+        /**
+         * 执行流程：区分客户、规格和单价来源 -> 按当前查询返回单价或价格记录。
+         * @return 对应接口的实际响应字段示例
+         */
+        private Object customerPriceExample() {
+            if (path.endsWith("/options")) return List.of(Map.of("customerId", "10003", "customerName", "示例客户"));
+            if (path.endsWith("/quote")) return Map.of("skuId", "10002", "skuVersion", 1, "price", 120, "source", "customer");
+            // 选择规格时不返回不存在的价格版本。
+            var row = new LinkedHashMap<String, Object>(Map.of("skuId", "10002", "skuVersion", 1, "itemId", "10006", "itemCode", "DEMO-KH-01",
+                    "colorName", "藏青", "sizeName", "M"));
+            if (!path.endsWith("/sku/page")) {
+                row.putAll(Map.of("id", "10001", "version", 1, "customerId", "10003", "customerName", "示例客户",
+                        "price", 120, "effectiveFrom", "2026-12-01", "approvedFlag", true));
+            }
+            return path.endsWith("/{id}") ? row : Map.of("pageNum", 1, "pageSize", config.pageSettings().defaultSize(),
+                    "total", 1, "pages", 1, "emptyFlag", false, "list", List.of(row));
+        }
+
+        /**
+         * 执行流程：区分候选和双向历史 -> 按应收或应付方向选对端 -> 展示双方版本与独立核销状态。
+         * @return 当前财务操作的 data 示例
+         */
+        private Object financeMatchExample() {
+            if (!verb.equals("GET")) return "10003";
+            // 以当前单据为一端，另一端选择同方向的有效对账单。
+            var source = finance.payable ? FinanceKind.payableexpense : FinanceKind.advance;
+            var target = finance.matchSource() ? finance.payable ? FinanceKind.payableadjust : FinanceKind.receivableadjust : finance;
+            // 核销记录主键和版本仅在记录实际生成后可用。
+            var row = new LinkedHashMap<String, Object>(Map.of(
+                    "sourceId", finance.matchSource() ? "10001" : "10002", "sourceKind", source.name(), "sourceVersion", 3,
+                    "targetId", finance.matchSource() ? "10002" : "10001", "targetKind", target.name(), "targetVersion", 2,
+                    "sourceRemaining", "75.00", "remaining", "75.00"));
+            if (path.endsWith("/candidates")) return List.of(row);
+            row.putAll(Map.of("id", "10003", "version", 1, "status", "DRAFT", "amount", "25.00"));
+            return Map.of("version", finance.matchSource() ? 3 : 2, "remaining", "75.00", "list", List.of(row));
+        }
+
+        /** @return 异常费用凭据上传及单据详情共用的四项安全元数据 */
+        private Map<String, Object> evidenceMetadata() {
+            var text = Map.of("type", "string");
+            return Map.of("type", "object", "properties", Map.of("id", text, "fileName", text,
+                    "fileSize", Map.of("type", "integer", "format", "int32"), "fileType", text));
         }
 
         private Object supplyRow() {
