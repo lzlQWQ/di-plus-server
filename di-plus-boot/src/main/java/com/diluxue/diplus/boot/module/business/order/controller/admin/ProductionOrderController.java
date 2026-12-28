@@ -87,6 +87,21 @@ public class ProductionOrderController {
     }
 
     /**
+     * 按目标单据重新校验生产订单，仅读取已保存的配码，不生成业务单据。
+     *
+     * @param id 来源生产订单
+     * @param version 打开详情时的版本
+     * @param target 目标类型，支持 quote、order、cooperation、Schedule、Outsource、Extra
+     * @return 有权使用的款号和 PO 行
+     */
+    @GetMapping("/{id}/transfer-preview")
+    @SaCheckPermission(value = {"order:productionorder:query", "order:productionorder:transfer"}, type = "admin")
+    @Operation(summary = "预览生产订单转单明细")
+    public ResponseDTO<TradeOrderVO> previewTransfer(@PathVariable Long id, @RequestParam Integer version, @RequestParam String target) {
+        return ResponseDTO.ok(service.transferPreview(id, version, target));
+    }
+
+    /**
      * 新增生产订单。
      *
      * 执行流程：步骤一 -> 校验操作权限和输入 -> 步骤二 -> 委托领域服务，失败交由统一异常处理，成功返回标准响应。

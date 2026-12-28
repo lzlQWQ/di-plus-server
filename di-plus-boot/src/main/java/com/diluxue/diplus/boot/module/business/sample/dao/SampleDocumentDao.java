@@ -14,6 +14,10 @@ public interface SampleDocumentDao extends BaseMapper<SampleDocument> {
     @Select("SELECT id FROM sample_document WHERE id=#{id} AND deleted=0 FOR UPDATE")
     Long lock(Long id);
 
+    /** 与工资占用串行，等待来源作废后必须读到当前状态。 */
+    @Select("SELECT id FROM sample_document WHERE id=#{id} AND kind IN ('progress','capacity') AND deleted=0 AND status='APPROVED' FOR UPDATE")
+    Long lockWork(Long id);
+
     /** 共享锁保护档案在提交前仍存在，范围由业务查询校验。 */
     @Select("SELECT id FROM product_item WHERE id=#{id} AND deleted=0 FOR SHARE")
     Long lockStyle(Long id);

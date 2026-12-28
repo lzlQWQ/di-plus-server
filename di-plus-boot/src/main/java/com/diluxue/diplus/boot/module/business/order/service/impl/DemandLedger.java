@@ -1,8 +1,12 @@
 package com.diluxue.diplus.boot.module.business.order.service.impl;
 
 import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocumentDao;
+import com.diluxue.diplus.boot.module.business.finance.dao.FinanceDocumentDao;
+import com.diluxue.diplus.boot.module.business.finance.domain.entity.FinanceDocument;
+import com.diluxue.diplus.boot.module.business.finance.service.FinanceKind;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
+import com.diluxue.diplus.boot.module.business.supply.constant.InspectionSource;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyService;
 import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
@@ -39,6 +43,7 @@ import static java.math.BigDecimal.ZERO;
 class DemandLedger {
     private final com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao supply;
     private final CooperationDocumentDao cooperation;
+    private final FinanceDocumentDao finance;
     private final TradeOrderDao orders;
     private final OrderLineDao lines;
     private final ProductionBomDao bom;
@@ -268,11 +273,11 @@ class DemandLedger {
     }
 
     /**
-     * 执行流程：锁定单头 -> 检查库存及外协引用 -> 核验申购或直采占用，命中任一项则拒绝。
+     * 执行流程：锁定单头 -> 检查库存、外协及异常费引用 -> 核验申购或直采占用，命中任一项则拒绝。
      *
      * @param owner 已获授权的来源单
      * @param children 来源明细
-     * @param deleting 删除时额外保护仍由作废外协单引用的历史关系
+     * @param deleting 删除时额外保护作废外协单和作废或冲销费用单的历史关系
      */
     void guard(TradeOrderEntity owner, List<OrderLineEntity> children, boolean deleting) {
         // 只在生产订单入口追加外协来源校验，其他单据保留原有检查。
@@ -286,6 +291,15 @@ class DemandLedger {
                 // 只返回有无引用，不泄露其他部门单号、人员或数量。
                 check(!cooperation.referencesProduction(owner.getId(), deleting),
                         deleting ? "已有外协单据引用，不能删除" : "已有外协加工占用，请先作废或删除相关外协单");
+            } else {
+                // 财务保存持有同一采购单锁。反向约束覆盖所有部门，只问是否存在，不读取或披露费用单详情。
+                check(!finance.exists(Wrappers.lambdaQuery(FinanceDocument.class)
+                        .eq(FinanceDocument::getKind, FinanceKind.payableexpense.name())
+                        .eq(kind == FABRIC_PURCHASE, FinanceDocument::getFabricPurchaseId, owner.getId())
+                        .eq(kind == ACCESSORY_PURCHASE, FinanceDocument::getAccessoryPurchaseId, owner.getId())
+                        .notIn(!deleting, FinanceDocument::getStatus, FinanceKind.Status.VOID.name(), FinanceKind.Status.REVERSED.name())),
+                        deleting ? "已有应付异常费用单引用，请保留采购单历史"
+                                : "采购单仍被应付异常费用单引用，请先解除关联、作废或冲销费用单");
             }
         }
         if (!kind.requisition() && kind != PRODUCTION_ORDER) return;
@@ -305,6 +319,24 @@ class DemandLedger {
         var result = orders.selectList(scopes.query(query, kind.scope, TradeOrderEntity::getDepartmentId).last("FOR UPDATE"));
         check(result.size() == ids.size(), "来源单据不存在或不在范围内");
         return result;
+    }
+
+    /**
+     * 调整待批期间，仅允许同一条既有需求等量保留或释放。
+     * 执行流程：核对不可换来源、恢复或反结案 -> 将每个款色码的上限收紧到原分摊 -> 沿用正常分摊校验。
+     * @param old 修改前的已保存行，新增和作废恢复时为空
+     * @param row 本次申购或直接采购行
+     * @param reopening 反结案时将重新占用，必须拒绝
+     * @param free 本次可用额度，按生产行收紧，禁止总量降低但单码扩大
+     */
+    static void limitPendingClaim(OrderLineEntity old, OrderLineEntity row, boolean reopening,
+                                  Map<String, BigDecimal> free) {
+        // 申购转采购本身只移动归属，不在此分支。原转单改直采也不得借用原先归属的份额。
+        check(!reopening && old != null && old.getRequisitionLineId() == null && old.getDemandShares() != null
+                && ProductionSourceBinding.unchanged(old, row)
+                && old.getQuantity().compareTo(row.getQuantity()) >= 0, "生产订单正在调整审批，不能新增或扩大需求占用");
+        // 即使总量减少，直接按全量剩余重算仍可能把有余量的尺码扩大到超过原分摊。
+        free.replaceAll((id, amount) -> amount.min(new BigDecimal(old.getDemandShares().portions().getOrDefault(id, "0"))));
     }
 
     /** 重开申购先扣除本行已转出部分。恢复作废单重新分配，不能覆盖现有占用。 */
@@ -344,8 +376,12 @@ class DemandLedger {
                     && fields.canView("materialPlanLine","plannedQty") && fields.canView("materialPlanLine","itemId")
                     && refs.productionSourceKeys().containsAll(List.of("orderQty","sourceStyle","productionBom","bom.quantity",
                     "bom.lossRate","bom.materialId","bom.unitName")), "缺少计划转单或生产来源字段权限");
+            // 只判断实际发生占用变更的生产订单。历史未变行沿用原分摊，删除、作废无需再占用。
+            var pending = new HashSet<Long>();
             for (var source : lockHeaders(ids,PRODUCTION_ORDER)) {
                 check("APPROVED".equals(source.getStatus()) || "FINANCED".equals(source.getStatus()), "请先审核生产订单，已结案不能新增需求");
+                // 与调整审批共用生产单头锁，防止本次分摊期间调整状态发生变化。
+                if ("PENDING".equals(source.getAdjustmentStatus())) pending.add(source.getId());
             }
             var totals = balances(ids,owner.getId(),true);
             for (var kept : rows) if (kept.getId() != null && fixed.contains(kept.getId()))
@@ -378,6 +414,10 @@ class DemandLedger {
                     var gross = OrderRules.plannedQuantity(detail.getQuantity(),material.getQuantity(),material.getLossRate());
                     var used = totals.occupied(new Key(material.getId(), id));
                     free.put(id,gross.subtract(used).max(ZERO));
+                }
+                // 同一张单可混用多个来源，仅锁定正在调整的部分。
+                if (pending.contains(row.getSourceOrderId())) {
+                    limitPendingClaim(originals.get(row.getId()), row, reopening, free);
                 }
                 if (reopening) {
                     for (var t : existing) if (t.getRequisitionLineId().equals(row.getId()))
@@ -424,12 +464,16 @@ class DemandLedger {
                     // 无权的新旧单若确实存在，不能把另一类检验量当作全部合格量。
                     supply.selectList(Wrappers.lambdaQuery(SupplyRecord.class).select(SupplyRecord::getPurchaseId)
                             .eq(SupplyRecord::getKind, k.name()).eq(SupplyRecord::getStatus, "APPROVED")
+                            // 前置和入库复检没有收货额度，不参与采购行的合格量遮蔽。
+                            .and(q -> q.isNull(SupplyRecord::getSourceType).or().eq(SupplyRecord::getSourceType, InspectionSource.RECEIPT.name()))
                             .in(SupplyRecord::getPurchaseId, ids)).forEach(row -> hiddenQuality.add(row.purchaseId));
                 }
                 continue;
             }
             var all=supply.selectList(Wrappers.query(SupplyRecord.class)
                     .select("id","production_id","purchase_id","warehouse_id","quantity","rejected")
+                    // 仅原有收货和新标记为收货的检验单参与采购执行量。
+                    .and(k.inspection(), q -> q.isNull("source_type").or().eq("source_type", InspectionSource.RECEIPT.name()))
                     .eq("kind",k.name()).eq("status",k.posting?"POSTED":"APPROVED").in(key,ids));
             // 两种检验入口共享遮蔽集合，其他执行量分别处理。
             var hidden = k.quality() ? hiddenQuality : new HashSet<Long>();

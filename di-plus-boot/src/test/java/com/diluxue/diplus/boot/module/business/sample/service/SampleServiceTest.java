@@ -88,8 +88,15 @@ class SampleServiceTest {
         when(user.getAdministratorFlag()).thenReturn(true);
         RequestUtil.setRequestUser(user);
         try {
-            var byItem=new Query(1,20,null,null,null,15L,null);
-            var byOrder=new Query(1,20,null,null,null,null,25L);
+            var byItem=new Query(1,20,null,null,null,15L,null,null);
+            var byOrder=new Query(1,20,null,null,null,null,25L,null);
+            var byWorker=new Query(1,20,null,null,null,null,null,35L);
+            when(fields.canView("sampleWage","lines")).thenReturn(false);
+            when(fields.canView("sampleProgress","lines")).thenReturn(false);
+            assertThrows(BusinessException.class,()->service.page(progress,byWorker));
+            assertThrows(BusinessException.class,()->service.page(quote,byWorker));
+            when(fields.canView("systemUser","realName")).thenReturn(false);
+            assertThrows(BusinessException.class,()->service.page(wage,byWorker));
             assertThrows(BusinessException.class,()->service.page(wage,byOrder));
             assertThrows(BusinessException.class,()->service.page(quote,byOrder));
             assertThrows(BusinessException.class,()->service.page(schedule,byItem));
@@ -126,6 +133,54 @@ class SampleServiceTest {
             assertFalse(service.authorized(wage,"sourceId"));
             assertTrue(service.authorized(wage,"employeeId"));
         } finally { RequestUtil.remove(); }
+    }
+
+    /** 样衣计件必须原行、原员工、原订单、原数量，不能重复占用，手工核价保留。 */
+    @Test void workRowsMustMatchAndBeUnique() {
+        var sheet=new SampleDocument();
+        sheet.employeeId=11L;
+        var header=new SampleDocument();
+        header.sourceId=9L;
+        var work=sample(null,null,"8");
+        work.employeeId=11L;
+        var row=sample(null,null,"8.0");
+        row.sourceId=9L;
+        row.workName="车缝";
+        row.workLineId=22L;
+        var source=Map.of(22L,new SampleService.WorkSource(header,work,"车缝"));
+        var batch=List.of(row,new SampleLine());
+        SampleService.checkWork(sheet,batch,source,Set.of());
+        assertEquals(22L,row.activeWorkLineId);
+        assertNull(row.price);
+        assertNull(batch.getLast().activeWorkLineId);
+        assertThrows(BusinessException.class,()->SampleService.checkWork(sheet,batch,source,Set.of(22L)));
+        assertThrows(BusinessException.class,()->SampleService.checkWork(sheet,List.of(row,row),source,Set.of()));
+        assertThrows(BusinessException.class,()->SampleService.checkWork(sheet,batch,Map.of(),Set.of()));
+        row.sourceId=12L;
+        assertThrows(BusinessException.class,()->SampleService.checkWork(sheet,batch,source,Set.of()));
+        row.sourceId=9L;
+        sheet.employeeId=14L;
+        assertThrows(BusinessException.class,()->SampleService.checkWork(sheet,batch,source,Set.of()));
+        sheet.employeeId=11L;
+        row.quantity=BigDecimal.ONE;
+        assertThrows(BusinessException.class,()->SampleService.checkWork(sheet,batch,source,Set.of()));
+    }
+
+    /** 来源权限消失、来源不一致时，不能通过筛选记录数反查工资。 */
+    @Test void wageFilterMatchesOnlyVisibleSourceRows() {
+        var source=new SampleDocument();
+        source.sourceId=9L;
+        var visible=new SampleLine();
+        visible.documentId=18L;
+        visible.workLineId=22L;
+        var hidden=new SampleLine();
+        hidden.documentId=19L;
+        hidden.workLineId=23L;
+        var work=Map.of(22L,new SampleService.WorkSource(source,new SampleLine(),"车缝"));
+        var rows=List.of(visible,visible,hidden);
+        assertEquals(Set.of(18L),SampleService.visibleWageDocuments(rows,work,9L));
+        assertTrue(SampleService.visibleWageDocuments(rows,Map.of(),9L).isEmpty());
+        assertTrue(SampleService.visibleWageDocuments(rows,work,10L).isEmpty());
     }
 
     /** 开放金额字段但没有工资金额操作点，依旧不能导出工资信息。 */

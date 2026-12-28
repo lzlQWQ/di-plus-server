@@ -14,6 +14,8 @@ import java.util.*;
 public interface TradeOrderService {
     PageResult<TradeOrderVO> queryPage(TradeOrderQueryDTO query);
     TradeOrderVO queryDetail(Long id);
+    /** 常规范围内的已审生产订单，按目标制单权限返回最小来源快照。 */
+    TradeOrderVO transferPreview(Long id, Integer version, String target);
     /** 按已选款号带出可复制的物料和尺寸明细。 */
     TradeOrderVO productionSnapshots(Long itemId);
     String create(TradeOrderAddDTO input);

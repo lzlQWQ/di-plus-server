@@ -292,6 +292,12 @@ public final class SampleFields {
         private Boolean quantity;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "明细备注", editable = true, order = 15)
         private Boolean lineRemark;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "累计归还", editable = false, order = 16)
+        private Boolean returnedQuantity;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "尚未归还", editable = false, order = 17)
+        private Boolean remainingQuantity;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "本次归还", editable = false, order = 18)
+        private Boolean returnQuantity;
     }
 
     /** 样衣借还·新增可授权列。 */
@@ -317,6 +323,8 @@ public final class SampleFields {
         private Boolean quantity;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "明细备注", editable = true, order = 10)
         private Boolean lineRemark;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "本次归还", editable = true, order = 11)
+        private Boolean returnQuantity;
     }
 
     /** 样板生产进度可授权列。 */
@@ -450,6 +458,8 @@ public final class SampleFields {
         private Boolean sourceId;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "工作内容", editable = true, order = 12)
         private Boolean workName;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "计件来源行", editable = true, order = 17)
+        private Boolean workLineId;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "数量", editable = true, order = 13)
         private Boolean quantity;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单价", editable = true, order = 14)
@@ -473,6 +483,8 @@ public final class SampleFields {
         private Boolean sourceId;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "工作内容", editable = true, order = 6)
         private Boolean workName;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "计件来源行", editable = true, order = 10)
+        private Boolean workLineId;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "数量", editable = true, order = 7)
         private Boolean quantity;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单价", editable = true, order = 8)

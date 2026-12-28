@@ -1,5 +1,11 @@
 package com.diluxue.diplus.boot.module.business.order.service.impl;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.diluxue.diplus.boot.module.business.finance.dao.FinanceDocumentDao;
+import com.diluxue.diplus.boot.module.business.finance.domain.entity.FinanceDocument;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.boot.module.business.ExtensionSqlFixture;
 import com.diluxue.diplus.boot.module.business.basic.covenant.dao.BasicCovenantDao;
@@ -37,7 +43,7 @@ class CooperationGuardTest {
         // 外协引用只返回布尔值，不能拼接后续单据标识。
         var cooperation = mock(CooperationDocumentDao.class);
         // 未用到的依赖保持空，若越过保护继续查询，则测试失败。
-        var ledger = new DemandLedger(supply, cooperation, null, null, null, null, null, null, null);
+        var ledger = new DemandLedger(supply, cooperation, null, null, null, null, null, null, null, null);
         // 代表已通过范围检查的生产单。
         var source = new TradeOrderEntity();
         // 使用固定测试主键以核对绑定。
@@ -61,6 +67,47 @@ class CooperationGuardTest {
             sequence.verify(cooperation).referencesProduction(751L, false);
             sequence.verify(supply).lockOrder(751L);
             sequence.verify(cooperation).referencesProduction(751L, true);
+        }
+    }
+
+    /** 面辅采购先锁单再查各自的费用列，草稿拦截回退，删除另须保护全部历史。 */
+    @Test
+    void purchaseExpenseChecksUseLockedOwnerAndCorrectSource() {
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), FinanceDocument.class);
+        // 两类采购入口用相同主键验证列不会串用。
+        var source = new TradeOrderEntity();
+        source.setId(831L);
+        for (var kind : List.of(OrderKind.FABRIC_PURCHASE, OrderKind.ACCESSORY_PURCHASE)) {
+            // 替身记录锁及读取顺序。
+            var supply = mock(SupplyDao.class);
+            var finance = mock(FinanceDocumentDao.class);
+            var ledger = new DemandLedger(supply, null, finance, null, null, null, null, null, null, null);
+            try (var route = mockStatic(OrderKind.class)) {
+                route.when(OrderKind::current).thenReturn(kind);
+                when(finance.exists(any())).thenAnswer(invocation -> {
+                    // 解析实际 MP 条件，不只验证是否调用了 DAO。
+                    LambdaQueryWrapper<FinanceDocument> query = invocation.getArgument(0);
+                    String sql = query.getSqlSegment();
+                    assertTrue(sql.contains(kind.accessory() ? "accessory_purchase_id" : "fabric_purchase_id"));
+                    assertFalse(sql.contains(kind.accessory() ? "fabric_purchase_id" : "accessory_purchase_id"));
+                    assertTrue(sql.contains("status NOT IN"));
+                    assertTrue(query.getParamNameValuePairs().values().containsAll(List.of("payableexpense", 831L, "VOID", "REVERSED")));
+                    return true;
+                }).thenAnswer(invocation -> {
+                    // 删除时所有未删除的费用都要追溯到原单，不按状态过滤。
+                    LambdaQueryWrapper<FinanceDocument> query = invocation.getArgument(0);
+                    assertFalse(query.getSqlSegment().contains("status"));
+                    assertTrue(query.getParamNameValuePairs().values().containsAll(List.of("payableexpense", 831L)));
+                    return true;
+                }).thenReturn(false);
+                assertFalse(assertThrows(BusinessException.class, () -> ledger.guard(source, List.of())).getMessage().contains("831"));
+                var sequence = inOrder(supply, finance);
+                sequence.verify(supply).lockOrder(831L);
+                sequence.verify(finance).exists(any());
+                assertTrue(assertThrows(BusinessException.class, () -> ledger.guard(source, List.of(), true))
+                        .getMessage().contains("保留采购单历史"));
+                assertDoesNotThrow(() -> ledger.guard(source, List.of(), true));
+            }
         }
     }
 

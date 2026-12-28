@@ -22,7 +22,7 @@ public enum SampleKind {
     capacity("样衣产能登记", "sampleCapacity", "date sourceId remark",
             "employeeId hours quantity lineRemark", "date sourceId employeeId hours quantity"),
     wage("样衣工工资", "sampleWage", "date employeeId remark",
-            "sourceId workName quantity price lineRemark", "date employeeId workName quantity price");
+            "sourceId workLineId workName quantity price lineRemark", "date employeeId workName quantity price");
 
     /** 业务中文标题和权限资源。 */
     public final String title, resource, permission;

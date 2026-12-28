@@ -21,6 +21,7 @@ import java.time.LocalDateTime;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 import org.apache.commons.lang3.StringUtils;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
@@ -154,6 +155,59 @@ public class TradeOrderServiceImpl implements TradeOrderService {
     @Transactional(readOnly = true)
     public TradeOrderVO queryDetail(Long id) {
         return views(List.of(read(id,null,true)),true, true).getFirst();
+    }
+
+    /** 本人关联的额外查看权不能用于转单。目标业务保存时仍走各自的来源、状态和额度校验。 */
+    @Override
+    @Transactional(readOnly = true)
+    public TradeOrderVO transferPreview(Long id, Integer version, String target) {
+        check(current() == PRODUCTION_ORDER && id != null && version != null && target != null, "生产订单或版本无效");
+        String permission = switch (target) {
+            case "quote", "order" -> "sample:" + target + ":";
+            case "cooperation" -> "cooperation:process:";
+            case "Schedule", "Outsource", "Extra" -> "supply:" + target.toLowerCase(Locale.ROOT) + ":";
+            default -> "";
+        };
+        boolean sample = permission.startsWith("sample:");
+        check(!permission.isEmpty() && DemandLedger.allowed("order:productionorder:query")
+                && DemandLedger.allowed("order:productionorder:transfer") && DemandLedger.allowed(permission + "query")
+                && DemandLedger.allowed(permission + "add") && (sample || DemandLedger.allowed(permission + "transfer")),
+                "目标不存在或无转单权限");
+        check(List.of("orderNo", "status", "lines", "adjustmentStatus").stream().allMatch(key -> fields.canView("productionOrder", key))
+                && List.of("itemId", "itemName", "quantity", "po", "color", "sizeName").stream()
+                .allMatch(key -> fields.canView("productionOrderLine", key)), "请检查生产订单及配码字段权限");
+        var row = read(id, version);
+        check(("APPROVED".equals(row.getStatus()) || "FINANCED".equals(row.getStatus()))
+                && !"PENDING".equals(row.getAdjustmentStatus()), "仅可使用已审核且无待审批调整的生产订单");
+        var result = new TradeOrderVO();
+        result.setId(row.getId());
+        result.setVersion(row.getVersion());
+        result.setOrderNo(row.getOrderNo());
+        result.setStatus(row.getStatus());
+        if (sample && fields.canView("productionOrder", "partyId")) {
+            result.setPartyId(row.getPartyId());
+            refs.protect(result, refs.accessFor(List.of(result)));
+        }
+        if ((sample || "cooperation".equals(target)) && fields.canView("productionOrder", "deliveryDate"))
+            result.setDeliveryDate(row.getDeliveryDate());
+        var children = details(id);
+        var visible = refs.items(children.stream().map(OrderLineEntity::getItemId)
+                .filter(Objects::nonNull).collect(Collectors.toSet()), false).keySet();
+        boolean showCode = fields.canView("productionOrderLine", "itemCode");
+        result.setLines(children.stream().filter(line -> line.getItemId() != null && visible.contains(line.getItemId())).map(line -> {
+            var item = new OrderLineVO();
+            item.setId(line.getId());
+            item.setItemId(line.getItemId());
+            if (showCode) item.setItemCode(line.getItemCode());
+            item.setItemName(line.getItemName());
+            item.setPo(line.getPo());
+            item.setColor(line.getColor());
+            item.setSizeName(line.getSizeName());
+            item.setQuantity(line.getQuantity());
+            return item;
+        }).toList());
+        check(!result.getLines().isEmpty(), "没有可用的款号明细，请核对款号查询和范围权限");
+        return result;
     }
 
     private List<TradeOrderVO> views(List<TradeOrderEntity> rows, boolean includeLines, boolean detail) {
@@ -787,15 +841,15 @@ public class TradeOrderServiceImpl implements TradeOrderService {
     }
 
     @Override
-    @Transactional(rollbackFor = Exception.class)
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.TRADE_ORDER_VALUE,
             action = DataChangeLogActionEnum.DELETE, targetDataId = "#input.id", operation = "删除单据")
     public void delete(OrderActionDTO input) {
         var row = read(input.getId(),input.getVersion());
         check("DRAFT".equals(row.getStatus()),"仅未审核单据可删除");
         RequestUtil.verifyCurrentSession();
-        // 作废已释放额度，但未删除的外协单仍需要回溯来源。
-        if (current() == PRODUCTION_ORDER) demand.guard(row, details(row.getId()), true);
+        // 生产单保护历史外协引用，采购单需在锁后读取财务事务的最新提交，避免失效来源。
+        if (!current().requisition()) demand.guard(row, current() == PRODUCTION_ORDER ? details(row.getId()) : List.of(), true);
         // 删除无实体，不走 @Version 插件，必须在删除条件中显式核对版本。
         var deleting = Wrappers.lambdaQuery(TradeOrderEntity.class)
                 .eq(TradeOrderEntity::getId, row.getId())
@@ -810,7 +864,7 @@ public class TradeOrderServiceImpl implements TradeOrderService {
     }
 
     @Override
-    @Transactional(rollbackFor = Exception.class)
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.TRADE_ORDER_VALUE,
             action = DataChangeLogActionEnum.UPDATE, targetDataId = "#input.id", operation = "状态变更",
             operationExpression = "T(com.diluxue.diplus.boot.module.business.order.service.OrderRules).operation(#action)")

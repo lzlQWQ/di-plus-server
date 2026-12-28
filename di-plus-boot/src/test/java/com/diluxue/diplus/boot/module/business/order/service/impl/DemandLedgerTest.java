@@ -2,6 +2,8 @@ package com.diluxue.diplus.boot.module.business.order.service.impl;
 
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity;
+import com.diluxue.diplus.boot.module.business.order.domain.entity.DemandShares;
+import java.util.List;
 import java.math.BigDecimal;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -9,6 +11,42 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class DemandLedgerTest {
+    /** 调整待批时先尝试新增、恢复、增量或改订单 -> 均拒绝 -> 等量及减量不能增加任何一个尺码。 */
+    @Test
+    void pendingProductionAllowsOnlyPriorClaimWithoutIncreasingAnySize() {
+        // 订单原先两码分别占用九件和一件。
+        var old = new OrderLineEntity();
+        old.setSourceOrderId(10L);
+        old.setSourceBomId(20L);
+        old.setSourceLineIds(List.of("31", "32"));
+        old.setQuantity(n("10"));
+        old.setDemandShares(new DemandShares(Map.of("31", "9", "32", "1")));
+        // 若按当前剩余额度重分配，第二个尺码会被放大。
+        var free = new LinkedHashMap<String, BigDecimal>();
+        free.put("31", n("9"));
+        free.put("32", n("99"));
+        var next = new OrderLineEntity();
+        next.setSourceOrderId(10L);
+        next.setSourceBomId(20L);
+        next.setSourceLineIds(List.of("31", "32"));
+        next.setQuantity(n("10.00000001"));
+        // 新增、恢复及增量不能绕过调整待批。
+        assertThrows(BusinessException.class, () -> DemandLedger.limitPendingClaim(null, next, false, free));
+        assertThrows(BusinessException.class, () -> DemandLedger.limitPendingClaim(old, next, false, free));
+        next.setQuantity(n("10"));
+        assertThrows(BusinessException.class, () -> DemandLedger.limitPendingClaim(old, next, true, free));
+        next.setSourceOrderId(11L);
+        assertThrows(BusinessException.class, () -> DemandLedger.limitPendingClaim(old, next, false, free));
+        // 相同来源可以原样保留；减少时只能在原来的两个上限内分配。
+        next.setSourceOrderId(10L);
+        DemandLedger.limitPendingClaim(old, next, false, free);
+        assertEquals(n("1"), free.get("32"));
+        next.setQuantity(n("8"));
+        DemandLedger.limitPendingClaim(old, next, false, free);
+        var shares = DemandLedger.split(next.getQuantity(), free);
+        assertTrue(n(shares.get("32")).compareTo(n("1")) <= 0);
+        assertEquals(0, n(shares.get("31")).add(n(shares.get("32"))).compareTo(n("8")));
+    }
     private static BigDecimal n(String value) {
         return new BigDecimal(value);
     }

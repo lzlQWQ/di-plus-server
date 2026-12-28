@@ -72,6 +72,13 @@ public class SampleLine extends BaseEntity implements DetailColumn {
     /** 样品订单。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public Long sourceId;
+    /** 进度或产能的来源行，手工计件时为空。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public Long workLineId;
+    /** 防重占用键，作废或移除时置空。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public Long activeWorkLineId;
     /** 工作内容。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public String workName;

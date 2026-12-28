@@ -35,8 +35,9 @@ public class SampleController {
     /** 头、行和关联标签分别校验。 */
     @GetMapping("/{id}")
     @Operation(summary="查询样衣业务单据详情")
-    public ResponseDTO<SampleVO> queryDetail(@PathVariable SampleKind kind, @PathVariable Long id) {
-        return ResponseDTO.ok(new SampleVO(service.detail(kind,id)));
+    public ResponseDTO<SampleVO> queryDetail(@PathVariable SampleKind kind, @PathVariable Long id,
+            @RequestParam(defaultValue="false") boolean forTransfer) {
+        return ResponseDTO.ok(new SampleVO(forTransfer ? service.transferSource(kind,id) : service.detail(kind,id)));
     }
 
     /** 按字段、来源范围和可用状态查询候选项。 */
@@ -75,5 +76,5 @@ public class SampleController {
     /** 单号、状态、授权动态列以及指定款号或样品订单的精确筛选。 */
     public record Query(@Min(1) @Max(1000000) int pageNum, @Min(1) @Max(500) int pageSize,
             @Size(max=100) String keyword, @Size(max=20) String status, String extensionFilter,
-            @Min(1) Long styleId, @Min(1) Long sourceId) {}
+            @Min(1) Long styleId, @Min(1) Long sourceId, @Min(1) Long employeeId) {}
 }

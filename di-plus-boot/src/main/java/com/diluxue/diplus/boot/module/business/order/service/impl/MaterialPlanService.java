@@ -81,19 +81,62 @@ public class MaterialPlanService {
         }
         if (!Boolean.TRUE.equals(query.getHeadersOnly()) && !output.isEmpty() && fields.canView("materialPlan","lines") && fields.canView("materialPlanLine","itemId")
                 && keys.containsAll(List.of("productionBom","sourceStyle","bom.itemId","bom.materialId","bom.po",
-                        "bom.styleColor","bom.styleSize"))) expand(output,keys,query);
+                        "bom.styleColor","bom.styleSize"))) expand(output,keys,query,null);
         return PageUtil.convert2PageResult(page,new ArrayList<>(output.values()));
     }
 
-    private void expand(Map<Long,MaterialPlanVO> headers, Set<String> keys, MaterialPlanQueryDTO query) {
+    /**
+     * 物料反查计划：按生产单原范围缩小候选 -> 每批展开 PO、款色和尺码 -> 返回真实存在需求行的单号主键。
+     * @param archive 由面料或辅料档案入口固定的物料类型
+     * @param materialId 原档案主键，按精确关联查找
+     * @return 已通过明细及字段权限的生产单主键，仅用于后续计划单头分页
+     */
+    public Set<Long> usageOrderIds(MaterialArchive archive, Long materialId) {
+        // 与计划页明细展开保持一致，不能从单头数量反推出隐藏用料。
+        var keys = refs.productionSourceKeys(true);
+        if (materialId == null || !fields.canView("materialPlan","lines") || !fields.canView("materialPlanLine","itemId")
+                || !fields.canView("materialPlanLine","accessoryFlag") || !fields.canView("productionOrderBom","accessoryFlag")
+                || !keys.containsAll(List.of("productionNo","productionBom","sourceStyle","bom.itemId",
+                        "bom.materialId","bom.po","bom.styleColor","bom.styleSize"))) return Set.of();
+        // 在收集主键前先按生产单范围过滤，不在未授权单据中扫描详情。
+        var filter = Wrappers.lambdaQuery(TradeOrderEntity.class).select(TradeOrderEntity::getId)
+                .eq(TradeOrderEntity::getKind, PRODUCTION_ORDER.name()).in(TradeOrderEntity::getStatus,"APPROVED","FINANCED")
+                .exists("SELECT 1 FROM trade_order_bom b WHERE b.order_id=trade_order.id AND b.deleted=0"
+                        + " AND b.material_id={0} AND b.accessory_flag={1}", materialId, archive.accessory());
+        // 与计划页共享该原始范围，不能因人员关联额外扩大可见计划。
+        var candidates = orders.selectList(scopes.query(filter, PRODUCTION_ORDER.scope, TradeOrderEntity::getDepartmentId));
+        // 仅提供筛选与精确比对所需的来源类别，不预取成本、金额和库存。
+        var query = new MaterialPlanQueryDTO();
+        query.setAccessoryFlag(archive.accessory());
+        // 每批最多一百张单，避免逐单查询以及一次性读取全部款色、款码。
+        var matching = new HashSet<Long>();
+        for (int offset = 0; offset < candidates.size(); offset += 100) {
+            // 保留原单头的主键，所有可见性及 PO 匹配由原计划展开逻辑判断。
+            var headers = new HashMap<Long,MaterialPlanVO>();
+            for (var candidate : candidates.subList(offset, Math.min(offset + 100, candidates.size()))) {
+                var header = new MaterialPlanVO();
+                header.setId(candidate.getId());
+                headers.put(header.getId(),header);
+            }
+            // 先按实际命中去重，再让调用方统一计数及分页。
+            matching.addAll(expand(headers,keys,query,materialId));
+        }
+        return matching;
+    }
+
+    /** 取有权来源 -> 校验订单明细适用范围 -> 反查时只记命中的单头，否则填充完整计划明细。 */
+    private Set<Long> expand(Map<Long,MaterialPlanVO> headers, Set<String> keys, MaterialPlanQueryDTO query, Long materialId) {
+        // 档案反查仅需标记已命中单头的主键。
+        var matched = new HashSet<Long>();
         var ids = headers.keySet();
         var materials = bom.selectList(Wrappers.lambdaQuery(ProductionBomEntity.class)
                 .in(ProductionBomEntity::getOrderId,ids)
+                .eq(materialId!=null,ProductionBomEntity::getMaterialId,materialId)
                 .eq(query.getAccessoryFlag()!=null,ProductionBomEntity::getAccessoryFlag,query.getAccessoryFlag())
                 .orderByAsc(ProductionBomEntity::getPositionNo,ProductionBomEntity::getId));
-        if (materials.isEmpty()) return;
+        if (materials.isEmpty()) return matched;
         var styles = refs.sourceStyles(materials.stream().map(ProductionBomEntity::getItemId).collect(Collectors.toSet()),false).keySet();
-        if (styles.isEmpty()) return;
+        if (styles.isEmpty()) return matched;
         var visible = new HashSet<Long>();
         for (var kind : List.of(FABRIC_PURCHASE,ACCESSORY_PURCHASE)) {
             var selected = materials.stream().filter(v -> Objects.equals(v.getAccessoryFlag(),kind.accessory()))
@@ -108,12 +151,15 @@ public class MaterialPlanService {
         if (keys.contains("styleSizes"))
             for (var s : sizes.selectList(Wrappers.lambdaQuery(ProductItemSizeEntity.class).in(ProductItemSizeEntity::getItemId,styles)))
                 ProductionSourceBinding.indexVariant(dimensions,s.getItemId(),s.getCode(),s.getName());
-        var balances = ledger.balances(ids,null,false);
+        // 查计划关联时不读取占用量，只有明细展示需要计算。
+        var balances = materialId == null ? ledger.balances(ids,null,false) : null;
         var lines = bindings.productionLines(ids,false);
         var grouped = lines.values().stream().sorted(Comparator.comparing(OrderLineEntity::getId))
                 .collect(Collectors.groupingBy(OrderLineEntity::getOrderId));
         int count = 0;
         for (var material : materials) {
+            // 一张生产单的多个用量、配色、尺码只计一张计划。
+            if (matched.contains(material.getOrderId())) continue;
             var style = material.getItemId();
             if (!styles.contains(style) || !visible.contains(material.getMaterialId())) continue;
             var header = headers.get(material.getOrderId());
@@ -125,10 +171,15 @@ public class MaterialPlanService {
                 source.setSourceLineIds(List.of(detail.getId().toString()));
                 if (!ProductionSourceBinding.applies(source,lines,keys,material.getStyleColor(),material.getStyleSize(),
                         variants.get(style),dimensions.get(style))) continue;
+                if (materialId != null) {
+                    matched.add(header.getId());
+                    break;
+                }
                 check(++count <= 20000,"需求超过两万行，请按单号、类型或 PO 缩小范围");
                 header.getLines().add(project(header,detail,material,keys,balances));
             }
         }
+        return matched;
     }
 
     private MaterialPlanLineVO project(MaterialPlanVO header, OrderLineEntity d, ProductionBomEntity m, Set<String> keys,
