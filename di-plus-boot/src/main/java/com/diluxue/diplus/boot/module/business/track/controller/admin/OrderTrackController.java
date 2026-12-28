@@ -1,0 +1,71 @@
+package com.diluxue.diplus.boot.module.business.track.controller.admin;
+
+import cn.dev33.satoken.annotation.SaCheckPermission;
+import com.diluxue.diplus.base.common.domain.PageParam;
+import com.diluxue.diplus.base.common.domain.PageResult;
+import com.diluxue.diplus.base.common.domain.ResponseDTO;
+import com.diluxue.diplus.base.common.util.ExcelUtil;
+import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
+import com.diluxue.diplus.boot.module.business.track.domain.dto.query.OrderTrackQueryDTO;
+import com.diluxue.diplus.boot.module.business.track.domain.vo.OrderTrackExcelVO;
+import com.diluxue.diplus.boot.module.business.track.domain.vo.OrderTrackVO;
+import com.diluxue.diplus.boot.module.business.track.service.OrderTrackService;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletResponse;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Positive;
+import java.io.IOException;
+import lombok.RequiredArgsConstructor;
+import org.springframework.validation.annotation.Validated;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.ModelAttribute;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+/**
+ * 以已审核生产订单为起点，查看配码、齐料以及完工情况。
+ * @author DiPlus
+ * @since 2026/12/28
+ */
+@RestController
+@RequestMapping("/admin/order/track")
+@Tag(name = "生产订单进度")
+@OperateLog(recordResponseData = false)
+@RequiredArgsConstructor
+public class OrderTrackController {
+    private final OrderTrackService service;
+
+    /** 校验分页参数 -> 生成授权范围内的单头汇总或分色分码明细。 */
+    @GetMapping("/page")
+    @Operation(summary = "分页查询生产订单进度")
+    @SaCheckPermission(value = {"order:track:query", "order:productionorder:query"}, type = "admin")
+    public ResponseDTO<PageResult<OrderTrackVO>> queryPage(@Valid @ModelAttribute OrderTrackQueryDTO query) {
+        // 返回筛选后的行与总数。
+        return ResponseDTO.ok(service.queryPage(query));
+    }
+
+    /** 以生产单主键定位 -> 加载有权查看的分码和用料。 */
+    @GetMapping("/{id}")
+    @Operation(summary = "查询生产订单分色分码与齐料详情")
+    @SaCheckPermission(value = {"order:track:query", "order:productionorder:query"}, type = "admin")
+    public ResponseDTO<OrderTrackVO> queryDetail(@PathVariable @Positive Long id) {
+        // 明细行也回到原生产单，防止从其他订单带出用料。
+        return ResponseDTO.ok(service.queryDetail(id));
+    }
+
+    /** 复核查询及导出权限 -> 按完整条件输出进度及生产单动态字段。 */
+    @GetMapping("/exports")
+    @Operation(summary = "导出生产订单进度")
+    @SaCheckPermission(value = {"order:track:query", "order:track:export",
+            "order:productionorder:query", "order:productionorder:export"}, type = "admin")
+    public void exportExcel(@Validated(PageParam.Filter.class) @ModelAttribute OrderTrackQueryDTO query,
+                            HttpServletResponse response) throws IOException {
+        // 仅使用服务端返回的授权数据。
+        var sheet = service.export(query);
+        // 公共导出器按字段授权复核表头并处理空结果。
+        ExcelUtil.exportExcelWithDynamicColumns(response, "生产订单进度.xlsx",
+                OrderTrackExcelVO.class, sheet.rows(), sheet.columns());
+    }
+}

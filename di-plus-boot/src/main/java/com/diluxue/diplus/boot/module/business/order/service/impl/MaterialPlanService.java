@@ -81,7 +81,7 @@ public class MaterialPlanService {
         }
         if (!Boolean.TRUE.equals(query.getHeadersOnly()) && !output.isEmpty() && fields.canView("materialPlan","lines") && fields.canView("materialPlanLine","itemId")
                 && keys.containsAll(List.of("productionBom","sourceStyle","bom.itemId","bom.materialId","bom.po",
-                        "bom.styleColor","bom.styleSize"))) expand(output,keys,query,null);
+                        "bom.styleColor","bom.styleSize"))) expand(output,keys,query,null,false);
         return PageUtil.convert2PageResult(page,new ArrayList<>(output.values()));
     }
 
@@ -119,13 +119,46 @@ public class MaterialPlanService {
                 headers.put(header.getId(),header);
             }
             // 先按实际命中去重，再让调用方统一计数及分页。
-            matching.addAll(expand(headers,keys,query,materialId));
+            matching.addAll(expand(headers,keys,query,materialId,false));
         }
         return matching;
     }
 
-    /** 取有权来源 -> 校验订单明细适用范围 -> 反查时只记命中的单头，否则填充完整计划明细。 */
-    private Set<Long> expand(Map<Long,MaterialPlanVO> headers, Set<String> keys, MaterialPlanQueryDTO query, Long materialId) {
+    /**
+     * 供订单跟踪使用。复核计划和款色码来源字段 -> 按生产单原范围查询 -> 仅返回全部用料可见的单据。
+     * @param ids 已在进度报表获得查看权的生产订单主键
+     * @return 单据不存在或无完整权限时不返回该键，无适用用料时保留空明细
+     */
+    public Map<Long, MaterialPlanVO> completeDemand(Set<Long> ids) {
+        // 隐藏任一适用条件可能导致少算 BOM 行，不能据此宣布齐料。
+        var keys = refs.productionSourceKeys(true);
+        if (ids.isEmpty() || !fields.canView("materialPlan", "orderNo") || !fields.canView("materialPlan", "lines")
+                || !fields.canView("materialPlanLine", "itemId") || !fields.canView("materialPlanLine", "plannedQty")
+                || !fields.canView("productionOrder", "status") || !keys.containsAll(List.of("productionNo",
+                "productionBom", "sourceStyle", "bom.itemId", "bom.materialId", "bom.po", "bom.styleColor",
+                "bom.styleSize", "po", "orderQty", "bom.quantity", "bom.lossRate", "styleColors", "styleSizes",
+                "orderColor", "orderColorCode", "orderSize"))) return Map.of();
+        // 结案只读追溯，仍不允许在计划页转单或继续占用。
+        var query = Wrappers.lambdaQuery(TradeOrderEntity.class).select(TradeOrderEntity::getId)
+                .in(TradeOrderEntity::getId, ids).eq(TradeOrderEntity::getKind, PRODUCTION_ORDER.name())
+                .in(TradeOrderEntity::getStatus, "APPROVED", "FINANCED", "CLOSED");
+        // 按原计划范围批量筛选，不能凭报表权限扩大计划可见范围。
+        var headers = new HashMap<Long, MaterialPlanVO>();
+        for (var candidate : orders.selectList(scopes.query(query, PRODUCTION_ORDER.scope, TradeOrderEntity::getDepartmentId))) {
+            // 空清单表示来源有效但无用料。
+            var header = new MaterialPlanVO();
+            header.setId(candidate.getId());
+            header.setLines(new ArrayList<>());
+            headers.put(header.getId(), header);
+        }
+        // 只计算毛需求，不读申购、采购、在途等尚未满足生产的预占量。
+        if (!headers.isEmpty()) expand(headers, keys, new MaterialPlanQueryDTO(), null, true);
+        return headers;
+    }
+
+    /** 取有权来源 -> 校验订单明细适用范围 -> 反查时只记命中的单头，齐料时整单排除缺权档案。 */
+    private Set<Long> expand(Map<Long,MaterialPlanVO> headers, Set<String> keys, MaterialPlanQueryDTO query,
+                            Long materialId, boolean completeOnly) {
         // 档案反查仅需标记已命中单头的主键。
         var matched = new HashSet<Long>();
         var ids = headers.keySet();
@@ -136,12 +169,19 @@ public class MaterialPlanService {
                 .orderByAsc(ProductionBomEntity::getPositionNo,ProductionBomEntity::getId));
         if (materials.isEmpty()) return matched;
         var styles = refs.sourceStyles(materials.stream().map(ProductionBomEntity::getItemId).collect(Collectors.toSet()),false).keySet();
-        if (styles.isEmpty()) return matched;
+        if (styles.isEmpty() && !completeOnly) return matched;
         var visible = new HashSet<Long>();
         for (var kind : List.of(FABRIC_PURCHASE,ACCESSORY_PURCHASE)) {
             var selected = materials.stream().filter(v -> Objects.equals(v.getAccessoryFlag(),kind.accessory()))
                     .map(ProductionBomEntity::getMaterialId).collect(Collectors.toSet());
             visible.addAll(refs.items(selected,false,kind).keySet());
+        }
+        if (completeOnly) {
+            // 整单屏蔽，不能把无法查看的款号或物料当成无需领料。
+            for (var m : materials) {
+                if (!styles.contains(m.getItemId()) || !visible.contains(m.getMaterialId())) headers.remove(m.getOrderId());
+            }
+            if (headers.isEmpty() || styles.isEmpty()) return matched;
         }
         var variants = new HashMap<Long, Map<String,Set<String>>>();
         var dimensions = new HashMap<Long, Map<String,Set<String>>>();
@@ -152,7 +192,7 @@ public class MaterialPlanService {
             for (var s : sizes.selectList(Wrappers.lambdaQuery(ProductItemSizeEntity.class).in(ProductItemSizeEntity::getItemId,styles)))
                 ProductionSourceBinding.indexVariant(dimensions,s.getItemId(),s.getCode(),s.getName());
         // 查计划关联时不读取占用量，只有明细展示需要计算。
-        var balances = materialId == null ? ledger.balances(ids,null,false) : null;
+        var balances = materialId == null && !completeOnly ? ledger.balances(ids,null,false) : null;
         var lines = bindings.productionLines(ids,false);
         var grouped = lines.values().stream().sorted(Comparator.comparing(OrderLineEntity::getId))
                 .collect(Collectors.groupingBy(OrderLineEntity::getOrderId));
@@ -163,6 +203,8 @@ public class MaterialPlanService {
             var style = material.getItemId();
             if (!styles.contains(style) || !visible.contains(material.getMaterialId())) continue;
             var header = headers.get(material.getOrderId());
+            // 同单其余用料也不能进入不完整的计划。
+            if (completeOnly && header == null) continue;
             for (var detail : grouped.getOrDefault(header.getId(),List.of())) {
                 if (!Objects.equals(style,detail.getItemId())) continue;
                 if (StringUtils.isNotBlank(query.getPo()) && !StringUtils.contains(detail.getPo(),query.getPo().strip())) continue;
@@ -175,7 +217,9 @@ public class MaterialPlanService {
                     matched.add(header.getId());
                     break;
                 }
-                check(++count <= 20000,"需求超过两万行，请按单号、类型或 PO 缩小范围");
+                // 进度报表由系统分批整单读取，不能让同批其他订单占用当前订单的展开额度。
+                if (completeOnly) check(header.getLines().size() < 20000, "单张生产订单需求超过两万行，请核对该单用料");
+                else check(++count <= 20000,"需求超过两万行，请按单号、类型或 PO 缩小范围");
                 header.getLines().add(project(header,detail,material,keys,balances));
             }
         }
@@ -215,6 +259,8 @@ public class MaterialPlanService {
             var gross = OrderRules.plannedQuantity(d.getQuantity(),m.getQuantity(),m.getLossRate());
             var key = new DemandLedger.Key(m.getId(),d.getId().toString());
             line.setPlannedQty(gross);
+            // 进度只读取实际满足量，不将抵扣、采购草稿当成到料。
+            if (balances == null) return line;
             line.setPendingQty(balances.pending.getOrDefault(key,ZERO));
             line.setPurchasedQty(balances.purchased.getOrDefault(key,ZERO));
             line.setOffsetQty(balances.offsets.getOrDefault(key,ZERO));
