@@ -1,9 +1,15 @@
 package com.diluxue.diplus.boot.module.system.openapi;
 
 import com.diluxue.diplus.base.module.support.config.ConfigService;
+import com.diluxue.diplus.boot.module.business.cooperation.domain.vo.CooperationExcelVO;
+import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKind;
 import com.diluxue.diplus.boot.module.business.sample.service.SampleKind;
+import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockExcelVO;
+import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
+import com.diluxue.diplus.boot.module.business.stock.service.StockReportKind;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.swagger.v3.core.converter.AnnotatedType;
 import io.swagger.v3.core.converter.ModelConverters;
 import io.swagger.v3.core.util.Json;
@@ -33,6 +39,11 @@ public class OpenSpecification {
         private final String path;
         private final String verb;
         private final SampleKind sampleKind;
+        /** 外协专属文档按业务枚举声明字段，动态字段接口仍复用通用契约。 */
+        private final CooperationKind cooperation;
+        /** 只读账表和库存单据共用仓储路径，分别按各自枚举生成模型。 */
+        private final StockKind stock;
+        private final StockReportKind report;
         private final SupplyKind kind;
         private final Map<String,JsonNode> models = new TreeMap<>();
         private final List<Map<String,Object>> parameters = new ArrayList<>();
@@ -48,6 +59,12 @@ public class OpenSpecification {
             path = key[1];
             url = path;
             sampleKind=path.startsWith("/openapi/sample/")?SampleKind.valueOf(path.split("/")[3]):null;
+            // 此处仅接收目录内已按类别展开的固定路径。
+            cooperation = path.startsWith("/openapi/cooperation/") ? CooperationKind.valueOf(path.split("/")[3]) : null;
+            // 不根据路径后缀猜测权限类型，单据与报表均有 page 和 exports。
+            String stockKey = path.startsWith("/openapi/stock/") ? path.split("/")[3] : "";
+            stock = stockKey.isEmpty() ? null : Arrays.stream(StockKind.values()).filter(k -> k.name().equals(stockKey)).findFirst().orElse(null);
+            report = stockKey.isEmpty() || stock != null ? null : StockReportKind.valueOf(stockKey);
             kind = path.startsWith("/openapi/supply/") ? SupplyKind.valueOf(path.split("/")[3]) : null;
         }
 
@@ -60,6 +77,21 @@ public class OpenSpecification {
             op.put("description",("GET".equals(verb) ? "允许只读或读写应用。" : "仅允许读写应用。")
                     + "需单独授权该接口，账号仍受字段及记录范围限制。"
                     + "业务权限为 " + String.join(route.any() ? " 或 " : " 和 ",route.permissions()));
+            if (cooperation != null && !path.contains("/row-fields/")) {
+                // 文档明确条件转单授权，避免手工开单被错误要求来源权限。
+                op.put("description", op.get("description") + "。" + cooperationNotes());
+            }
+            if ((stock != null || report != null) && !path.contains("/row-fields/")) {
+                // 按库存业务说明字段来源、仓库范围和账本约束。
+                op.put("description", op.get("description") + "。" + stockNotes());
+            }
+            if (documentFields() && !verb.equals("GET")) {
+                // 配置、预览与实际发送各自核权，不把动态列的允许操作理解为单据写权限。
+                op.put("description", op.get("description") + (path.endsWith("/webhook-events")
+                        ? "。只能发送已保存记录，按当前按钮绑定和映射字段逐项校验。"
+                        : "。仅草稿可改，需核对记录版本和页面版本。" + (path.startsWith("/openapi/pageFields/stock")
+                                ? "操作仓库必须在授权范围内。" : "关联生产来源时另需转单权限。")));
+            }
             if (path.contains("/row-fields/")) {
                 op.put("description",op.get("description") + "。section 指定当前详情分组，使用已保存明细的行键和版本。"
                         + ("GET".equals(verb) ? "导出当前有权查看的动态列。"
@@ -114,8 +146,10 @@ public class OpenSpecification {
                         "properties",Map.of(name,Map.of("type","string","format","binary"))),Map.of(name,"@demo.xlsx"),true);
                 return;
             }
-            if (sampleKind!=null && body!=null && !path.contains("/transitions/")) {
-                payload("application/json",sampleContract(),sampleDocument(false),true);
+            if (body != null && (sampleKind != null || cooperation != null || stock != null)
+                    && !path.contains("/transitions/") && !path.endsWith("/imports")) {
+                // 扁平单头和明细按各自枚举声明，纠错行另走导入契约。
+                payload("application/json", documentContract(false), sampleKind != null ? sampleDocument(false) : businessDocument(false), true);
                 return;
             }
             JsonNode type = schema(p.getParameterizedType());
@@ -131,8 +165,21 @@ public class OpenSpecification {
             }
         }
 
+        /** 执行流程：识别外协和库存页面资源前缀 -> 复用同一组单头、明细示例键。 */
+        private boolean documentFields() {
+            return path.startsWith("/openapi/pageFields/cooperation") || path.startsWith("/openapi/pageFields/stock");
+        }
+
         /** 同一订单 DTO 复用于采购、申购和生产，示例只填对应类型的业务字段。 */
         private Object inputExample(JsonNode type) {
+            if (documentFields() && path.endsWith("/values")) {
+                // 当前业务版本与页面发布版本独立校验，值以已发布并授权的字段键提交。
+                return Map.of("id", "10001", "version", 1, "revision", 5, "values", Map.of("ext_10003", List.of("样例")));
+            }
+            if ((cooperation != null || stock != null) && path.contains("/transitions/")) {
+                // 专用动作不接收其他单据内容。
+                return Map.of("id", "10001", "version", 1);
+            }
             if(path.endsWith("/webhook-events")) {
                 return Map.of("button","列表·独立发送","revision",5,"ids",List.of("10001","10002"));
             }
@@ -264,6 +311,44 @@ public class OpenSpecification {
 
         /** 整档导入复用行 DTO 时按入口选取实际列，避免携带其他单据的专用字段。 */
         private Map<String,String> importExample() {
+            if (stock != null) {
+                // Excel 纠错行与模板一样使用关联标签或唯一首段编码，不接收业务主键和盘点版本。
+                var row = new LinkedHashMap<String,String>();
+                row.put("groupKey", "A1");
+                for (String key : stock.required) {
+                    row.put(key, switch (key) {
+                        case "warehouseId" -> "DEMO-WH-01";
+                        case "targetWarehouseId" -> "DEMO-WH-02";
+                        case "lotId" -> "示例批次标签";
+                        case "customerId" -> "DEMO-CU-01";
+                        default -> documentValue(key);
+                    });
+                }
+                // 其他入库和安全库存按商品二选一，本例使用面料。
+                if (!stock.lot()) row.put("materialId", "DEMO-ML-01");
+                return row;
+            }
+            if (cooperation != null) {
+                // 同组单头重复填写，关联列填写选项标签。纠错请求中的业务值与 Excel 一致。
+                var row = new LinkedHashMap<String,String>();
+                row.put("groupKey", "A1");
+                // 按当前入口必填列准备最小可用行，混合加工的首行需要成品款号。
+                for (String key : cooperation.required) {
+                    row.put(key, switch (key) {
+                        case "sourceId" -> "DEMO-001";
+                        case "sourceLineId" -> "示例来源行标签";
+                        case "factoryId" -> "DEMO-PF-01";
+                        case "supplierId" -> "DEMO-SUP-01";
+                        case "styleId" -> "DEMO-KH-01";
+                        case "materialId" -> "accessory".equals(cooperation.materialType()) ? "DEMO-FL-01" : "DEMO-ML-01";
+                        case "stockId" -> "示例库存批次标签";
+                        case "warehouseId" -> "DEMO-WH-01";
+                        default -> documentValue(key);
+                    });
+                }
+                if (cooperation == CooperationKind.process) row.put("styleId", "DEMO-KH-01");
+                return row;
+            }
             if (path.startsWith("/openapi/order/")) {
                 var row = new LinkedHashMap<String,String>();
                 row.put("groupKey","A1");
@@ -307,12 +392,66 @@ public class OpenSpecification {
             }
             if (name.equals("section") && path.contains("/row-fields/")) {
                 example = path.contains("/production-order/") ? "poRows"
-                        : path.contains("/order/") ? "lines"
+                        : path.contains("/order/") || cooperation != null || stock != null ? "lines"
                         : path.contains("/product/item-route/") ? "routes"
                         : path.contains("/product/item/") ? "colors" : "specs";
             }
             if (pathValue && sampleKind!=null && name.equals("field")) {
                 example=sampleKind.headers.stream().filter(f->f.endsWith("Id")).findFirst().orElse("employeeId");
+            }
+            if (stock != null || report != null) {
+                // 批次与仓位只接受有权仓库。示例同时提供盘点选择所需的事件版本。
+                if (pathValue && name.equals("field") && stock != null) {
+                    // 限定到本单支持的上游选择器，仓库列表筛选与实际开单分别提供选项。
+                    var selectors = new ArrayList<>(List.of("warehouseFilter"));
+                    stock.headers.stream().filter(k -> k.endsWith("Id")).forEach(selectors::add);
+                    stock.columns.stream().filter(k -> k.endsWith("Id") || Set.of("color", "size").contains(k)).forEach(selectors::add);
+                    type = Json.mapper().valueToTree(Map.of("type", "string", "enum", selectors));
+                    example = stock.lot() ? "lotId" : "warehouseId";
+                }
+                if (name.equals("warehouseId") && path.contains("/options/") && stock != null && stock.lot()) {
+                    query.put(name, "10005");
+                    example = "10005";
+                }
+                if (name.equals("parent") && stock != StockKind.otherin) return;
+                if (name.equals("print")) {
+                    if (stock != StockKind.roll) return;
+                    example = false;
+                }
+                // 分页参数由基本类型绑定，缺省零值不可用。
+                if (name.equals("pageNum") || name.equals("pageSize")) required = true;
+                if (name.equals("dateStart")) example = "2026-12-01";
+                if (name.equals("dateEnd")) example = "2026-12-31";
+                if (path.endsWith("/events") && name.equals("lotId")) {
+                    example = "10007";
+                    required = true;
+                }
+                if (report != null && !path.endsWith("/events")) {
+                    // 只展示当前报表支持的筛选条件，避免将不可用的选项复制到请求。
+                    if (Set.of("dateStart", "dateEnd").contains(name) && report != StockReportKind.report) return;
+                    if (name.equals("warningStatus") && report != StockReportKind.warning) return;
+                    if (name.equals("groupKey") && report == StockReportKind.finished) return;
+                    if (report == StockReportKind.warning && Set.of("color", "size", "spec", "po", "hideZero").contains(name)) return;
+                    if (name.equals("warningStatus")) example = "低于下限";
+                    if (name.equals("category")) example = "成品";
+                    if (name.equals("groupKey")) example = "10006";
+                }
+            }
+            if (cooperation != null) {
+                // 主档选项不需要 parent 参数，适合作为可直接替换的调用示例。
+                if (pathValue && name.equals("field")) {
+                    example = cooperation.headers.stream().filter(f -> f.endsWith("Id")).findFirst().orElseThrow();
+                }
+                // 通用查询 DTO 中其余单据的筛选项不会通过本单字段复核。
+                if ((path.endsWith("/page") || path.endsWith("/exports")) && name.endsWith("Id")
+                        && !cooperation.headers.contains(name)) return;
+                // 仅库存批次、外协生产行选项有附加筛选参数。
+                if (path.contains("/options/")) {
+                    if (Set.of("warehouseId", "materialId").contains(name) && !cooperation.pick()) return;
+                    if (name.equals("processId") && cooperation != CooperationKind.process) return;
+                }
+                // Query 使用带下限约束的原生 int，不传时会绑定为零。
+                if (name.equals("pageNum") || name.equals("pageSize")) required = true;
             }
             if (pathValue && kind != null && name.equals("field")) {
                 example = kind.inputs.stream().filter(f -> f.endsWith("Id") || f.equals("demand")).findFirst().orElse("name");
@@ -344,8 +483,18 @@ public class OpenSpecification {
             return Map.of("type","object","properties",fields,"required",List.copyOf(fields.keySet()));
         }
 
-        /** 样衣写入按入口白名单展开，只有新增必须提供整套必填项。 */
-        private Object sampleContract() {
+        /**
+         * 执行流程：选择单据白名单 -> 区分新建、整单编辑与只读投影 -> 写入行和单头的独立字段定义。
+         * @param output 列表或详情返回模型，禁止将只读列复制到请求
+         * @return 入口专用单据契约
+         */
+        private Object documentContract(boolean output) {
+            // 同一处理类按入口裁剪，不合并不同模块的字段。
+            var headers = stock != null ? stock.headers : cooperation == null ? sampleKind.headers : cooperation.headers;
+            // 子行列独立于单头，避免混入上游专属字段。
+            var columns = stock != null ? stock.columns : cooperation == null ? sampleKind.columns : cooperation.columns;
+            // 单据枚举登记的创建必填列，编辑仅强制 ID 与并发版本。
+            var mandatory = stock != null ? stock.required : cooperation == null ? sampleKind.required : cooperation.required;
             var props=new LinkedHashMap<String,Object>();
             var line=new LinkedHashMap<String,Object>();
             var str=Map.of("type","string");
@@ -356,19 +505,255 @@ public class OpenSpecification {
                 line.put("id",str);
             }
             var extra=Map.of("type","object","additionalProperties",Map.of("type","array","items",str));
-            sampleKind.headers.forEach(k->props.put(k,str));
-            sampleKind.columns.forEach(k->line.put(k,str));
+            // 关联键和精确数值使用字符串，状态及只读计算列只出现在响应。
+            headers.forEach(k->props.put(k,sampleKind != null ? str : documentProperty(k)));
+            columns.forEach(k->line.put(k,sampleKind != null ? str : documentProperty(k)));
+            if (!output && stock == StockKind.count) {
+                // 只有盘点接受事件版本作为并发条件，绝不提供账面数或盘盈亏写入口。
+                line.put("eventMark", Map.of("type","string","pattern","^[0-9]{1,19}$",
+                        "description","新行或换批次时原样传入对应 lotId 候选项的 eventMark"));
+            }
+            if (output) {
+                if (stock != null) {
+                    // 实时库存仅属于候选项，单据只展示保存的商品维度和计算结果。
+                    stock.derived.stream().filter(k -> !Set.of("balance", "available").contains(k))
+                            .forEach(k -> line.put(k, documentProperty(k)));
+                }
+                // 返回时标签需要关联数据可见，不能将标签设为必填字段。
+                headers.stream().filter(k -> k.endsWith("Id")).forEach(k -> props.put(k.substring(0, k.length()-2) + "Name", str));
+                line.keySet().stream().filter(k -> k.endsWith("Id")).toList()
+                        .forEach(k -> line.put(k.substring(0, k.length()-2) + "Name", str));
+                // 计算和审计信息依查看权返回。
+                List.of("number", "status", "totalQuantity", "createByName", "updateByName",
+                        "createTime", "updateTime").forEach(k -> props.put(k, documentProperty(k)));
+                if (stock == null || line.containsKey("amount")) {
+                    props.put("totalAmount", documentProperty("totalAmount"));
+                    line.put("amount", documentProperty("amount"));
+                }
+            }
             line.put("rowExtensions",extra);
             props.put("extensions",extra);
             var required=new ArrayList<String>();
             if(add) {
-                sampleKind.headers.stream().filter(sampleKind.required::contains).forEach(required::add);
+                headers.stream().filter(mandatory::contains).forEach(required::add);
                 required.add("lines");
             } else required.addAll(List.of("id","version"));
             Map<String,Object> item=new LinkedHashMap<>(Map.of("type","object","properties",line));
-            if(add)item.put("required",sampleKind.columns.stream().filter(sampleKind.required::contains).toList());
-            props.put("lines",Map.of("type","array","items",item,"description","编辑时省略保留，提交时须带齐保留行的 id，新增行省略 id。"));
+            if (add) {
+                // 盘点的事件标识不是业务字段，独立登记为请求条件。
+                var lineRequired = new ArrayList<>(columns.stream().filter(mandatory::contains).toList());
+                if (stock == StockKind.count) lineRequired.add("eventMark");
+                item.put("required", lineRequired);
+                if (stock != null && !stock.lot()) {
+                    // 有且只有一类商品主键，不能将两个来源合并为同一商品。
+                    item.put("oneOf", List.of(Map.of("required", List.of("materialId")), Map.of("required", List.of("styleId"))));
+                }
+            }
+            if (!output || !path.endsWith("/page")) {
+                // 列表不包含详情明细。编辑提交时按稳定行键合并。
+                var lines = new LinkedHashMap<String,Object>();
+                lines.put("type","array");
+                lines.put("items",item);
+                lines.put("description",output ? "可见的单据明细" : "编辑时省略保留，提交时须带齐保留行的 id，新增行省略 id。");
+                if (stock != null && !output) {
+                    lines.put("minItems",1);
+                    lines.put("maxItems",500);
+                }
+                props.put("lines",lines);
+            }
             return Map.of("type","object","properties",props,"required",required);
+        }
+
+        /**
+         * 执行流程：读取单据中文列名 -> 按实际接口协议解释关联主键 -> 为枚举和日期声明允许值或格式。
+         * @param key 属于当前单据的字段键
+         * @return 字符串业务列的 OpenAPI 描述
+         */
+        private Map<String,Object> documentProperty(String key) {
+            // Excel 以文字识别来源，业务接口接收主键。两类协议共享列名，输入形态单独标明。
+            String label = stock == null ? CooperationExcelVO.TITLES.getOrDefault(key, key) : StockExcelVO.title(stock, key);
+            if (key.endsWith("Id")) label += "（传关联主键字符串）";
+            return switch (key) {
+                case "date", "dueDate" -> Map.of("type", "string", "description", label, "format", "date");
+                case "lineType" -> Map.of("type", "string", "description", label,
+                        "enum", cooperation.bom() ? List.of("OUTPUT", "BOM") : List.of("OUTPUT"));
+                case "status" -> Map.of("type", "string", "description", label,
+                        "enum", (stock == null ? cooperation.posting : stock.posting)
+                                ? List.of("DRAFT", "APPROVED", "POSTED", "VOID") : List.of("DRAFT", "APPROVED", "VOID"));
+                default -> Map.of("type", "string", "description", label);
+            };
+        }
+
+        /**
+         * 执行流程：判断调用场景 -> 列出对应的来源、状态或参数限制 -> 补充加工单的条件授权。
+         * @return 接入方可直接查阅的约束说明
+         */
+        private String cooperationNotes() {
+            if (path.contains("/transitions/")) {
+                // 每次独立操作重新读取版本，不沿用审核前的旧版本。
+                return "仅传 id 和最新 version，需有状态查看权。"
+                        + (cooperation == CooperationKind.settle && Set.of("approve", "post", "reverse").contains(path.substring(path.lastIndexOf('/') + 1))
+                        ? "另需总金额及其计算依据的查看权。" : "") + switch (path.substring(path.lastIndexOf('/') + 1)) {
+                    case "approve" -> "仅审核草稿。";
+                    case "unapprove" -> "已审单无有效下游方可退回草稿，已过账请先冲销。";
+                    case "post" -> cooperation == CooperationKind.settle ? "仅对已审单登记内部结算台账，不实际付款。" : "仅已审单可过账，复核仓库权限和可用数量。";
+                    case "reverse" -> "仅已过账且无有效下游的单据可冲销，不得产生负库存。";
+                    case "delete" -> "只可删除草稿或已作废单据。";
+                    default -> "仅草稿或已审单可作废，不允许有有效下游。";
+                };
+            }
+            if (path.contains("/options/")) {
+                // 候选字段来自入口白名单，关联项还要检查可见范围。
+                return "field 取本单可选关联字段。"
+                        + (cooperation.posting ? "查询来源需转单权，sourceLineId 的 parent 为来源单 ID。" : "")
+                        + (cooperation == CooperationKind.process ? "查询生产来源需转单权，productionLineId 的 parent 为生产单 ID，可用 processId 筛选工序。" : "")
+                        + (cooperation.columns.contains("styleId") ? "color、size 的 parent 为款号 ID。" : "")
+                        + (cooperation.pick() ? "stockId 同传 warehouseId 与 materialId。" : "");
+            }
+            if (path.endsWith("/page") || path.endsWith("/exports")) {
+                // 导出和列表共享筛选权限。
+                return "开单日期按 yyyy-MM-dd 传入，动态条件 extensionFilter 仅可使用已发布并有权筛选的字段。";
+            }
+            if (path.endsWith("/{id}")) return "按权限返回单头、明细和扩展值。修改或流转时带上当前 version。";
+            if (path.endsWith("/history")) return "查看最近 100 条操作摘要，须有本单查看范围和状态查看权。";
+            if (path.endsWith("/import-columns")) return "按当前执行人列出可用模板列。纠错时仅提交本单有权填写的键。";
+            // 来源行与 BOM 分别受上游资格及输出物类型限制。
+            String notes = cooperation.posting
+                    ? "来源为" + CooperationKind.valueOf(cooperation.source).title + "。传 sourceId 和每行 sourceLineId，草稿占用可转数量。"
+                    : "开单日期与交期按 yyyy-MM-dd 传入。";
+            if (cooperation.bom()) {
+                notes += "至少一条 OUTPUT 成品行，可附 BOM 用料行。";
+            }
+            if (cooperation == CooperationKind.process) {
+                notes += "成品行填 styleId，用料行填 materialId。引用生产单时另需 cooperation:process:transfer，成品行须带 productionLineId。";
+            }
+            if (cooperation.pick()) notes += "领料行还需提供对应仓库与物料的库存批次 stockId。";
+            if (path.contains("/import")) return notes + "按模板填写可见的关联选项标签，同一 groupKey 重复填写一致的单头。";
+            return notes + "主键、数量和金额用字符串。单头 extensions 与明细 rowExtensions 使用已授权字段键和字符串数组。";
+        }
+
+        /**
+         * 执行流程：识别报表与单据场景 -> 解释批次来源和库存数量含义 -> 补充操作条件。
+         * @return 当前库存入口的调用说明
+         */
+        private String stockNotes() {
+            // 报表使用汇总行定位下钻范围，流水只接受真实批次主键。
+            if (report != null) {
+                if (path.endsWith("/events")) return "lotId 取批次行 id，不能用汇总行 id。按过账日筛选，delta 有符号，runningBalance 为变动后实存。";
+                if (path.endsWith("/options/warehouseId")) return "仅返回授权范围内可查看的仓库，value 用于 warehouseId。";
+                String drill = "传汇总行 id 作为 groupKey 并保留原筛选条件，可查该组批次。";
+                return switch (report) {
+                    case finished -> "按成品批次查看实存、占用、可用与库龄，批次 id 可用于查流水。";
+                    case summary -> "按仓库、商品、单位及 PO、颜色、尺码、规格汇总。可用等于实存减占用。" + drill;
+                    case report -> "dateStart 和 dateEnd 为过账日期，含首尾。期末等于期初加入库减出库。" + drill;
+                    case warning -> "按仓库、商品对比可用量与已生效上下限。有预警状态查看权时默认仅看异常，warningStatus 传全部可含正常项。" + drill;
+                };
+            }
+            // 区分库存状态与账务状态，安全线没有过账动作。
+            if (path.contains("/transitions/")) {
+                return "请先读取单据最新 id 和 version。" + switch (path.substring(path.lastIndexOf('/') + 1)) {
+                    case "approve" -> stock.posting ? "草稿审核不记流水，过账后才改变实存。" : "审核后生效，同仓商品不能重复生效。";
+                    case "unapprove" -> "已审核单据退回草稿。";
+                    case "post" -> "已审核单过账，复核仓库操作范围、批次及可用量，禁止负库存。";
+                    case "reverse" -> "冲销已过账单，保留原流水并反向记账。下游占用不允许超量冲销。";
+                    case "void" -> "草稿或已审单作废，释放对应占用。";
+                    default -> "仅草稿或已作废单可删除。";
+                };
+            }
+            if (path.contains("/options/")) {
+                return "field 取本单支持的关联字段键，保存时传 value。warehouseFilter 查询筛选仓（含停用），warehouseId 查询开单仓。"
+                        + (stock.lot() ? "lotId 需同传 warehouseId，按仓库和来源权限筛选。" : "")
+                        + (stock == StockKind.count ? "盘点新行或换批次时带回 eventMark，即该批次的非零流水条数字符串快照。" : "")
+                        + (stock == StockKind.transfer ? "targetBinId 的 warehouseId 取目标仓库。" : "")
+                        + (stock == StockKind.otherin ? "binId 需同传 warehouseId，color、size 的 parent 为款号主键。" : "");
+            }
+            if (path.contains("/import")) return "同一 groupKey 的单头须一致，关联列传可见的完整标签或唯一首段编码。"
+                    + (stock == StockKind.count ? "盘点版本按导入时匹配的批次取得。" : "");
+            if (path.endsWith("/exports")) return "按当前筛选及仓库范围导出有权查询的单据和明细。无可导出数据时返回 JSON 提示。";
+            if (path.endsWith("/history")) return "要求单据和状态可见。返回操作名称和时间，不返回人员主键。";
+            if (path.endsWith("/page")) return "按单据范围与仓库权限查询，调拨另校验目标仓库。明细使用详情接口读取。";
+            if (path.endsWith("/{id}")) return "按字段及来源权限返回单头和明细。"
+                    + (stock == StockKind.roll ? "传 print=true 仅用于已过账卷匹登记单的卷标数据。" : "");
+            // 保存时明细按业务类型分别解释 quantity，避免混用盘点数和差异数。
+            return "仅草稿可编辑。仓库另验操作范围，主键和精确数量用字符串。单头 extensions、明细 rowExtensions 按应用及字段授权。" + switch (stock) {
+                case transfer -> "目标仓须与来源仓不同，lotId 取来源批次，targetBinId 取目标库位。";
+                case count -> "quantity 是实盘数，可为零。新增行或换批次须原样回传对应 lotId 的 eventMark，期间有变动需重新盘点。";
+                case adjust -> "填写调整原因，quantity 为有符号的非零差额。";
+                case otherin -> "每行 materialId、styleId 二选一，分别表示面辅料和成品。";
+                case otherout -> "按批次出库，草稿预占可用量。";
+                case sale -> "选择客户和成品批次，草稿预占库存，不产生收款。";
+                case roll -> "按面料批次逐卷登记，一行一卷，barcode 不得重复。";
+                case safety -> "每行 materialId、styleId 二选一。quantity 为下限，可为零，upperQuantity 为可选上限。";
+            };
+        }
+
+        /**
+         * 执行流程：日期与行类型按专用格式取值 -> 数量、标识和文本使用合成值，不查询真实档案。
+         * @param key 当前单据枚举声明的业务键
+         * @return 可展示的示例值
+         */
+        private String documentValue(String key) {
+            return switch (key) {
+                case "date" -> "2026-12-25";
+                case "dueDate" -> "2027-01-15";
+                case "lineType" -> "OUTPUT";
+                case "quantity" -> stock == StockKind.adjust ? "-2" : "10";
+                case "reason" -> "盘后复核调整";
+                case "barcode" -> "DEMO-ROLL-001";
+                case "price" -> "15.5";
+                case "sourceLineId" -> "10004";
+                case "warehouseId" -> "10005";
+                case "materialId", "styleId" -> "10006";
+                case "stockId", "lotId" -> "10007";
+                default -> key.endsWith("Id") ? "10003" : text(key);
+            };
+        }
+
+        /**
+         * 执行流程：确定是否包含已保存主键 -> 填充当前单据必填字段和成品行 -> 列表省略明细。
+         * @param output 返回示例含状态、单号和计算列，写入示例排除只读字段
+         * @return 对应外协或库存入口的单头与行示例
+         */
+        private Map<String,Object> businessDocument(boolean output) {
+            // 示例只展示当前单据拥有的键。
+            var head = new LinkedHashMap<String,Object>();
+            // 主键与来源行主键互不混用。
+            var line = new LinkedHashMap<String,Object>();
+            if (output || verb.equals("PUT")) {
+                // 修改时带回原行 ID，新增时由服务端生成。
+                head.put("id", "10001");
+                head.put("version", 1);
+                line.put("id", "10002");
+            }
+            if (output) {
+                // 不发真实单号，不占用业务额度。
+                head.put("number", "DEMO-001");
+                head.put("status", "DRAFT");
+                head.put("totalQuantity", documentValue("quantity"));
+                // 与动态字段定义、工作簿预览及修改示例使用同一套虚构字段。
+                head.put("extensions", Map.of("ext_10003", List.of("样例")));
+                line.put("rowExtensions", Map.of("ext_10004", List.of("一组")));
+                if (cooperation == CooperationKind.settle) {
+                    // 结算示例按十件、每件 15.5 元展示全量可见金额。
+                    head.put("totalAmount", "155");
+                    line.put("amount", "155");
+                }
+            }
+            // 当前入口的创建必填字段按所属层级放置，BOM 混合单首行演示成品。
+            for (String key : stock == null ? cooperation.required : stock.required) {
+                ((stock == null ? cooperation.headers : stock.headers).contains(key) ? head : line).put(key, documentValue(key));
+            }
+            if (cooperation == CooperationKind.process) line.put("styleId", documentValue("styleId"));
+            if (stock != null && !stock.lot()) line.put("materialId", documentValue("materialId"));
+            if (stock == StockKind.count) {
+                // 新行提交事件标识，原行修改不切换批次时沿用原标识。
+                if (output) {
+                    line.put("bookQuantity", "12");
+                    line.put("difference", "-2");
+                } else if (verb.equals("POST")) line.put("eventMark", "3");
+            }
+            if (!output || !path.endsWith("/page")) head.put("lines", List.of(line));
+            return head;
         }
 
         private Object sampleDocument(boolean result) {
@@ -424,6 +809,41 @@ public class OpenSpecification {
             } else {
                 JsonNode type = schema(result);
                 Object data = sample(deref(type).path("properties").path("data"),"data",0,true);
+                if (cooperation != null || stock != null) {
+                    if (path.endsWith("/page") || path.endsWith("/{id}")) {
+                        // @JsonValue 的扁平业务模型不能从 Map 推断字段，用当前入口的授权目录补充返回结构。
+                        var properties = (ObjectNode) deref(type).path("properties");
+                        if (path.endsWith("/page")) {
+                            // 保留分页总数与统计项的原始契约，仅展开单据列表项。
+                            var list = (ObjectNode) deref(properties.path("data")).path("properties").path("list");
+                            list.set("items", Json.mapper().valueToTree(documentContract(true)));
+                            data = Map.of("total", 1, "list", List.of(businessDocument(true)));
+                        } else {
+                            // 详情只展示本单的明细列。
+                            properties.set("data", Json.mapper().valueToTree(documentContract(true)));
+                            data = businessDocument(true);
+                        }
+                    } else if (path.contains("/options/")) {
+                        if (stock != null && stock.lot()) {
+                            // 候选项的技术条件与盘点创建示例一致。
+                            var option = new LinkedHashMap<String,Object>();
+                            option.put("value", "10007");
+                            option.put("label", "示例批次标签");
+                            option.put("balance", "12");
+                            option.put("available", "10");
+                            if (stock == StockKind.count) option.put("eventMark", "3");
+                            data = List.of(option);
+                        } else data = List.of(Map.of("value", "10003", "label", "示例档案"));
+                    } else if (path.endsWith("/history")) {
+                        data = List.of(Map.of("occurTime", "2026-12-25 10:00:00", "operation", "新建"));
+                    } else if (path.endsWith("/import-columns")) {
+                        data = List.of(Map.of("field", "groupKey", "title", "分组号"), Map.of("field", "date", "title", "开单日期"));
+                    } else {
+                        // 写入和状态动作返回单据主键，Excel 导入由下方统一覆盖为校验结果。
+                        data = "10001";
+                    }
+                }
+                if (report != null) data = reportExample(type);
                 if(sampleKind!=null) {
                     if(path.endsWith("/page"))data=Map.of("list",List.of(sampleDocument(true)),"total",1);
                     else if(path.endsWith("/{id}"))data=sampleDocument(true);
@@ -432,7 +852,20 @@ public class OpenSpecification {
                 }
                 if(path.endsWith("/webhook-events"))data="ff3ab671-41af-4833-81c0-5a801c9c3332";
                 if (path.endsWith("/row-fields/import")) {
-                    data = Map.of("10002", Map.of("ext_10003", List.of("A01")));
+                    data = Map.of("10002", Map.of(cooperation == null && stock == null ? "ext_10003" : "ext_10004", List.of("A01")));
+                }
+                if (documentFields() && path.endsWith("/extensions")) {
+                    // 避免通用递归示例在深度限制下丢失 field，导致调用方无法区分单头和明细键。
+                    data = Map.of("revision", 5, "buttons", List.of("列表·独立发送"), "fields", List.of(
+                            Map.of("create", true, "edit", true, "field", Map.of("code", "ext_10003", "name", "客户标记",
+                                    "kind", "TEXT", "anchor", "record", "searchable", true, "active", true)),
+                            Map.of("create", true, "edit", true, "field", Map.of("code", "ext_10004", "name", "车间标记",
+                                    "kind", "TEXT", "anchor", "rows.lines", "searchable", true, "active", true))));
+                }
+                if (documentFields() && path.endsWith("/page")) {
+                    // 预览界面的版本可以直接作为后续修改示例的并发控制值。
+                    data = Map.of("total", 1, "rows", List.of(Map.of("id", "10001", "version", 1, "editable", true,
+                            "code", "DEMO-001", "extensions", Map.of("ext_10003", List.of("样例")))));
                 }
                 boolean importing = result.getTypeName().contains("ExcelImportResultVO");
                 if (importing) {
@@ -461,6 +894,44 @@ public class OpenSpecification {
                     responses.put(status,Map.of("description",msg,"content",Map.of("application/json",
                             Map.of("example",Map.of("ok",false,"code",Integer.parseInt(status),"msg",msg))))));
             op.put("responses",responses);
+        }
+
+        /**
+         * 执行流程：按报表限定字段 -> 为实际字符串序列化的数量声明类型 -> 生成可核算的分页示例。
+         * @param type 接口响应结构，模型限当前文档使用
+         * @return 仓库选项、报表或流水
+         */
+        private Object reportExample(JsonNode type) {
+            if (path.endsWith("/options/warehouseId")) return List.of(Map.of("value", "10005", "label", "DEMO-WH-01 · 示例仓"));
+            // 多种报表共用 VO，按当前报表字段白名单覆盖该文档内的列表项。
+            boolean events = path.endsWith("/events");
+            var fields = new LinkedHashMap<String,Object>();
+            fields.put("id", Map.of("type", "string", "description", events ? "流水主键" : "批次主键或汇总行键"));
+            for (String name : events ? report.eventFields : report.columns) fields.put(name, Map.of("type", "string"));
+            var data = deref(deref(type).path("properties").path("data"));
+            var list = (ObjectNode) data.path("properties").path("list");
+            var item = (ObjectNode) deref(list.path("items"));
+            item.set("properties", Json.mapper().valueToTree(fields));
+            if (events) {
+                return Map.of("total", 1, "list", List.of(Map.of("id", "10008", "eventTime", "2026-12-25 10:00:00",
+                        "actionName", "库存出库", "delta", "-2", "runningBalance", "12")));
+            }
+            // 汇总与批次 id 刻意使用不同示例，避免把分组标识直接拿去请求流水。
+            var row = new LinkedHashMap<String,Object>();
+            row.put("id", report == StockReportKind.finished ? "10007" : "10006");
+            row.put("warehouseName", "示例仓");
+            row.put("category", "成品");
+            row.put("itemCode", "DEMO-KH-01");
+            row.put("itemName", "示例款");
+            row.put("unit", "件");
+            if (report == StockReportKind.report) {
+                row.putAll(Map.of("opening", "4", "inbound", "10", "outbound", "2", "closing", "12"));
+            } else {
+                row.putAll(Map.of("balance", "12", "reserved", "2", "available", "10"));
+                if (report == StockReportKind.finished) row.putAll(Map.of("batch", "LOT-01", "ageDays", "3"));
+                if (report == StockReportKind.warning) row.putAll(Map.of("lowerQuantity", "15", "upperQuantity", "60", "warningStatus", "低于下限"));
+            }
+            return Map.of("total", 1, "list", List.of(row));
         }
 
         private Object supplyRow() {

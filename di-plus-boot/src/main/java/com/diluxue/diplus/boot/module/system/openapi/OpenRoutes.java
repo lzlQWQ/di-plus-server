@@ -1,8 +1,18 @@
 package com.diluxue.diplus.boot.module.system.openapi;
 
+import com.diluxue.diplus.boot.module.business.cooperation.controller.admin.CooperationController;
+import com.diluxue.diplus.boot.module.business.cooperation.controller.admin.CooperationExcelController;
+import com.diluxue.diplus.boot.module.business.cooperation.controller.admin.CooperationRowController;
+import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKind;
 import com.diluxue.diplus.boot.module.business.design.controller.admin.PageRecordController;
 import com.diluxue.diplus.boot.module.business.sample.controller.admin.SampleController;
 import com.diluxue.diplus.boot.module.business.sample.service.SampleKind;
+import com.diluxue.diplus.boot.module.business.stock.controller.admin.StockController;
+import com.diluxue.diplus.boot.module.business.stock.controller.admin.StockExcelController;
+import com.diluxue.diplus.boot.module.business.stock.controller.admin.StockReportController;
+import com.diluxue.diplus.boot.module.business.stock.controller.admin.StockRowController;
+import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
+import com.diluxue.diplus.boot.module.business.stock.service.StockReportKind;
 import com.diluxue.diplus.boot.module.system.design.PageModule;
 import org.springframework.beans.factory.SmartInitializingSingleton;
 import com.diluxue.diplus.base.common.exception.BusinessException;
@@ -58,6 +68,30 @@ public class OpenRoutes implements SmartInitializingSingleton {
                         for (var module : PageModule.values()) {
                             Route r=describe(method,verb.name(),path,module.name(),"");
                             if (r!=null) all.put(r.key(),new Binding(r,method));
+                        }
+                    } else if (cooperationController(method.getBeanType())) {
+                        // 同一个 MVC 入口按单据与合法动作展开，根单不会注册过账或冲销。
+                        for (var document : CooperationKind.values()) {
+                            // 普通接口没有状态变量，只需登记一次。
+                            for (String action : path.contains("{transition}") ? document.transitions() : List.of("")) {
+                                // 登记实际处理器，运行时按同样的单据和动作重新识别。
+                                Route route = describe(method, verb.name(), path, document.name(), action);
+                                if (route != null) all.put(route.key(), new Binding(route, method));
+                            }
+                        }
+                    } else if (stockController(method.getBeanType())) {
+                        // 原始映射保留正则，应用授权按实际单据和动作分别登记。
+                        for (var document : StockKind.values()) {
+                            for (String action : path.contains("{transition}") ? document.transitions() : List.of("")) {
+                                var route = describe(method, verb.name(), path, document.name(), action);
+                                if (route != null) all.put(route.key(), new Binding(route, method));
+                            }
+                        }
+                    } else if (method.getBeanType() == StockReportController.class) {
+                        // 仓库报表只有读取路径，不能复用单据动作。
+                        for (var report : StockReportKind.values()) {
+                            var route = describe(method, verb.name(), path, report.name(), "");
+                            if (route != null) all.put(route.key(), new Binding(route, method));
                         }
                     } else if (method.getBeanType() == SampleController.class) {
                         for (var sample : SampleKind.values()) {
@@ -118,17 +152,22 @@ public class OpenRoutes implements SmartInitializingSingleton {
             var m=Stream.of(PageModule.values()).filter(v -> v.name().equals(kind)).findFirst().orElse(null);
             if (m==null || m.projection() && !"GET".equals(verb)) return null;
             if (path.endsWith("/webhook-rows") || path.endsWith("/webhook-sections")) return null;
-            if (path.endsWith("/webhook-events")) {
-                if (m.original() || m.projection()) return null;
-                return new Route(key.replace("{kind}",kind),m.group(),m.title+"按钮通知",
-                        List.of(m.queryPermission(),m.webhookPermission(),"system:webhook:send"),false);
-            }
+            // 库存页面字段、工作簿与按钮通知均要求来源仓库可查。
             var permissions=new ArrayList<String>();
             permissions.add(m.queryPermission());
+            if (m.stock() != null) permissions.add("basic:warehouse:query");
+            if (path.endsWith("/webhook-events")) {
+                if (m.original() || m.projection()) return null;
+                permissions.add(m.webhookPermission());
+                permissions.add("system:webhook:send");
+                return new Route(key.replace("{kind}",kind),m.group(),m.title+"按钮通知",List.copyOf(permissions),false);
+            }
             if (m.projection()) permissions.add(PageModule.valueOf(m.source).queryPermission());
             if (!"GET".equals(verb)) {
                 permissions.add(m.updatePermission());
                 if (m.supply()!=null && m.supply().requiresTransfer()) permissions.add(m.prefix+"transfer");
+                // 外协子单修改动态字段也要求转单。加工单是否关联生产订单由业务层逐条核验。
+                if (m.cooperation() != null && m.cooperation().posting) permissions.add(m.prefix + "transfer");
             }
             if (path.endsWith("/export")) {
                 permissions.add(m.prefix+"export");
@@ -137,6 +176,19 @@ public class OpenRoutes implements SmartInitializingSingleton {
             if (path.endsWith("/import")) permissions.add(m.prefix+"import");
             return new Route(key.replace("{kind}",kind),m.group(),method.getMethodAnnotation(Operation.class).summary(),
                     List.copyOf(permissions),false);
+        }
+        if (cooperationController(type)) {
+            // 只接受枚举中的真实单据，不接收调用方自由拼接的权限前缀。
+            var document = Stream.of(CooperationKind.values()).filter(k -> k.name().equals(kind)).findFirst().orElse(null);
+            return document == null ? null : documentRoute(key, action, document, null);
+        }
+        if (stockController(type) || type == StockReportController.class) {
+            // MVC 匹配结果包含类型正则。只在识别已登记的库存控制器后才归一化该段。
+            String template = key.replaceFirst("/openapi/stock/\\{kind:[^}]+}", "/openapi/stock/{kind}");
+            if (type == StockReportController.class) return reportRoute(template, kind);
+            // 业务单据和只读报表分别校验类型，避免相同后缀串权。
+            var document = Stream.of(StockKind.values()).filter(k -> k.name().equals(kind)).findFirst().orElse(null);
+            return document == null ? null : documentRoute(template, action, null, document);
         }
         if (type == SampleController.class) {
             var sample=Stream.of(SampleKind.values()).filter(k->k.name().equals(kind)).findFirst().orElse(null);
@@ -218,6 +270,121 @@ public class OpenRoutes implements SmartInitializingSingleton {
                 List.of(grant.value()),grant.mode() == SaMode.OR);
     }
 
+    /**
+     * 执行流程：比对单据、整单 Excel 和动态列控制器 -> 仅已登记类型使用外协授权目录。
+     * @param type MVC 处理类型
+     * @return 是否需要按外协单据展开授权
+     */
+    private boolean cooperationController(Class<?> type) {
+        return type == CooperationController.class || type == CooperationExcelController.class || type == CooperationRowController.class;
+    }
+
+    /**
+     * 执行流程：匹配库存单据、整单工作簿和明细工作簿处理器 -> 排除报表和其他入口。
+     * @param type MVC 处理类型
+     * @return 是否按库存单据展开
+     */
+    private boolean stockController(Class<?> type) {
+        return type == StockController.class || type == StockExcelController.class || type == StockRowController.class;
+    }
+
+    /**
+     * 执行流程：核实报表类型与完整只读路径 -> 组合仓库、查询和导出权限。
+     * @param key 归一化的请求键
+     * @param kind 报表类型
+     * @return 独立报表授权，未登记返回空
+     */
+    private Route reportRoute(String key, String kind) {
+        // 仅登记四个明确允许的查询入口。
+        var report = Stream.of(StockReportKind.values()).filter(k -> k.name().equals(kind)).findFirst().orElse(null);
+        if (report == null) return null;
+        String title = switch (key) {
+            case "GET /openapi/stock/{kind}/page" -> "查询列表";
+            case "GET /openapi/stock/{kind}/events" -> "查询批次流水";
+            case "GET /openapi/stock/{kind}/options/warehouseId" -> "查询仓库选项";
+            case "GET /openapi/stock/{kind}/exports" -> "导出报表";
+            default -> null;
+        };
+        if (title == null) return null;
+        // 导出和查询各自独立授权，并由库存服务逐仓复核范围。
+        var permissions = new ArrayList<>(List.of(report.permission + "query", "basic:warehouse:query"));
+        if (report == StockReportKind.warning) permissions.add(StockKind.safety.permission + "query");
+        if (key.endsWith("/exports")) permissions.add(report.permission + "export");
+        return new Route(key.replace("{kind}", kind), report.title, title, List.copyOf(permissions), false);
+    }
+
+    /**
+     * 按外协与库存业务入口细分可单独授权的路径。
+     * 执行流程：校验状态动作 -> 将请求方法与相对路径映射到唯一操作 -> 补齐查询、导入和转单条件。
+     * 不支持的动作或未登记的新路径均返回空，阻止自动开放。
+     *
+     * @param key 包含 HTTP 方法的原始开放路径
+     * @param action 流转动作，普通路径为空
+     * @param cooperation 外协类型，与库存类型二选一
+     * @param stock 库存类型，与外协类型二选一
+     * @return 已登记的独立接口，未知组合返回空
+     */
+    private Route documentRoute(String key, String action, CooperationKind cooperation, StockKind stock) {
+        // 仅在当前单据命名空间内使用完整方法和相对路径白名单。
+        String area = stock == null ? "/openapi/cooperation/" : "/openapi/stock/";
+        String prefix = stock == null ? cooperation.permission : stock.permission;
+        var transitions = stock == null ? cooperation.transitions() : stock.transitions();
+        String operation = switch (key.replace(" " + area, " /")) {
+            case "GET /{kind}/page", "GET /{kind}/{id}", "GET /{kind}/{id}/history", "GET /{kind}/options/{field}" -> "query";
+            case "POST /{kind}" -> "add";
+            case "PUT /{kind}" -> "update";
+            case "GET /{kind}/exports" -> "export";
+            case "GET /{kind}/{id}/row-fields/export" -> "rowExport";
+            case "POST /{kind}/{id}/row-fields/import" -> "rowImport";
+            case "GET /{kind}/import-columns", "GET /{kind}/import-template",
+                    "POST /{kind}/imports/excel", "POST /{kind}/imports" -> "import";
+            case "POST /{kind}/transitions/{transition}" -> transitions.contains(action) ? action : "";
+            default -> "";
+        };
+        // 一个权限点可能对应多个实际接口，目录展示具体用途。
+        String title = switch (operation) {
+            case "query" -> key.endsWith("/page") ? "查询列表" : key.endsWith("/{id}") ? "查询详情"
+                    : key.endsWith("/history") ? "查询变更记录" : "查询关联选项";
+            case "add" -> "新建草稿";
+            case "update" -> "修改草稿";
+            case "approve" -> "审核";
+            case "unapprove" -> "反审核";
+            case "void" -> "作废";
+            case "delete" -> "删除";
+            case "post" -> "过账";
+            case "reverse" -> "冲销";
+            case "export" -> "导出单据";
+            case "rowExport" -> "导出明细动态列";
+            case "rowImport" -> "预览明细动态列导入";
+            case "import" -> key.endsWith("/import-columns") ? "查询可导入列" : key.endsWith("/import-template") ? "下载导入模板"
+                    : key.endsWith("/excel") ? "上传导入文件" : "提交纠错行";
+            default -> null;
+        };
+        if (title == null) return null;
+        // 全部操作均要求本模块查询权，批量创建另要求新增权。
+        var permissions = new ArrayList<String>();
+        permissions.add(prefix + "query");
+        if (stock != null) permissions.add("basic:warehouse:query");
+        // 明细预览属于修改已有单据，不沿用整单导入的新增权限。
+        if (operation.equals("rowImport")) {
+            permissions.add(prefix + "import");
+            permissions.add(prefix + "update");
+        } else if (operation.equals("rowExport")) {
+            permissions.add(prefix + "export");
+        } else if (!operation.equals("query")) {
+            permissions.add(prefix + operation);
+        }
+        if (operation.equals("import")) permissions.add(prefix + "add");
+        // 产生或修改子单草稿要同时具备转单权，独立加工单是否需要转单权取决于实际生产来源。
+        if (cooperation != null && cooperation.posting && Set.of("add", "update", "import", "rowImport").contains(operation)) {
+            permissions.add(prefix + "transfer");
+        }
+        // 将路径变量固化为应用授权键，只保留业务记录 ID 或选项字段变量。
+        String kind = stock == null ? cooperation.name() : stock.name();
+        return new Route(key.replace("{kind}", kind).replace("{transition}", action),
+                stock == null ? cooperation.title : stock.title, title, List.copyOf(permissions), false);
+    }
+
     /** 分类统计与模块列表共用同一筛选条件，统计不包含接口正文。 */
     public record Group(String name, String category, long count) {}
 
@@ -230,6 +397,8 @@ public class OpenRoutes implements SmartInitializingSingleton {
                 yield category("GET /openapi/"+area+"/"+module.kind);
             }
             case "sample" -> path[3].equals("wage") ? "财务结算" : "报价与样衣";
+            case "cooperation" -> "外协管理";
+            case "stock" -> "仓储与库存";
             case "basic" -> "基础档案";
             case "product" -> "款号管理";
             case "material" -> "物料管理";
