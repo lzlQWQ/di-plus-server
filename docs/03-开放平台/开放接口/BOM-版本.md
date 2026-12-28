@@ -168,7 +168,9 @@
   "code": 0,
   "data": [
     {
+      "batch": "LOT-01",
       "label": "示例",
+      "remaining": "示例",
       "value": "示例"
     }
   ],
@@ -260,7 +262,9 @@
   "code": 0,
   "data": [
     {
+      "batch": "LOT-01",
       "label": "示例",
+      "remaining": "示例",
       "value": "示例"
     }
   ],
