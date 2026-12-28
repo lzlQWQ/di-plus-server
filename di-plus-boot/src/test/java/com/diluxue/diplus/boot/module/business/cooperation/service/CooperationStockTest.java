@@ -8,6 +8,7 @@ import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationDocument;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationLine;
 import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
+import com.diluxue.diplus.boot.module.business.stock.service.StockMonthService;
 import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
@@ -37,8 +38,10 @@ class CooperationStockTest {
     private final SnowflakeIdGenerator ids = mock(SnowflakeIdGenerator.class);
     /** 统一入库号池。 */
     private final BizNoUtil numbers = mock(BizNoUtil.class);
+    /** 外协成品与仓储共用的期间限制。 */
+    private final StockMonthService months = mock(StockMonthService.class);
     /** 本轮被测的跨模块库存编排。 */
-    private final CooperationStock service = new CooperationStock(supply,dao,fields,ids,numbers);
+    private final CooperationStock service = new CooperationStock(supply,dao,fields,ids,numbers,months);
     /** 同一仓库下的外协单。 */
     private final CooperationDocument doc = new CooperationDocument();
     /** 供领料选择的已入库批次。 */
@@ -251,6 +254,23 @@ class CooperationStockTest {
         service.verify(CooperationKind.processin,doc,rows,"reverse");
         verify(dao).event(eq(500L),argThat(r -> r.lotId.equals(48L)),eq("coop-reverse"),
                 eq(BigDecimal.valueOf(-5)),any(),any());
+    }
+
+    /** 已封账拒绝外协及外购入库、退货 -> 正反两个方向都不会写入流水。 */
+    @Test
+    void closedPeriodsBlockReceiptsAndReturns() {
+        // 模拟过账期间已封账。
+        doThrow(BusinessException.class).when(months).requireOpen(doc.warehouseId, null, doc.date);
+        for (var kind : List.of(CooperationKind.buyin, CooperationKind.processin,
+                CooperationKind.buyreturn, CooperationKind.processreturn)) {
+            // 相同的月结约束必须覆盖正向和冲销。
+            for (String action : List.of("post", "reverse")) {
+                assertThrows(BusinessException.class, () -> service.verify(kind, doc, List.of(line(22, 5)), action));
+            }
+        }
+        // 校验在逐行记账前进行，不能留下部分流水。
+        verify(months, times(8)).requireOpen(doc.warehouseId, null, doc.date);
+        verify(dao, never()).event(anyLong(), any(), anyString(), any(), any(), any());
     }
 
     /** 退货走来源入库行 -> 余额不足拦截 -> 反向记账仍指向原入库行。 */

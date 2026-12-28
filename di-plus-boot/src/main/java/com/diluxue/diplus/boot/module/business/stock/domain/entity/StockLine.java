@@ -37,6 +37,9 @@ public class StockLine extends BaseEntity implements DetailColumn {
     /** 自制成品关联的生产报工，不能作为其他类型单据的库存批次使用。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public Long progressId;
+    /** 销售出库承接的配货行或客户退货对应的原销售行。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public Long sourceLineId;
     /** 来源库存批次。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public Long lotId;

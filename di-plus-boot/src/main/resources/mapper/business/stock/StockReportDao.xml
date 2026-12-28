@@ -68,10 +68,14 @@
         SELECT CAST(m.id AS CHAR) AS id,
                DATE_FORMAT(m.event_time, '%Y-%m-%d %H:%i:%s') AS event_time,
                CASE m.action_name
-                   WHEN 'stock-in' THEN IF(m.stock_kind='selfin', '自制成品入库', '库存入库')
-                   WHEN 'stock-out' THEN '库存出库'
-                   WHEN 'stock-revin' THEN IF(m.stock_kind='selfin', '自制成品入库冲销', '入库冲销')
-                   WHEN 'stock-revout' THEN '出库冲销'
+                   WHEN 'stock-in' THEN CASE m.stock_kind WHEN 'selfin' THEN '自制成品入库'
+                       WHEN 'salereturn' THEN '客户退货入库' ELSE '库存入库' END
+                   WHEN 'stock-out' THEN CASE m.stock_kind WHEN 'factoryreject' THEN '成品次品退厂'
+                       WHEN 'sale' THEN '成品销售出库' ELSE '库存出库' END
+                   WHEN 'stock-revin' THEN CASE m.stock_kind WHEN 'selfin' THEN '自制成品入库冲销'
+                       WHEN 'salereturn' THEN '客户退货冲销' ELSE '入库冲销' END
+                   WHEN 'stock-revout' THEN CASE m.stock_kind WHEN 'factoryreject' THEN '成品次品退厂冲销'
+                       WHEN 'sale' THEN '成品销售出库冲销' ELSE '出库冲销' END
                    WHEN 'coop-post' THEN IF(m.coop_kind='refund','外协退料',IF(m.delta > 0, '外协入库', '外协出库'))
                    WHEN 'coop-reverse' THEN IF(m.coop_kind='refund','外协退料冲销',IF(m.delta > 0, '外协出库冲销', '外协入库冲销'))
                    WHEN 'post' THEN IF(m.delta > 0, '供应入库', '供应出库')
@@ -83,7 +87,7 @@
             SELECT e.id, e.event_time, e.action_name, e.delta, s.kind AS stock_kind, c.kind AS coop_kind,
                    SUM(e.delta) OVER (ORDER BY e.event_time, e.id ROWS UNBOUNDED PRECEDING) AS running_balance
             FROM supply_event e
-            LEFT JOIN stock_line sl ON sl.id=e.record_id AND e.action_name IN ('stock-in','stock-revin')
+            LEFT JOIN stock_line sl ON sl.id=e.record_id AND e.action_name IN ('stock-in','stock-revin','stock-out','stock-revout')
             LEFT JOIN stock_document s ON s.id=sl.document_id
             LEFT JOIN cooperation_line cl ON cl.id=e.record_id AND e.action_name IN ('coop-post','coop-reverse')
             LEFT JOIN cooperation_document c ON c.id=cl.document_id

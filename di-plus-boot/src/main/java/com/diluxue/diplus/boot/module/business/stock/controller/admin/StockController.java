@@ -25,7 +25,7 @@ import java.time.LocalDate;
  * @since 2026/12/28
  */
 @RestController
-@RequestMapping("/admin/stock/{kind:transfer|count|adjust|otherin|otherout|sale|roll|safety|selfin}")
+@RequestMapping("/admin/stock/{kind:transfer|count|adjust|otherin|otherout|sale|roll|safety|selfin|factoryreject|allocate|salereturn}")
 @RequiredArgsConstructor
 @SaCheckLogin(type = "admin")
 @Tag(name = "库存管理")
@@ -50,14 +50,17 @@ public class StockController {
         return ResponseDTO.ok(new StockVO(print ? service.labels(kind, id) : service.detail(kind, id)));
     }
 
+    /** 库存候选的搜索条件，documentId 仅用于排除已验权的当前草稿占用。 */
+    public record Lookup(@Size(max = 255) String keyword, @Positive Long parent,
+                         @Positive Long warehouseId, @Positive Long documentId) {}
+
     /** 接收父档案或仓库 -> 复核来源权限 -> 返回关联候选。 */
     @GetMapping("/options/{field}")
     @Operation(summary = "查询库存单据的关联选项")
     public ResponseDTO<List<Map<String, Object>>> queryOptions(@PathVariable StockKind kind, @PathVariable String field,
-            @RequestParam(required = false) @Size(max = 255) String keyword, @RequestParam(required = false) @Positive Long parent,
-            @RequestParam(required = false) @Positive Long warehouseId) {
+            @Valid @ModelAttribute Lookup lookup) {
         // 父键仅用于缩小候选集，不能扩大可见范围。
-        return ResponseDTO.ok(service.options(kind, field, keyword, parent, warehouseId));
+        return ResponseDTO.ok(service.options(kind, field, lookup));
     }
 
     /** 核验单据及状态查看权 -> 获取变更摘要。 */

@@ -50,6 +50,9 @@ public class StockDocument extends BaseEntity implements PageDesignService.Row {
     /** 销售客户。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public Long customerId;
+    /** 次品退厂的加工厂，按原入库来源复核。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public Long factoryId;
     /** 库存变动原因。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public String reason;

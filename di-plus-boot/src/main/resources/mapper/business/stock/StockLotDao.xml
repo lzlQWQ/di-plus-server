@@ -65,7 +65,8 @@
         SELECT l.lot_id, <include refid="com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao.stockPendingQuantity"/> AS qty
         FROM ledger_ids s
         JOIN stock_line l ON l.lot_id=s.id AND l.deleted=0
-        JOIN stock_document d ON d.id=l.document_id AND d.deleted=0 AND d.status IN ('DRAFT','APPROVED')
+        JOIN stock_document d ON d.id=l.document_id AND d.deleted=0
+          AND (d.status IN ('DRAFT','APPROVED') OR (d.status='POSTED' AND d.kind='allocate'))
         UNION ALL
         SELECT l.source_line_id,l.quantity
         FROM ledger_ids s

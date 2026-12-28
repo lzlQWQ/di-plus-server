@@ -36,6 +36,10 @@ public class StockImportDTO {
     @Size(max = 1000, message = "客户过长")
     private String customerId;
 
+    /** 次品退厂的原加工厂编码或完整可见标签。 */
+    @Size(max = 1000, message = "加工厂过长")
+    private String factoryId;
+
     /** 原因。 */
     @Size(max = 1000, message = "原因过长")
     private String reason;
@@ -47,6 +51,10 @@ public class StockImportDTO {
     /** 已审核生产报工单号，不接收系统主键。 */
     @Size(max = 1000, message = "生产报工单号过长")
     private String progressId;
+
+    /** 配货或销售来源，使用可见单号与单内行号定位。 */
+    @Size(max = 1000, message = "来源单据行过长")
+    private String sourceLineId;
 
     /** 来源批次，不接收系统主键。 */
     @Size(max = 1000, message = "来源批次过长")

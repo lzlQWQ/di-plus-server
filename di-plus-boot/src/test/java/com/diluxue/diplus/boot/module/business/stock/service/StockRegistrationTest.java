@@ -45,8 +45,8 @@ class StockRegistrationTest {
             assertEquals(expected, catalog.get(kind.resource + "Create"), kind.title);
             // 查询和修改共用主资源，计算列不得授权修改。
             readonly.forEach(key -> expected.put(key, false));
-            // 非计价单据不能注册金额授权。
-            if (writable.contains("price")) {
+            // 客户退货按原销售单价计价，价格和金额都不能授权写入。
+            if (writable.contains("price") || kind.derived.contains("price")) {
                 expected.put("totalAmount", false);
             }
             // 对应批次的派生值只能由服务端决定，版本号不参与授权。
@@ -59,8 +59,8 @@ class StockRegistrationTest {
     /** 执行流程：检查编号和范围唯一 -> 核对批次依赖及安全库存例外。 */
     @Test
     void registerIndependentNumbersScopesAndActions() {
-        // 九项库存业务在数据范围及单号目录中各占一个独立标识。
-        assertEquals(9, StockKind.values().length);
+        // 十二项库存业务在数据范围及单号目录中各占一个独立标识。
+        assertEquals(12, StockKind.values().length);
         for (var kind : StockKind.values()) {
             // 校验连续编码和名称，避免跨模块误授权。
             assertEquals(721 + kind.ordinal(), kind.scope.getValue());

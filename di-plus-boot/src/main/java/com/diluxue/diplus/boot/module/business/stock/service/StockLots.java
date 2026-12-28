@@ -59,6 +59,8 @@ public class StockLots {
         public Long originId;
         /** 原单据类别，用于来源鉴权。 */
         public String originKind;
+        /** 退厂核验时才按当前授权从原加工单装填，不取客户端值。 */
+        Long factoryId;
     }
 
     /**

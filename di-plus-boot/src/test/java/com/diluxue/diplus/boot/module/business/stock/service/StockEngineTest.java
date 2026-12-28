@@ -35,7 +35,9 @@ class StockEngineTest {
     private final SupplyDao supply = mock(SupplyDao.class);
     private final SnowflakeIdGenerator ids = mock(SnowflakeIdGenerator.class);
     private final BizNoUtil numbers = mock(BizNoUtil.class);
-    private final StockEngine engine = new StockEngine(lots, documents, lines, supply, ids, numbers);
+    /** 已结期间拦截与记账使用同一事务。 */
+    private final StockMonthService months = mock(StockMonthService.class);
+    private final StockEngine engine = new StockEngine(lots, documents, lines, supply, ids, numbers, months);
     private final StockDocument doc = new StockDocument();
     private final StockLots.Lot source = new StockLots.Lot();
 
@@ -247,6 +249,118 @@ class StockEngineTest {
         source.styleId = 33L;
         engine.verify(StockKind.sale, doc, List.of(sale), "post");
         verify(supply).event(eq(131L), any(), eq("stock-out"), eq(BigDecimal.valueOf(-2)), any(), any());
+    }
+
+    /** 执行流程：配货确认只占可用量 -> 混合直销与承接时按原预留抵扣 -> 校验全单实际扣库量。 */
+    @Test
+    void allocationAndMixedShipmentNeverDoubleChargeStock() {
+        // 十件实存，其中四件已经预留给本次选择的配货行。
+        source.materialId = null;
+        source.styleId = 33L;
+        var picked = line(61, "4");
+        // 配货草稿、过账及冲销都不能写库存增减记录。
+        for (var action : List.of("save", "post", "reverse")) {
+            engine.verify(StockKind.allocate, doc, List.of(picked), action);
+        }
+        verify(supply, never()).event(anyLong(), any(), any(), any(), any(), any());
+        // 承接四件后，直销七件仍然超过本批六件可用额度。
+        var linked = line(62, "4");
+        linked.sourceLineId = picked.id;
+        assertThrows(BusinessException.class, () -> engine.verify(StockKind.sale, doc,
+                List.of(linked, line(63, "7")), "post"));
+        // 预留转出和直销分别记一笔实存扣减，不能重复扣除配货量。
+        engine.verify(StockKind.sale, doc, List.of(linked, line(63, "6")), "post");
+        verify(supply).event(eq(130L), any(), eq("stock-out"), eq(BigDecimal.valueOf(-4)), any(), any());
+        verify(supply).event(eq(131L), any(), eq("stock-out"), eq(BigDecimal.valueOf(-6)), any(), any());
+        // 全部已被配货预留时，承接仍不得突破实存。
+        source.balance = BigDecimal.ONE;
+        source.available = BigDecimal.ZERO;
+        assertThrows(BusinessException.class, () -> engine.verify(StockKind.sale, doc, List.of(linked), "post"));
+    }
+
+    /** 执行流程：销售冲销作废后配货可释放 -> 禁止移除来源、换仓换客换批或删除 -> 保留原行可重记。 */
+    @Test
+    void reversedAndVoidedSaleStillProtectsOriginalAllocation() {
+        // 本单从未生成入库或出库流水，只有销售行曾使用过该配货来源。
+        source.materialId = null;
+        source.styleId = 33L;
+        doc.customerId = 41L;
+        var kind = StockKind.allocate;
+        var prior = line(64, "4");
+        engine.verify(kind, doc, List.of(prior), "save");
+        // 只保留历史销售流水，当前没有活动下游，故允许冲销、撤审与作废。
+        when(lines.shippedLines(doc.id)).thenReturn(List.of(prior.id));
+        when(lines.selectList(any())).thenReturn(List.of(prior));
+        var old = new StockDocument();
+        old.customerId = doc.customerId;
+        old.warehouseId = doc.warehouseId;
+        when(documents.selectById(doc.id)).thenReturn(old);
+        for (var action : List.of("reverse", "unapprove", "void")) {
+            engine.verify(kind, doc, List.of(prior), action);
+        }
+        // 不能通过删除单头、替换已使用行或者重排行序破坏销售单上的原始来源。
+        assertThrows(BusinessException.class, () -> engine.verify(kind, doc, List.of(prior), "delete"));
+        assertThrows(BusinessException.class, () -> engine.verify(kind, doc, List.of(line(99, "4")), "save"));
+        var replacement = line(64, "3");
+        replacement.sequence = 2;
+        assertThrows(BusinessException.class, () -> engine.verify(kind, doc, List.of(replacement), "save"));
+        replacement.sequence = prior.sequence;
+        // 换仓、换客、换批分别拒绝，原批原客户的正常修改保留。
+        old.warehouseId = 99L;
+        assertThrows(BusinessException.class, () -> engine.verify(kind, doc, List.of(replacement), "save"));
+        old.warehouseId = doc.warehouseId;
+        doc.customerId = 42L;
+        assertThrows(BusinessException.class, () -> engine.verify(kind, doc, List.of(replacement), "save"));
+        doc.customerId = old.customerId;
+        replacement.lotId = 100L;
+        when(lots.lock(100L, doc.id)).thenReturn(source);
+        assertThrows(BusinessException.class, () -> engine.verify(kind, doc, List.of(replacement), "save"));
+        replacement.lotId = prior.lotId;
+        engine.verify(kind, doc, List.of(replacement), "save");
+        verify(supply, never()).event(anyLong(), any(), any(), any(), any(), any());
+    }
+
+    /** 执行流程：原单有下游占量 -> 拒绝冲销 -> 释放后恢复原方向的反向流水。 */
+    @Test
+    void saleAndAllocationWithDownstreamCannotReverse() {
+        // 有效占用查询覆盖已审及草稿；不可因来源和下游属于不同部门而遗漏。
+        source.materialId = null;
+        source.styleId = 33L;
+        var original = line(65, "2");
+        when(lines.sourceUsed(List.of(original.id), null)).thenReturn(List.of(original));
+        for (var kind : List.of(StockKind.sale, StockKind.allocate)) {
+            assertThrows(BusinessException.class, () -> engine.verify(kind, doc, List.of(original), "reverse"));
+        }
+        // 下游作废后才允许恢复销售实存。
+        when(lines.sourceUsed(List.of(original.id), null)).thenReturn(List.of());
+        engine.verify(StockKind.sale, doc, List.of(original), "reverse");
+        verify(supply).event(anyLong(), any(), eq("stock-revout"), eq(BigDecimal.valueOf(2)), any(), any());
+    }
+
+    /** 执行流程：原批退回 -> 已被其他业务占用时拒绝冲销 -> 验证退厂与冲销方向。 */
+    @Test
+    void returnsUseOriginalLotAndCheckFreeStock() {
+        // 客户退货增加原批余额，绝不另建批次。
+        source.materialId = null;
+        source.styleId = 33L;
+        var returned = line(71, "7");
+        returned.sourceLineId = 11L;
+        engine.verify(StockKind.salereturn, doc, List.of(returned), "post");
+        verify(supply).event(anyLong(), argThat(r -> source.id.equals(r.lotId)), eq("stock-in"),
+                eq(BigDecimal.valueOf(7)), any(), any());
+        // 七件不能从仅有六件可用的批次撤回，也不能直接退厂。
+        assertThrows(BusinessException.class, () -> engine.verify(StockKind.salereturn, doc, List.of(returned), "reverse"));
+        assertThrows(BusinessException.class, () -> engine.verify(StockKind.factoryreject, doc, List.of(line(72, "7")), "save"));
+        source.available = BigDecimal.TEN;
+        // 释放其他占用后撤回退货，次品退厂按照负方向记账。
+        engine.verify(StockKind.salereturn, doc, List.of(returned), "reverse");
+        verify(supply).event(anyLong(), any(), eq("stock-revin"), eq(BigDecimal.valueOf(-7)), any(), any());
+        engine.verify(StockKind.factoryreject, doc, List.of(line(72, "7")), "post");
+        verify(supply).event(anyLong(), any(), eq("stock-out"), eq(BigDecimal.valueOf(-7)), any(), any());
+        engine.verify(StockKind.factoryreject, doc, List.of(line(72, "7")), "reverse");
+        verify(supply).event(anyLong(), any(), eq("stock-revout"), eq(BigDecimal.valueOf(7)), any(), any());
+        // 月结必须先于每次实际记账，不对核量失败的单据重复触发。
+        verify(months, times(4)).requireOpen(doc.warehouseId, null, doc.date);
     }
 
     /** 即使收支已抵平，只要下游仍在占用，冲销必须整单拒绝。撤销下游后原批次冲销再启用。 */

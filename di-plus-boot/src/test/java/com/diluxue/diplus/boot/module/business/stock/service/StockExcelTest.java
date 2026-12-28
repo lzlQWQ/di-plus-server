@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.stock.service;
 
+import com.diluxue.diplus.base.common.domain.UserPermission;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
@@ -14,6 +15,7 @@ import com.diluxue.diplus.boot.module.system.design.PageDesignService.*;
 import jakarta.validation.Validation;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
@@ -126,7 +128,7 @@ class StockExcelTest {
         order.verify(service).save(kind, second, true);
     }
 
-    /** 执行流程：九类单据各下载真实模板 -> 填写一行 -> 从 XLSX 回读 -> 检查动态标题、仓库和条件必填。 */
+    /** 执行流程：各单据下载真实模板 -> 填写一行 -> 从 XLSX 回读 -> 检查动态标题、仓库和条件必填。 */
     @ParameterizedTest
     @EnumSource(StockKind.class)
     void importWorkbookForEveryKind(StockKind kind) throws Exception {
@@ -134,6 +136,14 @@ class StockExcelTest {
                 .thenReturn(List.of(Map.of("label", "PG-01", "value", "8100000000000011")));
         when(service.options(kind, "customerId", "C1", null, null))
                 .thenReturn(List.of(Map.of("label", "C1 · 客户甲", "value", "400")));
+        // 退厂批次限于同一加工厂，客户退货的来源按客户和原仓同时限定。
+        when(service.options(kind, "factoryId", "F1", null, null))
+                .thenReturn(List.of(Map.of("label", "F1 · 加工厂甲", "value", "401")));
+        when(service.options(kind, "lotId", "L1", 401L, 100L))
+                .thenReturn(List.of(Map.of("label", "L1 · K1", "value", "990011223344556678")));
+        when(service.options(kind, "sourceLineId", "KS01#1", 400L, 100L))
+                .thenReturn(List.of(Map.of("label", "KS01#1 · K1", "sourceLineName", "KS01#1",
+                        "value", "910011223344556677")));
         when(service.options(kind, "targetWarehouseId", "002", null, null))
                 .thenReturn(List.of(Map.of("label", "002 · 目标仓", "value", "500")));
         when(service.options(kind, "targetBinId", "B1", null, 500L))
@@ -148,10 +158,14 @@ class StockExcelTest {
             case adjust -> "-1.230";
             default -> "0.0000000001";
         };
-        var values = Map.of("date", "2026-12-28", "warehouseId", "001 · 主仓", "targetWarehouseId", "002",
+        // 每类模板只写入本单据实际开放的列，不提交只读派生值。
+        var values = new HashMap<>(Map.of("date", "2026-12-28", "warehouseId", "001 · 主仓", "targetWarehouseId", "002",
                 "targetBinId", "B1", "reason", "核对", "styleId", "K1",
                 kind == StockKind.selfin ? "progressId" : "lotId", kind == StockKind.selfin ? "PG-01" : "L1",
-                "customerId", "C1", "quantity", quantity, "barcode", "00007");
+                "customerId", "C1", "quantity", quantity, "barcode", "00007"));
+        // 加工厂和来源单行都按可见业务编码填写。
+        values.put("factoryId", "F1");
+        if (kind == StockKind.salereturn) values.put("sourceLineId", "KS01#1");
         try (var book = new XSSFWorkbook(new ByteArrayInputStream(response.getContentAsByteArray()));
                 var output = new ByteArrayOutputStream()) {
             var sheet = book.getSheetAt(0);
@@ -174,11 +188,148 @@ class StockExcelTest {
                 assertEquals("8100000000000011", line.get("progressId"));
                 assertFalse(line.containsKey("styleId"));
             }
-            if (kind.lot()) assertEquals("990011223344556677", line.get("lotId"));
+            // 客户退货不传批次和价格，退厂则必须使用指定加工厂的批次。
+            if (kind == StockKind.salereturn) {
+                assertEquals("910011223344556677", line.get("sourceLineId"));
+                assertFalse(line.containsKey("lotId") || line.containsKey("price"));
+            } else if (kind == StockKind.factoryreject) {
+                assertEquals("401", documents.getFirst().getValues().get("factoryId"));
+                assertEquals("990011223344556678", line.get("lotId"));
+            } else if (kind.lot()) {
+                assertEquals("990011223344556677", line.get("lotId"));
+            }
             if (kind == StockKind.transfer) assertEquals("600", line.get("targetBinId"));
             if (kind == StockKind.roll) assertEquals("00007", line.get("barcode"));
             return documents.size() == 1;
         }));
+    }
+
+    /** 执行流程：未授转单时拒绝伪造来源 -> 授权后核验配货行与原批号 -> 原批不一致时返回行级错误。 */
+    @Test
+    void saleReferencesOnlyItsAllocatedBatch() {
+        // 同一客户同一配货行允许分行承接，但不能改选其他批次。
+        var input = request();
+        input.getRows().forEach(row -> {
+            // 模拟按模板填写配货行，删除不属于销售模板的原始款号。
+            var data = row.getData();
+            data.setStyleId(null);
+            data.setCustomerId("C1");
+            data.setSourceLineId("KD01#2");
+            data.setLotId("L1");
+        });
+        // 单独授予销售导入权限时，配货行不进入模板或纠错入口。
+        var kind = StockKind.sale;
+        importer.forKind(kind);
+        assertTrue(importer.editableColumns().stream().noneMatch(c -> "sourceLineId".equals(c.field())));
+        assertThrows(BusinessException.class, () -> importer.importRows(input));
+        // 转单授权只在本测试中生效。
+        var grants = new UserPermission();
+        grants.setPermissionList(List.of(kind.permission + "transfer"));
+        RequestUtil.setPermissionSource(() -> grants);
+        try {
+            // 与普通批次同名，但销售只能接入该配货行专属的批次主键。
+            when(service.options(kind, "customerId", "C1", null, null))
+                    .thenReturn(List.of(Map.of("label", "C1 · 客户甲", "value", "400")));
+            when(service.options(kind, "sourceLineId", "KD01#2", 400L, 100L))
+                    .thenReturn(List.of(Map.of("label", "KD01#2 · 款一", "sourceLineName", "KD01#2",
+                            "value", "910011223344556677", "lotName", "L1", "lotId", "910011223344556678")));
+            // 先验证第二行误填批号时不会局部建单。
+            input.getRows().getLast().getData().setLotId("L2");
+            var invalid = importer.importRows(input);
+            assertTrue(invalid.getRows().getLast().getInvalidFields().contains("lotId"));
+            verifyNoInteractions(writer);
+            // 更正后整批使用同一配货行和批次，不能再次按普通可用库存查找批次。
+            input.getRows().getLast().getData().setLotId("L1");
+            assertEquals(2, importer.importRows(input).getSavedCount());
+            verify(writer).saveAll(eq(kind), argThat(docs -> docs.getFirst().getLines().stream()
+                    .allMatch(line -> "910011223344556677".equals(line.getValues().get("sourceLineId"))
+                            && "910011223344556678".equals(line.getValues().get("lotId")))));
+            verify(service, never()).options(eq(kind), eq("lotId"), any(), any(), any());
+        } finally {
+            // 清理当前线程，不能使后续测试自动获得销售承接权。
+            RequestUtil.setPermissionSource(null);
+        }
+    }
+
+    /** 执行流程：两家客户填写相同原单 -> 各自查询授权来源 -> 第二家无权时拒绝全批保存。 */
+    @Test
+    void returnLookupDoesNotCrossCustomers() {
+        // 退货只按同一仓库、客户、销售行的完整条件查询。
+        var kind = StockKind.salereturn;
+        var input = request();
+        input.getRows().forEach(row -> {
+            // 每行独立成单，避免触发同组单头差异错误。
+            var data = row.getData();
+            data.setStyleId(null);
+            data.setGroupKey(null);
+            data.setCustomerId(row.getRowNumber() == 2 ? "C1" : "C2");
+            data.setSourceLineId("KS01#3");
+        });
+        // 第一家可见原单，第二家没有任何可退行。
+        when(service.options(kind, "customerId", "C1", null, null))
+                .thenReturn(List.of(Map.of("label", "C1 · 客户甲", "value", "400")));
+        when(service.options(kind, "customerId", "C2", null, null))
+                .thenReturn(List.of(Map.of("label", "C2 · 客户乙", "value", "401")));
+        when(service.options(kind, "sourceLineId", "KS01#3", 400L, 100L))
+                .thenReturn(List.of(Map.of("label", "KS01#3 · 款一", "sourceLineName", "KS01#3", "value", "42")));
+        // 核对客户隔离和真实物理行号。
+        var result = importer.forKind(kind).importRows(input);
+        assertTrue(result.getRows().getFirst().getInvalidFields().isEmpty());
+        assertTrue(result.getRows().getLast().getInvalidFields().contains("sourceLineId"));
+        verify(service).require(kind, "transfer");
+        verify(service).options(kind, "sourceLineId", "KS01#3", 401L, 100L);
+        verifyNoInteractions(writer);
+    }
+
+    /** 执行流程：两张退货单引用同一销售行 -> 逐行都合法而累计超额 -> 拦截整批并定位数量列。 */
+    @Test
+    void returnDemandSpansGroups() {
+        // 原销售行小数余量按十进制核算，两个分组各退一部分。
+        var kind = StockKind.salereturn;
+        var input = request();
+        input.getRows().forEach(row -> {
+            // 分组号留空时每一行独立建单。
+            var data = row.getData();
+            data.setStyleId(null);
+            data.setGroupKey(null);
+            data.setCustomerId("C1");
+            data.setSourceLineId("KS01#2");
+            data.setQuantity("0.1000000001");
+        });
+        // 客户和来源仅有一个合法候选。
+        when(service.options(kind, "customerId", "C1", null, null))
+                .thenReturn(List.of(Map.of("label", "C1 · 客户甲", "value", "400")));
+        when(service.options(kind, "sourceLineId", "KS01#2", 400L, 100L))
+                .thenReturn(List.of(Map.of("sourceLineName", "KS01#2", "value", "42", "available", "0.2000000001")));
+        // 第二行使整批恰好多退最小精度单位，第一行也不能写入。
+        var result = importer.forKind(kind).importRows(input);
+        assertTrue(result.getRows().getFirst().getInvalidFields().isEmpty());
+        assertTrue(result.getRows().getLast().getInvalidFields().contains("quantity"));
+        verifyNoInteractions(writer);
+    }
+
+    /** 执行流程：退货单上伪造价格被拒绝 -> 导出仅保留原单标签、原批号和有权金额。 */
+    @Test
+    void returnPriceIsReadOnlyButIncludedInAuthorizedTotals() {
+        // 纠错接口不能绕过只读规则。
+        var kind = StockKind.salereturn;
+        var input = request();
+        input.getRows().forEach(row -> row.getData().setStyleId(null));
+        input.getRows().getFirst().getData().setPrice("1");
+        assertThrows(BusinessException.class, () -> importer.forKind(kind).importRows(input));
+        verifyNoInteractions(writer);
+        // 导出使用来源名称，不能泄露来源行、批次或单据主键。
+        var record = new StockVO(Map.of("id", "1", "totalAmount", "10.0000", "lines", List.of(Map.of(
+                "sourceLineId", "201", "sourceLineName", "KS01#3", "lotId", "301", "lotName", "B-01",
+                "price", "5.00", "quantity", "2", "amount", "10.00"))));
+        when(service.exportPage(eq(kind), any())).thenReturn(new StockVO.Listing(1, List.of(record)));
+        // 金额合计不依赖单价的可编辑性。
+        var sheet = new StockExcelService(service, design).export(kind, new Query(1, 20, null, null, null, null, null, null));
+        var row = sheet.rows().getFirst();
+        assertEquals("KS01#3", row.get("sourceLineId"));
+        assertEquals("B-01", row.get("lotId"));
+        assertEquals("10", row.get("totalAmount"));
+        assertEquals("5", row.get("price"));
     }
 
     /** 执行流程：同一批号命中多个可见批次 -> 整批停止 -> 标记原始行号及冲突列。 */

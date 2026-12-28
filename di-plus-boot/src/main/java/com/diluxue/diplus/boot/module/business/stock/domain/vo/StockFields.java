@@ -469,6 +469,9 @@ public final class StockFields {
         /** 客户，可单独授权填写。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "客户", editable = true, order = 60)
         private Boolean customerId;
+        /** 配货单行，可按已过账来源承接。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "配货单行", editable = true, order = 95)
+        private Boolean sourceLineId;
         /** 来源批次，可单独授权填写。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "来源批次", editable = true, order = 100)
         private Boolean lotId;
@@ -512,6 +515,210 @@ public final class StockFields {
         private Boolean balance;
         /** 可用数量，仅可查看。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "可用数量", editable = false, order = 290)
+        private Boolean available;
+        /** 明细金额，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "明细金额", editable = false, order = 300)
+        private Boolean amount;
+        /** 数量合计，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "数量合计", editable = false, order = 310)
+        private Boolean totalQuantity;
+        /** 金额合计，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "金额合计", editable = false, order = 320)
+        private Boolean totalAmount;
+        /** 创建人，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "创建人", editable = false, order = 330)
+        private Boolean createByName;
+        /** 创建时间，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "创建时间", editable = false, order = 340)
+        private Boolean createTime;
+        /** 更新人，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "更新人", editable = false, order = 350)
+        private Boolean updateByName;
+        /** 更新时间，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "更新时间", editable = false, order = 360)
+        private Boolean updateTime;
+    }
+
+    /** 成品次品退厂单新增填写。 */
+    @FieldResource(value = "stockFactoryrejectCreate", name = "成品次品退厂单·新增", purpose = FieldResource.Purpose.OUTPUT)
+    public static class FactoryrejectCreate extends Entry {
+        /** 加工厂，可单独授权填写。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "加工厂", editable = true, order = 60)
+        private Boolean factoryId;
+        /** 来源批次，可单独授权填写。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "来源批次", editable = true, order = 100)
+        private Boolean lotId;
+        /** 数量，可单独授权填写。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "数量", editable = true, order = 220)
+        private Boolean quantity;
+    }
+
+    /** 成品次品退厂单查看和修改。 */
+    @FieldResource(value = "stockFactoryreject", name = "成品次品退厂单", purpose = FieldResource.Purpose.OUTPUT)
+    public static class Factoryreject extends FactoryrejectCreate {
+        /** 单号，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单号", editable = false, order = 10)
+        private Boolean number;
+        /** 状态，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "状态", editable = false, order = 20)
+        private Boolean status;
+        /** 成品款号，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "成品款号", editable = false, order = 120)
+        private Boolean styleId;
+        /** 库位，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "库位", editable = false, order = 130)
+        private Boolean binId;
+        /** PO，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "PO", editable = false, order = 150)
+        private Boolean po;
+        /** 颜色，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "颜色", editable = false, order = 160)
+        private Boolean color;
+        /** 尺码，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "尺码", editable = false, order = 170)
+        private Boolean size;
+        /** 单位，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单位", editable = false, order = 210)
+        private Boolean unit;
+        /** 实存数量，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "实存数量", editable = false, order = 280)
+        private Boolean balance;
+        /** 可用数量，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "可用数量", editable = false, order = 290)
+        private Boolean available;
+        /** 数量合计，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "数量合计", editable = false, order = 310)
+        private Boolean totalQuantity;
+        /** 创建人，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "创建人", editable = false, order = 330)
+        private Boolean createByName;
+        /** 创建时间，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "创建时间", editable = false, order = 340)
+        private Boolean createTime;
+        /** 更新人，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "更新人", editable = false, order = 350)
+        private Boolean updateByName;
+        /** 更新时间，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "更新时间", editable = false, order = 360)
+        private Boolean updateTime;
+    }
+
+    /** 配货单新增填写。 */
+    @FieldResource(value = "stockAllocateCreate", name = "配货单·新增", purpose = FieldResource.Purpose.OUTPUT)
+    public static class AllocateCreate extends Entry {
+        /** 客户，可单独授权填写。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "客户", editable = true, order = 60)
+        private Boolean customerId;
+        /** 来源批次，可单独授权填写。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "来源批次", editable = true, order = 100)
+        private Boolean lotId;
+        /** 数量，可单独授权填写。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "数量", editable = true, order = 220)
+        private Boolean quantity;
+    }
+
+    /** 配货单查看和修改。 */
+    @FieldResource(value = "stockAllocate", name = "配货单", purpose = FieldResource.Purpose.OUTPUT)
+    public static class Allocate extends AllocateCreate {
+        /** 单号，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单号", editable = false, order = 10)
+        private Boolean number;
+        /** 状态，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "状态", editable = false, order = 20)
+        private Boolean status;
+        /** 成品款号，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "成品款号", editable = false, order = 120)
+        private Boolean styleId;
+        /** 库位，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "库位", editable = false, order = 130)
+        private Boolean binId;
+        /** PO，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "PO", editable = false, order = 150)
+        private Boolean po;
+        /** 颜色，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "颜色", editable = false, order = 160)
+        private Boolean color;
+        /** 尺码，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "尺码", editable = false, order = 170)
+        private Boolean size;
+        /** 单位，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单位", editable = false, order = 210)
+        private Boolean unit;
+        /** 实存数量，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "实存数量", editable = false, order = 280)
+        private Boolean balance;
+        /** 可用数量，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "可用数量", editable = false, order = 290)
+        private Boolean available;
+        /** 数量合计，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "数量合计", editable = false, order = 310)
+        private Boolean totalQuantity;
+        /** 创建人，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "创建人", editable = false, order = 330)
+        private Boolean createByName;
+        /** 创建时间，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "创建时间", editable = false, order = 340)
+        private Boolean createTime;
+        /** 更新人，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "更新人", editable = false, order = 350)
+        private Boolean updateByName;
+        /** 更新时间，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "更新时间", editable = false, order = 360)
+        private Boolean updateTime;
+    }
+
+    /** 客户退货单新增填写。 */
+    @FieldResource(value = "stockSalereturnCreate", name = "客户退货单·新增", purpose = FieldResource.Purpose.OUTPUT)
+    public static class SalereturnCreate extends Entry {
+        /** 客户，可单独授权填写。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "客户", editable = true, order = 60)
+        private Boolean customerId;
+        /** 销售出库单行，可按已过账来源承接。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "销售出库单行", editable = true, order = 95)
+        private Boolean sourceLineId;
+        /** 数量，可单独授权填写。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "数量", editable = true, order = 220)
+        private Boolean quantity;
+    }
+
+    /** 客户退货单查看和修改。 */
+    @FieldResource(value = "stockSalereturn", name = "客户退货单", purpose = FieldResource.Purpose.OUTPUT)
+    public static class Salereturn extends SalereturnCreate {
+        /** 单号，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单号", editable = false, order = 10)
+        private Boolean number;
+        /** 状态，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "状态", editable = false, order = 20)
+        private Boolean status;
+        /** 原销售批次，不允许单独换批。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "来源批次", editable = false, order = 100)
+        private Boolean lotId;
+        /** 成品款号，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "成品款号", editable = false, order = 120)
+        private Boolean styleId;
+        /** 库位，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "库位", editable = false, order = 130)
+        private Boolean binId;
+        /** PO，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "PO", editable = false, order = 150)
+        private Boolean po;
+        /** 颜色，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "颜色", editable = false, order = 160)
+        private Boolean color;
+        /** 尺码，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "尺码", editable = false, order = 170)
+        private Boolean size;
+        /** 单位，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单位", editable = false, order = 210)
+        private Boolean unit;
+        /** 原销售单价，不接受重新定价。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单价", editable = false, order = 240)
+        private Boolean price;
+        /** 实存数量，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "实存数量", editable = false, order = 280)
+        private Boolean balance;
+        /** 可退数量，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "可退数量", editable = false, order = 290)
         private Boolean available;
         /** 明细金额，仅可查看。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "明细金额", editable = false, order = 300)

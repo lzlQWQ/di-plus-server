@@ -21,6 +21,8 @@ public record StockExcelVO(List<Map<String, String>> rows, List<DynamicColumn> c
             Map.entry("warehouseId", "仓库"),
             Map.entry("targetWarehouseId", "目标仓库"),
             Map.entry("customerId", "客户"),
+            Map.entry("factoryId", "加工厂"),
+            Map.entry("sourceLineId", "来源单据行"),
             Map.entry("reason", "原因"),
             Map.entry("remark", "备注"),
             Map.entry("progressId", "生产报工单号"),
@@ -56,6 +58,9 @@ public record StockExcelVO(List<Map<String, String>> rows, List<DynamicColumn> c
 
     /** 执行流程：按单据解释数量的业务含义 -> 生成模板、纠错和导出共同使用的标题。 */
     public static String title(StockKind kind, String key) {
+        // 来源行与出库及退货单据绑定，避免误把配货单填在退货模板中。
+        if ("sourceLineId".equals(key)) return kind == StockKind.sale ? "配货单行" : "销售出库单行";
+        // 数量含义随盘点、调整和安全库存单据变化。
         if (!"quantity".equals(key)) return TITLES.get(key);
         return switch (kind) {
             case count -> "实盘数量";

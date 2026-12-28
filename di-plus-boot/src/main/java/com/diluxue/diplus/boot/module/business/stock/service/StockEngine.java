@@ -49,6 +49,7 @@ public class StockEngine {
     private final SupplyDao supply;
     private final SnowflakeIdGenerator ids;
     private final BizNoUtil numbers;
+    private final StockMonthService months;
 
     /**
      * 主流程先校验版本、状态、仓库和来源权限 -> 按批次顺序锁定并整单核量 -> 仅过账和冲销写实存。
@@ -61,8 +62,11 @@ public class StockEngine {
      */
     @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
     public void verify(StockKind kind, StockDocument doc, List<StockLine> rows, String action) {
+        // 配货本身不记实存，历史必须沿已发销售行追溯。只有修改、删除会改变已存来源身份。
+        var shipped = kind == StockKind.allocate && ("save".equals(action) || "delete".equals(action))
+                ? Set.copyOf(lines.shippedLines(doc.id)) : Set.<Long>of();
         if ("delete".equals(action)) {
-            check(!lines.hasHistory(doc.id), "已有库存流水，请保留单据并作废");
+            check(shipped.isEmpty() && !lines.hasHistory(doc.id), "已有库存流水，请保留单据并作废");
         }
         if (RELEASE.contains(action)) return;
         check(!rows.isEmpty() && doc.warehouseId != null, "请选择仓库并添加库存明细");
@@ -71,6 +75,11 @@ public class StockEngine {
         }
         // 单据为草稿时预占，已审未过账继续预占。反向操作以原过账数据为准。
         boolean reverse = "reverse".equals(action);
+        // 当前单头已锁定，所有新增下游也必须持有这把锁。撤回销售或配货前不能留有有效下游。
+        if (reverse && (kind == StockKind.allocate || kind == StockKind.sale)) {
+            check(lines.sourceUsed(rows.stream().map(StockLine::getId).toList(), null).isEmpty(),
+                    "下游销售出库或客户退货仍在使用，请先冲销并作废下游单据");
+        }
         if (kind == StockKind.safety) {
             safety(doc, rows, "approve".equals(action));
             return;
@@ -96,8 +105,17 @@ public class StockEngine {
         if (kind.lot()) verifySources(kind, doc, rows, reverse);
         // 已冲销批次仍有历史流水，不能通过反审核、换行或换仓改写归属。
         boolean receipt = kind.receipt() || kind == StockKind.transfer || kind == StockKind.roll;
-        if ("save".equals(action) && lines.hasHistory(doc.id)) protectHistory(doc, rows);
+        if ("save".equals(action) && (!shipped.isEmpty() || lines.hasHistory(doc.id))) {
+            // 已出库过的配货行与有实际流水的单据共用相同历史保护。
+            protectHistory(doc, rows, shipped);
+        }
         if (!reverse && !"post".equals(action)) return;
+        // 仅成品触发月结拦截。先取得真实批次维度，再校验两侧仓库和期间，晚于此处才能追加流水。
+        if (rows.stream().anyMatch(row -> row.styleId != null)) {
+            months.requireOpen(doc.warehouseId, doc.targetWarehouseId, doc.date);
+        }
+        // 配货不记实存流水，已过账状态仅开放销售承接，冲销恢复待发状态并保留预占。
+        if (kind == StockKind.allocate) return;
         // 先检查全部目标，再开始写入，避免同单上游和下游互相提供临时余额。
         if (reverse && receipt) {
             for (StockLine row : rows) verifyReceipt(row);
@@ -159,11 +177,13 @@ public class StockEngine {
         for (var group : groups.entrySet()) {
             StockLots.Lot lot = lots.lock(group.getKey(), doc.id);
             check(lot != null && doc.warehouseId.equals(lot.warehouseId), "批次已失效或不属于当前仓库");
-            check(kind != StockKind.sale || lot.styleId != null, "销售出库仅允许成品");
+            check(!kind.finishedOnly() || lot.styleId != null, "配货、销售与退货仅允许成品");
             check(kind != StockKind.roll || lot.materialId != null, "卷匹登记仅允许面料");
             check(kind != StockKind.count || group.getValue().size() == 1, "同批次只能盘点一次");
             // 同单的正调整不能为本单其他负调整提前增加可用数，反冲同样按原消耗校验。
             BigDecimal required = BigDecimal.ZERO;
+            // 仅配货已预留且经来源行核量的销售部分可使用原预占，普通出库不能借用。
+            BigDecimal allocated = BigDecimal.ZERO;
             for (StockLine row : group.getValue()) {
                 row.materialId = lot.materialId;
                 row.styleId = lot.styleId;
@@ -176,10 +196,14 @@ public class StockEngine {
                 if (kind == StockKind.count) count(row, lot, reverse);
                 BigDecimal delta = sourceDelta(kind, row);
                 if (reverse) delta = delta.negate();
-                if (delta.signum() < 0) required = required.subtract(delta);
+                if (delta.signum() < 0) {
+                    // 过账仍核对总实存，配货承接仅减免公共可用量检查。
+                    required = required.subtract(delta);
+                    if (kind == StockKind.sale && row.sourceLineId != null) allocated = allocated.subtract(delta);
+                }
             }
             if (required.signum() > 0) {
-                check(lot.available.compareTo(required) >= 0 && lot.balance.compareTo(required) >= 0,
+                check(lot.available.compareTo(required.subtract(allocated)) >= 0 && lot.balance.compareTo(required) >= 0,
                         "批次可用库存不足，已扣除其他单据的草稿、审核及预留占用");
             }
         }
@@ -203,7 +227,9 @@ public class StockEngine {
         return switch (kind) {
             case count -> row.difference;
             case adjust -> row.quantity;
-            case sale, otherout, roll, transfer -> row.quantity.negate();
+            case salereturn -> row.quantity;
+            // 配货只使用负方向核量，不产生实存流水。
+            case allocate, factoryreject, sale, otherout, roll, transfer -> row.quantity.negate();
             default -> throw new IllegalArgumentException("该单据没有源批次");
         };
     }
@@ -217,18 +243,29 @@ public class StockEngine {
                 .set(StockLine::getEventMark, Math.addExact(row.eventMark, 1L))) == 1, "盘点行已变化，请刷新");
     }
 
-    /** 已有流水的行只允许原批次重记，不能让相同历史事件在报表中换仓、换商品或凭空消失。 */
-    private void protectHistory(StockDocument doc, List<StockLine> rows) {
+    /**
+     * 执行流程：锁内核对原仓与往来单位 -> 按原行主键核对历史流水 -> 保护批次身份及销售来源行号。
+     * @param doc 已锁定的当前单头
+     * @param rows 拟保存的明细，按当前用户提交的顺序排列
+     * @param shipped 曾供销售出库记账的配货行，其他业务使用自身流水判断
+     * @throws BusinessException 历史批次归属或原销售来源发生变化时拒绝保存
+     */
+    private void protectHistory(StockDocument doc, List<StockLine> rows, Set<Long> shipped) {
         StockDocument old = documents.selectById(doc.id);
         check(old != null && Objects.equals(old.warehouseId, doc.warehouseId)
-                && Objects.equals(old.targetWarehouseId, doc.targetWarehouseId) && Objects.equals(old.customerId, doc.customerId),
-                "已有库存流水，不可更换仓库或客户");
+                && Objects.equals(old.targetWarehouseId, doc.targetWarehouseId) && Objects.equals(old.customerId, doc.customerId)
+                && Objects.equals(old.factoryId, doc.factoryId),
+                "已有库存流水，不可更换仓库、客户或加工厂");
         var current = rows.stream().collect(Collectors.toMap(StockLine::getId, row -> row));
         for (StockLine prior : lines.selectList(Wrappers.lambdaQuery(StockLine.class).eq(StockLine::getDocumentId, doc.id))) {
-            if (!lines.hasLineHistory(prior.id)) continue;
+            // 配货行没有自身实存流水，其他已记账单据继续按本行事件判断。
+            if (shipped.isEmpty() ? !lines.hasLineHistory(prior.id) : !shipped.contains(prior.id)) continue;
+            // 原单号与行序共同组成下游可见名称，同一来源不能因重排改成其他行号。
             var row = current.get(prior.id);
-            check(row != null && Objects.equals(prior.lotId, row.lotId)
+            check(row != null && (shipped.isEmpty() || Objects.equals(prior.sequence, row.sequence))
+                    && Objects.equals(prior.lotId, row.lotId)
                     && Objects.equals(prior.progressId, row.progressId)
+                    && Objects.equals(prior.sourceLineId, row.sourceLineId)
                     && Objects.equals(prior.materialId, row.materialId) && Objects.equals(prior.styleId, row.styleId)
                     && Objects.equals(prior.binId, row.binId) && Objects.equals(prior.targetBinId, row.targetBinId)
                     && Objects.equals(prior.po, row.po) && Objects.equals(prior.size, row.size)

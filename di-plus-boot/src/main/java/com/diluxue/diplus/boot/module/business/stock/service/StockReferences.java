@@ -15,7 +15,18 @@ import com.diluxue.diplus.boot.module.business.basic.location.domain.entity.Basi
 import com.diluxue.diplus.boot.module.business.basic.warehouse.dao.BasicWarehouseDao;
 import com.diluxue.diplus.boot.module.business.basic.warehouse.domain.entity.BasicWarehouseEntity;
 import com.diluxue.diplus.boot.module.business.basic.warehouse.service.WarehouseUsage;
+import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocumentDao;
+import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationLineDao;
+import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationDocument;
+import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationLine;
+import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationAllocation;
+import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKind;
+import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationReferences;
 import com.diluxue.diplus.boot.module.business.customer.dao.CustomerArchiveDao;
+import com.diluxue.diplus.boot.module.business.partner.archive.constant.PartnerArchiveEnum;
+import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerArchiveService;
+import com.diluxue.diplus.boot.module.business.stock.controller.admin.StockController.Lookup;
+import com.diluxue.diplus.boot.module.business.stock.dao.StockDocumentDao;
 import com.diluxue.diplus.boot.module.business.customer.domain.entity.CustomerArchiveEntity;
 import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
 import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemDao;
@@ -85,6 +96,12 @@ public class StockReferences {
     private final SupplyDao supplyRecords;
     private final OrderLineDao orderLines;
     private final StockLineDao stockLines;
+    private final StockDocumentDao stockDocuments;
+    private final CooperationDocumentDao cooperationDocuments;
+    private final CooperationLineDao cooperationLines;
+    private final CooperationReferences cooperation;
+    private final CooperationAllocation allocation;
+    private final PartnerArchiveService partners;
 
     /** 来源不可用时统一拒绝 -> 不透露无权主键、人员姓名、单号及状态。 */
     private static void require(boolean allowed) {
@@ -115,7 +132,7 @@ public class StockReferences {
 
     /** 业务类型 -> 物料分类 -> 档案查询和标签字段。卷匹只使用面料。 */
     private boolean materialAllowed(StockKind k, MaterialArchive type) {
-        return k != StockKind.sale && (k != StockKind.roll || !type.accessory())
+        return !k.finishedOnly() && (k != StockKind.roll || !type.accessory())
                 && granted(type.permission + "query") && see(type.resource, "code", "name");
     }
 
@@ -140,12 +157,18 @@ public class StockReferences {
                     && see(SupplyKind.Schedule.resource, "number", "status", "productionId")
                     && granted("order:productionorder:query") && see("productionOrder", "orderNo", "lines", "status")
                     && see("productionOrderLine", "itemId", "quantity");
+            case "sourceLineId" -> k.source() != null && granted(k.source().permission + "query")
+                    && see(k.source().resource, "number", "status", "warehouseId", "customerId", "lines", "styleId", "lotId", "quantity")
+                    && see(k.resource, "warehouseId", "customerId", "lotId", "styleId")
+                    && sourceAllowed(k, "customerId") && sourceAllowed(k, "lotId");
+            case "factoryId" -> k == StockKind.factoryreject && cooperation.visible(CooperationKind.process, field);
             case "customerId" -> granted("customer:archive:query") && see("customer", "name");
             case "binId", "targetBinId" -> sourceAllowed(k, "warehouseId")
                     && granted("basic:location:query") && see("basicLocation", "code", "name");
             case "styleId" -> k != StockKind.roll && granted("product:item:query") && see("productItem", "code", "name");
             case "materialId" -> Arrays.stream(MaterialArchive.values()).anyMatch(type -> materialAllowed(k, type));
-            case "lotId" -> sourceAllowed(k, "warehouseId") && (ledger(k, true) || ledger(k, false));
+            case "lotId" -> sourceAllowed(k, "warehouseId") && (ledger(k, true) || ledger(k, false))
+                    && (k != StockKind.factoryreject || factoryAllowed());
             case "color", "size" -> sourceAllowed(k, "styleId") && see("productItem", field + "s");
             default -> false;
         };
@@ -180,7 +203,14 @@ public class StockReferences {
         require(k.headers.contains(field) || k.columns.contains(field));
         if (Set.of("lotId", "binId", "targetBinId").contains(field)) {
             if (warehouseId == null) return List.of();
-            if ("lotId".equals(field)) return lotOptions(k, warehouseId, keyword);
+            if ("lotId".equals(field)) {
+                // 退厂候选必须同时指定仓库及原加工厂，按工厂区分请求缓存。
+                if (k == StockKind.factoryreject) {
+                    require(granted(k.permission + "transfer") && visible(k, "factoryId"));
+                    if (parent == null) return List.of();
+                }
+                return lotOptions(k, warehouseId, keyword, k == StockKind.factoryreject ? parent : null);
+            }
             require(lookup(k, "warehouseId", Set.of(warehouseId), null, true).containsKey(warehouseId));
             return options(bins(null, warehouseId, keyword, true));
         }
@@ -189,6 +219,8 @@ public class StockReferences {
             require(granted(k.permission + "transfer"));
             return progressOptions(keyword, parent);
         }
+        // 往来单位身份、启用及编码名称沿用加工单的同一规则。
+        if ("factoryId".equals(field)) return cooperation.options(CooperationKind.process, field, keyword, null);
         if ("materialId".equals(field)) return materialOptions(k, keyword);
         var result = options(lookup(k, field, null, keyword, true));
         if ("styleId".equals(field) && see(k.resource, "unit")) {
@@ -573,6 +605,27 @@ public class StockReferences {
                         .orderByAsc(BasicWarehouseEntity::getCode, BasicWarehouseEntity::getId);
                 fetch(warehouses, q, exact).forEach(v -> out.put(v.getId(), v.getCode() + SEP + v.getName()));
             }
+            case "factoryId" -> {
+                // 仅按已保存的工厂回查历史名称，不允许通过空主键扫描档案。
+                if (ids == null) return Map.of();
+                // 复用外协模块已有身份及批量标签核验。
+                var heads = ids.stream().map(id -> {
+                    // 只传关联键，不构造任何用于保存的外协单。
+                    var head = new CooperationDocument();
+                    head.factoryId = id;
+                    return head;
+                }).toList();
+                cooperation.preload(CooperationKind.process, heads, List.of());
+                for (var id : ids) {
+                    // 缺少原档案不能仅凭主键显示。
+                    var name = cooperation.label(CooperationKind.process, field, id);
+                    if (name != null) out.put(id, name);
+                }
+            }
+            case "sourceLineId" -> {
+                // 原销售行可能承接配货，继续核验上一级来源。
+                if (ids != null) return sourceLabels(k, ids);
+            }
             case "customerId" -> {
                 // 客户档案公司共享，只有编码可见时才允许按编码搜索与拼接。
                 boolean withCode = see("customer", "code");
@@ -679,6 +732,62 @@ public class StockReferences {
                 || scope.kind() == ResolvedDataScope.Kind.WAREHOUSES && scope.warehouseIds().contains(id);
     }
 
+    /** 执行流程：核对加工厂身份 -> 核对外协入库及原加工单关联字段，缺一则禁止选用该批。 */
+    private boolean factoryAllowed() {
+        // 外协入库单本身不存工厂，必须追溯原加工单及原产出行。
+        var receipt = CooperationKind.processin;
+        var process = CooperationKind.process;
+        // 原行可能带有生产来源，具体行的生产范围交给外协转单入口核对。
+        return cooperation.visible(process, "factoryId") && granted(receipt.permission + "query")
+                && see(receipt.resource, "status", "warehouseId", "sourceId", "lines", "sourceLineId", "styleId")
+                && see(process.resource, "status", "number", "lines", "lineType", "styleId", "quantity");
+    }
+
+    /** 执行流程：限定外协类别及建档范围 -> 当前操作要求原单有效，历史只查权限 -> 按单头索引。 */
+    private Map<Long, CooperationDocument> origins(CooperationKind kind, Set<Long> ids, boolean active) {
+        if (ids.isEmpty()) return Map.of();
+        // 仅提取原厂归属和来源定位所需字段，不接受人员关联扩大的只读范围。
+        var query = Wrappers.lambdaQuery(CooperationDocument.class)
+                .select(CooperationDocument::getId, CooperationDocument::getSourceId,
+                        CooperationDocument::getWarehouseId, CooperationDocument::getFactoryId)
+                .eq(CooperationDocument::getKind, kind.name()).in(CooperationDocument::getId, ids)
+                .eq(active, CooperationDocument::getStatus, kind.posting ? "POSTED" : "APPROVED");
+        // 明细继承当前获准的建档部门与创建人交集。
+        return cooperationDocuments.selectList(scopes.query(query, kind.scope, CooperationDocument::getDepartmentId,
+                CooperationDocument::getCreateBy)).stream().collect(Collectors.toMap(CooperationDocument::getId, Function.identity()));
+    }
+
+    /** 执行流程：按批次查已授权外协入库 -> 按原加工行复核生产来源 -> 仅在来源吻合时带出真实工厂。 */
+    private void attachFactories(Map<Long, AuthorizedLot> approved, boolean active) {
+        if (approved.isEmpty() || !factoryAllowed()) return;
+        // 批次必须直接来自外协成品入库，外购、自制或手工入库没有可据以退厂的原厂。
+        var kind = CooperationKind.processin;
+        var receipts = origins(kind, approved.values().stream().map(AuthorizedLot::lot)
+                .filter(lot -> kind.name().equals(lot.originKind)).map(lot -> lot.originId).collect(Collectors.toSet()), active);
+        if (receipts.isEmpty()) return;
+        // 来自历史入库的来源同样按原加工单授权，审核后不可更换原厂。
+        var processes = origins(CooperationKind.process, keys(List.copyOf(receipts.values()), CooperationDocument::getSourceId), active);
+        if (processes.isEmpty()) return;
+        // 只有已授权的入库行才能反查原生产行，不直接拼接未授权来源标签。
+        var details = cooperationLines.selectList(Wrappers.lambdaQuery(CooperationLine.class)
+                .select(CooperationLine::getId, CooperationLine::getDocumentId, CooperationLine::getSourceLineId,
+                        CooperationLine::getStyleId)
+                .in(CooperationLine::getId, approved.keySet()).in(CooperationLine::getDocumentId, receipts.keySet()));
+        // 批量复用外协两级来源检查，避免每行重读原单与生产行。
+        allocation.preload(kind, List.copyOf(receipts.values()), details);
+        for (var line : details) {
+            // 入库所属仓、真实款号和原始工厂缺一不可。
+            var lot = approved.get(line.id).lot;
+            var receipt = receipts.get(line.documentId);
+            var process = processes.get(receipt.sourceId);
+            // 失去间接生产行权限时同样不可选用或回显该批次。
+            if (process != null && line.documentId.equals(lot.originId) && lot.warehouseId.equals(receipt.warehouseId)
+                    && Objects.equals(lot.styleId, line.styleId) && allocation.label(kind, "sourceLineId", line.sourceLineId) != null) {
+                lot.factoryId = process.factoryId;
+            }
+        }
+    }
+
     /** 原批次与经授权的档案标签，仅限服务内部传递。 */
     private record AuthorizedLot(Lot lot, String label) {}
 
@@ -699,6 +808,11 @@ public class StockReferences {
             if (label == null) continue;
             accepted.put(lot.id, new AuthorizedLot(lot, label));
         }
+        if (k == StockKind.factoryreject) {
+            // 所有读取和回显路径都要验证原外协入库、加工单和生产行的授权。
+            attachFactories(accepted, active);
+            accepted.values().removeIf(row -> row.lot.factoryId == null);
+        }
         return accepted;
     }
 
@@ -708,6 +822,8 @@ public class StockReferences {
         preload(k, "warehouseId", keys(heads, StockDocument::getWarehouseId));
         preload(k, "targetWarehouseId", keys(heads, StockDocument::getTargetWarehouseId));
         preload(k, "customerId", keys(heads, StockDocument::getCustomerId));
+        preload(k, "factoryId", keys(heads, StockDocument::getFactoryId));
+        preload(k, "sourceLineId", keys(lines, StockLine::getSourceLineId));
         preload(k, "styleId", keys(lines, StockLine::getStyleId));
         preload(k, "progressId", keys(lines, StockLine::getProgressId));
         preload(k, "materialId", keys(lines, StockLine::getMaterialId));
@@ -755,7 +871,18 @@ public class StockReferences {
 
     /** 行投影和下拉共用来源字段校验 -> 防止在单据回显中绕开台账和档案字段。 */
     public boolean canSeeDimension(StockKind k, StockLine row, String field) {
+        // 直接销售无上游配货。客户退货通过本次请求预载的销售行标记复核间接配货字段。
+        if (row.sourceLineId != null && !sourceDimension(k,
+                Boolean.TRUE.equals(cached("allocatedSale", row.sourceLineId)), field)) return false;
         return dimension(k, row.styleId, row.materialId, field);
+    }
+
+    /** 执行流程：过滤非继承列 -> 核对直接上游 -> 若来源销售行带配货则复查配货维度权限。 */
+    private boolean sourceDimension(StockKind k, boolean allocatedSale, String field) {
+        if (!Set.of("po", "color", "size", "unit", "binId").contains(field)) return true;
+        // 只对真实来源字段附加校验，客户退货量是本单独立录入的业务值。
+        return k.source() != null && see(k.source().resource, field)
+                && (!allocatedSale || see(StockKind.allocate.resource, field));
     }
 
     /** 当前批次的商品分类 -> 当前单据字段 -> 台账对应字段 -> 档案的来源列。 */
@@ -764,6 +891,9 @@ public class StockReferences {
                 "bookQuantity", "difference").contains(field)) return true;
         boolean finished = style != null;
         if (!see(k.resource, finished ? "styleId" : "materialId")) return false;
+        if (k == StockKind.factoryreject && Set.of("po", "color", "size", "binId").contains(field)
+                && (!see(CooperationKind.processin.resource, field)
+                || !"binId".equals(field) && !see(CooperationKind.process.resource, field))) return false;
         if (k == StockKind.selfin && Set.of("po", "size", "color").contains(field)
                 && !see("productionOrderLine", "size".equals(field) ? "sizeName" : field)) return false;
         if (k.lot()) {
@@ -800,14 +930,14 @@ public class StockReferences {
     private record LotOptions(List<Map<String, Object>> rows) {}
 
     /** 仅查已核准仓库 -> 校验来源档案 -> 先裁剪标签和字段再匹配关键词，精确批号优先。 */
-    private List<Map<String, Object>> lotOptions(StockKind k, Long warehouseId, String keyword) {
+    private List<Map<String, Object>> lotOptions(StockKind k, Long warehouseId, String keyword, Long factoryId) {
         // 同一工作簿可引用数百个批号，每仓只构造一次候选集。
-        String key = k.resource + ".lotOptions";
+        String key = k.resource + ".lotOptions." + factoryId;
         LotOptions options;
         if (cached(key, warehouseId) instanceof LotOptions hit) {
             options = hit;
         } else {
-            options = new LotOptions(buildOptions(k, warehouseId));
+            options = new LotOptions(buildOptions(k, warehouseId, factoryId, null));
             remember(key, warehouseId, options);
         }
         String text = StringUtils.trimToNull(keyword);
@@ -821,14 +951,21 @@ public class StockReferences {
     }
 
     /** 业务单据和台账双重授权 -> 按商品类别附加已授权的派生值 -> 生成可搜索标签。 */
-    private List<Map<String, Object>> buildOptions(StockKind k, Long warehouseId) {
+    private List<Map<String, Object>> buildOptions(StockKind k, Long warehouseId, Long factoryId, Set<Long> selected) {
         require(lookup(k, "warehouseId", Set.of(warehouseId), null, true).containsKey(warehouseId));
         // 当前仓可能已从通用仓改为专用仓，候选按现有用途过滤历史批次。
         var warehouse = warehouses.selectOne(Wrappers.lambdaQuery(BasicWarehouseEntity.class)
                 .select(BasicWarehouseEntity::getType).eq(BasicWarehouseEntity::getId, warehouseId));
         require(warehouse != null && warehouse.getType() != null);
         // 仓库与批次可见之后，仍逐批核对物料或款号档案。
-        var approved = authorizedLots(k, lots.list(Set.of(warehouseId), false), true);
+        var candidates = selected == null ? lots.list(Set.of(warehouseId), false) : lots.byIds(selected, false);
+        // 即使明确给出了来源行也只能选择当前仓内实际存在的批次。
+        var approved = authorizedLots(k, candidates.stream().filter(l -> warehouseId.equals(l.warehouseId)).toList(), true);
+        if (factoryId != null) {
+            // 候选按当前原厂过滤，避免同仓同款跨工厂混发。
+            if (approved.isEmpty()) return List.of();
+            approved.values().removeIf(row -> !factoryId.equals(row.lot.factoryId));
+        }
         var ids = keys(approved.values().stream().map(AuthorizedLot::lot).toList(), lot -> lot.binId);
         var labels = ids.isEmpty() || !sourceAllowed(k, "binId") ? Map.<Long, String>of()
                 : bins(ids, warehouseId, null, true);
@@ -884,6 +1021,180 @@ public class StockReferences {
         }
     }
 
+    /** 执行流程：按目标业务限定上游 -> 只取当前操作范围内单头，关联本人只读权不能用于转单。 */
+    private LambdaQueryWrapper<StockDocument> sourceQuery(StockKind k) {
+        // 配货和销售共表，来源类型只能由调用方传入的目标枚举决定。
+        return Wrappers.lambdaQuery(StockDocument.class)
+                .select(StockDocument::getId, StockDocument::getNumber, StockDocument::getWarehouseId,
+                        StockDocument::getCustomerId, StockDocument::getStatus)
+                .eq(StockDocument::getKind, k.source().name());
+    }
+
+    /** 执行流程：按已定位单头或行键取得来源行 -> 锁后另行查询时只允许本批已验权单头。 */
+    private List<StockLine> sourceRows(Set<Long> ids, Set<Long> documents) {
+        if (ids != null && ids.isEmpty() || documents != null && documents.isEmpty()) return List.of();
+        // 仅取定位、批次、单价和限量信息；数字和单价不进入普通标签。
+        return stockLines.selectList(Wrappers.lambdaQuery(StockLine.class)
+                .select(StockLine::getId, StockLine::getDocumentId, StockLine::getSequence, StockLine::getLotId,
+                        StockLine::getSourceLineId, StockLine::getQuantity, StockLine::getPrice)
+                .in(ids != null, StockLine::getId, ids).in(documents != null, StockLine::getDocumentId, documents)
+                .orderByAsc(StockLine::getSequence));
+    }
+
+    /** 执行流程：按上游已存单头键核实范围 -> 批量复核来源仓库 -> 仅返回可用单头。 */
+    private Map<Long, StockDocument> sourceHeads(StockKind k, List<StockLine> rows) {
+        if (rows.isEmpty()) return Map.of();
+        // 读取时不锁定其他部门的数据，写入在核权后另以主键升序锁定，再回查最新版本。
+        var query = sourceQuery(k).in(StockDocument::getId, keys(rows, StockLine::getDocumentId));
+        return stockDocuments.selectList(scopes.query(query, k.source().scope, StockDocument::getDepartmentId,
+                StockDocument::getCreateBy)).stream().filter(doc -> canSeeWarehouse(doc.warehouseId))
+                .collect(Collectors.toMap(StockDocument::getId, Function.identity()));
+    }
+
+    /** 执行流程：校验直接来源 -> 对销售承接行继续查配货 -> 只拼接获授权的单号与行序。 */
+    private Map<Long, String> sourceLabels(StockKind k, Set<Long> ids) {
+        if (ids.isEmpty() || !visible(k, "sourceLineId")) return Map.of();
+        // 标签只使用单号和行序，不能以主键代替。
+        var rows = sourceRows(ids, null);
+        var heads = sourceHeads(k, rows);
+        // 仅当退货对应的销售行实际承接过配货时，才需要追加配货权限。
+        var parents = indirect(k, rows);
+        var labels = new HashMap<Long, String>();
+        for (var row : rows) {
+            // 任一上游失权，整行不参与回显和汇总。
+            var head = heads.get(row.documentId);
+            if (head != null && (row.sourceLineId == null || parents.contains(row.sourceLineId))) {
+                if (k == StockKind.salereturn) remember("allocatedSale", row.id, row.sourceLineId != null);
+                labels.put(row.id, head.number + "#" + row.sequence);
+            }
+        }
+        return labels;
+    }
+
+    /** 执行流程：检查两级转单链 -> 已装配的销售行再复核原配货，普通销售行无间接来源。 */
+    private Set<Long> indirect(StockKind k, List<StockLine> rows) {
+        // 使用限定的单向链，不能按客户端来源类型递归。
+        return k == StockKind.salereturn ? sourceLabels(StockKind.sale, keys(rows, StockLine::getSourceLineId)).keySet()
+                : Set.of();
+    }
+
+    /** 执行流程：汇总各部门占用 -> 只排除已验权的当前草稿 -> 按来源行返回累计量。 */
+    private Map<Long, BigDecimal> distributed(Set<Long> ids, Long exclude) {
+        if (ids.isEmpty()) return Map.of();
+        // 下游主键和业务资料不对调用者返回。
+        return stockLines.sourceUsed(ids, exclude).stream()
+                .collect(Collectors.toMap(StockLine::getSourceLineId, StockLine::getQuantity));
+    }
+
+    /** 执行流程：校验转单和仓库 -> 分批读取已过账来源 -> 扣除所有有效占用 -> 仅按授权字段投影。 */
+    List<Map<String, Object>> sourceOptions(StockKind k, Lookup lookup) {
+        // 强制使用目标单据当前选择的客户及仓库。
+        require(visible(k, "sourceLineId") && granted(k.permission + "transfer"));
+        if (lookup.warehouseId() == null || lookup.parent() == null) return List.of();
+        require(lookup(k, "customerId", Set.of(lookup.parent()), null, true).containsKey(lookup.parent()));
+        require(lookup(k, "warehouseId", Set.of(lookup.warehouseId()), null, true).containsKey(lookup.warehouseId()));
+        // 以单号#行序反查时，先按单号定位，再匹配完整行名，避免大单一百行后的来源无法导入。
+        var keyword = StringUtils.trimToNull(lookup.keyword());
+        var number = StringUtils.substringBefore(keyword, "#");
+        var exact = keyword != null && keyword.contains("#");
+        // 限制候选条数，前一页全部用完时继续找更早的来源。
+        var result = new ArrayList<Map<String, Object>>();
+        for (int page = 1; ; page++) {
+            // 只查目标客户、仓库的已过账记录，排序按登记时间以及主键。
+            var query = sourceQuery(k).eq(StockDocument::getStatus, "POSTED")
+                    .eq(StockDocument::getWarehouseId, lookup.warehouseId()).eq(StockDocument::getCustomerId, lookup.parent())
+                    .eq(exact, StockDocument::getNumber, number).like(!exact && number != null, StockDocument::getNumber, number)
+                    .orderByDesc(StockDocument::getCreateTime, StockDocument::getId);
+            // 先应用建档范围，避免未授权的来源进入候选分页。
+            var heads = stockDocuments.selectPage(new Page<>(page, OPTION_LIMIT, false), scopes.query(query, k.source().scope,
+                    StockDocument::getDepartmentId, StockDocument::getCreateBy)).getRecords();
+            if (heads.isEmpty()) return result;
+            // 原单内按已保存行序取数，同款同码的重复行不合并。
+            var rows = sourceRows(null, keys(heads, StockDocument::getId));
+            var grouped = rows.stream().collect(Collectors.groupingBy(StockLine::getDocumentId));
+            // 配货承接的可销售量与客户可退量来自原行业务限额，库存可用量不能代替。
+            var used = distributed(keys(rows, StockLine::getId), lookup.documentId());
+            var parents = indirect(k, rows);
+            // 复用真实批次的仓库、库位、商品、颜色与尺码授权，不扩大到其他批次。
+            var batches = buildOptions(k, lookup.warehouseId(), null, keys(rows, StockLine::getLotId)).stream()
+                    .collect(Collectors.toMap(item -> Long.valueOf(item.get("value").toString()), Function.identity()));
+            for (var head : heads) {
+                for (var row : grouped.getOrDefault(head.id, List.of())) {
+                    // 任何间接来源越权或可转余量用尽的行均不可选。
+                    if (row.sourceLineId != null && !parents.contains(row.sourceLineId)) continue;
+                    var remaining = row.quantity.subtract(used.getOrDefault(row.id, BigDecimal.ZERO));
+                    var name = head.number + "#" + row.sequence;
+                    if (remaining.signum() <= 0 || !batches.containsKey(row.lotId) || exact && !name.equals(keyword)) continue;
+                    // 复制批次投影，不能用第一条配货行的余量污染同批其他行。
+                    var out = new LinkedHashMap<>(batches.get(row.lotId));
+                    out.put("lotId", row.lotId.toString());
+                    out.put("value", row.id.toString());
+                    out.put("sourceLineName", name);
+                    // 受限维度既不进入字段，也不能借标签泄露。
+                    for (var key : List.of("po", "color", "size", "unit", "binId")) {
+                        if (!sourceDimension(k, row.sourceLineId != null, key)) {
+                            out.remove(key);
+                            if ("binId".equals(key)) out.remove("binName");
+                        }
+                    }
+                    out.put("label", name + SEP + out.get("styleName") + SEP + out.get("lotName"));
+                    out.remove("available");
+                    if (see(k.resource, "quantity", "available")) out.put("available", remaining.stripTrailingZeros().toPlainString());
+                    if (k == StockKind.salereturn && row.price != null && see(k.resource, "price") && see(k.source().resource, "price")) {
+                        out.put("price", row.price.stripTrailingZeros().toPlainString());
+                    }
+                    result.add(out);
+                    if (result.size() >= OPTION_LIMIT) return result;
+                }
+            }
+            if (heads.size() < OPTION_LIMIT) return result;
+        }
+    }
+
+    /** 执行流程：先核原行范围 -> 锁上游主单后重读 -> 核仓库、客户、批次和整单限量 -> 退货继承原价。 */
+    void verifyDistribution(StockKind k, StockDocument doc, List<StockLine> rows, String action) {
+        // 销售可直接开单，退货每行必须指定原销售行。
+        var ids = keys(rows, StockLine::getSourceLineId);
+        if (k == StockKind.salereturn) require(rows.stream().allMatch(row -> row.sourceLineId != null));
+        if (ids.isEmpty()) return;
+        require(visible(k, "sourceLineId"));
+        // 原单冲销与下游转单共用同一单头锁，多个来源一律按原单主键升序。
+        var before = sourceRows(ids, null);
+        var original = sourceHeads(k, before);
+        require(before.size() == ids.size() && before.stream().allMatch(row -> original.containsKey(row.documentId)));
+        // 拒绝跨仓和跨客户来源后再申请原单锁，禁止通过伪造引用锁住本批未预锁的仓库。
+        require(original.values().stream().allMatch(head -> "POSTED".equals(head.status)
+                && head.warehouseId.equals(doc.warehouseId) && Objects.equals(head.customerId, doc.customerId)));
+        for (var id : new TreeSet<>(original.keySet())) require(stockDocuments.lock(id) != null);
+        // 等锁期间可能撤回或修改，必须在最后一次锁定之后重新取数。
+        var current = sourceRows(ids, original.keySet());
+        var heads = sourceHeads(k, current);
+        var parents = indirect(k, current);
+        require(current.size() == ids.size() && current.stream().allMatch(row ->
+                heads.containsKey(row.documentId) && (row.sourceLineId == null || parents.contains(row.sourceLineId))));
+        // 目标仓、客户一律由来源约束，不可混入其他客户的同款销售行。
+        require(heads.values().stream().allMatch(head -> "POSTED".equals(head.status)
+                && head.warehouseId.equals(doc.warehouseId) && Objects.equals(head.customerId, doc.customerId)));
+        // 先核同单多个重复行的总需求，再与其他有效单据合计。
+        var byId = current.stream().collect(Collectors.toMap(StockLine::getId, Function.identity()));
+        var used = distributed(ids, doc.id);
+        for (var row : rows) {
+            if (row.sourceLineId == null) continue;
+            // 退货只能沿用原销售行的批次、单价，销售则必须使用已预留的配货批次。
+            var source = byId.get(row.sourceLineId);
+            if (k == StockKind.salereturn && "save".equals(action)) {
+                row.lotId = source.lotId;
+                row.price = source.price;
+            }
+            require(source.lotId != null && source.lotId.equals(row.lotId));
+            // 释放时不增加占用，正向核验不允许重复行或跨单超转。
+            if (Set.of("save", "approve", "post").contains(action)) {
+                StockService.check(used.merge(source.id, row.quantity, BigDecimal::add).compareTo(source.quantity) <= 0,
+                        "超过原单可用数量，请核对配货已发量或销售已退量及其他草稿");
+            }
+        }
+    }
+
     /** 默认新增、修改 -> 禁止使用停用档案。 */
     public void verify(StockKind k, StockDocument doc, List<StockLine> rows) {
         verify(k, doc, rows, "save");
@@ -897,9 +1208,20 @@ public class StockReferences {
         var lockedWarehouses = verifyWarehouses(k, doc, active);
         // 自制成品由报工填充真实款号，然后复用共用档案和仓库校验。
         if (k == StockKind.selfin) verifyProgress(doc, rows, action, active);
-        if (k == StockKind.sale) {
+        if (k == StockKind.factoryreject) {
+            // 原厂必须拥有加工厂身份并仍在授权范围，冲销不因档案停用受阻。
+            require(doc.factoryId != null && visible(k, "factoryId") && visible(k, "lotId"));
+            if (active) partners.referenceName(PartnerArchiveEnum.FACTORY, doc.factoryId);
+            else require(label(k, "factoryId", doc.factoryId) != null);
+        } else require(doc.factoryId == null);
+        // 先锁原单再锁共同客户，防止下游保存和上游冲销反向等待。
+        if (k.source() != null) verifyDistribution(k, doc, rows, action);
+        if (k.headers.contains("customerId")) {
             require(doc.customerId != null && sourceAllowed(k, "customerId"));
-            var customer = customers.selectForUpdate(doc.customerId);
+            // 业务单只读取客户身份及状态。共享锁防止停用和移除，同时允许其他仓库引用同一客户。
+            var customer = customers.selectOne(Wrappers.lambdaQuery(CustomerArchiveEntity.class)
+                    .select(CustomerArchiveEntity::getId, CustomerArchiveEntity::getStatus)
+                    .eq(CustomerArchiveEntity::getId, doc.customerId).last("FOR SHARE"));
             require(customer != null && (!active || Integer.valueOf(1).equals(customer.getStatus())));
         } else {
             require(doc.customerId == null);
@@ -913,6 +1235,10 @@ public class StockReferences {
             require(rows.stream().allMatch(row -> row.lotId != null));
             var allowed = authorizedLots(k, lots.byIds(ids, !active), active);
             require(allowed.keySet().equals(ids));
+            if (k == StockKind.factoryreject) {
+                // 拒绝伪造原厂或混入其他加工厂的同款批次。
+                require(allowed.values().stream().allMatch(row -> doc.factoryId.equals(row.lot.factoryId)));
+            }
             for (var accepted : allowed.values()) {
                 Lot lot = accepted.lot;
                 require(doc.warehouseId.equals(lot.warehouseId));
@@ -942,24 +1268,30 @@ public class StockReferences {
     private List<BasicWarehouseEntity> verifyWarehouses(StockKind k, StockDocument doc, boolean active) {
         require(doc.warehouseId != null && (k == StockKind.transfer) == (doc.targetWarehouseId != null));
         require(!doc.warehouseId.equals(doc.targetWarehouseId));
-        return lockWarehouses(k, Arrays.asList(doc.warehouseId, doc.targetWarehouseId), active);
+        return lockWarehouses(Arrays.asList(doc.warehouseId, doc.targetWarehouseId), active, k == StockKind.safety);
     }
 
     /** 锁单前先锁新旧仓库，防止相反方向调拨、批次冲销时反序持锁。此处允许停用仓释放。 */
     public void lockWarehouses(StockKind k, List<Long> warehouseIds) {
-        lockWarehouses(k, warehouseIds, false);
+        lockWarehouses(warehouseIds, false, k == StockKind.safety);
+    }
+
+    /** 执行流程：多单成品写入先按仓库升序独占 -> 再允许逐单锁定上游与批次，避免跨单反向等待。 */
+    void lockDistributionWarehouses(List<Long> warehouseIds) {
+        // 页面批改可涉及停用仓库的旧单，逐单验证再决定启用要求。
+        lockWarehouses(warehouseIds, false, true);
     }
 
     /** 同时核对仓库查询和操作范围 -> 按主键顺序锁定 -> 拒绝根节点及缺失仓。 */
-    private List<BasicWarehouseEntity> lockWarehouses(StockKind k, List<Long> warehouseIds, boolean active) {
+    private List<BasicWarehouseEntity> lockWarehouses(List<Long> warehouseIds, boolean active, boolean exclusive) {
         var ids = warehouseIds.stream().filter(Objects::nonNull).collect(Collectors.toCollection(TreeSet::new));
         require(!ids.isEmpty());
         var scope = resolver.resolve(DataScopeTypeEnum.WAREHOUSE_OPERATE);
         require(ids.stream().allMatch(this::canSeeWarehouse) && (scope.kind() == ResolvedDataScope.Kind.ALL
                 || scope.kind() == ResolvedDataScope.Kind.WAREHOUSES && scope.warehouseIds().containsAll(ids)));
-        // 安全库存按仓串行核验唯一有效设置；其余单据共享仓库读锁，批次余额由记账层加锁。
+        // 安全库存和涉及多张成品流转单的整批写入按仓串行；其他单据共享仓库读锁。
         var keys = List.copyOf(ids);
-        var locked = k == StockKind.safety ? warehouses.lockByIds(keys) : warehouses.shareByIds(keys);
+        var locked = exclusive ? warehouses.lockByIds(keys) : warehouses.shareByIds(keys);
         require(locked.size() == ids.size() && locked.stream().allMatch(v -> v.getParentId() != null
                 && (!active || Boolean.TRUE.equals(v.getEnabled()))));
         return locked;

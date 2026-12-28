@@ -37,9 +37,9 @@ public enum StockKind {
             "lotId quantity price lineRemark",
             "materialId styleId binId po color size spec unit balance available amount",
             "date warehouseId lotId quantity"),
-    /** 成品销售出库单。 */
+    /** 成品销售出库单，允许部分或全部行承接配货。 */
     sale("成品销售出库单", "date warehouseId customerId reason remark",
-            "lotId quantity price lineRemark",
+            "sourceLineId lotId quantity price lineRemark",
             "styleId binId po color size unit balance available amount",
             "date warehouseId customerId lotId quantity"),
     /** 面料卷匹登记。 */
@@ -56,7 +56,22 @@ public enum StockKind {
     selfin("自制成品入库单", "date warehouseId remark",
             "progressId binId batch quantity lineRemark",
             "styleId po color size unit available",
-            "date warehouseId progressId quantity");
+            "date warehouseId progressId quantity"),
+    /** 仅能退回从原加工厂入库的成品批次。 */
+    factoryreject("成品次品退厂单", "date warehouseId factoryId reason remark",
+            "lotId quantity lineRemark",
+            "styleId binId po color size unit balance available",
+            "date warehouseId factoryId lotId quantity"),
+    /** 配货过账只确认预占，实际发货沿用销售出库。 */
+    allocate("配货单", "date warehouseId customerId reason remark",
+            "lotId quantity lineRemark",
+            "styleId binId po color size unit balance available",
+            "date warehouseId customerId lotId quantity"),
+    /** 客户退货回原销售批次，价格继承销售行。 */
+    salereturn("客户退货单", "date warehouseId customerId reason remark",
+            "sourceLineId quantity lineRemark",
+            "lotId styleId binId po color size unit balance available price amount",
+            "date warehouseId customerId sourceLineId quantity");
 
     /** 界面和审计显示的单据名称。 */
     public final String title;
@@ -111,7 +126,22 @@ public enum StockKind {
     /** 执行流程：检查来源批次列 -> 决定是否需要选择并复核源批次。 */
     public boolean lot() {
         // 仅需要关联来源的库存操作才允许提交批次。
-        return columns.contains("lotId");
+        return columns.contains("lotId") || derived.contains("lotId");
+    }
+
+    /** 执行流程：识别成品流转业务 -> 限定来源为成品批次。 */
+    public boolean finishedOnly() {
+        return this == sale || this == allocate || this == salereturn || this == factoryreject;
+    }
+
+    /** 执行流程：检查手填及继承的价格 -> 启用对应明细金额、合计及权限校验。 */
+    public boolean priced() {
+        return columns.contains("price") || derived.contains("price");
+    }
+
+    /** 执行流程：按目标单据确定来源 -> 非转单场景返回空，禁止任意切换来源。 */
+    public StockKind source() {
+        return this == sale ? allocate : this == salereturn ? sale : null;
     }
 
     /** 执行流程：匹配入库单据 -> 直接建批入库，调拨和拆卷另走源批次核验。 */

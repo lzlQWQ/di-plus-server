@@ -12,6 +12,7 @@ import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationDocument;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationLine;
 import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
+import com.diluxue.diplus.boot.module.business.stock.service.StockMonthService;
 import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
@@ -51,6 +52,7 @@ public class CooperationStock {
     private final FieldAccess fields;
     private final SnowflakeIdGenerator ids;
     private final BizNoUtil numbers;
+    private final StockMonthService months;
 
     /** 检查本单主从字段 -> 按仓库和物料筛选库存 -> 只返回有权读取的标签和可用量。 */
     public List<Map<String,Object>> options(CooperationKind k, String keyword, Long warehouseId, Long materialId) {
@@ -144,6 +146,8 @@ public class CooperationStock {
         }
         // 成品没有供货批次，直接以入库行作账本键；来源锁和退货、结算共享额度由外协主流程核验。
         if (movement) {
+            // 同一仓库的成品入库、退货和冲销必须与月结串行，不影响先前分流的面辅料。
+            months.requireOpen(doc.warehouseId, null, doc.date);
             // 退货按对应入库行反向记账，冲销时恢复数量。
             boolean returned = k == CooperationKind.buyreturn || k == CooperationKind.processreturn;
             for (var line : lines) {

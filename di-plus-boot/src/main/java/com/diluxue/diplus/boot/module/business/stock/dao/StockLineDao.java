@@ -16,6 +16,14 @@ import org.apache.ibatis.annotations.Param;
 @Mapper
 public interface StockLineDao extends BaseMapper<StockLine> {
     /**
+     * 执行流程：按来源行限定下游 -> 排除正在修改的整单 -> 汇总草稿、审核和过账数量。
+     * @param ids 已授权且非空的配货或销售行集合
+     * @param exclude 当前编辑单，空时计入所有有效占用
+     * @return 每个来源行的累计占用，数据库异常交外层事务回滚
+     */
+    List<StockLine> sourceUsed(@Param("ids") Collection<Long> ids, @Param("exclude") Long exclude);
+
+    /**
      * 执行流程：按报工主键升序锁定 -> 仅返回未删除报工，调用方随后重读状态和范围。
      * @param ids 已对照建档范围的报工主键
      * @return 持锁的报工主键，若缺失则拒绝入库
@@ -29,6 +37,13 @@ public interface StockLineDao extends BaseMapper<StockLine> {
      * @return 每个报工的占用数，仅作核量，不返回其他部门的入库单
      */
     List<StockLine> progressUsed(@Param("ids") Collection<Long> ids, @Param("exclude") Long exclude);
+
+    /**
+     * 执行流程：按配货单定位原行 -> 沿承接关系查销售流水 -> 保留已冲销、已作废销售的原行主键。
+     * @param document 已在原授权范围内锁定的配货单
+     * @return 所有产生过实存流水的配货来源行，查询失败由外层事务回滚
+     */
+    List<Long> shippedLines(@Param("document") Long document);
 
     /**
      * 全历史检查卷匹条码，删除或作废后仍不可复用。

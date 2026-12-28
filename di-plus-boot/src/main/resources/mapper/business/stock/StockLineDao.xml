@@ -16,9 +16,34 @@
         FROM stock_line l JOIN stock_document d ON d.id=l.document_id
         WHERE d.deleted=0 AND l.deleted=0 AND d.kind='selfin' AND d.status IN ('DRAFT','APPROVED','POSTED')
         <if test="exclude != null">AND d.id != #{exclude}</if>
-        AND l.progress_id IN
+        AND l.progress_id IS NOT NULL AND COALESCE(l.progress_id, l.source_line_id) IN
         <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
         GROUP BY l.progress_id
+    </select>
+
+    <!-- 上游主表已由写入方按序锁定，不能反向锁下游单据。跨部门占用只用于校验限额。 -->
+    <select id="sourceUsed" resultType="com.diluxue.diplus.boot.module.business.stock.domain.entity.StockLine"
+            useCache="false" flushCache="true">
+        SELECT l.source_line_id, SUM(l.quantity) AS quantity
+        FROM stock_line l JOIN stock_document d ON d.id=l.document_id
+        WHERE d.deleted=0 AND l.deleted=0 AND d.kind IN ('sale','salereturn') AND d.status IN ('DRAFT','APPROVED','POSTED')
+        <if test="exclude != null">AND d.id != #{exclude}</if>
+        AND l.source_line_id IS NOT NULL AND COALESCE(l.progress_id, l.source_line_id) IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+        GROUP BY l.source_line_id
+    </select>
+
+    <!-- 已冲销的流水仍属于销售历史，不能因下游已作废或净变动为零而丢掉原配货单与行号。 -->
+    <select id="shippedLines" resultType="long" useCache="false" flushCache="true">
+        SELECT p.id
+        FROM stock_line p
+        WHERE p.document_id=#{document} AND p.deleted=0
+          AND EXISTS (
+              SELECT 1 FROM stock_line l
+              JOIN stock_document d ON d.id=l.document_id AND d.deleted=0 AND d.kind='sale'
+              JOIN supply_event e ON e.record_id=l.id AND e.action_name='stock-out'
+              WHERE COALESCE(l.progress_id, l.source_line_id)=p.id AND l.source_line_id IS NOT NULL AND l.deleted=0
+          )
     </select>
 
     <!-- 条码在所有卷匹中唯一，包括未生效及历史单据。 -->

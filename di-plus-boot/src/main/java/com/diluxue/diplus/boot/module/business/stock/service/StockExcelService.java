@@ -101,7 +101,8 @@ public class StockExcelService {
         var keys = new ArrayList<>(List.of("number", "status"));
         keys.addAll(kind.headers);
         keys.add("totalQuantity");
-        if (kind.columns.contains("price")) keys.add("totalAmount");
+        // 明细金额也可能取自原销售价格，不能以单价是否可填写判断总金额是否存在。
+        if (kind.priced()) keys.add("totalAmount");
         keys.addAll(List.of("createByName", "createTime", "updateByName", "updateTime"));
         if (showLines) {
             keys.addAll(kind.columns);

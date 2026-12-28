@@ -51,6 +51,12 @@ public enum WarehouseUsage implements BaseEnum {
     otherin("其他入库", null),
     /** 其他发货。 */
     otherout("其他出库", null),
+    /** 退回成品原加工厂。 */
+    factoryreject("成品次品退厂", "finished"),
+    /** 成品配货预留。 */
+    allocate("配货", "finished"),
+    /** 已售成品回原仓。 */
+    salereturn("客户退货", "finished"),
     /** 销售成品。 */
     sale("成品销售出库", "finished"),
     /** 生产报工完工入库。 */

@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.stock.service;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.UserPermission;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
@@ -8,6 +10,7 @@ import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
 import com.diluxue.diplus.boot.module.business.stock.dao.StockDocumentDao;
+import com.diluxue.diplus.boot.module.business.stock.dao.StockLineDao;
 import com.diluxue.diplus.boot.module.business.stock.domain.dto.StockUpdateDTO;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
@@ -17,10 +20,12 @@ import com.diluxue.diplus.boot.module.business.stock.domain.entity.StockDocument
 import com.diluxue.diplus.boot.module.business.stock.domain.entity.StockLine;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.Test;
 
 import static com.diluxue.diplus.boot.module.business.stock.service.StockKind.*;
@@ -34,6 +39,94 @@ import static org.mockito.Mockito.*;
  * @since 2026/12/28
  */
 class StockServiceTest {
+    /** 执行流程：已售十件、其他单已占三件 -> 同单多行正好七件 -> 拒绝超额、串客、错仓及已撤回来源。 */
+    @Test
+    void returnedLinesShareOneSaleLimitAndInheritPrice() {
+        // 隔离运行时初始化主从表字段元数据，避免依赖其他测试的执行顺序。
+        var assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "distribution-source");
+        TableInfoHelper.initTableInfo(assistant, StockLine.class);
+        TableInfoHelper.initTableInfo(assistant, StockDocument.class);
+        // 模拟原销售单和同仓客户退货单；业务量仍按真实数量算法核减。
+        var saleHead = new StockDocument();
+        saleHead.id = 101L;
+        saleHead.status = "POSTED";
+        saleHead.customerId = 31L;
+        saleHead.warehouseId = 51L;
+        var target = new StockDocument();
+        target.id = 102L;
+        target.date = LocalDate.of(2026, 12, 28);
+        target.customerId = saleHead.customerId;
+        target.warehouseId = saleHead.warehouseId;
+        // 原销售行单价只有数据库可以决定。
+        var original = new StockLine();
+        original.id = 81L;
+        original.documentId = saleHead.id;
+        original.lotId = 45L;
+        original.quantity = BigDecimal.TEN;
+        original.price = new BigDecimal("2.50");
+        var first = new StockLine();
+        first.sourceLineId = original.id;
+        first.quantity = BigDecimal.valueOf(3);
+        var second = new StockLine();
+        second.sourceLineId = original.id;
+        second.quantity = BigDecimal.valueOf(4);
+        // 锁后重读原单状态，排除本单的其他占用恒为三件。
+        var documents = mock(StockDocumentDao.class);
+        when(documents.lock(saleHead.id)).thenReturn(saleHead.id);
+        when(documents.selectList(any())).thenReturn(List.of(saleHead));
+        var lines = mock(StockLineDao.class);
+        when(lines.selectList(any())).thenReturn(List.of(original));
+        when(lines.sourceUsed(Set.of(original.id), target.id)).thenReturn(List.of(first));
+        var fields = mock(FieldAccess.class);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        var resolver = mock(DataScopeResolver.class);
+        when(resolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY))
+                .thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 9L, List.of()));
+        // 授予全部菜单权限，字段撤回仍应生效。
+        var user = mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(user);
+        try {
+            // 使用真实转单校验，只替换数据库与权限依赖。
+            var refs = new StockReferences(fields, mock(DataScopeOperations.class), resolver, null, null, null, null,
+                    null, null, null, null, null, null, null, null, null, lines, documents, null, null, null, null, null);
+            var service = new StockService(documents, lines, fields, null, null, resolver, null, refs, null, null, null, null);
+            var rows = List.of(first, second);
+            refs.verifyDistribution(salereturn, target, rows, "save");
+            StockService.calculate(salereturn, target, rows);
+            assertEquals(original.lotId, second.lotId);
+            assertEquals(0, target.totalAmount.compareTo(new BigDecimal("17.50")));
+            assertTrue(service.authorized(salereturn, "totalAmount"));
+            // 原销售单价撤权后，不能透过退货行金额或单头合计反推。
+            when(fields.canView(sale.resource, "price")).thenReturn(false);
+            assertFalse(service.authorized(salereturn, "amount"));
+            assertFalse(service.authorized(salereturn, "totalAmount"));
+            // 同原行的合计不能超出尚余七件的额度。
+            second.quantity = new BigDecimal("4.0000000001");
+            assertThrows(BusinessException.class, () -> refs.verifyDistribution(salereturn, target, rows, "save"));
+            second.quantity = BigDecimal.ONE;
+            // 任一来源维度漂移都应拒绝继续操作。
+            target.customerId = 32L;
+            assertThrows(BusinessException.class, () -> refs.verifyDistribution(salereturn, target, rows, "save"));
+            target.customerId = saleHead.customerId;
+            target.warehouseId = 52L;
+            assertThrows(BusinessException.class, () -> refs.verifyDistribution(salereturn, target, rows, "post"));
+            target.warehouseId = saleHead.warehouseId;
+            saleHead.status = "APPROVED";
+            assertThrows(BusinessException.class, () -> refs.verifyDistribution(salereturn, target, rows, "save"));
+            // 销售承接时禁止偷换同款的其他批次。
+            saleHead.status = "POSTED";
+            first.lotId = 46L;
+            assertThrows(BusinessException.class, () -> refs.verifyDistribution(sale, target, rows, "save"));
+            when(fields.canView(allocate.resource, "quantity")).thenReturn(false);
+            assertFalse(service.authorized(sale, "sourceLineId"));
+            assertTrue(service.authorized(sale, "lotId"));
+        } finally {
+            // 清除线程上的模拟用户，避免污染其他权限用例。
+            RequestUtil.remove();
+        }
+    }
+
     /** 每种单据只能按规定顺序审核、过账和冲销，不能直接修改已过账流水。 */
     @Test
     void transitionsRespectLifecycle() {
@@ -71,7 +164,7 @@ class StockServiceTest {
             var fields = mock(FieldAccess.class);
             when(fields.canView(anyString(), anyString())).thenReturn(true);
             var references = new StockReferences(fields, null, null, null, null, null, null, null, null,
-                    null, null, null, null, null, null, null, null);
+                    null, null, null, null, null, null, null, null, null, null, null, null, null, null);
             var service = new StockService(null, null, fields, null, null, null, null, references,
                     null, null, null, null);
             // 报工单号列可看，不等于可通过候选接口转入。
@@ -298,6 +391,54 @@ class StockServiceTest {
         assertThrows(BusinessException.class, () -> service.verifyMappings(otherin, row, Set.of("lines.binName")));
         when(references.canSeeDimension(otherin, row, "color")).thenReturn(true);
         service.verifyMappings(otherin, row, Set.of("lines.color"));
+    }
+
+    /** 执行流程：成品多单导入按整批预锁 -> 动态列多单编辑也先预锁仓 -> 单笔保持共享并发。 */
+    @Test
+    void multiDocumentDistributionLocksAllWarehousesBeforeAnyDocument() {
+        // 管理员免菜单校验，来源仍须经过与普通操作相同的锁序。
+        var user = mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(user);
+        try {
+            // 两张独立销售单反向选择仓库；原单锁必须晚于整批仓库锁。
+            var first = new StockDocument();
+            first.id = 101L;
+            first.warehouseId = 19L;
+            var second = new StockDocument();
+            second.id = 102L;
+            second.warehouseId = 12L;
+            var documents = mock(StockDocumentDao.class);
+            when(documents.selectList(any())).thenReturn(List.of(first, second));
+            // 首把单头锁失败，断言失败前仍然完整执行了跨单预锁。
+            var fields = mock(FieldAccess.class);
+            when(fields.canView(anyString(), anyString())).thenReturn(true);
+            when(fields.canEdit(anyString(), anyString())).thenReturn(true);
+            var refs = mock(StockReferences.class);
+            when(refs.visible(any(), anyString())).thenReturn(true);
+            var resolver = mock(DataScopeResolver.class);
+            when(resolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY))
+                    .thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 9L, List.of()));
+            var service = new StockService(documents, null, fields, null, mock(DataScopeOperations.class), resolver,
+                    null, refs, null, null, null, null);
+            // 导入按单头收集，单笔不升级为独占锁。
+            var a = new StockUpdateDTO();
+            a.put("warehouseId", "19");
+            var b = new StockUpdateDTO();
+            b.put("warehouseId", "12");
+            service.lockImportWarehouses(sale, List.of(a, b));
+            service.lockImportWarehouses(allocate, List.of(a));
+            assertThrows(BusinessException.class, () -> service.lockExtensionUpdates(salereturn, List.of(first.id, second.id)));
+            // 动态维护和导入共用同一优先级，空调入仓由公共仓库入口过滤。
+            var order = inOrder(refs, documents);
+            order.verify(refs).lockDistributionWarehouses(List.of(19L, 12L));
+            order.verify(refs).lockWarehouses(allocate, List.of(19L));
+            order.verify(refs).lockDistributionWarehouses(Arrays.asList(19L, null, 12L, null));
+            order.verify(documents).lock(first.id);
+        } finally {
+            // 释放测试请求身份。
+            RequestUtil.remove();
+        }
     }
 
     /** 调拨换仓 -> 先锁旧仓和新仓再锁原单 -> 锁等待时版本变化则不触发任何库存动作。 */

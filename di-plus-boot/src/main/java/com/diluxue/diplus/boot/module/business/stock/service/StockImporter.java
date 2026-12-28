@@ -27,7 +27,7 @@ import org.springframework.stereotype.Component;
 import static com.diluxue.diplus.boot.module.business.stock.domain.vo.StockExcelVO.TITLES;
 
 /**
- * 每次请求单独创建，防止 8 类单据的勾选权限、关联选项和分组状态跨请求混用。
+ * 每次请求单独创建，防止不同单据的勾选权限、关联选项和分组状态跨请求混用。
  * @author Codex
  * @since 2026/12/28
  */
@@ -48,7 +48,7 @@ public class StockImporter extends AbstractExcelImporter<StockImportDTO, StockUp
     private final List<String> keys = new ArrayList<>();
     /** 当前允许新增的单头和行动态字段。 */
     private List<Visible> dynamic;
-    /** 同表重复关联值仅匹配一次，查询按所属仓库隔离。 */
+    /** 同表重复关联值仅匹配一次，查询按仓库和往来单位隔离。 */
     private final Map<List<Object>, List<Map<String, Object>>> references = new HashMap<>();
 
     /** 执行流程：初始化公共导入协议 -> 注入单据、授权与动态设计能力。 */
@@ -76,6 +76,9 @@ public class StockImporter extends AbstractExcelImporter<StockImportDTO, StockUp
 
     /** 执行流程：检查查看及来源 -> 检查新增填写。 */
     private boolean writable(String key) {
+        // 销售可直接出库，缺转单授权只移除承接列，正常导入仍可使用。
+        if (kind == StockKind.sale && "sourceLineId".equals(key)
+                && !StockService.granted(kind.permission + "transfer")) return false;
         // 单头和明细共用所属单据的新增资源。
         return service.authorized(kind, key) && access.canEdit(kind.resource + "Create", key);
     }
@@ -87,7 +90,10 @@ public class StockImporter extends AbstractExcelImporter<StockImportDTO, StockUp
         service.require(kind, "query");
         service.require(kind, "import");
         service.require(kind, "add");
-        if (kind == StockKind.selfin) service.require(kind, "transfer");
+        // 强制依赖上游单据的入口应先复核转单授权，不能绕过选单直接导入。
+        if (kind == StockKind.selfin || kind == StockKind.factoryreject || kind == StockKind.salereturn) {
+            service.require(kind, "transfer");
+        }
         // 复核整个子表的创建权限。
         if (!service.authorized(kind, "status") || !writable("lines") || !kind.required.stream().allMatch(this::writable)
                 || kind != StockKind.selfin && !kind.lot() && !writable("materialId") && !writable("styleId")) {
@@ -123,14 +129,24 @@ public class StockImporter extends AbstractExcelImporter<StockImportDTO, StockUp
                 "每行一条明细。同一分组号合成一张草稿，每行重复填写相同单头。分组号留空则逐行建单。",
                 "日期按 yyyy-MM-dd 填写。关联填可见完整标签或唯一编码，不填系统主键。整批只新增，不直接过账。",
                 "数量、单价最多 26 位整数和 10 位小数，请按文本填写，避免 Excel 舍入或丢失前导零。"));
-        if (kind.lot()) {
+        // 只有可手填批次的模板才需要说明区分重名批次的方式。
+        if (kind == StockKind.sale && keys.contains("sourceLineId")) {
+            // 承接配货时，保留批次交叉核验并允许直接出库的行混填。
+            tips.add("配货单行留空则按仓库批次直接出库。承接配货请填已过账单号#行号和该行原批号、客户及仓库。");
+        } else if (kind.columns.contains("lotId")) {
             tips.add("来源批次须属于所填仓库。相同批号请填完整标签，仍有重名时请在页面选取，避免扣错批次。");
         } else if (kind == StockKind.selfin) {
             tips.add("按已审核的生产报工单号填写。款号、PO、颜色和尺码自动带入，可分批或分库位填写。");
+        } else if (kind == StockKind.salereturn) {
+            // 退货只承接原单，不能在表格变更销售批次或单价。
+            tips.add("销售出库单行填已过账单号#行号，客户和仓库须与原单一致。按原批次和单价退货。");
         } else {
             tips.add("物料编码和款号二选一。只能填写有权在该仓库操作的商品。");
         }
         tips.add(switch (kind) {
+            case factoryreject -> "退厂数量须大于零。批次须来自所填加工厂的已过账入库单。";
+            case allocate -> "配货数量须大于零。保存即预占库存，配货过账后由销售出库承接。";
+            case salereturn -> "数量须大于零，原销售行的累计退货量不能超过已出库数量。";
             case selfin -> "入库量须大于零。同一报工合计不超过合格余量，同一生产行合计还要扣除已占用的外协入库量。";
             case count -> "实盘数量允许为零，导入时锁定账面快照，过账前库存变动须重新盘点。";
             case adjust -> "调整数量为正表示增加，为负表示减少，不能为零。请填写原因。";
@@ -170,6 +186,8 @@ public class StockImporter extends AbstractExcelImporter<StockImportDTO, StockUp
         // 卷匹条码跨单唯一，盘点批次和安全库存商品在同组内唯一。
         var barcodes = new HashSet<String>();
         var groupedItems = new HashSet<List<String>>();
+        // 跨分组累计同一配货行或销售行的本次用量，避免各分组重复使用同一份余量。
+        var sourceDemand = new HashMap<String, BigDecimal>();
         for (var row : rows) {
             // 纠错接口不信任客户端原来下载的可见列。
             var raw = new BeanWrapperImpl(row.getData());
@@ -179,7 +197,7 @@ public class StockImporter extends AbstractExcelImporter<StockImportDTO, StockUp
                 }
             }
             // 单头先解析，明细再用同一行的真实来源主键匹配。
-            var input = convert(row, raw, errors);
+            var input = convert(row, raw, errors, sourceDemand);
             var group = StringUtils.stripToNull(row.getData().getGroupKey());
             var document = group == null ? input : groups.computeIfAbsent(group, ignored -> input);
             var values = input.getLines().getFirst().getValues();
@@ -215,13 +233,23 @@ public class StockImporter extends AbstractExcelImporter<StockImportDTO, StockUp
         return result;
     }
 
-    /** 执行流程：逐列转换原始值 -> 归入单头或明细 -> 校验动态字段。 */
+    /**
+     * 执行流程：逐列转换原始值 -> 按单头、明细归集 -> 按可见来源余量预检本批需求 -> 校验动态字段。
+     *
+     * @param row 用户提交的原始物理行
+     * @param raw 仅按模板字段名读取的原文
+     * @param errors 可修正的业务错误按原列回传，权限异常直接终止
+     * @param sourceDemand 同一工作簿内每个上游行的累计用量
+     * @return 尚未合并同组明细的单行建单请求
+     */
     private StockUpdateDTO convert(ExcelImportRowDTO<StockImportDTO> row, BeanWrapperImpl raw,
-                                         ExcelImportErrors errors) {
+                                  ExcelImportErrors errors, Map<String, BigDecimal> sourceDemand) {
         // 两个可写映射仅接收固定目录内的字段。
         var document = new StockUpdateDTO();
         var item = new StockUpdateDTO.Item();
         int number = row.getRowNumber();
+        // 已选的配货或销售行唯一确定原批次和可转数量，不再从同名的其他批次中选取。
+        Map<String, Object> source = null;
         for (String key : keys) {
             if (!kind.headers.contains(key) && !kind.columns.contains(key)) continue;
             // 空白选填项不构造赋值，防止以空值写入只读列。
@@ -231,9 +259,32 @@ public class StockImporter extends AbstractExcelImporter<StockImportDTO, StockUp
                 continue;
             }
             try {
-                // 仅关联字段查询权限范围内的候选项；普通字符串按原值保存。
-                String value = key.endsWith("Id") ? resolve(key, text, document.getValues(), item)
-                        : normalize(key, text);
+                // 可选配货来源先于批次解析，已占满的原批次不依赖普通出库候选。
+                String value;
+                if ("lotId".equals(key) && source != null) {
+                    // 按可见的原批号交叉核对，批次主键只信任上游选单结果。
+                    if (!text.equals(source.get("lotName")) || source.get("lotId") == null) {
+                        errors.add(number, key, "来源批次须填写配货单行的原批号");
+                        continue;
+                    }
+                    // 保留完整的长整型主键。
+                    value = source.get("lotId").toString();
+                } else if (key.endsWith("Id")) {
+                    // 仅关联字段查询权限范围内的候选项。
+                    var match = resolve(key, text, document.getValues());
+                    // 后续批次列必须与配货来源一致，退货单则由业务服务直接派生。
+                    if ("sourceLineId".equals(key)) source = match;
+                    // 盘点版本取候选批次的非零流水条数，拒绝表格自行指定。
+                    if (kind == StockKind.count && "lotId".equals(key)) {
+                        if (match.get("eventMark") == null) throw new IllegalArgumentException();
+                        item.put("eventMark", match.get("eventMark").toString());
+                    }
+                    // 关联字段只提交经过唯一匹配的业务主键。
+                    value = match.get("value").toString();
+                } else {
+                    // 日期和数量复用单据服务精度和格式约束。
+                    value = normalize(key, text);
+                }
                 if (kind.headers.contains(key)) document.put(key, value);
                 else item.put(key, value);
             } catch (BusinessException invalid) {
@@ -251,6 +302,15 @@ public class StockImporter extends AbstractExcelImporter<StockImportDTO, StockUp
             errors.add(number, "targetWarehouseId", "目标仓库不能与来源仓库相同");
         }
         var values = item.getValues();
+        // 只使用候选中可见的余量做提前纠错，隐藏余量和并发变动均由建单事务持锁复核。
+        if (source != null && source.get("available") != null && values.containsKey("quantity")) {
+            // 同一授权来源的分拆行按精确十进制合并，不依赖单头分组号。
+            var demand = sourceDemand.merge(values.get("sourceLineId"), new BigDecimal(values.get("quantity")), BigDecimal::add);
+            // 只提示超额，不在错误信息回显来源数量或客户资料。
+            if (demand.compareTo(new BigDecimal(source.get("available").toString())) > 0) {
+                errors.add(number, "quantity", "同一来源单据行的累计数量超过可转余量");
+            }
+        }
         if (kind != StockKind.selfin && !kind.lot() && values.containsKey("materialId") == values.containsKey("styleId")) {
             for (String key : List.of("materialId", "styleId")) {
                 if (keys.contains(key)) errors.add(number, key, "物料编码和款号必须且只能填写一项");
@@ -297,36 +357,52 @@ public class StockImporter extends AbstractExcelImporter<StockImportDTO, StockUp
         return StockService.parse(String.class, text, key).toString();
     }
 
-    /** 执行流程：按来源或目标仓库限定选项 -> 唯一匹配可见标签 -> 盘点带入服务器批次版本。 */
-    private String resolve(String key, String raw, Map<String, String> header, StockUpdateDTO.Item item) {
+    /**
+     * 执行流程：限定来源或目标仓库 -> 退厂按原厂筛批次，转单按客户筛来源 -> 唯一匹配可见标签。
+     *
+     * @param key 关联列名
+     * @param raw 表格填写的编码或可见标签
+     * @param header 已解析的本行单头
+     * @return 仅包含当前授权值的唯一候选
+     * @throws IllegalArgumentException 未选择上级、候选不唯一或查询截断时返回行级错误
+     */
+    private Map<String, Object> resolve(String key, String raw, Map<String, String> header) {
         // 不允许在仓库尚未通过校验时回退到全仓查批次。
         Long warehouse = switch (key) {
-            case "lotId", "binId" -> Long.valueOf(header.get("warehouseId"));
+            case "lotId", "binId", "sourceLineId" -> Long.valueOf(header.get("warehouseId"));
             case "targetBinId" -> Long.valueOf(header.get("targetWarehouseId"));
             default -> null;
         };
+        // 不同客户或加工厂即便填写相同单号或批号也必须分别核验。
+        Long parent = switch (key) {
+            case "sourceLineId" -> Long.valueOf(header.get("customerId"));
+            case "lotId" -> kind == StockKind.factoryreject ? Long.valueOf(header.get("factoryId")) : null;
+            default -> null;
+        };
+        // 允许原批号含有标签分隔符，其他关联使用首段业务编号检索。
         boolean lot = "lotId".equals(key);
         String keyword = lot ? raw : StringUtils.substringBefore(raw, " · ");
         if (keyword.isBlank() || keyword.length() > 1000) throw new IllegalArgumentException();
-        var context = Arrays.<Object>asList(key, keyword, warehouse);
+        // 工作簿内按完整查询范围去重，避免选项跨仓或跨客户串用。
+        var context = Arrays.<Object>asList(key, keyword, warehouse, parent);
+        // 复用页面候选的来源状态、记录范围与仓库权限。
         var options = references.computeIfAbsent(context,
-                ignored -> service.options(kind, key, keyword, null, warehouse));
+                ignored -> service.options(kind, key, keyword, parent, warehouse));
         if (options.size() >= OPTIONS_LIMIT) throw new IllegalArgumentException();
         // 只接受完整标签或唯一首段编码。不可见、缺失及同名均拒绝，不泄露选项。
         var matches = options.stream().filter(option -> {
             String label = Objects.toString(option.get("label"), "");
-            String code = lot ? Objects.toString(option.get("lotName"), StringUtils.substringBefore(label, " · "))
-                    : StringUtils.substringBefore(label, " · ");
+            // 来源行必须同时匹配单号和行号，不能凭只有一行就推定用户的选择。
+            String code = switch (key) {
+                case "sourceLineId" -> Objects.toString(option.get("sourceLineName"), "");
+                case "lotId" -> Objects.toString(option.get("lotName"), StringUtils.substringBefore(label, " · "));
+                default -> StringUtils.substringBefore(label, " · ");
+            };
             return label.equals(raw) || raw.equals(code);
         }).toList();
         if (matches.size() != 1) throw new IllegalArgumentException();
-        var match = matches.getFirst();
-        if (kind == StockKind.count && "lotId".equals(key)) {
-            // 版本取该批次非零流水条数，来自同一条可见候选项，不接受上传或纠错请求伪造。
-            if (match.get("eventMark") == null) throw new IllegalArgumentException();
-            item.put("eventMark", match.get("eventMark").toString());
-        }
-        return match.get("value").toString();
+        // 交由本行转换逻辑按需要提取主键、盘点版本或配货批次。
+        return matches.getFirst();
     }
 
     /** 执行流程：解析转义键值对 -> 仅匹配可写字段 -> 按字段类型转换并检查必填。 */

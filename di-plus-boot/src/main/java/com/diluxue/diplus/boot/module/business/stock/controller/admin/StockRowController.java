@@ -30,7 +30,7 @@ import org.springframework.web.multipart.MultipartFile;
  * @since 2026/12/28
  */
 @RestController
-@RequestMapping("/admin/stock/{kind:transfer|count|adjust|otherin|otherout|sale|roll|safety|selfin}/{id}/row-fields")
+@RequestMapping("/admin/stock/{kind:transfer|count|adjust|otherin|otherout|sale|roll|safety|selfin|factoryreject|allocate|salereturn}/{id}/row-fields")
 @RequiredArgsConstructor
 @SaCheckLogin(type = "admin")
 @Tag(name = "库存管理")

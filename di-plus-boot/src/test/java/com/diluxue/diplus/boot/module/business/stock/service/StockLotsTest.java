@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.stock.service;
 
+import com.diluxue.diplus.boot.module.business.stock.dao.StockLineDao;
 import com.diluxue.diplus.boot.module.business.stock.dao.StockLotDao;
 import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
@@ -92,13 +93,44 @@ class StockLotsTest {
     /** 按库存、供货的顺序加载正式 XML，供映射校验和隔离库只读验收共用。 */
     static MappedStatement snapshotsQuery() throws Exception {
         var config = new Configuration();
-        for (var file : List.of("stock/StockLotDao.xml", "supply/SupplyDao.xml")) {
+        for (var file : List.of("stock/StockLotDao.xml", "supply/SupplyDao.xml", "stock/StockLineDao.xml")) {
             String path = "mapper/business/" + file;
             try (var input = Resources.getResourceAsStream(path)) {
                 new XMLMapperBuilder(input, config, path, config.getSqlFragments()).parse();
             }
         }
         return config.getMappedStatement(StockLotDao.class.getName() + ".snapshots");
+    }
+
+    /** 执行流程：绑定单批核量和跨仓报表 -> 核对预留抵扣和销售承接 -> 核对按原行批量排除本单。 */
+    @Test
+    void shipmentAndReservationQueriesShareSameClaims() throws Exception {
+        // 两条查询分别用于持锁过账及报表，不能用不同条件处理已发配货量。
+        var snapshots = snapshotsQuery();
+        var config = snapshots.getConfiguration();
+        var pending = config.getMappedStatement(SupplyDao.class.getName() + ".stockPending")
+                .getBoundSql(Map.of("lot", 101L, "except", 102L));
+        var report = snapshots.getBoundSql(Map.of("history", false, "pending", true, "ids", List.of(101L)));
+        for (var sql : List.of(pending.getSql(), report.getSql())) {
+            // 只有已发货才能解除配货占用，关联出库草稿不再重复占用。
+            assertTrue(sql.contains("d.status='POSTED' AND d.kind='allocate'"));
+            assertTrue(sql.contains("h.kind='sale' AND h.status='POSTED'"));
+            assertTrue(sql.contains("d.kind='sale' AND l.source_line_id IS NOT NULL THEN 0"));
+            assertTrue(sql.contains("'factoryreject'"));
+        }
+        // 单批排除文档键，跨部门累计只排除已授权的编辑单。
+        assertEquals(2, pending.getParameterMappings().size());
+        var used = config.getMappedStatement(StockLineDao.class.getName() + ".sourceUsed")
+                .getBoundSql(Map.of("ids", List.of(11L, 12L), "exclude", 102L));
+        assertEquals(3, used.getParameterMappings().size());
+        assertTrue(used.getSql().contains("GROUP BY l.source_line_id"));
+        assertTrue(used.getSql().contains("d.status IN ('DRAFT','APPROVED','POSTED')"));
+        // 历史保护不能按当前销售状态过滤，已作废或完全冲销的销售仍可反查原配货行。
+        var history = config.getMappedStatement(StockLineDao.class.getName() + ".shippedLines")
+                .getBoundSql(Map.of("document", 109L));
+        assertEquals(1, history.getParameterMappings().size());
+        assertTrue(history.getSql().contains("e.action_name='stock-out'"));
+        assertFalse(history.getSql().contains("d.status"));
     }
 
     /** 检查跨模块共享的预占规则能延迟解析，且批量参数不遗漏。 */
