@@ -12,6 +12,9 @@ import com.diluxue.diplus.boot.module.business.basic.covenant.dao.BasicCovenantD
 import com.diluxue.diplus.boot.module.business.basic.warehouse.dao.BasicWarehouseDao;
 import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocumentDao;
 import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemDao;
+import com.diluxue.diplus.boot.module.business.mps.dao.MpsOrderDao;
+import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsOrder;
+import com.diluxue.diplus.boot.module.business.notice.dao.NoticeDao;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
 import com.diluxue.diplus.boot.module.business.order.service.OrderKind;
 import com.diluxue.diplus.boot.module.business.process.outsource.dao.ProcessOutsourceDao;
@@ -35,6 +38,40 @@ import static org.mockito.Mockito.*;
  * @since 2026/12/28
  */
 class CooperationGuardTest {
+    /** 订单锁串行化制单下达与订单变更。删除保护作废历史，普通回退只保护有效制单。 */
+    @Test
+    void dispatchPreventsProductionRollbackAndPreservesHistoryOnDelete() {
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), MpsOrder.class);
+        var supply = mock(SupplyDao.class);
+        var production = new TradeOrderEntity();
+        production.setId(762L);
+        var mps = mock(MpsOrderDao.class);
+        var ledger = new DemandLedger(supply, mock(CooperationDocumentDao.class), null, null, null, null,
+                null, null, null, null, mps);
+        org.springframework.test.util.ReflectionTestUtils.setField(ledger,"noticeDocuments",mock(NoticeDao.class));
+        try (var route = mockStatic(OrderKind.class)) {
+            route.when(OrderKind::current).thenReturn(OrderKind.PRODUCTION_ORDER);
+            for (var deleting : List.of(false,true)) {
+                doAnswer(call -> {
+                    LambdaQueryWrapper<MpsOrder> q = call.getArgument(0);
+                    var sql = q.getSqlSegment();
+                    assertTrue(sql.contains("production_id") && sql.contains("FOR UPDATE"));
+                    assertTrue(q.getParamNameValuePairs().containsValue(762L));
+                    assertEquals(!deleting,q.getParamNameValuePairs().containsValue("VOID"));
+                    return List.of(new MpsOrder());
+                }).when(mps).selectList(any());
+                var error = assertThrows(BusinessException.class, () -> ledger.guard(production,List.of(),deleting));
+                assertTrue(error.getMessage().contains("生产制单"));
+                assertFalse(error.getMessage().contains("762"));
+            }
+            var sequence = inOrder(supply,mps);
+            for (int i=0;i<2;i++) {
+                sequence.verify(supply).lockOrder(762L);
+                sequence.verify(mps).selectList(any());
+            }
+        }
+    }
+
     /** 执行流程：模拟已占用生产单 -> 验证锁定顺序及回退拦截 -> 删除时检查历史引用。 */
     @Test
     void locksBeforeCheckingAndNeverReturnsDownstreamNumbers() {
@@ -43,7 +80,7 @@ class CooperationGuardTest {
         // 外协引用只返回布尔值，不能拼接后续单据标识。
         var cooperation = mock(CooperationDocumentDao.class);
         // 未用到的依赖保持空，若越过保护继续查询，则测试失败。
-        var ledger = new DemandLedger(supply, cooperation, null, null, null, null, null, null, null, null);
+        var ledger = new DemandLedger(supply, cooperation, null, null, null, null, null, null, null, null, null);
         // 代表已通过范围检查的生产单。
         var source = new TradeOrderEntity();
         // 使用固定测试主键以核对绑定。
@@ -81,7 +118,7 @@ class CooperationGuardTest {
             // 替身记录锁及读取顺序。
             var supply = mock(SupplyDao.class);
             var finance = mock(FinanceDocumentDao.class);
-            var ledger = new DemandLedger(supply, null, finance, null, null, null, null, null, null, null);
+            var ledger = new DemandLedger(supply, null, finance, null, null, null, null, null, null, null, null);
             try (var route = mockStatic(OrderKind.class)) {
                 route.when(OrderKind::current).thenReturn(kind);
                 when(finance.exists(any())).thenAnswer(invocation -> {

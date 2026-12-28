@@ -17,6 +17,8 @@ import com.diluxue.diplus.boot.module.business.cooperation.domain.vo.Cooperation
 import com.diluxue.diplus.boot.module.business.finance.dao.FinanceDocumentDao;
 import com.diluxue.diplus.boot.module.business.finance.domain.entity.FinanceDocument;
 import com.diluxue.diplus.boot.module.business.finance.service.FinanceKind;
+import com.diluxue.diplus.boot.module.business.notice.dao.NoticeClaimDao;
+import jakarta.annotation.Resource;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.*;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
@@ -44,6 +46,8 @@ import static java.math.BigDecimal.ZERO;
 @RequiredArgsConstructor
 @Slf4j
 public class CooperationService {
+    @Resource
+    private NoticeClaimDao noticeClaims;
     @org.springframework.beans.factory.annotation.Autowired
     private com.diluxue.diplus.boot.module.business.finance.service.StatementSources statements;
     private final CooperationDocumentDao documents;
@@ -661,6 +665,36 @@ public class CooperationService {
         }
     }
 
+    /**
+     * 校验通知转出的外协领料。先比仓库、来源和行数 -> 逐行核对原主键、批次、数量及物料 -> 放行其他授权变更。
+     * @param previous 原领料单
+     * @param current 合并后的单头
+     * @param original 已锁单头下，按原行序读取的持久化明细
+     * @param rows 当前提交的完整明细
+     * @throws BusinessException 替换、增删或调整任一配库行时拒绝
+     */
+    static void protectNotice(CooperationDocument previous, CooperationDocument current,
+                              List<CooperationLine> original, List<CooperationLine> rows) {
+        // 按原行序保持批次映射；单价和备注仍允许依授权填写。
+        check(Objects.equals(previous.warehouseId, current.warehouseId)
+                && Objects.equals(previous.sourceId, current.sourceId) && original.size() == rows.size(),
+                "通知转出的领料单不能换仓、换来源或增删明细");
+        // 按顺序一对一核验，防止以同批次新行替换既有分配。
+        for (int index = 0; index < rows.size(); index++) {
+            // 原行取独立的数据库查询，避免复用 merge 已经改过的对象。
+            var before = original.get(index);
+            // 比较编辑后的原始物料维度，不受金额计算或价格更新影响。
+            var after = rows.get(index);
+            // 小数尾零不同但值相同不应误判为配量变化。
+            check(before.id.equals(after.id) && Objects.equals(before.lineType, after.lineType)
+                    && Objects.equals(before.sourceLineId, after.sourceLineId)
+                    && Objects.equals(before.stockId, after.stockId) && Objects.equals(before.materialId, after.materialId)
+                    && Objects.equals(before.spec, after.spec) && after.quantity != null
+                    && before.quantity.compareTo(after.quantity) == 0,
+                    "通知转出的领料行不能替换、重排或更改配量");
+        }
+    }
+
     /** 仅草稿允许修改，原单无权字段从数据库保留。 */
     @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
     public String save(CooperationKind k,CooperationUpdateDTO input,boolean add) {
@@ -687,6 +721,11 @@ public class CooperationService {
             row.documentId=doc.id;
         }
         if (!add && k.posting && k!=settle) {
+            // 未过账的领料草稿尚无流水，也必须保留配库通知原始承接关系。
+            if (k.pick() && noticeClaims.transferred(k.name(), doc.id)) {
+                // 按锁定单头复核通知转出的原有来源、批次和数量。
+                protectNotice(previous, doc, children(doc.id), rows);
+            }
             // merge 会在原明细对象上写入变更，必须从数据库独立读取原始记账维度。
             protectHistory(previous,doc,documents.inventoryHistory(doc.id),rows);
         }
@@ -745,11 +784,18 @@ public class CooperationService {
         if (k==settle && Set.of("post","approve","reverse").contains(action)) require(authorized(k,"totalAmount"));
         // 同一组受锁保护的行同时用于原仓过账与在外流水。
         var rows=children(doc.id);
+        if (Set.of(buy, process, material).contains(k) && Set.of("unapprove", "delete", "void").contains(action)) {
+            boolean deleting = "delete".equals(action);
+            check(!finance.prepaymentReferences(k.name().toUpperCase(java.util.Locale.ROOT), doc.id, deleting),
+                    deleting ? "已有预付款记录，须保留来源单" : "请先作废或冲销关联预付款单");
+        }
         if (k == settle && Set.of("reverse", "unapprove", "delete", "void").contains(action)) {
             statements.guardCooperation(doc, "delete".equals(action));
         }
         verify(k, doc, rows, action);
         if ("delete".equals(action)) {
+            // 作废释放预占但保留原通知的下游追踪键。
+            if (k.pick()) check(!noticeClaims.transferred(k.name(), doc.id), "通知转出的领料单请保留原单并作废");
             // 已冲销的单据仍是历史流水来源，允许作废释放占用，但禁止删除原单。
             if (k.posting && k!=settle) check(documents.inventoryHistory(doc.id).isEmpty(),"已有库存流水，请保留单据并作废");
             RequestUtil.verifyCurrentSession();

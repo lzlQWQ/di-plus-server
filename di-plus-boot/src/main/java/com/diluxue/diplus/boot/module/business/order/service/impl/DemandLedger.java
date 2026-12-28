@@ -31,6 +31,8 @@ import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Component;
 import static com.diluxue.diplus.boot.module.business.order.service.OrderKind.*;
 import static com.diluxue.diplus.boot.module.business.order.service.OrderReferences.check;
+import com.diluxue.diplus.boot.module.business.mps.dao.MpsOrderDao;
+import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsOrder;
 import static java.math.BigDecimal.ZERO;
 
 /**
@@ -41,6 +43,9 @@ import static java.math.BigDecimal.ZERO;
 @Component
 @RequiredArgsConstructor
 class DemandLedger {
+    /** 生产需求锁内复核通知占用，避免审批中的通知在重算后引用失效行。 */
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.diluxue.diplus.boot.module.business.notice.dao.NoticeDao noticeDocuments;
     private final com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao supply;
     private final CooperationDocumentDao cooperation;
     private final FinanceDocumentDao finance;
@@ -51,6 +56,7 @@ class DemandLedger {
     private final DataScopeResolver resolver;
     private final FieldAccess fields;
     private final OrderReferences refs;
+    private final MpsOrderDao mps;
 
     static boolean allowed(String permission) {
         var user = RequestUtil.getRequestUser();
@@ -291,7 +297,16 @@ class DemandLedger {
                 // 只返回有无引用，不泄露其他部门单号、人员或数量。
                 check(!cooperation.referencesProduction(owner.getId(), deleting),
                         deleting ? "已有外协单据引用，不能删除" : "已有外协加工占用，请先作废或删除相关外协单");
+                check(!noticeDocuments.inUseBySource("plan", owner.getId(), deleting),
+                        "生产单已有领料通知引用，请先处理相关通知");
+                // 来源锁与制单下达共用，变更时检查活动额度，删除时还保护历史。
+                check(mps.selectList(Wrappers.lambdaQuery(MpsOrder.class).select(MpsOrder::getId)
+                        .eq(MpsOrder::getProductionId, owner.getId())
+                        .ne(!deleting, MpsOrder::getStatus, "VOID").last("LIMIT 1 FOR UPDATE")).isEmpty(),
+                        deleting ? "已有生产制单引用，不能删除" : "存在有效生产制单，请先作废相关制单");
             } else {
+                check(!finance.prepaymentReferences(kind.name(), owner.getId(), deleting),
+                        deleting ? "已有预付款记录，须保留采购单" : "请先作废或冲销关联预付款单");
                 // 财务保存持有同一采购单锁。反向约束覆盖所有部门，只问是否存在，不读取或披露费用单详情。
                 check(!finance.exists(Wrappers.lambdaQuery(FinanceDocument.class)
                         .eq(FinanceDocument::getKind, FinanceKind.payableexpense.name())

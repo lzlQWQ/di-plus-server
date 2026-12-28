@@ -14,6 +14,7 @@ import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
 import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemDao;
 import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemEntity;
+import com.diluxue.diplus.boot.module.business.notice.dao.NoticeClaimDao;
 import com.diluxue.diplus.boot.module.business.order.dao.*;
 import com.diluxue.diplus.boot.module.business.order.domain.dto.query.MaterialPlanQueryDTO;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.*;
@@ -42,6 +43,8 @@ import com.diluxue.diplus.boot.module.system.user.dao.UserDao;
 import com.diluxue.diplus.boot.module.system.user.domain.entity.UserEntity;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
+import com.diluxue.diplus.boot.module.business.stock.service.StockPeriodGuard;
+import com.diluxue.diplus.base.common.util.DateUtil;
 import jakarta.annotation.Resource;
 import org.springframework.beans.BeanUtils;
 import org.apache.commons.lang3.StringUtils;
@@ -78,9 +81,18 @@ public class SupplyService {
     private FileService files;
     @Resource
     private InspectionDetailService inspectionDetails;
+    /** 只约束新排和改期，日历调整不改写历史排产。 */
+    @Resource
+    private com.diluxue.diplus.boot.module.business.workday.service.WorkdayService workdays;
+    @Resource
+    private NoticeClaimDao noticeClaims;
     /** 与普通应付对账使用同一结算单锁，避免新旧付款入口重复扣款。 */
     @Resource
     private StatementSources statements;
+
+    /** 采购入退、生产领退和补料必须与仓库月结在同一把锁上串行。 */
+    @Resource
+    private StockPeriodGuard stockPeriods;
 
     private final SupplyDao dao;
     private final com.diluxue.diplus.boot.module.business.partner.supplieraddress.dao.PartnerSupplierAddressDao suppliers;
@@ -1827,7 +1839,11 @@ public class SupplyService {
                 BeanUtils.copyProperties(r, previous);
             }
             // 只合并当前操作获授权的字段。
+            var previousDate = r.bizDate;
             patch(k,r,values,add);
+            if (k == Schedule && (add || !Objects.equals(previousDate, r.bizDate))) {
+                workdays.validateProductionDate(r.bizDate);
+            }
             if (k.delivery() || k == Receipt) {
                 if (previous != null && (!Objects.equals(previous.purchaseId,r.purchaseId)
                         || !Objects.equals(previous.sourceId,r.sourceId))) {
@@ -1864,7 +1880,7 @@ public class SupplyService {
                 // 未过账外协领料没有实存流水，但已经占用此批次。
                 check(!dao.cooperationUsed(r.id),"存在有效外协领料，请先撤销领料单");
                 // 零差盘点和调增也依赖该批次，不能只用余额判断是否有下游。
-                check(!dao.stockUsed(r.id),"入库批次已有库存单据引用，请先撤销下游");
+                check(!dao.stockUsed(r.id),"入库批次已有库存单据或领料配库，请先解除占用");
                 check(dao.balance(r.id).compareTo(POSTED.equals(old)?r.quantity:ZERO)==0,"入库批次已发生出库");
             }
             if (r.lotId!=null) dao.lock(r.lotId);
@@ -1896,10 +1912,14 @@ public class SupplyService {
             delta=(k==Inbound || k==Refund)?r.quantity:r.quantity.negate();
             if (release) delta=delta.negate();
         }
+        // 非零实存变动才占用物料期间；草稿预占、收货检验等零流水不结转。
+        if (delta.signum() != 0) {
+            stockPeriods.requireMaterialOpen(r.warehouseId, null, r.bizDate);
+        }
         if (delta.signum()<0) {
             check(dao.balance(r.lotId).add(delta).signum()>=0,"过账后库存不足");
         }
-        check(dao.event(IdWorker.getId(),r,action,delta,RequestUtil.getRequestUserId(),java.time.LocalDateTime.now())==1,"记账失败");
+        check(dao.event(IdWorker.getId(),r,action,delta,RequestUtil.getRequestUserId(),DateUtil.now())==1,"记账失败");
         // 新增和草稿编辑沿用同一事务、版本与仓库范围，流程操作不得夹带动态字段。
         if (add || update && command.extensions()!=null) {
             pageFields.save(k.resource,r.id,command.extensions(),add);
@@ -2073,6 +2093,18 @@ public class SupplyService {
             // 按真实类型加锁并清理切换前的旧维度。前检与复检不占收货额度。
             independentInspection(k, r);
             return;
+        }
+        // 配库与转出按生产单、库存批次、采购单顺序加锁。直接领料和抵扣也必须先取得生产单锁。
+        if (k == Issue || k == Hold || k == Transit) {
+            // 在范围校验前先检查查询权，新建还需独立转单权。
+            require(allowed("order:materialplan:query") && (!add || allowed("order:materialplan:transfer")));
+            // 只检查单头归属，避免每次转出将整单 BOM 展开两遍。锁后 plan 复核来源、明细及其权限。
+            var source = Wrappers.lambdaQuery(TradeOrderEntity.class)
+                    .eq(TradeOrderEntity::getKind, OrderKind.PRODUCTION_ORDER.name())
+                    .eq(TradeOrderEntity::getId, r.orderId);
+            // 生产订单范围与物料计划一致，无权限时不得取得其他部门的生产单锁。
+            require(orders.exists(scopes.query(source, OrderKind.PRODUCTION_ORDER.scope, TradeOrderEntity::getDepartmentId))
+                    && dao.lockOrder(r.orderId) != null);
         }
         SupplyRecord parent=null;
         if (!k.sources.isEmpty()) {
@@ -2272,13 +2304,28 @@ public class SupplyService {
                 || num(current.quantity).compareTo(num(previous.quantity)) > 0;
     }
 
-    /** 判断新增或调整占量 -> 锁生产单并复核计划权限和调整状态 -> 上限按实际计划行校验。 */
+    /**
+     * 判断转出领料是否改变来源或配量。比较原生产需求与批次 -> 比较抵扣和数量 -> 忽略备注与等值精度变化。
+     * @param previous 锁定的原领料单
+     * @param current 已从批次重新继承采购和库存信息的领料单
+     * @return 调换需求、替换批次或调整数量时为真
+     */
+    static boolean changesAllocation(SupplyRecord previous, SupplyRecord current) {
+        // 原有计划转单判断包含换批、换抵扣单和增量，配库转出后减量同样禁止。
+        return createsPlanClaim(previous, current) || current.quantity.compareTo(previous.quantity) < 0;
+    }
+
+    /** 在生产单锁内判断新增或调整占量 -> 复核计划权限与调整状态 -> 核验通知及直接领料总额。 */
     private void plan(SupplyKind k,SupplyRecord r,boolean add) {
         // 旧单已经由写入口加锁，使用持久化来源判断有无换单、换批或增加数量。
         var old = add ? null : dao.selectById(r.id);
+        // 先复核转出链，再核对直接领料的新增占量；用户可另行冲销或作废释放原额度。
+        if (k == Issue && !add && changesAllocation(old, r)) {
+            // 通知负责确定批次及数量，不能在下游草稿改变承接关系。
+            check(!noticeClaims.transferred(k.name(), r.id), "通知转出的领料单不能更改来源、抵扣、批次或数量");
+        }
         if (createsPlanClaim(old, r)) require(allowed("order:materialplan:transfer"));
-        // 查询和释放都不经过这里，防止撤权或调整待批后无法解除历史占用。
-        check(dao.lockOrder(r.orderId)!=null,"需求来源不可用");
+        // 按最新授权展开已锁定单据的生产需求。
         var list=visiblePlan(r);
         check(!list.isEmpty(),"需求不存在或不在授权范围内");
         // 有权查看真实来源后才提示待审批，不能从无权生产单查到其调整状态。
@@ -2292,7 +2339,9 @@ public class SupplyService {
             && (blank(target.getColorCode())||target.getColorCode().equals(r.color)
                     || (purchase != null && blank(purchase.getColorCode()) && !blank(target.getColor()) && target.getColor().equals(purchase.getColor()))),"物料、单位、规格或颜色与计划不符");
         if (k==Issue) {
-            var issued=sum(matching(r).stream());
+            // 只计算未转出通知及有效领料，不会在转单事务内对同一份需求重复扣减。
+            var issued=sum(matching(r).stream()).add(noticeClaims.planned(r.orderId, r.bomId, r.styleLineId));
+            // 直接领料不能抢占已经保存的通知额度。
             check(issued.add(r.quantity).compareTo(target.getPlannedQty())<=0,"超过订单用量，额外领用请走生产补料");
         } else {
             // 同一计划行只加回当前记录的原占用。
