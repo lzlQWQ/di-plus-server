@@ -2,6 +2,108 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao">
     <sql id="active">deleted=0 AND status IN ('DRAFT','APPROVED','POSTED')</sql>
+    <!-- 表别名及权限参数名均由下方三个静态 include 提供。 -->
+    <sql id="inspectionScope">
+        <choose>
+            <when test="${scope} != null and ${scope}.kind.name() == 'ALL'"/>
+            <when test="${scope} != null and ${scope}.kind.name() == 'SELF'">
+                AND ${owner}.create_by = #{${scope}.userId}
+            </when>
+            <when test="${scope} != null and (${scope}.kind.name() == 'DEPARTMENTS' or ${scope}.kind.name() == 'SELF_OR_DEPARTMENTS')
+                        and ${scope}.departmentIds != null and !${scope}.departmentIds.isEmpty()">
+                AND (${owner}.department_id IN
+                <foreach collection="${scope}.departmentIds" item="department" open="(" close=")" separator=",">#{department}</foreach>
+                <if test="${scope}.kind.name() == 'SELF_OR_DEPARTMENTS'">OR ${owner}.create_by = #{${scope}.userId}</if>)
+            </when>
+            <otherwise>AND 1=0</otherwise>
+        </choose>
+    </sql>
+    <!-- 先按来源收敛，再由调用方把主键条件加入目标单据的计数、分页或操作范围。 -->
+    <select id="inspectionReferences" resultType="long">
+        SELECT <choose><when test="documents == null">r.id</when><otherwise>q.id</otherwise></choose>
+        FROM supply_record r
+        JOIN trade_order p ON p.id=r.purchase_order_id AND p.deleted=0
+        JOIN trade_order_line l ON l.id=r.purchase_id AND l.order_id=p.id AND l.item_id=r.material_id AND l.deleted=0
+        JOIN material_item m ON m.id=r.material_id AND m.deleted=0
+        <if test="documents != null">
+            JOIN supply_record q ON q.source_id=r.id AND q.deleted=0 AND q.material_id=r.material_id
+                AND q.warehouse_id=r.warehouse_id AND q.purchase_id=l.id AND q.purchase_order_id=p.id
+        </if>
+        WHERE r.kind='Receipt' AND r.deleted=0 AND m.accessory_flag=#{accessory}
+        AND p.kind=<choose><when test="accessory">'ACCESSORY_PURCHASE'</when><otherwise>'FABRIC_PURCHASE'</otherwise></choose>
+        <choose>
+            <when test="documents == null">
+                AND r.status='APPROVED' AND p.status IN ('APPROVED','FINANCED') AND m.disabled_flag=0
+                AND r.quantity > (SELECT COALESCE(SUM(c.quantity),0) FROM supply_record c
+                    WHERE c.source_id=r.id AND c.deleted=0 AND c.kind IN ('Quality','FabricQuality','AccessoryQuality')
+                    AND c.status IN ('DRAFT','APPROVED','POSTED'))
+            </when>
+            <otherwise>
+                AND q.kind=<choose><when test="accessory">'AccessoryQuality'</when><otherwise>'FabricQuality'</otherwise></choose>
+                <if test="!documents.isEmpty()">
+                    AND q.id IN <foreach collection="documents" item="id" open="(" close=")" separator=",">#{id}</foreach>
+                </if>
+            </otherwise>
+        </choose>
+        <include refid="inspectionScope"><property name="scope" value="receipt"/><property name="owner" value="r"/></include>
+        <include refid="inspectionScope"><property name="scope" value="purchase"/><property name="owner" value="p"/></include>
+        <include refid="inspectionScope"><property name="scope" value="material"/><property name="owner" value="m"/></include>
+    </select>
+    <!-- 可用量按目标业务独立计算；占用含所有部门草稿，不得因无权查看某笔下游而重复使用。 -->
+    <select id="qualityOptions" resultType="com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord">
+        SELECT t.id,t.kind,t.number,t.material_id,t.batch,t.remaining AS quantity
+        FROM (
+            SELECT q.id,q.kind,q.number,q.material_id,q.batch,q.create_time,
+            <choose>
+                <when test="target == 'Inbound'">q.quantity - COALESCE(q.rejected,0)</when>
+                <when test="target == 'Reject'">COALESCE(q.rejected,0)</when>
+                <otherwise>0</otherwise>
+            </choose>
+            - (SELECT COALESCE(SUM(c.quantity),0) FROM supply_record c
+                WHERE c.source_id=q.id AND c.id!=q.id AND c.kind=#{target}
+                AND c.deleted=0 AND c.status IN ('DRAFT','APPROVED','POSTED')) AS remaining
+            FROM supply_record q
+            JOIN basic_warehouse w ON w.id=q.warehouse_id AND w.deleted=0 AND w.enabled=1 AND w.parent_id IS NOT NULL
+            WHERE q.deleted=0 AND q.status='APPROVED'
+            <if test="keyword != null and keyword != ''">AND LOCATE(#{keyword},q.number)>0</if>
+            AND (1=0
+                <if test="sources.Quality != null">
+                    OR (q.kind='Quality'
+                    <include refid="inspectionScope"><property name="scope" value="sources.Quality"/><property name="owner" value="q"/></include>)
+                </if>
+                <if test="documents != null and !documents.isEmpty()">
+                    OR (q.id IN <foreach collection="documents" item="id" open="(" close=")" separator=",">#{id}</foreach>
+                    AND (1=0
+                        <if test="sources.FabricQuality != null">
+                            OR (q.kind='FabricQuality'
+                            <include refid="inspectionScope"><property name="scope" value="sources.FabricQuality"/><property name="owner" value="q"/></include>)
+                        </if>
+                        <if test="sources.AccessoryQuality != null">
+                            OR (q.kind='AccessoryQuality'
+                            <include refid="inspectionScope"><property name="scope" value="sources.AccessoryQuality"/><property name="owner" value="q"/></include>)
+                        </if>
+                    ))
+                </if>
+            )
+            <choose>
+                <when test="warehouses != null and warehouses.size() == 2">
+                    <foreach collection="warehouses" item="scope">
+                        <choose>
+                            <when test="scope.kind.name() == 'ALL'"/>
+                            <when test="scope.kind.name() == 'WAREHOUSES' and !scope.warehouseIds.isEmpty()">
+                                AND q.warehouse_id IN
+                                <foreach collection="scope.warehouseIds" item="wid" open="(" close=")" separator=",">#{wid}</foreach>
+                            </when>
+                            <otherwise>AND 1=0</otherwise>
+                        </choose>
+                    </foreach>
+                </when>
+                <otherwise>AND 1=0</otherwise>
+            </choose>
+        ) t
+        WHERE t.remaining>0
+        ORDER BY t.create_time DESC,t.id DESC LIMIT 100
+    </select>
     <select id="lock" resultType="long">
         SELECT id FROM supply_record WHERE id=#{id} AND deleted=0 FOR UPDATE
     </select>
@@ -54,7 +156,7 @@
             SELECT p.id, l.quantity AS qty
             FROM production p
             JOIN supply_record r ON r.order_id=p.order_id AND r.production_id=p.id AND r.kind='Progress' AND r.deleted=0
-            JOIN stock_line l ON l.progress_id=r.id AND l.deleted=0
+            JOIN stock_line l ON l.progress_id IS NOT NULL AND COALESCE(l.progress_id, l.source_line_id)=r.id AND l.deleted=0
             JOIN stock_document d ON d.id=l.document_id AND d.kind='selfin' AND d.deleted=0
                 AND d.status IN ('DRAFT','APPROVED','POSTED')
             <if test="exceptStockId != null">WHERE d.id != #{exceptStockId}</if>
@@ -99,7 +201,14 @@
     <!-- 单批次校验和批量报表采用同一扣减规则，d 为单头，l 为明细。 -->
     <sql id="stockPendingQuantity">
         CASE
-            WHEN d.kind IN ('transfer','sale','otherout','roll') THEN l.quantity
+            <!-- 配货一直占用至销售过账。关联销售草稿不再重复占用，销售冲销后配货自动恢复占用。 -->
+            WHEN d.kind='allocate' THEN l.quantity - COALESCE((
+                SELECT SUM(u.quantity) FROM stock_line u JOIN stock_document h ON h.id=u.document_id
+                WHERE COALESCE(u.progress_id, u.source_line_id)=l.id AND u.source_line_id IS NOT NULL
+                  AND u.deleted=0 AND h.deleted=0 AND h.kind='sale' AND h.status='POSTED'
+            ),0)
+            WHEN d.kind='sale' AND l.source_line_id IS NOT NULL THEN 0
+            WHEN d.kind IN ('transfer','sale','otherout','roll','factoryreject') THEN l.quantity
             WHEN d.kind='adjust' AND l.quantity &lt; 0 THEN -l.quantity
             WHEN d.kind='count' AND l.difference &lt; 0 THEN -l.difference
             ELSE 0 END
@@ -107,7 +216,7 @@
     <select id="stockPending" resultType="java.math.BigDecimal" useCache="false" flushCache="true">
         SELECT COALESCE(SUM(<include refid="stockPendingQuantity"/>),0)
         <include refid="stockClaims"/>
-        AND d.status IN ('DRAFT','APPROVED')
+        AND (d.status IN ('DRAFT','APPROVED') OR (d.status='POSTED' AND d.kind='allocate'))
         <if test="except != null">AND d.id != #{except}</if>
     </select>
     <select id="stockUsed" resultType="boolean" useCache="false" flushCache="true">
@@ -172,7 +281,7 @@
             AND id != #{id} AND <include refid="active"/> FOR SHARE)
             <!-- 报工已持排他锁，新建与编辑自制入库须持同一锁。此处按读已提交查询，避免反向锁库存单。 -->
             OR EXISTS(SELECT 1 FROM stock_line l JOIN stock_document d ON d.id=l.document_id
-                WHERE l.progress_id=#{id} AND l.deleted=0 AND d.deleted=0 AND d.kind='selfin'
+                WHERE l.progress_id IS NOT NULL AND COALESCE(l.progress_id, l.source_line_id)=#{id} AND l.deleted=0 AND d.deleted=0 AND d.kind='selfin'
                   AND d.status IN ('DRAFT','APPROVED','POSTED'))
     </select>
     <insert id="event">
@@ -200,4 +309,12 @@
         <if test="search != null">AND LOCATE(#{search},name)>0</if>
         ORDER BY id DESC LIMIT 100
     </select>
+    <!-- 检验员和建档部门属于业务关系，作废及冲销后仍需保留。 -->
+    <sql id="referencesInspectors">
+        EXISTS(SELECT 1 FROM supply_record WHERE deleted = 0 AND inspector_id IN
+               <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach> FOR SHARE)
+    </sql>
+    <sql id="referencesDepartment">
+        EXISTS(SELECT 1 FROM supply_record WHERE department_id = #{id} AND deleted = 0 FOR SHARE)
+    </sql>
 </mapper>

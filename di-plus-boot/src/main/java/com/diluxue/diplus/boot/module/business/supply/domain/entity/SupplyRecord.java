@@ -2,6 +2,7 @@ package com.diluxue.diplus.boot.module.business.supply.domain.entity;
 
 import com.baomidou.mybatisplus.annotation.*;
 import com.diluxue.diplus.base.common.domain.BaseEntity;
+import com.diluxue.diplus.boot.module.business.supply.constant.InspectionType;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import lombok.Data;
@@ -73,6 +74,16 @@ public class SupplyRecord extends BaseEntity {
     /** 缺陷说明 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public String defect;
+    /** 系统员工主键，读取姓名时复核员工范围。 */
+    public Long inspectorId;
+    /** 全检或抽检，见 {@link InspectionType}。 */
+    public String inspectionType;
+    /** 仅抽检时记录实抽量，全检按批次数计算。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public BigDecimal sampleQuantity;
+    /** 该批次检验项目与实测记录，保留换行。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public String inspectionItems;
     /** 已确认抵扣 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public Long reservationId;

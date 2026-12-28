@@ -22,6 +22,22 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class SupplyServiceTest {
+    /** 执行流程：已审凭证科目停用再启用 -> 拒绝删除、冲销或作废已被财务单据选用的科目。 */
+    @Test
+    void approvedSubjectsCanBeDisabledWithoutRemovingHistory() {
+        // 财务明细只允许引用已审科目，停用后历史仍需回显。
+        assertEquals("DISABLED", SupplyService.next(SupplyKind.Subject, "APPROVED", "disable"));
+        assertEquals("APPROVED", SupplyService.next(SupplyKind.Subject, "DISABLED", "enable"));
+        // 两种历史状态均不能通过业务动作移除。
+        for (var status : List.of("APPROVED", "DISABLED")) {
+            // 不得套用普通单据回退状态。
+            for (var action : List.of("delete", "reverse", "void")) {
+                // 非法动作必须在写入前失败。
+                assertThrows(BusinessException.class, () -> SupplyService.next(SupplyKind.Subject, status, action));
+            }
+        }
+    }
+
     /** 同一模板核验空关联、可见关联和被裁剪的关联 -> 只拒绝被裁剪的已映射字段。 */
     @Test
     void snapshotRejectsRedactedSourcesButAllowsActualNullAndUnmappedFields() {

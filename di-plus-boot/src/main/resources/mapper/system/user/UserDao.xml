@@ -305,6 +305,7 @@
                 OR merchandiser_id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
             ) FOR SHARE
         )
+            OR <include refid="com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao.referencesInspectors"/>
             OR <include refid="com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocumentDao.referencesEmployees"/>
     </select>
 </mapper>

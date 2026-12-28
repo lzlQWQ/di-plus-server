@@ -1,0 +1,363 @@
+package com.diluxue.diplus.boot.module.business.supply.service;
+
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.base.common.domain.RequestUser;
+import com.diluxue.diplus.base.common.domain.UserPermission;
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
+import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
+import com.diluxue.diplus.boot.module.business.supply.domain.vo.SupplyFields;
+import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemDao;
+import com.diluxue.diplus.boot.module.business.order.dao.TradeOrderDao;
+import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import com.diluxue.diplus.boot.module.system.user.dao.UserDao;
+import com.diluxue.diplus.boot.module.system.user.domain.entity.UserEntity;
+import java.io.IOException;
+import java.math.BigDecimal;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import org.apache.ibatis.builder.xml.XMLMapperBuilder;
+import org.apache.ibatis.io.Resources;
+import org.apache.ibatis.session.Configuration;
+import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+/**
+ * 检验单独立授权、抽检限额和新旧来源兼容。
+ * @author Codex
+ * @since 2026/12/28
+ */
+class InspectionTest {
+    /** 构造同一批次的质检占用，默认全检 -> 初始化不良数为零。 */
+    private static SupplyRecord claim(long id, SupplyKind kind, String quantity) {
+        // 金额精度无关，按收货单位原精度测试。
+        var row = new SupplyRecord();
+        row.id = id;
+        // 用业务枚举对应存量类型。
+        row.kind = kind.name();
+        row.status = "DRAFT";
+        row.inspectionType = "FULL";
+        // 不将十进制数量转换成浮点数。
+        row.quantity = new BigDecimal(quantity);
+        row.rejected = BigDecimal.ZERO;
+        return row;
+    }
+
+    /** 三入口共同占用 -> 剔除本单、冲销及非检验类型 -> 确认入库和不良退货可承接全部类型。 */
+    @Test
+    void sharesReceiptLimitAndPreservesOldQuality() {
+        // 假设历史批次曾被冲销。
+        var reversed = claim(4, SupplyKind.Quality, "100");
+        reversed.status = "REVERSED";
+        // 保留三种类型的有效草稿与一张无关单。
+        var claims = List.of(claim(1, SupplyKind.Quality, "1.3"), claim(2, SupplyKind.FabricQuality, "2.65"),
+                claim(3, SupplyKind.AccessoryQuality, "4.5"), reversed, claim(5, SupplyKind.Return, "2.2"));
+        // 新增必须扣减所有旧占用。
+        assertEquals(new BigDecimal("8.45"), SupplyService.inspected(claims, null));
+        // 编辑仅排除自身。
+        assertEquals(new BigDecimal("5.8"), SupplyService.inspected(claims, 2L));
+        // 合格及不良品分流均使用相同检验来源。
+        assertEquals(List.of("Quality", "FabricQuality", "AccessoryQuality"), SupplyKind.Inbound.sources);
+        // 不良品也能退回新旧的三类质检。
+        assertEquals(SupplyKind.Inbound.sources, SupplyKind.Reject.sources);
+    }
+
+    /** 全检成功 -> 非法方式和多填抽检量拒绝 -> 抽检的实检量和不良量均守边界。 */
+    @Test
+    void checksActualSamplesAndRejectsInvalidMode() {
+        // 最小实测样例允许十位小数。
+        var row = claim(1, SupplyKind.FabricQuality, "5");
+        // 全检无抽检数。
+        assertDoesNotThrow(() -> SupplyService.checkInspection(row));
+        // 未登记类型不能静默按全检处理。
+        row.inspectionType = "UNREGISTERED";
+        assertThrows(BusinessException.class, () -> SupplyService.checkInspection(row));
+        row.inspectionType = "SAMPLE";
+        // 抽检不能漏填。
+        assertThrows(BusinessException.class, () -> SupplyService.checkInspection(row));
+        for (String value : List.of("0", "-1", "5.0000000001")) {
+            // 实抽必须为正且不超过覆盖量。
+            row.sampleQuantity = new BigDecimal(value);
+            // 非法抽检数不得进入审批。
+            assertThrows(BusinessException.class, () -> SupplyService.checkInspection(row));
+        }
+        // 不良数刚好超过实抽量，仍不得保存。
+        row.sampleQuantity = new BigDecimal("1.25");
+        row.rejected = new BigDecimal("1.2500000001");
+        row.defect = "色差";
+        assertThrows(BusinessException.class, () -> SupplyService.checkInspection(row));
+        // 抽样全不合格允许记录。
+        row.rejected = row.sampleQuantity;
+        assertDoesNotThrow(() -> SupplyService.checkInspection(row));
+        // 超过零时原因不可清空。
+        row.defect = "  ";
+        assertThrows(BusinessException.class, () -> SupplyService.checkInspection(row));
+        row.rejected = BigDecimal.ZERO;
+        row.inspectionType = "FULL";
+        // 全检不能夹带实抽量。
+        assertThrows(BusinessException.class, () -> SupplyService.checkInspection(row));
+    }
+
+    /** 注册实际继承目录 -> 核验只读计算列及独立新增、修改权限。 */
+    @Test
+    void independentCatalogsWithReadOnlyResult() {
+        // 复现同一应用中三个质检入口同时注册。
+        var fields = new FieldAccess(SupplyFields.Quality.class, SupplyFields.QualityCreate.class,
+                SupplyFields.FabricQuality.class, SupplyFields.FabricQualityCreate.class,
+                SupplyFields.AccessoryQuality.class, SupplyFields.AccessoryQualityCreate.class);
+        // 两个新入口的字段授权相互隔离。
+        for (var kind : List.of(SupplyKind.FabricQuality, SupplyKind.AccessoryQuality)) {
+            // 原单输入和新增输入仅共享字段标识。
+            for (var key : kind.inputs) {
+                // 更新入口有独立可修改授权。
+                assertTrue(fields.definition(kind.resource, key).editable());
+                // 新增入口不复用编辑授权。
+                assertTrue(fields.definition(kind.resource + "Create", key).editable());
+            }
+            // 所有计算值和状态列禁止客户端写入。
+            for (var key : List.of("number", "status", "result", "accepted", "createTime", "updateTime")) {
+                // 只读字段注册独立查看权。
+                assertFalse(fields.definition(kind.resource, key).editable());
+                // 请求白名单中不得包含只读字段。
+                assertFalse(kind.inputs.contains(key));
+            }
+        }
+        // 旧入口没有跨模块的检验员可见权。
+        assertNull(fields.definition(SupplyKind.Quality.resource, "inspectorId"));
+    }
+
+    /** 已持久化员工在读取时被裁剪 -> 拒绝带该映射的通知 -> 仅查询使用固定人员列。 */
+    @Test
+    void inspectorPermissionsAreCheckedAfterProjection() {
+        // 已关联员工但无权显示姓名。
+        var row = claim(1, SupplyKind.AccessoryQuality, "10");
+        row.inspectorId = 9007199254740993L;
+        // 禁止隐藏字段通过关联映射发送。
+        assertThrows(BusinessException.class, () -> SupplyService.verifySnapshot(row, Map.of(), Set.of("inspectorId")));
+        // 授权的主键按字符串保留精度。
+        assertDoesNotThrow(() -> SupplyService.verifySnapshot(row, Map.of("inspectorId", "9007199254740993"), Set.of("inspectorId")));
+        // 人员条件列由服务端决定。
+        assertEquals("inspector_id IN ({0})", DataScopeOperations.personCondition("inspectorId", "{0}"));
+    }
+
+    /** 模拟来源撤权 -> 检查关联属性被逐项裁剪及来源主键交集为空 -> 禁止工作簿发现记录。 */
+    @Test
+    void lostReceiptAndInspectorGrantsAreNotBorrowedFromTarget() {
+        // 身份只让操作权限通过，以便独立验证字段权限。
+        var user = mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        // 空数据访问层使任何越过字段检查的查询都会导致用例失败。
+        var fields = mock(FieldAccess.class);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        // 从真实收货字段撤回批次查看。
+        when(fields.canView("supplyReceipt", "batch")).thenReturn(false);
+        // 当前入口自己的数量未被撤回。
+        var service = new SupplyService(null, null, fields, null, null, null, null, null, null,
+                null, null, null, null, null, null);
+        // 在当前线程放入测试账户，结束后清除。
+        RequestUtil.setRequestUser(user);
+        try {
+            for (var kind : List.of(SupplyKind.FabricQuality, SupplyKind.AccessoryQuality)) {
+                // 收货批次授权独立，检验量仍由本单控制。
+                assertEquals(Boolean.FALSE, ReflectionTestUtils.invokeMethod(service, "view", kind, "batch"));
+                assertEquals(Boolean.TRUE, ReflectionTestUtils.invokeMethod(service, "view", kind, "quantity"));
+                // 撤销来源物料权限后不应继续查询收到的主键。
+                when(fields.canView("supplyReceipt", "materialId")).thenReturn(false);
+                assertTrue(service.inspectionIds(kind, List.of(15L)).isEmpty());
+                // 员工姓名未授权，候选也不得返回主键。
+                when(fields.canView("systemUser", "realName")).thenReturn(false);
+                assertTrue(service.options(kind, "inspectorId", null, null).isEmpty());
+            }
+        } finally {
+            // 不污染其他用例的身份。
+            RequestUtil.remove();
+        }
+    }
+
+    /** 加载实际映射 -> 仅解析 SQL 模板，不创建数据库会话。 */
+    private Configuration mapper() throws IOException {
+        // 加载生产 XML，验证静态 include 和参数绑定后的结果。
+        var configuration = new Configuration();
+        // 仅使用类路径映射，不创建数据库会话。
+        String path = "mapper/business/supply/SupplyDao.xml";
+        try (var input = Resources.getResourceAsStream(path)) {
+            // 注册查询供离线渲染。
+            new XMLMapperBuilder(input, configuration, path, configuration.getSqlFragments()).parse();
+        }
+        return configuration;
+    }
+
+    /** 解析真实映射 -> 渲染三层来源范围 -> 验证收货、历史检验和无权分支，整个测试不连接数据库。 */
+    @Test
+    void mapperScopesBeforeCountingAndSeparatesArchive() throws IOException {
+        // 精确定位新查询。
+        var query = mapper().getMappedStatement(SupplyDao.class.getName() + ".inspectionReferences");
+        // 同时覆盖本人、指定部门与混合范围。
+        var params = new HashMap<String, Object>();
+        params.put("accessory", true);
+        // 收货限本人。
+        params.put("receipt", new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 1L, List.of()));
+        // 采购只取指定部门。
+        params.put("purchase", new ResolvedDataScope(ResolvedDataScope.Kind.DEPARTMENTS, 1L, List.of(2L)));
+        // 物料允许本人加部门。
+        params.put("material", new ResolvedDataScope(ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS, 1L, List.of(2L)));
+        // 收货候选不能包含已占满或未审核的来源。
+        var receipt = query.getBoundSql(params);
+        // 校验静态参数名已展开，真实数值采用参数绑定。
+        assertTrue(receipt.getParameterMappings().stream().anyMatch(p -> p.getProperty().equals("receipt.userId")));
+        // 三层范围各自限制对应的表别名。
+        for (String part : List.of("r.create_by = ?", "p.department_id IN", "m.department_id IN",
+                "OR m.create_by = ?", "'ACCESSORY_PURCHASE'", "SUM(c.quantity)", "r.status='APPROVED'")) {
+            // 任一来源范围缺失都会导致下拉越界。
+            assertTrue(receipt.getSql().contains(part), part);
+        }
+        // 已有检验不能因本单耗尽可检量而被隐藏。
+        params.put("documents", List.of(31L));
+        params.put("accessory", false);
+        params.put("receipt", new ResolvedDataScope(ResolvedDataScope.Kind.NONE, 1L, List.of()));
+        // 缺失收货权限时收敛为空。
+        var history = query.getBoundSql(params).getSql();
+        assertTrue(history.contains("q.id IN") && history.contains("'FabricQuality'") && history.contains("AND 1=0"));
+        // 历史回显不要求来源尚有余量。
+        assertFalse(history.contains("SUM(c.quantity)"));
+    }
+
+    /** 缺转单权时拒绝 -> 缺操作仓时无候选 -> 有权时仅显示对应方向净余量。 */
+    @Test
+    void requiresDestinationTransferAndWarehouseBeforeOfferingQuantities() {
+        // 测试普通员工，分别调整目标授权和可操作仓库。
+        var user = mock(RequestUser.class);
+        var permission = new UserPermission();
+        var fields = mock(FieldAccess.class);
+        // 保持字段可见，独立验证操作和仓库范围。
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        // 只对仓库操作权设置限制。
+        var resolver = mock(DataScopeResolver.class);
+        var all = new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 1L, List.of());
+        var none = new ResolvedDataScope(ResolvedDataScope.Kind.NONE, 1L, List.of());
+        var warehouse = new ResolvedDataScope(ResolvedDataScope.Kind.WAREHOUSES, 1L, List.of(), null, List.of(3L));
+        when(resolver.resolve(any())).thenReturn(all);
+        // 旧质检来源的标签需使用服务端已扣量的 quantity。
+        var dao = mock(SupplyDao.class);
+        var service = new SupplyService(dao, null, fields, null, null, resolver, null, null, null,
+                null, null, null, null, null, null);
+        RequestUtil.setRequestUser(user);
+        try {
+            for (var target : List.of(SupplyKind.Inbound, SupplyKind.Reject)) {
+                // 未授转单，只看得到本人目标单据。
+                permission.setPermissionList(List.of(target.permission + "query", "supply:quality:query", "basic:warehouse:query"));
+                RequestUtil.setPermissionSource(() -> permission);
+                assertThrows(BusinessException.class, () -> service.options(target, "sourceId", null, null));
+                // 库位接口也不能通过质检主键反查仓库。
+                if (target == SupplyKind.Inbound) {
+                    assertThrows(BusinessException.class, () -> service.options(target, "binId", 11L, null));
+                }
+                // 仅有仓库查询权的用户没有可转来源。
+                permission.setPermissionList(List.of(target.permission + "query", target.permission + "transfer",
+                        "supply:quality:query", "basic:warehouse:query"));
+                RequestUtil.setPermissionSource(() -> permission);
+                when(resolver.resolve(DataScopeTypeEnum.WAREHOUSE_OPERATE)).thenReturn(none);
+                assertTrue(service.options(target, "sourceId", null, null).isEmpty());
+                // 恢复仓库操作权，模拟两种方向下分别剩余的数量。
+                when(resolver.resolve(DataScopeTypeEnum.WAREHOUSE_OPERATE)).thenReturn(warehouse);
+                var row = claim(11L, SupplyKind.Quality, target == SupplyKind.Inbound ? "8.10" : "0.20");
+                row.number = "IQ11";
+                when(dao.qualityOptions(target.name(), null, Map.of("Quality", all), List.of(all, warehouse), List.of()))
+                        .thenReturn(List.of(row));
+                // 后端标签明确为净余量，不会再次减去不良数。
+                String suffix = target == SupplyKind.Inbound ? "可入库 8.1" : "可退货 0.2";
+                assertEquals(List.of(new SupplyService.Option("11", "IQ11 · " + suffix)),
+                        service.options(target, "sourceId", null, null));
+            }
+        } finally {
+            // 权限不跨测试共享。
+            RequestUtil.remove();
+        }
+    }
+
+    /** 实际渲染两种目标的查询 -> 检查有效占用、双仓范围和净量过滤先于排序、截断。 */
+    @Test
+    void remainingQuantityFiltersBeforeLimitForBothTargets() throws IOException {
+        // 从业务 Mapper 生成参数化 SQL。
+        var query = mapper().getMappedStatement(SupplyDao.class.getName() + ".qualityOptions");
+        // 原质检只限本人，新检验单追加上游主键交集。
+        var self = new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 1L, List.of());
+        var warehouse = new ResolvedDataScope(ResolvedDataScope.Kind.WAREHOUSES, 1L, List.of(), null, List.of(3L));
+        for (String target : List.of("Inbound", "Reject")) {
+            // 保持两种仓库范围独立传入。
+            var bound = query.getBoundSql(Map.of("target", target, "keyword", "IQ", "warehouses", List.of(warehouse, warehouse),
+                    "documents", List.of(11L, 12L), "sources", Map.of("Quality", self, "FabricQuality", self)));
+            // 只压缩空白，保留业务表达式。
+            String sql = bound.getSql().replaceAll("\\s+", " ");
+            // 合格和不合格分别扣减本方向已占量。
+            assertEquals(target.equals("Inbound"), sql.contains("q.quantity - COALESCE(q.rejected,0)"));
+            assertTrue(sql.contains("COALESCE(q.rejected,0) - (SELECT COALESCE(SUM(c.quantity),0)"));
+            assertTrue(sql.contains("c.kind=?") && sql.contains("c.deleted=0 AND c.status IN ('DRAFT','APPROVED','POSTED')"));
+            // 不得出现未授权的辅料检验分支。
+            assertTrue(sql.contains("q.kind='Quality'") && sql.contains("q.kind='FabricQuality'") && !sql.contains("AccessoryQuality"));
+            // 两个仓库集合必须共同限制目标范围。
+            assertNotEquals(sql.indexOf("q.warehouse_id IN"), sql.lastIndexOf("q.warehouse_id IN"));
+            assertTrue(sql.contains("WHERE t.remaining>0 ORDER BY t.create_time DESC,t.id DESC LIMIT 100"));
+            // 绑定参数名必须已展开到静态映射。
+            assertTrue(bound.getParameterMappings().stream().anyMatch(p -> p.getProperty().equals("sources.Quality.userId")));
+        }
+    }
+
+    /** 锁定真实员工 -> 并发删除、停用和专用账号均拒绝 -> 仅有效员工可通过。 */
+    @Test
+    void saveLocksInspectorAndRejectsAnAccountThatDisappeared() {
+        // 采购和物料均满足面料要求，单独改变员工锁定结果。
+        var user = mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        var fields = mock(FieldAccess.class);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        var orders = mock(TradeOrderDao.class);
+        var purchase = new TradeOrderEntity();
+        purchase.setKind("FABRIC_PURCHASE");
+        when(orders.selectById(9L)).thenReturn(purchase);
+        var items = mock(MaterialItemDao.class);
+        when(items.accessory(4L)).thenReturn(false);
+        // 本人范围只能选择当前员工。
+        var resolver = mock(DataScopeResolver.class);
+        var self = new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 1L, List.of());
+        when(resolver.resolve(DataScopeTypeEnum.USER)).thenReturn(self);
+        var users = mock(UserDao.class);
+        var service = new SupplyService(null, null, fields, null, null, resolver, orders, null, null,
+                null, null, items, null, null, null);
+        ReflectionTestUtils.setField(service, "users", users);
+        var row = claim(12L, SupplyKind.FabricQuality, "2");
+        row.purchaseOrderId = 9L;
+        row.materialId = 4L;
+        row.inspectorId = 1L;
+        RequestUtil.setRequestUser(user);
+        try {
+            // 模拟候选加载后该员工被删除，锁定返回空。
+            assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "verifyInspection", SupplyKind.FabricQuality, row));
+            var inspector = new UserEntity();
+            inspector.setRealName("检验员");
+            inspector.setDisabledFlag(true);
+            inspector.setUserUid("staff");
+            when(users.lockTarget(1L, self)).thenReturn(inspector);
+            // 锁定到停用员工和开放账户时均不能保存。
+            assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "verifyInspection", SupplyKind.FabricQuality, row));
+            inspector.setDisabledFlag(false);
+            inspector.setUserUid("OPEN:service");
+            assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "verifyInspection", SupplyKind.FabricQuality, row));
+            // 仅真实有效的员工可参与审批。
+            inspector.setUserUid("staff");
+            ReflectionTestUtils.invokeMethod(service, "verifyInspection", SupplyKind.FabricQuality, row);
+            verify(users, times(4)).lockTarget(1L, self);
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+}

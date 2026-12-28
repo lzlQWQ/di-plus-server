@@ -1,16 +1,47 @@
 package com.diluxue.diplus.boot.module.business.supply.dao;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
 import java.math.BigDecimal;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 
 /** 行锁和只供服务内部使用的跨部门占用合计。 */
 @Mapper
 public interface SupplyDao extends BaseMapper<SupplyRecord> {
+    /**
+     * 按收货、采购、物料三重范围取来源或检验单主键，任何范围缺失均不返回记录。
+     * @param accessory 为真仅匹配辅料收货及其检验单
+     * @param receipt 收货记录范围
+     * @param purchase 同类别采购单范围
+     * @param material 同类别物料范围
+     * @param documents 空引用选收货，空集合选所有检验单，否则只取指定检验单
+     * @return 来源实际可见的主键，仍由调用方追加目标单据和仓库范围
+     */
+    List<Long> inspectionReferences(@Param("accessory") boolean accessory,
+                                    @Param("receipt") ResolvedDataScope receipt,
+                                    @Param("purchase") ResolvedDataScope purchase,
+                                    @Param("material") ResolvedDataScope material,
+                                    @Param("documents") List<Long> documents);
+
+    /**
+     * 扣减同类下游有效占量后，取仍可入库或退货的质检记录，缺少记录及仓库范围时不返回。
+     * @param target 仅限采购入库或不良退货
+     * @param keyword 质检单号关键字
+     * @param sources 以有权质检入口为键的单据写前读取范围
+     * @param warehouses 必须同时具备的仓库查询和操作范围
+     * @param documents 通过三重来源权限的面辅料检验单主键，不含原来料质检
+     * @return 最多一百个批次，quantity 是当前目标单据可转的剩余量
+     */
+    List<SupplyRecord> qualityOptions(@Param("target") String target, @Param("keyword") String keyword,
+                                      @Param("sources") Map<String, ResolvedDataScope> sources,
+                                      @Param("warehouses") List<ResolvedDataScope> warehouses,
+                                      @Param("documents") List<Long> documents);
+
     Long lock(@Param("id") Long id);
     Long lockLine(@Param("id") Long id, @Param("factory") Long factory);
     Long lockOrder(@Param("id") Long id);

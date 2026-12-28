@@ -76,6 +76,8 @@ public class DataScopeOperations {
             case "patternMakerId" -> "pattern_maker_id";
             case "draftsmanId" -> "draftsman_id";
             case "employeeId" -> "employee_id";
+            // 面辅料检验单人员筛选及本人关联只读范围使用同一固定列。
+            case "inspectorId" -> "inspector_id";
             default -> throw new IllegalArgumentException("人员字段未登记");
         };
         return column+" IN ("+placeholders+")";

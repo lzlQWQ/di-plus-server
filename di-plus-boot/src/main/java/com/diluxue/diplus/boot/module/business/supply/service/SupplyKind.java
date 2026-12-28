@@ -12,10 +12,18 @@ public enum SupplyKind {
             "bizDate purchaseId warehouseId batch quantity remark", "bizDate purchaseId warehouseId batch quantity", ""),
     Quality("来料质检", DataScopeTypeEnum.SUPPLY_QUALITY, false,
             "bizDate sourceId quantity rejected defect remark", "bizDate sourceId quantity rejected", "Receipt"),
+    /** 面料收货批次，来源限定面料采购和面料档案。 */
+    FabricQuality("面料检验单", DataScopeTypeEnum.SUPPLY_FABRIC_QUALITY, false,
+            "bizDate sourceId inspectorId inspectionType quantity sampleQuantity rejected defect inspectionItems remark",
+            "bizDate sourceId inspectorId inspectionType quantity rejected", "Receipt"),
+    /** 辅料检验独立授权，与面料检验共用收货占量算法。 */
+    AccessoryQuality("辅料检验单", DataScopeTypeEnum.SUPPLY_ACCESSORY_QUALITY, false,
+            "bizDate sourceId inspectorId inspectionType quantity sampleQuantity rejected defect inspectionItems remark",
+            "bizDate sourceId inspectorId inspectionType quantity rejected", "Receipt"),
     Inbound("采购入库", DataScopeTypeEnum.SUPPLY_INBOUND, true,
-            "bizDate sourceId binId quantity remark", "bizDate sourceId binId quantity", "Quality"),
+            "bizDate sourceId binId quantity remark", "bizDate sourceId binId quantity", "Quality FabricQuality AccessoryQuality"),
     Reject("不良退货", DataScopeTypeEnum.SUPPLY_REJECT, false,
-            "bizDate sourceId quantity remark", "bizDate sourceId quantity", "Quality"),
+            "bizDate sourceId quantity remark", "bizDate sourceId quantity", "Quality FabricQuality AccessoryQuality"),
     Return("采购退货", DataScopeTypeEnum.SUPPLY_RETURN, true,
             "bizDate sourceId quantity remark", "bizDate sourceId quantity", "Inbound"),
     Hold("库存抵扣", DataScopeTypeEnum.SUPPLY_HOLD, false,
@@ -73,5 +81,16 @@ public enum SupplyKind {
 
     public boolean archive() {
         return this == Subject;
+    }
+
+    /** 核对单据类型 -> 仅面辅料分立入口要求检验员和抽检信息。 */
+    public boolean inspection() {
+        return this == FabricQuality || this == AccessoryQuality;
+    }
+
+    /** 识别新旧质检 -> 对同一收货批次统一扣减可检数量。 */
+    public boolean quality() {
+        // 通用来料质检的历史单据与分档检验单共用入库、退货链。
+        return this == Quality || inspection();
     }
 }

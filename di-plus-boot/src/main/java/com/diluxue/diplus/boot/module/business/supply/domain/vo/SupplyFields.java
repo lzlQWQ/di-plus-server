@@ -2,6 +2,7 @@ package com.diluxue.diplus.boot.module.business.supply.domain.vo;
 
 import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.permission.FieldResource;
+import com.diluxue.diplus.boot.module.business.supply.constant.InspectionType;
 
 /** 独立登记各单据的查看、编辑及新增权限。只用作目录，输出在投影前同时校验来源。 */
 public final class SupplyFields {
@@ -143,6 +144,86 @@ public final class SupplyFields {
         private Boolean defect;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "备注", editable = true, order = 6)
         private Boolean remark;
+    }
+
+    /** 面料检验单，沿用来料质检的字段定义，授权按本资源独立登记。 */
+    @FieldResource(value = "supplyFabricQuality", name = "面料检验单", purpose = FieldResource.Purpose.OUTPUT)
+    public static class FabricQuality extends Quality {
+        /** 检验员的字段授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "检验员", editable = true, order = 19)
+        private Boolean inspectorId;
+        /** 检验方式，见 {@link InspectionType}的字段授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "检验方式", editable = true, order = 20)
+        private Boolean inspectionType;
+        /** 实抽数量的字段授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "实抽数量", editable = true, order = 21)
+        private Boolean sampleQuantity;
+        /** 检验项目的字段授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "检验项目", editable = true, order = 22)
+        private Boolean inspectionItems;
+        /** 合格数的字段授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "合格数", editable = false, order = 23)
+        private Boolean accepted;
+        /** 检验结果的字段授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "检验结果", editable = false, order = 24)
+        private Boolean result;
+    }
+
+    /** 面料检验单·新增，沿用来料质检的字段定义，授权按本资源独立登记。 */
+    @FieldResource(value = "supplyFabricQualityCreate", name = "面料检验单·新增", purpose = FieldResource.Purpose.OUTPUT)
+    public static class FabricQualityCreate extends QualityCreate {
+        /** 检验员的新增填写。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "检验员", editable = true, order = 7)
+        private Boolean inspectorId;
+        /** 检验方式，见 {@link InspectionType}的新增填写。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "检验方式", editable = true, order = 8)
+        private Boolean inspectionType;
+        /** 实抽数量的新增填写。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "实抽数量", editable = true, order = 9)
+        private Boolean sampleQuantity;
+        /** 检验项目的新增填写。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "检验项目", editable = true, order = 10)
+        private Boolean inspectionItems;
+    }
+
+    /** 辅料检验单，沿用来料质检的字段定义，授权按本资源独立登记。 */
+    @FieldResource(value = "supplyAccessoryQuality", name = "辅料检验单", purpose = FieldResource.Purpose.OUTPUT)
+    public static class AccessoryQuality extends Quality {
+        /** 检验员的字段授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "检验员", editable = true, order = 19)
+        private Boolean inspectorId;
+        /** 检验方式，见 {@link InspectionType}的字段授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "检验方式", editable = true, order = 20)
+        private Boolean inspectionType;
+        /** 实抽数量的字段授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "实抽数量", editable = true, order = 21)
+        private Boolean sampleQuantity;
+        /** 检验项目的字段授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "检验项目", editable = true, order = 22)
+        private Boolean inspectionItems;
+        /** 合格数的字段授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "合格数", editable = false, order = 23)
+        private Boolean accepted;
+        /** 检验结果的字段授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "检验结果", editable = false, order = 24)
+        private Boolean result;
+    }
+
+    /** 辅料检验单·新增，沿用来料质检的字段定义，授权按本资源独立登记。 */
+    @FieldResource(value = "supplyAccessoryQualityCreate", name = "辅料检验单·新增", purpose = FieldResource.Purpose.OUTPUT)
+    public static class AccessoryQualityCreate extends QualityCreate {
+        /** 检验员的新增填写。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "检验员", editable = true, order = 7)
+        private Boolean inspectorId;
+        /** 检验方式，见 {@link InspectionType}的新增填写。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "检验方式", editable = true, order = 8)
+        private Boolean inspectionType;
+        /** 实抽数量的新增填写。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "实抽数量", editable = true, order = 9)
+        private Boolean sampleQuantity;
+        /** 检验项目的新增填写。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "检验项目", editable = true, order = 10)
+        private Boolean inspectionItems;
     }
 
     @FieldResource(value = "supplyInbound", name = "采购入库", purpose = FieldResource.Purpose.OUTPUT)

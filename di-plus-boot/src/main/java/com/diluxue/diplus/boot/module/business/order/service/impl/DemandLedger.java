@@ -3,6 +3,8 @@ package com.diluxue.diplus.boot.module.business.order.service.impl;
 import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocumentDao;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
+import com.diluxue.diplus.boot.module.business.supply.service.SupplyService;
+import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
@@ -396,8 +398,13 @@ class DemandLedger {
     private void decorateExecution(List<OrderLineEntity> children,Map<Long,List<OrderLineVO>> views) {
         if (!fields.canView("fabricPurchaseLine","quantity")) return;
         boolean production=current()==PRODUCTION_ORDER;
+        // 旧来料质检和同类新检验单共用采购行额度，汇总时缺少任一实际来源都不能显示部分合格量。
         var expected=production ? List.of(SupplyKind.Schedule,SupplyKind.Progress,SupplyKind.Outsource,SupplyKind.Accept)
-                : List.of(SupplyKind.Receipt,SupplyKind.Quality,SupplyKind.Inbound,SupplyKind.Reject,SupplyKind.Return);
+                : List.of(SupplyKind.Receipt, SupplyKind.Quality,
+                        current().accessory() ? SupplyKind.AccessoryQuality : SupplyKind.FabricQuality,
+                        SupplyKind.Inbound, SupplyKind.Reject, SupplyKind.Return);
+        // 跨两次质检归集保存不可见的采购行，不能由后续入口重新填入。
+        var hiddenQuality = new HashSet<Long>();
         var permission=RequestUtil.getUserPermission();
         boolean admin=Boolean.TRUE.equals(RequestUtil.getRequestUser().getAdministratorFlag());
         // 操作权已计入仓库查询范围，不能用旧的授权单据扩大可见集合。
@@ -405,20 +412,38 @@ class DemandLedger {
         var ids=children.stream().map(OrderLineEntity::getId).toList();
         var key=production ? "production_id":"purchase_id";
         for (var k:expected) {
-            if (!admin && (permission==null || permission.getPermissionList()==null ||
-                    !permission.getPermissionList().contains(k.permission+"query"))) continue;
+            // 每类检验分别校验操作和字段；无权时只查对应的采购行主键以禁止部分汇总。
+            boolean query = admin || permission != null && permission.getPermissionList() != null
+                    && permission.getPermissionList().contains(k.permission + "query");
+            // 质检和生产验收均要减去不良数。
             boolean qualified=k.inputs.contains("rejected");
-            if (!fields.canView(k.resource,"quantity") || !fields.canView(k.resource,"status") ||
-                    (qualified && !fields.canView(k.resource,"rejected"))) continue;
+            if (!query || !fields.canView(k.resource,"quantity") || !fields.canView(k.resource,"status") ||
+                    (qualified && !fields.canView(k.resource,"rejected")) || k.inspection()
+                    && (!fields.canView(k.resource, "accepted") || !SupplyService.canReadInspectionSources(current(), fields))) {
+                if (k.quality()) {
+                    // 无权的新旧单若确实存在，不能把另一类检验量当作全部合格量。
+                    supply.selectList(Wrappers.lambdaQuery(SupplyRecord.class).select(SupplyRecord::getPurchaseId)
+                            .eq(SupplyRecord::getKind, k.name()).eq(SupplyRecord::getStatus, "APPROVED")
+                            .in(SupplyRecord::getPurchaseId, ids)).forEach(row -> hiddenQuality.add(row.purchaseId));
+                }
+                continue;
+            }
             var all=supply.selectList(Wrappers.query(SupplyRecord.class)
                     .select("id","production_id","purchase_id","warehouse_id","quantity","rejected")
                     .eq("kind",k.name()).eq("status",k.posting?"POSTED":"APPROVED").in(key,ids));
-            var hidden=new HashSet<Long>();
+            // 两种检验入口共享遮蔽集合，其他执行量分别处理。
+            var hidden = k.quality() ? hiddenQuality : new HashSet<Long>();
             if (!admin && !all.isEmpty()) {
                 var filter=Wrappers.lambdaQuery(SupplyRecord.class).select(SupplyRecord::getId)
                         .in(SupplyRecord::getId,all.stream().map(SupplyRecord::getId).toList());
                 var visible=supply.selectList(scopes.query(filter,k.scope,SupplyRecord::getDepartmentId,SupplyRecord::getCreateBy))
                         .stream().map(SupplyRecord::getId).collect(Collectors.toSet());
+                if (k.inspection() && !visible.isEmpty()) {
+                    // 按收货、采购行及面辅料档案重新求交集，撤权的间接来源不能参与可见汇总。
+                    visible.retainAll(supply.inspectionReferences(current().accessory(), resolver.resolve(SupplyKind.Receipt.scope),
+                            resolver.resolve(current().scope), resolver.resolve(MaterialArchive.of(current().accessory()).scope),
+                            List.copyOf(visible)));
+                }
                 for (var r:all) if (!visible.contains(r.id) || (r.warehouseId!=null
                         && warehouses.kind()!=ResolvedDataScope.Kind.ALL && !warehouses.warehouseIds().contains(r.warehouseId)))
                     hidden.add(production?r.productionId:r.purchaseId);
@@ -434,7 +459,10 @@ class DemandLedger {
                         line.setReceivedQty(qty);
                         if (line.getQuantity()!=null) line.setTransitQty(line.getQuantity().subtract(qty).max(ZERO));
                     }
-                    case Quality -> line.setQualifiedQty(qty);
+                    case Quality, FabricQuality, AccessoryQuality -> {
+                        // 两类生效检验量相加，不能以最后查询到的数量覆盖历史合格量。
+                        line.setQualifiedQty(line.getQualifiedQty() == null ? qty : line.getQualifiedQty().add(qty));
+                    }
                     case Inbound -> line.setStockInQty(qty);
                     case Reject -> line.setRejectedReturnQty(qty);
                     case Return -> line.setReturnedQty(qty);
@@ -445,6 +473,11 @@ class DemandLedger {
                     default -> throw new IllegalStateException("未登记的执行进度");
                 }
             }
+        }
+        if (!hiddenQuality.isEmpty()) {
+            // 后一次查询发现无权来源时，清除上一轮可能已经填入的合格量。
+            views.values().stream().flatMap(Collection::stream).filter(line -> hiddenQuality.contains(line.getId()))
+                    .forEach(line -> line.setQualifiedQty(null));
         }
     }
 }
