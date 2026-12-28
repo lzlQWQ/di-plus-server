@@ -71,6 +71,11 @@ public class MpsCostVO implements PageDesignService.Row {
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "已确认", editable = false, order = 4)
     private Boolean confirmed;
 
+    /** 核算状态的子类，未确认时区分结案归集与撤销。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty("confirmed")
+    private Boolean collected;
+
     /** 操作人。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "操作人", editable = false, order = 5)

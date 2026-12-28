@@ -62,6 +62,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Propagation;
 
 import static java.math.BigDecimal.ZERO;
 
@@ -80,6 +81,8 @@ public class MpsCostService {
     private static final String LINE = "mpsCostLine";
     /** 只读设计投影来自制单。 */
     private static final String MPS = "mpsOrder";
+    /** 结案不撤销原审核及实际成本。 */
+    private static final Set<String> COST_STATES = Set.of(MpsService.APPROVED, MpsService.CLOSED);
     /** 已结案采购保留既有入库的计价依据，草稿和作废单均不可用于核算。 */
     private static final Set<String> PURCHASE_STATES = Set.of("APPROVED", "FINANCED", "CLOSED");
     /** 对确认动作必需的全部可复核信息。 */
@@ -583,12 +586,13 @@ public class MpsCostService {
         var row = new MpsCostVO();
         row.setId(doc.id);
         row.setVersion(doc.version);
-        // 修订号奇偶可透露确认状态，状态隐藏时同步隐藏
+        // 未授权核算状态时不返回核算修订和动作
         if (see(COST, "confirmed")) row.setRevision(event == null ? 0 : event.getRevision());
         if (see(COST, "number") && mps.authorized("number")) row.setNumber(doc.number);
         if (see(COST, "date") && mps.authorized("date")) row.setDate(doc.date);
         if (see(COST, "totalQuantity") && mps.authorized("totalQuantity")) row.setTotalQuantity(plain(doc.totalQuantity));
         if (see(COST, "confirmed")) row.setConfirmed(event != null && event.getConfirmed());
+        if (event != null && see(COST, "confirmed")) row.setCollected(event.getCollected());
         if (event != null && see(COST, "confirmed", "operatorName")) row.setOperatorName(names.get(event.getCreateBy()));
         if (event != null && see(COST, "confirmed", "operationTime")) row.setOperationTime(event.getCreateTime());
         return row;
@@ -630,7 +634,7 @@ public class MpsCostService {
         // 查询前核验制单来源及审核状态
         authorize();
         var doc = mps.get(id, false);
-        require(MpsService.APPROVED.equals(doc.status));
+        require(COST_STATES.contains(doc.status));
         // 读取最新版本与可见操作人姓名
         var last = latest(id);
         var row = header(doc, last, names(last == null ? List.of() : List.of(last)));
@@ -678,6 +682,35 @@ public class MpsCostService {
         return rows;
     }
 
+    /**
+     * 在制单结案事务内归集。重验来源与授权 -> 保留已确认版本或锁内试算 -> 追加未确认版本。
+     * @param id 正在结案的制单主键
+     * @param version 结案前的制单版本
+     * @throws BusinessException 无权限、数据过期或依据缺失时整笔结案失败
+     */
+    @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
+    public void collectOnClose(Long id, Integer version) {
+        // 自动归集不借用制单结案权读取成本资料。
+        RequestUtil.requireOpenRoute("GET /openapi/mps/cost/{id}");
+        authorize();
+        require(allowed("mps:order:close") && allowed("mps:cost:collect") && completeAccess());
+        // 沿用人工确认的生产订单、制单和款号写入范围。
+        var doc = mps.get(id, true);
+        check(MpsService.APPROVED.equals(doc.status) && doc.version.equals(version), "制单已变化，请刷新后重试");
+        var last = latest(id);
+        boolean confirmed = last != null && last.getConfirmed();
+        // 已确认时仅核实既有来源的访问权，不覆盖原核算口径。
+        var result = confirmed ? last.getResult() : collect(doc);
+        var access = accessible(result.sources());
+        require(result.sources().stream().allMatch(r -> readable(r, access)));
+        if (confirmed) return;
+        // 不写入缺项或仅部分来源可见的成本快照。
+        var trial = new MpsCostVO();
+        calculate(result, trial, requiredMaterials(doc));
+        check(trial.getIssues().isEmpty(), "无法归集成本，请先核对制单成本试算中的缺项");
+        saveEvent(doc.id, last == null ? 1 : last.getRevision() + 1, false, true, result, fingerprint(result));
+    }
+
     /** 检查来源与事件版本 -> 确认时重新试算并比对指纹，撤销时沿用原值 -> 锁内追加一次事件。 */
     @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
     public void append(MpsCostUpdateDTO input, boolean confirm) {
@@ -685,7 +718,7 @@ public class MpsCostService {
         authorize();
         require(allowed(confirm ? "mps:cost:confirm" : "mps:cost:revoke") && completeAccess());
         var doc = mps.get(input.getId(), true);
-        require(MpsService.APPROVED.equals(doc.status));
+        require(COST_STATES.contains(doc.status));
         // 持有制单排他锁后重新读取事件状态，防止并发双写
         var last = latest(doc.id);
         validate(input, doc.version, last, confirm);
@@ -700,17 +733,25 @@ public class MpsCostService {
             check(trial.getIssues().isEmpty(), "核算依据不完整，请查看试算提示");
             check(fingerprint(result).equals(input.getFingerprint()), "核算依据已变化，请重新试算");
         }
+        // 人工操作和结案归集使用同一修订序列。
+        saveEvent(doc.id, input.getRevision() + 1, confirm, false, result,
+                confirm ? input.getFingerprint() : last.getFingerprint());
+    }
+
+    /** 持有制单锁 -> 写入归集、确认或撤销的结果 -> 由制单修订唯一键防重。 */
+    private void saveEvent(Long id, int revision, boolean confirmed, boolean collected, CostResultBO result, String digest) {
         // 插入新版本而非覆盖旧结果，数据库唯一键兜底
         var event = new MpsCostEntity();
-        event.setMpsId(doc.id);
-        event.setConfirmed(confirm);
-        event.setRevision(input.getRevision() + 1);
-        event.setFingerprint(confirm ? input.getFingerprint() : last.getFingerprint());
+        event.setMpsId(id);
+        event.setConfirmed(confirmed);
+        event.setCollected(collected);
+        event.setRevision(revision);
+        event.setFingerprint(digest);
         event.setResult(result);
         // 认领前校验实时会话，避免撤权窗口继续操作
         RequestUtil.verifyCurrentSession();
         check(costs.insert(event) == 1, "核算版本写入失败");
-        log.info("制单成本 - 记录核算版本, mpsId: {}", doc.id);
+        log.info("制单成本 - 记录核算版本, mpsId: {}, revision: {}, collected: {}", id, revision, collected);
     }
 
     /** 核验制单和修订号 -> 验证当前状态允许目标动作。 */
@@ -749,7 +790,7 @@ public class MpsCostService {
             var batch = ids.subList(from, Math.min(ids.size(), from + 500));
             var q = Wrappers.lambdaQuery(MpsOrder.class)
                     .select(MpsOrder::getId, MpsOrder::getVersion, MpsOrder::getNumber, MpsOrder::getDate, MpsOrder::getTotalQuantity)
-                    .in(MpsOrder::getId, batch).eq(MpsOrder::getStatus, MpsService.APPROVED)
+                    .in(MpsOrder::getId, batch).in(MpsOrder::getStatus, COST_STATES)
                     .eq(query.getMpsId() != null, MpsOrder::getId, query.getMpsId())
                     .like(StringUtils.isNotBlank(query.getKeyword()), MpsOrder::getNumber, StringUtils.trim(query.getKeyword()))
                     .ge(query.getStartDate() != null, MpsOrder::getDate, query.getStartDate())

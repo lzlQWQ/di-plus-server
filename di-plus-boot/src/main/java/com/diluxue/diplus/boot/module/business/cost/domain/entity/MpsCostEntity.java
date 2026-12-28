@@ -27,6 +27,8 @@ public class MpsCostEntity extends BaseEntity {
     private Integer revision;
     /** 本次操作后是否有效。 */
     private Boolean confirmed;
+    /** 结案归集的未确认版本，有别于手工撤销。 */
+    private Boolean collected;
     /** 只保存经服务端核实的核算依据。 */
     @TableField(typeHandler = JacksonTypeHandler.class)
     private CostResultBO result;
