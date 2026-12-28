@@ -10,6 +10,8 @@ import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.BizNoUtil;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
+import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocumentDao;
+import com.diluxue.diplus.boot.module.business.cost.dao.MpsCostDao;
 import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
 import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemDao;
 import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemEntity;
@@ -31,6 +33,8 @@ import com.diluxue.diplus.boot.module.business.product.item.dao.*;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.*;
 import com.diluxue.diplus.boot.module.business.product.route.dao.*;
 import com.diluxue.diplus.boot.module.business.product.route.domain.entity.*;
+import com.diluxue.diplus.boot.module.business.stock.dao.StockLineDao;
+import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
@@ -57,6 +61,8 @@ public class MpsService {
     private static final String RESOURCE = "mpsOrder", ORDER = "productionOrder", LINE = "productionOrderLine";
     private static final String BOM = "productionOrderBom", ITEM = "productItem", OP = "processOperation";
     private static final String EXPIRED = "单据已变化，请刷新后重试";
+    /** 下游选择器最多同时提供的制单数，继续检索时可指定生产单或制单号。 */
+    private static final int EXECUTION_LIMIT = 50;
     private final MpsOrderDao orders;
     private final MpsLineDao lines;
     private final MpsStepDao steps;
@@ -75,6 +81,10 @@ public class MpsService {
     private final ProductItemRouteHeaderDao headers;
     private final ProcessOperationDao operations;
     private final NoticeDao notices;
+    private final SupplyDao supplies;
+    private final CooperationDocumentDao cooperation;
+    private final StockLineDao stock;
+    private final MpsCostDao costs;
     private final DataScopeOperations scopes;
     private final DataScopeResolver resolver;
     private final FieldAccess fields;
@@ -425,7 +435,7 @@ public class MpsService {
     }
 
     /** 配色、分码、PO 有限制时逐行匹配。每行用量沿用物料计划的小数精度。 */
-    static List<Bom> allocate(MpsData.Material material, List<MpsLine> rows) {
+    public static List<Bom> allocate(MpsData.Material material, List<MpsLine> rows) {
         if (material.singleQty() == null || material.singleQty().signum() <= 0) return List.of();
         return rows.stream().filter(row -> material.productionLines()!=null
                         ? material.productionLines().contains(row.productionLineId)
@@ -786,7 +796,12 @@ public class MpsService {
     private void writeLines(Long id,List<MpsLine> old,List<MpsLine> rows,boolean add) {
         var oldKeys = rows.stream().map(MpsLine::getId).toList();
         var removed = old.stream().map(MpsLine::getId).filter(key -> !oldKeys.contains(key)).toList();
-        if (!removed.isEmpty()) check(lines.deleteByIds(removed)==removed.size(),EXPIRED);
+        if (!removed.isEmpty()) {
+            // 反审后仍可能被已作废的执行单引用，不能通过删除、重建配码行绕过历史保护。
+            requireUnused(id, true);
+            // 精确核对实际删除件数，避免变更记录与行数据不一致。
+            check(lines.deleteByIds(removed)==removed.size(),EXPIRED);
+        }
         for (var row : rows) {
             if (row.id==null) {
                 row.id = ids.nextLongId();
@@ -879,7 +894,21 @@ public class MpsService {
         return target;
     }
 
-    /** 审核不重复占用，反审、作废或删除前先复核下游领料通知。 */
+    /**
+     * 确保执行单据不会失去制单来源。持有制单锁 -> 逐域检查占用 -> 仅返回统一的业务冲突提示。
+     * @param id 已锁定的制单主键
+     * @param deleting 删除时保留已作废及撤销的历史引用
+     * @throws BusinessException 任一部门存在阻止本次动作的引用
+     */
+    void requireUnused(Long id, boolean deleting) {
+        // 引用检查不能按操作人范围过滤，否则会遗漏其他部门已保存的草稿和已审核单。
+        check(!notices.inUseByMps(id, deleting) && !supplies.inUseByMps(id, deleting)
+                        && !cooperation.inUseByMps(id, deleting) && !stock.inUseByMps(id, deleting)
+                        && !costs.inUseByMps(id, deleting),
+                deleting ? "已有后续单据引用此制单，请保留历史记录" : "此制单已被使用，请先处理后续业务");
+    }
+
+    /** 审核不重复占用，反审、作废或删除前先复核下游引用。 */
     @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
     public String transition(String action,MpsUpdateDTO.Transition input) {
         check(TRANSITIONS.contains(action),"不支持该操作");
@@ -894,7 +923,8 @@ public class MpsService {
             parent(doc.productionId,true,true);
             validate(children(doc.id),productionLines(doc.productionId),occupied(doc.productionId,doc.id));
         } else {
-            check(!notices.inUseByMps(doc.id,"delete".equals(action)),"已有关联领料通知，请先处理后续业务");
+            // 同一把制单锁串行化下游新增和本次来源失效操作。
+            requireUnused(doc.id, "delete".equals(action));
         }
         if ("delete".equals(action)) {
             RequestUtil.verifyCurrentSession();
@@ -905,6 +935,193 @@ public class MpsService {
         } else persist(doc,previous);
         audit.record(doc,action,previous);
         return doc.id.toString();
+    }
+
+    /**
+     * 提供成本等关联报表的受控主键集。校验查询及来源字段 -> 收窄父单和款号范围 -> 仅返回主键。
+     * @param read 是否仅用于页面阅读，导出与写入必须为 false
+     * @return 可见制单主键，无记录时调用方应拒绝匹配任何制单
+     */
+    public List<Long> visibleOrderIds(boolean read) {
+        // 与查询列表使用完全相同的生产订单及款号归属判断。
+        return orders.selectList(visible(scope(read)).select(MpsOrder::getId)).stream()
+                .map(MpsOrder::getId).toList();
+    }
+
+    /**
+     * 生产执行不依赖 BOM。检查查询、来源和明细 -> 检查单号、状态、生产行及下达量。
+     * @throws BusinessException 无权识别来源或核验数量
+     */
+    private void requireExecution() {
+        // 所有使用场景都必须能查看来源订单和制单配码。
+        require("query");
+        // 仅有关联查看时不允许借由其他执行单推断受限数量。
+        permit(authorized("number") && authorized("status") && authorized("productionLineId") && authorized("quantity"));
+    }
+
+    /**
+     * 构建生产执行候选。按制单条件分批读取 -> 批量复核生产单、配码及款号 -> 按权限裁剪标识。
+     * @param productionId 可选订单主键
+     * @param keyword 可选制单编号片段
+     * @param productionLineId 可选订单配码行主键
+     * @return 可用配码，仅提供下达数量，不代替执行模块的用途限额
+     * @throws BusinessException 缺少制单或必要来源授权
+     */
+    public List<MpsVO.Execution> executions(Long productionId, String keyword, Long productionLineId) {
+        // 候选和写入使用同一授权边界，不能因只读关联本人而额外选单。
+        requireExecution();
+        // 不加载工价、扩展值及 JSON 技术资料。
+        var query = Wrappers.lambdaQuery(MpsOrder.class).select(MpsOrder::getId, MpsOrder::getNumber, MpsOrder::getProductionId)
+                .eq(MpsOrder::getStatus, APPROVED)
+                .eq(productionId != null, MpsOrder::getProductionId, productionId)
+                .like(keyword != null && !keyword.isBlank(), MpsOrder::getNumber, keyword == null ? null : keyword.strip());
+        if (productionLineId != null) {
+            // 候选按真实生产行缩小范围，避免用 PO/颜色/尺码文本跨订单匹配。
+            var ids = lines.selectList(Wrappers.lambdaQuery(MpsLine.class).select(MpsLine::getOrderId)
+                    .eq(MpsLine::getProductionLineId, productionLineId)).stream().map(MpsLine::getOrderId).toList();
+            if (ids.isEmpty()) return List.of();
+            // 这些主键只用于缩小范围，不直接返回。
+            query.in(MpsOrder::getId, ids);
+        }
+        // 在范围收敛前确定稳定翻页顺序；不可见的头行不占选择器条数。
+        query.orderByDesc(MpsOrder::getCreateTime, MpsOrder::getId);
+        // 下游选单只接受原始部门和创建人范围。
+        var allowed = scopes.query(query, MPS_ORDER, MpsOrder::getDepartmentId);
+        // 逐页补足有权候选，业务属性只对已授权的行赋值。
+        List<MpsVO.Execution> result = new ArrayList<>();
+        for (int page = 1; result.size() < EXECUTION_LIMIT; page++) {
+            // 每批只取固定数量头记录，不需要未收敛的总条数。
+            var docs = orders.selectPage(new Page<>(page, EXECUTION_LIMIT, false), allowed).getRecords();
+            if (docs.isEmpty()) break;
+            // 按来源、款号范围及明细属性再次裁剪。
+            appendExecutions(docs, productionLineId, result);
+            if (docs.size() < EXECUTION_LIMIT) break;
+        }
+        return result;
+    }
+
+    /**
+     * 批量投影可执行的制单。查询有效订单 -> 取对应行和可见款号 -> 按控制项生成选单。
+     * @param docs 原范围内已审制单
+     * @param productionLineId 指定时只输出该配码
+     * @param result 收集有权制单，达到选择器上限后停止
+     */
+    private void appendExecutions(List<MpsOrder> docs, Long productionLineId, List<MpsVO.Execution> result) {
+        // 已结案、待调整或授权收回的生产单均不能用作新单来源。
+        var parents = production.selectList(productionScope(true)
+                .select(TradeOrderEntity::getId, TradeOrderEntity::getOrderNo)
+                .in(TradeOrderEntity::getId, docs.stream().map(MpsOrder::getProductionId).distinct().toList())).stream()
+                .collect(Collectors.toMap(TradeOrderEntity::getId, TradeOrderEntity::getOrderNo));
+        if (parents.isEmpty()) return;
+        // 制单行按单头继承数据范围，不能只依赖调用方指定的生产行主键。
+        var rows = lines.selectList(Wrappers.lambdaQuery(MpsLine.class)
+                .select(MpsLine::getId, MpsLine::getOrderId, MpsLine::getProductionLineId, MpsLine::getItemId,
+                        MpsLine::getItemCode, MpsLine::getItemName, MpsLine::getPo, MpsLine::getColor,
+                        MpsLine::getSizeName, MpsLine::getQuantity)
+                .in(MpsLine::getOrderId, docs.stream().filter(d -> parents.containsKey(d.productionId)).map(MpsOrder::getId).toList())
+                .orderByAsc(MpsLine::getSeq).orderByDesc(MpsLine::getCreateTime));
+        // 所有款号均须可见，单头与配码不得分开授权来源范围。
+        var visible = visibleStyles(rows.stream().map(MpsLine::getItemId).distinct().toList());
+        // 保留数据库中的行顺序，通过单头主键匹配。
+        var grouped = rows.stream().collect(Collectors.groupingBy(MpsLine::getOrderId));
+        // 一次请求中的来源字段权限相同，避免逐行重复鉴权。
+        var keys = List.of("itemId", "itemCode", "itemName", "po", "color", "sizeName").stream()
+                .filter(this::authorized).collect(Collectors.toSet());
+        for (var doc : docs) {
+            // 当前单未获得生产单、行或款号范围时，整张候选不输出。
+            var items = grouped.get(doc.id);
+            if (items == null || items.stream().anyMatch(row -> !visible.contains(row.itemId))) continue;
+            // 必要关联键及数量已在准入时校验，可选字段逐个裁剪。
+            var selected = items.stream().filter(row -> productionLineId == null || productionLineId.equals(row.productionLineId))
+                    .map(row -> new MpsVO.ExecutionLine(row.id.toString(), row.productionLineId.toString(),
+                            keys.contains("itemId") ? row.itemId.toString() : null, keys.contains("itemCode") ? row.itemCode : null,
+                            keys.contains("itemName") ? row.itemName : null, keys.contains("po") ? row.po : null,
+                            keys.contains("color") ? row.color : null, keys.contains("sizeName") ? row.sizeName : null,
+                            row.quantity.stripTrailingZeros().toPlainString())).toList();
+            if (selected.isEmpty()) continue;
+            // 单据主键一律以字符串返回，避免浏览器转换长整型后失真。
+            result.add(new MpsVO.Execution(doc.id.toString(), doc.number, doc.productionId.toString(),
+                    parents.get(doc.productionId), selected));
+            if (result.size() == EXECUTION_LIMIT) return;
+        }
+    }
+
+    /**
+     * 执行单在自身事务内按生产行取限额。锁生产单 -> 锁制单并核状态 -> 读取生效配码并校验款号范围。
+     * @param mpsId 制单主键
+     * @param productionId 必须匹配的生产单主键
+     * @param lock 保存和状态推进必须传 true
+     * @return 只供内部按行校验数量的记录，禁止直接对外返回
+     * @throws BusinessException 状态、范围、来源归属或必要权限不符
+     */
+    public List<MpsLine> execution(Long mpsId, Long productionId, boolean lock) {
+        // 制单来源、订单、款号与下达件数必须可见。
+        requireExecution();
+        // 制单永不能重绑生产单，拒绝跨单套用。
+        check(mpsId != null && productionId != null, "请选择有效的生产订单与制单");
+        // 从提交的生产单开始建立固定锁顺序，校验订单可执行性。
+        parent(productionId, true, lock);
+        // 锁定后重读制单，拒绝等待期间反审、作废和切换来源。
+        var doc = find(mpsId, false, lock);
+        check(APPROVED.equals(doc.status) && productionId.equals(doc.productionId), "请选择当前生产订单下已审核的制单");
+        // 执行只需配码身份及件数，不能将工价、备注或附件带入其他领域。
+        var query = Wrappers.lambdaQuery(MpsLine.class)
+                .select(MpsLine::getId, MpsLine::getOrderId, MpsLine::getProductionLineId, MpsLine::getItemId, MpsLine::getQuantity)
+                .eq(MpsLine::getOrderId, mpsId).orderByAsc(MpsLine::getSeq).orderByDesc(MpsLine::getCreateTime);
+        // 在可重复读事务中也必须按最新审核的配码量校验，不沿用选单瞬间的快照。
+        if (lock) query.last("FOR UPDATE");
+        // 锁定明细后再检查款号范围。
+        var rows = lines.selectList(query);
+        // 跨范围或已移除的款号不能继续转单。
+        var styles = rows.stream().map(MpsLine::getItemId).collect(Collectors.toSet());
+        permit(!styles.isEmpty() && visibleStyles(styles).containsAll(styles));
+        return rows;
+    }
+
+    /**
+     * 按稳定行键取本批件数。定位制单 -> 锁定并复核两层单据 -> 检查生产配码匹配。
+     * @param mpsLineId 制单行主键
+     * @param productionLineId 生产单行主键
+     * @param lock 保存及状态推进传 true
+     * @return 只供内部限额计算的制单行
+     * @throws BusinessException 制单不可见、不可用或行不匹配
+     */
+    public MpsLine executionLine(Long mpsLineId, Long productionLineId, boolean lock) {
+        // 先核权再查行，错误消息不透露其他部门来源内容。
+        requireExecution();
+        // 限定两个主键，防止把相同款色码的不同生产批次混用。
+        var origin = lines.selectOne(Wrappers.lambdaQuery(MpsLine.class).select(MpsLine::getOrderId)
+                .eq(MpsLine::getId, mpsLineId).eq(MpsLine::getProductionLineId, productionLineId));
+        permit(origin != null);
+        // 此处只定位生产单，不提前锁定制单。
+        var doc = find(origin.orderId, false, false);
+        // 当前读复核选中行，旧行被移除或来源已变化时拒绝保存。
+        var row = execution(doc.id, doc.productionId, lock).stream()
+                .filter(item -> item.id.equals(mpsLineId) && item.productionLineId.equals(productionLineId))
+                .findFirst();
+        permit(row.isPresent());
+        return row.orElseThrow();
+    }
+
+    /**
+     * 批量追溯执行行。按制单行反查单头 -> 裁剪单头及来源范围 -> 返回行到可见制单的对应关系。
+     * @param lineIds 执行单上已保存的制单行主键
+     * @return 仅可见行至单头的映射，不提供数量、工价及用途
+     * @throws BusinessException 缺少查询、单号或生产行权限
+     */
+    public Map<Long, Source> historyLines(Set<Long> lineIds) {
+        if (lineIds.isEmpty()) return Map.of();
+        // 与转单分开，冲销后的历史追溯不要求仍有数量查看权。
+        require("query");
+        permit(authorized("productionLineId") && authorized("status") && authorized("number"));
+        // 只读取内部主外键，后续必须通过单头、订单及款号范围校验。
+        var rows = lines.selectList(Wrappers.lambdaQuery(MpsLine.class)
+                .select(MpsLine::getId, MpsLine::getOrderId).in(MpsLine::getId, lineIds));
+        // 复用通知历史授权，不能使用仅关联本人的额外范围。
+        var heads = historySources(rows.stream().map(MpsLine::getOrderId).collect(Collectors.toSet()));
+        // 不输出无权制单的行键，调用方不得自行拼接历史编号。
+        return rows.stream().filter(row -> heads.containsKey(row.orderId))
+                .collect(Collectors.toMap(MpsLine::getId, row -> heads.get(row.orderId)));
     }
 
     /** 面辅料分别按档案查询权裁剪，通知必须继续按实际选中行校验。 */
@@ -946,6 +1163,22 @@ public class MpsService {
         var result = project(doc,children(doc.id));
         permit(result!=null);
         return result;
+    }
+
+    /**
+     * 供外协等领域按制单号筛选。核对单号权限 -> 依原范围复核订单和款号 -> 只交付可见主键。
+     * @param keyword 制单号片段
+     * @return 匹配的历史制单主键，空白或没有匹配均返回空集
+     * @throws BusinessException 无权查看来源或制单编号
+     */
+    public List<Long> historyIdsByNo(String keyword) {
+        // 复用历史回显口径，避免按隐藏编号筛选。
+        require("query");
+        permit(authorized("number") && authorized("status"));
+        if (keyword == null || keyword.isBlank()) return List.of();
+        // 查询只返回主键，不返回历史记录状态和工艺字段。
+        return orders.selectList(visible(scope(false).like(MpsOrder::getNumber, keyword.strip()))
+                        .select(MpsOrder::getId)).stream().map(MpsOrder::getId).toList();
     }
 
     /** 批量查询历史关联，已作废单据也可追溯，不允许返回可占用量。 */

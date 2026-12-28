@@ -59,6 +59,22 @@ public class MpsController {
         return ResponseDTO.ok(service.options(keyword,id));
     }
 
+    /**
+     * 生产执行选单。校验查询参数 -> 服务层按订单及制单范围取数 -> 返回允许引用的头行。
+     * @param productionId 可选生产单主键
+     * @param keyword 可选制单号片段
+     * @param productionLineId 可选生产单行主键
+     * @return 当前可选的制单和配码，不具备来源权限时拒绝查询
+     */
+    @GetMapping("/executions")
+    @Operation(summary = "选择生产执行可用的制单与配码")
+    public ResponseDTO<List<MpsVO.Execution>> queryExecutions(@RequestParam(required = false) @Positive Long productionId,
+            @RequestParam(required = false) @Size(max = 100) String keyword,
+            @RequestParam(required = false) @Positive Long productionLineId) {
+        // 选择条件只限制候选，提交时仍需在下游单据事务中锁定来源。
+        return ResponseDTO.ok(service.executions(productionId, keyword, productionLineId));
+    }
+
     /** 编辑时只排除当前用户有权修改的同源草稿。 */
     @GetMapping("/sources/{id}")
     @Operation(summary = "查询生产订单的可下达配码")
