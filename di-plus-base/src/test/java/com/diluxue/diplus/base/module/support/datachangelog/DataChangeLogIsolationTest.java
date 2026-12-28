@@ -1,7 +1,9 @@
 package com.diluxue.diplus.base.module.support.datachangelog;
 
 import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.domain.UserPermission;
 import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum;
 import com.diluxue.diplus.base.module.support.datachangelog.dao.DataChangeLogDao;
 import com.diluxue.diplus.base.module.support.datachangelog.domain.dto.query.DataChangeLogQueryDTO;
@@ -15,6 +17,7 @@ import org.apache.ibatis.io.Resources;
 import org.apache.ibatis.mapping.ParameterMapping;
 import org.apache.ibatis.session.Configuration;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -27,7 +30,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * 验证库存、财务和月结日志不能通过通用日志权限绕过原业务授权。
+ * 验证业务单据、月结和工作日历不能通过通用日志权限绕过原业务授权。
  *
  * @author DiPlus
  * @since 2026/12/28
@@ -59,7 +62,8 @@ class DataChangeLogIsolationTest {
      * @param binding 业务类型对应的服务端绑定名
      */
     @ParameterizedTest
-    @CsvSource({"716,stockType", "717,financeType", "718,stockMonthType"})
+    @CsvSource({"716,stockType", "717,financeType", "718,stockMonthType", "719,salesOrderType",
+            "720,mpsOrderType", "721,noticeType", "722,stockMaterialMonthType"})
     void genericQueriesExcludeDocumentLogs(int type, String binding) {
         // 使用相同的类型分别覆盖全量查询和定向筛选，确保排除条件不依赖用户输入。
         var query = new DataChangeLogQueryDTO();
@@ -82,13 +86,38 @@ class DataChangeLogIsolationTest {
         }
     }
 
+    /** 依次只授予一项或同时授予两项权限 -> 验证工作日历日志仅在两项俱全时可见。 */
+    @Test
+    void calendarHistoryNeedsBothGrants() {
+        // 工作日历共享数据，不代表所有用户都有权看变更。
+        var required = List.of("basic:workday:query", "basic:workday:changeLog");
+        try {
+            // 覆盖只有日历查看权、只有历史权及双权限三种身份。
+            for (var grants : List.of(List.of(required.get(0)), List.of(required.get(1)), required)) {
+                // 模拟独立登录账号，替换当前线程缓存的权限。
+                var permission = new UserPermission();
+                // 仅开放当前测试组合的菜单项。
+                permission.setPermissionList(grants);
+                // 复用实际日志查询的权限入口。
+                RequestUtil.setPermissionSource(() -> permission);
+                // 任意一项缺失，日志分页与详情均应排除工作日历。
+                assertEquals(!grants.containsAll(required),
+                        DataChangeLogQueryDTO.excludedBasicTypes().contains(DataChangeLogBusinessTypeEnum.WORKDAY_VALUE));
+            }
+        } finally {
+            // 清除线程绑定的账号，避免影响后续测试。
+            RequestUtil.remove();
+        }
+    }
+
     /**
      * 模拟存在的隔离日志 -> 分别请求普通详情和原始快照 -> 一律与不存在返回相同错误。
      *
      * @param type 只能通过原业务入口查看的类型
      */
     @ParameterizedTest
-    @EnumSource(value = DataChangeLogBusinessTypeEnum.class, names = {"STOCK", "FINANCE", "STOCK_MONTH"})
+    @EnumSource(value = DataChangeLogBusinessTypeEnum.class, names = {"STOCK", "FINANCE", "STOCK_MONTH",
+            "SALES_ORDER", "MPS_ORDER", "NOTICE", "STOCK_MATERIAL_MONTH"})
     void genericDetailsHideDocumentLogs(DataChangeLogBusinessTypeEnum type) {
         // 模拟真实记录，避免将查询不到数据误当作业务隔离成功。
         var row = new DataChangeLogEntity();
@@ -116,7 +145,8 @@ class DataChangeLogIsolationTest {
      * @param type 已由对应业务服务复核来源与字段权限的类型
      */
     @ParameterizedTest
-    @EnumSource(value = DataChangeLogBusinessTypeEnum.class, names = {"STOCK", "FINANCE", "STOCK_MONTH"})
+    @EnumSource(value = DataChangeLogBusinessTypeEnum.class, names = {"STOCK", "FINANCE", "STOCK_MONTH",
+            "SALES_ORDER", "MPS_ORDER", "NOTICE", "STOCK_MATERIAL_MONTH"})
     void historyProjectsOnlyActionAndTime(DataChangeLogBusinessTypeEnum type) {
         // 同一个目标键在不同业务中可能重复，必须同时匹配类型。
         var query = new DataChangeLogQueryDTO();

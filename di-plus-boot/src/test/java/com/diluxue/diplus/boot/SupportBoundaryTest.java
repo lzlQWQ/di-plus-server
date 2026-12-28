@@ -3,6 +3,7 @@ package com.diluxue.diplus.boot;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import cn.dev33.satoken.annotation.SaCheckPermission;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
+import com.diluxue.diplus.boot.module.system.datascope.domain.DataScopeViewTypeVO;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeService;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import org.junit.jupiter.api.Test;
@@ -19,6 +20,7 @@ import java.nio.file.Path;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.enumeration.UserTypeEnum;
@@ -75,8 +77,8 @@ class SupportBoundaryTest {
     }
 
     /**
-     * 用户管理、八种产品资料、面辅料档案、仓库查询和操作及订单与申购必须可独立授权。
-     * 执行流程：步骤一 -> 读取角色数据范围元数据 -> 步骤二 -> 校验业务编码全集与唯一性。
+     * 用户、档案、仓库、单据等业务入口须独立授权。
+     * 执行流程：读取角色数据范围元数据 -> 校验编码全集与唯一性 -> 核对新增单据名称、排序和可见范围。
      */
     @Test
     void dataScopeRegistryContainsUserProductMaterialAndWarehouseScopes() {
@@ -88,10 +90,29 @@ class SupportBoundaryTest {
                 601, 602, 603, 604, 605, 606, 607, 608,
                 701, 702, 703, 704, 705, 706, 707, 708, 709, 710, 711, 712, 713, 714, 715, 716,
                 721, 722, 723, 724, 725, 726, 727, 728, 729, 730, 731, 732,
-                741, 742, 743, 744, 745, 746, 751, 752, 760, 761, 762, 764, 765, 766, 767);
+                741, 742, 743, 744, 745, 746, 751, 752, 760, 761, 762, 764, 765, 766, 767,
+                768, 769, 770, 771);
+        // 枚举数量和实际返回条数均与允许的持久化编码集合一一对应。
+        assertEquals(expected.size(), DataScopeTypeEnum.values().length);
         assertEquals(expected.size(), scopes.size());
         assertEquals(expected,
                 scopes.stream().map(scope -> scope.getDataScopeType()).collect(Collectors.toSet()));
+        // 明确绑定枚举与展示名称，防止面辅料或预收、预付款权限错位。
+        var documents = Map.of(DataScopeTypeEnum.FINANCE_PREPAYMENT, "预付款单",
+                DataScopeTypeEnum.MPS_ORDER, "生产制单", DataScopeTypeEnum.NOTICE_FABRIC, "面料领料通知单",
+                DataScopeTypeEnum.NOTICE_ACCESSORY, "辅料领料通知单");
+        // 检查实际角色配置使用的元数据，不允许把部门选项替换为指定仓库。
+        documents.forEach((type, name) -> {
+            // 逐项匹配稳定类型，缺少任一入口即中止。
+            var scope = scopes.stream().filter(row -> type.equalsValue(row.getDataScopeType())).findFirst().orElseThrow();
+            // 名称、独立排序及建档归属须与产品约定一致。
+            assertEquals(name, scope.getDataScopeTypeName());
+            assertEquals(type.getValue(), scope.getDataScopeTypeSort());
+            assertEquals("按建档部门和创建人控制", scope.getDataScopeTypeDesc());
+            // 按界面展示顺序核对本人、本部门、下级、指定部门和全部五种范围。
+            assertEquals(List.of(0, 1, 2, 3, 10),
+                    scope.getViewTypeList().stream().map(DataScopeViewTypeVO::getViewType).toList(), name);
+        });
     }
 
     /** 本人查询覆盖伪造接收者；未登录、非法渠道与未知类型在持久化前拒绝。 */

@@ -133,6 +133,10 @@
         <bind name="stockType" value="@com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum@STOCK_VALUE"/>
         <bind name="financeType" value="@com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum@FINANCE_VALUE"/>
         <bind name="stockMonthType" value="@com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum@STOCK_MONTH_VALUE"/>
+        <bind name="salesOrderType" value="@com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum@SALES_ORDER_VALUE"/>
+        <bind name="mpsOrderType" value="@com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum@MPS_ORDER_VALUE"/>
+        <bind name="noticeType" value="@com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum@NOTICE_VALUE"/>
+        <bind name="stockMaterialMonthType" value="@com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum@STOCK_MATERIAL_MONTH_VALUE"/>
     </sql>
 
     <sql id="filteredLogs">
@@ -158,6 +162,10 @@
             AND business_type != #{stockType}
             AND business_type != #{financeType}
             AND business_type != #{stockMonthType}
+            AND business_type != #{salesOrderType}
+            AND business_type != #{mpsOrderType}
+            AND business_type != #{noticeType}
+            AND business_type != #{stockMaterialMonthType}
             <!-- 产品基础档案、款工艺路线与物料超数控制变更日志仅通过各自的受控日志接口读取 -->
             AND business_type NOT IN (102, 103, 104, 105, 106, 107, 202)
             <bind name="excludedBasic" value="@com.diluxue.diplus.base.module.support.datachangelog.domain.dto.query.DataChangeLogQueryDTO@excludedBasicTypes()"/>
@@ -211,7 +219,9 @@
         <include refid="historyOnlyTypes"/>
         SELECT
         <choose>
-            <when test="query.businessType == stockType or query.businessType == financeType or query.businessType == stockMonthType">
+            <when test="query.businessType == stockType or query.businessType == financeType or query.businessType == stockMonthType
+                    or query.businessType == salesOrderType or query.businessType == mpsOrderType
+                    or query.businessType == noticeType or query.businessType == stockMaterialMonthType">
                 occur_time, operation
             </when>
             <otherwise>

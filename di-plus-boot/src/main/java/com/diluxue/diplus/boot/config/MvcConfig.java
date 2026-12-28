@@ -11,6 +11,15 @@ import com.diluxue.diplus.boot.module.business.supply.domain.vo.SupplyFields;
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockFields;
 import com.diluxue.diplus.boot.module.business.sales.domain.vo.SalesFields;
 import com.diluxue.diplus.boot.module.business.finance.domain.vo.FinanceFields;
+import com.diluxue.diplus.boot.module.business.mps.domain.vo.MpsFields;
+import com.diluxue.diplus.boot.module.business.notice.domain.vo.NoticeFields;
+import com.diluxue.diplus.boot.module.business.progress.domain.vo.PurchaseProgressExcelVO;
+import com.diluxue.diplus.boot.module.business.progress.domain.vo.PurchaseProgressVO;
+import com.diluxue.diplus.boot.module.business.progress.domain.vo.PurchaseTraceVO;
+import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockMaterialMonthExcelVO;
+import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockMaterialMonthVO;
+import com.diluxue.diplus.boot.module.business.workday.domain.vo.WorkdayExcelVO;
+import com.diluxue.diplus.boot.module.business.workday.domain.vo.WorkdayVO;
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockMonthVO;
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockMonthExcelVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductBarcodeVO;
@@ -354,6 +363,13 @@ public class MvcConfig implements WebMvcConfigurer {
                 StockReportFields.Report.class, StockReportFields.Warning.class,
                 StockFields.Transfer.class, StockFields.TransferCreate.class,
                 SalesFields.Edit.class, SalesFields.Create.class,
+                // 分批制单和两种领料通知独立授予新增填写与已有记录修改权。
+                MpsFields.Edit.class, MpsFields.Create.class,
+                NoticeFields.Fabric.class, NoticeFields.FabricCreate.class,
+                NoticeFields.Accessory.class, NoticeFields.AccessoryCreate.class,
+                // 报表追溯、导出和工作日历统一使用字段目录，禁止通过 Excel 绕过查看权。
+                PurchaseProgressVO.class, PurchaseTraceVO.class, PurchaseProgressExcelVO.class,
+                WorkdayVO.class, WorkdayVO.Create.class, WorkdayExcelVO.class,
                 StockFields.Count.class, StockFields.CountCreate.class,
                 StockFields.Adjust.class, StockFields.AdjustCreate.class,
                 StockFields.Otherin.class, StockFields.OtherinCreate.class,
@@ -375,7 +391,9 @@ public class MvcConfig implements WebMvcConfigurer {
                 FinanceFields.Payablestatement.class, FinanceFields.PayablestatementCreate.class,
                 FinanceFields.Receipt.class, FinanceFields.ReceiptCreate.class,
                 FinanceFields.Payout.class, FinanceFields.PayoutCreate.class,
+                FinanceFields.Prepayment.class, FinanceFields.PrepaymentCreate.class,
                 StockMonthVO.class, StockMonthVO.Page.class, StockMonthExcelVO.class,
+                StockMaterialMonthVO.class, StockMaterialMonthVO.Page.class, StockMaterialMonthExcelVO.class,
                 ProductBarcodeVO.class, ProductBarcodeVO.Create.class, ProductBarcodeExcelVO.class,
                 ProductBarcodeAddDTO.class, ProductBarcodeUpdateDTO.class,
                 ProductPriceVO.class, ProductPriceVO.Create.class, ProductPriceExcelVO.class,

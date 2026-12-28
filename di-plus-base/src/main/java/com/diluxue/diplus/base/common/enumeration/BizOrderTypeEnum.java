@@ -114,6 +114,14 @@ public enum BizOrderTypeEnum {
     FINANCE_RECEIPT("SR", "收款单"),
     /** 付款单。 */
     FINANCE_PAYOUT("FK", "付款单"),
+    /** 预付款与实际付款使用不同的内部台账单号。 */
+    FINANCE_PREPAYMENT("YF", "预付款单"),
+    /** 同一生产订单每次分批下达生成独立制单号。 */
+    MPS_ORDER("ZD", "生产制单"),
+    /** 面料通知单号保留到转领料后，独立于实际领料单号。 */
+    NOTICE_FABRIC("NF", "面料领料通知单"),
+    /** 辅料通知与面料通知按单据类别区分。 */
+    NOTICE_ACCESSORY("NA", "辅料领料通知单"),
     /** 应付款期初。 */
     FINANCE_PAYABLEOPENING("FQ", "应付款期初"),
     /** 应付调账单。 */

@@ -69,6 +69,7 @@ public class DataChangeLogQueryDTO extends PageParam {
             Map.entry(DataChangeLogBusinessTypeEnum.PRODUCT_STANDARD_VALUE, "productStandard"),
             Map.entry(DataChangeLogBusinessTypeEnum.BASIC_TRANSPORT_VALUE, "basicTransport"),
             Map.entry(DataChangeLogBusinessTypeEnum.BASIC_WAREHOUSE_RULE_VALUE, "basicWarehouseRule"),
+            Map.entry(DataChangeLogBusinessTypeEnum.WORKDAY_VALUE, "workday"),
             Map.entry(DataChangeLogBusinessTypeEnum.BASIC_DELIVERY_ADDRESS_VALUE, "basicDeliveryAddress"),
             Map.entry(DataChangeLogBusinessTypeEnum.BASIC_DELIVERY_CATEGORY_VALUE, "basicDeliveryCategory"),
             Map.entry(DataChangeLogBusinessTypeEnum.BASIC_DELIVERY_COMPANY_VALUE, "basicDeliveryCompany"),
@@ -79,6 +80,13 @@ public class DataChangeLogQueryDTO extends PageParam {
     public static List<Integer> excludedBasicTypes() {
         var grants = RequestUtil.getUserPermission();
         return BASIC_RESOURCES.entrySet().stream().filter(entry -> {
+            // 日历是共享规则，查询记录仍需同时持有日历查询与变更记录操作权。
+            if (entry.getKey() == DataChangeLogBusinessTypeEnum.WORKDAY_VALUE) {
+                // 在分页及统计前排除未授权的历史，避免仅靠系统日志权限查看。
+                return grants == null || grants.getPermissionList() == null
+                        || !grants.getPermissionList().contains("basic:workday:query")
+                        || !grants.getPermissionList().contains("basic:workday:changeLog");
+            }
             if ("partnerSupplierAddress".equals(entry.getValue())) {
                 var fields = com.diluxue.diplus.base.common.permission.FieldAccess.current();
                 return grants == null || grants.getPermissionList() == null

@@ -81,6 +81,14 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
     FINANCE(DataChangeLogBusinessTypeEnum.FINANCE_VALUE, "往来财务单据"),
     /** 成品封账与反月结审计。 */
     STOCK_MONTH(DataChangeLogBusinessTypeEnum.STOCK_MONTH_VALUE, "成品月结"),
+    /** 制单日志由制单历史按原单范围查询。 */
+    MPS_ORDER(DataChangeLogBusinessTypeEnum.MPS_ORDER_VALUE, "生产制单"),
+    /** 领料通知按已授权单头确定面辅料类别。 */
+    NOTICE(DataChangeLogBusinessTypeEnum.NOTICE_VALUE, "领料通知单"),
+    /** 物料月结独立于成品月结，另验对应仓库权限。 */
+    STOCK_MATERIAL_MONTH(DataChangeLogBusinessTypeEnum.STOCK_MATERIAL_MONTH_VALUE, "物料月结"),
+    /** 工作日历按日期记录变更，读取时复核日历查看和历史权限。 */
+    WORKDAY(DataChangeLogBusinessTypeEnum.WORKDAY_VALUE, "年月周工作日历"),
     /** 工序组档案审计。 */
     PROCESS_GROUP(DataChangeLogBusinessTypeEnum.PROCESS_GROUP_VALUE, "工序组档案"),
     /** 工序分类审计。 */
@@ -182,6 +190,14 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
     public static final int FINANCE_VALUE = 717;
     /** 成品月结。 */
     public static final int STOCK_MONTH_VALUE = 718;
+    /** 生产制单审计的稳定编码。 */
+    public static final int MPS_ORDER_VALUE = 720;
+    /** 面、辅料领料通知共用的审计编码。 */
+    public static final int NOTICE_VALUE = 721;
+    /** 物料仓月结及反月结审计编码。 */
+    public static final int STOCK_MATERIAL_MONTH_VALUE = 722;
+    /** 工作日历生成和修改的审计编码。 */
+    public static final int WORKDAY_VALUE = 723;
     /** 工序组档案审计稳定编码。 */
     public static final int PROCESS_GROUP_VALUE = 406;
     /** 工序分类审计稳定编码。 */
