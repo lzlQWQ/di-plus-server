@@ -1,0 +1,253 @@
+package com.diluxue.diplus.boot.module.business.stock.service;
+
+import com.diluxue.diplus.base.common.domain.RequestUser;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.stock.dao.StockDocumentDao;
+import com.diluxue.diplus.boot.module.business.stock.domain.dto.StockUpdateDTO;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.boot.module.business.stock.domain.entity.StockDocument;
+import com.diluxue.diplus.boot.module.business.stock.domain.entity.StockLine;
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import org.junit.jupiter.api.Test;
+
+import static com.diluxue.diplus.boot.module.business.stock.service.StockKind.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+/**
+ * 验证库存单据的状态边界、来源替换、版本校验和金额裁剪。账本写入另由库存引擎测试覆盖。
+ *
+ * @author DiPlus
+ * @since 2026/12/28
+ */
+class StockServiceTest {
+    /** 每种单据只能按规定顺序审核、过账和冲销，不能直接修改已过账流水。 */
+    @Test
+    void transitionsRespectLifecycle() {
+        for (var kind : StockKind.values()) {
+            assertEquals("APPROVED", StockService.next(kind, "DRAFT", "approve"));
+            assertEquals("DRAFT", StockService.next(kind, "APPROVED", "unapprove"));
+            assertEquals("VOID", StockService.next(kind, "APPROVED", "void"));
+            assertEquals("DRAFT", StockService.next(kind, "DRAFT", "delete"));
+            assertEquals("VOID", StockService.next(kind, "VOID", "delete"));
+            assertThrows(BusinessException.class, () -> StockService.next(kind, "APPROVED", "delete"));
+            for (String action : List.of("post", "approve", "unapprove", "delete", "void")) {
+                assertThrows(BusinessException.class, () -> StockService.next(kind, "POSTED", action));
+            }
+            if (kind == safety) {
+                assertThrows(BusinessException.class, () -> StockService.next(kind, "APPROVED", "post"));
+                assertThrows(BusinessException.class, () -> StockService.next(kind, "POSTED", "reverse"));
+            } else {
+                assertEquals("POSTED", StockService.next(kind, "APPROVED", "post"));
+                assertEquals("APPROVED", StockService.next(kind, "POSTED", "reverse"));
+            }
+        }
+    }
+
+    /** 未传并发标识的新增盘点、伪造标识绕过期间变化均拒绝，重新选批次才重建快照。 */
+    @Test
+    void stocktakeSnapshotOnlyChangesWithLot() {
+        var row = new StockLine();
+        assertThrows(BusinessException.class, () -> StockService.snapshot(row, new LinkedHashMap<>()));
+        var input = new LinkedHashMap<>(Map.of("lotId", "777", "eventMark", "0"));
+        StockService.snapshot(row, input);
+        assertEquals(Map.of("lotId", "777"), input);
+        assertEquals(0L, row.eventMark);
+        row.id = 1001L;
+        row.lotId = 777L;
+        row.bookQuantity = BigDecimal.TEN;
+        row.difference = BigDecimal.ONE;
+        StockService.snapshot(row, input);
+        assertEquals(BigDecimal.TEN, row.bookQuantity);
+        input.put("eventMark", "26");
+        assertThrows(BusinessException.class, () -> StockService.snapshot(row, input));
+        input.put("lotId", "778");
+        assertThrows(BusinessException.class, () -> StockService.snapshot(row, input));
+        input.put("eventMark", "9999999999999999999");
+        assertThrows(BusinessException.class, () -> StockService.snapshot(row, input));
+        input.put("eventMark", "26");
+        StockService.snapshot(row, input);
+        assertEquals(26L, row.eventMark);
+        assertNull(row.bookQuantity);
+        assertNull(row.difference);
+    }
+
+    /** 数量可带符号，价格不得为负；数字和日期均按数据库精度校验。 */
+    @Test
+    void precisionAndBounds() {
+        assertEquals(new BigDecimal("-0.0000000001"), StockService.parse(BigDecimal.class, "-0.0000000001", "quantity"));
+        assertThrows(BusinessException.class, () -> StockService.parse(BigDecimal.class, "0.00000000001", "quantity"));
+        assertThrows(BusinessException.class, () -> StockService.parse(BigDecimal.class, "-0.01", "price"));
+        assertThrows(BusinessException.class, () -> StockService.parse(String.class, "A".repeat(201), "barcode"));
+        assertThrows(BusinessException.class, () -> StockService.parse(Long.class, "0", "lotId"));
+        assertThrows(BusinessException.class, () -> StockService.parse(LocalDate.class, "2026-02-29", "date"));
+    }
+
+    /** 商品换码不能沿用隐藏规格。入库必须选择唯一商品，物料维度不得超过共用台账长度。 */
+    @Test
+    void changingProductMustNotReuseHiddenFields() {
+        var row = new StockLine();
+        row.styleId = 1L;
+        row.po = "线上";
+        row.color = "蓝";
+        assertThrows(BusinessException.class, () -> StockService.checkReplacement(row, Map.of("styleId", "2", "color", "")));
+        StockService.checkReplacement(row, Map.of("styleId", "2", "color", "", "po", ""));
+        var doc = new StockDocument();
+        doc.warehouseId = 1L;
+        doc.date = LocalDate.of(2026, 12, 28);
+        row.materialId = 2L;
+        row.quantity = BigDecimal.ONE;
+        assertThrows(BusinessException.class, () -> StockService.calculate(otherin, doc, List.of(row)));
+        row.styleId = null;
+        row.po = null;
+        row.spec = "A".repeat(201);
+        assertThrows(BusinessException.class, () -> StockService.calculate(otherin, doc, List.of(row)));
+        row.spec = "B".repeat(200);
+        StockService.calculate(otherin, doc, List.of(row));
+        assertEquals(BigDecimal.ONE, doc.totalQuantity);
+    }
+
+    /** 先按行舍入，未定价不展示误导性总金额，拒绝超过数据库整数位数的金额。 */
+    @Test
+    void moneyIsCalculatedPerLine() {
+        var doc = new StockDocument();
+        doc.date = LocalDate.of(2026, 12, 28);
+        doc.customerId = 9L;
+        doc.warehouseId = 2L;
+        var first = new StockLine();
+        first.lotId = 31L;
+        first.quantity = new BigDecimal("1.5");
+        first.price = new BigDecimal("0.0000000001");
+        var second = new StockLine();
+        second.lotId = 32L;
+        second.quantity = new BigDecimal("2.5");
+        second.price = first.price;
+        var rows = List.of(first, second);
+        StockService.calculate(sale, doc, rows);
+        assertEquals(new BigDecimal("4.0"), doc.totalQuantity);
+        assertEquals(new BigDecimal("0.0000000005"), doc.totalAmount);
+        first.price = null;
+        StockService.calculate(sale, doc, rows);
+        assertNull(first.amount);
+        assertNull(doc.totalAmount);
+        second.price = new BigDecimal("9".repeat(26));
+        assertThrows(BusinessException.class, () -> StockService.calculate(sale, doc, rows));
+    }
+
+    /** 价格、行组、账面数量无权查看时不允许通过金额、汇总和盘点差异反推。 */
+    @Test
+    void calculatedFieldsDependOnSourceGrants() {
+        var fields = mock(FieldAccess.class);
+        var references = mock(StockReferences.class);
+        var service = new StockService(null, null, fields, null, null, null, null, references, null, null, null, null);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        when(references.visible(any(), anyString())).thenReturn(true);
+        assertTrue(service.authorized(sale, "totalAmount"));
+        when(fields.canView(sale.resource, "price")).thenReturn(false);
+        assertFalse(service.authorized(sale, "amount"));
+        assertFalse(service.authorized(sale, "totalAmount"));
+        assertTrue(service.authorized(sale, "totalQuantity"));
+        when(fields.canView(sale.resource, "lines")).thenReturn(false);
+        assertFalse(service.authorized(sale, "totalQuantity"));
+        assertTrue(service.authorized(count, "difference"));
+        when(fields.canView(count.resource, "bookQuantity")).thenReturn(false);
+        assertFalse(service.authorized(count, "difference"));
+    }
+
+    /** 组合面料和成品 -> 拒绝展示混合单位数量 -> 同一单位恢复展示。 */
+    @Test
+    void mixedUnitsHaveNoQuantityTotal() {
+        // 同一调拨单可能同时调拨布匹和成衣，不能合计成一个数量。
+        var fabric = new StockLine();
+        fabric.unit = "米";
+        var product = new StockLine();
+        product.unit = "件";
+        var mixed = List.of(fabric, product);
+        assertFalse(StockService.singleUnit(mixed));
+        product.unit = null;
+        assertFalse(StockService.singleUnit(mixed));
+        product.unit = "米";
+        assertTrue(StockService.singleUnit(mixed));
+    }
+
+    /** 撤回档案颜色权限 -> 含颜色或库位标签的映射整批拒发 -> 不相关的备注不受影响。 */
+    @Test
+    void webhookCannotSilentlyReplaceDeniedDimensionsWithNull() {
+        // 保留本模块权限，只撤回实际商品所在档案的字段授权。
+        var fields = mock(FieldAccess.class);
+        var references = mock(StockReferences.class);
+        var service = new StockService(null, null, fields, null, null, null, null, references, null, null, null, null);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        when(references.visible(any(), anyString())).thenReturn(true);
+        var row = new StockLine();
+        row.styleId = 11L;
+        row.color = "海蓝";
+        when(references.canSeeDimension(otherin, row, "lineRemark")).thenReturn(true);
+        service.verifyMappings(otherin, row, Set.of("lines.lineRemark"));
+        assertThrows(BusinessException.class, () -> service.verifyMappings(otherin, row, Set.of("lines.color")));
+        assertThrows(BusinessException.class, () -> service.verifyMappings(otherin, row, Set.of("lines.binName")));
+        when(references.canSeeDimension(otherin, row, "color")).thenReturn(true);
+        service.verifyMappings(otherin, row, Set.of("lines.color"));
+    }
+
+    /** 调拨换仓 -> 先锁旧仓和新仓再锁原单 -> 锁等待时版本变化则不触发任何库存动作。 */
+    @Test
+    void movingTransferLocksAllWarehousesBeforeDocumentAndRechecksVersion() {
+        // 以管理员简化操作权限，仓库和单据版本仍走正常服务流程。
+        var user = mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(user);
+        try {
+            // 预读到版本一，等待持锁事务提交后版本二已生效。
+            var first = new StockDocument();
+            first.id = 51L;
+            first.warehouseId = 17L;
+            first.targetWarehouseId = 7L;
+            first.version = 1;
+            var changed = new StockDocument();
+            changed.id = 51L;
+            changed.warehouseId = 17L;
+            changed.targetWarehouseId = 7L;
+            changed.version = 2;
+            var documents = mock(StockDocumentDao.class);
+            when(documents.selectList(any())).thenReturn(List.of(first));
+            when(documents.lock(51L)).thenReturn(51L);
+            when(documents.selectOne(any())).thenReturn(changed);
+            // 允许换仓，验证对新旧仓库的操作权必须早于原单锁。
+            var fields = mock(FieldAccess.class);
+            when(fields.canView(anyString(), anyString())).thenReturn(true);
+            when(fields.canEdit(anyString(), anyString())).thenReturn(true);
+            var references = mock(StockReferences.class);
+            when(references.visible(any(), anyString())).thenReturn(true);
+            var resolver = mock(DataScopeResolver.class);
+            when(resolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY))
+                    .thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 9L, List.of()));
+            var engine = mock(StockEngine.class);
+            var service = new StockService(documents, null, fields, null, mock(DataScopeOperations.class), resolver,
+                    null, references, engine, null, null, null);
+            var input = new StockUpdateDTO();
+            input.setId(51L);
+            input.setVersion(1);
+            input.put("targetWarehouseId", "18");
+            assertThrows(BusinessException.class, () -> service.save(transfer, input, false));
+            // 锁方法内部按仓库键排序，业务层必须一次性提交完整集合。
+            var order = inOrder(references, documents);
+            order.verify(references).lockWarehouses(transfer, List.of(17L, 7L, 18L));
+            order.verify(documents).lock(51L);
+            order.verify(documents).selectOne(any());
+            verifyNoInteractions(engine);
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+}

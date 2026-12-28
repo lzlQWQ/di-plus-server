@@ -1,0 +1,118 @@
+package com.diluxue.diplus.boot.module.business.stock.service;
+
+import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * 库存业务目录。单据可写字段、批次派生字段和所需操作均逐单独立定义。
+ *
+ * @author DiPlus
+ * @since 2026/12/28
+ */
+public enum StockKind {
+    /** 库存调拨单。 */
+    transfer("库存调拨单", "date warehouseId targetWarehouseId reason remark",
+            "lotId targetBinId batch quantity lineRemark",
+            "materialId styleId binId po color size spec unit balance available",
+            "date warehouseId targetWarehouseId lotId quantity"),
+    /** 库存盘点单。 */
+    count("库存盘点单", "date warehouseId reason remark",
+            "lotId quantity lineRemark",
+            "materialId styleId binId po color size spec unit balance available bookQuantity difference",
+            "date warehouseId lotId quantity"),
+    /** 库存调整单。 */
+    adjust("库存调整单", "date warehouseId reason remark",
+            "lotId quantity lineRemark",
+            "materialId styleId binId po color size spec unit balance available",
+            "date warehouseId reason lotId quantity"),
+    /** 其他入库单。 */
+    otherin("其他入库单", "date warehouseId reason remark",
+            "materialId styleId binId po color size spec batch quantity price lineRemark",
+            "unit amount",
+            "date warehouseId quantity"),
+    /** 其他出库单。 */
+    otherout("其他出库单", "date warehouseId reason remark",
+            "lotId quantity price lineRemark",
+            "materialId styleId binId po color size spec unit balance available amount",
+            "date warehouseId lotId quantity"),
+    /** 成品销售出库单。 */
+    sale("成品销售出库单", "date warehouseId customerId reason remark",
+            "lotId quantity price lineRemark",
+            "styleId binId po color size unit balance available amount",
+            "date warehouseId customerId lotId quantity"),
+    /** 面料卷匹登记。 */
+    roll("面料卷匹登记", "date warehouseId reason remark",
+            "lotId barcode quantity lineRemark",
+            "materialId binId color spec unit balance available",
+            "date warehouseId lotId barcode quantity"),
+    /** 安全库存设置。 */
+    safety("安全库存设置", "date warehouseId reason remark",
+            "materialId styleId quantity upperQuantity lineRemark",
+            "unit",
+            "date warehouseId quantity");
+
+    /** 界面和审计显示的单据名称。 */
+    public final String title;
+    /** 编辑与查看的字段资源，新增填写另用同名加 Create 的资源。 */
+    public final String resource;
+    /** 业务操作权限前缀，末尾包含分隔符。 */
+    public final String permission;
+    /** 本单据列表、详情及写入操作的数据范围。 */
+    public final DataScopeTypeEnum scope;
+    /** 交给通用单号工具使用的业务类型。 */
+    public final BizOrderTypeEnum number;
+    /** 可写单头字段，明细组 lines 单独校验。 */
+    public final List<String> headers;
+    /** 可写明细列，排除金额和可用数等计算字段。 */
+    public final List<String> columns;
+    /** 单据全局必填项，混合行的条件必填由业务层按行判断。 */
+    public final List<String> required;
+    /** 存在过账及冲销操作的单据才允许进入已过账状态。 */
+    public final boolean posting;
+    /** 依据来源批次回填的列、盘点差异及金额，仅在字段授权后展示。 */
+    public final List<String> derived;
+
+    /**
+     * 执行流程：登记权限资源 -> 校验业务编号和数据范围 -> 固化单据字段清单。
+     *
+     * @param title 界面及审计用名称
+     * @param headers 可写单头字段，不含独立的明细组权限
+     * @param columns 可写明细列，不含主键及盘点版本
+     * @param derived 仅可查看的明细、选项及计算列
+     * @param required 提交时始终必填的字段，商品二选一等条件另由业务层判断
+     * @throws IllegalArgumentException 业务编号或记录范围未登记时阻止初始化
+     */
+    StockKind(String title, String headers, String columns, String derived, String required) {
+        this.title = title;
+        // 业务路径使用全小写类别，字段注册采用首字母大写的资源后缀。
+        resource = "stock" + Character.toUpperCase(name().charAt(0)) + name().substring(1);
+        permission = "stock:" + name() + ":";
+        // 任一登记缺失即在初始化阶段中止，防止错误复用其他单据的授权。
+        String key = "STOCK_" + name().toUpperCase(Locale.ROOT);
+        // 记录范围与业务编号共用枚举键，确保各类单据独立。
+        scope = DataScopeTypeEnum.valueOf(key);
+        number = BizOrderTypeEnum.valueOf(key);
+        // 安全库存审核后直接生效，不改变实存及流水。
+        posting = !name().equals("safety");
+        // 不可变集合供写入白名单、行投影和表格导入导出共用。
+        this.headers = List.of(headers.split(" "));
+        this.columns = List.of(columns.split(" "));
+        this.derived = List.of(derived.split(" "));
+        this.required = List.of(required.split(" "));
+    }
+
+    /** 执行流程：检查来源批次列 -> 决定是否需要选择并复核源批次。 */
+    public boolean lot() {
+        // 仅需要关联来源的库存操作才允许提交批次。
+        return columns.contains("lotId");
+    }
+
+    /** 流程动作。执行流程：根据单据的过账标识 -> 在基础动作上追加或排除过账和冲销。 */
+    public List<String> transitions() {
+        // 复用相同动作清单，避免开放平台和业务入口的动作不一致。
+        return posting ? List.of("approve", "unapprove", "void", "delete", "post", "reverse")
+                : List.of("approve", "unapprove", "void", "delete");
+    }
+}

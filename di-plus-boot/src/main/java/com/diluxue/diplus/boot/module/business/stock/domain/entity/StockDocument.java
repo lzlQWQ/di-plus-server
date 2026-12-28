@@ -1,0 +1,79 @@
+package com.diluxue.diplus.boot.module.business.stock.domain.entity;
+
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
+import com.baomidou.mybatisplus.annotation.TableField;
+import com.baomidou.mybatisplus.annotation.TableId;
+import com.baomidou.mybatisplus.annotation.TableLogic;
+import com.baomidou.mybatisplus.annotation.TableName;
+import com.baomidou.mybatisplus.annotation.Version;
+import com.diluxue.diplus.base.common.domain.BaseEntity;
+import com.diluxue.diplus.base.module.support.audit.security.AuditField;
+import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
+import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Map;
+import lombok.Getter;
+import lombok.Setter;
+
+/**
+ * 库存单据，只在业务服务内处理，输出前须裁剪业务字段与关联资料。
+ *
+ * @author DiPlus
+ * @since 2026/12/28
+ */
+@Getter
+@Setter
+@TableName("stock_document")
+public class StockDocument extends BaseEntity implements PageDesignService.Row {
+    /** 主键。 */
+    @TableId
+    public Long id;
+    /** 库存单号。 */
+    public String number;
+    /** 单据类别，使用 {@link StockKind} 的枚举名。 */
+    public String kind;
+    /** 审批及过账状态，作废与删除分别记录。 */
+    public String status;
+    /** 建档部门。 */
+    public Long departmentId;
+    /** 业务日期。 */
+    @TableField(value = "biz_date")
+    public LocalDate date;
+    /** 本单据所属仓库，调拨时为调出仓。 */
+    public Long warehouseId;
+    /** 调入仓库。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public Long targetWarehouseId;
+    /** 销售客户。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public Long customerId;
+    /** 库存变动原因。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public String reason;
+    /** 单据合计数量。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public BigDecimal totalQuantity;
+    /** 单据合计金额。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public BigDecimal totalAmount;
+    /** 单据备注。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public String remark;
+    /** 乐观锁版本，更新时须与当前记录一致。 */
+    @Version
+    public Integer version;
+    /** 逻辑删除标志，历史行仍保留。 */
+    @TableLogic
+    public Boolean deleted;
+    /** 仅供明细动态列工作簿定位当前单据下已授权的行。 */
+    @TableField(exist = false)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public List<StockLine> lines;
+    /** 经页面设计服务校验的扩展值，不写入业务表及日志。 */
+    @TableField(exist = false)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public Map<String, List<String>> extensions;
+}

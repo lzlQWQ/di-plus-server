@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.stock.dao.StockDocumentDao">
+    <!-- 已校验数据范围的单据主键，锁定原单后再合并修改或执行流转。 -->
+    <select id="lock" resultType="java.lang.Long" flushCache="true" useCache="false">
+        SELECT id FROM stock_document WHERE id = #{id} AND deleted = 0 FOR UPDATE
+    </select>
+
+    <!-- 审核同仓的安全库存设置需先锁仓库，再检查有效的配置。 -->
+    <select id="lockWarehouse" resultType="java.lang.Long" flushCache="true" useCache="false">
+        SELECT id FROM basic_warehouse WHERE id = #{id} AND deleted = 0 FOR UPDATE
+    </select>
+
+    <select id="hasSafety" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS(
+            SELECT 1 FROM stock_document d
+            JOIN stock_line l ON l.document_id = d.id AND l.deleted = 0
+            WHERE d.deleted = 0 AND d.kind = 'safety' AND d.status = 'APPROVED'
+              AND d.id != #{doc} AND d.warehouse_id = #{warehouse}
+            <choose>
+                <when test="material != null">AND l.material_id = #{material}</when>
+                <when test="style != null">AND l.style_id = #{style}</when>
+                <otherwise>AND 1 = 0</otherwise>
+            </choose>
+            FOR SHARE
+        )
+    </select>
+</mapper>

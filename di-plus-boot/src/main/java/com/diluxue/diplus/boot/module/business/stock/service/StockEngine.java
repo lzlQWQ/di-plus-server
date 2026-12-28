@@ -1,0 +1,313 @@
+package com.diluxue.diplus.boot.module.business.stock.service;
+
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.util.BizNoUtil;
+import com.diluxue.diplus.base.common.util.DateUtil;
+import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
+import com.diluxue.diplus.boot.module.business.stock.dao.StockDocumentDao;
+import com.diluxue.diplus.boot.module.business.stock.dao.StockLineDao;
+import com.diluxue.diplus.boot.module.business.stock.domain.entity.StockDocument;
+import com.diluxue.diplus.boot.module.business.stock.domain.entity.StockLine;
+import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
+import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
+import java.math.BigDecimal;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.stream.Collectors;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * 单据内集中核验批次、预占和有效上下限，沿用供货及外协的同一本不可变流水。
+ * @author DiPlus
+ * @since 2026/12/28
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class StockEngine {
+    /** 过账后物料批次可用于生产领料等原有业务。 */
+    private static final String POSTED = "POSTED";
+    /** 冲销不删批次，重过账仍沿用同一行的原批次。 */
+    private static final String REVERSED = "REVERSED";
+    /** 这三类操作只释放占用或保留草稿，不重查已停用的业务来源。 */
+    private static final Set<String> RELEASE = Set.of("delete", "void", "unapprove");
+
+    private final StockLots lots;
+    private final StockDocumentDao documents;
+    private final StockLineDao lines;
+    private final SupplyDao supply;
+    private final SnowflakeIdGenerator ids;
+    private final BizNoUtil numbers;
+
+    /**
+     * 主流程先校验版本、状态、仓库和来源权限 -> 按批次顺序锁定并整单核量 -> 仅过账和冲销写实存。
+     * 预占来自有效单据行，不另存余额。主流程持有单头锁，任一步失败时与单头状态一起回滚。
+     * @param kind 服务端确定的单据类型
+     * @param doc 已分配编号、仍持有操作前版本的单头
+     * @param rows 经过字段权限合并、分配好行主键的明细
+     * @param action 保存或已校验的状态操作
+     * @throws BusinessException 期间漂移、可用量不足、批次被占用或并发修改
+     */
+    @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
+    public void verify(StockKind kind, StockDocument doc, List<StockLine> rows, String action) {
+        if ("delete".equals(action)) {
+            check(!lines.hasHistory(doc.id), "已有库存流水，请保留单据并作废");
+        }
+        if (RELEASE.contains(action)) return;
+        check(!rows.isEmpty() && doc.warehouseId != null, "请选择仓库并添加库存明细");
+        if (kind == StockKind.transfer) {
+            check(doc.targetWarehouseId != null && !doc.targetWarehouseId.equals(doc.warehouseId), "调入和调出仓库必须不同");
+        }
+        // 单据为草稿时预占，已审未过账继续预占。反向操作以原过账数据为准。
+        boolean reverse = "reverse".equals(action);
+        if (kind == StockKind.safety) {
+            safety(doc, rows, "approve".equals(action));
+            return;
+        }
+        // 卷号防重覆盖同单和历史卷，跨事务的最终保护由数据库唯一索引完成。
+        Set<String> barcodes = new HashSet<>();
+        for (StockLine row : rows) {
+            quantity(kind, row);
+            if (kind == StockKind.roll) {
+                check(row.barcode != null && !row.barcode.isBlank(), "请逐卷填写卷匹条码");
+                row.barcode = row.barcode.strip();
+                check(barcodes.add(row.barcode) && !lines.hasBarcode(row.id, row.barcode),
+                        "卷匹条码已使用，请核对后重新登记");
+                row.batch = row.barcode;
+            } else if ((kind == StockKind.transfer || kind == StockKind.otherin)
+                    && (row.batch == null || row.batch.isBlank())) {
+                // 自动批号独立于业务单号，仓库查询权不代表可以读取来源单号。
+                row.batch = "PC-" + row.id;
+            }
+            if (kind == StockKind.otherin && !reverse) unit(row, "save".equals(action));
+            if (kind.lot()) check(row.lotId != null, "请选择库存批次");
+        }
+        if (kind.lot()) verifySources(kind, doc, rows, reverse);
+        // 已冲销批次仍有历史流水，不能通过反审核、换行或换仓改写归属。
+        boolean receipt = kind == StockKind.otherin || kind == StockKind.transfer || kind == StockKind.roll;
+        if ("save".equals(action) && lines.hasHistory(doc.id)) protectHistory(doc, rows);
+        if (!reverse && !"post".equals(action)) return;
+        // 先检查全部目标，再开始写入，避免同单上游和下游互相提供临时余额。
+        if (reverse && receipt) {
+            for (StockLine row : rows) verifyReceipt(row);
+        }
+        for (StockLine row : rows) {
+            if (kind.lot()) {
+                BigDecimal delta = sourceDelta(kind, row);
+                if (delta.signum() != 0) {
+                    record(doc, row, row.lotId, delta, reverse);
+                    if (kind == StockKind.count) markCount(row);
+                }
+            }
+            if (receipt) {
+                if (row.materialId != null) materialReceipt(doc, row, reverse);
+                record(doc, row, row.id, row.quantity, reverse);
+            }
+        }
+    }
+
+    /** 盘点允许实盘为零，调整按带符号数量，其余单据均为正向填写。 */
+    private void quantity(StockKind kind, StockLine row) {
+        check(row.quantity != null, "请填写明细数量");
+        int sign = row.quantity.signum();
+        switch (kind) {
+            case count -> check(sign >= 0, "实盘数量不能为负数");
+            case adjust -> check(sign != 0, "调整数量不能为零，增加填正数，减少填负数");
+            default -> check(sign > 0, "数量必须大于零");
+        }
+    }
+
+    /** 直接入库和安全库存统一取当前计量基准，审批和过账时防止档案单位悄然变化。 */
+    private void unit(StockLine row, boolean save) {
+        check((row.materialId != null) != (row.styleId != null), "每行请选择一种物料或一个成品款号");
+        String current = row.styleId == null ? supply.cooperationUnit(row.materialId) : "件";
+        check(current != null && !current.isBlank(), "请先维护物料采购单位");
+        check(save || Objects.equals(row.unit, current), "计量单位已变更，请重新保存并核对数量");
+        row.unit = current;
+    }
+
+    /** 审核前独占仓库行 -> 校验本单去重和阈值 -> 查询同仓已生效设置，避免并发重复审核。 */
+    private void safety(StockDocument doc, List<StockLine> rows, boolean approving) {
+        if (approving) check(documents.lockWarehouse(doc.warehouseId) != null, "仓库不存在，请刷新");
+        Set<String> products = new HashSet<>();
+        for (StockLine row : rows) {
+            unit(row, !approving);
+            check(row.quantity != null && row.quantity.signum() >= 0, "安全库存下限不能为负数");
+            check(row.upperQuantity == null || row.upperQuantity.compareTo(row.quantity) >= 0, "库存上限不能低于下限");
+            check(products.add(row.materialId + "/" + row.styleId), "同一商品不能重复设置安全库存");
+            if (approving) {
+                check(!documents.hasSafety(doc.id, doc.warehouseId, row.materialId, row.styleId),
+                        "本仓已有该商品的有效安全库存，请先反审核原设置");
+            }
+        }
+    }
+
+    /** 批次升序加锁 -> 从锁定快照回填维度 -> 以整单负向需求对比排除本单后的可用量。 */
+    private void verifySources(StockKind kind, StockDocument doc, List<StockLine> rows, boolean reverse) {
+        var groups = rows.stream().collect(Collectors.groupingBy(StockLine::getLotId, TreeMap::new, Collectors.toList()));
+        for (var group : groups.entrySet()) {
+            StockLots.Lot lot = lots.lock(group.getKey(), doc.id);
+            check(lot != null && doc.warehouseId.equals(lot.warehouseId), "批次已失效或不属于当前仓库");
+            check(kind != StockKind.sale || lot.styleId != null, "销售出库仅允许成品");
+            check(kind != StockKind.roll || lot.materialId != null, "卷匹登记仅允许面料");
+            check(kind != StockKind.count || group.getValue().size() == 1, "同批次只能盘点一次");
+            // 同单的正调整不能为本单其他负调整提前增加可用数，反冲同样按原消耗校验。
+            BigDecimal required = BigDecimal.ZERO;
+            for (StockLine row : group.getValue()) {
+                row.materialId = lot.materialId;
+                row.styleId = lot.styleId;
+                row.binId = lot.binId;
+                row.po = lot.po;
+                row.color = lot.color;
+                row.size = lot.size;
+                row.spec = lot.spec;
+                row.unit = lot.unit;
+                if (kind == StockKind.count) count(row, lot, reverse);
+                BigDecimal delta = sourceDelta(kind, row);
+                if (reverse) delta = delta.negate();
+                if (delta.signum() < 0) required = required.subtract(delta);
+            }
+            if (required.signum() > 0) {
+                check(lot.available.compareTo(required) >= 0 && lot.balance.compareTo(required) >= 0,
+                        "批次可用库存不足，已扣除其他单据的草稿、审核及预留占用");
+            }
+        }
+    }
+
+    /** 实盘以首次选批的流水界标为准。余额相等但其间发生过领退料，同样要求重新盘点。 */
+    private void count(StockLine row, StockLots.Lot lot, boolean reverse) {
+        check(row.eventMark != null && row.eventMark.equals(lot.eventMark), "盘点期间库存发生变动，请重新核对批次");
+        if (reverse) {
+            check(row.bookQuantity != null && row.difference != null && row.quantity.compareTo(lot.balance) == 0
+                    && row.quantity.subtract(row.bookQuantity).compareTo(row.difference) == 0, "盘点账面已变化，不能冲销");
+            return;
+        }
+        check(row.bookQuantity == null || row.bookQuantity.compareTo(lot.balance) == 0, "账面数量已变化，请重新盘点");
+        row.bookQuantity = lot.balance;
+        row.difference = row.quantity.subtract(row.bookQuantity);
+    }
+
+    /** 源批次的正常过账方向。冲销时仅对原方向取反。 */
+    private BigDecimal sourceDelta(StockKind kind, StockLine row) {
+        return switch (kind) {
+            case count -> row.difference;
+            case adjust -> row.quantity;
+            case sale, otherout, roll, transfer -> row.quantity.negate();
+            default -> throw new IllegalArgumentException("该单据没有源批次");
+        };
+    }
+
+    /** 用自身最新流水推进盘点界标，冲销后可以再过账，不能跳过其他单据的变动。 */
+    private void markCount(StockLine row) {
+        check(lines.update(null, Wrappers.lambdaUpdate(StockLine.class)
+                .eq(StockLine::getId, row.id).eq(StockLine::getDocumentId, row.documentId)
+                .eq(StockLine::getVersion, row.version).eq(StockLine::getEventMark, row.eventMark)
+                .set(StockLine::getVersion, Math.addExact(row.version, 1))
+                .set(StockLine::getEventMark, Math.addExact(row.eventMark, 1L))) == 1, "盘点行已变化，请刷新");
+    }
+
+    /** 已有流水的行只允许原批次重记，不能让相同历史事件在报表中换仓、换商品或凭空消失。 */
+    private void protectHistory(StockDocument doc, List<StockLine> rows) {
+        StockDocument old = documents.selectById(doc.id);
+        check(old != null && Objects.equals(old.warehouseId, doc.warehouseId)
+                && Objects.equals(old.targetWarehouseId, doc.targetWarehouseId) && Objects.equals(old.customerId, doc.customerId),
+                "已有库存流水，不可更换仓库或客户");
+        var current = rows.stream().collect(Collectors.toMap(StockLine::getId, row -> row));
+        for (StockLine prior : lines.selectList(Wrappers.lambdaQuery(StockLine.class).eq(StockLine::getDocumentId, doc.id))) {
+            if (!lines.hasLineHistory(prior.id)) continue;
+            var row = current.get(prior.id);
+            check(row != null && Objects.equals(prior.lotId, row.lotId)
+                    && Objects.equals(prior.materialId, row.materialId) && Objects.equals(prior.styleId, row.styleId)
+                    && Objects.equals(prior.binId, row.binId) && Objects.equals(prior.targetBinId, row.targetBinId)
+                    && Objects.equals(prior.po, row.po) && Objects.equals(prior.size, row.size)
+                    && Objects.equals(prior.spec, row.spec) && Objects.equals(prior.color, row.color)
+                    && Objects.equals(prior.batch, row.batch) && Objects.equals(prior.unit, row.unit),
+                    "已有库存流水，不能删除或更换批次资料，请保留原单并另开新单");
+        }
+    }
+
+    /** 冲销入库必须锁定原批次。除实存、预留外，已被其他业务引用或净流转未撤回的批次也不能撤销。 */
+    private void verifyReceipt(StockLine row) {
+        StockLots.Lot lot = lots.lock(row.id, row.documentId);
+        check(lot != null && Objects.equals(lot.materialId, row.materialId) && Objects.equals(lot.styleId, row.styleId)
+                && lot.balance.compareTo(row.quantity) == 0 && lot.available.compareTo(row.quantity) >= 0
+                && !supply.stockUsed(row.id) && !lines.hasMovement(row.id)
+                && (row.materialId == null || !supply.usedRecord(row.id) && !supply.cooperationUsed(row.id)),
+                "目标批次已被使用、占用或库存已变化，不能冲销");
+    }
+
+    /** 物料批次沿用供货库存表，行主键即批次主键。重过账时按原批次版本恢复，不能覆盖采购或外协批次。 */
+    private void materialReceipt(StockDocument doc, StockLine row, boolean reverse) {
+        // 本单已持有单头锁。其他业务对既有物料批次也使用相同的供货记录锁。
+        SupplyRecord lot = supply.lock(row.id) == null ? null : supply.selectById(row.id);
+        boolean create = lot == null;
+        if (create) {
+            check(!reverse, "原物料批次不存在，无法冲销");
+            lot = new SupplyRecord();
+            lot.id = row.id;
+            lot.lotId = row.id;
+            lot.kind = SupplyRecord.STOCK_LOT;
+            lot.sourceId = row.id;
+            lot.version = 1;
+            lot.deleted = false;
+            lot.number = numbers.generateOrderNo(BizOrderTypeEnum.SUPPLY_INBOUND);
+        } else {
+            check(SupplyRecord.STOCK_LOT.equals(lot.kind) && row.id.equals(lot.sourceId)
+                    && row.id.equals(lot.lotId) && row.materialId.equals(lot.materialId)
+                    && (reverse ? POSTED : REVERSED).equals(lot.status), "物料批次来源或状态已变化，请刷新");
+        }
+        lot.status = reverse ? REVERSED : POSTED;
+        if (!reverse) {
+            lot.departmentId = doc.departmentId;
+            lot.bizDate = doc.date;
+            lot.warehouseId = doc.targetWarehouseId == null ? doc.warehouseId : doc.targetWarehouseId;
+            lot.binId = doc.targetWarehouseId == null ? row.binId : row.targetBinId;
+            lot.materialId = row.materialId;
+            lot.spec = row.spec;
+            lot.color = row.color;
+            lot.unit = row.unit;
+            lot.quantity = row.quantity;
+            lot.batch = row.batch;
+        }
+        if (create) {
+            check(supply.insert(lot) == 1, "库存批次创建失败");
+        } else {
+            check(supply.update(lot, Wrappers.lambdaUpdate(SupplyRecord.class)
+                    .eq(SupplyRecord::getId, row.id).eq(SupplyRecord::getSourceId, row.id)
+                    .eq(SupplyRecord::getKind, SupplyRecord.STOCK_LOT)
+                    .eq(SupplyRecord::getStatus, reverse ? POSTED : REVERSED)) == 1, "批次状态已变化，请刷新");
+        }
+    }
+
+    /** 同一行调拨、卷匹可能同时出入两批，动作区分原方向，单头新版本防止重复记账。 */
+    private void record(StockDocument doc, StockLine row, Long lot, BigDecimal original, boolean reverse) {
+        var entry = new SupplyRecord();
+        entry.id = row.id;
+        entry.lotId = lot;
+        entry.version = Math.addExact(doc.version, 1);
+        String action = (reverse ? "stock-rev" : "stock-") + (original.signum() > 0 ? "in" : "out");
+        BigDecimal delta = reverse ? original.negate() : original;
+        Long eventId = ids.nextLongId();
+        check(supply.event(eventId, entry, action, delta, RequestUtil.getRequestUserId(), DateUtil.now()) == 1,
+                "库存流水写入失败，请刷新");
+        log.info("库存记账 - {}, lineId: {}, eventId: {}", action, row.id, eventId);
+    }
+
+    /** 异常仅记录通用原因，不披露其他部门的单号、预留或余额。 */
+    private static void check(boolean valid, String message) {
+        if (valid) return;
+        log.error("库存记账 - 校验失败, reason: {}", message);
+        throw new BusinessException(UserErrorCode.PARAM_ERROR, message);
+    }
+}

@@ -1,0 +1,183 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.stock.dao.StockLotDao">
+    <!-- 选项和来源鉴权可能已经读过本批次。持锁后不能复用先前的缓存结果。 -->
+    <select id="lockMaterial" useCache="false" flushCache="true"
+            resultType="com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord">
+        SELECT * FROM supply_record
+        WHERE id=#{id} AND lot_id=id AND deleted=0 AND status='POSTED'
+          AND kind IN ('Inbound','CooperationLot','StockLot') AND material_id IS NOT NULL AND warehouse_id IS NOT NULL
+        FOR UPDATE
+    </select>
+    <select id="lockCooperation" useCache="false" flushCache="true" resultType="long">
+        SELECT id FROM cooperation_document
+        WHERE id=(SELECT document_id FROM cooperation_line WHERE id=#{id} AND deleted=0 AND style_id IS NOT NULL)
+          AND deleted=0 AND status='POSTED' AND kind IN ('buyin','processin')
+        FOR UPDATE
+    </select>
+    <select id="lockStock" useCache="false" flushCache="true" resultType="long">
+        SELECT id FROM stock_document
+        WHERE id=(SELECT document_id FROM stock_line WHERE id=#{id} AND deleted=0 AND style_id IS NOT NULL)
+          AND deleted=0 AND status='POSTED' AND kind IN ('otherin','transfer')
+        FOR UPDATE
+    </select>
+
+    <!-- 历史模式保留已冲销的入库行，最终仅保留有效批次和确有非零流水的历史批次。 -->
+    <sql id="sources">
+        <!-- 旧供货表可能继承 ai_ci，联合结果统一使用项目排序规则，不改变原表和检索条件。 -->
+        SELECT r.id, r.warehouse_id, r.bin_id, r.material_id, NULL AS style_id,
+               r.batch COLLATE utf8mb4_0900_as_cs AS batch, NULL AS po,
+               r.color COLLATE utf8mb4_0900_as_cs AS color, NULL AS biz_size,
+               r.spec COLLATE utf8mb4_0900_as_cs AS spec, r.unit COLLATE utf8mb4_0900_as_cs AS unit, r.purchase_id,
+               'material' AS origin, r.id AS origin_id, r.kind COLLATE utf8mb4_0900_as_cs AS origin_kind,
+               (r.status='POSTED' AND r.deleted=0) AS active_lot
+        FROM supply_record r
+        WHERE r.kind IN ('Inbound','CooperationLot') AND r.lot_id=r.id AND r.material_id IS NOT NULL
+        <if test="!history">AND r.status='POSTED' AND r.deleted=0</if>
+        UNION ALL
+        SELECT l.id, d.warehouse_id, NULL, NULL, l.style_id,
+               CONCAT('PC-',l.id), l.po, l.color, l.biz_size, NULL, '件', NULL,
+               'cooperation', d.id, d.kind, (d.status='POSTED' AND d.deleted=0 AND l.deleted=0)
+        FROM cooperation_line l
+        JOIN cooperation_document d ON d.id=l.document_id
+        WHERE d.kind IN ('buyin','processin') AND l.line_type='OUTPUT' AND l.style_id IS NOT NULL
+        <if test="!history">AND d.status='POSTED' AND d.deleted=0 AND l.deleted=0</if>
+        UNION ALL
+        <!-- 新物料批次与库存入库行同键，只投影一次。调拨、拆卷入库行的 lot_id 指向出库来源，不能用作新批次键。 -->
+        SELECT l.id, IF(d.kind='transfer',d.target_warehouse_id,d.warehouse_id),
+               IF(d.kind='transfer',l.target_bin_id,l.bin_id), l.material_id, l.style_id,
+               COALESCE(m.batch COLLATE utf8mb4_0900_as_cs,l.barcode,l.batch,CONCAT('PC-',l.id)),
+               l.po, l.color, l.biz_size, l.spec, l.unit, NULL,
+               'stock', d.id, d.kind, (d.status='POSTED' AND d.deleted=0 AND l.deleted=0
+                   AND (l.material_id IS NULL OR m.status='POSTED'))
+        FROM stock_line l
+        JOIN stock_document d ON d.id=l.document_id
+        LEFT JOIN supply_record m ON m.id=l.id AND m.lot_id=m.id AND m.deleted=0 AND m.kind='StockLot'
+            AND m.material_id=l.material_id AND m.warehouse_id=IF(d.kind='transfer',d.target_warehouse_id,d.warehouse_id)
+        WHERE d.kind IN ('otherin','transfer','roll') AND ((l.material_id IS NULL) != (l.style_id IS NULL))
+        <if test="!history">
+            AND d.status='POSTED' AND d.deleted=0 AND l.deleted=0 AND (l.material_id IS NULL OR m.status='POSTED')
+        </if>
+    </sql>
+
+    <!-- 与 SupplyDao 领用、外协、成品退货口径一致。已过账出库仅进流水，冲销回已审核时重新占用。 -->
+    <sql id="claims">
+        SELECT l.lot_id, <include refid="com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao.stockPendingQuantity"/> AS qty
+        FROM ledger_ids s
+        JOIN stock_line l ON l.lot_id=s.id AND l.deleted=0
+        JOIN stock_document d ON d.id=l.document_id AND d.deleted=0 AND d.status IN ('DRAFT','APPROVED')
+        UNION ALL
+        SELECT l.source_line_id,l.quantity
+        FROM ledger_ids s
+        JOIN cooperation_line l ON l.source_line_id=s.id AND l.deleted=0
+        JOIN cooperation_document d ON d.id=l.document_id AND d.deleted=0 AND d.status IN ('DRAFT','APPROVED')
+        WHERE d.kind IN ('buyreturn','processreturn')
+        UNION ALL
+        SELECT l.stock_id,l.quantity
+        FROM ledger_ids s
+        JOIN cooperation_line l ON l.stock_id=s.id AND l.deleted=0
+        JOIN cooperation_document d ON d.id=l.document_id AND d.deleted=0 AND d.status IN ('DRAFT','APPROVED')
+        WHERE d.kind IN ('fabricpick','accessorypick','fabricissue','accessoryissue')
+        UNION ALL
+        SELECT r.source_id,r.quantity
+        FROM ledger_ids s
+        JOIN supply_record r ON r.source_id=s.id AND r.deleted=0 AND r.status IN ('DRAFT','APPROVED')
+        WHERE r.kind IN ('Issue','Extra','Return')
+    </sql>
+
+    <!-- 与 SupplyService.reserved 一致。采购行的在途预留按入库批次顺序抵扣，
+         即使只查一个仓也要先取足本采购行的全部批次；无采购行的加工、拆卷等仅计算本批次。 -->
+    <sql id="reservations">
+        pool AS (
+            SELECT r.id,r.purchase_id,r.source_id,r.kind,r.quantity,r.reservation_id
+            FROM purchases p JOIN supply_record r ON r.purchase_id=p.purchase_id
+            WHERE r.deleted=0 AND r.status IN ('DRAFT','APPROVED','POSTED')
+            UNION ALL
+            SELECT r.id,NULL,r.source_id,r.kind,r.quantity,r.reservation_id
+            FROM selected s JOIN supply_record r ON r.source_id=s.id
+            WHERE s.material_id IS NOT NULL AND s.purchase_id IS NULL AND r.id!=s.id
+              AND r.deleted=0 AND r.status IN ('DRAFT','APPROVED','POSTED')
+        ),
+        held AS (
+            SELECT h.kind,h.purchase_id,h.source_id,h.quantity,
+                   GREATEST(h.quantity-COALESCE(SUM(u.quantity),0),0) AS remaining
+            FROM pool h LEFT JOIN pool u ON u.reservation_id=h.id
+                AND (h.purchase_id=u.purchase_id OR (h.purchase_id IS NULL AND h.source_id=u.source_id))
+            WHERE h.kind IN ('Hold','Transit')
+            GROUP BY h.id,h.kind,h.purchase_id,h.source_id,h.quantity
+        ),
+        reserved_here AS (
+            SELECT source_id,SUM(remaining) AS qty
+            FROM held WHERE kind='Hold' GROUP BY source_id
+        ),
+        transit AS (
+            SELECT purchase_id,SUM(remaining) AS qty FROM held WHERE kind='Transit' GROUP BY purchase_id
+        ),
+        earlier AS (
+            <!-- 已由草稿领用的在途量同时占用本批实存，不能再次承接剩余在途。
+                 Hold 只扣未消耗部分，已消耗部分由未过账占用或过账流水反映。 -->
+            SELECT r.id,SUM(GREATEST(COALESCE(m.balance,0)-COALESCE(h.qty,0)-COALESCE(c.qty,0),0))
+                OVER (PARTITION BY r.purchase_id ORDER BY r.id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS qty
+            FROM transit t JOIN supply_record r ON r.purchase_id=t.purchase_id
+            LEFT JOIN moves m ON m.lot_id=r.id
+            LEFT JOIN claims c ON c.lot_id=r.id
+            LEFT JOIN reserved_here h ON h.source_id=r.id
+            WHERE r.kind='Inbound' AND r.deleted=0 AND r.status='POSTED'
+        )
+    </sql>
+
+    <select id="snapshots" useCache="false" flushCache="true"
+            resultType="com.diluxue.diplus.boot.module.business.stock.service.StockLots$Lot">
+        WITH selected AS (
+            SELECT * FROM (<include refid="sources"/>) src
+            WHERE src.warehouse_id IS NOT NULL
+            <if test="warehouses != null">
+                AND src.warehouse_id IN <foreach collection="warehouses" item="w" open="(" close=")" separator=",">#{w}</foreach>
+            </if>
+            <if test="ids != null">
+                AND src.id IN <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
+            </if>
+        ),
+        <if test="pending">
+            purchases AS (
+                SELECT DISTINCT purchase_id FROM selected WHERE purchase_id IS NOT NULL
+            ),
+        </if>
+        ledger_ids AS (
+            SELECT id FROM selected
+            <if test="pending">
+                <!-- 在途分配跨仓计算，各批次的实存及占用必须采用相同范围。最终只输出 selected。 -->
+                UNION
+                SELECT r.id FROM purchases p JOIN supply_record r ON r.purchase_id=p.purchase_id
+                WHERE r.kind='Inbound' AND r.deleted=0 AND r.status='POSTED'
+            </if>
+        ),
+        moves AS (
+            <!-- 流水只追加。即使跨节点主键乱序、先出后入余额不变，盘点版本也会递增。 -->
+            SELECT e.lot_id,SUM(e.delta) AS balance,COUNT(*) AS event_mark
+            FROM ledger_ids s JOIN supply_event e ON e.lot_id=s.id
+            WHERE e.delta!=0 GROUP BY e.lot_id
+        )
+        <if test="pending">
+            ,claims AS (SELECT lot_id,SUM(qty) AS qty FROM (<include refid="claims"/>) c GROUP BY lot_id),
+            <include refid="reservations"/>
+        </if>
+        SELECT s.id,s.warehouse_id,s.bin_id,s.material_id,s.style_id,s.batch,s.po,s.color,s.biz_size AS size,
+               s.spec,s.unit,s.origin,s.origin_id,s.origin_kind,COALESCE(m.balance,0) AS balance,
+               COALESCE(m.event_mark,0) AS event_mark
+        <if test="pending">
+            <!-- 最终截断到零，故不必再将本批次在途分配额截断到本批可用数。 -->
+            ,IF(s.active_lot,GREATEST(COALESCE(m.balance,0)-COALESCE(c.qty,0)-COALESCE(h.qty,0)
+                -GREATEST(COALESCE(t.qty,0)-COALESCE(a.qty,0),0),0),0) AS available
+        </if>
+        FROM selected s LEFT JOIN moves m ON m.lot_id=s.id
+        <if test="pending">
+            LEFT JOIN claims c ON c.lot_id=s.id
+            LEFT JOIN reserved_here h ON h.source_id=s.id
+            LEFT JOIN transit t ON t.purchase_id=s.purchase_id
+            LEFT JOIN earlier a ON a.id=s.id
+        </if>
+        WHERE s.active_lot OR m.event_mark IS NOT NULL
+        ORDER BY s.id DESC
+    </select>
+</mapper>

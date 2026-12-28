@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.stock.dao.StockLineDao">
+    <!-- 条码在所有卷匹中唯一，包括未生效及历史单据。 -->
+    <select id="hasBarcode" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS(
+            SELECT 1 FROM stock_line WHERE barcode = #{barcode}
+            <if test="id != null">AND id != #{id}</if>
+            FOR SHARE
+        )
+    </select>
+
+    <!-- 下游行不能相互抵消，只有每条的净变动都已撤回才能冲销上游。 -->
+    <select id="hasMovement" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS(
+            SELECT 1 FROM supply_event
+            WHERE lot_id = #{lot} AND record_id != #{lot} AND delta != 0
+            GROUP BY record_id HAVING SUM(delta) != 0
+            FOR SHARE
+        )
+    </select>
+
+    <!-- 逐行保留出入库历史，不允许已冲销的单据通过换行丢失批次关系。 -->
+    <select id="hasLineHistory" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS(
+            SELECT 1 FROM supply_event
+            WHERE record_id = #{line}
+            FOR SHARE
+        )
+    </select>
+
+    <!-- 即使已冲销，仍保留原始单据与流水的可追溯关系。 -->
+    <select id="hasHistory" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS(
+            SELECT 1 FROM stock_line l JOIN supply_event e ON e.record_id = l.id
+            WHERE l.document_id = #{document}
+            FOR SHARE
+        )
+    </select>
+</mapper>
