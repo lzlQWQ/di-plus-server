@@ -36,6 +36,8 @@
             <when test="table == 'process_outsource'">process_outsource</when>
             <when test="table == 'process_part'">process_part</when>
             <when test="table == 'sample_document'">sample_document</when>
+            <when test="table == 'cooperation_document'">cooperation_document</when>
+            <when test="table == 'stock_document'">stock_document</when>
             <when test="table == 'supply_record'">supply_record</when>
             <when test="table == 'basic_warehouse'">basic_warehouse</when>
             <when test="table == 'basic_location'">basic_location</when>
@@ -55,7 +57,7 @@
             <when test="!showCode">NULL</when>
             <when test="route">pi.code</when>
             <when test="table == 'trade_order'">t.order_no</when>
-            <when test="table == 'supply_record' or table == 'sample_document'">t.number</when>
+            <when test="table == 'supply_record' or table == 'sample_document' or table == 'cooperation_document' or table == 'stock_document'">t.number</when>
             <when test="source == 'materialControl'">CAST(t.min_qty AS CHAR)</when>
             <otherwise>t.code</otherwise>
         </choose>
@@ -68,9 +70,55 @@
             <otherwise>t.name</otherwise>
         </choose>
     </sql>
+    <sql id="staffColumn">
+        <choose>
+            <when test="person == 'ownerId'">t.owner_id</when>
+            <when test="person == 'merchandiserId'">t.merchandiser_id</when>
+            <when test="person == 'salesmanId'">t.salesman_id</when>
+            <when test="person == 'technologistId'">t.technologist_id</when>
+            <when test="person == 'markerMakerId'">t.marker_maker_id</when>
+            <when test="person == 'patternMakerId'">t.pattern_maker_id</when>
+            <when test="person == 'draftsmanId'">t.draftsman_id</when>
+            <when test="person == 'employeeId'">t.employee_id</when>
+            <otherwise>NULL</otherwise>
+        </choose>
+    </sql>
+    <sql id="baseRange">
+            <choose>
+                <when test="scope.kind.name() == 'ALL'">1=1</when>
+                <when test="scope.kind.name() == 'SELF'">
+                    <choose><when test="style or route">pi</when><otherwise>t</otherwise></choose>.create_by=#{scope.userId}
+                </when>
+                <when test="scope.kind.name() == 'DEPARTMENTS' or scope.kind.name() == 'SELF_OR_DEPARTMENTS'">
+                    (<choose><when test="style or route">pi</when><otherwise>t</otherwise></choose>.department_id IN
+                    <foreach collection="scope.departmentIds" item="dept" open="(" close=")" separator=",">#{dept}</foreach>
+                    <if test="scope.kind.name() == 'SELF_OR_DEPARTMENTS'">
+                        OR <choose><when test="style or route">pi</when><otherwise>t</otherwise></choose>.create_by=#{scope.userId}
+                    </if>)
+                </when>
+                <otherwise>1=0</otherwise>
+            </choose>
+    </sql>
     <sql id="editable">
         <choose>
             <when test="!writable">FALSE</when>
+            <when test="table == 'cooperation_document' or table == 'stock_document'">
+                t.status='DRAFT'
+                <if test="module == 'cooperationProcess' and !canTransfer"> AND t.production_id IS NULL</if>
+                <if test="warehouseEdit != null and warehouseEdit.kind.name() != 'ALL'">
+                    <choose>
+                        <when test="warehouseEdit.kind.name() == 'WAREHOUSES'">
+                            AND t.warehouse_id IN
+                            <foreach collection="warehouseEdit.warehouseIds" item="wid" open="(" close=")" separator=",">#{wid}</foreach>
+                            <if test="module == 'stockTransfer'">
+                                AND t.target_warehouse_id IN
+                                <foreach collection="warehouseEdit.warehouseIds" item="wid" open="(" close=")" separator=",">#{wid}</foreach>
+                            </if>
+                        </when>
+                        <otherwise>AND 1=0</otherwise>
+                    </choose>
+                </if>
+            </when>
             <when test="table == 'sample_document' or table == 'supply_record' or table == 'trade_order'">t.status='DRAFT'</when>
             <when test="source == 'productColor'">t.approved_flag=0</when>
             <when test="source == 'partnerSupplier'">EXISTS (SELECT 1 FROM partner_supplier ps WHERE ps.id=t.id AND ps.deleted=0 AND ps.check_state=0)</when>
@@ -101,20 +149,22 @@
         <if test="source == 'partnerSupplierAddress'">AND EXISTS (SELECT 1 FROM partner_archive ps WHERE ps.id=t.supplier_id AND ps.archive_type=1 AND ps.deleted=0)</if>
         <if test="source == 'productItemRoute'">AND pi.deleted=0</if>
         <if test="scope != null">
-            AND <choose>
-                <when test="scope.kind.name() == 'ALL'">1=1</when>
-                <when test="scope.kind.name() == 'SELF'">
-                    <choose><when test="style or route">pi</when><otherwise>t</otherwise></choose>.create_by=#{scope.userId}
-                </when>
-                <when test="scope.kind.name() == 'DEPARTMENTS' or scope.kind.name() == 'SELF_OR_DEPARTMENTS'">
-                    (<choose><when test="style or route">pi</when><otherwise>t</otherwise></choose>.department_id IN
-                    <foreach collection="scope.departmentIds" item="dept" open="(" close=")" separator=",">#{dept}</foreach>
-                    <if test="scope.kind.name() == 'SELF_OR_DEPARTMENTS'">
-                        OR <choose><when test="style or route">pi</when><otherwise>t</otherwise></choose>.create_by=#{scope.userId}
-                    </if>)
-                </when>
-                <otherwise>1=0</otherwise>
-            </choose>
+            AND (<include refid="baseRange"/>
+                <if test="scope.links != null and scope.links.resource == source and !lock">
+                    <foreach collection="scope.links.fields" item="person">
+                        <choose>
+                            <when test="person == 'lineEmployee'">
+                                OR EXISTS (SELECT 1 FROM sample_line sl WHERE sl.document_id=t.id AND sl.deleted=0 AND sl.employee_id=#{scope.userId})
+                            </when>
+                            <otherwise>OR <include refid="staffColumn"/>=#{scope.userId}</otherwise>
+                        </choose>
+                    </foreach>
+                    <if test="!scope.links.dynamic.isEmpty()">
+                        OR EXISTS (SELECT 1 FROM support_page_value pv WHERE pv.record_id=t.id AND pv.resource_code=#{source}
+                            AND pv.stored_value=CAST(#{scope.userId} AS CHAR) AND pv.field_code IN
+                            <foreach collection="scope.links.dynamic" item="k" open="(" close=")" separator=",">#{k}</foreach>)
+                    </if>
+                </if>)
         </if>
         <foreach collection="warehouses" item="w">
             <if test="w.kind.name() != 'ALL'">
@@ -123,6 +173,10 @@
                 <if test="w.kind.name() == 'WAREHOUSES'">
                     OR <choose><when test="source == 'basicWarehouse'">t.id</when><otherwise>t.warehouse_id</otherwise></choose> IN
                     <foreach collection="w.warehouseIds" item="wid" open="(" close=")" separator=",">#{wid}</foreach>
+                    <if test="module == 'stockTransfer'">
+                        AND t.target_warehouse_id IN
+                        <foreach collection="w.warehouseIds" item="wid" open="(" close=")" separator=",">#{wid}</foreach>
+                    </if>
                 </if>)
             </if>
         </foreach>
@@ -139,6 +193,17 @@
                 OR CAST(<include refid="pk"/> AS CHAR)=#{keyword})
         </if>
         <foreach collection="filters" item="f">
+            <choose>
+                <when test="f.code == 'person_lineEmployee'">
+                    AND EXISTS (SELECT 1 FROM sample_line sl WHERE sl.document_id=t.id AND sl.deleted=0 AND sl.employee_id IN
+                    <foreach collection="f.values" item="uid" open="(" close=")" separator=",">#{uid}</foreach>)
+                </when>
+                <when test="f.code.startsWith('person_')">
+                    <bind name="person" value="f.code.substring(7)"/>
+                    AND <include refid="staffColumn"/> IN
+                    <foreach collection="f.values" item="uid" open="(" close=")" separator=",">#{uid}</foreach>
+                </when>
+                <otherwise>
             AND EXISTS (SELECT 1 FROM support_page_value ev WHERE ev.resource_code=#{source}
                 AND ev.record_id=<include refid="pk"/> AND ev.field_code=#{f.code}
                 <choose>
@@ -157,13 +222,16 @@
                             </otherwise>
                         </choose>)
                 </foreach>)
+                </otherwise>
+            </choose>
         </foreach>
     </sql>
     <select id="count" resultType="long">SELECT COUNT(*) <include refid="from"/></select>
     <select id="rows" resultType="com.diluxue.diplus.boot.module.system.design.PageRecords$Entry">
         SELECT <include refid="pk"/> id,t.version,<include refid="code"/> code,<include refid="label"/> label,
-               (<include refid="editable"/>) editable
-        <include refid="from"/> ORDER BY <include refid="pk"/> DESC LIMIT #{limit} OFFSET #{offset}
+               (<include refid="editable"/><if test="scope != null and scope.links != null"> AND (<include refid="baseRange"/>)</if>) editable
+        <include refid="from"/> ORDER BY <if test="table == 'cooperation_document' or table == 'stock_document'">t.create_time DESC,</if>
+        <include refid="pk"/> DESC LIMIT #{limit} OFFSET #{offset}
         <if test="lock">FOR UPDATE</if>
     </select>
     <update id="touch">

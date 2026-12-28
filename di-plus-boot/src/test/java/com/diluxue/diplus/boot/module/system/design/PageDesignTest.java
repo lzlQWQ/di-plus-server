@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot.module.system.design;
 
 import com.diluxue.diplus.base.common.domain.UserPermission;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.common.exception.BusinessException;
@@ -316,6 +317,177 @@ class PageDesignTest {
         assertThrows(BusinessException.class,() -> service.save(RESOURCE,3L,Map.of(KEY,List.of()),false));
         assertThrows(BusinessException.class,() -> service.design(RESOURCE));
         assertThrows(BusinessException.class,() -> service.manual(RESOURCE,3L,1));
+    }
+
+    @Test void relatedFieldsAreExplicitAndActiveAndNeverRecognizeTextOrDictionary() {
+        var grants=new UserPermission();
+        grants.setPermissionList(List.of("product:item:query"));
+        grants.setFieldPermissions(List.of("technologistId","ext_11","ext_12","ext_13","ext_14",KEY).stream()
+                .map(k->new UserPermission.FieldGrant(RESOURCE+"Related",k,true,false)).toList());
+        RequestUtil.setPermissionSource(()->grants);
+        try {
+            var page = new PageDesignDao.Page(RESOURCE,1,"""
+            {"fields":[{"code":"ext_11","kind":"USER","anchor":"name","active":true},
+              {"code":"ext_12","kind":"USERS","anchor":"rows.colors","active":true},
+              {"code":"ext_13","kind":"USERS","anchor":"name","active":false},
+              {"code":"ext_14","kind":"TEXT","anchor":"name","active":true},
+              {"code":"ext_123","kind":"SINGLE","anchor":"name","active":true}],"actions":[]}
+            """);
+            when(dao.pages()).thenReturn(List.of(page));
+            var type=PageModule.productItem.scope();
+            var links=service.readLinks(type);
+            assertEquals(List.of("technologistId"),links.fields());
+            assertEquals(List.of("ext_11","ext_12"),links.dynamic());
+            assertNull(service.readLinks(PageModule.productionOrder.scope()));
+            grants.setPermissionList(List.of());
+            assertNull(service.readLinks(type));
+        } finally { RequestUtil.setPermissionSource(null); }
+    }
+
+    @Test void staffFiltersCheckFieldAndDirectoryAndKeepInvisiblePeopleOutOfResponses() {
+        var user=mock(RequestUser.class);
+        when(user.getUserId()).thenReturn(17L);
+        RequestUtil.setRequestUser(user);
+        try {
+            grant("product:item:query","system:user:query");
+            var resolver=mock(com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver.class);
+            org.springframework.test.util.ReflectionTestUtils.setField(service,"staffResolver",resolver);
+            when(dao.staff(any())).thenReturn(List.of(new PageDesignDao.Choice("17","测试","测试")));
+            var page = new PageDesignDao.Page(RESOURCE,1,"""
+            {"fields":[{"code":"ext_123","name":"跟单","kind":"USERS","anchor":"name","active":true,"searchable":true}],"actions":[]}
+            """);
+            when(dao.pages()).thenReturn(List.of(page));
+            when(dao.current(RESOURCE)).thenReturn(page);
+            when(access.canView(RESOURCE,KEY)).thenReturn(true);
+            String mine=FILTER.replace("1\"","@me\"");
+            assertThrows(BusinessException.class,()->service.filters(RESOURCE,mine));
+            when(access.canView("systemUser","realName")).thenReturn(true);
+            assertEquals(List.of("17"),service.filters(RESOURCE,mine).getFirst().values());
+            assertThrows(BusinessException.class,()->service.filters(RESOURCE,FILTER));
+            var fixed=mine.replace(KEY,"person_technologistId");
+            assertThrows(BusinessException.class,()->service.filters(RESOURCE,fixed));
+            when(access.canView(RESOURCE,"technologistId")).thenReturn(true);
+            assertEquals(List.of("17"),service.filters(RESOURCE,fixed).getFirst().values());
+            var row=mock(Row.class);
+            when(row.getId()).thenReturn(8L);
+            when(dao.cells(any(),any(),any())).thenReturn(List.of(new PageDesignDao.Cell(8L,KEY,"17"),new PageDesignDao.Cell(8L,KEY,"2")));
+            service.fill(RESOURCE,List.of(row));
+            verify(row).setExtensions(Map.of());
+            // 外发不能把页面隐藏的越权人员当成空白提交。只核查已映射的列和选中的明细分组。
+            var staffColumn=new Field("ext_234","跟单人",Kind.USER,null,"rows.lines",true,false,true,false,true);
+            var headerColumn=new Field(KEY,"负责人",Kind.USERS,null,"record",true,false,true,false,true);
+            var schema=new Schema(1,List.of(new Visible(headerColumn,true,true,List.of()),
+                    new Visible(staffColumn,true,true,List.of())),List.of(),null);
+            var selection=new WebhookPayload.Selection("lines",List.of("89"));
+            var paths=java.util.Set.of("extensions."+KEY,"lines.rowExtensions.ext_234");
+            when(dao.mappedPeople(RESOURCE,List.of(8L),List.of(KEY,"ext_234"),List.of("ext_234"),List.of("89")))
+                    .thenReturn(List.of("17","2"),List.of("17"));
+            assertThrows(BusinessException.class,()->service.requireMappedPeople(RESOURCE,schema,paths,List.of(8L),selection));
+            assertDoesNotThrow(()->service.requireMappedPeople(RESOURCE,schema,paths,List.of(8L),selection));
+            when(access.canEdit(RESOURCE,KEY)).thenReturn(true);
+            assertThrows(BusinessException.class,()->service.save(RESOURCE,8L,Map.of(KEY,List.of("17")),false));
+        } finally { RequestUtil.setPermissionSource(null); RequestUtil.setRequestUser(null); }
+    }
+
+    @Test void companyDefaultsRequireLayoutPermissionAndAreFilteredForEachReader() {
+        var user=mock(RequestUser.class);
+        when(user.getUserId()).thenReturn(17L);
+        RequestUtil.setRequestUser(user);
+        try {
+            String query="product:item:query",edit="design:productItem:edit",publish="design:productItem:publish";
+            grant(query,edit,publish);
+            when(dao.dictionaries()).thenReturn(List.of(new PageDesignDao.Choice("202","IP","ip")));
+            when(access.canView(RESOURCE,KEY)).thenReturn(true);
+            var before=service.design(RESOURCE).page();
+            var preset=new FilterPreset(List.of(KEY),Map.of(KEY,List.of("1")),Map.of());
+            var publication=new Publication(1,before.fields(),List.of(),before.appearance().withPreset(preset));
+            assertThrows(BusinessException.class,()->service.publish(RESOURCE,publication));
+            grant(query,edit,publish,"design:productItem:layout");
+            var captured=org.mockito.ArgumentCaptor.forClass(String.class);
+            when(dao.publish(eq(RESOURCE),eq(1),captured.capture(),eq(17L))).thenReturn(1);
+            service.publish(RESOURCE,publication);
+            when(dao.pages()).thenReturn(List.of(new PageDesignDao.Page(RESOURCE,2,captured.getValue())));
+            assertEquals(preset,service.schema(RESOURCE).appearance().preset());
+            when(access.canView(RESOURCE,KEY)).thenReturn(false);
+            var hidden=service.schema(RESOURCE).appearance().preset();
+            assertTrue(hidden.pins().isEmpty());
+            assertTrue(hidden.values().isEmpty());
+            assertNull(service.design(RESOURCE).page().appearance().preset());
+        } finally { RequestUtil.setPermissionSource(null); RequestUtil.setRequestUser(null); }
+    }
+
+    @Test void workspaceSqlSeparatesLinkedReadFromEditAndBindsStaffPredicates() throws Exception {
+        var configuration=new com.baomidou.mybatisplus.core.MybatisConfiguration();
+        String path="mapper/system/design/PageRecordDao.xml";
+        try(var in=org.apache.ibatis.io.Resources.getResourceAsStream(path)){
+            new com.baomidou.mybatisplus.core.MybatisXMLMapperBuilder(in,configuration,path,configuration.getSqlFragments()).parse();
+        }
+        var links=new com.diluxue.diplus.base.common.domain.ResolvedDataScope.ReadLinks(
+                "productionOrder",List.of("ownerId","salesmanId"),List.of("ext_123"));
+        var scope=new com.diluxue.diplus.base.common.domain.ResolvedDataScope(
+                com.diluxue.diplus.base.common.domain.ResolvedDataScope.Kind.SELF,17L,List.of(),null,List.of(),links);
+        var query=new PageRecords.Query("productionOrder","productionOrder","trade_order","PRODUCTION_ORDER",
+                false,false,true,false,true,scope,List.of(),null,null,
+                List.of(new Filter("person_merchandiserId",List.of("17","25"),false)),0,20,null,false,false,null);
+        var sql=configuration.getMappedStatement(PageRecordDao.class.getName()+".rows")
+                .getBoundSql(query).getSql().replaceAll("\\s+"," ");
+        assertTrue(sql.contains("t.owner_id") && sql.contains("t.salesman_id") && sql.contains("t.merchandiser_id")
+                && sql.contains("support_page_value") && !sql.contains("ext_123"),sql);
+        assertTrue(sql.substring(0,sql.indexOf(" editable")).contains(".create_by") && sql.indexOf("t.owner_id")>sql.indexOf(" editable"),sql);
+    }
+
+    @Test void cooperationWorkspaceKeepsKindWarehouseAndTransferRestrictions() throws Exception {
+        var configuration=new com.baomidou.mybatisplus.core.MybatisConfiguration();
+        String path="mapper/system/design/PageRecordDao.xml";
+        try(var in=org.apache.ibatis.io.Resources.getResourceAsStream(path)){
+            new com.baomidou.mybatisplus.core.MybatisXMLMapperBuilder(in,configuration,path,configuration.getSqlFragments()).parse();
+        }
+        var rows=configuration.getMappedStatement(PageRecordDao.class.getName()+".rows");
+        var self=new ResolvedDataScope(ResolvedDataScope.Kind.SELF,17L,List.of());
+        var warehouses=new ResolvedDataScope(ResolvedDataScope.Kind.WAREHOUSES,17L,List.of(),null,List.of(3L,5L));
+        var none=new ResolvedDataScope(ResolvedDataScope.Kind.NONE,17L,List.of());
+        var query=new PageRecords.Query("cooperationBuyin","cooperationBuyin","cooperation_document","buyin",
+                false,false,true,false,true,self,List.of(warehouses),null,null,List.of(),0,20,null,false,true,none);
+        var sql=rows.getBoundSql(query).getSql().replaceAll("\\s+"," ");
+        assertTrue(sql.contains("t.number") && sql.contains("t.status='DRAFT'") && sql.contains("AND 1=0"),sql);
+        assertTrue(sql.contains("FROM cooperation_document") && sql.contains("t.kind=?")
+                && sql.contains("t.warehouse_id IN") && sql.replace(" ","").contains("t.create_by=?"),sql);
+        var lock=new PageRecords.Query("cooperationProcess","cooperationProcess","cooperation_document","process",
+                false,false,true,false,true,self,List.of(),null,null,List.of(),0,1,6L,true,false,null);
+        sql=rows.getBoundSql(lock).getSql().replaceAll("\\s+"," ");
+        assertTrue(sql.contains("t.production_id IS NULL") && sql.contains("FOR UPDATE"),sql);
+    }
+
+    @Test void stockWorkspaceChecksBothWarehousesAndNeverWritesByPersonLink() throws Exception {
+        var configuration=new com.baomidou.mybatisplus.core.MybatisConfiguration();
+        String path="mapper/system/design/PageRecordDao.xml";
+        try(var in=org.apache.ibatis.io.Resources.getResourceAsStream(path)){
+            new com.baomidou.mybatisplus.core.MybatisXMLMapperBuilder(in,configuration,path,configuration.getSqlFragments()).parse();
+        }
+        var rows=configuration.getMappedStatement(PageRecordDao.class.getName()+".rows");
+        var self=new ResolvedDataScope(ResolvedDataScope.Kind.SELF,17L,List.of());
+        var warehouses=new ResolvedDataScope(ResolvedDataScope.Kind.WAREHOUSES,17L,List.of(),null,List.of(3L,5L));
+        var linked=new ResolvedDataScope(ResolvedDataScope.Kind.SELF,17L,List.of(),null,List.of(),
+                new ResolvedDataScope.ReadLinks("stockTransfer",List.of(),List.of("ext_123")));
+        var query=new PageRecords.Query("stockTransfer","stockTransfer","stock_document","transfer",
+                false,false,true,false,true,linked,List.of(warehouses),null,null,List.of(),0,20,null,false,false,warehouses);
+        String sql=rows.getBoundSql(query).getSql().replaceAll("\\s+"," ");
+        assertTrue(sql.contains("FROM stock_document") && sql.contains("t.kind=?") && sql.contains("t.status='DRAFT'"),sql);
+        assertTrue(sql.contains("support_page_value pv") && sql.replace(" ","").contains("t.create_by=?"),sql);
+        // 展示时查询范围与可编辑标记各自核对两仓。
+        assertEquals(2,sql.split("t\\.target_warehouse_id IN",-1).length-1,sql);
+        assertEquals(2,sql.split("t\\.warehouse_id IN",-1).length-1,sql);
+        var lock=new PageRecords.Query("stockTransfer","stockTransfer","stock_document","transfer",
+                false,false,true,false,true,self,List.of(warehouses,warehouses),null,null,List.of(),0,1,6L,true,false,null);
+        sql=rows.getBoundSql(lock).getSql().replaceAll("\\s+"," ");
+        assertTrue(sql.contains("FOR UPDATE") && !sql.contains("support_page_value"),sql);
+        // 实际修改必须同时通过仓库查看与操作范围，不能只看调出仓。
+        assertEquals(2,sql.split("t\\.target_warehouse_id IN",-1).length-1,sql);
+        assertEquals(2,sql.split("t\\.warehouse_id IN",-1).length-1,sql);
+        var count=new PageRecords.Query("stockCount","stockCount","stock_document","count",
+                false,false,false,false,true,self,List.of(warehouses),null,null,List.of(),0,20,null,false,false,warehouses);
+        sql=rows.getBoundSql(count).getSql();
+        assertFalse(sql.contains("target_warehouse_id") || sql.contains("t.number"),sql);
     }
 
     @Test void exactDecimalsAndValidDates() {

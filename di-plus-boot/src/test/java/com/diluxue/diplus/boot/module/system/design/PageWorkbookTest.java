@@ -19,6 +19,16 @@ class PageWorkbookTest {
         assertThrows(BusinessException.class,()->PageWorkbook.parse(f,"A\nA",2));
     }
 
+    @Test void personnelOnlyMatchUniqueVisibleNames() {
+        var f=new Visible(new Field("ext_2","跟单员",Kind.USERS,null,"record",true,true,true,false,true),true,true,
+                List.of(new PageDesignDao.Choice("51","甲","51"),new PageDesignDao.Choice("52","乙","52")));
+        assertEquals("甲\n乙",PageWorkbook.display(f,List.of("51","52")));
+        assertEquals(List.of("51","52"),PageWorkbook.parse(f,"甲\n乙",2));
+        assertThrows(BusinessException.class,()->PageWorkbook.parse(f,"51",2));
+        assertThrows(BusinessException.class,()->PageWorkbook.parse(f,"乙 [52]",2));
+        assertThrows(BusinessException.class,()->PageWorkbook.parse(field(Kind.USER),"线下",2));
+    }
+
     @Test void clearIsExplicitAndEscapedInExport() {
         var f=field(Kind.TEXT);
         assertEquals(List.of(),PageWorkbook.parse(f,"#清空",2));

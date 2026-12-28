@@ -28,7 +28,7 @@ import static com.diluxue.diplus.boot.module.system.design.PageDesignDao.Choice;
 @lombok.extern.slf4j.Slf4j
 @RequiredArgsConstructor
 public class PageDesignService implements DictService.ReferenceGuard {
-    public enum Kind { SINGLE, MULTI, TEXT, NUMBER, DATE }
+    public enum Kind { SINGLE, MULTI, TEXT, NUMBER, DATE, USER, USERS }
     public record Field(String code, String name, Kind kind, String dictionary, String anchor,
                         boolean searchable, boolean inList, boolean active, boolean required, Boolean serverValidate,
                         FieldRule rule) {
@@ -45,7 +45,9 @@ public class PageDesignService implements DictService.ReferenceGuard {
         String title(String resource) {
             return detail() ? DetailColumn.sections(resource).get(section()) + " · " + name : name;
         }
-        boolean choice() { return kind == Kind.SINGLE || kind == Kind.MULTI; }
+        boolean person() { return kind == Kind.USER || kind == Kind.USERS; }
+        boolean multiple() { return kind == Kind.MULTI || kind == Kind.USERS; }
+        boolean choice() { return kind == Kind.SINGLE || kind == Kind.MULTI || person(); }
         boolean enforced() { return active && required && serverValidate; }
     }
     public record Action(String trigger, String label, String target) {}
@@ -59,11 +61,24 @@ public class PageDesignService implements DictService.ReferenceGuard {
         }
     }
     public record Visible(Field field, boolean create, boolean edit, List<Choice> options) {}
-    public record Schema(int revision, List<Visible> fields, List<String> buttons, Appearance appearance) {}
+    public record Schema(int revision, List<Visible> fields, List<String> buttons, Appearance appearance,List<Visible> staffFilters) {
+        public Schema(int revision,List<Visible> fields,List<String> buttons,Appearance appearance) {
+            this(revision,fields,buttons,appearance,List.of());
+        }
+    }
     public record Candidate(String value, String label, Kind ruleKind) {}
     public record Designer(Publication page, List<Choice> dictionaries, Set<String> targets,
                            List<Map<String,Object>> events, List<Candidate> requiredCandidates, List<String> usedFields) {}
     public record Filter(String code, List<String> values, boolean partial, List<Filter> sameRow) {
+        public boolean applyStaff(com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<?> wrapper) {
+            if (!code.startsWith("person_")) return false;
+            var slots=new StringJoiner(",");
+            for(int i=0;i<values.size();i++) slots.add("{"+i+"}");
+            String predicate=com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations
+                    .personCondition(code.substring(7),slots.toString());
+            wrapper.and(g->g.apply(predicate,values.toArray()));
+            return true;
+        }
         public Filter(String code, List<String> values, boolean partial) {
             this(code, values, partial, List.of());
         }
@@ -97,9 +112,32 @@ public class PageDesignService implements DictService.ReferenceGuard {
     }
     /** 当前仅支持末端 Webhook 节点。条件和后续节点须另行声明、校验和授权。 */
     public record Flow(String kind, String hook, String trigger) {}
+    /** 仅保存条件定义。人员的公司默认值只能为当前登录人，避免把某位员工的 ID 传播给所有人。 */
+    public record FilterPreset(List<String> pins,Map<String,List<String>> values,Map<String,String> base) {
+        public FilterPreset {
+            base=base==null ? Map.of() : Map.copyOf(base);
+            pins=pins==null ? List.of() : List.copyOf(pins);
+            values=values==null ? Map.of() : Map.copyOf(values);
+        }
+        FilterPreset limited(java.util.function.Predicate<String> permitted) {
+            var safe=new LinkedHashMap<String,List<String>>();
+            values.forEach((key,v)->{ if(permitted.test(key)) safe.put(key,v); });
+            var system=new LinkedHashMap<String,String>();
+            base.forEach((key,v)->{ if(permitted.test("base:"+key)) system.put(key,v); });
+            return new FilterPreset(pins.stream().filter(permitted).toList(),safe,system);
+        }
+    }
     public record Appearance(List<String> order,List<String> hidden,List<String> formHidden,List<String> buttons,
                              List<String> requiredFields, List<String> clientOnlyFields, Map<String,String> aliases, Map<String,Flow> flows,
-                             Map<String,FieldRule> valueRules) {
+                             Map<String,FieldRule> valueRules,FilterPreset preset) {
+        public Appearance(List<String> order,List<String> hidden,List<String> formHidden,List<String> buttons,
+                          List<String> requiredFields,List<String> clientOnlyFields,Map<String,String> aliases,Map<String,Flow> flows,
+                          Map<String,FieldRule> valueRules) {
+            this(order,hidden,formHidden,buttons,requiredFields,clientOnlyFields,aliases,flows,valueRules,null);
+        }
+        Appearance withPreset(FilterPreset value) {
+            return new Appearance(order,hidden,formHidden,buttons,requiredFields,clientOnlyFields,aliases,flows,valueRules,value);
+        }
         public Appearance(List<String> order,List<String> hidden,List<String> formHidden,List<String> buttons,
                           List<String> requiredFields,List<String> clientOnlyFields,Map<String,String> aliases,Map<String,Flow> flows) {
             this(order,hidden,formHidden,buttons,requiredFields,clientOnlyFields,aliases,flows,Map.of());
@@ -117,20 +155,29 @@ public class PageDesignService implements DictService.ReferenceGuard {
             if (clientOnlyFields == null) clientOnlyFields = List.of();
         }
         Appearance withFlows(Map<String,Flow> bindings) {
-            return new Appearance(order,hidden,formHidden,buttons,requiredFields,clientOnlyFields,aliases,bindings,valueRules);
+            return new Appearance(order,hidden,formHidden,buttons,requiredFields,clientOnlyFields,aliases,bindings,valueRules,preset);
         }
-        Appearance runtime(java.util.function.Predicate<String> visible) {
-            if(flows.isEmpty() && valueRules.isEmpty())return this;
+        Appearance runtime(java.util.function.Predicate<String> visible,List<Visible> dynamic,List<Visible> staff,Set<String> allowedBase) {
+            if(flows.isEmpty() && valueRules.isEmpty() && preset==null)return this;
+            var keys=new HashSet<String>();
+            allowedBase.forEach(k->keys.add("base:"+k));
+            for (var group:List.of(dynamic,staff)) for(var item:group){
+                var f=item.field();
+                if(!f.searchable()) continue;
+                if(preset!=null && f.choice() && !f.person() && !item.options().stream().map(Choice::id).toList()
+                        .containsAll(preset.values().getOrDefault(f.code(),List.of()))) continue;
+                keys.add(f.code());
+            }
             var result=new HashMap<String,Flow>();
             flows.forEach((name,flow)->result.put(name,new Flow(flow.kind(),"",flow.trigger())));
             var rules=new LinkedHashMap<String,FieldRule>();
             valueRules.forEach((key,rule)->{ if(visible.test(key)) rules.put(key,rule); });
-            return new Appearance(order,hidden,formHidden,buttons,requiredFields,clientOnlyFields,aliases,result,rules);
+            return new Appearance(order,hidden,formHidden,buttons,requiredFields,clientOnlyFields,aliases,result,rules,preset==null?null:preset.limited(keys::contains));
         }
         Appearance without(Set<String> removed) {
             return new Appearance(order.stream().filter(k -> !removed.contains(k)).toList(),
                     hidden.stream().filter(k -> !removed.contains(k)).toList(),
-                    formHidden.stream().filter(k -> !removed.contains(k)).toList(), buttons, requiredFields, clientOnlyFields,aliases,flows,valueRules);
+                    formHidden.stream().filter(k -> !removed.contains(k)).toList(), buttons, requiredFields, clientOnlyFields,aliases,flows,valueRules,preset==null?null:preset.limited(k->!removed.contains(k)));
         }
         static Appearance safe(Appearance input) {
             if (input==null) return new Appearance(List.of(),List.of(),List.of(),List.of(),List.of(),List.of());
@@ -180,7 +227,15 @@ public class PageDesignService implements DictService.ReferenceGuard {
     static Set<String> configurable(String resource) {
         // 取本模块可编辑的单头或档案资料，排除系统必填和受内部状态控制的值。
         var keys = new LinkedHashSet<String>();
-        switch (PageModule.valueOf(resource)) {
+        var module = PageModule.valueOf(resource);
+        var stock = module.stock();
+        var document = module.cooperation();
+        if (stock != null || document != null) {
+            keys.addAll(stock != null ? stock.headers : document.headers);
+            keys.removeAll(stock != null ? stock.required : document.required);
+            return keys;
+        }
+        switch (module) {
             case productItem -> {
                 keys.addAll(PRODUCT_ANCHORS);
                 keys.removeAll(List.of("code","name","setFlag","splitBrandFlag"));
@@ -217,7 +272,16 @@ public class PageDesignService implements DictService.ReferenceGuard {
 
     /** 固定必填项及档案编码由业务页面管理，发布时不得隐藏或转为仅前端提示。 */
     static Set<String> protectedFields(String resource) {
-        return switch (PageModule.valueOf(resource)) {
+        var module = PageModule.valueOf(resource);
+        var stock = module.stock();
+        var document = module.cooperation();
+        if (stock != null || document != null) {
+            var fixed = new LinkedHashSet<>(stock != null ? stock.required : document.required);
+            fixed.retainAll(stock != null ? stock.headers : document.headers);
+            fixed.addAll(List.of("number", "lines"));
+            return fixed;
+        }
+        return switch (module) {
             case productItem -> Set.of("code", "name");
             case materialItem, materialAccessory -> Set.of("code", "name", "categoryId", "purchaseUnitId", "processUnitId");
             case sampleQuote -> Set.of("number","date","styleId","lines");
@@ -294,10 +358,58 @@ public class PageDesignService implements DictService.ReferenceGuard {
         return result;
     }
 
+    // 固定人员字段只登记真实员工主键，避免把名称、审核记录或字典值解释为人员。
+    static Map<String,String> staffFields(String resource) {
+        return switch(resource) {
+            case "productionOrder" -> Map.of("ownerId","经办人","merchandiserId","生产跟单","salesmanId","业务员");
+            case "fabricPurchase","accessoryPurchase","fabricRequisition","accessoryRequisition" -> Map.of("ownerId","经办人");
+            case "productItem" -> Map.of("technologistId","工艺师","markerMakerId","排版师","patternMakerId","打版师","draftsmanId","绘图师");
+            case "cooperationBuy","cooperationProcess","cooperationMaterial" -> Map.of("employeeId","跟单员");
+            case "sampleReview","sampleLoan","sampleWage" -> Map.of("employeeId","员工");
+            case "sampleSchedule","sampleProgress","sampleCapacity" -> Map.of("lineEmployee","明细员工");
+            default -> Map.of();
+        };
+    }
+
+    /** 关联范围只为已有独立归属的业务提供。款工艺路线和只读投影不单独扩权。 */
+    private static boolean independent(PageModule module) {
+        return !module.projection() && module!=PageModule.productItemRoute && module.scope()!=null;
+    }
+
+    /** 取登录时明确授予的关联查看键，再与当前版本的有效人员列求交集。 */
+    public com.diluxue.diplus.base.common.domain.ResolvedDataScope.ReadLinks readLinks(
+            com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum type) {
+        var permissions=RequestUtil.getUserPermission();
+        if (permissions==null || permissions.getFieldPermissions()==null) return null;
+        for (var module:PageModule.values()) {
+            if (!independent(module) || module.scope()!=type) continue;
+            String resource=module.name();
+            var keys=new HashSet<String>();
+            for (var grant:permissions.getFieldPermissions()) {
+                if ((resource+"Related").equals(grant.getResourceCode()) && Boolean.TRUE.equals(grant.getCanView())) keys.add(grant.getFieldCode());
+            }
+            if (keys.isEmpty() || !granted(module.queryPermission())) return null;
+            var fixed=staffFields(resource).keySet().stream().filter(keys::contains).toList();
+            var layout=pages().get(resource);
+            var dynamic=layout==null ? List.<String>of() : layout.fields().stream()
+                    .filter(f->f.active() && f.person() && keys.contains(f.code())).map(Field::code).toList();
+            if (fixed.isEmpty() && dynamic.isEmpty()) return null;
+            return new com.diluxue.diplus.base.common.domain.ResolvedDataScope.ReadLinks(resource,fixed,dynamic);
+        }
+        return null;
+    }
+
     private List<FieldAccess.Definition> definitions() {
         List<FieldAccess.Definition> defs = new ArrayList<>();
         WebhookService.register(defs);
         pages().forEach((resource,page) -> {
+            var module=PageModule.valueOf(resource);
+            if(independent(module)){
+                String group="本人关联只读·"+module.title;
+                staffFields(resource).forEach((key,label)->defs.add(new FieldAccess.Definition(resource+"Related",group,key,label,false)));
+                for(var f:page.fields()) if(f.person())
+                    defs.add(new FieldAccess.Definition(resource+"Related",group,f.code(),f.title(resource)+(f.active()?" · 动态":" · 已停用"),false));
+            }
             for (var field : page.fields()) {
                 // 沿用现有查看/修改矩阵。新增单独成项，避免授予修改时隐式放开新增。
                 defs.add(new FieldAccess.Definition(resource,TITLES.get(resource),field.code(),field.title(resource)+" · 动态",true));
@@ -314,7 +426,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
         boolean hooks = rights.buttons() && PageModule.valueOf(resource).original();
         boolean bindings=rights.buttons() && granted("system:webhook:bind") && granted("system:webhook:query");
         var visible = new Publication(page.revision(),page.fields(),hooks?page.actions():List.of(),
-                bindings?page.appearance():page.appearance().withFlows(Map.of()));
+                (bindings?page.appearance():page.appearance().withFlows(Map.of())).withPreset(null));
         return new Designer(visible, rights.fields() || rights.rows() ? dictionaries() : List.of(),
                 hooks ? notifications.targets() : Set.of(), hooks ? dao.recent(resource) : List.of(),
                 rights.required() ? candidates(resource) : List.of(),
@@ -374,7 +486,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
                         ? DetailColumn.sections(resource).containsKey(f.section()) : ("productItem".equals(resource) ? PRODUCT_ANCHORS : PageModule.valueOf(resource).original() ? MATERIAL_ANCHORS : Set.of("record")).contains(f.anchor())),
                     "请检查字段名称、位置、类型及重名");
             if (f.active() || f.code()==null || f.code().isBlank()) {
-                check(f.choice() ? f.dictionary()!=null && available.contains(f.dictionary()) : f.dictionary()==null,"请选择有效字典");
+                check(f.choice() && !f.person() ? f.dictionary()!=null && available.contains(f.dictionary()) : f.dictionary()==null,"请选择有效字典");
             }
             String code = f.code();
             if (code==null || code.isBlank()) {
@@ -385,13 +497,47 @@ public class PageDesignService implements DictService.ReferenceGuard {
             }
             check(!f.required() || !f.active() || !appearance.formHidden().contains(code),
                     "请先显示必填字段「"+f.name()+"」，或取消必填要求");
-            if (f.rule()!=null) f.rule().verify(f.kind(),f.name(),500);
+            if (f.rule()!=null) f.rule().verify(f.kind()==Kind.USERS ? Kind.MULTI : f.kind(),f.name(),500);
             fields.add(new Field(code,f.name().strip(),f.kind(),f.dictionary(),f.anchor(),f.searchable(),f.inList(),f.active(),
                     f.required(),f.serverValidate(),f.rule()));
         }
         // 旧客户端漏传、分组编辑漏拼字段均不能触发删除。
         check(previous.keySet().equals(input.removed()), "请明确选择需要删除的字段，或刷新后重试");
         previous.values().forEach(rights::verifyRemoval);
+        // 旧客户端或不具备布局权的设计师提交其他设置时保留原筛选方案。
+        var preset=appearance.preset();
+        var oldPreset=before.appearance().preset();
+        if(preset==null) appearance=appearance.withPreset(oldPreset);
+        else if(!preset.equals(oldPreset)) {
+            require(rights.layout() && allowed(resource,"query"));
+            check(preset.pins().size()<=20 && new HashSet<>(preset.pins()).size()==preset.pins().size()
+                    && preset.values().size()<=20,"常用筛选和默认条件各限 20 项，不可重复");
+            require(baseFilters(resource).containsAll(preset.base().keySet()));
+            preset.base().forEach((key,value)->{
+                check(!value.isBlank() && value.length()<=120,"单据默认值为空或超过 120 字");
+                if(key.endsWith("Date")) canonical(Kind.DATE,value);
+                if("requestType".equals(key)) check(Set.of("ORDER","SUPPLEMENT","INDEPENDENT").contains(value),"申购类型无效");
+                if("status".equals(key)) {
+                    var module=PageModule.valueOf(resource);
+                    var stock=module.stock();
+                    var cooperation=module.cooperation();
+                    check(stock==null && cooperation==null ? value.matches("[A-Za-z0-9_]{1,32}")
+                            : Set.of("DRAFT","APPROVED","VOID").contains(value)
+                            || (stock!=null ? stock.posting : cooperation.posting) && "POSTED".equals(value),"状态无效");
+                }
+            });
+            for(String code:preset.pins()) require(searchField(resource,before,code).searchable());
+            int length=0;
+            for(var entry:preset.values().entrySet()){
+                var f=searchField(resource,before,entry.getKey());
+                var values=entry.getValue();
+                require(f.searchable() && !values.isEmpty());
+                if(f.person()) check(values.equals(List.of("@me")),"全公司人员默认条件仅支持本人");
+                else normalize(f,values,true);
+                length+=entry.getKey().length()+values.toString().length()+8;
+            }
+            check(length<=5000,"默认筛选条件过长");
+        }
         rights.verify(before, fields, input.actions(), appearance);
         if (!appearance.flows().equals(before.appearance().flows())) webhooks.verifyBindings(resource,before.appearance(),appearance);
         var actions = rights.buttons() ? input.actions() : before.actions();
@@ -406,6 +552,12 @@ public class PageDesignService implements DictService.ReferenceGuard {
         String layout;
         try {
             if (!previous.isEmpty()) appearance = appearance.without(previous.keySet());
+            if(appearance.preset()!=null){
+                var valid=new HashSet<String>();
+                fields.stream().filter(f->f.active() && f.searchable()).forEach(f->valid.add(f.code()));
+                staffFields(resource).keySet().forEach(k->valid.add("person_"+k));
+                appearance=appearance.withPreset(appearance.preset().limited(k->k.startsWith("base:") || valid.contains(k)));
+            }
             layout = JSON.writeValueAsString(new Layout(fields,actions,appearance));
         } catch (Exception ex) {
             throw new IllegalStateException("页面配置序列化失败",ex);
@@ -421,6 +573,10 @@ public class PageDesignService implements DictService.ReferenceGuard {
         if (used != null) check(false, "「" + removed.get(used).name() + "」已有数据，只能停用");
         var codes = new HashSet<>(removed.keySet());
         removed.keySet().forEach(code -> codes.add(code + "_new"));
+        if (removed.values().stream().anyMatch(Field::person)) {
+            dao.retireRoleFields(resource+"Related", codes, user);
+            dao.retireDirectFields(resource+"Related", codes, user);
+        }
         dao.retireRoleFields(resource, codes, user);
         dao.retireDirectFields(resource, codes, user);
     }
@@ -468,6 +624,40 @@ public class PageDesignService implements DictService.ReferenceGuard {
         notifications.enqueue(resource,action,List.of(id));
     }
 
+    private Set<String> baseFilters(String resource) {
+        var allowed=new HashSet<String>();
+        var module=PageModule.valueOf(resource);
+        if (module.cooperation()!=null || module.stock()!=null) {
+            if (!allowed(resource,"query")) return allowed;
+            if (access.canView(resource,"status")) allowed.add("status");
+            if (access.canView(resource,"number")) allowed.add("keyword");
+            if (access.canView(resource,"date")) allowed.addAll(List.of("beginDate","endDate"));
+            return allowed;
+        }
+        if(!"trade_order".equals(module.table) || !allowed(resource,"query")) return allowed;
+        if(access.canView(resource,"status")) allowed.add("status");
+        if(resource.endsWith("Requisition") && access.canView(resource,"requestType")) allowed.add("requestType");
+        if(access.canView(resource,"orderNo")) allowed.add("keyword");
+        if(access.canView(resource,"lines") && access.canView(resource+"Line","po")) allowed.add("po");
+        if(access.canView(resource,"orderDate")) allowed.addAll(List.of("beginDate","endDate"));
+        return allowed;
+    }
+
+    private Field searchField(String resource,Publication page,String code) {
+        if(!code.startsWith("person_")) return field(resource,page,code);
+        var f=staffFilter(resource,code.substring(7));
+        require(f!=null);
+        return f;
+    }
+
+    private Field staffFilter(String resource,String key) {
+        String label=staffFields(resource).get(key);
+        boolean detail="lineEmployee".equals(key);
+        if(label==null || !allowed(resource,"query") || !canSelectStaff()
+                || !access.canView(resource,detail?"employeeId":key) || detail && !access.canView(resource,"lines")) return null;
+        return new Field("person_"+key,label,Kind.USER,null,"record",true,false,true,false,true);
+    }
+
     public Schema schema(String resource) {
         require(allowed(resource,"query") || allowed(resource,"add") || allowed(resource,"create"));
         var page = pages().get(resource);
@@ -475,17 +665,79 @@ public class PageDesignService implements DictService.ReferenceGuard {
         Map<String,List<Choice>> options = new HashMap<>();
         for (var f : page.fields()) {
             if (!visible(resource,f)) continue;
-            var values = f.choice() ? options.computeIfAbsent(f.dictionary(),code -> dao.choices(code,false)) : List.<Choice>of();
+            var values = f.person() ? staff() : f.choice() ? options.computeIfAbsent(f.dictionary(),code -> dao.choices(code,false)) : List.<Choice>of();
             result.add(new Visible(f,access.canEdit(resource,f.code()+"_new"),access.canEdit(resource,f.code()),values));
         }
+        var staffFilters=staffFields(resource).keySet().stream().sorted().map(key->staffFilter(resource,key))
+                .filter(Objects::nonNull).map(f->new Visible(f,false,false,staff())).toList();
         return new Schema(page.revision(),result,allowed(resource,"webhook") && allowed(resource,"query")
                 // 目标下线后不再展示无法执行的按钮，配置仍保留在设计端，旧页面调用时还会再次检查。
                 ? page.actions().stream().filter(a -> "manual".equals(a.trigger()) && notifications.targets().contains(a.target()))
-                    .map(Action::label).toList() : List.of(),page.appearance().runtime(key->access.canView(resource,key)));
+                    .map(Action::label).toList() : List.of(),page.appearance().runtime(key->access.canView(resource,key),result,staffFilters,baseFilters(resource)),staffFilters);
+    }
+
+    @jakarta.annotation.Resource
+    @org.springframework.context.annotation.Lazy
+    private com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver staffResolver;
+
+    private boolean canSelectStaff() {
+        return granted("system:user:query") && access.canView("systemUser","realName");
+    }
+
+    /** 同一请求只查一次获授权且在用的员工，不使用系统账号或主键作为显示名称。 */
+    @SuppressWarnings("unchecked")
+    private List<Choice> staff() {
+        require(canSelectStaff());
+        var ctx=RequestContextHolder.getRequestAttributes();
+        var key=CACHE+".staff";
+        if(ctx!=null && ctx.getAttribute(key,RequestAttributes.SCOPE_REQUEST) instanceof List<?> saved)
+            return (List<Choice>)saved;
+        var people=dao.staff(staffResolver.employeeNameScope());
+        if(ctx!=null) ctx.setAttribute(key,people,RequestAttributes.SCOPE_REQUEST);
+        return people;
+    }
+
+    private Set<String> staffIds() {
+        return staff().stream().map(Choice::id).collect(java.util.stream.Collectors.toSet());
+    }
+
+    /** 多选中含不可见员工时整格保留在库中，既不泄漏也不让表单回写部分名单。 */
+    private void protectPeople(String resource, Map<Long,Map<String,List<String>>> data, List<String> codes) {
+        var keys=pages().get(resource).fields().stream().filter(Field::person).map(Field::code).filter(codes::contains).toList();
+        if(keys.isEmpty()) return;
+        var visibleIds=staffIds();
+        data.values().forEach(row->row.entrySet().removeIf(e->keys.contains(e.getKey()) && !visibleIds.containsAll(e.getValue())));
+    }
+
+    /**
+     * 详情会将越权的人员值整格隐藏，Webhook 不能误作空值发送。确认映射与记录范围后仅核查实际外发的人员列。
+     * @param resource 单据资源
+     * @param schema 当前权限裁剪后的字段目录
+     * @param paths 模板已核准的字段路径
+     * @param ids 业务服务已回读的单头主键
+     * @param selection 已核验归属的选行，无选行时核查全部明细；任一越权整批拒发
+     */
+    void requireMappedPeople(String resource,Schema schema,Set<String> paths,Collection<Long> ids,WebhookPayload.Selection selection) {
+        var codes=new ArrayList<String>();
+        var selected=new ArrayList<String>();
+        for (var entry:schema.fields()) {
+            var f=entry.field();
+            if (!f.person()) continue;
+            String group=f.detail() ? DetailColumn.group(f.section()) : "";
+            if (!paths.contains((f.detail() ? group+".rowExtensions." : "extensions.")+f.code())) continue;
+            codes.add(f.code());
+            if (selection!=null && group.equals(selection.section())) selected.add(f.code());
+        }
+        if (codes.isEmpty()) return;
+        var rows=selection==null ? List.<String>of() : selection.ids();
+        require(staffIds().containsAll(dao.mappedPeople(resource,ids,codes,selected,rows)));
     }
 
     private boolean visible(String resource, Field field) {
-        return field.active() && access.canView(resource,field.code())
+        // 混合单失去行类型查看权时，明细不可见，也不能用隐藏的动态列推断命中记录。
+        if (field.detail() && ("cooperationProcess".equals(resource) || "cooperationMaterial".equals(resource))
+                && !access.canView(resource,"lineType")) return false;
+        return field.active() && access.canView(resource,field.code()) && (!field.person() || canSelectStaff())
                 && (!field.detail() || "productItemRoute".equals(resource) || access.canView(resource, DetailColumn.permission(field.section())));
     }
 
@@ -500,6 +752,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
         List<String> codes = pages().get(resource).fields().stream().filter(f -> !f.detail() && visible(resource,f)).map(Field::code).toList();
         if (codes.isEmpty()) return;
         var data = read(resource,rows.stream().map(Row::getId).toList(),codes);
+        protectPeople(resource,data,codes);
         rows.forEach(r -> r.setExtensions(data.getOrDefault(r.getId(),Map.of())));
     }
 
@@ -577,6 +830,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
             var f = field(resource,layout,entry.getKey());
             require(!f.detail());
             require(access.canEdit(resource,f.code()+(create ? "_new" : "")));
+            if(f.person()) require(staffIds().containsAll(old.getOrDefault(f.code(),List.of())));
             var values = normalize(f,entry.getValue(),false);
             if (values.equals(old.getOrDefault(f.code(),List.of()))) continue;
             check(!f.enforced() || !values.isEmpty(),"请填写必填字段「"+f.name()+"」");
@@ -599,6 +853,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
                 .map(Field::code).toList();
         if (codes.isEmpty()) return;
         var values = detailValues(resource,parent,codes);
+        protectPeople(resource,values,codes);
         for (var row : rows) row.setRowExtensions(values.getOrDefault(key.apply(row), Map.of()));
     }
 
@@ -647,6 +902,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
             if (patch!=null) for (var entry : patch.entrySet()) {
                 Field f = columns.get(entry.getKey());
                 require(f!=null && visible(resource,f) && access.canEdit(resource,f.code()+(create ? "_new" : "")));
+                if(f.person()) require(staffIds().containsAll(values.getOrDefault(f.code(),List.of())));
                 var normalized = normalize(f,entry.getValue(),false);
                 if(f.rule()!=null && !normalized.equals(values.get(f.code())))
                     f.rule().validate(normalized,"第 "+(i+1)+" 行「"+f.title(resource)+"」");
@@ -709,9 +965,11 @@ public class PageDesignService implements DictService.ReferenceGuard {
     }
 
     private List<String> normalize(Field f, List<String> raw, boolean filter) {
-        check(raw!=null && raw.size()<=(f.kind()==Kind.MULTI || filter && f.choice() ? 100 : 1),"字段值数量不正确");
-        var values = raw.stream().map(v -> canonical(f.kind(),v)).distinct().toList();
-        if (f.choice() && !values.isEmpty()) {
+        check(raw!=null && raw.size()<=(f.multiple() || filter && f.choice() ? 100 : 1),"字段值数量不正确");
+        var values = raw.stream().map(v -> filter && f.person() && "@me".equals(v) ? RequestUtil.getRequestUserId().toString() : canonical(f.kind(),v)).distinct().toList();
+        if (f.person()) {
+            require(canSelectStaff() && staffIds().containsAll(values));
+        } else if (f.choice() && !values.isEmpty()) {
             var valid = dao.choices(f.dictionary(),!filter).stream().map(Choice::id).toList();
             check(valid.containsAll(values),"字典选项已失效或不属于绑定字典");
         }
@@ -723,6 +981,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
             com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<T> wrapper,
             String resource, String raw) {
         for (Filter f : filters(resource, raw)) {
+            if(f.applyStaff(wrapper)) continue;
             var args = new java.util.ArrayList<Object>(List.of(resource, f.code()));
             var slots = new java.util.StringJoiner(",");
             for (String value : f.values()) {
@@ -752,7 +1011,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
         List<Filter> filters = new ArrayList<>();
         var groups = new LinkedHashMap<String,List<Filter>>();
         for (var entry : map.entrySet()) {
-            var f = field(resource,pages().get(resource),entry.getKey());
+            var f = searchField(resource,pages().get(resource),entry.getKey());
             require(f.searchable());
             var values = normalize(f,entry.getValue(),true);
             check(!values.isEmpty(),"请填写筛选值");
@@ -770,7 +1029,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
     @Override
     public void checkRemoval(String code, Long optionId) {
         pages().forEach((resource,page) -> page.fields().forEach(field -> {
-            if (field.choice() && field.dictionary().equals(code)) {
+            if (field.choice() && !field.person() && field.dictionary().equals(code)) {
                 check(optionId!=null && !dao.used(resource,field.code(),optionId.toString()),"页面动态字段仍引用该字典或选项");
             }
         }));

@@ -31,7 +31,7 @@ public record FieldRule(Kind kind, String min, String max, Integer scale, String
             case "productYear","tagPrice","outPrice","costPrice","processingPrice","developmentPrice","bulkPrice",
                  "productionMinutes","gramWeight","fabricWidth","shrinkWarp","shrinkWeft","lossRate","purchasePrice",
                  "netPrice","minOrder","leadDays","safetyStock","exchangeRate","taxRate","actualTaxRate","cycleDays",
-                 "laborCost","otherCost","profitRate" -> Kind.NUMBER;
+                 "laborCost","otherCost","profitRate","extraFee" -> Kind.NUMBER;
             case "cutDate","exFactoryDate","plannedOfflineDate","shipDate","extendedDate","payDate" -> Kind.DATE;
             default -> Kind.TEXT;
         };
@@ -44,7 +44,7 @@ public record FieldRule(Kind kind, String min, String max, Integer scale, String
 
     void verify(Kind expected, String name, int textLimit) {
         String label="「"+name+"」";
-        check(kind!=null && kind==expected && kind!=Kind.SINGLE,label+"不支持此校验类型");
+        check(kind!=null && kind==expected && kind!=Kind.SINGLE && kind!=Kind.USER,label+"不支持此校验类型");
         check(message==null || message.length()<=100 && message.chars().noneMatch(Character::isISOControl),label+"提示最多 100 字且不能换行");
         check(min!=null || max!=null || scale!=null || pattern!=null,label+"请至少设置一项规则");
         check(scale==null || kind==Kind.NUMBER && scale>=0 && scale<=12,label+"小数位须为 0 至 12 的整数");

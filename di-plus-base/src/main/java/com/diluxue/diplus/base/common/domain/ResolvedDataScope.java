@@ -19,7 +19,19 @@ import java.util.List;
  */
 @Slf4j
 public record ResolvedDataScope(Kind kind, Long userId, List<Long> departmentIds, Long departmentId,
-                                List<Long> warehouseIds) {
+                                List<Long> warehouseIds, ReadLinks links) {
+    /** 仅显式的业务查看入口携带，原写入范围与来源锁定不使用关联授权。 */
+    public record ReadLinks(String resource, List<String> fields, List<String> dynamic) {
+        public ReadLinks {
+            fields = List.copyOf(fields);
+            dynamic = List.copyOf(dynamic);
+        }
+    }
+
+    public ResolvedDataScope(Kind kind, Long userId, List<Long> departmentIds, Long departmentId, List<Long> warehouseIds) {
+        this(kind,userId,departmentIds,departmentId,warehouseIds,null);
+    }
+
     /** 支撑模块只能向系统模块请求可信的员工范围，不接收浏览器传入的范围。 */
     public interface EmployeeNames {
         /** @return 具备姓名权时的员工范围，缺少姓名权时返回空并禁止姓名关联，解析异常向上传播 */

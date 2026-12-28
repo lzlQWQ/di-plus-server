@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.system.datascope;
 
+import com.diluxue.diplus.boot.module.business.ExtensionSqlFixture;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.MybatisXMLMapperBuilder;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
@@ -229,6 +230,8 @@ class DataScopeXmlTest {
     void verifiesUserLockTargetSelfOrDepartmentsOperationsAndRoleMenuFullQuery() throws Exception {
         // 1. 直接加载真实 UserDao.xml 验证 lockTarget 的 SELF_OR_DEPARTMENTS 括号分组与绑定参数
         String userXml = "mapper/system/user/UserDao.xml";
+        // UserDao 的删除检查包含共享外协反向引用，独立测试也需注册该片段。
+        ExtensionSqlFixture.registerCooperation(configuration);
         try (InputStream input = Resources.getResourceAsStream(userXml)) {
             new MybatisXMLMapperBuilder(input, configuration, userXml, configuration.getSqlFragments()).parse();
         }
@@ -262,6 +265,15 @@ class DataScopeXmlTest {
         DataScopeResolver mockResolver = mock(DataScopeResolver.class);
         when(mockResolver.resolve(DataScopeTypeEnum.USER)).thenReturn(selfOrDepts);
         DataScopeOperations operations = new DataScopeOperations(mockResolver);
+
+        // 本人关联仅用于 read。即使业务查询自身存在 OR，也不能越过业务条件或改变写入范围。
+        var links=new ResolvedDataScope.ReadLinks("productionOrder", List.of("ownerId"),List.of("ext_11"));
+        when(mockResolver.read(DataScopeTypeEnum.USER)).thenReturn(new ResolvedDataScope(Kind.SELF,TEST_USER_ID,List.of(),null,List.of(),links));
+        var linkedQuery=Wrappers.lambdaQuery(UserEntity.class).eq(UserEntity::getUsername,"x").or().eq(UserEntity::getUsername,"y");
+        operations.read(linkedQuery,DataScopeTypeEnum.USER,UserEntity::getDepartmentId,UserEntity::getId);
+        String linkedSql=linkedQuery.getTargetSql();
+        assertTrue(linkedSql.contains("(username = ? OR username = ?) AND (id = ? OR owner_id IN (?) OR id IN ("),linkedSql);
+        assertTrue(linkedQuery.getParamNameValuePairs().containsValue("ext_11"));
 
         // 无业务条件的普通查询也必须对 SELF_OR_DEPARTMENTS 加括号，防止绕过逻辑删除
         LambdaQueryWrapper<UserEntity> bareUserQuery = Wrappers.lambdaQuery(UserEntity.class);

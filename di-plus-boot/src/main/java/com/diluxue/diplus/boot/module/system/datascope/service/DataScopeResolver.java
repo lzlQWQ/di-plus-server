@@ -39,6 +39,19 @@ public class DataScopeResolver implements ResolvedDataScope.EmployeeNames {
     }
 
     /** 有效业务主键的最小正数边界。 */
+    @jakarta.annotation.Resource
+    @org.springframework.context.annotation.Lazy
+    private com.diluxue.diplus.boot.module.system.design.PageDesignService designs;
+
+    /** 仅页面查询、详情和导出调用。代办身份不把被代办人的关联记录额外开放给应用。 */
+    public ResolvedDataScope read(DataScopeTypeEnum type) {
+        var base=resolve(type);
+        if (base.kind()==ResolvedDataScope.Kind.ALL || designs==null || RequestUtil.getOpenAccount()!=null
+                && !RequestUtil.getOpenAccount().equals(base.userId())) return base;
+        var links=designs.readLinks(type);
+        return links==null ? base : new ResolvedDataScope(base.kind(),base.userId(),base.departmentIds(),base.departmentId(),base.warehouseIds(),links);
+    }
+
     private static final long MIN_VALID_ID = 1L;
 
     private final UserService userService;

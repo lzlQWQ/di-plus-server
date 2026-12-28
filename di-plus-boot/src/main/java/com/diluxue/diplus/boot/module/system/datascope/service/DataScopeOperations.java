@@ -33,6 +33,58 @@ public class DataScopeOperations {
 
     private static final DataScopeCreateByColumnRegistry DEFAULT_SELF_COLUMN_REGISTRY =
             new DataScopeCreateByColumnRegistry();
+    /** 业务只读范围。关联部分与原范围同组，禁止用于更新、删除、锁定或变更前置检查。 */
+    public <T> LambdaQueryWrapper<T> read(LambdaQueryWrapper<T> wrapper, DataScopeTypeEnum type, SFunction<T,Long> dept) {
+        return read(wrapper,type,dept,null);
+    }
+    public <T> LambdaQueryWrapper<T> read(LambdaQueryWrapper<T> wrapper, DataScopeTypeEnum type,
+                                         SFunction<T,Long> dept, SFunction<T,Long> self) {
+        var entity=requireEntityClass(wrapper,type);
+        validateArguments(type,dept);
+        validateCommon(wrapper,type);
+        var base=dataScopeResolver.read(type);
+        var owner=resolveSelfGetter(entity,self);
+        if(base.links()==null) {
+            applyScope(wrapper,base,dept,owner);
+            return wrapper;
+        }
+        groupBusinessConditions(wrapper);
+        Consumer<LambdaQueryWrapper<T>> normal=permissionConsumer(base,dept,owner);
+        return wrapper.and(group->{
+            normal.accept(group);
+            for(String key:base.links().fields()) group.or().apply(personCondition(key,"{0}"),base.userId());
+            var dynamic=base.links().dynamic();
+            if(!dynamic.isEmpty()) {
+                var args=new java.util.ArrayList<Object>(java.util.List.of(base.links().resource(),base.userId().toString()));
+                var slots=new java.util.StringJoiner(",");
+                for(String key:dynamic) {slots.add("{"+args.size()+"}");args.add(key);}
+                group.or().apply("id IN (SELECT pv.record_id FROM support_page_value pv WHERE pv.resource_code={0} "
+                        +"AND pv.stored_value={1} AND pv.field_code IN ("+slots+"))",args.toArray());
+            }
+        });
+    }
+
+    /** 仅接受服务端登记的人员列，不允许来自请求的 SQL 标识符。 */
+    public static String personCondition(String key,String placeholders) {
+        if ("lineEmployee".equals(key)) return "id IN (SELECT document_id FROM sample_line WHERE deleted=0 AND employee_id IN ("+placeholders+"))";
+        String column=switch (key) {
+            case "ownerId" -> "owner_id";
+            case "merchandiserId" -> "merchandiser_id";
+            case "salesmanId" -> "salesman_id";
+            case "technologistId" -> "technologist_id";
+            case "markerMakerId" -> "marker_maker_id";
+            case "patternMakerId" -> "pattern_maker_id";
+            case "draftsmanId" -> "draftsman_id";
+            case "employeeId" -> "employee_id";
+            default -> throw new IllegalArgumentException("人员字段未登记");
+        };
+        return column+" IN ("+placeholders+")";
+    }
+
+    public <T> LambdaQueryChainWrapper<T> read(LambdaQueryChainWrapper<T> chain, DataScopeTypeEnum type, SFunction<T,Long> dept) {
+        read((LambdaQueryWrapper<T>)chain.getWrapper(),type,dept);
+        return chain;
+    }
     private static final long MIN_VALID_USER_ID = 1L;
 
     private final DataScopeResolver dataScopeResolver;

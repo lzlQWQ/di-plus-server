@@ -45,26 +45,28 @@ public class PageWorkbook {
 
     private static String title(Visible f) { return f.field().name()+" ["+f.field().code()+"]"; }
 
-    static String display(Visible f,List<String> values) {
+    /** 整单及动态工作簿共用显示规则，人员只输出已授权姓名。 */
+    public static String display(Visible f,List<String> values) {
         if (values==null || values.isEmpty()) return "";
         if (!f.field().choice()) {
             String v=values.getFirst();
             return v.startsWith("#") ? "#"+v : v;
         }
         return values.stream().map(id -> f.options().stream().filter(o -> id.equals(o.id()))
-                .map(o -> o.label()+" ["+o.code()+"]").findFirst().orElse("已停用 ["+id+"]"))
+                .map(o -> f.field().person()?o.label():o.label()+" ["+o.code()+"]").findFirst().orElse(f.field().person()?"不可见":"已停用 ["+id+"]"))
                 .collect(Collectors.joining("\n"));
     }
 
-    static List<String> parse(Visible f,String cell,int row) {
+    /** 根据授权后的列选项解析单元格；人员必须以唯一姓名匹配，重名或越权时拒绝。 */
+    public static List<String> parse(Visible f,String cell,int row) {
         if (CLEAR.equals(cell)) return List.of();
         if (!f.field().choice()) return List.of(canonical(f.field().kind(),cell.startsWith("##") ? cell.substring(1) : cell));
         var values=new LinkedHashSet<String>();
         for (String part:cell.split("\\R",-1)) {
             String text=part.strip();
-            var options=f.options().stream().filter(o -> text.equals(o.label()+" ["+o.code()+"]")
-                    || text.equals(o.label()) || text.equals(o.code())).toList();
-            check(options.size()==1,"第 "+row+" 行 "+f.field().name()+" 字典值不存在或不唯一");
+            var options=f.options().stream().filter(o -> text.equals(o.label())
+                    || !f.field().person() && (text.equals(o.label()+" ["+o.code()+"]") || text.equals(o.code()))).toList();
+            check(options.size()==1,"第 "+row+" 行 "+f.field().name()+" 选项不存在或不唯一");
             check(values.add(options.getFirst().id()),"第 "+row+" 行选项重复");
         }
         return List.copyOf(values);

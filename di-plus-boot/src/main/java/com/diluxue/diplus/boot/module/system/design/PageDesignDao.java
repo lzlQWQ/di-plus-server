@@ -22,10 +22,23 @@ public interface PageDesignDao {
     String firstUsed(@Param("resource") String resource, @Param("codes") Collection<String> codes);
     void retireRoleFields(@Param("resource") String resource, @Param("codes") Collection<String> codes, @Param("user") Long user);
     void retireDirectFields(@Param("resource") String resource, @Param("codes") Collection<String> codes, @Param("user") Long user);
+    List<Choice> staff(@Param("scope") com.diluxue.diplus.base.common.domain.ResolvedDataScope scope);
     List<Choice> dictionaries();
     List<Choice> choices(@Param("code") String code, @Param("lock") boolean lock);
     List<Cell> cells(@Param("resource") String resource, @Param("ids") Collection<Long> ids,
                      @Param("codes") Collection<String> codes);
+    /**
+     * 已授权来源按映射列汇总人员主键，供外发前与可见名单比较。主表字段和非选中分组读取全部涉及记录。
+     * @param resource 已授权的来源单据类型
+     * @param ids 已通过记录范围校验的单头主键
+     * @param codes 映射到正文的动态人员列
+     * @param selectedCodes 仅限选中行的人员列，无指定分组时为空
+     * @param rows 业务回读已核对的明细行键
+     * @return 去重后的人员主键；调用方必须在存在不可见人员时拒发整批，不输出主键
+     */
+    List<String> mappedPeople(@Param("resource") String resource, @Param("ids") Collection<Long> ids,
+                              @Param("codes") Collection<String> codes, @Param("selectedCodes") Collection<String> selectedCodes,
+                              @Param("rows") Collection<String> rows);
     boolean used(@Param("resource") String resource, @Param("code") String code, @Param("value") String value);
     int clear(@Param("resource") String resource, @Param("record") Long record, @Param("code") String code);
     int store(@Param("id") long id, @Param("resource") String resource, @Param("record") Long record,
