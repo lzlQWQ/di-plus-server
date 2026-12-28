@@ -222,7 +222,7 @@ public class ProductItemController {
      * @return 切换规格启停结果
      */
     @PutMapping("/sku/status")
-    @SaCheckPermission(value = "product:item:status", type = "admin")
+    @SaCheckPermission(value = {"product:item:status", "product:barcode:status"}, type = "admin")
     @Operation(summary = "切换规格启停")
     @OperateLog(recordResponseData = false)
     @RepeatSubmit

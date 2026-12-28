@@ -7,6 +7,7 @@ import com.baomidou.mybatisplus.annotation.Version;
 import com.diluxue.diplus.base.common.domain.BaseEntity;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 
@@ -53,6 +54,12 @@ public class ProductSkuEntity extends BaseEntity {
 
     /** 成本价（元）。 */
     private BigDecimal costPrice;
+
+    /** 价格开始日期，空值表示不限起始日。 */
+    private LocalDate effectiveFrom;
+
+    /** 价格结束日期，当日仍有效，空值表示不限截止日。 */
+    private LocalDate effectiveTo;
 
     /** 规格价格审核状态。 */
     private Boolean priceApprovedFlag;

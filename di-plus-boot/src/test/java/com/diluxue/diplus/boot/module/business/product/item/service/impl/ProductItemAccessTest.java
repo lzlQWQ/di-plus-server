@@ -31,6 +31,7 @@ import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductIte
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductSetPartVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductSkuVO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductPriceVO;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -235,8 +236,9 @@ class ProductItemAccessTest {
     /** 真实序列化器仅放行已授权的关系和业务字段，标识保留可定位。 */
     @Test
     void visibleRowsDoNotImplyVisibleNestedPricesOrNames() throws IOException {
-        // 仅注册本测试涉及的四种输出模型。
-        FieldAccess access = new FieldAccess(ProductItemVO.class, ProductItemSizeVO.class, ProductSetPartVO.class, ProductSkuVO.class);
+        // 规格的价格日期直接引用价格管理的原字段授权，测试注册同一目录。
+        FieldAccess access = new FieldAccess(ProductItemVO.class, ProductItemSizeVO.class, ProductSetPartVO.class,
+                ProductSkuVO.class, ProductPriceVO.class);
         // 以真实字段过滤模块进行嵌套对象序列化。
         ObjectMapper mapper = new ObjectMapper().registerModule(access.jacksonModule());
         // 只开放三个关系和编码查看权，名称及价格均未授权。

@@ -1,0 +1,117 @@
+package com.diluxue.diplus.boot.module.business.product.item.service;
+
+import com.diluxue.diplus.base.common.domain.PageResult;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductBarcodeAddDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductBarcodeUpdateDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductPriceAddDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductPriceUpdateDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.query.ProductSkuQueryDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductBarcodeExcelVO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductBarcodeVO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductPriceExcelVO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductPriceVO;
+import java.util.List;
+
+/**
+ * 款内规格的独立页面操作，在原款号聚合内复用现有版本、套装和状态校验。
+ *
+ * @author Codex
+ * @since 2026/12/28
+ */
+public interface ProductSkuService {
+
+    /**
+     * 分页查询条码管理及相应状态分支，越权或版本异常时拒绝。
+     *
+     * @param query 筛选与分页条件
+     * @param candidates 仅列出可新建的来源
+     * @return 分页查询条码管理结果
+     */
+    PageResult<ProductBarcodeVO> queryBarcodes(ProductSkuQueryDTO query, boolean candidates);
+
+    /**
+     * 读取条码管理详情，越权或版本异常时拒绝。
+     *
+     * @param id 规格标识
+     * @return 读取条码管理详情结果
+     */
+    ProductBarcodeVO queryBarcode(Long id);
+
+    /**
+     * 导出条码管理，越权或版本异常时拒绝。
+     *
+     * @param query 完整筛选条件
+     * @return 完整筛选后的授权导出行
+     */
+    List<ProductBarcodeExcelVO> exportBarcodes(ProductSkuQueryDTO query);
+
+    /**
+     * 新增规格条码，越权或版本异常时拒绝。
+     *
+     * @param input 本次业务字段
+     * @return 精确规格主键
+     */
+    String createBarcode(ProductBarcodeAddDTO input);
+
+    /**
+     * 修改规格条码，越权或版本异常时拒绝。
+     *
+     * @param input 本次业务字段
+     */
+    void updateBarcode(ProductBarcodeUpdateDTO input);
+
+    /**
+     * 切换规格条码启停状态，越权或版本异常时拒绝。
+     *
+     * @param input 目标规格、版本和状态
+     */
+    void changeBarcodeStatus(ProductBarcodeUpdateDTO.Status input);
+
+    /**
+     * 分页查询价格管理及相应状态分支，越权或版本异常时拒绝。
+     *
+     * @param query 筛选与分页条件
+     * @param candidates 仅列出可新建的来源
+     * @return 分页查询价格管理结果
+     */
+    PageResult<ProductPriceVO> queryPrices(ProductSkuQueryDTO.Price query, boolean candidates);
+
+    /**
+     * 读取价格管理详情，越权或版本异常时拒绝。
+     *
+     * @param id 规格标识
+     * @return 读取价格管理详情结果
+     */
+    ProductPriceVO queryPrice(Long id);
+
+    /**
+     * 导出价格管理，越权或版本异常时拒绝。
+     *
+     * @param query 完整筛选条件
+     * @return 完整筛选后的授权导出行
+     */
+    List<ProductPriceExcelVO> exportPrices(ProductSkuQueryDTO.Price query);
+
+    /**
+     * 新增规格价格，越权或版本异常时拒绝。
+     *
+     * @param input 本次业务字段
+     * @return 精确规格主键
+     */
+    String createPrice(ProductPriceAddDTO input);
+
+    /**
+     * 修改规格价格，越权或版本异常时拒绝。
+     *
+     * @param input 本次业务字段
+     */
+    void updatePrice(ProductPriceUpdateDTO input);
+
+    /**
+     * 审核规格价格及相应状态分支，越权或版本异常时拒绝。
+     *
+     * @param input 目标规格及版本
+     * @param approved 审核时为真，撤审时为假
+     */
+    void reviewPrice(ProductPriceUpdateDTO.Approval input, boolean approved);
+}

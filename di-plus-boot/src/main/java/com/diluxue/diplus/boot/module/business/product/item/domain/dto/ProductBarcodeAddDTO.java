@@ -1,0 +1,68 @@
+package com.diluxue.diplus.boot.module.business.product.item.domain.dto;
+
+import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
+import com.diluxue.diplus.base.common.permission.FieldProperty;
+import com.diluxue.diplus.base.common.permission.FieldResource;
+import com.diluxue.diplus.base.module.support.audit.security.AuditField;
+import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.PositiveOrZero;
+import jakarta.validation.constraints.Size;
+import lombok.Data;
+
+/**
+ * 条码管理新增输入，单独核验首次填写权限。
+ *
+ * @author Codex
+ * @since 2026/12/28
+ */
+@Data
+@FieldResource(value = "productBarcodeCreate", purpose = FieldResource.Purpose.CREATE)
+public class ProductBarcodeAddDTO {
+
+    /** 款号版本。 */
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    @NotNull
+    @PositiveOrZero
+    private Integer itemVersion;
+
+    /** 款号。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, requiredOnCreate = true)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @SerializeAsString
+    @NotNull
+    @Positive
+    private Long itemId;
+
+    /** 款色。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, requiredOnCreate = true)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @SerializeAsString
+    @NotNull
+    @Positive
+    private Long itemColorId;
+
+    /** 尺码。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, requiredOnCreate = true)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @SerializeAsString
+    @NotNull
+    @Positive
+    private Long itemSizeId;
+
+    /** 品牌。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @SerializeAsString
+    @Positive
+    private Long itemBrandId;
+
+    /** 条码。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, requiredOnCreate = true)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @NotBlank
+    @Size(max = 64)
+    private String barcode;
+}

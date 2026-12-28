@@ -6,6 +6,7 @@ import com.diluxue.diplus.base.common.permission.FieldResource;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import lombok.Data;
 
 /**
@@ -67,6 +68,16 @@ public class ProductSkuVO {
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "成本价（元）", editable = true, order = 9)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private BigDecimal costPrice;
+
+    /** 价格开始日期，沿用价格页面的独立查看权。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, resource = "productPrice", value = "effectiveFrom")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private LocalDate effectiveFrom;
+
+    /** 价格截止日期，包含该日，查看权独立于起始日期。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, resource = "productPrice", value = "effectiveTo")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private LocalDate effectiveTo;
 
     /** 规格价格审核状态。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "规格价格审核状态", editable = true, order = 10)

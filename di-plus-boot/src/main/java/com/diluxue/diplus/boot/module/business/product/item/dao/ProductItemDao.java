@@ -154,6 +154,14 @@ public interface ProductItemDao extends BaseMapper<ProductItemEntity> {
             @Param("scope") ResolvedDataScope scope);
 
     /**
+     * 在款号范围内读取规格版本，用于不含条码、品牌和价格内容的变更审计。
+     * @param id 所属款号
+     * @param scope 当前款号范围
+     * @return 规格主键与版本，超出范围时返回空集合
+     */
+    List<ProductSkuEntity> skuRevisions(@Param("id") Long id, @Param("scope") ResolvedDataScope scope);
+
+    /**
      * 全局依赖检查，只返回是否被已启用套装使用，不暴露他人档案。
      *
      * @param id 目标主键

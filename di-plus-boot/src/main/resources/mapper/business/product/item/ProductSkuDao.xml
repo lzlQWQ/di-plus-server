@@ -1,0 +1,169 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.product.item.dao.ProductSkuDao">
+
+    <!-- 关联品牌在自己的授权范围内才可见，条件留在 LEFT JOIN 内保留原规格。 -->
+    <sql id="visibleBrand">
+        LEFT JOIN product_brand b ON b.id = r.brand_id AND b.deleted = 0
+        <choose>
+            <when test="brandScope != null and brandScope.kind.name() == 'ALL'"/>
+            <when test="brandScope != null and brandScope.kind.name() == 'SELF'">
+                AND b.create_by = #{brandScope.userId}
+            </when>
+            <when test="brandScope != null and !brandScope.departmentIds.isEmpty()
+                    and (brandScope.kind.name() == 'DEPARTMENTS' or brandScope.kind.name() == 'SELF_OR_DEPARTMENTS')">
+                AND (b.department_id IN
+                <foreach collection="brandScope.departmentIds" item="dept" open="(" separator="," close=")">#{dept}</foreach>
+                <if test="brandScope.kind.name() == 'SELF_OR_DEPARTMENTS'">OR b.create_by = #{brandScope.userId}</if>)
+            </when>
+            <otherwise>AND 1 = 0</otherwise>
+        </choose>
+    </sql>
+
+    <!-- 规格和款号分开携带版本，分品牌行不通过关系主键泄露越界关联。 -->
+    <sql id="identity">
+        p.id AS item_id, p.version AS item_version, p.code AS item_code, p.name AS item_name,
+        c.id AS item_color_id, c.name AS color_name, z.id AS item_size_id, z.name AS size_name,
+        CASE WHEN b.id IS NOT NULL THEN r.id END AS item_brand_id, b.name AS brand_name
+    </sql>
+
+    <!-- 已有规格的组合取自持久化关系，禁止通过请求指定其他款的关联。 -->
+    <sql id="existing">
+        FROM product_sku s
+        JOIN product_item p ON p.id = s.item_id AND p.deleted = 0
+        JOIN product_item_color c ON c.id = s.item_color_id AND c.item_id = p.id AND c.deleted = 0
+        JOIN product_item_size z ON z.id = s.item_size_id AND z.item_id = p.id AND z.deleted = 0
+        LEFT JOIN product_item_brand r ON r.id = s.item_brand_id AND r.item_id = p.id AND r.deleted = 0
+        <include refid="visibleBrand"/>
+        WHERE s.deleted = 0
+    </sql>
+
+    <!-- 表头使用固定列，不接受请求中的数据库标识符；金额及日期仅在价格入口生效。 -->
+    <sql id="headerColumn">
+        <choose>
+            <when test="header.field == 'itemCode'">p.code</when>
+            <when test="header.field == 'itemName'">p.name</when>
+            <when test="header.field == 'colorName'">c.name</when>
+            <when test="header.field == 'sizeName'">z.name</when>
+            <when test="header.field == 'brandName'">b.name</when>
+            <when test="header.field == 'barcode'">s.barcode</when>
+            <when test="header.field == 'disabledFlag'">s.disabled_flag</when>
+            <when test="header.field == 'priceApprovedFlag'">s.price_approved_flag</when>
+            <when test="header.field == 'createTime'">s.create_time</when>
+            <when test="header.field == 'updateTime'">s.update_time</when>
+            <when test="prices and header.field == 'tagPrice'">s.tag_price</when>
+            <when test="prices and header.field == 'outPrice'">s.out_price</when>
+            <when test="prices and header.field == 'costPrice'">s.cost_price</when>
+            <when test="prices and header.field == 'effectiveFrom'">s.effective_from</when>
+            <when test="prices and header.field == 'effectiveTo'">s.effective_to</when>
+            <otherwise>NULL</otherwise>
+        </choose>
+    </sql>
+
+    <!-- 列表、详情、候选和导出共用款号范围。内建款通过套装明细访问，不在此独立公开。 -->
+    <sql id="conditions">
+        AND p.owner_set_id IS NULL
+        <include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao.scope"/>
+        <if test="candidates">
+            AND p.disabled_flag = 0 AND c.disabled_flag = 0 AND z.disabled_flag = 0
+            AND ((p.split_brand_flag = 0 <if test="prices">AND s.item_brand_id IS NULL</if>)
+                OR (p.split_brand_flag = 1 AND b.id IS NOT NULL AND b.disabled_flag = 0))
+        </if>
+        <if test="query.id != null">AND s.id = #{query.id}</if>
+        <if test="query.itemId != null">AND p.id = #{query.itemId}</if>
+        <if test="query.keyword != null and query.keyword != ''">AND INSTR(p.code, #{query.keyword}) > 0</if>
+        <if test="query.itemCode != null and query.itemCode != ''">AND INSTR(p.code, #{query.itemCode}) > 0</if>
+        <if test="query.itemName != null and query.itemName != ''">AND INSTR(p.name, #{query.itemName}) > 0</if>
+        <if test="query.colorName != null and query.colorName != ''">AND INSTR(c.name, #{query.colorName}) > 0</if>
+        <if test="query.sizeName != null and query.sizeName != ''">AND INSTR(z.name, #{query.sizeName}) > 0</if>
+        <if test="query.brandName != null and query.brandName != ''">AND INSTR(b.name, #{query.brandName}) > 0</if>
+        <if test="query.barcode != null and query.barcode != ''">AND INSTR(s.barcode, #{query.barcode}) > 0</if>
+        <if test="query.disabledFlag != null">AND s.disabled_flag = #{query.disabledFlag}</if>
+        <if test="query.priceApprovedFlag != null">AND s.price_approved_flag = #{query.priceApprovedFlag}</if>
+        <if test="!candidates">
+            <!-- 直接引用所属款号上的人员及动态值，不在规格上复制保存。 -->
+            <foreach collection="query.staffConditions()" item="person">
+                AND
+                <choose>
+                    <when test="person.code == 'person_technologistId'">p.technologist_id</when>
+                    <when test="person.code == 'person_markerMakerId'">p.marker_maker_id</when>
+                    <when test="person.code == 'person_patternMakerId'">p.pattern_maker_id</when>
+                    <when test="person.code == 'person_draftsmanId'">p.draftsman_id</when>
+                    <otherwise>NULL</otherwise>
+                </choose>
+                IN <foreach collection="person.values" item="uid" open="(" separator="," close=")">#{uid}</foreach>
+            </foreach>
+            <include refid="com.diluxue.diplus.boot.module.system.design.PageRecordDao.businessFilters">
+                <property name="resource" value="productItem"/>
+                <property name="pk" value="p.id"/>
+            </include>
+        </if>
+        <foreach collection="query.headerFilters" item="header" nullable="true">
+            AND INSTR(CAST(<include refid="headerColumn"/> AS CHAR CHARACTER SET utf8mb4)
+                COLLATE utf8mb4_0900_as_cs, #{header.term}) > 0
+        </foreach>
+        ORDER BY
+        <if test="query.headerSort != null">
+            <bind name="header" value="query.headerSort"/>
+            <include refid="headerColumn"/>
+            <choose><when test="header.asc">ASC,</when><otherwise>DESC,</otherwise></choose>
+        </if>
+        <choose>
+            <when test="candidates and !prices">
+                p.create_time DESC, p.id DESC, c.sort_order ASC, c.id, z.sort_order ASC, z.id, r.id
+            </when>
+            <otherwise>s.create_time DESC, s.id DESC</otherwise>
+        </choose>
+    </sql>
+
+    <select id="queryBarcodes" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductBarcodeVO">
+        <bind name="prices" value="false"/>
+        SELECT <include refid="identity"/>
+        <choose>
+            <when test="candidates">
+                <!-- 匹配唯一索引 uk_spec。停用规格仍占用组合，不允许重复分配条码。 -->
+                FROM product_item p
+                JOIN product_item_color c ON c.item_id = p.id AND c.deleted = 0
+                JOIN product_item_size z ON z.item_id = p.id AND z.deleted = 0
+                LEFT JOIN product_item_brand r ON p.split_brand_flag = 1 AND r.item_id = p.id AND r.deleted = 0
+                <include refid="visibleBrand"/>
+                LEFT JOIN product_sku s ON s.item_id = p.id AND s.item_color_id = c.id AND s.item_size_id = z.id
+                    AND s.brand_scope = COALESCE(r.id, 0) AND s.deleted = 0
+                WHERE p.deleted = 0 AND s.id IS NULL
+            </when>
+            <otherwise>
+                , s.id, s.version, s.barcode, s.disabled_flag, s.price_approved_flag, s.create_time, s.update_time
+                <if test="page == null and query.id != null">
+                    , (p.disabled_flag = 0 AND s.disabled_flag = 1 AND s.price_approved_flag = 0
+                        AND s.tag_price IS NULL AND s.out_price IS NULL AND s.cost_price IS NULL
+                        AND NOT EXISTS (SELECT 1 FROM product_set_sku link WHERE link.deleted = 0
+                            AND (link.set_sku_id = s.id OR link.child_sku_id = s.id))) AS combination_editable
+                </if>
+                <include refid="existing"/>
+            </otherwise>
+        </choose>
+        <include refid="conditions"/>
+    </select>
+
+    <select id="queryPrices" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductPriceVO">
+        <bind name="prices" value="true"/>
+        SELECT <include refid="identity"/>,
+            s.id, s.version, s.barcode, s.disabled_flag, s.price_approved_flag, s.create_time, s.update_time,
+            s.tag_price, s.out_price, s.cost_price, s.effective_from, s.effective_to
+        <include refid="existing"/>
+        <!-- 候选与正式价格互斥，零价和已审核历史行均保留在正式列表。 -->
+        <choose>
+            <when test="candidates">
+                AND s.tag_price IS NULL AND s.out_price IS NULL AND s.cost_price IS NULL AND s.price_approved_flag = 0
+            </when>
+            <otherwise>
+                AND (s.tag_price IS NOT NULL OR s.out_price IS NOT NULL OR s.cost_price IS NOT NULL OR s.price_approved_flag = 1)
+            </otherwise>
+        </choose>
+        <if test="query.effectiveDate != null">
+            AND (s.effective_from IS NULL OR s.effective_from &lt;= #{query.effectiveDate})
+            AND (s.effective_to IS NULL OR s.effective_to >= #{query.effectiveDate})
+        </if>
+        <include refid="conditions"/>
+    </select>
+</mapper>

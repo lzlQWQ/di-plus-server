@@ -37,7 +37,7 @@ import org.springframework.stereotype.Component;
 @RequiredArgsConstructor
 public class ProductItemSnapshotProvider implements DataChangeLogSnapshotProvider, ProductItemAuditAccess {
     private static final String ITEM = "productItem";
-    private static final Set<String> RELATIONS = Set.of("colors", "sizes", "images", "brands", "factories", "customers", "parts", "materials", "measurements", "operations", "attachments", "crafts");
+    private static final Set<String> RELATIONS = Set.of("colors", "sizes", "images", "brands", "factories", "customers", "parts", "materials", "measurements", "operations", "attachments", "crafts", "skus");
     @jakarta.annotation.Resource
     private ProductItemTechDao techDao;
     private final ProductItemDao dao;
@@ -93,6 +93,8 @@ public class ProductItemSnapshotProvider implements DataChangeLogSnapshotProvide
             }
             List<?> details = switch (key) {
                 case "materials" -> dao.materialRevisions(id, scope);
+                // 规格明细仅保留版本摘要，避免条码或价格借用主档日志越权回显。
+                case "skus" -> dao.skuRevisions(id, scope);
                 case "colors" -> dao.readColors(id, false, scope);
                 case "sizes" -> dao.readSizes(id, false, scope);
                 case "images" -> dao.readImages(id, false, scope);

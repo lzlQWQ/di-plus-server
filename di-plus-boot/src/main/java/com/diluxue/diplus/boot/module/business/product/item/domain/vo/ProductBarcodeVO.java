@@ -1,0 +1,143 @@
+package com.diluxue.diplus.boot.module.business.product.item.domain.vo;
+
+import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
+import com.diluxue.diplus.base.common.permission.FieldProperty;
+import com.diluxue.diplus.base.common.permission.FieldResource;
+import com.diluxue.diplus.base.module.support.audit.security.AuditField;
+import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Map;
+import lombok.Data;
+
+/**
+ * 条码管理读模型，按款号归属和来源授权裁剪。
+ *
+ * @author Codex
+ * @since 2026/12/28
+ */
+@Data
+@FieldResource(value = "productBarcode", purpose = FieldResource.Purpose.OUTPUT, name = "条码管理")
+public class ProductBarcodeVO {
+
+    /** 规格主键。 */
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    @SerializeAsString
+    private Long id;
+
+    /** 规格版本。 */
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    private Integer version;
+
+    /** 款号。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "款号", editable = false, order = 3)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @SerializeAsString
+    private Long itemId;
+
+    /** 款号。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "itemId")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String itemCode;
+
+    /** 款号版本。 */
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    private Integer itemVersion;
+
+    /** 款名。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "款名", editable = false, order = 6)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String itemName;
+
+    /** 款色。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "款色", editable = true, order = 7)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @SerializeAsString
+    private Long itemColorId;
+
+    /** 款色。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "itemColorId")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String colorName;
+
+    /** 尺码。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "尺码", editable = true, order = 9)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @SerializeAsString
+    private Long itemSizeId;
+
+    /** 尺码。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "itemSizeId")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String sizeName;
+
+    /** 品牌。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "品牌", editable = true, order = 11)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @SerializeAsString
+    private Long itemBrandId;
+
+    /** 品牌。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "itemBrandId")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String brandName;
+
+    /** 条码。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "条码", editable = true, order = 13)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String barcode;
+
+    /** 条码停用。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "条码停用", editable = true, order = 14)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Boolean disabledFlag;
+
+    /** 价格审核。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "价格审核", editable = false, order = 15)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Boolean priceApprovedFlag;
+
+    /** 创建时间。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "创建时间", editable = false, order = 16)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private LocalDateTime createTime;
+
+    /** 更新时间。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "更新时间", editable = false, order = 17)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private LocalDateTime updateTime;
+
+    /** 详情按本规格定价、启停和套装占用计算，不能替代写入授权。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "允许调整组合", editable = false, order = 18)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Boolean combinationEditable;
+
+    /** 来源款号只读动态字段。 */
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Map<String, List<String>> extensions;
+
+    /** 首次填写权限与存档后的修改权限分别登记。 */
+    @FieldResource(value = "productBarcodeCreate", purpose = FieldResource.Purpose.OUTPUT, name = "条码管理·新增")
+    public static class Create {
+        /** 款号。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "款号", editable = true, order = 101)
+        private Boolean itemId;
+
+        /** 款色。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "款色", editable = true, order = 102)
+        private Boolean itemColorId;
+
+        /** 尺码。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "尺码", editable = true, order = 103)
+        private Boolean itemSizeId;
+
+        /** 品牌。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "品牌", editable = true, order = 104)
+        private Boolean itemBrandId;
+
+        /** 条码。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "条码", editable = true, order = 105)
+        private Boolean barcode;
+    }
+}

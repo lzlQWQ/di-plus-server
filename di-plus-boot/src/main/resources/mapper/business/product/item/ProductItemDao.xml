@@ -208,6 +208,13 @@
         <include refid="scope"/> ORDER BY s.id FOR UPDATE
     </select>
 
+    <!-- 审计只比较规格身份和版本，不取原始金额、条码和来源关系。 -->
+    <select id="skuRevisions" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductSkuEntity">
+        SELECT s.id, s.version FROM product_sku s JOIN product_item p ON p.id = s.item_id AND p.deleted = 0
+        WHERE s.deleted = 0 AND p.id = #{id}
+        <include refid="scope"/> ORDER BY s.id
+    </select>
+
     <!-- 全局依赖检查，只返回是否被已启用套装使用，不暴露他人档案 -->
     <select id="inEnabledSet" resultType="boolean">
         SELECT EXISTS (
