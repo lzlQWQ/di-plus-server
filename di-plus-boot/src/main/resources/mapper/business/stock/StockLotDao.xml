@@ -18,7 +18,7 @@
     <select id="lockStock" useCache="false" flushCache="true" resultType="long">
         SELECT id FROM stock_document
         WHERE id=(SELECT document_id FROM stock_line WHERE id=#{id} AND deleted=0 AND style_id IS NOT NULL)
-          AND deleted=0 AND status='POSTED' AND kind IN ('otherin','transfer')
+          AND deleted=0 AND status='POSTED' AND kind IN ('otherin','selfin','transfer')
         FOR UPDATE
     </select>
 
@@ -35,7 +35,7 @@
         WHERE r.kind IN ('Inbound','CooperationLot') AND r.lot_id=r.id AND r.material_id IS NOT NULL
         <if test="!history">AND r.status='POSTED' AND r.deleted=0</if>
         UNION ALL
-        SELECT l.id, d.warehouse_id, NULL, NULL, l.style_id,
+        SELECT l.id, d.warehouse_id, l.bin_id, NULL, l.style_id,
                CONCAT('PC-',l.id), l.po, l.color, l.biz_size, NULL, '件', NULL,
                'cooperation', d.id, d.kind, (d.status='POSTED' AND d.deleted=0 AND l.deleted=0)
         FROM cooperation_line l
@@ -54,7 +54,7 @@
         JOIN stock_document d ON d.id=l.document_id
         LEFT JOIN supply_record m ON m.id=l.id AND m.lot_id=m.id AND m.deleted=0 AND m.kind='StockLot'
             AND m.material_id=l.material_id AND m.warehouse_id=IF(d.kind='transfer',d.target_warehouse_id,d.warehouse_id)
-        WHERE d.kind IN ('otherin','transfer','roll') AND ((l.material_id IS NULL) != (l.style_id IS NULL))
+        WHERE d.kind IN ('otherin','selfin','transfer','roll') AND ((l.material_id IS NULL) != (l.style_id IS NULL))
         <if test="!history">
             AND d.status='POSTED' AND d.deleted=0 AND l.deleted=0 AND (l.material_id IS NULL OR m.status='POSTED')
         </if>

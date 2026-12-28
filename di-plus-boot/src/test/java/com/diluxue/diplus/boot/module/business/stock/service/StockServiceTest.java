@@ -1,9 +1,12 @@
 package com.diluxue.diplus.boot.module.business.stock.service;
 
 import com.diluxue.diplus.base.common.domain.RequestUser;
+import com.diluxue.diplus.base.common.domain.UserPermission;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity;
+import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
 import com.diluxue.diplus.boot.module.business.stock.dao.StockDocumentDao;
 import com.diluxue.diplus.boot.module.business.stock.domain.dto.StockUpdateDTO;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
@@ -52,6 +55,103 @@ class StockServiceTest {
                 assertEquals("APPROVED", StockService.next(kind, "POSTED", "reverse"));
             }
         }
+    }
+
+    /** 来源链字段独立授权，转单权与查询权分开，编辑草稿不能回加别人的占用。 */
+    @Test
+    void selfInVerifiesSourceGrantsAndTransferBeforeLookingUpProgress() {
+        // 模拟普通用户拥有各个来源的操作权，暂不授从报工转入的权限。
+        var permissions = new UserPermission();
+        permissions.setPermissionList(List.of("stock:selfin:query", "stock:selfin:update", "stock:selfin:import", "product:item:query",
+                "supply:progress:query", "supply:schedule:query", "order:productionorder:query"));
+        RequestUtil.setRequestUser(mock(RequestUser.class));
+        RequestUtil.setPermissionSource(() -> permissions);
+        try {
+            // 调用真实字段与入口校验，所有 DAO 留空以保证拒绝时不查询数据库。
+            var fields = mock(FieldAccess.class);
+            when(fields.canView(anyString(), anyString())).thenReturn(true);
+            var references = new StockReferences(fields, null, null, null, null, null, null, null, null,
+                    null, null, null, null, null, null, null, null);
+            var service = new StockService(null, null, fields, null, null, null, null, references,
+                    null, null, null, null);
+            // 报工单号列可看，不等于可通过候选接口转入。
+            assertTrue(service.authorized(selfin, "progressId"));
+            assertThrows(BusinessException.class, () -> service.options(selfin, "progressId", null, null, null));
+            // 即使拥有导入、编辑权，明细动态列预览仍要求转单授权。
+            assertThrows(BusinessException.class, () -> service.workbook(selfin, 42L, true));
+            // 有转单权但无本单编辑权，不可排除一张草稿来探测其他入库单的数量。
+            permissions.setPermissionList(List.of("stock:selfin:query", "stock:selfin:transfer", "product:item:query",
+                    "supply:progress:query", "supply:schedule:query", "order:productionorder:query"));
+            assertThrows(BusinessException.class, () -> service.options(selfin, "progressId", null, 42L, null));
+            // 字段撤权后不能使用报工及其合格量，不能用生产订单中的颜色替代失权款色。
+            when(fields.canView("supplyProgress", "rejected")).thenReturn(false);
+            assertFalse(service.authorized(selfin, "progressId"));
+            assertFalse(service.authorized(selfin, "available"));
+            assertFalse(service.authorized(selfin, "styleId"));
+            assertThrows(BusinessException.class, () -> service.options(selfin, "progressId", null, null, null));
+            when(fields.canView("supplyProgress", "rejected")).thenReturn(true);
+            when(fields.canView("productionOrderLine", "color")).thenReturn(false);
+            var row = new StockLine();
+            row.styleId = 42L;
+            assertFalse(references.canSeeDimension(selfin, row, "color"));
+            assertTrue(references.canSeeDimension(selfin, row, "size"));
+            when(fields.canView("productItem", "sizes")).thenReturn(false);
+            assertFalse(references.canSeeDimension(selfin, row, "size"));
+        } finally {
+            // 不把当前身份及权限带入其他测试。
+            RequestUtil.remove();
+        }
+    }
+
+    /** 同一报工分库位拆单 -> 不合格数及历史占用不能再次入库 -> 多报工共享生产行上限。 */
+    @Test
+    void selfInUsesBothGoodQuantityAndSharedProductionCapacity() {
+        // 首次报工十件，其中一件不合格。
+        var first = new SupplyRecord();
+        first.id = 1L;
+        first.quantity = BigDecimal.TEN;
+        first.rejected = BigDecimal.ONE;
+        // 第二次报工与第一次使用同一生产行。
+        var second = new SupplyRecord();
+        second.id = 2L;
+        second.quantity = BigDecimal.TEN;
+        // 生产单行总量十五件，独立于单笔报工的合格上限。
+        var production = new OrderLineEntity();
+        production.setId(3L);
+        production.setQuantity(BigDecimal.valueOf(15));
+        // 同一来源行合计不可按两笔报工重复入库。
+        var sources = Map.of(1L, production, 2L, production);
+        // 报工按原主键分别限制。
+        var reports = List.of(first, second);
+        // 另单预占首次报工一件。
+        var prior = Map.of(1L, BigDecimal.ONE);
+        // 生产行合计已有自制和外协占用五件。
+        var combined = Map.of(3L, BigDecimal.valueOf(5));
+        // 首次报工的第一库位。
+        var left = new StockLine();
+        left.progressId = 1L;
+        left.quantity = BigDecimal.valueOf(4);
+        // 第二库位故意超过十位小数边界的最小增量。
+        var right = new StockLine();
+        right.progressId = 1L;
+        right.quantity = new BigDecimal("4.0000000001");
+        // 末行单独占用第二报工。
+        var last = new StockLine();
+        last.progressId = 2L;
+        last.quantity = BigDecimal.ONE;
+        // 跨库位、报工累计，分别验证超额与精确等额的边界。
+        var receipts = List.of(left, right, last);
+        assertThrows(BusinessException.class,
+                () -> StockReferences.checkReceipts(receipts, sources, reports, prior, combined));
+        right.quantity = BigDecimal.valueOf(4);
+        last.quantity = BigDecimal.valueOf(3);
+        assertThrows(BusinessException.class,
+                () -> StockReferences.checkReceipts(receipts, sources, reports, prior, combined));
+        last.quantity = BigDecimal.valueOf(2);
+        StockReferences.checkReceipts(receipts, sources, reports, prior, combined);
+        last.quantity = BigDecimal.ZERO;
+        assertThrows(BusinessException.class,
+                () -> StockReferences.checkReceipts(receipts, sources, reports, prior, combined));
     }
 
     /** 未传并发标识的新增盘点、伪造标识绕过期间变化均拒绝，重新选批次才重建快照。 */

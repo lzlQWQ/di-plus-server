@@ -85,17 +85,17 @@ public class StockEngine {
                 check(barcodes.add(row.barcode) && !lines.hasBarcode(row.id, row.barcode),
                         "卷匹条码已使用，请核对后重新登记");
                 row.batch = row.barcode;
-            } else if ((kind == StockKind.transfer || kind == StockKind.otherin)
+            } else if ((kind == StockKind.transfer || kind.receipt())
                     && (row.batch == null || row.batch.isBlank())) {
                 // 自动批号独立于业务单号，仓库查询权不代表可以读取来源单号。
                 row.batch = "PC-" + row.id;
             }
-            if (kind == StockKind.otherin && !reverse) unit(row, "save".equals(action));
+            if (kind.receipt() && !reverse) unit(row, "save".equals(action));
             if (kind.lot()) check(row.lotId != null, "请选择库存批次");
         }
         if (kind.lot()) verifySources(kind, doc, rows, reverse);
         // 已冲销批次仍有历史流水，不能通过反审核、换行或换仓改写归属。
-        boolean receipt = kind == StockKind.otherin || kind == StockKind.transfer || kind == StockKind.roll;
+        boolean receipt = kind.receipt() || kind == StockKind.transfer || kind == StockKind.roll;
         if ("save".equals(action) && lines.hasHistory(doc.id)) protectHistory(doc, rows);
         if (!reverse && !"post".equals(action)) return;
         // 先检查全部目标，再开始写入，避免同单上游和下游互相提供临时余额。
@@ -228,6 +228,7 @@ public class StockEngine {
             if (!lines.hasLineHistory(prior.id)) continue;
             var row = current.get(prior.id);
             check(row != null && Objects.equals(prior.lotId, row.lotId)
+                    && Objects.equals(prior.progressId, row.progressId)
                     && Objects.equals(prior.materialId, row.materialId) && Objects.equals(prior.styleId, row.styleId)
                     && Objects.equals(prior.binId, row.binId) && Objects.equals(prior.targetBinId, row.targetBinId)
                     && Objects.equals(prior.po, row.po) && Objects.equals(prior.size, row.size)

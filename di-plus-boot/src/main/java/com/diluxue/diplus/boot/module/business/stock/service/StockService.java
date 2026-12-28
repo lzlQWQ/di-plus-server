@@ -87,7 +87,7 @@ public class StockService {
     private static final List<String> READ_ONLY = List.of("number", "status", "totalQuantity", "createTime", "updateTime");
 
     /** 检查业务前提 -> 失败时只记录固定提示并中止事务。 */
-    private static void check(boolean ok, String reason) {
+    static void check(boolean ok, String reason) {
         if (!ok) {
             log.error("库存管理 - 校验未通过, 原因: {}", reason);
             throw new BusinessException(UserErrorCode.PARAM_ERROR, reason);
@@ -123,11 +123,13 @@ public class StockService {
         if (k.columns.contains(key) || k.derived.contains(key)) {
             if (!fields.canView(k.resource, "lines")) return false;
             if (k.lot() && k.derived.contains(key) && !authorized(k, "lotId")) return false;
+            // 报工选择权限失效时，单独请求派生字段也不得返回来源信息。
+            if (k == selfin && k.derived.contains(key) && !authorized(k, "progressId")) return false;
         }
         return switch (key) {
             case "po", "size" -> authorized(k, "styleId");
             case "spec" -> authorized(k, "materialId");
-            case "styleId", "materialId", "warehouseId", "targetWarehouseId", "customerId", "lotId",
+            case "styleId", "materialId", "warehouseId", "targetWarehouseId", "customerId", "lotId", "progressId",
                     "binId", "targetBinId" -> references.visible(k, key);
             case "totalQuantity", "balance", "available", "bookQuantity" -> authorized(k, "quantity");
             case "difference" -> authorized(k, "quantity") && authorized(k, "bookQuantity");
@@ -265,6 +267,20 @@ public class StockService {
         }
         require((k.headers.contains(field) || k.columns.contains(field)) && authorized(k, field));
         switch (field) {
+            case "progressId" -> {
+                // 查看报工可入库余量即为从报工转单，必须单独授权。
+                require(k, "transfer");
+                if (parent != null) {
+                    // 仅同一张可编辑草稿可回加现有占用，不能通过其他草稿主键探测其数量。
+                    require(k, "update");
+                    // 不使用人员关联扩大操作范围，仅读取同一类型且有编辑范围的本单。
+                    var draft = read(k, parent, false);
+                    require(DRAFT.equals(draft.status) && authorized(k, "status") && authorized(k, "quantity"));
+                    // 撤销原仓或原报工权限后不得通过排除本单推算隐含数量。
+                    warehouses(draft);
+                    verifyStored(k, draft, children(draft.id));
+                }
+            }
             case "lotId", "binId" -> require(authorized(k, "warehouseId"));
             case "targetBinId" -> require(authorized(k, "targetWarehouseId"));
             case "color", "size" -> require(authorized(k, "styleId"));
@@ -336,7 +352,7 @@ public class StockService {
                 .in(StockLine::getDocumentId, docs.stream().map(StockDocument::getId).toList())
                 .orderByAsc(StockLine::getDocumentId, StockLine::getSequence);
         // 列表只读取验证合计所需的来源键，避免通过减法推算无权批次的数量或价格。
-        if (!showLines) lineQuery.select(StockLine::getDocumentId, StockLine::getLotId,
+        if (!showLines) lineQuery.select(StockLine::getDocumentId, StockLine::getLotId, StockLine::getProgressId,
                 StockLine::getMaterialId, StockLine::getStyleId, StockLine::getUnit);
         // 不展示行和合计时避免读取额外来源信息。
         List<StockLine> rows = showLines || totals ? lines.selectList(lineQuery) : List.of();
@@ -410,6 +426,8 @@ public class StockService {
 
     /** 根据单据类型选择批次或商品 -> 按已预载的来源范围判定行可见性。 */
     private boolean sourceVisible(StockKind k, StockLine row) {
+        // 自制成品须同时拥有报工、排产、生产单及款号的来源权限。
+        if (k == selfin && references.label(k, "progressId", row.progressId) == null) return false;
         return k.lot() ? row.lotId != null && references.canSeeLot(row.lotId)
                 : row.styleId != null ? references.label(k, "styleId", row.styleId) != null
                 : row.materialId != null && references.label(k, "materialId", row.materialId) != null;
@@ -438,7 +456,7 @@ public class StockService {
         for (int i = 0; i < matching.size(); i += 100) {
             var group = matching.subList(i, Math.min(i + 100, matching.size()));
             var candidates = lines.selectList(Wrappers.lambdaQuery(StockLine.class)
-                    .select(StockLine::getDocumentId, StockLine::getLotId, StockLine::getStyleId, StockLine::getMaterialId)
+                    .select(StockLine::getDocumentId, StockLine::getLotId, StockLine::getProgressId, StockLine::getStyleId, StockLine::getMaterialId)
                     .in(StockLine::getDocumentId, group.stream().map(StockDocument::getId).toList()));
             references.preload(k, group, candidates);
             // 混合授权单据不参与明细动态筛选，避免用筛选结果探测隐藏行的值。
@@ -517,6 +535,8 @@ public class StockService {
     @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     public StockDocument workbook(StockKind k, Long id, boolean writing) {
         require(k, writing ? "import" : "export");
+        // 明细动态列导入预览与最终保存一致，缺报工转入权时不读取草稿。
+        if (k == selfin && writing) require(k, "transfer");
         require(authorized(k, "lines"));
         // 导入预览不得使用人员关联附带的只读范围。
         var doc = writing ? lockDocuments(k, List.of(id), null).getFirst() : read(k, id, true);
@@ -649,7 +669,7 @@ public class StockService {
             if (k == count) snapshot(row, changes);
             patch(k, row, changes, add);
             // 手填维度与选择器遵守同一来源授权，禁止通过置空隐藏值绕过原商品的字段权限。
-            if (!k.lot()) {
+            if (!k.lot() && k != selfin) {
                 // 只对非空的目标维度验权，允许选填字段留空。
                 var current = new BeanWrapperImpl(row);
                 // 清空旧维度时仍须复核原商品字段来源。
@@ -731,7 +751,7 @@ public class StockService {
             for (var key : k.required) {
                 if (k.columns.contains(key)) check(item.getPropertyValue(key) != null, "请补齐明细必填项");
             }
-            if (!k.lot()) {
+            if (!k.lot() && k != selfin) {
                 check((line.materialId == null) != (line.styleId == null), "每行只能选择一种物料或一个成品款号");
                 check(line.styleId == null || line.spec == null, "成品请填写尺码而非物料规格");
                 if (line.materialId != null) {
@@ -781,6 +801,8 @@ public class StockService {
     /** 验证仓库和必填 -> 锁定来源 -> 再锁批次并写流水，失败整笔回滚。 */
     private void verify(StockKind k, StockDocument doc, List<StockLine> rows, String action) {
         warehouses(doc);
+        // 普通保存、导入及扩展列批改共用转单授权，审核与过账按独立操作授权。
+        if (k == selfin && "save".equals(action)) require(k, "transfer");
         if (Set.of("save", "approve", "post").contains(action)) calculate(k, doc, rows);
         // 复核仓库、客户、商品和批次，先按固定顺序锁档案。
         references.verify(k, doc, rows, action);

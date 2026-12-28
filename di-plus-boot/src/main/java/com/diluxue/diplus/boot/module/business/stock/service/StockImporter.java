@@ -87,9 +87,10 @@ public class StockImporter extends AbstractExcelImporter<StockImportDTO, StockUp
         service.require(kind, "query");
         service.require(kind, "import");
         service.require(kind, "add");
+        if (kind == StockKind.selfin) service.require(kind, "transfer");
         // 复核整个子表的创建权限。
         if (!service.authorized(kind, "status") || !writable("lines") || !kind.required.stream().allMatch(this::writable)
-                || !kind.lot() && !writable("materialId") && !writable("styleId")) {
+                || kind != StockKind.selfin && !kind.lot() && !writable("materialId") && !writable("styleId")) {
             throw new BusinessException(UserErrorCode.NO_PERMISSION, "缺少库存单据必填项或明细组的新增、来源权限");
         }
         // 以最新可见动态字段为准，不允许上传其他模块或只读属性。
@@ -124,10 +125,13 @@ public class StockImporter extends AbstractExcelImporter<StockImportDTO, StockUp
                 "数量、单价最多 26 位整数和 10 位小数，请按文本填写，避免 Excel 舍入或丢失前导零。"));
         if (kind.lot()) {
             tips.add("来源批次须属于所填仓库。相同批号请填完整标签，仍有重名时请在页面选取，避免扣错批次。");
+        } else if (kind == StockKind.selfin) {
+            tips.add("按已审核的生产报工单号填写。款号、PO、颜色和尺码自动带入，可分批或分库位填写。");
         } else {
             tips.add("物料编码和款号二选一。只能填写有权在该仓库操作的商品。");
         }
         tips.add(switch (kind) {
+            case selfin -> "入库量须大于零。同一报工合计不超过合格余量，同一生产行合计还要扣除已占用的外协入库量。";
             case count -> "实盘数量允许为零，导入时锁定账面快照，过账前库存变动须重新盘点。";
             case adjust -> "调整数量为正表示增加，为负表示减少，不能为零。请填写原因。";
             case safety -> "安全下限允许为零，安全上限可不填，填写时不能低于下限。";
@@ -247,7 +251,7 @@ public class StockImporter extends AbstractExcelImporter<StockImportDTO, StockUp
             errors.add(number, "targetWarehouseId", "目标仓库不能与来源仓库相同");
         }
         var values = item.getValues();
-        if (!kind.lot() && values.containsKey("materialId") == values.containsKey("styleId")) {
+        if (kind != StockKind.selfin && !kind.lot() && values.containsKey("materialId") == values.containsKey("styleId")) {
             for (String key : List.of("materialId", "styleId")) {
                 if (keys.contains(key)) errors.add(number, key, "物料编码和款号必须且只能填写一项");
             }

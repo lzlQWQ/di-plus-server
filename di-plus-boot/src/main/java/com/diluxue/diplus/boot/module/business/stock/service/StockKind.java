@@ -51,7 +51,12 @@ public enum StockKind {
     safety("安全库存设置", "date warehouseId reason remark",
             "materialId styleId quantity upperQuantity lineRemark",
             "unit",
-            "date warehouseId quantity");
+            "date warehouseId quantity"),
+    /** 自制成品入库单。商品和款色码从已审报工的生产行取得。 */
+    selfin("自制成品入库单", "date warehouseId remark",
+            "progressId binId batch quantity lineRemark",
+            "styleId po color size unit available",
+            "date warehouseId progressId quantity");
 
     /** 界面和审计显示的单据名称。 */
     public final String title;
@@ -107,6 +112,11 @@ public enum StockKind {
     public boolean lot() {
         // 仅需要关联来源的库存操作才允许提交批次。
         return columns.contains("lotId");
+    }
+
+    /** 执行流程：匹配入库单据 -> 直接建批入库，调拨和拆卷另走源批次核验。 */
+    public boolean receipt() {
+        return this == otherin || this == selfin;
     }
 
     /** 流程动作。执行流程：根据单据的过账标识 -> 在基础动作上追加或排除过账和冲销。 */

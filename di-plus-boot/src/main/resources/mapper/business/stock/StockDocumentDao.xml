@@ -18,8 +18,9 @@
             WHERE d.deleted = 0 AND d.kind = 'safety' AND d.status = 'APPROVED'
               AND d.id != #{doc} AND d.warehouse_id = #{warehouse}
             <choose>
-                <when test="material != null">AND l.material_id = #{material}</when>
-                <when test="style != null">AND l.style_id = #{style}</when>
+                <!-- 匹配库存商品函数索引后按具体类型核对，避免同号的款号和物料相互占用。 -->
+                <when test="material != null">AND COALESCE(l.style_id, l.material_id) = #{material} AND l.material_id = #{material}</when>
+                <when test="style != null">AND COALESCE(l.style_id, l.material_id) = #{style} AND l.style_id = #{style}</when>
                 <otherwise>AND 1 = 0</otherwise>
             </choose>
             FOR SHARE

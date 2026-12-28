@@ -81,6 +81,34 @@ class StockEngineTest {
         return row;
     }
 
+    /** 自制成品只在过账时按明细主键记增 -> 冲销记减 -> 有占用时整单拒绝。 */
+    @Test
+    void productionReceiptPostsOncePerLineAndReversesWithoutMaterialBatch() {
+        var row = line(81, "5");
+        row.progressId = 21L;
+        row.styleId = 100L;
+        row.lotId = null;
+        engine.verify(StockKind.selfin, doc, List.of(row), "save");
+        assertEquals("PC-81", row.batch);
+        assertEquals("件", row.unit);
+        engine.verify(StockKind.selfin, doc, List.of(row), "approve");
+        verify(supply, never()).event(anyLong(), any(), anyString(), any(), any(), any());
+        engine.verify(StockKind.selfin, doc, List.of(row), "post");
+        verify(supply).event(eq(130L), argThat(r -> r.lotId.equals(81L)), eq("stock-in"),
+                eq(BigDecimal.valueOf(5)), any(), any());
+        source.materialId = null;
+        source.styleId = row.styleId;
+        source.balance = BigDecimal.valueOf(5);
+        source.available = BigDecimal.valueOf(4);
+        assertThrows(BusinessException.class, () -> engine.verify(StockKind.selfin, doc, List.of(row), "reverse"));
+        source.available = source.balance;
+        doc.version++;
+        engine.verify(StockKind.selfin, doc, List.of(row), "reverse");
+        verify(supply).event(eq(131L), argThat(r -> r.lotId.equals(81L)), eq("stock-revin"),
+                eq(BigDecimal.valueOf(-5)), any(), any());
+        verify(supply, never()).insert(any(SupplyRecord.class));
+    }
+
     /** 多行合并预占，不能绕过小数尾差或伪造商品、仓位。 */
     @Test
     void draftReservesAcrossRows() {

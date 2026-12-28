@@ -126,10 +126,12 @@ class StockExcelTest {
         order.verify(service).save(kind, second, true);
     }
 
-    /** 执行流程：八类单据各下载真实模板 -> 填写一行 -> 从 XLSX 回读 -> 检查动态标题、仓库和条件必填。 */
+    /** 执行流程：九类单据各下载真实模板 -> 填写一行 -> 从 XLSX 回读 -> 检查动态标题、仓库和条件必填。 */
     @ParameterizedTest
     @EnumSource(StockKind.class)
     void importWorkbookForEveryKind(StockKind kind) throws Exception {
+        when(service.options(kind, "progressId", "PG-01", null, null))
+                .thenReturn(List.of(Map.of("label", "PG-01", "value", "8100000000000011")));
         when(service.options(kind, "customerId", "C1", null, null))
                 .thenReturn(List.of(Map.of("label", "C1 · 客户甲", "value", "400")));
         when(service.options(kind, "targetWarehouseId", "002", null, null))
@@ -147,7 +149,8 @@ class StockExcelTest {
             default -> "0.0000000001";
         };
         var values = Map.of("date", "2026-12-28", "warehouseId", "001 · 主仓", "targetWarehouseId", "002",
-                "targetBinId", "B1", "reason", "核对", "styleId", "K1", "lotId", "L1",
+                "targetBinId", "B1", "reason", "核对", "styleId", "K1",
+                kind == StockKind.selfin ? "progressId" : "lotId", kind == StockKind.selfin ? "PG-01" : "L1",
                 "customerId", "C1", "quantity", quantity, "barcode", "00007");
         try (var book = new XSSFWorkbook(new ByteArrayInputStream(response.getContentAsByteArray()));
                 var output = new ByteArrayOutputStream()) {
@@ -167,6 +170,10 @@ class StockExcelTest {
             var line = documents.getFirst().getLines().getFirst().getValues();
             assertEquals(kind == StockKind.adjust ? "-1.23" : quantity, line.get("quantity"));
             assertEquals(kind == StockKind.count ? "5" : null, line.get("eventMark"));
+            if (kind == StockKind.selfin) {
+                assertEquals("8100000000000011", line.get("progressId"));
+                assertFalse(line.containsKey("styleId"));
+            }
             if (kind.lot()) assertEquals("990011223344556677", line.get("lotId"));
             if (kind == StockKind.transfer) assertEquals("600", line.get("targetBinId"));
             if (kind == StockKind.roll) assertEquals("00007", line.get("barcode"));

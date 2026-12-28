@@ -34,6 +34,9 @@ public class StockLine extends BaseEntity implements DetailColumn {
     /** 单内行序。 */
     @TableField(value = "biz_seq")
     public Integer sequence;
+    /** 自制成品关联的生产报工，不能作为其他类型单据的库存批次使用。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public Long progressId;
     /** 来源库存批次。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public Long lotId;

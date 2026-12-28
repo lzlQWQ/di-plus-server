@@ -59,8 +59,8 @@ class StockRegistrationTest {
     /** 执行流程：检查编号和范围唯一 -> 核对批次依赖及安全库存例外。 */
     @Test
     void registerIndependentNumbersScopesAndActions() {
-        // 八项库存业务在数据范围及单号目录中各占一个独立标识。
-        assertEquals(8, StockKind.values().length);
+        // 九项库存业务在数据范围及单号目录中各占一个独立标识。
+        assertEquals(9, StockKind.values().length);
         for (var kind : StockKind.values()) {
             // 校验连续编码和名称，避免跨模块误授权。
             assertEquals(721 + kind.ordinal(), kind.scope.getValue());
@@ -71,8 +71,8 @@ class StockRegistrationTest {
                     .filter(scope -> scope.getValue().equals(kind.scope.getValue())).count());
             assertEquals(1, Arrays.stream(BizOrderTypeEnum.values())
                     .filter(type -> type.getPrefix().equals(kind.number.getPrefix())).count());
-            // 其他入库和安全库存不依附来源，安全设置不允许过账及冲销。
-            assertEquals(kind != StockKind.otherin && kind != StockKind.safety, kind.lot());
+            // 直接入库和安全库存不依附库存批次，安全设置不允许过账及冲销。
+            assertEquals(kind != StockKind.otherin && kind != StockKind.selfin && kind != StockKind.safety, kind.lot());
             assertEquals(kind != StockKind.safety, kind.posting);
             assertEquals(kind.posting, kind.transitions().contains("post"));
             assertEquals(kind.posting, kind.transitions().contains("reverse"));

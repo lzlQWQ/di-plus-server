@@ -44,6 +44,10 @@ public class StockImportDTO {
     @Size(max = 1000, message = "备注过长")
     private String remark;
 
+    /** 已审核生产报工单号，不接收系统主键。 */
+    @Size(max = 1000, message = "生产报工单号过长")
+    private String progressId;
+
     /** 来源批次，不接收系统主键。 */
     @Size(max = 1000, message = "来源批次过长")
     private String lotId;

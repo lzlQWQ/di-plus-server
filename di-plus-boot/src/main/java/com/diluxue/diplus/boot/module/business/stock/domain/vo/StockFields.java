@@ -15,16 +15,13 @@ public final class StockFields {
     private StockFields() {}
 
     /** 各入口共用的字段定义，由具体资源独立授权。 */
-    private abstract static class Entry {
+    private abstract static class BaseEntry {
         /** 业务日期，可单独授权填写。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "业务日期", editable = true, order = 30)
         private Boolean date;
         /** 仓库，可单独授权填写。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "仓库", editable = true, order = 40)
         private Boolean warehouseId;
-        /** 原因，可单独授权填写。 */
-        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "原因", editable = true, order = 70)
-        private Boolean reason;
         /** 备注，可单独授权填写。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "备注", editable = true, order = 80)
         private Boolean remark;
@@ -34,6 +31,74 @@ public final class StockFields {
         /** 明细备注，可单独授权填写。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "明细备注", editable = true, order = 250)
         private Boolean lineRemark;
+    }
+
+    /** 其余单据可单独维护原因，自制入库不接收此字段。 */
+    private abstract static class Entry extends BaseEntry {
+        /** 原因，可单独授权填写。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "原因", editable = true, order = 70)
+        private Boolean reason;
+    }
+
+    /** 自制成品入库单新增填写。 */
+    @FieldResource(value = "stockSelfinCreate", name = "自制成品入库单·新增", purpose = FieldResource.Purpose.OUTPUT)
+    public static class SelfinCreate extends BaseEntry {
+        /** 来源报工单号。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "生产报工单号", editable = true, order = 100)
+        private Boolean progressId;
+        /** 成品库位。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "库位", editable = true, order = 130)
+        private Boolean binId;
+        /** 入库批号。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "新批号", editable = true, order = 190)
+        private Boolean batch;
+        /** 本次入库量。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "数量", editable = true, order = 220)
+        private Boolean quantity;
+    }
+
+    /** 自制成品入库单查看和修改。 */
+    @FieldResource(value = "stockSelfin", name = "自制成品入库单", purpose = FieldResource.Purpose.OUTPUT)
+    public static class Selfin extends SelfinCreate {
+        /** 单号，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单号", editable = false, order = 10)
+        private Boolean number;
+        /** 状态，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "状态", editable = false, order = 20)
+        private Boolean status;
+        /** 款号和款色码均来自生产单行，按独立字段授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "成品款号", editable = false, order = 120)
+        private Boolean styleId;
+        /** 生产 PO。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "PO", editable = false, order = 150)
+        private Boolean po;
+        /** 生产颜色。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "颜色", editable = false, order = 160)
+        private Boolean color;
+        /** 生产尺码。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "尺码", editable = false, order = 170)
+        private Boolean size;
+        /** 选报工时可入库数量。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "可入库数量", editable = false, order = 200)
+        private Boolean available;
+        /** 单位，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单位", editable = false, order = 210)
+        private Boolean unit;
+        /** 数量合计，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "数量合计", editable = false, order = 310)
+        private Boolean totalQuantity;
+        /** 创建人，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "创建人", editable = false, order = 330)
+        private Boolean createByName;
+        /** 创建时间，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "创建时间", editable = false, order = 340)
+        private Boolean createTime;
+        /** 更新人，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "更新人", editable = false, order = 350)
+        private Boolean updateByName;
+        /** 更新时间，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "更新时间", editable = false, order = 360)
+        private Boolean updateTime;
     }
 
     /** 库存调拨单新增填写。 */

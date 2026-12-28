@@ -23,6 +23,7 @@ public record StockExcelVO(List<Map<String, String>> rows, List<DynamicColumn> c
             Map.entry("customerId", "客户"),
             Map.entry("reason", "原因"),
             Map.entry("remark", "备注"),
+            Map.entry("progressId", "生产报工单号"),
             Map.entry("lotId", "来源批次"),
             Map.entry("materialId", "物料编码"),
             Map.entry("styleId", "款号"),

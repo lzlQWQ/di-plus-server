@@ -25,7 +25,7 @@ import java.time.LocalDate;
  * @since 2026/12/28
  */
 @RestController
-@RequestMapping("/admin/stock/{kind:transfer|count|adjust|otherin|otherout|sale|roll|safety}")
+@RequestMapping("/admin/stock/{kind:transfer|count|adjust|otherin|otherout|sale|roll|safety|selfin}")
 @RequiredArgsConstructor
 @SaCheckLogin(type = "admin")
 @Tag(name = "库存管理")

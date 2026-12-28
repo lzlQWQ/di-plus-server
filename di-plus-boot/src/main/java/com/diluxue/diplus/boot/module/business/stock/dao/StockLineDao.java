@@ -2,6 +2,8 @@ package com.diluxue.diplus.boot.module.business.stock.dao;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.diluxue.diplus.boot.module.business.stock.domain.entity.StockLine;
+import java.util.Collection;
+import java.util.List;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 
@@ -13,6 +15,21 @@ import org.apache.ibatis.annotations.Param;
  */
 @Mapper
 public interface StockLineDao extends BaseMapper<StockLine> {
+    /**
+     * 执行流程：按报工主键升序锁定 -> 仅返回未删除报工，调用方随后重读状态和范围。
+     * @param ids 已对照建档范围的报工主键
+     * @return 持锁的报工主键，若缺失则拒绝入库
+     */
+    List<Long> lockProgress(@Param("ids") Collection<Long> ids);
+
+    /**
+     * 执行流程：按报工限定有效入库行 -> 排除正在修改的整单 -> 汇总各报工已占量。
+     * @param ids 已授权的报工主键
+     * @param exclude 正在改动的单据主键，新增候选查询传空，编辑候选仅排除已核权的当前草稿
+     * @return 每个报工的占用数，仅作核量，不返回其他部门的入库单
+     */
+    List<StockLine> progressUsed(@Param("ids") Collection<Long> ids, @Param("exclude") Long exclude);
+
     /**
      * 全历史检查卷匹条码，删除或作废后仍不可复用。
      * 执行流程：排除本行 -> 在全局唯一索引中核对条码占用。查询失败时向上抛出并回滚。
