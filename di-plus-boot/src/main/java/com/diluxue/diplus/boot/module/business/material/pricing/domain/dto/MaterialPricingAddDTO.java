@@ -1,0 +1,95 @@
+package com.diluxue.diplus.boot.module.business.material.pricing.domain.dto;
+
+import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
+import com.diluxue.diplus.base.common.permission.FieldResource;
+import com.diluxue.diplus.base.common.permission.FieldProperty;
+import com.diluxue.diplus.base.module.support.audit.security.AuditField;
+import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
+import jakarta.validation.constraints.*;
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Map;
+import lombok.Data;
+
+/**
+ * 阶梯损耗与采购价新增参数。
+ * @author Codex
+ * @since 2026/12/28
+ */
+@Data
+@FieldResource(value = "materialPricingCreate", purpose = FieldResource.Purpose.CREATE)
+public class MaterialPricingAddDTO {
+    /** 物料。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "materialId", requiredOnCreate = true)
+    @SerializeAsString
+    @Positive
+    @NotNull
+    private Long materialId;
+    /** 供应商。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "supplierId")
+    @SerializeAsString
+    @Positive
+    private Long supplierId;
+    /** 币种。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "currencyId")
+    @SerializeAsString
+    @Positive
+    private Long currencyId;
+    /** 计量单位。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "unitName", requiredOnCreate = true)
+    @Size(max = 32)
+    @NotBlank
+    private String unitName;
+    /** 规格。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "spec")
+    @Size(max = 128)
+    private String spec;
+    /** 色号。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "colorCode")
+    @Size(max = 64)
+    private String colorCode;
+    /** 最小适用量。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "minQty", requiredOnCreate = true)
+    @Digits(integer = 12, fraction = 8)
+    @PositiveOrZero
+    @NotNull
+    private BigDecimal minQty;
+    /** 损耗率（%）。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "lossRate")
+    @Digits(integer = 12, fraction = 8)
+    @PositiveOrZero
+    private BigDecimal lossRate;
+    /** 采购单价。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "price")
+    @Digits(integer = 12, fraction = 8)
+    @PositiveOrZero
+    private BigDecimal price;
+    /** 生效日期。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "validFrom", requiredOnCreate = true)
+    @NotNull
+    private LocalDate validFrom;
+    /** 截止日期。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "validTo")
+    private LocalDate validTo;
+    /** 备注。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "remark")
+    @Size(max = 300)
+    private String remark;
+    /** 动态字段。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    private Map<String, List<String>> extensions;
+}

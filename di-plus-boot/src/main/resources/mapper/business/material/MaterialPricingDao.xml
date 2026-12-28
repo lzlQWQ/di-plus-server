@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.material.pricing.dao.MaterialPricingDao">
+    <select id="lock" flushCache="true" useCache="false"
+            resultType="com.diluxue.diplus.boot.module.business.material.pricing.domain.entity.MaterialPricingEntity">
+        SELECT id, material_id, supplier_id, currency_id, unit_name, spec, color_code, min_qty,
+               loss_rate, price, valid_from, valid_to, remark, status, version, create_by, create_time, update_by, update_time
+        FROM material_pricing WHERE id=#{id} FOR UPDATE
+    </select>
+    <select id="lockSources" resultType="java.lang.Long" flushCache="true" useCache="false">
+        SELECT t.id FROM material_item t
+        <if test="row.supplierId != null">
+            JOIN partner_archive a ON a.id=#{row.supplierId} AND a.archive_type=1 AND a.deleted=0 AND a.status=1
+            JOIN partner_supplier s ON s.id=a.id AND s.deleted=0
+        </if>
+        <if test="row.currencyId != null">
+            JOIN basic_currency c ON c.id=#{row.currencyId} AND c.deleted=0
+        </if>
+        WHERE t.id=#{row.materialId} AND t.deleted=0 AND t.disabled_flag=0 AND t.accessory_flag=#{accessory}
+        <if test="row.supplierId != null">
+            AND NOT EXISTS (SELECT 1 FROM partner_factory f WHERE f.id=a.id AND f.deleted=0)
+        </if>
+        <include refid="com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemDao.scope"/>
+        FOR SHARE
+    </select>
+    <select id="lockApproved" resultType="java.lang.Long" flushCache="true" useCache="false">
+        SELECT p.id FROM material_pricing p
+        JOIN material_item m ON m.id=p.material_id AND m.deleted=0 AND m.disabled_flag=0
+        LEFT JOIN partner_archive a ON a.id=p.supplier_id AND a.archive_type=1 AND a.deleted=0 AND a.status=1
+        LEFT JOIN partner_supplier s ON s.id=a.id AND s.deleted=0
+        LEFT JOIN basic_currency c ON c.id=p.currency_id AND c.deleted=0
+        WHERE p.status='APPROVED' AND p.id IN
+        <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
+        AND (p.supplier_id IS NULL OR s.id IS NOT NULL)
+        AND (p.currency_id IS NULL OR c.id IS NOT NULL)
+        ORDER BY p.id FOR SHARE
+    </select>
+    <select id="history" resultType="com.diluxue.diplus.boot.module.business.material.pricing.domain.vo.MaterialPricingVO">
+        SELECT t.order_no, t.order_date, t.party_id AS supplier_id, t.currency_id,
+               d.item_id AS material_id, d.quantity, d.price, d.spec, d.color_code, d.unit_name
+        FROM trade_order t JOIN trade_order_line d ON d.order_id=t.id AND d.deleted=0
+        WHERE t.deleted=0 AND t.kind=#{kind} AND t.status IN ('APPROVED','FINANCED','CLOSED')
+          AND t.party_id=#{input.supplierId} AND d.item_id=#{input.materialId} AND d.price IS NOT NULL
+          AND t.currency_id &lt;=> #{input.currencyId} AND d.unit_name=#{input.unitName}
+          AND COALESCE(d.spec,'')=COALESCE(#{input.spec},'') AND COALESCE(d.color_code,'')=COALESCE(#{input.colorCode},'')
+        <include refid="com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemDao.scope"/>
+        ORDER BY t.order_date DESC, t.id DESC, d.position_no DESC
+        LIMIT 30
+    </select>
+</mapper>

@@ -1,0 +1,75 @@
+package com.diluxue.diplus.boot.module.business.material.pricing.domain.entity;
+
+import com.baomidou.mybatisplus.annotation.*;
+import com.diluxue.diplus.base.common.domain.BaseEntity;
+import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
+import com.diluxue.diplus.base.module.support.datachangelog.annotation.DataChangeLogFieldLabel;
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import lombok.Data;
+import lombok.EqualsAndHashCode;
+
+/**
+ * 阶梯损耗与采购价持久化记录。
+ * @author Codex
+ * @since 2026/12/28
+ */
+@Data
+@EqualsAndHashCode(callSuper = true)
+@TableName("material_pricing")
+public class MaterialPricingEntity extends BaseEntity {
+    /** 规则主键。 */
+    @TableId
+    @SerializeAsString
+    private Long id;
+    /** 物料。 */
+    @SerializeAsString
+    @DataChangeLogFieldLabel("物料")
+    private Long materialId;
+    /** 供应商。 */
+    @SerializeAsString
+    @DataChangeLogFieldLabel("供应商")
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private Long supplierId;
+    /** 币种。 */
+    @SerializeAsString
+    @DataChangeLogFieldLabel("币种")
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private Long currencyId;
+    /** 计量单位。 */
+    @DataChangeLogFieldLabel("计量单位")
+    private String unitName;
+    /** 规格。 */
+    @DataChangeLogFieldLabel("规格")
+    private String spec;
+    /** 色号。 */
+    @DataChangeLogFieldLabel("色号")
+    private String colorCode;
+    /** 最小适用量。 */
+    @DataChangeLogFieldLabel("最小适用量")
+    private BigDecimal minQty;
+    /** 损耗率（%）。 */
+    @DataChangeLogFieldLabel("损耗率（%）")
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private BigDecimal lossRate;
+    /** 采购单价。 */
+    @DataChangeLogFieldLabel("采购单价")
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private BigDecimal price;
+    /** 生效日期。 */
+    @DataChangeLogFieldLabel("生效日期")
+    private LocalDate validFrom;
+    /** 截止日期。 */
+    @DataChangeLogFieldLabel("截止日期")
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private LocalDate validTo;
+    /** 备注。 */
+    @DataChangeLogFieldLabel("备注")
+    private String remark;
+    /** 状态。 */
+    @DataChangeLogFieldLabel("状态")
+    private String status;
+    /** 并发版本。 */
+    @Version
+    private Integer version;
+}
