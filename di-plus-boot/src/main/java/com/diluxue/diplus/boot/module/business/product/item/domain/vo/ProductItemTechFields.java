@@ -3,9 +3,86 @@ package com.diluxue.diplus.boot.module.business.product.item.domain.vo;
 import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.permission.FieldResource;
 
-/** 四组明细分别授权。新增填写与已有行编辑分离，新增行也须拥有原字段查看权。 */
+/** 技术资料明细分别授权。新增填写与已有行编辑分离，新增行也须拥有原字段查看权。 */
 public final class ProductItemTechFields {
     private ProductItemTechFields() {}
+
+    /** 款号包装模板与箱规查看与修改。 */
+    @FieldResource(value = "productItemTechBox", name = "款号包装模板与箱规", purpose = FieldResource.Purpose.OUTPUT)
+    public static class Box {
+        /** 模板名称。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "模板名称", editable = true, order = 1)
+        private Boolean schemeName;
+        /** 箱型。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "箱型", editable = true, order = 2)
+        private Boolean name;
+        /** 款码编码。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "款码编码", editable = true, order = 3)
+        private Boolean styleSize;
+        /** 每箱件数。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "每箱件数", editable = true, order = 4)
+        private Boolean pieces;
+        /** 箱长（厘米）。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "箱长（厘米）", editable = true, order = 5)
+        private Boolean boxLength;
+        /** 箱宽（厘米）。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "箱宽（厘米）", editable = true, order = 6)
+        private Boolean boxWidth;
+        /** 箱高（厘米）。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "箱高（厘米）", editable = true, order = 7)
+        private Boolean boxHeight;
+        /** 空箱重量（千克）。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "空箱重量（千克）", editable = true, order = 8)
+        private Boolean boxWeight;
+        /** 箱内净重（千克）。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "箱内净重（千克）", editable = true, order = 9)
+        private Boolean netWeight;
+        /** 备注。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "备注", editable = true, order = 10)
+        private Boolean remark;
+        /** 体积（立方米）。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "体积（立方米）", editable = false, order = 11)
+        private Boolean volume;
+        /** 审核状态。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "审核状态", editable = false, order = 12)
+        private Boolean approvedFlag;
+    }
+
+    /** 款号包装模板与箱规新增填写。 */
+    @FieldResource(value = "productItemTechBoxCreate", name = "款号包装模板与箱规·新增", purpose = FieldResource.Purpose.OUTPUT)
+    public static class BoxCreate {
+        /** 模板名称。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "模板名称", editable = true, order = 1)
+        private Boolean schemeName;
+        /** 箱型。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "箱型", editable = true, order = 2)
+        private Boolean name;
+        /** 款码编码。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "款码编码", editable = true, order = 3)
+        private Boolean styleSize;
+        /** 每箱件数。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "每箱件数", editable = true, order = 4)
+        private Boolean pieces;
+        /** 箱长（厘米）。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "箱长（厘米）", editable = true, order = 5)
+        private Boolean boxLength;
+        /** 箱宽（厘米）。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "箱宽（厘米）", editable = true, order = 6)
+        private Boolean boxWidth;
+        /** 箱高（厘米）。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "箱高（厘米）", editable = true, order = 7)
+        private Boolean boxHeight;
+        /** 空箱重量（千克）。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "空箱重量（千克）", editable = true, order = 8)
+        private Boolean boxWeight;
+        /** 箱内净重（千克）。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "箱内净重（千克）", editable = true, order = 9)
+        private Boolean netWeight;
+        /** 备注。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "备注", editable = true, order = 10)
+        private Boolean remark;
+    }
+
 
     /** 款号配色分码查看与修改。 */
     @FieldResource(value = "productItemTechConsumption", name = "款号配色分码", purpose = FieldResource.Purpose.OUTPUT)
@@ -176,6 +253,201 @@ public final class ProductItemTechFields {
         private Boolean price;
         /** 备注。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "备注", editable = true, order = 3)
+        private Boolean remark;
+    }
+
+    /** 款号尺寸推码。 */
+    @FieldResource(value = "productItemTechGrade", name = "款号尺寸推码", purpose = FieldResource.Purpose.OUTPUT)
+    public static class Grade {
+        /** 部位。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "部位", editable = true, order = 1)
+        private Boolean name;
+        /** 款码。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "款码", editable = true, order = 2)
+        private Boolean styleSize;
+        /** 尺寸单位。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "尺寸单位", editable = true, order = 3)
+        private Boolean measureUnit;
+        /** 实测尺寸。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "实测尺寸", editable = true, order = 4)
+        private Boolean measureValue;
+        /** 正公差。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "正公差", editable = true, order = 5)
+        private Boolean positiveError;
+        /** 负公差。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "负公差", editable = true, order = 6)
+        private Boolean negativeError;
+        /** 洗后尺寸。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "洗后尺寸", editable = true, order = 7)
+        private Boolean washValue;
+        /** 原始尺寸。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "原始尺寸", editable = true, order = 8)
+        private Boolean originalValue;
+        /** 客户尺寸。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "客户尺寸", editable = true, order = 9)
+        private Boolean customerValue;
+        /** 前档差。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "前档差", editable = true, order = 10)
+        private Boolean stepBefore;
+        /** 后档差。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "后档差", editable = true, order = 11)
+        private Boolean stepAfter;
+        /** 逐码档差。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "逐码档差", editable = true, order = 12)
+        private Boolean stepOverride;
+        /** 备注。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "备注", editable = true, order = 13)
+        private Boolean remark;
+        /** 审核状态。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "审核状态", editable = false, order = 14)
+        private Boolean approvedFlag;
+    }
+
+    /** 款号尺寸推码·新增。 */
+    @FieldResource(value = "productItemTechGradeCreate", name = "款号尺寸推码·新增", purpose = FieldResource.Purpose.OUTPUT)
+    public static class GradeCreate {
+        /** 部位。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "部位", editable = true, order = 1)
+        private Boolean name;
+        /** 款码。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "款码", editable = true, order = 2)
+        private Boolean styleSize;
+        /** 尺寸单位。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "尺寸单位", editable = true, order = 3)
+        private Boolean measureUnit;
+        /** 实测尺寸。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "实测尺寸", editable = true, order = 4)
+        private Boolean measureValue;
+        /** 正公差。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "正公差", editable = true, order = 5)
+        private Boolean positiveError;
+        /** 负公差。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "负公差", editable = true, order = 6)
+        private Boolean negativeError;
+        /** 洗后尺寸。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "洗后尺寸", editable = true, order = 7)
+        private Boolean washValue;
+        /** 原始尺寸。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "原始尺寸", editable = true, order = 8)
+        private Boolean originalValue;
+        /** 客户尺寸。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "客户尺寸", editable = true, order = 9)
+        private Boolean customerValue;
+        /** 前档差。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "前档差", editable = true, order = 10)
+        private Boolean stepBefore;
+        /** 后档差。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "后档差", editable = true, order = 11)
+        private Boolean stepAfter;
+        /** 逐码档差。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "逐码档差", editable = true, order = 12)
+        private Boolean stepOverride;
+        /** 备注。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "备注", editable = true, order = 13)
+        private Boolean remark;
+    }
+
+    /** 款号定制量体。 */
+    @FieldResource(value = "productItemTechFitting", name = "款号定制量体", purpose = FieldResource.Purpose.OUTPUT)
+    public static class Fitting {
+        /** 量体姓名。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "量体姓名", editable = true, order = 1)
+        private Boolean personName;
+        /** 工号。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "工号", editable = true, order = 2)
+        private Boolean personCode;
+        /** 部门。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "部门", editable = true, order = 3)
+        private Boolean departmentName;
+        /** 部位。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "部位", editable = true, order = 4)
+        private Boolean name;
+        /** 尺寸单位。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "尺寸单位", editable = true, order = 5)
+        private Boolean measureUnit;
+        /** 实测尺寸。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "实测尺寸", editable = true, order = 6)
+        private Boolean measureValue;
+        /** 备注。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "备注", editable = true, order = 7)
+        private Boolean remark;
+    }
+
+    /** 款号定制量体·新增。 */
+    @FieldResource(value = "productItemTechFittingCreate", name = "款号定制量体·新增", purpose = FieldResource.Purpose.OUTPUT)
+    public static class FittingCreate {
+        /** 量体姓名。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "量体姓名", editable = true, order = 1)
+        private Boolean personName;
+        /** 工号。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "工号", editable = true, order = 2)
+        private Boolean personCode;
+        /** 部门。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "部门", editable = true, order = 3)
+        private Boolean departmentName;
+        /** 部位。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "部位", editable = true, order = 4)
+        private Boolean name;
+        /** 尺寸单位。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "尺寸单位", editable = true, order = 5)
+        private Boolean measureUnit;
+        /** 实测尺寸。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "实测尺寸", editable = true, order = 6)
+        private Boolean measureValue;
+        /** 备注。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "备注", editable = true, order = 7)
+        private Boolean remark;
+    }
+
+    /** 款号充绒。 */
+    @FieldResource(value = "productItemTechFill", name = "款号充绒", purpose = FieldResource.Purpose.OUTPUT)
+    public static class Fill {
+        /** 部位。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "部位", editable = true, order = 1)
+        private Boolean name;
+        /** 款码。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "款码", editable = true, order = 2)
+        private Boolean styleSize;
+        /** 面积。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "面积", editable = true, order = 3)
+        private Boolean fillArea;
+        /** 充绒系数。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "充绒系数", editable = true, order = 4)
+        private Boolean fillRate;
+        /** 部位图片。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "部位图片", editable = true, order = 5)
+        private Boolean picture;
+        /** 备注。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "备注", editable = true, order = 6)
+        private Boolean remark;
+        /** 审核状态。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "审核状态", editable = false, order = 7)
+        private Boolean approvedFlag;
+        /** 充绒重量。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "充绒重量", editable = false, order = 8)
+        private Boolean fillWeight;
+    }
+
+    /** 款号充绒·新增。 */
+    @FieldResource(value = "productItemTechFillCreate", name = "款号充绒·新增", purpose = FieldResource.Purpose.OUTPUT)
+    public static class FillCreate {
+        /** 部位。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "部位", editable = true, order = 1)
+        private Boolean name;
+        /** 款码。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "款码", editable = true, order = 2)
+        private Boolean styleSize;
+        /** 面积。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "面积", editable = true, order = 3)
+        private Boolean fillArea;
+        /** 充绒系数。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "充绒系数", editable = true, order = 4)
+        private Boolean fillRate;
+        /** 部位图片。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "部位图片", editable = true, order = 5)
+        private Boolean picture;
+        /** 备注。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "备注", editable = true, order = 6)
         private Boolean remark;
     }
 }

@@ -28,10 +28,22 @@ public class ProductItemTechController {
     private final ProductItemTechService service;
     private final PageDesignService pageDesign;
 
+    /** 查看跨款模板。校验两个款号标识 -> 服务层复核来源、目标权限与审核状态 -> 返回可带入的箱规草稿。 */
+    @GetMapping("/{itemId}/tech/box/templates")
+    @SaCheckPermission(value = {"product:item:query", "product:item:techQuery", "product:item:update",
+            "product:item:techSave", "product:item:boxCopy"}, type = "admin")
+    @Operation(summary = "选择其他款已审包装模板",
+            description = "itemId 为目标款号，sourceItemId 为来源。按 schemeName 选择行，另行保存至目标款号。来源行主键、动态值和审核状态不复制。")
+    @OperateLog(recordResponseData = false)
+    public ResponseDTO<ProductItemTechVO> queryTemplates(@PathVariable @Positive Long itemId,
+                                                        @RequestParam @Positive Long sourceItemId) {
+        return ResponseDTO.ok(service.queryTemplates(itemId, sourceItemId));
+    }
+
     /** 获取单组已授权行，不将价格或文件详情记入操作日志。 */
     @GetMapping("/{itemId}/tech/{group}")
     @SaCheckPermission(value = {"product:item:query", "product:item:techQuery"}, type = "admin")
-    @Operation(summary = "查看款号配色分码、包装、洗唛或其他费用", description = "group 依次为 consumption、pack、wash 或 fee。返回本组 version 和 rows。")
+    @Operation(summary = "查看款号分组技术资料", description = "group 依次为 consumption、pack、wash、fee、grade、fitting、fill 或 box。返回本组 version 和 rows。")
     @OperateLog(recordResponseData = false)
     public ResponseDTO<ProductItemTechVO> queryDetail(@PathVariable @Positive Long itemId, @PathVariable String group) {
         return ResponseDTO.ok(service.queryDetail(itemId, group));
@@ -40,8 +52,8 @@ public class ProductItemTechController {
     /** 整组保存后返回本组最新明细和版本。 */
     @PutMapping("/{itemId}/tech/{group}")
     @SaCheckPermission(value = {"product:item:query", "product:item:techQuery", "product:item:update", "product:item:techSave"}, type = "admin")
-    @Operation(summary = "保存款号配色分码、包装、洗唛或其他费用",
-            description = "按 consumption、pack、wash、fee 独立整组保存。提交 version 和 rows。已有行须携带原 id，缺行视作删除，缺字段保留，clearFields 显式清空。")
+    @Operation(summary = "保存款号分组技术资料",
+            description = "按 consumption、pack、wash、fee、grade、fitting、fill、box 独立整组保存。提交 version 和 rows。已有行须携带原 id，缺行视作删除，缺字段保留，clearFields 显式清空。")
     @RepeatSubmit
     @OperateLog(recordResponseData = false)
     public ResponseDTO<ProductItemTechVO> update(@PathVariable @Positive Long itemId, @PathVariable String group,
@@ -100,5 +112,71 @@ public class ProductItemTechController {
     public ResponseDTO<ProductItemTechVO> executeFeeRevocation(@PathVariable @Positive Long itemId,
                                                 @Valid @RequestBody ProductItemTechReviewDTO input) {
         return review(itemId, "fee", input, false);
+    }
+
+    /** 审核款号尺寸推码，不修改其他分组或未提交的款号资料。 */
+    @PostMapping("/{itemId}/tech/grade/approve")
+    @SaCheckPermission(value = {"product:item:query", "product:item:techQuery", "product:item:gradeApprove"}, type = "admin")
+    @Operation(summary = "审核款号尺寸推码", description = "提交已保存分组的 version，返回最新分组、审核状态及版本。")
+    @RepeatSubmit
+    @OperateLog(recordResponseData = false)
+    public ResponseDTO<ProductItemTechVO> executeGradeApproval(@PathVariable @Positive Long itemId,
+                                                @Valid @RequestBody ProductItemTechReviewDTO input) {
+        return review(itemId, "grade", input, true);
+    }
+
+    /** 撤审款号尺寸推码，不修改其他分组或未提交的款号资料。 */
+    @PostMapping("/{itemId}/tech/grade/revoke")
+    @SaCheckPermission(value = {"product:item:query", "product:item:techQuery", "product:item:gradeRevoke"}, type = "admin")
+    @Operation(summary = "撤审款号尺寸推码", description = "提交已保存分组的 version，返回最新分组、审核状态及版本。")
+    @RepeatSubmit
+    @OperateLog(recordResponseData = false)
+    public ResponseDTO<ProductItemTechVO> executeGradeRevocation(@PathVariable @Positive Long itemId,
+                                                @Valid @RequestBody ProductItemTechReviewDTO input) {
+        return review(itemId, "grade", input, false);
+    }
+
+    /** 审核款号充绒，不修改其他分组或未提交的款号资料。 */
+    @PostMapping("/{itemId}/tech/fill/approve")
+    @SaCheckPermission(value = {"product:item:query", "product:item:techQuery", "product:item:fillApprove"}, type = "admin")
+    @Operation(summary = "审核款号充绒", description = "提交已保存分组的 version，返回最新分组、审核状态及版本。")
+    @RepeatSubmit
+    @OperateLog(recordResponseData = false)
+    public ResponseDTO<ProductItemTechVO> executeFillApproval(@PathVariable @Positive Long itemId,
+                                                @Valid @RequestBody ProductItemTechReviewDTO input) {
+        return review(itemId, "fill", input, true);
+    }
+
+    /** 撤审款号充绒，不修改其他分组或未提交的款号资料。 */
+    @PostMapping("/{itemId}/tech/fill/revoke")
+    @SaCheckPermission(value = {"product:item:query", "product:item:techQuery", "product:item:fillRevoke"}, type = "admin")
+    @Operation(summary = "撤审款号充绒", description = "提交已保存分组的 version，返回最新分组、审核状态及版本。")
+    @RepeatSubmit
+    @OperateLog(recordResponseData = false)
+    public ResponseDTO<ProductItemTechVO> executeFillRevocation(@PathVariable @Positive Long itemId,
+                                                @Valid @RequestBody ProductItemTechReviewDTO input) {
+        return review(itemId, "fill", input, false);
+    }
+
+    /** 审核款号箱规，不修改其他分组或未提交的款号资料。 */
+    @PostMapping("/{itemId}/tech/box/approve")
+    @SaCheckPermission(value = {"product:item:query", "product:item:techQuery", "product:item:boxApprove"}, type = "admin")
+    @Operation(summary = "审核款号箱规", description = "提交已保存分组的 version，返回最新分组、审核状态及版本。")
+    @RepeatSubmit
+    @OperateLog(recordResponseData = false)
+    public ResponseDTO<ProductItemTechVO> executeBoxApproval(@PathVariable @Positive Long itemId,
+                                                @Valid @RequestBody ProductItemTechReviewDTO input) {
+        return review(itemId, "box", input, true);
+    }
+
+    /** 撤审款号箱规，不修改其他分组或未提交的款号资料。 */
+    @PostMapping("/{itemId}/tech/box/revoke")
+    @SaCheckPermission(value = {"product:item:query", "product:item:techQuery", "product:item:boxRevoke"}, type = "admin")
+    @Operation(summary = "撤审款号箱规", description = "提交已保存分组的 version，返回最新分组、审核状态及版本。")
+    @RepeatSubmit
+    @OperateLog(recordResponseData = false)
+    public ResponseDTO<ProductItemTechVO> executeBoxRevocation(@PathVariable @Positive Long itemId,
+                                                @Valid @RequestBody ProductItemTechReviewDTO input) {
+        return review(itemId, "box", input, false);
     }
 }

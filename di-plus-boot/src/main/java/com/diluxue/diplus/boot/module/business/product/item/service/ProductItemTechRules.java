@@ -20,7 +20,11 @@ final class ProductItemTechRules {
         CONSUMPTION("Consumption", "schemeName", "materialLineId", "styleColor", "styleSize", "colorNumber", "specName", "quantity", "lossRate", "price", "remark"),
         PACK("Pack", "name", "picture", "remark"),
         WASH("Wash", "code", "name", "country", "picture", "remark"),
-        FEE("Fee", "name", "price", "remark");
+        FEE("Fee", "name", "price", "remark"),
+        GRADE("Grade", "name", "styleSize", "measureUnit", "measureValue", "positiveError", "negativeError", "washValue", "originalValue", "customerValue", "stepBefore", "stepAfter", "stepOverride", "remark"),
+        FITTING("Fitting", "personName", "personCode", "departmentName", "name", "measureUnit", "measureValue", "remark"),
+        FILL("Fill", "name", "styleSize", "fillArea", "fillRate", "picture", "remark"),
+        BOX("Box", "schemeName", "name", "styleSize", "pieces", "boxLength", "boxWidth", "boxHeight", "boxWeight", "netWeight", "remark");
 
         final String code;
         final String resource;
@@ -32,6 +36,11 @@ final class ProductItemTechRules {
             resource = "productItemTech" + name;
             section = "tech" + name;
             keys = Set.of(fields);
+        }
+
+        /** 每个可审核组有独立审核和撤审操作。 */
+        boolean reviewable() {
+            return this == PACK || this == FEE || this == GRADE || this == FILL || this == BOX;
         }
 
         static Group of(String group) {
@@ -83,7 +92,51 @@ final class ProductItemTechRules {
             check(entity.getName() != null, "请填写名称");
             if (group == Group.FEE) check(entity.getPrice() != null, "请填写费用金额");
         }
+        if (group == Group.BOX) {
+            check(entity.getSchemeName() != null, "请填写包装模板名称");
+            check(entity.getPieces() != null, "请填写每箱件数");
+            check(entity.getBoxLength() != null && entity.getBoxWidth() != null && entity.getBoxHeight() != null,
+                    "请完整填写箱长、箱宽和箱高");
+        }
+        validateMeasurement(group, old, entity, editable);
         return entity;
+    }
+
+    /** 旧尺寸没有可信单位，不能推定。变更单位也不得重新解释自己无法修改的数字。 */
+    private static void validateMeasurement(Group group, ProductItemTechLineEntity old,
+            ProductItemTechLineEntity row, Predicate<String> editable) {
+        if (group == Group.GRADE || group == Group.FILL) check(row.getStyleSize() != null, "请选择款码");
+        if (group == Group.FILL) {
+            check(row.getFillArea() != null && row.getFillRate() != null
+                    && row.getFillArea().signum() >= 0 && row.getFillRate().signum() >= 0, "请填写非负的面积和充绒系数");
+        }
+        if (group != Group.GRADE && group != Group.FITTING) return;
+        if (group == Group.FITTING) check(row.getPersonName() != null, "请填写量体姓名");
+        check("cm".equals(row.getMeasureUnit()) || "in".equals(row.getMeasureUnit()), "请选择厘米或英寸");
+        check(row.getMeasureValue() != null && row.getMeasureValue().signum() > 0, "实测尺寸必须大于零");
+        if (old != null && !Objects.equals(old.getMeasureUnit(), row.getMeasureUnit())) {
+            var before = new BeanWrapperImpl(old);
+            var after = new BeanWrapperImpl(row);
+            for (String key : group.keys) {
+                if (!(before.getPropertyValue(key) instanceof BigDecimal number)) continue;
+                permit(editable.test(key));
+                var next = (BigDecimal) after.getPropertyValue(key);
+                check(number.signum() == 0 || next == null || number.compareTo(next) != 0,
+                        "更换单位须同时换算已有尺寸、公差和档差，不能保留原数值");
+            }
+        }
+    }
+
+    /** 按模板和箱型建立尺码集合 -> 拒绝重复格 -> 阻止全码与指定码混填造成双份装箱量。 */
+    static void checkBoxes(List<ProductItemTechLineEntity> rows) {
+        // 复合键用两个独立的文本值，名称中的分隔符不应改变唯一性。
+        var variants = new HashMap<List<String>, Set<String>>();
+        for (var row : rows) {
+            // null 是通用箱规的业务值，仅能单独存在。
+            var sizes = variants.computeIfAbsent(List.of(row.getSchemeName(), row.getName()), ignored -> new HashSet<>());
+            check(sizes.add(row.getStyleSize()), "同一模板和箱型下不能重复填写同一码");
+            check(sizes.size() == 1 || !sizes.contains(null), "同一模板和箱型不能同时使用全码与指定尺码");
+        }
     }
 
     /** 比较业务值与排序，数字末尾零不构成实际变更。 */

@@ -138,7 +138,7 @@ public class ProductItemSnapshotProvider implements DataChangeLogSnapshotProvide
                 String group = version.getGroupCode();
                 if (!ProductItemTechService.canViewGroup(access, group) || !ProductItemTechService.canViewState(access, group)) continue;
                 String key = "tech" + org.springframework.util.StringUtils.capitalize(group);
-                String state = Set.of("pack", "fee").contains(group)
+                String state = ProductItemTechService.reviewable(group)
                         ? Boolean.TRUE.equals(version.getApprovedFlag()) ? "已审核" : "未审核" : "已保存";
                 result.put(key, state + "#" + version.getVersion());
             }

@@ -20,6 +20,7 @@ import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemMater
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemTechLineDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemTechVersionDao;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemTechUpdateDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemMaterialEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemTechLineEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemTechVersionEntity;
@@ -55,6 +56,54 @@ public class ProductItemTechService {
     private final FieldAccess fields;
     private final FileService files;
     private final PageDesignService pages;
+
+    /**
+     * 复核目标款的实际写入范围及来源查看范围 -> 检查已审核模板 -> 裁掉不可填写的列和旧行身份。
+     * 只读返回，模板带入后按目标款现有版本和尺码再次校验，源款后续变更不追改目标。
+     */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public ProductItemTechVO queryTemplates(Long itemId, Long sourceItemId) {
+        authorize(Group.BOX, true);
+        permit(StpAdminUtil.hasPermission("product:item:boxCopy") && fields.canView(ITEM, "code")
+                && fields.canView(ITEM, "name") && fields.canView(ITEM, "disabledFlag"));
+        check(!itemId.equals(sourceItemId), "请选择其他款号的已审模板");
+        // 尺码列必须可读并可写，防止复制时把看不到的指定尺码变成全码。
+        permit(List.of("schemeName", "name", "styleSize", "pieces", "boxLength", "boxWidth", "boxHeight")
+                .stream().allMatch(key -> writable(Group.BOX, key, null, true)));
+        permit(activeStyle(itemId, true) && activeStyle(sourceItemId, false));
+        // 目标分组已审核时不提供带入动作。
+        var target = version(itemId, Group.BOX);
+        check(target == null || !Boolean.TRUE.equals(target.getApprovedFlag()), "目标款号箱规已审核，请先撤审");
+        // 仅复制原始业务列，不复制动态字段、文件、主键及任何审核信息。
+        var source = version(sourceItemId, Group.BOX);
+        check(source != null && Boolean.TRUE.equals(source.getApprovedFlag()), "请选择已审核箱规的来源款号");
+        var output = new ProductItemTechVO();
+        output.setVersion(target == null ? 0 : target.getVersion());
+        output.setApprovedFlag(false);
+        var rows = new ArrayList<ProductItemTechVO.Row>();
+        for (var row : lines.rows(sourceItemId, Group.BOX.code)) {
+            // 只带入目标新增时可写的值，不能凭复制获得额外权限。
+            var copy = new ProductItemTechVO.Row();
+            var from = new BeanWrapperImpl(row);
+            var to = new BeanWrapperImpl(copy);
+            for (var key : Group.BOX.keys) {
+                if (writable(Group.BOX, key, null, true)) to.setPropertyValue(key, from.getPropertyValue(key));
+            }
+            rows.add(copy);
+        }
+        output.setRows(rows);
+        return output;
+    }
+
+    /** 限定独立启用款号 -> 目标按写范围、来源按读范围 -> 只核对行数，不读取档案其他信息。 */
+    private boolean activeStyle(Long id, boolean target) {
+        // 内建套装子款无独立档案入口，不得充当选款来源。
+        var query = Wrappers.lambdaQuery(ProductItemEntity.class).eq(ProductItemEntity::getId, id)
+                .isNull(ProductItemEntity::getOwnerSetId).eq(ProductItemEntity::getDisabledFlag, false);
+        return styles.selectCount(target
+                ? scopes.query(query, DataScopeTypeEnum.PRODUCT_ITEM, ProductItemEntity::getDepartmentId)
+                : scopes.read(query, DataScopeTypeEnum.PRODUCT_ITEM, ProductItemEntity::getDepartmentId)) == 1L;
+    }
 
     /** 独立查询与 Webhook、Excel 共用款号及来源范围校验。 */
     @Transactional(readOnly = true)
@@ -94,10 +143,15 @@ public class ProductItemTechService {
                 && group.keys.stream().anyMatch(key -> visible(fields, group, key, null));
     }
 
-    /** 包装与费用的审核状态单独只读授权，避免通过可编辑性推断审批状态。 */
+    /** 动态列工作簿、审计与保存共用审核组清单。 */
+    public static boolean reviewable(String groupName) {
+        return Group.of(groupName).reviewable();
+    }
+
+    /** 审核状态单独只读授权，避免通过可编辑性推断审批状态。 */
     public static boolean canViewState(FieldAccess fields, String groupName) {
         var group = Group.of(groupName);
-        return group != Group.PACK && group != Group.FEE || fields.canView(group.resource, "approvedFlag");
+        return !group.reviewable() || fields.canView(group.resource, "approvedFlag");
     }
 
     private boolean visible(Group group, String key, MaterialArchive archive) {
@@ -157,11 +211,12 @@ public class ProductItemTechService {
             action = DataChangeLogActionEnum.UPDATE, targetDataId = "#args[0]", operation = "变更款号技术资料审核状态")
     public ProductItemTechVO review(Long itemId, String code, Integer expected, boolean approve) {
         var group = Group.of(code);
-        check(group == Group.PACK || group == Group.FEE, "仅包装和其他费用可审核或撤审");
+        check(group.reviewable(), "此分组不支持审核或撤审");
         authorize(group, false);
         permit(StpAdminUtil.hasPermission("product:item:" + code + (approve ? "Approve" : "Revoke")));
         permit(canViewState(fields, code) && group.keys.stream().allMatch(key -> visible(group, key, null)));
-        var locked = styles.lockItems(List.of(itemId), resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM));
+        var scope = resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM);
+        var locked = styles.lockItems(List.of(itemId), scope);
         permit(locked.size() == 1 && locked.get(0).getOwnerSetId() == null);
         check(!Boolean.TRUE.equals(locked.get(0).getDisabledFlag()), "款号已停用，不能变更技术资料审核状态");
         var current = version(itemId, group);
@@ -169,6 +224,13 @@ public class ProductItemTechService {
         check(Boolean.TRUE.equals(current.getApprovedFlag()) != approve, "审核状态已变化，请刷新后重试");
         var rows = lines.rows(itemId, group.code);
         check(!rows.isEmpty(), "请先保存技术资料");
+        if (approve && group.keys.contains("styleSize")) {
+            var sizes = styles.readSizes(itemId, false, scope).stream()
+                    .filter(size -> !Boolean.TRUE.equals(size.getDisabledFlag()))
+                    .map(size -> size.getCode()).collect(Collectors.toSet());
+            check(rows.stream().allMatch(row -> row.getStyleSize() == null || sizes.contains(row.getStyleSize())),
+                    "款码已停用或变化，请先调整技术资料");
+        }
         Long actor = RequestUtil.getRequestUserId();
         permit(actor != null && actor > 0);
         current.setApprovedFlag(approve);
@@ -209,7 +271,13 @@ public class ProductItemTechService {
     /** 只投影可读字段。返回图片只带文件预览所需信息，不附带上传人或文件存储键。 */
     private ProductItemTechVO project(Long itemId, Group group, List<ProductItemTechLineEntity> rows,
             Map<Long,ProductItemMaterialEntity> sources, int version, Set<String> paths) {
-        for (var key : paths) permit("id".equals(key) || visible(group, key, null));
+        for (var key : paths) {
+            boolean derived = group == Group.FILL && "fillWeight".equals(key)
+                    && visible(group, "fillArea", null) && visible(group, "fillRate", null)
+                    || group == Group.BOX && "volume".equals(key)
+                    && visible(group, "boxLength", null) && visible(group, "boxWidth", null) && visible(group, "boxHeight", null);
+            permit("id".equals(key) || visible(group, key, null) || derived && fields.canView(group.resource, key));
+        }
         var output = new ProductItemTechVO();
         output.setVersion(version);
         if (canViewState(fields, group.code)) output.setApprovedFlag(false);
@@ -223,6 +291,15 @@ public class ProductItemTechService {
             for (var key : group.keys) {
                 if (visible(group, key, archive)) to.setPropertyValue(key, from.getPropertyValue(key));
                 else permit(!paths.contains(key));
+            }
+            // 只使用已授权的维度计算，缺少任一维度或体积查看权时不透露结果。
+            if (group == Group.BOX && fields.canView(group.resource, "volume")
+                    && data.getBoxLength() != null && data.getBoxWidth() != null && data.getBoxHeight() != null) {
+                data.setVolume(data.getBoxLength().multiply(data.getBoxWidth()).multiply(data.getBoxHeight()).movePointLeft(6));
+            }
+            if (group == Group.FILL && fields.canView(group.resource, "fillWeight")
+                    && data.getFillArea() != null && data.getFillRate() != null) {
+                data.setFillWeight(data.getFillArea().multiply(data.getFillRate()));
             }
             projected.add(data);
         }
@@ -281,8 +358,8 @@ public class ProductItemTechService {
 
         var colors = new HashSet<String>();
         var sizes = new HashSet<String>();
-        if (group == Group.CONSUMPTION && !input.getRows().isEmpty()) {
-            styles.readColors(itemId, false, scope).stream().filter(c -> !Boolean.TRUE.equals(c.getDisabledFlag()))
+        if (group.keys.contains("styleSize") && !input.getRows().isEmpty()) {
+            if (group == Group.CONSUMPTION) styles.readColors(itemId, false, scope).stream().filter(c -> !Boolean.TRUE.equals(c.getDisabledFlag()))
                     .forEach(c -> colors.add(c.getCode()));
             styles.readSizes(itemId, false, scope).stream().filter(s -> !Boolean.TRUE.equals(s.getDisabledFlag()))
                     .forEach(s -> sizes.add(s.getCode()));
@@ -318,10 +395,13 @@ public class ProductItemTechService {
             if (group == Group.CONSUMPTION) {
                 // 停用后只允许保留原行上的原值，不能将其复制到新行。
                 if (!Objects.equals(oldColor, data.getStyleColor())) check(data.getStyleColor() == null || colors.contains(data.getStyleColor()), "请选择本款启用的款色");
-                if (!Objects.equals(oldSize, data.getStyleSize())) check(data.getStyleSize() == null || sizes.contains(data.getStyleSize()), "请选择本款启用的款码");
                 checkSnapshot(data, sources.get(data.getMaterialLineId()).getSnapshot());
                 check(cells.add(new Cell(data.getSchemeName(), data.getMaterialLineId(), data.getStyleColor(), data.getStyleSize())),
                         "同一方案、用料、款色和款码不能重复");
+            }
+            if (!Objects.equals(oldSize, data.getStyleSize())) check(data.getStyleSize() == null || sizes.contains(data.getStyleSize()), "请选择本款启用的款码");
+            if (group == Group.GRADE || group == Group.FILL) {
+                check(cells.add(new Cell(data.getName(), null, null, data.getStyleSize())), "同一部位和款码不能重复");
             }
             data.setItemId(itemId);
             data.setGroupCode(code);
@@ -334,6 +414,7 @@ public class ProductItemTechService {
             var archive = archiveOf(sources.get(affected.getMaterialLineId()));
             permit(group.keys.stream().allMatch(key -> writable(group, key, archive, false)));
         }
+        if (group == Group.BOX) checkBoxes(result);
         pictures(additions, true);
         persist(itemId, group, changedRows, original.keySet());
         boolean extensionsChanged = pages.saveRows(ITEM, itemId, group.section, input.getRows(),

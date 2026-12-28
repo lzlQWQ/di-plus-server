@@ -18,7 +18,7 @@ public class ProductItemTechLineEntity extends BaseEntity {
     /** 所属款号。 */
     @SerializeAsString
     private Long itemId;
-    /** 配色分码、包装、洗唛或其他费用。 */
+    /** 技术资料分组代码。 */
     private String groupCode;
     /** 组内顺序。 */
     private Integer sortOrder;
@@ -64,6 +64,69 @@ public class ProductItemTechLineEntity extends BaseEntity {
     /** 图片文件。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String picture;
+    /** 每箱件数。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private Integer pieces;
+    /** 箱长（厘米）。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private BigDecimal boxLength;
+    /** 箱宽（厘米）。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private BigDecimal boxWidth;
+    /** 箱高（厘米）。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private BigDecimal boxHeight;
+    /** 空箱重量（千克）。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private BigDecimal boxWeight;
+    /** 箱内净重（千克）。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private BigDecimal netWeight;
+    /** 尺寸单位。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String measureUnit;
+    /** 实测尺寸。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private BigDecimal measureValue;
+    /** 正公差。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private BigDecimal positiveError;
+    /** 负公差。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private BigDecimal negativeError;
+    /** 洗后尺寸。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private BigDecimal washValue;
+    /** 原始尺寸。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private BigDecimal originalValue;
+    /** 客户尺寸。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private BigDecimal customerValue;
+    /** 前档差。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private BigDecimal stepBefore;
+    /** 后档差。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private BigDecimal stepAfter;
+    /** 逐码档差。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private BigDecimal stepOverride;
+    /** 量体姓名。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String personName;
+    /** 工号。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String personCode;
+    /** 部门。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String departmentName;
+    /** 面积。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private BigDecimal fillArea;
+    /** 充绒系数。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private BigDecimal fillRate;
     /** 备注。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String remark;

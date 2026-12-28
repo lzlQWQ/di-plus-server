@@ -58,6 +58,81 @@ class ProductItemTechServiceTest {
     }
 
     @Test
+    void explicitUnitsAndPerColumnPermissionsProtectMeasurementHistory() {
+        var input = new ProductItemTechUpdateDTO.Row();
+        input.setName("后中长");
+        input.setMeasureValue(new BigDecimal("39.3701"));
+        input.setStyleSize("M");
+        assertThrows(BusinessException.class, () -> merge(Group.GRADE, input, null, key -> true));
+        input.setMeasureUnit("in");
+        input.setStepBefore(new BigDecimal("-1"));
+        input.setPositiveError(BigDecimal.ONE);
+        var old = merge(Group.GRADE, input, null, key -> true);
+        old.setId(11L);
+        var patch = new ProductItemTechUpdateDTO.Row();
+        patch.setId(11L);
+        patch.setMeasureUnit("cm");
+        patch.setMeasureValue(new BigDecimal("100"));
+        assertThrows(BusinessException.class, () -> merge(Group.GRADE, patch, old, key -> !key.equals("positiveError")));
+        assertThrows(BusinessException.class, () -> merge(Group.GRADE, patch, old, key -> true));
+        patch.setStepBefore(new BigDecimal("-2.54"));
+        patch.setPositiveError(new BigDecimal("2.54"));
+        assertEquals("cm", merge(Group.GRADE, patch, old, key -> true).getMeasureUnit());
+        patch.setStepBefore(null);
+        patch.setPositiveError(null);
+        patch.setMeasureUnit(null);
+        patch.setMeasureValue(null);
+        patch.setRemark("客户原样");
+        var saved = merge(Group.GRADE, patch, old, key -> key.equals("remark"));
+        assertEquals("in", saved.getMeasureUnit());
+        assertEquals(new BigDecimal("39.3701"), saved.getMeasureValue());
+        assertEquals(new BigDecimal("-1"), saved.getStepBefore());
+    }
+
+    @Test
+    void fittingRequiresNameAndDisallowsGradeOrFillFields() {
+        var input = new ProductItemTechUpdateDTO.Row();
+        input.setName("袖长");
+        input.setMeasureValue(BigDecimal.TEN);
+        input.setMeasureUnit("cm");
+        assertThrows(BusinessException.class, () -> merge(Group.FITTING, input, null, key -> true));
+        input.setPersonName("示例");
+        assertEquals("示例", merge(Group.FITTING, input, null, key -> true).getPersonName());
+        input.setStyleSize("M");
+        assertThrows(BusinessException.class, () -> merge(Group.FITTING, input, null, key -> true));
+        input.setStyleSize(null);
+        input.setFillRate(BigDecimal.ONE);
+        assertThrows(BusinessException.class, () -> merge(Group.FITTING, input, null, key -> true));
+        assertFalse(ProductItemTechService.reviewable("fitting"));
+        for (var key : List.of("grade", "fill", "box")) assertTrue(ProductItemTechService.reviewable(key));
+    }
+
+    @Test
+    void fillWeightRequiresResultAndBothInputsInDetailAndWebhook() {
+        allowTech();
+        var input = new ProductItemTechUpdateDTO.Row();
+        input.setName("后片");
+        input.setStyleSize("M");
+        input.setFillArea(new BigDecimal("0.0001"));
+        assertThrows(BusinessException.class, () -> merge(Group.FILL, input, null, key -> true));
+        input.setFillRate(new BigDecimal("0.0001"));
+        var row = merge(Group.FILL, input, null, key -> true);
+        row.setId(11L);
+        when(lines.rows(15L, "fill")).thenReturn(List.of(row));
+        var key = "productItemTechFill";
+        when(fields.canView(key, "fillArea")).thenReturn(true);
+        when(fields.canView(key, "fillWeight")).thenReturn(true);
+        assertNull(service.queryDetail(15L, "fill").getRows().getFirst().getFillWeight());
+        assertThrows(BusinessException.class, () -> service.queryWebhook(15L, "fill", Set.of("fillWeight")));
+        when(fields.canView(key, "fillRate")).thenReturn(true);
+        var visible = service.queryWebhook(15L, "fill", Set.of("fillWeight"));
+        assertEquals(new BigDecimal("0.00000001"), visible.getRows().getFirst().getFillWeight());
+        when(fields.canView(key, "fillWeight")).thenReturn(false);
+        assertNull(service.queryDetail(15L, "fill").getRows().getFirst().getFillWeight());
+        assertThrows(BusinessException.class, () -> service.queryWebhook(15L, "fill", Set.of("fillWeight")));
+    }
+
+    @Test
     void decimalTextPreservesSmallAndLargeValues() throws Exception {
         var row = new ProductItemTechUpdateDTO.Row();
         row.setQuantity(new BigDecimal("0.00000011"));
@@ -105,7 +180,9 @@ class ProductItemTechServiceTest {
                 var model = java.util.Arrays.stream(ProductItemTechFields.class.getDeclaredClasses())
                         .filter(c -> group.resource.concat(suffix).equals("productItemTech" + c.getSimpleName())).findFirst().orElseThrow();
                 var expected = new java.util.HashSet<>(group.keys);
-                if (suffix.isEmpty() && (group == Group.PACK || group == Group.FEE)) expected.add("approvedFlag");
+                if (suffix.isEmpty() && group.reviewable()) expected.add("approvedFlag");
+                if (suffix.isEmpty() && group == Group.FILL) expected.add("fillWeight");
+                if (suffix.isEmpty() && group == Group.BOX) expected.add("volume");
                 assertEquals(expected, java.util.Arrays.stream(model.getDeclaredFields())
                         .map(java.lang.reflect.Field::getName).collect(java.util.stream.Collectors.toSet()));
             }

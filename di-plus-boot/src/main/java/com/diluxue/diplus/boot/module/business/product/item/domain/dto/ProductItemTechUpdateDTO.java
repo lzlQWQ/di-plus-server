@@ -7,6 +7,11 @@ import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.diluxue.diplus.boot.module.system.design.DetailColumn;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.JsonGenerator;
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonToken;
+import com.fasterxml.jackson.databind.DeserializationContext;
+import com.fasterxml.jackson.databind.JsonDeserializer;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import com.fasterxml.jackson.databind.JsonSerializer;
 import com.fasterxml.jackson.databind.SerializerProvider;
 import com.fasterxml.jackson.databind.annotation.JsonSerialize;
@@ -34,6 +39,18 @@ public class ProductItemTechUpdateDTO {
         @Override
         public void serialize(BigDecimal value, JsonGenerator output, SerializerProvider provider) throws IOException {
             output.writeString(value.stripTrailingZeros().toPlainString());
+        }
+    }
+
+    /** 拒绝 Jackson 将 1.5 件静默截断成 1 件。保留表格传来的十进制整数字符串。 */
+    public static final class BoxPieces extends JsonDeserializer<Integer> {
+        @Override
+        public Integer deserialize(JsonParser parser, DeserializationContext context) throws IOException {
+            if (parser.hasToken(JsonToken.VALUE_NUMBER_INT)) return parser.getIntValue();
+            if (parser.hasToken(JsonToken.VALUE_STRING) && parser.getText().matches("[0-9]{1,6}")) {
+                return Integer.valueOf(parser.getText());
+            }
+            return context.reportInputMismatch(Integer.class, "每箱件数必须为 1 至 999999 的整数");
         }
     }
 
@@ -85,9 +102,89 @@ public class ProductItemTechUpdateDTO {
         /** 图片文件。 */
         @Pattern(regexp = "[1-9][0-9]{0,18}")
         private String picture;
+        /** 每箱件数。 */
+        @JsonDeserialize(using = BoxPieces.class)
+        @Positive @Max(999999)
+        private Integer pieces;
+        /** 箱长（厘米）。 */
+        @JsonSerialize(using = DecimalText.class)
+        @Positive @Digits(integer = 6, fraction = 3)
+        private BigDecimal boxLength;
+        /** 箱宽（厘米）。 */
+        @JsonSerialize(using = DecimalText.class)
+        @Positive @Digits(integer = 6, fraction = 3)
+        private BigDecimal boxWidth;
+        /** 箱高（厘米）。 */
+        @JsonSerialize(using = DecimalText.class)
+        @Positive @Digits(integer = 6, fraction = 3)
+        private BigDecimal boxHeight;
+        /** 空箱重量（千克）。 */
+        @JsonSerialize(using = DecimalText.class)
+        @PositiveOrZero @Digits(integer = 8, fraction = 4)
+        private BigDecimal boxWeight;
+        /** 箱内净重（千克）。 */
+        @JsonSerialize(using = DecimalText.class)
+        @PositiveOrZero @Digits(integer = 8, fraction = 4)
+        private BigDecimal netWeight;
         /** 备注。 */
         @Size(max = 300)
         private String remark;
+        /** 尺寸单位。 */
+        @Pattern(regexp = "cm|in")
+        private String measureUnit;
+        /** 实测尺寸。 */
+        @JsonSerialize(using = DecimalText.class)
+        @Positive @Digits(integer = 8, fraction = 4)
+        private BigDecimal measureValue;
+        /** 正公差。 */
+        @JsonSerialize(using = DecimalText.class)
+        @PositiveOrZero @Digits(integer = 8, fraction = 4)
+        private BigDecimal positiveError;
+        /** 负公差。 */
+        @JsonSerialize(using = DecimalText.class)
+        @PositiveOrZero @Digits(integer = 8, fraction = 4)
+        private BigDecimal negativeError;
+        /** 洗后尺寸。 */
+        @JsonSerialize(using = DecimalText.class)
+        @PositiveOrZero @Digits(integer = 8, fraction = 4)
+        private BigDecimal washValue;
+        /** 原始尺寸。 */
+        @JsonSerialize(using = DecimalText.class)
+        @PositiveOrZero @Digits(integer = 8, fraction = 4)
+        private BigDecimal originalValue;
+        /** 客户尺寸。 */
+        @JsonSerialize(using = DecimalText.class)
+        @PositiveOrZero @Digits(integer = 8, fraction = 4)
+        private BigDecimal customerValue;
+        /** 前档差。 */
+        @JsonSerialize(using = DecimalText.class)
+        @Digits(integer = 8, fraction = 4)
+        private BigDecimal stepBefore;
+        /** 后档差。 */
+        @JsonSerialize(using = DecimalText.class)
+        @Digits(integer = 8, fraction = 4)
+        private BigDecimal stepAfter;
+        /** 逐码档差。 */
+        @JsonSerialize(using = DecimalText.class)
+        @Digits(integer = 8, fraction = 4)
+        private BigDecimal stepOverride;
+        /** 量体姓名。 */
+        @Size(max = 80)
+        private String personName;
+        /** 工号。 */
+        @Size(max = 80)
+        private String personCode;
+        /** 部门。 */
+        @Size(max = 100)
+        private String departmentName;
+        /** 面积。 */
+        @JsonSerialize(using = DecimalText.class)
+        @PositiveOrZero @Digits(integer = 8, fraction = 4)
+        private BigDecimal fillArea;
+        /** 充绒系数。 */
+        @JsonSerialize(using = DecimalText.class)
+        @PositiveOrZero @Digits(integer = 8, fraction = 4)
+        private BigDecimal fillRate;
         /** 需要显式清空的字段名。 */
         @Size(max = 14)
         private List<@NotBlank @Size(max = 32) String> clearFields;
