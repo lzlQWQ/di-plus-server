@@ -25,6 +25,7 @@ import com.diluxue.diplus.base.module.support.file.domain.vo.FileUploadVO;
 import com.diluxue.diplus.base.module.support.file.service.FileService;
 import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
 import com.diluxue.diplus.boot.module.business.customer.service.CustomerArchiveService;
+import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemService;
 import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerArchiveService;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -62,6 +63,8 @@ public class FileController extends SupportBaseController {
 
     @Resource
     private CustomerArchiveService customerArchiveService;
+    @Resource
+    private ProductItemService productItemService;
 
 
     /**
@@ -104,8 +107,8 @@ public class FileController extends SupportBaseController {
         return fileService.getUrl(normalizedFileKey);
     }
 
-    @Operation(summary = "下载文件流（根据fileKey）")
-    @GetMapping("/{fileKey}/content")
+    @Operation(summary = "下载文件流（根据fileKey）", description = "多级目录使用 /content/ 后接逐段编码的对象键，原单段路径保持可用。")
+    @GetMapping({"/{fileKey}/content", "/content/{*fileKey}"})
     /**
      * Controller 端点 download 的资源操作入口。
      *
@@ -119,10 +122,15 @@ public class FileController extends SupportBaseController {
      */
     @SaCheckPermission(value = "support:file:query", type = "admin")
     public void download(@PathVariable String fileKey, HttpServletRequest request, HttpServletResponse response) throws IOException {
+        // 多段捕获带前导斜杠。下载只接受单个规范对象键，鉴权、查库和读取使用同一键。
+        String key = stripLeadingSlashes(fileKey);
+        if (key.isBlank() || key.contains(",")) {
+            throw new BusinessException(UserErrorCode.PARAM_ERROR, "文件路径不合法");
+        }
         // 通用下载入口前置拦截受保护目录与无权私有档案，拒绝时绝不设置下载头
-        validateGeneralAccessKeys(fileKey);
+        validateGeneralAccessKeys(key);
         String userAgent = JakartaServletUtil.getHeaderIgnoreCase(request, RequestHeaderConst.USER_AGENT);
-        ResponseDTO<FileDownloadVO> downloadFileResult = fileService.download(fileKey, userAgent);
+        ResponseDTO<FileDownloadVO> downloadFileResult = fileService.download(key, userAgent);
         if (!downloadFileResult.getOk()) {
             responseUtil.write(response, downloadFileResult);
             return;
@@ -153,6 +161,16 @@ public class FileController extends SupportBaseController {
         for (String segment : segments) {
             // 剥离空白与前导斜杠还原规范对象键
             String candidate = stripLeadingSlashes(segment == null ? "" : segment.trim());
+            // 下载和签名均拒绝目录回退、空段、Windows 路径和重复编码。
+            if (candidate.contains("\\") || candidate.contains(":") || candidate.contains("%")
+                    || candidate.chars().anyMatch(Character::isISOControl)) {
+                throw new BusinessException(UserErrorCode.PARAM_ERROR, "文件路径不合法");
+            }
+            for (String part : candidate.split("/", -1)) {
+                if (part.isBlank() || !part.equals(part.strip()) || part.endsWith(".")) {
+                    throw new BusinessException(UserErrorCode.PARAM_ERROR, "文件路径不合法");
+                }
+            }
             // 受保护目录文件一律禁止经通用文件入口读取或下载，必须走各自业务受控流式接口
             if (FileFolderTypeEnum.isProtectedKey(candidate)) {
                 BusinessException exception = new BusinessException(UserErrorCode.NO_PERMISSION, "受保护附件请从对应业务入口读取");
@@ -162,6 +180,7 @@ public class FileController extends SupportBaseController {
             // 往来单位与客户档案私有目录文件须先核验归属、操作权及对应字段查看权，普通文件保持原契约
             partnerArchiveService.checkFileAccess(candidate);
             customerArchiveService.checkFileAccess(candidate);
+            productItemService.checkImageAccess(candidate);
         }
     }
 

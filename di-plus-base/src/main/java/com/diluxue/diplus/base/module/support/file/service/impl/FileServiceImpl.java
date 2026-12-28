@@ -15,6 +15,8 @@ import com.diluxue.diplus.base.common.constant.StringConst;
 import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
+import com.diluxue.diplus.base.common.domain.SystemEnvironment;
+import com.diluxue.diplus.base.common.enumeration.SystemEnvironmentEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.util.BeanUtil;
 import com.diluxue.diplus.base.common.util.EnumUtil;
@@ -26,12 +28,14 @@ import com.diluxue.diplus.base.module.support.file.domain.dto.FileUploadDTO;
 import com.diluxue.diplus.base.module.support.file.domain.dto.query.FileQueryDTO;
 import com.diluxue.diplus.base.module.support.file.domain.entity.FileEntity;
 import com.diluxue.diplus.base.module.support.file.domain.vo.FileDownloadVO;
+import com.diluxue.diplus.base.module.support.file.domain.vo.FileMetadataVO;
 import com.diluxue.diplus.base.module.support.file.domain.vo.FileUploadVO;
 import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
 import com.diluxue.diplus.base.module.support.securityprotect.service.SecurityFileService;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Service;
+import org.springframework.core.io.ClassPathResource;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.diluxue.diplus.base.module.support.file.service.FileService;
 import com.diluxue.diplus.base.module.support.file.service.IFileStorageService;
@@ -65,6 +69,8 @@ public class FileServiceImpl extends ServiceImpl<FileDao, FileEntity> implements
     private IFileStorageService fileStorageService;
     @Resource
     private SecurityFileService securityFileService;
+    @Resource
+    private SystemEnvironment systemEnvironment;
 
     /**
      * 上传文件并保存业务关联和可信上传人。
@@ -340,13 +346,39 @@ public class FileServiceImpl extends ServiceImpl<FileDao, FileEntity> implements
             return ResponseDTO.userErrorParam("文件不存在");
         }
 
-        // 根据文件服务类 获取对应文件服务 查询 url
+        // 开发库演示图只有文件记录，远程存储中没有对应对象。仍须经原下载鉴权和有效文件记录校验。
+        if (systemEnvironment != null && systemEnvironment.getCurrentEnvironment() == SystemEnvironmentEnum.DEV
+                && fileKey.matches("private/common/di-plus-demo/[1-6]\\.png")) {
+            return demoImage(fileKey,fileVO);
+        }
         ResponseDTO<FileDownloadVO> download = storage().download(fileKey);
         if (download.getOk()) {
         // 调用协作组件执行当前步骤，保证数据访问链路与公开方法命名一致
             download.getData().getMetadata().setFileName(fileVO.getFileName());
         }
         return download;
+    }
+
+    /** 执行流程：复核演示图目录、存储键和类型 -> 读取内置样本 -> 沿用下载元数据。 */
+    private ResponseDTO<FileDownloadVO> demoImage(String key, FileVO file) {
+        if (!key.equals(file.getFileKey()) || !FileFolderTypeEnum.COMMON.equalsValue(file.getFolderType())
+                || !"png".equals(file.getFileType())) {
+            return ResponseDTO.userErrorParam("演示文件记录不匹配");
+        }
+        try {
+            byte[] bytes = new ClassPathResource("demo-files/" + key).getContentAsByteArray();
+            FileMetadataVO metadata = new FileMetadataVO();
+            metadata.setFileName(file.getFileName());
+            metadata.setFileFormat("png");
+            metadata.setFileSize((long)bytes.length);
+            FileDownloadVO result = new FileDownloadVO();
+            result.setData(bytes);
+            result.setMetadata(metadata);
+            return ResponseDTO.ok(result);
+        } catch (IOException e) {
+            log.error("开发环境演示图片加载失败",e);
+            return ResponseDTO.error(SystemErrorCode.SYSTEM_ERROR, "文件下载失败");
+        }
     }
 
     /**
