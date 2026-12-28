@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.automation.dao.AutomationDao">
+    <select id="current" resultType="com.diluxue.diplus.boot.module.business.automation.domain.entity.AutomationEntity" useCache="false">
+        SELECT id, settings, version FROM business_automation WHERE id = 1
+        <choose>
+            <when test="write">FOR UPDATE</when>
+            <when test="share">FOR SHARE</when>
+        </choose>
+    </select>
+    <update id="save">
+        UPDATE business_automation
+        SET settings = #{row.settings}, version = version + 1,
+            update_by = #{row.updateBy}, update_time = #{row.updateTime}
+        WHERE id = 1 AND version = #{row.version}
+    </update>
+</mapper>
