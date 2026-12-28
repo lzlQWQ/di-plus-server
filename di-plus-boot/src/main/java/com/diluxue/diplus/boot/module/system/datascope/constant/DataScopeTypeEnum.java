@@ -101,6 +101,28 @@ public enum DataScopeTypeEnum implements BaseEnum {
     STOCK_SAFETY(728, 728, "安全库存设置", "按建档部门和创建人控制"),
     /** 自制入库单范围独立于来源报工。 */
     STOCK_SELFIN(729, 729, "自制成品入库单", "按建档部门和创建人控制"),
+    /** 成品次品退厂单。 */
+    STOCK_FACTORYREJECT(730, 730, "成品次品退厂单", "按建档部门和创建人控制"),
+    /** 配货单。 */
+    STOCK_ALLOCATE(731, 731, "配货单", "按建档部门和创建人控制"),
+    /** 客户退货单。 */
+    STOCK_SALERETURN(732, 732, "客户退货单", "按建档部门和创建人控制"),
+    /** 应付款期初。 */
+    FINANCE_PAYABLEOPENING(741, 741, "应付款期初", "按建档部门和创建人控制"),
+    /** 应付调账单。 */
+    FINANCE_PAYABLEADJUST(742, 742, "应付调账单", "按建档部门和创建人控制"),
+    /** 应付异常费用单。 */
+    FINANCE_PAYABLEEXPENSE(743, 743, "应付异常费用单", "按建档部门和创建人控制"),
+    /** 应收款期初。 */
+    FINANCE_RECEIVABLEOPENING(744, 744, "应收款期初", "按建档部门和创建人控制"),
+    /** 预收款单。 */
+    FINANCE_ADVANCE(745, 745, "预收款单", "按建档部门和创建人控制"),
+    /** 应收调账单。 */
+    FINANCE_RECEIVABLEADJUST(746, 746, "应收调账单", "按建档部门和创建人控制"),
+    /** 面料检验单。 */
+    SUPPLY_FABRIC_QUALITY(751, 751, "面料检验单", "按建档部门和创建人控制"),
+    /** 辅料检验单。 */
+    SUPPLY_ACCESSORY_QUALITY(752, 752, "辅料检验单", "按建档部门和创建人控制"),
     SAMPLE_QUOTE(601, 601, "报价单", "按建档部门和创建人控制"),
     SAMPLE_ORDER(602, 602, "样品订单", "按建档部门和创建人控制"),
     SAMPLE_SCHEDULE(603, 603, "样板排期", "按建档部门和创建人控制"),

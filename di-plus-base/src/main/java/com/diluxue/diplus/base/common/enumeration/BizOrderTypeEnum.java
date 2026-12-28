@@ -94,6 +94,28 @@ public enum BizOrderTypeEnum {
     STOCK_SAFETY("KA", "安全库存设置"),
     /** 自制成品按合格报工量入库。 */
     STOCK_SELFIN("KZ", "自制成品入库单"),
+    /** 成品次品退厂单。 */
+    STOCK_FACTORYREJECT("KF", "成品次品退厂单"),
+    /** 配货单。 */
+    STOCK_ALLOCATE("KD", "配货单"),
+    /** 客户退货单。 */
+    STOCK_SALERETURN("KR", "客户退货单"),
+    /** 应付款期初。 */
+    FINANCE_PAYABLEOPENING("FQ", "应付款期初"),
+    /** 应付调账单。 */
+    FINANCE_PAYABLEADJUST("FT", "应付调账单"),
+    /** 应付异常费用单。 */
+    FINANCE_PAYABLEEXPENSE("FE", "应付异常费用单"),
+    /** 应收款期初。 */
+    FINANCE_RECEIVABLEOPENING("SQ", "应收款期初"),
+    /** 预收款单。 */
+    FINANCE_ADVANCE("SA", "预收款单"),
+    /** 应收调账单。 */
+    FINANCE_RECEIVABLEADJUST("SJ", "应收调账单"),
+    /** 面料检验单。 */
+    SUPPLY_FABRICQUALITY("MQ", "面料检验单"),
+    /** 辅料检验单。 */
+    SUPPLY_ACCESSORYQUALITY("AQ", "辅料检验单"),
     SAMPLE_QUOTE("YQ", "报价单"),
     SAMPLE_ORDER("YO", "样品订单"),
     SAMPLE_SCHEDULE("YP", "样板排期"),

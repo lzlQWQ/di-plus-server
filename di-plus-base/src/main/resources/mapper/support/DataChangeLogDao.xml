@@ -128,8 +128,16 @@
             AND <include refid="visibleWarehouseLog"/>)
     </select>
 
+    <!-- 库存、往来财务及成品月结只向受控的业务入口提供时间与操作。 -->
+    <sql id="historyOnlyTypes">
+        <bind name="stockType" value="@com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum@STOCK_VALUE"/>
+        <bind name="financeType" value="@com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum@FINANCE_VALUE"/>
+        <bind name="stockMonthType" value="@com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum@STOCK_MONTH_VALUE"/>
+    </sql>
+
     <sql id="filteredLogs">
         <include refid="warehouseTypes"/>
+        <include refid="historyOnlyTypes"/>
         <bind name="itemType" value="@com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum@PRODUCT_ITEM_VALUE"/>
         <bind name="materialType" value="@com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum@MATERIAL_ITEM_VALUE"/>
         <bind name="accessoryType" value="@com.diluxue.diplus.base.module.support.datachangelog.dao.DataChangeLogDao@ACCESSORY_SCOPE"/>
@@ -144,11 +152,12 @@
             AND business_type NOT IN (4, 5, 6)
             <!-- 采购与生产单据、工序档案仅通过各自的受控日志接口读取 -->
             AND business_type NOT IN (401, 402, 403, 404, 405, 406)
-            <!-- 外协和库存日志由原单据范围和状态查看权控制，通用列表、计数和导出统一排除。 -->
+            <!-- 由原业务核验来源、记录范围及状态查看权，通用列表、计数和导出统一排除。 -->
             <bind name="cooperationType" value="@com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum@COOPERATION_VALUE"/>
             AND business_type != #{cooperationType}
-            <bind name="stockType" value="@com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum@STOCK_VALUE"/>
             AND business_type != #{stockType}
+            AND business_type != #{financeType}
+            AND business_type != #{stockMonthType}
             <!-- 产品基础档案、款工艺路线与物料超数控制变更日志仅通过各自的受控日志接口读取 -->
             AND business_type NOT IN (102, 103, 104, 105, 106, 107, 202)
             <bind name="excludedBasic" value="@com.diluxue.diplus.base.module.support.datachangelog.domain.dto.query.DataChangeLogQueryDTO@excludedBasicTypes()"/>
@@ -199,13 +208,22 @@
 
     <!-- 仅客户附带内部差异，服务层裁剪后返回安全摘要 -->
     <select id="queryByTarget" resultMap="dataChangeLogVoMap">
-        SELECT id, target_data_id, business_type, change_action, source_type,
-               occur_time, operation, change_summary,
-               <if test="query.businessType == @com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum@CUSTOMER_ARCHIVE_VALUE">
-                   change_detail,
-               </if>
-               operator_user_id, operator_user_type, operator_user_name,
-               create_time
+        <include refid="historyOnlyTypes"/>
+        SELECT
+        <choose>
+            <when test="query.businessType == stockType or query.businessType == financeType or query.businessType == stockMonthType">
+                occur_time, operation
+            </when>
+            <otherwise>
+                id, target_data_id, business_type, change_action, source_type,
+                occur_time, operation, change_summary,
+                <if test="query.businessType == @com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum@CUSTOMER_ARCHIVE_VALUE">
+                    change_detail,
+                </if>
+                operator_user_id, operator_user_type, operator_user_name,
+                create_time
+            </otherwise>
+        </choose>
         FROM data_change_log
         <where>
             deleted = 0

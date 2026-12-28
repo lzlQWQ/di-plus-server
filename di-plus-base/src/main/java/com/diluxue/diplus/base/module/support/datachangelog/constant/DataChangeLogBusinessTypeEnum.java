@@ -75,6 +75,10 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
     COOPERATION(DataChangeLogBusinessTypeEnum.COOPERATION_VALUE, "外协单据"),
     /** 库存单据按业务单号、仓库和记录范围授权查看。 */
     STOCK(DataChangeLogBusinessTypeEnum.STOCK_VALUE, "库存单据"),
+    /** 往来期初、调账、费用和预收审计。 */
+    FINANCE(DataChangeLogBusinessTypeEnum.FINANCE_VALUE, "往来财务单据"),
+    /** 成品封账与反月结审计。 */
+    STOCK_MONTH(DataChangeLogBusinessTypeEnum.STOCK_MONTH_VALUE, "成品月结"),
     /** 工序组档案审计。 */
     PROCESS_GROUP(DataChangeLogBusinessTypeEnum.PROCESS_GROUP_VALUE, "工序组档案"),
     /** 工序分类审计。 */
@@ -170,6 +174,10 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
     public static final int COOPERATION_VALUE = 715;
     /** 库存单据审计稳定编码。 */
     public static final int STOCK_VALUE = 716;
+    /** 往来财务单据。 */
+    public static final int FINANCE_VALUE = 717;
+    /** 成品月结。 */
+    public static final int STOCK_MONTH_VALUE = 718;
     /** 工序组档案审计稳定编码。 */
     public static final int PROCESS_GROUP_VALUE = 406;
     /** 工序分类审计稳定编码。 */

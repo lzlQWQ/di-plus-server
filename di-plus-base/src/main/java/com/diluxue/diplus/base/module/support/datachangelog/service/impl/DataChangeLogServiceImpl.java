@@ -428,7 +428,7 @@ public class DataChangeLogServiceImpl extends ServiceImpl<DataChangeLogDao, Data
     }
 
     /**
-     * 查询单条数据变更日志详情，隔离受业务权限保护的往来单位、客户档案、采购与生产单据及工序领域日志。
+     * 查询单条数据变更日志详情，原始快照权限不能替代来源业务的记录与字段权限。
      *
      * 执行流程：步骤一 -> 按主键读取日志实体并检查存在性与业务隔离边界 ->
      * 步骤二 -> 转换为视图对象 -> 步骤三 -> 根据 includeRaw 控制清空或二次脱敏原始快照后返回。
@@ -436,16 +436,19 @@ public class DataChangeLogServiceImpl extends ServiceImpl<DataChangeLogDao, Data
      * @param id 日志记录主键标识
      * @param includeRaw 是否允许返回脱敏后的变更前后原始快照
      * @return 数据变更日志详情视图
+     * @throws BusinessException 日志不存在或仅限原业务读取时统一返回记录不存在
      */
     @Override
     public DataChangeLogVO queryDetail(Long id, boolean includeRaw) {
         // 按主键读取数据变更日志原始记录，用于存在性与业务隔离核验
         DataChangeLogEntity entity = super.baseMapper.selectById(id);
-        // 外协、库存、客户、采购与生产等业务日志受原业务身份与字段权限隔离，禁止通过通用日志详情入口读取
+        // 库存、财务、月结等日志仅允许原业务按记录范围和字段权限读取摘要，禁止按日志主键绕过。
         boolean isolatedBusinessLog = entity != null
                 && (DataChangeLogBusinessTypeEnum.TRADE_ORDER.equalsValue(entity.getBusinessType())
                 || DataChangeLogBusinessTypeEnum.COOPERATION.equalsValue(entity.getBusinessType())
                 || DataChangeLogBusinessTypeEnum.STOCK.equalsValue(entity.getBusinessType())
+                || DataChangeLogBusinessTypeEnum.FINANCE.equalsValue(entity.getBusinessType())
+                || DataChangeLogBusinessTypeEnum.STOCK_MONTH.equalsValue(entity.getBusinessType())
                 || DataChangeLogBusinessTypeEnum.PARTNER_FACTORY.equalsValue(entity.getBusinessType())
                 || DataChangeLogBusinessTypeEnum.PARTNER_SUPPLIER.equalsValue(entity.getBusinessType())
                 || DataChangeLogBusinessTypeEnum.CUSTOMER_ARCHIVE.equalsValue(entity.getBusinessType())
