@@ -3,6 +3,7 @@ package com.diluxue.diplus.boot.module.business.supply.dao;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.boot.module.business.cost.domain.bo.CostSourceBO;
+import com.diluxue.diplus.boot.module.business.material.control.domain.entity.MaterialOverageControlEntity;
 import com.diluxue.diplus.boot.module.business.schedule.domain.bo.ScheduleLineBO;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
 import com.diluxue.diplus.boot.module.business.supply.domain.dto.InspectionSearchDTO;
@@ -11,12 +12,36 @@ import java.time.LocalDate;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 
 /** 行锁和只供服务内部使用的跨部门占用合计。 */
 @Mapper
 public interface SupplyDao extends BaseMapper<SupplyRecord> {
+    /**
+     * 原单已锁，查询通过内部送货转单入口生成的有效下游，禁止用普通手工关联单替代。
+     * @param source 送货或质检主键
+     * @param target 采购收货或采购入库
+     * @return 候选主键，写入前仍须按目标权限锁定核验
+     */
+    List<Long> generatedDeliveryTargets(@Param("source") Long source, @Param("target") String target);
+
+    /**
+     * 采购单加锁后，按持久化供应商、品类和本行数量选取一条已审核的入库超数规则。
+     * @param purchase 已通过单头、行和物料范围的采购行主键
+     * @return 内部限量计算参数，未匹配返回空
+     */
+    MaterialOverageControlEntity deliveryRule(@Param("purchase") Long purchase);
+
+    /**
+     * 汇总同一采购单内同色同单位数量，仅用于固定超量和上限分摊。
+     * @param purchase 服务端复核的采购行主键
+     * @param category 按分类合计，否则按物料明细汇总
+     * @return 分摊分母，不向前端返回其他行信息
+     */
+    BigDecimal deliveryGroupQuantity(@Param("purchase") Long purchase, @Param("category") boolean category);
+
     /**
      * 读取公司共享的每日排产总数，不暴露其他部门单据明细。
      * @param line 已核验可见的产线
@@ -43,6 +68,13 @@ public interface SupplyDao extends BaseMapper<SupplyRecord> {
 
     /** 制单已加锁后复核配码行及领退料引用。删除时保留已作废记录的历史追溯。 */
     boolean inUseByMps(@Param("mpsId") Long mpsId, @Param("deleting") boolean deleting);
+
+    /**
+     * 锁定生产订单后，检查是否已有整套排产或外发占用，避免另行下达子款制单。
+     * @param productionLineIds 服务端确认的来源生产行主键
+     * @return 只返回是否占用，不返回其他部门的单号和数量
+     */
+    boolean inUseWithoutMps(@Param("productionLineIds") Set<Long> productionLineIds);
 
     /**
      * 按不同来源实际范围筛选非收货检验。

@@ -38,6 +38,13 @@ public class SupplyRecord extends BaseEntity {
     public String number;
     /** 状态 */
     public String status;
+    /** 提交后仍为占量草稿，撤回前不可编辑。 */
+    public Boolean submitted;
+    /** 面料提交或审核时计算的扣分判定，撤回清空。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public String scoreResult;
+    /** 自动退单的原检验单，手工转单不会写入。 */
+    public Long autoReturnOf;
     /** 建档部门 */
     public Long departmentId;
     /** 业务日期 */
@@ -96,6 +103,12 @@ public class SupplyRecord extends BaseEntity {
     public Long inspectorId;
     /** 全检、抽检或分类免检，见 {@link InspectionType}。 */
     public String inspectionType;
+    /** 检验委托客户，查看与选择复核客户档案范围。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public Long qualityCustomerId;
+    /** 送检日锁定的已发布方案。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public Long qualityPlanId;
     /** 仅抽检时记录实抽量，全检按批次数计算。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public BigDecimal sampleQuantity;

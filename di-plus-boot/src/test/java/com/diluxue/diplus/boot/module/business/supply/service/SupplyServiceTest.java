@@ -11,6 +11,9 @@ import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord
 import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
 import com.diluxue.diplus.boot.module.business.mps.service.MpsService;
 import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsOrder;
+import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsLine;
+import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity;
+import com.diluxue.diplus.boot.module.business.order.dao.OrderLineDao;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.common.domain.RequestUser;
@@ -29,6 +32,58 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class SupplyServiceTest {
+    /** 工作簿仅修改扩展字段，仍需拒绝已审单，草稿必须重新核对原采购行。 */
+    @Test
+    void purchaseExtensionsRejectApprovalAndRevokedOrderEvenWithVisibleParent() {
+        var user = mock(RequestUser.class);
+        RequestUtil.setRequestUser(user);
+        try {
+            // 保留五类单据全部操作权，仅撤销采购查询，不能因可见直接父单绕过间接来源。
+            var kinds = List.of(SupplyKind.Receipt, SupplyKind.Quality, SupplyKind.Inbound, SupplyKind.Reject, SupplyKind.Return);
+            var permission = new UserPermission();
+            permission.setPermissionList(kinds.stream().flatMap(kind -> List.of("query", "update", "transfer")
+                    .stream().map(action -> kind.permission + action)).toList());
+            RequestUtil.setPermissionSource(() -> permission);
+            for (var kind : kinds) {
+                var dao = mock(SupplyDao.class);
+                var fields = mock(FieldAccess.class);
+                when(fields.canView(anyString(), anyString())).thenReturn(true);
+                var resolver = mock(DataScopeResolver.class);
+                when(resolver.resolve(any())).thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 1L, List.of()));
+                var lines = mock(OrderLineDao.class);
+                var line = new OrderLineEntity();
+                line.setOrderId(99L);
+                when(lines.selectById(100L)).thenReturn(line);
+                when(dao.lockOrder(99L)).thenReturn(99L);
+                var service = new SupplyService(dao, null, fields, null, mock(DataScopeOperations.class), resolver,
+                        null, lines, null, null, null, null, null, null, null);
+                var row = claim(1, kind.name(), "APPROVED", 1);
+                row.warehouseId = 5L;
+                when(dao.lock(row.id)).thenReturn(row.id);
+                var current = new Page<SupplyRecord>(1, 1).setRecords(List.of(row));
+                doReturn(current).when(dao).selectPage(any(), any());
+                assertThrows(BusinessException.class, () -> service.verifyExtensionUpdate(kind, 1L));
+                verifyNoInteractions(lines);
+                // 主单改回草稿，直接来源仍有效，验证拒绝发生在实际采购行复核处。
+                row.status = "DRAFT";
+                if (kind != SupplyKind.Receipt) {
+                    row.sourceId = 2L;
+                    var parent = claim(2, kind.sources.getFirst(), kind == SupplyKind.Return ? "POSTED" : "APPROVED", 2);
+                    parent.warehouseId = 5L;
+                    when(dao.selectById(parent.id)).thenReturn(parent);
+                    when(dao.lock(parent.id)).thenReturn(parent.id);
+                    doReturn(current, new Page<SupplyRecord>(1, 1).setRecords(List.of(parent))).when(dao).selectPage(any(), any());
+                }
+                assertThrows(BusinessException.class, () -> service.verifyExtensionUpdate(kind, 1L));
+                verify(dao, times(2)).lock(1L);
+                verify(lines).selectById(100L);
+                verify(dao).lockOrder(99L);
+            }
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
     /** 旧退料未关联制单，换到另一领料时仍须可改数量并可见原来源。 */
     @Test
     void historicalRefundRequiresQuantityAndPreviousSourceWhenReassigned() {
@@ -59,12 +114,58 @@ class SupplyServiceTest {
         // 本次排 1 件，生产总量 10 件、第一份制单 4 件，两个额度均刚好用尽。
         var draft = claim(4, "Schedule", "DRAFT", 1);
         draft.mpsLineId = 41L;
-        assertDoesNotThrow(() -> SupplyService.checkExecutionQuota(draft, rows, BigDecimal.TEN, BigDecimal.valueOf(4)));
-        assertThrows(BusinessException.class, () -> SupplyService.checkExecutionQuota(draft, rows, BigDecimal.TEN, BigDecimal.valueOf(3)));
-        assertThrows(BusinessException.class, () -> SupplyService.checkExecutionQuota(draft, rows, BigDecimal.valueOf(9), BigDecimal.TEN));
-        assertThrows(BusinessException.class, () -> SupplyService.checkExecutionQuota(draft, rows, BigDecimal.TEN, null));
+        var line = new OrderLineEntity();
+        line.setQuantity(BigDecimal.TEN);
+        var batch = new MpsLine();
+        batch.id = draft.mpsLineId;
+        batch.quantity = BigDecimal.valueOf(4);
+        assertDoesNotThrow(() -> SupplyService.checkExecutionQuota(draft, rows, line, batch, false));
+        batch.quantity = BigDecimal.valueOf(3);
+        assertThrows(BusinessException.class, () -> SupplyService.checkExecutionQuota(draft, rows, line, batch, false));
+        batch.quantity = BigDecimal.TEN;
+        line.setQuantity(BigDecimal.valueOf(9));
+        assertThrows(BusinessException.class, () -> SupplyService.checkExecutionQuota(draft, rows, line, batch, false));
+        line.setQuantity(BigDecimal.TEN);
+        assertThrows(BusinessException.class, () -> SupplyService.checkExecutionQuota(draft, rows, line, null, false));
         draft.mpsLineId = null;
-        assertDoesNotThrow(() -> SupplyService.checkExecutionQuota(draft, rows, BigDecimal.TEN, null));
+        assertDoesNotThrow(() -> SupplyService.checkExecutionQuota(draft, rows, line, null, false));
+    }
+
+    /** 10 套各含 1 件上衣、2 条裤子，两种执行均可排满各自配码，不可重复排整套。 */
+    @Test
+    void splitExecutionKeepsChildQuantitiesSeparateAndRejectsWholeSets() {
+        var line = new OrderLineEntity();
+        line.setItemId(100L);
+        line.setQuantity(BigDecimal.TEN);
+        var trousers = new MpsLine();
+        trousers.id = 42L;
+        trousers.itemId = 102L;
+        trousers.setItemId = line.getItemId();
+        trousers.piecesPerSet = 2;
+        trousers.quantity = BigDecimal.valueOf(20);
+        for (var kind : List.of("Schedule", "Outsource")) {
+            // 另一子款已排满，本配码草稿占用 13，尚可排 7 件。
+            var other = claim(1, kind, "APPROVED", 10);
+            other.mpsLineId = 41L;
+            var previous = claim(2, kind, "DRAFT", 13);
+            previous.mpsLineId = trousers.id;
+            var rows = List.of(previous, other);
+            var draft = claim(3, kind, "DRAFT", 7);
+            draft.mpsLineId = trousers.id;
+            assertDoesNotThrow(() -> SupplyService.checkExecutionQuota(draft, rows, line, trousers, true));
+            draft.quantity = BigDecimal.valueOf(8);
+            assertThrows(BusinessException.class, () -> SupplyService.checkExecutionQuota(draft, rows, line, trousers, true));
+            draft.quantity = BigDecimal.ONE;
+            // 制单状态变化、错误套装、混入整套历史占用以及直接清除制单均应拒绝。
+            assertThrows(BusinessException.class, () -> SupplyService.checkExecutionQuota(draft, List.of(), line, trousers, false));
+            line.setItemId(200L);
+            assertThrows(BusinessException.class, () -> SupplyService.checkExecutionQuota(draft, rows, line, trousers, true));
+            line.setItemId(trousers.setItemId);
+            other.mpsLineId = null;
+            assertThrows(BusinessException.class, () -> SupplyService.checkExecutionQuota(draft, rows, line, trousers, true));
+            draft.mpsLineId = null;
+            assertThrows(BusinessException.class, () -> SupplyService.checkExecutionQuota(draft, List.of(), line, null, true));
+        }
     }
 
     /** 报工与验收不可伪造制单，来源换为历史单时也不能沿用原制单。 */

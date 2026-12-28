@@ -2,6 +2,51 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao">
     <sql id="active">deleted=0 AND status IN ('DRAFT','APPROVED','POSTED')</sql>
+    <!-- 仅信任零版本不可变事件，普通手工新增不属于可自动撤销的目标。 -->
+    <select id="generatedDeliveryTargets" resultType="long">
+        SELECT r.id FROM supply_record r
+        JOIN supply_event e ON e.record_id=r.id AND e.record_version=0 AND e.action_name='deliveryAutoAdd'
+        WHERE r.source_id=#{source} AND r.kind=#{target} AND r.deleted=0
+            AND r.status IN ('DRAFT','APPROVED','POSTED')
+    </select>
+    <!-- 只消费入库规则。供应商优先，同一主体按具体物料、分类、全物料依次匹配。 -->
+    <select id="deliveryRule" resultType="com.diluxue.diplus.boot.module.business.material.control.domain.entity.MaterialOverageControlEntity">
+        SELECT c.control_type, c.super_number_type, c.over_qty, c.over_rate, c.over_limit
+        FROM trade_order_line l
+        JOIN trade_order h ON h.id=l.order_id AND h.deleted=0
+        JOIN material_item m ON m.id=l.item_id AND m.deleted=0 AND m.disabled_flag=0
+        JOIN material_overage_control c ON c.deleted=0 AND c.check_state=1
+            AND ((m.accessory_flag=0 AND h.kind='FABRIC_PURCHASE' AND c.data_type=3)
+                OR (m.accessory_flag=1 AND h.kind='ACCESSORY_PURCHASE' AND c.data_type=4))
+            AND ((c.bill_type=1 AND c.provider_id=h.party_id) OR (c.bill_type=2 AND c.provider_id=0))
+            AND ((c.mate_type=1 AND c.material_id IN (0,m.id))
+                OR (c.mate_type=2 AND c.category_id=m.category_id
+                    AND EXISTS (SELECT 1 FROM material_category mc
+                        WHERE mc.id=m.category_id AND mc.deleted=0 AND mc.disabled_flag=0)))
+        WHERE l.id=#{purchase} AND l.deleted=0 AND h.status IN ('APPROVED','FINANCED')
+            AND (c.control_type!=3 OR l.order_qty IS NOT NULL)
+            AND (c.min_qty IS NULL OR IF(c.control_type=3,l.order_qty,l.quantity) &gt; c.min_qty)
+            AND (c.max_qty IS NULL OR IF(c.control_type=3,l.order_qty,l.quantity) &lt;= c.max_qty)
+        ORDER BY c.bill_type, CASE WHEN c.mate_type=2 THEN 2 WHEN c.material_id=0 THEN 3 ELSE 1 END,
+            c.sort_order, c.id
+        LIMIT 1 FOR SHARE
+    </select>
+    <!-- 旧采购分摊按同色号、颜色计算。辅料明细还区分规格，避免混用不同计量单位。 -->
+    <select id="deliveryGroupQuantity" resultType="java.math.BigDecimal">
+        SELECT SUM(x.quantity) FROM trade_order_line l
+        JOIN material_item m ON m.id=l.item_id AND m.deleted=0
+        JOIN trade_order_line x ON x.order_id=l.order_id AND x.deleted=0
+            AND x.color_code &lt;=&gt; l.color_code AND x.color &lt;=&gt; l.color AND x.unit_name &lt;=&gt; l.unit_name
+        <choose>
+            <when test="category">
+                JOIN material_item xm ON xm.id=x.item_id AND xm.deleted=0 AND xm.category_id=m.category_id
+            </when>
+            <otherwise>
+                AND x.item_id=m.id AND (m.accessory_flag=0 OR COALESCE(x.spec,'')=COALESCE(l.spec,''))
+            </otherwise>
+        </choose>
+        WHERE l.id=#{purchase} AND l.deleted=0
+    </select>
     <!-- 共享生产线按日期统计。禁止在汇总中暴露其他部门的业务单据身份。 -->
     <select id="scheduleUsage" resultType="com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord">
         SELECT biz_date, MAX(capacity) AS capacity, SUM(quantity) AS quantity FROM supply_record
@@ -35,6 +80,20 @@
               AND (r.mps_id=#{mpsId} OR r.mps_line_id IN (
                   SELECT l.id FROM mps_line l WHERE l.order_id=#{mpsId} AND l.deleted=0
               ))
+        )
+    </select>
+    <!-- 生产订单锁下核验所有部门的整套执行。报工和验收继承上游，不重复占量。 -->
+    <select id="inUseWithoutMps" resultType="boolean" useCache="false" flushCache="true">
+        SELECT EXISTS(
+            SELECT 1 FROM supply_record
+            WHERE kind IN ('Schedule','Outsource') AND mps_line_id IS NULL AND <include refid="active"/>
+            <choose>
+                <when test="productionLineIds != null and !productionLineIds.isEmpty()">
+                    AND production_id IN
+                    <foreach collection="productionLineIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+                </when>
+                <otherwise>AND 1=0</otherwise>
+            </choose>
         )
     </select>
     <!-- 表别名及权限参数名均由下方三个静态 include 提供。 -->

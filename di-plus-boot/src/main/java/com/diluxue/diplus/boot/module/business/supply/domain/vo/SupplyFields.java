@@ -226,6 +226,60 @@ public final class SupplyFields {
     /** 面料检验单，沿用来料质检的字段定义，授权按本资源独立登记。 */
     @FieldResource(value = "supplyFabricQuality", name = "面料检验单", purpose = FieldResource.Purpose.OUTPUT)
     public static class FabricQuality extends Quality {
+        /** 提交状态只由流程动作修改。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "提交状态", editable = false, order = 90)
+        private Boolean submitted;
+        /** 扣分判定不接受客户端改写。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "扣分判定", editable = false, order = 91)
+        private Boolean scoreResult;
+        /** 检验客户。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "检验客户", editable = true, order = 60)
+        private Boolean qualityCustomerId;
+        /** 理化明细。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "理化明细", editable = true, order = 61)
+        private Boolean tests;
+        /** 理化项目。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "理化项目", editable = true, order = 62)
+        private Boolean testName;
+        /** 理化单位。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "理化单位", editable = true, order = 63)
+        private Boolean testUnit;
+        /** 理化下限。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "理化下限", editable = true, order = 64)
+        private Boolean testMin;
+        /** 理化上限。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "理化上限", editable = true, order = 65)
+        private Boolean testMax;
+        /** 理化实测值。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "理化实测值", editable = true, order = 66)
+        private Boolean testValue;
+        /** 缸号。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "缸号", editable = true, order = 67)
+        private Boolean dyeLot;
+        /** 色组。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "色组", editable = true, order = 68)
+        private Boolean shade;
+        /** 色差值。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "色差值", editable = true, order = 69)
+        private Boolean deltaE;
+        /** 理化判定。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "理化判定", editable = false, order = 70)
+        private Boolean testResult;
+        /** 检验方案版本。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "检验方案版本", editable = false, order = 71)
+        private Boolean qualityPlanId;
+        /** 检验方案名称。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "检验方案名称", editable = false, order = 72)
+        private Boolean qualityPlanName;
+        /** 方案检验要求。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "方案检验要求", editable = false, order = 73)
+        private Boolean qualityRequirement;
+        /** 方案色差容限。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "方案色差容限", editable = false, order = 74)
+        private Boolean qualityTolerance;
+        /** 方案生效日。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "方案生效日", editable = false, order = 75)
+        private Boolean qualityDate;
         /** 逐卷明细。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "逐卷明细", editable = true, order = 27)
         private Boolean rolls;
@@ -288,6 +342,36 @@ public final class SupplyFields {
     /** 面料检验单·新增，沿用来料质检的字段定义，授权按本资源独立登记。 */
     @FieldResource(value = "supplyFabricQualityCreate", name = "面料检验单·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class FabricQualityCreate extends QualityCreate {
+        /** 检验客户。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "检验客户", editable = true, order = 60)
+        private Boolean qualityCustomerId;
+        /** 理化明细。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "理化明细", editable = true, order = 61)
+        private Boolean tests;
+        /** 理化项目。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "理化项目", editable = true, order = 62)
+        private Boolean testName;
+        /** 理化单位。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "理化单位", editable = true, order = 63)
+        private Boolean testUnit;
+        /** 理化下限。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "理化下限", editable = true, order = 64)
+        private Boolean testMin;
+        /** 理化上限。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "理化上限", editable = true, order = 65)
+        private Boolean testMax;
+        /** 理化实测值。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "理化实测值", editable = true, order = 66)
+        private Boolean testValue;
+        /** 缸号。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "缸号", editable = true, order = 67)
+        private Boolean dyeLot;
+        /** 色组。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "色组", editable = true, order = 68)
+        private Boolean shade;
+        /** 色差值。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "色差值", editable = true, order = 69)
+        private Boolean deltaE;
         /** 逐卷明细。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "逐卷明细", editable = true, order = 27)
         private Boolean rolls;
@@ -344,6 +428,48 @@ public final class SupplyFields {
     /** 辅料检验单，沿用来料质检的字段定义，授权按本资源独立登记。 */
     @FieldResource(value = "supplyAccessoryQuality", name = "辅料检验单", purpose = FieldResource.Purpose.OUTPUT)
     public static class AccessoryQuality extends Quality {
+        /** 提交状态只由流程动作修改。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "提交状态", editable = false, order = 90)
+        private Boolean submitted;
+        /** 检验客户。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "检验客户", editable = true, order = 60)
+        private Boolean qualityCustomerId;
+        /** 理化明细。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "理化明细", editable = true, order = 61)
+        private Boolean tests;
+        /** 理化项目。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "理化项目", editable = true, order = 62)
+        private Boolean testName;
+        /** 理化单位。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "理化单位", editable = true, order = 63)
+        private Boolean testUnit;
+        /** 理化下限。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "理化下限", editable = true, order = 64)
+        private Boolean testMin;
+        /** 理化上限。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "理化上限", editable = true, order = 65)
+        private Boolean testMax;
+        /** 理化实测值。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "理化实测值", editable = true, order = 66)
+        private Boolean testValue;
+        /** 理化判定。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "理化判定", editable = false, order = 67)
+        private Boolean testResult;
+        /** 检验方案版本。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "检验方案版本", editable = false, order = 68)
+        private Boolean qualityPlanId;
+        /** 检验方案名称。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "检验方案名称", editable = false, order = 69)
+        private Boolean qualityPlanName;
+        /** 方案检验要求。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "方案检验要求", editable = false, order = 70)
+        private Boolean qualityRequirement;
+        /** 方案色差容限。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "方案色差容限", editable = false, order = 71)
+        private Boolean qualityTolerance;
+        /** 方案生效日。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "方案生效日", editable = false, order = 72)
+        private Boolean qualityDate;
         /** 抽样水平。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "抽样水平", editable = true, order = 27)
         private Boolean samplingLevel;
@@ -409,6 +535,27 @@ public final class SupplyFields {
     /** 辅料检验单·新增，沿用来料质检的字段定义，授权按本资源独立登记。 */
     @FieldResource(value = "supplyAccessoryQualityCreate", name = "辅料检验单·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class AccessoryQualityCreate extends QualityCreate {
+        /** 检验客户。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "检验客户", editable = true, order = 60)
+        private Boolean qualityCustomerId;
+        /** 理化明细。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "理化明细", editable = true, order = 61)
+        private Boolean tests;
+        /** 理化项目。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "理化项目", editable = true, order = 62)
+        private Boolean testName;
+        /** 理化单位。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "理化单位", editable = true, order = 63)
+        private Boolean testUnit;
+        /** 理化下限。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "理化下限", editable = true, order = 64)
+        private Boolean testMin;
+        /** 理化上限。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "理化上限", editable = true, order = 65)
+        private Boolean testMax;
+        /** 理化实测值。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "理化实测值", editable = true, order = 66)
+        private Boolean testValue;
         /** 抽样水平。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "抽样水平", editable = true, order = 27)
         private Boolean samplingLevel;

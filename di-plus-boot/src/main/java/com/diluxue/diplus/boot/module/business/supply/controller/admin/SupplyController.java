@@ -16,13 +16,22 @@ import com.diluxue.diplus.boot.module.business.supply.domain.dto.InspectionSearc
 import com.diluxue.diplus.boot.module.business.supply.domain.dto.SupplyQueryDTO;
 import com.diluxue.diplus.boot.module.business.supply.domain.vo.InspectionOptionVO;
 import com.diluxue.diplus.boot.module.business.supply.domain.vo.InspectionLinkVO;
+import com.diluxue.diplus.boot.module.business.supply.domain.vo.InspectionStatisticsVO;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
+import com.diluxue.diplus.base.common.domain.PageResult;
+import com.diluxue.diplus.base.common.domain.PageParam;
+import org.springframework.validation.annotation.Validated;
+import com.diluxue.diplus.boot.module.system.design.PageWorkbook;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
+import java.io.IOException;
 import java.util.Map;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
 
 /** 路径枚举绑定独立字段目录，具体操作权与范围由同一服务逐项校验。 */
 @RestController
@@ -33,6 +42,7 @@ import org.springframework.web.bind.annotation.*;
 @OperateLog(recordResponseData=false)
 public class SupplyController {
     private final SupplyService service;
+    private final PageWorkbook workbook;
     private final com.diluxue.diplus.boot.module.business.supply.service.SupplyReferences references;
 
     /** 校验面辅料入口及逐行授权，在同一事务内保存送货批次。 */
@@ -48,6 +58,36 @@ public class SupplyController {
     @GetMapping("/aql")
     public ResponseDTO<AqlVO> queryAql(@PathVariable SupplyKind kind, @ModelAttribute @Valid AqlQueryDTO input) {
         return ResponseDTO.ok(service.aql(kind, input));
+    }
+
+    /** 按入口和统计操作权复核范围，汇总已审核检验单。 */
+    @Operation(summary = "按送检日统计面辅料检验、分缸和理化结果")
+    @GetMapping("/statistics")
+    public ResponseDTO<List<InspectionStatisticsVO>> queryStatistics(@PathVariable SupplyKind kind,
+            @ModelAttribute @Validated(PageParam.Filter.class) SupplyQueryDTO filter) {
+        // 动态入口由服务层按实际单据类型校验两项操作权。
+        return ResponseDTO.ok(service.statistics(kind, filter));
+    }
+
+    /** 复核检验和明细组范围，仅导出已保存项目的稳定行键和可见动态列。 */
+    @GetMapping("/{id}/row-fields/export")
+    @Operation(summary = "导出面辅料检验明细动态列")
+    public void exportRowFields(@PathVariable SupplyKind kind, @PathVariable Long id, @RequestParam String section,
+                                HttpServletResponse response) throws IOException {
+        var document = service.inspectionWorkbook(kind, id, section, false);
+        workbook.exportRows(PageModule.valueOf(kind.resource), section, document, document.getVersion(), response);
+    }
+
+    /** 复核可编辑草稿、页面版本和稳定行键，返回动态列补丁，最终由检验单保存。 */
+    @PostMapping(value = "/{id}/row-fields/import", consumes = "multipart/form-data")
+    @Operation(summary = "预览面辅料检验明细动态列")
+    @RepeatSubmit
+    public ResponseDTO<Map<String,Map<String,List<String>>>> previewRowFields(
+            @PathVariable SupplyKind kind, @PathVariable Long id, @RequestParam String section,
+            @RequestParam("file") MultipartFile file) {
+        var document = service.inspectionWorkbook(kind, id, section, true);
+        return ResponseDTO.ok(workbook.previewRows(PageModule.valueOf(kind.resource), section, document,
+                document.getVersion(), file));
     }
 
     @GetMapping("/options")
@@ -93,10 +133,10 @@ public class SupplyController {
     /** 校验分页参数 -> 依据入口按权限合并固定和动态筛选。 */
     @GetMapping("/page")
     @Operation(summary = "查询供给单据及检验来源和方式")
-    public ResponseDTO<Map<String,Object>> queryPage(@PathVariable SupplyKind kind,
+    public ResponseDTO<PageResult<Map<String,Object>>> queryPage(@PathVariable SupplyKind kind,
             @ModelAttribute @Valid SupplyQueryDTO filter) {
         // 档案来源主键只允许由内部引用入口传递。
-        return ResponseDTO.ok(service.page(kind, filter, null));
+        return ResponseDTO.ok(service.queryPage(kind, filter, null));
     }
 
     @GetMapping("/{id}")
@@ -127,7 +167,8 @@ public class SupplyController {
     @RepeatSubmit
     public ResponseDTO<String> executeTransition(@PathVariable SupplyKind kind,@PathVariable String transition,
             @RequestBody @Valid SupplyService.Command input) {
-        if (!List.of("approve","void","disable","enable","reverse","post").contains(transition))
+        if (!List.of("approve","void","disable","enable","reverse","post").contains(transition)
+                && !(kind.inspection() && List.of("submit", "unsubmit").contains(transition)))
             throw new BusinessException(UserErrorCode.PARAM_ERROR,"不支持该状态操作");
         return ResponseDTO.ok(service.execute(kind,transition,input));
     }
@@ -144,10 +185,10 @@ public class SupplyController {
     }
 
     @GetMapping("/inventory")
-    public ResponseDTO<Map<String,Object>> queryInventory(@PathVariable SupplyKind kind,
-            @RequestParam(required=false) Long id,@RequestParam(required=false) String keyword,
-            @RequestParam(required=false) Long warehouseId,@RequestParam int pageNum,@RequestParam int pageSize,
-            @RequestParam(required=false) String extensionFilter) {
-        return ResponseDTO.ok(service.inventory(kind,id,keyword,warehouseId,pageNum,pageSize,extensionFilter));
+    @Operation(summary = "按仓库及表头条件分页查询库存台账")
+    public ResponseDTO<PageResult<Map<String,Object>>> queryInventory(@PathVariable SupplyKind kind,
+            @RequestParam(required=false) Long id, @RequestParam(required=false) Long warehouseId,
+            @ModelAttribute @Valid SupplyQueryDTO filter) {
+        return ResponseDTO.ok(service.inventory(kind, id, warehouseId, filter));
     }
 }
