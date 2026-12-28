@@ -283,6 +283,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
         }
         return switch (module) {
             case productItem -> Set.of("code", "name");
+            case basicWarehouseRule -> Set.of("name", "business", "warehouseId");
             case materialItem, materialAccessory -> Set.of("code", "name", "categoryId", "purchaseUnitId", "processUnitId");
             case sampleQuote -> Set.of("number","date","styleId","lines");
             case sampleOrder -> Set.of("number","date","styleId","customerId","dueDate","sampleType","lines");

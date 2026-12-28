@@ -22,6 +22,8 @@ import com.diluxue.diplus.boot.module.business.basic.transport.domain.vo.BasicTr
 import com.diluxue.diplus.boot.module.business.basic.transport.service.BasicTransportService;
 import com.diluxue.diplus.boot.module.business.basic.warehouse.domain.vo.BasicWarehouseVO;
 import com.diluxue.diplus.boot.module.business.basic.warehouse.service.BasicWarehouseService;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.domain.vo.BasicWarehouseRuleVO;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.service.BasicWarehouseRuleService;
 import com.diluxue.diplus.boot.module.business.customer.domain.vo.CustomerArchiveVO;
 import com.diluxue.diplus.boot.module.business.customer.service.CustomerArchiveService;
 import com.diluxue.diplus.boot.module.business.material.category.domain.vo.MaterialCategoryVO;
@@ -156,6 +158,7 @@ public class WebhookSources {
             case basicDeliveryCompany -> BasicDeliveryCompanyVO.class;
             case basicLocation -> BasicLocationVO.class;
             case basicTransport -> BasicTransportVO.class;
+            case basicWarehouseRule -> BasicWarehouseRuleVO.class;
             case basicWarehouse -> BasicWarehouseVO.class;
             case customer -> CustomerArchiveVO.class;
             case materialCategory -> MaterialCategoryVO.class;
@@ -308,6 +311,7 @@ public class WebhookSources {
             case basicDeliveryCompany -> beans.getBean(BasicDeliveryCompanyService.class).queryDetail(id);
             case basicLocation -> beans.getBean(BasicLocationService.class).queryDetail(id);
             case basicTransport -> beans.getBean(BasicTransportService.class).queryDetail(id);
+            case basicWarehouseRule -> beans.getBean(BasicWarehouseRuleService.class).webhook(id, paths);
             case basicWarehouse -> beans.getBean(BasicWarehouseService.class).queryDetail(id);
             case customer -> beans.getBean(CustomerArchiveService.class).queryDetail(id);
             case materialCategory -> beans.getBean(MaterialCategoryService.class).queryDetail(id);

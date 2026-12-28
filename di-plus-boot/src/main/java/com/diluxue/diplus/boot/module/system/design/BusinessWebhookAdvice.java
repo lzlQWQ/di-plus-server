@@ -82,8 +82,8 @@ public class BusinessWebhookAdvice {
         return switch(method) {
             case "create","createRecord" -> "create";
             case "update","updateValues","updateRecord","batchSave" -> "update";
-            case "batchEnable" -> "enable";
-            case "batchDisable" -> "disable";
+            case "batchEnable","updateEnable" -> "enable";
+            case "batchDisable","updateDisable" -> "disable";
             case "updateApprove","batchAudit","updateAudit" -> "approve";
             case "updateApproval" -> Boolean.TRUE.equals(get(input,"approved","approvedFlag"))?"approve":null;
             case "executeTransition" -> {

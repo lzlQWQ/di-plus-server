@@ -6,7 +6,12 @@ import com.diluxue.diplus.base.common.domain.UserPermission;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.service.BasicWarehouseRuleService;
+import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum;
+import com.diluxue.diplus.base.module.support.datachangelog.domain.dto.query.DataChangeLogQueryDTO;
 import com.diluxue.diplus.boot.module.business.stock.service.StockService;
+import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKind;
+import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationService;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import java.util.List;
 import java.util.Map;
@@ -27,6 +32,8 @@ import static org.mockito.Mockito.*;
 /** 复核通用动态字段入口，防止绕过原单的权限、来源行可见范围和加锁顺序。 */
 class StockPageRecordsTest {
     private final StockService stock = mock(StockService.class);
+    private final CooperationService cooperation = mock(CooperationService.class);
+    private final BasicWarehouseRuleService rules = mock(BasicWarehouseRuleService.class);
     private final PageDesignService design = mock(PageDesignService.class);
     private final PageRecordDao dao = mock(PageRecordDao.class);
     private final PlatformTransactionManager tx = mock(PlatformTransactionManager.class);
@@ -44,15 +51,27 @@ class StockPageRecordsTest {
         RequestUtil.setPermissionSource(() -> permission);
         var layouts = mock(PageDesignDao.class);
         when(layouts.current("stockTransfer")).thenReturn(new PageDesignDao.Page("stockTransfer", 7, "{}"));
+        when(layouts.current("cooperationRefund")).thenReturn(new PageDesignDao.Page("cooperationRefund", 7, "{}"));
+        when(layouts.current("basicWarehouseRule")).thenReturn(new PageDesignDao.Page("basicWarehouseRule", 7, "{}"));
         var fields = mock(FieldAccess.class);
         when(fields.canView("stockTransfer","status")).thenReturn(true);
+        when(fields.canView("stockSelfin","status")).thenReturn(true);
+        when(fields.canView("cooperationRefund","status")).thenReturn(true);
+        when(fields.canView("basicWarehouse","code")).thenReturn(true);
+        when(fields.canView("basicWarehouse","name")).thenReturn(true);
         var scopes = mock(DataScopeResolver.class);
         when(scopes.resolve(any())).thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.ALL,77L,List.of()));
         when(tx.getTransaction(any())).thenReturn(status);
         @SuppressWarnings("unchecked")
         ObjectProvider<StockService> provider = mock(ObjectProvider.class);
         when(provider.getObject()).thenReturn(stock);
-        records = new PageRecords(design,layouts,dao,fields,scopes,null,provider,tx);
+        @SuppressWarnings("unchecked")
+        ObjectProvider<CooperationService> coopProvider = mock(ObjectProvider.class);
+        when(coopProvider.getObject()).thenReturn(cooperation);
+        @SuppressWarnings("unchecked")
+        ObjectProvider<BasicWarehouseRuleService> ruleProvider = mock(ObjectProvider.class);
+        when(ruleProvider.getObject()).thenReturn(rules);
+        records = new PageRecords(design,layouts,dao,fields,scopes,null,provider,coopProvider,ruleProvider,tx);
     }
 
     @AfterEach
@@ -69,6 +88,54 @@ class StockPageRecordsTest {
         when(stock.webhook(transfer,1L,paths)).thenThrow(BusinessException.class);
         assertThrows(BusinessException.class, () -> source.load("stockTransfer",1L,paths));
         verify(stock).webhook(transfer,1L,paths);
+    }
+
+    @Test
+    void warehouseRuleExtensionWritesRecheckOriginalWarehouse() {
+        var grants = new UserPermission();
+        grants.setPermissionList(List.of("basic:warehouseRule:query","basic:warehouseRule:update","basic:warehouse:query"));
+        RequestUtil.setPermissionSource(() -> grants);
+        doThrow(BusinessException.class).when(rules).verifyExtensionUpdate(1L,2);
+        var patch = new PageRecords.Patch(1L,2,7,Map.of());
+        assertThrows(BusinessException.class, () -> records.update(PageModule.basicWarehouseRule,List.of(patch)));
+        verify(rules).verifyExtensionUpdate(1L,2);
+        verify(tx).rollback(status);
+        verifyNoInteractions(dao);
+    }
+
+    @Test
+    void warehouseCatalogPermissionDoesNotGrantWarehouseRuleChangeLogs() {
+        var grants = new UserPermission();
+        grants.setPermissionList(List.of("basic:warehouse:query", "basic:warehouserule:query"));
+        RequestUtil.setPermissionSource(() -> grants);
+        int ruleType = DataChangeLogBusinessTypeEnum.BASIC_WAREHOUSE_RULE_VALUE;
+        assertTrue(DataChangeLogQueryDTO.excludedBasicTypes().contains(ruleType));
+        grants.setPermissionList(List.of("basic:warehouseRule:query"));
+        assertFalse(DataChangeLogQueryDTO.excludedBasicTypes().contains(ruleType));
+    }
+
+    @Test
+    void selfReceiptNeedsTransferPermissionEvenForExtensionWorkbooks() {
+        var grants = new UserPermission();
+        grants.setPermissionList(List.of("stock:selfin:query","stock:selfin:import","stock:selfin:update"));
+        RequestUtil.setPermissionSource(() -> grants);
+        assertThrows(BusinessException.class, () -> records.excel(PageModule.stockSelfin,true));
+        grants.setPermissionList(List.of("stock:selfin:query","stock:selfin:import","stock:selfin:update","stock:selfin:transfer"));
+        assertDoesNotThrow(() -> records.excel(PageModule.stockSelfin,true));
+    }
+
+    @Test
+    void refundSourceRevocationStopsExtensionWriteBeforeReadingTheRow() {
+        var grants = new UserPermission();
+        grants.setPermissionList(List.of("cooperation:refund:query","cooperation:refund:update","cooperation:refund:transfer"));
+        RequestUtil.setPermissionSource(() -> grants);
+        doThrow(BusinessException.class).when(cooperation).verifyExtensionUpdate(CooperationKind.refund,1L);
+        var patch = new PageRecords.Patch(1L,1,7,Map.of());
+        assertThrows(BusinessException.class, () -> records.update(PageModule.cooperationRefund,List.of(patch)));
+        verify(cooperation).verifyExtensionUpdate(CooperationKind.refund,1L);
+        verify(tx).getTransaction(argThat(def -> def.getIsolationLevel()==TransactionDefinition.ISOLATION_READ_COMMITTED));
+        verify(tx).rollback(status);
+        verifyNoInteractions(dao);
     }
 
     @Test

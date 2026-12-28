@@ -27,6 +27,7 @@ public enum PageModule {
     basicCountry("国家地区档案", "basic:country:", "basicCountry", "basic_country", "", "", "name", null),
     basicCompany("公司档案", "basic:company:", "basicCompany", "basic_company", "", "code", "name", null),
     basicTransport("运输方式档案", "basic:transport:", "basicTransport", "basic_transport", "", "", "name", null),
+    basicWarehouseRule("默认仓库规则", "basic:warehouseRule:", "basicWarehouseRule", "basic_warehouse_rule", "", "", "name", null),
     basicDeliveryAddress("送货地址档案", "basic:deliveryaddress:", "basicDeliveryAddress", "basic_delivery_address", "", "code", "name", null),
     basicDeliveryCategory("送货公司分类", "basic:deliverycategory:", "basicDeliveryCategory", "basic_delivery_category", "", "code", "name", null),
     basicDeliveryCompany("送货公司档案", "basic:deliverycompany:", "basicDeliveryCompany", "basic_delivery_company", "", "code", "name", null),
@@ -97,6 +98,8 @@ public enum PageModule {
     cooperationAccessoryissue(CooperationKind.accessoryissue),
     cooperationFabricin(CooperationKind.fabricin),
     cooperationAccessoryin(CooperationKind.accessoryin),
+    cooperationRefund(CooperationKind.refund),
+    cooperationConsume(CooperationKind.consume),
     stockTransfer(StockKind.transfer),
     stockCount(StockKind.count),
     stockAdjust(StockKind.adjust),
@@ -105,6 +108,7 @@ public enum PageModule {
     stockSale(StockKind.sale),
     stockRoll(StockKind.roll),
     stockSafety(StockKind.safety),
+    stockSelfin(StockKind.selfin),
     materialControl("物料超数控制", "material:control:", "materialControl", "material_overage_control", "", "minQty", "maxQty", null);
 
     public final String title, prefix, source, table, kind, codeField, nameField;
@@ -166,6 +170,7 @@ public enum PageModule {
             case basicCountry -> "基础档案·国家地区档案";
             case basicCompany -> "基础档案·公司档案";
             case basicTransport -> "基础档案·运输方式档案";
+            case basicWarehouseRule -> "基础档案·默认仓库规则";
             case basicDeliveryAddress -> "基础档案·送货地址档案";
             case basicDeliveryCategory -> "基础档案·送货公司分类";
             case basicDeliveryCompany -> "基础档案·送货公司档案";

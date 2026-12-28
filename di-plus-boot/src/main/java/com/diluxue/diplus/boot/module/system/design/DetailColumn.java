@@ -15,12 +15,12 @@ public interface DetailColumn {
             case "fabricPurchase","accessoryPurchase" -> Map.of("lines","采购明细","installments","分期付款","expenses","其他费用");
             case "fabricRequisition","accessoryRequisition" -> Map.of("lines","申购明细");
             case "stockTransfer","stockCount","stockAdjust","stockOtherin",
-                 "stockOtherout","stockSale","stockRoll","stockSafety" -> Map.of("lines","单据明细");
+                 "stockOtherout","stockSale","stockRoll","stockSafety","stockSelfin" -> Map.of("lines","单据明细");
             case "cooperationBuy","cooperationBuyin","cooperationBuyreturn",
                  "cooperationProcess","cooperationFabricpick","cooperationAccessorypick",
                  "cooperationProcessin","cooperationProcessreturn","cooperationSettle",
                  "cooperationMaterial","cooperationFabricissue","cooperationAccessoryissue",
-                 "cooperationFabricin","cooperationAccessoryin" -> Map.of("lines","单据明细");
+                 "cooperationFabricin","cooperationAccessoryin","cooperationRefund","cooperationConsume" -> Map.of("lines","单据明细");
             case "sampleQuote","sampleOrder","sampleSchedule","sampleReview","sampleLoan","sampleProgress","sampleCapacity","sampleWage" -> Map.of("lines","单据明细");
             case "productItemRoute" -> Map.of("routes","款工艺路线");
             case "productItem" -> Map.of("colors","款色","sizes","款码","factories","指定加工厂","materials","面辅料",

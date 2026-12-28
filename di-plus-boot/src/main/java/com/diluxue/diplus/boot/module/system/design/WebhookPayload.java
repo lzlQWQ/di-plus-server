@@ -89,7 +89,8 @@ public class WebhookPayload {
             var kind=module.cooperation();
             var service=cooperation.getObject();
             authorized=key -> !key.equals("available") && service.authorized(kind,key);
-            lineColumn=key -> kind.columns.contains(key) || key.equals("amount");
+            // 退料和核销的原批次继承自领料行，仅能在明细组内映射。
+            lineColumn=key -> kind.columns.contains(key) || key.equals(kind.outside() ? "stockId" : "amount");
         } else {
             SampleKind kind=SampleKind.valueOf(module.kind);
             SampleService service=samples.getObject();

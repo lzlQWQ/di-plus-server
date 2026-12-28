@@ -121,6 +121,11 @@ class WebhookPayloadTest {
             assertTrue(inbound.containsKey("lines.styleName") && inbound.containsKey("lines.amount"));
             assertFalse(inbound.containsKey("lines.price") || inbound.containsKey("amount") || inbound.containsKey("lines.available"));
             var process=payload.catalog("cooperationProcess",schema);
+            var consume=payload.catalog("cooperationConsume",schema);
+            assertTrue(consume.keySet().containsAll(List.of("lines.stockName","lines.stockId","lines.lossQuantity")));
+            assertTrue(Collections.disjoint(consume.keySet(),List.of("stockId","lossQuantity","lines.available","lines.amount")));
+            assertTrue(inbound.containsKey("lines.binName"));
+            assertTrue(payload.catalog("stockSelfin",schema).containsKey("lines.progressName"));
             assertFalse(process.containsKey("factoryId") || process.containsKey("factoryName"));
             assertTrue(process.containsKey("lines.materialName") && process.containsKey("employeeName"));
             assertFalse(payload.catalog("sampleWage",schema).containsKey("lines.price"));

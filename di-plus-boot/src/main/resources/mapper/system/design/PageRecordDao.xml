@@ -21,6 +21,7 @@
             <when test="table == 'basic_country'">basic_country</when>
             <when test="table == 'basic_company'">basic_company</when>
             <when test="table == 'basic_transport'">basic_transport</when>
+            <when test="table == 'basic_warehouse_rule'">basic_warehouse_rule</when>
             <when test="table == 'basic_delivery_address'">basic_delivery_address</when>
             <when test="table == 'basic_delivery_category'">basic_delivery_category</when>
             <when test="table == 'basic_delivery_company'">basic_delivery_company</when>
@@ -102,8 +103,11 @@
     <sql id="editable">
         <choose>
             <when test="!writable">FALSE</when>
-            <when test="table == 'cooperation_document' or table == 'stock_document'">
-                t.status='DRAFT'
+            <when test="table == 'cooperation_document' or table == 'stock_document' or table == 'basic_warehouse_rule'">
+                <choose>
+                    <when test="table == 'basic_warehouse_rule'">TRUE</when>
+                    <otherwise>t.status='DRAFT'</otherwise>
+                </choose>
                 <if test="module == 'cooperationProcess' and !canTransfer"> AND t.production_id IS NULL</if>
                 <if test="warehouseEdit != null and warehouseEdit.kind.name() != 'ALL'">
                     <choose>

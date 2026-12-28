@@ -3,8 +3,10 @@ package com.diluxue.diplus.boot.module.system.design;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.service.BasicWarehouseRuleService;
 import com.diluxue.diplus.base.module.support.audit.security.*;
 import com.diluxue.diplus.boot.module.business.stock.service.StockService;
+import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationService;
 import com.diluxue.diplus.boot.module.business.supply.service.*;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import lombok.Data;
@@ -31,6 +33,8 @@ public class PageRecords {
     private final DataScopeResolver scopes;
     private final SupplyService supply;
     private final ObjectProvider<StockService> stock;
+    private final ObjectProvider<CooperationService> cooperation;
+    private final ObjectProvider<BasicWarehouseRuleService> warehouseRules;
     private final PlatformTransactionManager transactions;
 
     @Data
@@ -67,7 +71,11 @@ public class PageRecords {
     }
 
     private boolean writable(PageModule m) {
-        if (m.stock()!=null) return granted(m.updatePermission()) && fields.canView(m.source,"status");
+        if (m==basicWarehouseRule) return granted(m.updatePermission()) && granted("basic:warehouse:query")
+                && fields.canView("basicWarehouse","code") && fields.canView("basicWarehouse","name");
+        // 自制入库必须从已审报工转入，动态工作簿同样不能跳过转单权限。
+        if (m.stock()!=null) return granted(m.updatePermission()) && fields.canView(m.source,"status")
+                && (m!=stockSelfin || granted(m.prefix+"transfer"));
         if (m.cooperation()!=null) {
             // 根单 process 可能手工开单，仅关联生产单的行需要转单权，由 SQL 逐单判定。
             return granted(m.updatePermission()) && fields.canView(m.source,"status")
@@ -96,6 +104,8 @@ public class PageRecords {
         var warehouses=new ArrayList<ResolvedDataScope>();
         // 工作区和维护模板需要区分仓库可查与可操作。写入时另在锁定查询的 WHERE 中强制应用操作范围。
         ResolvedDataScope warehouseEdit=null;
+        // 默认规则在全公司共享，仓库操作范围只限制编辑，不限制规则查询。
+        if (m==basicWarehouseRule) warehouseEdit=scopes.resolve(WAREHOUSE_OPERATE);
         if (m.stock()!=null || m==basicWarehouse || m==basicLocation || m.supply()!=null && m!=supplySubject
                 || m.cooperation()!=null && m.cooperation().headers.contains("warehouseId")) {
             warehouses.add(scopes.resolve(WAREHOUSE_QUERY));
@@ -150,9 +160,9 @@ public class PageRecords {
 
     /** 按主键顺序加锁，共享原单版本。任一行不可写或有冲突，全批回滚。 */
     public int update(PageModule m,List<Patch> patches) {
-        // 库存等待仓锁后需要重读来源与状态，其他模块沿用默认隔离级别。每次创建独立模板，避免影响并发请求。
+        // 库存和外协等待仓锁后需要重读来源与状态，其他模块沿用默认隔离级别。每次创建独立模板，避免影响并发请求。
         var tx=new TransactionTemplate(transactions);
-        if (m.stock()!=null) tx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+        if (m.stock()!=null || m.cooperation()!=null) tx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         return tx.execute(status -> updateLocked(m,patches));
     }
 
@@ -171,6 +181,10 @@ public class PageRecords {
         if (m.stock()!=null) stock.getObject().lockExtensionUpdates(m.stock(),sorted.keySet());
         int changed=0;
         for (var p:sorted.values()) {
+            // 外协单据含多级来源，写入前按原单锁定并核对仓库、来源权限和可用额度。
+            if (m.cooperation()!=null) cooperation.getObject().verifyExtensionUpdate(m.cooperation(),p.id());
+            // 默认规则共享查看，但修改同原档案一样要求所指仓库的操作范围。
+            if (m==basicWarehouseRule) warehouseRules.getObject().verifyExtensionUpdate(p.id(),p.version());
             var matches=dao.rows(query(m,p.id(),null,null,null,0,1));
             require(matches.size()==1);
             var record=matches.getFirst();

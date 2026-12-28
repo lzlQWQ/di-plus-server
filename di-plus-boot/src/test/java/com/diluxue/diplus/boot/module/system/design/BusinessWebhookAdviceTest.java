@@ -35,7 +35,13 @@ class BusinessWebhookAdviceTest {
             assertEquals("cooperation_document",module.table);
             assertEquals("design:"+kind.resource+":webhook",module.webhookPermission());
             assertTrue(fields.definition(kind.resource+"Create","lines").editable());
-            assertFalse(fields.definition(kind.resource,"amount").editable());
+            if (kind.outside()) {
+                assertNull(fields.definition(kind.resource,"amount"));
+                assertFalse(fields.definition(kind.resource,"stockId").editable());
+                assertFalse(fields.definition(kind.resource,"available").editable());
+            } else {
+                assertFalse(fields.definition(kind.resource,"amount").editable());
+            }
             assertEquals("单据明细",DetailColumn.sections(kind.resource).get("lines"));
             assertEquals(kind.headers.contains("employeeId"),PageDesignService.staffFields(kind.resource).containsKey("employeeId"));
             for (String key:kind.headers) {
@@ -80,6 +86,29 @@ class BusinessWebhookAdviceTest {
                 assertEquals(!"delete".equals(action) && kind.transitions().contains(action) ? action : null,
                         BusinessWebhookAdvice.action("executeTransition",cmd,new Object[]{kind,action,cmd}));
             }
+        }
+    }
+
+    @Test void warehouseRuleActionsAndStockExtensionsRemainIndependentlyAuthorized() throws Exception {
+        var fields = MvcConfig.fieldAccess();
+        assertSame(PageModule.basicWarehouseRule, BusinessWebhookAdvice.handlers().get("BasicWarehouseRuleController"));
+        assertEquals("basic:warehouseRule:query",PageModule.basicWarehouseRule.queryPermission());
+        assertEquals("enable",BusinessWebhookAdvice.action("updateEnable",null,new Object[0]));
+        assertEquals("disable",BusinessWebhookAdvice.action("updateDisable",null,new Object[0]));
+        for (String key : List.of("name","business","warehouseId")) {
+            assertTrue(PageDesignService.protectedFields("basicWarehouseRule").contains(key));
+            assertTrue(fields.definition("basicWarehouseRule",key).editable());
+            assertTrue(fields.definition("basicWarehouseRuleCreate",key).editable());
+        }
+        for (String key : List.of("balance","reserved","available","lossQuantity","delta","runningBalance")) {
+            assertFalse(fields.definition("cooperationOutside",key).editable());
+        }
+        assertTrue(fields.definition("cooperationConsumeCreate","lossQuantity").editable());
+        assertTrue(fields.definition("cooperationConsume","lossQuantity").editable());
+        assertNull(fields.definition("cooperationRefund","lossQuantity"));
+        for (String resource : List.of("cooperationBuyin","cooperationProcessin","cooperationFabricin","cooperationAccessoryin")) {
+            assertTrue(fields.definition(resource,"binId").editable());
+            assertTrue(fields.definition(resource+"Create","binId").editable());
         }
     }
 

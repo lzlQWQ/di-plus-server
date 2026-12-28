@@ -1,6 +1,12 @@
 package com.diluxue.diplus.boot.config;
 
 import com.diluxue.diplus.boot.module.business.cooperation.domain.vo.CooperationFields;
+import com.diluxue.diplus.boot.module.business.cooperation.domain.vo.OutsideVO;
+import com.diluxue.diplus.boot.module.business.cooperation.domain.vo.OutsideExcelVO;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.domain.dto.BasicWarehouseRuleAddDTO;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.domain.dto.BasicWarehouseRuleUpdateDTO;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.domain.vo.BasicWarehouseRuleVO;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.domain.vo.BasicWarehouseRuleExcelVO;
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockFields;
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockReportFields;
 import com.diluxue.diplus.boot.module.business.basic.covenant.domain.vo.BasicCovenantExcelVO;
@@ -325,6 +331,7 @@ public class MvcConfig implements WebMvcConfigurer {
                 StockFields.Sale.class, StockFields.SaleCreate.class,
                 StockFields.Roll.class, StockFields.RollCreate.class,
                 StockFields.Safety.class, StockFields.SafetyCreate.class,
+                StockFields.Selfin.class, StockFields.SelfinCreate.class,
                 CooperationFields.Buy.class, CooperationFields.BuyCreate.class,
                 CooperationFields.Buyin.class, CooperationFields.BuyinCreate.class,
                 CooperationFields.Buyreturn.class, CooperationFields.BuyreturnCreate.class,
@@ -339,6 +346,11 @@ public class MvcConfig implements WebMvcConfigurer {
                 CooperationFields.Accessoryissue.class, CooperationFields.AccessoryissueCreate.class,
                 CooperationFields.Fabricin.class, CooperationFields.FabricinCreate.class,
                 CooperationFields.Accessoryin.class, CooperationFields.AccessoryinCreate.class,
+                CooperationFields.Refund.class, CooperationFields.RefundCreate.class,
+                CooperationFields.Consume.class, CooperationFields.ConsumeCreate.class,
+                OutsideVO.class, OutsideVO.Event.class, OutsideExcelVO.class,
+                BasicWarehouseRuleVO.class, BasicWarehouseRuleVO.Creation.class, BasicWarehouseRuleExcelVO.class,
+                BasicWarehouseRuleAddDTO.class, BasicWarehouseRuleUpdateDTO.class, BasicWarehouseRuleUpdateDTO.Status.class,
                 com.diluxue.diplus.boot.module.business.sample.domain.vo.SampleFields.Quote.class,
                 com.diluxue.diplus.boot.module.business.sample.domain.vo.SampleFields.QuoteCreate.class,
                 com.diluxue.diplus.boot.module.business.sample.domain.vo.SampleFields.Order.class,

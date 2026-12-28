@@ -106,7 +106,7 @@ class PageRequiredTest {
                 case productionOrder, fabricPurchase, accessoryPurchase, fabricRequisition, accessoryRequisition -> new TradeOrderEntity();
                 case sampleQuote,sampleOrder,sampleSchedule,sampleReview,sampleLoan,sampleProgress,sampleCapacity,sampleWage ->
                         new com.diluxue.diplus.boot.module.business.sample.domain.entity.SampleDocument();
-                case stockTransfer,stockCount,stockAdjust,stockOtherin,stockOtherout,stockSale,stockRoll,stockSafety ->
+                case stockTransfer,stockCount,stockAdjust,stockOtherin,stockOtherout,stockSale,stockRoll,stockSafety,stockSelfin ->
                         new com.diluxue.diplus.boot.module.business.stock.domain.entity.StockDocument();
                 default -> module.cooperation()!=null
                         ? new com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationDocument()
