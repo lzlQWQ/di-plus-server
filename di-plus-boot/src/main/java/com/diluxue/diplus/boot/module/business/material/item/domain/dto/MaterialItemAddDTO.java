@@ -26,6 +26,33 @@ import lombok.Data;
 @Data
 @FieldResource(value = "materialItem", purpose = FieldResource.Purpose.CREATE)
 public class MaterialItemAddDTO {
+    /** 凭证科目。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(resource = "materialItemCreate")
+    @SerializeAsString
+    @Positive
+    private Long voucherSubjectId;
+
+    /** 绑定款号。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(resource = "materialItemCreate")
+    @SerializeAsString
+    @Positive
+    private Long bindItemId;
+
+    /** 成衣分类。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(resource = "materialItemCreate")
+    @SerializeAsString
+    @Positive
+    private Long clothingCategoryId;
+
+    /** 适用客户。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(resource = "materialItemCreate")
+    @Size(max = 200, message = "适用客户最多 200 个")
+    private List<String> customerIds;
+
     /** 扩展容器由页面服务按动态定义逐键裁剪与校验，禁止记录原值。 */
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
     @AuditField(policy = AuditFieldPolicy.IGNORE)

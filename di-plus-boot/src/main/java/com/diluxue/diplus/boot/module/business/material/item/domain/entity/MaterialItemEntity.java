@@ -23,6 +23,22 @@ import lombok.EqualsAndHashCode;
 @TableName(value = "material_item", autoResultMap = true)
 public class MaterialItemEntity extends BaseEntity {
 
+    /** 凭证科目。 */
+    @SerializeAsString
+    private Long voucherSubjectId;
+
+    /** 绑定款号。 */
+    @SerializeAsString
+    private Long bindItemId;
+
+    /** 成衣分类。 */
+    @SerializeAsString
+    private Long clothingCategoryId;
+
+    /** 适用客户。 */
+    @TableField(exist = false)
+    private List<String> customerIds;
+
     /** 主键。 */
     @TableId
     @SerializeAsString

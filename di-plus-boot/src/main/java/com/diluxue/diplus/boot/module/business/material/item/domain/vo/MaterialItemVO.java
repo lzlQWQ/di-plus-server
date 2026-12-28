@@ -24,6 +24,65 @@ import lombok.Data;
 @Data
 @FieldResource(value = "materialItem", purpose = FieldResource.Purpose.OUTPUT, name = "面料档案")
 public class MaterialItemVO implements UserService.AuditRow, PageDesignService.Row {
+    /** 凭证科目。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "凭证科目", editable = true, order = 110)
+    @SerializeAsString
+    private Long voucherSubjectId;
+
+    /** 凭证科目编码及名称，来源不可读时整组隐藏。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "voucherSubjectId")
+    private String voucherSubjectName;
+
+    /** 绑定款号。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "绑定款号", editable = true, order = 111)
+    @SerializeAsString
+    private Long bindItemId;
+
+    /** 绑定款号编码及名称，来源不可读时整组隐藏。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "bindItemId")
+    private String bindItemName;
+
+    /** 成衣分类。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "成衣分类", editable = true, order = 112)
+    @SerializeAsString
+    private Long clothingCategoryId;
+
+    /** 成衣分类编码及名称，来源不可读时整组隐藏。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "clothingCategoryId")
+    private String clothingCategoryName;
+
+    /** 适用客户。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "适用客户", editable = true, order = 113)
+    private List<String> customerIds;
+
+    /** 适用客户编码及名称，来源不可读时整组隐藏。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "customerIds")
+    private List<String> customerNames;
+
+    /** 新增、复制与 Excel 导入使用独立的填写权限。 */
+    @FieldResource(value = "materialItemCreate", name = "面料档案·新增", purpose = FieldResource.Purpose.OUTPUT)
+    public static class CreateFields {
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "凭证科目", editable = true, order = 110)
+        private Boolean voucherSubjectId;
+
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "绑定款号", editable = true, order = 111)
+        private Boolean bindItemId;
+
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "成衣分类", editable = true, order = 112)
+        private Boolean clothingCategoryId;
+
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "适用客户", editable = true, order = 113)
+        private Boolean customerIds;
+    }
+
     /** 扩展容器由页面服务按动态定义逐键裁剪与校验，禁止记录原值。 */
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
     @AuditField(policy = AuditFieldPolicy.IGNORE)

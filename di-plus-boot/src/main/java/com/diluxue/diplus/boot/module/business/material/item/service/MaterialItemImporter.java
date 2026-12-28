@@ -52,6 +52,8 @@ public class MaterialItemImporter extends AbstractExcelImporter<MaterialItemImpo
         return keys;
     }
 
+    @jakarta.annotation.Resource
+    private MaterialItemLinks links;
     private final Validator validator;
     private final MaterialItemService service;
     private final FieldAccess fields;
@@ -71,7 +73,7 @@ public class MaterialItemImporter extends AbstractExcelImporter<MaterialItemImpo
     }
 
     @Override
-    protected java.util.Set<Integer> legacyColumnCounts() { return java.util.Set.of(4, 30); }
+    protected java.util.Set<Integer> legacyColumnCounts() { return java.util.Set.of(4, 30, 31); }
 
     @Override
     protected Class<MaterialItemImportDTO> inputType() { return MaterialItemImportDTO.class; }
@@ -119,7 +121,11 @@ public class MaterialItemImporter extends AbstractExcelImporter<MaterialItemImpo
                 ExcelImportTemplateColumnBO.builder().fieldName("attachmentIds").title("附件").formatDescription("文件管理ID|显示名称|说明|标注|竖版（是或否）").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("remark").title("备注").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("disabledFlag").title("状态").formatDescription("默认启用，停用需启停授权").build(),
-                ExcelImportTemplateColumnBO.builder().fieldName("supplierId").title("供应商档案ID").formatDescription("留空保留手填名，关联时取启用档案名称").build());
+                ExcelImportTemplateColumnBO.builder().fieldName("supplierId").title("供应商档案ID").formatDescription("留空保留手填名，关联时取启用档案名称").build(),
+                ExcelImportTemplateColumnBO.builder().fieldName("voucherSubjectCode").title("凭证科目编码").formatDescription("已审核科目编号").build(),
+                ExcelImportTemplateColumnBO.builder().fieldName("bindItemCode").title("绑定款号编码").formatDescription("启用的款号").build(),
+                ExcelImportTemplateColumnBO.builder().fieldName("clothingCategoryCode").title("成衣分类编码").formatDescription("款号分类编码").build(),
+                ExcelImportTemplateColumnBO.builder().fieldName("customerCodes").title("适用客户编码").formatDescription("每行一个启用客户编码，最多 200 个").build());
     }
 
     @Override
@@ -147,10 +153,27 @@ public class MaterialItemImporter extends AbstractExcelImporter<MaterialItemImpo
     /** 先收集本批全部分类和编码，保留原行号，所有行通过后才开启保存事务。 */
     @Override
     protected List<MaterialItemAddDTO> validateAndConvert(List<ExcelImportRowDTO<MaterialItemImportDTO>> rows, ExcelImportErrors errors) {
+        Map<Integer, List<String>> customers = new HashMap<>();
+        Set<String> subjectCodes = new HashSet<>(), itemCodes = new HashSet<>(), clothingCodes = new HashSet<>();
         Set<String> codes = new HashSet<>();
         Map<String, List<Integer>> lines = new HashMap<>();
         for (var source : rows) {
             var row = source.getData();
+            if (trim(row.getVoucherSubjectCode()) != null) subjectCodes.add(trim(row.getVoucherSubjectCode()));
+            if (trim(row.getBindItemCode()) != null) itemCodes.add(trim(row.getBindItemCode()));
+            if (trim(row.getClothingCategoryCode()) != null) clothingCodes.add(trim(row.getClothingCategoryCode()));
+            if (trim(row.getCustomerCodes()) != null) {
+                try {
+                    var selected = parse(row.getCustomerCodes(), 1).stream().map(c -> trim(c.getFirst())).toList();
+                    if (selected.isEmpty() || selected.size() > 200 || selected.stream().anyMatch(java.util.Objects::isNull)
+                            || new HashSet<>(selected).size() != selected.size()) {
+                        throw new IllegalArgumentException("客户编码无效或重复，每行一个，最多 200 个");
+                    }
+                    customers.put(source.getRowNumber(), selected);
+                } catch (IllegalArgumentException ex) {
+                    errors.add(source.getRowNumber(), "customerCodes", ex.getMessage());
+                }
+            }
             if (trim(row.getParentCode()) != null) codes.add(trim(row.getParentCode()));
             if (trim(row.getCode()) != null) lines.computeIfAbsent(trim(row.getCode()), k -> new ArrayList<>()).add(source.getRowNumber());
         }
@@ -170,6 +193,10 @@ public class MaterialItemImporter extends AbstractExcelImporter<MaterialItemImpo
                 options.merge(value.getDictCode() + "/" + value.getDataLabel(), value.getId(), (a, b) -> -1L);
             }
         }
+        var subjects = links.importCodes(MaterialItemLinks.SUBJECT, subjectCodes);
+        var items = links.importCodes(MaterialItemLinks.ITEM, itemCodes);
+        var clothing = links.importCodes(MaterialItemLinks.CATEGORY, clothingCodes);
+        var customerMap = links.importCodes(MaterialItemLinks.CUSTOMERS, customers.values().stream().flatMap(List::stream).toList());
         List<MaterialItemAddDTO> result = new ArrayList<>();
         for (var source : rows) {
             int line = source.getRowNumber();
@@ -203,6 +230,17 @@ public class MaterialItemImporter extends AbstractExcelImporter<MaterialItemImpo
                 if (trim(r.getImageIds()) != null) fields.requireEdit("materialItem", "imageIds");
                 if (trim(r.getAttachmentIds()) != null) fields.requireEdit("materialItem", "attachmentIds");
                 if (trim(r.getRemark()) != null) fields.requireEdit("materialItem", "remark");
+                field = "voucherSubjectCode";
+                input.setVoucherSubjectId(sourceId(subjects, r.getVoucherSubjectCode()));
+                field = "bindItemCode";
+                input.setBindItemId(sourceId(items, r.getBindItemCode()));
+                field = "clothingCategoryCode";
+                input.setClothingCategoryId(sourceId(clothing, r.getClothingCategoryCode()));
+                field = "customerCodes";
+                if (customers.containsKey(line)) {
+                    input.setCustomerIds(customers.get(line).stream().map(code -> sourceId(customerMap, code).toString()).toList());
+                }
+                field = "name";
                 input.setName(trim(r.getName()));
                 input.setCode(trim(r.getCode()));
                 input.setCategoryId(owners.get(trim(r.getParentCode())));
@@ -451,6 +489,14 @@ public class MaterialItemImporter extends AbstractExcelImporter<MaterialItemImpo
         throw new IllegalArgumentException("竖版仅支持是或否");
     }
 
+    /** 只接受当前用户可选的唯一来源编码。 */
+    static Long sourceId(Map<String, Long> indexed, String code) {
+        if (trim(code) == null) return null;
+        Long id = indexed.get(trim(code));
+        if (id == null || id <= 0) throw new IllegalArgumentException("来源编码不存在、不可用、重复或无权查看");
+        return id;
+    }
+
     private static Long option(Map<String, Long> options, String code, String label) {
         Long id = options.get(code + "/" + trim(label));
         if (id == null || id <= 0) throw new IllegalArgumentException("请填写启用且唯一的字典名称");
@@ -490,6 +536,13 @@ public class MaterialItemImporter extends AbstractExcelImporter<MaterialItemImpo
             out.setName(row.getName());
             out.setCode(row.getCode());
             out.setParentCode(codes.get(row.getCategoryId()));
+            // exportRows 对来源逐项复核后，归还可重新导入的纯编码。
+            out.setVoucherSubjectCode(row.getVoucherSubjectName());
+            out.setBindItemCode(row.getBindItemName());
+            out.setClothingCategoryCode(row.getClothingCategoryName());
+            if (row.getCustomerNames() != null) {
+                out.setCustomerCodes(row.getCustomerNames().stream().map(code -> line(code)).collect(Collectors.joining("\n")));
+            }
             out.setUnit(names.get(row.getPurchaseUnitId()));
             out.setProcessUnit(names.get(row.getProcessUnitId()));
             out.setComposition(row.getComposition());

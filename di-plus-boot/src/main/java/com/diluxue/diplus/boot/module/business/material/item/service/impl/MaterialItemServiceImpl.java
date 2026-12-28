@@ -10,6 +10,7 @@ import java.math.BigDecimal;
 import com.diluxue.diplus.base.common.auth.StpAdminUtil;
 import com.diluxue.diplus.boot.module.business.material.conversion.service.MaterialConversionService.Ratio;
 import com.diluxue.diplus.boot.module.business.material.item.service.MaterialItemImporter;
+import com.diluxue.diplus.boot.module.business.material.item.service.MaterialItemLinks;
 import com.diluxue.diplus.boot.module.business.material.item.domain.dto.MaterialBatchDTO;
 import com.diluxue.diplus.boot.module.business.material.item.service.MaterialItemDetails;
 import com.diluxue.diplus.base.module.support.datachangelog.annotation.DataChangeAudit;
@@ -78,6 +79,9 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
     private PageDesignService pageDesign;
 
     @Resource
+    private MaterialItemLinks links;
+
+    @Resource
     private UserService auditUsers;
 
     @Resource
@@ -142,6 +146,15 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
         return loadSource(id, MaterialArchive.current(),true);
     }
 
+    /** Webhook 与详情共用一次取数，发送前校验本次映射使用的关联。 */
+    @Override
+    @Transactional(readOnly = true)
+    public MaterialItemVO queryWebhook(Long id, Set<String> paths) {
+        var result = queryDetail(id);
+        links.verifyWebhook(result, paths);
+        return result;
+    }
+
     /** 款号选料使用按来源确定的范围，档案入口只使用自身范围。 */
     @Override
     public MaterialItemVO querySource(Long id, MaterialArchive archive) {
@@ -182,6 +195,7 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
         // 使用明确登记的输出类，避免实体中的内部字段透出。
         List<MaterialItemVO> result = BeanUtil.copyList(rows, MaterialItemVO.class);
         protectSuppliers(result);
+        links.fill(result, archive, false);
         auditUsers.fillAuditNames(result, "materialItem", detail);
         // 文件权限与主记录统一裁剪。
         attach(result, detail);
@@ -265,6 +279,7 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
         row.setDepartmentId(creationDepartment(resolver.resolve(MaterialArchive.current().scope)));
         normalize(row);
         resolveSupplier(row, null);
+        links.verify(row, null, null, true);
         validate(row, null, true);
         var data = BeanUtil.copy(input, MaterialItemUpdateDTO.class);
         details.prepare(data, row, null);
@@ -278,6 +293,7 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
         }
         if (data.getLocations() != null) details.saveLocations(row, data.getLocations());
         details.save(row, null, data);
+        if (row.getCustomerIds() != null && !row.getCustomerIds().isEmpty()) links.save(row.getId(), row.getCustomerIds());
         pageDesign.save(MaterialArchive.current().resource,row.getId(),data.getExtensions(),true);
         return row.getId().toString();
     }
@@ -304,12 +320,14 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
             }
             return;
         }
+        old.setCustomerIds(links.customerIds(old.getId()));
         var original = details.read(old);
         org.springframework.beans.BeanUtils.copyProperties(old, original);
         var merged = fields.merge(original, input);
         var row = BeanUtil.copy(merged, MaterialItemEntity.class);
         normalize(row);
         resolveSupplier(row, old);
+        links.verify(row, old, input, true);
         validate(row, old, false);
         details.prepare(merged, row, original);
         pageDesign.validateRequired(MaterialArchive.current().resource, row, old);
@@ -318,6 +336,14 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
         // 只更新改变的列，包括显式清空。
         var update = Wrappers.lambdaUpdate(MaterialItemEntity.class).eq(MaterialItemEntity::getId, old.getId());
         var patch = new MaterialItemEntity();
+        // 先复核完整旧集合，再允许按显式提交的目标集合覆盖，未提交绝不改写。
+        boolean customersChanged = fields.submitted(input, "customerIds") && links.save(old.getId(), row.getCustomerIds());
+        update.set(!Objects.equals(old.getVoucherSubjectId(), row.getVoucherSubjectId()),
+                MaterialItemEntity::getVoucherSubjectId, row.getVoucherSubjectId());
+        update.set(!Objects.equals(old.getBindItemId(), row.getBindItemId()),
+                MaterialItemEntity::getBindItemId, row.getBindItemId());
+        update.set(!Objects.equals(old.getClothingCategoryId(), row.getClothingCategoryId()),
+                MaterialItemEntity::getClothingCategoryId, row.getClothingCategoryId());
         // 物料图片按合并结果比较。
         if (!Objects.equals(old.getImageIds(), row.getImageIds())) {
             if (row.getImageIds() == null) update.set(MaterialItemEntity::getImageIds, null);
@@ -379,7 +405,7 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
         update.set(!Objects.equals(old.getRemark(), row.getRemark()), MaterialItemEntity::getRemark, row.getRemark());
         // 纯明细更新也推进主档版本，防止并发覆盖。
         boolean extraChanged = pageDesign.save(MaterialArchive.current().resource,old.getId(),input.getExtensions(),false);
-        if ((details.save(old, original, merged) || locationsChanged || extraChanged) && StringUtils.isBlank(update.getSqlSet())) {
+        if ((details.save(old, original, merged) || locationsChanged || customersChanged || extraChanged) && StringUtils.isBlank(update.getSqlSet())) {
             update.set(MaterialItemEntity::getName, old.getName());
         }
         if (StringUtils.isBlank(update.getSqlSet()) && patch.getImageIds() == null && patch.getSpecifications() == null && patch.getColors() == null && patch.getAttachmentIds() == null) return;
@@ -425,6 +451,7 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
             throw failure(UserErrorCode.PARAM_ERROR, "该面辅料已被物料超数控制规则引用，请先解除引用后再删除", row.getId());
         }
         details.clearLocations(row.getId());
+        links.save(row.getId(), List.of());
         persist(row, new MaterialItemEntity(), Wrappers.lambdaUpdate(MaterialItemEntity.class).eq(MaterialItemEntity::getId, row.getId())
                 .set(MaterialItemEntity::getDeleted, true));
         details.save(row, details.read(row), null);
@@ -574,6 +601,7 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
     public void validateImport(MaterialItemAddDTO input) {
         var row = BeanUtil.copy(input, MaterialItemEntity.class);
         normalize(row);
+        links.verify(row, null, null, false);
         validate(row, null, false);
         details.prepare(BeanUtil.copy(input, MaterialItemUpdateDTO.class), row, null);
     }
@@ -590,6 +618,7 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
             // 按原有批次加载，避免为每件物料查询一次库位。
             var batch = result.subList(pos, Math.min(pos + 500, result.size()));
             details.fillAll(batch);
+            links.fill(batch, MaterialArchive.current(), true);
             fillLocations(batch, MaterialArchive.current(), false);
         }
         return result;
@@ -605,14 +634,22 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
         var archive = MaterialArchive.current();
         var wrapper = query.toWrapper(partnerArchives.canReference(PartnerArchiveEnum.SUPPLIER))
                 .eq(MaterialItemEntity::getAccessoryFlag, archive.accessory());
+        boolean customerFilter = query.hasLinkFilters() && query.getCustomerId() != null;
+        if (query.hasLinkFilters()) {
+            links.verifyFilters(query);
+            wrapper.eq(query.getBindItemId() != null, MaterialItemEntity::getBindItemId, query.getBindItemId())
+                    .eq(query.getVoucherSubjectId() != null, MaterialItemEntity::getVoucherSubjectId, query.getVoucherSubjectId())
+                    .eq(query.getClothingCategoryId() != null, MaterialItemEntity::getClothingCategoryId, query.getClothingCategoryId());
+        }
         String name = StringUtils.stripToNull(query.getLocationName());
-        if (StringUtils.isNotBlank(query.getExtensionFilter())) {
+        if (customerFilter || StringUtils.isNotBlank(query.getExtensionFilter())) {
             if (name != null && !MaterialItemDetails.canListLocations(fields, archive)) {
                 throw failure(UserErrorCode.NO_PERMISSION, "无权按货位查询", null);
             }
             return super.baseMapper.selectExtended(page, scopes.read(wrapper, archive.scope, MaterialItemEntity::getDepartmentId),
                     name, name == null ? null : resolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY),
-                    archive.resource,pageDesign.filters(archive.resource,query.getExtensionFilter()));
+                    archive.resource, StringUtils.isBlank(query.getExtensionFilter()) ? List.of()
+                            : pageDesign.filters(archive.resource, query.getExtensionFilter()), query.getCustomerId());
         }
         if (name == null) {
             // 不带货位条件时不关联库位表。

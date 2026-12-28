@@ -39,6 +39,8 @@ public class MaterialItemSnapshotProvider implements DataChangeLogSnapshotProvid
     private static final Map<String, String> LABELS = Map.of(
             "specs", "规格明细", "elements", "成分明细", "imageNotes", "图片说明", "attachmentNotes", "附件说明");
     private final MaterialItemDao dao;
+    @jakarta.annotation.Resource
+    private com.diluxue.diplus.boot.module.business.material.item.service.MaterialItemLinks links;
     private final DataScopeOperations scopes;
     private final DataScopeResolver resolver;
     private final FieldAccess access;
@@ -85,6 +87,8 @@ public class MaterialItemSnapshotProvider implements DataChangeLogSnapshotProvid
             if (value instanceof Boolean flag) result.put(key, flag ? "是" : "否");
             else if (value != null) result.put(key, value.toString());
         }
+        var customers = links.customerIds(id);
+        if (!customers.isEmpty()) result.put("customerIds", String.join(",", customers));
         if (row.getSupplierId() != null) result.put("supplierName", "档案 · " + row.getSupplierName() + "#" + row.getSupplierId());
         var data = details.read(row);
         lines(result, "specs", data.getSpecs().stream().map(e -> join(e.getCode(), e.getName(), e.getRemark())).toList());
@@ -160,6 +164,16 @@ public class MaterialItemSnapshotProvider implements DataChangeLogSnapshotProvid
                     })
                     .filter(change -> !"supplierName".equals(change.getField()) || partnerArchives.canReference(PartnerArchiveEnum.SUPPLIER))
                     .filter(change -> access.definition(resource, permission(change.getField())) != null && access.canView(resource, permission(change.getField())))
+                    .filter(change -> {
+                        var key = change.getField();
+                        if (!com.diluxue.diplus.boot.module.business.material.item.service.MaterialItemLinks.KEYS.contains(key)) return true;
+                        String before = links.history(key, change.getBefore());
+                        String after = links.history(key, change.getAfter());
+                        if (change.getBefore() != null && before == null || change.getAfter() != null && after == null) return false;
+                        change.setBefore(before);
+                        change.setAfter(after);
+                        return true;
+                    })
                     .toList();
             for (var change : visible) {
                 if ("supplierName".equals(change.getField())) {

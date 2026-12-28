@@ -67,4 +67,16 @@ public class MaterialItemImportDTO {
     private String disabledFlag;
     /** 关联供应商，旧模板不要求。 */
     private String supplierId;
+    /** 凭证科目。 */
+    private String voucherSubjectCode;
+
+    /** 绑定款号。 */
+    private String bindItemCode;
+
+    /** 成衣分类。 */
+    private String clothingCategoryCode;
+
+    /** 适用客户。 */
+    private String customerCodes;
+
 }

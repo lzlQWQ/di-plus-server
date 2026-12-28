@@ -29,6 +29,31 @@ import org.apache.commons.lang3.StringUtils;
 @EqualsAndHashCode(callSuper = true)
 @PageParam.Headers(resource = "materialItem", value = {"id:", "code", "imageIds", "name", "categoryId", "specifications", "colors", "composition", "gramWeight", "fabricWidth", "shrinkWarp", "shrinkWeft", "lossRate", "purchaseUnitId", "processUnitId", "supplierName", "supplierCode", "costPrice", "purchasePrice", "netPrice", "minOrder", "leadDays", "safetyStock", "attachmentIds", "remark", "disabledFlag", "createByName:createBy", "createTime", "updateByName:updateBy", "updateTime"})
 public class MaterialItemQueryDTO extends PageParam {
+    /** 凭证科目。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @SerializeAsString
+    private Long voucherSubjectId;
+
+    /** 绑定款号。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @SerializeAsString
+    private Long bindItemId;
+
+    /** 成衣分类。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @SerializeAsString
+    private Long clothingCategoryId;
+
+    /** 适用客户。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @SerializeAsString
+    private Long customerId;
+
+    /** 是否需要校验并追加档案来源筛选条件。 */
+    public boolean hasLinkFilters() {
+        return customerId != null || bindItemId != null || voucherSubjectId != null || clothingCategoryId != null;
+    }
+
     /** 动态筛选，JSON 对象，按字段编码指定字符串数组。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private String extensionFilter;

@@ -36,6 +36,9 @@ public interface MaterialItemService extends IService<MaterialItemEntity> {
      * @throws BusinessException 校验失败或数据超出授权范围时拒绝操作
      */
     MaterialItemVO queryDetail(Long id);
+    /** 沿用详情授权，任一已映射的来源档案不可见就拒发。 */
+    MaterialItemVO queryWebhook(Long id, java.util.Set<String> paths);
+
     MaterialItemVO querySource(Long id, MaterialArchive archive);
 
     /**

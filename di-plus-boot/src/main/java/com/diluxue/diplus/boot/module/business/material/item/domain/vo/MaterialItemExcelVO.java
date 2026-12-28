@@ -138,4 +138,24 @@ public class MaterialItemExcelVO {
     @ExcelProperty("供应商档案ID")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "supplierName")
     private String supplierId;
+    /** 凭证科目。 */
+    @ExcelProperty("凭证科目编码")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "voucherSubjectId")
+    private String voucherSubjectCode;
+
+    /** 绑定款号。 */
+    @ExcelProperty("绑定款号编码")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "bindItemId")
+    private String bindItemCode;
+
+    /** 成衣分类。 */
+    @ExcelProperty("成衣分类编码")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "clothingCategoryId")
+    private String clothingCategoryCode;
+
+    /** 适用客户。 */
+    @ExcelProperty("适用客户编码")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "customerIds")
+    private String customerCodes;
+
 }

@@ -6,6 +6,8 @@ import com.baomidou.mybatisplus.core.conditions.Wrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemLocationEntity;
 import java.util.List;
+import java.util.Collection;
+import com.diluxue.diplus.boot.module.business.material.item.domain.bo.MaterialLinkSource;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemEntity;
 import org.apache.ibatis.annotations.Mapper;
@@ -18,6 +20,18 @@ import org.apache.ibatis.annotations.Param;
  */
 @Mapper
 public interface MaterialItemDao extends BaseMapper<MaterialItemEntity> {
+
+    /**
+     * 仅按服务端登记的四个字段批量取数，写入时同时锁定来源。
+     * @param field 固定字段键
+     * @param ids 显式选择、回显或反查的来源主键
+     * @param codes Excel 业务编码，与主键条件二选一
+     * @param scope 款号及分类的独立范围
+     * @param lock 是否在保存事务内复核并锁定
+     * @return 来源最小投影
+     */
+    List<MaterialLinkSource> linkSources(@Param("field") String field, @Param("ids") Collection<Long> ids,
+            @Param("codes") Collection<String> codes, @Param("scope") ResolvedDataScope scope, @Param("lock") boolean lock);
 
     /** 锁定当前可访问行并读取其版本。
      * @param id 当前记录主键
@@ -39,7 +53,8 @@ public interface MaterialItemDao extends BaseMapper<MaterialItemEntity> {
      */
     List<MaterialItemEntity> selectExtended(Page<?> page, @Param("ew") Wrapper<MaterialItemEntity> wrapper,
             @Param("locationName") String locationName, @Param("warehouseScope") ResolvedDataScope warehouseScope,
-            @Param("resource") String resource, @Param("filters") List<PageDesignService.Filter> filters);
+            @Param("resource") String resource, @Param("filters") List<PageDesignService.Filter> filters,
+            @Param("customerId") Long customerId);
 
     List<MaterialItemEntity> selectWithLocation(Page<?> page, @Param("ew") Wrapper<MaterialItemEntity> wrapper,
             @Param("locationName") String locationName, @Param("warehouseScope") ResolvedDataScope warehouseScope);

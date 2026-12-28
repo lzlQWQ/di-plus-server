@@ -39,13 +39,18 @@ class MaterialItemDetailsTest {
     @Test
     void locationColumnsShareMaterialDefinitions() {
         var registry = new FieldAccess(List.of(new FieldAccess.Variant("materialItem", "materialAccessory",
-                "辅料档案", () -> false)), MaterialItemVO.class, MaterialItemParts.LocationView.class,
+                "辅料档案", () -> false), new FieldAccess.Variant("materialItemCreate", "materialAccessoryCreate",
+                "辅料档案·新增", () -> false)), MaterialItemVO.class, MaterialItemVO.CreateFields.class, MaterialItemParts.LocationView.class,
                 MaterialItemAddDTO.class, MaterialItemUpdateDTO.class, MaterialItemExcelVO.class);
         for (var resource : MaterialArchive.values()) {
             for (String key : List.of("locations", "locationSpecName", "locationColorCode", "locationId")) {
                 assertThat(registry.definition(resource.resource, key).editable()).isTrue();
             }
             assertThat(registry.definition(resource.resource, "locationNames")).isNull();
+            for (String key : MaterialItemLinks.KEYS) {
+                assertThat(registry.definition(resource.resource, key).editable()).isTrue();
+                assertThat(registry.definition(resource.resource + "Create", key).editable()).isTrue();
+            }
         }
     }
 

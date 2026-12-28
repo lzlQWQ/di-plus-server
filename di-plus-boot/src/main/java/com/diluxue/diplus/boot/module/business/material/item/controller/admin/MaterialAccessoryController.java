@@ -5,6 +5,11 @@ import jakarta.annotation.Resource;
 import com.diluxue.diplus.boot.module.business.material.item.domain.vo.MaterialItemExcelVO;
 import com.diluxue.diplus.base.common.util.ExcelUtil;
 import com.diluxue.diplus.boot.module.business.material.item.domain.dto.MaterialBatchDTO;
+import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.query.ProductUsageQueryDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductUsagePageVO;
+import com.diluxue.diplus.boot.module.business.product.item.service.ProductUsageService;
+import jakarta.validation.constraints.Positive;
 import com.diluxue.diplus.boot.module.business.product.item.service.ProductMaterialService;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemVO;
 import java.util.List;
@@ -56,6 +61,24 @@ public class MaterialAccessoryController {
     private final MaterialItemService service;
     @Resource
     private PageDesignService pageDesign;
+    @Resource
+    private ProductUsageService usageService;
+
+    /**
+     * 检查辅料使用记录操作权，再查授权内的目标记录。
+     *
+     * @param id 辅料主键
+     * @param query 目标业务和分页条件
+     * @return 可见记录及列
+     */
+    @GetMapping("/{id}/usage")
+    @SaCheckPermission(value = {"material:accessory:query", "material:accessory:usage"}, type = "admin")
+    @Operation(summary = "分页查询辅料使用记录")
+    @OperateLog(recordResponseData = false)
+    public ResponseDTO<ProductUsagePageVO> queryUsage(@PathVariable @Positive Long id,
+            @Valid @ModelAttribute ProductUsageQueryDTO query) {
+        return ResponseDTO.ok(usageService.queryMaterial(MaterialArchive.ACCESSORY, id, query));
+    }
 
     @GetMapping("/extensions")
     @SaCheckPermission(value = {"material:accessory:query","material:accessory:add"}, mode = cn.dev33.satoken.annotation.SaMode.OR, type = "admin")
