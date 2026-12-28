@@ -1,6 +1,17 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.diluxue.diplus.boot.module.business.stock.dao.StockLineDao">
+    <!-- 仅供持有制单锁的业务层判断反向引用，不返回任何仓库和单号。 -->
+    <select id="inUseByMps" resultType="boolean" useCache="false" flushCache="true">
+        SELECT EXISTS(
+            SELECT 1 FROM stock_line l
+            JOIN stock_document d ON d.id=l.document_id AND d.deleted=0
+            JOIN mps_line ml ON ml.id=l.mps_line_id AND ml.deleted=0
+            WHERE l.deleted=0 AND ml.order_id=#{mpsId}
+            <if test="!deleting">AND d.status!='VOID'</if>
+        )
+    </select>
+
     <!-- 与报工反审核共锁同一张业务表。锁后清掉事务内预读，重新核对来源状态。 -->
     <select id="lockProgress" resultType="long" useCache="false" flushCache="true">
         SELECT id FROM supply_record

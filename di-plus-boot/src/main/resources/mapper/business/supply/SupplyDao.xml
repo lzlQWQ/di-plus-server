@@ -2,6 +2,41 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao">
     <sql id="active">deleted=0 AND status IN ('DRAFT','APPROVED','POSTED')</sql>
+    <!-- 共享生产线按日期统计。禁止在汇总中暴露其他部门的业务单据身份。 -->
+    <select id="scheduleUsage" resultType="com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord">
+        SELECT biz_date, MAX(capacity) AS capacity, SUM(quantity) AS quantity FROM supply_record
+        WHERE line_id=#{line} AND biz_date BETWEEN #{start} AND #{end} AND kind='Schedule' AND <include refid="active"/>
+        GROUP BY biz_date ORDER BY biz_date
+    </select>
+    <!-- 与 references 工厂、产线的核验条件一致，只在已核定的排产范围内汇集名称。 -->
+    <select id="scheduleLabels" resultType="com.diluxue.diplus.boot.module.business.schedule.domain.bo.ScheduleLineBO">
+        SELECT r.id, a.id AS factory_id, l.id AS line_id, a.name AS factory_name, l.group_name AS line_name
+        FROM supply_record r
+        JOIN partner_archive a ON a.id=r.factory_id AND a.status=1 AND a.archive_type=2 AND a.deleted=0
+        JOIN partner_factory f ON f.id=a.id AND f.deleted=0
+        LEFT JOIN partner_factory_line l ON l.id=r.line_id AND l.factory_id=a.id AND l.deleted=0
+        WHERE r.kind='Schedule' AND r.deleted=0 AND a.name IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM partner_supplier s WHERE s.id=a.id AND s.deleted=0)
+          AND r.id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+    </select>
+    <!-- 候选的可新排量只对有全部排产范围及数量授权的操作人展示。 -->
+    <select id="scheduledQuantities" resultType="com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord">
+        SELECT production_id, SUM(quantity) AS quantity FROM supply_record
+        WHERE kind='Schedule' AND <include refid="active"/>
+          AND production_id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+        GROUP BY production_id
+    </select>
+    <!-- 制单锁串行新占用。全范围检查只返回布尔值，不泄露其他部门的单号或数量。 -->
+    <select id="inUseByMps" resultType="boolean" useCache="false" flushCache="true">
+        SELECT EXISTS(
+            SELECT 1 FROM supply_record r
+            WHERE r.deleted=0
+              <if test="!deleting">AND r.status IN ('DRAFT','APPROVED','POSTED')</if>
+              AND (r.mps_id=#{mpsId} OR r.mps_line_id IN (
+                  SELECT l.id FROM mps_line l WHERE l.order_id=#{mpsId} AND l.deleted=0
+              ))
+        )
+    </select>
     <!-- 表别名及权限参数名均由下方三个静态 include 提供。 -->
     <sql id="inspectionScope">
         <choose>
@@ -489,4 +524,54 @@
     <sql id="referencesDepartment">
         EXISTS(SELECT 1 FROM supply_record WHERE department_id = #{id} AND deleted = 0 FOR SHARE)
     </sql>
+    <!-- 成本只取实际用料批次。其他入库、加工入库按原始行追价，调拨和卷匹没有直接单价时保留缺项。 -->
+    <sql id="costLotColumns">
+        lot.kind AS lot_kind, COALESCE(sh.id, ch.id) AS lot_document_id,
+        COALESCE(sh.kind, ch.kind) AS lot_document_kind, mat.accessory_flag, mat.name,
+        lot.purchase_order_id, pur.kind AS purchase_kind, lot.currency_id, pur.exchange_rate
+    </sql>
+    <sql id="costLotPrice">
+        CASE WHEN sh.kind='otherin' THEN sl.price
+             WHEN ch.kind IN ('fabricin','accessoryin') THEN cl.price
+             WHEN lot.kind='Inbound' THEN lot.unit_cost END
+    </sql>
+    <sql id="costLotJoins">
+        LEFT JOIN material_item mat ON mat.id=src.material_id AND mat.deleted=0
+        LEFT JOIN supply_record lot ON lot.id=src.lot_id AND lot.material_id=src.material_id
+            AND lot.warehouse_id=src.warehouse_id AND lot.deleted=0 AND lot.status='POSTED'
+        LEFT JOIN trade_order pur ON pur.id=lot.purchase_order_id AND pur.deleted=0
+            AND pur.kind IN ('FABRIC_PURCHASE','ACCESSORY_PURCHASE') AND pur.currency_id &lt;=> lot.currency_id
+        LEFT JOIN stock_line sl ON lot.kind='StockLot' AND sl.id=lot.source_id
+            AND sl.material_id=lot.material_id AND sl.deleted=0
+        LEFT JOIN stock_document sh ON sh.id=sl.document_id AND sh.status='POSTED' AND sh.deleted=0
+            AND COALESCE(sh.target_warehouse_id,sh.warehouse_id)=lot.warehouse_id
+        LEFT JOIN cooperation_line cl ON lot.kind='CooperationLot' AND cl.id=lot.source_id
+            AND cl.material_id=lot.material_id AND cl.deleted=0
+        LEFT JOIN cooperation_document ch ON ch.id=cl.document_id AND ch.status='POSTED' AND ch.deleted=0
+            AND ch.warehouse_id=lot.warehouse_id AND ch.kind IN ('fabricin','accessoryin')
+    </sql>
+
+    <!-- 整单核算必须返回完整来源供服务层逐笔复核。禁止先按可见范围截断，再把缺行的金额当成整单成本。 -->
+    <select id="costSources" resultType="com.diluxue.diplus.boot.module.business.cost.domain.bo.CostSourceBO"
+            useCache="false" flushCache="true">
+        SELECT src.id, src.number, src.kind, src.version, src.warehouse_id, src.source_id,
+               src.lot_id, src.material_id, src.quantity, src.rejected,
+               origin.id AS origin_id, origin.kind AS origin_kind, rate.id AS rate_id,
+               <include refid="costLotColumns"/>,
+               CASE WHEN src.kind='Accept' THEN src.price
+                    WHEN lot.kind='Inbound' THEN src.unit_cost
+                    ELSE <include refid="costLotPrice"/> END AS price
+        FROM supply_record src
+        LEFT JOIN supply_record origin ON origin.id=src.source_id AND origin.deleted=0
+        LEFT JOIN supply_record rate ON origin.kind='Outsource' AND rate.id=origin.source_id
+            AND rate.kind='Rate' AND rate.status='APPROVED' AND rate.deleted=0
+        <include refid="costLotJoins"/>
+        WHERE src.deleted=0 AND (
+            (src.kind IN ('Issue','Extra','Refund') AND src.status='POSTED' AND src.mps_id=#{id})
+            OR (src.kind IN ('Progress','Accept') AND src.status='APPROVED'
+                AND EXISTS (SELECT 1 FROM mps_line ml WHERE ml.id=src.mps_line_id
+                    AND ml.order_id=#{id} AND ml.deleted=0 AND ml.production_line_id=src.production_id))
+        )
+        ORDER BY src.create_time DESC, src.id DESC
+    </select>
 </mapper>

@@ -3,6 +3,7 @@ package com.diluxue.diplus.boot.module.business.cooperation.dao;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationDocument;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationLine;
+import com.diluxue.diplus.boot.module.business.cost.domain.bo.CostSourceBO;
 import java.util.List;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
@@ -22,6 +23,9 @@ public interface CooperationDocumentDao extends BaseMapper<CooperationDocument> 
      * @return 锁定的单据主键，若单据已不存在则返回 null，调用方须终止本次操作
      */
     Long lock(@Param("id") Long id);
+
+    /** 制单锁内复核跨部门占用，删除制单时包含已作废的历史单。 */
+    boolean inUseByMps(@Param("mpsId") Long mpsId, @Param("deleting") boolean deleting);
     /**
      * 单头锁内查询曾产生库存流水的明细，仅返回需保留的批次和来源维度。
      *
@@ -41,4 +45,12 @@ public interface CooperationDocumentDao extends BaseMapper<CooperationDocument> 
      * @return 有匹配关系则拒绝当前操作，查询失败向上抛出并回滚
      */
     boolean referencesProduction(@Param("id") Long id, @Param("deleting") boolean deleting);
+
+    /**
+     * 从加工单追溯核销实耗、入退库加工费和单头费用。按完整来源返回给核算服务逐笔鉴权，禁止直接对外输出。
+     *
+     * @param id 已核对生产订单、制单范围的制单主键
+     * @return 每笔实际发生的依据，暂无外协时为空列表，查询异常中止核算
+     */
+    List<CostSourceBO> costSources(@Param("id") Long id);
 }

@@ -15,6 +15,9 @@ import org.apache.ibatis.annotations.Param;
  */
 @Mapper
 public interface StockLineDao extends BaseMapper<StockLine> {
+    /** 制单撤审、作废或删除前核对全部仓库及部门的成品来源，删除还需保护作废历史。 */
+    boolean inUseByMps(@Param("mpsId") Long mpsId, @Param("deleting") boolean deleting);
+
     /**
      * 执行流程：按来源行限定下游 -> 排除正在修改的整单 -> 汇总草稿、审核和过账数量。
      * @param ids 已授权且非空的配货或销售行集合

@@ -26,6 +26,15 @@
             FOR SHARE
         )
     </select>
+    <!-- 制单状态流转已在 RC 事务中锁定生产订单与制单，普通读避免逆序等待加工单锁。 -->
+    <select id="inUseByMps" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS(
+            SELECT 1 FROM mps_order m
+            JOIN cooperation_document h ON h.production_id=m.production_id AND h.deleted=0 AND h.mps_id=m.id
+            WHERE m.id=#{mpsId} AND m.deleted=0
+            <if test="!deleting">AND h.status != 'VOID'</if>
+        )
+    </select>
     <!-- 删除保留作废单历史，普通变更只检查有效占用。锁定读忽略事务中的旧快照。 -->
     <select id="referencesProduction" resultType="boolean" flushCache="true" useCache="false">
         SELECT EXISTS(
@@ -63,4 +72,100 @@
         EXISTS(SELECT 1 FROM cooperation_line l JOIN cooperation_document h ON h.id = l.document_id
                WHERE l.style_id = s.item_id AND l.sku_id = s.id AND l.deleted = 0 AND h.deleted = 0)
     </sql>
+    <!-- 只走业务来源主键。每张加工单返回一次单头费用，每次收、退、耗逐行计量。
+         领料只增加在外量，不再和核销重复计耗；结算单不再重复计算已收加工费。 -->
+    <resultMap id="costSource" type="com.diluxue.diplus.boot.module.business.cost.domain.bo.CostSourceBO" autoMapping="true">
+        <result property="transferIds" column="transfer_ids" typeHandler="com.diluxue.diplus.base.common.json.typehandler.LongJsonListTypeHandler"/>
+        <result property="requiredMaterialIds" column="required_material_ids" typeHandler="com.diluxue.diplus.base.common.json.typehandler.LongJsonListTypeHandler"/>
+    </resultMap>
+    <select id="costSources" resultMap="costSource" useCache="false" flushCache="true">
+        WITH RECURSIVE roots AS (
+            SELECT d.id, d.number, d.kind, d.version, d.create_time, d.extra_fee
+            FROM cooperation_document d
+            WHERE d.mps_id=#{id} AND d.kind='process' AND d.status='APPROVED' AND d.deleted=0
+        ), required AS (
+            SELECT b.document_id, ROW_NUMBER() OVER w AS rn,
+                   JSON_ARRAYAGG(b.material_id) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS materials
+            FROM roots r JOIN cooperation_line b ON b.document_id=r.id AND b.line_type='BOM' AND b.deleted=0
+            WINDOW w AS (PARTITION BY b.document_id ORDER BY b.id)
+        ), receipts AS (
+            SELECT h.id, h.number, h.kind, h.version, h.create_time, h.warehouse_id, r.id AS root_id,
+                   l.id AS line_id, l.quantity, l.style_id, l.sku_id, ordered.mps_line_id,
+                   COALESCE(l.price, ordered.price) AS price
+            FROM roots r
+            JOIN cooperation_document h ON h.source_id=r.id AND h.kind='processin'
+                AND h.status='POSTED' AND h.deleted=0
+            JOIN cooperation_line l ON l.document_id=h.id AND l.deleted=0 AND l.line_type='OUTPUT'
+            JOIN cooperation_line ordered ON ordered.id=l.source_line_id AND ordered.document_id=r.id
+                AND ordered.line_type='OUTPUT' AND ordered.deleted=0
+        ), transfer_chain AS (
+            <!-- 调拨后的批次主键为调拨行主键。逐级保留调拨单复核来源和两仓，断链价格置空阻止确认。 -->
+            SELECT i.line_id, i.line_id AS current_lot, i.warehouse_id, i.style_id, i.sku_id,
+                   i.mps_line_id, JSON_ARRAY() AS transfer_ids, 1 AS valid_chain
+            FROM receipts i
+            UNION ALL
+            SELECT c.line_id, t.id, d.target_warehouse_id, c.style_id, c.sku_id, c.mps_line_id,
+                   JSON_ARRAY_APPEND(c.transfer_ids,'$',d.id),
+                   c.valid_chain AND d.status='POSTED' AND d.deleted=0 AND t.deleted=0
+                       AND d.warehouse_id=c.warehouse_id AND d.target_warehouse_id!=d.warehouse_id
+                       AND t.style_id=c.style_id AND t.sku_id &lt;=> c.sku_id AND t.mps_line_id &lt;=> c.mps_line_id
+            FROM transfer_chain c
+            JOIN stock_line t ON t.lot_id=c.current_lot
+            JOIN stock_document d ON d.id=t.document_id AND d.kind='transfer'
+        ), src AS (
+            SELECT r.id, r.number, r.kind, r.version, r.create_time,
+                   NULL AS warehouse_id, r.id AS root_id, NULL AS line_id, NULL AS quantity, NULL AS price,
+                   NULL AS origin_id, NULL AS origin_kind, NULL AS lot_id, NULL AS material_id,
+                   NULL AS loss_quantity, r.extra_fee, NULL AS transfer_ids
+            FROM roots r
+            UNION ALL
+            SELECT i.id, i.number, i.kind, i.version, i.create_time,
+                   i.warehouse_id, i.root_id, i.line_id, i.quantity, i.price, r.id, r.kind,
+                   NULL, NULL, NULL, NULL, NULL
+            FROM receipts i JOIN roots r ON r.id=i.root_id
+            UNION ALL
+            SELECT h.id, h.number, h.kind, h.version, h.create_time,
+                   h.warehouse_id, i.root_id, l.id, l.quantity, i.price, i.id, i.kind,
+                   NULL, NULL, NULL, NULL, NULL
+            FROM receipts i
+            JOIN cooperation_document h ON h.source_id=i.id AND h.kind='processreturn'
+                AND h.status='POSTED' AND h.deleted=0
+            JOIN cooperation_line l ON l.document_id=h.id AND l.source_line_id=i.line_id AND l.deleted=0
+            UNION ALL
+            SELECT h.id, h.number, h.kind, h.version, h.create_time,
+                   h.warehouse_id, i.root_id, l.id, l.quantity,
+                   CASE WHEN c.valid_chain AND h.warehouse_id=c.warehouse_id AND l.style_id=c.style_id
+                             AND l.sku_id &lt;=> c.sku_id AND l.mps_line_id &lt;=> c.mps_line_id THEN i.price END,
+                   i.id, i.kind, NULL, NULL, NULL, NULL, c.transfer_ids
+            FROM transfer_chain c JOIN receipts i ON i.line_id=c.line_id
+            JOIN stock_line l ON l.lot_id=c.current_lot AND l.deleted=0
+            JOIN stock_document h ON h.id=l.document_id AND h.kind='factoryreject'
+                AND h.status='POSTED' AND h.deleted=0
+            UNION ALL
+            SELECT h.id, h.number, h.kind, h.version, h.create_time,
+                   h.warehouse_id, r.id, l.id, l.quantity, NULL, p.id, p.kind,
+                   chosen.stock_id, chosen.material_id, l.loss_quantity, NULL, NULL
+            FROM roots r
+            JOIN cooperation_document p ON p.source_id=r.id AND p.kind IN ('fabricpick','accessorypick')
+                AND p.status='POSTED' AND p.deleted=0
+            JOIN cooperation_document h ON h.source_id=p.id AND h.kind='consume'
+                AND h.status='POSTED' AND h.deleted=0
+            JOIN cooperation_line l ON l.document_id=h.id AND l.deleted=0
+            JOIN cooperation_line chosen ON chosen.id=l.source_line_id AND chosen.document_id=p.id
+                AND chosen.deleted=0 AND chosen.material_id=l.material_id AND chosen.stock_id=l.stock_id
+        )
+        SELECT src.id, src.number, src.kind, src.version,
+               src.warehouse_id, src.line_id, src.quantity, src.loss_quantity, src.lot_id, src.material_id,
+               src.extra_fee, b.document_id IS NOT NULL AS has_materials, b.materials AS required_material_ids,
+               src.transfer_ids, src.origin_id AS source_id, src.origin_id, src.origin_kind,
+               src.root_id, r.kind AS root_kind,
+               <include refid="com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao.costLotColumns"/>,
+               CASE WHEN src.kind='consume'
+                    THEN <include refid="com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao.costLotPrice"/>
+                    ELSE src.price END AS price
+        FROM src JOIN roots r ON r.id=src.root_id
+        LEFT JOIN required b ON src.kind='process' AND b.document_id=r.id AND b.rn=1
+        <include refid="com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao.costLotJoins"/>
+        ORDER BY src.create_time DESC, src.id DESC, src.line_id DESC
+    </select>
 </mapper>

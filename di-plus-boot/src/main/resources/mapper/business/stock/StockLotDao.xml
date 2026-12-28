@@ -25,7 +25,7 @@
     <!-- 历史模式保留已冲销的入库行，最终仅保留有效批次和确有非零流水的历史批次。 -->
     <sql id="sources">
         <!-- 旧供货表可能继承 ai_ci，联合结果统一使用项目排序规则，不改变原表和检索条件。 -->
-        SELECT r.id, r.warehouse_id, r.bin_id, r.material_id, NULL AS style_id, NULL AS sku_id,
+        SELECT r.id, r.warehouse_id, r.bin_id, r.material_id, NULL AS style_id, NULL AS sku_id, NULL AS mps_line_id,
                r.batch COLLATE utf8mb4_0900_as_cs AS batch, NULL AS po,
                r.color COLLATE utf8mb4_0900_as_cs AS color, NULL AS biz_size,
                r.spec COLLATE utf8mb4_0900_as_cs AS spec, r.unit COLLATE utf8mb4_0900_as_cs AS unit, r.purchase_id,
@@ -35,12 +35,14 @@
         WHERE r.kind IN ('Inbound','CooperationLot') AND r.lot_id=r.id AND r.material_id IS NOT NULL
         <if test="!history">AND r.status='POSTED' AND r.deleted=0</if>
         UNION ALL
-        SELECT l.id, d.warehouse_id, l.bin_id, NULL, l.style_id,l.sku_id,
+        SELECT l.id, d.warehouse_id, l.bin_id, NULL, l.style_id,l.sku_id, src.mps_line_id,
                CONCAT('PC-',l.id), l.po, COALESCE(NULLIF(l.color,''),sc.name COLLATE utf8mb4_0900_as_cs),
                COALESCE(NULLIF(l.biz_size,''),sz.name COLLATE utf8mb4_0900_as_cs), NULL, '件', NULL,
                'cooperation', d.id, d.kind, (d.status='POSTED' AND d.deleted=0 AND l.deleted=0)
         FROM cooperation_line l
         JOIN cooperation_document d ON d.id=l.document_id
+        LEFT JOIN cooperation_line src ON d.kind='processin' AND src.id=l.source_line_id
+            AND src.document_id=d.source_id AND src.deleted=0 AND src.line_type='OUTPUT'
         LEFT JOIN product_sku ps ON ps.id=l.sku_id AND ps.item_id=l.style_id
         LEFT JOIN product_item_color sc ON sc.id=ps.item_color_id AND sc.item_id=ps.item_id
         LEFT JOIN product_item_size sz ON sz.id=ps.item_size_id AND sz.item_id=ps.item_id
@@ -49,7 +51,7 @@
         UNION ALL
         <!-- 新物料批次与库存入库行同键，只投影一次。调拨、拆卷入库行的 lot_id 指向出库来源，不能用作新批次键。 -->
         SELECT l.id, IF(d.kind='transfer',d.target_warehouse_id,d.warehouse_id),
-               IF(d.kind='transfer',l.target_bin_id,l.bin_id), l.material_id, l.style_id,l.sku_id,
+               IF(d.kind='transfer',l.target_bin_id,l.bin_id), l.material_id, l.style_id,l.sku_id,l.mps_line_id,
                COALESCE(m.batch COLLATE utf8mb4_0900_as_cs,l.barcode,l.batch,CONCAT('PC-',l.id)),
                l.po, COALESCE(NULLIF(l.color,''),sc.name COLLATE utf8mb4_0900_as_cs),
                COALESCE(NULLIF(l.biz_size,''),sz.name COLLATE utf8mb4_0900_as_cs), l.spec, l.unit, NULL,
@@ -176,7 +178,7 @@
             ,claims AS (SELECT lot_id,SUM(qty) AS qty FROM (<include refid="claims"/>) c GROUP BY lot_id),
             <include refid="reservations"/>
         </if>
-        SELECT s.id,s.warehouse_id,s.bin_id,s.material_id,s.style_id,s.sku_id,s.batch,s.po,s.color,s.biz_size AS size,
+        SELECT s.id,s.warehouse_id,s.bin_id,s.material_id,s.style_id,s.sku_id,s.mps_line_id,s.batch,s.po,s.color,s.biz_size AS size,
                s.spec,s.unit,s.origin,s.origin_id,s.origin_kind,COALESCE(m.balance,0) AS balance,
                COALESCE(m.event_mark,0) AS event_mark
         <if test="pending">

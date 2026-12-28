@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot.module.business.cooperation.dao;
 
 import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationLine;
+import java.util.Collection;
 import java.util.List;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
@@ -12,6 +13,14 @@ import org.apache.ibatis.annotations.Param;
  */
 @Mapper
 public interface CooperationAllocationDao {
+    /** 按制单行汇总跨工序自制及外协净入库量，排除当前编辑的单据。 */
+    List<CooperationLine> mpsReceived(@Param("mpsLineIds") Collection<Long> mpsLineIds,
+                                      @Param("exceptStockId") Long exceptStockId, @Param("exceptCoopId") Long exceptCoopId);
+
+    /** 按制单行汇总本工序有效外协加工占用。 */
+    List<CooperationLine> mpsUsed(@Param("productionId") Long productionId, @Param("mpsId") Long mpsId,
+                                  @Param("processId") Long processId, @Param("exclude") Long exclude);
+
     /**
      * 按来源行合并所有未作废的占用；已过账退货只抵消原入库占用，结算不释放。
      * @param source 已核验的来源单

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.cost.dao.MpsCostDao">
+    <!-- 仅返回主键。JSON 核算依据由实体的 JacksonTypeHandler 读取。 -->
+    <select id="latestIds" resultType="java.lang.Long">
+        SELECT evt.id
+        FROM mps_cost evt
+        JOIN (SELECT mps_id, MAX(revision) AS revision FROM mps_cost WHERE mps_id IN
+            <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+            GROUP BY mps_id) last_event
+            ON last_event.mps_id = evt.mps_id AND last_event.revision = evt.revision
+    </select>
+</mapper>

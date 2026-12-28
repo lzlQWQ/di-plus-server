@@ -2,9 +2,12 @@ package com.diluxue.diplus.boot.module.business.supply.dao;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.boot.module.business.cost.domain.bo.CostSourceBO;
+import com.diluxue.diplus.boot.module.business.schedule.domain.bo.ScheduleLineBO;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
 import com.diluxue.diplus.boot.module.business.supply.domain.dto.InspectionSearchDTO;
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -14,6 +17,33 @@ import org.apache.ibatis.annotations.Param;
 /** 行锁和只供服务内部使用的跨部门占用合计。 */
 @Mapper
 public interface SupplyDao extends BaseMapper<SupplyRecord> {
+    /**
+     * 读取公司共享的每日排产总数，不暴露其他部门单据明细。
+     * @param line 已核验可见的产线
+     * @param start 起日，含当日
+     * @param end 止日，含当日
+     * @return 只包含日期、有效占用合计和现有产能，访问失败抛出数据异常
+     */
+    List<SupplyRecord> scheduleUsage(@Param("line") Long line, @Param("start") LocalDate start,
+                                     @Param("end") LocalDate end);
+
+    /**
+     * 按已通过部门和建档人权限的排产单批量读取有效的工厂及产线标签。
+     * @param ids 服务端核定的排产单主键，非空
+     * @return 仍满足关联条件的记录和名称，不可用产线名称为空
+     */
+    List<ScheduleLineBO> scheduleLabels(@Param("ids") List<Long> ids);
+
+    /**
+     * 汇总可见生产行的已排数量，只有具备全部排产范围时允许请求此值。
+     * @param ids 通过来源范围及字段授权的生产行，非空
+     * @return 各生产行草稿与已审核合计，不返回具体排产单
+     */
+    List<SupplyRecord> scheduledQuantities(@Param("ids") List<Long> ids);
+
+    /** 制单已加锁后复核配码行及领退料引用。删除时保留已作废记录的历史追溯。 */
+    boolean inUseByMps(@Param("mpsId") Long mpsId, @Param("deleting") boolean deleting);
+
     /**
      * 按不同来源实际范围筛选非收货检验。
      * @param accessory 是否辅料
@@ -162,4 +192,12 @@ public interface SupplyDao extends BaseMapper<SupplyRecord> {
     int event(@Param("id") Long id, @Param("row") SupplyRecord row, @Param("action") String action,
               @Param("delta") BigDecimal delta, @Param("user") Long user, @Param("time") java.time.LocalDateTime time);
     List<java.util.Map<String,Object>> history(@Param("id") Long id, @Param("lot") boolean lot);
+
+    /**
+     * 读取已过账领补退料及已审报工、验收。核算服务须逐笔复核原单、批次和价格权限，任何越界都不能少计成本。
+     *
+     * @param id 已核对生产订单、制单范围的制单主键
+     * @return 核算依据，无来源时为空列表，查询失败则中止本次核算
+     */
+    List<CostSourceBO> costSources(@Param("id") Long id);
 }
