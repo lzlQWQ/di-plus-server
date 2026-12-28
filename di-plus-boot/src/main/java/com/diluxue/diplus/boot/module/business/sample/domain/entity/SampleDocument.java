@@ -33,6 +33,10 @@ public class SampleDocument extends BaseEntity implements PageDesignService.Row 
     /** 款号。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public Long styleId;
+    /** 由生产订单转入时一次性绑定，后续不允许改挂。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @TableField(updateStrategy = FieldStrategy.NEVER)
+    public Long productionOrderId;
     /** 客户。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public Long customerId;
@@ -84,6 +88,10 @@ public class SampleDocument extends BaseEntity implements PageDesignService.Row 
     /** 移除明细后保留原值。 */
     @TableLogic
     public Boolean deleted;
+    /** 仅明细工作簿加载，原单查询和写入不映射此列。 */
+    @TableField(exist = false)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private List<SampleLine> lines;
     /** 仅传递经页面设计模块校验的扩展值。 */
     @TableField(exist = false)
     @AuditField(policy = AuditFieldPolicy.IGNORE)

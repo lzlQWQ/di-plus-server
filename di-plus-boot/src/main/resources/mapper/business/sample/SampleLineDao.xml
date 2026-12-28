@@ -14,4 +14,37 @@
                               WHERE r.line_id = l.id AND r.document_id = h.id)
         )
     </select>
+    <!-- 固定字段表达式与归还记录显示一致，不向响应新增明细正文。 -->
+    <sql id="returnColumn">
+        <choose>
+            <when test="header.field == 'variant'">CONCAT(l.biz_seq, ' · ', l.color, ' / ', l.biz_size)</when>
+            <when test="header.field == 'pieceCode'">l.piece_code</when>
+            <when test="header.field == 'returnDate'">r.create_time</when>
+            <when test="header.field == 'returnQuantity'">r.quantity</when>
+            <otherwise>NULL</otherwise>
+        </choose>
+    </sql>
+
+    <!-- 借出行和流水必须属于同一张已授权借单。原始行号为数值，排序按原行次序。 -->
+    <select id="returnHistory" resultType="com.diluxue.diplus.boot.module.business.sample.domain.vo.SampleReturnVO">
+        SELECT CAST(r.id AS CHAR) AS id, CAST(r.line_id AS CHAR) AS lineId, CAST(r.quantity AS CHAR) AS returnQuantity,
+               r.create_time AS returnDate
+        FROM sample_return r
+        JOIN sample_line l ON l.id = r.line_id AND l.document_id = r.document_id AND l.deleted = 0
+        WHERE r.document_id = #{doc}
+        <foreach collection="query.headerFilters" item="header" nullable="true">
+            AND INSTR(CAST(<include refid="returnColumn"/> AS CHAR CHARACTER SET utf8mb4)
+                COLLATE utf8mb4_0900_as_cs, #{header.term}) > 0
+        </foreach>
+        ORDER BY
+        <if test="query.headerSort != null">
+            <bind name="header" value="query.headerSort"/>
+            <choose>
+                <when test="header.field == 'variant'">l.biz_seq</when>
+                <otherwise><include refid="returnColumn"/></otherwise>
+            </choose>
+            <choose><when test="header.asc">ASC,</when><otherwise>DESC,</otherwise></choose>
+        </if>
+        r.document_version DESC, r.line_id, r.id
+    </select>
 </mapper>

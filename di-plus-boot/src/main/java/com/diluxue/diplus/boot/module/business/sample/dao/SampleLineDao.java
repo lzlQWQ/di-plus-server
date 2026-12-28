@@ -3,6 +3,7 @@ package com.diluxue.diplus.boot.module.business.sample.dao;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.boot.module.business.sample.domain.entity.SampleLine;
+import com.diluxue.diplus.boot.module.business.sample.domain.dto.SampleReturnDTO;
 import com.diluxue.diplus.boot.module.business.sample.domain.entity.SampleReturnEntry;
 import com.diluxue.diplus.boot.module.business.sample.domain.vo.SampleReturnVO;
 import java.time.LocalDateTime;
@@ -41,10 +42,9 @@ public interface SampleLineDao extends BaseMapper<SampleLine> {
     @Select("SELECT line_id AS id,SUM(quantity) AS quantity FROM sample_return WHERE document_id=#{doc} GROUP BY line_id")
     List<SampleLine> returned(@Param("doc") Long documentId);
 
-    /** 按借单版本分批倒序，单个批次按原借样行排序。 */
-    @Select("SELECT CAST(id AS CHAR) AS id, CAST(line_id AS CHAR) AS lineId, CAST(quantity AS CHAR) AS returnQuantity, "
-            + "create_time AS returnDate FROM sample_return WHERE document_id=#{doc} ORDER BY document_version DESC,line_id")
-    Page<SampleReturnVO> returnHistory(Page<SampleReturnVO> page,@Param("doc") Long documentId);
+    /** 校验所属原行后按授权表头筛选、排序，借单版本与行主键作为稳定次序。 */
+    Page<SampleReturnVO> returnHistory(Page<SampleReturnVO> page,@Param("doc") Long documentId,
+                                       @Param("query") SampleReturnDTO.HistoryQuery query);
 
     /** 每次归还只释放本行件数。先按借单明细扣减，再按款色尺码汇总，避免多批归还重复统计原数量。 */
     @Select("SELECT l.color,l.biz_size AS size,SUM(l.quantity - COALESCE((SELECT SUM(r.quantity) FROM sample_return r "

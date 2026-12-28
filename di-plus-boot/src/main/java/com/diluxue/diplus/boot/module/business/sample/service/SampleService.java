@@ -12,6 +12,11 @@ import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
 import com.diluxue.diplus.base.module.support.file.service.FileService;
 import com.diluxue.diplus.boot.module.business.sample.domain.dto.SamplePlanDTO;
 import jakarta.annotation.Resource;
+import com.diluxue.diplus.boot.module.business.order.dao.TradeOrderDao;
+import com.diluxue.diplus.boot.module.business.order.dao.OrderLineDao;
+import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity;
+import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
+import com.diluxue.diplus.boot.module.business.order.service.OrderKind;
 import com.diluxue.diplus.boot.module.business.customer.domain.entity.CustomerArchiveEntity;
 import com.diluxue.diplus.boot.module.business.customer.service.CustomerArchiveService;
 import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
@@ -19,7 +24,9 @@ import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemDao
 import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemEntity;
 import com.diluxue.diplus.boot.module.business.product.item.dao.*;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.*;
-import com.diluxue.diplus.boot.module.business.sample.controller.admin.SampleController.Query;
+import com.diluxue.diplus.boot.module.business.sample.domain.dto.SampleQueryDTO;
+import com.diluxue.diplus.base.common.domain.PageParam;
+import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.boot.module.business.sample.dao.*;
 import com.diluxue.diplus.boot.module.business.sample.domain.dto.SampleUpdateDTO;
 import com.diluxue.diplus.boot.module.business.sample.domain.dto.SampleReturnDTO;
@@ -55,6 +62,10 @@ public class SampleService {
     private final FieldAccess fields;
     private final PageDesignService design;
     private final DataScopeOperations scopes;
+    @Resource
+    private TradeOrderDao productionOrders;
+    @Resource
+    private OrderLineDao productionLines;
     private final DataScopeResolver resolver;
     private final ProductItemDao styles;
     private final ProductItemColorDao colors;
@@ -473,6 +484,39 @@ public class SampleService {
         return headers(quote,List.of(source),true).getFirst();
     }
 
+    /**
+     * 款号新增用料取最近一张已审核报价的同物料合计单耗。
+     * 先限定来源字段和范围，再锁定原单复核状态。不可见时禁止以更旧的报价替代。
+     *
+     * @param styleId 已锁定款号
+     * @param materialIds 仅包含本次新增且未填单耗的物料
+     * @return 本次获准带入的物料单耗
+     */
+    public Map<Long, BigDecimal> defaultMaterialUsage(Long styleId, Set<Long> materialIds) {
+        if (materialIds.isEmpty()) return Map.of();
+        RequestUtil.requireOpenRoute("GET /openapi/sample/quote/{id}");
+        require(granted(quote.permission + "query") && List.of("styleId", "status", "materialId", "quantity").stream()
+                .allMatch(key -> authorized(quote, key)));
+        require(lookup("materialId", materialIds, null, true).size() == materialIds.size());
+        var latest = documents.selectPage(new Page<>(1, 1, false), Wrappers.lambdaQuery(SampleDocument.class)
+                .select(SampleDocument::getId).eq(SampleDocument::getKind, quote.name())
+                .eq(SampleDocument::getStatus, APPROVED).eq(SampleDocument::getStyleId, styleId)
+                .orderByDesc(SampleDocument::getCreateTime, SampleDocument::getId)).getRecords();
+        if (latest.isEmpty()) return Map.of();
+        var source = read(quote, latest.getFirst().id, true);
+        require(APPROVED.equals(source.status) && styleId.equals(source.styleId) && sourceStyleVisible(source));
+        if (source.customerId != null) {
+            require(authorized(quote, "customerId") && !lookup("customerId", Set.of(source.customerId), null, true).isEmpty());
+        }
+        var quantities = new HashMap<Long, BigDecimal>();
+        for (var row : children(source.id)) {
+            if (row.materialId != null && materialIds.contains(row.materialId) && row.quantity != null) {
+                quantities.merge(row.materialId, row.quantity, BigDecimal::add);
+            }
+        }
+        return quantities;
+    }
+
     /** 预览不持锁，提交重新加锁并校验最新数据。 */
     private SampleDocument pricingSource(Long id, boolean lock) {
         require(authorized(quote,"amount") && authorized(quote,"status") && authorized(quote,"styleId"));
@@ -574,45 +618,76 @@ public class SampleService {
         return visible;
     }
 
+    /**
+     * 复核普通单据范围、操作和明细字段权限 -> 限制为原单已保存行 -> 批量装入可见动态列。
+     * @param kind 样衣入口
+     * @param id 原单主键
+     * @param section 已登记的明细组
+     * @param writing 是否导入草稿预览
+     * @return 只供工作簿服务使用的原单，不作为接口响应
+     */
+    @Transactional(readOnly=true)
+    public SampleDocument workbook(SampleKind kind, Long id, String section, boolean writing) {
+        require("lines".equals(section) && granted(kind.permission+(writing ? "import" : "export")) && authorized(kind,"lines"));
+        // 本人关联的展示范围不得用于批量导出或修改预览。
+        var document=read(kind,id,false);
+        if (writing) {
+            require(granted(kind.permission+"update") && authorized(kind,"status") && fields.canEdit(kind.resource,"lines"));
+            check(DRAFT.equals(document.status),"请先选择可修改的草稿");
+        }
+        // 不导出业务正文，工作簿只读取原行主键与获授权动态值。
+        document.setLines(children(id));
+        design.fillRows(kind.resource,id,"lines",document.getLines(),SampleLine::getId);
+        return document;
+    }
+
     /** 只支持授权列检索，范围及动态筛选都在分页前执行。 */
     @Transactional(readOnly=true)
-    public SampleVO.Listing page(SampleKind k, Query input) {
+    public PageResult<SampleVO> page(SampleKind k, SampleQueryDTO input) {
         require(granted(k.permission+"query"));
+        // 先取本入口实际投影列，禁止用同表其他单据的列或行字段推断数量。
+        var requested=input.requestedHeaders();
+        for (String key:requested) {
+            require((k.headers.contains(key) || Set.of("number","status","createTime","updateTime").contains(key)
+                    || (k==wage || k==quote) && "amount".equals(key) || k==loan && "returnDate".equals(key)) && authorized(k,key));
+        }
         var q=Wrappers.lambdaQuery(SampleDocument.class).eq(SampleDocument::getKind,k.name());
         // 先校验来源范围再计数。明细过滤采用存在性判定，避免重复行导致分页失真。
-        if (input.styleId()!=null) {
-            requireReference(k,"styleId",input.styleId());
-            q.eq(SampleDocument::getStyleId,input.styleId());
+        if (input.getStyleId()!=null) {
+            requireReference(k,"styleId",input.getStyleId());
+            q.eq(SampleDocument::getStyleId,input.getStyleId());
         }
-        if (input.sourceId()!=null) {
-            requireReference(k,"sourceId",input.sourceId());
+        if (input.getSourceId()!=null) {
+            requireReference(k,"sourceId",input.getSourceId());
             if (k==wage) {
-                var docs=wagesWithVisibleWork(input.sourceId());
+                var docs=wagesWithVisibleWork(input.getSourceId());
                 q.and(where -> {
                     where.exists("SELECT 1 FROM sample_line l WHERE l.document_id=sample_document.id AND l.deleted=0 "
-                            + "AND l.work_line_id IS NULL AND l.source_id={0}",input.sourceId());
+                            + "AND l.work_line_id IS NULL AND l.source_id={0}",input.getSourceId());
                     if (!docs.isEmpty()) where.or().in(SampleDocument::getId,docs);
                 });
-            } else q.eq(SampleDocument::getSourceId,input.sourceId());
+            } else q.eq(SampleDocument::getSourceId,input.getSourceId());
         }
-        if (input.employeeId()!=null) {
-            requireReference(k,"employeeId",input.employeeId());
-            if (k.columns.contains("employeeId")) q.exists("SELECT 1 FROM sample_line l WHERE l.document_id=sample_document.id AND l.deleted=0 AND l.employee_id={0}",input.employeeId());
-            else q.eq(SampleDocument::getEmployeeId,input.employeeId());
+        if (input.getEmployeeId()!=null) {
+            requireReference(k,"employeeId",input.getEmployeeId());
+            if (k.columns.contains("employeeId")) q.exists("SELECT 1 FROM sample_line l WHERE l.document_id=sample_document.id AND l.deleted=0 AND l.employee_id={0}",input.getEmployeeId());
+            else q.eq(SampleDocument::getEmployeeId,input.getEmployeeId());
         }
-        if (input.keyword()!=null && !input.keyword().isBlank()) {
+        if (input.getKeyword()!=null && !input.getKeyword().isBlank()) {
             require(authorized(k,"number"));
-            q.like(SampleDocument::getNumber,input.keyword().strip());
+            q.like(SampleDocument::getNumber,input.getKeyword().strip());
         }
-        if (input.status()!=null && !input.status().isBlank()) {
+        if (input.getStatus()!=null && !input.getStatus().isBlank()) {
             require(authorized(k,"status"));
-            q.eq(SampleDocument::getStatus,input.status());
+            q.eq(SampleDocument::getStatus,input.getStatus());
         }
-        if (input.extensionFilter()!=null && !input.extensionFilter().isBlank()) design.restrict(q,k.resource,input.extensionFilter());
+        if (input.getExtensionFilter()!=null && !input.getExtensionFilter().isBlank()) design.restrict(q,k.resource,input.getExtensionFilter());
+        // 使用统一表头绑定，并在同值时按创建时间和主键稳定分页。
+        input.applyHeaders(q,requested,resolver::resolve);
         q.orderByDesc(SampleDocument::getCreateTime,SampleDocument::getId);
-        var page=documents.selectPage(new Page<>(input.pageNum(),input.pageSize()),
+        var page=documents.selectPage(new Page<>(input.getPageNum(),input.getPageSize()),
                 scopes.read(q,k.scope,SampleDocument::getDepartmentId,SampleDocument::getCreateBy));
-        return new SampleVO.Listing(page.getTotal(),headers(k,page.getRecords(),false).stream().map(SampleVO::new).toList());
+        return PageUtil.convert2PageResult(page,headers(k,page.getRecords(),false).stream().map(SampleVO::new).toList());
     }
 
     /** 只返回调用人当前可以查看的字段。 */
@@ -637,6 +712,24 @@ public class SampleService {
     @Transactional(readOnly=true)
     public Map<String,Object> snapshot(SampleKind k, Long id) {
         return project(k,id,true);
+    }
+
+    /**
+     * 严格复核借出来源 -> 复用归还历史授权和动态列投影 -> 仅对显式选择归还组的通知加载流水。
+     * @param id 借单主键
+     * @return 含当前借单归还记录的授权快照
+     */
+    @Transactional(readOnly=true)
+    public Map<String,Object> returnSnapshot(Long id) {
+        // 主单必须在普通数据范围内，人员关联只读权不能用于通知。
+        var result=project(loan,id,true);
+        // 不允许因分页上限悄悄遗漏历史归还事件。
+        var query=new SampleReturnDTO.HistoryQuery();
+        query.setPageSize(500L);
+        var history=returnHistory(id,query);
+        check(history.total()==history.list().size(),"单据归还流水超过 500 条，请在归还记录中核对");
+        result.put("returns",history.list());
+        return result;
     }
 
     /** 先核对原单再取明细及子表动态值，无整组权限时不返回任何行标识。 */
@@ -865,15 +958,18 @@ public class SampleService {
      * 核对操作与字段 -> 核对已审来源及款号范围 -> 准确匹配或按页生成。
      */
     @Transactional(readOnly=true)
-    public SampleReturnVO.Pieces pieces(Long sourceId,String code,int pageNum,int pageSize) {
+    public SampleReturnVO.Pieces pieces(Long sourceId,String code,SampleReturnDTO.PieceQuery query) {
         require(granted(loan.permission+"query") && granted(loan.permission+"scan") && authorized(loan,"pieceCode"));
-        check(pageNum>=1 && pageNum<=1000000 && pageSize>=1 && pageSize<=500,"请核对逐件码分页参数");
+        // 授权覆盖本入口三列和样品订单来源，禁止在申请的表头条件里混入其他列。
+        PageUtil.validateHeaders(query);
+        check(query.getPageNum()>=1 && query.getPageNum()<=1000000 && query.getPageSize()>=1 && query.getPageSize()<=500,
+                "请核对逐件码分页参数");
         check(code==null || code.length()<=64,"逐件码最多 64 个字符");
         // 不允许用已作废订单、隐藏样品订单或越权款号生成借样标签。
         var source=read(order,sourceId,false);
         require(sourceStyleVisible(source));
         check(APPROVED.equals(source.status),"请选择已审核样品订单");
-        return piecePage(source.number,children(sourceId),code==null?"":code.strip(),pageNum,pageSize);
+        return piecePage(source.number,children(sourceId),code==null?"":code.strip(),query);
     }
 
     /**
@@ -901,24 +997,63 @@ public class SampleService {
                 ? row : null;
     }
 
-    /** 指定码只查一件。按页生成时跳过前页整行，绝不按订单总量分配内存。 */
-    static SampleReturnVO.Pieces piecePage(String number,List<SampleLine> rows,String code,int page,int size) {
+    /**
+     * 校验标签来源和表头 -> 在全部原行筛选颜色尺码与件码 -> 跳过整行区间并定位本页件序。
+     * @param number 单号
+     * @param rows 服务端已授权的原样品行
+     * @param code 精确扫码值，空串表示列表
+     * @param query 列表表头和分页
+     * @return 全部匹配标签的总数及当前页，精确扫码不展开其余件序
+     */
+    static SampleReturnVO.Pieces piecePage(String number,List<SampleLine> rows,String code,SampleReturnDTO.PieceQuery query) {
         var source=pieceRows(number,rows);
+        // 数量可达十八位，禁止为排序或筛选展开整单。
+        var filters=new HashMap<String,String>();
+        if (query.getHeaderFilters()!=null) {
+            for (PageParam.HeaderFilter filter:query.getHeaderFilters()) filters.put(filter.getField(),filter.getValue().strip());
+        }
+        String text=filters.getOrDefault("pieceCode","");
+        String color=filters.getOrDefault("color","");
+        String size=filters.getOrDefault("size","");
+        source.values().removeIf(row -> !color.isEmpty() && (row.color==null || !row.color.contains(color))
+                || !size.isEmpty() && (row.size==null || !row.size.contains(size)));
+        long page=query.getPageNum();
         if (!code.isEmpty()) {
-            var match=findPiece(source,code);
+            // 扫码走精确匹配，不受总行数上限影响，也不能跳过客户端明确指定的筛选。
+            var match=code.contains(text) ? findPiece(source,code) : null;
             return match==null ? new SampleReturnVO.Pieces(0,List.of())
                     : new SampleReturnVO.Pieces(1,page==1?List.of(new SampleReturnVO.Piece(code,match.color,match.size)):List.of());
         }
-        // 使用安全整数边界，超大单据仍可按完整标签定位。
+        // 逐件码按原行号和行内件序自然排序，其他列同值时始终以原行号升序稳定分页。
+        var sort=query.getHeaderSort();
+        boolean reverseNumbers=sort!=null && "pieceCode".equals(sort.getField()) && !sort.getAsc();
+        Comparator<SampleLine> orderBy=Comparator.comparing(row -> row.seq);
+        if (sort!=null && !"pieceCode".equals(sort.getField())) {
+            Comparator<SampleLine> labels=Comparator.comparing(row -> "color".equals(sort.getField()) ? row.color : row.size,
+                    Comparator.nullsLast(java.text.Collator.getInstance(Locale.CHINA)));
+            orderBy=(sort.getAsc() ? labels : labels.reversed()).thenComparing(orderBy);
+        } else if (reverseNumbers) orderBy=orderBy.reversed();
+        // 片段可能完全位于单号或行号内，也可能跨过最后一个分隔符，后一种要求件序以前缀开头。
+        int split=text.lastIndexOf('-')+1;
+        String anchor=text.substring(0,split);
+        String digits=text.substring(split);
+        var matcher=digits.matches("[0-9]{1,18}") ? new SamplePieceNumbers(digits,split>0) : null;
         var result=new ArrayList<SampleReturnVO.Piece>();
-        long offset=(long)(page-1)*size;
+        long offset=(page-1)*query.getPageSize();
         long total=0;
-        for (var entry:source.entrySet()) {
+        for (var entry:source.entrySet().stream().sorted(Map.Entry.comparingByValue(orderBy)).toList()) {
             var row=entry.getValue();
-            long count=row.quantity.longValueExact();
+            String prefix=entry.getKey()+"-";
+            boolean whole=prefix.contains(text);
+            if (!whole && (matcher==null || !prefix.endsWith(anchor))) continue;
+            long limit=row.quantity.longValueExact();
+            long count=whole ? limit : matcher.count(limit);
             check(count<=9_007_199_254_740_991L-total,"来源数量过大，请按完整逐件码查询");
-            for (long index=Math.max(1,offset-total+1);index<=count && result.size()<size;index++) {
-                result.add(new SampleReturnVO.Piece(entry.getKey()+"-"+index,row.color,row.size));
+            // 跳过之前的匹配区间，只对本页返回的最多 500 个标签反求件序。
+            for (long index=Math.max(1,offset-total+1);index<=count && result.size()<query.getPageSize();index++) {
+                long rank=reverseNumbers ? count-index+1 : index;
+                long serial=whole ? rank : matcher.serial(rank,limit);
+                result.add(new SampleReturnVO.Piece(prefix+serial,row.color,row.size));
             }
             total+=count;
         }
@@ -1122,6 +1257,40 @@ public class SampleService {
         return doc;
     }
 
+    /** 新增报价时核验生产来源的转单授权、范围、审核版本和款号，已关联的报价不可改款或改挂。 */
+    private void bindProduction(SampleKind kind, SampleUpdateDTO input, SampleDocument doc, boolean add) {
+        var id = input.getProductionOrderId();
+        if (id == null && input.getProductionOrderVersion() == null) {
+            verifyProduction(doc, null, false);
+            return;
+        }
+        require(add && kind == quote && id != null && input.getProductionOrderVersion() != null
+                && granted("order:productionorder:transfer"));
+        doc.productionOrderId = id;
+        verifyProduction(doc, input.getProductionOrderVersion(), false);
+    }
+
+    /** 编辑或审批既有关联时按当前操作人重新核对生产单范围及款号，不能沿用转入时的授权。 */
+    private void verifyProduction(SampleDocument doc, Integer version, boolean voiding) {
+        var id = doc.productionOrderId;
+        if (id == null) return;
+        require(granted("order:productionorder:query") && authorized(quote, "styleId")
+                && fields.canView("productionOrderLine", "itemId")
+                && List.of("orderNo","status","adjustmentStatus","lines")
+                .stream().allMatch(key -> fields.canView("productionOrder", key)));
+        RequestUtil.requireOpenRoute(version == null ? "GET /openapi/order/production-order/{id}"
+                : "GET /openapi/order/production-order/{id}/transfer-preview");
+        var filter = Wrappers.lambdaQuery(TradeOrderEntity.class)
+                .eq(TradeOrderEntity::getKind, OrderKind.PRODUCTION_ORDER.name()).eq(TradeOrderEntity::getId, id)
+                .eq(version != null, TradeOrderEntity::getVersion, version)
+                .in(!voiding, TradeOrderEntity::getStatus, APPROVED, "FINANCED");
+        var source = productionOrders.selectOne(scopes.query(filter, OrderKind.PRODUCTION_ORDER.scope,
+                TradeOrderEntity::getDepartmentId).last("FOR SHARE"));
+        check(source != null && (voiding || !"PENDING".equals(source.getAdjustmentStatus())) && doc.styleId != null
+                && productionLines.exists(Wrappers.lambdaQuery(OrderLineEntity.class).eq(OrderLineEntity::getOrderId, id)
+                .eq(OrderLineEntity::getItemId, doc.styleId)), "生产订单、款号或审核版本已变更，请重新转入");
+    }
+
     /** 草稿保存。单据头、明细、扩展列与来源占用在同一事务内更新。 */
     @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
     public String save(SampleKind k,SampleUpdateDTO input,boolean add) {
@@ -1135,6 +1304,9 @@ public class SampleService {
             BeanUtils.copyProperties(previous,doc);
         }
         patch(k,doc,input.getValues(),add);
+        bindProduction(k, input, doc, add);
+        check(add || previous.productionOrderId == null || Objects.equals(previous.styleId,doc.styleId),
+                "生产订单转入的报价不能修改款号");
         Long oldReview=add ? null : previous.repairReviewId;
         boolean changeReview=k==schedule && !Objects.equals(oldReview,doc.repairReviewId);
         if (changeReview) {
@@ -1180,13 +1352,22 @@ public class SampleService {
 
     /** 按借单读取历史，人员关联的只读范围不用于归还写入。 */
     @Transactional(readOnly=true)
-    public SampleReturnVO.History returnHistory(Long id,int pageNum,int pageSize) {
+    public SampleReturnVO.History returnHistory(Long id,SampleReturnDTO.HistoryQuery query) {
         require(granted(loan.permission+"returnHistory") && authorized(loan,"returnDate") && authorized(loan,"returnQuantity"));
         requireReturnSourceFields();
-        check(pageNum>=1 && pageNum<=1000000 && pageSize>=1 && pageSize<=500,"请核对归还记录页码和每页条数");
+        // 即使借样记录可看，逐件码仍需同时核对来源单和借出行权限，排序也不能绕过。
+        PageUtil.validateHeaders(query);
+        if (query.getHeaderFilters()!=null && query.getHeaderFilters().stream().anyMatch(f -> "pieceCode".equals(f.getField()))
+                || query.getHeaderSort()!=null && "pieceCode".equals(query.getHeaderSort().getField())) {
+            require(authorized(loan,"pieceCode"));
+        }
+        check(query.getPageNum()>=1 && query.getPageNum()<=1000000 && query.getPageSize()>=1 && query.getPageSize()<=500,
+                "请核对归还记录页码和每页条数");
         var doc=read(loan,id,false,true);
         require(sourceStyleVisible(read(order,doc.sourceId,false)));
-        var page=lines.returnHistory(new Page<>(pageNum,pageSize),id);
+        var page=lines.returnHistory(new Page<>(query.getPageNum(),query.getPageSize()),id,query);
+        // 按归还事件主键回填，分两次归还同一借出行时保留两套独立值。
+        design.fillRows(loan.resource,id,"returns",page.getRecords(),row -> Long.valueOf(row.getId()));
         return new SampleReturnVO.History(page.getTotal(),page.getRecords());
     }
 
@@ -1223,10 +1404,33 @@ public class SampleService {
         var time=DateUtil.now().withNano(0);
         check(lines.recordReturns(doc.id,doc.version,entries,RequestUtil.getRequestUserId(),time)==entries.size(),
                 "归还登记失败，请刷新重试");
+        // 分次归还和整单还清走同一必填与权限校验，任何一项失败都回滚原流水。
+        saveReturnFields(doc.id,entries,request);
         if (batch.complete()) {
             doc.status=RETURNED;
             doc.returnDate=time.toLocalDate();
         }
+    }
+
+    /**
+     * 按校验后的借出行主键匹配请求 -> 按真实归还流水主键增量追加 -> 保留历史批次。
+     * @param id 已锁定的借单主键
+     * @param entries 当前批次服务端分配的归还记录
+     * @param request 按借出行提交的归还申请，整单还清时为空
+     */
+    void saveReturnFields(Long id,List<SampleReturnEntry> entries,List<SampleReturnDTO.Item> request) {
+        // 归还行按业务校验后生成，不能使用客户端传入的流水主键或表格行号。
+        Map<Long,SampleReturnDTO.Item> byLine=request==null ? Map.of()
+                : request.stream().collect(Collectors.toMap(SampleReturnDTO.Item::lineId,item -> item));
+        // 归还记录只允许新增，未出现的历史行不删除或迁移。
+        var changes=entries.stream().map(entry -> {
+            var value=new SampleReturnVO();
+            var input=byLine.get(entry.lineId());
+            if (input!=null) value.setRowExtensions(input.rowExtensions());
+            return value;
+        }).toList();
+        design.saveRowChanges(loan.resource,id,"returns",changes,Collections.nCopies(entries.size(),null),
+                entries.stream().map(SampleReturnEntry::id).toList(),Set.of());
     }
 
     /** 审核与归还不接受夹带表单。审核时复核来源资格和借出额度，撤销来源须先处理引用单据。 */
@@ -1235,6 +1439,7 @@ public class SampleService {
         require(k.transitions().contains(action) && granted(k.permission+action) && authorized(k,"status"));
         var doc=read(k,input.id(),true);
         check(Objects.equals(doc.version,input.version()),"单据版本已更新，请刷新");
+        if (k == quote) verifyProduction(doc, null, "void".equals(action));
         String previous=doc.status;
         switch (action) {
             case "approve" -> {

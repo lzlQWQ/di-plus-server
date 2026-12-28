@@ -1,7 +1,15 @@
 package com.diluxue.diplus.boot.module.business.sample.controller.admin;
 
 import cn.dev33.satoken.annotation.SaCheckLogin;
+import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
+import com.diluxue.diplus.boot.module.business.sample.domain.dto.SampleQueryDTO;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
+import com.diluxue.diplus.boot.module.system.design.PageWorkbook;
+import jakarta.servlet.http.HttpServletResponse;
+import java.io.IOException;
+import java.util.Map;
+import org.springframework.web.multipart.MultipartFile;
 import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
 import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
 import com.diluxue.diplus.boot.module.business.sample.domain.dto.SampleUpdateDTO;
@@ -10,7 +18,6 @@ import com.diluxue.diplus.boot.module.business.sample.service.*;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
-import jakarta.validation.constraints.*;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
 import java.util.List;
@@ -24,11 +31,13 @@ import java.util.List;
 @OperateLog(recordResponseData=false)
 public class SampleController {
     private final SampleService service;
+    /** 明细工作簿与其他业务入口复用统一的版本核验、字段裁剪和文件限制。 */
+    private final PageWorkbook workbook;
 
     /** 按当前入口授权和动态筛选分页。 */
     @GetMapping("/page")
     @Operation(summary="查询样衣业务单据列表")
-    public ResponseDTO<SampleVO.Listing> queryPage(@PathVariable SampleKind kind, @Valid Query query) {
+    public ResponseDTO<PageResult<SampleVO>> queryPage(@PathVariable SampleKind kind, @Valid SampleQueryDTO query) {
         return ResponseDTO.ok(service.page(kind,query));
     }
 
@@ -75,8 +84,38 @@ public class SampleController {
         return ResponseDTO.ok(service.transition(kind,transition,input));
     }
 
-    /** 单号、状态、授权动态列以及指定款号或样品订单的精确筛选。 */
-    public record Query(@Min(1) @Max(1000000) int pageNum, @Min(1) @Max(500) int pageSize,
-            @Size(max=100) String keyword, @Size(max=20) String status, String extensionFilter,
-            @Min(1) Long styleId, @Min(1) Long sourceId, @Min(1) Long employeeId) {}
+    /**
+     * 校验导出与记录范围 -> 获取单据原行 -> 按页面版本写出授权动态列。
+     * @param kind 样衣入口
+     * @param id 已保存单据
+     * @param section 单据明细组
+     * @param response 工作簿下载流
+     * @throws IOException 输出失败
+     */
+    @GetMapping("/{id}/row-fields/export")
+    @Operation(summary="导出样衣明细动态列")
+    public void exportRowFields(@PathVariable SampleKind kind, @PathVariable Long id,
+                                @RequestParam String section, HttpServletResponse response) throws IOException {
+        // 只将服务端已核对的行键和授权扩展值送入导出器。
+        var document=service.workbook(kind,id,section,false);
+        workbook.exportRows(PageModule.valueOf(kind.resource),section,document,document.version,response);
+    }
+
+    /**
+     * 校验导入与草稿权限 -> 核对工作簿身份与每列修改权限 -> 返回补丁供原单确认保存。
+     * @param kind 样衣入口
+     * @param id 已保存单据
+     * @param section 单据明细组
+     * @param file 当前单据导出的工作簿
+     * @return 以真实明细主键定位的动态值补丁
+     */
+    @PostMapping(value="/{id}/row-fields/import",consumes="multipart/form-data")
+    @Operation(summary="预览样衣明细动态列导入")
+    @RepeatSubmit
+    public ResponseDTO<Map<String,Map<String,List<String>>>> previewRowFields(@PathVariable SampleKind kind,
+            @PathVariable Long id, @RequestParam String section, @RequestParam("file") MultipartFile file) {
+        // 不在预览阶段写入，最终提交仍由样衣单据服务复核并保存。
+        var document=service.workbook(kind,id,section,true);
+        return ResponseDTO.ok(workbook.previewRows(PageModule.valueOf(kind.resource),section,document,document.version,file));
+    }
 }

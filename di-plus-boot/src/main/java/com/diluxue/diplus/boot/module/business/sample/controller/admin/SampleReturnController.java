@@ -29,18 +29,16 @@ public class SampleReturnController {
     @SaCheckPermission(value={"sample:loan:query","sample:loan:scan","sample:order:query"},type="admin")
     @Operation(summary="查询样衣逐件码")
     public ResponseDTO<SampleReturnVO.Pieces> queryPieces(@RequestParam Long sourceId,
-            @RequestParam(required=false) String code, @RequestParam(defaultValue="1") int pageNum,
-            @RequestParam(defaultValue="20") int pageSize) {
-        return ResponseDTO.ok(service.pieces(sourceId,code,pageNum,pageSize));
+            @RequestParam(required=false) String code, @Valid SampleReturnDTO.PieceQuery query) {
+        return ResponseDTO.ok(service.pieces(sourceId,code,query));
     }
 
     /** 借样单的逐行归还历史，按最近登记批次优先展示。 */
     @GetMapping("/{id}/returns")
     @SaCheckPermission(value={"sample:loan:query","sample:loan:returnHistory"},type="admin")
     @Operation(summary="查询样衣归还记录")
-    public ResponseDTO<SampleReturnVO.History> queryHistory(@PathVariable Long id,
-            @RequestParam(defaultValue="1") int pageNum, @RequestParam(defaultValue="20") int pageSize) {
-        return ResponseDTO.ok(service.returnHistory(id,pageNum,pageSize));
+    public ResponseDTO<SampleReturnVO.History> queryHistory(@PathVariable Long id, @Valid SampleReturnDTO.HistoryQuery query) {
+        return ResponseDTO.ok(service.returnHistory(id,query));
     }
 
     /** 提交本批归还行，返回原借样单主键。 */

@@ -14,6 +14,15 @@ import java.util.*;
 @Getter
 @Setter
 public class SampleUpdateDTO {
+    /** 仅用于生产订单转报价的来源身份复核。 */
+    @Positive
+    @SerializeAsString
+    @AuditField(policy=AuditFieldPolicy.IGNORE)
+    private Long productionOrderId;
+    /** 与来源主键一并传递，由服务端锁定原单并核实。 */
+    @PositiveOrZero
+    private Integer productionOrderVersion;
+
     /** 更新时的单据与读取版本。 */
     @Positive
     @SerializeAsString

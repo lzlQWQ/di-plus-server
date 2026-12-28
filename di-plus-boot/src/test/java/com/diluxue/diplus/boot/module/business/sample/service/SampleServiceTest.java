@@ -1,10 +1,19 @@
 package com.diluxue.diplus.boot.module.business.sample.service;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.common.domain.RequestUser;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.boot.module.business.sample.domain.dto.SampleReturnDTO;
+import com.diluxue.diplus.boot.module.business.sample.domain.entity.SampleReturnEntry;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
-import com.diluxue.diplus.boot.module.business.sample.controller.admin.SampleController.Query;
+import com.diluxue.diplus.boot.module.business.sample.domain.dto.SampleQueryDTO;
 import com.diluxue.diplus.boot.module.business.sample.domain.dto.SampleUpdateDTO;
 import com.diluxue.diplus.boot.module.business.sample.domain.entity.SampleDocument;
 import com.diluxue.diplus.boot.module.business.sample.domain.entity.SampleLine;
@@ -37,6 +46,87 @@ class SampleServiceTest {
             assertFalse(kind.columns.contains("lineAmount"));
         }
         assertEquals(8,scopes.size());
+    }
+
+    /** 列表状态按中文显示筛选，原文经参数绑定，关联排序只按授权来源标签。 */
+    @Test void headersUseVisibleLabelsAndBoundTerms() {
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(),"sample-list"), SampleDocument.class);
+        var input=new SampleQueryDTO();
+        var status=new PageParam.HeaderFilter();
+        status.setField("status");
+        status.setValue("已审核");
+        var color=new PageParam.HeaderFilter();
+        color.setField("color");
+        color.setValue("12%_");
+        input.setHeaderFilters(List.of(status,color));
+        var sort=new PageParam.HeaderSort();
+        sort.setField("styleId");
+        sort.setAsc(false);
+        input.setHeaderSort(sort);
+        var query=Wrappers.lambdaQuery(SampleDocument.class);
+        input.applyHeaders(query,input.requestedHeaders(),kind ->
+                new ResolvedDataScope(ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS,11L,List.of(12L)));
+        var sql=query.orderByDesc(SampleDocument::getId).getSqlSegment();
+        assertTrue(sql.contains("WHEN 'APPROVED' THEN '已审核'"));
+        assertTrue(sql.contains("sample_document.quote_color"));
+        assertTrue(sql.contains("s.create_by=11 OR s.department_id IN (12)"));
+        assertTrue(sql.contains("ORDER BY (SELECT CONCAT(s.code,' · ',s.name)"));
+        assertFalse(sql.contains(color.getValue()));
+        assertTrue(query.getParamNameValuePairs().containsValue("%12\\%\\_%"));
+        input.setHeaderFilters(List.of(color,color));
+        assertThrows(BusinessException.class,input::requestedHeaders);
+        input.setHeaderFilters(null);
+        sort.setField("departmentId");
+        assertThrows(BusinessException.class,input::requestedHeaders);
+    }
+
+    /** 单据间不共享列权限，隐藏金额和失权来源禁止用排序、筛选和工作簿旁路读取。 */
+    @Test void hiddenColumnsAndUnregisteredSheetsAreRejectedBeforeReading() {
+        var fields=mock(FieldAccess.class);
+        when(fields.canView(anyString(),anyString())).thenReturn(true);
+        var service=new SampleService(null,null,fields,null,null,null,null,null,null,null,null,null,null,null);
+        var user=mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(user);
+        try {
+            var input=new SampleQueryDTO();
+            var sort=new PageParam.HeaderSort();
+            sort.setAsc(true);
+            sort.setField("amount");
+            input.setHeaderSort(sort);
+            assertThrows(BusinessException.class,()->service.page(order,input));
+            when(fields.canView("sampleWage","amount")).thenReturn(false);
+            assertThrows(BusinessException.class,()->service.page(wage,input));
+            sort.setField("sourceId");
+            assertThrows(BusinessException.class,()->service.page(wage,input));
+            when(fields.canView("sampleOrder","number")).thenReturn(false);
+            assertThrows(BusinessException.class,()->service.page(loan,input));
+            assertThrows(BusinessException.class,()->service.workbook(loan,18L,"returns",true));
+            when(fields.canView("sampleLoan","lines")).thenReturn(false);
+            assertThrows(BusinessException.class,()->service.workbook(loan,18L,"lines",false));
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
+    /** 归还记录按事件主键追加，客户端乱序不影响扩展值归属，整单还清也经过必填校验。 */
+    @Test void returnFieldsFollowNewEventKeys() {
+        assertEquals("归还记录",DetailColumn.sections("sampleLoan").get("returns"));
+        assertEquals("returnQuantity",DetailColumn.permission("returns"));
+        var design=mock(PageDesignService.class);
+        var service=new SampleService(null,null,null,design,null,null,null,null,null,null,null,null,null,null);
+        var first=Map.of("ext_20",List.of("完整"));
+        var second=Map.of("ext_20",List.of("待清洗"));
+        var entries=List.of(new SampleReturnEntry(100L,1L,BigDecimal.ONE),new SampleReturnEntry(101L,2L,BigDecimal.ONE));
+        service.saveReturnFields(17L,entries,List.of(new SampleReturnDTO.Item(2L,"1",null,second),
+                new SampleReturnDTO.Item(1L,"1",null,first)));
+        verify(design).saveRowChanges(eq("sampleLoan"),eq(17L),eq("returns"),
+                argThat(rows -> rows.size()==2 && first.equals(rows.get(0).getRowExtensions()) && second.equals(rows.get(1).getRowExtensions())),
+                eq(Collections.nCopies(2,null)),eq(List.of(100L,101L)),eq(Set.of()));
+        service.saveReturnFields(17L,List.of(new SampleReturnEntry(102L,1L,BigDecimal.ONE)),null);
+        verify(design).saveRowChanges(eq("sampleLoan"),eq(17L),eq("returns"),
+                argThat(rows -> rows.size()==1 && rows.getFirst().getRowExtensions()==null),
+                eq(Collections.nCopies(1,null)),eq(List.of(102L)),eq(Set.of()));
     }
 
     /** 字段合并保留空值与缺键区别，行 id 不转为浮点。 */
@@ -88,9 +178,12 @@ class SampleServiceTest {
         when(user.getAdministratorFlag()).thenReturn(true);
         RequestUtil.setRequestUser(user);
         try {
-            var byItem=new Query(1,20,null,null,null,15L,null,null);
-            var byOrder=new Query(1,20,null,null,null,null,25L,null);
-            var byWorker=new Query(1,20,null,null,null,null,null,35L);
+            var byItem=new SampleQueryDTO();
+            byItem.setStyleId(15L);
+            var byOrder=new SampleQueryDTO();
+            byOrder.setSourceId(25L);
+            var byWorker=new SampleQueryDTO();
+            byWorker.setEmployeeId(35L);
             when(fields.canView("sampleWage","lines")).thenReturn(false);
             when(fields.canView("sampleProgress","lines")).thenReturn(false);
             assertThrows(BusinessException.class,()->service.page(progress,byWorker));
