@@ -1,0 +1,129 @@
+package com.diluxue.diplus.boot.module.business.cooperation.service;
+
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationDocument;
+import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationLine;
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+
+import static com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKind.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+/** 外协单据跨入口的状态、金额和字段联动约束。 */
+class CooperationServiceTest {
+    /** 冲销、反审核后仍固定批次归属。未记账行可以追加，原行数量和备注可以重新校正。 */
+    @Test void reversedReceiptsKeepHistoricalWarehouseSequenceAndDimensions() {
+        var old=new CooperationDocument();
+        old.warehouseId=10L;
+        old.sourceId=20L;
+        var doc=new CooperationDocument();
+        doc.warehouseId=old.warehouseId;
+        doc.sourceId=old.sourceId;
+        var prior=new CooperationLine();
+        prior.id=1L;
+        prior.seq=1;
+        prior.lineType="OUTPUT";
+        prior.sourceLineId=30L;
+        prior.styleId=40L;
+        prior.po="门店";
+        prior.color="白";
+        prior.size="M";
+        var row=new CooperationLine();
+        org.springframework.beans.BeanUtils.copyProperties(prior,row);
+        row.quantity=BigDecimal.TEN;
+        row.lineRemark="重新核对数量";
+        var added=new CooperationLine();
+        added.id=2L;
+        added.seq=2;
+        var history=List.of(prior);
+        var rows=List.of(row,added);
+        CooperationService.protectHistory(old,doc,history,rows);
+        doc.warehouseId=11L;
+        assertThrows(BusinessException.class,()->CooperationService.protectHistory(old,doc,history,rows));
+        doc.warehouseId=old.warehouseId;
+        doc.sourceId=21L;
+        assertThrows(BusinessException.class,()->CooperationService.protectHistory(old,doc,history,rows));
+        doc.sourceId=old.sourceId;
+        assertThrows(BusinessException.class,()->CooperationService.protectHistory(old,doc,history,List.of(added)));
+        // 逐列变动和清空均要拦截，不能靠新行替换原有已记账行。
+        for (var field:List.of("seq","lineType","sourceLineId","styleId","po","color","size")) {
+            org.springframework.beans.BeanUtils.copyProperties(prior,row);
+            new org.springframework.beans.BeanWrapperImpl(row).setPropertyValue(field,null);
+            assertThrows(BusinessException.class,()->CooperationService.protectHistory(old,doc,history,rows),field);
+        }
+        // 未记账的普通草稿不受历史校验限制。
+        CooperationService.protectHistory(old,doc,List.of(),rows);
+    }
+
+    @Test
+    void everyKindEnforcesPostingBoundaryAndDraftDeletion() {
+        for (var kind:values()) {
+            assertEquals("APPROVED",CooperationService.next(kind,"DRAFT","approve"));
+            assertEquals("DRAFT",CooperationService.next(kind,"APPROVED","unapprove"));
+            assertEquals("VOID",CooperationService.next(kind,"APPROVED","void"));
+            assertEquals("DRAFT",CooperationService.next(kind,"DRAFT","delete"));
+            assertEquals("VOID",CooperationService.next(kind,"VOID","delete"));
+            for (String action:List.of("post","approve","unapprove","delete","void")) {
+                assertThrows(BusinessException.class,()->CooperationService.next(kind,"POSTED",action));
+            }
+            if (kind.posting) {
+                assertEquals("POSTED",CooperationService.next(kind,"APPROVED","post"));
+                assertEquals("APPROVED",CooperationService.next(kind,"POSTED","reverse"));
+            } else assertThrows(BusinessException.class,()->CooperationService.next(kind,"APPROVED","post"));
+        }
+    }
+
+    @Test
+    void noImplicitCarryOfHiddenSubfields() {
+        var row=new CooperationLine();
+        row.styleId=1L;
+        row.color="蓝";
+        row.size="M";
+        assertThrows(BusinessException.class,()->CooperationService.checkReplacement(row,Map.of("styleId","2","size","L")));
+        CooperationService.checkReplacement(row,Map.of("styleId","2","size","L","color",""));
+        CooperationService.checkReplacement(row,Map.of("styleId","1"));
+        row.materialId=3L;
+        row.spec="30cm";
+        assertThrows(BusinessException.class,()->CooperationService.checkReplacement(row,Map.of("materialId","4")));
+    }
+
+    @Test
+    void totalsExcludeBomAndNeverImplyFreeWhenIncomplete() {
+        var head=new CooperationDocument();
+        head.date=LocalDate.of(2026,12,28);
+        head.dueDate=head.date;
+        head.factoryId=1L;
+        head.extraFee=BigDecimal.TEN;
+        var output=new CooperationLine();
+        output.lineType="OUTPUT";
+        output.styleId=2L;
+        output.quantity=new BigDecimal("1.5");
+        output.price=new BigDecimal("0.00000011");
+        var bom=new CooperationLine();
+        bom.lineType="BOM";
+        bom.quantity=BigDecimal.TEN;
+        bom.materialId=3L;
+        bom.price=BigDecimal.TEN;
+        var rows=List.of(output,bom);
+        CooperationService.calculate(process,head,rows);
+        assertEquals(new BigDecimal("10.00000017"),head.totalAmount);
+        assertEquals(output.quantity,head.totalQuantity);
+        output.price=null;
+        CooperationService.calculate(process,head,rows);
+        assertNull(head.totalAmount);
+        assertNull(output.amount);
+        assertThrows(BusinessException.class,()->CooperationService.calculate(process,head,List.of(bom)));
+        head.dueDate=head.date.minusDays(1);
+        assertThrows(BusinessException.class,()->CooperationService.calculate(process,head,rows));
+    }
+
+    @Test
+    void rejectUnsupportedScaleAndForgedReferences() {
+        assertThrows(BusinessException.class,()->CooperationService.parse(BigDecimal.class,"1.234567891","price"));
+        assertThrows(BusinessException.class,()->CooperationService.parse(Long.class,"0","sourceId"));
+        assertThrows(BusinessException.class,()->CooperationService.parse(LocalDate.class,"2026-02-29","date"));
+    }
+}

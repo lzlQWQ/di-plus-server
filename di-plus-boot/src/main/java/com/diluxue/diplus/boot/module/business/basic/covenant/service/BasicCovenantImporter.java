@@ -57,15 +57,22 @@ public class BasicCovenantImporter extends AbstractExcelImporter<BasicCovenantIm
 
     @Override
     protected List<String> templateInstructions() {
-        return List.of("仅新增。必填：条款名称、适用单据、条款正文。", "适用单据填面料采购单、辅料采购单、预付款单或外协加工单，也可填旧版编号 1 至 4。每行一种。");
+        // 新增单据仅可填名称，旧版四种编号仍保留原有含义。
+        return List.of("仅新增。必填：条款名称、适用单据、条款正文。", "每行填写一个适用单据，可选"
+                + String.join("、", BasicCovenantService.DOCUMENT_TYPES) + "。旧版编号 1 至 4 仍可用。");
     }
 
     @Override
     protected List<ExcelImportTemplateColumnBO> columns() {
+        // 模板选项与表单校验共用类型目录，在副本上附加旧版兼容编号。
+        var types = new ArrayList<>(BasicCovenantService.DOCUMENT_TYPES);
+        // 不向前端表单暴露编号，只有 Excel 接受历史编号。
+        types.addAll(List.of("1", "2", "3", "4"));
+        // 按新增授权裁剪可导入的列。
         return List.of(
                 ExcelImportTemplateColumnBO.builder().fieldName("name").title("条款名称").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("covenantType").title("适用单据")
-                        .options(List.of("面料采购单", "辅料采购单", "预付款单", "外协加工单", "1", "2", "3", "4")).build(),
+                        .options(types).build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("payType").title("付款方式").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("defaultFlag").title("默认条款").options(List.of("是", "否")).build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("covenant").title("条款正文").build(),
@@ -98,7 +105,8 @@ public class BasicCovenantImporter extends AbstractExcelImporter<BasicCovenantIm
             if (StringUtils.isNotEmpty(row.getCovenantType())) requireColumn("covenantType");
             input.setCovenantType(BasicCovenantService.importType(row.getCovenantType()));
             if (input.getCovenantType() == null) {
-                errors.add(line, "covenantType", "请填写面料采购单、辅料采购单、预付款单或外协加工单");
+                // 将允许填写的名称直接显示在出错的单元格。
+                errors.add(line, "covenantType", "请填写以下单据之一：" + String.join("、", BasicCovenantService.DOCUMENT_TYPES));
             }
             if (StringUtils.isNotEmpty(row.getPayType())) requireColumn("payType");
             input.setPayType(StringUtils.stripToNull(row.getPayType()));

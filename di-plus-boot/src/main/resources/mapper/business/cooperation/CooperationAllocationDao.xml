@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationAllocationDao">
+    <!-- 来源单已核验范围。占用按全体有效单求和，不能因当前人看不到其他部门就重复分配。 -->
+    <select id="reserved" useCache="false" flushCache="true"
+            resultType="com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationLine">
+        SELECT movement.source_line_id AS id, SUM(movement.qty) AS quantity
+        FROM (
+            SELECT l.source_line_id, l.quantity AS qty
+            FROM cooperation_document h
+            JOIN cooperation_line l ON l.document_id=h.id AND l.deleted=0
+            WHERE h.deleted=0 AND h.source_id=#{source} AND h.status IN ('DRAFT','APPROVED','POSTED')
+            <if test="exclude != null">AND h.id != #{exclude}</if>
+            UNION ALL
+            <!-- 仅向入库的上游释放，不增加同一入库行的可退/可结数量。冲销模拟排除本退货单。 -->
+            SELECT l.source_line_id, -r.quantity AS qty
+            FROM cooperation_document h
+            JOIN cooperation_line l ON l.document_id=h.id AND l.deleted=0
+            JOIN cooperation_document t ON t.source_id=h.id AND t.deleted=0 AND t.status='POSTED'
+            JOIN cooperation_line r ON r.document_id=t.id AND r.source_line_id=l.id AND r.deleted=0
+            WHERE h.deleted=0 AND h.source_id=#{source} AND h.status='POSTED'
+              AND ((h.kind='buyin' AND t.kind='buyreturn') OR (h.kind='processin' AND t.kind='processreturn'))
+            <if test="exclude != null">AND h.id != #{exclude} AND t.id != #{exclude}</if>
+        ) movement
+        GROUP BY movement.source_line_id
+    </select>
+    <!-- 单头先由业务服务以生产单权限校验并加锁。空工序与明确指定工序均只计算同一组。 -->
+    <select id="productionAvailable" useCache="false" flushCache="true"
+            resultType="com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationLine">
+        SELECT p.id, p.quantity - COALESCE(used.total, 0) AS quantity
+        FROM trade_order_line p
+        LEFT JOIN (
+            SELECT l.production_line_id, SUM(l.quantity) AS total
+            FROM cooperation_document h
+            JOIN cooperation_line l ON l.document_id=h.id AND l.deleted=0 AND l.line_type='OUTPUT'
+            WHERE h.deleted=0 AND h.kind='process' AND h.production_id=#{orderId}
+              AND h.status IN ('DRAFT','APPROVED','POSTED') AND h.process_id &lt;=> #{processId}
+            <if test="exclude != null">AND h.id != #{exclude}</if>
+            GROUP BY l.production_line_id
+        ) used ON used.production_line_id=p.id
+        WHERE p.deleted=0 AND p.order_id=#{orderId}
+        ORDER BY p.id
+        <if test="lock">FOR UPDATE</if>
+    </select>
+</mapper>

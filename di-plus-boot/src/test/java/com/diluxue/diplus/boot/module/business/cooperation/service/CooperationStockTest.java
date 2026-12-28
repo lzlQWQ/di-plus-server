@@ -1,0 +1,251 @@
+package com.diluxue.diplus.boot.module.business.cooperation.service;
+
+import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.util.BizNoUtil;
+import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
+import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationDocument;
+import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationLine;
+import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
+import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
+import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
+import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
+import com.diluxue.diplus.boot.module.business.supply.service.SupplyService;
+import java.math.BigDecimal;
+import java.util.List;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+/**
+ * 复核外协的批次授权、共享额度、分批过账及反向流水。
+ * @author Codex
+ * @since 2026/12/28
+ */
+class CooperationStockTest {
+    /** 仓储读写及跨业务占用。 */
+    private final SupplyDao dao = mock(SupplyDao.class);
+    /** 供货预留逻辑。 */
+    private final SupplyService supply = mock(SupplyService.class);
+    /** 单列查看授权。 */
+    private final FieldAccess fields = mock(FieldAccess.class);
+    /** 预取批次和事件主键。 */
+    private final SnowflakeIdGenerator ids = mock(SnowflakeIdGenerator.class);
+    /** 统一入库号池。 */
+    private final BizNoUtil numbers = mock(BizNoUtil.class);
+    /** 本轮被测的跨模块库存编排。 */
+    private final CooperationStock service = new CooperationStock(supply,dao,fields,ids,numbers);
+    /** 同一仓库下的外协单。 */
+    private final CooperationDocument doc = new CooperationDocument();
+    /** 供领料选择的已入库批次。 */
+    private final SupplyRecord lot = new SupplyRecord();
+
+    /** 初始化仓库、批次、单号 -> 默认授权批次可用六米 -> 各分支覆盖独立限制。 */
+    @BeforeEach
+    void prepare() {
+        doc.id = 10L;
+        doc.warehouseId = 12L;
+        doc.version = 8;
+        lot.id = 40L;
+        lot.materialId = 2L;
+        lot.lotId = lot.id;
+        lot.warehouseId = doc.warehouseId;
+        lot.kind = SupplyKind.Inbound.name();
+        lot.batch = "A-1";
+        lot.unit = "米";
+        lot.spec = "50cm";
+        // 只模拟本仓与本料的通过条件。
+        when(fields.canView(anyString(),anyString())).thenReturn(true);
+        when(dao.lock(lot.id)).thenReturn(lot.id);
+        when(dao.selectById(lot.id)).thenReturn(lot);
+        when(dao.cooperationUnit(lot.materialId)).thenReturn(lot.unit);
+        when(supply.canReadLots()).thenReturn(true);
+        when(supply.canUseLot(eq(lot),eq(MaterialArchive.FABRIC),anyBoolean())).thenReturn(true);
+        when(supply.cooperationAvailable(lot,doc.id)).thenReturn(BigDecimal.valueOf(6));
+        // 实际余额与可用额度分开设定，检测误用实存数的路径。
+        when(dao.balance(lot.id)).thenReturn(BigDecimal.TEN);
+        when(ids.nextLongId()).thenReturn(500L,501L,502L);
+        when(dao.event(anyLong(),any(),anyString(),any(),any(),any())).thenReturn(1);
+    }
+
+    /** 按明细主键构造同批不同原料行 -> 以给定数量领用。 */
+    private CooperationLine line(long id, int quantity) {
+        // 单据、批次和物料沿用单测准备阶段的授权数据。
+        var row = new CooperationLine();
+        row.id = id;
+        row.documentId = doc.id;
+        row.materialId = lot.materialId;
+        row.spec = lot.spec;
+        row.stockId = lot.id;
+        row.quantity = BigDecimal.valueOf(quantity);
+        return row;
+    }
+
+    /** 同批整单重算 -> 超额拒绝 -> 额度内存草稿不记实存。 */
+    @Test
+    void sumBeforeClaims() {
+        // 两行各自在六米以内，合并后七米超过本单可用额度。
+        assertThrows(BusinessException.class,() -> service.verify(CooperationKind.fabricpick,doc,
+                List.of(line(11,3),line(12,4)),"update"));
+        // 额度刚好相等时允许保存，未过账时不写事件。
+        service.verify(CooperationKind.fabricissue,doc,List.of(line(11,3),line(12,3)),"create");
+        verify(dao,never()).event(anyLong(),any(),anyString(),any(),any(),any());
+    }
+
+    /** 通过实际供货可用量算法验证加工批次、生产草稿、抵扣及外协占用共享同一池。 */
+    @Test
+    void shareWithSupplyReservations() {
+        // 同一加工批次十米实存，生产补料草稿占一米、库存抵扣占二米。
+        var extra = new SupplyRecord();
+        extra.kind = SupplyKind.Extra.name();
+        extra.status = "DRAFT";
+        extra.id = 601L;
+        extra.quantity = BigDecimal.ONE;
+        extra.sourceId = lot.id;
+        // 已生效的抵扣仍占用库存，即使未生成领料单。
+        var hold = new SupplyRecord();
+        hold.kind = SupplyKind.Hold.name();
+        hold.status = "APPROVED";
+        hold.id = 602L;
+        hold.quantity = BigDecimal.valueOf(2);
+        hold.sourceId = lot.id;
+        // 非采购批次只能在同批来源中统计抵扣，不使用空采购行做跨批汇总。
+        lot.kind = SupplyRecord.PROCESSED_LOT;
+        when(dao.children(lot.id)).thenReturn(List.of(extra,hold));
+        when(dao.cooperationPending(lot.id,null)).thenReturn(BigDecimal.valueOf(5));
+        when(dao.cooperationPending(lot.id,doc.id)).thenReturn(BigDecimal.valueOf(2));
+        when(dao.stockPending(lot.id,null)).thenReturn(BigDecimal.ZERO);
+        // 直接查询可用二米，修改原单可取回原占三米。
+        var actual = new SupplyService(dao,null,fields,null,null,null,null,null,null,null,null,null,null,null,null);
+        assertEquals(BigDecimal.valueOf(2), actual.cooperationAvailable(lot,null));
+        assertEquals(BigDecimal.valueOf(5), actual.cooperationAvailable(lot,doc.id));
+        // 同样的占用发生在调拨生成的批次，库存单再预占一米。
+        lot.kind = SupplyRecord.STOCK_LOT;
+        when(dao.stockPending(lot.id,null)).thenReturn(BigDecimal.ONE);
+        when(dao.stockPending(lot.id,77L)).thenReturn(BigDecimal.ZERO);
+        assertEquals(BigDecimal.ONE, actual.availableForStock(lot,null));
+        assertEquals(BigDecimal.valueOf(2), actual.availableForStock(lot,77L));
+        assertEquals(BigDecimal.valueOf(4), actual.cooperationAvailable(lot,doc.id));
+        // 超配时查询口径统一为零，不显示负可用。
+        when(dao.stockPending(lot.id,null)).thenReturn(BigDecimal.valueOf(3));
+        assertEquals(BigDecimal.ZERO, actual.availableForStock(lot,null));
+        assertEquals(BigDecimal.ZERO, actual.cooperationAvailable(lot,null));
+        verify(dao,never()).reservations(any());
+    }
+
+    /** 分别改变仓库、规格与类别 -> 每种伪造都应拒绝。 */
+    @Test
+    void denyCrossWarehouseAndMismatches() {
+        // 跨仓不能靠合法物料批次绕过。
+        doc.warehouseId = 13L;
+        assertThrows(BusinessException.class,() -> service.verify(CooperationKind.fabricpick,doc,List.of(line(1,1)),"post"));
+        doc.warehouseId = lot.warehouseId;
+        // 任意录入的其他规格不能直接领用。
+        var row = line(1,1);
+        row.spec = "80cm";
+        assertThrows(BusinessException.class,() -> service.verify(CooperationKind.fabricpick,doc,List.of(row),"approve"));
+        // 辅料单不能选择面料批次。
+        assertThrows(BusinessException.class,() -> service.verify(CooperationKind.accessoryissue,doc,List.of(line(1,1)),"create"));
+        assertNull(service.label(CooperationKind.accessoryissue,lot.id));
+    }
+
+    /** 校验授权标签 -> 隐去可用数与规格 -> 批次字段撤权时整组不返回。 */
+    @Test
+    void hideRestrictedFields() {
+        // 不借候选名称泄露规格或可用数。
+        when(fields.canView("supplyInbound","available")).thenReturn(false);
+        when(fields.canView("supplyInbound","spec")).thenReturn(false);
+        when(supply.cooperationLots(MaterialArchive.FABRIC,doc.warehouseId,lot.materialId,null)).thenReturn(List.of(lot));
+        // 仍允许复制授权的批次号与单位。
+        var options = service.options(CooperationKind.fabricpick,null,doc.warehouseId,lot.materialId);
+        assertEquals("A-1 · 米",options.getFirst().get("label"));
+        assertFalse(options.getFirst().containsKey("available"));
+        // 收回目标字段权限，历史详情和选择器一起隐藏。
+        when(fields.canView(CooperationKind.fabricpick.resource,"stockId")).thenReturn(false);
+        assertNull(service.label(CooperationKind.fabricpick,lot.id));
+        assertTrue(service.options(CooperationKind.fabricpick,null,doc.warehouseId,lot.materialId).isEmpty());
+    }
+
+    /** 领料过账 -> 冲销回复实存 -> 保留行主键及各自新版本。 */
+    @Test
+    void pickAndReverse() {
+        // 同一行反向记账，冲销不可因库存已被领完而失败。
+        var lines = List.of(line(15,6));
+        service.verify(CooperationKind.fabricpick,doc,lines,"post");
+        doc.version = 9;
+        when(supply.cooperationAvailable(lot,doc.id)).thenReturn(BigDecimal.ZERO);
+        service.verify(CooperationKind.fabricpick,doc,lines,"reverse");
+        // 事件唯一标识对应业务行和单头新版本。
+        var captures = ArgumentCaptor.forClass(SupplyRecord.class);
+        verify(dao).event(eq(500L),captures.capture(),eq("coop-post"),eq(BigDecimal.valueOf(-6)),any(),any());
+        assertEquals(15L,captures.getValue().id);
+        assertEquals(9,captures.getValue().version);
+        verify(dao).event(eq(501L),captures.capture(),eq("coop-reverse"),eq(BigDecimal.valueOf(6)),any(),any());
+        assertEquals(10,captures.getValue().version);
+    }
+
+    /** 加工入库 -> 获取专用批次和流水 -> 草稿占用时不能冲销。 */
+    @Test
+    void processingCreatesIndependentLot() {
+        // 不使用原加工单或领料批次作为入库号。
+        when(numbers.generateOrderNo(BizOrderTypeEnum.SUPPLY_INBOUND)).thenReturn("IN123");
+        when(dao.insert(any(SupplyRecord.class))).thenReturn(1);
+        var rows = List.of(line(21,8));
+        service.verify(CooperationKind.fabricin,doc,rows,"post");
+        // 校验批次关联和数值。
+        var capture = ArgumentCaptor.forClass(SupplyRecord.class);
+        verify(dao).insert(capture.capture());
+        var created = capture.getValue();
+        assertEquals(500L,created.id);
+        assertEquals(21L,created.sourceId);
+        assertEquals("加工-IN123",created.batch);
+        assertEquals(SupplyRecord.PROCESSED_LOT,created.kind);
+        verify(dao).event(eq(501L),argThat(r -> r.lotId.equals(created.id)),eq("coop-post"),eq(BigDecimal.valueOf(8)),any(),any());
+        // 下游草稿占用时即使未发生实扣也不能冲销。
+        when(dao.lockProcessedLot(21L)).thenReturn(created);
+        when(dao.cooperationUsed(created.id)).thenReturn(true);
+        assertThrows(BusinessException.class,() -> service.verify(CooperationKind.fabricin,doc,rows,"reverse"));
+        // 即使没有外协领料，下游库存调拨草稿也应阻止入库冲销。
+        when(dao.cooperationUsed(created.id)).thenReturn(false);
+        when(dao.balance(created.id)).thenReturn(created.quantity);
+        when(dao.stockUsed(created.id)).thenReturn(true);
+        assertThrows(BusinessException.class,() -> service.verify(CooperationKind.fabricin,doc,rows,"reverse"));
+    }
+
+    /** 库存草稿或余额变动阻止外协及外购入库冲销，撤销占用后可正常冲销。 */
+    @Test
+    void finishedReceiptsCannotReverseUnderDownstreamDocuments() {
+        var rows = List.of(line(48,5));
+        when(dao.balance(48L)).thenReturn(BigDecimal.valueOf(5));
+        when(dao.stockUsed(48L)).thenReturn(true);
+        for (var kind : List.of(CooperationKind.buyin, CooperationKind.processin)) {
+            assertThrows(BusinessException.class,() -> service.verify(kind,doc,rows,"reverse"));
+        }
+        when(dao.stockUsed(48L)).thenReturn(false);
+        when(dao.balance(48L)).thenReturn(BigDecimal.valueOf(6));
+        assertThrows(BusinessException.class,() -> service.verify(CooperationKind.processin,doc,rows,"reverse"));
+        verify(dao,never()).event(anyLong(),any(),anyString(),any(),any(),any());
+        when(dao.balance(48L)).thenReturn(BigDecimal.valueOf(5));
+        service.verify(CooperationKind.processin,doc,rows,"reverse");
+        verify(dao).event(eq(500L),argThat(r -> r.lotId.equals(48L)),eq("coop-reverse"),
+                eq(BigDecimal.valueOf(-5)),any(),any());
+    }
+
+    /** 退货走来源入库行 -> 余额不足拦截 -> 反向记账仍指向原入库行。 */
+    @Test
+    void finishedGoodsFollowSourceLine() {
+        // 成品没有采购库存批次，使用上游入库行作为账本主键。
+        var row = line(22,5);
+        row.sourceLineId = 31L;
+        when(dao.balance(row.sourceLineId)).thenReturn(BigDecimal.valueOf(4));
+        assertThrows(BusinessException.class,() -> service.verify(CooperationKind.processreturn,doc,List.of(row),"post"));
+        // 退货冲销增加原入库行账面数量。
+        service.verify(CooperationKind.buyreturn,doc,List.of(row),"reverse");
+        verify(dao).event(eq(500L),argThat(r -> r.lotId.equals(row.sourceLineId)),eq("coop-reverse"),
+                eq(BigDecimal.valueOf(5)),any(),any());
+    }
+}

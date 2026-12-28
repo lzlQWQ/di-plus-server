@@ -84,6 +84,29 @@ class OrderArchiveTest {
         }
     }
 
+    /** 执行流程：混合新旧类型导入 -> 核对同名同付款方式按类型分离 -> 拒绝猜测编号与非根单。 */
+    @Test
+    void allowsCooperationRootsWithoutRenumberingLegacyTypes() {
+        // 验证公共导入实际传入持久层的类型名称。
+        var service = mock(BasicCovenantService.class);
+        // 复用真实校验器及导入器，避免跳过框架业务检查。
+        try (var factory = Validation.buildDefaultValidatorFactory()) {
+            // 三类根单允许使用同名条款。
+            var importer = new BasicCovenantImporter(factory.getValidator(), service, allFields());
+            // 原版编号 4 必须继续对应外协加工单。
+            var request = request(covenant("4", "月结"), covenant("成品外购单", "月结"), covenant("物料加工单", "月结"));
+            // 同批次可独立设置默认付款条款。
+            assertEquals(3, importer.importRows(request).getSavedCount());
+            // 名称顺序必须与原始数据行一一对应。
+            verify(service).saveImported(argThat(rows -> rows.stream().map(row -> row.getCovenantType()).toList()
+                    .equals(List.of("外协加工单", "成品外购单", "物料加工单"))));
+            // 未确认的历史编号不能创建错误关联。
+            assertNull(BasicCovenantService.importType("5"));
+            // 外协子单沿用来源，不允许直接配置合同。
+            assertNull(BasicCovenantService.importType("外协入库单"));
+        }
+    }
+
     @Test
     void bankAccountRejectsDuplicatesAndRetainsLeadingZerosAndPrecision() {
         var service = mock(BasicBankAccountService.class);

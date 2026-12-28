@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.order.service.impl;
 
+import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocumentDao;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
@@ -35,6 +36,7 @@ import static java.math.BigDecimal.ZERO;
 @RequiredArgsConstructor
 class DemandLedger {
     private final com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao supply;
+    private final CooperationDocumentDao cooperation;
     private final TradeOrderDao orders;
     private final OrderLineDao lines;
     private final ProductionBomDao bom;
@@ -252,12 +254,37 @@ class DemandLedger {
                 "存在待审核采购单，请先审核或作废再结案");
     }
 
-    /** 单据回退前先锁单头，再以当前读检查活动下游。 */
+    /**
+     * 单据回退保护。执行流程：检查有效下游 -> 命中则拒绝回退，否则允许调用方继续。
+     *
+     * @param owner 已获授权的来源单
+     * @param children 来源明细
+     */
     void guard(TradeOrderEntity owner, List<OrderLineEntity> children) {
+        // 反审、调整及作废仅检查活动占用。
+        guard(owner, children, false);
+    }
+
+    /**
+     * 执行流程：锁定单头 -> 检查库存及外协引用 -> 核验申购或直采占用，命中任一项则拒绝。
+     *
+     * @param owner 已获授权的来源单
+     * @param children 来源明细
+     * @param deleting 删除时额外保护仍由作废外协单引用的历史关系
+     */
+    void guard(TradeOrderEntity owner, List<OrderLineEntity> children, boolean deleting) {
+        // 只在生产订单入口追加外协来源校验，其他单据保留原有检查。
         var kind = current();
         if (!kind.requisition()) {
+            // 与外协转单共用生产单锁，等待并发转单提交后再检查最新占用。
             supply.lockOrder(owner.getId());
+            // 仓储及结算仍由原有业务链独立判断。
             check(!supply.usedOrder(owner.getId()),"已有仓储、生产或结算业务引用，请先撤销后续业务");
+            if (kind == PRODUCTION_ORDER) {
+                // 只返回有无引用，不泄露其他部门单号、人员或数量。
+                check(!cooperation.referencesProduction(owner.getId(), deleting),
+                        deleting ? "已有外协单据引用，不能删除" : "已有外协加工占用，请先作废或删除相关外协单");
+            }
         }
         if (!kind.requisition() && kind != PRODUCTION_ORDER) return;
         lockHeaders(Set.of(owner.getId()),kind);

@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.basic.covenant.service;
 
+import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKind;
+import com.diluxue.diplus.boot.module.business.order.service.OrderKind;
 import com.diluxue.diplus.boot.module.business.basic.covenant.domain.vo.BasicCovenantExcelVO;
 import java.util.List;
 import com.diluxue.diplus.base.common.domain.SelectOptionVO;
@@ -20,15 +22,30 @@ import com.diluxue.diplus.boot.module.business.basic.covenant.domain.vo.BasicCov
  */
 public interface BasicCovenantService extends IService<BasicCovenantEntity> {
 
-    /** 旧版编号按原系统顺序转换，存储和显示统一使用中文名称。 */
+    /** 旧版预付款单仍可使用原条款，尚不依赖新的付款流程。 */
+    String PREPAYMENT = "预付款单";
+
+    /** 只允许三类外协根单使用合同，子单不能另设条款。 */
+    List<String> DOCUMENT_TYPES = List.of(OrderKind.FABRIC_PURCHASE.title, OrderKind.ACCESSORY_PURCHASE.title,
+            PREPAYMENT, CooperationKind.process.title, CooperationKind.buy.title, CooperationKind.material.title);
+
+    /**
+     * 执行流程：清理空白 -> 按原有编号换算，其他输入按中文单据名校验 -> 返回统一名称。
+     *
+     * @param raw 用户填写的名称或历史编号
+     * @return 规范中文名称，空值及未知类型返回 null，由表单或导入统一提示
+     */
     static String importType(String raw) {
         if (raw == null) return null;
-        return switch (raw.strip()) {
-            case "1", "面料采购单" -> "面料采购单";
-            case "2", "辅料采购单" -> "辅料采购单";
-            case "3", "预付款单" -> "预付款单";
-            case "4", "外协加工单" -> "外协加工单";
-            default -> null;
+        // 保持原来的四个编号，新增类型只接受名称，不按列表下标猜测历史值。
+        String type = raw.strip();
+        // 中文名称与导入模板共用同一个允许列表。
+        return switch (type) {
+            case "1" -> OrderKind.FABRIC_PURCHASE.title;
+            case "2" -> OrderKind.ACCESSORY_PURCHASE.title;
+            case "3" -> PREPAYMENT;
+            case "4" -> CooperationKind.process.title;
+            default -> DOCUMENT_TYPES.contains(type) ? type : null;
         };
     }
 

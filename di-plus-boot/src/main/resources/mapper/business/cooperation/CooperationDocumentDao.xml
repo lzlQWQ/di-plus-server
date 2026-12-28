@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocumentDao">
+    <!-- 同一来源的额度变化和状态流转串行化，仅锁定业务层已授权的原始主键。 -->
+    <select id="lock" resultType="java.lang.Long" flushCache="true" useCache="false">
+        SELECT d.id FROM cooperation_document d WHERE d.id = #{id} AND d.deleted = 0 FOR UPDATE
+    </select>
+    <!-- 只要产生过库存流水，就要保留原行及归属。不能根据净额、当前单据状态或删除标记排除历史。 -->
+    <select id="inventoryHistory" flushCache="true" useCache="false"
+            resultType="com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationLine">
+        SELECT l.id, l.biz_seq AS seq, l.line_type, l.source_line_id, l.style_id, l.po, l.color,
+               l.biz_size AS size, l.material_id, l.spec, l.stock_id
+        FROM cooperation_line l
+        WHERE l.document_id = #{id}
+          AND EXISTS (SELECT 1 FROM supply_event e WHERE e.record_id = l.id)
+        FOR SHARE
+    </select>
+    <!-- 删除保留作废单历史，普通变更只检查有效占用。锁定读忽略事务中的旧快照。 -->
+    <select id="referencesProduction" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS(
+            SELECT 1 FROM cooperation_document
+            WHERE production_id = #{id} AND deleted = 0
+            <if test="!deleting">AND status != 'VOID'</if>
+            FOR SHARE
+        )
+    </select>
+
+    <!-- 仅在档案已获授权且持有行锁时引用这些片段。跨部门检查只暴露布尔值，作废单也保留档案引用。 -->
+    <sql id="referencesStyle">
+        EXISTS(SELECT 1 FROM cooperation_line l JOIN cooperation_document h ON h.id = l.document_id
+               WHERE l.style_id = #{id} AND l.deleted = 0 AND h.deleted = 0 FOR SHARE)
+    </sql>
+    <sql id="referencesMaterial">
+        EXISTS(SELECT 1 FROM cooperation_line l JOIN cooperation_document h ON h.id = l.document_id
+               WHERE l.material_id = #{id} AND l.deleted = 0 AND h.deleted = 0 FOR SHARE)
+    </sql>
+    <sql id="referencesWarehouse">
+        EXISTS(SELECT 1 FROM cooperation_document WHERE warehouse_id = #{id} AND deleted = 0 FOR SHARE)
+    </sql>
+    <sql id="referencesContract">
+        EXISTS(SELECT 1 FROM cooperation_document WHERE contract_id = #{id} AND deleted = 0 FOR SHARE)
+    </sql>
+    <sql id="referencesProcess">
+        EXISTS(SELECT 1 FROM cooperation_document WHERE process_id = #{id} AND deleted = 0 FOR SHARE)
+    </sql>
+    <sql id="referencesEmployees">
+        EXISTS(SELECT 1 FROM cooperation_document WHERE deleted = 0 AND employee_id IN
+               <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach> FOR SHARE)
+    </sql>
+</mapper>

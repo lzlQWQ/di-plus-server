@@ -1,0 +1,400 @@
+package com.diluxue.diplus.boot.module.business.cooperation.service;
+
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.diluxue.diplus.base.common.domain.RequestUser;
+import com.diluxue.diplus.base.common.domain.UserPermission;
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationAllocationDao;
+import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocumentDao;
+import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationLineDao;
+import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationDocument;
+import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationLine;
+import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
+import java.math.BigDecimal;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
+
+import static com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKind.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+/** 外协来源的权限、占用、释放与冲销测试。 */
+class CooperationAllocationTest {
+    private final CooperationDocumentDao docs = mock(CooperationDocumentDao.class);
+    private final CooperationLineDao lines = mock(CooperationLineDao.class);
+    private final CooperationAllocationDao quota = mock(CooperationAllocationDao.class);
+    private final SupplyDao supply = mock(SupplyDao.class);
+    private final CooperationReferences references = mock(CooperationReferences.class);
+    private final FieldAccess fields = mock(FieldAccess.class);
+    private final CooperationAllocation service = new CooperationAllocation(docs, lines, quota, supply,
+            mock(DataScopeOperations.class), fields, references);
+    /** 模拟可见的入库单。 */
+    private final CooperationDocument parent = new CooperationDocument();
+    /** 模拟编辑中的结算或退货单。 */
+    private final CooperationDocument doc = new CooperationDocument();
+
+    /** 设置已过账来源和其他部门的合计占用 -> 单行可用 6。 */
+    @BeforeEach void prepare() {
+        // 默认允许操作，每个拒绝用例再单独收回特定权限。
+        var user = mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(user);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        // 真实的分组权限逻辑，避免用固定 true 掩盖遗漏的款色/尺码授权。
+        var visibility = new CooperationReferences(fields, null, null, null, null, null, null, null,
+                null, null, null, null, null, null, null, null);
+        when(references.visible(any(), anyString())).thenAnswer(call ->
+                visibility.visible(call.getArgument(0), call.getArgument(1)));
+        when(references.canSeeWarehouse(1L)).thenReturn(true);
+        when(references.label(any(), anyString(), anyLong())).thenReturn("授权档案");
+        // 明细主键 11 归属来源单 2，原加工单为 3。
+        doc.id = 1L;
+        doc.sourceId = 2L;
+        doc.warehouseId = 1L;
+        parent.id = 2L;
+        parent.sourceId = 3L;
+        parent.number = "QA-01";
+        parent.status = "POSTED";
+        parent.warehouseId = 1L;
+        when(docs.selectOne(any())).thenReturn(parent);
+        when(docs.lock(anyLong())).thenAnswer(invocation -> invocation.getArgument(0));
+        // 原入库明细指向加工单上的产出行。
+        var source = row("10");
+        source.documentId = 2L;
+        source.sourceLineId = 12L;
+        when(lines.selectById(11L)).thenReturn(source);
+        var output = row("10");
+        output.documentId = 3L;
+        output.sourceLineId = null;
+        when(lines.selectById(12L)).thenReturn(output);
+        when(lines.selectList(any())).thenReturn(List.of(source));
+        when(quota.reserved(2L, 1L)).thenReturn(List.of(row("4")));
+        // 财务结算影响可退额度，但不直接变动实物库存。
+        when(supply.balance(11L)).thenReturn(BigDecimal.TEN);
+        when(supply.stockPending(11L, null)).thenReturn(BigDecimal.ZERO);
+        when(supply.finishedReturnPending(eq(11L), any())).thenReturn(BigDecimal.ZERO);
+    }
+
+    /** 清除测试账号，避免线程复用污染下一测试。 */
+    @AfterEach void clear() {
+        RequestContextHolder.resetRequestAttributes();
+        RequestUtil.remove();
+    }
+
+    /** 以相同尺寸与来源构造拆分行，按字符串保留十进制精度。 */
+    private static CooperationLine row(String quantity) {
+        var row = new CooperationLine();
+        row.id = 11L;
+        row.seq = 1;
+        row.lineType = "OUTPUT";
+        row.styleId = 13L;
+        row.color = "蓝";
+        row.size = "M";
+        row.po = "海外";
+        row.sourceLineId = 11L;
+        row.quantity = new BigDecimal(quantity);
+        row.price = BigDecimal.TEN;
+        return row;
+    }
+
+    /** 退货与结算共用同一入库行 -> 可拆行但不能累计超量。 */
+    @Test void sharedQuotaIncludesEverySplit() {
+        for (var kind : List.of(processreturn, settle)) {
+            service.verify(kind, doc, List.of(row("2.01"), row("3.99")), "update");
+            assertThrows(BusinessException.class, () ->
+                    service.verify(kind, doc, List.of(row("2.01"), row("3.99000001")), "approve"));
+            assertThrows(BusinessException.class, () ->
+                    service.verify(kind, doc, List.of(row("-1"), row("7")), "post"));
+        }
+    }
+
+    /** 退货可用取两种额度的较小值 -> 编辑排除本退货单，不能忽略其他库存草稿。 */
+    @Test void finishedReturnsShareInventoryButSettlementDoesNotConsumeStock() {
+        // 已售三件，库存单据另预占两件，其他退货草稿占一件，本草稿占两件。
+        when(supply.balance(11L)).thenReturn(BigDecimal.valueOf(7));
+        when(supply.stockPending(11L, null)).thenReturn(BigDecimal.valueOf(2));
+        when(supply.finishedReturnPending(11L, null)).thenReturn(BigDecimal.valueOf(3));
+        when(supply.finishedReturnPending(11L, doc.id)).thenReturn(BigDecimal.ONE);
+        for (var kind : List.of(buyreturn, processreturn)) {
+            // 新建可退两件，编辑当前单最多四件；拆行不可绕过。
+            assertEquals("2", service.options(kind, "sourceLineId", null, parent.id).getFirst().get("available"));
+            service.verify(kind, doc, List.of(row("1.25"), row("2.75")), "update");
+            for (String action : List.of("create", "update", "approve", "post")) {
+                assertThrows(BusinessException.class, () ->
+                        service.verify(kind, doc, List.of(row("1.25"), row("2.75000001")), action));
+            }
+        }
+        // 结算仍以原入库可结额度为准，不能重复扣减销售量。
+        service.verify(settle, doc, List.of(row("6")), "post");
+    }
+
+    /** 变更来源行、PO 或仓库均不能保留占用。 */
+    @Test void mismatchedSnapshotOrWarehouseRejected() {
+        var changed = row("1");
+        changed.po = "其他";
+        assertThrows(BusinessException.class, () -> service.verify(settle, doc, List.of(changed), "create"));
+        changed.po = "海外";
+        changed.sourceLineId = 12L;
+        assertThrows(BusinessException.class, () -> service.verify(settle, doc, List.of(changed), "create"));
+        doc.warehouseId = 8L;
+        assertThrows(BusinessException.class, () -> service.verify(processreturn, doc, List.of(row("1")), "post"));
+    }
+
+    /** 原入库额度已经重新使用 -> 冲销失败，未再入库时允许冲销。 */
+    @Test void reverseAfterReplacementIsBlocked() {
+        when(quota.reserved(3L, 1L)).thenReturn(List.of(row("11")));
+        assertThrows(BusinessException.class, () -> service.verify(processreturn, doc, List.of(row("1")), "reverse"));
+        verify(docs).lock(3L);
+        when(quota.reserved(3L, 1L)).thenReturn(List.of(row("10")));
+        service.verify(processreturn, doc, List.of(row("1")), "reverse");
+    }
+
+    /** 只要有下游，即使不可见也不可撤销上游。 */
+    @Test void hiddenChildrenAlsoBlockInvalidation() {
+        when(docs.selectCount(any())).thenReturn(1L);
+        for (String action : List.of("void", "delete", "reverse", "unapprove")) {
+            assertThrows(BusinessException.class, () -> service.verify(processin, doc, List.of(row("1")), action));
+        }
+        verifyNoInteractions(quota);
+    }
+
+    /** 读到来源后若等待锁期间发生冲销 -> 不能沿用首次读取的已过账状态。 */
+    @Test void statusIsRecheckedAfterWaitingForSourceLock() {
+        // 另一事务先冲销，上游仍可见但不能结算。
+        var reversed = new CooperationDocument();
+        reversed.id = parent.id;
+        reversed.status = "APPROVED";
+        when(docs.selectOne(any())).thenReturn(parent, reversed);
+        assertThrows(BusinessException.class, () -> service.verify(settle, doc, List.of(row("1")), "create"));
+        verify(docs).lock(2L);
+        verifyNoInteractions(quota);
+    }
+
+    /** 来源在原始建档范围之外 -> 不加锁、不取明细、不统计额度。 */
+    @Test void hiddenSourceCannotBeLocked() {
+        when(docs.selectOne(any())).thenReturn(null);
+        assertThrows(BusinessException.class, () -> service.verify(settle, doc, List.of(row("1")), "approve"));
+        verify(docs, never()).lock(anyLong());
+        verifyNoInteractions(lines, quota);
+    }
+
+    /** 仅有两侧查询权不能转单，隐藏明细组后标签也不可见。 */
+    @Test void queryDoesNotGrantTransfer() {
+        RequestUtil.setRequestUser(mock(RequestUser.class));
+        var grants = new UserPermission();
+        grants.setPermissionList(List.of(settle.permission + "query", processin.permission + "query"));
+        RequestUtil.setPermissionSource(() -> grants);
+        assertEquals("QA-01", service.label(settle, "sourceId", 2L));
+        assertThrows(BusinessException.class, () -> service.options(settle, "sourceLineId", null, 2L));
+        assertThrows(BusinessException.class, () -> service.verify(settle, doc, List.of(row("1")), "update"));
+        when(fields.canView(processin.resource, "lines")).thenReturn(false);
+        assertNull(service.label(settle, "sourceLineId", 11L));
+        verifyNoInteractions(quota);
+    }
+
+    /** 撤销字段权或仓库权 -> 无权值与标签不再回传。 */
+    @Test void snapshotsAreFilteredOnBothSides() {
+        when(fields.canView(processin.resource, "price")).thenReturn(false);
+        when(fields.canView(settle.resource, "color")).thenReturn(false);
+        when(quota.reserved(2L, null)).thenReturn(List.of(row("4")));
+        var snapshot = service.options(settle, "sourceLineId", "第1行", 2L).getFirst();
+        assertEquals("6", snapshot.get("available"));
+        assertEquals("13", snapshot.get("styleId"));
+        assertFalse(snapshot.containsKey("price"));
+        assertFalse(snapshot.containsKey("color"));
+        when(fields.canView(settle.resource, "available")).thenReturn(false);
+        assertFalse(service.options(settle, "sourceLineId", null, 2L).getFirst().containsKey("available"));
+        when(references.canSeeWarehouse(1L)).thenReturn(false);
+        assertNull(service.label(settle, "sourceId", 2L));
+        assertThrows(BusinessException.class, () -> service.verify(settle, doc, List.of(row("1")), "post"));
+    }
+
+    /** 已授予外协转单、来源及目标全列，单独撤销款号的款色或款码组 -> 快照与写入必须同时受限。 */
+    @Test void productGroupsProtectSourceSnapshotsAndTransfer() {
+        // 普通操作员有款号查询和两侧业务授权，唯独缺少指定分组查看。
+        RequestUtil.setRequestUser(mock(RequestUser.class));
+        var grants = new UserPermission();
+        grants.setPermissionList(List.of(processin.permission + "query", processin.permission + "transfer",
+                process.permission + "query", "product:item:query"));
+        RequestUtil.setPermissionSource(() -> grants);
+        parent.status = "APPROVED";
+        parent.sourceId = null;
+        parent.warehouseId = null;
+        var original = row("10");
+        original.sourceLineId = null;
+        when(lines.selectList(any())).thenReturn(List.of(original));
+        for (String key : List.of("color", "size")) {
+            when(fields.canView("productItem", key + "s")).thenReturn(false);
+            var option = service.options(processin, "sourceLineId", null, 2L).getFirst();
+            assertFalse(option.containsKey(key));
+            assertTrue(option.containsKey("color".equals(key) ? "size" : "color"));
+            // 已隐藏的分组不能借关键词查询命中对应业务行。
+            assertTrue(service.options(processin, "sourceLineId", "color".equals(key) ? "蓝" : "M", 2L).isEmpty());
+            assertThrows(BusinessException.class, () -> service.verify(processin, doc, List.of(row("1")), "create"));
+            when(fields.canView("productItem", key + "s")).thenReturn(true);
+        }
+        service.verify(processin, doc, List.of(row("1")), "create");
+    }
+
+    /** 单头与明细基础权独立，业务关键词必须在授权投影后匹配。 */
+    @Test void onlySearchVisibleBusinessFields() {
+        for (String text : List.of("授权档案", "海外", "蓝", "m", "qa-01", "第1行")) {
+            assertEquals(1, service.options(settle, "sourceLineId", text, 2L).size());
+        }
+        // 不得通过行 ID 或价格反查该行。
+        assertTrue(service.options(settle, "sourceLineId", "11", 2L).isEmpty());
+        assertTrue(service.options(settle, "sourceLineId", "10", 2L).isEmpty());
+        when(fields.canView(processin.resource, "po")).thenReturn(false);
+        assertTrue(service.options(settle, "sourceLineId", "海外", 2L).isEmpty());
+        when(fields.canView(processin.resource, "quantity")).thenReturn(false);
+        assertTrue(service.visible(settle, "sourceId"));
+        assertFalse(service.visible(settle, "sourceLineId"));
+        when(fields.canView(processin.resource, "status")).thenReturn(false);
+        assertFalse(service.visible(settle, "sourceId"));
+    }
+
+    /** 已关联生产行或上游外协行时，不能在来源撤权后用转单读取或复刻旧值。 */
+    @Test void hiddenProductionOrOriginalSourceRejectsTheEntireRow() {
+        // 先撤销入库单上游加工单的明细来源引用权。
+        when(fields.canView(processin.resource, "sourceLineId")).thenReturn(false);
+        assertTrue(service.options(settle, "sourceLineId", null, 2L).isEmpty());
+        assertThrows(BusinessException.class, () -> service.verify(settle, doc, List.of(row("1")), "create"));
+        when(fields.canView(processin.resource, "sourceLineId")).thenReturn(true);
+        // 改用直接来自生产订单的加工行，只收回原始生产行的可见性。
+        parent.status = "APPROVED";
+        parent.productionId = 15L;
+        parent.sourceId = null;
+        parent.warehouseId = null;
+        var original = row("10");
+        original.sourceLineId = null;
+        original.productionLineId = 17L;
+        when(lines.selectList(any())).thenReturn(List.of(original));
+        when(references.label(process, "productionLineId", 17L)).thenReturn(null);
+        assertTrue(service.options(processin, "sourceLineId", null, 2L).isEmpty());
+        assertThrows(BusinessException.class, () -> service.verify(processin, doc, List.of(row("1")), "update"));
+    }
+
+    /** 外购退货以及外协结算不能间接绕过根单的款号、PO、颜色与尺码权限。 */
+    @Test void immutableDimensionsTraceRootPermissions() {
+        for (var target : List.of(buyreturn, processreturn, settle)) {
+            // 先单独收回原始单据的 PO 授权，入库单与退货单自己的字段保留全部权限。
+            var root = target == buyreturn ? buy : process;
+            when(fields.canView(root.resource, "po")).thenReturn(false);
+            var option = service.options(target, "sourceLineId", null, 2L).getFirst();
+            assertFalse(option.containsKey("po"));
+            assertTrue(service.options(target, "sourceLineId", "海外", 2L).isEmpty());
+            assertThrows(BusinessException.class, () -> service.verify(target, doc, List.of(row("1")), "update"));
+            when(fields.canView(root.resource, "po")).thenReturn(true);
+            // 撤销根单款号后，不能继续显示对应行的快照。
+            when(fields.canView(root.resource, "styleId")).thenReturn(false);
+            assertTrue(service.options(target, "sourceLineId", null, 2L).isEmpty());
+            when(fields.canView(root.resource, "styleId")).thenReturn(true);
+        }
+    }
+
+    /** 在工单上撤回原始生产明细授权 -> 退货历史回显、筛选快照和写入均不允许越权。 */
+    @Test void nestedProductionLineMustRemainVisible() {
+        var source = row("10");
+        source.documentId = 3L;
+        source.sourceLineId = null;
+        source.productionLineId = 17L;
+        parent.productionId = 15L;
+        when(lines.selectById(12L)).thenReturn(source);
+        assertNotNull(service.label(processreturn, "sourceLineId", 11L));
+        when(references.label(process, "productionLineId", 17L)).thenReturn(null);
+        assertNull(service.label(processreturn, "sourceLineId", 11L));
+        assertTrue(service.options(processreturn, "sourceLineId", null, 2L).isEmpty());
+        assertThrows(BusinessException.class, () -> service.verify(processreturn, doc, List.of(row("1")), "post"));
+    }
+
+    /** 列表与导出预载同一来源链，失权生产行必须缓存为不可见，禁止再次单行查询补回。 */
+    @Test void projectionPreloadsOnlyAuthorizedChains() {
+        // 仅初始化字段映射，不启动数据库或真实 HTTP 服务。
+        var assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "cooperation-projection");
+        TableInfoHelper.initTableInfo(assistant, CooperationDocument.class);
+        TableInfoHelper.initTableInfo(assistant, CooperationLine.class);
+        RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()));
+        // 退货 -> 原入库 -> 工单 -> 已撤权的生产行。
+        var root = new CooperationDocument();
+        root.id = 3L;
+        root.number = "QA-ROOT";
+        root.productionId = 15L;
+        var receipt = row("10");
+        receipt.documentId = parent.id;
+        receipt.sourceLineId = 12L;
+        var output = row("10");
+        output.id = 12L;
+        output.documentId = root.id;
+        output.sourceLineId = null;
+        output.productionLineId = 17L;
+        when(docs.selectList(any())).thenReturn(List.of(parent)).thenReturn(List.of(root));
+        when(lines.selectList(any())).thenReturn(List.of(receipt)).thenReturn(List.of(output));
+        when(references.label(process, "productionLineId", 17L)).thenReturn(null);
+        service.preload(processreturn, List.of(doc), List.of(row("1")));
+        assertEquals("QA-01", service.label(processreturn, "sourceId", 2L));
+        assertNull(service.label(processreturn, "sourceLineId", 11L));
+        verify(lines, never()).selectById(anyLong());
+    }
+
+    /** 同一工序的生产行分批累计 -> 原料行不参加产出件数。 */
+    @Test void productionLineIsLockedAndGroupedByProcess() {
+        doc.productionId = 88L;
+        doc.sourceId = null;
+        doc.processId = 6L;
+        when(supply.lockOrder(88L)).thenReturn(88L);
+        when(quota.productionAvailable(88L, 6L, 1L, true)).thenReturn(List.of(row("5")));
+        var output = row("3");
+        output.sourceLineId = null;
+        output.productionLineId = 11L;
+        var bom = row("100");
+        bom.lineType = "BOM";
+        bom.sourceLineId = null;
+        service.verify(process, doc, List.of(output, bom), "update");
+        verify(supply).lockOrder(88L);
+        assertThrows(BusinessException.class, () -> service.verify(process, doc, List.of(output, output), "approve"));
+        // 预览按同一工序，但不持写锁、不排除历史占用。
+        when(quota.productionAvailable(88L, 6L, null, false)).thenReturn(List.of(row("2")));
+        Map<String, Object> option = new HashMap<>(Map.of("value", "11", "quantity", "5"));
+        service.productionAvailability(88L, 6L, List.of(option));
+        assertEquals("2", option.get("available"));
+    }
+
+    /** 材料领用只能引用对应类别的用料，不能跨成品或跨面辅料。 */
+    @Test void issueSeparatesBomAndMaterialKind() {
+        parent.status = "APPROVED";
+        parent.warehouseId = null;
+        var material = row("9");
+        material.materialId = 15L;
+        material.sourceLineId = null;
+        material.spec = "150cm";
+        material.styleId = null;
+        when(lines.selectList(any())).thenReturn(List.of(material));
+        var pick = row("4");
+        pick.materialId = 15L;
+        pick.spec = "150cm";
+        assertThrows(BusinessException.class, () -> service.verify(fabricpick, doc, List.of(pick), "create"));
+        material.lineType = "BOM";
+        service.verify(fabricpick, doc, List.of(pick), "create");
+        assertEquals(1, service.options(fabricpick, "sourceLineId", "授权档案", 2L).size());
+        assertEquals(1, service.options(fabricpick, "sourceLineId", "150CM", 2L).size());
+        when(fields.canView(process.resource, "spec")).thenReturn(false);
+        assertTrue(service.options(fabricpick, "sourceLineId", "150CM", 2L).isEmpty());
+        when(fields.canView(process.resource, "spec")).thenReturn(true);
+        when(references.label(accessorypick, "materialId", 15L)).thenReturn(null);
+        assertThrows(BusinessException.class, () -> service.verify(accessorypick, doc, List.of(pick), "create"));
+        pick.spec = "120cm";
+        assertThrows(BusinessException.class, () -> service.verify(fabricpick, doc, List.of(pick), "create"));
+    }
+}

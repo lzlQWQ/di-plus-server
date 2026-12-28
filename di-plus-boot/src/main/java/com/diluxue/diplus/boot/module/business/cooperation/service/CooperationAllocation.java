@@ -1,0 +1,559 @@
+package com.diluxue.diplus.boot.module.business.cooperation.service;
+
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationAllocationDao;
+import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocumentDao;
+import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationLineDao;
+import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationDocument;
+import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationLine;
+import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.context.request.RequestAttributes;
+import org.springframework.web.context.request.RequestContextHolder;
+
+import static com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKind.*;
+
+/**
+ * 跨生产订单、成品外购、外协加工、物料加工及结算的来源分配。
+ * 来源选择与转单共用原始数据范围，人员关联追加的查看范围不得用于转单。
+ * @author DiPlus
+ * @since 2026/12/28
+ */
+@Service
+@RequiredArgsConstructor
+@Slf4j
+public class CooperationAllocation {
+    private final CooperationDocumentDao documents;
+    private final CooperationLineDao details;
+    private final CooperationAllocationDao allocations;
+    private final SupplyDao supply;
+    private final DataScopeOperations scopes;
+    private final FieldAccess fields;
+    private final CooperationReferences references;
+
+    /** 候选单号按最近建档时间限量，单据明细须整单提供。 */
+    private static final int DOCUMENT_LIMIT = 100;
+    /** 只允许按已投影的业务文字过滤，主键、价格、可用数量不得用于模糊反查。 */
+    private static final List<String> LINE_SEARCH = List.of("label", "styleName", "materialName", "po", "color", "size", "spec");
+    /** 失效动作不能越过下游的有效占用。 */
+    private static final Set<String> INVALIDATING = Set.of("void", "delete", "unapprove", "reverse");
+    /** 写入来源引用的两个入口。 */
+    private static final Set<String> EDITING = Set.of("create", "update");
+    /** 仅已审根单、已过账入库单可作为来源。 */
+    private static final String APPROVED = "APPROVED", POSTED = "POSTED", VOID = "VOID";
+    /** 领用原料须来自 BOM，其他单据只能引用产出。 */
+    private static final String BOM = "BOM", OUTPUT = "OUTPUT";
+
+    /** 读取当前请求授权 -> 管理员或具备所需操作点时允许，否则拒绝。 */
+    private static boolean allowed(String key) {
+        // 接口与管理端复用已绑定的请求身份和有效授权。
+        var user = RequestUtil.getRequestUser();
+        // 仅使用当前请求权限，不跨用户共享。
+        var grants = RequestUtil.getUserPermission();
+        return user != null && (Boolean.TRUE.equals(user.getAdministratorFlag())
+                || grants != null && grants.getPermissionList() != null && grants.getPermissionList().contains(key));
+    }
+
+    /** 权限或记录不可见时统一拒绝 -> 不暴露单号、是否存在或其他用户占用详情。 */
+    private static void require(boolean ok) {
+        if (!ok) {
+            // 日志不保存受限业务值。
+            log.error("外协转单 - 来源权限不足, 操作人: {}", RequestUtil.getRequestUserId());
+            throw new BusinessException(UserErrorCode.NO_PERMISSION, "请核对转单权限、来源单据及字段范围");
+        }
+    }
+
+    /** 发现状态、维度或数量冲突 -> 终止外层事务并提示业务原因。 */
+    private static void check(boolean ok, String reason) {
+        if (!ok) {
+            // 只使用固定的脱敏错误说明。
+            log.error("外协转单 - 来源校验未通过, 原因: {}", reason);
+            throw new BusinessException(UserErrorCode.PARAM_ERROR, reason);
+        }
+    }
+
+    /** 取固定来源类别 -> 校验两侧查询权与单号 -> 行引用额外校验两侧明细组。 */
+    boolean visible(CooperationKind k, String field) {
+        // 根单、其他业务关联字段都不能被通用来源接口查询。
+        if (k.source.isEmpty() || !allowed(k.permission + "query") || !fields.canView(k.resource, "sourceId")) return false;
+        // 来源类别由固定单据流向确定。
+        var from = valueOf(k.source);
+        // 来源单号同样受字段权限保护。
+        if (!allowed(from.permission + "query") || !fields.canView(from.resource, "number")
+                || !fields.canView(from.resource, "status")) return false;
+        // 行号属于明细组，不借助明细主键跨过组权限。
+        return "sourceId".equals(field) || "sourceLineId".equals(field) && fields.canView(k.resource, "lines")
+                && fields.canView(k.resource, field) && fields.canView(from.resource, "lines")
+                && fields.canView(from.resource, "lineType") && fields.canView(from.resource, "quantity");
+    }
+
+    /** 查询指定类别的来源 -> 限建档部门和创建人 -> 仓库不可见时一律忽略。 */
+    private CooperationDocument source(CooperationKind from, Long id) {
+        if (id == null) return null;
+        // 不使用仅限展示的人员关联扩展范围。
+        var query = Wrappers.lambdaQuery(CooperationDocument.class)
+                .eq(CooperationDocument::getKind, from.name()).eq(CooperationDocument::getId, id);
+        // 单头同时限定类别，防止以其他同表记录冒充本模块。
+        var doc = documents.selectOne(scopes.query(query, from.scope, CooperationDocument::getDepartmentId));
+        // 单据范围与仓库权限取交集。
+        return doc != null && (doc.warehouseId == null || references.canSeeWarehouse(doc.warehouseId)) ? doc : null;
+    }
+
+    /** 锁前鉴权 -> 串行同来源操作 -> 重新读取最新状态，失效或不可见则中止。 */
+    private CooperationDocument lockSource(CooperationKind from, Long id) {
+        // 先确认当前人可引用该主单，再获取数据库锁。
+        require(source(from, id) != null && documents.lock(id) != null);
+        // 等锁期间可能已被撤审，必须重新取数。
+        var current = source(from, id);
+        require(current != null);
+        // 根单审核、入库过账之后方可继续向下转单。
+        check((from.posting ? POSTED : APPROVED).equals(current.status), "来源单据尚未生效或已失效");
+        return current;
+    }
+
+    /** 仅对已通过范围校验的单头取有效行 -> 按原业务顺序返回。 */
+    private List<CooperationLine> children(Long sourceId) {
+        // 序号顺序也是导入、回显标签使用的顺序。
+        return details.selectList(Wrappers.lambdaQuery(CooperationLine.class)
+                .eq(CooperationLine::getDocumentId, sourceId).orderByAsc(CooperationLine::getSeq)
+                .orderByDesc(CooperationLine::getCreateTime));
+    }
+
+    /** 拼接允许展示的单号和原行序号 -> 为 Excel 与下拉提供相同的稳定名称。 */
+    private static String lineName(CooperationDocument doc, CooperationLine line) {
+        return doc.number + " · 第" + line.seq + "行";
+    }
+
+    /** 业务类别、当前用户及应用共同隔离请求内已授权的回显标签，持久化校验不读取此缓存。 */
+    private static String key(CooperationKind k, String field, Long id) {
+        return CooperationAllocation.class.getName() + ":" + RequestUtil.getRequestUserId() + ":"
+                + RequestUtil.getOpenAccount() + ":" + k.name() + ":" + field + ":" + id;
+    }
+
+    /** 取列表真实来源主键 -> 一次查有权来源单和可见明细 -> 当前请求内复用标签，无权也不重复查询。 */
+    public void preload(CooperationKind k, List<CooperationDocument> docs, List<CooperationLine> rows) {
+        // 无 HTTP 请求时回到逐条来源校验，不引入跨请求的缓存。
+        var request = RequestContextHolder.getRequestAttributes();
+        if (request == null || !visible(k, "sourceId")) return;
+        // 只接收已查到的业务关联主键，不允许客户端指定标签。
+        var ids = docs.stream().map(CooperationDocument::getSourceId).filter(Objects::nonNull).collect(Collectors.toSet());
+        if (ids.isEmpty()) return;
+        // 仅加载标签及逐层授权所需的仓库、原始关联主键。
+        var from = valueOf(k.source);
+        var query = Wrappers.lambdaQuery(CooperationDocument.class)
+                .select(CooperationDocument::getId, CooperationDocument::getNumber, CooperationDocument::getWarehouseId,
+                        CooperationDocument::getSourceId, CooperationDocument::getProductionId)
+                .eq(CooperationDocument::getKind, from.name()).in(CooperationDocument::getId, ids);
+        // 上游依然有独立的建档范围，入库记录还须校验仓库。
+        var parents = documents.selectList(scopes.query(query, from.scope, CooperationDocument::getDepartmentId)).stream()
+                .filter(d -> d.warehouseId == null || references.canSeeWarehouse(d.warehouseId))
+                .collect(Collectors.toMap(CooperationDocument::getId, d -> d));
+        // 对不可见单据仅记录空标签，防止重复探测。
+        ids.forEach(id -> request.setAttribute(key(k, "sourceId", id),
+                Optional.ofNullable(parents.get(id)).map(d -> d.number), RequestAttributes.SCOPE_REQUEST));
+        if (rows.isEmpty() || !visible(k, "sourceLineId")) return;
+        // 原始行键还必须属于上一步查出的可见单据。
+        var keys = rows.stream().map(CooperationLine::getSourceLineId).filter(Objects::nonNull).collect(Collectors.toSet());
+        if (keys.isEmpty()) return;
+        // 未授权的行留空，不查其他单据。
+        Map<Long, String> names = new HashMap<>();
+        if (!parents.isEmpty()) {
+            // 批量读取行序，不投影单价、数量等受限信息。
+            var linked = details.selectList(Wrappers.lambdaQuery(CooperationLine.class)
+                    .select(CooperationLine::getId, CooperationLine::getDocumentId, CooperationLine::getSeq,
+                            CooperationLine::getProductionLineId, CooperationLine::getSourceLineId)
+                    .in(CooperationLine::getId, keys).in(CooperationLine::getDocumentId, parents.keySet()));
+            // 退货或结算指向入库，入库可能再追溯到生产单；每层只批量查询一次。
+            var heads = List.copyOf(parents.values());
+            if (!from.source.isEmpty()) preload(from, heads, linked);
+            if (from == process) references.preload(from, heads, linked);
+            // 只有整条引用链仍可读的明细才参与标签和快照投影。
+            linked.stream().filter(row -> readableOrigin(from, parents.get(row.documentId), row))
+                    .forEach(row -> names.put(row.id, lineName(parents.get(row.documentId), row)));
+        }
+        keys.forEach(id -> request.setAttribute(key(k, "sourceLineId", id), Optional.ofNullable(names.get(id)),
+                RequestAttributes.SCOPE_REQUEST));
+    }
+
+    /** 按引用种类查来源 -> 回到单头核验权限 -> 只返回有权的标签，失权返回空。 */
+    public String label(CooperationKind k, String field, Long id) {
+        // 先限制模块与字段，再通过行主键定位所属主单。
+        if (id == null || !visible(k, field)) return null;
+        // 仅列表和导出等展示入口复用本次请求已经核验过的快照。
+        var request = RequestContextHolder.getRequestAttributes();
+        if (request != null && request.getAttribute(key(k, field, id), RequestAttributes.SCOPE_REQUEST)
+                instanceof Optional<?> cached) return (String) cached.orElse(null);
+        // 行主键只供反查，尚未鉴权时不返回其数据。
+        var line = "sourceLineId".equals(field) ? details.selectById(id) : null;
+        if ("sourceLineId".equals(field) && line == null) return null;
+        // 回显历史来源只要求权限，状态限制在重新转单时生效。
+        var from = valueOf(k.source);
+        var doc = source(from, line == null ? id : line.documentId);
+        if (doc == null || line != null && !readableOrigin(from, doc, line)) return null;
+        // 授权的单号和行号不额外拼接受限款号或物料内容。
+        return line == null ? doc.number : lineName(doc, line);
+    }
+
+    /** 根据查询字段区分来源单与明细 -> 复查转单和来源权 -> 按权限提供快照。 */
+    public List<Map<String, Object>> options(CooperationKind k, String field, String keyword, Long parent) {
+        // 单号兼作列表筛选，来源明细带入才要求独立转单权。
+        require(visible(k, field) && ("sourceId".equals(field) || allowed(k.permission + "transfer")));
+        // 查询目标由实际业务入口确定。
+        var from = valueOf(k.source);
+        // 使用原始搜索词，不在日志中保存筛选值。
+        String filter = keyword == null ? "" : keyword.strip();
+        if ("sourceId".equals(field)) return headers(k, from, filter);
+        // 明细只对指定单据加载，禁止按未知单号枚举全部明细。
+        if (parent == null) return List.of();
+        // 重查来源状态，已撤审的单据不再可选。
+        var doc = source(from, parent);
+        require(doc != null);
+        if (!(from.posting ? POSTED : APPROVED).equals(doc.status)) return List.of();
+        // 可用量须同时具备来源数量和目标可用量权限。
+        boolean showAvailable = fields.canView(from.resource, "quantity") && fields.canView(k.resource, "quantity")
+                && fields.canView(k.resource, "available");
+        // 仅需要显示时按整单一次读取净占用。
+        var reserved = showAvailable ? quantities(allocations.reserved(doc.id, null)) : Map.<Long, BigDecimal>of();
+        // 单据明细不截断，保证完整的分批选择。
+        List<Map<String, Object>> result = new ArrayList<>();
+        // 批量验证对应类别的档案，避免每行往返查询同一款号。
+        var rows = children(doc.id);
+        preloadTransfer(k, from, doc, rows);
+        // 英文款号、PO 保留大小写回显，搜索不区分大小写。
+        String needle = filter.toLowerCase(Locale.ROOT);
+        for (var row : rows) {
+            // 领料只选 BOM，入库等只选产出，并隔离面辅料。
+            if (!matchesType(k, row) || !readableOrigin(from, doc, row)) continue;
+            // 返回目标有权接收且来源有权提供的快照。
+            var item = snapshot(k, from, doc, row);
+            // 先投影再过滤，无权字段即使猜中内容也不能探测命中。
+            if (item.isEmpty() || !needle.isEmpty() && LINE_SEARCH.stream().map(item::get).filter(Objects::nonNull)
+                    .noneMatch(value -> value.toString().toLowerCase(Locale.ROOT).contains(needle))) continue;
+            if (showAvailable) {
+                // 跨权限统计仅返回净数，不展示占用方信息。零余额行保留以便已有草稿编辑。
+                var remaining = row.quantity.subtract(reserved.getOrDefault(row.id, BigDecimal.ZERO));
+                if (k == buyreturn || k == processreturn) {
+                    // 可退同时受入库额度和批次可用库存约束；结算只占来源额度。
+                    remaining = remaining.min(finishedAvailable(row.id, null));
+                }
+                item.put("available", remaining.max(BigDecimal.ZERO).stripTrailingZeros().toPlainString());
+            }
+            result.add(item);
+        }
+        return result;
+    }
+
+    /** 状态、范围和关键字筛选 -> 校验仓库 -> 退货按两端字段权回填原仓。 */
+    private List<Map<String, Object>> headers(CooperationKind k, CooperationKind from, String filter) {
+        // 不取价格、费用和备注等与选单无关的字段。
+        var query = Wrappers.lambdaQuery(CooperationDocument.class)
+                .select(CooperationDocument::getId, CooperationDocument::getNumber, CooperationDocument::getWarehouseId)
+                .eq(CooperationDocument::getKind, from.name())
+                .eq(CooperationDocument::getStatus, from.posting ? POSTED : APPROVED)
+                .like(!filter.isEmpty(), CooperationDocument::getNumber, filter)
+                .orderByDesc(CooperationDocument::getCreateTime, CooperationDocument::getId);
+        // 限制候选量，不返回其他部门的单据数量。
+        var docs = documents.selectPage(new Page<>(1, DOCUMENT_LIMIT, false),
+                scopes.query(query, from.scope, CooperationDocument::getDepartmentId)).getRecords();
+        // 预取选单所需的仓库授权与名称，按当前入口裁剪。
+        references.preload(k, docs, List.of());
+        // 仓库为另一层权限，不能通过跨部门来源选择绕过。
+        List<Map<String, Object>> result = new ArrayList<>();
+        for (var doc : docs) {
+            if (doc.warehouseId != null && !references.canSeeWarehouse(doc.warehouseId)) continue;
+            // 主键转字符串防止浏览器损失长整型精度。
+            Map<String, Object> option = new LinkedHashMap<>();
+            option.put("value", doc.id.toString());
+            option.put("label", doc.number);
+            if (doc.warehouseId != null && k.headers.contains("warehouseId") && allowed(k.permission + "transfer")
+                    && fields.canView(k.resource, "warehouseId") && fields.canView(from.resource, "warehouseId")) {
+                // 退货只能退回对应仓，不以仓库主键代替不可见名称。
+                var name = references.label(k, "warehouseId", doc.warehouseId);
+                if (name == null) continue;
+                option.put("warehouseId", doc.warehouseId.toString());
+                option.put("warehouseName", name);
+            }
+            result.add(option);
+        }
+        return result;
+    }
+
+    /** 按来源行用途判定 -> 面辅料按真实档案类别区分 -> 禁止串用产出与原料。 */
+    private boolean matchesType(CooperationKind k, CooperationLine row) {
+        if (!(k.pick() ? BOM : OUTPUT).equals(row.lineType)) return false;
+        // 未指定物料类别的是按款号流转的成品。
+        return k.materialType().isEmpty() ? row.styleId != null
+                : row.materialId != null && references.label(k, "materialId", row.materialId) != null;
+    }
+
+    /** 批量加载目标档案 -> 来源单自身带有生产行或前序入库关系时，按来源单权限另查标签。 */
+    private void preloadTransfer(CooperationKind k, CooperationKind from, CooperationDocument doc, List<CooperationLine> rows) {
+        // 目标档案权限和来源的生产、外协关联不得互相替代。
+        references.preload(k, List.of(), rows);
+        if (doc.productionId != null) references.preload(from, List.of(doc), rows);
+        if (doc.sourceId != null) preload(from, List.of(doc), rows);
+    }
+
+    /** 与来源详情的裁剪一致 -> 生产单或上游单头、明细不可见时，不得借转单重建受限快照。 */
+    private boolean readableOrigin(CooperationKind from, CooperationDocument doc, CooperationLine row) {
+        // 工单的手工用料没有生产行，不按整张工单一刀切。
+        if (row.productionLineId != null) {
+            return references.label(from, "productionId", doc.productionId) != null
+                    && references.label(from, "productionLineId", row.productionLineId) != null;
+        }
+        // 退货与结算读取入库快照时，不能越过原加工或外购单的授权。
+        if (from.source.isEmpty()) return row.sourceLineId == null;
+        return row.sourceLineId != null && label(from, "sourceId", doc.sourceId) != null
+                && label(from, "sourceLineId", row.sourceLineId) != null;
+    }
+
+    /** 确认两端字段与关联资料 -> 仅拼接允许带出的行快照 -> 无权定位的行不暴露。 */
+    private Map<String, Object> snapshot(CooperationKind k, CooperationKind from, CooperationDocument doc, CooperationLine row) {
+        // 成品和物料流向由目标单据类别决定。
+        boolean product = k.materialType().isEmpty();
+        // 只取该业务可用的引用字段。
+        String field = product ? "styleId" : "materialId";
+        // 来源档案的真实主键，不能接受请求覆盖。
+        Long id = product ? row.styleId : row.materialId;
+        if (!canCopy(k, from, field)) return Map.of();
+        // 核对款号、面料或辅料的原始范围和名称权限。
+        String name = references.label(k, field, id);
+        if (name == null) return Map.of();
+        // 主键和名称遵守同一权限；敏感字段不保留空占位符。
+        Map<String, Object> item = new LinkedHashMap<>();
+        item.put("value", row.id.toString());
+        item.put("label", lineName(doc, row));
+        item.put(field, id.toString());
+        item.put(product ? "styleName" : "materialName", name);
+        if (fields.canView(k.resource, "lineType")) item.put("lineType", OUTPUT);
+        // 价格是可选快照，不能在缺少来源价权时带出。
+        copy(k, from, item, "price", row.price);
+        if (product) {
+            copy(k, from, item, "po", row.po);
+            copy(k, from, item, "color", row.color);
+            copy(k, from, item, "size", row.size);
+        } else {
+            copy(k, from, item, "spec", row.spec);
+        }
+        return item;
+    }
+
+    /** 两侧业务列均可读 -> 颜色和尺码再复核对应款号组权限，与详情、写入保持一致。 */
+    private boolean canCopy(CooperationKind k, CooperationKind from, String key) {
+        if (!fields.canView(from.resource, key) || !fields.canView(k.resource, key)) return false;
+        // 不可改写的维度沿入库单追溯到加工或外购单。单价各单可独立填写，只看直接来源。
+        if (!"price".equals(key) && !from.source.isEmpty() && !canCopy(from, valueOf(from.source), key)) return false;
+        // 选择器与详情共用来源档案的查询、款号字段及款色、款码组校验。
+        return switch (key) {
+            case "styleId", "materialId", "color", "size" -> references.visible(from, key) && references.visible(k, key);
+            default -> true;
+        };
+    }
+
+    /** 来源和目标均可读才写入快照 -> 小数使用无指数表示，空值省略。 */
+    private void copy(CooperationKind k, CooperationKind from, Map<String, Object> result, String key, Object value) {
+        if (value != null && canCopy(k, from, key)) {
+            result.put(key, value instanceof BigDecimal decimal ? decimal.stripTrailingZeros().toPlainString() : value);
+        }
+    }
+
+    /** 将按唯一来源行汇总的结果转为可扣减数 -> 重复分摊时对同一余额累计扣减。 */
+    private static Map<Long, BigDecimal> quantities(List<CooperationLine> rows) {
+        // 每行是以源行主键为唯一键的数据库汇总。
+        Map<Long, BigDecimal> result = new HashMap<>();
+        for (var row : rows) result.put(row.id, row.quantity);
+        return result;
+    }
+
+    /** 仅补充已鉴权生产行 -> 按可选工序求净额 -> 两侧均有数量权时才展示。 */
+    public void productionAvailability(Long parent, Long processId, List<Map<String, Object>> options) {
+        if (parent == null || options.isEmpty() || !fields.canView(process.resource, "available")
+                || !fields.canView(process.resource, "quantity") || !fields.canView("productionOrderLine", "quantity")) return;
+        // 生产行已有来源权限过滤，再核对用于计算的工序，禁止任意工序探测占用。
+        require(allowed(process.permission + "transfer") && references.label(process, "productionId", parent) != null);
+        if (processId != null) require(fields.canView(process.resource, "processId")
+                && references.label(process, "processId", processId) != null);
+        // 可选行仅做非锁定预览，实际占用必须在保存时重新锁定计算。
+        var remaining = quantities(allocations.productionAvailable(parent, processId, null, false));
+        for (var item : options) {
+            // 仅对已裁剪后的选项追加信息，按生产行主键匹配。
+            var quantity = remaining.get(Long.valueOf(item.get("value").toString()));
+            if (quantity != null && item.containsKey("quantity")) {
+                item.put("available", quantity.max(BigDecimal.ZERO).stripTrailingZeros().toPlainString());
+            }
+        }
+    }
+
+    /**
+     * 单据持久化前在主服务的 READ_COMMITTED 事务内执行。
+     * 失效动作先检查下游 -> 根单复核生产行占用 -> 其他单据锁来源并按行核算 -> 退货冲销再验原入库额度。
+     * @param k 当前入口
+     * @param doc 已合并的单头
+     * @param rows 已合并的有效明细
+     * @param action 保存或状态动作
+     */
+    @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
+    public void verify(CooperationKind k, CooperationDocument doc, List<CooperationLine> rows, String action) {
+        // 仅记录单据类别，避免泄露其他部门单号或数量。
+        log.info("外协转单 - 复核来源, 单据类别: {}", k);
+        if (doc.id != null && INVALIDATING.contains(action)) {
+            // 当前单头已被外层锁定，取全部部门有效引用的存在性，不返回任何一张下游单。
+            check(documents.selectCount(Wrappers.lambdaQuery(CooperationDocument.class)
+                    .eq(CooperationDocument::getSourceId, doc.id).ne(CooperationDocument::getStatus, VOID)) == 0,
+                    "已有有效下游单据，请先处理下游");
+            // 作废已经释放所有占用，清理历史记录不能要求原单仍然生效。
+            if ("delete".equals(action) && VOID.equals(doc.status)) return;
+        }
+        // 仅首次转入与草稿修改需额外转单操作权，审核等走各自独立操作点。
+        if (EDITING.contains(action) && (k.posting || doc.productionId != null)) {
+            require(allowed(k.permission + "transfer"));
+        }
+        if (k.source.isEmpty()) {
+            // 三种根单没有外协来源，外协加工单可按生产明细和工序分批加工。
+            check(doc.sourceId == null && rows.stream().noneMatch(r -> r.sourceLineId != null), "根单不能引用外协来源");
+            if (k == process && doc.productionId != null) {
+                verifyProduction(doc, rows);
+            } else {
+                check(doc.productionId == null && rows.stream().noneMatch(r -> r.productionLineId != null),
+                        "请核对生产订单与生产明细的归属");
+            }
+            return;
+        }
+        // 来源明细组、数量与单据状态都是有效转单必需的读取权限。
+        var from = valueOf(k.source);
+        require(visible(k, "sourceLineId"));
+        // 同一来源下的所有占用在此锁内序列化，退货与结算共用入库行余额。
+        var parent = lockSource(from, doc.sourceId);
+        if (k == buyreturn || k == processreturn) {
+            // 退货与原入库须为同一授权仓，结算不直接操作仓库。
+            require(fields.canView(from.resource, "warehouseId"));
+            check(parent.warehouseId != null && Objects.equals(doc.warehouseId, parent.warehouseId),
+                    "退货仓库须与原入库仓库一致");
+            // 已过账退货影响上一级可入库数量，释放与冲销都需串行。
+            if ("post".equals(action) || "reverse".equals(action)) {
+                verifyReturn(parent, doc.id, "reverse".equals(action));
+            }
+        }
+        // 删除和作废仅释放，不以旧额不足阻止释放。
+        if ("delete".equals(action) || "void".equals(action)) return;
+        // 原始行必须取自同一来源单，不能只信提交的行主键。
+        var origin = children(parent.id);
+        // 按整单预取关联授权，并在每次使用前按当前单据品类校验。
+        preloadTransfer(k, from, parent, origin);
+        // 按唯一来源键索引，允许同一明细按多个库存批次拆出。
+        Map<Long, CooperationLine> byId = new HashMap<>();
+        for (var line : origin) byId.put(line.id, line);
+        // 扣减其他有效单的合计，当前单整体排除后用提交值重新累计。
+        var remaining = quantities(origin);
+        for (var used : allocations.reserved(parent.id, doc.id)) {
+            remaining.computeIfPresent(used.id, (key, total) -> total.subtract(used.quantity));
+        }
+        if ((k == buyreturn || k == processreturn) && !"reverse".equals(action)) {
+            // 与库存出库单共用原入库单头锁。仅核验本次退货的批次，按行累计扣减，冲销退货会增加实存。
+            rows.stream().map(row -> row.sourceLineId).distinct().forEach(id ->
+                    remaining.computeIfPresent(id, (key, total) -> total.min(finishedAvailable(key, doc.id))));
+        }
+        for (var row : rows) {
+            // 明细来源须与所属单据、用途、档案、PO 和规格全部对应。
+            var line = byId.get(row.sourceLineId);
+            check(line != null && OUTPUT.equals(row.lineType) && matchesType(k, line), "来源明细归属或用途不匹配");
+            require(readableOrigin(from, parent, line));
+            checkDimensions(k, from, line, row);
+            consume(remaining, row.sourceLineId, row.quantity);
+        }
+    }
+
+    /** 从实存扣库存单和其他未过账退货 -> 不重复扣已过账退货，不把结算当作出库。 */
+    private BigDecimal finishedAvailable(Long lot, Long exceptReturnId) {
+        // 仅返回跨部门合计，不暴露占用方或来源单号。
+        return supply.balance(lot).subtract(supply.stockPending(lot, null))
+                .subtract(supply.finishedReturnPending(lot, exceptReturnId));
+    }
+
+    /** 先复核来源字段授权 -> 成品核款色码与 PO，原料核档案与规格 -> 维度不符须重新选择。 */
+    private void checkDimensions(CooperationKind k, CooperationKind from, CooperationLine line, CooperationLine row) {
+        // 除了字段授权，还要验证真实关联档案查询和范围，不能猜测隐藏关联值。
+        boolean product = k.materialType().isEmpty();
+        // 只校验该业务实际使用的来源键。
+        String field = product ? "styleId" : "materialId";
+        require(canCopy(k, from, field) && references.label(k, field, product ? line.styleId : line.materialId) != null);
+        if (product) {
+            // 非空快照要求其来源可见，零值和空字段不可被改写成另一维度。
+            require((line.po == null || canCopy(k, from, "po"))
+                    && (line.color == null || canCopy(k, from, "color"))
+                    && (line.size == null || canCopy(k, from, "size")));
+            check(Objects.equals(line.styleId, row.styleId) && Objects.equals(line.po, row.po)
+                    && Objects.equals(line.color, row.color) && Objects.equals(line.size, row.size),
+                    "请按来源选择相同的款号、PO、颜色和尺码");
+        } else {
+            // 领料按物料规格限制，库存批次在库存服务中单独检查。
+            require(line.spec == null || canCopy(k, from, "spec"));
+            check(Objects.equals(line.materialId, row.materialId) && Objects.equals(line.spec, row.spec),
+                    "物料与规格须与来源明细一致");
+        }
+    }
+
+    /** 锁原加工或外购单 -> 冲销时排除本退货单重算净入库 -> 有补入占用则拒绝冲销。 */
+    private void verifyReturn(CooperationDocument receipt, Long returnId, boolean reverse) {
+        // 原单据只用于锁与额度核算，主键来自已授权入库单，不能由客户端指定。
+        require(receipt.sourceId != null && documents.lock(receipt.sourceId) != null);
+        if (!reverse) return;
+        // 冲销后原退货释放的余额失效，必须连同其他人的草稿一起校验。
+        var capacity = quantities(children(receipt.sourceId));
+        for (var used : allocations.reserved(receipt.sourceId, returnId)) {
+            check(capacity.containsKey(used.id) && capacity.get(used.id).compareTo(used.quantity) >= 0,
+                    "退货额度已用于再次入库，请先处理补入单据");
+        }
+    }
+
+    /** 先按生产来源权限确认单号 -> 锁生产单及生产行 -> 按工序、生产行累计产出，用料不占生产件数。 */
+    private void verifyProduction(CooperationDocument doc, List<CooperationLine> rows) {
+        // 共用生产订单锁，具体款色码、PO 和调整状态在调用方同事务内复核。
+        require(references.visible(process, "productionLineId")
+                && fields.canView("productionOrderLine", "quantity") && references.label(process, "productionId", doc.productionId) != null);
+        require(supply.lockOrder(doc.productionId) != null);
+        // 以生产行 + 工序为粒度，整单排除自身后重算每条产出行。
+        var remaining = quantities(allocations.productionAvailable(doc.productionId, doc.processId, doc.id, true));
+        for (var row : rows) {
+            if (OUTPUT.equals(row.lineType)) {
+                // 不允许伪造无权款色、款码，再借数量反馈反推生产明细。
+                require((row.color == null || references.visible(process, "color"))
+                        && (row.size == null || references.visible(process, "size")));
+                consume(remaining, row.productionLineId, row.quantity);
+            } else {
+                check(row.productionLineId == null, "BOM 用料不能占用生产订单行数量");
+            }
+        }
+    }
+
+    /** 查询同一来源行上次扣减后的余额 -> 仅接受正数 -> 本批次累计超量即整单失败。 */
+    private static void consume(Map<Long, BigDecimal> remaining, Long key, BigDecimal quantity) {
+        check(key != null && remaining.containsKey(key), "请选择当前来源单内的有效明细");
+        check(quantity != null && quantity.signum() > 0, "转单数量必须大于零");
+        // 使用精确十进制，不按行四舍五入。
+        var left = remaining.get(key).subtract(quantity);
+        check(left.signum() >= 0, "本次合计超过来源可用数量，请刷新后重试");
+        remaining.put(key, left);
+    }
+}

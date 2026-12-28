@@ -1,0 +1,124 @@
+package com.diluxue.diplus.boot.module.business.order.service.impl;
+
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.boot.module.business.ExtensionSqlFixture;
+import com.diluxue.diplus.boot.module.business.basic.covenant.dao.BasicCovenantDao;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.dao.BasicWarehouseDao;
+import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocumentDao;
+import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemDao;
+import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
+import com.diluxue.diplus.boot.module.business.order.service.OrderKind;
+import com.diluxue.diplus.boot.module.business.process.outsource.dao.ProcessOutsourceDao;
+import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao;
+import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
+import com.diluxue.diplus.boot.module.system.user.dao.UserDao;
+import java.io.IOException;
+import java.util.List;
+import java.util.Map;
+import org.apache.ibatis.builder.xml.XMLMapperBuilder;
+import org.apache.ibatis.io.Resources;
+import org.apache.ibatis.session.Configuration;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+/**
+ * 外协单据对来源的反向保护。不访问开发库。
+ *
+ * @author DiPlus
+ * @since 2026/12/28
+ */
+class CooperationGuardTest {
+    /** 执行流程：模拟已占用生产单 -> 验证锁定顺序及回退拦截 -> 删除时检查历史引用。 */
+    @Test
+    void locksBeforeCheckingAndNeverReturnsDownstreamNumbers() {
+        // 只替换生产单锁与占用查询，失败后不得继续写入。
+        var supply = mock(SupplyDao.class);
+        // 外协引用只返回布尔值，不能拼接后续单据标识。
+        var cooperation = mock(CooperationDocumentDao.class);
+        // 未用到的依赖保持空，若越过保护继续查询，则测试失败。
+        var ledger = new DemandLedger(supply, cooperation, null, null, null, null, null, null, null);
+        // 代表已通过范围检查的生产单。
+        var source = new TradeOrderEntity();
+        // 使用固定测试主键以核对绑定。
+        source.setId(751L);
+        // 同一接口由实际入口选择单据范围。
+        try (var route = mockStatic(OrderKind.class)) {
+            // 模拟生产订单入口。
+            route.when(OrderKind::current).thenReturn(OrderKind.PRODUCTION_ORDER);
+            // 作废单保护删除，其他有效单也保护变更。
+            when(cooperation.referencesProduction(eq(751L), anyBoolean())).thenReturn(true);
+            // 验证普通变更在检查后立即停止。
+            var error = assertThrows(BusinessException.class, () -> ledger.guard(source, List.of()));
+            // 只允许通用错误说明。
+            assertFalse(error.getMessage().contains("751"));
+            // 验证删除入口也会被拦截。
+            assertThrows(BusinessException.class, () -> ledger.guard(source, List.of(), true));
+            // 等待并发转单释放来源锁后才允许检查占用。
+            var sequence = inOrder(supply, cooperation);
+            // 两次请求各自先取得生产单行锁。
+            sequence.verify(supply).lockOrder(751L);
+            sequence.verify(cooperation).referencesProduction(751L, false);
+            sequence.verify(supply).lockOrder(751L);
+            sequence.verify(cooperation).referencesProduction(751L, true);
+        }
+    }
+
+    /**
+     * 执行流程：先解析调用方映射 -> 注册共享片段 -> 绑定带权限入口的反向检查，验证删除与回退的不同语义。
+     * @throws IOException 正式 Mapper 读取失败
+     */
+    @Test
+    void referencesUseLiveHeadersAndKeepVoidedHistory() throws IOException {
+        // 故意先解析消费方以覆盖实际 Mapper 加载顺序不确定的场景。
+        var config = new Configuration();
+        // 仅核对实际存在删除入口的主档。
+        for (String file : List.of("business/basic/BasicCovenant", "business/basic/BasicWarehouse",
+                "business/process/ProcessOutsource", "business/product/item/ProductItem",
+                "business/material/MaterialItem", "system/user/User")) {
+            // 解析生产环境使用的映射。
+            String xml = "mapper/" + file + "Dao.xml";
+            try (var stream = Resources.getResourceAsStream(xml)) {
+                // 跨域片段尚未注册时应允许延迟解析。
+                new XMLMapperBuilder(stream, config, xml, config.getSqlFragments()).parse();
+            }
+        }
+        // 复用业务测试注册路径，一次装载公共片段。
+        ExtensionSqlFixture.register(config);
+        // 检查每个来源使用自己的键，并准确区分主档与行。
+        var references = Map.of(
+                BasicCovenantDao.class, "contract_id = ?",
+                BasicWarehouseDao.class, "warehouse_id = ?",
+                ProcessOutsourceDao.class, "process_id = ?",
+                UserDao.class, "employee_id IN",
+                MaterialItemDao.class, "l.material_id = ?",
+                ProductItemDao.class, "l.style_id = ?");
+        // 每项绑定一行或一批真实参数占位。
+        references.forEach((type, key) -> {
+            // 现有仓库和工序沿用不同的检查入口。
+            String method = type == BasicWarehouseDao.class ? "referenced"
+                    : type == ProcessOutsourceDao.class ? "referencedBySupply" : "usedByOrder";
+            // 生成 MyBatis 绑定语句，不能由客户端指定列名。
+            String sql = config.getMappedStatement(type.getName() + "." + method)
+                    .getBoundSql(Map.of("id", 751L, "ids", List.of(751L, 752L))).getSql();
+            // 外协片段必须存在而且使用共享锁读取当前引用。
+            String check = sql.substring(sql.lastIndexOf("cooperation_document"));
+            // 作废仅释放数量，不解除来源删除保护。
+            assertTrue(check.contains(key) && check.contains("deleted = 0") && check.contains("FOR SHARE"));
+            assertFalse(check.contains("status"));
+            // 不应残留已软删的行或主单。
+            if (key.startsWith("l.")) assertTrue(check.contains("l.deleted = 0 AND h.deleted = 0"));
+        });
+        // 生产单变更时必须允许已全部作废的订单重新调整，删除仍保护其历史。
+        var query = config.getMappedStatement(CooperationDocumentDao.class.getName() + ".referencesProduction");
+        // 校验同一参数在删除与非删除时的两条动态 SQL。
+        for (boolean deleting : List.of(false, true)) {
+            // 渲染生产行锁之后的当前读。
+            var sql = query.getBoundSql(Map.of("id", 751L, "deleting", deleting)).getSql();
+            // 忽略已删除外协单。
+            assertTrue(sql.contains("production_id = ? AND deleted = 0") && sql.contains("FOR SHARE"));
+            // 作废只在非删除场景释放。
+            assertEquals(!deleting, sql.contains("status != 'VOID'"));
+        }
+    }
+}

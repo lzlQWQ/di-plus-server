@@ -1,0 +1,644 @@
+package com.diluxue.diplus.boot.module.business.cooperation.service;
+
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.util.*;
+import com.diluxue.diplus.boot.module.business.cooperation.controller.admin.CooperationController.Query;
+import com.diluxue.diplus.boot.module.business.cooperation.dao.*;
+import com.diluxue.diplus.boot.module.business.cooperation.domain.dto.CooperationUpdateDTO;
+import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.*;
+import com.diluxue.diplus.boot.module.business.cooperation.domain.vo.CooperationVO;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
+import com.diluxue.diplus.boot.module.system.datascope.service.*;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.user.dao.UserDao;
+import com.diluxue.diplus.boot.module.system.user.domain.entity.UserEntity;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.BeanUtils;
+import org.springframework.beans.BeanWrapperImpl;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.*;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.DateTimeException;
+import java.time.format.DateTimeFormatter;
+import java.util.*;
+import java.util.stream.Collectors;
+import static com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKind.*;
+import static java.math.BigDecimal.ZERO;
+
+/** 外协单据服务。先限定入口和范围，再按权限投影；来源额度、库存和单据状态在同一事务中变更。 */
+@Service
+@RequiredArgsConstructor
+@Slf4j
+public class CooperationService {
+    private final CooperationDocumentDao documents;
+    private final CooperationLineDao lines;
+    private final FieldAccess fields;
+    private final PageDesignService design;
+    private final DataScopeOperations scopes;
+    private final DataScopeResolver resolver;
+    private final SnowflakeIdGenerator ids;
+    private final CooperationReferences references;
+    private final CooperationAllocation allocation;
+    private final CooperationStock stock;
+    private final CooperationAudit audit;
+    private final UserDao users;
+    private final BizNoUtil numbers;
+    /** 统一按业务时区已经转换好的审计时间输出到秒。 */
+    private static final DateTimeFormatter AUDIT_TIME=DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    /** 单据生命周期，作废为终止状态。 */
+    private static final String DRAFT="DRAFT", APPROVED="APPROVED", POSTED="POSTED", VOID="VOID";
+    /** 随来源带入、不可独立变更的业务维度，在后续单据沿来源链复核。 */
+    private static final Set<String> DIMENSIONS=Set.of("styleId","materialId","po","color","size","spec");
+    /** 不从写入参数接收的单头字段。 */
+    private static final List<String> READ_ONLY = List.of("number","status","totalQuantity","totalAmount","createTime","updateTime");
+
+    /** 失败信息不包含受限单号、人员或金额。 */
+    private static void check(boolean ok, String reason) {
+        if (!ok) {
+            log.error("外协管理 - 校验未通过, 原因: {}",reason);
+            throw new BusinessException(UserErrorCode.PARAM_ERROR,reason);
+        }
+    }
+
+    /** 有效权限交集不允许用数据存在性提示绕过。 */
+    private static void require(boolean ok) {
+        if (!ok) {
+            log.error("外协管理 - 权限被拒绝, 操作人: {}", RequestUtil.getRequestUserId());
+            throw new BusinessException(UserErrorCode.NO_PERMISSION,"请核对操作、来源、记录范围和字段权限");
+        }
+    }
+
+    /** 原生账号和开放平台使用相同的权限上下文。 */
+    static boolean granted(String permission) {
+        var user=RequestUtil.getRequestUser();
+        var grants=RequestUtil.getUserPermission();
+        return user!=null && Boolean.TRUE.equals(user.getAdministratorFlag()) ||
+                grants!=null && grants.getPermissionList()!=null && grants.getPermissionList().contains(permission);
+    }
+
+
+    /** 应用、导入和前台操作使用同一业务权限。 */
+    public void require(CooperationKind k,String action) {
+        require(granted(k.permission+"query") && granted(k.permission+action));
+    }
+
+    /** 行权限必须先经过明细组。金额不得作为反推隐藏单价或费用的旁路。 */
+    public boolean authorized(CooperationKind k,String key) {
+        if (!fields.canView(k.resource,key)) return false;
+        if (k.bom() && ("lines".equals(key) || k.columns.contains(key)) && !fields.canView(k.resource,"lineType")) return false;
+        if (k.columns.contains(key) || "amount".equals(key) || "available".equals(key)) {
+            if (!fields.canView(k.resource,"lines")) return false;
+        }
+        if (k.posting && DIMENSIONS.contains(key)
+                && (!authorized(k,"sourceLineId") || !authorized(valueOf(k.source),key))) return false;
+        return switch (key) {
+            case "po" -> authorized(k,"styleId");
+            case "spec" -> authorized(k,"materialId");
+            case "sourceId","sourceLineId" -> allocation.visible(k,key);
+            case "stockId" -> stock.visible(k);
+            case "styleId","materialId","warehouseId","factoryId","supplierId","employeeId","processId",
+                    "productionId","productionLineId","contractId","color","size" -> references.visible(k,key);
+            case "totalQuantity", "available" -> authorized(k,"quantity");
+            case "amount" -> authorized(k,"quantity") && authorized(k,"price");
+            case "totalAmount" -> authorized(k,"amount") && (k.posting || authorized(k,"extraFee"));
+            default -> true;
+        };
+    }
+
+    /** 记录范围和库存可见仓库取交集，人员关联只扩大查看。 */
+    private LambdaQueryWrapper<CooperationDocument> criteria(CooperationKind k) {
+        var q=Wrappers.lambdaQuery(CooperationDocument.class).eq(CooperationDocument::getKind,k.name());
+        if (k.headers.contains("warehouseId")) {
+            var scope=resolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY);
+            if (scope.kind()!=ResolvedDataScope.Kind.ALL) {
+                if (scope.kind()==ResolvedDataScope.Kind.WAREHOUSES && !scope.warehouseIds().isEmpty()) {
+                    q.in(CooperationDocument::getWarehouseId,scope.warehouseIds());
+                } else q.isNull(CooperationDocument::getId);
+            }
+        }
+        return q;
+    }
+
+    /** 范围增强后直接执行，避免 OR 条件改变权限边界。 */
+    private LambdaQueryWrapper<CooperationDocument> scoped(CooperationKind k,LambdaQueryWrapper<CooperationDocument> q,boolean display) {
+        return display ? scopes.read(q,k.scope,CooperationDocument::getDepartmentId,CooperationDocument::getCreateBy)
+                : scopes.query(q,k.scope,CooperationDocument::getDepartmentId,CooperationDocument::getCreateBy);
+    }
+
+    /** 加锁前仅检查可访问性，取得锁后再读当前版本，避免等待期间读取旧值。 */
+    private CooperationDocument read(CooperationKind k,Long id,boolean lock,boolean display) {
+        require(k,"query");
+        require(id!=null && id>0);
+        if (lock) {
+            require(documents.exists(scoped(k,criteria(k).eq(CooperationDocument::getId,id),false)));
+            require(documents.lock(id)!=null);
+        }
+        var doc=documents.selectOne(scoped(k,criteria(k).eq(CooperationDocument::getId,id),display));
+        require(doc!=null);
+        return doc;
+    }
+
+    /** 子行只由已校验的单头主键读取。 */
+    private List<CooperationLine> children(long id) {
+        return lines.selectList(Wrappers.lambdaQuery(CooperationLine.class)
+                .eq(CooperationLine::getDocumentId,id).orderByAsc(CooperationLine::getSeq));
+    }
+
+    /** 来源、批次和档案选项分别复核范围，生产行按工序返回剩余可加工数量。 */
+    public List<Map<String,Object>> options(CooperationKind k,String field,String keyword,Long parent,
+                                            Long warehouseId,Long materialId,Long processId) {
+        require(k,"query");
+        require((k.headers.contains(field) || k.columns.contains(field)) && authorized(k,field));
+        if (Set.of("sourceLineId","productionId","productionLineId").contains(field)) require(k,"transfer");
+        return switch (field) {
+            case "sourceId","sourceLineId" -> allocation.options(k,field,keyword,parent);
+            case "stockId" -> stock.options(k,keyword,warehouseId,materialId);
+            default -> {
+                var options=references.options(k,field,keyword,parent);
+                if ("productionLineId".equals(field) && parent!=null && authorized(k,"available")) {
+                    if (processId!=null) require(authorized(k,"processId"));
+                    allocation.productionAvailability(parent,processId,options);
+                }
+                yield options;
+            }
+        };
+    }
+
+    /** 来源和本单字段均可见时才返回标识及名称。 */
+    private String label(CooperationKind k,String key,Long id) {
+        return switch (key) {
+            case "sourceId","sourceLineId" -> allocation.label(k,key,id);
+            case "stockId" -> stock.label(k,id);
+            default -> references.label(k,key,id);
+        };
+    }
+
+    /** 只从枚举白名单投影，ID 和十进制数以字符串传输。 */
+    private Map<String,Object> visible(CooperationKind k,Object value,List<String> keys,boolean strict) {
+        var out=new LinkedHashMap<String,Object>();
+        var bean=new BeanWrapperImpl(value);
+        out.put("id",bean.getPropertyValue("id").toString());
+        for (var key:keys) {
+            if (!authorized(k,key)) continue;
+            var v=bean.getPropertyValue(key);
+            if (v==null) continue;
+            if (key.endsWith("Id")) {
+                var name=label(k,key,(Long)v);
+                if (strict) require(name!=null);
+                if (name==null) continue;
+                out.put(key.substring(0,key.length()-2)+"Name",name);
+            }
+            if (v instanceof LocalDateTime time) {
+                out.put(key,time.format(AUDIT_TIME));
+            } else out.put(key,v instanceof BigDecimal n ? n.stripTrailingZeros().toPlainString() : v.toString());
+        }
+        return out;
+    }
+
+    /** 审计姓名按本业务字段逐项授权，不返回人员主键。 */
+    private Map<Long,String> names(CooperationKind k,List<CooperationDocument> docs) {
+        var ids=new HashSet<Long>();
+        for (var doc:docs) {
+            if (authorized(k,"createByName")) ids.add(doc.getCreateBy());
+            if (authorized(k,"updateByName")) ids.add(doc.getUpdateBy());
+        }
+        ids.removeIf(id -> id==null || id<=0);
+        if (ids.isEmpty()) return Map.of();
+        var result=new HashMap<Long,String>();
+        users.selectList(Wrappers.lambdaQuery(UserEntity.class).select(UserEntity::getId,UserEntity::getRealName)
+                .in(UserEntity::getId,ids)).forEach(user -> result.put(user.getId(),user.getRealName()));
+        return result;
+    }
+
+    /** 列表、导出、详情和外发复用同一裁剪路径。按单头分组批量查明细。 */
+    private List<CooperationVO> project(CooperationKind k,List<CooperationDocument> docs,boolean detail,boolean strict) {
+        if (docs.isEmpty()) return List.of();
+        boolean showLines=detail && authorized(k,"lines");
+        List<CooperationLine> rows=showLines ? lines.selectList(Wrappers.lambdaQuery(CooperationLine.class)
+                .in(CooperationLine::getDocumentId,docs.stream().map(CooperationDocument::getId).toList())
+                .orderByAsc(CooperationLine::getDocumentId,CooperationLine::getSeq)) : List.of();
+        var grouped=rows.stream().collect(Collectors.groupingBy(CooperationLine::getDocumentId));
+        references.preload(k,docs,rows);
+        allocation.preload(k,docs,rows);
+        var names=names(k,docs);
+        var headers=new ArrayList<>(k.headers);
+        headers.addAll(READ_ONLY);
+        var columns=new ArrayList<>(k.columns);
+        columns.add("amount");
+        design.fill(k.resource,docs);
+        var result=new ArrayList<CooperationVO>();
+        for (var doc:docs) {
+            var out=visible(k,doc,headers,strict);
+            out.put("version",doc.version);
+            out.put("extensions",doc.extensions==null ? Map.of() : doc.extensions);
+            if (authorized(k,"createByName") && doc.getCreateBy()!=null) out.put("createByName",names.get(doc.getCreateBy()));
+            if (authorized(k,"updateByName") && doc.getUpdateBy()!=null) out.put("updateByName",names.get(doc.getUpdateBy()));
+            if (showLines) {
+                var items=grouped.getOrDefault(doc.id,List.of());
+                design.fillRows(k.resource,doc.id,"lines",items,CooperationLine::getId);
+                var data=new ArrayList<Map<String,Object>>();
+                for (var row:items) {
+                    var item=visible(k,row,columns,strict);
+                    if (row.productionLineId!=null && (!item.containsKey("productionLineId") || !out.containsKey("productionId"))
+                            || row.sourceLineId!=null && (!item.containsKey("sourceLineId") || !out.containsKey("sourceId"))) {
+                        if (strict) require(false);
+                        item.keySet().removeAll(List.of("styleId","styleName","materialId","materialName","po","color","size","spec"));
+                    }
+                    if (row.styleId!=null && !item.containsKey("styleId")) item.keySet().removeAll(List.of("po","color","size"));
+                    if (row.materialId!=null && !item.containsKey("materialId")) item.remove("spec");
+                    item.put("rowExtensions",row.rowExtensions==null ? Map.of() : row.rowExtensions);
+                    data.add(item);
+                }
+                out.put("lines",data);
+            }
+            result.add(new CooperationVO(out));
+        }
+        return result;
+    }
+
+    /** 指定关联过滤条件时先核验来源可见性。 */
+    private void filter(CooperationKind k,String key,Long id) {
+        require(k.headers.contains(key) && authorized(k,key) && label(k,key,id)!=null);
+    }
+
+    /** 入口、日期及所有扩展条件均在分页前限制。 */
+    private CooperationVO.Listing list(CooperationKind k,Query input,boolean export) {
+        require(k,export ? "export" : "query");
+        var q=criteria(k);
+        if (input.sourceId()!=null) {
+            filter(k,"sourceId",input.sourceId());
+            q.eq(CooperationDocument::getSourceId,input.sourceId());
+        }
+        if (input.employeeId()!=null) {
+            filter(k,"employeeId",input.employeeId());
+            q.eq(CooperationDocument::getEmployeeId,input.employeeId());
+        }
+        if (input.supplierId()!=null) {
+            filter(k,"supplierId",input.supplierId());
+            q.eq(CooperationDocument::getSupplierId,input.supplierId());
+        }
+        if (input.factoryId()!=null) {
+            filter(k,"factoryId",input.factoryId());
+            q.eq(CooperationDocument::getFactoryId,input.factoryId());
+        }
+        if (input.startDate()!=null || input.endDate()!=null) {
+            require(authorized(k,"date"));
+            check(input.startDate()==null || input.endDate()==null || !input.startDate().isAfter(input.endDate()),"开始日期不能晚于结束日期");
+            q.ge(input.startDate()!=null,CooperationDocument::getDate,input.startDate())
+                    .le(input.endDate()!=null,CooperationDocument::getDate,input.endDate());
+        }
+        if (input.keyword()!=null && !input.keyword().isBlank()) {
+            require(authorized(k,"number"));
+            q.like(CooperationDocument::getNumber,input.keyword().strip());
+        }
+        if (input.status()!=null && !input.status().isBlank()) {
+            require(authorized(k,"status"));
+            q.eq(CooperationDocument::getStatus,input.status());
+        }
+        if (input.extensionFilter()!=null && !input.extensionFilter().isBlank()) design.restrict(q,k.resource,input.extensionFilter());
+        q.orderByDesc(CooperationDocument::getCreateTime,CooperationDocument::getId);
+        var page=documents.selectPage(new Page<>(input.pageNum(),input.pageSize()),scoped(k,q,true));
+        return new CooperationVO.Listing(page.getTotal(),project(k,page.getRecords(),export,false));
+    }
+
+    /** 普通列表不附带明细。 */
+    public CooperationVO.Listing page(CooperationKind k,Query input) {
+        return list(k,input,false);
+    }
+
+    /** 导出二次核对操作权。 */
+    public CooperationVO.Listing exportPage(CooperationKind k,Query input) {
+        return list(k,input,true);
+    }
+
+    /** 单据详情允许人员关联查看。 */
+    @Transactional(readOnly=true)
+    public Map<String,Object> detail(CooperationKind k,Long id) {
+        return project(k,List.of(read(k,id,false,true)),true,false).getFirst().fields();
+    }
+
+    /** 明细工作簿内部使用原行键，写入锁定草稿并复核转单、行组和仓库权限。 */
+    @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
+    public CooperationDocument workbook(CooperationKind k,Long id,boolean writing) {
+        require(k,writing ? "import" : "export");
+        require(authorized(k,"lines"));
+        var doc=read(k,id,writing,!writing);
+        if (writing) {
+            require(k,"update");
+            require(authorized(k,"status") && fields.canEdit(k.resource,"lines"));
+            check(DRAFT.equals(doc.status),"只有草稿可以导入明细动态列");
+            warehouse(doc.warehouseId);
+            if (k.posting || doc.productionId!=null) require(k,"transfer");
+        }
+        doc.lines=children(id);
+        design.fillRows(k.resource,id,"lines",doc.lines,CooperationLine::getId);
+        return doc;
+    }
+
+    /** 外发不继承人员关联的额外只读范围。 */
+    @Transactional(readOnly=true)
+    public Map<String,Object> webhook(CooperationKind k,Long id) {
+        return project(k,List.of(read(k,id,false,false)),true,true).getFirst().fields();
+    }
+
+    /** 仅允许在能查看单据及其状态的情况下查看日志。 */
+    public List<CooperationVO.History> history(CooperationKind k,Long id) {
+        require(authorized(k,"status"));
+        return audit.history(read(k,id,false,true).id);
+    }
+
+    /** 按字段声明的实际 Java 类型转换，拒绝超精度、越界日期和未知属性。 */
+    static Object parse(Class<?> type, String value, String key) {
+        if (value==null || value.isBlank()) return null;
+        String raw=value.strip();
+        try {
+            if (type==Long.class) {
+                long id=Long.parseLong(raw);
+                check(id>0,"关联标识无效");
+                return id;
+            }
+            if (type==LocalDate.class) {
+                var day=LocalDate.parse(raw);
+                check(day.getYear()>=1000 && day.getYear()<=9999,"日期不在支持的年份内");
+                return day;
+            }
+            if (type==BigDecimal.class) {
+                check(raw.matches("[0-9]{1,18}(\\.[0-9]{1,8})?"),"数值须为非负数，最多 18 位整数和 8 位小数");
+                return new BigDecimal(raw);
+            }
+            int max=Set.of("remark","lineRemark").contains(key)?500:255;
+            check(raw.length()<=max,"文本过长，请缩短至 "+max+" 字符以内");
+            return raw;
+        } catch (NumberFormatException | DateTimeException e) {
+            throw new BusinessException(UserErrorCode.PARAM_ERROR,"请核对日期及关联资料");
+        }
+    }
+
+    /** 仅可提交该入口的授权业务字段，计算、审计、单号和状态不接受表单覆盖。 */
+    private void patch(CooperationKind k,Object target,Map<String,String> fieldsToSet,boolean add) {
+        var keys=target instanceof CooperationDocument ? k.headers : k.columns;
+        var bean=new BeanWrapperImpl(target);
+        for (var entry:fieldsToSet.entrySet()) {
+            var key=entry.getKey();
+            require(keys.contains(key) && authorized(k,key) && fields.canEdit(k.resource+(add?"Create":""),key));
+            bean.setPropertyValue(key,parse(bean.getPropertyType(key),entry.getValue(),key));
+        }
+    }
+
+    /** 锁定后核验行归属。删除受整组和明细列权限共同约束，未提交行组时保持原值。 */
+    private List<CooperationLine> merge(CooperationKind k, CooperationUpdateDTO input, List<CooperationLine> stored, boolean add) {
+        if (input.getLines()==null) {
+            check(!add,"请填写单据明细");
+            return stored;
+        }
+        require(authorized(k,"lines") && fields.canEdit(k.resource+(add?"Create":""),"lines"));
+        var existing=stored.stream().collect(Collectors.toMap(CooperationLine::getId,v -> v));
+        List<CooperationLine> result=new ArrayList<>();
+        for (var item:input.getLines()) {
+            var row=item.getId()==null ? new CooperationLine() : existing.remove(item.getId());
+            check(row!=null,"明细行重复或不属于当前单据");
+            // 换款或换料必须同步处理旧款色、尺码、规格，隐藏的值不能静默带到新对象。
+            if (row.id!=null) checkReplacement(row,item.getValues());
+            patch(k,row,item.getValues(),add);
+            row.seq=result.size()+1;
+            row.rowExtensions=item.getRowExtensions();
+            result.add(row);
+        }
+        // 仅校验被移除行原本有值的列，手工录单不强求生产单或其他行类型的权限。
+        for (var deleted:existing.values()) {
+            var bean=new BeanWrapperImpl(deleted);
+            require(k.columns.stream().filter(key -> bean.getPropertyValue(key)!=null)
+                    .allMatch(key -> authorized(k,key) && fields.canEdit(k.resource,key)));
+        }
+        return result;
+    }
+
+    /** 允许显式提交新选项或空值，提交后仍须通过逐列修改权限校验。 */
+    static void checkReplacement(CooperationLine old,Map<String,String> patch) {
+        if (patch.containsKey("styleId") && !Objects.equals(old.styleId,parse(Long.class,patch.get("styleId"),"styleId"))) {
+            check((old.color==null || patch.containsKey("color")) && (old.size==null || patch.containsKey("size")),
+                    "更换款号时须同时更新原颜色和尺码，请核对字段权限");
+        }
+        if (patch.containsKey("materialId") && !Objects.equals(old.materialId,parse(Long.class,patch.get("materialId"),"materialId"))) {
+            check(old.spec==null || patch.containsKey("spec"),"更换物料时须同时更新原规格，请核对字段权限");
+        }
+    }
+
+    /** 交期、行类型、数量及金额精度是所有输入渠道共用的业务约束。 */
+    static void calculate(CooperationKind k,CooperationDocument doc,List<CooperationLine> rows) {
+        check(!rows.isEmpty() && rows.size()<=500,"请填写 1 至 500 条明细");
+        var header=new BeanWrapperImpl(doc);
+        for (var key:k.required) {
+            if (k.headers.contains(key)) check(header.getPropertyValue(key)!=null,"请补齐单头必填项");
+        }
+        check(doc.dueDate==null || !doc.dueDate.isBefore(doc.date),"交期不能早于开单日期");
+        var quantity=ZERO;
+        var total=doc.extraFee==null ? ZERO : doc.extraFee;
+        boolean priced=true;
+        for (var line:rows) {
+            var item=new BeanWrapperImpl(line);
+            for (var key:k.required) {
+                if (k.columns.contains(key)) check(item.getPropertyValue(key)!=null,"请补齐明细必填项");
+            }
+            boolean bom="BOM".equals(line.lineType);
+            check("OUTPUT".equals(line.lineType) || bom && k.bom(),"当前单据不支持该明细类型");
+            boolean raw=bom || !k.columns.contains("styleId");
+            check(raw ? line.materialId!=null && line.styleId==null && line.productionLineId==null
+                        && line.po==null && line.color==null && line.size==null
+                    : line.styleId!=null && line.materialId==null && line.spec==null,"请核对行类型和款号、物料归属");
+            check(line.quantity.signum()>0,"明细数量必须大于零");
+            check(k!=settle || line.price!=null,"请填写结算单价");
+            line.amount=line.price==null ? null : line.quantity.multiply(line.price).setScale(8,RoundingMode.HALF_UP);
+            if (line.amount!=null) check(line.amount.precision()<=26,"行金额超出范围");
+            if (bom) continue;
+            quantity=quantity.add(line.quantity);
+            if (line.amount==null) priced=false;
+            else total=total.add(line.amount);
+        }
+        check(quantity.signum()>0,"至少需要一条产出明细");
+        check(quantity.setScale(8).precision()<=26 && total.setScale(8).precision()<=26,"合计超出范围");
+        doc.totalQuantity=quantity;
+        // 缺少单价时不展示误导性的部分金额或零元。
+        doc.totalAmount=priced ? total : null;
+    }
+
+    /** 释放和冲销时仍需原仓权限，避免停用档案导致永远无法释放。 */
+    private void warehouse(Long id) {
+        if (id==null) return;
+        var scope=resolver.resolve(DataScopeTypeEnum.WAREHOUSE_OPERATE);
+        require(references.canSeeWarehouse(id) && (scope.kind()==ResolvedDataScope.Kind.ALL
+                || scope.kind()==ResolvedDataScope.Kind.WAREHOUSES && scope.warehouseIds().contains(id)));
+    }
+
+    /** 同一事务内先锁来源再锁库存，库存事件以原版本加一记账。 */
+    private void verify(CooperationKind k,CooperationDocument doc,List<CooperationLine> rows,String action) {
+        warehouse(doc.warehouseId);
+        boolean forward=Set.of("create","update","approve","post").contains(action);
+        if (forward) calculate(k,doc,rows);
+        allocation.verify(k,doc,rows,action);
+        if (forward) references.verify(k,doc,rows);
+        stock.verify(k,doc,rows,action);
+    }
+
+    /** 同一单头使用原状态与版本条件，二次核验操作范围。 */
+    private void persist(CooperationKind k,CooperationDocument doc,String previous) {
+        RequestUtil.verifyCurrentSession();
+        if (previous==null) {
+            check(documents.insert(doc)==1,"创建失败，请刷新重试");
+            return;
+        }
+        var q=Wrappers.lambdaUpdate(CooperationDocument.class).eq(CooperationDocument::getId,doc.id)
+                .eq(CooperationDocument::getKind,k.name()).eq(CooperationDocument::getStatus,previous);
+        check(documents.update(doc,scopes.update(q,k.scope,CooperationDocument::getDepartmentId,CooperationDocument::getCreateBy))==1,
+                "单据状态、版本或授权已变更，请刷新重试");
+    }
+
+
+    /** 先前没有行键的明细按新增处理，删除、插入和动态列写入同一个事务。 */
+    private void persistLines(CooperationKind k,CooperationDocument doc,List<CooperationLine> stored,
+                              List<CooperationLine> rows,List<Long> oldKeys,boolean add) {
+        var retained=new HashSet<>(oldKeys);
+        var removed=stored.stream().map(CooperationLine::getId).filter(id -> !retained.contains(id)).toList();
+        if (!removed.isEmpty()) check(lines.deleteByIds(removed)==removed.size(),"删除明细时版本已变化");
+        for (var row:rows) {
+            row.documentId=doc.id;
+            if (!retained.contains(row.id)) {
+                row.version=0;
+                row.deleted=false;
+                check(lines.insert(row)==1,"新建明细失败");
+            } else check(lines.updateById(row)==1,"明细已变化，请刷新");
+        }
+        design.saveRows(k.resource,doc.id,"lines",rows,oldKeys,rows.stream().map(CooperationLine::getId).toList(),add);
+    }
+
+    /** 新建时按本人所在部门确定初始范围，禁止在不可见部门下建单。 */
+    private CooperationDocument init(CooperationKind k) {
+        var doc=new CooperationDocument();
+        doc.departmentId=RequestUtil.getRequestUser().getDepartmentId();
+        check(doc.departmentId!=null,"请先配置建档部门");
+        var scope=resolver.resolve(k.scope);
+        require(!"NONE".equals(scope.kind().name()) &&
+                (!"DEPARTMENTS".equals(scope.kind().name()) || scope.departmentIds().contains(doc.departmentId)));
+        doc.kind=k.name();
+        doc.status=DRAFT;
+        doc.version=0;
+        doc.deleted=false;
+        return doc;
+    }
+
+
+    /** 单头已加锁 -> 比对库存流水原始维度 -> 只允许追加新行或改动不改变历史归属的字段。 */
+    static void protectHistory(CooperationDocument old, CooperationDocument doc, List<CooperationLine> historical,
+                               List<CooperationLine> rows) {
+        if (historical.isEmpty()) return;
+        check(Objects.equals(old.warehouseId,doc.warehouseId) && Objects.equals(old.sourceId,doc.sourceId),
+                "已有库存流水，不能更换仓库或来源单据，请保留原单并另开新单");
+        // 同一批次号由单号和行序组成。即使已经冲销，行序和款色码也不能被重排、替换或删除。
+        var current=rows.stream().collect(Collectors.toMap(CooperationLine::getId,row -> row));
+        for (var prior:historical) {
+            var row=current.get(prior.id);
+            check(row!=null && Objects.equals(prior.seq,row.seq) && Objects.equals(prior.lineType,row.lineType)
+                    && Objects.equals(prior.sourceLineId,row.sourceLineId) && Objects.equals(prior.stockId,row.stockId)
+                    && Objects.equals(prior.styleId,row.styleId) && Objects.equals(prior.po,row.po)
+                    && Objects.equals(prior.color,row.color) && Objects.equals(prior.size,row.size)
+                    && Objects.equals(prior.materialId,row.materialId) && Objects.equals(prior.spec,row.spec),
+                    "已有库存流水，不能删除、重排行或更换原批次资料，请保留原单并另开新单");
+        }
+    }
+
+    /** 仅草稿允许修改，原单无权字段从数据库保留。 */
+    @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
+    public String save(CooperationKind k,CooperationUpdateDTO input,boolean add) {
+        require(k,add?"add":"update");
+        require(authorized(k,"status"));
+        check(add ? input.getId()==null && input.getVersion()==null : input.getId()!=null && input.getVersion()!=null,
+                "请核对单据标识和版本");
+        var previous=add ? null : read(k,input.getId(),true,false);
+        var doc=add ? init(k) : new CooperationDocument();
+        if (add) {
+            doc.id=ids.nextLongId();
+        } else {
+            check(DRAFT.equals(previous.status) && Objects.equals(previous.version,input.getVersion()),"只允许修改当前版本的草稿");
+            warehouse(previous.warehouseId);
+            if (previous.productionId!=null) require(k,"transfer");
+            BeanUtils.copyProperties(previous,doc);
+        }
+        patch(k,doc,input.getValues(),add);
+        var stored=add ? List.<CooperationLine>of() : children(doc.id);
+        var rows=merge(k,input,stored,add);
+        var oldKeys=rows.stream().map(CooperationLine::getId).toList();
+        for (var row:rows) {
+            if (row.id==null) row.id=ids.nextLongId();
+            row.documentId=doc.id;
+        }
+        if (!add && k.posting && k!=settle) {
+            // merge 会在原明细对象上写入变更，必须从数据库独立读取原始记账维度。
+            protectHistory(previous,doc,documents.inventoryHistory(doc.id),rows);
+        }
+        verify(k,doc,rows,add?"create":"update");
+        design.validateRequired(k.resource,doc,previous);
+        if (add) doc.number=numbers.generateOrderNo(k.number);
+        persist(k,doc,add?null:DRAFT);
+        if (input.getLines()!=null) persistLines(k,doc,stored,rows,oldKeys,add);
+        design.save(k.resource,doc.id,input.getExtensions(),add);
+        audit.record(doc,add?"add":"update",add?null:DRAFT);
+        log.info("{} - 保存草稿, id: {}",k.title,doc.id);
+        return doc.id.toString();
+    }
+
+    /** 过账单只能先冲销，退回已审后再反审核或作废。 */
+    static String next(CooperationKind k,String status,String action) {
+        check(k.transitions().contains(action),"当前单据不支持此操作");
+        String next=switch (action) {
+            case "approve" -> DRAFT.equals(status) ? APPROVED : null;
+            case "unapprove" -> APPROVED.equals(status) ? DRAFT : null;
+            case "post" -> APPROVED.equals(status) ? POSTED : null;
+            case "reverse" -> POSTED.equals(status) ? APPROVED : null;
+            case "void" -> DRAFT.equals(status) || APPROVED.equals(status) ? VOID : null;
+            case "delete" -> DRAFT.equals(status) || VOID.equals(status) ? status : null;
+            default -> null;
+        };
+        check(next!=null,"单据当前状态不允许此操作");
+        return next;
+    }
+
+    /** 逐操作校验，不允许通过指定状态绕过审批或库存处理。 */
+    @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
+    public String transition(CooperationKind k,String action,CooperationUpdateDTO.Transition input) {
+        require(k,action);
+        require(authorized(k,"status"));
+        var doc=read(k,input.id(),true,false);
+        check(Objects.equals(doc.version,input.version()),"单据版本已更新，请刷新");
+        String previous=doc.status;
+        String target=next(k,previous,action);
+        if (k==settle && Set.of("post","approve","reverse").contains(action)) require(authorized(k,"totalAmount"));
+        verify(k,doc,children(doc.id),action);
+        if ("delete".equals(action)) {
+            // 已冲销的单据仍是历史流水来源，允许作废释放占用，但禁止删除原单。
+            if (k.posting && k!=settle) check(documents.inventoryHistory(doc.id).isEmpty(),"已有库存流水，请保留单据并作废");
+            RequestUtil.verifyCurrentSession();
+            var q=Wrappers.lambdaQuery(CooperationDocument.class).eq(CooperationDocument::getId,doc.id)
+                    .eq(CooperationDocument::getVersion,doc.version).eq(CooperationDocument::getKind,k.name())
+                    .eq(CooperationDocument::getStatus,previous);
+            check(documents.delete(scopes.query(q,k.scope,CooperationDocument::getDepartmentId,CooperationDocument::getCreateBy))==1,
+                    "当前版本无法删除，请刷新重试");
+        } else {
+            doc.status=target;
+            persist(k,doc,previous);
+        }
+        audit.record(doc,action,previous);
+        log.info("{} - {}, id: {}",k.title,action,doc.id);
+        return doc.id.toString();
+    }
+}

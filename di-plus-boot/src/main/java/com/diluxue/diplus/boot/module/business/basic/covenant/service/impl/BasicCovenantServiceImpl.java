@@ -171,6 +171,11 @@ public class BasicCovenantServiceImpl extends ServiceImpl<BasicCovenantDao, Basi
         var row = BeanUtil.copy(fields.merge(original, input), BasicCovenantEntity.class);
         normalize(row);
         validate(row);
+        // 修改被引用的适用单据将使原单据的合同来源失配，其他字段仍可正常维护。
+        if (!Objects.equals(old.getCovenantType(), row.getCovenantType())) {
+            // 在合同锁内检查引用，避免员工看见其他部门的单据信息。
+            check(!super.baseMapper.usedByOrder(old.getId()), "已有单据或往来单位引用，不能更改适用单据");
+        }
         // 只更新改变的列，包括显式清空。
         var update = Wrappers.lambdaUpdate(BasicCovenantEntity.class).eq(BasicCovenantEntity::getId, old.getId());
         var patch = new BasicCovenantEntity();
