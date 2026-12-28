@@ -52,7 +52,7 @@ private String managerName;
 - 页面、操作、数据范围、字段分别合并有效角色与个人直接授权。字段权限适用于合并后的全部记录；修改包含查看。普通账号默认不授字段，不能从菜单推算；超级管理员也不能修改业务只读字段。复用当前请求的权限，读取失败中止，不跨账号缓存字段判断。
 - 角色字段查询须有 `system:role:query` 或 `system:role:field:update`，保存须有后者。个人授权读写须有 `system:user:permission:update` 且目标在 `USER` 范围内。可授项目取自完整业务目录，不按操作者拥有的字段裁剪。
 - 角色字段和个人授权按变更项核对原值，角色功能和数据范围各按整栏核对。事务加锁后读取最新关系、受影响账号及保存结果，不使用等锁前的旧快照；原值冲突整批回滚并返回 `30038`。预览按目标用户重算，不能用操作者的权限或部门代替。
-- 有实际授权变化时在事务内按来源收齐账号并去重，即使其他来源仍授予相同权限也要处理。改角色覆盖全部有效成员，不受操作者的员工展示范围限制；改个人授权或成员关系处理实际受影响的账号；菜单变更造成授权增减时，合并角色成员和直接获授者。提交后复用 [SessionRevocationService](../di-plus-boot/src/main/java/com/diluxue/diplus/boot/module/system/login/service/SessionRevocationService.java) 先注销全部终端，再清理身份和权限缓存。回滚不执行；部分清理失败返回 `30039` 和 `data.failedUserIds`，只重试清理。
+- 有实际授权变化时在事务内按来源收齐账号并去重，即使其他来源仍授予相同权限也要处理。改角色覆盖全部有效成员，不受操作者的员工展示范围限制；改个人授权或成员关系处理实际受影响的账号；菜单变更造成授权增减时，合并角色成员和直接获授者。提交后复用 [SessionRevocationService](../di-plus-boot/src/main/java/com/diluxue/diplus/boot/module/system/login/service/SessionRevocationService.java) 刷新授权代次和身份、权限缓存，保留普通授权调整时的有效登录。停用、删除、改密等安全操作仍需注销全部终端。回滚不执行；部分清理失败返回 `30039` 和 `data.failedUserIds`，只重试清理。
 - 整合登录与缓存时，身份和权限使用同一账号缓存代次，防止旧请求覆盖新授权。关键写入口同时按[防重复提交规则](duplicate-submission.md)处理。
 
 ## 交付检查
