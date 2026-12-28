@@ -128,6 +128,31 @@ PREPARE demo_material_check FROM @demo_material_probe;
 EXECUTE demo_material_check;
 DEALLOCATE PREPARE demo_material_check;
 
+-- .60 新报表从已有来源读取，不用事先写入成本确认。仅对具备对应结构的库查询专用样本。
+SET @demo_execution_probe=IF((
+    SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()
+      AND table_name IN ('mps_order','mps_line','mps_cost','finance_entry','finance_document',
+                         'trade_order','trade_order_line','trade_order_bom')
+)=8,
+    'SELECT
+       (SELECT COUNT(*) FROM trade_order h
+        WHERE h.id=862812560000001 AND h.order_no=''DEMO-MO-TRACK'' AND h.kind=''PRODUCTION_ORDER''
+          AND h.deleted=0 AND h.status IN (''APPROVED'',''FINANCED'',''CLOSED'')
+          AND EXISTS (SELECT 1 FROM trade_order_line l WHERE l.order_id=h.id AND l.deleted=0)
+          AND EXISTS (SELECT 1 FROM trade_order_bom b WHERE b.order_id=h.id AND b.deleted=0)),
+       (SELECT COUNT(*) FROM finance_entry e JOIN finance_document d ON d.id=e.document_id
+        WHERE d.deleted=0 AND d.currency_code=''DEMO-CNY''
+          AND d.number IN (''DEMO-LDG-P1'',''DEMO-LDG-P2'',''DEMO-LDG-R1'',''DEMO-LDG-R2'')),
+       (SELECT COUNT(*) FROM mps_order h JOIN trade_order t ON t.id=h.production_id AND t.deleted=0
+        WHERE h.id=862812590000030 AND h.deleted=0 AND h.status=''APPROVED'' AND h.number=''DEMO-MPS-COST''
+          AND t.kind=''PRODUCTION_ORDER'' AND t.order_no=''DEMO-COST-MO''
+          AND EXISTS (SELECT 1 FROM mps_line l WHERE l.order_id=h.id AND l.deleted=0))
+     INTO @track_orders,@ledger_entries,@cost_sources',
+    'SELECT 0,0,0 INTO @track_orders,@ledger_entries,@cost_sources');
+PREPARE demo_execution_check FROM @demo_execution_probe;
+EXECUTE demo_execution_check;
+DEALLOCATE PREPARE demo_execution_check;
+
 -- 逐页复核，包括隐藏菜单。「未登记」提醒后续开发者给新菜单补充样本及校验。
 WITH demo_skus AS (
     SELECT s.id,s.tag_price,s.out_price,s.cost_price,s.price_approved_flag
@@ -151,6 +176,9 @@ WITH demo_skus AS (
     UNION ALL SELECT 'PURCHASE_PROGRESS',@progress_qty
     UNION ALL SELECT 'STOCK_MATERIAL_MONTH',@material_month_qty
     UNION ALL SELECT 'BASIC_WORKDAY',@workday_qty
+    UNION ALL SELECT 'ORDER_TRACK',@track_orders
+    UNION ALL SELECT 'FINANCE_LEDGER',@ledger_entries
+    UNION ALL SELECT 'MPS_COST',@cost_sources
     UNION ALL SELECT 'BASIC_WAREHOUSE_RULE',@rule_qty
     UNION ALL SELECT 'STOCK_SELFIN',@selfin_qty
     UNION ALL SELECT 'COOPERATION_OUTSIDE',@outside_qty
