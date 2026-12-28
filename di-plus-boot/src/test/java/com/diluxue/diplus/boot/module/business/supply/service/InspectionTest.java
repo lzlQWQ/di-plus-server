@@ -15,6 +15,7 @@ import com.diluxue.diplus.boot.module.business.supply.domain.dto.SupplyQueryDTO;
 import com.diluxue.diplus.boot.module.business.supply.domain.dto.InspectionSearchDTO;
 import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemDao;
 import com.diluxue.diplus.boot.module.business.order.dao.TradeOrderDao;
+import com.diluxue.diplus.boot.module.business.order.service.OrderKind;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
@@ -188,6 +189,84 @@ class InspectionTest {
             }
         } finally {
             // 不污染其他用例的身份。
+            RequestUtil.remove();
+        }
+    }
+
+    /** 收货转入检验也返回授权卷号。拒绝借收货查询权获知受限送货卷号。 */
+    @Test
+    void receiptCarriesOnlyVisibleRolls() throws IOException {
+        var user = mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        var dao = mock(SupplyDao.class);
+        var fields = mock(FieldAccess.class);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        var resolver = mock(DataScopeResolver.class);
+        var self = new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 1L, List.of());
+        when(resolver.resolve(any())).thenReturn(self);
+        var service = new SupplyService(dao, null, fields, null, null, resolver, null, null, null,
+                null, null, null, null, null, null);
+        var filter = new InspectionSearchDTO();
+        filter.setSourceType(InspectionSource.RECEIPT);
+        var source = claim(8, SupplyKind.Receipt, "12.50");
+        source.materialId = 9L;
+        source.number = "R-8";
+        source.rollNumber = "ROLL-12";
+        var sql = mapper().getMappedStatement(SupplyDao.class.getName() + ".inspectionSources");
+        when(dao.inspectionSources(eq(false), anyMap(), eq(filter), eq(true))).thenAnswer(args -> {
+            Map<String, ResolvedDataScope> access = args.getArgument(1);
+            var bound = sql.getBoundSql(Map.of("accessory", false, "filter", filter, "access", access, "showName", true))
+                    .getSql().replaceAll("\\s+", " ");
+            if (access.containsKey("deliveryRoll")) {
+                assertTrue(bound.contains("LEFT JOIN supply_record d ON d.id=r.source_id"));
+                assertTrue(bound.contains("d.purchase_id=l.id") && bound.contains("d.batch=r.batch"));
+                assertTrue(bound.contains("d.kind= 'FabricDelivery'") && bound.contains("d.create_by = ?"));
+            } else assertFalse(bound.contains("d.roll_number"));
+            return List.of(source);
+        });
+        RequestUtil.setRequestUser(user);
+        try {
+            var kind = SupplyKind.FabricQuality;
+            assertEquals("ROLL-12", service.inspectionSources(kind, filter).getFirst().rollNumber());
+            for (var key : Map.of("supplyReceipt", "sourceId", "supplyFabricDelivery", "rollNumber",
+                    "supplyFabricQuality", "rollNo").entrySet()) {
+                when(fields.canView(key.getKey(), key.getValue())).thenReturn(false);
+                assertNull(service.inspectionSources(kind, filter).getFirst().rollNumber());
+                when(fields.canView(key.getKey(), key.getValue())).thenReturn(true);
+            }
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
+    /** 模板、候选、批量建单及写入都必须校验采购行物流字段和供应商姓名。 */
+    @Test
+    void missingPurchaseLogisticsGrantsBlockTemplatesAndCandidates() {
+        var user = mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        var fields = mock(FieldAccess.class);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        var service = new SupplyService(null, null, fields, null, null, null, null, null, null,
+                null, null, null, null, null, null);
+        var workbook = new DeliveryWorkbookService(null, null, null, null, service, fields, null);
+        RequestUtil.setRequestUser(user);
+        try {
+            for (var kind : List.of(SupplyKind.FabricDelivery, SupplyKind.AccessoryDelivery)) {
+                var order = kind == SupplyKind.FabricDelivery ? OrderKind.FABRIC_PURCHASE : OrderKind.ACCESSORY_PURCHASE;
+                workbook.requireImport(kind);
+                for (var key : List.of("unitName", "colorCode", "color", "spec", "partyId", "name")) {
+                    String resource = switch (key) {
+                        case "partyId" -> order.resource;
+                        case "name" -> "partnerSupplier";
+                        default -> order.resource + "Line";
+                    };
+                    when(fields.canView(resource, key)).thenReturn(false);
+                    assertThrows(BusinessException.class, () -> workbook.requireImport(kind));
+                    assertThrows(BusinessException.class, () -> service.options(kind, "purchaseId", null, null));
+                    when(fields.canView(resource, key)).thenReturn(true);
+                }
+            }
+        } finally {
             RequestUtil.remove();
         }
     }

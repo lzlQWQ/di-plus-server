@@ -16,6 +16,8 @@ public enum InspectionSource implements BaseEnum {
     RECEIPT("RECEIPT", "采购收货"),
     /** 采购行前置检验，不参与合格量。 */
     PURCHASE("PURCHASE", "采购明细"),
+    /** 送货前置检验，仅记录结果。 */
+    DELIVERY("DELIVERY", "供应商送货"),
     /** 直接按物料检验，无订单或仓库。 */
     MATERIAL("MATERIAL", "物料档案"),
     /** 已过账的采购入库批次，仅可复检。 */
