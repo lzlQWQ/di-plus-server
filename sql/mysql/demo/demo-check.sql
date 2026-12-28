@@ -88,6 +88,46 @@ PREPARE demo_business_check FROM @demo_business_probe;
 EXECUTE demo_business_check;
 DEALLOCATE PREPARE demo_business_check;
 
+-- .43 至 .50 的七个菜单。制单与通知统计有效单据，报表分别统计带跟进记录的采购行、可试算的物料批次。
+-- 旧库不引用未建表，已装菜单但未放入演示数据时仍报告缺少样本。
+SET @demo_material_probe=IF((
+    SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()
+      AND table_name IN ('mps_order','mps_line','notice_document','notice_line','finance_document',
+                         'finance_line','purchase_progress_event','basic_workday','stock_month')
+)=9,
+    'SELECT
+       (SELECT COUNT(*) FROM mps_order h
+        JOIN trade_order t ON t.id=h.production_id AND t.deleted=0 AND t.kind=''PRODUCTION_ORDER''
+        WHERE h.id=862812430000010 AND h.number=''DEMO-MPS-01'' AND h.deleted=0 AND t.order_no=''DEMO-MO-MPS''
+          AND EXISTS (SELECT 1 FROM mps_line l JOIN trade_order_line s ON s.id=l.production_line_id
+                      WHERE l.order_id=h.id AND l.deleted=0 AND s.order_id=t.id AND s.deleted=0)),
+       (SELECT COUNT(*) FROM notice_document h
+        WHERE h.id=862812440000001 AND h.kind=''fabric'' AND h.number=''DEMO-NOTICE-F'' AND h.deleted=0
+          AND EXISTS (SELECT 1 FROM notice_line l WHERE l.document_id=h.id)),
+       (SELECT COUNT(*) FROM notice_document h
+        WHERE h.id=862812440000002 AND h.kind=''accessory'' AND h.number=''DEMO-NOTICE-A'' AND h.deleted=0
+          AND EXISTS (SELECT 1 FROM notice_line l WHERE l.document_id=h.id)),
+       (SELECT COUNT(*) FROM finance_document h
+        WHERE h.kind=''prepayment'' AND h.deleted=0
+          AND (h.id,h.number) IN ((862812450000001,''DEMO-PRE-FC''),(862812450000002,''DEMO-PRE-CO''))
+          AND EXISTS (SELECT 1 FROM finance_line l WHERE l.document_id=h.id AND l.deleted=0 AND l.source_id IS NOT NULL)),
+       (SELECT COUNT(*) FROM trade_order_line l JOIN trade_order h ON h.id=l.order_id AND h.deleted=0
+        WHERE l.deleted=0 AND h.status IN (''APPROVED'',''FINANCED'',''CLOSED'')
+          AND (l.id,h.order_no,h.kind) IN ((860724000003311,''DEMO-FC-WMS'',''FABRIC_PURCHASE''),
+                                          (860724000003312,''DEMO-AC-WMS'',''ACCESSORY_PURCHASE''))
+          AND EXISTS (SELECT 1 FROM purchase_progress_event e WHERE e.purchase_id=l.id AND e.order_id=h.id)),
+       (SELECT COUNT(*) FROM supply_record r JOIN basic_warehouse w ON w.id=r.warehouse_id AND w.deleted=0
+        WHERE w.code=''DEMO-MON-WH'' AND r.deleted=0 AND r.kind=''StockLot'' AND r.status=''POSTED''
+          AND r.material_id IS NOT NULL AND r.number IN (''DEMO-MON-LOT-F'',''DEMO-MON-LOT-A'')
+          AND EXISTS (SELECT 1 FROM supply_event e WHERE e.lot_id=r.id AND e.delta<>0)),
+       (SELECT COUNT(*) FROM basic_workday WHERE id BETWEEN 862812480000001 AND 862812480000004
+          AND work_date BETWEEN ''2026-12-31'' AND ''2027-01-03'')
+     INTO @mps_qty,@notice_f_qty,@notice_a_qty,@prepayment_qty,@progress_qty,@material_month_qty,@workday_qty',
+    'SELECT 0,0,0,0,0,0,0 INTO @mps_qty,@notice_f_qty,@notice_a_qty,@prepayment_qty,@progress_qty,@material_month_qty,@workday_qty');
+PREPARE demo_material_check FROM @demo_material_probe;
+EXECUTE demo_material_check;
+DEALLOCATE PREPARE demo_material_check;
+
 -- 逐页复核，包括隐藏菜单。「未登记」提醒后续开发者给新菜单补充样本及校验。
 WITH demo_skus AS (
     SELECT s.id,s.tag_price,s.out_price,s.cost_price,s.price_approved_flag
@@ -102,7 +142,15 @@ WITH demo_skus AS (
     UNION ALL SELECT 'PRODUCT_PRICE',COUNT(*) FROM demo_skus
         WHERE tag_price IS NOT NULL OR out_price IS NOT NULL OR cost_price IS NOT NULL OR price_approved_flag=1
     UNION ALL SELECT b.page_no COLLATE utf8mb4_0900_as_cs,COUNT(*)
-        FROM JSON_TABLE(@demo_business_pages,'$[*]' COLUMNS(page_no VARCHAR(64) PATH '$')) b GROUP BY b.page_no
+        FROM JSON_TABLE(@demo_business_pages,'$[*]' COLUMNS(page_no VARCHAR(64) PATH '$')) b
+        WHERE b.page_no<>'FINANCE_PREPAYMENT' GROUP BY b.page_no
+    UNION ALL SELECT 'MPS_ORDER',@mps_qty
+    UNION ALL SELECT 'NOTICE_FABRIC',@notice_f_qty
+    UNION ALL SELECT 'NOTICE_ACCESSORY',@notice_a_qty
+    UNION ALL SELECT 'FINANCE_PREPAYMENT',@prepayment_qty
+    UNION ALL SELECT 'PURCHASE_PROGRESS',@progress_qty
+    UNION ALL SELECT 'STOCK_MATERIAL_MONTH',@material_month_qty
+    UNION ALL SELECT 'BASIC_WORKDAY',@workday_qty
     UNION ALL SELECT 'BASIC_WAREHOUSE_RULE',@rule_qty
     UNION ALL SELECT 'STOCK_SELFIN',@selfin_qty
     UNION ALL SELECT 'COOPERATION_OUTSIDE',@outside_qty
