@@ -27,6 +27,13 @@ public class FinanceLine extends BaseEntity implements DetailColumn {
     public Long documentId;
     /** 单据内显示顺序。 */
     public Integer seq;
+    /** 原始业务来源类别。 */
+    public String sourceType;
+    /** 库存或外协行、应付结算或财务单主键。 */
+    public Long sourceId;
+    /** 客户端读取的版本，只用于本次操作并发检查。 */
+    @TableField(exist = false)
+    public Integer sourceVersion;
     /** 凭证科目。 */
     public Long subjectId;
     /** 原币金额。 */

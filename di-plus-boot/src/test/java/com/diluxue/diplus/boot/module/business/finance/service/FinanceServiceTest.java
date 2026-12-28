@@ -44,7 +44,7 @@ class FinanceServiceTest {
     private final FieldAccess fields = mock(FieldAccess.class);
     /** 金额与权限拒绝用例不得访问数据库。 */
     private final FinanceService service = new FinanceService(null, null, null, null, fields,
-            null, null, null, null, null, null, null, null);
+            null, null, null, null, null, null, null, null, null);
 
     /** 测试结束 -> 清理当前线程身份。 */
     @AfterEach
@@ -63,7 +63,7 @@ class FinanceServiceTest {
         doc.partnerId = 9L;
         doc.partnerType = kind.payable ? "FACTORY" : "CUSTOMER";
         doc.exchangeRate = new BigDecimal("1.25");
-        if (kind == advance) doc.accountId = 1L;
+        if (kind.hasAccount()) doc.accountId = 1L;
         return doc;
     }
 
@@ -77,7 +77,71 @@ class FinanceServiceTest {
         return row;
     }
 
-    /** 六类单据逐项试算 -> 原币和本币均按原额完整冲回。 */
+    /** 退货只允许负数全额使用一次，已被占用或版本变化时拒绝重复记账。 */
+    @Test
+    void statementRequiresEntireSignedSourceAndCurrentVersion() {
+        var origin = new StatementSources.Origin(9L, "SA#1", new BigDecimal("-10.555"), 3);
+        var open = FinanceService.quote("SALE_RETURN", origin, BigDecimal.ZERO, true);
+        assertEquals("-10.56", open.sourceRemaining());
+        var row = line("-10.56");
+        row.sourceVersion = 3;
+        FinanceService.validateAllocation(receivablestatement, row, open);
+        var taken = FinanceService.quote("SALE_RETURN", origin, new BigDecimal("10.56"), true);
+        assertThrows(BusinessException.class, () -> FinanceService.validateAllocation(receivablestatement, row, taken));
+        row.sourceVersion = 2;
+        assertThrows(BusinessException.class, () -> FinanceService.validateAllocation(receivablestatement, row, open));
+        row.sourceVersion = 3;
+        row.amount = new BigDecimal("-10");
+        assertThrows(BusinessException.class, () -> FinanceService.validateAllocation(receivablestatement, row, open));
+    }
+
+    /** 普通收付只扣剩余额，零额和超出一分都拒绝。 */
+    @Test
+    void receiptsShareTheRemainingCapacityWithMatches() {
+        for (var kind : List.of(receipt, payout)) {
+            var original = new StatementSources.Origin(9L, "ST", new BigDecimal("100.00"), 2);
+            var offer = FinanceService.quote(kind.sourceTypes().getFirst(), original, new BigDecimal("20.01"), false);
+            assertEquals("79.99", offer.sourceRemaining());
+            FinanceService.validateAllocation(kind, line("30"), offer);
+            FinanceService.validateAllocation(kind, line("79.99"), offer);
+            for (String invalid : List.of("80", "0", "-0.01")) {
+                assertThrows(BusinessException.class, () -> FinanceService.validateAllocation(kind, line(invalid), offer));
+            }
+            var doc = document(kind);
+            doc.kind = kind.sourceTypes().getFirst();
+            doc.status = "POSTED";
+            doc.totalAmount = original.amount();
+            assertEquals(BigDecimal.ZERO, FinanceMatchService.available(doc, Map.of()));
+            doc.settled = true;
+            assertEquals(new BigDecimal("79.99"), FinanceMatchService.available(doc, Map.of(doc.id, new BigDecimal("20.01"))));
+        }
+    }
+
+    /** 撤销本单金额或上游记录时，不能借来源可用额或对账总额反推。 */
+    @Test
+    void sourcePermissionsProtectStatementAmounts() {
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        var k = FinanceKind.receivablestatement;
+        var claims = mock(FinanceLineDao.class);
+        var upstream = mock(StatementSources.class);
+        var reader = new FinanceService(null, claims, null, null, fields,
+                null, null, null, null, null, null, null, null, upstream);
+        var parent = document(k);
+        var row = line("10");
+        row.sourceType = "SALE";
+        row.sourceId = 88L;
+        when(claims.selectList(any())).thenReturn(List.of(row));
+        assertFalse(reader.statementReadable(k, parent));
+        when(upstream.resolve("SALE", "CUSTOMER", 9L, 4L, 88L, false))
+                .thenReturn(new StatementSources.Origin(88L, "ST#1", row.amount, 1));
+        assertTrue(reader.statementReadable(k, parent));
+        assertTrue(reader.authorized(k, "sourceAmount"));
+        when(fields.canView(k.resource, "amount")).thenReturn(false);
+        assertFalse(reader.authorized(k, "sourceRemaining"));
+        assertFalse(reader.authorized(k, "sourceAmount"));
+    }
+
+    /** 各类单据逐项试算 -> 原币和本币均按原额完整冲回。 */
     @Test
     void directionsAndWholeDocumentRounding() {
         for (var kind : FinanceKind.values()) {
@@ -88,7 +152,7 @@ class FinanceServiceTest {
             // 预收款以负方向记账，冲销金额与原值完全相反。
             var post = FinanceService.entry(kind, doc, POSTED);
             var reverse = FinanceService.entry(kind, doc, REVERSED);
-            assertEquals(kind == advance ? "-0.04" : "0.04", post.amount.toPlainString());
+            assertEquals(kind.positiveOnly() ? "-0.04" : "0.04", post.amount.toPlainString());
             assertEquals(post.amount.negate(), reverse.amount);
             assertEquals(post.baseAmount.negate(), reverse.baseAmount);
             assertThrows(BusinessException.class, () -> FinanceService.entry(kind, doc, APPROVED));
@@ -265,7 +329,7 @@ class FinanceServiceTest {
         // 即使可访问新对象，也不能跳过旧供应商可见性检查。
         when(sources.names(payableadjust, "partnerId", "FACTORY", List.of(12L), true)).thenReturn(Map.of(12L, "工厂"));
         var finance = new FinanceService(docs, lines, null, sources, fields, new DataScopeOperations(resolver),
-                resolver, null, null, null, null, null, null);
+                resolver, null, null, null, null, null, null, null);
         var input = new FinanceUpdateDTO();
         input.setId(original.id);
         input.setVersion(original.version);
@@ -274,6 +338,27 @@ class FinanceServiceTest {
         assertThrows(BusinessException.class, () -> finance.save(payableadjust, input, false));
         verify(sources).names(payableadjust, "partnerId", "SUPPLIER", List.of(9L), false);
         verifyNoMoreInteractions(sources);
+    }
+
+    /** 同一事务锁前复核与锁后扣减不能复用第一次看到的占用。 */
+    @Test
+    void allocationStatementsRefreshEvenOnIdenticalParameters() throws IOException {
+        var config = new Configuration();
+        for (var entry : Map.of("FinanceDocumentDao", "lock", "FinanceLineDao", "allocations").entrySet()) {
+            var path = "mapper/business/finance/" + entry.getKey() + ".xml";
+            try (var stream = Resources.getResourceAsStream(path)) {
+                new XMLMapperBuilder(stream, config, path, config.getSqlFragments()).parse();
+            }
+            var statement = config.getMappedStatement(entry.getValue());
+            assertTrue(statement.isFlushCacheRequired());
+            assertFalse(statement.isUseCache());
+        }
+        var allocation = config.getMappedStatement("allocations");
+        var sql = allocation.getBoundSql(Map.of("type","receivablestatement","ids",List.of(1L,2L),"excluding",7L)).getSql();
+        assertTrue(sql.contains("l.document_id != ?"));
+        assertTrue(sql.contains("DRAFT") && sql.contains("APPROVED") && sql.contains("POSTED"));
+        assertFalse(sql.contains("REVERSED") || sql.contains("VOID"));
+        assertTrue(allocation.getBoundSql(Map.of("type","SALE","ids",List.of())).getSql().contains("1 = 0"));
     }
 
     /** 离线解析真实 XML -> 检查混合、本人及无权范围在锁单与聚合中均有效。 */

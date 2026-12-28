@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.finance.dao.FinanceLineDao">
+    <!-- 仅用于已验证来源的余额与反向保护；不能按操作者的下游权限缩减占用。 -->
+    <!-- 加锁前的预览、原记录权限复核不可污染加锁后的实际额度。 -->
+    <select id="allocations" flushCache="true" useCache="false" resultType="com.diluxue.diplus.boot.module.business.finance.domain.entity.FinanceLine">
+        SELECT l.source_id AS sourceId, SUM(ABS(l.amount)) AS amount
+        FROM finance_line l
+        INNER JOIN finance_document d ON d.id = l.document_id AND d.deleted = 0
+        WHERE l.deleted = 0 AND d.status IN ('DRAFT','APPROVED','POSTED')
+          AND l.source_type = #{type}
+        <if test="excluding != null">AND l.document_id != #{excluding}</if>
+        <choose>
+            <when test="ids != null and !ids.isEmpty()">
+                AND l.source_id IN
+                <foreach collection="ids" item="id" separator="," open="(" close=")">#{id}</foreach>
+            </when>
+            <otherwise>AND 1 = 0</otherwise>
+        </choose>
+        GROUP BY l.source_id
+    </select>
+</mapper>

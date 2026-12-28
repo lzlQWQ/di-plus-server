@@ -65,6 +65,8 @@ public class FinanceDocument extends BaseEntity implements PageDesignService.Row
     /** 异常凭据图片二。 */
     @TableField("image_file_id_2")
     public Long imageFileId2;
+    /** 对账单完成结算后方可参与收付款或核销。 */
+    public Boolean settled;
     /** 备注。 */
     public String remark;
     /** 原币合计。 */

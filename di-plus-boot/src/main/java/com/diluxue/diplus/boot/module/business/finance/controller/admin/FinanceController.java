@@ -39,6 +39,17 @@ public class FinanceController {
     private final FinanceMatchService matching;
     private final PageWorkbook workbook;
 
+    /** 按单据方向核对来源、往来单位、币种和可用余额。 */
+    @GetMapping("/origins")
+    @Operation(summary="选择待对账或待核销的来源")
+    public ResponseDTO<List<FinanceVO.Origin>> queryOrigins(@PathVariable FinanceKind kind,
+             @RequestParam @NotBlank @Size(max=32) String sourceType,
+             @RequestParam @NotBlank @Size(max=16) String partnerType,
+             @RequestParam @Positive Long partnerId, @RequestParam @Positive Long currencyId,
+             @RequestParam(required=false) @Size(max=100) String keyword) {
+        return ResponseDTO.ok(service.origins(kind, sourceType, partnerType, partnerId, currencyId, keyword));
+    }
+
     /** 绑定分页与筛选条件 -> 按授权范围返回单据及总数。 */
     @GetMapping("/page")
     @Operation(summary="查询往来财务业务单据列表")

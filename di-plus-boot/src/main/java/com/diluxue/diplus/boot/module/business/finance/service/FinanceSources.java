@@ -195,7 +195,7 @@ public class FinanceSources {
                     && fields.canView(SupplyKind.Subject.resource, "number")
                     && fields.canView(SupplyKind.Subject.resource, "name")
                     && fields.canView(SupplyKind.Subject.resource, "status");
-            case "accountId" -> kind == FinanceKind.advance && granted("basic:bankaccount:query")
+            case "accountId" -> kind.hasAccount() && granted("basic:bankaccount:query")
                     && fields.canView("basicBankAccount", "name");
             default -> false;
         };

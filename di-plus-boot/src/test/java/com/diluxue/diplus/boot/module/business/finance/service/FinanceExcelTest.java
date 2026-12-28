@@ -113,7 +113,14 @@ class FinanceExcelTest {
             data.setExchangeRate("1.000000");
             data.setSubjectId("01 · 货款");
             data.setAmount("100.01");
-            if (kind == advance) data.setAccountId("主账户");
+            if (kind.linked()) {
+                data.setSourceType(kind.sourceTypes().getFirst());
+                data.setSourceId("DEMO" + number);
+                var origin = new com.diluxue.diplus.boot.module.business.finance.domain.vo.FinanceVO.Origin(
+                        data.getSourceType(), number.toString(), data.getSourceId(), 2, "100.01", "100.01");
+                when(service.importOrigin(eq(kind), eq(data.getSourceType()), eq(data.getSourceId()), any())).thenReturn(origin);
+            }
+            if (kind.hasAccount()) data.setAccountId("主账户");
             if (kind.required.contains("reason")) data.setReason("补差");
             // 包装为公共行协议。
             var row = new ExcelImportRowDTO<FinanceImportDTO>();
@@ -156,13 +163,21 @@ class FinanceExcelTest {
         }
     }
 
-    /** 执行流程：按六类入口分别加载纠错列 -> 同组只保存一张草稿 -> 复核档案和权限。 */
+    /** 付款模板不能与预收、收款混用账户标签。 */
     @Test
-    void sixKindsResolveOnceAndMergeRows() {
+    void payoutLabelsUsePaymentDirection() {
+        var columns = importer.forKind(FinanceKind.payout).editableColumns().stream().map(FinanceExcelVO.Column::title).toList();
+        assertTrue(columns.containsAll(List.of("付款账户", "付款参考号")));
+        assertFalse(columns.contains("收款账户"));
+    }
+
+    /** 执行流程：按全部入口分别加载纠错列 -> 同组只保存一张草稿 -> 复核档案和权限。 */
+    @Test
+    void allKindsResolveOnceAndMergeRows() {
         for (var kind : FinanceKind.values()) {
             // 收款账户不得出现在其他入口的模板。
             var columns = importer.forKind(kind).editableColumns().stream().map(FinanceExcelVO.Column::field).toList();
-            assertEquals(kind == advance, columns.contains("accountId"));
+            assertEquals(kind.hasAccount(), columns.contains("accountId"));
             assertTrue(columns.containsAll(kind.required));
             // 每行都参与校验，最终按分组写入一次。
             assertEquals(2, importer.importRows(request(kind)).getSavedCount());

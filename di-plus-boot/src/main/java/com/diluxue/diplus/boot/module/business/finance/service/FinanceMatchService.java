@@ -51,7 +51,8 @@ public class FinanceMatchService {
 
     /** 校验该类单据的查询、核销及双方可见字段，原币合计含行组与金额授权。 */
     private boolean visible(FinanceKind k) {
-        return granted(k.permission + "query") && granted(k.permission + "matchQuery")
+        return !k.cash() && (!k.statement() || finance.authorized(k,"settled"))
+                && granted(k.permission + "query") && granted(k.permission + "matchQuery")
                 && finance.authorized(k, "number") && finance.authorized(k, "status")
                 && finance.authorized(k, "partnerId") && finance.authorized(k, "currencyId")
                 && finance.authorized(k, "totalAmount")
@@ -79,6 +80,8 @@ public class FinanceMatchService {
         for (var row : matches.selectList(q)) {
             totals.merge(k.matchSource() ? row.sourceId : row.targetId, row.amount, BigDecimal::add);
         }
+        // 另一条扣减路径是普通收付款，所有部门的草稿、审核、过账都应占用。
+        if (!k.matchSource()) finance.cashOccupied(k, ids).forEach((id, value) -> totals.merge(id, value, BigDecimal::add));
         return totals;
     }
 
@@ -86,6 +89,7 @@ public class FinanceMatchService {
     static BigDecimal available(FinanceDocument doc, Map<Long, BigDecimal> used) {
         if (!POSTED.name().equals(doc.status)) return BigDecimal.ZERO;
         var k = FinanceKind.valueOf(doc.kind);
+        if (k.statement() && !Boolean.TRUE.equals(doc.settled)) return BigDecimal.ZERO;
         var limit = k.payable ? doc.totalAmount.abs() : doc.totalAmount.max(BigDecimal.ZERO);
         return limit.subtract(used.getOrDefault(doc.id, BigDecimal.ZERO));
     }
@@ -120,7 +124,7 @@ public class FinanceMatchService {
             var others = documents.selectList(query(kind, doc, !export).in(FinanceDocument::getId, ids));
             var currencies = sources.names(kind, "currencyId", null, others.stream().map(d -> d.currencyId).distinct().toList(), false);
             for (var other : others) {
-                if (currencies.containsKey(other.currencyId)) result.put(other.id, other);
+                if (currencies.containsKey(other.currencyId) && (!kind.statement() || finance.statementReadable(kind, other))) result.put(other.id, other);
             }
         }
         return result;
@@ -163,6 +167,7 @@ public class FinanceMatchService {
         var doc = finance.read(k, id, false, !export);
         check(POSTED.name().equals(doc.status) || REVERSED.name().equals(doc.status), "请先过账再查看核销");
         references(k, doc);
+        permit(!k.statement() || finance.statementReadable(k, doc));
         var rows = matches.selectList(related(k, List.of(id)).orderByDesc(FinanceMatch::getId));
         var keys = new HashSet<Long>();
         for (var row : rows) keys.add(k.matchSource() ? row.targetId : row.sourceId);
@@ -215,6 +220,7 @@ public class FinanceMatchService {
             Long before = null;
             while (result.size() < LIMIT) {
                 var q = query(kind, doc, false).eq(FinanceDocument::getStatus, POSTED.name())
+                        .eq(kind.statement(), FinanceDocument::getSettled, true)
                         .like(term != null, FinanceDocument::getNumber, term)
                         .gt(!kind.payable, FinanceDocument::getTotalAmount, BigDecimal.ZERO)
                         .lt(before != null, FinanceDocument::getId, before).orderByDesc(FinanceDocument::getId);
@@ -224,7 +230,8 @@ public class FinanceMatchService {
                 var used = occupied(kind, batch.stream().map(d -> d.id).toList(), null);
                 for (var target : batch) {
                     var remaining = available(target, used);
-                    if (remaining.signum() <= 0 || !currencies.containsKey(target.currencyId)) continue;
+                    if (remaining.signum() <= 0 || !currencies.containsKey(target.currencyId)
+                            || kind.statement() && !finance.statementReadable(kind, target)) continue;
                     result.add(new FinanceVO.Match(null, null, doc.id.toString(), doc.kind, doc.number, doc.version,
                             target.id.toString(), target.kind, target.number, target.version,
                             null, sourceRemaining.toPlainString(), remaining.toPlainString(), null, null, null, null));
@@ -246,6 +253,8 @@ public class FinanceMatchService {
             var target = finance.read(kind, targetId, true, false);
             permit(sameAccount(source, target) && k.counterparts().contains(FinanceKind.valueOf(target.kind)));
             check(POSTED.name().equals(source.status) && POSTED.name().equals(target.status), "核销双方须均已过账");
+            permit(!kind.statement() || finance.statementReadable(kind, target));
+            check(!kind.statement() || Boolean.TRUE.equals(target.settled), "请先结算对账单");
             references(k, source);
             references(kind, target);
             return target;

@@ -91,8 +91,8 @@ class FinanceMatchServiceTest {
     /** 关系仅限正确类型、对象身份、币种编码；允许跨币种期间。 */
     @Test
     void sameIdentityAndCurrencyCode() {
-        assertEquals(List.of(payableopening, payableadjust), payableexpense.counterparts());
-        assertEquals(List.of(receivableopening, receivableadjust), advance.counterparts());
+        assertEquals(List.of(payableopening, payableadjust, FinanceKind.payablestatement), payableexpense.counterparts());
+        assertEquals(List.of(receivableopening, receivableadjust, FinanceKind.receivablestatement), advance.counterparts());
         dest.currencyId = 33L;
         assertTrue(FinanceMatchService.sameAccount(src, dest));
         dest.currencyCode = "USD";
@@ -241,7 +241,7 @@ class FinanceMatchServiceTest {
     void documentHistoryDoesNotExposeMatchStatus() {
         var logs = mock(DataChangeLogDao.class);
         var original = new FinanceService(docs, null, null, sources, fields, new DataScopeOperations(resolver), resolver,
-                null, null, null, logs, rows, null);
+                null, null, null, logs, rows, null, null);
         when(resolver.read(any())).thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 5L, List.of()));
         var grants = new UserPermission();
         grants.setPermissionList(List.of(advance.permission + "query", "support:dataChangeLog:query"));

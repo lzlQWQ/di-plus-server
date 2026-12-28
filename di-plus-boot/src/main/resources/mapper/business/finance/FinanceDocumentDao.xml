@@ -17,7 +17,8 @@
         </choose>
     </sql>
 
-    <select id="lock" resultType="long">
+    <!-- 旧单来源已按通常读取检查过，上锁后不能复用本事务之前查询到的单据或预占。 -->
+    <select id="lock" resultType="long" flushCache="true" useCache="false">
         SELECT d.id FROM finance_document d
         WHERE d.deleted = 0 AND d.kind = #{kind} AND d.id = #{id}
         <include refid="scope"/>

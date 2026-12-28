@@ -10,6 +10,10 @@ import java.util.*;
  * @since 2026/12/28
  */
 public record FinanceVO(@JsonValue Map<String,Object> fields) {
+    /** 来源行展示标签包含行序，原额与可用额保留十进制文本。 */
+    public record Origin(String sourceType, String sourceId, String sourceLabel, Integer sourceVersion,
+                         String sourceAmount, String sourceRemaining) {}
+
     /** 已授权记录及总数。 */
     public record Listing(long total, List<FinanceVO> list) {}
 

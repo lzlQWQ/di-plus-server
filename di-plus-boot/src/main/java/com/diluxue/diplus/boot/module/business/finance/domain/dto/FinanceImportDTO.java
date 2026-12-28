@@ -47,12 +47,12 @@ public class FinanceImportDTO {
     @Size(max = 30, message = "汇率过长")
     private String exchangeRate;
 
-    /** 收款账户使用可见档案标签，不接受系统主键。 */
-    @Size(max = 1000, message = "收款账户过长")
+    /** 收付账户使用可见档案标签，不接受系统主键。 */
+    @Size(max = 1000, message = "收付账户过长")
     private String accountId;
 
-    /** 收款参考号。 */
-    @Size(max = 80, message = "收款参考号过长")
+    /** 收付参考号。 */
+    @Size(max = 80, message = "收付参考号过长")
     private String receiptNo;
 
     /** 面料采购单，按可见单号或文件名唯一匹配。 */
@@ -85,6 +85,13 @@ public class FinanceImportDTO {
     @NotBlank(message = "凭证科目必填")
     @Size(max = 1000, message = "凭证科目过长")
     private String subjectId;
+
+    /** 来源类别，不允许从文本推断单据方向。 */
+    @Size(max = 32, message = "来源类型过长")
+    private String sourceType;
+    /** 来源单号及行序。 */
+    @Size(max = 100, message = "来源编号过长")
+    private String sourceId;
 
     /** 明细金额。 */
     @Schema(description = "非零原币金额，异常费用负数调减应付，预收款只允许正数。")

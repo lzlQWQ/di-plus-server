@@ -15,6 +15,11 @@ public record FinanceExcelVO(List<Map<String, String>> rows, List<DynamicColumn>
 
     /** 仅允许以下业务字段进入工作簿，显示顺序按单据种类和用户授权确定。 */
     public static final Map<String, String> TITLES = Map.ofEntries(
+            Map.entry("sourceType", "来源类型"),
+            Map.entry("sourceId", "来源单号及行序"),
+            Map.entry("sourceAmount", "来源原额"),
+            Map.entry("sourceRemaining", "来源可用额"),
+            Map.entry("settled", "结算状态"),
             Map.entry("groupKey", "分组号"),
             Map.entry("date", "开单日期"),
             Map.entry("partnerType", "往来类型"),

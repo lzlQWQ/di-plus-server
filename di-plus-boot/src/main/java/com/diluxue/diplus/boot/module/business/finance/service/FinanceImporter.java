@@ -77,12 +77,19 @@ public class FinanceImporter extends AbstractExcelImporter<FinanceImportDTO, Fin
         return this;
     }
 
+    /** 模板、纠错和导出采用同一收付方向的标签。 */
+    private String title(String key) {
+        if (kind == FinanceKind.payout && key.equals("accountId")) return "付款账户";
+        if (kind == FinanceKind.payout && key.equals("receiptNo")) return "付款参考号";
+        return TITLES.get(key);
+    }
+
     /** 执行流程：复核用户授权 -> 返回与模板一致的纠错列表。 */
     public List<FinanceExcelVO.Column> editableColumns() {
         // 纠错界面不列出用户无权新建的属性。
         checkAccess();
         // 使用与模板生成相同的字段顺序。
-        return keys.stream().map(key -> new FinanceExcelVO.Column(key, TITLES.get(key))).toList();
+        return keys.stream().map(key -> new FinanceExcelVO.Column(key, title(key))).toList();
     }
 
     /** 执行流程：检查字段查看权和所属组 -> 核实独立新增填写权。 */
@@ -98,6 +105,7 @@ public class FinanceImporter extends AbstractExcelImporter<FinanceImportDTO, Fin
         // 不凭导入权限单独创建财务单据。
         service.require(kind, "query");
         service.require(kind, "import");
+        if (kind.linked()) service.require(kind, "source");
         service.require(kind, "add");
         // 缺少创建必需的字段权限时，下载模板、首传和重传都拒绝。
         if (!service.authorized(kind, "status") || !writable("lines") || !kind.required.stream().allMatch(this::writable)) {
@@ -146,6 +154,11 @@ public class FinanceImporter extends AbstractExcelImporter<FinanceImportDTO, Fin
                 "日期按 yyyy-MM-dd 填写。关联档案填可见的完整选项标签，不填系统主键。",
                 "汇率大于零，最多 6 位整数和 6 位小数。金额最多 12 位整数和 2 位小数。整单折算本币后不得为零。",
                 kind.positiveOnly() ? "每行金额必须大于零。" : "每行金额及同组金额合计均不能为零，减少余额填负数。"));
+        if (kind.linked()) {
+            tips.add("来源类型填 " + String.join("、", kind.sourceTypes()) + " 之一，来源编号填写选单所示原单号或单号#行序。");
+            tips.add(kind.statement() ? "来源逐行全额对账，客户退货按负数填写，同一来源只能使用一次。"
+                    : "仅可核销已结算的对账单、已过账期初或调账单。同单同一来源只填一行，可分单收付。");
+        }
         // 加款与减款均须逐行填写原因，避免只在整单备注中说明。
         if (kind.required.contains("reason")) tips.add("每行须填写原因，不能用单头备注代替。");
         if (kind == FinanceKind.payableexpense) {
@@ -166,7 +179,7 @@ public class FinanceImporter extends AbstractExcelImporter<FinanceImportDTO, Fin
         // 纠错与文件解析使用相同的标题和枚举选项。
         return keys.stream().map(key -> {
             // 条件必填项另外标记说明，避免对无此字段的单据做无效校验。
-            var column = ExcelImportTemplateColumnBO.builder().fieldName(key).title(TITLES.get(key));
+            var column = ExcelImportTemplateColumnBO.builder().fieldName(key).title(title(key));
             if (kind.required.contains(key)) column.formatDescription("本单据必填");
             if ("partnerType".equals(key)) column.options(partners().stream().map(p -> p.title).toList());
             return column.build();
@@ -234,7 +247,7 @@ public class FinanceImporter extends AbstractExcelImporter<FinanceImportDTO, Fin
         // 经字典、十进制和来源规范化后再判断是否同组。
         for (String key : kind.headers) {
             if (!Objects.equals(first.getValues().get(key), next.getValues().get(key))) {
-                errors.add(row, key, "同组" + TITLES.get(key) + "不一致");
+                errors.add(row, key, "同组" + title(key) + "不一致");
                 errors.add(row, "groupKey", "请核对分组号");
             }
         }
@@ -267,15 +280,24 @@ public class FinanceImporter extends AbstractExcelImporter<FinanceImportDTO, Fin
             // 仅去首尾空格，保留前导零和小数精度。
             String text = StringUtils.stripToNull((String) raw.getPropertyValue(key));
             if (text == null) {
-                if (kind.required.contains(key)) errors.add(number, key, TITLES.get(key) + "必填");
+                if (kind.required.contains(key)) errors.add(number, key, title(key) + "必填");
                 continue;
             }
             // 往来对象必须在类型完成转换后才查询。
+            if ("sourceId".equals(key)) {
+                var origin = service.importOrigin(kind, item.getValues().get("sourceType"), text, input.getValues());
+                if (origin == null) errors.add(number, key, "请核对来源类型、单号及行序，且来源须有可用余额");
+                else {
+                    item.put(key, origin.sourceId());
+                    item.setSourceVersion(origin.sourceVersion());
+                }
+                continue;
+            }
             String value = FinanceExpenseSources.extra(key) ? service.resolveExpense(key, text, input.getValues())
                     : key.endsWith("Id") ? resolve(key, text, input.getValues().get("partnerType")) : normalize(key, text);
             if (value == null) {
                 // 模糊或无权来源与不存在的来源给出一致提示。
-                errors.add(number, key, TITLES.get(key) + (key.endsWith("Id") ? "未唯一匹配可用选项" : "格式或取值错误"));
+                errors.add(number, key, title(key) + (key.endsWith("Id") ? "未唯一匹配可用选项" : "格式或取值错误"));
             } else if (kind.headers.contains(key)) {
                 // 写入经过验证的单头字段。
                 input.put(key, value);
@@ -360,7 +382,7 @@ public class FinanceImporter extends AbstractExcelImporter<FinanceImportDTO, Fin
             }
         } catch (BusinessException | IllegalArgumentException invalid) {
             // 不回显姓名、原值或受限字段名。
-            errors.add(row, key, TITLES.get(key) + "格式、权限、选项或重复项错误，请按模板填写");
+            errors.add(row, key, title(key) + "格式、权限、选项或重复项错误，请按模板填写");
         }
         // 缺少必填字段时仅对开启后端校验的项目报错。
         for (var v : fields) {
@@ -426,10 +448,12 @@ public class FinanceImporter extends AbstractExcelImporter<FinanceImportDTO, Fin
         var fields = new ArrayList<>(List.of("number", "status"));
         fields.addAll(kind.headers);
         fields.addAll(List.of("totalAmount", "baseAmount", "balance", "createTime", "updateTime", "approveTime", "postTime", "reverseTime"));
+        if (kind.statement()) fields.add("settled");
         if (showLines) fields.addAll(kind.columns);
+        if (showLines && kind.linked()) fields.addAll(List.of("sourceAmount", "sourceRemaining"));
         // 只有明确登记的业务列可进入文件，动态字段加命名空间以避开同名列。
         var titles = new LinkedHashMap<String, String>();
-        fields.stream().filter(key -> service.authorized(kind, key)).forEach(key -> titles.put(key, TITLES.get(key)));
+        fields.stream().filter(key -> service.authorized(kind, key)).forEach(key -> titles.put(key, title(key)));
         for (var v : visible) {
             // 保留分组和稳定代码以区分同名字段。
             var field = v.field();
@@ -446,9 +470,9 @@ public class FinanceImporter extends AbstractExcelImporter<FinanceImportDTO, Fin
             if (key.startsWith("dynamic:")) continue;
             // 关联字段和对应标签共用同一授权。
             String name = FinanceExpenseSources.IMAGES.contains(key) ? "imageFileName" + key.charAt(key.length() - 1)
-                    : key.endsWith("Id") ? key.substring(0, key.length() - 2) + "Name" : key;
+                    : "sourceId".equals(key) ? "sourceLabel" : key.endsWith("Id") ? key.substring(0, key.length() - 2) + "Name" : key;
             // 单头与明细严格分区，禁止明细缺值时从单头借值。
-            Object raw = (kind.columns.contains(key) ? line : header).get(name);
+            Object raw = (kind.columns.contains(key) || key.startsWith("source") ? line : header).get(name);
             cells.put(key, display(key, raw));
         }
         for (var v : visible) {
@@ -469,6 +493,7 @@ public class FinanceImporter extends AbstractExcelImporter<FinanceImportDTO, Fin
         String text = raw.toString();
         return switch (key) {
             case "partnerType" -> Partner.valueOf(text).title;
+            case "settled" -> Boolean.parseBoolean(text) ? "已结算" : "未结算";
             case "status" -> Status.valueOf(text).title;
             case "createTime", "updateTime", "approveTime", "postTime", "reverseTime" -> text.replace('T', ' ');
             case "amount", "totalAmount", "baseAmount", "balance", "exchangeRate" -> new BigDecimal(text).toPlainString();
