@@ -3,6 +3,7 @@ package com.diluxue.diplus.boot.module.business.supply.domain.vo;
 import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.permission.FieldResource;
 import com.diluxue.diplus.boot.module.business.supply.constant.InspectionType;
+import com.diluxue.diplus.boot.module.business.supply.constant.InspectionSource;
 
 /** 独立登记各单据的查看、编辑及新增权限。只用作目录，输出在投影前同时校验来源。 */
 public final class SupplyFields {
@@ -149,6 +150,12 @@ public final class SupplyFields {
     /** 面料检验单，沿用来料质检的字段定义，授权按本资源独立登记。 */
     @FieldResource(value = "supplyFabricQuality", name = "面料检验单", purpose = FieldResource.Purpose.OUTPUT)
     public static class FabricQuality extends Quality {
+        /** 来源类型授权，见 {@link InspectionSource}。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "检验来源类型", editable = true, order = 25)
+        private Boolean sourceType;
+        /** 图片文件的引用授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "缺陷图片", editable = true, order = 26)
+        private Boolean defectImages;
         /** 检验员的字段授权。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "检验员", editable = true, order = 19)
         private Boolean inspectorId;
@@ -172,6 +179,12 @@ public final class SupplyFields {
     /** 面料检验单·新增，沿用来料质检的字段定义，授权按本资源独立登记。 */
     @FieldResource(value = "supplyFabricQualityCreate", name = "面料检验单·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class FabricQualityCreate extends QualityCreate {
+        /** 来源类型授权，见 {@link InspectionSource}。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "检验来源类型", editable = true, order = 25)
+        private Boolean sourceType;
+        /** 图片文件的引用授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "缺陷图片", editable = true, order = 26)
+        private Boolean defectImages;
         /** 检验员的新增填写。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "检验员", editable = true, order = 7)
         private Boolean inspectorId;
@@ -189,6 +202,12 @@ public final class SupplyFields {
     /** 辅料检验单，沿用来料质检的字段定义，授权按本资源独立登记。 */
     @FieldResource(value = "supplyAccessoryQuality", name = "辅料检验单", purpose = FieldResource.Purpose.OUTPUT)
     public static class AccessoryQuality extends Quality {
+        /** 来源类型授权，见 {@link InspectionSource}。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "检验来源类型", editable = true, order = 25)
+        private Boolean sourceType;
+        /** 图片文件的引用授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "缺陷图片", editable = true, order = 26)
+        private Boolean defectImages;
         /** 检验员的字段授权。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "检验员", editable = true, order = 19)
         private Boolean inspectorId;
@@ -212,6 +231,12 @@ public final class SupplyFields {
     /** 辅料检验单·新增，沿用来料质检的字段定义，授权按本资源独立登记。 */
     @FieldResource(value = "supplyAccessoryQualityCreate", name = "辅料检验单·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class AccessoryQualityCreate extends QualityCreate {
+        /** 来源类型授权，见 {@link InspectionSource}。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "检验来源类型", editable = true, order = 25)
+        private Boolean sourceType;
+        /** 图片文件的引用授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "缺陷图片", editable = true, order = 26)
+        private Boolean defectImages;
         /** 检验员的新增填写。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "检验员", editable = true, order = 7)
         private Boolean inspectorId;

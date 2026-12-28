@@ -8,6 +8,13 @@ import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
 import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyService;
+import com.diluxue.diplus.boot.module.business.supply.domain.dto.InspectionBatchDTO;
+import com.diluxue.diplus.boot.module.business.supply.domain.dto.InspectionSearchDTO;
+import com.diluxue.diplus.boot.module.business.supply.domain.dto.SupplyQueryDTO;
+import com.diluxue.diplus.boot.module.business.supply.domain.vo.InspectionOptionVO;
+import com.diluxue.diplus.boot.module.business.supply.domain.vo.InspectionLinkVO;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import java.util.Map;
 import java.util.List;
@@ -16,6 +23,7 @@ import org.springframework.web.bind.annotation.*;
 
 /** 路径枚举绑定独立字段目录，具体操作权与范围由同一服务逐项校验。 */
 @RestController
+@Tag(name = "供应链业务")
 @RequestMapping("/admin/supply/{kind}")
 @RequiredArgsConstructor
 @SaCheckLogin(type = "admin")
@@ -29,12 +37,48 @@ public class SupplyController {
         return ResponseDTO.ok(references.options(kind));
     }
 
+    /** 校验来源查询参数 -> 搜索有权物料、采购行、收货或入库批次。 */
+    @Operation(summary = "按来源查询检验候选及可检余量")
+    @GetMapping("/inspection-sources")
+    public ResponseDTO<List<InspectionOptionVO>> queryInspectionSources(@PathVariable SupplyKind kind,
+            @ModelAttribute @Valid InspectionSearchDTO filter) {
+        // 类型、操作权限及范围统一由服务端按实际来源复核。
+        return ResponseDTO.ok(service.inspectionSources(kind, filter));
+    }
+
+    /** 校验批量输入 -> 在同一事务逐行开单 -> 按输入顺序返回主键。 */
+    @Operation(summary = "批量新建面辅料检验单")
+    @PostMapping("/batches")
+    @RepeatSubmit
+    public ResponseDTO<List<String>> createBatch(@PathVariable SupplyKind kind, @RequestBody @Valid InspectionBatchDTO request) {
+        // 任一单失败时整批回滚。
+        return ResponseDTO.ok(service.batch(kind, request));
+    }
+
+    /** 按单据主键核权 -> 查询直接关联的检验、入库和不良退货。 */
+    @Operation(summary = "查询检验上下游及可转余量")
+    @GetMapping("/{id}/links")
+    public ResponseDTO<List<InspectionLinkVO>> queryInspectionLinks(@PathVariable SupplyKind kind, @PathVariable Long id) {
+        // 只返回当前操作者实际有权追溯的上下游单据。
+        return ResponseDTO.ok(service.links(kind, id));
+    }
+
+    /** 解析物料或采购行条件 -> 反查有权限的检验单。 */
+    @Operation(summary = "按物料或采购明细反查检验")
+    @GetMapping("/inspections")
+    public ResponseDTO<List<InspectionLinkVO>> queryInspections(@PathVariable SupplyKind kind,
+            @RequestParam(required = false) Long materialId, @RequestParam(required = false) Long purchaseId) {
+        // 没有任何条件时拒绝全量查询。
+        return ResponseDTO.ok(service.inspections(kind, materialId, purchaseId));
+    }
+
+    /** 校验分页参数 -> 依据入口按权限合并固定和动态筛选。 */
     @GetMapping("/page")
+    @Operation(summary = "查询供给单据及检验来源和方式")
     public ResponseDTO<Map<String,Object>> queryPage(@PathVariable SupplyKind kind,
-            @RequestParam(required=false) String keyword,@RequestParam(required=false) String status,
-            @RequestParam int pageNum,@RequestParam int pageSize,
-            @RequestParam(required=false) String extensionFilter) {
-        return ResponseDTO.ok(service.page(kind,keyword,status,pageNum,pageSize,extensionFilter));
+            @ModelAttribute @Valid SupplyQueryDTO filter) {
+        // 档案来源主键只允许由内部引用入口传递。
+        return ResponseDTO.ok(service.page(kind, filter, null));
     }
 
     @GetMapping("/{id}")

@@ -10,6 +10,9 @@ import java.util.Set;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
 import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
 import com.diluxue.diplus.base.common.domain.RequestUser;
+import com.diluxue.diplus.base.common.domain.UserPermission;
+import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
+import org.springframework.test.util.ReflectionTestUtils;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
@@ -22,6 +25,64 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class SupplyServiceTest {
+    /** 仅有目标转单和计划查看权 -> 拒绝三种来源候选及新建绕过 -> 原有释放路径保留。 */
+    @Test
+    void demandNeedsIndependentPlanTransferBeforeSaving() {
+        // 令字段均可见，单独验证计划转单权限，不能走到查询或锁定数据的阶段。
+        var fields = mock(FieldAccess.class);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        var service = new SupplyService(null,null,fields,null,null,null,null,null,null,null,null,null,null,null,null);
+        // 普通用户没有计划转单。
+        var permissions = new UserPermission();
+        RequestUtil.setRequestUser(mock(RequestUser.class));
+        try {
+            for (var kind : List.of(SupplyKind.Issue, SupplyKind.Transit, SupplyKind.Hold)) {
+                // 目标操作权和计划查询权不能替代来源转单权限。
+                permissions.setPermissionList(List.of(kind.permission + "query", kind.permission + "transfer",
+                        "order:materialplan:query"));
+                RequestUtil.setPermissionSource(() -> permissions);
+                assertThrows(BusinessException.class, () -> service.options(kind, "demand", null, null));
+                assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service,
+                        "plan", kind, new SupplyRecord(), true));
+                // 释放不依赖转单候选，也不能因来源调整关闭作废或冲销。
+                assertEquals("VOID", SupplyService.next(kind, "DRAFT", "void"));
+                assertEquals("REVERSED", SupplyService.next(kind, "APPROVED", "reverse"));
+            }
+        } finally {
+            // 避免身份影响其他用例。
+            RequestUtil.remove();
+        }
+    }
+
+    /** 新建、增量、减量、来源变更 -> 验证计划权限触发边界 -> 验证调整待批锁定。 */
+    @Test
+    void demandTransferChecksChangesAndAdjustmentStatus() {
+        // 同一来源的占用已在保存时登记。
+        var previous = new SupplyRecord();
+        previous.quantity = BigDecimal.TEN;
+        var next = new SupplyRecord();
+        next.quantity = BigDecimal.ONE;
+        assertTrue(SupplyService.createsPlanClaim(null, next));
+        assertFalse(SupplyService.createsPlanClaim(previous, next));
+        // 即使差值很小，新增占用仍需来源转单授权。
+        next.quantity = new BigDecimal("10.0000000001");
+        assertTrue(SupplyService.createsPlanClaim(previous, next));
+        next.quantity = previous.quantity;
+        assertFalse(SupplyService.createsPlanClaim(previous, next));
+        next.sourceId = 3L;
+        assertTrue(SupplyService.createsPlanClaim(previous, next));
+        next.sourceId = null;
+        next.styleLineId = 4L;
+        assertTrue(SupplyService.createsPlanClaim(previous, next));
+        // 历史空状态允许选择；调整中和来源消失不可用。
+        var order = new TradeOrderEntity();
+        assertTrue(SupplyService.planReady(order));
+        order.setAdjustmentStatus("PENDING");
+        assertFalse(SupplyService.planReady(order));
+        order.setAdjustmentStatus("ACCEPTED");
+        assertTrue(SupplyService.planReady(order));
+        assertFalse(SupplyService.planReady(null));
+    }
     /** 执行流程：已审凭证科目停用再启用 -> 拒绝删除、冲销或作废已被财务单据选用的科目。 */
     @Test
     void approvedSubjectsCanBeDisabledWithoutRemovingHistory() {

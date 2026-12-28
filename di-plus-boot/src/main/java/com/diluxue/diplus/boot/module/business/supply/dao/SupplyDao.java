@@ -3,6 +3,7 @@ package com.diluxue.diplus.boot.module.business.supply.dao;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
+import com.diluxue.diplus.boot.module.business.supply.domain.dto.InspectionSearchDTO;
 import java.math.BigDecimal;
 import java.util.Collection;
 import java.util.List;
@@ -13,6 +14,36 @@ import org.apache.ibatis.annotations.Param;
 /** 行锁和只供服务内部使用的跨部门占用合计。 */
 @Mapper
 public interface SupplyDao extends BaseMapper<SupplyRecord> {
+    /**
+     * 按不同来源实际范围筛选非收货检验。
+     * @param accessory 是否辅料
+     * @param access 服务端可见的物料、采购及入库范围
+     * @param documents 限定的检验主键，空集合代表不额外限制
+     * @return 仅已通过对应来源校验的主键
+     */
+    List<Long> independentInspections(@Param("accessory") boolean accessory,
+                                      @Param("access") Map<String, ResolvedDataScope> access,
+                                      @Param("documents") List<Long> documents);
+
+    /**
+     * 只在授权部门和仓库中查询有效候选，余额统一扣掉所有部门的占用。
+     * @param accessory 是否辅料
+     * @param access 按来源裁剪的业务范围，仓库同时需要操作权
+     * @param filter 查询条件
+     * @param showName 能否按物料编码和名称检索
+     * @return 来源键、可见标签、批次、建议上限和物料主键
+     */
+    List<SupplyRecord> inspectionSources(@Param("accessory") boolean accessory,
+                                         @Param("access") Map<String, ResolvedDataScope> access,
+                                         @Param("filter") InspectionSearchDTO filter, @Param("showName") boolean showName);
+
+    /**
+     * 批量确认启用物料的实际分类免检标志。
+     * @param ids 已核权的物料
+     * @param lock 保存或审核时加共享锁，以免校验后分类状态变化
+     * @return 可免检物料，停用及缺失的分类不返回
+     */
+    List<Long> exemptMaterials(@Param("ids") Collection<Long> ids, @Param("lock") boolean lock);
     /**
      * 按收货、采购、物料三重范围取来源或检验单主键，任何范围缺失均不返回记录。
      * @param accessory 为真仅匹配辅料收货及其检验单
@@ -121,6 +152,8 @@ public interface SupplyDao extends BaseMapper<SupplyRecord> {
     List<SupplyRecord> references(@Param("type") String type, @Param("parent") Long parent,
                                   @Param("id") Long id, @Param("search") String search);
     boolean usedOrder(@Param("id") Long id);
+    /** 科目释放前按 ID 检查各模块的有效引用，不返回无权查看的档案名称。 */
+    boolean usedSubject(@Param("id") Long id);
     boolean usedRecord(@Param("id") Long id);
     int event(@Param("id") Long id, @Param("row") SupplyRecord row, @Param("action") String action,
               @Param("delta") BigDecimal delta, @Param("user") Long user, @Param("time") java.time.LocalDateTime time);

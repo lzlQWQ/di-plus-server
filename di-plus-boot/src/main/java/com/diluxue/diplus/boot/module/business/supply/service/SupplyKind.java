@@ -14,11 +14,11 @@ public enum SupplyKind {
             "bizDate sourceId quantity rejected defect remark", "bizDate sourceId quantity rejected", "Receipt"),
     /** 面料收货批次，来源限定面料采购和面料档案。 */
     FabricQuality("面料检验单", DataScopeTypeEnum.SUPPLY_FABRIC_QUALITY, false,
-            "bizDate sourceId inspectorId inspectionType quantity sampleQuantity rejected defect inspectionItems remark",
+            "bizDate sourceId sourceType inspectorId inspectionType quantity sampleQuantity rejected defect defectImages inspectionItems remark",
             "bizDate sourceId inspectorId inspectionType quantity rejected", "Receipt"),
     /** 辅料检验独立授权，与面料检验共用收货占量算法。 */
     AccessoryQuality("辅料检验单", DataScopeTypeEnum.SUPPLY_ACCESSORY_QUALITY, false,
-            "bizDate sourceId inspectorId inspectionType quantity sampleQuantity rejected defect inspectionItems remark",
+            "bizDate sourceId sourceType inspectorId inspectionType quantity sampleQuantity rejected defect defectImages inspectionItems remark",
             "bizDate sourceId inspectorId inspectionType quantity rejected", "Receipt"),
     Inbound("采购入库", DataScopeTypeEnum.SUPPLY_INBOUND, true,
             "bizDate sourceId binId quantity remark", "bizDate sourceId binId quantity", "Quality FabricQuality AccessoryQuality"),

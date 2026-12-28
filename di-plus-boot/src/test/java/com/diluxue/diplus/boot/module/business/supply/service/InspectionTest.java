@@ -9,6 +9,10 @@ import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
 import com.diluxue.diplus.boot.module.business.supply.domain.vo.SupplyFields;
+import com.diluxue.diplus.boot.module.business.supply.constant.InspectionSource;
+import com.diluxue.diplus.boot.module.business.supply.constant.InspectionType;
+import com.diluxue.diplus.boot.module.business.supply.domain.dto.SupplyQueryDTO;
+import com.diluxue.diplus.boot.module.business.supply.domain.dto.InspectionSearchDTO;
 import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemDao;
 import com.diluxue.diplus.boot.module.business.order.dao.TradeOrderDao;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
@@ -155,13 +159,15 @@ class InspectionTest {
         // 身份只让操作权限通过，以便独立验证字段权限。
         var user = mock(RequestUser.class);
         when(user.getAdministratorFlag()).thenReturn(true);
-        // 空数据访问层使任何越过字段检查的查询都会导致用例失败。
+        // 物料前检允许独立查询，用显式交互断言确保不会触发收货分支。
+        var dao = mock(SupplyDao.class);
+        var resolver = mock(DataScopeResolver.class);
         var fields = mock(FieldAccess.class);
         when(fields.canView(anyString(), anyString())).thenReturn(true);
         // 从真实收货字段撤回批次查看。
         when(fields.canView("supplyReceipt", "batch")).thenReturn(false);
         // 当前入口自己的数量未被撤回。
-        var service = new SupplyService(null, null, fields, null, null, null, null, null, null,
+        var service = new SupplyService(dao, null, fields, null, null, resolver, null, null, null,
                 null, null, null, null, null, null);
         // 在当前线程放入测试账户，结束后清除。
         RequestUtil.setRequestUser(user);
@@ -173,6 +179,9 @@ class InspectionTest {
                 // 撤销来源物料权限后不应继续查询收到的主键。
                 when(fields.canView("supplyReceipt", "materialId")).thenReturn(false);
                 assertTrue(service.inspectionIds(kind, List.of(15L)).isEmpty());
+                // 物料直检与收货来源权限完全分离，不能用独立入口偷偷查收货。
+                verify(dao, never()).inspectionReferences(anyBoolean(), any(), any(), any(), any());
+                verify(dao).independentInspections(eq(kind == SupplyKind.AccessoryQuality), anyMap(), eq(List.of(15L)));
                 // 员工姓名未授权，候选也不得返回主键。
                 when(fields.canView("systemUser", "realName")).thenReturn(false);
                 assertTrue(service.options(kind, "inspectorId", null, null).isEmpty());
@@ -194,6 +203,120 @@ class InspectionTest {
             new XMLMapperBuilder(input, configuration, path, configuration.getSqlFragments()).parse();
         }
         return configuration;
+    }
+
+    /** 真实映射逐类渲染 -> 校验不同来源只受实际业务范围约束，复检不得走收货占用。 */
+    @Test
+    void candidatesFilterEachSourceBeforeApplyingLimit() throws IOException {
+        // 仅解析参数化语句，不使用共享库。
+        var mapper = mapper();
+        var candidates = mapper.getMappedStatement(SupplyDao.class.getName() + ".inspectionSources");
+        // 控制各单据仅本人，且仓库查询与操作必须同时命中。
+        var self = new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 1L, List.of());
+        var warehouse = new ResolvedDataScope(ResolvedDataScope.Kind.WAREHOUSES, 1L, List.of(), null, List.of(3L));
+        var access = Map.of("material", self, "purchase", self, "receipt", self, "inbound", self,
+                "warehouse", warehouse, "operate", warehouse);
+        // 同一组条件分别核对四种来源。
+        var filter = new InspectionSearchDTO();
+        filter.setMaterialId(12L);
+        filter.setKeyword("样例");
+        for (var type : InspectionSource.values()) {
+            // 强制走对应动态 SQL 分支。
+            filter.setSourceType(type);
+            var sql = candidates.getBoundSql(Map.of("accessory", false, "filter", filter, "access", access, "showName", true))
+                    .getSql().replaceAll("\\s+", " ");
+            // 物料始终有范围，只有实际采购相关来源需要采购范围。
+            assertTrue(sql.contains("m.create_by = ?") && sql.contains("m.id=?"));
+            assertEquals(type != InspectionSource.MATERIAL, sql.contains("p.create_by = ?"));
+            // 收货与复检分别只认已审收货和已过账入库。
+            assertEquals(type == InspectionSource.RECEIPT, sql.contains("SUM(c.quantity)"));
+            assertEquals(type == InspectionSource.INBOUND, sql.contains("r.status='POSTED'"));
+            if (type == InspectionSource.RECEIPT || type == InspectionSource.INBOUND) {
+                // 仓库双重授权均出现在候选中。
+                assertTrue(sql.contains("r.create_by = ?"));
+                assertNotEquals(sql.indexOf("r.warehouse_id IN"), sql.lastIndexOf("r.warehouse_id IN"));
+            }
+            // 先按范围和可用量计算，再截断候选。
+            assertTrue(sql.contains("result.quantity > 0") && sql.endsWith("LIMIT 100"));
+        }
+        // 无采购和仓库权限的用户只能查可见物料独立检验。
+        var history = mapper.getMappedStatement(SupplyDao.class.getName() + ".independentInspections")
+                .getBoundSql(Map.of("accessory", true, "access", Map.of("material", self), "documents", List.of(5L)))
+                .getSql().replaceAll("\\s+", " ");
+        assertTrue(history.contains("q.source_type='MATERIAL'") && history.contains("m.create_by = ?"));
+        assertNotEquals(history.indexOf("AND 1=0"), history.lastIndexOf("AND 1=0"));
+    }
+
+    /** 先核对历史收货与新单共同占用 -> 三类独立检验均不增加合格额度 -> 免检只接受零不良收货。 */
+    @Test
+    void independentInspectionsNeverConsumeReceiptsOrQualifyForExemption() {
+        // 免检只生成一次合格量，不记录实抽数。
+        var receipt = claim(1, SupplyKind.FabricQuality, "1.225");
+        receipt.sourceType = "RECEIPT";
+        receipt.inspectionType = "EXEMPT";
+        assertDoesNotThrow(() -> SupplyService.checkInspection(receipt));
+        receipt.rejected = BigDecimal.ONE;
+        receipt.defect = "污渍";
+        assertThrows(BusinessException.class, () -> SupplyService.checkInspection(receipt));
+        receipt.rejected = BigDecimal.ZERO;
+        // 其他来源即使使用相同编号也不产生收货占用。
+        for (var type : List.of("PURCHASE", "MATERIAL", "INBOUND")) {
+            var independent = claim(2, SupplyKind.FabricQuality, "3.75");
+            independent.sourceType = type;
+            independent.inspectionType = "EXEMPT";
+            assertThrows(BusinessException.class, () -> SupplyService.checkInspection(independent));
+            assertEquals(receipt.quantity, SupplyService.inspected(List.of(receipt, independent), null));
+        }
+    }
+
+    /** 主键按输入顺序无损解析 -> 无效、重复和过量引用拒绝 -> 外发不得漏图。 */
+    @Test
+    void imageReferencesRequireExactKeysAndAuthorizedPreviews() {
+        // 主键可以超过 JavaScript 安全整数上限。
+        assertEquals(List.of(9007199254740993L, 7L), SupplyService.imageIds("9007199254740993,7"));
+        for (String value : List.of("0", "1,1", "01", "1,", "1,,3", "9223372036854775808", "1,2,3,4,5,6,7,8,9,10")) {
+            assertThrows(BusinessException.class, () -> SupplyService.imageIds(value));
+        }
+        // 任何缺失的预览都不允许静默漏发。
+        var row = claim(1, SupplyKind.AccessoryQuality, "5");
+        row.defectImages = "2,3";
+        assertThrows(BusinessException.class, () -> SupplyService.verifySnapshot(row,
+                Map.of("defectImages", "2,3", "defectFiles", List.of("2")), Set.of("defectImages")));
+    }
+
+    /** 筛选及改免检均通过业务入口检查，不可借已保存的免检绕过撤权。 */
+    @Test
+    void pageFiltersAndExemptWithdrawalRequireIndependentGrants() {
+        // 隐藏检验方式、来源类型，但保留查询。
+        var user = mock(RequestUser.class);
+        var fields = mock(FieldAccess.class);
+        var permission = new UserPermission();
+        permission.setPermissionList(List.of("supply:fabricquality:query", "supply:fabricquality:update"));
+        var service = new SupplyService(null, null, fields, null, null, null, null, null, null,
+                null, null, null, null, null, null);
+        RequestUtil.setRequestUser(user);
+        RequestUtil.setPermissionSource(() -> permission);
+        try {
+            // 激活任一隐藏条件，均须在查询数据库之前拒绝。
+            var filter = new SupplyQueryDTO();
+            filter.setPageNum(1L);
+            filter.setPageSize(20L);
+            filter.setSourceType(InspectionSource.MATERIAL);
+            assertThrows(BusinessException.class, () -> service.page(SupplyKind.FabricQuality, filter, null));
+            filter.setSourceType(null);
+            filter.setInspectionType(InspectionType.EXEMPT);
+            assertThrows(BusinessException.class, () -> service.page(SupplyKind.FabricQuality, filter, null));
+            // 改回全检不能借普通修改权取消免检。
+            var previous = claim(1, SupplyKind.FabricQuality, "1");
+            previous.inspectionType = InspectionType.EXEMPT.name();
+            var current = claim(1, SupplyKind.FabricQuality, "1");
+            when(fields.canView(anyString(), anyString())).thenReturn(true);
+            assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service,
+                    "validateInspectionPatch", SupplyKind.FabricQuality, current, previous, Map.of("inspectionType", "FULL")));
+        } finally {
+            // 释放模拟身份，避免污染其他测试。
+            RequestUtil.remove();
+        }
     }
 
     /** 解析真实映射 -> 渲染三层来源范围 -> 验证收货、历史检验和无权分支，整个测试不连接数据库。 */

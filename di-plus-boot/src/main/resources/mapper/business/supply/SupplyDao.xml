@@ -18,6 +18,113 @@
             <otherwise>AND 1=0</otherwise>
         </choose>
     </sql>
+    <!-- 仅按物料分类真实标记判断，历史停用或无权物料不提供免检。 -->
+    <select id="exemptMaterials" resultType="long" useCache="false" flushCache="true">
+        SELECT m.id FROM material_item m
+        JOIN material_category c ON c.id=m.category_id AND c.deleted=0 AND c.disabled_flag=0 AND c.inspection_free=1
+        WHERE m.deleted=0 AND m.disabled_flag=0
+        <choose>
+            <when test="ids != null and !ids.isEmpty()">
+                AND m.id IN <foreach collection="ids" item="key" open="(" close=")" separator=",">#{key}</foreach>
+            </when>
+            <otherwise>AND 1=0</otherwise>
+        </choose>
+        <if test="lock">FOR SHARE</if>
+    </select>
+    <!-- 非收货检验必须按实际来源表连接。物料直检无需采购和仓库权限；复检须匹配真实入库批次。 -->
+    <select id="independentInspections" resultType="long">
+        SELECT q.id FROM supply_record q
+        JOIN material_item m ON m.id=q.material_id AND m.deleted=0 AND m.accessory_flag=#{accessory}
+        LEFT JOIN trade_order_line l ON l.id=q.purchase_id AND l.item_id=m.id AND l.deleted=0
+        LEFT JOIN trade_order p ON p.id=l.order_id AND p.id=q.purchase_order_id AND p.deleted=0
+        LEFT JOIN supply_record i ON i.id=q.source_id AND i.kind='Inbound' AND i.deleted=0
+        WHERE q.deleted=0 AND q.kind=<choose><when test="accessory">'AccessoryQuality'</when><otherwise>'FabricQuality'</otherwise></choose>
+        <include refid="inspectionScope"><property name="scope" value="access.material"/><property name="owner" value="m"/></include>
+        <if test="!documents.isEmpty()">
+            AND q.id IN <foreach collection="documents" item="key" open="(" close=")" separator=",">#{key}</foreach>
+        </if>
+        AND ((q.source_type='MATERIAL' AND q.source_id=q.material_id AND q.purchase_id IS NULL AND q.warehouse_id IS NULL)
+          OR (p.kind=<choose><when test="accessory">'ACCESSORY_PURCHASE'</when><otherwise>'FABRIC_PURCHASE'</otherwise></choose>
+            <include refid="inspectionScope"><property name="scope" value="access.purchase"/><property name="owner" value="p"/></include>
+            AND ((q.source_type='PURCHASE' AND q.source_id=l.id AND q.warehouse_id IS NULL)
+                OR (q.source_type='INBOUND' AND i.material_id=m.id AND i.warehouse_id=q.warehouse_id
+                    AND i.purchase_id=l.id AND i.purchase_order_id=p.id
+                    <include refid="inspectionScope"><property name="scope" value="access.inbound"/><property name="owner" value="i"/></include>
+                ))
+          ))
+    </select>
+    <!-- 收货总量和可检余额不同，所有入口共用同一有效占用口径。 -->
+    <sql id="uninspectedQuantity">
+        r.quantity - (SELECT COALESCE(SUM(c.quantity),0) FROM supply_record c
+            WHERE c.source_id=r.id AND c.deleted=0 AND c.kind IN ('Quality','FabricQuality','AccessoryQuality')
+            AND (c.source_type IS NULL OR c.source_type='RECEIPT')
+            AND c.status IN ('DRAFT','APPROVED','POSTED'))
+    </sql>
+    <!-- 按真实来源在筛选、计算后排序截取，禁止用未授权的来源键搜索。 -->
+    <select id="inspectionSources" resultType="com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord">
+        <bind name="mode" value="filter.sourceType.name()"/>
+        SELECT result.* FROM (
+            SELECT m.id AS material_id, CONCAT(m.code,' · ',m.name) AS name,
+            <choose>
+                <when test="mode == 'MATERIAL'">m.id, NULL AS quantity, NULL AS number, NULL AS batch</when>
+                <when test="mode == 'PURCHASE'">
+                    l.id,l.quantity,CONCAT(p.order_no,' · 第',l.position_no,'行') AS number,NULL AS batch
+                </when>
+                <otherwise>
+                    r.id, <choose>
+                        <when test="mode == 'RECEIPT'"><include refid="uninspectedQuantity"/></when>
+                        <otherwise>r.quantity</otherwise>
+                    </choose> AS quantity, r.number, r.batch
+                </otherwise>
+            </choose>
+            FROM material_item m
+            <if test="mode != 'MATERIAL'">
+                JOIN trade_order_line l ON l.item_id=m.id AND l.deleted=0
+                JOIN trade_order p ON p.id=l.order_id AND p.deleted=0 AND p.status IN ('APPROVED','FINANCED')
+                    AND p.kind=<choose><when test="accessory">'ACCESSORY_PURCHASE'</when><otherwise>'FABRIC_PURCHASE'</otherwise></choose>
+            </if>
+            <if test="mode == 'RECEIPT' or mode == 'INBOUND'">
+                JOIN supply_record r ON r.purchase_id=l.id AND r.purchase_order_id=p.id AND r.material_id=m.id AND r.deleted=0
+                JOIN basic_warehouse w ON w.id=r.warehouse_id AND w.deleted=0 AND w.enabled=1 AND w.parent_id IS NOT NULL
+            </if>
+            WHERE m.deleted=0 AND m.disabled_flag=0 AND m.accessory_flag=#{accessory}
+            <include refid="inspectionScope"><property name="scope" value="access.material"/><property name="owner" value="m"/></include>
+            <if test="filter.materialId != null">AND m.id=#{filter.materialId}</if>
+            <if test="mode != 'MATERIAL'">
+                <include refid="inspectionScope"><property name="scope" value="access.purchase"/><property name="owner" value="p"/></include>
+                <if test="filter.purchaseId != null">AND l.id=#{filter.purchaseId}</if>
+            </if>
+            <if test="mode == 'RECEIPT' or mode == 'INBOUND'">
+                <choose>
+                    <when test="mode == 'RECEIPT'">
+                        AND r.kind='Receipt' AND r.status='APPROVED'
+                        <include refid="inspectionScope"><property name="scope" value="access.receipt"/><property name="owner" value="r"/></include>
+                    </when>
+                    <otherwise>
+                        AND r.kind='Inbound' AND r.status='POSTED'
+                        <include refid="inspectionScope"><property name="scope" value="access.inbound"/><property name="owner" value="r"/></include>
+                    </otherwise>
+                </choose>
+                <foreach collection="{access.warehouse,access.operate}" item="warehouseScope">
+                    <choose>
+                        <when test="warehouseScope != null and warehouseScope.kind.name() == 'ALL'"/>
+                        <when test="warehouseScope != null and warehouseScope.kind.name() == 'WAREHOUSES' and !warehouseScope.warehouseIds.isEmpty()">
+                            AND r.warehouse_id IN
+                            <foreach collection="warehouseScope.warehouseIds" item="wid" open="(" close=")" separator=",">#{wid}</foreach>
+                        </when>
+                        <otherwise>AND 1=0</otherwise>
+                    </choose>
+                </foreach>
+            </if>
+        ) result
+        WHERE (result.quantity IS NULL OR result.quantity > 0)
+        <if test="filter.sourceId != null">AND result.id=#{filter.sourceId}</if>
+        <if test="filter.keyword != null and filter.keyword != ''">
+            AND (LOCATE(#{filter.keyword},result.number)>0
+                <if test="showName">OR LOCATE(#{filter.keyword},result.name)>0</if>)
+        </if>
+        ORDER BY result.id DESC LIMIT 100
+    </select>
     <!-- 先按来源收敛，再由调用方把主键条件加入目标单据的计数、分页或操作范围。 -->
     <select id="inspectionReferences" resultType="long">
         SELECT <choose><when test="documents == null">r.id</when><otherwise>q.id</otherwise></choose>
@@ -27,6 +134,7 @@
         JOIN material_item m ON m.id=r.material_id AND m.deleted=0
         <if test="documents != null">
             JOIN supply_record q ON q.source_id=r.id AND q.deleted=0 AND q.material_id=r.material_id
+                AND (q.source_type IS NULL OR q.source_type='RECEIPT')
                 AND q.warehouse_id=r.warehouse_id AND q.purchase_id=l.id AND q.purchase_order_id=p.id
         </if>
         WHERE r.kind='Receipt' AND r.deleted=0 AND m.accessory_flag=#{accessory}
@@ -34,9 +142,7 @@
         <choose>
             <when test="documents == null">
                 AND r.status='APPROVED' AND p.status IN ('APPROVED','FINANCED') AND m.disabled_flag=0
-                AND r.quantity > (SELECT COALESCE(SUM(c.quantity),0) FROM supply_record c
-                    WHERE c.source_id=r.id AND c.deleted=0 AND c.kind IN ('Quality','FabricQuality','AccessoryQuality')
-                    AND c.status IN ('DRAFT','APPROVED','POSTED'))
+                AND <include refid="uninspectedQuantity"/> > 0
             </when>
             <otherwise>
                 AND q.kind=<choose><when test="accessory">'AccessoryQuality'</when><otherwise>'FabricQuality'</otherwise></choose>
@@ -65,6 +171,7 @@
             FROM supply_record q
             JOIN basic_warehouse w ON w.id=q.warehouse_id AND w.deleted=0 AND w.enabled=1 AND w.parent_id IS NOT NULL
             WHERE q.deleted=0 AND q.status='APPROVED'
+            AND (q.source_type IS NULL OR q.source_type='RECEIPT')
             <if test="keyword != null and keyword != ''">AND LOCATE(#{keyword},q.number)>0</if>
             AND (1=0
                 <if test="sources.Quality != null">
@@ -243,6 +350,7 @@
     <select id="children" resultType="com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord">
         <!-- StockLot 的来源行主键即批次主键，批次本身不属于下游。 -->
         SELECT * FROM supply_record WHERE source_id=#{id} AND id != #{id} AND <include refid="active"/>
+            AND (source_type IS NULL OR source_type NOT IN ('MATERIAL','PURCHASE'))
     </select>
     <select id="reservations" resultType="com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord">
         SELECT * FROM supply_record WHERE purchase_id=#{purchase} AND <include refid="active"/>
@@ -276,8 +384,19 @@
         SELECT EXISTS(SELECT 1 FROM supply_record WHERE (order_id=#{id} OR purchase_order_id=#{id})
             AND <include refid="active"/> FOR SHARE)
     </select>
+    <!-- 科目引用与普通单据分离，避免冲销收货、报工时跨模块加锁。 -->
+    <select id="usedSubject" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM customer_archive WHERE voucher_subject_id=#{id} AND deleted=0 FOR SHARE)
+            OR EXISTS(SELECT 1 FROM partner_supplier WHERE voucher_subject_id=#{id} AND deleted=0 FOR SHARE)
+            OR EXISTS(SELECT 1 FROM partner_supplier_address WHERE voucher_subject_id=#{id} AND deleted=0 FOR SHARE)
+            OR EXISTS(SELECT 1 FROM basic_bank_account WHERE voucher_subject_id=#{id} AND deleted=0 FOR SHARE)
+            OR EXISTS(SELECT 1 FROM material_item WHERE voucher_subject_id=#{id} AND deleted=0 FOR SHARE)
+            OR EXISTS(SELECT 1 FROM finance_line l JOIN finance_document d ON d.id=l.document_id
+                      WHERE l.subject_id=#{id} AND l.deleted=0 AND d.deleted=0 FOR SHARE)
+    </select>
     <select id="usedRecord" resultType="boolean">
-        SELECT EXISTS(SELECT 1 FROM supply_record WHERE (source_id=#{id} OR reservation_id=#{id} OR subject_id=#{id})
+        SELECT EXISTS(SELECT 1 FROM supply_record WHERE ((source_id=#{id} AND (source_type IS NULL OR source_type NOT IN ('MATERIAL','PURCHASE')))
+            OR reservation_id=#{id} OR subject_id=#{id})
             AND id != #{id} AND <include refid="active"/> FOR SHARE)
             <!-- 报工已持排他锁，新建与编辑自制入库须持同一锁。此处按读已提交查询，避免反向锁库存单。 -->
             OR EXISTS(SELECT 1 FROM stock_line l JOIN stock_document d ON d.id=l.document_id
