@@ -121,8 +121,9 @@ public class AuditHttpFilter extends OncePerRequestFilter {
         } finally {
             state.setHttpStatus(response.getStatus());
             if (state.getResponseSummary() != null && Boolean.FALSE.equals(state.getResponseSummary().ok())) {
-                // 正常业务返回失败时补充业务拒绝分类，已有认证和权限标记优先保留。
-                state.markError(AuditErrorMarker.BUSINESS_REJECTION, AuditErrorMarker.WARN);
+                // 缺权及会话失效优先按业务码分类，已有的首次标记保持不变。
+                state.markError(AuditErrorMarker.responseType(state.getResponseSummary().code(), AuditErrorMarker.BUSINESS_REJECTION),
+                        AuditErrorMarker.WARN);
             }
             try {
                 // 审计发布可能失败，但不能延长业务线程身份的生命周期。
@@ -182,6 +183,13 @@ public class AuditHttpFilter extends OncePerRequestFilter {
         return parameters;
     }
 
+    /**
+     * 执行流程：跳过排除路径 -> 清洗请求与授权差异 -> 合并异常、首次错误标记、响应和 HTTP 状态 ->
+     * 已认证时发布操作事件，存在拒绝或失败时另外发布关联错误事件。正常流式响应可以没有摘要。
+     * @param state 当前请求已捕获的身份、业务状态和错误类型
+     * @param request 用于读取安全请求参数和路由
+     * @param failure 穿过过滤器的异常，已处理的拒绝可以为空
+     */
     private void publish(AuditRequestState state, HttpServletRequest request, Throwable failure) {
         if (eventPublisher == null || isExcluded(request.getRequestURI())) {
             return;
@@ -211,12 +219,18 @@ public class AuditHttpFilter extends OncePerRequestFilter {
         }
         AuditResponseSummary summary = state.getResponseSummary();
         String responseText = summary == null ? null : jsonUtil.toJson(summary);
-        boolean success = failure == null && (summary == null || Boolean.TRUE.equals(summary.ok())) && state.getHttpStatus() < 400;
+        // 认证和权限拒绝可能直接写出 HTTP 200，未生成 MVC 摘要时也不得覆盖已登记的失败。
+        boolean success = failure == null && !state.getErrorRecorded().get()
+                && (summary == null || Boolean.TRUE.equals(summary.ok())) && state.getHttpStatus() < 400;
         RequestUser requestUser = state.getRequestUser();
         if (requestUser != null) {
+            // 已脱敏的拒绝原因用于操作日志列表；异常继续只保留类型，未采集响应体的正常下载没有失败原因。
+            String reason = failure != null ? failure.getClass().getSimpleName()
+                    : summary != null && Boolean.FALSE.equals(summary.ok()) ? summary.message() : null;
+            // 操作事件与错误事件共用请求号、真实 HTTP 状态和业务响应码。
             eventPublisher.publish(new OperateAuditEventCommand(context, state.getModule(), state.getOperation(),
                     request.getRequestURI(), path, request.getMethod(), handler, param.value(), responseText,
-                    state.getResponseCode(), state.getHttpStatus(), success, failure == null ? null : failure.getClass().getSimpleName(),
+                    state.getResponseCode(), state.getHttpStatus(), success, reason,
                     state.durationMillis()));
         }
         if (state.getErrorRecorded().get() || failure != null || (!success && state.getHttpStatus() >= 400)) {

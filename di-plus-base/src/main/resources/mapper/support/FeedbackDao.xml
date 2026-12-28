@@ -34,7 +34,17 @@
                 AND DATE_FORMAT(create_time, '%Y-%m-%d') &lt;= #{query.endDate}
             </if>
             <foreach collection="query.headerFilters" item="header" nullable="true">
-                AND INSTR(CAST(<include refid="queryPageHeaderColumn"/> AS CHAR), #{header.term}) &gt; 0
+                AND (INSTR(CAST(<include refid="queryPageHeaderColumn"/> AS CHAR), #{header.term}) &gt; 0
+                    <choose>
+                        <when test="header.field == 'userType'">
+                            OR INSTR(CASE user_type WHEN 1 THEN '管理端' WHEN 2 THEN '用户端' END, #{header.term}) &gt; 0
+                        </when>
+                        <when test="header.field == 'feedbackAttachment'">
+                            OR INSTR(CASE WHEN COALESCE(TRIM(feedback_attachment), '') IN ('', '[]', 'null')
+                                THEN '无图' ELSE '有图' END, #{header.term}) &gt; 0
+                        </when>
+                    </choose>
+                )
             </foreach>
         </where>
         ORDER BY

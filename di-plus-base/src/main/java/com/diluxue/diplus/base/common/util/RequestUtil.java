@@ -1,8 +1,10 @@
 package com.diluxue.diplus.base.common.util;
 
+import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.UserPermission;
 import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
+import com.diluxue.diplus.base.common.exception.BusinessException;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.Collections;
@@ -10,6 +12,7 @@ import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
@@ -21,9 +24,35 @@ import java.util.function.Supplier;
 @Slf4j
 public class RequestUtil {
     private static final ThreadLocal<Long> OPEN_ACCOUNT = new ThreadLocal<>();
+    /** 开放平台当前应用的目标操作复核回调，随请求清除。 */
+    private static final ThreadLocal<Consumer<String>> OPEN_ROUTE_VERIFIER = new ThreadLocal<>();
 
     public static void setOpenAccount(Long account) { OPEN_ACCOUNT.set(account); }
     public static Long getOpenAccount() { return OPEN_ACCOUNT.get(); }
+
+    /**
+     * 执行流程：由网关在应用鉴权后绑定本次请求的目标操作复核逻辑。
+     * @param verifier 按开放目录键复核应用授权，空值清理回调
+     */
+    public static void setOpenRouteVerifier(Consumer<String> verifier) {
+        if (verifier == null) OPEN_ROUTE_VERIFIER.remove();
+        else OPEN_ROUTE_VERIFIER.set(verifier);
+    }
+
+    /**
+     * 执行流程：管理端保留正常业务鉴权，开放请求先复核会话，再检查下游操作授权。
+     * @param key 目标操作完整目录键，包含方法和 /openapi/ 路径模板
+     */
+    public static void requireOpenRoute(String key) {
+        if (getOpenAccount() == null && getInterfaceEntry() != ApiEntryEnum.OPEN_API) return;
+        // 丢失应用身份或未经过网关时禁止继续执行。
+        var verifier = OPEN_ROUTE_VERIFIER.get();
+        if (getOpenAccount() == null || verifier == null || key == null || key.isBlank()) {
+            throw new BusinessException(UserErrorCode.NO_PERMISSION);
+        }
+        verifyCurrentSession();
+        verifier.accept(key);
+    }
 
 
     /** 当前请求已认证的用户身份。 */
@@ -65,6 +94,7 @@ public class RequestUtil {
     public static void setRequestUser(RequestUser requestUser) {
         if (requestUser == null) {
             OPEN_ACCOUNT.remove();
+            OPEN_ROUTE_VERIFIER.remove();
             REQUEST_THREAD_LOCAL.remove();
             return;
         }
@@ -245,6 +275,7 @@ public class RequestUtil {
     public static void remove() {
         // 释放请求身份与接口入口。
         OPEN_ACCOUNT.remove();
+        OPEN_ROUTE_VERIFIER.remove();
         REQUEST_THREAD_LOCAL.remove();
         INTERFACE_ENTRY.remove();
         // 释放延迟权限来源、本请求缓存结果与已加载标记。

@@ -165,13 +165,10 @@ public class AuthInterceptor implements HandlerInterceptor {
             }
             return false;
         } catch (BusinessException failure) {
-            int errorType = classifyBusinessError(failure);
-            AuditErrorMarker.mark(request, errorType, AuditErrorMarker.WARN);
-            responseUtil.write(response, ResponseDTO.error(
+            // 权限换代或会话失效发生在控制器之前，摘要必须与实际写出的错误码一致。
+            return reject(request, response, ResponseDTO.error(
                     failure.getErrorCode() == null ? UserErrorCode.LOGIN_STATE_INVALID : failure.getErrorCode(),
-                    failure.getMessage()));
-            clearContext();
-            return false;
+                    failure.getMessage()), AuditErrorMarker.AUTHENTICATION);
         } catch (SaTokenException failure) {
             int code = failure.getCode();
             if (code == 11041 || code == 11051) {
@@ -182,11 +179,9 @@ public class AuthInterceptor implements HandlerInterceptor {
             }
             return reject(request, response, UserErrorCode.LOGIN_STATE_INVALID, AuditErrorMarker.AUTHENTICATION);
         } catch (Throwable failure) {
-            AuditErrorMarker.mark(request, AuditErrorMarker.SYSTEM_EXCEPTION, AuditErrorMarker.ERROR);
+            // 客户端和审计摘要只接收统一系统错误，不携带内部异常内容。
             log.error("管理端认证 - 请求校验失败, path: {}", request.getRequestURI(), failure);
-            responseUtil.write(response, ResponseDTO.error(SystemErrorCode.SYSTEM_ERROR));
-            clearContext();
-            return false;
+            return reject(request, response, ResponseDTO.error(SystemErrorCode.SYSTEM_ERROR), AuditErrorMarker.SYSTEM_EXCEPTION);
         }
     }
 
@@ -216,32 +211,30 @@ public class AuthInterceptor implements HandlerInterceptor {
      * @return 固定返回 {@code false}
      */
     private boolean reject(HttpServletRequest request, HttpServletResponse response, UserErrorCode code, int type) {
-        AuditErrorMarker.mark(request, type, AuditErrorMarker.WARN);
-        responseUtil.write(response, ResponseDTO.error(code));
-        clearContext();
-        return false;
+        // Sa-Token 拒绝也使用同一份错误响应和审计摘要。
+        return reject(request, response, ResponseDTO.error(code), type);
     }
 
     /**
-     * 按错误码确定拦截器提前拒绝时的审计错误分类。
-     *
-     * 执行流程：步骤一 -> 30005 归类为授权错误，30038 归类为业务拒绝，其余认证状态异常归类为认证错误。
-     *
-     * @param failure 捕获到的业务异常
-     * @return 审计错误分类常量
+     * 执行流程：按实际业务码标记拒绝及响应摘要 -> 写出原错误响应 ->
+     * 无论输出是否成功均释放身份和会话，写出异常继续向上传递。
+     * @param request 绑定审计状态的当前请求
+     * @param response 原 HTTP 响应
+     * @param result 客户端拒绝结果
+     * @param type 入口的缺省错误分类
+     * @return 固定返回 false，不执行控制器或业务方法
      */
-    private int classifyBusinessError(BusinessException failure) {
-        if (failure.getErrorCode() == null) {
-            return AuditErrorMarker.AUTHENTICATION;
+    private boolean reject(HttpServletRequest request, HttpServletResponse response, ResponseDTO<?> result, int type) {
+        try {
+            // 拦截器直接写出响应，不会进入 MVC 的响应审计增强器。
+            AuditErrorMarker.recordRejection(request, result, type);
+            // 保持原有 HTTP 状态和响应正文不变。
+            responseUtil.write(response, result);
+            return false;
+        } finally {
+            // 拒绝请求不会执行本拦截器的 afterCompletion。
+            clearContext();
         }
-        int code = failure.getErrorCode().getCode();
-        if (code == UserErrorCode.NO_PERMISSION.getCode()) {
-            return AuditErrorMarker.AUTHORIZATION;
-        }
-        if (code == UserErrorCode.AUTHORIZATION_CONFLICT.getCode()) {
-            return AuditErrorMarker.BUSINESS_REJECTION;
-        }
-        return AuditErrorMarker.AUTHENTICATION;
     }
 
     /**

@@ -16,6 +16,17 @@ import com.diluxue.diplus.boot.module.business.cost.domain.vo.MpsCostVO;
 import com.diluxue.diplus.boot.module.business.finance.domain.vo.FinanceFields;
 import com.diluxue.diplus.boot.module.business.finance.domain.vo.FinanceLedgerExcelVO;
 import com.diluxue.diplus.boot.module.business.finance.domain.vo.FinanceLedgerVO;
+import com.diluxue.diplus.boot.module.business.finished.domain.vo.FinishedInspectionFields;
+import com.diluxue.diplus.boot.module.business.material.pricing.domain.dto.MaterialPricingAddDTO;
+import com.diluxue.diplus.boot.module.business.material.pricing.domain.dto.MaterialPricingUpdateDTO;
+import com.diluxue.diplus.boot.module.business.material.pricing.domain.vo.MaterialPricingVO;
+import com.diluxue.diplus.boot.module.business.material.pricing.domain.vo.MaterialPricingExcelVO;
+import com.diluxue.diplus.boot.module.business.quality.domain.vo.QualityPlanVO;
+import com.diluxue.diplus.boot.module.business.quality.domain.vo.QualityPlanExcelVO;
+import com.diluxue.diplus.boot.module.business.task.domain.dto.OrderTaskAddDTO;
+import com.diluxue.diplus.boot.module.business.task.domain.dto.OrderTaskUpdateDTO;
+import com.diluxue.diplus.boot.module.business.task.domain.vo.OrderTaskVO;
+import com.diluxue.diplus.boot.module.business.task.domain.vo.OrderTaskExcelVO;
 import com.diluxue.diplus.boot.module.business.mps.domain.vo.MpsFields;
 import com.diluxue.diplus.boot.module.business.mps.domain.vo.MpsVO;
 import com.diluxue.diplus.boot.module.business.notice.domain.vo.NoticeFields;
@@ -287,6 +298,10 @@ public class MvcConfig implements WebMvcConfigurer {
      */
     @Bean
     public static FieldAccess fieldAccess() {
+        // 加工明细是采购专有来源，不随共用的明细模型复制到其他业务入口。
+        var purchaseOnly = java.util.Set.of("processingLineId");
+        // 尾数自动结案只适用于面辅料采购单，不向申购和生产订单分发权限。
+        var purchaseHeaderOnly = java.util.Set.of("autoCloseOddments");
         // 统一登记用户、产品和往来单位领域主视图、输入契约、关联展示及受控导出模型，任何漏分类、别名冲突或只读写入均阻止启动。
         FieldAccess access = new FieldAccess(
                 java.util.List.of(new FieldAccess.Variant("fabricPurchase", "accessoryPurchase", "辅料采购单",
@@ -306,29 +321,29 @@ public class MvcConfig implements WebMvcConfigurer {
                         new FieldAccess.Variant("fabricPurchaseExpenseCreate", "accessoryPurchaseExpenseCreate", "辅料采购其它费用·新增",
                         () -> OrderKind.current() == OrderKind.ACCESSORY_PURCHASE),
                         new FieldAccess.Variant("fabricPurchase", "fabricRequisition", "面料申购单",
-                        () -> OrderKind.current() == OrderKind.FABRIC_REQUISITION),
+                        () -> OrderKind.current() == OrderKind.FABRIC_REQUISITION, purchaseHeaderOnly),
                         new FieldAccess.Variant("fabricPurchaseCreate", "fabricRequisitionCreate", "面料申购单·新增",
-                        () -> OrderKind.current() == OrderKind.FABRIC_REQUISITION),
+                        () -> OrderKind.current() == OrderKind.FABRIC_REQUISITION, purchaseHeaderOnly),
                         new FieldAccess.Variant("fabricPurchaseLine", "fabricRequisitionLine", "面料申购单明细",
-                        () -> OrderKind.current() == OrderKind.FABRIC_REQUISITION),
+                        () -> OrderKind.current() == OrderKind.FABRIC_REQUISITION, purchaseOnly),
                         new FieldAccess.Variant("fabricPurchaseLineCreate", "fabricRequisitionLineCreate", "面料申购单明细·新增",
-                        () -> OrderKind.current() == OrderKind.FABRIC_REQUISITION),
+                        () -> OrderKind.current() == OrderKind.FABRIC_REQUISITION, purchaseOnly),
                         new FieldAccess.Variant("fabricPurchase", "accessoryRequisition", "辅料申购单",
-                        () -> OrderKind.current() == OrderKind.ACCESSORY_REQUISITION),
+                        () -> OrderKind.current() == OrderKind.ACCESSORY_REQUISITION, purchaseHeaderOnly),
                         new FieldAccess.Variant("fabricPurchaseCreate", "accessoryRequisitionCreate", "辅料申购单·新增",
-                        () -> OrderKind.current() == OrderKind.ACCESSORY_REQUISITION),
+                        () -> OrderKind.current() == OrderKind.ACCESSORY_REQUISITION, purchaseHeaderOnly),
                         new FieldAccess.Variant("fabricPurchaseLine", "accessoryRequisitionLine", "辅料申购单明细",
-                        () -> OrderKind.current() == OrderKind.ACCESSORY_REQUISITION),
+                        () -> OrderKind.current() == OrderKind.ACCESSORY_REQUISITION, purchaseOnly),
                         new FieldAccess.Variant("fabricPurchaseLineCreate", "accessoryRequisitionLineCreate", "辅料申购单明细·新增",
-                        () -> OrderKind.current() == OrderKind.ACCESSORY_REQUISITION),
+                        () -> OrderKind.current() == OrderKind.ACCESSORY_REQUISITION, purchaseOnly),
                         new FieldAccess.Variant("fabricPurchase", "productionOrder", "生产订单",
-                        () -> OrderKind.current() == OrderKind.PRODUCTION_ORDER),
+                        () -> OrderKind.current() == OrderKind.PRODUCTION_ORDER, purchaseHeaderOnly),
                         new FieldAccess.Variant("fabricPurchaseCreate", "productionOrderCreate", "生产订单·新增",
-                        () -> OrderKind.current() == OrderKind.PRODUCTION_ORDER),
+                        () -> OrderKind.current() == OrderKind.PRODUCTION_ORDER, purchaseHeaderOnly),
                         new FieldAccess.Variant("fabricPurchaseLine", "productionOrderLine", "生产订单明细",
-                        () -> OrderKind.current() == OrderKind.PRODUCTION_ORDER),
+                        () -> OrderKind.current() == OrderKind.PRODUCTION_ORDER, purchaseOnly),
                         new FieldAccess.Variant("fabricPurchaseLineCreate", "productionOrderLineCreate", "生产订单明细·新增",
-                        () -> OrderKind.current() == OrderKind.PRODUCTION_ORDER),
+                        () -> OrderKind.current() == OrderKind.PRODUCTION_ORDER, purchaseOnly),
                         new FieldAccess.Variant("materialItem", "materialAccessory", "辅料档案",
                         () -> MaterialArchive.current().accessory()),
                         new FieldAccess.Variant("materialItemCreate", "materialAccessoryCreate", "辅料档案·新增",
@@ -376,6 +391,12 @@ public class MvcConfig implements WebMvcConfigurer {
                 SalesFields.Edit.class, SalesFields.Create.class,
                 // 分批制单和两种领料通知独立授予新增填写与已有记录修改权。
                 MpsFields.Edit.class, MpsFields.Create.class,
+                OrderTaskVO.class, OrderTaskVO.Create.class, OrderTaskAddDTO.class, OrderTaskUpdateDTO.class,
+                OrderTaskExcelVO.class,
+                FinishedInspectionFields.Edit.class, FinishedInspectionFields.Create.class,
+                MaterialPricingVO.class, MaterialPricingVO.Create.class, MaterialPricingExcelVO.class,
+                MaterialPricingAddDTO.class, MaterialPricingUpdateDTO.class,
+                QualityPlanVO.class, QualityPlanVO.Create.class, QualityPlanExcelVO.class,
                 // 配码行与选单头分别按制单字段裁剪，不能通过下游的选择器获得额外查看权。
                 MpsVO.Execution.class, MpsVO.ExecutionLine.class,
                 NoticeFields.Fabric.class, NoticeFields.FabricCreate.class,

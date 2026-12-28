@@ -79,8 +79,9 @@ public class AuditEventDispatcher implements AuditEventPublisher {
                 return;
             } catch (Throwable exception) {
                 if (attempt >= maxRetries) {
-                    log.error("审计日志投递 - 消费最终失败, eventType: {}, attempts: {}",
-                            event.eventType(), attempt + 1, exception);
+                    // 驱动和映射异常可能携带参数及原始 SQL，只保留类型和尝试次数。
+                    log.error("审计日志投递 - 消费最终失败, eventType: {}, attempts: {}, exceptionType: {}",
+                            event.eventType(), attempt + 1, exception.getClass().getName());
                 } else {
                     log.warn("审计日志投递 - 消费失败准备重试, eventType: {}, attempt: {}",
                             event.eventType(), attempt + 1);

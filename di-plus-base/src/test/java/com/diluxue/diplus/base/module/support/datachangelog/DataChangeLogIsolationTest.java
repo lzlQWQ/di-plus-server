@@ -63,7 +63,8 @@ class DataChangeLogIsolationTest {
      */
     @ParameterizedTest
     @CsvSource({"716,stockType", "717,financeType", "718,stockMonthType", "719,salesOrderType",
-            "720,mpsOrderType", "721,noticeType", "722,stockMaterialMonthType"})
+            "720,mpsOrderType", "721,noticeType", "722,stockMaterialMonthType",
+            "724,orderTaskType", "725,finishedInspectionType", "728,materialPricingType", "730,qualityPlanType"})
     void genericQueriesExcludeDocumentLogs(int type, String binding) {
         // 使用相同的类型分别覆盖全量查询和定向筛选，确保排除条件不依赖用户输入。
         var query = new DataChangeLogQueryDTO();
@@ -117,7 +118,8 @@ class DataChangeLogIsolationTest {
      */
     @ParameterizedTest
     @EnumSource(value = DataChangeLogBusinessTypeEnum.class, names = {"STOCK", "FINANCE", "STOCK_MONTH",
-            "SALES_ORDER", "MPS_ORDER", "NOTICE", "STOCK_MATERIAL_MONTH"})
+            "SALES_ORDER", "MPS_ORDER", "NOTICE", "STOCK_MATERIAL_MONTH",
+            "ORDER_TASK", "FINISHED_INSPECTION", "MATERIAL_PRICING", "QUALITY_PLAN"})
     void genericDetailsHideDocumentLogs(DataChangeLogBusinessTypeEnum type) {
         // 模拟真实记录，避免将查询不到数据误当作业务隔离成功。
         var row = new DataChangeLogEntity();
@@ -146,7 +148,8 @@ class DataChangeLogIsolationTest {
      */
     @ParameterizedTest
     @EnumSource(value = DataChangeLogBusinessTypeEnum.class, names = {"STOCK", "FINANCE", "STOCK_MONTH",
-            "SALES_ORDER", "MPS_ORDER", "NOTICE", "STOCK_MATERIAL_MONTH"})
+            "SALES_ORDER", "MPS_ORDER", "NOTICE", "STOCK_MATERIAL_MONTH",
+            "ORDER_TASK", "FINISHED_INSPECTION", "MATERIAL_PRICING", "QUALITY_PLAN"})
     void historyProjectsOnlyActionAndTime(DataChangeLogBusinessTypeEnum type) {
         // 同一个目标键在不同业务中可能重复，必须同时匹配类型。
         var query = new DataChangeLogQueryDTO();

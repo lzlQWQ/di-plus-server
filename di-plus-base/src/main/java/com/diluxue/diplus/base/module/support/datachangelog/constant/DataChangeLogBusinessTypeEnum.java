@@ -89,6 +89,16 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
     STOCK_MATERIAL_MONTH(DataChangeLogBusinessTypeEnum.STOCK_MATERIAL_MONTH_VALUE, "物料月结"),
     /** 工作日历按日期记录变更，读取时复核日历查看和历史权限。 */
     WORKDAY(DataChangeLogBusinessTypeEnum.WORKDAY_VALUE, "年月周工作日历"),
+    /** 订单任务日志由原业务入口授权。 */
+    ORDER_TASK(DataChangeLogBusinessTypeEnum.ORDER_TASK_VALUE, "订单任务"),
+    /** 成品检验单日志由原业务入口授权。 */
+    FINISHED_INSPECTION(DataChangeLogBusinessTypeEnum.FINISHED_INSPECTION_VALUE, "成品检验单"),
+    /** 阶梯损耗与采购价日志由原业务入口授权。 */
+    MATERIAL_PRICING(DataChangeLogBusinessTypeEnum.MATERIAL_PRICING_VALUE, "阶梯损耗与采购价"),
+    /** 品质参数与抽检方案日志由原业务入口授权。 */
+    QUALITY_PLAN(DataChangeLogBusinessTypeEnum.QUALITY_PLAN_VALUE, "品质参数与抽检方案"),
+    AUTOMATION(DataChangeLogBusinessTypeEnum.AUTOMATION_VALUE, "公司自动化配置"),
+    PAGE_EXTENSION(DataChangeLogBusinessTypeEnum.PAGE_EXTENSION_VALUE, "动态字段变更"),
     /** 工序组档案审计。 */
     PROCESS_GROUP(DataChangeLogBusinessTypeEnum.PROCESS_GROUP_VALUE, "工序组档案"),
     /** 工序分类审计。 */
@@ -198,6 +208,18 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
     public static final int STOCK_MATERIAL_MONTH_VALUE = 722;
     /** 工作日历生成和修改的审计编码。 */
     public static final int WORKDAY_VALUE = 723;
+    /** 订单任务审计编码。 */
+    public static final int ORDER_TASK_VALUE = 724;
+    /** 成品检验单审计编码。 */
+    public static final int FINISHED_INSPECTION_VALUE = 725;
+    /** 阶梯损耗与采购价审计编码。 */
+    public static final int MATERIAL_PRICING_VALUE = 728;
+    /** 品质参数与抽检方案审计编码。 */
+    public static final int QUALITY_PLAN_VALUE = 730;
+    /** 公司自动化参数，使用字段权限目录过滤变更差异。 */
+    public static final int AUTOMATION_VALUE = 731;
+    /** 动态字段仅限归属业务重新核实来源和明细后读取。 */
+    public static final int PAGE_EXTENSION_VALUE = 732;
     /** 工序组档案审计稳定编码。 */
     public static final int PROCESS_GROUP_VALUE = 406;
     /** 工序分类审计稳定编码。 */

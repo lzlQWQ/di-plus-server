@@ -158,13 +158,17 @@ public class GlobalExceptionHandler {
 
 
     /**
-     * 业务异常
+     * 执行流程：按业务码补充失败分类 -> 保持原错误码和允许的结构化返回 ->
+     * 没有业务码时回退系统错误，既有错误标记优先。
+     * @param e 被业务层拒绝的操作
+     * @return 原业务失败响应
      */
     @ResponseBody
     @ExceptionHandler(BusinessException.class)
     public ResponseDTO<?> businessExceptionHandler(BusinessException e) {
-        // 业务规则拒绝不应被误判为系统异常，堆栈策略由统一错误事件处理器决定。
-        AuditErrorMarker.markCurrent(AuditErrorMarker.BUSINESS_REJECTION, AuditErrorMarker.WARN);
+        // 服务层也可能在写入前或撤权后拒绝操作，按业务码分类并尊重更早的错误标记。
+        AuditErrorMarker.markCurrent(AuditErrorMarker.responseType(
+                e.getErrorCode() == null ? null : e.getErrorCode().getCode(), AuditErrorMarker.BUSINESS_REJECTION), AuditErrorMarker.WARN);
         if (!systemEnvironment.isProd()) {
             log.error("全局业务异常,URL:{}", getCurrentRequestUrl(), e);
         }

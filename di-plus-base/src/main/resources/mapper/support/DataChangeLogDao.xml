@@ -128,7 +128,7 @@
             AND <include refid="visibleWarehouseLog"/>)
     </select>
 
-    <!-- 库存、往来财务及成品月结只向受控的业务入口提供时间与操作。 -->
+    <!-- 原业务复核权限后仅可读取时间与操作。 -->
     <sql id="historyOnlyTypes">
         <bind name="stockType" value="@com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum@STOCK_VALUE"/>
         <bind name="financeType" value="@com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum@FINANCE_VALUE"/>
@@ -137,6 +137,10 @@
         <bind name="mpsOrderType" value="@com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum@MPS_ORDER_VALUE"/>
         <bind name="noticeType" value="@com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum@NOTICE_VALUE"/>
         <bind name="stockMaterialMonthType" value="@com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum@STOCK_MATERIAL_MONTH_VALUE"/>
+        <bind name="orderTaskType" value="@com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum@ORDER_TASK_VALUE"/>
+        <bind name="finishedInspectionType" value="@com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum@FINISHED_INSPECTION_VALUE"/>
+        <bind name="materialPricingType" value="@com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum@MATERIAL_PRICING_VALUE"/>
+        <bind name="qualityPlanType" value="@com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum@QUALITY_PLAN_VALUE"/>
     </sql>
 
     <sql id="filteredLogs">
@@ -166,6 +170,10 @@
             AND business_type != #{mpsOrderType}
             AND business_type != #{noticeType}
             AND business_type != #{stockMaterialMonthType}
+            AND business_type != #{orderTaskType}
+            AND business_type != #{finishedInspectionType}
+            AND business_type != #{materialPricingType}
+            AND business_type != #{qualityPlanType}
             <!-- 产品基础档案、款工艺路线与物料超数控制变更日志仅通过各自的受控日志接口读取 -->
             AND business_type NOT IN (102, 103, 104, 105, 106, 107, 202)
             <bind name="excludedBasic" value="@com.diluxue.diplus.base.module.support.datachangelog.domain.dto.query.DataChangeLogQueryDTO@excludedBasicTypes()"/>
@@ -193,7 +201,21 @@
             <if test="query.startDate != null">AND ((occur_time &gt;= #{query.startDate}) OR (occur_time IS NULL AND create_time &gt;= #{query.startDate}))</if>
             <if test="query.endDate != null">AND ((occur_time &lt; DATE_ADD(#{query.endDate}, INTERVAL 1 DAY)) OR (occur_time IS NULL AND create_time &lt; DATE_ADD(#{query.endDate}, INTERVAL 1 DAY)))</if>
             <foreach collection="query.headerFilters" item="header" nullable="true">
-                AND INSTR(CAST(<include refid="queryPageHeaderColumn"/> AS CHAR), #{header.term}) &gt; 0
+                <!-- 表头按界面中文和原编码均可查，所有分支限制在前置业务范围内。 -->
+                AND (INSTR(CAST(<include refid="queryPageHeaderColumn"/> AS CHAR), #{header.term}) &gt; 0
+                    <choose>
+                        <when test="header.field == 'businessType'">
+                            <foreach collection="query.matchingBusinessTypes(header.term)" item="type"
+                                     open=" OR business_type IN (" separator="," close=")">#{type}</foreach>
+                        </when>
+                        <when test="header.field == 'changeAction'">
+                            OR INSTR(CASE change_action WHEN 1 THEN '新增' WHEN 2 THEN '修改' WHEN 3 THEN '删除' END, #{header.term}) &gt; 0
+                        </when>
+                        <when test="header.field == 'sourceType'">
+                            OR INSTR(CASE source_type WHEN 1 THEN '人员操作' WHEN 2 THEN '系统任务' WHEN 3 THEN '第三方调用' END, #{header.term}) &gt; 0
+                        </when>
+                    </choose>
+                )
             </foreach>
         </where>
         ORDER BY
@@ -221,7 +243,9 @@
         <choose>
             <when test="query.businessType == stockType or query.businessType == financeType or query.businessType == stockMonthType
                     or query.businessType == salesOrderType or query.businessType == mpsOrderType
-                    or query.businessType == noticeType or query.businessType == stockMaterialMonthType">
+                    or query.businessType == noticeType or query.businessType == stockMaterialMonthType
+                    or query.businessType == orderTaskType or query.businessType == finishedInspectionType
+                    or query.businessType == materialPricingType or query.businessType == qualityPlanType">
                 occur_time, operation
             </when>
             <otherwise>

@@ -8,6 +8,7 @@ import com.diluxue.diplus.base.common.permission.FieldResource;
 import com.diluxue.diplus.base.module.support.audit.web.AuditRequestState;
 import com.diluxue.diplus.base.module.support.audit.web.AuditResponseBodyAdvice;
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -22,12 +23,80 @@ import org.springframework.mock.web.MockHttpServletResponse;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AuditContentSanitizerTest {
 
     private final AuditContentSanitizer sanitizer = new AuditContentSanitizer(new ObjectMapper());
+
+    /**
+     * 执行流程：先构造多字节及转义边界 -> 校验每种预算的预览都能解析 -> 检查坏输入仅有安全占位。
+     * @throws Exception 返回内容不是合法 JSON 时测试失败
+     */
+    @Test
+    void previewsStayValidAfterMaskingAndEscaping() throws Exception {
+        // 使用独立解析器验证输出无需宽松读取选项。
+        ObjectMapper mapper = new ObjectMapper();
+        // 数组路径凭据和嵌套明文都不能混入预览。
+        var source = Map.of("payload[0].token", "blocked", "api_key", "blocked",
+                "data", List.of(Map.of("password", "blocked", "title", "批量📦\n\"\\".repeat(3000))));
+        // 从极小上限到生产摘要上限逐个检查。
+        for (int size : List.of(1, 2, 20, 35, 128, 4000)) {
+            // 经过真实清洗入口后再检查实际长度和解析结果。
+            SanitizedContent preview = sanitizer.sanitize(source, AuditSanitizationMode.DEFAULT, size);
+            // 不能截成非法 JSON 或退回未脱敏值。
+            assertTrue(preview.truncated());
+            assertTrue(preview.value().length() <= size);
+            assertNotNull(mapper.readTree(preview.value()));
+            assertFalse(preview.value().contains("blocked"));
+        }
+        // 验证结构错误的参数和快照不会直接持久化。
+        assertEquals(List.of("{\"unavailable\":true}"), sanitizer.parameterParts("{\"token\":\"blocked\""));
+        assertNull(sanitizer.storedJson("invalid blocked", AuditSanitizationMode.DATA_CHANGE));
+        assertNull(sanitizer.auditDifference("credentials[2].password", "blocked"));
+        // 手动事件不依赖 HTTP 上下文，也不允许明文手机号或损坏的嵌套 JSON 直通。
+        assertFalse(sanitizer.storedJson("{\"phone\":\"13812345678\"}", AuditSanitizationMode.DATA_CHANGE).contains("13812345678"));
+        assertFalse(sanitizer.auditDifference("rows[2].phone", "13812345678").contains("13812345678"));
+        assertFalse(sanitizer.auditDifference("rows", "[{\"privateKey\":\"blocked\"").contains("blocked"));
+        assertFalse(AuditContentSanitizer.auditMessage("Authorization: Bearer blocked, \"password\":\"blocked value\"").value().contains("blocked"));
+    }
+
+    /**
+     * 执行流程：恰好占满 TEXT -> 添加一个多字节字符 -> 检查每片长度与序号 -> 拼回完整脱敏内容。
+     * @throws Exception JSON 解析异常时失败
+     */
+    @Test
+    void respectsUtf8LimitAndReassemblesOversizedSingleValues() throws Exception {
+        // 连同 JSON 双引号，65535 字节恰好能写入一列。
+        String edge = "\"" + "a".repeat(65_533) + "\"";
+        // 容量以内仍保持单行，避免额外日志。
+        assertEquals(List.of(edge), sanitizer.parameterParts(edge));
+        // 构造单一超大值，覆盖备用可逆分割路径。
+        String value = "批量📦\n\"\\".repeat(12_000);
+        // 生成真实转义后的参数，并加入需要删除的敏感字段。
+        ObjectMapper mapper = new ObjectMapper();
+        // 持久化侧再次复核敏感键，禁止把原文分片写入。
+        List<String> parts = sanitizer.parameterParts(mapper.writeValueAsString(Map.of("data", value, "token", "blocked")));
+        // 逐段恢复原 JSON 文本，不能依赖数据表返回顺序。
+        StringBuilder content = new StringBuilder();
+        // 序号从一开始且不重复。
+        int index = 0;
+        for (String json : parts) {
+            // 按 MySQL TEXT 物理容量校验每个分片。
+            assertTrue(json.getBytes(StandardCharsets.UTF_8).length <= 65_535);
+            // 所有分片都必须能够独立解析。
+            var part = mapper.readTree(json);
+            // 检查独立编号和总数。
+            assertEquals(++index, part.path("auditPart").asInt());
+            assertEquals(parts.size(), part.path("auditParts").asInt());
+            // 提取字符串内容后拼接，保留引号、反斜杠、换行与代理对。
+            content.append(part.path("fragment").asText());
+        }
+        // 只恢复安全字段，且原始内容应无损。
+        assertEquals(mapper.valueToTree(Map.of("data", value)), mapper.readTree(content.toString()));
+    }
 
     @Test
     void hardRejectsCredentialsEvenWhenNested() {

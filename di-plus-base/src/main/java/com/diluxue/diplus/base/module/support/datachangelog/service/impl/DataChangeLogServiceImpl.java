@@ -453,6 +453,10 @@ public class DataChangeLogServiceImpl extends ServiceImpl<DataChangeLogDao, Data
                 || DataChangeLogBusinessTypeEnum.MPS_ORDER.equalsValue(entity.getBusinessType())
                 || DataChangeLogBusinessTypeEnum.NOTICE.equalsValue(entity.getBusinessType())
                 || DataChangeLogBusinessTypeEnum.STOCK_MATERIAL_MONTH.equalsValue(entity.getBusinessType())
+                || DataChangeLogBusinessTypeEnum.ORDER_TASK.equalsValue(entity.getBusinessType())
+                || DataChangeLogBusinessTypeEnum.FINISHED_INSPECTION.equalsValue(entity.getBusinessType())
+                || DataChangeLogBusinessTypeEnum.MATERIAL_PRICING.equalsValue(entity.getBusinessType())
+                || DataChangeLogBusinessTypeEnum.QUALITY_PLAN.equalsValue(entity.getBusinessType())
                 || DataChangeLogBusinessTypeEnum.PARTNER_FACTORY.equalsValue(entity.getBusinessType())
                 || DataChangeLogBusinessTypeEnum.PARTNER_SUPPLIER.equalsValue(entity.getBusinessType())
                 || DataChangeLogBusinessTypeEnum.CUSTOMER_ARCHIVE.equalsValue(entity.getBusinessType())
@@ -696,6 +700,10 @@ public class DataChangeLogServiceImpl extends ServiceImpl<DataChangeLogDao, Data
                 .filter(field -> access.definition(resource, field.getField()) != null && access.canView(resource, field.getField()))
                 .toList();
         for (var field : visible) {
+            // 自动化参数由业务模块动态登记，审计快照为键值表，展示当前授权目录的中文标签。
+            if ("automation".equals(resource)) {
+                field.setLabel(access.definition(resource, field.getField()).fieldName());
+            }
             if (field.getField().endsWith("Id")
                     || ("partnerSupplierAddress".equals(resource) && "exchangeRate".equals(field.getField()))) {
                 field.setBefore(null);

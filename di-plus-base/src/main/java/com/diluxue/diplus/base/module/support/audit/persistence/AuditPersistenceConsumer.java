@@ -8,6 +8,7 @@ import com.diluxue.diplus.base.module.support.audit.event.ErrorAuditEventCommand
 import com.diluxue.diplus.base.module.support.audit.event.LoginAuditEventCommand;
 import com.diluxue.diplus.base.module.support.audit.event.OperateAuditEventCommand;
 import com.diluxue.diplus.base.module.support.audit.security.AuditContentSanitizer;
+import com.diluxue.diplus.base.module.support.audit.security.AuditSanitizationMode;
 import com.diluxue.diplus.base.module.support.datachangelog.dao.DataChangeLogDao;
 import com.diluxue.diplus.base.module.support.datachangelog.domain.DataChangeLogDetail;
 import com.diluxue.diplus.base.module.support.datachangelog.domain.DataChangeLogFieldChange;
@@ -19,6 +20,7 @@ import com.diluxue.diplus.base.module.support.loginlog.domain.LoginLogEntity;
 import com.diluxue.diplus.base.module.support.operatelog.OperateLogDao;
 import com.diluxue.diplus.base.module.support.operatelog.domain.OperateLogEntity;
 import jakarta.annotation.Resource;
+import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -35,7 +37,37 @@ import java.util.List;
  * @since 2026/08/30
  */
 @Component
+@RequiredArgsConstructor
 public class AuditPersistenceConsumer implements AuditEventConsumer {
+
+    /** 请求号、跟踪号和异常指纹。 */
+    private static final int IDENTIFIER_LENGTH = 64;
+    /** 四类日志中的操作人姓名。 */
+    private static final int USER_NAME_LENGTH = 100;
+    /** 登录失败原因码和响应码。 */
+    private static final int CODE_LENGTH = 100;
+    /** 登录账号。 */
+    private static final int LOGIN_NAME_LENGTH = 200;
+    /** IPv4 或 IPv6 地址。 */
+    private static final int IP_LENGTH = 45;
+    /** 客户端地址的地区说明。 */
+    private static final int REGION_LENGTH = 255;
+    /** 经过代理验证的地址链。 */
+    private static final int IP_CHAIN_LENGTH = 1_000;
+    /** 客户端标识。 */
+    private static final int AGENT_LENGTH = 2_000;
+    /** 服务实例标识。 */
+    private static final int INSTANCE_LENGTH = 128;
+    /** 资源名称、接口说明、路径及处理器或异常类名。 */
+    private static final int LABEL_LENGTH = 500;
+    /** HTTP 方法名。 */
+    private static final int METHOD_LENGTH = 16;
+    /** 操作说明与变更摘要的保守字符上限，按 UTF-8 编码仍能放入 TEXT。 */
+    private static final int TEXT_LENGTH = 20_000;
+    /** 沿用错误日志 HTTP 入口的堆栈摘要上限。 */
+    private static final int STACK_LENGTH = 16_000;
+
+    private final AuditContentSanitizer sanitizer;
 
     @Resource
     private LoginLogDao loginLogDao;
@@ -68,17 +100,19 @@ public class AuditPersistenceConsumer implements AuditEventConsumer {
             return;
         }
         if (event instanceof OperateAuditEventCommand command) {
-            // 将操作审计命令转换为持久化实体
-            OperateLogEntity entity = toOperateEntity(command);
-            // 写入请求操作日志表
-            operateLogDao.insert(entity);
+            // 单次事件的参数片段在同一事务内写入，失败时整体回滚并重试。
+            for (String part : sanitizer.parameterParts(command.param())) {
+                // 每片构建独立实体，由主键填充器分配新键，保持同一请求标识。
+                operateLogDao.insert(toOperateEntity(command, part));
+            }
             return;
         }
         if (event instanceof ErrorAuditEventCommand command) {
-            // 将错误审计命令转换为持久化实体
-            ErrorLogEntity entity = toErrorEntity(command);
-            // 写入系统错误日志表
-            errorLogDao.insert(entity);
+            // 单次事件的参数片段在同一事务内写入，失败时整体回滚并重试。
+            for (String part : sanitizer.parameterParts(command.param())) {
+                // 每片构建独立实体，由主键填充器分配新键，保持同一请求标识。
+                errorLogDao.insert(toErrorEntity(command, part));
+            }
             return;
         }
         if (event instanceof DataChangeAuditEventCommand command) {
@@ -102,24 +136,24 @@ public class AuditPersistenceConsumer implements AuditEventConsumer {
         AuditContext context = command.context();
         // 构建包含商户归属快照与认证结果的登录日志实体
         return LoginLogEntity.builder()
-                .requestId(context.getRequestId())
-                .traceId(context.getTraceId())
+                .requestId(sanitizer.sanitizeException(context.getRequestId(), IDENTIFIER_LENGTH).value())
+                .traceId(sanitizer.sanitizeException(context.getTraceId(), IDENTIFIER_LENGTH).value())
                 .userId(context.getUserId())
                 .userType(context.getUserType())
-                .userName(context.getUserName())
-                .loginName(command.loginName())
+                .userName(sanitizer.sanitizeException(context.getUserName(), USER_NAME_LENGTH).value())
+                .loginName(sanitizer.sanitizeException(command.loginName(), LOGIN_NAME_LENGTH).value())
                 .sourceApp(value(context))
                 .occurTime(context.getOccurTime())
-                .loginIp(context.getClientIp())
-                .loginIpRegion(context.getClientIpRegion())
-                .ipChain(context.getIpChain())
+                .loginIp(sanitizer.sanitizeException(context.getClientIp(), IP_LENGTH).value())
+                .loginIpRegion(sanitizer.sanitizeException(context.getClientIpRegion(), REGION_LENGTH).value())
+                .ipChain(sanitizer.sanitizeException(context.getIpChain(), IP_CHAIN_LENGTH).value())
                 .clientType(clientType(context))
-                .userAgent(context.getUserAgent())
-                .serverInstance(context.getServerInstance())
+                .userAgent(sanitizer.sanitizeException(context.getUserAgent(), AGENT_LENGTH).value())
+                .serverInstance(sanitizer.sanitizeException(context.getServerInstance(), INSTANCE_LENGTH).value())
                 .loginResult(command.loginResult())
                 .authType(command.authType())
-                .failureCode(command.failureCode())
-                .remark(command.remark())
+                .failureCode(sanitizer.sanitizeException(command.failureCode(), CODE_LENGTH).value())
+                .remark(AuditContentSanitizer.auditMessage(command.remark()).value())
                 .build();
     }
 
@@ -129,35 +163,36 @@ public class AuditPersistenceConsumer implements AuditEventConsumer {
      * 执行流程：提取不可变审计上下文 -> 映射操作者身份、所属商户快照、请求路由参数与响应耗时字段 -> 返回操作日志实体。
      *
      * @param command 操作审计事件命令
+     * @param part 本记录对应的完整 JSON 参数或分片
      * @return 待落库的操作日志实体
      */
-    private OperateLogEntity toOperateEntity(OperateAuditEventCommand command) {
+    private OperateLogEntity toOperateEntity(OperateAuditEventCommand command, String part) {
         // 读取事件携带的不可变审计上下文快照
         AuditContext context = command.context();
         // 构建包含商户归属快照与请求执行摘要的操作日志实体
         return OperateLogEntity.builder()
-                .requestId(context.getRequestId())
-                .traceId(context.getTraceId())
+                .requestId(sanitizer.sanitizeException(context.getRequestId(), IDENTIFIER_LENGTH).value())
+                .traceId(sanitizer.sanitizeException(context.getTraceId(), IDENTIFIER_LENGTH).value())
                 .operateUserId(context.getUserId())
                 .operateUserType(context.getUserType())
-                .operateUserName(context.getUserName())
+                .operateUserName(sanitizer.sanitizeException(context.getUserName(), USER_NAME_LENGTH).value())
                 .sourceApp(value(context))
                 .occurTime(context.getOccurTime())
-                .ip(context.getClientIp())
-                .ipRegion(context.getClientIpRegion())
-                .ipChain(context.getIpChain())
+                .ip(sanitizer.sanitizeException(context.getClientIp(), IP_LENGTH).value())
+                .ipRegion(sanitizer.sanitizeException(context.getClientIpRegion(), REGION_LENGTH).value())
+                .ipChain(sanitizer.sanitizeException(context.getIpChain(), IP_CHAIN_LENGTH).value())
                 .clientType(clientType(context))
-                .userAgent(context.getUserAgent())
-                .serverInstance(context.getServerInstance())
-                .module(command.module())
-                .content(command.content())
-                .url(command.url())
-                .routePath(command.routePath())
-                .method(command.method())
-                .handler(command.handler())
-                .param(command.param())
-                .response(command.response())
-                .responseCode(command.responseCode())
+                .userAgent(sanitizer.sanitizeException(context.getUserAgent(), AGENT_LENGTH).value())
+                .serverInstance(sanitizer.sanitizeException(context.getServerInstance(), INSTANCE_LENGTH).value())
+                .module(sanitizer.sanitizeException(command.module(), LABEL_LENGTH).value())
+                .content(sanitizer.sanitizeException(command.content(), TEXT_LENGTH).value())
+                .url(sanitizer.sanitizeException(command.url(), LABEL_LENGTH).value())
+                .routePath(sanitizer.sanitizeException(command.routePath(), LABEL_LENGTH).value())
+                .method(sanitizer.sanitizeException(command.method(), METHOD_LENGTH).value())
+                .handler(sanitizer.sanitizeException(command.handler(), LABEL_LENGTH).value())
+                .param(part)
+                .response(sanitizer.storedJson(command.response(), AuditSanitizationMode.DEFAULT))
+                .responseCode(sanitizer.sanitizeException(command.responseCode(), CODE_LENGTH).value())
                 .httpStatus(command.httpStatus())
                 .successFlag(command.successFlag())
                 .failReason(AuditContentSanitizer.auditMessage(command.failReason()).value())
@@ -171,41 +206,42 @@ public class AuditPersistenceConsumer implements AuditEventConsumer {
      * 执行流程：提取不可变审计上下文 -> 映射操作者身份、所属商户快照、错误分级及脱敏堆栈字段 -> 返回错误日志实体。
      *
      * @param command 错误审计事件命令
+     * @param part 本记录对应的完整 JSON 参数或分片
      * @return 待落库的错误日志实体
      */
-    private ErrorLogEntity toErrorEntity(ErrorAuditEventCommand command) {
+    private ErrorLogEntity toErrorEntity(ErrorAuditEventCommand command, String part) {
         // 读取事件携带的不可变审计上下文快照
         AuditContext context = command.context();
         // 构建包含商户归属快照与异常诊断信息的错误日志实体
         return ErrorLogEntity.builder()
-                .requestId(context.getRequestId())
-                .traceId(context.getTraceId())
+                .requestId(sanitizer.sanitizeException(context.getRequestId(), IDENTIFIER_LENGTH).value())
+                .traceId(sanitizer.sanitizeException(context.getTraceId(), IDENTIFIER_LENGTH).value())
                 .userId(context.getUserId())
                 .userType(context.getUserType())
-                .userName(context.getUserName())
+                .userName(sanitizer.sanitizeException(context.getUserName(), USER_NAME_LENGTH).value())
                 .sourceApp(value(context))
                 .occurTime(context.getOccurTime())
-                .ip(context.getClientIp())
-                .ipRegion(context.getClientIpRegion())
-                .ipChain(context.getIpChain())
+                .ip(sanitizer.sanitizeException(context.getClientIp(), IP_LENGTH).value())
+                .ipRegion(sanitizer.sanitizeException(context.getClientIpRegion(), REGION_LENGTH).value())
+                .ipChain(sanitizer.sanitizeException(context.getIpChain(), IP_CHAIN_LENGTH).value())
                 .clientType(clientType(context))
-                .userAgent(context.getUserAgent())
-                .serverInstance(context.getServerInstance())
-                .module(command.module())
-                .operation(command.operation())
-                .url(command.url())
-                .routePath(command.routePath())
-                .method(command.method())
-                .param(command.param())
-                .responseCode(command.responseCode())
+                .userAgent(sanitizer.sanitizeException(context.getUserAgent(), AGENT_LENGTH).value())
+                .serverInstance(sanitizer.sanitizeException(context.getServerInstance(), INSTANCE_LENGTH).value())
+                .module(sanitizer.sanitizeException(command.module(), LABEL_LENGTH).value())
+                .operation(sanitizer.sanitizeException(command.operation(), LABEL_LENGTH).value())
+                .url(sanitizer.sanitizeException(command.url(), LABEL_LENGTH).value())
+                .routePath(sanitizer.sanitizeException(command.routePath(), LABEL_LENGTH).value())
+                .method(sanitizer.sanitizeException(command.method(), METHOD_LENGTH).value())
+                .param(part)
+                .responseCode(sanitizer.sanitizeException(command.responseCode(), CODE_LENGTH).value())
                 .responseMessage(AuditContentSanitizer.auditMessage(command.responseMessage()).value())
                 .httpStatus(command.httpStatus())
                 .errorType(command.errorType())
                 .errorLevel(command.errorLevel())
-                .exceptionClass(command.exceptionClass())
+                .exceptionClass(sanitizer.sanitizeException(command.exceptionClass(), LABEL_LENGTH).value())
                 .exceptionMessage(AuditContentSanitizer.auditMessage(command.exceptionMessage()).value())
-                .exceptionFingerprint(command.exceptionFingerprint())
-                .stackTrace(command.stackTrace())
+                .exceptionFingerprint(sanitizer.sanitizeException(command.exceptionFingerprint(), IDENTIFIER_LENGTH).value())
+                .stackTrace(sanitizer.sanitizeException(command.stackTrace(), STACK_LENGTH).value())
                 .durationMs(command.durationMs())
                 .build();
     }
@@ -227,8 +263,8 @@ public class AuditPersistenceConsumer implements AuditEventConsumer {
                 .map(field -> DataChangeLogFieldChange.builder()
                         .field(field.getField())
                         .label(field.getLabel())
-                        .before(field.getBefore())
-                        .after(field.getAfter())
+                        .before(sanitizer.auditDifference(field.getField(), field.getBefore()))
+                        .after(sanitizer.auditDifference(field.getField(), field.getAfter()))
                         .masked(field.isMasked())
                         .build())
                 .toList();
@@ -238,33 +274,33 @@ public class AuditPersistenceConsumer implements AuditEventConsumer {
                 .build();
         // 构建包含商户归属快照与数据差异快照的数据变更日志实体
         return DataChangeLogEntity.builder()
-                .requestId(context.getRequestId())
-                .traceId(context.getTraceId())
+                .requestId(sanitizer.sanitizeException(context.getRequestId(), IDENTIFIER_LENGTH).value())
+                .traceId(sanitizer.sanitizeException(context.getTraceId(), IDENTIFIER_LENGTH).value())
                 .operatorUserId(context.getUserId())
                 .operatorUserType(context.getUserType())
-                .operatorUserName(context.getUserName())
+                .operatorUserName(sanitizer.sanitizeException(context.getUserName(), USER_NAME_LENGTH).value())
                 .sourceApp(value(context))
                 .occurTime(context.getOccurTime())
-                .clientIp(context.getClientIp())
-                .clientIpRegion(context.getClientIpRegion())
-                .ipChain(context.getIpChain())
+                .clientIp(sanitizer.sanitizeException(context.getClientIp(), IP_LENGTH).value())
+                .clientIpRegion(sanitizer.sanitizeException(context.getClientIpRegion(), REGION_LENGTH).value())
+                .ipChain(sanitizer.sanitizeException(context.getIpChain(), IP_CHAIN_LENGTH).value())
                 .clientType(clientType(context))
-                .userAgent(context.getUserAgent())
-                .serverInstance(context.getServerInstance())
+                .userAgent(sanitizer.sanitizeException(context.getUserAgent(), AGENT_LENGTH).value())
+                .serverInstance(sanitizer.sanitizeException(context.getServerInstance(), INSTANCE_LENGTH).value())
                 .targetDataId(command.targetDataId())
                 .businessType(command.businessType())
                 .changeAction(command.changeAction())
                 .sourceType(command.sourceType())
-                .targetDataName(command.targetDataName())
-                .operation(command.operation())
-                .url(command.url())
-                .routePath(command.routePath())
-                .method(command.method())
-                .handler(command.handler())
-                .changeSummary(command.changeSummary())
-                .beforeData(command.beforeData())
-                .afterData(command.afterData())
-                .extensionData(command.extensionData())
+                .targetDataName(sanitizer.sanitizeException(command.targetDataName(), LABEL_LENGTH).value())
+                .operation(sanitizer.sanitizeException(command.operation(), LABEL_LENGTH).value())
+                .url(sanitizer.sanitizeException(command.url(), LABEL_LENGTH).value())
+                .routePath(sanitizer.sanitizeException(command.routePath(), LABEL_LENGTH).value())
+                .method(sanitizer.sanitizeException(command.method(), METHOD_LENGTH).value())
+                .handler(sanitizer.sanitizeException(command.handler(), LABEL_LENGTH).value())
+                .changeSummary(sanitizer.sanitizeException(command.changeSummary(), TEXT_LENGTH).value())
+                .beforeData(sanitizer.storedJson(command.beforeData(), AuditSanitizationMode.DATA_CHANGE))
+                .afterData(sanitizer.storedJson(command.afterData(), AuditSanitizationMode.DATA_CHANGE))
+                .extensionData(sanitizer.storedJson(command.extensionData(), AuditSanitizationMode.DATA_CHANGE))
                 .changeDetail(detail)
                 .build();
     }

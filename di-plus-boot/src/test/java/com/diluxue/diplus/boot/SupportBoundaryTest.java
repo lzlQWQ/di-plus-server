@@ -26,6 +26,7 @@ import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.enumeration.UserTypeEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.base.module.support.message.constant.BusinessMessageBusinessTypeEnum;
 import com.diluxue.diplus.base.module.support.message.dao.BusinessMessageDao;
 import com.diluxue.diplus.base.module.support.message.domain.dto.query.BusinessMessageQueryDTO;
 import com.diluxue.diplus.base.module.support.message.domain.dto.BusinessMessageSendDTO;
@@ -91,7 +92,7 @@ class SupportBoundaryTest {
                 701, 702, 703, 704, 705, 706, 707, 708, 709, 710, 711, 712, 713, 714, 715, 716,
                 721, 722, 723, 724, 725, 726, 727, 728, 729, 730, 731, 732,
                 741, 742, 743, 744, 745, 746, 751, 752, 760, 761, 762, 764, 765, 766, 767,
-                768, 769, 770, 771);
+                768, 769, 770, 771, 772, 773);
         // 枚举数量和实际返回条数均与允许的持久化编码集合一一对应。
         assertEquals(expected.size(), DataScopeTypeEnum.values().length);
         assertEquals(expected.size(), scopes.size());
@@ -100,7 +101,8 @@ class SupportBoundaryTest {
         // 明确绑定枚举与展示名称，防止面辅料或预收、预付款权限错位。
         var documents = Map.of(DataScopeTypeEnum.FINANCE_PREPAYMENT, "预付款单",
                 DataScopeTypeEnum.MPS_ORDER, "生产制单", DataScopeTypeEnum.NOTICE_FABRIC, "面料领料通知单",
-                DataScopeTypeEnum.NOTICE_ACCESSORY, "辅料领料通知单");
+                DataScopeTypeEnum.NOTICE_ACCESSORY, "辅料领料通知单", DataScopeTypeEnum.ORDER_TASK, "订单任务",
+                DataScopeTypeEnum.FINISHED_INSPECTION, "成品检验单");
         // 检查实际角色配置使用的元数据，不允许把部门选项替换为指定仓库。
         documents.forEach((type, name) -> {
             // 逐项匹配稳定类型，缺少任一入口即中止。
@@ -118,6 +120,9 @@ class SupportBoundaryTest {
     /** 本人查询覆盖伪造接收者；未登录、非法渠道与未知类型在持久化前拒绝。 */
     @Test
     void genericMessagesKeepTrustedRecipientAndValidationBoundaries() {
+        // 任务提醒使用独立的持久化编码，通用消息编码保持不变。
+        assertEquals(BusinessMessageBusinessTypeEnum.GENERAL, BusinessMessageBusinessTypeEnum.fromValue(0));
+        assertEquals(BusinessMessageBusinessTypeEnum.ORDER_TASK, BusinessMessageBusinessTypeEnum.fromValue(1));
         var dao = mock(BusinessMessageDao.class);
         var service = new BusinessMessageServiceImpl();
         ReflectionTestUtils.setField(service, "baseMapper", dao);

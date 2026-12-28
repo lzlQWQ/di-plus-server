@@ -59,6 +59,34 @@ class OperateLogDaoDynamicSqlTest {
         assertExportMatchesPage(DataChangeLogDao.class, new DataChangeLogQueryDTO(), "businessType");
     }
 
+    /**
+     * 执行流程：绑定界面业务类型中文片段 -> 分别渲染分页和导出 -> 确认只绑定编码且保留筛选分组。
+     * @throws IOException 无法读取映射时测试失败
+     */
+    @Test
+    void businessTypeLabelsUseBoundCodesForPageAndExport() throws IOException {
+        // 使用业务目录中已有的分组名称，避免把中文片段直接写入 SQL。
+        PageParam.HeaderFilter filter = new PageParam.HeaderFilter();
+        // 提交表头字段与页面中文名。
+        filter.setField("businessType");
+        filter.setValue("用户分组");
+        // 用真实查询模型生成两条映射语句。
+        DataChangeLogQueryDTO query = new DataChangeLogQueryDTO();
+        // 模拟页面提交一个表头条件。
+        query.setHeaderFilters(List.of(filter));
+        // 加载生产映射，校验非空业务类型列表的参数绑定。
+        Configuration config = loadMapperConfiguration("mapper/support/DataChangeLogDao.xml");
+        // 分页和导出必须使用相同的业务类型翻译。
+        for (String method : List.of("queryPage", "queryExport")) {
+            // 只生成 SQL，不连接数据库。
+            String sql = config.getMappedStatement(DataChangeLogDao.class.getName() + "." + method)
+                    .getBoundSql(Map.of("query", query)).getSql().replaceAll("\\s+", " ");
+            // 名称匹配的 OR 分支必须由表头条件括号包围。
+            assertTrue(sql.contains("AND (INSTR(CAST(") && sql.contains("OR business_type IN ("));
+            assertFalse(sql.contains("用户分组"));
+        }
+    }
+
     private void assertExportMatchesPage(Class<?> dao, PageParam query, String field) throws IOException {
         PageParam.HeaderFilter filter = new PageParam.HeaderFilter();
         filter.setField(field);

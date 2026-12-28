@@ -31,7 +31,12 @@
         SELECT <include refid="errorLogColumns"/> FROM error_log
         <include refid="queryWhere"/>
         <foreach collection="query.headerFilters" item="header" nullable="true">
-            AND INSTR(CAST(<include refid="queryPageHeaderColumn"/> AS CHAR), #{header.term}) &gt; 0
+            AND (INSTR(CAST(<include refid="queryPageHeaderColumn"/> AS CHAR), #{header.term}) &gt; 0
+                <if test="header.field == 'errorType'">
+                    OR INSTR(CASE error_type WHEN 1 THEN '参数校验' WHEN 2 THEN '认证失败'
+                        WHEN 3 THEN '权限不足' WHEN 4 THEN '业务拒绝' WHEN 5 THEN '系统异常' END, #{header.term}) &gt; 0
+                </if>
+            )
         </foreach>
         ORDER BY
         <if test="query.headerSort != null">
