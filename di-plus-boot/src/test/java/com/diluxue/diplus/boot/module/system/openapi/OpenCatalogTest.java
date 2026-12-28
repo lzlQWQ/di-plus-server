@@ -3,8 +3,10 @@ package com.diluxue.diplus.boot.module.system.openapi;
 import com.diluxue.diplus.base.module.support.config.ConfigService;
 import com.diluxue.diplus.base.module.support.config.domain.PageSettings;
 import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKind;
+import com.diluxue.diplus.boot.module.business.finance.service.FinanceKind;
 import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
 import com.diluxue.diplus.boot.module.business.stock.service.StockReportKind;
+import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
 import org.junit.jupiter.api.Test;
 import static org.mockito.Mockito.*;
 import org.springframework.context.annotation.ClassPathScanningCandidateComponentProvider;
@@ -90,6 +92,10 @@ class OpenCatalogTest {
             verifyStock(mvc, routes, docs);
             // 固定的在外台账和仓库推荐不能按通用单据的动态路径注册。
             verifyWarehouseFlows(routes, docs);
+            // 核对共享控制器和独立控制器的反向覆盖，避免目录遗漏或越权。
+            verifyFinance(routes, docs);
+            verifyInspection(routes, docs);
+            verifySkuAndMonth(routes, docs);
             assertTrue(unique.contains("GET /openapi/basic/warehouse/tree"));
             assertTrue(unique.contains("GET /openapi/basic/location/page"));
             assertTrue(unique.contains("GET /openapi/supply/Inbound/inventory"));
@@ -115,6 +121,13 @@ class OpenCatalogTest {
                 "POST /openapi/cooperation/refund", "POST /openapi/cooperation/consume/transitions/post",
                 "GET /openapi/basic/warehouse-rule/recommendation", "GET /openapi/basic/warehouse-rule/options",
                 "POST /openapi/stock/selfin", "GET /openapi/stock/selfin/options/progressId",
+                "POST /openapi/stock/factoryreject", "GET /openapi/stock/allocate/page",
+                "POST /openapi/stock/salereturn/transitions/post", "GET /openapi/stock/month/page",
+                "POST /openapi/stock/month/closures", "POST /openapi/stock/month/reversals",
+                "POST /openapi/supply/FabricQuality", "POST /openapi/supply/AccessoryQuality/transitions/approve",
+                "POST /openapi/finance/payableopening/transitions/post", "GET /openapi/finance/advance/partnerId/options",
+                "POST /openapi/finance/receivableadjust/imports", "PUT /openapi/product/barcode/status",
+                "PUT /openapi/product/price/revocation",
                 "GET /openapi/stock/selfin/10001/row-fields/export", "GET /openapi/stock/selfin/import-template",
                 "POST /openapi/stock/sale/transitions/post", "POST /openapi/stock/safety/transitions/post",
                 "GET /openapi/stock/roll/10001/row-fields/export", "GET /openapi/stock/otherin/import-template")) {
@@ -129,13 +142,14 @@ class OpenCatalogTest {
             else {
                 assertNotNull(route, key);
                 // 实际主键和选择字段由同一业务处理器校验，授权目录只保留路径模板。
-                assertEquals(key.replace("/10001/", "/{id}/").replace("/options/progressId", "/options/{field}"), route.key());
+                assertEquals(key.replace("/10001/", "/{id}/").replace("/options/progressId", "/options/{field}")
+                        .replace("/partnerId/options", "/{field}/options"), route.key());
             }
         }
         // 仅按已展开的接口授权，不能出现正则变量或跨模块共享的动作。
         var categories = routes.groups("", "").stream().filter(g -> "仓储与库存".equals(g.category()))
                 .map(OpenRoutes.Group::name).toList();
-        assertEquals(9, StockKind.values().length);
+        assertEquals(12, StockKind.values().length);
         assertEquals(4, StockReportKind.values().length);
         for (var document : StockKind.values()) {
             String path = "/openapi/stock/" + document.name();
@@ -151,8 +165,9 @@ class OpenCatalogTest {
                 if (key.contains("/import")) grants.add(document.permission + "import");
                 if (key.equals("POST " + path) || key.contains(path + "/import")) grants.add(document.permission + "add");
                 if (key.startsWith("PUT ") || key.endsWith("/import")) grants.add(document.permission + "update");
-                // 仅自制成品入库关联报工，保存、导入和动态字段修改均需转单权限。
-                if (document == StockKind.selfin && (key.equals("POST " + path) || key.startsWith("PUT ") || key.contains("/import"))) {
+                // 固定来源单据写入与导入缺转单权必须拒绝。销售可选承接配货，由业务服务逐行核验。
+                if (Set.of(StockKind.selfin, StockKind.factoryreject, StockKind.salereturn).contains(document)
+                        && (key.equals("POST " + path) || key.startsWith("PUT ") || key.contains("/import"))) {
                     grants.add(document.permission + "transfer");
                     // 去掉转单权后，即使持有新增或修改权也必须拒绝。
                     assertFalse(route.allowed(route.permissions().stream().filter(p -> !p.endsWith(":transfer")).toList()), key);
@@ -175,7 +190,17 @@ class OpenCatalogTest {
             assertNotEquals(create.get("warehouseId"), row.get("warehouseId"));
             assertFalse(row.containsKey("eventMark"));
             assertEquals(document == StockKind.count, line.containsKey("eventMark"));
-            assertEquals(document.lot(), line.containsKey("lotId"));
+            assertEquals(document.lot() && document != StockKind.salereturn, line.containsKey("lotId"));
+            if (document == StockKind.salereturn || document == StockKind.factoryreject) {
+                // 退货接口用主键，Excel 用标签。候选示例必须锁定对应仓和客户或工厂。
+                String field = document == StockKind.salereturn ? "sourceLineId" : "factoryId";
+                assertNotEquals(row.get(field), (document == StockKind.salereturn ? line : create).get(field));
+                // 真实查询示例需要同时提供父记录和仓库。
+                var option = operation(docs, "GET " + path + "/options/{field}");
+                var request = (Map<?, ?>) option.get("x-request-example");
+                assertEquals(Map.of("parent", "10003", "warehouseId", "10005"), request.get("query"));
+                assertTrue(request.get("url").toString().endsWith(document == StockKind.salereturn ? "/sourceLineId" : "/lotId"));
+            }
             if (document == StockKind.selfin) {
                 // 自制入库导入按报工号识别，界面按报工主键，款号与尺码等从来源取得。
                 assertNotEquals(row.get("progressId"), line.get("progressId"));
@@ -210,7 +235,161 @@ class OpenCatalogTest {
     }
 
     /**
-     * 执行流程：定位库存 POST 文档 -> 提取示例正文。
+     * 执行流程：逐个枚举财务单据 -> 核对真实路径和互斥权限 -> 对照写入、选项和账务示例。
+     * @param routes MVC 授权目录
+     * @param docs 单接口文档
+     */
+    private void verifyFinance(OpenRoutes routes, OpenSpecification docs) {
+        // 财务独立于样衣工资和应付结算，不能再使用未展开的动态类型。
+        assertEquals(6, FinanceKind.values().length);
+        for (var document : FinanceKind.values()) {
+            // 对照整单、明细、流转和页面字段，不允许开放删除动作。
+            String path = "/openapi/finance/" + document.name();
+            var expected = documentKeys(path, document.resource, true);
+            expected.remove("POST " + path + "/transitions/delete");
+            expected.remove("GET " + path + "/options/{field}");
+            expected.add("GET " + path + "/{field}/options");
+            // 各单据使用独立权限前缀，去除任一必要项都应拒绝。
+            for (var route : routes.module(document.title, "", "")) {
+                // 由具体路径反推必要权限，避免复用注册逻辑造成同错同过。
+                String key = route.key();
+                assertTrue(expected.remove(key), key);
+                var grants = new HashSet<>(List.of(document.permission + "query"));
+                if (key.endsWith("/webhook-events")) grants.addAll(List.of("design:" + document.resource + ":webhook", "system:webhook:send"));
+                if (key.contains("/transitions/")) grants.add(document.permission + key.substring(key.lastIndexOf('/') + 1));
+                if (key.contains("/export")) grants.add(document.permission + "export");
+                if (key.contains("/import")) grants.add(document.permission + "import");
+                if (key.startsWith("PUT ") || key.endsWith("/import")) grants.add(document.permission + "update");
+                if (key.equals("POST " + path) || key.contains(path + "/import")) grants.add(document.permission + "add");
+                // 目录漏项、额外操作和放宽为任一权限均须报告具体授权键。
+                verifyGrants(routes, key, grants);
+            }
+            assertTrue(expected.isEmpty(), expected.toString());
+            // 业务输入不能带上只读合计或未经授权的收款账户。
+            var create = stockRequest(docs, path);
+            var line = (Map<?, ?>) ((List<?>) create.get("lines")).getFirst();
+            assertEquals(document == FinanceKind.advance, create.containsKey("accountId"));
+            assertEquals(document.payable ? "SUPPLIER" : "CUSTOMER", create.get("partnerType"));
+            assertTrue(create.keySet().stream().allMatch(k -> "lines".equals(k) || document.headers.contains(k)));
+            assertTrue(document.columns.containsAll(line.keySet()));
+            // Excel 与业务输入分别使用标签和主键。
+            var imported = (Map<?, ?>) ((List<?>) stockRequest(docs, path + "/imports").get("rows")).getFirst();
+            var row = (Map<?, ?>) imported.get("data");
+            for (String key : document.required) {
+                assertInstanceOf(String.class, (document.headers.contains(key) ? create : line).get(key), path + "/" + key);
+                assertInstanceOf(String.class, row.get(key), path + "/" + key);
+            }
+            assertNotEquals(row.get("partnerId"), create.get("partnerId"));
+            // 展示示例中的往来类型需与实际选择器一致。
+            var options = operation(docs, "GET " + path + "/{field}/options");
+            assertEquals(Map.of("partnerType", create.get("partnerType")), ((Map<?, ?>) options.get("x-request-example")).get("query"));
+            assertEquals(Map.of("id", "10001", "version", 1), stockRequest(docs, path + "/transitions/post"));
+        }
+    }
+
+    /**
+     * 执行流程：逐项检查分档检验单写入和动作 -> 验证同源操作不能借用旧质检或另一分档授权。
+     * @param routes MVC 授权目录
+     * @param docs 单接口文档
+     */
+    private void verifyInspection(OpenRoutes routes, OpenSpecification docs) {
+        // 下游采购入库和不良退货转入质检行时，查询来源和库位均需转单权，列表仍按查询权控制。
+        for (var target : List.of(SupplyKind.Inbound, SupplyKind.Reject)) {
+            // 只限定来源选项，不改变仅查询历史记录的可用性。
+            verifyGrants(routes, "GET /openapi/supply/" + target.name() + "/options/{field}",
+                    Set.of(target.permission + "query", target.permission + "transfer"));
+            verifyGrants(routes, "GET /openapi/supply/" + target.name() + "/page", Set.of(target.permission + "query"));
+        }
+        // 业务路径保留大小写，权限前缀全小写。
+        for (var kind : List.of(SupplyKind.FabricQuality, SupplyKind.AccessoryQuality)) {
+            // 入口名称与业务枚举一致，按本模块单独授权。
+            String path = "/openapi/supply/" + kind.name();
+            String prefix = "supply:" + kind.name().toLowerCase(Locale.ROOT) + ":";
+            verifyGrants(routes, "POST " + path, Set.of(prefix + "query", prefix + "add", prefix + "transfer"));
+            verifyGrants(routes, "PUT " + path, Set.of(prefix + "query", prefix + "update", prefix + "transfer"));
+            // 检验员与收货批次两种选项都要转单权，不能只凭查询权限枚举关联记录。
+            verifyGrants(routes, "GET " + path + "/options/{field}", Set.of(prefix + "query", prefix + "transfer"));
+            verifyGrants(routes, "PUT /openapi/pageFields/" + kind.resource + "/values",
+                    Set.of(prefix + "query", prefix + "update", prefix + "transfer"));
+            // 质检非入库，不得登记过账。
+            for (var action : List.of("approve", "void", "reverse")) {
+                verifyGrants(routes, "POST " + path + "/transitions/" + action, Set.of(prefix + "query", prefix + action));
+            }
+            assertThrows(RuntimeException.class, () -> routes.binding("POST " + path + "/transitions/post"));
+            // 合格数和结果只能由系统生成。
+            var values = (Map<?, ?>) stockRequest(docs, path).get("values");
+            assertEquals("FULL", values.get("inspectionType"));
+            assertTrue(values.keySet().containsAll(kind.required));
+            assertTrue(Collections.disjoint(values.keySet(), Set.of("sampleQuantity", "accepted", "result")));
+            var detail = (Map<?, ?>) operation(docs, "GET " + path + "/{id}").get("x-response-example");
+            assertEquals("合格", ((Map<?, ?>) detail.get("data")).get("result"));
+        }
+    }
+
+    /**
+     * 执行流程：对照月结整仓操作与报表 -> 验证规格入口和只读投影 -> 核对候选、版本和专用动作参数。
+     * @param routes MVC 授权目录
+     * @param docs 单接口文档
+     */
+    private void verifySkuAndMonth(OpenRoutes routes, OpenSpecification docs) {
+        // 月结关闭和重开分别授权，不复用库存单据的审核权限。
+        var month = "/openapi/stock/month";
+        assertEquals(5, routes.module("成品月结报表", "", "").size());
+        for (var entry : Map.of("GET /page", "", "GET /exports", "export", "GET /options/warehouseId", "",
+                "POST /closures", "close", "POST /reversals", "reopen").entrySet()) {
+            // 叠加来源及操作授权，缺少任意一项均不能通过。
+            var grants = new HashSet<>(Set.of("stock:month:query", "basic:warehouse:query", "stock:finished:query", "product:item:query"));
+            if (!entry.getValue().isEmpty()) grants.add("stock:month:" + entry.getValue());
+            verifyGrants(routes, entry.getKey().replace(" /", " " + month + "/"), grants);
+        }
+        assertEquals(Map.of("warehouseId", "10005", "version", 1, "month", "2026-11"), stockRequest(docs, month + "/closures"));
+        // 两种业务共用款号来源，只授予相应操作，不允许经页面字段更新来源。
+        for (var kind : List.of("barcode", "price")) {
+            // 限定单模块的具体方法和授权前缀。
+            String path = "/openapi/product/" + kind;
+            String prefix = "product:" + kind + ":";
+            for (var suffix : List.of("/page", "/{id}", "/candidates")) {
+                verifyGrants(routes, "GET " + path + suffix, Set.of("product:item:query", prefix + "query"));
+            }
+            verifyGrants(routes, "GET " + path + "/exports", Set.of("product:item:query", prefix + "query", prefix + "export"));
+            verifyGrants(routes, "POST " + path, Set.of("product:item:query", prefix + "query", prefix + "add"));
+            verifyGrants(routes, "PUT " + path, Set.of("product:item:query", prefix + "query", prefix + "update"));
+            // 不能从投影发起按钮、修改或导入。
+            String fields = "/openapi/pageFields/" + (kind.equals("barcode") ? "productBarcode" : "productPrice");
+            verifyGrants(routes, "GET " + fields + "/extensions", Set.of("product:item:query", prefix + "query"));
+            assertThrows(RuntimeException.class, () -> routes.binding("PUT " + fields + "/values"));
+            assertThrows(RuntimeException.class, () -> routes.binding("POST " + fields + "/webhook-events"));
+        }
+        // 独立动作按方法路径查验，防止审核和反审核混用。
+        verifyGrants(routes, "PUT /openapi/product/barcode/status", Set.of("product:item:query", "product:barcode:query", "product:barcode:status"));
+        // 原款号入口同样复核条码启停权限，不能绕过独立条码管理授权。
+        verifyGrants(routes, "PUT /openapi/product/item/sku/status", Set.of("product:item:status", "product:barcode:status"));
+        verifyGrants(routes, "PUT /openapi/product/price/approval", Set.of("product:item:query", "product:price:query", "product:price:approve"));
+        verifyGrants(routes, "PUT /openapi/product/price/revocation", Set.of("product:item:query", "product:price:query", "product:price:revoke"));
+        assertTrue(stockRequest(docs, "/openapi/product/barcode").containsKey("itemVersion"));
+        assertTrue(stockRequest(docs, "/openapi/product/price").containsKey("version"));
+    }
+
+    /**
+     * 执行流程：逐一对照必需权限 -> 移除其中任意一项 -> 必须拒绝残缺授权。
+     * @param routes MVC 授权目录
+     * @param key 方法和路径
+     * @param expected 允许该操作必须具备的完整权限
+     */
+    private void verifyGrants(OpenRoutes routes, String key, Set<String> expected) {
+        // 按真实授权键读取，未注册时直接失败。
+        var route = routes.binding(key).route();
+        assertEquals(expected, Set.copyOf(route.permissions()), key);
+        assertFalse(route.any(), key);
+        assertTrue(route.allowed(List.copyOf(expected)), key);
+        for (String permission : expected) {
+            // 只验证操作级别，实际字段及记录由对应业务服务核查。
+            assertFalse(route.allowed(expected.stream().filter(p -> !p.equals(permission)).toList()), key + "/" + permission);
+        }
+    }
+
+    /**
+     * 执行流程：定位业务 POST 文档 -> 提取示例正文。
      * @param docs 接口文档生成器
      * @param path 库存 POST 路径
      * @return 示例正文
