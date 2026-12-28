@@ -9,6 +9,7 @@ import com.diluxue.diplus.base.common.validator.enumeration.CheckEnum;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.diluxue.diplus.boot.module.business.product.item.constant.ProductProductionTypeEnum;
+import com.diluxue.diplus.boot.module.system.design.DetailColumn;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.Max;
@@ -382,6 +383,33 @@ public class ProductItemUpdateDTO {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @Valid
     private List<@NotNull ProductItemImageUpdateDTO> images;
+
+    /** 只修改已有规格的动态列，未提交的规格和全部固定字段保留原值。 */
+    @FieldProperty
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Valid
+    @Size(max = 1000)
+    private List<@NotNull SkuRow> skus;
+
+    /** 库存及审价共用规格主键和版本，禁止在款号资料编辑中提交静态列。 */
+    @Data
+    public static class SkuRow implements DetailColumn {
+        /** 当前款号的规格主键。 */
+        @NotNull
+        @Positive
+        @SerializeAsString
+        private Long id;
+
+        /** 原规格版本。 */
+        @NotNull
+        @PositiveOrZero
+        private Integer version;
+
+        /** 单行动态字段增量。 */
+        @NotNull
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        private Map<String, List<String>> rowExtensions;
+    }
 
     /** 套装组成明细。 */
     @FieldProperty

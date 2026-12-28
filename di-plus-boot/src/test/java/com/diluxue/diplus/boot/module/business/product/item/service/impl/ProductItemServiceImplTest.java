@@ -1,6 +1,9 @@
 package com.diluxue.diplus.boot.module.business.product.item.service.impl;
 
+import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemPolicyService;
+
 import com.diluxue.diplus.boot.module.business.ExtensionSqlFixture;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.UserPermission;
@@ -209,7 +212,7 @@ class ProductItemServiceImplTest {
         String xml = "mapper/business/product/item/ProductItemDao.xml";
         MybatisConfiguration configuration = new MybatisConfiguration();
         // ProductItemDao 的删除检查包含共享外协反向引用，独立测试也需注册该片段。
-        ExtensionSqlFixture.registerCooperation(configuration);
+        ExtensionSqlFixture.register(configuration);
         try (var input = Resources.getResourceAsStream(xml)) {
             new XMLMapperBuilder(input, configuration, xml, configuration.getSqlFragments()).parse();
         }
@@ -227,6 +230,27 @@ class ProductItemServiceImplTest {
         assertTrue(page.contains("owner_set_id IS NULL"));
         assertTrue(page.contains("p.department_id IN"));
         assertTrue(page.contains("OR p.create_by = ?"));
+        // 套装组成和对照的动态条件必须命中有权子款，同一父款的其他行不能替代来源检查。
+        for (String section : List.of("parts","mappings")) {
+            var filter = new PageDesignService.Filter("ext_12",List.of("A"),true,List.of(),section);
+            var constrained = configuration.getMappedStatement(namespace + "queryPage")
+                    .getBoundSql(Map.of("scope",scope,"q",new ProductItemQueryDTO(),"filters",List.of(filter))).getSql();
+            assertTrue(constrained.contains("child.department_id IN"));
+            assertTrue(constrained.contains("OR child.create_by=?"));
+            assertTrue(constrained.contains("parts".equals(section) ? "sp.id=ev.row_id" : "sm.id=ev.row_id"));
+        }
+        var images = configuration.getMappedStatement(namespace+"imageAccess")
+                .getBoundSql(Map.of("scope",scope,"images",true,"parts",true,"colors",false,"fileKey","demo.png")).getSql();
+        assertTrue(images.contains("owner.department_id IN"));
+        assertTrue(images.contains("p.department_id IN"));
+        assertTrue(images.contains("c.garment_file_id"));
+        assertTrue(images.contains("c.image_file_id"));
+        assertTrue(images.contains("r.readable = 1 AND r.deleted = 0"));
+        var revisions = configuration.getMappedStatement(namespace+"mappingRevisions")
+                .getBoundSql(Map.of("scope",scope,"id",1L)).getSql();
+        assertTrue(revisions.contains("SELECT m.id, m.version FROM product_set_sku"));
+        assertTrue(revisions.contains("child.department_id IN"));
+        assertFalse(revisions.contains("child_sku_id"));
         // 分页图按当前页主键分组，复用范围和有效文件约束，避免一款多行。
         String covers = configuration.getMappedStatement(namespace + "pageImages")
                 .getBoundSql(Map.of("scope", scope, "owners", List.of(1L, 2L))).getSql();
@@ -293,6 +317,7 @@ class ProductItemServiceImplTest {
         ProductItemServiceImpl service = mock(ProductItemServiceImpl.class, CALLS_REAL_METHODS);
         ReflectionTestUtils.setField(service, "baseMapper", dao);
         ReflectionTestUtils.setField(service, "customerDao", customerDao);
+        ReflectionTestUtils.setField(service, "itemPolicy", mock(ProductItemPolicyService.class));
         ReflectionTestUtils.setField(service, "customerArchives", customerArchives);
         ReflectionTestUtils.setField(service, "pageDesign",
                 org.mockito.Mockito.mock(com.diluxue.diplus.boot.module.system.design.PageDesignService.class));
@@ -488,6 +513,7 @@ class ProductItemServiceImplTest {
         ProductItemServiceImpl service = mock(ProductItemServiceImpl.class, CALLS_REAL_METHODS);
         ReflectionTestUtils.setField(service, "baseMapper", dao);
         ReflectionTestUtils.setField(service, "customerDao", customerDao);
+        ReflectionTestUtils.setField(service, "itemPolicy", mock(ProductItemPolicyService.class));
         ReflectionTestUtils.setField(service, "customerArchives", customerArchives);
         ReflectionTestUtils.setField(service, "pageDesign",
                 org.mockito.Mockito.mock(com.diluxue.diplus.boot.module.system.design.PageDesignService.class));

@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.product.item.service.impl;
 
+import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemPolicyService;
+
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
@@ -99,6 +101,7 @@ class ProductItemAccessTest {
                 org.mockito.Mockito.mock(com.diluxue.diplus.boot.module.system.design.PageDesignService.class));
         ReflectionTestUtils.setField(service, "baseMapper", dao);
         ReflectionTestUtils.setField(service, "customerDao", customerDao);
+        ReflectionTestUtils.setField(service, "itemPolicy", mock(ProductItemPolicyService.class));
         ReflectionTestUtils.setField(service, "customerArchives", customerArchives);
         when(resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM)).thenReturn(scope);
         when(fields.canView("productItem", "skus")).thenReturn(true);
@@ -411,6 +414,23 @@ class ProductItemAccessTest {
         assertFalse(tree.at("/customers/0").has("customerCode"));
         assertFalse(tree.at("/customers/0").has("customerItemName"));
         assertFalse(tree.at("/customers/0").has("primaryFlag"));
+    }
+
+    /** 读取对照审计记录的权限随原组撤销，禁止只凭对照组权限读取其他来源。 */
+    @Test
+    void snapshotProviderRequiresMappingSources() {
+        var access = MvcConfig.fieldAccess();
+        var provider = new ProductItemSnapshotProvider(dao,null,resolver,access,new ObjectMapper());
+        RequestUtil.setRequestUser(requestUser(8L,false));
+        for (String missing : List.of("parts","skus","mappings","none")) {
+            var permission = new UserPermission();
+            permission.setFieldPermissions(List.of("parts","skus","mappings").stream()
+                    .filter(key -> !key.equals(missing))
+                    .map(key -> new UserPermission.FieldGrant("productItem",key,true,false)).toList());
+            RequestUtil.setPermissionSource(()->permission);
+            assertEquals("none".equals(missing),
+                    Boolean.TRUE.equals(ReflectionTestUtils.invokeMethod(provider,"canViewChange","mappings")));
+        }
     }
 
     /** 快照日志在缺少客户查询权时隐藏 customers 变更项。 */

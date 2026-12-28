@@ -11,7 +11,6 @@ import com.diluxue.diplus.boot.module.business.product.item.constant.ProductProd
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.Max;
-import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.PositiveOrZero;
@@ -41,10 +40,9 @@ public class ProductItemAddDTO {
     @Size(max = 64)
     private String code;
 
-    /** 款名。 */
+    /** 款名。保留新增字段授权，由服务在公司自动命名策略执行后检查必填。 */
     @FieldProperty(requiredOnCreate = true)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
-    @NotBlank
     @Size(max = 160)
     private String name;
 

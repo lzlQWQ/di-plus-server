@@ -12,6 +12,12 @@ import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductPri
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductPriceVO;
 import com.diluxue.diplus.base.common.auth.StpAdminUtil;
 import com.diluxue.diplus.boot.module.business.product.item.service.ProductSkuService;
+import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemPolicyService;
+import com.diluxue.diplus.boot.module.business.automation.service.AutomationService;
+import com.diluxue.diplus.boot.module.business.product.brand.dao.ProductBrandDao;
+import com.diluxue.diplus.boot.module.business.product.item.service.ProductBarcodePolicies;
+import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemTechService;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemMaterialEntity;
 import com.diluxue.diplus.boot.module.system.design.PageRecords;
 import org.springframework.beans.BeanWrapperImpl;
 import com.diluxue.diplus.boot.module.business.process.category.dao.ProcessCategoryDao;
@@ -148,6 +154,16 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
 
     @Resource
     private ProcessCategoryDao processCategoryDao;
+
+    @Resource
+    private ProductItemPolicyService itemPolicy;
+    @Resource
+    private AutomationService barcodeAutomation;
+    @Resource
+    private ProductBrandDao barcodeBrands;
+
+    @Resource
+    private ProductItemTechService itemTech;
 
 
     /** 主档、子表关系和专用动作共用的权限资源。 */
@@ -570,12 +586,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             if (!barcodeVisible || !fields.canView(BARCODE, "barcodeApprovedFlag")) {
                 out.getSkus().forEach(s -> s.setBarcodeApprovedFlag(null));
             }
-            if (!fields.canView(PRICE, "tagPrice")) out.getSkus().forEach(s -> s.setTagPrice(null));
-            if (!fields.canView(PRICE, "outPrice")) out.getSkus().forEach(s -> s.setOutPrice(null));
-            if (!fields.canView(PRICE, "costPrice")) out.getSkus().forEach(s -> s.setCostPrice(null));
-            // 来源日期还会进入内嵌档案和导出，须在序列化之前分别清除无权值。
-            if (!fields.canView(PRICE, "effectiveFrom")) out.getSkus().forEach(s -> s.setEffectiveFrom(null));
-            if (!fields.canView(PRICE, "effectiveTo")) out.getSkus().forEach(s -> s.setEffectiveTo(null));
+            maskEmbeddedPrices(out.getSkus(),StpAdminUtil.hasPermission("product:price:query"));
         }
         if (fields.canView(ITEM, "parts") && item.getSetFlag()) {
             // 按组成行主键定位实际对应的规格。
@@ -598,7 +609,8 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
                     link.setOwnerSetId(child.getOwnerSetId());
                 }
             }
-            out.setParts(links);
+            // 隐藏无来源权限的组成行，避免工作簿和动态列带出关联子款。整组写入仍会锁定全部原组成。
+            out.setParts(links.stream().filter(link -> visibleParts.contains(link.getId())).toList());
             if (fields.canView(ITEM, "mappings") && fields.canView(ITEM, "skus")) {
                 // 跨范围子款不能借拆件对照泄漏子规格。
                 out.setMappings(BeanUtil.copyList(super.baseMapper.listMappings(id, displayScope).stream()
@@ -607,6 +619,8 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         }
         attachImages(out);
         pageDesign.fillRows(ITEM,id,"colors",out.getColors(), r -> r.getId());
+        pageDesign.fillRows(ITEM,id,"skus",out.getSkus(), ProductSkuVO::getId);
+        pageDesign.fillRows(ITEM,id,"mappings",out.getMappings(), ProductSetSkuVO::getId);
         pageDesign.fillRows(ITEM,id,"sizes",out.getSizes(), r -> r.getId());
         pageDesign.fillRows(ITEM,id,"factories",out.getFactories(), r -> r.getFactoryId());
         pageDesign.fillRows(ITEM,id,"materials",out.getMaterials(), r -> r.getId());
@@ -620,6 +634,27 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         auditUsers.fillAuditNames(List.of(out), ITEM, true);
         fillStaff(out);
         return out;
+    }
+
+    /** 价格、审价与有效期按独立页面操作权和原始字段权取交集，导出与通知前一并清除。 */
+    private void maskEmbeddedPrices(List<ProductSkuVO> rows, boolean queryPrice) {
+        for (String key : List.of("tagPrice","outPrice","costPrice","priceApprovedFlag","effectiveFrom","effectiveTo")) {
+            if (!queryPrice || !fields.canView(PRICE,key)) {
+                rows.forEach(s -> new BeanWrapperImpl(s).setPropertyValue(key,null));
+            }
+        }
+    }
+
+    /** 执行流程：按真实文件键查款图和款色图归属 -> 复核查看权和记录范围 -> 无可见来源时拒绝。 */
+    @Override
+    @Transactional(readOnly = true)
+    public void checkImageAccess(String fileKey) {
+        boolean query = StpAdminUtil.hasPermission("product:item:query");
+        int access = super.baseMapper.imageAccess(fileKey,resolver.read(DataScopeTypeEnum.PRODUCT_ITEM),
+                query && fields.canView(ITEM,"images"),query && fields.canView(ITEM,"colors"),
+                query && fields.canView(ITEM,"parts"));
+        if (access != 0 && access != 2) throw failure(UserErrorCode.NO_PERMISSION,"无权读取款号图片");
+        if (access == 2) RequestUtil.verifyCurrentSession();
     }
 
     /**
@@ -880,6 +915,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         // 仅取本次涉及且授权可见的子款。
         Map<Long, ProductItemEntity> children = lock(null, null, null, input.getParts());
         verifyReferences(new ProductItemEntity(), item);
+        itemPolicy.validate(null, item);
         RequestUtil.verifyCurrentSession();
         // 先锁定所有新增品牌，避免与停用检查交叉持锁。
         lockAddedBrands(input.getBrands());
@@ -960,8 +996,12 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         if (old.getSetFlag() && !item.getSetFlag()) {
             check(super.baseMapper.readParts(old.getId(), false, scope()).isEmpty(), "请先移除全部组成");
         }
-        pageDesign.validateRequired(ITEM, item, old);
         verifyReferences(old, item);
+        itemPolicy.validate(restoring ? null : old, item);
+        if (restoring && merged.getCustomers() == null) {
+            itemPolicy.validateCustomers(item.getId(), super.baseMapper.readCustomers(item.getId(), false, scope()));
+        }
+        pageDesign.validateRequired(ITEM, item, old);
         RequestUtil.verifyCurrentSession();
         // 归集实际写入，全部相同时不递增主档版本。
         boolean changed = syncDetails(item, merged, locked, skus, groupChanged);
@@ -986,9 +1026,11 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
                                 List<ProductSkuEntity> skus, boolean groupChanged) {
         // 归集实际写入，全部相同时不递增主档版本。
         boolean changed = false;
+        // 新增分码必须等本次款色、款码一并保存后再生成。
+        var defaults = new ArrayList<ProductItemMaterialEntity>();
         if (form.getMaterials() != null) {
             check(item.getOwnerSetId() == null, "请在独立款或套装主档维护用料");
-            changed |= materials.save(item.getId(), form.getMaterials());
+            changed |= materials.save(item.getId(), form.getMaterials(), defaults);
         }
         if (form.getFactories() != null) {
             check(partnerArchives.canReference(PartnerArchiveEnum.FACTORY), "缺少加工厂查询或编码、名称查看权限");
@@ -1012,6 +1054,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         }
         if (form.getColors() != null || form.getSizes() != null || form.getMaterials() != null) {
             materials.verifyVariants(item.getId());
+            if (!defaults.isEmpty()) itemTech.defaultConsumption(item.getId(), defaults);
         }
         changed |= syncTech(item.getId(), form);
         if (form.getImages() != null) {
@@ -1020,7 +1063,31 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         if (form.getParts() != null) {
             changed |= syncParts(item, form.getParts(), children, skus);
         }
+        if (form.getSkus() != null && !form.getSkus().isEmpty()) {
+            changed |= syncSkuFields(item.getId(),skus,form.getSkus());
+        }
         return changed;
+    }
+
+    /**
+     * 执行流程：校验整组权限 -> 按本款已锁定的规格复核行版本 -> 仅合并指定行的动态列。
+     * @param owner 已锁定的款号
+     * @param skus 已加锁的规格
+     * @param rows 本次修改的行，不允许借此变更条码、价格、审核状态或删除规格
+     * @return 是否需要推进款号版本
+     */
+    private boolean syncSkuFields(Long owner, List<ProductSkuEntity> skus, List<ProductItemUpdateDTO.SkuRow> rows) {
+        requireView(ITEM,"skus");
+        fields.requireEdit(ITEM,"skus");
+        // 主表版本控制动态值并发，规格版本额外防止把数据写入已经换色、换码的行。
+        Map<Long, ProductSkuEntity> current = index(skus, ProductSkuEntity::getId);
+        for (var row : rows) {
+            ProductSkuEntity sku = current.remove(row.getId());
+            check(sku != null && owner.equals(sku.getItemId()), "规格不属于当前款号或重复提交");
+            matched(Objects.equals(sku.getVersion(),row.getVersion()));
+        }
+        var keys = rows.stream().map(ProductItemUpdateDTO.SkuRow::getId).toList();
+        return pageDesign.saveRowChanges(ITEM,owner,"skus",rows,keys,keys,Set.of());
     }
 
     /**
@@ -1178,13 +1245,19 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             requireAction("delete");
             check(!super.baseMapper.usedByOrder(child.getId()), "已有档案、技术资料或单据引用内建款，无法移除");
         }
+        Set<Long> removedMappings = new HashSet<>();
         for (ProductSetSkuEntity link : super.baseMapper.listMappings(part.getSetItemId(), scope())) {
             if (link.getPartId().equals(part.getId())) {
                 // 移除组成会同时删除映射，必须复核映射功能和对应字段。
                 requireAction("mapping");
                 fields.requireEdit(ITEM, "mappings");
                 setMappingsDeleted(link, true);
+                removedMappings.add(link.getId());
             }
+        }
+        if (!removedMappings.isEmpty()) {
+            // 仅清理退出的组成对应的对照值。无权删除任一有值列时整笔回滚。
+            pageDesign.saveRowChanges(ITEM,part.getSetItemId(),"mappings",List.of(),List.of(),List.of(),removedMappings);
         }
         if (child.getOwnerSetId() != null) {
             check(super.baseMapper.lockSkus(List.of(child.getId()), scope()).stream().allMatch(ProductSkuEntity::getDisabledFlag),
@@ -1288,7 +1361,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
     /**
      * 去除款号和其他文本的首尾空白，选填空串统一落库为 NULL。
      *
-     * 执行流程：逐项裁剪文本 -> 拒绝空白款号或名称。
+     * 执行流程：逐项裁剪文本 -> 拒绝空白款号，款名交由公司规则生成或校验。
      *
      * @param row 拟保存的明细或主档
      */
@@ -1312,7 +1385,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         row.setDescription(trim(row.getDescription()));
         row.setReferenceUrl(trim(row.getReferenceUrl()));
         row.setRemark(trim(row.getRemark()));
-        check(row.getCode() != null && row.getName() != null, "款号与款名不能为空");
+        check(row.getCode() != null, "款号不能为空");
     }
 
     /**
@@ -2141,7 +2214,12 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
                 changed = true;
             }
             changed |= updateMappings(old, row);
+            row.setId(old.getId());
         }
+        // 一个套装有多个尺码，当前请求只拥有当前套装规格下的映射，保留其他尺码的值。
+        changed |= pageDesign.saveRowChanges(ITEM,sku.getItemId(),"mappings",forms,
+                forms.stream().map(ProductSetSkuUpdateDTO::getId).toList(),
+                requested.stream().map(ProductSetSkuEntity::getId).toList(),active.keySet());
         return changed;
     }
 
@@ -2318,7 +2396,8 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         // 规格以可用款号为来源，停用期间不得继续占用组合或分配条码。
         check(!item.getDisabledFlag(), "所属款号已停用");
         // 仅启用款色参与补齐组合。
-        List<ProductItemColorEntity> colors = super.baseMapper.readColors(item.getId(), false, scope()).stream()
+        var allColors = super.baseMapper.readColors(item.getId(), false, scope());
+        List<ProductItemColorEntity> colors = allColors.stream()
                 .filter(c -> !c.getDisabledFlag()).toList();
         // 价格和组合以款内实际尺码为准。
         List<ProductItemSizeEntity> sizes = super.baseMapper.readSizes(item.getId(), false, scope()).stream()
@@ -2331,6 +2410,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             check(readableSku(BARCODE, "itemBrandId"), "无权使用关联品牌");
             fields.requireEdit("productBarcodeCreate", "itemBrandId");
         }
+        brands = selectedSkuBrands(brands,input.getItemBrandIds());
         // 外部条码仅可绑定未生成的有效组合。
         Map<List<Long>, String> manual = new HashMap<>();
         if (input.getBarcodes() != null) {
@@ -2370,8 +2450,11 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         if (!copyPrice("costPrice")) drafts.forEach(s -> s.setCostPrice(null));
         // 已指定外部条码的行不占用系统编号。
         List<ProductSkuEntity> generated = drafts.stream().filter(s -> s.getBarcode() == null).toList();
-        if (!generated.isEmpty()) {
-            // 批量发号使用项目统一前缀和 Redis 占位规则。
+        if (!generated.isEmpty() && barcodeAutomation.get(ProductBarcodePolicies.ENABLED)) {
+            // 只给本次新增且未填外部条码的原款组合发号，不回刷历史条码。
+            assignCompositeBarcodes(item,allColors,sizes,generated);
+        } else if (!generated.isEmpty()) {
+            // 未启用组合规则时保留项目统一前缀和 Redis 占位规则。
             Iterator<String> codes = numbers.generateOrderNos(BizOrderTypeEnum.PRODUCT_SKU, generated.size()).iterator();
             generated.forEach(s -> s.setBarcode(codes.next()));
         }
@@ -2382,8 +2465,73 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         } catch (DuplicateKeyException duplicate) {
             throw failure(UserErrorCode.PARAM_ERROR, "规格组合或条码已被占用");
         }
+        // 批次初始值只写本次补发的规格，按新增权限和必填规则逐行验证。
+        pageDesign.saveRowChanges(ITEM,item.getId(),"skus",Collections.nCopies(drafts.size(),input),
+                Collections.nCopies(drafts.size(),null),drafts.stream().map(ProductSkuEntity::getId).toList(),Set.of());
         touch(item);
         return drafts.size();
+    }
+
+    /** 执行流程：省略时保留全量 -> 检查品牌关系归属和重复 -> 按原品牌锁顺序补发。 */
+    private static List<Long> selectedSkuBrands(List<Long> active, List<Long> requested) {
+        if (requested == null) return active;
+        Set<Long> selected = new HashSet<>(requested);
+        check(!selected.isEmpty() && !selected.contains(null) && selected.size() == requested.size()
+                && active.containsAll(selected), "请选择本款启用的品牌关系，不能重复、跨款或指定停用品牌");
+        return active.stream().filter(selected::contains).toList();
+    }
+
+    /**
+     * 执行流程：读公司规则 -> 核对单色及来源权限 -> 使用已锁定款号下的当前色码快照发号。
+     * @param item 已锁定的款号
+     * @param colors 当前款全部未删除颜色，仅单色规则校验包含已停用色
+     * @param sizes 当前启用尺码
+     * @param drafts 本次需自动发号的缺失组合
+     */
+    private void assignCompositeBarcodes(ProductItemEntity item, List<ProductItemColorEntity> colors,
+                                         List<ProductItemSizeEntity> sizes, List<ProductSkuEntity> drafts) {
+        String rule = barcodeAutomation.get(ProductBarcodePolicies.RULE);
+        String separator = barcodeAutomation.get(ProductBarcodePolicies.SEPARATOR);
+        if ("11".equals(rule)) {
+            check(colors.stream().map(ProductItemColorEntity::getCode).distinct().count() == 1,
+                    "客户款号加码号只适用于单色款，请调整组合规则或手填条码");
+        }
+        String customerCode = "4".equals(rule) || "11".equals(rule) ? barcodeCustomer(item.getId()) : null;
+        Map<Long,String> brandCodes = new HashMap<>();
+        if ("3".equals(rule)) {
+            check(Boolean.TRUE.equals(item.getSplitBrandFlag()),"包含品牌编码的条码规则须在款号启用分品牌");
+            // availableBrands 已核对品牌查询权和锁次序，这里补核品牌编码与范围，不能使用无权查看的名称替代。
+            requireView("productBrand","code");
+            var brandScope = resolver.resolve(DataScopeTypeEnum.PRODUCT_BRAND);
+            Set<Long> selected = drafts.stream().map(ProductSkuEntity::getItemBrandId).collect(Collectors.toSet());
+            for (var link : super.baseMapper.readBrands(item.getId(),false,scope())) {
+                if (!selected.contains(link.getId())) continue;
+                var brand = barcodeBrands.lockTarget(link.getBrandId(),brandScope);
+                check(brand != null && Boolean.FALSE.equals(brand.getDisabledFlag()),"品牌已停用或不可选");
+                brandCodes.put(link.getId(),brand.getCode());
+            }
+        }
+        Map<Long,ProductItemColorEntity> byColor = index(colors,ProductItemColorEntity::getId);
+        Map<Long,ProductItemSizeEntity> bySize = index(sizes,ProductItemSizeEntity::getId);
+        for (ProductSkuEntity row : drafts) {
+            row.setBarcode(ProductBarcodePolicies.compose(rule,separator,item.getCode(),customerCode,
+                    byColor.get(row.getItemColorId()),bySize.get(row.getItemSizeId()),brandCodes.get(row.getItemBrandId())));
+        }
+    }
+
+    /** 执行流程：核对主客户、客户款号查看权 -> 校验唯一主客户仍启用 -> 返回主客户款号快照。 */
+    private String barcodeCustomer(Long itemId) {
+        if (!canReadCustomers()) throw failure(UserErrorCode.NO_PERMISSION,"缺少客户档案或款号客户查询权限");
+        requireView(ITEM_CUSTOMER,"customerId","primaryFlag","customerItemCode");
+        var primary = super.baseMapper.readCustomers(itemId,false,scope()).stream()
+                .filter(link -> Boolean.TRUE.equals(link.getPrimaryFlag())).toList();
+        check(primary.size() == 1 && StringUtils.isNotBlank(primary.getFirst().getCustomerItemCode()),
+                "请先设置唯一主客户并填写客户款号");
+        var customer = primary.getFirst();
+        check(customerArchives.lockByIds(List.of(customer.getCustomerId())).stream().anyMatch(c ->
+                customer.getCustomerId().equals(c.getId()) && CustomerStatusEnum.ENABLED.getValue().equals(c.getStatus())),
+                "主客户已停用或不可选");
+        return customer.getCustomerItemCode();
     }
 
     /**
@@ -3054,6 +3202,9 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         } catch (DuplicateKeyException duplicate) {
             throw failure(UserErrorCode.PARAM_ERROR, "规格组合或条码已被占用");
         }
+        // 单独发号与批量发号复用相同新增列规则和真实规格主键。
+        pageDesign.saveRowChanges(ITEM,item.getId(),"skus",List.of(input),Collections.singletonList(null),
+                List.of(row.getId()),Set.of());
         // 与款号页面共享主档版本，避免另一入口覆盖当前修改。
         touch(item);
         return row.getId().toString();
@@ -3395,6 +3546,8 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
      */
     @Override
     @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.PRODUCT_ITEM_VALUE,
+            action = DataChangeLogActionEnum.UPDATE, targetDataId = "#args[0].id", operation = "维护套装规格对照")
     public void updateMappings(ProductItemActionDTO input) {
         log.info("款号档案 - 设置套装规格对照, itemId: {}", input.getId());
         fields.requireEdit(ITEM, "mappings");
@@ -3413,14 +3566,19 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         check(sku.getDisabledFlag(), "请先停用当前套装规格");
         // 以库内有效组成确定允许映射的完整集合。
         Map<Long, ProductSetPartEntity> parts = index(super.baseMapper.readParts(item.getId(), false, scope()), ProductSetPartEntity::getId);
-        // 已有映射按组成主键确定，忽略外部传入的映射 ID。
+        // 已有映射由组成与当前规格确定。旧客户端可仅提交组成，附带动态列时必须同时核对行版本。
         Map<Long, ProductSetSkuEntity> previous = index(super.baseMapper.readMappings(sku.getId(), false, scope()), ProductSetSkuEntity::getPartId);
         for (ProductSetSkuUpdateDTO link : input.getMappings()) {
             verifyLink(item, parts.get(link.getPartId()), items, skus, link.getChildSkuId());
-            if (previous.containsKey(link.getPartId())) {
-                link.setId(previous.get(link.getPartId()).getId());
+            ProductSetSkuEntity original = previous.get(link.getPartId());
+            if (original != null) {
+                check(link.getId() == null || original.getId().equals(link.getId()), "套装对照与当前组成不匹配");
+                if (link.getRowExtensions() != null) {
+                    matched(original.getId().equals(link.getId()) && original.getVersion().equals(link.getVersion()));
+                }
+                link.setId(original.getId());
             } else {
-                link.setId(null);
+                check(link.getId() == null && link.getVersion() == null, "新增对照不能指定历史主键或版本");
             }
         }
         RequestUtil.verifyCurrentSession();
@@ -3485,7 +3643,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
 
     /** 执行流程：整批事务复核会话和引用，复用建档持久化步骤。 */
     @Override
-    @Transactional(rollbackFor = Exception.class)
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     public void saveImported(java.util.List<ProductItemAddDTO> rows) {
         for (var input : rows) {
             auditedItems.getObject().create(input);
@@ -3980,6 +4138,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         // 非空集合必须且仅允许存在一条有效主客户记录
         long primaryCount = requested.stream().filter(r -> Boolean.TRUE.equals(r.getPrimaryFlag())).count();
         check(primaryCount == (requested.isEmpty() ? 0 : 1), "已选客户须指定且仅指定一个主客户");
+        itemPolicy.validateCustomers(item.getId(), requested);
         // 按升序批量锁定目标客户，新增绑定或重选历史行须校验客户有效且处于启用态
         if (!uniqueCustomerIds.isEmpty()) {
             List<CustomerArchiveEntity> lockedCustomers = customerArchives.lockByIds(uniqueCustomerIds);

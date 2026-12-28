@@ -6,6 +6,9 @@ import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.PositiveOrZero;
+import com.diluxue.diplus.boot.module.system.design.DetailColumn;
+import java.util.Map;
+import java.util.List;
 import lombok.Data;
 
 /**
@@ -15,7 +18,11 @@ import lombok.Data;
  * @since 2026/12/22
  */
 @Data
-public class ProductSetSkuUpdateDTO {
+public class ProductSetSkuUpdateDTO implements DetailColumn {
+
+    /** 套装规格对照动态列，按对照行主键存取。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Map<String, List<String>> rowExtensions;
 
     /** 主键 ID。 */
     @Positive

@@ -205,7 +205,7 @@ public class ProductItemController {
      */
     @PostMapping("/sku")
     @SaCheckPermission(value = "product:item:generate", type = "admin")
-    @Operation(summary = "生成缺失规格", description = "仅补齐子款号为空的原款组合，子款通过条码管理单独发号。")
+    @Operation(summary = "生成缺失规格", description = "仅补齐原款组合。分品牌款可用 itemBrandIds 指定本款品牌关系主键，省略按全部启用品牌补齐。rowExtensions 只初始化新增行。子款通过条码管理单独发号。")
     @OperateLog(recordResponseData = false)
     @RepeatSubmit
     public ResponseDTO<Integer> generateSkus(@Valid @RequestBody ProductItemActionDTO input) {
@@ -369,8 +369,11 @@ public class ProductItemController {
     @Operation(summary = "导出当前记录的明细动态列")
     @SaCheckPermission(value = {"product:item:query","product:item:export"},type = "admin")
     public void exportRowFields(@PathVariable Long id,@RequestParam String section,
-                                jakarta.servlet.http.HttpServletResponse response) throws java.io.IOException {
-        var detail=service.queryDetail(id, null);
+                                @RequestParam(required = false) Long ownerSetId,
+                                @RequestParam(required = false) Long skuId,
+                                HttpServletResponse response) throws IOException {
+        var detail=service.queryDetail(id, ownerSetId);
+        rowWorkbook.scopeProductRows(detail,section,skuId,false);
         rowWorkbook.exportRows(com.diluxue.diplus.boot.module.system.design.PageModule.productItem,section,detail,detail.getVersion(),response);
     }
 
@@ -379,8 +382,12 @@ public class ProductItemController {
     @SaCheckPermission(value = {"product:item:query","product:item:import","product:item:update"},type = "admin")
     @com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog(recordResponseData=false)
     public ResponseDTO<java.util.Map<String,java.util.Map<String,java.util.List<String>>>> previewRowFields(
-            @PathVariable Long id,@RequestParam String section,@RequestParam("file") org.springframework.web.multipart.MultipartFile file) {
-        var detail=service.queryDetail(id, null);
+            @PathVariable Long id,@RequestParam String section,
+            @RequestParam(required = false) Long ownerSetId,
+            @RequestParam(required = false) Long skuId,
+            @RequestParam("file") MultipartFile file) {
+        var detail=service.queryDetail(id, ownerSetId);
+        rowWorkbook.scopeProductRows(detail,section,skuId,true);
         return ResponseDTO.ok(rowWorkbook.previewRows(com.diluxue.diplus.boot.module.system.design.PageModule.productItem,
                 section,detail,detail.getVersion(),file));
     }

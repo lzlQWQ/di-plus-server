@@ -10,6 +10,9 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.PositiveOrZero;
 import jakarta.validation.constraints.Size;
+import com.diluxue.diplus.boot.module.system.design.DetailColumn;
+import java.util.Map;
+import java.util.List;
 import lombok.Data;
 
 /**
@@ -20,7 +23,12 @@ import lombok.Data;
  */
 @Data
 @FieldResource(value = "productBarcodeCreate", purpose = FieldResource.Purpose.CREATE)
-public class ProductBarcodeAddDTO {
+public class ProductBarcodeAddDTO implements DetailColumn {
+
+    /** 款号内货品规格动态列，与条码和价格固定字段分开授权。 */
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Map<String, List<String>> rowExtensions;
 
     /** 款号版本。 */
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)

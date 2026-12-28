@@ -15,6 +15,7 @@ import com.diluxue.diplus.boot.module.business.material.item.service.MaterialIte
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemMaterialDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemTechLineDao;
+import com.diluxue.diplus.boot.module.business.sample.service.SampleService;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductMaterialDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemMaterialEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemVO;
@@ -27,6 +28,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 
 /** 款号与面辅料之间的复制边界。来源版本只用于识别差异，打开款号不查实时面料。 */
 @Service
@@ -44,6 +46,8 @@ public class ProductMaterialService {
     private final DictDataDao dictionaries;
     private final DataScopeResolver resolver;
     private final FieldAccess fields;
+    private final ProductItemPolicyService policy;
+    private final SampleService samples;
 
     private static void require(boolean valid, String message) {
         if (!valid) throw new BusinessException(UserErrorCode.PARAM_ERROR, message);
@@ -164,9 +168,17 @@ public class ProductMaterialService {
         return n == null ? null : n.stripTrailingZeros().toPlainString();
     }
 
-    /** 整组保存只替换款号自有列。已有行即便来源已停用也保留原快照。 */
-    public boolean save(Long itemId, List<ProductMaterialDTO> input) {
+    /** 整组保存只替换款号自有列。新增用料收集主键，待本次款色、款码保存后再分码。 */
+    public boolean save(Long itemId, List<ProductMaterialDTO> input, List<ProductItemMaterialEntity> defaults) {
         fields.requireEdit("productItem", "materials");
+        boolean generate = input.stream().anyMatch(v -> v.getId() == null) && policy.defaultSizes();
+        var missing = new HashSet<Long>();
+        if (generate) {
+            for (var row : input) {
+                if (row.getId() == null && row.getQuantity() == null) missing.add(row.getMaterialId());
+            }
+        }
+        Map<Long, BigDecimal> quoted = missing.isEmpty() ? Map.of() : samples.defaultMaterialUsage(itemId, missing);
         Map<Long, ProductItemMaterialEntity> existing = new HashMap<>();
         for (var row : rows(itemId)) existing.put(row.getId(), row);
         boolean changed = false;
@@ -192,7 +204,17 @@ public class ProductMaterialService {
             verifySelection(row, copy);
             if (old == null) {
                 row.setSnapshot(copy);
+                policy.checkLoss(archive.accessory(), row.getLossRate());
+                if (generate && row.getQuantity() == null) {
+                    var quantity = quoted.get(row.getMaterialId());
+                    if (quantity != null) {
+                        require(quantity.signum() > 0 && quantity.scale() <= 8 && quantity.precision() - quantity.scale() <= 12,
+                                "报价合计单耗超出用料精度，请手工指定");
+                        row.setQuantity(quantity);
+                    }
+                }
                 require(links.insert(row) == 1, "用料保存失败");
+                if (generate && row.getQuantity() != null) defaults.add(row);
             } else {
                 require(old.getMaterialId().equals(form.getMaterialId()) && old.getSourceVersion().equals(form.getSourceVersion()),
                         "来源或快照版本有误，请刷新款号");
@@ -204,6 +226,7 @@ public class ProductMaterialService {
                         && Objects.equals(decimal(row.getQuantity()), decimal(old.getQuantity()))
                         && row.getSortOrder().equals(old.getSortOrder())) continue;
                 row.setVersion(old.getVersion());
+                policy.checkLoss(archive.accessory(), row.getLossRate());
                 require(links.updateById(row) == 1, "用料已变化，请刷新");
             }
             changed = true;
@@ -214,6 +237,8 @@ public class ProductMaterialService {
         }
         changed |= pageFields.saveRows("productItem",itemId,"materials",input,input.stream().map(r -> r.getId()).toList(),
                 savedRows.stream().map(r -> r.getId()).toList(), false);
+        // 存在实际差异才拦截，含扩展列的写入由所属主档事务整体回滚。
+        if (changed) policy.checkMutable(itemId);
         return changed;
     }
 
@@ -276,7 +301,7 @@ public class ProductMaterialService {
     }
 
     /** 按款号有序加锁，任一目标过期时整个同步批次回滚。 */
-    @Transactional(rollbackFor = Exception.class)
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     public void sync(MaterialBatchDTO.Sync request) {
         checkSync();
         var seen = new TreeMap<Long, Integer>();
@@ -291,6 +316,7 @@ public class ProductMaterialService {
 
     /** 调用方已锁定款号与来源，保留部位、用量、备注和排序。 */
     public void refresh(Long itemId, Long materialId, Integer sourceVersion, ProductMaterialVO.Snapshot snapshot) {
+        policy.checkMutable(itemId);
         int count = 0;
         var variants = techLines.rows(itemId, "consumption");
         for (var row : rows(itemId)) {

@@ -1,13 +1,17 @@
 package com.diluxue.diplus.boot.module.business.product.item.domain.dto;
 
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
+import com.diluxue.diplus.base.common.json.annotation.SerializeElementsAsString;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.PositiveOrZero;
+import jakarta.validation.constraints.Size;
 import java.util.List;
+import com.diluxue.diplus.boot.module.system.design.DetailColumn;
+import java.util.Map;
 import lombok.Data;
 
 /**
@@ -17,7 +21,11 @@ import lombok.Data;
  * @since 2026/12/22
  */
 @Data
-public class ProductItemActionDTO {
+public class ProductItemActionDTO implements DetailColumn {
+
+    /** 仅供生成缺失规格使用的批次初始值，原规格保持不变。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Map<String, List<String>> rowExtensions;
 
     /** 所属款号 ID。 */
     @NotNull
@@ -50,6 +58,12 @@ public class ProductItemActionDTO {
     @Valid
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private List<@NotNull ProductSkuAddDTO> barcodes;
+
+    /** 分品牌补发时指定本款品牌关系主键，省略则按全部有效品牌补齐。 */
+    @SerializeElementsAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Size(min = 1)
+    private List<@NotNull @Positive Long> itemBrandIds;
 
     /** 当前套装 SKU 的全部拆件对照。 */
     @Valid

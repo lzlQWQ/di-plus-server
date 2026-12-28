@@ -33,6 +33,7 @@ import java.util.*;
 import java.time.LocalDateTime;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
+import jakarta.annotation.Resource;
 import org.apache.commons.lang3.math.NumberUtils;
 import org.springframework.beans.BeanWrapperImpl;
 import org.springframework.stereotype.Service;
@@ -56,6 +57,8 @@ public class ProductItemTechService {
     private final FieldAccess fields;
     private final FileService files;
     private final PageDesignService pages;
+    @Resource
+    private ProductItemPolicyService policy;
 
     /**
      * 复核目标款的实际写入范围及来源查看范围 -> 检查已审核模板 -> 裁掉不可填写的列和旧行身份。
@@ -337,6 +340,51 @@ public class ProductItemTechService {
         return result;
     }
 
+    /**
+     * 款号已锁定，按新增用料与启用款码生成分码单耗。原行只携带主键，保留已保存的方案和扩展列。
+     * 复用独立保存的目标权限、来源范围、字段写入、版本和动态列校验，随主档一起审计。
+     */
+    public void defaultConsumption(Long itemId, List<ProductItemMaterialEntity> additions) {
+        RequestUtil.requireOpenRoute("PUT /openapi/product/item/{itemId}/tech/{group}");
+        authorize(Group.CONSUMPTION, true);
+        permit(fields.canView(ITEM, "sizes"));
+        var sizes = styles.readSizes(itemId, false, resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM)).stream()
+                .filter(size -> !Boolean.TRUE.equals(size.getDisabledFlag())).map(size -> size.getCode()).toList();
+        if (sizes.isEmpty()) return;
+        var current = version(itemId, Group.CONSUMPTION);
+        var request = new ProductItemTechUpdateDTO();
+        request.setVersion(current == null ? 0 : current.getVersion());
+        var previous = lines.rows(itemId, Group.CONSUMPTION.code);
+        var rows = buildDefaultRows(previous, additions, sizes);
+        if (rows.size() == previous.size()) return;
+        request.setRows(rows);
+        update(itemId, Group.CONSUMPTION.code, request);
+    }
+
+    /** 已限定款码的用料仅带到对应的一码。既有方案只传行主键，避免混入无权读取的字段。 */
+    static List<ProductItemTechUpdateDTO.Row> buildDefaultRows(List<ProductItemTechLineEntity> previous,
+            List<ProductItemMaterialEntity> additions, List<String> sizes) {
+        var rows = new ArrayList<ProductItemTechUpdateDTO.Row>();
+        for (var line : previous) {
+            var keep = new ProductItemTechUpdateDTO.Row();
+            keep.setId(line.getId());
+            rows.add(keep);
+        }
+        for (var line : additions) {
+            for (var size : sizes) {
+                if (line.getStyleSize() != null && !size.equals(line.getStyleSize())) continue;
+                check(rows.size() < 200, "自动分码后超出 200 行，请调整用料或款码范围");
+                var row = new ProductItemTechUpdateDTO.Row();
+                row.setMaterialLineId(line.getId());
+                row.setStyleColor(line.getStyleColor());
+                row.setStyleSize(size);
+                row.setQuantity(line.getQuantity());
+                rows.add(row);
+            }
+        }
+        return rows;
+    }
+
     /** 主档串行化款号引用更改，明细各组仅校验自己的版本。读取最新已提交的款色和用料，避免等待锁期间使用旧快照。 */
     @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.PRODUCT_ITEM_VALUE,
@@ -348,6 +396,7 @@ public class ProductItemTechService {
         var locked = styles.lockItems(List.of(itemId), scope);
         permit(locked.size() == 1 && locked.get(0).getOwnerSetId() == null);
         check(!Boolean.TRUE.equals(locked.get(0).getDisabledFlag()), "款号已停用，不能维护技术资料");
+        if (group == Group.CONSUMPTION) policy.checkMutable(itemId);
         var version = advance(itemId, group, input.getVersion());
         var previous = lines.rows(itemId, code);
         var original = new LinkedHashMap<Long,ProductItemTechLineEntity>();
@@ -407,7 +456,10 @@ public class ProductItemTechService {
             data.setGroupCode(code);
             data.setSortOrder(result.size());
             result.add(data);
-            if (changed(group, old, data)) changedRows.add(data);
+            if (changed(group, old, data)) {
+                if (group == Group.CONSUMPTION) policy.checkLoss(archive.accessory(), data.getLossRate());
+                changedRows.add(data);
+            }
         }
         // 旧行改序会同时移动另一侧的明细，需校验整个分组，而非只校验后移的那一行。
         for (var affected : reordered ? previous : original.values()) {

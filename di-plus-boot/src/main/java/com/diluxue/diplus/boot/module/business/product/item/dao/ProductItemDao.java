@@ -36,6 +36,25 @@ import org.apache.ibatis.annotations.Param;
 @Mapper
 public interface ProductItemDao extends BaseMapper<ProductItemEntity> {
 
+    /** 返回 0 无关联、1 存在关联但均不可见、2 至少一个有效来源可见。 */
+    int imageAccess(@Param("fileKey") String fileKey, @Param("scope") ResolvedDataScope scope,
+                    @Param("images") boolean images, @Param("colors") boolean colors, @Param("parts") boolean parts);
+
+    /** 序列和条件查重共用的公司锁，避免并发提交同时校验通过。 */
+    Long lockPolicy();
+
+    /** 末级判定不按当前用户的子级可见范围裁剪。 */
+    boolean hasChildCategory(@Param("id") Long id);
+
+    /** 含历史录入空白的设计款号也须参与比对，仅返回是否冲突。 */
+    boolean designConflict(@Param("id") Long id, @Param("number") String number);
+
+    /** 以最终客户关系集合判断与其他未删除款号的冲突。 */
+    boolean customerConflict(@Param("id") Long id, @Param("numbers") Collection<String> numbers);
+
+    /** 只判断是否已进入生产环节，禁止返回越权单据资料。 */
+    boolean usedInProduction(@Param("id") Long id);
+
     /** 只读取本次允许的产品分类及选项，不加载备注、人员及无关字典。 */
     List<DictDataVO> optionRows(@Param("codes") Collection<String> codes);
 
@@ -160,6 +179,9 @@ public interface ProductItemDao extends BaseMapper<ProductItemEntity> {
      * @return 规格主键与版本，超出范围时返回空集合
      */
     List<ProductSkuEntity> skuRevisions(@Param("id") Long id, @Param("scope") ResolvedDataScope scope);
+
+    /** 只获取有权组成下的对照行和版本，避免客户款号、条码或价格进入变更快照。 */
+    List<ProductSetSkuEntity> mappingRevisions(@Param("id") Long id, @Param("scope") ResolvedDataScope scope);
 
     /**
      * 全局依赖检查，只返回是否被已启用套装使用，不暴露他人档案。

@@ -7,6 +7,9 @@ import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import com.diluxue.diplus.boot.module.system.design.DetailColumn;
+import java.util.Map;
+import java.util.List;
 import lombok.Data;
 
 /**
@@ -17,7 +20,12 @@ import lombok.Data;
  */
 @Data
 @FieldResource(value = "productSku", name = "货品规格", purpose = FieldResource.Purpose.OUTPUT)
-public class ProductSkuVO {
+public class ProductSkuVO implements DetailColumn {
+
+    /** 款号内货品规格动态列，与条码和价格固定字段分开授权。 */
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Map<String, List<String>> rowExtensions;
 
     /** 主键 ID。 */
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)

@@ -41,7 +41,7 @@ import org.springframework.stereotype.Component;
 @RequiredArgsConstructor
 public class ProductItemSnapshotProvider implements DataChangeLogSnapshotProvider, ProductItemAuditAccess {
     private static final String ITEM = "productItem";
-    private static final Set<String> RELATIONS = Set.of("colors", "sizes", "images", "brands", "factories", "customers", "parts", "materials", "measurements", "operations", "attachments", "crafts", "skus");
+    private static final Set<String> RELATIONS = Set.of("colors", "sizes", "images", "brands", "factories", "customers", "parts", "materials", "measurements", "operations", "attachments", "crafts", "skus", "mappings");
     @jakarta.annotation.Resource
     private ProductItemTechDao techDao;
     @jakarta.annotation.Resource
@@ -101,6 +101,8 @@ public class ProductItemSnapshotProvider implements DataChangeLogSnapshotProvide
                 case "materials" -> dao.materialRevisions(id, scope);
                 // 规格明细仅保留版本摘要，避免条码或价格借用主档日志越权回显。
                 case "skus" -> dao.skuRevisions(id, scope);
+                case "mappings" -> Boolean.TRUE.equals(row.getSetFlag()) && canViewChange(key)
+                        ? dao.mappingRevisions(id,scope) : List.of();
                 case "colors" -> dao.readColors(id, false, scope);
                 case "sizes" -> dao.readSizes(id, false, scope);
                 case "images" -> dao.readImages(id, false, scope);
@@ -181,6 +183,12 @@ public class ProductItemSnapshotProvider implements DataChangeLogSnapshotProvide
                     continue;
                 }
                 change.setLabel(access.definition(ITEM, key).fieldName().replace("字典项 ID", ""));
+                // 历史时点的子款可见范围可能与当前不同，不向日志读者暴露对照数量和行标识。
+                if ("mappings".equals(key)) {
+                    change.setBefore(null);
+                    change.setAfter("已更新");
+                    continue;
+                }
                 if (RELATIONS.contains(key)) {
                     change.setBefore(count(change.getBefore()));
                     change.setAfter(count(change.getAfter()) + "（已更新）");
@@ -192,6 +200,7 @@ public class ProductItemSnapshotProvider implements DataChangeLogSnapshotProvide
 
     /** 按当前读者的分组、来源和字段权限重新裁剪，拒绝曾有授权但现已撤销的技术明细摘要。 */
     private boolean canViewChange(String key) {
+        if ("mappings".equals(key) && (!access.canView(ITEM,"parts") || !access.canView(ITEM,"skus"))) return false;
         var group = DetailColumn.technicalGroup(ITEM, key);
         if (group == null) return access.definition(ITEM, key) != null && access.canView(ITEM, key);
         return StpAdminUtil.hasPermission("product:item:techQuery") && ProductItemTechService.canViewGroup(access, group)

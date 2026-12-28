@@ -39,6 +39,34 @@
         </choose>
     </sql>
 
+    <!-- 图片可能被多款复用。只要存在一个可见且有效的来源即可读取，历史绑定不能退化为未绑定文件。 -->
+    <select id="imageAccess" resultType="int">
+        SELECT COALESCE(MAX(CASE WHEN r.readable = 1 AND r.deleted = 0 AND p.id IS NOT NULL
+            AND (p.owner_set_id IS NULL OR (#{parts} AND EXISTS (
+                SELECT 1 FROM product_set_part link
+                JOIN product_item owner ON owner.id=link.set_item_id AND owner.deleted=0
+                WHERE link.child_item_id=p.id AND link.set_item_id=p.owner_set_id AND link.deleted=0
+                  AND owner.set_flag=1
+                  <include refid="com.diluxue.diplus.boot.module.system.design.PageRecordDao.productSourceScope">
+                      <property name="sourceAlias" value="owner"/>
+                  </include>
+                  <include refid="com.diluxue.diplus.boot.module.system.design.PageRecordDao.productSourceScope">
+                      <property name="sourceAlias" value="p"/>
+                  </include>
+            ))) THEN 2 ELSE 1 END),0)
+        FROM (
+            SELECT i.item_id, i.deleted, #{images} readable FROM product_item_image i
+            JOIN file f ON f.id=i.file_id WHERE f.file_key=#{fileKey}
+            UNION ALL
+            SELECT c.item_id, c.deleted, #{colors} readable FROM product_item_color c
+            JOIN file f ON f.id=c.image_file_id WHERE f.file_key=#{fileKey}
+            UNION ALL
+            SELECT c.item_id, c.deleted, #{colors} readable FROM product_item_color c
+            JOIN file f ON f.id=c.garment_file_id WHERE f.file_key=#{fileKey}
+        ) r
+        LEFT JOIN product_item p ON p.id=r.item_id AND p.deleted=0 <include refid="scope"/>
+    </select>
+
     <!-- 仅公开独立款与套装，条码搜索同样限定归属 -->
     <!-- 表头字段仅映射至本查询内的静态列。筛选和排序使用同一份映射。 -->
     <sql id="queryPageHeaderColumn">
@@ -83,6 +111,7 @@
                 <otherwise>
             AND EXISTS (SELECT 1 FROM support_page_value ev
             WHERE ev.resource_code='productItem' AND ev.record_id=p.id AND ev.field_code=#{f.code}
+            <include refid="com.diluxue.diplus.boot.module.system.design.PageRecordDao.productSetFilter"/>
             <choose>
                 <when test="f.partial">AND INSTR(ev.stored_value,#{f.values[0]}) &gt; 0</when>
                 <otherwise>AND ev.stored_value IN
@@ -150,6 +179,38 @@
         ORDER BY p.id FOR UPDATE
     </select>
 
+    <!-- 空前缀行在版本脚本中创建，写入、查重和流水领取共用外层事务。 -->
+    <select id="lockPolicy" resultType="Long">
+        SELECT id FROM product_item_sequence WHERE prefix = '' FOR UPDATE
+    </select>
+
+    <select id="hasChildCategory" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM product_category WHERE parent_id = #{id} AND deleted = 0)
+    </select>
+
+    <select id="designConflict" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM product_item
+            WHERE deleted = 0 AND design_no IS NOT NULL
+            AND REGEXP_REPLACE(design_no, '[[:space:]]+', '') = #{number}
+            <if test="id != null">AND id != #{id}</if>)
+    </select>
+
+    <select id="customerConflict" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM product_item_customer c JOIN product_item p ON p.id = c.item_id
+            WHERE c.deleted = 0 AND p.deleted = 0 AND c.item_id != #{id}
+            AND c.customer_item_code IN
+            <foreach collection="numbers" item="number" open="(" separator="," close=")">#{number}</foreach>)
+    </select>
+
+    <select id="usedInProduction" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS(SELECT 1 FROM trade_order_line l JOIN trade_order o ON o.id = l.order_id
+            WHERE l.item_id = #{id} AND l.deleted = 0 AND o.deleted = 0 AND o.kind = 'PRODUCTION_ORDER')
+            OR EXISTS(SELECT 1 FROM trade_order_bom l JOIN trade_order o ON o.id = l.order_id
+            WHERE l.item_id = #{id} AND l.deleted = 0 AND o.deleted = 0 AND o.kind = 'PRODUCTION_ORDER')
+            OR EXISTS(SELECT 1 FROM mps_line l JOIN mps_order o ON o.id = l.order_id
+            WHERE l.item_id = #{id} AND l.deleted = 0 AND o.deleted = 0)
+    </select>
+
     <!-- 检查引用的分类归属和有效性并锁定 -->
     <select id="lockCategory" resultType="Long">
         SELECT p.id FROM product_category p
@@ -213,6 +274,21 @@
         SELECT s.id, s.version FROM product_sku s JOIN product_item p ON p.id = s.item_id AND p.deleted = 0
         WHERE s.deleted = 0 AND p.id = #{id}
         <include refid="scope"/> ORDER BY s.id
+    </select>
+
+    <!-- 对照审计仅比较可见行的版本，不读取实际子规格或条码。 -->
+    <select id="mappingRevisions" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductSetSkuEntity">
+        SELECT m.id, m.version FROM product_set_sku m
+        JOIN product_sku s ON s.id=m.set_sku_id AND s.deleted=0
+        JOIN product_item p ON p.id=s.item_id AND p.deleted=0
+        JOIN product_set_part sp ON sp.id=m.part_id AND sp.set_item_id=p.id AND sp.deleted=0
+        JOIN product_item child ON child.id=sp.child_item_id AND child.deleted=0 AND child.set_flag=0
+        WHERE p.id=#{id} AND m.deleted=0 AND (child.owner_set_id IS NULL OR child.owner_set_id=p.id)
+        <include refid="scope"/>
+        <include refid="com.diluxue.diplus.boot.module.system.design.PageRecordDao.productSourceScope">
+            <property name="sourceAlias" value="child"/>
+        </include>
+        ORDER BY m.id
     </select>
 
     <!-- 全局依赖检查，只返回是否被已启用套装使用，不暴露他人档案 -->

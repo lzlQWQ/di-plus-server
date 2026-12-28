@@ -23,6 +23,9 @@ import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductIte
  */
 public interface ProductItemService extends IService<ProductItemEntity> {
 
+    /** 下载或签发新地址前，检查当前身份至少可见一个仍有效的款图或款色图来源。 */
+    void checkImageAccess(String fileKey);
+
     /**
      * 查询款号分页。
      *

@@ -73,7 +73,7 @@ public class ProductItemImporter extends AbstractExcelImporter<ProductItemImport
     @Override protected List<ExcelImportTemplateColumnBO> columns() {
         return List.of(
                 ExcelImportTemplateColumnBO.builder().fieldName("code").title("编码").formatDescription("文本，留空自动编号").build(),
-                ExcelImportTemplateColumnBO.builder().fieldName("name").title("名称").formatDescription("必填").build(),
+                ExcelImportTemplateColumnBO.builder().fieldName("name").title("名称").formatDescription("必填，启用自动生成款名时可留空").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("nameEn").title("英文名").formatDescription("可选").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("nameTw").title("繁体中文名").formatDescription("可选").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("nameVi").title("越南语名").formatDescription("可选").build(),
