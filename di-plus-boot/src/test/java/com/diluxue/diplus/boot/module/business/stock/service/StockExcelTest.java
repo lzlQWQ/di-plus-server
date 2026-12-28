@@ -1,12 +1,14 @@
 package com.diluxue.diplus.boot.module.business.stock.service;
 
 import com.diluxue.diplus.base.common.domain.UserPermission;
+import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.module.support.excelimport.domain.dto.ExcelImportRequestDTO;
 import com.diluxue.diplus.base.module.support.excelimport.domain.dto.ExcelImportRowDTO;
 import com.diluxue.diplus.boot.module.business.stock.controller.admin.StockController.Query;
+import com.diluxue.diplus.boot.module.business.stock.controller.admin.StockController.Lookup;
 import com.diluxue.diplus.boot.module.business.stock.domain.dto.StockImportDTO;
 import com.diluxue.diplus.boot.module.business.stock.domain.dto.StockUpdateDTO;
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockVO;
@@ -202,6 +204,65 @@ class StockExcelTest {
             if (kind == StockKind.roll) assertEquals("00007", line.get("barcode"));
             return documents.size() == 1;
         }));
+    }
+
+    /** 成品条码保留前导零，跨多个批次时整组退回，显式单批才允许创建。 */
+    @Test
+    void explicitBarcodeMustIdentifyExactlyOneLot() {
+        var kind = StockKind.allocate;
+        var input = request();
+        input.getRows().forEach(row -> {
+            row.getData().setStyleId(null);
+            row.getData().setCustomerId("C1");
+            row.getData().setLotId("条码:00071");
+        });
+        when(service.options(kind, "customerId", "C1", null, null))
+                .thenReturn(List.of(Map.of("label", "C1 · 客户甲", "value", "400")));
+        var query = new Lookup(null, null, 100L, null, null, "00071");
+        when(service.options(kind, "lotId", query))
+                .thenThrow(new BusinessException(UserErrorCode.PARAM_ERROR, "该条码无法唯一对应库存规格，请改用完整批次标签选择"));
+        importer.forKind(kind);
+        assertTrue(importer.importRows(input).getRows().getFirst().getInvalidFields().contains("lotId"));
+        verifyNoInteractions(writer);
+        // 即使规格唯一，实际批次仍须唯一。
+        doReturn(List.of(Map.of("value", "1"), Map.of("value", "2"))).when(service).options(kind, "lotId", query);
+        importer.forKind(kind);
+        assertTrue(importer.importRows(input).getRows().getFirst().getInvalidFields().contains("lotId"));
+        verifyNoInteractions(writer);
+        // 每次导入独立缓存，不能沿用前一次的选项。
+        when(service.options(kind, "lotId", query)).thenReturn(List.of(Map.of("value", "2")));
+        importer = new StockImporter(Validation.buildDefaultValidatorFactory().getValidator(),
+                service, writer, fields, design).forKind(kind);
+        assertEquals(2, importer.importRows(input).getSavedCount());
+        verify(writer).saveAll(eq(kind), argThat(docs -> docs.getFirst().getLines().stream()
+                .allMatch(line -> "2".equals(line.getValues().get("lotId")))));
+    }
+
+    /** 历史批号恰好等于显式条码时，禁止在未请求条码权限的情况下静默扣错批次。 */
+    @Test
+    void ambiguousBarcodeRequiresFullBatchLabel() {
+        var kind = StockKind.allocate;
+        var input = request();
+        input.getRows().forEach(row -> {
+            row.getData().setStyleId(null);
+            row.getData().setCustomerId("C1");
+            row.getData().setLotId("条码:00071");
+        });
+        when(service.options(kind, "customerId", "C1", null, null))
+                .thenReturn(List.of(Map.of("label", "C1 · 客户甲", "value", "400")));
+        String label = "条码:00071 · K1 · 款一";
+        var batch = Map.<String, Object>of("lotName", "条码:00071", "value", "11", "label", label);
+        when(service.options(kind, "lotId", "条码:00071", null, 100L)).thenReturn(List.of(batch));
+        when(service.options(kind, "lotId", label, null, 100L)).thenReturn(List.of(batch));
+        importer.forKind(kind);
+        assertTrue(importer.importRows(input).getRows().getFirst().getInvalidFields().contains("lotId"));
+        verifyNoInteractions(writer);
+        // 有批次查询权的人可以按明确的完整标签选批，不能将条码前缀当作另一种授权入口。
+        input.getRows().forEach(row -> row.getData().setLotId(label));
+        assertEquals(2, importer.importRows(input).getSavedCount());
+        verify(service, never()).options(eq(kind), eq("lotId"), any(Lookup.class));
+        verify(writer).saveAll(eq(kind), argThat(docs -> docs.getFirst().getLines().stream()
+                .allMatch(line -> "11".equals(line.getValues().get("lotId")))));
     }
 
     /** 执行流程：未授转单时拒绝伪造来源 -> 授权后核验配货行与原批号 -> 原批不一致时返回行级错误。 */

@@ -8,8 +8,11 @@ import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductCustomerPriceVO;
+import com.diluxue.diplus.boot.module.business.product.item.service.ProductCustomerPriceService;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
 import com.diluxue.diplus.boot.module.business.stock.dao.StockDocumentDao;
+import com.diluxue.diplus.boot.module.business.stock.controller.admin.StockController.Lookup;
 import com.diluxue.diplus.boot.module.business.stock.dao.StockLineDao;
 import com.diluxue.diplus.boot.module.business.stock.domain.dto.StockUpdateDTO;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
@@ -89,7 +92,7 @@ class StockServiceTest {
         try {
             // 使用真实转单校验，只替换数据库与权限依赖。
             var refs = new StockReferences(fields, mock(DataScopeOperations.class), resolver, null, null, null, null,
-                    null, null, null, null, null, null, null, null, null, lines, documents, null, null, null, null, null);
+                    null, null, null, null, null, null, null, null, null, lines, documents, null, null, null, null, null, null);
             var service = new StockService(documents, lines, fields, null, null, resolver, null, refs, null, null, null, null);
             var rows = List.of(first, second);
             refs.verifyDistribution(salereturn, target, rows, "save");
@@ -118,11 +121,152 @@ class StockServiceTest {
             saleHead.status = "POSTED";
             first.lotId = 46L;
             assertThrows(BusinessException.class, () -> refs.verifyDistribution(sale, target, rows, "save"));
+            // 销售冲销只在原配货整批通过授权、同仓同客时明确提示恢复，不向失权人员透露其状态。
+            saleHead.status = "CLOSED";
+            first.lotId = original.lotId;
+            assertTrue(assertThrows(BusinessException.class, () -> refs.verifyDistribution(sale, target, rows, "reverse"))
+                    .getMessage().contains("请先恢复已关闭的原配货单"));
+            target.customerId = 32L;
+            assertFalse(assertThrows(BusinessException.class, () -> refs.verifyDistribution(sale, target, rows, "reverse"))
+                    .getMessage().contains("已关闭"));
+            target.customerId = saleHead.customerId;
             when(fields.canView(allocate.resource, "quantity")).thenReturn(false);
+            assertFalse(assertThrows(BusinessException.class, () -> refs.verifyDistribution(sale, target, rows, "reverse"))
+                    .getMessage().contains("已关闭"));
             assertFalse(service.authorized(sale, "sourceLineId"));
             assertTrue(service.authorized(sale, "lotId"));
         } finally {
             // 清除线程上的模拟用户，避免污染其他权限用例。
+            RequestUtil.remove();
+        }
+    }
+
+    /** 调拨只按新批行键回溯原批；同款错码、越仓、歧义主键和被撤销的调拨字段都不能通过。 */
+    @Test
+    void traceTransferOnlyByItsAuthorizedOriginalLot() {
+        var assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "transfer-source");
+        TableInfoHelper.initTableInfo(assistant, StockLine.class);
+        TableInfoHelper.initTableInfo(assistant, StockDocument.class);
+        // 一条从仓 1 到仓 2 的调拨，批号可改变，实际款色码和 PO 不可更换。
+        var head = new StockDocument();
+        head.id = 101L;
+        head.warehouseId = 1L;
+        head.targetWarehouseId = 2L;
+        var row = new StockLine();
+        row.id = 10L;
+        row.documentId = head.id;
+        row.lotId = 9L;
+        var child = new StockLots.Lot();
+        child.id = row.id;
+        child.originId = head.id;
+        child.warehouseId = 2L;
+        child.styleId = 31L;
+        child.size = "M";
+        var parent = new StockLots.Lot();
+        parent.id = row.lotId;
+        parent.warehouseId = 1L;
+        parent.styleId = 31L;
+        parent.size = "M";
+        var documents = mock(StockDocumentDao.class);
+        when(documents.selectList(any())).thenReturn(List.of(head));
+        var lines = mock(StockLineDao.class);
+        when(lines.selectList(any())).thenReturn(List.of(row));
+        var fields = mock(FieldAccess.class);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        var resolver = mock(DataScopeResolver.class);
+        when(resolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY))
+                .thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 9L, List.of()));
+        var lots = mock(StockLots.class);
+        when(lots.byIds(Set.of(9L), false)).thenReturn(List.of(parent));
+        var user = mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(user);
+        try {
+            // 只替换仓库和单据持久层，实际批次关系仍由库存引擎核验。
+            var refs = new StockReferences(fields, mock(DataScopeOperations.class), resolver, null, null, null, null,
+                    null, null, null, null, lots, null, null, null, null, lines, documents, null, null, null, null, null, null);
+            var level = Map.of(child.id, child);
+            assertEquals(parent, refs.transferParents(level, true).get(row.id));
+            parent.size = "S";
+            assertTrue(refs.transferParents(level, true).isEmpty());
+            parent.size = "M";
+            parent.warehouseId = 3L;
+            assertTrue(refs.transferParents(level, true).isEmpty());
+            parent.warehouseId = 1L;
+            when(lots.byIds(Set.of(9L), false)).thenReturn(List.of(parent, parent));
+            assertTrue(refs.transferParents(level, true).isEmpty());
+            when(lots.byIds(Set.of(9L), false)).thenReturn(List.of(parent));
+            when(fields.canView(transfer.resource, "lotId")).thenReturn(false);
+            assertTrue(refs.transferParents(level, true).isEmpty());
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
+    /** 列表批转只能新增，禁止在无新增权或无明细写权限时查询整批来源；拒绝重复选单和排除自身占用。 */
+    @Test
+    void batchTransferRequiresDestinationCreateAndRejectsAmbiguousSelection() {
+        var fields = mock(FieldAccess.class);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        var refs = mock(StockReferences.class);
+        when(refs.visible(any(), anyString())).thenReturn(true);
+        var service = new StockService(null, null, fields, null, null, null, null, refs, null, null, null, null);
+        var input = new Lookup(null, 41L, 26L, null, List.of(3L, 4L), null);
+        var permissions = new UserPermission();
+        permissions.setPermissionList(List.of("stock:sale:query", "stock:sale:transfer"));
+        RequestUtil.setRequestUser(mock(RequestUser.class));
+        RequestUtil.setPermissionSource(() -> permissions);
+        try {
+            assertThrows(BusinessException.class, () -> service.options(sale, "sourceLineId", input));
+            permissions.setPermissionList(List.of("stock:sale:query", "stock:sale:transfer", "stock:sale:add"));
+            assertThrows(BusinessException.class, () -> service.options(sale, "sourceLineId", input));
+            verify(refs, never()).sourceOptions(any(), any());
+            when(fields.canEdit(anyString(), anyString())).thenReturn(true);
+            service.options(sale, "sourceLineId", input);
+            verify(refs).sourceOptions(sale, input);
+            // 直接检查已授权后的参数约束，非法组合在任何 DAO 读取前拒绝。
+            doCallRealMethod().when(refs).sourceOptions(any(), any());
+            assertThrows(BusinessException.class, () -> refs.sourceOptions(sale,
+                    new Lookup(null, 41L, 26L, null, List.of(3L, 3L), null)));
+            assertThrows(BusinessException.class, () -> refs.sourceOptions(sale,
+                    new Lookup(null, 41L, 26L, 2L, List.of(3L), null)));
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
+    /** 同色同码的其他品牌、子款即使不可见也不能借当前可见条码定位旧账。 */
+    @Test
+    void barcodeCannotGuessAnAmbiguousHistoricalVariant() {
+        var fields = mock(FieldAccess.class);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        var prices = mock(ProductCustomerPriceService.class);
+        var lines = mock(StockLineDao.class);
+        var lots = mock(StockLots.class);
+        var sku = new ProductCustomerPriceVO();
+        sku.setItemId(21L);
+        sku.setColorName("海蓝");
+        sku.setSizeName("S");
+        var user = mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(user);
+        try {
+            // 先由产品服务返回一个已授权条码，库存旧账仍有多个可能来源。
+            var refs = new StockReferences(fields, null, null, null, null, null, null, null, null, null, null, lots,
+                    null, null, null, null, lines, null, null, null, null, null, null, prices);
+            var input = new Lookup(null, null, 4L, null, null, "00071");
+            when(prices.queryBarcode("00071")).thenReturn(List.of(sku));
+            when(lines.uniqueVariant(21L, "海蓝", "S", "00071")).thenReturn(false);
+            assertTrue(assertThrows(BusinessException.class, () -> refs.barcodeLots(sale, input))
+                    .getMessage().contains("完整批次标签"));
+            verify(lines).uniqueVariant(21L, "海蓝", "S", "00071");
+            // 多个可见规格也不得去重或取首项；查不到授权条码则保持空候选。
+            when(prices.queryBarcode("00071")).thenReturn(List.of(sku, sku));
+            assertThrows(BusinessException.class, () -> refs.barcodeLots(allocate, input));
+            when(prices.queryBarcode("00071")).thenReturn(List.of());
+            assertTrue(refs.barcodeLots(sale, input).isEmpty());
+            verifyNoInteractions(lots);
+        } finally {
             RequestUtil.remove();
         }
     }
@@ -136,6 +280,16 @@ class StockServiceTest {
             assertEquals("VOID", StockService.next(kind, "APPROVED", "void"));
             assertEquals("DRAFT", StockService.next(kind, "DRAFT", "delete"));
             assertEquals("VOID", StockService.next(kind, "VOID", "delete"));
+            // 关闭只适用于已过账的配货单，关闭后必须先恢复才能继续承接销售。
+            if (kind == allocate) {
+                assertEquals("CLOSED", StockService.next(kind, "POSTED", "close"));
+                assertEquals("POSTED", StockService.next(kind, "CLOSED", "reopen"));
+                assertThrows(BusinessException.class, () -> StockService.next(kind, "CLOSED", "reverse"));
+                assertThrows(BusinessException.class, () -> StockService.next(kind, "APPROVED", "close"));
+            } else {
+                assertThrows(BusinessException.class, () -> StockService.next(kind, "POSTED", "close"));
+                assertThrows(BusinessException.class, () -> StockService.next(kind, "CLOSED", "reopen"));
+            }
             assertThrows(BusinessException.class, () -> StockService.next(kind, "APPROVED", "delete"));
             for (String action : List.of("post", "approve", "unapprove", "delete", "void")) {
                 assertThrows(BusinessException.class, () -> StockService.next(kind, "POSTED", action));
@@ -164,7 +318,7 @@ class StockServiceTest {
             var fields = mock(FieldAccess.class);
             when(fields.canView(anyString(), anyString())).thenReturn(true);
             var references = new StockReferences(fields, null, null, null, null, null, null, null, null,
-                    null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+                    null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
             var service = new StockService(null, null, fields, null, null, null, null, references,
                     null, null, null, null);
             // 报工单号列可看，不等于可通过候选接口转入。

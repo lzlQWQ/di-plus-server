@@ -24,6 +24,24 @@ public interface StockLineDao extends BaseMapper<StockLine> {
     List<StockLine> sourceUsed(@Param("ids") Collection<Long> ids, @Param("exclude") Long exclude);
 
     /**
+     * 执行流程：按已锁定的配货单定位原行 -> 跨部门核查待过账销售。
+     * @param document 当前配货单主键
+     * @return 是否仍有占用预留但未正式出库的销售单
+     */
+    boolean pendingSale(@Param("document") Long document);
+
+    /**
+     * 执行流程：在条码服务核准规格后 -> 以旧批次仅存的款号及色码名称核查是否存在歧义。
+     * @param itemId 授权条码对应的款号
+     * @param color 原款色名称
+     * @param size 原款码名称
+     * @param barcode 经授权的完整条码
+     * @return 仅当历史和当前数据中只有一个匹配规格，且仍为本次授权条码时为真
+     */
+    boolean uniqueVariant(@Param("itemId") Long itemId, @Param("color") String color,
+                          @Param("size") String size, @Param("barcode") String barcode);
+
+    /**
      * 执行流程：按报工主键升序锁定 -> 仅返回未删除报工，调用方随后重读状态和范围。
      * @param ids 已对照建档范围的报工主键
      * @return 持锁的报工主键，若缺失则拒绝入库

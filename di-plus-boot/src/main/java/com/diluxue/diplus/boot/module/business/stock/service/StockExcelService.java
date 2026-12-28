@@ -150,6 +150,7 @@ public class StockExcelService {
                 case "DRAFT" -> "草稿";
                 case "APPROVED" -> "已审核";
                 case "POSTED" -> "已过账";
+                case "CLOSED" -> "已关闭";
                 case "VOID" -> "已作废";
                 default -> text;
             };

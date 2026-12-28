@@ -8,6 +8,7 @@ import com.diluxue.diplus.base.module.support.excelimport.domain.dto.ExcelImport
 import com.diluxue.diplus.base.module.support.excelimport.service.AbstractExcelImporter;
 import com.diluxue.diplus.base.module.support.excelimport.service.ExcelDetailCells;
 import com.diluxue.diplus.base.module.support.excelimport.service.ExcelImportErrors;
+import com.diluxue.diplus.boot.module.business.stock.controller.admin.StockController.Lookup;
 import com.diluxue.diplus.boot.module.business.stock.domain.dto.StockImportDTO;
 import com.diluxue.diplus.boot.module.business.stock.domain.dto.StockUpdateDTO;
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockExcelVO;
@@ -143,8 +144,11 @@ public class StockImporter extends AbstractExcelImporter<StockImportDTO, StockUp
         } else {
             tips.add("物料编码和款号二选一。只能填写有权在该仓库操作的商品。");
         }
+        if (keys.contains("lotId") && kind != StockKind.roll) {
+            tips.add("直接选成品批次可填“条码:完整码值”，如“条码:00071”。批号重名、规格或批次不唯一时填完整批次标签，承接配货仍填原批号。");
+        }
         tips.add(switch (kind) {
-            case factoryreject -> "退厂数量须大于零。批次须来自所填加工厂的已过账入库单。";
+            case factoryreject -> "退厂数量须大于零。批次须来自所填加工厂的已过账入库单，调拨批次逐级核对原厂。";
             case allocate -> "配货数量须大于零。保存即预占库存，配货过账后由销售出库承接。";
             case salereturn -> "数量须大于零，原销售行的累计退货量不能超过已出库数量。";
             case selfin -> "入库量须大于零。同一报工合计不超过合格余量，同一生产行合计还要扣除已占用的外协入库量。";
@@ -400,6 +404,21 @@ public class StockImporter extends AbstractExcelImporter<StockImportDTO, StockUp
             };
             return label.equals(raw) || raw.equals(code);
         }).toList();
+        // 显式条码不得静默解释为恰好同名的历史批号；完整标签由批号和商品组成，可以独立消歧。
+        if (lot && (raw.startsWith("条码:") || raw.startsWith("条码："))) {
+            if (!matches.isEmpty()) {
+                StockService.check(matches.size() == 1 && raw.equals(matches.getFirst().get("label"))
+                                && !raw.equals(matches.getFirst().get("lotName")) && raw.contains(" · "),
+                        "条码填写内容与批号重名，请从页面复制目标批次的完整标签");
+                return matches.getFirst();
+            }
+            // 未命中普通批次时，只有经条码授权且唯一匹配批次的输入能建单。
+            var barcode = raw.substring(3).strip();
+            if (barcode.isEmpty() || barcode.length() > 160) throw new IllegalArgumentException();
+            var query = new Lookup(null, parent, warehouse, null, null, barcode);
+            matches = references.computeIfAbsent(Arrays.asList("skuBarcode", barcode, warehouse, parent),
+                    ignored -> service.options(kind, key, query));
+        }
         if (matches.size() != 1) throw new IllegalArgumentException();
         // 交由本行转换逻辑按需要提取主键、盘点版本或配货批次。
         return matches.getFirst();

@@ -48,6 +48,8 @@ public class StockAudit {
         unapprove("反审核", DataChangeLogActionEnum.UPDATE),
         post("过账", DataChangeLogActionEnum.UPDATE),
         reverse("冲销", DataChangeLogActionEnum.UPDATE),
+        close("关闭未发余量", DataChangeLogActionEnum.UPDATE),
+        reopen("恢复", DataChangeLogActionEnum.UPDATE),
         delete("删除", DataChangeLogActionEnum.DELETE),
         cancel("作废", DataChangeLogActionEnum.UPDATE);
 

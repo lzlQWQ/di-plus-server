@@ -102,6 +102,11 @@ public class StockEngine {
             if (kind.receipt() && !reverse) unit(row, "save".equals(action));
             if (kind.lot()) check(row.lotId != null, "请选择库存批次");
         }
+        if (kind == StockKind.allocate && ("close".equals(action) || "reopen".equals(action))) {
+            // 流转不改实存，按原配货行而非同款、同批合并后的数量核算已发。
+            reserveRemainder(doc, rows, "reopen".equals(action));
+            return;
+        }
         if (kind.lot()) verifySources(kind, doc, rows, reverse);
         // 已冲销批次仍有历史流水，不能通过反审核、换行或换仓改写归属。
         boolean receipt = kind.receipt() || kind == StockKind.transfer || kind == StockKind.roll;
@@ -167,6 +172,40 @@ public class StockEngine {
             if (approving) {
                 check(!documents.hasSafety(doc.id, doc.warehouseId, row.materialId, row.styleId),
                         "本仓已有该商品的有效安全库存，请先反审核原设置");
+            }
+        }
+    }
+
+    /**
+     * 执行流程：在配货单锁内拦截待发销售 -> 原行减已发 -> 同批汇总，恢复时按批次升序重验可用量。
+     * @param doc 已按仓库和操作范围锁定的配货单
+     * @param rows 原始配货明细，不能采信调用方传入的已发数
+     * @param reopen 关闭仅释放余量，恢复须重新占用
+     * @throws BusinessException 有未过账承接单、已发异常、原批次变化或库存不足时整单回滚
+     */
+    private void reserveRemainder(StockDocument doc, List<StockLine> rows, boolean reopen) {
+        // 待过账销售借用了配货预留，不能在没有实际出库的情况下释放。
+        check(!lines.pendingSale(doc.id), "存在尚未过账的承接销售单，请先过账或解除关联");
+        // 当前事务持有配货主单锁，新增或冲销承接销售也要持有同一把锁。
+        var shipped = lines.sourceUsed(rows.stream().map(StockLine::getId).toList(), null).stream()
+                .collect(Collectors.toMap(StockLine::getSourceLineId, StockLine::getQuantity));
+        // 同批拆行必须合计核量，禁止多个单行分别通过可用量检查。
+        var required = new TreeMap<Long, BigDecimal>();
+        for (var row : rows) {
+            // 全部已发的行不再占量，仍保留原销售来源。
+            var remaining = row.quantity.subtract(shipped.getOrDefault(row.id, BigDecimal.ZERO));
+            check(remaining.signum() >= 0, "配货已发数量异常，请核对原销售行");
+            if (remaining.signum() > 0) required.merge(row.lotId, remaining, BigDecimal::add);
+        }
+        check(!required.isEmpty(), "配货已全部发出，没有未发余量");
+        for (var entry : required.entrySet()) {
+            // 沿用配货与销售的原批次锁；关闭只释放预占，不依赖当前可用量。
+            var lot = lots.lock(entry.getKey(), doc.id);
+            check(lot != null && doc.warehouseId.equals(lot.warehouseId) && lot.styleId != null,
+                    "配货批次已失效或不属于当前仓库");
+            if (reopen) {
+                check(lot.available.compareTo(entry.getValue()) >= 0 && lot.balance.compareTo(entry.getValue()) >= 0,
+                        "原批次可用库存不足，不能恢复未发配货");
             }
         }
     }

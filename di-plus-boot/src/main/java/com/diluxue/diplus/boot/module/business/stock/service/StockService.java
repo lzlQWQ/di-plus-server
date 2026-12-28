@@ -82,6 +82,8 @@ public class StockService {
     private static final String APPROVED = "APPROVED";
     /** 已登记实存流水，必须冲销后才能反审核。 */
     private static final String POSTED = "POSTED";
+    /** 仅配货单可释放未发余量，原已发记录继续保留。 */
+    private static final String CLOSED = "CLOSED";
     /** 不再计入预占的作废单据。 */
     private static final String VOID = "VOID";
     /** 不从写入参数接收的单头字段。 */
@@ -273,7 +275,7 @@ public class StockService {
     /** 核对字段和父级选项 -> 到来源模块查授权范围内的候选。 */
     public List<Map<String, Object>> options(StockKind k, String field, String keyword, Long parent, Long warehouseId) {
         // 导入只创建新草稿，不排除任何已存单据。
-        return options(k, field, new Lookup(keyword, parent, warehouseId, null));
+        return options(k, field, new Lookup(keyword, parent, warehouseId, null, null, null));
     }
 
     /** 执行流程：核对入口和目标字段 -> 来源转单另查授权草稿 -> 只排除本人可操作的当前单据。 */
@@ -286,6 +288,9 @@ public class StockService {
         var warehouseId = lookup.warehouseId();
         // 仅来源行支持排除本单。
         require(lookup.documentId() == null || "sourceLineId".equals(field));
+        // 禁止传错字段后退化为不受条件限制的普通选项。
+        require(lookup.sourceDocumentIds() == null || "sourceLineId".equals(field));
+        require(lookup.barcode() == null || "lotId".equals(field));
         if ("warehouseFilter".equals(field)) {
             require(authorized(k, "warehouseId"));
             return references.options(k, field, keyword, null, null);
@@ -295,6 +300,12 @@ public class StockService {
             case "sourceLineId" -> {
                 // 只有原操作范围内且可编辑的草稿能要求排除已有占用。
                 require(k, "transfer");
+                if (lookup.sourceDocumentIds() != null) {
+                    // 列表批转只建立新单，必须先拥有整套目标必填项及来源列的新增填写权限。
+                    require(k, "add");
+                    require(fields.canEdit(k.resource + "Create", "lines") && fields.canEdit(k.resource + "Create", field)
+                            && k.required.stream().allMatch(key -> authorized(k, key) && fields.canEdit(k.resource + "Create", key)));
+                }
                 if (lookup.documentId() != null) {
                     require(k, "update");
                     // 明细和原仓库均须可用，不能用已作废、他部门或单纯参与查看的单据扩大余量。
@@ -320,7 +331,10 @@ public class StockService {
                     verifyStored(k, draft, children(draft.id));
                 }
             }
-            case "lotId", "binId" -> require(authorized(k, "warehouseId"));
+            case "lotId", "binId" -> {
+                require(authorized(k, "warehouseId"));
+                if (lookup.barcode() != null) return references.barcodeLots(k, lookup);
+            }
             case "targetBinId" -> require(authorized(k, "targetWarehouseId"));
             case "color", "size" -> require(authorized(k, "styleId"));
             case "spec" -> require(authorized(k, "materialId"));
@@ -492,6 +506,11 @@ public class StockService {
         require(authorized(k, "lines"));
         // 使用动态模块现有的同一行匹配逻辑，在检查行权限之前先用仓库和单据范围缩小候选。
         var q = design.restrict(criteria(k).select(StockDocument::getId), k.resource, raw);
+        return visibleDocuments(k, q);
+    }
+
+    /** 明细筛选和款号反查共用上游来源授权，严禁将隐藏行计入总数。 */
+    private List<Long> visibleDocuments(StockKind k, LambdaQueryWrapper<StockDocument> q) {
         var matching = documents.selectList(scoped(k, q, true));
         // 分段预取来源，避免一次性查询超过批次参数容量。
         var accepted = new ArrayList<Long>();
@@ -512,9 +531,28 @@ public class StockService {
 
     /** 校验操作权限及筛选字段 -> 叠加组织、仓库和动态条件 -> 分页投影。 */
     private StockVO.Listing list(StockKind k, Query input, boolean export) {
+        return list(k, input, export, null);
+    }
+
+    /** 只查询配货、销售、客户退货中可见的款号来源，复用列表的批次和来源授权。 */
+    public StockVO.Listing styleUsage(StockKind k, Long styleId, int page, int size) {
+        require(styleId != null && Set.of(StockKind.allocate, StockKind.sale, StockKind.salereturn).contains(k)
+                && authorized(k, "styleId"));
+        return list(k, new Query(page, size, null, null, null, null, null, null), false, styleId);
+    }
+
+    /** 款号查询先排除不可见的来源，再按单据分页，重复款色尺码不重复计单。 */
+    private StockVO.Listing list(StockKind k, Query input, boolean export, Long styleId) {
         require(k, export ? "export" : "query");
         // 仓库和类别条件先于用户筛选生效。
         var q = criteria(k);
+        if (styleId != null) {
+            var candidates = criteria(k).select(StockDocument::getId).exists(
+                    "SELECT 1 FROM stock_line l WHERE l.document_id=stock_document.id AND l.deleted=0 AND l.style_id={0}", styleId);
+            var ids = visibleDocuments(k, candidates);
+            if (ids.isEmpty()) return new StockVO.Listing(0, List.of());
+            q.in(StockDocument::getId, ids);
+        }
         if (input.warehouseId() != null) {
             require(authorized(k, "warehouseId") && references.label(k, "warehouseId", input.warehouseId()) != null);
             q.eq(StockDocument::getWarehouseId, input.warehouseId());
@@ -982,12 +1020,14 @@ public class StockService {
     /** 核对操作目录 -> 检查原状态 -> 返回唯一允许的目标状态。 */
     static String next(StockKind k, String status, String action) {
         check(k.transitions().contains(action), "当前单据不支持此操作");
-        // 过账后只能冲销，作废后只能删除。
+        // 关闭、恢复仅在配货动作目录内，作废后只能删除。
         String next = switch (action) {
             case "approve" -> DRAFT.equals(status) ? APPROVED : null;
             case "unapprove" -> APPROVED.equals(status) ? DRAFT : null;
             case "post" -> APPROVED.equals(status) ? POSTED : null;
             case "reverse" -> POSTED.equals(status) ? APPROVED : null;
+            case "close" -> POSTED.equals(status) ? CLOSED : null;
+            case "reopen" -> CLOSED.equals(status) ? POSTED : null;
             case "void" -> DRAFT.equals(status) || APPROVED.equals(status) ? VOID : null;
             case "delete" -> DRAFT.equals(status) || VOID.equals(status) ? status : null;
             default -> null;

@@ -50,9 +50,11 @@ public class StockController {
         return ResponseDTO.ok(new StockVO(print ? service.labels(kind, id) : service.detail(kind, id)));
     }
 
-    /** 库存候选的搜索条件，documentId 仅用于排除已验权的当前草稿占用。 */
+    /** documentId 仅用于排除已验权的当前草稿，批选原单仅用于转入，条码仅用于精确筛选成品批次。 */
     public record Lookup(@Size(max = 255) String keyword, @Positive Long parent,
-                         @Positive Long warehouseId, @Positive Long documentId) {}
+                         @Positive Long warehouseId, @Positive Long documentId,
+                         @Size(min = 1, max = 50) List<@NotNull @Positive Long> sourceDocumentIds,
+                         @Size(max = 160) String barcode) {}
 
     /** 接收父档案或仓库 -> 复核来源权限 -> 返回关联候选。 */
     @GetMapping("/options/{field}")

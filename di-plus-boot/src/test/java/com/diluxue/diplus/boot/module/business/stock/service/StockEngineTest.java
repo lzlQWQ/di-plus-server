@@ -320,6 +320,33 @@ class StockEngineTest {
         verify(supply, never()).event(anyLong(), any(), any(), any(), any(), any());
     }
 
+    /** 关闭只释放余量，恢复按同批多行剩余量重验；两个动作都不应记实存。 */
+    @Test
+    void closeAndReopenOnlyReserveUnshippedQuantities() {
+        // 同批配货两行共九件，已发三件，当前可用六件，恰好可恢复。
+        source.materialId = null;
+        source.styleId = 31L;
+        var rows = List.of(line(11, "5"), line(12, "4"));
+        var shipment = line(20, "3");
+        shipment.sourceLineId = 11L;
+        when(lines.sourceUsed(List.of(11L, 12L), null)).thenReturn(List.of(shipment));
+        engine.verify(StockKind.allocate, doc, rows, "reopen");
+        // 余量不足时仍能关闭，不允许部分恢复。
+        source.available = new BigDecimal("5.9999999999");
+        engine.verify(StockKind.allocate, doc, rows, "close");
+        assertThrows(BusinessException.class, () -> engine.verify(StockKind.allocate, doc, rows, "reopen"));
+        // 未过账销售不能随着关闭而失去占用，全已发也没有可释放数量。
+        when(lines.pendingSale(doc.id)).thenReturn(true);
+        assertThrows(BusinessException.class, () -> engine.verify(StockKind.allocate, doc, rows, "close"));
+        when(lines.pendingSale(doc.id)).thenReturn(false);
+        var last = line(21, "4");
+        last.sourceLineId = 12L;
+        shipment.quantity = new BigDecimal("5");
+        when(lines.sourceUsed(List.of(11L, 12L), null)).thenReturn(List.of(shipment, last));
+        assertThrows(BusinessException.class, () -> engine.verify(StockKind.allocate, doc, rows, "close"));
+        verify(supply, never()).event(anyLong(), any(), any(), any(), any(), any());
+    }
+
     /** 执行流程：原单有下游占量 -> 拒绝冲销 -> 释放后恢复原方向的反向流水。 */
     @Test
     void saleAndAllocationWithDownstreamCannotReverse() {

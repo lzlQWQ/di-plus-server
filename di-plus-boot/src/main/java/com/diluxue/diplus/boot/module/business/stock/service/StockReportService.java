@@ -132,6 +132,19 @@ public class StockReportService {
 
     /** 列表和导出共同的数据管线。聚合前完成来源鉴权，聚合后再做零库存、预警和下钻过滤。 */
     private Result results(StockReportKind kind, Query q, boolean export, Set<String> keys) {
+        return results(kind, q, export, keys, null);
+    }
+
+    /** 款号详情下的成品批次必须通过原成品台账和仓库授权。 */
+    public StockReportVO.Page styleUsage(Long styleId, int page, int size) {
+        var keys = sources.access(finished, false);
+        require(styleId != null && keys.contains("itemCode") && keys.contains("itemName"));
+        var query = new Query(page, size, null, null, null, null, null, null, null, null, null, null, null, null);
+        return results(finished, query, false, keys, styleId).page();
+    }
+
+    /** 精确过滤发生于台账来源校验、分页及总数计算之前，禁止按可能重名的款名匹配。 */
+    private Result results(StockReportKind kind, Query q, boolean export, Set<String> keys, Long styleId) {
         var range = validate(kind, q, keys);
         var warehouses = sources.warehouses(q.warehouseId());
         var empty = new Result(new StockReportVO.Page(List.of(), 0), Set.of());
@@ -139,6 +152,7 @@ public class StockReportService {
         var limits = kind == warning ? sources.safety(warehouses.keySet()) : List.<Safety>of();
         if (kind == warning && limits.isEmpty()) return empty;
         var stock = lots.list(warehouses.keySet(), kind == report);
+        if (styleId != null) stock = stock.stream().filter(lot -> styleId.equals(lot.styleId)).toList();
         var products = new HashSet<Product>();
         if (kind == warning) {
             limits.forEach(r -> products.add(stock(r).product()));

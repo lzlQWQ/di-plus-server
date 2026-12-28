@@ -151,6 +151,8 @@ public enum StockKind {
 
     /** 流程动作。执行流程：根据单据的过账标识 -> 在基础动作上追加或排除过账和冲销。 */
     public List<String> transitions() {
+        // 配货过账后可单独释放余量，关闭后只能恢复，不能直接改写历史销售。
+        if (this == allocate) return List.of("approve", "unapprove", "void", "delete", "post", "reverse", "close", "reopen");
         // 复用相同动作清单，避免开放平台和业务入口的动作不一致。
         return posting ? List.of("approve", "unapprove", "void", "delete", "post", "reverse")
                 : List.of("approve", "unapprove", "void", "delete");

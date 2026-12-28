@@ -33,6 +33,30 @@
         GROUP BY l.source_line_id
     </select>
 
+    <!-- 销售草稿和已审单借用配货占量，不允许关闭时将它们所需库存一并释放。 -->
+    <select id="pendingSale" resultType="boolean" useCache="false" flushCache="true">
+        SELECT EXISTS (
+            SELECT 1 FROM stock_line p
+            JOIN stock_line l ON COALESCE(l.progress_id, l.source_line_id)=p.id
+                AND l.source_line_id IS NOT NULL AND l.deleted=0
+            JOIN stock_document d ON d.id=l.document_id AND d.deleted=0 AND d.kind='sale'
+            WHERE p.document_id=#{document} AND p.deleted=0 AND d.status IN ('DRAFT','APPROVED')
+        )
+    </select>
+
+    <!-- 旧批次不存品牌、子款号和规格主键。停用、已删、不可见的同名规格也可能对应旧账，
+         不能只统计本次授权的条码，且不将其他规格的资料或数量返回业务层。 -->
+    <select id="uniqueVariant" resultType="boolean" useCache="false">
+        SELECT COUNT(*)=1 AND COUNT(CASE WHEN s.barcode=#{barcode} AND s.barcode_approved_flag=1
+                              AND s.deleted=0 AND s.disabled_flag=0
+                              AND c.deleted=0 AND c.disabled_flag=0
+                              AND z.deleted=0 AND z.disabled_flag=0 THEN 1 END)=1
+        FROM product_sku s
+        JOIN product_item_color c ON c.id=s.item_color_id AND c.item_id=s.item_id
+        JOIN product_item_size z ON z.id=s.item_size_id AND z.item_id=s.item_id
+        WHERE s.item_id=#{itemId} AND c.name=#{color} AND z.name=#{size}
+    </select>
+
     <!-- 已冲销的流水仍属于销售历史，不能因下游已作废或净变动为零而丢掉原配货单与行号。 -->
     <select id="shippedLines" resultType="long" useCache="false" flushCache="true">
         SELECT p.id
