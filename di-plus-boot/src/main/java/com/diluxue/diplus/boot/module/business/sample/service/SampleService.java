@@ -66,6 +66,9 @@ public class SampleService {
     private final BizNoUtil numbers;
     @Resource
     private FileService files;
+    /** 工作日试排主动选用，历史试排仍按自然日。 */
+    @Resource
+    private com.diluxue.diplus.boot.module.business.workday.service.WorkdayService workdays;
     /** 审核前可编辑，已借记录必须归还，不能作废逃避占用。 */
     private static final String DRAFT="DRAFT", APPROVED="APPROVED", RETURNED="RETURNED", VOID="VOID";
     /** 工资金额与单价即使有字段权限也单独控制。 */
@@ -392,6 +395,11 @@ public class SampleService {
         var nodes=input.tasks().stream().map(SamplePlanDTO.Task::nodeId).collect(Collectors.toSet());
         require(lookup("employeeId",employees,null,true).size()==employees.size()
                 && lookup("nodeId",nodes,null,true).size()==nodes.size());
+        if (Boolean.TRUE.equals(input.useWorkday())) {
+            // 复核日历查询和日期性质权限，保留任务先后顺序和原先的每道工序天数。
+            return workdays.plan(input.startDate(), input.tasks().stream().map(SamplePlanDTO.Task::days).toList())
+                    .stream().map(period -> new PlannedDates(period.startDate(), period.endDate())).toList();
+        }
         return plannedDates(input.startDate(),input.tasks());
     }
 
