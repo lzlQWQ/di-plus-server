@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.system.openapi;
 
+import com.diluxue.diplus.boot.module.business.cooperation.controller.admin.CooperationAdjustmentController;
 import com.diluxue.diplus.boot.module.business.cooperation.controller.admin.CooperationController;
 import com.diluxue.diplus.boot.module.business.cooperation.controller.admin.CooperationExcelController;
 import com.diluxue.diplus.boot.module.business.cooperation.controller.admin.CooperationRowController;
@@ -196,11 +197,16 @@ public class OpenRoutes implements SmartInitializingSingleton {
         Class<?> type = method.getBeanType();
         if (!type.getPackageName().startsWith("com.diluxue.diplus.boot.module.business.") ||
                 !path.startsWith("/openapi/") || !List.of("GET","PUT","POST","DELETE","PATCH").contains(verb)) return null;
+        // 公司自动化策略只能由管理端维护，不能因增加控制器权限注解而被登记。
+        if (path.equals("/openapi/automation") || path.startsWith("/openapi/automation/")) return null;
         String key = verb + " " + path;
         if (type == PageRecordController.class) {
             var m=Stream.of(PageModule.values()).filter(v -> v.name().equals(kind)).findFirst().orElse(null);
             if (m==null || m.projection() && !"GET".equals(verb)) return null;
-            if (path.endsWith("/webhook-rows") || path.endsWith("/webhook-sections")) return null;
+            // 仅映射既有页面接口，原生管理端的审计历史及按钮选行不得跟随模块自动展开。
+            if (!Set.of("GET /openapi/pageFields/{kind}/extensions", "GET /openapi/pageFields/{kind}/page",
+                    "GET /openapi/pageFields/{kind}/export", "PUT /openapi/pageFields/{kind}/values",
+                    "POST /openapi/pageFields/{kind}/import", "POST /openapi/pageFields/{kind}/webhook-events").contains(key)) return null;
             // 库存页面字段、工作簿与按钮通知均要求来源仓库可查。
             var permissions=new ArrayList<String>();
             permissions.add(m.queryPermission());
@@ -267,6 +273,16 @@ public class OpenRoutes implements SmartInitializingSingleton {
         if (type == SampleController.class) {
             var sample=Stream.of(SampleKind.values()).filter(k->k.name().equals(kind)).findFirst().orElse(null);
             if (sample==null) return null;
+            // 动态列导入只预览已有行的修改，各品类和操作必须独立授权。
+            if (key.equals("GET /openapi/sample/{kind}/{id}/row-fields/export")
+                    || key.equals("POST /openapi/sample/{kind}/{id}/row-fields/import")) {
+                boolean preview = key.endsWith("/import");
+                String prefix = sample.permission;
+                return new Route(key.replace("{kind}", kind), sample.title,
+                        preview ? "预览明细动态列导入" : "导出明细动态列",
+                        preview ? List.of(prefix + "query", prefix + "import", prefix + "update")
+                                : List.of(prefix + "query", prefix + "export"), false);
+            }
             String op=switch(method.getMethod().getName()) {
                 case "queryPage","queryDetail","queryOptions" -> "query";
                 case "createRecord" -> "add";
@@ -311,6 +327,9 @@ public class OpenRoutes implements SmartInitializingSingleton {
                 case "GET /openapi/supply/{kind}/{id}/links" ->
                         k.delivery() || k.quality() || k == SupplyKind.Receipt || k == SupplyKind.Inbound || k == SupplyKind.Reject ? "query" : "";
                 case "POST /openapi/supply/{kind}/batches" -> k.inspection() ? "batch" : "";
+                case "GET /openapi/supply/{kind}/statistics" -> k.inspection() ? "statistics" : "";
+                case "GET /openapi/supply/{kind}/{id}/row-fields/export" -> k.inspection() ? "export" : "";
+                case "POST /openapi/supply/{kind}/{id}/row-fields/import" -> k.inspection() ? "import" : "";
                 default -> "";
             };
             if ("inventory".equals(op) && k != SupplyKind.Inbound || "transfer".equals(op) && k != SupplyKind.Bom
@@ -329,6 +348,9 @@ public class OpenRoutes implements SmartInitializingSingleton {
                     default -> "详情";
                 };
                 case "batch" -> "批量新增检验单";
+                case "statistics" -> "按日统计已审核检验单";
+                case "export" -> "导出理化检验动态列";
+                case "import" -> "预览理化检验动态列导入";
                 case "transfer" -> path.endsWith("/versions") ? "可选版本" : "版本快照";
                 case "add" -> path.endsWith("/deliveries") ? "按批次或卷号批量新建送货单" : "新建";
                 case "update" -> "修改";
@@ -352,6 +374,8 @@ public class OpenRoutes implements SmartInitializingSingleton {
             }
             // 批量检验与单张新增要求相同的录入及来源权，另需独立批量权限。
             if ("batch".equals(op)) permissions.addAll(List.of(k.permission + "add", k.permission + "transfer"));
+            // 理化检验工作簿只生成已有行的编辑补丁，按检验单修改权复核来源。
+            if ("import".equals(op)) permissions.addAll(List.of(k.permission + "update", k.permission + "transfer"));
             if ("inventory".equals(op)) {
                 permissions.add("basic:warehouse:query");
             } else if (!"query".equals(op)) {
@@ -399,7 +423,8 @@ public class OpenRoutes implements SmartInitializingSingleton {
         switch (key) {
             // 下游选择已审核制单只需双方来源查询，不借用从生产订单新建制单的转单权限。
             case "GET /openapi/mps/order/page", "GET /openapi/mps/order/{id}", "GET /openapi/mps/order/executions" -> {}
-            case "GET /openapi/mps/order/options", "POST /openapi/mps/order" ->
+            case "GET /openapi/mps/order/options", "POST /openapi/mps/order",
+                    "GET /openapi/mps/order/suit/candidates", "POST /openapi/mps/order/suit" ->
                     permissions.addAll(List.of("mps:order:add", "mps:order:transfer", "order:productionorder:transfer"));
             case "GET /openapi/mps/order/sources/{id}" -> {}
             case "GET /openapi/mps/order/operations" -> permissions.add("process:operation:query");
@@ -416,6 +441,8 @@ public class OpenRoutes implements SmartInitializingSingleton {
             }
             default -> { return null; }
         }
+        // 子款候选与正式拆分都复核专门的拆单授权，普通制单转单权不能替代。
+        if (key.endsWith("/suit/candidates") || key.endsWith("/suit")) permissions.add("mps:order:suit");
         // 区分审核、反审核、作废与删除，避免多项显示相同标题。
         String title = action.isEmpty() ? method.getMethodAnnotation(Operation.class).summary() : transitionTitle(action) + "生产制单";
         return new Route(key.replace("{transition}", action), "生产制单", title, List.copyOf(permissions), false);
@@ -434,6 +461,9 @@ public class OpenRoutes implements SmartInitializingSingleton {
             case "delete" -> "删除";
             case "void" -> "作废";
             case "allocate" -> "配库";
+            case "autoAllot" -> "智能调拨";
+            case "close" -> "结案";
+            case "reopen" -> "反结案";
             case "release" -> "取消配库";
             case "transfer" -> "转领料";
             default -> "";
@@ -488,11 +518,13 @@ public class OpenRoutes implements SmartInitializingSingleton {
             case "GET /openapi/sales/order/page", "GET /openapi/sales/order/{id}", "GET /openapi/sales/order/{id}/history",
                     "GET /openapi/sales/order/{field}/options" -> "query";
             case "GET /openapi/sales/order/{id}/quotas" -> "transfer";
+            case "GET /openapi/sales/order/{id}/production" -> "query";
             case "POST /openapi/sales/order" -> "add";
-            case "PUT /openapi/sales/order" -> "update";
+            case "PUT /openapi/sales/order", "PUT /openapi/sales/order/adjust" -> "update";
             case "GET /openapi/sales/order/import-columns", "GET /openapi/sales/order/import-template",
                     "POST /openapi/sales/order/imports/excel", "POST /openapi/sales/order/imports" -> "import";
-            case "GET /openapi/sales/order/exports" -> "export";
+            case "GET /openapi/sales/order/exports", "GET /openapi/sales/order/{id}/row-fields/export" -> "export";
+            case "POST /openapi/sales/order/{id}/row-fields/import" -> "import";
             case "POST /openapi/sales/order/transitions/{transition}" -> SalesService.TRANSITIONS.contains(action) ? action : "";
             default -> "";
         };
@@ -508,8 +540,10 @@ public class OpenRoutes implements SmartInitializingSingleton {
         };
         var permissions = new ArrayList<String>();
         permissions.add("sales:order:query");
+        // 追溯同时要求目标查询。调整依据提交的字段在服务层另验调价或调量权限。
+        if (key.endsWith("/production")) permissions.add("order:productionorder:query");
         if (!operation.equals("query")) permissions.add("sales:order:" + operation);
-        if (operation.equals("import")) permissions.add("sales:order:add");
+        if (operation.equals("import")) permissions.add(key.endsWith("/row-fields/import") ? "sales:order:update" : "sales:order:add");
         return new Route(key.replace("{transition}", action), "销售订单", title, List.copyOf(permissions), false);
     }
 
@@ -542,7 +576,8 @@ public class OpenRoutes implements SmartInitializingSingleton {
      * @return 是否需要按外协单据展开授权
      */
     private boolean cooperationController(Class<?> type) {
-        return type == CooperationController.class || type == CooperationExcelController.class || type == CooperationRowController.class;
+        return type == CooperationController.class || type == CooperationExcelController.class
+                || type == CooperationRowController.class || type == CooperationAdjustmentController.class;
     }
 
     /**
@@ -671,7 +706,19 @@ public class OpenRoutes implements SmartInitializingSingleton {
         // 只有该业务枚举声明的流转动作可授权。
         var transitions = finance != null ? finance.transitions() : stock == null ? cooperation.transitions() : stock.transitions();
         // 先移除业务域前缀，再匹配方法及相对路径。财务选项使用资源在前的路径。
+        // 调整仅属于两种加工根单，不能凭其他单据的同名权限调用。
+        boolean adjustable = cooperation == CooperationKind.process || cooperation == CooperationKind.material;
+        // 只有物料加工和两种加工入库会带出审核时的出入库方案。
+        if (key.equals("GET /openapi/cooperation/{kind}/{id}/approval-plan")) {
+            if (cooperation != CooperationKind.material && cooperation != CooperationKind.fabricin
+                    && cooperation != CooperationKind.accessoryin) return null;
+            return new Route(key.replace("{kind}", cooperation.name()), cooperation.title, "查询自动收发方案",
+                    List.of(prefix + "query", prefix + "approve"), false);
+        }
         String operation = switch (key.replace(" " + area, " /")) {
+            case "GET /{kind}/{id}/adjustments" -> adjustable ? "adjustments" : "";
+            case "POST /{kind}/adjustments" -> adjustable ? "adjust" : "";
+            case "POST /{kind}/adjustments/approve", "POST /{kind}/adjustments/reject" -> adjustable ? "approveAdjustment" : "";
             case "GET /{kind}/page", "GET /{kind}/{id}", "GET /{kind}/{id}/history" -> "query";
             case "GET /{kind}/options/{field}" -> finance == null ? "query" : "";
             case "GET /{kind}/{field}/options" -> finance != null ? "query" : "";
@@ -688,6 +735,9 @@ public class OpenRoutes implements SmartInitializingSingleton {
         };
         // 一个权限点可能对应多个实际接口，目录展示具体用途。
         String title = switch (operation) {
+            case "adjustments" -> "查询调整下限及历史";
+            case "adjust" -> "提交加工调整";
+            case "approveAdjustment" -> key.endsWith("/approve") ? "审核加工调整" : "驳回加工调整";
             case "query" -> key.endsWith("/page") ? "查询列表" : key.endsWith("/{id}") ? "查询详情"
                     : key.endsWith("/history") ? "查询变更记录" : "查询关联选项";
             case "add" -> "新建草稿";
@@ -721,7 +771,7 @@ public class OpenRoutes implements SmartInitializingSingleton {
             permissions.add(prefix + "update");
         } else if (operation.equals("rowExport")) {
             permissions.add(prefix + "export");
-        } else if (!operation.equals("query")) {
+        } else if (!operation.equals("query") && !operation.equals("adjustments")) {
             permissions.add(prefix + operation);
         }
         if (operation.equals("import")) permissions.add(prefix + "add");
@@ -756,6 +806,7 @@ public class OpenRoutes implements SmartInitializingSingleton {
             }
             case "sample" -> path[3].equals("wage") ? "财务结算" : "报价与样衣";
             case "cooperation" -> "外协管理";
+            case "quality" -> "品质管理";
             case "finance" -> "财务结算";
             case "stock" -> "仓储与库存";
             case "basic", "workday" -> "基础档案";

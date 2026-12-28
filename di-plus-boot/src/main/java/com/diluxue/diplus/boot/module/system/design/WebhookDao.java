@@ -11,6 +11,12 @@ public interface WebhookDao {
     record Event(Long id,String requestId,Long hookId,int hookVersion,String resource,String button,int count,
                  String result,String envelope,String keyId,int revision,Long actor) {}
     record Summary(String requestId,String name,String category,String resource,String button,int count,String result,String time) {}
+    /**
+     * 仅按专用账号唯一键取仍启用的应用版本。撤权、换密钥或停用后的待发消息不可投递。
+     * @param account 应用专用账号，不使用代办人员主键
+     * @return 当前版本，已停用或不存在时为空
+     */
+    Integer applicationVersion(@Param("account") Long account);
     String dictionaryLabel(@Param("id") Long id,@Param("code") String code);
     List<Config> list(@Param("resource") String resource);
     Config get(@Param("id") long id);

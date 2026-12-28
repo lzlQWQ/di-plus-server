@@ -1,0 +1,103 @@
+-- 从 20261228.60 升级前、升级完成且首次应用授权前各执行一次，仅查询 open_endpoint。
+-- 与 OpenGateway 一致，按 HTTP 方法和路径模板精确核对当前键与历史 /admin/ 键。
+-- 预期 new_operations=85、authorization_keys=170、existing_grants=0。异常时停止升级并核实授权来源。
+-- 已按需授权的业务库需与授权基线逐项核对，不能据此自行清理授权。
+WITH new_operation AS (
+    SELECT 'GET /openapi/cooperation/material/{id}/adjustments' AS route
+    UNION ALL SELECT 'GET /openapi/cooperation/material/{id}/progress'
+    UNION ALL SELECT 'GET /openapi/cooperation/process/{id}/adjustments'
+    UNION ALL SELECT 'GET /openapi/material/pricing/exports'
+    UNION ALL SELECT 'GET /openapi/material/pricing/history'
+    UNION ALL SELECT 'GET /openapi/material/pricing/matches'
+    UNION ALL SELECT 'GET /openapi/material/pricing/page'
+    UNION ALL SELECT 'GET /openapi/material/pricing/{id}'
+    UNION ALL SELECT 'GET /openapi/order/task/exports'
+    UNION ALL SELECT 'GET /openapi/order/task/options'
+    UNION ALL SELECT 'GET /openapi/order/task/page'
+    UNION ALL SELECT 'GET /openapi/order/task/{id}'
+    UNION ALL SELECT 'GET /openapi/order/task/{id}/history'
+    UNION ALL SELECT 'GET /openapi/pageFields/finishedInspection/export'
+    UNION ALL SELECT 'GET /openapi/pageFields/finishedInspection/extensions'
+    UNION ALL SELECT 'GET /openapi/pageFields/finishedInspection/page'
+    UNION ALL SELECT 'GET /openapi/pageFields/materialPricing/export'
+    UNION ALL SELECT 'GET /openapi/pageFields/materialPricing/extensions'
+    UNION ALL SELECT 'GET /openapi/pageFields/materialPricing/page'
+    UNION ALL SELECT 'GET /openapi/pageFields/orderTask/export'
+    UNION ALL SELECT 'GET /openapi/pageFields/orderTask/extensions'
+    UNION ALL SELECT 'GET /openapi/pageFields/orderTask/page'
+    UNION ALL SELECT 'GET /openapi/pageFields/qualityPlan/export'
+    UNION ALL SELECT 'GET /openapi/pageFields/qualityPlan/extensions'
+    UNION ALL SELECT 'GET /openapi/pageFields/qualityPlan/page'
+    UNION ALL SELECT 'GET /openapi/quality/finished/exports'
+    UNION ALL SELECT 'GET /openapi/quality/finished/page'
+    UNION ALL SELECT 'GET /openapi/quality/finished/preview'
+    UNION ALL SELECT 'GET /openapi/quality/finished/{id}'
+    UNION ALL SELECT 'GET /openapi/quality/finished/{id}/history'
+    UNION ALL SELECT 'GET /openapi/quality/finished/{id}/row-fields/export'
+    UNION ALL SELECT 'GET /openapi/quality/plan/baselines'
+    UNION ALL SELECT 'GET /openapi/quality/plan/exports'
+    UNION ALL SELECT 'GET /openapi/quality/plan/matches'
+    UNION ALL SELECT 'GET /openapi/quality/plan/page'
+    UNION ALL SELECT 'GET /openapi/quality/plan/{id}'
+    UNION ALL SELECT 'GET /openapi/quality/plan/{id}/history'
+    UNION ALL SELECT 'GET /openapi/stock/warning/purchases/{id}'
+    UNION ALL SELECT 'GET /openapi/supply/AccessoryQuality/statistics'
+    UNION ALL SELECT 'GET /openapi/supply/AccessoryQuality/{id}/row-fields/export'
+    UNION ALL SELECT 'GET /openapi/supply/FabricQuality/statistics'
+    UNION ALL SELECT 'GET /openapi/supply/FabricQuality/{id}/row-fields/export'
+    UNION ALL SELECT 'POST /openapi/cooperation/material/adjustments'
+    UNION ALL SELECT 'POST /openapi/cooperation/material/adjustments/approve'
+    UNION ALL SELECT 'POST /openapi/cooperation/material/adjustments/reject'
+    UNION ALL SELECT 'POST /openapi/cooperation/process/adjustments'
+    UNION ALL SELECT 'POST /openapi/cooperation/process/adjustments/approve'
+    UNION ALL SELECT 'POST /openapi/cooperation/process/adjustments/reject'
+    UNION ALL SELECT 'POST /openapi/material/pricing'
+    UNION ALL SELECT 'POST /openapi/order/accessory-purchase/warnings/{id}'
+    UNION ALL SELECT 'POST /openapi/order/fabric-purchase/warnings/{id}'
+    UNION ALL SELECT 'POST /openapi/order/task'
+    UNION ALL SELECT 'POST /openapi/pageFields/finishedInspection/import'
+    UNION ALL SELECT 'POST /openapi/pageFields/finishedInspection/webhook-events'
+    UNION ALL SELECT 'POST /openapi/pageFields/materialPricing/import'
+    UNION ALL SELECT 'POST /openapi/pageFields/materialPricing/webhook-events'
+    UNION ALL SELECT 'POST /openapi/pageFields/orderTask/import'
+    UNION ALL SELECT 'POST /openapi/pageFields/orderTask/webhook-events'
+    UNION ALL SELECT 'POST /openapi/pageFields/qualityPlan/import'
+    UNION ALL SELECT 'POST /openapi/pageFields/qualityPlan/webhook-events'
+    UNION ALL SELECT 'POST /openapi/quality/finished'
+    UNION ALL SELECT 'POST /openapi/quality/finished/rechecks'
+    UNION ALL SELECT 'POST /openapi/quality/finished/{id}/row-fields/import'
+    UNION ALL SELECT 'POST /openapi/quality/plan'
+    UNION ALL SELECT 'POST /openapi/supply/AccessoryQuality/{id}/row-fields/import'
+    UNION ALL SELECT 'POST /openapi/supply/FabricQuality/{id}/row-fields/import'
+    UNION ALL SELECT 'PUT /openapi/material/pricing'
+    UNION ALL SELECT 'PUT /openapi/material/pricing/approvals'
+    UNION ALL SELECT 'PUT /openapi/material/pricing/disables'
+    UNION ALL SELECT 'PUT /openapi/order/task'
+    UNION ALL SELECT 'PUT /openapi/order/task/assignments'
+    UNION ALL SELECT 'PUT /openapi/order/task/cancellations'
+    UNION ALL SELECT 'PUT /openapi/order/task/completions'
+    UNION ALL SELECT 'PUT /openapi/order/task/receipts'
+    UNION ALL SELECT 'PUT /openapi/order/task/reminders'
+    UNION ALL SELECT 'PUT /openapi/pageFields/finishedInspection/values'
+    UNION ALL SELECT 'PUT /openapi/pageFields/materialPricing/values'
+    UNION ALL SELECT 'PUT /openapi/pageFields/orderTask/values'
+    UNION ALL SELECT 'PUT /openapi/pageFields/qualityPlan/values'
+    UNION ALL SELECT 'PUT /openapi/quality/finished'
+    UNION ALL SELECT 'PUT /openapi/quality/finished/approvals'
+    UNION ALL SELECT 'PUT /openapi/quality/finished/revocations'
+    UNION ALL SELECT 'PUT /openapi/quality/finished/voids'
+    UNION ALL SELECT 'PUT /openapi/quality/plan'
+    UNION ALL SELECT 'PUT /openapi/quality/plan/publications'
+),
+grant_key AS (
+    SELECT CONVERT(route USING ascii) COLLATE ascii_bin AS route
+    FROM new_operation
+    UNION ALL
+    SELECT CONVERT(REPLACE(route, ' /openapi/', ' /admin/') USING ascii) COLLATE ascii_bin
+    FROM new_operation
+)
+SELECT (SELECT COUNT(DISTINCT route) FROM new_operation) AS new_operations,
+       COUNT(DISTINCT k.route) AS authorization_keys,
+       COUNT(e.app_id) AS existing_grants
+FROM grant_key k
+LEFT JOIN open_endpoint e ON e.route=k.route;

@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.diluxue.diplus.boot.module.system.design.WebhookDao">
+  <!-- 专用账号唯一对应一个应用。仅比对启用状态和授权版本，不读取凭据。 -->
+  <select id="applicationVersion" resultType="integer">
+    SELECT version FROM open_app WHERE account_id=#{account} AND enabled=1
+  </select>
   <select id="dictionaryLabel" resultType="string">SELECT v.data_label FROM dict_data v JOIN dict d ON d.id=v.dict_id
     WHERE v.id=#{id} AND d.dict_code=#{code} AND d.deleted=0 AND v.deleted=0 AND d.disabled_flag=0 AND v.disabled_flag=0</select>
   <select id="list" resultType="com.diluxue.diplus.boot.module.system.design.WebhookDao$Config">

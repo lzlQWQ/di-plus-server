@@ -1,6 +1,14 @@
 package com.diluxue.diplus.boot.module.system.openapi;
 
 import com.baomidou.mybatisplus.core.toolkit.IdWorker;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.diluxue.diplus.base.common.domain.PageResult;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.base.common.util.PageUtil;
+import com.diluxue.diplus.boot.module.system.openapi.OpenFields.OpenCall;
+import com.diluxue.diplus.boot.module.system.openapi.dao.OpenCallDao;
+import com.diluxue.diplus.boot.module.system.openapi.domain.dto.query.OpenCallQueryDTO;
+import lombok.extern.slf4j.Slf4j;
 import com.diluxue.diplus.base.common.util.DateUtil;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.SelectOptionVO;
@@ -18,8 +26,13 @@ import java.util.stream.Collectors;
 
 /** 应用、逐接口授权和密钥生命周期。应用创建时建立无任何角色的专属身份。 */
 @Service
+@Slf4j
 @RequiredArgsConstructor
 public class OpenAppService {
+    /** 调用记录在高并发下增长较快，保持原有单次读取上限。 */
+    private static final int CALL_PAGE_LIMIT = 100;
+    private final OpenCallDao callDao;
+    private final ResolvedDataScope.EmployeeNames employeeNames;
     private final JdbcTemplate db;
     private final FieldAccess fields;
     private final UserService users;
@@ -182,25 +195,36 @@ public class OpenAppService {
                 g.level(),RequestUtil.getRequestUserId(),DateUtil.now(),id);
     }
 
-    public Map<String,Object> logs(Long id,String requestId,Boolean success,int page,int size) {
-        check(page>=1 && size>0 && size<=100,"分页参数错误");
-        String where = " FROM open_call c LEFT JOIN open_app a ON a.id=c.app_id LEFT JOIN user u ON u.id=c.actor_id WHERE 1=1";
-        var args = new ArrayList<Object>();
-        if (id!=null) { where+=" AND c.app_id=?"; args.add(id); }
-        if (requestId!=null && !requestId.isBlank()) {
-            check(fields.canView("openCall","requestId") && OpenGateway.validId(requestId),"无权筛选或请求 ID 无效");
-            where+=" AND c.request_id=?"; args.add(requestId);
-        }
-        if (success!=null) {
-            check(fields.canView("openCall","success"),"无权筛选调用结果");
-            where+=" AND c.success=?"; args.add(success);
-        }
-        long total = db.queryForObject("SELECT COUNT(*)"+where,Long.class,args.toArray());
-        args.add(size);
-        args.add((page-1L)*size);
-        var records = db.queryForList("SELECT CAST(c.id AS CHAR) id,a.app_id appId,c.request_id requestId,c.route,u.real_name actor,"
-                + "c.delegated,c.result_code code,c.http_status status,c.duration_ms duration,c.success,c.create_time created"
-                + where+" ORDER BY c.create_time DESC,c.id DESC LIMIT ? OFFSET ?",args.toArray());
-        return Map.of("total",total,"list",records.stream().map(row -> output(row,"openCall")).toList());
+    /**
+     * 执行流程：复核分页边界 -> 按需复核应用、请求和结果筛选权，缺权时拒绝 ->
+     * 仅接受已授权表头 -> 依据姓名权限限制员工关联 -> 统计并返回稳定排序的一页。
+     *
+     * @param query 已完成结构校验的后台查询
+     * @return 当前条件下的总数和调用摘要
+     * @throws BusinessException 页码越界、条件非法或缺少相应字段查看权时拒绝
+     */
+    public PageResult<OpenCall> logs(OpenCallQueryDTO query) {
+        // 只记录页码，避免将表头中的个人信息和请求标识写入应用日志。
+        log.info("开放平台 - 查询调用日志, pageNum: {}", query.getPageNum());
+        // 保持旧接口的分页边界，阻止超大偏移量溢出。
+        check(query.getPageNum() >= 1 && query.getPageNum() <= Integer.MAX_VALUE
+                && query.getPageSize() >= 1 && query.getPageSize() <= CALL_PAGE_LIMIT, "分页参数错误");
+        // 按应用内部键定位须有应用列表权。日志自己的公开应用 ID 列仍按日志字段权查询。
+        check(query.getApp() == null || allowed("open:app:query"), "无权按应用筛选");
+        // 完整请求号沿用网关校验，部分文本仅由表头筛选接受。
+        check(query.getRequestId() == null || query.getRequestId().isBlank()
+                || (fields.canView("openCall", "requestId") && OpenGateway.validId(query.getRequestId())), "无权筛选或请求 ID 无效");
+        // 成功标志不依赖结果码查看权。
+        check(query.getSuccess() == null || fields.canView("openCall", "success"), "无权筛选调用结果");
+        // 排序只能通过表头白名单，旧版列名参数不传给分页插件。
+        query.setSortItemList(null);
+        // 统一检查表头授权、重复条件和方向，统计与页面使用相同的条件。
+        Page<OpenCall> page = PageUtil.convert2PageQuery(query);
+        // 员工姓名仅在同时拥有执行人字段和员工姓名权限时关联。
+        ResolvedDataScope scope = fields.canView("openCall", "actor") ? employeeNames.employeeNameScope() : null;
+        // 待确认是结果码派生标签，缺少该权限时与其他未成功调用合并。
+        List<OpenCall> rows = callDao.queryPage(page, query, scope, fields.canView("openCall", "code"));
+        // 输出模型由字段权限序列化器按当前用户裁剪。
+        return PageUtil.convert2PageResult(page, rows);
     }
 }

@@ -10,6 +10,7 @@ import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductIte
 import static com.diluxue.diplus.boot.module.system.design.PageDesignService.allowed;
 import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationService;
 import com.diluxue.diplus.boot.module.business.finance.service.FinanceService;
+import com.diluxue.diplus.boot.module.business.finished.service.FinishedInspectionService;
 import com.diluxue.diplus.boot.module.business.mps.service.MpsService;
 import com.diluxue.diplus.boot.module.business.notice.service.NoticeKind;
 import com.diluxue.diplus.boot.module.business.notice.service.NoticeService;
@@ -42,6 +43,7 @@ public class WebhookPayload {
     private final ObjectProvider<SalesService> sales;
     private final ObjectProvider<MpsService> mps;
     private final ObjectProvider<NoticeService> notices;
+    private final ObjectProvider<FinishedInspectionService> inspections;
 
     public record Source(String path,String label,String type) {}
     public record Node(String key,String kind,String path,String value,List<Node> children) {}
@@ -50,7 +52,7 @@ public class WebhookPayload {
             .collect(java.util.stream.Collectors.toUnmodifiableSet());
     private static final Set<String> PRIVATE=Set.of("submitted","submittedFields","fileKey","creatorUserType","createBy","updateBy",
             "ownerSetId","departmentId","version","extensionVersion","deleted","checkBy","approvedBy","financeBy","uploadBy",
-            "children","subItemOptions","colorOptions","materialReadonly","autoCode");
+            "children","subItemOptions","colorOptions","materialReadonly","warningLinked","autoCode");
     private static final Set<String> MODES=Set.of("RAW","DISPLAY","URL","BASE64","CONST","OBJECT","ARRAY","REQUEST_ID","ACTION","TIME");
     private static final Map<String,String> LABELS=Map.ofEntries(Map.entry("id","主键"),Map.entry("code","编码"),Map.entry("name","名称"),
             Map.entry("sizeId","尺码 ID"),Map.entry("imageType","图片类型"),Map.entry("sortOrder","排序"),Map.entry("file","图片"),
@@ -66,7 +68,7 @@ public class WebhookPayload {
         result.put("id",new Source("id","主键","Long"));
         if (module==PageModule.mpsOrder || module.notice()!=null) productionCatalog(module,result);
         else if (module.stock()!=null || module.cooperation()!=null || module.finance()!=null
-                || module==PageModule.salesOrder || "sample_document".equals(module.table)) documentCatalog(module,result);
+                || module==PageModule.salesOrder || module==PageModule.finishedInspection || "sample_document".equals(module.table)) documentCatalog(module,result);
         else describe(resource,WebhookSources.model(module),"","",result,0);
         if (module == PageModule.supplyBom && result.containsKey("revision") && allowed("productItem","query")
                 && access.canView("productItem","materials")) {
@@ -176,7 +178,12 @@ public class WebhookPayload {
     private void documentCatalog(PageModule module,Map<String,Source> result) {
         java.util.function.Predicate<String> authorized;
         java.util.function.Predicate<String> lineColumn;
-        if (module==PageModule.salesOrder) {
+        if (module==PageModule.finishedInspection) {
+            // 缺陷图仅在原检验单呈现，内部文件主键不作为可映射文本。
+            var service=inspections.getObject();
+            authorized=key -> !Set.of("defectImages","availableQty").contains(key) && service.authorized(key);
+            lineColumn=Set.of("kind","label","standard","tolerance","actual","qualified","note")::contains;
+        } else if (module==PageModule.salesOrder) {
             // 销售价格、金额和使用额度必须同时具备明细组和各自字段权。
             authorized=sales.getObject()::authorized;
             lineColumn=Set.of("skuId","po","quantity","price","amount","used","available","lineRemark")::contains;
@@ -198,7 +205,20 @@ public class WebhookPayload {
         } else if (module.cooperation()!=null) {
             var kind=module.cooperation();
             var service=cooperation.getObject();
-            authorized=key -> !key.equals("available") && service.authorized(kind,key);
+            // 调整申请和合同在专属操作内授权，不能经外协原单的普通详情映射。
+            authorized=key -> !Set.of("available","adjustmentReason","adjustmentStatus","adjustmentTime","contractText",
+                    "craftName","craftPrice","installmentDate","installmentAmount","installmentNote").contains(key)
+                    && service.authorized(kind,key);
+            // 调整只开放已批准的行键及后续授权动态值，保留以上业务原文字段的禁止映射约束。
+            if (kind.bom() && service.authorized(kind,"quantity") && service.authorized(kind,"lines")
+                    && service.authorized(kind,"status") && service.authorized(kind,"adjustmentStatus")) {
+                for (var group : List.of("adjustmentCrafts","adjustmentTerms")) {
+                    if (!service.authorized(kind,DetailColumn.permission(group))) continue;
+                    var label = DetailColumn.sections(kind.resource).get(group);
+                    result.put(group,new Source(group,label,"ARRAY"));
+                    result.put(group+".id",new Source(group+".id",label+" / 主键","Long"));
+                }
+            }
             // 退料和核销的原批次继承自领料行，仅能在明细组内映射。
             lineColumn=key -> kind.columns.contains(key) || key.equals(kind.outside() ? "stockId" : "amount");
         } else {
@@ -210,6 +230,15 @@ public class WebhookPayload {
             lineColumn=key -> kind.columns.contains(key) || key.equals("lineAmount");
         }
         boolean visible=authorized.test("lines");
+        // 归还流水独立授权，不能仅凭借出行或本次登记权限获得历史字段。
+        if (module==PageModule.sampleLoan && visible && PageDesignService.allowed("sampleLoan","returnHistory")
+                && List.of("status","sourceId","quantity","color","size","returnDate","returnQuantity").stream().allMatch(authorized)) {
+            result.put("returns",new Source("returns","归还记录","ARRAY"));
+            result.put("returns.id",new Source("returns.id","归还记录 / 流水主键","Long"));
+            result.put("returns.lineId",new Source("returns.lineId","归还记录 / 原借出行主键","Long"));
+            result.put("returns.returnDate",new Source("returns.returnDate","归还记录 / 登记时间","String"));
+            result.put("returns.returnQuantity",new Source("returns.returnQuantity","归还记录 / 本次归还","String"));
+        }
         if (visible) {
             result.put("lines",new Source("lines","单据明细","ARRAY"));
             result.put("lines.id",new Source("lines.id","单据明细 / 主键","Long"));
@@ -231,12 +260,14 @@ public class WebhookPayload {
             FieldProperty property=field.getAnnotation(FieldProperty.class);
             String key=field.getName();
             if (property==null || key.equals("lines") || !authorized.test(key)) continue;
+            // 历史件数只属于具体归还记录，单头没有此值。
+            if (module==PageModule.sampleLoan && key.equals("returnQuantity")) continue;
             boolean child=lineColumn.test(key);
             if (child && !visible) continue;
             String path=(child?"lines.":"")+key;
             String label=(child?"单据明细 / ":"")+property.name();
             result.put(path,new Source(path,label,"String"));
-            if (key.endsWith("Id")) {
+            if (key.endsWith("Id") && module!=PageModule.finishedInspection) {
                 String name=path.substring(0,path.length()-2)+"Name";
                 if (module==PageModule.salesOrder && key.equals("skuId")) name="lines.skuLabel";
                 if (module.finance()!=null && key.equals("sourceId")) name="lines.sourceLabel";
@@ -309,9 +340,31 @@ public class WebhookPayload {
                 if (resource.equals("supplySchedule") && Set.of("occupied","available").contains(key)) continue;
                 // 制单编号与配码行键必须通过实际来源授权，报工与验收还需上级单据的授权。
                 if ((key.equals("mpsId") || key.equals("mpsLineId")) && !executionVisible(resource,key)) continue;
-                // 卷匹和疵点是结构化登记，不能按单一标量读取组内数据或文件键。
-                if (Set.of("rolls","flaws","rollNo","rollQuantity","rollRejected","flawRollNo",
-                        "flawName","flawPosition","flawPoints","flawQuantity","flawImages").contains(key)) continue;
+                // 各组有持久行键，整组与逐列分别授权。禁止把整段 JSON 当成字符串发送。
+                var sections = DetailColumn.sections(resource);
+                if (sections.containsKey(key)) {
+                    var groupLabel = sections.get(key);
+                    result.put(key,new Source(key,groupLabel,"ARRAY"));
+                    result.put(key+".id",new Source(key+".id",groupLabel+" / 主键","Long"));
+                    continue;
+                }
+                // 疵点图片走已复核的主单附件通道，不能直接外发文件键。
+                if ("flawImages".equals(key)) continue;
+                var inspectionGroup = switch (key) {
+                    case "testName","testUnit","testMin","testMax","testValue","testResult" -> "tests";
+                    case "rollNo","rollQuantity","rollRejected","dyeLot","shade","deltaE" -> "rolls";
+                    case "flawRollNo","flawName","flawPosition","flawPoints","flawQuantity" -> "flaws";
+                    default -> null;
+                };
+                if (inspectionGroup != null) {
+                    if (!sections.containsKey(inspectionGroup) || !access.canView(resource,inspectionGroup)) continue;
+                    if ("testResult".equals(key) && (!access.canView(resource,"testMin") || !access.canView(resource,"testMax")
+                            || !access.canView(resource,"testValue"))) continue;
+                    var child=inspectionGroup+"."+key;
+                    result.put(child,new Source(child,sections.get(inspectionGroup)+" / "+label,"String"));
+                    continue;
+                }
+                if (!inspectionFieldVisible(key)) continue;
                 // 检验员的关联键和姓名都要求人员查看权，记录范围由供应链服务按已保存单据复核。
                 if (key.equals("inspectorId") && !(PageDesignService.granted("system:user:query")
                         && access.canView("systemUser","realName"))) continue;
@@ -336,6 +389,20 @@ public class WebhookPayload {
             if(!detail || array || image)result.put(path,new Source(path,title+label,image?(array?"IMAGES":"IMAGE"):detail?"ARRAY":array?"VALUES":child.getSimpleName()));
             if(detail && !FileVO.class.equals(child))describe(resource,child,path+".",title+label+" / ",result,depth+1);
         }
+    }
+
+    /** 按方案实际字段授权 -> 客户另验档案权限 -> 投递时由检验单重新核对已保存版本。 */
+    private boolean inspectionFieldVisible(String key) {
+        return switch (key) {
+            case "qualityCustomerId" -> allowed("qualityPlan","query") && access.canView("qualityPlan","customerId")
+                    && allowed("customer","query") && access.canView("customer","name");
+            case "qualityPlanId" -> allowed("qualityPlan","query");
+            case "qualityPlanName" -> allowed("qualityPlan","query") && access.canView("qualityPlan","name");
+            case "qualityDate" -> allowed("qualityPlan","query") && access.canView("qualityPlan","effectiveDate");
+            case "qualityRequirement" -> allowed("qualityPlan","query") && access.canView("qualityPlan","requirement");
+            case "qualityTolerance" -> allowed("qualityPlan","query") && access.canView("qualityPlan","tolerance");
+            default -> true;
+        };
     }
 
     /** 校验制单的查询和单号权限 -> 配码来源另查制单明细 -> 间接引用再核对排产或外发。 */
@@ -363,6 +430,27 @@ public class WebhookPayload {
 
     /** 仅登记业务服务允许返回的未单独注册投影属性。 */
     private boolean nestedVisible(String resource,String prefix,String key) {
+        if (Set.of("processingLineId","processingNo").contains(key)) {
+            if (!Set.of("fabricPurchase","accessoryPurchase").contains(resource) || !"lines.".equals(prefix)
+                    || !access.canView(resource+"Line","itemId") || !allowed("cooperationMaterial","query")) return false;
+            var service=cooperation.getObject();
+            return List.of("number","lines","lineType","materialId").stream()
+                    .allMatch(field -> service.authorized(PageModule.cooperationMaterial.cooperation(), field));
+        }
+        // 规则详情没有采购历史行。任务责任人、节点和逾期标志同原单复核关联字段。
+        if ("materialPricing".equals(resource) && Set.of("orderNo","orderDate","quantity").contains(key)) return false;
+        if ("qualityPlan".equals(resource) && Set.of("customerId","customerName").contains(key))
+            return allowed("customer","query") && access.canView("customer","name");
+        if ("orderTask".equals(resource)) {
+            return switch (key) {
+                case "mine","manageable" -> false;
+                case "assigneeId","assigneeName" -> PageDesignService.granted("system:user:query") && access.canView("systemUser","realName");
+                case "milestoneId","nodeName" -> access.canView("productionOrder","milestones")
+                        && access.canView("productionOrderMilestone","nodeName");
+                case "overdue" -> access.canView(resource,"status") && access.canView(resource,"dueDate");
+                default -> true;
+            };
+        }
         if ("customer".equals(resource) && "addresses.".equals(prefix)) {
             return switch (key) {
                 case "id" -> true;

@@ -202,6 +202,25 @@ class PageNotificationsTest {
         verifyNoInteractions(design);
     }
 
+    /** 执行流程：保留用户操作权但撤销应用别名路由 -> 自动动作被跳过，手动动作拒绝，均不入队。 */
+    @Test
+    void legacyOpenActionsCheckTheAliasRoute() {
+        // 配置本地别名，测试只检查入队，不执行任何网络请求。
+        var env = new MockEnvironment().withProperty("diplus.page-hooks.local", "http://127.0.0.1/unused");
+        var design = service(new PageNotifications(dao, ids, env));
+        grant("product:item:query", "product:item:update", "product:item:webhook");
+        // 保留当前代办身份，仅阻断应用的独立通知路由。
+        RequestUtil.setOpenAccount(5L);
+        RequestUtil.setOpenRouteVerifier(key -> {
+            assertEquals("POST /openapi/product/item/{id}/webhook", key);
+            throw new BusinessException("应用未获得通知操作");
+        });
+        // 业务已提交后的动作不影响原业务，手动调用返回权限错误。
+        design.notifySuccess("productItem", "update", List.of(8L));
+        assertThrows(BusinessException.class, () -> design.manual("productItem", 9L, 4));
+        verify(dao, never()).enqueue(any(), any());
+    }
+
     /** 旧布局有联动 -> 新版本解绑 -> 不得使用旧绑定，也不能借成功通知触发独立按钮。 */
     @Test
     void respectsUnpublishedBindingAndSeparatesManualAction() {

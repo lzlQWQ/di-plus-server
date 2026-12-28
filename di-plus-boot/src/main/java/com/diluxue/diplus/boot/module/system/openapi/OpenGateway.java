@@ -1,7 +1,9 @@
 package com.diluxue.diplus.boot.module.system.openapi;
 
 import com.baomidou.mybatisplus.core.toolkit.IdWorker;
+import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.util.DateUtil;
+import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.module.support.audit.context.AuditContextHolder;
 import com.diluxue.diplus.base.module.support.excelimport.enumeration.ExcelImportStatusEnum;
@@ -160,8 +162,7 @@ public class OpenGateway extends OncePerRequestFilter {
         } catch (DuplicateKeyException duplicate) {
             return reject(call,res,409,"DUPLICATE_REQUEST");
         }
-        if (route == null || (!"GET".equals(req.getMethod()) && !"WRITE".equals(app.level)) ||
-                db.queryForObject("SELECT count(DISTINCT app_id) FROM open_endpoint WHERE app_id=? AND route IN (?,?)",Integer.class,app.id,route.key(),route.key().replace(" /openapi/"," /admin/")) != 1)
+        if (route == null || !granted(app, route))
             return reject(call,res,403,"ENDPOINT_DENIED");
         long actor = app.account;
         if (req.getHeader("X-Act-As") != null) {
@@ -181,6 +182,15 @@ public class OpenGateway extends OncePerRequestFilter {
                 if (db.queryForObject("SELECT count(*) FROM open_app WHERE id=? AND enabled=1 AND version=?",
                         Integer.class,app.id,app.version)!=1) throw new BusinessException("应用授权已变化");
             });
+            // 审核自动生成、审核或过账下游单据时，每个目标动作均需单独授权。
+            RequestUtil.setOpenRouteVerifier(target -> {
+                var operation = routes.binding(target).route();
+                var rights = RequestUtil.getUserPermission();
+                if (!Objects.equals(RequestUtil.getOpenAccount(), app.account) || rights == null
+                        || !operation.allowed(rights.getPermissionList()) || !granted(app, operation)) {
+                    throw new BusinessException(UserErrorCode.NO_PERMISSION);
+                }
+            });
             var state = (AuditRequestState) req.getAttribute(AuditRequestState.ATTRIBUTE);
             if (state != null) {
                 state.setRequestUser(user);
@@ -192,6 +202,19 @@ public class OpenGateway extends OncePerRequestFilter {
         call.accepted = true;
         res.setHeader("X-Execution-Mode",actor == app.account ? "application" : "delegated");
         return true;
+    }
+
+    /**
+     * 执行流程：按实际操作判读写级别，再核对当前键或历史兼容键。
+     * @param app 当前请求已认证的应用
+     * @param route 已登记的入口或下游动作
+     * @return 应用是否获准使用该操作
+     */
+    private boolean granted(App app, OpenRoutes.Route route) {
+        if (!route.key().startsWith("GET ") && !"WRITE".equals(app.level)) return false;
+        return Integer.valueOf(1).equals(db.queryForObject(
+                "SELECT count(DISTINCT app_id) FROM open_endpoint WHERE app_id=? AND route IN (?,?)",
+                Integer.class, app.id, route.key(), route.key().replace(" /openapi/", " /admin/")));
     }
 
     /** 数据库分钟桶跨实例串行扣减，时间取数据库时钟。 */

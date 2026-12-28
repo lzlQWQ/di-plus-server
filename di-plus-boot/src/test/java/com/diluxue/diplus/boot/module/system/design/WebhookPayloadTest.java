@@ -4,6 +4,8 @@ import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
+import com.diluxue.diplus.base.module.support.redis.RedisService;
 import com.diluxue.diplus.boot.module.business.design.controller.admin.PageRecordController;
 import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
 import com.diluxue.diplus.boot.module.business.order.service.OrderKind;
@@ -12,6 +14,7 @@ import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
 import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationService;
 import com.diluxue.diplus.boot.module.business.finance.service.FinanceKind;
 import com.diluxue.diplus.boot.module.business.finance.service.FinanceService;
+import com.diluxue.diplus.boot.module.business.finished.service.FinishedInspectionService;
 import com.diluxue.diplus.boot.module.business.mps.service.MpsService;
 import com.diluxue.diplus.boot.module.business.notice.service.NoticeKind;
 import com.diluxue.diplus.boot.module.business.notice.service.NoticeService;
@@ -22,11 +25,13 @@ import com.diluxue.diplus.boot.module.business.sample.service.SampleService;
 import org.springframework.beans.factory.ObjectProvider;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 import org.springframework.web.method.HandlerMethod;
 import org.springframework.web.servlet.HandlerMapping;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import java.util.*;
 import java.net.InetAddress;
 import static org.junit.jupiter.api.Assertions.*;
@@ -36,7 +41,7 @@ import static com.diluxue.diplus.boot.module.system.design.WebhookService.*;
 
 class WebhookPayloadTest {
     private final ObjectMapper json=new ObjectMapper();
-    private final WebhookPayload mapper=new WebhookPayload(json,null,null,null,null,null,null,null,null,null,null);
+    private final WebhookPayload mapper=new WebhookPayload(json,null,null,null,null,null,null,null,null,null,null,null);
     private final PageDesignService.Schema schema=new PageDesignService.Schema(1,List.of(),List.of(),null);
 
     @Test void customerLinksUseAuthorizedSnapshotLabelsWithoutReplacingRawIds() throws Exception {
@@ -62,7 +67,7 @@ class WebhookPayloadTest {
             when(access.canView("productItem","materials")).thenReturn(false);
             when(access.canView("customer","shippingAddress")).thenReturn(false);
             when(access.canView("supplyAccessoryQuality","defectImages")).thenReturn(false);
-            var payload=new WebhookPayload(json,access,null,null,null,null,null,null,null,null,null);
+            var payload=new WebhookPayload(json,access,null,null,null,null,null,null,null,null,null,null);
             var product=payload.catalog("productItem",schema);
             assertFalse(product.containsKey("techConsumption"));
             assertFalse(product.containsKey("techFee.price"));
@@ -137,7 +142,7 @@ class WebhookPayloadTest {
     @Test void inheritedSpecAndUnitFields() {
         var access=mock(com.diluxue.diplus.base.common.permission.FieldAccess.class);
         when(access.canView(anyString(),anyString())).thenReturn(true);
-        var sources=new WebhookPayload(json,access,null,null,null,null,null,null,null,null,null).catalog("materialAccessory",schema);
+        var sources=new WebhookPayload(json,access,null,null,null,null,null,null,null,null,null,null).catalog("materialAccessory",schema);
         assertTrue(sources.containsKey("specs.name"));
         assertTrue(sources.keySet().stream().anyMatch(k->k.startsWith("units.")));
         assertFalse(sources.keySet().stream().anyMatch(k->k.contains("submitted")));
@@ -211,7 +216,44 @@ class WebhookPayloadTest {
             @SuppressWarnings("unchecked")
             ObjectProvider<NoticeService> picking=mock(ObjectProvider.class);
             when(picking.getObject()).thenReturn(notices);
-            var payload=new WebhookPayload(json,access,null,null,provider,outsourcing,inventory,accounts,orders,production,picking);
+            // 缺陷图片不可按内部文件键对外发送，明细列独立撤权。
+            var serviceInspection=mock(FinishedInspectionService.class);
+            when(serviceInspection.authorized(anyString())).thenReturn(true);
+            when(serviceInspection.authorized("actual")).thenReturn(false);
+            @SuppressWarnings("unchecked")
+            ObjectProvider<FinishedInspectionService> inspections=mock(ObjectProvider.class);
+            when(inspections.getObject()).thenReturn(serviceInspection);
+            var payload=new WebhookPayload(json,access,null,null,provider,outsourcing,inventory,accounts,orders,production,picking,inspections);
+            var inspected=payload.catalog("finishedInspection",schema);
+            assertFalse(inspected.containsKey("defectImages"));
+            assertFalse(inspected.containsKey("availableQty"));
+            assertTrue(inspected.containsKey("batchQty"));
+            assertTrue(Collections.disjoint(payload.catalog("materialPricing",schema).keySet(),List.of("orderNo","orderDate","quantity")));
+            assertTrue(Collections.disjoint(payload.catalog("cooperationProcess",schema).keySet(),List.of("craftPrice","installmentAmount","contractText")));
+            assertFalse(payload.catalog("fabricPurchase",schema).containsKey("warningLinked"));
+            assertTrue(payload.catalog("fabricPurchase",schema).containsKey("lines.processingLineId"));
+            when(cooperation.authorized(CooperationKind.material,"number")).thenReturn(false);
+            assertFalse(payload.catalog("accessoryPurchase",schema).containsKey("lines.processingNo"));
+            when(cooperation.authorized(CooperationKind.material,"number")).thenReturn(true);
+            var fabricInspection=payload.catalog("supplyFabricQuality",schema);
+            assertTrue(Collections.disjoint(fabricInspection.keySet(),List.of("testName","testValue","dyeLot","deltaE")));
+            assertTrue(fabricInspection.keySet().containsAll(List.of("tests","tests.id","tests.testName","tests.testResult")));
+            when(access.canView("supplyFabricQuality","testValue")).thenReturn(false);
+            assertFalse(payload.catalog("supplyFabricQuality",schema).containsKey("tests.testResult"));
+            when(access.canView("supplyFabricQuality","tests")).thenReturn(false);
+            assertFalse(payload.catalog("supplyFabricQuality",schema).containsKey("tests.testName"));
+            when(access.canView("supplyFabricQuality","testValue")).thenReturn(true);
+            when(access.canView("supplyFabricQuality","tests")).thenReturn(true);
+            assertTrue(fabricInspection.containsKey("qualityPlanName"));
+            when(access.canView("qualityPlan","name")).thenReturn(false);
+            assertFalse(payload.catalog("supplyFabricQuality",schema).containsKey("qualityPlanName"));
+            when(access.canView("qualityPlan","name")).thenReturn(true);
+            assertFalse(inspected.containsKey("lines.actual"));
+            assertTrue(inspected.containsKey("lines.qualified"));
+            assertFalse(inspected.containsKey("qualified"));
+            assertTrue(payload.catalog("orderTask",schema).containsKey("title"));
+            assertTrue(payload.catalog("materialPricing",schema).containsKey("price"));
+            assertTrue(payload.catalog("qualityPlan",schema).containsKey("effectiveDate"));
             // 明细按原分组映射，不允许跨组发送被隐藏的价格和实时余额。
             var work=payload.catalog("mpsOrder",schema);
             // 已授权排产单公开制单行和锁排状态，产能维护的实时统计不在单据中。
@@ -248,7 +290,12 @@ class WebhookPayloadTest {
             assertTrue(receipt.containsKey("lines.sourceLabel") && receipt.containsKey("lines.sourceAmount"));
             assertFalse(receipt.containsKey("sourceRemaining") || receipt.containsKey("lines.sourceVersion"));
             var fabric=payload.catalog("supplyFabricQuality",schema);
-            assertFalse(fabric.containsKey("rolls") || fabric.containsKey("flawImages"));
+            assertTrue(fabric.keySet().containsAll(List.of("rolls","rolls.id","rolls.rollNo","flaws","flaws.id","flaws.flawName")));
+            assertTrue(Collections.disjoint(fabric.keySet(),List.of("rollNo","flawImages","flaws.flawImages")));
+            assertFalse(payload.catalog("supplyAccessoryQuality",schema).containsKey("rolls"));
+            when(access.canView("supplyFabricQuality","flaws")).thenReturn(false);
+            assertFalse(payload.catalog("supplyFabricQuality",schema).containsKey("flaws.flawName"));
+            when(access.canView("supplyFabricQuality","flaws")).thenReturn(true);
             // 明细列仅能从授权行内取值，实时余额不属于历史单据。
             var advance=payload.catalog("financeAdvance",schema);
             // 关联名称也必须跟随主键权限裁剪。
@@ -338,7 +385,7 @@ class WebhookPayloadTest {
         when(access.canView(anyString(),anyString())).thenReturn(true);
         when(access.canView("productionOrderLine","quantity")).thenReturn(false);
         when(access.canView("partnerSupplier","otherContactPhone")).thenReturn(false);
-        var payload=new WebhookPayload(json,access,null,null,null,null,null,null,null,null,null);
+        var payload=new WebhookPayload(json,access,null,null,null,null,null,null,null,null,null,null);
         assertFalse(payload.catalog("productionOrder",schema).containsKey("lines.quantity"));
         assertTrue(payload.catalog("accessoryPurchase",schema).containsKey("lines.quantity"));
         assertFalse(payload.catalog("productSizePartCategory",schema).containsKey("sizeGroupName"));
@@ -386,7 +433,7 @@ class WebhookPayloadTest {
         }
     }
 
-    /** 仅匹配到的选行、发送入口允许绑定单据和面辅料权限变体。 */
+    /** 选行、发送、批量更新与原单变更记录需绑定单据和面辅料权限变体。 */
     @Test void matchedWebhookPathBindsOnlyItsOwnResource() throws Exception {
         var request=new MockHttpServletRequest();
         var previous=RequestContextHolder.getRequestAttributes();
@@ -398,7 +445,7 @@ class WebhookPayloadTest {
                         method,org.springframework.web.bind.annotation.RequestMapping.class);
                 if (mapping==null) continue;
                 boolean scoped=java.util.Arrays.stream(mapping.path()).anyMatch(path ->
-                        path.contains("/webhook-") || path.equals("/values"));
+                        path.contains("/webhook-") || path.equals("/values") || path.equals("/{id}/history"));
                 request.setAttribute(HandlerMapping.BEST_MATCHING_HANDLER_ATTRIBUTE,new HandlerMethod(controller,method));
                 for (var kind:OrderKind.values()) {
                     request.setAttribute(HandlerMapping.URI_TEMPLATE_VARIABLES_ATTRIBUTE,Map.of("kind",kind.resource));
@@ -426,6 +473,70 @@ class WebhookPayloadTest {
         for(String url:List.of("http://localhost","https://127.0.0.1","https://[::1]","https://a@localhost","abc def"))
             assertThrows(BusinessException.class,()->WebhookTransport.validate(url));
     }
+    /**
+     * 执行流程：区分业务保存、旧通知与按钮通知 -> 撤去开放目标权限拒绝入队 -> 恢复授权并确认密封版本。
+     * @throws Exception 模拟载荷序列化失败时终止
+     */
+    @Test
+    void automaticOpenEventsRequireTheirOwnRouteAndCaptureAppVersion() throws Exception {
+        // 原档案与通用工作区有各自的路径，不能把两个通知通道视为同一个操作。
+        assertEquals("POST /openapi/product/item/{id}/webhook", PageModule.productItem.webhookRoute(true));
+        assertEquals("POST /openapi/material/item/webhook-events", PageModule.materialItem.webhookRoute(false));
+        assertEquals("POST /openapi/material/accessory/webhook-events", PageModule.materialAccessory.webhookRoute(false));
+        assertThrows(IllegalArgumentException.class, () -> PageModule.orderTask.webhookRoute(true));
+        assertThrows(IllegalArgumentException.class, () -> PageModule.productPrice.webhookRoute(false));
+        // 只使用模拟事件表和密封器，不连接真实地址。
+        var dao = mock(WebhookDao.class);
+        var transport = mock(WebhookTransport.class);
+        var design = mock(PageDesignService.class);
+        var payload = mock(WebhookPayload.class);
+        var redis = mock(RedisService.class);
+        var ids = mock(SnowflakeIdGenerator.class);
+        var business = mock(WebhookSources.class);
+        var service = new WebhookService(redis, dao, transport, payload, null, design, null, null, null, null, ids);
+        ReflectionTestUtils.setField(service, "business", business);
+        // 使用真实动作入口，模板只引用系统生成请求号，不读取其他业务资料。
+        var layout = new PageDesignService.Appearance(List.of(), List.of(), List.of(), List.of(), List.of(), List.of(),
+                Map.of(), Map.of("完成", new PageDesignService.Flow("webhook", "2", "complete")));
+        var page = new PageDesignService.Publication(1, List.of(), List.of(), layout);
+        when(ids.nextLongId()).thenReturn(7L, 8L);
+        when(dao.get(2L)).thenReturn(new WebhookDao.Config(2L, "orderTask", "group", "name", "sealed", false, 1));
+        when(dao.applicationVersion(5L)).thenReturn(17);
+        when(transport.open("config:2", "sealed")).thenReturn(json.writeValueAsBytes(
+                new Secret("https://example.org", Map.of(), List.of(new Node("req", "REQUEST_ID", null, null, null)))));
+        when(transport.seal(eq("event:8"), any())).thenReturn("sealed-event");
+        when(design.schema("orderTask")).thenReturn(schema);
+        when(business.load("orderTask", 9L, Set.of())).thenReturn(Map.of("id", "9"));
+        // 即使用户有全部业务权限，应用目标操作也须独立授权。
+        var user = mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        when(user.getUserId()).thenReturn(3L);
+        try {
+            RequestUtil.setRequestUser(user);
+            RequestUtil.setOpenAccount(5L);
+            RequestUtil.setOpenRouteVerifier(key -> {
+                assertEquals("POST /openapi/pageFields/orderTask/webhook-events", key);
+                throw new BusinessException("未授予应用通知权限");
+            });
+            // 未授权时只允许留下拒绝摘要，不能读取来源或生成可派送的正文。
+            service.afterSuccess("orderTask", page, "complete", List.of(9L));
+            verify(dao).enqueue(argThat(event -> "REJECTED".equals(event.result()) && event.envelope() == null));
+            verifyNoInteractions(business);
+            // 授权后才能读取主键并在密封信封内保留本应用版本。
+            RequestUtil.setOpenRouteVerifier(key -> assertEquals("POST /openapi/pageFields/orderTask/webhook-events", key));
+            service.afterSuccess("orderTask", page, "complete", List.of(9L));
+            verify(dao).enqueue(argThat(event -> "PENDING".equals(event.result()) && "sealed-event".equals(event.envelope())));
+            // 只查看交给密封器的模拟内容，待发记录中只允许密文。
+            var captured = ArgumentCaptor.forClass(byte[].class);
+            verify(transport).seal(eq("event:8"), captured.capture());
+            assertEquals(17, json.readTree(captured.getValue()).path("appVersion").asInt());
+        } finally {
+            // 清理开放身份与目标路由回调。
+            RequestUtil.remove();
+        }
+    }
+
+    /** 执行流程：逐条领取 -> 核对人员代次和应用版本 -> 只投递仍有效的开放请求及普通管理端请求。 */
     @Test void deliveryRechecksSessionBeforePosting() throws Exception {
         var dao=mock(WebhookDao.class);
         var transport=mock(WebhookTransport.class);
@@ -433,23 +544,34 @@ class WebhookPayloadTest {
         var redis=mock(com.diluxue.diplus.base.module.support.redis.RedisService.class);
         var service=new WebhookService(redis,dao,transport,mapper,pages,null,null,null,null,null,null);
         when(transport.keyId()).thenReturn("local");
-        when(dao.pending("local")).thenReturn(List.of(1L,3L));
+        // 依次模拟正常、人员撤权、应用停用、授权变更、旧版开放待发和普通管理端事件。
+        var events = List.of(1L, 3L, 4L, 5L, 6L, 7L);
+        when(dao.pending("local")).thenReturn(events);
         when(dao.claim(anyLong())).thenReturn(1);
-        for(long id:List.of(1L,3L)){
+        for(long id:events){
             when(dao.event(id)).thenReturn(new WebhookDao.Event(id,"req"+id,2L,1,"productItem","btn",1,"SENDING","test","local",1,2L));
-            when(transport.open("event:"+id,"test")).thenReturn(json.writeValueAsBytes(Map.of(
-                    "account",5,"accountGeneration","app","actorGeneration","original","body","e30=")));
+            // 老版本无应用版本，管理端原本就没有应用身份。
+            var snapshot = new HashMap<String,Object>(Map.of("actorGeneration","original","body","e30="));
+            if (id != 7L) snapshot.putAll(Map.of("account",5,"accountGeneration","app"));
+            if (id < 6L) snapshot.put("appVersion",17);
+            when(transport.open("event:"+id,"test")).thenReturn(json.writeValueAsBytes(snapshot));
         }
         when(dao.get(2L)).thenReturn(new WebhookDao.Config(2L,"productItem","group","name","sealed",false,1));
         when(pages.current("productItem")).thenReturn(new PageDesignDao.Page("productItem",1,"{\"fields\":[],\"actions\":[]}"));
         when(transport.open("config:2","sealed")).thenReturn(json.writeValueAsBytes(new Secret("https://example.org",Map.of(),template)));
-        when(redis.getOrInitLoginGeneration(2L)).thenReturn("original","revoked");
+        when(redis.getOrInitLoginGeneration(2L)).thenReturn("original","revoked","original");
         when(redis.getOrInitLoginGeneration(5L)).thenReturn("app");
+        // 撤销应用端点或代办都会递增版本。被停用的应用返回空值。
+        when(dao.applicationVersion(5L)).thenReturn(17, null, 18);
         when(transport.post(any(),any(),any(),any())).thenReturn("HTTP_204");
         service.dispatch();
         verify(dao).finish(1L,"HTTP_204");
         verify(dao).finish(3L,"CANCELLED");
-        verify(transport,times(1)).post(any(),any(),any(),any());
+        verify(dao).finish(4L,"CANCELLED");
+        verify(dao).finish(5L,"CANCELLED");
+        verify(dao).finish(6L,"CANCELLED");
+        verify(dao).finish(7L,"HTTP_204");
+        verify(transport,times(2)).post(any(),any(),any(),any());
     }
     @Test void cancelledOrClaimedRowsNeverSentTwice() throws Exception {
         var dao=mock(WebhookDao.class);

@@ -98,6 +98,14 @@ import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.vo.CooperationFields;
 import com.diluxue.diplus.boot.module.business.finance.domain.vo.FinanceFields;
 import com.diluxue.diplus.boot.module.business.finance.service.FinanceService;
+import com.diluxue.diplus.boot.module.business.task.service.OrderTaskService;
+import com.diluxue.diplus.boot.module.business.finished.service.FinishedInspectionService;
+import com.diluxue.diplus.boot.module.business.material.pricing.service.MaterialPricingService;
+import com.diluxue.diplus.boot.module.business.quality.service.QualityPlanService;
+import com.diluxue.diplus.boot.module.business.task.domain.vo.OrderTaskVO;
+import com.diluxue.diplus.boot.module.business.finished.domain.vo.FinishedInspectionFields;
+import com.diluxue.diplus.boot.module.business.material.pricing.domain.vo.MaterialPricingVO;
+import com.diluxue.diplus.boot.module.business.quality.domain.vo.QualityPlanVO;
 import com.diluxue.diplus.boot.module.business.mps.domain.vo.MpsFields;
 import com.diluxue.diplus.boot.module.business.mps.service.MpsService;
 import com.diluxue.diplus.boot.module.business.notice.domain.vo.NoticeFields;
@@ -107,6 +115,7 @@ import com.diluxue.diplus.boot.module.business.workday.service.WorkdayService;
 import com.diluxue.diplus.boot.module.business.sales.service.SalesService;
 import com.diluxue.diplus.boot.module.business.sales.domain.vo.SalesFields;
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockFields;
+import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationAdjustmentService;
 import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationService;
 import com.diluxue.diplus.boot.module.business.stock.service.StockService;
 import com.diluxue.diplus.boot.module.business.sample.service.SampleKind;
@@ -136,6 +145,10 @@ public class WebhookSources {
     /** 确定业务模块 -> 共表按资源匹配独立输出模型，单表匹配固定类型 -> 未登记的来源拒绝。 */
     static Class<?> model(PageModule module) {
         if (module==PageModule.salesOrder) return SalesFields.Edit.class;
+        if (module==PageModule.orderTask) return OrderTaskVO.class;
+        if (module==PageModule.finishedInspection) return FinishedInspectionFields.Edit.class;
+        if (module==PageModule.materialPricing) return MaterialPricingVO.class;
+        if (module==PageModule.qualityPlan) return QualityPlanVO.class;
         if (module==PageModule.mpsOrder) return MpsFields.Edit.class;
         if (module==PageModule.noticeFabric) return NoticeFields.Fabric.class;
         if (module==PageModule.noticeAccessory) return NoticeFields.Accessory.class;
@@ -337,10 +350,32 @@ public class WebhookSources {
         }
     }
 
+    /** 历史读取只复用原单授权检查，不触发外发，不返回来源数据。 */
+    void verifyHistory(PageModule module, Long id, Set<String> sections) {
+        if (module.stock() != null || module.cooperation() != null || module.finance() != null
+                || module.notice() != null || module.supply() != null || "sample_document".equals(module.table)
+                || "trade_order".equals(module.table) || module == PageModule.salesOrder
+                || module == PageModule.finishedInspection || module == PageModule.mpsOrder
+                || module == PageModule.partnerSupplierAddress || module == PageModule.basicWarehouseRule) {
+            require(read(module, id, sections) != null);
+        }
+    }
+
     /** 按白名单分派原业务服务 -> 共表按单据类型复核权限及来源，其他页面按原服务读取 -> 返回授权详情。 */
     private Object read(PageModule module, Long id, Set<String> paths) {
         // 销售单按当前身份复核来源，禁止使用客户端提供的行内容。
         if (module==PageModule.salesOrder) return beans.getBean(SalesService.class).snapshot(id);
+        // 责任人可办理本人的任务，不扩大对外发送范围。
+        if (module==PageModule.orderTask) {
+            var tasks=beans.getBean(OrderTaskService.class);
+            require(tasks.extensionIds(List.of(id)).contains(id));
+            var task=tasks.detail(id);
+            if (paths.contains("assigneeId") || paths.contains("assigneeName")) require(task.getAssigneeId()!=null);
+            return task;
+        }
+        if (module==PageModule.finishedInspection) return beans.getBean(FinishedInspectionService.class).webhook(id,paths);
+        if (module==PageModule.materialPricing) return beans.getBean(MaterialPricingService.class).queryDetail(id);
+        if (module==PageModule.qualityPlan) return beans.getBean(QualityPlanService.class).detail(id);
         // 使用授权裁剪的真实业务详情，禁止凭客户端来源键拼装外发内容。
         if (module==PageModule.mpsOrder) return beans.getBean(MpsService.class).webhook(id,paths);
         if (module.notice()!=null) return beans.getBean(NoticeService.class).webhook(module.notice(),id);
@@ -355,13 +390,24 @@ public class WebhookSources {
         }
         if (module.cooperation() != null) {
             // 使用业务授权快照，复核来源、仓库及关联记录，禁止直接发送前端传值。
-            return beans.getBean(CooperationService.class).webhook(module.cooperation(), id);
+            var data = beans.getBean(CooperationService.class).webhook(module.cooperation(), id);
+            if (module.cooperation().bom() && paths.stream().anyMatch(key -> key.startsWith("adjustmentCrafts")
+                    || key.startsWith("adjustmentTerms"))) {
+                var output = new java.util.LinkedHashMap<>(data);
+                output.putAll(beans.getBean(CooperationAdjustmentService.class).webhook(module.cooperation(), id, paths));
+                return output;
+            }
+            return data;
         }
         if ("sample_document".equals(module.table)) {
             // 样衣对工资、行金额、来源范围另有约束，必须使用严格投影。
             SampleKind kind = SampleKind.valueOf(module.kind);
             require(kind.resource.equals(module.name()));
-            return beans.getBean(SampleService.class).snapshot(kind,id);
+            var samples=beans.getBean(SampleService.class);
+            if (kind==SampleKind.loan && paths.stream().anyMatch(key -> key.equals("returns") || key.startsWith("returns."))) {
+                return samples.returnSnapshot(id);
+            }
+            return samples.snapshot(kind,id);
         }
         if (module.supply() != null) return beans.getBean(SupplyService.class).webhookSnapshot(module.supply(), id, paths);
         return switch (module) {

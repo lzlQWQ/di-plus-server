@@ -36,6 +36,38 @@ public class BusinessWebhookAdvice {
     private static final Map<String,String> SCHEDULE_METHODS=Map.of(
             "executeSplit","split", "executeLock","lock", "executeUnlock","unlock", "executeShift","shift");
 
+    /** 调整面板与原单使用相同的资源和主键，申请号不能用作原单主键。 */
+    static final Map<String,String> ADJUSTMENT_ACTIONS=Map.of(
+            "adjust","提交调整","approveAdjustment","审核通过","rejectAdjustment","驳回");
+
+    /** 同名动作仅在各自控制器内生效。复检成功后取返回的新单主键，不能取命令中的原单主键。 */
+    static final Map<PageModule,Map<String,String>> DOCUMENT_ACTIONS=Map.of(
+            PageModule.orderTask, Map.of("assign","改派","receive","接收","complete","完成","cancel","撤销","remind","催办"),
+            PageModule.finishedInspection, Map.of("recheck","复检","approve","审核","unapprove","反审核","void","作废"),
+            PageModule.materialPricing, Map.of("approve","审核","disable","停用"),
+            PageModule.qualityPlan, Map.of("publish","发布"));
+
+    /** 核对资源及方法名 -> 返回该单据确实支持的独立操作。 */
+    static String documentAction(PageModule module,String method) {
+        if (module==null) return null;
+        String action=switch (method) {
+            case "updateAssign" -> "assign";
+            case "receive" -> "receive";
+            case "updateComplete" -> "complete";
+            case "updateCancel" -> "cancel";
+            case "sendReminder" -> "remind";
+            case "createRecheck" -> "recheck";
+            case "updateApproveRecord" -> module==PageModule.finishedInspection ? "approve" : "";
+            case "updateRevokeRecord" -> "unapprove";
+            case "updateVoidRecord" -> "void";
+            case "updateApprove" -> module==PageModule.materialPricing ? "approve" : "";
+            case "updateDisable" -> "disable";
+            case "updatePublish" -> "publish";
+            default -> "";
+        };
+        return DOCUMENT_ACTIONS.getOrDefault(module,Map.of()).containsKey(action) ? action : null;
+    }
+
     /** 遍历页面 -> 跳过共用控制器和投影 -> 只记录可由类名直接确定的单资源入口。 */
     static Map<String,PageModule> handlers() {
         var result=new HashMap<String,PageModule>();
@@ -62,17 +94,32 @@ public class BusinessWebhookAdvice {
         String method=point.getSignature().getName();
         // 锁排与拆单只匹配独立排产控制器，不拦截其他模块的同名方法。
         boolean schedule=SCHEDULE_METHODS.containsKey(method) && point.getTarget() instanceof ScheduleController;
-        if (!schedule && !method.startsWith("update") && !method.startsWith("create") && !method.startsWith("batch")
+        String controller=ClassUtils.getUserClass(point.getTarget()).getSimpleName();
+        String document=documentAction(HANDLERS.get(controller),method);
+        if (controller.equals("CooperationAdjustmentController")) {
+            document=switch (method) {
+                case "createAdjustment" -> "adjust";
+                case "updateApproveAdjustment" -> "approveAdjustment";
+                case "updateRejectAdjustment" -> "rejectAdjustment";
+                default -> null;
+            };
+        }
+        boolean warning=method.equals("createFromWarning")
+                && (controller.equals("FabricPurchaseController") || controller.equals("AccessoryPurchaseController"));
+        if (document==null && !schedule && !method.startsWith("update") && !method.startsWith("create") && !method.startsWith("batch")
                 && !method.equals("executeTransition")) return;
         try {
             var args=point.getArgs();
             if(args.length==0)return;
-            String controller=ClassUtils.getUserClass(point.getTarget()).getSimpleName();
             PageModule module=schedule ? PageModule.supplySchedule : HANDLERS.get(controller);
             if(controller.equals("PageRecordController") && method.equals("updateValues")) {
+                if (!Integer.valueOf(1).equals(result.getData())) return;
                 module=(PageModule)args[0];
             } else if(controller.equals("SupplyController") && args[0] instanceof SupplyKind kind) {
                 module=PageModule.valueOf("supply"+kind.name());
+            } else if(controller.equals("CooperationAdjustmentController") && args[0] instanceof CooperationKind kind) {
+                if (kind!=CooperationKind.process && kind!=CooperationKind.material) return;
+                module=PageModule.valueOf(kind.resource);
             } else if(controller.equals("CooperationController") && args[0] instanceof CooperationKind kind) {
                 module=PageModule.valueOf(kind.resource);
             } else if(controller.equals("StockController") && args[0] instanceof StockKind kind) {
@@ -89,14 +136,22 @@ public class BusinessWebhookAdvice {
             if(module==null || module.projection() || !PageDesignService.allowed(module.name(),"webhook")
                     || !PageDesignService.granted("system:webhook:send")) return;
             Object command=args[args.length-1];
-            String action=schedule ? SCHEDULE_METHODS.get(method) : action(method,command,args);
+            String action=warning ? "create" : document!=null ? document
+                    : schedule ? SCHEDULE_METHODS.get(method) : action(method,command,args);
             if(action==null)return;
             List<Long> ids;
             if (action.equals("inspectionBatch") || action.equals("deliveryBatch") || action.equals("split")) {
                 // 仅从拆分排期、批量检验或送货成功响应取真实主键，禁止使用请求中的来源键。
                 if (!(result.getData() instanceof List<?> saved)) return;
                 ids=saved.stream().map(BusinessWebhookAdvice::id).toList();
-            } else if(method.equals("create") || method.equals("createRecord") || method.equals("updateRecord") || method.equals("executeTransition")) {
+            } else if (document!=null && module.cooperation()!=null) {
+                ids=List.of(id(get(command,"id")));
+            } else if (warning || document!=null && module!=PageModule.materialPricing
+                    || DOCUMENT_ACTIONS.containsKey(module) && method.equals("update")
+                    || method.equals("create") || method.equals("createRecord")
+                    || method.equals("updateRecord") || method.equals("executeTransition")) {
+                // 无变更的修改命令不返回主键。预警转采购只认成功创建的采购单主键。
+                if (result.getData()==null) return;
                 ids=List.of(id(result.getData()));
             } else if (command instanceof PageRecords.Patch patch) {
                 ids=List.of(patch.id());

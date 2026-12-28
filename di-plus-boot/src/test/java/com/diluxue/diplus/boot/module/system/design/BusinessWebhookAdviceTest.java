@@ -75,6 +75,69 @@ class BusinessWebhookAdviceTest {
         }
     }
 
+    /** 独立动作只匹配所属控制器，复检主键来自新记录，失败时不通知。 */
+    @Test void recheckUsesNewInspectionIdOnlyAfterSuccess() {
+        assertEquals("assign",BusinessWebhookAdvice.documentAction(PageModule.orderTask,"updateAssign"));
+        assertEquals("publish",BusinessWebhookAdvice.documentAction(PageModule.qualityPlan,"updatePublish"));
+        assertEquals("disable",BusinessWebhookAdvice.documentAction(PageModule.materialPricing,"updateDisable"));
+        assertNull(BusinessWebhookAdvice.documentAction(PageModule.qualityPlan,"updateDisable"));
+        assertNull(BusinessWebhookAdvice.documentAction(PageModule.finishedInspection,"updateApprove"));
+        var user=mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(user);
+        try {
+            var design=mock(PageDesignService.class);
+            var advice=new BusinessWebhookAdvice(design);
+            var point=mock(org.aspectj.lang.JoinPoint.class);
+            var signature=mock(org.aspectj.lang.Signature.class);
+            when(point.getTarget()).thenReturn(mock(com.diluxue.diplus.boot.module.business.finished.controller.admin.FinishedInspectionController.class));
+            when(point.getSignature()).thenReturn(signature);
+            when(signature.getName()).thenReturn("createRecheck");
+            when(point.getArgs()).thenReturn(new Object[]{new Target(17L)});
+            advice.success(point,ResponseDTO.userErrorParam());
+            advice.success(point,ResponseDTO.ok("19"));
+            verify(design).notifySuccess("finishedInspection","recheck",List.of(19L));
+            verifyNoMoreInteractions(design);
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
+    /** 预警、调整和空修改分别验证采购新单、加工原单以及不投递。 */
+    @Test void purchaseAndAdjustmentNeverSendTheSourceOrApplicationId() {
+        var user=mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(user);
+        try {
+            var design=mock(PageDesignService.class);
+            var advice=new BusinessWebhookAdvice(design);
+            var point=mock(org.aspectj.lang.JoinPoint.class);
+            var signature=mock(org.aspectj.lang.Signature.class);
+            when(point.getSignature()).thenReturn(signature);
+            when(point.getTarget()).thenReturn(mock(com.diluxue.diplus.boot.module.business.order.controller.admin.FabricPurchaseController.class));
+            when(signature.getName()).thenReturn("createFromWarning");
+            when(point.getArgs()).thenReturn(new Object[]{5L,new Target(7L)});
+            advice.success(point,ResponseDTO.ok("31"));
+            verify(design).notifySuccess("fabricPurchase","create",List.of(31L));
+            when(point.getTarget()).thenReturn(mock(com.diluxue.diplus.boot.module.business.cooperation.controller.admin.CooperationAdjustmentController.class));
+            when(signature.getName()).thenReturn("updateApproveAdjustment");
+            when(point.getArgs()).thenReturn(new Object[]{CooperationKind.material,new Target(7L)});
+            advice.success(point,ResponseDTO.ok("42"));
+            verify(design).notifySuccess("cooperationMaterial","approveAdjustment",List.of(7L));
+            when(point.getTarget()).thenReturn(mock(com.diluxue.diplus.boot.module.business.task.controller.admin.OrderTaskController.class));
+            when(signature.getName()).thenReturn("update");
+            when(point.getArgs()).thenReturn(new Object[]{new Target(7L)});
+            advice.success(point,ResponseDTO.ok());
+            when(point.getTarget()).thenReturn(mock(com.diluxue.diplus.boot.module.business.design.controller.admin.PageRecordController.class));
+            when(signature.getName()).thenReturn("updateValues");
+            when(point.getArgs()).thenReturn(new Object[]{PageModule.orderTask,new PageRecords.Patch(7L,1,1,java.util.Map.of())});
+            advice.success(point,ResponseDTO.ok(0));
+            verifyNoMoreInteractions(design);
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
     /** 检查控制器归属 -> 对照制单和通知动作 -> 验证日期批量主键只来自成功保存的行。 */
     @Test void productionAndCalendarUseTheirOwnActions() throws Exception {
         // 通知控制器共用路由，不能按类名猜测面辅料。
@@ -185,7 +248,7 @@ class BusinessWebhookAdviceTest {
             assertTrue(PageDesignService.staffFields(kind.resource).containsKey("inspectorId"));
             assertTrue(PageDesignService.protectedFields(kind.resource).containsAll(kind.required));
             // 来源方式和缺陷图片是可独立录入的原始字段，收货来源主键、抽检量、审核和计算结果仍不可附加规则。
-            assertEquals(Set.of("sourceType","defect","defectImages","inspectionItems","remark"),
+            assertEquals(Set.of("sourceType","defect","defectImages","inspectionItems","qualityCustomerId","remark"),
                     PageDesignService.configurable(kind.resource));
             // 检验单允许审核后冲销，不存在过账通知。
             assertEquals("reverse",BusinessWebhookAdvice.action("executeTransition",null,new Object[]{kind,"reverse",null}));

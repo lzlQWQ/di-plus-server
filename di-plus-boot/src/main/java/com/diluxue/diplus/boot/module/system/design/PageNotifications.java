@@ -58,6 +58,8 @@ public class PageNotifications {
     }
 
     void enqueue(String resource,PageDesignService.Action action,List<Long> records) {
+        // 兼容别名操作与新版映射通知分开授权，保存档案的权限不能直接触发外发。
+        RequestUtil.requireOpenRoute(PageModule.valueOf(resource).webhookRoute(true));
         boolean configured = destinations.containsKey(action.target());
         PageDesignService.require(!records.isEmpty() && (configured || !"manual".equals(action.trigger())));
         var event = new PageDesignDao.Event(ids.nextLongId(),resource,action.trigger(),action.target(),

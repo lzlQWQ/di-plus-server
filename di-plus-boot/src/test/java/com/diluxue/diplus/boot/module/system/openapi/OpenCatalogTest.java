@@ -86,6 +86,39 @@ class OpenCatalogTest {
                 }
             }
             assertEquals(routes.catalog().size(),unique.size());
+            // 普通表头使用 Spring 索引参数，不能把筛选组当作任意 JSON 参数传给接口。
+            for (String page : List.of("mps/order", "sales/order", "stock/transfer", "sample/quote",
+                    "notice/fabric", "cooperation/material", "cooperation/outside", "order/material-plan",
+                    "stock/finished", "stock/summary", "stock/report", "stock/warning", "stock/month",
+                    "stock/material-month", "basic/location", "product/customer-price", "product/customer-price/sku")) {
+                var parameters = (List<?>) operation(docs, "GET /openapi/" + page + "/page").get("parameters");
+                var names = parameters.stream().map(p -> ((Map<?, ?>) p).get("name")).toList();
+                assertTrue(names.containsAll(Set.of("headerFilters[0].field", "headerFilters[0].value",
+                        "headerSort.field", "headerSort.asc")), page);
+                assertTrue(Collections.disjoint(names, Set.of("headerFilters", "headerSort")), page);
+            }
+            // 树形仓库不分页，逐件码与仓库表头分别按自己的字段示例展示。
+            for (var header : Map.of("basic/warehouse/tree", "identity", "basic/location/exports", "code",
+                    "sample/loan/pieces", "pieceCode", "stock/warning/exports", "itemCode",
+                    "sample/loan/{id}/returns", "variant", "product/customer-price/sku/page", "itemCode",
+                    "product/customer-price/exports", "itemCode",
+                    "order/material-plan/page", "orderNo").entrySet()) {
+                var op = operation(docs, "GET /openapi/" + header.getKey());
+                var params = ((List<?>) op.get("parameters")).stream().map(value -> (Map<?, ?>) value).toList();
+                assertTrue(params.stream().anyMatch(value -> "headerSort.field".equals(value.get("name"))
+                        && header.getValue().equals(value.get("example"))), header.getKey());
+                if (header.getKey().startsWith("basic/")) {
+                    assertFalse(params.stream().anyMatch(value -> Set.of("pageNum", "pageSize").contains(value.get("name"))));
+                }
+                if (header.getKey().contains("material-plan")) {
+                    assertTrue(params.stream().anyMatch(value -> "processingMode".equals(value.get("name"))
+                            && "LINES".equals(value.get("example"))));
+                }
+            }
+            // 管理端专用配置、文件读取和内部动作没有外部授权键。
+            assertFalse(unique.stream().anyMatch(key -> key.matches(".* /openapi/(automation|support/file)(/.*)?")
+                    || key.matches(".* /openapi/pageFields/[^/]+/\\{id}/history")
+                    || key.matches(".* /openapi/supply/(FabricQuality|AccessoryQuality)/transitions/(submit|unsubmit)")));
             // 目录枚举只能证明已出现的接口有效，同时逆向核对全部外协入口是否齐全。
             verifyCooperation(routes, docs);
             // 库存有两套动态正则，必须确认真实 MVC 匹配结果与目录权限键一致。
@@ -95,6 +128,7 @@ class OpenCatalogTest {
             // 核对共享控制器和独立控制器的反向覆盖，避免目录遗漏或越权。
             verifyFinance(routes, docs);
             verifyInspection(routes, docs);
+            verifyTasksAndPurchases(routes, docs);
             verifyDelivery(routes, docs);
             verifySales(routes, docs);
             verifySampleFlows(routes, docs);
@@ -152,11 +186,19 @@ class OpenCatalogTest {
                 "POST /openapi/sample/quote/batches", "POST /openapi/sample/schedule/plans", "GET /openapi/sample/loan/pieces",
                 "GET /openapi/stock/roll/10001/row-fields/export", "GET /openapi/stock/otherin/import-template",
                 "GET /openapi/mps/order/options", "POST /openapi/mps/order/transitions/approve",
+                "GET /openapi/mps/order/suit/candidates", "POST /openapi/mps/order/suit",
+                "GET /openapi/cooperation/material/10001/approval-plan", "POST /openapi/notice/accessory/transitions/autoAllot",
+                "POST /openapi/sample/loan/10001/row-fields/import", "GET /openapi/sales/order/10001/row-fields/export",
                 "POST /openapi/notice/fabric/transitions/allocate", "POST /openapi/notice/accessory/transitions/transfer",
                 "POST /openapi/notice/fabric/10001/row-fields/import", "GET /openapi/mps/order/10001/row-fields/export",
                 "GET /openapi/notice/accessory/import-columns", "POST /openapi/finance/prepayment/matches/transitions/confirm",
                 "GET /openapi/order/purchase-progress/page", "GET /openapi/stock/material-month/page", "GET /openapi/workday/estimates",
                 "GET /openapi/mps/order/executions", "GET /openapi/order/track/page", "GET /openapi/finance/ledger/page",
+                "GET /openapi/cooperation/material/10001/progress", "POST /openapi/cooperation/process/adjustments/approve",
+                "POST /openapi/cooperation/buy/adjustments", "GET /openapi/supply/Receipt/statistics",
+                "GET /openapi/supply/FabricQuality/statistics", "GET /openapi/order/task/options",
+                "GET /openapi/quality/finished/preview", "GET /openapi/quality/plan/baselines", "GET /openapi/material/pricing/matches",
+                "GET /openapi/stock/warning/purchases/10001", "POST /openapi/order/accessory-purchase/warnings/10001",
                 "GET /openapi/finance/ledger/exports", "POST /openapi/production/schedule/splits", "POST /openapi/mps/cost/confirm")) {
             // Mock 请求只调用映射器，不调用业务处理器。
             String[] parts = key.split(" ");
@@ -167,11 +209,11 @@ class OpenCatalogTest {
             var chain = mvc.getHandler(request);
             assertNotNull(chain, key);
             var route = routes.resolve(request, (HandlerMethod) chain.getHandler());
-            if (key.contains("/safety/")) assertNull(route, key);
+            if (key.contains("/safety/") || key.contains("/buy/adjustments") || key.endsWith("/Receipt/statistics")) assertNull(route, key);
             else {
                 assertNotNull(route, key);
                 // 实际主键和选择字段由同一业务处理器校验，授权目录只保留路径模板。
-                assertEquals(key.replace("/10001/", "/{id}/").replace("/options/progressId", "/options/{field}")
+                assertEquals(key.replace("/10001", "/{id}").replace("/options/progressId", "/options/{field}")
                         .replace("/partnerId/options", "/{field}/options"), route.key());
             }
         }
@@ -247,7 +289,7 @@ class OpenCatalogTest {
             // 报表不申请业务单据修改和无关报表授权。
             String path = "/openapi/stock/" + report.name();
             assertTrue(categories.contains(report.title), path);
-            assertEquals(4, routes.module(report.title, "", "").size(), path);
+            assertEquals(report == StockReportKind.warning ? 5 : 4, routes.module(report.title, "", "").size(), path);
             for (String suffix : List.of("/page", "/events", "/exports", "/options/warehouseId")) {
                 String key = "GET " + path + suffix;
                 var route = routes.binding(key).route();
@@ -410,6 +452,64 @@ class OpenCatalogTest {
         }
     }
 
+    /**
+     * 执行流程：核对指派与本人操作的组合授权 -> 验证预警测算和面辅料转单 -> 反查动态字段。
+     * @param routes 业务操作目录
+     * @param docs 与应用接入端相同的操作文档
+     */
+    private void verifyTasksAndPurchases(OpenRoutes routes, OpenSpecification docs) {
+        // 任务新增和选单均需指派权，本人办理不继承创建者的权限。
+        for (var key : List.of("POST /openapi/order/task", "GET /openapi/order/task/options")) {
+            verifyGrants(routes, key, Set.of("order:task:query", "order:task:add", "order:task:assign"));
+        }
+        Map.of("assignments", "assign", "receipts", "receive", "completions", "complete", "reminders", "remind",
+                "cancellations", "cancel").forEach((action, grant) -> verifyGrants(routes, "PUT /openapi/order/task/" + action,
+                Set.of("order:task:query", "order:task:" + grant)));
+        verifyGrants(routes, "GET /openapi/material/pricing/history", Set.of("material:pricing:query", "material:pricing:history"));
+        verifyGrants(routes, "PUT /openapi/material/pricing/approvals", Set.of("material:pricing:query", "material:pricing:approve"));
+        // 共用订单查询及行模型不能把审批条件、加工来源带入错误的业务入口。
+        assertTrue(docs.document("GET /openapi/order/production-order/page").toString().contains("approvalOnly"));
+        assertFalse(docs.document("GET /openapi/order/fabric-purchase/page").toString().contains("approvalOnly"));
+        assertFalse(docs.document("POST /openapi/order/production-order").toString().contains("processingLineId"));
+        assertFalse(docs.document("GET /openapi/order/accessory-requisition/{id}").toString().contains("processingLineId"));
+        assertTrue(docs.document("POST /openapi/order/accessory-purchase").toString().contains("processingLineId"));
+        // 采购尾数、申购关闭标识与生产订单字段相互隔离。
+        for (String action : List.of("approve", "unapprove")) {
+            verifyGrants(routes, "PUT /openapi/order/material-plan/" + action,
+                    Set.of("order:materialplan:query", "order:productionorder:query", "order:materialplan:" + action));
+        }
+        assertFalse(docs.document("POST /openapi/order/production-order").toString().contains("autoCloseOddments"));
+        assertFalse(docs.document("POST /openapi/order/fabric-requisition").toString().contains("autoCloseOddments"));
+        assertTrue(docs.document("POST /openapi/order/accessory-purchase").toString().contains("autoCloseOddments"));
+        assertFalse(docs.document("GET /openapi/order/accessory-purchase/{id}").toString().contains("requisitionClosed"));
+        // 试算必须携带数量、日期和单位，不能把纯物料档案误当采购历史。
+        var match = (Map<?, ?>) operation(docs, "GET /openapi/material/pricing/matches").get("x-request-example");
+        assertTrue(((Map<?, ?>) match.get("query")).keySet().containsAll(Set.of("materialId", "supplierId", "unitName", "quantity", "date")));
+        var warning = Set.of("stock:warning:purchase", "stock:warning:query", "stock:safety:query",
+                "basic:warehouse:query", "supply:inbound:inventory");
+        verifyGrants(routes, "GET /openapi/stock/warning/purchases/{id}", warning);
+        for (String category : List.of("fabric", "accessory")) {
+            // 两种采购都必须具备对应档案权、采购权和预警转单权。
+            var path = "/openapi/order/" + category + "-purchase/warnings/{id}";
+            var grants = new HashSet<>(warning);
+            grants.add("order:" + category + "purchase:query");
+            grants.add("order:" + category + "purchase:add");
+            grants.add(category.equals("fabric") ? "material:item:query" : "material:accessory:query");
+            verifyGrants(routes, "POST " + path, grants);
+            var lines = (List<?>) stockRequest(docs, path).get("lines");
+            assertEquals(1, lines.size());
+            assertEquals(Set.of("itemId", "quantity", "unitName"), ((Map<?, ?>) lines.getFirst()).keySet());
+        }
+        // 各业务的动态字段与操作按钮各自授权，不得自动带出应用发送权限。
+        Map.of("orderTask", "order:task:", "materialPricing", "material:pricing:", "finishedInspection", "quality:finished:",
+                "qualityPlan", "quality:plan:").forEach((resource, prefix) -> {
+            String path = "/openapi/pageFields/" + resource;
+            verifyGrants(routes, "PUT " + path + "/values", Set.of(prefix + "query", prefix + "update"));
+            verifyGrants(routes, "POST " + path + "/webhook-events", Set.of(prefix + "query",
+                    "design:" + resource + ":webhook", "system:webhook:send"));
+        });
+    }
+
     /** 仅提取路径字段，避免候选枚举误用图片槽位或反向串用。 */
     private List<String> financeSelectors(Map<?, ?> operation) {
         var field = ((List<?>) operation.get("parameters")).stream().map(v -> (Map<?, ?>) v)
@@ -426,6 +526,21 @@ class OpenCatalogTest {
      * @param docs 单接口文档
      */
     private void verifyInspection(OpenRoutes routes, OpenSpecification docs) {
+        // 成品复检必须独立授权，以原单和原版本定位，不能重选配码或上送计算字段。
+        verifyGrants(routes, "POST /openapi/quality/finished/rechecks", Set.of("quality:finished:query", "quality:finished:recheck"));
+        verifyGrants(routes, "PUT /openapi/quality/finished/approvals", Set.of("quality:finished:query", "quality:finished:approve"));
+        verifyGrants(routes, "PUT /openapi/quality/plan/publications", Set.of("quality:plan:query", "quality:plan:publish"));
+        verifyGrants(routes, "GET /openapi/quality/plan/{id}/history", Set.of("quality:plan:query", "quality:plan:history"));
+        var recheck = stockRequest(docs, "/openapi/quality/finished/rechecks");
+        assertTrue(recheck.keySet().containsAll(Set.of("parentId", "parentVersion", "date", "batchQty", "inspectionQty", "badQty",
+                "mpsVersion", "expectedPlanId")));
+        assertTrue(Collections.disjoint(recheck.keySet(), Set.of("mpsId", "mpsLineId", "passed", "goodQty")));
+        var preview = (Map<?, ?>) operation(docs, "GET /openapi/quality/finished/preview").get("x-response-example");
+        var source = (Map<?, ?>) preview.get("data");
+        assertEquals(source.get("mpsVersion"), recheck.get("mpsVersion"));
+        assertEquals(source.get("planId"), recheck.get("expectedPlanId"));
+        var aql = (List<?>) operation(docs, "GET /openapi/supply/AccessoryQuality/aql").get("parameters");
+        assertTrue(aql.stream().map(p -> (Map<?, ?>) p).anyMatch(p -> "bizDate".equals(p.get("name")) && Boolean.FALSE.equals(p.get("required"))));
         // 共享 MVC 处理器不能把检验和批量录入挂到任意供应链单据。
         for (var kind : SupplyKind.values()) {
             String path = "/openapi/supply/" + kind.name();
@@ -436,6 +551,9 @@ class OpenCatalogTest {
                 assertThrows(RuntimeException.class, () -> routes.binding("GET " + path + "/{id}/links"));
             }
             if (kind != SupplyKind.FabricQuality && kind != SupplyKind.AccessoryQuality) {
+                assertThrows(RuntimeException.class, () -> routes.binding("GET " + path + "/statistics"));
+                assertThrows(RuntimeException.class, () -> routes.binding("POST " + path + "/{id}/row-fields/import"));
+                assertThrows(RuntimeException.class, () -> routes.binding("GET " + path + "/{id}/row-fields/export"));
                 assertThrows(RuntimeException.class, () -> routes.binding("POST " + path + "/batches"));
                 assertThrows(RuntimeException.class, () -> routes.binding("GET " + path + "/inspections"));
                 assertThrows(RuntimeException.class, () -> routes.binding("GET " + path + "/inspection-sources"));
@@ -455,6 +573,18 @@ class OpenCatalogTest {
             String prefix = "supply:" + kind.name().toLowerCase(Locale.ROOT) + ":";
             verifyGrants(routes, "GET " + path + "/inspection-sources", Set.of(prefix + "query", prefix + "transfer"));
             verifyGrants(routes, "GET " + path + "/inspections", Set.of(prefix + "query"));
+            verifyGrants(routes, "GET " + path + "/statistics", Set.of(prefix + "query", prefix + "statistics"));
+            verifyGrants(routes, "GET " + path + "/{id}/row-fields/export", Set.of(prefix + "query", prefix + "export"));
+            verifyGrants(routes, "POST " + path + "/{id}/row-fields/import",
+                    Set.of(prefix + "query", prefix + "import", prefix + "update", prefix + "transfer"));
+            var workbook = (Map<?, ?>) operation(docs, "POST " + path + "/{id}/row-fields/import").get("x-request-example");
+            assertEquals(Map.of("section", "tests"), workbook.get("query"));
+            assertEquals(Map.of("file", "@demo.xlsx"), workbook.get("body"));
+            var extensions = operation(docs, "GET /openapi/pageFields/" + kind.resource + "/extensions").get("x-response-example");
+            assertTrue(extensions.toString().contains("rows.tests"));
+            assertFalse(extensions.toString().contains("rows.lines"));
+            var counts = (Map<?, ?>) operation(docs, "GET " + path + "/statistics").get("x-response-example");
+            assertEquals(kind == SupplyKind.FabricQuality, ((Map<?, ?>) ((List<?>) counts.get("data")).getFirst()).containsKey("dyeLots"));
             // 只有可检索的已登记来源和方式可进入 API 筛选说明。
             var filters = (List<?>) operation(docs, "GET " + path + "/page").get("parameters");
             for (String key : List.of("sourceType", "inspectionType")) {
@@ -526,7 +656,17 @@ class OpenCatalogTest {
                 "order:productionorder:query", "product:item:query"));
         verifyGrants(routes, "POST " + mps + "/{id}/row-fields/import", Set.of("mps:order:query", "mps:order:import",
                 "mps:order:update", "order:productionorder:query", "product:item:query"));
-        for (String action : List.of("approve", "unapprove", "void", "delete")) {
+        for (String key : List.of("GET " + mps + "/suit/candidates", "POST " + mps + "/suit")) {
+            verifyGrants(routes, key, Set.of("mps:order:query", "mps:order:add", "mps:order:transfer",
+                    "mps:order:suit", "order:productionorder:query", "order:productionorder:transfer", "product:item:query"));
+        }
+        // 拆单仅选择套装组成，不接收客户端改写后端计算的数量和配码。
+        var split = stockRequest(docs, mps + "/suit");
+        assertEquals(Set.of("productionId", "productionVersion", "billGenType", "partIds", "autoApprove"), split.keySet());
+        assertEquals(false, split.get("autoApprove"));
+        assertTrue(operation(docs, "GET /openapi/pageFields/mpsOrder/extensions")
+                .get("x-response-example").toString().contains("rows.steps"));
+        for (String action : List.of("approve", "unapprove", "void", "delete", "close", "reopen")) {
             // 任一动作授权不可替代其他动作。
             verifyGrants(routes, "POST " + mps + "/transitions/" + action, Set.of("mps:order:query", "mps:order:" + action,
                     "order:productionorder:query", "product:item:query"));
@@ -550,7 +690,7 @@ class OpenCatalogTest {
             // 预览更新只能使用编辑权，同时校验导入权；不能借整单新增授权操作旧行。
             verifyGrants(routes, "GET " + path + "/{id}/row-fields/export", Set.of(prefix + "query", prefix + "export"));
             verifyGrants(routes, "POST " + path + "/{id}/row-fields/import", Set.of(prefix + "query", prefix + "import", prefix + "update"));
-            for (String action : List.of("approve", "unapprove", "allocate", "release", "transfer", "void", "delete")) {
+            for (String action : List.of("approve", "unapprove", "allocate", "release", "transfer", "void", "delete", "autoAllot")) {
                 // 直接调用配库、取消配库和转领料都要单独授权。
                 verifyGrants(routes, "POST " + path + "/transitions/" + action, Set.of(prefix + "query", prefix + action));
             }
@@ -698,6 +838,12 @@ class OpenCatalogTest {
     private void verifySales(OpenRoutes routes, OpenSpecification docs) {
         String path = "/openapi/sales/order";
         String prefix = "sales:order:";
+        verifyGrants(routes, "GET " + path + "/{id}/production", Set.of(prefix + "query", "order:productionorder:query"));
+        verifyGrants(routes, "PUT " + path + "/adjust", Set.of(prefix + "query", prefix + "update"));
+        var correction = (Map<?, ?>) operation(docs, "PUT " + path + "/adjust").get("x-request-example");
+        assertEquals(Set.of("id", "version", "lineId", "quantity"), ((Map<?, ?>) correction.get("body")).keySet());
+        verifyGrants(routes, "GET " + path + "/{id}/row-fields/export", Set.of(prefix + "query", prefix + "export"));
+        verifyGrants(routes, "POST " + path + "/{id}/row-fields/import", Set.of(prefix + "query", prefix + "import", prefix + "update"));
         for (var key : List.of("/page", "/{id}", "/{field}/options", "/{id}/history")) {
             verifyGrants(routes, "GET " + path + key, Set.of(prefix + "query"));
         }
@@ -723,6 +869,16 @@ class OpenCatalogTest {
     /** 批量报价、价格下发、扫码与派工试算均需专用操作权。 */
     private void verifySampleFlows(OpenRoutes routes, OpenSpecification docs) {
         String base = "/openapi/sample/";
+        for (String kind : List.of("quote", "order", "schedule", "review", "loan", "progress", "capacity", "wage")) {
+            // 每张样衣单据独立校验权限，导入预览要求编辑权，不借用新增权。
+            var path = base + kind + "/{id}/row-fields/";
+            var prefix = "sample:" + kind + ":";
+            verifyGrants(routes, "GET " + path + "export", Set.of(prefix + "query", prefix + "export"));
+            verifyGrants(routes, "POST " + path + "import", Set.of(prefix + "query", prefix + "import", prefix + "update"));
+            var workbook = (Map<?, ?>) operation(docs, "POST " + path + "import").get("x-request-example");
+            assertEquals(Map.of("section", "lines"), workbook.get("query"));
+            assertEquals(Map.of("file", "@demo.xlsx"), workbook.get("body"));
+        }
         verifyGrants(routes, "POST " + base + "quote/batches", Set.of("sample:quote:query", "sample:quote:add",
                 "sample:quote:batchCreate", "product:item:query"));
         verifyGrants(routes, "POST " + base + "quote/price-transfers", Set.of("sample:quote:query",
@@ -799,6 +955,12 @@ class OpenCatalogTest {
             String prefix = module.replace('/', ':');
             String key = "GET /openapi/" + module + "/{id}/usage";
             verifyGrants(routes, key, Set.of(prefix + ":query", prefix + ":usage"));
+            var params = ((List<?>) operation(docs, key).get("parameters")).stream().map(p -> (Map<?, ?>) p).toList();
+            var names = params.stream().map(p -> p.get("name")).toList();
+            assertTrue(names.containsAll(Set.of("headerFilters[0].field", "headerFilters[0].value", "headerSort.field", "headerSort.asc")), key);
+            assertTrue(Collections.disjoint(names, Set.of("searchCount", "sortItemList", "headerFilters", "headerSort")), key);
+            var target = params.stream().filter(p -> "target".equals(p.get("name"))).findFirst().orElseThrow();
+            assertEquals(module.equals("product/item"), target.get("schema").toString().contains("salesOrder"), key);
             var example = (Map<?, ?>) operation(docs, key).get("x-request-example");
             assertEquals("productionOrder", ((Map<?, ?>) example.get("query")).get("target"));
         }
@@ -836,6 +998,22 @@ class OpenCatalogTest {
                 Set.of("customer:archive:query", "customer:archive:import", "customer:archive:update"));
         var addresses = (Map<?, ?>) operation(docs, "POST /openapi/customer/{id}/row-fields/import").get("x-request-example");
         assertEquals("addresses", ((Map<?, ?>) addresses.get("query")).get("section"));
+        for (String workbook : List.of("POST /openapi/product/item/{id}/row-fields/import",
+                "GET /openapi/product/item/{id}/row-fields/export")) {
+            // 子款按所属套装定位，套装规格对照按当前规格定位。
+            var parameters = (List<?>) operation(docs, workbook).get("parameters");
+            assertTrue(parameters.stream().map(p -> ((Map<?, ?>) p).get("name")).toList()
+                    .containsAll(Set.of("ownerSetId", "skuId", "section")));
+        }
+        for (String party : List.of("factory", "supplier")) {
+            // 往来单位工作簿须匹配所属分组，不能复用另一种档案的操作权限。
+            String prefix = "partner:" + party + ":";
+            String path = "/openapi/partner/" + party + "/{id}/row-fields/";
+            verifyGrants(routes, "GET " + path + "export", Set.of(prefix + "query", prefix + "export"));
+            verifyGrants(routes, "POST " + path + "import", Set.of(prefix + "query", prefix + "import", prefix + "update"));
+            var workbook = (Map<?, ?>) operation(docs, "POST " + path + "import").get("x-request-example");
+            assertEquals(Map.of("section", party.equals("factory") ? "lines" : "attachments"), workbook.get("query"));
+        }
         // 分次归还不能沿用整单归还或只读历史权限。
         String borrowed = "/openapi/sample/loan/{id}/returns";
         verifyGrants(routes, "GET " + borrowed, Set.of("sample:loan:query", "sample:loan:returnHistory"));
@@ -917,6 +1095,29 @@ class OpenCatalogTest {
             // 各单据独立登记，不能复用同一条未展开的动态路径。
             String path = "/openapi/cooperation/" + document.name();
             var expected = documentKeys(path, document.resource, document.posting);
+            if (Set.of(CooperationKind.material, CooperationKind.fabricin, CooperationKind.accessoryin).contains(document)) {
+                String plan = "GET " + path + "/{id}/approval-plan";
+                expected.add(plan);
+                verifyGrants(routes, plan, Set.of(document.permission + "query", document.permission + "approve"));
+                assertTrue(docs.document(plan).toString().contains("rawFromIn"));
+            }
+            if (document == CooperationKind.process || document == CooperationKind.material) {
+                // 已审调整与原单审批分别授权。
+                expected.addAll(List.of("GET " + path + "/{id}/adjustments", "POST " + path + "/adjustments",
+                        "POST " + path + "/adjustments/approve", "POST " + path + "/adjustments/reject"));
+                verifyGrants(routes, "GET " + path + "/{id}/adjustments", Set.of(document.permission + "query"));
+                verifyGrants(routes, "POST " + path + "/adjustments", Set.of(document.permission + "query", document.permission + "adjust"));
+                for (String suffix : List.of("approve", "reject")) verifyGrants(routes, "POST " + path + "/adjustments/" + suffix,
+                        Set.of(document.permission + "query", document.permission + "approveAdjustment"));
+            }
+            if (document == CooperationKind.material) {
+                expected.add("GET " + path + "/{id}/progress");
+                verifyGrants(routes, "GET " + path + "/{id}/progress", Set.of(document.permission + "query", document.permission + "progress"));
+                var progress = (Map<?, ?>) operation(docs, "GET " + path + "/{id}/progress").get("x-response-example");
+                var lines = (List<?>) ((Map<?, ?>) progress.get("data")).get("lines");
+                assertTrue(((Map<?, ?>) lines.getFirst()).keySet().containsAll(Set.of("issuedQty", "reservedQty", "returnedQty",
+                        "purchasedQty", "availablePurchaseQty")));
+            }
             // 任何额外的内部管理或 Webhook 选行入口都应触发失败。
             for (var route : routes.module(document.title, "", "")) {
                 // 路径必须唯一，空授权或缺少任意必要权限均拒绝。

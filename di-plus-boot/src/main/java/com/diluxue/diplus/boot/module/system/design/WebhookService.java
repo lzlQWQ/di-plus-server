@@ -22,7 +22,8 @@ import static com.diluxue.diplus.boot.module.system.design.PageDesignService.*;
 @RequiredArgsConstructor
 public class WebhookService {
     private final com.diluxue.diplus.base.module.support.redis.RedisService redis;
-    private record Snapshot(Long account,String accountGeneration,String actorGeneration,byte[] body){}
+    /** 开放通知在密封正文内保留应用版本，管理端发起的消息不关联应用。 */
+    private record Snapshot(Long account,String accountGeneration,String actorGeneration,Integer appVersion,byte[] body){}
     @org.springframework.beans.factory.annotation.Autowired
     @org.springframework.context.annotation.Lazy
     private WebhookSources business;
@@ -196,9 +197,12 @@ public class WebhookService {
                     && flow.hook()!=null && flow.hook().matches("[1-9][0-9]{0,18}") && flow.trigger()!=null &&
                     !"delete".equals(flow.trigger()) && (Set.of("click","saved","save","enable","disable","copy","create","manual","approve").contains(flow.trigger())
                     || cooperation!=null && cooperation.transitions().contains(flow.trigger())
+                    || (module==PageModule.cooperationProcess || module==PageModule.cooperationMaterial)
+                        && BusinessWebhookAdvice.ADJUSTMENT_ACTIONS.containsKey(flow.trigger())
                     || stock!=null && stock.transitions().contains(flow.trigger())
                     || finance!=null && finance.transitions().contains(flow.trigger())
                     || module==PageModule.salesOrder && SalesService.TRANSITIONS.contains(flow.trigger())
+                    || BusinessWebhookAdvice.DOCUMENT_ACTIONS.getOrDefault(module,Map.of()).containsKey(flow.trigger())
                     || module==PageModule.mpsOrder && MpsService.TRANSITIONS.contains(flow.trigger())
                     || module==PageModule.supplySchedule && (BusinessWebhookAdvice.SCHEDULE_ACTIONS.containsKey(flow.trigger())
                             || Set.of("void","reverse").contains(flow.trigger()))
@@ -228,6 +232,13 @@ public class WebhookService {
             // 日历按月补缺不产生新建按钮事件，制单从生产单下达不支持复制。
             if (module==PageModule.workday) require(Set.of("manual","save","click").contains(flow.trigger()));
             if (module==PageModule.mpsOrder) require(!"copy".equals(flow.trigger()));
+            // 独立业务动作严格匹配本模块原按钮键，避免用通用启停或审核绕过限制。
+            var actions=BusinessWebhookAdvice.DOCUMENT_ACTIONS.get(module);
+            if (actions!=null) {
+                if (actions.containsKey(flow.trigger())) require(actions.get(flow.trigger()).equals(key));
+                else require(Set.of("create","save","click","manual","saved").contains(flow.trigger())
+                        || module==PageModule.qualityPlan && "copy".equals(flow.trigger()));
+            }
             String expected=switch(flow.trigger()){
                 case "enable" -> "启用";
                 case "void" -> "作废";
@@ -268,6 +279,7 @@ public class WebhookService {
                 case "techFillRevoke" -> "详情·充绒·撤审";
                 case "techBoxRevoke" -> "详情·箱规·撤审";
                 case "update","updateSkuStatus","updatePriceApproval","updateStatus" -> "";
+                case "adjust","approveAdjustment","rejectAdjustment" -> BusinessWebhookAdvice.ADJUSTMENT_ACTIONS.get(flow.trigger());
                 default -> BusinessWebhookAdvice.SCHEDULE_ACTIONS.getOrDefault(flow.trigger(),key);
             };
             require(expected.equals(key));
@@ -278,7 +290,7 @@ public class WebhookService {
                     key.equals("保存") && Set.of("materialControl","productSizePart","workday").contains(resource));
             // 制单必须从生产订单下达，不能复用普通的新建按钮。
             if(flow.trigger().equals("create"))require(key.equals(module==PageModule.mpsOrder ? "从生产订单下达" : "新建"));
-            if(flow.trigger().equals("copy"))require(key.equals("复制新增"));
+            if(flow.trigger().equals("copy"))require(key.equals(module==PageModule.qualityPlan ? "复制换版" : "复制新增"));
             var target=read(Long.parseLong(flow.hook()));
             if(entry.getKey().startsWith("明细·")){
                 String section=entry.getKey().substring(3);
@@ -310,7 +322,7 @@ public class WebhookService {
     /** 原业务成功后通知 -> 仅处理当前已发布并且未隐藏的服务端动作。 */
     void afterSuccess(String resource,Publication page,String trigger,List<Long> records){
         if(!granted("system:webhook:send"))return;
-        boolean saving=Set.of("create","update","inspectionBatch","deliveryBatch").contains(trigger);
+        boolean saving=Set.of("create","update","inspectionBatch","deliveryBatch","recheck").contains(trigger);
         var context=saving?saveContext(page):null;
         String action=context!=null && context.copy() && trigger.equals("create")?"copy":trigger;
         var seen=new HashSet<String>();
@@ -389,6 +401,8 @@ public class WebhookService {
         long event=ids.nextLongId();
         String envelope;
         try{
+            // 自动事件与直接调用都必须单独取得当前模块的通知授权。
+            RequestUtil.requireOpenRoute(PageModule.valueOf(resource).webhookRoute(false));
             check(!target.disabled(),"Webhook 已停用");
             var secret=secret(target);
             if(run.button().startsWith("明细·")){
@@ -406,8 +420,11 @@ public class WebhookService {
             design.requireMappedPeople(resource,schema,paths,unique,run.selection());
             RequestUtil.verifyCurrentSession();
             Long account=RequestUtil.getOpenAccount();
+            // 在两次原请求会话复核之间读取版本，避免撤权后误用新版本投递旧请求。
+            Integer appVersion = account == null ? null : dao.applicationVersion(account);
+            require(account == null || appVersion != null);
             var snapshot=new Snapshot(account,account==null?null:redis.getOrInitLoginGeneration(account),
-                    redis.getOrInitLoginGeneration(RequestUtil.getRequestUserId()),body);
+                    redis.getOrInitLoginGeneration(RequestUtil.getRequestUserId()),appVersion,body);
             RequestUtil.verifyCurrentSession();
             envelope=transport.seal("event:"+event,JSON.writeValueAsBytes(snapshot));
         }catch(Exception error){
@@ -435,8 +452,11 @@ public class WebhookService {
                 if(config!=null && !config.disabled() && config.version()==event.hookVersion() && decode(layouts.current(event.resource())).revision()==event.revision()){
                     var secret=secret(config);
                     var snapshot=JSON.readValue(transport.open("event:"+id,event.envelope()),Snapshot.class);
+                    // 管理端只校验原操作者。开放请求还须复核应用账号和授权版本，旧消息缺少版本时取消。
                     if(snapshot.actorGeneration().equals(redis.getOrInitLoginGeneration(event.actor())) &&
-                            (snapshot.account()==null || snapshot.accountGeneration().equals(redis.getOrInitLoginGeneration(snapshot.account())))){
+                            (snapshot.account()==null || snapshot.appVersion()!=null
+                                    && snapshot.accountGeneration().equals(redis.getOrInitLoginGeneration(snapshot.account()))
+                                    && snapshot.appVersion().equals(dao.applicationVersion(snapshot.account())))){
                         result=transport.post(secret.address(),secret.headers(),event.requestId(),snapshot.body());
                     }
                 }

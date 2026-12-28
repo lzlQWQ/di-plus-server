@@ -12,6 +12,14 @@ import com.diluxue.diplus.boot.module.system.login.manager.LoginManager;
 import com.diluxue.diplus.boot.module.system.user.domain.entity.UserEntity;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentMatchers;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.method.HandlerMethod;
+import java.sql.ResultSet;
 import static com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum.WAREHOUSE_OPERATE;
 import static com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum.WAREHOUSE_QUERY;
 import static org.mockito.Mockito.*;
@@ -20,6 +28,119 @@ import static org.junit.jupiter.api.Assertions.*;
 import static com.diluxue.diplus.base.common.domain.ResolvedDataScope.Kind.*;
 
 class OpenGatewayTest {
+    /**
+     * 执行流程：模拟有效读写应用 -> 命中已登记的新动作但没有应用授权 -> 验证在绑定业务身份前拒绝。
+     * @throws Exception 请求过滤或模拟应用读取失败
+     */
+    @Test
+    void registeredRecheckStillRequiresExplicitEndpointGrant() throws Exception {
+        // 请求只使用临时生成的测试密钥，不依赖已存在的应用或数据库。
+        var key = OpenGateway.secret();
+        var request = new MockHttpServletRequest("POST", "/openapi/quality/finished/rechecks");
+        request.setSecure(true);
+        request.addHeader("X-App-Id", "test-app");
+        request.addHeader("X-App-Key", key);
+        request.addHeader("X-Request-Id", "test-recheck-01");
+        var response = new MockHttpServletResponse();
+        // 正确认证、允许写入且余量充足，唯一缺少的是操作授权。
+        var result = mock(ResultSet.class);
+        when(result.getLong(1)).thenReturn(1L);
+        when(result.getLong(2)).thenReturn(2L);
+        when(result.getBytes(3)).thenReturn(OpenGateway.hash(key));
+        when(result.getBoolean(4)).thenReturn(true);
+        when(result.getInt(6)).thenReturn(100);
+        when(result.getString(7)).thenReturn("WRITE");
+        var db = mock(JdbcTemplate.class);
+        when(db.query(contains("FROM open_app"), ArgumentMatchers.<RowMapper<Object>>any(), eq("test-app"))).thenAnswer(call ->
+                List.of(call.<RowMapper<Object>>getArgument(1).mapRow(result, 0)));
+        var tx = mock(TransactionTemplate.class);
+        when(tx.<Boolean>execute(any())).thenReturn(true);
+        var handler = mock(HandlerMethod.class);
+        var routes = mock(OpenRoutes.class);
+        var route = new OpenRoutes.Route("POST /openapi/quality/finished/rechecks", "成品检验单", "复检",
+                List.of("quality:finished:query", "quality:finished:recheck"), false);
+        when(routes.resolve(request, handler)).thenReturn(route);
+        when(db.queryForObject(contains("FROM open_endpoint"), eq(Integer.class), eq(1L), eq(route.key()),
+                eq("POST /admin/quality/finished/rechecks"))).thenReturn(0);
+        // 未授权路径不能进入角色鉴权或业务处理。
+        var identity = mock(OpenIdentity.class);
+        var gateway = new OpenGateway(db, tx, routes, identity);
+        gateway.doFilterInternal(request, response, (req, res) -> assertFalse(gateway.authorize(request, response, handler)));
+        assertEquals(403, response.getStatus());
+        assertTrue(response.getContentAsString().contains("ENDPOINT_DENIED"));
+        verifyNoInteractions(identity);
+    }
+
+    /**
+     * 执行流程：仅授权来源审核 -> 检查自动制单目标白名单、代办权限交集及会话代次 -> 清理请求。
+     * @throws Exception 模拟请求或处理器异常
+     */
+    @Test
+    void downstreamOperationsRequireTheirOwnGrants() throws Exception {
+        var request = new MockHttpServletRequest("PUT", "/openapi/order/production-order/approve");
+        request.setSecure(true);
+        var key = OpenGateway.secret();
+        request.addHeader("X-App-Id", "test-suit");
+        request.addHeader("X-App-Key", key);
+        request.addHeader("X-Request-Id", "test-approval-01");
+        var response = new MockHttpServletResponse();
+        // 使用真实网关，隔离应用、账号和请求配额的持久层。
+        var result = mock(ResultSet.class);
+        when(result.getLong(1)).thenReturn(1L);
+        when(result.getLong(2)).thenReturn(2L);
+        when(result.getBytes(3)).thenReturn(OpenGateway.hash(key));
+        when(result.getBoolean(4)).thenReturn(true);
+        when(result.getInt(6)).thenReturn(100);
+        when(result.getString(7)).thenReturn("WRITE");
+        var db = mock(JdbcTemplate.class);
+        when(db.query(contains("FROM open_app"), ArgumentMatchers.<RowMapper<Object>>any(), eq("test-suit"))).thenAnswer(call ->
+                List.of(call.<RowMapper<Object>>getArgument(1).mapRow(result, 0)));
+        var tx = mock(TransactionTemplate.class);
+        when(tx.<Boolean>execute(any())).thenReturn(true);
+        var handler = mock(HandlerMethod.class);
+        var routes = mock(OpenRoutes.class);
+        var source = new OpenRoutes.Route("PUT /openapi/order/production-order/approve", "生产订单", "审核",
+                List.of("order:productionorder:approve"), false);
+        var target = new OpenRoutes.Route("POST /openapi/mps/order/suit", "生产制单", "拆单",
+                List.of("mps:order:add", "mps:order:transfer"), false);
+        when(routes.resolve(request, handler)).thenReturn(source);
+        when(routes.binding(target.key())).thenReturn(new OpenRoutes.Binding(target, handler));
+        when(db.queryForObject(contains("FROM open_endpoint"), eq(Integer.class), eq(1L), eq(source.key()),
+                eq("PUT /admin/order/production-order/approve"))).thenReturn(1);
+        when(db.queryForObject(contains("FROM open_endpoint"), eq(Integer.class), eq(1L), eq(target.key()),
+                eq("POST /admin/mps/order/suit"))).thenReturn(0, 1);
+        var gateway = new OpenGateway(db, tx, routes, mock(OpenIdentity.class));
+        var rights = new UserPermission();
+        var session = mock(Runnable.class);
+        try {
+            // 开放身份没有网关绑定时同样拒绝，管理端沿用业务权限检查。
+            RequestUtil.requireOpenRoute(target.key());
+            RequestUtil.setOpenAccount(2L);
+            assertThrows(BusinessException.class, () -> RequestUtil.requireOpenRoute(target.key()));
+            RequestUtil.setPermissionSource(() -> rights);
+            RequestUtil.setSessionVerifier(session);
+            gateway.doFilterInternal(request, response, (req, res) -> {
+                assertTrue(gateway.authorize(request, response, handler));
+                // 只有新增，缺转单，不能调用。
+                rights.setPermissionList(List.of("mps:order:add"));
+                assertThrows(BusinessException.class, () -> RequestUtil.requireOpenRoute(target.key()));
+                // 功能授权齐全还需单独授权目标接口。
+                rights.setPermissionList(target.permissions());
+                assertThrows(BusinessException.class, () -> RequestUtil.requireOpenRoute(target.key()));
+                assertDoesNotThrow(() -> RequestUtil.requireOpenRoute(target.key()));
+                verify(session, times(3)).run();
+                doThrow(new BusinessException("权限已变化")).when(session).run();
+                assertThrows(BusinessException.class, () -> RequestUtil.requireOpenRoute(target.key()));
+            });
+            // 线程复用时不得保留上一个请求的授权回调。
+            RequestUtil.remove();
+            RequestUtil.setOpenAccount(2L);
+            assertThrows(BusinessException.class, () -> RequestUtil.requireOpenRoute(target.key()));
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
     @Test void restrictRequestIdentity() {
         assertFalse(OpenGateway.validId(null));
         assertFalse(OpenGateway.validId("a".repeat(65)));

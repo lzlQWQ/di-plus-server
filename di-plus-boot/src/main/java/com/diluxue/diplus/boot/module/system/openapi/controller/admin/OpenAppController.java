@@ -4,6 +4,10 @@ import com.diluxue.diplus.boot.module.system.openapi.OpenSpecification;
 
 import com.diluxue.diplus.boot.module.system.openapi.OpenAppService;
 import com.diluxue.diplus.boot.module.system.openapi.OpenRoutes;
+import com.diluxue.diplus.boot.module.system.openapi.OpenFields.OpenCall;
+import com.diluxue.diplus.boot.module.system.openapi.domain.dto.query.OpenCallQueryDTO;
+import com.diluxue.diplus.base.common.domain.PageResult;
+import jakarta.validation.Valid;
 
 import cn.dev33.satoken.annotation.SaCheckPermission;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
@@ -57,11 +61,17 @@ public class OpenAppController {
         return ResponseDTO.ok(docs.document(key));
     }
 
+    /**
+     * 执行流程：绑定分页及表头条件 -> 交由服务复核授权和查询 -> 包装日志分页结果。
+     * @param query 后台日志查询，非法参数由校验器或服务拒绝
+     * @return 当前用户可见的调用摘要与统计
+     */
     @Operation(summary="查看调用日志")
     @GetMapping("/calls")
     @SaCheckPermission(value="open:app:logs",type="admin")
-    public ResponseDTO<Map<String,Object>> queryLogs(@RequestParam(required=false) Long app, @RequestParam(required=false) String requestId, @RequestParam(required=false) Boolean success, @RequestParam int pageNum, @RequestParam int pageSize) {
-        return ResponseDTO.ok(service.logs(app,requestId,success,pageNum,pageSize));
+    public ResponseDTO<PageResult<OpenCall>> queryLogs(@Valid @ModelAttribute OpenCallQueryDTO query) {
+        // 复用后台统一分页响应，授权失败由全局异常处理器返回。
+        return ResponseDTO.ok(service.logs(query));
     }
 
     @Operation(summary="新建应用")

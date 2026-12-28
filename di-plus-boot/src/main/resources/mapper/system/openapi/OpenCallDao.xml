@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.system.openapi.dao.OpenCallDao">
+    <!-- 只映射服务端已校验的可见列。派生标签复用页面可读值，不能通过过滤或排序推断缺权字段。 -->
+    <sql id="headerColumn">
+        <choose>
+            <when test="header.field == 'created'">c.create_time</when>
+            <when test="header.field == 'success'">
+                CASE WHEN c.success = 1 THEN '成功'
+                <choose>
+                    <when test="seeCode">WHEN c.result_code = 'PENDING' THEN '待确认' ELSE '失败'</when>
+                    <otherwise>ELSE '失败 / 未确认'</otherwise>
+                </choose>
+                END
+            </when>
+            <when test="header.field == 'route'">c.route</when>
+            <when test="header.field == 'requestId'">c.request_id</when>
+            <when test="header.field == 'appId'">a.app_id</when>
+            <when test="header.field == 'actor'">visible_employee_name</when>
+            <when test="header.field == 'delegated'">
+                CASE WHEN c.delegated = 1 THEN '人员代办' WHEN visible_employee_name IS NULL THEN '—' ELSE '应用' END
+            </when>
+            <when test="header.field == 'code'">c.result_code</when>
+            <when test="header.field == 'status'">c.http_status</when>
+            <when test="header.field == 'duration'">c.duration_ms</when>
+            <otherwise>NULL</otherwise>
+        </choose>
+    </sql>
+
+    <select id="queryPage" resultType="com.diluxue.diplus.boot.module.system.openapi.OpenFields$OpenCall">
+        SELECT CAST(c.id AS CHAR) id, a.app_id, c.request_id, c.route, visible_employee_name actor,
+               c.delegated, c.result_code code, c.http_status status, c.duration_ms duration,
+               c.success, c.create_time created
+        FROM open_call c
+        LEFT JOIN open_app a ON a.id = c.app_id
+        LEFT JOIN <include refid="com.diluxue.diplus.base.common.domain.ResolvedDataScope.visibleEmployees"/>
+            ON visible_employee_id = c.actor_id
+        <where>
+            <if test="query.app != null">AND c.app_id = #{query.app}</if>
+            <if test="query.requestId != null and !query.requestId.isBlank()">AND c.request_id = #{query.requestId}</if>
+            <if test="query.success != null">AND c.success = #{query.success}</if>
+            <foreach collection="query.headerFilters" item="header" nullable="true">
+                AND INSTR(CAST(<include refid="headerColumn"/> AS CHAR), #{header.term}) &gt; 0
+            </foreach>
+        </where>
+        ORDER BY
+        <if test="query.headerSort != null">
+            <bind name="header" value="query.headerSort"/>
+            <include refid="headerColumn"/>
+            <choose><when test="header.asc">ASC</when><otherwise>DESC</otherwise></choose>,
+        </if>
+        c.create_time DESC, c.id DESC
+    </select>
+</mapper>
