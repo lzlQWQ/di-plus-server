@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.partner.supplier.service;
 
+import com.diluxue.diplus.boot.module.business.supply.service.SupplyReferences;
 import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerBasicReferences;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
@@ -43,9 +44,9 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * 供应商档案普通 30 列 Excel 导入器。
+ * 供应商档案普通 31 列 Excel 导入器。
  *
- * <p>保留旧模板前 25 列顺序，扩展至 30 列；预检阶段只读核查字段格式、批内/库内唯一性、来源与审核锁、
+ * <p>保留旧模板前 25 列顺序，扩展至 31 列；预检阶段只读核查字段格式、批内/库内唯一性、来源与审核锁、
  * 字典项、三级分类路径复用/新建权限冲突及目标字段修改权，无错时委托
  * {@link PartnerSupplierService#saveImported(List)} 经 Spring 代理单事务提交。</p>
  *
@@ -58,8 +59,12 @@ public class PartnerSupplierImporter extends AbstractExcelImporter<PartnerSuppli
     @jakarta.annotation.Resource
     private PartnerBasicReferences basicReferences;
 
+    /** 凭证科目按批次加载已审选项。 */
+    @jakarta.annotation.Resource
+    private SupplyReferences supply;
 
-    /** 供应商普通 30 列导入模板文件名。 */
+
+    /** 供应商普通 31 列导入模板文件名。 */
     private static final String TEMPLATE_FILE_NAME = "供应商档案导入模板.xlsx";
 
     /** 税率与票点最大整数位数（对齐 decimal(10,4)）。 */
@@ -86,7 +91,7 @@ public class PartnerSupplierImporter extends AbstractExcelImporter<PartnerSuppli
     private final FieldAccess fieldAccess;
 
     /**
-     * 构造供应商普通 30 列导入器。
+     * 构造供应商普通 31 列导入器。
      *
      * <p>执行流程：步骤一 -> 将校验器交给父类 -> 步骤二 -> 保存只读预检与事务保存所需协作服务。</p>
      *
@@ -118,7 +123,7 @@ public class PartnerSupplierImporter extends AbstractExcelImporter<PartnerSuppli
     }
 
     /**
-     * 返回原始 30 列导入输入 DTO 类型。
+     * 返回原始 31 列导入输入 DTO 类型。
      *
      * <p>执行流程：步骤一 -> 返回 {@link PartnerSupplierImportDTO} 类对象。</p>
      *
@@ -130,11 +135,11 @@ public class PartnerSupplierImporter extends AbstractExcelImporter<PartnerSuppli
     }
 
     /**
-     * 返回兼容旧模板的 30 列有序定义。
+     * 返回兼容旧模板的 31 列有序定义。
      *
      * <p>执行流程：步骤一 -> 依次构造 25 个列定义对象并返回不可变列表。</p>
      *
-     * @return 30 列有序定义列表
+     * @return 31 列有序定义列表
      */
     @Override
     protected List<ExcelImportTemplateColumnBO> columns() {
@@ -172,7 +177,9 @@ public class PartnerSupplierImporter extends AbstractExcelImporter<PartnerSuppli
             ExcelImportTemplateColumnBO.builder().fieldName("orderCompanies").title("接单公司").build(),
             ExcelImportTemplateColumnBO.builder().fieldName("currency").title("币种").build(),
             ExcelImportTemplateColumnBO.builder().fieldName("country").title("国家地区").build(),
-            ExcelImportTemplateColumnBO.builder().fieldName("covenantName").title("合同条款").build()
+            ExcelImportTemplateColumnBO.builder().fieldName("covenantName").title("合同条款").build(),
+            ExcelImportTemplateColumnBO.builder().fieldName("voucherSubjectName").title("凭证科目")
+                    .formatDescription("已审核科目的编码 · 名称，或唯一名称").build()
         );
     }
 
@@ -215,7 +222,7 @@ public class PartnerSupplierImporter extends AbstractExcelImporter<PartnerSuppli
     }
 
     /**
-     * 无写入地执行整批 30 列供应商导入预检：权限校验、数值精度、批内/库内查重、来源与审核锁、字典及三级分类路径预检。
+     * 无写入地执行整批 31 列供应商导入预检：权限校验、数值精度、批内/库内查重、来源与审核锁、字典及三级分类路径预检。
      *
      * <p>执行流程：步骤一 -> 读取生效配置、全量有效供应商、字典项与分类树只读快照 ->
      * 步骤二 -> 检查本次填写涉及的实际字段修改权（缺权直接抛出 30005） ->
@@ -309,6 +316,9 @@ public class PartnerSupplierImporter extends AbstractExcelImporter<PartnerSuppli
 
         // 3. 逐行校验业务规则与关联状态
         List<PartnerSupplierImportDTO> prepared = new ArrayList<>(rows.size());
+        Map<String, Long> subjects = rows.stream().anyMatch(r -> r.getData() != null
+                && StringUtils.isNotBlank(r.getData().getVoucherSubjectName()))
+                ? supply.subjectIndex(true) : Map.of();
         for (ExcelImportRowDTO<PartnerSupplierImportDTO> row : rows) {
             Integer rowNumber = row.getRowNumber();
             PartnerSupplierImportDTO data = row.getData();
@@ -323,6 +333,12 @@ public class PartnerSupplierImporter extends AbstractExcelImporter<PartnerSuppli
             String bankAccount1 = StringUtils.trimToNull(data.getBankAccount1());
 
             PartnerArchiveEntity existingArchive = code == null ? null : archiveByCode.get(code);
+            if (StringUtils.isNotBlank(data.getVoucherSubjectName())) {
+                fieldAccess.requireEdit(existingArchive == null ? "partnerSupplierCreate" : "partnerSupplier", "voucherSubjectId");
+                if (SupplyReferences.resolve(subjects, data.getVoucherSubjectName(), false) == null) {
+                    errors.add(rowNumber, "voucherSubjectName", "请填写唯一已审科目，例如“编码 · 名称”");
+                }
+            }
             if (StringUtils.isNotBlank(data.getCovenantName())) {
                 basicReferences.validateCovenant(data, existingArchive != null, rowNumber, errors);
             }
@@ -766,6 +782,6 @@ public class PartnerSupplierImporter extends AbstractExcelImporter<PartnerSuppli
     /** 旧版模板列序与前缀完全一致，缺少新增列时不清空已登记的关联。 */
     @Override
     protected java.util.Set<Integer> legacyColumnCounts() {
-        return java.util.Set.of(25, 29);
+        return java.util.Set.of(25, 29, 30);
     }
 }

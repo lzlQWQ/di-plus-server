@@ -157,10 +157,10 @@ public class BasicCovenantController {
         return ResponseDTO.ok();
     }
 
-    /** 供应商地址保存名称快照。只回传启用的名称，避免传输合同正文。 */
+    /** 供应商地址关联已启用条款，仅回传单据类型与名称，不传输合同正文。 */
     @GetMapping("/{id}/reference")
     @SaCheckPermission(value = {"basic:covenant:query", "partner:supplieraddress:query", "partner:supplier:query"}, type = "admin")
-    @Operation(summary = "查询供应商地址可引用的合同条款名称")
+    @Operation(summary = "查询供应商地址可引用的合同条款标签")
     public ResponseDTO<SelectOptionVO> queryReference(@PathVariable Long id) {
         return ResponseDTO.ok(service.queryReference(id));
     }

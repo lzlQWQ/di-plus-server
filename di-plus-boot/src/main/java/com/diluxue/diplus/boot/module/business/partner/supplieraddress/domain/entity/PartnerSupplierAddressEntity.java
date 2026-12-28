@@ -148,9 +148,19 @@ public class PartnerSupplierAddressEntity extends BaseEntity {
     @DataChangeLogFieldLabel("凭证科目")
     private String voucherSubjectName;
 
+    /** 凭证科目关联 ID，未关联时保留原文字。 */
+    @DataChangeLogFieldLabel("凭证科目关联")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Long voucherSubjectId;
+
     /** 合同约定。 */
     @DataChangeLogFieldLabel("合同约定")
     private String covenantName;
+
+    /** 合同条款关联 ID，未关联时保留原文字。 */
+    @DataChangeLogFieldLabel("合同条款关联")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Long covenantId;
 
     /** 备注。 */
     @DataChangeLogFieldLabel("备注")

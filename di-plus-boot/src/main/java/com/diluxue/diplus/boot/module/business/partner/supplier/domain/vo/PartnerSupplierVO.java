@@ -746,9 +746,24 @@ public class PartnerSupplierVO implements UserService.AuditRow, PartnerBasicRefe
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "covenantId")
     private String covenantName;
 
+    /** 科目 ID 与标签共用同一业务字段授权，另验来源查询及字段权限。 */
+    @SerializeAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "凭证科目", editable = true, order = 127)
+    private Long voucherSubjectId;
+
+    /** 编码与名称组成的可读科目标签。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "voucherSubjectId")
+    private String voucherSubjectName;
+
     @FieldResource(value = "partnerSupplierCreate", name = "供应商档案·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class CreateFields {
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "合同条款", editable = true, order = 1)
         private Boolean covenantId;
+
+        /** 新增与编辑分开授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "凭证科目", editable = true, order = 2)
+        private Boolean voucherSubjectId;
     }
 }

@@ -283,7 +283,10 @@ class PartnerFieldContractTest {
         assertEquals(13, byResource.get(RESOURCE_FACTORY_LINE).size());
         assertTrue(fieldAccess.definition(RESOURCE_FACTORY, "isGenCustomer").editable());
         assertFalse(fieldAccess.definition(RESOURCE_FACTORY, "customerId").editable());
-        assertEquals(99, byResource.get(RESOURCE_SUPPLIER).size());
+        assertEquals(100, byResource.get(RESOURCE_SUPPLIER).size());
+        assertTrue(fieldAccess.definition(RESOURCE_SUPPLIER, "voucherSubjectId").editable());
+        assertTrue(fieldAccess.definition("partnerSupplierCreate", "voucherSubjectId").editable());
+        assertFalse(byResource.get(RESOURCE_SUPPLIER).stream().anyMatch(def -> "voucherSubjectName".equals(def.fieldCode())));
         assertEquals(6, byResource.get(RESOURCE_SUPPLIER_PAY_TYPE).size());
         assertEquals(10, byResource.get(RESOURCE_SUPPLIER_ATTACHMENT).size());
 

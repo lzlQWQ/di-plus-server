@@ -157,10 +157,22 @@ public class PartnerSupplierAddressVO implements UserService.AuditRow {
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "凭证科目", editable = true, order = 27)
     private String voucherSubjectName;
 
+    /** 凭证科目关联 ID，未关联时保留原文字。 */
+    @SerializeAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "voucherSubjectName")
+    private Long voucherSubjectId;
+
     /** 合同约定。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "合同约定", editable = true, order = 28)
     private String covenantName;
+
+    /** 合同条款关联 ID，未关联时保留原文字。 */
+    @SerializeAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "covenantName")
+    private Long covenantId;
 
     /** 备注。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)

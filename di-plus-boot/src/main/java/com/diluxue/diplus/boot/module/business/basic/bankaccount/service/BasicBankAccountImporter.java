@@ -1,5 +1,8 @@
 package com.diluxue.diplus.boot.module.business.basic.bankaccount.service;
 
+import com.diluxue.diplus.boot.module.business.supply.service.SupplyReferences;
+import jakarta.annotation.Resource;
+import java.util.Map;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.module.support.excelimport.domain.dto.ExcelImportRowDTO;
 import com.diluxue.diplus.base.module.support.excelimport.service.ExcelImportErrors;
@@ -23,6 +26,10 @@ import org.apache.commons.lang3.StringUtils;
 public class BasicBankAccountImporter extends AbstractExcelImporter<BasicBankAccountImportDTO, BasicBankAccountAddDTO> {
     private final BasicBankAccountService service;
     private final FieldAccess fields;
+
+    /** 仅在模板包含显式关联时读取科目档案。 */
+    @Resource
+    private SupplyReferences supply;
 
     public BasicBankAccountImporter(Validator validator, BasicBankAccountService service, FieldAccess fields) {
         super(validator);
@@ -68,7 +75,7 @@ public class BasicBankAccountImporter extends AbstractExcelImporter<BasicBankAcc
                 ExcelImportTemplateColumnBO.builder().fieldName("bankAccount").title("银行账号").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("accountOwner").title("账户户名").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("creditLimit").title("授信额度").formatDescription("非负，至多 14 位整数、10 位小数").build(),
-                ExcelImportTemplateColumnBO.builder().fieldName("voucherSubjectName").title("凭证科目").build(),
+                ExcelImportTemplateColumnBO.builder().fieldName("voucherSubjectName").title("凭证科目").formatDescription("关联填档案:完整标签，手填原文可加文字:前缀").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("remark").title("备注").build()).stream()
                 .filter(column -> fields.canView("basicBankAccount", column.getFieldName())
                         && fields.canEdit("basicBankAccountCreate", column.getFieldName()))
@@ -85,6 +92,8 @@ public class BasicBankAccountImporter extends AbstractExcelImporter<BasicBankAcc
             names.add(c.getName());
             accounts.add(c.getBankAccount());
         });
+        Map<String, Long> subjects = rows.stream().anyMatch(r -> SupplyReferences.linked(r.getData().getVoucherSubjectName()))
+                ? supply.subjectIndex(true) : Map.of();
         for (var source : rows) {
             int line = source.getRowNumber();
             var row = source.getData();
@@ -108,7 +117,12 @@ public class BasicBankAccountImporter extends AbstractExcelImporter<BasicBankAcc
                 }
             }
             if (StringUtils.isNotEmpty(row.getVoucherSubjectName())) requireColumn("voucherSubjectName");
-            input.setVoucherSubjectName(StringUtils.stripToNull(row.getVoucherSubjectName()));
+            input.setVoucherSubjectId(SupplyReferences.resolve(subjects, row.getVoucherSubjectName(), true));
+            input.setVoucherSubjectName(SupplyReferences.legacyText(row.getVoucherSubjectName()));
+            if (SupplyReferences.linked(row.getVoucherSubjectName()) && input.getVoucherSubjectId() == null) {
+                errors.add(line, "voucherSubjectName", "未找到有权使用的唯一档案，请检查完整标签");
+            }
+            if (StringUtils.length(input.getVoucherSubjectName()) > 160) errors.add(line, "voucherSubjectName", "历史文字过长");
             if (StringUtils.isNotEmpty(row.getRemark())) requireColumn("remark");
             input.setRemark(StringUtils.stripToNull(row.getRemark()));
             if (!names.add(input.getName())) errors.add(line, "name", "名称已占用或批内重复");

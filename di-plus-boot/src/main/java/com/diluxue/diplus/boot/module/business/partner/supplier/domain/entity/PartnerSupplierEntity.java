@@ -109,6 +109,10 @@ public class PartnerSupplierEntity extends BaseEntity {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private String payUnit;
 
+    /** 凭证科目 ID，沿用供应商表已有列。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Long voucherSubjectId;
+
     /** 银行代码，按文本保留前导零。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private String bankCode;

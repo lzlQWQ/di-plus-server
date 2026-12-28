@@ -266,19 +266,19 @@ public class BasicCovenantServiceImpl extends ServiceImpl<BasicCovenantDao, Basi
         check(row.getCovenant() != null, "请填写条款正文");
     }
 
-    /** 执行流程：校验来源及目标字段 -> 重查启用状态 -> 返回名称快照。 */
+    /** 执行流程：校验来源及目标字段 -> 重查启用状态 -> 返回条款类型和名称。 */
     @Override
     public SelectOptionVO queryReference(Long id) {
-        if (!fields.canView("basicCovenant", "name")
+        if (!fields.canView("basicCovenant", "name") || !fields.canView("basicCovenant", "covenantType")
                 || !fields.canView("partnerSupplierAddress", "covenantName")
                 || (!fields.canEdit("partnerSupplierAddress", "covenantName")
                 && !fields.canEdit("partnerSupplierAddressCreate", "covenantName"))) {
-            throw failure(UserErrorCode.NO_PERMISSION, "无权带入合同条款名称", id);
+            throw failure(UserErrorCode.NO_PERMISSION, "无权带入合同条款标签", id);
         }
-        var row = super.lambdaQuery().select(BasicCovenantEntity::getId, BasicCovenantEntity::getName)
+        var row = super.lambdaQuery().select(BasicCovenantEntity::getId, BasicCovenantEntity::getName, BasicCovenantEntity::getCovenantType)
                 .eq(BasicCovenantEntity::getId, id).eq(BasicCovenantEntity::getDisabledFlag, false).one();
         if (row == null) throw failure(UserErrorCode.DATA_NOT_EXIST, "合同条款已停用或移除，请重新选择", id);
-        return new SelectOptionVO(id, row.getName());
+        return new SelectOptionVO(id, row.getCovenantType() + " · " + row.getName());
     }
 
     @Override

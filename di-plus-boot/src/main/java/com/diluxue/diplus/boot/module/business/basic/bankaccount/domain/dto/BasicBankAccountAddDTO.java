@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.basic.bankaccount.domain.dto;
 
+import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
+import jakarta.validation.constraints.Positive;
 import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.permission.FieldResource;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
@@ -61,6 +63,13 @@ public class BasicBankAccountAddDTO {
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     @Size(max = 160, message = "请检查凭证科目")
     private String voucherSubjectName;
+
+    /** 凭证科目关联 ID，未关联时保留原文字。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "voucherSubjectName")
+    @Positive(message = "请检查凭证科目")
+    @SerializeAsString
+    private Long voucherSubjectId;
 
     /** 备注。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)

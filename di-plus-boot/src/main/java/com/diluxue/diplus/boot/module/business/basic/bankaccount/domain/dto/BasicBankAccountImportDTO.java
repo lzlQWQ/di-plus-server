@@ -32,7 +32,7 @@ public class BasicBankAccountImportDTO {
     private String creditLimit;
 
     /** 凭证科目。 */
-    @Size(max = 160)
+    @Size(max = 400)
     private String voucherSubjectName;
 
     /** 备注。 */

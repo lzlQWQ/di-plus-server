@@ -7,6 +7,7 @@
                type="com.diluxue.diplus.boot.module.business.partner.supplier.domain.vo.PartnerSupplierVO"
                autoMapping="true">
         <id column="id" property="id"/>
+        <result column="voucher_subject_id" property="voucherSubjectId"/>
         <result column="version" property="version"/>
         <result column="extension_version" property="extensionVersion"/>
         <result column="bank_name_1" property="bankName1"/>
@@ -38,6 +39,7 @@
                type="com.diluxue.diplus.boot.module.business.partner.supplier.domain.entity.PartnerSupplierEntity"
                autoMapping="true">
         <id column="id" property="id"/>
+        <result column="voucher_subject_id" property="voucherSubjectId"/>
         <result column="quality_grade" property="qualityGrade"
                 typeHandler="com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler"/>
         <result column="price_tier" property="priceTier"
@@ -97,6 +99,9 @@
         <if test="query != null and query.headerFilters != null and !query.headerFilters.isEmpty()">
             <foreach collection="query.headerFilters" item="hf">
                 <choose>
+                    <when test="hf.field == 'voucherSubjectName'">
+                        AND <include refid="ref_voucherSubjectName"/> LIKE CONCAT('%', #{hf.term}, '%') ESCAPE '\\'
+                    </when>
                     <when test="hf.field == 'covenantName'">
                         AND <include refid="ref_covenantName"/> LIKE CONCAT('%', #{hf.term}, '%') ESCAPE '\\'
                     </when>
@@ -271,6 +276,7 @@
         ORDER BY
         <if test="query != null and query.headerSort != null and query.headerSort.field != null">
             <choose>
+                <when test="query.headerSort.field == 'voucherSubjectName'"><include refid="ref_voucherSubjectName"/></when>
                 <when test="query.headerSort.field == 'covenantName'"><include refid="ref_covenantName"/></when>
                 <when test="query.headerSort.field == 'currencyName'"><include refid="ref_currencyName"/></when>
                 <when test="query.headerSort.field == 'exchangeRate'"><include refid="ref_exchangeRate"/></when>
@@ -335,7 +341,7 @@
                s.name_en, s.name_tw, s.name_vi, s.name_ja,
                s.purchase_period, s.delivery_type, s.delivery_cycle, s.minimum_order_quantity, s.place_origin,
                s.is_specified, s.is_provider_barcode, s.bind_type,
-               s.pay_unit, s.bank_code, s.bank_number, s.enterprise_tax_number, s.taxpayer_number,
+               s.pay_unit, s.voucher_subject_id, s.bank_code, s.bank_number, s.enterprise_tax_number, s.taxpayer_number,
                s.tax_credit_evaluation, s.csp_vs_ps_consistency, s.is_specify,
                s.development_capability, s.cooperation_degree, s.quality_grade, s.price_tier,
                s.score, s.grade, s.attachment_file_id,
@@ -366,7 +372,7 @@
                name_en, name_tw, name_vi, name_ja,
                purchase_period, delivery_type, delivery_cycle, minimum_order_quantity, place_origin,
                is_specified, is_provider_barcode, bind_type,
-               pay_unit, bank_code, bank_number, enterprise_tax_number, taxpayer_number,
+               pay_unit, voucher_subject_id, bank_code, bank_number, enterprise_tax_number, taxpayer_number,
                tax_credit_evaluation, csp_vs_ps_consistency, is_specify,
                development_capability, cooperation_degree, quality_grade, price_tier,
                score, grade, attachment_file_id,
@@ -387,7 +393,7 @@
                name_en, name_tw, name_vi, name_ja,
                purchase_period, delivery_type, delivery_cycle, minimum_order_quantity, place_origin,
                is_specified, is_provider_barcode, bind_type,
-               pay_unit, bank_code, bank_number, enterprise_tax_number, taxpayer_number,
+               pay_unit, voucher_subject_id, bank_code, bank_number, enterprise_tax_number, taxpayer_number,
                tax_credit_evaluation, csp_vs_ps_consistency, is_specify,
                development_capability, cooperation_degree, quality_grade, price_tier,
                score, grade, attachment_file_id,
@@ -628,6 +634,11 @@
           AND version = #{expectedVersion}
     </update>
 
+    <!-- 与审批状态、字段权限及列表批量标签保持相同口径。 -->
+    <sql id="ref_voucherSubjectName">
+        (SELECT CONCAT(r.number, ' · ', r.name) FROM supply_record r
+         WHERE r.id=s.voucher_subject_id AND r.deleted=0 AND r.kind='Subject' AND r.status IN ('APPROVED','DISABLED'))
+    </sql>
     <sql id="ref_covenantName">
         (SELECT CONCAT(c.covenant_type, ' · ', c.name) FROM basic_covenant c WHERE c.id = a.covenant_id AND c.deleted = 0)
     </sql>

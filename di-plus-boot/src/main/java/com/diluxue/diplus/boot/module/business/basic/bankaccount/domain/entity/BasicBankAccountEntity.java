@@ -56,6 +56,11 @@ public class BasicBankAccountEntity extends BaseEntity {
     @AuditField(policy = AuditFieldPolicy.MASK)
     private String voucherSubjectName;
 
+    /** 凭证科目关联 ID，未关联时保留原文字。 */
+    @DataChangeLogFieldLabel("凭证科目关联")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Long voucherSubjectId;
+
     /** 备注。 */
     @DataChangeLogFieldLabel("备注")
     @AuditField(policy = AuditFieldPolicy.MASK)

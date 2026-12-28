@@ -110,11 +110,11 @@ public class PartnerSupplierAddressImportDTO {
     private String enterpriseTaxNumber;
 
     /** 凭证科目。 */
-    @Size(max = 128)
+    @Size(max = 400)
     private String voucherSubjectName;
 
     /** 合同约定。 */
-    @Size(max = 160)
+    @Size(max = 400)
     private String covenantName;
 
     /** 备注。 */

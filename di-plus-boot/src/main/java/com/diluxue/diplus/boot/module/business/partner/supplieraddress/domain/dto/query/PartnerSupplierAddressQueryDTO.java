@@ -59,6 +59,16 @@ public class PartnerSupplierAddressQueryDTO extends com.diluxue.diplus.boot.modu
      * @return 尚未附加数据范围的查询条件
      */
     public LambdaQueryWrapper<PartnerSupplierAddressEntity> toWrapper() {
+        return toWrapper(false, false);
+    }
+
+    /**
+     * 对有来源权限的用户按关联标签检索，其他用户仍可按历史文字检索。
+     * @param subjectVisible 允许查阅科目编码和名称
+     * @param covenantVisible 允许查阅条款类型及名称
+     * @return 只使用固定表达式和绑定参数的查询
+     */
+    public LambdaQueryWrapper<PartnerSupplierAddressEntity> toWrapper(boolean subjectVisible, boolean covenantVisible) {
         // 避免空查询构造无意义的全列模糊搜索。
         String term = StringUtils.stripToNull(keyword);
         // 精确筛选与表头使用同一查看权限，禁止通过计数判断隐藏字段。
@@ -102,15 +112,31 @@ public class PartnerSupplierAddressQueryDTO extends com.diluxue.diplus.boot.modu
                 Map.entry("disabledFlag", PartnerSupplierAddressEntity::getDisabledFlag),
                 Map.entry("createTime", PartnerSupplierAddressEntity::getCreateTime),
                 Map.entry("updateTime", PartnerSupplierAddressEntity::getUpdateTime));
+        // 未授权时只允许搜索真实的历史手填文字，不可用结果数量、排序推测被隐藏的关联。
+        // 旧值为 utf8mb4_0900_as_cs，科目表跟随建库默认排序规则；两个分支显式统一后再做 LIKE 和排序。
+        String subject = subjectVisible
+                ? "CASE WHEN voucher_subject_id IS NULL THEN voucher_subject_name COLLATE utf8mb4_0900_as_cs "
+                + "ELSE (SELECT CONCAT(r.number, ' · ', r.name) COLLATE utf8mb4_0900_as_cs FROM supply_record r WHERE r.deleted=0 "
+                + "AND r.kind='Subject' AND r.status IN ('APPROVED','DISABLED') AND r.id=partner_supplier_address.voucher_subject_id) END"
+                : "CASE WHEN voucher_subject_id IS NULL THEN voucher_subject_name END";
+        String covenant = covenantVisible
+                ? "CASE WHEN covenant_id IS NULL THEN covenant_name COLLATE utf8mb4_0900_as_cs "
+                + "ELSE (SELECT CONCAT(c.covenant_type, ' · ', c.name) COLLATE utf8mb4_0900_as_cs FROM basic_covenant c "
+                + "WHERE c.deleted=0 AND c.id=partner_supplier_address.covenant_id) END"
+                : "CASE WHEN covenant_id IS NULL THEN covenant_name END";
+        var expressions = Map.of("voucherSubjectName", subject, "covenantName", covenant);
         if (term != null) {
             var visible = java.util.List.of("name", "linkAddress", "linkName", "linkTel", "email", "faxNumber", "otherAddress", "placeOrigin", "deliveryType", "payType", "invoiceType", "standardMoney", "payee", "bankName", "voucherSubjectName", "covenantName", "remark").stream()
-                    .filter(key -> fields.canView("partnerSupplierAddress", key)).map(columns::get).toList();
+                    .filter(key -> fields.canView("partnerSupplierAddress", key)).toList();
             // 没有可搜索字段时返回空集，避免空条件退化成全量查询。
             if (visible.isEmpty()) wrapper.isNull(PartnerSupplierAddressEntity::getId);
-            else wrapper.and(group -> visible.forEach(column -> group.or().like(column, term)));
+            else wrapper.and(group -> visible.forEach(key -> {
+                if (expressions.containsKey(key)) group.or().apply(expressions.get(key) + " LIKE {0}", "%" + term + "%");
+                else group.or().like(columns.get(key), term);
+            }));
         }
         // 仅允许页面公开列参与筛选和主排序，默认顺序继续参与同值排序。
-        return PageUtil.applyHeaders(this, wrapper, columns)
+        return PageUtil.applyHeaders(this, wrapper, columns, expressions)
                 .orderByDesc(PartnerSupplierAddressEntity::getCreateTime, PartnerSupplierAddressEntity::getId);
     }
 }

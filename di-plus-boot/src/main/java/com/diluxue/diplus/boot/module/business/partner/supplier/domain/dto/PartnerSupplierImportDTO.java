@@ -8,9 +8,9 @@ import jakarta.validation.constraints.Size;
 import lombok.Data;
 
 /**
- * 供应商普通 30 列 Excel 导入原始字符串输入模型。
+ * 供应商普通 31 列 Excel 导入原始字符串输入模型。
  *
- * <p>严格对齐旧解析模板 30 列顺序及字段语义；所有列均保持 {@code String} 原文进入校验链，
+ * <p>保留旧模板的 30 列，在末尾追加凭证科目；所有列均保持 {@code String} 原文进入校验链，
  * 以便非法格式与冲突错误可按物理行号完整回显修正。</p>
  *
  * @author lzl
@@ -106,7 +106,7 @@ public class PartnerSupplierImportDTO implements PartnerBasicReferences.ImportRo
     @Size(max = 32, message = "税率长度不能超过 32 个字符")
     private String taxRate;
 
-    /** 第 26 列：付款方式原文。 */
+    /** 第 20 列：付款方式原文。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @Size(max = 100, message = "付款方式长度不能超过 100 个字符")
     private String payType;
@@ -130,7 +130,7 @@ public class PartnerSupplierImportDTO implements PartnerBasicReferences.ImportRo
     @Size(max = 255, message = "备用字段1长度不能超过 255 个字符")
     private String extendStr1;
 
-    /** 第 30 列：交货方式。 */
+    /** 第 25 列：交货方式。 */
     @Size(max = 100, message = "交货方式长度不能超过 100 个字符")
     private String deliveryType;
 
@@ -153,4 +153,9 @@ public class PartnerSupplierImportDTO implements PartnerBasicReferences.ImportRo
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @Size(max = 300, message = "合同条款过长")
     private String covenantName;
+
+    /** 供应商凭证科目。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Size(max = 300, message = "凭证科目过长")
+    private String voucherSubjectName;
 }

@@ -439,4 +439,9 @@ public class PartnerSupplierExcelVO {
     @ExcelProperty("合同条款")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "covenantId")
     private String covenantName;
+
+    /** 供应商凭证科目。 */
+    @ExcelProperty("凭证科目")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "voucherSubjectId")
+    private String voucherSubjectName;
 }

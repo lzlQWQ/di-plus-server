@@ -1,5 +1,9 @@
 package com.diluxue.diplus.boot.module.business.partner.supplieraddress.service.impl;
 
+import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
+import com.diluxue.diplus.boot.module.business.supply.service.SupplyReferences;
+import com.diluxue.diplus.boot.module.business.basic.covenant.service.BasicCovenantService;
+import com.diluxue.diplus.boot.module.business.basic.covenant.domain.entity.BasicCovenantEntity;
 import com.diluxue.diplus.boot.module.business.partner.supplieraddress.domain.vo.PartnerSupplierAddressExcelVO;
 import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogActionEnum;
 import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum;
@@ -60,9 +64,17 @@ public class PartnerSupplierAddressServiceImpl extends ServiceImpl<PartnerSuppli
     private UserService auditUsers;
 
     private final FieldAccess fields;
+
+    /** 账务科目由共享档案授权后使用。 */
+    @Resource
+    private SupplyReferences supply;
     private final PartnerArchiveService archives;
     private final BasicCountryService countries;
     private final BasicCurrencyService currencies;
+
+    /** 按单据类型与名称区分同名条款。 */
+    @Resource
+    private BasicCovenantService covenants;
 
     /**
      * 分页查询供应商地址档案。
@@ -230,7 +242,9 @@ public class PartnerSupplierAddressServiceImpl extends ServiceImpl<PartnerSuppli
         update.set(!Objects.equals(old.getAlipayAccount(), row.getAlipayAccount()), PartnerSupplierAddressEntity::getAlipayAccount, row.getAlipayAccount());
         update.set(!Objects.equals(old.getCreditCode(), row.getCreditCode()), PartnerSupplierAddressEntity::getCreditCode, row.getCreditCode());
         update.set(!Objects.equals(old.getEnterpriseTaxNumber(), row.getEnterpriseTaxNumber()), PartnerSupplierAddressEntity::getEnterpriseTaxNumber, row.getEnterpriseTaxNumber());
+        update.set(!Objects.equals(old.getVoucherSubjectId(), row.getVoucherSubjectId()), PartnerSupplierAddressEntity::getVoucherSubjectId, row.getVoucherSubjectId());
         update.set(!Objects.equals(old.getVoucherSubjectName(), row.getVoucherSubjectName()), PartnerSupplierAddressEntity::getVoucherSubjectName, row.getVoucherSubjectName());
+        update.set(!Objects.equals(old.getCovenantId(), row.getCovenantId()), PartnerSupplierAddressEntity::getCovenantId, row.getCovenantId());
         update.set(!Objects.equals(old.getCovenantName(), row.getCovenantName()), PartnerSupplierAddressEntity::getCovenantName, row.getCovenantName());
         update.set(!Objects.equals(old.getRemark(), row.getRemark()), PartnerSupplierAddressEntity::getRemark, row.getRemark());
         // 共享本次锁定的主记录与版本，扩展值变化也须推进主版本。
@@ -309,6 +323,11 @@ public class PartnerSupplierAddressServiceImpl extends ServiceImpl<PartnerSuppli
 
     /** 未改动的历史关联原样保留。新选择以及主动清空均须有来源权限。 */
     private void validate(PartnerSupplierAddressEntity row, PartnerSupplierAddressEntity old) {
+        // 仅新选、替换或清除时复核来源。无变动的停用关联仍允许维护其他字段。
+        if (!Objects.equals(row.getVoucherSubjectId(), old == null ? null : old.getVoucherSubjectId())) {
+            supply.verify(SupplyKind.Subject, row.getVoucherSubjectId());
+        }
+        if (row.getVoucherSubjectId() != null) row.setVoucherSubjectName(null);
         requireSupplier();
         if (old == null || !Objects.equals(old.getSupplierId(), row.getSupplierId())) {
             archives.referenceName(PartnerArchiveEnum.SUPPLIER, row.getSupplierId());
@@ -316,6 +335,15 @@ public class PartnerSupplierAddressServiceImpl extends ServiceImpl<PartnerSuppli
         if (!Objects.equals(row.getExchangeRate(), old == null ? null : old.getExchangeRate())) {
             check(rateAccess(), "需要币种查询及编码、名称和汇率查看权");
         }
+        if (!Objects.equals(row.getCovenantId(), old == null ? null : old.getCovenantId())) {
+            if (!covenantAccess()) throw failure(UserErrorCode.NO_PERMISSION, "需要合同条款查询、名称及类型查看权", null);
+            if (row.getCovenantId() != null) {
+                check(covenants.lambdaQuery().eq(BasicCovenantEntity::getId, row.getCovenantId())
+                        .eq(BasicCovenantEntity::getDisabledFlag, false).last("FOR SHARE").one() != null,
+                        "合同条款已停用或移除，请重新选择");
+            }
+        }
+        if (row.getCovenantId() != null) row.setCovenantName(null);
         if (!Objects.equals(row.getCurrencyId(), old == null ? null : old.getCurrencyId())) {
             currencies.verifyReference(row.getCurrencyId());
         }
@@ -358,12 +386,18 @@ public class PartnerSupplierAddressServiceImpl extends ServiceImpl<PartnerSuppli
                 && fields.canView("basicCurrency", "name") && fields.canView("basicCurrency", "exchangeRate");
     }
 
+    /** 来源查询权和组成标签的两项字段缺一不可。 */
+    private boolean covenantAccess() {
+        return allowed("basic:covenant:query") && fields.canView("basicCovenant", "name")
+                && fields.canView("basicCovenant", "covenantType");
+    }
+
     private boolean countryAccess() {
         return allowed("basic:country:query") && fields.canView("basicCountry", "name");
     }
 
     private com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<PartnerSupplierAddressEntity> scope(PartnerSupplierAddressQueryDTO query) {
-        var wrapper = pageFields.restrict(query.toWrapper(), "partnerSupplierAddress", query.getExtensionFilter());
+        var wrapper = pageFields.restrict(query.toWrapper(supply.readable(SupplyKind.Subject), covenantAccess()), "partnerSupplierAddress", query.getExtensionFilter());
         if (!rateAccess() && ((query.getHeaderFilters() != null && query.getHeaderFilters().stream()
                 .anyMatch(f -> "exchangeRate".equals(f.getField()))) || (query.getHeaderSort() != null
                 && "exchangeRate".equals(query.getHeaderSort().getField())))) {
@@ -383,10 +417,28 @@ public class PartnerSupplierAddressServiceImpl extends ServiceImpl<PartnerSuppli
 
     private void fillReferences(List<PartnerSupplierAddressVO> result, boolean detail) {
         if (result.isEmpty()) return;
+        // 批量查当前标签，停用可回显，不得将来源 ID 作为无权时的替代文字。
+        var subjectIds = result.stream().map(PartnerSupplierAddressVO::getVoucherSubjectId).filter(Objects::nonNull).collect(Collectors.toSet());
+        Map<Long, String> subjects = !subjectIds.isEmpty() && fields.canView("partnerSupplierAddress", "voucherSubjectName")
+                ? supply.labels(SupplyKind.Subject, subjectIds) : Map.of();
+        for (var item : result) {
+            if (item.getVoucherSubjectId() == null) continue;
+            item.setVoucherSubjectName(subjects.get(item.getVoucherSubjectId()));
+            if (item.getVoucherSubjectName() == null) item.setVoucherSubjectId(null);
+        }
         var owners = suppliers(false, result.stream().map(PartnerSupplierAddressVO::getSupplierId).collect(Collectors.toSet()))
                 .stream().collect(Collectors.toMap(SelectOptionVO::getValue, SelectOptionVO::getLabel));
+        var contractIds = result.stream().map(PartnerSupplierAddressVO::getCovenantId)
+                .filter(Objects::nonNull).collect(Collectors.toSet());
+        Map<Long, String> contracts = !contractIds.isEmpty() && fields.canView("partnerSupplierAddress", "covenantName")
+                && covenantAccess() ? covenants.listByIds(contractIds).stream()
+                .collect(Collectors.toMap(BasicCovenantEntity::getId, c -> c.getCovenantType() + " · " + c.getName())) : Map.of();
         Set<Long> regions = new HashSet<>(), money = new HashSet<>();
         for (var row : result) {
+            if (row.getCovenantId() != null) {
+                row.setCovenantName(contracts.get(row.getCovenantId()));
+                if (row.getCovenantName() == null) row.setCovenantId(null);
+            }
             if (!rateAccess()) row.setExchangeRate(null);
             row.setSupplierName(owners.get(row.getSupplierId()));
             check(row.getSupplierName() != null, "供应商不可访问");
@@ -446,8 +498,8 @@ public class PartnerSupplierAddressServiceImpl extends ServiceImpl<PartnerSuppli
             row.setAlipayAccount(v.getAlipayAccount());
             row.setCreditCode(v.getCreditCode());
             row.setEnterpriseTaxNumber(v.getEnterpriseTaxNumber());
-            row.setVoucherSubjectName(v.getVoucherSubjectName());
-            row.setCovenantName(v.getCovenantName());
+            row.setVoucherSubjectName(SupplyReferences.exportCell(v.getVoucherSubjectId(), v.getVoucherSubjectName()));
+            row.setCovenantName(SupplyReferences.exportCell(v.getCovenantId(), v.getCovenantName()));
             row.setRemark(v.getRemark());
             row.setDisabledFlag(Boolean.TRUE.equals(v.getDisabledFlag()) ? "是" : "否");
             return row;

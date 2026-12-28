@@ -1,5 +1,9 @@
 package com.diluxue.diplus.boot.module.business.basic.bankaccount.service.impl;
 
+import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
+import com.diluxue.diplus.boot.module.business.supply.service.SupplyReferences;
+import java.util.Map;
+import java.util.stream.Collectors;
 import com.diluxue.diplus.boot.module.business.basic.bankaccount.domain.vo.BasicBankAccountExcelVO;
 import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogActionEnum;
 import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum;
@@ -52,6 +56,10 @@ public class BasicBankAccountServiceImpl extends ServiceImpl<BasicBankAccountDao
 
     private final FieldAccess fields;
 
+    /** 账务科目由共享档案授权后使用。 */
+    @Resource
+    private SupplyReferences supply;
+
     /**
      * 分页查询银行账号档案。
      *
@@ -72,7 +80,7 @@ public class BasicBankAccountServiceImpl extends ServiceImpl<BasicBankAccountDao
         // 当前业务不支持自定义排序。
         query.setSortItemList(null);
         // 由统一工具构造分页，并对列表与总数应用同一范围。
-        Page<BasicBankAccountEntity> page = super.page(PageUtil.convert2PageQuery(query), pageFields.restrict(query.toWrapper(), "basicBankAccount", query.getExtensionFilter()));
+        Page<BasicBankAccountEntity> page = super.page(PageUtil.convert2PageQuery(query), pageFields.restrict(query.toWrapper(supply.readable(SupplyKind.Subject)), "basicBankAccount", query.getExtensionFilter()));
         // 转为受字段权限保护的视图。
         return PageUtil.convert2PageResult(page, views(page.getRecords(), false));
     }
@@ -111,6 +119,15 @@ public class BasicBankAccountServiceImpl extends ServiceImpl<BasicBankAccountDao
         // 使用明确登记的输出类，避免实体中的内部字段透出。
         List<BasicBankAccountVO> result = BeanUtil.copyList(rows, BasicBankAccountVO.class);
         auditUsers.fillAuditNames(result, "basicBankAccount", detail);
+        // 批量查当前标签，停用可回显，不得将来源 ID 作为无权时的替代文字。
+        var subjectIds = result.stream().map(BasicBankAccountVO::getVoucherSubjectId).filter(Objects::nonNull).collect(Collectors.toSet());
+        Map<Long, String> subjects = !subjectIds.isEmpty() && fields.canView("basicBankAccount", "voucherSubjectName")
+                ? supply.labels(SupplyKind.Subject, subjectIds) : Map.of();
+        for (var item : result) {
+            if (item.getVoucherSubjectId() == null) continue;
+            item.setVoucherSubjectName(subjects.get(item.getVoucherSubjectId()));
+            if (item.getVoucherSubjectName() == null) item.setVoucherSubjectId(null);
+        }
         return result;
     }
 
@@ -144,7 +161,7 @@ public class BasicBankAccountServiceImpl extends ServiceImpl<BasicBankAccountDao
         log.info("银行账号档案 - 新建, userId: {}", RequestUtil.getRequestUserId());
         var row = BeanUtil.copy(input, BasicBankAccountEntity.class);
         normalize(row);
-        validate(row);
+        validate(row, null);
         // 事务中校验当前会话，失败同步回滚关联更新。
         RequestUtil.verifyCurrentSession();
         try {
@@ -169,7 +186,7 @@ public class BasicBankAccountServiceImpl extends ServiceImpl<BasicBankAccountDao
         var original = BeanUtil.copy(old, BasicBankAccountUpdateDTO.class);
         var row = BeanUtil.copy(fields.merge(original, input), BasicBankAccountEntity.class);
         normalize(row);
-        validate(row);
+        validate(row, old);
         // 只更新改变的列，包括显式清空。
         var update = Wrappers.lambdaUpdate(BasicBankAccountEntity.class).eq(BasicBankAccountEntity::getId, old.getId());
         var patch = new BasicBankAccountEntity();
@@ -178,6 +195,7 @@ public class BasicBankAccountServiceImpl extends ServiceImpl<BasicBankAccountDao
         update.set(!Objects.equals(old.getBankAccount(), row.getBankAccount()), BasicBankAccountEntity::getBankAccount, row.getBankAccount());
         update.set(!Objects.equals(old.getAccountOwner(), row.getAccountOwner()), BasicBankAccountEntity::getAccountOwner, row.getAccountOwner());
         update.set(!Objects.equals(old.getCreditLimit(), row.getCreditLimit()), BasicBankAccountEntity::getCreditLimit, row.getCreditLimit());
+        update.set(!Objects.equals(old.getVoucherSubjectId(), row.getVoucherSubjectId()), BasicBankAccountEntity::getVoucherSubjectId, row.getVoucherSubjectId());
         update.set(!Objects.equals(old.getVoucherSubjectName(), row.getVoucherSubjectName()), BasicBankAccountEntity::getVoucherSubjectName, row.getVoucherSubjectName());
         update.set(!Objects.equals(old.getRemark(), row.getRemark()), BasicBankAccountEntity::getRemark, row.getRemark());
         // 共享本次锁定的主记录与版本，扩展值变化也须推进主版本。
@@ -255,7 +273,12 @@ public class BasicBankAccountServiceImpl extends ServiceImpl<BasicBankAccountDao
     }
 
     /** 核对规范化后的档案，导入与手工保存共用校验。 */
-    private void validate(BasicBankAccountEntity row) {
+    private void validate(BasicBankAccountEntity row, BasicBankAccountEntity old) {
+        // 仅新选、替换或清除时复核来源。无变动的停用关联仍允许维护其他字段。
+        if (!Objects.equals(row.getVoucherSubjectId(), old == null ? null : old.getVoucherSubjectId())) {
+            supply.verify(SupplyKind.Subject, row.getVoucherSubjectId());
+        }
+        if (row.getVoucherSubjectId() != null) row.setVoucherSubjectName(null);
         check(row.getBankAccount() != null, "请填写银行账号");
     }
 
@@ -271,7 +294,7 @@ public class BasicBankAccountServiceImpl extends ServiceImpl<BasicBankAccountDao
     /** 复用列表筛选和来源权限，最终列在 ExcelUtil 写流前再次裁剪。 */
     @Override
     public List<BasicBankAccountExcelVO> exportRows(BasicBankAccountQueryDTO query) {
-        var rows = views(super.list(pageFields.restrict(query.toWrapper(), "basicBankAccount", query.getExtensionFilter())), false);
+        var rows = views(super.list(pageFields.restrict(query.toWrapper(supply.readable(SupplyKind.Subject)), "basicBankAccount", query.getExtensionFilter())), false);
         return rows.stream().map(v -> {
             var row = new BasicBankAccountExcelVO();
             row.setName(v.getName());
@@ -279,7 +302,7 @@ public class BasicBankAccountServiceImpl extends ServiceImpl<BasicBankAccountDao
             row.setBankAccount(v.getBankAccount());
             row.setAccountOwner(v.getAccountOwner());
             row.setCreditLimit(v.getCreditLimit() == null ? null : v.getCreditLimit().stripTrailingZeros().toPlainString());
-            row.setVoucherSubjectName(v.getVoucherSubjectName());
+            row.setVoucherSubjectName(SupplyReferences.exportCell(v.getVoucherSubjectId(), v.getVoucherSubjectName()));
             row.setRemark(v.getRemark());
             row.setDisabledFlag(Boolean.TRUE.equals(v.getDisabledFlag()) ? "是" : "否");
             return row;

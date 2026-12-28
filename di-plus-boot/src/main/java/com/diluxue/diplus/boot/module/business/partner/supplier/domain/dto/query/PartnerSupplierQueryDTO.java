@@ -28,6 +28,7 @@ import lombok.EqualsAndHashCode;
         value = {
                 "code",
                 "covenantName:covenantId",
+                "voucherSubjectName:voucherSubjectId",
                 "currencyName:currencyId",
                 "exchangeRate",
                 "orderCompanyNames:orderCompanyIds",

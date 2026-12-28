@@ -103,7 +103,7 @@ public interface BasicCovenantService extends IService<BasicCovenantEntity> {
     /** 查询下拉选项，仅返回当前可见内容。 */
     List<SelectOptionVO> queryOptions();
 
-    /** 返回供应商地址可带入的合同名称快照。 */
+    /** 返回供应商地址可选的合同类型与名称。 */
     SelectOptionVO queryReference(Long id);
 
     List<BasicCovenantExcelVO> exportRows(BasicCovenantQueryDTO query);

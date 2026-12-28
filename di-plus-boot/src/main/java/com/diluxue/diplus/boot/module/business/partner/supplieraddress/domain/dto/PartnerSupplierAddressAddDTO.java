@@ -186,11 +186,25 @@ public class PartnerSupplierAddressAddDTO {
     @Size(max = 128, message = "请检查凭证科目")
     private String voucherSubjectName;
 
+    /** 凭证科目关联 ID，未关联时保留原文字。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "voucherSubjectName")
+    @Positive(message = "请检查凭证科目")
+    @SerializeAsString
+    private Long voucherSubjectId;
+
     /** 合同约定。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     @Size(max = 160, message = "请检查合同约定")
     private String covenantName;
+
+    /** 合同条款关联 ID，未关联时保留原文字。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "covenantName")
+    @Positive(message = "请检查合同条款")
+    @SerializeAsString
+    private Long covenantId;
 
     /** 备注。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)

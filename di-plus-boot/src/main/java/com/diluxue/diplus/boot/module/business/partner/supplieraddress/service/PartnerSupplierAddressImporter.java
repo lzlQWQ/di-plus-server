@@ -1,5 +1,9 @@
 package com.diluxue.diplus.boot.module.business.partner.supplieraddress.service;
 
+import com.diluxue.diplus.boot.module.business.basic.covenant.service.BasicCovenantService;
+import com.diluxue.diplus.boot.module.business.supply.service.SupplyReferences;
+import jakarta.annotation.Resource;
+import java.util.Map;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.module.support.excelimport.domain.dto.ExcelImportRowDTO;
 import com.diluxue.diplus.base.module.support.excelimport.service.ExcelImportErrors;
@@ -24,6 +28,14 @@ public class PartnerSupplierAddressImporter extends AbstractExcelImporter<Partne
     private final BasicCurrencyService currencies;
     private final BasicCountryService countries;
     private final FieldAccess fields;
+
+    /** 仅在模板包含显式关联时读取科目档案。 */
+    @Resource
+    private SupplyReferences supply;
+
+    /** 合同名称允许按单据类型重名。 */
+    @Resource
+    private BasicCovenantService covenants;
 
     public PartnerSupplierAddressImporter(Validator validator, PartnerSupplierAddressService service, BasicCurrencyService currencies, BasicCountryService countries, FieldAccess fields) {
         super(validator);
@@ -81,8 +93,8 @@ public class PartnerSupplierAddressImporter extends AbstractExcelImporter<Partne
                 ExcelImportTemplateColumnBO.builder().fieldName("alipayAccount").title("支付宝账号").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("creditCode").title("信用代码").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("enterpriseTaxNumber").title("企业税号").build(),
-                ExcelImportTemplateColumnBO.builder().fieldName("voucherSubjectName").title("凭证科目").build(),
-                ExcelImportTemplateColumnBO.builder().fieldName("covenantName").title("合同约定").build(),
+                ExcelImportTemplateColumnBO.builder().fieldName("voucherSubjectName").title("凭证科目").formatDescription("关联填档案:完整标签，手填原文可加文字:前缀").build(),
+                ExcelImportTemplateColumnBO.builder().fieldName("covenantName").title("合同约定").formatDescription("关联填档案:完整标签，手填原文可加文字:前缀").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("remark").title("备注").build()).stream()
                 .filter(column -> fields.canEdit("partnerSupplierAddressCreate", column.getFieldName()))
                 .toList();
@@ -97,6 +109,12 @@ public class PartnerSupplierAddressImporter extends AbstractExcelImporter<Partne
                 ? can("basic:country:query") ? countries.queryOptions() : List.<SelectOptionVO>of() : List.<SelectOptionVO>of();
         var currencyIdOptions = rows.stream().anyMatch(r -> StringUtils.isNotBlank(r.getData().getCurrencyId()))
                 ? currencies.importOptions() : List.<SelectOptionVO>of();
+        Map<String, Long> subjects = rows.stream().anyMatch(r -> SupplyReferences.linked(r.getData().getVoucherSubjectName()))
+                ? supply.subjectIndex(true) : Map.of();
+        Map<String, Long> contracts = rows.stream().anyMatch(r -> SupplyReferences.linked(r.getData().getCovenantName()))
+                && can("basic:covenant:query") && fields.canView("basicCovenant", "name")
+                && fields.canView("basicCovenant", "covenantType")
+                ? SupplyReferences.optionIndex(covenants.queryOptions()) : Map.of();
         for (var source : rows) {
             int line = source.getRowNumber();
             var row = source.getData();
@@ -176,9 +194,19 @@ public class PartnerSupplierAddressImporter extends AbstractExcelImporter<Partne
             if (StringUtils.isNotBlank(row.getEnterpriseTaxNumber())) fields.requireEdit("partnerSupplierAddressCreate", "enterpriseTaxNumber");
             input.setEnterpriseTaxNumber(StringUtils.stripToNull(row.getEnterpriseTaxNumber()));
             if (StringUtils.isNotBlank(row.getVoucherSubjectName())) fields.requireEdit("partnerSupplierAddressCreate", "voucherSubjectName");
-            input.setVoucherSubjectName(StringUtils.stripToNull(row.getVoucherSubjectName()));
+            input.setVoucherSubjectId(SupplyReferences.resolve(subjects, row.getVoucherSubjectName(), true));
+            input.setVoucherSubjectName(SupplyReferences.legacyText(row.getVoucherSubjectName()));
+            if (SupplyReferences.linked(row.getVoucherSubjectName()) && input.getVoucherSubjectId() == null) {
+                errors.add(line, "voucherSubjectName", "未找到有权使用的唯一档案，请检查完整标签");
+            }
+            if (StringUtils.length(input.getVoucherSubjectName()) > 128) errors.add(line, "voucherSubjectName", "历史文字过长");
             if (StringUtils.isNotBlank(row.getCovenantName())) fields.requireEdit("partnerSupplierAddressCreate", "covenantName");
-            input.setCovenantName(StringUtils.stripToNull(row.getCovenantName()));
+            input.setCovenantId(SupplyReferences.resolve(contracts, row.getCovenantName(), true));
+            input.setCovenantName(SupplyReferences.legacyText(row.getCovenantName()));
+            if (SupplyReferences.linked(row.getCovenantName()) && input.getCovenantId() == null) {
+                errors.add(line, "covenantName", "未找到有权使用的唯一档案，请检查完整标签");
+            }
+            if (StringUtils.length(input.getCovenantName()) > 160) errors.add(line, "covenantName", "历史文字过长");
             if (StringUtils.isNotBlank(row.getRemark())) fields.requireEdit("partnerSupplierAddressCreate", "remark");
             input.setRemark(StringUtils.stripToNull(row.getRemark()));
             result.add(input);

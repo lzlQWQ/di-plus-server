@@ -75,6 +75,13 @@ public class BasicBankAccountUpdateDTO {
     @Size(max = 160, message = "请检查凭证科目", groups = FieldAccess.Update.class)
     private String voucherSubjectName;
 
+    /** 凭证科目关联 ID，未关联时保留原文字。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "voucherSubjectName")
+    @Positive(message = "请检查凭证科目")
+    @SerializeAsString
+    private Long voucherSubjectId;
+
     /** 备注。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP)

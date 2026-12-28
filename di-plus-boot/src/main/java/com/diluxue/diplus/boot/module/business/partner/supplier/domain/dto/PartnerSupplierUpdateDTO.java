@@ -581,4 +581,11 @@ public class PartnerSupplierUpdateDTO {
     @SerializeAsString
     @Positive(message = "合同条款 ID 必须为正数")
     private Long covenantId;
+
+    /** 供应商凭证科目。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @SerializeAsString
+    @Positive(message = "凭证科目 ID 必须为正数")
+    private Long voucherSubjectId;
 }

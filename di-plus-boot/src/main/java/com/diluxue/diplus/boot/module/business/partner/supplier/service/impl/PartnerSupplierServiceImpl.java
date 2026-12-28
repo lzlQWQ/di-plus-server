@@ -1,5 +1,8 @@
 package com.diluxue.diplus.boot.module.business.partner.supplier.service.impl;
 
+import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
+import com.diluxue.diplus.boot.module.business.supply.service.SupplyReferences;
+import java.util.stream.Collectors;
 import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerBasicReferences;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
@@ -150,6 +153,10 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
     private final PartnerArchiveService partnerArchiveService;
     @jakarta.annotation.Resource
     private PartnerBasicReferences basicReferences;
+
+    /** 跨档案选用、锁定及回显凭证科目。 */
+    @jakarta.annotation.Resource
+    private SupplyReferences supply;
     private final PartnerCategoryService partnerCategoryService;
     private final PartnerSupplierPayTypeDao partnerSupplierPayTypeDao;
     private final PartnerSupplierAttachmentDao partnerSupplierAttachmentDao;
@@ -1457,10 +1464,10 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
     }
 
     /**
-     * 在单次可重复读本地事务中整批保存已预检通过的 30 列普通导入供应商数据及完整三级分类路径。
+     * 在单次可重复读本地事务中整批保存已预检通过的 31 列普通导入供应商数据及完整三级分类路径。
      *
      * <p>执行流程：步骤一 -> 读取重名配置并加同身份范围锁建立编码索引与字典索引 ->
-     * 步骤二 -> 逐行定位编码：不存在则按 30 列新建主档、扩展及可选三级分类末级关系；存在则锁定并仅以非空白列覆盖更新，
+     * 步骤二 -> 逐行定位编码：不存在则按 31 列新建主档、扩展及可选三级分类末级关系；存在则锁定并仅以非空白列覆盖更新，
      * 完整三级路径解析后追加至多选分类末尾不覆盖原项 ->
      * 步骤三 -> 逐档投递批量审计事件，任一冲突整批回滚。</p>
      *
@@ -1489,6 +1496,8 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         int nextOrder = nextSortOrder();
         Set<String> seenCodes = new HashSet<>(rows.size());
 
+        Map<String, Long> subjects = rows.stream().anyMatch(r -> StringUtils.isNotBlank(r.getVoucherSubjectName()))
+                ? supply.subjectIndex(true) : Map.of();
         for (PartnerSupplierImportDTO row : rows) {
             String code = StringUtils.trimToNull(row.getCode());
             if (code == null) {
@@ -1499,6 +1508,15 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
             }
             boolean hasCategoryPath = isFullImportCategoryPath(row);
             PartnerArchiveEntity existingSummary = archiveByCode.get(code);
+            Long subject = null;
+            if (StringUtils.isNotBlank(row.getVoucherSubjectName())) {
+                fieldAccess.requireEdit(existingSummary == null ? "partnerSupplierCreate" : RESOURCE_SUPPLIER, "voucherSubjectId");
+                subject = SupplyReferences.resolve(subjects, row.getVoucherSubjectName(), false);
+                if (subject == null) {
+                    throw businessError(UserErrorCode.PARAM_ERROR, "请填写唯一已审凭证科目", "saveImported", "subject");
+                }
+                supply.verify(SupplyKind.Subject, subject);
+            }
             if (existingSummary == null) {
                 // 锁内重验新建操作权与本行实际触达字段修改权
                 requireOperationPermission(PERM_CREATE, "缺少供应商新建操作权限");
@@ -1506,7 +1524,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
                 Long leafCategoryId = hasCategoryPath ? resolveImportCategoryLeaf(row) : null;
                 PartnerArchiveEntity archive = buildImportedArchiveForCreate(row, code, enabledPayTypes, enabledInvoiceTypes);
                 partnerArchiveService.validateUniqueNameAndShortName(lockedIdentityRows, archive, allowDuplicateName);
-                PartnerArchiveEntity createdArchive = persistImportedNewSupplier(archive, row, leafCategoryId, nextOrder++);
+                PartnerArchiveEntity createdArchive = persistImportedNewSupplier(archive, row, leafCategoryId, nextOrder++, subject);
                 lockedIdentityRows.add(createdArchive);
                 archiveByCode.put(code, createdArchive);
             } else {
@@ -1524,6 +1542,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
                 PartnerArchiveEntity deltaArchive = copyArchiveEntity(beforeArchive);
                 PartnerSupplierEntity deltaExt = copyExtensionEntity(beforeExt);
                 basicReferences.applyImport(deltaArchive, row, true);
+                if (subject != null) deltaExt.setVoucherSubjectId(subject);
                 applyImportedRowUpdates(deltaArchive, deltaExt, row, enabledPayTypes, enabledInvoiceTypes);
                 boolean renamed = !Objects.equals(beforeArchive.getName(), deltaArchive.getName())
                         || !Objects.equals(beforeArchive.getShortName(), deltaArchive.getShortName());
@@ -1543,7 +1562,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
                 archiveByCode.put(code, deltaArchive);
             }
         }
-        log.info("供应商档案 - 普通 30 列导入事务落库成功, count: {}", rows.size());
+        log.info("供应商档案 - 普通 31 列导入事务落库成功, count: {}", rows.size());
     }
 
     /**
@@ -1671,6 +1690,17 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
      */
     private void assembleSupplierDetails(List<PartnerSupplierVO> list) {
         basicReferences.fill(list);
+        if (list.stream().anyMatch(row -> row.getVoucherSubjectId() != null)) {
+            // 整页一次查询，来源无权或无效时同时裁掉 ID 和文字。
+            Map<Long, String> labels = fieldAccess.canView(RESOURCE_SUPPLIER, "voucherSubjectId")
+                    ? supply.labels(SupplyKind.Subject, list.stream().map(PartnerSupplierVO::getVoucherSubjectId)
+                    .filter(Objects::nonNull).collect(Collectors.toSet())) : Map.of();
+            for (var vo : list) {
+                if (vo.getVoucherSubjectId() == null) continue;
+                vo.setVoucherSubjectName(labels.get(vo.getVoucherSubjectId()));
+                if (vo.getVoucherSubjectName() == null) vo.setVoucherSubjectId(null);
+            }
+        }
         List<Long> archiveIds = new ArrayList<>(list.size());
         for (PartnerSupplierVO vo : list) {
             archiveIds.add(vo.getId());
@@ -1882,6 +1912,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         vo.setBankAccount2(archive.getBankAccount2());
         vo.setAlipayAccount(archive.getAlipayAccount());
         vo.setPayUnit(extension.getPayUnit());
+        vo.setVoucherSubjectId(extension.getVoucherSubjectId());
         vo.setPayTypeId(archive.getPayTypeId());
         vo.setCountryId(archive.getCountryId());
         vo.setCovenantId(archive.getCovenantId());
@@ -2038,6 +2069,10 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         // 统一应用条码开关和方向，关闭时允许方向为空。
         applyBarcodeBinding(ext, input.getIsProviderBarcode(), input.getBindType());
         ext.setPayUnit(StringUtils.trimToNull(input.getPayUnit()));
+        if (input.getVoucherSubjectId() != null) {
+            supply.verify(SupplyKind.Subject, input.getVoucherSubjectId());
+            ext.setVoucherSubjectId(input.getVoucherSubjectId());
+        }
         ext.setBankCode(StringUtils.trimToNull(input.getBankCode()));
         ext.setBankNumber(StringUtils.trimToNull(input.getBankNumber()));
         ext.setEnterpriseTaxNumber(normalizedTax);
@@ -2141,6 +2176,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         baseline.setBankAccount2(archive.getBankAccount2());
         baseline.setAlipayAccount(archive.getAlipayAccount());
         baseline.setPayUnit(ext.getPayUnit());
+        baseline.setVoucherSubjectId(ext.getVoucherSubjectId());
         baseline.setPayTypeId(archive.getPayTypeId());
         baseline.setCountryId(archive.getCountryId());
         baseline.setCovenantId(archive.getCovenantId());
@@ -2268,6 +2304,10 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         // 统一应用条码开关和方向，关闭时允许方向为空。
         applyBarcodeBinding(delta, merged.getIsProviderBarcode(), merged.getBindType());
         delta.setPayUnit(StringUtils.trimToNull(merged.getPayUnit()));
+        if (!Objects.equals(before.getVoucherSubjectId(), merged.getVoucherSubjectId())) {
+            supply.verify(SupplyKind.Subject, merged.getVoucherSubjectId());
+            delta.setVoucherSubjectId(merged.getVoucherSubjectId());
+        }
         delta.setBankCode(StringUtils.trimToNull(merged.getBankCode()));
         delta.setBankNumber(StringUtils.trimToNull(merged.getBankNumber()));
         delta.setEnterpriseTaxNumber(normalizedTax);
@@ -2339,6 +2379,8 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         }
         changed |= diffNullableField(before.getBindType(), delta.getBindType(),
                 updateEntity::setBindType, wrapper, PartnerSupplierEntity::getBindType);
+        changed |= diffNullableField(before.getVoucherSubjectId(), delta.getVoucherSubjectId(),
+                updateEntity::setVoucherSubjectId, wrapper, PartnerSupplierEntity::getVoucherSubjectId);
         changed |= diffNullableField(before.getPayUnit(), delta.getPayUnit(),
                 updateEntity::setPayUnit, wrapper, PartnerSupplierEntity::getPayUnit);
         changed |= diffNullableField(before.getBankCode(), delta.getBankCode(),
@@ -3513,7 +3555,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
     private PartnerArchiveEntity persistImportedNewSupplier(PartnerArchiveEntity archive,
                                                             PartnerSupplierImportDTO row,
                                                             Long leafCategoryId,
-                                                            int sortOrder) {
+                                                            int sortOrder, Long subject) {
         String normalizedTax = StringUtils.trimToNull(row.getEnterpriseTaxNumber());
         validateEnterpriseTaxUniqueness(normalizedTax, archive.getBankAccount1(), null, null);
 
@@ -3525,6 +3567,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         PartnerSupplierEntity ext = new PartnerSupplierEntity();
         ext.setId(archiveId);
         ext.setSupplierType(PartnerSupplierEnum.parseImportSupplierType(row.getSupplierType()));
+        ext.setVoucherSubjectId(subject);
         ext.setSupplierCategory(StringUtils.trimToNull(row.getSupplierCategory()));
         ext.setSortOrder(sortOrder);
         ext.setEnterpriseTaxNumber(normalizedTax);
@@ -3544,7 +3587,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         return archive;
     }
 
-    /** 按非空白覆盖原则将 30 列导入值合入既有供应商主档与扩展副本。 */
+    /** 按非空白覆盖原则将 31 列导入值合入既有供应商主档与扩展副本。 */
     private void applyImportedRowUpdates(PartnerArchiveEntity deltaArchive,
                                          PartnerSupplierEntity deltaExt,
                                          PartnerSupplierImportDTO row,
@@ -3642,6 +3685,11 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         copy.setSearchCount(source.getSearchCount());
         copy.setSortItemList(source.getSortItemList());
         basicReferences.verifyQuery(source);
+        if (source.getHeaderSort() != null && "voucherSubjectName".equals(source.getHeaderSort().getField())
+                || source.getHeaderFilters() != null && source.getHeaderFilters().stream()
+                .anyMatch(filter -> filter != null && "voucherSubjectName".equals(filter.getField()))) {
+            supply.verify(SupplyKind.Subject, null);
+        }
         copy.setHeaderSort(source.getHeaderSort());
         copy.setKeyword(escapeLike(source.getKeyword()));
         copy.setCategoryId(source.getCategoryId());
@@ -3773,6 +3821,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         excel.setExchangeRate(vo.getExchangeRate() == null ? null : vo.getExchangeRate().stripTrailingZeros().toPlainString());
         excel.setOrderCompanyNames(vo.getOrderCompanyNames());
         excel.setCovenantName(vo.getCovenantName());
+        excel.setVoucherSubjectName(vo.getVoucherSubjectName());
         excel.setCurrencyName(vo.getCurrencyName());
         excel.setCountryName(vo.getCountryName());
         excel.setDiscountRate(formatDecimal(vo.getDiscountRate()));
@@ -4086,6 +4135,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         copy.setIsProviderBarcode(source.getIsProviderBarcode());
         copy.setBindType(source.getBindType());
         copy.setPayUnit(source.getPayUnit());
+        copy.setVoucherSubjectId(source.getVoucherSubjectId());
         copy.setBankCode(source.getBankCode());
         copy.setBankNumber(source.getBankNumber());
         copy.setEnterpriseTaxNumber(source.getEnterpriseTaxNumber());
