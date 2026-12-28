@@ -8,6 +8,13 @@ import com.diluxue.diplus.boot.module.business.design.controller.admin.PageRecor
 import com.diluxue.diplus.boot.module.business.finance.controller.admin.FinanceController;
 import com.diluxue.diplus.boot.module.business.finance.controller.admin.FinanceExcelController;
 import com.diluxue.diplus.boot.module.business.finance.service.FinanceKind;
+import com.diluxue.diplus.boot.module.business.mps.controller.admin.MpsController;
+import com.diluxue.diplus.boot.module.business.mps.controller.admin.MpsExcelController;
+import com.diluxue.diplus.boot.module.business.mps.service.MpsService;
+import com.diluxue.diplus.boot.module.business.notice.controller.admin.NoticeController;
+import com.diluxue.diplus.boot.module.business.notice.controller.admin.NoticeExcelController;
+import com.diluxue.diplus.boot.module.business.notice.controller.admin.NoticeRowController;
+import com.diluxue.diplus.boot.module.business.notice.service.NoticeKind;
 import com.diluxue.diplus.boot.module.business.sales.controller.admin.SalesController;
 import com.diluxue.diplus.boot.module.business.sales.controller.admin.SalesExcelController;
 import com.diluxue.diplus.boot.module.business.sales.service.SalesService;
@@ -110,6 +117,23 @@ public class OpenRoutes implements SmartInitializingSingleton {
                         // 仓库报表只有读取路径，不能复用单据动作。
                         for (var report : StockReportKind.values()) {
                             var route = describe(method, verb.name(), path, report.name(), "");
+                            if (route != null) all.put(route.key(), new Binding(route, method));
+                        }
+                    } else if (noticeController(method.getBeanType())) {
+                        // 面辅料共用控制器，逐个登记可用的单据、操作，授权键不保留 kind 或 transition。
+                        for (var notice : NoticeKind.values()) {
+                            // 只有状态操作展开动作，避免普通接口被重复登记。
+                            for (String action : path.contains("{transition}") ? notice.transitions() : List.of("")) {
+                                // 入口注册和真实请求执行共用白名单，禁止仅靠面辅料任一权限调用另一品类。
+                                var route = describe(method, verb.name(), path, notice.name(), action);
+                                if (route != null) all.put(route.key(), new Binding(route, method));
+                            }
+                        }
+                    } else if (method.getBeanType() == MpsController.class && path.contains("{transition}")) {
+                        // 制单流转只允许业务已登记动作。
+                        for (String action : MpsService.TRANSITIONS) {
+                            // 保留原 MVC 处理器，最终以具体动作授权。
+                            var route = describe(method, verb.name(), path, "", action);
                             if (route != null) all.put(route.key(), new Binding(route, method));
                         }
                     } else if (method.getBeanType() == SalesController.class && path.contains("{transition}")) {
@@ -227,6 +251,15 @@ public class OpenRoutes implements SmartInitializingSingleton {
             // 业务单据和只读报表分别校验类型，避免相同后缀串权。
             var document = Stream.of(StockKind.values()).filter(k -> k.name().equals(kind)).findFirst().orElse(null);
             return document == null ? null : documentRoute(template, action, null, document, null);
+        }
+        if (noticeController(type)) {
+            // 严格匹配品类，未知值不生成权限键。
+            var notice = Stream.of(NoticeKind.values()).filter(k -> k.name().equals(kind)).findFirst().orElse(null);
+            return notice == null ? null : noticeRoute(key, action, method, notice);
+        }
+        if (type == MpsController.class || type == MpsExcelController.class) {
+            // 制单来源选项和写入权限有差异，不按生产订单的授权推断。
+            return mpsRoute(key, action, method);
         }
         if (type == SalesController.class || type == SalesExcelController.class) {
             return salesRoute(key, action, method);
@@ -351,6 +384,94 @@ public class OpenRoutes implements SmartInitializingSingleton {
         return new Route(key, group,
                 operation == null ? method.getMethod().getName() : operation.summary(),
                 List.of(grant.value()),grant.mode() == SaMode.OR);
+    }
+
+    /**
+     * 执行流程：检查制单入口 -> 按来源、转单和普通动作合并必要权限 -> 输出独立授权键。
+     * @param key 请求方法与完整路径
+     * @param action 制单动作，普通接口为空
+     * @param method 从原始处理器取得中文说明
+     * @return 制单接口，未登记的路径返回空
+     */
+    private Route mpsRoute(String key, String action, HandlerMethod method) {
+        // 预览在编辑时还须复核当前草稿和更新权，在新建时另验双方转单权，由业务服务区分。
+        var permissions = new ArrayList<>(List.of("mps:order:query", "order:productionorder:query", "product:item:query"));
+        switch (key) {
+            case "GET /openapi/mps/order/page", "GET /openapi/mps/order/{id}" -> {}
+            case "GET /openapi/mps/order/options", "POST /openapi/mps/order" ->
+                    permissions.addAll(List.of("mps:order:add", "mps:order:transfer", "order:productionorder:transfer"));
+            case "GET /openapi/mps/order/sources/{id}" -> {}
+            case "GET /openapi/mps/order/operations" -> permissions.add("process:operation:query");
+            case "GET /openapi/mps/order/{id}/history" -> permissions.add("mps:order:history");
+            case "GET /openapi/mps/order/exports", "GET /openapi/mps/order/{id}/row-fields/export" ->
+                    permissions.add("mps:order:export");
+            case "POST /openapi/mps/order/{id}/row-fields/import" ->
+                    permissions.addAll(List.of("mps:order:import", "mps:order:update"));
+            case "PUT /openapi/mps/order" -> permissions.add("mps:order:update");
+            case "POST /openapi/mps/order/transitions/{transition}" -> {
+                // 非法状态动作不能继承制单查询权。
+                if (!MpsService.TRANSITIONS.contains(action)) return null;
+                permissions.add("mps:order:" + action);
+            }
+            default -> { return null; }
+        }
+        // 区分审核、反审核、作废与删除，避免多项显示相同标题。
+        String title = action.isEmpty() ? method.getMethodAnnotation(Operation.class).summary() : transitionTitle(action) + "生产制单";
+        return new Route(key.replace("{transition}", action), "生产制单", title, List.copyOf(permissions), false);
+    }
+
+    /** 执行流程：比对通知单和整单工作簿控制器 -> 仅对声明的入口展开面辅料两套权限。 */
+    private boolean noticeController(Class<?> type) {
+        return type == NoticeController.class || type == NoticeExcelController.class || type == NoticeRowController.class;
+    }
+
+    /** 执行流程：按制单和通知的合法动作生成中文标题 -> 未识别的动作不参与目录登记。 */
+    private String transitionTitle(String action) {
+        return switch (action) {
+            case "approve" -> "审核";
+            case "unapprove" -> "反审核";
+            case "delete" -> "删除";
+            case "void" -> "作废";
+            case "allocate" -> "配库";
+            case "release" -> "取消配库";
+            case "transfer" -> "转领料";
+            default -> "";
+        };
+    }
+
+    /**
+     * 执行流程：比对完整方法和路径 -> 限制状态动作 -> 合并当前品类所需的查询和写权限。
+     * @param key 真实 MVC 请求方法与路径
+     * @param action 通知流转动作
+     * @param method 原始处理方法，用于取得非流转入口的中文标题
+     * @param notice 已核对的面料或辅料入口
+     * @return 具体授权键，未登记的操作返回空
+     */
+    private Route noticeRoute(String key, String action, HandlerMethod method, NoticeKind notice) {
+        // Excel 入口共用两种品类的 OR 注解，应用只接受当前品类的准确授权。
+        String operation = switch (key) {
+            case "GET /openapi/notice/{kind}/page", "GET /openapi/notice/{kind}/{id}", "GET /openapi/notice/{kind}/options" -> "query";
+            case "GET /openapi/notice/{kind}/{id}/history" -> "history";
+            case "POST /openapi/notice/{kind}" -> "add";
+            case "PUT /openapi/notice/{kind}" -> "update";
+            case "GET /openapi/notice/{kind}/exports", "GET /openapi/notice/{kind}/{id}/row-fields/export" -> "export";
+            case "POST /openapi/notice/{kind}/{id}/row-fields/import" -> "import";
+            case "GET /openapi/notice/{kind}/import-columns", "GET /openapi/notice/{kind}/import-template",
+                    "POST /openapi/notice/{kind}/imports/excel", "POST /openapi/notice/{kind}/imports" -> "import";
+            case "POST /openapi/notice/{kind}/transitions/{transition}" -> notice.transitions().contains(action) ? action : "";
+            default -> "";
+        };
+        // 新增路径未复核前不对外授权。
+        if (operation.isEmpty()) return null;
+        // 当前品类的所有写入和导入均需能查询本单，来源和仓库由同一个服务再次检查。
+        var permissions = new ArrayList<>(List.of(notice.permission + "query"));
+        if (!operation.equals("query")) permissions.add(notice.permission + operation);
+        // 原单动态明细为编辑预览，整单导入才是新增。
+        if (operation.equals("import")) permissions.add(notice.permission + (key.endsWith("/row-fields/import") ? "update" : "add"));
+        // 静态入口使用控制器标题，流转操作使用独立动作名。
+        String title = action.isEmpty() ? method.getMethodAnnotation(Operation.class).summary() : transitionTitle(action) + notice.title;
+        return new Route(key.replace("{kind}", notice.name()).replace("{transition}", action), notice.title, title,
+                List.copyOf(permissions), false);
     }
 
     /**
@@ -569,7 +690,7 @@ public class OpenRoutes implements SmartInitializingSingleton {
             case "query" -> key.endsWith("/page") ? "查询列表" : key.endsWith("/{id}") ? "查询详情"
                     : key.endsWith("/history") ? "查询变更记录" : "查询关联选项";
             case "add" -> "新建草稿";
-            case "source" -> finance.statement() ? "查询对账来源" : "查询收付款来源";
+            case "source" -> finance == FinanceKind.prepayment ? "查询预付款来源" : finance.statement() ? "查询对账来源" : "查询收付款来源";
             case "settle" -> "结算";
             case "unsettle" -> "撤销结算";
             case "update" -> "修改草稿";
@@ -636,7 +757,9 @@ public class OpenRoutes implements SmartInitializingSingleton {
             case "cooperation" -> "外协管理";
             case "finance" -> "财务结算";
             case "stock" -> "仓储与库存";
-            case "basic" -> "基础档案";
+            case "basic", "workday" -> "基础档案";
+            case "mps" -> "生产执行";
+            case "notice" -> "物料管理";
             case "product" -> "款号管理";
             case "material" -> "物料管理";
             case "order", "sales" -> "订单与采购";

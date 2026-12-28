@@ -1,5 +1,5 @@
 // 用授权的本地测试会话逐模块核对接口。只读目录，不实际提交示例业务请求。
-const { mkdir, writeFile } = require('node:fs/promises');
+const { mkdir, readFile, writeFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const assert = require('node:assert/strict');
 
@@ -35,6 +35,13 @@ async function publish(query, directory) {
       const doc=await query('GET',catalog+'/document?key='+encodeURIComponent(key));
       assert.deepEqual(Object.keys(doc.paths),[path]);
       const op=doc.paths[path][verb.toLowerCase()];
+      // 同一控制器展开的不同单据和动作必须拥有独立路径与权限，避免文档和实际授权错位。
+      assert.deepEqual(op['x-open-grants'],[item],key+' 文档与授权不一致');
+      assert(!/\{(?:kind|transition|matchAction)\}/.test(path),key+' 未按业务动作展开');
+      for (const status of [400,401,403,409,429]) {
+        const error=op.responses[status]?.content?.['application/json']?.example;
+        assert(error?.ok===false && error.code===status && error.msg,key+' 缺少错误示例 '+status);
+      }
       const input=op['x-request-example'], output=op['x-response-example'];
       assert(input && input.method===verb && input.url.startsWith('/openapi/') && !input.url.includes('{'),key);
       assert(input.headers['X-App-Id'] && input.headers['X-App-Key'] && input.headers['X-Request-Id'],key);
@@ -58,7 +65,15 @@ async function publish(query, directory) {
   files.set('README.md',index.join('\n')+'\n');
   if(directory) {
     await mkdir(directory,{recursive:true});
-    for (const [file,contents] of files) await writeFile(join(directory,file),contents,'utf8');
+    for (const [file,contents] of files) {
+      // 全量核对后只写入内容变更的手册，保留其他模块的换行格式与修改时间。
+      const path=join(directory,file);
+      const previous=await readFile(path,'utf8').catch(error=>{
+        if(error.code!=='ENOENT') throw error;
+        return '';
+      });
+      if(previous.replaceAll('\r\n','\n')!==contents) await writeFile(path,contents,'utf8');
+    }
   }
   console.log('已校验 '+groups.length+' 个模块、'+seen.size+' 项接口，逐项核对授权键、参数、示例和模型引用。');
 }
