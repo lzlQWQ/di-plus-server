@@ -12,6 +12,8 @@ import com.diluxue.diplus.base.module.support.audit.async.AuditEventPublisher;
 import com.diluxue.diplus.base.module.support.audit.event.ErrorAuditEventCommand;
 import com.diluxue.diplus.base.module.support.audit.event.OperateAuditEventCommand;
 import com.diluxue.diplus.base.module.support.audit.security.AuditContentSanitizer;
+import com.diluxue.diplus.base.module.support.audit.security.AuditField;
+import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.FilterChain;
@@ -24,6 +26,8 @@ import org.springframework.http.server.ServletServerHttpRequest;
 import org.springframework.http.server.ServletServerHttpResponse;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.web.method.HandlerMethod;
+import org.springframework.web.servlet.HandlerMapping;
 
 import java.lang.reflect.Method;
 import java.util.List;
@@ -45,6 +49,79 @@ import static org.mockito.Mockito.when;
  * @since 2026/12/21
  */
 class AuthorizationAuditTest {
+
+    /** 模拟共享查询模型，子类的绑定参数须继承原字段的审计限制。 */
+    private static class ProtectedQuery {
+        /** 银行账号查找条件仅限当次业务查询使用。 */
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        private String bankNumber;
+    }
+
+    /** 模拟带分页参数的具体查询模型。 */
+    private static class PageQuery extends ProtectedQuery {
+        /** 分页信息应仍可定位请求。 */
+        private Integer pageNum;
+    }
+
+    /** 仅提供 Spring 处理方法元信息，运行测试时不会调用。 */
+    private void queryPage(PageQuery query) {}
+
+    /**
+     * 模拟动态筛选与多层表头条件 -> 业务可读取原值 -> 分别验证成功操作和拒绝后的两类日志。
+     *
+     * @throws Exception 处理方法解析或过滤器执行失败时终止测试
+     */
+    @Test
+    void omitFilterValuesFromOperationAndErrorAudit() throws Exception {
+        // 复用真实序列化与脱敏路径，校验进入审计队列的最终参数。
+        var mapper = new LegacyJsonConfig().legacyJsonMapper();
+        for (boolean rejected : List.of(false, true)) {
+            // 成功请求使用真实处理方法，拒绝场景覆盖尚未匹配到 Spring 方法的入口。
+            var publisher = mock(AuditEventPublisher.class);
+            // 真实过滤器必须在业务链完成后单独清洗审计副本。
+            var filter = new AuditHttpFilter(ClientIpResolver.directOnly(), publisher,
+                    new AuditContentSanitizer(mapper), new JsonUtil(mapper));
+            // 模拟采购进度查询中重复、数组、大小写和嵌套参数。
+            var request = new MockHttpServletRequest("GET", "/admin/order/purchase-progress/page");
+            request.addParameter("pageNum", "2");
+            request.addParameter("extensionFilter", "{\"ext_person\":[\"sensitive\"]}", "sensitive");
+            request.addParameter("EXTENSIONFILTER[]", "sensitive");
+            request.addParameter("query.extensionFilter[0].term", "sensitive");
+            request.addParameter("headerFilters[0].term", "sensitive");
+            request.addParameter("HEADERFILTERS[1].term", "sensitive");
+            request.addParameter("keyword", "sensitive");
+            if (!rejected) {
+                // 验证绑定 DTO 上继承的 IGNORE 注解也适用于 GET 参数。
+                request.setAttribute(HandlerMapping.BEST_MATCHING_HANDLER_ATTRIBUTE,
+                        new HandlerMethod(this, getClass().getDeclaredMethod("queryPage", PageQuery.class)));
+                request.addParameter("bankNumber", "sensitive");
+            }
+            // HTTP 403 同时发布错误与操作事件，成功请求只发布操作事件。
+            var response = new MockHttpServletResponse();
+            filter.doFilter(request, response, (req, res) -> {
+                // 业务处理必须保留所有查询参数及其原始顺序。
+                assertEquals(2, req.getParameterValues("extensionFilter").length);
+                // 补充操作人，模拟认证完成。
+                var state = (AuditRequestState) req.getAttribute(AuditRequestState.ATTRIBUTE);
+                state.setRequestUser(mockOperator(1001L, "管理员甲"));
+                if (rejected) {
+                    // 入口拒绝也必须清洗参数。
+                    response.setStatus(403);
+                }
+            });
+            // 验证业务原始参数未删改，审计队列只保留分页条件。
+            assertEquals("sensitive", request.getParameter("keyword"));
+            var operation = ArgumentCaptor.forClass(OperateAuditEventCommand.class);
+            verify(publisher).publish(operation.capture());
+            assertEquals("{\"pageNum\":[\"2\"]}", operation.getValue().param());
+            if (rejected) {
+                // 错误事件与操作事件必须复用同一份清洗后的请求。
+                var error = ArgumentCaptor.forClass(ErrorAuditEventCommand.class);
+                verify(publisher).publish(error.capture());
+                assertEquals(operation.getValue().param(), error.getValue().param());
+            }
+        }
+    }
 
     /** 校验失败走失败留存，行级纠错结果仍按原接口返回，审计不保留行内容。 */
     @Test

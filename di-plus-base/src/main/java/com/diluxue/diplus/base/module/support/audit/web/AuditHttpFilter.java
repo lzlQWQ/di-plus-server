@@ -10,6 +10,8 @@ import com.diluxue.diplus.base.module.support.audit.context.AuditSourceAppEnum;
 import com.diluxue.diplus.base.module.support.audit.event.ErrorAuditEventCommand;
 import com.diluxue.diplus.base.module.support.audit.event.OperateAuditEventCommand;
 import com.diluxue.diplus.base.module.support.audit.security.AuditContentSanitizer;
+import com.diluxue.diplus.base.module.support.audit.security.AuditField;
+import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.diluxue.diplus.base.module.support.audit.security.AuditSanitizationMode;
 import com.diluxue.diplus.base.module.support.audit.security.SanitizedContent;
 import jakarta.servlet.FilterChain;
@@ -21,7 +23,9 @@ import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpHeaders;
 import org.springframework.stereotype.Component;
+import org.springframework.util.ReflectionUtils;
 import org.springframework.web.filter.OncePerRequestFilter;
+import org.springframework.web.method.HandlerMethod;
 import org.springframework.web.servlet.HandlerMapping;
 
 import java.io.IOException;
@@ -30,7 +34,9 @@ import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -51,6 +57,11 @@ import java.util.regex.Pattern;
 public class AuditHttpFilter extends OncePerRequestFilter {
 
     private static final Pattern REQUEST_ID_PATTERN = Pattern.compile("[A-Za-z0-9._-]{1,64}");
+    /** 查询 DTO 绑定前就可能被拒绝，通用筛选条件不依赖处理方法元数据。 */
+    private static final Pattern FILTER_PARAMETER = Pattern.compile("headerfilter|extensionfilter|keyword",
+            Pattern.CASE_INSENSITIVE);
+    /** 识别表单中的对象路径和数组下标，避免嵌套参数绕过字段审计声明。 */
+    private static final Pattern PARAMETER_PARTS = Pattern.compile("[.\\[\\]'\"!]+");
     private static final Set<String> EXCLUDED_PREFIXES = Set.of(
             "/admin/login", "/user/login", "/worker/login", "/actuator/health", "/doc.html",
             "/v3/api-docs", "/swagger-ui", "/webjars", "/favicon.ico");
@@ -125,6 +136,52 @@ public class AuditHttpFilter extends OncePerRequestFilter {
         }
     }
 
+    /**
+     * 复制请求参数 -> 排除通用筛选及查询模型上声明的敏感字段 -> 返回供两类日志共用的副本。
+     * 开放平台调用沿用不采集参数的约束，处理方法尚未匹配时仍剔除通用筛选。
+     *
+     * @param request 已进入审计链的请求
+     * @return 不含受保护查询条件的参数，原请求保持不变
+     */
+    private Map<String, String[]> auditParameters(HttpServletRequest request) {
+        // 外部调用不采集任何参数，也不触发表单解析。
+        if (request.getHeader("X-App-Id") != null || request.getHeader("X-App-Key") != null) {
+            return Map.of();
+        }
+        // Servlet 提供的参数 Map 与 DTO 无关，只对副本进行删除。
+        Map<String, String[]> parameters = new LinkedHashMap<>(request.getParameterMap());
+        // 先清除大小写、数组、嵌套和多值形式的通用条件，并兼容短横线及下划线形式。
+        parameters.keySet().removeIf(key -> FILTER_PARAMETER.matcher(key.replace("_", "").replace("-", "")).find());
+        if (parameters.isEmpty() || !(request.getAttribute(HandlerMapping.BEST_MATCHING_HANDLER_ATTRIBUTE)
+                instanceof HandlerMethod method)) {
+            return parameters;
+        }
+        // GET 和表单参数进入过滤器时已是字符串数组，无法沿用对象序列化阶段的注解处理。
+        Set<String> protectedFields = new HashSet<>();
+        // 只读取业务模型及父类的字段注解，不访问字段值，也不反射 Servlet 和框架对象。
+        for (var parameter : method.getMethodParameters()) {
+            // 仅对项目内参数类型执行检查。
+            var type = parameter.getParameterType();
+            if (type.getPackageName().startsWith("com.diluxue.diplus.")) {
+                // 复用 Spring 字段缓存。多值参数无法逐项按对象策略脱敏，统一舍弃。
+                ReflectionUtils.doWithFields(type, field -> {
+                    // 不读取未声明审计策略或明确允许明文的字段。
+                    var policy = field.getAnnotation(AuditField.class);
+                    if (policy != null && policy.policy() != AuditFieldPolicy.PLAIN) {
+                        // 参数名与 DTO 属性名按同一规则匹配。
+                        protectedFields.add(field.getName().toLowerCase(Locale.ROOT));
+                    }
+                });
+            }
+        }
+        if (!protectedFields.isEmpty()) {
+            // 逐段匹配属性名，避免过滤其他名称含有相同片段的正常参数。
+            parameters.keySet().removeIf(key -> PARAMETER_PARTS.splitAsStream(key.toLowerCase(Locale.ROOT))
+                    .anyMatch(protectedFields::contains));
+        }
+        return parameters;
+    }
+
     private void publish(AuditRequestState state, HttpServletRequest request, Throwable failure) {
         if (eventPublisher == null || isExcluded(request.getRequestURI())) {
             return;
@@ -134,11 +191,8 @@ public class AuditHttpFilter extends OncePerRequestFilter {
                 ? pattern : state.getRoutePath();
         String handler = request.getAttribute(HandlerMapping.BEST_MATCHING_HANDLER_ATTRIBUTE) == null
                 ? state.getHandler() : String.valueOf(request.getAttribute(HandlerMapping.BEST_MATCHING_HANDLER_ATTRIBUTE));
-        // 表头值可能含姓名、手机号或业务内容。GET 参数不会经过 DTO 的审计注解。
-        Map<String, String[]> parameters = new LinkedHashMap<>(request.getParameterMap());
-        if (request.getHeader("X-App-Id") != null || request.getHeader("X-App-Key") != null) parameters.clear();
-        parameters.keySet().removeIf(key -> key.startsWith("headerFilters"));
-        SanitizedContent param = sanitizer.sanitize(parameters, AuditSanitizationMode.DEFAULT, 4000);
+        // 在审计序列化前一次性排除动态人员、表头及业务查询模型声明的敏感条件。
+        SanitizedContent param = sanitizer.sanitize(auditParameters(request), AuditSanitizationMode.DEFAULT, 4000);
         // 读取账号安全操作快照与授权变更快照，随请求结束统一发布而不采集原始请求体或凭据
         AccountOperationAudit accountOperation = state.getAccountOperation();
         AuditRequestState.GrantChangeAudit grantChanges = state.snapshotGrantChanges();
