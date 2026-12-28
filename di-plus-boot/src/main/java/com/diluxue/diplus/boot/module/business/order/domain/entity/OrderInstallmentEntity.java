@@ -17,6 +17,10 @@ import lombok.EqualsAndHashCode;
 @EqualsAndHashCode(callSuper = true)
 @TableName(value = "trade_order_installment", autoResultMap = true)
 public class OrderInstallmentEntity extends BaseEntity {
+    /** 自动分期生成时机，手工行无标记。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String paymentTrigger;
+
     @TableId
     @SerializeAsString
     private Long id;
