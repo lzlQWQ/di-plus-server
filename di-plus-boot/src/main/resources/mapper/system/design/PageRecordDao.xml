@@ -1,6 +1,42 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.diluxue.diplus.boot.module.system.design.PageRecordDao">
+    <!-- 子款来源与款号服务 visible() 一致，仅允许基础记录范围。别名由下方固定 include 提供。 -->
+    <sql id="productSourceScope">
+        <choose>
+            <when test="scope != null and scope.kind != null and scope.kind.name() == 'ALL'"/>
+            <when test="scope != null and scope.kind != null and scope.kind.name() == 'SELF' and scope.userId != null">
+                AND ${sourceAlias}.create_by=#{scope.userId}
+            </when>
+            <when test="scope != null and scope.kind != null and scope.departmentIds != null and !scope.departmentIds.isEmpty()
+                and (scope.kind.name() == 'DEPARTMENTS' or (scope.kind.name() == 'SELF_OR_DEPARTMENTS' and scope.userId != null))">
+                AND (${sourceAlias}.department_id IN
+                    <foreach collection="scope.departmentIds" item="department" open="(" close=")" separator=",">#{department}</foreach>
+                    <if test="scope.kind.name() == 'SELF_OR_DEPARTMENTS'">OR ${sourceAlias}.create_by=#{scope.userId}</if>)
+            </when>
+            <otherwise>AND 1=0</otherwise>
+        </choose>
+    </sql>
+
+    <!-- 父款可见不足以读取独立子款；筛选、统计和主档动态工作簿按实际命中行复核。 -->
+    <sql id="productSetFilter">
+        <if test="f.setSection == 'parts' or f.setSection == 'mappings'">
+            AND EXISTS (
+                SELECT 1 FROM product_set_part sp
+                JOIN product_item child ON child.id=sp.child_item_id AND child.deleted=0 AND child.set_flag=0
+                <if test="f.setSection == 'mappings'">
+                    JOIN product_set_sku sm ON sm.part_id=sp.id AND sm.deleted=0 AND sm.id=ev.row_id
+                    JOIN product_sku ss ON ss.id=sm.set_sku_id AND ss.item_id=sp.set_item_id AND ss.deleted=0
+                </if>
+                WHERE sp.deleted=0 AND sp.set_item_id=ev.record_id
+                <if test="f.setSection == 'parts'">AND sp.id=ev.row_id</if>
+                AND (child.owner_set_id IS NULL OR child.owner_set_id=sp.set_item_id)
+                <include refid="com.diluxue.diplus.boot.module.system.design.PageRecordDao.productSourceScope">
+                    <property name="sourceAlias" value="child"/>
+                </include>
+            )
+        </if>
+    </sql>
     <!-- 只用固定表名，客户端不能指定表、字段名或 SQL。 -->
     <sql id="table">
         <choose>
@@ -40,6 +76,10 @@
             <when test="table == 'cooperation_document'">cooperation_document</when>
             <when test="table == 'stock_document'">stock_document</when>
             <when test="table == 'sales_order'">sales_order</when>
+            <when test="table == 'trade_order_task'">trade_order_task</when>
+            <when test="table == 'finished_inspection'">finished_inspection</when>
+            <when test="table == 'material_pricing'">material_pricing</when>
+            <when test="table == 'quality_plan'">quality_plan</when>
             <when test="table == 'mps_order'">mps_order</when>
             <when test="table == 'notice_document'">notice_document</when>
             <when test="table == 'basic_workday'">basic_workday</when>
@@ -70,10 +110,10 @@
             <when test="!showCode">NULL</when>
             <when test="route">pi.code</when>
             <when test="table == 'trade_order'">t.order_no</when>
-            <when test="table == 'mps_order' or table == 'notice_document'">t.number</when>
+            <when test="table == 'mps_order' or table == 'notice_document' or table == 'trade_order_task' or table == 'finished_inspection'">t.number</when>
             <when test="table == 'basic_workday'">CAST(t.work_date AS CHAR)</when>
             <when test="table == 'supply_record' or table == 'sample_document' or table == 'cooperation_document' or table == 'stock_document' or table == 'finance_document' or table == 'sales_order'">t.number</when>
-            <when test="source == 'materialControl'">CAST(t.min_qty AS CHAR)</when>
+            <when test="source == 'materialControl' or source == 'materialPricing'">CAST(t.min_qty AS CHAR)</when>
             <otherwise>t.code</otherwise>
         </choose>
     </sql>
@@ -81,6 +121,8 @@
         <choose>
             <when test="!showName">NULL</when>
             <when test="route">pi.name</when>
+            <when test="table == 'trade_order_task'">t.title</when>
+            <when test="table == 'material_pricing'">t.unit_name</when>
             <when test="source == 'materialControl'">CAST(t.max_qty AS CHAR)</when>
             <otherwise>t.name</otherwise>
         </choose>
@@ -96,6 +138,7 @@
             <when test="person == 'draftsmanId'">t.draftsman_id</when>
             <when test="person == 'employeeId'">t.employee_id</when>
             <when test="person == 'inspectorId'">t.inspector_id</when>
+            <when test="person == 'assigneeId'">t.assignee_id</when>
             <otherwise>NULL</otherwise>
         </choose>
     </sql>
@@ -152,6 +195,9 @@
                     </choose>
                 </if>
             </when>
+            <when test="table == 'trade_order_task'">t.status IN ('PENDING','ACCEPTED')</when>
+            <when test="table == 'quality_plan'">t.published=0</when>
+            <when test="table == 'finished_inspection' or table == 'material_pricing'">t.status='DRAFT'</when>
             <!-- 排期锁定后，动态工作簿与原排产单同时只读，不能只看草稿状态。 -->
             <when test="module == 'supplySchedule'">t.status='DRAFT' AND t.schedule_locked=0</when>
             <when test="table == 'sample_document' or table == 'supply_record' or table == 'trade_order' or table == 'finance_document' or table == 'sales_order' or table == 'mps_order'">t.status='DRAFT'</when>
@@ -175,7 +221,7 @@
         <if test="style"> JOIN product_item pi ON pi.id=t.style_id AND pi.deleted=0 </if>
         WHERE 1=1
         <!-- 日历不删除日期，未生成日期没有持久主键。 -->
-        <if test="!route and table != 'basic_workday'">AND t.deleted=0</if>
+        <if test="!route and table != 'basic_workday' and table != 'material_pricing'">AND t.deleted=0</if>
         <if test="module == 'productBarcode' or module == 'productPrice'">AND t.owner_set_id IS NULL</if>
         <if test="module == 'productPrice'">
             AND (sku.tag_price IS NOT NULL OR sku.out_price IS NOT NULL OR sku.cost_price IS NOT NULL OR sku.price_approved_flag=1)
@@ -238,6 +284,7 @@
                 <otherwise>
             AND EXISTS (SELECT 1 FROM support_page_value ev WHERE ev.resource_code=#{source}
                 AND ev.record_id=<include refid="pk"/> AND ev.field_code=#{f.code}
+                <include refid="productSetFilter"/>
                 <choose>
                     <when test="f.partial">AND INSTR(ev.stored_value,#{f.values[0]}) > 0</when>
                     <otherwise>AND ev.stored_value IN
@@ -300,11 +347,17 @@
         <bind name="module" value="q.module"/>
         UPDATE <include refid="table"/> t SET version=version+1,update_by=#{user},update_time=NOW()
         WHERE <include refid="pk"/>=#{q.id} AND version=#{version}
-        <!-- 工作日历的动态值、版本和逐日变更在原服务一并处理，通用更新不允许旁路。 -->
-        <if test="table == 'basic_workday'">AND 1=0</if>
-        <if test="!route and table != 'basic_workday'">AND t.deleted=0</if>
+        <!-- 工作日历、品质方案的动态值、版本和审计在原服务一并处理，通用更新不允许旁路。 -->
+        <if test="table == 'basic_workday' or table == 'quality_plan'">AND 1=0</if>
+        <if test="!route and table != 'basic_workday' and table != 'material_pricing'">AND t.deleted=0</if>
+        <!-- 共享参数没有部门限制，和任务、成品检验一样在更新瞬间再次检查状态。 -->
+        <if test="table == 'material_pricing'">
+            <bind name="writable" value="q.writable"/>
+            AND (<include refid="editable"/>)
+        </if>
         <!-- 已锁定的单据仍按实际类别、写入范围、仓库和草稿状态更新，不使用本人关联的额外查看范围。 -->
         <if test="table == 'finance_document' or table == 'stock_document'
+                or table == 'trade_order_task' or table == 'finished_inspection'
                 or table == 'notice_document' or table == 'mps_order'
                 or module == 'supplySchedule' or module == 'supplyProgress' or module == 'supplyOutsource' or module == 'supplyAccept'
                 or module == 'supplyIssue' or module == 'supplyExtra' or module == 'supplyRefund'
@@ -317,7 +370,7 @@
             <bind name="canTransfer" value="q.canTransfer"/>
             <bind name="writable" value="q.writable"/>
             <bind name="warehouseEdit" value="q.warehouseEdit"/>
-            <if test="table != 'sales_order' and table != 'mps_order'">AND t.kind=#{q.kind}</if>
+            <if test="table != 'sales_order' and table != 'mps_order' and table != 'trade_order_task' and table != 'finished_inspection'">AND t.kind=#{q.kind}</if>
             AND (<include refid="editable"/>)
             <choose>
                 <when test="scope != null">AND (<include refid="baseRange"/>)</when>

@@ -17,21 +17,31 @@ public interface DetailColumn {
             case "stockTransfer","stockCount","stockAdjust","stockOtherin",
                  "stockOtherout","stockSale","stockRoll","stockSafety","stockSelfin",
                  "stockFactoryreject","stockAllocate","stockSalereturn" -> Map.of("lines","单据明细");
-            case "mpsOrder","noticeFabric","noticeAccessory","financePrepayment",
+            case "supplyFabricQuality" -> Map.of("rolls","逐卷检验","flaws","疵点明细","tests","理化明细");
+            case "supplyAccessoryQuality" -> Map.of("flaws","疵点明细","tests","理化明细");
+            case "finishedInspection" -> Map.of("lines","检验项目");
+            case "mpsOrder" -> Map.of("lines","单据明细","steps","制单工序");
+            case "noticeFabric","noticeAccessory","financePrepayment",
                  "salesOrder","financeReceivablestatement","financePayablestatement","financeReceipt","financePayout",
                  "financePayableopening","financePayableadjust","financePayableexpense",
                  "financeReceivableopening","financeAdvance","financeReceivableadjust" -> Map.of("lines","单据明细");
+            case "cooperationProcess","cooperationMaterial" -> Map.of("lines","单据明细",
+                    "adjustmentCrafts","工序计价","adjustmentTerms","付款分期");
             case "cooperationBuy","cooperationBuyin","cooperationBuyreturn",
-                 "cooperationProcess","cooperationFabricpick","cooperationAccessorypick",
+                 "cooperationFabricpick","cooperationAccessorypick",
                  "cooperationProcessin","cooperationProcessreturn","cooperationSettle",
-                 "cooperationMaterial","cooperationFabricissue","cooperationAccessoryissue",
+                 "cooperationFabricissue","cooperationAccessoryissue",
                  "cooperationFabricin","cooperationAccessoryin","cooperationRefund","cooperationConsume" -> Map.of("lines","单据明细");
-            case "sampleQuote","sampleOrder","sampleSchedule","sampleReview","sampleLoan","sampleProgress","sampleCapacity","sampleWage" -> Map.of("lines","单据明细");
+            case "sampleLoan" -> Map.of("lines","借用明细","returns","归还记录");
+            case "sampleQuote","sampleOrder","sampleSchedule","sampleReview","sampleProgress","sampleCapacity","sampleWage" -> Map.of("lines","单据明细");
             case "productItemRoute" -> Map.of("routes","款工艺路线");
+            case "partnerFactory" -> Map.of("lines","生产线");
+            case "partnerSupplier" -> Map.of("payTypes","付款方式","attachments","附件列表");
             case "customer" -> Map.of("addresses","收货地址");
             case "productItem" -> Map.ofEntries(Map.entry("colors","款色"),Map.entry("sizes","款码"),
                     Map.entry("factories","指定加工厂"),Map.entry("materials","面辅料"),Map.entry("brands","品牌"),
-                    Map.entry("parts","套装组成"),Map.entry("measurements","尺寸表"),Map.entry("crafts","工艺"),
+                    Map.entry("parts","套装组成"),Map.entry("skus","货品规格"),Map.entry("mappings","套装规格对照"),
+                    Map.entry("measurements","尺寸表"),Map.entry("crafts","工艺"),
                     Map.entry("operations","工序"),Map.entry("customers","客户"),Map.entry("techConsumption","配色分码"),
                     Map.entry("techPack","包装"),Map.entry("techWash","洗唛"),Map.entry("techFee","其他费用"),
                     Map.entry("techGrade","尺寸推码"),Map.entry("techFitting","定制量体"),Map.entry("techFill","充绒"),Map.entry("techBox","箱规"));
@@ -59,6 +69,9 @@ public interface DetailColumn {
 
     static String permission(String name) {
         return switch (name) {
+            case "adjustmentCrafts" -> "craftName";
+            case "returns" -> "returnQuantity";
+            case "adjustmentTerms" -> "installmentDate";
             case "specs" -> "specifications";
             case "elements" -> "composition";
             default -> group(name);

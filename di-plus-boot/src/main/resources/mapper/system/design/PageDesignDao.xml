@@ -83,6 +83,13 @@
         resource_code=#{resource} AND record_id=#{parent} AND row_id &gt; 0 AND field_code IN
         <foreach collection="codes" item="code" open="(" separator="," close=")">#{code}</foreach>
     </sql>
+    <select id="snapshotCells" resultType="com.diluxue.diplus.boot.module.system.design.PageDesignDao$SnapshotCell">
+        SELECT record_id,row_id,field_code,position_no,stored_value FROM support_page_value
+        WHERE resource_code = #{resource} AND row_id &gt; 0 AND record_id IN
+        <foreach collection="parents" item="id" open="(" separator="," close=")">#{id}</foreach>
+        AND field_code IN <foreach collection="codes" item="code" open="(" separator="," close=")">#{code}</foreach>
+        ORDER BY record_id,row_id,field_code,position_no
+    </select>
     <select id="detailCells" resultType="com.diluxue.diplus.boot.module.system.design.PageDesignDao$DetailCell">
         SELECT row_id,field_code,position_no,stored_value FROM support_page_value WHERE <include refid="detailScope"/>
         ORDER BY row_id,field_code,position_no

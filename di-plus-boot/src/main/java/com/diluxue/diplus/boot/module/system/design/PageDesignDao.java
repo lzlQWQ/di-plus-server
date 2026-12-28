@@ -45,6 +45,10 @@ public interface PageDesignDao {
               @Param("code") String code, @Param("position") int position,
               @Param("value") String value, @Param("user") Long user);
     record DetailInsert(Long id, Long rowId, String fieldCode, int position, String storedValue) {}
+    /** 已授权的调整历史分批回读。行主键在多次申请间沿用，必须和申请主键一起定位。 */
+    record SnapshotCell(Long recordId, Long rowId, String fieldCode, int position, String storedValue) {}
+    List<SnapshotCell> snapshotCells(@Param("resource") String resource, @Param("parents") Collection<Long> parents,
+                                     @Param("codes") Collection<String> codes);
     record DetailCell(Long rowId, String fieldCode, int position, String storedValue) {}
     List<DetailCell> detailCells(@Param("resource") String resource, @Param("parent") Long parent,
                                  @Param("codes") Collection<String> codes);

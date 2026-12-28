@@ -144,6 +144,9 @@ class PageRequiredTest {
                         stockFactoryreject,stockAllocate,stockSalereturn -> new StockDocument();
                 case supplyFabricQuality,supplyAccessoryQuality,supplyFabricDelivery,supplyAccessoryDelivery,supplySchedule -> new SupplyRecord();
                 case salesOrder -> new com.diluxue.diplus.boot.module.business.sales.domain.entity.SalesOrder();
+                case orderTask -> new com.diluxue.diplus.boot.module.business.task.domain.entity.OrderTaskEntity();
+                case finishedInspection -> new com.diluxue.diplus.boot.module.business.finished.domain.entity.FinishedInspection();
+                case materialPricing -> new com.diluxue.diplus.boot.module.business.material.pricing.domain.entity.MaterialPricingEntity();
                 case mpsOrder -> new MpsOrder();
                 case noticeFabric,noticeAccessory -> new NoticeDocument();
                 case workday -> new WorkdayEntity();

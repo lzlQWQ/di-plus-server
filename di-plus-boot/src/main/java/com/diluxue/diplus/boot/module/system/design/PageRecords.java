@@ -8,6 +8,10 @@ import com.diluxue.diplus.base.module.support.audit.security.*;
 import com.diluxue.diplus.boot.module.business.stock.service.StockService;
 import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationService;
 import com.diluxue.diplus.boot.module.business.finance.service.FinanceService;
+import com.diluxue.diplus.boot.module.business.task.service.OrderTaskService;
+import com.diluxue.diplus.boot.module.business.finished.service.FinishedInspectionService;
+import com.diluxue.diplus.boot.module.business.material.pricing.service.MaterialPricingService;
+import com.diluxue.diplus.boot.module.business.quality.service.QualityPlanService;
 import com.diluxue.diplus.boot.module.business.mps.service.MpsService;
 import com.diluxue.diplus.boot.module.business.notice.service.NoticeService;
 import com.diluxue.diplus.boot.module.business.workday.service.WorkdayService;
@@ -43,6 +47,10 @@ public class PageRecords {
     private final ObjectProvider<BasicWarehouseRuleService> warehouseRules;
     private final ObjectProvider<FinanceService> finance;
     private final ObjectProvider<SalesService> sales;
+    private final ObjectProvider<OrderTaskService> tasks;
+    private final ObjectProvider<FinishedInspectionService> inspections;
+    private final ObjectProvider<MaterialPricingService> pricing;
+    private final ObjectProvider<QualityPlanService> plans;
     private final ObjectProvider<MpsService> mps;
     private final ObjectProvider<NoticeService> notices;
     private final ObjectProvider<WorkdayService> workdays;
@@ -103,8 +111,33 @@ public class PageRecords {
                 result.buttons(),result.appearance().withPreset(null));
     }
 
+    /** 历史只允许由原单入口读取。用原始范围复核记录，不把本人关联只读扩展为历史访问。 */
+    List<Field> historyFields(PageModule module, Long id) {
+        require(!module.projection());
+        var schema = schema(module);
+        var matches = dao.rows(query(module,null,List.of(id),null,null,0,1,false));
+        require(matches.size()==1 && id.equals(matches.getFirst().getId()));
+        var result = new ArrayList<Field>();
+        for (var visible : schema.fields()) {
+            var column = visible.field();
+            // 不记录历史人员值，无法逐个复查旧人员范围；只有全员可见时允许查看名单数量。
+            if (column.person()) {
+                var scope = scopes.employeeNameScope();
+                if (scope == null || scope.kind() != ResolvedDataScope.Kind.ALL) continue;
+            }
+            result.add(column);
+        }
+        return result;
+    }
+
     /** 核对编辑权和状态字段 -> 需要转单的入口附加转单要求，投影一律拒绝。 */
     private boolean writable(PageModule m) {
+        // 已发布的品质方案只读，业务服务还会在锁后复核当前状态和来源。
+        if (m==qualityPlan) return granted(m.updatePermission()) && fields.canView(m.source,"published");
+        if (m==finishedInspection) return granted(m.updatePermission()) && fields.canView(m.source,"status")
+                && inspections.getObject().extensionWritable();
+        if (m==orderTask || m==materialPricing)
+            return granted(m.updatePermission()) && fields.canView(m.source,"status");
         // 财务单据按自身状态控制，禁止通过工作簿绕开状态查看权。
         if (m.finance()!=null || m==salesOrder || m==mpsOrder || m.notice()!=null)
             return granted(m.updatePermission()) && fields.canView(m.source,"status")
@@ -166,6 +199,9 @@ public class PageRecords {
             subset=supply.deliveryIds(m.supply(),subset);
         }
         // 生产订单、制单、仓库等来源范围在业务服务精确求交，必须先过滤再计数分页。
+        if (m==orderTask) subset=Objects.requireNonNull(tasks.getObject().extensionIds(id==null ? subset : List.of(id)));
+        if (m==materialPricing) subset=Objects.requireNonNull(pricing.getObject().extensionIds(id==null ? subset : List.of(id)));
+        if (m==qualityPlan) subset=Objects.requireNonNull(plans.getObject().extensionIds(id==null ? subset : List.of(id)));
         if (m==mpsOrder) subset=Objects.requireNonNull(mps.getObject().extensionIds(id==null ? subset : List.of(id)));
         if (id==null && m.notice()!=null)
             subset=Objects.requireNonNull(notices.getObject().extensionIds(m.notice(),subset));
@@ -176,6 +212,12 @@ public class PageRecords {
             subset=permitted;
         }
         var criteria = design.filters(m.source,filter);
+        if (m==finishedInspection) {
+            // 明细筛选命中的行也必须在技术来源可见范围内，不得通过总数推断受限项目。
+            boolean withLines=!criteria.isEmpty() && design.schema(m.source).fields().stream()
+                    .anyMatch(v -> v.field().detail() && criteria.stream().anyMatch(f -> f.code().equals(v.field().code())));
+            subset=Objects.requireNonNull(inspections.getObject().extensionIds(id==null ? subset : List.of(id),withLines));
+        }
         if (m.stock()!=null && !criteria.isEmpty()) {
             // 明细动态筛选只接受来源可见的命中行，业务入口已同时复核同一行上的组合条件。
             var matches=stock.getObject().filterDocuments(m.stock(),filter);
@@ -216,7 +258,7 @@ public class PageRecords {
         excel(m,false);
         check(keyword==null || keyword.length()<=100,"筛选范围无效");
         // 这些业务明确禁止将本人关联查看自动扩展为导出权。
-        boolean linkedRead=m.finance()==null && m!=mpsOrder && m.notice()==null;
+        boolean linkedRead=m.finance()==null && m!=orderTask && m!=finishedInspection && m!=mpsOrder && m.notice()==null;
         return fetch(m,query(m,null,null,keyword,filter,0,1000,linkedRead));
     }
 
@@ -245,6 +287,7 @@ public class PageRecords {
         var tx=new TransactionTemplate(transactions);
         // 各请求独立设置事务隔离级别，避免影响并发请求。
         if (m.stock()!=null || m.cooperation()!=null || m.finance()!=null || m==salesOrder || m==mpsOrder || m.notice()!=null
+                || m==orderTask || m==finishedInspection || m==materialPricing || m==qualityPlan
                 || m.supply()!=null && m.supply().verifyExtensions())
             tx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         return tx.execute(status -> updateLocked(m,patches));
@@ -271,6 +314,14 @@ public class PageRecords {
             // 财务动态值只能修改仍可维护的单据，引用权限也以锁定后的原单为准。
             if (m.finance()!=null) finance.getObject().verifyExtensionUpdate(m.finance(),p.id());
             // 单独维护扩展值仍锁定原单并校验实时来源、状态及仓库操作范围。
+            if (m==orderTask) tasks.getObject().verifyExtensionUpdate(p.id());
+            if (m==finishedInspection) inspections.getObject().verifyExtensionUpdate(p.id());
+            if (m==materialPricing) pricing.getObject().verifyExtensionUpdate(p.id());
+            // 方案审计由原写服务生成，须在同一事务内完成版本和动态值更新。
+            if (m==qualityPlan) {
+                if (plans.getObject().updateExtensions(p.id(),p.version(),p.values())) changed++;
+                continue;
+            }
             if (m==mpsOrder) mps.getObject().verifyExtensionUpdate(p.id());
             if (m.notice()!=null) notices.getObject().verifyExtensionUpdate(m.notice(),p.id());
             // 日历在原写服务锁定已生成日期并记录逐日审计，避免走通用版本更新时丢失历史。
@@ -278,7 +329,7 @@ public class PageRecords {
                 if (workdays.getObject().updateExtensions(p.id(),p.version(),p.values())) changed++;
                 continue;
             }
-            // 执行单据复核制单行、来源、锁排状态及仓库，检验和送货分别复核采购来源。
+            // 所有转单入口在原单锁内复核状态和来源。收货、质检及入退库还要沿上游追到实际采购行。
             if (m.supply()!=null && m.supply().verifyExtensions()) supply.verifyExtensionUpdate(m.supply(),p.id());
             // 外协单据含多级来源，写入前按原单锁定并核对仓库、来源权限和可用额度。
             if (m.cooperation()!=null) cooperation.getObject().verifyExtensionUpdate(m.cooperation(),p.id());
@@ -301,6 +352,9 @@ public class PageRecords {
                 if (m.finance()!=null) finance.getObject().recordExtensionChange(m.finance(),p.id(),p.version()+1);
                 if (m==salesOrder) sales.getObject().recordExtensionChange(p.id(),p.version()+1);
                 // 仅对实际改变并已推进版本的单据追加历史。
+                if (m==orderTask) tasks.getObject().recordExtensionChange(p.id(),p.version()+1);
+                if (m==finishedInspection) inspections.getObject().recordExtensionChange(p.id(),p.version()+1);
+                if (m==materialPricing) pricing.getObject().recordExtensionChange(p.id(),p.version()+1);
                 if (m==mpsOrder) mps.getObject().recordExtensionChange(p.id(),p.version()+1);
                 if (m.notice()!=null) notices.getObject().recordExtensionChange(m.notice(),p.id(),p.version()+1);
                 changed++;

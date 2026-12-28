@@ -14,6 +14,10 @@ import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKi
 import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationService;
 import com.diluxue.diplus.boot.module.business.finance.service.FinanceKind;
 import com.diluxue.diplus.boot.module.business.finance.service.FinanceService;
+import com.diluxue.diplus.boot.module.business.task.service.OrderTaskService;
+import com.diluxue.diplus.boot.module.business.finished.service.FinishedInspectionService;
+import com.diluxue.diplus.boot.module.business.material.pricing.service.MaterialPricingService;
+import com.diluxue.diplus.boot.module.business.quality.service.QualityPlanService;
 import com.diluxue.diplus.boot.module.business.mps.service.MpsService;
 import com.diluxue.diplus.boot.module.business.notice.service.NoticeKind;
 import com.diluxue.diplus.boot.module.business.notice.service.NoticeService;
@@ -56,6 +60,11 @@ class StockPageRecordsTest {
     private final SalesService sales=mock(SalesService.class);
     /** 制单批改需重新复核生产单。 */
     private final MpsService mps=mock(MpsService.class);
+    private final OrderTaskService tasks=mock(OrderTaskService.class);
+    private final FinishedInspectionService inspections=mock(FinishedInspectionService.class);
+    private final MaterialPricingService pricing=mock(MaterialPricingService.class);
+    private final QualityPlanService plans=mock(QualityPlanService.class);
+
     /** 通知按类别分别校验仓库和来源。 */
     private final NoticeService notices=mock(NoticeService.class);
     /** 日历以已生成日期版本为准。 */
@@ -83,9 +92,13 @@ class StockPageRecordsTest {
         // 新单据授予状态查看权，避免对来源权限的断言被其他权限提前拦截。
         for (var module:List.of(PageModule.financeAdvance, PageModule.supplyFabricQuality, PageModule.salesOrder,
                 PageModule.supplyFabricDelivery, PageModule.financePayout, PageModule.financePrepayment,
+                PageModule.orderTask, PageModule.finishedInspection, PageModule.materialPricing, PageModule.qualityPlan,
                 PageModule.mpsOrder, PageModule.noticeFabric, PageModule.noticeAccessory,
                 PageModule.supplySchedule, PageModule.supplyProgress, PageModule.supplyOutsource, PageModule.supplyAccept,
                 PageModule.supplyIssue, PageModule.supplyExtra, PageModule.supplyRefund,
+                PageModule.supplyReceipt, PageModule.supplyQuality, PageModule.supplyInbound,
+                PageModule.supplyReject, PageModule.supplyReturn, PageModule.supplyHold, PageModule.supplyTransit,
+                PageModule.supplySubstitute, PageModule.supplySettlement, PageModule.supplyPayment,
                 PageModule.stockFactoryreject, PageModule.stockSalereturn)) {
             // 统一页面版本便于覆盖批量写入和来源撤权。
             when(layouts.current(module.name())).thenReturn(new PageDesignDao.Page(module.name(),7,"{}"));
@@ -125,8 +138,20 @@ class StockPageRecordsTest {
         @SuppressWarnings("unchecked")
         ObjectProvider<WorkdayService> calendarProvider=mock(ObjectProvider.class);
         when(calendarProvider.getObject()).thenReturn(workdays);
+        @SuppressWarnings("unchecked")
+        ObjectProvider<OrderTaskService> tasksProvider=mock(ObjectProvider.class);
+        when(tasksProvider.getObject()).thenReturn(tasks);
+        @SuppressWarnings("unchecked")
+        ObjectProvider<FinishedInspectionService> inspectionsProvider=mock(ObjectProvider.class);
+        when(inspectionsProvider.getObject()).thenReturn(inspections);
+        @SuppressWarnings("unchecked")
+        ObjectProvider<MaterialPricingService> pricingProvider=mock(ObjectProvider.class);
+        when(pricingProvider.getObject()).thenReturn(pricing);
+        @SuppressWarnings("unchecked")
+        ObjectProvider<QualityPlanService> plansProvider=mock(ObjectProvider.class);
+        when(plansProvider.getObject()).thenReturn(plans);
         records = new PageRecords(design,layouts,dao,fields,scopes,supply,provider,coopProvider,ruleProvider,financeProvider,
-                salesProvider,mpsProvider,noticeProvider,calendarProvider,tx);
+                salesProvider,tasksProvider,inspectionsProvider,pricingProvider,plansProvider,mpsProvider,noticeProvider,calendarProvider,tx);
     }
 
     @AfterEach
@@ -271,12 +296,41 @@ class StockPageRecordsTest {
         verify(dao,never()).rows(any());
     }
 
+    /** 来源筛选须先于计数，进入写事务后再次检查来源。已发布的方案即使有修改权也不可覆盖。 */
+    @Test void taskInspectionPriceAndPlanRecheckSourcesBeforeWorkbookWrites() {
+        var ids=List.of(7L,8L);
+        when(tasks.extensionIds(ids)).thenReturn(List.of(8L));
+        when(inspections.extensionWritable()).thenReturn(true);
+        when(inspections.extensionIds(ids,false)).thenReturn(List.of(8L));
+        when(pricing.extensionIds(ids)).thenReturn(List.of(8L));
+        when(plans.extensionIds(ids)).thenReturn(List.of(8L));
+        doThrow(BusinessException.class).when(tasks).verifyExtensionUpdate(8L);
+        doThrow(BusinessException.class).when(inspections).verifyExtensionUpdate(8L);
+        doThrow(BusinessException.class).when(pricing).verifyExtensionUpdate(8L);
+        doThrow(BusinessException.class).when(plans).updateExtensions(8L,1,Map.of());
+        for (var module:List.of(PageModule.orderTask,PageModule.finishedInspection,PageModule.materialPricing,PageModule.qualityPlan)) {
+            var grants=new UserPermission();
+            grants.setPermissionList(List.of(module.queryPermission(),module.updatePermission(),module.prefix+"import"));
+            RequestUtil.setPermissionSource(() -> grants);
+            var state=module==PageModule.qualityPlan ? "published" : "status";
+            when(fields.canView(module.name(),state)).thenReturn(false);
+            assertThrows(BusinessException.class,()->records.excel(module,true));
+            when(fields.canView(module.name(),state)).thenReturn(true);
+            records.list(module,null,null,1,20,ids);
+            verify(dao).count(argThat(q->q.module().equals(module.name()) && q.ids().equals(List.of(8L))));
+            assertThrows(BusinessException.class,()->records.update(module,List.of(new PageRecords.Patch(8L,1,7,Map.of()))));
+        }
+        verify(tx,times(4)).rollback(status);
+        verify(dao,never()).rows(any());
+    }
+
     /** 关联用户可读 -> 导出单独复核操作 -> 只按原始范围生成工作簿，查询仍保留原有关联条件。 */
     @Test void linkedViewerCannotExportProductionOrFinancialEntries() {
         // 用不同范围对象区分查看、导出两个入口，防止普通查看权被复用。
         var linked=new ResolvedDataScope(ResolvedDataScope.Kind.ALL,77L,List.of());
         var original=new ResolvedDataScope(ResolvedDataScope.Kind.SELF,77L,List.of());
-        for (var module:List.of(PageModule.mpsOrder,PageModule.noticeFabric,PageModule.noticeAccessory,PageModule.financePrepayment)) {
+        for (var module:List.of(PageModule.mpsOrder,PageModule.noticeFabric,PageModule.noticeAccessory,PageModule.financePrepayment,
+                PageModule.orderTask,PageModule.finishedInspection)) {
             // 同一用户在各模块可通过人员关联看到其他单据，但只允许导出自己创建的单据。
             when(scopes.read(module.scope())).thenReturn(linked);
             when(scopes.resolve(module.scope())).thenReturn(original);
@@ -291,6 +345,45 @@ class StockPageRecordsTest {
             verify(dao).count(argThat(q -> q.module().equals(module.name()) && q.scope()==linked));
             verify(dao).count(argThat(q -> q.module().equals(module.name()) && q.scope()==original));
         }
+    }
+
+    /** 技术资料部分可见时，工作簿明细条件与通知都要逐项复核。 */
+    @Test void inspectionLineFiltersRequireFullSourceVisibility() {
+        var grants=new UserPermission();
+        grants.setPermissionList(List.of("quality:finished:query","quality:finished:export"));
+        RequestUtil.setPermissionSource(() -> grants);
+        String module="finishedInspection";
+        var column=new PageDesignService.Field("ext_8","备注",PageDesignService.Kind.TEXT,null,"rows.lines",true,false,true,false,true);
+        when(design.schema(module)).thenReturn(new PageDesignService.Schema(2,
+                List.of(new PageDesignService.Visible(column,false,false,List.of())),List.of(),null));
+        when(design.filters(module,"line")).thenReturn(List.of(new PageDesignService.Filter("ext_8",List.of("a"),true)));
+        when(inspections.extensionIds(null,true)).thenReturn(List.of());
+        records.exportRows(PageModule.finishedInspection,null,"line");
+        verify(inspections).extensionIds(null,true);
+        verify(dao).count(argThat(q -> q.ids()!=null && q.ids().isEmpty()));
+        var beans=mock(org.springframework.beans.factory.BeanFactory.class);
+        when(beans.getBean(FinishedInspectionService.class)).thenReturn(inspections);
+        var source=new WebhookSources(beans,new com.fasterxml.jackson.databind.ObjectMapper(),fields);
+        var paths=Set.of("lines","lines.actual");
+        when(inspections.webhook(1L,paths)).thenThrow(BusinessException.class);
+        assertThrows(BusinessException.class,()->source.load(module,1L,paths));
+        verify(inspections).webhook(1L,paths);
+    }
+
+    /** 授权查询了任务，但已无权读取责任人，映射责任人时必须拒发。 */
+    @Test void taskNotificationRechecksStaffVisibility() {
+        var grants=new UserPermission();
+        grants.setPermissionList(List.of("order:task:query"));
+        RequestUtil.setPermissionSource(() -> grants);
+        var beans=mock(org.springframework.beans.factory.BeanFactory.class);
+        when(beans.getBean(OrderTaskService.class)).thenReturn(tasks);
+        var source=new WebhookSources(beans,new com.fasterxml.jackson.databind.ObjectMapper(),fields);
+        when(tasks.extensionIds(List.of(1L))).thenReturn(List.of(1L));
+        var task=new com.diluxue.diplus.boot.module.business.task.domain.vo.OrderTaskVO();
+        task.setId(1L);
+        when(tasks.detail(1L)).thenReturn(task);
+        assertThrows(BusinessException.class,()->source.load("orderTask",1L,Set.of("assigneeName")));
+        verify(tasks).detail(1L);
     }
 
     /** 日期撤权 -> 导出和批改拒绝 -> 重新授权仍需校验已生成日期及版本。 */
@@ -355,6 +448,23 @@ class StockPageRecordsTest {
         }
         // 每一批均应在进入通用更新前终止。
         verify(tx,times(7)).rollback(status);
+        verifyNoInteractions(dao);
+    }
+
+    /** 普通转单的来源权限被撤回时，工作簿也应先复核原单，并在动态值写入前回滚。 */
+    @Test void linkedSupplyExtensionsCannotSkipOriginalChecks() {
+        var kinds = List.of(SupplyKind.Receipt, SupplyKind.Quality, SupplyKind.Inbound, SupplyKind.Reject, SupplyKind.Return,
+                SupplyKind.Hold, SupplyKind.Transit, SupplyKind.Substitute, SupplyKind.Settlement, SupplyKind.Payment);
+        for (var kind : kinds) {
+            var grants = new UserPermission();
+            grants.setPermissionList(List.of(kind.permission + "query", kind.permission + "update", kind.permission + "transfer"));
+            RequestUtil.setPermissionSource(() -> grants);
+            doThrow(BusinessException.class).when(supply).verifyExtensionUpdate(kind, 2L);
+            assertThrows(BusinessException.class, () -> records.update(PageModule.valueOf(kind.resource),
+                    List.of(new PageRecords.Patch(2L, 1, 7, Map.of()))));
+            verify(supply).verifyExtensionUpdate(kind, 2L);
+        }
+        verify(tx, times(kinds.size())).rollback(status);
         verifyNoInteractions(dao);
     }
 

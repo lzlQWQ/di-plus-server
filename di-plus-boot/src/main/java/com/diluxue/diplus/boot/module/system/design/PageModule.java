@@ -92,6 +92,14 @@ public enum PageModule {
     productItemRoute("款工艺路线", "product:route:", "productItemRoute", "product_item_route_header", "", "", "", DataScopeTypeEnum.PRODUCT_ITEM),
     /** 销售单在独立表维护，明细继承单据范围。 */
     salesOrder("销售订单", "sales:order:", "salesOrder", "sales_order", "", "number", "", DataScopeTypeEnum.SALES_ORDER),
+    /** 订单任务工作簿按原始范围，责任人例外由任务办理入口核验。 */
+    orderTask("订单任务与审批待办", "order:task:", "orderTask", "trade_order_task", "", "number", "title", DataScopeTypeEnum.ORDER_TASK),
+    /** 成品检验以本单和制单授权交集为准。 */
+    finishedInspection("成品检验单", "quality:finished:", "finishedInspection", "finished_inspection", "", "number", "", DataScopeTypeEnum.FINISHED_INSPECTION),
+    /** 公司共享规则，按物料、供应商和币种来源过滤。 */
+    materialPricing("阶梯损耗与采购价", "material:pricing:", "materialPricing", "material_pricing", "", "minQty", "unitName", null),
+    /** 品质方案按客户复核，发布后锁定。 */
+    qualityPlan("品质参数与抽检方案", "quality:plan:", "qualityPlan", "quality_plan", "", "", "name", null),
     /** 制单按自身建档范围和生产单来源共同授权。 */
     mpsOrder("生产制单", "mps:order:", "mpsOrder", "mps_order", "", "number", "", DataScopeTypeEnum.MPS_ORDER),
     /** 面料领料通知按面料权限及发料仓查询。 */
@@ -241,6 +249,7 @@ public enum PageModule {
     /** 与模块已有文档同组，避免同一档案出现第二个授权目录。 */
     public String group() {
         return switch (this) {
+            case orderTask -> "订单任务";
             case productCategory -> "款号管理·款号分类";
             case productStyle -> "款号管理·款式风格";
             case productBrand -> "款号管理·品牌档案";
@@ -298,6 +307,24 @@ public enum PageModule {
     public String webhookPermission() {
         if (projection()) throw new IllegalArgumentException("投影只允许从来源单操作");
         return original() ? prefix+"webhook" : "design:"+name()+":webhook";
+    }
+
+    /**
+     * 执行流程：排除投影与不支持别名的模块 -> 三个原档案使用独立路由，其余按实际资源定位 -> 返回目标接口键。
+     * @param alias 是否为仅发送主键的兼容别名通知
+     * @return 开放目录中此资源的通知操作
+     */
+    String webhookRoute(boolean alias) {
+        // 投影和缺少兼容操作的模块都不允许借用其他资源的开放授权。
+        if (projection() || (alias && !original())) throw new IllegalArgumentException("该模块不支持此通知");
+        // 仅允许枚举中登记的资源，不能接受客户端提供的任意路径。
+        String path = switch (this) {
+            case productItem -> "product/item";
+            case materialItem -> "material/item";
+            case materialAccessory -> "material/accessory";
+            default -> "pageFields/" + name();
+        };
+        return "POST /openapi/" + path + (alias ? "/{id}/webhook" : "/webhook-events");
     }
     public String queryPermission() { return this==supplyInventory ? "supply:inbound:inventory" : prefix+"query"; }
     public String updatePermission() { return prefix+(this==productItemRoute ? "save" : "update"); }

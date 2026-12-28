@@ -1,7 +1,12 @@
 package com.diluxue.diplus.boot.module.system.design;
 
 import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemTechService;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemVO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductSetPartVO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductSetSkuVO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductSkuVO;
 import com.diluxue.diplus.boot.module.business.product.route.domain.vo.ProductItemRouteDetailVO;
+import com.diluxue.diplus.boot.module.business.supply.domain.entity.InspectionDetailEntity;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.util.ExcelUtil;
 import com.diluxue.diplus.base.common.util.ExcelUtil.DynamicColumn;
@@ -28,16 +33,56 @@ public class PageWorkbook {
     @org.springframework.context.annotation.Lazy
     private ProductItemTechService technical;
 
-    private List<Object> rowLabels(PageModule module, Collection<DetailColumn> rows) {
+    /** 使用已裁剪的款号详情 -> 对照按当前套装规格缩小范围 -> 复核导入动作和停用状态。 */
+    public void scopeProductRows(ProductItemVO detail, String section, Long skuId, boolean writing) {
+        if (!"mappings".equals(section)) return;
+        require(detail.getSkus() != null && detail.getMappings() != null && detail.getParts() != null);
+        check(skuId != null, "请指定套装规格");
+        var selected = detail.getSkus().stream().filter(s -> skuId.equals(s.getId())).findFirst();
+        check(selected.isPresent(), "未找到所属款号的规格");
+        if (writing) {
+            require(allowed("productItem","mapping") && access.canView("productSku","disabledFlag"));
+            check(Boolean.TRUE.equals(selected.get().getDisabledFlag()), "请先停用当前套装规格");
+        }
+        // 仅允许载入本次弹层能实际提交的行，其他规格即使同属该套装也不可导入。
+        detail.setMappings(detail.getMappings().stream().filter(m -> skuId.equals(m.getSetSkuId())).toList());
+    }
+
+    private List<Object> rowLabels(PageModule module, Collection<DetailColumn> rows, Object record) {
         List<Object> labels = new ArrayList<>();
+        Map<Long,ProductSetPartVO> parts = new HashMap<>();
+        if (record instanceof ProductItemVO item && item.getParts() != null) {
+            item.getParts().forEach(part -> parts.put(part.getId(),part));
+        }
         for (var row : rows) {
             var name = new StringJoiner(" · ").add(String.valueOf(labels.size()+1));
+            if (row instanceof PartnerRows.Entry partner) partner.appendLabel(name, access);
             if (row instanceof com.diluxue.diplus.boot.module.business.order.domain.vo.OrderLineVO line) {
                 var resource = module.source+"Line";
                 if (access.canView(resource,"itemCode") && line.getItemCode()!=null) name.add(line.getItemCode());
                 if (access.canView(resource,"po") && line.getPo()!=null) name.add(line.getPo());
                 if (access.canView(resource,"color") && line.getColor()!=null) name.add(line.getColor());
                 if (access.canView(resource,"sizeName") && line.getSizeName()!=null) name.add(line.getSizeName());
+            }
+            // 检验工作簿只在识别信息展示可见的卷号、疵点或项目名，不用这些字段定位导入行。
+            if (row instanceof InspectionDetailEntity.Roll roll && roll.getRollNo() != null
+                    && access.canView(module.source,"rollNo")) name.add(roll.getRollNo());
+            if (row instanceof InspectionDetailEntity.Flaw flaw) {
+                if (flaw.getFlawRollNo() != null && module == PageModule.supplyFabricQuality
+                        && access.canView(module.source,"flawRollNo")) name.add(flaw.getFlawRollNo());
+                if (flaw.getFlawName() != null && access.canView(module.source,"flawName")) name.add(flaw.getFlawName());
+            }
+            if (row instanceof InspectionDetailEntity.LabTest test && test.getTestName() != null
+                    && access.canView(module.source,"testName")) name.add(test.getTestName());
+            if (row instanceof ProductSkuVO sku && sku.getBarcode() != null && access.canView("productBarcode","barcode")) {
+                name.add(sku.getBarcode());
+            }
+            // 对照沿用已按子款范围过滤的组成信息，不额外查询未授权子款。
+            ProductSetPartVO part = row instanceof ProductSetPartVO p ? p
+                    : row instanceof ProductSetSkuVO mapping ? parts.get(mapping.getPartId()) : null;
+            if (part != null) {
+                if (part.getChildCode() != null && access.canView("productItem","code")) name.add(part.getChildCode());
+                if (part.getChildName() != null && access.canView("productItem","name")) name.add(part.getChildName());
             }
             labels.add(name.toString());
         }
@@ -120,8 +165,12 @@ public class PageWorkbook {
                     "尚未保存或已审核的路线不允许导入");
         }
         // 客户的状态是启停标志。可编辑性由客户接口按审核状态和外部下发标志复核。
-        if (writing && module != PageModule.customer && bean.isReadableProperty("status"))
-            check("DRAFT".equals(bean.getPropertyValue("status")),"当前状态不允许导入");
+        if (writing && module != PageModule.customer && bean.isReadableProperty("status")) {
+            // 调整组仅能填入已审单的待提交申请，不开放已审原单普通明细。
+            boolean adjustment = (module == PageModule.cooperationProcess || module == PageModule.cooperationMaterial)
+                    && ("adjustmentCrafts".equals(section) || "adjustmentTerms".equals(section));
+            check((adjustment ? "APPROVED" : "DRAFT").equals(bean.getPropertyValue("status")),"当前状态不允许导入");
+        }
         Integer groupVersion = null;
         Object source;
         String technicalGroup = DetailColumn.technicalGroup(module.name(),section);
@@ -157,7 +206,7 @@ public class PageWorkbook {
         var columns=new ArrayList<DynamicColumn>();
         for (int i=0;i<fixed.size();i++) columns.add(new DynamicColumn(ROW_HEADER.get(i),Collections.nCopies(ids.size(),fixed.get(i))));
         columns.add(new DynamicColumn(ROW_HEADER.get(5),new ArrayList<>(ids)));
-        columns.add(new DynamicColumn(ROW_HEADER.get(6),rowLabels(m,data.rows.values())));
+        columns.add(new DynamicColumn(ROW_HEADER.get(6),rowLabels(m,data.rows.values(),record)));
         for (var f:data.fields) {
             List<Object> values=new ArrayList<>();
             for (var row:data.rows.values()) values.add(display(f,row.getRowExtensions()==null ? null : row.getRowExtensions().get(f.field().code())));

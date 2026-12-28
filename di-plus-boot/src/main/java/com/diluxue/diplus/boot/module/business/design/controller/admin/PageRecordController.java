@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot.module.business.design.controller.admin;
 
 import cn.dev33.satoken.annotation.SaCheckLogin;
+import cn.dev33.satoken.annotation.SaCheckPermission;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
 import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
 import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
@@ -23,13 +24,23 @@ public class PageRecordController {
     private final PageWorkbook workbook;
 
     private final WebhookService hooks;
+    private final PageExtensionHistory history;
 
-    /** 只有这四个服务端处理器可以用路由的 kind 选择共表业务身份。 */
+    /** 只有列出的服务端处理器可以用路由的 kind 选择共表业务身份。 */
     public static boolean bindsResource(java.lang.reflect.Method handler) {
         return switch (handler.getName()) {
-            case "queryWebhookSections", "queryWebhookRows", "sendWebhookEvents", "updateValues" -> true;
+            case "queryWebhookSections", "queryWebhookRows", "sendWebhookEvents", "updateValues", "queryHistory" -> true;
             default -> false;
         };
+    }
+
+    /** 原业务重新授权 -> 查询当前可见的动态字段历史，禁止返回原文和未授权字段数量。 */
+    @GetMapping("/{id}/history")
+    @SaCheckPermission(value = {"support:dataChangeLog:query", "support:dataChangeLog:detail"}, type = "admin")
+    @Operation(summary = "查询动态字段变更记录")
+    public ResponseDTO<PageExtensionHistory.History> queryHistory(@PathVariable PageModule kind,
+            @PathVariable Long id, @RequestParam(required = false) Long before) {
+        return ResponseDTO.ok(history.query(kind, id, before));
     }
 
     @GetMapping("/webhook-sections")

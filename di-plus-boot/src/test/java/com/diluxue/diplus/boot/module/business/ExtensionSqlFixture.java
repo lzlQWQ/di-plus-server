@@ -14,6 +14,8 @@ public final class ExtensionSqlFixture {
     public static void register(Configuration config) {
         // 同一测试配置可能先后解析多份档案映射。
         registerCooperation(config);
+        // 客户档案的引用保护按生产映射复用品质方案的判断条件。
+        register(config, "mapper/business/quality/QualityPlanDao.xml");
         // 仓库删除保护依赖月结，月结取数又依赖成品批次来源。
         register(config, "mapper/business/stock/StockLotDao.xml");
         register(config, "mapper/business/stock/StockMonthDao.xml");

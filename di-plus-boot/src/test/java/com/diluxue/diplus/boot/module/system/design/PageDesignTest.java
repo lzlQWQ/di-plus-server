@@ -10,6 +10,8 @@ import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsStep;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemTechVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemVO;
 import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemTechService;
@@ -20,6 +22,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static com.diluxue.diplus.boot.module.system.design.PageDesignService.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -43,6 +46,17 @@ class PageDesignTest {
         when(dao.pages()).thenReturn(List.of(page));
         when(dao.current(RESOURCE)).thenReturn(page);
         when(dao.choices(eq("ip"),anyBoolean())).thenReturn(List.of(new PageDesignDao.Choice("1","角色一","a")));
+    }
+
+    @Test void newerModulesInSharedDatabaseCannotBreakOrExpandLocalPermissions() {
+        var local = dao.current(RESOURCE);
+        when(dao.pages()).thenReturn(List.of(local,
+                new PageDesignDao.Page("futureModule", 1, "{\"fields\":[{\"kind\":\"FUTURE\"}]}")));
+        List<FieldAccess.Definition> definitions =
+                org.springframework.test.util.ReflectionTestUtils.invokeMethod(service, "definitions");
+        assertNotNull(definitions);
+        assertTrue(definitions.stream().anyMatch(d -> RESOURCE.equals(d.resourceCode()) && KEY.equals(d.fieldCode())));
+        assertFalse(definitions.stream().anyMatch(d -> d.resourceCode().startsWith("futureModule")));
     }
 
     @Test void companyValueRulesCoverMainFieldsExtensionsAndRowsWithoutBlockingLegacyData() {
@@ -499,6 +513,43 @@ class PageDesignTest {
         } finally { RequestUtil.setPermissionSource(null); RequestUtil.setRequestUser(null); }
     }
 
+    /**
+     * 验证普通明细删行与人员字段直接清空遵循相同的授权。
+     * 执行流程：模拟多选中一人不可见 -> 拒绝整组和增量删除 -> 恢复完整范围后允许删除。
+     */
+    @Test
+    void removingRowsRequiresAccessToAllStoredPeople() {
+        // 现有款色行包含两名跟单人。当前账号已有整组修改和动态列修改权。
+        when(dao.current(RESOURCE)).thenReturn(new PageDesignDao.Page(RESOURCE, 1, """
+                {"fields":[{"code":"ext_123","name":"跟单","kind":"USERS","anchor":"rows.colors","active":true}],"actions":[]}
+                """));
+        when(dao.detailCells(RESOURCE, 3L, List.of(KEY))).thenReturn(List.of(
+                new PageDesignDao.DetailCell(22L, KEY, 0, "17"), new PageDesignDao.DetailCell(22L, KEY, 1, "18")));
+        when(access.canView(anyString(), anyString())).thenReturn(true);
+        when(access.canEdit(eq(RESOURCE), anyString())).thenReturn(true);
+        // 使用生产路径解析人员范围，测试只替换可见人员列表。
+        ReflectionTestUtils.setField(service, "staffResolver", mock(DataScopeResolver.class));
+        when(dao.staff(any())).thenReturn(List.of(new PageDesignDao.Choice("17", "甲", "甲")));
+        try {
+            // 可查询人员目录，但未获第二名跟单人的查看范围。
+            grant("product:item:query", "system:user:query");
+            assertThrows(BusinessException.class, () -> service.saveRows(RESOURCE, 3L, "colors",
+                    List.of(), List.of(), List.of(), false));
+            assertThrows(BusinessException.class, () -> service.saveRowChanges(RESOURCE, 3L, "colors",
+                    List.of(), List.of(), List.of(), Set.of(22L)));
+            // 拒绝必须先于实际写入。
+            verify(dao, never()).clearDetails(any(), any(), any());
+            // 恢复两个人的范围后，允许删除同一行。
+            when(dao.staff(any())).thenReturn(List.of(new PageDesignDao.Choice("17", "甲", "甲"),
+                    new PageDesignDao.Choice("18", "乙", "乙")));
+            assertTrue(service.saveRowChanges(RESOURCE, 3L, "colors", List.of(), List.of(), List.of(), Set.of(22L)));
+            verify(dao).clearDetails(RESOURCE, 3L, List.of(KEY));
+        } finally {
+            // 释放本测试设置的线程授权，避免影响其他业务。
+            RequestUtil.setPermissionSource(null);
+        }
+    }
+
     @Test void scheduleDefaultsRespectDateLockAndStatusPermissions() {
         String resource="supplySchedule";
         assertEquals(java.util.Set.of("mpsLineId","remark"),configurable(resource));
@@ -704,6 +755,25 @@ class PageDesignTest {
             assertTrue(select.contains("t.number") && select.contains("t.create_by=?") && select.contains("FORUPDATE"),select);
             assertEquals(!module.kind.isEmpty(),select.contains("t.kind=?"),select);
         }
+        // 各表只引用真实列。仅任务和检验有部门范围，材料价格表无逻辑删除列。
+        for (var module:List.of(PageModule.orderTask, PageModule.finishedInspection, PageModule.materialPricing, PageModule.qualityPlan)) {
+            var person=module==PageModule.orderTask ? List.of(new Filter("person_assigneeId",List.of("17"),false)) : List.<Filter>of();
+            var lock=new PageRecords.Query(module.name(),module.source,module.table,module.kind,false,false,
+                    !module.codeField.isEmpty(),!module.nameField.isEmpty(),true,module.scope()==null ? null : self,
+                    List.of(),List.of(6L),null,person,0,1,6L,true,false,null);
+            var select=rows.getBoundSql(lock).getSql().replaceAll("\\s+","");
+            var update=touch.getBoundSql(Map.of("q",lock,"version",1,"user",17L)).getSql().replaceAll("\\s+","");
+            for (var statement:List.of(select,update)) {
+                assertTrue(statement.contains(module.table+"t") && !statement.contains("t.kind=?"),statement);
+                assertEquals(module!=PageModule.materialPricing,statement.contains("t.deleted=0"),statement);
+                assertEquals(module.scope()!=null,statement.contains("t.create_by=?"),statement);
+            }
+            if (module==PageModule.orderTask) {
+                assertTrue(select.contains("t.title") && select.contains("t.assignee_id") && update.contains("t.statusIN('PENDING','ACCEPTED')"));
+            } else if (module==PageModule.qualityPlan) {
+                assertTrue(select.contains("t.published=0") && update.contains("AND1=0"));
+            } else assertTrue(select.contains("t.status='DRAFT'") && update.contains("t.status='DRAFT'"));
+        }
         // 日历按自然日期定位已生成记录，不得引用不存在的逻辑删除列。
         var calendar=new PageRecords.Query("workday","workday","basic_workday","",false,false,true,false,true,
                 null,List.of(),null,null,List.of(),0,1,6L,true,false,null);
@@ -793,6 +863,49 @@ class PageDesignTest {
         assertFalse(service.saveRows(RESOURCE,3L,"colors",rows,keys,keys,false));
         assertThrows(BusinessException.class, () -> service.saveRows(RESOURCE,3L,"colors",List.of(),List.of(),List.of(),false));
         assertTrue(service.saveRows(RESOURCE,3L,"colors",rows,keys,List.of(23L),false));
+    }
+
+    /** 制单重复工序按明细主键回显，重新排序不改值。撤销来源权限后筛选、回填和删行都受限。 */
+    @Test void mpsStepRowsKeepIdentityAndRequireSourcePermission() {
+        var resource = "mpsOrder";
+        var page = new PageDesignDao.Page(resource,2,"""
+            {"fields":[{"code":"ext_123","name":"机位","kind":"TEXT","anchor":"rows.steps",
+            "searchable":true,"active":true}],"actions":[]}
+            """);
+        when(dao.current(resource)).thenReturn(page);
+        when(dao.pages()).thenReturn(List.of(page));
+        when(dao.detailCells(resource,3L,List.of(KEY))).thenReturn(List.of(
+                new PageDesignDao.DetailCell(22L,KEY,0,"一号机"), new PageDesignDao.DetailCell(23L,KEY,0,"二号机")));
+        when(access.canView(anyString(),anyString())).thenReturn(true);
+        when(access.canEdit(resource,"steps")).thenReturn(true);
+        when(access.canEdit(resource,KEY)).thenReturn(true);
+        var first = new MpsStep();
+        first.id = 22L;
+        first.operationId = 12L;
+        var second = new MpsStep();
+        second.id = 23L;
+        second.operationId = first.operationId;
+        var rows = List.of(second, first);
+        var keys = rows.stream().map(MpsStep::getId).toList();
+        var rights = mock(UserPermission.class);
+        when(rights.getPermissionList()).thenReturn(List.of("mps:order:query","process:operation:query"));
+        try (var request = mockStatic(RequestUtil.class)) {
+            request.when(RequestUtil::getUserPermission).thenReturn(rights);
+            service.fillRows(resource,3L,"steps",rows,MpsStep::getId);
+            assertEquals(List.of("二号机"),second.rowExtensions.get(KEY));
+            assertEquals(List.of("一号机"),first.rowExtensions.get(KEY));
+            assertFalse(service.saveRows(resource,3L,"steps",rows,keys,keys,false));
+            assertEquals(1,service.filters(resource,FILTER).size());
+            when(access.canView("processOperation","name")).thenReturn(false);
+            assertThrows(BusinessException.class, () -> service.filters(resource,FILTER));
+            assertThrows(BusinessException.class, () -> service.saveRows(resource,3L,"steps",rows,keys,keys,false));
+            assertThrows(BusinessException.class, () -> service.saveRows(resource,3L,"steps",List.of(),List.of(),List.of(),false));
+            first.rowExtensions = null;
+            second.rowExtensions = null;
+            service.fillRows(resource,3L,"steps",rows,MpsStep::getId);
+            assertNull(first.rowExtensions);
+            assertNull(second.rowExtensions);
+        }
     }
 
     @Test void matchingPoAndSizeConditionsMustReferToOnePhysicalLine() {

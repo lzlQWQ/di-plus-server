@@ -1,7 +1,18 @@
 package com.diluxue.diplus.boot.module.system.design;
 
 import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.boot.module.business.supply.domain.entity.InspectionDetailEntity;
+import com.diluxue.diplus.boot.module.business.supply.domain.vo.InspectionWorkbookVO;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.util.List;
+import java.util.Map;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.mock.web.MockMultipartFile;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 import static com.diluxue.diplus.boot.module.system.design.PageDesignService.*;
@@ -34,6 +45,53 @@ class PageWorkbookTest {
         assertEquals(List.of(),PageWorkbook.parse(f,"#清空",2));
         assertEquals(List.of("#清空"),PageWorkbook.parse(f,PageWorkbook.display(f,List.of("#清空")),2));
         assertEquals(List.of("0.00000011"),PageWorkbook.parse(field(Kind.NUMBER),"0.000000110",2));
+    }
+
+    /** 使用真实工作簿核对明细主键、组别、版本、动态值及识别列的查看权。 */
+    @Test void inspectionWorkbookMatchesByKeyAndChecksGroupAndVersion() throws Exception {
+        var records = mock(PageRecords.class);
+        var access = mock(FieldAccess.class);
+        var workbook = new PageWorkbook(records, access);
+        var module = PageModule.supplyFabricQuality;
+        var grade = new Visible(new Field("ext_3", "等级", Kind.TEXT, null, "rows.flaws",
+                true, true, true, false, true), true, true, List.of());
+        var mill = new Visible(new Field("ext_4", "织厂", Kind.TEXT, null, "rows.rolls",
+                true, true, true, false, true), true, true, List.of());
+        var schema = new Schema(2, List.of(grade, mill), List.of(), null);
+        when(records.excel(module, false)).thenReturn(schema);
+        when(records.excel(module, true)).thenReturn(schema);
+        when(access.canView(module.source, "flawName")).thenReturn(true);
+        var document = new InspectionWorkbookVO();
+        document.setId(41L);
+        document.setStatus("DRAFT");
+        document.setVersion(6);
+        var roll = new InspectionDetailEntity.Roll("隐藏卷号", "5", "0");
+        roll.setId(40L);
+        document.setRolls(List.of(roll));
+        var flaw = new InspectionDetailEntity.Flaw("隐藏卷号", "断纱", null, null, "1", null);
+        flaw.setId(9007199254740993L);
+        flaw.setRowExtensions(Map.of("ext_3", List.of("A")));
+        document.setFlaws(List.of(flaw));
+        var response = new MockHttpServletResponse();
+        workbook.exportRows(module, "flaws", document, 6, response);
+        var bytes = new ByteArrayOutputStream();
+        try (var book = new XSSFWorkbook(new ByteArrayInputStream(response.getContentAsByteArray()))) {
+            var row = book.getSheetAt(0).getRow(1);
+            assertEquals("9007199254740993", row.getCell(5).getStringCellValue());
+            assertEquals("1 · 断纱", row.getCell(6).getStringCellValue());
+            assertEquals("A", row.getCell(7).getStringCellValue());
+            // 原导出使用 inlineStr，重建单元格以模拟 Excel 修改后写回的共享字符串。
+            row.removeCell(row.getCell(7));
+            row.createCell(7).setCellValue("B");
+            book.write(bytes);
+        }
+        var file = new MockMultipartFile("file", bytes.toByteArray());
+        assertEquals(Map.of("9007199254740993", Map.of("ext_3", List.of("B"))),
+                workbook.previewRows(module, "flaws", document, 6, file));
+        assertThrows(BusinessException.class, () -> workbook.previewRows(module, "flaws", document, 7, file));
+        assertThrows(BusinessException.class, () -> workbook.previewRows(module, "rolls", document, 6, file));
+        flaw.setId(null);
+        assertThrows(BusinessException.class, () -> workbook.previewRows(module, "flaws", document, 6, file));
     }
 
     @Test void sourcesHaveNoIndependentStorage() {
