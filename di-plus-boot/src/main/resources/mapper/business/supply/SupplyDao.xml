@@ -17,11 +17,89 @@
     <select id="balance" resultType="java.math.BigDecimal">
         SELECT COALESCE(SUM(delta),0) FROM supply_event WHERE lot_id=#{id}
     </select>
+    <!-- 只在获授权的批次上计算全仓占用，不向调用方提供其他单据的标识或详情。 -->
+    <sql id="cooperationClaims">
+        FROM cooperation_line l
+        JOIN cooperation_document d ON d.id=l.document_id AND d.deleted=0
+        WHERE l.stock_id=#{lot} AND l.deleted=0
+          AND d.kind IN ('fabricpick','accessorypick','fabricissue','accessoryissue')
+    </sql>
+    <select id="cooperationPending" resultType="java.math.BigDecimal">
+        SELECT COALESCE(SUM(l.quantity),0) <include refid="cooperationClaims"/>
+          AND d.status IN ('DRAFT','APPROVED')
+          <if test="except != null">AND d.id != #{except}</if>
+    </select>
+    <select id="cooperationUsed" resultType="boolean">
+        SELECT EXISTS(SELECT 1 <include refid="cooperationClaims"/>
+            AND d.status IN ('DRAFT','APPROVED','POSTED'))
+    </select>
+    <!-- 以批次为边界，不根据经办人过滤其他部门的预占。已过账扣减由 supply_event 反映。 -->
+    <sql id="stockClaims">
+        FROM stock_line l
+        JOIN stock_document d ON d.id=l.document_id AND d.deleted=0
+        WHERE l.lot_id=#{lot} AND l.deleted=0
+    </sql>
+    <!-- 单批次校验和批量报表采用同一扣减规则，d 为单头，l 为明细。 -->
+    <sql id="stockPendingQuantity">
+        CASE
+            WHEN d.kind IN ('transfer','sale','otherout','roll') THEN l.quantity
+            WHEN d.kind='adjust' AND l.quantity &lt; 0 THEN -l.quantity
+            WHEN d.kind='count' AND l.difference &lt; 0 THEN -l.difference
+            ELSE 0 END
+    </sql>
+    <select id="stockPending" resultType="java.math.BigDecimal" useCache="false" flushCache="true">
+        SELECT COALESCE(SUM(<include refid="stockPendingQuantity"/>),0)
+        <include refid="stockClaims"/>
+        AND d.status IN ('DRAFT','APPROVED')
+        <if test="except != null">AND d.id != #{except}</if>
+    </select>
+    <select id="stockUsed" resultType="boolean" useCache="false" flushCache="true">
+        SELECT EXISTS(SELECT 1 <include refid="stockClaims"/>
+            AND d.status IN ('DRAFT','APPROVED','POSTED'))
+    </select>
+    <select id="finishedReturnPending" resultType="java.math.BigDecimal" useCache="false" flushCache="true">
+        SELECT COALESCE(SUM(l.quantity),0)
+        FROM cooperation_line l
+        JOIN cooperation_document d ON d.id=l.document_id AND d.deleted=0
+        WHERE l.source_line_id=#{lot} AND l.deleted=0
+          AND d.kind IN ('buyreturn','processreturn') AND d.status IN ('DRAFT','APPROVED')
+        <if test="except != null">AND d.id != #{except}</if>
+    </select>
+    <select id="cooperationUnit" resultType="string">
+        SELECT d.data_label FROM material_item m
+        JOIN dict_data d ON d.id=m.purchase_unit_id AND d.deleted=0
+        WHERE m.id=#{material} AND m.deleted=0
+    </select>
+    <select id="lockProcessedLot" resultType="com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord">
+        SELECT * FROM supply_record WHERE source_id=#{line} AND kind='CooperationLot' AND status='POSTED'
+          AND deleted=0 FOR UPDATE
+    </select>
     <select id="children" resultType="com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord">
-        SELECT * FROM supply_record WHERE source_id=#{id} AND <include refid="active"/>
+        <!-- StockLot 的来源行主键即批次主键，批次本身不属于下游。 -->
+        SELECT * FROM supply_record WHERE source_id=#{id} AND id != #{id} AND <include refid="active"/>
     </select>
     <select id="reservations" resultType="com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord">
         SELECT * FROM supply_record WHERE purchase_id=#{purchase} AND <include refid="active"/>
+    </select>
+    <!-- 前序批次也可能正在过账，同一条语句读取所有实存和预占，避免读到过账前余额和过账后预占。 -->
+    <select id="purchasePool" resultType="com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord"
+            useCache="false" flushCache="true">
+        SELECT r.id,r.kind,r.status,r.source_id,r.reservation_id,r.quantity,
+               CASE WHEN r.kind='Inbound' AND r.status='POSTED' THEN
+                   (SELECT COALESCE(SUM(e.delta),0) FROM supply_event e WHERE e.lot_id=r.id)
+                   - (SELECT COALESCE(SUM(l.quantity),0) FROM cooperation_line l
+                      JOIN cooperation_document d ON d.id=l.document_id AND d.deleted=0
+                      WHERE l.stock_id=r.id AND l.deleted=0 AND d.status IN ('DRAFT','APPROVED')
+                        AND d.kind IN ('fabricpick','accessorypick','fabricissue','accessoryissue')
+                        <if test="cooperationDoc != null">AND d.id != #{cooperationDoc}</if>)
+                   - (SELECT COALESCE(SUM(<include refid="stockPendingQuantity"/>),0) FROM stock_line l
+                      JOIN stock_document d ON d.id=l.document_id AND d.deleted=0
+                      WHERE l.lot_id=r.id AND l.deleted=0 AND d.status IN ('DRAFT','APPROVED')
+                        <if test="stockDoc != null">AND d.id != #{stockDoc}</if>)
+               ELSE 0 END AS beforeSupply
+        FROM supply_record r
+        WHERE r.purchase_id=#{purchase} AND r.deleted=0 AND r.status IN ('DRAFT','APPROVED','POSTED')
+          AND r.kind IN ('Inbound','Hold','Transit','Issue','Extra','Return')
     </select>
     <select id="offsets" resultType="com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord">
         SELECT kind,bom_id,style_line_id,quantity FROM supply_record WHERE (kind IN ('Hold','Transit') OR (kind IN ('Issue','Refund') AND status='POSTED' AND bom_id IS NOT NULL)) AND <include refid="active"/>
@@ -33,7 +111,8 @@
             AND <include refid="active"/> FOR SHARE)
     </select>
     <select id="usedRecord" resultType="boolean">
-        SELECT EXISTS(SELECT 1 FROM supply_record WHERE (source_id=#{id} OR reservation_id=#{id} OR subject_id=#{id}) AND <include refid="active"/> FOR SHARE)
+        SELECT EXISTS(SELECT 1 FROM supply_record WHERE (source_id=#{id} OR reservation_id=#{id} OR subject_id=#{id})
+            AND id != #{id} AND <include refid="active"/> FOR SHARE)
     </select>
     <insert id="event">
         INSERT INTO supply_event(id,record_id,record_version,action_name,lot_id,delta,operator_id,event_time)

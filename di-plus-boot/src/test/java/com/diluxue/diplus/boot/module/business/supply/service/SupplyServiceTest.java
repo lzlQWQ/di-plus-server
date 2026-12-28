@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
+import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
@@ -62,6 +63,9 @@ class SupplyServiceTest {
             if (k.posting) {
                 assertEquals("POSTED",SupplyService.next(k,"APPROVED","post"));
                 assertEquals("REVERSED",SupplyService.next(k,"POSTED","reverse"));
+                for (var action:List.of("unapprove","post","delete","approve")) {
+                    assertThrows(BusinessException.class,()->SupplyService.next(k,"REVERSED",action));
+                }
                 assertThrows(BusinessException.class,()->SupplyService.next(k,"POSTED","post"));
             } else assertThrows(BusinessException.class,()->SupplyService.next(k,"APPROVED","post"));
         }
@@ -122,6 +126,79 @@ class SupplyServiceTest {
             // 释放本用例的模拟身份。
             RequestUtil.remove();
         }
+    }
+
+    /** 同一采购行的两个已过账批次，每批实存十。 */
+    private static SupplyRecord claim(long id,String kind,String status,long quantity) {
+        var row=new SupplyRecord();
+        row.id=id;
+        row.kind=kind;
+        row.status=status;
+        row.purchaseId=100L;
+        row.quantity=BigDecimal.valueOf(quantity);
+        row.beforeSupply=row.quantity;
+        return row;
+    }
+
+    /** 在途抵扣十二，第一批预领十，第二批只能使用八，领料过账前后结果一致。 */
+    @Test void transitReservesLaterReceiptsWhenEarlierStockIsAlreadyClaimed() {
+        var dao=mock(SupplyDao.class);
+        var service=new SupplyService(dao,null,null,null,null,null,null,null,null,null,null,null,null,null,null);
+        var a=claim(10L,"Inbound","POSTED",10);
+        var b=claim(11L,"Inbound","POSTED",10);
+        var transit=claim(1L,"Transit","APPROVED",12);
+        var issue=claim(12L,"Issue","DRAFT",10);
+        issue.sourceId=a.id;
+        issue.reservationId=transit.id;
+        when(dao.purchasePool(a.purchaseId,null,null)).thenReturn(List.of(a,b,transit,issue));
+        for (var state:List.of("DRAFT","APPROVED","POSTED")) {
+            issue.status=state;
+            if ("POSTED".equals(state)) a.beforeSupply=BigDecimal.ZERO;
+            assertEquals(BigDecimal.ZERO,service.availableForStock(a,null));
+            assertEquals(BigDecimal.valueOf(8),service.availableForStock(b,null));
+            assertEquals(BigDecimal.valueOf(8),service.cooperationAvailable(b,null));
+        }
+    }
+
+    /** 前批同时有实存抵扣和外部占用，实存抵扣已领部分不重复占用，重算本单仅排除本单。 */
+    @Test void earlierLotSubtractsNetHoldsAndExternalDraftsOnce() {
+        var dao=mock(SupplyDao.class);
+        var service=new SupplyService(dao,null,null,null,null,null,null,null,null,null,null,null,null,null,null);
+        var a=claim(10L,"Inbound","POSTED",10);
+        var b=claim(11L,"Inbound","POSTED",10);
+        var transit=claim(1L,"Transit","APPROVED",5);
+        var hold=claim(13L,"Hold","APPROVED",4);
+        hold.sourceId=a.id;
+        var issue=claim(14L,"Issue","APPROVED",3);
+        issue.sourceId=a.id;
+        issue.reservationId=hold.id;
+        when(dao.purchasePool(a.purchaseId,null,null)).thenReturn(List.of(a,b,transit,hold,issue));
+        // 前批未扣供货前，外协占两件、其他出库占三件；编辑时只排除对应单据。
+        a.beforeSupply=BigDecimal.valueOf(5);
+        when(dao.purchasePool(a.purchaseId,null,99L)).thenReturn(List.of(claim(10L,"Inbound","POSTED",8),b,transit,hold,issue));
+        when(dao.purchasePool(a.purchaseId,99L,null)).thenReturn(List.of(claim(10L,"Inbound","POSTED",7),b,transit,hold,issue));
+        // 前批仅能容纳一件在途，余四件顺延至后批。
+        assertEquals(BigDecimal.valueOf(6),service.availableForStock(b,null));
+        assertEquals(BigDecimal.valueOf(9),service.availableForStock(b,99L));
+        assertEquals(BigDecimal.valueOf(8),service.cooperationAvailable(b,99L));
+        issue.status="POSTED";
+        a.beforeSupply=BigDecimal.valueOf(2);
+        assertEquals(BigDecimal.valueOf(6),service.availableForStock(b,null));
+    }
+
+    /** 前批冲销后，在途只能分到后批扣掉既有实存抵扣后的余额，不能挪用他人已占部分。 */
+    @Test void transitNeverConsumesAnotherOrdersPhysicalReservation() {
+        var dao=mock(SupplyDao.class);
+        var service=new SupplyService(dao,null,null,null,null,null,null,null,null,null,null,null,null,null,null);
+        var a=claim(10L,"Inbound","POSTED",10);
+        var b=claim(11L,"Inbound","POSTED",10);
+        var transit=claim(1L,"Transit","APPROVED",8);
+        var hold=claim(13L,"Hold","APPROVED",8);
+        hold.sourceId=b.id;
+        when(dao.purchasePool(a.purchaseId,null,null)).thenReturn(List.of(a,b,transit,hold));
+        assertEquals(new SupplyService.LotCapacity(BigDecimal.valueOf(2),BigDecimal.ZERO),service.reserved(b,null,null,null));
+        when(dao.purchasePool(a.purchaseId,null,null)).thenReturn(List.of(b,transit,hold));
+        assertEquals(new SupplyService.LotCapacity(BigDecimal.ZERO,BigDecimal.valueOf(2)),service.reserved(b,null,null,null));
     }
 
     @Test

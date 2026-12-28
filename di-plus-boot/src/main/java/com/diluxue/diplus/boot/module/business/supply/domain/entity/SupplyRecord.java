@@ -12,6 +12,21 @@ import lombok.EqualsAndHashCode;
 @EqualsAndHashCode(callSuper = true)
 @TableName("supply_record")
 public class SupplyRecord extends BaseEntity {
+    /** 加工入库过账形成的内部物料批次，不能作为采购入库单直接修改。 */
+    public static final String PROCESSED_LOT = "CooperationLot";
+
+    /** 其他入库、调拨和卷匹登记生成的内部物料批次，来源行与批次共用主键。 */
+    public static final String STOCK_LOT = "StockLot";
+
+    /**
+     * 判断是否为内部库存批次，避免将内部来源当成可直接编辑的供货单。
+     * @param kind 供货记录类型
+     * @return 加工入库或库存业务形成的内部批次返回真
+     */
+    public static boolean internalLot(String kind) {
+        return PROCESSED_LOT.equals(kind) || STOCK_LOT.equals(kind);
+    }
+
     /** 主键 */
     @TableId
     public Long id;
@@ -136,6 +151,9 @@ public class SupplyRecord extends BaseEntity {
     /** 入库批次 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public Long lotId;
+    /** 仅采购预留池快照使用，实存减外协和库存草稿后的余量，不落库、不对外。 */
+    @TableField(exist = false)
+    public BigDecimal beforeSupply;
     /** 版本用料 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public String revision;

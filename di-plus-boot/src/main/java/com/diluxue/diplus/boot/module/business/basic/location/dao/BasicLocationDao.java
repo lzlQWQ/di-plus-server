@@ -32,8 +32,18 @@ public interface BasicLocationDao extends BaseMapper<BasicLocationEntity> {
     /** 根锁内按主键升序锁定全部未删除目标，由调用方比对版本与权限。 */
     List<BasicLocationEntity> lockByIds(@Param("ids") List<Long> ids);
 
-    /** 移仓和删除前按已锁定的库位集合核对所有有效供货单据，不按操作者范围裁剪。 */
+    /**
+     * 业务单据引用档案时共享锁定有效记录，允许并发引用，阻止变更或删除。
+     * @param ids 待检查的档案主键集合，空集合不获取任何记录
+     * @return 未删除的记录，调用方仍须检查范围、数量及启用状态，查询失败则回滚
+     */
+    List<BasicLocationEntity> shareByIds(@Param("ids") List<Long> ids);
+
+    /** 移仓和删除前按已锁定的库位集合核对所有未删除供货单据，不按操作者范围裁剪。 */
     boolean usedBySupply(@Param("ids") List<Long> ids);
+
+    /** 移仓和删除前按锁定的原仓与库位，检查库存单据出入两端。 */
+    boolean usedByStock(@Param("warehouseId") Long warehouseId, @Param("ids") List<Long> ids);
 
     /** 以当前读检查调入库位及面辅料货位，不按当前账号裁剪。 */
     boolean referenced(@Param("id") Long id);

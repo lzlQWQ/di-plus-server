@@ -2,7 +2,7 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.diluxue.diplus.boot.module.business.basic.warehouse.dao.BasicWarehouseDao">
     <!-- 锁定读不能复用事务中较早的查询结果。 -->
-    <select id="lockByIds" resultType="com.diluxue.diplus.boot.module.business.basic.warehouse.domain.entity.BasicWarehouseEntity" flushCache="true" useCache="false">
+    <sql id="byOrderedIds">
         SELECT * FROM basic_warehouse
         WHERE deleted = 0
         <choose>
@@ -12,7 +12,14 @@
             </when>
             <otherwise>AND 1 = 0</otherwise>
         </choose>
-        ORDER BY id FOR UPDATE
+        ORDER BY id
+    </sql>
+    <select id="lockByIds" resultType="com.diluxue.diplus.boot.module.business.basic.warehouse.domain.entity.BasicWarehouseEntity" flushCache="true" useCache="false">
+        <include refid="byOrderedIds"/> FOR UPDATE
+    </select>
+    <!-- 业务单只引用档案，和其他引用方共享锁。档案维护及安全库存审核保留独占锁。 -->
+    <select id="shareByIds" resultType="com.diluxue.diplus.boot.module.business.basic.warehouse.domain.entity.BasicWarehouseEntity" flushCache="true" useCache="false">
+        <include refid="byOrderedIds"/> FOR SHARE
     </select>
 
     <select id="lockRoot" resultType="long" flushCache="true" useCache="false">
@@ -28,8 +35,10 @@
             OR EXISTS(SELECT 1 FROM basic_warehouse WHERE parent_id = #{id} AND deleted = 0 FOR SHARE)
             OR EXISTS(SELECT 1 FROM basic_warehouse WHERE warehouse_in_id = #{id} AND id != #{id} AND deleted = 0 FOR SHARE)
             OR EXISTS(SELECT 1 FROM basic_location WHERE warehouse_id = #{id} AND deleted = 0 FOR SHARE)
-            OR EXISTS(SELECT 1 FROM supply_record WHERE warehouse_id = #{id} AND deleted = 0
-                      AND status IN ('DRAFT','APPROVED','POSTED') FOR SHARE)
+            OR EXISTS(SELECT 1 FROM supply_record WHERE warehouse_id = #{id} AND deleted = 0 FOR SHARE)
+            OR EXISTS(SELECT 1 FROM stock_document WHERE warehouse_id = #{id} AND deleted = 0 FOR SHARE)
+            OR EXISTS(SELECT 1 FROM stock_document WHERE target_warehouse_id = #{id} AND deleted = 0 FOR SHARE)
+            OR <include refid="com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocumentDao.referencesWarehouse"/>
     </select>
 
     <select id="selectTree" resultType="com.diluxue.diplus.boot.module.business.basic.warehouse.domain.entity.BasicWarehouseEntity">

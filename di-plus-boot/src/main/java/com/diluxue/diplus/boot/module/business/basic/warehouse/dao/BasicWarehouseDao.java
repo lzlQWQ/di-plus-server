@@ -42,6 +42,13 @@ public interface BasicWarehouseDao extends BaseMapper<BasicWarehouseEntity>, Dat
     /** 根锁内按主键升序锁定全部未删除目标，由调用方比对版本与权限。 */
     List<BasicWarehouseEntity> lockByIds(@Param("ids") List<Long> ids);
 
-    /** 以当前读检查下级、直属库位、客户默认仓、调入仓及有效供货单据，不按当前账号裁剪。 */
+    /**
+     * 业务单据引用档案时共享锁定有效记录，允许并发引用，阻止变更或删除。
+     * @param ids 待检查的档案主键集合，空集合不获取任何记录
+     * @return 未删除的记录，调用方仍须检查范围、数量及启用状态，查询失败则回滚
+     */
+    List<BasicWarehouseEntity> shareByIds(@Param("ids") List<Long> ids);
+
+    /** 以当前读检查下级、直属库位、客户默认仓、调入仓、供货单据、外协单据与库存单据出入两仓，不按当前账号裁剪。 */
     boolean referenced(@Param("id") Long id);
 }
