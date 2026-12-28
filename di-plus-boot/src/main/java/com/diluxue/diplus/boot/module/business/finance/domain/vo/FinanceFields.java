@@ -15,6 +15,21 @@ public final class FinanceFields {
     /** 应付款期初。 */
     @FieldResource(value = "financePayableopening", name = "应付款期初", purpose = FieldResource.Purpose.OUTPUT)
     public static class Payableopening {
+        /** 核销关联单据。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核销关联单据", editable = false, order = 30)
+        private Boolean matchTargetId;
+        /** 核销金额。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核销金额", editable = false, order = 31)
+        private Boolean matchAmount;
+        /** 核销备注。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核销备注", editable = false, order = 32)
+        private Boolean matchRemark;
+        /** 核销状态。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核销状态", editable = false, order = 33)
+        private Boolean matchStatus;
+        /** 核销可用额。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核销可用额", editable = false, order = 34)
+        private Boolean matchRemaining;
         /** 单号。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单号", editable = false, order = 1)
         private Boolean number;
@@ -115,6 +130,21 @@ public final class FinanceFields {
     /** 应付调账单。 */
     @FieldResource(value = "financePayableadjust", name = "应付调账单", purpose = FieldResource.Purpose.OUTPUT)
     public static class Payableadjust {
+        /** 核销关联单据。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核销关联单据", editable = false, order = 30)
+        private Boolean matchTargetId;
+        /** 核销金额。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核销金额", editable = false, order = 31)
+        private Boolean matchAmount;
+        /** 核销备注。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核销备注", editable = false, order = 32)
+        private Boolean matchRemark;
+        /** 核销状态。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核销状态", editable = false, order = 33)
+        private Boolean matchStatus;
+        /** 核销可用额。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核销可用额", editable = false, order = 34)
+        private Boolean matchRemaining;
         /** 单号。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单号", editable = false, order = 1)
         private Boolean number;
@@ -215,6 +245,39 @@ public final class FinanceFields {
     /** 应付异常费用单。 */
     @FieldResource(value = "financePayableexpense", name = "应付异常费用单", purpose = FieldResource.Purpose.OUTPUT)
     public static class Payableexpense {
+        /** 面料采购单。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "面料采购单", editable = true, order = 40)
+        private Boolean fabricPurchaseId;
+        /** 辅料采购单。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "辅料采购单", editable = true, order = 41)
+        private Boolean accessoryPurchaseId;
+        /** 外协加工单。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "外协加工单", editable = true, order = 42)
+        private Boolean processId;
+        /** 外协入库单。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "外协入库单", editable = true, order = 43)
+        private Boolean processInId;
+        /** 异常凭据图片一。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "异常凭据图片一", editable = true, order = 44)
+        private Boolean imageFileId1;
+        /** 异常凭据图片二。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "异常凭据图片二", editable = true, order = 45)
+        private Boolean imageFileId2;
+        /** 核销关联单据。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核销关联单据", editable = false, order = 30)
+        private Boolean matchTargetId;
+        /** 核销金额。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核销金额", editable = true, order = 31)
+        private Boolean matchAmount;
+        /** 核销备注。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核销备注", editable = true, order = 32)
+        private Boolean matchRemark;
+        /** 核销状态。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核销状态", editable = false, order = 33)
+        private Boolean matchStatus;
+        /** 核销可用额。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核销可用额", editable = false, order = 34)
+        private Boolean matchRemaining;
         /** 单号。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单号", editable = false, order = 1)
         private Boolean number;
@@ -280,6 +343,33 @@ public final class FinanceFields {
     /** 应付异常费用单·新增。 */
     @FieldResource(value = "financePayableexpenseCreate", name = "应付异常费用单·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class PayableexpenseCreate {
+        /** 面料采购单。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "面料采购单", editable = true, order = 40)
+        private Boolean fabricPurchaseId;
+        /** 辅料采购单。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "辅料采购单", editable = true, order = 41)
+        private Boolean accessoryPurchaseId;
+        /** 外协加工单。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "外协加工单", editable = true, order = 42)
+        private Boolean processId;
+        /** 外协入库单。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "外协入库单", editable = true, order = 43)
+        private Boolean processInId;
+        /** 异常凭据图片一。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "异常凭据图片一", editable = true, order = 44)
+        private Boolean imageFileId1;
+        /** 异常凭据图片二。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "异常凭据图片二", editable = true, order = 45)
+        private Boolean imageFileId2;
+        /** 核销关联单据。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核销关联单据", editable = true, order = 30)
+        private Boolean matchTargetId;
+        /** 核销金额。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核销金额", editable = true, order = 31)
+        private Boolean matchAmount;
+        /** 核销备注。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核销备注", editable = true, order = 32)
+        private Boolean matchRemark;
         /** 业务日期。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "业务日期", editable = true, order = 11)
         private Boolean date;
@@ -315,6 +405,21 @@ public final class FinanceFields {
     /** 应收款期初。 */
     @FieldResource(value = "financeReceivableopening", name = "应收款期初", purpose = FieldResource.Purpose.OUTPUT)
     public static class Receivableopening {
+        /** 核销关联单据。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核销关联单据", editable = false, order = 30)
+        private Boolean matchTargetId;
+        /** 核销金额。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核销金额", editable = false, order = 31)
+        private Boolean matchAmount;
+        /** 核销备注。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核销备注", editable = false, order = 32)
+        private Boolean matchRemark;
+        /** 核销状态。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核销状态", editable = false, order = 33)
+        private Boolean matchStatus;
+        /** 核销可用额。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核销可用额", editable = false, order = 34)
+        private Boolean matchRemaining;
         /** 单号。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单号", editable = false, order = 1)
         private Boolean number;
@@ -415,6 +520,21 @@ public final class FinanceFields {
     /** 预收款单。 */
     @FieldResource(value = "financeAdvance", name = "预收款单", purpose = FieldResource.Purpose.OUTPUT)
     public static class Advance {
+        /** 核销关联单据。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核销关联单据", editable = false, order = 30)
+        private Boolean matchTargetId;
+        /** 核销金额。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核销金额", editable = true, order = 31)
+        private Boolean matchAmount;
+        /** 核销备注。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核销备注", editable = true, order = 32)
+        private Boolean matchRemark;
+        /** 核销状态。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核销状态", editable = false, order = 33)
+        private Boolean matchStatus;
+        /** 核销可用额。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核销可用额", editable = false, order = 34)
+        private Boolean matchRemaining;
         /** 单号。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单号", editable = false, order = 1)
         private Boolean number;
@@ -486,6 +606,15 @@ public final class FinanceFields {
     /** 预收款单·新增。 */
     @FieldResource(value = "financeAdvanceCreate", name = "预收款单·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class AdvanceCreate {
+        /** 核销关联单据。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核销关联单据", editable = true, order = 30)
+        private Boolean matchTargetId;
+        /** 核销金额。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核销金额", editable = true, order = 31)
+        private Boolean matchAmount;
+        /** 核销备注。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核销备注", editable = true, order = 32)
+        private Boolean matchRemark;
         /** 业务日期。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "业务日期", editable = true, order = 11)
         private Boolean date;
@@ -527,6 +656,21 @@ public final class FinanceFields {
     /** 应收调账单。 */
     @FieldResource(value = "financeReceivableadjust", name = "应收调账单", purpose = FieldResource.Purpose.OUTPUT)
     public static class Receivableadjust {
+        /** 核销关联单据。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核销关联单据", editable = false, order = 30)
+        private Boolean matchTargetId;
+        /** 核销金额。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核销金额", editable = false, order = 31)
+        private Boolean matchAmount;
+        /** 核销备注。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核销备注", editable = false, order = 32)
+        private Boolean matchRemark;
+        /** 核销状态。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核销状态", editable = false, order = 33)
+        private Boolean matchStatus;
+        /** 核销可用额。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核销可用额", editable = false, order = 34)
+        private Boolean matchRemaining;
         /** 单号。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单号", editable = false, order = 1)
         private Boolean number;

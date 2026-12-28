@@ -88,6 +88,7 @@ public class FinanceImporter extends AbstractExcelImporter<FinanceImportDTO, Fin
     /** 执行流程：检查字段查看权和所属组 -> 核实独立新增填写权。 */
     private boolean writable(String key) {
         // 编辑现有财务单据的权限不能自动授予导入填写能力。
+        if (FinanceExpenseSources.IMAGES.contains(key) && !FinanceService.granted("support:file:upload")) return false;
         return service.authorized(kind, key) && access.canEdit(kind.resource + "Create", key);
     }
 
@@ -147,6 +148,9 @@ public class FinanceImporter extends AbstractExcelImporter<FinanceImportDTO, Fin
                 kind.positiveOnly() ? "每行金额必须大于零。" : "每行金额及同组金额合计均不能为零，减少余额填负数。"));
         // 加款与减款均须逐行填写原因，避免只在整单备注中说明。
         if (kind.required.contains("reason")) tips.add("每行须填写原因，不能用单头备注代替。");
+        if (kind == FinanceKind.payableexpense) {
+            tips.add("来源填同一往来对象的准确单号。面料与辅料采购二选一，入库须对应所填加工单。图片填本人在新建单据对应图片位上传、未绑定的唯一凭据文件名。");
+        }
         if (!dynamic.isEmpty()) {
             // 提醒用户按页面字段类型写入同一格的多组值。
             tips.add("动态字段每行填写 字段名|值，多选用 \\n 分隔，竖线写 \\|，反斜杠写 \\\\。人员填唯一姓名。");
@@ -267,7 +271,8 @@ public class FinanceImporter extends AbstractExcelImporter<FinanceImportDTO, Fin
                 continue;
             }
             // 往来对象必须在类型完成转换后才查询。
-            String value = key.endsWith("Id") ? resolve(key, text, input.getValues().get("partnerType")) : normalize(key, text);
+            String value = FinanceExpenseSources.extra(key) ? service.resolveExpense(key, text, input.getValues())
+                    : key.endsWith("Id") ? resolve(key, text, input.getValues().get("partnerType")) : normalize(key, text);
             if (value == null) {
                 // 模糊或无权来源与不存在的来源给出一致提示。
                 errors.add(number, key, TITLES.get(key) + (key.endsWith("Id") ? "未唯一匹配可用选项" : "格式或取值错误"));
@@ -440,7 +445,8 @@ public class FinanceImporter extends AbstractExcelImporter<FinanceImportDTO, Fin
         for (String key : fields) {
             if (key.startsWith("dynamic:")) continue;
             // 关联字段和对应标签共用同一授权。
-            String name = key.endsWith("Id") ? key.substring(0, key.length() - 2) + "Name" : key;
+            String name = FinanceExpenseSources.IMAGES.contains(key) ? "imageFileName" + key.charAt(key.length() - 1)
+                    : key.endsWith("Id") ? key.substring(0, key.length() - 2) + "Name" : key;
             // 单头与明细严格分区，禁止明细缺值时从单头借值。
             Object raw = (kind.columns.contains(key) ? line : header).get(name);
             cells.put(key, display(key, raw));

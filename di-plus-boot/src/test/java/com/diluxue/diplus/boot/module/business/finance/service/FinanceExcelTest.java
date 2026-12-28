@@ -274,7 +274,7 @@ class FinanceExcelTest {
     void exportEndpointValidatesFiltersWithoutPagination() throws Exception {
         // 真实 MVC 绑定入口，使用与生产相同的按请求获取导入器的接口。
         var beans = new StaticListableBeanFactory(Map.of("financeImporter", importer));
-        var controller = new FinanceExcelController(beans.getBeanProvider(FinanceImporter.class), mock(ResponseUtil.class));
+        var controller = new FinanceExcelController(beans.getBeanProvider(FinanceImporter.class), mock(ResponseUtil.class), mock(FinanceMatchService.class));
         var mvc = MockMvcBuilders.standaloneSetup(controller).build();
         // 无分页信息时仍应处理完整筛选。
         exportDocument(advance, Map.of("number", "SA01"));

@@ -44,7 +44,7 @@ class FinanceServiceTest {
     private final FieldAccess fields = mock(FieldAccess.class);
     /** 金额与权限拒绝用例不得访问数据库。 */
     private final FinanceService service = new FinanceService(null, null, null, null, fields,
-            null, null, null, null, null, null);
+            null, null, null, null, null, null, null, null);
 
     /** 测试结束 -> 清理当前线程身份。 */
     @AfterEach
@@ -265,7 +265,7 @@ class FinanceServiceTest {
         // 即使可访问新对象，也不能跳过旧供应商可见性检查。
         when(sources.names(payableadjust, "partnerId", "FACTORY", List.of(12L), true)).thenReturn(Map.of(12L, "工厂"));
         var finance = new FinanceService(docs, lines, null, sources, fields, new DataScopeOperations(resolver),
-                resolver, null, null, null, null);
+                resolver, null, null, null, null, null, null);
         var input = new FinanceUpdateDTO();
         input.setId(original.id);
         input.setVersion(original.version);

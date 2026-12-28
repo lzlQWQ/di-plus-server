@@ -1,5 +1,11 @@
 package com.diluxue.diplus.boot.module.business.cooperation.service;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.diluxue.diplus.boot.module.business.finance.dao.FinanceDocumentDao;
+import com.diluxue.diplus.boot.module.business.finance.domain.entity.FinanceDocument;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationDocument;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationLine;
@@ -11,9 +17,43 @@ import org.junit.jupiter.api.Test;
 
 import static com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKind.*;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
 /** 外协单据跨入口的状态、金额和字段联动约束。 */
 class CooperationServiceTest {
+    /** 加工单撤审和入库冲销须查对应来源，其他单种、正向状态流转不查异常费。 */
+    @Test
+    void activeExpenseBlocksWithdrawalOnlyForItsOwnSourceKind() {
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), FinanceDocument.class);
+        for (var kind : List.of(process, processin)) {
+            // 真实查询条件必须限制来源字段、费用类别，并排除全部已释放状态。
+            var finance = mock(FinanceDocumentDao.class);
+            when(finance.exists(any())).thenAnswer(invocation -> {
+                LambdaQueryWrapper<FinanceDocument> query = invocation.getArgument(0);
+                String sql = query.getSqlSegment();
+                assertTrue(sql.contains(kind == process ? "process_id" : "process_in_id"));
+                assertFalse(sql.contains(kind == process ? "process_in_id" : "process_id"));
+                assertTrue(sql.contains("status NOT IN"));
+                assertTrue(query.getParamNameValuePairs().values().containsAll(List.of("payableexpense", 831L, "VOID", "REVERSED")));
+                return true;
+            }).thenReturn(true).thenAnswer(invocation -> {
+                // 第三次为删除，仍须保护已经作废和冲销的历史关联。
+                LambdaQueryWrapper<FinanceDocument> query = invocation.getArgument(0);
+                assertFalse(query.getSqlSegment().contains("status"));
+                assertTrue(query.getParamNameValuePairs().values().containsAll(List.of("payableexpense", 831L)));
+                return true;
+            }).thenReturn(false);
+            CooperationService.guardExpense(kind, "approve", 831L, finance);
+            CooperationService.guardExpense(processreturn, "reverse", 831L, finance);
+            verifyNoInteractions(finance);
+            for (String action : List.of(kind == process ? "unapprove" : "reverse", "void", "delete")) {
+                assertFalse(assertThrows(BusinessException.class,
+                        () -> CooperationService.guardExpense(kind, action, 831L, finance)).getMessage().contains("831"));
+            }
+            assertDoesNotThrow(() -> CooperationService.guardExpense(kind, "delete", 831L, finance));
+        }
+    }
+
     /** 冲销、反审核后仍固定批次归属。未记账行可以追加，原行数量和备注可以重新校正。 */
     @Test void reversedReceiptsKeepHistoricalWarehouseSequenceAndDimensions() {
         var old=new CooperationDocument();

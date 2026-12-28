@@ -1,6 +1,9 @@
 package com.diluxue.diplus.boot.module.business.finance.controller.admin;
 
 import cn.dev33.satoken.annotation.SaCheckLogin;
+import cn.dev33.satoken.annotation.SaCheckPermission;
+import cn.dev33.satoken.annotation.SaMode;
+import com.diluxue.diplus.boot.module.business.finance.service.FinanceMatchService;
 import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
 import com.diluxue.diplus.base.common.util.ExcelUtil;
@@ -39,6 +42,22 @@ import org.springframework.web.multipart.MultipartFile;
 public class FinanceExcelController {
     private final ObjectProvider<FinanceImporter> importers;
     private final ResponseUtil responses;
+    private final FinanceMatchService matching;
+
+    /** 复核双方单据导出权限与范围 -> 有结果才生成工作簿。 */
+    @GetMapping("/{id}/matches/exports")
+    @SaCheckPermission(value = {"finance:advance:export", "finance:receivableopening:export", "finance:receivableadjust:export",
+            "finance:payableexpense:export", "finance:payableopening:export", "finance:payableadjust:export"}, mode = SaMode.OR, type = "admin")
+    @Operation(summary = "导出本单核销关联明细")
+    public void exportMatches(@PathVariable FinanceKind kind, @PathVariable Long id, HttpServletResponse response) throws IOException {
+        // 共享路径的静态注解只做初筛，服务端逐侧校验当前真实单据的完整权限。
+        var sheet = matching.export(kind, id);
+        if (sheet.rows().isEmpty()) {
+            responses.write(response, ResponseDTO.userErrorParam("当前单据没有可导出的核销明细"));
+            return;
+        }
+        ExcelUtil.exportExcelWithDynamicColumns(response, kind.title + "核销明细.xlsx", null, sheet.rows(), sheet.columns());
+    }
 
     /** 执行流程：检查当前入口授权 -> 仅返回模板允许编辑的列。 */
     @GetMapping("/import-columns")

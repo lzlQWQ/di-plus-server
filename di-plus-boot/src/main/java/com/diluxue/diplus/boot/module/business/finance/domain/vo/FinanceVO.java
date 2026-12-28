@@ -13,6 +13,20 @@ public record FinanceVO(@JsonValue Map<String,Object> fields) {
     /** 已授权记录及总数。 */
     public record Listing(long total, List<FinanceVO> list) {}
 
+    /** 经财务单与来源两侧授权的默认凭证科目。 */
+    public record Subject(String subjectId, String subjectName) {}
+
+    /** 双向核销记录和当前单据可用额。 */
+    public record MatchPage(Integer version, String remaining, List<Match> list) {}
+
+    /** 金额与主键按精确字符串传输。候选只返回目标和双边版本。 */
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    public record Match(String id, Integer version,
+                        String sourceId, String sourceKind, String sourceNumber, Integer sourceVersion,
+                        String targetId, String targetKind, String targetNumber, Integer targetVersion,
+                        String amount, String sourceRemaining, String remaining, String status, String remark,
+                        LocalDateTime createTime, LocalDateTime updateTime) {}
+
     /** 受控操作摘要，禁止附带操作者主键、价格、备注及变更前后原文。 */
     public record History(LocalDateTime occurTime, String operation) {}
 }

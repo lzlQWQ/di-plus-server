@@ -36,6 +36,7 @@ import java.io.IOException;
 @OperateLog(recordResponseData=false)
 public class FinanceController {
     private final FinanceService service;
+    private final FinanceMatchService matching;
     private final PageWorkbook workbook;
 
     /** 绑定分页与筛选条件 -> 按授权范围返回单据及总数。 */
@@ -59,10 +60,62 @@ public class FinanceController {
     @Operation(summary="查询财务单据的关联选项")
     public ResponseDTO<List<SelectOptionVO>> queryOptions(@PathVariable FinanceKind kind, @PathVariable String field,
             @RequestParam(required=false) String partnerType, @RequestParam(required=false) @Size(max=100) String keyword,
+            @RequestParam(required=false) @Positive Long partnerId, @RequestParam(required=false) @Positive Long processId,
             @RequestParam(required=false) @Positive Long selectedId) {
+        if (FinanceExpenseSources.extra(field)) {
+            return ResponseDTO.ok(service.expenseOptions(kind, field, partnerType, partnerId, processId, keyword, selectedId));
+        }
         // 来源类型只适用于往来档案，服务层按模块核对。
         // 按路径指定的财务模块执行授权和范围校验。
         return ResponseDTO.ok(service.options(kind, field, partnerType, keyword, selectedId));
+    }
+
+    /** 核对对象和来源字段 -> 仅返回档案中可选的有效科目。 */
+    @GetMapping("/partners/{id}/subject")
+    @Operation(summary="查询往来对象默认凭证科目")
+    public ResponseDTO<FinanceVO.Subject> queryPartnerSubject(@PathVariable FinanceKind kind, @PathVariable @Positive Long id,
+                                                             @RequestParam String partnerType) {
+        return ResponseDTO.ok(service.partnerSubject(kind, id, partnerType));
+    }
+
+    /** 核验双方范围 -> 展示有效与历史关联。 */
+    @GetMapping("/{id}/matches")
+    @Operation(summary="查询双向核销明细及可用额")
+    public ResponseDTO<FinanceVO.MatchPage> queryMatches(@PathVariable FinanceKind kind, @PathVariable @Positive Long id) {
+        return ResponseDTO.ok(matching.page(kind, id));
+    }
+
+    /** 按原单匹配目标类型、对象和币种 -> 排除无可用额的单据。 */
+    @GetMapping("/{id}/matches/candidates")
+    @Operation(summary="查询可用于异常费用挂账或预收核销的单据")
+    public ResponseDTO<List<FinanceVO.Match>> queryCandidates(@PathVariable FinanceKind kind, @PathVariable @Positive Long id,
+                                                              @RequestParam(required=false) @Size(max=100) String keyword) {
+        return ResponseDTO.ok(matching.candidates(kind, id, keyword));
+    }
+
+    /** 检查双边额度 -> 草稿预占。 */
+    @PostMapping("/matches")
+    @RepeatSubmit
+    @Operation(summary="新增核销草稿")
+    public ResponseDTO<String> createMatch(@PathVariable FinanceKind kind, @Valid @RequestBody FinanceUpdateDTO.Match input) {
+        return ResponseDTO.ok(matching.save(kind, input, true));
+    }
+
+    /** 复核版本和剩余额度 -> 修改核销草稿。 */
+    @PutMapping("/matches")
+    @RepeatSubmit
+    @Operation(summary="修改核销草稿")
+    public ResponseDTO<String> updateMatch(@PathVariable FinanceKind kind, @Valid @RequestBody FinanceUpdateDTO.Match input) {
+        return ResponseDTO.ok(matching.save(kind, input, false));
+    }
+
+    /** 锁定原单与目标 -> 按独立授权流转核销。 */
+    @PostMapping("/matches/transitions/{matchAction}")
+    @RepeatSubmit
+    @Operation(summary="确认、撤回或作废核销")
+    public ResponseDTO<String> executeMatch(@PathVariable FinanceKind kind, @PathVariable String matchAction,
+                                            @Valid @RequestBody FinanceUpdateDTO.Transition input) {
+        return ResponseDTO.ok(matching.transition(kind, matchAction, input));
     }
 
     /** 按详情范围核验原单 -> 返回该单近期的变更摘要。 */

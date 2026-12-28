@@ -67,6 +67,14 @@ public class FinanceUpdateDTO {
         }
     }
 
+    /** 核销草稿，修改时不得改变关联关系，未传可选字段保持原值。 */
+    public record Match(
+            @Positive Long id, @PositiveOrZero Integer version,
+            @Positive @NotNull Long sourceId, @PositiveOrZero @NotNull Integer sourceVersion,
+            @Positive @NotNull Long targetId, @PositiveOrZero @NotNull Integer targetVersion,
+            @AuditField(policy=AuditFieldPolicy.IGNORE) @Positive @Digits(integer=15,fraction=2) java.math.BigDecimal amount,
+            @AuditField(policy=AuditFieldPolicy.IGNORE) @Size(max=500) String remark) {}
+
     /** 专用操作仅接收标识和版本。 */
     public record Transition(@Positive @NotNull Long id, @NotNull @PositiveOrZero Integer version) {}
 }

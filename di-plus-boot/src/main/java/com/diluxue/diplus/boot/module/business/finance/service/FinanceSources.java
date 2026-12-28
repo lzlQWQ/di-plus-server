@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot.module.business.finance.service;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.diluxue.diplus.boot.module.business.finance.domain.vo.FinanceVO;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.SelectOptionVO;
@@ -198,6 +199,34 @@ public class FinanceSources {
                     && fields.canView("basicBankAccount", "name");
             default -> false;
         };
+    }
+
+    /** 核验来源档案与默认科目授权 -> 复用已启用候选 -> 限定审批生效的凭证科目。 */
+    public FinanceVO.Subject partnerSubject(FinanceKind kind, Long id, String partnerType) {
+        require(visible(kind, "partnerId", partnerType) && visible(kind, "subjectId", partnerType));
+        // 加工厂没有默认科目，禁止以工厂主键反查供应商。
+        if (FinanceKind.Partner.FACTORY.name().equals(partnerType)) return null;
+        String resource = kind.payable ? PartnerArchiveEnum.SUPPLIER.getFieldResourceCode() : CustomerStatusEnum.RESOURCE_CUSTOMER;
+        require(fields.canView(resource, "voucherSubjectId"));
+        require(!partnerPage(kind, partnerType, null, id).isEmpty());
+        // 只读取当前身份下的科目主键，不使用客户或供应商的其他财务资料。
+        Long subject;
+        if (kind.payable) {
+            var row = suppliers.lambdaQuery().select(PartnerSupplierEntity::getVoucherSubjectId)
+                    .eq(PartnerSupplierEntity::getId, id).one();
+            subject = row == null ? null : row.getVoucherSubjectId();
+        } else {
+            var row = customers.lambdaQuery().select(CustomerArchiveEntity::getVoucherSubjectId)
+                    .eq(CustomerArchiveEntity::getId, id).one();
+            subject = row == null ? null : row.getVoucherSubjectId();
+        }
+        if (subject == null) return null;
+        // 停用或已撤审不带入；保存时仍由原单服务再次校验。
+        var record = supply.selectOne(Wrappers.lambdaQuery(SupplyRecord.class)
+                .select(SupplyRecord::getNumber, SupplyRecord::getName)
+                .eq(SupplyRecord::getId, subject).eq(SupplyRecord::getKind, SupplyKind.Subject.name())
+                .eq(SupplyRecord::getStatus, APPROVED));
+        return record == null ? null : new FinanceVO.Subject(subject.toString(), record.getNumber() + SEPARATOR + record.getName());
     }
 
     /** 执行流程：检查币种档案查询权 -> 同时检查名称和编码，保持与档案标签一致。 */

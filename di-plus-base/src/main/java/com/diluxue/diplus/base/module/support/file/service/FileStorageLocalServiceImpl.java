@@ -273,6 +273,9 @@ public class FileStorageLocalServiceImpl implements IFileStorageService {
     private Path storageRoot(String key) {
         // 独立同级隔离目录不在 /upload/** 静态资源映射范围内，彻底阻断静态直读绕过鉴权
         Path root = Path.of(uploadPath).toAbsolutePath().normalize();
+        if (FileFolderTypeEnum.isFinanceExpenseKey(key)) {
+            return root.resolveSibling(root.getFileName() + "-finance-expense-private");
+        }
         if (FileFolderTypeEnum.isProductTechArchiveKey(key)) {
             return root.resolveSibling(root.getFileName() + PRODUCT_TECH_PRIVATE_SUFFIX);
         }

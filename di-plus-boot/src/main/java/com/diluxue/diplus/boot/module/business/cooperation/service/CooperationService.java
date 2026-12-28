@@ -14,6 +14,9 @@ import com.diluxue.diplus.boot.module.business.cooperation.dao.*;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.dto.CooperationUpdateDTO;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.*;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.vo.CooperationVO;
+import com.diluxue.diplus.boot.module.business.finance.dao.FinanceDocumentDao;
+import com.diluxue.diplus.boot.module.business.finance.domain.entity.FinanceDocument;
+import com.diluxue.diplus.boot.module.business.finance.service.FinanceKind;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.*;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
@@ -42,6 +45,7 @@ import static java.math.BigDecimal.ZERO;
 @Slf4j
 public class CooperationService {
     private final CooperationDocumentDao documents;
+    private final FinanceDocumentDao finance;
     private final CooperationLineDao lines;
     private final FieldAccess fields;
     private final PageDesignService design;
@@ -316,8 +320,24 @@ public class CooperationService {
 
     /** 入口、日期及所有扩展条件均在分页前限制。 */
     private CooperationVO.Listing list(CooperationKind k,Query input,boolean export) {
+        return list(k,input,export,null);
+    }
+
+    /** 款号使用记录只查加工单本身，不能通过其他来源类型复用加工单授权。 */
+    public CooperationVO.Listing styleUsage(Long styleId,int page,int size) {
+        require(styleId != null && authorized(CooperationKind.process,"styleId")
+                && references.label(CooperationKind.process,"styleId",styleId)!=null);
+        return list(CooperationKind.process,new Query(page,size,null,null,null,null,null,null,null,null,null),false,styleId);
+    }
+
+    /** 按款号精确匹配未删除的加工行，复用原列表的单头范围和字段裁剪。 */
+    private CooperationVO.Listing list(CooperationKind k,Query input,boolean export,Long styleId) {
         require(k,export ? "export" : "query");
         var q=criteria(k);
+        if (styleId!=null) {
+            q.exists("SELECT 1 FROM cooperation_line l WHERE l.document_id=cooperation_document.id"
+                    + " AND l.deleted=0 AND l.style_id={0}",styleId);
+        }
         if (input.sourceId()!=null) {
             filter(k,"sourceId",input.sourceId());
             q.eq(CooperationDocument::getSourceId,input.sourceId());
@@ -562,6 +582,8 @@ public class CooperationService {
         if (forward) calculate(k,doc,rows);
         allocation.verify(k,doc,rows,action);
         if (forward) references.verify(k,doc,rows);
+        // 仅在原仓和上游授权均通过后提示财务占用，拦截必须先于库存冲销。
+        guardExpense(k,action,doc.id,finance);
         stock.verify(k,doc,rows,action);
     }
 
@@ -685,6 +707,22 @@ public class CooperationService {
         };
         check(next!=null,"单据当前状态不允许此操作");
         return next;
+    }
+
+    /** 持有外协单头锁后核对所有部门的有效异常费，避免冲销入库或撤回加工单时留下失效来源。 */
+    static void guardExpense(CooperationKind kind, String action, Long id, FinanceDocumentDao finance) {
+        if (kind != process && kind != processin) return;
+        if (!Set.of("unapprove", "reverse", "void", "delete").contains(action)) return;
+        // 作废或冲销仅解除业务占用，历史费用仍需保留已引用的来源。
+        boolean deleting = "delete".equals(action);
+        // 不按本人范围过滤完整性约束，也不向无财务权限的用户透出单号和费用内容。
+        check(!finance.exists(Wrappers.lambdaQuery(FinanceDocument.class)
+                .eq(FinanceDocument::getKind, FinanceKind.payableexpense.name())
+                .eq(kind == process, FinanceDocument::getProcessId, id)
+                .eq(kind == processin, FinanceDocument::getProcessInId, id)
+                .notIn(!deleting, FinanceDocument::getStatus, FinanceKind.Status.VOID.name(), FinanceKind.Status.REVERSED.name())),
+                deleting ? "已有应付异常费用单引用，请保留外协单历史"
+                        : "外协单仍被应付异常费用单引用，请先解除关联、作废或冲销费用单");
     }
 
     /** 逐操作校验，不允许通过指定状态绕过审批或库存处理。 */

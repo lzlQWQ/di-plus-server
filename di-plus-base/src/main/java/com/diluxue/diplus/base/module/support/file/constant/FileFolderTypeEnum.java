@@ -47,6 +47,9 @@ public enum FileFolderTypeEnum implements BaseEnum {
      */
     PRODUCT_TECH_ARCHIVE(15, FileFolderTypeEnum.FOLDER_PRIVATE + "/product/tech-archive/", "产品技术档案"),
 
+    /** 异常费用图片，必须经过财务原单和具体图片位校验。 */
+    FINANCE_EXPENSE(16, FileFolderTypeEnum.FOLDER_PRIVATE + "/finance/expense/", "异常费用凭据"),
+
     ;
 
     /**
@@ -86,8 +89,13 @@ public enum FileFolderTypeEnum implements BaseEnum {
      * @return 属于禁止通用直链或签名读取的受保护对象键返回 {@code true}
      */
     public static boolean isProtectedKey(String key) {
-        // 将产品技术档案私有目录纳入受保护键判定，禁止经通用入口签发直链或下载
-        return isProductTechArchiveKey(key);
+        // 产品技术档案与财务凭据均纳入受保护键判定，禁止经通用入口签发直链或下载
+        return isProductTechArchiveKey(key) || isFinanceExpenseKey(key);
+    }
+
+    /** 异常费用凭据不走通用文件预览、签名或下载。 */
+    public static boolean isFinanceExpenseKey(String key) {
+        return matchesFolderPrefix(key, FINANCE_EXPENSE.folder);
     }
 
     /**

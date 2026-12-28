@@ -55,6 +55,24 @@ public class FinanceImportDTO {
     @Size(max = 80, message = "收款参考号过长")
     private String receiptNo;
 
+    /** 面料采购单，按可见单号或文件名唯一匹配。 */
+    @Size(max = 100)
+    private String fabricPurchaseId;
+    /** 辅料采购单，按可见单号或文件名唯一匹配。 */
+    @Size(max = 100)
+    private String accessoryPurchaseId;
+    /** 外协加工单，按可见单号或文件名唯一匹配。 */
+    @Size(max = 100)
+    private String processId;
+    /** 外协入库单，按可见单号或文件名唯一匹配。 */
+    @Size(max = 100)
+    private String processInId;
+    /** 异常凭据图片一，按可见单号或文件名唯一匹配。 */
+    @Size(max = 100)
+    private String imageFileId1;
+    /** 异常凭据图片二，按可见单号或文件名唯一匹配。 */
+    @Size(max = 100)
+    private String imageFileId2;
     /** 备注。 */
     @Size(max = 500, message = "备注过长")
     private String remark;

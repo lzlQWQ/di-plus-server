@@ -19,6 +19,11 @@ import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductPri
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductPriceExcelVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductPriceAddDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductPriceUpdateDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductCustomerPriceAddDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductCustomerPriceUpdateDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductCustomerPriceVO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductCustomerPriceExcelVO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemTechFields;
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockReportFields;
 import com.diluxue.diplus.boot.module.business.basic.covenant.domain.vo.BasicCovenantExcelVO;
 import com.diluxue.diplus.boot.module.business.basic.bankaccount.domain.vo.BasicBankAccountExcelVO;
@@ -44,6 +49,7 @@ import com.diluxue.diplus.boot.module.business.customer.domain.dto.CustomerArchi
 import com.diluxue.diplus.boot.module.business.customer.domain.dto.CustomerArchiveUpdateDTO;
 import com.diluxue.diplus.boot.module.system.openapi.OpenFields;
 import com.diluxue.diplus.boot.module.business.customer.domain.vo.CustomerArchiveVO;
+import com.diluxue.diplus.boot.module.business.customer.domain.vo.CustomerAddressVO;
 import com.diluxue.diplus.boot.module.business.customer.domain.vo.CustomerExcelVO;
 import com.diluxue.diplus.boot.module.business.customer.domain.vo.CustomerLogVO;
 import com.diluxue.diplus.boot.module.business.customer.domain.vo.CustomerTranslationExcelVO;
@@ -302,6 +308,8 @@ public class MvcConfig implements WebMvcConfigurer {
                         new FieldAccess.Variant("fabricPurchaseLineCreate", "productionOrderLineCreate", "生产订单明细·新增",
                         () -> OrderKind.current() == OrderKind.PRODUCTION_ORDER),
                         new FieldAccess.Variant("materialItem", "materialAccessory", "辅料档案",
+                        () -> MaterialArchive.current().accessory()),
+                        new FieldAccess.Variant("materialItemCreate", "materialAccessoryCreate", "辅料档案·新增",
                         () -> MaterialArchive.current().accessory())),
                 com.diluxue.diplus.boot.module.business.supply.domain.vo.SupplyFields.Subject.class,
                 com.diluxue.diplus.boot.module.business.supply.domain.vo.SupplyFields.SubjectCreate.class,
@@ -361,6 +369,12 @@ public class MvcConfig implements WebMvcConfigurer {
                 ProductBarcodeAddDTO.class, ProductBarcodeUpdateDTO.class,
                 ProductPriceVO.class, ProductPriceVO.Create.class, ProductPriceExcelVO.class,
                 ProductPriceAddDTO.class, ProductPriceUpdateDTO.class,
+                ProductCustomerPriceVO.class, ProductCustomerPriceVO.Create.class, ProductCustomerPriceExcelVO.class,
+                ProductCustomerPriceAddDTO.class, ProductCustomerPriceUpdateDTO.class,
+                ProductItemTechFields.Consumption.class, ProductItemTechFields.ConsumptionCreate.class,
+                ProductItemTechFields.Pack.class, ProductItemTechFields.PackCreate.class,
+                ProductItemTechFields.Wash.class, ProductItemTechFields.WashCreate.class,
+                ProductItemTechFields.Fee.class, ProductItemTechFields.FeeCreate.class,
                 CooperationFields.Buy.class, CooperationFields.BuyCreate.class,
                 CooperationFields.Buyin.class, CooperationFields.BuyinCreate.class,
                 CooperationFields.Buyreturn.class, CooperationFields.BuyreturnCreate.class,
@@ -500,6 +514,7 @@ public class MvcConfig implements WebMvcConfigurer {
                 BasicCompanyExcelVO.class,
                 MaterialConversionVO.class,
                 MaterialItemVO.class,
+                MaterialItemVO.CreateFields.class,
                 MaterialItemParts.SpecView.class,
                 MaterialItemParts.LocationView.class,
                 MaterialItemParts.UnitView.class,
@@ -599,6 +614,7 @@ public class MvcConfig implements WebMvcConfigurer {
                 // 客户档案主视图、新增/编辑输入、普通与多语言受控导出及操作日志视图（6 个受控模型）
                 OpenFields.OpenApp.class, OpenFields.OpenAppCreate.class, OpenFields.OpenCall.class,
                 CustomerArchiveVO.class,
+                CustomerAddressVO.class,
                 CustomerArchiveVO.CreateFields.class,
                 CustomerArchiveAddDTO.class,
                 CustomerArchiveUpdateDTO.class,

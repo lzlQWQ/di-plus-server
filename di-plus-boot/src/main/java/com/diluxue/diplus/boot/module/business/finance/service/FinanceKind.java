@@ -64,10 +64,49 @@ public enum FinanceKind implements BaseEnum {
         // 预收独有账户和参考号，其他入口不接受这两项。
         headers = !payable && !opening && !reason
                 ? List.of("date", "partnerType", "partnerId", "currencyId", "exchangeRate", "accountId", "receiptNo", "remark")
+                : "payableexpense".equals(name())
+                ? List.of("date", "partnerType", "partnerId", "currencyId", "exchangeRate", "remark",
+                        "fabricPurchaseId", "accessoryPurchaseId", "processId", "processInId", "imageFileId1", "imageFileId2")
                 : List.of("date", "partnerType", "partnerId", "currencyId", "exchangeRate", "remark");
         // 原币金额、汇率和科目在所有单据均需填写。
         required = Stream.concat(headers.stream(), columns.stream())
+                .filter(k -> !FinanceExpenseSources.extra(k))
                 .filter(k -> !k.equals("remark") && !k.equals("receiptNo") && (reason || !k.equals("reason"))).toList();
+    }
+
+    /** 发起方仅限异常费用和预收。 */
+    public boolean matchSource() {
+        return this == payableexpense || this == advance;
+    }
+
+    /** 按当前方向确定另一侧的有效入口，禁止跨应收和应付关联。 */
+    public List<FinanceKind> counterparts() {
+        return switch (this) {
+            case payableexpense -> List.of(payableopening, payableadjust);
+            case advance -> List.of(receivableopening, receivableadjust);
+            case payableopening, payableadjust -> List.of(payableexpense);
+            case receivableopening, receivableadjust -> List.of(advance);
+        };
+    }
+
+    /** 核销子表单独流转，撤回、作废均为终态。 */
+    @RequiredArgsConstructor
+    public enum MatchStatus implements BaseEnum {
+        /** 已预占。 */
+        DRAFT("草稿"),
+        /** 已生效。 */
+        CONFIRMED("确认"),
+        /** 已释放。 */
+        WITHDRAWN("撤回"),
+        /** 未生效释放。 */
+        VOID("作废");
+
+        /** 状态中文名。 */
+        private final String title;
+        /** 枚举名作为持久化值。 */
+        public String getValue() { return name(); }
+        /** 展示中文名称。 */
+        public String getDesc() { return title; }
     }
 
     /** 识别预收款 -> 仅预收款逐行限正数，其他单据直接按正负方向入账。 */

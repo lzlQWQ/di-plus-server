@@ -51,6 +51,20 @@ public class FinanceDocument extends BaseEntity implements PageDesignService.Row
     public Long accountId;
     /** 收款参考号。 */
     public String receiptNo;
+    /** 面料采购单。 */
+    public Long fabricPurchaseId;
+    /** 辅料采购单。 */
+    public Long accessoryPurchaseId;
+    /** 外协加工单。 */
+    public Long processId;
+    /** 外协入库单。 */
+    public Long processInId;
+    /** 异常凭据图片一。 */
+    @TableField("image_file_id_1")
+    public Long imageFileId1;
+    /** 异常凭据图片二。 */
+    @TableField("image_file_id_2")
+    public Long imageFileId2;
     /** 备注。 */
     public String remark;
     /** 原币合计。 */

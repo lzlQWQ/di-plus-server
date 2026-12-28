@@ -78,6 +78,10 @@ public class FileController extends SupportBaseController {
     @SaCheckPermission(value = "support:file:upload", type = "admin")
     public ResponseDTO<FileUploadVO> upload(@ModelAttribute @Valid FileUploadDTO uploadDTO) {
         RequestUser requestUser = RequestUtil.getRequestUser();
+        // 财务凭据需要原单和图片位授权，禁止通过通用入口自行指定目录、子目录和业务主键。
+        if (FileFolderTypeEnum.FINANCE_EXPENSE.equalsValue(uploadDTO.getFolder())) {
+            return ResponseDTO.userErrorParam("请从应付异常费用单上传凭据图片");
+        }
         return fileService.upload(uploadDTO, requestUser);
     }
 
