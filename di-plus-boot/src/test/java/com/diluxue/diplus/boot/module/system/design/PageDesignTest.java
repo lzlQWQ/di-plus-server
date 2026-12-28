@@ -10,6 +10,12 @@ import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemTechVO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemVO;
+import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemTechService;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import java.util.List;
@@ -155,6 +161,107 @@ class PageDesignTest {
         var permission = new UserPermission();
         permission.setPermissionList(List.of(points));
         RequestUtil.setPermissionSource(() -> permission);
+    }
+
+    @Test void financeConditionalSourcesAreRetiredWithoutChangingCompanyLayout() {
+        var page = new PageDesignDao.Page("financePayableexpense",7,"""
+                {"fields":[],"actions":[],"appearance":{"order":["fabricPurchaseId"],"hidden":["processInId"],
+                 "formHidden":[],"buttons":[],"requiredFields":["processId","imageFileId1","fabricPurchaseId","imageFileId2"],
+                 "clientOnlyFields":["processId","imageFileId1"],"valueRules":{"processId":{"kind":"TEXT","max":"10"}}}}
+                """);
+        var appearance = decode(page).appearance();
+        assertEquals(List.of("imageFileId1","imageFileId2"),appearance.requiredFields());
+        assertEquals(List.of("imageFileId1"),appearance.clientOnlyFields());
+        assertTrue(appearance.valueRules().isEmpty());
+        assertEquals(List.of("fabricPurchaseId"),appearance.order());
+        assertEquals(List.of("processInId"),appearance.hidden());
+    }
+
+    /** 导出后只改主档不会污染包装明细，独立分组一旦被并发修改或审核则禁止回填。 */
+    @Test void technicalWorkbookUsesGroupVersionAndApproval() throws Exception {
+        var records=mock(PageRecords.class);
+        var field=new Field(KEY,"包装批号",Kind.TEXT,null,"rows.techPack",true,false,true,false,true);
+        var schema=new Schema(2,List.of(new Visible(field,true,true,List.of())),List.of(),null);
+        when(records.excel(eq(PageModule.productItem),anyBoolean())).thenReturn(schema);
+        var sheet=new PageWorkbook(records,access);
+        var technical=mock(ProductItemTechService.class);
+        ReflectionTestUtils.setField(sheet,"technical",technical);
+        var item=new ProductItemVO();
+        item.setId(18L);
+        var detail=new ProductItemTechVO();
+        detail.setVersion(3);
+        detail.setApprovedFlag(false);
+        var row=new ProductItemTechVO.Row();
+        row.setId(9007199254740993L);
+        row.setRowExtensions(Map.of(KEY,List.of("批次一")));
+        detail.setRows(List.of(row));
+        when(technical.queryDetail(18L,"pack")).thenReturn(detail);
+        var response=new MockHttpServletResponse();
+        sheet.exportRows(PageModule.productItem,"techPack",item,19,response);
+        var file=new MockMultipartFile("file",response.getContentAsByteArray());
+        assertEquals(row.getRowExtensions(),sheet.previewRows(PageModule.productItem,"techPack",item,20,file)
+                .get(row.getId().toString()));
+        detail.setVersion(4);
+        assertThrows(BusinessException.class,()->sheet.previewRows(PageModule.productItem,"techPack",item,19,file));
+        detail.setVersion(3);
+        detail.setApprovedFlag(true);
+        assertThrows(BusinessException.class,()->sheet.previewRows(PageModule.productItem,"techPack",item,19,file));
+        detail.setApprovedFlag(null);
+        assertThrows(BusinessException.class,()->sheet.previewRows(PageModule.productItem,"techPack",item,19,file));
+    }
+
+    @Test void materialLinkRulesUseCreationGrantForNewRecordsOnly() {
+        String resource="materialItem", key="customerIds";
+        when(dao.current(resource)).thenReturn(new PageDesignDao.Page(resource,1,"""
+            {"fields":[],"actions":[],"appearance":{"order":[],"hidden":[],"formHidden":[],"buttons":[],"requiredFields":["customerIds"]}}
+            """));
+        var def=mock(FieldAccess.Definition.class);
+        when(def.fieldName()).thenReturn("关联客户");
+        when(access.definition(resource,key)).thenReturn(def);
+        when(access.definition(resource+"Create",key)).thenReturn(def);
+        when(access.canView(resource,key)).thenReturn(true);
+        when(access.canEdit(resource,key)).thenReturn(true);
+        var empty=new com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemEntity();
+        assertDoesNotThrow(() -> service.validateRequired(resource,empty,null));
+        when(access.canEdit(resource+"Create",key)).thenReturn(true);
+        when(access.canEdit(resource,key)).thenReturn(false);
+        assertThrows(BusinessException.class,() -> service.validateRequired(resource,empty,null));
+        var old=new com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemEntity();
+        old.setCustomerIds(List.of("123"));
+        assertDoesNotThrow(() -> service.validateRequired(resource,empty,old));
+    }
+
+    /** 有动态列权限也不能越过独立技术资料查询、原组可见字段、保存或主档修改权限。 */
+    @Test void technicalColumnsFollowGroupAndSeparateOperations() {
+        var page = new PageDesignDao.Page(RESOURCE,1,"""
+            {"fields":[{"code":"ext_123","name":"包装批号","kind":"TEXT","anchor":"rows.techPack",
+            "searchable":true,"active":true}],"actions":[]}
+            """);
+        when(dao.pages()).thenReturn(List.of(page));
+        when(access.canView(RESOURCE,KEY)).thenReturn(true);
+        when(access.canEdit(RESOURCE,KEY)).thenReturn(true);
+        var user=mock(RequestUser.class);
+        RequestUtil.setRequestUser(user);
+        String query="product:item:query", read="product:item:techQuery", save="product:item:techSave";
+        try {
+            grant(query,read);
+            assertTrue(service.schema(RESOURCE).fields().isEmpty());
+            when(access.canView("productItemTechPack","name")).thenReturn(true);
+            grant(query);
+            assertTrue(service.schema(RESOURCE).fields().isEmpty());
+            assertThrows(BusinessException.class,() -> service.filters(RESOURCE,FILTER));
+            grant(query,read,save);
+            assertFalse(service.schema(RESOURCE).fields().getFirst().edit());
+            grant(query,read,save,"product:item:update");
+            assertFalse(service.schema(RESOURCE).fields().getFirst().edit());
+            when(access.canView("productItemTechPack","approvedFlag")).thenReturn(true);
+            var column=service.schema(RESOURCE).fields().getFirst();
+            assertTrue(column.edit());
+            assertFalse(column.create());
+            assertEquals("包装 · 包装批号",column.field().title(RESOURCE));
+        } finally {
+            RequestUtil.remove();
+        }
     }
 
     @Test void roleDesignerCanPublishOnlyAuthorizedChangesWithoutBusinessFieldAccess() {
@@ -491,6 +598,16 @@ class PageDesignTest {
                 false,false,false,false,true,self,List.of(warehouses),null,null,List.of(),0,20,null,false,false,warehouses);
         sql=rows.getBoundSql(count).getSql();
         assertFalse(sql.contains("target_warehouse_id") || sql.contains("t.number"),sql);
+        assertFalse(sql.contains("source_type"),sql);
+        for (var module : List.of(PageModule.supplyFabricQuality,PageModule.supplyAccessoryQuality)) {
+            for (var operation : List.of(warehouses,self)) {
+                var inspection = new PageRecords.Query(module.name(),module.source,module.table,module.kind,
+                        false,false,true,false,true,self,List.of(warehouses),List.of(15L),null,List.of(),0,20,null,false,false,operation);
+                String statement=rows.getBoundSql(inspection).getSql().replaceAll("\\s+"," ");
+                assertTrue(statement.contains("t.status='DRAFT' AND ((t.warehouse_id IS NULL AND t.source_type IN ('MATERIAL','PURCHASE'))"),statement);
+                assertEquals(operation==warehouses ? 2 : 1,statement.split("OR t.warehouse_id IN",-1).length-1,statement);
+            }
+        }
     }
 
     /** 生成真实映射 SQL -> 检查财务写入范围、检验员列和配货转单约束 -> 规格按款号关联并按 SKU 定位。 */

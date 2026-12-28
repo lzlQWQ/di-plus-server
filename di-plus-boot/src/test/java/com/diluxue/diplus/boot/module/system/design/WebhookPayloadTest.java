@@ -34,6 +34,49 @@ class WebhookPayloadTest {
     private final ObjectMapper json=new ObjectMapper();
     private final WebhookPayload mapper=new WebhookPayload(json,null,null,null,null,null,null,null);
     private final PageDesignService.Schema schema=new PageDesignService.Schema(1,List.of(),List.of(),null);
+
+    @Test void customerLinksUseAuthorizedSnapshotLabelsWithoutReplacingRawIds() throws Exception {
+        var nodes = List.of(new Node("raw","RAW","customerIds",null,null),
+                new Node("display","DISPLAY","customerIds",null,null));
+        var record=Map.of("customerIds",List.of("9007199254740993","2"),"customerNames",List.of("甲","乙"));
+        var output=json.readTree(mapper.render(nodes,List.of(record),schema,null,"req","manual"));
+        assertEquals("9007199254740993",output.path("raw").get(0).asText());
+        assertEquals("甲、乙",output.path("display").asText());
+        var partial=Map.of("customerIds",List.of("1","2"),"customerNames",List.of("甲"));
+        assertThrows(BusinessException.class,() -> mapper.render(nodes,List.of(partial),schema,null,"req","manual"));
+    }
+
+    /** 子资源检查不能退化为主表查询，单独授权的客户地址和检验图片同样要按列过滤。 */
+    @Test void filtersCrossModuleDetailsBeforeCreatingWebhookSources() {
+        var user=mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(user);
+        try {
+            var access=mock(FieldAccess.class);
+            when(access.canView(anyString(),anyString())).thenReturn(true);
+            when(access.canView("productItemTechFee","price")).thenReturn(false);
+            when(access.canView("productItem","materials")).thenReturn(false);
+            when(access.canView("customer","shippingAddress")).thenReturn(false);
+            when(access.canView("supplyAccessoryQuality","defectImages")).thenReturn(false);
+            var payload=new WebhookPayload(json,access,null,null,null,null,null,null);
+            var product=payload.catalog("productItem",schema);
+            assertFalse(product.containsKey("techConsumption"));
+            assertFalse(product.containsKey("techFee.price"));
+            assertTrue(product.containsKey("techFee.name"));
+            assertFalse(product.containsKey("techPack.styleSize"));
+            assertEquals("IMAGE",product.get("techPack.pictureFile").type());
+            assertTrue(product.containsKey("techPackApprovedFlag"));
+            assertFalse(product.containsKey("techPack.approvedFlag"));
+            assertTrue(payload.selectable(product).stream().anyMatch(row->"techWash".equals(row.get("value"))));
+            var customer=payload.catalog("customer",schema);
+            assertTrue(customer.containsKey("addresses.preferred"));
+            assertFalse(customer.containsKey("addresses.shippingAddress"));
+            assertTrue(payload.catalog("supplyFabricQuality",schema).containsKey("defectFiles"));
+            assertFalse(payload.catalog("supplyAccessoryQuality",schema).containsKey("defectFiles"));
+        } finally {
+            RequestUtil.remove();
+        }
+    }
     private final Map<String,Source> fields=Map.of("id",new Source("id","主键","String"),
             "disabledFlag",new Source("disabledFlag","状态","Boolean"),"records",new Source("records","主记录","ARRAY"),
             "sizes",new Source("sizes","款码","ARRAY"),"sizes.name",new Source("sizes.name","尺码","String"));
@@ -127,6 +170,11 @@ class WebhookPayloadTest {
             assertTrue(advance.keySet().containsAll(List.of("lines.subjectId","lines.subjectName","receiptNo")));
             assertTrue(Collections.disjoint(advance.keySet(),List.of("amount","lines.amount","accountId","accountName","balance")));
             assertTrue(payload.catalog("financePayableadjust",schema).containsKey("lines.amount"));
+            var expense=payload.catalog("financePayableexpense",schema);
+            assertTrue(expense.keySet().containsAll(List.of("fabricPurchaseId","accessoryPurchaseName","processId","processInName")));
+            assertTrue(expense.keySet().stream().noneMatch(path -> path.startsWith("imageFile")));
+            assertThrows(BusinessException.class, () -> payload.validate(List.of(
+                    new Node("proof","RAW","imageFileId1",null,null)),expense,"",0,new int[1]));
             // 检验员需要额外的员工资料授权，质检本身的字段权无法替代。
             assertTrue(payload.catalog("supplyFabricQuality",schema).containsKey("inspectorId"));
             when(access.canView("systemUser","realName")).thenReturn(false);

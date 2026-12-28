@@ -4,6 +4,9 @@ import com.diluxue.diplus.base.common.permission.*;
 import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
 import com.diluxue.diplus.base.module.support.file.service.FileService;
 import com.diluxue.diplus.boot.module.business.supply.domain.vo.SupplyFields;
+import com.diluxue.diplus.boot.module.business.supply.constant.InspectionSource;
+import com.diluxue.diplus.boot.module.business.supply.constant.InspectionType;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemTechFields;
 import static com.diluxue.diplus.boot.module.system.design.PageDesignService.allowed;
 import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationService;
 import com.diluxue.diplus.boot.module.business.finance.service.FinanceService;
@@ -65,6 +68,8 @@ public class WebhookPayload {
         WebhookSources.additional(module,access).forEach((section,type) -> {
             String label = type.getAnnotation(FieldResource.class).name();
             result.put(section,new Source(section,label,"ARRAY"));
+            if (type.getEnclosingClass()==ProductItemTechFields.class)
+                result.put(section+".id",new Source(section+".id",label+" / 主键","Long"));
             describe(resource,type,section+".",label+" / ",result,1);
         });
         for(var visible:schema.fields()){
@@ -87,8 +92,8 @@ public class WebhookPayload {
             var kind=module.finance();
             // 延迟读取原单服务，避免与页面设计形成循环依赖。
             var service=finance.getObject();
-            // 余额是范围内实时计算值，不属于已保存的财务单据。
-            authorized=key -> !key.equals("balance") && service.authorized(kind,key);
+            // 余额是实时计算值。异常费凭据仅供受权人员在原单内查看，文件主键、名称和内容均不向 Webhook 开放。
+            authorized=key -> !key.equals("balance") && !key.startsWith("imageFile") && service.authorized(kind,key);
             // 科目、金额和原因均须通过明细整组权限。
             lineColumn=kind.columns::contains;
         } else if (module.stock()!=null) {
@@ -174,12 +179,26 @@ public class WebhookPayload {
             String path=prefix+key;
             // 部分明细自身无字段注解，按所属档案与关联来源双重复核。
             if (!nestedVisible(resource,prefix,key)) continue;
+            // 四类技术资料共用行模型，但只登记各自权限目录中的字段，文件按原图片字段授权。
+            if (type.getEnclosingClass()==ProductItemTechFields.class) {
+                if ("approvedFlag".equals(key)) {
+                    String status = prefix.substring(0,prefix.length()-1)+"ApprovedFlag";
+                    result.put(status,new Source(status,title+"审核状态","Boolean"));
+                    continue;
+                }
+                if ("styleColor".equals(key) && !access.canView(resource,"colors")
+                        || "styleSize".equals(key) && !access.canView(resource,"sizes")) continue;
+                result.put(path,new Source(path,title+prop.name(),"String"));
+                if ("picture".equals(key)) result.put(path+"File",new Source(path+"File",title+"图片","IMAGE"));
+                continue;
+            }
             if (type.getEnclosingClass()==SupplyFields.class) {
                 // 检验员的关联键和姓名都要求人员查看权，记录范围由供应链服务按已保存单据复核。
                 if (key.equals("inspectorId") && !(PageDesignService.granted("system:user:query")
                         && access.canView("systemUser","realName"))) continue;
                 // SupplyFields 布尔值只用于权限登记，详情服务输出规范化字符串。
                 result.put(path,new Source(path,title+label,"String"));
+                if ("defectImages".equals(key)) result.put("defectFiles",new Source("defectFiles","缺陷图片","IMAGES"));
                 continue;
             }
             if (depth==0) label=DetailColumn.sections(resource).getOrDefault(key,label);
@@ -207,6 +226,14 @@ public class WebhookPayload {
 
     /** 仅登记业务服务允许返回的未单独注册投影属性。 */
     private boolean nestedVisible(String resource,String prefix,String key) {
+        if ("customer".equals(resource) && "addresses.".equals(prefix)) {
+            return switch (key) {
+                case "id" -> true;
+                case "shippingAddress" -> access.canView(resource,"shippingAddress");
+                case "preferred" -> access.canView(resource,"shippingPreferred");
+                default -> false;
+            };
+        }
         String linked = switch (resource+"/"+prefix) {
             case "processOutsource/groupItems." -> "processGroup";
             case "processOutsource/operationItems." -> "processOperation";
@@ -280,7 +307,7 @@ public class WebhookPayload {
             var values=new LinkedHashSet<String>();
             for (String key:List.of("itemCode","po","color","sizeName","itemName","materialCode","materialName","specName",
                     "code","name","position","groupName","factoryName","customerName","brandName","operationName","sizeCode",
-                    "fileName","usageName","dueDate","quantity","sizeValue","sortOrder")) {
+                    "fileName","usageName","dueDate","quantity","sizeValue","sortOrder","shippingAddress","schemeName","styleColor","styleSize")) {
                 if (!sources.containsKey(section+"."+key)) continue;
                 String value=child.path(key).asText("").strip();
                 if (!value.isEmpty()) values.add(value.substring(0,Math.min(value.length(),60)));
@@ -459,6 +486,17 @@ public class WebhookPayload {
     /** 字典走已授权选项；关联显示名只使用详情已返回的名称。 */
     private String display(JsonNode value,String path,JsonNode row,Context ctx){
         String key=path.substring(path.lastIndexOf('.')+1);
+        // 面辅料适用客户由档案服务整组校验。显示值取同一快照里的名称，原值仍保留主键数组。
+        if ("customerIds".equals(path) && value.isArray() && row.path("customerNames").isArray()) {
+            require(value.size()==row.path("customerNames").size());
+            return display(row.path("customerNames"),"customerNames",row,ctx);
+        }
+        if ("sourceType".equals(path) && row.has("inspectionType")) {
+            for (var source : InspectionSource.values()) if (source.equalsValue(value.asText())) return source.getDesc();
+        }
+        if ("inspectionType".equals(path)) {
+            for (var method : InspectionType.values()) if (method.equalsValue(value.asText())) return method.getDesc();
+        }
         if(value.isArray()){
             var labels=new ArrayList<String>();
             for(var item:value)labels.add(display(item,path,row,ctx));

@@ -26,11 +26,27 @@ public interface DetailColumn {
                  "cooperationFabricin","cooperationAccessoryin","cooperationRefund","cooperationConsume" -> Map.of("lines","单据明细");
             case "sampleQuote","sampleOrder","sampleSchedule","sampleReview","sampleLoan","sampleProgress","sampleCapacity","sampleWage" -> Map.of("lines","单据明细");
             case "productItemRoute" -> Map.of("routes","款工艺路线");
-            case "productItem" -> Map.of("colors","款色","sizes","款码","factories","指定加工厂","materials","面辅料",
-                    "brands","品牌","parts","套装组成","measurements","尺寸表","crafts","工艺","operations","工序","customers","客户");
+            case "customer" -> Map.of("addresses","收货地址");
+            case "productItem" -> Map.ofEntries(Map.entry("colors","款色"),Map.entry("sizes","款码"),
+                    Map.entry("factories","指定加工厂"),Map.entry("materials","面辅料"),Map.entry("brands","品牌"),
+                    Map.entry("parts","套装组成"),Map.entry("measurements","尺寸表"),Map.entry("crafts","工艺"),
+                    Map.entry("operations","工序"),Map.entry("customers","客户"),Map.entry("techConsumption","配色分码"),
+                    Map.entry("techPack","包装"),Map.entry("techWash","洗唛"),Map.entry("techFee","其他费用"));
             case "materialItem","materialAccessory" -> Map.of("specs","规格","units","辅助单位","seasons","年份季节",
                     "elements","成分","attributes","扩展属性","risks","风险评估");
             default -> Map.of();
+        };
+    }
+
+    /** 款号技术子表拥有独立版本和读写入口，禁止将任意分组拼接成服务参数。 */
+    static String technicalGroup(String resource, String section) {
+        if (!"productItem".equals(resource) || section == null) return null;
+        return switch (section) {
+            case "techConsumption" -> "consumption";
+            case "techPack" -> "pack";
+            case "techWash" -> "wash";
+            case "techFee" -> "fee";
+            default -> null;
         };
     }
 

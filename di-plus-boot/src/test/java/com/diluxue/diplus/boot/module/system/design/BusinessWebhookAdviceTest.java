@@ -15,6 +15,13 @@ class BusinessWebhookAdviceTest {
     record Command(boolean disabledFlag,List<Target> targets) {}
     record Target(long id) {}
 
+    @Test void batchCreationOnlyTriggersForInspections() throws Exception {
+        for (var kind : List.of(SupplyKind.FabricQuality,SupplyKind.AccessoryQuality)) {
+            assertEquals("inspectionBatch", BusinessWebhookAdvice.action("createBatch",null,new Object[]{kind,null}));
+        }
+        assertNull(BusinessWebhookAdvice.action("createBatch",null,new Object[]{SupplyKind.Inbound,null}));
+    }
+
     /** 遍历六种财务单据 -> 比对页面、字段及明细组授权 -> 验证只有真实流程动作允许触发通知。 */
     @Test void financeUsesItsOwnHeaderLineAndTransitionPermissions() throws Exception {
         // 启动时注册的目录包含各单据独立的新增和修改权。
@@ -35,10 +42,16 @@ class BusinessWebhookAdviceTest {
             assertTrue(fields.definition(kind.resource,"amount").editable());
             // 单头强制项由业务约束决定。
             for (String key:kind.headers) {
-                // 仅非强制项可以增设公司规则。
+                // 仅通用且非强制的字段可增设整单规则，按对象互斥的四项来源除外。
                 assertEquals(kind.required.contains(key),PageDesignService.protectedFields(kind.resource).contains(key));
-                assertEquals(!kind.required.contains(key),PageDesignService.configurable(kind.resource).contains(key));
+                boolean source=kind==FinanceKind.payableexpense
+                        && Set.of("fabricPurchaseId","accessoryPurchaseId","processId","processInId").contains(key);
+                assertEquals(!kind.required.contains(key) && !source,PageDesignService.configurable(kind.resource).contains(key));
             }
+            if (kind == FinanceKind.payableexpense) assertEquals(Set.of("remark","imageFileId1","imageFileId2"),
+                    PageDesignService.configurable(kind.resource));
+            assertNull(FieldRule.mainKind("imageFileId1"));
+            assertNull(FieldRule.mainKind("imageFileId2"));
             // 删除、归还均不属于财务已保存状态。
             for (String action:List.of("approve","unapprove","post","reverse","void","delete","return")) {
                 // 仅登记过的同类流程动作允许通知。
@@ -60,7 +73,9 @@ class BusinessWebhookAdviceTest {
             assertEquals(kind.permission,module.prefix);
             assertTrue(PageDesignService.staffFields(kind.resource).containsKey("inspectorId"));
             assertTrue(PageDesignService.protectedFields(kind.resource).containsAll(kind.required));
-            assertEquals(Set.of("defect","inspectionItems","remark"),PageDesignService.configurable(kind.resource));
+            // 来源方式和缺陷图片是可独立录入的原始字段，收货来源主键、抽检量、审核和计算结果仍不可附加规则。
+            assertEquals(Set.of("sourceType","defect","defectImages","inspectionItems","remark"),
+                    PageDesignService.configurable(kind.resource));
             // 检验单允许审核后冲销，不存在过账通知。
             assertEquals("reverse",BusinessWebhookAdvice.action("executeTransition",null,new Object[]{kind,"reverse",null}));
             assertNull(BusinessWebhookAdvice.action("executeTransition",null,new Object[]{kind,"post",null}));

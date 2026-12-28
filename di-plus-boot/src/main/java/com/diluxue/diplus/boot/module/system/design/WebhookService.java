@@ -196,10 +196,18 @@ public class WebhookService {
                     || cooperation!=null && cooperation.transitions().contains(flow.trigger())
                     || stock!=null && stock.transitions().contains(flow.trigger())
                     || finance!=null && finance.transitions().contains(flow.trigger())
-                    || module.supply()!=null && module.supply().inspection() && Set.of("void","reverse").contains(flow.trigger())
+                    || module.supply()!=null && module.supply().inspection() && Set.of("void","reverse","inspectionBatch").contains(flow.trigger())
                     || resource.startsWith("sample") && flow.trigger().equals("void")
                     || resource.equals("sampleLoan") && flow.trigger().equals("return")
                     || resource.equals("productItem") && Set.of("skuEnable","skuDisable","approvePrice","revokePrice").contains(flow.trigger())
+                    || "productItem".equals(resource) && allowed(resource,"techQuery") && switch (flow.trigger()) {
+                        case "techPackApprove" -> allowed(resource,"packApprove");
+                        case "techPackRevoke" -> allowed(resource,"packRevoke");
+                        case "techFeeApprove" -> allowed(resource,"feeApprove");
+                        case "techFeeRevoke" -> allowed(resource,"feeRevoke");
+                        default -> DetailColumn.technicalGroup(resource,flow.trigger()) != null
+                                && allowed(resource,"update") && allowed(resource,"techSave");
+                    }
                     || notifications.supported(resource,flow.trigger())),
                     "不支持的按钮动作");
             String key=entry.getKey();
@@ -207,6 +215,9 @@ public class WebhookService {
                 case "enable" -> "启用";
                 case "void" -> "作废";
                 case "return" -> "归还";
+                case "inspectionBatch" -> "批量检验";
+                case "close" -> "关闭余量";
+                case "reopen" -> "恢复余量";
                 case "approve" -> "审核";
                 case "unapprove" -> "反审核";
                 case "post" -> "过账";
@@ -222,6 +233,11 @@ public class WebhookService {
                 case "updatePrices" -> "详情·更新未审核价格";
                 case "updateMappings" -> "详情·套装对照";
                 case "updatePictures" -> "批量导图";
+                case "techConsumption","techPack","techWash","techFee" -> "详情·"+DetailColumn.sections(resource).get(flow.trigger())+"·保存";
+                case "techPackApprove" -> "详情·包装·审核";
+                case "techPackRevoke" -> "详情·包装·撤审";
+                case "techFeeApprove" -> "详情·其他费用·审核";
+                case "techFeeRevoke" -> "详情·其他费用·撤审";
                 case "update","updateSkuStatus","updatePriceApproval","updateStatus" -> "";
                 default -> key;
             };
@@ -264,7 +280,7 @@ public class WebhookService {
     /** 原业务成功后通知 -> 仅处理当前已发布并且未隐藏的服务端动作。 */
     void afterSuccess(String resource,Publication page,String trigger,List<Long> records){
         if(!granted("system:webhook:send"))return;
-        boolean saving=Set.of("create","update").contains(trigger);
+        boolean saving=Set.of("create","update","inspectionBatch").contains(trigger);
         var context=saving?saveContext(page):null;
         String action=context!=null && context.copy() && trigger.equals("create")?"copy":trigger;
         var seen=new HashSet<String>();
@@ -282,10 +298,10 @@ public class WebhookService {
     private Object loaded(String resource,long id,Set<String> paths) {
         check(id>0,"请先保存记录");
         Object value=switch(resource) {
-            case "productItem" -> products.queryDetail(id,null);
+            case "productItem" -> business.withTechnicalRows(products.queryDetail(id,null),id,paths);
             case "materialItem","materialAccessory" -> {
                 require(MaterialArchive.current().resource.equals(resource));
-                yield materials.queryDetail(id);
+                yield materials.queryWebhook(id,paths);
             }
             default -> business.load(resource,id,paths);
         };

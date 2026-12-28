@@ -83,22 +83,37 @@ public class PageUtil {
      */
     public static <T> LambdaQueryWrapper<T> applyHeaders(PageParam query, LambdaQueryWrapper<T> wrapper,
                                                          Map<String, SFunction<T, ?>> columns) {
+        return applyHeaders(query, wrapper, columns, Map.of());
+    }
+
+    /**
+     * 表头先验证资源权限，再将关联列替换成服务端授权后的固定表达式。
+     * @param query 表头请求，不能提供 SQL
+     * @param wrapper 已设定范围的查询构造器
+     * @param columns 普通字段映射
+     * @param expressions 仅允许服务端固定构造，禁止放入任何请求文本
+     * @param <T> 查询实体
+     * @return 附加授权筛选和排序的查询构造器
+     */
+    public static <T> LambdaQueryWrapper<T> applyHeaders(PageParam query, LambdaQueryWrapper<T> wrapper,
+                                                         Map<String, SFunction<T, ?>> columns,
+                                                         Map<String, String> expressions) {
         validateHeaders(query);
         if (query.getHeaderFilters() != null) {
             for (PageParam.HeaderFilter filter : query.getHeaderFilters()) {
                 String term = filter.getTerm().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
                 // 姓名与内部主键分离，过滤先于数据范围和分页，参数仍由 MP 绑定。
-                String person = auditNameColumn(wrapper, filter.getField());
-                if (person == null) wrapper.like(columns.get(filter.getField()), term);
-                else wrapper.apply(person + " LIKE {0}", "%" + term + "%");
+                String expression = expressions.getOrDefault(filter.getField(), auditNameColumn(wrapper, filter.getField()));
+                if (expression == null) wrapper.like(columns.get(filter.getField()), term);
+                else wrapper.apply(expression + " LIKE {0}", "%" + term + "%");
             }
         }
         PageParam.HeaderSort sort = query.getHeaderSort();
         if (sort != null) {
             // 姓名同值时仍保留调用方追加的稳定次序。
-            String person = auditNameColumn(wrapper, sort.getField());
-            if (person == null) wrapper.orderBy(true, sort.getAsc(), columns.get(sort.getField()));
-            else wrapper.getExpression().add(SqlKeyword.ORDER_BY, () -> person, sort.getAsc() ? SqlKeyword.ASC : SqlKeyword.DESC);
+            String expression = expressions.getOrDefault(sort.getField(), auditNameColumn(wrapper, sort.getField()));
+            if (expression == null) wrapper.orderBy(true, sort.getAsc(), columns.get(sort.getField()));
+            else wrapper.getExpression().add(SqlKeyword.ORDER_BY, () -> expression, sort.getAsc() ? SqlKeyword.ASC : SqlKeyword.DESC);
         }
         return wrapper;
     }

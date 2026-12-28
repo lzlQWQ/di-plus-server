@@ -72,6 +72,8 @@ import com.diluxue.diplus.boot.module.business.product.craft.domain.vo.ProductCr
 import com.diluxue.diplus.boot.module.business.product.craft.service.ProductCraftCategoryService;
 import com.diluxue.diplus.boot.module.business.product.craft.service.ProductCraftService;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemVO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemTechFields;
+import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemTechService;
 import com.diluxue.diplus.boot.module.business.product.route.domain.vo.ProductItemRouteDetailVO;
 import com.diluxue.diplus.boot.module.business.product.route.service.ProductItemRouteService;
 import com.diluxue.diplus.boot.module.business.product.size.domain.vo.ProductSizeVO;
@@ -195,6 +197,16 @@ public class WebhookSources {
 
     /** 独立操作控制的明细，同时约束配置目录与真实快照。 */
     static Map<String, Class<?>> additional(PageModule module,FieldAccess access) {
+        if (module == PageModule.productItem && allowed("productItem","query") && allowed("productItem","techQuery")) {
+            Map<String,Class<?>> groups = new java.util.LinkedHashMap<>();
+            groups.put("techConsumption", ProductItemTechFields.Consumption.class);
+            groups.put("techPack", ProductItemTechFields.Pack.class);
+            groups.put("techWash", ProductItemTechFields.Wash.class);
+            groups.put("techFee", ProductItemTechFields.Fee.class);
+            groups.keySet().removeIf(section -> !ProductItemTechService.canViewGroup(access,
+                    DetailColumn.technicalGroup(module.name(),section)));
+            return groups;
+        }
         if (module == PageModule.productSizeGroup && allowed("productSize","query") && access.canView("productSize","groupId")) {
             return Map.of("sizes", ProductSizeVO.class);
         }
@@ -213,6 +225,35 @@ public class WebhookSources {
             child.put("attachments", PartnerSupplierAttachmentVO.class);
         }
         return child;
+    }
+
+    /** 只读映射涉及的技术分组。技术服务重查款号及用料权限，明细动态列仍由页面授权目录校验。 */
+    Object withTechnicalRows(ProductItemVO product, Long id, Set<String> paths) {
+        if (product == null) return null;
+        ObjectNode output = null;
+        for (String section : DetailColumn.sections("productItem").keySet()) {
+            String group = DetailColumn.technicalGroup("productItem",section);
+            String status = section + "ApprovedFlag";
+            if (group == null || !paths.contains(section) && !paths.contains(status)) continue;
+            require(allowed("productItem","query") && allowed("productItem","techQuery"));
+            if (output == null) output = json.valueToTree(product);
+            String prefix = section + ".";
+            Set<String> attributes = paths.stream().filter(path -> path.startsWith(prefix))
+                    .map(path -> path.substring(prefix.length())).filter(key -> !key.startsWith("rowExtensions."))
+                    .map(key -> "pictureFile".equals(key) ? "picture" : key).collect(java.util.stream.Collectors.toSet());
+            var detail = beans.getBean(ProductItemTechService.class).queryWebhook(id,group,attributes);
+            require(detail != null && detail.getRows() != null);
+            if (paths.contains(status)) {
+                require(detail.getApprovedFlag()!=null);
+                output.put(status,detail.getApprovedFlag());
+            }
+            if (paths.contains(prefix+"pictureFile")) {
+                for (var row : detail.getRows()) require(row.getPicture()==null || row.getPicture().isBlank()
+                        || row.getPictureFile()!=null);
+            }
+            output.set(section,json.valueToTree(detail.getRows()));
+        }
+        return output == null ? product : output;
     }
 
     /** 核对模块权限 -> 原服务重读主记录及明细 -> 在请求上下文中裁剪后拼接可见的扩展值。 */
@@ -320,7 +361,7 @@ public class WebhookSources {
             case basicTransport -> beans.getBean(BasicTransportService.class).queryDetail(id);
             case basicWarehouseRule -> beans.getBean(BasicWarehouseRuleService.class).webhook(id, paths);
             case basicWarehouse -> beans.getBean(BasicWarehouseService.class).queryDetail(id);
-            case customer -> beans.getBean(CustomerArchiveService.class).queryDetail(id);
+            case customer -> beans.getBean(CustomerArchiveService.class).queryWebhook(id,paths);
             case materialCategory -> beans.getBean(MaterialCategoryService.class).queryDetail(id);
             case materialControl -> beans.getBean(MaterialOverageControlService.class).queryDetail(id);
             case materialConversion -> beans.getBean(MaterialConversionService.class).queryDetail(id);

@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.system.design;
 
+import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemTechService;
 import com.diluxue.diplus.boot.module.business.product.route.domain.vo.ProductItemRouteDetailVO;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.util.ExcelUtil;
@@ -23,6 +24,9 @@ import static com.diluxue.diplus.boot.module.system.design.PageDesignService.*;
 public class PageWorkbook {
     private final PageRecords records;
     private final com.diluxue.diplus.base.common.permission.FieldAccess access;
+    @jakarta.annotation.Resource
+    @org.springframework.context.annotation.Lazy
+    private ProductItemTechService technical;
 
     private List<Object> rowLabels(PageModule module, Collection<DetailColumn> rows) {
         List<Object> labels = new ArrayList<>();
@@ -99,7 +103,7 @@ public class PageWorkbook {
     }
 
     /** 通过原控制器加载已授权详情，不用客户端提供的行号、名称或主键拼出查询。 */
-    private record DetailSheet(int revision, List<Visible> fields, Map<String,DetailColumn> rows) {}
+    private record DetailSheet(int revision, Integer groupVersion, List<Visible> fields, Map<String,DetailColumn> rows) {}
 
     private DetailSheet details(PageModule module,String section,Object record,boolean writing) {
         var schema = records.excel(module,writing);
@@ -113,15 +117,29 @@ public class PageWorkbook {
             check(r.getHeader()!=null && (!writing || Integer.valueOf(0).equals(r.getHeader().getCheckState())),
                     "尚未保存或已审核的路线不允许导入");
         }
-        if (writing && bean.isReadableProperty("status")) check("DRAFT".equals(bean.getPropertyValue("status")),"当前状态不允许导入");
-        if (bean.getPropertyValue(group) instanceof List<?> rows) for (Object entry : rows) {
+        // 客户的状态是启停标志。可编辑性由客户接口按审核状态和外部下发标志复核。
+        if (writing && module != PageModule.customer && bean.isReadableProperty("status"))
+            check("DRAFT".equals(bean.getPropertyValue("status")),"当前状态不允许导入");
+        Integer groupVersion = null;
+        Object source;
+        String technicalGroup = DetailColumn.technicalGroup(module.name(),section);
+        if (technicalGroup != null) {
+            // 独立保存的技术资料按分组版本验旧，不能使用款号主表版本覆盖并发修改。
+            var detail = technical.queryDetail(((PageDesignService.Row) record).getId(),technicalGroup);
+            require(detail != null && detail.getVersion() != null);
+            check(!writing || !Set.of("pack","fee").contains(technicalGroup) || Boolean.FALSE.equals(detail.getApprovedFlag()),
+                    "审核状态不可见或已审核的技术资料不允许导入");
+            groupVersion = detail.getVersion();
+            source = detail.getRows();
+        } else source = bean.getPropertyValue(group);
+        if (source instanceof List<?> rows) for (Object entry : rows) {
             var wrapper = new org.springframework.beans.BeanWrapperImpl(entry);
             Object id = wrapper.getPropertyValue("factories".equals(group) ? "factoryId" : "id");
             check(id != null,"历史明细没有稳定行键，请先保存明细后再导出");
             check(result.put(id.toString(),(DetailColumn)entry)==null,"明细主键重复");
         }
         check(!result.isEmpty() && result.size()<=1000,"仅支持 1 至 1000 条已保存明细");
-        return new DetailSheet(schema.revision(),columns,result);
+        return new DetailSheet(schema.revision(),groupVersion,columns,result);
     }
 
     private static final List<String> ROW_HEADER = List.of("模块","明细分组","页面版本","记录主键","记录版本","明细主键","原行序及识别信息（只读）");
@@ -132,7 +150,7 @@ public class PageWorkbook {
     /** 只导出所选分组的动态列。PO 按实际尺码明细展开，保证每条有稳定主键。 */
     public void exportRows(PageModule m,String section,Object record,Integer version,HttpServletResponse response) throws IOException {
         var data=details(m,section,record,false);
-        var fixed=identity(m,section,data.revision(),record,version);
+        var fixed=identity(m,section,data.revision(),record,data.groupVersion()==null?version:data.groupVersion());
         var ids=new ArrayList<>(data.rows.keySet());
         var columns=new ArrayList<DynamicColumn>();
         for (int i=0;i<fixed.size();i++) columns.add(new DynamicColumn(ROW_HEADER.get(i),Collections.nCopies(ids.size(),fixed.get(i))));
@@ -151,7 +169,7 @@ public class PageWorkbook {
                                                             MultipartFile file) {
         var data=details(m,section,record,true);
         check(!file.isEmpty() && file.getSize()<=10485760,"请上传不超过 10 MB 的 xlsx 文件");
-        var fixed=identity(m,section,data.revision(),record,version);
+        var fixed=identity(m,section,data.revision(),record,data.groupVersion()==null?version:data.groupVersion());
         var allowed=data.fields.stream().collect(Collectors.toMap(PageWorkbook::title,Function.identity()));
         var result=new LinkedHashMap<String,Map<String,List<String>>>();
         try (var input=file.getInputStream();var book=new XSSFWorkbook(input)) {

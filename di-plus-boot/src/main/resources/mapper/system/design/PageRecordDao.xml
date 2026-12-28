@@ -126,6 +126,14 @@
                 </if>
                 <if test="warehouseEdit != null and warehouseEdit.kind.name() != 'ALL'">
                     <choose>
+                        <!-- 物料与采购前检没有仓库。无仓例外仅作用于仓库条件，不能越过草稿、建档范围和来源权限。 -->
+                        <when test="module == 'supplyFabricQuality' or module == 'supplyAccessoryQuality'">
+                            AND ((t.warehouse_id IS NULL AND t.source_type IN ('MATERIAL','PURCHASE'))
+                            <if test="warehouseEdit.kind.name() == 'WAREHOUSES'">
+                                OR t.warehouse_id IN
+                                <foreach collection="warehouseEdit.warehouseIds" item="wid" open="(" close=")" separator=",">#{wid}</foreach>
+                            </if>)
+                        </when>
                         <when test="warehouseEdit.kind.name() == 'WAREHOUSES'">
                             AND t.warehouse_id IN
                             <foreach collection="warehouseEdit.warehouseIds" item="wid" open="(" close=")" separator=",">#{wid}</foreach>
@@ -258,7 +266,11 @@
         <foreach collection="warehouses" item="w">
             <if test="w.kind.name() != 'ALL'">
                 AND (1=0
-                <if test="table == 'supply_record'"> OR t.warehouse_id IS NULL</if>
+                <if test="table == 'supply_record'"> OR (t.warehouse_id IS NULL
+                    <if test="module == 'supplyFabricQuality' or module == 'supplyAccessoryQuality'">
+                        AND t.source_type IN ('MATERIAL','PURCHASE')
+                    </if>)
+                </if>
                 <if test="w.kind.name() == 'WAREHOUSES'">
                     OR <choose><when test="source == 'basicWarehouse'">t.id</when><otherwise>t.warehouse_id</otherwise></choose> IN
                     <foreach collection="w.warehouseIds" item="wid" open="(" close=")" separator=",">#{wid}</foreach>

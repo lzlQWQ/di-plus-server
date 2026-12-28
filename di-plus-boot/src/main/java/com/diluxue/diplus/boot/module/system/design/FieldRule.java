@@ -26,7 +26,9 @@ public record FieldRule(Kind kind, String min, String max, Integer scale, String
 
     /** 仅接收已登记可编辑主字段。关联主键、枚举开关与集合不解释成普通文本。 */
     static Kind mainKind(String key) {
-        if (key.endsWith("Id") || Set.of("productionType","imageIds","attachmentIds","colors").contains(key)) return null;
+        // 图片主键、枚举和关联对象按业务校验。允许配置必填，但不对上传结果或内部编码套用文本正则。
+        if (key.endsWith("Id") || Set.of("productionType","imageIds","attachmentIds","colors",
+                "imageFileId1","imageFileId2","defectImages","customerIds","sourceType").contains(key)) return null;
         return switch (key) {
             case "productYear","tagPrice","outPrice","costPrice","processingPrice","developmentPrice","bulkPrice",
                  "productionMinutes","gramWeight","fabricWidth","shrinkWarp","shrinkWeft","lossRate","purchasePrice",

@@ -72,7 +72,11 @@ public class BusinessWebhookAdvice {
             String action=action(method,command,args);
             if(action==null)return;
             List<Long> ids;
-            if(method.equals("create") || method.equals("createRecord") || method.equals("updateRecord") || method.equals("executeTransition")) {
+            if (action.equals("inspectionBatch")) {
+                // 仅从批量检验成功响应取真实单据主键，禁止使用请求中的收货来源键。
+                if (!(result.getData() instanceof List<?> saved)) return;
+                ids=saved.stream().map(BusinessWebhookAdvice::id).toList();
+            } else if(method.equals("create") || method.equals("createRecord") || method.equals("updateRecord") || method.equals("executeTransition")) {
                 ids=List.of(id(result.getData()));
             } else if (command instanceof PageRecords.Patch patch) {
                 ids=List.of(patch.id());
@@ -90,6 +94,7 @@ public class BusinessWebhookAdvice {
     static String action(String method,Object input,Object[] args) throws ReflectiveOperationException {
         return switch(method) {
             case "create","createRecord" -> "create";
+            case "createBatch" -> args.length == 2 && args[0] instanceof SupplyKind kind && kind.inspection() ? "inspectionBatch" : null;
             case "update","updateValues","updateRecord","batchSave" -> "update";
             case "batchEnable","updateEnable" -> "enable";
             case "batchDisable","updateDisable" -> "disable";

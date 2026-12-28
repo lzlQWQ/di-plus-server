@@ -8,6 +8,10 @@ import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
 import com.diluxue.diplus.base.module.support.dict.manager.DictManager;
 import com.diluxue.diplus.base.module.support.dict.service.DictService;
 import com.diluxue.diplus.boot.module.business.finance.service.FinanceKind;
+import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemTechService;
+import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
+import com.diluxue.diplus.boot.module.business.supply.constant.InspectionSource;
+import com.diluxue.diplus.boot.module.business.supply.constant.InspectionType;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PostConstruct;
@@ -212,7 +216,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
             "fabricWidth", "colors", "purchaseUnitId", "processUnitId", "shrinkWarp",
             "shrinkWeft", "lossRate", "supplierName", "supplierCode", "costPrice",
             "purchasePrice", "netPrice", "minOrder", "leadDays", "safetyStock",
-            "imageIds", "attachmentIds", "remark");
+            "imageIds", "attachmentIds", "remark", "voucherSubjectId", "bindItemId", "clothingCategoryId", "customerIds");
     // 单据五个入口仅共用局部字段，排除单号、日期、状态及权限和来源联动产生的只读信息。
     private static final List<String> ORDER_COMMON = List.of(
             "companyId", "ownerId", "externalNo", "currencyId", "exchangeRate", "transportId", "deliveryCompanyId",
@@ -220,6 +224,8 @@ public class PageDesignService implements DictService.ReferenceGuard {
     // 物料单据的送货与税务设置，生产订单不适用。
     private static final List<String> DELIVERY = List.of("taxRate", "cutDate", "deliveryType", "purchaseSeason",
             "purchaseWave", "takeMan", "takePhone", "takeAddress", "shipPlace", "destination");
+    // 供应商选采购单，工厂选外协单。不同往来类型不能强制填写另一类来源。
+    private static final Set<String> EXPENSE_SOURCES = Set.of("fabricPurchaseId","accessoryPurchaseId","processId","processInId");
 
     /**
      * 按服务端模块白名单返回可配置字段，禁止由前端传入任意属性或取消原系统必填条件。
@@ -237,6 +243,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
             // 保留应收预收款参考号和各单备注，固定字段由原单校验。
             keys.addAll(finance.headers);
             keys.removeAll(finance.required);
+            if (finance == FinanceKind.payableexpense) keys.removeAll(EXPENSE_SOURCES);
             return keys;
         }
         // 抽检量只在抽检时存在，不允许公司规则使全检也必须填写。
@@ -377,7 +384,17 @@ public class PageDesignService implements DictService.ReferenceGuard {
     static Publication decode(PageDesignDao.Page row) {
         try {
             Layout value = JSON.readValue(row.layout(),Layout.class);
-            return new Publication(row.revision(),value.fields(),value.actions(),Appearance.safe(value.appearance()));
+            var appearance=Appearance.safe(value.appearance());
+            // 兼容旧版本误发布的全单来源必填，保留其余校验、字段位置与显隐设置。
+            if (FinanceKind.payableexpense.resource.equals(row.resource())) {
+                var rules=new LinkedHashMap<>(appearance.valueRules());
+                rules.keySet().removeAll(EXPENSE_SOURCES);
+                appearance = new Appearance(appearance.order(),appearance.hidden(),appearance.formHidden(),appearance.buttons(),
+                        appearance.requiredFields().stream().filter(key -> !EXPENSE_SOURCES.contains(key)).toList(),
+                        appearance.clientOnlyFields().stream().filter(key -> !EXPENSE_SOURCES.contains(key)).toList(),
+                        appearance.aliases(),appearance.flows(),rules,appearance.preset());
+            }
+            return new Publication(row.revision(),value.fields(),value.actions(),appearance);
         } catch (Exception ex) {
             throw new IllegalStateException("无法读取已发布页面",ex);
         }
@@ -556,6 +573,10 @@ public class PageDesignService implements DictService.ReferenceGuard {
                 check(!value.isBlank() && value.length()<=120,"单据默认值为空或超过 120 字");
                 if(key.endsWith("Date")) canonical(Kind.DATE,value);
                 if("requestType".equals(key)) check(Set.of("ORDER","SUPPLEMENT","INDEPENDENT").contains(value),"申购类型无效");
+                if ("sourceType".equals(key))
+                    check(Arrays.stream(InspectionSource.values()).anyMatch(type -> type.equalsValue(value)), "检验来源无效");
+                if ("inspectionType".equals(key))
+                    check(Arrays.stream(InspectionType.values()).anyMatch(type -> type.equalsValue(value)), "检验方式无效");
                 if("status".equals(key)) {
                     var module=PageModule.valueOf(resource);
                     var stock=module.stock();
@@ -569,6 +590,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
                         check(Set.of("DRAFT","APPROVED","VOID","REVERSED").contains(value),"状态无效");
                     } else check(stock==null && cooperation==null ? value.matches("[A-Za-z0-9_]{1,32}")
                             : Set.of("DRAFT","APPROVED","VOID").contains(value)
+                            || stock==StockKind.allocate && "CLOSED".equals(value)
                             || (stock!=null ? stock.posting : cooperation.posting) && "POSTED".equals(value),"状态无效");
                 }
             });
@@ -585,6 +607,14 @@ public class PageDesignService implements DictService.ReferenceGuard {
             check(length<=5000,"默认筛选条件过长");
         }
         rights.verify(before, fields, input.actions(), appearance);
+        // 独立子资源不可从主档发布请求绕过查询权限。未改动的其他分组仍允许原样提交。
+        if ("productItem".equals(resource)) {
+            java.util.function.Predicate<Field> unavailable = field -> {
+                var group = DetailColumn.technicalGroup(resource,field.section());
+                return group != null && (!allowed(resource,"techQuery") || !ProductItemTechService.canViewGroup(access,group));
+            };
+            require(before.fields().stream().filter(unavailable).toList().equals(fields.stream().filter(unavailable).toList()));
+        }
         if (!appearance.flows().equals(before.appearance().flows())) webhooks.verifyBindings(resource,before.appearance(),appearance);
         var actions = rights.buttons() ? input.actions() : before.actions();
         var triggers = new HashSet<String>();
@@ -679,6 +709,10 @@ public class PageDesignService implements DictService.ReferenceGuard {
             if (!allowed(resource,"query")) return allowed;
             if (access.canView(resource,"status")) allowed.add("status");
             if (access.canView(resource,"number")) allowed.add("keyword");
+            if (module.supply()!=null && module.supply().inspection()) {
+                if (access.canView(resource,"sourceType")) allowed.add("sourceType");
+                if (access.canView(resource,"inspectionType")) allowed.add("inspectionType");
+            }
             // 检验列表无日期区间，财务区间起点与库存的请求参数不同。
             if (module.supply()==null && access.canView(resource,"date")) {
                 // 使用各自分页接口的参数，不能将一个页面的筛选条件套给另一个页面。
@@ -718,7 +752,10 @@ public class PageDesignService implements DictService.ReferenceGuard {
         for (var f : page.fields()) {
             if (!visible(resource,f)) continue;
             var values = f.person() ? staff() : f.choice() ? options.computeIfAbsent(f.dictionary(),code -> dao.choices(code,false)) : List.<Choice>of();
-            result.add(new Visible(f,access.canEdit(resource,f.code()+"_new"),access.canEdit(resource,f.code()),values));
+            boolean writable = !f.detail() || DetailColumn.technicalGroup(resource, f.section()) == null
+                    || technicalWritable(resource,f.section());
+            result.add(new Visible(f,writable && access.canEdit(resource,f.code()+"_new"),
+                    writable && access.canEdit(resource,f.code()),values));
         }
         var staffFilters=staffFields(resource).keySet().stream().sorted().map(key->staffFilter(resource,key))
                 .filter(Objects::nonNull).map(f->new Visible(f,false,false,staff())).toList();
@@ -789,8 +826,19 @@ public class PageDesignService implements DictService.ReferenceGuard {
         // 混合单失去行类型查看权时，明细不可见，也不能用隐藏的动态列推断命中记录。
         if (field.detail() && ("cooperationProcess".equals(resource) || "cooperationMaterial".equals(resource))
                 && !access.canView(resource,"lineType")) return false;
-        return field.active() && access.canView(resource,field.code()) && (!field.person() || canSelectStaff())
-                && (!field.detail() || "productItemRoute".equals(resource) || access.canView(resource, DetailColumn.permission(field.section())));
+        if (!field.active() || !access.canView(resource,field.code()) || field.person() && !canSelectStaff()) return false;
+        if (!field.detail() || "productItemRoute".equals(resource)) return true;
+        String technical = DetailColumn.technicalGroup(resource,field.section());
+        if (technical != null)
+            return allowed(resource,"query") && allowed(resource,"techQuery") && ProductItemTechService.canViewGroup(access,technical);
+        return access.canView(resource, DetailColumn.permission(field.section()));
+    }
+
+    /** 独立审核组必须先能查看审核锁。实际状态仍由业务服务持锁复核。 */
+    private boolean technicalWritable(String resource, String section) {
+        return allowed(resource,"query") && allowed(resource,"techQuery")
+                && allowed(resource,"update") && allowed(resource,"techSave")
+                && ProductItemTechService.canViewState(access,DetailColumn.technicalGroup(resource,section));
     }
 
     public interface Row {
@@ -844,16 +892,19 @@ public class PageDesignService implements DictService.ReferenceGuard {
         // 与当前业务写事务共用设计行的共享锁，防止校验期间切换配置。
         var appearance = decode(dao.current(resource)).appearance();
         if (appearance.requiredFields().isEmpty() && appearance.valueRules().isEmpty()) return;
-        // 单据的静态字段新增权在独立资源，档案沿用原字段写权。
-        String editable = old == null && !PageModule.valueOf(resource).original() ? resource + "Create" : resource;
+        // 单据新增独立授权。原有档案中已拆出新增权限的字段优先使用对应资源，未拆分的沿用原写权。
+        java.util.function.Predicate<String> writable = key -> {
+            boolean separate = old == null && (!PageModule.valueOf(resource).original()
+                    || access.definition(resource + "Create",key) != null);
+            return access.canView(resource,key) && access.canEdit(separate ? resource + "Create" : resource,key);
+        };
         // 属性名只从固定白名单取值，不能通过页面配置读取嵌套字段。
         var allowed = configurable(resource);
         var current = new BeanWrapperImpl(row);
         var previous = old == null ? null : new BeanWrapperImpl(old);
         for (var entry : appearance.valueRules().entrySet()) {
             String key=entry.getKey();
-            if (!allowed.contains(key) || !entry.getValue().serverValidate() ||
-                    !access.canView(resource,key) || !access.canEdit(editable,key)) continue;
+            if (!allowed.contains(key) || !entry.getValue().serverValidate() || !writable.test(key)) continue;
             var value=current.getPropertyValue(key);
             if (blank(value)) continue;
             var prior=previous==null ? null : previous.getPropertyValue(key);
@@ -861,8 +912,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
             entry.getValue().validate(List.of(value.toString()),"「"+access.definition(resource,key).fieldName()+"」");
         }
         for (String key : appearance.requiredFields()) {
-            if (!allowed.contains(key) || appearance.clientOnlyFields().contains(key)
-                    || !access.canView(resource,key) || !access.canEdit(editable,key)) continue;
+            if (!allowed.contains(key) || appearance.clientOnlyFields().contains(key) || !writable.test(key)) continue;
             // 历史空值允许原样保留，但填写后不可再清空。
             if (!blank(current.getPropertyValue(key)) || previous != null && blank(previous.getPropertyValue(key))) continue;
             throw new BusinessException(UserErrorCode.PARAM_ERROR, "请填写必填字段「"
@@ -953,7 +1003,9 @@ public class PageDesignService implements DictService.ReferenceGuard {
         String permission = DetailColumn.permission(group);
         String editor = creatingParent && !PageModule.valueOf(resource).original() ? resource+"Create" : resource;
         // 款工艺路线没有整组字段，保存与复制由各入口分别校验操作权和审核锁。
-        boolean editable = "productItemRoute".equals(resource) || access.canView(resource,permission) && access.canEdit(editor,permission);
+        boolean editable = DetailColumn.technicalGroup(resource,group) != null
+                ? technicalWritable(resource,group)
+                : "productItemRoute".equals(resource) || access.canView(resource,permission) && access.canEdit(editor,permission);
         if (posted) require(editable);
         check(oldKeys.size()==rows.size() && newKeys.size()==rows.size(), "明细与动态列数量不一致，请刷新");
         var codes = List.copyOf(columns.keySet());
