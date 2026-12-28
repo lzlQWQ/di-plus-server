@@ -7,6 +7,7 @@
     <select id="referenced" resultType="boolean">
         SELECT EXISTS(SELECT 1 FROM material_category WHERE parent_id=#{id} AND deleted=0 FOR UPDATE)
             OR EXISTS(SELECT 1 FROM material_item WHERE category_id=#{id} AND deleted=0 FOR UPDATE)
+            OR EXISTS(SELECT 1 FROM basic_warehouse_rule WHERE category_id=#{id} AND deleted=0 FOR SHARE)
     </select>
     <select id="usesOption" resultType="boolean">
         SELECT EXISTS(SELECT 1 FROM material_category WHERE deleted=0 AND kind_id=#{id} FOR SHARE)

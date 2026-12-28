@@ -3,6 +3,7 @@ package com.diluxue.diplus.boot.module.business.supply.dao;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
 import java.math.BigDecimal;
+import java.util.Collection;
 import java.util.List;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
@@ -13,6 +14,14 @@ public interface SupplyDao extends BaseMapper<SupplyRecord> {
     Long lock(@Param("id") Long id);
     Long lockLine(@Param("id") Long id, @Param("factory") Long factory);
     Long lockOrder(@Param("id") Long id);
+    /** 批量计算生产行的自制入库及外协净入库占用，校验时排除本单。 */
+    List<SupplyRecord> finishedUsedBatch(@Param("productionLineIds") Collection<Long> productionLineIds,
+                                          @Param("exceptStockId") Long exceptStockId,
+                                          @Param("exceptCoopId") Long exceptCoopId);
+
+    /** 在已锁定的直接来源中，按外协加工或外协入库行追溯生产行，不向客户端输出。 */
+    List<SupplyRecord> receiptSources(@Param("source") Long source, @Param("returning") boolean returning);
+
     Long lockStyle(@Param("id") Long id);
     BigDecimal balance(@Param("id") Long id);
     /**

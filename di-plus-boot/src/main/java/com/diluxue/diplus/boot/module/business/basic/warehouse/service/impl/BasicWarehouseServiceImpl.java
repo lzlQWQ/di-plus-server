@@ -506,6 +506,8 @@ public class BasicWarehouseServiceImpl extends ServiceImpl<BasicWarehouseDao, Ba
             } else throw failure(UserErrorCode.PARAM_ERROR, "只有半成品仓和裁片仓允许多次入库");
         }
         if (old == null || row.getType().equals(old.getType())) return;
+        // 更换用途会使本仓既有库存或默认规则与权限候选不一致。
+        check(!super.baseMapper.usageLocked(row.getId()), "仓库已有有效业务或默认规则引用，不能更换类型");
         if (!type.customerTarget()) {
             // 查询全部当前有效默认仓引用。
             check(customers.selectList(Wrappers.lambdaQuery(CustomerArchiveEntity.class)

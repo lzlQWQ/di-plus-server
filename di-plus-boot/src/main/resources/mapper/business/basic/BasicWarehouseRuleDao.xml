@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.basic.warehouse.dao.BasicWarehouseRuleDao">
+    <sql id="validCategory">
+        FROM material_category c
+        JOIN dict_data d ON d.id = c.kind_id AND d.deleted = 0
+        WHERE c.deleted = 0 AND c.disabled_flag = 0 AND d.disabled_flag = 0
+    </sql>
+    <select id="activeCategoryAccessory" resultType="boolean">
+        SELECT d.data_value NOT IN ('面料','纱线')
+        <include refid="validCategory"/>
+        AND c.id = #{id}
+        <if test="lock">FOR SHARE</if>
+    </select>
+    <select id="categoryOptions" resultType="com.diluxue.diplus.base.common.domain.SelectOptionVO">
+        SELECT c.id AS value, CONCAT(c.code, ' · ', c.name) AS label
+        <include refid="validCategory"/>
+        <if test="keyword != null">
+            AND (INSTR(c.name, #{keyword}) OR INSTR(c.code, #{keyword}) <if test="selected != null">OR c.id = #{selected}</if>)
+        </if>
+        <if test="goods == 'fabric'">AND d.data_value IN ('面料','纱线')</if>
+        <if test="goods == 'accessory'">AND d.data_value NOT IN ('面料','纱线')</if>
+        ORDER BY c.sort_order ASC, c.create_time DESC, c.id DESC
+    </select>
+    <!-- 在 LIMIT 前消除失权、停用、错用及根节点，不能先取默认仓再用它回查业务权限。 -->
+    <select id="recommend" resultType="com.diluxue.diplus.base.common.domain.SelectOptionVO">
+        SELECT w.id AS value, CONCAT(w.code, ' · ', w.name) AS label
+        FROM basic_warehouse_rule r
+        JOIN basic_warehouse w ON w.id = r.warehouse_id AND w.deleted = 0
+        WHERE r.deleted = 0 AND r.disabled_flag = 0 AND w.parent_id IS NOT NULL AND w.enabled = 1
+          AND r.business = #{business}
+          AND (r.department_id IS NULL <if test="department != null">OR r.department_id = #{department}</if>)
+          AND (r.category_id IS NULL <if test="category != null">OR r.category_id = #{category}</if>)
+        <choose>
+            <when test="types != null and !types.isEmpty()">
+                AND w.type IN <foreach collection="types" item="t" open="(" separator="," close=")">#{t}</foreach>
+            </when>
+            <otherwise>AND 1 = 0</otherwise>
+        </choose>
+        <choose>
+            <when test="scope != null and scope.kind.name() == 'ALL'"/>
+            <when test="scope != null and scope.kind.name() == 'WAREHOUSES' and !scope.warehouseIds.isEmpty()">
+                AND w.id IN <foreach collection="scope.warehouseIds" item="wid" open="(" separator="," close=")">#{wid}</foreach>
+            </when>
+            <otherwise>AND 1 = 0</otherwise>
+        </choose>
+        ORDER BY r.priority ASC, (r.category_id IS NULL) ASC, (r.department_id IS NULL) ASC,
+                 r.create_time DESC, r.id DESC
+        LIMIT 1
+    </select>
+</mapper>

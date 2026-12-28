@@ -16,6 +16,7 @@ import com.diluxue.diplus.boot.module.business.order.dao.*;
 import com.diluxue.diplus.boot.module.business.order.domain.dto.query.MaterialPlanQueryDTO;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.*;
 import com.diluxue.diplus.boot.module.business.order.domain.vo.MaterialPlanLineVO;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.service.WarehouseUsage;
 import com.diluxue.diplus.boot.module.business.order.service.OrderKind;
 import com.diluxue.diplus.boot.module.business.order.service.impl.MaterialPlanService;
 import com.diluxue.diplus.boot.module.business.product.item.dao.*;
@@ -171,6 +172,21 @@ public class SupplyService {
         r=read(k,id,lock);
         check(live(r),"来源未生效或已失效");
         return r;
+    }
+
+    /** 默认仓推荐只允许引用经采购行、来源档案及字段范围核验的物料。 */
+    public Long purchaseMaterial(Long purchaseId) {
+        if (purchaseId == null) return null;
+        return orderLines(false, purchaseId, null, false).stream()
+                .map(OrderLineEntity::getItemId).findFirst().orElse(null);
+    }
+
+    /** 从可信物料档案确定面辅料属性，不能使用请求中自报的货品种类。 */
+    private String warehouseGoods(Long materialId) {
+        require(materialId != null);
+        var materials = items(materialId, null);
+        require(!materials.isEmpty());
+        return Boolean.TRUE.equals(materials.getFirst().getAccessoryFlag()) ? "accessory" : "fabric";
     }
 
     /** 采购行和生产行均须先通过单头范围，关联资料按实际业务类型查询。 */
@@ -331,9 +347,12 @@ public class SupplyService {
         // 查询授权只用于历史回显，不允许作为新单据可操作范围。
         var scope=resolver.resolve(DataScopeTypeEnum.WAREHOUSE_OPERATE);
         if ("warehouseId".equals(field)) {
-            // 使用档案树同一套编码和名称匹配，根、停用节点都不作为业务仓。
+            if (parent != null) require(view(kind, "purchaseId"));
+            var types = WarehouseUsage.types("receipt", parent == null ? null : warehouseGoods(purchaseMaterial(parent)));
+            // 候选先按物料用途收敛，避免无效仓库挤占结果。
             return warehouses.selectTree(scope,search,null).stream()
-                    .filter(w->w.getParentId()!=null && Boolean.TRUE.equals(w.getEnabled())).limit(100)
+                    .filter(w->w.getParentId()!=null && Boolean.TRUE.equals(w.getEnabled()))
+                    .filter(w -> w.getType() != null && types.contains(w.getType())).limit(100)
                     .map(w->new Option(txt(w.getId()),w.getCode()+" · "+w.getName())).toList();
         }
         // 未选来源时不返回跨仓候选；不得把前端传入的单号直接当作仓库编号。
@@ -397,14 +416,18 @@ public class SupplyService {
     }
 
     /** 锁定实际业务仓和本次入库选择的库位，拦截根、停用和跨仓引用。 */
-    private void validateStorage(SupplyRecord row, boolean inbound) {
+    private void validateStorage(SupplyRecord row, SupplyKind kind) {
         // 来源继承的仓库也必须可操作，不能借来源单扩大权限。
         require(canReadWarehouse() && includes(resolver.resolve(DataScopeTypeEnum.WAREHOUSE_OPERATE),row.warehouseId));
         // 当前读保证档案删除、停用与新建引用不会交错通过。
         var owners=warehouses.shareByIds(List.of(row.warehouseId));
         check(!owners.isEmpty() && owners.getFirst().getParentId()!=null && Boolean.TRUE.equals(owners.getFirst().getEnabled()),
                 "请重新选择启用的业务仓库");
-        if (inbound) {
+        // 退回原仓不经推荐重新选仓。收货和入库则在仓库锁内复核真实物料和用途。
+        if (kind == Receipt || kind == Inbound) {
+            WarehouseUsage.check(owners.getFirst().getType(), "receipt", warehouseGoods(row.materialId));
+        }
+        if (kind == Inbound) {
             // 只有入库单能自行选库位，其他单据继承已核验的入库批次。
             require(canReadLocation() && view(Quality,"warehouseId"));
             // 拦截绕过前端联动直接提交的异仓、停用库位。
@@ -938,7 +961,7 @@ public class SupplyService {
             inherit(k,r,parent);
         }
         // 来源单据可能已换仓，按本次实际继承的归属再校验操作范围。
-        if (r.warehouseId!=null) validateStorage(r, k==Inbound);
+        if (r.warehouseId!=null && k!=Receipt) validateStorage(r, k);
         if (k.archive()) {
             check(matching(r).isEmpty(),"已存在同名科目");
             return;
@@ -948,6 +971,7 @@ public class SupplyService {
                 var l=order(r,false);
                 var claims=dao.reservations(r.purchaseId).stream().filter(x->!r.id.equals(x.id)).toList();
                 if (k==Receipt) {
+                    validateStorage(r, k);
                     var received=sum(claims.stream().filter(x->"Receipt".equals(x.kind)));
                     check(received.add(r.quantity).compareTo(l.getQuantity())<=0,"收货超过采购剩余量");
                 } else {

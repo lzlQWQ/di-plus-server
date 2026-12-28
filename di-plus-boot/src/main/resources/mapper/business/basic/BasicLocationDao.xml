@@ -38,6 +38,9 @@
         SELECT EXISTS(SELECT 1 FROM stock_document h JOIN stock_line l ON l.document_id = h.id
             WHERE h.warehouse_id = #{warehouseId} AND h.deleted = 0 AND l.deleted = 0
               AND l.bin_id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach> FOR SHARE)
+            OR EXISTS(SELECT 1 FROM cooperation_document h JOIN cooperation_line l ON l.document_id = h.id
+            WHERE h.warehouse_id = #{warehouseId} AND h.deleted = 0 AND l.deleted = 0
+              AND l.bin_id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach> FOR SHARE)
             OR EXISTS(SELECT 1 FROM stock_document h JOIN stock_line l ON l.document_id = h.id
             WHERE h.target_warehouse_id = #{warehouseId} AND h.deleted = 0 AND l.deleted = 0
               AND l.target_bin_id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach> FOR SHARE)

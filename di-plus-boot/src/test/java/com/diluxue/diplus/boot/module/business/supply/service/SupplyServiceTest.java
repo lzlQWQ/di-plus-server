@@ -101,23 +101,30 @@ class SupplyServiceTest {
             open.setId(2L);
             open.setParentId(1L);
             open.setCode("CK01");
-            open.setName("东区成品仓");
+            open.setName("东区面料仓");
             open.setEnabled(true);
+            open.setType(2);
+            var finished=new BasicWarehouseEntity();
+            finished.setId(4L);
+            finished.setParentId(1L);
+            finished.setEnabled(true);
+            finished.setType(1);
             var disabled=new BasicWarehouseEntity();
             disabled.setId(3L);
             disabled.setParentId(1L);
             disabled.setEnabled(false);
+            disabled.setType(2);
             // 只模拟可操作范围，不提供查询范围作为替代。
-            var scope=new ResolvedDataScope(ResolvedDataScope.Kind.WAREHOUSES,1L,List.of(),null,List.of(1L,2L,3L));
+            var scope=new ResolvedDataScope(ResolvedDataScope.Kind.WAREHOUSES,1L,List.of(),null,List.of(1L,2L,3L,4L));
             var resolver=mock(DataScopeResolver.class);
             when(resolver.resolve(DataScopeTypeEnum.WAREHOUSE_OPERATE)).thenReturn(scope);
             var dao=mock(BasicWarehouseDao.class);
-            when(dao.selectTree(scope,null,null)).thenReturn(List.of(root,open,disabled));
+            when(dao.selectTree(scope,null,null)).thenReturn(List.of(root,open,disabled,finished));
             var fields=mock(FieldAccess.class);
             when(fields.canView(anyString(),anyString())).thenReturn(true);
             var service=new SupplyService(null,null,fields,null,null,resolver,null,null,null,null,null,null,dao,null,null);
             // 返回值是基础档案主键，标签来自仓库编码和名称。
-            assertEquals(List.of(new SupplyService.Option("2","CK01 · 东区成品仓")),
+            assertEquals(List.of(new SupplyService.Option("2","CK01 · 东区面料仓")),
                     service.options(SupplyKind.Receipt,"warehouseId",null,null));
             // 关闭仓库名称权限时，不允许通过供货候选越权检索。
             when(fields.canView("basicWarehouse","name")).thenReturn(false);

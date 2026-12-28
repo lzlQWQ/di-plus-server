@@ -327,7 +327,7 @@ public class MaterialCategoryServiceImpl extends ServiceImpl<MaterialCategoryDao
 
     /** 执行流程：检查下级、规则及档案 -> 存在引用时拒绝破坏关联。 */
     private void requireUnused(MaterialCategoryEntity row) {
-        check(!super.baseMapper.referenced(row.getId()), "该分类仍有下级或物料引用");
+        check(!super.baseMapper.referenced(row.getId()), "该分类仍有下级、物料或默认仓库规则引用");
         // 锁内反向拦截：存在未删除的物料超数控制规则引用时禁止删除或停用物料分类
         check(!materialOverageControlDao.existsByCategoryId(row.getId()),
                 "该物料分类已被物料超数控制规则引用，请先解除引用后再操作");

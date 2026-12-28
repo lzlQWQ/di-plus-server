@@ -85,6 +85,7 @@
 
     <select id="referencedByWarehouse" resultType="boolean" useCache="false" flushCache="true">
         SELECT EXISTS(SELECT 1 FROM basic_warehouse WHERE department_id = #{id} AND deleted = 0 FOR SHARE)
+            OR EXISTS(SELECT 1 FROM basic_warehouse_rule WHERE department_id = #{id} AND deleted = 0 FOR SHARE)
     </select>
 
     <select id="referencedByStock" resultType="boolean" useCache="false" flushCache="true">

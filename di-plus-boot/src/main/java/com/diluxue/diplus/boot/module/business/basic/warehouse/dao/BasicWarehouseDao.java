@@ -19,6 +19,9 @@ import java.util.List;
 @Mapper
 public interface BasicWarehouseDao extends BaseMapper<BasicWarehouseEntity>, DataChangeLogSnapshotProvider {
 
+    /** 锁内核验有效单据和未移除的默认仓引用，禁止遗留无法操作的批次。 */
+    boolean usageLocked(@Param("id") Long id);
+
     /** 按唯一空上级锁定根，所有会改变引用资格的写操作先调用此方法。 */
     Long lockRoot();
 

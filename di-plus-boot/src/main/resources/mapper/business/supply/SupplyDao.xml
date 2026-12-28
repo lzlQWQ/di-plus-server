@@ -11,6 +11,63 @@
     <select id="lockOrder" resultType="long">
         SELECT id FROM trade_order WHERE id=#{id} AND deleted=0 FOR UPDATE
     </select>
+    <!-- 直连加工行，退货则经原入库行追溯。独立加工没有生产来源，不参与生产单额度。 -->
+    <select id="receiptSources" useCache="false" flushCache="true"
+            resultType="com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord">
+        SELECT l.id AS source_id, h.production_id AS order_id, a.production_line_id AS production_id,
+               p.quantity
+        FROM cooperation_line l
+        <choose>
+            <when test="returning">
+                JOIN cooperation_line a ON a.id=l.source_line_id AND a.deleted=0
+            </when>
+            <otherwise>JOIN cooperation_line a ON a.id=l.id</otherwise>
+        </choose>
+        JOIN cooperation_document h ON h.id=a.document_id AND h.deleted=0 AND h.kind='process'
+        LEFT JOIN trade_order_line p ON p.id=a.production_line_id AND p.order_id=h.production_id AND p.deleted=0
+        WHERE l.document_id=#{source} AND l.deleted=0 AND a.line_type='OUTPUT'
+    </select>
+
+    <!-- 调用方写入时持有生产单锁。按生产行合并所有部门和工序，只有已过账退货能抵减入库。 -->
+    <select id="finishedUsedBatch" useCache="false" flushCache="true"
+            resultType="com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord">
+        WITH production AS (
+            SELECT id, order_id FROM trade_order_line WHERE deleted=0
+            <choose>
+                <when test="productionLineIds != null and !productionLineIds.isEmpty()">
+                    AND id IN
+                    <foreach collection="productionLineIds" item="line" open="(" separator="," close=")">#{line}</foreach>
+                </when>
+                <otherwise>AND 1=0</otherwise>
+            </choose>
+        ), received AS (
+            SELECT p.id, i.id AS receipt, i.quantity
+            FROM production p
+            JOIN cooperation_line a ON a.production_line_id=p.id AND a.deleted=0 AND a.line_type='OUTPUT'
+            JOIN cooperation_line i ON i.source_line_id=a.id AND i.deleted=0
+            JOIN cooperation_document h ON h.id=i.document_id AND h.kind='processin' AND h.deleted=0
+                AND h.status IN ('DRAFT','APPROVED','POSTED')
+            <if test="exceptCoopId != null">WHERE h.id != #{exceptCoopId}</if>
+        )
+        SELECT id AS production_id, SUM(qty) AS quantity
+        FROM (
+            SELECT p.id, l.quantity AS qty
+            FROM production p
+            JOIN supply_record r ON r.order_id=p.order_id AND r.production_id=p.id AND r.kind='Progress' AND r.deleted=0
+            JOIN stock_line l ON l.progress_id=r.id AND l.deleted=0
+            JOIN stock_document d ON d.id=l.document_id AND d.kind='selfin' AND d.deleted=0
+                AND d.status IN ('DRAFT','APPROVED','POSTED')
+            <if test="exceptStockId != null">WHERE d.id != #{exceptStockId}</if>
+            UNION ALL
+            SELECT id, quantity FROM received
+            UNION ALL
+            SELECT i.id, -l.quantity FROM received i
+            JOIN cooperation_line l ON l.source_line_id=i.receipt AND l.deleted=0
+            JOIN cooperation_document d ON d.id=l.document_id AND d.kind='processreturn'
+                AND d.deleted=0 AND d.status='POSTED'
+        ) movements
+        GROUP BY id
+    </select>
     <select id="lockStyle" resultType="long">
         SELECT id FROM product_item WHERE id=#{id} AND deleted=0 FOR UPDATE
     </select>
@@ -113,6 +170,10 @@
     <select id="usedRecord" resultType="boolean">
         SELECT EXISTS(SELECT 1 FROM supply_record WHERE (source_id=#{id} OR reservation_id=#{id} OR subject_id=#{id})
             AND id != #{id} AND <include refid="active"/> FOR SHARE)
+            <!-- 报工已持排他锁，新建与编辑自制入库须持同一锁。此处按读已提交查询，避免反向锁库存单。 -->
+            OR EXISTS(SELECT 1 FROM stock_line l JOIN stock_document d ON d.id=l.document_id
+                WHERE l.progress_id=#{id} AND l.deleted=0 AND d.deleted=0 AND d.kind='selfin'
+                  AND d.status IN ('DRAFT','APPROVED','POSTED'))
     </select>
     <insert id="event">
         INSERT INTO supply_event(id,record_id,record_version,action_name,lot_id,delta,operator_id,event_time)

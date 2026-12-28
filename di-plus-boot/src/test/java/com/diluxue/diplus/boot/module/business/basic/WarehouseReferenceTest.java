@@ -21,6 +21,7 @@ import com.diluxue.diplus.boot.module.business.basic.warehouse.domain.entity.Bas
 import com.diluxue.diplus.boot.module.business.basic.warehouse.service.WarehouseSnapshotProvider;
 import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao;
+import com.diluxue.diplus.boot.module.business.stock.dao.StockDocumentDao;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.department.dao.DepartmentDao;
@@ -56,7 +57,7 @@ class WarehouseReferenceTest {
     void loadSql() throws IOException {
         // 仓储模块与被引用档案的 Mapper 共享同一测试配置。
         for (String mapper : List.of("business/basic/BasicWarehouseDao", "business/basic/BasicLocationDao",
-                "business/material/MaterialItemDao", "business/product/item/ProductItemDao",
+                "business/material/MaterialItemDao", "business/product/item/ProductItemDao", "business/stock/StockDocumentDao",
                 "business/basic/BasicCompanyDao", "system/department/DepartmentDao", "support/DataChangeLogDao")) {
             // 每个资源只注册一次。
             String path = "mapper/" + mapper + ".xml";
@@ -87,12 +88,13 @@ class WarehouseReferenceTest {
             assertTrue(sql(type, "shareByIds", Map.of("ids", List.of())).contains("1 = 0"));
             assertTrue(sql(type, "shareByIds", Map.of("ids", List.of(2L, 1L))).endsWith("ORDER BY id FOR SHARE"));
         }
-        // 客户、下级仓库、调入仓库、直属库位及供货单据、外协单据和库存出入两仓八种引用均须使用锁定读。
+        // 客户、下级仓库、调入仓库、直属库位及供货单据、外协单据和库存出入两仓和默认仓规则九种引用均须使用锁定读。
         String warehouse = sql(BasicWarehouseDao.class, "referenced", Map.of("id", 1L));
         assertTrue(warehouse.contains("cooperation_document WHERE warehouse_id = ? AND deleted = 0 FOR SHARE"));
         assertTrue(warehouse.contains("stock_document WHERE warehouse_id = ? AND deleted = 0 FOR SHARE"));
         assertTrue(warehouse.contains("stock_document WHERE target_warehouse_id = ? AND deleted = 0 FOR SHARE"));
-        assertEquals(8, warehouse.split("FOR SHARE", -1).length - 1);
+        assertTrue(warehouse.contains("basic_warehouse_rule WHERE warehouse_id = ? AND deleted = 0 FOR SHARE"));
+        assertEquals(9, warehouse.split("FOR SHARE", -1).length - 1);
         assertTrue(warehouse.contains("customer_archive") && warehouse.contains("warehouse_in_id") && warehouse.contains("basic_location"));
         assertTrue(warehouse.contains("basic_warehouse WHERE parent_id = ? AND deleted = 0 FOR SHARE"));
         // 冲销与作废只影响数量，保留历史仓库及库位引用。
@@ -110,14 +112,32 @@ class WarehouseReferenceTest {
         assertTrue(sql(DepartmentDao.class, "referencedByWarehouse", Map.of("id", 4L)).contains("department_id = ? AND deleted = 0 FOR SHARE"));
     }
 
+    /** 执行流程：按商品类型绑定同一主键 -> 验证安全库存只检查本仓同类商品 -> 缺少类型时拒绝匹配。 */
+    @Test
+    void safetyUsesGoodsIndexWithoutMixingMaterialAndStyle() {
+        // 商品索引首项使用相同表达式，后续按实际物料或款号列复核。
+        for (String type : List.of("material", "style")) {
+            // 传入同样的商品主键，验证类型分流。
+            String check = sql(StockDocumentDao.class, "hasSafety", Map.of("doc", 3L, "warehouse", 5L, type, 7L));
+            // 同仓且已生效的安全库存设置才占用额度。
+            assertTrue(check.contains("d.status = 'APPROVED' AND d.id != ? AND d.warehouse_id = ?"));
+            // 分支仅允许匹配对应商品类型。
+            assertTrue(check.endsWith("AND COALESCE(l.style_id, l.material_id) = ? AND l." + type + "_id = ? FOR SHARE )"));
+        }
+        // 空条件不能命中该仓其他安全库存设置。
+        assertTrue(sql(StockDocumentDao.class, "hasSafety", Map.of("doc", 3L, "warehouse", 5L)).contains("AND 1 = 0"));
+    }
+
     /** 执行流程：绑定款号与物料删除检查 -> 核对主单、明细双重有效，保留作废单及跨部门引用。 */
     @Test
     void stockReferencesProtectStylesAndMaterials() {
         // 两类档案的主键值可能相同，须按来源字段分别判断。
         Map.of(ProductItemDao.class, "style_id", MaterialItemDao.class, "material_id").forEach((type, column) -> {
+            // 绑定同一关联键，分别检查共用索引条件和类型专属列。
             var check = sql(type, "usedByOrder", Map.of("id", 4L));
+            // 共享索引不能替代商品类型与删除状态的复核。
             assertTrue(check.contains("EXISTS(SELECT 1 FROM stock_line l JOIN stock_document h ON h.id = l.document_id "
-                    + "WHERE l." + column + " = ? AND l.deleted = 0 AND h.deleted = 0 FOR SHARE)"));
+                    + "WHERE COALESCE(l.style_id, l.material_id) = ? AND l." + column + " = ? AND l.deleted = 0 AND h.deleted = 0 FOR SHARE)"));
         });
     }
 
@@ -132,6 +152,9 @@ class WarehouseReferenceTest {
             assertTrue(sql.contains("stock_documenthJOINstock_linelONl.document_id=h.idWHEREh." + prefix
                     + "warehouse_id=?ANDh.deleted=0ANDl.deleted=0ANDl." + prefix + "bin_idIN(?,?)FORSHARE"));
         }
+        // 委外收料、收货后的库位同样不允许移动。
+        assertTrue(sql.contains("cooperation_documenthJOINcooperation_linelONl.document_id=h.idWHEREh."
+                + "warehouse_id=?ANDh.deleted=0ANDl.deleted=0ANDl.bin_idIN(?,?)FORSHARE"));
         // 操作失败的提示无需查单号，作废单仍属历史。
         assertFalse(sql.contains("number") || sql.contains("status") || sql.contains("create_by"));
         // 建档部门与库位所属仓库是不同的维度。

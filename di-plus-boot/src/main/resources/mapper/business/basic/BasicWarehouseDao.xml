@@ -35,10 +35,20 @@
             OR EXISTS(SELECT 1 FROM basic_warehouse WHERE parent_id = #{id} AND deleted = 0 FOR SHARE)
             OR EXISTS(SELECT 1 FROM basic_warehouse WHERE warehouse_in_id = #{id} AND id != #{id} AND deleted = 0 FOR SHARE)
             OR EXISTS(SELECT 1 FROM basic_location WHERE warehouse_id = #{id} AND deleted = 0 FOR SHARE)
+            OR EXISTS(SELECT 1 FROM basic_warehouse_rule WHERE warehouse_id = #{id} AND deleted = 0 FOR SHARE)
             OR EXISTS(SELECT 1 FROM supply_record WHERE warehouse_id = #{id} AND deleted = 0 FOR SHARE)
             OR EXISTS(SELECT 1 FROM stock_document WHERE warehouse_id = #{id} AND deleted = 0 FOR SHARE)
             OR EXISTS(SELECT 1 FROM stock_document WHERE target_warehouse_id = #{id} AND deleted = 0 FOR SHARE)
             OR <include refid="com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocumentDao.referencesWarehouse"/>
+    </select>
+
+    <!-- 操作中途改变仓库用途会使已有批次无法再办领用和销售。 -->
+    <select id="usageLocked" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS(SELECT 1 FROM basic_warehouse_rule WHERE warehouse_id = #{id} AND deleted = 0 FOR SHARE)
+            OR EXISTS(SELECT 1 FROM supply_record WHERE warehouse_id = #{id} AND deleted = 0 AND status != 'VOID' FOR SHARE)
+            OR EXISTS(SELECT 1 FROM stock_document WHERE (warehouse_id = #{id} OR target_warehouse_id = #{id})
+                AND deleted = 0 AND status != 'VOID' FOR SHARE)
+            OR EXISTS(SELECT 1 FROM cooperation_document WHERE warehouse_id = #{id} AND deleted = 0 AND status != 'VOID' FOR SHARE)
     </select>
 
     <select id="selectTree" resultType="com.diluxue.diplus.boot.module.business.basic.warehouse.domain.entity.BasicWarehouseEntity">
