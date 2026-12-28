@@ -1,0 +1,397 @@
+package com.diluxue.diplus.boot.module.business.stock.service;
+
+import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.domain.SelectOptionVO;
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.util.DateUtil;
+import com.diluxue.diplus.boot.module.business.stock.controller.admin.StockReportController.Query;
+import com.diluxue.diplus.boot.module.business.stock.dao.StockReportDao;
+import com.diluxue.diplus.boot.module.business.stock.dao.StockReportDao.Safety;
+import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockReportVO;
+import com.diluxue.diplus.boot.module.business.stock.service.StockLots.Lot;
+import com.diluxue.diplus.boot.module.business.stock.service.StockReportSources.Item;
+import com.diluxue.diplus.boot.module.business.stock.service.StockReportSources.Product;
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.*;
+import java.util.stream.Collectors;
+import lombok.RequiredArgsConstructor;
+import org.apache.commons.lang3.StringUtils;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
+
+import static com.diluxue.diplus.boot.module.business.stock.service.StockReportKind.*;
+import static com.diluxue.diplus.boot.module.business.stock.service.StockReportSources.require;
+
+/**
+ * 现存查询采用共用预占口径，期间收发只看实际过账流水。一次读取使用同一事务快照。
+ *
+ * @author DiPlus
+ * @since 2026/12/28
+ */
+@Service
+@RequiredArgsConstructor
+@Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+public class StockReportService {
+    /** 历史流水按批次集合分段查询，限制每条 SQL 的参数数。 */
+    private static final int CHUNK = 1000;
+    /** 仅在批次模式显示的字段。 */
+    private static final Set<String> LOT_COLUMNS = Set.of("binName", "batch", "lastInboundTime", "lastOutboundTime", "ageDays");
+    /** 仅在预警汇总模式展示的设置和结果。 */
+    private static final Set<String> ALERT_COLUMNS = Set.of("lowerQuantity", "upperQuantity", "warningStatus");
+    /** 可单独筛选的批次维度。 */
+    private static final Set<String> VARIANTS = Set.of("po", "color", "size", "spec");
+    /** 区间和状态均不可通过任意文字绕过。 */
+    private static final Set<String> STATUSES = Set.of("低于下限", "高于上限", "正常", "全部");
+    private final StockReportSources sources;
+    private final StockLots lots;
+    private final StockReportDao dao;
+
+    /** 授权后的列及数据行，导出不直接读取实体或未裁剪的聚合结果。 */
+    public record Sheet(List<String> columns, List<StockReportVO> rows) {}
+
+    /** 仅保留批次流水获准导出的字段，不导出流水主键。 */
+    public record EventSheet(List<String> columns, List<StockReportVO.Event> rows, long total) {}
+
+    /** 安全库存按仓库和商品的实际计量单位匹配。不同单位绝不相加。 */
+    private record Stock(Long warehouse, Product product, String unit) {}
+
+    /** 同仓同商品再按有权查看的款色尺码、规格和 PO 分组。 */
+    private record Group(Stock stock, String po, String color, String size, String spec) {}
+
+    /** 内部保留商品可见字段，用于分页后回填库位和日期。 */
+    private record Entry(Lot lot, Item item, StockReportVO row) {}
+
+    /** 仅用命中行的实际可见字段生成导出列，避免导出整列未获来源授权的空白。 */
+    private record Result(StockReportVO.Page page, Set<String> visible) {}
+
+    /** 查询时期按左闭右开处理，不依赖数据库时间精度。 */
+    record Window(LocalDateTime start, LocalDateTime end) {}
+
+    /** 执行流程：核验权限 -> 筛选并聚合 -> 只对当前页补齐库位和库龄。 */
+    public StockReportVO.Page page(StockReportKind kind, Query query) {
+        return results(kind, query, false, sources.access(kind, false)).page();
+    }
+
+    /** 执行流程：复核查询和导出权限 -> 计算适用列 -> 读取完整筛选结果。 */
+    public Sheet export(StockReportKind kind, Query query) {
+        var keys = sources.access(kind, true);
+        var data = results(kind, query, true, keys);
+        return new Sheet(columns(kind, query.groupKey() != null, data.visible()), data.page().list());
+    }
+
+    /** 执行流程：筛选有效授权仓库 -> 按标签搜索，停用仓库允许查历史。 */
+    public List<SelectOptionVO> options(StockReportKind kind, String keyword) {
+        require(sources.access(kind, false).contains("warehouseName"));
+        return sources.warehouses(null).entrySet().stream()
+                .filter(entry -> StringUtils.isBlank(keyword) || contains(entry.getValue(), keyword))
+                .limit(100).map(entry -> new SelectOptionVO(entry.getKey(), entry.getValue())).toList();
+    }
+
+    /** 执行流程：通过主键重查来源和仓库 -> 预警复核生效设置 -> 在窗口求和后过滤日期并裁剪字段。 */
+    public StockReportVO.Events events(StockReportKind kind, Long lotId, int page, int size,
+            LocalDate dateStart, LocalDate dateEnd) {
+        var sheet = eventRows(kind, lotId, page, size, dateStart, dateEnd, false);
+        return new StockReportVO.Events(sheet.rows(), sheet.total());
+    }
+
+    /** 复核导出权限及批次来源 -> 全量读取当前期间，窗口前余额仍计入结存。 */
+    public EventSheet exportEvents(StockReportKind kind, Long lotId, LocalDate dateStart, LocalDate dateEnd) {
+        return eventRows(kind, lotId, 1, 1_048_575, dateStart, dateEnd, true);
+    }
+
+    /** 流水分页与导出共享授权和日期条件，次数和记录取自同一快照。 */
+    private EventSheet eventRows(StockReportKind kind, Long lotId, int page, int size,
+            LocalDate dateStart, LocalDate dateEnd, boolean export) {
+        var keys = sources.access(kind, export);
+        var range = window(dateStart, dateEnd, keys);
+        var found = lots.byIds(List.of(lotId), kind == report);
+        require(found.size() == 1);
+        var lot = found.getFirst();
+        require(lot.warehouseId != null && sources.warehouses(lot.warehouseId).containsKey(lot.warehouseId));
+        var product = new Product(lot.materialId, lot.styleId);
+        var item = sources.items(kind, keys, Set.of(product)).get(product);
+        require(item != null && !Collections.disjoint(kind.eventFields, item.visible()));
+        if (dateStart != null || dateEnd != null) require(item.visible().contains("eventTime"));
+        if (kind == warning) {
+            require(sources.safety(Set.of(lot.warehouseId)).stream().anyMatch(r -> stock(r).equals(stock(lot))));
+        }
+        long count = dao.eventCount(lotId, range.start(), range.end());
+        if (export) check(count <= size, "流水行数超过 Excel 容量，请缩小筛选范围");
+        var list = dao.events(lotId, range.start(), range.end(), (long) (page - 1) * size, size);
+        for (var event : list) {
+            if (!item.visible().contains("eventTime")) event.eventTime = null;
+            if (!item.visible().contains("actionName")) event.actionName = null;
+            if (!item.visible().contains("delta")) event.delta = null;
+            if (!item.visible().contains("runningBalance")) event.runningBalance = null;
+        }
+        return new EventSheet(kind.eventFields.stream().filter(item.visible()::contains).toList(), list, count);
+    }
+
+    /** 列表和导出共同的数据管线。聚合前完成来源鉴权，聚合后再做零库存、预警和下钻过滤。 */
+    private Result results(StockReportKind kind, Query q, boolean export, Set<String> keys) {
+        var range = validate(kind, q, keys);
+        var warehouses = sources.warehouses(q.warehouseId());
+        var empty = new Result(new StockReportVO.Page(List.of(), 0), Set.of());
+        if (warehouses.isEmpty()) return empty;
+        var limits = kind == warning ? sources.safety(warehouses.keySet()) : List.<Safety>of();
+        if (kind == warning && limits.isEmpty()) return empty;
+        var stock = lots.list(warehouses.keySet(), kind == report);
+        var products = new HashSet<Product>();
+        if (kind == warning) {
+            limits.forEach(r -> products.add(stock(r).product()));
+        } else {
+            stock.forEach(l -> products.add(stock(l).product()));
+        }
+        var displayed = columns(kind, q.groupKey() != null, keys);
+        var items = new HashMap<>(sources.items(kind, keys, products));
+        // 不能用仅剩主键的空行泄露隐藏来源的数量或挤占可见记录的分页。
+        items.values().removeIf(item -> Collections.disjoint(displayed, item.visible()));
+        if (items.isEmpty()) return empty;
+        var entries = new ArrayList<Entry>();
+        for (var lot : stock) {
+            var item = items.get(stock(lot).product());
+            if (item == null || !warehouses.containsKey(lot.warehouseId)) continue;
+            var row = dimensions(lot, item, warehouses.get(lot.warehouseId));
+            if (!matches(kind, q, row)) continue;
+            if (kind == report) {
+                if ((q.dateStart() != null || q.dateEnd() != null) && !item.visible().contains("eventTime")) continue;
+            } else {
+                current(row, lot.balance, lot.available, item.visible());
+            }
+            entries.add(new Entry(lot, item, row));
+        }
+        if (kind == report) applyPeriod(entries, range);
+        var rows = group(kind, q, entries, limits, warehouses, items, keys);
+        rows.sort(Comparator.comparing((Entry e) -> StringUtils.defaultString(e.row.warehouseName))
+                .thenComparing(e -> StringUtils.defaultString(e.row.itemCode))
+                .thenComparing(e -> StringUtils.defaultString(e.row.batch)).thenComparing(e -> e.row.id));
+        if (export) check(rows.size() <= 1_048_575, "导出行数超过 Excel 容量，请缩小筛选范围");
+        int start = export ? 0 : Math.min(rows.size(), (q.pageNum() - 1) * q.pageSize());
+        int end = export ? rows.size() : Math.min(rows.size(), start + q.pageSize());
+        var slice = rows.subList(start, end);
+        if (kind == finished || q.groupKey() != null) fillDetails(slice);
+        Set<String> visible = export ? slice.stream().map(e -> e.item.visible()).distinct()
+                .flatMap(Set::stream).collect(Collectors.toSet()) : Set.of();
+        return new Result(new StockReportVO.Page(slice.stream().map(Entry::row).toList(), rows.size()), visible);
+    }
+
+    /** 从授权后的批次建立输出行，筛选和分组不使用隐藏字段。 */
+    private static StockReportVO dimensions(Lot lot, Item item, String warehouse) {
+        var keys = item.visible();
+        var row = new StockReportVO();
+        row.id = lot.id.toString();
+        if (keys.contains("warehouseName")) row.warehouseName = warehouse;
+        if (keys.contains("category")) row.category = item.category();
+        if (keys.contains("itemCode")) row.itemCode = item.code();
+        if (keys.contains("itemName")) row.itemName = item.name();
+        if (keys.contains("unit")) row.unit = lot.unit;
+        if (keys.contains("po")) row.po = lot.po;
+        if (keys.contains("size")) row.size = lot.size;
+        if (keys.contains("spec")) row.spec = lot.spec;
+        if (keys.contains("color")) row.color = lot.color;
+        if (keys.contains("batch")) row.batch = lot.batch;
+        return row;
+    }
+
+    /** 占用量严格由同一快照的实存和可用量相减。 */
+    private static void current(StockReportVO row, BigDecimal balance, BigDecimal available, Set<String> keys) {
+        if (keys.contains("balance")) row.balance = balance;
+        if (keys.contains("available")) row.available = available;
+        if (keys.contains("reserved")) row.reserved = balance.subtract(available);
+    }
+
+    /** 使用实际入出而非单据日期；截止期末尚未发生过的批次不进入结果。 */
+    private void applyPeriod(List<Entry> entries, Window range) {
+        var periods = new HashMap<String, StockReportVO>();
+        var ids = entries.stream().map(e -> e.lot.id).toList();
+        for (int i = 0; i < ids.size(); i += CHUNK) {
+            dao.periods(ids.subList(i, Math.min(i + CHUNK, ids.size())), range.start(), range.end())
+                    .forEach(r -> periods.put(r.id, r));
+        }
+        entries.removeIf(e -> !periods.containsKey(e.row.id));
+        for (var entry : entries) {
+            var period = periods.get(entry.row.id);
+            var keys = entry.item.visible();
+            if (keys.contains("opening")) entry.row.opening = period.opening;
+            if (keys.contains("inbound")) entry.row.inbound = period.inbound;
+            if (keys.contains("outbound")) entry.row.outbound = period.outbound;
+            if (keys.contains("closing")) entry.row.closing = period.closing;
+        }
+    }
+
+    /** 一页内批量回填，避免每个批次各跑一次流水统计。 */
+    private void fillDetails(List<Entry> rows) {
+        var bins = sources.bins(rows.stream().filter(e -> e.item.visible().contains("binName")).map(Entry::lot).toList());
+        var ids = rows.stream().filter(e -> e.item.visible().contains("lastInboundTime")
+                || e.item.visible().contains("lastOutboundTime")).map(e -> e.lot.id).toList();
+        var dates = new HashMap<String, StockReportVO>();
+        var today = DateUtil.today();
+        for (int i = 0; i < ids.size(); i += CHUNK) {
+            dao.ages(ids.subList(i, Math.min(i + CHUNK, ids.size())), today).forEach(r -> dates.put(r.id, r));
+        }
+        for (var entry : rows) {
+            var visible = entry.item.visible();
+            if (visible.contains("binName")) entry.row.binName = bins.get(entry.lot.id);
+            var datesForLot = dates.get(entry.row.id);
+            if (datesForLot == null) continue;
+            if (visible.contains("lastInboundTime")) entry.row.lastInboundTime = datesForLot.lastInboundTime;
+            if (visible.contains("lastOutboundTime")) entry.row.lastOutboundTime = datesForLot.lastOutboundTime;
+            if (visible.contains("ageDays")) entry.row.ageDays = datesForLot.ageDays;
+        }
+    }
+
+    /** 授权后重建分组及钻取范围。即使伪造行键，也只能打开本次筛选可见的分组。 */
+    private static List<Entry> group(StockReportKind kind, Query q, List<Entry> entries, List<Safety> limits,
+            Map<Long, String> warehouses, Map<Product, Item> items, Set<String> keys) {
+        var result = new ArrayList<Entry>();
+        if (kind == finished) {
+            for (var e : entries) if (keep(kind, q, e.row)) result.add(e);
+        } else if (kind == warning) {
+            var byStock = entries.stream().collect(Collectors.groupingBy(e -> stock(e.lot)));
+            for (var limit : limits) {
+                var key = stock(limit);
+                var item = items.get(key.product());
+                if (item == null || !warehouses.containsKey(limit.warehouseId())) continue;
+                var lot = new Lot();
+                lot.id = limit.id();
+                lot.unit = limit.unit();
+                var row = dimensions(lot, item, warehouses.get(limit.warehouseId()));
+                if (!matches(kind, q, row)) continue;
+                var members = byStock.getOrDefault(key, List.of());
+                var balance = members.stream().map(e -> e.lot.balance).reduce(BigDecimal.ZERO, BigDecimal::add);
+                var available = members.stream().map(e -> e.lot.available).reduce(BigDecimal.ZERO, BigDecimal::add);
+                current(row, balance, available, item.visible());
+                if (item.visible().contains("lowerQuantity")) row.lowerQuantity = limit.lowerQuantity();
+                if (item.visible().contains("upperQuantity")) row.upperQuantity = limit.upperQuantity();
+                if (item.visible().contains("warningStatus")) row.warningStatus = warningStatus(available, limit);
+                if (!showWarning(q.warningStatus(), row.warningStatus, keys)) continue;
+                if (q.groupKey() == null) result.add(new Entry(lot, item, row));
+                else if (limit.id().equals(q.groupKey())) result.addAll(members);
+            }
+        } else {
+            var groups = entries.stream().collect(Collectors.groupingBy(e -> new Group(stock(e.lot),
+                    e.row.po, e.row.color, e.row.size, e.row.spec)));
+            for (var members : groups.values()) {
+                var first = Collections.min(members, Comparator.comparing(e -> e.lot.id));
+                if (q.groupKey() != null && !first.lot.id.equals(q.groupKey())) continue;
+                var row = dimensions(first.lot, first.item, first.row.warehouseName);
+                row.batch = null;
+                for (var member : members) accumulate(row, member.row);
+                if (!keep(kind, q, row)) continue;
+                if (q.groupKey() == null) result.add(new Entry(first.lot, first.item, row));
+                else result.addAll(members);
+            }
+        }
+        return result;
+    }
+
+    /** 未授权列始终为空，不能将其聚合成零。 */
+    private static void accumulate(StockReportVO total, StockReportVO row) {
+        total.balance = add(total.balance, row.balance);
+        total.reserved = add(total.reserved, row.reserved);
+        total.available = add(total.available, row.available);
+        total.opening = add(total.opening, row.opening);
+        total.inbound = add(total.inbound, row.inbound);
+        total.outbound = add(total.outbound, row.outbound);
+        total.closing = add(total.closing, row.closing);
+    }
+
+    /** 精确累加库存数量。 */
+    private static BigDecimal add(BigDecimal total, BigDecimal value) {
+        return total == null ? value : value == null ? total : total.add(value);
+    }
+
+    /** 零库存按汇总值判断，下钻时仍完整保留该组的历史批次。 */
+    private static boolean keep(StockReportKind kind, Query q, StockReportVO row) {
+        var value = kind == report ? row.closing : row.balance;
+        return !Boolean.TRUE.equals(q.hideZero()) || value != null && value.signum() != 0;
+    }
+
+    /** 无上限时只报告下限，等于阈值为正常。 */
+    static String warningStatus(BigDecimal available, Safety r) {
+        if (available.compareTo(r.lowerQuantity()) < 0) return "低于下限";
+        if (r.upperQuantity() != null && available.compareTo(r.upperQuantity()) > 0) return "高于上限";
+        return "正常";
+    }
+
+    /** 没有状态权限时必须显示全部已授权设置，不能从默认筛选推测状态。 */
+    private static boolean showWarning(String requested, String actual, Set<String> keys) {
+        if (!keys.contains("warningStatus") || "全部".equals(requested)) return true;
+        // 混合商品授权下，状态未知的商品不能被判定为异常；选择“全部”仍可看到获准字段。
+        return StringUtils.isBlank(requested) ? actual != null && !"正常".equals(actual) : requested.equals(actual);
+    }
+
+    /** 批次按仓库、商品和单位定位。 */
+    private static Stock stock(Lot l) {
+        return new Stock(l.warehouseId, new Product(l.materialId, l.styleId), l.unit);
+    }
+
+    /** 预警使用与批次相同的单位和档案身份。 */
+    private static Stock stock(Safety limit) {
+        return new Stock(limit.warehouseId(), new Product(limit.materialId(), limit.styleId()), limit.unit());
+    }
+
+    /** 只有可见字段才进入候选词和筛选条件。 */
+    private static boolean matches(StockReportKind kind, Query q, StockReportVO r) {
+        return (StringUtils.isBlank(q.category()) || q.category().equals(r.category))
+                && (StringUtils.isBlank(q.color()) || contains(r.color, q.color()))
+                && (StringUtils.isBlank(q.size()) || contains(r.size, q.size()))
+                && (StringUtils.isBlank(q.spec()) || contains(r.spec, q.spec()))
+                && (StringUtils.isBlank(q.po()) || contains(r.po, q.po()))
+                && (StringUtils.isBlank(q.keyword()) || contains(r.itemCode, q.keyword()) || contains(r.itemName, q.keyword())
+                    || kind != warning && (contains(r.batch, q.keyword()) || contains(r.po, q.keyword())));
+    }
+
+    /** 中文原样匹配，英文忽略大小写。 */
+    private static boolean contains(String value, String pattern) {
+        return value != null && value.toLowerCase(Locale.ROOT).contains(pattern.trim().toLowerCase(Locale.ROOT));
+    }
+
+    /** 按当前报表模式选列，汇总不混入某一个批次的标识。 */
+    static List<String> columns(StockReportKind kind, boolean drill, Set<String> keys) {
+        return kind.columns.stream().filter(keys::contains)
+                .filter(key -> drill || kind == finished || !LOT_COLUMNS.contains(key))
+                .filter(key -> kind != warning || (drill ? !ALERT_COLUMNS.contains(key) : !VARIANTS.contains(key))).toList();
+    }
+
+    /** 拒绝无权条件，不能用汇总总数侧查隐藏字段。 */
+    static Window validate(StockReportKind kind, Query q, Set<String> keys) {
+        require(!columns(kind, q.groupKey() != null, keys).isEmpty());
+        if (q.warehouseId() != null) require(keys.contains("warehouseName"));
+        if (StringUtils.isNotBlank(q.category())) require(keys.contains("category"));
+        if (StringUtils.isNotBlank(q.keyword())) {
+            require(!Collections.disjoint(keys, kind == warning ? List.of("itemCode", "itemName")
+                    : List.of("itemCode", "itemName", "po", "batch")));
+        }
+        if (StringUtils.isNotBlank(q.po())) require(kind != warning && keys.contains("po"));
+        if (StringUtils.isNotBlank(q.color())) require(kind != warning && keys.contains("color"));
+        if (StringUtils.isNotBlank(q.size())) require(kind != warning && keys.contains("size"));
+        if (StringUtils.isNotBlank(q.spec())) require(kind != warning && keys.contains("spec"));
+        if (Boolean.TRUE.equals(q.hideZero())) require(kind != warning && keys.contains(kind == report ? "closing" : "balance"));
+        if (StringUtils.isNotBlank(q.warningStatus())) {
+            require(kind == warning && ("全部".equals(q.warningStatus()) || keys.contains("warningStatus")));
+            check(STATUSES.contains(q.warningStatus()), "预警状态无效");
+        }
+        check(kind != finished || q.groupKey() == null, "成品台账已经按批次展示");
+        check(kind == report || q.dateStart() == null && q.dateEnd() == null, "仅收发存报表支持过账日期筛选");
+        return window(q.dateStart(), q.dateEnd(), keys);
+    }
+
+    /** 结束日最后一秒的微秒部分一并计入。 */
+    static Window window(LocalDate start, LocalDate end, Set<String> keys) {
+        if (start != null || end != null) require(keys.contains("eventTime"));
+        check(start == null || end == null || !start.isAfter(end), "开始日期不能晚于结束日期");
+        check((start == null || start.getYear() >= 1000 && start.getYear() <= 9999)
+                && (end == null || end.getYear() >= 1000 && end.getYear() <= 9999), "日期超出有效范围");
+        return new Window(start == null ? null : start.atStartOfDay(),
+                end == null || end.equals(LocalDate.of(9999, 12, 31)) ? null : end.plusDays(1).atStartOfDay());
+    }
+
+    /** 对无效请求返回业务提示。 */
+    private static void check(boolean ok, String message) {
+        if (!ok) throw new BusinessException(UserErrorCode.PARAM_ERROR, message);
+    }
+}

@@ -1,0 +1,210 @@
+package com.diluxue.diplus.boot.module.business.stock.service;
+
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.basic.location.dao.BasicLocationDao;
+import com.diluxue.diplus.boot.module.business.basic.location.domain.entity.BasicLocationEntity;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.dao.BasicWarehouseDao;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.domain.entity.BasicWarehouseEntity;
+import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
+import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemDao;
+import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemEntity;
+import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
+import com.diluxue.diplus.boot.module.business.stock.dao.StockDocumentDao;
+import com.diluxue.diplus.boot.module.business.stock.dao.StockReportDao;
+import com.diluxue.diplus.boot.module.business.stock.dao.StockReportDao.Safety;
+import com.diluxue.diplus.boot.module.business.stock.domain.entity.StockDocument;
+import com.diluxue.diplus.boot.module.business.stock.service.StockLots.Lot;
+import com.diluxue.diplus.boot.module.business.supply.service.SupplyService;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import java.util.*;
+import java.util.stream.Collectors;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+
+import static com.diluxue.diplus.boot.module.business.stock.service.StockReportKind.*;
+import static com.diluxue.diplus.boot.module.business.stock.service.StockService.granted;
+
+/**
+ * 报表来源授权。在聚合及分页前限制可读批次及维度，仓库查询权不能代替商品、库位或预警来源授权。
+ *
+ * @author DiPlus
+ * @since 2026/12/28
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+class StockReportSources {
+    private final FieldAccess fields;
+    private final DataScopeResolver resolver;
+    private final DataScopeOperations scopes;
+    private final BasicWarehouseDao warehouses;
+    private final BasicLocationDao locations;
+    private final ProductItemDao styles;
+    private final MaterialItemDao materials;
+    private final StockDocumentDao documents;
+    private final StockReportDao dao;
+    private final SupplyService supply;
+
+    /** 不同档案的主键即使恰巧相同也不互相代替。 */
+    record Product(Long materialId, Long styleId) {}
+
+    /** 权限按商品类别计算一次，避免按每一行反复查询。 */
+    record Item(String category, String code, String name, Set<String> visible) {}
+
+    /** 不以无权限来源是否存在作为错误提示。 */
+    static void require(boolean condition) {
+        if (!condition) {
+            log.error("库存报表 - 访问被拒绝，操作人: {}", RequestUtil.getRequestUserId());
+            throw new BusinessException(UserErrorCode.NO_PERMISSION, "请核对报表操作、仓库、商品及字段查看权限");
+        }
+    }
+
+    /** 每个关联标签所需的来源字段必须全部可读。 */
+    private boolean see(String resource, String... keys) {
+        return Arrays.stream(keys).allMatch(key -> fields.canView(resource, key));
+    }
+
+    /** 入口按类型检查 -> 获得报表字段 -> 收紧派生值、库位及安全库存来源。 */
+    Set<String> access(StockReportKind kind, boolean export) {
+        require(granted(kind.permission + "query") && (!export || granted(kind.permission + "export"))
+                && granted("basic:warehouse:query") && see("basicWarehouse", "code", "name"));
+        var keys = new HashSet<>(kind.columns);
+        keys.addAll(kind.eventFields);
+        keys.removeIf(key -> !fields.canView(kind.resource, key));
+        if (!granted("basic:location:query") || !see("basicLocation", "code", "name")) keys.remove("binName");
+        if (!keys.containsAll(List.of("balance", "available"))) keys.remove("reserved");
+        if (!keys.contains("lastInboundTime")) keys.remove("ageDays");
+        if (kind == warning) {
+            var safety = StockKind.safety;
+            require(granted(safety.permission + "query") && see(safety.resource, "warehouseId", "lines"));
+            if (!see(safety.resource, "quantity")) keys.remove("lowerQuantity");
+            if (!see(safety.resource, "upperQuantity")) keys.remove("upperQuantity");
+            if (!see(safety.resource, "unit")) keys.remove("unit");
+            if (!keys.containsAll(List.of("available", "lowerQuantity", "upperQuantity"))) keys.remove("warningStatus");
+        }
+        return keys;
+    }
+
+    /** 范围与指定仓求交 -> 只加载真实仓库。停用不影响历史报表。 */
+    Map<Long, String> warehouses(Long warehouseId) {
+        var scope = resolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY);
+        var q = Wrappers.lambdaQuery(BasicWarehouseEntity.class)
+                .select(BasicWarehouseEntity::getId, BasicWarehouseEntity::getCode, BasicWarehouseEntity::getName)
+                .isNotNull(BasicWarehouseEntity::getParentId)
+                .eq(warehouseId != null, BasicWarehouseEntity::getId, warehouseId)
+                .orderByAsc(BasicWarehouseEntity::getCode);
+        if (scope.kind() != ResolvedDataScope.Kind.ALL) {
+            if (scope.kind() != ResolvedDataScope.Kind.WAREHOUSES || scope.warehouseIds().isEmpty()) return Map.of();
+            q.in(BasicWarehouseEntity::getId, scope.warehouseIds());
+        }
+        var labels = new LinkedHashMap<Long, String>();
+        warehouses.selectList(q).forEach(row -> labels.put(row.getId(), row.getCode() + " · " + row.getName()));
+        return labels;
+    }
+
+    /** 库位主键还必须与该批次仓库匹配，避免串仓。 */
+    Map<Long, String> bins(List<Lot> lots) {
+        var ids = lots.stream().map(l -> l.binId).filter(Objects::nonNull).collect(Collectors.toSet());
+        if (ids.isEmpty()) return Map.of();
+        var bins = locations.selectList(Wrappers.lambdaQuery(BasicLocationEntity.class)
+                .select(BasicLocationEntity::getId, BasicLocationEntity::getCode, BasicLocationEntity::getName,
+                        BasicLocationEntity::getWarehouseId)
+                .in(BasicLocationEntity::getId, ids)).stream().collect(Collectors.toMap(BasicLocationEntity::getId, v -> v));
+        var labels = new HashMap<Long, String>();
+        for (var lot : lots) {
+            var bin = bins.get(lot.binId);
+            if (bin != null && lot.warehouseId.equals(bin.getWarehouseId())) {
+                labels.put(lot.id, bin.getCode() + " · " + bin.getName());
+            }
+        }
+        return labels;
+    }
+
+    /** 生效设置按仓库、建档部门和创建人复核，未入库商品也能触发低库存。 */
+    List<Safety> safety(Set<Long> warehouseIds) {
+        if (warehouseIds.isEmpty()) return List.of();
+        var safety = StockKind.safety;
+        var query = Wrappers.lambdaQuery(StockDocument.class).select(StockDocument::getId)
+                .eq(StockDocument::getKind, safety.name()).eq(StockDocument::getStatus, "APPROVED")
+                .in(StockDocument::getWarehouseId, warehouseIds);
+        var ids = documents.selectList(scopes.query(query, safety.scope, StockDocument::getDepartmentId,
+                StockDocument::getCreateBy)).stream().map(StockDocument::getId).collect(Collectors.toSet());
+        if (ids.isEmpty()) return List.of();
+        boolean style = see(safety.resource, "styleId");
+        boolean material = see(safety.resource, "materialId");
+        return dao.limits(warehouseIds).stream().filter(r -> ids.contains(r.documentId()))
+                .filter(r -> r.styleId() != null ? style : material).toList();
+    }
+
+    /** 按成品、面料和辅料分别核验入口、记录范围及字段授权。 */
+    Map<Product, Item> items(StockReportKind kind, Set<String> keys, Set<Product> products) {
+        var out = new HashMap<Product, Item>();
+        var styleIds = products.stream().map(Product::styleId).filter(Objects::nonNull).collect(Collectors.toSet());
+        if (!styleIds.isEmpty() && granted("product:item:query") && see("productItem", "code", "name")
+                && (kind == finished || granted(finished.permission + "query")
+                    && see(finished.resource, "warehouseName", "itemCode", "itemName", "batch"))) {
+            var visible = styleKeys(kind, keys);
+            var q = Wrappers.lambdaQuery(ProductItemEntity.class)
+                    .select(ProductItemEntity::getId, ProductItemEntity::getCode, ProductItemEntity::getName)
+                    .isNull(ProductItemEntity::getOwnerSetId).in(ProductItemEntity::getId, styleIds);
+            styles.selectList(scopes.query(q, DataScopeTypeEnum.PRODUCT_ITEM, ProductItemEntity::getDepartmentId))
+                    .forEach(row -> out.put(new Product(null, row.getId()),
+                            new Item("成品", row.getCode(), row.getName(), visible)));
+        }
+        var materialIds = products.stream().map(Product::materialId).filter(Objects::nonNull).collect(Collectors.toSet());
+        if (kind == finished || materialIds.isEmpty() || !supply.canReadLots()) return out;
+        for (var type : MaterialArchive.values()) {
+            if (!granted(type.permission + "query") || !see(type.resource, "code", "name")) continue;
+            var visible = materialKeys(type, keys);
+            var q = Wrappers.lambdaQuery(MaterialItemEntity.class)
+                    .select(MaterialItemEntity::getId, MaterialItemEntity::getCode, MaterialItemEntity::getName)
+                    .eq(MaterialItemEntity::getAccessoryFlag, type.accessory()).in(MaterialItemEntity::getId, materialIds);
+            materials.selectList(scopes.query(q, type.scope, MaterialItemEntity::getDepartmentId))
+                    .forEach(row -> out.put(new Product(row.getId(), null),
+                            new Item(type.accessory() ? "辅料" : "面料", row.getCode(), row.getName(), visible)));
+        }
+        return out;
+    }
+
+    /** 其他报表只可读取成品台账已授权的批次维度和变动信息。 */
+    private Set<String> styleKeys(StockReportKind kind, Set<String> keys) {
+        var visible = new HashSet<>(keys);
+        if (kind != finished) {
+            visible.removeIf(key -> (finished.columns.contains(key) || finished.eventFields.contains(key))
+                    && !see(finished.resource, key));
+            restrictQuantities(visible, see(finished.resource, "balance"), see(finished.resource, "available"));
+        }
+        if (!see("productItem", "colors")) visible.remove("color");
+        if (!see("productItem", "sizes")) visible.remove("size");
+        if (!visible.contains("lastInboundTime")) visible.remove("ageDays");
+        return visible;
+    }
+
+    /** 面辅料沿用采购入库库存台账及各自档案的维度授权。 */
+    private Set<String> materialKeys(MaterialArchive type, Set<String> keys) {
+        var visible = new HashSet<>(keys);
+        String source = "supplyInbound";
+        if (!see(source, "binId")) visible.remove("binName");
+        if (!see(source, "spec") || !see(type.resource, "specifications")) visible.remove("spec");
+        if (!see(source, "color") || !see(type.resource, "colors")) visible.remove("color");
+        if (!see(source, "unit") || !see(type.resource, "purchaseUnitId")) visible.remove("unit");
+        restrictQuantities(visible, see(source, "balance"), see(source, "available"));
+        return visible;
+    }
+
+    /** 来源台账隐藏实存或可用量时，不得通过预占差额、预警状态和流水反推。 */
+    private static void restrictQuantities(Set<String> keys, boolean balance, boolean available) {
+        if (!balance) keys.removeAll(List.of("balance", "reserved", "opening", "inbound", "outbound", "closing",
+                "delta", "runningBalance", "lastInboundTime", "lastOutboundTime", "ageDays", "actionName", "eventTime"));
+        if (!available) keys.removeAll(List.of("available", "reserved", "warningStatus"));
+    }
+}

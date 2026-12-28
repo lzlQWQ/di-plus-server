@@ -1,0 +1,116 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.stock.dao.StockReportDao">
+    <!-- 共享台账的非零变动才计入库存。必须先通过服务层核准批次。 -->
+    <sql id="authorizedMovements">
+        e.delta != 0
+        <choose>
+            <when test="ids != null and !ids.isEmpty()">
+                AND e.lot_id IN
+                <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+            </when>
+            <otherwise>AND 1 = 0</otherwise>
+        </choose>
+    </sql>
+
+    <sql id="beforeEnd">
+        <if test="end != null">AND e.event_time &lt; #{end}</if>
+    </sql>
+
+    <!-- 截止前所有变动参与期末计算，起始时刻只区分期初与期间收发。 -->
+    <select id="periods" resultType="com.diluxue.diplus.boot.module.business.stock.domain.vo.StockReportVO">
+        SELECT CAST(e.lot_id AS CHAR) AS id,
+               <choose>
+                   <when test="start != null">
+                       SUM(CASE WHEN e.event_time &lt; #{start} THEN e.delta ELSE 0 END) AS opening,
+                   </when>
+                   <otherwise>0 AS opening,</otherwise>
+               </choose>
+               SUM(CASE WHEN e.delta > 0
+                   <if test="start != null">AND e.event_time >= #{start}</if>
+                   THEN e.delta ELSE 0 END) AS inbound,
+               SUM(CASE WHEN e.delta &lt; 0
+                   <if test="start != null">AND e.event_time >= #{start}</if>
+                   THEN -e.delta ELSE 0 END) AS outbound,
+               SUM(e.delta) AS closing
+        FROM supply_event e
+        WHERE <include refid="authorizedMovements"/>
+        <include refid="beforeEnd"/>
+        GROUP BY e.lot_id
+        ORDER BY e.lot_id DESC
+    </select>
+
+    <!-- 仅按实际过账计算最近收发时间，冲销只影响余额。 -->
+    <select id="ages" resultType="com.diluxue.diplus.boot.module.business.stock.domain.vo.StockReportVO">
+        SELECT CAST(m.lot_id AS CHAR) AS id,
+               DATE_FORMAT(m.last_in, '%Y-%m-%d %H:%i:%s') AS last_inbound_time,
+               DATE_FORMAT(m.last_out, '%Y-%m-%d %H:%i:%s') AS last_outbound_time,
+               CAST(DATEDIFF(#{today}, m.last_in) AS CHAR) AS age_days
+        FROM (
+            SELECT e.lot_id,
+                   MAX(CASE WHEN e.delta > 0 THEN e.event_time END) AS last_in,
+                   MAX(CASE WHEN e.delta &lt; 0 THEN e.event_time END) AS last_out
+            FROM supply_event e
+            WHERE <include refid="authorizedMovements"/>
+              AND e.action_name NOT IN ('stock-revin', 'stock-revout', 'coop-reverse', 'reverse')
+            GROUP BY e.lot_id
+        ) m
+        ORDER BY m.lot_id DESC
+    </select>
+
+    <sql id="lotMovements">
+        e.lot_id = #{lotId} AND e.delta != 0
+        <include refid="beforeEnd"/>
+    </sql>
+
+    <!-- 起始条件在累计之后生效。同秒流水以原始数值主键定序，避免字符串排序改变结存次序。 -->
+    <select id="events" resultType="com.diluxue.diplus.boot.module.business.stock.domain.vo.StockReportVO$Event">
+        SELECT CAST(m.id AS CHAR) AS id,
+               DATE_FORMAT(m.event_time, '%Y-%m-%d %H:%i:%s') AS event_time,
+               CASE m.action_name
+                   WHEN 'stock-in' THEN '库存入库'
+                   WHEN 'stock-out' THEN '库存出库'
+                   WHEN 'stock-revin' THEN '入库冲销'
+                   WHEN 'stock-revout' THEN '出库冲销'
+                   WHEN 'coop-post' THEN IF(m.delta > 0, '外协入库', '外协出库')
+                   WHEN 'coop-reverse' THEN IF(m.delta > 0, '外协出库冲销', '外协入库冲销')
+                   WHEN 'post' THEN IF(m.delta > 0, '供应入库', '供应出库')
+                   WHEN 'reverse' THEN IF(m.delta > 0, '供应出库冲销', '供应入库冲销')
+                   ELSE IF(m.delta > 0, '入库', '出库')
+               END AS action_name,
+               m.delta, m.running_balance
+        FROM (
+            SELECT e.id, e.event_time, e.action_name, e.delta,
+                   SUM(e.delta) OVER (ORDER BY e.event_time, e.id ROWS UNBOUNDED PRECEDING) AS running_balance
+            FROM supply_event e
+            WHERE <include refid="lotMovements"/>
+        ) m
+        <if test="start != null">WHERE m.event_time >= #{start}</if>
+        ORDER BY m.event_time DESC, m.id DESC
+        LIMIT #{size} OFFSET #{offset}
+    </select>
+
+    <select id="eventCount" resultType="long">
+        SELECT COUNT(*)
+        FROM supply_event e
+        WHERE <include refid="lotMovements"/>
+        <if test="start != null">AND e.event_time >= #{start}</if>
+    </select>
+
+    <!-- 从生效设置取数，不依赖库存批次，保留零库存商品的预警依据。 -->
+    <select id="limits" resultType="com.diluxue.diplus.boot.module.business.stock.dao.StockReportDao$Safety">
+        SELECT l.id, l.document_id, d.warehouse_id, l.material_id, l.style_id, l.unit,
+               l.quantity AS lower_quantity, l.upper_quantity
+        FROM stock_document d
+        JOIN stock_line l ON l.document_id = d.id AND l.deleted = 0
+        WHERE d.kind = 'safety' AND d.status = 'APPROVED' AND d.deleted = 0
+        <choose>
+            <when test="warehouses != null and !warehouses.isEmpty()">
+                AND d.warehouse_id IN
+                <foreach collection="warehouses" item="warehouse" open="(" separator="," close=")">#{warehouse}</foreach>
+            </when>
+            <otherwise>AND 1 = 0</otherwise>
+        </choose>
+        ORDER BY l.create_time DESC, l.id DESC
+    </select>
+</mapper>
