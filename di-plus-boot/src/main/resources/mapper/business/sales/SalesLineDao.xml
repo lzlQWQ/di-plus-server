@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.sales.dao.SalesLineDao">
+    <!-- 复用价格档案的款号、品牌和子款权限条件。具体条码只在审码后对外展示。 -->
+    <select id="skus" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductCustomerPriceVO">
+        SELECT s.id AS sku_id, s.version AS sku_version, p.id AS item_id, p.code AS item_code,
+               p.name AS item_name, c.name AS color_name, z.name AS size_name, b.name AS brand_name,
+               s.sub_item_code, IF(s.barcode_approved_flag=1,s.barcode,NULL) AS barcode
+        <include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductCustomerPriceDao.sku"/>
+        WHERE <include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductCustomerPriceDao.visible"/>
+        <if test="active"><include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductCustomerPriceDao.enabled"/></if>
+        <if test="ids != null">
+            AND s.id IN <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
+        </if>
+        <choose>
+            <when test="exact">AND s.barcode_approved_flag=1 AND s.barcode=#{keyword}</when>
+            <when test="keyword != null">
+                AND (INSTR(p.code,#{keyword})>0
+                <if test="name"> OR INSTR(p.name,#{keyword})>0</if>
+                <if test="barcode"> OR (s.barcode_approved_flag=1 AND INSTR(s.barcode,#{keyword})>0)</if>
+                <if test="visibility.subItem"> OR INSTR(s.sub_item_code,#{keyword})>0</if>)
+            </when>
+        </choose>
+        ORDER BY s.id
+        <if test="ids == null">LIMIT 100</if>
+        <if test="lock">FOR SHARE</if>
+    </select>
+
+    <!-- 历史销售订单允许已停用规格，仍按款号、品牌和子款权限过滤。 -->
+    <select id="usageSkus" resultType="java.lang.Long">
+        SELECT s.id
+        <include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductCustomerPriceDao.sku"/>
+        WHERE <include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductCustomerPriceDao.visible"/>
+        AND p.id = #{styleId}
+    </select>
+
+    <!-- 来源行只有销售订单、配货、报工之一。关闭配货释放未发量，仍计入有效销售数量。 -->
+    <select id="occupied" resultType="com.diluxue.diplus.boot.module.business.sales.domain.entity.SalesLine">
+        SELECT l.sales_line_id AS id,
+               SUM(CASE WHEN d.kind='allocate' AND d.status='CLOSED'
+                   THEN (SELECT COALESCE(SUM(sl.quantity),0) FROM stock_line sl
+                        JOIN stock_document sd ON sd.id=sl.document_id AND sd.deleted=0
+                        WHERE sl.deleted=0 AND sl.source_line_id=l.id
+                        AND COALESCE(sl.progress_id,sl.source_line_id,sl.sales_line_id)=l.id
+                        AND sd.kind='sale' AND sd.status='POSTED')
+                   ELSE l.quantity END) AS quantity
+        FROM stock_line l JOIN stock_document d ON d.id=l.document_id AND d.deleted=0
+        WHERE l.deleted=0 AND d.status IN ('DRAFT','APPROVED','POSTED','CLOSED')
+          AND d.kind IN ('allocate','sale') AND l.sales_line_id IS NOT NULL
+          AND COALESCE(l.progress_id,l.source_line_id,l.sales_line_id) IN
+          <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
+          <if test="exclude != null">AND d.id != #{exclude}</if>
+        GROUP BY l.sales_line_id
+    </select>
+
+    <select id="hasDownstream" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM sales_order_line o
+            JOIN stock_line l ON l.sales_line_id=o.id AND l.deleted=0
+            JOIN stock_document d ON d.id=l.document_id AND d.deleted=0
+            WHERE o.order_id=#{orderId} AND o.deleted=0 AND d.status!='VOID')
+    </select>
+</mapper>

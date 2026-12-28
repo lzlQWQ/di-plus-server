@@ -1,0 +1,164 @@
+package com.diluxue.diplus.boot.module.business.sales.service;
+
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductCustomerPriceVO;
+import com.diluxue.diplus.boot.module.business.sales.dao.SalesLineDao;
+import com.diluxue.diplus.boot.module.business.sales.dao.SalesOrderDao;
+import com.diluxue.diplus.boot.module.business.sales.domain.entity.SalesLine;
+import com.diluxue.diplus.boot.module.business.sales.domain.entity.SalesOrder;
+import com.diluxue.diplus.boot.module.business.stock.domain.entity.StockDocument;
+import com.diluxue.diplus.boot.module.business.stock.domain.entity.StockLine;
+import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.util.*;
+import java.util.stream.Collectors;
+
+import static com.diluxue.diplus.boot.module.business.sales.service.SalesService.check;
+import static com.diluxue.diplus.boot.module.business.sales.service.SalesService.permit;
+
+/** 配货与独立直销共用一个销售额度。由配货承接的销售只消费配货行。 */
+@Service
+@RequiredArgsConstructor
+public class SalesBridge {
+    private final SalesService service;
+    private final SalesLineDao lines;
+    private final SalesOrderDao orders;
+
+    public record Option(Long id,String label,Long skuId) {}
+
+    /** 由库存候选和精确导入共同使用，行号区分同一店铺同规格的多行。 */
+    public List<Option> options(Long customerId,Long skuId,String keyword,Long id) {
+        service.requireTransfer();
+        if (customerId==null || service.clients(List.of(customerId),null,true,false,false).isEmpty()) return List.of();
+        var q = service.query(false).eq(SalesOrder::getCustomerId,customerId).eq(SalesOrder::getStatus,"APPROVED");
+        if (keyword!=null && !keyword.isBlank()) {
+            var word = keyword.trim().split(" · ",2)[0];
+            q.and(it->{
+                it.like(SalesOrder::getNumber,word);
+                if (service.authorized("shop")) it.or().like(SalesOrder::getShop,word);
+            });
+        }
+        if (id!=null) {
+            var row = lines.selectById(id);
+            if (row==null) return List.of();
+            q.eq(SalesOrder::getId,row.orderId);
+        }
+        // 每批最多 20,000 个额度查询键，先过滤来源及余量，再截取候选。
+        String label = keyword!=null && keyword.contains(" · ") ? keyword.trim() : null;
+        List<Option> matches = new ArrayList<>();
+        Long cursor = null;
+        do {
+            var page = q.clone().lt(cursor!=null,SalesOrder::getId,cursor).orderByDesc(SalesOrder::getId).last("LIMIT 40");
+            var docs = orders.selectList(page);
+            if (docs.isEmpty()) break;
+            for (var option : available(docs,skuId,id)) {
+                if (label==null || label.equals(option.label())) matches.add(option);
+                if (matches.size()>=100) return matches;
+            }
+            if (docs.size()<40) break;
+            cursor = docs.getLast().id;
+        } while (true);
+        return matches;
+    }
+
+    private List<Option> available(List<SalesOrder> docs,Long skuId,Long id) {
+        var rows = lines.selectList(Wrappers.lambdaQuery(SalesLine.class)
+                .in(SalesLine::getOrderId,docs.stream().map(SalesOrder::getId).toList())
+                .eq(skuId!=null,SalesLine::getSkuId,skuId).eq(id!=null,SalesLine::getId,id)
+                .orderByDesc(SalesLine::getOrderId).orderByAsc(SalesLine::getSeq));
+        var used = service.used(rows.stream().map(SalesLine::getId).toList(),null);
+        var free = rows.stream().filter(row->row.quantity.compareTo(used.getOrDefault(row.id,BigDecimal.ZERO))>0).toList();
+        return render(docs,free,true);
+    }
+
+    /** 已停用订单仍可在权限内原样回显，返回不可用于绕过候选重新绑定。 */
+    public Map<Long,String> labels(Collection<Long> ids) {
+        return labels(ids,true);
+    }
+
+    /** 转单与退货复核操作范围，不把人员关联的只读数据提升为可操作来源。 */
+    public Map<Long,String> operationLabels(Collection<Long> ids) {
+        return labels(ids,false);
+    }
+
+    private Map<Long,String> labels(Collection<Long> ids,boolean read) {
+        if (ids==null || ids.isEmpty() || !service.granted("sales:order:query")
+                || !List.of("customerId","skuId","number").stream().allMatch(service::authorized)) return Map.of();
+        var rows = lines.selectList(Wrappers.lambdaQuery(SalesLine.class).in(SalesLine::getId,ids));
+        if (rows.isEmpty()) return Map.of();
+        var docs = orders.selectList(service.query(read).in(SalesOrder::getId,rows.stream().map(SalesLine::getOrderId).distinct().toList()));
+        var allowed = service.clients(docs.stream().map(SalesOrder::getCustomerId).distinct().toList(),null,false,false,false);
+        var clients = allowed.stream().map(c->c.getId()).collect(Collectors.toSet());
+        return render(docs.stream().filter(d->clients.contains(d.customerId)).toList(),rows,false).stream()
+                .collect(Collectors.toMap(Option::id,Option::label));
+    }
+
+    private List<Option> render(List<SalesOrder> docs,List<SalesLine> rows,boolean active) {
+        if (rows.isEmpty() || docs.isEmpty()) return List.of();
+        var heads = docs.stream().collect(Collectors.toMap(SalesOrder::getId,d->d));
+        var products = service.products(rows.stream().map(SalesLine::getSkuId).distinct().toList(),null,active,false,false)
+                .stream().collect(Collectors.toMap(ProductCustomerPriceVO::getSkuId,p->service.identity(p).get("skuLabel").toString()));
+        List<Option> out = new ArrayList<>();
+        for (var row : rows) {
+            var head = heads.get(row.orderId);
+            if (head==null || !products.containsKey(row.skuId) || row.po!=null && !service.authorized("po")) continue;
+            String label = head.number + " · 第" + row.seq + "行 · " + products.get(row.skuId)
+                    + (service.authorized("shop") && head.shop!=null ? " · "+head.shop : "")
+                    + (row.po==null ? "" : " · PO "+row.po);
+            out.add(new Option(row.id,label,row.skuId));
+        }
+        return out;
+    }
+
+    /** 读取关系后按单头升序加锁，再以最新行核对客户、规格和 PO，防止撤审和改量穿透。 */
+    @Transactional(propagation=Propagation.MANDATORY)
+    public void verify(StockKind kind, StockDocument doc,List<StockLine> rows,String action) {
+        check(kind==StockKind.allocate || kind==StockKind.sale,"只能在配货或销售出库中选用销售订单");
+        var linked = rows.stream().filter(row->row.salesLineId!=null).toList();
+        if (linked.isEmpty()) return;
+        if ("save".equals(action)) service.requireTransfer();
+        else {
+            service.require("query");
+            permit(List.of("status","number","customerId","skuId","quantity","available","used")
+                    .stream().allMatch(service::authorized));
+        }
+        var keys = linked.stream().map(StockLine::getSalesLineId).distinct().sorted().toList();
+        var relation = lines.selectList(Wrappers.lambdaQuery(SalesLine.class).in(SalesLine::getId,keys));
+        check(relation.size()==keys.size(),"销售来源不可用");
+        boolean consuming = Set.of("save","approve","post","reopen").contains(action);
+        var ordersToLock = relation.stream().map(SalesLine::getOrderId).distinct().sorted().toList();
+        for (var orderId : ordersToLock) {
+            var order = service.get(orderId,true);
+            check(Objects.equals(doc.customerId,order.customerId),"销售订单客户不匹配");
+            check("APPROVED".equals(order.status) || !consuming && "CLOSED".equals(order.status),"订单不在可配状态");
+        }
+        var current = lines.selectList(Wrappers.lambdaQuery(SalesLine.class).in(SalesLine::getId,keys)
+                .in(SalesLine::getOrderId,ordersToLock).orderByAsc(SalesLine::getId).last("FOR SHARE"));
+        check(current.size()==keys.size(),"销售来源已变化，请刷新");
+        permit(current.stream().noneMatch(row->row.po!=null) || service.authorized("po"));
+        var skus = current.stream().map(SalesLine::getSkuId).distinct().toList();
+        permit(service.products(skus,null,consuming,true,false).size()==skus.size());
+        permit(!service.clients(List.of(doc.customerId),null,consuming,true,false).isEmpty());
+        validate(linked,current,service.used(keys,doc.id),consuming);
+    }
+
+    static void validate(List<StockLine> rows,List<SalesLine> current,Map<Long,BigDecimal> used,boolean consuming) {
+        var source = current.stream().collect(Collectors.toMap(SalesLine::getId,s->s));
+        Map<Long,BigDecimal> grouped = new HashMap<>();
+        for (var row : rows) {
+            var original = source.get(row.salesLineId);
+            check(row.sourceLineId==null && original!=null,"配货转销售不能重复绑定销售订单");
+            check(original.skuId.equals(row.skuId) && (original.po==null || original.po.equals(row.po)),
+                    "销售订单与库存的货品规格或 PO 不符");
+            check(row.quantity!=null && row.quantity.signum()>0,"数量必须大于零");
+            grouped.merge(original.id,row.quantity,BigDecimal::add);
+        }
+        if (consuming) grouped.forEach((id,qty)->check(qty.add(used.getOrDefault(id,BigDecimal.ZERO))
+                .compareTo(source.get(id).quantity)<=0,"配货和直销合计超过销售订单行剩余额度"));
+    }
+}

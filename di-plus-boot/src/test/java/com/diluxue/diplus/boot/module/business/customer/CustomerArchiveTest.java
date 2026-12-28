@@ -1380,6 +1380,10 @@ class CustomerArchiveTest {
     @Test
     void validatesCustomerAndBrandMapperXmlMappingsAndReferenceCheck() throws Exception {
         Configuration customerConfig = parseMapperXml("mapper/business/customer/CustomerArchiveDao.xml");
+        // 已作废但未删除的销售单也要保留客户关联，不依赖操作人的销售单范围。
+        String references = customerConfig.getMappedStatement(CustomerArchiveDao.class.getName() + ".hasBusinessLinks")
+                .getBoundSql(Map.of("customerId", 5L)).getSql();
+        assertTrue(references.contains("FROM sales_order WHERE customer_id = ? AND deleted = 0)"));
         List<ResultMapping> voMappings = customerConfig
                 .getResultMap(CustomerArchiveDao.class.getName() + ".customerArchiveVoMap")
                 .getResultMappings();

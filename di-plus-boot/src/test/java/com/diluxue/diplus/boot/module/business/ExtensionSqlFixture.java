@@ -28,6 +28,7 @@ public final class ExtensionSqlFixture {
     public static void registerCooperation(Configuration config) {
         // 系统管理测试无需加载页面设计映射。
         register(config, "mapper/business/cooperation/CooperationDocumentDao.xml");
+        register(config, "mapper/business/sales/SalesReferencesDao.xml");
         register(config, "mapper/business/supply/SupplyDao.xml");
         register(config, "mapper/business/finance/FinanceDocumentDao.xml");
     }
