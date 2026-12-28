@@ -1,5 +1,10 @@
 package com.diluxue.diplus.boot.module.business.partner.supplier.controller.admin;
 
+import com.diluxue.diplus.boot.module.system.design.PartnerRows;
+import com.diluxue.diplus.boot.module.system.design.PageWorkbook;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
+import java.util.Map;
+import com.diluxue.diplus.base.common.exception.BusinessException;
 import cn.dev33.satoken.annotation.SaCheckPermission;
 import cn.dev33.satoken.annotation.SaMode;
 import com.diluxue.diplus.base.common.domain.PageResult;
@@ -576,5 +581,42 @@ public class PartnerSupplierController {
                 PartnerTranslationExcelVO.class,
                 rows
         );
+    }
+
+    @jakarta.annotation.Resource
+    private PageWorkbook rowWorkbook;
+
+    /** 先查档案及实际分组，再导出当前身份可见的已保存明细列。 */
+    @GetMapping("/{id}/row-fields/export")
+    @Operation(summary = "导出供应商付款方式及附件动态列")
+    @SaCheckPermission(value = {"partner:supplier:query", "partner:supplier:export"}, type = "admin")
+    public void exportRowFields(@PathVariable Long id, @RequestParam String section,
+                                HttpServletResponse response) throws IOException {
+        var detail = rowSheet(id, section, false);
+        rowWorkbook.exportRows(PageModule.partnerSupplier, section, detail, detail.getVersion(), response);
+    }
+
+    /** 仅生成草稿补丁，保存仍须经过明细原接口的父档及行版本校验。 */
+    @PostMapping(value = "/{id}/row-fields/import", consumes = "multipart/form-data")
+    @Operation(summary = "预览供应商付款方式及附件动态列导入")
+    @SaCheckPermission(value = {"partner:supplier:query", "partner:supplier:import", "partner:supplier:update"}, type = "admin")
+    public ResponseDTO<Map<String, Map<String, List<String>>>> previewRowFields(
+            @PathVariable Long id, @RequestParam String section, @RequestParam("file") MultipartFile file) {
+        var detail = rowSheet(id, section, true);
+        return ResponseDTO.ok(detail.patches(rowWorkbook.previewRows(
+                PageModule.partnerSupplier, section, detail, detail.getVersion(), file)));
+    }
+
+    private PartnerRows.Sheet rowSheet(Long id, String section, boolean writing) {
+        var group = PartnerRows.authorize(PageModule.partnerSupplier, section, writing);
+        var detail = partnerSupplierService.queryDetail(id);
+        boolean files = group == PartnerRows.ATTACHMENTS;
+        if (writing && (detail.getSourceTenantId() != null && !detail.getSourceTenantId().isBlank()
+                || detail.getSourceId() != null && !detail.getSourceId().isBlank()
+                || !Integer.valueOf(0).equals(files ? detail.getFilesState() : detail.getCheckState()))) {
+            throw new BusinessException("外企业下发或已审核的明细不允许导入");
+        }
+        return new PartnerRows.Sheet(id, detail.getVersion(), detail.getExtensionVersion(),
+                files ? partnerSupplierService.queryAttachments(id) : partnerSupplierService.queryPayTypes(id));
     }
 }

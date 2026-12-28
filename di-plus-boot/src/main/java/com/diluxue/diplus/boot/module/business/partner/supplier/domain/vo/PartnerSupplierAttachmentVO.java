@@ -20,7 +20,11 @@ import java.time.LocalDateTime;
  */
 @Data
 @FieldResource(value = "partnerSupplierAttachment", name = "供应商附件列表", purpose = FieldResource.Purpose.OUTPUT)
-public class PartnerSupplierAttachmentVO {
+public class PartnerSupplierAttachmentVO implements com.diluxue.diplus.boot.module.system.design.PartnerRows.Item {
+
+    /** 已按所属档案和明细列权限裁剪。 */
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    private java.util.Map<String, java.util.List<String>> rowExtensions;
 
     /** 附件行主键 ID。 */
     @Schema(description = "附件明细 ID")

@@ -17,7 +17,11 @@ import java.time.LocalDateTime;
  */
 @Data
 @FieldResource(value = "partnerSupplierPayType", name = "供应商付款方式", purpose = FieldResource.Purpose.OUTPUT)
-public class PartnerSupplierPayTypeVO {
+public class PartnerSupplierPayTypeVO implements com.diluxue.diplus.boot.module.system.design.PartnerRows.Item {
+
+    /** 已按所属档案和明细列权限裁剪。 */
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    private java.util.Map<String, java.util.List<String>> rowExtensions;
 
     /** 付款方式明细主键 ID。 */
     @Schema(description = "付款方式明细 ID")

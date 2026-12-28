@@ -1,5 +1,9 @@
 package com.diluxue.diplus.boot.module.business.partner.factory.controller.admin;
 
+import com.diluxue.diplus.boot.module.system.design.PartnerRows;
+import com.diluxue.diplus.boot.module.system.design.PageWorkbook;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
+import java.util.Map;
 import cn.dev33.satoken.annotation.SaCheckPermission;
 import cn.dev33.satoken.annotation.SaMode;
 import com.diluxue.diplus.base.common.domain.PageResult;
@@ -409,5 +413,35 @@ public class PartnerFactoryController {
                 + DateUtil.format(DateUtil.today(), DateFormatterEnum.YMD)
                 + EXPORT_FILE_SUFFIX;
         ExcelUtil.exportExcel(response, fileName, PartnerFactoryExcelVO.class, rows, exportDTO.getColumnKeys());
+    }
+
+    @jakarta.annotation.Resource
+    private PageWorkbook rowWorkbook;
+
+    /** 先查档案及实际分组，再导出当前身份可见的已保存明细列。 */
+    @GetMapping("/{id}/row-fields/export")
+    @Operation(summary = "导出加工厂生产线动态列")
+    @SaCheckPermission(value = {"partner:factory:query", "partner:factory:export"}, type = "admin")
+    public void exportRowFields(@PathVariable Long id, @RequestParam String section,
+                                HttpServletResponse response) throws IOException {
+        var detail = rowSheet(id, section, false);
+        rowWorkbook.exportRows(PageModule.partnerFactory, section, detail, detail.getVersion(), response);
+    }
+
+    /** 仅生成草稿补丁，保存仍须经过明细原接口的父档及行版本校验。 */
+    @PostMapping(value = "/{id}/row-fields/import", consumes = "multipart/form-data")
+    @Operation(summary = "预览加工厂生产线动态列导入")
+    @SaCheckPermission(value = {"partner:factory:query", "partner:factory:import", "partner:factory:update"}, type = "admin")
+    public ResponseDTO<Map<String, Map<String, List<String>>>> previewRowFields(
+            @PathVariable Long id, @RequestParam String section, @RequestParam("file") MultipartFile file) {
+        var detail = rowSheet(id, section, true);
+        return ResponseDTO.ok(detail.patches(rowWorkbook.previewRows(
+                PageModule.partnerFactory, section, detail, detail.getVersion(), file)));
+    }
+
+    private PartnerRows.Sheet rowSheet(Long id, String section, boolean writing) {
+        PartnerRows.authorize(PageModule.partnerFactory, section, writing);
+        var detail = partnerFactoryService.queryDetail(id);
+        return new PartnerRows.Sheet(id, detail.getVersion(), detail.getExtensionVersion(), partnerFactoryService.queryLines(id));
     }
 }

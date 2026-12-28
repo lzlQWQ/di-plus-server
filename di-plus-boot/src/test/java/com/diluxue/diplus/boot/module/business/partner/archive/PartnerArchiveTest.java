@@ -51,6 +51,7 @@ import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerAr
 import com.diluxue.diplus.boot.module.business.partner.archive.service.impl.PartnerArchiveServiceImpl;
 import com.diluxue.diplus.boot.module.business.partner.archive.service.impl.PartnerArchiveSnapshotProvider;
 import com.diluxue.diplus.boot.module.support.file.controller.admin.FileController;
+import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemService;
 import lombok.Data;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.apache.ibatis.builder.xml.XMLMapperBuilder;
@@ -502,6 +503,7 @@ class PartnerArchiveTest {
         when(fileService.download(eq(commonKey), any())).thenReturn(ResponseDTO.ok(downloadVO));
 
         FileController fileController = new FileController();
+        ReflectionTestUtils.setField(fileController, "productItemService", mock(ProductItemService.class));
         ReflectionTestUtils.setField(fileController, "fileService", fileService);
         ReflectionTestUtils.setField(fileController, "partnerArchiveService", service);
         ReflectionTestUtils.setField(fileController, "customerArchiveService", mock(CustomerArchiveService.class));

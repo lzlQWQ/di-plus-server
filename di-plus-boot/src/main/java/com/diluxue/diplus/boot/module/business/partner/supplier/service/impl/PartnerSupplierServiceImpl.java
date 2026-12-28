@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.partner.supplier.service.impl;
 
+import com.diluxue.diplus.boot.module.system.design.PartnerRows;
+
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyReferences;
 import java.util.stream.Collectors;
@@ -875,6 +877,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
             vo.setUpdateTime(row.getUpdateTime());
             result.add(vo);
         }
+        pageFields.fillRows("partnerSupplier", id, "payTypes", result, PartnerSupplierPayTypeVO::getId);
         return result;
     }
 
@@ -925,6 +928,8 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         }
         // 存在唯一非空默认项时在同事务回写主档付款方式
         syncDefaultPayTypeToArchive(archive, defaultRow, enabledPayTypes);
+        PartnerRows.PAY_TYPES.add(pageFields, archive.getId(), input.getRows(),
+                toInsert.stream().map(PartnerSupplierPayTypeEntity::getId).toList());
         partnerArchiveService.publishBatchAuditEvent(
                 PartnerArchiveEnum.SUPPLIER, archive.getId(), DataChangeLogActionEnum.UPDATE, "新增供应商付款方式明细", List.of());
         log.info("供应商付款方式 - 批量新增成功, supplierId: {}", archive.getId());
@@ -962,6 +967,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
 
         Set<Long> seenUpdateIds = new HashSet<>();
         Map<Long, PartnerSupplierPayTypeEntity> mergedById = new LinkedHashMap<>(existingById);
+        Set<Long> dynamicEdits = new HashSet<>();
         List<PartnerSupplierPayTypeEntity> toUpdateBefore = new ArrayList<>();
         List<PartnerSupplierPayTypeEntity> toUpdateAfter = new ArrayList<>();
         List<PartnerSupplierPayTypeEntity> toInsert = new ArrayList<>();
@@ -996,6 +1002,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
                 }
                 PartnerSupplierPayTypeEntity merged = mergeExistingPayType(before, row, enabledPayTypes);
                 mergedById.put(before.getId(), merged);
+                if (row.getRowExtensions() != null && !row.getRowExtensions().isEmpty()) dynamicEdits.add(before.getId());
                 toUpdateBefore.add(before);
                 toUpdateAfter.add(merged);
             }
@@ -1009,13 +1016,16 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
 
         RequestUtil.verifyCurrentSession();
         for (int i = 0; i < toUpdateBefore.size(); i++) {
-            persistPayTypeDiff(toUpdateBefore.get(i), toUpdateAfter.get(i));
+            persistPayTypeDiff(toUpdateBefore.get(i), toUpdateAfter.get(i), dynamicEdits.contains(toUpdateBefore.get(i).getId()));
         }
         for (PartnerSupplierPayTypeEntity created : toInsert) {
             partnerSupplierPayTypeDao.insert(created);
         }
         // 按最终默认项回写主档付款方式，无默认保留主档原值
         syncDefaultPayTypeToArchive(archive, defaultRow, enabledPayTypes);
+        PartnerRows.PAY_TYPES.save(pageFields, archive.getId(), input.getRows(),
+                input.getRows().stream().map(PartnerSupplierPayTypeUpdateDTO.Row::getId).toList(),
+                toInsert.stream().map(PartnerSupplierPayTypeEntity::getId).toList());
         partnerArchiveService.publishBatchAuditEvent(
                 PartnerArchiveEnum.SUPPLIER, archive.getId(), DataChangeLogActionEnum.UPDATE, "保存供应商付款方式明细", List.of());
         log.info("供应商付款方式 - 批量保存成功, supplierId: {}", archive.getId());
@@ -1054,7 +1064,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
                 throw businessError(UserErrorCode.PARAM_ERROR, "删除付款方式明细必须提供行 ID 与版本号",
                         "deletePayTypes", String.valueOf(archive.getId()));
             }
-            if (!row.submittedFields().isEmpty() || !row.unknownFields().isEmpty()) {
+            if (row.getRowExtensions() != null || !row.submittedFields().isEmpty() || !row.unknownFields().isEmpty()) {
                 throw businessError(UserErrorCode.PARAM_ERROR, "删除请求仅允许提交行定位信息",
                         "deletePayTypes", String.valueOf(row.getId()));
             }
@@ -1085,6 +1095,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
                         "deletePayTypes", String.valueOf(row.getId()));
             }
         }
+        PartnerRows.PAY_TYPES.remove(pageFields, archive.getId(), seenIds);
         partnerArchiveService.publishBatchAuditEvent(
                 PartnerArchiveEnum.SUPPLIER, archive.getId(), DataChangeLogActionEnum.UPDATE, "删除供应商付款方式明细", List.of());
         log.info("供应商付款方式 - 批量删除成功, supplierId: {}", archive.getId());
@@ -1158,6 +1169,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
             vo.setUpdateTime(row.getUpdateTime());
             result.add(vo);
         }
+        pageFields.fillRows("partnerSupplier", id, "attachments", result, PartnerSupplierAttachmentVO::getId);
         return result;
     }
 
@@ -1198,6 +1210,8 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         for (PartnerAttachmentEntity entity : toInsert) {
             partnerSupplierAttachmentDao.insert(entity);
         }
+        PartnerRows.ATTACHMENTS.add(pageFields, archive.getId(), input.getRows(),
+                toInsert.stream().map(PartnerAttachmentEntity::getId).toList());
         partnerArchiveService.publishBatchAuditEvent(
                 PartnerArchiveEnum.SUPPLIER, archive.getId(), DataChangeLogActionEnum.UPDATE, "新增供应商附件列表", List.of());
         log.info("供应商附件 - 批量新增成功, supplierId: {}", archive.getId());
@@ -1249,6 +1263,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         int nextOrder = resolveNextAttachmentSortOrder(archive.getId());
         Long operatorId = RequestUtil.getRequestUserId();
         LocalDateTime now = DateUtil.now();
+        Set<Long> dynamicEdits = new HashSet<>();
         List<PartnerAttachmentEntity> toUpdateBefore = new ArrayList<>();
         List<PartnerAttachmentEntity> toUpdateAfter = new ArrayList<>();
         List<PartnerAttachmentEntity> toInsert = new ArrayList<>();
@@ -1264,6 +1279,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
                             "updateAttachments", String.valueOf(row.getId()));
                 }
                 PartnerAttachmentEntity merged = mergeExistingAttachment(archive.getId(), before, row, operatorId, now);
+                if (row.getRowExtensions() != null && !row.getRowExtensions().isEmpty()) dynamicEdits.add(before.getId());
                 toUpdateBefore.add(before);
                 toUpdateAfter.add(merged);
             }
@@ -1271,11 +1287,14 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
 
         RequestUtil.verifyCurrentSession();
         for (int i = 0; i < toUpdateBefore.size(); i++) {
-            persistAttachmentDiff(toUpdateBefore.get(i), toUpdateAfter.get(i));
+            persistAttachmentDiff(toUpdateBefore.get(i), toUpdateAfter.get(i), dynamicEdits.contains(toUpdateBefore.get(i).getId()));
         }
         for (PartnerAttachmentEntity created : toInsert) {
             partnerSupplierAttachmentDao.insert(created);
         }
+        PartnerRows.ATTACHMENTS.save(pageFields, archive.getId(), input.getRows(),
+                input.getRows().stream().map(PartnerSupplierAttachmentUpdateDTO.Row::getId).toList(),
+                toInsert.stream().map(PartnerAttachmentEntity::getId).toList());
         partnerArchiveService.publishBatchAuditEvent(
                 PartnerArchiveEnum.SUPPLIER, archive.getId(), DataChangeLogActionEnum.UPDATE, "保存供应商附件列表", List.of());
         log.info("供应商附件 - 批量保存成功, supplierId: {}", archive.getId());
@@ -1308,7 +1327,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
                 throw businessError(UserErrorCode.PARAM_ERROR, "删除附件行必须提供行 ID 与版本号",
                         "deleteAttachments", String.valueOf(archive.getId()));
             }
-            if (!row.submittedFields().isEmpty() || !row.unknownFields().isEmpty()) {
+            if (row.getRowExtensions() != null || !row.submittedFields().isEmpty() || !row.unknownFields().isEmpty()) {
                 throw businessError(UserErrorCode.PARAM_ERROR, "删除请求仅允许提交行定位信息",
                         "deleteAttachments", String.valueOf(row.getId()));
             }
@@ -1340,6 +1359,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
                         "deleteAttachments", String.valueOf(row.getId()));
             }
         }
+        PartnerRows.ATTACHMENTS.remove(pageFields, archive.getId(), seenIds);
         partnerArchiveService.publishBatchAuditEvent(
                 PartnerArchiveEnum.SUPPLIER, archive.getId(), DataChangeLogActionEnum.UPDATE, "删除供应商附件列表", List.of());
         log.info("供应商附件 - 批量删除成功, supplierId: {}", archive.getId());
@@ -3150,7 +3170,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
     }
 
     /** 差异持久化单条付款方式明细行并校验乐观锁版本号。 */
-    private void persistPayTypeDiff(PartnerSupplierPayTypeEntity before, PartnerSupplierPayTypeEntity after) {
+    private void persistPayTypeDiff(PartnerSupplierPayTypeEntity before, PartnerSupplierPayTypeEntity after, boolean dynamicEdit) {
         PartnerSupplierPayTypeEntity updateEntity = new PartnerSupplierPayTypeEntity();
         LambdaUpdateWrapper<PartnerSupplierPayTypeEntity> wrapper = Wrappers.lambdaUpdate(PartnerSupplierPayTypeEntity.class)
                 .eq(PartnerSupplierPayTypeEntity::getId, before.getId())
@@ -3170,7 +3190,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         }
         changed |= diffNullableField(before.getRemark(), after.getRemark(),
                 updateEntity::setRemark, wrapper, PartnerSupplierPayTypeEntity::getRemark);
-        if (!changed) {
+        if (!changed && !dynamicEdit) {
             return;
         }
         updateEntity.setVersion(before.getVersion());
@@ -3412,7 +3432,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
     }
 
     /** 差异持久化单条供应商附件列表行并校验乐观锁版本号。 */
-    private void persistAttachmentDiff(PartnerAttachmentEntity before, PartnerAttachmentEntity after) {
+    private void persistAttachmentDiff(PartnerAttachmentEntity before, PartnerAttachmentEntity after, boolean dynamicEdit) {
         PartnerAttachmentEntity updateEntity = new PartnerAttachmentEntity();
         LambdaUpdateWrapper<PartnerAttachmentEntity> wrapper = Wrappers.lambdaUpdate(PartnerAttachmentEntity.class)
                 .eq(PartnerAttachmentEntity::getId, before.getId())
@@ -3443,7 +3463,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
             updateEntity.setUploadTime(after.getUploadTime());
             changed = true;
         }
-        if (!changed) {
+        if (!changed && !dynamicEdit) {
             return;
         }
         updateEntity.setVersion(before.getVersion());

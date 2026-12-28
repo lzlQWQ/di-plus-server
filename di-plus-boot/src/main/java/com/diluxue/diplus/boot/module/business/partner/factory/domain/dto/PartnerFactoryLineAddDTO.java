@@ -74,7 +74,11 @@ public class PartnerFactoryLineAddDTO {
      */
     @Getter
     @NoArgsConstructor
-    public static class Row {
+    public static class Row implements com.diluxue.diplus.boot.module.system.design.DetailColumn {
+
+        /** 随本行提交的动态列，只写有权的变更项。 */
+        @lombok.Setter
+        private java.util.Map<String, java.util.List<String>> rowExtensions;
 
         /** 属性名常量：序号。 */
         public static final String PROP_SORT_ORDER = "sortOrder";

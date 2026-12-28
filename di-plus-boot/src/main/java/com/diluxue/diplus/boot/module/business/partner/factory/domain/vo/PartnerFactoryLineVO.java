@@ -19,7 +19,11 @@ import java.time.LocalDateTime;
  */
 @Data
 @FieldResource(value = PartnerFactoryEnum.RESOURCE_FACTORY_LINE, name = "加工厂生产线", purpose = FieldResource.Purpose.OUTPUT)
-public class PartnerFactoryLineVO implements UserService.AuditRow {
+public class PartnerFactoryLineVO implements UserService.AuditRow, com.diluxue.diplus.boot.module.system.design.PartnerRows.Item {
+
+    /** 已按所属档案和明细列权限裁剪。 */
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    private java.util.Map<String, java.util.List<String>> rowExtensions;
 
     /** 生产线主键 ID。 */
     @Schema(description = "主键 ID")

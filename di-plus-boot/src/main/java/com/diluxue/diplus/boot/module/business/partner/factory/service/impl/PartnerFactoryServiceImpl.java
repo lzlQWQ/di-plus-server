@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.partner.factory.service.impl;
 
+import com.diluxue.diplus.boot.module.system.design.PartnerRows;
+
 import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerBasicReferences;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
@@ -1303,6 +1305,7 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
                         .orderByAsc(PartnerFactoryLineEntity::getSortOrder)
                         .orderByDesc(PartnerFactoryLineEntity::getCreateTime, PartnerFactoryLineEntity::getId));
         List<PartnerFactoryLineVO> result = BeanUtil.copyList(rows, PartnerFactoryLineVO.class);
+        pageFields.fillRows("partnerFactory", id, "lines", result, PartnerFactoryLineVO::getId);
         auditUsers.fillAuditNames(result, PartnerFactoryEnum.RESOURCE_FACTORY_LINE, false);
         return result;
     }
@@ -1343,6 +1346,8 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
                         "createLines", String.valueOf(factoryId));
             }
         }
+        PartnerRows.LINES.add(pageFields, factoryId, input.getRows(),
+                entities.stream().map(PartnerFactoryLineEntity::getId).toList());
         // 新增生产线不反写 partner_factory.work_line_qty，仅向父档记录审计摘要
         partnerArchiveService.publishBatchAuditEvent(
                 PartnerArchiveEnum.FACTORY,
@@ -1415,7 +1420,9 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         for (PartnerFactoryLineUpdateDTO.Row editRow : existingRows) {
             PartnerFactoryLineEntity locked = lockedMap.get(editRow.getId());
             PartnerFactoryLineEntity merged = mergeExistingLine(locked, editRow);
-            if (hasLineBusinessChanges(locked, merged)) {
+            // 动态列单独修改也推进本行乐观锁，防止旧工作簿覆盖。
+            if (hasLineBusinessChanges(locked, merged)
+                    || editRow.getRowExtensions() != null && !editRow.getRowExtensions().isEmpty()) {
                 lockedToUpdate.add(locked);
                 targetToUpdate.add(merged);
             }
@@ -1436,6 +1443,9 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
             persistLineDiff(factoryId, lockedToUpdate.get(index), targetToUpdate.get(index));
         }
 
+        PartnerRows.LINES.save(pageFields, factoryId, input.getRows(),
+                input.getRows().stream().map(PartnerFactoryLineUpdateDTO.Row::getId).toList(),
+                toInsert.stream().map(PartnerFactoryLineEntity::getId).toList());
         int totalAffected = toInsert.size() + lockedToUpdate.size();
         partnerArchiveService.publishBatchAuditEvent(
                 PartnerArchiveEnum.FACTORY,
@@ -1470,7 +1480,7 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
                 throw businessError(UserErrorCode.PARAM_ERROR, "删除生产线必须提供主键与版本号",
                         "deleteLines", String.valueOf(factoryId));
             }
-            if (!row.submittedFields().isEmpty()) {
+            if (!row.submittedFields().isEmpty() || row.getRowExtensions() != null) {
                 throw businessError(UserErrorCode.PARAM_ERROR, "删除生产线仅允许提供定位主键与版本号",
                         "deleteLines", String.valueOf(row.getId()));
             }
@@ -1506,6 +1516,7 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
                         "deleteLines", String.valueOf(locked.getId()));
             }
         }
+        PartnerRows.LINES.remove(pageFields, factoryId, uniqueIds);
         // 删除生产线不反写 partner_factory.work_line_qty，仅投递父档审计摘要
         partnerArchiveService.publishBatchAuditEvent(
                 PartnerArchiveEnum.FACTORY,
