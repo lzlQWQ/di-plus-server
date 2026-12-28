@@ -11,6 +11,8 @@ import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.boot.module.business.automation.service.AutomationReferenceGuard;
+import jakarta.annotation.Resource;
 import com.diluxue.diplus.base.common.util.BeanUtil;
 import com.diluxue.diplus.base.common.util.BizNoUtil;
 import com.diluxue.diplus.base.common.util.ExcelUtil;
@@ -74,6 +76,8 @@ import org.springframework.transaction.annotation.Transactional;
 @Slf4j
 @RequiredArgsConstructor
 public class BasicLocationServiceImpl extends ServiceImpl<BasicLocationDao, BasicLocationEntity> implements BasicLocationService {
+    @Resource
+    private AutomationReferenceGuard automationReferenceGuard;
     @jakarta.annotation.Resource
     private com.diluxue.diplus.boot.module.system.design.PageDesignService pageFields;
 
@@ -204,6 +208,31 @@ public class BasicLocationServiceImpl extends ServiceImpl<BasicLocationDao, Basi
         }
     }
 
+    /**
+     * 执行流程：校验库位列 → 复核客户与辅料标签字段和范围 → 解析扩展筛选。
+     * @param query 单仓查询或导出条件
+     * @return 服务端核定的标签可见范围，禁止从请求中绑定
+     */
+    private BasicLocationDao.LabelAccess prepareQuery(BasicLocationQueryDTO query) {
+        PageUtil.validateHeaders(query);
+        require(StringUtils.isBlank(query.getName()) || fields.canView(RESOURCE, "name"));
+        require(query.getEnabled() == null || fields.canView(RESOURCE, "enabled"));
+        // 无编码权限时固定按主键，避免以自然排序探测编码。
+        if (!fields.canView(RESOURCE, "code")) query.setOrder("id");
+        var requested = new HashSet<String>();
+        if (query.getHeaderFilters() != null) query.getHeaderFilters().forEach(filter -> requested.add(filter.getField()));
+        if (query.getHeaderSort() != null) requested.add(query.getHeaderSort().getField());
+        boolean customer = requested.contains("customers");
+        boolean accessory = requested.contains("accessories");
+        require(!customer || canReadCustomers());
+        require(!accessory || canReadAccessories());
+        query.prepareFilters(pageFields, RESOURCE, query.getExtensionFilter());
+        var material = MaterialArchive.ACCESSORY;
+        return new BasicLocationDao.LabelAccess(customer && fields.canView("customer", "name"),
+                customer && fields.canView("customer", "code"), accessory && fields.canView(material.resource, "name"),
+                accessory && fields.canView(material.resource, "code"), accessory ? resolver.resolve(material.scope) : null);
+    }
+
     /** 读取指定仓库的直属库位，排序在分页前完成。 */
     @Override
     public PageResult<BasicLocationVO> queryPage(BasicLocationQueryDTO query) {
@@ -213,9 +242,9 @@ public class BasicLocationServiceImpl extends ServiceImpl<BasicLocationDao, Basi
         // 根仅供导航，不作为业务仓库。
         var warehouse = warehouses.selectById(query.getWarehouseId());
         check(warehouse != null && warehouse.getParentId() != null, "请选择有效仓库");
+        var labels = prepareQuery(query);
         Page<BasicLocationEntity> page = PageUtil.convert2PageQuery(query);
-        query.prepareFilters(pageFields, "basicLocation", query==null ? null : query.getExtensionFilter());
-        var rows = super.baseMapper.selectRows(page, query, scope);
+        var rows = super.baseMapper.selectRows(page, query, scope, labels);
         return PageUtil.convert2PageResult(page, views(rows, false));
     }
 
@@ -598,6 +627,7 @@ public class BasicLocationServiceImpl extends ServiceImpl<BasicLocationDao, Basi
     @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.BASIC_LOCATION_VALUE,
             action = DataChangeLogActionEnum.DELETE, targetDataId = "#row.id", operation = "删除库位")
     public void deletePrepared(BasicLocationEntity row) {
+        automationReferenceGuard.requireUnusedLocation(row.getId());
         RequestUtil.verifyCurrentSession();
         links(row.getId(), Set.of(), Set.of());
         persist(row, Wrappers.lambdaUpdate(BasicLocationEntity.class).set(BasicLocationEntity::getDeleted, true));
@@ -661,6 +691,10 @@ public class BasicLocationServiceImpl extends ServiceImpl<BasicLocationDao, Basi
 
     /** 依业务字段比较原值和合并值：只写差异，显式清空时保留 NULL。 */
     private LambdaUpdateWrapper<BasicLocationEntity> changes(BasicLocationEntity old, BasicLocationEntity row) {
+        if (!Objects.equals(old.getWarehouseId(), row.getWarehouseId())
+                || Boolean.TRUE.equals(old.getEnabled()) && Boolean.FALSE.equals(row.getEnabled())) {
+            automationReferenceGuard.requireUnusedLocation(old.getId());
+        }
         // 更新列白名单不含定位、版本、审计和关联展示字段。
         var changes = Wrappers.lambdaUpdate(BasicLocationEntity.class);
         changes.set(!Objects.equals(old.getWarehouseId(), row.getWarehouseId()), BasicLocationEntity::getWarehouseId, row.getWarehouseId());
@@ -684,9 +718,10 @@ public class BasicLocationServiceImpl extends ServiceImpl<BasicLocationDao, Basi
     public void export(BasicLocationQueryDTO query, HttpServletResponse response) throws IOException {
         var scope = readable();
         require(can("basic:warehouse:query") && includes(scope, query.getWarehouseId()));
+        var labels = prepareQuery(query);
         ExcelUtil.exportBatches(response, "库位档案.xlsx", "库位档案", BasicLocationExcelVO.class, page -> {
             // 关闭逐页总数查询，空页结束。
-            var rows = super.baseMapper.selectRows(new Page<>(page, EXPORT_SIZE, false), query, scope);
+            var rows = super.baseMapper.selectRows(new Page<>(page, EXPORT_SIZE, false), query, scope, labels);
             return views(rows, false).stream().map(this::excel).toList();
         });
     }

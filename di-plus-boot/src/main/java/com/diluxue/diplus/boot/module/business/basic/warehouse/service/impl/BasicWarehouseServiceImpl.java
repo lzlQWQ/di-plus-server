@@ -9,9 +9,12 @@ import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.boot.module.business.automation.service.AutomationReferenceGuard;
+import jakarta.annotation.Resource;
 import com.diluxue.diplus.base.common.util.BeanUtil;
 import com.diluxue.diplus.base.common.util.BizNoUtil;
 import com.diluxue.diplus.base.common.util.ExcelUtil;
+import com.diluxue.diplus.base.common.util.PageUtil;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.module.support.datachangelog.annotation.DataChangeAudit;
 import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogActionEnum;
@@ -76,6 +79,8 @@ import org.springframework.transaction.annotation.Transactional;
 @Slf4j
 @RequiredArgsConstructor
 public class BasicWarehouseServiceImpl extends ServiceImpl<BasicWarehouseDao, BasicWarehouseEntity> implements BasicWarehouseService {
+    @Resource
+    private AutomationReferenceGuard automationReferenceGuard;
     @jakarta.annotation.Resource
     private com.diluxue.diplus.boot.module.system.design.PageDesignService pageFields;
 
@@ -210,12 +215,13 @@ public class BasicWarehouseServiceImpl extends ServiceImpl<BasicWarehouseDao, Ba
     public List<BasicWarehouseVO> queryTree(BasicWarehouseQueryDTO query) {
         // 授权入口不允许夹带业务筛选，不借角色菜单读取整棵业务树。
         String purpose = query.getPurpose();
+        check(purpose == null || !hasHeaders(query), "授权和选仓不支持业务表头条件");
         if ("grantRead".equals(purpose) || "grantOperate".equals(purpose)) return grants(query);
         require(can("basic:warehouse:query"));
         check(query.getRoleId() == null && query.getUserId() == null, "业务查询不能指定授权目标");
         // 仓库授权不沿父子传播，导航只保留已授权上级。
         var scope = readable();
-        var ordered = ordered(scope, false);
+        var ordered = ordered(scope, false, query);
         if (purpose != null) {
             // 移动目标另取操作范围；普通引用目的仅检查查看范围。
             var target = "parent".equals(purpose) || "locationTarget".equals(purpose) ? writable() : scope;
@@ -295,9 +301,28 @@ public class BasicWarehouseServiceImpl extends ServiceImpl<BasicWarehouseDao, Ba
         return row;
     }
 
+    /** 执行流程：区分原始树与业务表头 → 关联选仓和授权入口保持原始顺序。 */
+    private static boolean hasHeaders(BasicWarehouseQueryDTO query) {
+        return query.getHeaderSort() != null || query.getHeaderFilters() != null && !query.getHeaderFilters().isEmpty()
+                || StringUtils.isNotBlank(query.getExtensionFilter());
+    }
+
     /** 只按范围和同级排序读取骨架，迭代先序展开，不按上级推导授权。 */
-    private List<BasicWarehouseEntity> ordered(ResolvedDataScope scope, boolean compact) {
+    private List<BasicWarehouseEntity> ordered(ResolvedDataScope scope, boolean compact, BasicWarehouseQueryDTO query) {
         if (scope.kind() != ResolvedDataScope.Kind.ALL && scope.kind() != ResolvedDataScope.Kind.WAREHOUSES) return List.of();
+        if (hasHeaders(query)) {
+            // 合成的仓库列仅按有权查看的部分生成，不能通过排序推测另一半。
+            PageUtil.validateHeaders(query);
+            boolean name = fields.canView(RESOURCE, "name");
+            boolean code = fields.canView(RESOURCE, "code");
+            boolean identity = query.getHeaderSort() != null && "identity".equals(query.getHeaderSort().getField())
+                    || query.getHeaderFilters() != null && query.getHeaderFilters().stream().anyMatch(item -> "identity".equals(item.getField()));
+            require(!identity || name || code);
+            query.prepareFilters(pageFields, RESOURCE, query.getExtensionFilter());
+            var rows = super.baseMapper.selectHeaderTree(query, scope, name, code, compact);
+            // 无上级查看权限时前端显示平表，表头排序也不能按不可见父级分组。
+            return query.getHeaderSort() != null && !fields.canView(RESOURCE, "parentId") ? rows : preorder(rows);
+        }
         return orderedRows(scope.kind() == ResolvedDataScope.Kind.ALL ? null : scope.warehouseIds(), compact);
     }
 
@@ -309,7 +334,11 @@ public class BasicWarehouseServiceImpl extends ServiceImpl<BasicWarehouseDao, Ba
                 BasicWarehouseEntity::getSortOrder, BasicWarehouseEntity::getCode, BasicWarehouseEntity::getName,
                 BasicWarehouseEntity::getProduceUnit);
         if (ids != null) query.in(BasicWarehouseEntity::getId, ids);
-        var rows = query.orderByAsc(BasicWarehouseEntity::getSortOrder, BasicWarehouseEntity::getId).list();
+        return preorder(query.orderByAsc(BasicWarehouseEntity::getSortOrder, BasicWarehouseEntity::getId).list());
+    }
+
+    /** 执行流程：按已排序的兄弟节点建索引 → 逐级展开，保持父节点在子节点之前。 */
+    static List<BasicWarehouseEntity> preorder(List<BasicWarehouseEntity> rows) {
         // 隐藏上级下的可见节点独立展示；不可见的父键不参与输出。
         var visible = rows.stream().map(BasicWarehouseEntity::getId).collect(Collectors.toSet());
         var children = new HashMap<Long, List<BasicWarehouseEntity>>();
@@ -333,7 +362,13 @@ public class BasicWarehouseServiceImpl extends ServiceImpl<BasicWarehouseDao, Ba
         // 空筛选展示根，导出时单独排除。
         String word = StringUtils.stripToEmpty(query.getWarehouse());
         String unit = StringUtils.stripToEmpty(query.getProduceUnit());
-        return rows.stream().filter(row -> row.getCode().contains(word) || row.getName().contains(word))
+        boolean code = fields.canView(RESOURCE, "code");
+        boolean name = fields.canView(RESOURCE, "name");
+        require(word.isEmpty() || code || name);
+        require(unit.isEmpty() || fields.canView(RESOURCE, "produceUnit"));
+        boolean checkHeaders = hasHeaders(query);
+        return rows.stream().filter(row -> !checkHeaders || Boolean.TRUE.equals(row.getHeaderMatch()))
+                .filter(row -> word.isEmpty() || code && row.getCode().contains(word) || name && row.getName().contains(word))
                 .filter(row -> unit.isEmpty() || StringUtils.contains(row.getProduceUnit(), unit))
                 .map(BasicWarehouseEntity::getId).collect(Collectors.toSet());
     }
@@ -707,6 +742,7 @@ public class BasicWarehouseServiceImpl extends ServiceImpl<BasicWarehouseDao, Ba
         lockRoot();
         var row = locked(input.getId(), input.getVersion());
         check(!super.baseMapper.referenced(row.getId()), "仓库有下级、库位或已被引用，不能删除");
+        automationReferenceGuard.requireUnusedWarehouse(row.getId());
         persist(row, Wrappers.lambdaUpdate(BasicWarehouseEntity.class).set(BasicWarehouseEntity::getDeleted, true));
     }
 
@@ -779,6 +815,10 @@ public class BasicWarehouseServiceImpl extends ServiceImpl<BasicWarehouseDao, Ba
 
     /** 依业务字段比较原值和合并值：只写差异，显式清空时保留 NULL。 */
     private LambdaUpdateWrapper<BasicWarehouseEntity> changes(BasicWarehouseEntity old, BasicWarehouseEntity row) {
+        if (!Objects.equals(old.getType(), row.getType())
+                || Boolean.TRUE.equals(old.getEnabled()) && Boolean.FALSE.equals(row.getEnabled())) {
+            automationReferenceGuard.requireUnusedWarehouse(old.getId());
+        }
         // 更新列白名单不含定位、版本、审计和关联展示字段。
         var changes = Wrappers.lambdaUpdate(BasicWarehouseEntity.class);
         changes.set(!Objects.equals(old.getParentId(), row.getParentId()), BasicWarehouseEntity::getParentId, row.getParentId());
@@ -839,7 +879,7 @@ public class BasicWarehouseServiceImpl extends ServiceImpl<BasicWarehouseDao, Ba
 
     /** 排除根和导航祖先，获取稳定主键后即可释放导航行。 */
     private List<Long> exportOrder(BasicWarehouseQueryDTO query, ResolvedDataScope scope) {
-        var rows = ordered(scope, true);
+        var rows = ordered(scope, true, query);
         var hits = matches(query, rows);
         return rows.stream().filter(row -> row.getParentId() != null && hits.contains(row.getId()))
                 .map(BasicWarehouseEntity::getId).toList();

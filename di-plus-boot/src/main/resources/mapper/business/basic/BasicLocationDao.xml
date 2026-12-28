@@ -71,6 +71,61 @@
         ORDER BY 1
     </select>
 
+    <!-- 与 views 中相同的可见来源。仅过滤有权查看的标签，不拼接主键。 -->
+    <sql id="sourceRows">
+        <choose>
+            <when test="field == 'customers'">
+                FROM basic_location_customer r JOIN customer_archive s ON s.id = r.customer_id AND s.deleted = 0
+                WHERE r.deleted = 0 AND r.location_id = basic_location.id
+            </when>
+            <otherwise>
+                FROM basic_location_accessory r JOIN material_item s ON s.id = r.item_id AND s.deleted = 0 AND s.accessory_flag = 1
+                WHERE r.deleted = 0 AND r.location_id = basic_location.id
+                <choose>
+                    <when test="labels.accessories != null and labels.accessories.kind.name() == 'ALL'"/>
+                    <when test="labels.accessories != null and labels.accessories.kind.name() == 'SELF'">
+                        AND s.create_by = #{labels.accessories.userId}
+                    </when>
+                    <when test="labels.accessories != null and !labels.accessories.departmentIds.isEmpty()
+                            and labels.accessories.kind.name() in {'DEPARTMENTS','SELF_OR_DEPARTMENTS'}">
+                        AND (s.department_id IN
+                        <foreach collection="labels.accessories.departmentIds" item="department" open="(" separator="," close=")">#{department}</foreach>
+                        <if test="labels.accessories.kind.name() == 'SELF_OR_DEPARTMENTS'">OR s.create_by = #{labels.accessories.userId}</if>)
+                    </when>
+                    <otherwise>AND 1 = 0</otherwise>
+                </choose>
+            </otherwise>
+        </choose>
+    </sql>
+    <sql id="sourceLabel">
+        COALESCE(
+        <if test="field == 'customers' ? labels.customerName : labels.accessoryName">NULLIF(s.name, ''),</if>
+        <if test="field == 'customers' ? labels.customerCode : labels.accessoryCode">s.code,</if>
+        '')
+    </sql>
+    <!-- 所有字段只走固定分支。状态和布尔使用页面文字，数值按原值排序。 -->
+    <sql id="headerColumn">
+        <choose>
+            <when test="field == 'code'">code</when>
+            <when test="field == 'name'">name</when>
+            <when test="field == 'enabled'">IF(enabled = 1, '启用', '停用')</when>
+            <when test="field == 'isEmptyBox'">IF(is_empty_box = 1, '是', '否')</when>
+            <when test="field == 'replenishEmptyBox'">IF(replenish_empty_box = 1, '是', '否')</when>
+            <when test="field == 'boxBackToWarehouse'">IF(box_back_to_warehouse = 1, '是', '否')</when>
+            <when test="field == 'capacityQty'">capacity_qty</when>
+            <when test="field == 'shelfNo'">shelf_no</when>
+            <when test="field == 'layerNo'">layer_no</when>
+            <when test="field == 'layerHeight'">layer_height</when>
+            <when test="field == 'createTime'">create_time</when>
+            <when test="field == 'updateTime'">update_time</when>
+            <when test="field == 'createByName'">(SELECT real_name FROM `user` WHERE deleted = 0 AND id = basic_location.create_by)</when>
+            <when test="field == 'updateByName'">(SELECT real_name FROM `user` WHERE deleted = 0 AND id = basic_location.update_by)</when>
+            <when test="field == 'customers' or field == 'accessories'">
+                (SELECT <include refid="sourceLabel"/> <include refid="sourceRows"/> ORDER BY s.code, s.id LIMIT 1)
+            </when>
+            <otherwise>NULL</otherwise>
+        </choose>
+    </sql>
     <select id="selectRows" resultType="com.diluxue.diplus.boot.module.business.basic.location.domain.entity.BasicLocationEntity">
         SELECT * FROM basic_location WHERE deleted = 0 AND warehouse_id = #{query.warehouseId}
         <include refid="com.diluxue.diplus.boot.module.system.design.PageRecordDao.businessFilters">
@@ -87,7 +142,22 @@
         </choose>
         <if test="query.name != null and query.name != ''">AND INSTR(name, #{query.name})</if>
         <if test="query.enabled != null">AND enabled = #{query.enabled}</if>
+        <if test="query.headerFilters != null">
+            <foreach collection="query.headerFilters" item="filter">
+                <bind name="field" value="filter.field"/>
+                <choose>
+                    <when test="field == 'customers' or field == 'accessories'">
+                        AND EXISTS (SELECT 1 <include refid="sourceRows"/> AND INSTR(<include refid="sourceLabel"/>, #{filter.value}) &gt; 0)
+                    </when>
+                    <otherwise>AND INSTR(<include refid="headerColumn"/>, #{filter.value}) &gt; 0</otherwise>
+                </choose>
+            </foreach>
+        </if>
         ORDER BY
+        <if test="query.headerSort != null">
+            <bind name="field" value="query.headerSort.field"/>
+            <include refid="headerColumn"/> <choose><when test="query.headerSort.asc">ASC</when><otherwise>DESC</otherwise></choose>,
+        </if>
         <choose>
             <when test="query.order == 'id'">id</when>
             <when test="query.order == 'natural'">natural_code_key, code, id</when>

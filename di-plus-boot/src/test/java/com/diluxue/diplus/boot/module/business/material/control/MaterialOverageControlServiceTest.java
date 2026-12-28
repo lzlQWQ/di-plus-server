@@ -2,6 +2,7 @@ package com.diluxue.diplus.boot.module.business.material.control;
 
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
@@ -176,6 +177,46 @@ class MaterialOverageControlServiceTest {
     @AfterEach
     void tearDown() {
         RequestUtil.remove();
+    }
+
+    /** 供应商表头与关键词同时进入数据库分页，拒绝无权字段及未登记的排序。 */
+    @Test
+    void appliesSupplierHeadersBeforePagingAndRechecksSourcePermissions() {
+        bindAdmin();
+        MaterialOverageSupplierQueryDTO query = new MaterialOverageSupplierQueryDTO();
+        query.setPageNum(2L);
+        query.setPageSize(20L);
+        query.setKeyword("华纺");
+        PageParam.HeaderFilter filter = new PageParam.HeaderFilter();
+        filter.setField("code");
+        filter.setValue("S_1%");
+        query.setHeaderFilters(List.of(filter));
+        PageParam.HeaderSort sort = new PageParam.HeaderSort();
+        sort.setField("name");
+        sort.setAsc(true);
+        query.setHeaderSort(sort);
+        when(partnerArchiveDao.selectPage(any(Page.class), any())).thenAnswer(inv -> {
+            Page<PartnerArchiveEntity> page = inv.getArgument(0);
+            LambdaQueryWrapper<PartnerArchiveEntity> wrapper = inv.getArgument(1);
+            String sql = wrapper.getSqlSegment().replace("`", "").replaceAll("\\s+", " ");
+            assertTrue(sql.contains("archive_type =") && sql.contains("code LIKE") && sql.contains("name LIKE"));
+            assertTrue(sql.replace(", ", ",").contains("ORDER BY name ASC,create_time DESC,id DESC"), sql);
+            assertTrue(wrapper.getParamNameValuePairs().containsValue("%S\\_1\\%%"));
+            assertEquals(2L, page.getCurrent());
+            page.setTotal(24L);
+            return page;
+        });
+        assertEquals(24L, service.querySupplierPage(query).getTotal());
+        sort.setField("status");
+        assertThrows(BusinessException.class, () -> service.querySupplierPage(query));
+        sort.setField("name");
+        bindUser(Set.of(MaterialOverageControlEnums.PERM_QUERY, "partner:supplier:query"),
+                List.of(grantField("partnerSupplier", "code", true, false)));
+        assertThrows(BusinessException.class, () -> service.querySupplierPage(query));
+        filter.setField("name");
+        query.setHeaderSort(null);
+        assertThrows(BusinessException.class, () -> service.querySupplierPage(query));
+        verify(partnerArchiveDao, times(1)).selectPage(any(), any());
     }
 
     /** 场景 1：按供应商控制禁止出库/领料 6 类单据，且 overLimit=0 拒绝。 */

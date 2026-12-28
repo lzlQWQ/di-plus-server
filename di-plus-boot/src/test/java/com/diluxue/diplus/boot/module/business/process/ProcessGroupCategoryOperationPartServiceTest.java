@@ -775,6 +775,16 @@ class ProcessGroupCategoryOperationPartServiceTest {
             }
         }
         ProcessOperationQueryDTO invalidOpFilter = new ProcessOperationQueryDTO();
+        ProcessOperationQueryDTO relatedOp = new ProcessOperationQueryDTO();
+        relatedOp.setPartId(20L);
+        relatedOp.setHeaderFilters(List.of(headerFilter("groupName", "缝制")));
+        relatedOp.setHeaderSort(headerSort("groupName", false));
+        String relatedSql = operationConfig.getMappedStatement(ProcessOperationDao.class.getName() + ".queryPage")
+                .getBoundSql(Map.of("query", relatedOp)).getSql().replaceAll("\\s+", " ");
+        assertTrue(relatedSql.contains("pop.part_id = ?") && relatedSql.contains("pg.name LIKE"));
+        assertTrue(relatedSql.replace(" ,", ",").contains(
+                "ORDER BY (SELECT pg.name FROM process_group pg WHERE pg.id = o.group_id AND pg.deleted = 0) DESC, "
+                        + "o.sort_order ASC, o.create_time DESC, o.id DESC"), relatedSql);
         invalidOpFilter.setHeaderFilters(List.of(headerFilter("benchmarkPrice", "__NO_MATCH__")));
         assertTrue(operationConfig.getMappedStatement(ProcessOperationDao.class.getName() + ".queryPage")
                 .getBoundSql(Map.of("query", invalidOpFilter)).getSql().contains("1 = 0"));
@@ -855,6 +865,21 @@ class ProcessGroupCategoryOperationPartServiceTest {
                 .getMappedStatement(ProcessOperationDao.class.getName() + ".selectAllPartsForUpdate")
                 .getBoundSql(Map.of("operationId", 10L)).getSql();
         assertTrue(partsForUpdateSql.contains("ORDER BY deleted ASC, id ASC"));
+
+        RequestUtil.setRequestUser(normalUser(200L));
+        RequestUtil.setPermissionSource(() -> {
+            UserPermission permission = new UserPermission();
+            permission.setPermissionList(List.of(ProcessEnums.PERM_PART_QUERY));
+            permission.setFieldPermissions(List.of(
+                    new UserPermission.FieldGrant(ProcessEnums.RESOURCE_PROCESS_OPERATION, "groupId", true, false)));
+            return permission;
+        });
+        rawOpQuery.setHeaderFilters(null);
+        rawOpQuery.setPartId(20L);
+        assertThrows(BusinessException.class, () -> opService.queryPage(rawOpQuery));
+        rawOpQuery.setPartId(null);
+        rawOpQuery.setHeaderSort(headerSort("groupName", true));
+        assertThrows(BusinessException.class, () -> opService.queryPage(rawOpQuery));
     }
 
     /**

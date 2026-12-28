@@ -273,6 +273,10 @@
                 <when test="query.headerSort.field == 'name'">
                     o.name <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
                 </when>
+                <when test="query.headerSort.field == 'groupName'">
+                    (SELECT pg.name FROM process_group pg WHERE pg.id = o.group_id AND pg.deleted = 0)
+                    <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
                 <when test="query.headerSort.field == 'benchmarkPrice'">
                     o.benchmark_price <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
                 </when>

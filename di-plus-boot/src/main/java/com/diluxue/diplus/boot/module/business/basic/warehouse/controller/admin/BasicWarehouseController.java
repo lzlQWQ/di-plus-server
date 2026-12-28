@@ -3,6 +3,7 @@ package com.diluxue.diplus.boot.module.business.basic.warehouse.controller.admin
 import cn.dev33.satoken.annotation.SaCheckPermission;
 import cn.dev33.satoken.annotation.SaMode;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
+import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.module.support.excelimport.domain.dto.ExcelImportRequestDTO;
 import com.diluxue.diplus.base.module.support.excelimport.domain.vo.ExcelImportResultVO;
 import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
@@ -57,7 +58,7 @@ public class BasicWarehouseController {
     @GetMapping("/tree")
     @SaCheckPermission(value = {"basic:warehouse:query", "system:role:query", "system:role:dataScope:update", "system:user:permission:update"}, mode = SaMode.OR, type = "admin")
     @Operation(summary = "查询仓库树或按用途选仓")
-    public ResponseDTO<List<BasicWarehouseVO>> queryTree(@Valid @ModelAttribute BasicWarehouseQueryDTO query) {
+    public ResponseDTO<List<BasicWarehouseVO>> queryTree(@Validated(PageParam.Filter.class) @ModelAttribute BasicWarehouseQueryDTO query) {
         // 查询仓库树或按用途选仓，由业务层核实数据和字段范围。
         return ResponseDTO.ok(service.queryTree(query));
     }
@@ -159,7 +160,7 @@ public class BasicWarehouseController {
     @GetMapping("/exports")
     @SaCheckPermission(value = {"basic:warehouse:query", "basic:warehouse:export"}, type = "admin")
     @Operation(summary = "导出仓库")
-    public void export(@Valid @ModelAttribute BasicWarehouseQueryDTO query, HttpServletResponse response) throws IOException {
+    public void export(@Validated(PageParam.Filter.class) @ModelAttribute BasicWarehouseQueryDTO query, HttpServletResponse response) throws IOException {
         // 导出仓库，由业务层核实数据和字段范围。
         service.export(query, response);
     }

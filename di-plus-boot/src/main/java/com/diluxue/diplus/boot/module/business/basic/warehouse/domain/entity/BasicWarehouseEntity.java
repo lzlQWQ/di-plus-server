@@ -22,6 +22,10 @@ import lombok.EqualsAndHashCode;
 @TableName("basic_warehouse")
 public class BasicWarehouseEntity extends BaseEntity {
 
+    /** 整树查询的命中标记，导航祖先不作为筛选结果导出。 */
+    @TableField(exist = false)
+    private transient Boolean headerMatch;
+
     /** 仓库主键。 */
     @TableId
     @SerializeAsString

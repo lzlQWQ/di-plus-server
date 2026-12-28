@@ -25,9 +25,13 @@ public interface BasicLocationDao extends BaseMapper<BasicLocationEntity> {
     /** 库位变更时一次取回客户和辅料的历史名称与编码，不按写入者范围缩减。 */
     List<String> auditLabels(@Param("id") Long id);
 
-    /** 按仓库范围和固定排序分页，导出复用同一顺序。 */
+    /** 来源标签只读权限，由业务层在每次列表和导出请求中重新核定。 */
+    record LabelAccess(boolean customerName, boolean customerCode, boolean accessoryName, boolean accessoryCode,
+                       ResolvedDataScope accessories) {}
+
+    /** 按仓库范围和授权后的表头排序分页，导出复用同一顺序。 */
     List<BasicLocationEntity> selectRows(Page<?> page, @Param("query") BasicLocationQueryDTO query,
-                                         @Param("scope") ResolvedDataScope scope);
+                                         @Param("scope") ResolvedDataScope scope, @Param("labels") LabelAccess labels);
 
     /** 根锁内按主键升序锁定全部未删除目标，由调用方比对版本与权限。 */
     List<BasicLocationEntity> lockByIds(@Param("ids") List<Long> ids);

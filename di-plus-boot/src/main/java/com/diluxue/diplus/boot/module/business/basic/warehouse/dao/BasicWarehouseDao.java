@@ -5,6 +5,7 @@ import com.diluxue.diplus.base.module.support.datachangelog.aop.DataChangeLogSna
 import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.boot.module.business.basic.warehouse.domain.entity.BasicWarehouseEntity;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.domain.dto.query.BasicWarehouseQueryDTO;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 
@@ -51,6 +52,20 @@ public interface BasicWarehouseDao extends BaseMapper<BasicWarehouseEntity>, Dat
      * @return 未删除的记录，调用方仍须检查范围、数量及启用状态，查询失败则回滚
      */
     List<BasicWarehouseEntity> shareByIds(@Param("ids") List<Long> ids);
+
+    /**
+     * 执行流程：按采购单历史仓库标签精确匹配 → 以共享锁当前读取至多两条，供业务层拒绝歧义和越权。
+     * @param label 非空仓库名称、编码或完整标签
+     * @return 候选业务仓，仅供审核校验，不能回显为仓库选项
+     */
+    List<BasicWarehouseEntity> sharePurchaseMatches(@Param("label") String label);
+
+    /** 按真实可见名称和编码查询整树，标记直接命中，保留可见上级供先序展开。 */
+    List<BasicWarehouseEntity> selectHeaderTree(@Param("query") BasicWarehouseQueryDTO query,
+                                                @Param("scope") ResolvedDataScope scope,
+                                                @Param("showName") boolean showName,
+                                                @Param("showCode") boolean showCode,
+                                                @Param("compact") boolean compact);
 
     /** 以当前读检查下级、直属库位、客户默认仓、调入仓、供货单据、外协单据与库存单据出入两仓，不按当前账号裁剪。 */
     boolean referenced(@Param("id") Long id);

@@ -1794,6 +1794,18 @@ public class ProcessOperationServiceImpl extends ServiceImpl<ProcessOperationDao
             safe.setHeaderFilters(copied);
         }
         PageUtil.validateHeaders(safe);
+        if (safe.getPartId() != null) {
+            requireOperationPermission(ProcessEnums.PERM_PART_QUERY, "缺少部位查询权限");
+            if (!fieldAccess.canView(ProcessEnums.RESOURCE_PROCESS_OPERATION, FIELD_PART_IDS)) {
+                throw businessError(UserErrorCode.NO_PERMISSION, "缺少工序关联部位查看权", "按部位查询工序", FIELD_PART_IDS);
+            }
+        }
+        boolean usesGroupName = (safe.getHeaderSort() != null && "groupName".equals(safe.getHeaderSort().getField()))
+                || (safe.getHeaderFilters() != null && safe.getHeaderFilters().stream()
+                .anyMatch(filter -> "groupName".equals(filter.getField())));
+        if (usesGroupName && !fieldAccess.canView(ProcessEnums.RESOURCE_PROCESS_GROUP, FIELD_NAME)) {
+            throw businessError(UserErrorCode.NO_PERMISSION, "缺少工序组名称查看权", "工序表头校验", "groupName");
+        }
         safe.setKeyword(escapeLikeTerm(source.getKeyword()));
         safe.setCode(escapeLikeTerm(source.getCode()));
         safe.setName(escapeLikeTerm(source.getName()));

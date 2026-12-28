@@ -210,7 +210,7 @@ public class MaterialOverageControlServiceImpl
     public PageResult<MaterialOverageControlSupplierVO> querySupplierPage(MaterialOverageSupplierQueryDTO query) {
         log.info("{} - 分页查询左侧供应商列表, pageNum: {}", BIZ_NAME, query.getPageNum());
         validatePositivePaging(query, "查询供应商列表");
-        // 屏蔽旧版自由排序，固定按创建时间倒序与主键倒序排列
+        // 仅接受登记的供应商表头排序，创建时间与主键作为稳定次序。
         query.setSortItemList(null);
 
         Page<PartnerArchiveEntity> page = PageUtil.convert2PageQuery(query);
@@ -241,7 +241,10 @@ public class MaterialOverageControlServiceImpl
                 wrapper.like(PartnerArchiveEntity::getName, keyword);
             }
         }
-        wrapper.orderByDesc(PartnerArchiveEntity::getCreateTime)
+        PageUtil.applyHeaders(query, wrapper, Map.of(
+                FIELD_CODE, PartnerArchiveEntity::getCode,
+                FIELD_NAME, PartnerArchiveEntity::getName))
+                .orderByDesc(PartnerArchiveEntity::getCreateTime)
                 .orderByDesc(PartnerArchiveEntity::getId);
 
         Page<PartnerArchiveEntity> resultPage = partnerArchiveDao.selectPage(page, wrapper);

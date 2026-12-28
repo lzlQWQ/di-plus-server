@@ -1,6 +1,79 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.diluxue.diplus.boot.module.business.basic.warehouse.dao.BasicWarehouseDao">
+    <!-- 普通采购档案选择器存名称，历史录入还可能存编码或完整标签。只接受精确匹配，歧义判断不裁剪仓库范围。 -->
+    <sql id="purchaseWarehouseMatch">
+        SELECT 1 FROM basic_warehouse wh
+        WHERE wh.deleted = 0 AND wh.parent_id IS NOT NULL
+          AND p.warehouse IN (wh.code, wh.name, CONCAT(wh.code, ' · ', wh.name))
+    </sql>
+    <!-- 合成列与页面按相同可见字段取值。枚举文字来自导入、导出共用的业务枚举。 -->
+    <sql id="treeColumn">
+        <choose>
+            <when test="field == 'identity'">
+                CONCAT(<choose><when test="showName">name</when><otherwise>''</otherwise></choose>
+                <if test="showCode">, '【', code, '】'</if>)
+            </when>
+            <when test="field == 'type'">
+                CASE type
+                <foreach collection="@com.diluxue.diplus.boot.module.business.basic.warehouse.constant.WarehouseTypeEnum@values()" item="item">
+                    WHEN #{item.value} THEN #{item.desc}
+                </foreach>
+                END
+            </when>
+            <when test="field == 'warehouseType'">
+                CASE warehouse_type
+                <foreach collection="@com.diluxue.diplus.boot.module.business.basic.warehouse.constant.WarehouseQualityEnum@values()" item="item">
+                    WHEN #{item.value} THEN #{item.desc}
+                </foreach>
+                END
+            </when>
+            <when test="field == 'enabled'">IF(enabled = 1, '启用', '停用')</when>
+            <when test="field == 'produceUnit'">produce_unit</when>
+            <when test="field == 'floor'">floor</when>
+            <when test="field == 'remark'">remark</when>
+            <when test="field == 'createTime'">create_time</when>
+            <when test="field == 'updateTime'">update_time</when>
+            <when test="field == 'createByName'">(SELECT real_name FROM `user` WHERE deleted = 0 AND id = basic_warehouse.create_by)</when>
+            <when test="field == 'updateByName'">(SELECT real_name FROM `user` WHERE deleted = 0 AND id = basic_warehouse.update_by)</when>
+            <otherwise>NULL</otherwise>
+        </choose>
+    </sql>
+    <!-- 筛选在投影中标记，不在 WHERE 删除祖先。数据范围始终在 WHERE 限制。 -->
+    <select id="selectHeaderTree" resultType="com.diluxue.diplus.boot.module.business.basic.warehouse.domain.entity.BasicWarehouseEntity">
+        SELECT
+        <choose>
+            <when test="compact">id, parent_id, sort_order, code, name, produce_unit</when>
+            <otherwise>basic_warehouse.*</otherwise>
+        </choose>,
+        CASE WHEN 1 = 1
+        <include refid="com.diluxue.diplus.boot.module.system.design.PageRecordDao.businessFilters">
+            <property name="pk" value="basic_warehouse.id"/>
+            <property name="resource" value="basicWarehouse"/>
+        </include>
+        <if test="query.headerFilters != null">
+            <foreach collection="query.headerFilters" item="filter">
+                <bind name="field" value="filter.field"/>
+                AND INSTR(<include refid="treeColumn"/>, #{filter.value}) &gt; 0
+            </foreach>
+        </if>
+        THEN 1 ELSE 0 END AS header_match
+        FROM basic_warehouse WHERE deleted = 0
+        <choose>
+            <when test="scope != null and scope.kind.name() == 'ALL'"/>
+            <when test="scope != null and scope.kind.name() == 'WAREHOUSES' and !scope.warehouseIds.isEmpty()">
+                AND id IN
+                <foreach collection="scope.warehouseIds" item="warehouseId" open="(" separator="," close=")">#{warehouseId}</foreach>
+            </when>
+            <otherwise>AND 1 = 0</otherwise>
+        </choose>
+        ORDER BY
+        <if test="query.headerSort != null">
+            <bind name="field" value="query.headerSort.field"/>
+            <include refid="treeColumn"/> <choose><when test="query.headerSort.asc">ASC</when><otherwise>DESC</otherwise></choose>,
+        </if>
+        sort_order, id
+    </select>
     <!-- 锁定读不能复用事务中较早的查询结果。 -->
     <sql id="byOrderedIds">
         SELECT * FROM basic_warehouse
@@ -22,6 +95,16 @@
         <include refid="byOrderedIds"/> FOR SHARE
     </select>
 
+    <!-- 沿用 purchaseWarehouseMatch。先对全部存量仓判歧义，不可裁剪后误把同名仓视为唯一。 -->
+    <select id="sharePurchaseMatches" resultType="com.diluxue.diplus.boot.module.business.basic.warehouse.domain.entity.BasicWarehouseEntity"
+            flushCache="true" useCache="false">
+        SELECT id, parent_id, enabled, order_mate_close
+        FROM basic_warehouse
+        WHERE deleted = 0 AND parent_id IS NOT NULL
+          AND #{label} IN (code, name, CONCAT(code, ' · ', name))
+        ORDER BY id LIMIT 2 FOR SHARE
+    </select>
+
     <select id="lockRoot" resultType="long" flushCache="true" useCache="false">
         SELECT id FROM basic_warehouse WHERE active_root = 1 AND parent_id IS NULL AND deleted = 0 FOR UPDATE
     </select>
@@ -39,6 +122,7 @@
             OR EXISTS(SELECT 1 FROM supply_record WHERE warehouse_id = #{id} AND deleted = 0 FOR SHARE)
             OR EXISTS(SELECT 1 FROM stock_document WHERE warehouse_id = #{id} AND deleted = 0 FOR SHARE)
             OR EXISTS(SELECT 1 FROM stock_document WHERE target_warehouse_id = #{id} AND deleted = 0 FOR SHARE)
+            OR <include refid="com.diluxue.diplus.boot.module.business.order.dao.WarningPurchaseDao.referencesWarehouse"/>
             OR <include refid="com.diluxue.diplus.boot.module.business.stock.dao.StockMonthDao.referencesWarehouse"/>
             OR <include refid="com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocumentDao.referencesWarehouse"/>
     </select>

@@ -3,6 +3,9 @@ package com.diluxue.diplus.boot.module.business.basic;
 import cn.dev33.satoken.stp.StpLogic;
 import com.diluxue.diplus.base.common.auth.StpAdminUtil;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.base.common.domain.PageParam;
+import com.diluxue.diplus.base.common.util.PageUtil;
+import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope.Kind;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum;
@@ -20,9 +23,11 @@ import com.diluxue.diplus.boot.module.business.basic.location.domain.dto.query.B
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.boot.module.business.basic.location.domain.entity.BasicLocationEntity;
 import com.diluxue.diplus.boot.module.business.basic.warehouse.dao.BasicWarehouseDao;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.domain.dto.query.BasicWarehouseQueryDTO;
 import com.diluxue.diplus.boot.module.business.basic.warehouse.domain.entity.BasicWarehouseEntity;
 import com.diluxue.diplus.boot.module.business.basic.warehouse.service.WarehouseSnapshotProvider;
 import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemDao;
+import com.diluxue.diplus.boot.module.business.order.dao.WarningPurchaseDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao;
 import com.diluxue.diplus.boot.module.business.stock.dao.StockDocumentDao;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
@@ -62,7 +67,8 @@ class WarehouseReferenceTest {
         // 按实际依赖一次性加载引用锁及动态字段片段。
         ExtensionSqlFixture.register(config);
         // 仓储模块与被引用档案的 Mapper 共享同一测试配置。
-        for (String mapper : List.of("business/basic/BasicWarehouseDao", "business/basic/BasicLocationDao",
+        for (String mapper : List.of("business/basic/BasicWarehouseDao", "business/order/WarningPurchaseDao",
+                "business/basic/BasicLocationDao",
                 "business/basic/BasicBankAccountDao", "business/basic/BasicCurrencyDao", "system/user/UserDao",
                 "business/material/MaterialItemDao", "business/product/item/ProductItemDao", "business/stock/StockDocumentDao",
                 "business/basic/BasicCompanyDao", "system/department/DepartmentDao", "support/DataChangeLogDao")) {
@@ -80,6 +86,71 @@ class WarehouseReferenceTest {
         // 生成与运行时相同的 SQL 及占位符。
         return config.getMappedStatement(type.getName() + "." + method).getBoundSql(params)
                 .getSql().replaceAll("\\s+", " ").trim();
+    }
+
+    private static PageParam.HeaderFilter header(String key, String value) {
+        var filter = new PageParam.HeaderFilter();
+        filter.setField(key);
+        filter.setValue(value);
+        return filter;
+    }
+
+    private static PageParam.HeaderSort descending(String key) {
+        var sort = new PageParam.HeaderSort();
+        sort.setField(key);
+        sort.setAsc(false);
+        return sort;
+    }
+
+    @Test
+    void warehouseTreeProjectionMarksHitsWithoutDroppingAncestorsOrReadingHiddenCode() {
+        var query = new BasicWarehouseQueryDTO();
+        query.setHeaderFilters(List.of(header("identity", "北区"), header("type", "面料"), header("warehouseType", "正品")));
+        query.setHeaderSort(descending("identity"));
+        String tree = sql(BasicWarehouseDao.class, "selectHeaderTree", Map.of("query", query, "scope", ONLY_B,
+                "showName", true, "showCode", false, "compact", false));
+        assertTrue(tree.contains("THEN 1 ELSE 0 END AS header_match"));
+        assertTrue(tree.contains("CASE type") && tree.contains("CASE warehouse_type"));
+        assertTrue(tree.contains("AND id IN") && tree.contains("DESC , sort_order, id"), tree);
+        assertFalse(tree.contains("code") || tree.contains("北区"));
+    }
+
+    @Test
+    void locationHeaderUsesScopedSourcesAndStableBusinessOrder() {
+        var query = new BasicLocationQueryDTO();
+        query.setHeaderFilters(List.of(header("customers", "客户"), header("accessories", "辅料"), header("enabled", "启用")));
+        query.setHeaderSort(descending("capacityQty"));
+        var labels = new BasicLocationDao.LabelAccess(false, true, false, true,
+                new ResolvedDataScope(Kind.SELF_OR_DEPARTMENTS, 1L, List.of(2L)));
+        String page = sql(BasicLocationDao.class, "selectRows", Map.of("query", query, "scope", ONLY_B, "labels", labels));
+        assertTrue(page.contains("customer_archive") && page.contains("material_item"));
+        assertTrue(page.contains("s.department_id IN") && page.contains("OR s.create_by = ?"));
+        assertTrue(page.contains("s.code") && !page.contains("s.name"));
+        assertTrue(page.contains("ORDER BY capacity_qty DESC , code, id"), page);
+    }
+
+    @Test
+    void rejectUnregisteredAndDuplicateHeaderKeys() {
+        var location = new BasicLocationQueryDTO();
+        location.setHeaderSort(descending("warehouseId"));
+        assertThrows(BusinessException.class, () -> PageUtil.validateHeaders(location));
+        var warehouse = new BasicWarehouseQueryDTO();
+        warehouse.setHeaderFilters(List.of(header("identity", "A"), header("identity", "B")));
+        assertThrows(BusinessException.class, () -> PageUtil.validateHeaders(warehouse));
+    }
+
+    /** 执行流程：绑定原采购范围 -> 核对按仓库主键转单和按文字录入的采购都能参与抵扣。 */
+    @Test
+    void warningPurchasesResolveWarehouseNamesWithoutCrossingScopes() {
+        var scope = new ResolvedDataScope(Kind.SELF_OR_DEPARTMENTS, 1L, List.of(20L));
+        var statement = sql(WarningPurchaseDao.class, "purchases", Map.of("dataScope", scope));
+        assertTrue(statement.contains("p.department_id IN") && statement.contains("OR p.create_by = ?"));
+        assertTrue(statement.contains("w.warehouse_id = ? AND w.line_id = l.id"));
+        assertTrue(statement.contains("p.warehouse IN (wh.code, wh.name, CONCAT(wh.code, ' · ', wh.name))"));
+        assertTrue(statement.contains("wh.id = ?") && statement.contains("wh.id != ?"));
+        assertTrue(statement.contains("l.item_id = ? AND l.unit_name = ?"));
+        // 未提供权限快照时所有来源都应标记为不可见。
+        assertTrue(sql(WarningPurchaseDao.class, "purchases", Map.of()).contains("0 AS visible"));
     }
 
     /** 执行流程：核对固定根和多行锁顺序 -> 核对所有反向引用的当前读。 */
@@ -103,7 +174,9 @@ class WarehouseReferenceTest {
         assertTrue(warehouse.contains("stock_document WHERE warehouse_id = ? AND deleted = 0 FOR SHARE"));
         assertTrue(warehouse.contains("stock_document WHERE target_warehouse_id = ? AND deleted = 0 FOR SHARE"));
         assertTrue(warehouse.contains("basic_warehouse_rule WHERE warehouse_id = ? AND deleted = 0 FOR SHARE"));
-        assertEquals(10, warehouse.split("FOR SHARE", -1).length - 1);
+        // 预警采购单即使已作废或删除也要保留原仓库身份。
+        assertTrue(warehouse.contains("EXISTS(SELECT 1 FROM stock_warning_purchase WHERE warehouse_id = ? FOR SHARE)"));
+        assertEquals(11, warehouse.split("FOR SHARE", -1).length - 1);
         assertTrue(warehouse.contains("customer_archive") && warehouse.contains("warehouse_in_id") && warehouse.contains("basic_location"));
         assertTrue(warehouse.contains("basic_warehouse WHERE parent_id = ? AND deleted = 0 FOR SHARE"));
         // 冲销与作废只影响数量，保留历史仓库及库位引用。

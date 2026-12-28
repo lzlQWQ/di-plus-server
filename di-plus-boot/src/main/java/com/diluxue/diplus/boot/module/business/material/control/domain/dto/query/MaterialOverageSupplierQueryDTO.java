@@ -14,6 +14,7 @@ import lombok.EqualsAndHashCode;
  */
 @Data
 @EqualsAndHashCode(callSuper = true)
+@PageParam.Headers(resource = "partnerSupplier", value = {"code", "name"})
 public class MaterialOverageSupplierQueryDTO extends PageParam {
 
     /** 供应商编码或名称模糊关键词。 */
