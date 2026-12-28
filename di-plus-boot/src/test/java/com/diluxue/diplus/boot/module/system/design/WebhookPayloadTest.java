@@ -12,6 +12,9 @@ import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
 import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationService;
 import com.diluxue.diplus.boot.module.business.finance.service.FinanceKind;
 import com.diluxue.diplus.boot.module.business.finance.service.FinanceService;
+import com.diluxue.diplus.boot.module.business.mps.service.MpsService;
+import com.diluxue.diplus.boot.module.business.notice.service.NoticeKind;
+import com.diluxue.diplus.boot.module.business.notice.service.NoticeService;
 import com.diluxue.diplus.boot.module.business.sales.service.SalesService;
 import com.diluxue.diplus.boot.module.business.stock.service.StockService;
 import com.diluxue.diplus.boot.module.business.sample.service.SampleKind;
@@ -33,7 +36,7 @@ import static com.diluxue.diplus.boot.module.system.design.WebhookService.*;
 
 class WebhookPayloadTest {
     private final ObjectMapper json=new ObjectMapper();
-    private final WebhookPayload mapper=new WebhookPayload(json,null,null,null,null,null,null,null,null);
+    private final WebhookPayload mapper=new WebhookPayload(json,null,null,null,null,null,null,null,null,null,null);
     private final PageDesignService.Schema schema=new PageDesignService.Schema(1,List.of(),List.of(),null);
 
     @Test void customerLinksUseAuthorizedSnapshotLabelsWithoutReplacingRawIds() throws Exception {
@@ -59,7 +62,7 @@ class WebhookPayloadTest {
             when(access.canView("productItem","materials")).thenReturn(false);
             when(access.canView("customer","shippingAddress")).thenReturn(false);
             when(access.canView("supplyAccessoryQuality","defectImages")).thenReturn(false);
-            var payload=new WebhookPayload(json,access,null,null,null,null,null,null,null);
+            var payload=new WebhookPayload(json,access,null,null,null,null,null,null,null,null,null);
             var product=payload.catalog("productItem",schema);
             assertFalse(product.containsKey("techConsumption"));
             assertFalse(product.containsKey("techFee.price"));
@@ -95,6 +98,31 @@ class WebhookPayloadTest {
                 new Node("fixed", "CONST", "amount", "ok", null))))));
     }
 
+    /** 对照映射路径 -> 核对来源中文标签 -> 确认大主键与生产单号不会混用。 */
+    @Test void noticeAndProductionDisplayValuesAreBoundToSavedLabels() throws Exception {
+        // 主键和显示值必须分别读取，避免将已授权的中文名称误用作跨系统关联键。
+        var heads=List.of(new Node("raw","RAW","sourceId",null,null),
+                new Node("source","DISPLAY","sourceId",null,null),
+                new Node("type","DISPLAY","sourceType",null,null),
+                new Node("items","ARRAY","lines",null,List.of(new Node("item","DISPLAY","lines.materialId",null,null))));
+        // 选中第二条通知行，第一条不能出现在输出。
+        var document=Map.of("id","6","sourceId","9007199254740995","sourceIdLabel","MO-51","sourceType","plan",
+                "lines",List.of(Map.of("id","4","materialId","14","materialIdLabel","旧批次"),
+                Map.of("id","5","materialId","15","materialIdLabel","面料乙")));
+        var selected=new Selection("lines",List.of("5"));
+        // 输出采用业务服务已裁剪的显示文案，绝不再查询无权档案。
+        var output=json.readTree(mapper.render(heads,List.of(document),schema,selected,"request","manual"));
+        assertEquals("9007199254740995",output.path("raw").asText());
+        assertEquals("MO-51",output.path("source").asText());
+        assertEquals("生产订单",output.path("type").asText());
+        assertEquals(1,output.path("items").size());
+        assertEquals("面料乙",output.at("/items/0/item").asText());
+        // 制单的显示文案使用来源生产单号。
+        var production=List.of(new Node("order","DISPLAY","productionId",null,null));
+        assertEquals("MO-52",json.readTree(mapper.render(production,List.of(Map.of("productionId","22","productionNo","MO-52")),
+                schema,null,"request","manual")).path("order").asText());
+    }
+
     @Test void nestedArrayAndSelection() throws Exception {
         mapper.validate(template,fields,"",0,new int[1]);
         var result=json.readTree(mapper.render(template,List.of(row),schema,new Selection("sizes",List.of("20")),"unique","manual"));
@@ -109,7 +137,7 @@ class WebhookPayloadTest {
     @Test void inheritedSpecAndUnitFields() {
         var access=mock(com.diluxue.diplus.base.common.permission.FieldAccess.class);
         when(access.canView(anyString(),anyString())).thenReturn(true);
-        var sources=new WebhookPayload(json,access,null,null,null,null,null,null,null).catalog("materialAccessory",schema);
+        var sources=new WebhookPayload(json,access,null,null,null,null,null,null,null,null,null).catalog("materialAccessory",schema);
         assertTrue(sources.containsKey("specs.name"));
         assertTrue(sources.keySet().stream().anyMatch(k->k.startsWith("units.")));
         assertFalse(sources.keySet().stream().anyMatch(k->k.contains("submitted")));
@@ -170,7 +198,31 @@ class WebhookPayloadTest {
             @SuppressWarnings("unchecked")
             ObjectProvider<SalesService> orders=mock(ObjectProvider.class);
             when(orders.getObject()).thenReturn(sales);
-            var payload=new WebhookPayload(json,access,null,null,provider,outsourcing,inventory,accounts,orders);
+            // 制单仅撤销工价查看权，通知只撤销辅料明细整组权限。
+            var mps=mock(MpsService.class);
+            when(mps.authorized(anyString())).thenReturn(true);
+            when(mps.authorized("price")).thenReturn(false);
+            @SuppressWarnings("unchecked")
+            ObjectProvider<MpsService> production=mock(ObjectProvider.class);
+            when(production.getObject()).thenReturn(mps);
+            var notices=mock(NoticeService.class);
+            when(notices.authorized(any(),anyString())).thenReturn(true);
+            when(notices.authorized(NoticeKind.accessory,"lines")).thenReturn(false);
+            @SuppressWarnings("unchecked")
+            ObjectProvider<NoticeService> picking=mock(ObjectProvider.class);
+            when(picking.getObject()).thenReturn(notices);
+            var payload=new WebhookPayload(json,access,null,null,provider,outsourcing,inventory,accounts,orders,production,picking);
+            // 明细按原分组映射，不允许跨组发送被隐藏的价格和实时余额。
+            var work=payload.catalog("mpsOrder",schema);
+            assertTrue(work.keySet().containsAll(List.of("lines.itemCode","steps.operationName","materials.requiredQty","productionNo")));
+            assertTrue(Collections.disjoint(work.keySet(),List.of("price","steps.price","lines.available","lines.used")));
+            var fabricNotice=payload.catalog("noticeFabric",schema);
+            assertTrue(fabricNotice.keySet().containsAll(List.of("lines.quantity","lines.materialIdLabel","allocations.lotId")));
+            assertFalse(fabricNotice.containsKey("lines.remaining"));
+            assertFalse(payload.catalog("noticeAccessory",schema).keySet().stream()
+                    .anyMatch(k->k.startsWith("lines") || k.startsWith("allocations")));
+            // 恢复常规授权，继续逐个核对每个可选明细分组。
+            when(notices.authorized(NoticeKind.accessory,"lines")).thenReturn(true);
             var salesFields=payload.catalog("salesOrder",schema);
             assertTrue(salesFields.containsKey("lines.skuLabel"));
             assertFalse(salesFields.containsKey("lines.price"));
@@ -271,7 +323,7 @@ class WebhookPayloadTest {
         when(access.canView(anyString(),anyString())).thenReturn(true);
         when(access.canView("productionOrderLine","quantity")).thenReturn(false);
         when(access.canView("partnerSupplier","otherContactPhone")).thenReturn(false);
-        var payload=new WebhookPayload(json,access,null,null,null,null,null,null,null);
+        var payload=new WebhookPayload(json,access,null,null,null,null,null,null,null,null,null);
         assertFalse(payload.catalog("productionOrder",schema).containsKey("lines.quantity"));
         assertTrue(payload.catalog("accessoryPurchase",schema).containsKey("lines.quantity"));
         assertFalse(payload.catalog("productSizePartCategory",schema).containsKey("sizeGroupName"));

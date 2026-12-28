@@ -80,10 +80,12 @@ public class PageWorkbook {
         return new DynamicColumn(name,list.stream().map(fn).toList());
     }
 
+    /** 复核导出权限和模板写权 -> 按业务导出范围取值 -> 仅导出有权的主表动态列。 */
     public void download(PageModule m,String keyword,String filter,boolean template,HttpServletResponse response) throws IOException {
         var schema=records.excel(m,false);
         if (template) records.excel(m,true);
-        var result=records.list(m,keyword,filter,1,1000,null);
+        // 本人关联只能查看的单据不进入财务、制单、领料通知工作簿及维护模板。
+        var result=records.exportRows(m,keyword,filter);
         check(result.total()<=1000,"最多导出 1000 行，请缩小筛选范围");
         var list=result.rows().stream().filter(r -> !template || r.isEditable()).toList();
         check(!list.isEmpty(),"当前范围没有符合条件的记录");

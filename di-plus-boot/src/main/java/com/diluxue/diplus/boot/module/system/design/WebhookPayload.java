@@ -10,6 +10,9 @@ import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductIte
 import static com.diluxue.diplus.boot.module.system.design.PageDesignService.allowed;
 import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationService;
 import com.diluxue.diplus.boot.module.business.finance.service.FinanceService;
+import com.diluxue.diplus.boot.module.business.mps.service.MpsService;
+import com.diluxue.diplus.boot.module.business.notice.service.NoticeKind;
+import com.diluxue.diplus.boot.module.business.notice.service.NoticeService;
 import com.diluxue.diplus.boot.module.business.sales.service.SalesService;
 import com.diluxue.diplus.boot.module.business.stock.service.StockService;
 import com.diluxue.diplus.boot.module.business.sample.service.SampleKind;
@@ -37,6 +40,8 @@ public class WebhookPayload {
     private final ObjectProvider<StockService> stock;
     private final ObjectProvider<FinanceService> finance;
     private final ObjectProvider<SalesService> sales;
+    private final ObjectProvider<MpsService> mps;
+    private final ObjectProvider<NoticeService> notices;
 
     public record Source(String path,String label,String type) {}
     public record Node(String key,String kind,String path,String value,List<Node> children) {}
@@ -59,7 +64,8 @@ public class WebhookPayload {
         // DTO、供应链投影和独立授权的子表共用相同的来源目录。
         PageModule module = PageModule.valueOf(resource);
         result.put("id",new Source("id","主键","Long"));
-        if (module.stock()!=null || module.cooperation()!=null || module.finance()!=null
+        if (module==PageModule.mpsOrder || module.notice()!=null) productionCatalog(module,result);
+        else if (module.stock()!=null || module.cooperation()!=null || module.finance()!=null
                 || module==PageModule.salesOrder || "sample_document".equals(module.table)) documentCatalog(module,result);
         else describe(resource,WebhookSources.model(module),"","",result,0);
         if (module == PageModule.supplyBom && result.containsKey("revision") && allowed("productItem","query")
@@ -83,6 +89,87 @@ public class WebhookPayload {
             result.put(path,new Source(path,f.name()+" · 动态",f.kind().name()));
         }
         return result;
+    }
+
+    /**
+     * 按单据字段目录取名 -> 按实际详情分组 -> 复核来源、整组及逐列查看权 -> 仅对有稳定主键的行开放多选。
+     * @param module 已登记的制单或领料通知资源
+     * @param result 当前身份可映射的字段，排除来源余额及内部版本
+     */
+    private void productionCatalog(PageModule module,Map<String,Source> result) {
+        // 每个字段取原权限目录的中文名，避免在设计页重复维护业务文案。
+        var titles=new HashMap<String,String>();
+        // 类别字段可能声明在共用父类，必须覆盖所有层。
+        for (Class<?> part=WebhookSources.model(module);part!=null && part!=Object.class;part=part.getSuperclass()) {
+            for (var field:part.getDeclaredFields()) {
+                // 没有注册为授权字段的内部键不参与映射。
+                var property=field.getAnnotation(FieldProperty.class);
+                if (property!=null) titles.put(field.getName(),property.name());
+            }
+        }
+        // 路径以服务端详情为准。相同字段可在多个分组中出现，仍需逐组校验。
+        var sections=new LinkedHashMap<String,List<String>>();
+        // 名称来自原详情中与关联 ID 同权的显示值。
+        Map<String,String> labels;
+        // 当前页面对业务字段和关联来源的组合权限。
+        java.util.function.Predicate<String> authorized;
+        if (module==PageModule.mpsOrder) {
+            // 制单按已保存的工艺和生产资料快照映射，实时可用数不对外发送。
+            authorized=mps.getObject()::authorized;
+            labels=Map.of("productionId","productionNo","operationId","operationName");
+            sections.put("",List.of("number","status","productionId","date","dueDate","totalQuantity","remark",
+                    "productionRemark","packingRemark","createTime","updateTime"));
+            sections.put("lines",List.of("productionLineId","itemId","itemCode","itemName","po","color","sizeName","quantity","lineRemark"));
+            sections.put("steps",List.of("operationId","operationCode","workHours","price","stepRemark"));
+            sections.put("materials",List.of("materialCode","materialName","specName","unitName","usageName","colorNumber",
+                    "styleColor","styleSize","po","singleQty","lossRate","requiredQty"));
+            sections.put("measurements",List.of("position","method","sizeCode","value","tolerance"));
+            sections.put("crafts",List.of("position","instruction"));
+            sections.put("routes",List.of("patternCode","patternName","craftRemark","routePrice"));
+            sections.put("packs",List.of("packName","pieces","boxLength","boxWidth","boxHeight","boxWeight"));
+        } else {
+            // 两类通知独立鉴权。批次和转出明细不混入通知行。
+            var service=notices.getObject();
+            authorized=key -> service.authorized(module.notice(),key);
+            labels=Map.of("sourceId","sourceIdLabel","mpsId","mpsIdLabel","warehouseId","warehouseIdLabel",
+                    "materialId","materialIdLabel","demand","demandLabel","lotId","lotIdLabel","targetId","targetIdLabel");
+            sections.put("",List.of("number","status","date","sourceType","sourceId","mpsId","warehouseId","dueDate",
+                    "totalQuantity","remark","createByName","createTime","updateByName","updateTime"));
+            sections.put("lines",List.of("demand","materialId","spec","color","unit","quantity","lineRemark"));
+            sections.put("allocations",List.of("lotId","allocatedQuantity","targetId"));
+        }
+        for (var section:sections.entrySet()) {
+            // 单头无数组前缀，其余只有具备整组权限时才注册数组。
+            String group=section.getKey();
+            if (!group.isEmpty() && (!titles.containsKey(group) || !authorized.test(group))) continue;
+            // 配库以通知行为父级，无权查看通知明细时不能经批次反推明细。
+            if (group.equals("allocations") && !authorized.test("lines")) continue;
+            // 业务详情的顶层键或数组子路径。
+            String prefix=group.isEmpty() ? "" : group+".";
+            // 以业务分组消除制单多个同名字段的歧义。
+            String title=group.isEmpty() ? "" : titles.get(group)+" / ";
+            if (!group.isEmpty()) {
+                result.put(group,new Source(group,titles.get(group),"ARRAY"));
+                // 快照无持久行主键时只传授权数组，不得用行号伪造明细多选。
+                if (group.equals("lines") || group.equals("steps"))
+                    result.put(prefix+"id",new Source(prefix+"id",title+"主键","Long"));
+            }
+            for (String key:section.getValue()) {
+                // 即使整组可见，未授权的单价和用量等仍不得进入映射。
+                if (!titles.containsKey(key) || !authorized.test(key)) continue;
+                // 两个位置字段、两个 PO 列分属不同来源，各自复核实际投影的附加权限。
+                if (group.equals("measurements") && key.equals("position") && !access.canView("productionOrderMeasurement","position")
+                        || group.equals("materials") && key.equals("po") && !access.canView("productionOrderBom","po")) continue;
+                // 关联名称仅复用与该 ID 同权的受控显示字段。
+                String label=title+titles.get(key);
+                result.put(prefix+key,new Source(prefix+key,label,"String"));
+                if (labels.containsKey(key)) {
+                    // 只有相应实际值获授权才注册同权名称。
+                    String path=prefix+labels.get(key);
+                    result.put(path,new Source(path,label+"显示值","String"));
+                }
+            }
+        }
     }
 
     /** 选择原单的授权目录 -> 核对明细整组权限 -> 按单头及明细分配字段路径，未授权的列和临时余额不参与投递。 */
@@ -333,7 +420,7 @@ public class WebhookPayload {
         for (JsonNode child:rows) {
             String id=keys.next();
             var values=new LinkedHashSet<String>();
-            for (String key:List.of("itemCode","po","color","sizeName","itemName","materialCode","materialName","specName",
+            for (String key:List.of("itemCode","po","color","sizeName","itemName","materialCode","materialName","materialIdLabel","specName",
                     "code","name","position","groupName","factoryName","customerName","brandName","operationName","sizeCode",
                     "fileName","usageName","dueDate","quantity","sizeValue","sortOrder","shippingAddress","schemeName","styleColor","styleSize")) {
                 if (!sources.containsKey(section+"."+key)) continue;
@@ -522,6 +609,11 @@ public class WebhookPayload {
         if ("sourceType".equals(path) && row.has("inspectionType")) {
             for (var source : InspectionSource.values()) if (source.equalsValue(value.asText())) return source.getDesc();
         }
+        // 通知来源沿用业务枚举名称。生产单显示值仅取当前调用者可见的原单号。
+        if ("sourceType".equals(path) && row.has("sourceIdLabel")) {
+            for (var source:NoticeKind.Source.values()) if (source.name().equals(value.asText())) return source.title;
+        }
+        if ("productionId".equals(path) && row.hasNonNull("productionNo")) return row.get("productionNo").asText();
         if ("inspectionType".equals(path)) {
             for (var method : InspectionType.values()) if (method.equalsValue(value.asText())) return method.getDesc();
         }

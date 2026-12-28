@@ -6,6 +6,9 @@ import com.diluxue.diplus.boot.module.business.material.item.domain.entity.Mater
 import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
 import com.diluxue.diplus.boot.module.business.finance.domain.entity.FinanceDocument;
+import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsOrder;
+import com.diluxue.diplus.boot.module.business.notice.domain.entity.NoticeDocument;
+import com.diluxue.diplus.boot.module.business.workday.domain.entity.WorkdayEntity;
 import com.diluxue.diplus.boot.module.business.stock.domain.entity.StockDocument;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
 import org.junit.jupiter.api.Test;
@@ -113,7 +116,10 @@ class PageRequiredTest {
                         stockFactoryreject,stockAllocate,stockSalereturn -> new StockDocument();
                 case supplyFabricQuality,supplyAccessoryQuality,supplyFabricDelivery,supplyAccessoryDelivery -> new SupplyRecord();
                 case salesOrder -> new com.diluxue.diplus.boot.module.business.sales.domain.entity.SalesOrder();
-                case financeReceivablestatement,financePayablestatement,financeReceipt,financePayout -> new FinanceDocument();
+                case mpsOrder -> new MpsOrder();
+                case noticeFabric,noticeAccessory -> new NoticeDocument();
+                case workday -> new WorkdayEntity();
+                case financeReceivablestatement,financePayablestatement,financeReceipt,financePayout,financePrepayment -> new FinanceDocument();
                 case financePayableopening,financePayableadjust,financePayableexpense,
                         financeReceivableopening,financeAdvance,financeReceivableadjust -> new FinanceDocument();
                 default -> module.cooperation()!=null

@@ -2,6 +2,7 @@ package com.diluxue.diplus.boot.module.system.design;
 
 import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKind;
 import com.diluxue.diplus.boot.module.business.finance.service.FinanceKind;
+import com.diluxue.diplus.boot.module.business.notice.service.NoticeKind;
 import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
@@ -91,6 +92,14 @@ public enum PageModule {
     productItemRoute("款工艺路线", "product:route:", "productItemRoute", "product_item_route_header", "", "", "", DataScopeTypeEnum.PRODUCT_ITEM),
     /** 销售单在独立表维护，明细继承单据范围。 */
     salesOrder("销售订单", "sales:order:", "salesOrder", "sales_order", "", "number", "", DataScopeTypeEnum.SALES_ORDER),
+    /** 制单按自身建档范围和生产单来源共同授权。 */
+    mpsOrder("生产制单", "mps:order:", "mpsOrder", "mps_order", "", "number", "", DataScopeTypeEnum.MPS_ORDER),
+    /** 面料领料通知按面料权限及发料仓查询。 */
+    noticeFabric(NoticeKind.fabric),
+    /** 辅料领料通知与面料共表，授权和布局独立。 */
+    noticeAccessory(NoticeKind.accessory),
+    /** 日历全公司共享，只有已配置日期有主键和动态值。 */
+    workday("年月周工作日历", "basic:workday:", "workday", "basic_workday", "", "day", "", null),
     sampleQuote("报价单", "sample:quote:", "sampleQuote", "sample_document", "quote", "number", "", DataScopeTypeEnum.SAMPLE_QUOTE),
     sampleOrder("样品订单", "sample:order:", "sampleOrder", "sample_document", "order", "number", "", DataScopeTypeEnum.SAMPLE_ORDER),
     sampleSchedule("样板排期", "sample:schedule:", "sampleSchedule", "sample_document", "schedule", "number", "", DataScopeTypeEnum.SAMPLE_SCHEDULE),
@@ -138,6 +147,8 @@ public enum PageModule {
     financeReceipt(FinanceKind.receipt),
     /** 内部付款。 */
     financePayout(FinanceKind.payout),
+    /** 预付款仅进入内部台账，使用独立字段与数据范围。 */
+    financePrepayment(FinanceKind.prepayment),
     /** 应付期初余额。 */
     financePayableopening(FinanceKind.payableopening),
     /** 应付调账。 */
@@ -154,6 +165,19 @@ public enum PageModule {
 
     public final String title, prefix, source, table, kind, codeField, nameField;
     private final DataScopeTypeEnum scope;
+
+    /** 读取通知类别 -> 固定资源、权限和记录范围 -> 保留共表类别以便工作簿逐条校验。 */
+    PageModule(NoticeKind document) {
+        // 和原通知单使用同一资源与操作权限。
+        this(document.title, document.permission, document.resource, "notice_document", document.name(),
+                "number", "", document.scope);
+    }
+
+    /** 核对表名 -> 仅对通知单返回服务端固定的类别，其余模块返回空。 */
+    public NoticeKind notice() {
+        // 禁止从客户端读取共表类别。
+        return "notice_document".equals(table) ? NoticeKind.valueOf(kind) : null;
+    }
 
     /** 读取检验目录 -> 使用共表固定类别和独立的操作权限。 */
     PageModule(SupplyKind document) {

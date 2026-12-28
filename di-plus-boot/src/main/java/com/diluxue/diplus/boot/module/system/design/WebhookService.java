@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot.module.system.design;
 
 import com.diluxue.diplus.boot.module.business.sales.service.SalesService;
+import com.diluxue.diplus.boot.module.business.mps.service.MpsService;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
@@ -198,6 +199,8 @@ public class WebhookService {
                     || stock!=null && stock.transitions().contains(flow.trigger())
                     || finance!=null && finance.transitions().contains(flow.trigger())
                     || module==PageModule.salesOrder && SalesService.TRANSITIONS.contains(flow.trigger())
+                    || module==PageModule.mpsOrder && MpsService.TRANSITIONS.contains(flow.trigger())
+                    || module.notice()!=null && module.notice().transitions().contains(flow.trigger())
                     || module.supply()!=null && module.supply().delivery() && Set.of("void","reverse","deliveryBatch").contains(flow.trigger())
                     || module.supply()!=null && module.supply().inspection() && Set.of("void","reverse","inspectionBatch").contains(flow.trigger())
                     || resource.startsWith("sample") && flow.trigger().equals("void")
@@ -220,12 +223,18 @@ public class WebhookService {
                     || notifications.supported(resource,flow.trigger())),
                     "不支持的按钮动作");
             String key=entry.getKey();
+            // 日历按月补缺不产生新建按钮事件，制单从生产单下达不支持复制。
+            if (module==PageModule.workday) require(Set.of("manual","save","click").contains(flow.trigger()));
+            if (module==PageModule.mpsOrder) require(!"copy".equals(flow.trigger()));
             String expected=switch(flow.trigger()){
                 case "enable" -> "启用";
                 case "void" -> "作废";
                 case "return" -> "归还";
                 case "inspectionBatch" -> "批量检验";
                 case "deliveryBatch" -> "批量送货";
+                case "allocate" -> "配库";
+                case "release" -> "取消配库";
+                case "transfer" -> "转领料";
                 case "settle" -> "结算";
                 case "unsettle" -> "撤销结算";
                 case "close" -> "关闭余量";
@@ -264,8 +273,9 @@ public class WebhookService {
             if(flow.trigger().equals("click"))require(Set.of("详情","详情·查看款色","详情·查看款码","详情·译名与配色").contains(key));
             if(flow.trigger().equals("saved"))require(key.startsWith("详情·") && !key.equals("详情·保存"));
             if(flow.trigger().equals("save"))require(key.equals("详情·保存") ||
-                    key.equals("保存") && Set.of("materialControl","productSizePart").contains(resource));
-            if(flow.trigger().equals("create"))require(key.equals("新建"));
+                    key.equals("保存") && Set.of("materialControl","productSizePart","workday").contains(resource));
+            // 制单必须从生产订单下达，不能复用普通的新建按钮。
+            if(flow.trigger().equals("create"))require(key.equals(module==PageModule.mpsOrder ? "从生产订单下达" : "新建"));
             if(flow.trigger().equals("copy"))require(key.equals("复制新增"));
             var target=read(Long.parseLong(flow.hook()));
             if(entry.getKey().startsWith("明细·")){

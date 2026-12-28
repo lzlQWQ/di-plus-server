@@ -14,6 +14,10 @@ import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKi
 import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationService;
 import com.diluxue.diplus.boot.module.business.finance.service.FinanceKind;
 import com.diluxue.diplus.boot.module.business.finance.service.FinanceService;
+import com.diluxue.diplus.boot.module.business.mps.service.MpsService;
+import com.diluxue.diplus.boot.module.business.notice.service.NoticeKind;
+import com.diluxue.diplus.boot.module.business.notice.service.NoticeService;
+import com.diluxue.diplus.boot.module.business.workday.service.WorkdayService;
 import com.diluxue.diplus.boot.module.business.sales.service.SalesService;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyService;
@@ -50,6 +54,14 @@ class StockPageRecordsTest {
     private final PlatformTransactionManager tx = mock(PlatformTransactionManager.class);
     private final TransactionStatus status = mock(TransactionStatus.class);
     private final SalesService sales=mock(SalesService.class);
+    /** 制单批改需重新复核生产单。 */
+    private final MpsService mps=mock(MpsService.class);
+    /** 通知按类别分别校验仓库和来源。 */
+    private final NoticeService notices=mock(NoticeService.class);
+    /** 日历以已生成日期版本为准。 */
+    private final WorkdayService workdays=mock(WorkdayService.class);
+    /** 将本人关联查看范围与原始范围分别模拟。 */
+    private final DataScopeResolver scopes=mock(DataScopeResolver.class);
     private PageRecords records;
 
     /** 配置已登录用户 -> 准备各业务服务、页面和事务 -> 保持其他模块默认无权。 */
@@ -70,7 +82,8 @@ class StockPageRecordsTest {
         when(fields.canView("stockSelfin","status")).thenReturn(true);
         // 新单据授予状态查看权，避免对来源权限的断言被其他权限提前拦截。
         for (var module:List.of(PageModule.financeAdvance, PageModule.supplyFabricQuality, PageModule.salesOrder,
-                PageModule.supplyFabricDelivery, PageModule.financePayout,
+                PageModule.supplyFabricDelivery, PageModule.financePayout, PageModule.financePrepayment,
+                PageModule.mpsOrder, PageModule.noticeFabric, PageModule.noticeAccessory,
                 PageModule.stockFactoryreject, PageModule.stockSalereturn)) {
             // 统一页面版本便于覆盖批量写入和来源撤权。
             when(layouts.current(module.name())).thenReturn(new PageDesignDao.Page(module.name(),7,"{}"));
@@ -79,7 +92,6 @@ class StockPageRecordsTest {
         when(fields.canView("cooperationRefund","status")).thenReturn(true);
         when(fields.canView("basicWarehouse","code")).thenReturn(true);
         when(fields.canView("basicWarehouse","name")).thenReturn(true);
-        var scopes = mock(DataScopeResolver.class);
         when(scopes.resolve(any())).thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.ALL,77L,List.of()));
         when(tx.getTransaction(any())).thenReturn(status);
         @SuppressWarnings("unchecked")
@@ -99,7 +111,20 @@ class StockPageRecordsTest {
         @SuppressWarnings("unchecked")
         ObjectProvider<SalesService> salesProvider=mock(ObjectProvider.class);
         when(salesProvider.getObject()).thenReturn(sales);
-        records = new PageRecords(design,layouts,dao,fields,scopes,supply,provider,coopProvider,ruleProvider,financeProvider,salesProvider,tx);
+        // 工作日历与业务单据用同一布局版本，但无审核状态。
+        when(layouts.current("workday")).thenReturn(new PageDesignDao.Page("workday",7,"{}"));
+        // 三个服务均在相应模块实际访问时才加载。
+        @SuppressWarnings("unchecked")
+        ObjectProvider<MpsService> mpsProvider=mock(ObjectProvider.class);
+        when(mpsProvider.getObject()).thenReturn(mps);
+        @SuppressWarnings("unchecked")
+        ObjectProvider<NoticeService> noticeProvider=mock(ObjectProvider.class);
+        when(noticeProvider.getObject()).thenReturn(notices);
+        @SuppressWarnings("unchecked")
+        ObjectProvider<WorkdayService> calendarProvider=mock(ObjectProvider.class);
+        when(calendarProvider.getObject()).thenReturn(workdays);
+        records = new PageRecords(design,layouts,dao,fields,scopes,supply,provider,coopProvider,ruleProvider,financeProvider,
+                salesProvider,mpsProvider,noticeProvider,calendarProvider,tx);
     }
 
     @AfterEach
@@ -200,7 +225,7 @@ class StockPageRecordsTest {
     @Test void deliveryAndAccountWorkbookRequireSourcePermission() {
         var grants=new UserPermission();
         RequestUtil.setPermissionSource(() -> grants);
-        for (var module:List.of(PageModule.supplyFabricDelivery,PageModule.financePayout)) {
+        for (var module:List.of(PageModule.supplyFabricDelivery,PageModule.financePayout,PageModule.financePrepayment)) {
             var prefix=module.prefix;
             grants.setPermissionList(List.of(prefix+"query",prefix+"import",prefix+"update"));
             assertThrows(BusinessException.class,()->records.excel(module,true));
@@ -213,6 +238,90 @@ class StockPageRecordsTest {
                 verify(dao).count(argThat(q->q.ids().equals(List.of(1L)) && q.warehouses().isEmpty()));
             }
         }
+    }
+
+    /** 各自声明可见来源 -> 查阅计数前必须取交集 -> 业务服务拒绝修改时不允许写入任何扩展值。 */
+    @Test void productionExtensionsFollowOriginalSourceAndWarehouse() {
+        // 申请两个主键，来源权限只允许一个。
+        var ids=List.of(7L,8L);
+        when(mps.extensionWritable()).thenReturn(true);
+        when(mps.extensionIds(ids)).thenReturn(List.of(8L));
+        when(notices.extensionIds(NoticeKind.fabric,ids)).thenReturn(List.of(7L));
+        when(notices.extensionIds(NoticeKind.accessory,ids)).thenReturn(List.of());
+        // 写入时模拟原单权限或状态变动。
+        doThrow(BusinessException.class).when(mps).verifyExtensionUpdate(8L);
+        doThrow(BusinessException.class).when(notices).verifyExtensionUpdate(any(),eq(8L));
+        for (var module:List.of(PageModule.mpsOrder,PageModule.noticeFabric,PageModule.noticeAccessory)) {
+            // 各入口只有当前业务权限，禁止跨单借用。
+            var grants=new UserPermission();
+            grants.setPermissionList(List.of(module.queryPermission(),module.updatePermission(),module.prefix+"import"));
+            RequestUtil.setPermissionSource(() -> grants);
+            // 仅通知受发料仓限制，空来源必须保留为空集。
+            records.list(module,null,null,1,20,ids);
+            verify(dao).count(argThat(q->q.module().equals(module.name()) &&
+                    q.ids().equals(module==PageModule.mpsOrder ? List.of(8L)
+                            : module==PageModule.noticeFabric ? List.of(7L) : List.of())
+                    && q.warehouses().size()==(module==PageModule.mpsOrder ? 0 : 1)));
+            assertThrows(BusinessException.class,()->records.update(module,List.of(new PageRecords.Patch(8L,1,7,Map.of()))));
+        }
+        // 任一来源复核失败不得继续锁定或写入。
+        verify(tx,times(3)).rollback(status);
+        verify(dao,never()).rows(any());
+    }
+
+    /** 关联用户可读 -> 导出单独复核操作 -> 只按原始范围生成工作簿，查询仍保留原有关联条件。 */
+    @Test void linkedViewerCannotExportProductionOrFinancialEntries() {
+        // 用不同范围对象区分查看、导出两个入口，防止普通查看权被复用。
+        var linked=new ResolvedDataScope(ResolvedDataScope.Kind.ALL,77L,List.of());
+        var original=new ResolvedDataScope(ResolvedDataScope.Kind.SELF,77L,List.of());
+        for (var module:List.of(PageModule.mpsOrder,PageModule.noticeFabric,PageModule.noticeAccessory,PageModule.financePrepayment)) {
+            // 同一用户在各模块可通过人员关联看到其他单据，但只允许导出自己创建的单据。
+            when(scopes.read(module.scope())).thenReturn(linked);
+            when(scopes.resolve(module.scope())).thenReturn(original);
+            var grants=new UserPermission();
+            grants.setPermissionList(List.of(module.queryPermission()));
+            RequestUtil.setPermissionSource(() -> grants);
+            // 缺本模块导出权时直接拒绝，授予后查询与导出仍按各自范围。
+            assertThrows(BusinessException.class,()->records.exportRows(module,null,null));
+            grants.setPermissionList(List.of(module.queryPermission(),module.prefix+"export"));
+            records.list(module,null,null,1,20,null);
+            records.exportRows(module,null,null);
+            verify(dao).count(argThat(q -> q.module().equals(module.name()) && q.scope()==linked));
+            verify(dao).count(argThat(q -> q.module().equals(module.name()) && q.scope()==original));
+        }
+    }
+
+    /** 日期撤权 -> 导出和批改拒绝 -> 重新授权仍需校验已生成日期及版本。 */
+    @Test void calendarExtensionsRequireViewablePersistedDay() {
+        // 只有动态值维护操作权，没有日期查看权。
+        var grants=new UserPermission();
+        grants.setPermissionList(List.of("basic:workday:query","basic:workday:update","basic:workday:import","basic:workday:export"));
+        RequestUtil.setPermissionSource(() -> grants);
+        assertThrows(BusinessException.class,()->records.excel(PageModule.workday,false));
+        assertThrows(BusinessException.class,()->records.excel(PageModule.workday,true));
+        // 日期可见后仍不能修改未生成或版本过期的行。
+        when(fields.canView("workday","day")).thenReturn(true);
+        doThrow(BusinessException.class).when(workdays).updateExtensions(7L,2,Map.of());
+        assertThrows(BusinessException.class,()->records.update(PageModule.workday,List.of(new PageRecords.Patch(7L,2,7,Map.of()))));
+        verify(workdays).updateExtensions(7L,2,Map.of());
+        verify(tx).rollback(status);
+        verifyNoInteractions(dao);
+    }
+
+    /** 日期批改委派原服务逐日审计 -> 仅统计实际变化 -> 不调用通用版本更新。 */
+    @Test void calendarBatchUsesAuditedWriter() {
+        // 同一批两条有效日期，第一条保持原值。
+        var grants=new UserPermission();
+        grants.setPermissionList(List.of("basic:workday:query","basic:workday:update"));
+        RequestUtil.setPermissionSource(() -> grants);
+        when(fields.canView("workday","day")).thenReturn(true);
+        when(workdays.updateExtensions(8L,2,Map.of())).thenReturn(true);
+        // 原服务返回布尔值，通用入口按实际变动计数。
+        assertEquals(1,records.update(PageModule.workday,List.of(
+                new PageRecords.Patch(7L,1,7,Map.of()),new PageRecords.Patch(8L,2,7,Map.of()))));
+        verify(workdays).updateExtensions(7L,1,Map.of());
+        verify(workdays).updateExtensions(8L,2,Map.of());
+        verifyNoInteractions(dao);
     }
 
     /** 撤销销售规格权限，必须在读取动态值之前按主键顺序复核并回滚。 */

@@ -98,6 +98,12 @@ import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.vo.CooperationFields;
 import com.diluxue.diplus.boot.module.business.finance.domain.vo.FinanceFields;
 import com.diluxue.diplus.boot.module.business.finance.service.FinanceService;
+import com.diluxue.diplus.boot.module.business.mps.domain.vo.MpsFields;
+import com.diluxue.diplus.boot.module.business.mps.service.MpsService;
+import com.diluxue.diplus.boot.module.business.notice.domain.vo.NoticeFields;
+import com.diluxue.diplus.boot.module.business.notice.service.NoticeService;
+import com.diluxue.diplus.boot.module.business.workday.domain.vo.WorkdayVO;
+import com.diluxue.diplus.boot.module.business.workday.service.WorkdayService;
 import com.diluxue.diplus.boot.module.business.sales.service.SalesService;
 import com.diluxue.diplus.boot.module.business.sales.domain.vo.SalesFields;
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockFields;
@@ -130,6 +136,10 @@ public class WebhookSources {
     /** 确定业务模块 -> 共表按资源匹配独立输出模型，单表匹配固定类型 -> 未登记的来源拒绝。 */
     static Class<?> model(PageModule module) {
         if (module==PageModule.salesOrder) return SalesFields.Edit.class;
+        if (module==PageModule.mpsOrder) return MpsFields.Edit.class;
+        if (module==PageModule.noticeFabric) return NoticeFields.Fabric.class;
+        if (module==PageModule.noticeAccessory) return NoticeFields.Accessory.class;
+        if (module==PageModule.workday) return WorkdayVO.class;
         if (module.stock() != null || module.cooperation() != null || module.finance() != null) {
             // 共表单据的字段模型按授权资源精确对应，不能复用相邻单据的字段清单。
             Class<?> fields = module.finance() != null ? FinanceFields.class
@@ -331,6 +341,10 @@ public class WebhookSources {
     private Object read(PageModule module, Long id, Set<String> paths) {
         // 销售单按当前身份复核来源，禁止使用客户端提供的行内容。
         if (module==PageModule.salesOrder) return beans.getBean(SalesService.class).snapshot(id);
+        // 使用授权裁剪的真实业务详情，禁止凭客户端来源键拼装外发内容。
+        if (module==PageModule.mpsOrder) return beans.getBean(MpsService.class).webhook(id,paths);
+        if (module.notice()!=null) return beans.getBean(NoticeService.class).webhook(module.notice(),id);
+        if (module==PageModule.workday) return beans.getBean(WorkdayService.class).webhook(id);
         if (module.finance() != null) {
             // 会计科目、往来单位、币种和资金账户须重新按当前身份核验。
             return beans.getBean(FinanceService.class).snapshot(module.finance(), id);

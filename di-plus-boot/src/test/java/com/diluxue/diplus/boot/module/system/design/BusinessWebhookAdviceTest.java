@@ -5,6 +5,9 @@ import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKi
 import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
 import com.diluxue.diplus.boot.module.business.sample.service.SampleKind;
 import com.diluxue.diplus.boot.module.business.finance.service.FinanceKind;
+import com.diluxue.diplus.boot.module.business.mps.domain.dto.MpsUpdateDTO;
+import com.diluxue.diplus.boot.module.business.notice.service.NoticeKind;
+import com.diluxue.diplus.boot.module.business.workday.domain.dto.WorkdayDTO;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
 import java.util.List;
 import java.util.Set;
@@ -14,6 +17,39 @@ import static org.junit.jupiter.api.Assertions.*;
 class BusinessWebhookAdviceTest {
     record Command(boolean disabledFlag,List<Target> targets) {}
     record Target(long id) {}
+
+    /** 检查控制器归属 -> 对照制单和通知动作 -> 验证日期批量主键只来自成功保存的行。 */
+    @Test void productionAndCalendarUseTheirOwnActions() throws Exception {
+        // 通知控制器共用路由，不能按类名猜测面辅料。
+        var handlers=BusinessWebhookAdvice.handlers();
+        assertEquals(PageModule.mpsOrder,handlers.get("MpsController"));
+        assertEquals(PageModule.workday,handlers.get("WorkdayController"));
+        assertFalse(handlers.containsKey("NoticeController"));
+        // 制单可以反审核，禁止配库和删除后再回读。
+        var mps=new MpsUpdateDTO.Transition(9L,1);
+        assertEquals("unapprove",BusinessWebhookAdvice.action("executeTransition",mps,new Object[]{"unapprove",mps}));
+        assertNull(BusinessWebhookAdvice.action("executeTransition",mps,new Object[]{"allocate",mps}));
+        assertNull(BusinessWebhookAdvice.action("executeTransition",mps,new Object[]{"delete",mps}));
+        for (var kind:NoticeKind.values()) {
+            // 共享表必须以确切类别定位，不能借另一类的权限和按钮触发。
+            var module=PageModule.valueOf(kind.resource);
+            assertSame(kind,module.notice());
+            assertEquals(kind.scope,module.scope());
+            assertEquals(kind.permission,module.prefix);
+            assertEquals("design:"+kind.resource+":webhook",module.webhookPermission());
+            assertEquals(Set.of("dueDate","remark"),PageDesignService.configurable(kind.resource));
+            assertTrue(DetailColumn.sections(kind.resource).containsKey("lines"));
+            for (String action:List.of("allocate","release","transfer","approve","void")) {
+                assertEquals(action,BusinessWebhookAdvice.action("executeTransition",null,new Object[]{kind,action,null}));
+            }
+            assertNull(BusinessWebhookAdvice.action("executeTransition",null,new Object[]{kind,"post",null}));
+            assertNull(BusinessWebhookAdvice.action("executeTransition",null,new Object[]{kind,"delete",null}));
+        }
+        // 不将更新响应中的记录数误作工作日历主键。
+        var days=new WorkdayDTO.Update(List.of(new WorkdayDTO.Patch(17L,1,"WORK",null,null),
+                new WorkdayDTO.Patch(25L,0,"REST",null,null)));
+        assertEquals(List.of(17L,25L),BusinessWebhookAdvice.identifiers(days,PageModule.workday,"update"));
+    }
 
     @Test void batchCreationOnlyTriggersForInspections() throws Exception {
         for (var kind : List.of(SupplyKind.FabricQuality,SupplyKind.AccessoryQuality)) {

@@ -630,7 +630,8 @@ class PageDesignTest {
         // 仓库查与改须同时生效。
         var warehouse=new ResolvedDataScope(ResolvedDataScope.Kind.WAREHOUSES,17L,List.of(),null,List.of(5L));
         // 验证新类型单据在共表中按类型、状态与归属隔离。
-        for (var module : List.of(PageModule.financeAdvance, PageModule.stockSale, PageModule.supplyFabricQuality)) {
+        for (var module : List.of(PageModule.financeAdvance, PageModule.stockSale, PageModule.supplyFabricQuality,
+                PageModule.noticeFabric, PageModule.noticeAccessory)) {
             // 模拟无转单权限、已锁定的动态字段更新。
             var lock=new PageRecords.Query(module.name(),module.source,module.table,module.kind,false,false,true,false,true,
                     self,module.finance()!=null ? List.of() : List.of(warehouse,warehouse),null,null,List.of(),0,1,6L,true,false,null);
@@ -643,19 +644,28 @@ class PageDesignTest {
             assertEquals(module==PageModule.stockSale,sql.contains("sl.source_line_idISNOTNULL"),sql);
             assertEquals(module.finance()==null ? 2 : 0,sql.split("t.warehouse_idIN",-1).length-1,sql);
         }
-        // 送货和销售不依赖仓库，独立的销售表没有共表类别列。
-        for (var module:List.of(PageModule.salesOrder, PageModule.supplyFabricDelivery, PageModule.supplyAccessoryDelivery,
+        // 送货、制单和销售不依赖仓库，独立的销售、制单表没有共表类别列。
+        for (var module:List.of(PageModule.salesOrder, PageModule.mpsOrder, PageModule.financePrepayment,
+                PageModule.supplyFabricDelivery, PageModule.supplyAccessoryDelivery,
                 PageModule.financeReceivablestatement, PageModule.financePayablestatement, PageModule.financeReceipt, PageModule.financePayout)) {
             var lock=new PageRecords.Query(module.name(),module.source,module.table,module.kind,false,false,true,false,true,
                     self,List.of(),null,null,List.of(),0,1,6L,true,false,null);
             var update=touch.getBoundSql(Map.of("q",lock,"version",1,"user",17L)).getSql().replaceAll("\\s+","");
             assertTrue(update.contains("UPDATE"+module.table+"tSET") && update.contains("t.create_by=?")
                     && update.contains("t.status='DRAFT'") && update.contains("t.deleted=0") && !update.contains("warehouse_id"),update);
-            assertEquals(module!=PageModule.salesOrder,update.contains("t.kind=?"),update);
+            assertEquals(!module.kind.isEmpty(),update.contains("t.kind=?"),update);
             var select=rows.getBoundSql(lock).getSql().replaceAll("\\s+","");
             assertTrue(select.contains("t.number") && select.contains("t.create_by=?") && select.contains("FORUPDATE"),select);
-            assertEquals(module!=PageModule.salesOrder,select.contains("t.kind=?"),select);
+            assertEquals(!module.kind.isEmpty(),select.contains("t.kind=?"),select);
         }
+        // 日历按自然日期定位已生成记录，不得引用不存在的逻辑删除列。
+        var calendar=new PageRecords.Query("workday","workday","basic_workday","",false,false,true,false,true,
+                null,List.of(),null,null,List.of(),0,1,6L,true,false,null);
+        // 工作簿按日期列读取，但写入必须经过原日历审计。
+        var days=rows.getBoundSql(calendar).getSql().replaceAll("\\s+","");
+        assertTrue(days.contains("CAST(t.work_dateASCHAR)") && days.contains("basic_workday") && !days.contains("t.deleted"),days);
+        var saveDay=touch.getBoundSql(Map.of("q",calendar,"version",1,"user",17L)).getSql().replaceAll("\\s+","");
+        assertTrue(saveDay.contains("UPDATEbasic_workdaytSET") && saveDay.contains("AND1=0") && !saveDay.contains("t.deleted"),saveDay);
         // 检验员使用真实主表人员列，不进入自定义字段值表。
         var inspection=new PageRecords.Query("supplyAccessoryQuality","supplyAccessoryQuality","supply_record","AccessoryQuality",
                 false,false,true,false,true,self,List.of(warehouse),List.of(1L),null,

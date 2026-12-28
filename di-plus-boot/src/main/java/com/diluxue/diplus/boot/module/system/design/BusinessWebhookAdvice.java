@@ -4,6 +4,10 @@ import com.diluxue.diplus.boot.module.business.sales.service.SalesService;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
 import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKind;
 import com.diluxue.diplus.boot.module.business.finance.service.FinanceKind;
+import com.diluxue.diplus.boot.module.business.mps.domain.dto.MpsUpdateDTO;
+import com.diluxue.diplus.boot.module.business.mps.service.MpsService;
+import com.diluxue.diplus.boot.module.business.notice.service.NoticeKind;
+import com.diluxue.diplus.boot.module.business.workday.domain.dto.WorkdayDTO;
 import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
 import com.diluxue.diplus.boot.module.business.sales.domain.dto.SalesUpdateDTO;
@@ -31,9 +35,10 @@ public class BusinessWebhookAdvice {
         for(var module:PageModule.values()) {
             // 多种单据共享同一控制器，必须依据请求已绑定的枚举确定实际业务。
             if(module.original() || module.projection() || module.supply()!=null || module.cooperation()!=null
-                    || module.stock()!=null || module.finance()!=null) continue;
+                    || module.stock()!=null || module.finance()!=null || module.notice()!=null) continue;
             String name=switch(module) {
                 case salesOrder -> "Sales";
+                case mpsOrder -> "Mps";
                 case materialControl -> "MaterialOverageControl";
                 case customer -> "CustomerArchive";
                 default -> Character.toUpperCase(module.name().charAt(0))+module.name().substring(1);
@@ -62,6 +67,9 @@ public class BusinessWebhookAdvice {
             } else if(controller.equals("CooperationController") && args[0] instanceof CooperationKind kind) {
                 module=PageModule.valueOf(kind.resource);
             } else if(controller.equals("StockController") && args[0] instanceof StockKind kind) {
+                module=PageModule.valueOf(kind.resource);
+            } else if(controller.equals("NoticeController") && args[0] instanceof NoticeKind kind) {
+                // 领料通知严格使用原路由绑定的面辅料类别。
                 module=PageModule.valueOf(kind.resource);
             } else if(controller.equals("FinanceController") && args[0] instanceof FinanceKind kind) {
                 // 避免同表应收和应付单据共用错误的按钮配置。
@@ -108,10 +116,14 @@ public class BusinessWebhookAdvice {
                 // 销售单的独立控制器不传共表类别，必须同时匹配销售命令和白名单。
                 if (args.length==2 && input instanceof SalesUpdateDTO.Transition && args[0] instanceof String action)
                     yield SalesService.TRANSITIONS.contains(action) ? action : null;
+                // 制单与通知仅允许已落库且仍存在的单据触发回读。
+                if (args.length==2 && input instanceof MpsUpdateDTO.Transition && args[0] instanceof String action)
+                    yield !"delete".equals(action) && MpsService.TRANSITIONS.contains(action) ? action : null;
                 if (args.length!=3 || !(args[1] instanceof String transition)) yield null;
                 // 仅分派本单据实际可执行的动作，删除后不可重读或投递。
                 if (args[0] instanceof CooperationKind kind) yield !"delete".equals(transition) && kind.transitions().contains(transition) ? transition : null;
                 if (args[0] instanceof StockKind kind) yield !"delete".equals(transition) && kind.transitions().contains(transition) ? transition : null;
+                if (args[0] instanceof NoticeKind kind) yield !"delete".equals(transition) && kind.transitions().contains(transition) ? transition : null;
                 // 财务过账、反审核和冲销只能在原操作成功后通知。
                 if (args[0] instanceof FinanceKind kind) yield kind.transitions().contains(transition) ? transition : null;
                 // 检验单可由已审核直接冲销，不经过库存过账步骤。
@@ -143,7 +155,12 @@ public class BusinessWebhookAdvice {
         request.setAttribute(key,ids,0);
     }
 
+    /** 按提交方式提取原始命令主键 -> 日历取整批日期，矩阵合并本次新增行 -> 返回已提交且去重的记录标识。 */
     static List<Long> identifiers(Object input,PageModule module,String method) throws ReflectiveOperationException {
+        if (module==PageModule.workday && method.equals("update") && input instanceof WorkdayDTO.Update days) {
+            // 日历保存只返回数量，整批成功后只取已提交的主键重查，禁止使用请求里的字段值外发。
+            return days.days().stream().map(WorkdayDTO.Patch::id).distinct().toList();
+        }
         if (method.equals("batchSave")) {
             var request=org.springframework.web.context.request.RequestContextHolder.currentRequestAttributes();
             var created=new ArrayDeque<Long>();

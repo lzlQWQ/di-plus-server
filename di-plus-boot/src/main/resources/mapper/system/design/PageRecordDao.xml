@@ -40,6 +40,9 @@
             <when test="table == 'cooperation_document'">cooperation_document</when>
             <when test="table == 'stock_document'">stock_document</when>
             <when test="table == 'sales_order'">sales_order</when>
+            <when test="table == 'mps_order'">mps_order</when>
+            <when test="table == 'notice_document'">notice_document</when>
+            <when test="table == 'basic_workday'">basic_workday</when>
             <when test="table == 'finance_document'">finance_document</when>
             <when test="table == 'supply_record'">supply_record</when>
             <when test="table == 'basic_warehouse'">basic_warehouse</when>
@@ -67,6 +70,8 @@
             <when test="!showCode">NULL</when>
             <when test="route">pi.code</when>
             <when test="table == 'trade_order'">t.order_no</when>
+            <when test="table == 'mps_order' or table == 'notice_document'">t.number</when>
+            <when test="table == 'basic_workday'">CAST(t.work_date AS CHAR)</when>
             <when test="table == 'supply_record' or table == 'sample_document' or table == 'cooperation_document' or table == 'stock_document' or table == 'finance_document' or table == 'sales_order'">t.number</when>
             <when test="source == 'materialControl'">CAST(t.min_qty AS CHAR)</when>
             <otherwise>t.code</otherwise>
@@ -113,7 +118,7 @@
     <sql id="editable">
         <choose>
             <when test="!writable">FALSE</when>
-            <when test="table == 'cooperation_document' or table == 'stock_document' or table == 'basic_warehouse_rule'
+            <when test="table == 'cooperation_document' or table == 'stock_document' or table == 'basic_warehouse_rule' or table == 'notice_document'
                     or module == 'supplyFabricQuality' or module == 'supplyAccessoryQuality'">
                 <choose>
                     <when test="table == 'basic_warehouse_rule'">TRUE</when>
@@ -147,7 +152,7 @@
                     </choose>
                 </if>
             </when>
-            <when test="table == 'sample_document' or table == 'supply_record' or table == 'trade_order' or table == 'finance_document' or table == 'sales_order'">t.status='DRAFT'</when>
+            <when test="table == 'sample_document' or table == 'supply_record' or table == 'trade_order' or table == 'finance_document' or table == 'sales_order' or table == 'mps_order'">t.status='DRAFT'</when>
             <when test="source == 'productColor'">t.approved_flag=0</when>
             <when test="source == 'partnerSupplier'">EXISTS (SELECT 1 FROM partner_supplier ps WHERE ps.id=t.id AND ps.deleted=0 AND ps.check_state=0)</when>
             <when test="source == 'customer'">t.check_state=0</when>
@@ -167,7 +172,8 @@
         <if test="route"> JOIN product_item pi ON pi.id=t.item_id </if>
         <if test="style"> JOIN product_item pi ON pi.id=t.style_id AND pi.deleted=0 </if>
         WHERE 1=1
-        <if test="!route">AND t.deleted=0</if>
+        <!-- 日历不删除日期，未生成日期没有持久主键。 -->
+        <if test="!route and table != 'basic_workday'">AND t.deleted=0</if>
         <if test="module == 'productBarcode' or module == 'productPrice'">AND t.owner_set_id IS NULL</if>
         <if test="module == 'productPrice'">
             AND (sku.tag_price IS NOT NULL OR sku.out_price IS NOT NULL OR sku.cost_price IS NOT NULL OR sku.price_approved_flag=1)
@@ -256,6 +262,8 @@
                <if test="module == 'productBarcode' or module == 'productPrice'">t.id item_id,</if>
                (<include refid="editable"/><if test="scope != null and scope.links != null"> AND (<include refid="baseRange"/>)</if>) editable
         <include refid="from"/> ORDER BY
+        <if test="table == 'basic_workday'">t.work_date DESC,</if>
+        <if test="table == 'notice_document' or table == 'mps_order'">t.create_time DESC,</if>
         <if test="table == 'cooperation_document' or table == 'stock_document' or table == 'finance_document'
                 or module == 'supplyFabricQuality' or module == 'supplyAccessoryQuality'
                 or module == 'supplyFabricDelivery' or module == 'supplyAccessoryDelivery' or table == 'sales_order'">t.create_time DESC,</if>
@@ -290,9 +298,12 @@
         <bind name="module" value="q.module"/>
         UPDATE <include refid="table"/> t SET version=version+1,update_by=#{user},update_time=NOW()
         WHERE <include refid="pk"/>=#{q.id} AND version=#{version}
-        <if test="!route">AND t.deleted=0</if>
+        <!-- 工作日历的动态值、版本和逐日变更在原服务一并处理，通用更新不允许旁路。 -->
+        <if test="table == 'basic_workday'">AND 1=0</if>
+        <if test="!route and table != 'basic_workday'">AND t.deleted=0</if>
         <!-- 已锁定的单据仍按实际类别、写入范围、仓库和草稿状态更新，不使用本人关联的额外查看范围。 -->
         <if test="table == 'finance_document' or table == 'stock_document'
+                or table == 'notice_document' or table == 'mps_order'
                 or module == 'supplyFabricQuality' or module == 'supplyAccessoryQuality'
                 or module == 'supplyFabricDelivery' or module == 'supplyAccessoryDelivery' or table == 'sales_order'">
             <bind name="scope" value="q.scope"/>
@@ -302,7 +313,7 @@
             <bind name="canTransfer" value="q.canTransfer"/>
             <bind name="writable" value="q.writable"/>
             <bind name="warehouseEdit" value="q.warehouseEdit"/>
-            <if test="table != 'sales_order'">AND t.kind=#{q.kind}</if>
+            <if test="table != 'sales_order' and table != 'mps_order'">AND t.kind=#{q.kind}</if>
             AND (<include refid="editable"/>)
             <choose>
                 <when test="scope != null">AND (<include refid="baseRange"/>)</when>
