@@ -42,12 +42,19 @@ public class SampleLine extends BaseEntity implements DetailColumn {
     /** 尺码。 */
     @TableField(value = "biz_size", updateStrategy = FieldStrategy.ALWAYS)
     public String size;
+    /** 已审样品单的逐件码。历史和按件数借样的明细不填。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public String pieceCode;
     /** 员工。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public Long employeeId;
     /** 样板节点。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public Long nodeId;
+    /** 排期工序对应的评审问题。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public Long repairLineId;
     /** 开始日期。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public LocalDate startDate;
@@ -63,6 +70,19 @@ public class SampleLine extends BaseEntity implements DetailColumn {
     /** 建议。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public String suggestion;
+    /** 评审图片只能绑定通用目录的授权文件。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public Long reviewImageId;
+    /** 位置采用百分数以适配图片缩放。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public BigDecimal pointX;
+    /** 自图片顶部起的纵向百分数。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public BigDecimal pointY;
+    /** 图片批注原文不写入操作日志。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public String annotation;
     /** 进度（%）。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public BigDecimal progress;

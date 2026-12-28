@@ -14,6 +14,19 @@ public interface SampleDocumentDao extends BaseMapper<SampleDocument> {
     @Select("SELECT id FROM sample_document WHERE id=#{id} AND deleted=0 FOR UPDATE")
     Long lock(Long id);
 
+    /** 持有评审行锁后检查占用。仅用于互斥校验，不能将结果返回给调用者。 */
+    @Select("SELECT schedule_id FROM sample_repair_link WHERE review_id=#{reviewId}")
+    Long repairOwner(Long reviewId);
+
+    /** 授权并写入排期后，原子占用已审核的返修来源。 */
+    @Insert("INSERT INTO sample_repair_link(review_id,schedule_id,create_by,create_time) VALUES (#{reviewId},#{scheduleId},#{operator},#{time})")
+    int linkRepair(@Param("reviewId") Long reviewId,@Param("scheduleId") Long scheduleId,
+                   @Param("operator") Long operator,@Param("time") java.time.LocalDateTime time);
+
+    /** 删除临时占用须匹配两端主键，历史业务单据不变。 */
+    @Delete("DELETE FROM sample_repair_link WHERE review_id=#{reviewId} AND schedule_id=#{scheduleId}")
+    int unlinkRepair(@Param("reviewId") Long reviewId,@Param("scheduleId") Long scheduleId);
+
     /** 与工资占用串行，等待来源作废后必须读到当前状态。 */
     @Select("SELECT id FROM sample_document WHERE id=#{id} AND kind IN ('progress','capacity') AND deleted=0 AND status='APPROVED' FOR UPDATE")
     Long lockWork(Long id);

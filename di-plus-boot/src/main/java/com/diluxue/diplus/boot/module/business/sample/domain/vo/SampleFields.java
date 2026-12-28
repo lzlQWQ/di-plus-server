@@ -48,6 +48,10 @@ public final class SampleFields {
         private Boolean price;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "明细备注", editable = true, order = 19)
         private Boolean lineRemark;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "报价款色", editable = true, order = 20)
+        private Boolean color;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "报价款码", editable = true, order = 21)
+        private Boolean size;
     }
 
     /** 报价单·新增可授权列。 */
@@ -79,11 +83,17 @@ public final class SampleFields {
         private Boolean price;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "明细备注", editable = true, order = 13)
         private Boolean lineRemark;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "报价款色", editable = true, order = 14)
+        private Boolean color;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "报价款码", editable = true, order = 15)
+        private Boolean size;
     }
 
     /** 样品订单可授权列。 */
     @FieldResource(value = "sampleOrder", name = "样品订单", purpose = FieldResource.Purpose.OUTPUT)
     public static class Order {
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "样衣逐件码", editable = false, order = 16)
+        private Boolean pieceCode;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单号", editable = false, order = 1)
         private Boolean number;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "状态", editable = false, order = 2)
@@ -146,6 +156,12 @@ public final class SampleFields {
     /** 样板排期可授权列。 */
     @FieldResource(value = "sampleSchedule", name = "样板排期", purpose = FieldResource.Purpose.OUTPUT)
     public static class Schedule {
+        /** 返修来源评审的查看及修改授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "返修来源评审", editable = true, order = 15)
+        private Boolean repairReviewId;
+        /** 返修问题的查看及修改授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "返修问题", editable = true, order = 16)
+        private Boolean repairLineId;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单号", editable = false, order = 1)
         private Boolean number;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "状态", editable = false, order = 2)
@@ -179,6 +195,12 @@ public final class SampleFields {
     /** 样板排期·新增可授权列。 */
     @FieldResource(value = "sampleScheduleCreate", name = "样板排期·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class ScheduleCreate {
+        /** 返修来源评审的新增填写授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "返修来源评审", editable = true, order = 11)
+        private Boolean repairReviewId;
+        /** 返修问题的新增填写授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "返修问题", editable = true, order = 12)
+        private Boolean repairLineId;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "业务日期", editable = true, order = 1)
         private Boolean date;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "样品订单", editable = true, order = 2)
@@ -204,6 +226,18 @@ public final class SampleFields {
     /** 样衣评审可授权列。 */
     @FieldResource(value = "sampleReview", name = "样衣评审", purpose = FieldResource.Purpose.OUTPUT)
     public static class Review {
+        /** 评审图片的查看及修改授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "评审图片", editable = true, order = 15)
+        private Boolean reviewImageId;
+        /** 图片横坐标（%）的查看及修改授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "图片横坐标（%）", editable = true, order = 16)
+        private Boolean pointX;
+        /** 图片纵坐标（%）的查看及修改授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "图片纵坐标（%）", editable = true, order = 17)
+        private Boolean pointY;
+        /** 图片批注的查看及修改授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "图片批注", editable = true, order = 18)
+        private Boolean annotation;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单号", editable = false, order = 1)
         private Boolean number;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "状态", editable = false, order = 2)
@@ -237,6 +271,18 @@ public final class SampleFields {
     /** 样衣评审·新增可授权列。 */
     @FieldResource(value = "sampleReviewCreate", name = "样衣评审·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class ReviewCreate {
+        /** 评审图片的新增填写授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "评审图片", editable = true, order = 11)
+        private Boolean reviewImageId;
+        /** 图片横坐标（%）的新增填写授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "图片横坐标（%）", editable = true, order = 12)
+        private Boolean pointX;
+        /** 图片纵坐标（%）的新增填写授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "图片纵坐标（%）", editable = true, order = 13)
+        private Boolean pointY;
+        /** 图片批注的新增填写授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "图片批注", editable = true, order = 14)
+        private Boolean annotation;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "业务日期", editable = true, order = 1)
         private Boolean date;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "样品订单", editable = true, order = 2)
@@ -262,6 +308,8 @@ public final class SampleFields {
     /** 样衣借还可授权列。 */
     @FieldResource(value = "sampleLoan", name = "样衣借还", purpose = FieldResource.Purpose.OUTPUT)
     public static class Loan {
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "样衣逐件码", editable = true, order = 19)
+        private Boolean pieceCode;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单号", editable = false, order = 1)
         private Boolean number;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "状态", editable = false, order = 2)
@@ -303,6 +351,8 @@ public final class SampleFields {
     /** 样衣借还·新增可授权列。 */
     @FieldResource(value = "sampleLoanCreate", name = "样衣借还·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class LoanCreate {
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "样衣逐件码", editable = true, order = 12)
+        private Boolean pieceCode;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "业务日期", editable = true, order = 1)
         private Boolean date;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "样品订单", editable = true, order = 2)

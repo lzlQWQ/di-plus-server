@@ -36,6 +36,12 @@ public class SampleDocument extends BaseEntity implements PageDesignService.Row 
     /** 客户。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public Long customerId;
+    /** 报价款色快照。旧单没有指定时保留空值。 */
+    @TableField(value = "quote_color", updateStrategy = FieldStrategy.ALWAYS)
+    public String color;
+    /** 报价款码快照。旧单没有指定时保留空值。 */
+    @TableField(value = "quote_size", updateStrategy = FieldStrategy.ALWAYS)
+    public String size;
     /** 加工费。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public BigDecimal laborCost;
@@ -54,6 +60,9 @@ public class SampleDocument extends BaseEntity implements PageDesignService.Row 
     /** 样品订单。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public Long sourceId;
+    /** 返修排期追溯原评审，作废仍保留来源。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public Long repairReviewId;
     /** 员工。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public Long employeeId;

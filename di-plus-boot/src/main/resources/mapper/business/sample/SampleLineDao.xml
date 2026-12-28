@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.sample.dao.SampleLineDao">
+    <!-- 全来源占用是防止重复借出的业务约束。已归还的逐件行不再占用，借单未全部归还也能再次借出。 -->
+    <select id="hasBorrowedPiece" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1 FROM sample_document h JOIN sample_line l ON l.document_id = h.id
+            WHERE h.source_id = #{source} AND h.id != #{exclude}
+              AND h.kind = 'loan' AND h.status IN ('DRAFT','APPROVED')
+              AND h.deleted = 0 AND l.deleted = 0
+              AND l.piece_code IN
+                <foreach collection="codes" item="code" open="(" separator="," close=")">#{code}</foreach>
+              AND NOT EXISTS (SELECT 1 FROM sample_return r
+                              WHERE r.line_id = l.id AND r.document_id = h.id)
+        )
+    </select>
+</mapper>

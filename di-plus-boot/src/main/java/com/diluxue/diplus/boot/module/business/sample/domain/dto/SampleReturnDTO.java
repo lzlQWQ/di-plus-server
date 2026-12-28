@@ -14,5 +14,11 @@ public record SampleReturnDTO(
         @NotEmpty @Size(max=500) List<@NotNull @Valid Item> lines) {
     /** 原行主键和本次归还正整数件数。 */
     public record Item(@NotNull @Positive @SerializeAsString Long lineId,
-                       @NotNull @Pattern(regexp="[1-9][0-9]{0,17}") String quantity) {}
+                       @NotNull @Pattern(regexp="[1-9][0-9]{0,17}") String quantity,
+                       @Size(max=64) String pieceCode) {
+        /** 兼容按款色码归还的旧调用，明确省略逐件码。 */
+        public Item(Long lineId, String quantity) {
+            this(lineId, quantity, null);
+        }
+    }
 }

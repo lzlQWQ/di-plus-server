@@ -12,6 +12,10 @@ import org.apache.ibatis.annotations.*;
 /** 明细随单头授权；借用额度合计仅在已锁定的订单上使用。 */
 @Mapper
 public interface SampleLineDao extends BaseMapper<SampleLine> {
+    /** 来源订单持锁期间检查跨单占用，调用端仅反馈冲突，不查询其他部门单号。 */
+    boolean hasBorrowedPiece(@Param("source") Long source, @Param("exclude") long exclude,
+                             @Param("codes") java.util.Set<String> codes);
+
     /** 进度及产能来源作废前检查；不返回工资单信息。 */
     @Select("SELECT EXISTS (SELECT 1 FROM sample_line s JOIN sample_line w ON w.active_work_line_id=s.id "
             + "WHERE s.document_id=#{id} AND w.deleted=0)")

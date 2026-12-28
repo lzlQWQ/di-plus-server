@@ -24,6 +24,16 @@ import org.springframework.web.bind.annotation.*;
 public class SampleReturnController {
     private final SampleService service;
 
+    /** 核验来源样品并分页返回逐件标签，指定 code 时仅匹配完整标签。 */
+    @GetMapping("/pieces")
+    @SaCheckPermission(value={"sample:loan:query","sample:loan:scan","sample:order:query"},type="admin")
+    @Operation(summary="查询样衣逐件码")
+    public ResponseDTO<SampleReturnVO.Pieces> queryPieces(@RequestParam Long sourceId,
+            @RequestParam(required=false) String code, @RequestParam(defaultValue="1") int pageNum,
+            @RequestParam(defaultValue="20") int pageSize) {
+        return ResponseDTO.ok(service.pieces(sourceId,code,pageNum,pageSize));
+    }
+
     /** 借样单的逐行归还历史，按最近登记批次优先展示。 */
     @GetMapping("/{id}/returns")
     @SaCheckPermission(value={"sample:loan:query","sample:loan:returnHistory"},type="admin")

@@ -7,6 +7,11 @@ import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.*;
+import com.diluxue.diplus.base.module.support.file.constant.FileFolderTypeEnum;
+import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
+import com.diluxue.diplus.base.module.support.file.service.FileService;
+import com.diluxue.diplus.boot.module.business.sample.domain.dto.SamplePlanDTO;
+import jakarta.annotation.Resource;
 import com.diluxue.diplus.boot.module.business.customer.domain.entity.CustomerArchiveEntity;
 import com.diluxue.diplus.boot.module.business.customer.service.CustomerArchiveService;
 import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
@@ -59,6 +64,8 @@ public class SampleService {
     private final CustomerArchiveService customers;
     private final UserDao users;
     private final BizNoUtil numbers;
+    @Resource
+    private FileService files;
     /** 审核前可编辑，已借记录必须归还，不能作废逃避占用。 */
     private static final String DRAFT="DRAFT", APPROVED="APPROVED", RETURNED="RETURNED", VOID="VOID";
     /** 工资金额与单价即使有字段权限也单独控制。 */
@@ -67,7 +74,7 @@ public class SampleService {
     public record Option(String id, String label) {}
 
     /** 失败信息不包含受限单号、人员或金额。 */
-    private static void check(boolean ok, String reason) {
+    static void check(boolean ok, String reason) {
         if (!ok) {
             log.error("样衣管理 - 校验未通过, 原因: {}",reason);
             throw new BusinessException(UserErrorCode.PARAM_ERROR,reason);
@@ -75,7 +82,7 @@ public class SampleService {
     }
 
     /** 有效权限交集不允许用数据存在性提示绕过。 */
-    private static void require(boolean ok) {
+    static void require(boolean ok) {
         if (!ok) {
             log.error("样衣管理 - 权限被拒绝, 操作人: {}", RequestUtil.getRequestUserId());
             throw new BusinessException(UserErrorCode.NO_PERMISSION,"请核对操作、来源、记录范围和字段权限");
@@ -83,7 +90,7 @@ public class SampleService {
     }
 
     /** 原生账号和开放平台使用相同的权限上下文。 */
-    private static boolean granted(String permission) {
+    static boolean granted(String permission) {
         var user=RequestUtil.getRequestUser();
         var grants=RequestUtil.getUserPermission();
         return user!=null && Boolean.TRUE.equals(user.getAdministratorFlag()) ||
@@ -107,6 +114,13 @@ public class SampleService {
             case "styleId" -> granted("product:item:query") && fields.canView("productItem","code") && fields.canView("productItem","name");
             case "materialId" -> Arrays.stream(MaterialArchive.values()).anyMatch(this::materialAllowed);
             case "nodeId" -> granted("support:dict:query");
+            case "repairReviewId" -> granted(review.permission+"query") && authorized(schedule,"sourceId")
+                    && List.of("number","status","result","sourceId").stream().allMatch(field -> authorized(review,field));
+            case "repairLineId" -> authorized(schedule,"repairReviewId") && authorized(review,"part") && authorized(review,"issue");
+            case "pointX","pointY","annotation" -> authorized(review,"reviewImageId");
+            case "pieceCode" -> k==loan && authorized(loan,"quantity") && authorized(loan,"color")
+                    && authorized(loan,"size") && fields.canView(order.resource,"quantity")
+                    && fields.canView(order.resource,"pieceCode") && authorized(order,"styleId");
             case "color","size" -> k==loan ? authorized(k,"sourceId") && fields.canView(order.resource,"lines")
                     && authorized(order,key) : authorized(k,"styleId") && fields.canView("productItem",key+"s");
             default -> true;
@@ -141,6 +155,11 @@ public class SampleService {
         }
         if (parent!=null && Set.of("styleId","customerId").contains(field)) return lookup(field,Set.of(parent),keyword,true);
         check(!field.equals("workLineId"),"请从已审进度或产能中选择计件行");
+        if (k==schedule && (field.equals("repairReviewId") || field.equals("repairLineId"))) {
+            require(canAssign(field,true) || canAssign(field,false));
+            return repairChoices(field,parent,keyword);
+        }
+        check(!field.equals("reviewImageId"),"请通过文件管理上传评审图片");
         if (field.equals("materialId") && parent!=null) {
             require(k==quote && authorized(k,"styleId") && fields.canView("productItem","materials")
                     && !lookup("styleId",Set.of(parent),null,true).isEmpty());
@@ -162,6 +181,8 @@ public class SampleService {
         long limit=exact ? ids.size() : 100;
         List<Option> values=new ArrayList<>();
         switch (key) {
+            case "repairReviewId","repairLineId" -> values.addAll(repairLabels(key,ids,active));
+            case "reviewImageId" -> reviewImages(ids,false).forEach((id,file) -> values.add(new Option(id.toString(),file.getFileName())));
             case "workLineId" -> {
                 if (exact) workSources(ids).forEach((id,source) -> values.add(new Option(id.toString(),source.label())));
             }
@@ -212,6 +233,182 @@ public class SampleService {
         return values;
     }
 
+    /** 老单按原关联回显，新增绑定复核文件目录、上传权和上传人。 */
+    private Map<Long,FileVO> reviewImages(Set<Long> ids,boolean added) {
+        if (ids.isEmpty()) return Map.of();
+        var result=new HashMap<Long,FileVO>();
+        if (added) require(granted("support:file:upload"));
+        for (var file:files.getFileListByIds(List.copyOf(ids))) {
+            if (!FileFolderTypeEnum.COMMON.equalsValue(file.getFolderType()) || file.getFileType()==null
+                    || !Set.of("jpg","jpeg","png","webp").contains(file.getFileType().toLowerCase(Locale.ROOT))) continue;
+            if (added && !granted("support:file:query") &&
+                    (file.getCreateBy()==null || !file.getCreateBy().equals(RequestUtil.getRequestUserId()))) continue;
+            var preview=new FileVO();
+            preview.setId(file.getId());
+            preview.setFileName(Objects.requireNonNullElse(file.getFileName(),"评审图片"));
+            preview.setFileUrl(file.getFileUrl());
+            preview.setFileType(file.getFileType());
+            result.put(file.getId(),preview);
+        }
+        if (added) check(result.size()==ids.size(),"请选择有权使用的 JPG、PNG 或 WebP 图片");
+        return result;
+    }
+
+    /** 图片左上角为原点。支持无定位文字，不允许孤立坐标或脱离原图的批注。 */
+    static void validateAnnotation(SampleLine row) {
+        if (row.annotation!=null) check(row.reviewImageId!=null && !row.annotation.isBlank()
+                && row.annotation.length()<=300,"请为图片填写 1 至 300 字批注");
+        if (row.pointX==null && row.pointY==null) return;
+        check(row.pointX!=null && row.pointY!=null && row.annotation!=null,"图片定位需要横、纵坐标及批注文字");
+        for (var point:List.of(row.pointX,row.pointY)) {
+            check(point.signum()>=0 && point.compareTo(BigDecimal.valueOf(100))<=0 && point.stripTrailingZeros().scale()<=2,
+                    "图片坐标应在 0 到 100 之间，最多两位小数");
+        }
+    }
+
+    /** 候选和试排必须满足同一次操作的写权，不得拼接新增明细与修改列的权限。 */
+    private boolean canAssign(String key,boolean add) {
+        var resource=schedule.resource+(add?"Create":"");
+        return granted(review.permission+"dispatch") && granted(schedule.permission+(add?"add":"update"))
+                && authorized(schedule,key) && fields.canEdit(resource,key)
+                && (!key.equals("repairLineId") || fields.canEdit(resource,"lines"));
+    }
+
+    /** 按授权样品订单选择未被占用的评审。已选评审允许加载其问题明细。 */
+    private List<Option> repairChoices(String key,Long parent,String keyword) {
+        if (parent==null) return List.of();
+        boolean filter=keyword!=null && !keyword.isBlank();
+        if ("repairLineId".equals(key)) {
+            var source=read(review,parent,false);
+            checkReview(source,source.sourceId);
+            check(APPROVED.equals(read(order,source.sourceId,false).status),"请选择已审核样品订单");
+            return children(parent).stream().map(SampleService::issueLabel)
+                    .filter(v -> !filter || v.label().contains(keyword)).toList();
+        }
+        check(APPROVED.equals(read(order,parent,false).status),"请选择已审核样品订单");
+        var q=Wrappers.lambdaQuery(SampleDocument.class).eq(SampleDocument::getKind,review.name())
+                .eq(SampleDocument::getSourceId,parent).eq(SampleDocument::getStatus,APPROVED)
+                .eq(SampleDocument::getResult,"返修").like(filter,SampleDocument::getNumber,keyword)
+                .notExists("SELECT 1 FROM sample_repair_link r WHERE r.review_id=sample_document.id")
+                .orderByDesc(SampleDocument::getId);
+        return documents.selectPage(new Page<>(1,100,false),scopes.query(q,review.scope,SampleDocument::getDepartmentId,
+                SampleDocument::getCreateBy)).getRecords().stream().map(v -> new Option(v.id.toString(),v.number)).toList();
+    }
+
+    /** 部位和问题需同时可见。 */
+    private static Option issueLabel(SampleLine row) {
+        return new Option(row.id.toString(),row.part+" · "+row.issue);
+    }
+
+    /** 批量投影同时裁剪评审、问题、样品订单三层范围。 */
+    private List<Option> repairLabels(String key,Set<Long> ids,boolean active) {
+        if (ids==null || ids.isEmpty()) return List.of();
+        boolean detail=key.equals("repairLineId");
+        var issues=detail ? lines.selectList(Wrappers.lambdaQuery(SampleLine.class)
+                .in(SampleLine::getId,ids)) : List.<SampleLine>of();
+        var sources=detail ? issues.stream().map(SampleLine::getDocumentId).collect(Collectors.toSet()) : ids;
+        if (sources.isEmpty()) return List.of();
+        var q=Wrappers.lambdaQuery(SampleDocument.class).eq(SampleDocument::getKind,review.name())
+                .eq(SampleDocument::getResult,"返修").eq(active,SampleDocument::getStatus,APPROVED)
+                .in(SampleDocument::getId,sources);
+        var docs=documents.selectList(scopes.query(q,review.scope,SampleDocument::getDepartmentId,SampleDocument::getCreateBy));
+        var parents=labels(review,docs,List.of("sourceId"),active).getOrDefault("sourceId",Map.of());
+        var visible=docs.stream().filter(doc -> parents.containsKey(String.valueOf(doc.sourceId)))
+                .collect(Collectors.toMap(SampleDocument::getId,SampleDocument::getNumber));
+        if (detail) return issues.stream().filter(row -> visible.containsKey(row.documentId)).map(SampleService::issueLabel).toList();
+        return visible.entrySet().stream().map(v -> new Option(v.getKey().toString(),v.getValue())).toList();
+    }
+
+    /** 评审派工仅读取实际带入的字段，预览不占用来源。 */
+    private Map<String,Object> repairPreview(Long id) {
+        require(granted(review.permission+"dispatch") && granted(schedule.permission+"query") && granted(schedule.permission+"add")
+                && List.of("sourceId","lines","repairReviewId","repairLineId").stream()
+                .allMatch(key -> authorized(schedule,key) && fields.canEdit(schedule.resource+"Create",key)));
+        var src=read(review,id,false);
+        checkReview(src,src.sourceId);
+        var sample=read(order,src.sourceId,false);
+        check(APPROVED.equals(sample.status),"请选择已审核样品订单");
+        check(documents.repairOwner(id)==null,"该评审已有有效返修排期");
+        return Map.of("id",id.toString(),"number",src.number,"status",src.status,"result",src.result,"version",src.version,
+                "sourceId",src.sourceId.toString(),"sourceName",sample.number,
+                "lines",children(id).stream().map(v -> Map.of("id",v.id.toString(),"part",v.part,"issue",v.issue)).toList());
+    }
+
+    /** 评审必须已批准且属于同一张样品订单。 */
+    static void checkReview(SampleDocument src,Long sourceId) {
+        check(APPROVED.equals(src.status) && "返修".equals(src.result) && sourceId!=null && sourceId.equals(src.sourceId),
+                "请选择当前样品订单已审核的返修评审");
+    }
+
+    /** 试排、保存、审核共用关联校验。排期可以不指定具体问题，但不能引用其他评审的问题。 */
+    private void checkDispatch(Long scheduleId,Long sourceId,Long reviewId,Set<Long> issues,boolean alreadyLinked) {
+        if (reviewId==null) {
+            check(issues.isEmpty(),"填写返修问题前请先选择来源评审");
+            return;
+        }
+        require(authorized(schedule,"repairReviewId") && (issues.isEmpty() || authorized(schedule,"repairLineId")));
+        checkReview(read(review,reviewId,false),sourceId);
+        var owner=documents.repairOwner(reviewId);
+        check(owner==null ? !alreadyLinked : owner.equals(scheduleId),"该评审已有有效返修排期或原占用已变化");
+        if (!issues.isEmpty()) check(children(reviewId).stream().map(SampleLine::getId).collect(Collectors.toSet()).containsAll(issues),
+                "返修问题不属于当前评审");
+    }
+
+    /** 仅释放当前单据的有效占用，避免误删其他派工记录。 */
+    private void releaseRepair(Long reviewId,Long scheduleId) {
+        check(documents.unlinkRepair(reviewId,scheduleId)==1,"返修来源占用已变化，请刷新重试");
+    }
+
+    /** 按任务输入顺序返回建议日期，首尾日期均包含在工期内。 */
+    public record PlannedDates(LocalDate startDate,LocalDate endDate) {}
+
+    /** 校验操作和字段，复核来源、人员、节点，再返回试算结果。真实保存时仍按原单独立复核。 */
+    @Transactional(readOnly=true)
+    public List<PlannedDates> plan(SamplePlanDTO input) {
+        boolean add=input.scheduleId()==null;
+        require(granted(schedule.permission+"query") && granted(schedule.permission+"plan")
+                && granted(schedule.permission+(add?"add":"update")) && authorized(schedule,"status")
+                && List.of("sourceId","nodeId","employeeId","startDate","endDate").stream().allMatch(key -> authorized(schedule,key))
+                && List.of("lines","startDate","endDate").stream().allMatch(key -> fields.canEdit(schedule.resource+(add?"Create":""),key)));
+        var current=add ? init(schedule) : read(schedule,input.scheduleId(),false);
+        check(DRAFT.equals(current.status),"只允许试排草稿");
+        if (!Objects.equals(current.sourceId,input.sourceId())) require(fields.canEdit(schedule.resource+(add?"Create":""),"sourceId"));
+        check(APPROVED.equals(read(order,input.sourceId(),false).status),"请选择已审核样品订单");
+        if (!Objects.equals(current.repairReviewId,input.repairReviewId())) {
+            require(canAssign("repairReviewId",add));
+        }
+        var requested=input.tasks().stream().map(SamplePlanDTO.Task::repairLineId).toList();
+        // 仅调整日期时可保留原派工。变更问题行、换序、增减次数须另验明细写权。
+        if (!canAssign("repairLineId",add)) {
+            List<Long> existing=add || current.repairReviewId==null ? List.of()
+                    : children(current.id).stream().map(SampleLine::getRepairLineId).toList();
+            require(existing.equals(requested) || existing.stream().allMatch(Objects::isNull)
+                    && requested.stream().allMatch(Objects::isNull));
+        }
+        var issues=requested.stream().filter(Objects::nonNull).collect(Collectors.toSet());
+        checkDispatch(input.scheduleId(),input.sourceId(),input.repairReviewId(),issues,
+                !add && Objects.equals(current.repairReviewId,input.repairReviewId()));
+        var employees=input.tasks().stream().map(SamplePlanDTO.Task::employeeId).collect(Collectors.toSet());
+        var nodes=input.tasks().stream().map(SamplePlanDTO.Task::nodeId).collect(Collectors.toSet());
+        require(lookup("employeeId",employees,null,true).size()==employees.size()
+                && lookup("nodeId",nodes,null,true).size()==nodes.size());
+        return plannedDates(input.startDate(),input.tasks());
+    }
+
+    /** 服装工序按自然日串行排布，可以手工覆盖，不自动改动已排单据。 */
+    static List<PlannedDates> plannedDates(LocalDate start,List<SamplePlanDTO.Task> tasks) {
+        check(start!=null && start.getYear()>=1000 && start.getYear()<=9999,"请核对试排开始日期");
+        var result=new ArrayList<PlannedDates>();
+        for (var task:tasks) {
+            check(task.days()!=null && task.days()>=1 && task.days()<=365,"每道工序的天数应在 1 至 365 之间");
+            var end=start.plusDays(task.days()-1);
+            check(end.getYear()<=9999,"试排日期超出有效范围");
+            result.add(new PlannedDates(start,end));
+            start=end.plusDays(1);
+        }
+        return result;
+    }
+
     /** 样品订单读取授权款色/款码，借单只读来源样品订单实际选过的颜色尺码。 */
     private Set<String> variants(SampleKind k, String key, Long parent) {
         require(authorized(k,key));
@@ -222,7 +419,7 @@ public class SampleService {
             require(sourceStyleVisible(src));
             return children(parent).stream().map(v -> color?v.color:v.size).collect(Collectors.toCollection(LinkedHashSet::new));
         }
-        require(k==order && !lookup("styleId",Set.of(parent),null,true).isEmpty());
+        require((k==order || k==quote) && !lookup("styleId",Set.of(parent),null,true).isEmpty());
         var result=new LinkedHashSet<String>();
         if (color) colors.selectList(Wrappers.lambdaQuery(ProductItemColorEntity.class)
                 .eq(ProductItemColorEntity::getItemId,parent).eq(ProductItemColorEntity::getDisabledFlag,false)).forEach(v -> result.add(v.getName()));
@@ -235,6 +432,51 @@ public class SampleService {
     /** 款色、尺码即使经借单引用，也不得穿透原款号范围。 */
     private boolean sourceStyleVisible(SampleDocument orderDoc) {
         return orderDoc.styleId!=null && !lookup("styleId",Set.of(orderDoc.styleId),null,false).isEmpty();
+    }
+
+    /** 在批量制单事务内锁定授权款号。版本与款号用料快照一致时才允许继续。 */
+    Set<Long> quoteMaterials(Long styleId, Integer version) {
+        require(authorized(quote,"styleId") && authorized(quote,"materialId")
+                && fields.canView("productItem","materials"));
+        var where=Wrappers.lambdaQuery(ProductItemEntity.class)
+                .select(ProductItemEntity::getId, ProductItemEntity::getVersion)
+                .eq(ProductItemEntity::getId,styleId).eq(ProductItemEntity::getDisabledFlag,false)
+                .isNull(ProductItemEntity::getOwnerSetId);
+        require(documents.lockStyle(styleId)!=null);
+        var item=styles.selectOne(scopes.query(where,DataScopeTypeEnum.PRODUCT_ITEM,ProductItemEntity::getDepartmentId));
+        require(item!=null);
+        check(Objects.equals(item.getVersion(),version),"所选款号已变化，请重新选择后制单");
+        // 与页面选择器使用完全相同的可见用料集合，错误提示不能暴露受限用料的存在性。
+        return options(quote,"materialId",null,styleId).stream()
+                .map(row -> Long.valueOf(row.id())).collect(Collectors.toSet());
+    }
+
+    /** 按原单授权范围锁定已审报价。人员关联的额外只读范围不自动成为转单范围。 */
+    SampleDocument pricingSource(Long id) {
+        return pricingSource(id,true);
+    }
+
+    /** 选规格前先复核已填的客户和色码，避免把被裁剪的字段误认为未指定。 */
+    @Transactional(readOnly=true)
+    public Map<String,Object> pricingPreview(SampleKind kind, Long id, boolean forTransfer) {
+        check(kind==quote && !forTransfer,"报价回写预览只能用于报价单，不能与其他转单操作合并");
+        require(granted("sample:quote:transferPrice") && granted("product:price:query"));
+        var source=pricingSource(id,false);
+        return headers(quote,List.of(source),true).getFirst();
+    }
+
+    /** 预览不持锁，提交重新加锁并校验最新数据。 */
+    private SampleDocument pricingSource(Long id, boolean lock) {
+        require(authorized(quote,"amount") && authorized(quote,"status") && authorized(quote,"styleId"));
+        var source=read(quote,id,lock);
+        check(APPROVED.equals(source.status),"仅可使用已审核报价");
+        require(source.amount!=null && sourceStyleVisible(source));
+        if (source.customerId!=null) {
+            require(authorized(quote,"customerId") && !lookup("customerId",Set.of(source.customerId),null,true).isEmpty());
+        }
+        if (source.color!=null) require(authorized(quote,"color"));
+        if (source.size!=null) require(authorized(quote,"size"));
+        return source;
     }
 
     /** 按记录批量取关联标签，避免列表逐行跨模块查询。 */
@@ -282,6 +524,11 @@ public class SampleService {
         design.fill(k.resource,records);
         return records.stream().map(doc -> {
             var out=visible(k,doc,keys,names,strict);
+            // 款号已超出来源范围时，不能单独传出该款的颜色和尺码。
+            if (k==quote && !out.containsKey("styleId")) {
+                out.remove("color");
+                out.remove("size");
+            }
             out.put("version",doc.version);
             out.put("extensions",doc.extensions==null ? Map.of() : doc.extensions);
             return out;
@@ -369,6 +616,7 @@ public class SampleService {
     /** 只允许从常规记录范围中主动带入，不借用本人关联的只读范围。 */
     @Transactional(readOnly=true)
     public Map<String,Object> transferSource(SampleKind k, Long id) {
+        if (k==review) return repairPreview(id);
         require(k==quote ? authorized(quote,"styleId") && authorized(quote,"status")
                 && (granted(quote.permission+"add") || granted(quote.permission+"update"))
                 : canReadWork(k) && granted(wage.permission+"transfer") && granted(wage.permission+"query")
@@ -404,13 +652,19 @@ public class SampleService {
             }
             var keys=new ArrayList<>(k.columns);
             if (k==wage || k==quote) keys.add("lineAmount");
-            var names=labels(k,rows,keys,transfer);
+            // 展示时共用一次文件批查，不泄露上传者、存储键等内部字段。
+            Map<Long,FileVO> images=Map.of();
+            if (k==review && authorized(review,"reviewImageId")) {
+                images=reviewImages(rows.stream().map(SampleLine::getReviewImageId).filter(Objects::nonNull).collect(Collectors.toSet()),false);
+            }
+            var names=labels(k,rows,keys.stream().filter(key -> !key.equals("reviewImageId")).toList(),transfer);
+            if (k==review) names.put("reviewImageId",images.values().stream().collect(Collectors.toMap(v -> v.getId().toString(),FileVO::getFileName)));
             design.fillRows(k.resource,id,"lines",rows,SampleLine::getId);
             // 已失去来源记录范围时不允许穿透单头单独读取款色与尺码。
             if (k==order && !result.containsKey("styleId") || k==loan && (!result.containsKey("sourceId")
                     || !sourceStyleVisible(read(order,doc.sourceId,false)))) {
                 if (strict) require(false);
-                keys.removeAll(List.of("color","size"));
+                keys.removeAll(List.of("color","size","pieceCode"));
             }
             boolean loanBalance=k==loan && !strict && keys.contains("color") && authorized(loan,"status")
                     && authorized(loan,"quantity") && fields.canView(order.resource,"quantity")
@@ -423,6 +677,10 @@ public class SampleService {
             var data=new ArrayList<Map<String,Object>>();
             for (var row:rows) {
                 var dataRow=visible(k,row,keys,names,strict);
+                if (k==review) {
+                    if (!dataRow.containsKey("reviewImageId")) dataRow.keySet().removeAll(List.of("pointX","pointY","annotation"));
+                    else if (!strict) dataRow.put("reviewImage",images.get(row.reviewImageId));
+                }
                 // 来源不可见时不能通过工资快照反查节点、样品和产量，手工工资不受影响。
                 if (k==wage && row.workLineId!=null && !dataRow.containsKey("workLineId")) {
                     if (strict) require(false);
@@ -463,7 +721,8 @@ public class SampleService {
                 check(raw.matches("[0-9]{1,18}(\\.[0-9]{1,8})?"),"数值须为非负数，最多 18 位整数和 8 位小数");
                 return new BigDecimal(raw);
             }
-            int max=Set.of("remark","lineRemark","issue","suggestion").contains(key)?500:120;
+            int max=Set.of("remark","lineRemark","issue","suggestion").contains(key)?500:
+                    key.equals("annotation")?300:key.equals("pieceCode")?64:120;
             check(raw.length()<=max,"文本过长，请缩短至 "+max+" 字符以内");
             return raw;
         } catch (NumberFormatException | java.time.DateTimeException e) {
@@ -491,11 +750,25 @@ public class SampleService {
         require(authorized(k,"lines") && fields.canEdit(k.resource+(add?"Create":""),"lines"));
         var existing=stored.stream().collect(Collectors.toMap(SampleLine::getId,v -> v));
         List<SampleLine> result=new ArrayList<>();
+        var newImages=new HashSet<Long>();
         for (var item:input.getLines()) {
             var row=item.getId()==null ? new SampleLine() : existing.remove(item.getId());
             check(row!=null,"明细行重复或不属于当前单据");
             var previousWork=row.workLineId;
+            var previousImage=row.reviewImageId;
+            var previousRepair=row.repairLineId;
+            // 未扫码的历史借样行继续按件数填写，变更已绑定标签另验扫码操作权。
+            var previousCode=row.pieceCode;
             patch(k,row,item.getValues(),add);
+            if (!Objects.equals(previousRepair,row.repairLineId)) require(granted(review.permission+"dispatch"));
+            if (!Objects.equals(previousImage,row.reviewImageId)) {
+                if (row.reviewImageId!=null) newImages.add(row.reviewImageId);
+                // 换图后不能关联未经授权的旧批注。
+                if (row.annotation!=null) require(authorized(review,"annotation") && fields.canEdit(k.resource+(add?"Create":""),"annotation"));
+                if (row.pointX!=null || row.pointY!=null) require(List.of("pointX","pointY").stream().allMatch(key ->
+                        authorized(review,key) && fields.canEdit(k.resource+(add?"Create":""),key)));
+            }
+            if (!Objects.equals(previousCode,row.pieceCode)) require(granted(loan.permission+"scan"));
             if (!Objects.equals(previousWork,row.workLineId)) {
                 require(k==wage && granted(wage.permission+"transfer"));
                 check(previousWork==null,"变更计件来源请先移除原行，再重新带入");
@@ -505,17 +778,26 @@ public class SampleService {
             result.add(row);
         }
         if (!existing.isEmpty()) {
+            if (existing.values().stream().anyMatch(row -> row.repairLineId!=null)) require(granted(review.permission+"dispatch"));
             var removedWork=existing.values().stream().map(SampleLine::getWorkLineId).filter(Objects::nonNull).collect(Collectors.toSet());
             boolean linked=!removedWork.isEmpty();
             require(!linked || granted(wage.permission+"transfer") && workSources(removedWork).size()==removedWork.size());
+            // 移除逐件行会释放实物占用，不可借删除绕过逐件码权限。
+            boolean coded=existing.values().stream().anyMatch(row -> row.pieceCode!=null);
+            if (coded) require(granted(loan.permission+"scan"));
             require(k.columns.stream().filter(key -> linked || !key.equals("workLineId"))
+                    .filter(key -> coded || !key.equals("pieceCode"))
+                    .filter(key -> !key.equals("repairLineId") || existing.values().stream().anyMatch(row -> row.repairLineId!=null))
+                    .filter(key -> !Set.of("reviewImageId","annotation","pointX","pointY").contains(key)
+                            || existing.values().stream().anyMatch(row -> new BeanWrapperImpl(row).getPropertyValue(key)!=null))
                     .allMatch(key -> authorized(k,key) && fields.canEdit(k.resource,key)));
         }
+        if (!newImages.isEmpty()) reviewImages(newImages,true);
         return result;
     }
 
     /** 非空、来源权限和来源状态在保存和审核时都要重新校验。 */
-    private void validate(SampleKind k, SampleDocument doc, List<SampleLine> rows) {
+    private void validate(SampleKind k, SampleDocument doc, List<SampleLine> rows, SampleDocument previous) {
         check(!rows.isEmpty(),"请至少保留一条明细");
         var head=labels(k,List.of(doc),k.headers,true);
         var items=labels(k,rows,k.columns,true);
@@ -532,6 +814,16 @@ public class SampleService {
                 if (key.endsWith("Id") && value!=null) require(items.getOrDefault(key,Map.of()).containsKey(value.toString()));
             }
         }
+        if (k==quote) {
+            // 无权修改或历史已停用的快照保持原文。换款、变更色码或审核时须重新匹配。
+            boolean changed=previous==null || !Objects.equals(previous.styleId,doc.styleId);
+            if (doc.color!=null && (changed || !Objects.equals(previous.color,doc.color))) {
+                check(variants(k,"color",doc.styleId).contains(doc.color),"报价款色与所选款号不匹配");
+            }
+            if (doc.size!=null && (changed || !Objects.equals(previous.size,doc.size))) {
+                check(variants(k,"size",doc.styleId).contains(doc.size),"报价尺码与所选款号不匹配");
+            }
+        }
         if (k==order) {
             var allowedColors=variants(k,"color",doc.styleId);
             var allowedSizes=variants(k,"size",doc.styleId);
@@ -539,11 +831,105 @@ public class SampleService {
         }
         if (k==loan) {
             require(authorized(k,"color") && authorized(k,"size") && fields.canView(order.resource,"quantity"));
-            require(sourceStyleVisible(read(order,doc.sourceId,false)));
-            checkLoan(children(doc.sourceId),lines.outstanding(doc.sourceId,doc.id==null?0:doc.id),rows);
+            // 保存、审核时均持有来源订单锁，先核对实际明细，再复核同码是否被其他借单占用。
+            var source=read(order,doc.sourceId,false);
+            require(sourceStyleVisible(source));
+            var ordered=children(source.id);
+            checkLoan(ordered,lines.outstanding(doc.sourceId,doc.id==null?0:doc.id),rows);
+            if (rows.stream().anyMatch(row -> row.pieceCode!=null)) {
+                require(authorized(loan,"pieceCode"));
+                var codes=checkPieceCodes(source.number,ordered,rows);
+                check(!lines.hasBorrowedPiece(source.id,doc.id==null?0:doc.id,codes),"逐件码已被占用，请核对借出与归还状态");
+            }
         }
         if (k==wage) validateWork(doc,rows);
+        if (k==schedule) {
+            // 审核只认当前草稿原占用，不能用审核动作重新抢占已丢失的来源。
+            boolean alreadyLinked=doc.id!=null && (previous==null || Objects.equals(previous.repairReviewId,doc.repairReviewId));
+            checkDispatch(doc.id,doc.sourceId,doc.repairReviewId,
+                    rows.stream().map(SampleLine::getRepairLineId).filter(Objects::nonNull).collect(Collectors.toSet()),alreadyLinked);
+        }
         calculate(k,doc,rows);
+    }
+
+    /**
+     * 仅限借样入口，查询实物标签不返回其他借单信息。
+     * 核对操作与字段 -> 核对已审来源及款号范围 -> 准确匹配或按页生成。
+     */
+    @Transactional(readOnly=true)
+    public SampleReturnVO.Pieces pieces(Long sourceId,String code,int pageNum,int pageSize) {
+        require(granted(loan.permission+"query") && granted(loan.permission+"scan") && authorized(loan,"pieceCode"));
+        check(pageNum>=1 && pageNum<=1000000 && pageSize>=1 && pageSize<=500,"请核对逐件码分页参数");
+        check(code==null || code.length()<=64,"逐件码最多 64 个字符");
+        // 不允许用已作废订单、隐藏样品订单或越权款号生成借样标签。
+        var source=read(order,sourceId,false);
+        require(sourceStyleVisible(source));
+        check(APPROVED.equals(source.status),"请选择已审核样品订单");
+        return piecePage(source.number,children(sourceId),code==null?"":code.strip(),pageNum,pageSize);
+    }
+
+    /**
+     * 已审行从 1 起编号，固定身份为订单号、原行号、行内件序。
+     * 校验行序唯一 -> 取稳定前缀 -> 返回可用于扫码及分页的有序索引。
+     */
+    private static Map<String,SampleLine> pieceRows(String number,List<SampleLine> rows) {
+        var result=new LinkedHashMap<String,SampleLine>();
+        for (var row:rows) {
+            check(row.seq!=null && row.seq>0 && row.quantity!=null && row.quantity.signum()>0
+                    && row.quantity.stripTrailingZeros().scale()<=0,"来源样品行不支持逐件借样");
+            check(result.put(number+"-"+row.seq,row)==null,"来源样品行序重复，请先核对");
+        }
+        return result;
+    }
+
+    /** 从最后一个分隔符读取件序，原单号可含连字符。拒绝前导零、伪造行号及超原单件数的编码。 */
+    private static SampleLine findPiece(Map<String,SampleLine> source,String code) {
+        int last=code.lastIndexOf('-');
+        if (last<=0) return null;
+        // 原件数字段最多 18 位整数，先限长再转换。
+        String suffix=code.substring(last+1);
+        var row=source.get(code.substring(0,last));
+        return row!=null && suffix.matches("[1-9][0-9]{0,17}") && new BigDecimal(suffix).compareTo(row.quantity)<=0
+                ? row : null;
+    }
+
+    /** 指定码只查一件。按页生成时跳过前页整行，绝不按订单总量分配内存。 */
+    static SampleReturnVO.Pieces piecePage(String number,List<SampleLine> rows,String code,int page,int size) {
+        var source=pieceRows(number,rows);
+        if (!code.isEmpty()) {
+            var match=findPiece(source,code);
+            return match==null ? new SampleReturnVO.Pieces(0,List.of())
+                    : new SampleReturnVO.Pieces(1,page==1?List.of(new SampleReturnVO.Piece(code,match.color,match.size)):List.of());
+        }
+        // 使用安全整数边界，超大单据仍可按完整标签定位。
+        var result=new ArrayList<SampleReturnVO.Piece>();
+        long offset=(long)(page-1)*size;
+        long total=0;
+        for (var entry:source.entrySet()) {
+            var row=entry.getValue();
+            long count=row.quantity.longValueExact();
+            check(count<=9_007_199_254_740_991L-total,"来源数量过大，请按完整逐件码查询");
+            for (long index=Math.max(1,offset-total+1);index<=count && result.size()<size;index++) {
+                result.add(new SampleReturnVO.Piece(entry.getKey()+"-"+index,row.color,row.size));
+            }
+            total+=count;
+        }
+        return new SampleReturnVO.Pieces(total,result);
+    }
+
+    /** 扫码与手工录入沿用同一校验。先核原单原行的颜色尺码，再拒绝重复和非单件数量。 */
+    static Set<String> checkPieceCodes(String number,List<SampleLine> ordered,List<SampleLine> rows) {
+        var source=pieceRows(number,ordered);
+        var selected=new HashSet<String>();
+        for (var row:rows) {
+            if (row.pieceCode==null) continue;
+            var match=findPiece(source,row.pieceCode);
+            check(match!=null && Objects.equals(match.color,row.color) && Objects.equals(match.size,row.size),
+                    "逐件码与样品、颜色或尺码不匹配");
+            check(BigDecimal.ONE.compareTo(row.quantity)==0,"逐件借样每行限一件");
+            check(selected.add(row.pieceCode),"当前借单逐件码重复");
+        }
+        return selected;
     }
 
     /** 合并重复款色尺码后统一扣减，来源锁覆盖查占用和写入之间的窗口。 */
@@ -568,6 +954,7 @@ public class SampleService {
                 if (k!=quote) check(row.quantity.stripTrailingZeros().scale()<=0,"件数须为整数");
             }
             if (k==schedule) check(!row.endDate.isBefore(row.startDate),"结束日期不能早于开始日期");
+            if (k==review) validateAnnotation(row);
             if (k==progress) check(row.progress.compareTo(BigDecimal.valueOf(100))<=0,"进度不能超过 100%");
             if (k==capacity) check(row.hours.signum()>0 && row.hours.compareTo(BigDecimal.valueOf(24))<=0,"工时应大于零且不超过 24 小时");
             if (k==quote || k==wage) {
@@ -591,6 +978,7 @@ public class SampleService {
 
     /** 来源锁严格按主键顺序取得，防止多来源工资单与撤销相互穿插。 */
     private void lockSources(SampleDocument doc,List<SampleLine> rows) {
+        if (doc.repairReviewId!=null) read(review,doc.repairReviewId,true);
         // 先锁进度/产能，再锁样品订单，与来源审核时的加锁顺序一致。
         var workIds=rows.stream().map(SampleLine::getWorkLineId).filter(Objects::nonNull).collect(Collectors.toSet());
         if (!workIds.isEmpty()) {
@@ -739,13 +1127,32 @@ public class SampleService {
             BeanUtils.copyProperties(previous,doc);
         }
         patch(k,doc,input.getValues(),add);
+        Long oldReview=add ? null : previous.repairReviewId;
+        boolean changeReview=k==schedule && !Objects.equals(oldReview,doc.repairReviewId);
+        if (changeReview) {
+            require(granted(review.permission+"dispatch"));
+            // 换来源时始终按主键顺序锁定两端，避免两单互换来源时交叉持锁。
+            java.util.stream.Stream.of(oldReview,doc.repairReviewId).filter(Objects::nonNull).sorted()
+                    .forEach(id -> read(review,id,true));
+            if (oldReview!=null) read(order,previous.sourceId,false);
+        }
         var stored=add ? List.<SampleLine>of() : children(doc.id);
+        // 换来源会释放原标签，不能只检查新订单的授权。
+        if (k==loan && !add && !Objects.equals(previous.sourceId,doc.sourceId)
+                && stored.stream().anyMatch(row -> row.pieceCode!=null)) {
+            require(authorized(loan,"pieceCode") && sourceStyleVisible(read(order,previous.sourceId,false)));
+        }
         var rows=merge(k,input,stored,add);
         lockSources(doc,rows);
-        validate(k,doc,rows);
+        validate(k,doc,rows,previous);
         design.validateRequired(k.resource,doc,previous);
         if (add) doc.number=numbers.generateOrderNo(k.number);
         persist(k,doc,add?null:DRAFT);
+        if (changeReview) {
+            if (oldReview!=null) releaseRepair(oldReview,doc.id);
+            if (doc.repairReviewId!=null) check(documents.linkRepair(doc.repairReviewId,doc.id,RequestUtil.getRequestUserId(),DateUtil.now())==1,
+                    "返修排期已变化，请刷新重试");
+        }
         if (input.getLines()!=null) persistLines(k,doc,stored,rows,add);
         design.save(k.resource,doc.id,input.getExtensions(),add);
         log.info("{} - 保存草稿, id: {}",k.title,doc.id);
@@ -796,7 +1203,13 @@ public class SampleService {
         var source=read(order,doc.sourceId,true);
         require(sourceStyleVisible(source));
         check(APPROVED.equals(source.status),"来源样品订单须已审核");
-        var batch=SampleReturns.allocate(children(doc.id),returnedQuantities(doc.id),request);
+        // 逐件归还只能核对原码，不改写借出行。原借单没有码时沿用按件数归还。
+        var rows=children(doc.id);
+        var returned=returnedQuantities(doc.id);
+        if (request!=null && request.stream().anyMatch(item -> item.pieceCode()!=null)) {
+            require(granted(loan.permission+"scan") && authorized(loan,"pieceCode"));
+        }
+        var batch=SampleReturns.allocate(rows,returned,request);
         var entries=batch.quantities().entrySet().stream()
                 .map(e->new SampleReturnEntry(IdWorker.getId(),e.getKey(),e.getValue())).toList();
         var time=DateUtil.now().withNano(0);
@@ -821,12 +1234,23 @@ public class SampleService {
                 if (k==wage) require(authorized(k,"amount"));
                 var rows=children(doc.id);
                 lockSources(doc,rows);
-                validate(k,doc,rows);
+                validate(k,doc,rows,null);
                 doc.status=APPROVED;
             }
             case "void" -> {
                 check(DRAFT.equals(previous) || APPROVED.equals(previous) && k!=loan,"单据无法作废，已借出须办理归还");
                 if (k==order) check(!documents.referenced(doc.id),"样品订单已被其他单据使用");
+                // 作废逐件草稿同样会释放标签。作废操作独立授权，同时复查标签和来源记录。
+                if (k==loan && children(doc.id).stream().anyMatch(row -> row.pieceCode!=null)) {
+                    require(authorized(loan,"pieceCode") && sourceStyleVisible(read(order,doc.sourceId,true)));
+                }
+                if (k==review) check(documents.repairOwner(doc.id)==null,"该评审仍有有效返修排期");
+                if (k==schedule && doc.repairReviewId!=null) {
+                    require(authorized(schedule,"repairReviewId"));
+                    read(review,doc.repairReviewId,true);
+                    read(order,doc.sourceId,false);
+                    releaseRepair(doc.repairReviewId,doc.id);
+                }
                 if (k==progress || k==capacity) check(!lines.usedInWage(doc.id),"该来源仍有计件工资占用，请先移除或作废相关工资");
                 if (k==wage) {
                     var work=children(doc.id).stream().map(SampleLine::getWorkLineId).filter(Objects::nonNull).collect(Collectors.toSet());

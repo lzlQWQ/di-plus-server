@@ -7,16 +7,16 @@ import java.util.Locale;
 
 /** 样衣入口的白名单，同时限定字段注册、业务操作及可写字段。 */
 public enum SampleKind {
-    quote("报价单", "sampleQuote", "date styleId customerId laborCost otherCost profitRate remark",
+    quote("报价单", "sampleQuote", "date styleId customerId color size laborCost otherCost profitRate remark",
             "materialId spec quantity price lineRemark", "date styleId materialId quantity price"),
     order("样品订单", "sampleOrder", "date styleId customerId dueDate sampleType remark",
             "color size quantity lineRemark", "date styleId customerId dueDate sampleType color size quantity"),
-    schedule("样板排期", "sampleSchedule", "date sourceId remark",
-            "employeeId nodeId startDate endDate quantity lineRemark", "date sourceId employeeId nodeId startDate endDate quantity"),
+    schedule("样板排期", "sampleSchedule", "date sourceId repairReviewId remark",
+            "employeeId nodeId repairLineId startDate endDate quantity lineRemark", "date sourceId employeeId nodeId startDate endDate quantity"),
     review("样衣评审", "sampleReview", "date sourceId employeeId result remark",
-            "part issue suggestion lineRemark", "date sourceId employeeId result part issue"),
+            "part issue suggestion reviewImageId pointX pointY annotation lineRemark", "date sourceId employeeId result part issue"),
     loan("样衣借还", "sampleLoan", "date sourceId employeeId dueDate remark",
-            "color size quantity lineRemark", "date sourceId employeeId dueDate color size quantity"),
+            "pieceCode color size quantity lineRemark", "date sourceId employeeId dueDate color size quantity"),
     progress("样板生产进度", "sampleProgress", "date sourceId remark",
             "nodeId employeeId quantity progress lineRemark", "date sourceId nodeId employeeId quantity progress"),
     capacity("样衣产能登记", "sampleCapacity", "date sourceId remark",

@@ -36,7 +36,9 @@ public class SampleController {
     @GetMapping("/{id}")
     @Operation(summary="查询样衣业务单据详情")
     public ResponseDTO<SampleVO> queryDetail(@PathVariable SampleKind kind, @PathVariable Long id,
-            @RequestParam(defaultValue="false") boolean forTransfer) {
+            @RequestParam(defaultValue="false") boolean forTransfer,
+            @RequestParam(defaultValue="false") boolean forPriceTransfer) {
+        if (forPriceTransfer) return ResponseDTO.ok(new SampleVO(service.pricingPreview(kind,id,forTransfer)));
         return ResponseDTO.ok(new SampleVO(forTransfer ? service.transferSource(kind,id) : service.detail(kind,id)));
     }
 
