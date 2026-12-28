@@ -3,6 +3,7 @@ package com.diluxue.diplus.boot.module.business.mps.service;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
@@ -10,12 +11,19 @@ import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.BizNoUtil;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
+import com.diluxue.diplus.boot.module.business.automation.service.AutomationService;
+import com.diluxue.diplus.boot.module.business.customer.dao.CustomerArchiveDao;
+import com.diluxue.diplus.boot.module.business.customer.domain.entity.CustomerArchiveEntity;
 import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocumentDao;
 import com.diluxue.diplus.boot.module.business.cost.dao.MpsCostDao;
+import com.diluxue.diplus.boot.module.business.cost.service.MpsCostPolicies;
+import com.diluxue.diplus.boot.module.business.cost.service.MpsCostService;
+import org.springframework.beans.factory.ObjectProvider;
+import com.diluxue.diplus.boot.module.business.finished.dao.FinishedInspectionDao;
 import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
 import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemDao;
 import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemEntity;
-import com.diluxue.diplus.boot.module.business.mps.controller.admin.MpsController.Query;
+import com.diluxue.diplus.boot.module.business.mps.domain.dto.MpsQueryDTO;
 import com.diluxue.diplus.boot.module.business.mps.dao.*;
 import com.diluxue.diplus.boot.module.business.mps.domain.dto.MpsUpdateDTO;
 import com.diluxue.diplus.boot.module.business.mps.domain.entity.*;
@@ -43,6 +51,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.*;
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.*;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -56,8 +65,8 @@ import static java.math.BigDecimal.ZERO;
 @Service
 @RequiredArgsConstructor
 public class MpsService {
-    public static final List<String> TRANSITIONS = List.of("approve","unapprove","void","delete");
-    public static final String DRAFT = "DRAFT", APPROVED = "APPROVED", VOID = "VOID";
+    public static final List<String> TRANSITIONS = List.of("approve","unapprove","close","reopen","void","delete");
+    public static final String DRAFT = "DRAFT", APPROVED = "APPROVED", CLOSED = "CLOSED", VOID = "VOID";
     private static final String RESOURCE = "mpsOrder", ORDER = "productionOrder", LINE = "productionOrderLine";
     private static final String BOM = "productionOrderBom", ITEM = "productItem", OP = "processOperation";
     private static final String EXPIRED = "单据已变化，请刷新后重试";
@@ -85,6 +94,9 @@ public class MpsService {
     private final CooperationDocumentDao cooperation;
     private final StockLineDao stock;
     private final MpsCostDao costs;
+    /** 成本试算依赖制单范围校验，延迟取服务以避免构造循环。 */
+    private final ObjectProvider<MpsCostService> costService;
+    private final FinishedInspectionDao inspections;
     private final DataScopeOperations scopes;
     private final DataScopeResolver resolver;
     private final FieldAccess fields;
@@ -92,6 +104,12 @@ public class MpsService {
     private final BizNoUtil numbers;
     private final PageDesignService design;
     private final MpsAudit audit;
+    /** 公司自动化开关和编号模式。 */
+    private final AutomationService automation;
+    /** 客户按子款下达开关。 */
+    private final CustomerArchiveDao customers;
+    /** 套装组成和配码换算。 */
+    private final MpsSuitService suits;
 
     /** 领料通知引用已审制单时按生产行与 BOM 组合核算用量。 */
     public record Bom(Long bomId, Long styleLineId, BigDecimal quantity) {}
@@ -106,7 +124,7 @@ public class MpsService {
         if (!allowed) throw new BusinessException(UserErrorCode.NO_PERMISSION, "请检查制单、生产来源及字段授权");
     }
 
-    private boolean granted(String key) {
+    private static boolean granted(String key) {
         var user = RequestUtil.getRequestUser();
         var rights = RequestUtil.getUserPermission();
         return user != null && Boolean.TRUE.equals(user.getAdministratorFlag())
@@ -117,10 +135,17 @@ public class MpsService {
         return Arrays.stream(keys).allMatch(key -> fields.canView(resource, key));
     }
 
+    /** 工序动态筛选和明细投影共用工序组及来源档案的查看条件。 */
+    public static boolean canViewSteps(FieldAccess access) {
+        return access.canView(RESOURCE,"steps") && granted("process:operation:query")
+                && access.canView(OP,"name") && access.canView(OP,"status") && access.canView(OP,"checkState");
+    }
+
     /** 制单字段必须同时具备当前业务字段权及来源授权。 */
     public boolean authorized(String key) {
         if ("productionNo".equals(key)) return authorized("productionId");
         if ("operationName".equals(key)) return authorized("operationId");
+        if ("steps".equals(key)) return canViewSteps(fields);
         if (!view(RESOURCE,key)) return false;
         return switch (key) {
             case "productionId" -> granted("order:productionorder:query") && view(ORDER,"orderNo","status","adjustmentStatus");
@@ -135,7 +160,6 @@ public class MpsService {
             case "used" -> authorized("quantity") && authorized("orderQuantity");
             case "available" -> authorized("used");
             case "productionRemark","packingRemark" -> view(ORDER,key);
-            case "steps" -> granted("process:operation:query") && view(OP,"name","status","checkState");
             case "operationId","stepRemark" -> authorized("steps");
             case "operationCode" -> authorized("steps") && view(OP,"code");
             case "workHours","price" -> authorized("steps") && view(OP,key);
@@ -227,7 +251,8 @@ public class MpsService {
         parent(doc.productionId,false,lock);
         if (lock) doc = find(id,false,true);
         var rows = children(id);
-        var keys = rows.stream().map(MpsLine::getItemId).collect(Collectors.toSet());
+        var keys = styleKeys(rows);
+        if (doc.splitItemId != null) permit(suitVisible());
         permit(!keys.isEmpty() && visibleStyles(keys).containsAll(keys));
         return doc;
     }
@@ -272,15 +297,136 @@ public class MpsService {
         return byId;
     }
 
+    /** 同时复核原套装和实际子款，任一款号越权时拒绝整张制单。 */
+    private static Set<Long> styleKeys(Collection<MpsLine> rows) {
+        // 普通制单仅有实际生产款号。
+        var keys = rows.stream().map(MpsLine::getItemId).collect(Collectors.toSet());
+        rows.stream().map(MpsLine::getSetItemId).filter(Objects::nonNull).forEach(keys::add);
+        return keys;
+    }
+
     /** 全范围核量。仅在同源草稿、有修改权限时排除本单；不返回其他制单内容。 */
     private Map<Long,BigDecimal> occupied(Long productionId, Long excludeId) {
         var keys = orders.selectList(Wrappers.lambdaQuery(MpsOrder.class).select(MpsOrder::getId)
                 .eq(MpsOrder::getProductionId,productionId).ne(MpsOrder::getStatus,VOID)
                 .ne(excludeId!=null,MpsOrder::getId,excludeId)).stream().map(MpsOrder::getId).toList();
         if (keys.isEmpty()) return Map.of();
-        return lines.selectList(Wrappers.lambdaQuery(MpsLine.class).select(MpsLine::getProductionLineId,MpsLine::getQuantity)
-                .in(MpsLine::getOrderId,keys)).stream()
-                .collect(Collectors.toMap(MpsLine::getProductionLineId,MpsLine::getQuantity,BigDecimal::add));
+        return occupiedSets(lines.selectList(Wrappers.lambdaQuery(MpsLine.class)
+                .select(MpsLine::getProductionLineId,MpsLine::getQuantity,MpsLine::getPiecesPerSet)
+                .in(MpsLine::getOrderId,keys)));
+    }
+
+    /**
+     * 按原套装计量。普通行沿用下达件数 → 子款按下达时用量折回套数。
+     * @param row 制单配码
+     * @return 用于生产订单和套装物料的数量
+     */
+    private static BigDecimal setQuantity(MpsLine row) {
+        return row.piecesPerSet == null ? row.quantity : row.quantity.divide(BigDecimal.valueOf(row.piecesPerSet));
+    }
+
+    /**
+     * 计算普通制单可用余额。普通分批累加 → 同一来源的不同子款共用一次整套占用。
+     * @param rows 生效的制单配码
+     * @return 按生产行归集的套数
+     */
+    public static Map<Long, BigDecimal> occupiedSets(List<MpsLine> rows) {
+        // 即使不完整拆单，也不可再从普通入口重复下达整套。
+        var split = new HashMap<Long, BigDecimal>();
+        var whole = new HashMap<Long, BigDecimal>();
+        for (var row : rows) {
+            if (row.piecesPerSet == null) whole.merge(row.productionLineId, row.quantity, BigDecimal::add);
+            else split.merge(row.productionLineId, setQuantity(row), BigDecimal::max);
+        }
+        split.forEach((key, qty) -> whole.merge(key, qty, BigDecimal::add));
+        return whole;
+    }
+
+    /**
+     * 下游整套执行排除已拆单的生产行。按调用方已核权的行主键 → 全范围检查有效子单 → 只回传输入主键的子集。
+     * @param productionLineIds 已验证范围的生产行，写入场景须先锁定生产单
+     * @return 存在有效子单的生产行
+     */
+    public Set<Long> splitProductionLines(Set<Long> productionLineIds) {
+        if (productionLineIds.isEmpty()) return Set.of();
+        // 跨部门占用同样生效，禁止把制单详情或实际数量暴露给调用方。
+        var matched = lines.selectList(Wrappers.lambdaQuery(MpsLine.class)
+                .select(MpsLine::getProductionLineId, MpsLine::getOrderId)
+                .in(MpsLine::getProductionLineId, productionLineIds).isNotNull(MpsLine::getSetItemId));
+        if (matched.isEmpty()) return Set.of();
+        // 作废和逻辑删除后释放。已结案制单仍保留来源占用。
+        var active = orders.selectList(Wrappers.lambdaQuery(MpsOrder.class).select(MpsOrder::getId)
+                .in(MpsOrder::getId, matched.stream().map(MpsLine::getOrderId).distinct().toList())
+                .ne(MpsOrder::getStatus, VOID)).stream().map(MpsOrder::getId).collect(Collectors.toSet());
+        return matched.stream().filter(row -> active.contains(row.orderId))
+                .map(MpsLine::getProductionLineId).collect(Collectors.toSet());
+    }
+
+    /**
+     * 已拆子款的配码与折算件数不可手工改写。核对行主键、件数 → 允许备注与动态列继续编辑。
+     * @param patches 调用方提供的行修改，可为空
+     * @param rows 已保存的子件配码
+     */
+    static void checkSplitPatch(List<MpsUpdateDTO.Line> patches, List<MpsLine> rows) {
+        if (patches == null) return;
+        // 拒绝移除、增加、替换、重复提交或篡改拆出的配码。
+        var quantities = rows.stream().collect(Collectors.toMap(MpsLine::getId, MpsLine::getQuantity));
+        for (var patch : patches) {
+            var previous = quantities.remove(patch.id());
+            check(previous != null && (patch.quantity() == null || previous.compareTo(patch.quantity()) == 0),
+                    "子款配码和件数由套装组成确定，不能直接更改");
+        }
+        check(quantities.isEmpty(), "不可删除已拆出的子款配码");
+    }
+
+    /**
+     * 复核独立子件额度。核对来源套装 → 冻结用量换算 → 按制单子款核实逐行件数。
+     * @param doc 本次下达或审批的制单
+     * @param rows 制单配码
+     * @param available 可见生产行
+     * @return 以最终生产款号为单位的件数
+     */
+    private BigDecimal validateDocument(MpsOrder doc, List<MpsLine> rows, Map<Long, OrderLineEntity> available) {
+        if (doc.splitItemId == null) return validate(rows, available, occupied(doc.productionId, doc.id));
+        // 普通制单占用整套，其他独立子款不消耗当前子款额度。
+        var used = allocations(doc.productionId, doc.id);
+        var expected = new LinkedHashMap<Long, OrderLineEntity>();
+        for (var row : rows) {
+            // 必须仍属于同一生产款号和同一生产行。档案后来调整不回写历史配码。
+            var source = available.get(row.productionLineId);
+            check(source != null && doc.splitItemId.equals(row.itemId) && source.getItemId().equals(row.setItemId)
+                    && row.piecesPerSet != null && row.piecesPerSet > 0 && row.setSkuId != null && row.childSkuId != null
+                    && setQuantity(row).compareTo(source.getQuantity()) == 0, "生产行或套装用量已变化，请重新下达");
+            check(!occupiedBy(used.get(row.productionLineId), row.itemId), "该生产行已下达整套或本子款");
+            // 使用原校验器继续复核正整数、同一款号、来源唯一和总量上限。
+            var converted = new OrderLineEntity();
+            converted.setItemId(doc.splitItemId);
+            converted.setQuantity(row.quantity);
+            expected.put(source.getId(), converted);
+        }
+        return validate(rows, expected, Map.of());
+    }
+
+    /** 同一生产行已有整套制单或相同子款时不可再下达。 */
+    static boolean occupiedBy(List<MpsLine> rows, Long childId) {
+        return rows != null && rows.stream().anyMatch(row -> row.setItemId == null || childId.equals(row.itemId));
+    }
+
+    /**
+     * 全范围读取占用键，不返回其他制单详情。锁定订单后执行 → 排除本张草稿 → 按实际生产行分组。
+     * @param productionId 生产订单
+     * @param excludeId 审批或编辑时排除的本单
+     * @return 生产行到占用款号的对应关系
+     */
+    private Map<Long, List<MpsLine>> allocations(Long productionId, Long excludeId) {
+        // 其他部门的已审单、草稿和已结案单同样消耗本来源额度。
+        var keys = orders.selectList(Wrappers.lambdaQuery(MpsOrder.class).select(MpsOrder::getId)
+                .eq(MpsOrder::getProductionId, productionId).ne(MpsOrder::getStatus, VOID)
+                .ne(excludeId != null, MpsOrder::getId, excludeId)).stream().map(MpsOrder::getId).toList();
+        if (keys.isEmpty()) return Map.of();
+        return lines.selectList(Wrappers.lambdaQuery(MpsLine.class)
+                .select(MpsLine::getProductionLineId, MpsLine::getItemId, MpsLine::getSetItemId)
+                .in(MpsLine::getOrderId, keys)).stream().collect(Collectors.groupingBy(MpsLine::getProductionLineId));
     }
 
     private Map<String,Object> line(MpsLine row, OrderLineEntity original, Map<Long,BigDecimal> used) {
@@ -296,7 +442,12 @@ public class MpsService {
         show(out,"quantity",row.quantity);
         show(out,"lineRemark",row.lineRemark);
         if (row.rowExtensions != null) out.put("rowExtensions",row.rowExtensions);
-        if (original != null) {
+        if (original != null && row.setItemId != null) {
+            // 子款按件展示；其他子件的件数不影响本组成的独立额度。
+            show(out,"orderQuantity",row.quantity);
+            show(out,"used",ZERO);
+            show(out,"available",row.quantity);
+        } else if (original != null) {
             var taken = used.getOrDefault(original.getId(),ZERO);
             show(out,"orderQuantity",original.getQuantity());
             show(out,"used",taken);
@@ -315,6 +466,266 @@ public class MpsService {
         row.sizeName = original.getSizeName();
         row.po = original.getPo();
         return row;
+    }
+
+    /**
+     * 生产订单保存时冻结套装组成和规格对照，验证订单用料子款。
+     * @param row 本次保存的生产订单
+     * @param old 历史状态，新增时为空
+     * @param source 已核验生产行
+     */
+    public void freezeSuit(TradeOrderEntity row, TradeOrderEntity old, List<OrderLineEntity> source) {
+        // 只有新增、首次补齐或重选来源款号时更新，普通备注改动保留历史用量。
+        var keys = source.stream().map(OrderLineEntity::getItemId).collect(Collectors.toSet());
+        var prior = old == null ? null : old.getSuitData();
+        // 只对新加入的套装取新档案；订单原有组成不随档案用量和排序变化。
+        var existing = prior == null ? List.<TradeOrderEntity.SuitPart>of() : prior.parts().stream()
+                .filter(part -> keys.contains(part.setItemId())).toList();
+        var latest = suits.freeze(keys).parts();
+        var parts = retainSuit(existing, latest);
+        var data = new TradeOrderEntity.SuitData(parts);
+        row.setSuitData(data);
+        // 客户端不可把其他套装的子款用作本单物料归属。
+        for (var bom : rows(row.getProductionBom())) {
+            if (bom.getChildItemId() == null) continue;
+            permit(granted("product:item:query") && view(ITEM, "parts", "code") && view(BOM, "childItemId", "itemId"));
+            check(data.parts().stream().anyMatch(part -> part.setItemId().equals(bom.getItemId())
+                    && part.childItemId().equals(bom.getChildItemId())), "用料所属子款必须来自本行套装组成");
+            permit(visibleStyles(Set.of(bom.getChildItemId())).contains(bom.getChildItemId()));
+        }
+    }
+
+    /**
+     * 保留原订单用量和已有规格。仅补未冻结的规格 → 新加入的套装取当前有效组成。
+     * @param existing 订单仍包含的套装
+     * @param latest 当前全部来源款号的档案组成
+     * @return 冻结后的组成，档案改绑已有规格不改变历史对照
+     */
+    static List<TradeOrderEntity.SuitPart> retainSuit(List<TradeOrderEntity.SuitPart> existing,
+                                                      List<TradeOrderEntity.SuitPart> latest) {
+        var result = new ArrayList<TradeOrderEntity.SuitPart>();
+        var priorSets = existing.stream().map(TradeOrderEntity.SuitPart::setItemId).collect(Collectors.toSet());
+        var byId = latest.stream().collect(Collectors.toMap(TradeOrderEntity.SuitPart::id, Function.identity()));
+        for (var part : existing) {
+            var current = byId.get(part.id());
+            if (current == null || !current.childItemId().equals(part.childItemId())) {
+                result.add(part);
+                continue;
+            }
+            var mapped = part.mappings().stream().map(TradeOrderEntity.SuitPair::setSkuId).collect(Collectors.toSet());
+            var pairs = new ArrayList<>(part.mappings());
+            current.mappings().stream().filter(pair -> !mapped.contains(pair.setSkuId())).forEach(pairs::add);
+            result.add(new TradeOrderEntity.SuitPart(part.id(), part.setItemId(), part.childItemId(),
+                    part.quantity(), part.primaryFlag(), part.sortOrder(), pairs));
+        }
+        latest.stream().filter(part -> !priorSets.contains(part.setItemId())).forEach(result::add);
+        return result;
+    }
+
+    /** 拆单必须可识别子件、用量来源与配码，不能借下游选择器读取受限款色码。 */
+    private boolean suitVisible() {
+        return view(ITEM, "setFlag", "parts", "mappings", "skus", "colors", "sizes")
+                && view("productSku", "disabledFlag")
+                && authorized("itemId") && authorized("itemCode") && authorized("itemName")
+                && authorized("color") && authorized("sizeName") && authorized("quantity");
+    }
+
+    /**
+     * 读取完整生产单。校验转单、字段与范围 → 读取全部生产行 → 拒绝遗漏不可见来源。
+     * @param owner 已锁定或已核验的生产订单
+     * @param lock 下达时锁定所有关联生产行
+     * @return 生产订单的全部配码，保留 PO 及行的原始顺序
+     */
+    private List<OrderLineEntity> fullSource(TradeOrderEntity owner, boolean lock) {
+        transfer();
+        permit(authorized("status") && authorized("productionLineId") && authorized("available")
+                && authorized("quantity") && view(ORDER, "deliveryDate"));
+        // 套装组成和普通下达均需复核创建该单及关联明细的字段权限。
+        for (var key : List.of("productionId", "date", "dueDate", "lines", "productionLineId", "quantity")) {
+            writable(key, true);
+        }
+        var query = Wrappers.lambdaQuery(OrderLineEntity.class).eq(OrderLineEntity::getOrderId, owner.getId())
+                .orderByAsc(OrderLineEntity::getPositionNo, OrderLineEntity::getId);
+        if (lock) query.last("FOR UPDATE");
+        var source = sourceLines.selectList(query);
+        check(!source.isEmpty() && source.stream().allMatch(r -> r.getItemId() != null && r.getQuantity() != null
+                && r.getQuantity().signum() > 0 && r.getQuantity().stripTrailingZeros().scale() <= 0),
+                "生产订单缺少有效配码，套数必须为正整数");
+        var keys = source.stream().map(OrderLineEntity::getItemId).collect(Collectors.toSet());
+        permit(visibleStyles(keys).containsAll(keys));
+        return source;
+    }
+
+    /**
+     * 预览可手动选择的组成。逐字段核权 → 按套装分组 → 核对其他部门下达和整套执行。
+     * @param productionId 生产订单主键
+     * @return 包含已占用标识的子款候选，不公开已占用的单号、人员和数量
+     */
+    public List<MpsVO.SuitOption> querySuitCandidates(Long productionId) {
+        require("suit");
+        transfer();
+        permit(suitVisible());
+        var owner = parent(productionId, true, false);
+        var parts = suits.parts(fullSource(owner, false), owner.getSuitData(), false);
+        var used = allocations(productionId, null);
+        return parts.stream().map(part -> {
+            // 同一套装的每个组成只能按全量下达一次。
+            var occupied = part.rows().stream().anyMatch(row -> occupiedBy(used.get(row.getId()), part.child().getId()));
+            return new MpsVO.SuitOption(part.relation().getId().toString(), part.rows().getFirst().getItemCode(),
+                    part.child().getCode(), part.child().getName(), part.quantity().stripTrailingZeros().toPlainString(), occupied);
+        }).toList();
+    }
+
+    /**
+     * 手动勾选套装组成下达。锁定生产单 → 核验来源版本 → 按用户选项生成并按需审核。
+     * @param input 订单、版本、组成主键、后缀方式及审核选项
+     * @return 制单主键，失败整批回滚
+     */
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    public List<String> createSuitOrders(MpsUpdateDTO.Suit input) {
+        require("suit");
+        transfer();
+        permit(suitVisible());
+        var owner = parent(input.productionId(), true, true);
+        check(Objects.equals(input.productionVersion(), owner.getVersion()), "生产订单已变化，请重新选择");
+        var source = fullSource(owner, true);
+        return dispatch(owner, source, input, false, true);
+    }
+
+    /**
+     * 审核生产订单联动。读取公司策略 → 复核客户开关 → 原事务内下达全部款号。
+     * @param row 已更新为审核通过状态的生产单
+     * @throws BusinessException 来源失效、权限不足、配码或下达失败时回滚原单审核
+     */
+    @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
+    public void generateOnApproval(TradeOrderEntity row) {
+        // 关闭时原审核不额外要求转单和制单权限。
+        if (!automation.get(MpsPolicies.ENABLED)) return;
+        require("autoGenerate");
+        transfer();
+        permit(granted("customer:archive:query") && view(ORDER, "partyId")
+                && view("customer", "name", "status", "isSubGenMps"));
+        var owner = parent(row.getId(), true, true);
+        check(APPROVED.equals(owner.getStatus()) && owner.getPartyId() != null, "请先审核有效的客户生产订单");
+        // 客户为公司共享档案，仅取启用状态和下达开关；锁定后再读取避免切换时混用口径。
+        var customer = customers.selectOne(Wrappers.lambdaQuery(CustomerArchiveEntity.class)
+                .select(CustomerArchiveEntity::getIsSubGenMps).eq(CustomerArchiveEntity::getId, owner.getPartyId())
+                .eq(CustomerArchiveEntity::getStatus, 1).last("FOR SHARE"));
+        check(customer != null, "关联客户已停用或不存在");
+        var split = Integer.valueOf(1).equals(customer.getIsSubGenMps());
+        var mode = "4".equals(automation.get(MpsPolicies.MODE)) ? 1 : 3;
+        var input = new MpsUpdateDTO.Suit(owner.getId(), owner.getVersion(), mode, automation.get(MpsPolicies.APPROVE), null);
+        dispatch(owner, fullSource(owner, true), input, true, split);
+    }
+
+    /**
+     * 自动和手动共用下达计划。按客户开关选组成 → 复核整套执行与子件占用 → 按款生成制单。
+     * @param owner 已锁定生产单
+     * @param source 已核权的全部来源行
+     * @param input 下达设置
+     * @param automatic 是否同时处理普通款
+     * @param split 是否从套装取出子款
+     * @return 该批下达的制单主键
+     */
+    private List<String> dispatch(TradeOrderEntity owner, List<OrderLineEntity> source, MpsUpdateDTO.Suit input,
+                                  boolean automatic, boolean split) {
+        if (input.autoApprove()) {
+            require("approve");
+            RequestUtil.requireOpenRoute("POST /openapi/mps/order/transitions/approve");
+        }
+        // 自动化不绕过来源与配码的读取授权。
+        if (split) permit(suitVisible() && view(LINE, "colorCode") && view(ORDER, "brandId"));
+        if (split && owner.getSuitData() == null) {
+            // 旧单第一次下达时锁定规格关系，同批失败会回滚这次补齐。
+            var data = suits.freeze(source.stream().map(OrderLineEntity::getItemId).distinct().toList());
+            // 只写套装资料，不能用空实体局部更新，订单其他列允许显式置空。
+            var condition = Wrappers.lambdaUpdate(TradeOrderEntity.class).eq(TradeOrderEntity::getId, owner.getId())
+                    .eq(TradeOrderEntity::getVersion, owner.getVersion()).isNull(TradeOrderEntity::getSuitData)
+                    .set(TradeOrderEntity::getSuitData, data, "typeHandler=" + JacksonTypeHandler.class.getName());
+            RequestUtil.verifyCurrentSession();
+            check(production.update(null, scopes.update(condition, OrderKind.PRODUCTION_ORDER.scope,
+                    TradeOrderEntity::getDepartmentId)) == 1, EXPIRED);
+            owner.setSuitData(data);
+        }
+        var all = split ? suits.parts(source, owner.getSuitData(), true) : List.<MpsSuitService.Part>of();
+        var selected = input.partIds() == null ? all : all.stream()
+                .filter(part -> input.partIds().contains(part.relation().getId())).toList();
+        check(input.partIds() == null || selected.size() == input.partIds().size(), "存在重复、失效或不属于当前订单的套装组成");
+        check(automatic || !selected.isEmpty(), "请选择生产订单内可下达的套装子款");
+        // 在同一生产单锁内排除没有制单的整套排产、外协和已下达过的子件。
+        var result = new ArrayList<String>();
+        if (!selected.isEmpty()) {
+            require("suit");
+            RequestUtil.requireOpenRoute("POST /openapi/mps/order/suit");
+            var keys = selected.stream().flatMap(p -> p.rows().stream()).map(OrderLineEntity::getId).collect(Collectors.toSet());
+            check(!supplies.inUseWithoutMps(keys) && !cooperation.inUseWithoutMps(keys),
+                    "套装已有整套排产或外协，请先处理对应执行单");
+            // 保留来源生产行身份，禁止将权限内不同订单的同款配码混入本次下达。
+            var originals = source.stream().collect(Collectors.toMap(OrderLineEntity::getId, Function.identity()));
+            var expanded = suits.expand(selected, owner.getBrandId());
+            var saved = owner.getSuitData().parts().stream().collect(Collectors.toMap(TradeOrderEntity.SuitPart::id, Function.identity()));
+            for (var part : selected) {
+                var rows = expanded.get(part.relation().getId());
+                checkMappings(saved.get(part.relation().getId()), rows);
+                var doc = init(owner.getId());
+                doc.splitItemId = part.child().getId();
+                doc.splitPartId = part.relation().getId();
+                doc.totalQuantity = validateDocument(doc, rows, originals);
+                doc.number = numbers.generateOrderNo(BizOrderTypeEnum.MPS_ORDER) + "-" + part.suffix(input.billGenType());
+                // 子款承接工艺路线、工艺说明和箱规。套装级物料由主件按套数申领一次。
+                var child = capture(owner.getId(), doc.splitItemId, part.rows());
+                var parent = capture(owner.getId(), part.relation().getSetItemId(), part.rows(), part.relation());
+                doc.productionData = new MpsData(parent.materials(), parent.measurements(),
+                        child.crafts(), child.routes(), child.packs());
+                result.add(createSplit(owner, doc, rows, input.autoApprove()));
+            }
+        }
+        // 自动下达时，客户关闭拆分则全部款号走原流程，否则仅处理未参与拆分的普通款。
+        if (automatic) {
+            var sets = all.stream().map(p -> p.relation().getSetItemId()).collect(Collectors.toSet());
+            var regular = source.stream().filter(row -> !sets.contains(row.getItemId()))
+                    .collect(Collectors.groupingBy(OrderLineEntity::getItemId, LinkedHashMap::new, Collectors.toList()));
+            if (!regular.isEmpty()) RequestUtil.requireOpenRoute("POST /openapi/mps/order");
+            for (var group : regular.values()) {
+                // 以款号为界，继续使用普通制单配码余额、创建、页面校验和审核流程。
+                var rows = group.stream().map(row -> new MpsUpdateDTO.Line(null, row.getId(), row.getQuantity(), null, null)).toList();
+                check(rows.size() <= 500, "单款配码超过 500 行，请改为手动分批下达");
+                var id = save(new MpsUpdateDTO(null, null, owner.getId(), owner.getVersion(), LocalDate.now(),
+                        owner.getDeliveryDate(), null, null, rows, null), true);
+                if (input.autoApprove()) transition("approve", new MpsUpdateDTO.Transition(Long.valueOf(id), 0));
+                result.add(id);
+            }
+        }
+        // 批量拆单和服务内联动不经过单张控制器。统一使用已发布、已授权的页面动作，事件随业务事务提交。
+        var generated = result.stream().map(Long::valueOf).toList();
+        design.notifySuccess(RESOURCE, "create", generated);
+        if (input.autoApprove()) design.notifySuccess(RESOURCE, "approve", generated);
+        return result;
+    }
+
+    /**
+     * 写入子件制单。验证交期和必填字段 → 保存单头、明细及动态列 → 记录创建与独立审核事件。
+     * @param owner 来源生产单
+     * @param doc 已完成校验的制单
+     * @param rows 已转换子款配码
+     * @param approve 是否审核
+     * @return 新建的制单主键
+     */
+    private String createSplit(TradeOrderEntity owner, MpsOrder doc, List<MpsLine> rows, boolean approve) {
+        check(rows.size() <= 500, "子款配码超过 500 行，无法一次下达");
+        doc.productionVersion = owner.getVersion();
+        doc.date = LocalDate.now();
+        doc.dueDate = owner.getDeliveryDate();
+        check(doc.dueDate != null && !doc.dueDate.isBefore(doc.date), "请调整生产订单交期，不能早于制单日期");
+        doc.productionRemark = owner.getProductionRemark();
+        doc.packingRemark = owner.getPackingRemark();
+        design.validateRequired(RESOURCE, doc, null);
+        persist(doc, null);
+        writeLines(doc.id, List.of(), rows, true);
+        design.save(RESOURCE, doc.id, null, true);
+        audit.record(doc, "add", null);
+        if (approve) transition("approve", new MpsUpdateDTO.Transition(doc.id, doc.version));
+        return doc.id.toString();
     }
 
     /** 下达选行和草稿编辑共用余额口径。 */
@@ -346,6 +757,7 @@ public class MpsService {
         show(out,"workHours",row.workHours);
         show(out,"price",row.price);
         show(out,"stepRemark",row.stepRemark);
+        if (row.rowExtensions != null) out.put("rowExtensions",row.rowExtensions);
         return out;
     }
 
@@ -378,8 +790,45 @@ public class MpsService {
         }).toList();
     }
 
-    /** 首次下达固定生产资料。订单 BOM 只取本款，所有组合按分单行动态计算适用量。 */
+    /**
+     * 复核子件审批前的货品身份。按订单行逐一匹配 → 校验对照、件数和归属。
+     * @param saved 已下达配码
+     * @param active 当前生效配码
+     */
+    static void verifySplitRows(List<MpsLine> saved, List<MpsLine> active) {
+        var byLine = active.stream().collect(Collectors.toMap(MpsLine::getProductionLineId, Function.identity()));
+        check(saved.size() == byLine.size(), "生产配码已变化，不能审核");
+        for (var row : saved) {
+            var current = byLine.get(row.productionLineId);
+            check(current != null && Objects.equals(current.setItemId, row.setItemId)
+                    && Objects.equals(current.itemId, row.itemId) && Objects.equals(current.setSkuId, row.setSkuId)
+                    && Objects.equals(current.childSkuId, row.childSkuId)
+                    && current.quantity.compareTo(row.quantity) == 0, "子款规格或配码发生变化，不能审核");
+        }
+    }
+
+    /** 只允许订单已冻结且当前仍有效的配码，不把档案中后来改绑的规格写入历史订单。 */
+    static void checkMappings(TradeOrderEntity.SuitPart saved, List<MpsLine> rows) {
+        var pairs = new HashSet<>(saved.mappings());
+        for (var row : rows) {
+            check(pairs.contains(new TradeOrderEntity.SuitPair(row.setSkuId, row.childSkuId)),
+                    "套装规格对照与订单不一致，请核对订单及档案");
+        }
+    }
+
+    /** 单耗以套数计量。指定归属只发给对应子款，未归属用料由唯一主件承接。 */
+    static boolean belongsToPart(Long childItemId, ProductSetPartEntity part) {
+        return part == null || (childItemId == null ? Boolean.TRUE.equals(part.getPrimaryFlag())
+                : childItemId.equals(part.getChildItemId()));
+    }
+
+    /** 普通款按原物料、尺寸、工艺规则下达。 */
     private MpsData capture(Long productionId, Long itemId,Collection<OrderLineEntity> originals) {
+        return capture(productionId, itemId, originals, null);
+    }
+
+    /** 首次下达固定生产资料。订单 BOM 只取本款，所有组合按分单行动态计算适用量。 */
+    private MpsData capture(Long productionId, Long itemId, Collection<OrderLineEntity> originals, ProductSetPartEntity part) {
         var variants = new HashMap<Long,Map<String,Set<String>>>();
         var dimensions = new HashMap<Long,Map<String,Set<String>>>();
         for (var color : colors.selectList(Wrappers.lambdaQuery(ProductItemColorEntity.class)
@@ -390,7 +839,11 @@ public class MpsService {
             ProductionSourceBinding.indexVariant(dimensions,itemId,size.getCode(),size.getName());
         var items = boms.selectList(Wrappers.lambdaQuery(ProductionBomEntity.class)
                 .eq(ProductionBomEntity::getOrderId,productionId).eq(ProductionBomEntity::getItemId,itemId)
-                .orderByAsc(ProductionBomEntity::getPositionNo)).stream().map(m ->
+                .orderByAsc(ProductionBomEntity::getPositionNo)).stream()
+                .filter(m -> {
+                    if (part != null && m.getChildItemId() != null) permit(view(BOM, "childItemId") && view(ORDER, "productionBom"));
+                    return belongsToPart(m.getChildItemId(), part);
+                }).map(m ->
                 new MpsData.Material(m.getId(),m.getMaterialId(),m.getAccessoryFlag(),m.getMaterialCode(),
                         m.getMaterialName(),m.getSpecName(),m.getUnitName(),m.getUsageName(),m.getColorNumber(),
                         m.getStyleColor(),m.getStyleSize(),m.getPo(),m.getQuantity(),m.getLossRate(),
@@ -399,7 +852,9 @@ public class MpsService {
         var sizes = measures.selectList(Wrappers.lambdaQuery(ProductionMeasurementEntity.class)
                 .eq(ProductionMeasurementEntity::getOrderId,productionId).eq(ProductionMeasurementEntity::getItemId,itemId)
                 .orderByAsc(ProductionMeasurementEntity::getPositionNo)).stream().map(m ->
-                new MpsData.Measurement(m.getPosition(),m.getMethod(),m.getSizeCode(),m.getValue(),m.getTolerance())).toList();
+                new MpsData.Measurement(m.getPosition(),m.getMethod(),m.getSizeCode(),m.getValue(),m.getTolerance(),
+                        part == null ? null : originals.stream().filter(line -> ProductionSourceBinding.variant(
+                                m.getSizeCode(), line.getSizeName(), dimensions.get(itemId))).map(OrderLineEntity::getId).toList())).toList();
         var sheet = tech.selectById(itemId);
         List<MpsData.Craft> crafts = sheet == null || sheet.getCrafts() == null ? List.of()
                 : sheet.getCrafts().stream().map(c -> new MpsData.Craft(c.getPosition(),c.getInstruction())).toList();
@@ -442,7 +897,7 @@ public class MpsService {
                         : match(material.po(),row.po) && match(material.styleColor(),row.color)
                         && match(material.styleSize(),row.sizeName))
                 .map(row -> new Bom(material.bomId(),row.productionLineId,
-                        OrderRules.plannedQuantity(row.quantity,material.singleQty(),material.lossRate()))).toList();
+                        OrderRules.plannedQuantity(setQuantity(row),material.singleQty(),material.lossRate()))).toList();
     }
 
     /** 回显和通知均按面、辅料类别分别收敛到档案范围。 */
@@ -530,6 +985,7 @@ public class MpsService {
         values.put("extensions",doc.extensions);
         show(values,"productionId",doc.productionId);
         show(values,"productionNo",owner.getOrderNo());
+        if (authorized("itemId") && doc.splitItemId != null) put(values,"splitItemId",doc.splitItemId);
         show(values,"number",doc.number);
         show(values,"status",doc.status);
         show(values,"date",doc.date);
@@ -546,7 +1002,11 @@ public class MpsService {
             var used = occupied(doc.productionId,doc.id);
             design.fillRows(RESOURCE,doc.id,"lines",items,MpsLine::getId);
             values.put("lines",items.stream().map(l -> line(l,original.get(l.productionLineId),used)).toList());
-            if (authorized("steps")) values.put("steps",processes(doc.id).stream().map(this::step).toList());
+            if (authorized("steps")) {
+                var work = processes(doc.id);
+                design.fillRows(RESOURCE,doc.id,"steps",work,MpsStep::getId);
+                values.put("steps",work.stream().map(this::step).toList());
+            }
             technical(values,doc.productionData,items);
         }
         return values;
@@ -563,35 +1023,37 @@ public class MpsService {
                     .stream().map(TradeOrderEntity::getId).collect(Collectors.toSet());
             var ids = batch.stream().filter(d -> parents.contains(d.productionId)).map(MpsOrder::getId).toList();
             if (ids.isEmpty()) continue;
-            var byOrder = lines.selectList(Wrappers.lambdaQuery(MpsLine.class).select(MpsLine::getItemId,MpsLine::getOrderId)
+            var byOrder = lines.selectList(Wrappers.lambdaQuery(MpsLine.class).select(MpsLine::getItemId,MpsLine::getSetItemId,MpsLine::getOrderId)
                     .in(MpsLine::getOrderId,ids)).stream().collect(Collectors.groupingBy(MpsLine::getOrderId));
-            var styles = visibleStyles(byOrder.values().stream().flatMap(Collection::stream).map(MpsLine::getItemId).distinct().toList());
+            var styles = visibleStyles(styleKeys(byOrder.values().stream().flatMap(Collection::stream).toList()));
             byOrder.forEach((id,items) -> {
-                if (items.stream().allMatch(l -> styles.contains(l.itemId))) allowed.add(id);
+                if (styles.containsAll(styleKeys(items)) && (items.getFirst().setItemId == null || suitVisible())) allowed.add(id);
             });
         }
         return allowed.isEmpty() ? q.eq(MpsOrder::getId,0L) : q.in(MpsOrder::getId,allowed);
     }
 
-    private Page<MpsOrder> search(Query input,boolean export) {
+    private Page<MpsOrder> search(MpsQueryDTO input,boolean export) {
         var q = scope(!export);
-        if (input.keyword()!=null && !input.keyword().isBlank()) {
+        if (input.getKeyword()!=null && !input.getKeyword().isBlank()) {
             permit(authorized("number"));
-            q.like(MpsOrder::getNumber,input.keyword().strip());
+            q.like(MpsOrder::getNumber,input.getKeyword().strip());
         }
-        if (input.productionId()!=null) q.eq(MpsOrder::getProductionId,input.productionId());
-        if (input.status()!=null && !input.status().isBlank()) {
+        if (input.getProductionId()!=null) q.eq(MpsOrder::getProductionId,input.getProductionId());
+        if (input.getStatus()!=null && !input.getStatus().isBlank()) {
             permit(authorized("status"));
-            q.eq(MpsOrder::getStatus,input.status());
+            q.eq(MpsOrder::getStatus,input.getStatus());
         }
-        if (input.startDate()!=null || input.endDate()!=null) {
+        if (input.getStartDate()!=null || input.getEndDate()!=null) {
             permit(authorized("date"));
-            q.ge(input.startDate()!=null,MpsOrder::getDate,input.startDate())
-                    .le(input.endDate()!=null,MpsOrder::getDate,input.endDate());
+            q.ge(input.getStartDate()!=null,MpsOrder::getDate,input.getStartDate())
+                    .le(input.getEndDate()!=null,MpsOrder::getDate,input.getEndDate());
         }
-        if (input.extensionFilter()!=null && !input.extensionFilter().isBlank()) design.restrict(q,RESOURCE,input.extensionFilter());
-        return orders.selectPage(new Page<>(export?1:input.pageNum(),export?1001:input.pageSize()),
-                visible(q).orderByDesc(MpsOrder::getCreateTime,MpsOrder::getId));
+        if (input.getExtensionFilter()!=null && !input.getExtensionFilter().isBlank())
+            design.restrict(q,RESOURCE,input.getExtensionFilter());
+        var scoped = visible(q);
+        input.applyHeaders(scoped,this::authorized);
+        return orders.selectPage(new Page<>(export?1:input.getPageNum(),export?1001:input.getPageSize()),scoped);
     }
 
     private List<Map<String,Object>> render(List<MpsOrder> docs,boolean detail) {
@@ -606,7 +1068,7 @@ public class MpsService {
     }
 
     /** 已授权头行投影。 */
-    public MpsVO.Listing page(Query input) {
+    public MpsVO.Listing page(MpsQueryDTO input) {
         var page = search(input,false);
         return new MpsVO.Listing(page.getTotal(), render(page.getRecords(),false).stream().map(MpsVO::new).toList());
     }
@@ -644,7 +1106,7 @@ public class MpsService {
     }
 
     /** 导出保留订单配码及工序，不穿透来源权限。 */
-    public List<Map<String,Object>> export(Query query) {
+    public List<Map<String,Object>> export(MpsQueryDTO query) {
         require("export");
         var page = search(query,true);
         check(page.getTotal()<=1000,"单次最多导出 1000 张制单，请缩小筛选条件");
@@ -652,7 +1114,7 @@ public class MpsService {
     }
 
     /** 共用 Excel 动态列组装。 */
-    public MpsExcelVO workbook(Query query) {
+    public MpsExcelVO workbook(MpsQueryDTO query) {
         return MpsExcelVO.assemble(export(query),design.schema(RESOURCE).fields(),this::authorized);
     }
 
@@ -744,6 +1206,8 @@ public class MpsService {
 
     private List<MpsStep> mergeSteps(List<MpsUpdateDTO.Step> input,List<MpsStep> old,boolean add) {
         if (input==null) return old;
+        // 不允许在工序组或来源档案撤权后通过猜测行主键提交动态值。
+        if (!input.isEmpty() || !old.isEmpty()) permit(authorized("steps"));
         var previous = old.stream().collect(Collectors.toMap(MpsStep::getId,Function.identity()));
         var selected = input.stream().filter(p -> p.id()==null).map(MpsUpdateDTO.Step::operationId)
                 .filter(Objects::nonNull).distinct().sorted().toList();
@@ -777,6 +1241,7 @@ public class MpsService {
                 row.stepRemark = patch.stepRemark().strip();
             }
             row.seq = result.size()+1;
+            row.rowExtensions = patch.rowExtensions();
             result.add(row);
         }
         if (!previous.isEmpty()) for (var key : List.of("steps","operationId","price","stepRemark")) writable(key,false);
@@ -814,8 +1279,10 @@ public class MpsService {
         design.saveRows(RESOURCE,id,"lines",rows,oldKeys,rows.stream().map(MpsLine::getId).toList(),add);
     }
 
-    private void writeSteps(Long id,List<MpsStep> old,List<MpsStep> rows) {
-        var keep = rows.stream().map(MpsStep::getId).collect(Collectors.toSet());
+    private void writeSteps(Long id,List<MpsStep> old,List<MpsStep> rows,boolean add) {
+        // 记录每个提交位置对应的原行主键，新行留空，不能按序号或工序档案号迁移值。
+        var oldKeys = rows.stream().map(MpsStep::getId).toList();
+        var keep = new HashSet<>(oldKeys);
         var removed = old.stream().map(MpsStep::getId).filter(key -> !keep.contains(key)).toList();
         if (!removed.isEmpty()) check(steps.deleteByIds(removed)==removed.size(),EXPIRED);
         for (var row : rows) {
@@ -827,6 +1294,7 @@ public class MpsService {
                 check(steps.insert(row)==1,EXPIRED);
             } else check(steps.updateById(row)==1,EXPIRED);
         }
+        design.saveRows(RESOURCE,id,"steps",rows,oldKeys,rows.stream().map(MpsStep::getId).toList(),add);
     }
 
     /** 草稿占用。锁订单后复核可见生产行、原有制单与其他草稿，审批前可以继续拆分。 */
@@ -865,8 +1333,9 @@ public class MpsService {
         check(doc.date!=null && doc.dueDate!=null && !doc.dueDate.isBefore(doc.date),"请填写开单日期与交期，交期不能早于开单日期");
         var available = productionLines(doc.productionId);
         var old = add ? List.<MpsLine>of() : children(doc.id);
+        if (doc.splitItemId != null) checkSplitPatch(input.lines(), old);
         var rows = mergeLines(input.lines(),old,available,add);
-        doc.totalQuantity = validate(rows,available,occupied(doc.productionId,doc.id));
+        doc.totalQuantity = validateDocument(doc, rows, available);
         var previous = add ? List.<MpsStep>of() : processes(doc.id);
         var work = mergeSteps(input.steps(),previous,add);
         if (add) {
@@ -876,7 +1345,7 @@ public class MpsService {
         design.validateRequired(RESOURCE,doc,add?null:before);
         persist(doc,add?null:DRAFT);
         if (input.lines()!=null) writeLines(doc.id,old,rows,add);
-        if (input.steps()!=null) writeSteps(doc.id,previous,work);
+        if (input.steps()!=null) writeSteps(doc.id,previous,work,add);
         design.save(RESOURCE,doc.id,input.extensions(),add);
         audit.record(doc,add?"add":"update",add?null:DRAFT);
         return doc.id.toString();
@@ -886,6 +1355,8 @@ public class MpsService {
         var target = switch (action) {
             case "approve" -> DRAFT.equals(previous) ? APPROVED : null;
             case "unapprove" -> APPROVED.equals(previous) ? DRAFT : null;
+            case "close" -> APPROVED.equals(previous) ? CLOSED : null;
+            case "reopen" -> CLOSED.equals(previous) ? APPROVED : null;
             case "void" -> DRAFT.equals(previous) ? VOID : null;
             case "delete" -> DRAFT.equals(previous) ? DRAFT : null;
             default -> null;
@@ -904,7 +1375,7 @@ public class MpsService {
         // 引用检查不能按操作人范围过滤，否则会遗漏其他部门已保存的草稿和已审核单。
         check(!notices.inUseByMps(id, deleting) && !supplies.inUseByMps(id, deleting)
                         && !cooperation.inUseByMps(id, deleting) && !stock.inUseByMps(id, deleting)
-                        && !costs.inUseByMps(id, deleting),
+                        && !costs.inUseByMps(id, deleting) && !inspections.inUseByMps(id, deleting),
                 deleting ? "已有后续单据引用此制单，请保留历史记录" : "此制单已被使用，请先处理后续业务");
     }
 
@@ -917,15 +1388,32 @@ public class MpsService {
         var doc = get(input.id(),true);
         check(Objects.equals(input.version(),doc.version),EXPIRED);
         var previous = doc.status;
-        doc.status = next(previous,action);
+        var target = next(previous,action);
         if ("approve".equals(action)) {
             permit(authorized("quantity") && authorized("productionLineId"));
-            parent(doc.productionId,true,true);
-            validate(children(doc.id),productionLines(doc.productionId),occupied(doc.productionId,doc.id));
-        } else {
+            var owner = parent(doc.productionId,true,true);
+            var current = children(doc.id);
+            var source = productionLines(doc.productionId);
+            if (doc.splitItemId != null) {
+                // 草稿可能在规格停用前生成。审核重新锁定配码并校验实物身份，反审和作废保持可用。
+                permit(view(LINE, "colorCode") && view(ORDER, "brandId"));
+                var selected = suits.parts(new ArrayList<>(source.values()), owner.getSuitData(), true).stream()
+                        .filter(part -> doc.splitPartId.equals(part.relation().getId())).toList();
+                check(selected.size() == 1, "原订单子款组成已失效，不能审核");
+                var latest = suits.expand(selected, owner.getBrandId()).get(doc.splitPartId);
+                verifySplitRows(current, latest);
+            }
+            validateDocument(doc, current, source);
+        } else if ("close".equals(action)) {
+            // 保留原执行单和下达额度，归集异常随制单事务回滚。
+            if (automation.get(MpsCostPolicies.COLLECT)) {
+                costService.getObject().collectOnClose(doc.id, input.version());
+            }
+        } else if (!"reopen".equals(action)) {
             // 同一把制单锁串行化下游新增和本次来源失效操作。
             requireUnused(doc.id, "delete".equals(action));
         }
+        doc.status = target;
         if ("delete".equals(action)) {
             RequestUtil.verifyCurrentSession();
             check(orders.delete(scope(false).eq(MpsOrder::getId,doc.id).eq(MpsOrder::getStatus,DRAFT)
@@ -1017,11 +1505,11 @@ public class MpsService {
         var rows = lines.selectList(Wrappers.lambdaQuery(MpsLine.class)
                 .select(MpsLine::getId, MpsLine::getOrderId, MpsLine::getProductionLineId, MpsLine::getItemId,
                         MpsLine::getItemCode, MpsLine::getItemName, MpsLine::getPo, MpsLine::getColor,
-                        MpsLine::getSizeName, MpsLine::getQuantity)
+                        MpsLine::getSizeName, MpsLine::getQuantity, MpsLine::getSetItemId)
                 .in(MpsLine::getOrderId, docs.stream().filter(d -> parents.containsKey(d.productionId)).map(MpsOrder::getId).toList())
                 .orderByAsc(MpsLine::getSeq).orderByDesc(MpsLine::getCreateTime));
         // 所有款号均须可见，单头与配码不得分开授权来源范围。
-        var visible = visibleStyles(rows.stream().map(MpsLine::getItemId).distinct().toList());
+        var visible = visibleStyles(styleKeys(rows));
         // 保留数据库中的行顺序，通过单头主键匹配。
         var grouped = rows.stream().collect(Collectors.groupingBy(MpsLine::getOrderId));
         // 一次请求中的来源字段权限相同，避免逐行重复鉴权。
@@ -1030,7 +1518,8 @@ public class MpsService {
         for (var doc : docs) {
             // 当前单未获得生产单、行或款号范围时，整张候选不输出。
             var items = grouped.get(doc.id);
-            if (items == null || items.stream().anyMatch(row -> !visible.contains(row.itemId))) continue;
+            if (items == null || !visible.containsAll(styleKeys(items))
+                    || items.getFirst().setItemId != null && !suitVisible()) continue;
             // 必要关联键及数量已在准入时校验，可选字段逐个裁剪。
             var selected = items.stream().filter(row -> productionLineId == null || productionLineId.equals(row.productionLineId))
                     .map(row -> new MpsVO.ExecutionLine(row.id.toString(), row.productionLineId.toString(),
@@ -1066,14 +1555,17 @@ public class MpsService {
         check(APPROVED.equals(doc.status) && productionId.equals(doc.productionId), "请选择当前生产订单下已审核的制单");
         // 执行只需配码身份及件数，不能将工价、备注或附件带入其他领域。
         var query = Wrappers.lambdaQuery(MpsLine.class)
-                .select(MpsLine::getId, MpsLine::getOrderId, MpsLine::getProductionLineId, MpsLine::getItemId, MpsLine::getQuantity)
+                .select(MpsLine::getId, MpsLine::getOrderId, MpsLine::getProductionLineId, MpsLine::getItemId, MpsLine::getQuantity,
+                        MpsLine::getSetItemId, MpsLine::getChildSkuId, MpsLine::getPiecesPerSet, MpsLine::getColor,
+                        MpsLine::getSizeName, MpsLine::getItemCode, MpsLine::getItemName, MpsLine::getPo)
                 .eq(MpsLine::getOrderId, mpsId).orderByAsc(MpsLine::getSeq).orderByDesc(MpsLine::getCreateTime);
         // 在可重复读事务中也必须按最新审核的配码量校验，不沿用选单瞬间的快照。
         if (lock) query.last("FOR UPDATE");
         // 锁定明细后再检查款号范围。
         var rows = lines.selectList(query);
         // 跨范围或已移除的款号不能继续转单。
-        var styles = rows.stream().map(MpsLine::getItemId).collect(Collectors.toSet());
+        var styles = styleKeys(rows);
+        if (doc.splitItemId != null) permit(suitVisible());
         permit(!styles.isEmpty() && visibleStyles(styles).containsAll(styles));
         return rows;
     }
@@ -1148,8 +1640,9 @@ public class MpsService {
                         .eq(MpsOrder::getStatus,APPROVED).orderByDesc(MpsOrder::getId)).stream()
                 .map(doc -> {
                     var rows = children(doc.id);
-                    var styles = rows.stream().map(MpsLine::getItemId).distinct().toList();
-                    return visibleStyles(styles).size()==styles.size() ? project(doc,rows) : null;
+                    var styles = styleKeys(rows);
+                    return visibleStyles(styles).containsAll(styles) && (doc.splitItemId == null || suitVisible())
+                            ? project(doc,rows) : null;
                 }).filter(Objects::nonNull).toList();
     }
 
@@ -1198,19 +1691,26 @@ public class MpsService {
         return result;
     }
 
-    /** 原范围且来源可见才能读写配码扩展工作簿。 */
-    public MpsOrder rowWorkbook(Long id, boolean writing) {
+    /** 限定已登记的明细组，在原范围内复核来源、组授权和导入状态。 */
+    public MpsOrder rowWorkbook(Long id, String section, boolean writing) {
         require(writing?"import":"export");
+        check("lines".equals(section) || "steps".equals(section),"未知制单明细分组");
+        permit(authorized(section));
         find(id,false,false);
         var doc = get(id,false);
         if (writing) {
             require("update");
-            permit(authorized("status") && fields.canEdit(RESOURCE,"lines"));
-            check(DRAFT.equals(doc.status),"仅草稿可导入配码字段");
+            permit(authorized("status") && fields.canEdit(RESOURCE,section));
+            check(DRAFT.equals(doc.status),"仅草稿可导入明细字段");
             parent(doc.productionId,true,false);
         }
-        doc.lines = children(id);
-        design.fillRows(RESOURCE,id,"lines",doc.lines,MpsLine::getId);
+        if ("steps".equals(section)) {
+            doc.steps = processes(id);
+            design.fillRows(RESOURCE,id,section,doc.steps,MpsStep::getId);
+        } else {
+            doc.lines = children(id);
+            design.fillRows(RESOURCE,id,section,doc.lines,MpsLine::getId);
+        }
         return doc;
     }
 

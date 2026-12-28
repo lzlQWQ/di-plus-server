@@ -50,6 +50,8 @@ public record MpsExcelVO(List<Map<String, String>> rows, List<DynamicColumn> col
         DRAFT("草稿"),
         /** 可到下游领料的制单。 */
         APPROVED("已审核"),
+        /** 保留下达量但停止新增执行的制单。 */
+        CLOSED("已结案"),
         /** 已释放额度的制单。 */
         VOID("已作废");
 
@@ -80,14 +82,18 @@ public record MpsExcelVO(List<Map<String, String>> rows, List<DynamicColumn> col
         var steps = allowed.test("steps") ? titles(STEPS, allowed) : new LinkedHashMap<String, String>();
         // 只处理契约已登记的组，禁止未来子表的同名字段串入配码。
         var visible = fields.stream().filter(v -> v.field().active() && (!v.field().detail()
-                || ("rows.lines".equals(v.field().anchor()) && allowed.test("lines")))).toList();
+                || ("rows.lines".equals(v.field().anchor()) && allowed.test("lines"))
+                || ("rows.steps".equals(v.field().anchor()) && allowed.test("steps")))).toList();
         // 保留字段编码以区分管理员自定义的同名列。
         for (var v : visible) {
             // 已发布的动态列只能进入所属区域。
             var field = v.field();
-            // 单头和配码分别加入可见列，避免原值覆盖固定列。
-            (field.detail() ? lines : head).put("dynamic:" + field.code(),
-                    (field.detail() ? "配码 · " : "单头 · ") + field.name() + " [" + field.code() + "]");
+            // 同名列依靠分组与字段编码区分，不允许配码与工序互相填充。
+            var key = "dynamic:" + field.code();
+            var title = field.name() + " [" + field.code() + "]";
+            if (!field.detail()) head.put(key, "单头 · " + title);
+            else if ("rows.steps".equals(field.anchor())) steps.put(key, "工序 · " + title);
+            else lines.put(key, "配码 · " + title);
         }
         // 必须有至少一个可见业务列，禁止靠行类型列探查无权明细数量。
         if (head.isEmpty() && lines.isEmpty() && steps.isEmpty()) {
@@ -136,7 +142,7 @@ public record MpsExcelVO(List<Map<String, String>> rows, List<DynamicColumn> col
                 // 配码不可见时由首个工序行承载完整单头。
                 var row = new HashMap<>(rows.size() == firstIndex ? first : reference);
                 // 仅取当前工序可见的字段。
-                row.putAll(cells((Map<?, ?>) operation, steps.keySet(), List.of(), null));
+                row.putAll(cells((Map<?, ?>) operation, steps.keySet(), visible, "rowExtensions"));
                 if (all.containsKey("kind")) row.put("kind", "工序");
                 rows.add(row);
             }

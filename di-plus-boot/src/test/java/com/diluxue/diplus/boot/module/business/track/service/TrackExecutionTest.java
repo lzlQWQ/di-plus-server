@@ -17,6 +17,10 @@ import com.diluxue.diplus.boot.module.business.mps.dao.MpsOrderDao;
 import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsLine;
 import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsOrder;
 import com.diluxue.diplus.boot.module.business.mps.service.MpsService;
+import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
+import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity.SuitData;
+import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity.SuitPair;
+import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity.SuitPart;
 import com.diluxue.diplus.boot.module.business.stock.dao.StockDocumentDao;
 import com.diluxue.diplus.boot.module.business.stock.dao.StockLineDao;
 import com.diluxue.diplus.boot.module.business.stock.domain.entity.StockDocument;
@@ -111,6 +115,86 @@ class TrackExecutionTest {
         assertEquals("14", row.getStockInQty());
     }
 
+    /** 同一配码分别下达两件装和单件装子款，订单只计一份套数。 */
+    @Test
+    void splitSuitCountsOriginalSetsOnce() {
+        var row = calculate(List.of(8L, 9L), true);
+        assertEquals("12", row.getIssuedQty());
+        // 仅排产、报工了每套两件的子款，不能当成整套。自制入库 8 件，另一子款外协净收 6 件，合计只齐 4 套。
+        assertEquals("0", row.getScheduledQty());
+        assertEquals("0", row.getReportedQty());
+        assertEquals("0", row.getOutsourcedQty());
+        assertEquals("4", row.getStockInQty());
+        assertNull(calculate(List.of(8L), true).getStockInQty());
+    }
+
+    /** 冻结一套两件 15 号款、一件 16 号款。 */
+    private static TradeOrderEntity orderWithParts() {
+        var order = new TradeOrderEntity();
+        order.setId(10L);
+        order.setSuitData(new SuitData(List.of(
+                new SuitPart(91L, 25L, 15L, 2, true, 1, List.of(new SuitPair(111L, 112L))),
+                new SuitPart(92L, 25L, 16L, 1, false, 2, List.of(new SuitPair(111L, 113L))))));
+        return order;
+    }
+
+    /** 制单行带下达时的父子款规格和用量。 */
+    private static void setPart(MpsLine line, long item, int pieces, long sku) {
+        line.itemId = item;
+        line.setItemId = 25L;
+        line.setSkuId = 111L;
+        line.childSkuId = sku;
+        line.piecesPerSet = pieces;
+    }
+
+    /** 只有一款下达时仍按全套核对，分批净收后按子款向下取整，退货可使齐套量回退。 */
+    @Test
+    void partialSuitAndReturnsCannotOverstateCompletion() {
+        var row = new OrderTrackVO();
+        row.setOrderId(10L);
+        var jacket = new MpsLine();
+        jacket.productionLineId = 20L;
+        setPart(jacket, 16L, 1, 113L);
+        var rows = Map.of(20L, row);
+        var orders = Map.of(10L, orderWithParts());
+        var one = new TrackSets(Map.of(31L, jacket), rows, orders).stage(rows.keySet(), true);
+        one.add(20L, 31L, 16L, BigDecimal.valueOf(3), true);
+        assertEquals(BigDecimal.ZERO, one.value(20L));
+        var trousers = new MpsLine();
+        trousers.productionLineId = 20L;
+        setPart(trousers, 15L, 2, 112L);
+        var sets = new TrackSets(Map.of(30L, trousers, 31L, jacket), rows, orders);
+        var self = sets.stage(rows.keySet(), true);
+        var factory = sets.stage(rows.keySet(), true);
+        self.add(20L, 31L, 16L, BigDecimal.valueOf(3), true);
+        self.add(20L, 30L, 15L, BigDecimal.ONE, true);
+        factory.add(20L, 30L, 15L, BigDecimal.valueOf(5), true);
+        assertEquals(BigDecimal.valueOf(3), self.combined(20L, factory));
+        factory.add(20L, 30L, 15L, BigDecimal.ONE.negate(), true);
+        assertEquals(BigDecimal.valueOf(2), self.combined(20L, factory));
+        // 失去一笔来源授权后继续入库仍不可见。
+        factory.add(20L, 30L, 15L, BigDecimal.ONE, false);
+        factory.add(20L, 30L, 15L, BigDecimal.ONE, true);
+        assertNull(self.combined(20L, factory));
+    }
+
+    /** 无完整组成或已冻结规格与下达不符，禁止产生进度数值。 */
+    @Test
+    void missingOrMismatchedSnapshotHidesExecution() {
+        var row = calculate(List.of(8L, 9L), true, false);
+        assertEquals("12", row.getIssuedQty());
+        assertNull(row.getScheduledQty());
+        assertNull(row.getLastScheduledDate());
+        assertNull(row.getReportedQty());
+        assertNull(row.getOutsourcedQty());
+        assertNull(row.getStockInQty());
+        var wrong = new MpsLine();
+        wrong.productionLineId = 20L;
+        setPart(wrong, 16L, 1, 112L);
+        var sets = new TrackSets(Map.of(31L, wrong), Map.of(20L, row), Map.of(10L, orderWithParts()));
+        assertNull(sets.stage(Set.of(20L), true).value(20L));
+    }
+
     /** 分别撤销自制仓、外协仓 -> 入库合计为空，互不泄露仍有权的其他指标。 */
     @Test
     void missingWarehouseNeverLooksLikeZeroOrPartialReceipt() {
@@ -162,6 +246,16 @@ class TrackExecutionTest {
 
     /** 模拟已审与过账来源 -> 让真实服务完成逐层复核、计算和格式转换。 */
     private static OrderTrackVO calculate(List<Long> warehouses) {
+        return calculate(warehouses, false);
+    }
+
+    /** 按普通款与套装分别构造制单，原报工与入库数据保持不变。 */
+    private static OrderTrackVO calculate(List<Long> warehouses, boolean split) {
+        return calculate(warehouses, split, true);
+    }
+
+    /** 区分单据冻结完整组成与历史未冻结两类数据。 */
+    private static OrderTrackVO calculate(List<Long> warehouses, boolean split, boolean frozen) {
         // 各单部门范围均有权，仅控制仓库的交集。
         var resolver = mock(DataScopeResolver.class);
         when(resolver.resolve(any())).thenReturn(new ResolvedDataScope(Kind.ALL, 1L, List.of(), null));
@@ -182,9 +276,27 @@ class TrackExecutionTest {
         issued.productionLineId = 20L;
         issued.quantity = BigDecimal.valueOf(24);
         when(mps.authorized(anyString())).thenReturn(true);
-        when(mpsOrders.selectList(any())).thenReturn(List.of(order));
-        when(mpsLines.selectList(any())).thenReturn(List.of(issued));
-        when(mps.historySources(Set.of(19L))).thenReturn(Map.of(19L, new MpsService.Source(19L, "MPS", 10L, List.of())));
+        var primary = new MpsService.Source(19L, "MPS", 10L, List.of());
+        if (split) {
+            // 每套两件的款下达 24 件，另一款每套一件下达 12 件。
+            setPart(issued, 15L, 2, 112L);
+            var other = new MpsOrder();
+            other.id = 21L;
+            var second = new MpsLine();
+            second.id = 31L;
+            second.orderId = other.id;
+            second.productionLineId = issued.productionLineId;
+            second.quantity = BigDecimal.valueOf(12);
+            setPart(second, 16L, 1, 113L);
+            when(mpsOrders.selectList(any())).thenReturn(List.of(order, other));
+            when(mpsLines.selectList(any())).thenReturn(List.of(issued, second));
+            when(mps.historySources(Set.of(19L, 21L))).thenReturn(Map.of(
+                    19L, primary, 21L, new MpsService.Source(21L, "MPS-2", 10L, List.of())));
+        } else {
+            when(mpsOrders.selectList(any())).thenReturn(List.of(order));
+            when(mpsLines.selectList(any())).thenReturn(List.of(issued));
+            when(mps.historySources(Set.of(19L))).thenReturn(Map.of(19L, primary));
+        }
         // 报工 12 件，2 件不良，应按 10 件合格。
         var supply = mock(SupplyDao.class);
         var schedule = report(1L);
@@ -218,17 +330,20 @@ class TrackExecutionTest {
         var lines = mock(CooperationLineDao.class);
         var docs = mock(CooperationDocumentDao.class);
         var root = document(5L, null);
-        root.mpsId = 19L;
+        root.mpsId = split ? 21L : 19L;
         var output = line(5L, 51L, null, 8);
-        output.mpsLineId = 30L;
+        output.mpsLineId = split ? 31L : 30L;
         var receipts = List.of(document(6L, 5L), document(7L, 5L));
         var returns = List.of(document(8L, 7L));
         when(cooperation.authorized(any(), anyString())).thenReturn(true);
         when(docs.selectList(any())).thenReturn(List.of(root)).thenReturn(List.of(root)).thenReturn(receipts)
                 .thenReturn(receipts).thenReturn(returns).thenReturn(returns);
+        var first = line(6L, 61L, 51L, 5);
+        var secondReceipt = line(7L, 71L, 51L, 3);
+        var returned = line(8L, 81L, 71L, 2);
+        if (split) output.styleId = first.styleId = secondReceipt.styleId = returned.styleId = 16L;
         when(lines.selectList(any())).thenReturn(List.of(output))
-                .thenReturn(List.of(line(6L, 61L, 51L, 5), line(7L, 71L, 51L, 3)))
-                .thenReturn(List.of(line(8L, 81L, 71L, 2)));
+                .thenReturn(List.of(first, secondReceipt)).thenReturn(List.of(returned));
         // 真实查询范围包装器与服务归集，不模拟业务计算结果。
         var execution = new TrackExecution(fields, new DataScopeOperations(resolver), resolver, mps, mpsLines,
                 mpsOrders, supply, stock, stockLines, stockDocuments, cooperation, lines, docs);
@@ -240,7 +355,7 @@ class TrackExecutionTest {
             // 同一行最终入 8+5+3−2 件。
             var row = new OrderTrackVO();
             row.setOrderId(10L);
-            execution.fill(Map.of(20L, row));
+            execution.fill(Map.of(20L, row), frozen ? Map.of(10L, orderWithParts()) : Map.of());
             return row;
         }
     }

@@ -8,6 +8,7 @@ import com.diluxue.diplus.base.common.util.ResponseUtil;
 import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
 import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
 import com.diluxue.diplus.boot.module.business.mps.service.MpsService;
+import com.diluxue.diplus.boot.module.business.mps.domain.dto.MpsQueryDTO;
 import com.diluxue.diplus.boot.module.system.design.PageModule;
 import com.diluxue.diplus.boot.module.system.design.PageWorkbook;
 import io.swagger.v3.oas.annotations.Operation;
@@ -54,7 +55,7 @@ public class MpsExcelController {
     @GetMapping("/exports")
     @SaCheckPermission(value = "mps:order:export", type = "admin")
     @Operation(summary = "导出生产制单、配码和工序")
-    public void exportExcel(@ModelAttribute @Valid MpsController.Query query, HttpServletResponse response) throws IOException {
+    public void exportExcel(@ModelAttribute @Valid MpsQueryDTO query, HttpServletResponse response) throws IOException {
         // 制单服务在查询时复核关联范围，在构建工作表时再次筛选字段。
         var sheet = service.workbook(query);
         // 空集保留结构化响应，前端可以展示原因。
@@ -68,40 +69,40 @@ public class MpsExcelController {
     }
 
     /**
-     * 按当前用户的制单及来源权限读取配码行，输出稳定行键、版本和授权动态列。
+     * 按当前用户的制单及来源权限读取配码或工序行，输出稳定行键、版本和授权动态列。
      *
      * @param id 已保存制单主键
-     * @param section 已登记的配码明细组 lines
+     * @param section 配码 lines 或制单工序 steps
      * @param response 明细工作簿下载响应
      * @throws IOException 写入工作簿失败
      */
     @GetMapping("/{id}/row-fields/export")
     @SaCheckPermission(value = "mps:order:export", type = "admin")
-    @Operation(summary = "导出生产制单配码动态列")
+    @Operation(summary = "导出生产制单配码或工序动态列")
     public void exportRowFields(@PathVariable Long id, @RequestParam String section, HttpServletResponse response)
             throws IOException {
-        // 业务服务复核制单、生产单、款号和配码组权限，不使用前端提交的行号。
-        var document = service.rowWorkbook(id, false);
+        // 业务服务复核制单、生产单、款号和所选分组权限，不使用前端提交的行号。
+        var document = service.rowWorkbook(id, section, false);
         // 动态字段类型、可见性及版本按公司已发布布局生成。
         workbook.exportRows(PageModule.mpsOrder, section, document, document.getVersion(), response);
     }
 
     /**
-     * 仅为有修改权的草稿预览配码补丁，保存时由原制单流程再次核验版本、字段权限与行归属。
+     * 仅为有修改权的草稿预览明细补丁，保存时由原制单流程再次核验版本、字段权限与行归属。
      *
      * @param id 对应工作簿的制单主键
-     * @param section 已登记的配码明细组 lines
+     * @param section 配码 lines 或制单工序 steps
      * @param file 原单导出的 xlsx 文件
      * @return 以稳定明细主键定位的可编辑列补丁，任一异常整批拒绝，不提交制单
      */
     @PostMapping(value = "/{id}/row-fields/import", consumes = "multipart/form-data")
     @SaCheckPermission(value = "mps:order:import", type = "admin")
-    @Operation(summary = "预览生产制单配码动态列，随原单保存生效")
+    @Operation(summary = "预览生产制单配码或工序动态列，随原单保存生效")
     @RepeatSubmit
     public ResponseDTO<Map<String, Map<String, List<String>>>> previewRowFields(
             @PathVariable Long id, @RequestParam String section, @RequestParam("file") MultipartFile file) {
         // 不允许以只读关联范围或已审核状态接收文件补丁。
-        var document = service.rowWorkbook(id, true);
+        var document = service.rowWorkbook(id, section, true);
         // 原行、布局和记录版本、工作表列以及人员字典选项均由通用工作簿校验。
         return ResponseDTO.ok(workbook.previewRows(PageModule.mpsOrder, section, document, document.getVersion(), file));
     }

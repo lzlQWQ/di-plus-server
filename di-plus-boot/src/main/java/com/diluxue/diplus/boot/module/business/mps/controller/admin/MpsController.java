@@ -1,17 +1,18 @@
 package com.diluxue.diplus.boot.module.business.mps.controller.admin;
 
 import cn.dev33.satoken.annotation.SaCheckLogin;
+import cn.dev33.satoken.annotation.SaCheckPermission;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
 import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
 import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
 import com.diluxue.diplus.boot.module.business.mps.domain.dto.MpsUpdateDTO;
+import com.diluxue.diplus.boot.module.business.mps.domain.dto.MpsQueryDTO;
 import com.diluxue.diplus.boot.module.business.mps.domain.vo.MpsVO;
 import com.diluxue.diplus.boot.module.business.mps.service.MpsService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
-import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
@@ -27,20 +28,10 @@ import org.springframework.web.bind.annotation.*;
 public class MpsController {
     private final MpsService service;
 
-    /** 列表及 Excel 共用查询条件。 */
-    public record Query(@Min(1) @Max(1000000) Integer pageNum, @Min(1) @Max(500) Integer pageSize,
-                        @Size(max = 100) String keyword, @Positive Long productionId,
-                        @Size(max = 16) String status, LocalDate startDate, LocalDate endDate, String extensionFilter) {
-        public Query {
-            if (pageNum == null) pageNum = 1;
-            if (pageSize == null) pageSize = 20;
-        }
-    }
-
-    /** 过滤结果按创建时间倒序。 */
+    /** 在授权范围内按表头条件筛选和排序，默认按创建时间倒序。 */
     @GetMapping("/page")
     @Operation(summary = "查询生产制单列表")
-    public ResponseDTO<MpsVO.Listing> queryPage(@Valid Query query) {
+    public ResponseDTO<MpsVO.Listing> queryPage(@Valid MpsQueryDTO query) {
         return ResponseDTO.ok(service.page(query));
     }
 
@@ -81,6 +72,33 @@ public class MpsController {
     public ResponseDTO<Map<String,Object>> querySource(@PathVariable Long id,
             @RequestParam(required = false) Long excludeId) {
         return ResponseDTO.ok(service.preview(id,excludeId));
+    }
+
+    /**
+     * 选择可下达的套装组成。核权 → 读取生产行 → 区分已下达子款。
+     * @param productionId 已审生产订单
+     * @return 各子款本次总件数及占用状态
+     */
+    @GetMapping("/suit/candidates")
+    @SaCheckPermission(value = {"mps:order:transfer", "mps:order:suit"}, type = "admin")
+    @Operation(summary = "查询按子款下达制单的套装组成")
+    public ResponseDTO<List<MpsVO.SuitOption>> querySuitCandidates(@RequestParam @Positive Long productionId) {
+        // 下达时还要重新加锁复核，不能凭查询结果直接写入。
+        return ResponseDTO.ok(service.querySuitCandidates(productionId));
+    }
+
+    /**
+     * 按子款下达制单。校验选项 → 加锁重算配码 → 原子写入并按需审核。
+     * @param input 订单版本、组成选择、编号方式及是否审核
+     * @return 本次生成的制单主键
+     */
+    @PostMapping("/suit")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"mps:order:transfer", "mps:order:suit"}, type = "admin")
+    @Operation(summary = "按套装子款下达生产制单")
+    public ResponseDTO<List<String>> createSuitOrders(@Valid @RequestBody MpsUpdateDTO.Suit input) {
+        // 自动审核必须再具备制单审核权。
+        return ResponseDTO.ok(service.createSuitOrders(input));
     }
 
     /** 工价和工时按实际授权提供。 */

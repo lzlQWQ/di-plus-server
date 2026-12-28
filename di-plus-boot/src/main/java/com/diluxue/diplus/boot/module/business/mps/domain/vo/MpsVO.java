@@ -21,6 +21,12 @@ public record MpsVO(@JsonValue Map<String, Object> fields) {
     /** 受控操作摘要，禁止附带操作者主键、价格、备注及变更前后原文。 */
     public record History(LocalDateTime occurTime, String operation) {}
 
+    /** 供勾选的子款总量。占用只反映该组成能否下达，不披露其他部门的单据信息。 */
+    @FieldResource(value = "mpsOrder", purpose = FieldResource.Purpose.OUTPUT, plain = {"partId", "occupied"})
+    public record SuitOption(String partId, @FieldProperty("itemCode") String setItemCode,
+                             @FieldProperty String itemCode, @FieldProperty String itemName,
+                             @FieldProperty String quantity, boolean occupied) {}
+
     /** 供下游选单使用的最小投影，不向选择器提供工价、技术资料和动态字段。 */
     @FieldResource(value = "mpsOrder", purpose = FieldResource.Purpose.OUTPUT, plain = "id")
     public record Execution(String id, @FieldProperty String number,

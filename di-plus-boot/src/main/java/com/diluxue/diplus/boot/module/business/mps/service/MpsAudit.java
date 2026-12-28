@@ -46,6 +46,8 @@ public class MpsAudit {
         update("修改", DataChangeLogActionEnum.UPDATE),
         approve("审核", DataChangeLogActionEnum.UPDATE),
         unapprove("反审核", DataChangeLogActionEnum.UPDATE),
+        close("结案", DataChangeLogActionEnum.UPDATE),
+        reopen("撤销结案", DataChangeLogActionEnum.UPDATE),
         delete("删除", DataChangeLogActionEnum.DELETE),
         cancel("作废", DataChangeLogActionEnum.UPDATE);
 
@@ -84,7 +86,7 @@ public class MpsAudit {
         // void 是 Java 保留字，作废操作使用专用的枚举项。
         var op = "void".equals(action) ? Operation.cancel : Operation.valueOf(action);
         // 单据名称固定取自系统目录，单号、人员、业务内容及扩展字段均不进入事件。
-        String operation = op.title + "生产制单";
+        String operation = op.title + (doc.splitItemId == null ? "生产制单" : "套装子款制单");
         // 删除时不传后值，以免把作废记录误记成再次流转。
         String after = op == Operation.delete ? null : doc.status;
         // 仅记录两个系统字段，不构造完整单据快照。

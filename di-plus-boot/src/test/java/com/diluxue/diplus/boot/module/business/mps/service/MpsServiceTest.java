@@ -74,6 +74,20 @@ class MpsServiceTest {
             assertThrows(BusinessException.class,() -> MpsService.next("VOID",action));
     }
 
+    /** 仅已审可结案，结案后须先撤销结案才可再次操作。 */
+    @Test
+    void closeOnlyApprovedAndReopenOnlyClosed() {
+        assertEquals("CLOSED", MpsService.next("APPROVED", "close"));
+        assertEquals("APPROVED", MpsService.next("CLOSED", "reopen"));
+        for (var action : List.of("close", "reopen")) {
+            assertThrows(BusinessException.class, () -> MpsService.next("DRAFT", action));
+        }
+        for (var action : List.of("close", "approve", "unapprove", "void", "delete")) {
+            assertThrows(BusinessException.class, () -> MpsService.next("CLOSED", action));
+        }
+        assertThrows(BusinessException.class, () -> MpsService.next("APPROVED", "reopen"));
+    }
+
     @Test
     void aliasesResolveButAmbiguousColorAndDifferentPoCannotLeakAcross() {
         var bom = new ProductionBomEntity();

@@ -50,6 +50,10 @@ public class MpsOrder extends BaseEntity implements PageDesignService.Row {
     /** 下达时的生产资料。 */
     @TableField(typeHandler = JacksonTypeHandler.class)
     public MpsData productionData;
+    /** 拆单子款，普通制单为空。 */
+    public Long splitItemId;
+    /** 下达时对应的套装组成行。 */
+    public Long splitPartId;
     /** 乐观锁版本。 */
     @Version
     public Integer version;
@@ -64,4 +68,8 @@ public class MpsOrder extends BaseEntity implements PageDesignService.Row {
     @TableField(exist = false)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     public List<MpsLine> lines;
+    /** 仅为工序工作簿加载，单头持久化与操作日志不包含工序原文。 */
+    @TableField(exist = false)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public List<MpsStep> steps;
 }

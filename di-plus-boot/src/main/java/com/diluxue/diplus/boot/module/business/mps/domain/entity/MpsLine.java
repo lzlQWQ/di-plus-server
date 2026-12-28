@@ -42,6 +42,14 @@ public class MpsLine extends BaseEntity implements DetailColumn {
     /** 行备注。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public String lineRemark;
+    /** 配码所属的原套装款号，与实际生产的子款分别校验范围。 */
+    public Long setItemId;
+    /** 下达时唯一匹配的套装规格。 */
+    public Long setSkuId;
+    /** 下达时对应的子款规格。 */
+    public Long childSkuId;
+    /** 下达时的用量，原订单套数乘用量得到子件数。 */
+    public Integer piecesPerSet;
     /** 乐观锁版本。 */
     @Version
     public Integer version;

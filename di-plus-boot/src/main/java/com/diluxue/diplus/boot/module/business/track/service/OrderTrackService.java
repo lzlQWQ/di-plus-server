@@ -377,16 +377,17 @@ public class OrderTrackService {
         }
         if (!byId.isEmpty()) {
             // 本人关联可读原生产订单，不能仅凭关联穿透到报工、外协、仓库和计划的原始记录范围。
-            var original = Wrappers.lambdaQuery(TradeOrderEntity.class).select(TradeOrderEntity::getId)
+            var original = Wrappers.lambdaQuery(TradeOrderEntity.class)
+                    .select(TradeOrderEntity::getId, TradeOrderEntity::getSuitData)
                     .eq(TradeOrderEntity::getKind, PRODUCTION_ORDER.name()).in(TradeOrderEntity::getId, grouped.keySet());
-            var originalIds = orders.selectList(scopes.query(original, PRODUCTION_ORDER.scope, TradeOrderEntity::getDepartmentId))
-                    .stream().map(TradeOrderEntity::getId).collect(Collectors.toSet());
+            var originals = orders.selectList(scopes.query(original, PRODUCTION_ORDER.scope, TradeOrderEntity::getDepartmentId))
+                    .stream().collect(Collectors.toMap(TradeOrderEntity::getId, Function.identity()));
             // 只移除跨模块计算的候选，保留已授权的原单字段。
-            byId.values().removeIf(row -> !originalIds.contains(row.getOrderId()));
+            byId.values().removeIf(row -> !originals.containsKey(row.getOrderId()));
             if (byId.isEmpty()) return grouped;
             // 所有统计来源独立验权，不能拿制单代替入库量。
             if (access.contains("issuedQty") || access.contains("scheduledQty") || access.contains("reportedQty")
-                    || access.contains("outsourcedQty") || access.contains("stockInQty")) execution.fill(byId);
+                    || access.contains("outsourcedQty") || access.contains("stockInQty")) execution.fill(byId, originals);
             // 无明细查看权不读取任何用量。
             if (access.contains("materials")) readiness.fill(byId);
         }

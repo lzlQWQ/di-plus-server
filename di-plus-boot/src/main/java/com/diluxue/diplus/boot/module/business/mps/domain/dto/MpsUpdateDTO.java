@@ -24,7 +24,13 @@ public record MpsUpdateDTO(@Positive Long id, @PositiveOrZero Integer version,
     /** 新增工序未填写价格时由授权档案带入。 */
     public record Step(@Positive Long id, @Positive Long operationId,
                        @PositiveOrZero @Digits(integer = 12, fraction = 8) BigDecimal price,
-                       @Size(max = 500) String stepRemark) {}
+                       @Size(max = 500) String stepRemark,
+                       @AuditField(policy = AuditFieldPolicy.IGNORE) Map<String,List<String>> rowExtensions) {}
     /** 流转操作只接受主键和版本。 */
     public record Transition(@NotNull @Positive Long id, @NotNull @PositiveOrZero Integer version) {}
+
+    /** 只接收选择和编号方式。套装来源、配码、件数均由服务端计算。 */
+    public record Suit(@NotNull @Positive Long productionId, @NotNull @PositiveOrZero Integer productionVersion,
+                       @NotNull @Min(1) @Max(3) Integer billGenType, @NotNull Boolean autoApprove,
+                       @Size(min = 1, max = 500) List<@NotNull @Positive Long> partIds) {}
 }

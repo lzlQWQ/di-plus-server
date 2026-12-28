@@ -13,7 +13,12 @@ public record MpsData(List<Material> materials, List<Measurement> measurements, 
                            BigDecimal singleQty, BigDecimal lossRate, List<Long> productionLines) {}
     /** 尺寸要求。 */
     public record Measurement(String position, String method, String sizeCode, BigDecimal value,
-                              BigDecimal tolerance) {}
+                              BigDecimal tolerance, List<Long> productionLines) {
+        /** 旧单无生产行适用范围，继续按款码过滤。 */
+        public Measurement(String position, String method, String sizeCode, BigDecimal value, BigDecimal tolerance) {
+            this(position, method, sizeCode, value, tolerance, null);
+        }
+    }
     /** 工艺说明。 */
     public record Craft(String position, String instruction) {}
     /** 已审核工艺路线。 */

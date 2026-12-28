@@ -90,6 +90,7 @@ import com.diluxue.diplus.boot.module.business.product.brand.domain.dto.ProductB
 import com.diluxue.diplus.boot.module.business.product.brand.domain.entity.ProductBrandEntity;
 import com.diluxue.diplus.boot.module.business.product.brand.service.impl.ProductBrandServiceImpl;
 import com.diluxue.diplus.boot.module.support.file.controller.admin.FileController;
+import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemService;
 import com.diluxue.diplus.boot.module.system.department.service.DepartmentService;
 import com.diluxue.diplus.boot.module.system.user.dao.UserDao;
 import com.diluxue.diplus.boot.module.system.user.domain.entity.UserEntity;
@@ -551,6 +552,7 @@ class CustomerArchiveTest {
         when(fileService.download(eq(commonKey), any())).thenReturn(ResponseDTO.ok(downloadVO));
 
         FileController fileController = new FileController();
+        ReflectionTestUtils.setField(fileController, "productItemService", mock(ProductItemService.class));
         ReflectionTestUtils.setField(fileController, "fileService", fileService);
         ReflectionTestUtils.setField(fileController, "partnerArchiveService", mock(PartnerArchiveService.class));
         ReflectionTestUtils.setField(fileController, "customerArchiveService", service);
@@ -1384,6 +1386,8 @@ class CustomerArchiveTest {
         String references = customerConfig.getMappedStatement(CustomerArchiveDao.class.getName() + ".hasBusinessLinks")
                 .getBoundSql(Map.of("customerId", 5L)).getSql();
         assertTrue(references.contains("FROM sales_order WHERE customer_id = ? AND deleted = 0)"));
+        // 客户专用质检方案在草稿和发布后均保留关联，通用方案不占用客户。
+        assertTrue(references.contains("FROM quality_plan WHERE customer_id = ? AND deleted = 0)"));
         List<ResultMapping> voMappings = customerConfig
                 .getResultMap(CustomerArchiveDao.class.getName() + ".customerArchiveVoMap")
                 .getResultMappings();

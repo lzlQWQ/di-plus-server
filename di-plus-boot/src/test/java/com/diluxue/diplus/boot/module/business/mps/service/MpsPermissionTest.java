@@ -2,14 +2,21 @@ package com.diluxue.diplus.boot.module.business.mps.service;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.diluxue.diplus.base.common.domain.PageParam;
+import com.diluxue.diplus.boot.module.business.mps.domain.dto.MpsQueryDTO;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.domain.UserPermission;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.automation.service.AutomationService;
 import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocumentDao;
 import com.diluxue.diplus.boot.module.business.cost.dao.MpsCostDao;
+import com.diluxue.diplus.boot.module.business.cost.service.MpsCostPolicies;
+import com.diluxue.diplus.boot.module.business.cost.service.MpsCostService;
+import com.diluxue.diplus.boot.module.business.finished.dao.FinishedInspectionDao;
 import com.diluxue.diplus.boot.module.business.mps.dao.MpsLineDao;
 import com.diluxue.diplus.boot.module.business.mps.dao.MpsOrderDao;
 import com.diluxue.diplus.boot.module.business.mps.domain.dto.MpsUpdateDTO;
@@ -31,6 +38,7 @@ import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.beans.factory.ObjectProvider;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Spy;
@@ -47,6 +55,10 @@ class MpsPermissionTest {
     @Mock StockLineDao stock;
     @Mock CooperationDocumentDao cooperation;
     @Mock MpsCostDao costs;
+    @Mock MpsAudit audit;
+    @Mock AutomationService automation;
+    @Mock ObjectProvider<MpsCostService> costService;
+    @Mock FinishedInspectionDao inspections;
     @Mock TradeOrderDao production;
     @Mock MpsOrderDao orders;
     @Mock MpsLineDao lines;
@@ -101,6 +113,100 @@ class MpsPermissionTest {
         }
     }
 
+    /** 复核单号映射、中文状态、稳定次序以及数量来源撤权，拒绝重复和非列表字段。 */
+    @Test
+    void headersOnlyUseAuthorizedDisplayColumnsAndBoundValues() {
+        var query = new MpsQueryDTO();
+        var filter = new PageParam.HeaderFilter();
+        filter.setField("productionNo");
+        filter.setValue("SC_01%");
+        var status = new PageParam.HeaderFilter();
+        status.setField("status");
+        status.setValue("已结案");
+        query.setHeaderFilters(List.of(filter, status));
+        var sort = new PageParam.HeaderSort();
+        sort.setField("totalQuantity");
+        sort.setAsc(true);
+        query.setHeaderSort(sort);
+        var rights = permissions("product:item:query","order:productionorder:query");
+        try (var current = mockStatic(FieldAccess.class); var request = mockStatic(RequestUtil.class)) {
+            current.when(FieldAccess::current).thenReturn(fields);
+            request.when(RequestUtil::getUserPermission).thenReturn(rights);
+            when(fields.canView(anyString(), anyString())).thenReturn(true);
+            var wrapper = Wrappers.lambdaQuery(MpsOrder.class);
+            query.applyHeaders(wrapper, service::authorized);
+            var sql = wrapper.getSqlSegment();
+            assertTrue(sql.contains("p.order_no") && sql.contains("p.deleted = 0") && sql.contains("已结案"));
+            assertFalse(sql.contains("SC_01%"));
+            assertTrue(wrapper.getParamNameValuePairs().containsValue("%SC\\_01\\%%"));
+            assertTrue(sql.contains("ORDER BY total_quantity ASC,create_time DESC,id DESC"), sql);
+            verify(fields, atLeastOnce()).canView("mpsOrder","productionId");
+            when(fields.canView("productionOrderLine","quantity")).thenReturn(false);
+            assertThrows(BusinessException.class, () -> query.applyHeaders(Wrappers.lambdaQuery(MpsOrder.class),service::authorized));
+            query.setHeaderSort(null);
+            when(fields.canView("mpsOrder","status")).thenReturn(false);
+            assertThrows(BusinessException.class, () -> query.applyHeaders(Wrappers.lambdaQuery(MpsOrder.class),service::authorized));
+            query.setHeaderFilters(List.of(filter,filter));
+            assertThrows(BusinessException.class, () -> query.applyHeaders(Wrappers.lambdaQuery(MpsOrder.class),service::authorized));
+            filter.setField("productionId");
+            query.setHeaderFilters(List.of(filter));
+            assertThrows(BusinessException.class, () -> query.applyHeaders(Wrappers.lambdaQuery(MpsOrder.class),service::authorized));
+        }
+    }
+
+    @Test
+    void stepWorkbookRejectsUnknownOrInaccessibleSectionsBeforeLoadingData() {
+        var rights = permissions("mps:order:query", "mps:order:export", "mps:order:import",
+                "order:productionorder:query", "product:item:query", "process:operation:query");
+        try (var request = mockStatic(RequestUtil.class)) {
+            request.when(RequestUtil::getUserPermission).thenReturn(rights);
+            when(fields.canView(anyString(), anyString())).thenReturn(true);
+            assertTrue(service.authorized("steps"));
+            assertThrows(BusinessException.class, () -> service.rowWorkbook(7L, "routes", false));
+            when(fields.canView("processOperation", "checkState")).thenReturn(false);
+            assertFalse(service.authorized("steps"));
+            assertThrows(BusinessException.class, () -> service.rowWorkbook(7L, "steps", true));
+            assertThrows(BusinessException.class, () -> service.rowWorkbook(7L, "steps", false));
+            verifyNoInteractions(orders, lines, production);
+        }
+    }
+
+    /** 关闭开关直接结案 -> 撤销结案保留成本 -> 启用后归集报错中止制单流转。 */
+    @Test
+    void collectOnlyOnEnabledCloseAndRejectFailureBeforeWriting() {
+        var rights = permissions("mps:order:query", "order:productionorder:query", "product:item:query",
+                "mps:order:close", "mps:order:reopen");
+        try (var request = mockStatic(RequestUtil.class)) {
+            request.when(RequestUtil::getUserPermission).thenReturn(rights);
+            when(fields.canView(anyString(), anyString())).thenReturn(true);
+            when(resolver.resolve(any())).thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 7L, List.of()));
+            var mps = spy(service);
+            var doc = new MpsOrder();
+            doc.id = 5L;
+            doc.version = 3;
+            doc.status = MpsService.APPROVED;
+            doReturn(doc).when(mps).get(5L, true);
+            when(orders.update(eq(doc), any())).thenReturn(1);
+            when(automation.get(MpsCostPolicies.COLLECT)).thenReturn(false, true);
+            var input = new MpsUpdateDTO.Transition(5L, 3);
+            // 先在默认设置下结案、重新打开。此时无需成本权限。
+            mps.transition("close", input);
+            assertEquals(MpsService.CLOSED, doc.status);
+            mps.transition("reopen", input);
+            assertEquals(MpsService.APPROVED, doc.status);
+            verifyNoInteractions(costService, costs);
+            // 模拟公司启用后缺少可归集的费用，不能写入成功状态及审计。
+            var target = mock(MpsCostService.class);
+            when(costService.getObject()).thenReturn(target);
+            doThrow(BusinessException.class).when(target).collectOnClose(5L, 3);
+            assertThrows(BusinessException.class, () -> mps.transition("close", input));
+            assertEquals(MpsService.APPROVED, doc.status);
+            verify(orders, times(2)).update(eq(doc), any());
+            verify(audit).record(doc, "close", MpsService.APPROVED);
+            verify(audit).record(doc, "reopen", MpsService.CLOSED);
+        }
+    }
+
     @Test
     void readRightsNeverAuthorizeTransitionsOrUnregisteredActions() {
         var rights = permissions("mps:order:query");
@@ -121,7 +227,8 @@ class MpsPermissionTest {
         when(cooperation.inUseByMps(3L, false)).thenReturn(true);
         when(stock.inUseByMps(4L, false)).thenReturn(true);
         when(costs.inUseByMps(5L, false)).thenReturn(true);
-        for (Long id : List.of(1L, 2L, 3L, 4L, 5L)) {
+        when(inspections.inUseByMps(7L, false)).thenReturn(true);
+        for (Long id : List.of(1L, 2L, 3L, 4L, 5L, 7L)) {
             // 统一拦截，不能泄露其他部门的占用记录。
             assertThrows(BusinessException.class, () -> service.requireUnused(id, false));
         }
@@ -129,6 +236,10 @@ class MpsPermissionTest {
         assertDoesNotThrow(() -> service.requireUnused(6L, false));
         when(supplies.inUseByMps(6L, true)).thenReturn(true);
         assertThrows(BusinessException.class, () -> service.requireUnused(6L, true));
+        // 已作废的检验单保留技术资料来源，允许制单反审但禁止删除。
+        assertDoesNotThrow(() -> service.requireUnused(8L, false));
+        when(inspections.inUseByMps(8L, true)).thenReturn(true);
+        assertThrows(BusinessException.class, () -> service.requireUnused(8L, true));
     }
 
     /** 撤销来源数量查看权 -> 候选与直接提交均在查询前中止。 */

@@ -6,8 +6,10 @@ import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.ExcelUtil;
 import com.diluxue.diplus.base.common.util.ResponseUtil;
 import com.diluxue.diplus.boot.module.business.mps.controller.admin.MpsExcelController;
+import com.diluxue.diplus.boot.module.business.mps.controller.admin.MpsController;
 import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsLine;
 import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsOrder;
+import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsStep;
 import com.diluxue.diplus.boot.module.business.mps.domain.vo.MpsExcelVO;
 import com.diluxue.diplus.boot.module.system.design.PageDesignDao.Choice;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService.Field;
@@ -48,12 +50,15 @@ class MpsExcelTest {
                     "rowExtensions", Map.of("note", List.of("第一组"))),
                     Map.of("id", "002", "po", "0002", "quantity", "20",
                             "rowExtensions", Map.of("note", List.of("第二组")))),
-            "steps", List.of(Map.of("operationName", "缝制", "price", "0.00000011"),
+            "steps", List.of(Map.of("operationName", "缝制", "price", "0.00000011",
+                            "rowExtensions", Map.of("station", List.of("一号机"), "note", List.of("错误分组"))),
                     Map.of("operationName", "熨烫", "price", "5.00000000")));
     /** 动态单头人员和明细备注使用不同的作用域。 */
     private static final List<Visible> FIELDS = List.of(
             new Visible(new Field("staff", "跟单员", Kind.USERS, null, "date",
                     true, true, true, false, true), false, false, List.of(new Choice("91", "跟单甲", null))),
+            new Visible(new Field("station", "机位", Kind.TEXT, null, "rows.steps",
+                    true, true, true, false, true), false, false, List.of()),
             new Visible(new Field("note", "批次备注", Kind.TEXT, null, "rows.lines",
                     true, true, true, false, true), false, false, List.of()));
 
@@ -82,6 +87,9 @@ class MpsExcelTest {
             assertEquals("0001", page.getRow(1).getCell(titles.indexOf("PO")).getStringCellValue());
             assertEquals("第二组", page.getRow(2).getCell(titles.indexOf("配码 · 批次备注 [note]")).getStringCellValue());
             assertEquals("缝制", page.getRow(3).getCell(titles.indexOf("工序名称")).getStringCellValue());
+            assertEquals("一号机", page.getRow(3).getCell(titles.indexOf("工序 · 机位 [station]")).getStringCellValue());
+            assertFalse(sheet.rows().get(2).containsKey("dynamic:note"));
+            assertFalse(sheet.rows().getFirst().containsKey("dynamic:station"));
             assertEquals("工序", page.getRow(4).getCell(titles.indexOf("行类型")).getStringCellValue());
             // 如果制单总数量随每行重复出现，会导致 Excel 汇总翻倍。
             assertEquals(1L, sheet.rows().stream().filter(row -> row.containsKey("totalQuantity")).count());
@@ -95,6 +103,7 @@ class MpsExcelTest {
         var sheet = MpsExcelVO.assemble(List.of(ORDER), FIELDS, key -> !Set.of("lines", "steps").contains(key));
         assertEquals(1, sheet.rows().size());
         assertFalse(sheet.rows().getFirst().containsKey("dynamic:note"));
+        assertFalse(sheet.rows().getFirst().containsKey("dynamic:station"));
         // 仅有明细组而无实际列时，直接拒绝生成文件。
         var denied = assertThrows(BusinessException.class,
                 () -> MpsExcelVO.assemble(List.of(ORDER), List.of(), Set.of("lines", "steps")::contains));
@@ -121,10 +130,32 @@ class MpsExcelTest {
         // 一列可见即可生成下载文件。
         when(service.workbook(any())).thenReturn(MpsExcelVO.assemble(List.of(ORDER), List.of(), "number"::equals));
         // 动态条件和来源应完整传递到服务层，非法参数不得再次查询。
-        mvc.perform(get("/admin/mps/order/exports").param("productionId", "42").param("extensionFilter", "[]"))
+        mvc.perform(get("/admin/mps/order/exports").param("productionId", "42").param("extensionFilter", "[]")
+                        .param("headerFilters[0].field", "productionNo").param("headerFilters[0].value", "SC-1")
+                        .param("headerSort.field", "totalQuantity").param("headerSort.asc", "false"))
                 .andExpect(status().isOk());
         mvc.perform(get("/admin/mps/order/exports").param("productionId", "-1")).andExpect(status().isBadRequest());
-        verify(service).workbook(argThat(q -> q.productionId() == 42L && "[]".equals(q.extensionFilter())));
+        mvc.perform(get("/admin/mps/order/exports").param("headerSort.field", "date")).andExpect(status().isBadRequest());
+        verify(service).workbook(argThat(q -> q.getProductionId() == 42L && "[]".equals(q.getExtensionFilter())
+                && q.getHeaderFilters().getFirst().getValue().equals("SC-1")
+                && q.getHeaderSort().getField().equals("totalQuantity") && !q.getHeaderSort().getAsc()));
+    }
+
+    /** 表头、查询区和分页同时传递，非法页码不能进入服务层。 */
+    @Test
+    void listBindsHeaderFiltersAndRejectsInvalidPage() throws Exception {
+        var service = mock(MpsService.class);
+        var mvc = MockMvcBuilders.standaloneSetup(new MpsController(service)).build();
+        mvc.perform(get("/admin/mps/order/page").param("pageNum","2").param("pageSize","20")
+                        .param("keyword","ZD").param("headerFilters[0].field","status")
+                        .param("headerFilters[0].value","已结案").param("headerSort.field","productionNo")
+                        .param("headerSort.asc","true"))
+                .andExpect(status().isOk());
+        mvc.perform(get("/admin/mps/order/page").param("pageNum","0")).andExpect(status().isBadRequest());
+        mvc.perform(get("/admin/mps/order/page").param("pageSize","501")).andExpect(status().isBadRequest());
+        verify(service).page(argThat(q -> q.getPageNum() == 2L && q.getPageSize() == 20L && "ZD".equals(q.getKeyword())
+                && q.getHeaderFilters().getFirst().getValue().equals("已结案")
+                && q.getHeaderSort().getField().equals("productionNo") && q.getHeaderSort().getAsc()));
     }
 
     /** 按原行归属和单据版本回读已导出的明细，验证审核、撤权、换行及旧布局均不能导入。 */
@@ -150,8 +181,8 @@ class MpsExcelTest {
         order.lines = List.of(line);
         // 隔离制单及来源范围校验，只验证业务入口之后的工作簿契约。
         var service = mock(MpsService.class);
-        when(service.rowWorkbook(order.id, false)).thenReturn(order);
-        when(service.rowWorkbook(order.id, true)).thenReturn(order);
+        when(service.rowWorkbook(order.id, "lines", false)).thenReturn(order);
+        when(service.rowWorkbook(order.id, "lines", true)).thenReturn(order);
         // 使用实际 Controller 组装工作表。
         var controller = new MpsExcelController(service, mock(ResponseUtil.class), new PageWorkbook(records, mock(FieldAccess.class)));
         var response = new MockHttpServletResponse();
@@ -183,5 +214,43 @@ class MpsExcelTest {
         assertThrows(BusinessException.class, () -> controller.previewRowFields(order.id, "lines", file));
         when(records.excel(PageModule.mpsOrder, true)).thenReturn(new Schema(7, FIELDS, List.of(), null));
         assertThrows(BusinessException.class, () -> controller.previewRowFields(order.id, "lines", file));
+    }
+
+    /** 相同档案工序出现多次时按稳定行键回填，换组或换键必须失败。 */
+    @Test
+    void stepWorkbookKeepsDuplicateOperationsSeparate() throws Exception {
+        var fields = FIELDS.stream().map(v -> new Visible(v.field(), true, true, v.options())).toList();
+        var schema = new Schema(7, fields, List.of(), null);
+        var records = mock(PageRecords.class);
+        when(records.excel(eq(PageModule.mpsOrder), anyBoolean())).thenReturn(schema);
+        var first = new MpsStep();
+        first.id = 9007199254740993L;
+        first.operationId = 12L;
+        first.rowExtensions = Map.of("station", List.of("一号机"), "note", List.of("错误分组"));
+        var second = new MpsStep();
+        second.id = first.id + 1;
+        second.operationId = first.operationId;
+        second.rowExtensions = Map.of("station", List.of("二号机"));
+        var order = new MpsOrder();
+        order.id = 77L;
+        order.status = MpsService.DRAFT;
+        order.version = 3;
+        order.steps = List.of(first, second);
+        var line = new MpsLine();
+        line.id = first.id;
+        order.lines = List.of(line);
+        var service = mock(MpsService.class);
+        when(service.rowWorkbook(eq(order.id), anyString(), anyBoolean())).thenReturn(order);
+        var controller = new MpsExcelController(service, mock(ResponseUtil.class), new PageWorkbook(records, mock(FieldAccess.class)));
+        var response = new MockHttpServletResponse();
+        controller.exportRowFields(order.id, "steps", response);
+        var file = new MockMultipartFile("file", response.getContentAsByteArray());
+        // 工作表按行主键定位，预览时最新顺序不改变归属。
+        order.steps = List.of(second, first);
+        assertEquals(Map.of(first.id.toString(), Map.of("station", List.of("一号机")), second.id.toString(), second.rowExtensions),
+                controller.previewRowFields(order.id, "steps", file).getData());
+        assertThrows(BusinessException.class, () -> controller.previewRowFields(order.id, "lines", file));
+        first.id += 2;
+        assertThrows(BusinessException.class, () -> controller.previewRowFields(order.id, "steps", file));
     }
 }

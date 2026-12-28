@@ -14,6 +14,7 @@ import com.diluxue.diplus.boot.module.business.mps.dao.MpsOrderDao;
 import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsLine;
 import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsOrder;
 import com.diluxue.diplus.boot.module.business.mps.service.MpsService;
+import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
 import com.diluxue.diplus.boot.module.business.stock.dao.StockDocumentDao;
 import com.diluxue.diplus.boot.module.business.stock.dao.StockLineDao;
 import com.diluxue.diplus.boot.module.business.stock.domain.entity.StockDocument;
@@ -41,6 +42,7 @@ import static com.diluxue.diplus.boot.module.business.cooperation.service.Cooper
 import static com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKind.processin;
 import static com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKind.processreturn;
 import static com.diluxue.diplus.boot.module.business.mps.service.MpsService.APPROVED;
+import static com.diluxue.diplus.boot.module.business.mps.service.MpsService.CLOSED;
 import static com.diluxue.diplus.boot.module.business.stock.service.StockKind.selfin;
 import static com.diluxue.diplus.boot.module.business.supply.service.SupplyKind.Progress;
 import static com.diluxue.diplus.boot.module.business.supply.service.SupplyKind.Schedule;
@@ -76,7 +78,7 @@ class TrackExecution {
     private final CooperationDocumentDao cooperationDocuments;
 
     /** 取授权生产行 -> 分别归集下达、合格报工和两类入库 -> 仅当两个入库来源均完整时返回净入库。 */
-    void fill(Map<Long, OrderTrackVO> rows) {
+    void fill(Map<Long, OrderTrackVO> rows, Map<Long, TradeOrderEntity> orders) {
         if (rows.isEmpty()) return;
         // 制单是否能作为数量来源需同时检查制单明细、生产订单和款号。
         boolean canIssue = allowed("mps:order:query") && List.of("number", "status", "productionId",
@@ -85,44 +87,45 @@ class TrackExecution {
         var issued = totals(rows.keySet(), canIssue);
         // 当前批次可见的制单明细按行键取用，避免下游跨单复用。
         var sources = canIssue ? issued(rows, issued) : Map.<Long, MpsLine>of();
+        // 套装只使用订单冻结的全部组成，不能从已下达的子款反推整套。
+        var sets = new TrackSets(sources, rows, orders);
         // 单独查询排产，不要求当前订单已有报工。
         boolean canSchedule = allowed(Schedule.permission + "query")
                 && List.of("number", "status", "productionId").stream().allMatch(key -> fields.canView(Schedule.resource, key));
-        var schedules = canSchedule ? schedules(rows, sources) : Map.<Long, SupplyRecord>of();
+        var schedules = canSchedule ? schedules(rows, sources, sets) : Map.<Long, SupplyRecord>of();
         // 生产报工必须能追溯到本行的排产。
         boolean canReport = canSchedule && allowed(Progress.permission + "query")
                 && List.of("number", "status", "quantity", "rejected", "sourceId").stream()
                 .allMatch(key -> fields.canView(Progress.resource, key))
                 && fields.canView("productionOrderLine", "quantity");
         // 自制入库和报工合格数须分别归集，入库绝不再加上报工合格数。
-        var reported = totals(rows.keySet(), canReport);
+        var reported = sets.stage(rows.keySet(), canReport);
         // 无仓库查询范围时即使尚无库存记录，也不能给出零库存信号。
         var warehouses = resolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY);
         boolean canInspect = warehouses.kind() == ResolvedDataScope.Kind.ALL
                 || warehouses.kind() == ResolvedDataScope.Kind.WAREHOUSES;
         // 通过仓库和来源选项的原生授权检查，再查过账行。
-        var received = totals(rows.keySet(), canInspect && canReport && allowed(selfin.permission + "query")
+        var received = sets.stage(rows.keySet(), canInspect && canReport && allowed(selfin.permission + "query")
                 && List.of("status", "warehouseId", "progressId", "quantity").stream().allMatch(key -> stock.authorized(selfin, key)));
         // 外协每层的关联标识、原始数量和状态都要有权读取。
-        var outside = totals(rows.keySet(), canInspect && canCooperate(process) && canCooperate(processin)
+        var outside = sets.stage(rows.keySet(), canInspect && canCooperate(process) && canCooperate(processin)
                 && canCooperate(processreturn));
         if (canReport) {
             // 报工及排产权不完整的生产行连同其派生自制入库量一起清除。
             var reports = reports(rows, sources, reported, schedules);
             // 仅在有入库权限且存在报工时查自制入库明细。
-            received.keySet().retainAll(reported.keySet());
-            if (!received.isEmpty() && !reports.isEmpty()) receive(reports, received, warehouses);
+            received.totals.keySet().retainAll(reported.totals.keySet());
+            if (!received.totals.isEmpty() && !reports.isEmpty()) receive(reports, received, warehouses);
         }
         // 外协入库与退货同源，一笔退货只冲回原入库行。
-        if (!outside.isEmpty()) outsource(rows, sources, outside, warehouses);
+        if (!outside.totals.isEmpty()) outsource(rows, sources, outside, warehouses);
         // 缺失键表示不可见；合法空集保留为数值零。
         rows.forEach((id, row) -> {
             // 转为接口十进制字符串，去除存储精度尾零。
             row.setIssuedQty(plain(issued.get(id)));
-            row.setReportedQty(plain(reported.get(id)));
-            row.setOutsourcedQty(plain(outside.get(id)));
-            row.setStockInQty(received.containsKey(id) && outside.containsKey(id)
-                    ? plain(received.get(id).add(outside.get(id))) : null);
+            row.setReportedQty(plain(reported.value(id)));
+            row.setOutsourcedQty(plain(outside.value(id)));
+            row.setStockInQty(plain(received.combined(id, outside)));
         });
     }
 
@@ -140,11 +143,11 @@ class TrackExecution {
         sum.computeIfPresent(id, (key, value) -> visible && quantity != null ? value.add(quantity) : null);
     }
 
-    /** 批量读取已审核制单 -> 核对原生产单及款号可见性 -> 统计下达量并返回已授权的关联行。 */
+    /** 批量读取已审核及已结案制单 -> 核对原生产单及款号可见性 -> 按原行单位统计下达量。 */
     private Map<Long, MpsLine> issued(Map<Long, OrderTrackVO> rows, Map<Long, BigDecimal> sum) {
         // 先确定已审核的头键，不按可见性截断，避免漏算不可见的制单。
         var ids = mpsOrders.selectList(Wrappers.lambdaQuery(MpsOrder.class).select(MpsOrder::getId)
-                .eq(MpsOrder::getStatus, APPROVED).in(MpsOrder::getProductionId,
+                .in(MpsOrder::getStatus, APPROVED, CLOSED).in(MpsOrder::getProductionId,
                         rows.values().stream().map(OrderTrackVO::getOrderId).distinct().toList()))
                 .stream().map(MpsOrder::getId).collect(Collectors.toSet());
         if (ids.isEmpty()) return Map.of();
@@ -152,7 +155,9 @@ class TrackExecution {
         var visible = mps.historySources(ids);
         // 仅取批次内生产行，不回传制单明细原值。
         var items = mpsLines.selectList(Wrappers.lambdaQuery(MpsLine.class)
-                .select(MpsLine::getId, MpsLine::getOrderId, MpsLine::getProductionLineId, MpsLine::getQuantity)
+                .select(MpsLine::getId, MpsLine::getOrderId, MpsLine::getProductionLineId,
+                        MpsLine::getQuantity, MpsLine::getPiecesPerSet, MpsLine::getItemId,
+                        MpsLine::getSetItemId, MpsLine::getSetSkuId, MpsLine::getChildSkuId)
                 .in(MpsLine::getOrderId, ids).in(MpsLine::getProductionLineId, rows.keySet()));
         // 分行记录可追溯的制单明细。
         var result = new HashMap<Long, MpsLine>();
@@ -161,14 +166,16 @@ class TrackExecution {
             var head = visible.get(item.orderId);
             // 只有可见且归属正确时才可供后续报工或外协引用。
             boolean valid = head != null && head.productionId().equals(rows.get(item.productionLineId).getOrderId());
-            if (valid) result.put(item.id, item);
-            add(sum, item.productionLineId, item.quantity, valid);
+            if (valid && item.quantity != null) result.put(item.id, item);
+            else sum.remove(item.productionLineId);
         }
+        // 同套的不同子款不能重复下达，按配码行折回原套数；失权的生产行不能恢复为部分数量。
+        MpsService.occupiedSets(List.copyOf(result.values())).forEach((line, quantity) -> add(sum, line, quantity, true));
         return result;
     }
 
     /** 定位全部已审排产 -> 按原部门及本人范围核验排产和制单来源 -> 返回与报工匹配的有效行。 */
-    private Map<Long, SupplyRecord> schedules(Map<Long, OrderTrackVO> rows, Map<Long, MpsLine> sources) {
+    private Map<Long, SupplyRecord> schedules(Map<Long, OrderTrackVO> rows, Map<Long, MpsLine> sources, TrackSets sets) {
         // 只取用于检测不完整合计的业务关联键。
         var keys = supply.selectList(Wrappers.lambdaQuery(SupplyRecord.class)
                 .select(SupplyRecord::getId, SupplyRecord::getProductionId)
@@ -187,7 +194,7 @@ class TrackExecution {
         var schedules = supply.selectList(scopes.query(query, Schedule.scope, SupplyRecord::getDepartmentId, SupplyRecord::getCreateBy))
                 .stream().collect(Collectors.toMap(SupplyRecord::getId, Function.identity()));
         // 按配码行独立累计，缺权的行不参与后续报工归属校验。
-        var sums = totals(rows.keySet(), quantity);
+        var sums = sets.stage(rows.keySet(), quantity);
         for (var key : keys) {
             // 校验已审排产的生产订单和制单归属。
             var plan = schedules.get(key.id);
@@ -195,26 +202,26 @@ class TrackExecution {
             if (plan == null || !row.getOrderId().equals(plan.orderId) || plan.mpsLineId != null
                     && (!mpsLink || !sources.containsKey(plan.mpsLineId)
                     || !plan.productionId.equals(sources.get(plan.mpsLineId).productionLineId))) {
-                sums.remove(key.productionId);
+                sums.totals.remove(key.productionId);
                 schedules.remove(key.id);
                 continue;
             }
             // 仅统计已审批的拆分结果，草稿不提前增加排产进度。
-            add(sums, key.productionId, plan.quantity, true);
+            sums.add(key.productionId, plan.mpsLineId, plan.styleId, plan.quantity, true);
             if (date && plan.bizDate != null && (row.getLastScheduledDate() == null
                     || plan.bizDate.isAfter(row.getLastScheduledDate()))) row.setLastScheduledDate(plan.bizDate);
         }
         // 整行有权才提供排期，不把已撤权的计划当作空档。
         rows.forEach((id, row) -> {
-            row.setScheduledQty(plain(sums.get(id)));
-            if (!sums.containsKey(id)) row.setLastScheduledDate(null);
+            row.setScheduledQty(plain(sums.value(id)));
+            if (!sums.totals.containsKey(id)) row.setLastScheduledDate(null);
         });
         return schedules;
     }
 
     /** 读取已审报工 -> 复核排产、报工和制单归属 -> 按合格数量统计，保留全部报工键用于后续权限链核验。 */
     private Map<Long, SupplyRecord> reports(Map<Long, OrderTrackVO> rows, Map<Long, MpsLine> sources,
-                                             Map<Long, BigDecimal> sum, Map<Long, SupplyRecord> schedules) {
+                                             TrackSets.Stage sum, Map<Long, SupplyRecord> schedules) {
         // 先识别全部报工，隐藏的记录不能在去重或求和时被漏掉。
         var records = supply.selectList(Wrappers.lambdaQuery(SupplyRecord.class)
                 .select(SupplyRecord::getId, SupplyRecord::getSourceId, SupplyRecord::getProductionId, SupplyRecord::getOrderId,
@@ -234,7 +241,8 @@ class TrackExecution {
             // 核对来源后仅统计合格产量，不合格数不能进入入库限额。
             boolean valid = visible.contains(record.id) && linked(record, schedules.get(record.sourceId),
                     rows.get(record.productionId).getOrderId(), canLink ? sources : Map.of());
-            add(sum, record.productionId, record.quantity.subtract(Objects.requireNonNullElse(record.rejected, BigDecimal.ZERO)), valid);
+            var good = record.quantity == null ? null : record.quantity.subtract(Objects.requireNonNullElse(record.rejected, BigDecimal.ZERO));
+            sum.add(record.productionId, record.mpsLineId, record.styleId, good, valid);
         }
         // 下游入库通过报工主键定位生产行。
         return records.stream().collect(Collectors.toMap(SupplyRecord::getId, Function.identity()));
@@ -258,7 +266,7 @@ class TrackExecution {
     }
 
     /** 找到报工的入库行 -> 仅保留已过账自制入库 -> 原仓、单据、制单链全部可见才累加入库量。 */
-    private void receive(Map<Long, SupplyRecord> reports, Map<Long, BigDecimal> sum, ResolvedDataScope warehouses) {
+    private void receive(Map<Long, SupplyRecord> reports, TrackSets.Stage sum, ResolvedDataScope warehouses) {
         // 同一报工允许按批入库，不能用报工数量代替入库。
         var items = stockLines.selectList(Wrappers.lambdaQuery(StockLine.class)
                 .select(StockLine::getDocumentId, StockLine::getProgressId, StockLine::getStyleId,
@@ -284,7 +292,7 @@ class TrackExecution {
             if (!posted.contains(item.documentId)) continue;
             // 核对原报工的款号与关联制单，不能借其他生产行的报工。
             var report = reports.get(item.progressId);
-            add(sum, report.productionId, item.quantity, visible.contains(item.documentId)
+            sum.add(report.productionId, item.mpsLineId, item.styleId, item.quantity, visible.contains(item.documentId)
                     && Objects.equals(report.styleId, item.styleId) && Objects.equals(report.mpsLineId, item.mpsLineId)
                     && (item.mpsLineId == null || canLink));
         }
@@ -326,7 +334,7 @@ class TrackExecution {
 
     /** 从实际加工产出行出发 -> 依次遍历已过账的入库、退货 -> 同一生产行只保留可见的完整净量。 */
     private void outsource(Map<Long, OrderTrackVO> rows, Map<Long, MpsLine> sources,
-                           Map<Long, BigDecimal> sum, ResolvedDataScope warehouses) {
+                           TrackSets.Stage sum, ResolvedDataScope warehouses) {
         // 读取关联生产单的已审加工单，按实际生产明细归属，不能根据款号猜测。
         var heads = cooperationDocuments.selectList(Wrappers.lambdaQuery(CooperationDocument.class)
                 .select(CooperationDocument::getId, CooperationDocument::getProductionId, CooperationDocument::getMpsId)
@@ -348,7 +356,7 @@ class TrackExecution {
             // 失权行占位保留生产行身份，不允许对其入退库计算部分净额。
             boolean valid = visible.contains(head.id) && head.productionId.equals(rows.get(line.productionLineId).getOrderId())
                     && linked(head, line, canLink ? sources : Map.of());
-            if (!valid) sum.remove(line.productionLineId);
+            if (!valid) sum.totals.remove(line.productionLineId);
             origins.put(line.id, line);
         }
         // 使用上层行键遍历出入库，分批不能出现一对多联表导致的入库重复。
@@ -367,7 +375,7 @@ class TrackExecution {
 
     /** 按直接来源单据和行键归集 -> 核对单头归属和可见性 -> 入库加、退货减，生成下一层的生产行归属。 */
     private Map<Long, CooperationLine> movements(CooperationKind kind, Map<Long, CooperationLine> parents,
-                                                Map<Long, BigDecimal> sum, ResolvedDataScope warehouses) {
+                                                TrackSets.Stage sum, ResolvedDataScope warehouses) {
         if (parents.isEmpty()) return Map.of();
         // 仅过账动作影响完工，作废和冲销不计。
         var heads = cooperationDocuments.selectList(Wrappers.lambdaQuery(CooperationDocument.class)
@@ -388,8 +396,12 @@ class TrackExecution {
             line.productionLineId = parent.productionLineId;
             // 两层来源必须主从对应，且款号不能变化。
             boolean valid = visible.contains(line.documentId) && parent.documentId.equals(heads.get(line.documentId))
-                    && Objects.equals(parent.styleId, line.styleId);
-            add(sum, parent.productionLineId, kind == processreturn ? line.quantity.negate() : line.quantity, valid);
+                    && Objects.equals(parent.styleId, line.styleId)
+                    && (line.mpsLineId == null || Objects.equals(parent.mpsLineId, line.mpsLineId));
+            // 退货沿原收货行追到加工输出的制单配码，不能按款号猜测行归属。
+            line.mpsLineId = parent.mpsLineId;
+            var net = kind == processreturn && line.quantity != null ? line.quantity.negate() : line.quantity;
+            sum.add(parent.productionLineId, parent.mpsLineId, parent.styleId, net, valid);
             result.put(line.id, line);
         }
         return result;
