@@ -79,6 +79,7 @@ import com.diluxue.diplus.boot.module.business.customer.domain.vo.CustomerArchiv
 import com.diluxue.diplus.boot.module.business.customer.domain.vo.CustomerConfigurationVO;
 import com.diluxue.diplus.boot.module.business.customer.domain.vo.CustomerLogVO;
 import com.diluxue.diplus.boot.module.business.customer.service.CustomerArchiveImporter;
+import com.diluxue.diplus.boot.module.business.customer.service.CustomerArchiveService;
 import com.diluxue.diplus.boot.module.business.customer.service.CustomerTranslationImporter;
 import com.diluxue.diplus.boot.module.business.customer.service.impl.CustomerArchiveServiceImpl;
 import com.diluxue.diplus.boot.module.business.customer.service.impl.CustomerArchiveSnapshotProvider;
@@ -100,6 +101,7 @@ import org.apache.ibatis.builder.xml.XMLMapperBuilder;
 import org.apache.ibatis.mapping.BoundSql;
 import org.apache.ibatis.mapping.ResultMapping;
 import org.apache.ibatis.session.Configuration;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -108,8 +110,11 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -140,7 +145,7 @@ import static org.mockito.Mockito.when;
  *
  * <p>覆盖自动发号 CU 锁码、手填前导零保留、历史全称不变、母子公司防成环与并发取消母公司拒绝、
  * 业务员 USER 范围与部门受控解析、品牌 PRODUCT_BRAND 范围与删除引用拦截、私有图片鉴权与 FileController 联动、
- * 启停/两级审核二次鉴权与已审锁定、列表上下移最小连续行段保护、26 列普通导入与 6 列多语言导入并发版本校验、
+ * 启停/两级审核二次鉴权与已审锁定、列表上下移最小连续行段保护、29 列普通导入与 6 列多语言导入并发版本校验、
  * B02 加工厂四分支协同以及变更日志隔离。</p>
  *
  * @author lzl
@@ -228,6 +233,7 @@ class CustomerArchiveTest {
                 .thenAnswer(inv -> inv.getArgument(0));
 
         service = new CustomerArchiveServiceImpl(
+                mock(com.diluxue.diplus.boot.module.business.customer.service.impl.CustomerLinks.class),
                 customerBrandDao,
                 productBrandDao,
                 partnerArchiveDao,
@@ -740,7 +746,137 @@ class CustomerArchiveTest {
     }
 
     /**
-     * 验证 26 列普通导入与 6 列多语言导入：批内与跨行名称互换拒绝、预检版本失配回滚、空码批量发号、多语言开关门禁。
+     * 验证客户历史模板和新增的主营分类、收货地址。
+     * 执行流程：准备启用字典 -> 逐个上传新旧工作簿 -> 验证旧版不触及扩展字段、新版按行号保序保存。
+     *
+     * @throws Exception 工作簿写入失败时终止测试
+     */
+    @Test
+    void importsCustomerAddressLinesAndAcceptsOriginalColumnCounts() throws Exception {
+        // 只捕获导入器交给事务的准备对象，不连接实际数据库。
+        CustomerArchiveService receiver = mock(CustomerArchiveService.class);
+        ReflectionTestUtils.setField(archiveImporter, "customerArchiveService", receiver);
+        // 系列目录中同时验证按名称、按值解析和重复选项合并。
+        DictEntity series = new DictEntity();
+        series.setId(910L);
+        when(dictDao.selectByCode(CustomerStatusEnum.DICT_MAIN_CATEGORY)).thenReturn(series);
+        // 第一项用名称填写。
+        DictDataEntity outerwear = new DictDataEntity();
+        outerwear.setDataLabel("外套");
+        outerwear.setDataValue("coat");
+        // 第二项用字典值填写。
+        DictDataEntity shirt = new DictDataEntity();
+        shirt.setDataLabel("衬衫");
+        shirt.setDataValue("shirt");
+        when(dictDataDao.selectList(any())).thenReturn(List.of(outerwear, shirt));
+        // 下载现行模板，历史模板按其原列数保留连续表头。
+        MockHttpServletResponse template = new MockHttpServletResponse();
+        archiveImporter.downloadTemplate(template);
+        for (int count : List.of(22, 24, 26, 29)) {
+            try (var workbook = new XSSFWorkbook(new ByteArrayInputStream(template.getContentAsByteArray()));
+                 var buffer = new ByteArrayOutputStream()) {
+                // 第一行是固定位置表头，第二行只填写客户名称及本次新增字段。
+                var sheet = workbook.getSheetAt(0);
+                // 模拟只包含旧字段的文件，不能留下格式化的空表头。
+                var header = sheet.getRow(0);
+                assertEquals(29, header.getLastCellNum());
+                for (int index = 28; index >= count; index--) {
+                    header.removeCell(header.getCell(index));
+                }
+                // 旧模板保持尾部没有额外单元格。
+                var data = sheet.createRow(1);
+                data.createCell(3).setCellValue("示例公司");
+                if (count == 29) {
+                    data.createCell(26).setCellValue("外套；shirt,coat");
+                    data.createCell(27).setCellValue("东区,1号楼\n西区；2号楼");
+                    data.createCell(28).setCellValue("2");
+                }
+                // 复用公共工作簿解析，确保地址中标点不会被多选拆分。
+                workbook.write(buffer);
+                var file = new MockMultipartFile("file", "客户.xlsx", null, buffer.toByteArray());
+                assertEquals(ExcelImportStatusEnum.SUCCESS, archiveImporter.importExcel(file).getStatus());
+            }
+        }
+        // 只允许最后一次保存包含分类和收货地址。
+        ArgumentCaptor<List<CustomerPreparedBO>> batch = ArgumentCaptor.captor();
+        verify(receiver, times(4)).saveImported(batch.capture());
+        for (List<CustomerPreparedBO> legacy : batch.getAllValues().subList(0, 3)) {
+            assertEquals(Set.of("name"), legacy.getFirst().getTouchedFields());
+            assertNull(legacy.getFirst().getShippingAddress());
+            assertNull(legacy.getFirst().getMainCategories());
+        }
+        // 新版地址以单元格内部的一基行号传给客户事务。
+        CustomerPreparedBO prepared = batch.getValue().getFirst();
+        assertEquals(List.of("coat", "shirt"), prepared.getMainCategories());
+        assertEquals(List.of("东区,1号楼", "西区；2号楼"), prepared.getShippingAddress());
+        assertEquals(2, prepared.getShippingPreferred());
+        assertEquals(Set.of("name", "mainCategories", "addresses", "shippingAddress", "shippingPreferred"),
+                prepared.getTouchedFields());
+    }
+
+    /**
+     * 验证异常输入不能覆盖老客户的地址和分类。
+     * 执行流程：准备不同类型的错误 -> 提交整批 -> 校验错误列与零保存。
+     */
+    @Test
+    void rejectsInvalidShippingAddressRowsAndCategoryTokens() {
+        // 首行既有重复地址，又有越界默认行和无效分类。
+        CustomerImportDTO duplicate = new CustomerImportDTO();
+        duplicate.setName("示例甲");
+        duplicate.setMainCategories("未知分类");
+        duplicate.setShippingAddress("东区\r\n 东区 ");
+        duplicate.setShippingPreferred("3");
+        // 无地址时不能单独提交行号。
+        CustomerImportDTO missing = new CustomerImportDTO();
+        missing.setName("示例乙");
+        missing.setShippingPreferred("1");
+        // 中间空行不能悄悄删掉并改变默认行指向。
+        CustomerImportDTO gap = new CustomerImportDTO();
+        gap.setName("示例丙");
+        gap.setShippingAddress("东区\n\n西区");
+        gap.setShippingPreferred("0");
+        // 三类错误均应落在可修正的真实列上。
+        ExcelImportRequestDTO<CustomerImportDTO> request = new ExcelImportRequestDTO<>();
+        request.setRows(List.of(importRow(2, duplicate), importRow(3, missing), importRow(4, gap)));
+        var result = archiveImporter.importRows(request);
+        assertEquals(ExcelImportStatusEnum.VALIDATION_FAILED, result.getStatus());
+        assertEquals(3, result.getInvalidCount());
+        assertTrue(result.getRows().getFirst().getInvalidFields().contains("mainCategories"));
+        for (var row : result.getRows()) {
+            assertTrue(row.getInvalidFields().containsAll(List.of("shippingAddress", "shippingPreferred")));
+        }
+        verify(customerArchiveDao, never()).insert(any(CustomerArchiveEntity.class));
+    }
+
+    /**
+     * 验证新增与编辑授权隔离。
+     * 执行流程：建立缺少默认行新增权的用户 -> 尝试整组写入 -> 校验整批拒绝及授权资源选择。
+     */
+    @Test
+    void requiresCompleteShippingGroupAndIndependentCreatePermissions() {
+        // 即使未填写默认行，整组写入也不能只持有该列的修改权。
+        setRestrictedUser(OPERATOR_ID, Set.of(CustomerStatusEnum.PERM_CREATE), List.of(
+                grant("customer", "name", true, true), grant("customerCreate", "addresses", true, true),
+                grant("customerCreate", "shippingAddress", true, true), grant("customer", "shippingPreferred", true, true)));
+        // 构造不含行号的地址。
+        CustomerImportDTO row = new CustomerImportDTO();
+        row.setName("示例");
+        row.setShippingAddress("东区");
+        // 缺权应进入统一权限异常，不可通过在线修正绕过。
+        ExcelImportRequestDTO<CustomerImportDTO> request = new ExcelImportRequestDTO<>();
+        request.setRows(List.of(importRow(2, row)));
+        assertEquals(UserErrorCode.NO_PERMISSION,
+                assertThrows(BusinessException.class, () -> archiveImporter.importRows(request)).getErrorCode());
+        verify(customerArchiveDao, never()).insert(any(CustomerArchiveEntity.class));
+        // 预检与入库事务均复用这一授权映射。
+        for (String key : List.of("mainCategories", "addresses", "shippingAddress", "shippingPreferred")) {
+            assertEquals("customerCreate", CustomerArchiveImporter.writeResource(key, false));
+            assertEquals("customer", CustomerArchiveImporter.writeResource(key, true));
+        }
+    }
+
+    /**
+     * 验证 29 列普通导入与 6 列多语言导入：批内与跨行名称互换拒绝、预检版本失配回滚、空码批量发号、多语言开关门禁。
      *
      * <p>执行流程：步骤一 -> 跨行名称互换在预检阶段即报错不调用保存 ->
      * 步骤二 -> 空码新增在 saveImported 事务内批量调用 generateOrderNos，且更新行预检版本失配抛 AUTHORIZATION_CONFLICT ->

@@ -22,6 +22,9 @@ import java.util.List;
 @Mapper
 public interface CustomerArchiveDao extends BaseMapper<CustomerArchiveEntity> {
 
+    /** 引用仅返回布尔值，避免泄露其他范围的业务信息。 */
+    boolean hasBusinessLinks(@Param("customerId") Long customerId);
+
     /**
      * 同源分页查询客户档案列表（默认按 {@code sort_order ASC, create_time DESC, id DESC} 排序）。
      *

@@ -94,7 +94,7 @@ public class CustomerArchiveController {
     @SaCheckPermission(value = CustomerStatusEnum.PERM_QUERY, type = "admin")
     @Operation(summary = "查询客户档案配置")
     public ResponseDTO<CustomerConfigurationVO> queryConfiguration() {
-        // 读取动态多语言开关与 26 列普通/6 列多语言导入模板契约
+        // 读取动态多语言开关与 29 列普通/6 列多语言导入模板契约
         return ResponseDTO.ok(customerArchiveService.queryConfiguration());
     }
 
@@ -305,9 +305,9 @@ public class CustomerArchiveController {
     }
 
     /**
-     * 13. 下载客户档案普通 26 列 Excel 导入模板。
+     * 13. 下载客户档案普通 29 列 Excel 导入模板。
      *
-     * <p>执行流程：步骤一 -> 校验导入权限 -> 步骤二 -> 委托普通导入器输出 26 列模板工作簿。</p>
+     * <p>执行流程：步骤一 -> 校验导入权限 -> 步骤二 -> 委托普通导入器输出 29 列模板工作簿。</p>
      *
      * @param response HTTP 下载响应
      * @throws IOException 写入响应流失败时抛出
@@ -316,12 +316,12 @@ public class CustomerArchiveController {
     @SaCheckPermission(value = CustomerStatusEnum.PERM_IMPORT, type = "admin")
     @Operation(summary = "下载客户档案导入模板")
     public void downloadTemplate(HttpServletResponse response) throws IOException {
-        // 复用公共导入基类生成固定 26 列文本模板与填写说明
+        // 复用公共导入基类生成固定 29 列文本模板与填写说明
         customerArchiveImporter.downloadTemplate(response);
     }
 
     /**
-     * 14. 上传 Excel 文件执行客户档案 26 列整批校验与导入。
+     * 14. 上传 Excel 文件执行客户档案 29 列整批校验与导入。
      *
      * <p>执行流程：步骤一 -> 校验防重与导入权限 -> 步骤二 -> 委托普通导入器解析校验并在全部通过后单事务保存。</p>
      *
@@ -338,7 +338,7 @@ public class CustomerArchiveController {
     }
 
     /**
-     * 15. 修正错误行后全量重传执行客户档案 26 列导入。
+     * 15. 修正错误行后全量重传执行客户档案 29 列导入。
      *
      * <p>执行流程：步骤一 -> 校验防重与导入权限 -> 步骤二 -> 委托普通导入器全量重验并在全部通过后单事务保存。</p>
      *
@@ -449,5 +449,29 @@ public class CustomerArchiveController {
                                                             @Valid @ModelAttribute DataChangeLogQueryDTO query) {
         // 强制绑定业务类型 6 与路径客户主键，直接通过 queryByTarget 读取受控摘要
         return ResponseDTO.ok(customerArchiveService.queryLogs(id, query));
+    }
+
+    @jakarta.annotation.Resource
+    private com.diluxue.diplus.boot.module.system.design.PageWorkbook rowWorkbook;
+
+    @GetMapping("/{id}/row-fields/export")
+    @Operation(summary = "导出客户收货地址明细动态列")
+    @SaCheckPermission(value = {CustomerStatusEnum.PERM_QUERY, CustomerStatusEnum.PERM_EXPORT}, type = "admin")
+    public void exportRowFields(@PathVariable Long id, @RequestParam String section,
+                                HttpServletResponse response) throws IOException {
+        var detail = customerArchiveService.queryDetail(id);
+        rowWorkbook.exportRows(com.diluxue.diplus.boot.module.system.design.PageModule.customer,
+                section, detail, detail.getVersion(), response);
+    }
+
+    @PostMapping(value = "/{id}/row-fields/import", consumes = "multipart/form-data")
+    @Operation(summary = "预览收货地址明细动态列导入，随客户保存生效")
+    @SaCheckPermission(value = {CustomerStatusEnum.PERM_QUERY, CustomerStatusEnum.PERM_IMPORT,
+            CustomerStatusEnum.PERM_UPDATE}, type = "admin")
+    public ResponseDTO<java.util.Map<String, java.util.Map<String, java.util.List<String>>>> previewRowFields(
+            @PathVariable Long id, @RequestParam String section, @RequestParam("file") MultipartFile file) {
+        var detail = customerArchiveService.editableDetail(id);
+        return ResponseDTO.ok(rowWorkbook.previewRows(com.diluxue.diplus.boot.module.system.design.PageModule.customer,
+                section, detail, detail.getVersion(), file));
     }
 }

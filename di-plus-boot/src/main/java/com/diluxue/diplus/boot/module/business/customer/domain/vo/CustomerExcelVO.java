@@ -5,6 +5,8 @@ import cn.idev.excel.annotation.ExcelProperty;
 import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.permission.FieldResource;
 import com.diluxue.diplus.boot.module.business.customer.constant.CustomerStatusEnum;
+import com.diluxue.diplus.base.module.support.audit.security.AuditField;
+import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import lombok.Data;
 
 /**
@@ -124,6 +126,7 @@ public class CustomerExcelVO {
     /** 收货地址。 */
     @ExcelProperty(value = "收货地址", index = 20)
     @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
     private String deliveryAddress;
 
     /** 税率（%）。 */
@@ -267,4 +270,20 @@ public class CustomerExcelVO {
     @ExcelProperty(value = "凭证科目", index = 49)
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "voucherSubjectId")
     private String voucherSubjectName;
+
+    /** 按保存顺序输出主营分类的系列字典名称。 */
+    @ExcelProperty(value = "主营分类", index = 50)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    private String mainCategories;
+
+    /** 客户收货地址，一行一个；另受地址组查看权约束。 */
+    @ExcelProperty(value = "收货地址明细", index = 51)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String shippingAddress;
+
+    /** 默认收货地址在当前客户地址列表中的行号。 */
+    @ExcelProperty(value = "默认收货行号", index = 52)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    private String shippingPreferred;
 }

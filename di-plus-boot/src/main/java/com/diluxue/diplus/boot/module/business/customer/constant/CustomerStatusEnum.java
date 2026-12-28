@@ -124,6 +124,9 @@ public enum CustomerStatusEnum implements BaseEnum {
     /** 字典编码：客户等级。 */
     public static final String DICT_CUSTOMER_GRADE = "customer_grade";
 
+    /** 主营分类复用款号系列字典，客户保存所选字典项值。 */
+    public static final String DICT_MAIN_CATEGORY = "product_series";
+
     /** 字典编码：付款方式（复用往来单位目录）。 */
     public static final String DICT_PAY_TYPE = "partner_pay_type";
 

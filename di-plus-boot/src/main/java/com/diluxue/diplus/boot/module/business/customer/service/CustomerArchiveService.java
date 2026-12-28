@@ -54,6 +54,12 @@ public interface CustomerArchiveService extends IService<CustomerArchiveEntity> 
      */
     CustomerArchiveVO queryDetail(Long id);
 
+    /** 投递前复核映射选用的关联资料。 */
+    CustomerArchiveVO queryWebhook(Long id, java.util.Set<String> paths);
+
+    /** 预览动态列导入时也必须校验审核与来源状态。 */
+    CustomerArchiveVO editableDetail(Long id);
+
     /**
      * 查询客户下拉可选项（按当前用户对客户编码与名称的查看权拼接标签，均无查看权时按契约回退为客户 ID）。
      *

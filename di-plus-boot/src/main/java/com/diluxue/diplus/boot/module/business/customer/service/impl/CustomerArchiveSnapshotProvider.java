@@ -70,6 +70,7 @@ public class CustomerArchiveSnapshotProvider implements DataChangeLogSnapshotPro
                         CustomerArchiveEntity::getIsParentCompany,
                         CustomerArchiveEntity::getParentCompanyId,
                         CustomerArchiveEntity::getWarehouseId,
+                        CustomerArchiveEntity::getMainCategories,
                         CustomerArchiveEntity::getCustomerGrade,
                         CustomerArchiveEntity::getCustomerType,
                         CustomerArchiveEntity::getStatus,
@@ -101,6 +102,7 @@ public class CustomerArchiveSnapshotProvider implements DataChangeLogSnapshotPro
                 snapshot.setWarehouseCode(warehouse.getCode());
             }
         }
+        snapshot.setMainCategories(entity.getMainCategories());
         snapshot.setCustomerGrade(entity.getCustomerGrade());
         snapshot.setCustomerType(entity.getCustomerType());
         snapshot.setIsFactoryGenCustomer(boundFactoryId != null ? CustomerStatusEnum.FLAG_YES : CustomerStatusEnum.FLAG_NO);
@@ -163,6 +165,9 @@ public class CustomerArchiveSnapshotProvider implements DataChangeLogSnapshotPro
         /** 客户等级。 */
         @DataChangeLogFieldLabel("客户等级")
         private String customerGrade;
+
+        @DataChangeLogFieldLabel("主营分类")
+        private java.util.List<String> mainCategories;
 
         /** 客户类型。 */
         @DataChangeLogFieldLabel("客户类型")

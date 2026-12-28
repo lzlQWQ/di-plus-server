@@ -390,6 +390,10 @@ public class CustomerArchiveEntity extends BaseEntity {
     @DataChangeLogFieldLabel("工厂认证要求")
     private List<String> factoryCertificationRequire;
 
+    /** 主营分类，按选取顺序保存系列字典值，不绑定展示名。 */
+    @TableField(typeHandler = JacksonTypeHandler.class)
+    private List<String> mainCategories;
+
     /** 信保情况（字典 {@code customer_credit_ins_status}）。 */
     @DataChangeLogFieldLabel("信保情况")
     private String creditInsuranceStatus;

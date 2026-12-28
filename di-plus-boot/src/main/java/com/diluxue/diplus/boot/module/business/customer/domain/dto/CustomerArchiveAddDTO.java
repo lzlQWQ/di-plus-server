@@ -586,4 +586,13 @@ public class CustomerArchiveAddDTO {
     @FieldProperty(kind = FieldProperty.Kind.MAP, resource = "customerCreate")
     @Positive(message = "凭证科目 ID 必须为正数")
     private Long voucherSubjectId;
+
+    @Schema(description = "主营分类，系列字典值有序列表")
+    @FieldProperty(resource = "customerCreate")
+    private List<String> mainCategories;
+
+    @Schema(description = "有序收货地址。编辑时缺省保留，空数组清空，原行带主键")
+    @FieldProperty(resource = "customerCreate")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private List<CustomerAddressUpdateDTO> addresses;
 }

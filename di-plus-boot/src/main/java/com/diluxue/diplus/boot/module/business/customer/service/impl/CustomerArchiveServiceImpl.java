@@ -121,7 +121,7 @@ import java.util.stream.Collectors;
  * 客户档案核心业务服务实现。
  *
  * <p>内聚客户主档 CRUD、母公司两级防成环、业务员与品牌来源范围保护、启停/两级审核/上下移状态机、
- * 26 列普通导入与 6 列多语言导入事务保存、10,000 行上限受控导出、私有图片归属鉴权以及 B02/B22 跨模块协同。</p>
+ * 29 列普通导入与 6 列多语言导入事务保存、10,000 行上限受控导出、私有图片归属鉴权以及 B02/B22 跨模块协同。</p>
  *
  * @author lzl
  * @since 2026/12/23
@@ -147,22 +147,23 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
     /** 系统配置开关开启值（布尔形态）。 */
     private static final String CONFIG_SWITCH_TRUE = "true";
 
-    /** 普通 26 列导入模板版本号。 */
-    private static final String IMPORT_TEMPLATE_VERSION = "customer-archive-v3-26";
+    /** 普通 29 列导入模板版本号。 */
+    private static final String IMPORT_TEMPLATE_VERSION = "customer-archive-v4-29";
 
     /** 多语言 6 列导入模板版本号。 */
     private static final String TRANSLATION_TEMPLATE_VERSION = "customer-translation-v1-6";
 
-    /** 普通 26 列导入模板固定表头顺序。 */
+    /** 普通 29 列导入模板固定表头顺序。 */
     public static final List<String> IMPORT_COLUMNS = List.of(
             "客户编号", "客户简称", "业务员", "客户全称", "联系人",
             "交期延后（天）", "联系电话", "联系地址", "总公司", "授信额度",
             "品牌", "客户等级", "付款方式", "邮箱地址", "英文联系地址",
             "备注", "税率%", "面料损耗率%", "辅料损耗率%", "预收比例%",
-            "预收天数", "按子款生成制单", "所属国家地区", "默认币种", "默认仓库", "凭证科目"
+            "预收天数", "按子款生成制单", "所属国家地区", "默认币种", "默认仓库", "凭证科目",
+            "主营分类", "收货地址明细", "默认收货行号"
     );
 
-    /** 普通 26 列导入模板必填列集合。 */
+    /** 普通 29 列导入模板必填列集合。 */
     public static final List<String> IMPORT_REQUIRED_COLUMNS = List.of("客户全称");
 
     /** 多语言 6 列导入模板固定表头顺序。 */
@@ -200,6 +201,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
     /** 跨资源字段标识：加工厂名称。 */
     private static final String FIELD_FACTORY_NAME = "name";
 
+    private final CustomerLinks links;
     private final CustomerBrandDao customerBrandDao;
     private final ProductBrandDao productBrandDao;
     private final PartnerArchiveDao partnerArchiveDao;
@@ -221,7 +223,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
     private final SupplyReferences supply;
 
     /**
-     * 查询客户档案页面生效配置（动态多语言开关与 26 列普通 / 6 列多语言模板元信息）。
+     * 查询客户档案页面生效配置（动态多语言开关与 29 列普通 / 6 列多语言模板元信息）。
      *
      * <p>执行流程：步骤一 -> 读取 {@code partner.use_intl} 系统配置判定多语言开关 ->
      * 步骤二 -> 构造客户配置视图并返回普通与多语言模板列契约。</p>
@@ -305,7 +307,65 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
         }
         // 详情场景完整补齐关联名称、图片预览与两级审计人姓名
         enrichVos(List.of(vo), true);
+        pageFields.fill("customer", List.of(vo));
         return vo;
+    }
+
+    @Override
+    public CustomerArchiveVO editableDetail(Long id) {
+        var detail = queryDetail(id);
+        if (StringUtils.isNotBlank(detail.getSourceTenantId()) || StringUtils.isNotBlank(detail.getSourceId())
+                || !Objects.equals(detail.getCheckState(), CustomerAuditStateEnum.UNCHECKED.getValue())) {
+            throw new BusinessException(UserErrorCode.PARAM_ERROR, "外部下发或已审核客户不能导入明细");
+        }
+        fieldAccess.requireEdit("customer", "addresses");
+        return detail;
+    }
+
+    /** 关联对象已经被字段权或记录范围裁剪时，阻止投递，不能将裁剪后的空值当作业务值。 */
+    @Override
+    public CustomerArchiveVO queryWebhook(Long id, Set<String> paths) {
+        var detail = queryDetail(id);
+        var raw = super.baseMapper.queryDetail(id);
+        if (raw == null || !Objects.equals(raw.getVersion(), detail.getVersion())) {
+            throw new BusinessException(UserErrorCode.AUTHORIZATION_CONFLICT, "客户档案已变更，请刷新");
+        }
+        for (String path : paths) {
+            boolean rejected = switch (path) {
+                case "countryId", "countryName" -> raw.getCountryId() != null && detail.getCountryId() == null;
+                case "defaultCurrencyId", "defaultCurrencyName" ->
+                        raw.getDefaultCurrencyId() != null && detail.getDefaultCurrencyId() == null;
+                case "voucherSubjectId", "voucherSubjectName" ->
+                        raw.getVoucherSubjectId() != null && detail.getVoucherSubjectId() == null;
+                case "warehouseId", "warehouseName", "warehouseCode", "warehouseEnabled" ->
+                        raw.getWarehouseId() != null && (detail.getWarehouseId() == null
+                        || path.equals("warehouseName") && detail.getWarehouseName() == null
+                        || path.equals("warehouseCode") && detail.getWarehouseCode() == null
+                        || path.equals("warehouseEnabled") && detail.getWarehouseEnabled() == null);
+                case "salesmanUserId", "salesmanName" -> raw.getSalesmanUserId() != null && detail.getSalesmanName() == null;
+                case "factoryId", "factoryCode", "factoryName" -> raw.getFactoryId() != null
+                        && (path.equals("factoryName") ? detail.getFactoryName() == null : detail.getFactoryCode() == null);
+                case "brandIds", "brandNames", "disabledBrandIds" -> detail.getBrandIds() == null
+                        || !queryBrandIdsByCustomerId(id).equals(detail.getBrandIds())
+                        || path.equals("brandNames") && detail.getBrandNames().size() != detail.getBrandIds().size();
+                case "mainCategories" -> !fieldAccess.canView("customer", "mainCategories");
+                default -> (path.equals("addresses") || path.startsWith("addresses."))
+                        && (!fieldAccess.canView("customer", "addresses")
+                        || path.equals("addresses.shippingAddress") && !fieldAccess.canView("customer", "shippingAddress")
+                        || path.equals("addresses.preferred") && !fieldAccess.canView("customer", "shippingPreferred"));
+            };
+            if (rejected) throw new BusinessException(UserErrorCode.NO_PERMISSION, "客户关联资料不可见，无法投递");
+        }
+        return detail;
+    }
+
+    /** 客户档案不开放删除。防止调用继承的单行删除入口绕过引用保护。 */
+    @Override
+    public boolean removeById(java.io.Serializable id) {
+        if (id instanceof Long customerId && super.baseMapper.hasBusinessLinks(customerId)) {
+            throw new BusinessException(UserErrorCode.PARAM_ERROR, "客户仍被业务资料引用，可停用");
+        }
+        throw new BusinessException(UserErrorCode.NO_PERMISSION, "客户不可删除，请使用停用");
     }
 
     /**
@@ -484,6 +544,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
 
         // 按选择顺序从 1 起保存有序品牌关联
         insertCustomerBrands(entity.getId(), brandIds);
+        links.save(entity.getId(), input.getAddresses(), true);
         createWarehouseIfNeeded(input.getCreateWarehouse(), entity);
         log.info("{} - 新增客户成功, customerId: {}", BIZ_NAME, entity.getId());
         var createdId = entity.getId();
@@ -642,7 +703,9 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
         // 共享本次锁定的主记录与版本，扩展值变化也须推进主版本。
         boolean extensionsChanged = input.getExtensions() != null
                 && pageFields.save("customer", customerId, input.getExtensions(), false);
-        if (!mainChanged && !brandChanged && !extensionsChanged) {
+        boolean addressesChanged = fieldAccess.submitted(input, "addresses")
+                && links.save(customerId, merged.getAddresses(), false);
+        if (!mainChanged && !brandChanged && !extensionsChanged && !addressesChanged) {
             createWarehouseIfNeeded(input.getCreateWarehouse(), before);
             return;
         }
@@ -1002,9 +1065,10 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
                     "普通导出", String.valueOf(rows.size()));
         }
         enrichVos(rows, false);
+        var categoryLabels = links.labels();
         List<CustomerExcelVO> result = new ArrayList<>(rows.size());
         for (CustomerArchiveVO row : rows) {
-            result.add(toExcelVo(row));
+            result.add(toExcelVo(row, categoryLabels));
         }
         return result;
     }
@@ -1121,7 +1185,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
     }
 
     /**
-     * 在单个本地事务中整批保存普通 26 列导入预检结果。
+     * 在单个本地事务中整批保存普通 29 列导入预检结果。
      *
      * <p>执行流程：步骤一 -> 复核会话、按行复核新增/更新操作权与全部非空列字段修改权 ->
      * 步骤二 -> 按稳定升序统一锁定全部更新目标客户行、目标母公司行与目标品牌行 ->
@@ -1680,6 +1744,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
      */
     private void enrichVos(List<CustomerArchiveVO> records, boolean detail) {
         enrichWarehouses(records);
+        links.fill(records, detail);
         fillBasicReferences(records);
         boolean canViewParent = fieldAccess.canView(CustomerStatusEnum.RESOURCE_CUSTOMER, "parentCompanyId");
         boolean canViewCode = fieldAccess.canView(CustomerStatusEnum.RESOURCE_CUSTOMER, "code");
@@ -2170,6 +2235,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
         entity.setIsSelfFactory(CustomerStatusEnum.FLAG_NO);
         entity.setWorkshopOffline(CustomerStatusEnum.FLAG_NO);
         entity.setFactoryCertificationRequire(List.of());
+        entity.setMainCategories(links.categories(row.getMainCategories(), null, true));
         entity.setStatus(CustomerStatusEnum.ENABLED.getValue());
         entity.setCheckState(CustomerAuditStateEnum.UNCHECKED.getValue());
         entity.setFinanceState(CustomerAuditStateEnum.UNCHECKED.getValue());
@@ -2183,6 +2249,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
             log.error("{} - 普通导入新增触发唯一键冲突, rowNumber: {}", BIZ_NAME, row.getRowNumber(), duplicateKeyException);
             throw new BusinessException(UserErrorCode.ALREADY_EXIST, "第 " + row.getRowNumber() + " 行客户编码或名称已存在");
         }
+        links.importRows(entity.getId(), row, true);
         if (row.getBrandIds() != null && !row.getBrandIds().isEmpty()) {
             insertCustomerBrands(entity.getId(), row.getBrandIds());
         }
@@ -2308,7 +2375,15 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
             changes.add(AuditFieldChange.builder().field("isSubGenMps").label("按子款生成制单").build());
         }
 
+        if (row.getMainCategories() != null && !Objects.equals(row.getMainCategories(), before.getMainCategories())) {
+            patch.setMainCategories(links.categories(row.getMainCategories(), before.getMainCategories(), false));
+            changes.add(AuditFieldChange.builder().field("mainCategories").label("主营分类").build());
+        }
         boolean mainChanged = !changes.isEmpty();
+        boolean addressesChanged = links.importRows(before.getId(), row, false);
+        if (addressesChanged) {
+            changes.add(AuditFieldChange.builder().field("addresses").label("收货地址明细").build());
+        }
         boolean brandChanged = false;
         List<CustomerBrandEntity> lockedBrands = null;
         List<Long> targetBrandIds = null;
@@ -2323,7 +2398,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
                 changes.add(AuditFieldChange.builder().field("brandIds").label("品牌").build());
             }
         }
-        if (!mainChanged && !brandChanged) {
+        if (!mainChanged && !brandChanged && !addressesChanged) {
             return;
         }
         if (mainChanged) {
@@ -3109,6 +3184,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
         entity.setPriceTier(StringUtils.trimToNull(input.getPriceTier()));
         entity.setQuantityTier(StringUtils.trimToNull(input.getQuantityTier()));
         entity.setFactoryCertificationRequire(normalizeStringList(input.getFactoryCertificationRequire()));
+        entity.setMainCategories(links.categories(input.getMainCategories(), null, true));
         entity.setCreditInsuranceStatus(StringUtils.trimToNull(input.getCreditInsuranceStatus()));
         entity.setIntlTradePayMethod(StringUtils.trimToNull(input.getIntlTradePayMethod()));
         entity.setInspectionRequirements(StringUtils.trimToNull(input.getInspectionRequirements()));
@@ -3219,6 +3295,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
         target.setPriceTier(StringUtils.trimToNull(merged.getPriceTier()));
         target.setQuantityTier(StringUtils.trimToNull(merged.getQuantityTier()));
         target.setFactoryCertificationRequire(normalizeStringList(merged.getFactoryCertificationRequire()));
+        target.setMainCategories(merged.getMainCategories());
         target.setCreditInsuranceStatus(StringUtils.trimToNull(merged.getCreditInsuranceStatus()));
         target.setIntlTradePayMethod(StringUtils.trimToNull(merged.getIntlTradePayMethod()));
         target.setInspectionRequirements(StringUtils.trimToNull(merged.getInspectionRequirements()));
@@ -3315,6 +3392,10 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
         changed |= applyChange(before.getDeliveryType(), target.getDeliveryType(), updateEntity::setDeliveryType, updateWrapper, CustomerArchiveEntity::getDeliveryType);
         changed |= applyChange(before.getPriceTier(), target.getPriceTier(), updateEntity::setPriceTier, updateWrapper, CustomerArchiveEntity::getPriceTier);
         changed |= applyChange(before.getQuantityTier(), target.getQuantityTier(), updateEntity::setQuantityTier, updateWrapper, CustomerArchiveEntity::getQuantityTier);
+        if (!Objects.equals(before.getMainCategories(), target.getMainCategories())) {
+            updateEntity.setMainCategories(links.categories(target.getMainCategories(), before.getMainCategories(), false));
+            changed = true;
+        }
         List<String> beforeCerts = normalizeStringList(before.getFactoryCertificationRequire());
         List<String> targetCerts = normalizeStringList(target.getFactoryCertificationRequire());
         if (!Objects.equals(beforeCerts, targetCerts)) {
@@ -3438,6 +3519,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
         dto.setPriceTier(entity.getPriceTier());
         dto.setQuantityTier(entity.getQuantityTier());
         dto.setFactoryCertificationRequire(normalizeStringList(entity.getFactoryCertificationRequire()));
+        dto.setMainCategories(entity.getMainCategories());
         dto.setCreditInsuranceStatus(entity.getCreditInsuranceStatus());
         dto.setIntlTradePayMethod(entity.getIntlTradePayMethod());
         dto.setInspectionRequirements(entity.getInspectionRequirements());
@@ -3452,7 +3534,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
     }
 
     /** 将已补齐展示视图转换为服务端可读文字导出行对象。 */
-    private CustomerExcelVO toExcelVo(CustomerArchiveVO row) {
+    private CustomerExcelVO toExcelVo(CustomerArchiveVO row, Map<String, String> categoryLabels) {
         CustomerExcelVO excel = new CustomerExcelVO();
         excel.setCode(row.getCode());
         excel.setName(row.getName());
@@ -3481,6 +3563,19 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
         excel.setAddress(row.getAddress());
         excel.setEnglishAddress(row.getEnglishAddress());
         excel.setDeliveryAddress(row.getDeliveryAddress());
+        if (fieldAccess.canView("customer", "mainCategories") && row.getMainCategories() != null) {
+            excel.setMainCategories(row.getMainCategories().stream()
+                    .map(value -> categoryLabels.getOrDefault(value, value)).collect(Collectors.joining("；")));
+        }
+        var addresses = row.getAddresses();
+        if (addresses != null && !addresses.isEmpty()) {
+            if (addresses.get(0).getShippingAddress() != null) {
+                excel.setShippingAddress(addresses.stream().map(a -> a.getShippingAddress()).collect(Collectors.joining("\n")));
+            }
+            for (int i = 0; i < addresses.size(); i++) {
+                if (Boolean.TRUE.equals(addresses.get(i).getPreferred())) excel.setShippingPreferred(String.valueOf(i + 1));
+            }
+        }
         excel.setTaxRate(formatDecimal(row.getTaxRate()));
         excel.setFabricWasteRate(formatDecimal(row.getFabricWasteRate()));
         excel.setAccessoryWasteRate(formatDecimal(row.getAccessoryWasteRate()));
@@ -3615,6 +3710,8 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
                 .sorted(Comparator.comparingInt(field -> field.getAnnotation(ExcelProperty.class).index()))
                 .map(field -> field.getName())
                 .filter(key -> switch (key) {
+                    case "shippingAddress", "shippingPreferred" -> fieldAccess.canView("customer", "addresses")
+                            && fieldAccess.canView("customer", key);
                     case "warehouseCode" -> warehouse && fieldAccess.canView("basicWarehouse", "code");
                     case "warehouseName" -> warehouse && fieldAccess.canView("basicWarehouse", "name");
                     case "voucherSubjectName" -> fieldAccess.canView("customer", "voucherSubjectId")

@@ -56,9 +56,9 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * 客户档案普通 26 列 Excel 导入编排器。
+ * 客户档案普通 29 列 Excel 导入编排器。
  *
- * <p>严格对齐固定 26 列表头顺序（旧模板允许缺最后两列或四列）；预检期零写库并记录目标客户 ID、
+ * <p>严格对齐固定 29 列表头顺序（兼容旧版 22、24、26 列）；预检期零写库并记录目标客户 ID、
  * 乐观锁版本与预期动作（新增或更新），按行校验实际动作操作权及非空列字段修改权，
  * 全部通过后委托外部代理 {@link CustomerArchiveService#saveImported(List)} 单事务保存。</p>
  *
@@ -69,8 +69,20 @@ import java.util.regex.Pattern;
 @Component
 public class CustomerArchiveImporter extends AbstractExcelImporter<CustomerImportDTO, CustomerPreparedBO> {
 
-    /** 品牌多值拆分正则（兼容中英文逗号与分号）。 */
+    /** 品牌与主营分类多值拆分正则（兼容中英文逗号与分号）。 */
     private static final String MULTI_VALUE_SPLIT_REGEX = "[,，;；]+";
+
+    /** 每个客户可选择的主营分类数上限。 */
+    private static final int CATEGORY_LIMIT = 100;
+
+    /** 每个客户可维护的收货地址数上限。 */
+    private static final int ADDRESS_LIMIT = 50;
+
+    /** 每一行收货地址的文字长度上限。 */
+    private static final int ADDRESS_LENGTH = 500;
+
+    /** 全量导入地址需同时具备父组及全部明细列的写入权。 */
+    private static final List<String> ADDRESS_FIELDS = List.of("addresses", "shippingAddress", "shippingPreferred");
 
     /** 邮箱基本格式校验正则。 */
     private static final Pattern EMAIL_PATTERN = Pattern.compile("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$");
@@ -93,7 +105,7 @@ public class CustomerArchiveImporter extends AbstractExcelImporter<CustomerImpor
     /** 百分数比例列允许的最大小数位数。 */
     private static final int RATE_MAX_FRACTION = 4;
 
-    /** 固定 26 列模板定义（顺序与业务规则严格一致）。 */
+    /** 固定 29 列模板定义，历史模板的前缀顺序保持不变。 */
     private static final List<ExcelImportTemplateColumnBO> TEMPLATE_COLUMNS = List.of(
             ExcelImportTemplateColumnBO.builder().fieldName("code").title("客户编号")
                     .formatDescription("留空按新增自动生成 CU 编号；填写已存在编码时仅更新非空列").build(),
@@ -137,7 +149,13 @@ public class CustomerArchiveImporter extends AbstractExcelImporter<CustomerImpor
             ExcelImportTemplateColumnBO.builder().fieldName("warehouseName").title("默认仓库")
                     .formatDescription("填写可选仓库的编码、名称或编码 · 名称，留空保留原值").build(),
             ExcelImportTemplateColumnBO.builder().fieldName("voucherSubjectName").title("凭证科目")
-                    .formatDescription("已审核的编号、名称或编号 · 名称，留空保留原值").build()
+                    .formatDescription("已审核的编号、名称或编号 · 名称，留空保留原值").build(),
+            ExcelImportTemplateColumnBO.builder().fieldName("mainCategories").title("主营分类")
+                    .formatDescription("填写启用的系列名称或值，多个用逗号或分号分隔，最多 100 项").build(),
+            ExcelImportTemplateColumnBO.builder().fieldName("shippingAddress").title("收货地址明细")
+                    .formatDescription("每行一个，最多 50 行，每行最多 500 字符。填写后整组替换，空白保留").build(),
+            ExcelImportTemplateColumnBO.builder().fieldName("shippingPreferred").title("默认收货行号")
+                    .formatDescription("填写收货地址单元格内的行号，从 1 开始。须与地址一起填写").build()
     );
 
     private final CustomerArchiveService customerArchiveService;
@@ -154,7 +172,7 @@ public class CustomerArchiveImporter extends AbstractExcelImporter<CustomerImpor
     private final FieldAccess fieldAccess;
 
     /**
-     * 构造客户档案 26 列普通导入器。
+     * 构造客户档案 29 列普通导入器。
      *
      * <p>执行流程：步骤一 -> 向父类传递 Jakarta Validator -> 步骤二 -> 保存服务、DAO、字典只读 DAO、数据范围与字段权限依赖。</p>
      *
@@ -210,9 +228,9 @@ public class CustomerArchiveImporter extends AbstractExcelImporter<CustomerImpor
     }
 
     /**
-     * 返回固定 26 列模板定义。
+     * 返回固定 29 列模板定义。
      *
-     * <p>执行流程：步骤一 -> 返回不可变 26 列模板元数据列表。</p>
+     * <p>执行流程：步骤一 -> 返回不可变 29 列模板元数据列表。</p>
      *
      * @return 有序列定义列表
      */
@@ -246,6 +264,7 @@ public class CustomerArchiveImporter extends AbstractExcelImporter<CustomerImpor
                 "「客户全称」为唯一必填项；「客户编号」留空时按新增在写入事务内自动生成 CU 编号，填写已存在编号时仅更新非空列，空白列保留原值。",
                 "已业务审核或外部下发客户禁止导入覆盖；加工厂生成的客户禁止通过导入修改客户全称；批内编码、名称均不得重复。",
                 "「业务员」与「品牌」仅能匹配当前账号可见数据范围内的启用记录；「总公司」须匹配启用且已标记为母公司的客户。",
+                "「收货地址明细」在同一单元格内换行，不允许空行或重复地址。有地址动态列数据时请在客户详情中逐行修改。",
                 "金额与比例按精确十进制校验，超精度或负数直接报错；仅「预收天数」允许负整数。"
         );
     }
@@ -261,12 +280,12 @@ public class CustomerArchiveImporter extends AbstractExcelImporter<CustomerImpor
     }
 
     /**
-     * 无写入地执行客户档案 26 列整批预检，返回与输入等长的准备对象列表。
+     * 无写入地执行客户档案 29 列整批预检，返回与输入等长的准备对象列表。
      *
      * <p>执行流程：步骤一 -> 统计批内非空编码与名称并标出全部重复行 ->
      * 步骤二 -> 只读加载现有有效客户最小列、范围内启用业务员与范围内启用品牌 ->
      * 步骤三 -> 逐行判定新增/更新动作、校验对应操作权与非空列字段修改权（缺权直抛 30005） ->
-     * 步骤四 -> 逐行校验唯一性（防跨行名称互换）、状态锁、母公司、业务员、品牌、数值精度与布尔列 ->
+     * 步骤四 -> 逐行校验唯一性（防跨行名称互换）、状态锁、母公司、业务员、品牌、主营分类、地址、数值精度与布尔列 ->
      * 步骤五 -> 组装 CustomerPreparedBO（含匹配 ID、预期版本与预期动作）并返回。</p>
      *
      * @param rows   全量原始输入行列表
@@ -369,6 +388,8 @@ public class CustomerArchiveImporter extends AbstractExcelImporter<CustomerImpor
         Map<String, Long> money = null;
         Map<String, Long> warehouses = null;
         Map<String, Long> subjects = null;
+        // 首行具备权限的非空主营分类触发字典查询，后续整批复用。
+        Map<String, String> categories = null;
         List<CustomerPreparedBO> prepared = new ArrayList<>(rows.size());
         for (ExcelImportRowDTO<CustomerImportDTO> row : rows) {
             Integer rowNumber = row.getRowNumber();
@@ -413,6 +434,17 @@ public class CustomerArchiveImporter extends AbstractExcelImporter<CustomerImpor
                 if (subjects == null) subjects = indexReferences(supply.options(SupplyKind.Subject), true);
                 bo.setVoucherSubjectId(resolveReference(subjects, data.getVoucherSubjectName(), "voucherSubjectName", rowNumber, errors));
             }
+            // 只有非空列才参与整组替换，旧模板和空白不会清空原档案。
+            if (StringUtils.isNotBlank(data.getMainCategories())) {
+                if (categories == null) {
+                    // 仅从已启用的系列字典解析名称与值。
+                    categories = loadEnabledDictValueMap(CustomerStatusEnum.DICT_MAIN_CATEGORY);
+                }
+                // 保持分类顺序，错误收集到本行的主营分类单元格。
+                bo.setMainCategories(resolveCategories(data.getMainCategories(), categories, rowNumber, errors));
+            }
+            // 按同一单元格内的实际行号解释默认地址，避免默认项指向另一条地址。
+            prepareAddresses(data, bo, errors);
             bo.setCode(code);
             bo.setName(name);
             bo.setTouchedFields(touchedFields);
@@ -573,6 +605,13 @@ public class CustomerArchiveImporter extends AbstractExcelImporter<CustomerImpor
         if (StringUtils.isNotBlank(data.getDefaultCurrencyName())) touched.add("defaultCurrencyId");
         if (StringUtils.isNotBlank(data.getWarehouseName())) touched.add("warehouseId");
         if (StringUtils.isNotBlank(data.getVoucherSubjectName())) touched.add("voucherSubjectId");
+        // 非空分类与地址必须在解析前完成整组权限校验，保存事务复用同一键集。
+        if (StringUtils.isNotBlank(data.getMainCategories())) {
+            touched.add("mainCategories");
+        }
+        if (StringUtils.isNotBlank(data.getShippingAddress()) || StringUtils.isNotBlank(data.getShippingPreferred())) {
+            touched.addAll(ADDRESS_FIELDS);
+        }
         if (!updateMode && StringUtils.isNotBlank(data.getCode())) {
             touched.add("code");
         }
@@ -788,12 +827,91 @@ public class CustomerArchiveImporter extends AbstractExcelImporter<CustomerImpor
             if (value == null) {
                 continue;
             }
+            // 系列允许按值或名称选择；同名异值或名称与其他项值冲突时标记为歧义，拒绝任意选首项。
+            if (CustomerStatusEnum.DICT_MAIN_CATEGORY.equals(dictCode)) {
+                valueMap.merge(value, value, (left, right) -> left.equals(right) ? left : "");
+                if (label != null) {
+                    valueMap.merge(label, value, (left, right) -> left.equals(right) ? left : "");
+                }
+                continue;
+            }
             valueMap.put(value, value);
             if (label != null) {
                 valueMap.putIfAbsent(label, value);
             }
         }
         return valueMap;
+    }
+
+    /**
+     * 解析主营分类，保留用户填写的系列顺序。
+     * 执行流程：拆分名称或值 -> 缺失或歧义时登记字段错误，否则加入有序集合 -> 检查数量并返回。
+     *
+     * @param raw 原始分类单元格
+     * @param categories 系列名称及值索引
+     * @param rowNumber 工作表物理行号
+     * @param errors 整批错误，存在错误时不保存
+     * @return 去重后的字典值列表
+     */
+    private static List<String> resolveCategories(String raw, Map<String, String> categories,
+                                                  Integer rowNumber, ExcelImportErrors errors) {
+        // 同一分类以名称和值重复出现时只保存第一次的位置。
+        Set<String> values = new LinkedHashSet<>();
+        // 与品牌多选复用中英文分隔符。
+        for (String token : splitMultiValues(raw)) {
+            // 无匹配、名称歧义和停用项统一拒绝，不回显输入。
+            String value = categories.get(token);
+            if (StringUtils.isBlank(value)) {
+                errors.add(rowNumber, "mainCategories", "主营分类不存在、已停用或名称不唯一，请核对系列字典");
+                return List.of();
+            }
+            // 按实际字典值去重。
+            values.add(value);
+        }
+        // 仅有分隔符的输入不能当作清空指令。
+        if (values.isEmpty() || values.size() > CATEGORY_LIMIT) {
+            errors.add(rowNumber, "mainCategories", "请填写 1 至 100 项主营分类");
+        }
+        // 交给业务事务在持久化前复核。
+        return List.copyOf(values);
+    }
+
+    /**
+     * 解析整组收货地址，文本保留原有逗号和分号。
+     * 执行流程：空白保留原值 -> 孤立行号报错 -> 非空地址按换行拆分、核对数量与内容 ->
+     * 检查默认行范围，错误归集到对应列，整批无错误时才会保存。
+     *
+     * @param data 原始客户输入
+     * @param bo 本次准备对象
+     * @param errors 整批校验错误
+     */
+    private static void prepareAddresses(CustomerImportDTO data, CustomerPreparedBO bo, ExcelImportErrors errors) {
+        // 地址和默认行号作为整体输入，禁止脱离地址列表提交行号。
+        if (StringUtils.isBlank(data.getShippingAddress())) {
+            if (StringUtils.isNotBlank(data.getShippingPreferred())) {
+                errors.add(bo.getRowNumber(), "shippingPreferred", "指定默认收货行号时请同时填写收货地址");
+                errors.add(bo.getRowNumber(), "shippingAddress", "请补充收货地址或移除默认收货行号");
+            }
+            return;
+        }
+        // 按 Excel 换行保留实际行序，行中空白不可压缩以免默认行错位。
+        List<String> addresses = data.getShippingAddress().lines().map(String::strip).toList();
+        if (addresses.size() > ADDRESS_LIMIT) {
+            errors.add(bo.getRowNumber(), "shippingAddress", "收货地址最多 50 行");
+        } else if (addresses.stream().anyMatch(line -> line.isEmpty() || line.length() > ADDRESS_LENGTH)) {
+            errors.add(bo.getRowNumber(), "shippingAddress", "收货地址不能有空行，每行最多 500 字符");
+        } else if (new HashSet<>(addresses).size() != addresses.size()) {
+            errors.add(bo.getRowNumber(), "shippingAddress", "收货地址不能重复");
+        }
+        // 默认地址按单元格内部从 1 开始的行号填写，不能超过本次地址数量。
+        Integer preferred = parseNonNegativeInteger(data.getShippingPreferred(), bo.getRowNumber(),
+                "shippingPreferred", "默认收货行号", errors);
+        if (preferred != null && (preferred < 1 || preferred > addresses.size())) {
+            errors.add(bo.getRowNumber(), "shippingPreferred", "默认收货行号从 1 开始且不能超过收货地址行数");
+        }
+        // 业务服务根据本次地址快照与原记录判定默认项。
+        bo.setShippingAddress(addresses);
+        bo.setShippingPreferred(preferred);
     }
 
     /** 校验非空字典输入项是否命中启用字典有效项并归一为项值。 */
@@ -880,14 +998,17 @@ public class CustomerArchiveImporter extends AbstractExcelImporter<CustomerImpor
                 && permission.getPermissionList().contains(permissionCode);
     }
 
+    /** 接受历史固定表头。执行流程：返回完整的旧版列数集合 -> 交由公共解析器逐列核对前缀。 */
     @Override
     protected Set<Integer> legacyColumnCounts() {
-        return Set.of(22, 24);
+        return Set.of(22, 24, 26);
     }
 
-    /** 导入与正式提交共用按行实际动作判定的权限。 */
+    /** 导入与正式提交共用写入权。执行流程：新建扩展字段使用独立新增权 -> 其余走原字段修改权。 */
     public static String writeResource(String key, boolean update) {
-        return !update && ("countryId".equals(key) || "defaultCurrencyId".equals(key) || "voucherSubjectId".equals(key))
+        // 主营分类、收货地址的父组与子列需逐项区分新增和编辑。
+        return !update && ("countryId".equals(key) || "defaultCurrencyId".equals(key) || "voucherSubjectId".equals(key)
+                || "mainCategories".equals(key) || ADDRESS_FIELDS.contains(key))
                 ? "customerCreate" : CustomerStatusEnum.RESOURCE_CUSTOMER;
     }
 

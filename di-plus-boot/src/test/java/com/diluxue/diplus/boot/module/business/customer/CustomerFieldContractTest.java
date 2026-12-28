@@ -13,6 +13,10 @@ import com.diluxue.diplus.base.common.permission.FieldRequestAdvice;
 import com.diluxue.diplus.base.common.util.ExcelUtil;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.config.JsonConfig;
+import com.diluxue.diplus.base.config.LegacyJsonConfig;
+import com.diluxue.diplus.base.module.support.audit.security.AuditContentSanitizer;
+import com.diluxue.diplus.boot.module.business.customer.domain.dto.CustomerAddressUpdateDTO;
+import com.diluxue.diplus.boot.module.business.customer.domain.vo.CustomerAddressVO;
 import com.diluxue.diplus.base.handler.GlobalExceptionHandler;
 import com.diluxue.diplus.boot.config.MvcConfig;
 import com.diluxue.diplus.boot.module.business.customer.constant.CustomerStatusEnum;
@@ -93,9 +97,9 @@ class CustomerFieldContractTest {
     }
 
     /**
-     * 验证 6 个客户受控模型全部已注册，95 项目录分类准确。
+     * 验证 6 个客户受控模型全部已注册，99 项目录分类准确。
      *
-     * <p>执行流程：步骤一 -> 过滤 customer 资源目录并校验总数 95（78 可改 + 17 只读） ->
+     * <p>执行流程：步骤一 -> 过滤 customer 资源目录并校验总数 99（82 可改 + 17 只读） ->
      * 步骤二 -> 核对 17 项只读字段与四项来源字段。</p>
      */
     @Test
@@ -103,13 +107,13 @@ class CustomerFieldContractTest {
         List<FieldAccess.Definition> customerCatalog = fieldAccess.catalog().stream()
                 .filter(item -> CustomerStatusEnum.RESOURCE_CUSTOMER.equals(item.resourceCode()))
                 .toList();
-        assertEquals(95, customerCatalog.size());
+        assertEquals(99, customerCatalog.size());
 
         Map<String, FieldAccess.Definition> byCode = customerCatalog.stream()
                 .collect(Collectors.toMap(FieldAccess.Definition::fieldCode, item -> item));
         long editableCount = customerCatalog.stream().filter(FieldAccess.Definition::editable).count();
         long readOnlyCount = customerCatalog.stream().filter(item -> !item.editable()).count();
-        assertEquals(78, editableCount);
+        assertEquals(82, editableCount);
         assertEquals(17, readOnlyCount);
 
         // 校验全部 17 项仅可授予查看的只读字段
@@ -132,20 +136,21 @@ class CustomerFieldContractTest {
         assertTrue(byCode.get("countryId").editable());
         assertTrue(byCode.get("voucherSubjectId").editable());
         assertTrue(byCode.get("defaultCurrencyId").editable());
-        assertEquals(Set.of("defaultCurrencyId", "countryId", "voucherSubjectId"), fieldAccess.catalog().stream()
+        assertEquals(Set.of("defaultCurrencyId", "countryId", "voucherSubjectId",
+                "mainCategories", "addresses", "shippingAddress", "shippingPreferred"), fieldAccess.catalog().stream()
                 .filter(d -> "customerCreate".equals(d.resourceCode()) && d.editable())
                 .map(FieldAccess.Definition::fieldCode).collect(Collectors.toSet()));
         assertNull(byCode.get("autoCode"));
     }
 
     /**
-     * 验证 26 列普通导入 DTO 属性名顺序与技术方案契约表逐一完全一致（含 parentCompanyName、brandNames）。
+     * 验证 29 列普通导入 DTO 属性名顺序与模板逐列一致。
      *
      * <p>执行流程：步骤一 -> 通过反射按声明顺序读取 CustomerImportDTO 全部实例字段名 ->
-     * 步骤二 -> 与契约表固定 26 列属性名列表逐位断言相等。</p>
+     * 步骤二 -> 与契约表固定 29 列属性名列表逐位断言相等。</p>
      */
     @Test
-    void matchesTwentySixImportColumnFieldNamesWithContract() {
+    void matchesCustomerImportColumnFieldNamesWithContract() {
         List<String> actualFields = Arrays.stream(CustomerImportDTO.class.getDeclaredFields())
                 .filter(f -> !Modifier.isStatic(f.getModifiers()))
                 .map(Field::getName)
@@ -155,9 +160,10 @@ class CustomerFieldContractTest {
                 "delayDays", "contactPhone", "address", "parentCompanyName", "creditLimit",
                 "brandNames", "customerGrade", "payType", "email", "englishAddress",
                 "remark", "taxRate", "fabricWasteRate", "accessoryWasteRate", "receivableRate",
-                "receivableDays", "isSubGenMps", "countryName", "defaultCurrencyName", "warehouseName", "voucherSubjectName"
+                "receivableDays", "isSubGenMps", "countryName", "defaultCurrencyName", "warehouseName", "voucherSubjectName",
+                "mainCategories", "shippingAddress", "shippingPreferred"
         );
-        assertEquals(26, actualFields.size());
+        assertEquals(29, actualFields.size());
         assertEquals(expectedFields, actualFields);
     }
 
@@ -331,6 +337,28 @@ class CustomerFieldContractTest {
         assertNull(capturedUpdate.get().getCountryId());
         assertEquals(5L, capturedUpdate.get().getDefaultCurrencyId());
 
+        // 新增、编辑按资源独立授权，地址行的内容和默认标志另由业务事务逐列核验。
+        RequestUtil.setPermissionSource(() -> permissionOf(List.of(
+                grant("customer", "name", true, true),
+                grant("customer", "mainCategories", true, true),
+                grant("customerCreate", "addresses", true, true),
+                grant("customerCreate", "shippingAddress", true, true)
+        )));
+        mockMvc.perform(post("/test/customer").contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"name":"地址权限","addresses":[{"shippingAddress":"西门"}],"mainCategories":["A"]}
+                                """))
+                .andExpect(jsonPath("$.ok").value(true));
+        assertNull(capturedAdd.get().getMainCategories());
+        assertEquals("西门", capturedAdd.get().getAddresses().get(0).getShippingAddress());
+        mockMvc.perform(put("/test/customer").contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"id":"1001","version":1,"addresses":[],"mainCategories":["A"]}
+                                """))
+                .andExpect(jsonPath("$.ok").value(true));
+        assertNull(capturedUpdate.get().getAddresses());
+        assertEquals(List.of("A"), capturedUpdate.get().getMainCategories());
+
         // 4. 编辑提交未知或暂缓字段返回 30001
         mockMvc.perform(put("/test/customer")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -460,6 +488,70 @@ class CustomerFieldContractTest {
         };
     }
 
+    @Test
+    void shippingAddressVisibilityRequiresBothParentAndChildGrants() throws Exception {
+        ObjectMapper mapper = buildPrimaryMapper(fieldAccess);
+        RequestUtil.setRequestUser(stubUser(100L, false));
+        var detail = new CustomerArchiveVO();
+        var item = new com.diluxue.diplus.boot.module.business.customer.domain.vo.CustomerAddressVO();
+        item.setId(1933058779095904256L);
+        item.setShippingAddress("西门");
+        item.setPreferred(true);
+        detail.setAddresses(List.of(item));
+        RequestUtil.setPermissionSource(() -> permissionOf(List.of(grant("customer", "shippingAddress", true, false))));
+        assertFalse(mapper.readTree(mapper.writeValueAsBytes(detail)).has("addresses"));
+        RequestUtil.setPermissionSource(() -> permissionOf(List.of(
+                grant("customer", "addresses", true, false),
+                grant("customer", "shippingAddress", true, false))));
+        var row = mapper.readTree(mapper.writeValueAsBytes(detail)).get("addresses").get(0);
+        assertEquals("1933058779095904256", row.get("id").asText());
+        assertEquals("西门", row.get("shippingAddress").asText());
+        assertFalse(row.has("preferred"));
+    }
+
+    @Test
+    void auditExcludesShippingAddressesAndRowValuesWithoutChangingBusinessData() {
+        var sanitizer = new AuditContentSanitizer(new LegacyJsonConfig().legacyJsonMapper());
+        var privateAddress = "测试地址不可记录";
+        var dynamic = java.util.Map.of("shipping", List.of("测试动态值不可记录"));
+        var row = new CustomerAddressUpdateDTO();
+        row.setShippingAddress(privateAddress);
+        row.setRowExtensions(dynamic);
+        var add = new CustomerArchiveAddDTO();
+        add.setCode("CU-LOG");
+        add.setAddresses(List.of(row));
+        var update = new CustomerArchiveUpdateDTO();
+        update.setCode("CU-LOG");
+        update.setAddresses(List.of(row));
+        var item = new CustomerAddressVO();
+        item.setShippingAddress(privateAddress);
+        item.setRowExtensions(dynamic);
+        var detail = new CustomerArchiveVO();
+        detail.setCode("CU-LOG");
+        detail.setAddresses(List.of(item));
+        detail.setExtensions(dynamic);
+        var imported = new CustomerImportDTO();
+        imported.setShippingAddress(privateAddress);
+        var export = new CustomerExcelVO();
+        export.setShippingAddress(privateAddress);
+        export.setDeliveryAddress(privateAddress);
+
+        for (Object parent : List.of(add, update, detail)) {
+            String log = sanitizer.sanitize(parent);
+            assertTrue(log.contains("CU-LOG"));
+            assertFalse(log.contains("addresses"));
+            assertFalse(log.contains("不可记录"));
+        }
+        for (Object nested : List.of(row, item, imported, export)) {
+            String log = sanitizer.sanitize(nested);
+            assertFalse(log.contains("shippingAddress"));
+            assertFalse(log.contains("rowExtensions"));
+            assertFalse(log.contains("不可记录"));
+        }
+        assertEquals(privateAddress, row.getShippingAddress());
+        assertEquals(dynamic, item.getRowExtensions());
+    }
+
     /** MockMvc 专用测试控制器，仅承接参数绑定结果校验。 */
     @RestController
     private static final class TestCustomerController {
@@ -489,7 +581,8 @@ class CustomerFieldContractTest {
     @Test
     void customerImportConfigurationMatchesTheExtendedTemplate() {
         var columns = com.diluxue.diplus.boot.module.business.customer.service.impl.CustomerArchiveServiceImpl.IMPORT_COLUMNS;
-        assertEquals(26, columns.size());
-        assertEquals(List.of("所属国家地区","默认币种","默认仓库","凭证科目"), columns.subList(22,26));
+        assertEquals(29, columns.size());
+        assertEquals(List.of("所属国家地区", "默认币种", "默认仓库", "凭证科目", "主营分类", "收货地址明细", "默认收货行号"),
+                columns.subList(22, 29));
     }
 }

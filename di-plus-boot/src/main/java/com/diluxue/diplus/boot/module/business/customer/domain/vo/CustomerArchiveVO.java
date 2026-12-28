@@ -29,7 +29,12 @@ import java.util.List;
  */
 @Data
 @FieldResource(value = CustomerStatusEnum.RESOURCE_CUSTOMER, name = "客户档案", purpose = FieldResource.Purpose.OUTPUT)
-public class CustomerArchiveVO implements UserService.AuditRow {
+public class CustomerArchiveVO implements UserService.AuditRow, com.diluxue.diplus.boot.module.system.design.PageDesignService.Row {
+
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private java.util.Map<String, List<String>> extensions;
+
 
     /** 主键 ID（不单独受字段权限控制）。 */
     @Schema(description = "主键 ID")
@@ -724,6 +729,13 @@ public class CustomerArchiveVO implements UserService.AuditRow {
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "voucherSubjectId")
     private String voucherSubjectName;
 
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "主营分类", editable = true, order = 96)
+    private List<String> mainCategories;
+
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "收货地址明细", editable = true, order = 97)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private List<CustomerAddressVO> addresses;
+
     /** 仅用于新增关联字段授权，详情和修改沿用客户档案字段目录。 */
     @FieldResource(value = "customerCreate", name = "客户档案·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class CreateFields {
@@ -733,5 +745,13 @@ public class CustomerArchiveVO implements UserService.AuditRow {
         private Boolean defaultCurrencyId;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "凭证科目", editable = true, order = 3)
         private Boolean voucherSubjectId;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "主营分类", editable = true, order = 4)
+        private Boolean mainCategories;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "收货地址明细", editable = true, order = 5)
+        private Boolean addresses;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "收货地址·地址", editable = true, order = 6)
+        private Boolean shippingAddress;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "收货地址·默认", editable = true, order = 7)
+        private Boolean shippingPreferred;
     }
 }

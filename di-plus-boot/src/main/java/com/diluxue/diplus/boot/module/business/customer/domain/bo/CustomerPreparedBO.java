@@ -2,6 +2,8 @@ package com.diluxue.diplus.boot.module.business.customer.domain.bo;
 
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.common.json.annotation.SerializeElementsAsString;
+import com.diluxue.diplus.base.module.support.audit.security.AuditField;
+import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import lombok.Data;
 
 import java.math.BigDecimal;
@@ -132,4 +134,14 @@ public class CustomerPreparedBO {
 
     @SerializeAsString
     private Long voucherSubjectId;
+
+    /** 按填入顺序解析的系列字典值，未填写时不覆盖。 */
+    private List<String> mainCategories;
+
+    /** 收货地址文字快照，非空时在写入事务中整组复核。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private List<String> shippingAddress;
+
+    /** 默认地址在本次导入单元格中的行号，从 1 开始。 */
+    private Integer shippingPreferred;
 }

@@ -77,6 +77,8 @@
         <result column="price_tier" property="priceTier"/>
         <result column="quantity_tier" property="quantityTier"/>
         <result column="profile_code" property="profileCode"/>
+        <result column="main_categories" property="mainCategories"
+                typeHandler="com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler"/>
         <result column="factory_certification_require" property="factoryCertificationRequire"
                 typeHandler="com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler"/>
         <result column="credit_insurance_status" property="creditInsuranceStatus"/>
@@ -179,6 +181,8 @@
         <result column="price_tier" property="priceTier"/>
         <result column="quantity_tier" property="quantityTier"/>
         <result column="profile_code" property="profileCode"/>
+        <result column="main_categories" property="mainCategories"
+                typeHandler="com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler"/>
         <result column="factory_certification_require" property="factoryCertificationRequire"
                 typeHandler="com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler"/>
         <result column="credit_insurance_status" property="creditInsuranceStatus"/>
@@ -280,6 +284,7 @@
         c.price_tier,
         c.quantity_tier,
         c.profile_code,
+        c.main_categories,
         c.factory_certification_require,
         c.credit_insurance_status,
         c.intl_trade_pay_method,
@@ -991,5 +996,10 @@
           AND c.sort_order &gt;= #{minSort}
           AND c.sort_order &lt;= #{maxSort}
         ORDER BY c.sort_order ASC, c.create_time DESC, c.id DESC
+    </select>
+    <select id="hasBusinessLinks" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM product_customer_price WHERE customer_id=#{customerId} AND deleted=0)
+            OR EXISTS(SELECT 1 FROM material_item_customer l JOIN material_item m ON m.id=l.material_id
+                      WHERE l.customer_id=#{customerId} AND l.deleted=0 AND m.deleted=0)
     </select>
 </mapper>

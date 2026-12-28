@@ -7,9 +7,9 @@ import jakarta.validation.constraints.Size;
 import lombok.Data;
 
 /**
- * 客户档案普通 26 列 Excel 导入原始字符串输入模型。
+ * 客户档案普通 29 列 Excel 导入原始字符串输入模型。
  *
- * <p>严格对齐固定 26 列表头顺序（旧模板允许缺最后两列或四列），所有列均保留文本原文由
+ * <p>严格对齐固定 29 列表头顺序（兼容旧版 22、24、26 列），所有列均保留文本原文由
  * {@code CustomerArchiveImporter} 执行整批无写入校验与错误汇总。</p>
  *
  * @author lzl
@@ -129,4 +129,17 @@ public class CustomerImportDTO {
 
     @Size(max = 200, message = "凭证科目最多 200 字符")
     private String voucherSubjectName;
+
+    /** 第 27 列：主营分类，按系列字典名称或值解析。 */
+    @Size(max = 32767, message = "主营分类文本超出 Excel 单元格长度")
+    private String mainCategories;
+
+    /** 第 28 列：换行分隔的收货地址，不写入请求审计。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Size(max = 25100, message = "收货地址最多 50 行，每行最多 500 字符")
+    private String shippingAddress;
+
+    /** 第 29 列：收货地址单元格内的行号，从 1 开始。 */
+    @Size(max = 2, message = "默认收货行号最多两位")
+    private String shippingPreferred;
 }

@@ -605,4 +605,13 @@ public class CustomerArchiveUpdateDTO {
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     @Positive(groups = FieldAccess.Update.class, message = "凭证科目 ID 必须为正数")
     private Long voucherSubjectId;
+
+    @Schema(description = "主营分类，系列字典值有序列表")
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    private List<String> mainCategories;
+
+    @Schema(description = "有序收货地址。编辑时缺省保留，空数组清空，原行带主键")
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private List<CustomerAddressUpdateDTO> addresses;
 }
