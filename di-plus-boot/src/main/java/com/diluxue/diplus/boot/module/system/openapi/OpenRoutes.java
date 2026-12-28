@@ -168,6 +168,8 @@ public class OpenRoutes implements SmartInitializingSingleton {
                 if (m.supply()!=null && m.supply().requiresTransfer()) permissions.add(m.prefix+"transfer");
                 // 外协子单修改动态字段也要求转单。加工单是否关联生产订单由业务层逐条核验。
                 if (m.cooperation() != null && m.cooperation().posting) permissions.add(m.prefix + "transfer");
+                // 自制入库的动态字段同样依附报工来源，写入不得绕过转单授权。
+                if (m.stock() == StockKind.selfin) permissions.add(m.prefix + "transfer");
             }
             if (path.endsWith("/export")) {
                 permissions.add(m.prefix+"export");
@@ -376,7 +378,8 @@ public class OpenRoutes implements SmartInitializingSingleton {
         }
         if (operation.equals("import")) permissions.add(prefix + "add");
         // 产生或修改子单草稿要同时具备转单权，独立加工单是否需要转单权取决于实际生产来源。
-        if (cooperation != null && cooperation.posting && Set.of("add", "update", "import", "rowImport").contains(operation)) {
+        if ((cooperation != null && cooperation.posting || stock == StockKind.selfin)
+                && Set.of("add", "update", "import", "rowImport").contains(operation)) {
             permissions.add(prefix + "transfer");
         }
         // 将路径变量固化为应用授权键，只保留业务记录 ID 或选项字段变量。
