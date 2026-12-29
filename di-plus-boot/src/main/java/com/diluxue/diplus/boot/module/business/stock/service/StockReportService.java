@@ -4,6 +4,7 @@ import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.common.domain.SelectOptionVO;
 import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.util.DateFormatterEnum;
 import com.diluxue.diplus.base.common.util.DateUtil;
 import com.diluxue.diplus.boot.module.business.stock.controller.admin.StockReportController.Query;
 import com.diluxue.diplus.boot.module.business.stock.controller.admin.StockReportController.Note;
@@ -21,6 +22,7 @@ import com.diluxue.diplus.boot.module.system.design.PageDesignService.Visible;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.util.*;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
@@ -194,21 +196,21 @@ public class StockReportService {
 
     /** 执行流程：通过主键重查来源和仓库 -> 预警复核生效设置 -> 在窗口求和后过滤日期并裁剪字段。 */
     public StockReportVO.Events events(StockReportKind kind, Long lotId, int page, int size,
-            LocalDate dateStart, LocalDate dateEnd) {
-        var sheet = eventRows(kind, lotId, page, size, dateStart, dateEnd, false);
+            LocalDate dateStart, LocalDate dateEnd, String endTime) {
+        var sheet = eventRows(kind, lotId, page, size, dateStart, dateEnd, endTime, false);
         return new StockReportVO.Events(sheet.rows(), sheet.total());
     }
 
     /** 复核导出权限及批次来源 -> 全量读取当前期间，窗口前余额仍计入结存。 */
-    public EventSheet exportEvents(StockReportKind kind, Long lotId, LocalDate dateStart, LocalDate dateEnd) {
-        return eventRows(kind, lotId, 1, 1_048_575, dateStart, dateEnd, true);
+    public EventSheet exportEvents(StockReportKind kind, Long lotId, LocalDate dateStart, LocalDate dateEnd, String endTime) {
+        return eventRows(kind, lotId, 1, 1_048_575, dateStart, dateEnd, endTime, true);
     }
 
     /** 流水分页与导出共享授权和日期条件，次数和记录取自同一快照。 */
     private EventSheet eventRows(StockReportKind kind, Long lotId, int page, int size,
-            LocalDate dateStart, LocalDate dateEnd, boolean export) {
+            LocalDate dateStart, LocalDate dateEnd, String endTime, boolean export) {
         var keys = sources.access(kind, export);
-        var range = window(dateStart, dateEnd, keys);
+        var range = window(kind, dateStart, dateEnd, endTime, keys);
 
         // 单独请求批次流水时同样按来源单和仓库复核。
         var found = kind.materialKind() == null ? lots.byIds(List.of(lotId), kind == report)
@@ -660,17 +662,24 @@ public class StockReportService {
         }
         check(skc || kind != finished || q.groupKey() == null, "成品台账已经按批次展示");
         check(kind == report || q.dateStart() == null && q.dateEnd() == null, "仅收发存报表支持过账日期筛选");
-        return window(q.dateStart(), q.dateEnd(), keys);
+        return window(kind, q.dateStart(), q.dateEnd(), q.endTime(), keys);
     }
 
-    /** 结束日最后一秒的微秒部分一并计入。 */
-    static Window window(LocalDate start, LocalDate end, Set<String> keys) {
+    /** 汇总、批次及流水均统计至指定秒结束，原有整日查询以次日零点为上界。 */
+    static Window window(StockReportKind kind, LocalDate start, LocalDate end, String endTime, Set<String> keys) {
+        check(endTime == null || kind == report && end != null, "截止时刻仅用于收发存报表，请同时选择结束日期");
         if (start != null || end != null) require(keys.contains("eventTime"));
         check(start == null || end == null || !start.isAfter(end), "开始日期不能晚于结束日期");
         check((start == null || start.getYear() >= 1000 && start.getYear() <= 9999)
                 && (end == null || end.getYear() >= 1000 && end.getYear() <= 9999), "日期超出有效范围");
-        return new Window(start == null ? null : start.atStartOfDay(),
-                end == null || end.equals(LocalDate.of(9999, 12, 31)) ? null : end.plusDays(1).atStartOfDay());
+        LocalDateTime until = null;
+        if (end != null) {
+            until = endTime == null ? end.plusDays(1).atStartOfDay()
+                    : end.atTime(LocalTime.parse(endTime, DateFormatterEnum.HMS.getFormatter())).plusSeconds(1);
+            // 最大可存日期的次日零点超出 MySQL 范围，省略上界即覆盖最后一秒。
+            if (until.getYear() > 9999) until = null;
+        }
+        return new Window(start == null ? null : start.atStartOfDay(), until);
     }
 
     /** 对无效请求返回业务提示。 */

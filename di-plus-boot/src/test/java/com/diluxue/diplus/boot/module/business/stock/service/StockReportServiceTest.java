@@ -258,7 +258,7 @@ class StockReportServiceTest {
         assertTrue(service.export(finished, filter(null, null)).rows().isEmpty());
         verifyNoInteractions(lots);
         when(lots.byIds(List.of(1L), false)).thenReturn(List.of(lot(1, "2")));
-        assertThrows(BusinessException.class, () -> service.events(finished, 1L, 1, 10, null, null));
+        assertThrows(BusinessException.class, () -> service.events(finished, 1L, 1, 10, null, null, null));
         verifyNoInteractions(dao);
     }
 
@@ -292,12 +292,66 @@ class StockReportServiceTest {
         event.runningBalance = BigDecimal.TEN;
         event.actionName = "库存入库";
         when(dao.events(1L, start.atStartOfDay(), after, 10L, 10)).thenReturn(List.of(event));
-        var result = service.events(report, 1L, 2, 10, start, end).list().getFirst();
+        var result = service.events(report, 1L, 2, 10, start, end, null).list().getFirst();
         assertEquals("库存入库", result.actionName);
         assertNull(result.runningBalance);
         assertNull(result.delta);
-        assertThrows(BusinessException.class, () -> StockReportService.window(end, start, keys));
-        assertThrows(BusinessException.class, () -> StockReportService.window(start, end, Set.of()));
+        assertThrows(BusinessException.class, () -> StockReportService.window(report, end, start, null, keys));
+        assertThrows(BusinessException.class, () -> StockReportService.window(report, start, end, null, Set.of()));
+    }
+
+    /** 只从过账流水取截止余额。当前实存不同，后建批次在截止前没有事件。 */
+    @Test
+    void asOfSecondAppliesToListLotsEventsAndAllExports() {
+        visible(report, Set.of("itemName", "closing", "eventTime", "runningBalance"));
+        var day = LocalDate.of(2026, 12, 29);
+        var from = day.atStartOfDay();
+        var until = day.atTime(16, 30, 1);
+        var lot = lot(1, "90");
+        when(lots.list(Set.of(1L), true)).thenReturn(List.of(lot, lot(2, "15")));
+        var period = new StockReportVO();
+        period.id = "1";
+        period.closing = new BigDecimal("4.12345678");
+        when(dao.periods(List.of(1L, 2L), from, until)).thenReturn(List.of(period));
+        for (Long groupKey : Arrays.asList(null, 1L)) {
+            var q = new Query(1, 20, null, null, null, null, null, null, null, false,
+                    null, day, day, groupKey, null, null, null, null, null, null, null, null, "16:30:00");
+            var page = service.page(report, q);
+            assertEquals(1, page.total());
+            assertEquals(period.closing, page.list().getFirst().closing);
+            assertEquals(period.closing, service.export(report, q).rows().getFirst().closing);
+        }
+        when(lots.byIds(List.of(1L), true)).thenReturn(List.of(lot));
+        when(sources.warehouses(1L)).thenReturn(Map.of(1L, "一号仓"));
+        when(dao.eventCount(1L, from, until)).thenReturn(1L);
+        var event = new StockReportVO.Event();
+        event.runningBalance = period.closing;
+        when(dao.events(eq(1L), eq(from), eq(until), eq(0L), anyInt())).thenReturn(List.of(event));
+        var events = service.events(report, 1L, 1, 20, day, day, "16:30:00");
+        assertEquals(1, events.total());
+        assertEquals(period.closing, events.list().getFirst().runningBalance);
+        assertEquals(period.closing, service.exportEvents(report, 1L, day, day, "16:30:00").rows().getFirst().runningBalance);
+    }
+
+    /** 零点、跨日和数据库最大日期都使用开上界。无日期、无权限和非收发存入口不能附带时刻。 */
+    @Test
+    void asOfWindowBoundariesAndPermissions() {
+        var keys = Set.of("eventTime");
+        var day = LocalDate.of(2026, 12, 31);
+        assertEquals(day.atStartOfDay().plusSeconds(1), StockReportService.window(report, null, day, "00:00:00", keys).end());
+        assertEquals(StockReportService.window(report, day, day, null, keys),
+                StockReportService.window(report, day, day, "23:59:59", keys));
+        var max = LocalDate.of(9999, 12, 31);
+        assertNull(StockReportService.window(report, null, max, "23:59:59", keys).end());
+        assertEquals(max.atTime(23, 59, 59), StockReportService.window(report, null, max, "23:59:58", keys).end());
+        assertThrows(BusinessException.class, () -> StockReportService.window(report, day, null, "12:00:00", keys));
+        assertThrows(BusinessException.class, () -> StockReportService.window(report, day, day, "12:00:00", Set.of()));
+        assertThrows(BusinessException.class, () -> StockReportService.window(summary, day, day, "12:00:00", keys));
+        try (var factory = jakarta.validation.Validation.buildDefaultValidatorFactory()) {
+            for (var time : List.of("24:00:00", "16:60:00", "12:30:60", "12:00", "00:00:00.123")) {
+                assertFalse(factory.getValidator().validateValue(Query.class, "endTime", time).isEmpty());
+            }
+        }
     }
 
     /** 导出按当前层级选列；隐藏值既不能输出也不能用来筛选。 */
@@ -388,7 +442,7 @@ class StockReportServiceTest {
         event.actionName = "库存出库";
         event.runningBalance = BigDecimal.ONE;
         when(dao.events(1L, null, null, 0L, 1_048_575)).thenReturn(List.of(event));
-        var sheet = service.exportEvents(summary, 1L, null, null);
+        var sheet = service.exportEvents(summary, 1L, null, null, null);
         verify(sources).access(summary, true);
         assertEquals(List.of("actionName", "delta"), sheet.columns());
         assertNull(sheet.rows().getFirst().runningBalance);
@@ -533,7 +587,7 @@ class StockReportServiceTest {
         assertEquals(1, service.page(finished, filter(null, null)).total());
         when(lots.byIds(List.of(1L), false)).thenReturn(List.of(denied));
         when(sources.warehouses(1L)).thenReturn(Map.of(1L, "一号仓"));
-        assertThrows(BusinessException.class, () -> service.exportEvents(finished, 1L, null, null));
+        assertThrows(BusinessException.class, () -> service.exportEvents(finished, 1L, null, null, null));
         visible(warning, Set.copyOf(warning.columns));
         when(sources.safety(Set.of(1L))).thenReturn(List.of(LIMIT));
         assertEquals(0, service.page(warning, filter(null, null)).total());

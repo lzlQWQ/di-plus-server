@@ -25,6 +25,7 @@ import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.BizNoUtil;
 import com.diluxue.diplus.base.common.util.DateUtil;
 import com.diluxue.diplus.boot.module.business.stock.domain.dto.StockUpdateDTO.Dispatch;
+import com.diluxue.diplus.boot.module.business.stock.domain.dto.StockUpdateDTO.ScanBatch;
 import com.diluxue.diplus.boot.module.business.stock.domain.dto.StockUpdateDTO.Transition;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.boot.module.business.notice.service.NoticeService;
@@ -152,23 +153,42 @@ public class StockService {
     public List<StockDocument> transportSources(StockKind kind, String keyword, Long id, boolean lock) {
         // 明细、数量和派生合计同时授权，仓库及上游引用由原单据服务核对。
         require((kind == sale || kind == allocate) && authorized(kind, "number") && authorized(kind, "status")
-                && authorized(kind, "totalQuantity") && authorized(kind, "warehouseId"));
+                && authorized(kind, "totalQuantity") && authorized(kind, "unit") && authorized(kind, "warehouseId"));
         if (id != null && lock) {
             // 和冲销保持同一锁顺序，后续读取以锁后状态为准。
             lockDocuments(kind, List.of(id), null);
         }
         // 模糊条件只作用于可见单号，不能借人员关联取得其他部门的单据。
         var query = scoped(kind, criteria(kind).eq(StockDocument::getStatus, POSTED)
+                .gt(StockDocument::getTotalQuantity, ZERO)
                 .eq(id != null, StockDocument::getId, id)
                 .like(keyword != null && !keyword.isBlank(), StockDocument::getNumber, keyword)
                 .orderByDesc(StockDocument::getCreateTime), false);
         // 只返回当前可追溯到全部授权行的候选。
         var rows = documents.selectPage(new Page<>(1, 50, false), query).getRecords();
-        for (var row : rows) {
-            // 历史批次和配货来源仍受授权限制。
-            verifyStored(kind, row, children(row.id));
+        if (rows.isEmpty()) {
+            require(id == null);
+            return List.of();
         }
-        return rows;
+        // 统一预取来源。候选中有一张混单位或部分失权的历史单时，保留其余可用单据。
+        var items = lines.selectList(Wrappers.lambdaQuery(StockLine.class)
+                .in(StockLine::getDocumentId, rows.stream().map(StockDocument::getId).toList()));
+        references.preload(kind, rows, items);
+        var salesIds = items.stream().map(StockLine::getSalesLineId).filter(Objects::nonNull).collect(Collectors.toSet());
+        var permitted = salesIds.isEmpty() ? Set.<Long>of() : sales.operationLabels(salesIds).keySet();
+        var grouped = items.stream().collect(Collectors.groupingBy(StockLine::getDocumentId));
+        var result = new ArrayList<StockDocument>();
+        for (var doc : rows) {
+            var details = grouped.getOrDefault(doc.id, List.of());
+            if (doc.totalQuantity != null && doc.totalQuantity.signum() > 0 && singleUnit(details)
+                    && details.stream().allMatch(row -> (row.salesLineId == null || permitted.contains(row.salesLineId))
+                        && sourceVisible(kind, row) && references.canSeeDimension(kind, row, "unit"))) {
+                result.add(doc);
+            }
+        }
+        // 编辑和流转必须精确命中指定来源，不允许降级为空或替换来源。
+        require(id == null || result.size() == 1 && id.equals(result.getFirst().id));
+        return result;
     }
     /** 成品合并复用调整单发号和记账，流转时按需反查来源，避免构造循环。 */
     @Autowired
@@ -239,6 +259,26 @@ public class StockService {
         }
         return result;
     }
+    /** 仅从锁内已核验的销售出库明细领码，配货承接时回溯真实配货行。 */
+    @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
+    public Map<Long, List<String>> packingCodes(StockDocument doc, List<StockLine> rows, boolean claim) {
+        if (!sale.name().equals(doc.kind)) return Map.of();
+        // 直销行直接引用订单，配货转销售只关联配货行，禁止按 SKU 反推。
+        var keys = rows.stream().map(StockLine::getSourceLineId).filter(Objects::nonNull).distinct().toList();
+        var origins = new HashMap<Long, Long>();
+        if (!keys.isEmpty()) {
+            for (var row : lines.selectByIds(keys)) {
+                if (row.salesLineId != null) origins.put(row.id, row.salesLineId);
+            }
+        }
+        var links = new HashMap<Long, Long>();
+        for (var row : rows) {
+            var orderLine = row.sourceLineId == null ? row.salesLineId : origins.get(row.sourceLineId);
+            if (orderLine != null) links.put(row.id, orderLine);
+        }
+        return links.isEmpty() ? Map.of() : sales.claimCodes(doc, rows, links, claim);
+    }
+
     /** 统一按业务时区已经转换好的审计时间输出到秒。 */
     private static final DateTimeFormatter AUDIT_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     /** 单据生命周期，作废为终止状态。 */
@@ -257,6 +297,10 @@ public class StockService {
     static final List<String> SALE_RESULTS = List.of("priceApproved", "financeApproved", "received");
     /** 限制单次事务的箱数和锁定批次持续时间。 */
     private static final int MAX_DISPATCH = 100;
+    /** 框内可包含多个批次，单次预览限定框数和最终明细数。 */
+    private static final int MAX_SCAN_FRAMES = 50;
+    /** 库存草稿、盘点和整框出库沿用同一张单的明细上限。 */
+    private static final int MAX_SCAN_ROWS = 500;
     /** 不从写入参数接收的单头字段。 */
     private static final List<String> READ_ONLY = List.of("number", "status", "totalQuantity", "createTime", "updateTime");
 
@@ -582,23 +626,104 @@ public class StockService {
         require((kind == transfer || kind == count) && warehouseId != null && barcode != null && !barcode.isBlank());
         require(kind, "query");
         require(authorized(kind, "warehouseId") && authorized(kind, "lotId"));
-        // 唯一键区分大小写和前导零，不把近似批号当成条码。
-        var line = lines.selectOne(Wrappers.lambdaQuery(StockLine.class)
-                .select(StockLine::getId, StockLine::getDocumentId).eq(StockLine::getBarcode, barcode));
-        if (line == null) return List.of();
-        // 选项只读，调拨保存及记账另在原单头锁内复查。
+        // 单码沿用原来的空候选语义，批量入口则要求全部匹配。
+        var option = inboundByCode(kind, warehouseId, List.of(barcode)).get(barcode);
+        return option == null ? List.of() : List.of(option);
+    }
+
+    /**
+     * 批量定位条码登记行 -> 逐类核对原单范围、仓库与启用状态 -> 一次读取目标单有权批次。
+     * @param kind 调拨或盘点
+     * @param warehouseId 已核实的来源仓
+     * @param codes 去重后的原始条码
+     * @return 仅含当前授权且已过账的批次，无法访问与不存在均不返回
+     */
+    private Map<String, Map<String, Object>> inboundByCode(StockKind kind, Long warehouseId, List<String> codes) {
+        // 仅据条码唯一键定位，不回传原单号、价格或备注。
+        var matches = lines.selectList(Wrappers.lambdaQuery(StockLine.class)
+                .select(StockLine::getId, StockLine::getDocumentId, StockLine::getBarcode).in(StockLine::getBarcode, codes));
+        if (matches.isEmpty()) return Map.of();
+        // 同单多码共用一次来源授权核验，禁用或错误仓库的单据不能进入后续取批。
+        var owners = matches.stream().map(StockLine::getDocumentId).collect(Collectors.toSet());
+        var permitted = new HashSet<Long>();
         for (var source : List.of(roll, otherin, frame)) {
+            // 仍按卷匹、期初、辅料登记各自的查询权与字段权检查。
             if (!granted(source.permission + "query") || !authorized(source, "barcode") || !authorized(source, "status")
                     || (source != frame && !authorized(source, "barcodeState")) || !authorized(source, "warehouseId")) continue;
             // 只接受本仓、本人范围内或获准部门、已过账且启用的实际来源。
             var query = criteria(source).select(StockDocument::getId).eq(StockDocument::getWarehouseId, warehouseId)
-                    .eq(StockDocument::getId, line.documentId).eq(StockDocument::getBarcodeState, true)
+                    .in(StockDocument::getId, owners).eq(StockDocument::getBarcodeState, true)
                     .eq(StockDocument::getStatus, POSTED);
-            if (documents.selectOne(scoped(source, query, false)) != null) {
-                return references.inboundOption(kind, warehouseId, line.id);
+            // 仅采用写入范围，人员关联可读不会扩大取批权限。
+            documents.selectList(scoped(source, query, false)).forEach(doc -> permitted.add(doc.id));
+            if (permitted.size() == owners.size()) break;
+        }
+        // 登记行主键对应已入账批次，不能按标签或返回顺序拼回条码。
+        var codeByLot = matches.stream().filter(row -> permitted.contains(row.documentId))
+                .collect(Collectors.toMap(StockLine::getId, StockLine::getBarcode));
+        if (codeByLot.isEmpty()) return Map.of();
+        // 经过商品类别、批次及来源字段裁剪后再建立原码索引。
+        return references.inboundOptions(kind, warehouseId, codeByLot.keySet()).stream()
+                .collect(Collectors.toMap(row -> codeByLot.get(Long.valueOf(row.get("value").toString())), row -> row));
+    }
+
+    /**
+     * 校验目标单和仓库 -> 分别处理整框及普通入库码 -> 拒绝超量、重复或部分失权的清单。
+     * @param kind 控制器固定的盘点、调拨或其他出库
+     * @param input 本次扫描的仓库及条码
+     * @param byFrame 为真时仅按物理框查找，禁止回落到原始条码
+     * @return 每个输入码对应一组已授权的批次，按输入顺序排列，失败时不返回局部结果
+     */
+    @Transactional(readOnly = true)
+    public List<List<StockVO>> previewScans(StockKind kind, ScanBatch input, boolean byFrame) {
+        // 限定扫描入口并核验原仓和作业权限，不接受外部指定任意单据类型。
+        require(kind == count || kind == transfer || kind == otherout && byFrame);
+        requirePageQuery(kind);
+        var warehouseId = input.warehouseId();
+        if (kind == count) {
+            // 盘点专用扫码权与按框权相互独立，继续检查建单或改量条件。
+            require(count, byFrame ? "scanFrame" : "scan");
+            countAccess(warehouseId);
+        } else {
+            // 出库与调拨须具备本仓操作权，调拨还要允许查看来源码。
+            warehouse(warehouseId);
+            require(authorized(kind, "warehouseId") && authorized(kind, "lotId") && authorized(kind, "materialId"));
+            if (kind == transfer) {
+                require(transfer, "scan");
+                require(authorized(transfer, "scanCode") && authorized(transfer, "available"));
             }
         }
-        return List.of();
+        // 扫码器可能附加空格，保留大小写和前导零。
+        var codes = input.codes().stream().map(String::strip).toList();
+        check(new HashSet<>(codes).size() == codes.size(), "清单中有重复条码，请核对后重新带入");
+        if (!byFrame) {
+            // 调拨单以“框#”标记框来源，普通码不能冒充整框。
+            check(kind != transfer || codes.stream().noneMatch(code -> code.startsWith("框#")), "请在按框模式填写原始框码");
+            var available = inboundByCode(kind, warehouseId, codes);
+            // 无权限与不存在采用同样提示，不透露来源细节。
+            var groups = new ArrayList<List<StockVO>>();
+            for (var code : codes) {
+                var option = available.get(code);
+                check(option != null, "第 " + (groups.size() + 1) + " 个条码不可用，请核对仓库、条码及权限");
+                groups.add(List.of(new StockVO(option)));
+            }
+            return groups;
+        }
+        // 每框需要各自重查原单和可用批次，防止部分预占或失权后只带入可见行。
+        check(codes.size() <= MAX_SCAN_FRAMES, "每次最多扫描 50 个框，请分批带入");
+        var frames = new ArrayList<List<StockVO>>();
+        // 原批次不能在两组中重复带入，即使同一批在两次读取之间换框。
+        var seen = new HashSet<Object>();
+        for (var code : codes) {
+            // 其他出库仅带入有实存的完整可用批次，盘点还需保留零余额批次。
+            var group = kind == otherout ? frameOutbound(warehouseId, code)
+                    : frameLots(kind, warehouseId, code).stream().map(StockVO::new).toList();
+            check(!group.isEmpty() && group.stream().allMatch(row -> seen.add(row.fields().get("value"))),
+                    "整框清单为空或存在重复批次，请重新核对");
+            check(seen.size() <= MAX_SCAN_ROWS, "每单最多 500 行，请分单处理");
+            frames.add(group);
+        }
+        return frames;
     }
 
     /**
@@ -870,7 +995,8 @@ public class StockService {
         for (var doc : docs) {
             // 按当前身份裁剪单头和关联标签。
             var out = visible(k, doc, headers, strict);
-            if (k == selfin && detail && !strict && doc.receiptImage != null) receipts.preview(out, doc.receiptImage);
+            // 只为有凭图查看权的详情提供预览，列表、导出和推送不附临时地址。
+            if ((k == selfin || k == sale) && detail && !strict && doc.receiptImage != null) receipts.preview(out, doc.receiptImage);
             if (k == sale && doc.receiptOriginId != null && out.containsKey("status")) out.put("receiptLinked", true);
             out.put("version", doc.version);
             if (submitFirst && out.containsKey("status")) out.put("submitRequired", true);
@@ -1535,7 +1661,7 @@ public class StockService {
 
     /** 核对必填和商品归属 -> 逐行舍入金额 -> 全部定价时汇总并校验精度。 */
     static void calculate(StockKind k, StockDocument doc, List<StockLine> rows) {
-        check(!rows.isEmpty() && rows.size() <= 500, "请填写 1 至 500 条明细");
+        check(!rows.isEmpty() && rows.size() <= StockUpdateDTO.MAX_LINES, "请填写 1 至 500 条明细");
         // 必填项仅取当前单据枚举配置。
         var header = new BeanWrapperImpl(doc);
         for (var key : k.required) {
@@ -1616,6 +1742,20 @@ public class StockService {
         var codes = new HashMap<String, Set<String>>();
         // 按原单升序锁定后再复核实际有效码；反向操作也要求来源范围，允许已停用。
         var scanned = visibleScanLots(rows, true);
+        if (forward && rows.stream().anyMatch(row -> row.scanCode != null)) {
+            // 先校验全部声明与已锁批次，再查原始条码，避免逐个条码重复读取仓库和商品范围。
+            require(transfer, "scan");
+            require(authorized(transfer, "scanCode") && authorized(transfer, "warehouseId") && rows.stream().filter(row -> row.scanCode != null)
+                    .allMatch(row -> row.lotId != null && scanned.contains(row.lotId)));
+            // 清框和换框必须独立核实，普通码合并为一次授权查询。
+            var ordinary = rows.stream().map(StockLine::getScanCode)
+                    .filter(code -> code != null && !code.startsWith("框#")).distinct().toList();
+            if (!ordinary.isEmpty()) {
+                // 预览和单码操作与保存共用后端规则，切勿复用客户端传入的映射。
+                inboundByCode(transfer, doc.warehouseId, ordinary).forEach((code, option) ->
+                        codes.put(code, Set.of((String) option.get("value"))));
+            }
+        }
         for (var row : rows) {
             if (row.targetColor != null || row.targetSpec != null) {
                 require(transfer, "reclassify");
@@ -1627,14 +1767,14 @@ public class StockService {
                 require(transfer, "reverse".equals(action) ? "restore" : "release");
                 require(authorized(transfer, "releaseTrack"));
             }
-            if (row.scanCode != null) require(row.lotId != null && scanned.contains(row.lotId));
+            if (row.scanCode != null && !forward) require(row.lotId != null && scanned.contains(row.lotId));
             if (row.scanCode != null && forward) {
-                require(transfer, "scan");
-                require(authorized(transfer, "scanCode"));
                 // 框内批次允许部分调出，禁用、移框或换批后不能沿用历史扫码结果。
-                var ids = codes.computeIfAbsent(row.scanCode, key -> transferCodes(doc.warehouseId, key).stream()
-                        .map(option -> (String) option.get("value")).collect(Collectors.toSet()));
-                check(row.lotId != null && ids.contains(row.lotId.toString()), "来源码与本仓有效批次不符，请重新扫码");
+                var ids = row.scanCode.startsWith("框#")
+                        ? codes.computeIfAbsent(row.scanCode, key -> transferCodes(doc.warehouseId, key).stream()
+                                .map(option -> (String) option.get("value")).collect(Collectors.toSet()))
+                        : codes.get(row.scanCode);
+                check(ids != null && ids.contains(row.lotId.toString()), "来源码与本仓有效批次不符，请重新扫码");
             }
         }
     }
@@ -1742,6 +1882,136 @@ public class StockService {
         return docs.isEmpty() ? List.of() : project(k, docs, true, false);
     }
 
+    /**
+     * 销售明细关闭时按原配货批次调拨未发量，整单关闭不调用。
+     * 执行流程：锁定授权仓库 -> 排除待出库与混合来源 -> 剔除已发完配货 -> 逐单调拨并按销售行回传关联。
+     * @param selected 本次锁定的销售订单行
+     * @param direct 直接销售出库单主键，不含配货转出
+     * @param allocations 由持久化销售来源反查到的配货单
+     * @param warehouse 公司指定的结案接收仓库
+     * @return 销售行与本次生成的调拨主键，仅供来源事务存档
+     * @throws BusinessException 无权、来源变更或库存不足则整笔回滚
+     */
+    @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
+    public Map<Long, List<Long>> closeSalesAllocations(Set<Long> selected, List<Long> direct,
+                                                      List<Long> allocations, Long warehouse) {
+        // 先取得两类原单的授权仓库，并与调入仓一起按主键顺序锁定。
+        var warehouses = new ArrayList<Long>();
+        for (var kind : List.of(allocate, sale)) {
+            // 销售行可能仅有直销、仅有配货，或尚无任何下游。
+            var keys = kind == allocate ? allocations : direct;
+            if (keys.isEmpty()) continue;
+            // 不能将未授权的下游当成没有占用。
+            require(kind, "query");
+            require(authorized(kind, "status") && authorized(kind, "salesLineId") && authorized(kind, "warehouseId"));
+            var docs = documents.selectList(scoped(kind, criteria(kind).select(StockDocument::getWarehouseId)
+                    .in(StockDocument::getId, keys), false));
+            require(docs.size() == keys.size());
+            // 预读仓库只用于锁序，后续仍重新锁单核验。
+            warehouses.addAll(docs.stream().map(StockDocument::getWarehouseId).toList());
+        }
+        if (warehouses.isEmpty()) return Map.of();
+        // 直销无法随配货转调拨，未过账时要求先办理，包括已建立装箱计划的草稿。
+        if (!allocations.isEmpty()) warehouses.add(warehouse);
+        references.lockDistributionWarehouses(warehouses);
+        if (!direct.isEmpty()) {
+            for (var doc : lockDocuments(sale, direct, null)) {
+                // 不可借明细结案绕过原出库单审批和装箱流程。
+                verifyStored(sale, doc, children(doc.id));
+                check(POSTED.equals(doc.status), "请先完成或作废关联的直接销售出库单");
+            }
+        }
+        if (allocations.isEmpty()) return Map.of();
+        // 每张配货单独立生成调拨，跨仓同规格也不合并来源。
+        var versions = new ArrayList<Transition>();
+        var sources = new LinkedHashMap<Long, Set<Long>>();
+        require(authorized(allocate, "quantity") && authorized(allocate, "lotId"));
+        for (var doc : lockDocuments(allocate, allocations, null)) {
+            // 已由人工关闭的配货不归本次恢复操作所有。
+            if (CLOSED.equals(doc.status)) continue;
+            var rows = children(doc.id);
+            verifyStored(allocate, doc, rows);
+            check(POSTED.equals(doc.status), "请先完成或作废待处理的配货单");
+            check(!lines.pendingSale(doc.id), "请先完成或作废配货关联的销售出库单");
+            // 同一原行多次发货的累计值须逐行核对，不能按 SKU 或批次相互抵减。
+            var shipped = lines.sourceUsed(rows.stream().map(StockLine::getId).toList(), null).stream()
+                    .collect(Collectors.toMap(StockLine::getSourceLineId, StockLine::getQuantity));
+            var linked = closingSources(rows, selected, shipped);
+            if (linked.isEmpty()) continue;
+            // 保存原版本。跨仓调拨沿用已授权的批量入口及其数量限制。
+            versions.add(new Transition(doc.id, doc.version));
+            sources.put(doc.id, linked);
+        }
+        if (versions.isEmpty()) return Map.of();
+        // 开放应用需要配货跨仓调拨及其全部派生入口的授权。
+        RequestUtil.requireOpenRoute("POST /openapi/stock/allocate/transfers");
+        dispatch(DispatchMode.relocate, new Dispatch(versions, null, warehouse, null));
+        // 反读持久化的原单关系，不以结果顺序、目标仓或数量推断归属。
+        var result = new HashMap<Long, List<Long>>();
+        for (var entry : sources.entrySet()) {
+            var origin = read(allocate, entry.getKey(), false);
+            check(CLOSED.equals(origin.status) && origin.allocationTransferId != null, "配货调拨关联创建失败");
+            for (var line : entry.getValue()) {
+                // 一个销售行可以跨多张配货单，恢复时必须全部处理。
+                result.computeIfAbsent(line, key -> new ArrayList<>()).add(origin.allocationTransferId);
+            }
+        }
+        return result;
+    }
+
+    /** 逐行扣除已发数 -> 已发完不再调拨 -> 有余量时要求整张配货均属于本次选择。 */
+    static Set<Long> closingSources(List<StockLine> rows, Set<Long> selected, Map<Long, BigDecimal> shipped) {
+        // 先核对全部行，不得因首行还有余量而漏掉其他超发。
+        boolean remaining = false;
+        for (var row : rows) {
+            // 以原配货行核量，保留高精度件数。
+            int comparison = row.quantity.compareTo(shipped.getOrDefault(row.id, ZERO));
+            check(comparison >= 0, "配货已发数量异常，请核对原销售行");
+            remaining |= comparison > 0;
+        }
+        if (!remaining) return Set.of();
+        // 配货关闭和恢复均按整单执行，不能波及其他销售订单或未选择的明细。
+        check(rows.stream().allMatch(row -> row.salesLineId != null && selected.contains(row.salesLineId)),
+                "配货单包含未选明细，请一并选择或先单独处理配货");
+        return rows.stream().map(StockLine::getSalesLineId).collect(Collectors.toSet());
+    }
+
+    /**
+     * 仅恢复本次结案产生的配货调拨，不随公司开关变化丢失逆向路径。
+     * 执行流程：锁定原调拨 -> 核对双向关联及全组销售行 -> 作废未处理草稿或确认已作废 -> 重新占用原配货。
+     * @param links 调拨主键及本次恢复涉及的销售行键
+     * @throws BusinessException 已人工处理、仅局部恢复、无权或批次不足时回滚
+     */
+    @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
+    public void restoreSalesAllocations(Map<Long, Set<Long>> links) {
+        // 不允许单独的销售恢复权替代库存操作范围或外部应用授权。
+        RequestUtil.requireOpenRoute("POST /openapi/stock/allocate/transitions/reopen");
+        require(allocate, "reopen");
+        require(transfer, "query");
+        require(authorized(transfer, "status") && authorized(transfer, "warehouseId")
+                && authorized(transfer, "targetWarehouseId") && authorized(allocate, "salesLineId"));
+        // 调拨同时包含调入和调出仓，先按原库存顺序锁齐两端仓库。
+        for (var doc : lockDocuments(transfer, links.keySet(), null)) {
+            // 不接受普通调拨，也不能通过单号相似或其他销售行进行恢复。
+            check(doc.allocationOriginId != null, "结案调拨缺少原配货，请核对来源");
+            var origin = lockDocuments(allocate, List.of(doc.allocationOriginId), null).getFirst();
+            check(CLOSED.equals(origin.status) && doc.id.equals(origin.allocationTransferId), "结案调拨与原配货不一致");
+            var rows = children(origin.id);
+            verifyStored(allocate, origin, rows);
+            // 要求全部原销售行同时恢复，防止同张配货的一部分仍处于关闭状态。
+            check(links.get(doc.id).equals(rows.stream().map(StockLine::getSalesLineId).collect(Collectors.toSet())),
+                    "请同时恢复同一张配货单关联的全部销售明细");
+            if (!VOID.equals(doc.status)) {
+                // 已审核或已过账的调拨须由库存人员先冲销、作废，禁止静默改写实存。
+                check(DRAFT.equals(doc.status) && Integer.valueOf(0).equals(doc.version), "请先冲销并作废已处理的结案调拨");
+                RequestUtil.requireOpenRoute("POST /openapi/stock/transfer/transitions/void");
+                transition(transfer, "void", new Transition(doc.id, doc.version));
+            }
+            // 原配货恢复会再次核验额度、批次可用和仓库权限，失败则作废一并回滚。
+            transition(allocate, "reopen", new Transition(origin.id, origin.version));
+        }
+    }
+
     /** 服务端入口绑定配货业务动作及操作权限后缀。 */
     public enum DispatchMode { ship, pack, relocate }
 
@@ -1755,11 +2025,8 @@ public class StockService {
      * @return 已锁定且版本一致的单据
      */
     private List<StockDocument> dispatchSources(StockKind kind, Dispatch input) {
-        // 先拒绝同一单据重复选择，避免第二次执行使用第一次的副作用。
-        var versions = new LinkedHashMap<Long, Integer>();
-        for (var row : input.documents()) {
-            check(versions.put(row.id(), row.version()) == null, "请勿重复选择同一单据");
-        }
+        // 调拨和配货共用原单去重规则，锁定时由数据库按主键升序读取。
+        var versions = dispatchVersions(input.documents());
         if (input.targetWarehouseId() != null) {
             // 两仓同时按主键升序锁定，避免相向调拨各持一仓。
             var sources = documents.selectList(scoped(kind, criteria(kind).select(StockDocument::getWarehouseId)
@@ -1780,6 +2047,26 @@ public class StockService {
             require(references.label(kind, "customerId", doc.customerId) != null);
         }
         return locked;
+    }
+
+    /**
+     * 核对合箱动作 -> 未启用时各单自成一组，启用时按锁定后的仓库与客户核验全部原单 -> 返回转出分组。
+     * @param sources 已按主键升序锁定并复核过操作范围及版本的配货单
+     * @param combine 仅按箱允许显式请求多张配货单共用箱容
+     * @return 一张出库单只能来自同组配货，缺少归属字段或跨组时拒绝
+     */
+    static List<List<StockDocument>> shipmentGroups(List<StockDocument> sources, Boolean combine) {
+        // 历史请求保持逐单分箱，不能因勾选多张就自动合并客户收货。
+        if (!Boolean.TRUE.equals(combine)) return sources.stream().map(List::of).toList();
+        // 出库单的单头只有一个仓库和客户，合箱前逐个核对主键，不按显示名称匹配。
+        check(sources.size() >= 2, "合箱请至少选择两张配货单");
+        // 锁定顺序中的第一张仅提供已核对一致的仓库与客户。
+        var first = sources.getFirst();
+        // 批次、订单价及数量仍须逐个原行保留。
+        check(first.warehouseId != null && first.customerId != null && sources.stream().allMatch(source ->
+                first.warehouseId.equals(source.warehouseId) && first.customerId.equals(source.customerId)),
+                "合箱请仅选择同一仓库、同一客户的配货单");
+        return List.of(sources);
     }
 
     /**
@@ -1804,8 +2091,9 @@ public class StockService {
         require(List.of("status", "warehouseId", "customerId", "lines", "quantity", "lotId")
                 .stream().allMatch(key -> authorized(allocate, key)));
         check((mode == DispatchMode.pack) == (input.capacity() != null)
+                && (mode == DispatchMode.pack || input.combineAllocations() == null)
                 && (mode == DispatchMode.relocate) == (input.targetWarehouseId() != null)
-                && (mode == DispatchMode.relocate || input.targetBinId() == null), "请按操作核对箱容、调入仓和库位");
+                && (mode == DispatchMode.relocate || input.targetBinId() == null), "请按操作核对箱容、合箱、调入仓和库位");
         if (mode == DispatchMode.relocate) {
             // 关闭和新建调拨分别授权，锁定之前检查传入目标仓和库位写权。
             require(allocate, "close");
@@ -1819,21 +2107,38 @@ public class StockService {
             require(sale, "add");
             require(authorized(sale, "quantity") && authorized(sale, "sourceLineId") && authorized(sale, "available"));
         }
-        // 同一批原单分别建单，不混合客户与仓库。
+        // 先锁齐全部原单，显式合箱时同一批次的多条配货行仍分别计量。
         var results = new ArrayList<String>();
-        for (var doc : dispatchSources(allocate, input)) {
-            check(POSTED.equals(doc.status), "请选择已过账配货单");
-            // 使用真实批次和原始明细键，禁止跳过隐藏来源。
-            var rows = children(doc.id);
-            verifyStored(allocate, doc, rows);
-            if (mode == DispatchMode.pack) {
-                // 单色按款号和颜色共同分组，未授权维度不得间接用于拆分。
-                require(authorized(allocate, "styleId") && authorized(allocate, "color")
-                        && rows.stream().allMatch(row -> references.canSeeDimension(allocate, row, "color")));
+        for (var group : shipmentGroups(dispatchSources(allocate, input), input.combineAllocations())) {
+            // 每组的仓库、客户已校验一致，跨仓调拨仅允许单张来源。
+            var doc = group.getFirst();
+            // 保持配货单主键及单内行序，分箱结果不能依赖前端勾选顺序。
+            var rows = new ArrayList<StockLine>();
+            // 所有有效下游占用按原行键记录，不能按同批次相抵。
+            var used = new HashMap<Long, BigDecimal>();
+            for (var source : group) {
+                // 合箱也要求每张配货均已过账，且每行仍满足来源范围。
+                check(POSTED.equals(source.status), "请选择已过账配货单");
+                // 按已授权单头读取其锁定明细。
+                var items = children(source.id);
+                // 禁止跨单混入无权访问的销售订单、制单或成品批次。
+                verifyStored(allocate, source, items);
+                // 有效草稿、已审及已过账下游均计入占用，作废或删除后才释放。
+                var occupied = lines.sourceUsed(items.stream().map(StockLine::getId).toList(), null).stream()
+                        .collect(Collectors.toMap(StockLine::getSourceLineId, StockLine::getQuantity));
+                if (mode == DispatchMode.pack) {
+                    // 仅待装箱原行参与分组及单位合计，已转完的行不计入。
+                    require(authorized(allocate, "styleId") && authorized(allocate, "color") && authorized(allocate, "unit")
+                            && items.stream().filter(row -> row.quantity.compareTo(occupied.getOrDefault(row.id, ZERO)) > 0)
+                            .allMatch(row -> references.canSeeDimension(allocate, row, "color")
+                                    && references.canSeeDimension(allocate, row, "unit")));
+                }
+                // 合箱时不能让其他单的可转量掩盖一张已全部转出的配货单。
+                if (group.size() > 1) dispatchBatches(items, occupied, null);
+                // 跨单保留全部原行，供销售单复核来源、可用量及历史价。
+                rows.addAll(items);
+                used.putAll(occupied);
             }
-            // 以有效草稿、已审及已过账下游合计为准，作废或删除释放的份额允许重新生成。
-            var used = lines.sourceUsed(rows.stream().map(StockLine::getId).toList(), null).stream()
-                    .collect(Collectors.toMap(StockLine::getSourceLineId, StockLine::getQuantity));
             // 不改写来源实体，分箱结果仅保留原行键及高精度数量。
             var batches = dispatchBatches(rows, used, input.capacity());
             check(results.size() + batches.size() <= MAX_DISPATCH, "一次最多生成 100 张草稿，请分批操作");
@@ -1849,10 +2154,13 @@ public class StockService {
                 var prices = salesLines.isEmpty() ? Map.<Long, BigDecimal>of() : sales.prices(salesLines);
                 // 按箱逐张保存，同一来源行的后续箱需重新核对先前草稿的占用。
                 for (var batch : batches) results.add(createShipment(doc, rows, batch, prices));
-                // 原配货单同状态递增版本，拒绝按旧选择重复发起批量转出。
-                doc.setUpdateTime(null);
-                persist(allocate, doc, POSTED);
-                audit.record(doc, mode == DispatchMode.pack ? "shipByBox" : mode.name(), POSTED);
+                for (var source : group) {
+                    // 每张原单独立递增版本，任一失败撤回全批出库草稿。
+                    source.setUpdateTime(null);
+                    persist(allocate, source, POSTED);
+                    // 合箱后所有来源单都能查到此次转出。
+                    audit.record(source, mode == DispatchMode.pack ? "shipByBox" : mode.name(), POSTED);
+                }
             }
         }
         return results;
@@ -1860,7 +2168,7 @@ public class StockService {
 
     /**
      * 使用原行顺序计算净余量 -> 单色优先分满箱 -> 各组余件按原序合并尾包。
-     * @param rows 同一张配货单的原行
+     * @param rows 同一出库分组的配货原行
      * @param used 已被有效销售单使用的原行数量
      * @param capacity 空为整单转出，按箱时要求正整数
      * @return 各箱按原行主键定位的数量，禁止越量或空单
@@ -1876,14 +2184,16 @@ public class StockService {
         }
         check(!remaining.isEmpty(), "配货余量已全部转出");
         if (capacity == null) return List.of(remaining);
+        // 箱容按同一单位计算，跨款尾包不能把一套和一件算作两件。
+        var packingRows = rows.stream().filter(row -> remaining.containsKey(row.id)).toList();
+        check(singleUnit(packingRows), "按箱转出的剩余配货行必须有相同的计量单位，请分批操作");
         // 先限制总件数，防止极小箱容触发无界循环。
         var limit = BigDecimal.valueOf(capacity);
         check(capacity > 0 && remaining.values().stream().reduce(ZERO, BigDecimal::add)
                 .compareTo(limit.multiply(BigDecimal.valueOf(MAX_DISPATCH))) <= 0, "请核对每箱件数，最多拆成 100 箱");
         // 同款、同色跨尺码装箱，不能把无色资料推定为同色。
         var colors = new LinkedHashMap<List<Object>, List<StockLine>>();
-        for (var row : rows) {
-            if (!remaining.containsKey(row.id)) continue;
+        for (var row : packingRows) {
             check(row.styleId != null && row.color != null && !row.color.isBlank()
                     && remaining.get(row.id).stripTrailingZeros().scale() <= 0, "按箱转出需要明确的款号、颜色及整件余量");
             colors.computeIfAbsent(List.of(row.styleId, row.color), ignored -> new ArrayList<>()).add(row);
@@ -1908,6 +2218,8 @@ public class StockService {
     private static void fillBox(List<Map<Long, BigDecimal>> result, Map<Long, BigDecimal> current,
                                 BigDecimal capacity, Long id, BigDecimal quantity) {
         while (quantity.signum() > 0) {
+            // 跨单合箱可能超过单张出库明细上限，继续汇总前拒绝超长箱。
+            check(current.size() < StockUpdateDTO.MAX_LINES, "单箱超过 500 条配货明细，请减小箱容或分批转出");
             // 使用十进制计算余量，避免跨箱累计误差。
             var free = capacity.subtract(current.values().stream().reduce(ZERO, BigDecimal::add));
             var picked = free.min(quantity);
@@ -2008,7 +2320,8 @@ public class StockService {
     public List<String> review(Review review, Dispatch input) {
         // 收货不依赖价格权限，审核和反审核均需能看到对应原价和金额。
         require(sale, review.name());
-        check(input.capacity() == null && input.targetWarehouseId() == null && input.targetBinId() == null,
+        check(input.capacity() == null && input.targetWarehouseId() == null && input.targetBinId() == null
+                        && input.combineAllocations() == null,
                 "出库确认不接受配货参数");
         require(List.of("status", "warehouseId", "customerId", "lotId", "lines", "quantity")
                 .stream().allMatch(key -> authorized(sale, key)));
@@ -2150,7 +2463,8 @@ public class StockService {
             BeanUtils.copyProperties(previous, doc);
         }
         patch(k, doc, input.getValues(), add);
-        if (k == selfin && doc.receiptImage != null) receipts.bind(add ? null : previous.receiptImage, doc.receiptImage);
+        // 新增或更换凭图要复核上传权限、文件类型和归属，不从配货或入库自动复制。
+        if ((k == selfin || k == sale) && doc.receiptImage != null) receipts.bind(add ? null : previous.receiptImage, doc.receiptImage);
         // 以锁定的单头为边界获取原始行，防止跨单写入。
         var stored = add ? List.<StockLine>of() : children(doc.id);
         if (!add && k == sale && previous.receiptOriginId != null) {
@@ -2202,9 +2516,45 @@ public class StockService {
         if (input.getLines() != null) persistLines(k, doc, stored, rows, oldKeys, add);
         design.save(k.resource, doc.id, input.getExtensions(), add);
         // 提交后再发布摘要，不向通用日志交付表单原文。
-        audit.record(doc, add ? "add" : "update", add ? null : DRAFT);
+        // 仅按原图和现图是否变化登记脱敏差异，禁止把文件地址写入审计。
+        audit.record(doc, add ? "add" : "update", add ? null : DRAFT, add ? null : previous.receiptImage);
         log.info("{} - 保存草稿, id: {}", k.title, doc.id);
         return doc.id.toString();
+    }
+
+    /** 按勾选顺序建立版本索引 -> 同一主键即使版本不同也拒绝，防止一次请求重复占用。 */
+    static Map<Long, Integer> dispatchVersions(List<Transition> documents) {
+        // 返回主键的次序与请求一致，实际锁顺序由 lockDocuments 决定。
+        var versions = new LinkedHashMap<Long, Integer>();
+        for (var row : documents) {
+            // 版本不能为空，已有映射意味着同一张单据被重复提交。
+            check(versions.put(row.id(), row.version()) == null, "请勿重复选择同一单据");
+        }
+        return versions;
+    }
+
+    /** 校验动作授权 -> 锁定整批仓库及调拨单 -> 复核所有状态和版本 -> 逐单联动，失败整批回滚。 */
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    public List<String> transitionTransfers(String action, StockUpdateDTO.TransferBatch batch) {
+        // 强审等例外动作保留专门入口，不能通过批量接口执行。
+        check(Set.of("approve", "post", "reverse", "void").contains(action), "不支持该批量调拨操作");
+        // 应用还须获授对应的单张调拨操作，网页请求沿用员工授权。
+        RequestUtil.requireOpenRoute("POST /openapi/stock/transfer/transitions/" + action);
+        // 先复核原操作及状态可见权，再按操作范围锁定单据。
+        require(transfer, action);
+        require(authorized(transfer, "status"));
+        // 锁前去重，锁后一律使用库中的真实单据。
+        var versions = dispatchVersions(batch.documents());
+        var locked = lockDocuments(transfer, versions.keySet(), null);
+        // 任何一张单据版本或状态不符，整批均不进入记账流程。
+        for (var doc : locked) {
+            check(Objects.equals(versions.get(doc.id), doc.version), "调拨单版本已变化，请刷新后重新勾选");
+            next(transfer, doc.status, action);
+        }
+        // 保留原调拨的预留、领料、实存、来源和审计边界，不合并或抵消原始流水。
+        for (var doc : locked) transitionLocked(transfer, action, doc);
+        // 库内按主键办理，返回仍按用户勾选顺序。
+        return versions.keySet().stream().map(Object::toString).toList();
     }
 
     /** 核对操作目录 -> 检查原状态 -> 返回唯一允许的目标状态。 */
@@ -2229,6 +2579,26 @@ public class StockService {
         return next;
     }
 
+    /**
+     * 核对已保存的原因与明细 -> 销售排除入库联动，调拨排除上游关联和成品 -> 通过后仍执行普通审核校验。
+     * @param kind 当前单据类型
+     * @param doc 已锁定的草稿
+     * @param rows 草稿持久化明细，空单或不符合强审条件时整单拒绝
+     */
+    static void verifyForceApproval(StockKind kind, StockDocument doc, List<StockLine> rows) {
+        // 原因必须由有写权的经办人在原单保存，强审请求不能夹带新原因。
+        check(doc.reason != null && !doc.reason.isBlank() && !rows.isEmpty(), "强制审核前请在草稿中填写原因和明细");
+        if (kind == sale) {
+            // 自动出库和原入库同事务联动，保留既有审核、过账和撤转路径。
+            check(doc.receiptOriginId == null, "入库联动出库单不能强制审核");
+        } else {
+            // 手工物料调拨不接受自动通知、预留抵扣、配货关联或成品混入。
+            check(kind == transfer && doc.noticeAllotId == null && doc.reservationHoldId == null
+                    && doc.allocationOriginId == null && rows.stream().allMatch(row -> row.materialId != null),
+                    "仅手工物料调拨单允许强审");
+        }
+    }
+
     /** 核对独立操作权限 -> 锁单验版本 -> 处理库存并保存状态或删除 -> 登记审计。 */
     @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     public String transition(StockKind k, String action, StockUpdateDTO.Transition input) {
@@ -2238,16 +2608,31 @@ public class StockService {
         // 状态变更只走原操作范围，不使用人员关联。
         var doc = lockDocuments(k, List.of(input.id()), null).getFirst();
         check(Objects.equals(doc.version, input.version()), "单据版本已更新，请刷新");
+        // 与整批调拨共用持锁后的原单状态、库存和审计处理。
+        return transitionLocked(k, action, doc);
+    }
+
+    /** 已锁定原单 -> 复核来源和状态 -> 登记库存或恢复占用 -> 按版本持久化并审计。 */
+    private String transitionLocked(StockKind k, String action, StockDocument doc) {
         // 持久化及审计均须使用加锁后核对的原状态。
         String previous = doc.status;
         // 已装箱的单据必须先由装箱服务完成扫码核量，同事务过账或回退。
-        if (k == sale || k == selfin || k == otherin) packing.getObject().guardStock(doc.id, action);
+        if (k == sale || k == selfin || k == otherin) {
+            // 预发订单的未领用码不能绕过装箱直接过账，同事务联合过账已由计划复核。
+            boolean packed = packing.getObject().guardStock(doc.id, action);
+            if (k == sale && "post".equals(action) && !packed) packingCodes(doc, children(doc.id), false);
+        }
         // 状态由服务端推导，禁止直接提交目标状态。
         String target = next(k, previous, action);
         if (k == count && "delete".equals(action)) checkManualEdit(doc);
         // 调拨单已锁，只有原送货撤签后才能删除联动草稿或已作废目标。
         if (k == transfer && "delete".equals(action)) deliverySignatures.beforeTransferDelete(doc.id);
         if (k == sale && doc.receiptOriginId != null) check(!"delete".equals(action), "联动出库必须保留历史，请作废");
+        // 销售凭图自愿上传，已附图时强审和普通审核均须有凭图审核权，入库必传开关不干预销售。
+        if (k == sale && doc.receiptImage != null && Set.of("approve", "forceapprove").contains(action)) {
+            // 使用锁定草稿上的文件标识复核文件，审核请求不能替换或移除图片。
+            receipts.proof(doc.receiptImage, authorized(k, "receiptImage"), k.permission);
+        }
         if (k == selfin) {
             // 财审保护优先于下游冲销。配置关闭后仍依据真实关联释放，禁止遗漏旧单。
             if ("approve".equals(action)) receipts.proof(doc.receiptImage, authorized(k, "receiptImage"), k.permission);
@@ -2332,8 +2717,10 @@ public class StockService {
         } else {
             // 独立强审只替代普通审核动作，不绕开库存、原单、分类、期间及过账授权。
             if ("forceapprove".equals(action)) {
-                check(doc.noticeAllotId == null && doc.reservationHoldId == null && rows.stream().allMatch(row -> row.materialId != null)
-                        && doc.reason != null && !doc.reason.isBlank() && authorized(k, "reason"), "仅填写原因的手工物料调拨单允许强审");
+                // 独立强审权不能取代原因查看权。
+                require(authorized(k, "reason"));
+                // 排除未填写原因或应由其他来源流程受理的单据。
+                verifyForceApproval(k, doc, rows);
             }
             // 撤回允许取回已失效的批次重新盘点，按反审核的释放规则复核权限，不登记库存流水。
             verify(k, doc, rows, switch (action) {

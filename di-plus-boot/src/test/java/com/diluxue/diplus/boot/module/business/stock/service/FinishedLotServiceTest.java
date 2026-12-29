@@ -145,7 +145,7 @@ class FinishedLotServiceTest {
             assertNull(first.batch);
             assertNull(first.size);
             var sorted = new Query(1, 1, null, null, null, null, null, null, null, false, null, null, null,
-                    null, null, null, null, null, null, null, "ext_101", true);
+                    null, null, null, null, null, null, null, "ext_101", true, null);
             when(notes.read(anyString(), anyCollection())).thenReturn(Map.of("1", new ReportNotes.Value(1, Map.of())));
             assertNull(service.skc(sorted, false).list().getFirst().note);
             verify(notes).read(eq("stockFinishedNote"), argThat(ids -> ids.size() == 3 && !ids.contains("13")));

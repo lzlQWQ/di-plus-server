@@ -23,6 +23,7 @@ import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.NotEmpty;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 import java.io.IOException;
@@ -46,6 +47,8 @@ import org.springframework.web.bind.annotation.*;
 @Tag(name = "库存报表")
 @OperateLog(recordResponseData = false)
 public class StockReportController {
+    /** 截止秒沿用上海业务时间，不接收时区、毫秒及会滚入次日的 24 时。 */
+    private static final String END_TIME_PATTERN = "(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]";
     private final StockReportService service;
     private final ResponseUtil responses;
 
@@ -62,8 +65,9 @@ public class StockReportController {
     public ResponseDTO<StockReportVO.Events> queryEvents(@PathVariable StockReportKind kind,
             @RequestParam @Positive Long lotId, @RequestParam @Min(1) @Max(1000000) int pageNum,
             @RequestParam @Min(1) @Max(500) int pageSize, @RequestParam(required = false) LocalDate dateStart,
-            @RequestParam(required = false) LocalDate dateEnd) {
-        return ResponseDTO.ok(service.events(kind, lotId, pageNum, pageSize, dateStart, dateEnd));
+            @RequestParam(required = false) LocalDate dateEnd,
+            @RequestParam(required = false) @Pattern(regexp = END_TIME_PATTERN, message = "截止时刻应为 HH:mm:ss") String endTime) {
+        return ResponseDTO.ok(service.events(kind, lotId, pageNum, pageSize, dateStart, dateEnd, endTime));
     }
 
     /** 执行流程：核对查看权及授权仓库 -> 匹配仓库编码或名称。 */
@@ -86,7 +90,7 @@ public class StockReportController {
                 responses.write(response, ResponseDTO.userErrorParam("批次流水不接受报表或批次表头条件"));
                 return;
             }
-            var events = service.exportEvents(kind, lotId, query.dateStart(), query.dateEnd());
+            var events = service.exportEvents(kind, lotId, query.dateStart(), query.dateEnd(), query.endTime());
             if (events.rows().isEmpty()) {
                 responses.write(response, ResponseDTO.userErrorParam("该批次在当前期间内没有可导出的流水"));
                 return;
@@ -141,14 +145,16 @@ public class StockReportController {
             @AuditField(policy = AuditFieldPolicy.IGNORE) @Valid @Size(max = 64)
             List<PageParam.@NotNull HeaderFilter> headerFilters, @Valid PageParam.HeaderSort headerSort,
             @Size(max = 8192) @AuditField(policy = AuditFieldPolicy.IGNORE) String noteFilter,
-            @Size(max = 64) String noteSort, Boolean noteAsc) {
+            @Size(max = 64) String noteSort, Boolean noteAsc,
+            @Schema(description = "收发存结束日的截止时刻，含该秒，省略时取日末", example = "16:30:00")
+            @Pattern(regexp = END_TIME_PATTERN, message = "截止时刻应为 HH:mm:ss") String endTime) {
         /** 反查与通用表头不查询独立备注。 */
         public Query(int pageNum, int pageSize, String keyword, Long warehouseId, String category, String color,
                      String size, String spec, String po, Boolean hideZero, String warningStatus, LocalDate dateStart,
                      LocalDate dateEnd, Long groupKey, String brandName, String subItemCode, String subItemName,
                      List<PageParam.HeaderFilter> headerFilters, PageParam.HeaderSort headerSort) {
             this(pageNum, pageSize, keyword, warehouseId, category, color, size, spec, po, hideZero, warningStatus,
-                    dateStart, dateEnd, groupKey, brandName, subItemCode, subItemName, headerFilters, headerSort, null, null, null);
+                    dateStart, dateEnd, groupKey, brandName, subItemCode, subItemName, headerFilters, headerSort, null, null, null, null);
         }
         /** 款号反查和原有查询不带表头条件。 */
         public Query(int pageNum, int pageSize, String keyword, Long warehouseId, String category, String color,

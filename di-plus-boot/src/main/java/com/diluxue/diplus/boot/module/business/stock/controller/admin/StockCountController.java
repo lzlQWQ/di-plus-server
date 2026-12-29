@@ -8,8 +8,10 @@ import com.diluxue.diplus.base.module.support.excelimport.domain.vo.ExcelImportR
 import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
 import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
 import com.diluxue.diplus.boot.module.business.stock.domain.dto.StockCountImportDTO;
+import com.diluxue.diplus.boot.module.business.stock.domain.dto.StockUpdateDTO.ScanBatch;
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockVO;
 import com.diluxue.diplus.boot.module.business.stock.service.StockCountImporter;
+import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
 import com.diluxue.diplus.boot.module.business.stock.service.StockService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -67,6 +69,24 @@ public class StockCountController {
     public ResponseDTO<List<Map<String, Object>>> queryFrame(@RequestParam @Positive Long warehouseId,
             @RequestParam @NotBlank @Size(max = 160) String code) {
         return ResponseDTO.ok(service.countScan(warehouseId, code, true));
+    }
+
+    /** 接收扫码清单 -> 生成与输入逐项对应的盘点预览，失效码整批拒绝。 */
+    @PostMapping("/scan-previews")
+    @Operation(summary = "生成盘点批量条码预览")
+    @SaCheckPermission(value = {"stock:count:query", "stock:count:scan"}, type = "admin")
+    public ResponseDTO<List<List<StockVO>>> createScanPreview(@Valid @RequestBody ScanBatch input) {
+        // 只传查询条件，实盘量在保存草稿时单独校验。
+        return ResponseDTO.ok(service.previewScans(StockKind.count, input, false));
+    }
+
+    /** 接收多个框码 -> 按框生成盘点批次与流水界标，任一失权整批拒绝。 */
+    @PostMapping("/frame-previews")
+    @Operation(summary = "生成盘点批量整框预览")
+    @SaCheckPermission(value = {"stock:count:query", "stock:count:scanFrame", "stock:frame:query"}, type = "admin")
+    public ResponseDTO<List<List<StockVO>>> createFramePreview(@Valid @RequestBody ScanBatch input) {
+        // 整框必须覆盖空余额批次，不能套用出库规则。
+        return ResponseDTO.ok(service.previewScans(StockKind.count, input, true));
     }
 
     /** 打印不采用浏览器草稿。 */

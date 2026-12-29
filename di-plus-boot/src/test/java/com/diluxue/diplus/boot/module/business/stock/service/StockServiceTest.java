@@ -2,6 +2,7 @@ package com.diluxue.diplus.boot.module.business.stock.service;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.UserPermission;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
@@ -46,6 +47,62 @@ import static org.mockito.Mockito.*;
  * @since 2026/12/28
  */
 class StockServiceTest {
+    /** 装运候选按真实行检查批次、单位和合计，指定来源失效时不得静默跳过。 */
+    @Test
+    void transportSourcesRequireVisibleLotsAndComparableUnits() {
+        var assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "transport-source");
+        TableInfoHelper.initTableInfo(assistant, StockLine.class);
+        TableInfoHelper.initTableInfo(assistant, StockDocument.class);
+        var documents = mock(StockDocumentDao.class);
+        var lines = mock(StockLineDao.class);
+        var fields = mock(FieldAccess.class);
+        var refs = mock(StockReferences.class);
+        var resolver = mock(DataScopeResolver.class);
+        when(resolver.resolve(any())).thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 8L, List.of()));
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        when(refs.visible(any(), anyString())).thenReturn(true);
+        when(refs.canSeeLot(any(), anyLong())).thenReturn(true);
+        when(refs.canSeeDimension(any(), any(), eq("unit"))).thenReturn(true);
+        var service = new StockService(documents, lines, fields, null, mock(DataScopeOperations.class), resolver,
+                null, refs, null, null, null, null);
+        // 同仓不同批次的两行，只能在计量基准一致时整单取数。
+        var doc = new StockDocument();
+        doc.id = 9L;
+        doc.totalQuantity = BigDecimal.TWO;
+        var first = new StockLine();
+        first.documentId = doc.id;
+        first.lotId = 10L;
+        first.unit = "件";
+        var other = new StockLine();
+        other.documentId = doc.id;
+        other.lotId = 11L;
+        other.unit = "套";
+        var page = new Page<StockDocument>();
+        page.setRecords(List.of(doc));
+        doReturn(page).when(documents).selectPage(any(), any());
+        when(lines.selectList(any())).thenReturn(List.of(first, other));
+        var user = mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(user);
+        try {
+            assertTrue(service.transportSources(sale, null, null, false).isEmpty());
+            assertThrows(BusinessException.class, () -> service.transportSources(sale, null, doc.id, false));
+            other.unit = first.unit;
+            assertEquals(List.of(doc), service.transportSources(sale, null, null, false));
+            doc.totalQuantity = null;
+            assertTrue(service.transportSources(sale, null, null, false).isEmpty());
+            doc.totalQuantity = BigDecimal.TWO;
+            when(refs.canSeeDimension(sale, other, "unit")).thenReturn(false);
+            assertTrue(service.transportSources(sale, null, null, false).isEmpty());
+            when(refs.canSeeLot(allocate, first.lotId)).thenReturn(false);
+            assertTrue(service.transportSources(allocate, null, null, false).isEmpty());
+            when(fields.canView(anyString(), eq("unit"))).thenReturn(false);
+            assertThrows(BusinessException.class, () -> service.transportSources(sale, null, null, false));
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
     /** 同一套装订单 -> 核对排产、报工和子件归属 -> 禁止无制单整套入库和配码串用。 */
     @Test
     void selfInRequiresExactSetAndChildAllocation() {

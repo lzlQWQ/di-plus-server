@@ -162,6 +162,34 @@ class StockTransferTraceTest {
         assertThrows(BusinessException.class, () -> StockEngine.verifyTransfer(doc, row, lot, true));
     }
 
+    /** 先拒绝无原因及空单 -> 核对逐行物料 -> 排除通知、抵扣及配货来源。 */
+    @Test
+    void forceApprovalOnlyForManualMaterialTransfer() {
+        // 正常手工调拨需每一行都是物料，不能混入成品。
+        var doc = new StockDocument();
+        var material = new StockLine();
+        material.materialId = 22L;
+        var rows = List.of(material);
+        doc.reason = "  ";
+        assertThrows(BusinessException.class, () -> StockService.verifyForceApproval(StockKind.transfer, doc, rows));
+        doc.reason = "生产线补料";
+        assertThrows(BusinessException.class, () -> StockService.verifyForceApproval(StockKind.transfer, doc, List.of()));
+        assertThrows(BusinessException.class, () -> StockService.verifyForceApproval(StockKind.transfer, doc, List.of(material, new StockLine())));
+        // 来源由服务端锁定的单据决定，任何一种联动均必须走正常审核。
+        doc.noticeAllotId = 11L;
+        assertThrows(BusinessException.class, () -> StockService.verifyForceApproval(StockKind.transfer, doc, rows));
+        doc.noticeAllotId = null;
+        doc.reservationHoldId = 12L;
+        assertThrows(BusinessException.class, () -> StockService.verifyForceApproval(StockKind.transfer, doc, rows));
+        doc.reservationHoldId = null;
+        doc.allocationOriginId = 13L;
+        assertThrows(BusinessException.class, () -> StockService.verifyForceApproval(StockKind.transfer, doc, rows));
+        // 独立手工物料调拨只允许审核，不直接进入已过账状态。
+        doc.allocationOriginId = null;
+        StockService.verifyForceApproval(StockKind.transfer, doc, rows);
+        assertEquals("APPROVED", StockService.next(StockKind.transfer, "DRAFT", "forceapprove"));
+    }
+
     /** 强审只改草稿 -> 启停要求过账 -> 非授权类别无该操作。 */
     @Test
     void transitionsAndInputAreStrict() {

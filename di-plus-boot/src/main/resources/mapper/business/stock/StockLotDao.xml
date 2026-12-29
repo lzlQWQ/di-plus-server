@@ -35,6 +35,32 @@
             OR (d.kind='transfer' AND d.warehouse_id=d.target_warehouse_id
                 AND d.reservation_hold_id IS NULL AND l.release_track=1)
     </select>
+    <!-- trace.seed 是待检批次，lot_id 是追溯中的原批次。只沿已过账的真实库存变换回溯，
+         手工释放跟单只改变订单归属，不改变物理加工来源。去重可终止异常循环。 -->
+    <sql id="processingStep">
+        UNION DISTINCT
+        SELECT a.seed, l.lot_id
+        FROM trace a
+        JOIN supply_record s ON s.id=a.lot_id AND s.kind='StockLot' AND s.source_id=s.id
+          AND s.status='POSTED' AND s.deleted=0
+        JOIN stock_line l ON l.id=s.id AND l.material_id=s.material_id AND l.deleted=0
+        JOIN stock_document d ON d.id=l.document_id AND d.status='POSTED' AND d.deleted=0
+          AND d.kind IN ('transfer','roll','frame')
+        JOIN supply_record p ON p.id=l.lot_id AND p.lot_id=p.id AND p.material_id=s.material_id
+          AND p.status='POSTED' AND p.deleted=0 AND p.kind IN ('Inbound','CooperationLot','StockLot')
+    </sql>
+    <!-- 支持一行用料由多个派生批次供给，按起始批次分别复核采购归属。 -->
+    <select id="processingPurchases" useCache="false" flushCache="true"
+            resultType="com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord">
+        WITH RECURSIVE trace(seed,lot_id) AS (
+            SELECT id,id FROM supply_record WHERE deleted=0 AND status='POSTED' AND kind='StockLot' AND id IN
+            <foreach collection="ids" item="key" open="(" separator="," close=")">#{key}</foreach>
+            <include refid="processingStep"/>
+        )
+        SELECT a.seed AS id, b.purchase_id FROM trace a
+        JOIN supply_record b ON b.id=a.lot_id AND b.kind='Inbound' AND b.deleted=0 AND b.status='POSTED'
+          AND b.purchase_id IS NOT NULL
+    </select>
     <select id="lockCooperation" useCache="false" flushCache="true" resultType="long">
         SELECT id FROM cooperation_document
         WHERE id=(SELECT document_id FROM cooperation_line WHERE id=#{id} AND deleted=0 AND style_id IS NOT NULL)

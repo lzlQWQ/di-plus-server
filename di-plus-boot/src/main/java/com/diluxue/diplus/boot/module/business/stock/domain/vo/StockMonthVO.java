@@ -3,6 +3,7 @@ package com.diluxue.diplus.boot.module.business.stock.domain.vo;
 import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.permission.FieldResource;
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockReportVO.PlainQuantity;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.annotation.JsonSerialize;
 import java.math.BigDecimal;
@@ -25,6 +26,10 @@ import lombok.Getter;
 public class StockMonthVO {
     /** 已授权的批次行键，始终以字符串传输。 */
     public String id;
+    /** 同仓同账簿的成本归集键，仅供财务域汇总有权查看的同货品同单位批次，不对外输出。 */
+    @JsonIgnore
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    public String costGroup;
     /** 按授权来源商品主键回填的当前档案展示值，非历史过账快照。 */
     public Map<String, String> extensions;
     /** 独立备注由原报表核验来源，按备注资源的逐字段权限投影。 */

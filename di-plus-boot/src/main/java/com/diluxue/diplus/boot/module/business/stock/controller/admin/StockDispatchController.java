@@ -1,10 +1,15 @@
 package com.diluxue.diplus.boot.module.business.stock.controller.admin;
 
 import cn.dev33.satoken.annotation.SaCheckLogin;
+import cn.dev33.satoken.annotation.SaCheckPermission;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
 import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
 import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
 import com.diluxue.diplus.boot.module.business.stock.domain.dto.StockUpdateDTO.Dispatch;
+import com.diluxue.diplus.boot.module.business.stock.domain.dto.StockUpdateDTO.ScanBatch;
+import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockVO;
+import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
+import com.diluxue.diplus.boot.module.business.stock.domain.dto.StockUpdateDTO.TransferBatch;
 import com.diluxue.diplus.boot.module.business.stock.service.StockService;
 import com.diluxue.diplus.boot.module.business.stock.service.StockService.DispatchMode;
 import com.diluxue.diplus.boot.module.business.stock.service.StockService.Review;
@@ -32,6 +37,42 @@ import org.springframework.web.bind.annotation.RestController;
 @OperateLog(recordResponseData = false)
 public class StockDispatchController {
     private final StockService service;
+
+    /** 批量接收入库码 -> 生成调拨候选，不读取其他仓批次。 */
+    @PostMapping("/transfer/scan-previews")
+    @Operation(summary = "生成调拨批量条码预览")
+    @SaCheckPermission(value = {"stock:transfer:query", "stock:transfer:scan"}, type = "admin")
+    public ResponseDTO<List<List<StockVO>>> createScanPreview(@Valid @RequestBody ScanBatch input) {
+        // 仅接收入库码，框码由独立操作校验。
+        return ResponseDTO.ok(service.previewScans(StockKind.transfer, input, false));
+    }
+
+    /** 批量接收框码 -> 逐框复核当前装框关系，返回调拨候选。 */
+    @PostMapping("/transfer/frame-previews")
+    @Operation(summary = "生成调拨批量整框预览")
+    @SaCheckPermission(value = {"stock:transfer:query", "stock:transfer:scan", "stock:frame:query"}, type = "admin")
+    public ResponseDTO<List<List<StockVO>>> createTransferFramePreview(@Valid @RequestBody ScanBatch input) {
+        // 框码无需业务前缀，保持原始扫码顺序。
+        return ResponseDTO.ok(service.previewScans(StockKind.transfer, input, true));
+    }
+
+    /** 批量接收框码 -> 复核实存及占用，任一预占整批拒绝。 */
+    @PostMapping("/otherout/frame-previews")
+    @Operation(summary = "生成其他出库批量整框预览")
+    @SaCheckPermission(value = {"stock:otherout:query", "stock:frame:query", "basic:warehouse:query"}, type = "admin")
+    public ResponseDTO<List<List<StockVO>>> createOutboundFramePreview(@Valid @RequestBody ScanBatch input) {
+        // 只生成预览，预占仍在库存草稿写入时产生。
+        return ResponseDTO.ok(service.previewScans(StockKind.otherout, input, true));
+    }
+
+    /** 按动作核验调拨清单 -> 同事务逐单记账 -> 按请求顺序返回原调拨主键，失败整批回滚。 */
+    @PostMapping("/transfer/batch-transitions/{transition}")
+    @RepeatSubmit
+    @Operation(summary = "批量流转库存调拨单")
+    public ResponseDTO<List<String>> executeTransferBatch(@PathVariable String transition, @Valid @RequestBody TransferBatch input) {
+        // 不接受来源单号或明细，具体操作由库存服务根据锁定的原调拨单复核。
+        return ResponseDTO.ok(service.transitionTransfers(transition, input));
+    }
 
     /** 校验版本清单 -> 按原单生成销售草稿，整批失败不返回部分主键。 */
     @PostMapping("/allocate/shipments")

@@ -850,6 +850,9 @@ public final class StockFields {
     /** 成品销售出库单新增填写。 */
     @FieldResource(value = "stockSaleCreate", name = "成品销售出库单·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class SaleCreate extends Entry {
+        /** 销售出库凭图与入库凭图分属不同权限目录。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "出库凭图", editable = true, order = 351)
+        private Boolean receiptImage;
         /** 销售订单明细。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "销售订单明细", editable = true, order = 114)
         private Boolean salesLineId;

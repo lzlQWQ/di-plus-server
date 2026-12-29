@@ -107,6 +107,19 @@ public class StockAudit {
      * @throws IllegalStateException 未启用事务同步时拒绝登记
      */
     void record(StockDocument doc, String action, String previous) {
+        // 状态流转和独立操作不接收新凭图，沿用当前文件避免误报附件变更。
+        record(doc, action, previous, doc.receiptImage);
+    }
+
+    /**
+     * 获取锁定的历史凭图 -> 按是否新增、移除或替换构造摘要 -> 和原单状态、版本一起在提交后发布。
+     * @param doc 本次落库后的单头
+     * @param action 已核准的业务动作
+     * @param previous 原状态，新建为空
+     * @param oldImage 锁定的原凭图，仅用于判断变更，不保存文件主键和地址
+     * @throws IllegalStateException 未开启事务同步时禁止登记
+     */
+    void record(StockDocument doc, String action, String previous, Long oldImage) {
         // void 是 Java 保留字，作废操作使用专用的枚举项。
         var op = "void".equals(action) ? Operation.cancel : Operation.valueOf(action);
         // 单据名称固定取自系统目录，单号、人员、业务内容及扩展字段均不进入事件。
@@ -114,8 +127,14 @@ public class StockAudit {
                 + StockKind.valueOf(doc.kind).title;
         // 删除时不传后值，以免把作废记录误记成再次流转。
         String after = op == Operation.delete ? null : doc.status;
-        // 只记录系统状态、财审标记和版本，不构造完整单据快照。
+        // 只记录系统状态、凭图变更摘要、财审标记和版本，不构造完整单据快照。
         var changes = new ArrayList<AuditFieldChange>();
+        if (!Objects.equals(oldImage, doc.receiptImage)) {
+            // 普通单据历史只显示操作，独立审计也不保存凭图内容。
+            changes.add(AuditFieldChange.builder().field("receiptImage").label("凭图")
+                    .before(oldImage == null ? "未附图" : "已附图")
+                    .after(doc.receiptImage == null ? "已移除" : oldImage == null ? "已附图" : "已更换").build());
+        }
         if (StockKind.selfin.name().equals(doc.kind) && (op == Operation.financeReview || op == Operation.undoFinanceReview)) {
             // 正反动作在原版本上互斥，原值必定与本次结果相反。
             changes.add(AuditFieldChange.builder().field("financeApproved").label("财审状态")

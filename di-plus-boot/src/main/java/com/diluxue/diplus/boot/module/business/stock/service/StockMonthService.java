@@ -438,6 +438,10 @@ public class StockMonthService {
         row.id = amounts.id;
         row.warehouseName = warehouse;
         if (keys.contains("category")) row.category = item.category();
+        // 核算以物料稳定键和该批次单位分组，禁止同名归并或用无权查看的单位归组。
+        if (keys.contains("unit") && keys.contains("itemCode") && StringUtils.isNotBlank(batch.unit)) {
+            row.costGroup = batch.materialId + ":" + batch.unit;
+        }
         if (keys.contains("itemCode")) row.itemCode = item.code();
         if (keys.contains("itemName")) row.itemName = item.name();
         if (keys.contains("batch")) row.batch = batch.batch;
@@ -609,6 +613,10 @@ public class StockMonthService {
         row.id = amounts.id;
         row.warehouseName = warehouse;
         // 标签不泄漏被隐藏的编码、名称或规格。
+        // 同款不同 SKU 沿用款号计价口径，单位不同的批次独立核算。
+        if (keys.contains("unit") && keys.contains("itemCode") && StringUtils.isNotBlank(batch.unit)) {
+            row.costGroup = batch.styleId + ":" + batch.unit;
+        }
         if (keys.contains("itemCode")) row.itemCode = item.code();
         if (keys.contains("itemName")) row.itemName = item.name();
         row.skuId = sku.id();

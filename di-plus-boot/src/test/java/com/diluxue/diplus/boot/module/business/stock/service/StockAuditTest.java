@@ -82,6 +82,29 @@ class StockAuditTest {
         assertFalse(event.toString().contains(doc.remark));
     }
 
+    /** 更换销售凭图 -> 只保留更换摘要，原文件和新文件主键都不进入审计值。 */
+    @Test
+    void replacedSaleProofLeavesOnlySummary() {
+        // 独立构造同一草稿的两次文件键。
+        var doc = new StockDocument();
+        doc.id = 12L;
+        doc.version = 1;
+        doc.kind = "sale";
+        doc.status = "DRAFT";
+        doc.receiptImage = 987654321L;
+        TransactionSynchronizationManager.initSynchronization();
+        audit.record(doc, "update", "DRAFT", 123456789L);
+        TransactionSynchronizationManager.getSynchronizations().forEach(TransactionSynchronization::afterCommit);
+        // 审计只描述操作结果。
+        var captor = ArgumentCaptor.forClass(DataChangeAuditEventCommand.class);
+        verify(publisher).publish(captor.capture());
+        var event = captor.getValue();
+        assertEquals("已附图", event.fields().getFirst().getBefore());
+        assertEquals("已更换", event.fields().getFirst().getAfter());
+        assertFalse(event.toString().contains("123456789"));
+        assertFalse(event.toString().contains("987654321"));
+    }
+
     /** 在同一事务登记多个动作 -> 模拟批量回滚 -> 确认未入队。 */
     @Test
     void rollbackDropsAllEvents() {

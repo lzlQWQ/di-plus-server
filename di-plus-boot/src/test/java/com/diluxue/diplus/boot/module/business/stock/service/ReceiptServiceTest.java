@@ -4,6 +4,7 @@ import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
 import com.diluxue.diplus.base.module.support.file.service.FileService;
+import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
 import org.springframework.beans.factory.ObjectProvider;
 import org.mockito.ArgumentCaptor;
 import com.diluxue.diplus.boot.module.business.automation.service.AutomationService;
@@ -82,6 +83,35 @@ class ReceiptServiceTest {
         service.proof(null, false, "stock:selfin:");
         assertThrows(BusinessException.class, () -> service.proof(null, true, "stock:selfin:"));
         assertThrows(BusinessException.class, () -> service.proof(1L, false, "stock:selfin:"));
+    }
+
+    /** 销售出库绑定本人上传的图片 -> 独立复核凭图操作、字段查看和图片有效性。 */
+    @Test
+    void salePictureChecksOwnerThenSeparateApprovalPermission() {
+        // 文件服务返回公共目录下的实际上传记录。
+        var files = mock(FileService.class);
+        var service = new ReceiptService(null, files, null, null, null);
+        var image = new FileVO();
+        image.setFolderType(1);
+        image.setCreateBy(77L);
+        image.setFileType("png");
+        when(files.getFileListByIds(List.of(88L))).thenReturn(List.of(image));
+        try (var context = mockStatic(RequestUtil.class);
+             var rights = mockStatic(StockService.class, CALLS_REAL_METHODS)) {
+            context.when(RequestUtil::getRequestUserId).thenReturn(66L);
+            rights.when(() -> StockService.granted("support:file:upload")).thenReturn(true);
+            assertThrows(BusinessException.class, () -> service.bind(null, 88L));
+            image.setCreateBy(66L);
+            service.bind(null, 88L);
+            // 入库凭图授权不能代替出库凭图授权。
+            rights.when(() -> StockService.granted("stock:selfin:proofApprove")).thenReturn(true);
+            assertThrows(BusinessException.class, () -> service.proof(88L, true, "stock:sale:"));
+            rights.when(() -> StockService.granted("stock:sale:proofApprove")).thenReturn(true);
+            assertThrows(BusinessException.class, () -> service.proof(88L, false, "stock:sale:"));
+            service.proof(88L, true, "stock:sale:");
+            image.setFileType("pdf");
+            assertThrows(BusinessException.class, () -> service.proof(88L, true, "stock:sale:"));
+        }
     }
 
     /** 两行反序提交 -> 加锁按主键，重复主键直接失败。 */

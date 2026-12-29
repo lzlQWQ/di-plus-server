@@ -6,6 +6,7 @@ import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.fasterxml.jackson.annotation.JsonAnySetter;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.PositiveOrZero;
@@ -25,6 +26,8 @@ import lombok.Setter;
 @Getter
 @Setter
 public class StockUpdateDTO {
+    /** 单张库存单的明细上限，约束页面录入及内部按箱建单。 */
+    public static final int MAX_LINES = 500;
     /** 仅本地联动可指定本次入库已分配的销售单主键。 */
     @JsonIgnore
     @SerializeAsString
@@ -36,6 +39,10 @@ public class StockUpdateDTO {
 
     /** 成品入库批量财审共用显式主键和期望版本，禁止夹带业务字段。 */
     public record ReceiptBatch(@NotNull @Size(min = 1, max = 100) List<@Valid @NotNull Transition> records) {}
+    /** 扫码预览只接收来源仓和原始扫描顺序，单次不超过库存单明细上限，条码不进审计。 */
+    public record ScanBatch(@SerializeAsString @NotNull @Positive Long warehouseId,
+                            @AuditField(policy = AuditFieldPolicy.IGNORE) @NotNull @Size(min = 1, max = 500)
+                            List<@NotBlank @Size(max = 160) String> codes) {}
     /** 仅辅料单据显式要求时，为新增行的空白唯一码发号。 */
     private Boolean generateCodes;
 
@@ -47,7 +54,7 @@ public class StockUpdateDTO {
     @PositiveOrZero
     private Integer version;
     /** 缺省保留原明细，提交时要求完整的可见行键。 */
-    @Size(min = 1, max = 500)
+    @Size(min = 1, max = MAX_LINES)
     private List<@NotNull @Valid Item> lines;
     /** 单头动态值走设计模块存储。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
@@ -106,7 +113,10 @@ public class StockUpdateDTO {
     }
 
     /** 专用操作仅接收标识和版本。 */
-    public record Transition(@Positive @NotNull Long id, @NotNull @PositiveOrZero Integer version) {}
+    public record Transition(@SerializeAsString @Positive @NotNull Long id, @NotNull @PositiveOrZero Integer version) {}
+
+    /** 整批调拨仅提交已选单据的标识和期望版本，不能改写仓库、批次或占用量。 */
+    public record TransferBatch(@NotNull @Size(min = 1, max = 50) List<@NotNull @Valid Transition> documents) {}
 
     /** 仅为本地事务发起的配货调拨提供来源，外部请求不能绑定。 */
     @JsonIgnore
@@ -114,7 +124,15 @@ public class StockUpdateDTO {
     @SerializeAsString
     private Long allocationOriginId;
 
-    /** 多单同一事务，箱容仅按箱动作使用，调入仓库和库位仅调拨使用。 */
+    /** 箱容及跨配货单合箱选项仅按箱转出使用，调入仓库和库位仅调拨使用。 */
     public record Dispatch(@NotNull @Size(min = 1, max = 50) List<@NotNull @Valid Transition> documents,
-                           @Positive Integer capacity, @Positive Long targetWarehouseId, @Positive Long targetBinId) {}
+                           @Positive Integer capacity, @SerializeAsString @Positive Long targetWarehouseId,
+                           @SerializeAsString @Positive Long targetBinId,
+                           Boolean combineAllocations) {
+        /** 未选择合箱的内部调用 -> 沿用每张配货单独立转出的规则。 */
+        public Dispatch(List<Transition> documents, Integer capacity, Long targetWarehouseId, Long targetBinId) {
+            // 调拨和复核不携带任何合箱选项。
+            this(documents, capacity, targetWarehouseId, targetBinId, null);
+        }
+    }
 }

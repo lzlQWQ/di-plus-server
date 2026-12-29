@@ -78,7 +78,7 @@ public enum StockKind {
             "materialId styleId skuId binId mpsLineId po color size spec unit balance available amount",
             "date warehouseId lotId quantity"),
     /** 成品销售出库单，允许部分或全部行承接配货。 */
-    sale("成品销售出库单", "date warehouseId customerId reason remark",
+    sale("成品销售出库单", "date warehouseId customerId receiptImage reason remark",
             "sourceLineId lotId salesLineId quantity price lineRemark",
             "styleId skuId binId mpsLineId po color size unit balance available amount",
             "date warehouseId customerId lotId quantity"),
@@ -217,8 +217,8 @@ public enum StockKind {
     /** 流程动作。执行流程：根据单据的过账标识 -> 在基础动作上追加或排除过账和冲销。 */
     public List<String> transitions() {
         if (this == count) return List.of("submit", "withdraw", "approve", "unapprove", "void", "delete", "post", "reverse");
-        // 强审仅允许调拨，条码启停只处理已经入账的期初与卷匹。
-        if (this == transfer) return List.of("approve", "unapprove", "void", "delete", "post", "reverse", "forceapprove");
+        // 强审限手工物料调拨及非入库联动的销售出库，条码启停只处理已经入账的期初与卷匹。
+        if (this == transfer || this == sale) return List.of("approve", "unapprove", "void", "delete", "post", "reverse", "forceapprove");
         if (this == otherin || this == roll) return List.of("approve", "unapprove", "void", "delete", "post", "reverse", "stopcode", "startcode");
         // 配货过账后可单独释放余量，关闭后只能恢复，不能直接改写历史销售。
         if (this == allocate) return List.of("approve", "unapprove", "void", "delete", "post", "reverse", "close", "reopen");

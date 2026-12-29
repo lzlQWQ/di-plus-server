@@ -38,6 +38,13 @@ public interface StockLotDao {
     SupplyRecord trackSource(@Param("id") Long id);
 
     /**
+     * 批量追溯经调拨、拆卷和装框形成的加工采购库存，不向目标批次复制采购占用。
+     * @param ids 已按授权仓库及物料筛选的库存批次，非空
+     * @return 当前批次及原始采购明细键，仅用于内部核对，查询失败时终止配库
+     */
+    List<SupplyRecord> processingPurchases(@Param("ids") Collection<Long> ids);
+
+    /**
      * 锁定与成品退货共用的外协入库单。
      * @param id 外协入库行主键
      * @return 已过账的入库单主键，不存在时为空

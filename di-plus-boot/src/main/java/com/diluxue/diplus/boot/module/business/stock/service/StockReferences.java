@@ -1509,9 +1509,9 @@ public class StockReferences {
     }
 
     /** 读取已核验的入库条码批次 -> 按实际仓库和类别、物料、字段权限构造选项。 */
-    List<Map<String, Object>> inboundOption(StockKind kind, Long warehouseId, Long id) {
+    List<Map<String, Object>> inboundOptions(StockKind kind, Long warehouseId, Set<Long> ids) {
         // 复用原选批逻辑，不按批号模糊搜索。
-        return buildOptions(kind, warehouseId, null, Set.of(id));
+        return buildOptions(kind, warehouseId, null, ids);
     }
 
     /** 取框单行键 -> 逐个校验仓库和商品权限 -> 禁止只返回局部可见的框内容。 */
