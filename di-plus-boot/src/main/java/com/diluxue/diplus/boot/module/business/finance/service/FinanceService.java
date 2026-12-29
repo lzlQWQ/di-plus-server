@@ -293,8 +293,7 @@ public class FinanceService {
             }
         }
         if (!k.externalOrigin()) return true;
-        if (!authorized(k, "sourceType") || !authorized(k, "sourceId")
-                || !authorized(k, "partnerId") || !authorized(k, "currencyId")) return false;
+        if (!canReadOriginFields(k)) return false;
         var rows = children(List.of(doc.id));
         return !rows.isEmpty() && rows.stream().allMatch(row ->
                 statementOrigin(doc, row, false) != null);
@@ -499,6 +498,12 @@ public class FinanceService {
             return row == null ? null : candidates(k, type, List.of(row)).stream().findFirst().orElse(null);
         }
         return cashOptions(k, type, partner, id, currency, number, true).stream().findFirst().orElse(null);
+    }
+
+    /** 按当前业务类别复核来源字段 -> 同时检查往来方、币种及明细组。 */
+    private boolean canReadOriginFields(FinanceKind k) {
+        return authorized(k, "sourceType") && authorized(k, "sourceId")
+                && authorized(k, "partnerId") && authorized(k, "currencyId");
     }
 
     /** 按正式范围定位来源。锁定时复核原状态，读取时无授权的引用直接隐藏。 */
@@ -771,7 +776,10 @@ public class FinanceService {
     @Transactional(readOnly = true)
     public Map<String, Object> detail(FinanceKind k, Long id) {
         // 展示允许已获授的关联人员查看。
-        return project(k, List.of(read(k, id, false, true)), true, false).getFirst();
+        var doc = read(k, id, false, true);
+        // 只复用本次应收对账详情的明细，导出、通知、余额汇总和写操作仍走原有独立核验。
+        var rows = k == FinanceKind.receivablestatement && authorized(k, "lines") ? children(List.of(doc.id)) : null;
+        return project(k, List.of(doc), true, false, rows).getFirst();
     }
 
     /** 通知使用原始范围 -> 已引用的关联档案不可见时整单拒发。 */
@@ -898,7 +906,15 @@ public class FinanceService {
 
     /** 批量准备档案标签 -> 裁剪单头 -> 按需填充授权明细和动态值。 */
     private List<Map<String, Object>> project(FinanceKind k, List<FinanceDocument> docs, boolean detail, boolean strict) {
+        return project(k, docs, detail, strict, null);
+    }
+
+    /** 应收对账详情先按行核验全部原单 -> 仅整单通过时按本次明细主键回显已授权结果。 */
+    private List<Map<String, Object>> project(FinanceKind k, List<FinanceDocument> docs, boolean detail, boolean strict,
+                                              List<FinanceLine> detailRows) {
         if (docs.isEmpty()) return List.of();
+        // 方法级局部值，不在不同用户、单据或请求间保留来源信息。
+        var detailOrigins = new HashMap<Long, FinanceVO.Origin>();
         // 开放通知必须同时验证原始来源，不能使用历史回显作为授权依据。
         if (strict) verifySources(k, docs.getFirst(), children(List.of(docs.getFirst().id)), false);
         // 以对象类别隔离同一个主键在不同档案下的标签。
@@ -928,8 +944,22 @@ public class FinanceService {
                     out.put("advanceSalesName", sales.get(d.advanceSalesId));
                     if (authorized(k, "contractNo")) out.put("contractNo", d.contractNo);
                 }
-                if (k.externalOrigin() && !amountVisible(k, d, labels)
-                        || k.cash() && (!cashVisible.contains(d.id) || !out.containsKey("partnerId") || !out.containsKey("currencyId"))
+                // 与列表保持相同的对象、币种、来源和明细授权。任一行不可见时整单隐藏金额。
+                boolean originHidden = false;
+                if (detailRows != null) {
+                    originHidden = !out.containsKey("partnerId") || !out.containsKey("currencyId")
+                            || !canReadOriginFields(k) || detailRows.isEmpty();
+                    for (var row : detailRows) {
+                        if (originHidden) break;
+                        // 使用原有可用额计算、草稿排除和历史追溯逻辑，避免回显时再次逐笔查库存与结算。
+                        var origin = resolve(k, d, row, false);
+                        if (origin == null) originHidden = true;
+                        else detailOrigins.put(row.id, origin);
+                    }
+                } else if (k.externalOrigin()) {
+                    originHidden = !amountVisible(k, d, labels);
+                }
+                if (originHidden || k.cash() && (!cashVisible.contains(d.id) || !out.containsKey("partnerId") || !out.containsKey("currencyId"))
                         || d.advanceSalesId != null && !sales.containsKey(d.advanceSalesId)) {
                     if (strict) permit(false);
                     hidden.add(d.id);
@@ -961,7 +991,7 @@ public class FinanceService {
         }
         if (detail && authorized(k, "lines")) {
             // 同批加载明细与科目；页面明细扩展只在单据详情和工作簿中处理。
-            var rows = children(docs.stream().map(FinanceDocument::getId).toList());
+            var rows = detailRows != null ? detailRows : children(docs.stream().map(FinanceDocument::getId).toList());
             var grouped = rows.stream().collect(Collectors.groupingBy(FinanceLine::getDocumentId));
             var labels = new HashMap<String, Map<Long, String>>();
             if (authorized(k, "subjectId")) labels.put("subjectId", sources.names(k, "subjectId", null,
@@ -977,7 +1007,7 @@ public class FinanceService {
                     if (!hidden.contains(d.id) && k.linked() && authorized(k, "sourceType") && authorized(k, "sourceId")
                             && result.get(d.id).containsKey("partnerId") && result.get(d.id).containsKey("currencyId")) {
                         // 旧单失去来源范围后不暴露跨单主键及任何可推导金额。
-                        var origin = resolve(k, d, row, false);
+                        var origin = detailRows == null ? resolve(k, d, row, false) : detailOrigins.get(row.id);
                         if (origin != null) {
                             if (k == FinanceKind.payablestatement) {
                                 // 调价前金额和确认时间仅随仍可见的来源返回。

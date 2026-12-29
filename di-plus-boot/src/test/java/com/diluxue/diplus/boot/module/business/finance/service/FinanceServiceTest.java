@@ -82,6 +82,65 @@ class FinanceServiceTest {
         return row;
     }
 
+    /** 应收详情逐行核验一次 -> 草稿排除自身占用 -> 下一请求末行撤权后裁剪整单。 */
+    @Test
+    void receivableDetailReusesOnlyItsOwnVisibleOrigins() {
+        var grants = new UserPermission();
+        grants.setPermissionList(List.of(receivablestatement.permission + "query"));
+        RequestUtil.setRequestUser(mock(RequestUser.class));
+        RequestUtil.setPermissionSource(() -> grants);
+        when(fields.canView(anyString(),anyString())).thenReturn(true);
+        when(fields.canView(receivablestatement.resource,"balance")).thenReturn(false);
+        var docs = mock(FinanceDocumentDao.class);
+        var lines = mock(FinanceLineDao.class);
+        var sources = mock(FinanceSources.class);
+        var stock = mock(StatementSources.class);
+        var scope = mock(DataScopeResolver.class);
+        when(scope.read(receivablestatement.scope)).thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.ALL,5L,List.of()));
+        var finance = new FinanceService(docs,lines,null,sources,fields,new DataScopeOperations(scope),scope,
+                mock(PageDesignService.class),null,null,null,null,null,stock);
+        // 两张不同销售出库行，草稿占用由当前单据排除。
+        var doc = document(receivablestatement);
+        doc.kind = receivablestatement.name();
+        doc.currencyCode = "CNY";
+        doc.status = DRAFT.name();
+        doc.totalAmount = new BigDecimal("30.00");
+        doc.baseAmount = doc.totalAmount;
+        var first = line("10.00");
+        var last = line("20.00");
+        first.documentId = last.documentId = doc.id;
+        first.id = 21L;
+        last.id = 22L;
+        first.sourceType = last.sourceType = "SALE";
+        first.sourceId = 31L;
+        last.sourceId = 32L;
+        when(docs.selectOne(any())).thenReturn(doc);
+        when(lines.selectList(any())).thenReturn(List.of(first,last));
+        when(sources.names(eq(receivablestatement),eq("partnerId"),any(),any(),eq(false))).thenReturn(Map.of(9L,"客户"));
+        when(sources.names(eq(receivablestatement),eq("currencyId"),any(),any(),eq(false))).thenReturn(Map.of(4L,"人民币"));
+        when(stock.resolve("SALE","CUSTOMER",9L,4L,31L,false))
+                .thenReturn(new StatementSources.Origin(31L,"SA#1",first.amount,3));
+        when(stock.resolve("SALE","CUSTOMER",9L,4L,32L,false))
+                .thenReturn(new StatementSources.Origin(32L,"SA#2",last.amount,3)).thenReturn(null);
+        var visible = finance.detail(receivablestatement,doc.id);
+        var items = (List<?>) visible.get("lines");
+        assertEquals("SA#1",((Map<?,?>) items.get(0)).get("sourceLabel"));
+        assertEquals("20.00",((Map<?,?>) items.get(1)).get("sourceRemaining"));
+        verify(lines).selectList(any());
+        verify(lines).allocations("SALE",List.of(32L),doc.id);
+        verify(stock).resolve("SALE","CUSTOMER",9L,4L,31L,false);
+        verify(stock).resolve("SALE","CUSTOMER",9L,4L,32L,false);
+        // 撤销第二行来源权限，不允许残存第一行金额、原单号和来源主键。
+        var hidden = finance.detail(receivablestatement,doc.id);
+        assertFalse(hidden.containsKey("totalAmount"));
+        assertFalse(hidden.containsKey("baseAmount"));
+        for (var item : (List<?>) hidden.get("lines")) {
+            for (var key : List.of("amount","sourceId","sourceLabel","sourceRemaining")) {
+                assertFalse(((Map<?,?>) item).containsKey(key));
+            }
+        }
+    }
+
     /** 退货只允许负数全额使用一次，已被占用或版本变化时拒绝重复记账。 */
     @Test
     void statementRequiresEntireSignedSourceAndCurrentVersion() {
