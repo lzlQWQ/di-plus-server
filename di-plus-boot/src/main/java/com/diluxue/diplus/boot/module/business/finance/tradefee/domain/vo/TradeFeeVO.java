@@ -1,0 +1,140 @@
+package com.diluxue.diplus.boot.module.business.finance.tradefee.domain.vo;
+
+import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
+import com.diluxue.diplus.base.common.permission.FieldProperty;
+import com.diluxue.diplus.base.common.permission.FieldResource;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import lombok.Getter;
+import lombok.Setter;
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 进出口财务单据。来源在服务中按原单和本单双重投影。
+ * @author DiPlus
+ * @since 2026/12/29
+ */
+@Getter
+@Setter
+@FieldResource(value = "financeTradeFee", name = "进出口发票与费用申请",
+        purpose = FieldResource.Purpose.OUTPUT, plain = {"id","version","extensions"})
+public class TradeFeeVO implements PageDesignService.Row {
+    /** 单据定位。 */
+    @SerializeAsString
+    public Long id;
+    /** 当前并发版本。 */
+    public Integer version;
+    /** 已校验查看权的公司扩展。 */
+    public Map<String,List<String>> extensions;
+    /** 单号。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单号", editable = false, order = 1)
+    public String number;
+    /** 业务类型。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "业务类型", editable = false, order = 2)
+    public String kind;
+    /** 状态。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "状态", editable = false, order = 3)
+    public String status;
+    /** 出入库或车间检验来源。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "出入库或车间检验来源", editable = false, order = 4)
+    @SerializeAsString
+    public Long sourceId;
+    /** 来源单号。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "来源单号", editable = false, order = 5)
+    public String sourceNumber;
+    /** 出库货品行。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "出库货品行", editable = false, order = 6)
+    @SerializeAsString
+    public Long sourceLineId;
+    /** 货品或批次。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "货品或批次", editable = false, order = 7)
+    public String goods;
+    /** 来源数量。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "来源数量", editable = false, order = 8)
+    public BigDecimal quantity;
+    /** 出库价。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "出库价", editable = false, order = 9)
+    public BigDecimal price;
+    /** 申报价。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "申报价", editable = true, order = 10)
+    public BigDecimal declarePrice;
+    /** 开票金额。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "开票金额", editable = false, order = 11)
+    public BigDecimal amount;
+    /** 已核价。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "已核价", editable = false, order = 12)
+    public Boolean verified;
+    /** 费用项目。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "费用项目", editable = true, order = 13)
+    @SerializeAsString
+    public Long feeId;
+    /** 费用名称。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "费用名称", editable = false, order = 14)
+    public String feeName;
+    /** 费用金额。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "费用金额", editable = true, order = 15)
+    public BigDecimal feeAmount;
+    /** 凭证编号。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "凭证编号", editable = true, order = 16)
+    public String voucher;
+    /** 事由。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "事由", editable = true, order = 17)
+    public String remark;
+    /** 退回原因。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "退回原因", editable = true, order = 18)
+    public String reason;
+    /** 关联异常费用。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "关联异常费用", editable = false, order = 19)
+    @SerializeAsString
+    public Long expenseId;
+    /** 异常费用单号。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "异常费用单号", editable = false, order = 20)
+    public String expenseNumber;
+    /** 创建时间。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "创建时间", editable = false, order = 21)
+    public LocalDateTime createTime;
+    /** 更新时间。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "更新时间", editable = false, order = 22)
+    public LocalDateTime updateTime;
+
+    /** 新增单据可填写字段，来源创建后冻结。 */
+    @FieldResource(value = "financeTradeFeeCreate", name = "进出口发票与费用申请·新增", purpose = FieldResource.Purpose.OUTPUT)
+    public static class Create {
+        /** 业务类型。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "业务类型", editable = true, order = 2)
+        public String kind;
+        /** 出入库或车间检验来源。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "出入库或车间检验来源", editable = true, order = 4)
+        @SerializeAsString
+        public Long sourceId;
+        /** 出库货品行。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "出库货品行", editable = true, order = 6)
+        @SerializeAsString
+        public Long sourceLineId;
+        /** 申报价。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "申报价", editable = true, order = 10)
+        public BigDecimal declarePrice;
+        /** 费用项目。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "费用项目", editable = true, order = 13)
+        @SerializeAsString
+        public Long feeId;
+        /** 费用金额。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "费用金额", editable = true, order = 15)
+        public BigDecimal feeAmount;
+        /** 凭证编号。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "凭证编号", editable = true, order = 16)
+        public String voucher;
+        /** 事由。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "事由", editable = true, order = 17)
+        public String remark;
+    }
+
+    /** 只读来源，版本用于转入时复核。 */
+    public record Source(String sourceId, String sourceLineId, Integer sourceVersion, String sourceNumber,
+                         String goods, BigDecimal quantity, BigDecimal price) {}
+
+    /** 操作时间与脱敏摘要。 */
+    public record History(LocalDateTime occurTime, String operation) {}
+}
