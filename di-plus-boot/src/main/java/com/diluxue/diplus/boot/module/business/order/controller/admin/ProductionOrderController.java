@@ -3,16 +3,18 @@ package com.diluxue.diplus.boot.module.business.order.controller.admin;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.bind.annotation.RequestParam;
 import com.diluxue.diplus.boot.module.business.order.domain.dto.ProductionAdjustmentDTO;
-import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.module.support.excelimport.domain.vo.ExcelImportResultVO;
 import com.diluxue.diplus.base.module.support.excelimport.domain.dto.ExcelImportRequestDTO;
 import com.diluxue.diplus.boot.module.business.order.domain.dto.TradeOrderImportDTO;
 import com.diluxue.diplus.boot.module.business.order.service.TradeOrderImporter;
+import com.diluxue.diplus.boot.module.business.order.service.ProductionBomImporter;
+import com.diluxue.diplus.boot.module.business.order.domain.dto.ProductionBomImportDTO;
 import com.diluxue.diplus.base.common.util.ExcelUtil;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import com.diluxue.diplus.boot.module.business.order.domain.vo.TradeOrderExcelVO;
 import com.diluxue.diplus.boot.module.business.order.domain.dto.OrderActionDTO;
+import com.diluxue.diplus.boot.module.business.order.domain.dto.ProductionReleaseDTO;
 import cn.dev33.satoken.annotation.SaCheckPermission;
 import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
@@ -23,6 +25,9 @@ import com.diluxue.diplus.boot.module.business.order.domain.dto.TradeOrderUpdate
 import com.diluxue.diplus.boot.module.business.order.domain.dto.query.TradeOrderQueryDTO;
 import com.diluxue.diplus.boot.module.business.order.domain.vo.TradeOrderVO;
 import com.diluxue.diplus.boot.module.business.order.service.TradeOrderService;
+import com.diluxue.diplus.boot.module.business.order.service.FinishedHoldService;
+import com.diluxue.diplus.boot.module.business.order.domain.dto.FinishedHoldAddDTO;
+import com.diluxue.diplus.boot.module.business.order.domain.vo.FinishedHoldVO;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -34,7 +39,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import com.diluxue.diplus.boot.module.business.order.domain.vo.AdjustmentHistoryVO;
-import com.diluxue.diplus.base.common.domain.PageParam;
+import com.diluxue.diplus.boot.module.business.order.domain.dto.query.AdjustmentHistoryQueryDTO;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -53,6 +58,257 @@ import org.springframework.web.bind.annotation.RestController;
 public class ProductionOrderController {
 
     private final TradeOrderService service;
+
+    /**
+     * 独立制单。仅接受新单正文，按生产订单字段权限校验，联动审批失败则全部撤销。
+     * @param input 客户、外部单号及单款生产配码
+     * @return 新生产订单主键
+     */
+    @PostMapping("/mps")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"mps:order:reverseOrder", "mps:order:query", "mps:order:add", "mps:order:transfer",
+            "mps:order:approve", "order:productionorder:query", "order:productionorder:add", "order:productionorder:transfer",
+            "order:productionorder:approve", "customer:archive:query", "product:item:query"}, type = "admin")
+    @Operation(summary = "独立制单并生成已审生产订单")
+    public ResponseDTO<String> createWithMps(@Valid @RequestBody TradeOrderAddDTO input) {
+        return ResponseDTO.ok(service.createWithMps(input));
+    }
+    private final FinishedHoldService finishedHolds;
+
+    /** 已按原订单及批次授权裁剪的有效成品预留。 */
+    @GetMapping("/{id}/finished-holds")
+    @SaCheckPermission(value = {"order:productionorder:query", "stock:finished:query"}, type = "admin")
+    @Operation(summary = "查询生产订单成品预留")
+    public ResponseDTO<java.util.List<FinishedHoldVO>> queryFinishedHolds(@PathVariable Long id) {
+        return ResponseDTO.ok(finishedHolds.queryList(id));
+    }
+
+    /** 候选批次限于生产订单配码和当前仓库。 */
+    @GetMapping("/{id}/finished-lots")
+    @SaCheckPermission(value = {"order:productionorder:query", "stock:finished:query", "order:productionorder:holdFinished"}, type = "admin")
+    @Operation(summary = "查询订单可预留成品批次")
+    public ResponseDTO<java.util.List<FinishedHoldVO>> queryFinishedLots(@PathVariable Long id,
+            @RequestParam Long lineId, @RequestParam Long warehouseId) {
+        return ResponseDTO.ok(finishedHolds.candidates(id, lineId, warehouseId));
+    }
+
+    /** 预留批次，沿用订单版本。 */
+    @PostMapping("/finished-holds")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"order:productionorder:query", "stock:finished:query", "order:productionorder:holdFinished"}, type = "admin")
+    @Operation(summary = "生产订单预留成品")
+    public ResponseDTO<Void> createFinishedHold(@Valid @RequestBody FinishedHoldAddDTO input) {
+        finishedHolds.create(input);
+        return ResponseDTO.ok();
+    }
+
+    /** 释放不会增加账面库存。 */
+    @PutMapping("/finished-holds/releases")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"order:productionorder:query", "stock:finished:query", "order:productionorder:releaseFinished"}, type = "admin")
+    @Operation(summary = "生产订单释放成品预留")
+    public ResponseDTO<Void> executeReleaseFinishedHold(@Valid @RequestBody FinishedHoldAddDTO.Release input) {
+        finishedHolds.release(input);
+        return ResponseDTO.ok();
+    }
+
+    /**
+     * 调整已审订单用料。复核版本及分区状态，再更新受影响制单。
+     * @param input 单耗和损耗变化行
+     * @return 实际刷新的制单数
+     */
+    @PutMapping("/bom/adjustments")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"order:productionorder:query", "order:productionorder:update",
+            "order:productionorder:adjustBom", "order:productionorder:refreshBom", "mps:order:query",
+            "mps:order:update", "mps:order:refreshBom", "product:item:query"}, type = "admin")
+    @Operation(summary = "调整订单用料并刷新制单")
+    public ResponseDTO<Integer> updateBom(@Valid @RequestBody ProductionAdjustmentDTO.Bom input) {
+        return ResponseDTO.ok(service.adjustBom(input));
+    }
+
+    /**
+     * 按当前订单逐张检查制单用料，仅更新变化的草稿。
+     * @param input 生产订单及当前版本
+     * @return 实际刷新的制单数
+     */
+    @PutMapping("/bom/snapshots")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"order:productionorder:query", "order:productionorder:refreshBom",
+            "mps:order:query", "mps:order:update", "mps:order:refreshBom", "product:item:query"}, type = "admin")
+    @Operation(summary = "刷新制单用料")
+    public ResponseDTO<Integer> updateBomSnapshots(@Valid @RequestBody OrderActionDTO input) {
+        return ResponseDTO.ok(service.refreshBom(input));
+    }
+
+    /** 提交生产订单。 */
+    @PutMapping("/reviews/submit")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"order:productionorder:query", "order:productionorder:submit"}, type = "admin")
+    @Operation(summary = "提交生产订单")
+    public ResponseDTO<Void> updateSubmit(@Valid @RequestBody OrderActionDTO input) {
+        service.reviewProduction(input, "submit");
+        return ResponseDTO.ok();
+    }
+
+    /** 撤回生产订单。 */
+    @PutMapping("/reviews/withdraw")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"order:productionorder:query", "order:productionorder:withdraw"}, type = "admin")
+    @Operation(summary = "撤回生产订单")
+    public ResponseDTO<Void> updateWithdraw(@Valid @RequestBody OrderActionDTO input) {
+        service.reviewProduction(input, "withdraw");
+        return ResponseDTO.ok();
+    }
+
+    /** 下发生产订单。 */
+    @PutMapping("/reviews/release")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"order:productionorder:query", "order:productionorder:release"}, type = "admin")
+    @Operation(summary = "下发生产订单，可同批下发最多 50 张")
+    public ResponseDTO<Void> updateRelease(@Valid @RequestBody ProductionReleaseDTO input) {
+        service.releaseProduction(input);
+        return ResponseDTO.ok();
+    }
+
+    /** 撤回下发。 */
+    @PutMapping("/reviews/recall")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"order:productionorder:query", "order:productionorder:recall"}, type = "admin")
+    @Operation(summary = "撤回下发")
+    public ResponseDTO<Void> updateRecall(@Valid @RequestBody OrderActionDTO input) {
+        service.reviewProduction(input, "recall");
+        return ResponseDTO.ok();
+    }
+
+    /** 审核款色。 */
+    @PutMapping("/reviews/approveColors")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"order:productionorder:query", "order:productionorder:approveColors"}, type = "admin")
+    @Operation(summary = "审核款色")
+    public ResponseDTO<Void> updateApproveColors(@Valid @RequestBody OrderActionDTO input) {
+        service.reviewProduction(input, "approveColors");
+        return ResponseDTO.ok();
+    }
+
+    /** 撤审款色。 */
+    @PutMapping("/reviews/unapproveColors")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"order:productionorder:query", "order:productionorder:unapproveColors"}, type = "admin")
+    @Operation(summary = "撤审款色")
+    public ResponseDTO<Void> updateUnapproveColors(@Valid @RequestBody OrderActionDTO input) {
+        service.reviewProduction(input, "unapproveColors");
+        return ResponseDTO.ok();
+    }
+
+    /** 审核箱规配比。 */
+    @PutMapping("/reviews/approvePacking")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"order:productionorder:query", "order:productionorder:approvePacking"}, type = "admin")
+    @Operation(summary = "审核箱规配比")
+    public ResponseDTO<Void> updateApprovePacking(@Valid @RequestBody OrderActionDTO input) {
+        service.reviewProduction(input, "approvePacking");
+        return ResponseDTO.ok();
+    }
+
+    /** 撤审箱规配比。 */
+    @PutMapping("/reviews/unapprovePacking")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"order:productionorder:query", "order:productionorder:unapprovePacking"}, type = "admin")
+    @Operation(summary = "撤审箱规配比")
+    public ResponseDTO<Void> updateUnapprovePacking(@Valid @RequestBody OrderActionDTO input) {
+        service.reviewProduction(input, "unapprovePacking");
+        return ResponseDTO.ok();
+    }
+
+    /** 审核工时。 */
+    @PutMapping("/reviews/approveHours")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"order:productionorder:query", "order:productionorder:approveHours"}, type = "admin")
+    @Operation(summary = "审核工时")
+    public ResponseDTO<Void> updateApproveHours(@Valid @RequestBody OrderActionDTO input) {
+        service.reviewProduction(input, "approveHours");
+        return ResponseDTO.ok();
+    }
+
+    /** 撤审工时。 */
+    @PutMapping("/reviews/unapproveHours")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"order:productionorder:query", "order:productionorder:unapproveHours"}, type = "admin")
+    @Operation(summary = "撤审工时")
+    public ResponseDTO<Void> updateUnapproveHours(@Valid @RequestBody OrderActionDTO input) {
+        service.reviewProduction(input, "unapproveHours");
+        return ResponseDTO.ok();
+    }
+
+    /** 审核生产说明。 */
+    @PutMapping("/reviews/approveInstructions")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"order:productionorder:query", "order:productionorder:approveInstructions"}, type = "admin")
+    @Operation(summary = "审核生产说明")
+    public ResponseDTO<Void> updateApproveInstructions(@Valid @RequestBody OrderActionDTO input) {
+        service.reviewProduction(input, "approveInstructions");
+        return ResponseDTO.ok();
+    }
+
+    /** 撤审生产说明。 */
+    @PutMapping("/reviews/unapproveInstructions")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"order:productionorder:query", "order:productionorder:unapproveInstructions"}, type = "admin")
+    @Operation(summary = "撤审生产说明")
+    public ResponseDTO<Void> updateUnapproveInstructions(@Valid @RequestBody OrderActionDTO input) {
+        service.reviewProduction(input, "unapproveInstructions");
+        return ResponseDTO.ok();
+    }
+
+    /** 审核面料用料。 */
+    @PutMapping("/reviews/approveFabric")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"order:productionorder:query", "order:productionorder:approveFabric"}, type = "admin")
+    @Operation(summary = "审核面料用料")
+    public ResponseDTO<Void> updateApproveFabric(@Valid @RequestBody OrderActionDTO input) {
+        service.reviewProduction(input, "approveFabric");
+        return ResponseDTO.ok();
+    }
+
+    /** 撤审面料用料。 */
+    @PutMapping("/reviews/unapproveFabric")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"order:productionorder:query", "order:productionorder:unapproveFabric"}, type = "admin")
+    @Operation(summary = "撤审面料用料")
+    public ResponseDTO<Void> updateUnapproveFabric(@Valid @RequestBody OrderActionDTO input) {
+        service.reviewProduction(input, "unapproveFabric");
+        return ResponseDTO.ok();
+    }
+
+    /** 审核辅料用料。 */
+    @PutMapping("/reviews/approveAccessory")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"order:productionorder:query", "order:productionorder:approveAccessory"}, type = "admin")
+    @Operation(summary = "审核辅料用料")
+    public ResponseDTO<Void> updateApproveAccessory(@Valid @RequestBody OrderActionDTO input) {
+        service.reviewProduction(input, "approveAccessory");
+        return ResponseDTO.ok();
+    }
+
+    /** 撤审辅料用料。 */
+    @PutMapping("/reviews/unapproveAccessory")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"order:productionorder:query", "order:productionorder:unapproveAccessory"}, type = "admin")
+    @Operation(summary = "撤审辅料用料")
+    public ResponseDTO<Void> updateUnapproveAccessory(@Valid @RequestBody OrderActionDTO input) {
+        service.reviewProduction(input, "unapproveAccessory");
+        return ResponseDTO.ok();
+    }
+
+    /** 模拟下载仅从本地有权使用的已审订单生成预览。 */
+    @GetMapping("/sandbox-source/{id}")
+    @SaCheckPermission(value = {"order:productionorder:query", "order:productionorder:import",
+            "order:productionorder:add", "order:productionorder:sandboxImport"}, type = "admin")
+    @Operation(summary = "模拟 ERP 生产订单下载")
+    public ResponseDTO<TradeOrderVO> querySandboxSource(@PathVariable Long id) {
+        return ResponseDTO.ok(service.productionSandbox(id));
+    }
 
     /**
      * 分页查询生产订单。
@@ -231,10 +487,54 @@ public class ProductionOrderController {
     @GetMapping("/exports")
     @SaCheckPermission(value = {"order:productionorder:query", "order:productionorder:export"}, type = "admin")
     public void export(@Valid @ModelAttribute TradeOrderQueryDTO query, HttpServletResponse response) throws IOException {
-        ExcelUtil.exportExcel(response, "生产订单.xlsx", TradeOrderExcelVO.class, service.exportRows(query), TradeOrderExcelVO.columnKeys());
+        // 在导出事务中取得同批固定行与授权动态列。
+        var sheet = service.exportRows(query);
+        // 开流前由公共工具再次核验固定列权限和动态列行数。
+        ExcelUtil.exportExcelWithDynamicColumns(response, "生产订单.xlsx", TradeOrderExcelVO.class,
+                sheet.rows(), TradeOrderExcelVO.columnKeys(), sheet.columns());
     }
 
     private final TradeOrderImporter importer;
+    @jakarta.annotation.Resource
+    private ProductionBomImporter bomImporter;
+
+    /** 打印与预览都重新读取授权的生产订单，复核范围和导出权限。 */
+    @GetMapping("/{id}/print")
+    @SaCheckPermission(value = {"order:productionorder:query", "order:productionorder:export"}, type = "admin")
+    @Operation(summary = "预览生产订单打印内容")
+    public ResponseDTO<TradeOrderVO> queryPrint(@PathVariable Long id) {
+        return ResponseDTO.ok(service.queryDetail(id));
+    }
+
+    /** 单独下载订单 BOM 模板，列按可见和新增权限生成。 */
+    @GetMapping("/bom/import-template")
+    @SaCheckPermission(value = {"order:productionorder:query", "order:productionorder:update",
+            "order:productionorder:import", "product:item:query"}, type = "admin")
+    @Operation(summary = "下载生产订单 BOM 导入模板")
+    public void downloadBomTemplate(HttpServletResponse response) throws IOException {
+        bomImporter.downloadTemplate(response);
+    }
+
+    /** 验证来源和原单版本后整批追加，任何一行失败都不改变草稿。 */
+    @PostMapping("/bom/imports/excel")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"order:productionorder:query", "order:productionorder:update",
+            "order:productionorder:import", "product:item:query"}, type = "admin")
+    @Operation(summary = "导入生产订单 BOM")
+    public ResponseDTO<ExcelImportResultVO<ProductionBomImportDTO>> importBomExcel(@RequestParam("file") MultipartFile file) {
+        return ResponseDTO.ok(bomImporter.importExcel(file));
+    }
+
+    /** 整批重验修正行，与文件导入走同一套事务及校验。 */
+    @PostMapping("/bom/imports")
+    @RepeatSubmit
+    @OperateLog(recordResponseData = false)
+    @SaCheckPermission(value = {"order:productionorder:query", "order:productionorder:update",
+            "order:productionorder:import", "product:item:query"}, type = "admin")
+    @Operation(summary = "提交修正后的生产订单 BOM")
+    public ResponseDTO<ExcelImportResultVO<ProductionBomImportDTO>> importBomRows(@RequestBody ExcelImportRequestDTO<ProductionBomImportDTO> request) {
+        return ResponseDTO.ok(bomImporter.importRows(request));
+    }
 
     @Operation(summary = "下载生产订单导入模板")
     @GetMapping("/import-template")
@@ -271,6 +571,14 @@ public class ProductionOrderController {
         return ResponseDTO.ok(service.productionSnapshots(itemId));
     }
 
+    /** 只读同款生产订单快照，转入的草稿仍由整单保存复核。 */
+    @GetMapping("/snapshots/same-style")
+    @SaCheckPermission(value = {"order:productionorder:query", "order:productionorder:transfer", "product:item:query"}, type = "admin")
+    @Operation(summary = "按同款生产单带入用料与尺寸")
+    public ResponseDTO<TradeOrderVO> querySameStyle(@RequestParam String orderNo, @RequestParam Long itemId) {
+        return ResponseDTO.ok(service.sameStyle(orderNo, itemId));
+    }
+
     @GetMapping("/{id}/history")
     @SaCheckPermission(value = {"order:productionorder:query","support:dataChangeLog:query"}, type = "admin")
     @Operation(summary = "查询当前单据最近一百次操作")
@@ -278,13 +586,20 @@ public class ProductionOrderController {
         return ResponseDTO.ok(service.history(id));
     }
 
-    /** 先校验生产订单和记录查询权限，再按单头范围分页返回可查看的逐行历史。 */
+    /**
+     * 查询生产订单逐行调整历史。
+     * 执行流程：校验查询权限 -> 绑定表头与分页条件 -> 返回授权范围内的历史。
+     * @param id 生产订单主键
+     * @param query 表头与分页条件
+     * @return 调整轨迹分页结果
+     */
     @GetMapping("/{id}/adjustments/history")
     @SaCheckPermission(value = {"order:productionorder:query", "support:dataChangeLog:query"}, type = "admin")
     @Operation(summary = "分页查询生产订单 PO 调整轨迹")
     public ResponseDTO<PageResult<AdjustmentHistoryVO>> queryAdjustmentHistory(
-            @PathVariable Long id, @Valid @ModelAttribute PageParam query) {
-        return ResponseDTO.ok(service.adjustmentHistory(id, query.getPageNum(), query.getPageSize()));
+            @PathVariable Long id, @Valid @ModelAttribute AdjustmentHistoryQueryDTO query) {
+        // 保留筛选和排序条件，由服务层统一校验单据与列权限。
+        return ResponseDTO.ok(service.adjustmentHistory(id, query));
     }
 
     /** 申请调整，由生产订单范围和原版本共同约束。 */

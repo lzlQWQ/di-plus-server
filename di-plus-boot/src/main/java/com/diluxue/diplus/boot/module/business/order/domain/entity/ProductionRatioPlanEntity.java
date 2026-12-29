@@ -59,6 +59,16 @@ public class ProductionRatioPlanEntity extends ProductionSnapshotEntity {
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private Integer packCount;
 
+    /** 箱数。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private Integer boxCount;
+
+    /** 散件数。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private Integer looseQty;
+
     /** 备注。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @TableField(updateStrategy = FieldStrategy.ALWAYS)

@@ -188,6 +188,13 @@ public class TradeOrderAddDTO {
     @Positive
     private Long bankAccountId;
 
+    /** 采购合同抬头。 */
+    @SerializeAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Positive
+    private Long contractTitleId;
+
     /** 合同条款。 */
     @SerializeAsString
     @AuditField(policy = AuditFieldPolicy.IGNORE)

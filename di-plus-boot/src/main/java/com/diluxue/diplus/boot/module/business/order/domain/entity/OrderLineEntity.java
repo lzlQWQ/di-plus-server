@@ -19,6 +19,21 @@ import lombok.EqualsAndHashCode;
 @EqualsAndHashCode(callSuper = true)
 @TableName(value = "trade_order_line", autoResultMap = true)
 public class OrderLineEntity extends BaseEntity {
+    /** 引入实裁超额的补料行不可改挂其他裁剪计划。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @TableField(updateStrategy = FieldStrategy.NEVER)
+    private Long cuttingPlanId;
+
+    /** 固定选单版本，撤审后须重新选单。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @TableField(updateStrategy = FieldStrategy.NEVER)
+    private Integer cuttingPlanVersion;
+
+    /** 申购行建议供应商。采购单实际供应商始终在采购单头。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private Long suggestedSupplierId;
+
     /** 申购行余量归属的采购单，仅结案及撤审在锁内更新。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @TableField(updateStrategy = FieldStrategy.NEVER)

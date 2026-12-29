@@ -72,6 +72,29 @@ public class ProductionBomUpdateDTO extends ProductionSnapshotPatch implements D
     @Size(max = 120)
     private String usageName;
 
+    /** 物料来源按生产订单冻结。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Pattern(regexp = "采购|加工|客供|厂供|库存|代购|包料", message = "请选择有效的订单用料来源")
+    private String mateSource;
+
+    /** 允许明确取消备料标记。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    private Boolean spareFlag;
+
+    /** 标记该字段由客户端显式提交。 */
+    public void setMateSource(String input) {
+        record("mateSource");
+        this.mateSource = input;
+    }
+
+    /** 区分未提交、清空和取消标记。 */
+    public void setSpareFlag(Boolean input) {
+        record("spareFlag");
+        this.spareFlag = input;
+    }
+
     /** 记录使用部位显式提交。 */
     public void setUsageName(String input) {
         record("usageName");

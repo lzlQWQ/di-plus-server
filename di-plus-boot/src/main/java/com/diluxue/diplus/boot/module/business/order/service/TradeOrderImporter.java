@@ -244,7 +244,8 @@ public class TradeOrderImporter extends AbstractExcelImporter<TradeOrderImportDT
             new Column("purpose", "用途", true, TradeOrderImportDTO::getPurpose),
             new Column("minQty", "起订量", true, TradeOrderImportDTO::getMinQty),
             new Column("priceType", "价格类型", true, TradeOrderImportDTO::getPriceType),
-            new Column("mateSource", "物料来源", true, TradeOrderImportDTO::getMateSource));
+            new Column("mateSource", "物料来源", true, TradeOrderImportDTO::getMateSource),
+            new Column("suggestedSupplierId", "建议供应商", true, TradeOrderImportDTO::getSuggestedSupplierId));
 
     @Override
     protected void checkAccess() {
@@ -266,7 +267,7 @@ public class TradeOrderImporter extends AbstractExcelImporter<TradeOrderImportDT
         for (var column : COLUMNS) {
             // 生产单位在申购时可选，采购合同和付款信息留待正式转单。
             if (column.line() && !lines) continue;
-            if (!requisition && "requestType".equals(column.key())) continue;
+            if (!requisition && Set.of("requestType", "suggestedSupplierId").contains(column.key())) continue;
             if (requisition && EXCLUDED_ON_REQUEST.contains(column.key())) continue;
             if ((production ? PURCHASE : PRODUCTION).contains(column.key())
                     && !(requisition && "factoryId".equals(column.key()))) continue;
@@ -308,8 +309,10 @@ public class TradeOrderImporter extends AbstractExcelImporter<TradeOrderImportDT
     @Override
     protected Set<Integer> legacyColumnCounts() {
         var keys = allowedKeys();
-        // 申购不接受截短模板，原采购和生产模板的列数不包含申购类型。
-        if (OrderKind.current() != null && OrderKind.current().requisition()) return Set.of();
+        // 旧申购模板只缺少末尾的行建议供应商，仍须完整匹配其余列与原顺序。
+        if (OrderKind.current() != null && OrderKind.current().requisition()) {
+            return keys.contains("suggestedSupplierId") ? Set.of(keys.size() - 1) : Set.of();
+        }
         // 既有生产模板含 PO，采购模板的 PO 与选单新增列一起追加，不能改变原列位置。
         boolean production = OrderKind.current() == OrderKind.PRODUCTION_ORDER;
         var counts = new HashSet<Integer>();
@@ -326,7 +329,8 @@ public class TradeOrderImporter extends AbstractExcelImporter<TradeOrderImportDT
         var keys = allowedKeys();
         boolean production = OrderKind.current() == OrderKind.PRODUCTION_ORDER;
         return COLUMNS.stream().filter(column -> keys.contains(column.key()))
-                .sorted(java.util.Comparator.comparing(column -> !production && "po".equals(column.key())))
+                .sorted(java.util.Comparator.comparingInt(column -> "suggestedSupplierId".equals(column.key()) ? 2
+                        : !production && "po".equals(column.key()) ? 1 : 0))
                 .map(column -> ExcelImportTemplateColumnBO.builder().fieldName(column.key()).title(column.title()).build()).toList();
     }
 
@@ -370,6 +374,9 @@ public class TradeOrderImporter extends AbstractExcelImporter<TradeOrderImportDT
             header.setPartyId(match(sources, "partyId", v.getPartyId(), null, n, errors));
             header.setExternalNo(StringUtils.stripToNull(v.getExternalNo()));
             child.setItemId(match(sources, "itemId", v.getItemId(), null, n, errors));
+            if (OrderKind.current() != null && OrderKind.current().requisition()) {
+                child.setSuggestedSupplierId(match(sources, "suggestedSupplierId", v.getSuggestedSupplierId(), null, n, errors));
+            }
             child.setSpec(StringUtils.stripToNull(v.getSpec()));
             child.setColor(StringUtils.stripToNull(v.getColor()));
             child.setSizeName(StringUtils.stripToNull(v.getSizeName()));
@@ -610,6 +617,10 @@ public class TradeOrderImporter extends AbstractExcelImporter<TradeOrderImportDT
         var sources = new HashMap<String, Map<String, Long>>();
         // 申购未指定建议供应商时，无需供应商档案权限。
         if (lookups.containsKey("partyId")) sources.put("partyId", refs.importParties());
+        if (OrderKind.current() != null && OrderKind.current().requisition() && lookups.containsKey("suggestedSupplierId")) {
+            sources.computeIfAbsent("suggestedSupplierId", key -> sources.containsKey("partyId")
+                    ? sources.get("partyId") : refs.importParties());
+        }
         sources.put("itemId", refs.importItems(lookups.getOrDefault("itemId", Set.of())));
         if (lookups.containsKey("companyId")) {
             requireSource("basic:company", "basicCompany", "name");

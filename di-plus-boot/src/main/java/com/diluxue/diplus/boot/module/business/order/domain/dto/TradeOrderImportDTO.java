@@ -31,6 +31,10 @@ public class TradeOrderImportDTO {
     @NotBlank
     @Size(max = 160)
     private String itemId;
+    /** 仅面辅料申购按有效供应商名称匹配。 */
+    @Size(max = 160)
+    private String suggestedSupplierId;
+
     /** 规格。 */
     @Size(max = 180)
     private String spec;

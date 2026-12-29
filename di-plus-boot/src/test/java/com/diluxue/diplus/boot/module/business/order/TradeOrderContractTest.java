@@ -3,6 +3,7 @@ package com.diluxue.diplus.boot.module.business.order;
 import com.diluxue.diplus.base.common.domain.UserPermission;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.util.BizNoUtil;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.module.support.excelimport.domain.dto.ExcelImportRequestDTO;
 import com.diluxue.diplus.base.module.support.excelimport.domain.dto.ExcelImportRowDTO;
@@ -14,6 +15,7 @@ import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEnt
 import com.diluxue.diplus.boot.module.business.order.domain.vo.OrderLineVO;
 import com.diluxue.diplus.boot.module.business.order.domain.vo.TradeOrderExcelVO;
 import com.diluxue.diplus.boot.module.business.order.domain.vo.TradeOrderVO;
+import com.diluxue.diplus.boot.module.business.order.service.OrderKind;
 import com.diluxue.diplus.boot.module.business.order.service.OrderReferences;
 import com.diluxue.diplus.boot.module.business.order.service.OrderRules;
 import com.diluxue.diplus.boot.module.business.order.service.TradeOrderImporter;
@@ -36,6 +38,53 @@ class TradeOrderContractTest {
     @AfterEach
     void clear() {
         RequestUtil.remove();
+    }
+
+    /** 执行流程：从生产单进入申购 -> 按面辅类型转采购 -> 正常和异常退出均恢复原编号类型。 */
+    @Test
+    void nestedTransfersUseTargetPrefixesAndRestoreTheSourceOnFailure() {
+        // 使用不占号的统一预览核实来源、采购和回退三个阶段。
+        assertNull(OrderKind.current());
+        OrderKind.PRODUCTION_ORDER.withTarget(() -> {
+            // 生产单转面料申购后，采购阶段应切换到面料采购前缀。
+            assertTrue(BizNoUtil.example(OrderKind.current().number).matches("MO[0-9]{12}0000"));
+            OrderKind.FABRIC_REQUISITION.withTarget(() -> {
+                assertEquals("FR", OrderKind.current().number.getPrefix());
+                String purchase = OrderKind.FABRIC_PURCHASE.withTarget(() -> BizNoUtil.example(OrderKind.current().number));
+                assertTrue(purchase.matches("FC[0-9]{12}0000"));
+                assertSame(OrderKind.FABRIC_REQUISITION, OrderKind.current());
+                return null;
+            });
+            // 模拟辅料采购校验失败，异常不能污染外层申购和原生产单。
+            OrderKind.ACCESSORY_REQUISITION.withTarget(() -> {
+                assertEquals("AR", OrderKind.current().number.getPrefix());
+                assertThrows(IllegalStateException.class, () -> OrderKind.ACCESSORY_PURCHASE.withTarget(() -> {
+                    assertTrue(BizNoUtil.example(OrderKind.current().number).matches("AC[0-9]{12}0000"));
+                    throw new IllegalStateException("模拟转采购失败");
+                }));
+                assertSame(OrderKind.ACCESSORY_REQUISITION, OrderKind.current());
+                return null;
+            });
+            // 两个分支结束后仍处于原生产订单的权限和发号上下文。
+            assertSame(OrderKind.PRODUCTION_ORDER, OrderKind.current());
+            return null;
+        });
+        // 同一工作线程复用时不得继承上次采购的上下文。
+        assertNull(OrderKind.current());
+    }
+
+    /** 执行流程：准备旧格式单号和外部参照 -> 展开采购导出 -> 验证并存且不补发新号。 */
+    @Test
+    void historicalPurchaseNumberAndExternalReferenceKeepTheirOriginalFormat() {
+        // 历史已审采购单中原单号和厂方号码按文本分别维护。
+        var historical = new TradeOrderVO();
+        historical.setOrderNo("MP202512-0007");
+        historical.setExternalNo("0001-旧/厂");
+        historical.setStatus("APPROVED");
+        // 业务输出使用原值，不按当前 FC 或 AC 格式重新拼装。
+        var flat = TradeOrderExcelVO.flatten(List.of(historical), mock(FieldAccess.class));
+        assertEquals("MP202512-0007", flat.getFirst().getOrderNo());
+        assertEquals("0001-旧/厂", flat.getFirst().getExternalNo());
     }
 
     @Test

@@ -51,6 +51,17 @@ public class ProductionBomAddDTO implements DetailColumn {
     @Size(max = 120)
     private String usageName;
 
+    /** 物料来源按生产订单冻结。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Pattern(regexp = "采购|加工|客供|厂供|库存|代购|包料", message = "请选择有效的订单用料来源")
+    private String mateSource;
+
+    /** 允许明确取消备料标记。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    private Boolean spareFlag;
+
     /** 物料规格。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP)

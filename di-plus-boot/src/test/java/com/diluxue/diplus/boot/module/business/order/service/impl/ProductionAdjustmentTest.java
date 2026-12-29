@@ -1,6 +1,10 @@
 package com.diluxue.diplus.boot.module.business.order.service.impl;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
@@ -8,11 +12,17 @@ import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.boot.module.business.order.controller.admin.ProductionOrderController;
 import com.diluxue.diplus.boot.module.business.order.dao.*;
 import com.diluxue.diplus.boot.module.business.order.domain.dto.*;
+import com.diluxue.diplus.boot.module.business.order.domain.dto.query.AdjustmentHistoryQueryDTO;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.*;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.service.WarehouseMaterialPolicies;
+import com.diluxue.diplus.boot.module.business.material.pricing.service.PricingMatch;
+import com.diluxue.diplus.boot.module.business.order.service.OrderKind;
+import org.springframework.test.util.ReflectionTestUtils;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.*;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.web.context.request.RequestContextHolder;
@@ -28,9 +38,12 @@ class ProductionAdjustmentTest {
     private final OrderLineDao lines = mock(OrderLineDao.class);
     private final AdjustmentHistoryDao history = mock(AdjustmentHistoryDao.class);
     private final FieldAccess fields = mock(FieldAccess.class);
+    // 范围包装器保留原查询，原单锁与可见性由后续 DAO 模拟结果控制。
+    private final DataScopeOperations scopes = mock(DataScopeOperations.class, call ->
+            List.of("query", "read").contains(call.getMethod().getName()) ? call.getArgument(0) : RETURNS_DEFAULTS.answer(call));
     private final ProductionAdjustmentHistory log = new ProductionAdjustmentHistory(history, fields);
-    private final TradeOrderServiceImpl service = new TradeOrderServiceImpl(mock(DemandLedger.class), orders, lines, null, null, null, log,
-            mock(DataScopeOperations.class), null, fields, null, null, null, null, null, null, null);
+    private final TradeOrderServiceImpl service = new TradeOrderServiceImpl(mock(DemandLedger.class), orders, lines, mock(PurchaseSettlement.class), null, null, log,
+            scopes, null, fields, null, null, null, null, null, null, null);
     private final TradeOrderEntity order = new TradeOrderEntity();
     private final OrderLineEntity first = new OrderLineEntity();
     private final OrderLineEntity other = new OrderLineEntity();
@@ -41,7 +54,7 @@ class ProductionAdjustmentTest {
     void setup() throws Exception {
         var request = new MockHttpServletRequest();
         request.setAttribute(HandlerMapping.BEST_MATCHING_HANDLER_ATTRIBUTE, new HandlerMethod(
-                new ProductionOrderController(service, null),
+                new ProductionOrderController(service, null, null),
                 ProductionOrderController.class.getMethod("updateApplyAdjustment", ProductionAdjustmentDTO.class)));
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
         var user = mock(RequestUser.class);
@@ -90,6 +103,40 @@ class ProductionAdjustmentTest {
         change.setQuantity(new BigDecimal("21"));
         input.setChanges(List.of(change));
         return input;
+    }
+
+    /** 执行流程：复用已审原单 -> 模拟授权的行调价 -> 比对版本、金额及历史。 */
+    @Test
+    void repriceUpdatesOnlyChangedLineAndKeepsHistory() {
+        // 初始来源保留两行，改价只动第一行。其他模块的档案授权在独立校验用例中覆盖。
+        order.setKind(OrderKind.ACCESSORY_PURCHASE.name());
+        ReflectionTestUtils.setField(service, "purchaseReview", mock(PurchaseReview.class));
+        ReflectionTestUtils.setField(service, "warehouseMaterialPolicies", mock(WarehouseMaterialPolicies.class));
+        var pricing = mock(PricingMatch.class);
+        when(pricing.purchase(any(), any(), any())).thenReturn(1);
+        ReflectionTestUtils.setField(service, "pricingMatch", pricing);
+        var price = new PurchasePriceDTO.Change();
+        price.setId(first.getId());
+        price.setPrice(new BigDecimal("0.00000001"));
+        var input = new PurchasePriceDTO();
+        input.setId(7L);
+        input.setVersion(4);
+        input.setReason("  确认报价  ");
+        input.setChanges(List.of(price));
+        OrderKind.ACCESSORY_PURCHASE.withTarget(() -> {
+            service.updatePrices(input);
+            return null;
+        });
+        assertEquals(new BigDecimal("12.31234570"), order.getTotalAmount());
+        assertEquals(new BigDecimal("15.39043213"), order.getLocalAmount());
+        assertEquals(1, events.size());
+        assertEquals(4, events.getFirst().getOrderVersion());
+        assertEquals(first.getPrice(), events.getFirst().getOldPrice());
+        assertEquals(price.getPrice(), events.getFirst().getNewPrice());
+        assertEquals("确认报价", events.getFirst().getReason());
+        assertNull(events.getFirst().getNewPo());
+        verify(lines).update(any(OrderLineEntity.class), any());
+        verify(pricing).recordAdjustment(7L, 1);
     }
 
     /** 申请不提前改金额，通过后只更新真正变动的行，审批快照保留原始值。 */
@@ -146,7 +193,7 @@ class ProductionAdjustmentTest {
         var page = new Page<AdjustmentHistoryEntity>(1, 20, 1);
         page.setRecords(List.of(rejected));
         when(history.selectPage(any(Page.class), any())).thenReturn(page);
-        var row = service.adjustmentHistory(7L, 1, 20).getList().getFirst();
+        var row = service.adjustmentHistory(7L, historyQuery()).getList().getFirst();
         assertNull(row.getOperatorName());
         assertNull(row.getAdjustmentReason());
         assertNull(row.getOldPo());
@@ -154,7 +201,100 @@ class ProductionAdjustmentTest {
         assertEquals("交期太紧", row.getReply());
         assertEquals(new BigDecimal("21"), row.getNewQuantity());
         when(fields.canView("fabricPurchaseLine", "quantity")).thenReturn(false);
-        assertEquals(0L, service.adjustmentHistory(7L, 1, 20).getTotal());
+        assertEquals(0L, service.adjustmentHistory(7L, historyQuery()).getTotal());
+    }
+
+    /**
+     * 创建未附加表头条件的调整历史查询。
+     * 执行流程：指定首页 -> 指定每页条数。
+     * @return 默认分页条件
+     */
+    private AdjustmentHistoryQueryDTO historyQuery() {
+        // 保持原测试的页码与条数。
+        var query = new AdjustmentHistoryQueryDTO();
+        query.setPageNum(1L);
+        query.setPageSize(20L);
+        return query;
+    }
+
+    /**
+     * 验证绑定参数、可见变更类型、稳定次序和分页参数同时传给持久层。
+     * 执行流程：构造第二页请求 -> 检查实际查询构造器 -> 核对返回总数。
+     */
+    @Test
+    void filtersAndSortsVisibleChangesBeforePaging() {
+        // 只初始化实体映射，不访问数据库。
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "history"), AdjustmentHistoryEntity.class);
+        // PO 新值不可读时只能查询件数发生变更的记录。
+        when(fields.canView("fabricPurchaseLine", "requestedPo")).thenReturn(false);
+        var query = historyQuery();
+        query.setPageNum(2L);
+        // 申请原因使用别名，通配符必须按字面匹配。
+        var filter = new PageParam.HeaderFilter();
+        filter.setField("adjustmentReason");
+        filter.setValue("A_%");
+        query.setHeaderFilters(List.of(filter));
+        // 原件数倒序应优先于业务默认顺序。
+        var sort = new PageParam.HeaderSort();
+        sort.setField("oldQuantity");
+        sort.setAsc(false);
+        query.setHeaderSort(sort);
+        // 在分页入口验证生成的条件与次序，防止改为在当前页内过滤。
+        when(history.selectPage(any(Page.class), any())).thenAnswer(call -> {
+            Page<AdjustmentHistoryEntity> page = call.getArgument(0);
+            LambdaQueryWrapper<AdjustmentHistoryEntity> wrapper = call.getArgument(1);
+            String sql = wrapper.getSqlSegment().replaceAll("\\s+", " ").replace(", ", ",");
+            assertTrue(sql.contains("order_id =") && sql.contains("new_quantity IS NOT NULL") && sql.contains("reason LIKE"), sql);
+            assertTrue(sql.contains("ORDER BY old_quantity DESC,order_version DESC,position_no ASC,id ASC"), sql);
+            assertTrue(wrapper.getParamNameValuePairs().containsValue("%A\\_\\%%"));
+            assertTrue(wrapper.getParamNameValuePairs().containsValue(7L));
+            assertEquals(2L, page.getCurrent());
+            assertEquals(20L, page.getSize());
+            page.setTotal(27L);
+            return page;
+        });
+        // 总数沿用数据库分页结果。
+        assertEquals(27L, service.adjustmentHistory(7L, query).getTotal());
+    }
+
+    /**
+     * 验证不可见、内部和重复表头均被拒绝。
+     * 执行流程：撤销单头和明细权限 -> 逐列验证筛选与排序 -> 检查未查询历史表。
+     */
+    @Test
+    void deniesHiddenUnknownOrDuplicateHeadersEvenForEmptyPages() {
+        // 先保留件数权限，验证不可见的单头和 PO 不能用于查排。
+        when(fields.canView("fabricPurchase", "updateBy")).thenReturn(false);
+        when(fields.canView("fabricPurchase", "updateTime")).thenReturn(false);
+        when(fields.canView("fabricPurchase", "adjustmentReason")).thenReturn(false);
+        when(fields.canView("fabricPurchase", "adjustmentReply")).thenReturn(false);
+        when(fields.canView("fabricPurchaseLine", "requestedPo")).thenReturn(false);
+        var query = historyQuery();
+        var sort = new PageParam.HeaderSort();
+        sort.setAsc(true);
+        var filter = new PageParam.HeaderFilter();
+        filter.setValue("A");
+        // 件数权限撤销后，即使无可见轨迹也不得跳过字段校验。
+        for (String key : List.of("operatorName", "time", "adjustmentReason", "reply", "oldPo", "newPo",
+                "orderId", "lineId", "orderVersion", "oldQuantity", "newQuantity")) {
+            if (key.equals("oldQuantity")) {
+                when(fields.canView("fabricPurchaseLine", "quantity")).thenReturn(false);
+            }
+            filter.setField(key);
+            query.setHeaderFilters(List.of(filter));
+            query.setHeaderSort(null);
+            assertThrows(BusinessException.class, () -> service.adjustmentHistory(7L, query), key);
+            sort.setField(key);
+            query.setHeaderFilters(null);
+            query.setHeaderSort(sort);
+            assertThrows(BusinessException.class, () -> service.adjustmentHistory(7L, query), key);
+        }
+        // 公共列仍需遵循平台重复筛选校验。
+        filter.setField("operation");
+        query.setHeaderSort(null);
+        query.setHeaderFilters(List.of(filter, filter));
+        assertThrows(BusinessException.class, () -> service.adjustmentHistory(7L, query));
+        verifyNoInteractions(history);
     }
 
     /** 金额越界时不占用版本也不留错误的待审批状态。 */
@@ -177,10 +317,10 @@ class ProductionAdjustmentTest {
         input.setVersion(3);
         assertThrows(BusinessException.class, () -> service.applyAdjustment(input));
         when(fields.canView("fabricPurchase", "lines")).thenReturn(false);
-        assertThrows(BusinessException.class, () -> service.adjustmentHistory(7L, 1, 20));
+        assertThrows(BusinessException.class, () -> service.adjustmentHistory(7L, historyQuery()));
         when(fields.canView("fabricPurchase", "lines")).thenReturn(true);
         when(orders.selectOne(any())).thenReturn(null);
-        assertThrows(BusinessException.class, () -> service.adjustmentHistory(7L, 1, 20));
+        assertThrows(BusinessException.class, () -> service.adjustmentHistory(7L, historyQuery()));
         verifyNoInteractions(history, lines);
     }
 

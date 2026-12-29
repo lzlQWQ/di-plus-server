@@ -43,6 +43,11 @@ public class ProductionMilestoneVO implements DetailColumn {
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "实际日期", editable = true, order = 3)
     private LocalDate actualDate;
 
+    /** 单件工时（分钟）。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单件工时（分钟）", editable = true, order = 5)
+    private Integer workMinutes;
+
     /** 备注。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "备注", editable = true, order = 4)
@@ -62,6 +67,10 @@ public class ProductionMilestoneVO implements DetailColumn {
         /** 实际日期。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "实际日期", editable = true, order = 3)
         private Boolean actualDate;
+
+        /** 单件工时（分钟）。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单件工时（分钟）", editable = true, order = 5)
+        private Boolean workMinutes;
 
         /** 备注。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "备注", editable = true, order = 4)

@@ -37,6 +37,16 @@ public class TradeOrderVO implements UserService.ApprovedRow, com.diluxue.diplus
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private Boolean autoCloseOddments;
 
+    /** 采购复审时间，只在面辅料采购入口可见。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "采购复审时间", editable = false, order = 187)
+    private LocalDateTime recheckedAt;
+
+    /** 工厂财审时间，只在面辅料采购入口可见。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "工厂财审时间", editable = false, order = 188)
+    private LocalDateTime factoryFinancedAt;
+
     /** 订单类别。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "订单类别", editable = true, order = 180)
@@ -206,6 +216,13 @@ public class TradeOrderVO implements UserService.ApprovedRow, com.diluxue.diplus
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "本方银行账号", editable = true, order = 19)
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private Long bankAccountId;
+
+    /** 采购合同抬头。 */
+    @SerializeAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "采购合同抬头", editable = true, order = 171)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Long contractTitleId;
 
     /** 合同条款。 */
     @SerializeAsString
@@ -406,6 +423,12 @@ public class TradeOrderVO implements UserService.ApprovedRow, com.diluxue.diplus
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private String bankAccountName;
 
+    /** 采购合同抬头快照。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "contractTitleId")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String contractTitleName;
+
     /** 合同条款快照。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "covenantId")
@@ -517,6 +540,12 @@ public class TradeOrderVO implements UserService.ApprovedRow, com.diluxue.diplus
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "物料清单", editable = true, order = 186)
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private List<ProductionBomVO> productionBom;
+
+    /** 受单据状态和业务分区各自字段权限约束。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "status")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private ProductionReviewVO productionReview;
 
     /** 本单可见套装组成，供用料子款选择，避免把后加的档案组成写进已保存的订单。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
@@ -806,6 +835,9 @@ public class TradeOrderVO implements UserService.ApprovedRow, com.diluxue.diplus
 
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "本方银行账号", editable = true, order = 19)
         private Boolean bankAccountId;
+
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "采购合同抬头", editable = true, order = 171)
+        private Boolean contractTitleId;
 
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "合同条款", editable = true, order = 20)
         private Boolean covenantId;

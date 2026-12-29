@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.order.service;
 
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.diluxue.diplus.boot.module.business.order.dao.TradeOrderDao;
 
 import java.util.function.Function;
@@ -21,6 +22,7 @@ import com.diluxue.diplus.boot.module.business.partner.supplier.service.PartnerS
 import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
 import com.diluxue.diplus.boot.module.business.order.domain.vo.TradeOrderVO;
+import com.diluxue.diplus.boot.module.business.order.domain.vo.OrderLineVO;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
@@ -38,6 +40,8 @@ import com.diluxue.diplus.boot.module.business.basic.deliverycompany.service.Bas
 import com.diluxue.diplus.boot.module.business.basic.transport.service.BasicTransportService;
 import com.diluxue.diplus.boot.module.business.partner.supplieraddress.service.PartnerSupplierAddressService;
 import com.diluxue.diplus.boot.module.business.basic.bankaccount.service.BasicBankAccountService;
+import com.diluxue.diplus.boot.module.business.basic.contract.service.BasicContractTitleService;
+import com.diluxue.diplus.boot.module.business.basic.contract.domain.entity.BasicContractTitleEntity;
 import com.diluxue.diplus.boot.module.business.basic.covenant.service.BasicCovenantService;
 import com.diluxue.diplus.boot.module.business.partner.factory.service.PartnerFactoryService;
 import com.diluxue.diplus.boot.module.business.product.brand.service.ProductBrandService;
@@ -70,6 +74,8 @@ public class OrderReferences {
     private final BasicTransportService basicTransport;
     private final PartnerSupplierAddressService partnerSupplierAddress;
     private final BasicBankAccountService basicBankAccount;
+    @jakarta.annotation.Resource
+    private BasicContractTitleService contractTitles;
     private final BasicCovenantService basicCovenant;
     private final PartnerFactoryService partnerFactory;
     private final PartnerSupplierService partnerSupplier;
@@ -121,7 +127,7 @@ public class OrderReferences {
         if (visible("productionOrder", "productionBom")) {
             keys.add("productionBom");
             for (String name : List.of("materialId", "itemId", "po", "quantity", "styleColor", "styleSize",
-                    "lossRate", "unitName", "usageName", "colorNumber", "specName", "remark"))
+                    "lossRate", "unitName", "usageName", "mateSource", "spareFlag", "colorNumber", "specName", "remark"))
                 if (visible("productionOrderBom", name)) keys.add("bom." + name);
         }
         if (visible("productionOrder", "season")) keys.add("lineSeason");
@@ -157,6 +163,22 @@ public class OrderReferences {
         return result;
     }
 
+    /** 下发前按当前账号重新核对加工厂与客户的资料范围，禁用及不可见来源不允许下发。 */
+    public void checkReleaseTarget(TradeOrderEntity row) {
+        check(current() == PRODUCTION_ORDER && row.getFactoryId() != null, "请先选择生产订单加工厂");
+        check(StringUtils.isNotBlank(label("factoryId", row.getFactoryId(), row.getPartyId())), "加工厂不可用");
+        if (row.getPartyId() != null) requireParty(row.getPartyId());
+    }
+
+    /**
+     * 写入新关联时取授权名称。
+     * 执行流程：无主键直接返回空 -> 按来源校验查询及字段 -> 复核可用状态 -> 返回单据留存文字。
+     * @param key 关联字段
+     * @param id 来源记录标识
+     * @param party 供应商地址须归属的往来单位
+     * @return 来源名称，清除关联时为空
+     * @throws BusinessException 来源不可用或权限不足
+     */
     private String label(String key, Long id, Long party) {
         if (id == null) return null;
         var kind = current();
@@ -183,6 +205,8 @@ public class OrderReferences {
             }
             case "currencyId" -> {
                 require("basic:currency", "basicCurrency", "name");
+                // 新选及复制必须与当期下拉一致，复用档案服务按上海业务日加共享锁核对有效期。
+                basicCurrency.verifyReference(id);
                 var v = basicCurrency.queryDetail(id);
                 yield v.getName();
             }
@@ -213,15 +237,25 @@ public class OrderReferences {
             }
             case "bankAccountId" -> {
                 require("basic:bankaccount", "basicBankAccount", "name");
-                var v = basicBankAccount.queryDetail(id);
-                check(!Boolean.TRUE.equals(v.getDisabledFlag()), "关联档案已停用");
+                // 在订单事务内锁定启用的账户，只取需要留存的名称，防止并发停用。
+                var v = basicBankAccount.getOne(Wrappers.lambdaQuery(BasicBankAccountEntity.class)
+                        .select(BasicBankAccountEntity::getName).eq(BasicBankAccountEntity::getId, id)
+                        .eq(BasicBankAccountEntity::getDisabledFlag, false).last("FOR SHARE"));
+                // 对删除与停用统一拒绝，避免推断已移除资料。
+                check(v != null, "银行账号已停用或移除，请重新选择");
                 yield v.getName();
             }
             case "covenantId" -> {
                 require("basic:covenant", "basicCovenant", "name");
-                var v = basicCovenant.queryDetail(id);
-                check(visible("basicCovenant", "covenantType") && kind.title.equals(v.getCovenantType()), "条款不适用于当前单据");
-                check(!Boolean.TRUE.equals(v.getDisabledFlag()), "关联档案已停用");
+                // 不以采购权限推断条款的适用单据。
+                require("basic:covenant", "basicCovenant", "covenantType");
+                // 只锁当前采购类型可用的条款，正文及付款方式仍以订单明确填写的内容为准。
+                var v = basicCovenant.getOne(Wrappers.lambdaQuery(BasicCovenantEntity.class)
+                        .select(BasicCovenantEntity::getName).eq(BasicCovenantEntity::getId, id)
+                        .eq(BasicCovenantEntity::getCovenantType, kind.title)
+                        .eq(BasicCovenantEntity::getDisabledFlag, false).last("FOR SHARE"));
+                // 避免跨单据挪用模板或引用并发停用的来源。
+                check(v != null, "条款已停用、移除或不适用于当前单据");
                 yield v.getName();
             }
             case "factoryId" -> {
@@ -328,6 +362,15 @@ public class OrderReferences {
                     .in(BasicDeliveryCompanyEntity::getId, deliveryCompanyIds).list()
                     .forEach(v -> access.put("deliveryCompanyId:" + v.getId(), true));
         }
+        // 采购抬头快照受本单及来源名称双重控制，批量复查来源存在性。
+        if (rows.stream().anyMatch(v -> v.getContractTitleId() != null)) {
+            var titleIds = identifiers(rows, "contractTitleId", TradeOrderVO::getContractTitleId);
+            if (!titleIds.isEmpty() && canRead("basic:contractTitle", "basicContractTitle", "name")) {
+                contractTitles.lambdaQuery().select(BasicContractTitleEntity::getId)
+                        .in(BasicContractTitleEntity::getId, titleIds).list()
+                        .forEach(v -> access.put("contractTitleId:" + v.getId(), true));
+            }
+        }
         var bankAccountIds = identifiers(rows, "bankAccountId", TradeOrderVO::getBankAccountId);
         if (!bankAccountIds.isEmpty() && canRead("basic:bankaccount", "basicBankAccount", "name")) {
             basicBankAccount.lambdaQuery().select(BasicBankAccountEntity::getId)
@@ -417,6 +460,10 @@ public class OrderReferences {
             row.setSupplierAddressId(null);
             row.setSupplierAddressName(null);
         }
+        if (!allowed(access, "contractTitleId", row.getContractTitleId(), row.getPartyId())) {
+            row.setContractTitleId(null);
+            row.setContractTitleName(null);
+        }
         if (!allowed(access, "bankAccountId", row.getBankAccountId(), row.getPartyId())) {
             row.setBankAccountId(null);
             row.setBankAccountName(null);
@@ -481,6 +528,14 @@ public class OrderReferences {
         if (old == null || !Objects.equals(row.getSupplierAddressId(), old.getSupplierAddressId())) {
             row.setSupplierAddressName(label("supplierAddressId", row.getSupplierAddressId(), row.getPartyId()));
         } else row.setSupplierAddressName(old.getSupplierAddressName());
+        // 抬头只适用于采购。选择、换公司时冻结名称，历史快照不随档案改名。
+        if (row.getContractTitleId() == null) row.setContractTitleName(null);
+        else if (old == null || !Objects.equals(old.getContractTitleId(), row.getContractTitleId())
+                || !Objects.equals(old.getCompanyId(), row.getCompanyId())) {
+            check((OrderKind.current() == OrderKind.FABRIC_PURCHASE || OrderKind.current() == OrderKind.ACCESSORY_PURCHASE)
+                    && visible("fabricPurchase", "contractTitleId") && visible("fabricPurchase", "companyId"), "无采购合同抬头引用权");
+            row.setContractTitleName(contractTitles.forOrder(row.getContractTitleId(), row.getCompanyId()).getName());
+        } else row.setContractTitleName(old.getContractTitleName());
         if (old == null || !Objects.equals(row.getBankAccountId(), old.getBankAccountId())) {
             row.setBankAccountName(label("bankAccountId", row.getBankAccountId(), row.getPartyId()));
         } else row.setBankAccountName(old.getBankAccountName());
@@ -583,6 +638,47 @@ public class OrderReferences {
                     .forEach(v -> result.merge(v.getLabel(), v.getValue(), (a,b) -> 0L));
         }
         return result;
+    }
+
+    /**
+     * 明细显示先检查行字段与供应商名称权限，再一次性按主键加载可见档案。
+     * @param groups 已经按申购单范围读取的明细集合
+     */
+    public void decorateSuggestedSuppliers(Collection<List<OrderLineVO>> groups) {
+        var rows = groups.stream().flatMap(List::stream).filter(row -> row.getSuggestedSupplierId() != null).toList();
+        if (rows.isEmpty()) return;
+        var names = new HashMap<Long, String>();
+        if (visible("fabricPurchaseLine", "suggestedSupplierId") && canRead("partner:supplier", "partnerSupplier", "name")) {
+            var ids = rows.stream().map(OrderLineVO::getSuggestedSupplierId).collect(Collectors.toSet());
+            supplierDao.suppliers(false, false, ids).forEach(v -> names.put(v.getValue(), v.getLabel()));
+        }
+        for (var row : rows) {
+            row.setSuggestedSupplierName(names.get(row.getSuggestedSupplierId()));
+            if (row.getSuggestedSupplierName() == null) row.setSuggestedSupplierId(null);
+        }
+    }
+
+    /**
+     * 新建、修改建议供应商及送审时按供应商档案规则复核所有新引用，普通编辑保留原有不可见字段。
+     * @param rows 本次申购明细
+     * @param existing 原明细，提交及审批时传空以强制复核
+     */
+    public void checkSuggestedSuppliers(List<OrderLineEntity> rows, List<OrderLineEntity> existing) {
+        var before = new HashMap<Long, Long>();
+        existing.forEach(line -> before.put(line.getId(), line.getSuggestedSupplierId()));
+        var ids = new TreeSet<Long>();
+        var removed = new TreeSet<Long>();
+        for (var line : rows) {
+            if (Objects.equals(before.get(line.getId()), line.getSuggestedSupplierId())) continue;
+            check(visible("fabricPurchaseLine", "suggestedSupplierId"), "缺少申购行建议供应商查看权限");
+            if (line.getSuggestedSupplierId() != null) ids.add(line.getSuggestedSupplierId());
+            if (before.get(line.getId()) != null) removed.add(before.get(line.getId()));
+        }
+        if (ids.isEmpty() && removed.isEmpty()) return;
+        require("partner:supplier", "partnerSupplier", "name");
+        // 允许有权人员清除或替换已停用的旧建议，但新引用必须有效。
+        if (!removed.isEmpty()) check(supplierDao.suppliers(false, false, removed).size() == removed.size(), "原申购行建议供应商不可访问");
+        if (!ids.isEmpty()) check(supplierDao.suppliers(false, true, ids).size() == ids.size(), "申购行建议供应商无效或不可访问");
     }
 
     /** 供应商与客户筛选沿用回显的身份、查询和来源字段权限。 */

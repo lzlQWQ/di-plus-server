@@ -218,7 +218,8 @@ class TradeOrderExcelTest {
         when(fields.canView("fabricPurchase", "lines")).thenReturn(true);
         var columns = TradeOrderExcelVO.columnKeys(OrderKind.ACCESSORY_REQUISITION, fields);
         assertTrue(columns.containsAll(List.of("requestType", "purchasedQuantity", "factoryName")));
-        assertFalse(columns.contains("financeAt") || columns.contains("terms") || columns.contains("requisitionNo"));
+        assertTrue(columns.containsAll(List.of("financeAt", "financeByName", "suggestedSupplierName")));
+        assertFalse(columns.contains("terms") || columns.contains("requisitionNo"));
         var purchase = TradeOrderExcelVO.columnKeys(OrderKind.FABRIC_PURCHASE, fields);
         assertTrue(purchase.contains("requisitionNo"));
         assertFalse(purchase.contains("requestType") || purchase.contains("purchasedQuantity"));
@@ -255,7 +256,7 @@ class TradeOrderExcelTest {
 
     /** 复核两个申购资源 -> 核验计算字段只读 -> 确认独立审核、结案和恢复路径。 */
     @Test
-    void separatesRequisitionPermissionsAndSkipsFinancialApproval() {
+    void separatesRequisitionPermissionsAndAllowsOptionalFinancialApproval() {
         var registry = MvcConfig.fieldAccess();
         for (var kind : List.of(OrderKind.FABRIC_REQUISITION, OrderKind.ACCESSORY_REQUISITION)) {
             assertTrue(registry.definition(kind.resource, "requestType").editable());
@@ -267,7 +268,15 @@ class TradeOrderExcelTest {
             assertEquals("CLOSED", OrderRules.next(kind, "APPROVED", "close"));
             assertEquals("APPROVED", OrderRules.next(kind, "CLOSED", "reopen"));
             assertEquals("DRAFT", OrderRules.next(kind, "CANCELLED", "restore"));
-            assertThrows(BusinessException.class, () -> OrderRules.next(kind, "APPROVED", "finance"));
+            assertTrue(registry.definition(kind.resource + "Line", "suggestedSupplierId").editable());
+            assertTrue(registry.definition(kind.resource + "LineCreate", "suggestedSupplierId").editable());
+            assertEquals("SUBMITTED", OrderRules.next(kind, "DRAFT", "submit"));
+            assertEquals("DRAFT", OrderRules.next(kind, "SUBMITTED", "withdraw"));
+            assertEquals("APPROVED", OrderRules.next(kind, "SUBMITTED", "approve"));
+            assertEquals("FINANCED", OrderRules.next(kind, "APPROVED", "finance"));
+            assertEquals("APPROVED", OrderRules.next(kind, "FINANCED", "unfinance"));
+            assertEquals("CLOSED", OrderRules.next(kind, "FINANCED", "close"));
+            assertThrows(BusinessException.class, () -> OrderRules.next(kind, "FINANCED", "unapprove"));
             assertThrows(BusinessException.class, () -> OrderRules.next(kind, "DRAFT", "close"));
         }
         assertEquals("FINANCED", OrderRules.next(OrderKind.FABRIC_PURCHASE, "CLOSED", "reopen"));

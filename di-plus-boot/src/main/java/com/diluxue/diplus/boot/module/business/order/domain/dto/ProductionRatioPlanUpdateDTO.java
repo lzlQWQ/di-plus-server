@@ -127,6 +127,30 @@ public class ProductionRatioPlanUpdateDTO extends ProductionSnapshotPatch implem
         this.packCount = input;
     }
 
+    /** 箱数。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @jakarta.validation.constraints.PositiveOrZero
+    private Integer boxCount;
+
+    /** 跟踪显式变更，未提交保留。 */
+    public void setBoxCount(Integer input) {
+        record("boxCount");
+        this.boxCount = input;
+    }
+
+    /** 散件数。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @jakarta.validation.constraints.PositiveOrZero
+    private Integer looseQty;
+
+    /** 跟踪显式变更，未提交保留。 */
+    public void setLooseQty(Integer input) {
+        record("looseQty");
+        this.looseQty = input;
+    }
+
     /** 备注。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP)

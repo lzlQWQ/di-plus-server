@@ -35,6 +35,40 @@ public class OrderLineUpdateDTO implements DetailColumn {
     @Positive
     private Long requisitionLineId;
 
+    /** 仅申购可设置的行建议供应商。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @SerializeAsString
+    @Positive
+    private Long suggestedSupplierId;
+
+    /** 仅新建补料申购行时指定，和来源版本一起校验。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @SerializeAsString @Positive
+    private Long cuttingPlanId;
+
+    /** 裁剪计划原版本，与超裁来源同权。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "cuttingPlanId")
+    @PositiveOrZero
+    private Integer cuttingPlanVersion;
+
+    public void setCuttingPlanId(Long value) {
+        record("cuttingPlanId");
+        this.cuttingPlanId = value;
+    }
+
+    public void setCuttingPlanVersion(Integer value) {
+        record("cuttingPlanVersion");
+        this.cuttingPlanVersion = value;
+    }
+
+    public void setSuggestedSupplierId(Long value) {
+        record("suggestedSupplierId");
+        this.suggestedSupplierId = value;
+    }
+
     public void setRequisitionLineId(Long value) {
         record("requisitionLineId");
         this.requisitionLineId = value;

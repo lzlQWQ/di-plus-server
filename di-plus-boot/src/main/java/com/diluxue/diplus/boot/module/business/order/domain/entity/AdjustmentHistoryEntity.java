@@ -35,6 +35,10 @@ public class AdjustmentHistoryEntity extends BaseEntity {
     private BigDecimal oldQuantity;
     /** 申请件数，空表示未调整此列。 */
     private BigDecimal newQuantity;
+    /** 原币历史单价，调价前未填时为空。 */
+    private BigDecimal oldPrice;
+    /** 本次调整生效的原币单价，仅采购行填写。 */
+    private BigDecimal newPrice;
     /** 申请原因。 */
     private String reason;
     /** 驳回说明。 */

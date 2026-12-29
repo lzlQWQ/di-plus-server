@@ -29,6 +29,11 @@ public class ProductionMilestoneEntity extends ProductionSnapshotEntity {
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private LocalDate actualDate;
 
+    /** 单件工时（分钟）。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private Integer workMinutes;
+
     /** 备注。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @TableField(updateStrategy = FieldStrategy.ALWAYS)

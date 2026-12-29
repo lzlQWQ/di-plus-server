@@ -20,7 +20,14 @@ public final class OrderRules {
     /** 仅接受服务端控制器固定的操作，禁止把前端文字写入审计摘要。 */
     public static String operation(String action) {
         return switch (action) {
+            case "submit" -> "提交";
+            case "withdraw" -> "撤回提交";
+            case "recheck" -> "复审";
+            case "unrecheck" -> "撤销复审";
+            case "factoryFinance" -> "工厂财审";
+            case "unfactoryFinance" -> "撤销工厂财审";
             case "approve" -> "审核";
+            case "retryApproval" -> "重试审批审核";
             case "finance" -> "财审";
             case "unfinance" -> "反财审";
             case "unapprove" -> "反审核";
@@ -50,13 +57,24 @@ public final class OrderRules {
      * @param kind 当前控制器对应的单据类型
      * @param status 已保存的原始状态
      * @param action 入口绑定的动作
-     * @return 合法的目标状态，申购禁止经过财审
+     * @return 合法的目标状态，申购审核后可直接结案或经财审再结案
      */
     public static String next(OrderKind kind, String status, String action) {
+        // 仅采购允许复审和工厂财审。两项签批分别保留时间并共同约束最终财审。
+        if (kind == OrderKind.FABRIC_PURCHASE || kind == OrderKind.ACCESSORY_PURCHASE) {
+            return switch (status + "/" + action) {
+                case "DRAFT/submit" -> "SUBMITTED";
+                case "SUBMITTED/withdraw", "SUBMITTED/reject" -> "DRAFT";
+                case "SUBMITTED/approve", "APPROVED/recheck", "APPROVED/unrecheck",
+                        "APPROVED/factoryFinance", "APPROVED/unfactoryFinance" -> "APPROVED";
+                default -> next(status, action);
+            };
+        }
         // 未审核的申购不能直接结案，已结案反结案回到可继续采购的已审核状态。
         if (kind.requisition()) {
-            check(!"finance".equals(action) && !"unfinance".equals(action) && !"FINANCED".equals(status),
-                    "申购单不使用财审状态");
+            if ("DRAFT".equals(status) && "submit".equals(action)) return "SUBMITTED";
+            if ("SUBMITTED".equals(status) && Set.of("withdraw", "reject").contains(action)) return "DRAFT";
+            if ("SUBMITTED".equals(status) && "approve".equals(action)) return "APPROVED";
             if ("APPROVED".equals(status) && "close".equals(action)) return "CLOSED";
             if ("CLOSED".equals(status) && "reopen".equals(action)) return "APPROVED";
         }
@@ -72,6 +90,8 @@ public final class OrderRules {
      * @param lines 完整的申购明细，订单申购需有精确到 BOM 和生产行的来源
      */
     public static void checkRequest(OrderKind kind, TradeOrderEntity row, List<OrderLineEntity> lines) {
+        check(kind.requisition() || lines.stream().noneMatch(line -> line.getSuggestedSupplierId() != null),
+                "仅申购单允许录入行建议供应商");
         // 采购和生产订单不能伪装为补料绕过用量上限。
         if (!kind.requisition()) {
             check(row.getRequestType() == null, "非申购单不能指定申购类型");

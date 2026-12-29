@@ -75,6 +75,16 @@ public class ProductionRatioPlanVO implements DetailColumn {
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "包数", editable = true, order = 9)
     private Integer packCount;
 
+    /** 箱数。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "箱数", editable = true, order = 11)
+    private Integer boxCount;
+
+    /** 散件数。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "散件数", editable = true, order = 12)
+    private Integer looseQty;
+
     /** 备注。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "备注", editable = true, order = 10)
@@ -114,6 +124,14 @@ public class ProductionRatioPlanVO implements DetailColumn {
         /** 包数。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "包数", editable = true, order = 9)
         private Boolean packCount;
+
+        /** 箱数。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "箱数", editable = true, order = 11)
+        private Boolean boxCount;
+
+        /** 散件数。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "散件数", editable = true, order = 12)
+        private Boolean looseQty;
 
         /** 备注。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "备注", editable = true, order = 10)

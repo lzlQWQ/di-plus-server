@@ -32,7 +32,7 @@ import org.apache.commons.lang3.StringUtils;
  */
 @Data
 @EqualsAndHashCode(callSuper = true)
-@PageParam.Headers(resource = "fabricPurchase", value = {"orderNo", "requestType", "status", "orderDate", "deliveryDate", "externalNo", "onlineOrderNo", "purchaseSeason", "purchaseWave",
+@PageParam.Headers(resource = "fabricPurchase", value = {"orderNo", "requestType", "status", "recheckedAt", "factoryFinancedAt", "orderDate", "deliveryDate", "externalNo", "onlineOrderNo", "purchaseSeason", "purchaseWave",
         "orderClass", "plannedOfflineDate", "sizeUnit", "periodName", "paymentStages", "exFactoryDate", "shipDate", "extendedDate", "cycleDays", "difficulty", "priority", "wave", "totalQty", "totalAmount", "localAmount", "createTime", "updateTime"})
 public class TradeOrderQueryDTO extends PageParam {
     /** 动态筛选使用字段编码到字符串数组的 JSON 映射，实际授权和类型由设计服务校验。 */
@@ -44,8 +44,12 @@ public class TradeOrderQueryDTO extends PageParam {
     @Size(max = 120)
     private String keyword;
     private String status;
-    /** 生产订单审批待办，排除仅具关联查看权限的单据。 */
+    /** 当前订单、申购或采购的审批待办，排除仅具关联查看权限的单据。 */
     private Boolean approvalOnly;
+    /** 收件人只能筛选本人收到的审批抄送，原单范围仍然有效。 */
+    private Boolean copiedToMe;
+    /** 转采购选单使用，已审核和已财审的申购都可继续转单。 */
+    private Boolean transferableOnly;
 
     /** 订单、独立或补料申购，非申购入口不得按此字段检索。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
@@ -81,6 +85,10 @@ public class TradeOrderQueryDTO extends PageParam {
     public LambdaQueryWrapper<TradeOrderEntity> toWrapper(List<Long> itemIds, ResolvedDataScope sourceScope) {
         var fields = FieldAccess.current();
         var wrapper = Wrappers.lambdaQuery(TradeOrderEntity.class);
+        if (Boolean.TRUE.equals(transferableOnly)) {
+            require(OrderKind.current().requisition() && fields.canView("fabricPurchase", "status"));
+            wrapper.in(TradeOrderEntity::getStatus, "APPROVED", "FINANCED");
+        }
         if (StringUtils.isNotBlank(status)) {
             if (!fields.canView("fabricPurchase", "status")) wrapper.isNull(TradeOrderEntity::getId);
             wrapper.eq(TradeOrderEntity::getStatus, status);
@@ -114,6 +122,8 @@ public class TradeOrderQueryDTO extends PageParam {
                 Map.entry("orderNo", TradeOrderEntity::getOrderNo),
                 Map.entry("requestType", TradeOrderEntity::getRequestType),
                 Map.entry("status", TradeOrderEntity::getStatus),
+                Map.entry("recheckedAt", TradeOrderEntity::getRecheckedAt),
+                Map.entry("factoryFinancedAt", TradeOrderEntity::getFactoryFinancedAt),
                 Map.entry("orderDate", TradeOrderEntity::getOrderDate),
                 Map.entry("deliveryDate", TradeOrderEntity::getDeliveryDate),
                 Map.entry("externalNo", TradeOrderEntity::getExternalNo),

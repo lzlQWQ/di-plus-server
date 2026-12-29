@@ -21,6 +21,12 @@ import lombok.EqualsAndHashCode;
 @TableName(value = "trade_order", autoResultMap = true)
 public class TradeOrderEntity extends BaseEntity {
 
+    /** 生产订单分区审核与下发状态。历史订单未设置时按空集合处理。 */
+    @TableField(typeHandler = JacksonTypeHandler.class)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @DataChangeLogFieldLabel("生产订单提交与分区审核")
+    private java.util.Set<String> productionReviews;
+
     /** 仅生产订单保留组成、用量和规格对照，禁止由客户端传入。 */
     @TableField(typeHandler = JacksonTypeHandler.class)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
@@ -55,6 +61,29 @@ public class TradeOrderEntity extends BaseEntity {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @DataChangeLogFieldLabel("物料计划已审核")
     private Boolean materialPlanApproved;
+    /** 仅部分审核时记录 BOM 与生产明细键，整单通过仍沿用原审核标记。 */
+    @TableField(typeHandler = JacksonTypeHandler.class)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @DataChangeLogFieldLabel("物料计划已审核行")
+    private java.util.Set<String> materialPlanRows;
+
+    /** 确认与审核互相独立，撤审后保留备料确认。 */
+    @TableField(typeHandler = JacksonTypeHandler.class)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @DataChangeLogFieldLabel("物料计划已确认备料行")
+    private java.util.Set<String> materialConfirmedRows;
+
+    /** 旧单保留整单审核结果，部分通过时严格按 BOM 和配码明细取交集。 */
+    public boolean planApproved(Long bomId, String lineId) {
+        return Boolean.TRUE.equals(materialPlanApproved)
+                || materialPlanRows != null && materialPlanRows.contains(bomId + ":" + lineId);
+    }
+
+    /** 用料及配码存在审核或确认时，不允许重建来源使原行失效。 */
+    public boolean planLocked() {
+        return Boolean.TRUE.equals(materialPlanApproved) || materialPlanRows != null && !materialPlanRows.isEmpty()
+                || materialConfirmedRows != null && !materialConfirmedRows.isEmpty();
+    }
     /** 审核时按来源结案余料。 */
     @DataChangeLogFieldLabel("采购余料结案")
     private Boolean autoCloseOddments;
@@ -225,6 +254,12 @@ public class TradeOrderEntity extends BaseEntity {
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private Long bankAccountId;
 
+    /** 采购合同抬头。 */
+    @SerializeAsString
+    @DataChangeLogFieldLabel("采购合同抬头")
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private Long contractTitleId;
+
     /** 合同条款。 */
     @SerializeAsString
     @DataChangeLogFieldLabel("合同条款")
@@ -311,6 +346,14 @@ public class TradeOrderEntity extends BaseEntity {
     @DataChangeLogFieldLabel("单据状态")
     private String status;
 
+    /** 仅由收发达量结案写入。来源为自制入库、整件外协入库或销售出库，手工结案不填写。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String stockCloseKind;
+
+    /** 当时适用的百分数，逆向操作沿用，避免日后变更设置误开单。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private BigDecimal stockCloseRatio;
+
     /** 拒绝原因。 */
     @DataChangeLogFieldLabel("拒绝原因")
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
@@ -339,6 +382,16 @@ public class TradeOrderEntity extends BaseEntity {
     @DataChangeLogFieldLabel("审核时间")
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private LocalDateTime approvedAt;
+
+    /** 采购复审时间，撤销后显式清空。 */
+    @DataChangeLogFieldLabel("采购复审时间")
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private LocalDateTime recheckedAt;
+
+    /** 工厂财审时间，撤销后显式清空。 */
+    @DataChangeLogFieldLabel("工厂财审时间")
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private LocalDateTime factoryFinancedAt;
 
     /** 财审人。 */
     @SerializeAsString
@@ -397,6 +450,12 @@ public class TradeOrderEntity extends BaseEntity {
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     @AuditField(policy = AuditFieldPolicy.MASK)
     private String bankAccountName;
+
+    /** 采购合同抬头快照。 */
+    @DataChangeLogFieldLabel("采购合同抬头快照")
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    @AuditField(policy = AuditFieldPolicy.MASK)
+    private String contractTitleName;
 
     /** 合同条款快照。 */
     @DataChangeLogFieldLabel("合同条款快照")

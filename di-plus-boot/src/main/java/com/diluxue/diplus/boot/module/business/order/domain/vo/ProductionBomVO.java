@@ -81,6 +81,16 @@ public class ProductionBomVO implements DetailColumn {
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "使用部位", editable = true, order = 8)
     private String usageName;
 
+    /** 对应旧物料来源，库存来源可从自动抵扣中排除。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "物料来源", editable = true, order = 20)
+    private String mateSource;
+
+    /** 仅用于区分备料，不代表已完成确认。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "是否备料", editable = true, order = 21)
+    private Boolean spareFlag;
+
     /** 物料规格。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "物料规格", editable = true, order = 9)
@@ -152,6 +162,14 @@ public class ProductionBomVO implements DetailColumn {
         /** 使用部位。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "使用部位", editable = true, order = 8)
         private Boolean usageName;
+
+        /** 新增物料来源。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "物料来源", editable = true, order = 20)
+        private Boolean mateSource;
+
+        /** 新增备料标记。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "是否备料", editable = true, order = 21)
+        private Boolean spareFlag;
 
         /** 物料规格。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "物料规格", editable = true, order = 9)

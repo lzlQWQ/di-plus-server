@@ -60,6 +60,18 @@ public class ProductionMilestoneUpdateDTO extends ProductionSnapshotPatch implem
         this.actualDate = input;
     }
 
+    /** 单件工时（分钟）。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @jakarta.validation.constraints.PositiveOrZero
+    private Integer workMinutes;
+
+    /** 跟踪显式变更，未提交保留。 */
+    public void setWorkMinutes(Integer input) {
+        record("workMinutes");
+        this.workMinutes = input;
+    }
+
     /** 备注。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP)

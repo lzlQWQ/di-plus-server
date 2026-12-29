@@ -1,6 +1,116 @@
 <?xml version="1.0" encoding="UTF-8" ?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.diluxue.diplus.boot.module.business.order.dao.TradeOrderDao">
+    <!-- 加工产出绑定冻结用料。草稿、已审及结案均保留来源，作废或删除后释放。不得按操作者部门遗漏有效引用。 -->
+    <select id="materialProcessingClaim" resultType="java.lang.Integer" useCache="false" flushCache="true">
+        SELECT 1
+        FROM cooperation_document h
+        JOIN cooperation_line l ON l.document_id=h.id AND l.deleted=0 AND l.line_type='OUTPUT'
+        WHERE h.production_id=#{orderId} AND h.kind='material' AND h.deleted=0 AND h.status!='VOID'
+          AND l.source_bom_id IS NOT NULL
+        <if test="bomIds != null">
+            AND l.source_bom_id IN
+            <foreach collection="bomIds" item="bom" open="(" separator="," close=")">#{bom}</foreach>
+        </if>
+        LIMIT 1 FOR SHARE
+    </select>
+    <!-- ID 均来自原单服务持锁复核后的入口。计算在生产单操作范围锁定后执行，历史批次只用于净量守恒，不返回批次或仓库。 -->
+    <sql id="wholeReceipts">
+        SELECT l.id AS lot_id,p.order_id,l.quantity
+        FROM stock_line l
+        JOIN stock_document h ON h.id=l.document_id AND h.kind='selfin' AND h.deleted=0
+        JOIN supply_record r ON r.id=l.progress_id AND r.kind='Progress' AND r.deleted=0
+        JOIN trade_order_line p ON p.id=r.production_id AND p.order_id=r.order_id AND p.item_id=l.style_id AND p.deleted=0
+        LEFT JOIN mps_line m ON m.id=l.mps_line_id AND m.production_line_id=p.id AND m.deleted=0
+        WHERE l.deleted=0 AND (l.mps_line_id IS NULL OR (m.id IS NOT NULL AND m.set_item_id IS NULL))
+        <choose>
+            <when test="_parameter.containsKey('documentId')">AND l.id IN (SELECT lot_id FROM roots)</when>
+            <otherwise>
+                AND h.status='POSTED' AND p.order_id IN
+                <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+            </otherwise>
+        </choose>
+    </sql>
+    <sql id="factoryReceipts">
+        SELECT l.id AS lot_id,p.order_id,l.quantity
+        FROM cooperation_line l
+        JOIN cooperation_document h ON h.id=l.document_id AND h.kind='processin' AND h.deleted=0
+        JOIN cooperation_line a ON a.id=l.source_line_id AND a.document_id=h.source_id AND a.line_type='OUTPUT' AND a.deleted=0
+        JOIN cooperation_document w ON w.id=a.document_id AND w.kind='process' AND w.deleted=0
+        JOIN trade_order_line p ON p.id=a.production_line_id AND p.order_id=w.production_id AND p.item_id=l.style_id AND p.deleted=0
+        LEFT JOIN mps_line m ON m.id=a.mps_line_id AND m.production_line_id=p.id AND m.deleted=0
+        WHERE l.deleted=0 AND l.line_type='OUTPUT' AND (a.mps_line_id IS NULL OR (m.id IS NOT NULL AND m.set_item_id IS NULL))
+        <if test="channel == 'processin'">
+            AND h.whole_outsource_at_post=1
+        </if>
+        <choose>
+            <when test="_parameter.containsKey('documentId')">AND l.id IN (SELECT lot_id FROM roots)</when>
+            <otherwise>
+                AND h.status='POSTED' AND p.order_id IN
+                <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+            </otherwise>
+        </choose>
+    </sql>
+    <sql id="closeReceipts">
+        <if test="channel != 'processin'"><include refid="wholeReceipts"/></if>
+        <if test="channel == 'sale'">UNION ALL</if>
+        <if test="channel != 'selfin'"><include refid="factoryReceipts"/></if>
+    </sql>
+    <!-- 冲销时单据已回到已审，因此只按本次授权主键反查。调拨批次沿真实原批回溯，不凭同款或单号推断。 -->
+    <select id="stockCloseSources" resultType="long" flushCache="true" useCache="false">
+        WITH RECURSIVE roots(lot_id) AS (
+            <choose>
+                <when test="kind == 'processin' or kind == 'processreturn'">
+                    SELECT <choose><when test="kind == 'processin'">id</when><otherwise>source_line_id</otherwise></choose>
+                    FROM cooperation_line WHERE document_id=#{documentId} AND deleted=0
+                </when>
+                <otherwise>
+                    SELECT <choose><when test="kind == 'selfin'">id</when><otherwise>lot_id</otherwise></choose>
+                    FROM stock_line WHERE document_id=#{documentId} AND deleted=0
+                </otherwise>
+            </choose>
+            UNION DISTINCT
+            SELECT l.lot_id FROM roots b
+            JOIN stock_line l ON l.id=b.lot_id AND l.deleted=0
+            JOIN stock_document h ON h.id=l.document_id AND h.kind='transfer' AND h.status='POSTED' AND h.deleted=0
+        ), receipts AS (<include refid="closeReceipts"/>)
+        SELECT DISTINCT order_id FROM receipts
+    </select>
+    <!-- 以生产主键限制起点。只计已实际过账数量，调拨本身不增加收发量，退货按原行扣减一次。 -->
+    <select id="stockCloseAmounts" resultType="com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity"
+            flushCache="true" useCache="false">
+        WITH RECURSIVE receipts AS (<include refid="closeReceipts"/>),
+        lots(lot_id,order_id) AS (
+            SELECT lot_id,order_id FROM receipts
+            UNION DISTINCT
+            SELECT l.id,b.order_id FROM lots b
+            JOIN stock_line l ON l.lot_id=b.lot_id AND l.deleted=0
+            JOIN stock_document h ON h.id=l.document_id AND h.kind='transfer' AND h.status='POSTED' AND h.deleted=0
+        )
+        SELECT order_id,SUM(quantity) AS quantity FROM (
+            <choose>
+                <when test="channel == 'sale'">
+                    SELECT b.order_id,IF(h.kind='sale',l.quantity,-l.quantity) AS quantity
+                    FROM lots b
+                    JOIN stock_line l ON l.lot_id=b.lot_id AND l.deleted=0
+                    JOIN stock_document h ON h.id=l.document_id AND h.kind IN ('sale','salereturn') AND h.status='POSTED' AND h.deleted=0
+                </when>
+                <otherwise>
+                    SELECT order_id,quantity FROM receipts
+                    <if test="channel == 'processin'">
+                        UNION ALL
+                        SELECT b.order_id,-l.quantity FROM receipts b
+                        JOIN cooperation_line l ON l.source_line_id=b.lot_id AND l.deleted=0
+                        JOIN cooperation_document h ON h.id=l.document_id AND h.kind='processreturn' AND h.status='POSTED' AND h.deleted=0
+                        UNION ALL
+                        SELECT b.order_id,-l.quantity FROM lots b
+                        JOIN stock_line l ON l.lot_id=b.lot_id AND l.deleted=0
+                        JOIN stock_document h ON h.id=l.document_id AND h.kind='factoryreject' AND h.status='POSTED' AND h.deleted=0
+                    </if>
+                </otherwise>
+            </choose>
+        ) movements GROUP BY order_id
+    </select>
     <select id="hasSalesOrigin" resultType="boolean">
         SELECT EXISTS(SELECT 1 FROM sales_production WHERE production_id=#{id})
     </select>
@@ -31,5 +141,14 @@
         WHERE deleted = 0 AND disabled_flag = 0 AND id IN
         <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
         ORDER BY id FOR SHARE
+    </select>
+    <!-- 仅消费最新进度快照。主单由调用服务在查询前复核权限并锁定。 -->
+    <select id="hasLineClosure" resultType="boolean" useCache="false" flushCache="true">
+        SELECT EXISTS (
+            SELECT 1 FROM purchase_progress_event e
+            WHERE e.order_id = #{orderId} AND e.line_closed_at IS NOT NULL
+              <if test="lineId != null">AND e.purchase_id = #{lineId}</if>
+              AND e.revision = (SELECT MAX(v.revision) FROM purchase_progress_event v WHERE v.purchase_id = e.purchase_id)
+        )
     </select>
 </mapper>

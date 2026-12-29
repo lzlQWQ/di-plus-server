@@ -11,6 +11,7 @@ import com.diluxue.diplus.boot.module.business.order.domain.entity.*;
 import com.diluxue.diplus.boot.module.business.order.domain.vo.TradeOrderVO;
 import com.diluxue.diplus.boot.module.business.order.service.OrderReferences;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductTechDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemVO;
 import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemService;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -188,5 +189,64 @@ class ProductionSnapshotsTest {
         node.setNodeName("计划下线");
         row.setMilestones(List.of(node));
         assertThrows(BusinessException.class, () -> section.validate(row, null, List.of(line), List.of()));
+    }
+
+    /** 同款带入只读原单，忽略其他款号、领料子款及未授权的适用条件。 */
+    @Test
+    void sameStyleSkipsScopedRowsInsteadOfExpandingTheirApplicability() {
+        var fields = mock(FieldAccess.class);
+        var refs = mock(OrderReferences.class);
+        var sizes = mock(ProductionMeasurementDao.class);
+        var bom = mock(ProductionBomDao.class);
+        var section = new ProductionSnapshots(fields, refs, null, null, null, bom, sizes, null, null);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        when(fields.canView("productItem", "colors")).thenReturn(false);
+        when(refs.items(Set.of(7L), false)).thenReturn(Map.of(7L, new OrderLineEntity()));
+        var source = new TradeOrderEntity();
+        source.setId(31L);
+        source.setOrderNo("P31");
+        source.setSizeUnit("cm");
+        var size = new ProductionMeasurementEntity();
+        size.setId(11L);
+        size.setItemId(7L);
+        size.setValue(new BigDecimal("21.5"));
+        size.setRemark("不复制");
+        var another = new ProductionMeasurementEntity();
+        another.setItemId(8L);
+        when(sizes.selectList(any())).thenReturn(List.of(size, another));
+        var hidden = new ProductionBomEntity();
+        hidden.setItemId(7L);
+        hidden.setStyleColor("蓝");
+        hidden.setAccessoryFlag(false);
+        var child = new ProductionBomEntity();
+        child.setItemId(7L);
+        child.setChildItemId(71L);
+        when(bom.selectList(any())).thenReturn(List.of(hidden, child));
+        var copy = section.sameStyle(source, 7L);
+        assertEquals("P31", copy.getOrderNo());
+        assertEquals("cm", copy.getSizeUnit());
+        assertEquals(1, copy.getMeasurements().size());
+        assertEquals(size.getValue(), copy.getMeasurements().getFirst().getValue());
+        assertNull(copy.getMeasurements().getFirst().getId());
+        assertNull(copy.getMeasurements().getFirst().getRemark());
+        assertEquals(11L, size.getId());
+        assertTrue(copy.getProductionBom().isEmpty());
+    }
+
+    @Test
+    void internalAndIndependentChildrenMustBothMatchFrozenSet() {
+        var line = new ProductionBomEntity();
+        line.setItemId(3L);
+        line.setChildItemId(9L);
+        var child = new ProductItemEntity();
+        child.setId(9L);
+        var parts = List.of(new TradeOrderEntity.SuitPart(10L, 3L, 9L, 1, false, 1, List.of()));
+        ProductionSnapshots.checkChild(line, child, parts);
+        child.setOwnerSetId(3L);
+        ProductionSnapshots.checkChild(line, child, parts);
+        assertThrows(BusinessException.class, () -> ProductionSnapshots.checkChild(line, child, List.of()));
+        assertThrows(BusinessException.class, () -> ProductionSnapshots.checkChild(line, null, parts));
+        child.setOwnerSetId(4L);
+        assertThrows(BusinessException.class, () -> ProductionSnapshots.checkChild(line, child, parts));
     }
 }

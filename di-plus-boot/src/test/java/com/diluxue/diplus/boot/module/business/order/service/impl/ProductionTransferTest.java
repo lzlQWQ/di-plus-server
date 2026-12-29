@@ -45,7 +45,7 @@ class ProductionTransferTest {
     void setup() throws Exception {
         var request = new MockHttpServletRequest();
         request.setAttribute(HandlerMapping.BEST_MATCHING_HANDLER_ATTRIBUTE, new HandlerMethod(
-                new ProductionOrderController(service, null),
+                new ProductionOrderController(service, null, null),
                 ProductionOrderController.class.getMethod("previewTransfer", Long.class, Integer.class, String.class)));
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
         permission.setPermissionList(List.of("order:productionorder:query", "order:productionorder:transfer",

@@ -33,6 +33,27 @@ public class OrderLineAddDTO implements DetailColumn {
     @Positive
     private Long requisitionLineId;
 
+    /** 仅申购可设置的行建议供应商。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @SerializeAsString
+    @Positive
+    private Long suggestedSupplierId;
+
+    /** 仅新建补料申购行时指定，和来源版本一起校验。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @SerializeAsString @Positive
+    private Long cuttingPlanId;
+
+    /** 裁剪计划原版本，与超裁来源同权。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "cuttingPlanId")
+    @PositiveOrZero
+    private Integer cuttingPlanVersion;
+
+
+
     /** 物料加工单的原料行，须有加工转采购及新增来源权限。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP)

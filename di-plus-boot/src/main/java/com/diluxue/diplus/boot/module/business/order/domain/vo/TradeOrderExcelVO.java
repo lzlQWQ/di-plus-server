@@ -1,8 +1,12 @@
 package com.diluxue.diplus.boot.module.business.order.domain.vo;
 
 import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.util.ExcelUtil.DynamicColumn;
 import com.diluxue.diplus.boot.module.business.order.service.OrderKind;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService.Visible;
+import com.diluxue.diplus.boot.module.system.design.PageWorkbook;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -32,6 +36,16 @@ public class TradeOrderExcelVO {
     @ExcelProperty("单据状态")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "status")
     private String status;
+
+    /** 采购复审时间，随采购审批展示。 */
+    @ExcelProperty("采购复审时间")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "recheckedAt")
+    private String recheckedAt;
+
+    /** 工厂财审时间，随采购审批展示。 */
+    @ExcelProperty("工厂财审时间")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "factoryFinancedAt")
+    private String factoryFinancedAt;
 
     @ExcelProperty("开单日期")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "orderDate")
@@ -108,6 +122,10 @@ public class TradeOrderExcelVO {
     @ExcelProperty("本方银行账号")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "bankAccountId")
     private String bankAccountName;
+
+    @ExcelProperty("采购合同抬头")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "contractTitleId")
+    private String contractTitleName;
 
     @ExcelProperty("合同条款")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "covenantId")
@@ -391,6 +409,16 @@ public class TradeOrderExcelVO {
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "processingLineId", resource = "fabricPurchaseLine")
     private String processingNo;
 
+    /** 授权投影后的档案名称。 */
+    @ExcelProperty("建议供应商")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "suggestedSupplierId", resource = "fabricPurchaseLine")
+    private String suggestedSupplierName;
+
+    /** 只导出可见的裁剪计划号。 */
+    @ExcelProperty("超裁来源")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "cuttingPlanId", resource = "fabricPurchaseLine")
+    private String cuttingPlanNo;
+
     /** 已转量包含占用额度的采购草稿。 */
     @ExcelProperty("已转采购量")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "purchasedQuantity", resource = "fabricPurchaseLine")
@@ -655,13 +683,13 @@ public class TradeOrderExcelVO {
                 "exFactoryDate", "shipDate", "extendedDate", "cycleDays", "difficulty",
                 "priority", "wave", "salesmanName", "merchandiserName",
                 "orderClass", "plannedOfflineDate", "sizeUnit", "periodName"));
-        // 申购不导出采购条款、结算和财审列。
+        // 申购不导出采购条款和结算列，保留其独立财审信息。
         if (kind.requisition()) {
-            columns.removeAll(List.of("financeAt", "financeByName", "orderType"));
+            columns.remove("orderType");
             columns.addAll(List.of("requestType", "taxRate", "factoryName", "deliveryType", "takeMan", "takePhone",
                     "takeAddress", "shipPlace", "destination", "cutDate", "purchaseSeason", "purchaseWave"));
         } else if (!production) columns.addAll(List.of(
-                "supplierAddressName", "payType", "bankAccountName", "covenantName", "terms",
+                "recheckedAt", "factoryFinancedAt", "supplierAddressName", "payType", "bankAccountName", "contractTitleName", "covenantName", "terms",
                 "taxRate", "deliveryType", "invoiceType", "payDate", "payPeriod",
                 "takeMan", "takePhone", "takeAddress", "shipPlace", "destination",
                 "termsTw", "termsEn", "notice", "actualTaxRate", "cutDate",
@@ -677,6 +705,7 @@ public class TradeOrderExcelVO {
                     "mainMark", "sideMark", "costPrice", "processingPrice", "customsPrice",
                     "ratio", "ratioQty", "requestedPo", "requestedQuantity"));
             if (!production) columns.add(kind.requisition() ? "purchasedQuantity" : "requisitionNo");
+            if (kind.requisition()) columns.addAll(List.of("suggestedSupplierName", "cuttingPlanNo"));
             // 申购和生产订单不具备加工来源。
             if (!production && !kind.requisition()) columns.add("processingNo");
             if (!production) columns.addAll(List.of(
@@ -699,8 +728,42 @@ public class TradeOrderExcelVO {
         return value == null ? null : value.toString();
     }
 
-    /** 没有明细查看权时每单仅导出单头。 */
+    /** 固定行和授权动态列共同构成一张导出工作表，二者行序一致。 */
+    public record Sheet(List<TradeOrderExcelVO> rows, List<DynamicColumn> columns) {}
+
+    /** 只转换固定列，沿用相同的明细展开规则。 */
     public static List<TradeOrderExcelVO> flatten(List<TradeOrderVO> rows, FieldAccess fields) {
+        // 不附加扩展时仅返回固定行。
+        return flatten(rows, fields, List.of()).rows();
+    }
+
+    /**
+     * 逐单逐行组装已授权的单头、明细及对应扩展。没有明细查看权时每单仅导出单头。
+     * @param rows 已裁剪来源及记录范围的单据
+     * @param fields 当前请求的字段权限
+     * @param visible 已通过公司布局与字段权限筛选的列
+     * @return 可交给受控导出工具的工作表
+     */
+    public static Sheet flatten(List<TradeOrderVO> rows, FieldAccess fields, List<Visible> visible) {
+        // 动态标题优先沿用页面名称；与固定列或其他组重名时加字段代码区分。
+        var titles = new HashSet<String>();
+        if (!visible.isEmpty()) {
+            // 固定列标题取自同一模型，避免维护第二套名称映射。
+            for (var property : TradeOrderExcelVO.class.getDeclaredFields()) {
+                // 仅登记 Excel 表头，不读取模型中的业务值。
+                var label = property.getAnnotation(ExcelProperty.class);
+                if (label != null) titles.add(label.value()[0]);
+            }
+        }
+        // 逐列分配与固定行共用顺序的单元格集合。
+        var dynamic = new ArrayList<DynamicColumn>(visible.size());
+        for (var column : visible) {
+            // 多个明细组允许定义相同名称，字段代码在同资源内唯一。
+            var field = column.field();
+            var title = titles.add(field.name()) ? field.name() : field.name() + " [" + field.code() + "]";
+            dynamic.add(new DynamicColumn(title, new ArrayList<>()));
+        }
+        // 无明细的单据用空明细占一行，保证表头及其扩展不会被丢弃。
         List<TradeOrderExcelVO> result = new ArrayList<>();
         for (var row : rows) {
             var children = fields.canView("fabricPurchase","lines") && row.getLines() != null && !row.getLines().isEmpty()
@@ -713,6 +776,9 @@ public class TradeOrderExcelVO {
                 // 同时检查采购明细来源权限，避免脱离原详情单独调用时越权。
                 if (fields.canView("fabricPurchaseLine", "processingLineId")) out.setProcessingNo(line.getProcessingNo());
                 out.setPurchasedQuantity(text(line.getPurchasedQuantity()));
+                if (fields.canView("fabricPurchaseLine", "suggestedSupplierId"))
+                    out.setSuggestedSupplierName(line.getSuggestedSupplierName());
+                if (fields.canView("fabricPurchaseLine", "cuttingPlanId")) out.setCuttingPlanNo(line.getCuttingPlanNo());
                 if (row.getRequestType() != null) out.setRequestType(switch (row.getRequestType()) {
                     case "ORDER" -> "订单申购";
                     case "SUPPLEMENT" -> "补料申购";
@@ -721,6 +787,7 @@ public class TradeOrderExcelVO {
                 });
                 if (row.getStatus() != null) out.setStatus(switch (row.getStatus()) {
                     case "DRAFT" -> "待审核";
+                    case "SUBMITTED" -> "已提交";
                     case "APPROVED" -> row.getRequestType() == null ? "待财审" : "已审核";
                     case "FINANCED" -> "已财审";
                     case "CLOSED" -> "已结案";
@@ -729,6 +796,8 @@ public class TradeOrderExcelVO {
                 });
                 out.setApprovedByName(row.getApprovedByName());
                 out.setFinanceByName(row.getFinanceByName());
+                out.setRecheckedAt(text(row.getRecheckedAt()));
+                out.setFactoryFinancedAt(text(row.getFactoryFinancedAt()));
                 out.setCreateByName(row.getCreateByName());
                 out.setUpdateByName(row.getUpdateByName());
                 out.setCreateTime(text(row.getCreateTime()));
@@ -752,6 +821,7 @@ public class TradeOrderExcelVO {
                 out.setSupplierAddressName(text(row.getSupplierAddressName()));
                 out.setPayType(text(row.getPayType()));
                 out.setBankAccountName(text(row.getBankAccountName()));
+                out.setContractTitleName(text(row.getContractTitleName()));
                 out.setCovenantName(text(row.getCovenantName()));
                 out.setTerms(text(row.getTerms()));
                 out.setTaxRate(text(row.getTaxRate()));
@@ -886,9 +956,20 @@ public class TradeOrderExcelVO {
                 out.setOnlineOrderNo(text(row.getOnlineOrderNo()));
                 out.setPurchaseSeason(text(row.getPurchaseSeason()));
                 out.setPurchaseWave(text(row.getPurchaseWave()));
+                // 在固定行入表前同步取本单与本行的值。空格不能挪用相邻行，人员和字典按授权标签展示。
+                for (int i = 0; i < visible.size(); i++) {
+                    // 只使用公司设计已授权的键，明细与单头不互相回退。
+                    var column = visible.get(i);
+                    var values = column.field().detail() ? line.getRowExtensions() : row.getExtensions();
+                    // 只读导出保留原始井号文本、数值精度和多选顺序。
+                    dynamic.get(i).values().add(PageWorkbook.reportText(column,
+                            values == null ? null : values.get(column.field().code())));
+                }
+                // 固定行与每个动态列各增加一次。
                 result.add(out);
             }
         }
-        return result;
+        // 开流前由 ExcelUtil 检查行数及固定列授权。
+        return new Sheet(result, dynamic);
     }
 }

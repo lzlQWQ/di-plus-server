@@ -43,6 +43,14 @@ public class AdjustmentHistoryVO {
     @SerializeAsString
     @FieldProperty(kind = FieldProperty.Kind.MAP, resource = "fabricPurchaseLine", value = "requestedQuantity")
     private BigDecimal newQuantity;
+    /** 调整前单价，受采购明细价格授权。 */
+    @SerializeAsString
+    @FieldProperty(kind = FieldProperty.Kind.MAP, resource = "fabricPurchaseLine", value = "price")
+    private BigDecimal oldPrice;
+    /** 调整后单价，受采购明细价格授权。 */
+    @SerializeAsString
+    @FieldProperty(kind = FieldProperty.Kind.MAP, resource = "fabricPurchaseLine", value = "price")
+    private BigDecimal newPrice;
     /** 申请原因。 */
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "adjustmentReason")
     private String adjustmentReason;

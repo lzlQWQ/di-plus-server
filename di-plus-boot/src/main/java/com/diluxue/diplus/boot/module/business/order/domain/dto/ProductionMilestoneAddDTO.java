@@ -39,6 +39,12 @@ public class ProductionMilestoneAddDTO implements DetailColumn {
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     private LocalDate actualDate;
 
+    /** 单件工时（分钟）。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @jakarta.validation.constraints.PositiveOrZero
+    private Integer workMinutes;
+
     /** 备注。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP)

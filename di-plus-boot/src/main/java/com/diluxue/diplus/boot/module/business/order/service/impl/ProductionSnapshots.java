@@ -50,16 +50,158 @@ class ProductionSnapshots {
         this.scopes = scopes;
         sectionProductionBom = new ProductionSection<>(productionBom, fields, "productionBom", "productionOrderBom", "quantity",
                 ProductionBomEntity.class, ProductionBomUpdateDTO.class,
-                List.of("itemId", "childItemId", "materialId", "usageName", "specName", "colorNumber", "styleColor", "styleSize", "po", "unitName", "quantity", "lossRate", "price", "remark"));
+                List.of("itemId", "childItemId", "materialId", "usageName", "mateSource", "spareFlag", "specName", "colorNumber",
+                        "styleColor", "styleSize", "po", "unitName", "quantity", "lossRate", "price", "remark"));
         sectionMeasurements = new ProductionSection<>(measurements, fields, "measurements", "productionOrderMeasurement", "value",
                 ProductionMeasurementEntity.class, ProductionMeasurementUpdateDTO.class,
                 List.of("itemId", "position", "method", "sizeCode", "value", "tolerance", "remark"));
         sectionRatioPlans = new ProductionSection<>(ratioPlans, fields, "ratioPlans", "productionOrderRatioPlan", "ratio",
                 ProductionRatioPlanEntity.class, ProductionRatioPlanUpdateDTO.class,
-                List.of("itemId", "planName", "po", "color", "sizeName", "ratio", "plannedQty", "packCount", "remark"));
+                List.of("itemId", "planName", "po", "color", "sizeName", "ratio", "plannedQty", "packCount", "boxCount", "looseQty", "remark"));
         sectionMilestones = new ProductionSection<>(milestones, fields, "milestones", "productionOrderMilestone", "nodeName",
                 ProductionMilestoneEntity.class, ProductionMilestoneUpdateDTO.class,
-                List.of("nodeName", "plannedDate", "actualDate", "remark"));
+                List.of("nodeName", "plannedDate", "actualDate", "workMinutes", "remark"));
+    }
+
+    /** 只对实际有内容的分区增加审核要求。 */
+    void requireReviews(TradeOrderEntity row, Set<String> values) {
+        check(!ProductionReview.hasInstructions(row) || values.contains("instructions"), "请先审核生产说明");
+        check(values.contains("packing") || sectionRatioPlans.load(row.getId()).isEmpty(), "请先审核箱规配比");
+        check(values.contains("hours") || sectionMilestones.load(row.getId()).stream().noneMatch(r -> r.getWorkMinutes() != null),
+                "请先审核生产工时");
+        for (var entry : sectionProductionBom.load(row.getId())) {
+            check(values.contains(Boolean.TRUE.equals(entry.getAccessoryFlag()) ? "accessory" : "fabric"), "请先审核生产面辅料用料");
+        }
+    }
+
+    /** 按真实来源校验已保存的分区，不接收客户端声明的审核数量、用料或款色。 */
+    void reviewSection(TradeOrderEntity row, List<OrderLineEntity> lines, String key) {
+        switch (key) {
+            case "colors" -> {
+                check(fields.canView("fabricPurchase", "lines") && fields.canView("fabricPurchaseLine", "itemId")
+                        && fields.canView("fabricPurchaseLine", "color") && fields.canView("fabricPurchaseLine", "sizeName")
+                        && fields.canView("fabricPurchaseLine", "quantity"), "请核对款色、尺码及数量查看权限");
+                check(!lines.isEmpty() && lines.stream().allMatch(l -> StringUtils.isNotBlank(l.getColor())
+                        && StringUtils.isNotBlank(l.getSizeName()) && positive(l.getQuantity())), "请先完成款色、尺码和数量");
+                refs.items(lines.stream().map(OrderLineEntity::getItemId).collect(Collectors.toSet()), true);
+            }
+            case "packing" -> {
+                check(fields.canView("fabricPurchase", "ratioPlans") && fields.canView("fabricPurchase", "lines")
+                        && List.of("itemId", "color", "sizeName", "po", "quantity").stream()
+                            .allMatch(k -> fields.canView("fabricPurchaseLine", k))
+                        && List.of("itemId", "sizeName", "po", "color", "planName", "ratio", "packCount", "plannedQty", "boxCount", "looseQty")
+                            .stream().allMatch(k -> fields.canView("productionOrderRatioPlan", k)), "请核对订单明细、箱规和配比权限");
+                var plans = sectionRatioPlans.load(row.getId());
+                ProductionReview.checkPacking(plans, lines);
+                refs.items(plans.stream().map(ProductionRatioPlanEntity::getItemId).collect(Collectors.toSet()), true);
+            }
+            case "hours" -> {
+                check(fields.canView("fabricPurchase", "milestones") && fields.canView("productionOrderMilestone", "nodeName")
+                        && fields.canView("productionOrderMilestone", "workMinutes"), "请核对生产节点与工时查看权限");
+                var work = sectionMilestones.load(row.getId()).stream().map(ProductionMilestoneEntity::getWorkMinutes)
+                        .filter(Objects::nonNull).toList();
+                check(!work.isEmpty() && work.stream().allMatch(v -> v > 0), "请填写单件工时，分钟数必须为正数");
+            }
+            case "instructions" -> {
+                check(fields.canView("fabricPurchase", "productionRemark") && fields.canView("fabricPurchase", "packingRemark"),
+                        "请核对生产及包装说明查看权限");
+                check(ProductionReview.hasInstructions(row), "请先填写生产或包装说明");
+            }
+            case "fabric", "accessory" -> {
+                check(fields.canView("fabricPurchase", "productionBom")
+                        && List.of("itemId", "materialId", "accessoryFlag", "quantity", "lossRate", "unitName", "po", "styleColor", "styleSize")
+                        .stream().allMatch(k -> fields.canView("productionOrderBom", k)), "请核对物料、用量及适用条件权限");
+                var bom = sectionProductionBom.load(row.getId()).stream()
+                        .filter(r -> Boolean.TRUE.equals(r.getAccessoryFlag()) == "accessory".equals(key)).toList();
+                check(!bom.isEmpty(), "请先填写对应类别用料");
+                verifyBomSources(row, bom);
+            }
+            default -> check(false, "不支持该审核分区");
+        }
+    }
+
+    /** 套装内建款不能当独立档案查询，须同时属于订单冻结组成且满足档案范围。 */
+    private void verifyBomSources(TradeOrderEntity row, List<ProductionBomEntity> bom) {
+        refs.items(bom.stream().map(ProductionBomEntity::getItemId).collect(Collectors.toSet()), true);
+        var childIds = bom.stream().map(ProductionBomEntity::getChildItemId).filter(Objects::nonNull).collect(Collectors.toSet());
+        if (!childIds.isEmpty()) {
+            check(fields.canView("productionOrderBom", "childItemId") && fields.canView("productItem", "parts"),
+                    "请核对领料子款和套装组成查看权限");
+            var query = products.lambdaQuery().select(ProductItemEntity::getId, ProductItemEntity::getOwnerSetId)
+                    .in(ProductItemEntity::getId, childIds).eq(ProductItemEntity::getSetFlag, false)
+                    .eq(ProductItemEntity::getDisabledFlag, false);
+            var children = scopes.query(query, DataScopeTypeEnum.PRODUCT_ITEM, ProductItemEntity::getDepartmentId).list()
+                    .stream().collect(Collectors.toMap(ProductItemEntity::getId, Function.identity()));
+            var parts = row.getSuitData() == null ? List.<TradeOrderEntity.SuitPart>of() : rows(row.getSuitData().parts());
+            for (var line : bom) {
+                if (line.getChildItemId() == null) continue;
+                checkChild(line, children.get(line.getChildItemId()), parts);
+            }
+            refs.lockItems(childIds, true);
+        }
+        materialRows(bom.stream().map(ProductionBomEntity::getMaterialId).collect(Collectors.toSet()), true);
+    }
+
+    /** 独立子款可被多套装引用，内建子款不能跨套装，二者都须核对冻结版本。 */
+    static void checkChild(ProductionBomEntity line, ProductItemEntity child, List<TradeOrderEntity.SuitPart> parts) {
+        check(child != null && line.getChildItemId().equals(child.getId())
+                && (child.getOwnerSetId() == null || child.getOwnerSetId().equals(line.getItemId()))
+                && parts.stream().anyMatch(p -> line.getItemId().equals(p.setItemId())
+                    && line.getChildItemId().equals(p.childItemId())), "领料子款不在本单套装内、已停用或超出可用范围");
+    }
+
+    /**
+     * 只接收现有行键，复核分区、款号和物料，再沿用原行版本保存变更。
+     * @param row 已锁定并占用版本的生产订单
+     * @param changes 不允许重复、越单或夹带无变化的行
+     */
+    void adjustConsumption(TradeOrderEntity row, List<ProductionAdjustmentDTO.Consumption> changes) {
+        check(List.of("itemId", "materialId", "accessoryFlag", "quantity", "lossRate")
+                .stream().allMatch(key -> fields.canView("productionOrderBom", key)), "请检查物料和用量字段授权");
+        // 保留原集合和整单顺序，避免局部调整被误判为删除未提交行。
+        var before = sectionProductionBom.load(row.getId());
+        var after = new ArrayList<>(before);
+        var requested = changes.stream().map(ProductionAdjustmentDTO.Consumption::id).collect(Collectors.toSet());
+        var changed = before.stream().filter(line -> requested.contains(line.getId())).toList();
+        check(changed.size() == changes.size(), "用料行重复或不属于当前生产订单");
+        // 面料和辅料的分区授权分开，子款同样需要在本人可见范围内。
+        for (var line : changed) {
+            check(fields.canView("productionReview", Boolean.TRUE.equals(line.getAccessoryFlag()) ? "accessory" : "fabric"),
+                    "缺少用料分区状态查看权限");
+        }
+        verifyBomSources(row, changed);
+        applyConsumption(after, changes, ProductionReview.marks(row));
+        sectionProductionBom.save(row.getId(), after, before);
+    }
+
+    /** 按稳定行键替换变化行，未提交列和其他行保持原值。 */
+    void applyConsumption(List<ProductionBomEntity> rows,
+            List<ProductionAdjustmentDTO.Consumption> changes, Set<String> flags) {
+        // 取用后立即移除行号，单次请求不得重复写同一行。
+        var positions = new HashMap<Long, Integer>();
+        for (int i = 0; i < rows.size(); i++) positions.put(rows.get(i).getId(), i);
+        for (var patch : changes) {
+            var index = positions.remove(patch.id());
+            check(index != null, "用料行重复或不属于当前生产订单");
+            var original = rows.get(index);
+            check(original.getClosedByPurchaseId() == null, "用料已结案，请先处理关联采购单");
+            check(!flags.contains(Boolean.TRUE.equals(original.getAccessoryFlag()) ? "accessory" : "fabric"),
+                    "请先撤审对应面料或辅料分区");
+            var next = BeanUtil.copy(original, ProductionBomEntity.class);
+            if (patch.quantity() != null) {
+                fields.requireEdit("productionOrderBom", "quantity");
+                check(patch.quantity().compareTo(original.getQuantity()) != 0, "请只提交变化的单耗");
+                next.setQuantity(patch.quantity());
+            }
+            if (patch.lossRate() != null) {
+                fields.requireEdit("productionOrderBom", "lossRate");
+                check(original.getLossRate() == null || patch.lossRate().compareTo(original.getLossRate()) != 0,
+                        "请只提交变化的损耗率");
+                next.setLossRate(patch.lossRate());
+            }
+            check(patch.quantity() != null || patch.lossRate() != null, "请填写新的单耗或损耗率");
+            rows.set(index, next);
+        }
     }
 
     /** 新增或复制只接收本单可写的业务值。 */
@@ -75,6 +217,7 @@ class ProductionSnapshots {
         row.setProductionBom(null);
         if (sectionProductionBom.editing(input, input.getProductionBom(), production)) {
             old.setProductionBom(sectionProductionBom.load(old.getId()));
+            ProductionReview.bomExtensions(old, input.getProductionBom());
             row.setProductionBom(sectionProductionBom.merge(input.getProductionBom(), old.getProductionBom()));
         }
         row.setMeasurements(null);
@@ -187,6 +330,7 @@ class ProductionSnapshots {
                 v.setSourceVersion(material.getVersion());
             }
         }
+        ProductionReview.bomChange(row, old);
         for (var v : rows(row.getMeasurements()))
             if (v.getId() == null || !v.getItemId().equals(dimensions.get(v.getId()).getItemId()))
                 v.setItemCode(styles.get(v.getItemId()).getItemCode());
@@ -318,6 +462,52 @@ class ProductionSnapshots {
                 v.setItemCode(null);
             }
         }
+    }
+
+    /** 仅承接同一款号的授权行，清除原行键、原价及跟单备注，不挪用子款领料归属。 */
+    TradeOrderVO sameStyle(TradeOrderEntity order, Long itemId) {
+        check(refs.items(Set.of(itemId), false).containsKey(itemId), "来源款号不可用");
+        var result = new TradeOrderVO();
+        result.setOrderNo(order.getOrderNo());
+        result.setVersion(order.getVersion());
+        if (fields.canView("fabricPurchase", "productionBom")
+                && List.of("itemId", "materialId", "quantity", "po", "usageName", "specName", "colorNumber", "styleColor", "styleSize")
+                .stream().allMatch(key -> fields.canView("productionOrderBom", key))) {
+            var eligible = sectionProductionBom.load(order.getId()).stream()
+                    .filter(row -> itemId.equals(row.getItemId()) && row.getChildItemId() == null)
+                    .filter(row -> {
+                        var resource = MaterialArchive.of(row.getAccessoryFlag()).resource;
+                        // 被字段权限裁掉的限定条件不能变成“适用全部颜色、尺码或规格”。
+                        return (StringUtils.isBlank(row.getStyleColor()) || fields.canView("productItem", "colors"))
+                                && (StringUtils.isBlank(row.getStyleSize()) || fields.canView("productItem", "sizes"))
+                                && (StringUtils.isBlank(row.getSpecName()) || fields.canView(resource, "specifications"))
+                                && (StringUtils.isBlank(row.getColorNumber()) || fields.canView(resource, "colors"))
+                                && (StringUtils.isBlank(row.getUnitName()) || fields.canView(resource, "processUnitId")
+                                    && fields.canView("productionOrderBom", "unitName"));
+                    }).toList();
+            var entries = BeanUtil.copyList(eligible, ProductionBomVO.class);
+            for (var row : entries) {
+                row.setId(null);
+                row.setPrice(null);
+                row.setRemark(null);
+            }
+            result.setProductionBom(entries);
+        }
+        if (fields.canView("fabricPurchase", "measurements") && fields.canView("fabricPurchase", "sizeUnit")
+                && fields.canView("productionOrderMeasurement", "itemId") && fields.canView("productionOrderMeasurement", "value")) {
+            var eligible = sectionMeasurements.load(order.getId()).stream().filter(row -> itemId.equals(row.getItemId())).toList();
+            var entries = BeanUtil.copyList(eligible, ProductionMeasurementVO.class);
+            for (var row : entries) {
+                row.setId(null);
+                row.setRemark(null);
+            }
+            result.setSizeUnit(order.getSizeUnit());
+            result.setMeasurements(entries);
+        }
+        protect(result, null);
+        if (result.getProductionBom() != null)
+            result.setProductionBom(result.getProductionBom().stream().filter(row -> row.getMaterialId() != null).toList());
+        return result;
     }
 
     /** 仅预填客户选择的款号，物料为当前有效档案，款号用量与尺寸取自其已保存的快照。 */

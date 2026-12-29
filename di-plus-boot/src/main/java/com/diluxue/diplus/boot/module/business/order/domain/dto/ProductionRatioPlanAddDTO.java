@@ -76,6 +76,18 @@ public class ProductionRatioPlanAddDTO implements DetailColumn {
     @PositiveOrZero
     private Integer packCount;
 
+    /** 箱数。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @jakarta.validation.constraints.PositiveOrZero
+    private Integer boxCount;
+
+    /** 散件数。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @jakarta.validation.constraints.PositiveOrZero
+    private Integer looseQty;
+
     /** 备注。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP)

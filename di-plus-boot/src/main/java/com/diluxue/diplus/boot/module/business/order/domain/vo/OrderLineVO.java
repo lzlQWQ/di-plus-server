@@ -27,6 +27,33 @@ public class OrderLineVO implements DetailColumn {
     private java.util.Map<String,java.util.List<String>> rowExtensions;
 
 
+    /** 补料申购来源仅在引入明细时指定，保存后锁定。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "超裁来源", editable = true, order = 212)
+    @SerializeAsString
+    private Long cuttingPlanId;
+
+    /** 选中的裁剪计划版本。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "cuttingPlanId")
+    private Integer cuttingPlanVersion;
+
+    /** 经来源权限核准的裁剪计划号。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "cuttingPlanId")
+    private String cuttingPlanNo;
+
+    /** 仅申购单使用，关联档案不可见时同时隐藏主键和名称。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "建议供应商", editable = true, order = 211)
+    @SerializeAsString
+    private Long suggestedSupplierId;
+
+    /** 供应商有效可见名称。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "suggestedSupplierId")
+    private String suggestedSupplierName;
+
     /** 各生产明细分摊量。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "需求分摊", editable = false, order = 208)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
@@ -528,6 +555,12 @@ public class OrderLineVO implements DetailColumn {
     /** 新建、复制及导入的独立写权限。 */
     @FieldResource(value = "fabricPurchaseLineCreate", name = "采购单明细·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class Creation {
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "超裁来源", editable = true, order = 212)
+        private Boolean cuttingPlanId;
+
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "建议供应商", editable = true, order = 211)
+        private Boolean suggestedSupplierId;
+
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "申购来源", editable = true, order = 205)
         private Boolean requisitionLineId;
 

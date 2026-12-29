@@ -63,6 +63,16 @@ public class ProductionBomEntity extends ProductionSnapshotEntity {
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String usageName;
 
+    /** 冻结本行来源，自动抵扣可排除库存来源。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String mateSource;
+
+    /** 备料标记与需求行是否已确认分开维护。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private Boolean spareFlag;
+
     /** 物料规格。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
