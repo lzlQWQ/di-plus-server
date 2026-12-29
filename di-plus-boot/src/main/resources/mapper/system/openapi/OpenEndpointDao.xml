@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.system.openapi.dao.OpenEndpointDao">
+    <!-- 复合键按应用隔离。JSON 根对象保留每个资源的字符串清单类型。 -->
+    <resultMap id="endpoint" type="com.diluxue.diplus.boot.module.system.openapi.OpenFields$Endpoint">
+        <id column="route" property="route"/>
+        <result column="configured" property="configured"/>
+        <result column="field_rules" property="fieldRules"
+                typeHandler="com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler"/>
+    </resultMap>
+    <sql id="byApp">
+        SELECT route, field_rules IS NOT NULL AS configured, field_rules
+        FROM open_endpoint WHERE app_id = #{appId}
+    </sql>
+    <select id="listByApp" resultMap="endpoint">
+        <include refid="byApp"/> ORDER BY route
+    </select>
+    <select id="findRoute" resultMap="endpoint">
+        <include refid="byApp"/> AND route IN (#{route}, #{legacy})
+    </select>
+    <delete id="deleteByApp">
+        DELETE FROM open_endpoint WHERE app_id = #{appId}
+    </delete>
+    <insert id="insertAll">
+        INSERT INTO open_endpoint(app_id, route, field_rules) VALUES
+        <foreach item="row" collection="rows" separator=",">
+            (#{appId}, #{row.route}, #{row.fieldRules,jdbcType=VARCHAR,javaType=com.diluxue.diplus.boot.module.system.openapi.OpenFields$FieldRules,typeHandler=com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler})
+        </foreach>
+    </insert>
+</mapper>

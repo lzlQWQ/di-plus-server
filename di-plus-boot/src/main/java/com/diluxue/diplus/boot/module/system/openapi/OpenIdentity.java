@@ -11,6 +11,8 @@ import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnu
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.login.domain.AdminRequestUser;
 import com.diluxue.diplus.boot.module.system.login.manager.LoginManager;
+import com.diluxue.diplus.boot.module.system.openapi.OpenFields.Endpoint;
+import com.diluxue.diplus.boot.module.system.openapi.OpenFields.Scope;
 import com.diluxue.diplus.boot.module.system.user.domain.entity.UserEntity;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import lombok.RequiredArgsConstructor;
@@ -71,6 +73,37 @@ public class OpenIdentity {
 
     private static void require(boolean ok) {
         if (!ok) throw new BusinessException(UserErrorCode.NO_PERMISSION);
+    }
+
+    /**
+     * 将接口限制与当前请求权限求交。只复制本请求的有效身份，不修改登录缓存。
+     * 下游操作继续从上游交集收窄，避免响应序列化、动态字段或筛选读取更宽的原始授权。
+     * @param route 网关实际匹配的授权键
+     * @param rows 当前及历史路径对应的授权
+     * @throws BusinessException 路径不匹配或身份缺失时终止
+     */
+    static void restrict(String route, List<Endpoint> rows) {
+        // 路径来自服务器路由注册表，不能由客户端自报资源名。
+        Map<String, Scope> resources = OpenFields.restrictions(rows).get(route);
+        require(resources != null);
+        if (resources.isEmpty()) return;
+        UserPermission base = RequestUtil.getUserPermission();
+        require(base != null && base.getFieldPermissions() != null);
+        // 只遍历账号和代办实际拥有的权限，接口白名单不能产生新的字段授权。
+        List<UserPermission.FieldGrant> narrowed = new ArrayList<>();
+        for (var field : base.getFieldPermissions()) {
+            Scope rule = resources.get(field.getResourceCode());
+            if (rule == null) {
+                narrowed.add(field);
+            } else if (Boolean.TRUE.equals(field.getCanView()) && rule.view().contains(field.getFieldCode())) {
+                boolean edit = Boolean.TRUE.equals(field.getCanEdit()) && rule.edit().contains(field.getFieldCode());
+                narrowed.add(new UserPermission.FieldGrant(field.getResourceCode(), field.getFieldCode(), true, edit));
+            }
+        }
+        // 重置请求级缓存，通用字段校验、动态字段和响应裁剪统一从新权限源读取。
+        UserPermission effective = BeanUtil.copy(base, UserPermission.class);
+        effective.setFieldPermissions(narrowed);
+        RequestUtil.setPermissionSource(() -> effective);
     }
 
     private static <T> List<T> common(List<T> left,List<T> right) {

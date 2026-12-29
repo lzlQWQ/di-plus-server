@@ -39,7 +39,8 @@ import java.util.Set;
  *
  * <p>负责检测未知键、重复键与同属性多别名重复赋值（返回 30001），在新增入口校验必填字段修改权
  * （缺权返回 30005），剥离其余无权修改的受控属性（即使其值格式错误也不影响合法修改），
- * 并在反序列化完成后将合法已提交属性集合关联到目标对象实例供后续合并使用。</p>
+ * 并在反序列化完成后将合法已提交属性集合关联到目标对象实例供后续合并使用。
+ * 已认证的来源同步须整单受理，禁止忽略无权字段后推进版本。</p>
  *
  * @author lzl
  * @since 2026/12/21
@@ -120,7 +121,7 @@ public class FieldRequestAdvice extends RequestBodyAdviceAdapter {
      * <p>执行流程：步骤一 -> 清理旧暂存并读取请求体字节，空体直接放行给框架按原契约处理 ->
      * 步骤二 -> 使用严格重复键检测解析顶层 JSON 对象，逐项检查未知键、重复键与同属性多别名冲突（报 30001）；
      * 命中同资源但本操作不允许填写的已识别业务字段（如只读字段或关联输出属性）时核查重复后跳过其值 ->
-     * 步骤三 -> 对普通属性与有权修改的受控属性保留值节点并记录属性名，对无权受控属性跳过其任意类型的值 ->
+     * 步骤三 -> 普通请求跳过无权字段，来源同步对不可写字段整单拒绝，其余保留并记录属性名 ->
      * 步骤四 -> 新增入口核查全部必填字段修改权，缺任一项抛出 30005 ->
      * 步骤五 -> 暂存本次合法已提交属性集，并返回重编码后的干净输入流。</p>
      *
@@ -192,7 +193,11 @@ public class FieldRequestAdvice extends RequestBodyAdviceAdapter {
                     if (!seenIgnoredFields.add(recognizedField)) {
                         throw paramError("同一属性不能重复赋值", rawType.getSimpleName() + "." + recognizedField);
                     }
-                    // 当前操作不允许填写的已识别业务字段直接跳过其任意类型值，不进入绑定也不记入已提交集合。
+                    // 同步时误填其他操作或只读输出专用字段，不允许静默丢失。
+                    if (RequestUtil.isOpenSync()) {
+                        throw paramError("同步包含当前操作不允许填写的字段", rawType.getSimpleName() + "." + recognizedField);
+                    }
+                    // 普通请求不进入绑定也不记入已提交集合。
                     parser.skipChildren();
                     continue;
                 }
@@ -207,6 +212,11 @@ public class FieldRequestAdvice extends RequestBodyAdviceAdapter {
                 boolean allowed = binding.isPlain()
                         || access.canEdit(binding.resourceCode(), binding.fieldCode());
                 if (!allowed) {
+                    // 来源同步拒绝部分写入。包括显式 null、false 和别名，且在解析值前拦截。
+                    if (RequestUtil.isOpenSync()) {
+                        AuditErrorMarker.markCurrent(AuditErrorMarker.AUTHORIZATION, AuditErrorMarker.WARN);
+                        access.requireEdit(binding.resourceCode(), binding.fieldCode());
+                    }
                     // 无权显式执行动作时终止整次保存，避免静默改用相反默认值。
                     if (valueToken.isBoolean()) {
                         // 受控输入通过 MAP 声明具体触发值，未声明时不改变过滤流程。

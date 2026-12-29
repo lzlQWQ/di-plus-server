@@ -2,14 +2,73 @@ package com.diluxue.diplus.boot.module.system.openapi;
 
 import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.permission.FieldResource;
+import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.exception.BusinessException;
 import lombok.Getter;
 import lombok.Setter;
 
 import java.time.LocalDateTime;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 
 /** 目录只承载授权定义，密钥与摘要均不登记为可回查字段。 */
 public final class OpenFields {
     private OpenFields() {}
+
+    /** 单一接口内某资源的字段上限。两份空清单表示屏蔽整个资源。 */
+    public record Scope(String resourceCode, List<String> view, List<String> edit) {}
+
+    /** 对应 field_rules JSON 的完整对象，保留成员类型供 Jackson 反序列化。 */
+    public record FieldRules(List<Scope> resources) {}
+
+    /** 接口授权查询结果，区分 SQL 空值和不能解析为有效规则的 JSON。 */
+    @Getter
+    @Setter
+    public static class Endpoint {
+        /** 当前或历史授权键。 */
+        private String route;
+        /** 数据库中是否存在显式规则。 */
+        private boolean configured;
+        /** 仅配置了字段限制的接口返回此对象。 */
+        private FieldRules fieldRules;
+    }
+
+    /**
+     * 合并历史与当前接口键。先归一到外部路径，逐资源取字段交集，空清单不会退回继承。
+     * @param rows 同一应用的授权记录
+     * @return 按外部接口键、资源编码索引的白名单
+     * @throws BusinessException 已配置但规则缺失或不完整时拒绝执行
+     */
+    static Map<String, Map<String, Scope>> restrictions(List<Endpoint> rows) {
+        // 原接口键和兼容键并存时，任一键上的限制都应生效。
+        Map<String, Map<String, Scope>> result = new LinkedHashMap<>();
+        for (Endpoint row : rows) {
+            String route = row.getRoute().replace(" /admin/", " /openapi/");
+            Map<String, Scope> resources = result.computeIfAbsent(route, key -> new LinkedHashMap<>());
+            FieldRules rules = row.getFieldRules();
+            if (rules == null && !row.isConfigured()) continue;
+            if (rules == null || rules.resources() == null || rules.resources().isEmpty()) {
+                throw new BusinessException(UserErrorCode.NO_PERMISSION);
+            }
+            // 非法存量规则必须中止，不可按未配置处理。
+            for (Scope scope : rules.resources()) {
+                if (scope == null || scope.resourceCode() == null || scope.resourceCode().isBlank()
+                        || scope.view() == null || scope.edit() == null
+                        || scope.view().stream().anyMatch(Objects::isNull)
+                        || scope.edit().stream().anyMatch(Objects::isNull)
+                        || !scope.view().containsAll(scope.edit())) {
+                    throw new BusinessException(UserErrorCode.NO_PERMISSION);
+                }
+                resources.merge(scope.resourceCode(), scope, (a, b) -> new Scope(a.resourceCode(),
+                        a.view().stream().filter(b.view()::contains).toList(),
+                        a.edit().stream().filter(b.edit()::contains).toList()));
+            }
+        }
+        return result;
+    }
+
     @FieldResource(value = "openApp", name = "开放应用", purpose = FieldResource.Purpose.OUTPUT)
     public static class OpenApp {
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "应用 ID", editable = false, order = 1)

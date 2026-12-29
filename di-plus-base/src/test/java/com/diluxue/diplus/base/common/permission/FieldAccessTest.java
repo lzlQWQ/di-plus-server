@@ -106,6 +106,60 @@ class FieldAccessTest {
     }
 
     /**
+     * 校验来源同步不得部分成功。先向同一接口分别提交无权、只读及合法字段，
+     * 再模拟下游收窄与线程复用，确认普通管理端请求仍过滤无权字段。
+     *
+     * @throws Exception 模拟请求失败
+     */
+    @Test
+    void sourceSyncRejectsUnauthorizedOrInapplicableFieldsBeforeUpdating() throws Exception {
+        // 使用实际 MVC 转换器及通用异常处理器，检查绑定失败时控制器没有收到部分数据。
+        FieldAccess access = new FieldAccess(SampleVO.class, SampleCreateDTO.class, SampleUpdateDTO.class);
+        ObjectMapper mapper = buildPrimaryMapper(access);
+        GlobalExceptionHandler errors = new GlobalExceptionHandler();
+        ReflectionTestUtils.setField(errors, "systemEnvironment",
+                new SystemEnvironment(false, "di-plus-server", SystemEnvironmentEnum.TEST));
+        TestInputController controller = new TestInputController(access);
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(controller)
+                .setControllerAdvice(new FieldRequestAdvice(access, mapper), errors)
+                .setMessageConverters(new MappingJackson2HttpMessageConverter(mapper)).build();
+        // 只有已鉴权的应用才能标记当前请求为来源同步。
+        assertThrows(BusinessException.class, RequestUtil::markOpenSync);
+        RequestUtil.setOpenAccount(2L);
+        RequestUtil.markOpenSync();
+        RequestUtil.setPermissionSource(() -> permissionOf(List.of(
+                new UserPermission.FieldGrant("sample", "remark", true, true))));
+        String mixed = "{\"id\":10,\"note\":\"本次修改\",\"mobile\":null}";
+        for (String payload : List.of(mixed, "{\"id\":10,\"enabled\":false}")) {
+            mvc.perform(put("/test/sample").contentType(MediaType.APPLICATION_JSON).content(payload))
+                    .andExpect(jsonPath("$.code").value(UserErrorCode.NO_PERMISSION.getCode()));
+        }
+        mvc.perform(put("/test/sample").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":10,\"remark\":\"合法\",\"readOnlyAlias\":1}"))
+                .andExpect(jsonPath("$.code").value(UserErrorCode.PARAM_ERROR.getCode()));
+        assertNull(controller.lastMerged);
+        mvc.perform(put("/test/sample").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":10,\"remark\":\"合法\"}"))
+                .andExpect(jsonPath("$.code").value(0));
+        assertEquals("合法", controller.lastMerged.getRemark());
+        // 业务合并前权限进一步收窄时同样拒绝。
+        SampleUpdateDTO submitted = new SampleUpdateDTO();
+        submitted.setRemark("后续受限");
+        RequestUtil.recordSubmittedProperties(submitted, Set.of("remark"));
+        RequestUtil.setPermissionSource(() -> permissionOf(List.of()));
+        assertThrows(BusinessException.class, () -> access.merge(controller.lastOriginal, submitted));
+        // 普通页面继续沿用无权字段过滤策略。
+        RequestUtil.remove();
+        assertFalse(RequestUtil.isOpenSync());
+        RequestUtil.setPermissionSource(() -> permissionOf(List.of(
+                new UserPermission.FieldGrant("sample", "remark", true, true))));
+        mvc.perform(put("/test/sample").contentType(MediaType.APPLICATION_JSON).content(mixed))
+                .andExpect(jsonPath("$.code").value(0));
+        assertEquals("本次修改", controller.lastMerged.getRemark());
+        assertEquals(VALID_PHONE, controller.lastMerged.getPhone());
+    }
+
+    /**
      * 验证启动期严格拒绝漏分类、未知字段、冲突别名及为只读字段声明写入口。
      *
      * <p>执行流程：步骤一 -> 分别构造含上述四类声明缺陷的类型集合 ->

@@ -5,8 +5,12 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.util.PageUtil;
+import com.diluxue.diplus.boot.module.system.openapi.OpenFields.Endpoint;
+import com.diluxue.diplus.boot.module.system.openapi.OpenFields.FieldRules;
 import com.diluxue.diplus.boot.module.system.openapi.OpenFields.OpenCall;
+import com.diluxue.diplus.boot.module.system.openapi.OpenFields.Scope;
 import com.diluxue.diplus.boot.module.system.openapi.dao.OpenCallDao;
+import com.diluxue.diplus.boot.module.system.openapi.dao.OpenEndpointDao;
 import com.diluxue.diplus.boot.module.system.openapi.domain.dto.query.OpenCallQueryDTO;
 import lombok.extern.slf4j.Slf4j;
 import com.diluxue.diplus.base.common.util.DateUtil;
@@ -32,6 +36,8 @@ public class OpenAppService {
     /** 调用记录在高并发下增长较快，保持原有单次读取上限。 */
     private static final int CALL_PAGE_LIMIT = 100;
     private final OpenCallDao callDao;
+    /** 接口授权和字段白名单共享同一复合键。 */
+    private final OpenEndpointDao endpoints;
     private final ResolvedDataScope.EmployeeNames employeeNames;
     private final JdbcTemplate db;
     private final FieldAccess fields;
@@ -39,7 +45,13 @@ public class OpenAppService {
     private final OpenRoutes routes;
     public record Config(Integer version,String name,Integer rpm,Integer successDays,Integer failureDays) {}
     public record Version(int version) {}
-    public record Grant(int version,String level,List<String> routes,List<Long> delegates) {}
+    /** 未提交 routeFields 时保留原授权中仍启用接口的限制，显式空数组表示移除全部限制。 */
+    public record Grant(int version, String level, List<String> routes, List<Long> delegates,
+                        List<RouteField> routeFields) {}
+    /** 单个接口、单个资源的字段上限，修改是查看的子集。 */
+    public record RouteField(String route, String resourceCode, List<String> view, List<String> edit) {}
+    /** 授权面板的资源目录，按需加载单个资源的字段明细。 */
+    public record Resource(String resourceCode, String resourceName, int count) {}
     public enum Level { READ, WRITE }
 
     private static void check(boolean good,String reason) {
@@ -148,10 +160,48 @@ public class OpenAppService {
                 .collect(Collectors.toMap(SelectOptionVO::getValue,SelectOptionVO::getLabel,(a,b)->a,LinkedHashMap::new));
     }
 
+    /**
+     * 先核验目录和授权字段查看权，再按资源分组，延迟展开具体字段。
+     * @param resourceCode 资源编码，留空仅返回资源摘要
+     * @param keyword 资源或字段的名称或编码片段
+     * @return 当前字段注册表的资源摘要或字段定义，含动态字段
+     */
+    public List<?> fieldCatalog(String resourceCode, String keyword) {
+        // 授权操作权在控制器校验，目录和查看权在服务层叠加。
+        field("routes");
+        if (!allowed("open:app:catalog")) throw new BusinessException(UserErrorCode.NO_PERMISSION);
+        String search = keyword.strip().toLowerCase(Locale.ROOT);
+        List<FieldAccess.Definition> all = fields.catalog();
+        if (!resourceCode.isBlank()) {
+            return all.stream().filter(d -> d.resourceCode().equals(resourceCode))
+                    .filter(d -> matches(d.fieldCode(), d.fieldName(), search)).toList();
+        }
+        // 资源数量远小于字段数量，初次打开只传名称和字段数。
+        return all.stream().collect(Collectors.groupingBy(FieldAccess.Definition::resourceCode,
+                        LinkedHashMap::new, Collectors.toList()))
+                .entrySet().stream().map(e -> new Resource(e.getKey(), e.getValue().getFirst().resourceName(),
+                        e.getValue().size()))
+                .filter(r -> matches(r.resourceCode(), r.resourceName(), search)).toList();
+    }
+
+    /** 按原始编码或名称检索，不解析表达式。 */
+    private static boolean matches(String code, String name, String search) {
+        return code.toLowerCase(Locale.ROOT).contains(search) || name.toLowerCase(Locale.ROOT).contains(search);
+    }
+
     public Map<String,Object> grants(long id) {
         Map<String,Object> data = new HashMap<>();
-        if (fields.canView("openApp","routes"))
-            data.put("routes",db.queryForList("SELECT DISTINCT REPLACE(route,' /admin/',' /openapi/') FROM open_endpoint WHERE app_id=?",String.class,id));
+        if (fields.canView("openApp","routes")) {
+            // 同一次读取返回接口和白名单，避免两次读取之间版本变化。
+            var saved = OpenFields.restrictions(endpoints.listByApp(id));
+            data.put("routes", List.copyOf(saved.keySet()));
+            if (allowed("open:app:catalog")) {
+                List<RouteField> limits = new ArrayList<>();
+                saved.forEach((route, resources) -> resources.values().forEach(rule -> limits.add(
+                        new RouteField(route, rule.resourceCode(), rule.view(), rule.edit()))));
+                data.put("routeFields", limits);
+            }
+        }
         if (fields.canView("openApp","delegates") && allowed("system:user:query") && fields.canView("systemUser","realName")) {
             var options = people();
             var saved = db.queryForList("SELECT user_id FROM open_delegate WHERE app_id=?",Long.class,id);
@@ -164,20 +214,12 @@ public class OpenAppService {
     @Transactional
     public void assign(long id,Grant g) {
         lock(id,g.version());
-        check(g.level()!=null || g.routes()!=null || g.delegates()!=null,"没有修改项");
+        check(g.level()!=null || g.routes()!=null || g.delegates()!=null || g.routeFields()!=null,"没有修改项");
         if (g.level()!=null) {
             fields.requireEdit("openApp","level");
             check(Arrays.stream(Level.values()).anyMatch(v -> v.name().equals(g.level())),"授权级别无效");
         }
-        if (g.routes()!=null) {
-            fields.requireEdit("openApp","routes");
-            if (!allowed("open:app:catalog")) throw new BusinessException(UserErrorCode.NO_PERMISSION);
-            Set<String> known = routes.catalog().stream().map(OpenRoutes.Route::key).collect(Collectors.toSet());
-            check(g.routes().size()<=known.size() && known.containsAll(g.routes()),"包含未开放的接口");
-            db.update("DELETE FROM open_endpoint WHERE app_id=?",id);
-            for (String route : new TreeSet<>(g.routes()))
-                db.update("INSERT INTO open_endpoint(app_id,route) VALUES(?,?)",id,route);
-        }
+        if (g.routes()!=null || g.routeFields()!=null) assignEndpoints(id, g);
         if (g.delegates()!=null) {
             fields.requireEdit("openApp","delegates");
             if (!allowed("system:user:query") || !fields.canView("systemUser","realName"))
@@ -193,6 +235,73 @@ public class OpenAppService {
         RequestUtil.verifyCurrentSession();
         db.update("UPDATE open_app SET access_level=COALESCE(?,access_level),version=version+1,update_by=?,update_time=? WHERE id=?",
                 g.level(),RequestUtil.getRequestUserId(),DateUtil.now(),id);
+    }
+
+    /**
+     * 已锁定应用版本后校验接口集合，组装白名单并在同一事务替换。
+     * @param id 应用内部主键
+     * @param grant 接口集合和字段上限，兼容旧客户端只提交接口集合
+     */
+    private void assignEndpoints(long id, Grant grant) {
+        fields.requireEdit("openApp", "routes");
+        field("routes");
+        if (!allowed("open:app:catalog")) throw new BusinessException(UserErrorCode.NO_PERMISSION);
+        // 未提交的部分从锁定版本读取。删除接口同时删除限制，保留的接口禁止无意恢复继承。
+        var saved = grant.routes() == null || grant.routeFields() == null
+                ? OpenFields.restrictions(endpoints.listByApp(id)) : Map.<String, Map<String, Scope>>of();
+        Collection<String> selected = grant.routes() == null ? saved.keySet() : grant.routes();
+        Set<String> known = routes.catalog().stream().map(OpenRoutes.Route::key).collect(Collectors.toSet());
+        check(selected.size() <= known.size() && known.containsAll(selected), "包含未开放的接口");
+        Set<String> active = new TreeSet<>(selected);
+        check(active.size() == selected.size(), "授权接口不能重复");
+        var limits = grant.routeFields() == null ? saved : validateRules(active, grant.routeFields());
+        // 每个接口只存一个根对象，未配置任何资源时使用 SQL NULL。
+        List<Endpoint> rows = new ArrayList<>();
+        for (String route : active) {
+            Endpoint row = new Endpoint();
+            row.setRoute(route);
+            Map<String, Scope> resources = limits.get(route);
+            if (resources != null && !resources.isEmpty()) {
+                row.setFieldRules(new FieldRules(List.copyOf(resources.values())));
+            }
+            rows.add(row);
+        }
+        endpoints.deleteByApp(id);
+        if (!rows.isEmpty()) check(endpoints.insertAll(id, rows) == rows.size(), "接口授权未完整保存");
+    }
+
+    /**
+     * 校验接口归属、资源和字段定义，再校验修改集合与查看集合的关系。
+     * @param active 本次实际授权的接口
+     * @param input 客户端显式提交的完整限制
+     * @return 已校验的逐接口资源清单
+     * @throws BusinessException 包含未知资源、重复项、只读字段修改或未授权接口时拒绝
+     */
+    private Map<String, Map<String, Scope>> validateRules(Set<String> active, List<RouteField> input) {
+        Map<String, Map<String, Scope>> limits = new LinkedHashMap<>();
+        if (input.isEmpty()) return limits;
+        // 动态定义只加载一次，禁止逐字段查库。
+        Map<String, Map<String, Boolean>> catalog = new HashMap<>();
+        for (var field : fields.catalog()) {
+            catalog.computeIfAbsent(field.resourceCode(), key -> new HashMap<>())
+                    .put(field.fieldCode(), field.editable());
+        }
+        for (RouteField rule : input) {
+            check(rule != null && rule.route() != null && active.contains(rule.route()), "字段限制必须属于已授权接口");
+            var definitions = catalog.get(rule.resourceCode());
+            check(definitions != null, "字段限制包含未知资源");
+            check(rule.view() != null && rule.edit() != null, "请明确指定查看和修改字段清单");
+            Set<String> view = new HashSet<>(rule.view());
+            Set<String> edit = new HashSet<>(rule.edit());
+            check(view.size() == rule.view().size() && edit.size() == rule.edit().size(), "字段清单不能重复");
+            check(definitions.keySet().containsAll(view), "字段限制包含未登记字段");
+            check(view.containsAll(edit) && edit.stream().allMatch(definitions::get), "修改字段须允许查看且业务支持修改");
+            // 不合并客户端重复提交，避免相同资源出现两种不同授权意图。
+            var resources = limits.computeIfAbsent(rule.route(), key -> new LinkedHashMap<>());
+            check(resources.putIfAbsent(rule.resourceCode(),
+                    new Scope(rule.resourceCode(), rule.view(), rule.edit())) == null, "同一接口不能重复配置相同资源");
+        }
+        return limits;
     }
 
     /**

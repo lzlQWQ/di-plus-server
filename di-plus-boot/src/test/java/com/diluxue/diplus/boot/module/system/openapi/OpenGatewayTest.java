@@ -9,6 +9,10 @@ import com.diluxue.diplus.base.module.support.redis.RedisService;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.login.domain.AdminRequestUser;
 import com.diluxue.diplus.boot.module.system.login.manager.LoginManager;
+import com.diluxue.diplus.boot.module.system.openapi.OpenFields.Endpoint;
+import com.diluxue.diplus.boot.module.system.openapi.OpenFields.FieldRules;
+import com.diluxue.diplus.boot.module.system.openapi.OpenFields.Scope;
+import com.diluxue.diplus.boot.module.system.openapi.dao.OpenEndpointDao;
 import com.diluxue.diplus.boot.module.system.user.domain.entity.UserEntity;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import org.junit.jupiter.api.Test;
@@ -31,8 +35,15 @@ import static org.junit.jupiter.api.Assertions.*;
 import static com.diluxue.diplus.base.common.domain.ResolvedDataScope.Kind.*;
 
 class OpenGatewayTest {
+    /** 模拟当前路径或历史授权键，无配置时沿用应用账号的字段权限。 */
+    private static Endpoint endpoint(String key) {
+        var row = new Endpoint();
+        row.setRoute(key);
+        return row;
+    }
+
     /**
-     * 校验供应商管理拒绝越权代办，原档案接口沿用已有策略。
+     * 校验供应商管理、原档案接口都拒绝越权代办。
      * 执行流程：构造应用请求和实际网关 -> 模拟限速、重号、缺授权或代办名单 ->
      * 被拒时确认未绑定身份，放行时核对最终执行人及模式。
      * @param scenario 指定请求的唯一异常条件或成功场景
@@ -42,24 +53,32 @@ class OpenGatewayTest {
      */
     @ParameterizedTest
     @CsvSource({"quota,429,RATE_LIMIT", "duplicate,409,DUPLICATE_REQUEST", "denied,403,ENDPOINT_DENIED",
-            "unlisted,403,DELEGATE_DENIED", "listed,200,delegated", "legacy,200,application"})
+            "unlisted,403,DELEGATE_DENIED", "listed,200,delegated", "legacy,403,DELEGATE_DENIED",
+            "absent,200,application", "self,403,DELEGATE_DENIED", "invalid,400,INVALID_ACTOR",
+            "external,200,application"})
     void supplierDelegationRequiresAnExplicitGrant(String scenario, int status, String outcome) throws Exception {
-        // 同一未授权员工请求普通供应商查询时保留原有应用身份，新增的选商查询严格验证名单。
+        // 同一未授权员工请求普通供应商档案或选商查询时，一律拒绝。
         boolean legacy = scenario.equals("legacy");
-        // 两个接口均为仅查询操作，排除应用读写级别的干扰。
-        String path = legacy ? "/openapi/partner/supplier/page" : "/openapi/srm/selection/candidates";
+        // 外部已办记录自行管理来源版本，即使不带来源头也要求严格校验字段。
+        boolean external = scenario.equals("external");
+        boolean delegated = !scenario.equals("absent") && !external;
+        String verb = external ? "PUT" : "GET";
+        String path = external ? "/openapi/external-record/quality" :
+                legacy ? "/openapi/partner/supplier/page" : "/openapi/srm/selection/candidates";
         // 用测试路径对应的真实权限码选择代办策略。
-        var route = new OpenRoutes.Route("GET " + path, "测试", "查询",
-                List.of(legacy ? "partner:supplier:query" : "srm:selection:select"), false);
+        var route = new OpenRoutes.Route(verb + " " + path, "测试", "查询", List.of(external ?
+                "system:externalRecord:edit" : legacy ? "partner:supplier:query" : "srm:selection:select"), false);
         // 每个用例使用一次性凭据，不读取本机或数据库密钥。
         var secret = OpenGateway.secret();
         // 通过网关正常解析请求头，显式指定第三个账号为代办人。
-        var request = new MockHttpServletRequest("GET", path);
+        var request = new MockHttpServletRequest(verb, path);
         request.setSecure(true);
         request.addHeader("X-App-Id", "srm-test");
         request.addHeader("X-App-Key", secret);
         request.addHeader("X-Request-Id", "srm-request");
-        request.addHeader("X-Act-As", "3");
+        if (delegated) {
+            request.addHeader("X-Act-As", scenario.equals("self") ? "2" : scenario.equals("invalid") ? "0" : "3");
+        }
         // HTTP 响应用于核对错误码及实际身份。
         var response = new MockHttpServletResponse();
         // 应用 1 使用专用账号 2，模拟持久层返回已启用的应用。
@@ -68,13 +87,15 @@ class OpenGatewayTest {
         when(row.getLong(2)).thenReturn(2L);
         when(row.getBytes(3)).thenReturn(OpenGateway.hash(secret));
         when(row.getBoolean(4)).thenReturn(true);
-        when(row.getString(7)).thenReturn("READ");
+        when(row.getString(7)).thenReturn(external ? "WRITE" : "READ");
         // 使用网关实际的结果转换逻辑，限制授权查询必须匹配当前路径或其历史键。
         var db = mock(JdbcTemplate.class);
         when(db.query(contains("FROM open_app"), ArgumentMatchers.<RowMapper<Object>>any(), eq("srm-test")))
                 .thenAnswer(call -> List.of(call.<RowMapper<Object>>getArgument(1).mapRow(row, 0)));
-        when(db.queryForObject(contains("FROM open_endpoint"), eq(Integer.class), eq(1L), eq(route.key()),
-                eq(route.key().replace(" /openapi/", " /admin/")))).thenReturn(scenario.equals("denied") ? 0 : 1);
+        var endpoints = mock(OpenEndpointDao.class);
+        String oldKey = route.key().replace(" /openapi/", " /admin/");
+        when(endpoints.findRoute(1L, route.key(), oldKey))
+                .thenReturn(scenario.equals("denied") ? List.of() : List.of(endpoint(oldKey)));
         // 仅明确授权用例命中代办人员名单。
         when(db.queryForObject(contains("FROM open_delegate"), eq(Integer.class), eq(1L), eq(3L)))
                 .thenReturn(scenario.equals("listed") ? 1 : 0);
@@ -93,21 +114,29 @@ class OpenGatewayTest {
         when(routes.resolve(request, handler)).thenReturn(route);
         // 观察业务身份绑定的账号，不能在拒绝后再换用专用账号。
         var identity = mock(OpenIdentity.class);
+        if (external) {
+            when(identity.bind(eq(2L), eq(2L), eq(route), any())).thenAnswer(call -> {
+                RequestUtil.setOpenAccount(2L);
+                return new AdminRequestUser();
+            });
+        }
         // 实际执行网关过滤和授权，检查外部可见的状态与拒绝原因。
-        var gateway = new OpenGateway(db, tx, routes, identity);
+        var gateway = new OpenGateway(db, tx, routes, identity, endpoints, null);
         try {
             // 将实际过滤器与业务授权入口串在同一次请求。
-            gateway.doFilterInternal(request, response, (req, res) ->
-                    assertEquals(status == 200, gateway.authorize(request, response, handler)));
+            gateway.doFilterInternal(request, response, (req, res) -> {
+                assertEquals(status == 200, gateway.authorize(request, response, handler));
+                assertEquals(external, RequestUtil.isOpenSync());
+            });
         } finally {
             // 清理成功分支注入的下游接口授权回调。
             RequestUtil.remove();
         }
         assertEquals(status, response.getStatus());
         if (status == 200) {
-            // 已明确授权的员工按本人执行，原路径名单外按专用账号执行。
+            // 只有未指定代办身份才按应用账号执行。
             assertEquals(outcome, response.getHeader("X-Execution-Mode"));
-            verify(identity).bind(eq(2L), eq(legacy ? 2L : 3L), eq(route), any());
+            verify(identity).bind(eq(2L), eq(delegated ? 3L : 2L), eq(route), any());
         } else {
             // 被拒绝的请求没有绑定任何业务身份。
             assertTrue(response.getContentAsString().contains(outcome));
@@ -147,11 +176,11 @@ class OpenGatewayTest {
         var route = new OpenRoutes.Route("POST /openapi/quality/finished/rechecks", "成品检验单", "复检",
                 List.of("quality:finished:query", "quality:finished:recheck"), false);
         when(routes.resolve(request, handler)).thenReturn(route);
-        when(db.queryForObject(contains("FROM open_endpoint"), eq(Integer.class), eq(1L), eq(route.key()),
-                eq("POST /admin/quality/finished/rechecks"))).thenReturn(0);
+        var endpoints = mock(OpenEndpointDao.class);
+        when(endpoints.findRoute(1L, route.key(), "POST /admin/quality/finished/rechecks")).thenReturn(List.of());
         // 未授权路径不能进入角色鉴权或业务处理。
         var identity = mock(OpenIdentity.class);
-        var gateway = new OpenGateway(db, tx, routes, identity);
+        var gateway = new OpenGateway(db, tx, routes, identity, endpoints, null);
         gateway.doFilterInternal(request, response, (req, res) -> assertFalse(gateway.authorize(request, response, handler)));
         assertEquals(403, response.getStatus());
         assertTrue(response.getContentAsString().contains("ENDPOINT_DENIED"));
@@ -192,12 +221,17 @@ class OpenGatewayTest {
                 List.of("mps:order:add", "mps:order:transfer"), false);
         when(routes.resolve(request, handler)).thenReturn(source);
         when(routes.binding(target.key())).thenReturn(new OpenRoutes.Binding(target, handler));
-        when(db.queryForObject(contains("FROM open_endpoint"), eq(Integer.class), eq(1L), eq(source.key()),
-                eq("PUT /admin/order/production-order/approve"))).thenReturn(1);
-        when(db.queryForObject(contains("FROM open_endpoint"), eq(Integer.class), eq(1L), eq(target.key()),
-                eq("POST /admin/mps/order/suit"))).thenReturn(0, 1);
-        var gateway = new OpenGateway(db, tx, routes, mock(OpenIdentity.class));
+        var endpoints = mock(OpenEndpointDao.class);
+        when(endpoints.findRoute(1L, source.key(), "PUT /admin/order/production-order/approve"))
+                .thenReturn(List.of(endpoint(source.key())));
+        var downstream = endpoint(target.key());
+        downstream.setFieldRules(new FieldRules(List.of(new Scope("mpsOrder", List.of("number"), List.of()))));
+        when(endpoints.findRoute(1L, target.key(), "POST /admin/mps/order/suit"))
+                .thenReturn(List.of()).thenReturn(List.of(downstream));
+        var gateway = new OpenGateway(db, tx, routes, mock(OpenIdentity.class), endpoints, null);
         var rights = new UserPermission();
+        rights.setFieldPermissions(List.of(new UserPermission.FieldGrant("mpsOrder", "number", true, true),
+                new UserPermission.FieldGrant("mpsOrder", "cost", true, true)));
         var session = mock(Runnable.class);
         try {
             // 开放身份没有网关绑定时同样拒绝，管理端沿用业务权限检查。
@@ -215,6 +249,10 @@ class OpenGatewayTest {
                 rights.setPermissionList(target.permissions());
                 assertThrows(BusinessException.class, () -> RequestUtil.requireOpenRoute(target.key()));
                 assertDoesNotThrow(() -> RequestUtil.requireOpenRoute(target.key()));
+                // 下游白名单同样参与交集，不能改款号或读取成本，也不能污染原授权。
+                assertEquals(List.of(new UserPermission.FieldGrant("mpsOrder", "number", true, false)),
+                        RequestUtil.getUserPermission().getFieldPermissions());
+                assertEquals(2, rights.getFieldPermissions().size());
                 verify(session, times(3)).run();
                 doThrow(new BusinessException("权限已变化")).when(session).run();
                 assertThrows(BusinessException.class, () -> RequestUtil.requireOpenRoute(target.key()));

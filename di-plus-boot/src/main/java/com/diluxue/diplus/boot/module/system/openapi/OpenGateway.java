@@ -8,6 +8,8 @@ import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.module.support.audit.context.AuditContextHolder;
 import com.diluxue.diplus.base.module.support.excelimport.enumeration.ExcelImportStatusEnum;
 import com.diluxue.diplus.base.module.support.audit.web.AuditRequestState;
+import com.diluxue.diplus.boot.module.system.openapi.OpenFields.Endpoint;
+import com.diluxue.diplus.boot.module.system.openapi.dao.OpenEndpointDao;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -24,6 +26,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.filter.OncePerRequestFilter;
 import org.springframework.web.method.HandlerMethod;
+import org.springframework.web.util.ContentCachingRequestWrapper;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -42,11 +45,16 @@ public class OpenGateway extends OncePerRequestFilter {
     private final TransactionTemplate tx;
     private final OpenRoutes routes;
     private final OpenIdentity identity;
+    /** 按接口一次查询授权及字段白名单。 */
+    private final OpenEndpointDao endpoints;
+    /** 跨系统写入来源校验。 */
+    private final OpenSourceAspect sources;
     private static final String CALL = OpenGateway.class.getName();
     private static final SecureRandom RANDOM = new SecureRandom();
 
     public static boolean api(HttpServletRequest r) {
-        return r.getRequestURI().startsWith(r.getContextPath() + "/openapi/") || r.getHeader("X-App-Id") != null || r.getHeader("X-App-Key") != null || r.getHeader("X-Act-As") != null;
+        return r.getRequestURI().startsWith(r.getContextPath() + "/openapi/") || r.getHeader("X-App-Id") != null
+                || r.getHeader("X-App-Key") != null || r.getHeader("X-Act-As") != null || OpenSourceAspect.requested(r);
     }
 
     static String secret() {
@@ -86,7 +94,9 @@ public class OpenGateway extends OncePerRequestFilter {
         db.update("INSERT INTO open_call(id,app_id,request_id,route,result_code,create_time) VALUES(?,0,?,?,'PENDING',?)",
                 call.id,rid,req.getMethod(),DateUtil.now());
         try {
-            chain.doFilter(req,res);
+            // 仅对附来源头的请求限量留存原始字节供摘要校验，不记录到日志或数据库。
+            chain.doFilter(OpenSourceAspect.requested(req)
+                    ? new ContentCachingRequestWrapper(req, OpenSourceAspect.MAX_BYTES + 1) : req, res);
         } catch (Exception e) {
             call.result = "ERROR";
             throw e;
@@ -162,7 +172,8 @@ public class OpenGateway extends OncePerRequestFilter {
         } catch (DuplicateKeyException duplicate) {
             return reject(call,res,409,"DUPLICATE_REQUEST");
         }
-        if (route == null || !granted(app, route))
+        var grants = grants(app, route);
+        if (grants.isEmpty())
             return reject(call,res,403,"ENDPOINT_DENIED");
         long actor = app.account;
         if (req.getHeader("X-Act-As") != null) {
@@ -170,28 +181,36 @@ public class OpenGateway extends OncePerRequestFilter {
             if (!requested.matches("[1-9][0-9]{0,18}")) return reject(call,res,400,"INVALID_ACTOR");
             try {
                 long user = Long.parseLong(requested);
-                if (db.queryForObject("SELECT count(*) FROM open_delegate WHERE app_id=? AND user_id=?",
-                        Integer.class,app.id,user)==1) actor = user;
-                // 供应商管理指定的代办人未授权时，禁止改用应用身份绕过任务归属或读取账户原文。
-                else if (route.requiresListedDelegate()) return reject(call, res, 403, "DELEGATE_DENIED");
+                // 所有模块显式指定代办人时都必须命中名单，不得静默换成应用账号执行。
+                if (user == app.account || !Integer.valueOf(1).equals(db.queryForObject(
+                        "SELECT count(*) FROM open_delegate WHERE app_id=? AND user_id=?",
+                        Integer.class,app.id,user))) return reject(call, res, 403, "DELEGATE_DENIED");
+                actor = user;
             } catch (NumberFormatException invalid) {
                 return reject(call,res,400,"INVALID_ACTOR");
             }
         }
         db.update("UPDATE open_call SET actor_id=?,delegated=? WHERE id=?",actor,actor!=app.account,call.id);
         try {
+            // 来源写入在等锁后须按当前版本校验。共享锁与应用授权变更互斥，同一应用仍可并发写不同来源。
+            String currentApp = OpenSourceAspect.requested(req)
+                    ? "SELECT EXISTS(SELECT 1 FROM open_app WHERE id=? AND enabled=1 AND version=? FOR SHARE)"
+                    : "SELECT count(*) FROM open_app WHERE id=? AND enabled=1 AND version=?";
             var user = identity.bind(app.account,actor,route,() -> {
-                if (db.queryForObject("SELECT count(*) FROM open_app WHERE id=? AND enabled=1 AND version=?",
+                if (db.queryForObject(currentApp,
                         Integer.class,app.id,app.version)!=1) throw new BusinessException("应用授权已变化");
             });
+            // 账号与代办权限已经求交，入口字段只能在此基础上进一步收窄。
+            OpenIdentity.restrict(route.key(), grants);
             // 审核自动生成、审核或过账下游单据时，每个目标动作均需单独授权。
             RequestUtil.setOpenRouteVerifier(target -> {
                 var operation = routes.binding(target).route();
                 var rights = RequestUtil.getUserPermission();
                 if (!Objects.equals(RequestUtil.getOpenAccount(), app.account) || rights == null
-                        || !operation.allowed(rights.getPermissionList()) || !granted(app, operation)) {
+                        || !operation.allowed(rights.getPermissionList())) {
                     throw new BusinessException(UserErrorCode.NO_PERMISSION);
                 }
+                OpenIdentity.restrict(operation.key(), grants(app, operation));
             });
             var state = (AuditRequestState) req.getAttribute(AuditRequestState.ATTRIBUTE);
             if (state != null) {
@@ -203,6 +222,37 @@ public class OpenGateway extends OncePerRequestFilter {
         }
         call.accepted = true;
         res.setHeader("X-Execution-Mode",actor == app.account ? "application" : "delegated");
+        if (OpenSourceAspect.requested(req) || OpenSourceAspect.required(route.key())) {
+            return source(req, res, method, route.key(), call, app, actor);
+        }
+        // 已办记录的来源版本在 DTO 内，和带来源请求头的同步一样禁止部分成功。
+        if (!route.key().startsWith("GET ") && route.key().contains(" /openapi/external-record/")) {
+            RequestUtil.markOpenSync();
+        }
+        return true;
+    }
+
+    /**
+     * 执行流程：完成原接口鉴权后校验来源头，回查仅输出该执行人写入的主键和版本。
+     * 写入请求继续经过原有的参数、字段权限和业务校验。
+     */
+    private boolean source(HttpServletRequest req, HttpServletResponse res, HandlerMethod method, String route,
+                           Call call, App app, long actor) throws IOException {
+        if (!OpenSourceAspect.supports(method, route)) return reject(call, res, 400, "SOURCE_UNSUPPORTED");
+        var source = OpenSourceAspect.parse(req, route, app.id, app.account, actor);
+        if (source == null) return reject(call, res, 400, "SOURCE_INVALID");
+        if (source.version() == 0) {
+            var binding = sources.lookup(source);
+            if (binding == null || binding.localId() == null) return reject(call, res, 404, "SOURCE_NOT_FOUND");
+            call.result = "0";
+            res.setContentType("application/json;charset=UTF-8");
+            res.getWriter().write("{\"ok\":true,\"code\":0,\"data\":{\"id\":\"" + binding.localId()
+                    + "\",\"version\":\"" + binding.sourceVersion() + "\"}}");
+            return false;
+        }
+        if (req.getContentLengthLong() > OpenSourceAspect.MAX_BYTES) return reject(call, res, 413, "SOURCE_TOO_LARGE");
+        OpenSourceAspect.bind(req, method, source);
+        RequestUtil.markOpenSync();
         return true;
     }
 
@@ -210,13 +260,11 @@ public class OpenGateway extends OncePerRequestFilter {
      * 执行流程：按实际操作判读写级别，再核对当前键或历史兼容键。
      * @param app 当前请求已认证的应用
      * @param route 已登记的入口或下游动作
-     * @return 应用是否获准使用该操作
+     * @return 应用该操作的授权及字段规则，空集合表示拒绝
      */
-    private boolean granted(App app, OpenRoutes.Route route) {
-        if (!route.key().startsWith("GET ") && !"WRITE".equals(app.level)) return false;
-        return Integer.valueOf(1).equals(db.queryForObject(
-                "SELECT count(DISTINCT app_id) FROM open_endpoint WHERE app_id=? AND route IN (?,?)",
-                Integer.class, app.id, route.key(), route.key().replace(" /openapi/", " /admin/")));
+    private List<Endpoint> grants(App app, OpenRoutes.Route route) {
+        if (route == null || (!route.key().startsWith("GET ") && !"WRITE".equals(app.level))) return List.of();
+        return endpoints.findRoute(app.id, route.key(), route.key().replace(" /openapi/", " /admin/"));
     }
 
     /** 数据库分钟桶跨实例串行扣减，时间取数据库时钟。 */

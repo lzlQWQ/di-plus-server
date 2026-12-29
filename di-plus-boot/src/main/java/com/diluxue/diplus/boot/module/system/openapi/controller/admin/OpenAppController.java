@@ -54,6 +54,20 @@ public class OpenAppController {
         return ResponseDTO.ok(routes.module(group,keyword,verb));
     }
 
+    /**
+     * 校验授权操作权后，由服务复核目录、字段权限并读取注册定义。
+     * @param resourceCode 不指定资源时加载资源目录
+     * @param keyword 编码或名称片段
+     * @return 资源摘要或单个资源的字段目录
+     */
+    @Operation(summary="查看接口授权字段目录")
+    @GetMapping("/catalog/fields")
+    @SaCheckPermission(value="open:app:grant",type="admin")
+    public ResponseDTO<List<?>> queryFields(@RequestParam(defaultValue="") String resourceCode,
+                                             @RequestParam(defaultValue="") String keyword) {
+        return ResponseDTO.ok(service.fieldCatalog(resourceCode, keyword));
+    }
+
     @Operation(summary="读取单个接口的 OpenAPI 文档和示例")
     @GetMapping("/catalog/document")
     @SaCheckPermission(value="open:app:catalog",type="admin")
