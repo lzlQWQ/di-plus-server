@@ -22,4 +22,9 @@
         ((a.target_kind='Issue' AND (s.id IS NULL OR s.status NOT IN ('VOID','REVERSED')))
           OR (a.target_kind!='Issue' AND (c.id IS NULL OR c.status!='VOID')) OR a.target_id IS NULL))
     </select>
+    <!-- 删除和作废均释放关联，必须显式核对原类型。只允许已锁定通知使用其持久化的盘点键。 -->
+    <select id="countReleased" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS(SELECT 1 FROM stock_document WHERE id=#{id} AND kind='count'
+            AND (deleted=1 OR (deleted=0 AND status='VOID')))
+    </select>
 </mapper>

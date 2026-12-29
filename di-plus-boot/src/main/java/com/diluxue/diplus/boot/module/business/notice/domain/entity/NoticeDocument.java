@@ -59,6 +59,23 @@ public class NoticeDocument extends BaseEntity implements PageDesignService.Row 
     /** 单头备注，允许清空。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public String remark;
+    /** 仅保存公共文件管理图片编号。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public String issueImages;
+    /** 分批审核生成的子通知只允许按此来源回退。 */
+    public Long applicationId;
+    /** 定位原单稳定行键。 */
+    public Long applicationLineId;
+    /** 强制出库原因，撤回时清空。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public String forceReason;
+    /** 申请人不能复核本人申请。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public Long forceBy;
+    /** 余料已生成的盘点单。 */
+    public Long countId;
     /** 仅持有当前版本的请求可以更新。 */
     @Version
     public Integer version;

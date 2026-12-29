@@ -24,4 +24,11 @@ public interface NoticeDao extends BaseMapper<NoticeDocument> {
 
     /** 只返回占用标志，避免作废通知时披露其他部门单号。 */
     boolean activeTargets(@Param("id") Long id);
+
+    /**
+     * 在通知锁内检查余料盘点是否仍生效，不披露其他部门的盘点内容。
+     * @param id 已关联的盘点记录键
+     * @return 只有已删除或已作废的盘点单才可解除，丢失记录时保持阻断
+     */
+    boolean countReleased(@Param("id") Long id);
 }

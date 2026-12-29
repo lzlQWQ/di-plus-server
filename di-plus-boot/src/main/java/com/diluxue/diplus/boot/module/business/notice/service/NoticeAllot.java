@@ -23,6 +23,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.Supplier;
+import java.util.function.ToIntFunction;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
@@ -75,10 +77,9 @@ class NoticeAllot {
     }
 
     /** 先扣本仓，再按余料仓、入库日期、入库时刻、小余量、主键稳定选批。 */
-    static Comparator<SupplyRecord> priority(Long target, Set<Long> leftovers, Map<Long, BigDecimal> free) {
+    private static Comparator<SupplyRecord> priority(ToIntFunction<SupplyRecord> tier, Map<Long, BigDecimal> free) {
         // 历史缺失入库日期的批次排在同类最后。
-        return Comparator.<SupplyRecord>comparingInt(row -> target.equals(row.warehouseId) ? 0
-                        : leftovers.contains(row.warehouseId) ? 1 : 2)
+        return Comparator.comparingInt(tier)
                 .thenComparing(row -> row.bizDate, Comparator.nullsLast(Comparator.naturalOrder()))
                 .thenComparing(SupplyRecord::getCreateTime, Comparator.nullsLast(Comparator.naturalOrder()))
                 .thenComparing(row -> free.get(row.id)).thenComparing(row -> row.id);
@@ -94,10 +95,13 @@ class NoticeAllot {
             needs.put(line.id, source.rows().get(NoticeService.demandKey(doc, line)));
         }
         // 跨仓生成的内部批次不再带采购行。只有本仓能复核旧采购的色名回退，调入批次必须直接匹配色号。
-        var selected = NoticeStock.distribute(doc.lines, needs, pool, free,
+        var choices = NoticeStock.candidates(needs, pool,
                 (demand, lot) -> doc.warehouseId.equals(lot.warehouseId)
-                        ? matches.test(demand, lot) : NoticeStock.matches(demand, lot),
-                priority(doc.warehouseId, leftovers, free));
+                        ? matches.test(demand, lot) : NoticeStock.matches(demand, lot));
+        // 每组先换批补足已有库存，避免规格与颜色交叉时误生成跨仓调拨。
+        ToIntFunction<SupplyRecord> tier = lot -> doc.warehouseId.equals(lot.warehouseId) ? 0
+                : leftovers.contains(lot.warehouseId) ? 1 : 2;
+        var selected = NoticeStock.distribute(doc.lines, choices, free, priority(tier, free), tier);
         var groups = new TreeMap<Long, Map<Long, BigDecimal>>();
         for (var row : selected) {
             Long warehouse = pool.get(row.lotId()).warehouseId;
@@ -109,16 +113,19 @@ class NoticeAllot {
         return groups;
     }
 
-    /** 复核操作权限和配置，按授权仓库查询已过账批次，锁定后重算实际可用量，再统一生成。 */
-    void execute(NoticeKind kind, NoticeDocument doc, NoticeSource.Source source, List<BasicWarehouseEntity> warehouses) {
-        check(automation.get(NoticeAllotPolicies.ENABLED), "公司尚未启用智能调拨");
-        guardLinked(doc, false);
+    /** 复核操作权限和配置 -> 取授权仓库及已过账批次 -> 锁后重算实际可用量并统一生成。 */
+    void execute(NoticeKind kind, NoticeDocument doc, NoticeSource.Source source,
+                 Supplier<List<BasicWarehouseEntity>> donors) {
+        // 未获目标操作授权时，不披露公司设置、历史关联或可参与的调出仓。
         require(fields.canView("basicWarehouse", "isAutoAllot"));
         matcher.access(kind);
         stock.require(transfer, "add");
         require(stock.authorized(transfer, "available") && stock.authorized(transfer, "lotId"));
+        check(automation.get(NoticeAllotPolicies.ENABLED), "公司尚未启用智能调拨");
+        guardLinked(doc, false);
         warehousePolicies.guardTransfer(doc.warehouseId, doc.sourceId);
         // 仅已启用、可查可操作且勾选参与的其他仓可以调出。目标仓可以未勾选。
+        var warehouses = donors.get();
         var allowed = warehouses.stream().filter(row -> Boolean.TRUE.equals(row.getIsAutoAllot()))
                 .map(BasicWarehouseEntity::getId).filter(id -> !doc.warehouseId.equals(id)).collect(Collectors.toSet());
         check(!allowed.isEmpty(), "请核对参与自动调拨的调出仓及仓库权限");

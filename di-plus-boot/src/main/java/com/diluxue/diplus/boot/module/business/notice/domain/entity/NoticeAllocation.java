@@ -28,6 +28,18 @@ public class NoticeAllocation extends BaseEntity {
     public Long lotId;
     /** 本次在该批次上的配库预占数。 */
     public BigDecimal quantity;
+    /** 缸号。 */
+    public String dyeLot;
+    /** 箱号。 */
+    public String caseCode;
+    /** 组号。 */
+    public String groupCode;
+    /** 卷匹号。 */
+    public String rollCode;
+    /** 分框号。 */
+    public String frameCode;
+    /** 批次条码。 */
+    public String scanCode;
     /** 转单后的目标类别，用于区分生产和外协领料。 */
     public String targetKind;
     /** 接管该分配占用的下游领料单，未转出时为空。 */

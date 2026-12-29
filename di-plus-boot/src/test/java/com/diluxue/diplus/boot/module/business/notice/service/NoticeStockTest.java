@@ -2,6 +2,7 @@ package com.diluxue.diplus.boot.module.business.notice.service;
 
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.dto.CooperationUpdateDTO;
 import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKind;
@@ -184,6 +185,34 @@ class NoticeStockTest {
                 NoticeStock.distribute(List.of(tiny), Map.of(1L, need), Map.of(12L, another, 11L, red), free));
     }
 
+    /** 红色与蓝色分别有两个规格 -> 中间行只认规格 -> 经两次换批补足最后一行。 */
+    @Test
+    void exchangeAcrossTwoRowsHonorsDimensionsTotalsAndPrecision() {
+        // 按红色、150cm、蓝色顺序直配时，前两行会先用完两批 150cm，最后一行短 1 米。
+        var redWide = lot(12L, "红");
+        redWide.spec = "180cm";
+        var blue = lot(13L, "蓝");
+        var blueNarrow = lot(14L, "蓝");
+        blueNarrow.spec = "120cm";
+        var pool = Map.of(red.id, red, redWide.id, redWide, blue.id, blue, blueNarrow.id, blueNarrow);
+        var lines = List.of(first, line(2, "3"), line(3, "2"));
+        var needs = Map.of(1L, new Demand("1", "红", 2L, "棉布", null, "红", "米", BigDecimal.TEN),
+                2L, demand(null), 3L, new Demand("3", "蓝", 2L, "棉布", null, "蓝", "米", BigDecimal.TEN));
+        var free = Map.of(red.id, first.quantity, redWide.id, new BigDecimal("1.0000000099"),
+                blue.id, first.quantity, blueNarrow.id, BigDecimal.ONE);
+        var remaining = new HashMap<>(free);
+        // 重排后逐行足量、每批不超领，绝不能把不足八位的小数向上取整。
+        var selected = NoticeStock.distribute(lines, needs, pool, remaining);
+        NoticeStock.verify(lines, needs, selected, pool, free);
+        assertEquals(6, selected.size());
+        assertEquals(new BigDecimal("0.0000000099"), remaining.get(redWide.id));
+        assertEquals(0, remaining.get(blue.id).signum());
+        // 少一个最小可配单位时，找不到其他组合，仍须整单失败。
+        var shortfall = new HashMap<>(free);
+        shortfall.put(redWide.id, new BigDecimal("0.9999999999"));
+        assertThrows(BusinessException.class, () -> NoticeStock.distribute(lines, needs, pool, shortfall));
+    }
+
     /** 改变单个匹配维度 -> 只拒绝存在约束且不相等的批次。 */
     @Test
     void matchesEverySpecifiedDimension() {
@@ -270,6 +299,36 @@ class NoticeStockTest {
         assertThrows(BusinessException.class, () -> stock.options(NoticeKind.fabric, doc, need, ""));
         assertThrows(BusinessException.class, () -> stock.allocate(NoticeKind.fabric, doc, source(), request));
         verify(claims, never()).insert(any(NoticeAllocation.class));
+    }
+
+    /** 应用仅获通知转单权 -> 逐一核对生产、外协及加工目标路由 -> 拒绝时不写入任何目标与追溯。 */
+    @Test
+    void openApplicationMustHaveTheActualIssueRoute() {
+        // 记录网关收到的真实路由，拒绝全部目标写入。
+        var routes = new java.util.ArrayList<String>();
+        RequestUtil.setOpenAccount(100L);
+        RequestUtil.setOpenRouteVerifier(route -> {
+            routes.add(route);
+            NoticeService.require(false);
+        });
+        try {
+            // 同一应用切换来源与面辅料入口时，逐次验证目标，不复用前一个路由。
+            assertThrows(BusinessException.class, () -> stock.transfer(NoticeKind.fabric, doc, source()));
+            first.sourceLineId = 21L;
+            doc.sourceType = NoticeKind.Source.process.name();
+            assertThrows(BusinessException.class, () -> stock.transfer(NoticeKind.fabric, doc, source()));
+            assertThrows(BusinessException.class, () -> stock.transfer(NoticeKind.accessory, doc, source()));
+            doc.sourceType = NoticeKind.Source.material.name();
+            assertThrows(BusinessException.class, () -> stock.transfer(NoticeKind.fabric, doc, source()));
+            assertThrows(BusinessException.class, () -> stock.transfer(NoticeKind.accessory, doc, source()));
+            assertEquals(List.of("POST /openapi/supply/Issue", "POST /openapi/cooperation/fabricpick",
+                    "POST /openapi/cooperation/accessorypick", "POST /openapi/cooperation/fabricissue",
+                    "POST /openapi/cooperation/accessoryissue"), routes);
+            verify(supply, never()).execute(any(), any(), any());
+            verifyNoInteractions(claims, cooperation);
+        } finally {
+            RequestUtil.remove();
+        }
     }
 
     /** 转单前可用数变少 -> 禁止生成下游 -> 恢复额度后只生成一次生产领料。 */

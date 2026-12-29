@@ -2,6 +2,7 @@ package com.diluxue.diplus.boot.module.business.notice.service;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.dto.CooperationUpdateDTO;
 import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKind;
@@ -20,6 +21,7 @@ import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyService;
 import java.math.BigDecimal;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -29,6 +31,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.TreeMap;
 import java.util.function.BiPredicate;
+import java.util.function.ToIntFunction;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
@@ -127,35 +130,114 @@ class NoticeStock {
                                       Map<Long,SupplyRecord> pool, Map<Long,BigDecimal> remaining,
                                       BiPredicate<Demand,SupplyRecord> match) {
         // 普通通知仍按可用量优先，智能调拨另按本仓、余料、先入库、小余量排序。
-        return distribute(lines, needs, pool, remaining, match,
+        return distribute(lines, candidates(needs, pool, match), remaining,
                 Comparator.<SupplyRecord,BigDecimal>comparing(lot -> remaining.get(lot.id))
-                        .reversed().thenComparing(lot -> lot.id));
+                        .reversed().thenComparing(lot -> lot.id), lot -> 0);
     }
 
-    /** 按调用场景指定的批次顺序逐行分摊，同一批可分多行但共享一份实时可用量。 */
-    static List<Allocation> distribute(List<NoticeLine> lines, Map<Long,Demand> needs,
-                                      Map<Long,SupplyRecord> pool, Map<Long,BigDecimal> remaining,
-                                      BiPredicate<Demand,SupplyRecord> match, Comparator<SupplyRecord> priority) {
-        var results = new ArrayList<Allocation>();
-        // 先满足颜色和规格受限的需求，避免不限规格行抢占唯一可用批次。
-        var sorted = lines.stream().sorted(Comparator.comparingLong(row ->
-                pool.values().stream().filter(lot -> match.test(needs.get(row.id),lot)).count())).toList();
-        for (var row : sorted) {
-            var demand = needs.get(row.id);
-            var lots = pool.values().stream().filter(lot -> match.test(demand,lot))
-                    .sorted(priority).toList();
-            BigDecimal left = row.quantity;
-            for (var lot : lots) {
-                var take = left.min(usable(remaining.get(lot.id)));
-                if (take.signum()<=0) continue;
-                results.add(new Allocation(row.id,lot.id,take));
-                remaining.put(lot.id,remaining.get(lot.id).subtract(take));
-                left = left.subtract(take);
-                if (left.signum()==0) break;
+    /** 锁定后按物料、颜色、规格和单位筛选 -> 固定每行可选范围，重排时不重复查询采购行。 */
+    static Map<Long, List<SupplyRecord>> candidates(Map<Long, Demand> needs, Map<Long, SupplyRecord> pool,
+                                                   BiPredicate<Demand, SupplyRecord> match) {
+        // 明细键独立，同一物料的不同需求仍可能指定不同维度。
+        var choices = new HashMap<Long, List<SupplyRecord>>();
+        needs.forEach((id, demand) -> choices.put(id,
+                pool.values().stream().filter(lot -> match.test(demand, lot)).toList()));
+        return choices;
+    }
+
+    /** 按可选批次数排序 -> 各仓组内优先直配，再调换已分配的相符批次 -> 仅将真实缺口转入下一组。 */
+    static List<Allocation> distribute(List<NoticeLine> lines, Map<Long, List<SupplyRecord>> choices,
+                                      Map<Long, BigDecimal> remaining, Comparator<SupplyRecord> priority,
+                                      ToIntFunction<SupplyRecord> tier) {
+        // 普通配库只有一组。智能调拨先穷尽本仓可行组合，再依次使用余料仓和其他仓。
+        var sorted = lines.stream().sorted(Comparator.comparingInt(row -> choices.get(row.id).size())).toList();
+        var tiers = choices.values().stream().flatMap(List::stream).mapToInt(tier).distinct().sorted().toArray();
+        // 每批按通知行记录拟分数量，只有最终全部满足才允许写入预占或生成调拨。
+        var shares = new HashMap<Long, Map<Long, BigDecimal>>();
+        var pending = new HashMap<Long, BigDecimal>();
+        lines.forEach(row -> pending.put(row.id, row.quantity));
+        var eligible = new LinkedHashMap<Long, List<Long>>();
+        for (int level : tiers) {
+            // 上一组已有分配的行也可换批，首次参与的行在直配时再按实时余额排序。
+            for (var row : sorted) {
+                if (pending.get(row.id).compareTo(row.quantity) == 0) continue;
+                eligible.put(row.id, choices.get(row.id).stream().filter(lot -> tier.applyAsInt(lot) <= level)
+                        .sorted(priority).map(SupplyRecord::getId).toList());
             }
-            check(left.signum()==0,"自动配库未找到足量匹配组合，请核对批次可用量或手工选批");
+            for (var row : sorted) {
+                // 先直接消耗当前候选，普通配库每行按最新可用量降序。
+                var left = pending.get(row.id);
+                if (left.signum() == 0) continue;
+                var ordered = choices.get(row.id).stream().filter(lot -> tier.applyAsInt(lot) <= level)
+                        .sorted(priority).map(SupplyRecord::getId).toList();
+                eligible.put(row.id, ordered);
+                for (var id : ordered) {
+                    var take = left.min(usable(remaining.get(id)));
+                    if (take.signum() <= 0) continue;
+                    shares.computeIfAbsent(id, key -> new LinkedHashMap<>()).merge(row.id, take, BigDecimal::add);
+                    remaining.put(id, remaining.get(id).subtract(take));
+                    left = left.subtract(take);
+                    if (left.signum() == 0) break;
+                }
+                // 规格限定行与颜色限定行可能争用同一批次，直配不足不能直接判定缺料。
+                while (left.signum() > 0) {
+                    var moved = exchange(row.id, left, eligible, shares, remaining);
+                    if (moved.signum() == 0) break;
+                    left = left.subtract(moved);
+                }
+                pending.put(row.id, left);
+            }
+            if (pending.values().stream().allMatch(value -> value.signum() == 0)) break;
         }
+        check(pending.values().stream().allMatch(value -> value.signum() == 0),
+                "自动配库未找到足量匹配组合，请核对批次可用量或手工选批");
+        // 多次重排后每行每批仍只输出一项，零数量不落库。
+        var results = new ArrayList<Allocation>();
+        eligible.forEach((line, lots) -> lots.forEach(lot -> {
+            var amount = shares.getOrDefault(lot, Map.of()).get(line);
+            if (amount != null && amount.signum() > 0) results.add(new Allocation(line, lot, amount));
+        }));
         return results;
+    }
+
+    /** 从缺料行沿相符批次查找可换批的行 -> 找到空余额后按整条路径最小值换批，其他行总量不变。 */
+    private static BigDecimal exchange(Long start, BigDecimal left, Map<Long, List<Long>> eligible,
+                                       Map<Long, Map<Long, BigDecimal>> shares, Map<Long, BigDecimal> remaining) {
+        // 两张反向索引各访问一次，避免循环换批或递归回溯。
+        var queue = new ArrayDeque<Long>();
+        queue.add(start);
+        var neededBy = new HashMap<Long, Long>();
+        var giveUp = new HashMap<Long, Long>();
+        while (!queue.isEmpty()) {
+            // 匹配范围由锁定后确定，不能换到无权、不同物料或未开放的仓组。
+            var line = queue.remove();
+            for (var lot : eligible.get(line)) {
+                if (neededBy.putIfAbsent(lot, line) != null) continue;
+                var take = left.min(usable(remaining.get(lot)));
+                if (take.signum() <= 0) {
+                    // 该批无剩余，尝试让已分配给它的其他行使用各自可用的替代批次。
+                    shares.getOrDefault(lot, Map.of()).forEach((owner, amount) -> {
+                        if (!start.equals(owner) && amount.signum() > 0 && giveUp.putIfAbsent(owner, lot) == null) {
+                            queue.add(owner);
+                        }
+                    });
+                    continue;
+                }
+                // 只能换出路径中每行实际占有的数量，末端可用量也必须向下取八位。
+                for (var id = line; !start.equals(id); id = neededBy.get(giveUp.get(id))) {
+                    take = take.min(shares.get(giveUp.get(id)).get(id));
+                }
+                remaining.put(lot, remaining.get(lot).subtract(take));
+                // 中间批次一进一出，不增减其可用量。
+                for (var id = lot; id != null; id = giveUp.get(neededBy.get(id))) {
+                    var owner = neededBy.get(id);
+                    shares.computeIfAbsent(id, key -> new LinkedHashMap<>()).merge(owner, take, BigDecimal::add);
+                    if (!start.equals(owner)) shares.get(giveUp.get(owner)).merge(owner, take, BigDecimal::subtract);
+                }
+                return take;
+            }
+        }
+        return BigDecimal.ZERO;
     }
 
     /** 手选和自动结果使用相同校验，拒绝伪造行、跨仓、重复批次、超领和漏配。 */
@@ -230,6 +312,25 @@ class NoticeStock {
             claim.lineId=row.lineId();
             claim.lotId=row.lotId();
             claim.quantity=row.quantity();
+            // 同一通知的配库行都是新增。现场标签不得借配库动作绕开逐列新增授权。
+            var bean = new org.springframework.beans.BeanWrapperImpl(claim);
+            for (var key : NoticeService.TAGS) {
+                // 只接收显式提交且已获授权的现场标记，扫码必须与锁定批次一致。
+                String value = switch (key) {
+                    case "dyeLot" -> row.dyeLot();
+                    case "caseCode" -> row.caseCode();
+                    case "groupCode" -> row.groupCode();
+                    case "rollCode" -> row.rollCode();
+                    case "frameCode" -> row.frameCode();
+                    case "scanCode" -> row.scanCode();
+                    default -> null;
+                };
+                if (value == null) continue;
+                require(fields.canView(k.resource, key) && fields.canEdit(k.resource + "Create", key));
+                check(!value.isBlank() && value.strip().length() <= 64, "请核对现场标识");
+                if ("scanCode".equals(key)) check(value.strip().equals(pool.get(row.lotId()).batch), "所扫批号与配库批次不一致");
+                bean.setPropertyValue(key, value.strip());
+            }
             check(allocations.insert(claim)==1,"配库保存失败，请刷新后重试");
         }
     }
@@ -248,9 +349,14 @@ class NoticeStock {
                 .eq(NoticeAllocation::getDocumentId,id).isNull(NoticeAllocation::getTargetId))==rows.size(),"配库已变化");
     }
 
-    /** 已被领料单接管的配库，按全部门共同占用的实际库存再次校验，任一失败回滚整单。 */
+    /** 复核目标路由 -> 按全部门实际占用复核库存 -> 转单并登记追溯，任一失败回滚整单。 */
     void transfer(NoticeKind k, NoticeDocument doc, Source source) {
         access(k);
+        // 整单目标一致，开放应用的通知转单授权不能替代对应领料入口的新增路由。
+        var kind = NoticeKind.Source.plan.name().equals(doc.sourceType) ? null
+                : CooperationKind.valueOf(k.name() + (NoticeKind.Source.process.name().equals(doc.sourceType) ? "pick" : "issue"));
+        RequestUtil.requireOpenRoute(kind == null ? "POST /openapi/supply/" + SupplyKind.Issue.name()
+                : "POST /openapi/cooperation/" + kind.name());
         var rows = claims(doc.id);
         var lines = new HashMap<Long,NoticeLine>();
         var needs = new HashMap<Long,Demand>();
@@ -270,7 +376,7 @@ class NoticeStock {
         verify(doc.lines,needs,rows.stream().map(row -> new Allocation(row.lineId,row.lotId,row.quantity)).toList(),pool,free,this::compatible);
         for (var row : rows) {
             var line = lines.get(row.lineId);
-            if ("plan".equals(doc.sourceType)) {
+            if (kind == null) {
                 row.targetKind=SupplyKind.Issue.name();
                 var patch = new LinkedHashMap<>(Map.of("bizDate",doc.date.toString(),"sourceId",row.lotId.toString(),
                         "quantity",row.quantity.stripTrailingZeros().toPlainString(),"demand",NoticeService.demandKey(doc,line)));
@@ -278,7 +384,6 @@ class NoticeStock {
                 if (doc.mpsId != null) patch.put("mpsId", doc.mpsId.toString());
                 row.targetId = Long.valueOf(supply.execute(SupplyKind.Issue,"add",new SupplyService.Command(null,null,patch,null)));
             } else {
-                var kind = CooperationKind.valueOf(k.name()+("process".equals(doc.sourceType)?"pick":"issue"));
                 row.targetKind=kind.name();
                 var command = new CooperationUpdateDTO();
                 command.put("date",doc.date.toString());
@@ -297,6 +402,17 @@ class NoticeStock {
             }
             check(allocations.updateById(row)==1,"转单追溯保存失败");
         }
+    }
+
+    /** 读取对应领料单详情 -> 复核过账状态，限制未实际发出的批次转盘点。 */
+    boolean posted(NoticeAllocation row) {
+        if (row.targetId == null) return false;
+        // 读取目标必须同时满足应用路径、账号、字段和目标记录范围。
+        boolean production = "Issue".equals(row.targetKind);
+        RequestUtil.requireOpenRoute("GET /openapi/" + (production ? "supply/" : "cooperation/") + row.targetKind + "/{id}");
+        var target = production ? supply.detail(SupplyKind.Issue,row.targetId)
+                : cooperation.detail(CooperationKind.valueOf(row.targetKind),row.targetId);
+        return "POSTED".equals(target.get("status"));
     }
 
     /** 目标业务单号仅从该业务的受限详情获取。 */

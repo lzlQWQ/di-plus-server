@@ -53,6 +53,20 @@ public class NoticeAudit {
         update("修改", DataChangeLogActionEnum.UPDATE),
         /** 按生产需求生成跨仓调拨，通知本身保留草稿。 */
         autoAllot("智能调拨", DataChangeLogActionEnum.UPDATE),
+        /** 拆批审核。 */
+        split("拆批审核", DataChangeLogActionEnum.UPDATE),
+        /** 撤销拆批。 */
+        undoSplit("撤销拆批", DataChangeLogActionEnum.UPDATE),
+        /** 自动配库发料。 */
+        autoIssue("自动配库发料", DataChangeLogActionEnum.UPDATE),
+        /** 申请强制出库。 */
+        forceOut("申请强制出库", DataChangeLogActionEnum.UPDATE),
+        /** 复核并转领料。 */
+        forceReview("复核并转领料", DataChangeLogActionEnum.UPDATE),
+        /** 撤回强制出库。 */
+        undoForce("撤回强制出库", DataChangeLogActionEnum.UPDATE),
+        /** 余料转盘点。 */
+        countResidue("余料转盘点", DataChangeLogActionEnum.UPDATE),
         /** 审核领料通知。 */
         approve("审核", DataChangeLogActionEnum.UPDATE),
         /** 反审核领料通知。 */

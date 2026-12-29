@@ -18,6 +18,8 @@ import com.diluxue.diplus.boot.module.business.stock.domain.entity.StockDocument
 import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
 import com.diluxue.diplus.boot.module.business.stock.service.StockReferences;
 import com.diluxue.diplus.boot.module.business.stock.service.StockService;
+import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
+import com.diluxue.diplus.boot.module.business.supply.service.DeliverySignatureGuard;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
@@ -149,6 +151,9 @@ class NoticeAllotEditTest {
         var beans = new StaticListableBeanFactory();
         beans.addBean("notices", notices);
         ReflectionTestUtils.setField(stock, "notices", beans.getBeanProvider(NoticeService.class));
+        // 删除必须先通过真实签收保护，再复核通知权限。普通调拨默认未签收。
+        var deliveries = mock(SupplyDao.class);
+        ReflectionTestUtils.setField(stock, "deliverySignatures", new DeliverySignatureGuard(deliveries));
         var input = new StockUpdateDTO.Transition(transfer.id, transfer.version);
         for (var action : List.of("approve", "post", "unapprove", "reverse", "void", "delete")) {
             transfer.status = switch (action) {
@@ -159,9 +164,17 @@ class NoticeAllotEditTest {
             blocked("请核对通知", () -> stock.transition(StockKind.transfer, action, input));
         }
         verify(documents, times(6)).exists(any());
+        verify(deliveries).exists(any());
+        verifyNoInteractions(lines);
+        // 即使可以查看原通知，已被送货签收引用的调拨也不得直接删除。
+        when(documents.exists(any())).thenReturn(true);
+        when(deliveries.exists(any())).thenReturn(true);
+        transfer.status = "DRAFT";
+        blocked("请先撤销签收", () -> stock.transition(StockKind.transfer, "delete", input));
+        verify(deliveries, times(2)).exists(any());
+        verify(transfers, never()).delete(any());
         verifyNoInteractions(lines);
         // 授权恢复后仍不能手工反审自动调拨，冲销后作废是独立释放路径。
-        when(documents.exists(any())).thenReturn(true);
         var disabled = new BasicWarehouseEntity();
         disabled.setEnabled(false);
         when(warehouses.selectList(any())).thenReturn(List.of(disabled));
@@ -191,14 +204,18 @@ class NoticeAllotEditTest {
     }
 
     @Test
-    void pendingTransferBlocksApprovalAllocationAndSourceRemoval() {
+    void pendingTransferBlocksApprovalAllocationIssueAndSourceRemoval() {
         var input = new NoticeUpdateDTO.Transition(notice.id, notice.version, null);
-        for (var action : List.of("approve", "void", "delete", "allocate")) {
-            notice.status = "allocate".equals(action) ? "APPROVED" : "DRAFT";
-            var reason = List.of("approve", "allocate").contains(action) ? "关联调拨全部过账" : "存在有效调拨";
+        for (var action : List.of("approve", "void", "delete", "allocate", "transfer")) {
+            notice.status = switch (action) {
+                case "allocate" -> "APPROVED";
+                case "transfer" -> "ALLOCATED";
+                default -> "DRAFT";
+            };
+            var reason = List.of("approve", "allocate", "transfer").contains(action) ? "关联调拨全部过账" : "存在有效调拨";
             blocked(reason, () -> notices.transition(NoticeKind.fabric, action, input));
         }
-        verify(documents, times(4)).lock(notice.id);
-        verify(transfers, times(4)).exists(any());
+        verify(documents, times(5)).lock(notice.id);
+        verify(transfers, times(5)).exists(any());
     }
 }

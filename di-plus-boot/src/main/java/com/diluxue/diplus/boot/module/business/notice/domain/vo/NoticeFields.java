@@ -48,6 +48,30 @@ public final class NoticeFields {
         /** 明细备注的独立填写权限。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "明细备注", editable = true, order = 21)
         private Boolean lineRemark;
+        /** 出库图片。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "出库图片", editable = true, order = 31)
+        private Boolean issueImages;
+        /** 强制出库原因。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "强制出库原因", editable = true, order = 32)
+        private Boolean forceReason;
+        /** 缸号。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "缸号", editable = true, order = 33)
+        private Boolean dyeLot;
+        /** 箱号。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "箱号", editable = true, order = 34)
+        private Boolean caseCode;
+        /** 组号。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "组号", editable = true, order = 35)
+        private Boolean groupCode;
+        /** 卷匹号。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "卷匹号", editable = true, order = 36)
+        private Boolean rollCode;
+        /** 分框号。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "分框号", editable = true, order = 37)
+        private Boolean frameCode;
+        /** 批次条码。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "批次条码", editable = true, order = 38)
+        private Boolean scanCode;
     }
 
     /** 查看与修改目录额外包含由来源、流程及审计生成的只读项。 */
@@ -100,6 +124,12 @@ public final class NoticeFields {
         /** 领料单只读。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "领料单", editable = false, order = 30)
         private Boolean targetId;
+        /** 原申请单。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "原申请单", editable = false, order = 39)
+        private Boolean applicationId;
+        /** 余料盘点单。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "余料盘点单", editable = false, order = 40)
+        private Boolean countId;
     }
 
     /** 面料领料通知单新增填写。 */

@@ -90,7 +90,19 @@ public class NoticeUpdateDTO {
      */
     public record Allocation(@NotNull @Positive @SerializeAsString Long lineId,
                              @NotNull @Positive @SerializeAsString Long lotId,
-                             @NotNull @Positive @Digits(integer = 16, fraction = 8) BigDecimal quantity) {}
+                             @NotNull @Positive @Digits(integer = 16, fraction = 8) BigDecimal quantity,
+                             @Size(max = 64) String dyeLot, @Size(max = 64) String caseCode,
+                             @Size(max = 64) String groupCode, @Size(max = 64) String rollCode,
+                             @Size(max = 64) String frameCode, @Size(max = 64) String scanCode) {
+        /** 自动配库只携带库存关联 -> 不推断现场分框或扫码信息。 */
+        public Allocation(Long lineId, Long lotId, BigDecimal quantity) {
+            this(lineId, lotId, quantity, null, null, null, null, null, null);
+        }
+    }
+
+    /** 实盘余量允许为零，按已转出批次归并。 */
+    public record Residue(@NotNull @Positive @SerializeAsString Long lotId,
+                          @NotNull @PositiveOrZero @Digits(integer = 16, fraction = 8) BigDecimal quantity) {}
 
     /**
      * 流转以当前单据版本为准，配库未传明细时由系统自动分配。
@@ -101,5 +113,16 @@ public class NoticeUpdateDTO {
     public record Transition(@NotNull @Positive @SerializeAsString Long id,
                              @NotNull @PositiveOrZero Integer version,
                              @AuditField(policy = AuditFieldPolicy.IGNORE)
-                             @Size(min = 1, max = 2000) List<@NotNull @Valid Allocation> allocations) {}
+                             @Size(min = 1, max = 2000) List<@NotNull @Valid Allocation> allocations,
+                             @Positive @SerializeAsString Long splitLineId,
+                             @Positive @Digits(integer = 16, fraction = 8) BigDecimal splitQuantity,
+                             java.time.LocalDate planDate,
+                             @AuditField(policy = AuditFieldPolicy.IGNORE) @Size(max = 200) String forceReason,
+                             @AuditField(policy = AuditFieldPolicy.IGNORE)
+                             @Size(min = 1, max = 500) List<@NotNull @Valid Residue> residues) {
+        /** 原整单流转入口 -> 不携带额外操作字段。 */
+        public Transition(Long id, Integer version, List<Allocation> allocations) {
+            this(id, version, allocations, null, null, null, null, null);
+        }
+    }
 }

@@ -13,6 +13,15 @@ import com.diluxue.diplus.base.common.util.BizNoUtil;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.common.util.PageUtil;
 import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
+import com.diluxue.diplus.base.module.support.file.constant.FileFolderTypeEnum;
+import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
+import com.diluxue.diplus.base.module.support.file.service.FileService;
+import com.diluxue.diplus.boot.module.business.automation.service.AutomationService;
+import com.diluxue.diplus.boot.module.business.stock.domain.dto.StockUpdateDTO;
+import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
+import com.diluxue.diplus.boot.module.business.stock.service.StockLots;
+import com.diluxue.diplus.boot.module.business.stock.service.StockService;
+import org.springframework.beans.factory.annotation.Autowired;
 import com.diluxue.diplus.boot.module.business.basic.warehouse.dao.BasicWarehouseDao;
 import com.diluxue.diplus.boot.module.business.basic.warehouse.domain.entity.BasicWarehouseEntity;
 import com.diluxue.diplus.boot.module.business.basic.warehouse.service.WarehouseUsage;
@@ -67,6 +76,16 @@ public class NoticeService {
     /** 智能调拨与关联单据约束。 */
     @org.springframework.beans.factory.annotation.Autowired
     private NoticeAllot allot;
+    @Autowired
+    private StockService inventory;
+    @Autowired
+    private StockLots snapshots;
+    @Autowired
+    private FileService files;
+    @Autowired
+    private AutomationService automation;
+    /** 只存在于实际配库记录上的现场标识。 */
+    static final Set<String> TAGS = Set.of("dyeLot","caseCode","groupCode","rollCode","frameCode","scanCode");
     /** 记录范围。 */
     private final DataScopeOperations scopes;
     /** 仓库范围及建档部门。 */
@@ -119,6 +138,10 @@ public class NoticeService {
         if (!fields.canView(k.resource,key)) return false;
         if (DETAILS.contains(key) && !fields.canView(k.resource,"lines")) return false;
         if (STOCK.contains(key) && !fields.canView(k.resource,"allocations")) return false;
+        if ("frameCode".equals(key)) return k==NoticeKind.accessory && authorized(k,"lotId")
+                && granted("stock:frame:query") && List.of("frameCode","status","warehouseId","lines","lotId","materialId","barcode")
+                .stream().allMatch(field->fields.canView("stockFrame",field));
+        if (TAGS.contains(key)) return authorized(k,"lotId");
         return switch (key) {
             case "warehouseId" -> granted("basic:warehouse:query") && fields.canView("basicWarehouse","name")
                     && fields.canView("basicWarehouse","code");
@@ -425,6 +448,26 @@ public class NoticeService {
     public Map<String,Object> detail(NoticeKind k,Long id) {
         var doc = read(k,id,false,true);
         var out = project(k,List.of(doc),true,false).getFirst().fields();
+        // 只在原单详情提供有权的申请/盘点单号与图片预览，不向列表或 Webhook 透传文件。
+        if (doc.issueImages != null && authorized(k,"issueImages")) {
+            put(k,out,"issueImages",doc.issueImages);
+            out.put("issueFiles",files.getFileListByIds(imageIds(doc.issueImages)).stream()
+                    .filter(NoticeService::imageFile).map(NoticeService::preview).toList());
+        }
+        put(k,out,"forceReason",doc.forceReason);
+        if (doc.applicationId != null && authorized(k,"applicationId") && authorized(k,"number")) {
+            // 复核原申请的数据范围和仓库，隐藏无权原单。
+            var parent=documents.selectOne(scoped(k,criteria(k).eq(NoticeDocument::getId,doc.applicationId),false));
+            if (parent!=null) link(k,out,"applicationId",parent.id,parent.number);
+        }
+        if (doc.countId != null && authorized(k,"countId") && granted("stock:count:query")) {
+            try {
+                // 原盘点单号由库存服务独立裁剪。
+                link(k,out,"countId",doc.countId,(String)inventory.detail(StockKind.count,doc.countId).get("number"));
+            } catch (BusinessException denied) {
+                log.debug("领料通知无法投影余料盘点，通知={}",doc.id);
+            }
+        }
         // 详情追溯同时要求通知目标单及库存调拨单号可见，不将关联键加入表单或 Webhook。
         if (out.containsKey("sourceId") && authorized(k, "targetId") && authorized(k, "warehouseId") && granted("stock:transfer:query")) {
             var numbers = allot.numbers(doc);
@@ -566,6 +609,11 @@ public class NoticeService {
                 var label=stock.label(k,row.lotId);
                 if (strict) require(label!=null);
                 link(k,item,"lotId",row.lotId,label);
+                if (label!=null) {
+                    // 现场标记依赖对应库存批次仍可读。
+                    var bean=new BeanWrapperImpl(row);
+                    for (var key:TAGS) put(k,item,key,bean.getPropertyValue(key));
+                }
             }
             if (row.targetId!=null && authorized(k,"targetId")) {
                 try {
@@ -745,12 +793,23 @@ public class NoticeService {
     /** 在主单锁中合并可编辑字段并写入整单。 */
     @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
     public String save(NoticeKind k,NoticeUpdateDTO input,boolean add) {
+        // 交互新增不允许用户自行指定申请来源。
+        return saveDraft(k,input,add,null);
+    }
+
+    /** 复核原单 -> 保存表单和动态列 -> 内部分批才允许写入申请关联。 */
+    private String saveDraft(NoticeKind k,NoticeUpdateDTO input,boolean add,NoticeLine origin) {
         require(k,add?"add":"update");
         require(authorized(k,"status"));
         check(add ? input.getId()==null && input.getVersion()==null : input.getId()!=null && input.getVersion()!=null,
                 "请核对单据标识和版本");
         var before=add ? null : read(k,input.getId(),true,false);
         var doc=add ? create(k) : new NoticeDocument();
+        if (origin!=null) {
+            // 原行由持有主单锁的拆批流程提供。
+            doc.applicationId=origin.documentId;
+            doc.applicationLineId=origin.id;
+        }
         if (!add) {
             check(DRAFT.equals(before.status) && Objects.equals(before.version,input.getVersion()),"仅允许编辑当前版本的草稿");
             allot.guardLinked(before, false);
@@ -760,6 +819,12 @@ public class NoticeService {
         }
         var bean=new BeanWrapperImpl(doc);
         for (var item:input.getValues().entrySet()) {
+            if ("issueImages".equals(item.getKey())) {
+                // 新增图片与移除历史文件分别复核。
+                writable(k,"issueImages",add);
+                doc.issueImages=images(item.getValue(),doc.issueImages);
+                continue;
+            }
             require(k.headers.contains(item.getKey()));
             writable(k,item.getKey(),add);
             bean.setPropertyValue(item.getKey(),parse(item.getKey(),item.getValue()));
@@ -801,10 +866,196 @@ public class NoticeService {
         for (var input:docs) save(k,input,true);
     }
 
+    /** 解析公共图片主键 -> 保留原顺序，拒绝重复或溢出。 */
+    static List<Long> imageIds(String value) {
+        if (value==null || value.isBlank()) return List.of();
+        // 与公共上传控件的九张上限一致。
+        var parts=value.split(",",-1);
+        check(parts.length<=9,"出库图片最多九张");
+        var keys=new LinkedHashSet<Long>();
+        for (var part:parts) {
+            check(part.matches("[1-9][0-9]{0,18}") && (part.length()<19
+                    || part.compareTo(Long.toString(Long.MAX_VALUE))<=0) && keys.add(Long.valueOf(part)),"图片编号无效或重复");
+        }
+        return List.copyOf(keys);
+    }
+
+    /** 核对公共文件分类 -> 只接受可预览的位图。 */
+    private static boolean imageFile(FileVO file) {
+        return FileFolderTypeEnum.COMMON.equalsValue(file.getFolderType()) && file.getFileType()!=null
+                && Set.of("jpg","jpeg","png","webp").contains(file.getFileType().toLowerCase(Locale.ROOT));
+    }
+
+    /** 从文件服务提取预览所需字段 -> 不返回路径或上传人。 */
+    private static FileVO preview(FileVO file) {
+        var result=new FileVO();
+        // 只保留文件身份、预览短链与名称类型。
+        result.setId(file.getId());
+        result.setFileType(file.getFileType());
+        result.setFileName(file.getFileName());
+        result.setFileUrl(file.getFileUrl());
+        return result;
+    }
+
+    /** 按差异复核新增图片 -> 历史文件允许保留或移除。 */
+    private String images(String current,String previous) {
+        // 删除历史绑定无需删除公共文件。
+        var added=new ArrayList<>(imageIds(current));
+        added.removeAll(imageIds(previous));
+        if (!added.isEmpty()) {
+            require(granted("support:file:upload"));
+            // 禁止猜测其他上传人的文件编号。
+            var found=files.getFileListByIds(added);
+            check(found.size()==added.size() && found.stream().allMatch(file->imageFile(file)
+                    && (granted("support:file:query") || Objects.equals(file.getCreateBy(),RequestUtil.getRequestUserId()))),
+                    "请选择有权使用的 JPG、PNG 或 WebP 图片");
+        }
+        return current==null || current.isBlank()?null:current;
+    }
+
+    /** 用量相减 -> 申请保留正数，最后一批按整单审核。 */
+    static BigDecimal remainder(BigDecimal original, BigDecimal quantity) {
+        check(quantity!=null && quantity.signum()>0 && original.compareTo(quantity)>0,
+                "拆批数量须小于该行待审数量，最后一批请直接审核");
+        return original.subtract(quantity);
+    }
+
+    /** 原申请锁内改量 -> 复核动态规则与来源 -> 行键及动态列原样保留。 */
+    private void revise(NoticeKind k, NoticeDocument parent, NoticeLine line, BigDecimal quantity, String action) {
+        require(k,"update");
+        RequestUtil.requireOpenRoute("PUT /openapi/notice/"+k);
+        writable(k,"lines",false);
+        writable(k,"quantity",false);
+        check(DRAFT.equals(parent.status) && parent.applicationId==null,"原申请须处于草稿状态");
+        // 原单已有有效调拨时不允许变更数量。
+        allot.guardLinked(parent,false);
+        var before=new NoticeDocument();
+        BeanUtils.copyProperties(parent,before);
+        line.quantity=quantity;
+        // 行属于锁定的申请，原单变更与子单创建或撤销在同一事务中。
+        verify(k,parent,false);
+        design.validateRequired(k.resource,parent,before);
+        update(k,parent,DRAFT);
+        check(lines.updateById(line)==1,"申请明细已变化");
+        audit.record(parent,action,DRAFT);
+    }
+
+    /** 锁定申请和来源 -> 扣减本次申请量 -> 新建独立计划并审核。失败整单回滚。 */
+    private String split(NoticeKind k,NoticeDocument parent,NoticeUpdateDTO.Transition input) {
+        require(authorized(k,"applicationId") && authorized(k,"demand") && authorized(k,"date"));
+        require(k,"approve");
+        RequestUtil.requireOpenRoute("POST /openapi/notice/"+k);
+        RequestUtil.requireOpenRoute("POST /openapi/notice/"+k+"/transitions/approve");
+        check(input.planDate()!=null && !input.planDate().isBefore(parent.date) && input.planDate().getYear()<=9999,
+                "计划出库日期不得早于开单日期");
+        // 不接受外部传入的需求键、仓库或制单，均从授权原行推导。
+        var original=parent.lines.stream().filter(row->row.id.equals(input.splitLineId())).findFirst().orElse(null);
+        check(original!=null,"请指定原申请上的一条明细");
+        revise(k,parent,original,remainder(original.quantity,input.splitQuantity()),"split");
+        var child=new NoticeUpdateDTO();
+        child.put("date",parent.date.toString());
+        child.put("dueDate",input.planDate().toString());
+        child.put("sourceType",parent.sourceType);
+        child.put("sourceId",parent.sourceId.toString());
+        if (parent.mpsId!=null) child.put("mpsId",parent.mpsId.toString());
+        child.put("warehouseId",parent.warehouseId.toString());
+        var item=new NoticeUpdateDTO.Item();
+        item.put("demand",demandKey(parent,original));
+        item.put("quantity",input.splitQuantity().toPlainString());
+        child.setLines(List.of(item));
+        // 系统发号后在本事务内以实际版本审核，未配置必填数据时拒绝整次拆批。
+        var id=Long.valueOf(saveDraft(k,child,true,original));
+        return transition(k,"approve",new NoticeUpdateDTO.Transition(id,read(k,id,true,false).version,null));
+    }
+
+    /** 已审核未配库子单 -> 锁定关联草稿 -> 先撤占量再还原同一需求行。 */
+    private String undoSplit(NoticeKind k,NoticeDocument child) {
+        require(k,"unapprove");
+        require(k,"void");
+        require(authorized(k,"applicationId") && authorized(k,"demand") && authorized(k,"quantity"));
+        RequestUtil.requireOpenRoute("POST /openapi/notice/"+k+"/transitions/unapprove");
+        RequestUtil.requireOpenRoute("POST /openapi/notice/"+k+"/transitions/void");
+        check(child.applicationId!=null && child.lines.size()==1 && stock.claims(child.id).isEmpty(),"仅可撤销未配库的拆批单");
+        // 先核对两单来源和稳定行键，防止改源后错误返还。
+        var parent=read(k,child.applicationId,true,false);
+        parent.lines=children(parent.id);
+        var line=parent.lines.stream().filter(row->row.id.equals(child.applicationLineId)).findFirst().orElse(null);
+        var part=child.lines.getFirst();
+        check(line!=null && parent.sourceType.equals(child.sourceType) && parent.sourceId.equals(child.sourceId)
+                && parent.warehouseId.equals(child.warehouseId) && Objects.equals(parent.mpsId,child.mpsId)
+                && line.materialId.equals(part.materialId) && demandKey(parent,line).equals(demandKey(child,part)),
+                "原申请已变更，不能直接合并");
+        allot.guardLinked(child,false);
+        sources.header(k,child);
+        warehouse(k,child.warehouseId,true,true);
+        child.status=VOID;
+        update(k,child,APPROVED);
+        audit.record(child,"undoSplit",APPROVED);
+        revise(k,parent,line,line.quantity.add(part.quantity),"undoSplit");
+        return parent.id.toString();
+    }
+
+    /** 核对已过账领料明细 -> 锁定当前批次及流水标记 -> 调用库存原有盘点草稿入口。 */
+    private void countResidue(NoticeKind k,NoticeDocument doc,List<NoticeUpdateDTO.Residue> residues) {
+        require(authorized(k,"countId") && authorized(k,"targetId") && authorized(k,"allocatedQuantity")
+                && authorized(k,"lotId") && authorized(k,"date"));
+        RequestUtil.requireOpenRoute("POST /openapi/stock/count");
+        inventory.require(StockKind.count,"add");
+        check(residues!=null && !residues.isEmpty() && doc.countId==null,"请填写实盘余量，已转盘点的通知不可重复生成");
+        // 同批次跨需求使用时只盘一次。所有目标必须已真实过账。
+        var used=new HashSet<Long>();
+        for (var row:stock.claims(doc.id)) {
+            check(stock.posted(row),"请核对所有领料单过账状态和查看权限");
+            used.add(row.lotId);
+        }
+        var command=new StockUpdateDTO();
+        command.put("date",com.diluxue.diplus.base.common.util.DateUtil.today().toString());
+        command.put("warehouseId",doc.warehouseId.toString());
+        var items=new ArrayList<StockUpdateDTO.Item>();
+        for (var residue:residues.stream().sorted(Comparator.comparing(NoticeUpdateDTO.Residue::lotId)).toList()) {
+            check(used.remove(residue.lotId()),"请核对余料批次归属及重复项");
+            // 批号须仍在原仓且对当前操作者可见，盘点服务再次复核明细和字段权限。
+            var lot=snapshots.lock(residue.lotId(),null);
+            require(lot!=null && doc.warehouseId.equals(lot.warehouseId) && stock.label(k,lot.id)!=null);
+            var item=new StockUpdateDTO.Item();
+            item.put("lotId",lot.id.toString());
+            item.put("quantity",residue.quantity().toPlainString());
+            item.put("eventMark",Objects.toString(lot.eventMark,"0"));
+            items.add(item);
+        }
+        command.setLines(items);
+        doc.countId=Long.valueOf(inventory.save(StockKind.count,command,true));
+    }
+
+    /** 框码排序 -> 锁定原框 -> 以库存模块返回的本仓有权批次验证逐行归属。 */
+    private void checkFrames(NoticeKind k, NoticeDocument doc, List<NoticeUpdateDTO.Allocation> details) {
+        if (details==null) return;
+        // 固定取锁顺序，同一框在多行明细仅加载一次。
+        var selected=new TreeMap<String,Set<String>>();
+        for (var item:details) {
+            if (item.frameCode()==null) continue;
+            require(authorized(k,"frameCode"));
+            selected.computeIfAbsent(item.frameCode().strip(), ignored->new HashSet<>()).add(item.lotId().toString());
+        }
+        if (selected.isEmpty()) return;
+        RequestUtil.requireOpenRoute("GET /openapi/stock/frame/lots");
+        for (var entry:selected.entrySet()) {
+            // 盘中解除或其他仓库同号框不能沿用旧选择。
+            var available=inventory.frameLots(StockKind.frame,doc.warehouseId,entry.getKey());
+            check(available.stream().map(row->row.get("value")).collect(Collectors.toSet()).containsAll(entry.getValue()),
+                    "所选批次不属于该辅料框，请重新配库");
+        }
+    }
+
     /** 明确状态迁移，已转单不允许直接反审或释放批次。 */
     static String next(String old,String action) {
         var target=switch (action) {
             case "autoAllot" -> DRAFT.equals(old) ? DRAFT : null;
+            case "split" -> DRAFT.equals(old) ? DRAFT : null;
+            case "undoSplit" -> APPROVED.equals(old) ? VOID : null;
+            case "autoIssue" -> APPROVED.equals(old) ? TRANSFERRED : null;
+            case "forceOut","undoForce" -> ALLOCATED.equals(old) ? ALLOCATED : null;
+            case "forceReview","countResidue" -> ("forceReview".equals(action)?ALLOCATED:TRANSFERRED).equals(old) ? TRANSFERRED : null;
             case "approve" -> DRAFT.equals(old) ? APPROVED : null;
             case "unapprove" -> APPROVED.equals(old) ? DRAFT : null;
             case "allocate" -> APPROVED.equals(old) ? ALLOCATED : null;
@@ -825,21 +1076,60 @@ public class NoticeService {
         require(k,action);
         require(authorized(k,"status"));
         check(input.allocations()==null || "allocate".equals(action),"仅配库允许指定批次");
+        check("split".equals(action) || (input.splitLineId()==null && input.splitQuantity()==null && input.planDate()==null),
+                "仅拆批审核允许指定计划明细");
+        check("forceOut".equals(action) || input.forceReason()==null,"仅申请强制出库时填写原因");
+        check("countResidue".equals(action) || input.residues()==null,"仅余料转盘点时填写余量");
         var doc=read(k,input.id(),true,false);
         check(Objects.equals(input.version(),doc.version),"通知已变化，请刷新");
         String old=doc.status;
         String target=next(old,action);
         doc.lines=children(doc.id);
-        boolean releasing=Set.of("release","void","delete","unapprove").contains(action);
+        if ("split".equals(action)) return split(k,doc,input);
+        if ("undoSplit".equals(action)) return undoSplit(k,doc);
+        // 拆批子单不得变成可任意改源的草稿。有效申请和子通知保留追溯。
+        if ("unapprove".equals(action)) check(doc.applicationId==null,"请使用撤销拆批将数量并回申请");
+        if ("autoIssue".equals(action)) {
+            check(automation.get(NoticeAllotPolicies.AUTO_ISSUE),"公司尚未启用自动配库发料");
+            require(k,"allocate");
+            RequestUtil.requireOpenRoute("POST /openapi/notice/"+k+"/transitions/allocate");
+        }
+        if (Set.of("autoIssue","forceReview").contains(action)) {
+            require(k,"transfer");
+            RequestUtil.requireOpenRoute("POST /openapi/notice/"+k+"/transitions/transfer");
+        }
+        if (ALLOCATED.equals(old)) {
+            // 有强制申请时只能复核或撤回，不得经普通转单或释放绕过待审状态。
+            boolean pending=doc.forceBy!=null;
+            check(pending==Set.of("forceReview","undoForce").contains(action),"请核对强制出库待审状态");
+            if (pending) require(authorized(k,"forceReason") && authorized(k,"quantity"));
+            if ("forceOut".equals(action)) {
+                writable(k,"forceReason",true);
+                require(authorized(k,"lotId") && authorized(k,"allocatedQuantity"));
+                check(input.forceReason()!=null && !input.forceReason().isBlank(),"请填写强制出库原因");
+                doc.forceReason=input.forceReason().strip();
+                doc.forceBy=RequestUtil.getRequestUserId();
+            } else if ("forceReview".equals(action)) {
+                check(!doc.forceBy.equals(RequestUtil.getRequestUserId()),"申请人不能复核本人强制出库申请");
+            } else if ("undoForce".equals(action)) {
+                writable(k,"forceReason",false);
+                doc.forceReason=null;
+                doc.forceBy=null;
+            }
+        }
+        boolean releasing=Set.of("release","void","delete","unapprove","undoForce","countResidue").contains(action);
         NoticeSource.Source source;
         if ("approve".equals(action)) require(authorized(k,"demand") && authorized(k,"quantity"));
-        if (Set.of("approve", "allocate").contains(action)) allot.guardLinked(doc, true);
+        // 配库后仍可能冲销未实际使用的调拨批次，转单前在同一通知锁内再次核对。
+        if (Set.of("approve", "allocate", "transfer","autoIssue","forceReview","forceOut").contains(action)) allot.guardLinked(doc, true);
         if (Set.of("void", "delete").contains(action)) allot.guardLinked(doc, false);
+        if ("delete".equals(action)) check(doc.applicationId==null && !documents.exists(Wrappers.lambdaQuery(NoticeDocument.class)
+                .eq(NoticeDocument::getApplicationId,doc.id)),"已有拆批关联，请保留追溯历史");
         if (releasing) {
             source=sources.header(k,doc);
             warehouse(k,doc.warehouseId,true,true);
         } else source=verify(k,doc,false);
-        if (Set.of("allocate","transfer").contains(action)) {
+        if (Set.of("allocate","transfer","autoIssue","forceReview").contains(action)) {
             require(authorized(k,"lotId") && authorized(k,"allocatedQuantity") && authorized(k,"demand")
                     && authorized(k,"materialId"));
         }
@@ -849,27 +1139,49 @@ public class NoticeService {
             check(documents.delete(scoped(k,criteria(k).eq(NoticeDocument::getId,doc.id)
                     .eq(NoticeDocument::getVersion,input.version()).eq(NoticeDocument::getStatus,old),false))==1,"删除失败，请刷新");
         } else {
-            if (TRANSFERRED.equals(old)) check(!documents.activeTargets(doc.id),"请先冲销或作废全部下游领料单");
-            if (ALLOCATED.equals(old) && releasing) stock.release(doc.id);
-            if ("allocate".equals(action)) stock.allocate(k,doc,source,input.allocations());
+            if ("countResidue".equals(action)) countResidue(k,doc,input.residues());
+            else if (TRANSFERRED.equals(old)) {
+                check(!documents.activeTargets(doc.id),"请先冲销或作废全部下游领料单");
+                if (doc.countId!=null) {
+                    // 库存盘点存在时要求先撤销对应单据，防止无来源调整。
+                    inventory.require(StockKind.count,"query");
+                    check(documents.countReleased(doc.countId),"请先作废余料盘点单");
+                }
+            }
+            if (ALLOCATED.equals(old) && Set.of("release","void").contains(action)) stock.release(doc.id);
+            if (Set.of("allocate","autoIssue").contains(action)) {
+                checkFrames(k,doc,input.allocations());
+                stock.allocate(k,doc,source,input.allocations());
+            }
+            if (Set.of("transfer","forceReview").contains(action)) {
+                // 移交预占时重新核对框码，避免配库后改框造成错发。
+                checkFrames(k,doc,stock.claims(doc.id).stream().filter(row->row.frameCode!=null)
+                        .map(row->new NoticeUpdateDTO.Allocation(row.lineId,row.lotId,row.quantity,
+                                null,null,null,null,row.frameCode,null)).toList());
+            }
             if ("autoAllot".equals(action)) {
                 requireAllot(k, doc);
-                // 候选仓来自既有可查、可操作、物料类型一致且启用的仓库范围，再锁定参与仓。
-                var ids = warehouseOptions(k, null, null, true).stream()
-                        .filter(row -> Boolean.TRUE.equals(row.getIsAutoAllot()) && !doc.warehouseId.equals(row.getId()))
-                        .map(BasicWarehouseEntity::getId).sorted().toList();
-                check(!ids.isEmpty(), "请先在有权调出仓勾选参与自动调拨");
-                var donors = warehouses.shareByIds(ids).stream().filter(row -> Boolean.TRUE.equals(row.getEnabled())
-                        && row.getParentId() != null && WarehouseUsage.types(k.name() + "pick", null).contains(row.getType())).toList();
-                allot.execute(k, doc, source, donors);
+                // 先校验公司开关与下游授权，失败时不读取调出仓配置。
+                allot.execute(k, doc, source, () -> donors(k, doc.warehouseId));
             }
             doc.status=target;
             update(k,doc,old);
-            if ("transfer".equals(action)) stock.transfer(k,doc,source);
+            if (Set.of("transfer","autoIssue","forceReview").contains(action)) stock.transfer(k,doc,source);
         }
         audit.record(doc,action,old);
         log.info("领料通知流转完成，入口={}，动作={}，记录={}",k,action,doc.id);
         return doc.id.toString();
+    }
+
+    /** 取可查可操作的参与仓 -> 锁仓后复核启用状态及用途，排除发料仓本身。 */
+    private List<BasicWarehouseEntity> donors(NoticeKind k, Long target) {
+        // 按固定主键顺序锁仓，不能从任意传入的仓库主键发起。
+        var ids = warehouseOptions(k, null, null, true).stream()
+                .filter(row -> Boolean.TRUE.equals(row.getIsAutoAllot()) && !target.equals(row.getId()))
+                .map(BasicWarehouseEntity::getId).sorted().toList();
+        check(!ids.isEmpty(), "请先在有权调出仓勾选参与自动调拨");
+        return warehouses.shareByIds(ids).stream().filter(row -> Boolean.TRUE.equals(row.getEnabled())
+                && row.getParentId() != null && WarehouseUsage.types(k.name() + "pick", null).contains(row.getType())).toList();
     }
 
     /** 按通知原入口复核生产需求及可用量所需的字段，退料与非订单来源不进入调拨。 */

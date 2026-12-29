@@ -23,9 +23,13 @@ public final class NoticeAllotPolicies implements AutomationService.Policies {
     static final Key<Boolean> POST = Key.flag("noticeAutoAllotPost", "领料通知", "自动过账调拨单",
             "逐张复核调拨过账权限并移库，任一过账失败则全部撤回。").requires(APPROVE);
 
+    /** 已审核通知按实际可用量自动配库并生成下游草稿。 */
+    static final Key<Boolean> AUTO_ISSUE = Key.flag("noticeAutoIssue", "领料通知", "允许自动配库发料",
+            "仅操作已审核的通知。配库及领料草稿一次完成，审核与过账仍须单独执行。");
+
     /** 按生成、审核、过账顺序展示。 */
     @Override
     public List<Key<?>> keys() {
-        return List.of(ENABLED, APPROVE, POST);
+        return List.of(ENABLED, APPROVE, POST, AUTO_ISSUE);
     }
 }
