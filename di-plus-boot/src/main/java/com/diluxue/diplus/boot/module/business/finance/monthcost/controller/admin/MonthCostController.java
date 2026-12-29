@@ -3,6 +3,7 @@ package com.diluxue.diplus.boot.module.business.finance.monthcost.controller.adm
 import cn.dev33.satoken.annotation.SaCheckPermission;
 import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
+import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.common.util.ExcelUtil;
 import com.diluxue.diplus.base.common.util.ResponseUtil;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
@@ -47,7 +48,8 @@ public class MonthCostController {
     @Getter
     @Setter
     @PageParam.Headers(value = {"itemCode", "batch", "opening", "inbound", "outbound", "closing",
-            "openingAmount", "price", "amount", "difference"}, resource = "financeMonthCost")
+            "openingAmount", "price", "amount", "difference", "inboundAmount", "weightedPrice",
+            "weightedOutboundAmount"}, resource = "financeMonthCost")
     public static class Query extends PageParam {
         @NotBlank @Pattern(regexp = BOOK)
         private String book;
@@ -82,9 +84,10 @@ public class MonthCostController {
         private Integer stockVersion;
     }
 
-    /** 单价以四位小数为上限，不接收反算后的金额。 */
-    public record Price(@NotNull @Positive Long lotId,
-                        @NotNull @PositiveOrZero @Digits(integer = 12, fraction = 4) BigDecimal price) {}
+    /** 月成本单价和财务核定入库成本可分别补录，期末金额、加权单价及出库金额始终由服务端计算。 */
+    public record Price(@SerializeAsString @NotNull @Positive Long lotId,
+                        @PositiveOrZero @Digits(integer = 12, fraction = 4) BigDecimal price,
+                        @PositiveOrZero @Digits(integer = 20, fraction = 2) BigDecimal inboundAmount) {}
 
     /** 修改仅接收本次实际发生调价的批次。 */
     @Getter

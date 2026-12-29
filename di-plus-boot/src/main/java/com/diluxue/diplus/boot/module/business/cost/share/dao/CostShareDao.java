@@ -3,6 +3,8 @@ package com.diluxue.diplus.boot.module.business.cost.share.dao;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.boot.module.business.cost.share.domain.entity.CostShareEntity;
+import java.time.LocalDate;
+import java.util.List;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 
@@ -16,6 +18,16 @@ public interface CostShareDao extends BaseMapper<CostShareEntity> {
      * @return 无权或不存在返回空
      */
     Long lock(@Param("id") Long id, @Param("dataScope") ResolvedDataScope dataScope);
+
+    /**
+     * 在当前普通范围内筛出与原单有同版制单交集的已结转分摊单。
+     * @param id 已验证访问权的已结转分摊单
+     * @param through 归属月最后一天，含当日
+     * @param dataScope 当前普通数据范围
+     * @return 仅返回核对月份及工资来源所需的单头，缺失范围返回空
+     */
+    List<CostShareEntity> postedRounds(@Param("id") Long id, @Param("through") LocalDate through,
+                                        @Param("dataScope") ResolvedDataScope dataScope);
 
     /**
      * 制单已锁定，跨部门检查是否仍有分摊，不输出单据信息。

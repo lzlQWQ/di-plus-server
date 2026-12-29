@@ -22,6 +22,7 @@ import com.diluxue.diplus.boot.module.business.stock.service.StockMonthService;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
@@ -81,7 +82,7 @@ class MonthCostServiceTest {
         body.setMonth("2026-10");
         body.setVersion(0);
         body.setStockVersion(3);
-        body.setPrices(List.of(new Price(11L, new BigDecimal("3.1525"))));
+        body.setPrices(List.of(new Price(11L, new BigDecimal("3.1525"), null)));
     }
 
     @AfterEach
@@ -158,7 +159,7 @@ class MonthCostServiceTest {
                 Action.ADJUST, Action.APPROVE, Action.CLOSE)) {
             when(dao.exists(any())).thenReturn(true, false, false);
             body.setVersion(persisted.get().version);
-            if (action == Action.ADJUST) body.setPrices(List.of(new Price(11L, new BigDecimal("7.01"))));
+            if (action == Action.ADJUST) body.setPrices(List.of(new Price(11L, new BigDecimal("7.01"), null)));
             service.change(body, action);
         }
         var state = persisted.get();
@@ -175,7 +176,7 @@ class MonthCostServiceTest {
         var first = body.getPrices().getFirst();
         body.setPrices(List.of(first, first));
         assertThrows(BusinessException.class, () -> service.change(body, Action.ADJUST));
-        body.setPrices(List.of(first, new Price(12L, BigDecimal.ZERO)));
+        body.setPrices(List.of(first, new Price(12L, BigDecimal.ZERO, null)));
         assertThrows(BusinessException.class, () -> service.change(body, Action.ADJUST));
         verify(dao, never()).insert(any(MonthCostEntity.class));
         assertTrue(TransactionSynchronizationManager.getSynchronizations().isEmpty());
@@ -225,7 +226,7 @@ class MonthCostServiceTest {
         var quantity = BigDecimal.TEN;
         var cost = new BigDecimal("25.00");
         var line = new Line("11", BigDecimal.ZERO, quantity, BigDecimal.ZERO, quantity, BigDecimal.ZERO,
-                new BigDecimal("2.5000"), cost, true);
+                new BigDecimal("2.5000"), cost, true, null);
         prior.valuation = new Valuation(List.of(line), List.of(new Snapshot(3, List.of(line))));
         var page = new MonthCostVO.Period();
         var row = new MonthCostVO();
@@ -239,5 +240,120 @@ class MonthCostServiceTest {
         assertEquals(5, page.version);
         assertThrows(BusinessException.class, () -> MonthCostService.calculate(page, prior, null));
         assertEquals(cost, prior.valuation.history().getFirst().lines().getFirst().amount());
+        // 上期封存后期初数量不一致时，不能将历史金额用作本期加权金额。
+        row.opening = BigDecimal.ONE;
+        MonthCostService.calculate(page, null, prior);
+        assertNull(row.openingAmount);
+        assertNull(row.price);
+    }
+
+    /** 单项补录只保存本期入库额 -> 验证不会视为手工单价或改写库存。 */
+    @Test
+    void receiptsAreIndependentOfTheEndingPrice() {
+        // 明确零金额与未核定不同，不引用采购或销售单价。
+        body.setPrices(List.of(new Price(11L, null, BigDecimal.ZERO)));
+        when(fields.canEdit("financeMonthCostCreate", "price")).thenReturn(false);
+        service.change(body, Action.ADJUST);
+        // 抓取提交的财务期间，确认只写入核定值。
+        var entity = ArgumentCaptor.forClass(MonthCostEntity.class);
+        verify(dao).insert(entity.capture());
+        var line = entity.getValue().valuation.current().getFirst();
+        assertEquals(BigDecimal.ZERO, line.inboundAmount());
+        assertNull(line.price());
+        assertNull(line.amount());
+        assertFalse(line.adjusted());
+    }
+
+    /** 复核空提交、无入库与权限 -> 无效金额不能落账。 */
+    @Test
+    void receiptRequiresPositiveMovementAndExplicitFieldPermission() {
+        // 两项均空不是调价操作。
+        body.setPrices(List.of(new Price(11L, null, null)));
+        assertThrows(BusinessException.class, () -> service.change(body, Action.ADJUST));
+        // 缺少新增核定权时不能借单价权限写入。
+        body.setPrices(List.of(new Price(11L, null, BigDecimal.TEN)));
+        when(fields.canEdit("financeMonthCostCreate", "inboundAmount")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> service.change(body, Action.ADJUST));
+        // 零入库时即使有权也禁止保存。
+        when(fields.canEdit("financeMonthCostCreate", "inboundAmount")).thenReturn(true);
+        source.list.getFirst().inbound = BigDecimal.ZERO;
+        assertThrows(BusinessException.class, () -> service.change(body, Action.ADJUST));
+        verify(dao, never()).insert(any(MonthCostEntity.class));
+    }
+
+    /** 按实际批次构造封存记录 -> 通过完整页面服务验证同组加权、跨单位、分页和授权。 */
+    @Test
+    void historicalWeightUsesSealedAmountsAcrossPagesAndNeverCurrentPrice() {
+        // 同货两批分别贡献封存期初 2 件 10 元、入库 1 件 13 元。另一单位不进入分母。
+        var first = new Line("11", new BigDecimal("2"), BigDecimal.ZERO, BigDecimal.ONE, BigDecimal.ONE,
+                BigDecimal.TEN, new BigDecimal("99.00"), new BigDecimal("99.00"), true, null);
+        var second = new Line("12", BigDecimal.ZERO, BigDecimal.ONE, BigDecimal.ZERO, BigDecimal.ONE,
+                BigDecimal.ZERO, BigDecimal.ONE, BigDecimal.ONE, true, new BigDecimal("13.00"));
+        var anotherUnit = new Line("13", BigDecimal.ZERO, BigDecimal.ONE, BigDecimal.ZERO, BigDecimal.ONE,
+                BigDecimal.ZERO, BigDecimal.ONE, BigDecimal.ONE, true, null);
+        var lines = List.of(first, second, anotherUnit);
+        // 数量账簿只投影已授权批次，展示编码相同不能跨单位。
+        source.list = lines.stream().map(line -> {
+            var row = new StockMonthVO();
+            row.id = line.lotId();
+            row.costGroup = line == anotherUnit ? "9:箱" : "9:件";
+            row.itemCode = "A";
+            row.batch = "001";
+            row.opening = line.opening();
+            row.inbound = line.inbound();
+            row.outbound = line.outbound();
+            row.closing = line.closing();
+            return row;
+        }).toList();
+        // 模拟当月已结账，读取的金额来自封存 JSON。
+        var state = new MonthCostEntity();
+        state.status = Status.CLOSED;
+        state.version = 1;
+        state.valuation = new Valuation(lines, List.of(new Snapshot(3, lines)));
+        when(dao.exists(any())).thenReturn(true, false, true, false, true, false, true, false, true, false);
+        when(dao.selectOne(any())).thenReturn(state);
+        // 首页面只展示一行，仍应使用第二页的入库成本。
+        var query = new Query();
+        query.setWarehouseId(1L);
+        query.setBook("finished");
+        query.setMonth("2026-10");
+        query.setPageNum(1L);
+        query.setPageSize(1L);
+        var row = service.page(query).list.getFirst();
+        assertEquals(new BigDecimal("7.6667"), row.weightedPrice);
+        assertEquals(new BigDecimal("7.67"), row.weightedOutboundAmount);
+        assertEquals(first.price(), row.price);
+        // 新单位无历史核定金额，不能用月末价格补齐。
+        query.setPageNum(3L);
+        assertNull(service.page(query).list.getFirst().weightedPrice);
+        query.setPageNum(1L);
+        // 同组明细撤权后不能给出残缺均价。
+        source.list = List.of(source.list.getFirst());
+        assertNull(service.page(query).list.getFirst().weightedPrice);
+        // 不授予入库金额时必须连同衍生字段和导出一起裁剪。
+        when(fields.canView("financeMonthCost", "inboundAmount")).thenReturn(false);
+        assertNull(service.page(query).list.getFirst().weightedPrice);
+        assertEquals(10, service.export(query).columns().size());
+    }
+
+    /** 读取旧封存 JSON -> 核对金额缺失 -> 排除技术分组键的对外序列化。 */
+    @Test
+    void legacyCostsStayUnpricedAndGroupKeysNeverLeaveTheService() throws Exception {
+        // 旧版本没有入库成本字段，不能将历史期末单价当入库金额。
+        var mapper = new ObjectMapper();
+        // 对外举例和回读均使用无损的字符串批次键。
+        assertEquals("9007199254740993703", mapper.valueToTree(new Price(9007199254740993703L, null, BigDecimal.ZERO))
+                .path("lotId").textValue());
+        var legacy = mapper.readValue("""
+                {"lotId":"11","opening":0,"inbound":2,"outbound":0,"closing":2,
+                 "openingAmount":0,"price":3.1250,"amount":6.25,"adjusted":true}
+                """, Line.class);
+        assertNull(legacy.inboundAmount());
+        // 受控的库存和财务模型都禁止透出用于分组的货品键。
+        var row = new MonthCostVO();
+        row.costGroup = "99:件";
+        source.list.getFirst().costGroup = row.costGroup;
+        assertFalse(mapper.valueToTree(row).has("costGroup"));
+        assertFalse(mapper.valueToTree(source.list.getFirst()).has("costGroup"));
     }
 }

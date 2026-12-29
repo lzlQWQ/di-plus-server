@@ -54,5 +54,6 @@ public class MonthCostEntity extends BaseEntity {
     public record Snapshot(int stockVersion, List<Line> lines) {}
     /** 区分明确调价与上期结转。重算时保留明确调价，其他批次仅从已结上期继承。 */
     public record Line(String lotId, BigDecimal opening, BigDecimal inbound, BigDecimal outbound, BigDecimal closing,
-                       BigDecimal openingAmount, BigDecimal price, BigDecimal amount, boolean adjusted) {}
+                       BigDecimal openingAmount, BigDecimal price, BigDecimal amount, boolean adjusted,
+                       BigDecimal inboundAmount) {}
 }

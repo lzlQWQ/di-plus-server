@@ -64,6 +64,8 @@ public class CostShareService extends ServiceImpl<CostShareDao, CostShareEntity>
     private static final String MAIN = "costShare";
     /** 项目逐列授权。 */
     private static final String LINE = "costShareProject";
+    /** 与单轮摊后单价保持一致，累计到件时才舍入。 */
+    private static final int UNIT_SCALE = 8;
     /** 普通操作范围，仅浏览时可使用人员附加查看。 */
     private static final DataScopeTypeEnum SCOPE = DataScopeTypeEnum.COST_SHARE;
     private final CostShareProjectDao projects;
@@ -260,6 +262,120 @@ public class CostShareService extends ServiceImpl<CostShareDao, CostShareEntity>
         return result;
     }
 
+    /**
+     * 查询制单在本次分摊归属月末的有效累计成本，不修改原始核算。
+     * 校验原单及金额权 -> 仅取可见已结转单 -> 验证全部工资和制单来源 -> 按同版制单汇总并裁剪。
+     * 独立项目没有跨单标识，不以名称关联。任一相关来源失权则整次拒绝。
+     * @param id 作为归属月和制单范围依据的已结转分摊单
+     * @return 当前普通授权范围内的归集结果
+     */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public List<CostShareVO.Project> queryAllocations(Long id) {
+        // 汇总只能从获准读取原始详情的会话发起，附加查看不参与跨单汇总。
+        RequestUtil.verifyCurrentSession();
+        RequestUtil.requireOpenRoute("GET /openapi/cost/share/{id}");
+        permit(view(MAIN, "date", "status", "projects", "expense", "adjustment", "amount", "byQuantity")
+                && view(LINE, "mpsId", "number", "quantity", "cost", "allocated")
+                && (view(LINE, "monthAllocated") || view(LINE, "cumulativeAllocated")));
+        // 以数据库日期为准，不能由调用方修改截止日。
+        var doc = read(id, false, false);
+        check(POSTED.name().equals(doc.getStatus()), "请从已结转分摊单查看月末归集");
+        // 表头范围与明细读取在同一快照内，避免并发冲销产生半轮数据。
+        var month = YearMonth.from(doc.getDate());
+        var rounds = baseMapper.postedRounds(id, month.atEndOfMonth(), resolver.resolve(SCOPE));
+        if (rounds.isEmpty()) {
+            // 只有独立项目的单据也需复核工资授权。
+            wage(doc, false);
+            RequestUtil.verifyCurrentSession();
+            return List.of();
+        }
+        // 仅已验证的主单可参加归集，每轮工资必须仍符合原月份和金额。
+        var dates = new HashMap<Long, LocalDate>();
+        for (var round : rounds) {
+            wage(round, false);
+            dates.put(round.getId(), round.getDate());
+        }
+        // 原单必须同样在普通授权范围内。
+        permit(dates.containsKey(id));
+        // 分摊权重受同单其他项目影响，须复核这些制单的来源，不能仅核对命中的行。
+        var rows = projects.selectList(Wrappers.lambdaQuery(CostShareProjectEntity.class)
+                .select(CostShareProjectEntity::getId, CostShareProjectEntity::getShareId, CostShareProjectEntity::getMpsId,
+                        CostShareProjectEntity::getRevision, CostShareProjectEntity::getCost, CostShareProjectEntity::getQuantity,
+                        CostShareProjectEntity::getAllocated)
+                .in(CostShareProjectEntity::getShareId, dates.keySet()).isNotNull(CostShareProjectEntity::getMpsId)
+                .orderByAsc(CostShareProjectEntity::getId));
+        // 同一制单可能跨多个科目和期间，在本次快照内只复核一次。
+        var numbersByMps = new HashMap<Long, String>();
+        for (var row : rows) {
+            numbersByMps.computeIfAbsent(row.getMpsId(), key -> verify(row, false, false));
+        }
+        // 归集单价依赖累计额及原单价授权，不允许通过派生值还原隐藏金额。
+        var result = summarize(id, month, dates, rows);
+        for (var project : result) {
+            project.setNumber(numbersByMps.get(project.getMpsId()));
+            if (!view(LINE, "monthAllocated")) project.setMonthAllocated(null);
+            if (!view(LINE, "cumulativeAllocated")) project.setCumulativeAllocated(null);
+            if (!view(LINE, "cumulativeAllocated", "unitCost", "cumulativeUnitCost")) project.setCumulativeUnitCost(null);
+        }
+        // 避免长查询结束后仍用已撤销的会话返回结果。
+        RequestUtil.verifyCurrentSession();
+        return result;
+    }
+
+    /**
+     * 同版核算只加一次基础成本，按已结转的每轮分摊额累计，避免重复计算制造数量。
+     * 定位当前单项目 -> 筛选同制单同修订 -> 累加当月与截至当月的金额 -> 一次舍入到件。
+     * @param id 当前分摊单
+     * @param month 归属月
+     * @param dates 已授权且已结转的单据及其归属日
+     * @param rows 已复核的项目，按主键排序
+     * @return 以当前单项目为行键的汇总，跨轮快照不一致时拒绝
+     */
+    static List<CostShareVO.Project> summarize(Long id, YearMonth month, Map<Long, LocalDate> dates,
+                                                List<CostShareProjectEntity> rows) {
+        // 同一单据的制单唯一，以本单项目顺序作为显示顺序。
+        var selected = new LinkedHashMap<Long, CostShareProjectEntity>();
+        // 每张制单只遍历其自身的轮次，避免多项目分摊重复扫描全部历史。
+        var grouped = new HashMap<Long, List<CostShareProjectEntity>>();
+        for (var row : rows) {
+            if (row.getMpsId() == null) continue;
+            grouped.computeIfAbsent(row.getMpsId(), key -> new ArrayList<>()).add(row);
+            if (id.equals(row.getShareId())) selected.put(row.getMpsId(), row);
+        }
+        // 非当前单制单即使参与过同轮权重，也不能回传其信息。
+        var result = new ArrayList<CostShareVO.Project>();
+        for (var source : selected.values()) {
+            // 当前行仅投影制单标识、核算基础和单轮金额，不带报价或扩展。
+            var project = new CostShareVO.Project();
+            project.setId(source.getId());
+            project.setMpsId(source.getMpsId());
+            project.setQuantity(source.getQuantity());
+            project.setCost(source.getCost());
+            project.setAllocated(source.getAllocated());
+            // 分摊额均为本币到分，累计时无需再次舍入。
+            var monthly = ZERO;
+            var cumulative = ZERO;
+            for (var row : grouped.get(source.getMpsId())) {
+                // 不跨核算修订合并，其他部门或未结转单也不得计入。
+                var date = dates.get(row.getShareId());
+                if (date == null || !source.getRevision().equals(row.getRevision())) continue;
+                // 当前有效的分摊快照可能在不同月份形成。
+                var period = YearMonth.from(date);
+                if (period.isAfter(month)) continue;
+                check(source.getQuantity().compareTo(row.getQuantity()) == 0 && source.getCost().compareTo(row.getCost()) == 0,
+                        "同一制单核算修订的数量或成本不一致，请复核来源");
+                cumulative = cumulative.add(row.getAllocated());
+                if (period.equals(month)) monthly = monthly.add(row.getAllocated());
+            }
+            // 只在最后一步除以已确认制造数量。
+            project.setMonthAllocated(monthly);
+            project.setCumulativeAllocated(cumulative);
+            project.setCumulativeUnitCost(source.getCost().add(cumulative).divide(source.getQuantity(), UNIT_SCALE, RoundingMode.HALF_UP));
+            result.add(project);
+        }
+        return result;
+    }
+
     /** 普通单据范围内读取 -> 导入仅限可改草稿 -> 复核来源及持久化行键。 */
     @Transactional(readOnly = true)
     public CostShareVO workbook(Long id, boolean writing) {
@@ -304,7 +420,7 @@ public class CostShareService extends ServiceImpl<CostShareDao, CostShareEntity>
                     || !view(LINE, "allocated", "quantity", "cost")) {
                 project.setAllocated(null);
             } else {
-                project.setUnitCost(item.getCost().add(item.getAllocated()).divide(item.getQuantity(), 8, RoundingMode.HALF_UP));
+                project.setUnitCost(item.getCost().add(item.getAllocated()).divide(item.getQuantity(), UNIT_SCALE, RoundingMode.HALF_UP));
                 if (view(LINE, "unitCost", "quote") && item.getQuote() != null) {
                     project.setVariance(project.getUnitCost().subtract(item.getQuote()));
                 }

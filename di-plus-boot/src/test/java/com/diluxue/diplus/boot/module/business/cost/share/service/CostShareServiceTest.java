@@ -21,8 +21,13 @@ import com.diluxue.diplus.boot.module.business.cost.share.domain.entity.CostShar
 import com.diluxue.diplus.boot.module.business.cost.share.domain.entity.CostShareProjectEntity;
 import com.diluxue.diplus.boot.module.business.cost.share.domain.vo.CostShareVO;
 import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.YearMonth;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.IntStream;
+import org.apache.ibatis.builder.xml.XMLMapperBuilder;
+import org.apache.ibatis.session.Configuration;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 import static org.mockito.Mockito.*;
@@ -84,6 +89,10 @@ class CostShareServiceTest {
                 CostShareVO.Project.class, CostShareVO.ProjectCreate.class);
         assertFalse(access.definition("costShare", "amount").editable());
         assertFalse(access.definition("costShareProject", "allocated").editable());
+        for (var key : List.of("monthAllocated", "cumulativeAllocated", "cumulativeUnitCost")) {
+            assertFalse(access.definition("costShareProject", key).editable());
+            assertFalse(access.canView("costShareProject", key));
+        }
         assertTrue(access.definition("costShareCreate", "expense").editable());
         assertFalse(access.definition("costShare", "expense").editable());
         assertFalse(access.canView("costShare", "wageAmount"));
@@ -104,6 +113,103 @@ class CostShareServiceTest {
         var node = mapper.valueToTree(vo);
         assertEquals("9007199254740993", node.get("id").asText());
         for (var key : List.of("wageId", "wageAmount", "amount", "projects")) assertFalse(node.has(key));
+    }
+
+    /** 建立同一制单的多轮分摊，金额与核算成本分开保存。 */
+    private CostShareProjectEntity round(long id, int revision, String amount) {
+        // 每轮引用相同核算快照，归集时只能取一次原始成本。
+        var item = row("3", "100.00000001");
+        item.setId(id + 100);
+        item.setShareId(id);
+        item.setMpsId(77L);
+        item.setRevision(revision);
+        item.setAllocated(new BigDecimal(amount));
+        return item;
+    }
+
+    /** 跨年已结转费用 -> 排除异版、跨月、非授权和独立项目 -> 原成本只加一次。 */
+    @Test
+    void monthlyAccumulationUsesOnlyCurrentRevisionAndAuthorizedRounds() {
+        // 包含一个闰年二月末和次月首日。
+        var month = YearMonth.of(2028, 2);
+        var dates = Map.of(1L, LocalDate.of(2027, 12, 31), 2L, month.atDay(1), 3L, month.atEndOfMonth(),
+                4L, LocalDate.of(2028, 3, 1), 5L, month.atDay(2));
+        // 独立项目没有跨单业务键，同名不能视为制单。
+        var independent = round(2, 1, "500.00");
+        independent.setMpsId(null);
+        independent.setProject("独立项目");
+        // 同轮另一个制单的分摊额也不能混入。
+        var unrelated = round(3, 1, "800.00");
+        unrelated.setMpsId(78L);
+        var rows = List.of(round(1, 1, "3.00"), round(2, 1, "4.00"), round(3, 1, "2.00"),
+                round(4, 1, "91.00"), round(5, 2, "12.00"), round(6, 1, "21.00"), independent, unrelated);
+        // 当前单在月初，月末另一笔已结转费用也应入账。
+        var result = CostShareService.summarize(2L, month, dates, rows);
+        assertEquals(1, result.size());
+        var item = result.getFirst();
+        assertEquals(102L, item.getId());
+        assertEquals(new BigDecimal("4.00"), item.getAllocated());
+        assertEquals(new BigDecimal("6.00"), item.getMonthAllocated());
+        assertEquals(new BigDecimal("9.00"), item.getCumulativeAllocated());
+        assertEquals(new BigDecimal("36.33333334"), item.getCumulativeUnitCost());
+        assertEquals(new BigDecimal("4.00"), rows.get(1).getAllocated());
+    }
+
+    /** 解析真实映射 -> 检查跨单归集过滤了非结转轮次、异版及未授权部门。 */
+    @Test
+    void postedRoundsApplyDataScopeBeforeReturningHeaders() throws Exception {
+        // 使用真实映射，不连接数据库。
+        var path = "mapper/business/cost/share/CostShareDao.xml";
+        var configuration = new Configuration();
+        try (var stream = getClass().getClassLoader().getResourceAsStream(path)) {
+            assertNotNull(stream);
+            new XMLMapperBuilder(stream, configuration, path, configuration.getSqlFragments()).parse();
+        }
+        // 本人或部门仅在明确授权时可用。
+        var statement = configuration.getMappedStatement(CostShareDao.class.getName() + ".postedRounds");
+        var scope = new ResolvedDataScope(ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS, 2L, List.of(8L));
+        var sql = statement.getBoundSql(Map.of("id", 1L, "through", LocalDate.of(2026, 12, 31), "dataScope", scope)).getSql();
+        assertTrue(sql.contains("d.department_id IN"));
+        assertTrue(sql.contains("OR d.create_by = ?"));
+        assertTrue(sql.contains("p.revision = src.revision"));
+        assertTrue(sql.contains("d.status = 'POSTED' AND d.date <= ?"));
+        // 范围缺失时不放行。
+        assertTrue(statement.getBoundSql(Map.of("id", 1L, "through", LocalDate.of(2026, 12, 31))).getSql().contains("1 = 0"));
+    }
+
+    /** 同版基础金额不匹配 -> 不输出可能混用的单价。 */
+    @Test
+    void inconsistentCostSnapshotsFailClosed() {
+        // 同版基础成本被错误改动。
+        var second = round(2, 1, "5.00");
+        second.setCost(BigDecimal.ONE);
+        var month = YearMonth.of(2026, 12);
+        var periods = Map.of(1L, month.atDay(1), 2L, month.atDay(2));
+        assertThrows(BusinessException.class, () -> CostShareService.summarize(1L, month, periods,
+                List.of(round(1, 1, "5.00"), second)));
+    }
+
+    /** 无分摊派生字段查看授权 -> 在读取单头前拒绝。 */
+    @Test
+    void missingAggregateFieldsPreventSourceReads() {
+        // 主单查询操作本身不授予月末累计字段。
+        var permissions = new UserPermission();
+        permissions.setPermissionList(List.of("cost:share:query"));
+        var fields = mock(FieldAccess.class);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        when(fields.canView("costShareProject", "monthAllocated")).thenReturn(false);
+        when(fields.canView("costShareProject", "cumulativeAllocated")).thenReturn(false);
+        var dao = mock(CostShareDao.class);
+        var service = new CostShareService(null, null, null, fields, null, null, null, null, null, null, null, null);
+        ReflectionTestUtils.setField(service, "baseMapper", dao);
+        RequestUtil.setRequestUser(mock(RequestUser.class));
+        try {
+            RequestUtil.setPermissionSource(() -> permissions);
+            assertThrows(BusinessException.class, () -> service.queryAllocations(1L));
+            verifyNoInteractions(dao);
+        } finally {
+            RequestUtil.remove();
+        }
     }
 
     /** 原单已持锁时存在有效分摊 -> 工资与制单均不可撤销。 */

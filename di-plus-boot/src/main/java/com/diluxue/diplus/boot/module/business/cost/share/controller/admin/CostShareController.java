@@ -72,6 +72,20 @@ public class CostShareController {
         return ResponseDTO.ok(service.queryDetail(id));
     }
 
+    /**
+     * 查询同一核算修订在月末的归集金额。
+     * 验证分摊单主键 -> 交由服务复核来源并归集 -> 返回已授权的制单项目。
+     * @param id 已结转分摊单主键
+     * @return 已归集项目，无制单时为空，来源失权时拒绝整次查询
+     */
+    @GetMapping("/{id}/allocations")
+    @Operation(summary = "查询制单月末累计分摊")
+    @SaCheckPermission(value = "cost:share:query", type = "admin")
+    public ResponseDTO<List<CostShareVO.Project>> queryAllocations(@PathVariable @Positive Long id) {
+        // 授权、范围、月份和精度由成本分摊服务统一控制。
+        return ResponseDTO.ok(service.queryAllocations(id));
+    }
+
     /** 校验待摊来源 -> 生成草稿。 */
     @PostMapping
     @Operation(summary = "生成待摊单")

@@ -148,6 +148,18 @@ public class CostShareVO implements PageDesignService.Row {
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单件成本减报价", editable = false, order = 11)
         @AuditField(policy = AuditFieldPolicy.IGNORE)
         private BigDecimal variance;
+        /** 当前归属月生效的同版制单分摊合计，仅归集接口返回。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "本月分摊合计", editable = false, order = 12)
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        private BigDecimal monthAllocated;
+        /** 截至归属月末同版制单的有效分摊总额，含本月。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "截至月末累计分摊", editable = false, order = 13)
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        private BigDecimal cumulativeAllocated;
+        /** 原始核算成本只取一次，叠加累计分摊后平摊到每件。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "归集后单价", editable = false, order = 14)
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        private BigDecimal cumulativeUnitCost;
     }
 
     /** 成本分摊·新增逐字段授权。 */

@@ -23,6 +23,17 @@
         FOR UPDATE
     </select>
 
+    <!-- 一轮可能含多张相同制单，先按单头去重。独立项目不按名称跨单匹配。 -->
+    <select id="postedRounds" resultType="com.diluxue.diplus.boot.module.business.cost.share.domain.entity.CostShareEntity">
+        SELECT DISTINCT d.id, d.date, d.wage_id, d.wage_version, d.wage_amount
+        FROM mps_cost_share_project src
+        JOIN mps_cost_share_project p ON p.mps_id = src.mps_id AND p.revision = src.revision
+        JOIN mps_cost_share d ON d.id = p.share_id
+        WHERE src.share_id = #{id} AND d.status = 'POSTED' AND d.date &lt;= #{through}
+        <include refid="scope"/>
+        ORDER BY d.id
+    </select>
+
     <!-- 来源撤销时只返回占用标记，调用方已锁定来源。 -->
     <select id="mpsUsed" resultType="boolean" flushCache="true" useCache="false">
         SELECT EXISTS(SELECT 1 FROM mps_cost_share_project p JOIN mps_cost_share d ON d.id = p.share_id

@@ -40,6 +40,7 @@ import java.time.YearMonth;
 import java.util.*;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
@@ -63,10 +64,16 @@ public class MonthCostService {
     private static final String PREFIX = "finance:monthCost:";
     private static final DataScopeTypeEnum SCOPE = DataScopeTypeEnum.FINANCE_MONTH_COST;
     private static final int AUDIT = DataChangeLogBusinessTypeEnum.FINANCE_MONTH_COST_VALUE;
-    private static final List<String> COLUMNS = List.of("itemCode", "batch", "opening", "inbound", "outbound",
+    /** 保持原有月调价及结账授权不变，新增的加权测算按独立字段查看。 */
+    private static final List<String> CORE_COLUMNS = List.of("itemCode", "batch", "opening", "inbound", "outbound",
             "closing", "openingAmount", "price", "amount", "difference");
+    /** 固定列顺序同时用于权限校验和导出。 */
+    private static final List<String> COLUMNS = Stream.concat(CORE_COLUMNS.stream(),
+            Stream.of("inboundAmount", "weightedPrice", "weightedOutboundAmount")).toList();
+    /** 月加权单价与手填月成本单价同为四位小数。 */
+    private static final int PRICE_SCALE = 4;
     private static final List<String> LABELS = List.of("货品编码", "批号", "期初数量", "入库数量", "出库数量",
-            "期末数量", "期初金额", "月成本单价", "期末金额", "调价差额");
+            "期末数量", "期初金额", "月成本单价", "期末金额", "调价差额", "入库成本金额", "月加权单价", "加权出库金额");
     private final MonthCostDao dao;
     private final StockMonthService stock;
     private final BasicWarehouseDao warehouses;
@@ -132,6 +139,8 @@ public class MonthCostService {
             for (var item : data.list) {
                 var row = new MonthCostVO();
                 row.id = item.id;
+                // 分组只来自物料数量账簿，调用端不能指定。
+                row.costGroup = item.costGroup;
                 row.itemCode = item.itemCode;
                 row.batch = item.batch;
                 row.opening = item.opening;
@@ -150,6 +159,8 @@ public class MonthCostService {
             for (var item : data.list) {
                 var row = new MonthCostVO();
                 row.id = item.id;
+                // 成品按款号及批次单位分组，不使用展示编码聚合。
+                row.costGroup = item.costGroup;
                 row.itemCode = item.itemCode;
                 row.batch = item.batch;
                 row.opening = item.opening;
@@ -197,6 +208,9 @@ public class MonthCostService {
         for (var row : page.list) {
             var saved = current.get(row.id);
             var previousLine = previous.get(row.id);
+            // 数量反结后入库数有变须重新核定，旧版封存没有该字段时留空。
+            row.inboundAmount = saved != null && saved.inboundAmount() != null
+                    && saved.inbound().compareTo(row.inbound) == 0 ? saved.inboundAmount() : null;
             if (frozen) {
                 // 数量域锁期与快照不一致时拒绝静默改写历史。
                 check(saved != null && saved.closing().compareTo(row.closing) == 0
@@ -206,9 +220,11 @@ public class MonthCostService {
                 row.openingAmount = saved.openingAmount();
                 row.amount = saved.amount();
             } else {
-                row.openingAmount = previousLine == null ? row.opening.signum() == 0 ? BigDecimal.ZERO : null
-                        : previousLine.amount();
-                row.price = saved != null && saved.adjusted() ? saved.price() : previousLine == null ? null : previousLine.price();
+                // 上期封存的期末数量必须与本期期初一致，不能把旧金额套在变化后的数量上。
+                boolean carried = previousLine != null && previousLine.closing().compareTo(row.opening) == 0;
+                row.openingAmount = carried ? previousLine.amount()
+                        : previousLine == null && row.opening.signum() == 0 ? BigDecimal.ZERO : null;
+                row.price = saved != null && saved.adjusted() ? saved.price() : carried ? previousLine.price() : null;
                 row.amount = amount(row.closing, row.price);
             }
             var base = previousLine == null ? null : amount(row.closing, previousLine.price());
@@ -220,6 +236,41 @@ public class MonthCostService {
     private static BigDecimal amount(BigDecimal quantity, BigDecimal price) {
         if (quantity.signum() == 0) return BigDecimal.ZERO;
         return price == null ? null : quantity.multiply(price).setScale(2, RoundingMode.HALF_UP);
+    }
+
+    /**
+     * 按仓月内完整可见的货品和单位测算出库成本。
+     * 执行流程：排除残缺期间 -> 汇总每组期初及本期入库 -> 缺成本或零分母时整组留空，否则按四位单价计算逐批出库金额。
+     * @param page 未经表头筛选或分页的数量账簿
+     * @param state 核对封存期间是否完整可见，草稿仅整仓操作人可试算
+     */
+    private static void weightedCosts(Period page, MonthCostEntity state) {
+        // 已审核期间已逐批复核数量和主键。部分来源不可见时不可用剩余批次计算局部均价。
+        boolean complete = state != null && state.status != Status.DRAFT
+                ? state.valuation.current().size() == page.list.size() : page.canOperate;
+        if (!complete || page.list.stream().anyMatch(row -> row.costGroup == null
+                && (row.opening.signum() != 0 || row.inbound.signum() != 0 || row.outbound.signum() != 0))) return;
+        // 全部批次按稳定主键及单位区分，不跨仓、不跨账簿，也不按批号归并。
+        var groups = page.list.stream().filter(row -> row.costGroup != null).collect(Collectors.groupingBy(row -> row.costGroup));
+        for (var rows : groups.values()) {
+            // 本期有入库而未核定金额时，不能把历史采购价或本月期末单价当入库成本。
+            if (rows.stream().anyMatch(row -> row.openingAmount == null || row.opening.signum() < 0
+                    || row.inbound.signum() > 0 && row.inboundAmount == null)) continue;
+            // 分母只含期初和正向入库，不以期末数量扣减出库。
+            var available = rows.stream().map(row -> row.opening.add(row.inbound))
+                    .reduce(BigDecimal.ZERO, BigDecimal::add);
+            if (available.signum() <= 0) continue;
+            // 零入库批次只贡献上期封存金额。整组汇总后才舍入。
+            var cost = rows.stream().map(row -> row.inbound.signum() == 0
+                    ? row.openingAmount : row.openingAmount.add(row.inboundAmount)).reduce(BigDecimal.ZERO, BigDecimal::add);
+            // 单价沿用四位，小数累计后出库额仍按批次舍入到分。
+            var price = cost.divide(available, PRICE_SCALE, RoundingMode.HALF_UP);
+            for (var row : rows) {
+                row.weightedPrice = price;
+                // 加权出库仅供财务核对，不更新库存出库、现价或历史已结记录。
+                row.weightedOutboundAmount = amount(row.outbound, price);
+            }
+        }
     }
 
     /** 批次键由库存账簿生成，不用可重复的批号。 */
@@ -253,6 +304,8 @@ public class MonthCostService {
         }
         // 字段约束同样用于空结果、排序、汇总和导出。
         var keys = visible();
+        // 排序、筛选与翻页不能改变计价分母；无授权时不执行跨行聚合。
+        if (keys.contains("weightedPrice")) weightedCosts(page, state);
         if (query.getHeaderFilters() != null) {
             for (var filter : query.getHeaderFilters()) {
                 require(keys.contains(filter.getField()));
@@ -294,6 +347,8 @@ public class MonthCostService {
             if (!keys.contains("price")) row.price = null;
             if (!keys.contains("amount")) row.amount = null;
             if (!keys.contains("difference")) row.difference = null;
+            if (!keys.contains("inboundAmount")) row.inboundAmount = null;
+            if (!keys.contains("weightedOutboundAmount")) row.weightedOutboundAmount = null;
         }
         return page;
     }
@@ -304,6 +359,10 @@ public class MonthCostService {
         if (!keys.contains("price") || !keys.contains("opening")) keys.remove("openingAmount");
         if (!keys.contains("price") || !keys.contains("closing")) keys.remove("amount");
         if (!keys.contains("amount") || !keys.contains("openingAmount")) keys.remove("difference");
+        // 不能从加权值反推原本不可见的期初金额、入库成本或出库数量。
+        if (!keys.containsAll(List.of("price", "inbound"))) keys.remove("inboundAmount");
+        if (!keys.containsAll(List.of("inboundAmount", "openingAmount"))) keys.remove("weightedPrice");
+        if (!keys.containsAll(List.of("weightedPrice", "outbound"))) keys.remove("weightedOutboundAmount");
         return keys;
     }
 
@@ -320,6 +379,9 @@ public class MonthCostService {
             case "price" -> row.price;
             case "amount" -> row.amount;
             case "difference" -> row.difference;
+            case "inboundAmount" -> row.inboundAmount;
+            case "weightedPrice" -> row.weightedPrice;
+            case "weightedOutboundAmount" -> row.weightedOutboundAmount;
             default -> throw new BusinessException(UserErrorCode.PARAM_ERROR, "成本盘点列无效");
         };
     }
@@ -381,7 +443,7 @@ public class MonthCostService {
     @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     public void change(Change body, Action action) {
         permission(PREFIX + action.name().toLowerCase(Locale.ROOT));
-        require(visible().containsAll(COLUMNS));
+        require(visible().containsAll(CORE_COLUMNS));
         var page = locked(body);
         var book = body.getBook();
         var warehouse = body.getWarehouseId();
@@ -409,7 +471,7 @@ public class MonthCostService {
         var result = page.list.stream().map(row -> {
             var saved = priorLines.get(row.id);
             return new Line(row.id, row.opening, row.inbound, row.outbound, row.closing, row.openingAmount,
-                    row.price, row.amount, changes.contains(row.id) || saved != null && saved.adjusted());
+                    row.price, row.amount, changes.contains(row.id) || saved != null && saved.adjusted(), row.inboundAmount);
         }).toList();
         var history = current == null ? new ArrayList<Snapshot>() : new ArrayList<>(current.valuation.history());
         if (action == Action.CLOSE) history.add(new Snapshot(page.stockVersion, result));
@@ -435,29 +497,57 @@ public class MonthCostService {
                     "成本盘点已变化，请刷新");
         }
         RequestUtil.verifyCurrentSession();
-        audit(state, action, current == null);
+        // 价格和入库成本在同一个调价入口内分别授权，审计动作也必须能区分。
+        boolean receipts = action == Action.ADJUST && body instanceof Adjustment adjustment
+                && adjustment.getPrices().stream().anyMatch(item -> item.inboundAmount() != null);
+        audit(state, action, current == null, receipts ? changes.isEmpty() ? "核定入库成本" : "月调价与核定入库成本" : action.label);
     }
 
     /** 新填与改价分开授权。重复、越仓或未修改的行均导致整批回滚。 */
     private Set<String> adjustments(Adjustment body, List<MonthCostVO> rows) {
         var batch = rows.stream().collect(Collectors.toMap(row -> row.id, Function.identity()));
         var changed = new HashSet<String>();
+        // 只补录入库金额不应将上月结转单价变为手工调整价。
+        var submitted = new HashSet<String>();
         for (var item : body.getPrices()) {
             String id = item.lotId().toString();
             var row = batch.get(id);
             require(row != null);
-            check(changed.add(id), "同一批次不能重复调价");
-            require(fields.canEdit(row.price == null ? RESOURCE + "Create" : RESOURCE, "price"));
-            check(row.price == null || row.price.compareTo(item.price()) != 0, "请仅提交已变化的单价");
-            row.price = item.price();
-            row.amount = amount(row.closing, row.price);
+            // 按实际批次去重，不允许拆成两行绕过变更校验。
+            check(submitted.add(id), "同一批次不能重复调价");
+            check(item.price() != null || item.inboundAmount() != null, "请填写月成本单价或入库成本金额");
+            if (item.inboundAmount() != null) {
+                // 入库金额与期末单价授权互不替代，零成本必须显式录入。
+                require(fields.canView(RESOURCE, "inboundAmount")
+                        && fields.canEdit(row.inboundAmount == null ? RESOURCE + "Create" : RESOURCE, "inboundAmount"));
+                check(row.inbound.signum() > 0, "本月未入库的批次不能录入入库成本金额");
+                check(row.inboundAmount == null || row.inboundAmount.compareTo(item.inboundAmount()) != 0,
+                        "请仅提交已变化的入库成本金额");
+                row.inboundAmount = item.inboundAmount();
+            }
+            if (item.price() != null) {
+                // 金额补录不触碰已定月成本单价，只有明确调价才重算期末金额。
+                require(fields.canEdit(row.price == null ? RESOURCE + "Create" : RESOURCE, "price"));
+                check(row.price == null || row.price.compareTo(item.price()) != 0, "请仅提交已变化的单价");
+                row.price = item.price();
+                row.amount = amount(row.closing, row.price);
+                changed.add(id);
+            }
         }
         return changed;
     }
 
-    /** 审计只记业务动作和版本，保留价格在已授权的盘点快照内。 */
-    private void audit(MonthCostEntity state, Action action, boolean create) {
-        String operation = action == Action.CLOSE && state.valuation.history().size() > 1 ? "金额重结" : action.label;
+    /**
+     * 审计只记业务动作和版本，保留价格在已授权的盘点快照内。
+     * 执行流程：区分重结和当次核价类型 -> 记录状态版本 -> 提交成功后发布审计事件。
+     * @param state 已写入的财务期间
+     * @param action 当次状态变更
+     * @param create 是否首次建账
+     * @param label 当次核价或状态动作的名称
+     */
+    private void audit(MonthCostEntity state, Action action, boolean create, String label) {
+        // 封存两次及以上属于重结，其他状态按本次实际动作记录。
+        String operation = action == Action.CLOSE && state.valuation.history().size() > 1 ? "金额重结" : label;
         var change = AuditFieldChange.builder().field("status").label("盘点状态")
                 .before(create ? "未盘点" : action.before.label + " · " + (state.version - 1))
                 .after(state.status.label + " · " + state.version).build();

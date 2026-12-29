@@ -7,6 +7,7 @@ import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.diluxue.diplus.boot.module.business.reportnote.service.ReportNotes;
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockMonthVO.History;
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockReportVO.PlainQuantity;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.annotation.JsonSerialize;
 import java.math.BigDecimal;
@@ -24,6 +25,10 @@ import lombok.Getter;
 public class MonthCostVO {
     /** 实际批次键。 */
     public String id;
+    /** 来自数量账簿的授权货品和单位分组，技术键不返回给客户端。 */
+    @JsonIgnore
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    public String costGroup;
     /** 独立的公司备注。 */
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
@@ -66,6 +71,18 @@ public class MonthCostVO {
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "调价差额", editable = false, order = 19)
     @JsonSerialize(converter = PlainQuantity.class)
     public BigDecimal difference;
+    /** 财务核对过的该批次当月入库成本金额，缺失时不可当成零。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "入库成本金额", editable = true, order = 20)
+    @JsonSerialize(converter = PlainQuantity.class)
+    public BigDecimal inboundAmount;
+    /** 已授权同货品同单位的期初与入库成本加权平均单价。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "月加权单价", editable = false, order = 21)
+    @JsonSerialize(converter = PlainQuantity.class)
+    public BigDecimal weightedPrice;
+    /** 本批次出库数按同组加权单价测算的金额，不改写原出库单。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "加权出库金额", editable = false, order = 22)
+    @JsonSerialize(converter = PlainQuantity.class)
+    public BigDecimal weightedOutboundAmount;
 
     /** 首次填写月单价独立授权。 */
     @FieldResource(value = "financeMonthCostCreate", name = "成本盘点与金额月结·新增", purpose = FieldResource.Purpose.OUTPUT)
@@ -73,6 +90,9 @@ public class MonthCostVO {
         /** 初始盘点价。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "月成本单价", editable = true, order = 1)
         private Boolean price;
+        /** 首次核定该批次入库成本。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "入库成本金额", editable = true, order = 2)
+        private Boolean inboundAmount;
     }
 
     /** 可见整仓状态，汇总仅统计筛选后的授权行。 */
