@@ -9,6 +9,7 @@ import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.diluxue.diplus.boot.module.business.srm.profile.constant.ProfileEnum.Action;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.PositiveOrZero;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.Digits;
@@ -173,6 +174,10 @@ public class ProfileAddDTO {
     @Size(max = 100)
     @SerializeElementsAsString
     private List<@NotNull @Positive Long> categoryIds;
+    /** 调整分类时一并校验原有及已解除组合的版本，键为供货分类主键。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, resource = "srmProfile", value = "categoryIds")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Map<@NotNull @Positive Long, @NotNull @PositiveOrZero Integer> categoryVersions;
     /** 主要分类。 */
     @FieldProperty(kind = FieldProperty.Kind.MAP, resource = "srmProfile")
     @Positive

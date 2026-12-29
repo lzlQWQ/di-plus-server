@@ -35,15 +35,17 @@ public final class ProfileEnum {
         @Override public String getValue() { return name(); }
     }
 
-    /** 第一位总监、第二位总监、财务复核。 */
+    /** 直接归档、按顺序办理的总监节点及历史财务复核。 */
     @Getter
     @RequiredArgsConstructor
     public enum Stage implements BaseEnum {
-        /** 第一位总监。 */
-        DIRECTOR1("第一位总监"),
-        /** 第二位总监。 */
-        DIRECTOR2("第二位总监"),
-        /** 财务复核。 */
+        /** 普通准入和资料变更由系统校验并归档，没有审批人。 */
+        ARCHIVE("直接归档"),
+        /** 启停清退的第一位总监。 */
+        DIRECTOR1("供应链总监"),
+        /** 启停清退的第二位总监。 */
+        DIRECTOR2("设计总监"),
+        /** 仅保留既有在途单据的财务复核。 */
         FINANCE("财务复核");
 
         /** 中文含义。 */

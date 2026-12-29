@@ -46,9 +46,15 @@ public class ProfileChangeVO implements PageDesignService.Row {
     /** 审批状态。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "审批状态", editable = false, order = 6)
     private State status;
-    /** 审批节点。 */
+    /** 申请当前节点，直接归档不进入待办，见 {@link Stage}。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "审批节点", editable = false, order = 7)
     private Stage stage;
+    /** 多人会签的原始签署人数，仅显示数量，不公开参与人名单。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "stage")
+    private Integer supplyDirectorCount;
+    /** 第一节点尚待办理的人数，终止或进入下一节点后为零。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "stage")
+    private Integer pendingSupplyDirectorCount;
     /** 申请原因。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "申请原因", editable = true, order = 8)
     @AuditField(policy = AuditFieldPolicy.IGNORE)

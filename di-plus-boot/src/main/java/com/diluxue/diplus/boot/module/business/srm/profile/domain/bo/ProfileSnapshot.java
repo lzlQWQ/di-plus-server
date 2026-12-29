@@ -2,7 +2,8 @@ package com.diluxue.diplus.boot.module.business.srm.profile.domain.bo;
 
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.common.json.annotation.SerializeElementsAsString;
-import com.diluxue.diplus.boot.module.business.srm.profile.domain.bo.ProfileSnapshot;
+import com.diluxue.diplus.base.module.support.audit.security.AuditField;
+import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import lombok.Data;
 import java.math.BigDecimal;
 import java.util.List;
@@ -97,4 +98,12 @@ public class ProfileSnapshot {
     private Boolean exited;
     /** 是否准入。 */
     private Boolean admitted;
+    /** 08 在发起时锁定的全机构供应链总监主键，内部流转专用，不进入任何资料 VO。 */
+    @SerializeElementsAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private List<Long> supplyDirectors;
+    /** 多人会签的剩余处理人，随申请版本在锁内更新，不接受客户端输入。 */
+    @SerializeElementsAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private List<Long> pendingSupplyDirectors;
 }

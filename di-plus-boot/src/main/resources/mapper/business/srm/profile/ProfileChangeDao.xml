@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.srm.profile.dao.ProfileChangeDao">
+    <!-- proposed 由 ProfileSnapshot 持有。仅匹配本人尚未签署的节点，版本与主键须成组用于后续读取。 -->
+    <select id="pendingCountersigns" resultType="com.diluxue.diplus.boot.module.business.srm.profile.domain.entity.ProfileChangeEntity">
+        SELECT DISTINCT p.id, p.version
+        FROM partner_srm_profile_change p
+        CROSS JOIN JSON_TABLE(p.proposed, '$.pendingSupplyDirectors[*]'
+            COLUMNS(user_id BIGINT UNSIGNED PATH '$')) d
+        WHERE p.approver_id IS NULL AND p.status = 'PENDING' AND p.stage = 'DIRECTOR1'
+          AND p.action IN ('ENABLE', 'DISABLE', 'EXIT')
+          AND d.user_id = #{actor}
+    </select>
+</mapper>

@@ -22,7 +22,7 @@ public class ProfileEventEntity extends BaseEntity {
     private Long id;
     /** 申请主键。 */
     private Long changeId;
-    /** 审批节点。 */
+    /** 本次办理或归档节点，见 {@link Stage}。 */
     private Stage stage;
     /** 办理结果。 */
     private State decision;

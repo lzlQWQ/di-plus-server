@@ -1,5 +1,10 @@
 package com.diluxue.diplus.boot.module.business.srm.profile.service.impl;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.diluxue.diplus.boot.module.business.srm.directory.dao.SrmDirectoryNodeDao;
+import com.diluxue.diplus.boot.module.business.srm.directory.domain.entity.SrmDirectoryNodeEntity;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
@@ -8,6 +13,7 @@ import com.diluxue.diplus.boot.module.business.srm.relation.domain.vo.RelationVO
 import com.diluxue.diplus.boot.module.business.srm.relation.service.RelationService;
 import com.diluxue.diplus.boot.module.business.srm.profile.constant.ProfileEnum.Action;
 import com.diluxue.diplus.boot.module.business.srm.profile.constant.ProfileEnum.Stage;
+import com.diluxue.diplus.boot.module.business.srm.profile.constant.ProfileEnum.State;
 import com.diluxue.diplus.boot.module.business.srm.profile.domain.bo.ProfileSnapshot;
 import com.diluxue.diplus.boot.module.business.srm.profile.domain.dto.ProfileAddDTO;
 import com.diluxue.diplus.boot.module.business.srm.profile.domain.dto.ProfileAdmissionDTO;
@@ -56,6 +62,7 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 class ProfileServiceImplTest {
     @Mock private SrmRuleService rules;
+    @Mock private SrmDirectoryNodeDao directoryNodes;
     @Mock private ProfileDao dao;
     @Mock private PartnerArchiveService archives;
     @Mock private PartnerSupplierService suppliers;
@@ -74,6 +81,8 @@ class ProfileServiceImplTest {
         row.setCategoryPath(path);
         row.setEnabled(enabled);
         row.setPrimaryFlag(primary);
+        // 组合版本允许从零开始，已解除的组合仍保留版本。
+        row.setVersion(0);
         return row;
     }
 
@@ -94,6 +103,8 @@ class ProfileServiceImplTest {
             snapshot.setArchiveId(44L);
             ReflectionTestUtils.invokeMethod(service, "currentCategories", PartnerArchiveEnum.SUPPLIER, snapshot);
             assertEquals(List.of(1L, 2L), snapshot.getCategoryIds());
+            // 版本包含已解除的 C，不包含另一档的 D。
+            assertEquals(Map.of(1L, 0, 2L, 0, 3L, 0), snapshot.getCategoryVersions());
             assertEquals(List.of("A", "B"), snapshot.getCategoryPaths());
             assertEquals(2L, snapshot.getPrimaryCategoryId());
             assertEquals("B", snapshot.getPrimaryCategoryPath());
@@ -127,6 +138,8 @@ class ProfileServiceImplTest {
             assertEquals(List.of(5L), detail.getCategoryIds());
             assertNull(detail.getPrimaryCategoryId());
             assertNull(detail.getPrimaryCategoryPath());
+            // 未授权主次标记时不提供全量编辑基线。
+            assertNull(detail.getCategoryVersions());
             var hidden = new ProfileVO();
             hidden.setArchiveId(44L);
             RequestUtil.setOpenAccount(8L);
@@ -221,35 +234,198 @@ class ProfileServiceImplTest {
         }
     }
 
-    /** 双总监和财务 -> 任何自审或重复节点都须阻断。 */
+    /** 现有加工厂按身份带出类型 -> 无工艺关联时保留补录值，无票清除曾录入的税点。 */
     @Test
-    void directorAndFinanceRouting() {
+    void factoryAdmissionUsesSourceIdentityAndZeroesNoInvoiceRates() {
+        // 供货目录子表的 Lambda 列投影需使用真实字段元数据。
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "factory-admission"),
+                SrmDirectoryNodeEntity.class);
+        ReflectionTestUtils.setField(service, "baseMapper", dao);
+        // 已存在的加工厂档案，尚未准入。
+        var original = new ProfileSnapshot();
+        original.setAdmitted(false);
+        original.setStatus(PartnerArchiveEnum.STATUS_ENABLED);
+        original.setSupplyType("FACTORY");
         var row = new ProfileChangeEntity();
-        row.setAction(Action.ADMIT);
-        when(rules.directors(9L)).thenReturn(List.of(1L, 2L));
-        when(rules.finance(9L)).thenReturn(3L, 9L, 1L);
-        ReflectionTestUtils.invokeMethod(service, "route", row, 9L);
-        assertEquals(Stage.DIRECTOR1, row.getStage());
-        assertEquals(1L, row.getApproverId());
-        assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "route", row, 9L));
-        assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "route", row, 9L));
+        row.setPrevious(original);
+        // 模拟切换为无票后仍夹带旧税点且不提交隐藏的供货类型。
+        var input = new ProfileAddDTO();
+        input.setInvoiceKind("NONE");
+        input.setInvoiceRate(BigDecimal.ONE);
+        input.setActualRate(BigDecimal.TEN);
+        input.setProcessCraft("绣花");
+        input.setCategoryIds(List.of(3L));
+        input.setPrimaryCategoryId(3L);
+        // 只有本分类的关联工艺列表为空，才使用手工补录。
+        var actor = mock(RequestUser.class);
+        when(actor.getAdministratorFlag()).thenReturn(true);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        when(dao.categories(List.of(3L))).thenReturn(List.of(new ProfileDao.Category(3L, "加工厂", "加工厂 / 绣花")));
+        when(directoryNodes.selectList(any())).thenReturn(List.of());
+        RequestUtil.setRequestUser(actor);
+        try {
+            // 验证归档前资料只采用原身份和规范税点。
+            ReflectionTestUtils.invokeMethod(service, "prepareAdmission", PartnerArchiveEnum.FACTORY, row, input);
+            assertEquals("FACTORY", row.getProposed().getSupplyType());
+            assertEquals("绣花", row.getProposed().getProcessCraft());
+            assertEquals(BigDecimal.ZERO, row.getProposed().getInvoiceRate());
+            assertEquals(BigDecimal.ZERO, row.getProposed().getActualRate());
+        } finally {
+            // 清理线程会话。
+            RequestUtil.remove();
+        }
     }
 
-    /** 资料变更只走财务 -> 启停只走两位总监。 */
+    /** 对照 04 和 05 -> 无需审批配置，直接归档且没有待办。 */
     @Test
-    void independentRoutes() {
-        var row = new ProfileChangeEntity();
-        row.setAction(Action.CHANGE);
-        when(rules.finance(8L)).thenReturn(3L);
-        ReflectionTestUtils.invokeMethod(service, "route", row, 8L);
-        assertEquals(Stage.FINANCE, row.getStage());
-        assertEquals(3L, row.getApproverId());
+    void admissionAndChangeArchiveWithoutReviewers() {
+        // 两种归档都不能依赖是否已设置总监、财务或管理员演练模式。
+        for (var action : List.of(Action.ADMIT, Action.CHANGE)) {
+            // 仿照提交时初始状态，核实最终状态及不产生待办。
+            var row = new ProfileChangeEntity();
+            row.setAction(action);
+            row.setStatus(State.PENDING);
+            ReflectionTestUtils.invokeMethod(service, "route", row, 9L);
+            assertEquals(Stage.ARCHIVE, row.getStage());
+            assertEquals(State.APPROVED, row.getStatus());
+            assertNull(row.getApproverId());
+            assertNull(row.getFinanceId());
+            assertNull(row.getFirstDirector());
+            assertNull(row.getSecondDirector());
+        }
+        verifyNoInteractions(rules);
+    }
+
+    /** 对照 08 -> 正常申请按供应链总监和设计总监分派，重复及自审配置拦截。 */
+    @Test
+    void statusRequiresIndependentDirectors() {
+        // 配置轮流模拟正常、同人和申请人兼任。
+        when(rules.statusDirectors(8L)).thenReturn(List.of(1L, 2L), List.of(1L, 1L), List.of(8L, 2L));
         var exit = new ProfileChangeEntity();
+        exit.setProposed(new ProfileSnapshot());
         exit.setAction(Action.EXIT);
-        when(rules.directors(8L)).thenReturn(List.of(1L, 2L));
         ReflectionTestUtils.invokeMethod(service, "route", exit, 8L);
         assertEquals(Stage.DIRECTOR1, exit.getStage());
+        assertEquals(1L, exit.getApproverId());
+        assertEquals(2L, exit.getSecondDirector());
         assertNull(exit.getFinanceId());
+        // 正式申请不会因缺少不同的节点人员而静默跳审。
+        assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "route", exit, 8L));
+        assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "route", exit, 8L));
+    }
+
+    /** 开发演练分派本人 -> 复核两个节点、他人及撤权后的办理边界。 */
+    @Test
+    void trialUsesOnlyApplicantAndRequiresLiveAuthority() {
+        // 模拟系统管理员在开发环境登录。
+        var actor = mock(RequestUser.class);
+        when(actor.getUserId()).thenReturn(8L);
+        when(rules.adminTrial()).thenReturn(true);
+        RequestUtil.setRequestUser(actor);
+        try {
+            // 两个节点均派给本人，保留原节点顺序。
+            var row = new ProfileChangeEntity();
+            row.setCreateBy(8L);
+            row.setProposed(new ProfileSnapshot());
+            row.setAction(Action.DISABLE);
+            ReflectionTestUtils.invokeMethod(service, "route", row, 8L);
+            assertEquals(8L, row.getApproverId());
+            assertEquals(Stage.DIRECTOR1, row.getStage());
+            assertEquals(Boolean.TRUE, ReflectionTestUtils.invokeMethod(service, "assigned", row, 8L));
+            // 申请中途撤销演练权限时，第二步不得继续自审。
+            row.setStage(Stage.DIRECTOR2);
+            assertEquals(Boolean.TRUE, ReflectionTestUtils.invokeMethod(service, "assigned", row, 8L));
+            assertEquals(Boolean.FALSE, ReflectionTestUtils.invokeMethod(service, "assigned", row, 9L));
+            when(rules.adminTrial()).thenReturn(false);
+            assertEquals(Boolean.FALSE, ReflectionTestUtils.invokeMethod(service, "assigned", row, 8L));
+        } finally {
+            // 清理线程会话，避免影响后续用例。
+            RequestUtil.remove();
+        }
+    }
+
+    /** 同岗两人可并行处理 -> 已签者不可再签 -> 全员通过才派给设计总监。 */
+    @Test
+    void allSupplyDirectorsMustSignBeforeDesign() {
+        // 第三个成员为指定设计总监，其他两人均需在第一节点签署。
+        when(rules.statusDirectors(8L)).thenReturn(List.of(1L, 2L, 3L), List.of(1L, 3L));
+        var row = new ProfileChangeEntity();
+        row.setAction(Action.ENABLE);
+        row.setCreateBy(8L);
+        row.setProposed(new ProfileSnapshot());
+        ReflectionTestUtils.invokeMethod(service, "route", row, 8L);
+        assertNull(row.getApproverId());
+        assertEquals(List.of(1L, 2L), row.getProposed().getPendingSupplyDirectors());
+        assertEquals(Boolean.TRUE, ReflectionTestUtils.invokeMethod(service, "assigned", row, 2L));
+        assertEquals(Boolean.FALSE, ReflectionTestUtils.invokeMethod(service, "assigned", row, 3L));
+        // 第二人先签署后仍停留在第一节点，防止跳签或重复签署。
+        ReflectionTestUtils.invokeMethod(service, "signSupply", row, 2L);
+        assertEquals(Stage.DIRECTOR1, row.getStage());
+        assertEquals(Boolean.FALSE, ReflectionTestUtils.invokeMethod(service, "assigned", row, 2L));
+        assertEquals(Boolean.TRUE, ReflectionTestUtils.invokeMethod(service, "assigned", row, 1L));
+        // 发生岗位变动时不能直接缩短处理名单。
+        assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "checkStatusDirectors", row));
+        // 验证原名单全部签完时才能进入指定人的节点。
+        ReflectionTestUtils.invokeMethod(service, "signSupply", row, 1L);
+        assertEquals(Stage.DIRECTOR2, row.getStage());
+        assertEquals(3L, row.getApproverId());
+        assertTrue(row.getProposed().getPendingSupplyDirectors().isEmpty());
+        assertEquals(Boolean.TRUE, ReflectionTestUtils.invokeMethod(service, "assigned", row, 3L));
+    }
+
+    /** 保留旧分派 -> 财务只能处理自己的在途节点，不能错派给申请人。 */
+    @Test
+    void legacyFinanceKeepsItsAssignedReviewer() {
+        // 历史申请的财务节点仍由原人办理。
+        var row = new ProfileChangeEntity();
+        row.setCreateBy(8L);
+        row.setAction(Action.CHANGE);
+        row.setStage(Stage.FINANCE);
+        row.setApproverId(3L);
+        row.setFinanceId(3L);
+        assertEquals(Boolean.TRUE, ReflectionTestUtils.invokeMethod(service, "assigned", row, 3L));
+        // 当前待办人与节点不一致时，即使申请人为管理员也拒绝。
+        row.setApproverId(8L);
+        assertEquals(Boolean.FALSE, ReflectionTestUtils.invokeMethod(service, "assigned", row, 8L));
+        verifyNoInteractions(rules);
+    }
+
+    /** 资料变更调整主次和分类 -> 先拒绝遗漏解除项的版本，再保留完整原路径和新路径。 */
+    @Test
+    void categoryChangeRequiresFullVersionAndCapturesBothPaths() {
+        // 模拟有组合和分类查看权的编辑者及一条有效、一条已解除的组合。
+        var actor = mock(RequestUser.class);
+        when(actor.getAdministratorFlag()).thenReturn(true);
+        when(archives.canReference(PartnerArchiveEnum.SUPPLIER)).thenReturn(true);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        when(relations.queryArchive(44L)).thenReturn(List.of(category(44, 1, "原分类", true, true),
+                category(44, 2, "恢复项", false, false)));
+        // 变更后的目录路径由服务器校验并回填。
+        ReflectionTestUtils.setField(service, "baseMapper", dao);
+        when(dao.categories(List.of(2L))).thenReturn(List.of(new ProfileDao.Category(2L, "面料", "恢复项")));
+        RequestUtil.setRequestUser(actor);
+        try {
+            // 原始资料未包含组合，由服务在核验版本后补齐。
+            var before = new ProfileSnapshot();
+            before.setArchiveId(44L);
+            var next = new ProfileSnapshot();
+            next.setSupplyType("FABRIC");
+            next.setCategoryIds(List.of(2L));
+            next.setPrimaryCategoryId(2L);
+            // 忽略解除项的过期请求不能恢复历史。
+            assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "prepareCategories",
+                    PartnerArchiveEnum.SUPPLIER, before, next, Map.of(1L, 0)));
+            // 全量版本一致时前后均保留归档时的主要分类和完整路径。
+            ReflectionTestUtils.invokeMethod(service, "prepareCategories", PartnerArchiveEnum.SUPPLIER,
+                    before, next, Map.of(1L, 0, 2L, 0));
+            assertEquals(List.of(1L), before.getCategoryIds());
+            assertEquals("原分类", before.getPrimaryCategoryPath());
+            assertEquals(List.of("恢复项"), next.getCategoryPaths());
+            assertEquals("恢复项", next.getPrimaryCategoryPath());
+        } finally {
+            // 清理线程会话。
+            RequestUtil.remove();
+        }
     }
 
     /** 伪造审批动作 -> 提交服务在访问原档前拒绝。 */

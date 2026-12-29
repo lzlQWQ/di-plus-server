@@ -157,6 +157,10 @@ public class ProfileVO implements PageDesignService.Row {
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "供货分类", editable = true, order = 33)
     @SerializeElementsAsString
     private List<Long> categoryIds;
+    /** 仅供资料变更使用的分类主键与组合版本，保留已解除的分类以识别恢复。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "categoryIds")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Map<Long, Integer> categoryVersions;
     /** 主要分类。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "主要分类", editable = true, order = 34)
     @SerializeAsString

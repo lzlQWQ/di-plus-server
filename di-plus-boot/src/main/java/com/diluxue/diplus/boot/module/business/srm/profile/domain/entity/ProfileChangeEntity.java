@@ -49,7 +49,7 @@ public class ProfileChangeEntity extends BaseEntity {
     private Action action;
     /** 审批状态。 */
     private State status;
-    /** 审批节点。 */
+    /** 当前办理节点，直接归档时无待办，见 {@link Stage}。 */
     private Stage stage;
     /** 申请原因。 */
     private String reason;

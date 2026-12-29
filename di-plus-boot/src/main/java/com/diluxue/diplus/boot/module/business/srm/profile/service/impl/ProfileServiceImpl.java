@@ -11,6 +11,11 @@ import com.diluxue.diplus.boot.module.business.finance.service.FinanceLedgerServ
 import com.diluxue.diplus.boot.module.business.order.service.OrderKind;
 import com.diluxue.diplus.boot.module.business.order.dao.TradeOrderDao;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
+import com.diluxue.diplus.boot.module.business.product.common.constant.ProductArchiveEnums;
+import com.diluxue.diplus.boot.module.business.product.craft.domain.entity.ProductCraftEntity;
+import com.diluxue.diplus.boot.module.business.product.craft.service.ProductCraftService;
+import com.diluxue.diplus.boot.module.business.srm.directory.dao.SrmDirectoryNodeDao;
+import com.diluxue.diplus.boot.module.business.srm.directory.domain.entity.SrmDirectoryNodeEntity;
 import com.diluxue.diplus.boot.module.business.srm.relation.constant.RelationStatus;
 import com.diluxue.diplus.boot.module.business.srm.relation.domain.dto.query.RelationChangeQueryDTO;
 import com.diluxue.diplus.boot.module.business.srm.relation.domain.vo.RelationVO;
@@ -77,8 +82,10 @@ import org.springframework.beans.BeanUtils;
 import org.springframework.beans.BeanWrapperImpl;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.math.BigDecimal;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.*;
@@ -106,12 +113,14 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
     private static final String PROOF = "srm:profile:proof";
     /** 独立的供方资料访问点。 */
     private static final String QUERY = "srm:profile:query";
-    /** 财务单独核验开票凭据。 */
+    /** 仅旧在途申请仍可使用财务复核入口。 */
     private static final String FINANCE = "srm:profile:finance";
     /** 两位总监按分派顺序分别审批。 */
     private static final String APPROVE = "srm:profile:approve";
     /** 申请人可撤回仍在审的单据。 */
     private static final String WITHDRAW = "srm:profile:withdraw";
+    /** 与既有工艺说明字段、准入请求长度一致，归档时禁止截断多项来源。 */
+    private static final int CRAFT_TEXT_LIMIT = 500;
     private final PartnerArchiveService archives;
     private final PartnerSupplierService suppliers;
     private final PartnerFactoryService factories;
@@ -120,6 +129,8 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
     private final SrmRuleService rules;
     private final SrmScoreService scores;
     private final RelationService relations;
+    private final SrmDirectoryNodeDao directoryNodes;
+    private final ProductCraftService crafts;
     private final DataScopeResolver scopes;
     private final FieldAccess fields;
     private final UserService users;
@@ -210,20 +221,39 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
         return detail;
     }
 
-    /** 仅原档详情读取当前有效供货组合。准入申请使用提交时的分类快照，不能用当前组合覆盖。 */
+    /** 核对来源权限 -> 仅管理端档案详情附带实时分类，外部应用须单独查询组合台账。 */
     private void currentCategories(PartnerArchiveEnum type, ProfileVO detail) {
-        // 沿用组合台账的来源、字段和档案身份校验，不通过档案详情扩大开放应用的读取范围。
-        if (RequestUtil.getOpenAccount() != null || detail.getArchiveId() == null || !allowed("srm:relation:query")
+        // 外部应用不通过档案详情扩大组合读取权限。
+        if (RequestUtil.getOpenAccount() == null) loadCategories(type, detail);
+    }
+
+    /**
+     * 读取组合台账 -> 按档案及字段权限返回有效路径和主要分类 -> 完整可见时附带全部组合版本。
+     * @param type 当前档案身份
+     * @param detail 原档详情或变更前的只读基线，权限不完整时不返回对应项目
+     */
+    private void loadCategories(PartnerArchiveEnum type, ProfileVO detail) {
+        // 沿用组合台账的来源、字段和档案身份校验。
+        if (detail.getArchiveId() == null || !allowed("srm:relation:query")
                 || !allowed("srm:directory:query") || !archives.canReference(type)
                 || !List.of("archiveId", "categoryId", "enabled").stream().allMatch(key -> fields.canView("srmRelation", key))
                 || !List.of("mainName", "firstName", "name").stream().allMatch(key -> fields.canView("srmDirectory", key))) return;
         boolean categories = fields.canView(PROFILE, "categoryIds");
         boolean primary = fields.canView(PROFILE, "primaryCategoryId") && fields.canView("srmRelation", "primaryFlag");
         if (!categories && !primary) return;
-        var active = relations.queryArchive(detail.getArchiveId()).stream()
-                .filter(row -> Boolean.TRUE.equals(row.getEnabled()) && detail.getArchiveId().equals(row.getArchiveId()))
+        // 一次读取本档全部组合。解除的行仅用于识别恢复及核验版本，不列入当前供货分类。
+        var rows = relations.queryArchive(detail.getArchiveId()).stream()
+                .filter(row -> detail.getArchiveId().equals(row.getArchiveId())).toList();
+        // 实际展示以有效组合为准，缺失路径不能当作可编辑的完整基线。
+        var active = rows.stream().filter(row -> Boolean.TRUE.equals(row.getEnabled()))
                 .filter(row -> row.getCategoryId() != null && StringUtils.isNotBlank(row.getCategoryPath()))
                 .toList();
+        // 版本键可能包含历史分类，只有能查看分类及其主次的人可获得。
+        if (categories && primary && rows.stream().allMatch(row -> row.getCategoryId() != null && row.getVersion() != null
+                && (Boolean.FALSE.equals(row.getEnabled()) || StringUtils.isNotBlank(row.getCategoryPath())))) {
+            // 分类 ID 作为键，避免表格排序或勾选顺序改变后错配版本。
+            detail.setCategoryVersions(rows.stream().collect(Collectors.toMap(RelationVO::getCategoryId, RelationVO::getVersion)));
+        }
         if (categories) {
             // 台账默认主项优先。按路径展示，不能由排序推测无权查看的主要分类。
             var ordered = active.stream().sorted(Comparator.comparing(RelationVO::getCategoryPath)).toList();
@@ -419,13 +449,13 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
     public PageResult<ProfileChangeVO> queryChangePage(ProfileChangeQueryDTO query) {
         var type = identity(query.getArchiveType());
         require(query.getSortItemList() == null || query.getSortItemList().isEmpty(), "请通过表头排序");
-        var wrapper = scope().eq(ProfileChangeEntity::getArchiveType, type.getValue())
+        // 会签和普通待办在分页前执行同一身份过滤，不能把部门可见的记录算进本人待办。
+        var wrapper = scope(Boolean.TRUE.equals(query.getMine())).eq(ProfileChangeEntity::getArchiveType, type.getValue())
                 .eq(query.getArchiveId() != null, ProfileChangeEntity::getArchiveId, query.getArchiveId());
         if (query.getStatus() != null) {
             requireView(CHANGE, "status");
             wrapper.eq(ProfileChangeEntity::getStatus, query.getStatus());
         }
-        if (Boolean.TRUE.equals(query.getMine())) wrapper.eq(ProfileChangeEntity::getApproverId, RequestUtil.getRequestUserId());
         PageUtil.applyHeaders(query, wrapper, Map.of("action", ProfileChangeEntity::getAction,
                 "status", ProfileChangeEntity::getStatus, "stage", ProfileChangeEntity::getStage,
                 "createTime", ProfileChangeEntity::getCreateTime));
@@ -438,19 +468,32 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
     /** 复用与分页相同的行范围 -> 加载单据与原值。 */
     @Override
     public ProfileChangeVO queryChange(Long id) {
-        var row = changes.selectOne(scope().eq(ProfileChangeEntity::getId, id));
+        var row = changes.selectOne(scope(false).eq(ProfileChangeEntity::getId, id));
         require(row != null, "申请不存在或无权查看");
         require(allowed(identity(row.getArchiveType()).getDetailPermission()), "缺少原档详情权限");
         return changeViews(List.of(row), true).getFirst();
     }
 
-    /** 授权部门、创建人及当前指派人取并集。 */
-    private LambdaQueryWrapper<ProfileChangeEntity> scope() {
+    /**
+     * 解析原数据范围 -> 合并个人分派和待会签的主键版本 -> 非待办查询另行叠加创建人及部门范围。
+     * @param mine 是否只查本人待办
+     * @return 受控的申请查询，取会签清单失败时不放宽权限
+     */
+    private LambdaQueryWrapper<ProfileChangeEntity> scope(boolean mine) {
+        // 全部范围仍需按本人身份过滤待办。
         var access = scopes.resolve(DataScopeTypeEnum.SRM_PROFILE);
         var wrapper = Wrappers.lambdaQuery(ProfileChangeEntity.class);
-        if (access.kind() == ResolvedDataScope.Kind.ALL) return wrapper;
+        if (!mine && access.kind() == ResolvedDataScope.Kind.ALL) return wrapper;
+        // 会签只增加当前节点成员的可见范围。版本与主键成对查询，签署后旧版本不能继续命中。
+        var actor = RequestUtil.getRequestUserId();
+        var pending = changes.pendingCountersigns(actor).stream().collect(Collectors.groupingBy(ProfileChangeEntity::getVersion,
+                Collectors.mapping(ProfileChangeEntity::getId, Collectors.toList())));
+        // 各分派条件同组，避免与外层档案身份和检索条件形成越权并集。
         return wrapper.and(w -> {
-            w.eq(ProfileChangeEntity::getApproverId, RequestUtil.getRequestUserId());
+            w.eq(ProfileChangeEntity::getApproverId, actor);
+            pending.forEach((version, ids) -> w.or(q -> q.eq(ProfileChangeEntity::getVersion, version)
+                    .in(ProfileChangeEntity::getId, ids)));
+            if (mine) return;
             switch (access.kind()) {
                 case SELF -> w.or().eq(ProfileChangeEntity::getCreateBy, access.userId());
                 case DEPARTMENTS -> w.or().in(ProfileChangeEntity::getDepartmentId, access.departmentIds());
@@ -467,12 +510,20 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
         var result = rows.stream().map(row -> {
             var vo = new ProfileChangeVO();
             BeanUtils.copyProperties(row, vo);
+            // 多人会签只随阶段查看权展示人数，不在业务快照中输出名单。
+            var proposed = row.getProposed();
+            if (proposed.getPendingSupplyDirectors() != null) {
+                vo.setSupplyDirectorCount(proposed.getSupplyDirectors().size());
+                vo.setPendingSupplyDirectorCount(row.getStatus() == State.PENDING && row.getStage() == Stage.DIRECTOR1
+                        ? proposed.getPendingSupplyDirectors().size() : 0);
+            }
             vo.setPrevious(project(row.getPrevious(), detail));
             vo.setProposed(project(row.getProposed(), detail));
             if (detail) impactDetails(identity(row.getArchiveType()), vo.getPrevious());
             if (detail && allowed(PROOF)) vo.setAttachment(file(row.getAttachmentId(), CHANGE, "attachmentId"));
             else vo.setAttachmentId(null);
-            vo.setCanDecide(row.getStatus() == State.PENDING && Objects.equals(actor, row.getApproverId())
+            // 列表、详情与写入共用同一分派判断，关闭开发演练后不能继续自审。
+            vo.setCanDecide(row.getStatus() == State.PENDING && assigned(row, actor)
                     && allowed(row.getStage() == Stage.FINANCE ? FINANCE : APPROVE) && fields.canEdit(CHANGE, "opinion"));
             vo.setCanWithdraw(row.getStatus() == State.PENDING && Objects.equals(actor, row.getCreateBy()) && allowed(WITHDRAW));
             return vo;
@@ -522,11 +573,11 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
             var profile = super.getById(bound.getArchiveId());
             if (profile != null && fileId.equals(license ? profile.getLicenseFileId() : profile.getInvoiceFileId())) return true;
         }
-        require(changes.exists(scope().eq(ProfileChangeEntity::getId, bound.getId())), "证明文件不在授权范围内");
+        require(changes.exists(scope(false).eq(ProfileChangeEntity::getId, bound.getId())), "证明文件不在授权范围内");
         return true;
     }
 
-    /** 独立创建权限绑定 -> 填充申请 -> 进入双总监审批。 */
+    /** 独立创建权限绑定 -> 填充普通准入申请 -> 校验通过后同事务归档。 */
     @Override
     @Transactional(rollbackFor = Exception.class)
     @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.SRM_PROFILE_VALUE,
@@ -538,9 +589,9 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
         return submit(request);
     }
 
-    /** 核对资料变更路径 -> 提交到财务。 */
+    /** 核对资料变更路径 -> 在同一事务内复核档案、锁定组合并归档。 */
     @Override
-    @Transactional(rollbackFor = Exception.class)
+    @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
     @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.SRM_PROFILE_VALUE,
             action = DataChangeLogActionEnum.INSERT, targetDataId = "#result", operation = "提交供方资料变更")
     public Long createChange(ProfileAddDTO input) {
@@ -559,7 +610,11 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
         return submit(input);
     }
 
-    /** 锁定已有档案或准备新档 -> 对照变更与审批路由 -> 持久化申请和待办。 */
+    /**
+     * 锁定已有档案或准备新档 -> 验证资料和权限 -> 普通准入及变更直接生效，启停清退进入双审 -> 保存申请和事件。
+     * @param input 经过入口权限过滤的申请资料
+     * @return 申请主键，来源变化、校验或写入失败时整笔回滚
+     */
     private Long submit(ProfileAddDTO input) {
         var type = identity(input.getArchiveType());
         var row = new ProfileChangeEntity();
@@ -597,8 +652,13 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
         // 固定变更范围，启停接口不允许夹带资料变更。
         switch (row.getAction()) {
             case ADMIT -> prepareAdmission(type, row, input);
-            case CHANGE -> prepareChange(row, input);
-            case ENABLE, DISABLE, EXIT -> prepareStatus(type, row);
+            case CHANGE -> prepareChange(type, row, input);
+            case ENABLE, DISABLE, EXIT -> {
+                // 启停入口不得借用资料变更的分类调整权限。
+                require(input.getCategoryVersions() == null && input.getCategoryIds() == null && input.getPrimaryCategoryId() == null,
+                        "整档启停不能调整供货分类");
+                prepareStatus(type, row);
+            }
         }
         if (row.getAction() == Action.ADMIT || row.getAction() == Action.CHANGE) {
             validateProfile(row.getProposed());
@@ -616,6 +676,16 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
                 row.getAction() == Action.ADMIT ? null : row.getPrevious());
         row.setNumber(numbers.generateOrderNo(BizOrderTypeEnum.SRM_PROFILE));
         RequestUtil.verifyCurrentSession();
+        // 泛微 04 的询价接入不在本系统范围，普通准入和 05 直接归档，申请记录须保留新档主键。
+        if (row.getStage() == Stage.ARCHIVE) {
+            // 原档、准入扩展、组合与申请均在同一事务，任一失败全部撤销。
+            apply(type, row);
+            if (row.getAction() == Action.CHANGE && row.getProposed().getCategoryIds() != null) {
+                // 对照页面打开时全部组合版本，按实变动作校验权限并保留恢复组合的历史。
+                relations.changeCategories(row.getArchiveId(), row.getProposed().getCategoryIds(),
+                        row.getProposed().getPrimaryCategoryId(), row.getProposed().getOwnerId(), input.getCategoryVersions());
+            }
+        }
         try {
             require(changes.insert(row) == 1, "提交申请失败");
         } catch (DuplicateKeyException conflict) {
@@ -623,7 +693,8 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
             throw new BusinessException("该档案或新建编码已在审");
         }
         designs.save(CHANGE, row.getId(), input.getExtensions(), true);
-        event(row, row.getStage(), State.PENDING, null);
+        // 直接归档写最终结果，不能留下虚假的待审批事件。
+        event(row, row.getStage(), row.getStatus(), null);
         log.info("供方准入 - 提交申请, id: {}", row.getId());
         return row.getId();
     }
@@ -663,6 +734,13 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
         var before = row.getPrevious();
         var data = new ProfileSnapshot();
         BeanUtils.copyProperties(input, data);
+        // 加工厂按档案身份确定，不要求在隐藏的面辅料类型中再次选择。
+        if (type == PartnerArchiveEnum.FACTORY) data.setSupplyType(Supply.FACTORY.name());
+        // 泛微 04 无票类型固定两个税点为零，不沿用切换票种前的输入。
+        if (Kind.NONE.name().equals(data.getInvoiceKind())) {
+            data.setInvoiceRate(BigDecimal.ZERO);
+            data.setActualRate(BigDecimal.ZERO);
+        }
         if (before == null) {
             require(allowed(operation(type, "create")), "缺少原档新建权限");
             // 新档字段按对应身份要求逐项验证，不复用另一身份的字段授权。
@@ -681,6 +759,10 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
             validateCode(data.getCode());
             require(!archives.lambdaQuery().eq(PartnerArchiveEntity::getArchiveType, type.getValue())
                     .eq(PartnerArchiveEntity::getCode, data.getCode()).exists(), "原档编码已存在，请比对后关联");
+            // 历史待审准入的编码尚未写入原档，不能被新流程抢用。
+            require(!changes.exists(Wrappers.lambdaQuery(ProfileChangeEntity.class)
+                    .eq(ProfileChangeEntity::getArchiveType, type.getValue()).eq(ProfileChangeEntity::getStatus, State.PENDING)
+                    .eq(ProfileChangeEntity::getPendingCode, data.getCode())), "该编码已有在审准入申请");
             row.setPendingCode(data.getCode());
             data.setStatus(PartnerArchiveEnum.STATUS_ENABLED);
         } else {
@@ -702,25 +784,111 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
         fields.requireEdit("srmProfileCreate", "categoryIds");
         fields.requireEdit("srmProfileCreate", "primaryCategoryId");
         checkCategories(data);
+        // 分类已在当前事务锁定，只从校验通过的加工厂分类带入所关联的工艺。
+        if (type == PartnerArchiveEnum.FACTORY) resolveCrafts(data);
         data.setAdmitted(true);
         row.setProposed(data);
     }
 
-    /** 按权限合并显式差异 -> 禁止从资料变更修改组合或原档。 */
-    private void prepareChange(ProfileChangeEntity row, ProfileAddDTO input) {
+    /**
+     * 批量读取分类工艺关联 -> 复核来源权限并锁定工艺 -> 按分类和关联顺序去重拼接；无映射沿用手工填写。
+     * @param data 通过身份和目录校验的加工厂准入资料，来源缺失或超长时拒绝
+     */
+    private void resolveCrafts(ProfileSnapshot data) {
+        // 规范目录的工艺节点没有独立业务服务，沿用目录子表 DAO 一次读取本次准入涉及的映射。
+        var nodes = directoryNodes.selectList(Wrappers.lambdaQuery(SrmDirectoryNodeEntity.class)
+                .select(SrmDirectoryNodeEntity::getCategoryId, SrmDirectoryNodeEntity::getCraftId)
+                .in(SrmDirectoryNodeEntity::getCategoryId, data.getCategoryIds())
+                .isNotNull(SrmDirectoryNodeEntity::getCraftId).orderByAsc(SrmDirectoryNodeEntity::getId).last("FOR SHARE"));
+        if (nodes.isEmpty()) return;
+        // 目录有工艺关联时不能用手填值替换或借准入读取未授权工艺名称。
+        requireView("srmDirectory", "craftIds");
+        require(allowed(ProductArchiveEnums.PERM_CRAFT_QUERY), "请先核对工艺说明查询权限");
+        requireView(ProductArchiveEnums.RESOURCE_CRAFT, "name");
+        RequestUtil.requireOpenRoute("GET /openapi/srm/directory/{id}");
+        RequestUtil.requireOpenRoute("GET /openapi/product/craft/page");
+        // 按持久化顺序分组，和目录详情保持一致，不能按工艺名称排序后改变业务顺序。
+        var byCategory = nodes.stream().collect(Collectors.groupingBy(SrmDirectoryNodeEntity::getCategoryId,
+                Collectors.mapping(SrmDirectoryNodeEntity::getCraftId, Collectors.toList())));
+        // 保留所选分类原序，去掉重复工艺来源。
+        var ids = data.getCategoryIds().stream().flatMap(id -> byCategory.getOrDefault(id, List.of()).stream()).distinct().toList();
+        // 同批锁定全部工艺，避免逐分类查询或读取已移除的工艺。
+        var names = crafts.lambdaQuery().select(ProductCraftEntity::getId, ProductCraftEntity::getName)
+                .in(ProductCraftEntity::getId, ids).orderByAsc(ProductCraftEntity::getId).last("FOR SHARE").list().stream()
+                .collect(Collectors.toMap(ProductCraftEntity::getId, ProductCraftEntity::getName));
+        require(names.size() == ids.size(), "工艺说明已被移除，请先核实供货分类");
+        // 工艺文字归档后不随目录改名变化，超过原字段长度禁止截断。
+        var text = ids.stream().map(names::get).distinct().collect(Collectors.joining("、"));
+        require(text.length() <= CRAFT_TEXT_LIMIT, "分类带出的加工工艺超过 500 字，请先核实工艺说明");
+        data.setProcessCraft(text);
+    }
+
+    /**
+     * 按原档身份合并可写差异 -> 显式调整分类时补齐前后路径，其他变更不触碰组合 -> 拒绝空变更。
+     * @param type 原档身份
+     * @param row 已锁定来源的申请
+     * @param input 本人实际提交的字段，来源不匹配或无有效变化时拒绝
+     */
+    private void prepareChange(PartnerArchiveEnum type, ProfileChangeEntity row, ProfileAddDTO input) {
+        // 不允许借资料修改替代首次准入。
         var before = row.getPrevious();
         require(before.getAdmitted(), "档案尚未准入");
-        require(input.getCategoryIds() == null && input.getPrimaryCategoryId() == null, "分类调整请走供货组合申请");
+        // 以加锁的资料为基线，未提交或无修改权的字段保留原值。
         var baseline = new ProfileAddDTO();
         BeanUtils.copyProperties(before, baseline);
+        // 使用绑定后的原请求做合并，不接受变更原档身份及其决定的供货类型。
         var merged = fields.merge(baseline, input);
         require(Objects.equals(merged.getSupplyType(), before.getSupplyType()), "变更申请不能改变原档供货类型");
+        // 泛微 05 加工厂不开放分类变更及其带出的工艺，直接请求也必须受相同限制。
+        if (type == PartnerArchiveEnum.FACTORY) {
+            require(merged.getCategoryIds() == null && merged.getPrimaryCategoryId() == null && merged.getCategoryVersions() == null
+                    && Objects.equals(merged.getProcessCraft(), before.getProcessCraft()), "加工厂资料变更不能修改供货分类或加工工艺");
+        }
+        // 保留原档只读项并叠加资料差异。
         var data = new ProfileSnapshot();
         BeanUtils.copyProperties(before, data);
         BeanUtils.copyProperties(merged, data);
+        // 分组调整不能因缺少版本或部分授权而意外解除其他分类。
+        if (merged.getCategoryIds() != null || merged.getPrimaryCategoryId() != null || merged.getCategoryVersions() != null) {
+            // 申请内留存变更前后全路径，供以后核对。
+            prepareCategories(type, before, data, merged.getCategoryVersions());
+        }
+        // 扩展字段已由公司页面设计服务裁剪成实际变化。
         require(!data.equals(before) || input.getProfileExtensions() != null && !input.getProfileExtensions().isEmpty(),
                 "未发现资料变化");
         row.setProposed(data);
+    }
+
+    /**
+     * 核对组合来源和分类授权 -> 比较全量版本并保存原路径 -> 检验分类唯一性、供货身份和主次差异。
+     * @param type 档案身份
+     * @param before 变更前的资料，填入原先有效的分类和主要项
+     * @param data 拟归档的新资料
+     * @param versions 详情打开时的全部分类版本，不可见、缺失或变化时禁止局部覆盖
+     */
+    private void prepareCategories(PartnerArchiveEnum type, ProfileSnapshot before, ProfileSnapshot data,
+                                   Map<Long, Integer> versions) {
+        // 开放应用需同时持有读取组合台账的独立路由。
+        RequestUtil.requireOpenRoute("GET /openapi/srm/relation/archive/{archiveId}");
+        // 组合服务还将按实际增减、恢复、主次动作分别核权。
+        fields.requireEdit(PROFILE, "categoryIds");
+        fields.requireEdit(PROFILE, "primaryCategoryId");
+        // 仅按原档可信标识读取当前有效分类和解除历史，不能由请求指定来源。
+        var original = new ProfileVO();
+        original.setArchiveId(before.getArchiveId());
+        loadCategories(type, original);
+        // 提交前预检并发；真正写入时组合服务在锁内再次核对完整版本。
+        require(versions != null && versions.equals(original.getCategoryVersions()),
+                "供货分类已变化或无法完整查看，请刷新后重试");
+        // 保留提交时的原路径，不能用提交后的现状覆盖。
+        before.setCategoryIds(original.getCategoryIds());
+        before.setCategoryPaths(original.getCategoryPaths());
+        before.setPrimaryCategoryId(original.getPrimaryCategoryId());
+        before.setPrimaryCategoryPath(original.getPrimaryCategoryPath());
+        // 只改变勾选次序不构成分类调整。
+        checkCategories(data);
+        require(!new HashSet<>(before.getCategoryIds()).equals(new HashSet<>(data.getCategoryIds()))
+                || !Objects.equals(before.getPrimaryCategoryId(), data.getPrimaryCategoryId()), "供货分类和主次没有变化");
     }
 
     /** 校验原档状态操作权 -> 复制不变资料，只设置状态和清退标记。 */
@@ -824,25 +992,108 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
         for (var id : ids) archives.verifyBinding(id, null, PartnerArchiveService.FIELD_IMAGE_FILE_ID_1);
     }
 
-    /** 按真实申请人取得公司授权路由 -> 拒绝空节点、自审、重复节点。 */
+    /**
+     * 泛微 04 普通准入、05 资料变更直接归档 -> 08 启停清退按双总监分派，开发演练仅派给本人。
+     * @param row 待提交的单档申请
+     * @param applicant 当前申请人，无身份或正式流程配置有误时拒绝
+     */
     private void route(ProfileChangeEntity row, Long applicant) {
-        if (row.getAction() != Action.CHANGE) {
-            var directors = rules.directors(applicant);
-            require(directors.size() == 2, "准入或启停需要两位总监");
+        // 未接入钉钉询价的普通准入不经过总监及 IT，信息变更同样由发起节点直接到结束。
+        require(applicant != null, "无法确认申请人，请重新登录");
+        if (row.getAction() == Action.ADMIT || row.getAction() == Action.CHANGE) {
+            // APPROVED 表示已生效，ARCHIVE 区分直接归档和人工审批。
+            row.setStage(Stage.ARCHIVE);
+            row.setStatus(State.APPROVED);
+            return;
+        }
+        // 仅开发环境管理员新发起的演练单，两个节点及通知都归本人，避免改变已有审批分派。
+        if (rules.adminTrial() && applicant.equals(RequestUtil.getRequestUserId())) {
+            row.setFirstDirector(applicant);
+            row.setSecondDirector(applicant);
+        } else {
+            // 顺序由服务端岗位配置确定，末位是指定的设计总监，前面的供应链总监按全岗会签。
+            var directors = rules.statusDirectors(applicant);
+            require(directors.size() >= 2 && !directors.contains(applicant) && new HashSet<>(directors).size() == directors.size(),
+                    "请核对供应链总监和设计总监，两人须不同且均不能为申请人");
+            // 对外不暴露名单。保留全量成员用于岗位变更复核，另存剩余人员用于本人待签查询。
+            var supply = List.copyOf(directors.subList(0, directors.size() - 1));
+            row.getProposed().setSupplyDirectors(supply);
+            if (supply.size() > 1) row.getProposed().setPendingSupplyDirectors(supply);
             row.setFirstDirector(directors.getFirst());
             row.setSecondDirector(directors.getLast());
         }
-        if (row.getAction() == Action.ADMIT || row.getAction() == Action.CHANGE) row.setFinanceId(rules.finance(applicant));
-        if (row.getAction() == Action.ADMIT && row.getFinanceId() != null) {
-            require(!row.getFinanceId().equals(row.getFirstDirector()) && !row.getFinanceId().equals(row.getSecondDirector()),
-                    "供方准入的财务审核人不能兼任总监，请在「供应商配置 → 组织与周期」中调整");
+        // 08 必须从供应链总监开始，不能直接转入第二节点。
+        row.setStage(Stage.DIRECTOR1);
+        row.setApproverId(row.getProposed().getPendingSupplyDirectors() == null ? row.getFirstDirector() : null);
+    }
+
+    /**
+     * 核对当前节点及分派 -> 普通申请禁止自审 -> 仅开发管理员本人新发起、双节点均派给本人的启停清退可演练。
+     * @param row 从数据库读取的申请
+     * @param actor 当前登录人
+     * @return 未授权或节点冲突时返回 false
+     */
+    private boolean assigned(ProfileChangeEntity row, Long actor) {
+        // 在途旧单继续使用原来的总监、财务分派，不能按新路由自动归档。
+        if (actor == null || row.getStage() == null) return false;
+        // 08 多人会签没有唯一审批人，只允许尚未签署的原始成员处理。
+        if (row.getStage() == Stage.DIRECTOR1 && row.getApproverId() == null) {
+            var data = row.getProposed();
+            return row.getAction() != Action.ADMIT && row.getAction() != Action.CHANGE && !actor.equals(row.getCreateBy())
+                    && data.getPendingSupplyDirectors() != null && data.getPendingSupplyDirectors().contains(actor)
+                    && data.getSupplyDirectors() != null && data.getSupplyDirectors().contains(actor);
         }
-        var actors = Stream.of(row.getFirstDirector(), row.getSecondDirector(), row.getFinanceId()).filter(Objects::nonNull).toList();
-        require(!actors.contains(applicant) && new HashSet<>(actors).size() == actors.size()
-                && actors.size() == (row.getAction() == Action.ADMIT ? 3 : row.getAction() == Action.CHANGE ? 1 : 2),
-                "审批节点缺失、重复或包含申请人");
-        row.setStage(row.getAction() == Action.CHANGE ? Stage.FINANCE : Stage.DIRECTOR1);
-        row.setApproverId(actors.getFirst());
+        // 单人节点仍以申请表中的当前负责人为准。
+        if (!actor.equals(row.getApproverId())) return false;
+        // 当前待办必须与申请时保存的节点人匹配，直接归档没有人工操作。
+        boolean matches = switch (row.getStage()) {
+            case DIRECTOR1 -> actor.equals(row.getFirstDirector());
+            case DIRECTOR2 -> actor.equals(row.getSecondDirector());
+            case FINANCE -> actor.equals(row.getFinanceId());
+            case ARCHIVE -> false;
+        };
+        if (!matches || !actor.equals(row.getCreateBy())) return matches;
+        // 演练资格每次重新验证。历史单及真实分派即使由管理员申请也不能代审。
+        return row.getAction() != Action.ADMIT && row.getAction() != Action.CHANGE
+                && actor.equals(row.getFirstDirector()) && actor.equals(row.getSecondDirector())
+                && row.getFinanceId() == null && rules.adminTrial();
+    }
+
+    /**
+     * 对照原路由验证当前在职审批人 -> 岗位或指定人变化时终止本次办理，原单须撤回重提。
+     * @param row 已锁定的正式启停申请
+     */
+    private void checkStatusDirectors(ProfileChangeEntity row) {
+        // 未保存岗位名单的历史单仍以原两人配置为准。
+        var supply = row.getProposed().getSupplyDirectors();
+        if (supply == null) {
+            require(rules.directors(row.getCreateBy()).equals(List.of(row.getFirstDirector(), row.getSecondDirector())),
+                    "审批负责人已调整，请撤回重提");
+            return;
+        }
+        // 新申请核验整组人员，不能因部分人员调岗而静默少签。
+        var current = rules.statusDirectors(row.getCreateBy());
+        require(current.size() == supply.size() + 1 && current.getLast().equals(row.getSecondDirector())
+                && supply.equals(current.subList(0, supply.size())), "会签岗位或设计总监已调整，请撤回重提");
+    }
+
+    /**
+     * 供应链总监签署 -> 多人时移除本次处理人，仍有人待签则保留原节点 -> 最后一人同意后交设计总监。
+     * @param row 原第一节点申请
+     * @param actor 已通过实时校验的签署人
+     */
+    private void signSupply(ProfileChangeEntity row, Long actor) {
+        // 普通单人及旧单没有待签列表。
+        var pending = row.getProposed().getPendingSupplyDirectors();
+        if (pending != null) {
+            // 只移除当前操作者，其他会签人保持原待办。
+            var remaining = pending.stream().filter(id -> !actor.equals(id)).toList();
+            row.getProposed().setPendingSupplyDirectors(remaining);
+            if (!remaining.isEmpty()) return;
+        }
+        // 所有供应链总监均已签署，才允许转入第二节点。
+        row.setStage(Stage.DIRECTOR2);
+        row.setApproverId(row.getSecondDirector());
     }
 
     /** 校验总监分派 -> 逐节点流转。 */
@@ -854,7 +1105,7 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
         decide(input, false, false);
     }
 
-    /** 财务复核 -> 同事务落档、初始化组合或重算。 */
+    /** 仅处理旧单的财务复核 -> 同事务落档、初始化组合或重算。 */
     @Override
     @Transactional(rollbackFor = Exception.class)
     @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.SRM_PROFILE_VALUE,
@@ -874,18 +1125,20 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
 
     /** 先锁申请、核版本与当前授权 -> 验证路由及本人身份 -> 推进、终止或生效 -> 追加事件。 */
     private void decide(ProfileUpdateDTO input, boolean finance, boolean withdrawal) {
-        var row = changes.selectOne(scope().eq(ProfileChangeEntity::getId, input.getId()).last("FOR UPDATE"));
+        var row = changes.selectOne(scope(false).eq(ProfileChangeEntity::getId, input.getId()).last("FOR UPDATE"));
         require(row != null && row.getStatus() == State.PENDING && Objects.equals(input.getVersion(), row.getVersion()),
                 "无权访问或申请已处理，请刷新");
         var type = identity(row.getArchiveType());
         var actor = RequestUtil.getRequestUserId();
         var stage = row.getStage();
+        // 提前记录原分派模式，最后一人签署后审批人会变成设计总监。
+        boolean countersign = !withdrawal && stage == Stage.DIRECTOR1 && row.getApproverId() == null;
         var decision = withdrawal ? State.WITHDRAWN : input.getDecision();
         if (withdrawal) {
             require(allowed(WITHDRAW) && Objects.equals(actor, row.getCreateBy()), "仅申请人可以撤回");
         } else {
             require(allowed(finance ? FINANCE : APPROVE) && finance == (stage == Stage.FINANCE)
-                    && actor.equals(row.getApproverId()) && !actor.equals(row.getCreateBy()), "当前节点不可办理");
+                    && assigned(row, actor), "当前节点不可办理");
             require(allowed(type.getDetailPermission()), "缺少原档详情权限");
             fields.requireEdit(CHANGE, "opinion");
             requireView(CHANGE, "action", "reason", "stage", "status");
@@ -893,21 +1146,22 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
             if (decision == State.APPROVED) require(canApprove(row, type), "缺少本次审批所需的来源、票据、分类或证明查看权");
             require(decision != null && Set.of(State.APPROVED, State.REJECTED, State.RETURNED).contains(decision)
                     && StringUtils.isNotBlank(input.getOpinion()), "请选择审批结论并填写意见");
-            var active = new ProfileChangeEntity();
-            active.setAction(row.getAction());
-            route(active, row.getCreateBy());
-            require(Objects.equals(active.getFirstDirector(), row.getFirstDirector())
-                    && Objects.equals(active.getSecondDirector(), row.getSecondDirector())
-                    && Objects.equals(active.getFinanceId(), row.getFinanceId()), "审批负责人已调整，请撤回重提");
+            // 08 的正式审批仍复查当前总监配置。旧 04/05 沿用提交时的实名分派，不再依赖已移除的财务配置。
+            if (row.getAction() != Action.ADMIT && row.getAction() != Action.CHANGE && !actor.equals(row.getCreateBy())) {
+                // 负责人变更时避免把原单无意交给新任人员。
+                checkStatusDirectors(row);
+            }
             row.setOpinion(input.getOpinion().strip());
         }
         // 受控字段不允许审批人随意编辑，生效仅使用已存申请值。
         RequestUtil.verifyCurrentSession();
         if (decision == State.APPROVED) {
             if (stage == Stage.DIRECTOR1) {
-                row.setStage(Stage.DIRECTOR2);
-                row.setApproverId(row.getSecondDirector());
+                // 保留未签人员的待办，最后一名签署人完成后才进入第二节点。
+                signSupply(row, actor);
             } else if (stage == Stage.DIRECTOR2 && row.getAction() == Action.ADMIT) {
+                // 仅旧准入申请会走到这里，缺少历史节点须由申请人重新提交。
+                require(row.getFinanceId() != null, "原审批单缺少财务节点，请撤回重提");
                 row.setStage(Stage.FINANCE);
                 row.setApproverId(row.getFinanceId());
             } else {
@@ -921,7 +1175,8 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
                 .eq(ProfileChangeEntity::getId, input.getId()).eq(ProfileChangeEntity::getStatus, State.PENDING)
                 .eq(ProfileChangeEntity::getStage, stage)
                 .eq(withdrawal, ProfileChangeEntity::getCreateBy, actor)
-                .eq(!withdrawal, ProfileChangeEntity::getApproverId, actor);
+                .isNull(countersign, ProfileChangeEntity::getApproverId)
+                .eq(!withdrawal && !countersign, ProfileChangeEntity::getApproverId, actor);
         RequestUtil.verifyCurrentSession();
         require(changes.update(row, where) == 1, "申请已变化，请刷新");
         event(row, stage, decision, withdrawal ? null : row.getOpinion());
@@ -947,10 +1202,16 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
                 && fields.canView(PROFILE, "invoiceRate");
     }
 
-    /** 生效前重读来源 -> 变更档案 -> 触发组合或等级联动，任一步失败回滚。 */
+    /**
+     * 直接归档复用本次提交中锁定并校验的来源，跨请求审批重新核对原版本 -> 生效并触发组合或等级联动。
+     * @param type 档案身份
+     * @param row 当前申请，来源冲突或联动失败时整笔回滚
+     */
     private void apply(PartnerArchiveEnum type, ProfileChangeEntity row) {
+        // 以已经按权限合并的申请资料生效，不读取审批请求上的业务资料。
         var data = row.getProposed();
-        if (row.getArchiveId() != null) {
+        // 直接归档与申请取锁同处一个事务，仅跨请求的历史审批、启停需重锁来源。
+        if (row.getArchiveId() != null && row.getStage() != Stage.ARCHIVE) {
             var current = lockedSource(type, row);
             require(Objects.equals(current.getRelationCount(), row.getPrevious().getRelationCount()),
                     "受影响分类数量变化，请重新发起");
@@ -959,15 +1220,20 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
             applyStatus(type, row);
             return;
         }
-        requireView(PROFILE, "invoiceAbility", "invoiceKind", "invoiceRate", "actualRate");
-        validateProfile(data);
-        // 票种冲突不能静默入档。财务可退回并要求补证。
+        // 仅历史审批跨越提交事务，需要再次确认审批人可见的票税和人员有效性。
+        if (row.getStage() != Stage.ARCHIVE) {
+            requireView(PROFILE, "invoiceAbility", "invoiceKind", "invoiceRate", "actualRate");
+            validateProfile(data);
+            // 同一人兼任引入人与维护人时只计一次。
+            var ids = new HashSet<>(List.of(data.getOwnerId(), data.getIntroducerId()));
+            require(users.count(Wrappers.lambdaQuery(UserEntity.class).in(UserEntity::getId, ids)
+                    .eq(UserEntity::getDisabledFlag, false)) == ids.size(), "引入人或维护人已失效");
+        }
+        // 即使无需人工审批，票种与税率冲突也不能入档。
         validateInvoice(data);
-        var ids = new HashSet<>(List.of(data.getOwnerId(), data.getIntroducerId()));
-        require(users.count(Wrappers.lambdaQuery(UserEntity.class).in(UserEntity::getId, ids)
-                .eq(UserEntity::getDisabledFlag, false)) == ids.size(), "引入人或维护人已失效");
         if (row.getAction() == Action.ADMIT) {
-            checkCategories(data);
+            // 普通准入提交时已锁定全部分类，只有旧单审批需要重查现有路径。
+            if (row.getStage() != Stage.ARCHIVE) checkCategories(data);
             if (row.getArchiveId() == null) row.setArchiveId(createArchive(type, data));
         }
         var profile = new ProfileEntity();
@@ -988,16 +1254,16 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
         }
     }
 
-    /** 财务批准前复核票税矛盾，不能把不可开票的非零税率写入生效档案。 */
+    /** 核对开票能力与票种 -> 排除不可开票却填写非零税率的矛盾。 */
     static void validateInvoice(ProfileSnapshot data) {
         if (Ability.YES.name().equals(data.getInvoiceAbility())) {
-            require(!Kind.NONE.name().equals(data.getInvoiceKind()), "已确认可开票，票种不能为无，请退回核实");
+            require(!Kind.NONE.name().equals(data.getInvoiceKind()), "已确认可开票，票种不能为无，请核实");
         }
         if (Ability.NO.name().equals(data.getInvoiceAbility())) {
             require((data.getInvoiceKind() == null || Kind.NONE.name().equals(data.getInvoiceKind()))
                     && (data.getActualRate() == null || data.getActualRate().signum() == 0)
                     && (data.getInvoiceRate() == null || data.getInvoiceRate().signum() == 0),
-                    "不可开票与票种或税率冲突，请退回核实");
+                    "不可开票与票种或税率冲突，请核实");
         }
     }
 
@@ -1054,14 +1320,34 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
         entry.setDecision(decision);
         entry.setOpinion(opinion);
         require(events.insert(entry) == 1, "审批历史写入失败");
+        // 普通准入和资料变更在提交页已返回结果，不再给本人制造待办或重复通知。
+        if (stage == Stage.ARCHIVE) return;
+        // 多人节点只在申请提交时逐一通知，部分人同意不重复提醒其他会签人员。
+        if (row.getStatus() == State.PENDING && row.getApproverId() == null) {
+            if (decision == State.PENDING) {
+                // 收件名单固定于本次申请，不能从浏览器指定。
+                row.getProposed().getPendingSupplyDirectors().forEach(id -> notifyParticipant(row, id));
+            }
+            return;
+        }
+        // 普通待审发当前人，终态仅通知发起人。
+        notifyParticipant(row, row.getApproverId() == null ? row.getCreateBy() : row.getApproverId());
+    }
+
+    /**
+     * 按真实节点生成站内信 -> 在审批事务内发送，失败时随审批一并回滚。
+     * @param row 最新的申请状态
+     * @param recipient 分派的审批人或终态通知接收人
+     */
+    private void notifyParticipant(ProfileChangeEntity row, Long recipient) {
         // 同库站内信和事件一起提交。唯一版本事件保证不重复通知，不在消息中携带原档信息。
         var message = new BusinessMessageSendDTO();
         message.setBusinessType(BusinessMessageBusinessTypeEnum.GENERAL.getValue());
         message.setMessageChannel(BusinessMessageChannelEnum.MAIL.getValue());
         message.setReceiverUserType(UserTypeEnum.ADMIN_USER.getValue());
-        message.setReceiverUserId(row.getApproverId() == null ? row.getCreateBy() : row.getApproverId());
+        message.setReceiverUserId(recipient);
         message.setDataId(row.getId());
-        message.setTitle(row.getApproverId() == null ? "供方申请已处理" : "供方申请待审批");
+        message.setTitle(row.getStatus() == State.PENDING ? "供方申请待审批" : "供方申请已处理");
         message.setContent("请进入「供方准入与变更」按当前授权查看申请。");
         messages.sendMessage(message);
     }
