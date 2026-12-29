@@ -7,12 +7,15 @@ import com.diluxue.diplus.base.common.permission.FieldResource;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.Digits;
+import jakarta.validation.constraints.Size;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.PositiveOrZero;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.List;
 import lombok.Data;
 
 /**
@@ -75,6 +78,41 @@ public class ProductPriceUpdateDTO {
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private LocalDate effectiveTo;
+
+    /** 同一款号下统一调价，仅替换非空金额，不支持批量清空和改日期。 */
+    @Data
+    @Schema(name = "ProductPriceBatch")
+    public static class Batch {
+        /** 审计和锁定按同一个款号执行。 */
+        @SerializeAsString
+        @NotNull
+        @Positive
+        private Long itemId;
+
+        /** 复用审价的规格身份，不允许逐行夹带金额。 */
+        @NotNull
+        @Size(min = 1, max = 100)
+        @Valid
+        private List<@NotNull Approval> targets;
+
+        /** 统一吊牌价。 */
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        @PositiveOrZero
+        @Digits(integer = 14, fraction = 4)
+        private BigDecimal tagPrice;
+
+        /** 统一出货价。 */
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        @PositiveOrZero
+        @Digits(integer = 14, fraction = 4)
+        private BigDecimal outPrice;
+
+        /** 统一成本价。 */
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        @PositiveOrZero
+        @Digits(integer = 14, fraction = 4)
+        private BigDecimal costPrice;
+    }
 
     /** 审价动作不接收客户端金额或目标状态。 */
     @Data

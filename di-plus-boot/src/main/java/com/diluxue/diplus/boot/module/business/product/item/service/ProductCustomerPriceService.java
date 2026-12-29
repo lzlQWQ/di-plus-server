@@ -53,6 +53,12 @@ public interface ProductCustomerPriceService {
     void updatePrice(ProductCustomerPriceUpdateDTO input);
 
     /**
+     * 同类别多行改价，任一关联、权限、版本或状态不满足时整批回滚。
+     * @param input 已选定价行和目标单价
+     */
+    void updateBatch(ProductCustomerPriceUpdateDTO.Batch input);
+
+    /**
      * 校验版本、原状态和期间后审核或撤审。
      * @param input 目标
      * @param approved 是否审核
@@ -72,9 +78,10 @@ public interface ProductCustomerPriceService {
      * @param skuVersion 所选规格的版本
      * @param customerId 客户
      * @param date 业务日期
+     * @param po 仅匹配当前销售 PO 或通用价
      * @return 可用价格及来源
      */
-    ProductCustomerPriceVO queryQuote(Long skuId, Integer skuVersion, Long customerId, LocalDate date);
+    ProductCustomerPriceVO queryQuote(Long skuId, Integer skuVersion, Long customerId, LocalDate date, String po);
 
     /**
      * 库存扫码时仅复核款号及条码授权，不读价格。

@@ -83,6 +83,7 @@
                           WHERE k.dict_code='customer_price_type' AND k.deleted=0 AND d.deleted=0
                             AND d.data_value=cp.price_type ORDER BY d.id LIMIT 1), cp.price_type)
             </when>
+            <when test="header.field == 'po'">cp.po</when>
             <when test="header.field == 'price'">cp.price</when>
             <when test="header.field == 'approvedFlag'">cp.approved_flag</when>
             <when test="header.field == 'effectiveFrom'">cp.effective_from</when>
@@ -98,13 +99,18 @@
     <!-- 客户主档全公司共享，历史停用仍保留。新选、定价和报价必须另验启用。 -->
     <select id="queryPrices" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductCustomerPriceVO">
         SELECT <include refid="identity"/>, cp.id, cp.version, cp.customer_id, a.name AS customer_name,
-            cp.price_type, cp.price, cp.effective_from, cp.effective_to, cp.remark, cp.approved_flag,
+            cp.price_type, cp.po, cp.price, cp.effective_from, cp.effective_to, cp.remark, cp.approved_flag,
             cp.approve_time, cp.create_time, cp.update_time
         <include refid="sku"/>
         JOIN product_customer_price cp ON cp.sku_id = s.id AND cp.deleted = 0
         LEFT JOIN customer_archive a ON a.id = cp.customer_id AND a.deleted = 0
         WHERE <include refid="visible"/>
         AND (cp.customer_id IS NULL OR a.id IS NOT NULL)
+        <include refid="com.diluxue.diplus.boot.module.system.design.PageRecordDao.businessFilters">
+            <property name="resource" value="productItem"/>
+            <property name="pk" value="p.id"/>
+        </include>
+        <if test="!visibility.poVisible">AND cp.po IS NULL</if>
         <include refid="skuFilters"/>
         <choose>
             <when test="id != null">AND cp.id = #{id}</when>
@@ -144,6 +150,26 @@
             AND d.deleted = 0 AND d.disabled_flag = 0 AND v.deleted = 0 AND v.disabled_flag = 0
     </sql>
 
+    <!-- 款号、分品牌、子款及销售 PO 在锁款前后均复核，锁定顺序与单条编辑一致。 -->
+    <sql id="batchPrices">
+        <include refid="sku"/>
+        JOIN product_customer_price cp ON cp.sku_id = s.id AND cp.deleted = 0 AND cp.approved_flag = 0
+        WHERE <include refid="visible"/>
+        <include refid="enabled"/>
+        AND cp.id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+        <if test="!visibility.poVisible">AND cp.po IS NULL</if>
+    </sql>
+
+    <select id="batchOwners" resultType="java.lang.Long">
+        SELECT DISTINCT p.id <include refid="batchPrices"/> ORDER BY p.id
+    </select>
+
+    <select id="lockPrices" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductCustomerPriceEntity" flushCache="true">
+        SELECT cp.* <include refid="batchPrices"/>
+        AND p.id IN <foreach collection="owners" item="owner" open="(" separator="," close=")">#{owner}</foreach>
+        ORDER BY cp.id FOR UPDATE OF cp
+    </select>
+
     <select id="validTarget" resultType="boolean">
         SELECT EXISTS(
             <choose>
@@ -162,7 +188,7 @@
         SELECT EXISTS(SELECT 1 FROM product_customer_price
             WHERE sku_id = #{row.skuId} AND deleted = 0 AND approved_flag = 1 AND id != #{row.id}
             <choose>
-                <when test="row.customerId != null">AND customer_id = #{row.customerId}</when>
+                <when test="row.customerId != null">AND customer_id = #{row.customerId} AND po &lt;=> #{row.po}</when>
                 <otherwise>AND price_type = #{row.priceType}</otherwise>
             </choose>
             <if test="row.effectiveFrom != null">AND (effective_to IS NULL OR effective_to >= #{row.effectiveFrom})</if>
@@ -171,13 +197,17 @@
 
     <!-- 一条语句完成原子读。零元照常返回，只有没有匹配的专属价时才取常规出货价。 -->
     <select id="queryQuote" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductCustomerPriceVO">
-        SELECT s.id AS sku_id, s.version AS sku_version, COALESCE(cp.price, s.out_price) AS price,
+        SELECT s.id AS sku_id, s.version AS sku_version, COALESCE(cp.price, s.out_price) AS price, cp.po,
             CASE WHEN cp.customer_id IS NOT NULL THEN 'customer'
                 WHEN cp.price_type IS NOT NULL THEN 'tier' ELSE 'regular' END AS source
         <include refid="sku"/>
         JOIN customer_archive a ON a.id = #{customerId} AND a.deleted = 0 AND a.status = 1
         LEFT JOIN product_customer_price cp ON cp.sku_id = s.id AND cp.deleted = 0 AND cp.approved_flag = 1
             AND (cp.customer_id = a.id OR (cp.price_type = a.price_type AND cp.price_type IN (<include refid="priceTypes"/>)))
+            AND (cp.po IS NULL
+                <if test="visibility.poVisible and visibility.requestedPo != null">
+                    OR (cp.customer_id = a.id AND cp.po = #{visibility.requestedPo})
+                </if>)
             AND (cp.effective_from IS NULL OR cp.effective_from &lt;= #{date})
             AND (cp.effective_to IS NULL OR cp.effective_to >= #{date})
         WHERE <include refid="visible"/>
@@ -186,7 +216,7 @@
         AND (cp.id IS NOT NULL OR (s.price_approved_flag = 1 AND s.out_price IS NOT NULL
             AND (s.effective_from IS NULL OR s.effective_from &lt;= #{date})
             AND (s.effective_to IS NULL OR s.effective_to >= #{date})))
-        ORDER BY cp.customer_id IS NULL, cp.id DESC
+        ORDER BY cp.customer_id IS NULL, cp.po IS NULL, cp.id DESC
         LIMIT 1
     </select>
 </mapper>

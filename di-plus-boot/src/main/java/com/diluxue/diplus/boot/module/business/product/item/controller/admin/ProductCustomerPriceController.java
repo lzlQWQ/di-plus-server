@@ -134,6 +134,23 @@ public class ProductCustomerPriceController {
     }
 
     /**
+     * 校验目标和金额 -> 按款号范围执行多行改价 -> 返回统一结果。
+     * @param input 选中定价行及版本、目标金额
+     * @return 任一行变化时整体失败，否则返回空
+     */
+    @PutMapping("/batch")
+    @SaCheckPermission(value = {"product:item:query", "product:price:query", "customer:archive:query", "product:customerPrice:query",
+            "product:customerPrice:update", "product:customerPrice:batchUpdate"}, type = "admin")
+    @Operation(summary = "批量调整客户及等级价格")
+    @OperateLog(recordResponseData = false)
+    @RepeatSubmit
+    public ResponseDTO<Void> updateBatch(@Valid @RequestBody ProductCustomerPriceUpdateDTO.Batch input) {
+        // 先核对整批身份，已审、停用和无权行均不可跳过。
+        service.updateBatch(input);
+        return ResponseDTO.ok();
+    }
+
+    /**
      * 修改客户及等级价。执行流程：校验请求 -> 读取或写入已授权规格 -> 返回统一响应。
      *
      * @param input 本次业务字段
@@ -206,6 +223,7 @@ public class ProductCustomerPriceController {
      * @param skuVersion 所选规格的版本
      * @param customerId 客户
      * @param effectiveDate 销售业务日期
+     * @param po 销售订单明细 PO，空时只取通用价
      * @return 价格及其来源，不写入销售单
      */
     @GetMapping("/quote")
@@ -213,8 +231,8 @@ public class ProductCustomerPriceController {
     @Operation(summary = "按客户、规格和业务日期查询已审核销售单价")
     @OperateLog(recordResponseData = false)
     public ResponseDTO<ProductCustomerPriceVO> queryQuote(@RequestParam Long skuId, @RequestParam Integer skuVersion, @RequestParam Long customerId,
-            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate effectiveDate) {
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate effectiveDate, @RequestParam(required = false) String po) {
         // 只查询价格，是否替换已有值由销售人员确认。
-        return ResponseDTO.ok(service.queryQuote(skuId, skuVersion, customerId, effectiveDate));
+        return ResponseDTO.ok(service.queryQuote(skuId, skuVersion, customerId, effectiveDate, po));
     }
 }

@@ -41,6 +41,10 @@ public class ProductCustomerPriceEntity extends BaseEntity {
     /** 客户档案的价格类型。 */
     private String priceType;
 
+    /** 已指定的销售订单 PO，空表示客户通用价。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String po;
+
     /** 销售单价（元）。 */
     private BigDecimal price;
 

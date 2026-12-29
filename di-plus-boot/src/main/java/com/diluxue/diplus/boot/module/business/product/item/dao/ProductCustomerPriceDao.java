@@ -24,8 +24,19 @@ public interface ProductCustomerPriceDao extends BaseMapper<ProductCustomerPrice
      * 服务端解析的规格可见性，缺少子款号查看权时不得通过规格主键绕过。
      * @param brandScope 品牌主档范围
      * @param subItem 是否可读取有子款号的规格
+     * @param poVisible 是否可读取按销售 PO 限定的客户价
+     * @param requestedPo 已核权且规范化的销售明细 PO，仅报价时传入
      */
-    record Visibility(ResolvedDataScope brandScope, boolean subItem) {}
+    record Visibility(ResolvedDataScope brandScope, boolean subItem, boolean poVisible, String requestedPo) {
+        /**
+         * 销售、仓储、定制单等仅做规格定位的入口不授予销售 PO 取价权。
+         * @param brandScope 品牌主档范围
+         * @param subItem 是否可读取有子款号的规格
+         */
+        public Visibility(ResolvedDataScope brandScope, boolean subItem) {
+            this(brandScope, subItem, false, null);
+        }
+    }
 
     /**
      * 在授权的款号及品牌范围内查询价格。
@@ -96,4 +107,25 @@ public interface ProductCustomerPriceDao extends BaseMapper<ProductCustomerPrice
      * @return 另一条已审价格覆盖相同期间时为真
      */
     boolean overlaps(@Param("row") ProductCustomerPriceEntity row);
+
+    /**
+     * 查询待改价记录的可见款号。按款号排序供加锁，空或缺行时由服务拒绝。
+     * @param ids 定价记录
+     * @param scope 款号写范围
+     * @param visibility 品牌、子款及销售 PO 查看范围
+     * @return 获授权且有效的所属款号集合
+     */
+    List<Long> batchOwners(@Param("ids") List<Long> ids, @Param("scope") ResolvedDataScope scope,
+            @Param("visibility") Visibility visibility);
+
+    /**
+     * 锁款后再次核验可见规格、授权范围和有效目标，返回原始价格行，缺行时由服务拒绝。
+     * @param ids 定价记录
+     * @param owners 已锁款号
+     * @param scope 款号写范围
+     * @param visibility 品牌、子款及销售 PO 查看范围
+     * @return 已锁定的有效定价行
+     */
+    List<ProductCustomerPriceEntity> lockPrices(@Param("ids") List<Long> ids, @Param("owners") List<Long> owners,
+            @Param("scope") ResolvedDataScope scope, @Param("visibility") Visibility visibility);
 }

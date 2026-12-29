@@ -63,6 +63,11 @@ public class ProductCustomerPriceExcelVO {
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     private String priceType;
 
+    /** 沿用销售明细 PO 权限，限定客户价适用范围。 */
+    @ExcelProperty("销售 PO")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, resource = "salesOrder")
+    private String po;
+
     /** 单价（元）。 */
     @ExcelProperty("单价（元）")
     @FieldProperty(kind = FieldProperty.Kind.MAP)

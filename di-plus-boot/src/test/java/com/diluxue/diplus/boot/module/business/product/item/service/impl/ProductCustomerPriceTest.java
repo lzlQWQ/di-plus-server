@@ -7,6 +7,8 @@ import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductCustomerPriceDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao;
+import com.diluxue.diplus.boot.module.business.product.item.dao.ProductPriceHistoryDao;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductPriceHistoryEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductCustomerPriceAddDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductCustomerPriceUpdateDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.query.ProductCustomerPriceQueryDTO;
@@ -17,10 +19,15 @@ import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductCus
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductCustomerPriceVO;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import com.diluxue.diplus.base.module.support.audit.async.AuditEventPublisher;
+import com.diluxue.diplus.base.module.support.datachangelog.dao.DataChangeLogDao;
+import com.diluxue.diplus.boot.module.business.sales.domain.vo.SalesFields;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import com.diluxue.diplus.base.common.domain.PageParam;
 import java.util.List;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -59,14 +66,18 @@ class ProductCustomerPriceTest {
     /** 调整单个字段授权来验证拒绝路径。 */
     private final FieldAccess fields = mock(FieldAccess.class);
 
+    /** 旧价写入与正常改价共用事务。 */
+    private final ProductPriceHistoryDao priceHistory = mock(ProductPriceHistoryDao.class);
+
     /** 被测真实服务。 */
-    private final ProductCustomerPriceServiceImpl service = new ProductCustomerPriceServiceImpl(prices, items, scopes, fields);
+    private final ProductCustomerPriceServiceImpl service = new ProductCustomerPriceServiceImpl(prices, items, scopes, fields,
+            mock(AuditEventPublisher.class), mock(DataChangeLogDao.class), priceHistory, mock(PageDesignService.class));
 
     /** 执行流程：加载实际登记类型 -> 验证首次定价、修改和审核分离。 */
     @Test
     void registersDistinctCreateAndUpdateFields() {
         // 输出、导出和输入模型必须能够一起登记。
-        var catalog = new FieldAccess(ProductCustomerPriceVO.class, ProductCustomerPriceVO.Create.class,
+        var catalog = new FieldAccess(SalesFields.Edit.class, SalesFields.Create.class, ProductCustomerPriceVO.Previous.class, ProductCustomerPriceVO.class, ProductCustomerPriceVO.Create.class,
                 ProductCustomerPriceExcelVO.class, ProductCustomerPriceAddDTO.class, ProductCustomerPriceUpdateDTO.class);
         assertTrue(catalog.definition("productCustomerPriceCreate", "customerId").editable());
         assertTrue(catalog.definition("productCustomerPriceCreate", "priceType").editable());
@@ -86,6 +97,9 @@ class ProductCustomerPriceTest {
         assertThrows(BusinessException.class, () -> ProductCustomerPriceServiceImpl.validate(row));
         row.setPriceType("A");
         ProductCustomerPriceServiceImpl.validate(row);
+        // 等级价不得带入销售 PO，客户通用价和专价均允许。
+        row.setPo("001");
+        assertThrows(BusinessException.class, () -> ProductCustomerPriceServiceImpl.validate(row));
         row.setCustomerId(1L);
         assertThrows(BusinessException.class, () -> ProductCustomerPriceServiceImpl.validate(row));
         row.setPriceType(null);
@@ -125,6 +139,20 @@ class ProductCustomerPriceTest {
         }
     }
 
+    /** 仅有定价查询权时禁止按销售 PO 试价，避免用户据此推断专价。 */
+    @Test
+    void rejectsPoWithoutSource() {
+        try (var permissions = mockStatic(StpAdminUtil.class)) {
+            // 来源操作权和来源字段查看权必须同时具备。
+            when(fields.canView(anyString(), anyString())).thenReturn(true);
+            assertThrows(BusinessException.class, () -> service.queryQuote(20L, 2, 3L, LocalDate.now(), "001"));
+            permissions.when(() -> StpAdminUtil.hasPermission("sales:order:query")).thenReturn(true);
+            when(fields.canView("salesOrder", "po")).thenReturn(false);
+            assertThrows(BusinessException.class, () -> service.queryQuote(20L, 2, 3L, LocalDate.now(), "001"));
+            verifyNoInteractions(prices);
+        }
+    }
+
     /** 执行流程：关闭客户的价格类型查看权 -> 拒绝等级筛选及自动匹配。 */
     @Test
     void rejectsHiddenSourceBeforeReadingPrices() {
@@ -136,7 +164,7 @@ class ProductCustomerPriceTest {
             var query = new ProductCustomerPriceQueryDTO();
             query.setKind("tier");
             assertThrows(BusinessException.class, () -> service.exportPrices(query));
-            assertThrows(BusinessException.class, () -> service.queryQuote(20L, 2, 3L, LocalDate.of(2026, 12, 28)));
+            assertThrows(BusinessException.class, () -> service.queryQuote(20L, 2, 3L, LocalDate.of(2026, 12, 28), null));
             verifyNoInteractions(prices);
             permissions.verify(() -> StpAdminUtil.checkPermission("product:customerPrice:quote"));
         }
@@ -156,10 +184,10 @@ class ProductCustomerPriceTest {
             when(prices.queryQuote(eq(20L), eq(3L), eq(day), isNull(), any())).thenReturn(row);
             row.setSkuVersion(2);
             row.setSource("regular");
-            assertThrows(BusinessException.class, () -> service.queryQuote(20L, 2, 3L, day));
+            assertThrows(BusinessException.class, () -> service.queryQuote(20L, 2, 3L, day, null));
             row.setSource("customer");
-            assertThrows(BusinessException.class, () -> service.queryQuote(20L, 1, 3L, day));
-            assertEquals(BigDecimal.ZERO, service.queryQuote(20L, 2, 3L, day).getPrice());
+            assertThrows(BusinessException.class, () -> service.queryQuote(20L, 1, 3L, day, null));
+            assertEquals(BigDecimal.ZERO, service.queryQuote(20L, 2, 3L, day, null).getPrice());
         }
     }
 
@@ -203,10 +231,82 @@ class ProductCustomerPriceTest {
             verify(prices, never()).updateById(row);
             // 冲突解除后才能写入，签审取请求身份。
             when(prices.updateById(row)).thenReturn(1);
-            service.reviewPrice(action, true);
+            // 业务提交前只登记一次待投递事件，异常版本与重叠记录不产生历史。
+            TransactionSynchronizationManager.initSynchronization();
+            try {
+                service.reviewPrice(action, true);
+                assertEquals(1, TransactionSynchronizationManager.getSynchronizations().size());
+            } finally {
+                TransactionSynchronizationManager.clearSynchronization();
+            }
             assertTrue(row.getApprovedFlag());
             assertEquals(9L, row.getApproverId());
             permissions.verify(() -> StpAdminUtil.checkPermission("product:customerPrice:approve"), times(3));
+        }
+    }
+
+    /** 多行批改先验原版本和授权 -> 一行失效整批拒绝 -> 未变化的行不写入。 */
+    @Test
+    void batchRequiresDistinctCurrentVisiblePrices() {
+        try (var permissions = mockStatic(StpAdminUtil.class); var request = mockStatic(RequestUtil.class)) {
+            // 通过父款授权锁定同一客户两条未审价。
+            when(fields.canView(anyString(), anyString())).thenReturn(true);
+            var batch = new ProductCustomerPriceUpdateDTO.Batch();
+            var first = new ProductCustomerPriceUpdateDTO.Change();
+            first.setId(91L);
+            first.setVersion(1);
+            first.setPrice(BigDecimal.ZERO);
+            batch.setTargets(List.of(first, first));
+            assertThrows(BusinessException.class, () -> service.updateBatch(batch));
+            verifyNoInteractions(prices);
+            var second = new ProductCustomerPriceUpdateDTO.Change();
+            second.setId(92L);
+            second.setVersion(2);
+            second.setPrice(BigDecimal.ZERO);
+            batch.setTargets(List.of(first, second));
+            var ids = List.of(91L, 92L);
+            var owners = List.of(10L);
+            when(prices.batchOwners(eq(ids), isNull(), any())).thenReturn(owners);
+            when(items.lockItems(owners, null)).thenReturn(List.of(new ProductItemEntity()));
+            var old = new ProductCustomerPriceEntity();
+            old.setId(91L);
+            old.setCustomerId(1L);
+            old.setPrice(BigDecimal.ONE);
+            old.setApprovedFlag(false);
+            old.setVersion(1);
+            var stale = new ProductCustomerPriceEntity();
+            stale.setId(92L);
+            stale.setCustomerId(1L);
+            stale.setPrice(BigDecimal.ZERO);
+            stale.setApprovedFlag(false);
+            stale.setVersion(3);
+            when(prices.validTarget(old)).thenReturn(true);
+            when(prices.lockPrices(eq(ids), eq(owners), isNull(), any())).thenReturn(List.of(old), List.of(old, stale));
+            // 少行或旧版本均须在第一笔更新前拦截。
+            assertThrows(BusinessException.class, () -> service.updateBatch(batch));
+            assertThrows(BusinessException.class, () -> service.updateBatch(batch));
+            verify(prices, never()).updateById(old);
+            second.setVersion(3);
+            // 验证只保存本次实际改变的历史金额，旧版本仍保留来源。
+            when(priceHistory.insert(any(ProductPriceHistoryEntity.class))).thenAnswer(call -> {
+                ProductPriceHistoryEntity previous = call.getArgument(0);
+                assertEquals(91L, previous.getCustomerPriceId());
+                assertEquals(BigDecimal.ONE, previous.getPrice());
+                assertEquals(1, previous.getSourceVersion());
+                return 1;
+            });
+            when(prices.updateById(old)).thenReturn(1);
+            TransactionSynchronizationManager.initSynchronization();
+            try {
+                service.updateBatch(batch);
+                assertEquals(1, TransactionSynchronizationManager.getSynchronizations().size());
+            } finally {
+                TransactionSynchronizationManager.clearSynchronization();
+            }
+            verify(priceHistory).insert(any(ProductPriceHistoryEntity.class));
+            verify(prices).updateById(old);
+            verify(prices, never()).updateById(stale);
+            assertEquals(BigDecimal.ZERO, old.getPrice());
         }
     }
 
@@ -228,7 +328,7 @@ class ProductCustomerPriceTest {
             locked.setSkuId(20L);
             locked.setSkuVersion(1);
             // 子款号无权时不能查询非空子款。
-            var visibility = new ProductCustomerPriceDao.Visibility(null, false);
+            var visibility = new ProductCustomerPriceDao.Visibility(null, false, false, null);
             when(prices.querySkus(isNull(), any(), isNull(), eq(visibility), eq(true)))
                     .thenReturn(List.of(candidate)).thenReturn(List.of(locked));
             when(items.lockItems(List.of(10L), null)).thenReturn(List.of(new ProductItemEntity()));

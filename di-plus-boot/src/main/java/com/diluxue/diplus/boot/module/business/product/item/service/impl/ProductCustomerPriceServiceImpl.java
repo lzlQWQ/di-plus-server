@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.product.item.service.impl;
 
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.common.auth.StpAdminUtil;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
@@ -11,11 +12,22 @@ import com.diluxue.diplus.base.common.util.BeanUtil;
 import com.diluxue.diplus.base.common.util.DateUtil;
 import com.diluxue.diplus.base.common.util.PageUtil;
 import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.base.module.support.audit.async.AuditEventPublisher;
+import com.diluxue.diplus.base.module.support.audit.context.AuditContextHolder;
+import com.diluxue.diplus.base.module.support.audit.event.AuditChangeSourceTypeEnum;
+import com.diluxue.diplus.base.module.support.audit.event.AuditFieldChange;
+import com.diluxue.diplus.base.module.support.audit.event.DataChangeAuditEventCommand;
+import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogActionEnum;
+import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum;
+import com.diluxue.diplus.base.module.support.datachangelog.dao.DataChangeLogDao;
+import com.diluxue.diplus.base.module.support.datachangelog.domain.dto.query.DataChangeLogQueryDTO;
 import com.diluxue.diplus.boot.module.business.customer.constant.CustomerStatusEnum;
 import com.diluxue.diplus.boot.module.business.product.item.constant.ProductPriceSourceEnum;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductCustomerPriceDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductCustomerPriceDao.Visibility;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao;
+import com.diluxue.diplus.boot.module.business.product.item.dao.ProductPriceHistoryDao;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductPriceHistoryEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductCustomerPriceAddDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductCustomerPriceUpdateDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.query.ProductCustomerPriceQueryDTO;
@@ -26,11 +38,21 @@ import com.diluxue.diplus.boot.module.business.product.item.service.ProductCusto
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import java.time.LocalDate;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.design.PageRecords;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Objects;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -64,6 +86,61 @@ public class ProductCustomerPriceServiceImpl implements ProductCustomerPriceServ
     private final ProductItemDao items;
     private final DataScopeResolver scopes;
     private final FieldAccess fields;
+    private final AuditEventPublisher publisher;
+    private final DataChangeLogDao logs;
+    private final ProductPriceHistoryDao priceHistory;
+    private final PageDesignService pageDesign;
+
+    /** 与销售明细的 PO 输入上限一致。 */
+    private static final int PO_LIMIT = 100;
+
+    /** 详情内只取最近变更，避免导出和列表逐条查询。 */
+    private static final int HISTORY_LIMIT = 100;
+
+    /** 检查销售来源查询权 -> 按订单明细权限判断是否允许识别 PO 专价。 */
+    private boolean canReadPo() {
+        // 不以客户价格查询权限替代销售 PO 查看权限。
+        return StpAdminUtil.hasPermission("sales:order:query") && fields.canView("salesOrder", "lines") && fields.canView("salesOrder", "po");
+    }
+
+    /** 规范化订单 PO -> 空值归为通用价 -> 检查长度和来源权。 */
+    private String authorizedPo(String value) {
+        // 与销售单相同，保留内部空格、大小写及前导零。
+        String po = StringUtils.stripToNull(value);
+        if (po != null) {
+            // 限定 PO 必须能识别销售来源。
+            StpAdminUtil.checkPermission("sales:order:query");
+            require("salesOrder", "lines", "po");
+            check(po.length() <= PO_LIMIT, "销售 PO 最多 100 字");
+        }
+        return po;
+    }
+
+    /**
+     * 将变更绑定至价格主键 -> 识别调用来源 -> 成功提交后发布，失败不留成功历史。
+     * @param row 成功写入的定价记录
+     * @param operation 动作名称，不含业务值
+     * @param previousVersion 新增时为空
+     */
+    private void audit(ProductCustomerPriceEntity row, String operation, Integer previousVersion) {
+        // 价格、客户和 PO 禁止出现在系统摘要里。
+        var action = previousVersion == null ? DataChangeLogActionEnum.INSERT : DataChangeLogActionEnum.UPDATE;
+        var source = RequestUtil.getOpenAccount() == null ? AuditChangeSourceTypeEnum.HUMAN : AuditChangeSourceTypeEnum.THIRD_PARTY;
+        var change = AuditFieldChange.builder().field("version").label("定价版本")
+                .before(previousVersion == null ? null : previousVersion.toString()).after(row.getVersion().toString()).build();
+        var event = new DataChangeAuditEventCommand(AuditContextHolder.get(), row.getId(),
+                DataChangeLogBusinessTypeEnum.PRODUCT_CUSTOMER_PRICE_VALUE, action.getValue(), source.getValue(),
+                null, operation, null, null, null, null, operation, List.of(change));
+        // 记录与主事务同成败。
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            /** 成功提交 -> 由统一审计异步发布。 */
+            @Override
+            public void afterCommit() {
+                // 请求来源取自写入当时的上下文。
+                publisher.publish(event);
+            }
+        });
+    }
 
     /**
      * 统一处理业务约束，提示中不含无权查看的记录内容。
@@ -139,7 +216,7 @@ public class ProductCustomerPriceServiceImpl implements ProductCustomerPriceServ
                 || (fields.canView(PRICE, "subItemCode") && fields.canView(ORIGINAL, "subItemCode")
                 && StpAdminUtil.hasPermission("product:barcode:query")));
         // 在 SQL 计数、候选查询、锁定及销售取价前统一应用。
-        return new Visibility(brands(resource), subItem);
+        return new Visibility(brands(resource), subItem, canReadPo(), null);
     }
 
     /**
@@ -180,6 +257,19 @@ public class ProductCustomerPriceServiceImpl implements ProductCustomerPriceServ
         PageUtil.validateHeaders(query);
         if (query.getBarcode() != null && !barcodeVisible()) {
             throw new BusinessException(UserErrorCode.NO_PERMISSION, "无权使用条码筛选");
+        }
+        // 仅接受已发布给该用户的款号主档字段，选择规格不借此筛选其他定价来源。
+        if (StringUtils.isNotBlank(query.getExtensionFilter())) {
+            check(!candidates, "候选不支持来源动态筛选");
+            require(PRICE, "itemId", "skuId");
+            require(ORIGINAL, "itemId");
+            require(ITEM, "code");
+        }
+        query.prepareFilters(pageDesign, ITEM, query.getExtensionFilter());
+        if (!query.dynamicConditions().isEmpty()) {
+            var columns = pageDesign.schema(ITEM).fields().stream().filter(v -> !v.field().detail())
+                    .map(v -> v.field().code()).collect(Collectors.toSet());
+            check(query.dynamicConditions().stream().allMatch(f -> columns.contains(f.code())), "不支持该来源字段");
         }
         // 候选读取完整身份，列表的普通字段按实际条件复核。
         if (candidates) {
@@ -263,6 +353,7 @@ public class ProductCustomerPriceServiceImpl implements ProductCustomerPriceServ
         switch (field) {
             // 客户名称、等级字典的字段权已由 target 复核。
             case "customerName" -> check(customer, "等级价不能按客户查询");
+            case "po" -> check(customer && canReadPo(), "当前入口无权查排销售 PO");
             case "priceType" -> check(!customer, "客户授权价不能按等级查询");
             case "price", "approvedFlag", "effectiveFrom", "effectiveTo", "remark", "approveTime",
                     "createTime", "updateTime" -> require(PRICE, field);
@@ -312,6 +403,18 @@ public class ProductCustomerPriceServiceImpl implements ProductCustomerPriceServ
         var rows = candidates ? prices.querySkus(page, query, scope, visibility(ORIGINAL), true)
                 : prices.queryPrices(page, query, scope, visibility(ORIGINAL), null);
         protect(rows);
+        // 价格记录与规格、款号各自主键不同，按授予的款号键合并取值，禁止按价格主键取来源。
+        if (!candidates && !rows.isEmpty() && fields.canView(PRICE, "itemId") && fields.canView(PRICE, "skuId")
+                && fields.canView(ORIGINAL, "itemId") && fields.canView(ITEM, "code")) {
+            var sources = new LinkedHashMap<Long, PageRecords.Entry>();
+            for (var row : rows) {
+                var entry = new PageRecords.Entry();
+                entry.setId(row.getItemId());
+                sources.putIfAbsent(entry.getId(), entry);
+            }
+            pageDesign.fill(ITEM, List.copyOf(sources.values()));
+            rows.forEach(row -> row.setExtensions(sources.get(row.getItemId()).getExtensions()));
+        }
         return PageUtil.convert2PageResult(page, rows);
     }
 
@@ -327,7 +430,30 @@ public class ProductCustomerPriceServiceImpl implements ProductCustomerPriceServ
         check(rows.size() == 1, "价格记录不存在或不可见");
         target(rows.get(0).getCustomerId() != null);
         protect(rows);
-        return rows.get(0);
+        // 审计只随有权详情返回，列表和导出不附带事件。
+        var detail = rows.get(0);
+        if (fields.canView(PRICE, "price") && fields.canView(PRICE, "approvedFlag") && fields.canView(PRICE, "updateTime")) {
+            // 当前通用价曾经限定 PO 时，失去销售来源权的用户不能读取其专价历史。
+            var previous = priceHistory.selectList(new Page<>(1, HISTORY_LIMIT, false),
+                    Wrappers.lambdaQuery(ProductPriceHistoryEntity.class)
+                            .eq(ProductPriceHistoryEntity::getCustomerPriceId, id)
+                            .lt(ProductPriceHistoryEntity::getSourceVersion, detail.getVersion())
+                            .isNull(!canReadPo(), ProductPriceHistoryEntity::getPo)
+                            .orderByDesc(ProductPriceHistoryEntity::getSourceVersion));
+            detail.setPreviousPrices(previous.stream().map(entry -> {
+                // 历史表写入时间对应原价格被修改的时点，使用主记录更新时间的查看权。
+                var old = BeanUtil.copy(entry, ProductCustomerPriceVO.Previous.class);
+                old.setChangeTime(entry.getCreateTime());
+                return old;
+            }).toList());
+            // 额外限制为当前价格的审计摘要，禁止返回人员或内部主键。
+            var history = new DataChangeLogQueryDTO();
+            history.setTargetDataId(id);
+            history.setBusinessType(DataChangeLogBusinessTypeEnum.PRODUCT_CUSTOMER_PRICE_VALUE);
+            detail.setHistory(logs.queryByTarget(new Page<>(1, HISTORY_LIMIT, false), history).stream()
+                    .map(entry -> new ProductCustomerPriceVO.History(entry.getOccurTime(), entry.getOperation())).toList());
+        }
+        return detail;
     }
 
     /** {@inheritDoc} */
@@ -362,7 +488,7 @@ public class ProductCustomerPriceServiceImpl implements ProductCustomerPriceServ
 
     /** {@inheritDoc} */
     @Override
-    public ProductCustomerPriceVO queryQuote(Long skuId, Integer skuVersion, Long customerId, LocalDate date) {
+    public ProductCustomerPriceVO queryQuote(Long skuId, Integer skuVersion, Long customerId, LocalDate date, String po) {
         // 不以条码、款名或同色同码猜测客户和规格。
         authorize();
         StpAdminUtil.checkPermission("product:customerPrice:quote");
@@ -373,8 +499,12 @@ public class ProductCustomerPriceServiceImpl implements ProductCustomerPriceServ
         target(false);
         require(PRICE, "source", "price", "effectiveFrom", "effectiveTo", "approvedFlag");
         // 单次读取，避免并发撤审时组合出不一致的来源及金额。
+        var access = visibility(ORIGINAL);
+        // 同一次取价只核对一个已授权 PO，不跨 PO 借价。
+        var requestedPo = authorizedPo(po);
+        check(requestedPo == null || access.poVisible(), "无权读取销售 PO");
         var result = prices.queryQuote(skuId, customerId, date, scopes.read(DataScopeTypeEnum.PRODUCT_ITEM),
-                visibility(ORIGINAL));
+                new Visibility(access.brandScope(), access.subItem(), access.poVisible(), requestedPo));
         check(result != null, "未找到有权使用且在指定日期生效的已审价格");
         // 版本与价格由同一条 SQL 读取，避免选择后规格被换配。
         check(skuVersion.equals(result.getSkuVersion()), "货品规格已变化，请重新选择规格");
@@ -406,6 +536,7 @@ public class ProductCustomerPriceServiceImpl implements ProductCustomerPriceServ
     static void validate(ProductCustomerPriceEntity row) {
         // 客户与价格类型不可同时提供，空白不能冒充价格类型。
         check((row.getCustomerId() == null) != (row.getPriceType() == null), "请选择客户或价格类型，且仅能选择一种");
+        check(row.getPo() == null || row.getCustomerId() != null, "仅客户授权价可指定销售 PO");
         check(row.getPriceType() == null || !row.getPriceType().isBlank(), "价格类型不能为空");
         check(row.getPrice() != null && row.getPrice().signum() >= 0, "请填写非负单价");
         // 允许无起止日和单日价格。
@@ -465,6 +596,8 @@ public class ProductCustomerPriceServiceImpl implements ProductCustomerPriceServ
         check(row != null && Objects.equals(previous.getSkuId(), row.getSkuId())
                 && Objects.equals(version, row.getVersion()), "价格已变化，请刷新后重试");
         // 允许已停用来源撤审，禁止产生新的生效价。
+        // 加锁后重新确认 PO 身份，拒绝旧记录变为专价后的越权操作。
+        check(row.getPo() == null || canReadPo(), "无权读取销售 PO");
         if (active) check(prices.validTarget(row), "客户或价格类型不存在或已停用");
         return row;
     }
@@ -477,6 +610,13 @@ public class ProductCustomerPriceServiceImpl implements ProductCustomerPriceServ
         authorize();
         StpAdminUtil.checkPermission("product:customerPrice:add");
         var row = BeanUtil.copy(input, ProductCustomerPriceEntity.class);
+        // 专价关联原订单字段，按新增填写权限制，通用价保留空值。
+        row.setPo(authorizedPo(input.getPo()));
+        if (row.getPo() != null) {
+            // 来源单头明细组和具体列共同授权。
+            fields.requireEdit("salesOrderCreate", "lines");
+            fields.requireEdit("salesOrderCreate", "po");
+        }
         validate(row);
         target(input.getCustomerId() != null);
         // 可选字段未提交时不要求写权限，明确传值（含零）时双重校验。
@@ -493,8 +633,27 @@ public class ProductCustomerPriceServiceImpl implements ProductCustomerPriceServ
         row.setApprovedFlag(false);
         row.setVersion(0);
         check(prices.insert(row) == 1, "新增价格失败，请重试");
+        // 创建成功后排队记录首版。
+        audit(row, "新增价格", null);
         log.info("客户及等级价 - 新增, id: {}", row.getId());
         return row.getId().toString();
+    }
+
+    /**
+     * 读取锁定的价格与期间 -> 追加原版 -> 任一步失败随改价回滚。
+     * @param row 客户或等级价原值
+     */
+    private void retainPrice(ProductCustomerPriceEntity row) {
+        // 不保存可变客户名称或价格类型显示名，历史继承不可修改的定价身份。
+        var previous = new ProductPriceHistoryEntity();
+        previous.setCustomerPriceId(row.getId());
+        previous.setSourceVersion(row.getVersion());
+        previous.setPo(row.getPo());
+        previous.setPrice(row.getPrice());
+        previous.setEffectiveFrom(row.getEffectiveFrom());
+        previous.setEffectiveTo(row.getEffectiveTo());
+        // 仅对实际调价、PO 或期间变化归档。
+        check(priceHistory.insert(previous) == 1, "保存价格历史失败，请刷新后核对");
     }
 
     /** {@inheritDoc} */
@@ -514,18 +673,83 @@ public class ProductCustomerPriceServiceImpl implements ProductCustomerPriceServ
         // merge 分辨未提交与显式清空，并逐一执行修改权限和约束。
         var merged = fields.merge(BeanUtil.copy(row, ProductCustomerPriceUpdateDTO.class), input);
         // 仅更新业务可编辑字段。无变化不推进版本。
-        if (Objects.equals(merged.getPrice(), row.getPrice()) && Objects.equals(merged.getRemark(), row.getRemark())
-                && Objects.equals(merged.getEffectiveFrom(), row.getEffectiveFrom())
-                && Objects.equals(merged.getEffectiveTo(), row.getEffectiveTo())) {
-            return;
+        // 原 PO 被省略时留存，显式清空须有订单 PO 修改权。
+        if (fields.submitted(input, "po")) {
+            // 再次核对销售身份，避免内部调用绕过字段过滤。
+            StpAdminUtil.checkPermission("sales:order:query");
+            fields.requireEdit("salesOrder", "lines");
+            fields.requireEdit("salesOrder", "po");
         }
+        merged.setPo(authorizedPo(merged.getPo()));
+        // 仅备注改变不制造价格版本，价格或适用范围变化须保存原值。
+        boolean repriced = !Objects.equals(merged.getPo(), row.getPo()) || merged.getPrice().compareTo(row.getPrice()) != 0
+                || !Objects.equals(merged.getEffectiveFrom(), row.getEffectiveFrom())
+                || !Objects.equals(merged.getEffectiveTo(), row.getEffectiveTo());
+        if (!repriced && Objects.equals(merged.getRemark(), row.getRemark())) return;
+        if (repriced) retainPrice(row);
+        // 明确清空时按空 PO 保存为客户通用价。
+        row.setPo(merged.getPo());
         row.setPrice(merged.getPrice());
         row.setEffectiveFrom(merged.getEffectiveFrom());
         row.setEffectiveTo(merged.getEffectiveTo());
         row.setRemark(merged.getRemark());
         validate(row);
         check(prices.updateById(row) == 1, "价格已变化，请刷新后重试");
+        // 只有发生实际变化的版本才发布。
+        audit(row, "修改价格", input.getVersion());
         log.info("客户及等级价 - 修改, id: {}", row.getId());
+    }
+
+    /**
+     * 校验金额权限 -> 锁定全部款号与合法定价行 -> 核对版本及客户或等级 -> 写入差异并逐项审计。
+     * @param input 本次选中价格和目标金额
+     */
+    @Override
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    public void updateBatch(ProductCustomerPriceUpdateDTO.Batch input) {
+        // 审批、修改和批量操作权限相互独立。
+        authorize();
+        StpAdminUtil.checkPermission("product:customerPrice:update");
+        StpAdminUtil.checkPermission("product:customerPrice:batchUpdate");
+        require(PRICE, "price", "approvedFlag", "effectiveFrom", "effectiveTo");
+        fields.requireEdit(PRICE, "price");
+        identity(ORIGINAL);
+        // 仅接受一份原值对应一个目标价。
+        var ids = input.getTargets().stream().map(ProductCustomerPriceUpdateDTO.Change::getId).distinct().sorted().toList();
+        check(ids.size() == input.getTargets().size(), "请勿重复选择价格记录");
+        // 先锁可操作款号，再按主键顺序锁价格，锁后重新校验实际来源。
+        var scope = scopes.resolve(DataScopeTypeEnum.PRODUCT_ITEM);
+        var access = visibility(ORIGINAL);
+        var owners = prices.batchOwners(ids, scope, access);
+        check(!owners.isEmpty() && items.lockItems(owners, scope).size() == owners.size(), "款号无权、已停用或价格已审核");
+        var locked = prices.lockPrices(ids, owners, scope, access).stream()
+                .collect(Collectors.toMap(ProductCustomerPriceEntity::getId, Function.identity()));
+        check(locked.size() == ids.size(), "存在无权、失效或已审核的价格");
+        // 一次只改同一类价格，同一客户或价格类型只锁一次。
+        boolean customer = locked.get(ids.get(0)).getCustomerId() != null;
+        target(customer);
+        Set<Object> checked = new HashSet<>();
+        for (var change : input.getTargets()) {
+            var row = locked.get(change.getId());
+            check(row != null && change.getVersion().equals(row.getVersion()) && Boolean.FALSE.equals(row.getApprovedFlag()),
+                    "价格已变化，请刷新后重试");
+            check(customer == (row.getCustomerId() != null), "客户价与等级价请分别调整");
+            if (checked.add(customer ? row.getCustomerId() : row.getPriceType())) {
+                // 防止选中后客户或字典已停用。
+                check(prices.validTarget(row), "客户或价格类型不存在或已停用");
+            }
+        }
+        // 所有校验完成后才改价，等值金额保留原版本。
+        RequestUtil.verifyCurrentSession();
+        for (var change : input.getTargets()) {
+            var row = locked.get(change.getId());
+            if (row.getPrice().compareTo(change.getPrice()) == 0) continue;
+            // 仅改价格，原 PO、目标及审核状态均保持不变。
+            retainPrice(row);
+            row.setPrice(change.getPrice());
+            check(prices.updateById(row) == 1, "价格已变化，请刷新后重试");
+            audit(row, "批量调价", change.getVersion());
+        }
     }
 
     /** {@inheritDoc} */
@@ -549,6 +773,8 @@ public class ProductCustomerPriceServiceImpl implements ProductCustomerPriceServ
         row.setApproverId(approved ? RequestUtil.getRequestUserId() : null);
         row.setApproveTime(approved ? DateUtil.now() : null);
         check(prices.updateById(row) == 1, "价格已变化，请刷新后重试");
+        // 审撤分别展示，不回刷已有销售明细。
+        audit(row, approved ? "审核价格" : "撤销价格审核", input.getVersion());
         log.info("客户及等级价 - 审核变更, id: {}, approved: {}", row.getId(), approved);
     }
 }

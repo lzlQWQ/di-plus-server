@@ -10,6 +10,7 @@ import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 import jakarta.validation.groups.Default;
 import java.time.LocalDate;
+import com.diluxue.diplus.boot.module.system.design.ExtensionQuery;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 import org.springframework.format.annotation.DateTimeFormat;
@@ -23,9 +24,9 @@ import org.springframework.format.annotation.DateTimeFormat;
 @Data
 @EqualsAndHashCode(callSuper = true)
 @PageParam.Headers({"itemCode","itemName","colorName","sizeName","brandName","subItemCode","barcode",
-        "customerName","priceType","price","approvedFlag","effectiveFrom","effectiveTo","remark",
+        "customerName","po","priceType","price","approvedFlag","effectiveFrom","effectiveTo","remark",
         "approveTime","createTime","updateTime"})
-public class ProductCustomerPriceQueryDTO extends PageParam {
+public class ProductCustomerPriceQueryDTO extends ExtensionQuery {
 
     /** 规格选择不连接客户价表，禁止按客户、金额或审核状态筛选和排序。 */
     @PageParam.Headers({"itemCode","itemName","colorName","sizeName","brandName","subItemCode","barcode"})

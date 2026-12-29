@@ -130,6 +130,22 @@ public class ProductPriceController {
     }
 
     /**
+     * 校验所有目标身份和金额格式 -> 交给款号聚合同事务调价 -> 返回统一结果。
+     * @param input 具体款号、规格版本及非空金额
+     * @return 成功时为空，任一规格状态变化或权限不足均拒绝
+     */
+    @PutMapping("/batch")
+    @SaCheckPermission(value = {"product:item:query", "product:price:query", "product:price:update", "product:price:batchUpdate"}, type = "admin")
+    @Operation(summary = "批量调整同款规格价格")
+    @OperateLog(recordResponseData = false)
+    @RepeatSubmit
+    public ResponseDTO<Void> updateBatch(@Valid @RequestBody ProductPriceUpdateDTO.Batch input) {
+        // 带版本复核所有选定行，禁止通过此入口首次定价或修改已审核价。
+        service.updateBatchPrices(input);
+        return ResponseDTO.ok();
+    }
+
+    /**
      * 修改规格价格。执行流程：校验请求 -> 读取或写入已授权规格 -> 返回统一响应。
      *
      * @param input 本次业务字段

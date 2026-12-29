@@ -51,6 +51,12 @@ public class ProductCustomerPriceAddDTO {
     @Size(max = 64)
     private String priceType;
 
+    /** 沿用销售明细 PO 权限，限定客户价适用范围。 */
+    @Size(max = 100)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, resource = "salesOrderCreate")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String po;
+
     /** 单价（元）。 */
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     @AuditField(policy = AuditFieldPolicy.IGNORE)

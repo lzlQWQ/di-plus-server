@@ -169,6 +169,46 @@ public class ProductPriceVO {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private Map<String, List<String>> extensions;
 
+    /** 只在授权详情返回最近的改价前原值，不适用于历史回填。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "updateTime")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private List<Previous> previousPrices;
+
+    /** 历史按实际列复用当前价格授权，读取时再次裁剪。 */
+    @Data
+    @FieldResource(value = "productPrice", purpose = FieldResource.Purpose.OUTPUT)
+    public static class Previous {
+        /** 吊牌价，元。 */
+        @FieldProperty(kind = FieldProperty.Kind.MAP)
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        private BigDecimal tagPrice;
+
+        /** 出货价，元。 */
+        @FieldProperty(kind = FieldProperty.Kind.MAP)
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        private BigDecimal outPrice;
+
+        /** 成本价，元。 */
+        @FieldProperty(kind = FieldProperty.Kind.MAP)
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        private BigDecimal costPrice;
+
+        /** 原生效日期。 */
+        @FieldProperty(kind = FieldProperty.Kind.MAP)
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        private LocalDate effectiveFrom;
+
+        /** 原失效日期。 */
+        @FieldProperty(kind = FieldProperty.Kind.MAP)
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        private LocalDate effectiveTo;
+
+        /** 实际改价时间。 */
+        @FieldProperty(kind = FieldProperty.Kind.MAP, value = "updateTime")
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        private LocalDateTime changeTime;
+    }
+
     /** 首次填写权限与存档后的修改权限分别登记。 */
     @FieldResource(value = "productPriceCreate", purpose = FieldResource.Purpose.OUTPUT, name = "价格管理·新增")
     public static class Create {

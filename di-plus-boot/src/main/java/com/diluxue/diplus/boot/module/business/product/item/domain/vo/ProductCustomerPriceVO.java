@@ -9,6 +9,8 @@ import com.diluxue.diplus.boot.module.business.product.item.constant.ProductPric
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Map;
 import lombok.Data;
 
 /**
@@ -20,6 +22,11 @@ import lombok.Data;
 @Data
 @FieldResource(value = "productCustomerPrice", purpose = FieldResource.Purpose.OUTPUT, name = "客户及等级价")
 public class ProductCustomerPriceVO {
+
+    /** 授权款号来源字段，不写入定价记录。 */
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Map<String, List<String>> extensions;
 
     /** 定价记录。 */
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
@@ -97,6 +104,11 @@ public class ProductCustomerPriceVO {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private String priceType;
 
+    /** 沿用销售明细 PO 权限，限定客户价适用范围。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, resource = "salesOrder")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String po;
+
     /** 单价（元）。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单价（元）", editable = true, order = 15)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
@@ -141,6 +153,49 @@ public class ProductCustomerPriceVO {
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "取价来源", editable = false, order = 23)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private String source;
+
+    /** 专属变更摘要，明细需额外核准价格、审核状态及时间。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "price")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private List<History> history;
+
+    /** 变更记录不公开员工身份和审计请求内容。 */
+    public record History(LocalDateTime time, String operation) {}
+
+    /** 只在授权详情返回最近的改价前原值，不适用于历史回填。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "updateTime")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private List<Previous> previousPrices;
+
+    /** 历史按实际列复用当前价格授权，读取时再次裁剪。 */
+    @Data
+    @FieldResource(value = "productCustomerPrice", purpose = FieldResource.Purpose.OUTPUT)
+    public static class Previous {
+        /** 销售明细 PO。 */
+        @FieldProperty(kind = FieldProperty.Kind.MAP, resource = "salesOrder")
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        private String po;
+
+        /** 客户或等级价，元。 */
+        @FieldProperty(kind = FieldProperty.Kind.MAP)
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        private BigDecimal price;
+
+        /** 原生效日期。 */
+        @FieldProperty(kind = FieldProperty.Kind.MAP)
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        private LocalDate effectiveFrom;
+
+        /** 原失效日期。 */
+        @FieldProperty(kind = FieldProperty.Kind.MAP)
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        private LocalDate effectiveTo;
+
+        /** 实际改价时间。 */
+        @FieldProperty(kind = FieldProperty.Kind.MAP, value = "updateTime")
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        private LocalDateTime changeTime;
+    }
 
     /** 首次定价和修改现有价格分别授权。 */
     @FieldResource(value = "productCustomerPriceCreate", purpose = FieldResource.Purpose.OUTPUT, name = "客户及等级价·新增")

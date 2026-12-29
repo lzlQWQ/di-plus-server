@@ -10,6 +10,8 @@ import com.diluxue.diplus.base.common.domain.PageParam;
 import java.io.IOException;
 import java.time.LocalDate;
 import java.util.List;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import org.mockito.Mockito;
 import java.util.Map;
 import org.apache.ibatis.builder.xml.XMLMapperBuilder;
 import org.apache.ibatis.io.Resources;
@@ -39,6 +41,11 @@ class ProductCustomerPriceQueryTest {
      */
     @BeforeAll
     static void load() throws IOException {
+        // 先加载正式款号动态条件片段。
+        String design = "mapper/system/design/PageRecordDao.xml";
+        try (var input = Resources.getResourceAsStream(design)) {
+            new XMLMapperBuilder(input, CONFIG, design, CONFIG.getSqlFragments()).parse();
+        }
         // 无需注册并未调用的其他业务映射。
         for (String mapper : List.of("ProductItemDao", "ProductSkuDao", "ProductCustomerPriceDao")) {
             String path = "mapper/business/product/item/" + mapper + ".xml";
@@ -60,6 +67,20 @@ class ProductCustomerPriceQueryTest {
                 .getBoundSql(params).getSql().replaceAll("\\s+", " ");
     }
 
+    /** 授权筛选绑定款号主键，避免用价格主键匹配另一款的扩展值。 */
+    @Test
+    void filtersPublishedFieldsBySourceItem() {
+        var design = Mockito.mock(PageDesignService.class);
+        Mockito.when(design.filters("productItem", "raw")).thenReturn(
+                List.of(new PageDesignService.Filter("ext_serial", List.of("A002"), true)));
+        var query = new ProductCustomerPriceQueryDTO();
+        query.setKind("tier");
+        query.prepareFilters(design, "productItem", "raw");
+        var statement = sql("queryPrices", Map.of("scope", OWN, "visibility", new Visibility(OWN, true, true, null), "query", query));
+        assertTrue(statement.contains("ev.resource_code='productItem' AND ev.record_id=p.id AND ev.field_code=?"));
+        assertTrue(statement.contains("LOCATE(?, ev.stored_value)"));
+    }
+
     /** 执行流程：无子款号权时依次验证列表、候选、写前校验和销售取价。 */
     @Test
     void hiddenSubItemsCannotBeSelectedById() {
@@ -73,6 +94,7 @@ class ProductCustomerPriceQueryTest {
         for (String method : List.of("querySkus", "queryPrices", "queryQuote")) {
             // 过滤在 SQL 内发生，避免通过分页总数、审核和取价间接访问。
             var statement = sql(method, params);
+            if ("queryPrices".equals(method)) assertTrue(statement.contains("cp.po IS NULL"));
             assertTrue(statement.contains("s.sub_item_code = ''"));
             assertTrue(statement.contains("p.create_by = ?"));
             assertTrue(statement.contains("b.create_by = ?"));
@@ -93,7 +115,7 @@ class ProductCustomerPriceQueryTest {
         sort.setField("brandName");
         sort.setAsc(true);
         query.setHeaderSort(sort);
-        Map<String,Object> params = Map.of("scope",OWN,"visibility",new Visibility(OWN,true),"query",query,"active",true);
+        Map<String,Object> params = Map.of("scope",OWN,"visibility",new Visibility(OWN,true,true,null),"query",query,"active",true);
         String candidates = sql("querySkus",params);
         assertTrue(candidates.contains("s.id = ?") && candidates.contains("s.sub_item_code AS CHAR"));
         assertTrue(candidates.contains("ORDER BY b.name ASC, p.code") && !candidates.contains("示例子款"),candidates);
@@ -103,16 +125,32 @@ class ProductCustomerPriceQueryTest {
         sort.setField("price");
         prices.setHeaderFilters(List.of(filter));
         prices.setHeaderSort(sort);
-        String list = sql("queryPrices",Map.of("scope",OWN,"visibility",new Visibility(OWN,true),"query",prices));
+        String list = sql("queryPrices",Map.of("scope",OWN,"visibility",new Visibility(OWN,true,true,null),"query",prices));
         assertTrue(list.contains("d.data_label") && list.contains("customer_price_type"));
         assertTrue(list.contains("ORDER BY cp.price ASC, cp.create_time DESC, cp.id DESC"),list);
+    }
+
+    /** 锁前锁后均核定同一写范围、PO 和子款权限；批改只允许原本未审核价格。 */
+    @Test
+    void batchLimitsRowsBeforeAndAfterOwnerLock() {
+        var params = Map.<String, Object>of("ids", List.of(1L, 2L), "owners", List.of(3L), "scope", OWN,
+                "visibility", new Visibility(OWN, false, false, null));
+        for (String method : List.of("batchOwners", "lockPrices")) {
+            // 真实 MyBatis 映射同时包含客户限制和原规格范围。
+            var statement = sql(method, params);
+            assertTrue(statement.contains("p.create_by = ?"));
+            assertTrue(statement.contains("cp.po IS NULL"));
+            assertTrue(statement.contains("s.sub_item_code = ''"));
+            assertTrue(statement.contains("cp.approved_flag = 0"));
+        }
+        assertTrue(sql("lockPrices", params).contains("FOR UPDATE OF cp"));
     }
 
     /** 执行流程：检查客户、价格类型与常规出货价的匹配优先级和生效边界。 */
     @Test
     void quoteUsesApprovedPricesInPriorityOrder() {
         // 无品牌授权不能命中分品牌规格，但有子款权限时允许具体子款。
-        var quote = sql("queryQuote", Map.of("scope", OWN, "visibility", new Visibility(null, true),
+        var quote = sql("queryQuote", Map.of("scope", OWN, "visibility", new Visibility(null, true, false, null),
                 "skuId", 20L, "customerId", 3L, "date", LocalDate.of(2026, 12, 28)));
         assertFalse(quote.contains("s.sub_item_code = ''"));
         assertTrue(quote.contains("AND 1 = 0"));
@@ -121,7 +159,13 @@ class ProductCustomerPriceQueryTest {
         assertTrue(quote.contains("cp.effective_to >= ?"));
         assertTrue(quote.contains("s.price_approved_flag = 1"));
         assertTrue(quote.contains("COALESCE(cp.price, s.out_price)"));
-        assertTrue(quote.contains("ORDER BY cp.customer_id IS NULL"));
+        assertTrue(quote.contains("ORDER BY cp.customer_id IS NULL, cp.po IS NULL"));
+        assertTrue(quote.contains("cp.po IS NULL"));
+        assertFalse(quote.contains("cp.po = ?"));
+        // 有权且明确指定 PO 时同时保留客户通用价与等级价候选，优先命中专价。
+        var specific = sql("queryQuote", Map.of("scope", OWN, "visibility", new Visibility(null, true, true, "001"),
+                "skuId", 20L, "customerId", 3L, "date", LocalDate.of(2026, 12, 28)));
+        assertTrue(specific.contains("cp.customer_id = a.id AND cp.po = ?"));
     }
 
     /** 执行流程：验证客户与等级价的重叠检查分别限定各自的目标和完整期间。 */
@@ -134,6 +178,7 @@ class ProductCustomerPriceQueryTest {
         row.setEffectiveTo(row.getEffectiveFrom());
         var customer = sql("overlaps", Map.of("row", row));
         assertTrue(customer.contains("customer_id = ?"));
+        assertTrue(customer.contains("po <=> ?"));
         assertTrue(customer.contains("effective_from <= ?"));
         assertTrue(customer.contains("effective_to >= ?"));
         // 等级价与具体客户定价可以共存。
