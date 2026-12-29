@@ -79,4 +79,22 @@ public class AttendanceSummaryVO {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "试算工资", editable = false, order = 11)
     private BigDecimal salary;
+
+    /** 当行独立冻结状态，月冻结对日记录另有约束。 */
+    @Schema(description = "本期已冻结")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "冻结状态", editable = false, order = 12)
+    private Boolean frozen;
+
+    /** 冻结状态版本，无冻结权或来源受限时不提供。 */
+    @Schema(description = "冻结状态版本")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "frozen")
+    private Integer version;
+
+    /** 绑定员工、期间和已审原单版本的校验值。 */
+    @Schema(description = "来源校验值")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "frozen")
+    private String revision;
 }

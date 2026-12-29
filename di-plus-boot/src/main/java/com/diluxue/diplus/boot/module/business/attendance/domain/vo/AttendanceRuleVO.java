@@ -60,6 +60,30 @@ public class AttendanceRuleVO implements PageDesignService.Row, UserService.Audi
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "结束分钟", editable = true, order = 6)
     private Integer endMinute;
 
+    /** 第二段开始分钟。 */
+    @Schema(description = "第二段开始分钟")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "第二段开始分钟", editable = true, order = 18)
+    private Integer secondStartMinute;
+
+    /** 第二段结束分钟。 */
+    @Schema(description = "第二段结束分钟")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "第二段结束分钟", editable = true, order = 19)
+    private Integer secondEndMinute;
+
+    /** 第三段开始分钟。 */
+    @Schema(description = "第三段开始分钟")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "第三段开始分钟", editable = true, order = 20)
+    private Integer thirdStartMinute;
+
+    /** 第三段结束分钟。 */
+    @Schema(description = "第三段结束分钟")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "第三段结束分钟", editable = true, order = 21)
+    private Integer thirdEndMinute;
+
     /** 休息分钟。 */
     @Schema(description = "休息分钟")
     @AuditField(policy = AuditFieldPolicy.IGNORE)
@@ -165,6 +189,30 @@ public class AttendanceRuleVO implements PageDesignService.Row, UserService.Audi
         @AuditField(policy = AuditFieldPolicy.IGNORE)
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "结束分钟", editable = true, order = 4)
         private Integer endMinute;
+
+        /** 第二段开始分钟。 */
+        @Schema(description = "第二段开始分钟")
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "第二段开始分钟", editable = true, order = 18)
+        private Integer secondStartMinute;
+
+        /** 第二段结束分钟。 */
+        @Schema(description = "第二段结束分钟")
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "第二段结束分钟", editable = true, order = 19)
+        private Integer secondEndMinute;
+
+        /** 第三段开始分钟。 */
+        @Schema(description = "第三段开始分钟")
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "第三段开始分钟", editable = true, order = 20)
+        private Integer thirdStartMinute;
+
+        /** 第三段结束分钟。 */
+        @Schema(description = "第三段结束分钟")
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "第三段结束分钟", editable = true, order = 21)
+        private Integer thirdEndMinute;
 
         /** 休息分钟。 */
         @Schema(description = "休息分钟")

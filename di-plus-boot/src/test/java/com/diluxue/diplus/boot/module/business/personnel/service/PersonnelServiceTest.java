@@ -112,4 +112,25 @@ class PersonnelServiceTest {
         row.setExtraHours(new BigDecimal("16.01"));
         assertThrows(BusinessException.class, () -> PersonnelService.personHours(row));
     }
+
+    /** 单日兼容 -> 含闰日跨月 -> 拒绝倒序与超长范围。 */
+    @Test
+    void capacityCalendar() {
+        // 跨月连续创建时，不能因闰日或月末少建记录。
+        var start = LocalDate.of(2028, 2, 28);
+        // 旧请求省略截止日期，显式传同日也只生成一条。
+        assertEquals(List.of(start), PersonnelService.capacityDates(start, null, null));
+        assertEquals(List.of(start), PersonnelService.capacityDates(start, start, null));
+        // 含首尾的自然日按日期升序写入，31 日是允许的最大批次。
+        assertEquals(List.of(start, LocalDate.of(2028, 2, 29), LocalDate.of(2028, 3, 1)),
+                PersonnelService.capacityDates(start, LocalDate.of(2028, 3, 1), null));
+        assertEquals(31, PersonnelService.capacityDates(start, start.plusDays(30), null).size());
+        // 起日周一，筛选周二和周日。不因星期顺序或重复选项而重复建档。
+        assertEquals(List.of(start.plusDays(1), start.plusDays(6)), PersonnelService.capacityDates(start, start.plusDays(6), List.of(7, 2, 2)));
+        assertThrows(BusinessException.class, () -> PersonnelService.capacityDates(start, start, List.of(7)));
+        // 越界在进入写事务的首条 SQL 之前拦截。
+        assertThrows(BusinessException.class, () -> PersonnelService.capacityDates(start, start.plusDays(31), null));
+        assertThrows(BusinessException.class, () -> PersonnelService.capacityDates(start, start.minusDays(1), null));
+        assertThrows(BusinessException.class, () -> PersonnelService.capacityDates(start, LocalDate.MAX, null));
+    }
 }

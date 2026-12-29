@@ -54,12 +54,12 @@ public class AttendanceRecordUpdateDTO {
     @Max(value = 127, groups = FieldAccess.Update.class)
     private Integer weekMask;
 
-    /** 起始分钟。 */
-    @Schema(description = "起始分钟")
+    /** 起始分钟，跨夜时次日从 1440 起算。 */
+    @Schema(description = "起班日零点起始分钟，次日从1440起算")
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     @Min(value = 0, groups = FieldAccess.Update.class)
-    @Max(value = 1439, groups = FieldAccess.Update.class)
+    @Max(value = 2879, groups = FieldAccess.Update.class)
     private Integer startMinute;
 
     /** 结束分钟。 */

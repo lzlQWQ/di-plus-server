@@ -19,7 +19,8 @@ import lombok.EqualsAndHashCode;
  */
 @Data
 @EqualsAndHashCode(callSuper = true)
-@PageParam.Headers(resource = "attendanceRule", value = {"kind", "name", "startMinute", "endMinute", "breakMinutes", "tolerance", "paid", "disabledFlag", "remark", "createTime", "updateTime"})
+@PageParam.Headers(resource = "attendanceRule", value = {"kind", "name", "startMinute", "endMinute",
+        "secondStartMinute", "secondEndMinute", "thirdStartMinute", "thirdEndMinute", "breakMinutes", "tolerance", "paid", "disabledFlag", "remark", "createTime", "updateTime"})
 public class AttendanceRuleQueryDTO extends ExtensionQuery {
     /** 规则类型，{@link RuleKind}。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
@@ -40,6 +41,10 @@ public class AttendanceRuleQueryDTO extends ExtensionQuery {
                 Map.entry("name", AttendanceRuleEntity::getName),
                 Map.entry("startMinute", AttendanceRuleEntity::getStartMinute),
                 Map.entry("endMinute", AttendanceRuleEntity::getEndMinute),
+                Map.entry("secondStartMinute", AttendanceRuleEntity::getSecondStartMinute),
+                Map.entry("secondEndMinute", AttendanceRuleEntity::getSecondEndMinute),
+                Map.entry("thirdStartMinute", AttendanceRuleEntity::getThirdStartMinute),
+                Map.entry("thirdEndMinute", AttendanceRuleEntity::getThirdEndMinute),
                 Map.entry("breakMinutes", AttendanceRuleEntity::getBreakMinutes),
                 Map.entry("tolerance", AttendanceRuleEntity::getTolerance),
                 Map.entry("paid", AttendanceRuleEntity::getPaid),

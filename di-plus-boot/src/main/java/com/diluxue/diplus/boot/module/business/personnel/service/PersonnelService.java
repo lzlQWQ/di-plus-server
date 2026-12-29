@@ -30,6 +30,7 @@ import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -67,6 +68,9 @@ import com.diluxue.diplus.boot.module.business.personnel.dao.CapacityDao;
 @Slf4j
 @RequiredArgsConstructor
 public class PersonnelService {
+    /** 单次日人力建档覆盖最多一个长月，控制事务内锁定时间。 */
+    private static final int MAX_CAPACITY_DAYS = 31;
+
     private final EmployeeDao employeeDao;
     private final TeamDao teamDao;
     private final CapacityDao capacityDao;
@@ -99,7 +103,11 @@ public class PersonnelService {
         var submitted = RequestUtil.getSubmittedProperties(input);
         if (submitted == null) return;
         for (var key : submitted) {
-            if (!"extensions".equals(key)) require(fields.canView(resource, key) && fields.canEdit(resource + "Create", key));
+            // 动态字段由页面设计服务逐键核验。起止日期共同使用工作日期的读写权。
+            if ("extensions".equals(key)) continue;
+            var field = input instanceof CapacityAddDTO && ("endDate".equals(key) || "weekdays".equals(key)) ? "workDate" : key;
+            // 同时检查主档可见和新增可填，避免借由别名扩权。
+            require(fields.canView(resource, field) && fields.canEdit(resource + "Create", field));
         }
     }
 
@@ -675,13 +683,11 @@ public class PersonnelService {
         return rows;
     }
 
-    /** 规范输入 -> 应用班组日人力业务约束 -> 复核公司规则。 */
-    private void normalize(CapacityEntity row, CapacityEntity old) {
+    /** 规范输入 -> 应用锁定的班组标准 -> 复核公司规则。 */
+    private void normalize(CapacityEntity row, CapacityEntity old, TeamEntity source) {
         // 固定班组、日期作为日人力业务键，避免移动历史产能。
         check(old == null || old.getTeamId().equals(row.getTeamId()) && old.getWorkDate().equals(row.getWorkDate()), "已有日人力不可换组或改期");
-        // 先锁定可用班组，读取标准值时复核来源字段和本表查看权。
-        require(fields.canView("personnelCapacity", "teamId"));
-        var source = activeTeam(row.getTeamId());
+        // 读取标准值时复核来源字段和本表查看权。
         if (row.getPeople() == null) {
             require(fields.canView("personnelTeam", "people") && fields.canView("personnelCapacity", "people"));
             row.setPeople(source.getPeople());
@@ -699,27 +705,60 @@ public class PersonnelService {
         design.validateRequired("personnelCapacity", row, old);
     }
 
-    /** 检查建档范围 -> 写入班组日人力和扩展 -> 提交后发布不含员工资料的审计。 */
+    /** 省略截止日期按单日处理 -> 核对正序及跨度 -> 按自然日展开并筛选星期，无命中时拒绝。 */
+    static List<LocalDate> capacityDates(LocalDate start, LocalDate end, List<Integer> weekdays) {
+        // 限定在数据库 DATE 可存储的公历范围内，避免构造超界日期。
+        var last = end == null ? start : end;
+        // 先比较再展开，避免异常输入消耗过多内存。
+        check(start.getYear() >= 1000 && last.getYear() <= 9999 && !last.isBefore(start)
+                && ChronoUnit.DAYS.between(start, last) < MAX_CAPACITY_DAYS, "工作日期应先于或等于截止日期，最多连续登记31天");
+        // datesUntil 不含终点。按日期过滤星期，重复选择的星期不会重复建档。
+        var dates = start.datesUntil(last.plusDays(1))
+                .filter(day -> weekdays == null || weekdays.contains(day.getDayOfWeek().getValue())).toList();
+        // 未命中时不能返回空主键或伪成功。
+        check(!dates.isEmpty(), "所选日期内没有符合条件的星期");
+        return dates;
+    }
+
+    /** 检查日期与建档范围 -> 锁定班组 -> 逐日保存档案和扩展并安排提交后审计，任一天失败整批回滚。 */
     @Transactional(rollbackFor = Exception.class)
     public String createCapacity(CapacityAddDTO input) {
-        // 服务端生成归属及版本。
+        // 校验起止日和班组的字段权后才访问班组标准。
         checkCreation("personnelCapacity", input);
-        var row = BeanUtil.copy(input, CapacityEntity.class);
-        row.setDepartmentId(department(DataScopeTypeEnum.PERSONNEL_CAPACITY));
-        row.setVersion(1);
-        // 先复核班组和字段，再写入。
-        normalize(row, null);
-        RequestUtil.verifyCurrentSession();
-        try {
-            // 唯一冲突不向调用方透露其他部门资料。
-            check(capacityDao.insert(row) == 1, "未能保存班组日人力");
-        } catch (DuplicateKeyException conflict) {
-            throw duplicate();
+        require(fields.canView("personnelCapacity", "teamId"));
+        // 锁前限定跨度，按日期顺序写入。
+        var dates = capacityDates(input.getWorkDate(), input.getEndDate(), input.getWeekdays());
+        // 同一批次共用建档部门和锁定后的标准，禁止提交中途切换班组。
+        var departmentId = department(DataScopeTypeEnum.PERSONNEL_CAPACITY);
+        var source = activeTeam(input.getTeamId());
+        // 保持原有单日接口的返回契约，连续日期返回首日主键。
+        String firstId = null;
+        for (var day : dates) {
+            // 各日单独分配主键、版本和扩展值，不能复用已插入实体。
+            var row = BeanUtil.copy(input, CapacityEntity.class);
+            row.setDepartmentId(departmentId);
+            row.setWorkDate(day);
+            row.setVersion(1);
+            // 逐日复核公司规则和单日工时上限，实际写入前校验当前会话。
+            normalize(row, null, source);
+            RequestUtil.verifyCurrentSession();
+            try {
+                // 班组、日期组合唯一，已存在的记录不覆盖。
+                check(capacityDao.insert(row) == 1, "未能保存班组日人力");
+            } catch (DuplicateKeyException conflict) {
+                // 不透露既有记录的人员或归属。
+                throw duplicate();
+            }
+            // 即使未填写扩展也需验证必填，失败时回滚同批日期。
+            design.save("personnelCapacity", row.getId(), input.getExtensions(), true);
+            // 每一条新档在事务提交后独立记录版本事件。
+            audit(DataChangeLogBusinessTypeEnum.PERSONNEL_CAPACITY_VALUE, row.getId(), null, "班组日人力");
+            // 首日 ID 使用字符串对外返回。
+            if (firstId == null) firstId = row.getId().toString();
         }
-        // 未提交扩展时也校验必填，失败回滚。
-        design.save("personnelCapacity", row.getId(), input.getExtensions(), true);
-        audit(DataChangeLogBusinessTypeEnum.PERSONNEL_CAPACITY_VALUE, row.getId(), null, "班组日人力");
-        return row.getId().toString();
+        // 日志只保留批次规模，不输出人力明细。
+        log.info("班组日人力 - 新增档案, days: {}", dates.size());
+        return firstId;
     }
 
     /** 在范围内加锁 -> 合并授权属性 -> 主档与扩展同事务按版本更新。 */
@@ -733,7 +772,9 @@ public class PersonnelService {
         check(old.getVersion().equals(input.getVersion()), "资料已变更，请刷新重试");
         var merged = fields.merge(BeanUtil.copy(old, CapacityUpdateDTO.class), input);
         var row = BeanUtil.copy(merged, CapacityEntity.class);
-        normalize(row, old);
+        // 始终按锁定记录复核班组，换组请求由规范化校验拒绝。
+        require(fields.canView("personnelCapacity", "teamId"));
+        normalize(row, old, activeTeam(old.getTeamId()));
         // 始终使用主键与范围双重限定，允许显式置空。
         var update = Wrappers.lambdaUpdate(CapacityEntity.class).eq(CapacityEntity::getId, old.getId());
         // 仅覆盖已改变的班组。

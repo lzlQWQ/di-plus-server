@@ -55,6 +55,16 @@ public class AttendanceRecordController {
         return ResponseDTO.ok(service.create(input));
     }
 
+    /** 复核原单新增权限 -> 同事务逐人建单 -> 返回新增张数，任一失败全部回滚。 */
+    @PostMapping("/batch")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"attendance:record:query", "attendance:record:add"}, type = "admin")
+    @Operation(summary = "批量新增考勤与人事")
+    public ResponseDTO<Integer> createBatch(@Valid @RequestBody AttendanceRecordBatchAddDTO input) {
+        // 逐人复核来源、字段及动态值，返回数量。
+        return ResponseDTO.ok(service.createBatch(input));
+    }
+
     /** 复核接口权限 -> 修改考勤与人事，失败由统一异常处理。 */
     @PutMapping
     @RepeatSubmit

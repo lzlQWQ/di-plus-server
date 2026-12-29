@@ -38,6 +38,17 @@ public class CapacityAddDTO {
     @NotNull(message = "请检查工作日期")
     private LocalDate workDate;
 
+    /** 连续建档的截止日期，含当日。留空时仅创建工作日期当天的记录。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "workDate")
+    private LocalDate endDate;
+
+    /** 指定建档星期，周一至周日依次为 1 到 7。省略时包含所有自然日。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "workDate")
+    @Size(min = 1, max = 7, message = "请选择登记星期")
+    private List<@NotNull @Min(1) @Max(7) Integer> weekdays;
+
     /** 基础人数。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP)

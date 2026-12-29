@@ -35,6 +35,10 @@ import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperatio
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import org.springframework.transaction.annotation.Isolation;
 import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.YearMonth;
@@ -96,6 +100,7 @@ public class AttendanceRecordService extends ServiceImpl<AttendanceRecordDao, At
     private static final DataScopeTypeEnum SCOPE = DataScopeTypeEnum.ATTENDANCE_RECORD;
     private final PersonnelService personnel;
     private final AttendanceRuleService rules;
+    private final AttendanceFreezeDao freezes;
     private final DataScopeOperations scopes;
     private final DataScopeResolver resolver;
     private final BizNoUtil numbers;
@@ -192,6 +197,30 @@ public class AttendanceRecordService extends ServiceImpl<AttendanceRecordDao, At
         check(super.save(row), "新增失败");
         design.save(RESOURCE, row.getId(), input.getExtensions(), true);
         return row.getId();
+    }
+
+    /** 核验批次唯一员工 -> 按主键顺序经代理新建每张原单 -> 任一失败整批回滚。 */
+    @Transactional(rollbackFor = Exception.class)
+    public int createBatch(AttendanceRecordBatchAddDTO input) {
+        // 仅记录数量，避免审计日志散落人员信息。
+        log.info("考勤与人事 - 批量新增, count: {}", input.getItems().size());
+        // 外部应用必须同时获准单张建单，批量授权不能绕过原入口。
+        RequestUtil.requireOpenRoute("POST /openapi/attendance/record");
+        // 在首次写入和发号之前排除同一人多次提交。
+        var items = batchItems(input);
+        // 使用原新增入口，保留逐字段授权、来源行锁、动态必填与逐单审计。
+        items.forEach(item -> self.getObject().create(item));
+        return items.size();
+    }
+
+    /** 排除重复员工 -> 依主键固定加锁顺序，避免两批名单相反导致相互等待。 */
+    static List<AttendanceRecordAddDTO> batchItems(AttendanceRecordBatchAddDTO input) {
+        // 入口已逐项校验必填员工，业务批内再按员工主键检查重复。
+        var items = input.getItems();
+        check(items.stream().map(AttendanceRecordAddDTO::getEmployeeId).distinct().count() == items.size(),
+                "同一批次每位员工只能选择一次");
+        // 保留原 DTO，避免复制时丢失动态字段。
+        return items.stream().sorted(Comparator.comparing(AttendanceRecordAddDTO::getEmployeeId)).toList();
     }
 
     /** 校验字段和范围 -> 按版本保存主记录及扩展 -> 审计以原单主键归属。 */
@@ -352,6 +381,12 @@ public class AttendanceRecordService extends ServiceImpl<AttendanceRecordDao, At
         check(row.getVersion().equals(item.version()), "单据已变化，请刷新");
         check(allowed(row, target), "当前单据不可执行该操作");
         validateSource(row, target == RecordStatus.APPROVED);
+        if (target == RecordStatus.APPROVED || row.getStatus() == RecordStatus.APPROVED) {
+            // 仅进入或退出汇总的状态变化会改变结果。员工锁内用当前读检查跨月周班。
+            var periods = affectedPeriods(row);
+            check(periods.isEmpty() || freezes.lockedPeriod(row.getEmployeeId(), periods) == null,
+                    "该单涉及已冻结的考勤日或月份，请先在日月考勤中解除冻结");
+        }
         if (target == RecordStatus.APPROVED) {
             // 员工锁定后再做当前读，全局排重不能被部门范围分隔。
             check(super.baseMapper.occupied(row).stream().noneMatch(other -> conflict(row, other)),
@@ -429,7 +464,8 @@ public class AttendanceRecordService extends ServiceImpl<AttendanceRecordDao, At
                 "员工不存在或无权访问");
         // 前月最后一周的排班可覆盖到本月第一周。
         var month = YearMonth.parse(query.getMonth());
-        var wrapper = super.lambdaQuery().select(AttendanceRecordEntity::getDay, AttendanceRecordEntity::getKind,
+        var wrapper = super.lambdaQuery().select(AttendanceRecordEntity::getId, AttendanceRecordEntity::getVersion,
+                        AttendanceRecordEntity::getDay, AttendanceRecordEntity::getKind,
                         AttendanceRecordEntity::getRuleId, AttendanceRecordEntity::getWeekMask,
                         AttendanceRecordEntity::getStartMinute, AttendanceRecordEntity::getEndMinute,
                         AttendanceRecordEntity::getPresent)
@@ -441,7 +477,154 @@ public class AttendanceRecordService extends ServiceImpl<AttendanceRecordDao, At
         var rows = scopes.query(wrapper, SCOPE, AttendanceRecordEntity::getDepartmentId).list();
         var sources = rules.referenced(rows.stream().map(AttendanceRecordEntity::getRuleId)
                 .filter(Objects::nonNull).collect(Collectors.toSet()));
-        return summarize(month, rows, sources, salary ? query : null);
+        // 部分记录小计不能替代可办理的正式结果。冻结权限与试算工资权限互相独立。
+        var result = summarize(month, rows, sources, salary ? query : null);
+        if (result.size() > 1 && resolver.resolve(SCOPE).kind() == ResolvedDataScope.Kind.ALL
+                && fields.canView("attendanceSummary", "frozen") && fields.canView("attendanceSummary", "period")) {
+            // 员工已通过来源范围检查，限定为当前自然月存在的日与月，不做逐日取数。
+            var states = freezes.selectList(Wrappers.lambdaQuery(AttendanceFreezeEntity.class)
+                            .select(AttendanceFreezeEntity::getPeriod, AttendanceFreezeEntity::getFrozen, AttendanceFreezeEntity::getVersion)
+                            .eq(AttendanceFreezeEntity::getEmployeeId, query.getEmployeeId())
+                            .in(AttendanceFreezeEntity::getPeriod, result.stream().map(AttendanceSummaryVO::getPeriod).toList()))
+                    .stream().collect(Collectors.toMap(AttendanceFreezeEntity::getPeriod, state -> state));
+            // 只在有全部考勤汇总字段时允许对当前结果发起操作，不能盲审受限列。
+            boolean complete = List.of("scheduled", "worked", "leaveMinutes", "paidMinutes", "overtime", "late",
+                    "early", "missing", "rollCalls").stream().allMatch(key -> fields.canView("attendanceSummary", key));
+            // 每张单据至多展开一次，跨月工作日同时进入两个自然月的来源集合。
+            var byPeriod = new HashMap<String, List<AttendanceRecordEntity>>();
+            if (complete) {
+                for (var source : rows) {
+                    // 不参与出勤汇总的人事单没有期间，跳过。
+                    affectedPeriods(source).forEach(period -> byPeriod.computeIfAbsent(period, key -> new ArrayList<>()).add(source));
+                }
+            }
+            for (var item : result) {
+                // 日冻结与月冻结互不覆盖，未生成状态行时使用版本零。
+                var state = states.get(item.getPeriod());
+                item.setFrozen(state != null && state.getFrozen());
+                if (complete) {
+                    // 绑定员工、期间、来源版本，防止跨员工复用及预览后来源变化。
+                    item.setVersion(state == null ? 0 : state.getVersion());
+                    item.setRevision(revision(query.getEmployeeId(), item.getPeriod(), byPeriod.get(item.getPeriod())));
+                }
+            }
+        }
+        return result;
+    }
+
+    /** 以汇总的日期归属判定影响 -> 仅返回实际出勤日及其月份，非汇总单为空。 */
+    static Set<String> affectedPeriods(AttendanceRecordEntity row) {
+        // 周班最多七天，普通单按开始日期入账。
+        int days = row.getKind() == RecordKind.SCHEDULE ? 7 : 1;
+        // 同一个月只检查一次，跨月周班同时检查两个月份。
+        var periods = new TreeSet<String>();
+        for (int offset = 0; offset < days; offset++) {
+            // 与汇总共用掩码和业务类型判断。
+            var date = row.getDay().plusDays(offset);
+            if (covers(date, row)) {
+                periods.add(date.toString());
+                periods.add(YearMonth.from(date).toString());
+            }
+        }
+        return periods;
+    }
+
+    /** 已按期间分组的来源 -> 按原单主键排序 -> 形成不暴露原始单号的核对值。 */
+    static String revision(Long employeeId, String period, List<AttendanceRecordEntity> rows) {
+        // 单据版本覆盖所有会影响统计的原单改动，已引用的规则时间禁止直接变更。
+        var source = rows.stream()
+                .sorted(Comparator.comparing(AttendanceRecordEntity::getId))
+                .map(row -> row.getId() + ":" + row.getVersion()).collect(Collectors.joining(","));
+        // 同一自然月不同统计对象不能互换凭据。
+        var content = employeeId + "/" + period + "/" + source;
+        try {
+            // 统一输出小写十六进制，避开大整数精度问题。
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(content.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            // 缺少标准算法时中止冻结，不降级为无版本操作。
+            log.error("考勤管理 - 来源校验失败, period: {}", period, e);
+            throw new IllegalStateException("考勤来源校验失败", e);
+        }
+    }
+
+    /** 锁定可见员工 -> 重算来源与版本 -> 检查日月限制 -> 同事务冻结或恢复。 */
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    public int changeFreeze(AttendanceFreezeUpdateDTO input, boolean frozen) {
+        // 仅记录动作，员工和具体出勤原值不写入日志。
+        log.info("日月考勤 - 变更冻结状态, frozen: {}", frozen);
+        // 查汇总、员工及来源单据所需外部授权各自独立。
+        RequestUtil.requireOpenRoute("GET /openapi/attendance/summary");
+        RequestUtil.requireOpenRoute("GET /openapi/business/personnel/employees/{id}");
+        check(resolver.resolve(SCOPE).kind() == ResolvedDataScope.Kind.ALL, "只有完整考勤记录范围可以办理冻结或解冻");
+        // 与审批、撤审使用同一把员工锁。读已提交确保等待期间新完成的审批参与复核。
+        check(personnel.lockHistoricalEmployeeNames(List.of(input.getEmployeeId())).containsKey(input.getEmployeeId()),
+                "员工不存在或无权查看");
+        // 参数只取员工和自然月，日值必须真实存在于服务端汇总结果。
+        var query = new AttendanceSummaryQueryDTO();
+        query.setEmployeeId(input.getEmployeeId());
+        query.setMonth(input.getPeriod().substring(0, 7));
+        var rows = summary(query, false);
+        verifyFreeze(input, frozen, rows);
+        // 所有条件通过才写入，原行主键由服务端按员工和期间获取。
+        RequestUtil.verifyCurrentSession();
+        if (input.getVersion() == 0) {
+            // 首次操作只能冻结，创建后从版本一开始，解冻不删行。
+            self.getObject().insertFreeze(input);
+        } else {
+            // 唯一索引命中已存在的状态行，按前态与原版本更新。
+            var row = freezes.selectOne(Wrappers.lambdaQuery(AttendanceFreezeEntity.class)
+                    .select(AttendanceFreezeEntity::getId).eq(AttendanceFreezeEntity::getEmployeeId, input.getEmployeeId())
+                    .eq(AttendanceFreezeEntity::getPeriod, input.getPeriod()));
+            check(row != null, "冻结记录已变化，请刷新");
+            self.getObject().updateFreeze(row.getId(), input, frozen);
+        }
+        return 1;
+    }
+
+    /** 先核月状态 -> 再核日、月范围和来源版本 -> 只允许有效状态切换。 */
+    static void verifyFreeze(AttendanceFreezeUpdateDTO input, boolean frozen, List<AttendanceSummaryVO> rows) {
+        // 月冻结期间不能单独改变某天的冻结状态；月解冻保留原有日冻结。
+        check(rows.getFirst().getPeriod().equals(input.getPeriod()) || !Boolean.TRUE.equals(rows.getFirst().getFrozen()),
+                "请先解除当月考勤冻结");
+        // 不接受空月份、不可见结果、虚假日期以及展示后的版本变化。
+        var current = rows.stream().filter(row -> input.getPeriod().equals(row.getPeriod())).findFirst().orElse(null);
+        check(current != null && input.getVersion().equals(current.getVersion())
+                && input.getRevision().equals(current.getRevision()), "请核对汇总字段权限，刷新后重试");
+        check(!Objects.equals(current.getFrozen(), frozen), "冻结状态已变化，请刷新");
+    }
+
+    /** 经事务代理登记首次冻结 -> 以新状态行主键关联审计。 */
+    @Transactional(rollbackFor = Exception.class)
+    @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.ATTENDANCE_FREEZE_VALUE,
+            action = DataChangeLogActionEnum.INSERT, targetDataId = "#result", operation = "冻结日月考勤")
+    public Long insertFreeze(AttendanceFreezeUpdateDTO input) {
+        // 员工与期间已在当前事务锁内复核。
+        var row = new AttendanceFreezeEntity();
+        row.setEmployeeId(input.getEmployeeId());
+        row.setPeriod(input.getPeriod());
+        row.setVersion(1);
+        row.setFrozen(true);
+        // 唯一键阻止同一日或同一月重复创建。
+        check(freezes.insert(row) == 1, "冻结失败，请刷新");
+        return row.getId();
+    }
+
+    /** 原员工与期间复核 -> 状态及版本条件更新 -> 保留原冻结行审计。 */
+    @Transactional(rollbackFor = Exception.class)
+    @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.ATTENDANCE_FREEZE_VALUE,
+            action = DataChangeLogActionEnum.UPDATE, targetDataId = "#id", operation = "变更日月考勤冻结状态")
+    public Long updateFreeze(Long id, AttendanceFreezeUpdateDTO input, boolean frozen) {
+        // 乐观锁由 MP 处理，只传预期版本和目标状态。
+        var patch = new AttendanceFreezeEntity();
+        patch.setFrozen(frozen);
+        patch.setVersion(input.getVersion());
+        // 身份、原期间和相反状态同时命中才允许操作。
+        var condition = Wrappers.lambdaUpdate(AttendanceFreezeEntity.class).eq(AttendanceFreezeEntity::getId, id)
+                .eq(AttendanceFreezeEntity::getEmployeeId, input.getEmployeeId())
+                .eq(AttendanceFreezeEntity::getPeriod, input.getPeriod())
+                .eq(AttendanceFreezeEntity::getFrozen, !frozen);
+        check(freezes.update(patch, condition) == 1, "冻结状态已变化，请刷新");
+        return id;
     }
 
     /** 展开批准的周班 -> 同日调班覆盖 -> 合计有效出勤与单次月末金额。 */
@@ -539,23 +722,37 @@ public class AttendanceRecordService extends ServiceImpl<AttendanceRecordDao, At
         // 无排班只计算已核实的加班，不产生正常工时。
         overtime.and(clock);
         if (shift != null) {
-            int from = shift.getStartMinute();
-            int until = shift.getEndMinute();
-            // 休息分钟未指定固定起止时，以净工时封顶；批准假别优先占用额度。
-            int capacity = until - from - Objects.requireNonNullElse(shift.getBreakMinutes(), 0);
-            item.setScheduled(capacity);
-            item.setLeaveMinutes(Math.min(capacity, leave.get(from, until).cardinality()));
-            item.setPaidMinutes(Math.min(item.getLeaveMinutes(), paid.get(from, until).cardinality()));
-            item.setWorked(Math.min(capacity - item.getLeaveMinutes(), clock.get(from, until).cardinality()));
-            overtime.clear(from, until);
-            // 请假视为在场以免重复计迟到和早退。全天未到且未请足计缺卡。
-            clock.or(leave);
-            var covered = clock.get(from, until);
-            if (item.getWorked() == 0 && item.getLeaveMinutes() < capacity) {
-                item.setMissing(1);
-            } else if (!covered.isEmpty() && item.getWorked() + item.getLeaveMinutes() < capacity) {
-                item.setLate(Math.max(0, covered.nextSetBit(0) - Objects.requireNonNullElse(shift.getTolerance(), 0)));
-                item.setEarly(until - from - covered.length());
+            // 三段按起止分别计分，段间的打卡仅在有加班审批时计入加班。
+            Integer[] starts = {shift.getStartMinute(), shift.getSecondStartMinute(), shift.getThirdStartMinute()};
+            Integer[] ends = {shift.getEndMinute(), shift.getSecondEndMinute(), shift.getThirdEndMinute()};
+            // 多段班次不能另设休息分钟，单段仍兼容历史净额上限。
+            int rest = Objects.requireNonNullElse(shift.getBreakMinutes(), 0);
+            for (int segment = 0; segment < starts.length && starts[segment] != null; segment++) {
+                // 每段只统计左闭右开范围内的打卡、假别和迟早退。
+                int from = starts[segment];
+                int until = ends[segment];
+                int capacity = until - from - rest;
+                // 请假优先占用班内额度，后续出勤以剩余净额封顶。
+                var excused = leave.get(from, until);
+                var covered = clock.get(from, until);
+                int absent = Math.min(capacity, excused.cardinality());
+                int worked = Math.min(capacity - absent, covered.cardinality());
+                item.setScheduled(item.getScheduled() + capacity);
+                item.setLeaveMinutes(item.getLeaveMinutes() + absent);
+                item.setPaidMinutes(item.getPaidMinutes() + Math.min(absent, paid.get(from, until).cardinality()));
+                item.setWorked(item.getWorked() + worked);
+                // 完整班内区间都不计加班，已批请假不重复计迟到、早退或缺卡。
+                overtime.clear(from, until);
+                covered.or(excused);
+                if (worked == 0 && absent < capacity) {
+                    // 同日多段缺卡仅累计一天。
+                    item.setMissing(1);
+                } else if (!covered.isEmpty() && worked + absent < capacity) {
+                    // 逐段累计迟早退，宽限按段计算。
+                    int tolerance = Objects.requireNonNullElse(shift.getTolerance(), 0);
+                    item.setLate(item.getLate() + Math.max(0, covered.nextSetBit(0) - tolerance));
+                    item.setEarly(item.getEarly() + until - from - covered.length());
+                }
             }
         }
         item.setOvertime(overtime.cardinality());

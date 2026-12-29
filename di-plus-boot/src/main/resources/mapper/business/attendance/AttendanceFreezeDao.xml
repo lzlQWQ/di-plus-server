@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.attendance.dao.AttendanceFreezeDao">
+    <!-- 仅在已锁定的员工下检查冲突，无人员或时间原值返回。 -->
+    <select id="lockedPeriod" resultType="java.lang.Long">
+        SELECT id FROM attendance_freeze
+        WHERE employee_id = #{employeeId} AND frozen = 1 AND period IN
+        <foreach collection="periods" item="period" open="(" close=")" separator=",">#{period}</foreach>
+        ORDER BY period LIMIT 1 FOR UPDATE
+    </select>
+</mapper>

@@ -126,6 +126,10 @@ public class AttendanceRuleService extends ServiceImpl<AttendanceRuleDao, Attend
         if (input.getName() != null) checkCreate("name");
         if (input.getStartMinute() != null) checkCreate("startMinute");
         if (input.getEndMinute() != null) checkCreate("endMinute");
+        if (input.getSecondStartMinute() != null) checkCreate("secondStartMinute");
+        if (input.getSecondEndMinute() != null) checkCreate("secondEndMinute");
+        if (input.getThirdStartMinute() != null) checkCreate("thirdStartMinute");
+        if (input.getThirdEndMinute() != null) checkCreate("thirdEndMinute");
         if (input.getBreakMinutes() != null) checkCreate("breakMinutes");
         if (input.getTolerance() != null) checkCreate("tolerance");
         if (input.getPaid() != null) checkCreate("paid");
@@ -165,6 +169,10 @@ public class AttendanceRuleService extends ServiceImpl<AttendanceRuleDao, Attend
             check(Objects.equals(row.getName(), old.getName())
                     && Objects.equals(row.getStartMinute(), old.getStartMinute())
                     && Objects.equals(row.getEndMinute(), old.getEndMinute())
+                    && Objects.equals(row.getSecondStartMinute(), old.getSecondStartMinute())
+                    && Objects.equals(row.getSecondEndMinute(), old.getSecondEndMinute())
+                    && Objects.equals(row.getThirdStartMinute(), old.getThirdStartMinute())
+                    && Objects.equals(row.getThirdEndMinute(), old.getThirdEndMinute())
                     && Objects.equals(row.getBreakMinutes(), old.getBreakMinutes())
                     && Objects.equals(row.getTolerance(), old.getTolerance())
                     && Objects.equals(row.getPaid(), old.getPaid()), "已引用的规则只能改停用标记或备注");
@@ -181,6 +189,10 @@ public class AttendanceRuleService extends ServiceImpl<AttendanceRuleDao, Attend
         update.set(!Objects.equals(old.getName(), row.getName()), AttendanceRuleEntity::getName, row.getName());
         update.set(!Objects.equals(old.getStartMinute(), row.getStartMinute()), AttendanceRuleEntity::getStartMinute, row.getStartMinute());
         update.set(!Objects.equals(old.getEndMinute(), row.getEndMinute()), AttendanceRuleEntity::getEndMinute, row.getEndMinute());
+        update.set(!Objects.equals(old.getSecondStartMinute(), row.getSecondStartMinute()), AttendanceRuleEntity::getSecondStartMinute, row.getSecondStartMinute());
+        update.set(!Objects.equals(old.getSecondEndMinute(), row.getSecondEndMinute()), AttendanceRuleEntity::getSecondEndMinute, row.getSecondEndMinute());
+        update.set(!Objects.equals(old.getThirdStartMinute(), row.getThirdStartMinute()), AttendanceRuleEntity::getThirdStartMinute, row.getThirdStartMinute());
+        update.set(!Objects.equals(old.getThirdEndMinute(), row.getThirdEndMinute()), AttendanceRuleEntity::getThirdEndMinute, row.getThirdEndMinute());
         update.set(!Objects.equals(old.getBreakMinutes(), row.getBreakMinutes()), AttendanceRuleEntity::getBreakMinutes, row.getBreakMinutes());
         update.set(!Objects.equals(old.getTolerance(), row.getTolerance()), AttendanceRuleEntity::getTolerance, row.getTolerance());
         update.set(!Objects.equals(old.getPaid(), row.getPaid()), AttendanceRuleEntity::getPaid, row.getPaid());
@@ -195,6 +207,12 @@ public class AttendanceRuleService extends ServiceImpl<AttendanceRuleDao, Attend
         // 名称沿用大小写且保留旧分隔符。
         row.setName(row.getName().strip());
         check(row.getDisabledFlag() != null, "请指定启停状态");
+        // 非班次类别不能携带排班时间，第三段必须跟在完整第二段之后。
+        check((row.getSecondStartMinute() == null) == (row.getSecondEndMinute() == null)
+                && (row.getThirdStartMinute() == null) == (row.getThirdEndMinute() == null),
+                "请成对填写各段上下班时间");
+        check(row.getThirdStartMinute() == null || row.getSecondStartMinute() != null, "请先填写第二段班次");
+        check(row.getSecondStartMinute() == null || row.getKind() == RuleKind.SHIFT, "只有班次允许分段");
         if (row.getKind() == RuleKind.LEAVE) {
             // 假别不承载班次时段。
             check(row.getPaid() != null && row.getStartMinute() == null && row.getEndMinute() == null
@@ -213,6 +231,21 @@ public class AttendanceRuleService extends ServiceImpl<AttendanceRuleDao, Attend
         int duration = row.getEndMinute() - row.getStartMinute();
         check(duration > 0 && duration <= 1440 && duration > Objects.requireNonNullElse(row.getBreakMinutes(), 0)
                 && duration > Objects.requireNonNullElse(row.getTolerance(), 0), "班次净时长须大于零且班次跨度不超过一天");
+        if (row.getSecondStartMinute() != null) {
+            // 段间空档已扣除，不能重复扣减未指定位置的休息时间。
+            check(Objects.requireNonNullElse(row.getBreakMinutes(), 0) == 0, "分段班次请用段间空档表示休息时间");
+            // 各段分别适用宽限；起止以第一段所在日的零点为基准。
+            int tolerance = Objects.requireNonNullElse(row.getTolerance(), 0);
+            check(row.getSecondStartMinute() >= row.getEndMinute()
+                    && row.getSecondEndMinute() - row.getSecondStartMinute() > tolerance
+                    && row.getSecondEndMinute() - row.getStartMinute() <= 1440, "请核对第二段时间、宽限及全天跨度");
+            if (row.getThirdStartMinute() != null) {
+                // 第三段不能回穿第二段或延伸到下一次起班之后。
+                check(row.getThirdStartMinute() >= row.getSecondEndMinute()
+                        && row.getThirdEndMinute() - row.getThirdStartMinute() > tolerance
+                        && row.getThirdEndMinute() - row.getStartMinute() <= 1440, "请核对第三段时间、宽限及全天跨度");
+            }
+        }
     }
 
     /** 复核原权限 -> 保留停用规则在原单上的历史名称。 */
@@ -255,10 +288,21 @@ public class AttendanceRuleService extends ServiceImpl<AttendanceRuleDao, Attend
         var result = new HashMap<Long,AttendanceRuleEntity>();
         super.lambdaQuery().select(AttendanceRuleEntity::getId, AttendanceRuleEntity::getKind,
                 AttendanceRuleEntity::getStartMinute, AttendanceRuleEntity::getEndMinute,
+                AttendanceRuleEntity::getSecondStartMinute, AttendanceRuleEntity::getSecondEndMinute,
+                AttendanceRuleEntity::getThirdStartMinute, AttendanceRuleEntity::getThirdEndMinute,
                 AttendanceRuleEntity::getBreakMinutes, AttendanceRuleEntity::getTolerance,
                 AttendanceRuleEntity::getPaid).in(AttendanceRuleEntity::getId, ids).list()
                 .forEach(row -> result.put(row.getId(), row));
         check(result.size() == ids.size(), "考勤规则缺失，请核对原单");
+        // 仅分段班次需要额外来源授权，旧单段班次的统计权限不变。
+        if (result.values().stream().anyMatch(rule -> rule.getSecondStartMinute() != null)) {
+            check(fields.canView(RESOURCE, "secondStartMinute") && fields.canView(RESOURCE, "secondEndMinute"),
+                    "缺少第二段班次查看权限");
+        }
+        if (result.values().stream().anyMatch(rule -> rule.getThirdStartMinute() != null)) {
+            check(fields.canView(RESOURCE, "thirdStartMinute") && fields.canView(RESOURCE, "thirdEndMinute"),
+                    "缺少第三段班次查看权限");
+        }
         return result;
     }
 }

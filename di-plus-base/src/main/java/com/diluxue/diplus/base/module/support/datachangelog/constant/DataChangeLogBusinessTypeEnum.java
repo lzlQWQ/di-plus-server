@@ -110,6 +110,8 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
     SALES_PACKAGING(DataChangeLogBusinessTypeEnum.SALES_PACKAGING_VALUE, "客户包装与短溢", true),
     PERSONNEL_EMPLOYEE(DataChangeLogBusinessTypeEnum.PERSONNEL_EMPLOYEE_VALUE, "业务员工", true),
     ATTENDANCE_RECORD(DataChangeLogBusinessTypeEnum.ATTENDANCE_RECORD_VALUE, "考勤与人事", true),
+    /** 冻结范围和版本仅允许由有权读取考勤的业务入口核对。 */
+    ATTENDANCE_FREEZE(DataChangeLogBusinessTypeEnum.ATTENDANCE_FREEZE_VALUE, "日月考勤冻结", true),
     PERFORMANCE_ACCOUNT(DataChangeLogBusinessTypeEnum.PERFORMANCE_ACCOUNT_VALUE, "绩效与额外奖励", true),
     WORKPAY_SHEET(DataChangeLogBusinessTypeEnum.WORKPAY_SHEET_VALUE, "工票计件与工资月结", true),
     QUALITY_PHYSICAL(DataChangeLogBusinessTypeEnum.QUALITY_PHYSICAL_VALUE, "理化待转与物测单", true),
@@ -308,6 +310,8 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
     public static final int PERSONNEL_EMPLOYEE_VALUE = 1042;
     /** 考勤与人事审计编码。 */
     public static final int ATTENDANCE_RECORD_VALUE = 1043;
+    /** 日月考勤冻结与解除的独立审计编码。 */
+    public static final int ATTENDANCE_FREEZE_VALUE = 2136;
     /** 绩效与额外奖励审计编码。 */
     public static final int PERFORMANCE_ACCOUNT_VALUE = 1044;
     /** 工票计件与工资月结审计编码。 */

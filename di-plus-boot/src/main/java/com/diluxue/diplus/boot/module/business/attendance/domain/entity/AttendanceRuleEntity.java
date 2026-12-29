@@ -35,6 +35,18 @@ public class AttendanceRuleEntity extends BaseEntity {
     /** 结束分钟。 */
     private Integer endMinute;
 
+    /** 第二段开始分钟。 */
+    private Integer secondStartMinute;
+
+    /** 第二段结束分钟。 */
+    private Integer secondEndMinute;
+
+    /** 第三段开始分钟。 */
+    private Integer thirdStartMinute;
+
+    /** 第三段结束分钟。 */
+    private Integer thirdEndMinute;
+
     /** 休息分钟。 */
     private Integer breakMinutes;
 
