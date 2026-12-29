@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.stock.dao.FinishedLotDao">
+    <!-- 配货扣除实际销售量。合并单单列，不再重复列出它的负调整占用。 -->
+    <select id="claims" resultType="com.diluxue.diplus.boot.module.business.stock.dao.FinishedLotDao$Claim">
+        SELECT c.id,c.document_id,c.kind,c.quantity,c.cooperation,c.merged FROM (
+            SELECT l.id,d.id AS document_id,d.kind,
+                   IF(m.id IS NOT NULL,l.quantity,
+                      <include refid="com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao.stockPendingQuantity"/>) AS quantity,
+                   0 AS cooperation,m.id IS NOT NULL AS merged
+            FROM stock_line l JOIN stock_document d ON d.id=l.document_id AND d.deleted=0
+            LEFT JOIN stock_finished_change m ON m.document_id=d.id AND m.lot_id=l.lot_id
+            WHERE l.deleted=0 AND l.lot_id=#{id} AND (m.id IS NOT NULL
+                  OR d.status IN ('DRAFT','SUBMITTED','APPROVED') OR (d.status='POSTED' AND d.kind='allocate'))
+            UNION ALL
+            SELECT l.id,d.id,d.kind,l.quantity,1,0
+            FROM cooperation_line l JOIN cooperation_document d ON d.id=l.document_id AND d.deleted=0
+            WHERE l.deleted=0 AND l.source_line_id=#{id} AND d.status IN ('DRAFT','APPROVED')
+                AND d.kind IN ('buyreturn','processreturn')
+        ) c WHERE c.merged=1 OR c.quantity>0 ORDER BY c.id DESC
+    </select>
+    <select id="pending" resultType="boolean" useCache="false" flushCache="true">
+        SELECT EXISTS (SELECT 1 FROM stock_line l JOIN stock_document d ON d.id=l.document_id AND d.deleted=0
+            WHERE l.deleted=0 AND d.status IN ('DRAFT','SUBMITTED','APPROVED')
+                AND l.lot_id IN <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>)
+    </select>
+    <!-- 保留来源类别以及价格、备注、外购或加工来源行。调拨来自不同原批不可合并。 -->
+    <select id="compatible" resultType="int">
+        SELECT IF(COUNT(*)=1,MAX(g.amount),0) FROM (
+            SELECT COUNT(*) AS amount FROM (
+                SELECT d.kind,l.price,l.line_remark,l.lot_id AS root_id,d.factory_id AS owner_id
+                FROM stock_line l JOIN stock_document d ON d.id=l.document_id AND d.deleted=0
+                WHERE l.deleted=0 AND d.status='POSTED' AND d.kind IN ('selfin','otherin','transfer')
+                    AND l.id IN <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
+                UNION ALL
+                SELECT d.kind,l.price,l.line_remark,l.source_line_id,d.source_id
+                FROM cooperation_line l JOIN cooperation_document d ON d.id=l.document_id AND d.deleted=0
+                WHERE l.deleted=0 AND d.status='POSTED' AND d.kind IN ('buyin','processin')
+                    AND l.id IN <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
+            ) a GROUP BY a.kind,a.price,a.line_remark,a.root_id,a.owner_id
+        ) g
+    </select>
+</mapper>
