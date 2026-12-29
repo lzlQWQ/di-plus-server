@@ -5,6 +5,7 @@ import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.boot.module.business.automation.service.AutomationService;
 import com.diluxue.diplus.boot.module.business.order.domain.dto.OrderActionDTO;
 import com.diluxue.diplus.boot.module.business.order.domain.dto.OrderLineAddDTO;
+import com.diluxue.diplus.boot.module.business.order.domain.dto.RequisitionPurchaseDTO.Selection;
 import com.diluxue.diplus.boot.module.business.order.domain.dto.TradeOrderAddDTO;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
@@ -15,8 +16,11 @@ import com.diluxue.diplus.boot.module.business.stock.service.StockReferences;
 import jakarta.validation.Validator;
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
@@ -44,10 +48,98 @@ public class PurchaseAutomation {
     private final ObjectProvider<StockReferences> stock;
 
     /** 申购可传递的字段。单据专有属性、自由文本附件及动态字段不跨单复制。 */
-    private static final List<String> HEAD = List.of("orderDate", "deliveryDate", "partyId", "companyId",
+    private static final List<String> HEAD = List.of("orderDate", "deliveryDate", "companyId",
             "ownerId", "currencyId", "exchangeRate", "warehouse", "lines");
     private static final List<String> LINE = List.of("itemId", "spec", "color", "colorCode", "unitName", "quantity",
             "price", "dueDate", "po", "productionNo", "sourceOrderId", "sourceOrderVersion", "sourceBomId", "sourceLineIds");
+    // 逐行选择供应商时，采购价由目标单按供应商和本次数量匹配。勿带入申购建议供应商及其单价。
+    private static final List<String> SPLIT_LINE = LINE.stream().filter(key -> !"price".equals(key)).toList();
+    private static final List<String> DESCRIPTIONS = List.of("styleCode", "orderQty", "orderColorCode", "orderColor",
+            "orderSize", "part", "singleQty", "usageUnit", "lossRate", "plannedDueDate", "purpose",
+            "mateSource", "lineSeason", "lineWave", "width", "weight");
+
+    /** 手工分批转采购只使用独立转单权，不借用审核或自动化权限。 */
+    void requireTransfer() {
+        var source = current();
+        check(source.requisition() && allowed(prefix(source) + "query") && allowed(prefix(source) + "transfer"),
+                "缺少申购查询或转单权限");
+        RequestUtil.requireOpenRoute("GET /openapi/order/" + (source.accessory() ? "accessory" : "fabric") + "-requisition/{id}");
+        check(fields.canView(source.resource, "status") && fields.canView(source.resource, "orderNo")
+                && fields.canView(source.resource, "lines") && fields.canView(source.resource + "Line", "quantity")
+                && fields.canView(source.resource + "Line", "purchasedQuantity"), "缺少申购或已转量查看权限");
+    }
+
+    /**
+     * 仅在已锁定的原申购事务内执行。先核对全批余量，再按首次出现的供应商依次走标准采购建单。
+     * @param row 已锁定的申购单
+     * @param children 当前申购下的明细
+     * @param selections 本次勾选行
+     * @return 采购草稿主键
+     */
+    List<String> purchaseBySupplier(TradeOrderEntity row, List<OrderLineEntity> children, List<Selection> selections) {
+        return createGroups(row, children, selections, purchasedQuantities(children), false);
+    }
+
+    /** 手工及自动转单共用原申购锁、逐行余额复核与分组创建，人工分批不触发自动审核。 */
+    private List<String> createGroups(TradeOrderEntity row, List<OrderLineEntity> children, List<Selection> selections,
+                                      Map<Long, BigDecimal> used, boolean automatic) {
+        var source = current();
+        var target = source.accessory() ? ACCESSORY_PURCHASE : FABRIC_PURCHASE;
+        var originals = children.stream().collect(Collectors.toMap(OrderLineEntity::getId, line -> line));
+        var groups = groupSelections(row.getId(), originals, used, selections);
+        // 与手工选单一致，仅带入双方均已授权的可选快照，不复制原申购整笔的供应商数量、匹数等。
+        var visible = DESCRIPTIONS.stream().filter(key -> fields.canView(source.resource + "Line", key)).toList();
+        var optional = target.withTarget(() -> visible.stream().filter(key -> fields.canView("fabricPurchaseLine", key)
+                && fields.canEdit("fabricPurchaseLineCreate", key)).toList());
+        var ids = new ArrayList<String>();
+        boolean approve = automatic && settings.get(PurchasePolicies.APPROVE);
+        for (var group : groups.entrySet()) {
+            var input = new TradeOrderAddDTO();
+            copyVisible(row, input, HEAD, source.resource);
+            input.setPartyId(group.getKey());
+            var lines = new ArrayList<OrderLineAddDTO>();
+            for (var selection : group.getValue()) {
+                var line = new OrderLineAddDTO();
+                var original = originals.get(selection.getId());
+                boolean sameSupplier = group.getKey().equals(row.getPartyId())
+                        && fields.canView(source.resource, "partyId");
+                copyVisible(original, line, automatic && sameSupplier ? LINE : SPLIT_LINE, source.resource + "Line");
+                copyVisible(original, line, optional, source.resource + "Line");
+                line.setRequisitionLineId(selection.getId());
+                line.setQuantity(selection.getQuantity());
+                lines.add(line);
+            }
+            input.setLines(lines);
+            ids.add(create(target, input, approve));
+        }
+        return ids;
+    }
+
+    /** 限定在同一张申购内，重复行和任何一行失效都要拒绝整批。 */
+    static Map<Long, List<Selection>> groupSelections(Long orderId, Map<Long, OrderLineEntity> originals,
+                                                      Map<Long, BigDecimal> used, List<Selection> selections) {
+        var groups = new LinkedHashMap<Long, List<Selection>>();
+        var seen = new HashSet<Long>();
+        for (var selection : selections) {
+            var id = selection.getId();
+            var line = originals.get(id);
+            check(line != null && orderId.equals(line.getOrderId()) && seen.add(id), "申购行已变更或重复，请重新选择");
+            check(line.getClosedByPurchaseId() == null, "申购余料已结案，不能继续转采购");
+            var taken = used.getOrDefault(id, BigDecimal.ZERO);
+            check(taken.compareTo(selection.getPurchasedQuantity()) == 0, "申购已转量发生变化，请刷新后重新选择");
+            check(selection.getQuantity().signum() > 0 && taken.add(selection.getQuantity()).compareTo(line.getQuantity()) <= 0,
+                    "采购数量须大于零且不超过申购剩余量");
+            groups.computeIfAbsent(selection.getPartyId(), key -> new ArrayList<>()).add(selection);
+        }
+        return groups;
+    }
+
+    /** 手工与审核自动转单都以当前事务锁定的有效采购为准，含尚未审核的采购草稿。 */
+    private Map<Long, BigDecimal> purchasedQuantities(List<OrderLineEntity> children) {
+        var ids = children.stream().map(OrderLineEntity::getId).collect(Collectors.toSet());
+        return ledger.transfers(ids, null, true).stream().collect(Collectors.toMap(
+                OrderLineEntity::getRequisitionLineId, OrderLineEntity::getQuantity, BigDecimal::add));
+    }
 
     /**
      * 审核已成功写入的申购 → 复核转单与来源字段 → 按未转量生成。
@@ -62,30 +154,51 @@ public class PurchaseAutomation {
         check(source.name().equals(row.getKind()) && "APPROVED".equals(row.getStatus())
                 && fields.canView(source.resource, "status") && fields.canView(source.resource, "orderNo")
                 && fields.canView(source.resource + "Line", "purchasedQuantity"), "缺少申购审核、转单或明细查看权限");
-        var used = ledger.transfers(children.stream().map(OrderLineEntity::getId).collect(Collectors.toSet()), null, true)
-                .stream().collect(Collectors.toMap(OrderLineEntity::getRequisitionLineId, OrderLineEntity::getQuantity, BigDecimal::add));
-        var input = new TradeOrderAddDTO();
-        copyVisible(row, input, HEAD, source.resource);
-        if (input.getPartyId() == null) {
-            var suppliers = refs.importParties();
-            check(suppliers.size() == 1 && suppliers.values().iterator().next() > 0, "请在申购单上明确选择有效供应商");
-            input.setPartyId(suppliers.values().iterator().next());
-        }
-        var lines = new ArrayList<OrderLineAddDTO>();
+        var used = purchasedQuantities(children);
+        Long fallback = null;
+        var selected = new ArrayList<Selection>();
         for (var child : children) {
             check(row.getId().equals(child.getOrderId()), "申购明细已变更");
             if (child.getClosedByPurchaseId() != null) continue;
             var remaining = child.getQuantity().subtract(used.getOrDefault(child.getId(), BigDecimal.ZERO));
             if (remaining.signum() <= 0) continue;
-            var line = new OrderLineAddDTO();
-            copyVisible(child, line, LINE, source.resource + "Line");
-            line.setRequisitionLineId(child.getId());
-            line.setQuantity(remaining);
-            lines.add(line);
+            Long party = child.getSuggestedSupplierId();
+            if (party != null) {
+                check(fields.canView(source.resource + "Line", "suggestedSupplierId"), "缺少申购行建议供应商查看权限");
+            } else if (row.getPartyId() != null) {
+                check(fields.canView(source.resource, "partyId"), "缺少申购单头建议供应商查看权限");
+                party = row.getPartyId();
+            } else {
+                if (fallback == null) {
+                    var suppliers = refs.importParties();
+                    check(suppliers.size() == 1 && suppliers.values().iterator().next() > 0, "请在申购单头或明细选择有效供应商");
+                    fallback = suppliers.values().iterator().next();
+                }
+                party = fallback;
+            }
+            var choice = new Selection();
+            choice.setId(child.getId());
+            choice.setPartyId(party);
+            choice.setPurchasedQuantity(used.getOrDefault(child.getId(), BigDecimal.ZERO));
+            choice.setQuantity(remaining);
+            selected.add(choice);
         }
-        if (lines.isEmpty()) return;
-        input.setLines(lines);
-        create(source.accessory() ? ACCESSORY_PURCHASE : FABRIC_PURCHASE, input, settings.get(PurchasePolicies.APPROVE));
+        if (!selected.isEmpty()) createGroups(row, children, selected, used, true);
+    }
+
+    /** 公司申购提交开关同时约束审核队列和直接审批。 */
+    boolean requiresRequisitionSubmit() {
+        return settings.get(PurchasePolicies.REQUISITION_SUBMIT);
+    }
+
+    /**
+     * 裁剪计划撤回前调用，按制单反查生产订单后检查是否仍有申购引用。
+     * @param planId 已锁定的裁剪计划
+     * @param mpsId 该计划制单
+     * @param deleting 删除时保留已作废的申购历史
+     */
+    public void requireExcessReleased(Long planId, Long mpsId, boolean deleting) {
+        ledger.guardExcess(planId, mpsId, deleting);
     }
 
     /** 手工转单和自动执行单独授权，面料和辅料不能共用授权。 */
@@ -165,6 +278,13 @@ public class PurchaseAutomation {
                 var action = new OrderActionDTO();
                 action.setId(Long.valueOf(id));
                 action.setVersion(0);
+                // 采购开启提交后，自动审核同样经过已授权的提交节点，失败回滚来源及所有目标。
+                if (settings.get(PurchasePolicies.SUBMIT)) {
+                    check(allowed(permission + "submit"), "缺少自动生成采购单的提交权限");
+                    RequestUtil.requireOpenRoute("PUT " + path + "/submit");
+                    service.transition(action, "submit");
+                    action.setVersion(1);
+                }
                 service.transition(action, "approve");
             }
             return id;

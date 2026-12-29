@@ -11,6 +11,8 @@ import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import com.diluxue.diplus.boot.module.business.order.domain.vo.TradeOrderExcelVO;
 import com.diluxue.diplus.boot.module.business.order.domain.dto.OrderActionDTO;
+import com.diluxue.diplus.boot.module.business.order.domain.dto.RequisitionPurchaseDTO;
+import java.util.List;
 import cn.dev33.satoken.annotation.SaCheckPermission;
 import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
@@ -80,6 +82,61 @@ public class FabricRequisitionController {
     public ResponseDTO<TradeOrderVO> queryDetail(@PathVariable Long id) {
         // 服务层统一执行数据范围、关联和业务约束校验。
         return ResponseDTO.ok(service.queryDetail(id));
+    }
+
+    /**
+     * 按供应商分批转面料采购。
+     * 执行流程：校验转单权限和选择 -> 在同一事务内校验余量并创建采购草稿。
+     * @param input 申购版本与本次选中的明细
+     * @return 按供应商首次出现顺序排列的采购单主键
+     */
+    @PostMapping("/purchases")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"order:fabricrequisition:transfer", "order:fabricrequisition:query",
+            "order:fabricpurchase:query", "order:fabricpurchase:add"}, type = "admin")
+    @Operation(summary = "按供应商分批转面料采购")
+    public ResponseDTO<List<String>> createPurchasesBySupplier(@Valid @RequestBody RequisitionPurchaseDTO input) {
+        return ResponseDTO.ok(service.purchaseBySupplier(input));
+    }
+
+    /** 面料申购单提交。核对操作权限和原版本 -> 进入统一状态流转 -> 返回成功。 */
+    @PutMapping("/submit")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"order:fabricrequisition:query", "order:fabricrequisition:submit"}, type = "admin")
+    @Operation(summary = "面料申购单提交")
+    public ResponseDTO<Void> updateSubmit(@Valid @RequestBody OrderActionDTO input) {
+        service.transition(input, "submit");
+        return ResponseDTO.ok();
+    }
+
+    /** 面料申购单撤回提交。核对操作权限和原版本 -> 进入统一状态流转 -> 返回成功。 */
+    @PutMapping("/withdraw")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"order:fabricrequisition:query", "order:fabricrequisition:withdraw"}, type = "admin")
+    @Operation(summary = "面料申购单撤回提交")
+    public ResponseDTO<Void> updateWithdraw(@Valid @RequestBody OrderActionDTO input) {
+        service.transition(input, "withdraw");
+        return ResponseDTO.ok();
+    }
+
+    /** 面料申购单财审。核对操作权限和原版本 -> 进入统一状态流转 -> 返回成功。 */
+    @PutMapping("/finance")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"order:fabricrequisition:query", "order:fabricrequisition:finance"}, type = "admin")
+    @Operation(summary = "面料申购单财审")
+    public ResponseDTO<Void> updateFinance(@Valid @RequestBody OrderActionDTO input) {
+        service.transition(input, "finance");
+        return ResponseDTO.ok();
+    }
+
+    /** 面料申购单反财审。核对操作权限和原版本 -> 进入统一状态流转 -> 返回成功。 */
+    @PutMapping("/unfinance")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"order:fabricrequisition:query", "order:fabricrequisition:unfinance"}, type = "admin")
+    @Operation(summary = "面料申购单反财审")
+    public ResponseDTO<Void> updateUnfinance(@Valid @RequestBody OrderActionDTO input) {
+        service.transition(input, "unfinance");
+        return ResponseDTO.ok();
     }
 
     /**
@@ -220,7 +277,11 @@ public class FabricRequisitionController {
     @SaCheckPermission(value = {"order:fabricrequisition:query", "order:fabricrequisition:export"}, type = "admin")
     public void export(@Valid @ModelAttribute TradeOrderQueryDTO query, HttpServletResponse response) throws IOException {
         // 沿用单据导出服务的字段和关联范围裁剪。
-        ExcelUtil.exportExcel(response, "面料申购单.xlsx", TradeOrderExcelVO.class, service.exportRows(query), TradeOrderExcelVO.columnKeys());
+        // 在导出事务中取得同批固定行与授权动态列。
+        var sheet = service.exportRows(query);
+        // 开流前由公共工具再次核验固定列权限和动态列行数。
+        ExcelUtil.exportExcelWithDynamicColumns(response, "面料申购单.xlsx", TradeOrderExcelVO.class,
+                sheet.rows(), TradeOrderExcelVO.columnKeys(), sheet.columns());
     }
 
     private final TradeOrderImporter importer;

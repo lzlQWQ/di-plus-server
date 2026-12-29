@@ -127,6 +127,13 @@ class PurchaseSettlement {
         expenses.delete(Wrappers.lambdaQuery(OrderExpenseEntity.class).eq(OrderExpenseEntity::getOrderId, id));
     }
 
+    /** 执行流程：核实已保存分期 -> 避免改价导致付款依据与已签分期金额不一致。 */
+    void guardPrice(Long id) {
+        // 业务明细随锁定的原单范围，不暴露分期金额。
+        check(!installments.exists(Wrappers.lambdaQuery(OrderInstallmentEntity.class)
+                .eq(OrderInstallmentEntity::getOrderId, id)), "存在付款分期，请先撤审并核对分期金额");
+    }
+
     private List<OrderInstallmentEntity> loadInstallments(Long id) {
         return installments.selectList(Wrappers.lambdaQuery(OrderInstallmentEntity.class)
                 .eq(OrderInstallmentEntity::getOrderId, id).orderByAsc(OrderInstallmentEntity::getPositionNo));

@@ -200,9 +200,9 @@ class CooperationGuardTest {
         // 故意先解析消费方以覆盖实际 Mapper 加载顺序不确定的场景。
         var config = new Configuration();
         // 仅核对实际存在删除入口的主档。
-        // 仓库与预警采购双向复用引用判断，只在加载仓库的测试注册该依赖。
+        // 仓库引用检查复用预警采购和样衣流水片段，仅随仓库映射注册。
         for (String file : List.of("business/basic/BasicCovenant", "business/basic/BasicWarehouse", "business/order/WarningPurchase",
-                "business/process/ProcessOutsource", "business/product/item/ProductItem",
+                "business/sample/SampleStock", "business/process/ProcessOutsource", "business/product/item/ProductItem",
                 "business/material/MaterialItem", "system/user/User")) {
             // 解析生产环境使用的映射。
             String xml = "mapper/" + file + "Dao.xml";

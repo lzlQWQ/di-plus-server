@@ -2,6 +2,7 @@ package com.diluxue.diplus.boot.module.business.order.service.impl;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.util.DateUtil;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.module.support.audit.async.AuditEventPublisher;
 import com.diluxue.diplus.base.module.support.audit.context.AuditContextHolder;
@@ -62,6 +63,48 @@ public class PurchaseReview {
     private final DataScopeOperations scopes;
     private final AuditEventPublisher publisher;
 
+    /** 读取公司节点要求 -> 原审批队列保留可直接审核的草稿，强制提交时仅看已提交采购。 */
+    boolean requiresSubmit() {
+        return settings.get(PurchasePolicies.SUBMIT);
+    }
+
+    /**
+     * 执行流程：复核节点与公司要求 -> 核实已签批状态和字段可见性 -> 设置独立时间。
+     * @param order 已按主表权限和版本核对的单据
+     * @param action 控制器绑定的动作
+     */
+    void stage(TradeOrderEntity order, String action) {
+        // 停用配置不取消已签批的保护，撤销不依赖原开关。
+        switch (action) {
+            case "submit" -> check(requiresSubmit(), "公司未启用采购提交");
+            case "approve" -> check(!requiresSubmit() || "SUBMITTED".equals(order.getStatus()), "请先提交采购单");
+            case "recheck", "unrecheck" -> {
+                // 撤销必须已签批，复审要求公司启用且当前尚未签批。
+                boolean reverse = "unrecheck".equals(action);
+                check(fields.canView("fabricPurchase", "recheckedAt")
+                        && reverse == (order.getRecheckedAt() != null) && (reverse || settings.get(PurchasePolicies.RECHECK)),
+                        "请核对采购复审开关、复审时间查看权和当前状态");
+                order.setRecheckedAt(reverse ? null : DateUtil.now());
+            }
+            case "factoryFinance", "unfactoryFinance" -> {
+                // 工厂财审与采购复审相互独立，均不能在最终财审后更改。
+                boolean reverse = "unfactoryFinance".equals(action);
+                check(fields.canView("fabricPurchase", "factoryFinancedAt")
+                        && reverse == (order.getFactoryFinancedAt() != null) && (reverse || settings.get(PurchasePolicies.FACTORY)),
+                        "请核对工厂财审开关、工厂财审时间查看权和当前状态");
+                order.setFactoryFinancedAt(reverse ? null : DateUtil.now());
+            }
+            case "finance" -> {
+                // 两个启用的节点须全部完成，不能代替原单独立财审。
+                check(!settings.get(PurchasePolicies.RECHECK) || order.getRecheckedAt() != null, "请先复审采购单");
+                check(!settings.get(PurchasePolicies.FACTORY) || order.getFactoryFinancedAt() != null, "请先办理工厂财审");
+            }
+            case "unapprove", "reject", "reprice" -> check(order.getRecheckedAt() == null && order.getFactoryFinancedAt() == null,
+                    "请先撤销采购复审及工厂财审");
+            default -> { /* 其余状态仍走既有结案、作废与恢复校验。 */ }
+        }
+    }
+
     /** 保存勾选时复核公司策略和独立功能权。关闭公司策略后仍可清除勾选。 */
     void requireOddments(TradeOrderEntity order) {
         check(allowed(prefix(current()) + "autoClose") && fields.canView("fabricPurchase", "autoCloseOddments"),
@@ -77,19 +120,39 @@ public class PurchaseReview {
      * @param approving 本次为审核，撤审和审核后拒绝均为 false
      */
     void afterTransition(TradeOrderEntity order, List<OrderLineEntity> details, boolean approving) {
+        // 原审核与撤审是唯一可以结案及恢复来源余量的入口。
+        validate(order, details, approving, true);
+    }
+
+    /**
+     * 幂等预检。执行流程：检查采购与供应商范围 -> 检查明细、仓库和价格 -> 仅在原审核流转处理尾数。
+     * @param order 已核对访问范围的采购单
+     * @param details 真实采购明细
+     * @param approving 正向核验
+     * @param settle 由原审核或撤审变更尾数
+     */
+    void validate(TradeOrderEntity order, List<OrderLineEntity> details, boolean approving, boolean settle) {
+        // 从数据库取真实来源，防止只传价格绕过原供应商范围。
+        if (!settle) {
+            refs.requireParty(order.getPartyId());
+            ledger.checkPurchaseSources(details);
+        }
+        // 普审和调价均按持久化生产单键核权。旧关联没有 BOM 键也不能因限价关闭而跳过。
+        lockProductionSources(details, approving);
         var direct = details.stream().filter(d -> d.getRequisitionLineId() == null && d.getSourceBomId() != null
                 && d.getSourceOrderId() != null && d.getDemandShares() != null).toList();
         var requests = details.stream().map(OrderLineEntity::getRequisitionLineId).filter(Objects::nonNull).collect(Collectors.toSet());
         var manual = Boolean.TRUE.equals(order.getAutoCloseOddments());
-        var threshold = approving && !direct.isEmpty() ? settings.get(PurchasePolicies.REMAIN) : ZERO;
+        var threshold = settle && approving && !direct.isEmpty() ? settings.get(PurchasePolicies.REMAIN) : ZERO;
         var mode = approving ? settings.get(PurchasePolicies.PRICE) : "0";
         var quote = approving && settings.get(PurchasePolicies.QUOTE);
-        boolean close = approving ? manual || threshold.signum() > 0 : ownsClosure(order.getId(), direct, requests);
-        if (!close && !quote && "0".equals(mode)) return;
+        boolean close = settle && (approving ? manual || threshold.signum() > 0 : ownsClosure(order.getId(), direct, requests));
+        if (settle && !close && !quote && "0".equals(mode)) return;
         check(allowed(prefix(current()) + "query") && fields.canView("fabricPurchase", "lines")
                 && fields.canView("fabricPurchase", "warehouse") && fields.canView("fabricPurchaseLine", "itemId"),
                 "缺少采购单查询、仓库或明细查看权限");
-        stock.getObject().requirePurchaseWarehouse(order.getWarehouse());
+        // 撤销时仍需仓库范围，不把原仓后续停用当成禁止释放既有尾数的理由。
+        stock.getObject().requirePurchaseWarehouse(order.getWarehouse(), approving);
         var itemIds = details.stream().map(OrderLineEntity::getItemId).collect(Collectors.toSet());
         check(refs.items(itemIds, approving).size() == itemIds.size(), "存在不可见的采购物料");
         if (close) {
@@ -107,9 +170,9 @@ public class PurchaseReview {
         // 只有生产订单来源参与订单价和报价比较，不能用自由录入的款号文本定位价格。
         var linked = details.stream().filter(d -> d.getSourceOrderId() != null && d.getSourceBomId() != null).toList();
         boolean compare = !linked.isEmpty() && (quote || "1".equals(mode));
-        if (compare || close && !direct.isEmpty()) {
-            var needed = compare ? linked : direct;
-            var selected = lockBom(needed, approving);
+        if (compare || close && !direct.isEmpty() || !settle && !linked.isEmpty()) {
+            var needed = compare || !settle ? linked : direct;
+            var selected = lockBom(needed);
             if (compare && "1".equals(mode)) {
                 check(fields.canView("productionOrderBom", "price"), "缺少订单用料单价查看权限");
                 for (var line : linked) check(!exceeds(line.getPrice(), selected.get(line.getSourceBomId()).getPrice()),
@@ -126,16 +189,23 @@ public class PurchaseReview {
         return price != null && limit != null && limit.signum() > 0 && price.compareTo(limit) > 0;
     }
 
-    /** 锁定生产订单 → 匹配稳定 BOM 行主键、订单和物料，不按同名物料跨单合并。 */
-    private Map<Long, ProductionBomEntity> lockBom(List<OrderLineEntity> rows, boolean approving) {
+    /** 旧关联与完整 BOM 关联按生产单键一起锁定，纯手填单号不匹配任何来源。 */
+    void lockProductionSources(List<OrderLineEntity> rows, boolean approving) {
+        var orders = rows.stream().map(OrderLineEntity::getSourceOrderId).filter(Objects::nonNull)
+                .collect(Collectors.toCollection(TreeSet::new));
+        if (orders.isEmpty()) return;
         check(allowed("order:productionorder:query") && fields.canView("productionOrder", "status")
-                && refs.productionSourceKeys().containsAll(List.of("productionNo","productionBom","bom.materialId")),
-                "缺少生产订单来源权限");
-        var orders = rows.stream().map(OrderLineEntity::getSourceOrderId).collect(Collectors.toSet());
+                && refs.productionSourceKeys().contains("productionNo"), "缺少生产订单来源权限");
         for (var source : ledger.lockHeaders(orders, PRODUCTION_ORDER)) {
             if (approving) check(Set.of("APPROVED","FINANCED").contains(source.getStatus())
                     && !"PENDING".equals(source.getAdjustmentStatus()), "请核对生产单审核及调整状态");
         }
+    }
+
+    /** 只匹配带有稳定 BOM 行键的生产来源，不按同名物料推断旧关联的定价或额度。 */
+    private Map<Long, ProductionBomEntity> lockBom(List<OrderLineEntity> rows) {
+        check(refs.productionSourceKeys().containsAll(List.of("productionBom", "bom.materialId")), "缺少生产订单用料来源权限");
+        var orders = rows.stream().map(OrderLineEntity::getSourceOrderId).collect(Collectors.toSet());
         var ids = rows.stream().map(OrderLineEntity::getSourceBomId).collect(Collectors.toSet());
         var result = bom.selectList(Wrappers.lambdaQuery(ProductionBomEntity.class)
                 .in(ProductionBomEntity::getOrderId, orders).in(ProductionBomEntity::getId, ids)
@@ -301,7 +371,7 @@ public class PurchaseReview {
                 .in(OrderLineEntity::getId, requests)).stream().map(OrderLineEntity::getOrderId).collect(Collectors.toSet());
         check(!heads.isEmpty(), "申购来源不存在");
         for (var header : ledger.lockHeaders(heads, source)) {
-            if (closing) check("APPROVED".equals(header.getStatus()), "申购来源已变更");
+            if (closing) check(Set.of("APPROVED", "FINANCED").contains(header.getStatus()), "申购来源已变更");
         }
         var records = lines.selectList(Wrappers.lambdaQuery(OrderLineEntity.class).in(OrderLineEntity::getId, requests)
                 .in(OrderLineEntity::getOrderId, heads).orderByAsc(OrderLineEntity::getId).last("FOR UPDATE"));

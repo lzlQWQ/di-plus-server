@@ -31,8 +31,21 @@ public final class PurchasePolicies implements AutomationService.Policies {
     public static final Key<Boolean> ODDMENTS = Key.flag("purchaseCloseOddments", "申购与采购", "允许按采购单结案余料",
             "采购单勾选后，审核时结案来源申购行或生产订单用料的剩余量。撤审只恢复本单结案的来源。");
 
+    /** 仅在开启时要求申购先提交，关闭后已提交单据仍可撤回。 */
+    public static final Key<Boolean> REQUISITION_SUBMIT = Key.flag("wmsPurRqsUseSubmit", "申购与采购", "申购审核前须提交",
+            "启用后面辅料申购草稿必须先提交再审核。撤回或拒绝后可继续修改。");
+    /** 原采购提交开关。 */
+    public static final Key<Boolean> SUBMIT = Key.flag("wmsPurUseSubmit", "申购与采购", "采购审核前须提交",
+            "提交锁定草稿。申购自动转单并审核时，还需对应采购提交权限。");
+    /** 对应原财审前要求采购复审的控制项。 */
+    public static final Key<Boolean> RECHECK = Key.flag("purchaseRecheck", "申购与采购", "采购财审前须复审",
+            "审核后须由有权人员复审才能财审。已复审的单据先撤销复审再改价或撤审。");
+    /** 工厂财审和最终财审独立授权。 */
+    public static final Key<Boolean> FACTORY = Key.flag("wmsPurFactoryFinanceCheck", "申购与采购", "采购财审前须工厂财审",
+            "工厂财审和复审可分别执行。已工厂财审的单据须先反向撤销才能改价或撤审。");
+
     @Override
     public List<Key<?>> keys() {
-        return List.of(GENERATE, APPROVE, QUOTE, PRICE, REMAIN, ODDMENTS);
+        return List.of(GENERATE, APPROVE, QUOTE, PRICE, REMAIN, ODDMENTS, SUBMIT, RECHECK, FACTORY, REQUISITION_SUBMIT);
     }
 }

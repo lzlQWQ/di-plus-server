@@ -1,16 +1,225 @@
 package com.diluxue.diplus.boot.module.business.order.service.impl;
 
 import com.diluxue.diplus.boot.module.business.order.service.OrderKind;
+import com.diluxue.diplus.base.common.domain.UserPermission;
+import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.automation.service.AutomationService;
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.boot.module.business.order.domain.dto.RequisitionPurchaseDTO.Selection;
+import com.diluxue.diplus.boot.module.business.order.domain.dto.TradeOrderAddDTO;
+import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity;
+import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
+import com.diluxue.diplus.boot.module.business.order.domain.entity.ProductionBomEntity;
+import com.diluxue.diplus.boot.module.business.cutting.service.CuttingService;
 import com.diluxue.diplus.boot.module.business.sample.domain.entity.SampleDocument;
 import java.math.BigDecimal;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 import static com.diluxue.diplus.boot.module.business.order.service.OrderKind.*;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class PurchaseAutomationTest {
+    /** 审核自动拆单优先行供应商，仅单头同供应商可沿用原价，行字段不可见时整批失败。 */
+    @Test
+    void automaticTransferUsesSuggestedSupplierAndRequiresReadAccess() {
+        var settings = mock(AutomationService.class);
+        when(settings.get(PurchasePolicies.GENERATE)).thenReturn(true);
+        when(settings.get(PurchasePolicies.APPROVE)).thenReturn(true);
+        var fields = mock(FieldAccess.class);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        when(fields.canEdit(anyString(), anyString())).thenReturn(true);
+        var request = new TradeOrderEntity();
+        request.setKind(FABRIC_REQUISITION.name());
+        request.setStatus("APPROVED");
+        request.setId(8L);
+        request.setPartyId(5L);
+        var lines = List.of(requestLine(), requestLine(), requestLine());
+        for (int i = 0; i < lines.size(); i++) {
+            var line = lines.get(i);
+            line.setId((long) i + 1);
+            line.setPrice(BigDecimal.TEN);
+            if (i != 1) line.setSuggestedSupplierId(9L);
+        }
+        var drafts = new ArrayList<TradeOrderAddDTO>();
+        var service = new PurchaseAutomation(settings, fields, null, mock(DemandLedger.class), null, null, null) {
+            @Override
+            public String create(OrderKind target, TradeOrderAddDTO input, boolean approve) {
+                assertEquals(FABRIC_PURCHASE, target);
+                assertTrue(approve);
+                drafts.add(input);
+                return Integer.toString(drafts.size());
+            }
+        };
+        var permission = new UserPermission();
+        String prefix = "order:fabricrequisition:";
+        permission.setPermissionList(List.of(prefix + "query", prefix + "transfer", prefix + "approve", prefix + "autoPurchase"));
+        RequestUtil.setPermissionSource(() -> permission);
+        try {
+            FABRIC_REQUISITION.withTarget(() -> {
+                service.requisition(request, lines);
+                assertEquals(2, drafts.size());
+                assertEquals(9L, drafts.getFirst().getPartyId());
+                assertEquals(2, drafts.getFirst().getLines().size());
+                assertNull(drafts.getFirst().getLines().getFirst().getPrice());
+                assertEquals(5L, drafts.getLast().getPartyId());
+                assertEquals(BigDecimal.TEN, drafts.getLast().getLines().getFirst().getPrice());
+                when(fields.canView("fabricRequisitionLine", "suggestedSupplierId")).thenReturn(false);
+                assertThrows(BusinessException.class, () -> service.requisition(request, lines));
+                assertEquals(2, drafts.size());
+                return null;
+            });
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
+    /** 已确认的超裁 2 件 × 单耗 3 × 1.05，按原配码与用料扣除 4 米已有补料。 */
+    @Test
+    void cutExcessRequiresExactSourceAndSubtractsPreviousClaims() {
+        var cut = new CuttingService.Excess(12L, "CUT", 7L, 9L, new BigDecimal("2"), 1, 31L, 45L);
+        var bom = new ProductionBomEntity();
+        bom.setOrderId(31L);
+        bom.setMaterialId(33L);
+        bom.setUnitName("米");
+        bom.setQuantity(new BigDecimal("3"));
+        bom.setLossRate(new BigDecimal("5"));
+        var line = requestLine();
+        line.setItemId(33L);
+        line.setUnitName("米");
+        line.setSourceOrderId(31L);
+        line.setSourceLineIds(List.of("45"));
+        line.setCuttingPlanId(12L);
+        line.setCuttingPlanVersion(1);
+        line.setQuantity(new BigDecimal("2.30"));
+        var prior = new BigDecimal("4");
+        assertDoesNotThrow(() -> DemandLedger.validateExcess(line, cut, bom, prior));
+        line.setQuantity(new BigDecimal("2.30000001"));
+        assertThrows(BusinessException.class, () -> DemandLedger.validateExcess(line, cut, bom, prior));
+        line.setQuantity(BigDecimal.ONE);
+        line.setSourceLineIds(List.of("46"));
+        assertThrows(BusinessException.class, () -> DemandLedger.validateExcess(line, cut, bom, prior));
+        line.setSourceLineIds(List.of("45"));
+        line.setCuttingPlanVersion(0);
+        assertThrows(BusinessException.class, () -> DemandLedger.validateExcess(line, cut, bom, prior));
+        line.setCuttingPlanVersion(1);
+        bom.setSpecName("18支");
+        assertThrows(BusinessException.class, () -> DemandLedger.validateExcess(line, cut, bom, prior));
+        line.setSpec("18支");
+        bom.setColorNumber("蓝（B2）");
+        assertThrows(BusinessException.class, () -> DemandLedger.validateExcess(line, cut, bom, prior));
+        line.setColorCode("B2");
+        assertDoesNotThrow(() -> DemandLedger.validateExcess(line, cut, bom, prior));
+    }
+
+    /** 转换使用已锁来源行、已占用量和目标字段权限，换供应商不沿用原价。 */
+    @Test
+    void buildsDraftsFromLockedSourcesAndFiltersUnauthorizedDescriptions() {
+        var fields = mock(FieldAccess.class);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        when(fields.canEdit(anyString(), anyString())).thenReturn(true);
+        when(fields.canEdit("fabricPurchaseLineCreate", "purpose")).thenReturn(false);
+        var row = new TradeOrderEntity();
+        row.setId(8L);
+        row.setPartyId(5L);
+        var first = requestLine();
+        first.setId(1L);
+        first.setPrice(BigDecimal.TEN);
+        first.setPurpose("样衣");
+        first.setSpec("A");
+        first.setItemId(12L);
+        var second = requestLine();
+        second.setId(2L);
+        second.setItemId(16L);
+        var occupied = new OrderLineEntity();
+        occupied.setRequisitionLineId(1L);
+        occupied.setQuantity(BigDecimal.ONE);
+        var ledger = mock(DemandLedger.class);
+        when(ledger.transfers(Set.of(1L, 2L), null, true)).thenReturn(List.of(occupied));
+        var drafts = new ArrayList<TradeOrderAddDTO>();
+        var service = new PurchaseAutomation(null, fields, null, ledger, null, null, null) {
+            @Override
+            public String create(OrderKind target, TradeOrderAddDTO input, boolean approve) {
+                assertEquals(ACCESSORY_PURCHASE, target);
+                assertFalse(approve);
+                drafts.add(input);
+                return Integer.toString(drafts.size());
+            }
+        };
+        var input = List.of(select(1L, 24L, "2.5", "1.00"), select(2L, 6L, "10", "0"));
+        assertEquals(List.of("1", "2"), ACCESSORY_REQUISITION.withTarget(() ->
+                service.purchaseBySupplier(row, List.of(first, second), input)));
+        assertEquals(24L, drafts.getFirst().getPartyId());
+        assertEquals(6L, drafts.getLast().getPartyId());
+        var line = drafts.getFirst().getLines().getFirst();
+        assertEquals(1L, line.getRequisitionLineId());
+        assertEquals(12L, line.getItemId());
+        assertEquals("A", line.getSpec());
+        assertEquals(new BigDecimal("2.5"), line.getQuantity());
+        assertNull(line.getPurpose());
+        assertNull(line.getPrice());
+        assertEquals(BigDecimal.TEN, first.getPrice());
+        assertEquals(5L, row.getPartyId());
+    }
+
+    /** 相同供应商合并，保留首次出现顺序和每行本次数量。 */
+    @Test
+    void groupsFollowSupplierOrderAndRespectPartialAmounts() {
+        var lines = Map.of(1L, requestLine(), 2L, requestLine(), 3L, requestLine());
+        var first = select(1L, 24L, "0.00000001", "9.99999999");
+        var next = select(2L, 6L, "2.6", "0.00");
+        var last = select(3L, 24L, "7.1", "0");
+        var groups = PurchaseAutomation.groupSelections(8L, lines, Map.of(1L, new BigDecimal("9.99999999")),
+                List.of(first, next, last));
+        assertEquals(List.of(24L, 6L), List.copyOf(groups.keySet()));
+        assertEquals(List.of(first, last), groups.get(24L));
+        assertEquals(List.of(next), groups.get(6L));
+    }
+
+    /** 占用增加或释放、重复行、越量、跨单、余料结案均不能只保存前面有效行。 */
+    @Test
+    void rejectsConflictsBeforeWritingAnyDraft() {
+        var line = requestLine();
+        var rows = Map.of(1L, requestLine(), 2L, line);
+        var used = Map.of(2L, new BigDecimal("3"));
+        var first = select(1L, 24L, "5", "0");
+        var second = select(2L, 6L, "7", "3");
+        for (var invalid : List.of(select(2L, 6L, "1", "2"), select(2L, 6L, "1", "4"),
+                select(2L, 6L, "7.00000001", "3"), select(2L, 6L, "0", "3"),
+                select(1L, 6L, "1", "0"), select(3L, 6L, "1", "0"))) {
+            assertThrows(BusinessException.class,
+                    () -> PurchaseAutomation.groupSelections(8L, rows, used, List.of(first, invalid)));
+        }
+        line.setOrderId(9L);
+        assertThrows(BusinessException.class, () -> PurchaseAutomation.groupSelections(8L, rows, used, List.of(first, second)));
+        line.setOrderId(8L);
+        line.setClosedByPurchaseId(5L);
+        assertThrows(BusinessException.class, () -> PurchaseAutomation.groupSelections(8L, rows, used, List.of(first, second)));
+    }
+
+    private static OrderLineEntity requestLine() {
+        var line = new OrderLineEntity();
+        line.setOrderId(8L);
+        line.setQuantity(BigDecimal.TEN);
+        return line;
+    }
+
+    private static Selection select(Long id, Long partyId, String quantity, String purchased) {
+        var row = new Selection();
+        row.setId(id);
+        row.setPartyId(partyId);
+        row.setQuantity(new BigDecimal(quantity));
+        row.setPurchasedQuantity(new BigDecimal(purchased));
+        return row;
+    }
+
     /** 手工转单不自动取得自动执行权，面辅两类也不能互用。 */
     @Test
     void automaticTransferRequiresSeparateGrant() {
