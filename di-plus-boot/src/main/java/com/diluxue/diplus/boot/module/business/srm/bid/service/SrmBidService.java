@@ -48,6 +48,7 @@ import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDateTime;
 import java.util.*;
 import java.util.function.Function;
@@ -358,33 +359,35 @@ public class SrmBidService {
 
     /** 同规格需求 -> 数量单位必须对应需求 -> 对照第一份满足需求的币税口径 -> 仅同组比较。 */
     static void compare(SrmBidLineVO line, List<SrmBidQuoteVO> prices) {
-        // 不能将不同币种、拆分报价或不同分摊口径作为同一最低价。
+        // 不能将不同币种、拆分报价作为同一最低价。
         var same = new ArrayList<SrmBidQuoteVO>();
-        // 免开模费供方不能决定其他供方的开模费分摊基准。
-        Boolean allocation = null;
         for (var quote : prices) {
             if (!Boolean.TRUE.equals(quote.getCurrent())) continue;
             // 首个按需求足量报价的口径作为比较基准，其余差异逐项展示。
             var diff = new ArrayList<String>();
+            // 保留历史总价原值，旧版含附加费用的报价不能与分列费用的新报价混排直达。
+            if (INTERNAL.equalsValue(quote.getSource()) && ((!quote.getTaxIncluded() && quote.getTaxFee().signum() > 0)
+                    || (quote.getAllocated() && quote.getMoldFee().signum() > 0))) diff.add("历史费用口径");
             if (!line.getUnitName().equals(quote.getUnitName())) diff.add("单位");
             if (line.getQuantity().compareTo(quote.getQuantity()) != 0) diff.add("数量");
             if (!same.isEmpty()) {
                 var first = same.getFirst();
                 if (!first.getCurrencyId().equals(quote.getCurrencyId())) diff.add("币种");
                 if (!first.getTaxIncluded().equals(quote.getTaxIncluded())) diff.add("含税口径");
-                if (allocation != null && quote.getMoldFee().signum() > 0
-                        && !allocation.equals(quote.getAllocated())) diff.add("开模费分摊");
             }
             if (diff.isEmpty()) {
-                if (quote.getMoldFee().signum() > 0) allocation = quote.getAllocated();
                 same.add(quote);
             } else quote.setDifference(String.join("、", diff) + "不同");
         }
         // 没有足量同单位报价时不展示最低价。
         if (same.isEmpty()) return;
-        var low = Collections.min(same, Comparator.comparing(SrmBidQuoteVO::getTotal));
+        // 泛微 06 先比较两位小数总价，再比较两位小数开模费；均相同按报价主键稳定选一条。
+        var low = Collections.min(same, Comparator.comparing((SrmBidQuoteVO q) -> q.getTotal().setScale(2, RoundingMode.HALF_UP))
+                .thenComparing(q -> q.getMoldFee().setScale(2, RoundingMode.HALF_UP)).thenComparing(SrmBidQuoteVO::getId));
         line.setLowestQuoteId(low.getId());
-        same.forEach(row -> row.setDelta(row.getTotal().subtract(low.getTotal())));
+        // 差额与排名采用同一精度，保留数据库原始报价和历史总价。
+        same.forEach(row -> row.setDelta(row.getTotal().setScale(2, RoundingMode.HALF_UP)
+                .subtract(low.getTotal().setScale(2, RoundingMode.HALF_UP))));
     }
 
     /** 已授报价和分配 -> 筛选代录人 -> 同一批次补充来源名称、文件与有效版本。 */
@@ -515,8 +518,9 @@ public class SrmBidService {
         }
         var pending = items.stream().map(SrmBidLineVO::getPendingId).filter(Objects::nonNull).collect(Collectors.toSet());
         for (var event : history) {
+            // 仅显示当前未结任务；开发演练授权撤销后同步隐藏自审入口。
             event.setCanApprove(OPEN.equalsValue(head.getStatus()) && pending.contains(event.getId())
-                    && Objects.equals(event.getApproverId(), RequestUtil.getRequestUserId()) && allowed("srm:bid:approve"));
+                    && allowed("srm:bid:approve") && canDecide(event.getApplicantId(), event.getApproverId()));
             event.setCreateByName(actors.get(event.getCreateBy()));
             if (event.getCreateByName() == null) event.setCreateBy(null);
             if (event.getApplicantId() != null) event.setApplicantName(actors.get(event.getApplicantId()));
@@ -751,11 +755,12 @@ public class SrmBidService {
         return append(history);
     }
 
-    /** 逐项核算总价 -> 含税单价不重复加税 -> 仅本批承担的开模费计入。 */
-    static BigDecimal total(SrmBidQuoteAddDTO input) {
-        return input.getPrice().multiply(input.getQuantity())
-                .add(input.getTaxIncluded() ? BigDecimal.ZERO : input.getTaxFee())
-                .add(input.getAllocated() ? input.getMoldFee() : BigDecimal.ZERO);
+    /** 金属件单价乘单套用量，绣花和压条直接取行报价 -> 税费和开模费单列，不向总价叠加。 */
+    static BigDecimal total(SrmBidQuoteAddDTO input, String kind) {
+        if (METAL.equalsValue(kind)) return input.getPrice().multiply(input.getQuantity());
+        // 非金属件没有开模费，防止传入无关费用影响次级排序。
+        check(input.getMoldFee().signum() == 0 && !input.getAllocated(), "绣花和压条报价不填写开模费");
+        return input.getPrice();
     }
 
     /** 核对分配、凭证及截止 -> 每次唯一分配只写一份报价 -> 追加动态列且不触碰旧版本。 */
@@ -764,7 +769,8 @@ public class SrmBidService {
         claim(input.getId(), input.getVersion(), OPEN, false);
         creation(input, "price quantity unitName currencyId taxIncluded taxFee moldFee allocated deliveryDate proofId qualityNote remark");
         fields.requireEdit(RESOURCE + "Create", "quotes");
-        require(currencyAccess() && fields.canView(RESOURCE, "quotes") && fields.canView(RESOURCE, "assignments")
+        require(currencyAccess() && fields.canView(RESOURCE, "kind")
+                && fields.canView(RESOURCE, "quotes") && fields.canView(RESOURCE, "assignments")
                 && currencies.selectById(input.getCurrencyId()) != null);
         var assigned = assignment(input.getId(), input.getAssignmentId());
         var row = line(input.getId(), assigned.getLineId());
@@ -783,8 +789,13 @@ public class SrmBidService {
         record.setRoundNo(row.getRoundNo());
         record.setArchiveId(assigned.getArchiveId());
         record.setUnitName(input.getUnitName().strip());
-        record.setSource(INTERNAL.name());
-        record.setTotal(total(input));
+        record.setSource(PROCESS_QUOTE.name());
+        // 旧版本按原入库金额保留。新版本的报价与开模费独立，整行报价按数量折算采购单价。
+        record.setTotal(total(input, row.getKind()));
+        if (!METAL.equalsValue(row.getKind())) {
+            record.setPrice(record.getTotal().divide(input.getQuantity(), 8, RoundingMode.HALF_UP));
+            check(record.getPrice().signum() > 0 && record.getPrice().precision() <= 20, "折算单价超出可保存范围，请核对报价和数量");
+        }
         record.setFirstQuote(!quotes.exists(Wrappers.lambdaQuery(SrmBidQuoteEntity.class)
                 .eq(SrmBidQuoteEntity::getLineId, row.getId()).eq(SrmBidQuoteEntity::getArchiveId, assigned.getArchiveId())));
         available(row, true);
@@ -815,11 +826,23 @@ public class SrmBidService {
         return event.getId();
     }
 
-    /** 审批路由 -> 首次定标或重报取申请人实际主管，换标必须原定标负责人。 */
+    /** 核对本人指派 -> 本人申请仅限开发演练 -> 其他申请继续按原指派处理。 */
+    private boolean canDecide(Long applicant, Long approver) {
+        // 以服务端会话复核操作人，演练权限不允许代办他人的任务。
+        var actor = RequestUtil.getRequestUserId();
+        return applicant != null && approver != null && approver.equals(actor)
+                && (!applicant.equals(actor) || rules.adminTrial());
+    }
+
+    /** 开发演练指派给本人，普通换标、非最低中标和重报均走开发中心副总监 -> 写入待审事件及需求行。 */
     private Long submit(SrmBidLineEntity row, SrmBidEventEntity request) {
+        // 申请人、审批人及演练权限均从本次会话取得，禁止通过请求参数代办。
         var userId = RequestUtil.getRequestUserId();
-        var approver = CHANGE.equalsValue(request.getAction()) ? row.getApproverId() : rules.manager(userId);
-        check(approver != null && !approver.equals(userId), "审批负责人缺失或与申请人相同");
+        // 开发演练仍需单独提交审批，避免生成他人的待办。
+        var trial = rules.adminTrial();
+        // 泛微 03、06、07 共用同一指定节点，授予评分权限并非发起询价的前提。
+        var approver = trial ? userId : rules.bidApprover(userId);
+        check(approver != null && (trial || !approver.equals(userId)), "审批负责人缺失或与申请人相同");
         request.setApplicantId(userId);
         request.setApproverId(approver);
         row.setApproverId(approver);
@@ -828,16 +851,24 @@ public class SrmBidService {
         return request.getId();
     }
 
-    /** 非最低、不可比或换标 -> 必须说明依据；同价并列允许正常申请。 */
+    /** 校验报价仍有效 -> 非最低、不可比或换标必须说明依据。 */
     static void reasonRequired(SrmBidQuoteVO selected, boolean change, String reason) {
         check(selected != null && Boolean.TRUE.equals(selected.getCurrent()), "未找到该需求行的有效报价");
         if (change || selected.getDelta() == null || selected.getDelta().signum() > 0)
             check(StringUtils.isNotBlank(reason), "非最低总价、不可比报价或换标必须填写原因");
     }
 
-    /** 锁定中标请求前复核全部报价 -> 无完整比较权或报价已撤回时禁止选择。 */
-    private void validateAward(SrmBidLineEntity row, SrmBidEventEntity request) {
-        require(comparable() && fields.canView(RESOURCE, "quoteId") && fields.canView(RESOURCE, "assignments") && fields.canView(RESOURCE, "delta")
+    /** 核对选中记录与排名首条的主键 -> 排除存在不同口径的有效报价 -> 允许直接归档。 */
+    static boolean lowest(SrmBidLineVO line, SrmBidQuoteVO selected, List<SrmBidQuoteVO> prices) {
+        // 仅同价不足以直达，须为本次从数据库重新排序选出的同一份报价。
+        return selected.getId().equals(line.getLowestQuoteId())
+                && prices.stream().filter(q -> Boolean.TRUE.equals(q.getCurrent())).allMatch(q -> q.getDelta() != null);
+    }
+
+    /** 复核完整比价权和有效报价 -> 校验选商与选用依据 -> 判断是否满足首次中标直达条件。 */
+    private boolean validateAward(SrmBidLineEntity row, SrmBidEventEntity request) {
+        require(comparable() && fields.canView(RESOURCE, "current") && fields.canView(RESOURCE, "quoteId")
+                && fields.canView(RESOURCE, "assignments") && fields.canView(RESOURCE, "delta")
                 && fields.canView(RESOURCE, "difference") && fields.canView(RESOURCE, "lowestQuoteId"));
         var allocations = assignments.selectList(Wrappers.lambdaQuery(SrmBidAssignmentEntity.class)
                 .eq(SrmBidAssignmentEntity::getLineId, row.getId()));
@@ -849,14 +880,27 @@ public class SrmBidService {
                 .stream().map(q -> BeanUtil.copy(q, SrmBidQuoteVO.class)).toList();
         latest(prices, allocations.stream().filter(SrmBidAssignmentEntity::getWithdrawn)
                 .map(SrmBidAssignmentEntity::getId).collect(Collectors.toSet()));
-        compare(BeanUtil.copy(row, SrmBidLineVO.class), prices);
+        // 重新计算本次申请的唯一最低报价，不能从客户端取得结论。
+        var ranked = BeanUtil.copy(row, SrmBidLineVO.class);
+        compare(ranked, prices);
         var selected = prices.stream().filter(q -> q.getId().equals(request.getQuoteId())).findFirst().orElse(null);
-        reasonRequired(selected, CHANGE.equalsValue(request.getAction()), request.getReason());
+        // 在途申请保留送审时有效的依据，不因历史口径变更要求申请人重填已锁定的申请。
+        if (PENDING.equalsValue(row.getStatus())) {
+            check(selected != null && Boolean.TRUE.equals(selected.getCurrent()), "未找到该需求行的有效报价");
+        } else {
+            reasonRequired(selected, CHANGE.equalsValue(request.getAction()), request.getReason());
+        }
         check(!Objects.equals(row.getAwardId(), selected.getId()), "换标须改选其他供方");
         qualify(row, selected.getArchiveId(), request.getConfirmed(), request.getReason());
+        // 换标即使改选最低报价也须送审，不能沿用首次中标的直达分支。
+        if (PENDING.equalsValue(row.getStatus()) || CHANGE.equalsValue(request.getAction())) return false;
+        if (lowest(ranked, selected, prices)) return true;
+        // 全部有效供方无法同口径比较时，组内最低值也不能作为自动归档依据。
+        check(StringUtils.isNotBlank(request.getReason()), "非最低总价或有效报价无法直接比较，须填写选用原因");
+        return false;
     }
 
-    /** 定标或换标 -> 核对行和版本、最新有效报价 -> 提交审批，保留原中标。 */
+    /** 核对行、版本与最新有效报价 -> 最低中标直接归档，其他定标或换标提交审批并保留原中标。 */
     @Transactional(rollbackFor = Exception.class)
     public Long requestAward(SrmBidRequestDTO input, boolean change) {
         claim(input.getId(), input.getVersion(), OPEN, false);
@@ -873,8 +917,19 @@ public class SrmBidService {
         var request = event(row, change ? CHANGE : AWARD, input.getReason());
         request.setConfirmed(input.getConfirmed());
         request.setQuoteId(input.getQuoteId());
-        validateAward(row, request);
-        return submit(row, request);
+        // 非最低、口径不一、换标按申请走指定审批人。
+        if (!validateAward(row, request)) return submit(row, request);
+        // 直达仍落完整申请和归档事件，不设置人工审批人，不派发待办。
+        request.setApplicantId(RequestUtil.getRequestUserId());
+        append(request);
+        // 保留可追溯的生效依据，后续仍由独立转价权限控制下游。
+        var archived = event(row, APPROVE, "本批最低总价，系统直接归档");
+        archived.setApplicantId(request.getApplicantId());
+        archived.setRequestId(request.getId());
+        archived.setQuoteId(request.getQuoteId());
+        move(row, decide(row, request, true));
+        append(archived);
+        return request.getId();
     }
 
     /** 重报申请 -> 只记录拟定截止时间，批准后才开新轮。 */
@@ -923,12 +978,12 @@ public class SrmBidService {
                 .eq(SrmBidEventEntity::getBidId, input.getId()).eq(SrmBidEventEntity::getId, input.getRequestId())
                 .eq(SrmBidEventEntity::getApproverId, RequestUtil.getRequestUserId())
                 .in(SrmBidEventEntity::getAction, AWARD.name(), CHANGE.name(), REOPEN.name()));
-        require(request != null && !Objects.equals(request.getApplicantId(), RequestUtil.getRequestUserId()));
+        // 提交时再次验证自审资格，避免开发演练授权撤销后继续处理。
+        require(request != null && canDecide(request.getApplicantId(), request.getApproverId()));
         var row = line(input.getId(), request.getLineId());
         check(PENDING.equalsValue(row.getStatus()) && request.getId().equals(row.getPendingId())
                 && request.getApproverId().equals(row.getApproverId()), "审批已结束或负责人已变化");
-        if (!CHANGE.equalsValue(request.getAction()))
-            require(request.getApproverId().equals(rules.manager(request.getApplicantId())));
+        // 在途任务按原指派办理，配置调整只影响新申请。
         if (REOPEN.equalsValue(request.getAction())) {
             require(fields.canView(RESOURCE, "deadline") && fields.canView(RESOURCE, "reason"));
         } else {
@@ -944,7 +999,7 @@ public class SrmBidService {
         history.setApplicantId(request.getApplicantId());
         history.setQuoteId(request.getQuoteId());
         history.setDeadline(request.getDeadline());
-        var target = decide(row, request, input.getApproved());
+        var target = resolveDecision(row, request, input.getApproved());
         move(row, target);
         var decisionId = append(history);
         // 仅获明确授权的审批人可请求同事务转价，任一校验失败回滚本次审批。
@@ -1019,6 +1074,25 @@ public class SrmBidService {
         return transfer(input, line(input.getId(), input.getLineId()));
     }
 
+    /** 查询当前中标版本的末次通过记录 -> 供换标退回恢复原负责人和转价复核使用。 */
+    private SrmBidEventEntity awardApproval(SrmBidLineEntity row) {
+        // 同一报价可能多次中标，回退必须按最近一次生效的审批取人。
+        var approved = events.selectOne(Wrappers.lambdaQuery(SrmBidEventEntity.class)
+                .eq(SrmBidEventEntity::getLineId, row.getId()).eq(SrmBidEventEntity::getAction, APPROVE.name())
+                .eq(SrmBidEventEntity::getQuoteId, row.getAwardId()).orderByDesc(SrmBidEventEntity::getId), false);
+        check(approved != null, "未找到中标审批");
+        return approved;
+    }
+
+    /** 换标退回时还原原负责人 -> 复用需求行状态推进，强制结束也执行相同恢复。 */
+    private SrmBidEnum resolveDecision(SrmBidLineEntity row, SrmBidEventEntity request, boolean approved) {
+        if (!approved && CHANGE.equalsValue(request.getAction())) {
+            // 直接归档的原版本没有人工审批人，按生效时的真实值恢复。
+            row.setApproverId(awardApproval(row).getApproverId());
+        }
+        return decide(row, request, approved);
+    }
+
     /** 持有单据锁 -> 重查已审版本和目标授权 -> 单次写入价格或外协引用。 */
     private Long transfer(SrmBidTransferDTO input, SrmBidLineEntity row) {
         fields.requireEdit(RESOURCE, "confirmed");
@@ -1029,10 +1103,8 @@ public class SrmBidService {
         var quote = quotes.selectOne(Wrappers.lambdaQuery(SrmBidQuoteEntity.class)
                 .eq(SrmBidQuoteEntity::getId, row.getAwardId()).eq(SrmBidQuoteEntity::getLineId, row.getId()));
         check(quote != null, "中标报价不存在");
-        var approved = events.selectOne(Wrappers.lambdaQuery(SrmBidEventEntity.class)
-                .eq(SrmBidEventEntity::getLineId, row.getId()).eq(SrmBidEventEntity::getAction, APPROVE.name())
-                .eq(SrmBidEventEntity::getQuoteId, row.getAwardId()).orderByDesc(SrmBidEventEntity::getId), false);
-        check(approved != null, "未找到中标审批");
+        // 复用生效版本的审批记录，将转价与原申请绑定。
+        var approved = awardApproval(row);
         var request = events.selectById(approved.getRequestId());
         check(request != null && row.getId().equals(request.getLineId()) && quote.getId().equals(request.getQuoteId()),
                 "定标申请与审批版本不一致，请核对");
@@ -1070,7 +1142,7 @@ public class SrmBidService {
                 history.setQuoteId(request.getQuoteId());
                 history.setApplicantId(request.getApplicantId());
                 append(history);
-                move(row, decide(row, request, false));
+                move(row, resolveDecision(row, request, false));
             }
         }
         assignments.update(new SrmBidAssignmentEntity(), Wrappers.lambdaUpdate(SrmBidAssignmentEntity.class)

@@ -373,7 +373,7 @@ class SrmBidServiceTest {
         return q;
     }
 
-    /** 甲单价两元加五百开模费 -> 乙总价最低 -> 选甲必须说明。 */
+    /** 甲金属件单价乘用量 -> 税费和开模费不叠加 -> 绣花和压条按整行报价。 */
     @Test
     void choosesTotalInsteadOfUnitPrice() {
         var line = demand();
@@ -384,36 +384,63 @@ class SrmBidServiceTest {
         input.setTaxIncluded(true);
         input.setTaxFee(new BigDecimal("50"));
         input.setQuantity(line.getQuantity());
-        var first = quote(1L, "2500");
+        var first = quote(1L, "2000");
         first.setMoldFee(input.getMoldFee());
-        assertEquals(first.getTotal(), SrmBidService.total(input));
-        var second = quote(2L, "2300");
+        assertEquals(first.getTotal(), SrmBidService.total(input, "METAL"));
+        var second = quote(2L, "1800");
         SrmBidService.compare(line, List.of(first, second));
         assertEquals(2L, line.getLowestQuoteId());
-        assertEquals(new BigDecimal("200"), first.getDelta());
+        assertEquals(new BigDecimal("200.00"), first.getDelta());
+        assertFalse(SrmBidService.lowest(line, first, List.of(first, second)));
+        assertTrue(SrmBidService.lowest(line, second, List.of(first, second)));
         assertThrows(BusinessException.class, () -> SrmBidService.reasonRequired(first, false, " "));
         assertDoesNotThrow(() -> SrmBidService.reasonRequired(first, false, "交样日期满足需求"));
         assertDoesNotThrow(() -> SrmBidService.reasonRequired(second, false, null));
         assertThrows(BusinessException.class, () -> SrmBidService.reasonRequired(second, true, null));
         input.setAllocated(false);
         input.setTaxIncluded(false);
-        assertEquals(new BigDecimal("2050"), SrmBidService.total(input));
+        assertEquals(new BigDecimal("2000"), SrmBidService.total(input, "METAL"));
+        assertThrows(BusinessException.class, () -> SrmBidService.total(input, "TRIM"));
+        input.setMoldFee(BigDecimal.ZERO);
+        assertEquals(new BigDecimal("2"), SrmBidService.total(input, "TRIM"));
+        assertEquals(new BigDecimal("2"), SrmBidService.total(input, "EMBROIDERY"));
     }
 
-    /** 第一份报价免开模费 -> 另两份开模分摊口径不同，不可混为同组。 */
+    /** 两位总价相同 -> 开模费低者优先 -> 同价同开模费按稳定主键只允许一条直达。 */
     @Test
-    void freeMoldDoesNotMaskAllocationDifference() {
-        var free = quote(1L, "2300");
-        var billed = quote(2L, "2500");
+    void tiesUseMoldFeeThenOneStableRecord() {
+        var free = quote(5L, "2000.003");
+        var billed = quote(2L, "2000.001");
         billed.setMoldFee(new BigDecimal("500"));
-        var deferred = quote(3L, "2000");
-        deferred.setMoldFee(new BigDecimal("500"));
+        var deferred = quote(3L, "2000.004");
+        deferred.setMoldFee(new BigDecimal("0.004"));
         deferred.setAllocated(false);
         var line = demand();
-        SrmBidService.compare(line, List.of(free, billed, deferred));
-        assertEquals(1L, line.getLowestQuoteId());
-        assertEquals("开模费分摊不同", deferred.getDifference());
-        assertNull(deferred.getDelta());
+        var entries = List.of(free, billed, deferred);
+        SrmBidService.compare(line, entries);
+        assertEquals(3L, line.getLowestQuoteId());
+        assertFalse(SrmBidService.lowest(line, free, entries));
+        assertFalse(SrmBidService.lowest(line, billed, entries));
+        assertTrue(SrmBidService.lowest(line, deferred, entries));
+        assertEquals(new BigDecimal("0.00"), deferred.getDelta());
+    }
+
+    /** 原版总价包含开模费，新版单列 -> 已发生费用不回写，混合报价转人工。 */
+    @Test
+    void includedLegacyCostsNeverAutoAward() {
+        // 旧版的实际报价为 2000，其总价包含 500 开模费。
+        var legacy = quote(7L, "2500");
+        legacy.setSource("INTERNAL");
+        legacy.setMoldFee(new BigDecimal("500"));
+        // 新版总价虽然低于旧版总价，但两个费用口径不可直接比较。
+        var next = quote(8L, "2100");
+        next.setSource("PROCESS_QUOTE");
+        var line = demand();
+        var entries = List.of(legacy, next);
+        SrmBidService.compare(line, entries);
+        assertEquals("历史费用口径不同", legacy.getDifference());
+        assertEquals(new BigDecimal("2500"), legacy.getTotal());
+        assertFalse(SrmBidService.lowest(line, next, entries));
     }
 
     /** 数量、单位、税、币不同 -> 不参加最低总价。 */
@@ -425,8 +452,14 @@ class SrmBidServiceTest {
         other.setUnitName("包");
         other.setCurrencyId(7L);
         other.setTaxIncluded(false);
-        SrmBidService.compare(line, List.of(quote(1L, "2300"), other));
+        // 另一家口径不同，组内最低价也必须送审；已撤回的报价不参与判断。
+        var base = quote(1L, "2300");
+        SrmBidService.compare(line, List.of(base, other));
         assertEquals(1L, line.getLowestQuoteId());
+        assertFalse(SrmBidService.lowest(line, base, List.of(base, other)));
+        other.setCurrent(false);
+        assertTrue(SrmBidService.lowest(line, base, List.of(base, other)));
+        other.setCurrent(true);
         assertNull(other.getDelta());
         assertEquals("单位、数量、币种、含税口径不同", other.getDifference());
         assertThrows(BusinessException.class, () -> SrmBidService.reasonRequired(other, false, null));
@@ -456,6 +489,219 @@ class SrmBidServiceTest {
         SrmBidService.compare(line, List.of());
         assertNull(line.getLowestQuoteId());
         assertThrows(BusinessException.class, () -> SrmBidService.reasonRequired(null, false, "无报价"));
+    }
+
+    /** 同一需求两家报价 -> 最低价直接落两条事件 -> 改选其他供方仍送开发中心副总监。 */
+    @Test
+    void awardArchivesLowestAndRoutesChangeToDeputy() {
+        // 初始化本聚合的列引用，不建立数据库连接。
+        var mapper = new MapperBuilderAssistant(new MybatisConfiguration(), "bid-route");
+        mapper.setCurrentNamespace("bid-route");
+        for (var type : List.of(SrmBidEntity.class, SrmBidLineEntity.class, SrmBidEventEntity.class,
+                SrmBidQuoteEntity.class, SrmBidAssignmentEntity.class, PartnerArchiveEntity.class)) {
+            if (TableInfoHelper.getTableInfo(type) == null) TableInfoHelper.initTableInfo(mapper, type);
+        }
+        // 只替换外部边界，使用真实审批路由和费用排名。
+        var bids = mock(SrmBidDao.class);
+        var lines = mock(SrmBidLineDao.class);
+        var allocations = mock(SrmBidAssignmentDao.class);
+        var quotes = mock(SrmBidQuoteDao.class);
+        var events = mock(SrmBidEventDao.class);
+        var fields = mock(FieldAccess.class);
+        var rules = mock(SrmRuleService.class);
+        var partners = mock(PartnerArchiveDao.class);
+        var service = new SrmBidService(bids, lines, allocations, quotes, events, fields, mock(DataScopeOperations.class),
+                null, null, null, null, null, null, null, partners, null, null, null, null, null, rules, mock(SrmSelectionService.class));
+        // 未中标的完整需求行。
+        var line = new SrmBidLineEntity();
+        line.setId(2L);
+        line.setBidId(1L);
+        line.setStatus("QUOTED");
+        line.setCategoryId(8L);
+        line.setQuantity(BigDecimal.TEN);
+        line.setUnitName("件");
+        when(lines.selectOne(any())).thenReturn(line);
+        when(lines.update(any(SrmBidLineEntity.class), any())).thenReturn(1);
+        when(bids.update(any(SrmBidEntity.class), any())).thenReturn(1);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        when(rules.enabled("BID")).thenReturn(true);
+        // 两家总价相同，仅开模费不同。
+        var offers = new java.util.ArrayList<SrmBidQuoteEntity>();
+        var vendors = new java.util.ArrayList<PartnerArchiveEntity>();
+        var assigned = new java.util.ArrayList<SrmBidAssignmentEntity>();
+        for (long id : List.of(3L, 4L)) {
+            // 每家均有本轮有效报价和授权供方。
+            var supplier = new PartnerArchiveEntity();
+            supplier.setId(id);
+            supplier.setArchiveType(1);
+            supplier.setName("供方" + id);
+            vendors.add(supplier);
+            var allocation = new SrmBidAssignmentEntity();
+            allocation.setId(id);
+            allocation.setArchiveId(id);
+            allocation.setWithdrawn(false);
+            assigned.add(allocation);
+            var offer = new SrmBidQuoteEntity();
+            offer.setId(id);
+            offer.setLineId(line.getId());
+            offer.setArchiveId(id);
+            offer.setAssignmentId(id);
+            offer.setRoundNo(1);
+            offer.setTotal(BigDecimal.TEN);
+            offer.setTaxIncluded(true);
+            offer.setQuantity(line.getQuantity());
+            offer.setCurrencyId(1L);
+            offer.setUnitName("件");
+            offer.setMoldFee(id == 3L ? BigDecimal.ONE : BigDecimal.ZERO);
+            offers.add(offer);
+        }
+        when(partners.selectList(any())).thenReturn(vendors);
+        when(allocations.selectList(any())).thenReturn(assigned);
+        when(quotes.selectList(any())).thenReturn(offers);
+        when(quotes.selectOne(any())).thenReturn(offers.getLast(), offers.getFirst());
+        // 捕获按真实顺序写入的申请、直达归档和换标申请。
+        var history = new java.util.ArrayList<SrmBidEventEntity>();
+        when(events.insert(any(SrmBidEventEntity.class))).thenAnswer(call -> {
+            SrmBidEventEntity event = call.getArgument(0);
+            event.setId(11L + history.size());
+            history.add(event);
+            return 1;
+        });
+        var actor = mock(RequestUser.class);
+        when(actor.getUserId()).thenReturn(6L);
+        when(actor.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(actor);
+        try {
+            // 直达流程不核对人工节点，也不会为申请人伪造审批身份。
+            var input = new SrmBidRequestDTO();
+            input.setId(1L);
+            input.setVersion(0);
+            input.setQuoteId(4L);
+            input.setConfirmed(true);
+            assertEquals(11L, service.requestAward(input, false));
+            assertEquals(4L, line.getAwardId());
+            assertNull(line.getPendingId());
+            assertEquals("AWARD", history.getFirst().getAction());
+            assertEquals("APPROVE", history.getLast().getAction());
+            assertEquals(11L, history.getLast().getRequestId());
+            assertNull(history.getLast().getApproverId());
+            verify(rules, never()).bidApprover(anyLong());
+            // 无原人工审批人时，换标仍能发给指定副总监。
+            when(rules.bidApprover(6L)).thenReturn(9L);
+            line.setStatus("AWARDED");
+            input.setVersion(1);
+            input.setQuoteId(3L);
+            input.setReason("交期更早");
+            assertEquals(13L, service.requestAward(input, true));
+            assertEquals(13L, line.getPendingId());
+            assertEquals(9L, line.getApproverId());
+            assertEquals(4L, history.getLast().getOldQuoteId());
+            assertEquals("CHANGE", history.getLast().getAction());
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
+    /** 开发演练提交重报 -> 核对本人待办及独立审批 -> 退回演练换标时还原原中标负责人。 */
+    @Test
+    void trialRequiresCurrentAssignmentAndRestoresPreviousOwner() {
+        // 单测只使用本聚合的列元数据，不建立数据库连接。
+        var mapper = new MapperBuilderAssistant(new MybatisConfiguration(), "bid-trial");
+        mapper.setCurrentNamespace("bid-trial");
+        for (var type : List.of(SrmBidEntity.class, SrmBidLineEntity.class, SrmBidEventEntity.class)) {
+            if (TableInfoHelper.getTableInfo(type) == null) TableInfoHelper.initTableInfo(mapper, type);
+        }
+        // 复用生产的申请、审批及状态校验，模拟数据库和登录上下文。
+        var bids = mock(SrmBidDao.class);
+        var lines = mock(SrmBidLineDao.class);
+        var events = mock(SrmBidEventDao.class);
+        var fields = mock(FieldAccess.class);
+        var rules = mock(SrmRuleService.class);
+        var service = new SrmBidService(bids, lines, null, null, events, fields, mock(DataScopeOperations.class),
+                null, null, null, null, null, null, null, null, null, null, null, null, null, rules, null);
+        // 主单仍按普通条件更新，具体申请须复核当前登录人及行上的待办编号。
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        when(rules.enabled("BID")).thenReturn(true);
+        when(rules.adminTrial()).thenReturn(true);
+        when(bids.update(any(SrmBidEntity.class), any())).thenReturn(1);
+        when(lines.update(any(SrmBidLineEntity.class), any())).thenReturn(1);
+        // 以第一轮已有报价为起点，重报须另行批准才递增轮次。
+        var line = new SrmBidLineEntity();
+        line.setId(2L);
+        line.setBidId(1L);
+        line.setRoundNo(1);
+        line.setStatus("QUOTED");
+        when(lines.selectOne(any())).thenReturn(line);
+        // 模拟数据库为申请与审批记录分配不同主键。
+        when(events.insert(any(SrmBidEventEntity.class))).thenAnswer(call -> {
+            SrmBidEventEntity record = call.getArgument(0);
+            record.setId(record.getRequestId() == null ? 3L : 4L);
+            return 1;
+        });
+        // 当前申请人没有实际部门主管，演练仍必须本人另行审批。
+        var actor = mock(RequestUser.class);
+        when(actor.getUserId()).thenReturn(10L);
+        when(actor.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(actor);
+        try {
+            // 发起重报只写申请，不自动批准。
+            var reopen = new SrmBidReopenDTO();
+            reopen.setId(1L);
+            reopen.setLineId(2L);
+            reopen.setVersion(0);
+            reopen.setDeadline(DateUtil.now().plusDays(1));
+            reopen.setReason("重新核实交期");
+            assertEquals(3L, service.requestReopening(reopen));
+            assertEquals(1, line.getRoundNo());
+            assertEquals(3L, line.getPendingId());
+            // 从真实写入事件中读取审批人，不使用请求参数模拟授权。
+            var written = ArgumentCaptor.forClass(SrmBidEventEntity.class);
+            verify(events).insert(written.capture());
+            var request = written.getValue();
+            assertEquals(10L, request.getApplicantId());
+            assertEquals(10L, request.getApproverId());
+            line.setStatus("PENDING");
+            when(events.selectOne(any())).thenReturn(request);
+            // 演练授权撤回和非本人指派均需拒绝。
+            var decision = new SrmBidDecisionDTO();
+            decision.setId(1L);
+            decision.setRequestId(3L);
+            decision.setVersion(1);
+            decision.setApproved(true);
+            when(rules.adminTrial()).thenReturn(false);
+            assertThrows(BusinessException.class, () -> service.decideRequest(decision));
+            when(rules.adminTrial()).thenReturn(true);
+            when(actor.getUserId()).thenReturn(20L);
+            assertThrows(BusinessException.class, () -> service.decideRequest(decision));
+            when(actor.getUserId()).thenReturn(10L);
+            assertEquals(4L, service.decideRequest(decision));
+            assertEquals(2, line.getRoundNo());
+            assertNull(line.getPendingId());
+            verify(rules, never()).manager(anyLong());
+            verify(rules, never()).bidApprover(anyLong());
+            // 另一个换标申请已分配给演练者；退回后仍由原中标审批人负责。
+            line.setAwardId(30L);
+            line.setApproverId(10L);
+            line.setPendingId(5L);
+            request.setId(5L);
+            request.setAction("CHANGE");
+            request.setPreviousStatus("AWARDED");
+            request.setQuoteId(31L);
+            var original = new SrmBidEventEntity();
+            original.setApproverId(40L);
+            when(events.selectOne(any(), eq(false))).thenReturn(original);
+            decision.setVersion(3);
+            decision.setRequestId(5L);
+            decision.setApproved(false);
+            decision.setReason("仍使用原中标报价");
+            service.decideRequest(decision);
+            assertEquals(30L, line.getAwardId());
+            assertEquals(40L, line.getApproverId());
+            assertNull(line.getPendingId());
+        } finally {
+            // 防止身份串入其他用例。
+            RequestUtil.remove();
+        }
     }
 
     /** 换标退回 -> 原中标与负责人原样保留，审批通过才更新。 */

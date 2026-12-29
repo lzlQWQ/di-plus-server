@@ -40,7 +40,7 @@ public class SrmBidQuoteAddDTO implements DetailColumn {
     @NotNull
     @Positive
     private Long assignmentId;
-    /** 报价单价。 */
+    /** 金属件填写单价，绣花和压条填写整行报价。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP, requiredOnCreate = true)
     @NotNull

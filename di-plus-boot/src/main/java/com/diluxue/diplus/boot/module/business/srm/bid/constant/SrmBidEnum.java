@@ -34,8 +34,10 @@ public enum SrmBidEnum implements BaseEnum {
     AWARDED("已定标"),
     /** 已转出。 */
     TRANSFERRED("已转出"),
-    /** 内部代录。 */
+    /** 原版内部代录，可能将开模费及未含税费计入总价。 */
     INTERNAL("内部代录"),
+    /** 按工艺代录，报价与开模费独立。 */
+    PROCESS_QUOTE("按工艺代录"),
     /** 申请定标。 */
     AWARD("申请定标"),
     /** 申请换标。 */
