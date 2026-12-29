@@ -49,7 +49,7 @@ public class ProductItemVO implements UserService.AuditRow, PageDesignService.Ro
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private String code;
 
-    /** 由服务端发号的编码存档后只读。 */
+    /** 当前款号是否由服务端发号。授权人工更正后由服务端置为否。 */
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "code")
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private Boolean autoCode;

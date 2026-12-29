@@ -1,5 +1,8 @@
 package com.diluxue.diplus.boot.module.business.product.item.service.impl;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemPolicyService;
 import com.diluxue.diplus.base.common.auth.StpAdminUtil;
 import com.diluxue.diplus.base.module.support.file.constant.FileFolderTypeEnum;
@@ -27,6 +30,7 @@ import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductMa
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemActionDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemCustomerUpdateDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemQueryDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemUpdateDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductVolumeDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemSizeUpdateDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemBrandEntity;
@@ -44,10 +48,14 @@ import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductSku
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductPriceVO;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentMatchers;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.io.IOException;
@@ -61,6 +69,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -129,6 +138,64 @@ class ProductItemAccessTest {
     @AfterEach
     void clearContext() {
         RequestUtil.remove();
+    }
+
+    /** 读取有规格的系统发号档案 -> 只改主档号与来源 -> 重号时普通保存和已审强改均退回业务提示。 */
+    @Test
+    void renameGeneratedItemKeepsExistingBarcodesAndReportsDuplicateCodes() {
+        // 初始化主档列映射，验证实际传给范围更新的列和绑定值。
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "item-rename"), ProductItemEntity.class);
+        // 保留原查询和更新范围，测试只替换最终数据库写入。
+        var scopes = mock(DataScopeOperations.class);
+        ReflectionTestUtils.setField(service, "scopes", scopes);
+        when(scopes.update(ArgumentMatchers.<LambdaUpdateWrapper<ProductItemEntity>>any(), eq(DataScopeTypeEnum.PRODUCT_ITEM), any()))
+                .thenAnswer(call -> call.getArgument(0));
+        // 模拟已生成规格且原款号由系统发放。
+        item.setCode("PI2612291000000001");
+        item.setName("主款");
+        item.setAutoCode(true);
+        item.setSplitBrandFlag(false);
+        item.setDisabledFlag(false);
+        when(dao.lockItems(Set.of(item.getId()), scope)).thenReturn(List.of(item));
+        // 规格条码作为独立身份，主档改号不能重写。
+        var sku = new ProductSkuEntity();
+        sku.setItemId(item.getId());
+        sku.setBarcode("SKU-001");
+        when(dao.lockSkus(List.of(item.getId()), scope)).thenReturn(List.of(sku));
+        // 模拟有权修改款号时，字段合并保留原有的其余资料。
+        var input = new ProductItemUpdateDTO();
+        input.setId(item.getId());
+        input.setVersion(item.getVersion());
+        input.setCode("  000/更正-A  ");
+        when(fields.merge(any(ProductItemUpdateDTO.class), eq(input))).thenAnswer(call -> {
+            // 模拟只提交款号的授权补丁。
+            ProductItemUpdateDTO merged = call.getArgument(0);
+            merged.setCode(input.getCode());
+            return merged;
+        });
+        when(dao.update(any(), any())).thenAnswer(call -> {
+            // 验证原版本及仅修改款号和来源标识两个业务字段。
+            ProductItemEntity patch = call.getArgument(0);
+            LambdaUpdateWrapper<ProductItemEntity> update = call.getArgument(1);
+            assertEquals(item.getVersion(), patch.getVersion());
+            assertEquals(2, update.getSqlSet().split(",").length);
+            assertTrue(update.getSqlSet().contains("auto_code"));
+            assertTrue(update.getParamNameValuePairs().containsValue("000/更正-A"));
+            assertTrue(update.getParamNameValuePairs().containsValue(false));
+            return 1;
+        }).thenThrow(new DuplicateKeyException("uk_scope_code"));
+        // 首次更正保留规格，后续重号冲突不能泄露底层 SQL。
+        service.update(input);
+        verify(fields).requireEdit("productItem", "code");
+        assertEquals("SKU-001", sku.getBarcode());
+        assertThrows(BusinessException.class, () -> service.update(input));
+        // 强改已审款同样处理重号，且不能绕过完整授权。
+        RequestUtil.setRequestUser(requestUser(8L, true));
+        when(fields.canView("productItem", "approvedFlag")).thenReturn(true);
+        item.setApprovedFlag(true);
+        assertThrows(BusinessException.class, () -> service.forceUpdate(input));
+        verify(dao, org.mockito.Mockito.times(3)).update(any(), any());
+        verifyNoInteractions(skuDao);
     }
 
     /** 执行流程：指定两列 -> 核对最小补丁 -> 再次复制不改版本，历史请求只传设计说明。 */

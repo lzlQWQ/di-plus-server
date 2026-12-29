@@ -973,8 +973,18 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
     @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.PRODUCT_ITEM_VALUE,
             action = DataChangeLogActionEnum.UPDATE, targetDataId = "#args[0].ownerSetId ?: #args[0].id", operation = "修改款号")
     public void update(ProductItemUpdateDTO input) {
+        // 普通修改与已审强改共用款号唯一约束及冲突提示。
+        updateExisting(input, false);
+    }
+
+    /**
+     * 执行流程：按申请类型锁定并更新款号 -> 同归属款号或明细唯一键冲突时回滚并提示。
+     * @param input 已绑定权限的差异字段
+     * @param force 是否已经核验批准后强改的操作权
+     */
+    private void updateExisting(ProductItemUpdateDTO input, boolean force) {
         try {
-            updateAggregate(input,false,false);
+            updateAggregate(input, false, force);
         } catch (DuplicateKeyException duplicate) {
             throw failure(UserErrorCode.PARAM_ERROR, "款号编码或明细关系已存在，请核对后重试");
         }
@@ -1014,12 +1024,12 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         ProductItemUpdateDTO merged = fields.merge(BeanUtil.copy(old, ProductItemUpdateDTO.class), input);
         // 来自已校验的款号或本次合法创建输入。
         ProductItemEntity item = BeanUtil.copy(merged, ProductItemEntity.class);
-        // 自动编码只读，来源以锁定的数据库记录为准。
-        if (Boolean.TRUE.equals(old.getAutoCode()) && !Objects.equals(old.getCode(), item.getCode())) {
-            throw new BusinessException(UserErrorCode.NO_PERMISSION, "自动生成的编码不能修改");
-        }
         item.setDisabledFlag(old.getDisabledFlag());
         normalize(item);
+        // 仅在款号真正变化时复核修改权，旧编码是否由系统发号不影响授权。
+        if (!Objects.equals(old.getCode(), item.getCode())) {
+            fields.requireEdit(ITEM, "code");
+        }
         // 编辑时也遵循先品牌后规格的锁次序。
         lockAddedBrands(merged.getBrands());
         List<ProductSkuEntity> skus = super.baseMapper.lockSkus(List.of(item.getId()), scope());
@@ -1028,8 +1038,9 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         check(item.getSetFlag() != null && item.getSplitBrandFlag() != null, "款号类型及品牌规则不可清空");
         check(item.getOwnerSetId() == null || !item.getSetFlag(), "内建款不能再设为套装");
         if (!skus.isEmpty()) {
-            check(!groupChanged && old.getCode().equals(item.getCode()) && old.getSetFlag().equals(item.getSetFlag())
-                    && old.getSplitBrandFlag().equals(item.getSplitBrandFlag()), "已有规格，不能更换款号、类型、品牌规则或尺码组");
+            // 规格按款号主键关联。更正显示编码时保留已发条码、原规格组合及历史单据。
+            check(!groupChanged && old.getSetFlag().equals(item.getSetFlag())
+                    && old.getSplitBrandFlag().equals(item.getSplitBrandFlag()), "已有规格，不能更换类型、品牌规则或尺码组");
         }
         if (!old.getSetFlag() && item.getSetFlag()) {
             check(!partDao.exists(Wrappers.lambdaQuery(ProductSetPartEntity.class)
@@ -1498,7 +1509,11 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
     private void saveChanges(ProductItemEntity old, ProductItemEntity row, boolean changed) {
         // 仅登记发生变化的列，避免覆盖并发资料。
         var update = Wrappers.lambdaUpdate(ProductItemEntity.class);
-        changed |= assign(update, ProductItemEntity::getCode, old, row);
+        // 改号与来源标识在同一次版本更新中落库，未改号时保留原发号方式。
+        if (assign(update, ProductItemEntity::getCode, old, row)) {
+            update.set(ProductItemEntity::getAutoCode, false);
+            changed = true;
+        }
         changed |= assign(update, ProductItemEntity::getName, old, row);
         changed |= assign(update, ProductItemEntity::getNameEn, old, row);
         changed |= assign(update, ProductItemEntity::getNameTw, old, row);
@@ -4619,7 +4634,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         // 强改需要原修改资格，不绕过字段授权和开单后的规格约束。
         requireAction("force");
         requireAction("update");
-        updateAggregate(input,false,true);
+        updateExisting(input, true);
     }
 
     /** 执行流程：按固定动作校验批次 -> 统一锁定来源和目标 -> 通过代理逐款审计。 */

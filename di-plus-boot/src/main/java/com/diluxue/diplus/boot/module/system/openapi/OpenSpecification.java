@@ -212,6 +212,10 @@ public class OpenSpecification {
             if (path.equals("/openapi/product/item") && verb.equals("POST")) {
                 op.put("description", op.get("description") + "。仅公司启用自动款名时允许留空 name，仍需款名新增权。");
             }
+            // 编辑和强改共用款号字段授权，不允许客户端回写编号来源。
+            if (verb.equals("PUT") && (path.equals("/openapi/product/item") || path.equals("/openapi/product/item/corrections"))) {
+                op.put("description", op.get("description") + "。更正款号须有 productItem.code 修改权。原款号由系统发放或已生成规格时也可更正，保留原条码及历史快照。勿传 autoCode。");
+            }
             if (path.equals("/openapi/product/item/sku")) {
                 op.put("description", op.get("description") + "。按款号和当前版本补齐缺失规格，rowExtensions 只给本次新建的规格赋初值。"
                         + "分品牌时可用 itemBrandIds 选本款的品牌关系主键，省略按全部有效品牌生成，不接受空数组或重复键。");
