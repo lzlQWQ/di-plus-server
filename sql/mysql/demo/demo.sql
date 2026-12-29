@@ -983,6 +983,102 @@ DELIMITER ;
 CALL demo_execution_1224();
 DROP PROCEDURE demo_execution_1224;
 
+-- 供货分类独立段。仅供已完成 V20261229.129 的本机隔离演示副本，依赖原始 demo.archive.v7。
+-- 先核对备份和目标库，停写并关闭外发与自动任务。已有演示库只选本段，用同一连接执行，遇错即停。
+-- 过程 DDL 独立提交。若执行中断，先核实事务结果及 SHOW CREATE PROCEDURE，勿直接删除重名过程。
+-- 使用原演示保留号段末尾的 9901 至 9906。只新增 2 个规范分类及 4 条对应，不产生供方、评分或授权。
+SET NAMES utf8mb4;
+DELIMITER $$
+CREATE PROCEDURE demo_srm_directory_20261229()
+SQL SECURITY INVOKER
+seed: BEGIN
+    DECLARE designer BIGINT UNSIGNED DEFAULT 860723000000030;
+    DECLARE fabric BIGINT UNSIGNED DEFAULT 860723000009901;
+    DECLARE accessory BIGINT UNSIGNED DEFAULT 860723000009902;
+    DECLARE stamp DATETIME DEFAULT CURRENT_TIMESTAMP;
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+
+    IF (SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()
+            AND table_name IN ('partner_srm_category','partner_srm_category_node','partner_srm_relation')
+            AND engine='InnoDB')<>3
+        OR NOT EXISTS (SELECT 1 FROM menu WHERE menu_no='SRM_DIRECTORY' AND deleted=0) THEN
+        SELECT '未安装供应商管理目录及菜单，跳过供货分类样本' AS result;
+        LEAVE seed;
+    END IF;
+
+    START TRANSACTION;
+    IF NOT EXISTS (SELECT 1 FROM config WHERE id=860723000000001 AND config_key='demo.archive.v7'
+            AND config_value='20261223.07' AND deleted=0)
+        OR NOT EXISTS (SELECT 1 FROM user WHERE id=designer AND username='demo.archive.1'
+            AND disabled_flag=1 AND administrator_flag=0 AND deleted=0) THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='缺少原始 DEMO 标记或停用演示人员，取消供货分类样本';
+    END IF;
+    -- 同时核对原节点和父级的专用键、名称、类型与有效性，禁止按名称推断旧分类。
+    IF (SELECT COUNT(*) FROM material_category m
+        JOIN material_category p ON p.id=m.parent_id AND p.parent_id IS NULL AND p.kind_id=m.kind_id
+            AND p.deleted=0 AND p.disabled_flag=0 AND p.create_by=designer
+        JOIN dict_data v ON v.id=m.kind_id AND v.deleted=0 AND v.disabled_flag=0
+        JOIN dict d ON d.id=v.dict_id AND d.dict_code='material_kind' AND d.deleted=0 AND d.disabled_flag=0
+        WHERE m.deleted=0 AND m.disabled_flag=0 AND m.create_by=designer
+          AND (m.id,m.code,m.name,p.id,p.code,p.name,v.data_value) IN (
+            (860723000000201,'DEMO-F1','DEMO · 棉布',860723000000200,'DEMO-F','DEMO · 梭织面料','面料'),
+            (860723000000203,'DEMO-A1','DEMO · 纽扣',860723000000202,'DEMO-A','DEMO · 车缝辅料','车缝辅料')))<>2 THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='请核对原始 DEMO-F1、DEMO-A1 节点、父级与物料字典';
+    END IF;
+
+    -- 完整重跑只读；记录残缺、改名或已另建映射时不自动修补。业务键冲突由唯一索引阻断。
+    IF EXISTS (SELECT 1 FROM partner_srm_category WHERE id IN (fabric,accessory))
+        OR EXISTS (SELECT 1 FROM partner_srm_category_node WHERE category_id IN (fabric,accessory)
+            OR id BETWEEN 860723000009903 AND 860723000009906) THEN
+        IF (SELECT COUNT(*) FROM partner_srm_category WHERE create_by=designer AND enabled=1 AND version=0
+              AND (id,code,main_name,first_name,name,importance,material_category_id) IN (
+                (fabric,'DEMO-SRM-F1','面料','DEMO · 梭织面料','DEMO · 棉布',1,860723000000201),
+                (accessory,'DEMO-SRM-A1','辅料','DEMO · 车缝辅料','DEMO · 纽扣',2,860723000000203)))<>2
+            OR (SELECT COUNT(*) FROM partner_srm_category_node WHERE category_id IN (fabric,accessory))<>4
+            OR (SELECT COUNT(*) FROM partner_srm_category_node WHERE create_by=designer AND (
+                (id,category_id,material_category_id) IN ((860723000009903,fabric,860723000000201),
+                    (860723000009904,accessory,860723000000203))
+                OR (id,category_id,alias_name) IN ((860723000009905,fabric,'DEMO · 旧棉布'),
+                    (860723000009906,accessory,'DEMO · 旧纽扣'))))<>4 THEN
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='供货分类样本已修改、残缺或专用键被占用，请与备份核对';
+        END IF;
+        COMMIT;
+        SELECT '供货分类样本已存在，本次未改动' AS result;
+        LEAVE seed;
+    END IF;
+    IF EXISTS (SELECT 1 FROM material_item i WHERE i.category_id IN (860723000000201,860723000000203)
+        AND i.deleted=0 AND NOT (
+            (i.supplier_id IS NULL AND (i.id,i.code,i.category_id) IN (
+                (860723000000220,'DEMO-ML-01',860723000000201),(860723000000222,'DEMO-FL-01',860723000000203)))
+            OR (i.id=860723000000643 AND i.code='DEMO-ML-PS' AND i.category_id=860723000000201
+                AND EXISTS (SELECT 1 FROM partner_archive a WHERE a.id=i.supplier_id AND a.id=860723000000613
+                    AND a.code='DEMO-PS-01' AND a.name='DEMO · 晴川纺织' AND a.archive_type=1 AND a.deleted=0))))
+        OR EXISTS (SELECT 1 FROM partner_srm_relation WHERE category_id IN (fabric,accessory)) THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='演示节点或分类已被其他资料使用，取消新增';
+    END IF;
+
+    INSERT INTO partner_srm_category(id,code,main_name,first_name,name,importance,material_category_id,create_by,create_time)
+    VALUES (fabric,'DEMO-SRM-F1','面料','DEMO · 梭织面料','DEMO · 棉布',1,860723000000201,designer,stamp),
+           (accessory,'DEMO-SRM-A1','辅料','DEMO · 车缝辅料','DEMO · 纽扣',2,860723000000203,designer,stamp);
+    INSERT INTO partner_srm_category_node(id,category_id,material_category_id,alias_name,create_by,create_time)
+    VALUES (860723000009903,fabric,860723000000201,NULL,designer,stamp),
+           (860723000009904,accessory,860723000000203,NULL,designer,stamp),
+           (860723000009905,fabric,NULL,'DEMO · 旧棉布',designer,stamp),
+           (860723000009906,accessory,NULL,'DEMO · 旧纽扣',designer,stamp);
+    COMMIT;
+    SELECT '已新增供货分类 2 条、物料节点对应 2 条、别名 2 条' AS result;
+END$$
+DELIMITER ;
+CALL demo_srm_directory_20261229();
+DROP PROCEDURE demo_srm_directory_20261229;
+
+-- 只读核对（已安装供货目录后单独选取）。首次及重复执行均应为 2 行，每行 nodes=2、preferred=1、aliases=1。
+-- SELECT c.code,COUNT(n.id) AS nodes,SUM(n.material_category_id=c.material_category_id) AS preferred,
+--        COUNT(n.alias_name) AS aliases
+-- FROM partner_srm_category c LEFT JOIN partner_srm_category_node n ON n.category_id=c.id
+-- WHERE c.id IN (860723000009901,860723000009902) AND c.code IN ('DEMO-SRM-F1','DEMO-SRM-A1')
+-- GROUP BY c.id,c.code ORDER BY c.create_time DESC,c.id;
+
 -- 自制入库、仓库规则、外协库位与在外用料须分阶段通过页面办理，不能由主脚本直接过账。
 -- 仅本机隔离副本按 demo.md「外协在外与自制入库」运行 demo-stock-extension.sql。
 -- V20261228.16 后按 demo.md「财务检验成品与条码价格」分阶段运行 demo-business.sql，核对见 demo-business-check.sql。
