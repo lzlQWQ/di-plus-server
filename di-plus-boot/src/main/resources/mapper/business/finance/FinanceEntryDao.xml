@@ -19,4 +19,49 @@
         </choose>
         ORDER BY e.create_time DESC, e.id DESC
     </select>
+    <!-- 对账来源的行主键只在各自来源内有意义。只捕获可唯一定位到款号的出货、退货和外协结算。 -->
+    <update id="captureSeason">
+        UPDATE finance_line l
+        JOIN finance_document f ON f.id = l.document_id AND f.status = 'POSTED' AND f.deleted = 0
+        LEFT JOIN stock_line s ON l.source_type IN ('SALE','SALE_RETURN') AND s.id = l.source_id AND s.deleted = 0
+        LEFT JOIN cooperation_line c ON l.source_type = 'COOP' AND c.id = l.source_id AND c.deleted = 0
+        JOIN product_item p ON p.id = COALESCE(s.style_id,c.style_id) AND p.deleted = 0
+        JOIN dict_data v ON v.id = p.season_id AND v.deleted = 0
+        JOIN dict t ON t.id = v.dict_id AND t.dict_code = 'product_season' AND t.deleted = 0
+        SET l.ledger_style_id = p.id, l.ledger_season = v.data_label
+        WHERE f.id = #{id} AND f.kind IN ('receivablestatement','payablestatement')
+          AND l.deleted = 0 AND l.ledger_style_id IS NULL AND l.ledger_season IS NULL
+    </update>
+
+    <sql id="ledgerIds">
+        <choose>
+            <when test="ids != null and !ids.isEmpty()">
+                <foreach collection="ids" item="id" separator="," open="(" close=")">#{id}</foreach>
+            </when>
+            <otherwise>(NULL)</otherwise>
+        </choose>
+    </sql>
+
+    <select id="seasonRows" resultType="com.diluxue.diplus.boot.module.business.finance.dao.FinanceEntryDao$Season">
+        SELECT document_id, source_type, ledger_style_id AS style_id, ledger_season AS season, amount
+        FROM finance_line
+        WHERE deleted = 0 AND document_id IN <include refid="ledgerIds"/>
+        ORDER BY document_id, seq, id
+    </select>
+
+    <!-- 生效核销只按关系的当前方向计一次。现金行必须按来源类型和主键同时匹配。 -->
+    <select id="links" resultType="com.diluxue.diplus.boot.module.business.finance.dao.FinanceEntryDao$Link">
+        SELECT m.source_id AS document_id, m.target_id AS related_id, d.kind, m.amount
+        FROM finance_match m LEFT JOIN finance_document d ON d.id = m.target_id
+        WHERE m.status = 'CONFIRMED' AND m.source_id IN <include refid="ledgerIds"/>
+        UNION ALL
+        SELECT m.target_id, m.source_id, d.kind, m.amount
+        FROM finance_match m LEFT JOIN finance_document d ON d.id = m.source_id
+        WHERE m.status = 'CONFIRMED' AND m.target_id IN <include refid="ledgerIds"/>
+        UNION ALL
+        SELECT l.source_id, l.document_id, d.kind, l.amount
+        FROM finance_line l JOIN finance_document d ON d.id = l.document_id AND d.deleted = 0
+        WHERE d.kind IN ('receipt','payout') AND d.status = 'POSTED' AND l.deleted = 0
+          AND l.source_type = #{kind} AND l.source_id IN <include refid="ledgerIds"/>
+    </select>
 </mapper>

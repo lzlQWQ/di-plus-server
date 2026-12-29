@@ -51,6 +51,11 @@ public class FinanceMatchService {
 
     /** 校验该类单据的查询、核销及双方可见字段，原币合计含行组与金额授权。 */
     private boolean visible(FinanceKind k) {
+        return visible(k, finance, fields);
+    }
+
+    /** 未结构成与原单核销页必须复用相同的双方授权，不允许借余额推断隐藏的核销。 */
+    static boolean visible(FinanceKind k, FinanceService finance, FieldAccess fields) {
         return !k.cash() && (!k.statement() || finance.authorized(k,"settled"))
                 && granted(k.permission + "query") && granted(k.permission + "matchQuery")
                 && finance.authorized(k, "number") && finance.authorized(k, "status")
@@ -130,7 +135,7 @@ public class FinanceMatchService {
 
     /** 查询已授权双方共用的往来对象、币种，不借联动接口传递其他科目或账户资料。 */
     private void references(FinanceKind kind, FinanceDocument doc) {
-        if (kind.externalOrigin() || kind == FinanceKind.payableexpense) permit(finance.statementReadable(kind, doc));
+        if (kind.externalOrigin() || doc.advanceSalesId != null || kind == FinanceKind.payableexpense) permit(finance.statementReadable(kind, doc));
         permit(sources.names(kind, "partnerId", doc.partnerType, List.of(doc.partnerId), false).containsKey(doc.partnerId));
         permit(sources.names(kind, "currencyId", null, List.of(doc.currencyId), false).containsKey(doc.currencyId));
     }
@@ -153,7 +158,7 @@ public class FinanceMatchService {
             var others = documents.selectList(query(kind, doc, !export).in(FinanceDocument::getId, ids));
             var currencies = sources.names(kind, "currencyId", null, others.stream().map(d -> d.currencyId).distinct().toList(), false);
             for (var other : others) {
-                if (currencies.containsKey(other.currencyId) && (!(kind.externalOrigin() || kind == FinanceKind.payableexpense)
+                if (currencies.containsKey(other.currencyId) && (!(kind.externalOrigin() || other.advanceSalesId != null || kind == FinanceKind.payableexpense)
                         || finance.statementReadable(kind, other))) result.put(other.id, other);
             }
         }

@@ -67,11 +67,16 @@ class FinanceExpenseSourcesTest {
         RequestUtil.remove();
     }
 
-    /** 六个字段仅属于异常费用且均允许为空。 */
+    /** 异常费用引用四种来源，图片复用到有权限的单据，均允许为空。 */
     @Test
     void optionalAndExclusive() {
         for (var k : FinanceKind.values()) {
-            assertEquals(k == FinanceKind.payableexpense ? 6 : 0, k.headers.stream().filter(FinanceExpenseSources::extra).count());
+            int expected = switch (k) {
+                case payableexpense -> 6;
+                case payablestatement, prepayment, receivableexpense, receipt -> 2;
+                default -> 0;
+            };
+            assertEquals(expected, k.headers.stream().filter(FinanceExpenseSources::extra).count());
             assertFalse(k.required.stream().anyMatch(FinanceExpenseSources::extra));
         }
         service.verify(doc, true, null);

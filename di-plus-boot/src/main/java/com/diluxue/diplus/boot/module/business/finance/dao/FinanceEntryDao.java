@@ -5,6 +5,7 @@ import com.diluxue.diplus.boot.module.business.finance.domain.entity.FinanceEntr
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
 
@@ -15,6 +16,21 @@ import java.util.List;
  */
 @Mapper
 public interface FinanceEntryDao extends BaseMapper<FinanceEntry> {
+    /** 过账时一次性冻结已核对的对账来源。旧过账和冲销不触发。 */
+    int captureSeason(@Param("id") Long id);
+
+    /** 季节查询内部行，关联款号仅用于权限复核。 */
+    record Season(Long documentId, String sourceType, Long styleId, String season, BigDecimal amount) {}
+
+    /** 只读取过账快照，返回每一对账行保留的原币金额。 */
+    List<Season> seasonRows(@Param("ids") List<Long> ids);
+
+    /** 当前有效的收付款或核销关系，金额为原币正数。 */
+    record Link(Long documentId, Long relatedId, String kind, BigDecimal amount) {}
+
+    /** 仅可传已授权的单据，查到的另一侧还需验证来源与行权限。 */
+    List<Link> links(@Param("ids") List<Long> ids, @Param("kind") String kind);
+
     /**
      * 读取经财务原单授权的过账及冲销，发生额限定期间，计算期初时保留历史流水。
      *

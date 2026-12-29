@@ -54,7 +54,7 @@ public class PurchasePrepayment {
         RequestUtil.requireOpenRoute("GET /openapi/finance/prepayment/partners/{id}/subject");
         var subject = finance.partnerSubject(prepayment, order.getPartyId(), "SUPPLIER");
         check(subject != null && subject.subjectId() != null, "请维护供应商的有效凭证科目");
-        var id = Long.valueOf(finance.save(prepayment, draft(order, subject.subjectId()), true));
+        var id = Long.valueOf(finance.savePurchaseDraft(draft(order, subject.subjectId()), approve));
         if (approve) transition(id, "approve", 0);
         if (post) transition(id, "post", 1);
         var created = finance.read(prepayment, id, true, false);

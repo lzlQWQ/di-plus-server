@@ -18,8 +18,12 @@ import java.time.LocalDate;
  */
 @Getter
 @Setter
-@PageParam.Headers({"number", "status", "date", "partnerType", "exchangeRate", "totalAmount", "baseAmount", "remark", "receiptNo", "createTime", "updateTime", "approveTime", "postTime", "reverseTime"})
+@PageParam.Headers({"number", "status", "date", "partnerType", "exchangeRate", "totalAmount", "baseAmount", "remark", "receiptNo", "createTime", "updateTime", "approveTime", "submitTime", "financeApproveTime", "managerApproveTime", "cashierApproveTime", "invoiceNo", "invoiceAmount", "invoiceApproveTime", "dueDate", "postTime", "reverseTime"})
 public class FinanceQueryDTO extends ExtensionQuery {
+    /** 预付与付款单待办池，按普通列表范围筛选。 */
+    private Boolean pendingOnly;
+    /** 上海业务日已到期且未过账。 */
+    private Boolean dueOnly;
     /** 单号包含。 */
     @Size(groups = {Default.class, PageParam.Filter.class}, max = 100)
     private String keyword;

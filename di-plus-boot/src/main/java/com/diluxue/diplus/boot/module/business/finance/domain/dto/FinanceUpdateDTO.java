@@ -10,6 +10,8 @@ import jakarta.validation.constraints.*;
 import lombok.Getter;
 import lombok.Setter;
 import java.util.*;
+import java.math.BigDecimal;
+import java.time.LocalDate;
 
 /**
  * 只有明确提交的键进入变更集，字段类型与授权按入口独立校验。
@@ -26,6 +28,16 @@ public class FinanceUpdateDTO {
     /** 原单版本，仅编辑使用。 */
     @PositiveOrZero
     private Integer version;
+    /** 新增预收时从待收来源选取，已保存不可换绑。 */
+    @Positive @SerializeAsString
+    private Long advanceSalesId;
+    /** 生成时复核销售单版本，不能由保存方推测。 */
+    @PositiveOrZero
+    private Integer advanceSalesVersion;
+    /** 客户外部合同编号，空值表示本次未提交。 */
+    @Size(max = 80)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String contractNo;
     /** 缺省保留原明细，提交时要求完整的可见行键。 */
     @Size(min=1,max=500)
     private List<@NotNull @Valid Item> lines;
@@ -77,6 +89,24 @@ public class FinanceUpdateDTO {
             @Positive @NotNull Long targetId, @PositiveOrZero @NotNull Integer targetVersion,
             @AuditField(policy=AuditFieldPolicy.IGNORE) @Positive @Digits(integer=15,fraction=2) java.math.BigDecimal amount,
             @AuditField(policy=AuditFieldPolicy.IGNORE) @Size(max=500) String remark) {}
+
+    /** 同动作整批推进，付款申请可带到期日。 */
+    public record Review(@NotEmpty @Size(max = 100) List<@Valid @NotNull Transition> items,
+                         LocalDate dueDate) {}
+
+    /** 单票登记和撤回登记，金额与票号须同时提供或同时清空。 */
+    public record Invoice(@NotNull @Positive Long id, @NotNull @PositiveOrZero Integer version,
+                          @AuditField(policy = AuditFieldPolicy.IGNORE) @Size(max = 64) String invoiceNo,
+                          @AuditField(policy = AuditFieldPolicy.IGNORE) @Positive @Digits(integer = 15, fraction = 2)
+                          BigDecimal invoiceAmount) {}
+
+    /** 只接受已保存的原行，金额仅调价时可传。 */
+    public record Price(@NotNull @Positive Long id, @AuditField(policy = AuditFieldPolicy.IGNORE)
+                        @Digits(integer = 12, fraction = 2) BigDecimal amount) {}
+
+    /** 明细确认及调价独立于草稿整单编辑。 */
+    public record Details(@NotNull @Positive Long id, @NotNull @PositiveOrZero Integer version,
+                          @NotEmpty @Size(max = 500) List<@NotNull @Valid Price> lines) {}
 
     /** 专用操作仅接收标识和版本。 */
     public record Transition(@Positive @NotNull Long id, @NotNull @PositiveOrZero Integer version) {}

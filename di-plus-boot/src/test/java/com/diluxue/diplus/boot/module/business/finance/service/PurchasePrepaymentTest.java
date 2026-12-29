@@ -58,7 +58,7 @@ class PurchasePrepaymentTest {
     void auditAndPostingUseSeparateActions() {
         assertThrows(BusinessException.class, () -> service.create(order, false, true));
         when(finance.partnerSubject(prepayment, 11L, "SUPPLIER")).thenReturn(new FinanceVO.Subject("100", "预付"));
-        when(finance.save(eq(prepayment), any(FinanceUpdateDTO.class), eq(true))).thenReturn("50");
+        when(finance.savePurchaseDraft(any(FinanceUpdateDTO.class), eq(true))).thenReturn("50");
         payment.version = 2;
         try (var gateway = mockStatic(RequestUtil.class)) {
             assertEquals(new Transition(50L, 2), service.create(order, true, true));
@@ -68,7 +68,7 @@ class PurchasePrepaymentTest {
             gateway.verify(() -> RequestUtil.requireOpenRoute("POST /openapi/finance/prepayment/transitions/post"));
         }
         var sequence = inOrder(finance);
-        sequence.verify(finance).save(eq(prepayment), any(FinanceUpdateDTO.class), eq(true));
+        sequence.verify(finance).savePurchaseDraft(any(FinanceUpdateDTO.class), eq(true));
         sequence.verify(finance).transition(prepayment, "approve", new Transition(50L, 0));
         sequence.verify(finance).transition(prepayment, "post", new Transition(50L, 1));
     }
@@ -76,7 +76,7 @@ class PurchasePrepaymentTest {
     @Test
     void noSubjectOrPrivilegeFailsClosed() {
         assertThrows(BusinessException.class, () -> service.create(order, true, false));
-        verify(finance, never()).save(any(), any(), anyBoolean());
+        verify(finance, never()).savePurchaseDraft(any(), anyBoolean());
         when(finance.authorized(prepayment, "status")).thenReturn(false);
         assertThrows(BusinessException.class, () -> service.cancel(order));
         verify(finance, never()).transition(any(), any(), any());
@@ -88,7 +88,7 @@ class PurchasePrepaymentTest {
             gateway.when(() -> RequestUtil.requireOpenRoute("POST /openapi/finance/prepayment"))
                     .thenThrow(new BusinessException("无预付款生成权限"));
             assertThrows(BusinessException.class, () -> service.create(order, true, false));
-            verify(finance, never()).save(any(), any(), anyBoolean());
+            verify(finance, never()).savePurchaseDraft(any(), anyBoolean());
         }
     }
 

@@ -4,7 +4,7 @@
     <!-- 仅用于已验证来源的余额与反向保护；不能按操作者的下游权限缩减占用。 -->
     <!-- 加锁前的预览、原记录权限复核不可污染加锁后的实际额度。 -->
     <select id="allocations" flushCache="true" useCache="false" resultType="com.diluxue.diplus.boot.module.business.finance.domain.entity.FinanceLine">
-        SELECT l.source_id AS sourceId, SUM(ABS(l.amount)) AS amount
+        SELECT l.source_id AS sourceId, SUM(ABS(COALESCE(l.original_amount, l.amount))) AS amount
         FROM finance_line l
         INNER JOIN finance_document d ON d.id = l.document_id AND d.deleted = 0
         WHERE l.deleted = 0 AND d.status IN ('DRAFT','APPROVED','POSTED')

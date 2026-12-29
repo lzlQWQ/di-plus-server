@@ -229,7 +229,7 @@ class FinanceServiceTest {
     /** 负数调账、异常费用与期初 -> 核验预收强制正数、其他单据非零合计。 */
     @Test
     void rejectsInvalidSignsAndZeroTotal() {
-        for (var kind : List.of(payableadjust, payableopening, payableexpense, receivableadjust, receivableopening)) {
+        for (var kind : List.of(payableadjust, payableopening, payableexpense, receivableadjust, receivableexpense, receivableopening)) {
             // 负向期初和调账的符号必须保留。
             var doc = document(kind);
             FinanceService.calculate(kind, doc, List.of(line("-1.02")));
@@ -275,7 +275,7 @@ class FinanceServiceTest {
         // 必填原因不能提交纯空白。
         var row = line("7.33");
         row.reason = " ";
-        for (var kind : List.of(payableadjust, receivableadjust, payableexpense)) {
+        for (var kind : List.of(payableadjust, receivableadjust, payableexpense, receivableexpense)) {
             assertThrows(BusinessException.class, () -> FinanceService.calculate(kind, document(kind), List.of(row)));
         }
     }

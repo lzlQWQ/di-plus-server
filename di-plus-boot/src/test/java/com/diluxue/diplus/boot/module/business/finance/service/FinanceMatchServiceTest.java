@@ -92,7 +92,7 @@ class FinanceMatchServiceTest {
     @Test
     void sameIdentityAndCurrencyCode() {
         assertEquals(List.of(payableopening, payableadjust, FinanceKind.payablestatement), payableexpense.counterparts());
-        assertEquals(List.of(receivableopening, receivableadjust, FinanceKind.receivablestatement), advance.counterparts());
+        assertEquals(List.of(receivableopening, receivableadjust, FinanceKind.receivableexpense, FinanceKind.receivablestatement), advance.counterparts());
         dest.currencyId = 33L;
         assertTrue(FinanceMatchService.sameAccount(src, dest));
         dest.currencyCode = "USD";

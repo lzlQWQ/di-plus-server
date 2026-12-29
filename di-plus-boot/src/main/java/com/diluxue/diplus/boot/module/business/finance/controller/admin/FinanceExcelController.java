@@ -47,7 +47,7 @@ public class FinanceExcelController {
     /** 复核双方单据导出权限与范围 -> 有结果才生成工作簿。 */
     @GetMapping("/{id}/matches/exports")
     @SaCheckPermission(value = {"finance:receivablestatement:export", "finance:payablestatement:export",
-            "finance:receipt:export", "finance:payout:export", "finance:advance:export", "finance:prepayment:export", "finance:receivableopening:export", "finance:receivableadjust:export",
+            "finance:receipt:export", "finance:payout:export", "finance:advance:export", "finance:prepayment:export", "finance:receivableopening:export", "finance:receivableadjust:export", "finance:receivableexpense:export",
             "finance:payableexpense:export", "finance:payableopening:export", "finance:payableadjust:export"}, mode = SaMode.OR, type = "admin")
     @Operation(summary = "导出本单核销关联明细")
     public void exportMatches(@PathVariable FinanceKind kind, @PathVariable Long id, HttpServletResponse response) throws IOException {

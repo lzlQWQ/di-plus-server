@@ -29,6 +29,8 @@ public enum FinanceKind implements BaseEnum {
     advance("预收款单", "financeAdvance", false, false, false),
     /** 应收调账单。 */
     receivableadjust("应收调账单", "financeReceivableadjust", false, false, true),
+    /** 应收异常费用按正负值独立入账，不再通过调账二次入账。 */
+    receivableexpense("应收异常费用单", "financeReceivableexpense", false, false, true),
     /** 应收对账单。 */
     receivablestatement("应收对账单", "financeReceivablestatement", false, false, false),
     /** 应付对账单。 */
@@ -74,7 +76,12 @@ public enum FinanceKind implements BaseEnum {
         // 来源行用于对账、预付款和收付款，预收预付及普通收付款另需本公司账户。
         columns = linked() ? List.of("sourceType","sourceId","subjectId","amount","reason")
                 : List.of("subjectId","amount","reason");
-        headers = hasAccount()
+        headers = ("prepayment".equals(name()) || "receipt".equals(name()))
+                ? List.of("date", "partnerType", "partnerId", "currencyId", "exchangeRate", "accountId", "receiptNo", "remark",
+                        "imageFileId1", "imageFileId2")
+                : ("payablestatement".equals(name()) || "receivableexpense".equals(name()))
+                ? List.of("date", "partnerType", "partnerId", "currencyId", "exchangeRate", "remark", "imageFileId1", "imageFileId2")
+                : hasAccount()
                 ? List.of("date", "partnerType", "partnerId", "currencyId", "exchangeRate", "accountId", "receiptNo", "remark")
                 : "payableexpense".equals(name())
                 ? List.of("date", "partnerType", "partnerId", "currencyId", "exchangeRate", "remark",
@@ -106,7 +113,7 @@ public enum FinanceKind implements BaseEnum {
         return switch (this) {
             case receivablestatement -> List.of("SALE", "SALE_RETURN");
             case payablestatement -> List.of("SUPPLY", "COOP");
-            case receipt -> List.of("receivablestatement", "receivableopening", "receivableadjust");
+            case receipt -> List.of("receivablestatement", "receivableopening", "receivableadjust", "receivableexpense");
             case payout -> List.of("payablestatement", "payableopening", "payableadjust", "payableexpense");
             case prepayment -> List.of("FABRIC_PURCHASE", "ACCESSORY_PURCHASE", "BUY", "PROCESS", "MATERIAL");
             default -> List.of();
@@ -122,10 +129,10 @@ public enum FinanceKind implements BaseEnum {
     public List<FinanceKind> counterparts() {
         return switch (this) {
             case payableexpense, prepayment -> List.of(payableopening, payableadjust, payablestatement);
-            case advance -> List.of(receivableopening, receivableadjust, receivablestatement);
+            case advance -> List.of(receivableopening, receivableadjust, receivableexpense, receivablestatement);
             case receipt, payout -> List.of();
             case payableopening, payableadjust, payablestatement -> List.of(payableexpense, prepayment);
-            case receivableopening, receivableadjust, receivablestatement -> List.of(advance);
+            case receivableopening, receivableadjust, receivableexpense, receivablestatement -> List.of(advance);
         };
     }
 
@@ -152,6 +159,11 @@ public enum FinanceKind implements BaseEnum {
     /** 预收预付和普通收付款逐行限正数，其他单据直接按正负方向入账。 */
     public boolean positiveOnly() {
         return this == advance || this == prepayment || cash();
+    }
+
+    /** 应收财审只适用于异常费用、对账和收款类单据。 */
+    public boolean receivableReview() {
+        return this == receivableexpense || this == receivablestatement || this == receipt || this == advance;
     }
 
     /** 固定状态动作 -> 输出与后台授权一致的操作码。 */

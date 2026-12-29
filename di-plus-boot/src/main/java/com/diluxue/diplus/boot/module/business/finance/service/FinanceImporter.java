@@ -166,6 +166,9 @@ public class FinanceImporter extends AbstractExcelImporter<FinanceImportDTO, Fin
                 if (kind == FinanceKind.payout) tips.add("正额应付异常费填 payableexpense，只能支付未转单且未被其他付款占用的部分。");
             }
         }
+        if (kind == FinanceKind.receipt) tips.add("正额应收异常费用的来源类型填 receivableexpense，只能收取未占用金额。");
+        if (kind == FinanceKind.receivableexpense || kind == FinanceKind.receipt)
+            tips.add("图片填本人在对应图片位预传且尚未绑定的唯一文件名。");
         // 加款与减款均须逐行填写原因，避免只在整单备注中说明。
         if (kind.required.contains("reason")) tips.add("每行须填写原因，不能用单头备注代替。");
         if (kind == FinanceKind.payableexpense) {
@@ -454,9 +457,12 @@ public class FinanceImporter extends AbstractExcelImporter<FinanceImportDTO, Fin
         // 固定列先按所属业务筛选，再复核查看权限。
         var fields = new ArrayList<>(List.of("number", "status"));
         fields.addAll(kind.headers);
+        if (kind == FinanceKind.advance) fields.addAll(List.of("advanceSalesId", "contractNo"));
+        fields.addAll(FinanceService.reviewFields(kind));
         fields.addAll(List.of("totalAmount", "baseAmount", "balance", "createTime", "updateTime", "approveTime", "postTime", "reverseTime"));
         if (kind.statement()) fields.add("settled");
         if (showLines) fields.addAll(kind.columns);
+        if (showLines && kind == FinanceKind.payablestatement) fields.addAll(List.of("originalAmount", "confirmTime"));
         if (showLines && kind.linked()) fields.addAll(List.of("sourceAmount", "sourceRemaining"));
         // 只有明确登记的业务列可进入文件，动态字段加命名空间以避开同名列。
         var titles = new LinkedHashMap<String, String>();
@@ -479,7 +485,7 @@ public class FinanceImporter extends AbstractExcelImporter<FinanceImportDTO, Fin
             String name = FinanceExpenseSources.IMAGES.contains(key) ? "imageFileName" + key.charAt(key.length() - 1)
                     : "sourceId".equals(key) ? "sourceLabel" : key.endsWith("Id") ? key.substring(0, key.length() - 2) + "Name" : key;
             // 单头与明细严格分区，禁止明细缺值时从单头借值。
-            Object raw = (kind.columns.contains(key) || key.startsWith("source") ? line : header).get(name);
+            Object raw = (kind.columns.contains(key) || key.startsWith("source") || key.equals("originalAmount") || key.equals("confirmTime") ? line : header).get(name);
             cells.put(key, display(key, raw));
         }
         for (var v : visible) {
@@ -502,7 +508,8 @@ public class FinanceImporter extends AbstractExcelImporter<FinanceImportDTO, Fin
             case "partnerType" -> Partner.valueOf(text).title;
             case "settled" -> Boolean.parseBoolean(text) ? "已结算" : "未结算";
             case "status" -> Status.valueOf(text).title;
-            case "createTime", "updateTime", "approveTime", "postTime", "reverseTime" -> text.replace('T', ' ');
+            case "submitTime", "financeApproveTime", "managerApproveTime", "cashierApproveTime", "invoiceApproveTime", "confirmTime",
+                 "createTime", "updateTime", "approveTime", "postTime", "reverseTime" -> text.replace('T', ' ');
             case "amount", "totalAmount", "baseAmount", "balance", "exchangeRate" -> new BigDecimal(text).toPlainString();
             default -> text;
         };

@@ -12,7 +12,15 @@ import java.util.*;
 public record FinanceVO(@JsonValue Map<String,Object> fields) {
     /** 来源行展示标签包含行序，原额与可用额保留十进制文本。 */
     public record Origin(String sourceType, String sourceId, String sourceLabel, Integer sourceVersion,
-                         String sourceAmount, String sourceRemaining) {}
+                         String sourceAmount, String sourceRemaining,
+                         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
+                         String installmentDates) {
+        /** 非采购候选、不可见或未配置分期时不输出该列。 */
+        public Origin(String sourceType, String sourceId, String sourceLabel, Integer sourceVersion,
+                      String sourceAmount, String sourceRemaining) {
+            this(sourceType, sourceId, sourceLabel, sourceVersion, sourceAmount, sourceRemaining, null);
+        }
+    }
 
     /** 已授权记录及总数。 */
     public record Listing(long total, List<FinanceVO> list) {}

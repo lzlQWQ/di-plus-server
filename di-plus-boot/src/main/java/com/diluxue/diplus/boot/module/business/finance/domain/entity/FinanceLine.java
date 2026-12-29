@@ -8,6 +8,7 @@ import com.diluxue.diplus.boot.module.system.design.DetailColumn;
 import java.util.List;
 import java.util.Map;
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 
@@ -40,6 +41,11 @@ public class FinanceLine extends BaseEntity implements DetailColumn {
     public BigDecimal amount;
     /** 原因。 */
     public String reason;
+    /** 调价前金额。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public BigDecimal originalAmount;
+    /** 明细确认时间。 */
+    public LocalDateTime confirmTime;
     /** 乐观锁版本。 */
     @Version
     public Integer version;

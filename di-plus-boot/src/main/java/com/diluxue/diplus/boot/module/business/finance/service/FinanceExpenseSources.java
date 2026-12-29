@@ -299,9 +299,9 @@ public class FinanceExpenseSources {
 
     /** 批量回显授权单号、图片。来源不可见时同时去掉主键和标签，通知严格拒绝缺失映射。 */
     void project(List<FinanceDocument> docs, Map<Long,Map<String,Object>> output, boolean strict, boolean detail) {
-        String resource = FinanceKind.payableexpense.resource;
+        String resource = FinanceKind.valueOf(docs.getFirst().kind).resource;
         for (String key : LINKS) {
-            if (!fields.canView(resource, key)) continue;
+            if (!FinanceKind.payableexpense.resource.equals(resource) || !fields.canView(resource, key)) continue;
             var ids = ids(docs, key);
             if (ids.isEmpty()) continue;
             var byId = lookup(new Search(key, ids, null, null, null, false, true)).stream()

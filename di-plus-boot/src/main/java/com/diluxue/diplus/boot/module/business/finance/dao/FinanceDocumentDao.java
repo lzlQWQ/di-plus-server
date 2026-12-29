@@ -14,6 +14,28 @@ import java.util.List;
  */
 @Mapper
 public interface FinanceDocumentDao extends BaseMapper<FinanceDocument> {
+    /** 销售反审核、调量、调价前，核对所有部门的有效预收占用。 */
+    boolean activeAdvances(@Param("salesId") Long salesId);
+
+    /** 查询指定销售来源的关闭状态。 */
+    List<com.diluxue.diplus.boot.module.business.finance.domain.vo.ReceivableVO.PoolState> poolStates(
+            @Param("ids") List<Long> ids);
+
+    /** 首次从销售单生成预收，占用来源主键。 */
+    int insertClaim(@Param("id") Long id, @Param("documentId") Long documentId,
+                    @Param("user") Long user, @Param("dataScope") ResolvedDataScope scope);
+
+    /** 占用已恢复的来源或释放当前单据的占用。 */
+    int updateClaim(@Param("id") Long id, @Param("documentId") Long documentId, @Param("release") boolean release,
+                    @Param("user") Long user, @Param("dataScope") ResolvedDataScope scope);
+
+    /** 按销售来源的当前记录范围首次关单。 */
+    int closePool(@Param("id") Long id, @Param("user") Long user, @Param("dataScope") ResolvedDataScope scope);
+
+    /** 保留状态行，按原版本、反向状态和销售单范围变更。 */
+    int changePool(@Param("id") Long id, @Param("version") Integer version, @Param("closed") boolean closed,
+                   @Param("user") Long user, @Param("dataScope") ResolvedDataScope scope);
+
     /**
      * 原业务单头已锁定，反向检查未删除预付款。删除时同时检查历史引用。
      * @param type 预付款来源类别

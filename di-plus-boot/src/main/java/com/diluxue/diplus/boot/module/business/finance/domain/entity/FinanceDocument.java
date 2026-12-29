@@ -51,6 +51,10 @@ public class FinanceDocument extends BaseEntity implements PageDesignService.Row
     public Long accountId;
     /** 收款参考号。 */
     public String receiptNo;
+    /** 从待预收池生成时绑定的销售订单，人工预收保留空值。 */
+    public Long advanceSalesId;
+    /** 客户合同号，外部编号保留前导零。 */
+    public String contractNo;
     /** 面料采购单。 */
     public Long fabricPurchaseId;
     /** 辅料采购单。 */
@@ -79,6 +83,26 @@ public class FinanceDocument extends BaseEntity implements PageDesignService.Row
     public LocalDateTime postTime;
     /** 冲销时间。 */
     public LocalDateTime reverseTime;
+    /** 提交时间。 */
+    public LocalDateTime submitTime;
+    /** 财审时间。 */
+    public LocalDateTime financeApproveTime;
+    /** 主管审批时间。 */
+    public LocalDateTime managerApproveTime;
+    /** 出纳复核时间。 */
+    public LocalDateTime cashierApproveTime;
+    /** 发票号码。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public String invoiceNo;
+    /** 发票金额。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public BigDecimal invoiceAmount;
+    /** 发票审核时间。 */
+    public LocalDateTime invoiceApproveTime;
+    /** 付款到期日。 */
+    public LocalDate dueDate;
+    /** 由建单入口决定，历史单与原采购自动审批单保留原流程。 */
+    public Boolean reviewRequired;
     /** 乐观锁版本。 */
     @Version
     public Integer version;

@@ -25,6 +25,47 @@
         FOR UPDATE
     </select>
 
+    <!-- 原销售单已经锁定，检查所有有效预收。状态行权限继承销售单。 -->
+    <select id="activeAdvances" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS(SELECT 1 FROM finance_advance_pool
+            WHERE sales_id = #{salesId} AND document_id IS NOT NULL FOR SHARE)
+    </select>
+    <select id="poolStates" resultType="com.diluxue.diplus.boot.module.business.finance.domain.vo.ReceivableVO$PoolState">
+        SELECT sales_id, closed, version FROM finance_advance_pool WHERE sales_id IN
+        <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
+    </select>
+    <!-- 锁销售来源后尝试占用，已关闭、已占用和越权均无行。 -->
+    <insert id="insertClaim">
+        INSERT INTO finance_advance_pool(sales_id, document_id, closed, version, create_by, create_time, update_by, update_time)
+        SELECT d.id, #{documentId}, 0, 1, #{user}, NOW(), #{user}, NOW() FROM sales_order d
+        WHERE d.id=#{id} AND d.deleted=0 AND d.status='APPROVED'
+        <include refid="scope"/>
+    </insert>
+    <update id="updateClaim">
+        UPDATE finance_advance_pool p JOIN sales_order d ON d.id=p.sales_id
+        SET p.document_id=<choose><when test="release">NULL</when><otherwise>#{documentId}</otherwise></choose>,
+            p.version=p.version+1, p.update_by=#{user}, p.update_time=NOW()
+        WHERE d.id=#{id} AND d.deleted=0 AND p.closed=0
+        <choose>
+            <when test="release">AND p.document_id=#{documentId}</when>
+            <otherwise>AND d.status='APPROVED' AND p.document_id IS NULL</otherwise>
+        </choose>
+        <include refid="scope"/>
+    </update>
+    <insert id="closePool">
+        INSERT INTO finance_advance_pool(sales_id, closed, version, create_by, create_time, update_by, update_time)
+        SELECT d.id, 1, 1, #{user}, NOW(), #{user}, NOW() FROM sales_order d
+        WHERE d.id=#{id} AND d.deleted=0 AND d.status='APPROVED'
+        <include refid="scope"/>
+    </insert>
+    <update id="changePool">
+        UPDATE finance_advance_pool p JOIN sales_order d ON d.id=p.sales_id
+        SET p.closed=#{closed}, p.version=p.version+1, p.update_by=#{user}, p.update_time=NOW()
+        WHERE d.id=#{id} AND d.deleted=0 AND d.status='APPROVED'
+          AND p.document_id IS NULL AND p.version=#{version} AND p.closed != #{closed}
+        <include refid="scope"/>
+    </update>
+
     <!-- 来源单先持行锁，所有部门的草稿均占额，已撤销只保留删除保护。 -->
     <select id="prepaymentReferences" resultType="boolean" flushCache="true" useCache="false">
         SELECT EXISTS(
