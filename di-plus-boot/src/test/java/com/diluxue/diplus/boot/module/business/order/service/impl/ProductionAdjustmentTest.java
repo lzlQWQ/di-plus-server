@@ -9,6 +9,7 @@ import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.automation.service.AutomationService;
 import com.diluxue.diplus.boot.module.business.order.controller.admin.ProductionOrderController;
 import com.diluxue.diplus.boot.module.business.order.dao.*;
 import com.diluxue.diplus.boot.module.business.order.domain.dto.*;
@@ -89,6 +90,34 @@ class ProductionAdjustmentTest {
     void clear() {
         RequestContextHolder.resetRequestAttributes();
         RequestUtil.remove();
+    }
+
+    /** 在办色行物测拦截手工及达量结案，只有审核或作废报告时允许结案。 */
+    @Test
+    void closeRechecksUnfinishedColorTestsAfterLockingOrder() {
+        order.setStatus("FINANCED");
+        when(orders.hasUnfinishedPhysical(7L, "OrderColor")).thenReturn(true);
+        var manual = assertThrows(BusinessException.class, () -> service.transition(request(), "close"));
+        assertTrue(manual.getMessage().contains("物测单"));
+        // 模拟上次结案事务回滚后重新读取财审状态。
+        order.setStatus("FINANCED");
+        var automatic = assertThrows(BusinessException.class,
+                () -> service.transitionAfterStock(request(), "close", "sale", new BigDecimal("80")));
+        assertTrue(automatic.getMessage().contains("物测单"));
+        var sequence = inOrder(orders);
+        for (int i = 0; i < 2; i++) {
+            sequence.verify(orders).update(any(TradeOrderEntity.class), any());
+            sequence.verify(orders).hasUnfinishedPhysical(7L, "OrderColor");
+        }
+        // 已审核报告仍占用色行，结案不需要作废该报告。
+        order.setStatus("FINANCED");
+        when(orders.hasUnfinishedPhysical(7L, "OrderColor")).thenReturn(false);
+        when(orders.hasPhysical(7L, "OrderColor")).thenReturn(true);
+        var settings = mock(AutomationService.class);
+        when(settings.get(OrderBomPolicies.SYNC_CLOSE)).thenReturn(false);
+        ReflectionTestUtils.setField(service, "closureSettings", settings);
+        service.transition(request(), "close");
+        assertEquals("CLOSED", order.getStatus());
     }
 
     /** 只申请首行的 PO 和数量。 */
@@ -328,6 +357,8 @@ class ProductionAdjustmentTest {
     @Test
     void cannotDeleteWithoutQuantityEdit() {
         order.setStatus("DRAFT");
+        // 普通生产订单没有样单来源，排除模拟数值默认返回的零主键。
+        when(orders.sampleOrigin(order.getId())).thenReturn(null);
         var input = new TradeOrderUpdateDTO();
         input.setId(order.getId());
         input.setVersion(order.getVersion());

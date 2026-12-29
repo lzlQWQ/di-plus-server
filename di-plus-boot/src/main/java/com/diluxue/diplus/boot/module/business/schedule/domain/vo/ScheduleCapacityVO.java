@@ -7,6 +7,7 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.List;
 
 /**
  * 公司共享产能视图，返回前逐项要求产能、占用、余量和日历查看权。
@@ -35,4 +36,44 @@ public record ScheduleCapacityVO(@SerializeAsString Long id, Integer version, @F
 
     /** 仅保留操作时间与名称，历史差异不进入前台。 */
     public record History(LocalDateTime time, String action) {}
+
+    /**
+     * 宏观计划按查询范围截取自然日、周或月。产能与占用沿用产线共享口径，草稿与已下达数量仅合计有权明细。
+     * @param startDate 期间首日
+     * @param endDate 期间末日
+     * @param workingDays 工作日数
+     * @param missingDays 仍缺产能的工作日数
+     * @param capacity 工作日产能合计，配置不全时为空
+     * @param occupied 全线有效排产占用，保留日历调整前已发生的休息日占用
+     * @param available 各工作日余量合计，配置不全时为空
+     * @param loadRate 占产能的百分比，分母为零或未知时为空
+     * @param draftQty 可见草稿数量
+     * @param approvedQty 可见已下达数量
+     * @param plans 经过排产、生产订单和款号来源复核的明细
+     */
+    @FieldResource(value = "supplySchedule", purpose = FieldResource.Purpose.OUTPUT)
+    public record Macro(@FieldProperty("bizDate") LocalDate startDate, @FieldProperty("bizDate") LocalDate endDate,
+                        @FieldProperty(resource = "workday", value = "kind") int workingDays,
+                        @FieldProperty("capacity") int missingDays,
+                        @FieldProperty @Schema(type = "string") BigDecimal capacity,
+                        @FieldProperty @Schema(type = "string") BigDecimal occupied,
+                        @FieldProperty @Schema(type = "string") BigDecimal available,
+                        @FieldProperty("occupied") @Schema(type = "string") BigDecimal loadRate,
+                        @FieldProperty("quantity") @Schema(type = "string") BigDecimal draftQty,
+                        @FieldProperty("quantity") @Schema(type = "string") BigDecimal approvedQty,
+                        @FieldProperty("number") List<Plan> plans) {}
+
+    /**
+     * 可下钻的排产单，仅携带原单识别信息和已授权的生产行标签。
+     * @param id 原排产主键
+     * @param number 排产单号
+     * @param bizDate 实际排产日
+     * @param status 排产草稿或已下达状态
+     * @param productionIdLabel 生产订单及配码行说明
+     * @param quantity 本张排产件数
+     */
+    @FieldResource(value = "supplySchedule", purpose = FieldResource.Purpose.OUTPUT, plain = "id")
+    public record Plan(@SerializeAsString Long id, @FieldProperty String number, @FieldProperty LocalDate bizDate,
+                       @FieldProperty String status, @FieldProperty("productionId") String productionIdLabel,
+                       @FieldProperty @Schema(type = "string") BigDecimal quantity) {}
 }

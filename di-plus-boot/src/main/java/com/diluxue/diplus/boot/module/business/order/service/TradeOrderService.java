@@ -7,6 +7,7 @@ import com.diluxue.diplus.boot.module.business.order.domain.dto.query.Adjustment
 import com.diluxue.diplus.boot.module.business.order.domain.vo.*;
 import com.diluxue.diplus.boot.module.business.order.dao.*;
 import com.diluxue.diplus.boot.module.business.order.service.*;
+import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.common.util.*;
 import java.util.*;
@@ -26,6 +27,14 @@ public interface TradeOrderService {
     TradeOrderVO transferPreview(Long id, Integer version, String target);
     /** 按已选款号带出可复制的物料和尺寸明细。 */
     TradeOrderVO productionSnapshots(Long itemId);
+    /**
+     * 按本单款号及指定子款读取档案快照。
+     * @param itemId 订单上的款号
+     * @param childItemId 可选领料子款，未传时使用主档
+     * @return 可带入的每套单耗和适用条件
+     * @throws BusinessException 归属、范围或换算不合法时拒绝
+     */
+    TradeOrderVO productionSnapshots(Long itemId, Long childItemId);
     /** 按同款历史生产单号查询授权用料与尺寸快照。 */
     TradeOrderVO sameStyle(String orderNo, Long itemId);
     /** 分区审核及提交下发均按原生产单授权和版本。 */
@@ -35,6 +44,14 @@ public interface TradeOrderService {
     /** 隔离模拟取数，禁止向外部发出请求。 */
     TradeOrderVO productionSandbox(Long id);
     String create(TradeOrderAddDTO input);
+    /**
+     * 按已审样品订单转一张有效生产草稿。来源变动、重复转单或权限不足整笔回滚。
+     * @param sampleOrderId 样品订单主键
+     * @param sampleOrderVersion 预览时版本
+     * @param input 经生产订单字段授权的新增正文
+     * @return 生产订单主键
+     */
+    String createFromSample(Long sampleOrderId, Integer sampleOrderVersion, TradeOrderAddDTO input);
     /** 以独立制单正文反建新生产订单并同步审核两张单据。 */
     String createWithMps(TradeOrderAddDTO input);
     void update(TradeOrderUpdateDTO input);

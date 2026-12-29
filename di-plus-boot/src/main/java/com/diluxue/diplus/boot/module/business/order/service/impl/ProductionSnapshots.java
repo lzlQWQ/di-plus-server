@@ -11,6 +11,12 @@ import com.diluxue.diplus.boot.module.business.order.domain.dto.*;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.*;
 import com.diluxue.diplus.boot.module.business.order.domain.vo.*;
 import com.diluxue.diplus.boot.module.business.order.service.OrderReferences;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemVO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductSetPartVO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductSetSkuVO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductSkuVO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemColorVO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemSizeVO;
 import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemService;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
@@ -78,6 +84,10 @@ class ProductionSnapshots {
     void reviewSection(TradeOrderEntity row, List<OrderLineEntity> lines, String key) {
         switch (key) {
             case "colors" -> {
+                // 已填写英文色的订单须由可核对英文色的人员审核，历史空列不增加门槛。
+                check(fields.canView("fabricPurchaseLine", "colorNameEn")
+                        || lines.stream().noneMatch(line -> StringUtils.isNotBlank(line.getColorNameEn())),
+                        "请核对款色明细查看权限");
                 check(fields.canView("fabricPurchase", "lines") && fields.canView("fabricPurchaseLine", "itemId")
                         && fields.canView("fabricPurchaseLine", "color") && fields.canView("fabricPurchaseLine", "sizeName")
                         && fields.canView("fabricPurchaseLine", "quantity"), "请核对款色、尺码及数量查看权限");
@@ -512,6 +522,18 @@ class ProductionSnapshots {
 
     /** 仅预填客户选择的款号，物料为当前有效档案，款号用量与尺寸取自其已保存的快照。 */
     TradeOrderVO options(Long itemId) {
+        // 主档预填只读取整套共用料及尺寸。
+        return options(itemId, null);
+    }
+
+    /**
+     * 执行流程：校验主款和来源权限 -> 若选择子款，核实归属并换算 -> 批量校验物料后生成预填资料。
+     * @param itemId 订单款号
+     * @param childItemId 领料子款，未指定时仍带入主档用料和尺寸
+     * @return 新建订单用料草稿，档案和原单不受影响
+     */
+    TradeOrderVO options(Long itemId, Long childItemId) {
+        // 仅提供有权带入的分组。
         var result = new TradeOrderVO();
         boolean bom = fields.canView("fabricPurchase", "productionBom") && fields.canView("productItem", "materials")
                 && fields.canView("productionOrderBom", "itemId") && fields.canView("productionOrderBom", "materialId");
@@ -520,6 +542,26 @@ class ProductionSnapshots {
         check(bom || sizes, "无权带入款号物料或尺寸");
         var itemCode = refs.items(Set.of(itemId), true).get(itemId).getItemCode();
         var source = products.queryDetail(itemId, null);
+        // 保留套装档案，限定色码需反查归属本组成的套装规格。
+        var owner = source;
+        // 仅从当前可见的已保存组成中选择，不能由客户端指定倍数和归属。
+        ProductSetPartVO part = null;
+        if (childItemId != null) {
+            check(bom && fields.canView("productItem", "parts") && fields.canView("productItem", "code")
+                    && fields.canView("productItem", "colors") && fields.canView("productItem", "sizes")
+                    && fields.canView("productItem", "disabledFlag")
+                    && List.of("childItemId", "quantity", "styleColor", "styleSize", "specName", "colorNumber", "usageName")
+                    .stream().allMatch(key -> fields.canView("productionOrderBom", key)), "请核对套装组成、款色、款码与领料子款权限");
+            // 开放应用只读订单权限不足以查询两份档案。
+            RequestUtil.requireOpenRoute("GET /openapi/product/item/{id}");
+            part = rows(owner.getParts()).stream().filter(row -> childItemId.equals(row.getChildItemId())).findFirst().orElse(null);
+            check(part != null && part.getQuantity() != null && part.getQuantity() > 0
+                    && (part.getOwnerSetId() == null || itemId.equals(part.getOwnerSetId())), "子款不属于当前套装或不可访问");
+            // 引用独立款时不伪造归属，内建款使用所属套装作为访问边界。
+            source = products.queryDetail(childItemId, part.getOwnerSetId());
+            check(Boolean.FALSE.equals(source.getDisabledFlag()), "子款停用或不可访问");
+            sizes = false;
+        }
         if (bom) {
             var ids = new HashSet<Long>();
             rows(source.getMaterials()).forEach(v -> ids.add(v.getMaterialId()));
@@ -527,6 +569,14 @@ class ProductionSnapshots {
             var entries = new ArrayList<ProductionBomVO>();
             for (var line : rows(source.getMaterials())) {
                 var material = valid.get(line.getMaterialId());
+                if (part != null) {
+                    // 授权裁剪后的空条件不能扩大用料适用范围。
+                    check(material != null && Boolean.FALSE.equals(material.getDisabledFlag()) && line.getSnapshot() != null,
+                            "子款存在停用或不可访问的用料，未带入任何行");
+                    var resource = MaterialArchive.of(material.getAccessoryFlag()).resource;
+                    check(fields.canView(resource, "colors") && fields.canView(resource, "specifications"),
+                            "请核对子款用料的物料色号和规格查看权限");
+                }
                 if (material == null || Boolean.TRUE.equals(material.getDisabledFlag())) continue;
                 var entry = BeanUtil.copy(line, ProductionBomVO.class);
                 entry.setId(null);
@@ -542,7 +592,13 @@ class ProductionSnapshots {
                     if (StringUtils.isNotBlank(snapshot.getPurchasePrice()))
                         entry.setPrice(new BigDecimal(snapshot.getPurchasePrice()));
                 }
-                entries.add(entry);
+                if (part == null) {
+                    entries.add(entry);
+                } else {
+                    // 保留本套装、子件和色码三者的明确对应。
+                    entries.addAll(childRows(entry, part, owner, source));
+                    check(entries.size() <= 200, "按色码展开后用料超过 200 行，请分组核对");
+                }
             }
             result.setProductionBom(entries);
         }
@@ -555,6 +611,69 @@ class ProductionSnapshots {
                 return entry;
             }).toList());
         }
+        return result;
+    }
+
+    /**
+     * 子款档案记录每件单耗，订单与制单按套数计算。限定色码时只按实际套装对照反查。
+     * 执行流程：换算并核对精度 -> 通用料直接返回 -> 限定料按启用规格展开 -> 拒绝品牌歧义及缺失对照。
+     * @param entry 子款用料草稿
+     * @param part 当前套装组成
+     * @param owner 所属套装
+     * @param source 子款详情
+     * @return 一行通用料或逐个适用套装色码的用料
+     */
+    List<ProductionBomVO> childRows(ProductionBomVO entry, ProductSetPartVO part, ProductItemVO owner, ProductItemVO source) {
+        // 使用每套件数，不预乘订单数量或损耗。
+        check(positive(entry.getQuantity()), "请先补齐子款用料正数单耗");
+        var perSet = entry.getQuantity().multiply(BigDecimal.valueOf(part.getQuantity()));
+        check(perSet.scale() <= 8 && perSet.precision() - perSet.scale() <= 12, "换算后每套单耗超出订单精度");
+        // 子款编码来自可见组成，禁止覆写订单上的主款号。
+        var prepared = BeanUtil.copy(entry, ProductionBomVO.class);
+        prepared.setQuantity(perSet);
+        prepared.setChildItemId(part.getChildItemId());
+        prepared.setChildItemCode(part.getChildCode());
+        if (StringUtils.isBlank(entry.getStyleColor()) && StringUtils.isBlank(entry.getStyleSize())) return List.of(prepared);
+        // 不能将子款编码直接当成整套编码，规格对照不全时明确拒绝。
+        check(fields.canView("productItem", "mappings") && fields.canView("productItem", "skus")
+                        && fields.canView("productSku", "disabledFlag"),
+                "限定色码的子款用料需要套装对照、货品规格和规格停用状态查看权限");
+        // 仅允许当前组成的对应关系，一条套装规格只能指向一个子规格。
+        var mapping = rows(owner.getMappings()).stream().filter(link -> part.getId().equals(link.getPartId()))
+                .collect(Collectors.toMap(ProductSetSkuVO::getSetSkuId, ProductSetSkuVO::getChildSkuId));
+        // 按款色、款码和规格身份分别取值，不依赖同名猜测。
+        var children = rows(source.getSkus()).stream().filter(sku -> Boolean.FALSE.equals(sku.getDisabledFlag()))
+                .collect(Collectors.toMap(ProductSkuVO::getId, Function.identity()));
+        var childColors = rows(source.getColors()).stream().collect(Collectors.toMap(ProductItemColorVO::getId, ProductItemColorVO::getCode));
+        var childSizes = rows(source.getSizes()).stream().collect(Collectors.toMap(ProductItemSizeVO::getId, ProductItemSizeVO::getCode));
+        var colors = rows(owner.getColors()).stream().collect(Collectors.toMap(ProductItemColorVO::getId, ProductItemColorVO::getCode));
+        var sizes = rows(owner.getSizes()).stream().collect(Collectors.toMap(ProductItemSizeVO::getId, ProductItemSizeVO::getCode));
+        // 生产用料没有品牌维度，同一套装色码的多品牌必须得到相同适用结论。
+        var pairs = new LinkedHashMap<List<String>, Boolean>();
+        for (var sku : rows(owner.getSkus())) {
+            if (!Boolean.FALSE.equals(sku.getDisabledFlag())) continue;
+            // 禁止缺少子规格时错误生成无限定的用料。
+            var child = children.get(mapping.get(sku.getId()));
+            check(child != null && childColors.containsKey(child.getItemColorId()) && childSizes.containsKey(child.getItemSizeId())
+                    && colors.containsKey(sku.getItemColorId()) && sizes.containsKey(sku.getItemSizeId()), "请先补齐套装与子款规格对照");
+            // 同时满足两个限定，空白维度不设限制。
+            boolean applies = (StringUtils.isBlank(entry.getStyleColor()) || entry.getStyleColor().equals(childColors.get(child.getItemColorId())))
+                    && (StringUtils.isBlank(entry.getStyleSize()) || entry.getStyleSize().equals(childSizes.get(child.getItemSizeId())));
+            var key = List.of(colors.get(sku.getItemColorId()), sizes.get(sku.getItemSizeId()));
+            check(pairs.putIfAbsent(key, applies) == null || pairs.get(key) == applies, "同色同码的不同品牌对应不同子款用料，请逐行核对");
+        }
+        // 每个适用的套装色码只生成一次单耗。
+        var result = new ArrayList<ProductionBomVO>();
+        pairs.forEach((key, applies) -> {
+            if (applies) {
+                // 复制预填值并以整套色码替换子款限定。
+                var row = BeanUtil.copy(prepared, ProductionBomVO.class);
+                row.setStyleColor(key.get(0));
+                row.setStyleSize(key.get(1));
+                result.add(row);
+            }
+        });
+        check(!result.isEmpty(), "子款用料没有对应的启用套装色码，请先核对套装对照");
         return result;
     }
 }

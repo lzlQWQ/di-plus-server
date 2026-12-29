@@ -12,6 +12,12 @@ import com.diluxue.diplus.boot.module.business.order.domain.vo.TradeOrderVO;
 import com.diluxue.diplus.boot.module.business.order.service.OrderReferences;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductTechDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
+import com.diluxue.diplus.boot.module.business.order.domain.vo.ProductionBomVO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductSetPartVO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductSetSkuVO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemColorVO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemSizeVO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductSkuVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemVO;
 import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemService;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -124,6 +130,72 @@ class ProductionSnapshotsTest {
             assertNull(added.getPrice());
             assertThrows(BusinessException.class, () -> group.create(List.of(input), false));
         }
+    }
+
+    /** 执行流程：按每套件数计算 -> 验证整套款色和款码 -> 拒绝不匹配或缺权限的限定行。 */
+    @Test
+    void childUsageUsesTheSetMultiplierAndExactSkuMapping() {
+        // 无关订单表不参与只读的单耗换算。
+        var access = mock(FieldAccess.class);
+        var snapshots = new ProductionSnapshots(access, null, null, null, null, null, null, null, null);
+        // 每套含两件，来源每件耗用 0.125 米。
+        var part = new ProductSetPartVO();
+        part.setId(90L);
+        part.setQuantity(2);
+        part.setChildItemId(91L);
+        part.setChildCode("衬衣");
+        var line = new ProductionBomVO();
+        line.setQuantity(new BigDecimal("0.125"));
+        // 未限定色码时按每套直接换算，不重复乘损耗。
+        var owner = new ProductItemVO();
+        var child = new ProductItemVO();
+        var common = snapshots.childRows(line, part, owner, child).getFirst();
+        assertEquals(new BigDecimal("0.250"), common.getQuantity());
+        assertEquals(91L, common.getChildItemId());
+        // 限定适用色码时先检查授权，再按显式对照取套装码，不能使用子款的款色编码。
+        line.setStyleColor("子款蓝");
+        assertThrows(BusinessException.class, () -> snapshots.childRows(line, part, owner, child));
+        when(access.canView("productItem", "mappings")).thenReturn(true);
+        when(access.canView("productItem", "skus")).thenReturn(true);
+        // 准备一组编号相异、款色不同的父子档案。
+        fillVariant(owner, 71L, "套装蓝", "M");
+        fillVariant(child, 72L, "子款蓝", "165");
+        var mapping = new ProductSetSkuVO();
+        mapping.setPartId(part.getId());
+        mapping.setSetSkuId(71L);
+        mapping.setChildSkuId(72L);
+        owner.setMappings(List.of(mapping));
+        // 货品规格可见仍须核对启停状态，失败不应改变待带入的单件用量。
+        assertThrows(BusinessException.class, () -> snapshots.childRows(line, part, owner, child));
+        assertEquals(new BigDecimal("0.125"), line.getQuantity());
+        when(access.canView("productSku", "disabledFlag")).thenReturn(true);
+        var mapped = snapshots.childRows(line, part, owner, child).getFirst();
+        assertEquals("套装蓝", mapped.getStyleColor());
+        assertEquals("M", mapped.getStyleSize());
+        assertEquals(new BigDecimal("0.250"), mapped.getQuantity());
+        // 不允许将不匹配的子款用量扩大为整套通用料。
+        line.setStyleSize("170");
+        assertThrows(BusinessException.class, () -> snapshots.childRows(line, part, owner, child));
+    }
+
+    /** 执行流程：准备一组款色和款码 -> 绑定唯一的启用规格。 */
+    private void fillVariant(ProductItemVO item, Long id, String colorCode, String sizeCode) {
+        // 每个款号按自身 ID 组合验证，不能以同名跨款匹配。
+        var color = new ProductItemColorVO();
+        color.setId(id + 100);
+        color.setCode(colorCode);
+        item.setColors(List.of(color));
+        var size = new ProductItemSizeVO();
+        size.setId(id + 200);
+        size.setCode(sizeCode);
+        item.setSizes(List.of(size));
+        // 展开时只读取启用规格。
+        var sku = new ProductSkuVO();
+        sku.setId(id);
+        sku.setDisabledFlag(false);
+        sku.setItemColorId(color.getId());
+        sku.setItemSizeId(size.getId());
+        item.setSkus(List.of(sku));
     }
 
     /** 尺寸从所属款号预填，未授权的组不返回，已授权的历史空组为 []。 */

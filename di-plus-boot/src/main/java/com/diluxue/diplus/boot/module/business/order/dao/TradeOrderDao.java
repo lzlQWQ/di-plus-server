@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.order.dao;
 
+import java.time.LocalDateTime;
 import java.util.Set;
 import java.util.List;
 
@@ -13,6 +14,29 @@ import org.apache.ibatis.annotations.Mapper;
 /** 面料采购单数据访问。 */
 @Mapper
 public interface TradeOrderDao extends BaseMapper<TradeOrderEntity> {
+    /**
+     * 持有订单写锁后按真实订单行查询跨部门物测占用，不能按当前人的报告范围漏掉其他部门。
+     * @param orderId 已检查操作权限并加锁的真实订单
+     * @param sourceType 由实际订单类别确定的物测来源类型
+     * @return 任一行有未作废的送检记录时为真
+     */
+    boolean hasPhysical(@Param("orderId") Long orderId, @Param("sourceType") String sourceType);
+
+    /**
+     * 采购结案保留已审核的物测结果，阻止仍待办理的采购直转任务失去有效来源。
+     * @param orderId 已持当前版本写锁的采购单
+     * @param sourceType 真实采购类别对应的物测来源类型
+     * @return 存在未作废且未完成审核的物测记录时为真
+     */
+    boolean hasUnfinishedPhysical(@Param("orderId") Long orderId, @Param("sourceType") String sourceType);
+
+    /**
+     * 行结案只检查本次选定的真实采购行，允许同单其他行继续办理物测。
+     * @param lineIds 已通过范围、仓库及父单写锁核验的采购行
+     * @return 存在待处理的直接送检记录时为真
+     */
+    boolean hasUnfinishedPhysicalLines(@Param("lineIds") Set<Long> lineIds);
+
     /** 原采购单已授权并加锁，检查指定行或全单是否存在尚未撤销的采购行结案。 */
     boolean hasLineClosure(@Param("orderId") Long orderId, @Param("lineId") Long lineId);
 
@@ -45,6 +69,34 @@ public interface TradeOrderDao extends BaseMapper<TradeOrderEntity> {
 
     /** 在已获生产订单操作权限后核实销售来源，禁止恢复已释放的转产占用。 */
     boolean hasSalesOrigin(@Param("id") Long id);
+
+    /**
+     * 查询已授权生产订单的样单关联，已释放关系也用于阻止直接恢复。
+     * @param id 生产订单主键
+     * @return 未绑定返回空，仅在域内使用
+     */
+    Long sampleOrigin(@Param("id") Long id);
+
+    /**
+     * 在已审样单行锁内绑定刚创建的生产草稿，唯一索引冲突由事务整体回滚。
+     * @param productionId 新生产订单主键
+     * @param sampleId 样品订单主键
+     * @param version 已核实的样品版本
+     * @param user 当前经办人
+     * @param time 转单时间
+     * @return 必须写入一条
+     */
+    int claimSample(@Param("productionId") Long productionId, @Param("sampleId") Long sampleId,
+                    @Param("version") Integer version, @Param("user") Long user, @Param("time") LocalDateTime time);
+
+    /**
+     * 仅释放刚删除或作废的生产订单，保留审计关系。
+     * @param productionId 生产订单主键
+     * @param user 当前经办人
+     * @param time 释放时间
+     * @return 关联存在时必须更新一条
+     */
+    int releaseSample(@Param("productionId") Long productionId, @Param("user") Long user, @Param("time") LocalDateTime time);
 
     /** 来源鉴权后对指定档案做当前读，防止并发删除造成悬空引用。 */
     Long lockArchive(@Param("field") String field, @Param("id") Long id);

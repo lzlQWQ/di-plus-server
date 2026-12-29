@@ -16,6 +16,7 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Pattern;
 import java.io.IOException;
 import java.time.LocalDate;
 import java.util.List;
@@ -116,6 +117,16 @@ public class ScheduleController {
     public ResponseDTO<List<ScheduleCapacityVO>> queryCapacities(@Valid @ModelAttribute ScheduleDTO.Calendar input) {
         // 汇总不包含订单、工厂人员等授权外的明细。
         return ResponseDTO.ok(service.capacities(input));
+    }
+
+    /** 校验产能查询授权和统计周期 -> 返回期间负载及可见生产订单明细。 */
+    @GetMapping("/macro-plans")
+    @SaCheckPermission(value = {"supply:schedule:query", "supply:schedule:capacityQuery"}, type = "admin")
+    @Operation(summary = "查询生产线宏观计划与可见排产明细")
+    public ResponseDTO<List<ScheduleCapacityVO.Macro>> queryMacroPlans(@Valid @ModelAttribute ScheduleDTO.Calendar input,
+            @RequestParam("period") @Pattern(regexp = "DAY|WEEK|MONTH", message = "请选择日、周或月") String period) {
+        // 日历、全线占用和授权排产读取同一事务内的数据。
+        return ResponseDTO.ok(service.macroPlans(input, period));
     }
 
     /** 核对产线 -> 按有效配置逐项复核新增或修改权。 */

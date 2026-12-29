@@ -211,6 +211,7 @@ public final class OrderRules {
             else {
                 check(line.getCustomerColorCode() == null
                         && line.getCustomerColor() == null
+                        && line.getColorNameEn() == null
                         && line.getCountryName() == null
                         && line.getLoadPort() == null
                         && line.getArrivalPort() == null

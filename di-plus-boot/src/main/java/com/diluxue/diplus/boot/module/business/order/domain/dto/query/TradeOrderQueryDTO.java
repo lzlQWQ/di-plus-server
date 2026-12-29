@@ -179,6 +179,8 @@ public class TradeOrderQueryDTO extends PageParam {
             if (fields.canView("fabricPurchaseLine","color")) names.add("d.color");
             if (fields.canView("fabricPurchaseLine","colorCode")) names.add("d.color_code");
             if (production && fields.canView("fabricPurchaseLine","customerColor")) names.add("d.customer_color");
+            // 明细关键字检索不借用客户颜色权限，英文色须单独可见。
+            if (production && fields.canView("fabricPurchaseLine", "colorNameEn")) names.add("d.color_name_en");
             if (production && fields.canView("fabricPurchaseLine","customerColorCode")) names.add("d.customer_color_code");
             if (!production && fields.canView("fabricPurchaseLine","supplierColorCode")) names.add("d.supplier_color_code");
             if (!production && fields.canView("fabricPurchaseLine","supplierColor")) names.add("d.supplier_color");

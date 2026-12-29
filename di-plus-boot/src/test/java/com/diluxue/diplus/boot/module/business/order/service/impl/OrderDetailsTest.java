@@ -45,6 +45,9 @@ class OrderDetailsTest {
             assertFalse(fields.definition(kind, "itemSummary").editable());
         }
         assertTrue(fields.definition("productionOrderLineCreate", "po").editable());
+        // 分别登记英文颜色查看与修改权，以及新增明细的填写权。
+        assertTrue(fields.definition("productionOrderLineCreate", "colorNameEn").editable());
+        assertTrue(fields.definition("productionOrderLine", "colorNameEn").editable());
         assertTrue(fields.definition("productionOrderLine", "po").editable());
         assertFalse(fields.definition("productionOrder", "poSummary").editable());
     }

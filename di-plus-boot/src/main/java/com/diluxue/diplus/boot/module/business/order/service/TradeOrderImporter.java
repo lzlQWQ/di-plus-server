@@ -107,7 +107,7 @@ public class TradeOrderImporter extends AbstractExcelImporter<TradeOrderImportDT
             "tareWeight", "taxRate", "terms", "termsEn", "termsTw", "unitRate",
             "weight", "width");
     private static final Set<String> PRODUCTION = Set.of(
-            "orderClass", "plannedOfflineDate", "sizeUnit", "periodName",
+            "orderClass", "plannedOfflineDate", "sizeUnit", "periodName", "colorNameEn",
             "exFactoryDate", "shipDate", "extendedDate", "cycleDays", "difficulty",
             "priority", "wave", "salesmanId", "merchandiserId",
             "arrivalPort", "brandId", "channel", "costPrice", "countryName", "customerColor",
@@ -231,6 +231,8 @@ public class TradeOrderImporter extends AbstractExcelImporter<TradeOrderImportDT
             new Column("plannedOfflineDate", "最晚下线日期", false, TradeOrderImportDTO::getPlannedOfflineDate),
             new Column("sizeUnit", "尺寸单位", false, TradeOrderImportDTO::getSizeUnit),
             new Column("periodName", "生产周期方案", false, TradeOrderImportDTO::getPeriodName),
+            // 追加在原生产模板末尾，兼容启用英文颜色前的列顺序。
+            new Column("colorNameEn", "英文颜色", true, TradeOrderImportDTO::getColorNameEn),
             new Column("paymentStages", "付款期数", false, TradeOrderImportDTO::getPaymentStages),
             new Column("orderColorCode", "成衣色号", true, TradeOrderImportDTO::getOrderColorCode),
             new Column("orderColor", "成衣颜色", true, TradeOrderImportDTO::getOrderColor),
@@ -316,6 +318,8 @@ public class TradeOrderImporter extends AbstractExcelImporter<TradeOrderImportDT
         // 既有生产模板含 PO，采购模板的 PO 与选单新增列一起追加，不能改变原列位置。
         boolean production = OrderKind.current() == OrderKind.PRODUCTION_ORDER;
         var counts = new HashSet<Integer>();
+        // 旧模板只允许缺少末列，已有列仍由公共导入器按标题和顺序逐项核验。
+        if (production && keys.contains("colorNameEn")) counts.add(keys.size() - 1);
         counts.add((int) COLUMNS.stream().filter(column -> !"requestType".equals(column.key()))
                 .limit(13).filter(column -> keys.contains(column.key())).count());
         counts.add((int) COLUMNS.stream().takeWhile(column -> !"orderClass".equals(column.key()))
@@ -416,6 +420,8 @@ public class TradeOrderImporter extends AbstractExcelImporter<TradeOrderImportDT
             child.setPo(StringUtils.stripToNull(v.getPo()));
             child.setCustomerColorCode(StringUtils.stripToNull(v.getCustomerColorCode()));
             child.setCustomerColor(StringUtils.stripToNull(v.getCustomerColor()));
+            // 每个尺码各自保留英文颜色，不以客户色或本地颜色兜底。
+            child.setColorNameEn(StringUtils.stripToNull(v.getColorNameEn()));
             child.setColorCode(StringUtils.stripToNull(v.getColorCode()));
             child.setCountryName(StringUtils.stripToNull(v.getCountryName()));
             child.setLoadPort(StringUtils.stripToNull(v.getLoadPort()));

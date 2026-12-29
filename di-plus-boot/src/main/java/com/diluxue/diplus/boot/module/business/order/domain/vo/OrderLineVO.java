@@ -468,6 +468,12 @@ public class OrderLineVO implements DetailColumn {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private String customerColor;
 
+    /** 生产订单英文颜色，只在本单内使用。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "英文颜色", editable = true, order = 143)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String colorNameEn;
+
     /** 国家地区。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "国家地区", editable = true, order = 84)
@@ -708,6 +714,10 @@ public class OrderLineVO implements DetailColumn {
 
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "客户颜色", editable = true, order = 83)
         private Boolean customerColor;
+
+        /** 生产配码新增时独立校验英文颜色填写权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "英文颜色", editable = true, order = 143)
+        private Boolean colorNameEn;
 
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "国家地区", editable = true, order = 84)
         private Boolean countryName;

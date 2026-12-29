@@ -19,6 +19,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.Size;
 import java.io.IOException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.validation.annotation.Validated;
@@ -26,6 +27,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.ModelAttribute;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -60,13 +62,19 @@ public class OrderTrackController {
         return ResponseDTO.ok(service.queryPage(query));
     }
 
-    /** 以生产单主键定位 -> 加载有权查看的分码和用料。 */
+    /**
+     * 定位生产单 -> 按列表选定的节点快照加载可见分码和用料。
+     * @param id 生产订单主键
+     * @param milestoneName 可选的节点名称，未指定时使用当前节点
+     * @return 授权后的订单进度，来源或节点不可见时拒绝
+     */
     @GetMapping("/{id}")
     @Operation(summary = "查询生产订单分色分码与齐料详情")
     @SaCheckPermission(value = {"order:track:query", "order:productionorder:query"}, type = "admin")
-    public ResponseDTO<OrderTrackVO> queryDetail(@PathVariable @Positive Long id) {
+    public ResponseDTO<OrderTrackVO> queryDetail(@PathVariable @Positive Long id,
+            @RequestParam(required = false) @Size(max = 100) String milestoneName) {
         // 明细行也回到原生产单，防止从其他订单带出用料。
-        return ResponseDTO.ok(service.queryDetail(id));
+        return ResponseDTO.ok(service.queryDetail(id, milestoneName));
     }
 
     /** 复核查询及导出权限 -> 按完整条件输出进度及生产单动态字段。 */

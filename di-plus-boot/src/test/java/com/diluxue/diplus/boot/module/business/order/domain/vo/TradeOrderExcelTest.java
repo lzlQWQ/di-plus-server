@@ -89,12 +89,21 @@ class TradeOrderExcelTest {
             request.setRows(List.of(line(2, "S", "2026-12-27"), line(3, "M", "2026-12-28"), line(4, "M", "2026-12-29")));
             request.getRows().forEach(row -> {
                 row.getData().setPo("PO-1");
+                // PDF 和工作簿都允许同一 PO 的英文颜色与客户色名不同。
+                row.getData().setColorNameEn("Navy Blue");
+                row.getData().setCustomerColor("海蓝");
                 row.getData().setCycleDays("12");
                 row.getData().setShipDate("2026-12-31");
             });
             assertEquals(3, importer.importRows(request).getSavedCount());
             verify(service).saveImported(argThat(batch -> batch.size() == 1 && batch.getFirst().getLines().size() == 3
+                    && "Navy Blue".equals(batch.getFirst().getLines().getFirst().getColorNameEn())
+                    && "海蓝".equals(batch.getFirst().getLines().getFirst().getCustomerColor())
                     && batch.getFirst().getCycleDays() == 12 && "PO-1".equals(batch.getFirst().getLines().getLast().getPo())));
+            // 检查原始重传数据未被列裁剪绕过，恢复后继续核对其余字段。
+            when(fields.canEdit("fabricPurchaseLineCreate", "colorNameEn")).thenReturn(false);
+            assertThrows(BusinessException.class, () -> importer.importRows(request));
+            when(fields.canEdit("fabricPurchaseLineCreate", "colorNameEn")).thenReturn(true);
             request.getRows().getLast().getData().setPurchaseWave("采购专用");
             assertThrows(BusinessException.class, () -> importer.importRows(request));
             request.getRows().getLast().getData().setPurchaseWave(null);
@@ -153,6 +162,8 @@ class TradeOrderExcelTest {
         row.setTransportName("空运");
         var line = new OrderLineVO();
         line.setPo("PO-1");
+        // 导出应与客户色名分别取值。
+        line.setColorNameEn("Navy Blue");
         line.setTransportName("汽运");
         line.setDueDate(LocalDate.of(2026, 12, 24));
         line.setQuantity(new BigDecimal("6.00000000"));
@@ -160,6 +171,7 @@ class TradeOrderExcelTest {
         var list = TradeOrderExcelVO.flatten(List.of(row), fields);
         assertEquals(2, list.size());
         assertEquals("6", list.getFirst().getQuantity());
+        assertEquals("Navy Blue", list.getFirst().getColorNameEn());
         assertEquals("空运", list.getFirst().getTransportName());
         assertEquals("汽运", list.getFirst().getLineTransportName());
         var production = TradeOrderExcelVO.columnKeys(OrderKind.PRODUCTION_ORDER, fields);
@@ -169,6 +181,9 @@ class TradeOrderExcelTest {
         assertTrue(purchase.containsAll(List.of("po", "paymentStages", "plannedQty", "orderQty", "mateSource")));
         assertFalse(purchase.contains("sourceOrderId"));
         assertFalse(purchase.contains("periodName"));
+        // 生产订单有英文色列，采购与申购不得复用该列。
+        assertTrue(production.contains("colorNameEn"));
+        assertFalse(purchase.contains("colorNameEn"));
         assertTrue(production.containsAll(List.of("periodName", "plannedOfflineDate", "orderClass", "sizeUnit")));
         assertFalse(production.contains("orderQty"));
         assertTrue(purchase.containsAll(List.of("supplierColorCode", "unitRate", "purchaseWave")));

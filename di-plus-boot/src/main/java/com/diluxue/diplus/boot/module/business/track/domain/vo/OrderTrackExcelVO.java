@@ -51,8 +51,8 @@ public class OrderTrackExcelVO {
     @FieldProperty(resource = "productionOrderLine", value = "factoryDueDate")
     private String factoryDueDate;
 
-    /** 当前节点。 */
-    @ExcelProperty("当前节点")
+    /** 指定的跟踪节点，未指定时取当前节点。 */
+    @ExcelProperty("跟踪节点")
     @FieldProperty(resource = "productionOrderMilestone", value = "nodeName")
     private String nodeName;
 

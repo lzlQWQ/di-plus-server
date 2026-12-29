@@ -31,6 +31,8 @@ import com.diluxue.diplus.boot.module.business.order.domain.vo.FinishedHoldVO;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.PositiveOrZero;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -375,6 +377,25 @@ public class ProductionOrderController {
     }
 
     /**
+     * 执行流程：核对双端操作权和新增字段 -> 锁定样单 -> 保存生产订单并建立唯一占用。
+     * @param sampleOrderId 已审样品订单主键
+     * @param sampleOrderVersion 预览时版本
+     * @param input 生产订单新增正文，件数按实际生产批量填写
+     * @return 生产订单主键
+     */
+    @PostMapping("/sample-transfers")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"sample:order:query", "sample:order:transferProduction",
+            "order:productionorder:query", "order:productionorder:add"}, type = "admin")
+    @Operation(summary = "按已审样品订单创建生产订单草稿")
+    public ResponseDTO<String> createFromSample(@RequestParam @Positive Long sampleOrderId,
+                                                 @RequestParam @PositiveOrZero Integer sampleOrderVersion,
+                                                 @Valid @RequestBody TradeOrderAddDTO input) {
+        // 将来源与预览版本作为定位参数，沿用新增正文原有的字段过滤及必填检查。
+        return ResponseDTO.ok(service.createFromSample(sampleOrderId, sampleOrderVersion, input));
+    }
+
+    /**
      * 编辑生产订单。
      *
      * 执行流程：步骤一 -> 校验操作权限和输入 -> 步骤二 -> 委托领域服务，失败交由统一异常处理，成功返回标准响应。
@@ -567,8 +588,9 @@ public class ProductionOrderController {
     @GetMapping("/snapshots")
     @SaCheckPermission(value = {"order:productionorder:query", "product:item:query"}, type = "admin")
     @Operation(summary = "按款号带入生产用料与尺寸")
-    public ResponseDTO<TradeOrderVO> querySnapshots(@org.springframework.web.bind.annotation.RequestParam Long itemId) {
-        return ResponseDTO.ok(service.productionSnapshots(itemId));
+    public ResponseDTO<TradeOrderVO> querySnapshots(@RequestParam Long itemId, @RequestParam(required = false) Long childItemId) {
+        // 指定子款时只预填这一组成的用料，不覆盖整套尺寸。
+        return ResponseDTO.ok(service.productionSnapshots(itemId, childItemId));
     }
 
     /** 只读同款生产订单快照，转入的草稿仍由整单保存复核。 */

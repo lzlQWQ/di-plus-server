@@ -267,6 +267,11 @@ public class TradeOrderExcelVO {
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "customerColor", resource = "fabricPurchaseLine")
     private String customerColor;
 
+    /** 仅在生产单明细导出时按英文颜色查看权展示。 */
+    @ExcelProperty("英文颜色")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "colorNameEn", resource = "fabricPurchaseLine")
+    private String colorNameEn;
+
     @ExcelProperty("色号")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "colorCode", resource = "fabricPurchaseLine")
     private String colorCode;
@@ -700,7 +705,7 @@ public class TradeOrderExcelVO {
                     "price", "dueDate", "note", "itemCode", "itemName",
                     "amount", "colorCode"));
             if (production) columns.addAll(List.of(
-                    "po", "customerColorCode", "customerColor", "countryName", "loadPort",
+                    "po", "customerColorCode", "customerColor", "colorNameEn", "countryName", "loadPort",
                     "arrivalPort", "lineTransportName", "originalDueDate", "factoryDueDate", "channel",
                     "mainMark", "sideMark", "costPrice", "processingPrice", "customsPrice",
                     "ratio", "ratioQty", "requestedPo", "requestedQuantity"));
@@ -851,6 +856,8 @@ public class TradeOrderExcelVO {
                 out.setPo(text(line.getPo()));
                 out.setCustomerColorCode(text(line.getCustomerColorCode()));
                 out.setCustomerColor(text(line.getCustomerColor()));
+                // 与原有颜色列使用同一导出文本处理，保留英文色原文。
+                out.setColorNameEn(text(line.getColorNameEn()));
                 out.setColorCode(text(line.getColorCode()));
                 out.setCountryName(text(line.getCountryName()));
                 out.setLoadPort(text(line.getLoadPort()));

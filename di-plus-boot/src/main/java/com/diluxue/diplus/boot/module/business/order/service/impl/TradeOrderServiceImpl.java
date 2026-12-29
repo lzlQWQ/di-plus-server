@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot.module.business.order.service.impl;
 
 import com.diluxue.diplus.boot.module.business.basic.contract.service.BasicAgreementService;
+import com.diluxue.diplus.boot.module.business.quality.physical.domain.entity.PhysicalEntity;
 import com.diluxue.diplus.boot.module.business.stock.transport.service.TransportService;
 
 import com.diluxue.diplus.base.module.support.datachangelog.annotation.DataChangeAudit;
@@ -13,6 +14,7 @@ import com.diluxue.diplus.boot.module.business.automation.service.AutomationServ
 import java.math.BigDecimal;
 import com.diluxue.diplus.boot.module.business.basic.warehouse.service.WarehouseMaterialPolicies;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.*;
+import com.diluxue.diplus.boot.module.business.sample.service.SampleService;
 import com.diluxue.diplus.boot.module.business.task.constant.OrderApprovalAction;
 import com.diluxue.diplus.boot.module.business.task.dao.OrderApprovalDao;
 import com.diluxue.diplus.boot.module.business.task.domain.entity.OrderApprovalEntity;
@@ -109,6 +111,8 @@ public class TradeOrderServiceImpl implements TradeOrderService {
     private final FileService files;
     private final UserDao userDao;
     private final ObjectProvider<TradeOrderService> self;
+    @Resource
+    private SampleService sampleService;
 
     private LambdaQueryWrapper<TradeOrderEntity> scope(TradeOrderQueryDTO query) {
         if (query.getPartyId() != null) refs.requireParty(query.getPartyId());
@@ -272,6 +276,8 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         if (current() != PRODUCTION_ORDER && !current().requisition() && warningPurchases.linked(id)) {
             result.setWarningLinked(true);
         }
+        // 仅提供表单锁定标识，生产订单不得借此读取其他部门的样品信息。
+        if (current() == PRODUCTION_ORDER && orders.sampleOrigin(id)!=null) result.setSampleLinked(true);
         return result;
     }
 
@@ -640,6 +646,8 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         if (!fields.canEdit("fabricPurchaseLineCreate", "po")) row.setPo(null);
         if (!fields.canEdit("fabricPurchaseLineCreate", "customerColorCode")) row.setCustomerColorCode(null);
         if (!fields.canEdit("fabricPurchaseLineCreate", "customerColor")) row.setCustomerColor(null);
+        // 新增明细和复制已有配码都要重新核验本单的英文颜色新增权。
+        if (!fields.canEdit("fabricPurchaseLineCreate", "colorNameEn")) row.setColorNameEn(null);
         if (!fields.canEdit("fabricPurchaseLineCreate", "countryName")) row.setCountryName(null);
         if (!fields.canEdit("fabricPurchaseLineCreate", "loadPort")) row.setLoadPort(null);
         if (!fields.canEdit("fabricPurchaseLineCreate", "arrivalPort")) row.setArrivalPort(null);
@@ -655,6 +663,45 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         if (!fields.canEdit("fabricPurchaseLineCreate", "ratio")) row.setRatio(null);
         if (!fields.canEdit("fabricPurchaseLineCreate", "ratioQty")) row.setRatioQty(null);
         return row;
+    }
+
+    /**
+     * 执行流程：核对应用与个人权限 -> 锁定样品原单和版本 -> 保存订单及明细 -> 建立占用。
+     * 仅保存草稿，沿用普通生产订单审批与后续制单流程。
+     */
+    @Override
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    public String createFromSample(Long sampleOrderId, Integer sampleOrderVersion, TradeOrderAddDTO input) {
+        // 目标按实际控制器固定，应用必须另获目标建单权。
+        check(current()==PRODUCTION_ORDER, "样品转产仅支持生产订单");
+        RequestUtil.requireOpenRoute("POST /openapi/order/production-order");
+        sampleService.lockForProduction(sampleOrderId,sampleOrderVersion,input);
+        // 通过代理保留原有单据审计、动态列及明细保存，同一事务失败全部回滚。
+        var id = self.getObject().create(input);
+        RequestUtil.verifyCurrentSession();
+        check(orders.claimSample(Long.valueOf(id),sampleOrderId,sampleOrderVersion,
+                RequestUtil.getRequestUserId(),DateUtil.now())==1, "样单转产占用失败，请刷新核对");
+        // 草稿保存成功后才允许触发已配置的页面动作。
+        pageFields.notifySuccess(PRODUCTION_ORDER.resource, "create", List.of(Long.valueOf(id)));
+        return id;
+    }
+
+    /**
+     * 执行流程：按已授权生产单反查来源 -> 校验原样品权限 -> 作废或删除成功后释放。
+     * @param id 生产订单主键
+     * @param release 是否在目标状态已条件更新后释放占用
+     */
+    private void guardSample(Long id, boolean release) {
+        if (current()!=PRODUCTION_ORDER) return;
+        // 普通订单没有样品来源，无需附加授权。
+        var source = orders.sampleOrigin(id);
+        if (source==null) return;
+        sampleService.requireProductionSource(source);
+        if (release) {
+            // 精确按目标主键释放，不能冲掉其他生产单新占用的样品。
+            check(orders.releaseSample(id,RequestUtil.getRequestUserId(),DateUtil.now())==1,
+                    "样单转产占用已变化，请刷新核对");
+        }
     }
 
     /**
@@ -747,6 +794,7 @@ public class TradeOrderServiceImpl implements TradeOrderService {
     public void update(TradeOrderUpdateDTO input) {
         var old = read(input.getId(),input.getVersion());
         check("DRAFT".equals(old.getStatus()),"仅未审核单据可修改");
+        guardSample(old.getId(),false);
         if (current() == PRODUCTION_ORDER) ProductionReview.editable(old, input);
         // 纯扩展修改沿用单据锁与版本，避免触发历史明细重算或重新占用需求。
         var submitted = RequestUtil.getSubmittedProperties(input);
@@ -874,7 +922,8 @@ public class TradeOrderServiceImpl implements TradeOrderService {
     }
 
     // 换档不能让受限的旧价格或规格静默转到另一档案。只允许改动有权重填的历史快照。
-    private static final List<String> COLOR_VALUES = List.of("colorCode", "customerColorCode", "customerColor", "supplierColorCode", "supplierColor");
+    private static final List<String> COLOR_VALUES = List.of("colorCode", "customerColorCode", "customerColor", "colorNameEn",
+            "supplierColorCode", "supplierColor");
     private static final List<String> ITEM_VALUES = List.of("spec", "color", "sizeName", "unitName", "price",
             "orderColor", "orderColorCode", "orderSize", "orderQty", "singleQty", "usageUnit", "minQty",
             "lineSeason", "lineWave", "priceType", "purpose", "mateSource", "supplierItemCode", "width", "weight", "lossRate", "styleCode", "productionNo", "supplierUnit",
@@ -1006,16 +1055,19 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         check(row.getCurrencyId() == null || row.getExchangeRate() != null,"选择币种后请填写汇率");
         check(!list.isEmpty() && list.size() <= 500,"每单需 1 至 500 行明细");
         OrderRules.checkColumns(row, list, current() == PRODUCTION_ORDER);
-        // 转产行以双方行键关联，不允许替换成其他规格后接收销售调整。
-        if (old != null && current() == PRODUCTION_ORDER && orders.hasSalesOrigin(old.getId())) {
+        // 销售转产额外锁定外部单号；样单转产只锁定客户、配码及原始行。
+        boolean editingProduction = old != null && current() == PRODUCTION_ORDER;
+        boolean fromSales = editingProduction && orders.hasSalesOrigin(old.getId());
+        if (fromSales || editingProduction && orders.sampleOrigin(old.getId())!=null) {
             var originals = existing.stream().collect(Collectors.toMap(OrderLineEntity::getId, line -> line));
-            check(Objects.equals(row.getPartyId(), old.getPartyId()) && Objects.equals(row.getExternalNo(), old.getExternalNo())
-                    && existing.size() == list.size(), "销售转产不可替换客户、来源或增删明细");
+            check(Objects.equals(row.getPartyId(), old.getPartyId())
+                    && (!fromSales || Objects.equals(row.getExternalNo(), old.getExternalNo()))
+                    && existing.size() == list.size(), "转产订单不可替换客户、来源或增删明细");
             for (var item : list) {
                 var original = originals.remove(item.getId());
                 check(original != null && Objects.equals(item.getItemId(), original.getItemId())
                         && Objects.equals(item.getColor(), original.getColor())
-                        && Objects.equals(item.getSizeName(), original.getSizeName()), "销售转产不可替换款色码");
+                        && Objects.equals(item.getSizeName(), original.getSizeName()), "转产订单不可替换款色码");
             }
         }
         if (old != null && current() != PRODUCTION_ORDER && !current().requisition()) {
@@ -1129,6 +1181,7 @@ public class TradeOrderServiceImpl implements TradeOrderService {
                 .eq(TradeOrderEntity::getVersion, row.getVersion());
         check(orders.delete(scopes.query(deleting, current().scope, TradeOrderEntity::getDepartmentId)) == 1,
                 "单据已变更，删除失败");
+        guardSample(row.getId(),true);
         lines.delete(Wrappers.lambdaQuery(OrderLineEntity.class).eq(OrderLineEntity::getOrderId,row.getId()));
         if (current() == PRODUCTION_ORDER) snapshots.delete(row.getId());
         else if (!current().requisition()) settlement.delete(row.getId());
@@ -1226,6 +1279,7 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         }
         if (current() == PRODUCTION_ORDER && "restore".equals(action)) {
             check(!orders.hasSalesOrigin(row.getId()), "销售转产作废已释放来源，不能直接恢复，请从销售订单重新审核");
+            check(orders.sampleOrigin(row.getId())==null, "样单转产作废已释放来源，请从样品订单重新转产");
         }
         if (current() == PRODUCTION_ORDER && "DRAFT".equals(next)) {
             check(!row.planLocked(), "请先撤审订单物料计划并取消备料确认");
@@ -1293,7 +1347,28 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         row.setStatus(next);
         RequestUtil.verifyCurrentSession();
         check(updateCurrent(row, previousStatus) == 1,"单据已变更，请刷新");
+        if ("cancel".equals(action) || "approve".equals(action)) guardSample(row.getId(),"cancel".equals(action));
+        // 订单色行可在没有制单时独立送检。取得原单写锁后再次核对，禁止撤销仍被引用的生产订单。
+        if (current() == PRODUCTION_ORDER && Set.of("unapprove", "cancel", "reject").contains(action)) {
+            check(!orders.hasPhysical(row.getId(), PhysicalEntity.Source.OrderColor.name()), "请先作废生产订单色行关联的物测单");
+        }
+        // 手工和达量结案都保留已审核报告，在办物测仍需使用有效订单色行。
+        if (current() == PRODUCTION_ORDER && "close".equals(action)) {
+            check(!orders.hasUnfinishedPhysical(row.getId(), PhysicalEntity.Source.OrderColor.name()),
+                    "请先完成生产订单色行关联的物测单或作废送检");
+        }
         if (purchaseLines != null) {
+            // 原单写锁已取得。退回草稿、结案前按实际单据类别排除尚占用采购行的物测，防止换行或丢失来源。
+            if (Set.of("APPROVED", "FINANCED").contains(previousStatus) && !Set.of("APPROVED", "FINANCED").contains(next)) {
+                // 订单类型与来源类型一起限定，不把同号生产行或送货当作采购明细。
+                var source = current() == FABRIC_PURCHASE ? PhysicalEntity.Source.FabricPurchase : PhysicalEntity.Source.AccessoryPurchase;
+                // 结案保留已核准的报告。反审或拒绝会重新开放采购行编辑，必须先释放所有送检占用。
+                if ("CLOSED".equals(next)) {
+                    check(!orders.hasUnfinishedPhysical(row.getId(), source.name()), "请先完成采购明细关联的物测单或作废送检");
+                } else {
+                    check(!orders.hasPhysical(row.getId(), source.name()), "请先作废采购明细关联的物测单");
+                }
+            }
             // 采购首次审核才生效。撤回到草稿时冲销原有效选择，收货、结算和结案不改历史。
             recordPurchaseSelection(row, purchaseLines, previousStatus, action);
         }
@@ -1454,6 +1529,23 @@ public class TradeOrderServiceImpl implements TradeOrderService {
     public TradeOrderVO productionSnapshots(Long itemId) {
         check(current() == PRODUCTION_ORDER && itemId != null && itemId > 0, "请选择生产订单款号");
         return snapshots.options(itemId);
+    }
+
+    /**
+     * 执行流程：未指定子款时保留主档逻辑 -> 指定时检查订单类型和主子键 -> 仅带入该子款。
+     * @param itemId 套装款号
+     * @param childItemId 本次指定的领料子款
+     * @return 用料预填快照
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public TradeOrderVO productionSnapshots(Long itemId, Long childItemId) {
+        // 旧的按款号带入、销售联动继续读取主档。
+        if (childItemId == null) return productionSnapshots(itemId);
+        // 非生产订单不可使用子款用料预填。
+        check(current() == PRODUCTION_ORDER && itemId != null && itemId > 0 && childItemId > 0 && !itemId.equals(childItemId),
+                "请选择有效的套装和领料子款");
+        return snapshots.options(itemId, childItemId);
     }
 
     /** 同批下发逐单经过权限和审计代理，按主键顺序写入，任一失败整体回滚。 */
@@ -1814,6 +1906,11 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         RequestUtil.verifyCurrentSession();
         var version = row.getVersion();
         check(updateCurrent(row, row.getStatus()) == 1, "单据已变更，请刷新");
+        // PO 是物测色行分组依据，申请及通过时都要核对。驳回保留原 PO，不受此限制。
+        if (current() == PRODUCTION_ORDER && Set.of("PENDING", "ACCEPTED").contains(Objects.toString(row.getAdjustmentStatus(), ""))
+                && operation != null && list.stream().anyMatch(line -> line.getRequestedPo() != null)) {
+            check(!orders.hasPhysical(row.getId(), PhysicalEntity.Source.OrderColor.name()), "请先作废色行关联的物测单再调整 PO");
+        }
         for (int i = 0; i < list.size(); i++) {
             var item = list.get(i);
             var prior = before.get(i);

@@ -495,6 +495,10 @@ public class PurchaseProgressService {
                 check(action == Action.CANCEL_REPLY || !"CLOSED".equals(header.getStatus()), "请先反结案采购单");
             }
         }
+        // 全部采购单已加锁并复核操作仓。关行只阻止勾选行的在办物测，任何一行未完成时整批均不追加进度。
+        if (action == Action.CLOSE_LINE) {
+            check(!orders.hasUnfinishedPhysicalLines(inputs.keySet()), "选中行仍有待办理的物测，请先完成审核或作废送检");
+        }
         var latest = events.latest(inputs.keySet()).stream()
                 .collect(Collectors.toMap(PurchaseProgressEvent::getPurchaseId, Function.identity()));
         var now = LocalDateTime.now().withNano(0);

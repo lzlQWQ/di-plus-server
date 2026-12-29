@@ -174,6 +174,49 @@ class OrderTrackServiceTest {
         assertEquals("甲厂", OrderTrackExcelVO.from(row).getFactoryName());
     }
 
+    /** 选定节点 -> 对照实际完成日和节点计划日 -> 来源权限撤销后不得继续试探。 */
+    @Test
+    void milestoneFilterUsesTheRequestedNodeAndItsOwnDeadline() {
+        // 仅用已有的报表和来源查询权限。
+        grant();
+        // 故意与节点交期相反，防止复用订单的逾期标识。
+        var row = line(3, "0");
+        row.setOverdue(false);
+        // 快照日期判定与查询使用同一业务日。
+        var node = new ProductionMilestoneEntity();
+        node.setNodeName("裁剪");
+        node.setPlannedDate(TODAY.minusDays(1));
+        // 选定的节点与其他节点不可相互替代，无节点也不能命中。
+        var query = new OrderTrackQueryDTO();
+        query.setMilestoneName(" 缝制 ");
+        query.setMilestoneLate(true);
+        assertFalse(OrderTrackService.matches(query, row));
+        // 裁剪未完成，但不是缝制，需同时命中名称与状态。
+        OrderTrackService.milestone(row, node, service.visible(query), TODAY);
+        assertFalse(OrderTrackService.matches(query, row));
+        query.setMilestoneName(" 裁剪 ");
+        assertTrue(OrderTrackService.matches(query, row));
+        // 昨日应完成而今天才完成，不再列入逾期未完。
+        node.setActualDate(TODAY);
+        OrderTrackService.milestone(row, node, service.visible(query), TODAY);
+        assertFalse(OrderTrackService.matches(query, row));
+        query.setMilestoneLate(false);
+        assertTrue(OrderTrackService.matches(query, row));
+        // 删除计划日后仍在办理的节点不认定为按期。
+        node.setActualDate(null);
+        node.setPlannedDate(null);
+        OrderTrackService.milestone(row, node, service.visible(query), TODAY);
+        assertFalse(OrderTrackService.matches(query, row));
+        // 有权查看名称不代表可以依靠筛选推断计划日期。
+        when(fields.canView("productionOrderMilestone", "plannedDate")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> service.visible(query));
+        query.setMilestoneLate(null);
+        assertTrue(service.visible(query).contains("nodeName"));
+        // 名称查找还会暴露节点完成情况，因此完成日期不可见时拒绝。
+        when(fields.canView("productionOrderMilestone", "actualDate")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> service.visible(query));
+    }
+
     /** 核验节点日期边界、备注裁剪和外部档案权限。 */
     @Test
     void nodeDatesAndFactoryPermissionsAreIndependent() {

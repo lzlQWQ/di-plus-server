@@ -423,6 +423,12 @@ public class OrderLineUpdateDTO implements DetailColumn {
     @Size(max = 180)
     private String customerColor;
 
+    /** 生产订单英文颜色，与客户颜色、色号分开授权。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 180)
+    private String colorNameEn;
+
     /** 国家地区。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP)
@@ -719,6 +725,17 @@ public class OrderLineUpdateDTO implements DetailColumn {
     public void setCustomerColor(String value) {
         record("customerColor");
         this.customerColor = value;
+    }
+
+    /**
+     * 标记本次实际提交的英文颜色，保证旧客户端省略该键时保留历史值。
+     * 执行流程：登记提交键 -> 写入值，传入空值时由授权合并决定能否清空。
+     * @param value 本次填写的英文颜色或显式清空值
+     */
+    public void setColorNameEn(String value) {
+        // 使用明细已有的字段跟踪机制区分未提交和主动置空。
+        record("colorNameEn");
+        this.colorNameEn = value;
     }
 
     /** 国家地区可清空，显式提交与遗留客户端省略分开处理。 */

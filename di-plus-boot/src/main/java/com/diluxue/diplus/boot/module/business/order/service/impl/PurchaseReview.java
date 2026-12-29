@@ -15,6 +15,9 @@ import com.diluxue.diplus.boot.module.business.automation.service.AutomationServ
 import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
 import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemDao;
 import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemEntity;
+import com.diluxue.diplus.boot.module.business.material.pricing.service.PricingPolicies;
+import com.diluxue.diplus.boot.module.business.material.pricing.service.PricingWorkflowService;
+import jakarta.annotation.Resource;
 import com.diluxue.diplus.boot.module.business.order.dao.OrderLineDao;
 import com.diluxue.diplus.boot.module.business.order.dao.ProductionBomDao;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity;
@@ -49,6 +52,8 @@ import static java.math.BigDecimal.ZERO;
 @Service
 @RequiredArgsConstructor
 public class PurchaseReview {
+    @Resource
+    private PricingWorkflowService pricingWorkflow;
     private final AutomationService settings;
     private final FieldAccess fields;
     private final OrderReferences refs;
@@ -122,6 +127,12 @@ public class PurchaseReview {
     void afterTransition(TradeOrderEntity order, List<OrderLineEntity> details, boolean approving) {
         // 原审核与撤审是唯一可以结案及恢复来源余量的入口。
         validate(order, details, approving, true);
+        // 仅审核时读公司开关。反审和审后拒绝须按原单的真实衍生关系撤销，不受后来关闭开关影响。
+        if (approving) {
+            if (settings.get(PricingPolicies.IMPORT_PURCHASE)) pricingWorkflow.fromPurchase(order, details);
+        } else {
+            pricingWorkflow.revokePurchase(order);
+        }
     }
 
     /**

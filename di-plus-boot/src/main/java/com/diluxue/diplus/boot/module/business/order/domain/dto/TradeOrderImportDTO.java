@@ -141,6 +141,9 @@ public class TradeOrderImportDTO {
     /** 客户颜色。 */
     @Size(max = 180)
     private String customerColor;
+    /** 生产订单的英文颜色原文，可省略。 */
+    @Size(max = 180)
+    private String colorNameEn;
     /** 色号。 */
     @Size(max = 100)
     private String colorCode;

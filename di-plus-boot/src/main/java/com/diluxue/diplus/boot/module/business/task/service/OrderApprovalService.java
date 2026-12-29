@@ -318,7 +318,7 @@ public class OrderApprovalService {
         message.setReceiverUserType(UserTypeEnum.ADMIN_USER.getValue());
         message.setReceiverUserId(event.getCopyUserId());
         message.setTitle("收到订单审批抄送");
-        message.setContent("请在有权查看的原单列表勾选“抄送我的”，打开审批记录核对。");
+        message.setContent("请到“订单任务与审批待办”的“抄送我的”页签，选择单据类型并查看审批记录。也可在原单列表勾选“抄送我的”。");
         messages.sendMessage(message);
     }
 

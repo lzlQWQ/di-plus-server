@@ -1,6 +1,48 @@
 <?xml version="1.0" encoding="UTF-8" ?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.diluxue.diplus.boot.module.business.order.dao.TradeOrderDao">
+    <!-- 保留已释放的来源，用于拦截作废生产单绕过重新转产的恢复操作。 -->
+    <select id="sampleOrigin" resultType="java.lang.Long">
+        SELECT sample_id FROM sample_production_link WHERE production_id=#{id}
+    </select>
+    <insert id="claimSample">
+        INSERT INTO sample_production_link(production_id,sample_id,sample_version,create_by,create_time)
+        VALUES(#{productionId},#{sampleId},#{version},#{user},#{time})
+    </insert>
+    <update id="releaseSample">
+        UPDATE sample_production_link SET released_at=#{time},update_time=#{time},update_by=#{user}
+        WHERE production_id=#{productionId} AND released_at IS NULL
+    </update>
+    <!-- 原单已持写锁。待转关闭和退回仍可恢复，仅物测作废才释放来源行。 -->
+    <sql id="physicalClaim">
+        SELECT 1 FROM trade_order_line l
+        JOIN quality_physical p ON p.source_id=l.id AND p.source_type=#{sourceType}
+        WHERE l.order_id=#{orderId} AND l.deleted=0 AND p.status!='VOID'
+    </sql>
+    <select id="hasPhysical" resultType="boolean" useCache="false" flushCache="true">
+        SELECT EXISTS (<include refid="physicalClaim"/> FOR SHARE)
+    </select>
+    <select id="hasUnfinishedPhysical" resultType="boolean" useCache="false" flushCache="true">
+        SELECT EXISTS (<include refid="physicalClaim"/> AND p.status!='APPROVED' FOR SHARE)
+    </select>
+    <!-- 采购进度已按原单升序持锁；覆盖跨单勾选，不能以整单物测占用阻断无关行。 -->
+    <select id="hasUnfinishedPhysicalLines" resultType="boolean" useCache="false" flushCache="true">
+        SELECT EXISTS (
+            SELECT 1 FROM trade_order_line l
+            JOIN trade_order h ON h.id=l.order_id AND h.deleted=0
+            JOIN quality_physical p ON p.source_id=l.id AND p.status NOT IN ('VOID','APPROVED')
+            WHERE l.deleted=0
+              AND ((h.kind='FABRIC_PURCHASE' AND p.source_type='FabricPurchase')
+                OR (h.kind='ACCESSORY_PURCHASE' AND p.source_type='AccessoryPurchase'))
+            <choose>
+                <when test="lineIds != null and !lineIds.isEmpty()">
+                    AND l.id IN <foreach collection="lineIds" item="key" open="(" close=")" separator=",">#{key}</foreach>
+                </when>
+                <otherwise>AND 1=0</otherwise>
+            </choose>
+            FOR SHARE
+        )
+    </select>
     <!-- 加工产出绑定冻结用料。草稿、已审及结案均保留来源，作废或删除后释放。不得按操作者部门遗漏有效引用。 -->
     <select id="materialProcessingClaim" resultType="java.lang.Integer" useCache="false" flushCache="true">
         SELECT 1

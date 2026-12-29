@@ -83,6 +83,8 @@ public class OrderTrackService {
     private static final String LINE = "productionOrderLine";
     /** 节点跟单只读生产订单已保存快照，不能回查流程档案覆盖历史。 */
     private static final String NODE = "productionOrderMilestone";
+    /** 仅待完成且已过节点计划日的记录命中节点逾期条件。 */
+    private static final String NODE_LATE = "逾期未完";
     /** 加工厂汇总仅展示授权汇总量，单据状态、日期、动态值不作跨单推断。 */
     private static final Set<String> FACTORY_COLUMNS = Set.of("factoryName", "orderCount", "itemCount", "quantity",
             "issuedQty", "scheduledQty", "reportedQty", "outsourcedQty", "stockInQty", "pendingQty", "completionRate");
@@ -191,11 +193,18 @@ public class OrderTrackService {
         return page;
     }
 
-    /** 使用生产订单主键 -> 同时加载单头、可见配码行和齐料明细 -> 缺权时按无记录处理。 */
-    public OrderTrackVO queryDetail(Long id) {
+    /**
+     * 使用生产订单主键与可选节点名 -> 同时加载单头、可见配码行和齐料明细 -> 复核唯一结果。
+     * @param id 已指定的单头主键
+     * @param milestoneName 可选的生产订单节点快照名称
+     * @return 当前进度，缺权或无匹配记录时统一拒绝
+     */
+    public OrderTrackVO queryDetail(Long id, String milestoneName) {
         // 通过主单限定所有下钻明细来源。
         var query = new OrderTrackQueryDTO();
         query.setOrderId(id);
+        // 不使用列表中的旧日期与状态，仍然重读当前来源。
+        query.setMilestoneName(milestoneName);
         // 与列表用相同的授权与数量算法。
         var rows = find(query, true);
         require(rows.size() == 1);
@@ -327,6 +336,9 @@ public class OrderTrackService {
         require(query.getCompleted() == null || allowed.contains("completed") && !allowed.contains("hideTotal"));
         require(query.getOverdue() == null || allowed.contains("overdue") && !allowed.contains("hideTotal"));
         require(query.getReady() == null || allowed.contains("ready"));
+        // 选定节点会暴露其存在与完成情况，逾期判断还依赖计划日。
+        require(StringUtils.isBlank(query.getMilestoneName()) || allowed.contains("nodeName"));
+        require(query.getMilestoneLate() == null || allowed.contains("nodeState"));
         require(query.getDateStart() == null && query.getDateEnd() == null || allowed.contains("dueDate"));
         // 只有可见加工厂才能进行分组或反查，防止通过 ID 探测受限档案。
         boolean factory = Boolean.TRUE.equals(query.getByFactory());
@@ -386,7 +398,7 @@ public class OrderTrackService {
             // 每一批保留完整单头及其全部细行，防止跨页截断汇总。
             var groups = rows(batch, access, query);
             // 只查完整授权生产单，整单与配码共用同一批节点和加工厂资料。
-            follow(batch, groups, access, today);
+            follow(batch, groups, access, today, StringUtils.stripToNull(query.getMilestoneName()));
             for (var head : batch) {
                 // 一个订单包含范围外款号时，不显示不完整的总量。
                 var children = groups.get(head.getId());
@@ -622,9 +634,16 @@ public class OrderTrackService {
         return grouped;
     }
 
-    /** 原订单批量复核加工厂引用，按真实节点顺序选择第一项未完工作。全部已完时取最后一项。 */
+    /**
+     * 批量复核加工厂引用 -> 按需精确匹配快照名称 -> 按真实顺序取首个未完节点，全部完成时取最后一项。
+     * @param batch 当前批次的授权生产单
+     * @param groups 已验证全部款号的订单及待回填的配码行
+     * @param access 已裁剪的来源权限
+     * @param today 统一的业务日期
+     * @param milestoneName 去除首尾空白后的完整快照名称，空值按全流程查找
+     */
     private void follow(List<TradeOrderEntity> batch, Map<Long, List<OrderTrackVO>> groups,
-                        Set<String> access, LocalDate today) {
+                        Set<String> access, LocalDate today, String milestoneName) {
         if (groups.isEmpty()) return;
         if (access.contains("factoryName")) {
             // 只送入有工厂主键的可见订单，避免无主键的历史残值被当成有效档案快照。
@@ -657,6 +676,7 @@ public class OrderTrackService {
                         ProductionMilestoneEntity::getPlannedDate, ProductionMilestoneEntity::getActualDate,
                         ProductionMilestoneEntity::getRemark)
                 .in(ProductionMilestoneEntity::getOrderId, groups.keySet())
+                .eq(milestoneName != null, ProductionMilestoneEntity::getNodeName, milestoneName)
                 .orderByAsc(ProductionMilestoneEntity::getOrderId, ProductionMilestoneEntity::getPositionNo, ProductionMilestoneEntity::getId))) {
             selected.merge(node.getOrderId(), node, (previous, next) -> previous.getActualDate() == null ? previous : next);
         }
@@ -676,7 +696,7 @@ public class OrderTrackService {
         // 已完成看实际完成日，尚未完成才比较本次请求的业务日期。
         boolean done = row.getActualDate() != null;
         boolean late = row.getPlannedDate() != null && row.getPlannedDate().isBefore(done ? row.getActualDate() : today);
-        row.setNodeState(done ? (late ? "逾期完成" : "已完成") : (late ? "逾期未完" : "待完成"));
+        row.setNodeState(done ? (late ? "逾期完成" : "已完成") : (late ? NODE_LATE : "待完成"));
     }
 
     /** 复制技术键 -> 逐字段投影单头业务值。 */
@@ -855,6 +875,12 @@ public class OrderTrackService {
         if (query.getReady() != null && !query.getReady().equals(row.getReady())) return false;
         if (query.getCompleted() != null && !query.getCompleted().equals(row.getCompleted())) return false;
         if (query.getOverdue() != null && !query.getOverdue().equals(row.getOverdue())) return false;
+        // 剔除没有相应快照的订单，禁止回退其他节点或计入按厂汇总。
+        if (StringUtils.isNotBlank(query.getMilestoneName()) && !query.getMilestoneName().strip().equals(row.getNodeName())) return false;
+        // 未保存节点或未填计划的在办节点无法判断是否逾期，不应归入“否”。
+        if (query.getMilestoneLate() != null && (row.getNodeState() == null
+                || row.getPlannedDate() == null && row.getActualDate() == null
+                || query.getMilestoneLate() != NODE_LATE.equals(row.getNodeState()))) return false;
         // 关键字按字面匹配，空列不参与。
         return keyword(query, row, Set.of());
     }

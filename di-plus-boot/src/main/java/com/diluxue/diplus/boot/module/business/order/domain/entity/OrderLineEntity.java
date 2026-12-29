@@ -388,6 +388,12 @@ public class OrderLineEntity extends BaseEntity {
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String customerColor;
 
+    /** 生产订单英文颜色，按本次订单原文保存，不回写款号。 */
+    @DataChangeLogFieldLabel("英文颜色")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String colorNameEn;
+
     /** 国家地区。 */
     @DataChangeLogFieldLabel("国家地区")
     @TableField(updateStrategy = FieldStrategy.ALWAYS)

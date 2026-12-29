@@ -404,6 +404,12 @@ public class OrderLineAddDTO implements DetailColumn {
     @Size(max = 180)
     private String customerColor;
 
+    /** 生产订单英文颜色，与客户颜色、色号分开授权。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 180)
+    private String colorNameEn;
+
     /** 国家地区。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP)

@@ -74,6 +74,14 @@ public class OrderTrackQueryDTO extends ExtensionQuery {
     /** 单头交货日期上界，含当天。 */
     private LocalDate dateEnd;
 
+    /** 精确定位生产订单已保存的节点名称，未指定时取当前节点。 */
+    @Size(max = 100, groups = {Default.class, PageParam.Filter.class})
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String milestoneName;
+
+    /** 是否属于节点逾期未完成，独立于订单交期。 */
+    private Boolean milestoneLate;
+
     /** 是否逾期未完。 */
     private Boolean overdue;
 
