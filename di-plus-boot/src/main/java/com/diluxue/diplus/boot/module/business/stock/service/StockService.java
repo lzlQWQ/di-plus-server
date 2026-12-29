@@ -68,6 +68,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import static com.diluxue.diplus.boot.module.business.stock.service.StockKind.*;
@@ -889,7 +890,8 @@ public class StockService {
     }
 
     /** 按入口白名单读取 -> 裁剪来源和标签 -> 转换时间、长整型和十进制。 */
-    private Map<String, Object> visible(StockKind k, Object value, List<String> keys, boolean strict) {
+    private Map<String, Object> visible(StockKind k, Object value, List<String> keys, boolean strict,
+                                        Map<Long, Optional<String>> dispatchLabels) {
         // 有序输出，未通过授权的属性不生成键。
         var out = new LinkedHashMap<String, Object>();
         // 仅读取后端白名单，客户端不可指定属性路径。
@@ -903,7 +905,7 @@ public class StockService {
             if (v == null) continue;
             if (key.endsWith("Id")) {
                 // 关联失权时标识和标签一起裁剪，严格外发时拒绝整批。
-                var name = "dispatchId".equals(key) ? dispatchJobs.getObject().receiptLabel((Long) v)
+                var name = "dispatchId".equals(key) ? dispatchLabel((Long) v, dispatchLabels)
                         : references.label(k, key, (Long)v);
                 if (strict) require(name != null);
                 if (name == null) continue;
@@ -991,6 +993,8 @@ public class StockService {
             if (!"balance".equals(key) && !"available".equals(key)) columns.add(key);
         }
         design.fill(k.resource, docs);
+        // 仅普通自制入库投影复用交接核验。外发、写入及下一次投影始终独立核权。
+        Map<Long, Optional<String>> dispatchLabels = k == selfin && !strict ? new HashMap<>() : null;
         // 维持分页顺序及一单一个投影。
         var result = new ArrayList<StockVO>();
         // 一次读取本页调整单的合并限制，只公开能否编辑，绝不附带批次主键。
@@ -1005,7 +1009,7 @@ public class StockService {
                 && countAutomation.getObject().get(StockCountPolicies.SUBMIT);
         for (var doc : docs) {
             // 按当前身份裁剪单头和关联标签。
-            var out = visible(k, doc, headers, strict);
+            var out = visible(k, doc, headers, strict, dispatchLabels);
             // 只为有凭图查看权的详情提供预览，列表、导出和推送不附临时地址。
             if ((k == selfin || k == sale) && detail && !strict && doc.receiptImage != null) receipts.preview(out, doc.receiptImage);
             if (k == sale && doc.receiptOriginId != null && out.containsKey("status")) out.put("receiptLinked", true);
@@ -1025,7 +1029,7 @@ public class StockService {
             // 空单使用空集合，不构造占位行。
             var items = grouped.getOrDefault(doc.id, List.of());
             // 少一条来源权限就不能公开合计，严格模式拒绝操作。
-            var allowed = items.stream().filter(row -> sourceVisible(k, row)).toList();
+            var allowed = items.stream().filter(row -> sourceVisible(k, row, dispatchLabels)).toList();
             // 无条码的普通入库和来源不完整的单据均不显示启停状态或操作。
             if (checkBarcode && (allowed.size() != items.size() || allowed.stream().noneMatch(row -> row.barcode != null))) {
                 out.remove("barcodeState");
@@ -1048,7 +1052,7 @@ public class StockService {
                     // 明细映射逐行核验。任一来源撤权都必须拒绝整批外发，不能偷换成空值。
                     if (!paths.isEmpty()) verifyMappings(k, row, paths);
                     // 关联标识与标签必须成对出现。
-                    var item = visible(k, row, columns, strict);
+                    var item = visible(k, row, columns, strict, dispatchLabels);
                     if (k == transfer && row.scanCode != null && !scanLots.contains(row.lotId)) {
                         // 对外通知明确绑定了该列时不可静默遗漏。
                         if (strict && paths.stream().anyMatch(path -> path.endsWith("scanCode"))) require(false);
@@ -1079,12 +1083,23 @@ public class StockService {
 
     /** 根据单据类型选择批次或商品 -> 按已预载的来源范围判定行可见性。 */
     private boolean sourceVisible(StockKind k, StockLine row) {
+        return sourceVisible(k, row, null);
+    }
+
+    /** 已核验的交接标签仅在本次投影内有效。空结果也要复用，避免同源明细重复查询。 */
+    private String dispatchLabel(Long id, Map<Long, Optional<String>> labels) {
+        if (labels == null) return dispatchJobs.getObject().receiptLabel(id);
+        return labels.computeIfAbsent(id, key -> Optional.ofNullable(dispatchJobs.getObject().receiptLabel(key))).orElse(null);
+    }
+
+    /** 先核每行字段及来源，再复用本次投影的交接单号。 */
+    private boolean sourceVisible(StockKind k, StockLine row, Map<Long, Optional<String>> dispatchLabels) {
         // 自制成品须同时拥有报工、排产、生产单及款号的来源权限。
         if (row.salesLineId != null && references.label(k, "salesLineId", row.salesLineId) == null) return false;
         if (row.skuId != null && references.label(k, "skuId", row.skuId) == null) return false;
         if (k == selfin && references.label(k, "progressId", row.progressId) == null) return false;
         if (k == selfin && row.dispatchId != null && (!authorized(k, "dispatchId")
-                || dispatchJobs.getObject().receiptLabel(row.dispatchId) == null)) return false;
+                || dispatchLabel(row.dispatchId, dispatchLabels) == null)) return false;
         // 已关联制单的配码行按当前制单及上游范围重验，历史空值沿用原规则。
         if (row.mpsLineId != null && (!references.canSeeDimension(k, row, "mpsLineId")
                 || references.label(k, "mpsLineId", row.mpsLineId) == null)) return false;

@@ -362,6 +362,12 @@ public class StockReferences {
      * @return 以报工主键为键的有效生产明细，缺失或失权的来源不返回
      */
     private Map<Long, ReceiptSource> production(List<SupplyRecord> reports, boolean active) {
+        return production(reports, active, null);
+    }
+
+    /** 仅在同一轮历史预载中接收已授权的制单映射。候选和写入路径始终独立查询。 */
+    private Map<Long, ReceiptSource> production(List<SupplyRecord> reports, boolean active,
+                                               Map<Long, MpsService.Source> history) {
         // 每笔报工的直接来源只能是同一生产行的排产单。
         var parents = keys(reports, SupplyRecord::getSourceId);
         // 生产单主键先过单头记录范围，避免跨部门借用生产行。
@@ -396,8 +402,12 @@ public class StockReferences {
                 .collect(Collectors.toMap(OrderLineEntity::getId, Function.identity()));
         // 只从已通过制单、来源订单及款号范围的键读取配码，缺少权限不能降级成普通行。
         var linked = keys(reports, SupplyRecord::getMpsLineId);
-        var heads = !linked.isEmpty() && visible(StockKind.selfin, "mpsLineId")
-                ? mps.historyLines(linked) : Map.<Long, MpsService.Source>of();
+        Map<Long, MpsService.Source> heads = Map.of();
+        if (!linked.isEmpty() && visible(StockKind.selfin, "mpsLineId")) {
+            // 只取当前报工引用的配码。原入库行独有的制单键不参与报工来源判定。
+            heads = active || history == null ? mps.historyLines(linked) : linked.stream()
+                    .filter(history::containsKey).collect(Collectors.toMap(Function.identity(), history::get));
+        }
         // 已结案制单仍能追溯，不能再进入新入库候选。
         var lines = heads.isEmpty() ? Map.<Long, MpsLine>of() : stockLines.progressMps(heads.keySet(), active)
                 .stream().collect(Collectors.toMap(MpsLine::getId, Function.identity()));
@@ -1291,8 +1301,7 @@ public class StockReferences {
         preload(k, "styleId", keys(lines, StockLine::getStyleId));
         preload(k, "skuId", keys(lines, StockLine::getSkuId));
         preload(k, "salesLineId", keys(lines, StockLine::getSalesLineId));
-        preload(k, "progressId", keys(lines, StockLine::getProgressId));
-        preload(k, "mpsLineId", keys(lines, StockLine::getMpsLineId));
+        preloadReceipts(k, keys(lines, StockLine::getProgressId), keys(lines, StockLine::getMpsLineId));
         preload(k, "materialId", keys(lines, StockLine::getMaterialId));
         preload(k, "binId", keys(lines, StockLine::getBinId));
         preload(k, "targetBinId", keys(lines, StockLine::getTargetBinId));
@@ -1305,6 +1314,31 @@ public class StockReferences {
             remember(k.resource + ".allowedLot", id, result != null);
             remember(k.resource + ".lotId", id, Optional.ofNullable(result == null ? null : result.lot.batch));
         }
+    }
+
+    /** 自制入库的报工和原行可能引用相同制单。两列均获授权才合并历史查询，其他入口保持原逻辑。 */
+    private void preloadReceipts(StockKind k, Set<Long> progress, Set<Long> lineIds) {
+        if (k != StockKind.selfin || progress.isEmpty() || lineIds.isEmpty()
+                || !visible(k, "progressId") || !visible(k, "mpsLineId")) {
+            preload(k, "progressId", progress);
+            preload(k, "mpsLineId", lineIds);
+            return;
+        }
+        var reports = reports(progress, null, null, false);
+        var all = new HashSet<>(lineIds);
+        all.addAll(keys(reports, SupplyRecord::getMpsLineId));
+        var history = mps.historyLines(all);
+        var sources = production(reports, false, history);
+        Map<Long, String> labels = new HashMap<>();
+        for (var report : reports) {
+            var source = sources.get(report.id);
+            if (source == null) continue;
+            remember("selfin.childSku", report.id, source.split());
+            labels.put(report.id, report.number);
+        }
+        progress.forEach(id -> remember(k.resource + ".progressId", id, Optional.ofNullable(labels.get(id))));
+        lineIds.forEach(id -> remember(k.resource + ".mpsLineId", id,
+                Optional.ofNullable(history.get(id)).map(MpsService.Source::number)));
     }
 
     /** 财务引用销售批次 -> 按原销售来源校验，避免借用调拨的类别权限。 */
