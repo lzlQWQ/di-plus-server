@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.basic.contract.dao.BasicCapacityDao">
+    <select id="lockVersion" resultType="java.lang.Integer" flushCache="true" useCache="false">
+        SELECT t.version FROM basic_capacity t WHERE t.id=#{id} AND t.deleted=0
+        <include refid="com.diluxue.diplus.boot.module.system.design.PageRecordDao.productSourceScope">
+            <property name="sourceAlias" value="t"/>
+        </include>
+        FOR UPDATE
+    </select>
+</mapper>
