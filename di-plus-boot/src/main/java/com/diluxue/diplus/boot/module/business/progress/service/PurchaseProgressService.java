@@ -13,6 +13,7 @@ import com.diluxue.diplus.base.module.support.message.domain.dto.BusinessMessage
 import com.diluxue.diplus.base.module.support.message.service.BusinessMessageService;
 import com.diluxue.diplus.boot.module.business.stock.service.StockReferences;
 import com.diluxue.diplus.base.common.util.ExcelUtil.DynamicColumn;
+import com.diluxue.diplus.base.common.util.DateUtil;
 import com.diluxue.diplus.base.common.util.PageUtil;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.boot.module.business.order.dao.OrderLineDao;
@@ -208,6 +209,31 @@ public class PurchaseProgressService {
 
     /** 检查查询权限 -> 批量读取授权主单、采购行和供货进度 -> 先脱敏后过滤。 */
     private List<PurchaseProgressVO> find(PurchaseProgressQueryDTO query, Long lineId) {
+        // 原列表、详情及导出保留原始选择范围。
+        return find(query, lineId, null, null);
+    }
+
+    /**
+     * 校验进度和采购授权 -> 约束已授权的供方与本分类物料 -> 按原进度范围批量查证。
+     * @param query 服务端构造的采购类别和应交期
+     * @param supplierId 组合对应的供应商
+     * @param materialIds 分类映射和物料数据范围的交集
+     * @return 已裁剪的进度行，权限不足时拒绝，不替代追溯各列的查看授权
+     */
+    @Transactional(readOnly = true)
+    public List<PurchaseProgressVO> evidence(PurchaseProgressQueryDTO query, Long supplierId, Set<Long> materialIds) {
+        // 不接受无边界的内部调用，也不沿用客户名称等可变文本做匹配。
+        require(supplierId != null && query.getAccessoryFlag() != null && query.getDateStart() != null
+                && query.getDateEnd() != null && sources.query(kind(query))
+                && sources.see(kind(query).resource, "partyId", "deliveryDate")
+                && sources.see(kind(query).resource + "Line", "dueDate") && sources.see(RESOURCE, "supplierName")
+                && allowed("partner:supplier:query") && sources.see("partnerSupplier", "name"));
+        // 无可见物料时不访问采购单表。
+        return materialIds.isEmpty() ? List.of() : find(query, null, supplierId, materialIds);
+    }
+
+    /** 校验进度查询 -> 仅查证时按供方和物料收窄 -> 批量核对来源及仓库 -> 复用可见列过滤。 */
+    private List<PurchaseProgressVO> find(PurchaseProgressQueryDTO query, Long lineId, Long supplierId, Set<Long> materialIds) {
         require(allowed(PERMISSION + "query"));
         PageUtil.validateHeaders(query);
         // 备注、来源动态列、普通列的排序协议互斥。
@@ -240,7 +266,7 @@ public class PurchaseProgressService {
             query.setOrderId(line.getOrderId());
         }
         var result = new ArrayList<PurchaseProgressVO>();
-        LocalDate today = LocalDate.now();
+        LocalDate today = DateUtil.today();
         for (var kind : TYPES) {
             if (query.getAccessoryFlag() != null && kind != kind(query) || !sources.query(kind)) continue;
             // 按主键游标分批，不用第二页开始的 offset 反复扫描。两类来源各自应用真实记录范围。
@@ -251,6 +277,7 @@ public class PurchaseProgressService {
                                 TradeOrderEntity::getPartyName, TradeOrderEntity::getStatus, TradeOrderEntity::getOrderDate,
                                 TradeOrderEntity::getDeliveryDate, TradeOrderEntity::getVersion)
                         .eq(TradeOrderEntity::getKind, kind.name()).in(TradeOrderEntity::getStatus, STATES)
+                        .eq(supplierId != null, TradeOrderEntity::getPartyId, supplierId)
                         .eq(query.getOrderId() != null, TradeOrderEntity::getId, query.getOrderId())
                         .lt(before != null, TradeOrderEntity::getId, before).orderByDesc(TradeOrderEntity::getId);
                 if (StringUtils.isNotBlank(query.getExtensionFilter())) design.restrict(q, kind.resource, query.getExtensionFilter());
@@ -262,11 +289,23 @@ public class PurchaseProgressService {
                 var children = lines.selectList(Wrappers.lambdaQuery(OrderLineEntity.class)
                         .in(OrderLineEntity::getOrderId, heads.keySet()).eq(lineId != null, OrderLineEntity::getId, lineId)
                         .orderByDesc(OrderLineEntity::getOrderId).orderByAsc(OrderLineEntity::getPositionNo, OrderLineEntity::getId));
+                // 在批量溯源之前剔除其他分类与非本期明细，避免大分类逐行回查或生成超长 IN 列表。
+                if (materialIds != null) {
+                    children = children.stream().filter(line -> materialIds.contains(line.getItemId())).filter(line -> {
+                        // 证据调用已要求两级交期均可见，复用原单明细优先口径。
+                        var due = line.getDueDate() == null ? heads.get(line.getOrderId()).getDeliveryDate() : line.getDueDate();
+                        return due != null && !due.isBefore(query.getDateStart()) && !due.isAfter(query.getDateEnd());
+                    }).toList();
+                }
                 for (int i = 0; i < children.size(); i += CHUNK) {
                     var materials = sources.materials(kind, children.subList(i, Math.min(i + CHUNK, children.size())));
                     if (materials.isEmpty()) continue;
                     var rows = sources.rows(kind, heads, materials, writable);
-                    execution.fill(kind, rows, lineId != null && visible.contains("traces"), today);
+                    // 禁止档案失效、身份不一致或关联名称不可见的原单通过组合反向归集。
+                    if (supplierId != null) rows.values().removeIf(row -> StringUtils.isBlank(row.getSupplierName()));
+                    if (rows.isEmpty()) continue;
+                    // 查证调用和单行详情才加载可见追溯，权限与原采购进度详情一致。
+                    execution.fill(kind, rows, (lineId != null || supplierId != null) && visible.contains("traces"), today);
                     var latest = events.latest(rows.keySet());
                     var names = auditNames(latest);
                     for (var event : latest) annotate(rows.get(event.getPurchaseId()), event, names, false);
@@ -279,6 +318,8 @@ public class PurchaseProgressService {
             } while (before != null);
         }
         result.sort(Comparator.comparing(PurchaseProgressVO::getOrderId).reversed());
+        // 内部证据只引用受控的原始列，不加载个人备注、动态列和自定义排序。
+        if (supplierId != null) return result;
         // 按单头和采购行的真实主键组合关联，查询结果先脱敏再筛选。
         var values = notes.read(NOTE, result.stream().map(row -> row.getOrderId() + ":" + row.getId()).toList());
         result.forEach(row -> row.setNote(values.get(row.getOrderId() + ":" + row.getId())));
