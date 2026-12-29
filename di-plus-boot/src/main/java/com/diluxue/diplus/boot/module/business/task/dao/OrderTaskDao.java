@@ -19,4 +19,13 @@ public interface OrderTaskDao extends BaseMapper<OrderTaskEntity> {
                 .in(!deleting, OrderTaskEntity::getStatus, "PENDING", "ACCEPTED")
                 .last("LIMIT 1 FOR UPDATE")).isEmpty();
     }
+
+    /** 持有生产订单锁 -> 仅撤审或变更来源时检查是否仍有节点绩效占用，正常结案不受影响。 */
+    default boolean performanceOccupied(Long productionId) {
+        // 生成列在删除核算单或恢复关单时自动释放，锁内只检查存在性。
+        return !selectList(Wrappers.lambdaQuery(OrderTaskEntity.class).select(OrderTaskEntity::getId)
+                .eq(OrderTaskEntity::getProductionId, productionId)
+                .exists("SELECT 1 FROM performance_account pa WHERE pa.occupied_task=trade_order_task.id")
+                .last("LIMIT 1 FOR UPDATE")).isEmpty();
+    }
 }

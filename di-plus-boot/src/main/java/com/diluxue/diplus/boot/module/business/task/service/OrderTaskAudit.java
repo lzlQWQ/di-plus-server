@@ -14,6 +14,7 @@ import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeL
 import com.diluxue.diplus.base.module.support.datachangelog.dao.DataChangeLogDao;
 import com.diluxue.diplus.base.module.support.datachangelog.domain.dto.query.DataChangeLogQueryDTO;
 import com.diluxue.diplus.boot.module.business.task.domain.vo.OrderTaskVO;
+import com.diluxue.diplus.boot.module.business.task.domain.entity.OrderApprovalEntity;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -69,6 +70,27 @@ public class OrderTaskAudit {
                 : AuditChangeSourceTypeEnum.THIRD_PARTY;
         var event = new DataChangeAuditEventCommand(context(), id, DataChangeLogBusinessTypeEnum.ORDER_TASK_VALUE,
                 action.getValue(), source.getValue(), null, operation, null, null, null, null, operation, changes);
+        // 任务与审批共用事务完成后的投递边界。
+        publish(event);
+    }
+
+    /** 按原单定位 -> 只保存审批事件序号及操作 -> 提交后发布变更记录。 */
+    void approval(OrderApprovalEntity record) {
+        // 记录状态变化之外的抄送、重启和失败动作，不记录人员、原因或姓名。
+        var change = AuditFieldChange.builder().field("approvalRevision").label("审批事件序号")
+                .before(Integer.toString(record.getRevision() - 1)).after(record.getRevision().toString()).build();
+        // 记录是否来自第三方代办。
+        var source = RequestUtil.getOpenAccount() == null ? AuditChangeSourceTypeEnum.HUMAN
+                : AuditChangeSourceTypeEnum.THIRD_PARTY;
+        // 操作摘要只取受控中文文案。
+        var title = record.getAction().getTitle();
+        // 原单已有报告和授权，不另建审计目录。
+        publish(new DataChangeAuditEventCommand(context(), record.getOrderId(), DataChangeLogBusinessTypeEnum.TRADE_ORDER_VALUE,
+                DataChangeLogActionEnum.UPDATE.getValue(), source.getValue(), null, title, null, null, null, null, title, List.of(change)));
+    }
+
+    /** 注册事务同步 -> 成功提交后向审计队列投递。 */
+    private void publish(DataChangeAuditEventCommand event) {
         // 共用导入的外层事务，任意单据失败均不会留下成功事件。
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             /** 成功提交 -> 向系统异步审计队列投递一次。 */

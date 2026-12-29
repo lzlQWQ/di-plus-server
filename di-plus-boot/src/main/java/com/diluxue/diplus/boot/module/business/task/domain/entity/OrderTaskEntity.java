@@ -30,6 +30,9 @@ public class OrderTaskEntity extends BaseEntity {
     /** 生产单号。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private String productionNo;
+    /** 任务默认办理仓库，转单前再复核仓库用途与可操作范围。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Long warehouseId;
     /** 周期节点。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private Long milestoneId;

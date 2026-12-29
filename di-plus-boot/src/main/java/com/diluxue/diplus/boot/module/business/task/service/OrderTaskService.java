@@ -1,6 +1,10 @@
 package com.diluxue.diplus.boot.module.business.task.service;
 
 import com.diluxue.diplus.boot.module.business.order.dao.ProductionMilestoneDao;
+import com.diluxue.diplus.boot.module.business.notice.service.NoticeKind;
+import com.diluxue.diplus.boot.module.business.stock.service.StockReferences;
+import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
+import jakarta.annotation.Resource;
 import com.diluxue.diplus.boot.module.business.order.dao.TradeOrderDao;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.ProductionMilestoneEntity;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
@@ -23,6 +27,7 @@ import com.diluxue.diplus.base.module.support.message.service.BusinessMessageSer
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import java.time.LocalDate;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -73,6 +78,64 @@ public class OrderTaskService {
     private final PageDesignService design;
     private final BusinessMessageService messages;
     private final BizNoUtil numbers;
+    @Resource
+    private StockReferences stock;
+
+    /** 校验目标单填写权限 -> 复核在办任务、生产单及仓库 -> 返回领料通知草稿所需的来源。 */
+    public OrderTaskVO.Transfer issue(Long id, Integer version, NoticeKind target) {
+        // 面料与辅料独立授权，不能互相借权。
+        permit(access.granted(target.permission + "query") && access.granted(target.permission + "add")
+                && access.granted("order:materialplan:query") && access.granted("order:materialplan:transfer")
+                && fields.canView("materialPlan", "orderNo") && fields.canView(target.resource, "status"));
+        // 只允许目标单可录入的来源及仓库。
+        for (var key : target.required) {
+            permit(fields.canView(target.resource, key));
+            fields.requireEdit(target.resource + "Create", key);
+        }
+        // 开放应用必须有原单查看与领料通知新增入口。
+        RequestUtil.requireOpenRoute("GET /openapi/order/production-order/{id}");
+        RequestUtil.requireOpenRoute("POST /openapi/notice/" + target.name());
+        // 版本与在办状态在原单和任务锁内复核。
+        var task = lock(id, version, "issue");
+        // 区分面辅料仓库用途。
+        var name = access.warehouse(task.getWarehouseId(), target == NoticeKind.fabric ? "fabricissue" : "accessoryissue");
+        // 本动作只加载草稿来源，配库、发料和过账沿用目标单的独立动作。
+        return new OrderTaskVO.Transfer(task.getProductionId(), task.getWarehouseId(), name, List.of());
+    }
+
+    /** 核对自制入库权限 -> 复核报工与生产单归属 -> 仅返回实有剩余量的候选。 */
+    public OrderTaskVO.Transfer receipt(Long id, Integer version, String keyword) {
+        // 目标入口只允许自制成品，不能直接用生产数量代替报工。
+        var target = StockKind.selfin;
+        permit(access.granted(target.permission + "query") && access.granted(target.permission + "transfer")
+                && access.granted(target.permission + "add") && fields.canView(target.resource, "status"));
+        // 录入权限与目标表单保持一致。
+        for (var key : target.required) {
+            permit(fields.canView(target.resource, key));
+            fields.requireEdit(target.resource + "Create", key);
+        }
+        for (var key : List.of("lines", "skuId")) {
+            permit(fields.canView(target.resource, key));
+            fields.requireEdit(target.resource + "Create", key);
+        }
+        // 不得借预览绕过应用的原单、报工和新建目标权限。
+        permit(stock.visible(target, "skuId"));
+        RequestUtil.requireOpenRoute("GET /openapi/order/production-order/{id}");
+        RequestUtil.requireOpenRoute("POST /openapi/stock/selfin");
+        RequestUtil.requireOpenRoute("GET /openapi/stock/selfin/options/{field}");
+        // 锁定任务期间重新校验启用、用途及可操作范围。
+        var task = lock(id, version, "receipt");
+        var name = access.warehouse(task.getWarehouseId(), "selfin");
+        // 通过库存模块现有来源与余量校验，字段按原单权限裁剪。
+        var reports = stock.taskProgress(task.getProductionId(), keyword).stream().map(row ->
+                new OrderTaskVO.Progress((String) row.get("value"), (String) row.get("label"),
+                        (String) row.get("styleId"), (String) row.get("styleName"), (String) row.get("skuId"),
+                        (String) row.get("skuName"), (String) row.get("mpsLineId"), (String) row.get("mpsLineName"),
+                        (String) row.get("po"), (String) row.get("color"), (String) row.get("size"),
+                        (String) row.get("unit"), (String) row.get("available"))).toList();
+        // 仅返回可预填内容，不改变任务状态或占用报工余量。
+        return new OrderTaskVO.Transfer(task.getProductionId(), task.getWarehouseId(), name, reports);
+    }
 
     /** 同一次查询内统一业务日期，待接收、已接收且过了截止日才计入逾期。 */
     static boolean overdue(String status, LocalDate due, LocalDate today) {
@@ -160,11 +223,19 @@ public class OrderTaskService {
                 .map(OrderTaskEntity::getId).toList());
         boolean node = access.nodeAllowed();
         boolean showOverdue = canShowOverdue();
+        // 仓库名称只在管理范围和来源单均可见时回显。
+        var warehouses = access.warehouseNames(rows.stream().filter(row -> managed.contains(row.getId()))
+                .map(OrderTaskEntity::getWarehouseId).filter(Objects::nonNull).distinct().toList());
         var result = rows.stream().map(row -> {
             var vo = new OrderTaskVO();
             BeanUtils.copyProperties(row, vo);
             vo.setMine(Objects.equals(row.getAssigneeId(), RequestUtil.getRequestUserId()));
             vo.setManageable(managed.contains(row.getId()));
+            if (vo.getWarehouseId() != null && managed.contains(row.getId())) {
+                // 不能由人员关联查看取得其他部门的仓库键。
+                vo.setWarehouseName(warehouses.get(vo.getWarehouseId()));
+            }
+            if (vo.getWarehouseName() == null) vo.setWarehouseId(null);
             vo.setAssigneeName(names.get(row.getAssigneeId()));
             if (vo.getAssigneeName() == null) vo.setAssigneeId(null);
             if (!visible.contains(row.getProductionId())) {
@@ -311,6 +382,35 @@ public class OrderTaskService {
         return row;
     }
 
+    /**
+     * 先依办理人范围确定来源，再按主键升序锁住来源和任务，防止反序多选相互等待。
+     * 锁后重新核验版本、归属和状态，整批通过才按请求顺序写入、审计和投递站内信。
+     */
+    private List<OrderTaskEntity> lockBatch(List<OrderTaskActionDTO.Command> commands, String action) {
+        access.require(action);
+        check(commands != null && !commands.isEmpty() && commands.size() <= 50, "每批请选择 1 至 50 条任务");
+        var ids = commands.stream().map(OrderTaskActionDTO.Command::id).distinct().toList();
+        check(ids.size() == commands.size(), "请勿重复选择任务");
+        boolean personal = "receive".equals(action) || "complete".equals(action);
+        var keys = tasks.selectList(access.targets(personal).in(OrderTaskEntity::getId, ids)
+                .select(OrderTaskEntity::getId, OrderTaskEntity::getProductionId));
+        check(keys.size() == ids.size(), EXPIRED);
+        var sources = new HashMap<Long, Long>();
+        keys.forEach(row -> sources.put(row.getId(), row.getProductionId()));
+        sources.values().stream().distinct().sorted().forEach(id -> access.lockSource(id, personal, true));
+        var locked = tasks.selectList(access.targets(personal).in(OrderTaskEntity::getId, ids)
+                .orderByAsc(OrderTaskEntity::getId).last("FOR UPDATE"));
+        var byId = new HashMap<Long, OrderTaskEntity>();
+        locked.forEach(row -> byId.put(row.getId(), row));
+        return commands.stream().map(command -> {
+            var row = byId.get(command.id());
+            check(row != null && command.version() != null && command.version().equals(row.getVersion())
+                    && Objects.equals(sources.get(command.id()), row.getProductionId()), EXPIRED);
+            check(OPEN.contains(row.getStatus()), "已完成或已撤销的任务不能再次办理");
+            return row;
+        }).toList();
+    }
+
     /** 按动作构造原始授权条件 -> 版本及状态条件更新 -> 保存审计摘要。 */
     private Long persist(OrderTaskEntity row, String previous, boolean personal, String operation) {
         RequestUtil.verifyCurrentSession();
@@ -322,6 +422,29 @@ public class OrderTaskService {
         audit.record(row.getId(), row.getVersion(), previous, row.getStatus(), operation);
         log.info("订单任务 - 操作完成，动作 {}，版本 {}", operation, row.getVersion());
         return row.getId();
+    }
+
+    /** 复核仓库修改权 -> 锁定生产单与全部在办任务 -> 只更新实际变更并逐条审计。 */
+    public List<String> warehouses(OrderTaskActionDTO.Warehouses input) {
+        // 写仓库不属于一般编辑动作。
+        access.writable("warehouseId", false);
+        RequestUtil.requireOpenRoute("GET /openapi/order/production-order/{id}");
+        // 按固定顺序锁定每个来源及任务。
+        var rows = lockBatch(input.tasks(), "warehouse");
+        // 同批共享一个经过授权的仓库。
+        access.warehouse(input.warehouseId(), null);
+        for (var row : rows) {
+            if (input.warehouseId().equals(row.getWarehouseId())) continue;
+            if (row.getWarehouseId() != null) {
+                // 禁止越权覆盖已经撤销操作范围的旧仓。
+                access.warehouse(row.getWarehouseId(), null);
+            }
+            // 沿用状态、版本及原始管理范围条件更新。
+            row.setWarehouseId(input.warehouseId());
+            persist(row, row.getStatus(), false, "设置任务办理仓库");
+        }
+        // 仅返回调用方提交的定位主键。
+        return rows.stream().map(row -> row.getId().toString()).toList();
     }
 
     /** 合并本次显式提交字段，禁止普通编辑改派或变更状态。 */
@@ -371,7 +494,16 @@ public class OrderTaskService {
 
     /** 仅当前责任人本人可接收。 */
     public Long receive(OrderTaskActionDTO.Command input) {
-        var row = lock(input.id(), input.version(), "receive");
+        return receive(lock(input.id(), input.version(), "receive"));
+    }
+
+    /** 本人批量接收，沿用每项接收状态转换与变更审计。 */
+    public List<String> batchReceive(OrderTaskActionDTO.Batch input) {
+        return lockBatch(input.tasks(), "receive").stream().map(row -> receive(row).toString()).toList();
+    }
+
+    /** 对已锁定且属于当前责任人的任务记录接收时间。 */
+    private Long receive(OrderTaskEntity row) {
         check("PENDING".equals(row.getStatus()), "仅待接收任务可以接收");
         row.setStatus("ACCEPTED");
         row.setReceivedAt(DateUtil.now());
@@ -380,10 +512,21 @@ public class OrderTaskService {
 
     /** 当前责任人提交结果，任务本身不重复执行原单审批、入库或结算。 */
     public Long complete(OrderTaskActionDTO.Complete input) {
-        var row = lock(input.id(), input.version(), "complete");
+        return complete(lock(input.id(), input.version(), "complete"), input.result());
+    }
+
+    /** 节点明细主键归属各自生产单，跨单批量完成按冻结的节点名称核对。 */
+    public List<String> batchComplete(OrderTaskActionDTO.BatchComplete input) {
+        var rows = lockBatch(input.tasks(), "complete");
+        check(rows.stream().map(OrderTaskEntity::getNodeName).distinct().count() == 1, "批量完成请选择相同周期节点的任务");
+        return rows.stream().map(row -> complete(row, input.result()).toString()).toList();
+    }
+
+    /** 校验已接收状态及结果写权 -> 保存完成记录 -> 站内提醒发起人。 */
+    private Long complete(OrderTaskEntity row, String result) {
         check("ACCEPTED".equals(row.getStatus()), "请先接收任务");
-        if (input.result() != null) access.writable("result", false);
-        row.setResult(input.result());
+        if (result != null) access.writable("result", false);
+        row.setResult(result);
         row.setStatus("COMPLETED");
         row.setCompletedAt(DateUtil.now());
         persist(row, "ACCEPTED", true, "完成订单任务");
@@ -406,7 +549,16 @@ public class OrderTaskService {
 
     /** 每次人工催办仅向当前启用的责任人投递一次。 */
     public Long remind(OrderTaskActionDTO.Command input) {
-        var row = lock(input.id(), input.version(), "remind");
+        return remind(lock(input.id(), input.version(), "remind"));
+    }
+
+    /** 按原管理范围批量催办，每项重新核对责任人。 */
+    public List<String> batchRemind(OrderTaskActionDTO.Batch input) {
+        return lockBatch(input.tasks(), "remind").stream().map(row -> remind(row).toString()).toList();
+    }
+
+    /** 记录催办次数与时间 -> 站内提醒当前责任人。 */
+    private Long remind(OrderTaskEntity row) {
         access.assignee(row.getAssigneeId());
         row.setLastRemindAt(DateUtil.now());
         row.setRemindCount(row.getRemindCount() + 1);

@@ -25,6 +25,10 @@ public class OrderTaskExcelVO {
     @ExcelProperty("生产单号")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "productionId")
     private String productionNo;
+    /** 仅导出任务和仓库档案都允许查看的仓库。 */
+    @ExcelProperty("办理仓库")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "warehouseId")
+    private String warehouseName;
     /** 节点名称。 */
     @ExcelProperty("节点名称")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "milestoneId")

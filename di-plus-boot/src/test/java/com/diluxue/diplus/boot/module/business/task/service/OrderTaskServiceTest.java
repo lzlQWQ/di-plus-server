@@ -1,6 +1,11 @@
 package com.diluxue.diplus.boot.module.business.task.service;
 
 import com.diluxue.diplus.boot.module.business.order.dao.TradeOrderDao;
+import com.diluxue.diplus.boot.module.business.notice.service.NoticeKind;
+import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
+import com.diluxue.diplus.boot.module.business.stock.service.StockReferences;
+import org.springframework.test.util.ReflectionTestUtils;
+import java.util.Map;
 import com.diluxue.diplus.boot.module.business.order.dao.ProductionMilestoneDao;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.ProductionMilestoneEntity;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
@@ -55,6 +60,7 @@ class OrderTaskServiceTest {
         var assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "orderTask");
         assistant.setCurrentNamespace(OrderTaskDao.class.getName());
         TableInfoHelper.initTableInfo(assistant, OrderTaskEntity.class);
+        TableInfoHelper.initTableInfo(assistant, TradeOrderEntity.class);
     }
 
     /** 当前责任人与创建人不同。 */
@@ -138,6 +144,159 @@ class OrderTaskServiceTest {
         assertTrue(OrderTaskService.overdue("ACCEPTED", today.minusDays(1), today));
         assertFalse(OrderTaskService.overdue("CANCELLED", today.minusDays(1), today));
         assertFalse(OrderTaskService.overdue("COMPLETED", today.minusDays(1), today));
+    }
+
+    /** 两个来源逆序提交，事务必须先锁主键小的生产订单且保持响应顺序。 */
+    private List<OrderTaskActionDTO.Command> batch(OrderTaskEntity first, OrderTaskEntity second) {
+        second.setId(2L);
+        second.setProductionId(1L);
+        when(access.targets(anyBoolean())).thenAnswer(i -> Wrappers.lambdaQuery(OrderTaskEntity.class));
+        when(access.target(eq(2L), anyBoolean())).thenAnswer(i -> Wrappers.lambdaQuery(OrderTaskEntity.class));
+        when(dao.selectList(any())).thenReturn(List.of(second, first));
+        when(dao.update(any(OrderTaskEntity.class), any())).thenAnswer(i -> {
+            OrderTaskEntity row = i.getArgument(0);
+            row.setVersion(row.getVersion() + 1);
+            return 1;
+        });
+        return List.of(new OrderTaskActionDTO.Command(1L, 5), new OrderTaskActionDTO.Command(2L, 5));
+    }
+
+    /** 面料和辅料独立核权 -> 单据与办理仓均由任务读取 -> 预览不写状态。 */
+    @Test
+    void taskIssuesOnlyUseAuthorizedMaterialKind() {
+        var task = row("ACCEPTED");
+        task.setWarehouseId(60L);
+        var fields = mock(FieldAccess.class);
+        var source = new OrderTaskService(dao, access, audit, null, null, mock(UserService.class),
+                fields, mock(PageDesignService.class), messages, null);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        when(access.granted(anyString())).thenReturn(true);
+        when(access.granted("notice:accessory:add")).thenReturn(false);
+        when(access.warehouse(60L, "fabricissue")).thenReturn("面料仓");
+        var result = source.issue(1L, 5, NoticeKind.fabric);
+        assertEquals(2L, result.productionId());
+        assertEquals("面料仓", result.warehouseName());
+        assertThrows(BusinessException.class, () -> source.issue(1L, 5, NoticeKind.accessory));
+        assertThrows(BusinessException.class, () -> source.issue(1L, 4, NoticeKind.fabric));
+        verify(dao, never()).update(any(OrderTaskEntity.class), any());
+    }
+
+    /** 只传入任务所属生产单 -> 读取实际报工余额 -> 撤销规格权限后拒绝再次查询。 */
+    @Test
+    void taskReceiptUsesLiveProgress() {
+        var task = row("PENDING");
+        task.setWarehouseId(60L);
+        var fields = mock(FieldAccess.class);
+        var stock = mock(StockReferences.class);
+        var source = new OrderTaskService(dao, access, audit, null, null, mock(UserService.class),
+                fields, mock(PageDesignService.class), messages, null);
+        ReflectionTestUtils.setField(source, "stock", stock);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        when(access.granted(anyString())).thenReturn(true);
+        when(access.warehouse(60L, "selfin")).thenReturn("成品仓");
+        when(stock.visible(StockKind.selfin, "skuId")).thenReturn(true, false);
+        when(stock.taskProgress(2L, "BG")).thenReturn(List.of(Map.of("value", "701", "label", "BG", "available", "7")));
+        var result = source.receipt(1L, 5, "BG");
+        assertEquals("成品仓", result.warehouseName());
+        assertEquals("7", result.reports().getFirst().available());
+        assertThrows(BusinessException.class, () -> source.receipt(1L, 5, "BG"));
+        verify(stock).taskProgress(2L, "BG");
+    }
+
+    /** 两个任务批量换仓 -> 只更新实际变化的行 -> 旧版本重放拒绝。 */
+    @Test
+    void updateTaskWarehouse() {
+        var first = row("PENDING");
+        var second = row("ACCEPTED");
+        first.setWarehouseId(60L);
+        second.setWarehouseId(70L);
+        var request = new OrderTaskActionDTO.Warehouses(batch(first, second), 70L);
+        assertEquals(List.of("1", "2"), service.warehouses(request));
+        assertEquals(70L, first.getWarehouseId());
+        assertEquals(6, first.getVersion());
+        assertEquals(5, second.getVersion());
+        verify(access).warehouse(60L, null);
+        verify(access).warehouse(70L, null);
+        verify(audit).record(1L, 6, "PENDING", "PENDING", "设置任务办理仓库");
+        assertThrows(BusinessException.class, () -> service.warehouses(request));
+    }
+
+    /** 选中非在办任务 -> 拒绝整批 -> 仓库和日志都保持原值。 */
+    @Test
+    void closedTaskCannotChangeWarehouse() {
+        var first = row("PENDING");
+        var second = row("COMPLETED");
+        var request = new OrderTaskActionDTO.Warehouses(batch(first, second), 70L);
+        assertThrows(BusinessException.class, () -> service.warehouses(request));
+        verify(dao, never()).update(any(OrderTaskEntity.class), any());
+        verifyNoInteractions(audit);
+    }
+
+    /** 个人任务批量接收和完成按版本逐项复核，说明仅向有权用户开放。 */
+    @Test
+    void batchReceiveAndComplete() {
+        var first = row("PENDING");
+        var second = row("PENDING");
+        var selected = batch(first, second);
+        assertEquals(List.of("1", "2"), service.batchReceive(new OrderTaskActionDTO.Batch(selected)));
+        var order = inOrder(access);
+        order.verify(access).lockSource(1L, true, true);
+        order.verify(access).lockSource(2L, true, true);
+        verify(audit, times(2)).record(anyLong(), eq(6), eq("PENDING"), eq("ACCEPTED"), eq("接收订单任务"));
+        assertThrows(BusinessException.class, () -> service.batchReceive(new OrderTaskActionDTO.Batch(selected)));
+        var next = selected.stream().map(c -> new OrderTaskActionDTO.Command(c.id(), 6)).toList();
+        first.setNodeName("裁剪");
+        var complete = new OrderTaskActionDTO.BatchComplete(next, "已核对");
+        assertThrows(BusinessException.class, () -> service.batchComplete(complete));
+        verifyNoInteractions(messages);
+        second.setNodeName("裁剪");
+        assertEquals(List.of("1", "2"), service.batchComplete(complete));
+        verify(access, times(2)).writable("result", false);
+        verify(messages, times(2)).sendMessage(any(BusinessMessageSendDTO.class));
+        assertEquals("已核对", second.getResult());
+        assertEquals("COMPLETED", first.getStatus());
+    }
+
+    /** 重复或部分不可见目标在写入和催办前拒绝。 */
+    @Test
+    void batchRejectsDuplicatesAndOutOfScope() {
+        var command = new OrderTaskActionDTO.Command(1L, 5);
+        var duplicate = new OrderTaskActionDTO.Batch(List.of(command, command));
+        assertThrows(BusinessException.class, () -> service.batchRemind(duplicate));
+        verifyNoInteractions(dao);
+        var first = row("PENDING");
+        var selected = batch(first, row("ACCEPTED"));
+        when(dao.selectList(any())).thenReturn(List.of(first));
+        assertThrows(BusinessException.class, () -> service.batchRemind(new OrderTaskActionDTO.Batch(selected)));
+        verify(dao, never()).update(any(OrderTaskEntity.class), any());
+        verifyNoInteractions(messages, audit);
+    }
+
+    /** 催办复用管理权限，站内信失败向事务外抛出，不能继续其余操作。 */
+    @Test
+    void batchReminderStopsOnDeliveryFailure() {
+        var selected = batch(row("PENDING"), row("ACCEPTED"));
+        doThrow(new IllegalStateException()).when(messages).sendMessage(any(BusinessMessageSendDTO.class));
+        assertThrows(IllegalStateException.class, () -> service.batchRemind(new OrderTaskActionDTO.Batch(selected)));
+        verify(access).require("remind");
+        verify(access, times(2)).targets(false);
+        verify(access).assignee(9L);
+        verify(audit).record(1L, 6, "PENDING", "PENDING", "催办订单任务");
+        verify(messages).sendMessage(any(BusinessMessageSendDTO.class));
+    }
+
+    /** 本人不能绕过来源待调整限制。 */
+    @Test
+    void pendingAdjustmentBlocksPersonalProcessing() {
+        var orders = mock(TradeOrderDao.class);
+        var permissions = new OrderTaskAccess(null, null, null, orders, null);
+        var source = new TradeOrderEntity();
+        source.setStatus("APPROVED");
+        source.setAdjustmentStatus("PENDING");
+        when(orders.selectOne(any())).thenReturn(source);
+        assertThrows(BusinessException.class, () -> permissions.lockSource(1L, true, true));
+        source.setAdjustmentStatus(null);
+        assertSame(source, permissions.lockSource(1L, true, true));
     }
 
     /** 改派使用管理范围并清除上轮接收。 */

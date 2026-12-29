@@ -14,6 +14,8 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.PositiveOrZero;
+import com.diluxue.diplus.boot.module.business.notice.service.NoticeKind;
 import jakarta.validation.constraints.Size;
 import java.io.IOException;
 import java.util.List;
@@ -148,5 +150,72 @@ public class OrderTaskController {
     @Operation(summary = "催办订单任务")
     public ResponseDTO<String> sendReminder(@Valid @RequestBody OrderTaskActionDTO.Command input) {
         return ResponseDTO.ok(service.remind(input).toString());
+    }
+
+    /** 校验任务版本 -> 返回面料领料通知的来源和仓库。 */
+    @GetMapping("/{id}/fabric-issues")
+    @SaCheckPermission(value = {"order:task:query", "order:task:issue", "notice:fabric:query", "notice:fabric:add"}, type = "admin")
+    @Operation(summary = "从订单任务转面料领料通知")
+    public ResponseDTO<OrderTaskVO.Transfer> queryFabricIssue(@PathVariable @Positive Long id,
+            @RequestParam @PositiveOrZero Integer version) {
+        // 目标类别固定为面料。
+        return ResponseDTO.ok(service.issue(id, version, NoticeKind.fabric));
+    }
+
+    /** 校验任务版本 -> 返回辅料领料通知的来源和仓库。 */
+    @GetMapping("/{id}/accessory-issues")
+    @SaCheckPermission(value = {"order:task:query", "order:task:issue", "notice:accessory:query", "notice:accessory:add"}, type = "admin")
+    @Operation(summary = "从订单任务转辅料领料通知")
+    public ResponseDTO<OrderTaskVO.Transfer> queryAccessoryIssue(@PathVariable @Positive Long id,
+            @RequestParam @PositiveOrZero Integer version) {
+        // 目标类别固定为辅料。
+        return ResponseDTO.ok(service.issue(id, version, NoticeKind.accessory));
+    }
+
+    /** 校验任务版本 -> 只取生产单内已审核的可转报工。 */
+    @GetMapping("/{id}/receipts")
+    @SaCheckPermission(value = {"order:task:query", "order:task:receipt", "stock:selfin:query", "stock:selfin:add", "stock:selfin:transfer"}, type = "admin")
+    @Operation(summary = "从订单任务转自制入库")
+    public ResponseDTO<OrderTaskVO.Transfer> queryReceipt(@PathVariable @Positive Long id, @RequestParam @PositiveOrZero Integer version,
+            @RequestParam(required = false) @Size(max = 100) String keyword) {
+        // 关键词只用于缩小当前任务来源范围。
+        return ResponseDTO.ok(service.receipt(id, version, keyword));
+    }
+
+    /** 复核任务版本 -> 整批设置默认办理仓库 -> 返回任务主键。 */
+    @PutMapping("/batch/warehouses")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"order:task:query", "order:task:warehouse"}, type = "admin")
+    @Operation(summary = "批量设置任务办理仓库")
+    public ResponseDTO<List<String>> updateWarehouses(@Valid @RequestBody OrderTaskActionDTO.Warehouses input) {
+        // 由整批事务统一核验并更新。
+        return ResponseDTO.ok(service.warehouses(input));
+    }
+
+    /** 验证任务版本 -> 本人整批接收 -> 返回已接收的任务主键。 */
+    @PutMapping("/batch/receipts")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"order:task:query", "order:task:receive"}, type = "admin")
+    @Operation(summary = "批量接收订单任务")
+    public ResponseDTO<List<String>> batchReceive(@Valid @RequestBody OrderTaskActionDTO.Batch input) {
+        return ResponseDTO.ok(service.batchReceive(input));
+    }
+
+    /** 验证同节点、本人和完成说明权限 -> 完成整批任务。 */
+    @PutMapping("/batch/completions")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"order:task:query", "order:task:complete"}, type = "admin")
+    @Operation(summary = "批量完成订单任务")
+    public ResponseDTO<List<String>> batchComplete(@Valid @RequestBody OrderTaskActionDTO.BatchComplete input) {
+        return ResponseDTO.ok(service.batchComplete(input));
+    }
+
+    /** 逐项复核管理范围 -> 催办当前责任人 -> 返回任务主键。 */
+    @PutMapping("/batch/reminders")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"order:task:query", "order:task:remind"}, type = "admin")
+    @Operation(summary = "批量催办订单任务")
+    public ResponseDTO<List<String>> batchRemind(@Valid @RequestBody OrderTaskActionDTO.Batch input) {
+        return ResponseDTO.ok(service.batchRemind(input));
     }
 }

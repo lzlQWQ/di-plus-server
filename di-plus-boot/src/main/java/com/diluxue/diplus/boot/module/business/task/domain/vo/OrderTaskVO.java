@@ -41,6 +41,15 @@ public class OrderTaskVO implements PageDesignService.Row, UserService.AuditRow 
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "productionId")
     private String productionNo;
+    /** 受任务仓库字段和仓库档案权限共同约束的关联键。 */
+    @SerializeAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "办理仓库", editable = true, order = 4)
+    private Long warehouseId;
+    /** 当前可见仓库的编码及名称。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "warehouseId")
+    private String warehouseName;
     /** 周期节点。 */
     @SerializeAsString
     @AuditField(policy = AuditFieldPolicy.IGNORE)
@@ -183,5 +192,14 @@ public class OrderTaskVO implements PageDesignService.Row, UserService.AuditRow 
 
     /** 可选生产单仅提供定位及单号。 */
     public record Option(@SerializeAsString Long id, String orderNo) {}
+
+    /** 预填目标单所需的生产单和操作仓，入库时同时提供已授权的可用报工。 */
+    public record Transfer(@SerializeAsString Long productionId, @SerializeAsString Long warehouseId,
+                           String warehouseName, List<Progress> reports) {}
+
+    /** 仅承接自制入库候选已裁剪的列，禁止传出底层报工记录。 */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record Progress(String value, String label, String styleId, String styleName, String skuId, String skuName,
+                           String mpsLineId, String mpsLineName, String po, String color, String size, String unit, String available) {}
 
 }
