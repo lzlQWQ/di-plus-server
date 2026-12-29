@@ -74,15 +74,17 @@ final class OpenExamples {
                     "query", Map.of("pageNum", 1, "pageSize", 20));
             case "GET /openapi/accounting/template/{id}" ->
                     Map.of("data", Map.of("bookId", "1", "creditId", "3", "debitId", "2", "id", "10001",
-                    "name", "应付入账", "sourceType", "payablestatement", "version", 0));
+                    "name", "应付入账", "sourceType", "payablestatement", "version", 0, "adjustmentId", "4",
+                    "adjustmentName", "采购调价差额"));
             case "GET /openapi/accounting/voucher/page" ->
                     Map.of("data", Map.of("list", List.of(Map.of("bookId", "1", "date", "2026-12-29",
                     "id", "10001", "lines", List.of(Map.of("debit", "15", "subjectId", "2"), Map.of("credit", "15", "subjectId",
                     "3")), "version", 0)), "total", 1), "query", Map.of("pageNum", 1, "pageSize", 20));
             case "GET /openapi/accounting/voucher/{id}" ->
                     Map.of("data", Map.of("bookId", "1", "date", "2026-12-29", "id", "10001", "lines",
-                    List.of(Map.of("debit", "15", "subjectId", "2"), Map.of("credit", "15", "subjectId", "3")), "version",
-                    0));
+                    List.of(Map.of("debit", "15", "subjectId", "2"), Map.of("credit", "15", "subjectId", "3"),
+                            Map.of("debit", "20", "subjectId", "2"), Map.of("credit", "20", "subjectId", "3")),
+                    "sourceNumbers", List.of("DEMO-DZ-01", "DEMO-DZ-02"), "version", 0));
             case "GET /openapi/accounting/voucher/{id}/row-fields/export",
                     "POST /openapi/accounting/voucher/{id}/row-fields/import" ->
                     Map.of("query", Map.of("section", "lines"));
@@ -90,7 +92,7 @@ final class OpenExamples {
                     Map.of("body", Map.of("name", "样本账套"), "data", "10001");
             case "POST /openapi/accounting/template" ->
                     Map.of("body", Map.of("bookId", "1", "creditId", "3", "debitId", "2", "name", "应付入账",
-                    "sourceType", "payablestatement"), "data", "10001");
+                    "sourceType", "payablestatement", "adjustmentId", "4"), "data", "10001");
             case "POST /openapi/accounting/voucher" ->
                     Map.of("body", Map.of("bookId", "1", "date", "2026-12-29", "lines", List.of(Map.of("debit",
                     "15", "subjectId", "2"), Map.of("credit", "15", "subjectId", "3"))), "data", "10001");
@@ -99,8 +101,8 @@ final class OpenExamples {
                     "lines", List.of(Map.of("debit", "15", "subjectId", "2"), Map.of("credit", "15", "subjectId", "3"))),
                     "data", "10001");
             case "POST /openapi/accounting/voucher/generate" ->
-                    Map.of("body", Map.of("sourceId", "5", "sourceVersion", 0, "templateId", "4", "templateVersion",
-                    0), "data", "10001");
+                    Map.of("body", Map.of("sources", List.of(Map.of("id", "5", "version", 2), Map.of("id", "6", "version", 3)),
+                            "templateId", "4", "templateVersion", 0), "data", "10001");
             case "PUT /openapi/accounting/book" ->
                     Map.of("body", Map.of("id", "10001", "name", "样本账套二期", "version", 0), "data", "10001");
             case "PUT /openapi/accounting/book/disable",
@@ -152,19 +154,31 @@ final class OpenExamples {
                     "SHIFT", "name", "白班", "startMinute", 540, "version", 0));
             case "GET /openapi/attendance/summary" ->
                     Map.of("data", List.of(Map.of("period", "2026-12", "scheduled", 480, "worked",
-                    480)), "query", Map.of("employeeId", "11", "month", "2026-12"));
+                    480, "frozen", false, "version", 0, "revision", "a".repeat(64))),
+                    "query", Map.of("employeeId", "11", "month", "2026-12"));
+            case "PUT /openapi/attendance/summary/freeze" ->
+                    Map.of("body", Map.of("employeeId", "11", "period", "2026-12", "version", 0,
+                            "revision", "a".repeat(64)), "data", 1);
+            case "PUT /openapi/attendance/summary/release" ->
+                    Map.of("body", Map.of("employeeId", "11", "period", "2026-12", "version", 1,
+                            "revision", "b".repeat(64)), "data", 1);
             case "GET /openapi/attendance/summary/salary" ->
                     Map.of("data", List.of(Map.of("period", "2026-12", "salary", "200.00", "scheduled",
-                    480, "worked", 480)), "query", Map.of("employeeId", "11", "hourlyRate", "25.00", "month", "2026-12",
-                    "overtimeRate", "37.50"));
+                    480, "worked", 480)), "query", Map.of("employeeId", "11", "hourlyRate", 25, "month", "2026-12",
+                    "overtimeRate", 37.5));
             case "POST /openapi/attendance/record" ->
                     Map.of("body", Map.of("day", "2026-12-28", "employeeId", "11", "kind", "SCHEDULE",
-                    "ruleId", "12", "weekMask", 31), "data", "10001");
+                    "ruleId", "12", "weekMask", 31), "data", 10001);
+            case "POST /openapi/attendance/record/batch" ->
+                    Map.of("body", Map.of("items", List.of(
+                            Map.of("day", "2026-12-28", "employeeId", "11", "kind", "SCHEDULE", "ruleId", "12", "weekMask", 31),
+                            Map.of("day", "2026-12-28", "employeeId", "13", "kind", "SCHEDULE", "ruleId", "12", "weekMask", 31))),
+                            "data", 2);
             case "POST /openapi/attendance/rule" ->
-                    Map.of("body", Map.of("breakMinutes", 60, "endMinute", 1080, "kind", "SHIFT", "name",
-                    "白班", "startMinute", 540), "data", "10001");
+                    Map.of("body", Map.of("breakMinutes", 0, "endMinute", 720, "kind", "SHIFT", "name",
+                    "两段白班", "startMinute", 540, "secondStartMinute", 780, "secondEndMinute", 1080), "data", 10001);
             case "PUT /openapi/attendance/record" ->
-                    Map.of("body", Map.of("id", "10001", "version", 0, "weekMask", 63), "data", "10001");
+                    Map.of("body", Map.of("id", "10001", "version", 0, "weekMask", 63), "data", 10001);
             case "PUT /openapi/attendance/record/approval",
                     "PUT /openapi/attendance/record/cancellation",
                     "PUT /openapi/attendance/record/rejection",
@@ -173,7 +187,7 @@ final class OpenExamples {
                     Map.of("body", Map.of("items", List.of(Map.of("id", "10001", "version", 0))), "data",
                     1);
             case "PUT /openapi/attendance/rule" ->
-                    Map.of("body", Map.of("id", "10001", "name", "日班", "version", 0), "data", "10001");
+                    Map.of("body", Map.of("id", "10001", "name", "日班", "version", 0), "data", 10001);
             default -> Map.of();
         };
     }
@@ -242,12 +256,13 @@ final class OpenExamples {
                     "GET /openapi/basic/trade/exports" ->
                     Map.of("query", Map.of("pageNum", 1, "pageSize", 20));
             case "GET /openapi/basic/freight/matches" ->
-                    Map.of("data", Map.ofEntries(Map.entry("beginDate", "2026-01-01"), Map.entry("depart",
+                    Map.of("data", Map.ofEntries(Map.entry("currencyId", "13"), Map.entry("currencyName", "人民币"),
+                    Map.entry("beginDate", "2026-01-01"), Map.entry("depart",
                     "甲地"), Map.entry("destination", "乙地"), Map.entry("endDate", "2026-12-31"), Map.entry("id", "10001"),
                     Map.entry("maxQty", 100), Map.entry("minQty", 1), Map.entry("name", "分段运价"), Map.entry("price", "12.30"),
                     Map.entry("supplierId", "11"), Map.entry("transportId", "12"), Map.entry("unit", "箱"), Map.entry("version",
                     0)), "query", Map.of("date", "2026-12-29", "depart", "甲地", "destination", "乙地", "qty", 10, "supplierId",
-                    "11", "transportId", "12", "unit", "箱"));
+                    "11", "transportId", "12", "unit", "箱", "currencyId", "13"));
             case "GET /openapi/basic/freight/options" ->
                     Map.of("data", List.of(Map.of("label", "分段运价", "value", "10001")));
             case "GET /openapi/basic/freight/page" ->
@@ -337,7 +352,7 @@ final class OpenExamples {
             case "POST /openapi/basic/contract-title" ->
                     Map.of("body", Map.of("name", "示例采购抬头", "partyId", "31"), "data", "10001");
             case "POST /openapi/basic/freight" ->
-                    Map.of("body", Map.ofEntries(Map.entry("beginDate", "2026-01-01"), Map.entry("depart",
+                    Map.of("body", Map.ofEntries(Map.entry("currencyId", "13"), Map.entry("beginDate", "2026-01-01"), Map.entry("depart",
                     "甲地"), Map.entry("destination", "乙地"), Map.entry("endDate", "2026-12-31"), Map.entry("maxQty", 100),
                     Map.entry("minQty", 1), Map.entry("name", "分段运价"), Map.entry("price", "12.30"), Map.entry("supplierId",
                     "11"), Map.entry("transportId", "12"), Map.entry("unit", "箱")), "data", "10001");
@@ -380,7 +395,7 @@ final class OpenExamples {
                     "PUT /openapi/basic/trade/disabled" ->
                     Map.of("body", Map.of("disabledFlag", true, "id", "10001", "version", 0));
             case "PUT /openapi/basic/pallet" ->
-                    Map.of("body", Map.of("id", "10001", "remark", "南区", "version", 0));
+                    Map.of("body", Map.of("id", "10001", "warehouseId", "123", "locationId", "236", "version", 0));
             case "PUT /openapi/basic/pay-method" ->
                     Map.of("body", Map.of("id", "10001", "name", "银行转账", "version", 0));
             case "PUT /openapi/basic/pay-method/position" ->
@@ -426,8 +441,8 @@ final class OpenExamples {
                     Map.of("data", Map.of("hours", "8.00", "id", "10001", "name", "示例班组", "people",
                     8, "version", 0));
             case "POST /openapi/business/personnel/capacities" ->
-                    Map.of("body", Map.of("extraHours", "0.50", "extraPeople", 1, "teamId", "12", "workDate",
-                    "2026-12-29"), "data", "10001");
+                    Map.of("body", Map.of("extraHours", 0.5, "extraPeople", 1, "teamId", "12", "workDate",
+                    "2026-12-29", "endDate", "2026-12-31", "weekdays", List.of(1, 2, 3, 4, 5)), "data", "10001");
             case "POST /openapi/business/personnel/employees" ->
                     Map.of("body", Map.of("hireDate", "2026-12-01", "name", "示例员工"), "data", "10001");
             case "POST /openapi/business/personnel/teams" ->
@@ -458,6 +473,10 @@ final class OpenExamples {
                     Map.of("data", Map.of("date", "2026-12-01", "expense", "100.00", "id", "10001",
                     "projects", List.of(Map.of("cost", "200", "project", "试制", "quantity", "10", "quote", "35")), "remark",
                     "一线", "subject", "制造费用", "version", 0));
+            case "GET /openapi/cost/share/{id}/allocations" ->
+                    Map.of("data", List.of(Map.of("id", "201", "mpsId", "101", "number", "DEMO-MO-01",
+                            "quantity", "10", "cost", "200", "monthAllocated", "60", "cumulativeAllocated", "100",
+                            "cumulativeUnitCost", "30")));
             case "GET /openapi/cost/share/{id}/row-fields/export",
                     "POST /openapi/cost/share/{id}/row-fields/import" ->
                     Map.of("query", Map.of("section", "projects"));
@@ -491,6 +510,11 @@ final class OpenExamples {
      */
     private static Map<String, Object> cutting(String key) {
         return switch (key) {
+            case "POST /openapi/cutting/plan/batches" ->
+                    Map.of("body", Map.of("plans", List.of(
+                            Map.of("mpsLineId", "1001", "sourceVersion", 3, "remaining", 20, "quantity", 10, "cutDate", "2026-12-29"),
+                            Map.of("mpsLineId", "1002", "sourceVersion", 3, "remaining", 12, "quantity", 12, "cutDate", "2026-12-29"))),
+                            "data", List.of("10001", "10002"));
             case "GET /openapi/cutting/plan/excesses" ->
                     Map.of("data", List.of(Map.of("id", "103", "mpsId", "100", "mpsLineId", "101",
                     "number", "CJ001", "productionId", "98", "productionLineId", "99", "version", 1, "excessQty", "2")),
@@ -555,7 +579,8 @@ final class OpenExamples {
                     Map.of("pageNum", 1, "pageSize", 20));
             case "GET /openapi/dispatch/jobs/{id}" ->
                     Map.of("data", Map.of("employeeId", "11", "id", "10001", "planDate", "2026-12-29",
-                    "planQuantity", "10", "processId", "104", "remark", "日计划", "ticketId", "103", "version", 0));
+                    "planQuantity", "10", "processId", "104", "remark", "日计划", "ticketId", "103", "version", 4,
+                    "receivedQuantity", "4", "repairedQuantity", "0"));
             case "POST /openapi/dispatch/jobs" ->
                     Map.of("body", Map.of("employeeId", "11", "planDate", "2026-12-29", "planQuantity",
                     "10", "processId", "104", "remark", "日计划", "ticketId", "103"), "data", "10001");
@@ -564,11 +589,13 @@ final class OpenExamples {
             case "PUT /openapi/dispatch/jobs/adjustment" ->
                     Map.of("body", Map.of("id", "10001", "quantity", "10", "reason", "核对实际件数", "version",
                     0));
+            case "PUT /openapi/dispatch/jobs/receipt" ->
+                    Map.of("body", Map.of("id", "10001", "version", 3, "receiptQuantity", "4"));
+            case "PUT /openapi/dispatch/jobs/repair" ->
+                    Map.of("body", Map.of("id", "10001", "version", 5, "repairQuantity", "2"));
             case "PUT /openapi/dispatch/jobs/approval",
                     "PUT /openapi/dispatch/jobs/cancellation",
                     "PUT /openapi/dispatch/jobs/confirmation",
-                    "PUT /openapi/dispatch/jobs/receipt",
-                    "PUT /openapi/dispatch/jobs/repair",
                     "PUT /openapi/dispatch/jobs/revocation",
                     "PUT /openapi/dispatch/jobs/withdrawal" ->
                     Map.of("body", Map.of("id", "10001", "version", 0));
@@ -600,13 +627,19 @@ final class OpenExamples {
         return switch (key) {
             case "GET /openapi/finance/advance/pool" ->
                     Map.of("data", List.of(Map.of("closed", false, "id", "10001", "number", "XS001",
-                    "poolVersion", 0, "totalAmount", "208.00", "version", 0)), "query", Map.of("keyword", "XS001"));
+                    "poolVersion", 1, "totalAmount", "208.00", "version", 0, "reservedAmount", "80.00",
+                    "remainingAmount", "128.00", "installmentCount", 1, "contractNo", "HT-01")), "query", Map.of("keyword", "XS001"));
+            case "GET /openapi/finance/ledger/exports" ->
+                    Map.of("query", Map.of("view", "OPEN", "startDate", "2026-12-01", "endDate", "2026-12-28",
+                            "openAsOf", "2026-12-28 23:59:59"));
             case "GET /openapi/finance/month-cost/exports" ->
                     Map.of("query", Map.of("book", "finished", "month", "2026-11", "pageNum", 1, "pageSize",
                     20, "warehouseId", "101"));
             case "GET /openapi/finance/month-cost/page" ->
                     Map.of("data", Map.of("canOperate", true, "list", List.of(Map.of("amount", "107.52",
-                    "closing", "21", "id", "102", "price", "5.1200")), "month", "2026-11", "status", "草稿", "stockVersion",
+                    "closing", "21", "id", "102", "price", "5.1200", "inbound", "25", "outbound", "4",
+                    "inboundAmount", "128.00", "weightedPrice", "5.1200", "weightedOutboundAmount", "20.48")),
+                    "month", "2026-11", "status", "草稿", "stockVersion",
                     1, "total", 1, "version", 1), "query", Map.of("book", "finished", "month", "2026-11", "pageNum", 1,
                     "pageSize", 20, "warehouseId", "101"));
             case "GET /openapi/finance/payablestatement/imageFileId1/files/{fileId}",
@@ -624,8 +657,13 @@ final class OpenExamples {
                     "13.00", "lineId", "201", "sequence", 1, "status", "待结")), "version", 0));
             case "GET /openapi/finance/settlement/sale/{id}" ->
                     Map.of("data", Map.of("consumptions", List.of(), "id", "10001", "number", "JS001",
-                    "rows", List.of(Map.of("amount", "13.00", "lineId", "201", "sequence", 1, "status", "待结")), "version",
-                    0));
+                    "rows", List.of(Map.of("amount", "13.00", "lineId", "201", "sequence", 1, "status", "待结"),
+                    Map.of("amount", "22.00", "lineId", "202", "sequence", 2, "status", "待结")), "version", 0));
+            case "POST /openapi/finance/tradefee/attachments/uploads" ->
+                    Map.of("query", Map.of("documentId", "10001"), "data", Map.of("fileName", "receipt.png",
+                            "fileSize", 2048, "id", "10008", "fileType", "png"));
+            case "GET /openapi/finance/tradefee/attachments/files/{fileId}" ->
+                    Map.of("query", Map.of("documentId", "10001"));
             case "GET /openapi/finance/tradefee/exports" ->
                     Map.of("query", Map.of("pageNum", 1, "pageSize", 20));
             case "GET /openapi/finance/tradefee/page" ->
@@ -637,7 +675,11 @@ final class OpenExamples {
                     1)), "query", Map.of("kind", "出口发票"));
             case "GET /openapi/finance/tradefee/{id}" ->
                     Map.of("data", Map.of("id", "10001", "kind", "出口发票", "remark", "发货", "sourceId",
-                    "31", "sourceLineId", "52", "version", 0));
+                    "31", "sourceLineIds", List.of("52", "53"), "invoiceLines", List.of(
+                            Map.of("sourceId", "31", "sourceLineId", "52", "quantity", "5", "price", "26", "unit", "件"),
+                            Map.of("sourceId", "31", "sourceLineId", "53", "quantity", "3", "price", "26", "unit", "件")),
+                    "version", 0, "attachments", List.of(Map.of("id", "10008",
+                            "fileName", "receipt.png", "fileSize", 2048, "fileType", "png"))));
             case "GET /openapi/finance/tradefee/{id}/history" ->
                     Map.of("data", List.of(Map.of("occurTime", "2026-12-29 09:00:00", "operation",
                     "新增")));
@@ -679,21 +721,25 @@ final class OpenExamples {
                     "POST /openapi/finance/settlement/coop/paySettlement",
                     "POST /openapi/finance/settlement/coop/reversePayment",
                     "POST /openapi/finance/settlement/coop/reviewSettlement",
-                    "POST /openapi/finance/settlement/coop/unreviewSettlement",
-                    "POST /openapi/finance/settlement/sale/cancelSettlement",
+                    "POST /openapi/finance/settlement/coop/unreviewSettlement" ->
+                    Map.of("body", Map.of("id", "10001", "lineIds", List.of("201"), "version", 0),
+                    "data", "10001");
+            case "POST /openapi/finance/settlement/sale/cancelSettlement",
                     "POST /openapi/finance/settlement/sale/closeSettlement",
                     "POST /openapi/finance/settlement/sale/reopenSettlement",
                     "POST /openapi/finance/settlement/sale/reviewSettlement",
                     "POST /openapi/finance/settlement/sale/transferSettlement",
                     "POST /openapi/finance/settlement/sale/unreviewSettlement" ->
-                    Map.of("body", Map.of("id", "10001", "lineIds", List.of("201"), "version", 0),
+                    Map.of("body", Map.of("id", "10001", "lineIds", List.of("201", "202"), "version", 0),
                     "data", "10001");
             case "POST /openapi/finance/settlement/coop/generateFee" ->
                     Map.of("body", Map.of("consumptionId", "301", "consumptionVersion", 2, "id", "10001",
                     "lineIds", List.of("201"), "version", 0), "data", "10001");
             case "POST /openapi/finance/tradefee" ->
-                    Map.of("body", Map.of("kind", "出口发票", "remark", "发货", "sourceId", "31", "sourceLineId",
-                    "52", "sourceVersion", 1), "data", "10001");
+                    Map.of("body", Map.of("kind", "进口费用", "feeId", "35", "feeAmount", "10.00", "voyage", "V-03",
+                            "departurePortId", "21", "arrivalPortId", "22", "allocations",
+                            List.of(Map.of("sourceId", "51", "sourceVersion", 1, "volume", "2"),
+                                    Map.of("sourceId", "52", "sourceVersion", 1, "volume", "1"))), "data", "10001");
             case "PUT /openapi/finance/advance/closePool" ->
                     Map.of("body", Map.of("id", "10001", "poolVersion", 0, "version", 0), "data", Map.of("count",
                     1));
@@ -720,7 +766,8 @@ final class OpenExamples {
             case "PUT /openapi/finance/advance/invoice",
                     "PUT /openapi/finance/receivablestatement/invoice" ->
                     Map.of("body", Map.of("documents", List.of(Map.of("id", "10001", "version", 0)),
-                    "invoiceNo", "FP001"), "data", Map.of("count", 1));
+                    "invoiceParts", List.of(Map.of("invoiceNo", "FP001", "invoiceAmount", "60.00"),
+                            Map.of("invoiceNo", "FP002", "invoiceAmount", "40.50"))), "data", Map.of("count", 1));
             case "PUT /openapi/finance/advance/reopenPool" ->
                     Map.of("body", Map.of("id", "10001", "poolVersion", 1, "version", 0), "data", Map.of("count",
                     1));
@@ -730,7 +777,7 @@ final class OpenExamples {
                     "101"));
             case "PUT /openapi/finance/month-cost/prices" ->
                     Map.of("body", Map.of("book", "finished", "month", "2026-11", "prices", List.of(Map.of("lotId",
-                    "102", "price", "5.1200")), "stockVersion", 1, "version", 1, "warehouseId", "101"));
+                    "102", "inboundAmount", "128.00", "price", "5.1200")), "stockVersion", 1, "version", 1, "warehouseId", "101"));
             case "PUT /openapi/finance/payableadjust/reviews/submit",
                     "PUT /openapi/finance/payableadjust/reviews/withdraw",
                     "PUT /openapi/finance/payableexpense/reviews/financeCheck",
@@ -771,8 +818,9 @@ final class OpenExamples {
             case "PUT /openapi/finance/payablestatement/reviews/invoice",
                     "PUT /openapi/finance/payout/reviews/invoice",
                     "PUT /openapi/finance/prepayment/reviews/invoice" ->
-                    Map.of("body", Map.of("id", "10001", "invoiceAmount", "25.60", "invoiceNo", "INV-1",
-                    "version", 0), "data", List.of("10001"));
+                    Map.of("body", Map.of("id", "10001", "version", 0, "invoiceParts",
+                            List.of(Map.of("invoiceNo", "INV-1", "invoiceAmount", "60.00"),
+                                    Map.of("invoiceNo", "INV-2", "invoiceAmount", "40.50"))), "data", List.of("10001"));
             case "PUT /openapi/finance/payablestatement/reviews/price" ->
                     Map.of("body", Map.of("id", "10001", "lines", List.of(Map.of("amount", "25.60",
                     "id", "32")), "version", 0), "data", List.of("10001"));
@@ -782,7 +830,8 @@ final class OpenExamples {
                     Map.of("body", Map.of("dueDate", "2027-01-10", "items", List.of(Map.of("id", "10001",
                     "version", 0))), "data", List.of("10001"));
             case "PUT /openapi/finance/tradefee" ->
-                    Map.of("body", Map.of("id", "10001", "remark", "复核", "version", 0), "data", "10001");
+                    Map.of("body", Map.of("id", "10001", "remark", "复核", "version", 0, "attachments", List.of("10008")),
+                            "data", "10001");
             case "PUT /openapi/finance/tradefee/reviews/approve",
                     "PUT /openapi/finance/tradefee/reviews/confirm",
                     "PUT /openapi/finance/tradefee/reviews/finance",
@@ -877,6 +926,17 @@ final class OpenExamples {
      */
     private static Map<String, Object> order(String key) {
         return switch (key) {
+            case "PUT /openapi/order/custom/technical-snapshot" ->
+                    Map.of("body", Map.of("id", "10001", "version", 1), "data", "10001");
+            case "POST /openapi/order/material-plan/reservations" ->
+                    Map.of("body", Map.of("id", "410", "version", 3, "rows", List.of(
+                            Map.of("sourceBomId", "420", "sourceLineId", "431"))), "data", "410");
+            case "POST /openapi/order/production-order/sample-transfers" ->
+                    Map.of("query", Map.of("sampleOrderId", "10008", "sampleOrderVersion", 1), "data", "10001");
+            case "GET /openapi/order/track/page", "GET /openapi/order/track/exports" ->
+                    Map.of("query", Map.of("milestoneName", "裁剪", "milestoneLate", true));
+            case "GET /openapi/order/track/{id}" ->
+                    Map.of("query", Map.of("milestoneName", "裁剪"));
             case "GET /openapi/order/custom/exports" ->
                     Map.of("query", Map.of("pageNum", 1, "pageSize", 20));
             case "GET /openapi/order/custom/page" ->
@@ -885,8 +945,8 @@ final class OpenExamples {
                     "102")), "version", 0)), "total", 1), "query", Map.of("pageNum", 1, "pageSize", 20));
             case "GET /openapi/order/custom/{id}" ->
                     Map.of("data", Map.of("customerId", "101", "dueDate", "2027-01-10", "id", "10001",
-                    "kind", "CUSTOM", "lines", List.of(Map.of("lineRemark", "按样", "quantity", "2", "skuId", "102")), "version",
-                    0));
+                    "kind", "CUSTOM", "lines", List.of(Map.of("lineRemark", "按样", "quantity", "2", "skuId", "102")),
+                    "version", 1, "technicalData", List.of(Map.of("itemCode", "DEMO-01", "version", 3, "attachmentFiles", List.of()))));
             case "GET /openapi/order/custom/{id}/history" ->
                     Map.of("data", List.of(Map.of("occurTime", "2026-12-29 09:00:00", "operation",
                     "新增")));
@@ -1052,23 +1112,33 @@ final class OpenExamples {
                     "10001", "kind", "POSITION", "maxHours", "12", "minHours", "0", "position", "车缝", "version", 0));
             case "POST /openapi/performance/account" ->
                     Map.of("body", Map.of("employeeId", "11", "performanceBonus", "100", "period",
-                    "2026-12"), "data", "10001");
+                    "2026-12", "bonusTerm", 2), "data", 10001);
+            case "POST /openapi/performance/account/bonus-batches" ->
+                    Map.of("body", Map.of("rows", List.of(Map.of("employeeId", "11", "performanceBonus", "100",
+                            "period", "2026-12", "bonusTerm", 2))), "data", List.of("10001"));
+            case "POST /openapi/performance/account/generation-batches" ->
+                    Map.of("body", Map.of("rows", List.of(Map.of("adjustRate", "90", "classRate", "100",
+                            "employeeId", "11", "taskId", "20", "taskVersion", 1))), "data", List.of("10002"));
+            case "PUT /openapi/performance/account/approval-batches" ->
+                    Map.of("body", Map.of("rows", List.of(Map.of("id", "10001", "version", 0),
+                            Map.of("id", "10002", "version", 0))), "data", List.of("10001", "10002"));
             case "POST /openapi/performance/account/closures" ->
                     Map.of("body", Map.of("closeReason", "无需核算", "taskId", "20", "taskVersion", 1),
-                    "data", "10001");
+                    "data", 10001);
             case "POST /openapi/performance/account/generations" ->
                     Map.of("body", Map.of("adjustRate", "90", "classRate", "100", "employeeId", "11",
-                    "taskId", "20", "taskVersion", 1), "data", "10001");
+                    "taskId", "20", "taskVersion", 1), "data", 10001);
             case "POST /openapi/performance/rule" ->
                     Map.of("body", Map.of("baseAmount", "120.50", "enabled", true, "grade", "一级", "kind",
                     "POSITION", "maxHours", "12", "minHours", "0", "position", "车缝"), "data", "10001");
             case "PUT /openapi/performance/account" ->
-                    Map.of("body", Map.of("id", "10001", "remark", "核对", "version", 0), "data", "10001");
+                    Map.of("body", Map.of("id", "10001", "remark", "核对", "version", 0), "data", 10001);
             case "PUT /openapi/performance/account/approvals",
                     "PUT /openapi/performance/account/removals",
                     "PUT /openapi/performance/account/reopenings",
-                    "PUT /openapi/performance/account/withdrawals",
-                    "PUT /openapi/performance/rule/approvals",
+                    "PUT /openapi/performance/account/withdrawals" ->
+                    Map.of("body", Map.of("id", "10001", "version", 0), "data", 10001);
+            case "PUT /openapi/performance/rule/approvals",
                     "PUT /openapi/performance/rule/withdrawals" ->
                     Map.of("body", Map.of("id", "10001", "version", 0), "data", "10001");
             case "PUT /openapi/performance/rule" ->
@@ -1092,8 +1162,8 @@ final class OpenExamples {
                     2, "sizeName", "M")), "query", Map.of("ticketId", "101"));
             case "GET /openapi/pieces/stock/page" ->
                     Map.of("data", Map.of("emptyFlag", false, "list", List.of(Map.of("id", "10001",
-                    "quantity", 12, "remark", "交接", "ticketId", "101", "version", 0, "warehouseId", "201")), "pageNum",
-                    1, "pageSize", 20, "pages", 1, "total", 1), "query", Map.of("pageNum", 1, "pageSize", 20));
+                    "quantity", 12, "remark", "交接", "ticketId", "101", "version", 0, "warehouseId", "201", "boxCode", "BOX-01")), "pageNum",
+                    1, "pageSize", 20, "pages", 1, "total", 1), "query", Map.of("pageNum", 1, "pageSize", 20, "boxCode", "BOX-01"));
             case "GET /openapi/pieces/stock/stock" ->
                     Map.of("data", List.of(Map.of("available", 10, "balance", 12, "reserved", 2, "warehouseId",
                     "201")), "query", Map.of("ticketId", "101"));
@@ -1102,27 +1172,38 @@ final class OpenExamples {
                     "query", Map.of("semi", true));
             case "GET /openapi/pieces/stock/{id}" ->
                     Map.of("data", Map.of("id", "10001", "quantity", 12, "remark", "交接", "ticketId",
-                    "101", "version", 0, "warehouseId", "201"));
-            case "POST /openapi/pieces/stock/cutIn",
-                    "POST /openapi/pieces/stock/cutOut",
+                    "101", "version", 0, "warehouseId", "201", "boxCode", "BOX-01"));
+            case "POST /openapi/pieces/stock/cutIn/batches", "POST /openapi/pieces/stock/semiIn/batches" ->
+                    Map.of("body", Map.of("rows", List.of(
+                            Map.of("ticketId", "101", "ticketVersion", 0, "quantity", 12, "warehouseId", "201", "boxCode", "BOX-01"),
+                            Map.of("ticketId", "102", "ticketVersion", 0, "quantity", 10, "warehouseId", "201", "boxCode", "BOX-02"))),
+                            "data", List.of("301", "302"));
+            case "PUT /openapi/pieces/stock/approve/batches", "PUT /openapi/pieces/stock/unapprove/batches",
+                    "PUT /openapi/pieces/stock/post/batches", "PUT /openapi/pieces/stock/reverse/batches",
+                    "PUT /openapi/pieces/stock/void/batches" ->
+                    Map.of("body", Map.of("rows", List.of(Map.of("id", "301", "version", 1), Map.of("id", "302", "version", 2))),
+                            "data", List.of("301", "302"));
+            case "POST /openapi/pieces/stock/cutIn", "POST /openapi/pieces/stock/semiIn" ->
+                    Map.of("body", Map.of("quantity", 12, "boxCode", "BOX-01", "ticketId", "101",
+                            "ticketVersion", 0, "warehouseId", "201"), "data", 10001);
+            case "POST /openapi/pieces/stock/cutOut",
                     "POST /openapi/pieces/stock/semiCount",
-                    "POST /openapi/pieces/stock/semiIn",
                     "POST /openapi/pieces/stock/semiOut" ->
-                    Map.of("body", Map.of("quantity", "12", "remark", "交接", "ticketId", "101", "ticketVersion",
-                    0, "warehouseId", "201"), "data", "10001");
+                    Map.of("body", Map.of("quantity", 12, "remark", "交接", "ticketId", "101", "ticketVersion",
+                    0, "warehouseId", "201"), "data", 10001);
             case "POST /openapi/pieces/stock/cutIssue" ->
-                    Map.of("body", Map.of("factoryId", "203", "quantity", "12", "remark", "交接", "ticketId",
-                    "101", "ticketVersion", 0, "warehouseId", "201"), "data", "10001");
+                    Map.of("body", Map.of("factoryId", "203", "quantity", 12, "remark", "交接", "ticketId",
+                    "101", "ticketVersion", 0, "warehouseId", "201"), "data", 10001);
             case "POST /openapi/pieces/stock/cutReturn" ->
-                    Map.of("body", Map.of("quantity", "12", "remark", "交接", "sourceId", "301", "ticketId",
-                    "101", "ticketVersion", 0, "warehouseId", "201"), "data", "10001");
+                    Map.of("body", Map.of("quantity", 12, "remark", "交接", "sourceId", "301", "ticketId",
+                    "101", "ticketVersion", 0, "warehouseId", "201"), "data", 10001);
             case "POST /openapi/pieces/stock/cutTransfer",
                     "POST /openapi/pieces/stock/semiTransfer" ->
-                    Map.of("body", Map.of("quantity", "12", "remark", "交接", "targetWarehouseId", "202",
-                    "ticketId", "101", "ticketVersion", 0, "warehouseId", "201"), "data", "10001");
+                    Map.of("body", Map.of("quantity", 12, "remark", "交接", "targetWarehouseId", "202",
+                    "ticketId", "101", "ticketVersion", 0, "warehouseId", "201"), "data", 10001);
             case "POST /openapi/pieces/stock/semiAdjust" ->
-                    Map.of("body", Map.of("quantity", "-2", "remark", "交接", "ticketId", "101", "ticketVersion",
-                    0, "warehouseId", "201"), "data", "10001");
+                    Map.of("body", Map.of("quantity", -2, "remark", "交接", "ticketId", "101", "ticketVersion",
+                    0, "warehouseId", "201"), "data", 10001);
             case "PUT /openapi/pieces/stock" ->
                     Map.of("body", Map.of("id", "10001", "quantity", "8", "remark", "核实", "version",
                     0), "data", "10001");
@@ -1131,7 +1212,7 @@ final class OpenExamples {
                     "PUT /openapi/pieces/stock/reverse",
                     "PUT /openapi/pieces/stock/unapprove",
                     "PUT /openapi/pieces/stock/void" ->
-                    Map.of("body", Map.of("id", "10001", "version", 0), "data", "10001");
+                    Map.of("body", Map.of("id", "10001", "version", 0), "data", 10001);
             default -> Map.of();
         };
     }
@@ -1309,6 +1390,11 @@ final class OpenExamples {
             case "PUT /openapi/product/craft-bank",
                     "PUT /openapi/product/pattern" ->
                     Map.of("body", Map.of("id", "10001", "remark", "复核", "version", 0), "data", "10001");
+            case "PUT /openapi/product/craft-bank/approveNode",
+                    "PUT /openapi/product/craft-bank/unapproveNode",
+                    "PUT /openapi/product/pattern/approveNode",
+                    "PUT /openapi/product/pattern/unapproveNode" ->
+                    Map.of("body", Map.of("id", "10001", "version", 1, "lineId", "10002"), "data", "10001");
             case "PUT /openapi/product/craft-bank/approve",
                     "PUT /openapi/product/craft-bank/unapprove",
                     "PUT /openapi/product/pattern/approve",
@@ -1336,7 +1422,8 @@ final class OpenExamples {
                     Map.of("body", Map.of("id", "10001", "lineIds", List.of("105"), "sampleId", "104",
                     "sampleVersion", 1, "version", 0));
             case "PUT /openapi/product/item/peers" ->
-                    Map.of("body", Map.of("rows", List.of(Map.of("id", "10001", "version", 0)), "source",
+                    Map.of("body", Map.of("peerFields", List.of("designDescription", "theme"),
+                    "rows", List.of(Map.of("id", "10001", "version", 0)), "source",
                     Map.of("id", "102", "version", 1)));
             case "PUT /openapi/product/item/quotation-withdrawals",
                     "PUT /openapi/product/item/quotations" ->
@@ -1379,6 +1466,13 @@ final class OpenExamples {
      */
     private static Map<String, Object> production(String key) {
         return switch (key) {
+            case "GET /openapi/production/schedule/macro-plans" ->
+                    Map.of("query", Map.of("factoryId", "10005", "lineId", "10006", "startDate", "2027-01-04",
+                            "endDate", "2027-01-05", "period", "WEEK"),
+                            "data", List.of(Map.of("startDate", "2027-01-04", "endDate", "2027-01-05",
+                                    "workingDays", 2, "missingDays", 0, "capacity", "200", "occupied", "100",
+                                    "available", "100", "draftQty", "100", "approvedQty", "0",
+                                    "plans", List.of(Map.of("id", "10001", "bizDate", "2027-01-04", "quantity", "100")))));
             case "GET /openapi/production/schedule/capacities/history" ->
                     Map.of("data", List.of(Map.of("action", "新增", "time", "2026-12-29 09:00:00")),
                     "query", Map.of("bizDate", "2026-12-30", "factoryId", "2", "lineId", "3"));
@@ -1425,10 +1519,11 @@ final class OpenExamples {
                     "1.5", "itemName", "上装", "materialId", "104", "price", "10", "quantity", "3", "size", "M", "styleId",
                     "103")), "name", "春季企划", "version", 0)), "total", 1), "query", Map.of("pageNum", 1, "pageSize", 20));
             case "GET /openapi/project/bid/{id}" ->
-                    Map.of("data", Map.of("customerId", "101", "dueDate", "2027-02-01", "employeeId",
-                    "102", "id", "10001", "lines", List.of(Map.of("bidPrice", "20", "color", "青", "consumption", "1.5",
-                    "itemName", "上装", "materialId", "104", "price", "10", "quantity", "3", "size", "M", "styleId", "103")),
-                    "name", "春季企划", "version", 0));
+                    Map.of("data", Map.of("customerId", "101", "contractNo", "HT001", "contractAmount", "75.00",
+                            "id", "10001", "lines", List.of(Map.of("id", "1011", "itemName", "上装", "quantity", "3",
+                                    "styleId", "103", "passed", true, "orderPrice", "25.00", "orderAmount", "75.00")),
+                            "depositAmount", "10.00", "returnedAmount", "10.00", "version", 9, "depositReturns", List.of(
+                                    Map.of("position", 1, "returnDate", "2026-12-29", "amount", "10.00", "reversed", false))));
             case "GET /openapi/project/bid/{id}/history",
                     "GET /openapi/project/design/{id}/history" ->
                     Map.of("data", List.of(Map.of("occurTime", "2026-12-29 09:00:00", "operation",
@@ -1446,9 +1541,10 @@ final class OpenExamples {
             case "GET /openapi/project/design/{id}" ->
                     Map.of("data", Map.of("customerId", "101", "dueDate", "2027-02-01", "employeeId",
                     "102", "id", "10001", "lines", List.of(Map.of("color", "青", "itemName", "上装", "quantity", "3", "size",
-                    "M", "styleId", "103")), "name", "春季企划", "version", 0));
+                    "M", "styleId", "103", "id", "1011", "series", "春夏通勤", "designerId", "2011",
+                    "designerIdLabel", "示例设计师")), "name", "春季企划", "version", 1));
             case "POST /openapi/project/bid" ->
-                    Map.of("body", Map.of("customerId", "101", "dueDate", "2027-02-01", "employeeId",
+                    Map.of("body", Map.of("closingRequired", true, "depositAmount", "10.00", "customerId", "101", "dueDate", "2027-02-01", "employeeId",
                     "102", "lines", List.of(Map.of("bidPrice", "20", "consumption", "1.5", "itemName", "上装", "materialId",
                     "104", "price", "10", "quantity", "3", "styleId", "103")), "name", "春季企划"), "data", "10001");
             case "POST /openapi/project/design" ->
@@ -1479,8 +1575,24 @@ final class OpenExamples {
                     "PUT /openapi/project/design/transfer",
                     "PUT /openapi/project/design/withdraw" ->
                     Map.of("body", Map.of("id", "10001", "version", 0), "data", "10001");
-            case "PUT /openapi/project/bid/award",
-                    "PUT /openapi/project/design/review" ->
+            case "PUT /openapi/project/bid/special-approval" ->
+                    Map.of("body", Map.of("id", "10001", "version", 1, "opinion", "加急参标，已核验立项材料"), "data", "10001");
+            case "PUT /openapi/project/design/allocations" ->
+                    Map.of("body", Map.of("id", "10001", "version", 0, "lines",
+                            List.of(Map.of("id", "1011", "series", "春夏通勤", "designerId", "2011"))), "data", "10001");
+            case "PUT /openapi/project/bid/contract" ->
+                    Map.of("body", Map.of("id", "10001", "version", 7, "contractNo", "HT001", "deliveryDate", "2027-03-20",
+                            "lines", List.of(Map.of("id", "1011", "orderPrice", "25.00"))), "data", "10001");
+            case "POST /openapi/project/bid/deposit-returns" ->
+                    Map.of("body", Map.of("id", "10001", "version", 8, "amount", "10.00", "returnDate", "2026-12-29",
+                            "fileId", "10005"), "data", "10001");
+            case "PUT /openapi/project/bid/deposit-returns/reversal" ->
+                    Map.of("body", Map.of("id", "10001", "version", 9, "position", 1), "data", "10001");
+            case "PUT /openapi/project/bid/award" ->
+                    Map.of("body", Map.of("id", "10001", "version", 6, "opinion", "开标结果已核对", "awards",
+                            List.of(Map.of("id", "1011", "passed", true), Map.of("id", "1012", "passed", false,
+                                    "opinion", "未入选"))), "data", "10001");
+            case "PUT /openapi/project/design/review" ->
                     Map.of("body", Map.of("id", "10001", "opinion", "符合要求", "passed", true, "version",
                     0), "data", "10001");
             case "PUT /openapi/project/bid/reject",
@@ -1521,8 +1633,9 @@ final class OpenExamples {
                     "-3", "measured", "1", "rowKey", "101", "testName", "缩水率", "upperLimit", "3")), "version", 0)), "pageNum",
                     1, "pageSize", 20, "pages", 1, "total", 1), "query", Map.of("pageNum", 1, "pageSize", 20));
             case "GET /openapi/quality/physical/sources" ->
-                    Map.of("data", List.of(Map.of("sourceId", "11", "sourceNumber", "SH001", "sourceVersion",
-                    0)), "query", Map.of("sourceType", "FabricDelivery"));
+                    // 订单色行以候选主键送检，校验的是所属生产订单版本。
+                    Map.of("data", List.of(Map.of("sourceId", "11", "sourceNumber", "DEMO-MO-01", "sourceVersion",
+                    2)), "query", Map.of("sourceType", "OrderColor", "keyword", "MO-01"));
             case "GET /openapi/quality/physical/{id}",
                     "GET /openapi/quality/physical/{id}/print" ->
                     Map.of("data", Map.of("id", "10001", "remark", "送检", "sourceId", "11", "sourceType",
@@ -1546,16 +1659,17 @@ final class OpenExamples {
                     Map.of("data", List.of(Map.of("occurTime", "2026-12-29 09:00:00", "operation",
                     "新增")));
             case "POST /openapi/quality/criterion" ->
-                    Map.of("body", Map.of("kind", "CATEGORY", "name", "面料", "sortOrder", 0), "data",
-                    "10001");
+                    // 模板设置在项目上，必须选定已有分类并传至少一侧限值。
+                    Map.of("body", Map.of("kind", "ITEM", "parentId", "12", "name", "缩水率", "sortOrder", 0,
+                            "physicalType", "FABRIC", "physicalMin", "-3", "physicalMax", "3"), "data", 10001);
             case "POST /openapi/quality/physical" ->
-                    Map.of("body", Map.of("remark", "送检", "sourceId", "11", "sourceType", "FabricDelivery",
-                    "sourceVersion", 0), "data", "10001");
+                    Map.of("body", Map.of("remark", "藏青色耐洗测试", "sourceId", "11", "sourceType", "OrderColor",
+                    "sourceVersion", 2), "data", "10001");
             case "POST /openapi/quality/workshop" ->
                     Map.of("body", Map.of("dispatchId", "101", "inspectorId", "102", "remark", "抽检"),
                     "data", "10001");
             case "PUT /openapi/quality/criterion" ->
-                    Map.of("body", Map.of("id", "10001", "name", "面料检测", "version", 0), "data", "10001");
+                    Map.of("body", Map.of("id", "10001", "name", "面料检测", "version", 0), "data", 10001);
             case "PUT /openapi/quality/criterion/status" ->
                     Map.of("body", Map.of("disabledFlag", true, "id", "10001", "version", 0), "data",
                     "10001");
@@ -1597,6 +1711,10 @@ final class OpenExamples {
      */
     private static Map<String, Object> sales(String key) {
         return switch (key) {
+            case "POST /openapi/sales/order/issue-codes", "POST /openapi/sales/order/discard-codes" ->
+                    Map.of("body", Map.of("id", "10001", "version", 2), "data", "10001");
+            case "GET /openapi/sales/order/{id}/piece-codes" ->
+                    Map.of("data", List.of(Map.of("seq", 1, "sku", "DEMO-SKU-01", "pieceCode", "DEMO-PCS-01")));
             case "DELETE /openapi/sales/packaging" ->
                     Map.of("body", Map.of("id", "10001", "version", 0), "data", "10001");
             case "GET /openapi/sales/packaging/orders/{id}" ->
@@ -1657,9 +1775,17 @@ final class OpenExamples {
      */
     private static Map<String, Object> sample(String key) {
         return switch (key) {
+            case "GET /openapi/sample/schedule/orders/{id}/progress" ->
+                    Map.of("data", List.of(Map.of("id", "10011", "nodeName", "裁剪", "employeeName", "示例员工",
+                            "startDate", "2026-12-22", "endDate", "2026-12-24", "plannedQuantity", "10",
+                            "reportedQuantity", "6", "lastReportDate", "2026-12-23", "attainment", "60", "overdue", true)));
+            case "GET /openapi/sample/review/{id}/evidence-export" ->
+                    Map.of("query", Map.of("version", 1, "allReviews", true));
+            case "PUT /openapi/sample/quote/labor-cost" ->
+                    Map.of("body", Map.of("id", "10001", "version", 1), "data", "10001");
             case "POST /openapi/sample/wage/batches" ->
                     Map.of("body", Map.of("date", "2026-12-29", "sources", List.of(Map.of("id", "101",
-                    "kind", "progress", "price", "3", "version", 2))), "data", List.of("10001"));
+                    "kind", "progress", "patternId", "102", "patternVersion", 1, "version", 2))), "data", List.of("10001"));
             default -> Map.of();
         };
     }
@@ -1751,8 +1877,9 @@ final class OpenExamples {
                     "detail", "pageNum", 1, "pageSize", 20));
             case "GET /openapi/stock/packing/page" ->
                     Map.of("data", Map.of("emptyFlag", false, "list", List.of(Map.of("capacity", 8,
-                    "documentNumber", "XS001", "id", "10001", "kind", "sale", "mark", "东区", "version", 0)), "pageNum",
-                    1, "pageSize", 20, "pages", 1, "total", 1), "query", Map.of("pageNum", 1, "pageSize", 20));
+                    "documentNumber", "XS001", "id", "1001", "kind", "sale", "mark", "东区", "version", 4,
+                    "bundleCode", "BX-DEMO-01")), "pageNum", 1, "pageSize", 20, "pages", 1, "total", 1),
+                    "query", Map.of("pageNum", 1, "pageSize", 20, "bundleCode", "BX-DEMO-01"));
             case "GET /openapi/stock/packing/{id}" ->
                     Map.of("data", Map.of("capacity", 8, "documentNumber", "XS001", "id", "10001",
                     "kind", "sale", "mark", "东区", "version", 0));
@@ -1778,6 +1905,25 @@ final class OpenExamples {
                     "GET /openapi/stock/transport/{id}/ticket" ->
                     Map.of("data", Map.of("crew", "日班一组", "date", "2026-12-29", "destination", "示例装卸区",
                     "id", "10001", "kind", "DISPATCH", "lines", List.of(), "remark", "装车", "version", 0));
+            case "GET /openapi/stock/report/page", "GET /openapi/stock/report/events", "GET /openapi/stock/report/exports" ->
+                    Map.of("query", Map.of("dateEnd", "2026-12-29", "endTime", "16:30:00"));
+            case "POST /openapi/stock/count/scan-previews", "POST /openapi/stock/count/frame-previews" ->
+                    Map.of("body", Map.of("warehouseId", "100", "codes", List.of("001", "002")),
+                            "data", List.of(List.of(Map.of("value", "101", "label", "批次一", "eventMark", "1")),
+                            List.of(Map.of("value", "102", "label", "批次二", "eventMark", "2"))));
+            case "POST /openapi/stock/transfer/scan-previews", "POST /openapi/stock/transfer/frame-previews",
+                    "POST /openapi/stock/otherout/frame-previews" ->
+                    Map.of("body", Map.of("warehouseId", "100", "codes", List.of("001", "002")),
+                            "data", List.of(List.of(Map.of("value", "101", "label", "批次一")),
+                            List.of(Map.of("value", "102", "label", "批次二"))));
+            case "POST /openapi/stock/transfer/batch-transitions/approve", "POST /openapi/stock/transfer/batch-transitions/post",
+                    "POST /openapi/stock/transfer/batch-transitions/reverse", "POST /openapi/stock/transfer/batch-transitions/void" ->
+                    Map.of("body", Map.of("documents", List.of(Map.of("id", "10001", "version", 1),
+                            Map.of("id", "10002", "version", 3))), "data", List.of("10001", "10002"));
+            case "POST /openapi/stock/allocate/packages" ->
+                    Map.of("body", Map.of("documents", List.of(Map.of("id", "10001", "version", 1),
+                            Map.of("id", "10002", "version", 2)), "capacity", 12, "combineAllocations", true),
+                            "data", List.of("20001"));
             case "POST /openapi/stock/count/{id}/workbook/imports" ->
                     Map.of("body", Map.of("rows", List.of(Map.of("data", Map.of("lot", "B001", "number",
                     "PD001", "quantity", "2.8", "rowKey", "R101", "version", "1"), "rowNumber", 2))), "data", Map.of("invalidCount",
@@ -1795,6 +1941,10 @@ final class OpenExamples {
             case "POST /openapi/stock/incoming" ->
                     Map.of("body", Map.of("customerId", "123", "customerItem", "Q001", "date", "2026-12-29",
                     "price", "5.00", "quantity", "50", "unit", "件", "warehouseId", "456"), "data", "10001");
+            case "POST /openapi/stock/incoming/direct-receipts" ->
+                    Map.of("body", Map.of("customerId", "123", "warehouseId", "456", "customerItem", "Q001", "unit", "件",
+                            "quantity", "12", "price", "5.00", "date", "2026-12-29", "processId", "789",
+                            "processRemark", "客户要求锁边", "barcode", "000018"), "data", "10001");
             case "POST /openapi/stock/incoming/receipts" ->
                     Map.of("body", Map.of("barcode", "BC001", "date", "2026-12-29", "quantity", "20",
                     "sourceId", "123", "sourceVersion", 0), "data", "10001");
@@ -1820,6 +1970,12 @@ final class OpenExamples {
             case "POST /openapi/stock/transport" ->
                     Map.of("body", Map.of("crew", "日班一组", "date", "2026-12-29", "destination", "示例装卸区",
                     "kind", "DISPATCH", "lines", List.of(), "remark", "装车"), "data", "10001");
+            case "PUT /openapi/stock/packing/actions/combine" ->
+                    Map.of("body", Map.of("plans", List.of(Map.of("id", "1001", "version", 3),
+                            Map.of("id", "1002", "version", 4)), "codes", List.of("BX001", "BX002")), "data", "BX-DEMO-01");
+            case "PUT /openapi/stock/packing/actions/uncombine" ->
+                    Map.of("body", Map.of("plans", List.of(Map.of("id", "1001", "version", 4),
+                            Map.of("id", "1002", "version", 5)), "codes", List.of("BX-DEMO-01")), "data", "BX-DEMO-01");
             case "PUT /openapi/stock/finished/batches" ->
                     Map.of("body", Map.of("lots", List.of(Map.of("batch", "A1", "eventMark", "1", "id",
                     "10", "revision", "0")), "newBatch", "B1"), "data", "10001");
@@ -2154,6 +2310,14 @@ final class OpenExamples {
                         "data", List.of(Map.of("id", "10001", "success", true, "message", "已保持")));
             case "POST /openapi/srm/review/scans" ->
                     Map.of("data", Map.of("processed", 1, "failed", 0, "sent", 1));
+            case "GET /openapi/srm/review/incidents/page" ->
+                    Map.of("data", Map.of("list", List.of(Map.of("id", "41", "version", 1, "archiveId", "21",
+                            "categoryId", "31", "categoryPath", "面料 / 网布 / 网纱")), "total", 1, "pages", 1,
+                            "pageNum", 1, "pageSize", 20, "emptyFlag", false));
+            case "POST /openapi/srm/review/scan-retries" ->
+                    Map.of("body", Map.of("id", "41", "version", 1), "data", Map.of("processed", 1, "failed", 0, "sent", 0));
+            case "POST /openapi/srm/review/retries" ->
+                    Map.of("body", Map.of("id", "10001", "version", 1), "data", Map.of("processed", 1, "failed", 0, "sent", 1));
             case "GET /openapi/srm/evidence" ->
                     Map.of("query", Map.of("relationId", "41", "dateStart", "2026-12-01", "dateEnd", "2026-12-29"),
                         "data", List.of(Map.of("kind", "PURCHASE", "title", "采购", "sampleCount", 1, "rows",
@@ -2176,6 +2340,13 @@ final class OpenExamples {
                         "pageNum", 1, "pageSize", 20, "emptyFlag", false));
             case "GET /openapi/srm/selection/exports" ->
                     Map.of("query", Map.of("report", "DETAIL", "scene", "PURCHASE"));
+            case "POST /openapi/srm/selection/editions" ->
+                    Map.of("body", Map.of("report", "RATIO", "groupBy", "TOTAL", "startDate", "2026-12-01",
+                            "endDate", "2026-12-29"), "data", "10001");
+            case "GET /openapi/srm/selection/editions" ->
+                    Map.of("query", Map.of("report", "RATIO"), "data", List.of(Map.of("id", "10001",
+                            "createTime", "2026-12-29 16:00:00", "report", "RATIO", "groupBy", "TOTAL",
+                            "startDate", "2026-12-01", "endDate", "2026-12-29")));
             case "GET /openapi/srm/bid/page" ->
                     Map.of("data", Map.of("list", List.of(Map.of("id", "10001", "version", 1, "status", "OPEN",
                         "deadline", "2027-01-05 18:00:00", "sampleId", "201", "teamName", "样品组", "processNo", "01")),

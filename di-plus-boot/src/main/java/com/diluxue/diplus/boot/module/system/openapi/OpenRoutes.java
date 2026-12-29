@@ -59,6 +59,9 @@ public class OpenRoutes implements SmartInitializingSingleton {
     /** 销售出库的价格、财务和签收分开授权，模板本身不授予任何动作。 */
     private static final Map<String, String> SALES_REVIEWS = Map.of("priceReview", "价格审核", "undoPriceReview", "撤销价格审核",
             "financeReview", "财务审核", "undoFinanceReview", "撤销财务审核", "receive", "签收", "undoReceive", "撤销签收");
+    /** 调拨仅支持以下整批动作。强制审核、删单和反审核不能借用批量路径。 */
+    private static final Map<String, String> TRANSFER_BATCHES = Map.of("approve", "批量审核", "post", "合并过账",
+            "reverse", "批量冲销", "void", "批量作废");
     /** 询报价的状态动作逐条列出，未经登记的新动作不会继承任何开放授权。 */
     private static final Map<String, String> PRICING_ACTIONS = Map.of("submit", "批量提交", "withdraw", "批量撤回",
             "approve", "批量审核", "unapprove", "批量撤审", "finance", "批量财审",
@@ -158,6 +161,14 @@ public class OpenRoutes implements SmartInitializingSingleton {
                             var route = describe(method, verb.name(), path, "", action);
                             if (route != null) all.put(route.key(), new Binding(route, method));
                         }
+                    } else if (method.getBeanType() == StockDispatchController.class
+                            && path.equals("/openapi/stock/transfer/batch-transitions/{transition}")) {
+                        // 使用和真实请求相同的解析方法，一个动作对应一个应用授权键。
+                        for (String action : TRANSFER_BATCHES.keySet()) {
+                            // 未经许可的请求方法不登记映射。
+                            var route = describe(method, verb.name(), path, "", action);
+                            if (route != null) all.put(route.key(), new Binding(route, method));
+                        }
                     } else if (path.equals("/openapi/stock/sale/reviews/{review}")) {
                         for (String review : SALES_REVIEWS.keySet()) {
                             var route = describe(method, verb.name(), path, "", review);
@@ -185,7 +196,8 @@ public class OpenRoutes implements SmartInitializingSingleton {
                         for (var kind : SupplyKind.values()) {
                             for (String action : path.contains("{transition}") ?
                                     List.of("approve","void","disable","enable","reverse","post",
-                                            "forceApprove", "financeApprove", "financeReverse", "shortageCount") : List.of("")) {
+                                            "forceApprove", "financeApprove", "financeReverse", "shortageCount",
+                                            "submit", "unsubmit", "reject") : List.of("")) {
                                 Route r = describe(method, verb.name(), path, kind.name(), action);
                                 if (r != null) all.put(r.key(), new Binding(r,method));
                             }
@@ -234,7 +246,15 @@ public class OpenRoutes implements SmartInitializingSingleton {
         // 公司自动化策略只能由管理端维护，不能因增加控制器权限注解而被登记。
         if (path.equals("/openapi/automation") || path.startsWith("/openapi/automation/")) return null;
         String key = verb + " " + path;
-        if (type == StockDispatchController.class) {
+        // 批量扫码使用各方法的权限注解，不继承调拨过账或销售出库的授权。
+        if (type == StockDispatchController.class && !Set.of("POST /openapi/stock/transfer/scan-previews",
+                "POST /openapi/stock/transfer/frame-previews", "POST /openapi/stock/otherout/frame-previews").contains(key)) {
+            if (key.equals("POST /openapi/stock/transfer/batch-transitions/{transition}")) {
+                // 仅展开允许整批办理的动作，拒绝被构造的其他单张操作名。
+                if (!TRANSFER_BATCHES.containsKey(action)) return null;
+                return new Route(key.replace("{transition}", action), StockKind.transfer.title, TRANSFER_BATCHES.get(action),
+                        List.of("stock:transfer:query", "basic:warehouse:query", "stock:transfer:" + action), false);
+            }
             // 复核只作用于当前销售出库单。转单还须具备目标权限。
             if (key.equals("POST /openapi/stock/sale/reviews/{review}")) {
                 if (!SALES_REVIEWS.containsKey(action)) return null;
@@ -258,8 +278,6 @@ public class OpenRoutes implements SmartInitializingSingleton {
         if (type == PageRecordController.class) {
             var m=Stream.of(PageModule.values()).filter(v -> v.name().equals(kind)).findFirst().orElse(null);
             if (m==null || m.projection() && !"GET".equals(verb)) return null;
-            // 报表备注和只由本域保存的扩展，只提供字段定义，禁止通用写入、外发或整档工作簿入口。
-            if (m.extensionOnly() && !key.equals("GET /openapi/pageFields/{kind}/extensions")) return null;
             if (key.equals("GET /openapi/pageFields/{kind}/print-preview")) {
                 // 预览单独授权，只开放支持打印的业务模块。
                 if (!PrintPreviewService.MODULES.contains(m)) return null;
@@ -267,6 +285,8 @@ public class OpenRoutes implements SmartInitializingSingleton {
                         m.stock() == null ? List.of(m.queryPermission(), m.prefix + "print")
                                 : List.of(m.queryPermission(), "basic:warehouse:query", m.prefix + "print"), false);
             }
+            // 除显式登记的只读打印外，业务域独立维护的扩展只提供字段定义。
+            if (m.extensionOnly() && !key.equals("GET /openapi/pageFields/{kind}/extensions")) return null;
             // 仅映射既有页面接口，原生管理端的审计历史及按钮选行不得跟随模块自动展开。
             if (!Set.of("GET /openapi/pageFields/{kind}/extensions", "GET /openapi/pageFields/{kind}/page",
                     "GET /openapi/pageFields/{kind}/export", "PUT /openapi/pageFields/{kind}/values",
@@ -409,7 +429,8 @@ public class OpenRoutes implements SmartInitializingSingleton {
                     case "POST /openapi/supply/{kind}/delivery-splits" -> "split";
                     case "POST /openapi/supply/{kind}/delivery-signatures",
                             "GET /openapi/supply/{kind}/{id}/delivery-lots" -> "sign";
-                    case "POST /openapi/supply/{kind}/delivery-cancellations" -> "unsign";
+                    case "POST /openapi/supply/{kind}/delivery-cancellations",
+                            "GET /openapi/supply/{kind}/{id}/delivery-signatures" -> "unsign";
                     default -> "";
                 };
                 if (!operation.isEmpty()) {
@@ -427,8 +448,10 @@ public class OpenRoutes implements SmartInitializingSingleton {
                 return new Route(key.replace("{kind}", kind).replace("{transition}", action), k.title,
                         "短码转盘点", List.of(k.permission + "query", k.permission + action), false);
             }
-            if (k == SupplyKind.Inbound && key.equals("POST /openapi/supply/{kind}/transitions/{transition}")
-                    && Set.of("forceApprove", "financeApprove", "financeReverse").contains(action)) {
+            // 入库和工价分别授权财审，强制审核仅限入库。
+            if (key.equals("POST /openapi/supply/{kind}/transitions/{transition}")
+                    && (k == SupplyKind.Inbound && action.equals("forceApprove")
+                    || (k == SupplyKind.Inbound || k == SupplyKind.Rate) && Set.of("financeApprove", "financeReverse").contains(action))) {
                 var permissions = new ArrayList<>(List.of(k.permission + "query", k.permission + action));
                 if (action.equals("forceApprove")) permissions.add(k.permission + "approve");
                 String title = action.equals("forceApprove") ? "强制审核" : action.equals("financeApprove") ? "财审" : "撤销财审";
@@ -460,12 +483,15 @@ public class OpenRoutes implements SmartInitializingSingleton {
                         "GET /openapi/supply/{kind}/{id}", "GET /openapi/supply/{kind}/options/{field}" -> "query";
                 case "POST /openapi/supply/{kind}" -> "add";
                 case "PUT /openapi/supply/{kind}" -> "update";
+                // 工价单与检验单共用处理器，提交、撤回和驳回只对外开放工价单。
                 case "POST /openapi/supply/{kind}/transitions/{transition}" ->
-                        Set.of("approve", "void", "disable", "enable", "reverse", "post").contains(action) ? action : "";
+                        Set.of("approve", "void", "disable", "enable", "reverse", "post").contains(action)
+                                || k == SupplyKind.Rate && Set.of("submit", "unsubmit", "reject").contains(action) ? action : "";
                 case "GET /openapi/supply/{kind}/{id}/snapshot", "GET /openapi/supply/{kind}/versions" -> "transfer";
                 case "GET /openapi/supply/{kind}/inventory" -> "inventory";
                 case "GET /openapi/supply/{kind}/aql" -> k == SupplyKind.AccessoryQuality ? "query" : "";
                 case "POST /openapi/supply/{kind}/deliveries" -> k.delivery() ? "add" : "";
+                case "POST /openapi/supply/{kind}/frame-receipts" -> k == SupplyKind.Inbound ? "add" : "";
                 case "GET /openapi/supply/{kind}/inspection-sources", "GET /openapi/supply/{kind}/inspections" -> k.inspection() ? "query" : "";
                 case "GET /openapi/supply/{kind}/{id}/links" ->
                         k.delivery() || k.quality() || k == SupplyKind.Receipt || k == SupplyKind.Inbound || k == SupplyKind.Reject ? "query" : "";
@@ -496,9 +522,13 @@ public class OpenRoutes implements SmartInitializingSingleton {
                 case "import" -> "预览理化检验动态列导入";
                 case "transfer" -> path.endsWith("/versions") ? "可选版本" : "版本快照";
                 case "add" -> path.endsWith("/deliveries") ? "按批次或卷号批量新建送货单"
+                        : path.endsWith("/frame-receipts") ? "按框码批量新建采购入库草稿"
                         : path.endsWith("/batches") ? "批量新建抵扣单" : "新建";
                 case "update" -> "修改";
                 case "inventory" -> "库存台账";
+                case "submit" -> "提交工价审批";
+                case "unsubmit" -> "撤回工价审批";
+                case "reject" -> "驳回工价审批";
                 case "approve" -> "审核";
                 case "void" -> "作废";
                 case "post" -> "过账";
@@ -550,6 +580,8 @@ public class OpenRoutes implements SmartInitializingSingleton {
         var tag = type.getAnnotation(Tag.class);
         // 档案反查共用处理器，按发起档案归类，物料记录不会落入款号目录。
         String group = switch (key) {
+            case "POST /openapi/stock/transfer/scan-previews", "POST /openapi/stock/transfer/frame-previews" -> StockKind.transfer.title;
+            case "POST /openapi/stock/otherout/frame-previews" -> StockKind.otherout.title;
             case "GET /openapi/product/item/{id}/usage" -> "款号档案";
             case "GET /openapi/material/item/{id}/usage" -> "物料管理·面料档案";
             case "GET /openapi/material/accessory/{id}/usage" -> "物料管理·辅料档案";
@@ -682,6 +714,9 @@ public class OpenRoutes implements SmartInitializingSingleton {
             case "GET /openapi/sales/order/{id}/quotas" -> "transfer";
             case "GET /openapi/sales/order/{id}/production" -> "query";
             case "GET /openapi/sales/order/{id}/delivery" -> "delivery";
+            case "GET /openapi/sales/order/{id}/piece-codes" -> "previewCodes";
+            case "POST /openapi/sales/order/issue-codes" -> "issueCodes";
+            case "POST /openapi/sales/order/discard-codes" -> "discardCodes";
             case "POST /openapi/sales/order/produce" -> "produce";
             case "POST /openapi/sales/order" -> "add";
             case "POST /openapi/sales/order/approveStyle" -> "approveStyle";
@@ -716,6 +751,7 @@ public class OpenRoutes implements SmartInitializingSingleton {
         permissions.add("sales:order:query");
         // 追溯同时要求目标查询。调整依据提交的字段在服务层另验调价或调量权限。
         if (key.endsWith("/production")) permissions.add("order:productionorder:query");
+        if (key.endsWith("-codes")) permissions.add("stock:packing:query");
         if (!operation.equals("query")) permissions.add("sales:order:" + operation);
         // 行级操作和对应的单据操作分别授权，不可用行级权限绕过整单动作授权。
         switch (operation) {
@@ -938,7 +974,7 @@ public class OpenRoutes implements SmartInitializingSingleton {
             case "approve" -> "审核";
             case "unapprove" -> "反审核";
             case "close" -> "关闭配货";
-            case "forceapprove" -> "强制审核调拨单";
+            case "forceapprove" -> stock == StockKind.sale ? "强制审核销售出库单" : "强制审核调拨单";
             case "submit" -> "提交盘点单";
             case "withdraw" -> "撤回盘点单";
             case "stopcode" -> "停用条码";
