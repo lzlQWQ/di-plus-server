@@ -16,6 +16,15 @@ import static com.diluxue.diplus.boot.module.business.supply.service.SupplyServi
 @Component
 public final class InspectionPolicies implements AutomationService.Policies {
     private static final String GROUP = "面辅料检验";
+    /** 未检入库仍须审核人员单独强批。 */
+    static final Key<Boolean> UNTESTED = Key.flag("inboundUntested", GROUP, "允许未检入库申请",
+            "仅可占用已审收货的未检余额，须强制审批后过账。");
+    /** 特采只能占用不良退货剩余额度。 */
+    static final Key<Boolean> DEVIATION = Key.flag("inboundDeviation", GROUP, "允许不合格特采申请",
+            "特采与不良退货共享不合格量，须强制审批后过账。");
+    /** 启用后采购入库过账须已财审，自动过账同样受控。 */
+    static final Key<Boolean> FINANCE = Key.flag("inboundFinanceRequired", GROUP, "采购入库过账前须财审",
+            "已审后独立财审，再过账。自动入库无财审时会整单回滚。");
     static final Key<Boolean> SUBMIT = Key.flag("wmsMateQualitySubmit", GROUP, "审核前须提交",
             "面辅料检验单提交后锁定，撤回后方可编辑。");
     static final Key<Boolean> SCORE = Key.flag("isMateEligible", GROUP, "面料自动判定",
@@ -42,7 +51,8 @@ public final class InspectionPolicies implements AutomationService.Policies {
 
     @Override
     public List<Key<?>> keys() {
-        return List.of(SUBMIT, SCORE, MODE, YARD, METER, KNIT, WOVEN, RETURN, APPROVE, POST);
+        return List.of(SUBMIT, SCORE, MODE, YARD, METER, KNIT, WOVEN, RETURN, APPROVE, POST,
+                UNTESTED, DEVIATION, FINANCE);
     }
 
     /** 扣分逐项相加，不按疵点数量二次放大。逐卷判定，平均扣分按本次同一来源的实检数累计。 */

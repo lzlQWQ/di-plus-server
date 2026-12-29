@@ -46,6 +46,68 @@ class InspectionMeasurementTest {
         return row;
     }
 
+    /** 换物料或改变批量才重新匹配，等值的小数位变化不影响历史版本。 */
+    @Test
+    void rematchesMaterialAndEffectiveQuantityOnlyWhenBasisChanges() {
+        var supply = mock(SupplyService.class, CALLS_REAL_METHODS);
+        var plans = mock(QualityPlanService.class);
+        ReflectionTestUtils.setField(supply, "qualityPlans", plans);
+        var first = sample(1);
+        first.materialId = 51L;
+        var next = sample(1);
+        next.materialId = 51L;
+        next.quantity = new BigDecimal("10.0000");
+        supply.configureQualityPlan(FabricQuality, next, first);
+        verifyNoInteractions(plans);
+        next.quantity = new BigDecimal("10.0100");
+        supply.configureQualityPlan(FabricQuality, next, first);
+        verify(plans).matchMaterial("FABRIC", null, 51L, next.quantity, next.bizDate);
+        next.quantity = BigDecimal.TEN;
+        next.materialId = 52L;
+        supply.configureQualityPlan(FabricQuality, next, first);
+        verify(plans).matchMaterial("FABRIC", null, 52L, BigDecimal.TEN, next.bizDate);
+    }
+
+    /** 首次预览 A 后发布 B、预览为空后出现 B，以及换同物料来源，都要按预览结果复核。 */
+    @Test
+    void rejectsStalePlanForNewOrChangedSourceAndKeepsHistoricalRemarks() {
+        var supply = mock(SupplyService.class, CALLS_REAL_METHODS);
+        var plans = mock(QualityPlanService.class);
+        ReflectionTestUtils.setField(supply, "qualityPlans", plans);
+        var first = sample(1);
+        first.materialId = 51L;
+        first.sourceId = 81L;
+        var plan = new QualityPlanVO();
+        plan.setId(102L);
+        when(plans.matchMaterial("FABRIC", null, 51L, BigDecimal.TEN, first.bizDate)).thenReturn(plan);
+        assertThrows(BusinessException.class, () -> supply.lockInspectionPlan(FabricQuality, first, null, 101L));
+        assertThrows(BusinessException.class, () -> supply.lockInspectionPlan(FabricQuality, first, null, 0L));
+        supply.lockInspectionPlan(FabricQuality, first, null, 102L);
+        assertEquals(102L, first.qualityPlanId);
+        first.qualityPlanId = 101L;
+        var next = sample(1);
+        next.materialId = first.materialId;
+        next.sourceId = first.sourceId;
+        next.sourceType = "RECEIPT";
+        next.qualityPlanId = first.qualityPlanId;
+        next.remark = "仅备注";
+        clearInvocations(plans);
+        supply.lockInspectionPlan(FabricQuality, next, first, null);
+        assertEquals(101L, next.qualityPlanId);
+        assertThrows(BusinessException.class, () -> supply.lockInspectionPlan(FabricQuality, next, first, 101L));
+        verifyNoInteractions(plans);
+        next.sourceId = 82L;
+        supply.lockInspectionPlan(FabricQuality, next, first, 102L);
+        assertEquals(102L, next.qualityPlanId);
+        next.sourceId = 81L;
+        next.sourceType = "PURCHASE";
+        assertThrows(BusinessException.class, () -> supply.lockInspectionPlan(FabricQuality, next, first, 101L));
+        verify(plans, times(2)).matchMaterial("FABRIC", null, 51L, BigDecimal.TEN, first.bizDate);
+        when(plans.matchMaterial("FABRIC", null, 51L, BigDecimal.TEN, first.bizDate)).thenReturn(null);
+        supply.lockInspectionPlan(FabricQuality, next, first, 0L);
+        assertNull(next.qualityPlanId);
+    }
+
     /** 送检时锁版，撤销原客户访问后禁止换客，单改备注不重取版本。 */
     @Test
     void locksPlanByDateAndCustomer() {

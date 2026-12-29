@@ -62,7 +62,6 @@ public class InspectionDetailEntity extends BaseEntity {
     @Data
     @EqualsAndHashCode(callSuper = true)
     @NoArgsConstructor
-    @AllArgsConstructor
     public static class Roll extends Line {
         /** 卷号。 */
         private String rollNo;
@@ -76,6 +75,38 @@ public class InspectionDetailEntity extends BaseEntity {
         private String shade;
         /** 色差值 ΔE。 */
         private String deltaE;
+        /** 供应商单位。 */
+        private String supplierUnit;
+        /** 卷换算率。 */
+        private String rollRate;
+        /** 供应商转物料方向。 */
+        private String rateMode;
+        /** 卷录入单位。 */
+        private String inputUnit;
+        /** 供应商实检量。 */
+        private String supplierMeasured;
+        /** 检验等级。 */
+        private String inspectionLevel;
+        /** 色光。 */
+        private String colorLight;
+        /** 中边差。 */
+        private String edgeDifference;
+        /** 头尾差。 */
+        private String endDifference;
+        /** 纬斜。 */
+        private String skew;
+        /** 手感。 */
+        private String handFeel;
+
+        /** 兼容早期逐卷记录，缺少的实测属性不根据当前配置倒填。 */
+        public Roll(String rollNo, String rollQuantity, String rollRejected, String dyeLot, String shade, String deltaE) {
+            this.rollNo = rollNo;
+            this.rollQuantity = rollQuantity;
+            this.rollRejected = rollRejected;
+            this.dyeLot = dyeLot;
+            this.shade = shade;
+            this.deltaE = deltaE;
+        }
 
         /** 历史逐卷记录不带分缸和色差数据。 */
         public Roll(String rollNo, String rollQuantity, String rollRejected) {
@@ -87,7 +118,6 @@ public class InspectionDetailEntity extends BaseEntity {
     @Data
     @EqualsAndHashCode(callSuper = true)
     @NoArgsConstructor
-    @AllArgsConstructor
     public static class LabTest extends Line {
         /** 项目。 */
         private String testName;
@@ -99,6 +129,21 @@ public class InspectionDetailEntity extends BaseEntity {
         private String testMax;
         /** 实测值。 */
         private String testValue;
+        /** 级别值域。 */
+        private String levelValues;
+        /** 合格级别。 */
+        private String levelAccepted;
+        /** 实测级别。 */
+        private String levelActual;
+
+        /** 数值项目继续沿用原有上下限。 */
+        public LabTest(String testName, String testUnit, String testMin, String testMax, String testValue) {
+            this.testName = testName;
+            this.testUnit = testUnit;
+            this.testMin = testMin;
+            this.testMax = testMax;
+            this.testValue = testValue;
+        }
     }
 
     /** 缺陷分项，图片存本单文件主键串，不存路径。 */

@@ -42,6 +42,25 @@ import static org.mockito.Mockito.*;
  * @since 2026/12/28
  */
 class InspectionTest {
+    /** 批量审核只能使用唯一的主键和现有版本，不能借审核改写字段或动态列。 */
+    @Test
+    void approvalBatchChecksIdentityAndPayloadBeforeExecution() {
+        var valid = new SupplyService.Command(9007199254740993L, 0, null, null);
+        SupplyService.validateInspectionApprovals(List.of(valid, new SupplyService.Command(2L, 1, null, null)));
+        for (var invalid : List.of(valid,
+                new SupplyService.Command(null, 1, null, null),
+                new SupplyService.Command(3L, -1, null, null),
+                new SupplyService.Command(4L, null, null, null),
+                new SupplyService.Command(5L, 1, Map.of("rejected", "0"), null),
+                new SupplyService.Command(6L, 1, null, Map.of("lot", List.of("x"))))) {
+            assertThrows(BusinessException.class, () -> SupplyService.validateInspectionApprovals(List.of(valid, invalid)));
+        }
+        assertThrows(BusinessException.class, () -> SupplyService.validateInspectionApprovals(List.of()));
+        assertThrows(BusinessException.class, () -> SupplyService.validateInspectionApprovals(
+                java.util.stream.LongStream.rangeClosed(1, 51)
+                        .mapToObj(id -> new SupplyService.Command(id, 0, null, null)).toList()));
+    }
+
     /** 构造同一批次的质检占用，默认全检 -> 初始化不良数为零。 */
     private static SupplyRecord claim(long id, SupplyKind kind, String quantity) {
         // 金额精度无关，按收货单位原精度测试。
@@ -505,7 +524,10 @@ class InspectionTest {
             // 合格和不合格分别扣减本方向已占量。
             assertEquals(target.equals("Inbound"), sql.contains("q.quantity - COALESCE(q.rejected,0)"));
             assertTrue(sql.contains("COALESCE(q.rejected,0) - (SELECT COALESCE(SUM(c.quantity),0)"));
-            assertTrue(sql.contains("c.kind=?") && sql.contains("c.deleted=0 AND c.status IN ('DRAFT','APPROVED','POSTED')"));
+            assertTrue(sql.contains("c.deleted=0 AND c.status IN ('DRAFT','APPROVED','POSTED')"));
+            // 两个池各自包含不同的入库方式，不得将所有入库量直接扣在同一个方向上。
+            assertEquals(target.equals("Inbound"), sql.contains("c.kind='Inbound' AND (c.inbound_mode IS NULL OR c.inbound_mode='FRAME')"));
+            assertEquals(target.equals("Reject"), sql.contains("c.kind='Reject' OR (c.kind='Inbound' AND c.inbound_mode='DEVIATION')"));
             // 不得出现未授权的辅料检验分支。
             assertTrue(sql.contains("q.kind='Quality'") && sql.contains("q.kind='FabricQuality'") && !sql.contains("AccessoryQuality"));
             // 两个仓库集合必须共同限制目标范围。

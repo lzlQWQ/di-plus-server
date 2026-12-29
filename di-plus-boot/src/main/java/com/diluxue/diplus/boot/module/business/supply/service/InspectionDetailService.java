@@ -24,6 +24,7 @@ import jakarta.annotation.Resource;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -112,6 +113,16 @@ class InspectionDetailService {
         return row.rejected.compareTo(BigDecimal.valueOf(row.aqlRe)) >= 0 ? "拒收" : "接收";
     }
 
+    /** 取已授权检验集合 -> 批量读取逐卷实测 -> 仅返回匹数，不携带卷号或实测数值。 */
+    Map<Long, Integer> inspectedRolls(List<Long> ids) {
+        if (ids.isEmpty()) return Map.of();
+        // 复用原明细类型映射，同一检验仅有一份逐卷明细。
+        return dao.selectList(Wrappers.lambdaQuery(InspectionDetailEntity.class)
+                        .select(InspectionDetailEntity::getInspectionId, InspectionDetailEntity::getRolls)
+                        .in(InspectionDetailEntity::getInspectionId, ids))
+                .stream().collect(Collectors.toMap(InspectionDetailEntity::getInspectionId, detail -> detail.getRolls().size()));
+    }
+
     /** 只在已授权主单范围内读取，供提交与审核复用同一份卷疵明细。 */
     InspectionDetailEntity find(Long id) {
         return dao.selectOne(Wrappers.lambdaQuery(InspectionDetailEntity.class)
@@ -170,7 +181,7 @@ class InspectionDetailService {
 
     private String visible(SupplyKind kind, List<? extends Line> rows) {
         var filtered = new ArrayList<Map<String,Object>>();
-        boolean canJudge = !rows.isEmpty() && rows.getFirst() instanceof LabTest && resultVisible(kind);
+        boolean canJudge = !rows.isEmpty() && rows.getFirst() instanceof LabTest && readable(kind, "testResult");
         for (var row : rows) {
             var safe = new LinkedHashMap<String,Object>();
             json.valueToTree(row).fields().forEachRemaining(field -> {
@@ -184,7 +195,7 @@ class InspectionDetailService {
                 if (row.getRowExtensions() != null) safe.put("rowExtensions", row.getRowExtensions());
             }
             // 判定与实测和上下限同时授权，不能通过推导判定探测被隐藏的标准。
-            if (canJudge && row instanceof LabTest item) {
+            if (canJudge && row instanceof LabTest item && (graded(item) ? levelsVisible(kind) : numericVisible(kind))) {
                 safe.put("testResult", passes(item) ? "合格" : "不合格");
             }
             filtered.add(safe);
@@ -215,7 +226,8 @@ class InspectionDetailService {
     void checkSnapshot(SupplyKind kind, Set<String> paths) {
         if (paths.contains("rolls")) {
             require(kind == SupplyKind.FabricQuality && List.of("rolls", "rollNo", "rollQuantity", "rollRejected",
-                    "dyeLot", "shade", "deltaE")
+                    "dyeLot", "shade", "deltaE", "supplierUnit", "rollRate", "rateMode", "inputUnit", "supplierMeasured",
+                    "inspectionLevel", "colorLight", "edgeDifference", "endDifference", "skew", "handFeel")
                     .stream().allMatch(key -> readable(kind, key)));
         }
         for (var group : List.of("rolls", "flaws", "tests")) {
@@ -315,6 +327,17 @@ class InspectionDetailService {
                 if (!values.has("dyeLot")) row.setDyeLot(prior.getDyeLot());
                 if (!values.has("shade")) row.setShade(prior.getShade());
                 if (!values.has("deltaE")) row.setDeltaE(prior.getDeltaE());
+                if (!values.has("supplierUnit")) row.setSupplierUnit(prior.getSupplierUnit());
+                if (!values.has("rollRate")) row.setRollRate(prior.getRollRate());
+                if (!values.has("rateMode")) row.setRateMode(prior.getRateMode());
+                if (!values.has("inputUnit")) row.setInputUnit(prior.getInputUnit());
+                if (!values.has("supplierMeasured")) row.setSupplierMeasured(prior.getSupplierMeasured());
+                if (!values.has("inspectionLevel")) row.setInspectionLevel(prior.getInspectionLevel());
+                if (!values.has("colorLight")) row.setColorLight(prior.getColorLight());
+                if (!values.has("edgeDifference")) row.setEdgeDifference(prior.getEdgeDifference());
+                if (!values.has("endDifference")) row.setEndDifference(prior.getEndDifference());
+                if (!values.has("skew")) row.setSkew(prior.getSkew());
+                if (!values.has("handFeel")) row.setHandFeel(prior.getHandFeel());
                 // 仅兼容没有行键和动态字段的旧客户端。同一卷号有唯一约束，不按位置推测疵点身份。
                 if (!values.has("id") && !values.has("rowExtensions")) row.setId(prior.getId());
             }
@@ -354,6 +377,7 @@ class InspectionDetailService {
             check(!blank(roll.getDyeLot()) || blank(roll.getShade()) && blank(roll.getDeltaE()), "填写色组或色差值时须指定缸号");
             if (!blank(roll.getDeltaE())) quantity(roll.getDeltaE(), true);
             var qty = quantity(roll.getRollQuantity(), false);
+            validateRoll(roll, qty);
             var bad = quantity(roll.getRollRejected(), true);
             check(bad.compareTo(qty) <= 0, "单卷不合格量不能超过实测量");
             measured = measured.add(qty);
@@ -377,6 +401,33 @@ class InspectionDetailService {
         }
     }
 
+    /** 锁定主单后按保存的明细复核，提交、审核不采信客户端补丁。 */
+    void verifySaved(SupplyRecord row, Supplier<String> sourceRoll) {
+        var detail = find(row.id);
+        if (detail != null) validate(row, detail, detail.getRolls().isEmpty() ? null : sourceRoll.get());
+    }
+
+    /** 换算率和方向保留送检时的实测依据。旧衣智方向 0 为供应商量乘换算率，1 为除。 */
+    private static void validateRoll(Roll roll, BigDecimal qty) {
+        for (String observation : new String[]{roll.getInspectionLevel(), roll.getColorLight(), roll.getEdgeDifference(),
+                roll.getEndDifference(), roll.getSkew(), roll.getHandFeel()}) {
+            check(observation == null || observation.length() <= 64, "逐卷等级和外观实测各限 64 字");
+        }
+        if (blank(roll.getSupplierUnit()) && blank(roll.getRollRate()) && blank(roll.getRateMode())
+                && blank(roll.getInputUnit()) && blank(roll.getSupplierMeasured())) return;
+        check(!blank(roll.getSupplierUnit()) && roll.getSupplierUnit().length() <= 20, "请填写供应商单位，最多 20 字");
+        check("0".equals(roll.getRateMode()) || "1".equals(roll.getRateMode()), "请选择供应商单位换算方向");
+        boolean supplier = "SUPPLIER".equals(roll.getInputUnit());
+        check(supplier || "MATERIAL".equals(roll.getInputUnit()), "请选择实检录入单位");
+        var rate = quantity(roll.getRollRate(), false);
+        var measured = quantity(roll.getSupplierMeasured(), false);
+        var input = supplier ? measured : qty;
+        boolean multiply = supplier == "0".equals(roll.getRateMode());
+        var expected = multiply ? input.multiply(rate).setScale(4, RoundingMode.HALF_UP)
+                : input.divide(rate, 4, RoundingMode.HALF_UP);
+        check(expected.compareTo(supplier ? qty : measured) == 0, "逐卷双单位实检量换算不符，请核对换算率及方向");
+    }
+
     /** 校验项目唯一性、数值有效性和合格区间，允许负数及单侧限值。 */
     private static void validateTests(List<LabTest> items) {
         Set<String> names = new HashSet<>();
@@ -384,12 +435,35 @@ class InspectionDetailService {
             check(!blank(item.getTestName()) && item.getTestName().length() <= 64 && names.add(item.getTestName().strip()),
                     "理化项目必填、不超过 64 字且不能重复");
             check(item.getTestUnit() == null || item.getTestUnit().length() <= 20, "理化单位不能超过 20 字");
+            if (graded(item)) {
+                check(blank(item.getTestMin()) && blank(item.getTestMax()) && blank(item.getTestValue()),
+                        "同一理化项目只能使用数值或级别判定");
+                var levels = levels(item.getLevelValues());
+                check(levels.containsAll(levels(item.getLevelAccepted())) && levels.contains(item.getLevelActual()),
+                        "合格级别和实测级别必须取自本项目的级别值域");
+                continue;
+            }
             check(!blank(item.getTestMin()) || !blank(item.getTestMax()), "理化项目至少填写一个限值");
             measurement(item.getTestValue());
             var min = blank(item.getTestMin()) ? null : measurement(item.getTestMin());
             var max = blank(item.getTestMax()) ? null : measurement(item.getTestMax());
             check(min == null || max == null || min.compareTo(max) <= 0, "理化下限不能大于上限");
         }
+    }
+
+    private static boolean graded(LabTest item) {
+        return !blank(item.getLevelValues()) || !blank(item.getLevelAccepted()) || !blank(item.getLevelActual());
+    }
+
+    /** 级别仅作精确成员判定，不按文字大小推断优先级。 */
+    private static Set<String> levels(String raw) {
+        check(!blank(raw) && raw.length() <= 300, "请填写级别值域和合格级别，最多 300 字");
+        var result = new HashSet<String>();
+        for (var level : raw.split("[,，]", -1)) {
+            check(!level.isBlank() && level.strip().length() <= 32 && result.add(level.strip()) && result.size() <= 20,
+                    "每项最多 20 个不重复的级别，每级 1 至 32 字");
+        }
+        return result;
     }
 
     /** 理化值保留符号，拒绝科学计数法和超出业务精度的输入。 */
@@ -400,14 +474,22 @@ class InspectionDetailService {
 
     /** 实测落在闭区间内即合格，不改变检验单的不良数或库存。 */
     static boolean passes(LabTest item) {
+        if (graded(item)) return levels(item.getLevelAccepted()).contains(item.getLevelActual());
         var value = measurement(item.getTestValue());
         return (blank(item.getTestMin()) || value.compareTo(measurement(item.getTestMin())) >= 0)
                 && (blank(item.getTestMax()) || value.compareTo(measurement(item.getTestMax())) <= 0);
     }
 
     private boolean resultVisible(SupplyKind kind) {
-        return readable(kind, "testMin") && readable(kind, "testMax")
-                && readable(kind, "testValue") && readable(kind, "testResult");
+        return numericVisible(kind) && levelsVisible(kind) && readable(kind, "testResult");
+    }
+
+    private boolean numericVisible(SupplyKind kind) {
+        return readable(kind, "testMin") && readable(kind, "testMax") && readable(kind, "testValue");
+    }
+
+    private boolean levelsVisible(SupplyKind kind) {
+        return readable(kind, "levelValues") && readable(kind, "levelAccepted") && readable(kind, "levelActual");
     }
 
     /** 仅汇总已复核范围和字段的已审单据。明细按父单批量读取，不查询无权限的组。 */

@@ -5,6 +5,7 @@ import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.boot.module.business.supply.dao.InspectionDetailDao;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.InspectionDetailEntity;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.InspectionDetailEntity.Flaw;
+import com.diluxue.diplus.boot.module.business.supply.domain.entity.InspectionDetailEntity.LabTest;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.InspectionDetailEntity.Roll;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
 import com.diluxue.diplus.boot.module.business.supply.domain.vo.AqlVO;
@@ -87,6 +88,71 @@ class InspectionDetailTest {
         InspectionDetailService.validate(row, detail, null);
         row.rejected = BigDecimal.ZERO;
         assertThrows(BusinessException.class, () -> InspectionDetailService.validate(row, detail, null));
+    }
+
+    @Test
+    void savedRollUsesBothRateDirectionsAndRechecksSourceOnApproval() {
+        var detail = new InspectionDetailEntity();
+        var roll = new Roll("Z1", "20", "1");
+        detail.setRolls(List.of(roll));
+        when(dao.selectOne(any())).thenReturn(detail);
+        roll.setSupplierUnit("公斤");
+        roll.setInputUnit("MATERIAL");
+        roll.setRateMode("0");
+        roll.setRollRate("3");
+        roll.setSupplierMeasured("6.6667");
+        service.verifySaved(sample(), () -> "Z1");
+        assertThrows(BusinessException.class, () -> service.verifySaved(sample(), () -> "Z2"));
+        roll.setInputUnit("SUPPLIER");
+        assertThrows(BusinessException.class, () -> service.verifySaved(sample(), () -> "Z1"));
+        roll.setRateMode("1");
+        roll.setSupplierMeasured("60");
+        service.verifySaved(sample(), () -> "Z1");
+        for (var invalid : List.of("0", "-3", "1E-4", "3.00000000001", "")) {
+            roll.setRollRate(invalid);
+            assertThrows(BusinessException.class, () -> service.verifySaved(sample(), () -> "Z1"));
+        }
+        roll.setRollRate("3");
+        roll.setColorLight("蓝".repeat(65));
+        assertThrows(BusinessException.class, () -> service.verifySaved(sample(), () -> "Z1"));
+        var kind = SupplyKind.FabricQuality;
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        when(fields.canView(kind.resource, "rollRate")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> service.checkSnapshot(kind, java.util.Set.of("rolls")));
+        assertThrows(BusinessException.class, () -> service.save(kind, sample(), Map.of("rolls", "[]"), false, () -> null));
+    }
+
+    @Test
+    void levelResultRequiresAuthorizedValuesAndExactMembership() {
+        var item = new LabTest();
+        item.setTestName("耐水色牢度");
+        item.setLevelValues("A,B，C");
+        item.setLevelAccepted("A, B");
+        item.setLevelActual("B");
+        var detail = new InspectionDetailEntity();
+        detail.setTests(List.of(item));
+        InspectionDetailService.validate(sample(), detail, null);
+        assertTrue(InspectionDetailService.passes(item));
+        item.setLevelActual("C");
+        assertFalse(InspectionDetailService.passes(item));
+        when(dao.selectOne(any())).thenReturn(detail);
+        var kind = SupplyKind.AccessoryQuality;
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        var projected = new HashMap<String,Object>();
+        service.project(kind, sample(), projected);
+        assertTrue(projected.get("tests").toString().contains("不合格"));
+        when(fields.canView(kind.resource, "levelAccepted")).thenReturn(false);
+        service.project(kind, sample(), projected);
+        assertFalse(projected.get("tests").toString().contains("testResult"));
+        assertFalse(projected.get("tests").toString().contains("levelAccepted"));
+        assertThrows(BusinessException.class, () -> service.checkSnapshot(kind, java.util.Set.of("tests")));
+        for (var invalid : List.of("A,B", "A,,B,C", "A,A,B,C", "A,B,C,", "B,C", "A,B,C," + "x".repeat(33))) {
+            item.setLevelValues(invalid);
+            assertThrows(BusinessException.class, () -> InspectionDetailService.validate(sample(), detail, null));
+        }
+        item.setLevelValues("A,B,C");
+        item.setTestValue("1");
+        assertThrows(BusinessException.class, () -> InspectionDetailService.validate(sample(), detail, null));
     }
 
     @Test

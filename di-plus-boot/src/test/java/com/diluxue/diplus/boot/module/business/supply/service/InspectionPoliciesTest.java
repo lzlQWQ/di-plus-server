@@ -157,8 +157,12 @@ class InspectionPoliciesTest {
 
     @Test
     void disabledByDefaultAndReturnsRequireParents() {
-        assertEquals(10, new InspectionPolicies().keys().size());
-        for (var flag : List.of(SUBMIT, SCORE, RETURN, APPROVE, POST)) assertFalse(flag.parse(flag.defaultValue()));
+        var keys = new InspectionPolicies().keys();
+        assertEquals(13, keys.size());
+        for (var flag : List.of(SUBMIT, SCORE, RETURN, APPROVE, POST, UNTESTED, DEVIATION, FINANCE)) {
+            assertTrue(keys.contains(flag));
+            assertFalse(flag.parse(flag.defaultValue()));
+        }
         assertEquals(List.of(RETURN), APPROVE.dependencies());
         assertEquals(List.of(APPROVE), POST.dependencies());
         assertEquals("0", MODE.defaultValue());
