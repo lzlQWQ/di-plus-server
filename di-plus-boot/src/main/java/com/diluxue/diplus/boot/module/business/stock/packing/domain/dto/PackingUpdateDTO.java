@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.stock.packing.domain.dto;
 
+import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import jakarta.validation.Valid;
@@ -19,6 +20,15 @@ public record PackingUpdateDTO(@Positive @NotNull Long id, @PositiveOrZero @NotN
         @Size(max = 5000) @AuditField(policy = AuditFieldPolicy.IGNORE) List<@NotNull @Valid Box> boxes) {
     /** 按持久化箱贴主键更新动态值，禁止串箱。 */
     public record Box(@Positive @NotNull Long id, Map<String, List<String>> rowExtensions) {}
+
+    /** 参与合箱或解除合箱的原计划和当前版本。 */
+    public record Member(@SerializeAsString @Positive @NotNull Long id, @PositiveOrZero @NotNull Integer version) {}
+
+    /** 外箱过账扫描所有内箱，解除合箱只扫描一个外箱码。 */
+    public record Bundle(
+            @NotNull @Size(min = 2, max = 20) List<@NotNull @Valid Member> plans,
+            @NotNull @Size(min = 1, max = 500) @AuditField(policy = AuditFieldPolicy.IGNORE)
+            List<@NotBlank @Size(max = 40) String> codes) {}
 
     /** 过账传整单箱码，稽查传单箱所有件码，重组传拆出的件码。 */
     public record Action(@Positive @NotNull Long id, @PositiveOrZero @NotNull Integer version,

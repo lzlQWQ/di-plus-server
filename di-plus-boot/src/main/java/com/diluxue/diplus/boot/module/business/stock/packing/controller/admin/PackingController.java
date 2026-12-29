@@ -117,6 +117,24 @@ public class PackingController {
         return ResponseDTO.ok(service.update(input));
     }
 
+    /** 扫描全部内箱后联合过账，逐单核验来源和库存操作。 */
+    @PutMapping("/actions/combine")
+    @SaCheckPermission(value = {"stock:packing:query", "stock:packing:combine", "stock:packing:post"}, type = "admin")
+    @Operation(summary = "跨计划合箱过账")
+    @RepeatSubmit
+    public ResponseDTO<String> executeCombine(@Valid @RequestBody PackingUpdateDTO.Bundle input) {
+        return ResponseDTO.ok(service.bundle(PackingService.Operation.combine, input));
+    }
+
+    /** 按外箱码与完整计划集合联合冲销。 */
+    @PutMapping("/actions/uncombine")
+    @SaCheckPermission(value = {"stock:packing:query", "stock:packing:uncombine", "stock:packing:reverse"}, type = "admin")
+    @Operation(summary = "解除合箱并冲销")
+    @RepeatSubmit
+    public ResponseDTO<String> executeUncombine(@Valid @RequestBody PackingUpdateDTO.Bundle input) {
+        return ResponseDTO.ok(service.bundle(PackingService.Operation.uncombine, input));
+    }
+
     /** 挂起装箱。校验版本与操作输入 -> 由装箱服务复核来源并返回授权结果。 */
     @PutMapping("/actions/suspend")
     @SaCheckPermission(value = {"stock:packing:query", "stock:packing:suspend"}, type = "admin")

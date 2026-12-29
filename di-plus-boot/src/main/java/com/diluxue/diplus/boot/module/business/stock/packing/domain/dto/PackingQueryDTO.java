@@ -12,7 +12,7 @@ import lombok.Setter;
  */
 @Getter
 @Setter
-@PageParam.Headers(value = {"number", "documentNumber", "status", "capacity", "quantity", "createTime"}, resource = "stockPacking")
+@PageParam.Headers(value = {"number", "documentNumber", "bundleCode", "status", "capacity", "quantity", "createTime"}, resource = "stockPacking")
 public class PackingQueryDTO extends PageParam {
     /** 计划单号片段。 */
     @Size(max = 40)
@@ -20,6 +20,9 @@ public class PackingQueryDTO extends PageParam {
     /** 库存单号片段。 */
     @Size(max = 40)
     private String documentNumber;
+    /** 整箱冲销时按原外箱码精确查找计划。 */
+    @Size(max = 40)
+    private String bundleCode;
     /** 只允许按可见状态筛选。 */
     @Size(max = 16)
     private String status;

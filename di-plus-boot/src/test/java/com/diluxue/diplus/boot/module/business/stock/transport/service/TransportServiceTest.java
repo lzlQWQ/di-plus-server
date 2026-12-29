@@ -1,5 +1,15 @@
 package com.diluxue.diplus.boot.module.business.stock.transport.service;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.diluxue.diplus.boot.module.business.stock.packing.service.PackingService;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.springframework.test.util.ReflectionTestUtils;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import static org.mockito.Mockito.*;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.boot.module.business.stock.transport.controller.admin.TransportController;
 import com.diluxue.diplus.boot.module.business.stock.transport.dao.TransportLineDao;
@@ -22,6 +32,60 @@ import static org.junit.jupiter.api.Assertions.*;
  * @since 2026/12/29
  */
 class TransportServiceTest {
+    /** 柜单占量复核只需要计划与来源两条读路径。 */
+    private TransportService cabinet(TransportLineDao lines, PackingService packing) {
+        return new TransportService(null, lines, null, null, null, null, null, null, null, null,
+                packing, null, null, null, null);
+    }
+
+    /** 组装一条实际装柜量，两个来源的单据键不相同。 */
+    private TransportLine source(String type, long id) {
+        var row = new TransportLine();
+        row.setSourceType(type);
+        row.setSourceId(id);
+        row.setQuantity(BigDecimal.ONE);
+        return row;
+    }
+
+    /** 同柜同时提交原销售和装箱两种来源，应在读取其他柜单前拒绝。 */
+    @Test
+    void duplicateSalesAndPackingWithinOneCabinet() {
+        var lines = mock(TransportLineDao.class);
+        var packing = mock(PackingService.class);
+        when(packing.transportLinks(Set.of(20L), Set.of(10L))).thenReturn(Map.of(10L, 20L));
+        var service = cabinet(lines, packing);
+        var rows = List.of(source("SALE", 10), source("PACKING", 20));
+        assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "verifyBundles", rows));
+        verifyNoInteractions(lines);
+    }
+
+    /** 两柜分别取另一种来源应互斥，原柜作废或草稿移除旧行后才能换来源。 */
+    @Test
+    void alternateCabinetSourceRequiresReleasedReservation() {
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "cabinet"), TransportLine.class);
+        var packing = mock(PackingService.class);
+        when(packing.transportLinks(Set.of(20L), Set.of())).thenReturn(Map.of(10L, 20L));
+        when(packing.transportLinks(Set.of(), Set.of(10L))).thenReturn(Map.of(10L, 20L));
+        for (boolean sale : List.of(true, false)) {
+            var lines = mock(TransportLineDao.class);
+            var service = cabinet(lines, packing);
+            var rows = List.of(sale ? source("SALE", 10) : source("PACKING", 20));
+            when(lines.exists(any())).thenAnswer(call -> {
+                LambdaQueryWrapper<TransportLine> query = call.getArgument(0);
+                var sql = query.getSqlSegment();
+                assertTrue(sql.contains("deleted = 0 AND status <> 'VOID'"));
+                assertTrue(sql.contains("source_type") && sql.contains("source_id"));
+                var values = query.getParamNameValuePairs().values();
+                assertTrue(values.contains(sale ? "PACKING" : "SALE"));
+                assertTrue(values.contains(sale ? 20L : 10L));
+                return true;
+            }).thenReturn(false);
+            assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "verifyBundles", rows));
+            ReflectionTestUtils.invokeMethod(service, "verifyBundles", rows);
+            verify(lines, times(2)).exists(any());
+        }
+    }
+
     /** 逻辑删除后重加必须按同单、同源、同版本恢复，禁止覆盖历史创建信息。 */
     @Test
     void restoreDeletedSourceOnly() throws Exception {

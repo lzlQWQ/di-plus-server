@@ -1,11 +1,15 @@
 package com.diluxue.diplus.boot.module.business.stock.packing.service;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.diluxue.diplus.base.common.exception.BusinessException;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.boot.module.business.stock.domain.entity.StockDocument;
+import com.diluxue.diplus.boot.module.business.stock.domain.entity.StockLine;
 import com.diluxue.diplus.boot.module.business.stock.packing.dao.PackingBoxDao;
 import com.diluxue.diplus.boot.module.business.stock.packing.dao.PackingDao;
 import com.diluxue.diplus.boot.module.business.stock.packing.dao.PackingPieceDao;
@@ -20,6 +24,8 @@ import com.diluxue.diplus.boot.module.business.stock.packing.service.PackingServ
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -107,6 +113,67 @@ class PackingServiceTest {
         assertNotNull(access.definition("stockPacking", "weight"));
         assertNotNull(access.definition("stockPackingCreate", "capacity"));
         assertNotNull(access.definition("stockPacking", "pieceCode"));
+        assertNotNull(access.definition("stockPacking", "bundleCode"));
+    }
+
+    /** 同类同仓同客户并箱，不能借第二份计划放宽首份计划的限额。 */
+    @Test
+    void requiresSameOwnerUnitWarehouseAndCapacity() {
+        // 第一份计划只允许与一件尾箱合并。
+        var first = new PackingEntity();
+        first.quantity = 4;
+        first.capacity = 5;
+        var second = new PackingEntity();
+        second.quantity = 1;
+        second.capacity = 12;
+        var left = new StockDocument();
+        var right = new StockDocument();
+        var docs = List.of(left, right);
+        var group = List.of(first, second);
+        for (var doc : docs) {
+            doc.kind = "sale";
+            doc.warehouseId = 30L;
+            doc.customerId = 8L;
+            doc.lines = List.of(new StockLine());
+            doc.lines.getFirst().unit = "件";
+        }
+        PackingService.checkBundle(group, docs);
+        second.quantity = 2;
+        assertThrows(BusinessException.class, () -> PackingService.checkBundle(group, docs));
+        second.quantity = 1;
+        right.warehouseId = 31L;
+        assertThrows(BusinessException.class, () -> PackingService.checkBundle(group, docs));
+        right.warehouseId = 30L;
+        right.customerId = 9L;
+        assertThrows(BusinessException.class, () -> PackingService.checkBundle(group, docs));
+        right.customerId = 8L;
+        right.lines.getFirst().unit = "套";
+        assertThrows(BusinessException.class, () -> PackingService.checkBundle(group, docs));
+    }
+
+    /** 预装柜须同时选齐全部原计划，拒绝少量、漏单或走销售原单。 */
+    @Test
+    void requiresEntireBundleForTransport() {
+        // 定向测试未启动 Spring，初始化 Lambda 投影列映射。
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "packing"), PackingEntity.class);
+        // 第二份计划即使在另一部门仍需参与整箱检查。
+        var plans = mock(PackingDao.class);
+        var service = new PackingService(plans, null, null, null, null, null, null,
+                null, null, null, null, null, null, null);
+        var first = new PackingEntity();
+        first.id = 1L;
+        first.quantity = 4;
+        first.bundleCode = "BX001";
+        var second = new PackingEntity();
+        second.id = 2L;
+        second.quantity = 1;
+        second.bundleCode = first.bundleCode;
+        when(plans.selectList(any())).thenReturn(List.of(first, second));
+        assertThrows(BusinessException.class, () -> service.requireWholeBundles(Map.of(1L, BigDecimal.valueOf(4)), Set.of()));
+        assertThrows(BusinessException.class, () -> service.requireWholeBundles(Map.of(1L, BigDecimal.ONE, 2L, BigDecimal.ONE), Set.of()));
+        service.requireWholeBundles(Map.of(1L, new BigDecimal("4.000"), 2L, BigDecimal.ONE), Set.of());
+        when(plans.exists(any())).thenReturn(true);
+        assertThrows(BusinessException.class, () -> service.requireWholeBundles(Map.of(), Set.of(42L)));
     }
 
     /** 按件精度 -> 拒绝分数、零数量和无界批量。 */

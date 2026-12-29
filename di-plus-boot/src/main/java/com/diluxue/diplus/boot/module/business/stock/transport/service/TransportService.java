@@ -457,6 +457,36 @@ public class TransportService {
         check(reserved.add(row.getQuantity()).compareTo(limit) <= 0, "本次数量超过当前来源剩余额度，请核对其他装运任务");
     }
 
+    /** 所有来源逐行锁定成功后再按完整柜单核验外箱，不能分批或跨柜拆走其中一份计划。 */
+    private void verifyBundles(List<TransportLine> rows) {
+        // 装箱和直接销售两种来源分别校验，避免同柜重复或绕过原装箱关系。
+        var quantities = rows.stream().filter(row -> "PACKING".equals(row.getSourceType()))
+                .collect(Collectors.toMap(TransportLine::getSourceId, TransportLine::getQuantity));
+        var sales = rows.stream().filter(row -> "SALE".equals(row.getSourceType()))
+                .map(TransportLine::getSourceId).collect(Collectors.toSet());
+        if (quantities.isEmpty() && sales.isEmpty()) return;
+        packing.requireWholeBundles(quantities, sales);
+        // 同一批货只能按销售出库或装箱计划中的一种占量，其他部门和已完结柜单同样生效。
+        var alternatives = packing.transportLinks(quantities.keySet(), sales);
+        var excludedSales = new HashSet<Long>();
+        var excludedPlans = new HashSet<Long>();
+        for (var link : alternatives.entrySet()) {
+            if (quantities.containsKey(link.getValue())) excludedSales.add(link.getKey());
+            if (sales.contains(link.getKey())) excludedPlans.add(link.getValue());
+        }
+        check(Collections.disjoint(excludedSales, sales), "同一销售出库与对应装箱计划不能重复装柜");
+        if (excludedSales.isEmpty() && excludedPlans.isEmpty()) return;
+        // 保存新行及编辑移除旧行之后再查，允许草稿一次性改换来源，但禁止部分混用。
+        var conflict = Wrappers.lambdaQuery(TransportLine.class)
+                .inSql(TransportLine::getTransportId, "SELECT id FROM stock_transport WHERE deleted = 0 AND status <> 'VOID'")
+                .and(q -> {
+                    if (!excludedSales.isEmpty()) q.eq(TransportLine::getSourceType, "SALE").in(TransportLine::getSourceId, excludedSales);
+                    if (!excludedPlans.isEmpty()) q.or(!excludedSales.isEmpty())
+                            .eq(TransportLine::getSourceType, "PACKING").in(TransportLine::getSourceId, excludedPlans);
+                });
+        check(!lines.exists(conflict), "同一销售出库已有另一种来源的装柜记录，请统一按原来源装运");
+    }
+
     /** 客户端显式提交集合 -> 逐字段校验并赋值，省略和未授权属性不会覆盖原值。 */
     private boolean patch(Object target, Map<String, String> values, boolean add, List<String> allowed) {
         // 未登记字段不得传入任意 Bean 属性路径。
@@ -584,6 +614,7 @@ public class TransportService {
             check(!stored.isEmpty(), "请先选择装运货品");
             // 即使只调整单头，也不允许跨仓或绕过已失效来源。
             stored.forEach(row -> verifySource(doc, row));
+            verifyBundles(stored);
             return false;
         }
         edit(add, "lines");
@@ -635,6 +666,7 @@ public class TransportService {
             }
             changed = true;
         }
+        verifyBundles(current);
         // 原行键和分配的新键逐项对应，动态字段不能跨行移植。
         return design.saveRows(RESOURCE, doc.getId(), "lines", current, items.stream().map(TransportUpdateDTO.Item::getId).toList(),
                 current.stream().map(TransportLine::getId).toList(), add) || changed;
@@ -692,6 +724,9 @@ public class TransportService {
                 if (Set.of("submit", "approve", "finish", "convert", "reopen").contains(operation)) verifySource(doc, row);
                 else require(historyLabel(doc, row, true) != null);
             }
+        }
+        if (kind == Kind.CABINET && Set.of("submit", "approve", "finish", "reopen").contains(operation)) {
+            verifyBundles(stored);
         }
         if (Set.of("submit", "approve").contains(operation)) {
             if (kind == Kind.AIR || kind == Kind.CABINET) {

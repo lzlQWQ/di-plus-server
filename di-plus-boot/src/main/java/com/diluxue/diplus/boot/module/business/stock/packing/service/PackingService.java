@@ -117,6 +117,8 @@ public class PackingService {
         seal("称重封箱"),
         open("开箱"),
         inspect("稽查复核"),
+        combine("跨计划合箱过账"),
+        uncombine("解除合箱并冲销"),
         post("扫码入库或发货过账"),
         reverse("冲销过账"),
         cancel("撤销计划"),
@@ -178,15 +180,16 @@ public class PackingService {
 
     /** 在库存写入的原有锁内检查计划 -> 非装箱入口不得绕过扫码过账和反向校验。 */
     @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
-    public void guardStock(Long documentId, String action) {
+    public boolean guardStock(Long documentId, String action) {
         // 审核不改变计划，冲销与过账必须先在本次事务中完成反向状态更新。
-        if ("approve".equals(action)) return;
+        if ("approve".equals(action)) return false;
         var plan = plans.selectOne(Wrappers.lambdaQuery(PackingEntity.class).select(PackingEntity::getStatus)
-                .eq(PackingEntity::getDocumentId, documentId).ne(PackingEntity::getStatus, Stage.CANCELLED.name()));
-        if (plan == null) return;
+                .eq(PackingEntity::getActiveSource, documentId));
+        if (plan == null) return false;
         check(("post".equals(action) && Stage.POSTED.name().equals(plan.status))
                 || ("reverse".equals(action) && Stage.DRAFT.name().equals(plan.status)),
                 "请先在成品装箱与稽查中扫码过账、冲销或撤销计划");
+        return true;
     }
 
     /** 复核列表权限 -> 逐批求装箱与库存范围的交集 -> 仅为当前页加载扩展。 */
@@ -208,6 +211,10 @@ public class PackingService {
             visible("documentNumber");
             query.like(PackingEntity::getDocumentNumber, input.getDocumentNumber());
         }
+        if (input.getBundleCode() != null && !input.getBundleCode().isBlank()) {
+            visible("bundleCode");
+            query.eq(PackingEntity::getBundleCode, input.getBundleCode());
+        }
         if (input.getStatus() != null && !input.getStatus().isBlank()) {
             visible("status");
             query.eq(PackingEntity::getStatus, input.getStatus());
@@ -215,6 +222,7 @@ public class PackingService {
         design.restrict(query, RESOURCE, input.getExtraFilter());
         // 表头过滤只接受已登记列，状态按页面中文处理。
         PageUtil.applyHeaders(input, query, Map.of("number", PackingEntity::getNumber,
+                "bundleCode", PackingEntity::getBundleCode,
                 "documentNumber", PackingEntity::getDocumentNumber, "capacity", PackingEntity::getCapacity,
                 "quantity", PackingEntity::getQuantity, "createTime", PackingEntity::getCreateTime),
                 Map.of("status", "CASE status WHEN 'DRAFT' THEN '装箱中' WHEN 'HELD' THEN '已挂起' "
@@ -264,6 +272,7 @@ public class PackingService {
         if (fields.canView(RESOURCE, "capacity")) value.capacity = item.getCapacity();
         if (fields.canView(RESOURCE, "quantity")) value.quantity = item.getQuantity();
         if (fields.canView(RESOURCE, "mark")) value.mark = item.getMark();
+        if (fields.canView(RESOURCE, "bundleCode")) value.bundleCode = item.getBundleCode();
         if (fields.canView(RESOURCE, "createTime")) value.createTime = item.getCreateTime();
         return value;
     }
@@ -469,12 +478,17 @@ public class PackingService {
         // 每个来源行独立分箱，余数生成尾箱。分配顺序与库存行录入顺序一致。
         int boxCount = doc.lines.stream().mapToInt(line -> (count(line.quantity) + plan.capacity - 1) / plan.capacity).sum();
         var boxCodes = numbers.generateOrderNos(BizOrderTypeEnum.STOCK_CARTON, boxCount).iterator();
-        var unitCodes = numbers.generateOrderNos(BizOrderTypeEnum.STOCK_PIECE, plan.quantity).iterator();
+        // 原销售行已经预发的件码优先，未预发行继续按统一编号生成。
+        var reserved = stocks.packingCodes(doc, doc.lines, true);
+        int missing = plan.quantity - reserved.values().stream().mapToInt(List::size).sum();
+        var generated = missing == 0 ? Collections.<String>emptyIterator()
+                : numbers.generateOrderNos(BizOrderTypeEnum.STOCK_PIECE, missing).iterator();
         var rows = new ArrayList<PackingBoxEntity>();
         var units = new ArrayList<PackingPieceEntity>();
         for (var line : doc.lines) {
             // 单箱归属由数据库主键确定，禁止按画面行号调整归属。
             int left = count(line.quantity);
+            var unitCodes = reserved.containsKey(line.id) ? reserved.get(line.id).iterator() : generated;
             while (left > 0) {
                 var box = newBox(plan.id, boxCodes.next());
                 // 按每箱稳定键独立写入同一批发箱时的默认扩展值。
@@ -536,6 +550,10 @@ public class PackingService {
         change.version = plan.version;
         var condition = Wrappers.lambdaUpdate(PackingEntity.class).eq(PackingEntity::getId, plan.id)
                 .eq(PackingEntity::getStatus, previous);
+        // 只有合箱事务可建立或清除外箱关系，原表单和单计划过账均不得修改。
+        if (operation == Operation.combine || operation == Operation.uncombine) {
+            condition.set(PackingEntity::getBundleCode, plan.bundleCode);
+        }
         check(plans.update(change, scopes.update(condition, SCOPE, PackingEntity::getDepartmentId)) == 1,
                 "计划已变化，请刷新");
         plan.version = change.version;
@@ -582,8 +600,7 @@ public class PackingService {
         var ids = stocks.packingSources(kind, sourceIds, false).stream().map(StockDocument::getId).toList();
         if (ids.isEmpty()) return Map.of();
         var query = Wrappers.lambdaQuery(PackingEntity.class).select(PackingEntity::getId, PackingEntity::getDocumentId)
-                .in(PackingEntity::getDocumentId, ids).eq(PackingEntity::getKind, kind.name())
-                .ne(PackingEntity::getStatus, Stage.CANCELLED.name());
+                .in(PackingEntity::getActiveSource, ids).eq(PackingEntity::getKind, kind.name());
         var allowed = plans.selectList(scopes.query(query, SCOPE, PackingEntity::getDepartmentId));
         if (allowed.isEmpty()) return Map.of();
         var pending = pieces.selectList(Wrappers.lambdaQuery(PackingPieceEntity.class).select(PackingPieceEntity::getPlanId)
@@ -611,6 +628,128 @@ public class PackingService {
         if (operation == Operation.post || operation == Operation.reverse) {
             RequestUtil.requireOpenRoute("POST /openapi/stock/" + kind.name() + "/transitions/" + operation.name());
         }
+    }
+
+    /** 复核每只内箱稽查、上盘和件码状态，返回当前计划的全部应扫箱贴。 */
+    private List<String> checkedBoxes(PackingEntity plan) {
+        visible("boxes", "boxCode", "boxStatus", "quantity", "pieces", "packed", "stopped", "weight");
+        // 已上托盘的箱贴不能重复参与发货。
+        var rows = cartons(plan.id);
+        check(!rows.isEmpty() && rows.stream().allMatch(box -> Seal.CHECKED.name().equals(box.boxStatus) && box.weight != null),
+                "请先完成全部箱贴称重、封箱和稽查");
+        pallets.guardBoxes(rows.stream().map(PackingBoxEntity::getId).toList());
+        // 仅原计划有效件码可参与过账。
+        var units = contents(plan.id, null);
+        check(units.size() == plan.quantity && units.stream().allMatch(unit -> unit.packed && !unit.stopped),
+                "计划仍有未装或停用的单件码");
+        return rows.stream().map(PackingBoxEntity::getBoxCode).toList();
+    }
+
+    /** 一个外箱只能采用相同的库存方向、仓库、客户及单位，不能放宽任一内箱计划的上限。 */
+    static void checkBundle(List<PackingEntity> group, List<StockDocument> docs) {
+        // 装箱来源已由库存服务校验为非空、单一单位的整单明细。
+        var first = docs.getFirst();
+        check(first.warehouseId != null && (!StockKind.sale.name().equals(first.kind) || first.customerId != null)
+                && docs.stream().allMatch(doc -> first.kind.equals(doc.kind) && first.warehouseId.equals(doc.warehouseId)
+                && Objects.equals(first.customerId, doc.customerId) && Objects.equals(first.factoryId, doc.factoryId)
+                && first.lines.getFirst().unit.equals(doc.lines.getFirst().unit)), "请勾选同类、同仓、同一往来单位和计量单位的计划");
+        // 保留计划约定，不能通过合箱绕过每箱限额。
+        int quantity = group.stream().mapToInt(PackingEntity::getQuantity).sum();
+        check(group.stream().allMatch(plan -> quantity <= plan.capacity), "合箱总件数超过所选计划中最小的每箱上限");
+    }
+
+    /** 根据已核验的计划查整组，不能借当前用户只可见一部分计划而拆开外箱。 */
+    private List<PackingEntity> members(String code) {
+        return plans.selectList(Wrappers.lambdaQuery(PackingEntity.class)
+                .select(PackingEntity::getId, PackingEntity::getQuantity)
+                .eq(PackingEntity::getBundleCode, code));
+    }
+
+    /** 柜单已按销售及计划来源锁定原库存单，返回内部占量互查所需的销售单到计划映射。 */
+    @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
+    public Map<Long, Long> transportLinks(Set<Long> planIds, Set<Long> saleIds) {
+        if (planIds.isEmpty() && saleIds.isEmpty()) return Map.of();
+        // 只返回同一销售出库对应的有效计划键，不向界面及开放应用投影。
+        return plans.selectList(Wrappers.lambdaQuery(PackingEntity.class)
+                .select(PackingEntity::getId, PackingEntity::getDocumentId)
+                .eq(PackingEntity::getKind, StockKind.sale.name()).eq(PackingEntity::getStatus, Stage.POSTED.name())
+                .and(q -> q.in(!planIds.isEmpty(), PackingEntity::getId, planIds)
+                        .or(!planIds.isEmpty() && !saleIds.isEmpty()).in(!saleIds.isEmpty(), PackingEntity::getActiveSource, saleIds)))
+                .stream().collect(Collectors.toMap(PackingEntity::getDocumentId, PackingEntity::getId));
+    }
+
+    /** 装运已逐行核验并锁定来源，再校验整箱齐套。不能借销售原单绕开合箱占用。 */
+    @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
+    public void requireWholeBundles(Map<Long, BigDecimal> quantities, Set<Long> sales) {
+        if (!sales.isEmpty()) {
+            check(!plans.exists(Wrappers.lambdaQuery(PackingEntity.class).in(PackingEntity::getActiveSource, sales)
+                    .isNotNull(PackingEntity::getBundleCode)), "已合箱的销售单请从装箱计划整箱装运");
+        }
+        if (quantities.isEmpty()) return;
+        // 仅处理此次提交的计划，不按可见范围过滤整箱成员。
+        var bundled = plans.selectList(Wrappers.lambdaQuery(PackingEntity.class).select(PackingEntity::getBundleCode)
+                .in(PackingEntity::getId, quantities.keySet()).isNotNull(PackingEntity::getBundleCode));
+        for (var code : bundled.stream().map(PackingEntity::getBundleCode).distinct().toList()) {
+            check(members(code).stream().allMatch(plan -> quantities.containsKey(plan.id)
+                            && quantities.get(plan.id).compareTo(BigDecimal.valueOf(plan.quantity)) == 0),
+                    "同一外箱内所有计划必须整单装入同一预装柜");
+        }
+    }
+
+    /** 同一仓库先按库存单升序加锁，再复核每份计划版本和完整箱贴，任意原单失败整组回滚。 */
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    public String bundle(Operation operation, PackingUpdateDTO.Bundle input) {
+        check(operation == Operation.combine || operation == Operation.uncombine, "合箱操作无效");
+        permit(operation);
+        // 合箱权限不替代原有过账和冲销权限。
+        boolean combining = operation == Operation.combine;
+        var movement = combining ? Operation.post : Operation.reverse;
+        permit(movement);
+        RequestUtil.requireOpenRoute("PUT /openapi/stock/packing/actions/" + movement.name());
+        visible("status", "kind", "quantity", "capacity", "bundleCode", "boxes", "boxCode");
+        // 仅接收明确勾选的原计划，不能重复或跨类。
+        var ids = input.plans().stream().map(PackingUpdateDTO.Member::id).collect(Collectors.toSet());
+        check(ids.size() == input.plans().size(), "合箱计划不能重复");
+        var before = ids.stream().map(id -> read(id, false)).toList();
+        var kind = StockKind.valueOf(before.getFirst().kind);
+        check(before.stream().allMatch(row -> kind.name().equals(row.kind)), "请选择同一来源类别的计划");
+        verifyStockRoute(kind, movement);
+        // 原库存入口一次锁齐所有仓库和单据，期间撤权则不再写入。
+        var docs = stocks.packingSources(kind, before.stream().map(PackingEntity::getDocumentId).sorted().toList(), true);
+        require(docs.size() == ids.size());
+        RequestUtil.verifyCurrentSession();
+        // 取锁后重读计划，不能用旧版选中行覆盖已发生的调整。
+        var group = new ArrayList<PackingEntity>();
+        for (var member : input.plans()) {
+            var plan = read(member.id(), false);
+            check(member.version().equals(plan.version) && (combining ? Stage.DRAFT : Stage.POSTED).name().equals(plan.status),
+                    "计划版本或状态已变化，请重新选择");
+            group.add(plan);
+        }
+        checkBundle(group, docs);
+        // 外箱引用在过账和冲销时与所有原单在一个事务内切换。
+        String code;
+        if (combining) {
+            check(group.stream().allMatch(plan -> plan.bundleCode == null), "计划已合箱");
+            exact(input.codes(), group.stream().flatMap(plan -> checkedBoxes(plan).stream()).toList());
+            code = numbers.generateOrderNo(BizOrderTypeEnum.STOCK_CARTON);
+        } else {
+            code = input.codes().getFirst();
+            check(input.codes().size() == 1 && group.stream().allMatch(plan -> code.equals(plan.bundleCode))
+                    && members(code).size() == ids.size(), "请扫描原外箱码，并勾选该箱下全部计划");
+            group.forEach(plan -> transport.getObject().guardPacking(plan.id));
+        }
+        for (var plan : group) {
+            // 必须先完成所有计划状态变更，库存守卫才能核验本次过账方向。
+            var previous = plan.status;
+            plan.status = (combining ? Stage.POSTED : Stage.DRAFT).name();
+            plan.bundleCode = combining ? code : null;
+            persist(plan, previous, operation);
+        }
+        for (var doc : docs) {
+            stocks.transition(kind, movement.name(), new StockUpdateDTO.Transition(doc.id, doc.version));
+        }
+        return code;
     }
 
     /** 装箱入口 -> 校验授权及计划阶段 -> 执行受控动作 -> 同事务推进原库存单。 */
@@ -644,19 +783,12 @@ public class PackingService {
                 plan.status = Stage.CANCELLED.name();
             }
             case post -> {
-                visible("boxes", "boxCode", "boxStatus", "quantity", "pieces", "packed", "stopped", "weight");
-                var rows = cartons(plan.id);
-                check(rows.stream().allMatch(box -> Seal.CHECKED.name().equals(box.boxStatus) && box.weight != null),
-                        "请先完成全部箱贴称重、封箱和稽查");
-                exact(input.codes(), rows.stream().map(PackingBoxEntity::getBoxCode).toList());
-                pallets.guardBoxes(rows.stream().map(PackingBoxEntity::getId).toList());
-                var units = contents(plan.id, null);
-                check(units.size() == plan.quantity && units.stream().allMatch(unit -> unit.packed && !unit.stopped),
-                        "计划仍有未装或停用的单件码");
+                exact(input.codes(), checkedBoxes(plan));
                 plan.status = Stage.POSTED.name();
             }
             case reverse -> {
                 check(stage == Stage.POSTED, "只有已过账装箱计划可冲销");
+                check(plan.bundleCode == null, "该计划已合箱，请勾选同一外箱下全部计划并解除合箱冲销");
                 transport.getObject().guardPacking(plan.id);
                 plan.status = Stage.DRAFT.name();
             }

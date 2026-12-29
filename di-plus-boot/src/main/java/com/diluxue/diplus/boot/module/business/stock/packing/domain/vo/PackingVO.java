@@ -49,6 +49,9 @@ public class PackingVO implements PageDesignService.Row {
     /** 唛头。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "唛头", order = 70, editable = true)
     public String mark;
+    /** 联合过账后共用的外箱条码。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "外箱码", order = 75)
+    public String bundleCode;
     /** 创建时间。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "创建时间", order = 80)
     public LocalDateTime createTime;
