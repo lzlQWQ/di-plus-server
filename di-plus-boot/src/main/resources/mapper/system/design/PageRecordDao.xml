@@ -186,7 +186,7 @@
                         <when test="warehouseEdit.kind.name() == 'WAREHOUSES'">
                             AND t.warehouse_id IN
                             <foreach collection="warehouseEdit.warehouseIds" item="wid" open="(" close=")" separator=",">#{wid}</foreach>
-                            <if test="module == 'stockTransfer'">
+                            <if test="module == 'stockTransfer' or module == 'stockTooltransfer' or module == 'stockConsumetransfer'">
                                 AND t.target_warehouse_id IN
                                 <foreach collection="warehouseEdit.warehouseIds" item="wid" open="(" close=")" separator=",">#{wid}</foreach>
                             </if>
@@ -257,6 +257,7 @@
                     </if>
                 </if>)
         </if>
+        <bind name="warehouseQuery" value="_parameter"/>
         <include refid="warehouseRange"/>
         <if test="ids != null">
             <choose>
@@ -322,6 +323,25 @@
     </select>
     <!-- 工作区查询、锁定和单据版本推进复用相同仓库条件。 -->
     <sql id="warehouseRange">
+        <!-- 选单、工作簿、历史和扩展变更同主单逐行检查类别，调拨或盘点任一行越权则整单排除。 -->
+        <if test="module == 'stockCount' and !warehouseQuery.countFinished()">
+            AND NOT EXISTS (SELECT 1 FROM stock_line sl
+                WHERE sl.document_id=t.id AND sl.deleted=0 AND sl.style_id IS NOT NULL)
+        </if>
+        <if test="module == 'stockTransfer' or module == 'stockCount'">
+            <bind name="fabricAllowed" value="warehouseQuery.transferFabric()"/>
+            <bind name="accessoryAllowed" value="warehouseQuery.transferAccessory()"/>
+            <if test="!fabricAllowed or !accessoryAllowed">
+                AND NOT EXISTS (
+                    SELECT 1 FROM stock_line sl
+                    LEFT JOIN material_item mi ON mi.id=sl.material_id AND mi.deleted=0
+                    WHERE sl.document_id=t.id AND sl.deleted=0 AND sl.material_id IS NOT NULL
+                    AND (mi.accessory_flag IS NULL
+                        <if test="!fabricAllowed">OR mi.accessory_flag=0</if>
+                        <if test="!accessoryAllowed">OR mi.accessory_flag=1</if>)
+                )
+            </if>
+        </if>
         <foreach collection="warehouses" item="w">
             <if test="w.kind.name() != 'ALL'">
                 AND (1=0
@@ -333,7 +353,7 @@
                 <if test="w.kind.name() == 'WAREHOUSES'">
                     OR <choose><when test="source == 'basicWarehouse'">t.id</when><otherwise>t.warehouse_id</otherwise></choose> IN
                     <foreach collection="w.warehouseIds" item="wid" open="(" close=")" separator=",">#{wid}</foreach>
-                    <if test="module == 'stockTransfer'">
+                    <if test="module == 'stockTransfer' or module == 'stockTooltransfer' or module == 'stockConsumetransfer'">
                         AND t.target_warehouse_id IN
                         <foreach collection="w.warehouseIds" item="wid" open="(" close=")" separator=",">#{wid}</foreach>
                     </if>
@@ -376,6 +396,7 @@
                 <when test="scope != null">AND (<include refid="baseRange"/>)</when>
                 <otherwise>AND 1=0</otherwise>
             </choose>
+            <bind name="warehouseQuery" value="q"/>
             <include refid="warehouseRange"/>
         </if>
     </update>

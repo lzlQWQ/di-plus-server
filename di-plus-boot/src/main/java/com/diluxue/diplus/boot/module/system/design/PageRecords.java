@@ -76,7 +76,24 @@ public class PageRecords {
     public record Query(String module,String source,String table,String kind,boolean route,boolean style,
                         boolean showCode,boolean showName,boolean writable,ResolvedDataScope scope,
                         List<ResolvedDataScope> warehouses,List<Long> ids,String keyword,List<Filter> filters,
-                        int offset,int limit,Long id,boolean lock,boolean canTransfer,ResolvedDataScope warehouseEdit) {}
+                        int offset,int limit,Long id,boolean lock,boolean canTransfer,ResolvedDataScope warehouseEdit) {
+        /** 调拨与盘点共用库存明细，但使用各自的分类权限。 */
+        public boolean transferFabric() {
+            // 不信任外部传入的类别或筛选值。
+            return granted((stockCount.name().equals(module) ? stockCount : stockTransfer).prefix + "fabric");
+        }
+
+        /** 与库存调拨原单一致，按当前请求读取辅料授权 -> 混合行须同时通过。 */
+        public boolean transferAccessory() {
+            // 类别权限与仓库查询和操作权限分别求交。
+            return granted((stockCount.name().equals(module) ? stockCount : stockTransfer).prefix + "accessory");
+        }
+
+        /** 成品盘点独立授权，未授权时不得通过动态工作区选中成品批次。 */
+        public boolean countFinished() {
+            return stockCount.name().equals(module) && granted(stockCount.prefix + "finished");
+        }
+    }
 
     /** 核对入口和实际来源 -> 校验仓库、规格或来源限制 -> 普通页面返回原配置，SKU 只提供已授权的只读主字段及列布局。 */
     public Schema schema(PageModule m) {
@@ -111,9 +128,25 @@ public class PageRecords {
                 result.buttons(),result.appearance().withPreset(null));
     }
 
+    /**
+     * 校验原页查询权 -> 以不含人员关联扩展的原范围及仓库范围求交 -> 任一缺失拒绝全批。
+     * @param module 已核验独立打印权限的来源
+     * @param ids 非空且无重复的已保存主键
+     * @return 当前可见的动态字段目录
+     */
+    Schema printSchema(PageModule module, List<Long> ids) {
+        require(!module.extensionOnly());
+        // 包含原单查询、投影和仓库档案权限检查。
+        var visible = schema(module);
+        // 先收窄来源集合，再用同一组被选主键核对真实记录数，禁用本人关联额外读取。
+        var criteria = query(module, null, ids, null, null, 0, ids.size(), false);
+        require(criteria.ids() != null && ids.containsAll(criteria.ids()) && dao.count(criteria) == ids.size());
+        return visible;
+    }
+
     /** 历史只允许由原单入口读取。用原始范围复核记录，不把本人关联只读扩展为历史访问。 */
     List<Field> historyFields(PageModule module, Long id) {
-        require(!module.projection());
+        require(!module.projection() && !module.extensionOnly());
         var schema = schema(module);
         var matches = dao.rows(query(module,null,List.of(id),null,null,0,1,false));
         require(matches.size()==1 && id.equals(matches.getFirst().getId()));
@@ -198,6 +231,11 @@ public class PageRecords {
             // 送货不产生仓库记录，读取范围由采购来源和送货单共同决定。
             subset=supply.deliveryIds(m.supply(),subset);
         }
+        // 物料加工复核生产订单，入库触发的领料复核实际触发单。动态列列表、导出和模板均在计数之前求交。
+        if (m==cooperationMaterial || m==cooperationFabricissue || m==cooperationAccessoryissue) {
+            subset=Objects.requireNonNull(cooperation.getObject().extensionIssueIds(m.cooperation(),
+                    id==null ? subset : List.of(id), id==null && linkedRead));
+        }
         // 生产订单、制单、仓库等来源范围在业务服务精确求交，必须先过滤再计数分页。
         if (m==orderTask) subset=Objects.requireNonNull(tasks.getObject().extensionIds(id==null ? subset : List.of(id)));
         if (m==materialPricing) subset=Objects.requireNonNull(pricing.getObject().extensionIds(id==null ? subset : List.of(id)));
@@ -244,6 +282,7 @@ public class PageRecords {
     /** 核对主表及来源权限 -> 按相同条件计数与分页 -> 规格按款号回填，普通单据按主键回填。 */
     @Transactional(readOnly=true)
     public Listing list(PageModule m,String keyword,String filter,int page,int size,List<Long> ids) {
+        require(!m.extensionOnly());
         schema(m);
         check(page>0 && page<=1000000 && size>0 && size<=1000 && (ids==null || ids.size()<=1000)
                 && (keyword==null || keyword.length()<=100),"分页或筛选范围无效");
@@ -254,6 +293,7 @@ public class PageRecords {
     /** 复核导出权 -> 财务、制单和通知使用原始范围，其他入口保留原策略 -> 按同一范围计数及回填。 */
     @Transactional(readOnly=true)
     public Listing exportRows(PageModule m,String keyword,String filter) {
+        require(!m.extensionOnly());
         // 模板和直接导出均须取得对应模块和投影来源的导出权。
         excel(m,false);
         check(keyword==null || keyword.length()<=100,"筛选范围无效");
@@ -275,6 +315,7 @@ public class PageRecords {
     }
 
     public Schema excel(PageModule m,boolean writing) {
+        require(!m.extensionOnly());
         require(granted(m.prefix+(writing ? "import" : "export")));
         if (writing) require(writable(m));
         if (m.projection()) require(allowed(m.source,"export"));
@@ -283,6 +324,7 @@ public class PageRecords {
 
     /** 选择原单隔离级别 -> 按主键顺序加锁并写入，任一行不可写或有冲突则全批回滚。 */
     public int update(PageModule m,List<Patch> patches) {
+        require(!m.extensionOnly());
         // 有来源的单据等待锁后需要重读来源与状态，其他模块沿用默认隔离级别。
         var tx=new TransactionTemplate(transactions);
         // 各请求独立设置事务隔离级别，避免影响并发请求。

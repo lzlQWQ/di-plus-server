@@ -106,6 +106,43 @@ public class PageWorkbook {
                 .collect(Collectors.joining("\n"));
     }
 
+    /** 只读报表不接受工作簿回写指令，文本原样导出，保留开头的井号。 */
+    public static String reportText(Visible column, List<String> values) {
+        if (column.field().kind() == Kind.TEXT && values != null && !values.isEmpty()) return values.getFirst();
+        return display(column, values);
+    }
+
+    /** 用同一份实时授权布局裁剪报表导出列和可排序列，兼容旧版没有外观配置的布局。 */
+    public static List<Visible> reportColumns(Schema schema) {
+        var hidden = schema.appearance() == null ? null : schema.appearance().hidden();
+        return schema.fields().stream().filter(item -> !item.field().detail() && item.field().active()
+                && item.field().inList() && (hidden == null || !hidden.contains(item.field().code()))).toList();
+    }
+
+    /**
+     * 只对来源已授权的单头查询列排序。调用方先按记录范围取数并填充可读值，分页和导出共用裁剪后的顺序。
+     * 字典和人员按工作簿可见标签排序，不能用原始 ID 推断不可见人员。
+     */
+    public static <T> void sortRows(List<T> rows, Schema schema, String code, Boolean asc,
+                                    Function<T, Map<String, List<String>>> values) {
+        // 目录必须来自当前请求，拒绝任意属性路径、失效条件和未公开的明细字段。
+        check(asc != null, "请指定来源列排序方向");
+        var column = reportColumns(schema).stream().filter(item -> item.field().code().equals(code)
+                && item.field().searchable()).findFirst().orElseThrow(() -> new BusinessException("来源排序列不可用，请重置筛选条件"));
+        // 每条记录只解析一次展示名，不把不可见的原始选项带入比较。
+        var labels = new IdentityHashMap<T, String>();
+        for (var row : rows) {
+            // 只读取已裁剪的当前列，缺失和空白统一排在有值记录之后。
+            var data = values.apply(row);
+            var label = reportText(column, data == null ? null : data.get(code));
+            if (!label.isBlank()) labels.put(row, label);
+        }
+        // 十进制按原始精度比较，日期按规范年月日字符串比较，同值保持来源顺序。
+        Comparator<String> compare = column.field().kind() == Kind.NUMBER
+                ? Comparator.comparing(java.math.BigDecimal::new) : String.CASE_INSENSITIVE_ORDER;
+        rows.sort(Comparator.comparing(labels::get, Comparator.nullsLast(asc ? compare : compare.reversed())));
+    }
+
     /** 根据授权后的列选项解析单元格；人员必须以唯一姓名匹配，重名或越权时拒绝。 */
     public static List<String> parse(Visible f,String cell,int row) {
         if (CLEAR.equals(cell)) return List.of();
@@ -153,8 +190,16 @@ public class PageWorkbook {
     private record DetailSheet(int revision, Integer groupVersion, List<Visible> fields, Map<String,DetailColumn> rows) {}
 
     private DetailSheet details(PageModule module,String section,Object record,boolean writing) {
-        var schema = records.excel(module,writing);
         check(DetailColumn.sections(module.name()).containsKey(section),"未知明细分组");
+        Schema schema;
+        if (module.extensionOnly()) {
+            // 只处理原业务控制器按范围、版本及状态核准的行，不开放通用主表查询和更新。
+            require(!module.projection() && granted(module.prefix+(writing ? "import" : "export")));
+            String permission = DetailColumn.permission(section);
+            require(access.canView(module.source,permission));
+            if (writing) require(granted(module.updatePermission()) && access.canEdit(module.source,permission));
+            schema = records.schema(module);
+        } else schema = records.excel(module,writing);
         String group = DetailColumn.group(section);
         var columns = schema.fields().stream().filter(v -> section.equals(v.field().section()) && (!writing || v.edit())).toList();
         require(!columns.isEmpty());
@@ -165,10 +210,10 @@ public class PageWorkbook {
                     "尚未保存或已审核的路线不允许导入");
         }
         // 客户的状态是启停标志。可编辑性由客户接口按审核状态和外部下发标志复核。
-        if (writing && module != PageModule.customer && bean.isReadableProperty("status")) {
+        if (writing && !module.extensionOnly() && module != PageModule.customer && bean.isReadableProperty("status")) {
             // 调整组仅能填入已审单的待提交申请，不开放已审原单普通明细。
             boolean adjustment = (module == PageModule.cooperationProcess || module == PageModule.cooperationMaterial)
-                    && ("adjustmentCrafts".equals(section) || "adjustmentTerms".equals(section));
+                    && DetailColumn.adjustment(section);
             check((adjustment ? "APPROVED" : "DRAFT").equals(bean.getPropertyValue("status")),"当前状态不允许导入");
         }
         Integer groupVersion = null;

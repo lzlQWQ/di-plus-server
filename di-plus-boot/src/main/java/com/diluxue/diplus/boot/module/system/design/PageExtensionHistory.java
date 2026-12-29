@@ -55,7 +55,7 @@ public class PageExtensionHistory {
     public History query(PageModule module, Long id, Long before) {
         require(RequestUtil.getOpenAccount() == null && RequestUtil.getInterfaceEntry() != ApiEntryEnum.OPEN_API
                 && RequestUtil.getRequestUserId() != null && granted("support:dataChangeLog:query")
-                && granted("support:dataChangeLog:detail") && !module.projection());
+                && granted("support:dataChangeLog:detail") && !module.projection() && !module.extensionOnly());
         require(id != null && id > 0 && (before == null || before > 0));
         var visible = new LinkedHashMap<String,Field>();
         var sections = new HashSet<String>();

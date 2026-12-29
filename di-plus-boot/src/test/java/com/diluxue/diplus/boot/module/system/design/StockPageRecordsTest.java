@@ -159,6 +159,23 @@ class StockPageRecordsTest {
         RequestUtil.remove();
     }
 
+    /** 入库触发领料 -> 工作区选中范围和导出模板均先核对有权的实际触发单，再统计或读值。 */
+    @Test void processingIssuesNarrowRowsBeforeExtensionCountsAndExports() {
+        for (var module : List.of(PageModule.cooperationMaterial, PageModule.cooperationFabricissue, PageModule.cooperationAccessoryissue)) {
+            var grants = new UserPermission();
+            grants.setPermissionList(List.of(module.queryPermission(), module.prefix + "export"));
+            RequestUtil.setPermissionSource(() -> grants);
+            var selected = List.of(10L, 11L);
+            when(cooperation.extensionIssueIds(module.cooperation(), selected, true)).thenReturn(List.of(11L));
+            when(cooperation.extensionIssueIds(module.cooperation(), null, true)).thenReturn(List.of());
+            records.list(module, null, null, 1, 20, selected);
+            records.exportRows(module, null, null);
+            verify(dao).count(argThat(q -> q.module().equals(module.name()) && List.of(11L).equals(q.ids())));
+            verify(dao).count(argThat(q -> q.module().equals(module.name()) && List.of().equals(q.ids())));
+            verify(cooperation).extensionIssueIds(module.cooperation(), null, true);
+        }
+    }
+
     /** 检查规格投影 -> 缺任一来源授权时拒绝 -> 允许后仅返回主表可见列，禁用编辑及原档通知。 */
     @Test void skuProjectionCannotEscalateToSourceActionsOrBypassTargetFields() {
         // 先授予目标页全部操作权，但不含款号查询。

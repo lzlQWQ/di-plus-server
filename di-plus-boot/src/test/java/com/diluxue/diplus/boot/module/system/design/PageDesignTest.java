@@ -550,6 +550,46 @@ class PageDesignTest {
         }
     }
 
+    /** 送检按实际来源校验配码，抵扣按库存或在途分别锁定来源。 */
+    @Test void inspectionAndReservationRequiredFieldsFollowTheirSource() {
+        // 送检必填不要求同时选择两类来源。
+        assertEquals(java.util.Set.of("number","date","batchQty","inspectionQty","badQty","lines"),
+                protectedFields("finishedInspection"));
+        assertEquals(java.util.Set.of("inspectionStage","minorQty","majorQty","remark"),configurable("finishedInspection"));
+        // 抵扣仅允许对备注配置公司规则。
+        for (String resource:List.of("supplyHold","supplyTransit")) {
+            String source=resource.equals("supplyHold") ? "sourceId" : "purchaseId";
+            assertEquals(java.util.Set.of("remark"),configurable(resource));
+            assertEquals(java.util.Set.of("number","bizDate",source,"demand","quantity"),protectedFields(resource));
+        }
+    }
+
+    /** 查询结构之外的通用读写必须先拒绝，避免仅凭表名访问须复核原单的记录。 */
+    @Test void independentExtensionsRejectGenericDataAccess() {
+        // 模拟管理员，证明通用端点不能因为管理权限而跳过业务范围。
+        var user=mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(user);
+        try {
+            var records=mock(PageRecords.class,org.mockito.Mockito.CALLS_REAL_METHODS);
+            // 独立理化单与报表备注均必须隔离，新增同类模块自动覆盖。
+            assertTrue(PageModule.stockFinishedNote.extensionOnly());
+            assertTrue(PageModule.qualityPhysical.extensionOnly());
+            for (var module:PageModule.values()) {
+                if (!module.extensionOnly()) continue;
+                assertFalse(allowed(module.name(),"webhook"));
+                assertThrows(com.diluxue.diplus.base.common.exception.BusinessException.class,()->records.printSchema(module,List.of(1L)));
+                assertThrows(com.diluxue.diplus.base.common.exception.BusinessException.class,()->records.historyFields(module,1L));
+                assertThrows(com.diluxue.diplus.base.common.exception.BusinessException.class,()->records.list(module,null,null,1,10,List.of(1L)));
+                assertThrows(com.diluxue.diplus.base.common.exception.BusinessException.class,()->records.excel(module,true));
+                assertThrows(com.diluxue.diplus.base.common.exception.BusinessException.class,()->records.exportRows(module,null,null));
+                assertThrows(com.diluxue.diplus.base.common.exception.BusinessException.class,()->records.update(module,List.of()));
+            }
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
     @Test void scheduleDefaultsRespectDateLockAndStatusPermissions() {
         String resource="supplySchedule";
         assertEquals(java.util.Set.of("mpsLineId","remark"),configurable(resource));
@@ -680,6 +720,9 @@ class PageDesignTest {
         var count=new PageRecords.Query("stockCount","stockCount","stock_document","count",
                 false,false,false,false,true,self,List.of(warehouses),null,null,List.of(),0,20,null,false,false,warehouses);
         sql=rows.getBoundSql(count).getSql();
+        // 未获任一类别时，动态工作区与盘点列表按同一单据的全部批次排除。
+        assertTrue(sql.contains("sl.style_id IS NOT NULL") && sql.contains("mi.accessory_flag=0")
+                && sql.contains("mi.accessory_flag=1") && sql.contains("sl.document_id=t.id"),sql);
         assertFalse(sql.contains("target_warehouse_id") || sql.contains("t.number"),sql);
         assertFalse(sql.contains("source_type"),sql);
         for (var module : List.of(PageModule.supplyFabricQuality,PageModule.supplyAccessoryQuality)) {

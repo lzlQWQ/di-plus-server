@@ -263,6 +263,8 @@ public class PageDesignService implements DictService.ReferenceGuard {
         }
         // 排产只允许制单明细和备注追加必填，锁排与产能余量由独立操作维护。
         if (module==PageModule.supplySchedule) return Set.of("mpsLineId","remark");
+        // 抵扣来源和用量由原单强制检查，额外规则只开放给备注。
+        if (module==PageModule.supplyHold || module==PageModule.supplyTransit) return Set.of("remark");
         // 抽检量只在抽检时存在，不允许公司规则使全检也必须填写。
         if (module.supply() != null && (module.supply().inspection() || module.supply().delivery())) {
             // 排除系统必填和条件性数量，检验项目、不良说明、备注可追加规则。
@@ -270,6 +272,8 @@ public class PageDesignService implements DictService.ReferenceGuard {
             keys.removeAll(module.supply().required);
             // 抽样配置、卷匹和疵点取决于检验方式及来源，不能作为所有单据的固定要求。
             keys.removeAll(Set.of("sampleQuantity","samplingLevel","qualityLevel","rolls","flaws","tests"));
+            // 送货需求由来源配码组合而成，原单存在无需求的采购，不能作为单头固定要求。
+            if (module.supply().delivery()) keys.remove("demand");
             return keys;
         }
         var stock = module.stock();
@@ -290,7 +294,10 @@ public class PageDesignService implements DictService.ReferenceGuard {
             }
             case salesOrder -> keys.addAll(List.of("shop","remark"));
             // 制单、日历的备注可配置。制单关联是通知上的条件项，不能强制填写。
-            case mpsOrder,workday,orderTask,finishedInspection -> keys.add("remark");
+            case mpsOrder,workday,orderTask,costShare -> keys.add("remark");
+            case cuttingPlan -> keys.addAll(List.of("marker","markerLength","layers","ratio","bundleSize","actualQty","remark"));
+            // 两类来源通用的检验阶段和缺陷数可由公司设为必填。
+            case finishedInspection -> keys.addAll(List.of("inspectionStage","minorQty","majorQty","remark"));
             // 价格、损耗与供应商，以及客户方案与抽检档位均有互斥的条件项。
             case materialPricing -> keys.addAll(List.of("spec","colorCode","validTo","remark"));
             case noticeFabric,noticeAccessory -> keys.addAll(List.of("dueDate","remark"));
@@ -333,8 +340,9 @@ public class PageDesignService implements DictService.ReferenceGuard {
             fixed.addAll(List.of("number", "lines"));
             return fixed;
         }
-        // 排产、送货与检验均按供应链原单保护单号和固定字段。
-        if (module.supply() != null && (module.supply().inspection() || module.supply().delivery() || module==PageModule.supplySchedule)) {
+        // 排产、抵扣、送货与检验均按供应链原单保护单号和固定字段。
+        if (module.supply() != null && (module.supply().inspection() || module.supply().delivery()
+                || module==PageModule.supplySchedule || module==PageModule.supplyHold || module==PageModule.supplyTransit)) {
             // 使用原单必填集合副本，避免修改共享目录。
             var fixed = new LinkedHashSet<>(module.supply().required);
             // 自动生成的单号不能隐藏。
@@ -354,8 +362,11 @@ public class PageDesignService implements DictService.ReferenceGuard {
             case basicWarehouseRule -> Set.of("name", "business", "warehouseId");
             case materialItem, materialAccessory -> Set.of("code", "name", "categoryId", "purchaseUnitId", "processUnitId");
             case salesOrder -> Set.of("number","date","customerId","dueDate","lines");
+            case costShare -> Set.of("number","date","subject","expense","projects");
+            case cuttingPlan -> Set.of("number","mpsLineId","cutDate","quantity");
             case orderTask -> Set.of("number","productionId","title","assigneeId","dueDate");
-            case finishedInspection -> Set.of("number","date","mpsId","mpsLineId","batchQty","inspectionQty","badQty","lines");
+            // 制单和样单二选一，来源主键及配码由检验服务按实际来源成对校验。
+            case finishedInspection -> Set.of("number","date","batchQty","inspectionQty","badQty","lines");
             case materialPricing -> Set.of("materialId","unitName","minQty","validFrom");
             case qualityPlan -> Set.of("name","kind","effectiveDate");
             case mpsOrder -> Set.of("number","date","productionId","dueDate","lines");
@@ -403,6 +414,8 @@ public class PageDesignService implements DictService.ReferenceGuard {
 
     static boolean allowed(String resource, String op) {
         if (!PREFIX.containsKey(resource)) return false;
+        // 独立扩展页面没有通用回调来源，管理员也不可注册或执行。
+        if ("webhook".equals(op) && PageModule.valueOf(resource).extensionOnly()) return false;
         return granted("webhook".equals(op) ? PageModule.valueOf(resource).webhookPermission() : PREFIX.get(resource)+op);
     }
 
@@ -636,7 +649,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
                         // 以业务状态枚举为准，阻止保存当前页面无法识别的默认值。
                         check(Arrays.stream(FinanceKind.Status.values()).anyMatch(status -> status.name().equals(value)), "状态无效");
                     } else if (module==PageModule.salesOrder) {
-                        check(Set.of("DRAFT","APPROVED","CLOSED","VOID").contains(value),"状态无效");
+                        check(Set.of("DRAFT","SUBMITTED","APPROVED","CLOSED","VOID").contains(value),"状态无效");
                     } else if (module==PageModule.orderTask) {
                         check(Set.of("PENDING","ACCEPTED","COMPLETED","CANCELLED").contains(value),"任务状态无效");
                     } else if (module==PageModule.materialPricing) {
@@ -947,12 +960,15 @@ public class PageDesignService implements DictService.ReferenceGuard {
     }
 
     private boolean visible(String resource, Field field) {
+        // 分项入口要求同时查看采购价和状态，筛选和导出也不可旁路。
+        if ("materialPricing".equals(resource) && "parts".equals(field.section())
+                && (!access.canView(resource,"price") || !access.canView(resource,"status"))) return false;
         if ("sampleLoan".equals(resource) && field.detail() && "returns".equals(field.section())
                 && (!access.canView(resource,"lines") || !allowed(resource,"partialReturn") && !allowed(resource,"returnHistory"))) return false;
         // 混合单失去行类型查看权时，明细不可见，也不能用隐藏的动态列推断命中记录。
         if (field.detail() && ("cooperationProcess".equals(resource) || "cooperationMaterial".equals(resource))
                 && !access.canView(resource,"lineType")) return false;
-        if (field.detail() && ("adjustmentCrafts".equals(field.section()) || "adjustmentTerms".equals(field.section()))
+        if (field.detail() && DetailColumn.adjustment(field.section())
                 && (!access.canView(resource,"lines") || !access.canView(resource,"quantity")
                 || !access.canView(resource,"status") || !access.canView(resource,"adjustmentStatus"))) return false;
         if (!field.active() || !access.canView(resource,field.code()) || field.person() && !canSelectStaff()) return false;
@@ -1143,12 +1159,19 @@ public class PageDesignService implements DictService.ReferenceGuard {
         return saveRows(resource,parent,group,rows,oldKeys,newKeys,false,Objects.requireNonNull(removed),null);
     }
 
-    /** 历史记录已由原业务按单据范围裁剪，同一行的多次申请按申请主键批量回填。 */
+    /**
+     * 按已授权单据或历史申请及行主键批量回填动态值。PO 配码和分码明细共用物理行，一并读取。
+     * @param resource 已通过业务权限校验的资源
+     * @param group 实际存储行组，与单张单据的 fillRows 一致
+     * @param snapshots 已按原单范围裁剪的主键及所属明细
+     * @param key 已核实归属的明细行键
+     */
     public <T extends DetailColumn> void fillSnapshots(String resource, String group, Map<Long,List<T>> snapshots,
                                                         Function<T,Long> key) {
         if (snapshots.isEmpty()) return;
+        // 先按各自展示分组复核动态列和父组查看权，再合并共用行键的列。
         var codes = pages().get(resource).fields().stream()
-                .filter(f -> f.detail() && group.equals(f.section()) && visible(resource,f)).map(Field::code).toList();
+                .filter(f -> f.detail() && group.equals(DetailColumn.group(f.section())) && visible(resource,f)).map(Field::code).toList();
         if (codes.isEmpty()) return;
         Map<Long,Map<Long,Map<String,List<String>>>> values = new HashMap<>();
         for (var cell : dao.snapshotCells(resource,snapshots.keySet(),codes)) {

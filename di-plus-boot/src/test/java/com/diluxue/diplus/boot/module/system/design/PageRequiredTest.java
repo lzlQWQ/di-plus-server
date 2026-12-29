@@ -128,6 +128,16 @@ class PageRequiredTest {
         service.validateRequired(resource,current,null);
     }
 
+    @Test void numericChecksDoNotTreatMeasurementsAsTextOrParseFileKeys() {
+        for (var key:List.of("giftQuantity","minorQty","majorQty","markerLength","layers","ratio","bundleSize","actualQty")) {
+            assertEquals(PageDesignService.Kind.NUMBER, FieldRule.mainKind(key), key);
+        }
+        assertNull(FieldRule.mainKind("deliveryImages"));
+        assertNull(FieldRule.mainKind("inspectionStage"));
+        assertFalse(configurable("supplyFabricDelivery").contains("demand"));
+        assertFalse(configurable("supplyAccessoryDelivery").contains("demand"));
+    }
+
     @Test void configurableFieldsBelongToActualEntitiesAndExcludeFixedRequirements() {
         for (var module : PageModule.values()) {
             var keys = configurable(module.name());
@@ -141,8 +151,12 @@ class PageRequiredTest {
                 case sampleQuote,sampleOrder,sampleSchedule,sampleReview,sampleLoan,sampleProgress,sampleCapacity,sampleWage ->
                         new com.diluxue.diplus.boot.module.business.sample.domain.entity.SampleDocument();
                 case stockTransfer,stockCount,stockAdjust,stockOtherin,stockOtherout,stockSale,stockRoll,stockSafety,stockSelfin,
-                        stockFactoryreject,stockAllocate,stockSalereturn -> new StockDocument();
-                case supplyFabricQuality,supplyAccessoryQuality,supplyFabricDelivery,supplyAccessoryDelivery,supplySchedule -> new SupplyRecord();
+                        stockFactoryreject,stockAllocate,stockSalereturn,stockFrame,stockToolin,stockToolout,stockTooltransfer,
+                        stockToolcount,stockConsumein,stockConsumeout,stockConsumetransfer,stockConsumecount -> new StockDocument();
+                case supplyFabricQuality,supplyAccessoryQuality,supplyFabricDelivery,supplyAccessoryDelivery,supplySchedule,
+                        supplyHold,supplyTransit -> new SupplyRecord();
+                case costShare -> new com.diluxue.diplus.boot.module.business.cost.share.domain.entity.CostShareEntity();
+                case cuttingPlan -> new com.diluxue.diplus.boot.module.business.cutting.domain.entity.CuttingEntity();
                 case salesOrder -> new com.diluxue.diplus.boot.module.business.sales.domain.entity.SalesOrder();
                 case orderTask -> new com.diluxue.diplus.boot.module.business.task.domain.entity.OrderTaskEntity();
                 case finishedInspection -> new com.diluxue.diplus.boot.module.business.finished.domain.entity.FinishedInspection();
@@ -152,7 +166,7 @@ class PageRequiredTest {
                 case workday -> new WorkdayEntity();
                 case financeReceivablestatement,financePayablestatement,financeReceipt,financePayout,financePrepayment -> new FinanceDocument();
                 case financePayableopening,financePayableadjust,financePayableexpense,
-                        financeReceivableopening,financeAdvance,financeReceivableadjust -> new FinanceDocument();
+                        financeReceivableopening,financeAdvance,financeReceivableadjust,financeReceivableexpense -> new FinanceDocument();
                 default -> module.cooperation()!=null
                         ? new com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationDocument()
                         : fail("不支持主表配置的模块 " + module);

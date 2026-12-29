@@ -169,10 +169,77 @@ public enum PageModule {
     financeAdvance(FinanceKind.advance),
     /** 应收调账。 */
     financeReceivableadjust(FinanceKind.receivableadjust),
+    attendanceRecord("考勤与人事", "attendance:record:", "attendanceRecord", "attendance_record", "", "number", "", DataScopeTypeEnum.ATTENDANCE_RECORD, true),
+    attendanceRule("考勤规则", "attendance:rule:", "attendanceRule", "attendance_rule", "", "", "name", null, true),
+    basicAgreement("往来框架协议", "basic:agreement:", "basicAgreement", "basic_agreement", "", "number", "name", DataScopeTypeEnum.BASIC_AGREEMENT, true),
+    basicCapacity("工厂产能计划", "basic:capacity:", "basicCapacity", "basic_capacity", "", "number", "", DataScopeTypeEnum.BASIC_CAPACITY, true),
+    basicContractParty("合同主体", "basic:contractParty:", "basicContractParty", "basic_contract_party", "", "number", "name", null, true),
+    basicContractTitle("合同抬头", "basic:contractTitle:", "basicContractTitle", "basic_contract_title", "", "number", "name", null, true),
+    basicFreight("分段运价", "basic:freight:", "basicFreight", "basic_freight", "", "", "name", null, true),
+    basicPallet("托盘档案", "basic:pallet:", "basicPallet", "basic_pallet", "", "code", "name", DataScopeTypeEnum.BASIC_PALLET, true),
+    basicPayMethod("付款方式", "basic:payMethod:", "basicPayMethod", "basic_pay_method", "", "code", "name", null, true),
+    basicPurpose("结算用途", "basic:purpose:", "basicPurpose", "basic_purpose", "", "code", "name", null, true),
+    basicTrade("港口与进出口费用", "basic:trade:", "basicTrade", "basic_trade", "", "", "name", null, true),
+    bidProject("招投标项目", "project:bid:", "bidProject", "order_project", "bid", "number", "name", DataScopeTypeEnum.BID_PROJECT, true),
+    cooperationOutsideNote("外协在外库存台账备注", "cooperation:outside:", "cooperationOutsideNote", "report_note", "cooperationOutsideNote", "", "", null, true),
+    costShare("成本分摊", "cost:share:", "costShare", "mps_cost_share", "", "number", "", DataScopeTypeEnum.COST_SHARE, true),
+    cuttingPlan("裁剪计划与工票", "cutting:plan:", "cuttingPlan", "cutting_plan", "", "number", "", DataScopeTypeEnum.CUTTING_PLAN, true),
+    designTask("设计师任务", "project:design:", "designTask", "order_project", "design", "number", "name", DataScopeTypeEnum.DESIGN_TASK, true),
+    dispatchJob("工序派工", "dispatch:job:", "dispatchJob", "dispatch_job", "", "number", "", DataScopeTypeEnum.DISPATCH_JOB, true),
+    financeBook("财务账套", "finance:book:", "financeBook", "finance_voucher", "book", "number", "name", null, true),
+    financeLedgerNote("往来台账与季度对账备注", "finance:ledger:", "financeLedgerNote", "report_note", "financeLedgerNote", "", "", null, true),
+    financeMonthCost("成本盘点与金额月结", "finance:monthCost:", "financeMonthCost", "report_note", "financeMonthCost", "", "", null, true),
+    financeReceivableexpense(FinanceKind.receivableexpense),
+    financeTemplate("制证模板", "finance:template:", "financeTemplate", "finance_voucher", "template", "number", "name", null, true),
+    financeTradeFee("进出口发票与费用申请", "finance:tradefee:", "financeTradeFee", "finance_trade_fee", "", "number", "", DataScopeTypeEnum.FINANCE_TRADE_FEE, true),
+    financeVoucher("记账凭证", "finance:voucher:", "financeVoucher", "finance_voucher", "voucher", "number", "", DataScopeTypeEnum.FINANCE_VOUCHER, true),
+    materialDevelopment("面料开发单", "material:development:", "materialDevelopment", "material_development", "", "number", "name", DataScopeTypeEnum.MATERIAL_DEVELOPMENT, true),
+    mpsCostNote("制单成本核算备注", "mps:cost:", "mpsCostNote", "report_note", "mpsCostNote", "", "", null, true),
+    orderCustom("定制单与生产通知", "order:custom:", "orderCustom", "order_custom", "", "number", "", DataScopeTypeEnum.ORDER_CUSTOM, true),
+    orderTrackNote("生产订单进度分码备注", "order:track:", "orderTrackNote", "report_note", "orderTrackNote", "", "", null, true),
+    partnerAccountChange("收款账户变更", "partner:accountChange:", "partnerAccountChange", "partner_account_change", "", "number", "", DataScopeTypeEnum.PARTNER_ACCOUNT_CHANGE, true),
+    performanceAccount("绩效与额外奖励", "performance:account:", "performanceAccount", "performance_account", "", "number", "", DataScopeTypeEnum.PERFORMANCE_ACCOUNT, true),
+    performanceRule("岗位绩效与工龄奖", "performance:rule:", "performanceRule", "performance_rule", "", "", "position", null, true),
+    personnelCapacity("班组日人力", "personnel:capacity:", "personnelCapacity", "personnel_capacity", "", "", "", DataScopeTypeEnum.PERSONNEL_CAPACITY, true),
+    personnelEmployee("业务员工", "personnel:employee:", "personnelEmployee", "personnel_employee", "", "code", "name", DataScopeTypeEnum.PERSONNEL_EMPLOYEE, true),
+    personnelTeam("生产班组", "personnel:team:", "personnelTeam", "personnel_team", "", "code", "name", DataScopeTypeEnum.PERSONNEL_TEAM, true),
+    pieceStock("裁片与半成品专账", "pieces:stock:", "pieceStock", "piece_stock", "", "number", "", DataScopeTypeEnum.PIECE_STOCK, true),
+    productApplication("款号申请", "product:application:", "productApplication", "product_application", "", "number", "name", DataScopeTypeEnum.PRODUCT_APPLICATION, true),
+    productCraftBank("工艺库", "product:craftBank:", "productCraftBank", "product_pattern", "BANK", "number", "name", DataScopeTypeEnum.PRODUCT_CRAFT_BANK, true),
+    productPattern("版单与版型", "product:pattern:", "productPattern", "product_pattern", "PATTERN", "number", "name", DataScopeTypeEnum.PRODUCT_PATTERN, true),
+    purchaseProgressNote("采购明细进度备注", "order:purchaseprogress:", "purchaseProgressNote", "report_note", "purchaseProgressNote", "", "", null, true),
+    qualityCriterion("检验项目与工艺不良", "quality:criterion:", "qualityCriterion", "quality_criterion", "", "", "name", null, true),
+    qualityPhysical("理化待转与物测单", "quality:physical:", "qualityPhysical", "quality_physical", "", "number", "", DataScopeTypeEnum.QUALITY_PHYSICAL, true),
+    qualityWorkshop("车间质检任务", "quality:workshop:", "qualityWorkshop", "quality_workshop", "", "number", "", DataScopeTypeEnum.QUALITY_WORKSHOP, true),
+    salesPackaging("客户包装与短溢", "sales:packaging:", "salesPackaging", "sales_packaging", "", "code", "name", null, true),
+    stockConsumecount(StockKind.consumecount),
+    stockConsumein(StockKind.consumein),
+    stockConsumeout(StockKind.consumeout),
+    stockConsumetransfer(StockKind.consumetransfer),
+    stockFinishedNote("成品库存台账备注", "stock:finished:", "stockFinishedNote", "report_note", "stockFinishedNote", "", "", null, true),
+    stockFrame(StockKind.frame),
+    stockIncoming("客供来料加工", "stock:incoming:", "stockIncoming", "stock_incoming", "", "number", "", DataScopeTypeEnum.STOCK_INCOMING, true),
+    stockMaterialMonthNote("物料月结批次备注", "stock:materialMonth:", "stockMaterialMonthNote", "report_note", "stockMaterialMonthNote", "", "", null, true),
+    stockMonthNote("成品月结批次备注", "stock:month:", "stockMonthNote", "report_note", "stockMonthNote", "", "", null, true),
+    stockPacking("成品装箱与稽查", "stock:packing:", "stockPacking", "stock_packing", "", "number", "", DataScopeTypeEnum.STOCK_PACKING, true),
+    stockReportNote("收发存批次备注", "stock:report:", "stockReportNote", "report_note", "stockReportNote", "", "", null, true),
+    stockSummaryNote("库存汇总批次备注", "stock:summary:", "stockSummaryNote", "report_note", "stockSummaryNote", "", "", null, true),
+    stockToolcount(StockKind.toolcount),
+    stockToolin(StockKind.toolin),
+    stockToolout(StockKind.toolout),
+    stockTooltransfer(StockKind.tooltransfer),
+    stockTransport("预约与装运", "stock:transport:", "stockTransport", "stock_transport", "", "number", "", DataScopeTypeEnum.STOCK_TRANSPORT, true),
+    stockWarningNote("库存预警批次备注", "stock:warning:", "stockWarningNote", "report_note", "stockWarningNote", "", "", null, true),
+    workpaySheet("工票计件与工资月结", "workpay:sheet:", "workpaySheet", "workpay_sheet", "", "number", "", DataScopeTypeEnum.WORKPAY_SHEET, true),
+    productLabel("条码打印单", "product:label:", "productLabel", "product_label", "", "number", "", DataScopeTypeEnum.PRODUCT_LABEL, true),
+    productPriceRatio("价格系数", "product:priceRatio:", "productPriceRatio", "product_price_ratio", "", "code", "", null, true),
+    productSizeTranslate("码制翻译", "product:sizeTranslate:", "productSizeTranslate", "product_size_translate", "", "", "size_code", null, true),
     materialControl("物料超数控制", "material:control:", "materialControl", "material_overage_control", "", "minQty", "maxQty", null);
 
     public final String title, prefix, source, table, kind, codeField, nameField;
     private final DataScopeTypeEnum scope;
+    /** 仅由业务入口保存扩展值的页面不允许通用记录访问。 */
+    private final boolean extensionOnly;
 
     /** 读取通知类别 -> 固定资源、权限和记录范围 -> 保留共表类别以便工作簿逐条校验。 */
     PageModule(NoticeKind document) {
@@ -236,6 +303,12 @@ public enum PageModule {
 
     PageModule(String title, String prefix, String source, String table, String kind,
                String codeField, String nameField, DataScopeTypeEnum scope) {
+        this(title,prefix,source,table,kind,codeField,nameField,scope,false);
+    }
+
+    /** 绑定页面及单据范围 -> 标识仅可从业务入口访问的扩展列。 */
+    PageModule(String title, String prefix, String source, String table, String kind,
+               String codeField, String nameField, DataScopeTypeEnum scope, boolean extensionOnly) {
         this.title=title;
         this.prefix=prefix;
         this.source=source;
@@ -244,7 +317,11 @@ public enum PageModule {
         this.codeField=codeField;
         this.nameField=nameField;
         this.scope=scope;
+        this.extensionOnly=extensionOnly;
     }
+
+    /** 查询、导出、保存和历史必须由原业务复核授权，通用控制器仅返回设计结构。 */
+    public boolean extensionOnly() { return extensionOnly; }
 
     /** 与模块已有文档同组，避免同一档案出现第二个授权目录。 */
     public String group() {

@@ -28,12 +28,13 @@ public record FieldRule(Kind kind, String min, String max, Integer scale, String
     static Kind mainKind(String key) {
         // 图片主键、枚举和关联对象按业务校验。允许配置必填，但不对上传结果或内部编码套用文本正则。
         if (key.endsWith("Id") || Set.of("productionType","imageIds","attachmentIds","colors",
-                "imageFileId1","imageFileId2","defectImages","customerIds","sourceType").contains(key)) return null;
+                "imageFileId1","imageFileId2","defectImages","deliveryImages","inspectionStage","customerIds","sourceType").contains(key)) return null;
         return switch (key) {
             case "productYear","tagPrice","outPrice","costPrice","processingPrice","developmentPrice","bulkPrice",
                  "productionMinutes","gramWeight","fabricWidth","shrinkWarp","shrinkWeft","lossRate","purchasePrice",
                  "netPrice","minOrder","leadDays","safetyStock","exchangeRate","taxRate","actualTaxRate","cycleDays",
-                 "laborCost","otherCost","profitRate","extraFee","grossWeight","netWeight" -> Kind.NUMBER;
+                 "laborCost","otherCost","profitRate","extraFee","grossWeight","netWeight","giftQuantity",
+                 "minorQty","majorQty","markerLength","layers","ratio","bundleSize","actualQty" -> Kind.NUMBER;
             case "cutDate","exFactoryDate","plannedOfflineDate","shipDate","extendedDate","payDate","dueDate","validTo" -> Kind.DATE;
             default -> Kind.TEXT;
         };

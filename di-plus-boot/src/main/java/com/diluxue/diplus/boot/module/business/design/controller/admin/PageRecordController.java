@@ -25,13 +25,28 @@ public class PageRecordController {
 
     private final WebhookService hooks;
     private final PageExtensionHistory history;
+    private final PrintPreviewService previews;
 
     /** 只有列出的服务端处理器可以用路由的 kind 选择共表业务身份。 */
     public static boolean bindsResource(java.lang.reflect.Method handler) {
         return switch (handler.getName()) {
-            case "queryWebhookSections", "queryWebhookRows", "sendWebhookEvents", "updateValues", "queryHistory" -> true;
+            case "queryWebhookSections", "queryWebhookRows", "sendWebhookEvents", "updateValues", "queryHistory", "queryPrintPreview" -> true;
             default -> false;
         };
+    }
+
+    /**
+     * 解析实际匹配的模块 -> 在服务端逐单复核授权 -> 返回模拟排版数据。
+     * @param kind 来源模块
+     * @param ids 按选择顺序排列的已保存记录
+     * @return 仅含可见显示值，任何一单不可读时拒绝整批
+     */
+    @GetMapping("/print-preview")
+    @Operation(summary = "预览已保存的业务单据")
+    public ResponseDTO<PrintPreviewService.PrintPreviewVO> queryPrintPreview(
+            @PathVariable PageModule kind, @RequestParam List<Long> ids) throws Exception {
+        // 跨模块操作权由白名单按真实路由确定，响应正文不进入操作日志。
+        return ResponseDTO.ok(previews.preview(kind, ids));
     }
 
     /** 原业务重新授权 -> 查询当前可见的动态字段历史，禁止返回原文和未授权字段数量。 */
