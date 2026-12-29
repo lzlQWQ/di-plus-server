@@ -102,6 +102,23 @@ class TradeOrderContractTest {
         }
     }
 
+    /** 查询真实字段目录 -> 核对面辅采购新增及编辑独立定义 -> 确认生产、申购不继承。 */
+    @Test
+    void selectionPermissionBelongsToPurchaseOnly() {
+        // 使用与启动时一致的注册表，防止单据共用 DTO 泄漏授权。
+        var fields = MvcConfig.fieldAccess();
+        for (var key : List.of("selectionConfirmed", "selectionReason")) {
+            for (var kind : List.of("fabricPurchase", "accessoryPurchase")) {
+                assertTrue(fields.definition(kind, key).editable());
+                assertTrue(fields.definition(kind + "Create", key).editable());
+            }
+            for (var kind : List.of("fabricRequisition", "accessoryRequisition", "productionOrder")) {
+                assertNull(fields.definition(kind, key));
+                assertNull(fields.definition(kind + "Create", key));
+            }
+        }
+    }
+
     @Test
     void nestedEditDistinguishesOmittedClearedHiddenAndZero() throws Exception {
         var permission = new UserPermission();

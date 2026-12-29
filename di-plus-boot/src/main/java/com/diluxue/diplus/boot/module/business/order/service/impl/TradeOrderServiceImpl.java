@@ -25,6 +25,7 @@ import com.diluxue.diplus.boot.module.business.order.dao.*;
 import com.diluxue.diplus.boot.module.business.order.service.*;
 import java.util.stream.Collectors;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.boot.module.business.srm.selection.service.SrmSelectionService;
 import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.common.util.*;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
@@ -82,6 +83,8 @@ public class TradeOrderServiceImpl implements TradeOrderService {
     /** 采购审核按真实关联的生产单和收货仓核对结案。 */
     @Resource
     private WarehouseMaterialPolicies warehouseMaterialPolicies;
+    @Resource
+    private SrmSelectionService selection;
     @Resource
     private PurchaseAutomation purchases;
     @Resource
@@ -707,6 +710,10 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         alignPictures(row, null, row.getOrderPictureNotes() != null, row.getOrderPictureSort() != null);
         snapshots.create(row, input, current() == PRODUCTION_ORDER);
         save(row,null,list,List.of());
+        // 手工、导入、库存预警和计划等均在主从插入后按真实行键记草稿，异常与来源占用一起回滚。
+        if (current() == FABRIC_PURCHASE || current() == ACCESSORY_PURCHASE) {
+            selection.purchase(row, list, "DRAFT", input.getSelectionConfirmed(), input.getSelectionReason());
+        }
         if (input.getLines() != null) pageFields.saveRows(current().resource,row.getId(),"lines",input.getLines(),
                 Collections.nCopies(input.getLines().size(), null), list.stream().map(r -> r.getId()).toList(),true);
         if (input.getProductionBom() != null && !input.getProductionBom().isEmpty()) check(row.getProductionBom() != null, "该明细不适用于当前单据");
@@ -747,6 +754,10 @@ public class TradeOrderServiceImpl implements TradeOrderService {
                 && Set.of("id", "version", "extensions").containsAll(submitted)) {
             if (pageFields.save(current().resource, old.getId(), input.getExtensions(), false)) {
                 check(updateCurrent(old, "DRAFT") == 1, "单据已变更，请刷新");
+                // 单改动态列也要检查当前供货资格，禁止借此更新已暂停的采购草稿。
+                if (current() != PRODUCTION_ORDER) {
+                    selection.suggest(old, details(old.getId()));
+                }
             }
             RequestUtil.verifyCurrentSession();
             return;
@@ -834,9 +845,32 @@ public class TradeOrderServiceImpl implements TradeOrderService {
                     input.getExpenses().stream().map(r -> r.getId()).toList(), row.getExpenses().stream().map(r -> r.getId()).toList(),false);
         }
         if (input.getExtensions() != null) extra |= pageFields.save(current().resource, old.getId(), input.getExtensions(), false);
-        if (extra && !changed) check(updateCurrent(row,old.getStatus())==1,"单据已变更，请刷新");
-        if ((changed || extra) && (current() == FABRIC_PURCHASE || current() == ACCESSORY_PURCHASE))
-            paymentAutomation.generate(row, "save", false);
+        // 重评后即使仍选原供方，也允许重新确认。在条件更新后使用新版本追加事件，避免沿用旧确认。
+        boolean purchase = current() == FABRIC_PURCHASE || current() == ACCESSORY_PURCHASE;
+        // 授权表单中选择版本的变化也可触发重验，版本本身不授予写入资格。
+        boolean reconfirm = purchase && (StringUtils.isNotBlank(input.getSelectionStamp())
+                || patch.getSelectionConfirmed() != null || patch.getSelectionReason() != null)
+                && selection.enabled("PURCHASE");
+        if (reconfirm && !changed && !extra && patch.getSelectionConfirmed() == null && patch.getSelectionReason() == null) {
+            // 仅凭候选摘要重选原供方时也须有采购供应商修改权。
+            fields.requireEdit("fabricPurchase", "partyId");
+        }
+        if ((extra || reconfirm) && !changed) {
+            // 同一采购版本只允许一次写入，旧页面不得覆盖最新选商。
+            check(updateCurrent(row, old.getStatus()) == 1, "单据已变更，请刷新");
+        }
+        if (purchase && !changed && !extra && !reconfirm) {
+            // 没有有效修改也需检查供货资格，但不能重复记账或推进版本。
+            selection.suggest(row, list);
+        } else if (purchase) {
+            // 版本是普通校验参数，确认和理由必须取授权合并后的值。
+            row.setSelectionStamp(input.getSelectionStamp());
+            selection.purchase(row, list, "DRAFT", patch.getSelectionConfirmed(), patch.getSelectionReason());
+            if (changed || extra) {
+                // 单独复核选商不重建预付款。
+                paymentAutomation.generate(row, "save", false);
+            }
+        }
     }
 
     // 换档不能让受限的旧价格或规格静默转到另一档案。只允许改动有权重填的历史快照。
@@ -956,7 +990,11 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         check(row.getOrderDate() != null && row.getDeliveryDate() != null, "请补全开单和交货日期");
         // 合并后整单校验，明细省略或仅更新类型时同样检查生产来源。
         OrderRules.checkRequest(current(), row, list);
-        if (current().requisition()) refs.checkSuggestedSuppliers(list, existing);
+        if (current().requisition()) {
+            // 建议不计成交，也不代替转单时的重新选商和必要确认。
+            refs.checkSuggestedSuppliers(list, existing);
+            selection.suggest(row, list);
+        }
         if (row.getAutoCloseOddments() != null) {
             check(current() == FABRIC_PURCHASE || current() == ACCESSORY_PURCHASE, "仅采购单可以指定余料结案");
             if (old == null || !Objects.equals(row.getAutoCloseOddments(), old.getAutoCloseOddments())) {
@@ -1156,9 +1194,15 @@ public class TradeOrderServiceImpl implements TradeOrderService {
             if (Set.of("submit", "approve", "finance").contains(action)) {
                 var currentLines = details(row.getId());
                 refs.checkSuggestedSuppliers(currentLines, List.of());
+                if (!"finance".equals(action)) {
+                    // 提交或首次审批按建议优先级逐行复核，既有履约不因后来停用卡死。
+                    selection.suggest(row, currentLines);
+                }
                 demand.reserveExcess(row, currentLines);
             }
         }
+        // 复用本次状态校验读取的全部采购行，原版本条件更新成功后才追加选商事件。
+        List<OrderLineEntity> purchaseLines = null;
         if (current() == FABRIC_PURCHASE || current() == ACCESSORY_PURCHASE) {
             // 状态机先拒绝错序动作，再核对公司开关和独立签批。
             purchaseReview.stage(row, action);
@@ -1177,7 +1221,8 @@ public class TradeOrderServiceImpl implements TradeOrderService {
             }
             // 所有采购状态变更都复核来源、供应商、仓库及物料。反向动作不因事后改限价或停用原档而锁死。
             boolean forward = Set.of("submit", "approve", "recheck", "factoryFinance", "finance", "restore").contains(action);
-            validatePurchase(row, details(row.getId()), forward);
+            purchaseLines = details(row.getId());
+            validatePurchase(row, purchaseLines, forward);
         }
         if (current() == PRODUCTION_ORDER && "restore".equals(action)) {
             check(!orders.hasSalesOrigin(row.getId()), "销售转产作废已释放来源，不能直接恢复，请从销售订单重新审核");
@@ -1248,6 +1293,10 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         row.setStatus(next);
         RequestUtil.verifyCurrentSession();
         check(updateCurrent(row, previousStatus) == 1,"单据已变更，请刷新");
+        if (purchaseLines != null) {
+            // 采购首次审核才生效。撤回到草稿时冲销原有效选择，收货、结算和结案不改历史。
+            recordPurchaseSelection(row, purchaseLines, previousStatus, action);
+        }
         // 单头条件更新已经持有生产单锁。撤销必须查询历史联动，不依赖今天的开关值。
         if (current() == PRODUCTION_ORDER && ("reopen".equals(action)
                 || "close".equals(action) && closureSettings.get(OrderBomPolicies.SYNC_CLOSE))) {
@@ -1259,7 +1308,7 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         }
         if ((current() == FABRIC_PURCHASE || current() == ACCESSORY_PURCHASE)
                 && ("approve".equals(action) || "unapprove".equals(action) || "reject".equals(action) && "APPROVED".equals(previousStatus))) {
-            purchaseReview.afterTransition(row, details(row.getId()), "approve".equals(action));
+            purchaseReview.afterTransition(row, purchaseLines, "approve".equals(action));
         }
         // 先通过采购价和授权校验，才可建立分期及预付款。
         if (current() == FABRIC_PURCHASE || current() == ACCESSORY_PURCHASE) paymentAutomation.generate(row, action, false);
@@ -1268,6 +1317,30 @@ public class TradeOrderServiceImpl implements TradeOrderService {
             if (fromMps) mpsService.generateReverse(row);
             else mpsService.generateOnApproval(row);
             materialPlans.onProductionApproved(row);
+        }
+    }
+
+    /**
+     * 采购选商按原单状态转换记账。
+     * 执行流程：提交时重验草稿 -> 审核时按行生效 -> 已审退回时冲销；恢复草稿仅重验资格，其他动作不计次。
+     * @param row 已更新版本的采购单
+     * @param rows 此版本的完整有序采购明细
+     * @param previousStatus 变更前状态，用于区分是否曾生效
+     * @param action 经原单状态机复核的实际动作（审批重试已归一为审核）
+     */
+    private void recordPurchaseSelection(TradeOrderEntity row, List<OrderLineEntity> rows, String previousStatus, String action) {
+        // 由选商服务核对原草稿确认及规则版本，任何行失败会回滚本次状态变更。
+        switch (action) {
+            case "submit" -> selection.purchase(row, rows, "SUBMIT", null, null);
+            case "approve" -> selection.purchase(row, rows, "EFFECTIVE", null, null);
+            case "restore" -> selection.suggest(row, rows);
+            case "unapprove", "cancel" -> selection.purchase(row, rows, "REVERSE", null, null);
+            case "reject" -> {
+                // 未生效的驳回没有成交。撤审后再次作废时由事实服务忽略已冲销的行。
+                if ("APPROVED".equals(previousStatus)) {
+                    selection.purchase(row, rows, "REVERSE", null, null);
+                }
+            }
         }
     }
 

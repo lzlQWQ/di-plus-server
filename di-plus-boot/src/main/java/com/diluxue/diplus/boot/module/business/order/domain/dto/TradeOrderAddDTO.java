@@ -17,6 +17,23 @@ import lombok.Data;
 @Data
 @FieldResource(value = "fabricPurchaseCreate", purpose = FieldResource.Purpose.CREATE)
 public class TradeOrderAddDTO {
+    /** 本次用户确认低等级提示，不能由申购建议自动产生。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    private Boolean selectionConfirmed;
+
+    /** 选用限制合作供方的理由，随选商事件保存。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 500)
+    private String selectionReason;
+
+    /** 候选版本仅用于复核当前选择，不向单据写入供方评级。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    @Size(max = 128)
+    private String selectionStamp;
+
     /** 仅面辅采购可在审核时结案余料。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP)

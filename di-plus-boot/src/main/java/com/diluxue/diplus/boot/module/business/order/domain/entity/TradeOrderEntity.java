@@ -20,6 +20,12 @@ import lombok.EqualsAndHashCode;
 @EqualsAndHashCode(callSuper = true)
 @TableName(value = "trade_order", autoResultMap = true)
 public class TradeOrderEntity extends BaseEntity {
+    /** 选商并发校验值，仅随本次草稿传递。 */
+    @TableField(exist = false)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @EqualsAndHashCode.Exclude
+    private String selectionStamp;
+
 
     /** 生产订单分区审核与下发状态。历史订单未设置时按空集合处理。 */
     @TableField(typeHandler = JacksonTypeHandler.class)

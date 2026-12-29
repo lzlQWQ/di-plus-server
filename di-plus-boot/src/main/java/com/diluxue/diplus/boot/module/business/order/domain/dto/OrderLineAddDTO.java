@@ -17,6 +17,23 @@ import lombok.Data;
 @Data
 @FieldResource(value = "fabricPurchaseLineCreate", purpose = FieldResource.Purpose.CREATE)
 public class OrderLineAddDTO implements DetailColumn {
+    /** 本次用户确认低等级提示，不能由申购建议自动产生。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, resource = "fabricPurchaseCreate")
+    private Boolean selectionConfirmed;
+
+    /** 选用限制合作供方的理由，随选商事件保存。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, resource = "fabricPurchaseCreate")
+    @Size(max = 500)
+    private String selectionReason;
+
+    /** 候选版本仅用于复核当前选择，不向单据写入供方评级。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    @Size(max = 128)
+    private String selectionStamp;
+
     /** 明细动态列，空数组表示显式清空，未提交的键保留原值。 */
     @com.diluxue.diplus.base.common.permission.FieldProperty(kind = com.diluxue.diplus.base.common.permission.FieldProperty.Kind.PLAIN)
     @com.diluxue.diplus.base.module.support.audit.security.AuditField(policy = com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy.IGNORE)

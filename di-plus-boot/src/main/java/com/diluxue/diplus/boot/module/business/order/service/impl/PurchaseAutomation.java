@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot.module.business.order.service.impl;
 
 import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.boot.module.business.srm.selection.service.SrmSelectionService;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.boot.module.business.automation.service.AutomationService;
 import com.diluxue.diplus.boot.module.business.order.domain.dto.OrderActionDTO;
@@ -46,6 +47,7 @@ public class PurchaseAutomation {
     private final Validator validator;
     private final ObjectProvider<TradeOrderService> orders;
     private final ObjectProvider<StockReferences> stock;
+    private final SrmSelectionService selection;
 
     /** 申购可传递的字段。单据专有属性、自由文本附件及动态字段不跨单复制。 */
     private static final List<String> HEAD = List.of("orderDate", "deliveryDate", "companyId",
@@ -107,6 +109,12 @@ public class PurchaseAutomation {
                 copyVisible(original, line, optional, source.resource + "Line");
                 line.setRequisitionLineId(selection.getId());
                 line.setQuantity(selection.getQuantity());
+                // 人工转单的选商依据按原行保留。同一供方合并后，某行确认不能代替其他行。
+                if (!automatic) {
+                    line.setSelectionConfirmed(selection.getSelectionConfirmed());
+                    line.setSelectionReason(selection.getSelectionReason());
+                    line.setSelectionStamp(selection.getSelectionStamp());
+                }
                 lines.add(line);
             }
             input.setLines(lines);
@@ -156,6 +164,21 @@ public class PurchaseAutomation {
                 && fields.canView(source.resource + "Line", "purchasedQuantity"), "缺少申购审核、转单或明细查看权限");
         var used = purchasedQuantities(children);
         Long fallback = null;
+        // 仅在缺少单头建议时收集尚待采购且无行建议的物料，批量查询各类候选。
+        var missing = children.stream().filter(line -> row.getPartyId() == null
+                        && line.getSuggestedSupplierId() == null && line.getClosedByPurchaseId() == null
+                        && line.getQuantity().compareTo(used.getOrDefault(line.getId(), BigDecimal.ZERO)) > 0)
+                .map(OrderLineEntity::getItemId).collect(Collectors.toSet());
+        // 未启用公司仍按原供应商目录判断，启用后绝不从不匹配的整档目录兜底。
+        boolean scoped = !missing.isEmpty() && selection.enabled("PURCHASE");
+        if (scoped) {
+            // 依赖项明细须可读，未授权不查询候选。
+            check(fields.canView(source.resource, "lines") && fields.canView(source.resource + "Line", "itemId")
+                    && fields.canView(source.resource + "Line", "quantity"), "缺少申购物料或数量查看权限");
+            check(!missing.contains(null), "请补全申购物料后再自动采购");
+        }
+        // 唯一性按当前物料类别与操作人可见范围分别判断。
+        Map<Long, Long> suppliersByItem = scoped ? selection.uniqueSuppliers(missing) : Map.of();
         var selected = new ArrayList<Selection>();
         for (var child : children) {
             check(row.getId().equals(child.getOrderId()), "申购明细已变更");
@@ -168,6 +191,10 @@ public class PurchaseAutomation {
             } else if (row.getPartyId() != null) {
                 check(fields.canView(source.resource, "partyId"), "缺少申购单头建议供应商查看权限");
                 party = row.getPartyId();
+            } else if (scoped) {
+                // 自动选用唯一候选后仍要经过采购建单复查，不代替人工确认。
+                party = suppliersByItem.get(child.getItemId());
+                check(party != null, "第" + child.getPositionNo() + "行没有唯一可选供应商，请人工指定");
             } else {
                 if (fallback == null) {
                     var suppliers = refs.importParties();
@@ -242,11 +269,15 @@ public class PurchaseAutomation {
         for (var property : bean.getPropertyDescriptors()) {
             var name = property.getName();
             if (property.getReadMethod() == null || property.getWriteMethod() == null
-                    || name.equals("extensions") || name.equals("rowExtensions")) continue;
+                    || name.equals("extensions") || name.equals("rowExtensions")
+                    || name.equals("selectionStamp")) continue;
             if (bean.getPropertyValue(name) != null) {
-                check(fields.canView(resource, field(name)),
+                // 拆单行的本次确认、理由和单头选商使用同一组授权。版本值仅供服务端对比。
+                var target = "selectionConfirmed".equals(name) || "selectionReason".equals(name)
+                        ? "fabricPurchase" : resource;
+                check(fields.canView(target, field(name)),
                         "缺少目标采购字段查看权限");
-                fields.requireEdit(resource + "Create", field(name));
+                fields.requireEdit(target + "Create", field(name));
             }
         }
     }

@@ -37,6 +37,18 @@ public class TradeOrderVO implements UserService.ApprovedRow, com.diluxue.diplus
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private Boolean autoCloseOddments;
 
+    /** 选商确认单独授权，实际内容随选商历史按行保存。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "选商确认", editable = true, order = 191)
+    private Boolean selectionConfirmed;
+
+    /** 选商理由单独授权，实际内容随选商历史按行保存。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "选商理由", editable = true, order = 192)
+    private String selectionReason;
+
     /** 采购复审时间，只在面辅料采购入口可见。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "采购复审时间", editable = false, order = 187)
@@ -763,6 +775,14 @@ public class TradeOrderVO implements UserService.ApprovedRow, com.diluxue.diplus
         /** 新增时必须单独授权。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "采购余料结案", editable = true, order = 186)
         private Boolean autoCloseOddments;
+
+        /** 选商确认单独授权，实际内容随选商历史按行保存。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "选商确认", editable = true, order = 191)
+        private Boolean selectionConfirmed;
+
+        /** 本项仅表示新增授权。理由文本由 TradeOrderAddDTO 接收，随选商历史按行保存。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "选商理由", editable = true, order = 192)
+        private Boolean selectionReason;
 
 
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "订单类别", editable = true, order = 180)

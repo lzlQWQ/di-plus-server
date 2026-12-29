@@ -19,6 +19,24 @@ import lombok.EqualsAndHashCode;
 @EqualsAndHashCode(callSuper = true)
 @TableName(value = "trade_order_line", autoResultMap = true)
 public class OrderLineEntity extends BaseEntity {
+    /** 选商并发校验值，仅随本次草稿传递。 */
+    @TableField(exist = false)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @EqualsAndHashCode.Exclude
+    private String selectionStamp;
+
+    /** 按申购行拆分的选商理由，仅由统一选商服务随事件保存。 */
+    @TableField(exist = false)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @EqualsAndHashCode.Exclude
+    private String selectionReason;
+
+    /** 拆单行确认不跨行复用，审核重读选商记录。 */
+    @TableField(exist = false)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @EqualsAndHashCode.Exclude
+    private Boolean selectionConfirmed;
+
     /** 引入实裁超额的补料行不可改挂其他裁剪计划。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @TableField(updateStrategy = FieldStrategy.NEVER)

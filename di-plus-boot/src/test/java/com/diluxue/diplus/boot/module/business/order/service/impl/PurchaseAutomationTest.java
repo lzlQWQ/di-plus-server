@@ -6,6 +6,7 @@ import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.boot.module.business.automation.service.AutomationService;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.boot.module.business.srm.selection.service.SrmSelectionService;
 import com.diluxue.diplus.boot.module.business.order.domain.dto.RequisitionPurchaseDTO.Selection;
 import com.diluxue.diplus.boot.module.business.order.domain.dto.TradeOrderAddDTO;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity;
@@ -19,11 +20,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import static com.diluxue.diplus.boot.module.business.order.service.OrderKind.*;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 class PurchaseAutomationTest {
@@ -49,7 +55,7 @@ class PurchaseAutomationTest {
             if (i != 1) line.setSuggestedSupplierId(9L);
         }
         var drafts = new ArrayList<TradeOrderAddDTO>();
-        var service = new PurchaseAutomation(settings, fields, null, mock(DemandLedger.class), null, null, null) {
+        var service = new PurchaseAutomation(settings, fields, null, mock(DemandLedger.class), null, null, null, mock(SrmSelectionService.class)) {
             @Override
             public String create(OrderKind target, TradeOrderAddDTO input, boolean approve) {
                 assertEquals(FABRIC_PURCHASE, target);
@@ -144,7 +150,7 @@ class PurchaseAutomationTest {
         var ledger = mock(DemandLedger.class);
         when(ledger.transfers(Set.of(1L, 2L), null, true)).thenReturn(List.of(occupied));
         var drafts = new ArrayList<TradeOrderAddDTO>();
-        var service = new PurchaseAutomation(null, fields, null, ledger, null, null, null) {
+        var service = new PurchaseAutomation(null, fields, null, ledger, null, null, null, mock(SrmSelectionService.class)) {
             @Override
             public String create(OrderKind target, TradeOrderAddDTO input, boolean approve) {
                 assertEquals(ACCESSORY_PURCHASE, target);
@@ -154,11 +160,21 @@ class PurchaseAutomationTest {
             }
         };
         var input = List.of(select(1L, 24L, "2.5", "1.00"), select(2L, 6L, "10", "0"));
+        // 拆分时逐行保留选商确认，不把第一行的限制理由带到其余行。
+        input.getFirst().setSelectionConfirmed(true);
+        input.getFirst().setSelectionReason("限量补单");
+        input.getFirst().setSelectionStamp("line-1");
         assertEquals(List.of("1", "2"), ACCESSORY_REQUISITION.withTarget(() ->
                 service.purchaseBySupplier(row, List.of(first, second), input)));
         assertEquals(24L, drafts.getFirst().getPartyId());
         assertEquals(6L, drafts.getLast().getPartyId());
         var line = drafts.getFirst().getLines().getFirst();
+        assertTrue(line.getSelectionConfirmed());
+        assertEquals("限量补单", line.getSelectionReason());
+        assertEquals("line-1", line.getSelectionStamp());
+        assertNull(drafts.getLast().getLines().getFirst().getSelectionConfirmed());
+        assertNull(drafts.getLast().getLines().getFirst().getSelectionReason());
+        assertNull(drafts.getLast().getLines().getFirst().getSelectionStamp());
         assertEquals(1L, line.getRequisitionLineId());
         assertEquals(12L, line.getItemId());
         assertEquals("A", line.getSpec());
@@ -218,6 +234,103 @@ class PurchaseAutomationTest {
         row.setQuantity(new BigDecimal(quantity));
         row.setPurchasedQuantity(new BigDecimal(purchased));
         return row;
+    }
+
+    /** 先模拟两个不同物料的唯一候选 -> 缺少一个时拒绝整批 -> 补齐后验证分单，仍无自动低等级确认。 */
+    @Test
+    void noSuggestionRequiresUniqueEligibleSupplierForEachItem() {
+        // 仅开自动采购，后续不启用自动审核。
+        var settings = mock(AutomationService.class);
+        when(settings.get(PurchasePolicies.GENERATE)).thenReturn(true);
+        when(settings.get(PurchasePolicies.APPROVE)).thenReturn(false);
+        // 允许本次测试读取来源明细和写入采购单。
+        var fields = mock(FieldAccess.class);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        when(fields.canEdit(anyString(), anyString())).thenReturn(true);
+        // 第二行初次查询无唯一候选，不能复用第一行的唯一供方。
+        var srm = mock(SrmSelectionService.class);
+        when(srm.enabled("PURCHASE")).thenReturn(true);
+        when(srm.uniqueSuppliers(Set.of(101L, 102L))).thenReturn(Map.of(101L, 7L))
+                .thenReturn(Map.of(101L, 7L, 102L, 8L));
+        // 避免实际写库，仅接收经自动转单选择后的采购草稿。
+        var drafts = new ArrayList<TradeOrderAddDTO>();
+        var service = new PurchaseAutomation(settings, fields, null, mock(DemandLedger.class), null, null, null, srm) {
+            /** 核对入口 -> 留存实际草稿 -> 模拟返回主键。 */
+            @Override
+            public String create(OrderKind target, TradeOrderAddDTO input, boolean approve) {
+                assertEquals(FABRIC_PURCHASE, target);
+                assertFalse(approve);
+                drafts.add(input);
+                return Integer.toString(drafts.size());
+            }
+        };
+        // 没有单头建议和行建议，两个不同物料均有采购余量。
+        var request = new TradeOrderEntity();
+        request.setKind(FABRIC_REQUISITION.name());
+        request.setStatus("APPROVED");
+        request.setId(8L);
+        var rows = List.of(requestLine(), requestLine());
+        for (int index = 0; index < rows.size(); index++) {
+            rows.get(index).setId(index + 1L);
+            rows.get(index).setItemId(index + 101L);
+            rows.get(index).setPositionNo(index + 1);
+        }
+        // 授予原申购权限，通过真实入口切换核对上下文。
+        var permission = new UserPermission();
+        String prefix = PurchaseAutomation.prefix(FABRIC_REQUISITION);
+        permission.setPermissionList(List.of(prefix + "query", prefix + "transfer", prefix + "approve", prefix + "autoPurchase"));
+        RequestUtil.setPermissionSource(() -> permission);
+        try {
+            FABRIC_REQUISITION.withTarget(() -> {
+                // 缺少第二个唯一候选时，第一行也不能建单。
+                assertThrows(BusinessException.class, () -> service.requisition(request, rows));
+                assertTrue(drafts.isEmpty());
+                // 再次转单以本次可见候选分别拆出两家供方。
+                service.requisition(request, rows);
+                assertEquals(List.of(7L, 8L), drafts.stream().map(TradeOrderAddDTO::getPartyId).toList());
+                drafts.forEach(draft -> {
+                    assertNull(draft.getSelectionConfirmed());
+                    assertNull(draft.getLines().getFirst().getSelectionConfirmed());
+                });
+                return null;
+            });
+        } finally {
+            // 不把测试权限带到其他用例。
+            RequestUtil.remove();
+        }
+    }
+
+    /** 验证采购提交 -> 生效 -> 撤审 -> 重新生效 -> 审后退回；履约及未生效拒绝不重复记账。 */
+    @Test
+    void selectionEventsFollowEffectivePurchaseRatherThanCompletionOrFinance() {
+        // 只运行状态机最终分发，不依赖数据库。
+        var srm = mock(SrmSelectionService.class);
+        var service = new TradeOrderServiceImpl(null, null, null, null, null, null, null, null, null, null,
+                null, null, null, null, null, null, null);
+        ReflectionTestUtils.setField(service, "selection", srm);
+        // 已过状态机的原单和逐行明细。
+        var header = new TradeOrderEntity();
+        var rows = List.of(requestLine());
+        // 未审批的撤回、作废或退回以及履约动作都不改变有效次数。
+        Map.of("withdraw", "SUBMITTED", "reject", "SUBMITTED", "finance", "APPROVED", "recheck", "APPROVED",
+                "reopen", "CLOSED", "close", "FINANCED").forEach((action, previous) ->
+                ReflectionTestUtils.invokeMethod(service, "recordPurchaseSelection", header, rows, previous, action));
+        verifyNoInteractions(srm);
+        // 作废按原行检查可冲销事实；恢复草稿只查询资格，重新审批要使用同一行。
+        ReflectionTestUtils.invokeMethod(service, "recordPurchaseSelection", header, rows, "DRAFT", "cancel");
+        ReflectionTestUtils.invokeMethod(service, "recordPurchaseSelection", header, rows, "CANCELLED", "restore");
+        verify(srm).suggest(header, rows);
+        ReflectionTestUtils.invokeMethod(service, "recordPurchaseSelection", header, rows, "DRAFT", "submit");
+        ReflectionTestUtils.invokeMethod(service, "recordPurchaseSelection", header, rows, "SUBMITTED", "approve");
+        ReflectionTestUtils.invokeMethod(service, "recordPurchaseSelection", header, rows, "APPROVED", "unapprove");
+        ReflectionTestUtils.invokeMethod(service, "recordPurchaseSelection", header, rows, "DRAFT", "approve");
+        ReflectionTestUtils.invokeMethod(service, "recordPurchaseSelection", header, rows, "APPROVED", "reject");
+        // 同一个引用按时间先后交给选商服务。
+        var ordered = inOrder(srm);
+        for (var event : List.of("REVERSE", "SUBMIT", "EFFECTIVE", "REVERSE", "EFFECTIVE", "REVERSE")) {
+            ordered.verify(srm).purchase(header, rows, event, null, null);
+        }
+        verifyNoMoreInteractions(srm);
     }
 
     /** 手工转单不自动取得自动执行权，面辅两类也不能互用。 */
