@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.srm.review.dao.SrmReviewDao">
+    <select id="lockRelation" resultType="java.lang.Long">
+        SELECT id FROM partner_srm_relation WHERE id = #{relationId} FOR UPDATE
+    </select>
+
+    <!-- 同一 SRM 组合聚合下读取路径、两中心获批版本和实际可接收人员。仅组合已有行锁时调用。 -->
+    <select id="source" resultType="com.diluxue.diplus.boot.module.business.srm.review.domain.entity.SrmReviewEntity">
+        SELECT r.id relation_id, r.archive_id, a.archive_type, a.name archive_name,
+               CONCAT_WS(' / ', c.main_name, c.first_name, c.name) category_path,
+               r.formal_round, r.formal_time, r.cooperation_state,
+               (r.enabled = 1 AND a.id IS NOT NULL AND a.status = 1 AND c.enabled = 1) enabled,
+               o.id owner_id, COALESCE(i.id, o.id) receiver_id,
+               s.dev_manual, s.supply_manual, s.dev_version, s.supply_version,
+               (s.dev_score IS NOT NULL) dev_valid, (s.supply_score IS NOT NULL) supply_valid
+        FROM partner_srm_relation r
+        LEFT JOIN partner_archive a ON a.id = r.archive_id AND a.deleted = 0
+        INNER JOIN partner_srm_category c ON c.id = r.category_id
+        LEFT JOIN partner_srm_profile p ON p.archive_id = r.archive_id
+        LEFT JOIN partner_srm_score s ON s.relation_id = r.id
+        LEFT JOIN `user` i ON i.id = p.introducer_id AND i.deleted = 0 AND i.disabled_flag = 0
+        LEFT JOIN `user` o ON o.id = r.owner_id AND o.deleted = 0 AND o.disabled_flag = 0
+        WHERE r.id = #{relationId}
+        FOR SHARE
+    </select>
+
+    <select id="candidates" resultType="java.lang.Long">
+        SELECT r.id FROM partner_srm_relation r
+        WHERE r.id &gt; #{cursor}
+          AND ((r.enabled = 1 AND r.cooperation_state = 'FORMAL')
+             OR EXISTS (SELECT 1 FROM partner_srm_review t WHERE t.relation_id = r.id AND t.status = 'PENDING'))
+        ORDER BY r.id LIMIT 200
+    </select>
+
+    <select id="progress" resultType="com.diluxue.diplus.boot.module.business.srm.review.domain.entity.SrmReviewEntity">
+        SELECT t.id,
+            EXISTS (SELECT 1 FROM partner_srm_score s
+                    WHERE s.relation_id = t.relation_id
+                      AND ((t.center = 'DEV' AND s.dev_manual = 1 AND s.dev_score IS NOT NULL AND s.dev_version = t.score_version)
+                        OR (t.center = 'SUPPLY' AND s.supply_manual = 1 AND s.supply_score IS NOT NULL AND s.supply_version = t.score_version))) history_valid,
+            EXISTS (SELECT 1 FROM partner_srm_review peer
+                    WHERE peer.relation_id = t.relation_id AND peer.formal_round = t.formal_round
+                      AND peer.period_start = t.period_start AND peer.center != t.center AND peer.status = 'PENDING') peer_pending,
+            EXISTS (SELECT 1 FROM partner_srm_score_application a
+                    WHERE a.relation_id = t.relation_id AND a.center = t.center AND a.status = 'PENDING') in_approval,
+            (t.status IN ('APPROVED', 'KEPT') AND NOT EXISTS (
+                SELECT 1 FROM partner_srm_review peer
+                WHERE peer.relation_id = t.relation_id AND peer.formal_round = t.formal_round
+                  AND peer.period_start = t.period_start AND peer.status NOT IN ('APPROVED', 'KEPT'))) finished
+        FROM partner_srm_review t
+        WHERE t.id IN
+        <foreach collection="ids" item="key" open="(" separator="," close=")">#{key}</foreach>
+    </select>
+
+    <!-- 通知回执不改变业务版本，避免消息已读或送达使评分人已打开的业务表单过期。 -->
+    <update id="markNotice">
+        UPDATE partner_srm_review
+        SET notice_failed = #{failed}
+        <if test="!failed">, notice_stage = #{stage}</if>
+        WHERE id = #{row.id} AND status = 'PENDING' AND version = #{row.version}
+          AND receiver_id = #{row.receiverId} AND notice_stage &lt; #{stage}
+    </update>
+</mapper>
