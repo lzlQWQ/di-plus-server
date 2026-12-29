@@ -14,6 +14,26 @@ import lombok.Data;
 @Data
 @FieldResource(value = "materialPlanLine", purpose = FieldResource.Purpose.OUTPUT, name = "订单物料计划明细")
 public class MaterialPlanLineVO {
+    /** 冻结用料与配码行的审核状态。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "用料行已审核", editable = false, order = 219)
+    private Boolean approved;
+
+    /** 备料确认独立于审核。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "已确认备料", editable = false, order = 220)
+    private Boolean confirmed;
+
+    /** 来自本单冻结 BOM。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "物料来源", editable = false, order = 221)
+    private String mateSource;
+
+    /** 备料不等于已确认。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "是否备料", editable = false, order = 222)
+    private Boolean spareFlag;
+
     /** 待采购余料已由采购审核结案。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "采购余料已结案", editable = false, order = 218)
     private Boolean purchaseClosed;

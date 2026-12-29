@@ -5,7 +5,7 @@ import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
 import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
 import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
-import com.diluxue.diplus.boot.module.business.order.domain.dto.OrderActionDTO;
+import com.diluxue.diplus.boot.module.business.order.domain.dto.MaterialPlanActionDTO;
 import com.diluxue.diplus.boot.module.business.order.service.OrderKind;
 import com.diluxue.diplus.boot.module.business.order.domain.dto.query.MaterialPlanQueryDTO;
 import com.diluxue.diplus.boot.module.business.order.domain.vo.MaterialPlanVO;
@@ -33,12 +33,12 @@ public class MaterialPlanController {
         return ResponseDTO.ok(service.queryPage(query));
     }
 
-    /** 审核整张计划，单头上下文同时用于数据变更日志。 */
+    /** 审核计划或指定行，单头上下文同时用于数据变更日志。 */
     @PutMapping("/approve")
     @RepeatSubmit
     @SaCheckPermission(value = {"order:materialplan:query", "order:productionorder:query", "order:materialplan:approve"}, type = "admin")
     @Operation(summary = "审核订单物料计划")
-    public ResponseDTO<String> updateApprove(@Valid @RequestBody OrderActionDTO input) {
+    public ResponseDTO<String> updateApprove(@Valid @RequestBody MaterialPlanActionDTO input) {
         return ResponseDTO.ok(OrderKind.PRODUCTION_ORDER.withTarget(() -> service.review(input, true)));
     }
 
@@ -47,7 +47,25 @@ public class MaterialPlanController {
     @RepeatSubmit
     @SaCheckPermission(value = {"order:materialplan:query", "order:productionorder:query", "order:materialplan:unapprove"}, type = "admin")
     @Operation(summary = "撤审订单物料计划")
-    public ResponseDTO<String> updateUnapprove(@Valid @RequestBody OrderActionDTO input) {
+    public ResponseDTO<String> updateUnapprove(@Valid @RequestBody MaterialPlanActionDTO input) {
         return ResponseDTO.ok(OrderKind.PRODUCTION_ORDER.withTarget(() -> service.review(input, false)));
+    }
+
+    /** 只确认备料，不触发审核、抵扣或采购。 */
+    @PutMapping("/confirm")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"order:materialplan:query", "order:productionorder:query", "order:materialplan:confirm"}, type = "admin")
+    @Operation(summary = "确认订单物料计划备料")
+    public ResponseDTO<String> updateConfirm(@Valid @RequestBody MaterialPlanActionDTO input) {
+        return ResponseDTO.ok(OrderKind.PRODUCTION_ORDER.withTarget(() -> service.confirm(input, true)));
+    }
+
+    /** 关闭配置后仍可释放已确认且未审核的行。 */
+    @PutMapping("/unconfirm")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"order:materialplan:query", "order:productionorder:query", "order:materialplan:unconfirm"}, type = "admin")
+    @Operation(summary = "取消订单物料计划备料确认")
+    public ResponseDTO<String> updateUnconfirm(@Valid @RequestBody MaterialPlanActionDTO input) {
+        return ResponseDTO.ok(OrderKind.PRODUCTION_ORDER.withTarget(() -> service.confirm(input, false)));
     }
 }

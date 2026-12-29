@@ -12,6 +12,7 @@ import com.diluxue.diplus.boot.module.business.material.item.domain.entity.Mater
 import com.diluxue.diplus.boot.module.business.order.dao.ProductionBomDao;
 import com.diluxue.diplus.boot.module.business.order.dao.TradeOrderDao;
 import com.diluxue.diplus.boot.module.business.order.domain.dto.OrderActionDTO;
+import com.diluxue.diplus.boot.module.business.order.domain.dto.MaterialPlanActionDTO;
 import com.diluxue.diplus.boot.module.business.order.domain.dto.TradeOrderAddDTO;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity;
@@ -19,6 +20,7 @@ import com.diluxue.diplus.boot.module.business.order.domain.vo.MaterialPlanLineV
 import com.diluxue.diplus.boot.module.business.order.domain.vo.MaterialPlanVO;
 import com.diluxue.diplus.boot.module.business.order.service.OrderReferences;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyService;
+import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemPolicies;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import java.math.BigDecimal;
 import java.util.List;
@@ -75,12 +77,14 @@ class MaterialPlanApprovalTest {
         input.setId(4L);
         input.setVersion(3);
         when(orders.selectOne(any())).thenReturn(row);
+        when(orders.materialProcessingClaim(anyLong(), any())).thenReturn(null);
         when(orders.update(eq(row), any())).thenAnswer(call -> {
             row.setVersion(row.getVersion() + 1);
             return 1;
         });
         when(ledger.balances(Set.of(4L), null, true)).thenReturn(used);
         when(settings.get(OrderBomPolicies.APPROVAL)).thenReturn(false);
+        when(settings.get(OrderBomPolicies.CONFIRM_SCOPE)).thenReturn("2");
         when(settings.get(OrderBomPolicies.AUTO_APPROVE)).thenReturn(false);
         when(settings.get(OrderBomPolicies.HOLD)).thenReturn(false);
         when(settings.get(OrderBomPolicies.TRANSIT)).thenReturn(false);
@@ -275,6 +279,232 @@ class MaterialPlanApprovalTest {
             return null;
         }));
         assertTrue(failure.getMessage().contains("先审核订单物料计划"));
+        // 已审的单一配码不能覆盖同一 BOM 尚未审核的其他配码。
+        row.setMaterialPlanRows(Set.of("42:1"));
+        item.setSourceLineIds(List.of("1", "2"));
+        assertThrows(BusinessException.class, () -> FABRIC_PURCHASE.withTarget(() -> {
+            guard.reserve(new TradeOrderEntity(), List.of(item), List.of(), false);
+            return null;
+        }));
+    }
+
+    @Test
+    void explicitlyNullSelectionCannotBecomeWholeOrderApproval() throws Exception {
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var whole = mapper.readValue("{\"id\":\"4\",\"version\":3}", MaterialPlanActionDTO.class);
+        assertNull(whole.getRows());
+        assertThrows(com.fasterxml.jackson.databind.exc.InvalidNullException.class,
+                () -> mapper.readValue("{\"id\":\"4\",\"version\":3,\"rows\":null}", MaterialPlanActionDTO.class));
+    }
+
+    private MaterialPlanActionDTO select(long lineId) {
+        var action = new MaterialPlanActionDTO();
+        action.setId(row.getId());
+        action.setVersion(row.getVersion());
+        var part = new MaterialPlanActionDTO.Row();
+        part.setSourceBomId(42L);
+        part.setSourceLineId(lineId);
+        action.setRows(List.of(part));
+        return action;
+    }
+
+    private void enableRows() {
+        when(settings.get(OrderBomPolicies.APPROVAL)).thenReturn(true);
+        when(settings.get(OrderBomPolicies.CONFIRM)).thenReturn(false);
+        var plan = new MaterialPlanVO();
+        plan.setLines(List.of(source(1L, false), source(2L, false)));
+        doReturn(Map.of(4L, plan)).when(service).completeDemand(Set.of(4L));
+    }
+
+    @Test
+    void processingRequiresEveryApplicableVariantButNotUnrelatedBillsOfMaterial() {
+        enableRows();
+        row.setMaterialPlanRows(Set.of("42:1"));
+        assertThrows(BusinessException.class, () -> service.assertProcessingAllowed(4L, Set.of(42L)));
+        row.setMaterialPlanRows(Set.of("42:1", "42:2"));
+        assertEquals(2, service.assertProcessingAllowed(4L, Set.of(42L)).getLines().size());
+        assertThrows(BusinessException.class, () -> service.assertProcessingAllowed(4L, Set.of(42L, 91L)));
+        when(fields.canView("materialPlanLine", "approved")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> service.assertProcessingAllowed(4L, Set.of(42L)));
+        when(settings.get(OrderBomPolicies.APPROVAL)).thenReturn(false);
+        row.setMaterialPlanRows(Set.of());
+        assertEquals(2, service.assertProcessingAllowed(4L, Set.of(42L)).getLines().size());
+        when(orders.selectOne(any())).thenReturn(null);
+        assertThrows(BusinessException.class, () -> service.assertProcessingAllowed(4L, Set.of(42L)));
+        permissions.setPermissionList(List.of("order:productionorder:query"));
+        assertThrows(BusinessException.class, () -> service.assertProcessingAllowed(4L, Set.of(42L)));
+    }
+
+    @Test
+    void processingOutputBlocksWholeAndSelectedRevocationUntilReleased() {
+        enableRows();
+        row.setMaterialPlanApproved(true);
+        when(orders.materialProcessingClaim(4L, null)).thenReturn(1);
+        when(orders.materialProcessingClaim(4L, Set.of(42L))).thenReturn(1, 1, null);
+        PRODUCTION_ORDER.withTarget(() -> {
+            assertThrows(BusinessException.class, () -> service.review(input, false));
+            assertThrows(BusinessException.class, () -> service.review(select(1), false));
+            assertThrows(BusinessException.class, () -> service.review(select(2), false));
+            verify(orders, never()).update(any(TradeOrderEntity.class), any());
+            assertTrue(row.getMaterialPlanApproved());
+            service.review(select(2), false);
+            assertEquals(Set.of("42:1"), row.getMaterialPlanRows());
+            return null;
+        });
+    }
+
+    @Test
+    void processingMapperUsesOnlyLiveOutputAndFiltersBySelectedBom() throws Exception {
+        var configuration = new MybatisConfiguration();
+        String path = "mapper/business/order/TradeOrderDao.xml";
+        try (var stream = getClass().getClassLoader().getResourceAsStream(path)) {
+            assertNotNull(stream);
+            new org.apache.ibatis.builder.xml.XMLMapperBuilder(stream, configuration, path, configuration.getSqlFragments()).parse();
+        }
+        var statement = configuration.getMappedStatement(TradeOrderDao.class.getName() + ".materialProcessingClaim");
+        var args = new java.util.HashMap<String, Object>();
+        args.put("orderId", 4L);
+        args.put("bomIds", null);
+        String whole = statement.getBoundSql(args).getSql();
+        for (String clause : List.of("h.production_id=?", "h.kind='material'", "h.deleted=0", "h.status!='VOID'",
+                "l.deleted=0", "l.line_type='OUTPUT'", "l.source_bom_id IS NOT NULL", "FOR SHARE")) {
+            assertTrue(whole.contains(clause));
+        }
+        assertFalse(whole.contains("l.source_bom_id IN"));
+        args.put("bomIds", Set.of(42L, 43L));
+        var selected = statement.getBoundSql(args);
+        assertTrue(selected.getSql().contains("l.source_bom_id IN"));
+        assertEquals(3, selected.getParameterMappings().size());
+    }
+
+    @Test
+    void inventoryAndTransitPoliciesRespectConfirmationStockAndSpareIndependently() {
+        var one = source(1L, false);
+        one.setMateSource("库存");
+        var two = source(2L, false);
+        two.setSpareFlag(true);
+        var three = source(3L, false);
+        var lines = List.of(one, two, three);
+        row.setMaterialConfirmedRows(Set.of("42:1", "42:2"));
+        when(settings.get(OrderBomPolicies.RESERVE_SCOPE)).thenReturn("1", "2", "3", "4", "4");
+        assertSame(lines, service.reservationLines(row, lines));
+        assertEquals(List.of(one, two), service.reservationLines(row, lines));
+        assertEquals(List.of(two, three), service.reservationLines(row, lines));
+        assertEquals(List.of(one), service.reservationLines(row, lines));
+        when(fields.canView("productionOrderBom", "spareFlag")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> service.reservationLines(row, lines));
+    }
+
+    @Test
+    void automaticConfirmationRunsBeforeReviewOnlyForAllowedOrderTypes() {
+        enableRows();
+        when(settings.get(OrderBomPolicies.CONFIRM)).thenReturn(true);
+        when(settings.get(OrderBomPolicies.CONFIRM_SCOPE)).thenReturn("0");
+        when(settings.get(ProductItemPolicies.CONFIRM)).thenReturn(true);
+        when(settings.get(OrderBomPolicies.AUTO_APPROVE)).thenReturn(true);
+        when(bom.exists(any())).thenReturn(true);
+        when(orders.selectById(row.getId())).thenReturn(row);
+        var provider = mock(org.springframework.beans.factory.ObjectProvider.class);
+        when(provider.getObject()).thenReturn(service);
+        ReflectionTestUtils.setField(service, "self", provider);
+        PRODUCTION_ORDER.withTarget(() -> {
+            var denied = assertThrows(BusinessException.class, () -> service.onProductionApproved(row));
+            assertTrue(denied.getMessage().contains("自动确认备料权限"));
+            var granted = new java.util.ArrayList<>(permissions.getPermissionList());
+            granted.addAll(List.of("order:materialplan:confirm", "order:materialplan:autoConfirm"));
+            permissions.setPermissionList(granted);
+            service.onProductionApproved(row);
+            assertEquals(5, row.getVersion());
+            assertEquals(Set.of("42:1", "42:2"), row.getMaterialConfirmedRows());
+            assertTrue(row.getMaterialPlanApproved());
+            return null;
+        });
+        verifyNoInteractions(purchases);
+    }
+
+    @Test
+    void orderTypeOutsideConfirmationScopeMayStillReview() {
+        enableRows();
+        when(settings.get(OrderBomPolicies.CONFIRM)).thenReturn(true);
+        when(settings.get(OrderBomPolicies.CONFIRM_SCOPE)).thenReturn("1");
+        PRODUCTION_ORDER.withTarget(() -> service.review(select(1), true));
+        assertTrue(row.planApproved(42L, "1"));
+        assertNull(row.getMaterialConfirmedRows());
+    }
+
+    @Test
+    void confirmAndReviewRequireSeparatePermissionsAndExactKeys() {
+        enableRows();
+        when(settings.get(OrderBomPolicies.CONFIRM)).thenReturn(true);
+        when(settings.get(OrderBomPolicies.AUTO_APPROVE)).thenReturn(true);
+        PRODUCTION_ORDER.withTarget(() -> {
+            service.onProductionApproved(row);
+            assertThrows(BusinessException.class, () -> service.confirm(select(1), true));
+            assertThrows(BusinessException.class, () -> service.review(select(1), true));
+            var granted = new java.util.ArrayList<>(permissions.getPermissionList());
+            granted.addAll(List.of("order:materialplan:confirm", "order:materialplan:unconfirm"));
+            permissions.setPermissionList(granted);
+            assertThrows(BusinessException.class, () -> service.confirm(select(3), true));
+            var stale = select(1);
+            service.confirm(select(1), true);
+            assertTrue(row.planLocked());
+            assertThrows(BusinessException.class, () -> service.review(stale, true));
+            assertThrows(BusinessException.class, () -> service.review(select(2), true));
+            service.review(select(1), true);
+            assertThrows(BusinessException.class, () -> service.confirm(select(1), false));
+            assertFalse(row.getMaterialPlanApproved());
+            assertTrue(row.planApproved(42L, "1"));
+            assertFalse(row.planApproved(42L, "2"));
+            assertFalse(row.planApproved(43L, "1"));
+            when(settings.get(OrderBomPolicies.CONFIRM)).thenReturn(false);
+            when(settings.get(OrderBomPolicies.APPROVAL)).thenReturn(false);
+            service.review(select(1), false);
+            service.confirm(select(1), false);
+            assertFalse(row.planLocked());
+            return null;
+        });
+        verifyNoInteractions(purchases);
+    }
+
+    @Test
+    void rejectInvalidOrDuplicateKeysAndRevokeOnlyUnoccupiedLines() {
+        enableRows();
+        row.setMaterialPlanApproved(true);
+        used.offsets.put(new DemandLedger.Key(42L, "1"), BigDecimal.ONE);
+        PRODUCTION_ORDER.withTarget(() -> {
+            var action = select(2);
+            var part = action.getRows().getFirst();
+            action.setRows(List.of(part, part));
+            assertThrows(BusinessException.class, () -> service.review(action, false));
+            assertThrows(BusinessException.class, () -> service.review(select(1), false));
+            service.review(select(2), false);
+            assertFalse(row.getMaterialPlanApproved());
+            assertEquals(Set.of("42:1"), row.getMaterialPlanRows());
+            when(fields.canView("materialPlanLine", "approved")).thenReturn(false);
+            assertThrows(BusinessException.class, () -> service.review(select(2), true));
+            return null;
+        });
+        verify(orders, times(1)).update(eq(row), any());
+    }
+
+    @Test
+    void completingPartialApprovalNeverPurchasesThePreviouslyApprovedLineAgain() {
+        enableRows();
+        when(settings.get(OrderBomPolicies.PURCHASE)).thenReturn(true);
+        when(materials.selectList(any())).thenReturn(List.of(item(1L, 17L))).thenReturn(List.of(item(2L, 17L)));
+        PRODUCTION_ORDER.withTarget(() -> {
+            service.review(select(1), true);
+            var all = select(1);
+            all.setRows(null);
+            service.review(all, true);
+            return null;
+        });
+        assertTrue(row.getMaterialPlanApproved());
+        assertTrue(row.getMaterialPlanRows().isEmpty());
+        var drafts = ArgumentCaptor.forClass(TradeOrderAddDTO.class);
+        verify(purchases, times(2)).create(eq(FABRIC_PURCHASE), drafts.capture(), eq(false));
+        assertEquals(List.of("1", "2"), drafts.getAllValues().stream().flatMap(draft -> draft.getLines().stream())
+                .flatMap(line -> line.getSourceLineIds().stream()).toList());
     }
 
     private MaterialPlanLineVO source(Long id, boolean accessory) {

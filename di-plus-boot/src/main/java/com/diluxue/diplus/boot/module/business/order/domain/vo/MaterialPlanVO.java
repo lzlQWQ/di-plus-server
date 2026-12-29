@@ -44,4 +44,14 @@ public class MaterialPlanVO {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "计划已审核", editable = false, order = 7)
     private Boolean approved;
+
+    /** 部分审核时整单尚未通过。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "计划部分审核", editable = false, order = 8)
+    private Boolean partialApproved;
+
+    /** 公司启用后，需先确认所选行才可审核。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "须确认备料", editable = false, order = 9)
+    private Boolean confirmationRequired;
 }

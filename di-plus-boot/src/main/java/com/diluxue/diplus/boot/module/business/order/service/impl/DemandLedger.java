@@ -34,6 +34,8 @@ import org.springframework.stereotype.Component;
 import static com.diluxue.diplus.boot.module.business.order.service.OrderKind.*;
 import static com.diluxue.diplus.boot.module.business.order.service.OrderReferences.check;
 import com.diluxue.diplus.boot.module.business.mps.dao.MpsOrderDao;
+import com.diluxue.diplus.boot.module.business.cutting.service.CuttingService;
+import org.springframework.beans.factory.ObjectProvider;
 import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsOrder;
 import com.diluxue.diplus.boot.module.business.task.dao.OrderTaskDao;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -75,6 +77,116 @@ class DemandLedger {
     @jakarta.annotation.Resource
     private com.diluxue.diplus.boot.module.business.automation.service.AutomationService planSettings;
     private final MpsOrderDao mps;
+    @Autowired
+    private ObjectProvider<CuttingService> cutting;
+
+    /** 裁剪计划已持有行锁。跨部门只检查是否有引用，作废释放、删除保留历史约束。 */
+    void guardExcess(Long planId, Long mpsId, boolean deleting) {
+        var order = mps.selectById(mpsId);
+        if (order == null || order.getProductionId() == null) return;
+        var used = excessClaims(Set.of(order.getProductionId()), Set.of(planId), null, deleting);
+        check(used.isEmpty(), deleting ? "裁剪计划已有补料申购历史，不能删除" : "裁剪计划已有补料申购，请先处理关联申购");
+    }
+
+    /** 按生产订单索引读取占用，勿把无关部门的单号或数量返回给当前用户。 */
+    private List<OrderLineEntity> excessClaims(Set<Long> production, Set<Long> plans, Long except, boolean deleting) {
+        var records = lines.selectList(Wrappers.lambdaQuery(OrderLineEntity.class)
+                .select(OrderLineEntity::getOrderId, OrderLineEntity::getCuttingPlanId,
+                        OrderLineEntity::getSourceBomId, OrderLineEntity::getQuantity)
+                .in(OrderLineEntity::getSourceOrderId, production).in(OrderLineEntity::getCuttingPlanId, plans)
+                .ne(except != null, OrderLineEntity::getOrderId, except).last("FOR SHARE"));
+        if (records.isEmpty()) return records;
+        var active = orders.selectList(Wrappers.lambdaQuery(TradeOrderEntity.class).select(TradeOrderEntity::getId)
+                .in(TradeOrderEntity::getId, records.stream().map(OrderLineEntity::getOrderId).collect(Collectors.toSet()))
+                .ne(!deleting, TradeOrderEntity::getStatus, "CANCELLED").last("FOR SHARE"))
+                .stream().map(TradeOrderEntity::getId).collect(Collectors.toSet());
+        return records.stream().filter(line -> active.contains(line.getOrderId())).toList();
+    }
+
+    /** 实裁量已在同制单配码下按批次冻结，额度再按每个生产用料行分别计算。 */
+    static void validateExcess(OrderLineEntity row, CuttingService.Excess plan, ProductionBomEntity material,
+                               BigDecimal used) {
+        check(plan != null && Objects.equals(plan.id(), row.getCuttingPlanId())
+                && Objects.equals(plan.version(), row.getCuttingPlanVersion())
+                && plan.productionId() != null && plan.productionId().equals(row.getSourceOrderId())
+                && plan.productionLineId() != null && List.of(plan.productionLineId().toString()).equals(row.getSourceLineIds()),
+                "超裁来源或配码已变化，请重新选择");
+        check(material != null && material.getOrderId().equals(plan.productionId())
+                && material.getMaterialId().equals(row.getItemId()) && StringUtils.isNotBlank(material.getUnitName())
+                && material.getUnitName().equals(row.getUnitName()),
+                "超裁用料、计量单位或生产来源不一致");
+        checkMaterialVariant(row, material);
+        var gross = OrderRules.plannedQuantity(plan.quantity(), material.getQuantity(), material.getLossRate());
+        check(gross != null && gross.signum() > 0 && row.getQuantity() != null && row.getQuantity().signum() > 0
+                && used.add(row.getQuantity()).compareTo(gross) <= 0, "申购数量超过本批超裁可补用量");
+    }
+
+    /** 常规需求、超裁补料共用同一生产用料规格和色号约束。 */
+    private static void checkMaterialVariant(OrderLineEntity row, ProductionBomEntity material) {
+        check(StringUtils.isBlank(material.getSpecName()) || material.getSpecName().equals(row.getSpec()),
+                "规格与订单用料不符");
+        var code = StringUtils.defaultString(material.getColorNumber()).replaceFirst("^.*[(（]([^()（）]+)[)）]$", "$1");
+        check(StringUtils.isBlank(code) || code.equals(row.getColorCode()) || code.equals(row.getColor()),
+                "色号与订单用料不符");
+    }
+
+    /** 按来源主键顺序锁定，整单重算。补料不挤占正常生产用料，已作废单恢复时重新检查。 */
+    void reserveExcess(TradeOrderEntity owner, List<OrderLineEntity> rows) {
+        var linked = rows.stream().filter(line -> line.getCuttingPlanId() != null || line.getCuttingPlanVersion() != null).toList();
+        if (linked.isEmpty()) return;
+        check(current().requisition() && "SUPPLEMENT".equals(owner.getRequestType())
+                && fields.canView("fabricPurchaseLine", "cuttingPlanId") && fields.canView("fabricPurchaseLine", "quantity")
+                && fields.canView("fabricPurchaseLine", "productionNo") && fields.canView("fabricPurchaseLine", "itemId")
+                && fields.canView("fabricPurchaseLine", "unitName")
+                && refs.productionSourceKeys().containsAll(List.of("productionBom", "bom.materialId", "bom.quantity", "bom.lossRate", "bom.unitName")),
+                "仅有权查看超裁和生产用料的补料申购可使用超裁来源");
+        check(linked.stream().allMatch(row -> row.getCuttingPlanId() != null && row.getCuttingPlanVersion() != null
+                && row.getSourceOrderId() != null && row.getSourceBomId() != null && row.getSourceOrderVersion() != null),
+                "请重新选择超裁来源及其生产明细");
+        RequestUtil.requireOpenRoute("GET /openapi/cutting/plan/excesses");
+        RequestUtil.requireOpenRoute("GET /openapi/order/production-order/{id}");
+        var byPlan = new TreeMap<Long, CuttingService.Excess>();
+        var production = linked.stream().map(OrderLineEntity::getSourceOrderId).collect(Collectors.toSet());
+        for (var id : linked.stream().map(OrderLineEntity::getCuttingPlanId).distinct().sorted().toList()) {
+            byPlan.put(id, cutting.getObject().excess(id, true));
+        }
+        var headers = lockHeaders(production, PRODUCTION_ORDER).stream()
+                .collect(Collectors.toMap(TradeOrderEntity::getId, Function.identity()));
+        var materials = bom.selectList(Wrappers.lambdaQuery(ProductionBomEntity.class)
+                .in(ProductionBomEntity::getOrderId, production)
+                .in(ProductionBomEntity::getId, linked.stream().map(OrderLineEntity::getSourceBomId).collect(Collectors.toSet()))
+                .last("FOR SHARE")).stream().collect(Collectors.toMap(ProductionBomEntity::getId, Function.identity()));
+        var used = new HashMap<Long, Map<Long, BigDecimal>>();
+        for (var line : excessClaims(production, byPlan.keySet(), owner.getId(), false)) {
+            used.computeIfAbsent(line.getCuttingPlanId(), key -> new HashMap<>())
+                    .merge(line.getSourceBomId(), line.getQuantity(), BigDecimal::add);
+        }
+        for (var line : linked) {
+            var head = headers.get(line.getSourceOrderId());
+            check(head != null && Set.of("APPROVED", "FINANCED").contains(head.getStatus())
+                    && head.getVersion().equals(line.getSourceOrderVersion()), "生产来源已变更或未审核");
+            var totals = used.computeIfAbsent(line.getCuttingPlanId(), key -> new HashMap<>());
+            validateExcess(line, byPlan.get(line.getCuttingPlanId()), materials.get(line.getSourceBomId()),
+                    totals.getOrDefault(line.getSourceBomId(), ZERO));
+            totals.merge(line.getSourceBomId(), line.getQuantity(), BigDecimal::add);
+        }
+    }
+
+    /** 失去来源可见性时隐藏计划号、主键与版本，不能返回部分投影。 */
+    private void decorateExcess(Map<Long, List<OrderLineVO>> views) {
+        var linked = views.values().stream().flatMap(List::stream).filter(line -> line.getCuttingPlanId() != null).toList();
+        if (linked.isEmpty()) return;
+        var visible = fields.canView("fabricPurchaseLine", "cuttingPlanId") && fields.canView("fabricPurchaseLine", "productionNo")
+                ? cutting.getObject().visibleExcesses(linked.stream().map(OrderLineVO::getCuttingPlanId).collect(Collectors.toSet()))
+                : Map.<Long, CuttingService.Excess>of();
+        for (var line : linked) {
+            var plan = visible.get(line.getCuttingPlanId());
+            if (plan == null || line.getSourceOrderId() == null || !line.getSourceOrderId().equals(plan.productionId())) {
+                line.setCuttingPlanId(null);
+                line.setCuttingPlanVersion(null);
+            } else line.setCuttingPlanNo(plan.number());
+        }
+    }
 
     static boolean allowed(String permission) {
         var user = RequestUtil.getRequestUser();
@@ -213,6 +325,7 @@ class DemandLedger {
         if (!current().requisition()) decorateExecution(children,views);
         if (current() == PRODUCTION_ORDER) return;
         if (current().requisition()) {
+            decorateExcess(views);
             // 结案状态与已转量分别授权，结案不篡改真实转单量。
             if (fields.canView("fabricPurchaseLine","requisitionClosed")) {
                 var closed = children.stream().filter(row -> row.getClosedByPurchaseId() != null)
@@ -264,7 +377,8 @@ class DemandLedger {
             if (key == null) continue;
             check(seen.add(key), "同一申购行请合并录入");
             var source = requested.get(key);
-            check(source != null && "APPROVED".equals(headers.get(source.getOrderId()).getStatus()), "仅可转入已审核、未结案且可见的申购");
+            check(source != null && Set.of("APPROVED", "FINANCED").contains(headers.get(source.getOrderId()).getStatus()),
+                    "仅可转入已审核、未结案且可见的申购");
             check(source.getClosedByPurchaseId() == null, "申购余料已结案，不能继续转采购");
             var original = new org.springframework.beans.BeanWrapperImpl(source);
             var actual = new org.springframework.beans.BeanWrapperImpl(row);
@@ -288,13 +402,32 @@ class DemandLedger {
         }
     }
 
+    /**
+     * 对已保存采购单复核申购来源。执行流程：取出已绑定申购行 -> 按来源范围锁定 -> 拒绝缺失或作废来源。
+     * @param details 当前已授权的采购明细
+     */
+    void checkPurchaseSources(List<OrderLineEntity> details) {
+        // 没有申购来源的采购不要求申购查询权。
+        var ids = details.stream().map(OrderLineEntity::getRequisitionLineId).filter(Objects::nonNull).collect(Collectors.toSet());
+        if (ids.isEmpty()) return;
+        check(fields.canView("fabricPurchaseLine", "requisitionNo") && fields.canView(requisition().resource, "status"),
+                "请核对申购来源和状态查看权");
+        // 按行键读取原单归属，来源结案只释放剩余量，已审核的采购仍需允许财审。
+        var sources = lines.selectList(Wrappers.lambdaQuery(OrderLineEntity.class)
+                .select(OrderLineEntity::getId, OrderLineEntity::getOrderId).in(OrderLineEntity::getId, ids));
+        var heads = requestHeads(sources, true);
+        check(sources.size() == ids.size() && sources.stream().allMatch(line -> heads.containsKey(line.getOrderId())
+                        && Set.of("APPROVED", "FINANCED", "CLOSED").contains(heads.get(line.getOrderId()).getStatus())),
+                "原申购单不可访问或状态已变化");
+    }
+
     /** 申购结案只释放未转数量，先处理草稿避免后续更改单据无法平衡。 */
     void beforeClose(TradeOrderEntity owner,List<OrderLineEntity> children) {
         lockHeaders(Set.of(owner.getId()), current());
         var ids = transfers(children.stream().map(OrderLineEntity::getId).collect(Collectors.toSet()),null,true)
                 .stream().map(OrderLineEntity::getOrderId).collect(Collectors.toSet());
         if (!ids.isEmpty()) check(orders.selectList(Wrappers.lambdaQuery(TradeOrderEntity.class)
-                .in(TradeOrderEntity::getId,ids).eq(TradeOrderEntity::getStatus,"DRAFT").last("FOR SHARE")).isEmpty(),
+                .in(TradeOrderEntity::getId,ids).in(TradeOrderEntity::getStatus,"DRAFT","SUBMITTED").last("FOR SHARE")).isEmpty(),
                 "存在待审核采购单，请先审核或作废再结案");
     }
 
@@ -307,6 +440,20 @@ class DemandLedger {
     void guard(TradeOrderEntity owner, List<OrderLineEntity> children) {
         // 反审、调整及作废仅检查活动占用。
         guard(owner, children, false);
+    }
+
+    /**
+     * 在生产单锁内排除跨部门的执行和需求占用。制单由刷新事务按实际变化另行核对。
+     * @param id 生产订单主键
+     */
+    void guardBomAdjustment(Long id) {
+        supply.lockOrder(id);
+        check(!supply.usedOrder(id) && !cooperation.referencesProduction(id, false)
+                        && !noticeDocuments.inUseBySource("plan", id, false),
+                "订单已有生产、仓储或领料业务，请先处理相关单据");
+        // 草稿同样会占用需求，不按当前操作人的可见范围缩减检查。
+        var usage = balances(Set.of(id), null, true);
+        check(usage.pending.isEmpty() && usage.purchased.isEmpty(), "请先释放关联申购和直采占用");
     }
 
     /**
@@ -329,13 +476,15 @@ class DemandLedger {
                 check(!sampleDocuments.exists(Wrappers.lambdaQuery(SampleDocument.class)
                                 .eq(SampleDocument::getProductionOrderId, owner.getId())
                                 .ne(!deleting, SampleDocument::getStatus, "VOID")),
-                        deleting ? "已关联报价单，不能删除生产订单" : "请先处理生产订单关联的报价单");
+                        deleting ? "已关联报价或样品订单，不能删除生产订单" : "请先处理生产订单关联的报价或样品订单");
                 check(!cooperation.referencesProduction(owner.getId(), deleting),
                         deleting ? "已有外协单据引用，不能删除" : "已有外协加工占用，请先作废或删除相关外协单");
                 check(!noticeDocuments.inUseBySource("plan", owner.getId(), deleting),
                         "生产单已有领料通知引用，请先处理相关通知");
                 check(!tasks.references(owner.getId(), deleting),
                         deleting ? "已有订单任务历史，不能删除" : "请先完成或撤销在办订单任务");
+                // 已完成任务也可能进入绩效待审或关单。保留来源，正常订单结案不走该分支。
+                check(deleting || !tasks.performanceOccupied(owner.getId()), "请先删除节点绩效或恢复绩效关单");
                 // 来源锁与制单下达共用，变更时检查活动额度，删除时还保护历史。
                 check(mps.selectList(Wrappers.lambdaQuery(MpsOrder.class).select(MpsOrder::getId)
                         .eq(MpsOrder::getProductionId, owner.getId())
@@ -393,6 +542,7 @@ class DemandLedger {
 
     /** 重开申购先扣除本行已转出部分。恢复作废单重新分配，不能覆盖现有占用。 */
     void reserve(TradeOrderEntity owner, List<OrderLineEntity> rows, List<OrderLineEntity> prior, boolean reopening) {
+        reserveExcess(owner, rows);
         if (current() == PRODUCTION_ORDER) {
             check(rows.stream().noneMatch(r -> r.getRequisitionLineId() != null), "生产单不可绑定申购");
             return;
@@ -443,7 +593,17 @@ class DemandLedger {
                 if (needsApproval) {
                     check(fields.canView("materialPlan", "approvalRequired") && fields.canView("materialPlan", "approved"),
                             "缺少物料计划审核状态查看权限");
-                    check(Boolean.TRUE.equals(source.getMaterialPlanApproved()), "请先审核订单物料计划");
+                    // 仅整单审核可直接放行。汇总采购与旧申购继续转单都要逐一匹配配码行。
+                    if (!Boolean.TRUE.equals(source.getMaterialPlanApproved())) {
+                        check(fields.canView("materialPlanLine", "approved"), "缺少物料计划行审核状态查看权限");
+                        for (var line : rows) {
+                            if (fixed.contains(line.getId()) || !source.getId().equals(line.getSourceOrderId())
+                                    || line.getSourceBomId() == null) continue;
+                            check(line.getSourceLineIds() != null && !line.getSourceLineIds().isEmpty()
+                                    && line.getSourceLineIds().stream().allMatch(id -> source.planApproved(line.getSourceBomId(), id)),
+                                    "请先审核订单物料计划中对应的需求行");
+                        }
+                    }
                 }
                 // 与调整审批共用生产单头锁，防止本次分摊期间调整状态发生变化。
                 if ("PENDING".equals(source.getAdjustmentStatus())) pending.add(source.getId());
@@ -467,11 +627,7 @@ class DemandLedger {
                 check(material.getClosedByPurchaseId() == null, "订单用料余量已结案，不可再占用");
                 check(StringUtils.isNotBlank(material.getUnitName()) && material.getUnitName().equals(row.getUnitName()),
                         "占用需求须按生产 BOM 用量单位录入，请检查单位");
-                check(StringUtils.isBlank(material.getSpecName()) || material.getSpecName().equals(row.getSpec()),
-                        "规格与订单用料不符");
-                var code = StringUtils.defaultString(material.getColorNumber()).replaceFirst("^.*[(（]([^()（）]+)[)）]$", "$1");
-                check(StringUtils.isBlank(code) || code.equals(row.getColorCode()) || code.equals(row.getColor()),
-                        "色号与订单用料不符");
+                checkMaterialVariant(row, material);
                 var free = new LinkedHashMap<String,BigDecimal>();
                 for (String id : row.getSourceLineIds()) {
                     var detail = details.get(id);
