@@ -1,6 +1,9 @@
 package com.diluxue.diplus.boot.module.business.supply.service;
 
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.domain.SelectOptionVO;
@@ -8,6 +11,13 @@ import com.diluxue.diplus.base.common.domain.UserPermission;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.supply.domain.dto.DeliveryBatchDTO;
+import com.diluxue.diplus.boot.module.business.stock.domain.dto.StockUpdateDTO;
+import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
+import com.diluxue.diplus.boot.module.business.stock.service.StockService;
+import com.diluxue.diplus.boot.module.business.cooperation.domain.dto.CooperationUpdateDTO;
+import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKind;
+import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationService;
 import com.diluxue.diplus.boot.module.business.automation.service.AutomationService;
 import com.diluxue.diplus.boot.module.business.material.control.domain.entity.MaterialOverageControlEntity;
 import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemDao;
@@ -26,6 +36,7 @@ import java.io.IOException;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.apache.ibatis.builder.xml.XMLMapperBuilder;
 import org.apache.ibatis.io.Resources;
 import org.apache.ibatis.session.Configuration;
@@ -44,6 +55,139 @@ class DeliveryAutomationServiceTest {
     private final SupplyService supply = mock(SupplyService.class);
     private final DeliveryAutomationService service = new DeliveryAutomationService(policies, dao, fields);
 
+    /** 仅凭真实主键检查三种引用，禁止把同批号、其他部门或已作废目标漏掉。 */
+    @Test
+    void signedTargetsBlockInboundReleaseAndBothKindsOfDeleteUntilWithdrawal() {
+        // 不连库，验证三个入口绑定的列、实际键值及拒绝结果。
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "delivery-signature"), SupplyRecord.class);
+        var guard = new DeliverySignatureGuard(dao);
+        var columns = Map.of(91L, "signed_lot_id", 92L, "signed_transfer_id", 93L, "signed_issue_id");
+        var signed = new java.util.HashSet<>(columns.keySet());
+        when(dao.exists(any())).thenAnswer(call -> {
+            LambdaQueryWrapper<SupplyRecord> query = call.getArgument(0);
+            var sql = query.getSqlSegment();
+            var params = query.getParamNameValuePairs().values();
+            assertTrue(params.containsAll(List.of(FabricDelivery.name(), AccessoryDelivery.name())));
+            var id = columns.keySet().stream().filter(params::contains).findFirst().orElseThrow();
+            assertTrue(sql.contains(columns.get(id)));
+            return signed.contains(id);
+        });
+        assertThrows(BusinessException.class, () -> guard.beforeInboundRelease(91L));
+        assertThrows(BusinessException.class, () -> guard.beforeTransferDelete(92L));
+        assertThrows(BusinessException.class, () -> guard.beforeIssueDelete(93L));
+        // 只有签收解除后才能重新执行原单据动作。
+        signed.clear();
+        guard.beforeInboundRelease(91L);
+        guard.beforeTransferDelete(92L);
+        guard.beforeIssueDelete(93L);
+        verify(dao, times(6)).exists(any());
+    }
+
+    /** 已由原业务作废的目标允许撤签，缺少实际批次或同时挂两个目标则不能释放。 */
+    @Test
+    void withdrawVoidedTargetWithoutSecondVoidAndRejectAmbiguousReferences() {
+        var shipment = source();
+        shipment.signedTransferId = 44L;
+        assertThrows(BusinessException.class, () -> service.withdraw(FabricDelivery, shipment));
+        shipment.signedLotId = 45L;
+        shipment.signedIssueId = 46L;
+        assertThrows(BusinessException.class, () -> service.withdraw(FabricDelivery, shipment));
+        assertEquals(45L, shipment.signedLotId);
+        // 目标已作废且原关联无误，直接解除本次签收，不重复触发下游。
+        shipment.signedIssueId = null;
+        var stock = mock(StockService.class);
+        ReflectionTestUtils.setField(service, "stock", stock);
+        when(stock.detail(StockKind.transfer, 44L)).thenReturn(Map.of("status", "VOID"));
+        try (var routes = mockStatic(RequestUtil.class)) {
+            service.withdraw(FabricDelivery, shipment);
+            routes.verify(() -> RequestUtil.requireOpenRoute("POST /openapi/stock/transfer/transitions/void"));
+        }
+        assertNull(shipment.signedTransferId);
+        assertNull(shipment.signedLotId);
+        verify(stock, never()).transition(any(), anyString(), any(StockUpdateDTO.Transition.class));
+    }
+
+    /** 关闭开关时禁止夹带调入仓 -> 开启后由库存单校验实际批次，撤销必须沿原目标。 */
+    @Test
+    void signedTransferOnlyUsesTheActualLotAndWithdrawsTheUneditedDraft() {
+        // 不访问真实仓库和配置。
+        var stock = mock(StockService.class);
+        ReflectionTestUtils.setField(service, "stock", stock);
+        var shipment = source();
+        var lot = source();
+        lot.id = 45L;
+        lot.warehouseId = 12L;
+        lot.quantity = new BigDecimal("8.5");
+        var input = new DeliveryBatchDTO.Signature(shipment.id, 1, lot.id, 13L, 14L, null, null);
+        when(policies.get(SIGN_TRANSFER)).thenReturn(false);
+        assertThrows(BusinessException.class, () -> service.dispatch(FabricDelivery, shipment, lot, input));
+        assertNull(shipment.signedLotId);
+        verifyNoInteractions(stock);
+        // 同仓、缺少库位以及库存服务失败都不能打上已签收标志。
+        when(policies.get(SIGN_TRANSFER)).thenReturn(true);
+        assertThrows(BusinessException.class, () -> service.dispatch(FabricDelivery, shipment, lot,
+                new DeliveryBatchDTO.Signature(shipment.id, 1, lot.id, 12L, 14L, null, null)));
+        when(stock.save(eq(StockKind.transfer), any(), eq(true))).thenThrow(new BusinessException("余额不足")).thenReturn("55");
+        try (var routes = mockStatic(RequestUtil.class)) {
+            assertThrows(BusinessException.class, () -> service.dispatch(FabricDelivery, shipment, lot, input));
+            assertNull(shipment.signedLotId);
+            service.dispatch(FabricDelivery, shipment, lot, input);
+            assertEquals(55L, shipment.signedTransferId);
+            assertEquals(45L, shipment.signedLotId);
+            verify(stock, times(2)).save(eq(StockKind.transfer), argThat(draft ->
+                    "12".equals(draft.getValues().get("warehouseId")) && "13".equals(draft.getValues().get("targetWarehouseId"))
+                    && "45".equals(draft.getLines().getFirst().getValues().get("lotId"))
+                    && "8.5".equals(draft.getLines().getFirst().getValues().get("quantity"))), eq(true));
+            when(policies.get(SIGN_TRANSFER)).thenReturn(false);
+            when(stock.detail(StockKind.transfer, 55L)).thenReturn(java.util.Map.of("status", "DRAFT"));
+            service.withdraw(FabricDelivery, shipment);
+            verify(stock).require(StockKind.transfer, "query");
+            verify(stock).transition(StockKind.transfer, "void", new StockUpdateDTO.Transition(55L, 0));
+            routes.verify(() -> RequestUtil.requireOpenRoute("POST /openapi/stock/transfer/transitions/void"));
+            assertNull(shipment.signedTransferId);
+            assertNull(shipment.signedLotId);
+        }
+    }
+
+    /** 加工直送独立授权 -> 按类别生成加工领料 -> 变更后的下游阻断撤签。 */
+    @Test
+    void processorIssueCannotBeCombinedWithTransferOrWithdrawnAfterEdit() {
+        // 下游服务只做本地模拟，核对传入来源、采购批次及目标版本。
+        var cooperation = mock(CooperationService.class);
+        ReflectionTestUtils.setField(service, "cooperation", cooperation);
+        var shipment = source();
+        var lot = source();
+        lot.id = 91L;
+        lot.warehouseId = 19L;
+        var input = new DeliveryBatchDTO.Signature(shipment.id, 1, lot.id, null, null, 30L, 31L);
+        assertThrows(BusinessException.class, () -> service.dispatch(AccessoryDelivery, shipment, lot,
+                new DeliveryBatchDTO.Signature(shipment.id, 1, lot.id, 20L, 22L, 30L, 31L)));
+        var target = CooperationKind.accessoryissue;
+        when(cooperation.authorized(CooperationKind.material, "factoryId")).thenReturn(true);
+        when(cooperation.detail(CooperationKind.material, 30L)).thenReturn(java.util.Map.of("factoryId", "88"));
+        when(cooperation.save(eq(target), any(), eq(true))).thenReturn("70");
+        try (var routes = mockStatic(RequestUtil.class)) {
+            var user = mock(RequestUser.class);
+            routes.when(RequestUtil::getRequestUser).thenReturn(user);
+            assertThrows(BusinessException.class, () -> service.dispatch(AccessoryDelivery, shipment, lot, input));
+            when(user.getAdministratorFlag()).thenReturn(true);
+            service.dispatch(AccessoryDelivery, shipment, lot, input);
+            verify(cooperation).require(CooperationKind.material, "query");
+            verify(cooperation).save(eq(target), argThat(draft ->
+                    "30".equals(draft.getValues().get("sourceId")) && "31".equals(draft.getLines().getFirst().getValues().get("sourceLineId"))
+                    && "91".equals(draft.getLines().getFirst().getValues().get("stockId"))), eq(true));
+            assertEquals(70L, shipment.signedIssueId);
+            assertNull(shipment.signedTransferId);
+            when(cooperation.detail(target, 70L)).thenReturn(java.util.Map.of("status", "DRAFT"));
+            when(cooperation.transition(eq(target), eq("void"), any(CooperationUpdateDTO.Transition.class)))
+                    .thenThrow(new BusinessException("版本变化"));
+            assertThrows(BusinessException.class, () -> service.withdraw(AccessoryDelivery, shipment));
+            verify(cooperation).require(target, "query");
+            assertEquals(70L, shipment.signedIssueId);
+            assertEquals(91L, shipment.signedLotId);
+        }
+    }
+
     /** 构造一张已审送货单或关联送货的收货质检单。 */
     private SupplyRecord source() {
         var row = new SupplyRecord();
@@ -51,6 +195,10 @@ class DeliveryAutomationServiceTest {
         row.bizDate = LocalDate.of(2026, 12, 28);
         row.batch = "DEMO-SEND-01";
         row.purchaseId = 100L;
+        row.purchaseOrderId = 200L;
+        row.materialId = 77L;
+        row.partyId = 11L;
+        row.status = "APPROVED";
         row.quantity = new BigDecimal("10");
         row.rejected = new BigDecimal("1.5");
         return row;
@@ -60,7 +208,8 @@ class DeliveryAutomationServiceTest {
     @Test
     void flagsDefaultOffAndChildOperationsAreIndependent() {
         var keys = new DeliveryPolicies().keys();
-        assertEquals(8, keys.size());
+        assertEquals(9, keys.size());
+        assertTrue(keys.contains(SIGN_TRANSFER));
         for (var key : keys) {
             if (key.type() == AutomationService.Type.BOOLEAN) assertEquals("false", key.defaultValue());
         }
@@ -102,7 +251,8 @@ class DeliveryAutomationServiceTest {
     void releasingGeneratedReceiptRequiresOriginalDeliveryScopeAndPurchaseVisibility() {
         var resolver = mock(DataScopeResolver.class);
         when(resolver.resolve(any())).thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 1L, List.of()));
-        var actual = new SupplyService(dao, null, fields, null, mock(DataScopeOperations.class), resolver,
+        var suppliers = mock(PartnerSupplierAddressDao.class);
+        var actual = new SupplyService(dao, suppliers, fields, null, mock(DataScopeOperations.class), resolver,
                 null, null, null, null, null, null, null, null, null);
         var receipt = source();
         receipt.warehouseId = 40L;
@@ -123,17 +273,25 @@ class DeliveryAutomationServiceTest {
         RequestUtil.setRequestUser(user);
         try {
             // 送货自身可见但其采购或物料超出范围时，不得释放。
-            assertThrows(BusinessException.class, () -> actual.requireDeliveryHistory(Receipt, receipt));
+            assertThrows(BusinessException.class, () -> actual.requireDeliveryHistory(Receipt, receipt, true));
             when(dao.deliveryReferences(eq(false), any(), any(), eq(List.of(90L)))).thenReturn(List.of(90L));
-            assertTrue(actual.requireDeliveryHistory(Receipt, receipt));
+            // 供应商身份移除后不可释放。仅停用时历史冲销允许，新增和过账仍拒绝。
+            assertThrows(BusinessException.class, () -> actual.requireDeliveryHistory(Receipt, receipt, true));
+            doReturn(List.of(mock(SelectOptionVO.class))).when(suppliers).suppliers(false, false, java.util.Set.of(11L));
+            assertTrue(actual.requireDeliveryHistory(Receipt, receipt, true));
+            assertThrows(BusinessException.class, () -> actual.requireDeliveryHistory(Receipt, receipt, false));
+            delivery.batch = "OTHER";
+            assertThrows(BusinessException.class, () -> actual.requireDeliveryHistory(Receipt, receipt, true));
+            delivery.batch = receipt.batch;
             when(fields.canView(FabricDelivery.resource, "purchaseId")).thenReturn(false);
-            assertThrows(BusinessException.class, () -> actual.requireDeliveryHistory(Receipt, receipt));
+            assertThrows(BusinessException.class, () -> actual.requireDeliveryHistory(Receipt, receipt, true));
             // 入库反查的直接上游必须是质检单，错挂送货主键不可释放。
             when(dao.generatedDeliveryTargets(90L, "Inbound")).thenReturn(List.of(receipt.id));
-            assertThrows(BusinessException.class, () -> actual.requireDeliveryHistory(Inbound, receipt));
+            receipt.binId = 15L;
+            assertThrows(BusinessException.class, () -> actual.requireDeliveryHistory(Inbound, receipt, true));
             // 没有自动事件的普通收货仍走原手工释放逻辑。
             when(dao.generatedDeliveryTargets(90L, "Receipt")).thenReturn(List.of());
-            assertFalse(actual.requireDeliveryHistory(Receipt, receipt));
+            assertFalse(actual.requireDeliveryHistory(Receipt, receipt, true));
             // 来料质检源的自动入库也要逐级复核，撤掉送货权限后不可单独过账或改工作簿。
             assertTrue(Inbound.verifyExtensions() && Receipt.verifyExtensions());
             receipt.kind = Receipt.name();
@@ -143,6 +301,7 @@ class DeliveryAutomationServiceTest {
             quality.sourceId = receipt.id;
             var inbound = source();
             inbound.id = 16L;
+            inbound.binId = 15L;
             inbound.sourceId = quality.id;
             quality.warehouseId = inbound.warehouseId = receipt.warehouseId;
             quality.purchaseOrderId = inbound.purchaseOrderId = receipt.purchaseOrderId;
@@ -155,9 +314,15 @@ class DeliveryAutomationServiceTest {
             var receiptPage = new Page<SupplyRecord>(1, 1).setRecords(List.of(receipt));
             var deliveryPage = new Page<SupplyRecord>(1, 1).setRecords(List.of(delivery));
             doReturn(qualityPage, receiptPage, qualityPage, receiptPage, deliveryPage).when(dao).selectPage(any(), any());
-            assertThrows(BusinessException.class, () -> actual.requireDeliveryHistory(Inbound, inbound));
+            assertThrows(BusinessException.class, () -> actual.requireDeliveryHistory(Inbound, inbound, true));
             when(fields.canView(FabricDelivery.resource, "purchaseId")).thenReturn(true);
-            assertTrue(actual.requireDeliveryHistory(Inbound, inbound));
+            assertTrue(actual.requireDeliveryHistory(Inbound, inbound, true));
+            // 取消库位或仓库档案字段授权，禁止通过级联动作释放库存。
+            when(fields.canView(Inbound.resource, "binId")).thenReturn(false);
+            assertThrows(BusinessException.class, () -> actual.requireDeliveryHistory(Inbound, inbound, true));
+            when(fields.canView(Inbound.resource, "binId")).thenReturn(true);
+            when(fields.canView("basicWarehouse", "code")).thenReturn(false);
+            assertThrows(BusinessException.class, () -> actual.requireDeliveryHistory(Inbound, inbound, true));
         } finally {
             RequestUtil.remove();
         }
@@ -237,6 +402,74 @@ class DeliveryAutomationServiceTest {
         }
     }
 
+    /** 送货候选按采购上限及已用直收、转收数量一起计算，停用供应商和撤权后不再出候选。 */
+    @Test
+    void receiptOptionsRespectCurrentPurchaseCapAndSupplierVisibility() {
+        var orders = mock(TradeOrderDao.class);
+        var lines = mock(OrderLineDao.class);
+        var items = mock(MaterialItemDao.class);
+        var suppliers = mock(PartnerSupplierAddressDao.class);
+        var actual = new SupplyService(dao, suppliers, fields, null, mock(DataScopeOperations.class), null,
+                orders, lines, null, null, null, items, null, null, null);
+        ReflectionTestUtils.setField(actual, "deliveryAutomation", service);
+        // 原采购 100，直接收货 90，历史超数送货 30 已转收 5。
+        var header = new TradeOrderEntity();
+        header.setId(200L);
+        header.setPartyId(11L);
+        header.setKind("FABRIC_PURCHASE");
+        var line = new OrderLineEntity();
+        line.setId(100L);
+        line.setOrderId(200L);
+        line.setItemId(77L);
+        line.setQuantity(new BigDecimal("100"));
+        var delivery = source();
+        delivery.purchaseOrderId = header.getId();
+        delivery.quantity = new BigDecimal("30");
+        var direct = source();
+        direct.kind = Receipt.name();
+        direct.quantity = new BigDecimal("90");
+        var converted = source();
+        converted.kind = Receipt.name();
+        converted.sourceId = delivery.id;
+        converted.quantity = new BigDecimal("5");
+        when(orders.selectById(200L)).thenReturn(header);
+        doReturn(new Page<TradeOrderEntity>(1, 1).setRecords(List.of(header))).when(orders).selectPage(any(), any());
+        when(lines.selectById(100L)).thenReturn(line);
+        when(lines.selectList(any())).thenReturn(List.of(line));
+        doReturn(new Page<MaterialItemEntity>(1, 1).setRecords(List.of(new MaterialItemEntity())))
+                .when(items).selectPage(any(), any());
+        doReturn(List.of(mock(SelectOptionVO.class))).when(suppliers).suppliers(eq(false), eq(true), any());
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        when(dao.selectList(any())).thenReturn(List.of(delivery));
+        when(dao.reservations(100L)).thenReturn(List.of(direct, converted));
+        var user = mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(user);
+        try {
+            when(policies.get(OVERAGE)).thenReturn(false);
+            assertEquals("5", actual.options(Receipt, "sourceId", 100L, null).getFirst().remaining());
+            // 超数放宽到 150 时，仍不能超过送货自身的 25。
+            var rule = new MaterialOverageControlEntity();
+            rule.setSuperNumberType(1);
+            rule.setControlType(1);
+            rule.setOverQty(new BigDecimal("50"));
+            when(dao.deliveryRule(100L)).thenReturn(rule);
+            when(policies.get(OVERAGE)).thenReturn(true);
+            assertEquals("25", actual.options(Receipt, "sourceId", 100L, null).getFirst().remaining());
+            when(policies.get(OVERAGE)).thenReturn(false);
+            direct.quantity = new BigDecimal("95");
+            assertTrue(actual.options(Receipt, "sourceId", 100L, null).isEmpty());
+            direct.quantity = BigDecimal.ZERO;
+            when(fields.canView("partnerSupplier", "name")).thenReturn(false);
+            assertTrue(actual.options(Receipt, "sourceId", 100L, null).isEmpty());
+            when(fields.canView("partnerSupplier", "name")).thenReturn(true);
+            when(suppliers.suppliers(eq(false), eq(true), any())).thenReturn(List.of());
+            assertTrue(actual.options(Receipt, "sourceId", 100L, null).isEmpty());
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
     /** 供应商规则按分类分摊固定值和封顶，不给每一行重复加一份。 */
     @Test
     void splitFixedQuantityAndCapWithoutInflation() {
@@ -297,6 +530,31 @@ class DeliveryAutomationServiceTest {
         verify(supply).execute(Receipt, "approve", new SupplyService.Command(91L, 0, null, null));
     }
 
+    /** 送货绑定用料 -> 先拒绝越权、缺配码 -> 自动收货精确传递原订单、用料及配码。 */
+    @Test
+    void receiptCopiesOnlyVisibleAllocatedDemand() {
+        when(policies.get(RECEIPT)).thenReturn(true);
+        when(policies.get(RECEIPT_APPROVE)).thenReturn(false);
+        when(policies.get(WAREHOUSE)).thenReturn(21L);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        var delivered = source();
+        delivered.bomId = 13L;
+        delivered.orderId = 12L;
+        delivered.styleLineId = null;
+        assertThrows(BusinessException.class, () -> service.afterApproval(FabricDelivery, delivered, supply));
+        delivered.styleLineId = 14L;
+        when(fields.canView(FabricDelivery.resource, "demand")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> service.afterApproval(FabricDelivery, delivered, supply));
+        verifyNoInteractions(supply);
+        when(fields.canView(FabricDelivery.resource, "demand")).thenReturn(true);
+        var expected = new SupplyService.Command(null, null, Map.of("sourceId", "10", "purchaseId", "100",
+                "bizDate", "2026-12-28", "warehouseId", "21", "batch", "DEMO-SEND-01", "quantity", "10",
+                "demand", "12/13/14"), null);
+        when(supply.createFromDelivery(FabricDelivery, Receipt, expected)).thenReturn("90");
+        service.afterApproval(FabricDelivery, delivered, supply);
+        verify(supply).createFromDelivery(FabricDelivery, Receipt, expected);
+    }
+
     /** 缺来源字段、未选仓库和开放应用缺目标授权均须在生成前中止。 */
     @Test
     void receiptRequiresVisibleOriginWarehouseAndOpenRoute() {
@@ -331,6 +589,24 @@ class DeliveryAutomationServiceTest {
         service.afterApproval(AccessoryQuality, row, supply);
         verify(supply).verifyDeliveredReceipt(row);
         verifyNoMoreInteractions(supply);
+    }
+
+    /** 只有原检验上的采购、物料及批次均可见时，才能创建入库草稿。 */
+    @Test
+    void generatedDraftRequiresOriginalInspectionFields() {
+        var row = source();
+        when(supply.verifyDeliveredReceipt(row)).thenReturn(true);
+        when(policies.get(INBOUND)).thenReturn(true);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        for (var kind : List.of(Quality, FabricQuality, AccessoryQuality)) {
+            for (var key : List.of("purchaseId", "materialId", "batch")) {
+                when(fields.canView(kind.resource, key)).thenReturn(false);
+                assertThrows(BusinessException.class, () -> service.afterApproval(kind, row, supply));
+                when(fields.canView(kind.resource, key)).thenReturn(true);
+            }
+        }
+        verify(policies, never()).get(BIN);
+        verify(supply, never()).createFromDelivery(any(), any(), any());
     }
 
     /** 合格量转入库，过账被拒须抛回原审核事务，不能吞掉失败。 */
@@ -382,8 +658,77 @@ class DeliveryAutomationServiceTest {
         assertFalse(DeliveryAutomationService.unchanged(original, child, Inbound));
         original.warehouseId = 22L;
         assertTrue(DeliveryAutomationService.unchanged(original, child, Inbound));
+        child.purchaseOrderId = 89L;
+        assertFalse(DeliveryAutomationService.unchanged(original, child, Inbound));
+        child.purchaseOrderId = original.purchaseOrderId;
+        child.partyId = 58L;
+        assertFalse(DeliveryAutomationService.unchanged(original, child, Inbound));
+        child.partyId = original.partyId;
         child.sourceId = 77L;
         assertFalse(DeliveryAutomationService.unchanged(original, child, Inbound));
+    }
+
+    /** 按系统生成事件查找目标，核对当前字段权限，草稿作废、过账冲销，人工修改和重复下游拒绝。 */
+    @Test
+    void cascadeChecksFieldsBeforeComparingAndDispatchesOriginalVersion() {
+        var resolver = mock(DataScopeResolver.class);
+        when(resolver.resolve(any())).thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 1L, List.of()));
+        var actual = spy(new SupplyService(dao, null, fields, null, mock(DataScopeOperations.class), resolver,
+                null, null, null, null, null, null, null, null, null));
+        ReflectionTestUtils.setField(actual, "automation", policies);
+        doReturn("20").when(actual).execute(any(), anyString(), any());
+        var parent = source();
+        var child = source();
+        child.id = 20L;
+        child.sourceId = parent.id;
+        child.kind = Receipt.name();
+        child.warehouseId = 40L;
+        child.status = "DRAFT";
+        child.version = 0;
+        when(dao.generatedDeliveryTargets(parent.id, Receipt.name())).thenReturn(List.of(child.id));
+        when(dao.lock(child.id)).thenReturn(child.id);
+        doReturn(new Page<SupplyRecord>(1, 1).setRecords(List.of(child))).when(dao).selectPage(any(), any());
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        var user = mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(user);
+        try {
+            Runnable undoDelivery = () -> ReflectionTestUtils.invokeMethod(actual, "reverseGeneratedDelivery", FabricDelivery, parent);
+            when(policies.get(RECEIPT)).thenReturn(false);
+            undoDelivery.run();
+            verifyNoInteractions(dao);
+            when(policies.get(RECEIPT)).thenReturn(true);
+            undoDelivery.run();
+            verify(actual).execute(Receipt, "void", new SupplyService.Command(child.id, 0, null, null));
+            // 已编辑草稿不能按未编辑的原版本处理。
+            child.version = 1;
+            assertThrows(BusinessException.class, undoDelivery::run);
+            child.status = "APPROVED";
+            undoDelivery.run();
+            verify(actual).execute(Receipt, "reverse", new SupplyService.Command(child.id, 1, null, null));
+            // 检验自动入库要按原质量单字段权限核对，不以入库权限替代。
+            parent.warehouseId = child.warehouseId;
+            child.kind = Inbound.name();
+            child.status = "POSTED";
+            child.version = 2;
+            child.quantity = new BigDecimal("8.5");
+            when(policies.get(INBOUND)).thenReturn(true);
+            when(dao.generatedDeliveryTargets(parent.id, Inbound.name())).thenReturn(List.of(child.id));
+            Runnable undoQuality = () -> ReflectionTestUtils.invokeMethod(actual, "reverseGeneratedDelivery", FabricQuality, parent);
+            when(fields.canView(FabricQuality.resource, "accepted")).thenReturn(false);
+            assertThrows(BusinessException.class, undoQuality::run);
+            when(fields.canView(FabricQuality.resource, "accepted")).thenReturn(true);
+            when(fields.canView(Inbound.resource, "bizDate")).thenReturn(false);
+            assertThrows(BusinessException.class, undoQuality::run);
+            when(fields.canView(Inbound.resource, "bizDate")).thenReturn(true);
+            undoQuality.run();
+            verify(actual).execute(Inbound, "reverse", new SupplyService.Command(child.id, 2, null, null));
+            when(dao.generatedDeliveryTargets(parent.id, Inbound.name())).thenReturn(List.of(child.id, 30L));
+            assertThrows(BusinessException.class, undoQuality::run);
+            verify(actual, times(3)).execute(any(), anyString(), any());
+        } finally {
+            RequestUtil.remove();
+        }
     }
 
     /** 不连接数据库，解析实际映射并确认业务类别、阶梯、分摊及冲销来源约束。 */

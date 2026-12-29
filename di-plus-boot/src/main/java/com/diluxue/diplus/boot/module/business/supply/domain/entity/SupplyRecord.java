@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.annotation.*;
 import com.diluxue.diplus.base.common.domain.BaseEntity;
 import com.diluxue.diplus.boot.module.business.supply.constant.InspectionType;
 import com.diluxue.diplus.boot.module.business.supply.constant.InspectionSource;
+import com.diluxue.diplus.boot.module.business.supply.constant.InboundMode;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import lombok.Data;
@@ -70,9 +71,36 @@ public class SupplyRecord extends BaseEntity {
     /** 批次 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public String batch;
+    /** 供应商卷码或辅料整框码，作为文本保留前导零。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public String materialBarcode;
+    /** 采购入库方式，空值按检验合格量转入。见 {@link InboundMode}。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public String inboundMode;
+    /** 财审独立于审核和过账，不能通过通用补丁直接改变。 */
+    public Boolean financeChecked;
+    /** 已审单卷复检转出的盘点单，只由专门动作写入。 */
+    public Long inspectionCountId;
     /** 供应商送货卷号，同一采购明细内有效记录不能重复。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public String rollNumber;
+    /** 送货卷匹码，作废后也不重复使用。 */
+    public String deliveryBarcode;
+    /** 送货和收货实物数量中的赠量，不增加采购可收上限。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public BigDecimal giftQuantity;
+    /** 送货图片只保留文件管理主键。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public String deliveryImages;
+    /** 审核并入库后签收的实际批次。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public Long signedLotId;
+    /** 签收联动的调拨草稿，撤签时按主键和初始版本撤销。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public Long signedTransferId;
+    /** 代工厂直送领料草稿，不能与调拨重复占用同一批。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public Long signedIssueId;
     /** 供应商原送货单号。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public String supplierNo;

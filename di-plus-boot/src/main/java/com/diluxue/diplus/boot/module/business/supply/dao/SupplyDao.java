@@ -20,12 +20,37 @@ import org.apache.ibatis.annotations.Param;
 @Mapper
 public interface SupplyDao extends BaseMapper<SupplyRecord> {
     /**
+     * 已锁定收货主单后按当前版本及有效状态占码，冲突由唯一键拒绝。
+     * @param row 已写入的收货记录
+     * @return 成功时为一，状态变化时为零
+     */
+    int bindReceiptBarcode(@Param("row") SupplyRecord row);
+
+    /**
+     * 释放本次已锁定收货单原有的条码占用，保留原单据历史。
+     * @param id 收货主键
+     * @param barcode 原始条码
+     * @return 匹配原占用时为一，否则为零
+     */
+    int releaseReceiptBarcode(@Param("id") Long id, @Param("barcode") String barcode);
+
+    /**
+     * 以有效占码表的唯一索引精确查找，结果只作为后续仓库和部门范围查询的条件。
+     * @param barcode 供应商框码
+     * @return 占用中的收货主键，无占用时为空
+     */
+    Long receiptForBarcode(@Param("barcode") String barcode);
+
+    /**
      * 原单已锁，查询通过内部送货转单入口生成的有效下游，禁止用普通手工关联单替代。
      * @param source 送货或质检主键
      * @param target 采购收货或采购入库
      * @return 候选主键，写入前仍须按目标权限锁定核验
      */
     List<Long> generatedDeliveryTargets(@Param("source") Long source, @Param("target") String target);
+
+    /** 按零版本事件辨认由本次入库生成的有效目标。手动转拨须单独反拨。 */
+    List<Long> generatedReservationTargets(@Param("source") Long source);
 
     /**
      * 采购单加锁后，按持久化供应商、品类和本行数量选取一条已审核的入库超数规则。

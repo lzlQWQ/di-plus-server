@@ -10,6 +10,10 @@ import org.springframework.stereotype.Component;
 public final class DeliveryPolicies implements AutomationService.Policies {
     private static final String GROUP = "采购送货与入库";
 
+    /** 签收明确指定调入仓 -> 按已入库批次生成待审调拨，代工直送走独立领料。 */
+    static final Key<Boolean> SIGN_TRANSFER = Key.flag("deliverySignTransfer", GROUP, "送货签收生成调拨单",
+            "启用后普通签收必须选择调入仓和库位，生成调拨草稿。代工直送仅生成加工领料草稿，不重复占用。");
+
     static final Key<Boolean> OVERAGE = Key.flag("isCalculateExcessInQty", GROUP, "按入库规则允许超数",
             "送货、收货和入库共用已审核的面料或辅料入库超数规则。无匹配时仍以采购行数量为限。");
     static final Key<Long> WAREHOUSE = Key.reference("providerDeliveryWarehouseId", GROUP, "送货转收货仓库",
@@ -30,6 +34,6 @@ public final class DeliveryPolicies implements AutomationService.Policies {
     /** 将同组开关与仓库、库位选择交给公司配置统一授权。 */
     @Override
     public List<Key<?>> keys() {
-        return List.of(OVERAGE, WAREHOUSE, RECEIPT, RECEIPT_APPROVE, BIN, INBOUND, INBOUND_APPROVE, INBOUND_POST);
+        return List.of(OVERAGE, WAREHOUSE, RECEIPT, RECEIPT_APPROVE, BIN, INBOUND, INBOUND_APPROVE, INBOUND_POST, SIGN_TRANSFER);
     }
 }

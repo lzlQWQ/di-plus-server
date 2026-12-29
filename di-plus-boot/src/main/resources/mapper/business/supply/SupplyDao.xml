@@ -9,6 +9,13 @@
         WHERE r.source_id=#{source} AND r.kind=#{target} AND r.deleted=0
             AND r.status IN ('DRAFT','APPROVED','POSTED')
     </select>
+    <!-- 转拨目标与调拨主键一致，手工建立的目标及已释放的历史均不得重复反拨。 -->
+    <select id="generatedReservationTargets" resultType="long">
+        SELECT r.id FROM supply_record r JOIN supply_event e ON e.record_id=r.id
+        WHERE r.source_id=#{source} AND r.kind='Hold' AND r.deleted=0 AND r.status IN ('DRAFT','APPROVED')
+          AND r.reservation_id IS NOT NULL AND e.record_version=0 AND e.action_name='transitAllot'
+        ORDER BY r.id
+    </select>
     <!-- 只消费入库规则。供应商优先，同一主体按具体物料、分类、全物料依次匹配。 -->
     <select id="deliveryRule" resultType="com.diluxue.diplus.boot.module.business.material.control.domain.entity.MaterialOverageControlEntity">
         SELECT c.control_type, c.super_number_type, c.over_qty, c.over_rate, c.over_limit
@@ -81,6 +88,10 @@
                   SELECT l.id FROM mps_line l WHERE l.order_id=#{mpsId} AND l.deleted=0
               ))
         )
+        <!-- 物测按配码行引用制单。作废记录不阻止反审，删除仍须保留历史来源。 -->
+        OR EXISTS(SELECT 1 FROM quality_physical p JOIN mps_line l ON l.id=p.source_id AND l.deleted=0
+            WHERE p.source_type='MpsLine' AND l.order_id=#{mpsId}
+            <if test="!deleting">AND p.status NOT IN ('VOID','CLOSED','RETURNED')</if>)
     </select>
     <!-- 生产订单锁下核验所有部门的整套执行。报工和验收继承上游，不重复占量。 -->
     <select id="inUseWithoutMps" resultType="boolean" useCache="false" flushCache="true">
@@ -173,7 +184,8 @@
     <!-- 收货总量和可检余额不同，所有入口共用同一有效占用口径。 -->
     <sql id="uninspectedQuantity">
         r.quantity - (SELECT COALESCE(SUM(c.quantity),0) FROM supply_record c
-            WHERE c.source_id=r.id AND c.deleted=0 AND c.kind IN ('Quality','FabricQuality','AccessoryQuality')
+            WHERE c.source_id=r.id AND c.deleted=0 AND (c.kind IN ('Quality','FabricQuality','AccessoryQuality')
+                OR (c.kind='Inbound' AND c.inbound_mode='UNTESTED'))
             AND (c.source_type IS NULL OR c.source_type='RECEIPT')
             AND c.status IN ('DRAFT','APPROVED','POSTED'))
     </sql>
@@ -301,7 +313,11 @@
                 <otherwise>0</otherwise>
             </choose>
             - (SELECT COALESCE(SUM(c.quantity),0) FROM supply_record c
-                WHERE c.source_id=q.id AND c.id!=q.id AND c.kind=#{target}
+                WHERE c.source_id=q.id AND c.id!=q.id
+                <choose>
+                    <when test="target == 'Inbound'">AND c.kind='Inbound' AND (c.inbound_mode IS NULL OR c.inbound_mode='FRAME')</when>
+                    <otherwise>AND (c.kind='Reject' OR (c.kind='Inbound' AND c.inbound_mode='DEVIATION'))</otherwise>
+                </choose>
                 AND c.deleted=0 AND c.status IN ('DRAFT','APPROVED','POSTED')) AS remaining
             FROM supply_record q
             JOIN basic_warehouse w ON w.id=q.warehouse_id AND w.deleted=0 AND w.enabled=1 AND w.parent_id IS NOT NULL
@@ -406,6 +422,10 @@
             UNION ALL
             SELECT id, quantity FROM received
             UNION ALL
+            <!-- 预留现有成品占用生产行额度，不增加实物流水。 -->
+            SELECT p.id, h.quantity FROM production p
+            JOIN trade_finished_hold h ON h.line_id=p.id AND h.order_id=p.order_id AND h.released=0
+            UNION ALL
             SELECT i.id, -l.quantity FROM received i
             JOIN cooperation_line l ON l.source_line_id=i.receipt AND l.deleted=0
             JOIN cooperation_document d ON d.id=l.document_id AND d.kind='processreturn'
@@ -444,6 +464,8 @@
     <!-- 单批次校验和批量报表采用同一扣减规则，d 为单头，l 为明细。 -->
     <sql id="stockPendingQuantity">
         CASE
+            <!-- 目标抵扣已单独占用实存。同仓转拨不再从库存扣第二份。 -->
+            WHEN d.kind='transfer' AND d.reservation_hold_id IS NOT NULL THEN 0
             <!-- 配货一直占用至销售过账。关联销售草稿不再重复占用，销售冲销后配货自动恢复占用。 -->
             WHEN d.kind='allocate' THEN l.quantity - COALESCE((
                 SELECT SUM(u.quantity) FROM stock_line u JOIN stock_document h ON h.id=u.document_id
@@ -451,24 +473,26 @@
                   AND u.deleted=0 AND h.deleted=0 AND h.kind='sale' AND h.status='POSTED'
             ),0)
             WHEN d.kind='sale' AND l.source_line_id IS NOT NULL THEN 0
-            WHEN d.kind IN ('transfer','sale','otherout','roll','factoryreject') THEN l.quantity
+            WHEN d.kind IN ('transfer','sale','otherout','roll','frame','factoryreject','toolout','consumeout','tooltransfer','consumetransfer') THEN l.quantity
             WHEN d.kind='adjust' AND l.quantity &lt; 0 THEN -l.quantity
-            WHEN d.kind='count' AND l.difference &lt; 0 THEN -l.difference
+            WHEN d.kind IN ('count','toolcount','consumecount') AND l.difference &lt; 0 THEN -l.difference
             ELSE 0 END
     </sql>
     <select id="stockPending" resultType="java.math.BigDecimal" useCache="false" flushCache="true">
         <!-- 非采购物料批次共用此入口，排除库存单本身时不能排除领料通知。 -->
         SELECT (SELECT COALESCE(SUM(<include refid="stockPendingQuantity"/>),0)
                 <include refid="stockClaims"/>
-                AND (d.status IN ('DRAFT','APPROVED') OR (d.status='POSTED' AND d.kind='allocate'))
+                AND (d.status IN ('DRAFT','SUBMITTED','APPROVED') OR (d.status='POSTED' AND d.kind='allocate'))
                 <if test="except != null">AND d.id != #{except}</if>)
+             + (SELECT COALESCE(SUM(h.quantity),0) FROM trade_finished_hold h WHERE h.lot_id=#{lot} AND h.released=0)
              + (SELECT COALESCE(SUM(na.quantity),0)
                 <include refid="com.diluxue.diplus.boot.module.business.notice.dao.NoticeClaimDao.allocatedLots"/>
                 AND na.lot_id=#{lot})
     </select>
     <select id="stockUsed" resultType="boolean" useCache="false" flushCache="true">
         SELECT EXISTS(SELECT 1 <include refid="stockClaims"/>
-            AND d.status IN ('DRAFT','APPROVED','POSTED'))
+            AND d.status IN ('DRAFT','SUBMITTED','APPROVED','POSTED'))
+            OR EXISTS(SELECT 1 FROM trade_finished_hold h WHERE h.lot_id=#{lot} AND h.released=0)
             OR EXISTS(SELECT 1
                 <include refid="com.diluxue.diplus.boot.module.business.notice.dao.NoticeClaimDao.allocatedLots"/>
                 AND na.lot_id=#{lot})
@@ -511,7 +535,7 @@
                         <if test="cooperationDoc != null">AND d.id != #{cooperationDoc}</if>)
                    - (SELECT COALESCE(SUM(<include refid="stockPendingQuantity"/>),0) FROM stock_line l
                       JOIN stock_document d ON d.id=l.document_id AND d.deleted=0
-                      WHERE l.lot_id=r.id AND l.deleted=0 AND d.status IN ('DRAFT','APPROVED')
+                      WHERE l.lot_id=r.id AND l.deleted=0 AND d.status IN ('DRAFT','SUBMITTED','APPROVED')
                         <if test="stockDoc != null">AND d.id != #{stockDoc}</if>)
                    <!-- 先扣本批已配库数量，再分摊同采购行的在途预留。 -->
                    - (SELECT COALESCE(SUM(na.quantity),0)
@@ -523,17 +547,37 @@
           AND r.kind IN ('Inbound','Hold','Transit','Issue','Extra','Return')
     </select>
     <select id="offsets" resultType="com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord">
-        SELECT kind,bom_id,style_line_id,quantity FROM supply_record WHERE (kind IN ('Hold','Transit') OR (kind IN ('Issue','Refund') AND status='POSTED' AND bom_id IS NOT NULL)) AND <include refid="active"/>
+        <!-- 目标草稿占用目标需求，原需求同步扣除转出数。冲销时恢复原占用，实际领料不改变采购覆盖量。 -->
+        SELECT kind,bom_id,style_line_id,
+               CASE
+                 WHEN kind='Hold' THEN quantity - COALESCE((
+                     SELECT SUM(moved.quantity) FROM supply_record moved
+                     WHERE moved.source_id=src.source_id AND moved.reservation_id=src.id AND moved.kind='Hold'
+                       AND moved.deleted=0 AND moved.status IN ('DRAFT','APPROVED')
+                 ),0)
+                 WHEN kind='Transit' THEN quantity - COALESCE((
+                     SELECT SUM(moved.quantity) FROM supply_record moved
+                     WHERE moved.purchase_id=src.purchase_id AND moved.reservation_id=src.id AND moved.kind='Hold'
+                       AND moved.deleted=0 AND moved.status IN ('DRAFT','APPROVED')
+                 ),0)
+                 ELSE quantity END AS quantity
+        FROM supply_record src WHERE (kind IN ('Hold','Transit') OR (kind IN ('Issue','Refund') AND status='POSTED' AND bom_id IS NOT NULL)) AND <include refid="active"/>
         AND order_id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
         <if test="lock">FOR SHARE</if>
     </select>
     <select id="usedOrder" resultType="boolean">
         SELECT EXISTS(SELECT 1 FROM supply_record WHERE (order_id=#{id} OR purchase_order_id=#{id})
             AND <include refid="active"/> FOR SHARE)
+            OR EXISTS(SELECT 1 FROM trade_finished_hold h WHERE h.order_id=#{id} AND h.released=0 FOR SHARE)
     </select>
     <!-- 科目引用与普通单据分离，避免冲销收货、报工时跨模块加锁。 -->
     <select id="usedSubject" resultType="boolean">
         SELECT EXISTS(SELECT 1 FROM customer_archive WHERE voucher_subject_id=#{id} AND deleted=0 FOR SHARE)
+            OR EXISTS(SELECT 1 FROM supply_record WHERE kind='Subject' AND subject_id=#{id}
+                      AND deleted=0 AND status!='VOID' FOR SHARE)
+            OR EXISTS(SELECT 1 FROM finance_voucher WHERE kind='template' AND deleted=0
+                      AND (debit_id=#{id} OR credit_id=#{id}) FOR SHARE)
+            OR EXISTS(SELECT 1 FROM finance_voucher_line WHERE subject_id=#{id} AND deleted=0 FOR SHARE)
             OR EXISTS(SELECT 1 FROM partner_supplier WHERE voucher_subject_id=#{id} AND deleted=0 FOR SHARE)
             OR EXISTS(SELECT 1 FROM partner_supplier_address WHERE voucher_subject_id=#{id} AND deleted=0 FOR SHARE)
             OR EXISTS(SELECT 1 FROM basic_bank_account WHERE voucher_subject_id=#{id} AND deleted=0 FOR SHARE)
@@ -545,10 +589,27 @@
         SELECT EXISTS(SELECT 1 FROM supply_record WHERE ((source_id=#{id} AND (source_type IS NULL OR source_type NOT IN ('MATERIAL','PURCHASE')))
             OR reservation_id=#{id} OR subject_id=#{id})
             AND id != #{id} AND <include refid="active"/> FOR SHARE)
+            <!-- 送检与冲销持有相同来源锁，已退回或关闭的待转记录恢复前重验来源。 -->
+            OR EXISTS(SELECT 1 FROM quality_physical p WHERE p.source_id=#{id} AND p.source_type!='MpsLine'
+                AND p.status NOT IN ('VOID','CLOSED','RETURNED') FOR SHARE)
             <!-- 报工已持排他锁，新建与编辑自制入库须持同一锁。此处按读已提交查询，避免反向锁库存单。 -->
             OR EXISTS(SELECT 1 FROM stock_line l JOIN stock_document d ON d.id=l.document_id
                 WHERE l.progress_id IS NOT NULL AND COALESCE(l.progress_id, l.source_line_id, l.sales_line_id)=#{id} AND l.deleted=0 AND d.deleted=0 AND d.kind='selfin'
                   AND d.status IN ('DRAFT','APPROVED','POSTED'))
+    </select>
+    <!-- 仅在已检查收货主单版本、数据范围的事务内调用，审计沿用刚刚写入的主单。 -->
+    <insert id="bindReceiptBarcode">
+        INSERT INTO supply_receipt_barcode(id,barcode,create_by,create_time,update_by,update_time)
+        SELECT id, material_barcode, COALESCE(NULLIF(update_by,0),create_by), COALESCE(update_time,create_time),
+               update_by,update_time FROM supply_record
+        WHERE id=#{row.id} AND kind='Receipt' AND deleted=0 AND status IN ('DRAFT','APPROVED')
+          AND version=#{row.version} AND material_barcode=#{row.materialBarcode}
+    </insert>
+    <delete id="releaseReceiptBarcode">
+        DELETE FROM supply_receipt_barcode WHERE id=#{id} AND barcode=#{barcode}
+    </delete>
+    <select id="receiptForBarcode" resultType="long">
+        SELECT id FROM supply_receipt_barcode WHERE barcode=#{barcode}
     </select>
     <insert id="event">
         INSERT INTO supply_event(id,record_id,record_version,action_name,lot_id,delta,operator_id,event_time)

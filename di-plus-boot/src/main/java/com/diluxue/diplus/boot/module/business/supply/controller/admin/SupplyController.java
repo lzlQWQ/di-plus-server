@@ -7,8 +7,10 @@ import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
 import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
+import com.diluxue.diplus.boot.module.business.supply.constant.InboundMode;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyService;
 import com.diluxue.diplus.boot.module.business.supply.domain.dto.InspectionBatchDTO;
+import com.diluxue.diplus.boot.module.business.supply.domain.dto.ReservationBatchDTO;
 import com.diluxue.diplus.boot.module.business.supply.domain.dto.AqlQueryDTO;
 import com.diluxue.diplus.boot.module.business.supply.domain.vo.AqlVO;
 import com.diluxue.diplus.boot.module.business.supply.domain.dto.DeliveryBatchDTO;
@@ -42,6 +44,50 @@ import org.springframework.web.multipart.MultipartFile;
 @OperateLog(recordResponseData=false)
 public class SupplyController {
     private final SupplyService service;
+
+    /** 锁定草稿 -> 生成并保存唯一的卷匹条码。 */
+    @Operation(summary = "生成送货条码")
+    @PostMapping("/delivery-barcodes")
+    @RepeatSubmit
+    public ResponseDTO<String> createDeliveryBarcode(@PathVariable SupplyKind kind, @Valid @RequestBody DeliveryBatchDTO.Target input) {
+        // 返回原送货主键，条码仍从有权详情读取。
+        return ResponseDTO.ok(service.createDeliveryBarcode(kind, input));
+    }
+
+    /** 锁定原卷 -> 拆出新批次并发码，任一失败回滚。 */
+    @Operation(summary = "拆分送货条码及批次")
+    @PostMapping("/delivery-splits")
+    @RepeatSubmit
+    public ResponseDTO<String> executeSplitDelivery(@PathVariable SupplyKind kind, @Valid @RequestBody DeliveryBatchDTO.Split input) {
+        // 新批次与原单共享采购额度。
+        return ResponseDTO.ok(service.splitDelivery(kind, input));
+    }
+
+    /** 复核原送货单 -> 仅返回已过账的本批入库选项。 */
+    @Operation(summary = "查询送货可签收入库批次")
+    @GetMapping("/{id}/delivery-lots")
+    public ResponseDTO<List<SupplyService.Option>> queryDeliveryLots(@PathVariable SupplyKind kind, @PathVariable Long id) {
+        // 不允许按入库主键绕过送货范围。
+        return ResponseDTO.ok(service.deliveryLots(kind, id));
+    }
+
+    /** 复核批次 -> 签收并按实际目的地生成下游草稿。 */
+    @Operation(summary = "签收送货并联动调拨或代工发料")
+    @PostMapping("/delivery-signatures")
+    @RepeatSubmit
+    public ResponseDTO<String> executeSignDelivery(@PathVariable SupplyKind kind, @Valid @RequestBody DeliveryBatchDTO.Signature input) {
+        // 签收不自动审核或过账库存单。
+        return ResponseDTO.ok(service.signDelivery(kind, input));
+    }
+
+    /** 核对原签收 -> 撤销未变化的下游草稿及签收。 */
+    @Operation(summary = "撤销送货签收")
+    @PostMapping("/delivery-cancellations")
+    @RepeatSubmit
+    public ResponseDTO<String> executeCancelDeliverySignature(@PathVariable SupplyKind kind, @Valid @RequestBody DeliveryBatchDTO.Target input) {
+        // 下游已修改则整单拒绝。
+        return ResponseDTO.ok(service.cancelDeliverySignature(kind, input));
+    }
     private final PageWorkbook workbook;
     private final com.diluxue.diplus.boot.module.business.supply.service.SupplyReferences references;
 
@@ -105,12 +151,30 @@ public class SupplyController {
     }
 
     /** 校验批量输入 -> 在同一事务逐行开单 -> 按输入顺序返回主键。 */
-    @Operation(summary = "批量新建面辅料检验单")
+    @Operation(summary = "批量新建面辅料检验单或订单抵扣单")
     @PostMapping("/batches")
     @RepeatSubmit
     public ResponseDTO<List<String>> createBatch(@PathVariable SupplyKind kind, @RequestBody @Valid InspectionBatchDTO request) {
         // 任一单失败时整批回滚。
         return ResponseDTO.ok(service.batch(kind, request));
+    }
+
+    /** 同一操作和单据类别共享事务，逐单复核授权及版本。 */
+    @Operation(summary = "批量审核、作废或冲销库存和在途抵扣单")
+    @PostMapping("/reservation-transitions/{transition}")
+    @RepeatSubmit
+    public ResponseDTO<List<String>> executeReservationTransition(@PathVariable SupplyKind kind, @PathVariable String transition,
+                                                            @RequestBody @Valid ReservationBatchDTO request) {
+        return ResponseDTO.ok(service.transitionReservations(kind, transition, request));
+    }
+
+    /** 逐张校验检验单及来源后审核，自动转单失败时回滚整批。 */
+    @Operation(summary = "批量审核面辅料检验单")
+    @PostMapping("/inspection-approvals")
+    @RepeatSubmit
+    public ResponseDTO<List<String>> updateInspectionApproval(@PathVariable SupplyKind kind,
+                                                              @RequestBody @Valid InspectionBatchDTO request) {
+        return ResponseDTO.ok(service.approveInspections(kind, request));
     }
 
     /** 按单据主键核权 -> 查询直接关联的检验、入库和不良退货。 */
@@ -140,14 +204,19 @@ public class SupplyController {
     }
 
     @GetMapping("/{id}")
-    public ResponseDTO<Map<String,Object>> queryDetail(@PathVariable SupplyKind kind,@PathVariable Long id) {
-        return ResponseDTO.ok(service.detail(kind,id));
+    public ResponseDTO<Map<String,Object>> queryDetail(@PathVariable SupplyKind kind,@PathVariable Long id,
+                                                       @RequestParam(defaultValue = "false") boolean print) {
+        return ResponseDTO.ok(print ? service.inspectionPrint(kind, id) : service.detail(kind,id));
     }
 
+    /** 来源按类型隔离，默认沿用合格量；例外来源由业务服务复核公司策略。 */
+    @Operation(summary = "查询供货业务来源候选")
     @GetMapping("/options/{field}")
     public ResponseDTO<List<SupplyService.Option>> queryOptions(@PathVariable SupplyKind kind,@PathVariable String field,
             @RequestParam(required=false) Long parent,@RequestParam(required=false) String keyword,
-            @RequestParam(required=false) Long bomId) {
+            @RequestParam(required=false) Long bomId, @RequestParam(required=false) InboundMode inboundMode) {
+        // 未检、红单和不合格量分别沿用原单范围，不能由前端指定来源资源名称。
+        if (inboundMode != null) return ResponseDTO.ok(service.inboundOptions(kind, field, inboundMode, keyword));
         return ResponseDTO.ok(service.options(kind,field,parent,keyword,bomId));
     }
 
@@ -163,11 +232,14 @@ public class SupplyController {
         return ResponseDTO.ok(service.execute(kind,"update",input));
     }
 
+    @Operation(summary = "办理供货单据状态变更")
     @PostMapping("/transitions/{transition}")
     @RepeatSubmit
     public ResponseDTO<String> executeTransition(@PathVariable SupplyKind kind,@PathVariable String transition,
             @RequestBody @Valid SupplyService.Command input) {
         if (!List.of("approve","void","disable","enable","reverse","post").contains(transition)
+                && !(kind == SupplyKind.FabricQuality && "shortageCount".equals(transition))
+                && !(kind == SupplyKind.Inbound && List.of("forceApprove", "financeApprove", "financeReverse").contains(transition))
                 && !(kind.inspection() && List.of("submit", "unsubmit").contains(transition)))
             throw new BusinessException(UserErrorCode.PARAM_ERROR,"不支持该状态操作");
         return ResponseDTO.ok(service.execute(kind,transition,input));

@@ -156,7 +156,7 @@ public class DeliveryWorkbookService {
 
     /** 关联值只读已授权标签，避免缺少来源字段权限时回显内部主键。 */
     static String text(Map<?, ?> row, String key) {
-        String raw = Objects.toString(row.get(key.endsWith("Id") ? key + "Label" : key), "");
+        String raw = Objects.toString(row.get(key.endsWith("Id") || "demand".equals(key) ? key + "Label" : key), "");
         if (!"status".equals(key)) return raw;
         return switch (raw) {
             case "DRAFT" -> "待审核";

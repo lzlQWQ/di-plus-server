@@ -33,8 +33,9 @@ import lombok.Setter;
 @Getter
 @Setter
 @PageParam.Headers({"number", "status", "bizDate", "quantity", "capacity", "scheduleLocked", "remark",
+        "inboundMode", "financeChecked", "materialBarcode", "inspectedQuantity", "inspectedRolls", "countNumber",
         "createTime", "updateTime", "name", "category", "batch", "supplierNo", "rollNumber", "grossWeight",
-        "netWeight", "dueDate", "price", "amount", "rejected", "reason", "defect", "inspectionItems",
+        "netWeight", "deliveryBarcode", "giftQuantity", "signed", "dueDate", "price", "amount", "rejected", "reason", "defect", "inspectionItems",
         "sampleQuantity", "samplingLevel", "qualityLevel", "aqlSample", "aqlAc", "aqlRe", "aqlResult",
         "sourceType", "inspectionType", "accepted", "result", "submitted", "scoreResult", "unit", "spec", "color", "party", "currency",
         "balance", "available", "sourceId", "purchaseId", "materialId", "warehouseId", "binId", "inspectorId",
@@ -75,6 +76,9 @@ public class SupplyQueryDTO extends ExtensionQuery {
 
     /** 固定的展示文案与历史空来源兼容，不拼接客户端字段或文本。 */
     private static final Map<String, String> EXPRESSIONS = Map.of(
+            "inboundMode", "(CASE inbound_mode WHEN 'UNTESTED' THEN '未检收货' WHEN 'DEVIATION' THEN '不合格特采'"
+                    + " WHEN 'FRAME' THEN '辅料整框' WHEN 'REENTRY' THEN '退货红单回引' ELSE '合格入库' END)",
+            "financeChecked", "(CASE WHEN finance_checked=1 THEN '已财审' ELSE '未财审' END)",
             "status", "(CASE status WHEN 'DRAFT' THEN '草稿' WHEN 'APPROVED' THEN '已审核' WHEN 'POSTED' THEN '已过账'"
                     + " WHEN 'VOID' THEN '已作废' WHEN 'REVERSED' THEN '已冲销' WHEN 'DISABLED' THEN '已停用' ELSE status END)",
             "sourceType", "(CASE COALESCE(source_type,'RECEIPT') WHEN 'RECEIPT' THEN '收货检验' WHEN 'PURCHASE' THEN '采购前置检验'"
@@ -106,6 +110,11 @@ public class SupplyQueryDTO extends ExtensionQuery {
         columns.put("capacity", SupplyRecord::getCapacity);
         columns.put("supplierNo", SupplyRecord::getSupplierNo);
         columns.put("rollNumber", SupplyRecord::getRollNumber);
+        // 下游赠量仅以来源权限裁剪后的投影参与筛选。
+        if (inputs.contains("deliveryImages")) {
+            columns.put("deliveryBarcode", SupplyRecord::getDeliveryBarcode);
+            columns.put("giftQuantity", SupplyRecord::getGiftQuantity);
+        }
         columns.put("grossWeight", SupplyRecord::getGrossWeight);
         columns.put("netWeight", SupplyRecord::getNetWeight);
         columns.put("dueDate", SupplyRecord::getDueDate);

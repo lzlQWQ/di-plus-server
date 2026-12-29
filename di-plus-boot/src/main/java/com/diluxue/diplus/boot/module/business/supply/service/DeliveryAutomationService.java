@@ -2,6 +2,17 @@ package com.diluxue.diplus.boot.module.business.supply.service;
 
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.base.common.util.DateUtil;
+import com.diluxue.diplus.boot.module.business.cooperation.domain.dto.CooperationUpdateDTO;
+import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKind;
+import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationService;
+import com.diluxue.diplus.boot.module.business.stock.domain.dto.StockUpdateDTO;
+import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
+import com.diluxue.diplus.boot.module.business.stock.service.StockService;
+import com.diluxue.diplus.boot.module.business.supply.domain.dto.DeliveryBatchDTO;
+import jakarta.annotation.Resource;
+import org.springframework.context.annotation.Lazy;
+import java.util.List;
 import com.diluxue.diplus.boot.module.business.automation.service.AutomationService;
 import com.diluxue.diplus.boot.module.business.material.control.constant.MaterialOverageControlEnums.ControlType;
 import com.diluxue.diplus.boot.module.business.material.control.constant.MaterialOverageControlEnums.SuperNumberType;
@@ -12,6 +23,7 @@ import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import lombok.RequiredArgsConstructor;
@@ -27,6 +39,100 @@ public class DeliveryAutomationService {
     private final AutomationService automation;
     private final SupplyDao dao;
     private final FieldAccess fields;
+    @Lazy
+    @Resource
+    private StockService stock;
+    @Lazy
+    @Resource
+    private CooperationService cooperation;
+
+    /** 根据原送货类型选择加工领料入口 -> 不允许跨面辅料切换类别。 */
+    private static CooperationKind issueKind(SupplyKind kind) {
+        // 调用方已校验仅允许两种送货入口。
+        return kind == SupplyKind.FabricDelivery ? CooperationKind.fabricissue : CooperationKind.accessoryissue;
+    }
+
+    /** 复核签收目的地 -> 普通签收按公司配置转调拨，代工直送转加工领料 -> 均只生成待审草稿。 */
+    void dispatch(SupplyKind kind, SupplyRecord row, SupplyRecord lot, DeliveryBatchDTO.Signature input) {
+        // 两种发出业务共用实物批次，一次不能重复占用。
+        if (input.processId() != null || input.processLineId() != null) {
+            check(input.processId() != null && input.processLineId() != null
+                    && input.targetWarehouseId() == null && input.targetBinId() == null, "代工直送请选择加工单和原料明细，不可同时调拨");
+            // 通过送货独立发料权与目的单据新增、转单、仓库和来源行权限。
+            require(SupplyService.allowed(kind.permission + "dispatch"));
+            var target = issueKind(kind);
+            RequestUtil.requireOpenRoute("POST /openapi/cooperation/" + target.name());
+            // 工厂从有权的加工单实时取得，禁止另传加工厂覆盖。
+            cooperation.require(CooperationKind.material, "query");
+            require(cooperation.authorized(CooperationKind.material, "factoryId")
+                    && cooperation.detail(CooperationKind.material, input.processId()).get("factoryId") != null);
+            var draft = new CooperationUpdateDTO();
+            draft.put("date", DateUtil.today().toString());
+            draft.put("sourceId", input.processId().toString());
+            draft.put("warehouseId", lot.warehouseId.toString());
+            // 规格由真实入库批次带入，保存时加工服务核对原料行归属和可领量。
+            var item = new CooperationUpdateDTO.Item();
+            item.put("lineType", "OUTPUT");
+            item.put("sourceLineId", input.processLineId().toString());
+            item.put("materialId", lot.materialId.toString());
+            if (lot.spec != null) {
+                visible(SupplyKind.Inbound, "spec");
+                item.put("spec", lot.spec);
+            }
+            item.put("stockId", lot.id.toString());
+            item.put("quantity", lot.quantity.stripTrailingZeros().toPlainString());
+            draft.setLines(List.of(item));
+            row.signedIssueId = Long.valueOf(cooperation.save(target, draft, true));
+        } else if (automation.get(DeliveryPolicies.SIGN_TRANSFER)) {
+            // 调拨必须指向真实的另一仓及该仓库位，不能依赖占位参数。
+            check(input.targetWarehouseId() != null && input.targetBinId() != null
+                    && !input.targetWarehouseId().equals(lot.warehouseId), "签收联动调拨，请选择不同的调入仓和库位");
+            RequestUtil.requireOpenRoute("POST /openapi/stock/transfer");
+            var draft = new StockUpdateDTO();
+            draft.put("date", DateUtil.today().toString());
+            draft.put("warehouseId", lot.warehouseId.toString());
+            draft.put("targetWarehouseId", input.targetWarehouseId().toString());
+            // 服务端读取全部实际入库量，库存服务复核可用量和历史预占。
+            var item = new StockUpdateDTO.Item();
+            item.put("lotId", lot.id.toString());
+            item.put("targetBinId", input.targetBinId().toString());
+            item.put("quantity", lot.quantity.stripTrailingZeros().toPlainString());
+            draft.setLines(List.of(item));
+            row.signedTransferId = Long.valueOf(stock.save(StockKind.transfer, draft, true));
+        } else {
+            check(input.targetWarehouseId() == null && input.targetBinId() == null, "尚未启用签收自动调拨，请核对公司配置");
+        }
+        // 业务状态与下游主键在送货事务内一次持久化。
+        row.signedLotId = lot.id;
+    }
+
+    /** 按保存的真实目标撤回 -> 只作废第零版草稿，已修改的目标必须由原业务独立处理。 */
+    void withdraw(SupplyKind kind, SupplyRecord row) {
+        // 拒绝缺少原批次或同时挂有两种目标的异常签收，避免只处理一份目标即清除关联。
+        check(row.signedLotId != null && (row.signedIssueId == null || row.signedTransferId == null),
+                "签收关联异常，请核对原入库批次和下游单据");
+        if (row.signedIssueId != null) {
+            // 直送撤销同样要求发料授权，不能靠撤签操作删除无权目标。
+            require(SupplyService.allowed(kind.permission + "dispatch"));
+            var target = issueKind(kind);
+            RequestUtil.requireOpenRoute("POST /openapi/cooperation/" + target.name() + "/transitions/void");
+            cooperation.require(target, "query");
+            // 下游已自行作废无需再次操作，其他版本变更一律由目标服务拒绝。
+            if (!"VOID".equals(cooperation.detail(target, row.signedIssueId).get("status"))) {
+                cooperation.transition(target, "void", new CooperationUpdateDTO.Transition(row.signedIssueId, 0));
+            }
+            row.signedIssueId = null;
+        } else if (row.signedTransferId != null) {
+            // 按原关联撤销，不因当前开关关闭而遗留占用。
+            RequestUtil.requireOpenRoute("POST /openapi/stock/transfer/transitions/void");
+            stock.require(StockKind.transfer, "query");
+            if (!"VOID".equals(stock.detail(StockKind.transfer, row.signedTransferId).get("status"))) {
+                stock.transition(StockKind.transfer, "void", new StockUpdateDTO.Transition(row.signedTransferId, 0));
+            }
+            row.signedTransferId = null;
+        }
+        row.signedLotId = null;
+    }
 
     /** 检查公司开关 -> 关闭时不读取规则或改变原业务授权条件。 */
     boolean overageEnabled() {
@@ -70,17 +176,26 @@ public class DeliveryAutomationService {
             visible(kind, "number", "bizDate", "quantity", "purchaseId", "materialId", "batch");
             var warehouse = automation.get(DeliveryPolicies.WAREHOUSE);
             check(warehouse != null, "请先设置送货转收货仓库");
-            generate(supply, kind, SupplyKind.Receipt, Map.of(
+            var values = new LinkedHashMap<>(Map.of(
                     "bizDate", source.bizDate.toString(), "sourceId", source.id.toString(),
                     "purchaseId", source.purchaseId.toString(), "quantity", source.quantity.toPlainString(),
-                    "batch", source.batch, "warehouseId", warehouse.toString()),
+                    "batch", source.batch, "warehouseId", warehouse.toString()));
+            // 只对已绑定的送货行传递实际用料，收货新增权限和配码分摊由目标入口再次校验。
+            if (source.bomId != null) {
+                visible(kind, "demand");
+                check(source.orderId != null && source.styleLineId != null, "请复核送货单的订单用料");
+                values.put("demand", DeliveryClaims.demandKey(source));
+            }
+            generate(supply, kind, SupplyKind.Receipt, values,
                     automation.get(DeliveryPolicies.RECEIPT_APPROVE), false);
         } else if (kind.quality() && InspectionSource.receipt(source.sourceType)
                 && automation.get(DeliveryPolicies.INBOUND)) {
             // 仅针对送货转收货。前检、复检、直收和全数不合格不得产生入库额度。
             var good = source.quantity.subtract(source.rejected == null ? BigDecimal.ZERO : source.rejected);
             if (good.signum() <= 0 || !supply.verifyDeliveredReceipt(source)) return;
-            visible(kind, "number", "bizDate", "sourceId", "quantity", "rejected", "warehouseId");
+            // 质检带入的采购、物料和批次同时构成入库来源，草稿也要先逐项确认可见。
+            visible(kind, "number", "bizDate", "sourceId", "quantity", "rejected", "warehouseId",
+                    "purchaseId", "materialId", "batch");
             if (kind.inspection()) visible(kind, "sourceType", "accepted");
             var bin = automation.get(DeliveryPolicies.BIN);
             check(bin != null, "请先设置送货入库库位");
@@ -96,6 +211,21 @@ public class DeliveryAutomationService {
         for (var key : keys) require(fields.canView(kind.resource, key));
     }
 
+    /**
+     * 核对采购头行及供应商 -> 核对物料和批次。生成及冲销统一以原始业务身份为准。
+     * @param source 已加锁的上游单据
+     * @param child 待验证的下游单据
+     * @return 两张单据的采购批次是否相同且完整
+     */
+    static boolean samePurchaseBatch(SupplyRecord source, SupplyRecord child) {
+        // 送货单没有仓库，质检与入库的仓库继承由调用入口另行检查。
+        return source.purchaseOrderId != null && source.purchaseOrderId.equals(child.purchaseOrderId)
+                && source.purchaseId != null && source.purchaseId.equals(child.purchaseId)
+                && source.materialId != null && source.materialId.equals(child.materialId)
+                && source.partyId != null && source.partyId.equals(child.partyId)
+                && source.batch != null && !source.batch.isBlank() && source.batch.equals(child.batch);
+    }
+
     /** 只有自动生成的原值、原状态链可随来源冲销。人工编辑即使改回相同内容也会出现额外版本。 */
     static boolean unchanged(SupplyRecord source, SupplyRecord child, SupplyKind target) {
         var quantity = target == SupplyKind.Receipt ? source.quantity
@@ -107,8 +237,7 @@ public class DeliveryAutomationService {
             default -> -1;
         };
         return expectedVersion >= 0 && Objects.equals(child.version, expectedVersion)
-                && Objects.equals(child.sourceId, source.id) && Objects.equals(child.purchaseId, source.purchaseId)
-                && Objects.equals(child.materialId, source.materialId) && Objects.equals(child.batch, source.batch)
+                && Objects.equals(child.sourceId, source.id) && samePurchaseBatch(source, child)
                 && Objects.equals(child.bizDate, source.bizDate) && child.quantity.compareTo(quantity) == 0
                 && (target == SupplyKind.Receipt || Objects.equals(child.warehouseId, source.warehouseId));
     }

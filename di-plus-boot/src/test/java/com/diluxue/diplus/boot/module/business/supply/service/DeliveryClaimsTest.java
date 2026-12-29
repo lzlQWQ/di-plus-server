@@ -11,6 +11,46 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 来源行上的占用与转单不能重复计算。 */
 class DeliveryClaimsTest {
+    /** 拆分总量 -> 保留长尾精度 -> 不得分配零批次或负权重。 */
+    @Test
+    void proportionalAllocationConservesTheSmallestUnit() {
+        // 三等份不能独立舍入后丢失尾差。
+        var allocated = DeliveryClaims.distribute(BigDecimal.ONE, List.of(BigDecimal.ONE, BigDecimal.ONE, BigDecimal.ONE));
+        assertEquals(0, BigDecimal.ONE.compareTo(allocated.stream().reduce(BigDecimal.ZERO, BigDecimal::add)));
+        assertEquals(List.of(new BigDecimal("0.3333333333"), new BigDecimal("0.3333333334"),
+                new BigDecimal("0.3333333333")), allocated);
+        assertThrows(BusinessException.class, () -> DeliveryClaims.distribute(new BigDecimal("0.0000000001"),
+                List.of(BigDecimal.ONE, BigDecimal.ONE)));
+        assertThrows(BusinessException.class, () -> DeliveryClaims.distribute(BigDecimal.ONE, List.of(BigDecimal.ZERO)));
+    }
+
+    /** 同一送货分两批收 -> 普通量耗尽后计赠量 -> 撤回前一行不重复释放赠量。 */
+    @Test
+    void partialGiftUsesOnlyTheOutstandingFreePart() {
+        // 原单十件赠两件，首批九件仅含一件赠量。
+        var first = row(2, SupplyKind.Receipt, 1L, "9");
+        var gift = new BigDecimal("2");
+        first.giftQuantity = DeliveryClaims.gift(BigDecimal.TEN, gift, first.quantity, List.of());
+        assertEquals(BigDecimal.ONE, first.giftQuantity);
+        var second = row(3, SupplyKind.Receipt, 1L, "1");
+        second.giftQuantity = DeliveryClaims.gift(BigDecimal.TEN, gift, second.quantity, List.of(first));
+        assertEquals(BigDecimal.ONE, second.giftQuantity);
+        assertEquals(BigDecimal.ZERO, DeliveryClaims.gift(BigDecimal.TEN, gift, new BigDecimal("8"), List.of(second)));
+        assertThrows(BusinessException.class, () -> DeliveryClaims.gift(BigDecimal.TEN, gift, gift, List.of(first)));
+        assertNull(DeliveryClaims.gift(BigDecimal.TEN, null, gift, List.of()));
+    }
+
+    /** 送货、直收共用采购量 -> 已转收的行不重复计入超数审批。 */
+    @Test
+    void overageIsIndependentFromTheTransferredReceipt() {
+        var delivery = row(1, SupplyKind.AccessoryDelivery, null, "8");
+        var transferred = row(2, SupplyKind.Receipt, 1L, "8");
+        var direct = row(3, SupplyKind.Receipt, null, "2");
+        assertFalse(DeliveryClaims.exceeds(delivery, BigDecimal.TEN, List.of(transferred, direct)));
+        delivery.quantity = new BigDecimal("8.0000000001");
+        assertTrue(DeliveryClaims.exceeds(delivery, BigDecimal.TEN, List.of(transferred, direct)));
+    }
+
     private static SupplyRecord row(long id, SupplyKind kind, Long source, String quantity) {
         var record = new SupplyRecord();
         record.id = id;

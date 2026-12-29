@@ -11,6 +11,9 @@ public final class SupplyFields {
 
     @FieldResource(value = "supplySubject", name = "凭证科目", purpose = FieldResource.Purpose.OUTPUT)
     public static class Subject {
+        /** 已审核科目的层级调整单独授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "上级科目", editable = true, order = 9)
+        private Boolean parentId;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "编号", editable = false, order = 1)
         private Boolean number;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "状态", editable = false, order = 2)
@@ -43,6 +46,27 @@ public final class SupplyFields {
 
     @FieldResource(value = "supplyFabricDelivery", name = "面料送货单", purpose = FieldResource.Purpose.OUTPUT)
     public static class FabricDelivery {
+        /** 由通用编号服务生成，不能手填。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "送货条码", editable = false, order = 31)
+        private Boolean deliveryBarcode;
+        /** 送货总量中免计价的赠量。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "其中赠量", editable = true, order = 32)
+        private Boolean giftQuantity;
+        /** 送货单据图片。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "送货图片", editable = true, order = 33)
+        private Boolean deliveryImages;
+        /** 由签收动作改变。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "签收状态", editable = false, order = 34)
+        private Boolean signed;
+        /** 允许从订单计划指定本批真实用料。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "订单用料", editable = true, order = 35)
+        private Boolean demand;
+        /** 已审检验量。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "已审检验量", editable = false, order = 90)
+        private Boolean inspectedQuantity;
+        /** 已检匹数。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "已检匹数", editable = false, order = 91)
+        private Boolean inspectedRolls;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "编号", editable = false, order = 1)
         private Boolean number;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "状态", editable = false, order = 2)
@@ -85,6 +109,15 @@ public final class SupplyFields {
 
     @FieldResource(value = "supplyFabricDeliveryCreate", name = "面料送货单·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class FabricDeliveryCreate {
+        /** 新建送货时录入本批赠量。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "其中赠量", editable = true, order = 32)
+        private Boolean giftQuantity;
+        /** 新建送货时绑定送货图片。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "送货图片", editable = true, order = 33)
+        private Boolean deliveryImages;
+        /** 新建送货时指定订单用料。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "订单用料", editable = true, order = 35)
+        private Boolean demand;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "送货日期", editable = true, order = 1)
         private Boolean bizDate;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "采购明细", editable = true, order = 2)
@@ -115,6 +148,15 @@ public final class SupplyFields {
 
     @FieldResource(value = "supplyReceipt", name = "采购收货", purpose = FieldResource.Purpose.OUTPUT)
     public static class Receipt {
+        /** 从同一送货行按收货次序带入。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "其中赠量", editable = false, order = 88)
+        private Boolean giftQuantity;
+        /** 采购关联订单用料。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "采购关联订单用料", editable = true, order = 90)
+        private Boolean demand;
+        /** 卷码或供应商框码。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "卷码或供应商框码", editable = true, order = 91)
+        private Boolean materialBarcode;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "供应商送货单", editable = true, order = 16)
         private Boolean sourceId;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "编号", editable = false, order = 1)
@@ -151,6 +193,12 @@ public final class SupplyFields {
 
     @FieldResource(value = "supplyReceiptCreate", name = "采购收货·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class ReceiptCreate {
+        /** 采购关联订单用料。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "采购关联订单用料", editable = true, order = 90)
+        private Boolean demand;
+        /** 卷码或供应商框码。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "卷码或供应商框码", editable = true, order = 91)
+        private Boolean materialBarcode;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "供应商送货单", editable = true, order = 7)
         private Boolean sourceId;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "业务日期", editable = true, order = 1)
@@ -226,6 +274,9 @@ public final class SupplyFields {
     /** 面料检验单，沿用来料质检的字段定义，授权按本资源独立登记。 */
     @FieldResource(value = "supplyFabricQuality", name = "面料检验单", purpose = FieldResource.Purpose.OUTPUT)
     public static class FabricQuality extends Quality {
+        /** 复检生成的库存盘点单编号，另查库存单授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "短码盘点单号", editable = false, order = 195)
+        private Boolean countNumber;
         /** 提交状态只由流程动作修改。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "提交状态", editable = false, order = 90)
         private Boolean submitted;
@@ -253,6 +304,48 @@ public final class SupplyFields {
         /** 理化实测值。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "理化实测值", editable = true, order = 66)
         private Boolean testValue;
+        /** 级别值域。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "级别值域", editable = true, order = 87)
+        private Boolean levelValues;
+        /** 合格级别。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "合格级别", editable = true, order = 88)
+        private Boolean levelAccepted;
+        /** 实测级别。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "实测级别", editable = true, order = 89)
+        private Boolean levelActual;
+        /** 供应商单位。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "供应商单位", editable = true, order = 76)
+        private Boolean supplierUnit;
+        /** 卷换算率。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "卷换算率", editable = true, order = 77)
+        private Boolean rollRate;
+        /** 供应商转物料方向。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "供应商转物料方向", editable = true, order = 78)
+        private Boolean rateMode;
+        /** 卷录入单位。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "卷录入单位", editable = true, order = 79)
+        private Boolean inputUnit;
+        /** 供应商实检量。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "供应商实检量", editable = true, order = 80)
+        private Boolean supplierMeasured;
+        /** 检验等级。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "检验等级", editable = true, order = 81)
+        private Boolean inspectionLevel;
+        /** 色光。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "色光", editable = true, order = 82)
+        private Boolean colorLight;
+        /** 中边差。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "中边差", editable = true, order = 83)
+        private Boolean edgeDifference;
+        /** 头尾差。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "头尾差", editable = true, order = 84)
+        private Boolean endDifference;
+        /** 纬斜。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "纬斜", editable = true, order = 85)
+        private Boolean skew;
+        /** 手感。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "手感", editable = true, order = 86)
+        private Boolean handFeel;
         /** 缸号。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "缸号", editable = true, order = 67)
         private Boolean dyeLot;
@@ -363,6 +456,48 @@ public final class SupplyFields {
         /** 理化实测值。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "理化实测值", editable = true, order = 66)
         private Boolean testValue;
+        /** 级别值域。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "级别值域", editable = true, order = 87)
+        private Boolean levelValues;
+        /** 合格级别。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "合格级别", editable = true, order = 88)
+        private Boolean levelAccepted;
+        /** 实测级别。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "实测级别", editable = true, order = 89)
+        private Boolean levelActual;
+        /** 供应商单位。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "供应商单位", editable = true, order = 76)
+        private Boolean supplierUnit;
+        /** 卷换算率。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "卷换算率", editable = true, order = 77)
+        private Boolean rollRate;
+        /** 供应商转物料方向。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "供应商转物料方向", editable = true, order = 78)
+        private Boolean rateMode;
+        /** 卷录入单位。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "卷录入单位", editable = true, order = 79)
+        private Boolean inputUnit;
+        /** 供应商实检量。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "供应商实检量", editable = true, order = 80)
+        private Boolean supplierMeasured;
+        /** 检验等级。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "检验等级", editable = true, order = 81)
+        private Boolean inspectionLevel;
+        /** 色光。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "色光", editable = true, order = 82)
+        private Boolean colorLight;
+        /** 中边差。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "中边差", editable = true, order = 83)
+        private Boolean edgeDifference;
+        /** 头尾差。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "头尾差", editable = true, order = 84)
+        private Boolean endDifference;
+        /** 纬斜。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "纬斜", editable = true, order = 85)
+        private Boolean skew;
+        /** 手感。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "手感", editable = true, order = 86)
+        private Boolean handFeel;
         /** 缸号。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "缸号", editable = true, order = 67)
         private Boolean dyeLot;
@@ -452,6 +587,15 @@ public final class SupplyFields {
         /** 理化实测值。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "理化实测值", editable = true, order = 66)
         private Boolean testValue;
+        /** 级别值域。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "级别值域", editable = true, order = 87)
+        private Boolean levelValues;
+        /** 合格级别。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "合格级别", editable = true, order = 88)
+        private Boolean levelAccepted;
+        /** 实测级别。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "实测级别", editable = true, order = 89)
+        private Boolean levelActual;
         /** 理化判定。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "理化判定", editable = false, order = 67)
         private Boolean testResult;
@@ -556,6 +700,15 @@ public final class SupplyFields {
         /** 理化实测值。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "理化实测值", editable = true, order = 66)
         private Boolean testValue;
+        /** 级别值域。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "级别值域", editable = true, order = 87)
+        private Boolean levelValues;
+        /** 合格级别。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "合格级别", editable = true, order = 88)
+        private Boolean levelAccepted;
+        /** 实测级别。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "实测级别", editable = true, order = 89)
+        private Boolean levelActual;
         /** 抽样水平。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "抽样水平", editable = true, order = 27)
         private Boolean samplingLevel;
@@ -602,6 +755,18 @@ public final class SupplyFields {
 
     @FieldResource(value = "supplyInbound", name = "采购入库", purpose = FieldResource.Purpose.OUTPUT)
     public static class Inbound {
+        /** 通过来料检验追溯至收货赠量。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "其中赠量", editable = false, order = 88)
+        private Boolean giftQuantity;
+        /** 入库方式。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "入库方式", editable = true, order = 90)
+        private Boolean inboundMode;
+        /** 卷码或供应商框码。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "卷码或供应商框码", editable = true, order = 91)
+        private Boolean materialBarcode;
+        /** 财审状态。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "财审状态", editable = false, order = 92)
+        private Boolean financeChecked;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "编号", editable = false, order = 1)
         private Boolean number;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "状态", editable = false, order = 2)
@@ -644,6 +809,12 @@ public final class SupplyFields {
 
     @FieldResource(value = "supplyInboundCreate", name = "采购入库·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class InboundCreate {
+        /** 入库方式。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "入库方式", editable = true, order = 90)
+        private Boolean inboundMode;
+        /** 卷码或供应商框码。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "卷码或供应商框码", editable = true, order = 91)
+        private Boolean materialBarcode;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "业务日期", editable = true, order = 1)
         private Boolean bizDate;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "来源单据", editable = true, order = 2)
@@ -658,6 +829,9 @@ public final class SupplyFields {
 
     @FieldResource(value = "supplyReject", name = "不良退货", purpose = FieldResource.Purpose.OUTPUT)
     public static class Reject {
+        /** 卷码或供应商框码。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "卷码或供应商框码", editable = false, order = 90)
+        private Boolean materialBarcode;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "编号", editable = false, order = 1)
         private Boolean number;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "状态", editable = false, order = 2)
@@ -706,6 +880,9 @@ public final class SupplyFields {
 
     @FieldResource(value = "supplyReturn", name = "采购退货", purpose = FieldResource.Purpose.OUTPUT)
     public static class Return {
+        /** 卷码或供应商框码。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "卷码或供应商框码", editable = false, order = 90)
+        private Boolean materialBarcode;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "编号", editable = false, order = 1)
         private Boolean number;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "状态", editable = false, order = 2)
@@ -792,6 +969,12 @@ public final class SupplyFields {
         private Boolean quantity;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "备注", editable = true, order = 18)
         private Boolean remark;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "转拨来源抵扣单", editable = false, order = 19)
+        private Boolean reservationId;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "同仓调拨单号", editable = false, order = 20)
+        private Boolean allotNumber;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "转拨预留变动", editable = false, order = 21)
+        private Boolean allotDelta;
     }
 
     @FieldResource(value = "supplyHoldCreate", name = "库存抵扣·新增", purpose = FieldResource.Purpose.OUTPUT)
@@ -806,6 +989,8 @@ public final class SupplyFields {
         private Boolean quantity;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "备注", editable = true, order = 5)
         private Boolean remark;
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "转拨来源抵扣单", editable = true, order = 6)
+        private Boolean reservationId;
     }
 
     @FieldResource(value = "supplyTransit", name = "在途抵扣", purpose = FieldResource.Purpose.OUTPUT)
@@ -1180,10 +1365,28 @@ public final class SupplyFields {
         /** 当日可继续排产数量。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "当日可排", editable = false, order = 17)
         private Boolean available;
+        /** 日产能配置单独维护。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "排班人数", editable = true, order = 18)
+        private Boolean workers;
+        /** 每人每日工作小时。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "人均工时", editable = true, order = 19)
+        private Boolean shiftHours;
+        /** 日容量使用的每件标准耗时。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单件分钟数", editable = true, order = 20)
+        private Boolean minutesPerPiece;
     }
 
     @FieldResource(value = "supplyScheduleCreate", name = "生产排产·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class ScheduleCreate {
+        /** 日产能配置新增人数。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "排班人数", editable = true, order = 9)
+        private Boolean workers;
+        /** 每人每日工作小时。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "人均工时", editable = true, order = 10)
+        private Boolean shiftHours;
+        /** 日容量使用的每件标准耗时。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单件分钟数", editable = true, order = 11)
+        private Boolean minutesPerPiece;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "业务日期", editable = true, order = 1)
         private Boolean bizDate;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "生产明细", editable = true, order = 2)
