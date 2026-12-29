@@ -231,6 +231,8 @@
         SELECT EXISTS(SELECT 1 FROM sample_line WHERE deleted=0 AND material_id=#{id} FOR SHARE)
             OR EXISTS(SELECT 1 FROM sample_detail WHERE deleted=0 AND material_id=#{id} FOR SHARE)
             OR EXISTS(SELECT 1 FROM material_pricing WHERE material_id=#{id} FOR SHARE)
+            <!-- 开发单按原料主键实时关联，草稿、已审及结案都不得因删除或合并失联。 -->
+            OR EXISTS(SELECT 1 FROM material_development WHERE material_id=#{id} FOR SHARE)
             OR EXISTS(SELECT 1 FROM trade_order_line d JOIN trade_order h ON h.id = d.order_id
                   WHERE d.item_id = #{id} AND d.deleted = 0 AND h.deleted = 0 AND h.kind != 'PRODUCTION_ORDER' FOR SHARE)
             OR EXISTS(SELECT 1 FROM trade_order_bom d JOIN trade_order h ON h.id = d.order_id

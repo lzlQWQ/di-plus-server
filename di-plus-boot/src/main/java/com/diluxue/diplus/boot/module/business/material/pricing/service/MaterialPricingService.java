@@ -292,7 +292,11 @@ public class MaterialPricingService {
                     .forEach(v -> money.put(v.getId(), v.getName()));
         }
         var policy = fields.canView(RESOURCE, "status") ? reviewPolicy() : null;
+        // 按原始行映射来源标志，不把采购单号或未授权字段传给客户端。
+        var generated = rows.stream().filter(row -> row.getPurchaseId() != null).map(MaterialPricingEntity::getId).collect(Collectors.toSet());
         for (var value : result) {
+            // 仅有状态查看权的使用者可识别自动生成并办理停用。
+            if (policy != null) value.setPurchaseDraft(generated.contains(value.getId()));
             if (policy != null && fields.canView(RESOURCE, value.getPrice() == null ? "lossRate" : "price")) {
                 value.setReviewActions(policy.transitions(value.getStatus(), value.getPrice() != null)
                         .keySet().stream().filter(this::reviewAllowed).toList());
@@ -384,8 +388,12 @@ public class MaterialPricingService {
         var row = rules.lock(id);
         check(row != null && (version == null || version.equals(row.getVersion())), "规则已变化，请刷新");
         require(rules.exists(visible(null).eq(MaterialPricingEntity::getId, id)));
-        if (!REVIEW_ACTIONS.contains(action))
-            check("disable".equals(action) ? active(row.getStatus()) : "DRAFT".equals(row.getStatus()), "当前规则状态不允许此操作");
+        if (!REVIEW_ACTIONS.contains(action)) {
+            // 已变更的采购衍生草稿可由有独立停用权的经办人确认停用，避免自动撤回覆盖其工作。
+            boolean draft = "DRAFT".equals(row.getStatus());
+            check("disable".equals(action) ? active(row.getStatus()) || draft && row.getPurchaseId() != null : draft,
+                    "当前规则状态不允许此操作");
+        }
         return row;
     }
 
@@ -394,6 +402,28 @@ public class MaterialPricingService {
     @DataChangeAudit(businessType = TYPE, action = DataChangeLogActionEnum.INSERT,
             targetDataId = "#result", operation = "新增阶梯规则")
     public Long create(MaterialPricingAddDTO input) {
+        // 普通新增不得由客户端绑定采购来源。
+        return insertDraft(input, null, null);
+    }
+
+    /**
+     * 审核本单时生成待核价草稿。先验证独立引价操作权，再按新增契约写入并保留不可变来源。
+     * @param input 从已审采购明细获取的计价信息
+     * @param purchaseId 已锁定的采购单
+     * @param lineId 合并同档报价后保留的首条原单行
+     * @return 新报价主键，供同事务登记变更审计
+     */
+    @Transactional(rollbackFor = Exception.class)
+    @DataChangeAudit(businessType = TYPE, action = DataChangeLogActionEnum.INSERT,
+            targetDataId = "#result", operation = "采购审核生成供应商报价")
+    public Long createPurchaseDraft(MaterialPricingAddDTO input, Long purchaseId, Long lineId) {
+        // 仅供采购审批编排使用，身份和来源均不可由网页指定。
+        require(allowed(PREFIX + "importPrice") && purchaseId != null && lineId != null);
+        return insertDraft(input, purchaseId, lineId);
+    }
+
+    /** 先校验新增字段与来源，再写入草稿及公司扩展字段。手工报价不绑定采购单。 */
+    private Long insertDraft(MaterialPricingAddDTO input, Long purchaseId, Long lineId) {
         require(allowed(PREFIX + "query") && allowed(PREFIX + "add"));
         // 新增字段授权与档案查看权独立，禁止从仅可新建的列反推受限价格。
         var values = new org.springframework.beans.BeanWrapperImpl(input);
@@ -404,6 +434,9 @@ public class MaterialPricingService {
             }
         }
         var row = BeanUtil.copy(input, MaterialPricingEntity.class);
+        // 采购关系仅由服务端写入，后续撤审依据该关系定位。
+        row.setPurchaseId(purchaseId);
+        row.setPurchaseLineId(lineId);
         row.setStatus("DRAFT");
         row.setVersion(0);
         normalize(row);
@@ -424,6 +457,9 @@ public class MaterialPricingService {
         var patch = fields.merge(BeanUtil.copy(old, MaterialPricingUpdateDTO.class), input);
         var row = BeanUtil.copy(old, MaterialPricingEntity.class);
         BeanUtil.copyProperties(patch, row);
+        // 换供方会使采购反向检索失效，也不能将联动报价改造成其他物料或损耗。
+        check(old.getPurchaseId() == null || Objects.equals(old.getSupplierId(), row.getSupplierId())
+                && Objects.equals(old.getMaterialId(), row.getMaterialId()), "采购审核生成的报价不能更换物料或供应商");
         if (!samePrice(row.getPrice(), old.getPrice())) require(allowed(PREFIX + "adjust"));
         normalize(row);
         validateSources(row);
@@ -714,6 +750,15 @@ public class MaterialPricingService {
     /** 已手动输入的单价保持不变，仅生成空价明细时读取公司策略。 */
     boolean useDefaultPrice() {
         return automation.get(PricingPolicies.DEFAULT_PRICE);
+    }
+
+    /**
+     * 读取采购补色策略。先确认存在可补色的新行，再由公司设置决定是否使用已生效的供应商报价。
+     * @return 允许自动补齐采购行供方颜色时为真
+     */
+    boolean useSupplierColor() {
+        // 与采购转入默认单价开关独立，不能据此覆盖单价。
+        return automation.get(PricingPolicies.SUPPLIER_COLOR);
     }
 
     /** 即便没有适用规则，历史价也必须校验当前主体有权选择的来源。 */

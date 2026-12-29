@@ -324,6 +324,10 @@ public class MaterialConversionServiceImpl extends ServiceImpl<MaterialConversio
     private static final BigDecimal METRES_PER_YARD = new BigDecimal("0.9144");
     /** 沿用历史公式的公斤转磅系数，保留与旧计算单的可比性。 */
     private static final BigDecimal POUNDS_PER_KG = new BigDecimal("2.2046");
+    /** 档案录入的幅宽单位为厘米，旧式卷重按英寸计。 */
+    private static final BigDecimal CM_PER_INCH = new BigDecimal("2.54");
+    /** 旧衣智按英寸幅宽及克重折算每码磅数时使用的业务系数。 */
+    private static final BigDecimal INCH_YARD_POUND_FACTOR = new BigDecimal("0.00005125");
     /** 单位试算只在最后一步舍入。 */
     private static final int SCALE = 8;
 
@@ -491,7 +495,15 @@ public class MaterialConversionServiceImpl extends ServiceImpl<MaterialConversio
             check(yard && lb, "加宽两英寸要求采购单位为磅、辅助单位为码");
             requirePositive(weight, width, "请输入正数克重和幅宽");
             return new Ratio(weight.multiply(new BigDecimal("1.4")).multiply(width.add(new BigDecimal("5.08"))).multiply(POUNDS_PER_KG),
-                    BigDecimal.valueOf(60000).multiply(new BigDecimal("2.54")));
+                    BigDecimal.valueOf(60000).multiply(CM_PER_INCH));
+        }
+        // 旧衣智 yardToKgInch2 采用独立英寸系数，不能用通用米码换算替代或自动再加两英寸。
+        if ("INCH_YARD_KG".equals(data.mode())) {
+            // 辅助码与采购公斤双向共用同一比率，参数必须来自有效档案。
+            check(yard && kg, "英寸系数换算要求采购单位为公斤、辅助单位为码");
+            requirePositive(weight, width, "请输入正数克重和幅宽");
+            // 厘米转英寸的除数并入分母，保留完整精度至数量试算的最后一次舍入。
+            return new Ratio(width.multiply(weight).multiply(INCH_YARD_POUND_FACTOR), CM_PER_INCH.multiply(POUNDS_PER_KG));
         }
         // 毛净重模式按卷扣除空差，码模式另扣纸筒。
         check(kg && (yard && "NET_YARD".equals(data.mode()) || metre && "NET_METRE".equals(data.mode())), "请核对卷重试算单位和公式");

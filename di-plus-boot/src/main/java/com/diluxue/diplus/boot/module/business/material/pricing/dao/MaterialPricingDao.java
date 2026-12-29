@@ -43,6 +43,14 @@ public interface MaterialPricingDao extends BaseMapper<MaterialPricingEntity>, D
     /** 串行化工作簿和规则状态变更。 */
     MaterialPricingEntity lock(@Param("id") Long id);
 
+    /**
+     * 反审时按主键顺序锁定由本单产生且未停用的报价，禁止只取可见子集后部分撤销。
+     * @param supplierId 已通过来源核验的供应商
+     * @param purchaseId 已完成版本条件更新的采购单
+     * @return 用于全批授权、状态及版本复核的报价键
+     */
+    List<MaterialPricingEntity> lockPurchasePrices(@Param("supplierId") Long supplierId, @Param("purchaseId") Long purchaseId);
+
     /** 写入前重读来源物料、供应商和币种，并持有共享锁直至提交。 */
     Long lockSources(@Param("row") MaterialPricingEntity row, @Param("scope") ResolvedDataScope scope,
             @Param("accessory") boolean accessory);
@@ -56,6 +64,13 @@ public interface MaterialPricingDao extends BaseMapper<MaterialPricingEntity>, D
     /** 在原始部门与创建人范围内按单号读取并锁定原价，额外一行用于判断超限。 */
     List<MaterialPricingVO> importSources(@Param("input") MaterialPricingImportDTO input,
             @Param("scope") ResolvedDataScope scope);
+
+    /**
+     * 首次引价时没有报价行可锁。在锁定来源档案前按供应商串行处理采购审核与手工引价。
+     * @param supplierId 已获准读取的供应商主键
+     * @return 锁定的供应商主键，未启用或已移除时为空
+     */
+    Long lockImportSupplier(@Param("supplierId") Long supplierId);
 
     /** 按当前有效报价条件锁定同日已有规则，重复引入不产生第二条草稿。 */
     List<MaterialPricingEntity> importExisting(@Param("input") MaterialPricingImportDTO input,

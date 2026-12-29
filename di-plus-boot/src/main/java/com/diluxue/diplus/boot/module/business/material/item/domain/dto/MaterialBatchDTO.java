@@ -101,7 +101,7 @@ public final class MaterialBatchDTO {
 
         /** 留空按已存单位比率，仅接收辅助单位公式标识，不接收表达式或参数。 */
         @io.swagger.v3.oas.annotations.media.Schema(description = "可选辅助单位公式，默认使用档案比例")
-        @Pattern(regexp = "NET_METRE|NET_YARD|YARD_FACTOR|YARD_PERCENT|METRE_FACTOR|GRAM_PER_YARD|INCH_ALLOWANCE", message = "辅助单位公式不正确")
+        @Pattern(regexp = "NET_METRE|NET_YARD|YARD_FACTOR|YARD_PERCENT|METRE_FACTOR|GRAM_PER_YARD|INCH_ALLOWANCE|INCH_YARD_KG", message = "辅助单位公式不正确")
         private String rollMode;
     }
 }

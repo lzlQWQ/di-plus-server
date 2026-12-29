@@ -2,6 +2,7 @@ package com.diluxue.diplus.boot.module.business.material.pricing.service;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.boot.module.business.material.pricing.dao.MaterialPricingDao;
 import com.diluxue.diplus.boot.module.business.material.pricing.domain.dto.MaterialPricingMatchDTO;
 import com.diluxue.diplus.boot.module.business.material.pricing.domain.entity.MaterialPricingEntity;
@@ -104,12 +105,60 @@ public class PricingMatch {
                 && (line.getRequisitionLineId() != null || line.getSourceBomId() != null);
     }
 
-    /** 所有采购入口经过同一校验。空价的新行才自动赋值；记录手动调价的行数。 */
+    /**
+     * 排除历史行及没有明确物料色号的行，只为缺少供方颜色或色号的新行读取策略。
+     * @param line 本次采购明细
+     * @return 是否需要核对供方颜色
+     */
+    private static boolean missingColor(OrderLineEntity line) {
+        // 空白值按未填写处理，已保存单价调整也不得重取颜色。
+        return line.getId() == null && StringUtils.isNotBlank(line.getColorCode())
+                && (StringUtils.isBlank(line.getSupplierColor()) || StringUtils.isBlank(line.getSupplierColorCode()));
+    }
+
+    /**
+     * 按相同规格和物料色号的有效报价补空。先核对来源与目标授权，再防止手填色号与报价颜色混配。
+     * @param line 尚未保存的采购行
+     * @param rule 本次采购匹配到的有效阶梯
+     * @return 是否带入供方资料，带入时必须随采购单复核规则版本
+     */
+    private boolean fillSupplierColor(OrderLineEntity line, MaterialPricingEntity rule) {
+        // 通配报价仍能取价，不能用其颜色建立具体色号对应关系。
+        if (!rule.getColorCode().equals(StringUtils.strip(line.getColorCode()))
+                || !rule.getSpec().equals(StringUtils.stripToEmpty(line.getSpec()))) return false;
+        // 开放调用须同时获准读取定价来源，不能仅凭采购新增权限带入报价字段。
+        RequestUtil.requireOpenRoute("GET /openapi/material/pricing/matches");
+        // 颜色与色号成对比对，不能只授权其中一侧后推断另一侧内容。
+        require(Stream.of("supplierColor", "supplierColorCode").allMatch(key -> fields.canView(RESOURCE, key)
+                && fields.canView("fabricPurchaseLine", key) && fields.canEdit("fabricPurchaseLineCreate", key)));
+        // 采购转入可只读取颜色而不赋价，仍要检查所有参与匹配的原单字段。
+        require(Stream.of("partyId", "currencyId", "orderDate").allMatch(key -> fields.canView("fabricPurchase", key))
+                && Stream.of("itemId", "unitName", "spec", "colorCode", "quantity").allMatch(key -> fields.canView("fabricPurchaseLine", key)));
+        // 有手工值时只接受双方一致的另一半，避免把一个色号与另一报价的颜色拼在一起。
+        if (StringUtils.isNotBlank(line.getSupplierColor()) && !line.getSupplierColor().strip().equals(rule.getSupplierColor())
+                || StringUtils.isNotBlank(line.getSupplierColorCode()) && !line.getSupplierColorCode().strip().equals(rule.getSupplierColorCode())) {
+            return false;
+        }
+        // 每个空白列分别判断，报价未维护的内容继续留空。
+        boolean name = StringUtils.isBlank(line.getSupplierColor()) && StringUtils.isNotBlank(rule.getSupplierColor());
+        // 两个值均来自同一条报价，不额外跨档回退。
+        boolean code = StringUtils.isBlank(line.getSupplierColorCode()) && StringUtils.isNotBlank(rule.getSupplierColorCode());
+        // 仅在当前保存事务内补齐，报价版本变化时由统一校验回滚整单。
+        if (name) line.setSupplierColor(rule.getSupplierColor());
+        if (code) line.setSupplierColorCode(rule.getSupplierColorCode());
+        return name || code;
+    }
+
+    /** 所有采购入口经过同一校验。分别控制补色、空价赋值及手动调价，锁定本次引用的每条有效规则。 */
     public int purchase(TradeOrderEntity header, List<OrderLineEntity> lines, List<OrderLineEntity> existing) {
         var originals = new HashMap<Long, OrderLineEntity>();
         existing.forEach(v -> originals.put(v.getId(), v));
         boolean defaults = lines.stream().anyMatch(PricingMatch::blankConversion) && pricing.useDefaultPrice();
-        var ids = lines.stream().filter(line -> line.getId() == null && (defaults || !blankConversion(line)))
+        // 转入行可以只补色。两项自动化共用同一批有效报价，不重复读库。
+        boolean colorsEnabled = lines.stream().anyMatch(PricingMatch::missingColor) && pricing.useSupplierColor();
+        // 已保存的采购行不会触发自动化，空价转入行按两个开关分别核准。
+        var ids = lines.stream().filter(line -> line.getId() == null && (defaults || !blankConversion(line)
+                        || colorsEnabled && missingColor(line)))
                 .map(OrderLineEntity::getItemId).collect(Collectors.toSet());
         var candidates = tiers(ids, header);
         var matched = new TreeMap<Long, Integer>();
@@ -117,7 +166,11 @@ public class PricingMatch {
         for (var line : lines) {
             var old = originals.get(line.getId());
             MaterialPricingEntity chosen = null;
-            if (line.getId() == null && (defaults || !blankConversion(line)) && candidates.containsKey(line.getItemId())) {
+            // 核对每一行，禁止同物料混合批次中其他行的取价权限影响此行。
+            boolean priceEnabled = defaults || !blankConversion(line);
+            // 确认采购行仍有未填供方颜色。
+            boolean colorEnabled = colorsEnabled && missingColor(line);
+            if (line.getId() == null && (priceEnabled || colorEnabled) && candidates.containsKey(line.getItemId())) {
                 var input = new MaterialPricingMatchDTO();
                 input.setMaterialId(line.getItemId());
                 input.setCurrencyId(header.getCurrencyId());
@@ -129,7 +182,12 @@ public class PricingMatch {
                 input.setColorCode(line.getColorCode());
                 chosen = choose(candidates.get(line.getItemId()), input);
             }
-            if (chosen != null) {
+            // 单独补色时也复核报价范围、来源和版本，不因转入行保持空价而略过。
+            if (chosen != null && colorEnabled && fillSupplierColor(line, chosen)) {
+                matched.put(chosen.getId(), chosen.getVersion());
+            }
+            // 单价开关独立于补色，申购或生产转入不应被补色动作顺带赋价。
+            if (chosen != null && priceEnabled) {
                 require(fields.canEdit("fabricPurchaseLineCreate", "price")
                         && Stream.of("itemId", "unitName", "spec", "colorCode", "price", "quantity")
                                 .allMatch(key -> fields.canView("fabricPurchaseLine", key))

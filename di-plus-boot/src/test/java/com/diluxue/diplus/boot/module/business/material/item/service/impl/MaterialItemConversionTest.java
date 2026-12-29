@@ -113,6 +113,26 @@ class MaterialItemConversionTest {
         assertThat(ReflectionTestUtils.<BigDecimal>invokeMethod(service, "calculateRoll", trial, item)).isEqualByComparingTo("3.91885714");
         unit.setPaperPot(BigDecimal.valueOf(9));
         assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "calculateRoll", trial, item));
+        // 按英寸系数试算只需克重与幅宽。152.4 厘米等于 60 英寸，正反方向均只在最后一步舍入。
+        trial.setRollMode("INCH_YARD_KG");
+        item.setFabricWidth(new BigDecimal("152.4"));
+        trial.setQuantity(BigDecimal.ONE);
+        when(fields.canView("materialItem", "paperPot")).thenReturn(false);
+        assertThat(ReflectionTestUtils.<BigDecimal>invokeMethod(service, "calculateRoll", trial, item)).isEqualByComparingTo("0.27896217");
+        trial.setFromUnitId(1L);
+        trial.setToUnitId(2L);
+        assertThat(ReflectionTestUtils.<BigDecimal>invokeMethod(service, "calculateRoll", trial, item)).isEqualByComparingTo("3.58471545");
+        // 米不能套用每码公斤数，隐藏原幅宽也不能试算。
+        when(dict.lockActiveLabel("product_unit", 2L)).thenReturn("米");
+        assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "calculateRoll", trial, item));
+        when(dict.lockActiveLabel("product_unit", 2L)).thenReturn("码");
+        when(fields.canView("materialItem", "fabricWidth")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "calculateRoll", trial, item));
+        // 恢复原扣重模式，继续验证非本档案单位拒绝。
+        when(fields.canView("materialItem", "fabricWidth")).thenReturn(true);
+        when(fields.canView("materialItem", "paperPot")).thenReturn(true);
+        trial.setRollMode("NET_YARD");
+        trial.setToUnitId(1L);
         trial.setFromUnitId(3L);
         assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "calculateRoll", trial, item));
     }

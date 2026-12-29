@@ -22,6 +22,14 @@ public class MaterialPricingEntity extends BaseEntity {
     @TableId
     @SerializeAsString
     private Long id;
+    /** 自动生成报价的采购单，只在建立报价时记录，不允许跟随普通编辑变更。 */
+    @TableField(updateStrategy = FieldStrategy.NEVER)
+    @SerializeAsString
+    private Long purchaseId;
+    /** 相同档位合并后，以本单首个相同档位的采购行追踪来源。 */
+    @TableField(updateStrategy = FieldStrategy.NEVER)
+    @SerializeAsString
+    private Long purchaseLineId;
     /** 物料。 */
     @SerializeAsString
     @DataChangeLogFieldLabel("物料")

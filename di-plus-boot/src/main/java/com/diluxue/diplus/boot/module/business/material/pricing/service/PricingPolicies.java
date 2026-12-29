@@ -16,6 +16,14 @@ public final class PricingPolicies implements AutomationService.Policies {
     static final Key<Boolean> DEFAULT_PRICE = Key.flag("purchaseDefaultPrice", "阶梯损耗与采购价", "采购转入时使用默认单价",
             "申购或生产用料转入的空价采购行自动带入已审核的供应商阶梯价，已填单价及已保存行不回刷。");
 
+    /** 对应原采购保存时的供方颜色补空开关，与转入行是否取价独立。 */
+    static final Key<Boolean> SUPPLIER_COLOR = Key.flag("wmsPurSaveUpdateProviderColor", "阶梯损耗与采购价", "采购新行补齐供应商颜色和色号",
+            "按已生效报价补齐新行的空值，要求物料色号非空且规格、色号完全一致。保留手填值和原有采购行。");
+
+    /** 采购首次审核时创建独立待核价草稿，后续仍走正常审批流程。 */
+    public static final Key<Boolean> IMPORT_PURCHASE = Key.flag("isGenMateProviderList", "阶梯损耗与采购价", "采购审核生成供应商报价草稿",
+            "按开单日生成零起点采购价草稿。同档同价合并，缺价或同档异价阻止审核。撤审自动停用未改动草稿，已办理的报价请先手工停用。");
+
     static final Key<Boolean> SUBMIT = Key.flag("wmsPriceSubmit", "阶梯损耗与采购价", "询报价审核前须提交",
             "采购价草稿须先提交才能审核。撤回后可继续修改，损耗规则不受影响。");
     static final Key<Boolean> FINANCE = Key.flag("matePriceCheckUseFinanceCheck", "阶梯损耗与采购价", "询报价须财审",
@@ -66,6 +74,6 @@ public final class PricingPolicies implements AutomationService.Policies {
 
     @Override
     public List<Key<?>> keys() {
-        return List.of(RANGE, DEFAULT_PRICE, SUBMIT, FINANCE, MANUAL);
+        return List.of(RANGE, DEFAULT_PRICE, SUBMIT, FINANCE, MANUAL, SUPPLIER_COLOR, IMPORT_PURCHASE);
     }
 }

@@ -15,6 +15,7 @@ import com.diluxue.diplus.boot.module.business.material.pricing.domain.vo.Materi
 import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.ProductionBomEntity;
 import com.diluxue.diplus.boot.module.business.order.service.OrderRules;
+import com.diluxue.diplus.boot.module.business.order.service.OrderKind;
 import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemEntity;
 import com.diluxue.diplus.boot.module.business.material.pricing.domain.entity.MaterialPricingPartEntity;
 import com.diluxue.diplus.boot.module.business.material.pricing.domain.vo.MaterialPricingPartVO;
@@ -96,6 +97,16 @@ class PricingMatchTest {
         assertTrue(bound.getSql().contains("(p.id, p.version) IN"));
         assertTrue(bound.getSql().contains("ORDER BY p.id FOR SHARE"));
         assertEquals(4, bound.getParameterMappings().size());
+        // 只锁本供方、本采购单尚未停用的衍生记录，反向办理不依赖当前开关。
+        var linked = config.getMappedStatement(MaterialPricingDao.class.getName() + ".lockPurchasePrices", false);
+        var reverse = linked.getBoundSql(Map.of("supplierId", 1L, "purchaseId", 2L)).getSql();
+        assertTrue(reverse.contains("supplier_id=? AND purchase_id=? AND status != 'DISABLED'"));
+        assertTrue(reverse.contains("ORDER BY id FOR UPDATE"));
+        // 两张采购同日引入尚无报价的档位时，首笔也要持有同一把供方排他锁。
+        var supplier = config.getMappedStatement(MaterialPricingDao.class.getName() + ".lockImportSupplier", false);
+        var supplierLock = supplier.getBoundSql(Map.of("supplierId", 2L)).getSql();
+        assertTrue(supplierLock.contains("FROM partner_archive") && supplierLock.contains("id=? AND archive_type=1"));
+        assertTrue(supplierLock.contains("deleted=0 AND status=1") && supplierLock.endsWith("FOR UPDATE"));
         var imports = config.getMappedStatement(MaterialPricingDao.class.getName() + ".importSources", false);
         var input = new MaterialPricingImportDTO();
         input.setOrderNos(List.of("QA1", "QA2"));
@@ -415,6 +426,73 @@ class PricingMatchTest {
         assertEquals(BigDecimal.ZERO, transfer.getPrice());
     }
 
+    /** 补色与自动取价独立。验证审批阶段、通用规格、历史行、手填资料和原单字段授权。 */
+    @Test
+    void supplierColorsRespectStagesAndSnapshots() {
+        // 转入行只有补色开关，没有自动取价开关。
+        var fields = mock(FieldAccess.class);
+        var dao = mock(MaterialPricingDao.class);
+        var service = mock(MaterialPricingService.class);
+        var matcher = new PricingMatch(dao, fields, service, null, null);
+        var header = new TradeOrderEntity();
+        header.setPartyId(2L);
+        header.setOrderDate(DAY);
+        var line = detail(1, "A", "蓝", "M");
+        line.setColorCode("02");
+        line.setSpec("150cm");
+        line.setUnitName("米");
+        line.setRequisitionLineId(4L);
+        // 先验证待同步不能提前进入采购行。
+        var row = tier("0", "22");
+        row.setId(8L);
+        row.setVersion(3);
+        row.setStatus("FIN_WAIT");
+        row.setColorCode("02");
+        row.setSupplierColorCode("B01");
+        row.setSupplierColor("靛蓝");
+        when(dao.selectList(any())).thenReturn(List.of(row));
+        when(service.extensionIds(List.of(8L))).thenReturn(List.of(8L));
+        when(dao.lockApproved(Map.of(8L, 3))).thenReturn(List.of(8L));
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        when(fields.canEdit("fabricPurchaseLineCreate", "supplierColor")).thenReturn(true);
+        matcher.purchase(header, List.of(line), List.of());
+        verifyNoInteractions(dao);
+        when(service.useSupplierColor()).thenReturn(true);
+        matcher.purchase(header, List.of(line), List.of());
+        assertNull(line.getSupplierColorCode());
+        // 中途没有指定规格时，允许取通用价但不能默认同色。
+        row.setStatus("FINANCED");
+        matcher.purchase(header, List.of(line), List.of());
+        assertNull(line.getSupplierColorCode());
+        row.setSpec("150cm");
+        // 没有目标列新增权、来源查看权时分别拒绝。
+        assertThrows(BusinessException.class, () -> matcher.purchase(header, List.of(line), List.of()));
+        when(fields.canEdit("fabricPurchaseLineCreate", "supplierColorCode")).thenReturn(true);
+        when(fields.canView("materialPricing", "supplierColor")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> matcher.purchase(header, List.of(line), List.of()));
+        when(fields.canView("materialPricing", "supplierColor")).thenReturn(true);
+        // 手填值不一致时禁止拼接，已保存的行不回刷。
+        line.setSupplierColorCode("手填");
+        matcher.purchase(header, List.of(line), List.of());
+        assertNull(line.getSupplierColor());
+        assertEquals("手填", line.getSupplierColorCode());
+        line.setSupplierColorCode("B01");
+        line.setId(99L);
+        matcher.purchase(header, List.of(line), List.of(line));
+        assertNull(line.getSupplierColor());
+        line.setId(null);
+        // 仅补空且不取价，核实报价版本锁。
+        assertEquals(0, matcher.purchase(header, List.of(line), List.of()));
+        assertEquals("靛蓝", line.getSupplierColor());
+        assertEquals("B01", line.getSupplierColorCode());
+        assertNull(line.getPrice());
+        verify(dao).lockApproved(Map.of(8L, 3));
+        line.setSupplierColor(null);
+        line.setSupplierColorCode(null);
+        when(dao.lockApproved(Map.of(8L, 3))).thenReturn(List.of());
+        assertThrows(BusinessException.class, () -> matcher.purchase(header, List.of(line), List.of()));
+    }
+
     /** 试算和生产保存共用同一规则，拒绝从不可见单耗反推固定损耗。 */
     @Test
     void productionFixedLossAndExistingRow() {
@@ -501,8 +579,139 @@ class PricingMatchTest {
         item.setPrice(BigDecimal.ONE);
         var other = PricingWorkflowService.draft(input, item);
         assertThrows(BusinessException.class, () -> PricingWorkflowService.additions(List.of(first), List.of(other)));
+        // 旧草稿与已审核价冲突时，不能仅因为最后一行相同就当作重复引入。
+        assertThrows(BusinessException.class, () -> PricingWorkflowService.additions(List.of(first, other), List.of(other)));
         other.setCurrencyId(4L);
         assertEquals(List.of(other), PricingWorkflowService.additions(List.of(first), List.of(other)));
+    }
+
+    /** 采购引价先核验来源和报价权限，再检查相同档位，只有可追溯的原单才能生成草稿。 */
+    @Test
+    void purchaseApprovalGeneratesOneDraftPerTier() {
+        // 真实入口为辅料采购，同物料同规格重复两行，按首行绑定。
+        var kind = OrderKind.ACCESSORY_PURCHASE;
+        var order = new TradeOrderEntity();
+        order.setId(21L);
+        order.setKind(kind.name());
+        order.setStatus("APPROVED");
+        order.setPartyId(2L);
+        order.setOrderDate(DAY);
+        var line = detail(1, "A", "靛蓝", "M");
+        line.setOrderId(order.getId());
+        line.setId(51L);
+        line.setUnitName("米");
+        line.setColorCode("02");
+        line.setSupplierColorCode("B02");
+        line.setPrice(BigDecimal.TEN);
+        var second = detail(1, "B", "靛蓝", "S");
+        second.setOrderId(order.getId());
+        second.setId(52L);
+        second.setUnitName("米");
+        second.setColorCode("02");
+        second.setSupplierColorCode("B02");
+        second.setPrice(BigDecimal.TEN);
+        // 强制新建、独立引价、历史价和来源权限并存。
+        var rights = mock(UserPermission.class);
+        var dao = mock(MaterialPricingDao.class);
+        var pricing = mock(MaterialPricingService.class);
+        var fields = mock(FieldAccess.class);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        when(fields.canEdit(anyString(), anyString())).thenReturn(true);
+        try (var request = mockStatic(RequestUtil.class); var factory = Validation.buildDefaultValidatorFactory()) {
+            var service = new PricingWorkflowService(pricing, dao, null, fields, factory.getValidator());
+            request.when(RequestUtil::getUserPermission).thenReturn(rights);
+            Runnable submit = () -> kind.withTarget(() -> {
+                service.fromPurchase(order, List.of(line, second));
+                return true;
+            });
+            // 未授权时拒绝。已授权但两行同色异价、跨单或供方色号不同也不能新增。
+            assertThrows(BusinessException.class, submit::run);
+            when(rights.getPermissionList()).thenReturn(List.of("order:accessorypurchase:query", "material:pricing:query",
+                    "material:pricing:add", "material:pricing:importPrice", "material:pricing:history"));
+            second.setPrice(BigDecimal.ZERO);
+            assertThrows(BusinessException.class, submit::run);
+            second.setPrice(BigDecimal.TEN);
+            second.setOrderId(99L);
+            assertThrows(BusinessException.class, submit::run);
+            second.setOrderId(21L);
+            second.setSupplierColorCode("冲突");
+            assertThrows(BusinessException.class, submit::run);
+            second.setSupplierColorCode("B02");
+            when(fields.canView("accessoryPurchaseLine", "supplierColorCode")).thenReturn(false);
+            assertThrows(BusinessException.class, submit::run);
+            verifyNoInteractions(dao);
+            // 供方停用或已移除时不允许读取同档价格。
+            when(fields.canView("accessoryPurchaseLine", "supplierColorCode")).thenReturn(true);
+            when(dao.lockImportSupplier(2L)).thenReturn(null, 2L);
+            assertThrows(BusinessException.class, submit::run);
+            verify(pricing, never()).validateSources(any());
+            verify(dao, never()).importExisting(any(), any());
+            // 授权恢复后，必须先锁定唯一的供方，再校验来源、查询同档和写入新报价。
+            var locks = inOrder(dao, pricing);
+            submit.run();
+            locks.verify(dao, times(2)).lockImportSupplier(2L);
+            locks.verify(pricing).validateSources(any());
+            locks.verify(dao).importExisting(any(), any());
+            locks.verify(pricing).createPurchaseDraft(any(), eq(21L), eq(51L));
+            // 后一张采购持锁重读后跳过同档同价，异价则拒绝该张采购审核。
+            order.setId(22L);
+            line.setOrderId(22L);
+            second.setOrderId(22L);
+            var old = tier("0", "10");
+            old.setColorCode("02");
+            when(dao.importExisting(any(), any())).thenReturn(List.of(old));
+            submit.run();
+            old.setPrice(BigDecimal.ONE);
+            assertThrows(BusinessException.class, submit::run);
+            verify(dao, times(4)).lockImportSupplier(2L);
+            verify(pricing, times(1)).createPurchaseDraft(any(), any(), any());
+            verify(pricing).createPurchaseDraft(argThat(row -> DAY.equals(row.getValidFrom()) && row.getPrice().equals(BigDecimal.TEN)
+                    && "B02".equals(row.getSupplierColorCode())), eq(21L), eq(51L));
+            verify(pricing, never()).create(any());
+        }
+    }
+
+    /** 采购反审须看见全部报价，任一有人工变更或已办理都不能部分停用。 */
+    @Test
+    void purchaseReversalRequiresEveryUnchangedDraft() {
+        // 两行均由当前采购审核生成，先准备一行旧版草稿。
+        var pricing = mock(MaterialPricingService.class);
+        var dao = mock(MaterialPricingDao.class);
+        var fields = mock(FieldAccess.class);
+        var service = new PricingWorkflowService(pricing, dao, null, fields, null);
+        var order = new TradeOrderEntity();
+        order.setId(21L);
+        order.setPartyId(2L);
+        var first = tier("0", "1");
+        first.setStatus("DRAFT");
+        first.setId(1L);
+        first.setVersion(0);
+        var second = tier("0", "2");
+        second.setId(2L);
+        second.setVersion(1);
+        // 无来源时不要求报价操作权。
+        service.revokePurchase(order);
+        when(dao.lockPurchasePrices(2L, 21L)).thenReturn(List.of(first, second));
+        var rights = mock(UserPermission.class);
+        try (var request = mockStatic(RequestUtil.class)) {
+            request.when(RequestUtil::getUserPermission).thenReturn(rights);
+            when(rights.getPermissionList()).thenReturn(List.of("material:pricing:query"));
+            when(fields.canView("materialPricing", "status")).thenReturn(true);
+            assertThrows(BusinessException.class, () -> service.revokePurchase(order));
+            when(rights.getPermissionList()).thenReturn(List.of("material:pricing:query", "material:pricing:disable"));
+            // 缺失任一报价可见范围、已审、已改动草稿均须整批拒绝。
+            when(pricing.extensionIds(List.of(1L, 2L))).thenReturn(List.of(1L));
+            assertThrows(BusinessException.class, () -> service.revokePurchase(order));
+            when(pricing.extensionIds(List.of(1L, 2L))).thenReturn(List.of(1L, 2L));
+            assertThrows(BusinessException.class, () -> service.revokePurchase(order));
+            second.setStatus("DRAFT");
+            assertThrows(BusinessException.class, () -> service.revokePurchase(order));
+            verify(pricing, never()).disable(any());
+            // 仅原始版本可以自动停用。
+            second.setVersion(0);
+            service.revokePurchase(order);
+            verify(pricing, times(2)).disable(argThat(input -> input.getVersion() == 0));
+        }
     }
 
     /** 分项金额、互斥字段与显式清空。 */

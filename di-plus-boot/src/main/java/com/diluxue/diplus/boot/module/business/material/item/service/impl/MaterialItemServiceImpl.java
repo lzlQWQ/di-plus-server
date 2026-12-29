@@ -1170,7 +1170,8 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
             case "NET_METRE" -> List.of("gramWeight", "fabricWidth", "clothWeight", "spaceDiff");
             case "YARD_FACTOR", "YARD_PERCENT", "METRE_FACTOR" -> List.of("spaceDiff");
             case "GRAM_PER_YARD" -> List.of("gramWeight");
-            case "INCH_ALLOWANCE" -> List.of("gramWeight", "fabricWidth");
+            // 两种英寸试算均读取已授权的克重和厘米幅宽，无需卷重与扣重字段。
+            case "INCH_ALLOWANCE", "INCH_YARD_KG" -> List.of("gramWeight", "fabricWidth");
             default -> throw new BusinessException("辅助单位公式不正确");
         };
         if (!fields.canView(resource, "purchaseUnitId") || !fields.canView(resource, "units")
