@@ -29,6 +29,11 @@ public record MpsUpdateDTO(@Positive Long id, @PositiveOrZero Integer version,
     /** 流转操作只接受主键和版本。 */
     public record Transition(@NotNull @Positive Long id, @NotNull @PositiveOrZero Integer version) {}
 
+    /** 只接受本次生产单及版本、分组与审核选项。单张分色时可按来源行定位选中的完整颜色组。 */
+    public record Batch(@NotEmpty @Size(max = 100) List<@NotNull @Valid Transition> orders,
+                        @NotNull Boolean byColor, @NotNull Boolean autoApprove,
+                        @Size(min = 1, max = 500) List<@NotNull @Positive Long> lineIds) {}
+
     /** 只接收选择和编号方式。套装来源、配码、件数均由服务端计算。 */
     public record Suit(@NotNull @Positive Long productionId, @NotNull @PositiveOrZero Integer productionVersion,
                        @NotNull @Min(1) @Max(3) Integer billGenType, @NotNull Boolean autoApprove,

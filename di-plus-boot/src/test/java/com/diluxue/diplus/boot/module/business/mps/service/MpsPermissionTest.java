@@ -31,6 +31,7 @@ import com.diluxue.diplus.boot.module.business.stock.dao.StockLineDao;
 import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
 import java.util.List;
@@ -56,6 +57,7 @@ class MpsPermissionTest {
     @Mock CooperationDocumentDao cooperation;
     @Mock MpsCostDao costs;
     @Mock MpsAudit audit;
+    @Mock PageDesignService design;
     @Mock AutomationService automation;
     @Mock ObjectProvider<MpsCostService> costService;
     @Mock FinishedInspectionDao inspections;
@@ -171,6 +173,60 @@ class MpsPermissionTest {
         }
     }
 
+    /** 模拟生产单同步 -> 手工逆向被拒 -> 原单撤销只恢复本次联动制单。 */
+    @Test
+    void onlyLinkedProductionMayReopenItsOwnMps() {
+        // 用原结案权和独立同步权，按真实数据范围生成持久化条件。
+        var rights = permissions("mps:order:query", "order:productionorder:query", "product:item:query",
+                "mps:order:close", "mps:order:reopen", "mps:order:syncClose");
+        try (var request = mockStatic(RequestUtil.class)) {
+            request.when(RequestUtil::getUserPermission).thenReturn(rights);
+            when(fields.canView(anyString(), anyString())).thenReturn(true);
+            when(resolver.resolve(any())).thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 7L, List.of()));
+            // 从真实状态机验证关联标志和逆向约束。
+            var mps = spy(service);
+            var doc = new MpsOrder();
+            doc.id = 5L;
+            doc.productionId = 17L;
+            doc.version = 3;
+            doc.status = MpsService.APPROVED;
+            doReturn(doc).when(mps).get(5L, true);
+            when(orders.selectList(any())).thenReturn(List.of(doc));
+            when(orders.update(eq(doc), any())).thenReturn(1);
+            when(automation.get(MpsCostPolicies.COLLECT)).thenReturn(false);
+            // 先结案，随后分别模拟手动撤销和越界订单撤销。
+            mps.syncCloseOnOrder(17L, true);
+            assertTrue(doc.closedByProduction);
+            assertEquals(MpsService.CLOSED, doc.status);
+            assertThrows(BusinessException.class, () -> mps.transition("reopen", new MpsUpdateDTO.Transition(5L, 3)));
+            assertThrows(BusinessException.class, () -> mps.syncCloseOnOrder(18L, false));
+            // 只有原订单可撤销其联动结案。
+            mps.syncCloseOnOrder(17L, false);
+            assertEquals(MpsService.APPROVED, doc.status);
+            assertFalse(doc.closedByProduction);
+            mps.transition("close", new MpsUpdateDTO.Transition(5L, 3));
+            assertThrows(BusinessException.class, () -> mps.syncCloseOnOrder(17L, false));
+            verify(orders, times(3)).update(eq(doc), any());
+            verify(design).notifySuccess("mpsOrder", "close", List.of(5L));
+            verify(design).notifySuccess("mpsOrder", "reopen", List.of(5L));
+        }
+    }
+
+    /** 分别撤销批量、审核和整单导入权 -> 禁止触及数据库。 */
+    @Test
+    void existingDynamicImportAndOrdinaryTransferDoNotAuthorizeNewOperations() {
+        // 原有导入和普通转单权限不能推演新动作权限。
+        var rights = permissions("mps:order:query", "order:productionorder:query", "product:item:query",
+                "mps:order:add", "mps:order:transfer", "order:productionorder:transfer", "mps:order:import");
+        try (var request = mockStatic(RequestUtil.class)) {
+            request.when(RequestUtil::getUserPermission).thenReturn(rights);
+            var input = new MpsUpdateDTO.Batch(List.of(new MpsUpdateDTO.Transition(5L, 1)), true, true, null);
+            assertThrows(BusinessException.class, () -> service.createBatch(input));
+            assertThrows(BusinessException.class, service::requireImport);
+            verifyNoInteractions(production, orders, lines);
+        }
+    }
+
     /** 关闭开关直接结案 -> 撤销结案保留成本 -> 启用后归集报错中止制单流转。 */
     @Test
     void collectOnlyOnEnabledCloseAndRejectFailureBeforeWriting() {
@@ -219,8 +275,35 @@ class MpsPermissionTest {
         }
     }
 
+    /** 订单刷新同时需要接收权限、需求量来源和完整制单范围，缺一项不得部分成功。 */
+    @Test
+    void refreshMaterialsRequiresIndependentGrantAndWholeOrderScope() {
+        var source = new TradeOrderEntity();
+        source.setId(21L);
+        try (var request = mockStatic(RequestUtil.class)) {
+            var rights = permissions("mps:order:query", "mps:order:update", "order:productionorder:query", "product:item:query");
+            request.when(RequestUtil::getUserPermission).thenReturn(rights);
+            assertThrows(BusinessException.class, () -> service.refreshMaterials(source));
+            var full = permissions("mps:order:query", "mps:order:update", "mps:order:refreshBom",
+                    "order:productionorder:query", "product:item:query");
+            request.when(RequestUtil::getUserPermission).thenReturn(full);
+            when(fields.canView(anyString(), anyString())).thenReturn(true);
+            when(fields.canView("productionOrderBom", "lossRate")).thenReturn(false, true);
+            assertThrows(BusinessException.class, () -> service.refreshMaterials(source));
+            verifyNoInteractions(orders);
+            when(orders.selectCount(any())).thenReturn(0L, 2L);
+            assertEquals(0, service.refreshMaterials(source));
+            when(resolver.resolve(any())).thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 7L, List.of()));
+            when(orders.selectList(any())).thenReturn(List.of(new MpsOrder()));
+            assertThrows(BusinessException.class, () -> service.refreshMaterials(source));
+            verifyNoInteractions(audit, lines, design);
+        }
+    }
+
     /** 分别模拟未删除的有效占用和已作废引用 -> 校验撤审、删除及历史保护。 */
     @Test void downstreamReferencesBlockReversalAndPreserveHistory() {
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "cutting",
+                mock(com.diluxue.diplus.boot.module.business.cutting.service.CuttingService.class));
         // 每类占用单独命中，多个域不能只校验其中之一。
         when(notices.inUseByMps(1L, false)).thenReturn(true);
         when(supplies.inUseByMps(2L, false)).thenReturn(true);
@@ -240,6 +323,27 @@ class MpsPermissionTest {
         assertDoesNotThrow(() -> service.requireUnused(8L, false));
         when(inspections.inUseByMps(8L, true)).thenReturn(true);
         assertThrows(BusinessException.class, () -> service.requireUnused(8L, true));
+    }
+
+    @Test void reverseChecksSeparateApprovalsSwitchAndDuplicateBeforeIssuing() {
+        var grants = permissions("mps:order:query", "mps:order:reverseOrder", "mps:order:add", "mps:order:transfer",
+                "mps:order:approve", "product:item:query", "customer:archive:query", "order:productionorder:query",
+                "order:productionorder:add", "order:productionorder:transfer", "order:productionorder:approve");
+        try (var request = mockStatic(RequestUtil.class)) {
+            request.when(RequestUtil::getUserPermission).thenReturn(grants);
+            when(fields.canView(anyString(), anyString())).thenReturn(true);
+            when(fields.canEdit(anyString(), anyString())).thenReturn(true);
+            when(automation.get(MpsPolicies.REVERSE)).thenReturn(false, true);
+            assertThrows(BusinessException.class, () -> service.prepareReverse(81L, "PO-1"));
+            assertThrows(BusinessException.class, () -> service.prepareReverse(81L, " "));
+            verifyNoInteractions(production);
+            when(production.selectCount(any())).thenReturn(1L, 0L);
+            assertThrows(BusinessException.class, () -> service.prepareReverse(81L, "PO-1"));
+            assertDoesNotThrow(() -> service.prepareReverse(81L, "PO-2"));
+            when(fields.canEdit("productionOrderCreate", "externalNo")).thenReturn(false);
+            assertThrows(BusinessException.class, () -> service.prepareReverse(81L, "PO-3"));
+            verifyNoInteractions(orders);
+        }
     }
 
     /** 撤销来源数量查看权 -> 候选与直接提交均在查询前中止。 */

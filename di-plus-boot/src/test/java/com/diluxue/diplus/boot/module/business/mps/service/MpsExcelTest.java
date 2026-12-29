@@ -126,7 +126,7 @@ class MpsExcelTest {
         // 隔离数据库和身份上下文，仅验证下载请求绑定及响应。
         var service = mock(MpsService.class);
         // 与管理端相同的查询参数走 Spring 校验链。
-        var mvc = MockMvcBuilders.standaloneSetup(new MpsExcelController(service, mock(ResponseUtil.class), mock(PageWorkbook.class))).build();
+        var mvc = MockMvcBuilders.standaloneSetup(new MpsExcelController(service, mock(ResponseUtil.class), mock(PageWorkbook.class), mock(MpsImporter.class))).build();
         // 一列可见即可生成下载文件。
         when(service.workbook(any())).thenReturn(MpsExcelVO.assemble(List.of(ORDER), List.of(), "number"::equals));
         // 动态条件和来源应完整传递到服务层，非法参数不得再次查询。
@@ -184,7 +184,7 @@ class MpsExcelTest {
         when(service.rowWorkbook(order.id, "lines", false)).thenReturn(order);
         when(service.rowWorkbook(order.id, "lines", true)).thenReturn(order);
         // 使用实际 Controller 组装工作表。
-        var controller = new MpsExcelController(service, mock(ResponseUtil.class), new PageWorkbook(records, mock(FieldAccess.class)));
+        var controller = new MpsExcelController(service, mock(ResponseUtil.class), new PageWorkbook(records, mock(FieldAccess.class)), mock(MpsImporter.class));
         var response = new MockHttpServletResponse();
         controller.exportRowFields(order.id, "lines", response);
         // 无权动态值和原始备注不出现在任何工作表单元格。
@@ -241,7 +241,7 @@ class MpsExcelTest {
         order.lines = List.of(line);
         var service = mock(MpsService.class);
         when(service.rowWorkbook(eq(order.id), anyString(), anyBoolean())).thenReturn(order);
-        var controller = new MpsExcelController(service, mock(ResponseUtil.class), new PageWorkbook(records, mock(FieldAccess.class)));
+        var controller = new MpsExcelController(service, mock(ResponseUtil.class), new PageWorkbook(records, mock(FieldAccess.class)), mock(MpsImporter.class));
         var response = new MockHttpServletResponse();
         controller.exportRowFields(order.id, "steps", response);
         var file = new MockMultipartFile("file", response.getContentAsByteArray());

@@ -101,6 +101,20 @@ public class MpsController {
         return ResponseDTO.ok(service.createSuitOrders(input));
     }
 
+    /**
+     * 批量下达。校验来源标识和版本 -> 按订单及款色分组 -> 返回本批实际生成的制单。
+     * @param input 勾选的生产订单、可选分色范围及审核指令
+     * @return 制单主键列表，任一订单不可用时整批回滚
+     */
+    @PostMapping("/batches")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"mps:order:transfer", "mps:order:batch"}, type = "admin")
+    @Operation(summary = "批量按款或按色下达生产制单")
+    public ResponseDTO<List<String>> createBatch(@Valid @RequestBody MpsUpdateDTO.Batch input) {
+        // 只有服务端核验过的来源和分色组可进入下达及审核事务。
+        return ResponseDTO.ok(service.createBatch(input));
+    }
+
     /** 工价和工时按实际授权提供。 */
     @GetMapping("/operations")
     @Operation(summary = "选择制单工序")

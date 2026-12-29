@@ -44,6 +44,7 @@ public class MpsAudit {
     private enum Operation {
         add("新建", DataChangeLogActionEnum.INSERT),
         update("修改", DataChangeLogActionEnum.UPDATE),
+        refreshBom("刷新用料·", DataChangeLogActionEnum.UPDATE),
         approve("审核", DataChangeLogActionEnum.UPDATE),
         unapprove("反审核", DataChangeLogActionEnum.UPDATE),
         close("结案", DataChangeLogActionEnum.UPDATE),

@@ -54,6 +54,15 @@ public class MpsOrder extends BaseEntity implements PageDesignService.Row {
     public Long splitItemId;
     /** 下达时对应的套装组成行。 */
     public Long splitPartId;
+    /** 反建订单时的客户，和外部单号共同防重，不供外部编辑和展示。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public Long reverseCustomerId;
+    /** 已使用的制单原始凭据，同一客户不得再次反建，即使后续已撤销。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public String reverseSourceNo;
+    /** 仅供生产订单撤销结案精确定位本次联动单据，不能由用户指定。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public Boolean closedByProduction;
     /** 乐观锁版本。 */
     @Version
     public Integer version;

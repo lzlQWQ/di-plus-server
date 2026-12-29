@@ -5,6 +5,10 @@ import cn.dev33.satoken.annotation.SaCheckPermission;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
 import com.diluxue.diplus.base.common.util.ExcelUtil;
 import com.diluxue.diplus.base.common.util.ResponseUtil;
+import com.diluxue.diplus.base.module.support.excelimport.domain.dto.ExcelImportRequestDTO;
+import com.diluxue.diplus.base.module.support.excelimport.domain.vo.ExcelImportResultVO;
+import com.diluxue.diplus.boot.module.business.mps.domain.dto.MpsImportDTO;
+import com.diluxue.diplus.boot.module.business.mps.service.MpsImporter;
 import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
 import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
 import com.diluxue.diplus.boot.module.business.mps.service.MpsService;
@@ -23,6 +27,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.ModelAttribute;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -44,6 +49,36 @@ public class MpsExcelController {
     private final MpsService service;
     private final ResponseUtil responses;
     private final PageWorkbook workbook;
+    private final MpsImporter importer;
+
+    /** 复核独立导入权限 -> 用公共工作簿生成整单模板及明细填写规则。 */
+    @GetMapping("/import-template")
+    @SaCheckPermission(value = "mps:order:importDocument", type = "admin")
+    @Operation(summary = "下载生产制单整单导入模板")
+    public void downloadTemplate(HttpServletResponse response) throws IOException {
+        // 表头及说明由导入器统一生成。
+        importer.downloadTemplate(response);
+    }
+
+    /** 读取文本表 -> 精确匹配生产订单与工序 -> 返回纠错行或整批创建结果。 */
+    @PostMapping("/imports/excel")
+    @SaCheckPermission(value = "mps:order:importDocument", type = "admin")
+    @Operation(summary = "整批导入生产制单草稿")
+    @RepeatSubmit
+    public ResponseDTO<ExcelImportResultVO<MpsImportDTO>> importExcel(@RequestParam("file") MultipartFile file) {
+        // 公共上传协议不记录原始工作簿。
+        return ResponseDTO.ok(importer.importExcel(file));
+    }
+
+    /** 接收纠错后的全部原文 -> 重新核权匹配 -> 整批保存或完整退回。 */
+    @PostMapping("/imports")
+    @SaCheckPermission(value = "mps:order:importDocument", type = "admin")
+    @Operation(summary = "修正并整批重传生产制单")
+    @RepeatSubmit
+    public ResponseDTO<ExcelImportResultVO<MpsImportDTO>> importRows(@RequestBody ExcelImportRequestDTO<MpsImportDTO> request) {
+        // 不接受客户端提交的原始校验结果及持久化主键。
+        return ResponseDTO.ok(importer.importRows(request));
+    }
 
     /**
      * 按完整筛选条件取授权列和行，空集返回业务提示，开流前由公共组件复核会话。

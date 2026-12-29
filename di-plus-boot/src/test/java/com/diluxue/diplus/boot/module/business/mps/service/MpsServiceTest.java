@@ -15,6 +15,30 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 分单与领料的数值和状态边界。不写共享库。 */
 class MpsServiceTest {
+    @Test
+    void groupedIssueKeepsDifferentColorCodesAndStylesApartAndRequiresWholeGroup() {
+        var a = original(1, "一", 6);
+        var b = original(2, "二", 6);
+        var c = original(3, "一", 2);
+        var d = original(4, "一", 2);
+        var source = List.of(a, b, c, d);
+        for (var line : source) {
+            line.setColor("藏青");
+            line.setColorCode("NV");
+            line.setItemId(101L);
+        }
+        c.setColorCode("NV2");
+        d.setItemId(102L);
+        assertEquals(List.of(List.of(a,b,c), List.of(d)), MpsService.issueGroups(source, false, null));
+        assertEquals(List.of(List.of(a,b), List.of(c), List.of(d)), MpsService.issueGroups(source, true, null));
+        assertEquals(List.of(List.of(a,b)), MpsService.issueGroups(source, true, List.of(2L,1L)));
+        assertThrows(BusinessException.class, () -> MpsService.issueGroups(source, true, List.of(1L)));
+        assertThrows(BusinessException.class, () -> MpsService.issueGroups(source, true, List.of(3L,3L)));
+        assertThrows(BusinessException.class, () -> MpsService.issueGroups(source, true, List.of(5L)));
+        d.setColor(null);
+        assertThrows(BusinessException.class, () -> MpsService.issueGroups(source, true, null));
+    }
+
     private static OrderLineEntity original(long id,String po,int count) {
         var row = new OrderLineEntity();
         row.setId(id);

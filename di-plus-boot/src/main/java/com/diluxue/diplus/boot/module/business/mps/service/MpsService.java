@@ -9,9 +9,13 @@ import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.BizNoUtil;
+import com.diluxue.diplus.base.common.util.DateUtil;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
 import com.diluxue.diplus.boot.module.business.automation.service.AutomationService;
+import com.diluxue.diplus.boot.module.business.cutting.service.CuttingService;
+import jakarta.annotation.Resource;
+import org.springframework.context.annotation.Lazy;
 import com.diluxue.diplus.boot.module.business.customer.dao.CustomerArchiveDao;
 import com.diluxue.diplus.boot.module.business.customer.domain.entity.CustomerArchiveEntity;
 import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocumentDao;
@@ -48,6 +52,7 @@ import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperatio
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.*;
 import java.math.BigDecimal;
@@ -63,6 +68,7 @@ import static java.math.BigDecimal.ZERO;
  * 下游先锁生产单，再锁制单，最后锁自己的单据。所有数量均从来源反查。
  */
 @Service
+@Slf4j
 @RequiredArgsConstructor
 public class MpsService {
     public static final List<String> TRANSITIONS = List.of("approve","unapprove","close","reopen","void","delete");
@@ -72,6 +78,10 @@ public class MpsService {
     private static final String EXPIRED = "单据已变化，请刷新后重试";
     /** 下游选择器最多同时提供的制单数，继续检索时可指定生产单或制单号。 */
     private static final int EXECUTION_LIMIT = 50;
+    /** 单张制单配码行数与手工新增 DTO 保持一致。 */
+    private static final int MAX_ISSUE_LINES = 500;
+    /** 每批制单数量与按主单发送通知的上限一致。 */
+    private static final int MAX_BATCH = 100;
     private final MpsOrderDao orders;
     private final MpsLineDao lines;
     private final MpsStepDao steps;
@@ -96,6 +106,9 @@ public class MpsService {
     private final MpsCostDao costs;
     /** 成本试算依赖制单范围校验，延迟取服务以避免构造循环。 */
     private final ObjectProvider<MpsCostService> costService;
+    @Resource
+    @Lazy
+    private CuttingService cutting;
     private final FinishedInspectionDao inspections;
     private final DataScopeOperations scopes;
     private final DataScopeResolver resolver;
@@ -593,6 +606,164 @@ public class MpsService {
     }
 
     /**
+     * 生产单列表的下达入口。校验来源和审核权 -> 固定加锁顺序 -> 按单、款、色下达 -> 原事务通知。
+     * @param input 已审核的生产单和预览时版本，单个来源可限定颜色组
+     * @return 制单主键，任一组占用、越权或超量均回滚整个请求
+     */
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    public List<String> createBatch(MpsUpdateDTO.Batch input) {
+        // 勾选和批量执行使用独立授权，不允许借批量接口绕过原目标的创建权。
+        require("batch");
+        transfer();
+        // 校验来源去重与选色范围，避免同一单据重复执行或跨单混用行键。
+        var selected = input.orders().stream().sorted(Comparator.comparing(MpsUpdateDTO.Transition::id)).toList();
+        check(selected.stream().map(MpsUpdateDTO.Transition::id).distinct().count() == selected.size(), "生产订单重复，请重新选择");
+        check(input.lineIds() == null || selected.size() == 1 && input.byColor(), "仅单张生产订单分色下达时可指定颜色");
+        if (input.autoApprove()) {
+            // 审核指令不隐含在批量下达权中。
+            require("approve");
+            RequestUtil.requireOpenRoute("POST /openapi/mps/order/transitions/approve");
+        }
+        // 各生产单独立分组，只有完整成功才交给动作通知和前端。
+        var result = new ArrayList<String>();
+        for (var item : selected) {
+            // 先锁来源后读配码，任何过期版本都不自动改用新单执行。
+            var owner = parent(item.id(), true, true);
+            check(Objects.equals(item.version(), owner.getVersion()), "生产订单已变化，请重新选择");
+            // 只从原生产单取得款号、颜色、数量和交期，严禁客户端改写配码。
+            result.addAll(issueRegular(owner, fullSource(owner, true), input.byColor(), input.lineIds(), input.autoApprove()));
+            check(result.size() <= MAX_BATCH, "一次最多下达 100 张制单，请分批选择生产订单或颜色");
+        }
+        // 批量创建不经过单张制单控制器，逐张记录业务动作后只通知一次。
+        var generated = result.stream().map(Long::valueOf).toList();
+        design.notifySuccess(RESOURCE, "create", generated);
+        if (input.autoApprove()) design.notifySuccess(RESOURCE, "approve", generated);
+        // 只记录数量，避免在日志披露单号和配码。
+        log.info("生产制单 - 批量下达, count: {}", result.size());
+        return result;
+    }
+
+    /**
+     * 分组按来源款号隔离，分色再用色号和颜色精确区分。按原顺序归组 -> 校验勾选完整性 -> 返回选中组。
+     * @param source 同一生产订单的授权配码
+     * @param byColor 是否按款色拆单
+     * @param lineIds 选中颜色所含全部行键，空引用表示全部
+     * @return 不跨款、不拆散同一色码的分组，选中行无效或不完整时拒绝
+     */
+    static List<List<OrderLineEntity>> issueGroups(List<OrderLineEntity> source, boolean byColor, List<Long> lineIds) {
+        // 来源款号已在 fullSource 核实，使用独立维度避免分隔符碰撞。
+        var groups = new LinkedHashMap<List<?>, List<OrderLineEntity>>();
+        for (var row : source) {
+            // 无色配码不能与真正颜色合并，通过普通下达保留原处理方式。
+            if (byColor) check(row.getColor() != null && !row.getColor().isBlank(), "生产订单缺少颜色，无法按色下达");
+            // 色号与色名分别参与判断，同名异码不会被合并。
+            var key = byColor ? List.of(row.getItemId(), Objects.toString(row.getColorCode(), ""), row.getColor())
+                    : List.of(row.getItemId());
+            groups.computeIfAbsent(key, ignored -> new ArrayList<>()).add(row);
+        }
+        // 自动下达和不指定颜色时按完整组处理。
+        if (lineIds == null) return List.copyOf(groups.values());
+        // 显式选色只接受一组中的全部行，重复键、越界键、半组配码均不能静默忽略。
+        var requested = new HashSet<>(lineIds);
+        check(!requested.isEmpty() && requested.size() == lineIds.size(), "选中颜色的配码重复或为空");
+        var selected = groups.values().stream().filter(group -> group.stream().allMatch(row -> requested.contains(row.getId()))).toList();
+        check(selected.stream().mapToInt(List::size).sum() == requested.size(), "选中颜色的配码已变化或不完整，请重新选择");
+        return selected;
+    }
+
+    /**
+     * 普通款下达。复核字段和开放路由 -> 按款色分组 -> 使用原制单事务保存、占用和审核。
+     * @param owner 已锁定生产订单
+     * @param source 已核权的普通配码
+     * @param byColor 是否按款色生成
+     * @param lineIds 限定的完整颜色行键
+     * @param approve 是否执行独立审核
+     * @return 新制单主键，失败抛出原业务异常
+     */
+    private List<String> issueRegular(TradeOrderEntity owner, List<OrderLineEntity> source, boolean byColor,
+                                      List<Long> lineIds, boolean approve) {
+        // 目标操作权与分色字段权均独立复核。
+        RequestUtil.requireOpenRoute("POST /openapi/mps/order");
+        if (byColor) {
+            // 开放接口通过非分色入口间接触发时同样要求对应操作和路由。
+            require("color");
+            permit(authorized("color") && authorized("itemCode") && view(LINE, "colorCode"));
+            RequestUtil.requireOpenRoute("POST /openapi/mps/order/batches");
+        }
+        // 生成前校验分组数量和全局占用，已有草稿、结案及子件均视为已下达。
+        var groups = issueGroups(source, byColor, lineIds);
+        check(!groups.isEmpty() && groups.size() <= MAX_BATCH, "可下达制单须在 1 至 100 张内，请核对分组");
+        var used = occupied(owner.getId(), null);
+        check(groups.stream().flatMap(List::stream).noneMatch(row -> used.containsKey(row.getId())),
+                "所选配码已有制单占用，请核对后按剩余数量手工下达");
+        // 用同一个业务日期开单，交期以本次锁定的订单为准。
+        var date = DateUtil.today();
+        var result = new ArrayList<String>();
+        for (var group : groups) {
+            // 按来源行号保留原 PO 和尺码，创建流程还会重新核量。
+            var rows = group.stream().map(row -> new MpsUpdateDTO.Line(null, row.getId(), row.getQuantity(), null, null)).toList();
+            check(rows.size() <= MAX_ISSUE_LINES, "单张制单配码超过 500 行，请改为手动分批下达");
+            var id = save(new MpsUpdateDTO(null, null, owner.getId(), owner.getVersion(), date,
+                    owner.getDeliveryDate(), null, null, rows, null), true);
+            // 新建草稿从版本零进入原审核流程，失败随整批回滚。
+            if (approve) transition("approve", new MpsUpdateDTO.Transition(Long.valueOf(id), 0));
+            result.add(id);
+        }
+        return result;
+    }
+
+    /**
+     * 独立制单前校验。公司开关 → 双向授权 → 复核客户原始凭据未转过生产订单。
+     * @param customerId 客户主键
+     * @param externalNo 客户外部单号
+     */
+    @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
+    public void prepareReverse(Long customerId, String externalNo) {
+        transfer();
+        require("reverseOrder");
+        require("approve");
+        permit(granted("order:productionorder:add") && granted("order:productionorder:approve")
+                && granted("customer:archive:query") && view("customer", "name", "status")
+                && view(ORDER, "externalNo", "partyId", "orderDate", "deliveryDate")
+                && fields.canEdit("productionOrderCreate", "externalNo")
+                && fields.canEdit("productionOrderCreate", "partyId"));
+        RequestUtil.requireOpenRoute("POST /openapi/order/production-order");
+        RequestUtil.requireOpenRoute("PUT /openapi/order/production-order/approve");
+        RequestUtil.requireOpenRoute("POST /openapi/mps/order");
+        RequestUtil.requireOpenRoute("POST /openapi/mps/order/transitions/approve");
+        check(automation.get(MpsPolicies.REVERSE), "公司未开启制单并生成生产订单");
+        check(customerId != null && externalNo != null && !externalNo.isBlank(), "独立制单必须填写客户和外部单号");
+        // 防重覆盖其他部门，但只返回冲突，不回显该单号、所属部门或关联明细。
+        check(production.selectCount(Wrappers.lambdaQuery(TradeOrderEntity.class)
+                .eq(TradeOrderEntity::getKind, OrderKind.PRODUCTION_ORDER.name())
+                .eq(TradeOrderEntity::getPartyId, customerId)
+                .eq(TradeOrderEntity::getExternalNo, externalNo.strip())) == 0, "请核对客户和外部单号，已有订单请直接下达");
+    }
+
+    /**
+     * 独立制单专用回调。复读本事务新审核的订单 → 按原配码下达唯一制单 → 核准并通知。
+     * @param row 仅由生产订单服务独立制单分支提供，禁止从外部指定已有单据
+     */
+    @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
+    public void generateReverse(TradeOrderEntity row) {
+        require("reverseOrder");
+        require("approve");
+        var owner = parent(row.getId(), true, true);
+        check(APPROVED.equals(owner.getStatus()) && owner.getPartyId() != null && owner.getExternalNo() != null
+                && !owner.getExternalNo().isBlank(), "客户、外部单号或审核状态异常");
+        var source = fullSource(owner, true);
+        check(source.size() <= MAX_ISSUE_LINES && source.stream().map(OrderLineEntity::getItemId).distinct().count() == 1,
+                "独立制单须为同一款号且配码不超过 500 行");
+        // 来源和制单在同一事务内形成，独立制单不再次触发订单正向自动下达。
+        var rows = source.stream().map(line -> new MpsUpdateDTO.Line(null, line.getId(), line.getQuantity(), null, null)).toList();
+        var id = Long.valueOf(writeDraft(new MpsUpdateDTO(null, null, owner.getId(), owner.getVersion(), owner.getOrderDate(),
+                owner.getDeliveryDate(), null, null, rows, null), true, false, owner));
+        transition("approve", new MpsUpdateDTO.Transition(id, 0));
+        design.notifySuccess(RESOURCE, "create", List.of(id));
+        design.notifySuccess(RESOURCE, "approve", List.of(id));
+    }
+
+    /**
      * 审核生产订单联动。读取公司策略 → 复核客户开关 → 原事务内下达全部款号。
      * @param row 已更新为审核通过状态的生产单
      * @throws BusinessException 来源失效、权限不足、配码或下达失败时回滚原单审核
@@ -683,17 +854,10 @@ public class MpsService {
         // 自动下达时，客户关闭拆分则全部款号走原流程，否则仅处理未参与拆分的普通款。
         if (automatic) {
             var sets = all.stream().map(p -> p.relation().getSetItemId()).collect(Collectors.toSet());
-            var regular = source.stream().filter(row -> !sets.contains(row.getItemId()))
-                    .collect(Collectors.groupingBy(OrderLineEntity::getItemId, LinkedHashMap::new, Collectors.toList()));
-            if (!regular.isEmpty()) RequestUtil.requireOpenRoute("POST /openapi/mps/order");
-            for (var group : regular.values()) {
-                // 以款号为界，继续使用普通制单配码余额、创建、页面校验和审核流程。
-                var rows = group.stream().map(row -> new MpsUpdateDTO.Line(null, row.getId(), row.getQuantity(), null, null)).toList();
-                check(rows.size() <= 500, "单款配码超过 500 行，请改为手动分批下达");
-                var id = save(new MpsUpdateDTO(null, null, owner.getId(), owner.getVersion(), LocalDate.now(),
-                        owner.getDeliveryDate(), null, null, rows, null), true);
-                if (input.autoApprove()) transition("approve", new MpsUpdateDTO.Transition(Long.valueOf(id), 0));
-                result.add(id);
+            var regular = source.stream().filter(row -> !sets.contains(row.getItemId())).toList();
+            if (!regular.isEmpty()) {
+                // 已拆套装不再参加按色下达，普通款仅按本次审批读取的公司配置分色。
+                result.addAll(issueRegular(owner, regular, automation.get(MpsPolicies.BY_COLOR), null, input.autoApprove()));
             }
         }
         // 批量拆单和服务内联动不经过单张控制器。统一使用已发布、已授权的页面动作，事件随业务事务提交。
@@ -714,7 +878,7 @@ public class MpsService {
     private String createSplit(TradeOrderEntity owner, MpsOrder doc, List<MpsLine> rows, boolean approve) {
         check(rows.size() <= 500, "子款配码超过 500 行，无法一次下达");
         doc.productionVersion = owner.getVersion();
-        doc.date = LocalDate.now();
+        doc.date = DateUtil.today();
         doc.dueDate = owner.getDeliveryDate();
         check(doc.dueDate != null && !doc.dueDate.isBefore(doc.date), "请调整生产订单交期，不能早于制单日期");
         doc.productionRemark = owner.getProductionRemark();
@@ -827,17 +991,23 @@ public class MpsService {
         return capture(productionId, itemId, originals, null);
     }
 
-    /** 首次下达固定生产资料。订单 BOM 只取本款，所有组合按分单行动态计算适用量。 */
-    private MpsData capture(Long productionId, Long itemId, Collection<OrderLineEntity> originals, ProductSetPartEntity part) {
-        var variants = new HashMap<Long,Map<String,Set<String>>>();
+    /** 下达和用料刷新共用订单款码索引。 */
+    private Map<String, Set<String>> sizeIndex(Long itemId) {
         var dimensions = new HashMap<Long,Map<String,Set<String>>>();
-        for (var color : colors.selectList(Wrappers.lambdaQuery(ProductItemColorEntity.class)
-                .eq(ProductItemColorEntity::getItemId,itemId)))
-            ProductionSourceBinding.indexVariant(variants,itemId,color.getCode(),color.getName());
         for (var size : sizes.selectList(Wrappers.lambdaQuery(ProductItemSizeEntity.class)
                 .eq(ProductItemSizeEntity::getItemId,itemId)))
             ProductionSourceBinding.indexVariant(dimensions,itemId,size.getCode(),size.getName());
-        var items = boms.selectList(Wrappers.lambdaQuery(ProductionBomEntity.class)
+        return dimensions.get(itemId);
+    }
+
+    /** 只读取本款或指定子件承担的订单用料，不读取或覆盖其他技术资料。 */
+    private List<MpsData.Material> captureMaterials(Long productionId, Long itemId, Collection<OrderLineEntity> originals,
+            ProductSetPartEntity part, Map<String,Set<String>> dimensions) {
+        var variants = new HashMap<Long,Map<String,Set<String>>>();
+        for (var color : colors.selectList(Wrappers.lambdaQuery(ProductItemColorEntity.class)
+                .eq(ProductItemColorEntity::getItemId,itemId)))
+            ProductionSourceBinding.indexVariant(variants,itemId,color.getCode(),color.getName());
+        return boms.selectList(Wrappers.lambdaQuery(ProductionBomEntity.class)
                 .eq(ProductionBomEntity::getOrderId,productionId).eq(ProductionBomEntity::getItemId,itemId)
                 .orderByAsc(ProductionBomEntity::getPositionNo)).stream()
                 .filter(m -> {
@@ -847,14 +1017,20 @@ public class MpsService {
                 new MpsData.Material(m.getId(),m.getMaterialId(),m.getAccessoryFlag(),m.getMaterialCode(),
                         m.getMaterialName(),m.getSpecName(),m.getUnitName(),m.getUsageName(),m.getColorNumber(),
                         m.getStyleColor(),m.getStyleSize(),m.getPo(),m.getQuantity(),m.getLossRate(),
-                        originals.stream().filter(line -> applies(m,line,variants.get(itemId),dimensions.get(itemId)))
+                        originals.stream().filter(line -> applies(m,line,variants.get(itemId),dimensions))
                                 .map(OrderLineEntity::getId).toList())).toList();
+    }
+
+    /** 首次下达固定生产资料。订单 BOM 只取本款，所有组合按分单行动态计算适用量。 */
+    private MpsData capture(Long productionId, Long itemId, Collection<OrderLineEntity> originals, ProductSetPartEntity part) {
+        var dimensions = sizeIndex(itemId);
+        var items = captureMaterials(productionId, itemId, originals, part, dimensions);
         var sizes = measures.selectList(Wrappers.lambdaQuery(ProductionMeasurementEntity.class)
                 .eq(ProductionMeasurementEntity::getOrderId,productionId).eq(ProductionMeasurementEntity::getItemId,itemId)
                 .orderByAsc(ProductionMeasurementEntity::getPositionNo)).stream().map(m ->
                 new MpsData.Measurement(m.getPosition(),m.getMethod(),m.getSizeCode(),m.getValue(),m.getTolerance(),
                         part == null ? null : originals.stream().filter(line -> ProductionSourceBinding.variant(
-                                m.getSizeCode(), line.getSizeName(), dimensions.get(itemId))).map(OrderLineEntity::getId).toList())).toList();
+                                m.getSizeCode(), line.getSizeName(), dimensions)).map(OrderLineEntity::getId).toList())).toList();
         var sheet = tech.selectById(itemId);
         List<MpsData.Craft> crafts = sheet == null || sheet.getCrafts() == null ? List.of()
                 : sheet.getCrafts().stream().map(c -> new MpsData.Craft(c.getPosition(),c.getInstruction())).toList();
@@ -870,6 +1046,94 @@ public class MpsService {
                 : techLines.rows(itemId,"box").stream().map(box -> new MpsData.Pack(box.getName(),box.getPieces(),
                 box.getBoxLength(),box.getBoxWidth(),box.getBoxHeight(),box.getBoxWeight())).toList();
         return new MpsData(items,sizes,crafts,instructions,packs);
+    }
+
+    /**
+     * 在订单事务内同步用料。锁定全部有效制单，逐张复核范围和下游占用，只改有变化的草稿。
+     * @param owner 已锁定并通过版本检查的生产订单
+     * @return 实际更新的制单数
+     */
+    @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
+    public int refreshMaterials(TradeOrderEntity owner) {
+        require("refreshBom");
+        require("update");
+        permit(authorized("status") && authorized("productionLineId") && authorized("requiredQty")
+                && authorized("materialCode") && authorized("materialName") && authorized("unitName")
+                && authorized("specName") && authorized("usageName") && authorized("colorNumber"));
+        // 未按权限裁剪的总数仅用于防止漏选其他部门制单，不传给客户端。
+        var total = orders.selectCount(Wrappers.lambdaQuery(MpsOrder.class)
+                .eq(MpsOrder::getProductionId, owner.getId()).ne(MpsOrder::getStatus, VOID));
+        if (total == 0) return 0;
+        var docs = orders.selectList(scope(false).eq(MpsOrder::getProductionId, owner.getId())
+                .ne(MpsOrder::getStatus, VOID).orderByAsc(MpsOrder::getId).last("FOR UPDATE"));
+        permit(total == docs.size());
+        // 同款分色制单共用订单行和用料，以免逐单读取不同版本。
+        var source = productionLines(owner.getId());
+        var cache = new HashMap<Long, List<MpsData.Material>>();
+        var updated = new ArrayList<Long>();
+        for (var doc : docs) {
+            var detail = children(doc.id);
+            permit(!detail.isEmpty() && visibleStyles(styleKeys(detail)).containsAll(styleKeys(detail))
+                    && detail.stream().allMatch(line -> source.containsKey(line.productionLineId)));
+            check(doc.productionData != null, "制单缺少原始技术资料，请核对来源");
+            var item = detail.getFirst().itemId;
+            var latest = doc.splitItemId == null
+                    ? cache.computeIfAbsent(item, id -> captureMaterials(owner.getId(), id, source.values(), null, sizeIndex(id)))
+                    : splitMaterials(owner, source, doc, detail);
+            // 新旧物料均需可见，不能借刷新移除超出当前授权的旧档。
+            var all = new ArrayList<>(rows(doc.productionData.materials()));
+            all.addAll(latest);
+            var visible = visibleMaterials(all);
+            for (var line : all) {
+                permit(visible.contains(line.materialId()));
+                // 不能利用是否发生变化来判断被档案授权隐藏的规格、色号和单位。
+                var resource = MaterialArchive.of(line.accessoryFlag()).resource;
+                permit((line.specName() == null || view(resource, "specifications"))
+                        && (line.colorNumber() == null || view(resource, "colors"))
+                        && (line.unitName() == null || view(resource, "processUnitId")));
+            }
+            if (!replaceMaterials(doc, latest)) continue;
+            requireUnused(doc.id, false);
+            doc.productionVersion = owner.getVersion();
+            persist(doc, DRAFT);
+            audit.record(doc, "refreshBom", DRAFT);
+            updated.add(doc.id);
+        }
+        if (!updated.isEmpty()) design.notifySuccess(RESOURCE, "update", updated);
+        return updated.size();
+    }
+
+    /** 核对下达时的套装组成与实物身份，仍由主件承担未指明所属子款的用料。 */
+    private List<MpsData.Material> splitMaterials(TradeOrderEntity owner, Map<Long, OrderLineEntity> source,
+            MpsOrder doc, List<MpsLine> detail) {
+        permit(suitVisible() && view(LINE, "colorCode") && view(ORDER, "brandId"));
+        var selected = suits.parts(new ArrayList<>(source.values()), owner.getSuitData(), true).stream()
+                .filter(part -> Objects.equals(doc.splitPartId, part.relation().getId())
+                        && doc.splitItemId.equals(part.child().getId())).toList();
+        check(selected.size() == 1, "原订单子款组成已变化，不能刷新用料");
+        verifySplitRows(detail, suits.expand(selected, owner.getBrandId()).get(doc.splitPartId));
+        var part = selected.getFirst();
+        var itemId = part.relation().getSetItemId();
+        return captureMaterials(owner.getId(), itemId, part.rows(), part.relation(), sizeIndex(itemId));
+    }
+
+    /** 比较数值、来源和适用配码，忽略数据库小数精度及 JSON 往返产生的尾零。 */
+    static boolean replaceMaterials(MpsOrder doc, List<MpsData.Material> latest) {
+        var old = doc.productionData;
+        if (rows(old.materials()).stream().map(MpsService::normalized).toList()
+                .equals(latest.stream().map(MpsService::normalized).toList())) return false;
+        check(DRAFT.equals(doc.status), "有用料变化的制单已审核或结案，请先核对执行单据并撤审");
+        doc.productionData = new MpsData(latest, old.measurements(), old.crafts(), old.routes(), old.packs());
+        return true;
+    }
+
+    /** 只用于比较，不舍入也不改变落库的小数。 */
+    private static MpsData.Material normalized(MpsData.Material line) {
+        return new MpsData.Material(line.bomId(), line.materialId(), line.accessoryFlag(), line.materialCode(),
+                line.materialName(), line.specName(), line.unitName(), line.usageName(), line.colorNumber(),
+                line.styleColor(), line.styleSize(), line.po(),
+                line.singleQty() == null ? null : line.singleQty().stripTrailingZeros(),
+                line.lossRate() == null ? null : line.lossRate().stripTrailingZeros(), line.productionLines());
     }
 
     private static <T> List<T> rows(List<T> values) {
@@ -1300,6 +1564,104 @@ public class MpsService {
     /** 草稿占用。锁订单后复核可见生产行、原有制单与其他草稿，审批前可以继续拆分。 */
     @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
     public String save(MpsUpdateDTO input,boolean add) {
+        // 手工草稿允许按余量继续拆单，整单导入另在锁内禁止重复引用。
+        return writeDraft(input, add, false, null);
+    }
+
+    /**
+     * 复核整单导入权 -> 复核必填字段及关联配码。模板、文件和修正重传使用同一条件。
+     * @throws BusinessException 缺少新增、导入、转单或来源关键信息权限
+     */
+    void requireImport() {
+        // 整单建档和动态字段补丁是不同授权。
+        require("importDocument");
+        transfer();
+        // 输入精确匹配来源的款号、PO、色、码，禁止利用错误探测不可见字段。
+        permit(authorized("status") && authorized("available") && authorized("itemCode")
+                && authorized("color") && authorized("sizeName") && authorized("po"));
+        for (var key : List.of("productionId", "date", "dueDate", "lines", "productionLineId", "quantity")) {
+            // 创建权限独立于修改权限。
+            writable(key, true);
+        }
+    }
+
+    /**
+     * 整批来源校验。按生产订单号查找授权单头 -> 取配码并按可见款号裁剪。
+     * @param codes 文件中不重复的订单编号
+     * @return 本轮有权使用的已审订单和版本，不含客户资料
+     */
+    List<TradeOrderEntity> importOrders(Set<String> codes) {
+        // 编号保留前导零，查询范围与选择生产单一致。
+        if (codes.isEmpty()) return List.of();
+        return production.selectList(productionScope(true)
+                .select(TradeOrderEntity::getId, TradeOrderEntity::getOrderNo, TradeOrderEntity::getVersion)
+                .in(TradeOrderEntity::getOrderNo, codes).orderByAsc(TradeOrderEntity::getId));
+    }
+
+    /**
+     * 整批加载配码 -> 按款号实际可见范围过滤，仅用于导入匹配。
+     * @param orderIds 已通过 importOrders 校验的生产订单
+     * @return 授权配码，重复维度由导入器拒绝
+     */
+    List<OrderLineEntity> importLines(List<Long> orderIds) {
+        // 配码继承单头范围，实际款号再独立复查。
+        if (orderIds.isEmpty()) return List.of();
+        var candidates = sourceLines.selectList(Wrappers.lambdaQuery(OrderLineEntity.class)
+                .select(OrderLineEntity::getId, OrderLineEntity::getOrderId, OrderLineEntity::getItemId,
+                        OrderLineEntity::getItemCode, OrderLineEntity::getPo, OrderLineEntity::getColor,
+                        OrderLineEntity::getSizeName, OrderLineEntity::getQuantity)
+                .in(OrderLineEntity::getOrderId, orderIds).orderByAsc(OrderLineEntity::getOrderId, OrderLineEntity::getPositionNo));
+        // 不公开无权的来源及其存在性。
+        var visible = visibleStyles(candidates.stream().map(OrderLineEntity::getItemId).filter(Objects::nonNull).distinct().toList());
+        return candidates.stream().filter(row -> row.getItemId() != null && visible.contains(row.getItemId())).toList();
+    }
+
+    /**
+     * 工序按精确编码反查 -> 限制为已审启用项，写入时再次加锁复查。
+     * @param codes 文件中的工序编码
+     * @return 可选档案标识与编码
+     */
+    List<ProcessOperationEntity> importSteps(Set<String> codes) {
+        // 空工序只下达配码，不额外要求工序权限。
+        if (codes.isEmpty()) return List.of();
+        permit(authorized("operationCode"));
+        writable("steps", true);
+        writable("operationId", true);
+        // 与工序选择器采用相同的审核和停用规则，不允许名称模糊匹配。
+        return operations.selectList(operationScope().select(ProcessOperationEntity::getId, ProcessOperationEntity::getCode)
+                .in(ProcessOperationEntity::getCode, codes).orderByAsc(ProcessOperationEntity::getId));
+    }
+
+    /**
+     * 整批导入。重验操作及路由 -> 按来源锁序保存草稿和动态值 -> 记录各单变更并通知。
+     * @param drafts 仅由导入器以授权配码匹配的草稿
+     * @throws BusinessException 任一单版本、来源、占用或字段失败时全部回滚
+     */
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    public void importBatch(List<MpsUpdateDTO> drafts) {
+        // 开放导入需显式配置目标建单路由。
+        requireImport();
+        RequestUtil.requireOpenRoute("POST /openapi/mps/order");
+        // 每单先锁生产来源再复核版本、状态、余量以及工序，避免校验和提交之间的并发占用。
+        var created = drafts.stream().sorted(Comparator.comparing(MpsUpdateDTO::productionId))
+                .map(draft -> Long.valueOf(writeDraft(draft, true, true, null))).toList();
+        // 保持主表通知上限，导入成功不自动审核。
+        for (int start = 0; start < created.size(); start += MAX_BATCH) {
+            // 所有分组使用原页面已配置的通知，不透传模板内容。
+            design.notifySuccess(RESOURCE, "create", created.subList(start, Math.min(start + MAX_BATCH, created.size())));
+        }
+        log.info("生产制单 - 整单导入, count: {}", created.size());
+    }
+
+    /**
+     * 制单共同持久化。锁来源和版本 -> 复核配码、历史占用与工序 -> 写快照、动态字段与审计。
+     * @param input 经过入口校验的可写字段
+     * @param add 是否新增
+     * @param imported 是否要求来源配码从未被其他有效制单占用
+     * @param reverse 独立制单时同事务生成并审核的生产单，常规流程不接收此参数
+     * @return 制单主键，发生冲突由调用方回滚
+     */
+    private String writeDraft(MpsUpdateDTO input, boolean add, boolean imported, TradeOrderEntity reverse) {
         if (add) transfer(); else require("update");
         permit(authorized("status"));
         check(add ? input.id()==null && input.version()==null : input.id()!=null && input.version()!=null,
@@ -1314,6 +1676,11 @@ public class MpsService {
         if (!add) org.springframework.beans.BeanUtils.copyProperties(doc,before);
         if (add) {
             writable("productionId",true);
+            if (reverse != null) {
+                // 唯一索引持久保护同一原始凭据，即使网络重传也不能留下第二张生产单。
+                doc.reverseCustomerId = reverse.getPartyId();
+                doc.reverseSourceNo = reverse.getExternalNo().strip();
+            }
             doc.productionVersion = owner.getVersion();
             doc.productionRemark = owner.getProductionRemark();
             doc.packingRemark = owner.getPackingRemark();
@@ -1335,6 +1702,12 @@ public class MpsService {
         var old = add ? List.<MpsLine>of() : children(doc.id);
         if (doc.splitItemId != null) checkSplitPatch(input.lines(), old);
         var rows = mergeLines(input.lines(),old,available,add);
+        if (imported) {
+            // 即使第一次仅导入了部分数量，重传原文件也不能再次占用同一来源。
+            var used = occupied(owner.getId(), null);
+            check(rows.stream().noneMatch(row -> used.containsKey(row.productionLineId)),
+                    "导入配码已有有效制单，请核对历史单据。剩余件数可使用手工下达");
+        }
         doc.totalQuantity = validateDocument(doc, rows, available);
         var previous = add ? List.<MpsStep>of() : processes(doc.id);
         var work = mergeSteps(input.steps(),previous,add);
@@ -1372,6 +1745,8 @@ public class MpsService {
      * @throws BusinessException 任一部门存在阻止本次动作的引用
      */
     void requireUnused(Long id, boolean deleting) {
+        // 已锁制单。跨部门草稿同样占量，历史裁剪计划仍需保留原制单。
+        cutting.requireMpsFree(id, deleting);
         // 引用检查不能按操作人范围过滤，否则会遗漏其他部门已保存的草稿和已审核单。
         check(!notices.inUseByMps(id, deleting) && !supplies.inUseByMps(id, deleting)
                         && !cooperation.inUseByMps(id, deleting) && !stock.inUseByMps(id, deleting)
@@ -1379,13 +1754,57 @@ public class MpsService {
                 deleting ? "已有后续单据引用此制单，请保留历史记录" : "此制单已被使用，请先处理后续业务");
     }
 
-    /** 审核不重复占用，反审、作废或删除前先复核下游引用。 */
+    /**
+     * 在生产订单结案或撤销事务中同步制单。锁定目标集 -> 逐张复核范围及状态 -> 复用结案与成本操作。
+     * @param productionId 调用方已锁定的生产订单
+     * @param closing 结案时仅处理已审核制单，撤销时仅恢复本订单联动结案的制单
+     * @throws BusinessException 任一制单失权、版本变化、成本归集失败时阻止整批流转
+     */
+    @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
+    public void syncCloseOnOrder(Long productionId, boolean closing) {
+        // 上游持有订单锁。完整目标集不得按当前用户可见范围截断，否则会遗漏其他部门制单。
+        var affected = orders.selectList(Wrappers.lambdaQuery(MpsOrder.class)
+                .select(MpsOrder::getId, MpsOrder::getVersion)
+                .eq(MpsOrder::getProductionId, productionId)
+                .eq(MpsOrder::getStatus, closing ? APPROVED : CLOSED)
+                .eq(!closing, MpsOrder::getClosedByProduction, true)
+                .orderByAsc(MpsOrder::getId).last("FOR UPDATE"));
+        // 无联动单据时，例如关闭开关后撤销普通订单，不需要额外制单权限。
+        if (affected.isEmpty()) return;
+        require("syncClose");
+        // 手动结案不改变联动标志，反向也必须复核独立动作、路由和制单记录范围。
+        var action = closing ? "close" : "reopen";
+        RequestUtil.requireOpenRoute("POST /openapi/mps/order/transitions/" + action);
+        for (var target : affected) {
+            // 各单在原事务中检验版本、生产来源、款号范围，并保留制单自身的审计。
+            transition(action, new MpsUpdateDTO.Transition(target.id, target.version), productionId);
+        }
+        // 只通知本次成功操作的制单，后续失败时不会保留已提交成功的日志。
+        design.notifySuccess(RESOURCE, action, affected.stream().map(MpsOrder::getId).toList());
+        log.info("生产制单 - 同步订单结案状态, count: {}", affected.size());
+    }
+
+    /** 手动动作。禁止指定联动来源 -> 复用制单状态及下游保护校验。 */
     @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
     public String transition(String action,MpsUpdateDTO.Transition input) {
+        // 只有可信的订单结案流程可以传入实际来源。
+        return transition(action, input, null);
+    }
+
+    /**
+     * 统一状态流转。锁定制单并核验来源 -> 按审核、结案或逆向操作检查关联 -> 按原版本保存并记录动作。
+     * @param action 制单动作
+     * @param input 目标主键及版本
+     * @param syncOrderId 生产订单联动时的可信主键
+     * @return 目标制单主键，状态冲突、手工拆除联动或越权则拒绝
+     */
+    private String transition(String action, MpsUpdateDTO.Transition input, Long syncOrderId) {
         check(TRANSITIONS.contains(action),"不支持该操作");
         require(action);
         permit(authorized("status"));
         var doc = get(input.id(),true);
+        // 生产订单与制单必须保持同一实际归属。
+        check(syncOrderId == null || syncOrderId.equals(doc.productionId), "制单关联的生产订单已变化");
         check(Objects.equals(input.version(),doc.version),EXPIRED);
         var previous = doc.status;
         var target = next(previous,action);
@@ -1405,11 +1824,18 @@ public class MpsService {
             }
             validateDocument(doc, current, source);
         } else if ("close".equals(action)) {
+            // 标志和制单状态按同一版本提交，撤销时不干预此前已手动结案的制单。
+            doc.closedByProduction = syncOrderId != null;
             // 保留原执行单和下达额度，归集异常随制单事务回滚。
             if (automation.get(MpsCostPolicies.COLLECT)) {
                 costService.getObject().collectOnClose(doc.id, input.version());
             }
-        } else if (!"reopen".equals(action)) {
+        } else if ("reopen".equals(action)) {
+            // 订单仍结案时不得手工恢复联动制单，也不能以撤销订单为由恢复手工结案单。
+            check(Boolean.TRUE.equals(doc.closedByProduction) == (syncOrderId != null),
+                    "联动结案的制单请从生产订单撤销结案");
+            doc.closedByProduction = false;
+        } else {
             // 同一把制单锁串行化下游新增和本次来源失效操作。
             requireUnused(doc.id, "delete".equals(action));
         }
