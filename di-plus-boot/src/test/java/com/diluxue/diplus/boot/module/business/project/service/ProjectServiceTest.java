@@ -7,6 +7,7 @@ import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.boot.module.business.project.dao.ProjectDao;
 import com.diluxue.diplus.boot.module.business.project.domain.dto.ProjectQueryDTO;
+import com.diluxue.diplus.boot.module.business.project.domain.dto.ProjectUpdateDTO.Action;
 import com.diluxue.diplus.boot.module.business.project.domain.dto.ProjectUpdateDTO.AwardLine;
 import com.diluxue.diplus.boot.module.business.project.domain.dto.ProjectUpdateDTO.Assignment;
 import com.diluxue.diplus.boot.module.business.project.domain.dto.ProjectUpdateDTO.Contract;
@@ -155,6 +156,31 @@ class ProjectServiceTest {
         assertThrows(BusinessException.class,()->next(bid,DRAFT,"special"));
         assertThrows(BusinessException.class,()->next(bid,APPROVED,"special"));
         assertThrows(BusinessException.class,()->next(bid,ARCHIVED,"special"));
+    }
+
+    /** 构造原单 -> 验证驳回保留空结论 -> 对照评审不通过及按标段中标，防止混淆三类意见。 */
+    @Test
+    void rejectionKeepsDecisionNull() {
+        // 同一项目模拟三种动作的意见写入，借原单行识别意外的标段变化。
+        var doc = new ProjectEntity();
+        // 仅在投标登记时才可修改该行的中标标记。
+        var line = new ProjectLineEntity();
+        line.id = 11L;
+        // 保留稳定行号供投标结果关联。
+        doc.lines = List.of(line);
+        // 驳回只传意见，不能把缺省结论拆箱或默认为不通过。
+        recordOpinion(doc, new Action(1L, 0, " 补充资料 ", null), false, null);
+        assertEquals("补充资料", doc.opinion);
+        assertNull(doc.passed);
+        assertNull(line.awarded);
+        // 明确评审不通过应保留 false，不能改变标段结果。
+        recordOpinion(doc, new Action(1L, 1, "修改样衣", false), false, null);
+        assertEquals(Boolean.FALSE, doc.passed);
+        assertNull(line.awarded);
+        // 逐标段投标结果同样不传整单结论，须按项目原行汇总。
+        recordOpinion(doc, new Action(1L, 2, "中标", null), true, List.of(new AwardLine(line.id, true, null)));
+        assertEquals(Boolean.TRUE, doc.passed);
+        assertEquals(Boolean.TRUE, line.awarded);
     }
 
     /** 用行键而非显示顺序匹配，未中标行不可借整单中标送检，历史整单保持兼容。 */

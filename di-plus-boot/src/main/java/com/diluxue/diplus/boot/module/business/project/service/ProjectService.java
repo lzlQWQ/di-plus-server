@@ -971,6 +971,28 @@ public class ProjectService {
         return rows.stream().anyMatch(row -> Boolean.TRUE.equals(row.awarded));
     }
 
+    /**
+     * 保存已通过权限与参数校验的意见，区分驳回和明确不通过。
+     * 执行流程为去除意见首尾空白 -> 登记投标时按标段汇总，否则保留评审结论或驳回的空值 -> 交由原事务保存。
+     * @param doc 锁定的项目和原单行
+     * @param input 本次驳回、评审或投标结果
+     * @param recording 仅登记投标结果时允许更新标段
+     * @param awards 逐标段登记内容，整单登记与非投标动作均为空
+     * @throws BusinessException 登记范围与原标段不符时拒绝保存
+     */
+    static void recordOpinion(ProjectEntity doc, ProjectUpdateDTO.Action input, boolean recording,
+                              List<ProjectUpdateDTO.AwardLine> awards) {
+        // 统一裁剪已校验的非空意见，避免把显示空白写入单头。
+        doc.opinion = input.opinion().strip();
+        if (recording) {
+            // 按原行校验中标结果，同时写入标段和整单结论。
+            doc.passed = assignAwards(doc.lines, input.passed(), awards);
+        } else {
+            // 驳回只填写意见，不能将可空结论与中标布尔值放入同一条件表达式触发拆箱。
+            doc.passed = input.passed();
+        }
+    }
+
     /** 结果登记单独接受标段，其他端点无法提交这组载荷。 */
     @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
     public String award(ProjectUpdateDTO.Award input) {
@@ -984,7 +1006,16 @@ public class ProjectService {
         return process(k,action,input,null);
     }
 
-    /** 版本状态条件更新成功后才执行跨域操作，所有本地写入共用一个事务。 */
+    /**
+     * 执行流程为锁定版本及校验动作 -> 特批保留原因，驳回、评审和投标保留意见，撤审或提交清除旧意见
+     * -> 校验关联并按版本更新 -> 按动作联动目标单、记录审计并返回原单标识。
+     * @param k 设计任务或投标项目
+     * @param action 本次状态动作
+     * @param input 含原单标识与版本的请求
+     * @param awards 仅逐标段登记时提供的结果
+     * @return 原单标识
+     * @throws BusinessException 版本、权限、状态或关联校验失败时回滚本次动作
+     */
     private String process(ProjectKind k,String action,ProjectUpdateDTO.Action input,List<ProjectUpdateDTO.AwardLine> awards) {
         authorize(k,action);
         require(view(k,"lines"));
@@ -1003,8 +1034,8 @@ public class ProjectService {
             doc.specialReason=input.opinion().strip();
         } else if (comment) {
             require(view(k,"opinion") && (!decision || view(k,"passed")));
-            doc.opinion=input.opinion().strip();
-            doc.passed=recording ? assignAwards(doc.lines,input.passed(),awards) : input.passed();
+            // 完成权限校验后再记录意见，只有投标结果登记可以改变标段。
+            recordOpinion(doc, input, recording, awards);
         } else if (action.equals("revoke") || action.equals("submit")) {
             doc.opinion=null;
             doc.passed=null;
