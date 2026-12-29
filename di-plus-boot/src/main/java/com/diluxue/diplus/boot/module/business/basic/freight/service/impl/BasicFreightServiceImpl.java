@@ -6,6 +6,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import com.diluxue.diplus.boot.module.business.basic.transport.dao.BasicTransportDao;
 import com.diluxue.diplus.boot.module.business.basic.transport.domain.entity.BasicTransportEntity;
 import java.util.stream.Collectors;
+import com.diluxue.diplus.boot.module.business.basic.currency.service.BasicCurrencyService;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.boot.module.business.basic.freight.domain.vo.BasicFreightExcelVO;
 import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogActionEnum;
@@ -62,6 +63,7 @@ public class BasicFreightServiceImpl extends ServiceImpl<BasicFreightDao, BasicF
 
     private final FieldAccess fields;
     private final PartnerArchiveService archives;
+    private final BasicCurrencyService currencies;
 
     /**
      * 分页查询分段运价。
@@ -145,6 +147,21 @@ public class BasicFreightServiceImpl extends ServiceImpl<BasicFreightDao, BasicF
         } else {
             result.forEach(v -> v.setSupplierId(null));
         }
+        // 批量读取报价币种，历史展示不受有效期限制。来源撤权时连同引用主键一起裁剪。
+        var currencyIds = rows.stream().map(BasicFreightEntity::getCurrencyId).filter(Objects::nonNull).collect(Collectors.toSet());
+        if (!currencyIds.isEmpty() && fields.canView("basicFreight", "currencyId")) {
+            // 来源服务仅对同时有编码和名称权限的调用人返回标签。
+            var labels = currencies.referenceLabels(currencyIds);
+            // 只把可辨认的币种交给表单、历史快照及导出。
+            result.forEach(v -> {
+                // 主键和名称作为同一授权项处理。
+                if (v.getCurrencyId() != null) v.setCurrencyName(labels.get(v.getCurrencyId()));
+                if (v.getCurrencyName() == null) v.setCurrencyId(null);
+            });
+        } else {
+            // 不向客户端公开无权的关联键。
+            result.forEach(v -> v.setCurrencyId(null));
+        }
         auditUsers.fillAuditNames(result, "basicFreight", detail);
         return result;
     }
@@ -215,7 +232,15 @@ public class BasicFreightServiceImpl extends ServiceImpl<BasicFreightDao, BasicF
         // 更新单价需另有调价权限。相同金额的格式变化不构成调价。
         boolean priceChanged = old.getPrice() == null ? row.getPrice() != null
                 : row.getPrice() == null || old.getPrice().compareTo(row.getPrice()) != 0;
-        if (priceChanged) {
+        // 同一数字改用其他币种也会改变计价，不得仅靠备注编辑权绕过调价审批。
+        boolean currencyChanged = !Objects.equals(old.getCurrencyId(), row.getCurrencyId());
+        if (currencyChanged) {
+            // 已有币种不能降级成缺失币种后走人工确认。
+            check(row.getCurrencyId() != null, "已标币种的报价须选择有效币种");
+            // 币种变更同时要求本人有权修改该字段。
+            fields.requireEdit("basicFreight", "currencyId");
+        }
+        if (priceChanged || currencyChanged) {
             fields.requireEdit("basicFreight", "price");
             var user = RequestUtil.getUserPermission();
             check(user != null && user.getPermissionList() != null && user.getPermissionList().contains("basic:freight:adjust"), "缺少调价权限");
@@ -236,6 +261,8 @@ public class BasicFreightServiceImpl extends ServiceImpl<BasicFreightDao, BasicF
         update.set(!Objects.equals(old.getMaxQty(), row.getMaxQty()), BasicFreightEntity::getMaxQty, row.getMaxQty());
         update.set(!Objects.equals(old.getUnit(), row.getUnit()), BasicFreightEntity::getUnit, row.getUnit());
         update.set(priceChanged, BasicFreightEntity::getPrice, row.getPrice());
+        // 只更新确实改变的币种，部分更新不覆盖原有引用。
+        update.set(currencyChanged, BasicFreightEntity::getCurrencyId, row.getCurrencyId());
         update.set(!Objects.equals(old.getArrivalDays(), row.getArrivalDays()), BasicFreightEntity::getArrivalDays, row.getArrivalDays());
         update.set(!Objects.equals(old.getRemark(), row.getRemark()), BasicFreightEntity::getRemark, row.getRemark());
         // 共享本次锁定的主记录与版本，扩展值变化也须推进主版本。
@@ -338,6 +365,29 @@ public class BasicFreightServiceImpl extends ServiceImpl<BasicFreightDao, BasicF
         check(row.getMinQty() <= row.getMaxQty(), "起始数量不能大于截止数量");
         // 复核供应商和方式，仅保存有效引用。
         requireSources(row.getSupplierId(), row.getTransportId());
+        // 变更计价时复核币种。其他字段修订不强迫换掉历史期间的引用。
+        if (old == null || !Objects.equals(old.getCurrencyId(), row.getCurrencyId())
+                || old.getPrice().compareTo(row.getPrice()) != 0) {
+            // 档案主键由用户指定，有效性由币种服务在事务内加锁确认。
+            verifyCurrency(row.getCurrencyId(), null);
+        }
+    }
+
+    /**
+     * 校验单据和运价币种，禁止静默换算。
+     * 执行流程：均未标明时保留原试算 -> 有币种时复核字段与来源 -> 双方都指定时拒绝不同币种。
+     * @param quote 报价的币种引用
+     * @param requested 费用单选定币种，纯运价操作时为空
+     * @throws BusinessException 无权、过期或币种冲突时拒绝
+     */
+    private void verifyCurrency(Long quote, Long requested) {
+        if (quote == null && requested == null) return;
+        // 避免通过试算差异探测无权查看的币种。
+        check(fields.canView("basicFreight", "currencyId"), "缺少报价币种查看权限");
+        // 先复核传入币种的来源权限及有效期。无单据上下文时校验报价本身。
+        currencies.verifyReference(requested == null ? quote : requested);
+        // 同一期间出现多个本位币组时不能按同名猜测。
+        check(quote == null || requested == null || quote.equals(requested), "报价币种与单据币种不一致，请核对币种及所属期间");
     }
 
     /** 来源权限及启停检查与运价处于同一事务。 */
@@ -350,6 +400,8 @@ public class BasicFreightServiceImpl extends ServiceImpl<BasicFreightDao, BasicF
     /** 供应商行锁串行化同供应商报价，锁后读取最新审核情况。 */
     private void eligible(BasicFreightEntity row) {
         requireSources(row.getSupplierId(), row.getTransportId());
+        // 审核及恢复启用时均只允许引用有效币种。
+        verifyCurrency(row.getCurrencyId(), null);
         check(!super.baseMapper.overlaps(row), "同路线、方式及单位存在日期与数量均重叠的生效报价");
     }
 
@@ -368,6 +420,12 @@ public class BasicFreightServiceImpl extends ServiceImpl<BasicFreightDao, BasicF
             check(!row.getDisabledFlag(), "停用的运价不能审核");
             eligible(row);
         } else {
+            // 过期币种允许撤审后更换，仍需有来源与报价币种查看权。
+            if (row.getCurrencyId() != null) {
+                // 空引用校验只检查来源访问权，避免过期币种导致无法撤审。
+                check(fields.canView("basicFreight", "currencyId"), "缺少报价币种查看权限");
+                currencies.verifyReference(null);
+            }
             // 撤审允许停用来源，仍需有查看来源的权限。
             check(canTransport() && archives.canReference(PartnerArchiveEnum.SUPPLIER), "缺少来源查询权限");
         }
@@ -402,6 +460,9 @@ public class BasicFreightServiceImpl extends ServiceImpl<BasicFreightDao, BasicF
                 .le(BasicFreightEntity::getMinQty, input.getQty()).ge(BasicFreightEntity::getMaxQty, input.getQty())
                 .last("LIMIT 2 FOR SHARE").list();
         check(rows.size() == 1, "未匹配到唯一有效运价");
+        // 按实际命中的分段检查，不能拿页面最初选中的另一段报价判定。
+        verifyCurrency(rows.getFirst().getCurrencyId(), input.getCurrencyId());
+        // 原版无币种记录不补填默认币种，由经办人核实后决定是否带入。
         return views(rows, true).get(0);
     }
 
@@ -452,6 +513,8 @@ public class BasicFreightServiceImpl extends ServiceImpl<BasicFreightDao, BasicF
             row.setMaxQty(Objects.toString(v.getMaxQty(), null));
             row.setUnit(v.getUnit());
             row.setPrice(Objects.toString(v.getPrice(), null));
+            // 导出沿用列表已经裁剪的币种标签。
+            row.setCurrencyName(v.getCurrencyName());
             row.setArrivalDays(Objects.toString(v.getArrivalDays(), null));
             row.setRemark(v.getRemark());
             row.setApprovedFlag(Boolean.TRUE.equals(v.getApprovedFlag()) ? "是" : "否");

@@ -10,6 +10,7 @@
     </select>
     <select id="referenced" resultType="boolean">
         SELECT EXISTS(SELECT 1 FROM finance_trade_fee f
-            WHERE f.fee_id=#{id} AND f.deleted=0 AND f.status &lt;&gt; '已作废' FOR SHARE)
+            WHERE (f.fee_id=#{id} OR f.departure_port_id=#{id} OR f.arrival_port_id=#{id})
+              AND f.deleted=0 AND f.status &lt;&gt; '已作废' FOR SHARE)
     </select>
 </mapper>

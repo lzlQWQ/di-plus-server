@@ -109,6 +109,13 @@ public class BasicFreightAddDTO {
     @Digits(integer = 14, fraction = 4, message = "请检查单价")
     private BigDecimal price;
 
+    /** 报价币种档案，旧记录未标币种时保留空值。 */
+    @SerializeAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Positive(message = "请检查报价币种")
+    private Long currencyId;
+
     /** 运输天数。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP)

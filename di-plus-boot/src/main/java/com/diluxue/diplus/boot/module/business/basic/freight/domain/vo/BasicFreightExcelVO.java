@@ -67,6 +67,11 @@ public class BasicFreightExcelVO {
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "price")
     private String price;
 
+    /** 历史未标币种的单价保留空白币种。 */
+    @ExcelProperty("报价币种")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "currencyId")
+    private String currencyName;
+
     /** 运输天数。 */
     @ExcelProperty("运输天数")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "arrivalDays")

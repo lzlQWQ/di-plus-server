@@ -71,4 +71,8 @@ public class BasicFreightImportDTO {
     @Size(max = 500)
     private String remark;
 
+    /** 按编码和名称完整匹配当前有效的币种。 */
+    @Size(max = 300)
+    private String currencyId;
+
 }

@@ -93,6 +93,17 @@ public class BasicFreightVO implements UserService.AuditRow {
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单价", editable = true, order = 12)
     private BigDecimal price;
 
+    /** 报价采用的币种档案，缺失时不得自动推断。 */
+    @SerializeAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "报价币种", editable = true, order = 17)
+    private Long currencyId;
+
+    /** 仅回显有来源查看权限的编码与名称。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "currencyId")
+    private String currencyName;
+
     /** 运输天数。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "运输天数", editable = true, order = 13)
@@ -192,6 +203,10 @@ public class BasicFreightVO implements UserService.AuditRow {
 
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "备注", editable = true, order = 113)
         private Boolean remark;
+
+        /** 新增和导入独立授予报价币种填写权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "报价币种", editable = true, order = 114)
+        private Boolean currencyId;
 
     }
 }

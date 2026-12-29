@@ -15,11 +15,11 @@
         FOR UPDATE)
     </select>
     <insert id="freeze">
-        INSERT INTO basic_freight_history (id, name, supplier_id, transport_id, depart, destination, begin_date, end_date, min_qty, max_qty, unit, price, arrival_days, remark, approved_flag, disabled_flag, version, deleted, create_by, create_time, update_by, update_time)
-        SELECT id, name, supplier_id, transport_id, depart, destination, begin_date, end_date, min_qty, max_qty, unit, price, arrival_days, remark, approved_flag, disabled_flag, version, deleted, create_by, create_time, update_by, update_time FROM basic_freight WHERE deleted=0 AND approved_flag=1 AND id=#{id}
+        INSERT INTO basic_freight_history (id, name, supplier_id, transport_id, depart, destination, begin_date, end_date, min_qty, max_qty, unit, price, currency_id, arrival_days, remark, approved_flag, disabled_flag, version, deleted, create_by, create_time, update_by, update_time)
+        SELECT id, name, supplier_id, transport_id, depart, destination, begin_date, end_date, min_qty, max_qty, unit, price, currency_id, arrival_days, remark, approved_flag, disabled_flag, version, deleted, create_by, create_time, update_by, update_time FROM basic_freight WHERE deleted=0 AND approved_flag=1 AND id=#{id}
     </insert>
     <select id="history" resultType="com.diluxue.diplus.boot.module.business.basic.freight.domain.entity.BasicFreightEntity">
-        SELECT id, name, supplier_id, transport_id, depart, destination, begin_date, end_date, min_qty, max_qty, unit, price, arrival_days, remark, approved_flag, disabled_flag, version, deleted, create_by, create_time, update_by, update_time FROM basic_freight_history WHERE deleted=0 AND id=#{id} ORDER BY version DESC
+        SELECT id, name, supplier_id, transport_id, depart, destination, begin_date, end_date, min_qty, max_qty, unit, price, currency_id, arrival_days, remark, approved_flag, disabled_flag, version, deleted, create_by, create_time, update_by, update_time FROM basic_freight_history WHERE deleted=0 AND id=#{id} ORDER BY version DESC
     </select>
     <select id="suppliers" resultType="com.diluxue.diplus.base.common.domain.SelectOptionVO">
         SELECT a.id AS value, <choose><when test="code">a.code</when><otherwise>a.name</otherwise></choose> AS label

@@ -164,7 +164,8 @@ public class PalletService {
         Long selected = query.getSelectedId();
         if (location) {
             if (query.getWarehouseId() == null) return List.of();
-            require(includes(scope, query.getWarehouseId()));
+            // 编辑仓位时不能通过操作范围单独查询不可见的仓库。
+            require(includes(scope, query.getWarehouseId()) && (!writing || includes(warehouseScope(false), query.getWarehouseId())));
             // 库位回显也必须属于所选仓。
             var owner = warehouses.selectById(query.getWarehouseId());
             require(owner != null && (!writing || Boolean.TRUE.equals(owner.getEnabled())
@@ -177,7 +178,11 @@ public class PalletService {
                     .like(fields.canView("basicLocation", "code"), BasicLocationEntity::getCode, keyword)
                     .or().like(fields.canView("basicLocation", "name"), BasicLocationEntity::getName, keyword)
                     .or().eq(selected != null, BasicLocationEntity::getId, selected));
+            // 只有编辑候选排除已知占用，保留当前所选库位以便回显；查询仍能筛选已绑定的位置。
+            Set<Long> occupied = writing ? occupiedLocations(query.getWarehouseId()) : Set.of();
+            // 库位候选按授权标签回显，其他范围内的占用由写入时的唯一约束兜底。
             return locations.selectList(q.orderByDesc(BasicLocationEntity::getCreateTime, BasicLocationEntity::getId)).stream()
+                    .filter(row -> row.getId().equals(selected) || !occupied.contains(row.getId()))
                     .map(row -> new SelectOptionVO(row.getId(), label("basicLocation", row.getCode(), row.getName()))).toList();
         }
         var q = Wrappers.lambdaQuery(BasicWarehouseEntity.class)
@@ -185,9 +190,12 @@ public class PalletService {
                 .isNotNull(BasicWarehouseEntity::getParentId)
                 .eq(writing, BasicWarehouseEntity::getEnabled, true)
                 .in(writing, BasicWarehouseEntity::getType, WarehouseUsage.types("sale", "finished"));
-        if (scope.kind() != ResolvedDataScope.Kind.ALL) {
-            if (scope.kind() != ResolvedDataScope.Kind.WAREHOUSES || scope.warehouseIds().isEmpty()) return List.of();
-            q.in(BasicWarehouseEntity::getId, scope.warehouseIds());
+        // 编辑时查询范围和操作范围取交集，不把操作范围作为额外可见授权。
+        for (var allowed : writing ? List.of(scope, warehouseScope(false)) : List.of(scope)) {
+            if (allowed.kind() == ResolvedDataScope.Kind.ALL) continue;
+            // 没有仓库范围时不发起无条件查询。
+            if (allowed.kind() != ResolvedDataScope.Kind.WAREHOUSES) return List.of();
+            q.in(BasicWarehouseEntity::getId, allowed.warehouseIds());
         }
         if (keyword != null) q.and(or -> or
                 .like(fields.canView("basicWarehouse", "code"), BasicWarehouseEntity::getCode, keyword)
@@ -196,6 +204,15 @@ public class PalletService {
         return warehouses.selectList(q.orderByAsc(BasicWarehouseEntity::getSortOrder)
                 .orderByDesc(BasicWarehouseEntity::getCreateTime, BasicWarehouseEntity::getId)).stream()
                 .map(row -> new SelectOptionVO(row.getId(), label("basicWarehouse", row.getCode(), row.getName()))).toList();
+    }
+
+    /** 限定已授权仓库 -> 按托盘查询范围读取占用 -> 仅保留库位键用于排除。 */
+    private Set<Long> occupiedLocations(Long warehouseId) {
+        // 不能以候选变化暴露其他部门无权查询的托盘位置。
+        var bound = Wrappers.lambdaQuery(PalletEntity.class).select(PalletEntity::getLocationId)
+                .eq(PalletEntity::getWarehouseId, warehouseId).isNotNull(PalletEntity::getLocationId);
+        // 候选随时可能变化，最终占用仍由活动库位唯一键校验。
+        return pallets.selectList(scoped(bound, false)).stream().map(PalletEntity::getLocationId).collect(Collectors.toSet());
     }
 
     /** 复核查询区、表头及扩展条件 -> 限制仓库和记录范围。 */
@@ -313,23 +330,31 @@ public class PalletService {
     }
 
     /** 有界读取全部命中档案 -> 超限先提示缩小筛选。 */
-    private List<PalletVO> all(PalletQueryDTO query) {
+    private List<PalletEntity> all(PalletQueryDTO query) {
         var rows = pallets.selectList(filtered(query).last("LIMIT " + (MAX_ROWS + 1)));
         check(rows.size() <= MAX_ROWS, "超过一万条，请缩小筛选范围");
-        return views(rows, false);
+        return rows;
     }
 
     /** 限定来源标签 -> 按可见的仓库与库位主键汇总。 */
     public List<PalletVO.Report> report(PalletQueryDTO query) {
         log.info("托盘档案 - 查询仓位报表, userId: {}", RequestUtil.getRequestUserId());
         require(visible(false) && visible(true) && fields.canView(RESOURCE, "palletCount"));
-        var groups = new LinkedHashMap<String, PalletVO.Report>();
-        for (var row : all(query)) {
-            var key = row.getWarehouseId() + "/" + row.getLocationId();
+        var rows = all(query);
+        var projected = views(rows, false).iterator();
+        // 仅按可见仓位分组。原始关联只判断是否未绑定，不能按不可见主键拆组。
+        record Position(Long warehouse, Long location, String warehouseName, String locationName) {}
+        var groups = new LinkedHashMap<Position, PalletVO.Report>();
+        for (var source : rows) {
+            var row = projected.next();
+            boolean hidden = source.getWarehouseId() != null && row.getWarehouseId() == null;
+            var warehouse = source.getWarehouseId() == null ? "未绑定" : StringUtils.defaultIfBlank(row.getWarehouseName(), "—");
+            var location = hidden ? "—" : source.getLocationId() == null ? "未绑定" : StringUtils.defaultIfBlank(row.getLocationName(), "—");
+            var key = new Position(row.getWarehouseId(), hidden ? null : row.getLocationId(), warehouse, location);
             var group = groups.computeIfAbsent(key, ignored -> {
                 var item = new PalletVO.Report();
-                item.setWarehouseName(row.getWarehouseName());
-                item.setLocationName(row.getLocationName());
+                item.setWarehouseName(warehouse);
+                item.setLocationName(location);
                 item.setPalletCount(0L);
                 item.setLoadedCount(0L);
                 item.setBoxCount(0L);
@@ -350,7 +375,7 @@ public class PalletService {
     /** 同列表条件 -> 生成受控固定列和动态单元格。 */
     public ExportData exportRows(PalletQueryDTO query) {
         log.info("托盘档案 - 导出, userId: {}", RequestUtil.getRequestUserId());
-        var rows = all(query);
+        var rows = views(all(query), false);
         var data = rows.stream().map(row -> {
             var value = BeanUtil.copy(row, PalletExcelVO.class);
             value.setLoaded(row.getLoaded() ? "非空盘" : "空盘");
@@ -370,7 +395,8 @@ public class PalletService {
             check(locationId == null, "请先选择仓库");
             return;
         }
-        require(visible(false) && includes(warehouseScope(true), warehouseId));
+        // 新绑定必须同时具备仓库查看与操作范围。
+        require(visible(false) && includes(warehouseScope(false), warehouseId) && includes(warehouseScope(true), warehouseId));
         var owners = warehouses.lockByIds(List.of(warehouseId));
         require(!owners.isEmpty() && owners.getFirst().getParentId() != null && Boolean.TRUE.equals(owners.getFirst().getEnabled()));
         WarehouseUsage.check(owners.getFirst().getType(), "sale", "finished");
@@ -379,6 +405,36 @@ public class PalletService {
             var rows = locations.lockByIds(List.of(locationId));
             require(!rows.isEmpty() && warehouseId.equals(rows.getFirst().getWarehouseId()) && Boolean.TRUE.equals(rows.getFirst().getEnabled()));
         }
+    }
+
+    /** 复核原仓与解绑权 -> 校验目标仓位 -> 按真实在盘关系复核装箱来源，整个变更只更新一次托盘。 */
+    private void verifyMove(PalletEntity old, PalletUpdateDTO row) {
+        // 锁定主档时已检查原仓操作范围，解绑或更换时仍需当前原仓及库位来源查看权。
+        if (old.getWarehouseId() != null) {
+            require(visible(false) && includes(warehouseScope(false), old.getWarehouseId()));
+        }
+        if (old.getLocationId() != null) require(visible(true));
+        // 非空盘不能换仓，也不能通过清空仓库绕过校验。
+        checkMove(old, row.getWarehouseId());
+        // 只允许绑定启用且归属目标仓的库位；允许一次性从旧绑定直接换到新绑定。
+        position(row.getWarehouseId(), row.getLocationId());
+        // 装卸也必须先锁同一托盘，持有主档锁期间全量核对箱贴即可，不先锁明细造成装箱反向锁序。
+        var boxes = lines.selectList(Wrappers.lambdaQuery(PalletLineEntity.class)
+                .eq(PalletLineEntity::getPalletId, old.getId()).orderByAsc(PalletLineEntity::getBoxId));
+        // 汇总与真实关系不一致时，不能信任空盘标记或根据过期件数移位。
+        checkContents(old, boxes);
+        if (boxes.isEmpty()) return;
+        // 逐箱复核原计划、库存单据、仓库、封箱状态及授权，不动批次与流水。
+        require(canReadLines());
+        for (var box : boxes) verifyBox(old, box, true);
+    }
+
+    /** 按在盘关系重算件数 -> 与锁定托盘的箱数、件数同时比对。 */
+    static void checkContents(PalletEntity old, List<PalletLineEntity> boxes) {
+        // 先排除已损坏的箱件汇总，再查空盘残留关系及箱内件数不一致。
+        checkTotals(old.getBoxCount(), old.getQuantity());
+        check(old.getBoxCount() == boxes.size() && old.getQuantity() == boxes.stream().mapToLong(PalletLineEntity::getQuantity).sum(),
+                "托盘箱贴与汇总不一致，请核对后再调整仓位");
     }
 
     /** 归属取当前用户 -> 自动发号或保留旧码 -> 主表与扩展同时落库。 */
@@ -437,8 +493,8 @@ public class PalletService {
         var row = fields.merge(BeanUtil.copy(old, PalletUpdateDTO.class), input);
         String code = editedCode(old, row.getCode());
         boolean move = !Objects.equals(old.getWarehouseId(), row.getWarehouseId());
-        checkMove(old, row.getWarehouseId());
-        if (move || !Objects.equals(old.getLocationId(), row.getLocationId())) position(row.getWarehouseId(), row.getLocationId());
+        // 原仓位未变时允许独立修改非仓位资料，不额外要求装箱权限。
+        if (move || !Objects.equals(old.getLocationId(), row.getLocationId())) verifyMove(old, row);
         boolean changed = design.save(RESOURCE, old.getId(), input.getExtensions(), false);
         if (input.getLineChanges() != null && !input.getLineChanges().isEmpty()) {
             require(canReadLines());

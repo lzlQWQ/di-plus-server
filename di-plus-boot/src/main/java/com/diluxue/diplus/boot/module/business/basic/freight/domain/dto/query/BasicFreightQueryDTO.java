@@ -111,6 +111,10 @@ public class BasicFreightQueryDTO extends ExtensionQuery {
         /** 计价单位。 */
         @NotBlank @Size(max = 20)
         private String unit;
+        /** 财务单据选定的币种档案，纯运价试算可不提供。 */
+        @Positive @SerializeAsString
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        private Long currencyId;
         /** 运输日期。 */
         @NotNull
         private LocalDate date;

@@ -4,6 +4,7 @@ import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.math.BigDecimal;
 import java.util.stream.Collectors;
+import com.diluxue.diplus.boot.module.business.basic.currency.service.BasicCurrencyService;
 import com.diluxue.diplus.base.common.domain.SelectOptionVO;
 import com.diluxue.diplus.boot.module.business.basic.freight.dao.BasicFreightDao;
 import com.diluxue.diplus.boot.module.business.basic.transport.service.BasicTransportService;
@@ -25,6 +26,8 @@ import java.util.Objects;
 import com.diluxue.diplus.boot.module.business.basic.freight.domain.entity.BasicFreightEntity;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
+import java.util.Map;
 import java.util.ArrayList;
 import java.util.HashSet;
 import org.springframework.stereotype.Component;
@@ -39,9 +42,11 @@ public class BasicFreightImporter extends AbstractExcelImporter<BasicFreightImpo
     private final BasicFreightDao dao;
     private final BasicTransportService transports;
     private final PartnerArchiveService archives;
+    private final BasicCurrencyService currencies;
 
     public BasicFreightImporter(Validator validator, BasicFreightService service, FieldAccess fields,
-                                 BasicFreightDao dao, BasicTransportService transports, PartnerArchiveService archives) {
+                                 BasicFreightDao dao, BasicTransportService transports, PartnerArchiveService archives,
+                                 BasicCurrencyService currencies) {
 
         super(validator);
         this.service = service;
@@ -49,6 +54,7 @@ public class BasicFreightImporter extends AbstractExcelImporter<BasicFreightImpo
         this.dao = dao;
         this.transports = transports;
         this.archives = archives;
+        this.currencies = currencies;
     }
 
     @Override
@@ -95,7 +101,7 @@ public class BasicFreightImporter extends AbstractExcelImporter<BasicFreightImpo
 
     @Override
     protected List<String> templateInstructions() {
-        return List.of("按供应商编码与运输方式名称匹配。日期用 yyyy-MM-dd，数量为正整数，单价最多四位小数。", "运输天数和备注可空，其余必填。分段区间含首尾。");
+        return List.of("按供应商编码与运输方式名称匹配。日期用 yyyy-MM-dd，数量为正整数，单价最多四位小数。", "运输天数、备注和报价币种可空。币种按“编码 · 名称”填写，例如 CNY · 人民币，重名时请在档案中选择。分段区间含首尾。");
     }
 
     @Override
@@ -113,9 +119,36 @@ public class BasicFreightImporter extends AbstractExcelImporter<BasicFreightImpo
                 ExcelImportTemplateColumnBO.builder().fieldName("unit").title("计价单位").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("price").title("单价").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("arrivalDays").title("运输天数").build(),
-                ExcelImportTemplateColumnBO.builder().fieldName("remark").title("备注").build()).stream()
+                ExcelImportTemplateColumnBO.builder().fieldName("remark").title("备注").build(),
+                ExcelImportTemplateColumnBO.builder().fieldName("currencyId").title("报价币种").build()).stream()
+                .filter(column -> !"currencyId".equals(column.getFieldName()) || canImportCurrency())
                 .filter(column -> fields.canView("basicFreight", column.getFieldName()) && fields.canEdit("basicFreightCreate", column.getFieldName()))
                 .toList();
+    }
+
+    /**
+     * 兼容当前账号升级前的原模板。
+     * 执行流程：取得裁剪后列数 -> 仅在新增末列可用时允许少一列 -> 由基类逐一复核旧表头。
+     * @return 允许的旧版列数
+     */
+    @Override
+    protected Set<Integer> legacyColumnCounts() {
+        // 币种固定为末列，不允许其他位置少列。
+        return canImportCurrency() ? Set.of(columns().size() - 1) : Set.of();
+    }
+
+    /**
+     * 复核币种关联权限。
+     * 执行流程：检查运价字段的读写权限 -> 复核币种档案查询和编码名称权。
+     * @return 是否可填入币种
+     */
+    private boolean canImportCurrency() {
+        // 模板和更正提交使用同一组权限，防止向隐藏列伪造输入。
+        var user = RequestUtil.getUserPermission();
+        // 运价以公司为范围，来源仍由币种服务筛选。
+        return user != null && user.getPermissionList() != null && user.getPermissionList().contains("basic:currency:query")
+                && fields.canView("basicCurrency", "code") && fields.canView("basicCurrency", "name")
+                && fields.canView("basicFreight", "currencyId") && fields.canEdit("basicFreightCreate", "currencyId");
     }
 
     @Override
@@ -123,6 +156,9 @@ public class BasicFreightImporter extends AbstractExcelImporter<BasicFreightImpo
         var result = new ArrayList<BasicFreightAddDTO>();
         var suppliers = dao.suppliers(null, true, true).stream().collect(Collectors.toMap(SelectOptionVO::getLabel, SelectOptionVO::getValue));
         var modes = transports.queryOptions().stream().collect(Collectors.toMap(SelectOptionVO::getLabel, SelectOptionVO::getValue));
+        // 按完整标签分组，多个有效期间或本位币组同名时绝不选取第一条。
+        Map<String, List<SelectOptionVO>> byCurrency = canImportCurrency()
+                ? currencies.importOptions().stream().collect(Collectors.groupingBy(SelectOptionVO::getLabel)) : Map.of();
         var seen = new HashSet<List<?>>();
         // 对当前文件涉及的供应商一次查询，避免已有分段触发写入阶段的唯一键冲突。
         var supplierIds = rows.stream().map(source -> suppliers.get(StringUtils.stripToEmpty(source.getData().getSupplierId())))
@@ -150,6 +186,18 @@ public class BasicFreightImporter extends AbstractExcelImporter<BasicFreightImpo
             input.setUnit(StringUtils.stripToNull(row.getUnit()));
             if (StringUtils.isNotBlank(row.getRemark())) fields.requireEdit("basicFreightCreate", "remark");
             input.setRemark(StringUtils.stripToNull(row.getRemark()));
+            // 原始单元格留给错误重传，仅唯一、有效且获授权的关联可转为主键。
+            if (StringUtils.isNotBlank(row.getCurrencyId())) {
+                // 从本批有效币种中精确定位完整文本。
+                var choices = byCurrency.getOrDefault(row.getCurrencyId().strip(), List.of());
+                if (choices.size() != 1) {
+                    // 无权、失效和歧义使用相同错误，不能借此推测受限档案。
+                    errors.add(line, "currencyId", "请填写唯一有效且有权使用的报价币种（编码 · 名称）");
+                } else {
+                    // 写入事务中仍需由币种服务加锁复核。
+                    input.setCurrencyId(choices.getFirst().getValue());
+                }
+            }
             try {
                 input.setBeginDate(LocalDate.parse(StringUtils.stripToEmpty(row.getBeginDate())));
             } catch (DateTimeParseException invalid) {

@@ -1,6 +1,8 @@
 package com.diluxue.diplus.boot.module.business.basic;
 
 import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.boot.module.business.basic.currency.service.BasicCurrencyService;
 import com.diluxue.diplus.boot.module.business.basic.freight.domain.dto.BasicFreightAddDTO;
 import com.diluxue.diplus.boot.module.business.basic.freight.domain.dto.BasicFreightUpdateDTO;
 import com.diluxue.diplus.boot.module.business.basic.freight.domain.vo.BasicFreightExcelVO;
@@ -49,11 +51,37 @@ class FreightTradeTest {
                 BasicTradeExcelVO.class, BasicTradeAddDTO.class, BasicTradeUpdateDTO.class);
         assertTrue(access.definition("basicFreightCreate", "price").editable());
         assertTrue(access.definition("basicFreight", "price").editable());
+        assertTrue(access.definition("basicFreightCreate", "currencyId").editable());
+        assertTrue(access.definition("basicFreight", "currencyId").editable());
         assertNull(access.definition("basicFreightCreate", "approvedFlag"));
         assertFalse(access.definition("basicFreight", "approvedFlag").editable());
         assertFalse(access.definition("basicTrade", "createTime").editable());
         assertTrue(access.definition("basicTradeCreate", "transportId").editable());
         assertNull(access.definition("basicTrade", "id"));
+    }
+
+    /** 执行流程：核对历史报价 -> 验证实际单据币种 -> 拦截跨币种及撤权试算。 */
+    @Test
+    void checksQuoteCurrencyBeforeUsingItAsExpense() {
+        // 分开模拟报价字段授权和币种档案授权。
+        var fields = mock(FieldAccess.class);
+        var currencies = mock(BasicCurrencyService.class);
+        var service = new BasicFreightServiceImpl(null, null, fields, null, currencies);
+        // 无币种的旧报价在原入口仍可试算。
+        ReflectionTestUtils.invokeMethod(service, "verifyCurrency", null, null);
+        verifyNoInteractions(currencies);
+        // 缺少报价币种查看权时不能通过试算探测其档案。
+        assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "verifyCurrency", 4L, 4L));
+        verifyNoInteractions(currencies);
+        // 有权时核实单据传入币种的当期有效性，不允许用另一个币种的金额。
+        when(fields.canView("basicFreight", "currencyId")).thenReturn(true);
+        ReflectionTestUtils.invokeMethod(service, "verifyCurrency", null, 4L);
+        ReflectionTestUtils.invokeMethod(service, "verifyCurrency", 4L, 4L);
+        assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "verifyCurrency", 5L, 4L));
+        verify(currencies, times(3)).verifyReference(4L);
+        // 纯报价试算也拒绝失效档案。
+        doThrow(mock(BusinessException.class)).when(currencies).verifyReference(5L);
+        assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "verifyCurrency", 5L, null));
     }
 
     @Test
@@ -121,6 +149,7 @@ class FreightTradeTest {
         String snapshot = configuration.getMappedStatement(base + "freight.dao.BasicFreightDao.freeze")
                 .getBoundSql(Map.of("id", 1L)).getSql();
         assertTrue(snapshot.contains("INSERT INTO basic_freight_history") && snapshot.contains("approved_flag=1"));
+        assertEquals(2, snapshot.split("currency_id", -1).length - 1);
         String reference = configuration.getMappedStatement(base + "trade.dao.BasicTradeDao.referenced")
                 .getBoundSql(Map.of("id", 2L)).getSql();
         assertTrue(reference.contains("f.deleted=0") && reference.contains("f.status <> '已作废'"));
@@ -142,7 +171,7 @@ class FreightTradeTest {
                 List.of(), layout);
         var ids = List.of(28L, 4L, 11L);
         for (String resource : List.of("basicFreight", "basicTrade")) {
-            Object service = resource.equals("basicFreight") ? new BasicFreightServiceImpl(design, null, null, null)
+            Object service = resource.equals("basicFreight") ? new BasicFreightServiceImpl(design, null, null, null, null)
                     : new BasicTradeServiceImpl(design, null, null);
             when(design.schema(resource)).thenReturn(schema);
             doAnswer(call -> {

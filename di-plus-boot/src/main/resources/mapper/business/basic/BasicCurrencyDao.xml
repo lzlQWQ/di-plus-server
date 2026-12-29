@@ -26,6 +26,8 @@
             WHERE deleted=0 AND (currency_id=#{id} OR settle_currency_id=#{id}) FOR SHARE)
             OR EXISTS(SELECT 1 FROM partner_archive WHERE deleted=0 AND currency_id=#{id} FOR SHARE)
             OR EXISTS(SELECT 1 FROM customer_archive WHERE deleted=0 AND default_currency_id=#{id} FOR SHARE)
+            OR EXISTS(SELECT 1 FROM basic_freight WHERE deleted=0 AND currency_id=#{id} FOR SHARE)
+            OR EXISTS(SELECT 1 FROM basic_freight_history WHERE deleted=0 AND currency_id=#{id} FOR SHARE)
             OR EXISTS(SELECT 1 FROM partner_supplier_address WHERE deleted=0 AND currency_id=#{id} FOR SHARE)
             OR <include refid="com.diluxue.diplus.boot.module.business.finance.dao.FinanceDocumentDao.referencesCurrency"/>
     </select>

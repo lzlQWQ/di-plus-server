@@ -75,6 +75,12 @@ public class BasicFreightEntity extends BaseEntity {
     @DataChangeLogFieldLabel("单价")
     private BigDecimal price;
 
+    /** 固定审核时的币种引用，原始主键不进入变更日志。 */
+    @DataChangeLogFieldLabel("报价币种")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @SerializeAsString
+    private Long currencyId;
+
     /** 运输天数。 */
     @DataChangeLogFieldLabel("运输天数")
     private Integer arrivalDays;
