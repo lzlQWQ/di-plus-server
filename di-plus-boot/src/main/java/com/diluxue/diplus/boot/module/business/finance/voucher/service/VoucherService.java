@@ -41,6 +41,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.util.*;
 import java.util.stream.Collectors;
@@ -54,6 +55,7 @@ import static com.diluxue.diplus.boot.module.business.finance.voucher.service.Vo
 public class VoucherService {
     private final VoucherDao documents;
     private final VoucherLineDao lines;
+    private final VoucherSourceDao links;
     private final AutomationService automation;
     private final SupplyDao supply;
     private final FieldAccess fields;
@@ -232,7 +234,8 @@ public class VoucherService {
                 put(out,k,"templateId",d.templateId);
                 out.put("templateName",config.name);
                 put(out,k,"sourceId",d.sourceId);
-                out.put("sourceNumber",source);
+                out.put("sourceNumber",source.getFirst());
+                out.put("sourceNumbers",source);
             }
             put(out,k,"date",d.date);
             if (view(k,"debit") && view(k,"credit")) put(out,k,"amount",d.amount);
@@ -246,7 +249,12 @@ public class VoucherService {
             out.put("bookName",account.name);
         }
         if (k == template && canSubject()) {
-            var names = subjects(List.of(d.debitId,d.creditId),false);
+            var names = subjects(templateSubjects(d),false);
+            if (d.adjustmentId != null && view(k,"adjustmentId")) {
+                // 调价科目和名称共用模板授权，缺权不回显原始主键。
+                put(out,k,"adjustmentId",d.adjustmentId);
+                out.put("adjustmentName",names.get(d.adjustmentId));
+            }
             if (view(k,"debitId")) {
                 put(out,k,"debitId",d.debitId);
                 out.put("debitName",names.get(d.debitId));
@@ -288,7 +296,9 @@ public class VoucherService {
     /** 原单在已持锁的冲销事务中调用 -> 按所有账套检查有效凭证，仅返回是否可释放。 */
     public void requireReleased(Long sourceId) {
         check(sourceId != null && !documents.exists(Wrappers.lambdaQuery(VoucherEntity.class)
-                .eq(VoucherEntity::getSourceId,sourceId).ne(VoucherEntity::getStatus,VOID.name())),
+                .eq(VoucherEntity::getSourceId,sourceId).ne(VoucherEntity::getStatus,VOID.name()))
+                && !links.exists(Wrappers.lambdaQuery(VoucherSourceEntity.class)
+                        .eq(VoucherSourceEntity::getSourceId,sourceId).eq(VoucherSourceEntity::getReleased,false)),
                 "原单已有有效凭证，请先撤销模拟上传、反审核并作废凭证");
     }
 
@@ -316,45 +326,79 @@ public class VoucherService {
         RequestUtil.requireOpenRoute("POST /openapi/accounting/voucher/generate");
         var config = statementTemplate();
         var input = new VoucherUpdateDTO(null,null,null,null,null,null,null,config.id,config.version,id,version,
-                null,null,null,null,null);
+                null,null,null,null,null,null,null);
         saveDocument(voucher,"generate",input,true);
     }
 
-    /** 手工制证与操作复核 -> 只允许从已过账原单取数。 */
-    private String source(VoucherEntity d, boolean lock) {
-        return source(d,lock,false);
+    /** 原单锁按主键递增 -> 逐一核权 -> 对比每张原单的金额与日期，旧凭证保留单来源回查。 */
+    private List<String> source(VoucherEntity d, boolean lock) {
+        // 历史凭证没有独立来源表，以原有表头定位。
+        var stored = links.selectList(Wrappers.lambdaQuery(VoucherSourceEntity.class)
+                .eq(VoucherSourceEntity::getDocumentId,d.id).orderByAsc(VoucherSourceEntity::getSourceId));
+        if (stored.isEmpty()) {
+            // 旧版借贷方向已在分录中，表头保留的是绝对值。
+            var legacy = new VoucherSourceEntity();
+            legacy.sourceId = d.sourceId;
+            return List.of(loadSource(d,legacy,lock,false,false));
+        }
+        // 首单必须与表头一致，避免重复或缺失关联导致绕过上游授权。
+        check(d.sourceId.equals(stored.getFirst().sourceId),"凭证与原单关联不一致");
+        // 按实际分录组顺序返回所有已通过核验的原单号。
+        var numbers = new ArrayList<String>();
+        for (var item : stored) {
+            // 同账套同类别才能共用一张凭证，作废后仅可回查已释放的关系。
+            check(d.bookId.equals(item.bookId) && d.sourceType.equals(item.sourceType)
+                    && item.released == VOID.name().equals(d.status),"凭证原单归属或占用状态不一致");
+            numbers.add(loadSource(d,item,lock,false,item.originalAmount != null));
+        }
+        d.sources = stored;
+        return numbers;
     }
 
-    /** 固定类型白名单 -> 上游重新核权 -> 取得服务器单号、日期、金额和版本。 */
-    private String source(VoucherEntity d, boolean lock, boolean fromApproval) {
+    /** 选定上游 -> 复核全部依赖 -> 新单记录带方向金额，既有单据流转前复核原值。 */
+    private String loadSource(VoucherEntity d, VoucherSourceEntity item, boolean lock, boolean fromApproval, boolean split) {
+        // 只使用原服务重新读取的数据，不以客户端内容作为金额或业务日期。
         String number;
         BigDecimal amount;
         LocalDate date;
         Integer version;
+        // 仅采用应付调价模板时需要原价；作废后也按生成时的口径鉴权。
+        BigDecimal original = null;
         if (COST.equals(d.sourceType)) {
             // 成本分摊单由成本域校验部门、状态、工资及项目。
-            var row = costs.voucher(d.sourceId,lock);
+            var row = costs.voucher(item.sourceId,lock);
             number = row.number();
             amount = row.amount();
             date = row.date();
             version = row.version();
         } else {
-            // 往来单由原服务校验关联对象与业务范围，不直接访问财务表。
+            // 往来单按实际类型检查应用授权，调价额需要独立来源可见权限。
             var kind = FinanceKind.valueOf(d.sourceType);
+            if (split) permit(view(template,"adjustmentId"));
             RequestUtil.requireOpenRoute("GET /openapi/finance/" + kind.name() + "/{id}");
-            var row = finance.voucherSource(kind,d.sourceId,lock,fromApproval);
+            var row = finance.voucherSource(kind,item.sourceId,lock,fromApproval,split);
             number = row.number;
             amount = row.baseAmount;
             date = row.date;
             version = row.version;
+            if (split) {
+                // 按单汇总调价前的原币金额后统一折算，差额用已过账本币减原价，避免逐行舍入误差。
+                original = row.lines.stream().map(line -> Objects.requireNonNullElse(line.originalAmount,line.amount))
+                        .reduce(BigDecimal.ZERO,BigDecimal::add).multiply(row.exchangeRate).setScale(2,RoundingMode.HALF_UP);
+            }
         }
         if (d.id == null) {
-            // 生成时严格比对选单版本，负数调账交换借贷方向。
-            check(Objects.equals(version,d.sourceVersion) && amount.signum() != 0,"来源版本已变化或金额为零");
+            // 模板决定来源类型，所有原单须同日且未变更。
+            check(Objects.equals(version,item.sourceVersion) && amount.signum() != 0,"来源版本已变化或金额为零");
+            check(d.date == null || d.date.equals(date),"合并制证须选择同一业务日期的原单");
             d.date = date;
-            d.amount = amount;
+            item.amount = amount;
+            item.originalAmount = original;
         } else if (lock) {
-            check(d.amount.compareTo(amount.abs()) == 0 && d.date.equals(date),"原单日期或本币金额已变化");
+            // 允许原单在自动制证后过账提版，但日期和两项金额不得变化。
+            check(d.date.equals(date) && (item.id == null ? d.amount.compareTo(amount.abs()) == 0
+                    : item.amount.compareTo(amount) == 0 && (!split || item.originalAmount.compareTo(original) == 0)),
+                    "原单日期或本币金额已变化");
         }
         return number;
     }
@@ -367,14 +411,27 @@ public class VoucherService {
         check(!active || ENABLED.name().equals(account.status),"请先启用账套");
     }
 
-    /** 模板只允许同一借贷对，来源类型来自固定业务目录。 */
+    /** 取出模板需要复核的全部科目 -> 未指定调价科目时保持两笔分录。 */
+    private static List<Long> templateSubjects(VoucherEntity d) {
+        return d.adjustmentId == null ? List.of(d.debitId,d.creditId) : List.of(d.debitId,d.creditId,d.adjustmentId);
+    }
+
+    /** 模板要求主借贷对 -> 调价差额仅应付对账可设置 -> 锁定账套与科目。 */
     private void verifyTemplate(VoucherEntity d, boolean active) {
         permit(List.of("sourceType","debitId","creditId","name","status").stream().allMatch(key -> view(template,key)));
         check(d.debitId != null && d.creditId != null && !d.debitId.equals(d.creditId),"请选择不同的借贷科目");
         check(COST.equals(d.sourceType) || Arrays.stream(FinanceKind.values()).anyMatch(k -> k.name().equals(d.sourceType)),
                 "请选择已支持的来源类型");
+        if (d.adjustmentId != null) {
+            // 并非所有来源都具备可追溯的调价前本币金额。
+            permit(view(template,"adjustmentId"));
+            check(FinanceKind.payablestatement.name().equals(d.sourceType)
+                    && !d.adjustmentId.equals(d.creditId) && !d.adjustmentId.equals(d.debitId),
+                    "仅应付对账模板可另设与借贷双方不同的调价差额科目");
+        }
+        // 同步复核主科目及调价差额科目的可用性。
         verifyBook(template,d.bookId,active);
-        subjects(List.of(d.debitId,d.creditId),active);
+        subjects(templateSubjects(d),active);
     }
 
     /** 主记录写入前按类型拒绝不相关字段 -> 按提交的可写键合并补丁。 */
@@ -413,18 +470,72 @@ public class VoucherService {
             write(k,"creditId",add);
             d.creditId = in.creditId();
         }
+        if (in.adjustmentId() != null) {
+            // 明确传入 0 代表清除；省略保留旧科目。
+            permit(k == template);
+            write(k,"adjustmentId",add);
+            d.adjustmentId = in.adjustmentId() == 0 ? null : in.adjustmentId();
+        }
         if (k != voucher) {
             check(d.name != null && !d.name.isBlank(),"请输入名称");
             check(in.lines() == null,"当前配置不接受凭证分录");
         }
     }
 
-    /** 受控模板和原单生成两条互相平衡的分录，客户端不能指定金额或会计日期。 */
+    /** 兼容单来源 -> 拒绝混用、重号和不完整版本 -> 按原单主键确定锁序与分录组顺序。 */
+    static List<VoucherUpdateDTO.Source> orderedSources(VoucherUpdateDTO input) {
+        if (input.sources() == null) {
+            // 原接口要求选单时同时提供期望版本。
+            check(input.sourceId() != null && input.sourceVersion() != null,"请选择原单及版本");
+            return List.of(new VoucherUpdateDTO.Source(input.sourceId(),input.sourceVersion()));
+        }
+        // 单选和多选不能混用，重复来源不应被默默忽略。
+        check(input.sourceId() == null && input.sourceVersion() == null,"不能同时提交单张来源和原单列表");
+        check(input.sources().stream().map(VoucherUpdateDTO.Source::id).distinct().count() == input.sources().size(),
+                "原单列表中有重复单据");
+        return input.sources().stream().sorted(Comparator.comparing(VoucherUpdateDTO.Source::id)).toList();
+    }
+
+    /** 按金额方向生成单边分录 -> 负值交换借贷，零差额不产生空行。 */
+    private static void post(List<VoucherUpdateDTO.Line> rows, Long subject, BigDecimal debit) {
+        if (debit.signum() != 0) {
+            // 金额仅能落在一边；贷方金额在持久化前恢复为正数。
+            rows.add(new VoucherUpdateDTO.Line(null,subject,debit.signum() > 0 ? debit : null,
+                    debit.signum() < 0 ? debit.negate() : null,null,null));
+        }
+    }
+
+    /** 逐单计算本币分录 -> 调价模板独立核算原价和差额 -> 保持每个来源借贷自平。 */
+    static List<VoucherUpdateDTO.Line> entries(VoucherEntity config, List<VoucherSourceEntity> sources) {
+        // 行序与原单顺序一致，不跨单相抵，便于审计负数调整。
+        var rows = new ArrayList<VoucherUpdateDTO.Line>();
+        for (var item : sources) {
+            // 旧模板沿用固定借贷，负数时沿用借方先行的显示顺序。
+            if (item.originalAmount == null && item.amount.signum() < 0) {
+                post(rows,config.creditId,item.amount.negate());
+                post(rows,config.debitId,item.amount);
+                continue;
+            }
+            // 调价前价款 + 本币差额 = 应付金额。差额可为折扣。
+            post(rows,config.debitId,Objects.requireNonNullElse(item.originalAmount,item.amount));
+            if (item.originalAmount != null) post(rows,config.adjustmentId,item.amount.subtract(item.originalAmount));
+            post(rows,config.creditId,item.amount.negate());
+        }
+        // 写入前给出明确的拆单提示，避免生成过大的动态行集合。
+        check(rows.size() <= 200,"合并后超过 200 条分录，请减少本次选择的原单");
+        return rows;
+    }
+
+    /** 锁定模板及来源 -> 逐笔检查旧版占用 -> 一次创建全部分录与关联。 */
     private List<VoucherUpdateDTO.Line> generate(VoucherEntity d, VoucherUpdateDTO in, boolean fromApproval) {
-        check(in.templateId() != null && in.sourceId() != null && in.lines() == null
-                && in.date() == null && in.bookId() == null,"请选择制证模板和原单，不得指定日期、账套或分录");
+        // 传入来源版本，不允许替换任何模板取数。
+        check(in.templateId() != null && in.lines() == null && in.date() == null && in.bookId() == null,
+                "请选择制证模板和原单，不得指定日期、账套或分录");
+        // 原单列表使用原单字段同一套授权。
+        var ordered = orderedSources(in);
         for (String key : List.of("templateId","sourceId","bookId","date")) write(voucher,key,true);
         permit(view(voucher,"sourceType") && view(voucher,"amount"));
+        // 原审批自动生成与人工操作复用同一模板检查。
         RequestUtil.requireOpenRoute("GET /openapi/accounting/template/{id}");
         var config = read(template,in.templateId(),true);
         check(ENABLED.name().equals(config.status) && config.version.equals(in.templateVersion()),"模板已变化或未启用");
@@ -432,14 +543,27 @@ public class VoucherService {
         d.bookId = config.bookId;
         d.templateId = config.id;
         d.sourceType = config.sourceType;
-        d.sourceId = in.sourceId();
-        d.sourceVersion = in.sourceVersion();
-        source(d,true,fromApproval);
-        // 负数调账交换科目，不能出现负借方或负贷方。
-        boolean negative = d.amount.signum() < 0;
-        var amount = d.amount.abs();
-        return List.of(new VoucherUpdateDTO.Line(null,negative ? config.creditId : config.debitId,amount,null,null,null),
-                new VoucherUpdateDTO.Line(null,negative ? config.debitId : config.creditId,null,amount,null,null));
+        d.sourceId = ordered.getFirst().id();
+        d.sourceVersion = ordered.getFirst().version();
+        d.sources = new ArrayList<>();
+        for (var request : ordered) {
+            // 先按来源范围锁单再记录金额，制证与原单冲销共用同一把锁。
+            var item = new VoucherSourceEntity();
+            item.sourceId = request.id();
+            item.sourceVersion = request.version();
+            item.bookId = d.bookId;
+            item.sourceType = d.sourceType;
+            item.released = false;
+            item.version = 0;
+            loadSource(d,item,true,fromApproval,config.adjustmentId != null);
+            d.sources.add(item);
+        }
+        // 历史凭证未创建关联行，须检查全部输入，不能仅比较表头的首单。
+        check(!documents.exists(Wrappers.lambdaQuery(VoucherEntity.class)
+                .eq(VoucherEntity::getBookId,d.bookId).eq(VoucherEntity::getSourceType,d.sourceType)
+                .in(VoucherEntity::getSourceId,ordered.stream().map(VoucherUpdateDTO.Source::id).toList())
+                .ne(VoucherEntity::getStatus,VOID.name())),"本账套已有原单制证，请核对");
+        return entries(config,d.sources);
     }
 
     /** 校验每行仅一侧为正 -> 以十进制精确比较总额 -> 返回借方合计。 */
@@ -575,7 +699,7 @@ public class VoucherService {
         }
         check(add ? in.id() == null && in.version() == null : in.id() != null && in.version() != null,"请核对主键和版本");
         check(generated || in.templateId() == null && in.templateVersion() == null && in.sourceId() == null
-                && in.sourceVersion() == null,"仅生成凭证允许指定模板和原单");
+                && in.sourceVersion() == null && in.sources() == null,"仅生成凭证允许指定模板和原单");
         check(external ? in.externalNo() != null && !in.externalNo().isBlank() : in.externalNo() == null,"请核对外来凭证号");
         var d = add ? init(k) : read(k,in.id(),true);
         VoucherEntity before = null;
@@ -615,13 +739,29 @@ public class VoucherService {
     private void persist(VoucherKind k, VoucherEntity d, String previous) {
         RequestUtil.verifyCurrentSession();
         try {
-            if (previous == null) check(documents.insert(d) == 1,"新建记录失败");
-            else {
+            if (previous == null) {
+                // 仅新生成的凭证在同一事务插入来源占位。任意原单冲突整张回滚。
+                check(documents.insert(d) == 1,"新建记录失败");
+                if (d.sources != null) for (var item : d.sources) {
+                    item.documentId = d.id;
+                    check(links.insert(item) == 1,"原单关联保存失败");
+                }
+            } else {
                 var query = Wrappers.lambdaUpdate(VoucherEntity.class).eq(VoucherEntity::getKind,k.name())
                         .eq(VoucherEntity::getId,d.id).eq(VoucherEntity::getStatus,previous)
+                        .set(k == template && d.adjustmentId == null,VoucherEntity::getAdjustmentId,null)
                         .set(d.failure == null,VoucherEntity::getFailure,null);
                 check(documents.update(d,k == voucher ? scopes.update(query,SCOPE,VoucherEntity::getDepartmentId) : query) == 1,
                         "记录状态、范围或版本已变化");
+                if (VOID.name().equals(d.status) && d.sources != null) {
+                    // 每笔释放均校验父单、原占用状态与乐观锁，保留作废凭证的来源关系。
+                    for (var item : d.sources) {
+                        item.released = true;
+                        check(links.update(item,Wrappers.lambdaUpdate(VoucherSourceEntity.class)
+                                .eq(VoucherSourceEntity::getDocumentId,d.id).eq(VoucherSourceEntity::getId,item.id)
+                                .eq(VoucherSourceEntity::getReleased,false)) == 1,"原单占用状态已变化");
+                    }
+                }
             }
         } catch (DuplicateKeyException e) {
             log.error("记账凭证 - 编号或有效来源重复, 入口: {}",k);

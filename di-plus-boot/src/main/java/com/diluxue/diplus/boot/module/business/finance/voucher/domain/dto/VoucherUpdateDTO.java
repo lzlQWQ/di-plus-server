@@ -19,7 +19,11 @@ public record VoucherUpdateDTO(@SerializeAsString @Positive Long id, @PositiveOr
         @AuditField(policy=AuditFieldPolicy.IGNORE) @Size(max=80) String externalNo, LocalDate date,
         @AuditField(policy=AuditFieldPolicy.IGNORE) @Size(max=300) String remark,
         @AuditField(policy=AuditFieldPolicy.IGNORE) @Size(min=2,max=200) List<@Valid @NotNull Line> lines,
-        @AuditField(policy=AuditFieldPolicy.IGNORE) Map<String,List<String>> extensions) {
+        @AuditField(policy=AuditFieldPolicy.IGNORE) Map<String,List<String>> extensions,
+        @AuditField(policy=AuditFieldPolicy.IGNORE) @Size(min=1,max=100) List<@Valid @NotNull Source> sources,
+        @SerializeAsString @PositiveOrZero Long adjustmentId) {
+    /** 合并制证只接收来源主键和选单版本，不接受客户端金额。 */
+    public record Source(@SerializeAsString @Positive @NotNull Long id, @PositiveOrZero @NotNull Integer version) {}
     /** 单侧分录，数字限制与数据库两位本币精度一致。 */
     public record Line(@SerializeAsString @Positive Long id, @SerializeAsString @Positive Long subjectId,
             @Digits(integer=21,fraction=2) @PositiveOrZero BigDecimal debit,

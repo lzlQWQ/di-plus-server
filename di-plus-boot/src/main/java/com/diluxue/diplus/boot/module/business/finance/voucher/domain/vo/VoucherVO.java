@@ -185,6 +185,9 @@ public record VoucherVO(@JsonValue Map<String,Object> fields) {
         /** 备注。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "备注", editable = true, order = 10)
         private Boolean remark;
+        /** 调价差额科目。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "调价差额科目", editable = true, order = 11)
+        private Boolean adjustmentId;
     }
 
     /** 制证模板·新增。 */
@@ -208,5 +211,8 @@ public record VoucherVO(@JsonValue Map<String,Object> fields) {
         /** 备注。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "备注", editable = true, order = 6)
         private Boolean remark;
+        /** 调价差额科目。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "调价差额科目", editable = true, order = 7)
+        private Boolean adjustmentId;
     }
 }

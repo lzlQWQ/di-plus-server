@@ -36,6 +36,8 @@ public class VoucherEntity extends BaseEntity implements PageDesignService.Row {
     public Long debitId;
     /** 贷方科目。 */
     public Long creditId;
+    /** 应付对账可指定独立调价差额科目。 */
+    public Long adjustmentId;
     /** 制证模板。 */
     public Long templateId;
     /** 原单。 */
@@ -63,6 +65,9 @@ public class VoucherEntity extends BaseEntity implements PageDesignService.Row {
     /** 公司配置的扩展列由页面设计模块负责保存。 */
     @TableField(exist=false)
     public Map<String,List<String>> extensions;
+    /** 原单占用仅随凭证生成，不接收客户端修改。 */
+    @TableField(exist=false)
+    public List<VoucherSourceEntity> sources;
     /** 明细工作簿按已授权父单读取。 */
     @TableField(exist=false)
     public List<VoucherLine> lines;
