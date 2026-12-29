@@ -51,7 +51,7 @@ public class ProcessPartAddDTO {
     @PositiveOrZero(message = "上级部位 ID 不能为负数")
     private Long parentId;
 
-    /** 部位编码（留空自动发 PT 码并锁定）。 */
+    /** 部位编码（留空自动发 PT 码）。 */
     @Schema(description = "部位编码（留空自动发 PT 码）")
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     @Size(max = 64, message = "部位编码最多 64 字符")

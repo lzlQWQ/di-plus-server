@@ -44,7 +44,7 @@ public interface ProcessOutsourceService extends IService<ProcessOutsourceEntity
     ProcessOutsourceVO queryDetail(Long id);
 
     /**
-     * 新建外发工序档案（留空自动发 OW 码并锁定，按加工类型执行交接点、特殊工艺及关联有效项校验）。
+     * 新建外发工序档案（留空自动发 OW 码，按加工类型执行交接点、特殊工艺及关联有效项校验）。
      *
      * @param input 经过字段权限过滤的新增请求参数
      * @return 新建外发工序雪花主键 ID
@@ -52,7 +52,7 @@ public interface ProcessOutsourceService extends IService<ProcessOutsourceEntity
     Long create(ProcessOutsourceAddDTO input);
 
     /**
-     * 编辑外发工序档案（禁止修改加工类型与自动编码，锁行合并差异并保留历史已停用工序关联）。
+     * 编辑外发工序档案（禁止修改加工类型，锁行合并差异并保留历史已停用工序关联）。
      *
      * @param input 含主键、乐观锁版本号与变更字段的编辑请求参数
      */

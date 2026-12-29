@@ -41,7 +41,7 @@ public interface ProcessGroupService extends IService<ProcessGroupEntity> {
     ProcessGroupVO queryDetail(Long id);
 
     /**
-     * 新建工序组档案（编码留空自动发 PG 码并锁定）。
+     * 新建工序组档案（编码留空自动发 PG 码）。
      *
      * @param input 经过字段权限过滤的新增请求参数
      * @return 新建工序组雪花主键 ID
@@ -49,7 +49,7 @@ public interface ProcessGroupService extends IService<ProcessGroupEntity> {
     Long create(ProcessGroupAddDTO input);
 
     /**
-     * 编辑工序组档案（差异更新、自动编码锁定与乐观锁校验）。
+     * 编辑工序组档案（差异更新、编码唯一性校验与乐观锁校验）。
      *
      * @param input 经过字段权限过滤的编辑请求参数
      */

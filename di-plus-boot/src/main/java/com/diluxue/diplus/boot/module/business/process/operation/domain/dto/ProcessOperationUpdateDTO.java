@@ -71,7 +71,7 @@ public class ProcessOperationUpdateDTO {
     @Positive(groups = FieldAccess.Update.class, message = "所属工序组 ID 必须为正数")
     private Long groupId;
 
-    /** 工序编码（自动编码锁定不可修改）。 */
+    /** 工序编码（按修改权编辑，改码后标记为手填）。 */
     @Schema(description = "工序编码")
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     @NotBlank(groups = FieldAccess.Update.class, message = "工序编码不能为空")

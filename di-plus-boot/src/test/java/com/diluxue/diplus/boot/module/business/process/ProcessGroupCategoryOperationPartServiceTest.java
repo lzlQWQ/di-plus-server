@@ -3,6 +3,7 @@ package com.diluxue.diplus.boot.module.business.process;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.common.domain.RequestUser;
@@ -130,7 +131,7 @@ import static org.mockito.Mockito.when;
 /**
  * 工序组、工序分类、工序档案与部位档案核心业务规则单元测试。
  *
- * <p>覆盖四模块自动编码锁码与旧码保留、四语种译名、工序分类款号独占与 3 处反向删除拦截、
+ * <p>覆盖四模块自动编码修改与旧码保留、四语种译名、工序分类款号独占与 3 处反向删除拦截、
  * 工序单价精确计算、四标志互斥、组末唯一、已审核锁定与撤审解锁、前置工序生成含已审拒绝、
  * 部位四类型隔离与默认工序不反写关联表、两套同步导入并发冲突回滚与树序展平导出。</p>
  *
@@ -192,15 +193,15 @@ class ProcessGroupCategoryOperationPartServiceTest {
     }
 
     /**
-     * 验证工序组自动发 PG 码锁码、旧码保留、四语种维护、撞号最小连续行段重排与删前跨表引用拦截。
+     * 验证工序组自动发 PG 码及改码、旧码保留、四语种维护、撞号最小连续行段重排与删前跨表引用拦截。
      *
      * <p>执行流程：步骤一 -> 留空编码新建发 PG 码且自动排序号加 1 ->
-     * 步骤二 -> 自动编码编辑尝试改码被 NO_PERMISSION 拒绝 ->
+     * 步骤二 -> 编辑系统生成编码后同步更新来源 ->
      * 步骤三 -> 同序号撞号上移仅重排最小连续行段 ->
      * 步骤四 -> 存在外发工序引用时批量删除拒绝。</p>
      */
     @Test
-    void processGroupAutoCodeLockOrderMoveAndDeleteRefGuard() {
+    void processGroupAutoCodeEditOrderMoveAndDeleteRefGuard() {
         ProcessGroupDao groupDao = mock(ProcessGroupDao.class);
         BizNoUtil bizNoUtil = mock(BizNoUtil.class);
         AuditEventPublisher publisher = mock(AuditEventPublisher.class);
@@ -236,7 +237,7 @@ class ProcessGroupCategoryOperationPartServiceTest {
         assertEquals(6, insertCaptor.getValue().getSortOrder());
         assertEquals("Sewing Group 1", insertCaptor.getValue().getNameEn());
 
-        // 2. 自动编码编辑尝试修改 code 被拒绝
+        // 2. 编辑系统编码，编码与来源同次更新
         ProcessGroupEntity autoRow = insertCaptor.getValue();
         autoRow.setVersion(0);
         when(groupDao.selectForUpdate(1001L)).thenReturn(autoRow);
@@ -245,8 +246,12 @@ class ProcessGroupCategoryOperationPartServiceTest {
         update.setVersion(0);
         update.setCode("MANUAL-01");
         RequestUtil.recordSubmittedProperties(update, Set.of("id", "version", "code"));
-        BusinessException lockEx = assertThrows(BusinessException.class, () -> service.update(update));
-        assertEquals(UserErrorCode.NO_PERMISSION.getCode(), lockEx.getErrorCode().getCode());
+        when(groupDao.update(any(ProcessGroupEntity.class), any())).thenReturn(1);
+        service.update(update);
+        ArgumentCaptor<LambdaUpdateWrapper<ProcessGroupEntity>> changes = ArgumentCaptor.captor();
+        verify(groupDao).update(any(ProcessGroupEntity.class), changes.capture());
+        assertTrue(changes.getValue().getSqlSet().contains("auto_code"));
+        assertTrue(changes.getValue().getParamNameValuePairs().containsValue("MANUAL-01"));
 
         // 3. 同排序号撞号上移：仅推移消除撞号所需的最小连续行段（不波及后续有间隔的行）
         ProcessGroupEntity g1 = groupEntity(1L, 1, 0);

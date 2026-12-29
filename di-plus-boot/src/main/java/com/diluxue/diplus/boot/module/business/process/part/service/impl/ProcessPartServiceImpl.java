@@ -78,7 +78,7 @@ import java.util.stream.Collectors;
 /**
  * 部位档案核心业务服务实现。
  *
- * <p>负责 4 种固定部位类型独立多级树查询、留空发 PT 码锁码、{@code (partType, code)} 与同类型同级 {@code name} 唯一、
+ * <p>负责 4 种固定部位类型独立多级树查询、留空发 PT 码、{@code (partType, code)} 与同类型同级 {@code name} 唯一、
  * 编辑禁改 {@code partType}、默认工序仅推荐不反写 {@code process_operation_part}、批量启停、同类型调序与防环移动、
  * 删前无批外子部位及无工序关联校验、11 列仅新增拓扑导入及树序展平全量导出。</p>
  *
@@ -174,7 +174,7 @@ public class ProcessPartServiceImpl extends ServiceImpl<ProcessPartDao, ProcessP
     }
 
     /**
-     * 新建部位档案（留空发 PT 码锁码，按 (partType, code) 与同类型同级 name 查重；默认工序绝不反向写关联表）。
+     * 新建部位档案（留空发 PT 码，按 (partType, code) 与同类型同级 name 查重；默认工序绝不反向写关联表）。
      *
      * <p>执行流程：步骤一 -> 规范化名称、上级部位与编码（留空发 PT 码） ->
      * 步骤二 -> 非顶级时锁定上级部位核验同部位类型存在；校验 (partType, code) 与同类型同级 name 唯一 ->
@@ -257,10 +257,10 @@ public class ProcessPartServiceImpl extends ServiceImpl<ProcessPartDao, ProcessP
     }
 
     /**
-     * 编辑部位档案（禁止改 partType，差异更新、自动编码锁定、同类型防环与默认工序校验，不反写关联表）。
+     * 编辑部位档案（禁止改 partType，差异更新、编码唯一性、同类型防环与默认工序校验，不反写关联表）。
      *
      * <p>执行流程：步骤一 -> 悲观锁行并校验版本号 ->
-     * 步骤二 -> 通过 fieldAccess.merge 合并授权输入，校验自动编码锁定 ->
+     * 步骤二 -> 通过 fieldAccess.merge 合并授权输入，校验编码唯一性 ->
      * 步骤三 -> 上级变化时校验移动权与同类型防环；变更编码/名称/上级时查重；变更默认工序时校启用态 ->
      * 步骤四 -> 仅更新变化列并触发 @Version 乐观锁递增。</p>
      *
@@ -285,9 +285,6 @@ public class ProcessPartServiceImpl extends ServiceImpl<ProcessPartDao, ProcessP
         String nextName = StringUtils.stripToNull(merged.getName());
         if (nextCode == null || nextName == null) {
             throw businessError(UserErrorCode.PARAM_ERROR, "部位编码和名称不能为空", "编辑部位", String.valueOf(current.getId()));
-        }
-        if (Objects.equals(current.getAutoCode(), ProcessEnums.FLAG_YES) && !Objects.equals(current.getCode(), nextCode)) {
-            throw businessError(UserErrorCode.NO_PERMISSION, "系统自动生成的编码不可修改", "编辑部位", String.valueOf(current.getId()));
         }
 
         Long nextParentId = merged.getParentId() == null ? ProcessEnums.ROOT_PARENT_ID : merged.getParentId();
@@ -315,7 +312,9 @@ public class ProcessPartServiceImpl extends ServiceImpl<ProcessPartDao, ProcessP
         LambdaUpdateWrapper<ProcessPartEntity> wrapper = Wrappers.lambdaUpdate(ProcessPartEntity.class)
                 .eq(ProcessPartEntity::getId, current.getId());
         wrapper.set(parentChanged, ProcessPartEntity::getParentId, nextParentId);
-        wrapper.set(!Objects.equals(current.getCode(), nextCode), ProcessPartEntity::getCode, nextCode);
+        if (!Objects.equals(current.getCode(), nextCode)) {
+            wrapper.set(ProcessPartEntity::getCode, nextCode).set(ProcessPartEntity::getAutoCode, ProcessEnums.FLAG_NO);
+        }
         setTextDiff(wrapper, current.getShortCode(), merged.getShortCode(), ProcessPartEntity::getShortCode);
         wrapper.set(!Objects.equals(current.getName(), nextName), ProcessPartEntity::getName, nextName);
         setTextDiff(wrapper, current.getNameEn(), merged.getNameEn(), ProcessPartEntity::getNameEn);

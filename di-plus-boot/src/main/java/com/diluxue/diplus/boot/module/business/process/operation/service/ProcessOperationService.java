@@ -42,7 +42,7 @@ public interface ProcessOperationService extends IService<ProcessOperationEntity
     ProcessOperationVO queryDetail(Long id);
 
     /**
-     * 新建工序档案（留空发 PO 码锁码、计算只读工序单价、校验 4 标志互斥与组末唯一、写入部位关系）。
+     * 新建工序档案（留空发 PO 码、计算只读工序单价、校验 4 标志互斥与组末唯一、写入部位关系）。
      *
      * @param input 经过字段权限过滤的新增请求参数
      * @return 新建工序主键 ID
@@ -50,7 +50,7 @@ public interface ProcessOperationService extends IService<ProcessOperationEntity
     Long create(ProcessOperationAddDTO input);
 
     /**
-     * 编辑工序档案（已审核锁定、差异合并、自动编码锁定、服务端重算工序单价、同步部位关系）。
+     * 编辑工序档案（已审核锁定、差异合并、编码唯一性校验、服务端重算工序单价、同步部位关系）。
      *
      * @param input 经过字段权限过滤的编辑请求参数
      */

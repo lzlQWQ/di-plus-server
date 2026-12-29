@@ -26,7 +26,7 @@ import java.util.List;
  *
  * <p>{@code id} 与 {@code version} 在默认组校验定位与乐观锁版本；其余受控业务字段归属
  * {@link FieldAccess.Update} 校验组，在事务锁行后经 {@code fieldAccess.merge} 合并差异校验。
- * 编辑禁止变更 {@code outsourceType}，自动编码记录禁止修改 {@code code}。</p>
+ * 编辑禁止变更 {@code outsourceType}，改码后由系统标记为手填。</p>
  *
  * @author lzl
  * @since 2026/12/24
@@ -65,7 +65,7 @@ public class ProcessOutsourceUpdateDTO {
     @NotNull(groups = FieldAccess.Update.class, message = "加工类型不能为空")
     private Integer outsourceType;
 
-    /** 外发工序编码（自动编码记录锁定不可修改，手填编码编辑时不可置空）。 */
+    /** 外发工序编码（显式提交时不可清空）。 */
     @Schema(description = "编码")
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     @NotBlank(groups = FieldAccess.Update.class, message = "编码不能为空")

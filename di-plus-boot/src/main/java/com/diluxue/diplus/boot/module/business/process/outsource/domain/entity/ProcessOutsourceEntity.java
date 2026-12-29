@@ -47,7 +47,7 @@ public class ProcessOutsourceEntity extends BaseEntity {
     private String code;
 
     /**
-     * 是否系统自动编号（0 手工填写，1 系统自动生成；自动编码保存后永久锁定）。
+     * 是否系统自动编号（0 手工填写，1 系统自动生成，改码后转为手填）。
      *
      * @see ProcessEnums#FLAG_NO
      * @see ProcessEnums#FLAG_YES

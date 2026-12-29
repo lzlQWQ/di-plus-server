@@ -43,7 +43,7 @@ public interface ProcessPartService extends IService<ProcessPartEntity> {
     ProcessPartVO queryDetail(Long id);
 
     /**
-     * 新建部位档案（留空发 PT 码锁码，按 (partType, code) 与同类型同级 name 查重；默认工序不反写关联表）。
+     * 新建部位档案（留空发 PT 码，按 (partType, code) 与同类型同级 name 查重；默认工序不反写关联表）。
      *
      * @param input 经过字段权限过滤的新增请求参数
      * @return 新建部位主键 ID
@@ -51,7 +51,7 @@ public interface ProcessPartService extends IService<ProcessPartEntity> {
     Long create(ProcessPartAddDTO input);
 
     /**
-     * 编辑部位档案（禁止改 partType，差异更新、防环、自动编码锁定；默认工序不反写关联表）。
+     * 编辑部位档案（禁止改 partType，差异更新、防环、编码唯一性校验；默认工序不反写关联表）。
      *
      * @param input 经过字段权限过滤的编辑请求参数
      */

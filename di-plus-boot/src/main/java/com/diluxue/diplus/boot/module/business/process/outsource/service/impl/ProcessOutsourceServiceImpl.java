@@ -268,7 +268,7 @@ public class ProcessOutsourceServiceImpl extends ServiceImpl<ProcessOutsourceDao
         List<Long> groupIds = validateCreateGroupIds(input.getGroupIds());
         List<Long> operationIds = validateCreateOperationIds(input.getOperationIds());
 
-        // 留空由平台统一发放 OW 18 位编码并永久锁定；手填保留历史原文编码
+        // 留空由平台统一发放 OW 18 位编码；手填保留历史原文编码
         boolean isAutoCode = manualCode == null;
         String finalCode = isAutoCode
                 ? bizNoUtil.generateOrderNo(BizOrderTypeEnum.PROCESS_OUTSOURCE)
@@ -328,7 +328,7 @@ public class ProcessOutsourceServiceImpl extends ServiceImpl<ProcessOutsourceDao
      *
      * <p>执行流程：步骤一 -> 锁定目标外发工序并核对乐观锁版本号 ->
      * 步骤二 -> 用未脱敏原值构造同类型 UpdateDTO 并调用 fieldAccess.merge 合并且校验已提交可写字段 ->
-     * 步骤三 -> 拦截加工类型变更、自动编码改码、面料加工改交接点、非外发加工开外厂裁剪及非法特殊工艺联动 ->
+     * 步骤三 -> 拦截加工类型变更、面料加工改交接点、非外发加工开外厂裁剪及非法特殊工艺联动 ->
      * 步骤四 -> 校验变更的加工厂分类、有序工序组与新增关联工序（保留历史停用项），无变化直接返回 ->
      * 步骤五 -> 复核会话、执行带 @Version 的差异更新并处理并发冲突。</p>
      *
@@ -360,13 +360,9 @@ public class ProcessOutsourceServiceImpl extends ServiceImpl<ProcessOutsourceDao
                     "修改外发工序", String.valueOf(outsourceId));
         }
 
-        // 校验编码：自动编码永久锁定不可修改，手填编码不可为空且同类型唯一
+        // 校验编码：编码不可为空且同类型唯一
         String nextCode = normalizeRequiredText(merged.getCode(), "外发工序编码", "修改外发工序");
         boolean codeChanged = !Objects.equals(before.getCode(), nextCode);
-        if (codeChanged && Objects.equals(before.getAutoCode(), ProcessEnums.FLAG_YES)) {
-            throw businessError(UserErrorCode.PARAM_ERROR, "系统自动生成的外发工序编码不可修改",
-                    "修改外发工序", String.valueOf(outsourceId));
-        }
         String nextName = normalizeRequiredName(merged.getName(), "修改外发工序");
 
         // 校验交接点：面料加工固定为 6 不可改，其余类型须为 1–6 有效交接点；已被来源 3/4 生产节点引用时禁止改出 {2,4}
@@ -466,6 +462,7 @@ public class ProcessOutsourceServiceImpl extends ServiceImpl<ProcessOutsourceDao
         }
         if (codeChanged) {
             rejectIfDuplicateCode(before.getOutsourceType(), nextCode, before.getId(), "修改外发工序");
+            patch.setAutoCode(ProcessEnums.FLAG_NO);
         }
 
         // 置空补丁主键并填入期望旧版本号，交由 @Version 乐观锁插件原子校验并自增版本

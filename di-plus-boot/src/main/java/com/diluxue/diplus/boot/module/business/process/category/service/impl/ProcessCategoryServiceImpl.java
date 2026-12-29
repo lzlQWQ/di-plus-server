@@ -79,7 +79,7 @@ import java.util.stream.Collectors;
 /**
  * 工序分类树核心业务服务实现。
  *
- * <p>负责无虚拟根多级树查询与定位、自动发 PC 码与锁码、编码全局唯一与同级名称唯一、
+ * <p>负责无虚拟根多级树查询与定位、自动发 PC 码、编码全局唯一与同级名称唯一、
  * 部门/款号/款号分类跨模块权限与数据范围校验、款号全局独占核验、编辑保护不可见及已停用旧关联、
  * 同级调序、跨级防环移动及删前子分类/工序引用拦截。</p>
  *
@@ -200,7 +200,7 @@ public class ProcessCategoryServiceImpl extends ServiceImpl<ProcessCategoryDao, 
     }
 
     /**
-     * 新建工序分类节点（留空发 PC 码并锁定，校验编码全局唯一、同级名称唯一、来源权限范围及款号全局独占）。
+     * 新建工序分类节点（留空发 PC 码，校验编码全局唯一、同级名称唯一、来源权限范围及款号全局独占）。
      *
      * <p>执行流程：步骤一 -> 规范化上级、名称与编码（留空发 PC 码） ->
      * 步骤二 -> 锁定上级（非顶级时）并核验编码全局唯一与同级名称唯一 ->
@@ -277,10 +277,10 @@ public class ProcessCategoryServiceImpl extends ServiceImpl<ProcessCategoryDao, 
     }
 
     /**
-     * 编辑工序分类节点（差异更新、自动编码锁定、防环、款号全局独占与不可见/停用历史关联保护）。
+     * 编辑工序分类节点（差异更新、编码唯一性、防环、款号全局独占与不可见/停用历史关联保护）。
      *
      * <p>执行流程：步骤一 -> 锁定目标行并核对版本号 ->
-     * 步骤二 -> 通过 fieldAccess.merge 合并授权输入，自动编码拒绝改码 ->
+     * 步骤二 -> 通过 fieldAccess.merge 合并授权输入，改码时同步更新编码来源 ->
      * 步骤三 -> 若变更上级则锁树执行防环校验；校验变更后的编码与同级名称唯一 ->
      * 步骤四 -> 对显式提交的部门/款号/款号分类执行来源权限、范围、款号独占与不可见/停用历史关联保留合并 ->
      * 步骤五 -> 仅提交变化列并触发 @Version 乐观锁递增。</p>
@@ -306,9 +306,6 @@ public class ProcessCategoryServiceImpl extends ServiceImpl<ProcessCategoryDao, 
         String nextName = StringUtils.stripToNull(merged.getName());
         if (nextCode == null || nextName == null) {
             throw businessError(UserErrorCode.PARAM_ERROR, "分类编码和名称不能为空", "编辑工序分类", String.valueOf(current.getId()));
-        }
-        if (Objects.equals(current.getAutoCode(), ProcessEnums.FLAG_YES) && !Objects.equals(current.getCode(), nextCode)) {
-            throw businessError(UserErrorCode.NO_PERMISSION, "系统自动生成的编码不可修改", "编辑工序分类", String.valueOf(current.getId()));
         }
 
         Long nextParentId = merged.getParentId() == null ? ProcessEnums.ROOT_PARENT_ID : merged.getParentId();
@@ -357,7 +354,7 @@ public class ProcessCategoryServiceImpl extends ServiceImpl<ProcessCategoryDao, 
             changed = true;
         }
         if (!Objects.equals(current.getCode(), nextCode)) {
-            wrapper.set(ProcessCategoryEntity::getCode, nextCode);
+            wrapper.set(ProcessCategoryEntity::getCode, nextCode).set(ProcessCategoryEntity::getAutoCode, ProcessEnums.FLAG_NO);
             changed = true;
         }
         if (!Objects.equals(current.getName(), nextName)) {

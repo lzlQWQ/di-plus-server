@@ -55,7 +55,7 @@ public class ProcessPartUpdateDTO {
     @PositiveOrZero(groups = FieldAccess.Update.class, message = "上级部位 ID 不能为负数")
     private Long parentId;
 
-    /** 部位编码（自动编码锁定不可改）。 */
+    /** 部位编码（按修改权编辑，改码后标记为手填）。 */
     @Schema(description = "部位编码")
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     @NotBlank(groups = FieldAccess.Update.class, message = "部位编码不能为空")

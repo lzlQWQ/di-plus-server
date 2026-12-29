@@ -72,7 +72,7 @@ import java.util.stream.Collectors;
 /**
  * 工序组档案核心业务服务实现。
  *
- * <p>负责工序组无数据权限全量分页、详情、自动发 PG 码锁码新建、差异编辑、默认序同级上下移（含撞号最小连续行段重排）、
+ * <p>负责工序组无数据权限全量分页、详情、自动发 PG 码新建、差异编辑、默认序同级上下移（含撞号最小连续行段重排）、
  * 批量删除前跨表引用拦截（工序与外发工序）、受控全量导出、防泄露下拉选项与受控变更日志查询。</p>
  *
  * @author lzl
@@ -176,7 +176,7 @@ public class ProcessGroupServiceImpl extends ServiceImpl<ProcessGroupDao, Proces
     }
 
     /**
-     * 新建工序组档案（编码留空发 PG 码并锁定，手填按原文去首尾空白保存）。
+     * 新建工序组档案（编码留空发 PG 码，手填按原文去首尾空白保存）。
      *
      * <p>执行流程：步骤一 -> 规范化名称与可选编码，编码留空自动发 PG 码且标记 autoCode=1 ->
      * 步骤二 -> 核验未删除编码与名称全局唯一，留空排序号自动取当前最大序号加 1 ->
@@ -249,10 +249,10 @@ public class ProcessGroupServiceImpl extends ServiceImpl<ProcessGroupDao, Proces
     }
 
     /**
-     * 编辑工序组档案（锁行、合并受控差异字段、自动编码锁定与乐观锁更新）。
+     * 编辑工序组档案（锁行、合并受控差异字段、编码唯一性与乐观锁更新）。
      *
      * <p>执行流程：步骤一 -> 悲观锁定目标行并校验存在性与版本号 ->
-     * 步骤二 -> 通过 fieldAccess.merge 合并授权输入，自动编码拒绝改码 ->
+     * 步骤二 -> 通过 fieldAccess.merge 合并授权输入，改码时同步更新编码来源 ->
      * 步骤三 -> 规范化文本并核验变更后的编码/名称唯一性 ->
      * 步骤四 -> 仅更新实际发生变化的列，无变化直接返回不递增版本。</p>
      *
@@ -281,10 +281,6 @@ public class ProcessGroupServiceImpl extends ServiceImpl<ProcessGroupDao, Proces
         if (nextCode == null || nextName == null) {
             throw businessError(UserErrorCode.PARAM_ERROR, "工序组编码和名称不能为空", "编辑工序组", String.valueOf(current.getId()));
         }
-        // 自动生成的编码永久锁定不可修改
-        if (Objects.equals(current.getAutoCode(), ProcessEnums.FLAG_YES) && !Objects.equals(current.getCode(), nextCode)) {
-            throw businessError(UserErrorCode.NO_PERMISSION, "系统自动生成的编码不可修改", "编辑工序组", String.valueOf(current.getId()));
-        }
         String nextNameEn = StringUtils.stripToNull(merged.getNameEn());
         String nextNameTw = StringUtils.stripToNull(merged.getNameTw());
         String nextNameVi = StringUtils.stripToNull(merged.getNameVi());
@@ -304,7 +300,9 @@ public class ProcessGroupServiceImpl extends ServiceImpl<ProcessGroupDao, Proces
         // 逐列构造差异更新，支持可空列显式置 NULL
         LambdaUpdateWrapper<ProcessGroupEntity> wrapper = Wrappers.lambdaUpdate(ProcessGroupEntity.class)
                 .eq(ProcessGroupEntity::getId, current.getId());
-        wrapper.set(!Objects.equals(current.getCode(), nextCode), ProcessGroupEntity::getCode, nextCode);
+        if (!Objects.equals(current.getCode(), nextCode)) {
+            wrapper.set(ProcessGroupEntity::getCode, nextCode).set(ProcessGroupEntity::getAutoCode, ProcessEnums.FLAG_NO);
+        }
         wrapper.set(!Objects.equals(current.getName(), nextName), ProcessGroupEntity::getName, nextName);
         wrapper.set(!Objects.equals(current.getNameEn(), nextNameEn), ProcessGroupEntity::getNameEn, nextNameEn);
         wrapper.set(!Objects.equals(current.getNameTw(), nextNameTw), ProcessGroupEntity::getNameTw, nextNameTw);

@@ -49,7 +49,7 @@ public class ProcessGroupUpdateDTO {
     @PositiveOrZero(message = "版本号不能小于 0")
     private Integer version;
 
-    /** 工序组编码（自动编码锁定不可修改，手填编码显式提交时不可清空）。 */
+    /** 工序组编码（显式提交时不可清空）。 */
     @Schema(description = "工序组编码")
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     @NotBlank(groups = FieldAccess.Update.class, message = "工序组编码不能为空")

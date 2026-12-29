@@ -70,7 +70,7 @@ public class ProcessOperationVO implements UserService.AuditRow {
     @FieldProperty(kind = FieldProperty.Kind.MAP, resource = ProcessEnums.RESOURCE_PROCESS_GROUP, value = "name")
     private String groupName;
 
-    /** 工序编码（留空自动发 PO 码并锁定）。 */
+    /** 工序编码（留空自动发 PO 码）。 */
     @Schema(description = "工序编码")
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "工序编码", editable = true, order = 3)
     private String code;

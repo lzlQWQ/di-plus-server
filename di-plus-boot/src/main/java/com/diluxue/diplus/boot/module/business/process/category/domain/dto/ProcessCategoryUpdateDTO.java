@@ -57,7 +57,7 @@ public class ProcessCategoryUpdateDTO {
     @PositiveOrZero(groups = FieldAccess.Update.class, message = "上级分类 ID 不能为负数")
     private Long parentId;
 
-    /** 分类编码（自动编码锁定不可修改）。 */
+    /** 分类编码（按修改权编辑，改码后标记为手填）。 */
     @Schema(description = "分类编码")
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     @NotBlank(groups = FieldAccess.Update.class, message = "分类编码不能为空")

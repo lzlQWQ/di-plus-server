@@ -22,7 +22,7 @@ import java.util.List;
 /**
  * 外发工序新增请求参数。
  *
- * <p>加工类型与名称标注 {@code requiredOnCreate = true}；编码留空由服务端自动发放 OW 编号并锁定，
+ * <p>加工类型与名称标注 {@code requiredOnCreate = true}；编码留空由服务端自动发放 OW 编号，
  * 交接点在服务层按加工类型执行联动约束（面料固定 6、裁片默认 2、外发必填且另验 {@code sendType} 修改权）。</p>
  *
  * @author lzl

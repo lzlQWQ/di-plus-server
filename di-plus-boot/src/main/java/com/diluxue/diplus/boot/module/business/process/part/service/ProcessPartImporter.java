@@ -112,7 +112,7 @@ public class ProcessPartImporter extends AbstractExcelImporter<ProcessPartImport
         return List.of(
                 "1. 单批支持 1–1,000 行，仅支持新增导入，同类型编码或同级名称重复直接报行错误。",
                 "2. 支持同一文件内先父后子或任意行序引用上级部位编码，但不可构成循环引用。",
-                "3. 编码留空时自动生成 PT 编号并锁定。"
+                "3. 编码留空时自动生成 PT 编号。"
         );
     }
 

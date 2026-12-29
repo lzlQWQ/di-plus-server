@@ -243,14 +243,14 @@ class ProcessOutsourceServiceTest {
     }
 
     /**
-     * 验证 3 种固定加工类型同码 001 及历史码 cost-01 兼容、留空自动发 OW 码锁码、交接点与特殊工艺联动规则。
+     * 验证 3 种固定加工类型同码 001 及历史码 cost-01 兼容、留空自动发 OW 码、交接点与特殊工艺联动规则。
      *
      * <p>执行流程：步骤一 -> 裁片加工留空交接点默认 2 且留空编码自动发 OW 码、isOutsourcingIn 默认 1 ->
      * 步骤二 -> 面料加工固定交接点 6 且拒绝其他交接点，允许三类共存编码 001 及 cost-01 ->
-     * 步骤三 -> 外发加工缺 sendType 修改权报 30005、空交接点拒建、businessType 非 4 拒非空特殊工艺、编辑切非 4 自动清空并锁自动编码。</p>
+     * 步骤三 -> 外发加工缺 sendType 修改权报 30005、空交接点拒建、businessType 非 4 拒非空特殊工艺、编辑切非 4 自动清空并支持改码。</p>
      */
     @Test
-    void createAndUpdateCodeLockSendTypeAndSpecialProcessRules() {
+    void createAndUpdateCodeSendTypeAndSpecialProcessRules() {
         // 1. 裁片加工：留空编码自动发 OW 码、留空交接点默认 2、默认启用与外协入库 1
         when(bizNoUtil.generateOrderNo(BizOrderTypeEnum.PROCESS_OUTSOURCE)).thenReturn("OW2612241000010001");
         when(processOutsourceDao.selectCount(any())).thenReturn(0L);
@@ -329,7 +329,7 @@ class ProcessOutsourceServiceTest {
         assertEquals(UserErrorCode.PARAM_ERROR,
                 assertThrows(BusinessException.class, () -> service.create(badCutFlag)).getErrorCode());
 
-        // 5. 编辑约束：禁改 outsourceType、自动编码锁定禁改、businessType 从 4 切为 1 自动清空 specialProcessType
+        // 5. 编辑约束：禁改 outsourceType、改码后标记手填、businessType 从 4 切为 1 自动清空 specialProcessType
         ProcessOutsourceEntity existing = buildEntity(OUTSOURCE_ID_1,
                 ProcessEnums.OutsourceType.OUTSOURCE.getValue(), "OW2612241000010001", ProcessEnums.FLAG_YES, 2);
         existing.setBusinessType(ProcessEnums.OutsourceBusinessType.SPECIAL_PROCESS.getValue());
@@ -350,17 +350,21 @@ class ProcessOutsourceServiceTest {
         changeAutoCode.setVersion(2);
         changeAutoCode.setCode("MANUAL-01");
         RequestUtil.recordSubmittedProperties(changeAutoCode, Set.of("id", "version", "code"));
-        assertEquals(UserErrorCode.PARAM_ERROR,
-                assertThrows(BusinessException.class, () -> service.update(changeAutoCode)).getErrorCode());
+        when(processOutsourceDao.update(any(ProcessOutsourceEntity.class), any())).thenReturn(1);
+        service.update(changeAutoCode);
+        ArgumentCaptor<ProcessOutsourceEntity> recoded = ArgumentCaptor.forClass(ProcessOutsourceEntity.class);
+        verify(processOutsourceDao).update(recoded.capture(), any());
+        assertEquals("MANUAL-01", recoded.getValue().getCode());
+        assertEquals(ProcessEnums.FLAG_NO, recoded.getValue().getAutoCode());
 
         ProcessOutsourceUpdateDTO switchBizType = new ProcessOutsourceUpdateDTO();
         switchBizType.setId(OUTSOURCE_ID_1);
         switchBizType.setVersion(2);
         switchBizType.setBusinessType(ProcessEnums.OutsourceBusinessType.PRINTING.getValue());
         RequestUtil.recordSubmittedProperties(switchBizType, Set.of("id", "version", "businessType"));
-        when(processOutsourceDao.update(any(ProcessOutsourceEntity.class), any())).thenReturn(1);
         service.update(switchBizType);
-        verify(processOutsourceDao, times(1)).update(any(ProcessOutsourceEntity.class), any());
+        verify(processOutsourceDao, times(2)).update(recoded.capture(), any());
+        assertNull(recoded.getValue().getAutoCode());
     }
 
     /**

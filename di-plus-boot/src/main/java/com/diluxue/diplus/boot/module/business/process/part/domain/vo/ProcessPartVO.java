@@ -51,7 +51,7 @@ public class ProcessPartVO implements UserService.AuditRow {
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "上级部位", editable = true, order = 2)
     private Long parentId;
 
-    /** 部位编码（留空自动发 PT 码并锁定）。 */
+    /** 部位编码（留空自动发 PT 码）。 */
     @Schema(description = "部位编码")
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "部位编码", editable = true, order = 3)
     private String code;

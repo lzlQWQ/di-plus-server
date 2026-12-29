@@ -135,7 +135,7 @@ public class ProcessOperationController {
     @SaCheckPermission(value = ProcessEnums.PERM_OPERATION_UPDATE, type = "admin")
     @Operation(summary = "编辑工序档案")
     public ResponseDTO<Void> update(@Valid @RequestBody ProcessOperationUpdateDTO input) {
-        // 委托服务层执行已审核锁定、自动编码锁定、重算工序单价与部位同步
+        // 委托服务层执行已审核锁定、编码唯一性校验、重算工序单价与部位同步
         processOperationService.update(input);
         return ResponseDTO.ok();
     }

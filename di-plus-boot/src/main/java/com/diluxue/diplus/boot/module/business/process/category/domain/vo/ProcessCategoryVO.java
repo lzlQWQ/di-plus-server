@@ -43,7 +43,7 @@ public class ProcessCategoryVO implements UserService.AuditRow {
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "上级分类", editable = true, order = 1)
     private Long parentId;
 
-    /** 分类编码（留空自动发 PC 码并锁定）。 */
+    /** 分类编码（留空自动发 PC 码）。 */
     @Schema(description = "分类编码")
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "分类编码", editable = true, order = 2)
     private String code;

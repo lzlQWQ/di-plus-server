@@ -132,7 +132,7 @@ public class ProcessOutsourceController {
     @SaCheckPermission(value = ProcessEnums.PERM_OUTSOURCE_UPDATE, type = "admin")
     @Operation(summary = "编辑外发工序")
     public ResponseDTO<Void> update(@Valid @RequestBody ProcessOutsourceUpdateDTO input) {
-        // 委托服务层执行乐观锁、自动编码锁定及受控差异保存
+        // 委托服务层执行乐观锁、编码唯一性校验及受控差异保存
         processOutsourceService.update(input);
         return ResponseDTO.ok();
     }

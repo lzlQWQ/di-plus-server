@@ -39,7 +39,7 @@ public interface ProcessCategoryService extends IService<ProcessCategoryEntity> 
     ProcessCategoryVO queryDetail(Long id);
 
     /**
-     * 新建工序分类节点（留空发 PC 码并锁定，校验款号全局独占与外部来源权限范围）。
+     * 新建工序分类节点（留空发 PC 码，校验款号全局独占与外部来源权限范围）。
      *
      * @param input 经过字段权限过滤的新增请求参数
      * @return 新建工序分类主键 ID
@@ -47,7 +47,7 @@ public interface ProcessCategoryService extends IService<ProcessCategoryEntity> 
     Long create(ProcessCategoryAddDTO input);
 
     /**
-     * 编辑工序分类节点（差异更新、自动编码锁定、防环校验、款号全局独占与不可见/停用历史关联保护）。
+     * 编辑工序分类节点（差异更新、编码唯一性校验、防环校验、款号全局独占与不可见/停用历史关联保护）。
      *
      * @param input 经过字段权限过滤的编辑请求参数
      */

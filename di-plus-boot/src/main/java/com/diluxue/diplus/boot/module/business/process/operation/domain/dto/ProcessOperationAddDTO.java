@@ -54,7 +54,7 @@ public class ProcessOperationAddDTO {
     @Positive(message = "所属工序组 ID 必须为正数")
     private Long groupId;
 
-    /** 工序编码（留空自动发 PO 码并锁定）。 */
+    /** 工序编码（留空自动发 PO 码）。 */
     @Schema(description = "工序编码（留空自动发 PO 码）")
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     @Size(max = 64, message = "工序编码最多 64 字符")

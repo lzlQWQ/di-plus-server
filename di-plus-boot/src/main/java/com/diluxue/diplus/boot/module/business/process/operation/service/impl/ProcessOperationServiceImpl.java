@@ -91,7 +91,7 @@ import java.util.stream.Collectors;
 /**
  * 工序档案核心业务服务实现。
  *
- * <p>集中实现工序主档全量无数据权限同源分页（复用于部位右侧反查）、详情、自动发 PO 码锁码、
+ * <p>集中实现工序主档全量无数据权限同源分页（复用于部位右侧反查）、详情、自动发 PO 码、
  * 服务端只读工序单价计算、四标志互斥、同分类同组组末唯一、{@code process_operation_part} 唯一事实源有序维护、
  * 单级审核锁定、批量启停/移类/调序/前置工序生成、删前四重核验、19 列同步导入单事务保存及 CURRENT/ALL 导出。</p>
  *
@@ -197,7 +197,7 @@ public class ProcessOperationServiceImpl extends ServiceImpl<ProcessOperationDao
     }
 
     /**
-     * 新建工序档案（留空发 PO 码并锁定，服务端计算只读工序单价，写入唯一部位关联表）。
+     * 新建工序档案（留空发 PO 码，服务端计算只读工序单价，写入唯一部位关联表）。
      *
      * <p>执行流程：步骤一 -> 规范化名称与编码（留空发 PO 码） ->
      * 步骤二 -> 校验分类、工序组、前置工序、四标志互斥、同分类同组组末唯一、编码唯一及启用部位集合 ->
@@ -324,11 +324,11 @@ public class ProcessOperationServiceImpl extends ServiceImpl<ProcessOperationDao
     }
 
     /**
-     * 编辑工序档案（已审核锁定、差异合并、自动编码锁定、服务端重算工序单价与同步部位关联）。
+     * 编辑工序档案（已审核锁定、差异合并、编码唯一性、服务端重算工序单价与同步部位关联）。
      *
      * <p>执行流程：步骤一 -> 悲观锁行校验版本与未审核状态 ->
      * 步骤二 -> 读取现有关联部位并与锁后原值构造同型更新 DTO，执行 fieldAccess.merge ->
-     * 步骤三 -> 校验自动编码锁定、分类/工序组/前置工序、四标志互斥、组末唯一与新增部位启用态 ->
+     * 步骤三 -> 校验编码唯一性、分类/工序组/前置工序、四标志互斥、组末唯一与新增部位启用态 ->
      * 步骤四 -> 服务端重算 operationPrice，仅提交差异列及变更的部位关联（无变化直接返回）。</p>
      *
      * @param input 经过字段权限过滤的编辑请求参数
@@ -356,9 +356,6 @@ public class ProcessOperationServiceImpl extends ServiceImpl<ProcessOperationDao
         String nextName = StringUtils.stripToNull(merged.getName());
         if (nextCode == null || nextName == null) {
             throw businessError(UserErrorCode.PARAM_ERROR, "工序编码和名称不能为空", "编辑工序", String.valueOf(current.getId()));
-        }
-        if (Objects.equals(current.getAutoCode(), ProcessEnums.FLAG_YES) && !Objects.equals(current.getCode(), nextCode)) {
-            throw businessError(UserErrorCode.NO_PERMISSION, "系统自动生成的编码不可修改", "编辑工序", String.valueOf(current.getId()));
         }
         if (merged.getCategoryId() == null || merged.getGroupId() == null) {
             throw businessError(UserErrorCode.PARAM_ERROR, "所属分类和所属工序组不能为空", "编辑工序", String.valueOf(current.getId()));
@@ -401,7 +398,9 @@ public class ProcessOperationServiceImpl extends ServiceImpl<ProcessOperationDao
                 .eq(ProcessOperationEntity::getCheckState, ProcessEnums.CheckState.UNCHECKED.getValue());
         wrapper.set(!Objects.equals(current.getCategoryId(), merged.getCategoryId()), ProcessOperationEntity::getCategoryId, merged.getCategoryId());
         wrapper.set(!Objects.equals(current.getGroupId(), merged.getGroupId()), ProcessOperationEntity::getGroupId, merged.getGroupId());
-        wrapper.set(!Objects.equals(current.getCode(), nextCode), ProcessOperationEntity::getCode, nextCode);
+        if (!Objects.equals(current.getCode(), nextCode)) {
+            wrapper.set(ProcessOperationEntity::getCode, nextCode).set(ProcessOperationEntity::getAutoCode, ProcessEnums.FLAG_NO);
+        }
         wrapper.set(!Objects.equals(current.getName(), nextName), ProcessOperationEntity::getName, nextName);
         setTextDiff(wrapper, current.getNameEn(), merged.getNameEn(), ProcessOperationEntity::getNameEn);
         setTextDiff(wrapper, current.getNameTw(), merged.getNameTw(), ProcessOperationEntity::getNameTw);

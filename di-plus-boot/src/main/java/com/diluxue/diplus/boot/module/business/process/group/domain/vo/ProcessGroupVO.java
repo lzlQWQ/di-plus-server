@@ -35,7 +35,7 @@ public class ProcessGroupVO implements UserService.AuditRow {
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
     private Integer version;
 
-    /** 工序组编码（留空自动生成 PG 编号，手工编码可修改）。 */
+    /** 工序组编码（留空自动生成 PG 编号，按字段权限修改）。 */
     @Schema(description = "工序组编码")
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "工序组编码", editable = true, order = 1)
     private String code;
