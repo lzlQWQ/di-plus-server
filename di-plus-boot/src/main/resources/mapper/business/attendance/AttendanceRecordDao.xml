@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.attendance.dao.AttendanceRecordDao">
+    <!-- 冲突仅作为全局业务约束。不把范围外的冲突记录返给请求方。 -->
+    <select id="occupied" resultType="com.diluxue.diplus.boot.module.business.attendance.domain.entity.AttendanceRecordEntity">
+        SELECT id, kind, day, week_mask, start_minute, end_minute, rule_id, status
+        FROM attendance_record
+        WHERE employee_id = #{row.employeeId} AND deleted = 0 AND status = 'APPROVED'
+          AND id != #{row.id}
+          AND day BETWEEN DATE_SUB(#{row.day}, INTERVAL 6 DAY) AND DATE_ADD(#{row.day}, INTERVAL 6 DAY)
+        ORDER BY id FOR UPDATE
+    </select>
+    <select id="reference" resultType="java.lang.Long">
+        SELECT id FROM attendance_record WHERE rule_id = #{ruleId} AND deleted = 0 LIMIT 1 FOR UPDATE
+    </select>
+</mapper>

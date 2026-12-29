@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.attendance.dao.AttendanceRuleDao">
+    <select id="lockRule" resultType="com.diluxue.diplus.boot.module.business.attendance.domain.entity.AttendanceRuleEntity">
+        SELECT id, kind, name, start_minute, end_minute, break_minutes, tolerance, paid, disabled_flag, remark, version
+        FROM attendance_rule WHERE id = #{id} AND deleted = 0 FOR UPDATE
+    </select>
+</mapper>
