@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.product.label.dao.ProductLabelLineDao">
+    <!-- 批量复核规格及所属款号。引用后的撤审与清量仍允许已停用来源释放。 -->
+    <select id="sources" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductBarcodeVO">
+        SELECT s.id, s.version, s.barcode, p.code AS item_code, c.name AS color_name, z.name AS size_name
+        FROM product_sku s
+        JOIN product_item p ON p.id = s.item_id AND p.deleted = 0 AND p.owner_set_id IS NULL
+        JOIN product_item_color c ON c.id = s.item_color_id AND c.item_id = p.id AND c.deleted = 0
+        JOIN product_item_size z ON z.id = s.item_size_id AND z.item_id = p.id AND z.deleted = 0
+        <if test="active">
+            LEFT JOIN product_item_brand r ON r.id = s.item_brand_id AND r.item_id = p.id AND r.deleted = 0
+            <include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductSkuDao.visibleBrand"/>
+        </if>
+        WHERE s.deleted = 0 AND s.id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+        <include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao.scope"/>
+        <if test="active">
+            AND s.disabled_flag = 0 AND s.barcode_approved_flag = 1 AND s.barcode IS NOT NULL AND TRIM(s.barcode) != ''
+            AND p.disabled_flag = 0 AND c.disabled_flag = 0 AND z.disabled_flag = 0
+            AND ((p.split_brand_flag = 0 AND s.item_brand_id IS NULL)
+                OR (p.split_brand_flag = 1 AND b.id IS NOT NULL AND b.disabled_flag = 0))
+        </if>
+        ORDER BY s.id
+        <if test="lock">FOR SHARE</if>
+    </select>
+</mapper>
