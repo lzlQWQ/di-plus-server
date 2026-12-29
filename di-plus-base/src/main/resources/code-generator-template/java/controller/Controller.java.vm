@@ -5,6 +5,9 @@ $importClass
 #end
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
 import com.diluxue.diplus.base.common.domain.PageResult;
+#if($insertAndUpdate.isSupportInsertAndUpdate || $deleteInfo.isSupportDelete)
+import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
+#end
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.ModelAttribute;
@@ -53,6 +56,7 @@ public class Admin${name.upperCamel}Controller {
      * @param addDTO 新增入参
      * @return data 为 true 表示有数据写入，false 表示未写入；执行异常交由统一异常处理
      */
+    @RepeatSubmit
     @Operation(summary = "添加")
     @PostMapping
     @SaCheckPermission(value = "${name.moduleName}:${name.lowerCamel}:add", type = "admin")
@@ -69,6 +73,7 @@ public class Admin${name.upperCamel}Controller {
      * @param updateDTO 更新入参
      * @return data 为 true 表示有数据写入，false 表示未写入；执行异常交由统一异常处理
      */
+    @RepeatSubmit
     @Operation(summary = "更新")
     @PutMapping
     @SaCheckPermission(value = "${name.moduleName}:${name.lowerCamel}:update", type = "admin")
@@ -88,6 +93,7 @@ public class Admin${name.upperCamel}Controller {
      * @param idList 待删除主键集合
      * @return data 为 true 表示有数据写入，false 表示未写入；执行异常交由统一异常处理
      */
+    @RepeatSubmit
     @Operation(summary = "批量删除")
     @DeleteMapping
     @SaCheckPermission(value = "${name.moduleName}:${name.lowerCamel}:delete", type = "admin")
@@ -106,6 +112,7 @@ public class Admin${name.upperCamel}Controller {
      * @param ${primaryKeyFieldName} 待删除主键
      * @return data 为 true 表示有数据写入，false 表示未写入；执行异常交由统一异常处理
      */
+    @RepeatSubmit
     @Operation(summary = "单个删除")
     @DeleteMapping("/{${primaryKeyFieldName}}")
     @SaCheckPermission(value = "${name.moduleName}:${name.lowerCamel}:delete", type = "admin")

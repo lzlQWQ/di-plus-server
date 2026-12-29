@@ -19,6 +19,7 @@ import com.diluxue.diplus.base.module.support.codegenerator.domain.vo.TableColum
 import com.diluxue.diplus.base.module.support.codegenerator.domain.vo.TableConfigVO;
 import com.diluxue.diplus.base.module.support.codegenerator.domain.vo.TableVO;
 import com.diluxue.diplus.base.module.support.codegenerator.service.CodeGeneratorService;
+import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
 import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.*;
 
@@ -94,6 +95,7 @@ public class CodeGeneratorController extends SupportBaseController {
         return ResponseDTO.ok(codeGeneratorService.getTableConfig(table));
     }
 
+    @RepeatSubmit
     @Operation(summary = "更新配置信息")
     @PutMapping("/table/config")
     @ResponseBody

@@ -9,6 +9,7 @@ import com.diluxue.diplus.base.module.support.codegenerator.domain.model.CodeDel
 import com.diluxue.diplus.base.module.support.codegenerator.domain.model.CodeField;
 import com.diluxue.diplus.base.module.support.codegenerator.domain.model.CodeInsertAndUpdate;
 import com.diluxue.diplus.base.module.support.codegenerator.service.CodeGeneratorTemplateService;
+import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
 import com.diluxue.diplus.base.module.support.codegenerator.service.variable.backend.MenuVariableService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -63,6 +64,13 @@ class CodeGeneratorPermissionTest {
         CodeGeneratorTemplateService templates = templates();
         // 后端实际输出作为本次权限对照的基准。
         String controller = templates.generate("sample_record", "java/controller/Controller.java", config);
+        // 写接口按配置裁剪，每个实际生成的写操作都要防连点，分页查询不加提交锁。
+        long writes = Pattern.compile("@(?:Post|Put|Delete)Mapping").matcher(controller).results().count();
+        assertEquals(writes, Pattern.compile("@RepeatSubmit").matcher(controller).results().count());
+        assertEquals(writes, Pattern.compile("@RepeatSubmit\\s+@Operation\\([^\\n]+\\)\\s+@(?:Post|Put|Delete)Mapping")
+                .matcher(controller).results().count());
+        // 全只读配置无需防重依赖，写接口必须引用项目实际使用的注解。
+        assertEquals(writes > 0, controller.contains("import " + RepeatSubmit.class.getName() + ";"));
         // SQL 与前端分别经过各自的变量服务及正式 Velocity 模板。
         String sql = templates.generate("sample_record", "sql/Menu.sql", config);
         // 列表包含顶部操作、详情与自动查询入口。
