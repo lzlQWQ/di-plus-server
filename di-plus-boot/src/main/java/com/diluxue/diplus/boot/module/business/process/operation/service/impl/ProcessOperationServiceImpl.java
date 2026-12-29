@@ -33,6 +33,7 @@ import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeL
 import com.diluxue.diplus.base.module.support.datachangelog.dao.DataChangeLogDao;
 import com.diluxue.diplus.base.module.support.datachangelog.domain.dto.query.DataChangeLogQueryDTO;
 import com.diluxue.diplus.base.module.support.datachangelog.domain.vo.DataChangeLogVO;
+import com.diluxue.diplus.boot.module.business.aps.node.dao.ApsNodeDao;
 import com.diluxue.diplus.boot.module.business.process.category.dao.ProcessCategoryDao;
 import com.diluxue.diplus.boot.module.business.process.category.domain.entity.ProcessCategoryEntity;
 import com.diluxue.diplus.boot.module.business.process.category.service.ProcessCategoryService;
@@ -104,6 +105,9 @@ public class ProcessOperationServiceImpl extends ServiceImpl<ProcessOperationDao
         implements ProcessOperationService {
     @jakarta.annotation.Resource
     private com.diluxue.diplus.boot.module.system.design.PageDesignService pageFields;
+
+    @jakarta.annotation.Resource
+    private ApsNodeDao apsNodeDao;
 
 
     /** 日志归属业务名称常量。 */
@@ -924,6 +928,11 @@ public class ProcessOperationServiceImpl extends ServiceImpl<ProcessOperationDao
             }
             if (super.baseMapper.existsOutsourceRef(id)) {
                 throw businessError(UserErrorCode.PARAM_ERROR, "工序已被外发工序关联，无法删除",
+                        "删除工序档案", String.valueOf(id));
+            }
+            // 锁内反向引用检查：存在未删除排产生产节点引用目标工序时禁止删除
+            if (apsNodeDao != null && apsNodeDao.existsByProcessId(id)) {
+                throw businessError(UserErrorCode.PARAM_ERROR, "工序已被生产节点引用，无法删除",
                         "删除工序档案", String.valueOf(id));
             }
         }

@@ -589,6 +589,7 @@ public class TradeOrderExcelVO {
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "sizeUnit")
     private String sizeUnit;
 
+    /** 生产周期方案（已绑定周期按来源可见范围在查询与视图层裁剪，未绑定历史文本沿用订单权限）。 */
     @ExcelProperty("生产周期方案")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "periodName")
     private String periodName;

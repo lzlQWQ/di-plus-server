@@ -43,6 +43,13 @@ public interface TradeOrderService {
     void releaseProduction(ProductionReleaseDTO input);
     /** 隔离模拟取数，禁止向外部发出请求。 */
     TradeOrderVO productionSandbox(Long id);
+    /**
+     * 按订单交期与所选生产周期试算预览生产订单周期节点计划完成日期（仅生产订单可用，不写库、不发号）。
+     *
+     * @param input 未落库单头草稿、周期 ID 及人工节点差异
+     * @return 按新增、更新、保留分组的预览视图与来源版本依据
+     */
+    ProductionMilestonePreviewVO previewMilestones(ProductionMilestonePreviewDTO input);
     String create(TradeOrderAddDTO input);
     /**
      * 按已审样品订单转一张有效生产草稿。来源变动、重复转单或权限不足整笔回滚。

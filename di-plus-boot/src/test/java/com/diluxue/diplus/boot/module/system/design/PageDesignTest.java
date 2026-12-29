@@ -2,28 +2,43 @@ package com.diluxue.diplus.boot.module.system.design;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.MybatisXMLMapperBuilder;
-import org.apache.ibatis.io.Resources;
-import com.diluxue.diplus.base.common.domain.UserPermission;
-import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.RequestUser;
-import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.base.common.domain.UserPermission;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
-import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum;
+import com.diluxue.diplus.boot.module.business.design.controller.admin.PageRecordController;
 import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsStep;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemTechVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemVO;
 import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemTechService;
-import org.springframework.mock.web.MockHttpServletResponse;
-import org.springframework.mock.web.MockMultipartFile;
-import org.springframework.test.util.ReflectionTestUtils;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import com.diluxue.diplus.boot.module.system.openapi.OpenRoutes;
+import jakarta.servlet.http.HttpServletResponse;
+import org.apache.ibatis.io.Resources;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.mock.web.MockServletContext;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.web.context.support.StaticWebApplicationContext;
+import org.springframework.web.multipart.MultipartFile;
+import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
+import java.math.BigDecimal;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 import static com.diluxue.diplus.boot.module.system.design.PageDesignService.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -1194,5 +1209,394 @@ class PageDesignTest {
         var args = new java.util.ArrayList<Object>();
         assertTrue(tests.getFirst().correlatedConditions(args).contains("rv.row_id=pv.row_id"));
         assertEquals(List.of("ext_124","0.00000011"),args);
+    }
+
+    /**
+     * 核对排产三档的页面模块配置、明细分组映射、可设计/受保护字段分离、主字段校验类型与审计枚举。
+     *
+     * 执行流程：步骤一 -> 验证三档 PageModule 元数据、分组名、权限前缀与数据范围 ->
+     * 步骤二 -> 验证 DetailColumn 分组定义、独立物理行组键与父组权限映射 ->
+     * 步骤三 -> 验证 configurable 与 protectedFields 互斥及 FieldRule.mainKind 数值/文本/空类型分派 ->
+     * 步骤四 -> 验证三档 DataChangeLogBusinessTypeEnum 稳定编码唯一性。
+     */
+    @Test
+    void apsModulesRegisterDetailSectionsFieldRulesAndAuditTypes() {
+        // 核对三档在 PageModule 中的表名、投影列、数据范围及开放平台组名配置。
+        assertEquals("生产节点", PageModule.apsNode.title);
+        assertEquals("aps:node:", PageModule.apsNode.prefix);
+        assertEquals("aps_node", PageModule.apsNode.table);
+        assertEquals("name", PageModule.apsNode.nameField);
+        assertEquals("排产档案·生产节点", PageModule.apsNode.group());
+        assertEquals(DataScopeTypeEnum.APS_NODE, PageModule.apsNode.scope());
+        assertEquals("design:apsNode:webhook", PageModule.apsNode.webhookPermission());
+        assertTrue(PageModule.apsNode.aps());
+        assertFalse(PageModule.apsNode.projection());
+
+        assertEquals("生产流程", PageModule.apsWorkflow.title);
+        assertEquals("aps:workflow:", PageModule.apsWorkflow.prefix);
+        assertEquals("aps_workflow", PageModule.apsWorkflow.table);
+        assertEquals("name", PageModule.apsWorkflow.nameField);
+        assertEquals("排产档案·生产流程", PageModule.apsWorkflow.group());
+        assertEquals(DataScopeTypeEnum.APS_WORKFLOW, PageModule.apsWorkflow.scope());
+        assertEquals("design:apsWorkflow:webhook", PageModule.apsWorkflow.webhookPermission());
+        assertTrue(PageModule.apsWorkflow.aps());
+
+        assertEquals("生产周期", PageModule.apsPeriod.title);
+        assertEquals("aps:period:", PageModule.apsPeriod.prefix);
+        assertEquals("aps_period", PageModule.apsPeriod.table);
+        assertEquals("name", PageModule.apsPeriod.nameField);
+        assertEquals("排产档案·生产周期", PageModule.apsPeriod.group());
+        assertEquals(DataScopeTypeEnum.APS_PERIOD, PageModule.apsPeriod.scope());
+        assertEquals("design:apsPeriod:webhook", PageModule.apsPeriod.webhookPermission());
+        assertTrue(PageModule.apsPeriod.aps());
+
+        // 验证三档明细组注册及父组权限映射，保证四个独立物理表组不混用行键。
+        assertTrue(DetailColumn.sections("apsNode").isEmpty());
+        assertEquals(Map.of("rows", "流程节点", "calculations", "推算目标", "terms", "推算参与项", "children", "流程子节点"),
+                DetailColumn.sections("apsWorkflow"));
+        assertEquals(Map.of("rows", "周期明细", "children", "周期子节点"), DetailColumn.sections("apsPeriod"));
+        for (String section : List.of("rows", "calculations", "terms", "children")) {
+            assertEquals(section, DetailColumn.group(section), section);
+        }
+        assertEquals("rows", DetailColumn.permission("rows"));
+        assertEquals("calculations", DetailColumn.permission("calculations"));
+        assertEquals("terms", DetailColumn.permission("terms"));
+        assertEquals("children", DetailColumn.permission("children"));
+
+        // 核对三档可设计字段与系统受保护必填字段互不重叠。
+        assertEquals(Set.of("name"), protectedFields("apsNode"));
+        assertEquals(Set.of("name", "orderType"), protectedFields("apsWorkflow"));
+        assertEquals(Set.of("name", "workflowId"), protectedFields("apsPeriod"));
+        for (String module : List.of("apsNode", "apsWorkflow", "apsPeriod")) {
+            // 取出可配置字段集，确保不包含系统必填和基础内部列。
+            Set<String> keys = configurable(module);
+            assertFalse(keys.isEmpty(), module);
+            assertTrue(Collections.disjoint(keys, protectedFields(module)), module);
+            assertTrue(Collections.disjoint(keys, List.of("id", "version", "deleted", "disabledFlag")), module);
+        }
+
+        // 核对所有排产数字字段归类为 NUMBER，包括以 Id 结尾的普通整数 externalId。
+        List<String> numberFields = List.of("externalId", "sortOrder", "reachRate", "fullCapacityRate",
+                "previousDayRate", "flexibleDays", "fabricWarningDays", "accessoryWarningDays", "expiryLeadDays");
+        for (String key : numberFields) {
+            assertEquals(Kind.NUMBER, FieldRule.mainKind(key), key);
+        }
+        // 核对排产可选文本字段保持 TEXT。
+        for (String key : List.of("shortName", "remark")) {
+            assertEquals(Kind.TEXT, FieldRule.mainKind(key), key);
+        }
+        // 核对所有枚举、字典编码、关联主键、集合键及开关均返回 null，避免误套文本规则。
+        List<String> nonRuleFields = List.of("nodeType", "orderType", "sourceType", "dateType", "dateSource",
+                "termType", "materialSource", "processGroupType", "sendType", "processMatchType", "reportNodeCode",
+                "finishPercentType", "qtySource", "actualRateType", "handoverQtyType", "releaseStockType",
+                "reverseDateType", "startDateCalc", "orderClass", "billTag", "reportType", "forwardDateType",
+                "delayDayType", "workflowId", "processGroupId", "externalProcessId", "processId",
+                "categoryIds", "sendDepartmentIds", "onlineFlag", "disabledFlag", "manualFinishFlag");
+        for (String key : nonRuleFields) {
+            assertNull(FieldRule.mainKind(key), key);
+        }
+
+        // 核对三档数据变更日志业务编码唯一且与数据范围编码保持一致。
+        assertEquals(801, DataChangeLogBusinessTypeEnum.APS_NODE.getValue());
+        assertEquals(802, DataChangeLogBusinessTypeEnum.APS_WORKFLOW.getValue());
+        assertEquals(803, DataChangeLogBusinessTypeEnum.APS_PERIOD.getValue());
+        long distinctAuditCodes = Arrays.stream(DataChangeLogBusinessTypeEnum.values())
+                .map(DataChangeLogBusinessTypeEnum::getValue).distinct().count();
+        assertEquals(DataChangeLogBusinessTypeEnum.values().length, distinctAuditCodes);
+    }
+
+    /**
+     * 验证排产空表发布、设计权与业务写权分离、发布版本核对及隐藏列保留。
+     *
+     * 执行流程：步骤一 -> 以仅持有设计权、无业务写权账号在空表发布主档文本及四类明细列 ->
+     * 步骤二 -> 验证普通无字段权读者读不到未授权动态列 ->
+     * 步骤三 -> 验证流程 terms 与周期 rows 在新建父记录时沿用原资源写权、校验新增必填并保留隐藏列 ->
+     * 步骤四 -> 验证节点新建主字段值规则与 verifyRevision 对过期发布版本的拦截。
+     */
+    @Test
+    void apsEmptyTablePublishRevisionAndRowPermissionsWorkWithoutCreateVariant() {
+        // 构造不具超级管理员身份的设计师会话，仅授予查询和页面设计权。
+        RequestUser designer = mock(RequestUser.class);
+        when(designer.getAdministratorFlag()).thenReturn(false);
+        when(designer.getUserId()).thenReturn(31L);
+        RequestUtil.setRequestUser(designer);
+        try {
+            // 准备空表初始页面布局与可用字典选项。
+            String workflow = "apsWorkflow";
+            PageDesignDao.Page emptyWorkflow = new PageDesignDao.Page(workflow, 1, "{\"fields\":[],\"actions\":[]}");
+            when(dao.pages()).thenReturn(List.of(emptyWorkflow));
+            when(dao.current(workflow)).thenReturn(emptyWorkflow);
+            when(dao.dictionaries()).thenReturn(List.of(new PageDesignDao.Choice("301", "工艺标签", "tag")));
+            when(dao.choices(eq("tag"), anyBoolean())).thenReturn(List.of(new PageDesignDao.Choice("1", "标准", "S")));
+            // 仅授予字段、明细与必填权而未授布局权时，新增上表列（inList=true）应被拒绝。
+            grant("aps:workflow:query", "design:apsWorkflow:edit", "design:apsWorkflow:fields",
+                    "design:apsWorkflow:rows", "design:apsWorkflow:required", "design:apsWorkflow:publish");
+
+            // 发布主档文本与明细数值、日期、字典单选、字典多选共五类动态字段。
+            List<Field> publishedFields = List.of(
+                    new Field(null, "流程说明", Kind.TEXT, null, "record", true, true, true, false, true),
+                    new Field(null, "工时系数", Kind.NUMBER, null, "rows.rows", true, false, true, true, true),
+                    new Field(null, "生效日期", Kind.DATE, null, "rows.calculations", true, false, true, false, true),
+                    new Field(null, "参与标签", Kind.SINGLE, "tag", "rows.terms", true, false, true, true, true),
+                    new Field(null, "子项标签", Kind.MULTI, "tag", "rows.children", true, false, true, false, true));
+            Publication draft = new Publication(1, publishedFields, List.of(), Appearance.safe(null));
+            assertThrows(BusinessException.class, () -> service.publish(workflow, draft));
+            // 补齐布局权（仍无任何业务写权）后，空表可正常发布全部主档与明细动态列。
+            grant("aps:workflow:query", "design:apsWorkflow:edit", "design:apsWorkflow:fields",
+                    "design:apsWorkflow:layout", "design:apsWorkflow:rows", "design:apsWorkflow:required",
+                    "design:apsWorkflow:publish");
+            ArgumentCaptor<String> capturedLayout = ArgumentCaptor.forClass(String.class);
+            when(dao.publish(eq(workflow), eq(1), capturedLayout.capture(), eq(31L))).thenReturn(1);
+            service.publish(workflow, draft);
+
+            // 模拟发布升级到版本 2，验证草稿旧版本被 verifyRevision 拦下。
+            PageDesignDao.Page revised = new PageDesignDao.Page(workflow, 2, capturedLayout.getValue());
+            when(dao.pages()).thenReturn(List.of(revised));
+            when(dao.current(workflow)).thenReturn(revised);
+            assertDoesNotThrow(() -> service.verifyRevision(workflow, 2));
+            assertThrows(BusinessException.class, () -> service.verifyRevision(workflow, 1));
+
+            // 同一设计师未获业务字段查看权时，运行态 schema 不暴露已发布字段。
+            assertTrue(service.schema(workflow).fields().isEmpty());
+
+            // 提取已发布的推算参与项字段编码，验证 terms 走独立父组 terms 且不依赖 apsWorkflowCreate。
+            String termCode = decode(revised).fields().stream()
+                    .filter(f -> "rows.terms".equals(f.anchor())).findFirst().orElseThrow().code();
+            DetailColumn termRow = mock(DetailColumn.class);
+            when(termRow.getRowExtensions()).thenReturn(Map.of(termCode, List.of("1")));
+            List<Long> newOldKey = Collections.singletonList(null);
+            // 仅授予列查看和新增填写权但缺少父组 terms 权限时拒绝写入。
+            when(access.canView(workflow, termCode)).thenReturn(true);
+            when(access.canEdit(workflow, termCode + "_new")).thenReturn(true);
+            assertThrows(BusinessException.class, () -> service.saveRows(
+                    workflow, 10L, "terms", List.of(termRow), newOldKey, List.of(101L), true));
+            // 补齐父组 terms 的查看与修改权后，新建父记录无需 apsWorkflowCreate 即可保存。
+            when(access.canView(workflow, "terms")).thenReturn(true);
+            when(access.canEdit(workflow, "terms")).thenReturn(true);
+            assertTrue(service.saveRows(workflow, 10L, "terms", List.of(termRow), newOldKey, List.of(101L), true));
+
+            // 变更原行时撤回动态列查看权，验证隐藏列在换键迁移中完整保留不丢失。
+            when(dao.detailCells(eq(workflow), eq(10L), any())).thenReturn(
+                    List.of(new PageDesignDao.DetailCell(101L, termCode, 0, "1")));
+            when(access.canView(workflow, termCode)).thenReturn(false);
+            when(termRow.getRowExtensions()).thenReturn(Map.of());
+            assertTrue(service.saveRows(workflow, 10L, "terms", List.of(termRow), List.of(101L), List.of(102L), false));
+
+            // 验证生产节点新建时主字段校验沿用 apsNode 写权而非 apsNodeCreate。
+            String node = "apsNode";
+            PageDesignDao.Page nodePage = new PageDesignDao.Page(node, 1, """
+                    {"fields":[],"actions":[],"appearance":{"order":[],"hidden":[],"formHidden":[],"buttons":[],
+                    "requiredFields":["sortOrder"],"valueRules":{"reachRate":{"kind":"NUMBER","min":"0","max":"100","scale":2}}}}
+                    """);
+            when(dao.current(node)).thenReturn(nodePage);
+            when(access.canView(node, "sortOrder")).thenReturn(true);
+            when(access.canEdit(node, "sortOrder")).thenReturn(true);
+            when(access.canView(node, "reachRate")).thenReturn(true);
+            when(access.canEdit(node, "reachRate")).thenReturn(true);
+            FieldAccess.Definition sortDef = new FieldAccess.Definition(node, "生产节点", "sortOrder", "序号", true);
+            FieldAccess.Definition rateDef = new FieldAccess.Definition(node, "生产节点", "reachRate", "达成率", true);
+            when(access.definition(node, "sortOrder")).thenReturn(sortDef);
+            when(access.definition(node, "reachRate")).thenReturn(rateDef);
+            record NodeDraft(Integer sortOrder, BigDecimal reachRate) {
+                public Integer getSortOrder() { return sortOrder; }
+                public BigDecimal getReachRate() { return reachRate; }
+            }
+            assertThrows(BusinessException.class, () -> service.validateRequired(node, new NodeDraft(null, null), null));
+            assertThrows(BusinessException.class, () -> service.validateRequired(node, new NodeDraft(0, new BigDecimal("100.01")), null));
+            assertDoesNotThrow(() -> service.validateRequired(node, new NodeDraft(0, new BigDecimal("0.00")), null));
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
+    /**
+     * 验证排产三档按更新权和启用状态返回可编辑标记、通用写入与主档文件入口被拦截、明细草稿保留及开放路由分类。
+     *
+     * 执行流程：步骤一 -> 离线解析 PageRecordDao.xml 验证三档表名、name 投影、范围及可编辑 SQL 分支 ->
+     * 步骤二 -> 验证 PageRecordController 拦截三档通用更新和主档导入导出 ->
+     * 步骤三 -> 验证 PageRecords.list 按更新权传递 writable，同时 update 拦截三档且 excel 仅放行流程和周期草稿 ->
+     * 步骤四 -> 装载仅含 PageRecordController 的 MVC 上下文验证 OpenRoutes 分类与路由过滤。
+     *
+     * @throws Exception XML 加载或 MVC 初始化失败时抛出
+     */
+    @Test
+    void apsGenericRecordEndpointsBlockWritesAndMainFilesWhileKeepingDesignReadAndDetailDraft() throws Exception {
+        // 解析真实工作区映射 XML，核对排产三张主表查询投影、范围及按更新权和周期启用状态生成的可编辑标记。
+        MybatisConfiguration configuration = new MybatisConfiguration();
+        String xmlPath = "mapper/system/design/PageRecordDao.xml";
+        try (var in = Resources.getResourceAsStream(xmlPath)) {
+            new MybatisXMLMapperBuilder(in, configuration, xmlPath, configuration.getSqlFragments()).parse();
+        }
+        var rowsStmt = configuration.getMappedStatement(PageRecordDao.class.getName() + ".rows");
+        ResolvedDataScope selfScope = new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 19L, List.of());
+        for (PageModule module : List.of(PageModule.apsNode, PageModule.apsWorkflow, PageModule.apsPeriod)) {
+            // 有更新权（writable=true）时：节点与流程返回 TRUE，周期按 t.disabled_flag=0 拦截禁用记录。
+            PageRecords.Query editableQuery = new PageRecords.Query(module.name(), module.source, module.table, module.kind,
+                    false, false, false, true, true, selfScope, List.of(), null, null, List.of(), 0, 20, null, false, false, null);
+            String editableSql = rowsStmt.getBoundSql(editableQuery).getSql().replaceAll("\\s+", " ");
+            assertTrue(editableSql.contains("FROM " + module.table + " t"), editableSql);
+            assertTrue(editableSql.contains("t.name label"), editableSql);
+            assertTrue(editableSql.contains("NULL code"), editableSql);
+            assertTrue(editableSql.contains("t.deleted=0"), editableSql);
+            assertTrue(editableSql.replace(" ", "").contains("t.create_by=?"), editableSql);
+            String expectedEditable = module == PageModule.apsPeriod ? "( t.disabled_flag=0 ) editable" : "( TRUE ) editable";
+            assertTrue(editableSql.contains(expectedEditable), editableSql);
+
+            // 无更新权（writable=false）时：三张表在 SQL 层一律返回 FALSE。
+            PageRecords.Query readonlyQuery = new PageRecords.Query(module.name(), module.source, module.table, module.kind,
+                    false, false, false, true, false, selfScope, List.of(), null, null, List.of(), 0, 20, null, false, false, null);
+            String readonlySql = rowsStmt.getBoundSql(readonlyQuery).getSql().replaceAll("\\s+", " ");
+            assertTrue(readonlySql.contains("( FALSE ) editable"), readonlySql);
+        }
+
+        // 验证控制器层对三档通用更新、主档导出与主档导入全部直接拦截且不触及底层服务。
+        PageRecords mockRecords = mock(PageRecords.class);
+        PageWorkbook mockWorkbook = mock(PageWorkbook.class);
+        PageRecordController controller = new PageRecordController(mockRecords, mockWorkbook, mock(WebhookService.class), null, null);
+        PageRecords.Patch patch = new PageRecords.Patch(1L, 0, 1, Map.of());
+        HttpServletResponse response = mock(HttpServletResponse.class);
+        MultipartFile file = mock(MultipartFile.class);
+        for (PageModule module : List.of(PageModule.apsNode, PageModule.apsWorkflow, PageModule.apsPeriod)) {
+            assertEquals(UserErrorCode.PARAM_ERROR,
+                    assertThrows(BusinessException.class, () -> controller.updateValues(module, patch)).getErrorCode());
+            assertEquals(UserErrorCode.PARAM_ERROR,
+                    assertThrows(BusinessException.class, () -> controller.exportFields(module, null, null, false, response)).getErrorCode());
+            assertEquals(UserErrorCode.PARAM_ERROR,
+                    assertThrows(BusinessException.class, () -> controller.importFields(module, file)).getErrorCode());
+        }
+        verifyNoInteractions(mockRecords, mockWorkbook);
+
+        // 验证服务层按更新权驱动 list 的 writable 标志，同时继续拦截三档通用更新与节点工作簿。
+        PageRecordDao recordDao = mock(PageRecordDao.class);
+        DataScopeResolver scopeResolver = mock(DataScopeResolver.class);
+        when(scopeResolver.read(any())).thenReturn(selfScope);
+        when(recordDao.count(any())).thenReturn(0L);
+        PageRecords realRecords = new PageRecords(service, dao, recordDao, access,
+                scopeResolver, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+        RequestUser user = mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(false);
+        when(user.getUserId()).thenReturn(19L);
+        RequestUtil.setRequestUser(user);
+        try {
+            when(dao.pages()).thenReturn(List.of(
+                    new PageDesignDao.Page("apsNode", 1, "{\"fields\":[],\"actions\":[]}"),
+                    new PageDesignDao.Page("apsWorkflow", 1, "{\"fields\":[],\"actions\":[]}"),
+                    new PageDesignDao.Page("apsPeriod", 1, "{\"fields\":[],\"actions\":[]}")));
+            grant("aps:node:query", "aps:node:update", "aps:node:export", "aps:node:import",
+                    "aps:workflow:query", "aps:workflow:update", "aps:workflow:export", "aps:workflow:import",
+                    "aps:period:query", "aps:period:update", "aps:period:export", "aps:period:import");
+            // 具备更新权时，三档查询传递给 DAO 的 writable 为 true，支撑详情页编辑态内嵌动态字段。
+            ArgumentCaptor<PageRecords.Query> queryCaptor = ArgumentCaptor.forClass(PageRecords.Query.class);
+            for (PageModule module : List.of(PageModule.apsNode, PageModule.apsWorkflow, PageModule.apsPeriod)) {
+                realRecords.list(module, null, null, 1, 20, List.of(1L));
+                assertThrows(BusinessException.class, () -> realRecords.update(module, List.of(patch)));
+            }
+            verify(recordDao, times(3)).count(queryCaptor.capture());
+            for (PageRecords.Query captured : queryCaptor.getAllValues()) {
+                assertTrue(captured.writable(), captured.module());
+            }
+            assertThrows(BusinessException.class, () -> realRecords.excel(PageModule.apsNode, false));
+            assertThrows(BusinessException.class, () -> realRecords.excel(PageModule.apsNode, true));
+            assertEquals(1, realRecords.excel(PageModule.apsWorkflow, false).revision());
+            assertEquals(1, realRecords.excel(PageModule.apsWorkflow, true).revision());
+            assertEquals(1, realRecords.excel(PageModule.apsPeriod, false).revision());
+            assertEquals(1, realRecords.excel(PageModule.apsPeriod, true).revision());
+            // 缺少更新权时，三档 list 查询传递 writable=false，且周期明细草稿导入必须被拒绝。
+            reset(recordDao);
+            when(recordDao.count(any())).thenReturn(0L);
+            grant("aps:node:query", "aps:workflow:query", "aps:period:query", "aps:period:import");
+            ArgumentCaptor<PageRecords.Query> readonlyCaptor = ArgumentCaptor.forClass(PageRecords.Query.class);
+            for (PageModule module : List.of(PageModule.apsNode, PageModule.apsWorkflow, PageModule.apsPeriod)) {
+                realRecords.list(module, null, null, 1, 20, List.of(1L));
+            }
+            verify(recordDao, times(3)).count(readonlyCaptor.capture());
+            for (PageRecords.Query captured : readonlyCaptor.getAllValues()) {
+                assertFalse(captured.writable(), captured.module());
+            }
+            assertThrows(BusinessException.class, () -> realRecords.excel(PageModule.apsPeriod, true));
+        } finally {
+            RequestUtil.remove();
+        }
+
+        // 构造轻量 MVC 映射验证 OpenRoutes 的 aps 分类及排产通用写/文件路由排除。
+        try (StaticWebApplicationContext context = new StaticWebApplicationContext()) {
+            context.setServletContext(new MockServletContext());
+            context.getBeanFactory().registerSingleton("pageRecordController", controller);
+            context.refresh();
+            RequestMappingHandlerMapping mapping = new RequestMappingHandlerMapping();
+            mapping.setApplicationContext(context);
+            mapping.afterPropertiesSet();
+            OpenRoutes routes = new OpenRoutes(mapping);
+            routes.afterSingletonsInstantiated();
+            Set<String> keys = routes.catalog().stream().map(OpenRoutes.Route::key)
+                    .collect(Collectors.toSet());
+            Map<String, OpenRoutes.Group> groups = routes.groups("", "").stream()
+                    .collect(Collectors.toMap(OpenRoutes.Group::name, g -> g));
+            for (PageModule module : List.of(PageModule.apsNode, PageModule.apsWorkflow, PageModule.apsPeriod)) {
+                String base = "/openapi/pageFields/" + module.name();
+                assertTrue(keys.contains("GET " + base + "/extensions"), base);
+                assertTrue(keys.contains("GET " + base + "/page"), base);
+                assertTrue(keys.contains("POST " + base + "/webhook-events"), base);
+                assertFalse(keys.contains("PUT " + base + "/values"), base);
+                assertFalse(keys.contains("GET " + base + "/export"), base);
+                assertFalse(keys.contains("POST " + base + "/import"), base);
+                assertEquals("排产档案", groups.get(module.group()).category());
+            }
+        }
+    }
+
+    /**
+     * 验证页面设计表存在当前版本未登记资源（含未来新版扩展字段）时，权限目录与动态字段查询均安全跳过不报错。
+     *
+     * 执行流程：步骤一 -> 构造包含已登记款号资源、未登记 salesOrder 及未知属性未来资源的查询结果 ->
+     * 步骤二 -> 注册扩展定义回调并触发目录拉取，核对未登记资源被跳过且已登记动态及关联人员定义完整保留 ->
+     * 步骤三 -> 授予查询与字段查看权后调用 schema，核对正常业务动态字段读取不受影响。
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void unregisteredDatabaseResourcesAreIgnoredWithoutBreakingCatalogOrDesign() {
+        // 已登记的款号资源，同时包含普通动态字段和动态人员字段
+        PageDesignDao.Page registered = new PageDesignDao.Page(RESOURCE, 2, """
+                {"fields":[
+                  {"code":"ext_123","name":"IP","kind":"MULTI","dictionary":"ip","anchor":"name","searchable":true,"inList":true,"active":true},
+                  {"code":"ext_456","name":"协作人","kind":"USER","anchor":"name","searchable":true,"inList":false,"active":true}
+                ],"actions":[]}
+                """);
+        // 当前版本 PageModule 尚未登记的共享库资源，直接复现登录加载字段目录时的未知枚举场景
+        PageDesignDao.Page salesOrder = new PageDesignDao.Page("salesOrder", 0, "{\"fields\":[],\"actions\":[]}");
+        // 模拟更高版本带有当前未识别 JSON 属性的未知资源，验证未登记资源不会触发反序列化异常
+        PageDesignDao.Page futureResource = new PageDesignDao.Page("futureModule", 1,
+                "{\"fields\":[],\"actions\":[],\"futureExtensionFlag\":true}");
+        // 注入包含已登记与未登记资源的混合页面列表
+        when(dao.pages()).thenReturn(List.of(registered, salesOrder, futureResource));
+
+        // 触发扩展字段定义注册并捕获回调，复现登录阶段 FieldAccess.catalog() 的真实调用链
+        ArgumentCaptor<Supplier<List<FieldAccess.Definition>>> supplierCaptor = ArgumentCaptor.forClass(Supplier.class);
+        service.register();
+        verify(access).setExtensionDefinitions(supplierCaptor.capture());
+
+        // 执行扩展目录构建并验证不会抛出未知枚举或反序列化异常
+        List<FieldAccess.Definition> definitions = assertDoesNotThrow(() -> supplierCaptor.getValue().get());
+        // 核对未登记资源既不进入字段目录，也不生成本人关联只读目录
+        assertFalse(definitions.stream().anyMatch(d -> "salesOrder".equals(d.resourceCode())
+                || "salesOrderRelated".equals(d.resourceCode())
+                || "futureModule".equals(d.resourceCode())));
+        // 核对已登记款号资源的动态字段、新增填写项及本人关联只读项均完整保留
+        assertTrue(definitions.stream().anyMatch(d -> RESOURCE.equals(d.resourceCode()) && KEY.equals(d.fieldCode())));
+        assertTrue(definitions.stream().anyMatch(d -> RESOURCE.equals(d.resourceCode()) && (KEY + "_new").equals(d.fieldCode())));
+        assertTrue(definitions.stream().anyMatch(d -> (RESOURCE + "Related").equals(d.resourceCode()) && "technologistId".equals(d.fieldCode())));
+        assertTrue(definitions.stream().anyMatch(d -> (RESOURCE + "Related").equals(d.resourceCode()) && "ext_456".equals(d.fieldCode())));
+
+        // 授予款号查询与字段查看权，验证存在未登记库记录时运行态 schema 读取保持正常
+        grant("product:item:query");
+        try {
+            when(access.canView(RESOURCE, KEY)).thenReturn(true);
+            Schema schema = service.schema(RESOURCE);
+            assertEquals(2, schema.revision());
+            assertEquals(1, schema.fields().size());
+            assertEquals(KEY, schema.fields().getFirst().field().code());
+        } finally {
+            RequestUtil.remove();
+        }
     }
 }

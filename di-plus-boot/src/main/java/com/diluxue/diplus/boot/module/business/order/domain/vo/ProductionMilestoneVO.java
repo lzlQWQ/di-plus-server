@@ -28,15 +28,32 @@ public class ProductionMilestoneVO implements DetailColumn {
     @SerializeAsString
     private Long id;
 
+    /** 关联生产节点主键，沿用节点名称查看权并按来源可见范围裁剪。 */
+    @SerializeAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "nodeName")
+    private Long nodeId;
+
     /** 节点名称。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "节点名称", editable = true, order = 1)
     private String nodeName;
 
+    /** 自动排入来源的生产流程行主键，沿用节点名称查看权并按来源可见范围裁剪。 */
+    @SerializeAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "nodeName")
+    private Long workflowRowId;
+
     /** 计划日期。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "计划日期", editable = true, order = 2)
     private LocalDate plannedDate;
+
+    /** 计划日期手调标志（只读展示：0 未手调、1 已手调，沿用计划日期查看权）。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "plannedDate")
+    private Integer manualAdjustedFlag;
 
     /** 实际日期。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)

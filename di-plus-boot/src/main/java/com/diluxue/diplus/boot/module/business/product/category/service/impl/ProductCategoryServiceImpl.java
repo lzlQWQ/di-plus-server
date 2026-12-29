@@ -19,6 +19,7 @@ import com.diluxue.diplus.base.common.util.BeanUtil;
 import com.diluxue.diplus.base.common.util.DateUtil;
 import com.diluxue.diplus.base.common.util.PageUtil;
 import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.aps.period.dao.ApsPeriodDao;
 import com.diluxue.diplus.boot.module.business.process.category.dao.ProcessCategoryDao;
 import com.diluxue.diplus.boot.module.business.product.category.dao.ProductCategoryDao;
 import com.diluxue.diplus.boot.module.business.product.category.domain.dto.ProductCategoryAddDTO;
@@ -62,6 +63,9 @@ public class ProductCategoryServiceImpl extends ServiceImpl<ProductCategoryDao, 
 
     @Resource
     private ProcessCategoryDao processCategoryDao;
+
+    @Resource
+    private ApsPeriodDao apsPeriodDao;
 
 
     /** 前移指令，对应从当前排序位置移至上一个可见位置。 */
@@ -325,6 +329,10 @@ public class ProductCategoryServiceImpl extends ServiceImpl<ProductCategoryDao, 
      * @throws BusinessException 校验失败或数据超出授权范围时拒绝操作
      */
     private void changeDeletion(ProductCategoryEntity row, boolean deleted, ResolvedDataScope scope) {
+        // 执行删除切换前再次核验有效生产周期引用，防止任何删除入口遗漏反向保护。
+        if (deleted && apsPeriodDao != null && apsPeriodDao.existsByCategoryId(row.getId())) {
+            throw failure(UserErrorCode.PARAM_ERROR, "款号分类已被生产周期引用，无法删除", row.getId());
+        }
         // 自定义 SQL 与普通更新使用同一操作者和业务时区。
         row.setUpdateBy(RequestUtil.getRequestUserId());
         row.setUpdateTime(DateUtil.now());
@@ -569,6 +577,10 @@ public class ProductCategoryServiceImpl extends ServiceImpl<ProductCategoryDao, 
         // 反向删除保护：存在未删除工序分类关联当前款号分类时禁止删除
         if (processCategoryDao != null && processCategoryDao.existsByItemCategoryId(row.getId())) {
             throw failure(UserErrorCode.PARAM_ERROR, "款号分类已被工序分类引用，无法删除", row.getId());
+        }
+        // 反向删除保护：存在未删除生产周期关联当前款号分类时禁止删除
+        if (apsPeriodDao != null && apsPeriodDao.existsByCategoryId(row.getId())) {
+            throw failure(UserErrorCode.PARAM_ERROR, "款号分类已被生产周期引用，无法删除", row.getId());
         }
         // 逻辑删除保留原业务唯一键。
         changeDeletion(row, true, scope);

@@ -1,0 +1,570 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- 排产档案生产节点分页、导出、加锁、调序、aps_node_ref 批量维护与双向引用检查 SQL 映射 -->
+<mapper namespace="com.diluxue.diplus.boot.module.business.aps.node.dao.ApsNodeDao">
+
+    <!-- 生产节点视图公共投影列（不写数据库生成列 active_name） -->
+    <sql id="nodeViewColumns">
+        n.id,
+        n.version,
+        n.name,
+        n.short_name,
+        n.external_id,
+        n.node_type,
+        n.order_type,
+        n.sort_order,
+        n.remark,
+        n.source_type,
+        n.date_type,
+        n.date_source,
+        n.term_type,
+        n.material_source,
+        n.main_material_flag,
+        n.close_need_qty_flag,
+        n.process_group_type,
+        n.process_group_id,
+        n.send_type,
+        n.external_process_id,
+        n.process_id,
+        n.process_match_type,
+        n.online_flag,
+        n.report_node_code,
+        n.reach_rate,
+        n.full_capacity_rate,
+        n.previous_day_rate,
+        n.finish_percent_type,
+        n.qty_source,
+        n.actual_rate_type,
+        n.handover_qty_type,
+        n.manual_finish_flag,
+        n.order_closed_flag,
+        n.merge_flag,
+        n.by_finish_qty_flag,
+        n.precise_time_flag,
+        n.release_stock_type,
+        n.create_by,
+        n.create_time,
+        n.update_by,
+        n.update_time
+    </sql>
+
+    <!-- 生产节点数据权限范围过滤（按建档部门 n.department_id 与创建人 n.create_by 控制） -->
+    <sql id="nodeDataScopeCondition">
+        <choose>
+            <when test="dataScope != null and dataScope.kind != null and dataScope.kind.name() == 'ALL'"/>
+            <when test="dataScope != null and dataScope.kind != null and dataScope.kind.name() == 'SELF'
+                    and dataScope.userId != null">
+                AND n.create_by = #{dataScope.userId}
+            </when>
+            <when test="dataScope != null and dataScope.kind != null and dataScope.kind.name() == 'DEPARTMENTS'
+                    and dataScope.departmentIds != null and !dataScope.departmentIds.isEmpty()">
+                AND n.department_id IN
+                <foreach collection="dataScope.departmentIds" item="departmentId" open="(" separator="," close=")">
+                    #{departmentId}
+                </foreach>
+            </when>
+            <when test="dataScope != null and dataScope.kind != null and dataScope.kind.name() == 'SELF_OR_DEPARTMENTS'
+                    and dataScope.userId != null and dataScope.departmentIds != null and !dataScope.departmentIds.isEmpty()">
+                AND (n.create_by = #{dataScope.userId} OR n.department_id IN
+                    <foreach collection="dataScope.departmentIds" item="departmentId" open="(" separator="," close=")">
+                        #{departmentId}
+                    </foreach>
+                )
+            </when>
+            <otherwise>
+                AND 1 = 0
+            </otherwise>
+        </choose>
+    </sql>
+
+    <!-- 无表别名更新语句复用的数据权限范围条件 -->
+    <sql id="plainNodeDataScopeCondition">
+        <choose>
+            <when test="dataScope != null and dataScope.kind != null and dataScope.kind.name() == 'ALL'"/>
+            <when test="dataScope != null and dataScope.kind != null and dataScope.kind.name() == 'SELF'
+                    and dataScope.userId != null">
+                AND create_by = #{dataScope.userId}
+            </when>
+            <when test="dataScope != null and dataScope.kind != null and dataScope.kind.name() == 'DEPARTMENTS'
+                    and dataScope.departmentIds != null and !dataScope.departmentIds.isEmpty()">
+                AND department_id IN
+                <foreach collection="dataScope.departmentIds" item="departmentId" open="(" separator="," close=")">
+                    #{departmentId}
+                </foreach>
+            </when>
+            <when test="dataScope != null and dataScope.kind != null and dataScope.kind.name() == 'SELF_OR_DEPARTMENTS'
+                    and dataScope.userId != null and dataScope.departmentIds != null and !dataScope.departmentIds.isEmpty()">
+                AND (create_by = #{dataScope.userId} OR department_id IN
+                    <foreach collection="dataScope.departmentIds" item="departmentId" open="(" separator="," close=")">
+                        #{departmentId}
+                    </foreach>
+                )
+            </when>
+            <otherwise>
+                AND 1 = 0
+            </otherwise>
+        </choose>
+    </sql>
+
+    <!-- 生产节点分页与导出共用过滤条件（含逻辑删除、数据范围、动态字段、查询区与静态表头筛选） -->
+    <sql id="nodeQueryWhere">
+        WHERE n.deleted = 0
+        <include refid="nodeDataScopeCondition"/>
+        <include refid="com.diluxue.diplus.boot.module.system.design.PageRecordDao.businessFilters">
+            <property name="pk" value="n.id"/>
+            <property name="resource" value="apsNode"/>
+        </include>
+        <if test="query != null">
+            <if test="query.name != null and query.name != ''">
+                AND n.name LIKE CONCAT('%', #{query.name}, '%') ESCAPE '\\'
+            </if>
+            <if test="query.orderType != null">
+                AND n.order_type = #{query.orderType}
+            </if>
+            <if test="query.applicableOrderType != null">
+                AND (n.order_type IS NULL OR n.order_type = #{query.applicableOrderType})
+            </if>
+            <if test="query.excludeSubProcess != null and query.excludeSubProcess">
+                AND (n.node_type IS NULL OR n.node_type &lt;&gt; 7)
+            </if>
+            <if test="query.headerFilters != null and !query.headerFilters.isEmpty()">
+                <foreach collection="query.headerFilters" item="hf">
+                    <choose>
+                        <when test="hf.field == 'name'">
+                            AND n.name LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'shortName'">
+                            AND n.short_name LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'externalId'">
+                            AND CAST(n.external_id AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'nodeType'">
+                            AND CAST(n.node_type AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'orderType'">
+                            <choose>
+                                <when test="hf.value == '__NULL__'">
+                                    AND n.order_type IS NULL
+                                </when>
+                                <otherwise>
+                                    AND CAST(n.order_type AS CHAR) = #{hf.value}
+                                </otherwise>
+                            </choose>
+                        </when>
+                        <when test="hf.field == 'sortOrder'">
+                            AND CAST(n.sort_order AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'remark'">
+                            AND n.remark LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'sourceType'">
+                            AND CAST(n.source_type AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'dateType'">
+                            AND CAST(n.date_type AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'dateSource'">
+                            AND CAST(n.date_source AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'termType'">
+                            AND CAST(n.term_type AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'materialSource'">
+                            AND CAST(n.material_source AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'mainMaterialFlag'">
+                            AND CAST(n.main_material_flag AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'closeNeedQtyFlag'">
+                            AND CAST(n.close_need_qty_flag AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'processGroupType'">
+                            AND CAST(n.process_group_type AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'sendType'">
+                            AND CAST(n.send_type AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'processMatchType'">
+                            AND CAST(n.process_match_type AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'onlineFlag'">
+                            AND CAST(n.online_flag AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'reportNodeCode'">
+                            AND n.report_node_code LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'reachRate'">
+                            AND CAST(n.reach_rate AS DECIMAL(5,2)) = CAST(#{hf.value} AS DECIMAL(5,2))
+                        </when>
+                        <when test="hf.field == 'fullCapacityRate'">
+                            AND CAST(n.full_capacity_rate AS DECIMAL(8,4)) = CAST(#{hf.value} AS DECIMAL(8,4))
+                        </when>
+                        <when test="hf.field == 'previousDayRate'">
+                            AND CAST(n.previous_day_rate AS DECIMAL(8,4)) = CAST(#{hf.value} AS DECIMAL(8,4))
+                        </when>
+                        <when test="hf.field == 'finishPercentType'">
+                            AND CAST(n.finish_percent_type AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'qtySource'">
+                            AND CAST(n.qty_source AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'actualRateType'">
+                            AND CAST(n.actual_rate_type AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'handoverQtyType'">
+                            AND CAST(n.handover_qty_type AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'manualFinishFlag'">
+                            AND CAST(n.manual_finish_flag AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'orderClosedFlag'">
+                            AND CAST(n.order_closed_flag AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'mergeFlag'">
+                            AND CAST(n.merge_flag AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'byFinishQtyFlag'">
+                            AND CAST(n.by_finish_qty_flag AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'preciseTimeFlag'">
+                            AND CAST(n.precise_time_flag AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'releaseStockType'">
+                            AND CAST(n.release_stock_type AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'createByName'">
+                            AND EXISTS (
+                                SELECT 1 FROM `user` u_cb
+                                WHERE u_cb.id = n.create_by AND u_cb.deleted = 0
+                                  AND u_cb.real_name LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                            )
+                        </when>
+                        <when test="hf.field == 'createTime'">
+                            AND DATE_FORMAT(n.create_time, '%Y-%m-%d %H:%i:%s') LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'updateByName'">
+                            AND EXISTS (
+                                SELECT 1 FROM `user` u_ub
+                                WHERE u_ub.id = n.update_by AND u_ub.deleted = 0
+                                  AND u_ub.real_name LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                            )
+                        </when>
+                        <when test="hf.field == 'updateTime'">
+                            AND DATE_FORMAT(n.update_time, '%Y-%m-%d %H:%i:%s') LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <otherwise>
+                            AND 1 = 0
+                        </otherwise>
+                    </choose>
+                </foreach>
+            </if>
+        </if>
+    </sql>
+
+    <!-- 静态表头排序与默认稳定全序（序号升序、同号创建时间降序、同刻主键降序） -->
+    <sql id="nodeOrderBy">
+        ORDER BY
+        <if test="query != null and query.headerSort != null">
+            <choose>
+                <when test="query.headerSort.field == 'name'">
+                    n.name <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'shortName'">
+                    n.short_name <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'externalId'">
+                    n.external_id <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'nodeType'">
+                    n.node_type <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'orderType'">
+                    n.order_type <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'sortOrder'">
+                    n.sort_order <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'sourceType'">
+                    n.source_type <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'reachRate'">
+                    n.reach_rate <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'createTime'">
+                    n.create_time <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+                <when test="query.headerSort.field == 'updateTime'">
+                    n.update_time <if test="query.headerSort.asc">ASC</if><if test="!query.headerSort.asc">DESC</if>,
+                </when>
+            </choose>
+        </if>
+        n.sort_order ASC, n.create_time DESC, n.id DESC
+    </sql>
+
+    <select id="queryPage" resultType="com.diluxue.diplus.boot.module.business.aps.node.domain.vo.ApsNodeVO">
+        SELECT
+            <include refid="nodeViewColumns"/>
+        FROM aps_node n
+        <include refid="nodeQueryWhere"/>
+        <include refid="nodeOrderBy"/>
+    </select>
+
+    <select id="queryExportList" resultType="com.diluxue.diplus.boot.module.business.aps.node.domain.vo.ApsNodeVO">
+        SELECT
+            <include refid="nodeViewColumns"/>
+        FROM aps_node n
+        <include refid="nodeQueryWhere"/>
+        <include refid="nodeOrderBy"/>
+        LIMIT #{limit}
+    </select>
+
+    <select id="lockNodes" resultType="com.diluxue.diplus.boot.module.business.aps.node.domain.entity.ApsNodeEntity"
+            flushCache="true" useCache="false">
+        SELECT
+            id, name, short_name, external_id, node_type, order_type, sort_order, remark,
+            source_type, date_type, date_source, term_type, material_source, main_material_flag,
+            close_need_qty_flag, process_group_type, process_group_id, send_type,
+            external_process_id, process_id, process_match_type, online_flag, report_node_code,
+            reach_rate, full_capacity_rate, previous_day_rate, finish_percent_type, qty_source,
+            actual_rate_type, handover_qty_type, manual_finish_flag, order_closed_flag,
+            merge_flag, by_finish_qty_flag, precise_time_flag, release_stock_type,
+            department_id, version, deleted, create_by, create_time, update_by, update_time
+        FROM aps_node
+        WHERE deleted = 0
+          AND id IN
+          <foreach collection="ids" item="itemId" open="(" separator="," close=")">
+              #{itemId}
+          </foreach>
+        ORDER BY id ASC
+        FOR UPDATE
+    </select>
+
+    <select id="selectAllForOrderMove"
+            resultType="com.diluxue.diplus.boot.module.business.aps.node.domain.entity.ApsNodeEntity"
+            flushCache="true" useCache="false">
+        SELECT
+            id, name, sort_order, department_id, version, create_by, create_time
+        FROM aps_node
+        WHERE deleted = 0
+        ORDER BY sort_order ASC, create_time DESC, id DESC
+        FOR UPDATE
+    </select>
+
+    <select id="selectMaxSortOrder" resultType="java.lang.Integer">
+        SELECT MAX(sort_order)
+        FROM aps_node
+        WHERE deleted = 0
+    </select>
+
+    <update id="updateSortOrder">
+        UPDATE aps_node
+        SET sort_order = #{sortOrder},
+            version = version + 1,
+            update_by = #{updateBy},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND deleted = 0
+          AND version = #{expectedVersion}
+        <include refid="plainNodeDataScopeCondition"/>
+    </update>
+
+    <update id="softDeleteByIdAndVersion">
+        UPDATE aps_node
+        SET deleted = 1,
+            version = version + 1,
+            update_by = #{updateBy},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND deleted = 0
+          AND version = #{expectedVersion}
+        <include refid="plainNodeDataScopeCondition"/>
+    </update>
+
+    <select id="queryRefs" resultType="com.diluxue.diplus.boot.module.business.aps.node.dao.ApsNodeDao$RefRow"
+            flushCache="true" useCache="false">
+        SELECT id, node_id, ref_type, ref_id
+        FROM aps_node_ref
+        WHERE deleted = 0
+          AND node_id IN
+          <foreach collection="ids" item="nodeId" open="(" separator="," close=")">
+              #{nodeId}
+          </foreach>
+        ORDER BY id ASC
+    </select>
+
+    <update id="softDeleteRefs">
+        UPDATE aps_node_ref
+        SET deleted = 1,
+            update_by = #{updateBy},
+            update_time = #{updateTime}
+        WHERE node_id = #{nodeId}
+          AND ref_type = #{refType}
+          AND deleted = 0
+        <if test="refIds != null and !refIds.isEmpty()">
+            AND ref_id IN
+            <foreach collection="refIds" item="refId" open="(" separator="," close=")">
+                #{refId}
+            </foreach>
+        </if>
+    </update>
+
+    <update id="softDeleteAllRefsByNodeIds">
+        UPDATE aps_node_ref
+        SET deleted = 1,
+            update_by = #{updateBy},
+            update_time = #{updateTime}
+        WHERE deleted = 0
+          AND node_id IN
+          <foreach collection="nodeIds" item="nodeId" open="(" separator="," close=")">
+              #{nodeId}
+          </foreach>
+    </update>
+
+    <insert id="insertRefs">
+        INSERT INTO aps_node_ref (id, node_id, ref_type, ref_id, deleted, create_by, create_time, update_by, update_time)
+        VALUES
+        <foreach collection="rows" item="row" separator=",">
+            (#{row.id}, #{row.nodeId}, #{row.refType}, #{row.refId}, 0, #{operatorId}, #{now}, #{operatorId}, #{now})
+        </foreach>
+    </insert>
+
+    <select id="referenced" resultType="boolean" flushCache="true" useCache="false">
+        SELECT (
+            EXISTS (SELECT 1 FROM partner_factory_node WHERE deleted = 0 AND node_id = #{id} FOR SHARE)
+            OR EXISTS (SELECT 1 FROM aps_workflow_row WHERE deleted = 0 AND node_id = #{id} FOR SHARE)
+            OR EXISTS (SELECT 1 FROM aps_workflow_child WHERE deleted = 0 AND node_id = #{id} FOR SHARE)
+        )
+    </select>
+
+    <select id="existsWorkflowChildrenUnderNode" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS (
+            SELECT 1
+            FROM aps_workflow_row r
+            INNER JOIN aps_workflow_child c ON c.workflow_row_id = r.id AND c.deleted = 0
+            WHERE r.deleted = 0
+              AND r.node_id = #{id}
+            FOR SHARE
+        )
+    </select>
+
+    <select id="existsAsWorkflowChild" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS (
+            SELECT 1
+            FROM aps_workflow_child
+            WHERE deleted = 0
+              AND node_id = #{id}
+            FOR SHARE
+        )
+    </select>
+
+    <select id="existsPeriodRowUsingNode" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS (
+            SELECT 1
+            FROM aps_workflow_row r
+            INNER JOIN aps_period_row pr ON pr.workflow_row_id = r.id AND pr.deleted = 0
+            INNER JOIN aps_period p ON p.id = pr.period_id AND p.deleted = 0
+            WHERE r.deleted = 0
+              AND r.node_id = #{id}
+            FOR SHARE
+        )
+    </select>
+
+    <select id="existsIncompatibleWorkflowOrderType" resultType="boolean" flushCache="true" useCache="false">
+        SELECT (
+            EXISTS (
+                SELECT 1
+                FROM aps_workflow_row r
+                INNER JOIN aps_workflow w ON w.id = r.workflow_id AND w.deleted = 0
+                WHERE r.deleted = 0
+                  AND r.node_id = #{id}
+                  AND w.order_type &lt;&gt; #{orderType}
+                FOR SHARE
+            )
+            OR EXISTS (
+                SELECT 1
+                FROM aps_workflow_child c
+                INNER JOIN aps_workflow_row r ON r.id = c.workflow_row_id AND r.deleted = 0
+                INNER JOIN aps_workflow w ON w.id = r.workflow_id AND w.deleted = 0
+                WHERE c.deleted = 0
+                  AND c.node_id = #{id}
+                  AND w.order_type &lt;&gt; #{orderType}
+                FOR SHARE
+            )
+        )
+    </select>
+
+    <select id="existsByProcessId" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS (
+            SELECT 1
+            FROM aps_node
+            WHERE deleted = 0
+              AND process_id = #{processId}
+            FOR SHARE
+        )
+    </select>
+
+    <select id="existsByExternalProcessIds" resultType="boolean" flushCache="true" useCache="false">
+        SELECT (
+            EXISTS (
+                SELECT 1
+                FROM aps_node
+                WHERE deleted = 0
+                  AND external_process_id IN
+                  <foreach collection="ids" item="extId" open="(" separator="," close=")">
+                      #{extId}
+                  </foreach>
+                FOR SHARE
+            )
+            OR EXISTS (
+                SELECT 1
+                FROM aps_node_ref r
+                INNER JOIN aps_node n ON n.id = r.node_id AND n.deleted = 0
+                WHERE r.deleted = 0
+                  AND r.ref_type = 6
+                  AND r.ref_id IN
+                  <foreach collection="ids" item="extId" open="(" separator="," close=")">
+                      #{extId}
+                  </foreach>
+                FOR SHARE
+            )
+        )
+    </select>
+
+    <select id="existsByExternalProcessInSources" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS (
+            SELECT 1
+            FROM aps_node
+            WHERE deleted = 0
+              AND external_process_id = #{externalProcessId}
+              AND source_type IN
+              <foreach collection="sourceTypes" item="srcType" open="(" separator="," close=")">
+                  #{srcType}
+              </foreach>
+            FOR SHARE
+        )
+    </select>
+
+    <select id="existsByMaterialCategoryId" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS (
+            SELECT 1
+            FROM aps_node_ref r
+            INNER JOIN aps_node n ON n.id = r.node_id AND n.deleted = 0
+            WHERE r.deleted = 0
+              AND r.ref_type IN (4, 5)
+              AND r.ref_id = #{categoryId}
+            FOR SHARE
+        )
+    </select>
+
+    <select id="existsByProcessGroupId" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS (
+            SELECT 1
+            FROM aps_node
+            WHERE deleted = 0
+              AND process_group_id = #{groupId}
+            FOR SHARE
+        )
+    </select>
+
+</mapper>

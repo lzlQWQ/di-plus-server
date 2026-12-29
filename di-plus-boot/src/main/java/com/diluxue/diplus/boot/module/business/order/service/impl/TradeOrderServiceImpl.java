@@ -26,10 +26,22 @@ import com.diluxue.diplus.boot.module.business.order.domain.vo.*;
 import com.diluxue.diplus.boot.module.business.order.dao.*;
 import com.diluxue.diplus.boot.module.business.order.service.*;
 import java.util.stream.Collectors;
-import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.boot.module.business.srm.selection.service.SrmSelectionService;
+import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.PageResult;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.base.common.domain.UserPermission;
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.*;
+import com.diluxue.diplus.boot.module.business.aps.node.dao.ApsNodeDao;
+import com.diluxue.diplus.boot.module.business.aps.period.dao.ApsPeriodDao;
+import com.diluxue.diplus.boot.module.business.aps.period.domain.entity.ApsPeriodEntity;
+import com.diluxue.diplus.boot.module.business.aps.period.domain.vo.ApsPeriodVO;
+import com.diluxue.diplus.boot.module.business.aps.period.service.ApsPeriodService;
+import com.diluxue.diplus.boot.module.business.aps.workflow.dao.ApsWorkflowDao;
+import com.diluxue.diplus.boot.module.business.aps.workflow.domain.entity.ApsWorkflowEntity;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.diluxue.diplus.boot.module.system.design.PageWorkbook;
 import java.util.*;
@@ -48,10 +60,11 @@ import org.springframework.beans.factory.ObjectProvider;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
-import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.base.module.support.file.service.FileService;
 import com.diluxue.diplus.base.module.support.file.constant.FileFolderTypeEnum;
 import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
+import jakarta.annotation.Resource;
 import static com.diluxue.diplus.boot.module.business.order.service.OrderKind.*;
 import static com.diluxue.diplus.boot.module.business.order.service.OrderReferences.check;
 
@@ -72,7 +85,7 @@ public class TradeOrderServiceImpl implements TradeOrderService {
     @Resource
     private MaterialPlanService materialPlans;
     @jakarta.annotation.Resource
-    private com.diluxue.diplus.boot.module.system.design.PageDesignService pageFields;
+    private PageDesignService pageFields;
     /** 在采购金额计算前和生产用料落库前统一匹配。 */
     @jakarta.annotation.Resource
     private com.diluxue.diplus.boot.module.business.material.pricing.service.PricingMatch pricingMatch;
@@ -91,6 +104,38 @@ public class TradeOrderServiceImpl implements TradeOrderService {
     private PurchaseAutomation purchases;
     @Resource
     private PurchaseReview purchaseReview;
+
+    @Resource
+    private ApsPeriodService apsPeriodService;
+
+    @Resource
+    private ApsPeriodDao apsPeriodDao;
+
+    @Resource
+    private ApsWorkflowDao apsWorkflowDao;
+
+    @Resource
+    private ApsNodeDao apsNodeDao;
+
+    /** 标记当前线程正处于整批导入事务内，区分导入方案重验与网页选方案操作权。 */
+    private static final ThreadLocal<Boolean> IMPORTING = new ThreadLocal<>();
+
+    /** 重排预览与保存必须具备查看权的单头日期、周期天数与方案字段列表。 */
+    private static final List<String> SCHEDULE_HEADER_VIEW_FIELDS = List.of(
+            "orderDate", "plannedOfflineDate", "exFactoryDate", "deliveryDate", "cycleDays", "periodName");
+
+    /** 供同包单元测试装配排产与动态字段依赖，保持既有 16 参构造签名向后兼容。 */
+    void bindApsDependencies(ApsPeriodService apsPeriodService, ApsPeriodDao apsPeriodDao,
+                             ApsWorkflowDao apsWorkflowDao, ApsNodeDao apsNodeDao,
+                             PageDesignService pageFields) {
+        this.apsPeriodService = apsPeriodService;
+        this.apsPeriodDao = apsPeriodDao;
+        this.apsWorkflowDao = apsWorkflowDao;
+        this.apsNodeDao = apsNodeDao;
+        if (pageFields != null) {
+            this.pageFields = pageFields;
+        }
+    }
 
     private final DemandLedger demand;
     private final TradeOrderDao orders;
@@ -120,8 +165,14 @@ public class TradeOrderServiceImpl implements TradeOrderService {
                 : refs.matchingItems(query.getItemKeyword().strip());
         var sourceScope = current() != PRODUCTION_ORDER && StringUtils.isNotBlank(query.getPo())
                 && refs.productionSourceKeys().contains("po") ? resolver.resolve(PRODUCTION_ORDER.scope) : null;
+        // 生产订单先解析关联排产周期的读权限与读范围，确保计数、关键词、表头筛选、排序与导出共用同一方案名可见规则。
+        boolean canReadPeriod = current() == PRODUCTION_ORDER
+                && hasPermission(ApsPeriodEntity.PERM_QUERY)
+                && fields.canView(ApsPeriodEntity.RESOURCE, "name");
+        ResolvedDataScope periodScope = canReadPeriod ? resolver.read(DataScopeTypeEnum.APS_PERIOD) : null;
         // 先校验动态字段可见性、可筛选性与值类型，再与单头范围共同参与计数、分页和导出。
-        var wrapper = query.toWrapper(itemIds, sourceScope).eq(TradeOrderEntity::getKind, current().name());
+        var wrapper = query.toWrapper(itemIds, sourceScope, periodScope, canReadPeriod)
+                .eq(TradeOrderEntity::getKind, current().name());
         if (StringUtils.isNotBlank(query.getExtensionFilter())) {
             for (var filter : pageFields.filters(current().resource, query.getExtensionFilter())) {
                 applyExtensionFilter(wrapper, current().resource, filter);
@@ -344,6 +395,10 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         users.fillAuditNames(result, current().resource, detail);
         fillFinanceNames(result, detail);
         var referenceAccess = refs.accessFor(result);
+        // 生产订单按来源周期查询权、名称查看权与 APS_PERIOD 读范围裁剪已绑定方案，未绑定历史纯文本不受影响
+        if (current() == PRODUCTION_ORDER) {
+            protectBoundPeriods(result);
+        }
         Map<Long, List<OrderLineVO>> grouped = Map.of();
         if (!includeLines && !result.isEmpty() && fields.canView("fabricPurchase", "lines")) fillSummaries(result);
         if (includeLines && !result.isEmpty() && fields.canView("fabricPurchase", "lines")) {
@@ -755,7 +810,17 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         // 申购与生产共用禁止录入采购结算子表的规则。
         settlement.create(row, input, current() == PRODUCTION_ORDER || current().requisition());
         alignPictures(row, null, row.getOrderPictureNotes() != null, row.getOrderPictureSort() != null);
-        snapshots.create(row, input, current() == PRODUCTION_ORDER);
+        boolean production = current() == PRODUCTION_ORDER;
+        if (!production) {
+            check(input.getPeriodId() == null
+                    && (input.getRemovedMilestoneIds() == null || input.getRemovedMilestoneIds().isEmpty())
+                    && input.getMilestoneReschedule() == null, "采购单不能填写生产专用字段");
+        }
+        // 生产订单先按固定表序锁定并核验关联周期方案与重排依据，再组装周期节点完整组
+        Set<Long> manualNodeIds = production
+                ? snapshots.collectNewManualNodeIds(List.of(), input.getMilestones(), true) : Set.of();
+        ApsPeriodVO lockedPeriod = production ? resolveAndLockPeriodForCreate(row, input, manualNodeIds) : null;
+        ProductionSnapshots.MilestonePlan milestonePlan = snapshots.create(row, input, lockedPeriod, production);
         save(row,null,list,List.of());
         // 手工、导入、库存预警和计划等均在主从插入后按真实行键记草稿，异常与来源占用一起回滚。
         if (current() == FABRIC_PURCHASE || current() == ACCESSORY_PURCHASE) {
@@ -772,9 +837,13 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         if (input.getRatioPlans() != null && !input.getRatioPlans().isEmpty()) check(row.getRatioPlans() != null, "该明细不适用于当前单据");
         if (input.getRatioPlans() != null && !input.getRatioPlans().isEmpty()) pageFields.saveRows(current().resource,row.getId(),"ratioPlans",input.getRatioPlans(),
                 Collections.nCopies(input.getRatioPlans().size(), null), row.getRatioPlans().stream().map(r -> r.getId()).toList(),true);
-        if (input.getMilestones() != null && !input.getMilestones().isEmpty()) check(row.getMilestones() != null, "该明细不适用于当前单据");
-        if (input.getMilestones() != null && !input.getMilestones().isEmpty()) pageFields.saveRows(current().resource,row.getId(),"milestones",input.getMilestones(),
-                Collections.nCopies(input.getMilestones().size(), null), row.getMilestones().stream().map(r -> r.getId()).toList(),true);
+        if (milestonePlan != null) {
+            // 新行取得真实雪花主键后，将与最终行序等长对齐的完整组交给动态列服务保存
+            pageFields.saveRows(current().resource, row.getId(), "milestones",
+                    milestonePlan.detailColumns(),
+                    milestonePlan.oldKeys(),
+                    milestonePlan.rows().stream().map(ProductionMilestoneEntity::getId).toList(), true);
+        }
         if (input.getInstallments() != null && !input.getInstallments().isEmpty()) check(row.getInstallments() != null, "该明细不适用于当前单据");
         if (input.getInstallments() != null && !input.getInstallments().isEmpty()) pageFields.saveRows(current().resource,row.getId(),"installments",input.getInstallments(),
                 Collections.nCopies(input.getInstallments().size(), null), row.getInstallments().stream().map(r -> r.getId()).toList(),true);
@@ -854,7 +923,20 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         boolean sort = fields.submitted(input,"orderPictureSort") && fields.canEdit("fabricPurchase","orderPictureSort");
         if (notes || sort) check(fields.canView("fabricPurchase", "orderPictures"), "请先取得单据图片查看权限");
         alignPictures(row, old, notes, sort);
-        snapshots.update(row, old, input, current() == PRODUCTION_ORDER);
+        boolean production = current() == PRODUCTION_ORDER;
+        if (!production) {
+            check(row.getPeriodId() == null
+                    && (input.getRemovedMilestoneIds() == null || input.getRemovedMilestoneIds().isEmpty())
+                    && input.getMilestoneReschedule() == null, "采购单不能填写生产专用字段");
+        }
+        // 生产订单先按固定表序锁定并核验方案变更与重排依据，再执行完整组增量合并与锁内重算复验
+        Set<Long> manualNodeIds = Set.of();
+        if (production && input.getMilestones() != null
+                && input.getMilestones().stream().anyMatch(m -> m != null && m.getNodeId() != null)) {
+            manualNodeIds = snapshots.collectNewManualNodeIds(snapshots.loadMilestones(old.getId()), input.getMilestones(), false);
+        }
+        ApsPeriodVO lockedPeriod = production ? resolveAndLockPeriodForUpdate(row, old, input, manualNodeIds) : null;
+        ProductionSnapshots.MilestonePlan milestonePlan = snapshots.update(row, old, input, lockedPeriod, production);
         boolean changed = save(row,old,list,existing);
         boolean extra = false;
         if (input.getLines() != null) {
@@ -877,10 +959,13 @@ public class TradeOrderServiceImpl implements TradeOrderService {
             extra |= pageFields.saveRows(current().resource,old.getId(),"ratioPlans",input.getRatioPlans(),
                     input.getRatioPlans().stream().map(r -> r.getId()).toList(), row.getRatioPlans().stream().map(r -> r.getId()).toList(),false);
         }
-        if (input.getMilestones() != null) {
+        if (milestonePlan != null) {
             check(row.getMilestones() != null && fields.canEdit("fabricPurchase","milestones"), "无权修改明细或明细不适用于当前单据");
-            extra |= pageFields.saveRows(current().resource,old.getId(),"milestones",input.getMilestones(),
-                    input.getMilestones().stream().map(r -> r.getId()).toList(), row.getMilestones().stream().map(r -> r.getId()).toList(),false);
+            // 仅将已补齐原行与真实新主键的完整周期节点组交给动态列保存，避免未改动行动态列被误删
+            extra |= pageFields.saveRows(current().resource, old.getId(), "milestones",
+                    milestonePlan.detailColumns(),
+                    milestonePlan.oldKeys(),
+                    milestonePlan.rows().stream().map(ProductionMilestoneEntity::getId).toList(), false);
         }
         if (input.getInstallments() != null) {
             check(row.getInstallments() != null && fields.canEdit("fabricPurchase","installments"), "无权修改明细或明细不适用于当前单据");
@@ -1089,7 +1174,10 @@ public class TradeOrderServiceImpl implements TradeOrderService {
                 }
             }
         }
-        if (current() != PRODUCTION_ORDER) validateSources(list, existing);
+        if (current() != PRODUCTION_ORDER) {
+            check(row.getPeriodId() == null, "采购单不能填写生产专用字段");
+            validateSources(list, existing);
+        }
         demand.reserve(row, list, existing, false);
         // 新单、调整数量和删行都要在加工来源锁内核算，避免多张草稿同时占用。
         if (list.stream().anyMatch(v -> v.getProcessingLineId() != null)
@@ -1422,7 +1510,13 @@ public class TradeOrderServiceImpl implements TradeOrderService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void saveImported(List<TradeOrderAddDTO> rows) {
-        rows.forEach(self.getObject()::create);
+        // 标记导入上下文，使事务内按导入权限口径重验已匹配的大货周期并禁止任何试算行为
+        IMPORTING.set(Boolean.TRUE);
+        try {
+            rows.forEach(self.getObject()::create);
+        } finally {
+            IMPORTING.remove();
+        }
     }
 
     /**
@@ -1599,6 +1693,384 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         var source = found.getFirst();
         check(details(source.getId()).stream().anyMatch(line -> itemId.equals(line.getItemId())), "来源生产单没有所选款号");
         return snapshots.sameStyle(source, itemId);
+    }
+
+    /**
+     * 按订单交期与所选生产周期试算预览生产订单周期节点计划完成日期（不写库、不发号）。
+     *
+     * 执行流程：步骤一 -> 校验生产订单入口、按交期排节点操作权与单头日期/天数/方案查看权 ->
+     * 步骤二 -> 区分新建与编辑预览：核验节点组写权、子列写权、编辑草稿状态与版本及无权单头修改拦截 ->
+     * 步骤三 -> 调用 apsPeriodService.queryForOrder(periodId, false) 完整校验周期、流程与全部节点范围 ->
+     * 步骤四 -> 委托 snapshots.previewMilestones 合并人工差异并按统一算法试算返回三组结果。
+     *
+     * @param input 未落库单头草稿、周期 ID 及人工节点差异
+     * @return 按新增、更新、保留分组的试算结果与来源版本依据
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public ProductionMilestonePreviewVO previewMilestones(ProductionMilestonePreviewDTO input) {
+        check(current() == PRODUCTION_ORDER, "仅生产订单支持按交期排节点");
+        requirePermission(ApsPeriodEntity.PERM_ORDER_MILESTONE_PREVIEW, "缺少按交期排节点权限");
+        requireScheduleHeaderViewPermissions();
+
+        boolean creating = input.getOrderId() == null;
+        List<ProductionMilestoneEntity> existing;
+        if (creating) {
+            requirePermission(ApsPeriodEntity.PERM_ORDER_APS_SELECT, "缺少生产订单选择排产方案权限");
+            requireFieldView("fabricPurchase", "milestones", "缺少周期节点组查看权限");
+            fields.requireEdit("fabricPurchaseCreate", "milestones");
+            fields.requireEdit("productionOrderMilestoneCreate", "nodeName");
+            fields.requireEdit("productionOrderMilestoneCreate", "plannedDate");
+            check(input.getRemovedMilestoneIds() == null || input.getRemovedMilestoneIds().isEmpty(),
+                    "新建订单预览不能提交待删除的周期节点");
+            // 新建预览时校验非空单头草稿具备对应新增填写权
+            verifyCreateDraftFieldEditPermissions(input);
+            existing = List.of();
+        } else {
+            check(input.getVersion() != null, "编辑订单预览必须提供当前版本号");
+            TradeOrderEntity old = read(input.getOrderId(), input.getVersion(), false);
+            check("DRAFT".equals(old.getStatus()), "仅未审核单据可按交期排节点");
+            if (!Objects.equals(old.getPeriodId(), input.getPeriodId())) {
+                requirePermission(ApsPeriodEntity.PERM_ORDER_APS_SELECT, "缺少生产订单选择排产方案权限");
+            }
+            requireFieldView("fabricPurchase", "milestones", "缺少周期节点组查看权限");
+            fields.requireEdit("fabricPurchase", "milestones");
+            requireFieldView("productionOrderMilestone", "nodeName", "缺少周期节点名称查看权限");
+            requireFieldView("productionOrderMilestone", "plannedDate", "缺少周期节点计划日期查看权限");
+            fields.requireEdit("productionOrderMilestone", "nodeName");
+            fields.requireEdit("productionOrderMilestone", "plannedDate");
+            // 编辑预览时若单头草稿相对库中原值有变化，须具备对应单头字段修改权
+            verifyUpdateDraftFieldEditPermissions(old, input);
+            existing = snapshots.loadMilestones(old.getId());
+        }
+
+        check(apsPeriodService != null, "生产周期服务未就绪");
+        ApsPeriodVO period = apsPeriodService.queryForOrder(input.getPeriodId(), false);
+        ProductionSnapshots.ScheduleDraft draft = new ProductionSnapshots.ScheduleDraft(
+                input.getOrderDate(),
+                input.getPlannedOfflineDate(),
+                input.getExFactoryDate(),
+                input.getDeliveryDate(),
+                input.getCycleDays());
+        ProductionMilestonePreviewVO preview = snapshots.previewMilestones(
+                draft, period, existing, input.getMilestoneChanges(), input.getRemovedMilestoneIds(), creating);
+        // 改单预览若产生待新增的自动节点，提前复核新增行子列写权
+        if (!creating && preview.getAdded() != null && !preview.getAdded().isEmpty()) {
+            fields.requireEdit("productionOrderMilestoneCreate", "nodeName");
+            fields.requireEdit("productionOrderMilestoneCreate", "plannedDate");
+        }
+        return preview;
+    }
+
+    /**
+     * 按来源周期查询权、周期名称查看权与 APS_PERIOD 读范围裁剪已绑定订单的周期方案显示。
+     *
+     * 执行流程：步骤一 -> 收集当前结果集中所有非空 periodId，无绑定记录直接返回 ->
+     * 步骤二 -> 若缺少订单 periodName 查看权、aps:period:query 或 apsPeriod.name 查看权，全部清空绑定方案键与名称 ->
+     * 步骤三 -> 否则在 APS_PERIOD 读范围内批量查询有效周期（含已禁用周期），对不可见周期清空 periodId 与 periodName。
+     *
+     * @param rows 本次分页、详情或导出组装中的生产订单视图列表
+     */
+    private void protectBoundPeriods(List<TradeOrderVO> rows) {
+        if (rows == null || rows.isEmpty()) {
+            return;
+        }
+        Set<Long> boundPeriodIds = rows.stream()
+                .map(TradeOrderVO::getPeriodId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        if (boundPeriodIds.isEmpty()) {
+            return;
+        }
+        Set<Long> visiblePeriodIds = Set.of();
+        if (fields.canView("fabricPurchase", "periodName")
+                && hasPermission(ApsPeriodEntity.PERM_QUERY)
+                && fields.canView(ApsPeriodEntity.RESOURCE, "name")
+                && apsPeriodDao != null) {
+            var periodQuery = Wrappers.lambdaQuery(ApsPeriodEntity.class)
+                    .select(ApsPeriodEntity::getId)
+                    .in(ApsPeriodEntity::getId, boundPeriodIds);
+            visiblePeriodIds = apsPeriodDao.selectList(
+                            scopes.read(periodQuery, DataScopeTypeEnum.APS_PERIOD, ApsPeriodEntity::getDepartmentId))
+                    .stream()
+                    .map(ApsPeriodEntity::getId)
+                    .collect(Collectors.toSet());
+        }
+        for (TradeOrderVO vo : rows) {
+            if (vo.getPeriodId() != null && !visiblePeriodIds.contains(vo.getPeriodId())) {
+                vo.setPeriodId(null);
+                vo.setPeriodName(null);
+            }
+        }
+    }
+
+    /**
+     * 新建生产订单时按固定表序锁定并核验生产周期方案与可选重排依据。
+     *
+     * 执行流程：步骤一 -> 存在重排载荷时校验重排权限、单头查看权、周期一致，按固定表序锁节点并调用 queryForOrder(id, true) ->
+     * 步骤二 -> 否则若绑定了 periodId：导入上下文锁 aps_workflow -> aps_period 重验启用大货周期；普通新建调用 queryForOrder(id, true) ->
+     * 步骤三 -> 未绑定 periodId 时拒绝手工提交非空方案文本。
+     *
+     * @param row           待新建的生产订单实体
+     * @param input         新建订单请求 DTO
+     * @param manualNodeIds 本次人工里程碑新绑定的生产节点主键集合
+     * @return 加锁并核验通过的周期视图（无需重排且未调用 queryForOrder 时为 {@code null}）
+     */
+    private ApsPeriodVO resolveAndLockPeriodForCreate(TradeOrderEntity row,
+                                                      TradeOrderAddDTO input,
+                                                      Set<Long> manualNodeIds) {
+        ProductionMilestonePreviewDTO.Reschedule reschedule = input.getMilestoneReschedule();
+        if (reschedule != null) {
+            requirePermission(ApsPeriodEntity.PERM_ORDER_APS_SELECT, "缺少生产订单选择排产方案权限");
+            requirePermission(ApsPeriodEntity.PERM_ORDER_MILESTONE_PREVIEW, "缺少按交期排节点权限");
+            requireScheduleHeaderViewPermissions();
+            check(row.getPeriodId() != null && Objects.equals(reschedule.getPeriodId(), row.getPeriodId()),
+                    "排产周期方案已变化，请重新按交期预览");
+            prelockNodesInOrder(row.getPeriodId(), manualNodeIds);
+            check(apsPeriodService != null, "生产周期服务未就绪");
+            ApsPeriodVO locked = apsPeriodService.queryForOrder(row.getPeriodId(), true);
+            row.setPeriodName(locked.getName());
+            return locked;
+        }
+        if (row.getPeriodId() != null) {
+            fields.requireEdit("fabricPurchaseCreate", "periodName");
+            if (Boolean.TRUE.equals(IMPORTING.get())) {
+                ApsPeriodEntity lockedPeriod = lockAndVerifyImportedPeriod(row.getPeriodId());
+                row.setPeriodName(lockedPeriod.getName().strip());
+                return null;
+            }
+            requirePermission(ApsPeriodEntity.PERM_ORDER_APS_SELECT, "缺少生产订单选择排产方案权限");
+            prelockNodesInOrder(row.getPeriodId(), manualNodeIds);
+            check(apsPeriodService != null, "生产周期服务未就绪");
+            ApsPeriodVO locked = apsPeriodService.queryForOrder(row.getPeriodId(), true);
+            row.setPeriodName(locked.getName());
+            return locked;
+        }
+        check(StringUtils.isBlank(row.getPeriodName()), "请选择有效的生产周期方案，不能仅填写方案名称文本");
+        row.setPeriodName(null);
+        return null;
+    }
+
+    /**
+     * 编辑生产订单时按固定表序锁定并核验生产周期方案变更、历史文本保护与可选重排依据。
+     *
+     * 执行流程：步骤一 -> 存在重排载荷时校验重排权限、单头查看权与周期一致，锁后重验（绑定未变保留原方案名快照） ->
+     * 步骤二 -> 无重排且绑定了新 periodId 时锁并核验新大货周期并写入服务端方案名称；绑定未变不刷新且不阻断禁用周期 ->
+     * 步骤三 -> 清空 periodId 时同步清空绑定快照；历史未绑定纯文本未变则保留，主动改新纯文本拒绝。
+     *
+     * @param row           合并单头后的待保存订单实体
+     * @param old           库中原订单实体
+     * @param input         编辑订单请求 DTO
+     * @param manualNodeIds 本次人工里程碑新绑定的生产节点主键集合
+     * @return 加锁并核验通过的周期视图（仅随单重排时非空）
+     */
+    private ApsPeriodVO resolveAndLockPeriodForUpdate(TradeOrderEntity row,
+                                                      TradeOrderEntity old,
+                                                      TradeOrderUpdateDTO input,
+                                                      Set<Long> manualNodeIds) {
+        ProductionMilestonePreviewDTO.Reschedule reschedule = input.getMilestoneReschedule();
+        boolean periodChanged = !Objects.equals(old.getPeriodId(), row.getPeriodId());
+        if (reschedule != null) {
+            if (periodChanged) {
+                requirePermission(ApsPeriodEntity.PERM_ORDER_APS_SELECT, "缺少生产订单选择排产方案权限");
+            }
+            requirePermission(ApsPeriodEntity.PERM_ORDER_MILESTONE_PREVIEW, "缺少按交期排节点权限");
+            requireScheduleHeaderViewPermissions();
+            check(row.getPeriodId() != null && Objects.equals(reschedule.getPeriodId(), row.getPeriodId()),
+                    "排产周期方案已变化，请重新按交期预览");
+            prelockNodesInOrder(row.getPeriodId(), manualNodeIds);
+            check(apsPeriodService != null, "生产周期服务未就绪");
+            ApsPeriodVO locked = apsPeriodService.queryForOrder(row.getPeriodId(), true);
+            // 绑定未变时不刷新原订单保存的方案名称快照，新绑或换绑时取档案真实名称
+            row.setPeriodName(periodChanged ? locked.getName() : old.getPeriodName());
+            return locked;
+        }
+        if (row.getPeriodId() != null) {
+            if (periodChanged) {
+                requirePermission(ApsPeriodEntity.PERM_ORDER_APS_SELECT, "缺少生产订单选择排产方案权限");
+                prelockNodesInOrder(row.getPeriodId(), manualNodeIds);
+                check(apsPeriodService != null, "生产周期服务未就绪");
+                ApsPeriodVO locked = apsPeriodService.queryForOrder(row.getPeriodId(), true);
+                row.setPeriodName(locked.getName());
+            } else {
+                // 绑定未变：保留历史快照名称，即使周期已改名或禁用也不阻断无关编辑
+                row.setPeriodName(old.getPeriodName());
+            }
+            return null;
+        }
+        // row.getPeriodId() == null：区分“解绑原周期”与“历史纯文本订单”
+        if (old.getPeriodId() != null) {
+            boolean periodNameSubmitted = fields.submitted(input, "periodName")
+                    && fields.canEdit("fabricPurchase", "periodName");
+            String submittedName = StringUtils.stripToNull(input.getPeriodName());
+            if (periodNameSubmitted && submittedName != null
+                    && !Objects.equals(submittedName, StringUtils.stripToNull(old.getPeriodName()))) {
+                check(false, "请选择有效的生产周期方案，不能仅填写方案名称文本");
+            }
+            row.setPeriodName(null);
+            return null;
+        }
+        // 历史未绑定纯文本订单：未修改保留原文本，允许显式清空，禁止填写新的纯文本替代绑定
+        if (Objects.equals(old.getPeriodName(), row.getPeriodName())) {
+            return null;
+        }
+        if (StringUtils.isBlank(row.getPeriodName())) {
+            row.setPeriodName(null);
+            return null;
+        }
+        check(false, "请选择有效的生产周期方案，不能仅填写方案名称文本");
+        return null;
+    }
+
+    /**
+     * 在既有手选节点又有周期锁定时，预先将两者全部节点主键合并按 ID 升序加锁，严格遵守 aps_node -> aps_workflow -> aps_period 表序。
+     *
+     * 执行流程：步骤一 -> 手选节点为空或缺少排产 DAO 时直接返回（由 queryForOrder 自身按表序加锁） ->
+     * 步骤二 -> 无锁预读目标周期关联流程的节点主键并与手选节点合并排序 ->
+     * 步骤三 -> 一次性按主键升序锁定 aps_node，避免后续 queryForOrder 与手选节点锁交错死锁。
+     *
+     * @param periodId      待锁定的生产周期主键
+     * @param manualNodeIds 本次人工里程碑新绑定的生产节点主键集合
+     */
+    private void prelockNodesInOrder(Long periodId, Set<Long> manualNodeIds) {
+        if (manualNodeIds == null || manualNodeIds.isEmpty() || apsNodeDao == null) {
+            return;
+        }
+        Set<Long> combinedNodeIds = new HashSet<>(manualNodeIds);
+        if (apsPeriodDao != null && apsWorkflowDao != null && periodId != null) {
+            ApsPeriodEntity peekPeriod = apsPeriodDao.selectById(periodId);
+            if (peekPeriod != null && peekPeriod.getWorkflowId() != null) {
+                List<ApsWorkflowDao.RowRecord> peekRows = apsWorkflowDao.queryRows(peekPeriod.getWorkflowId());
+                if (peekRows != null) {
+                    for (ApsWorkflowDao.RowRecord rowRecord : peekRows) {
+                        if (rowRecord.getNodeId() != null) {
+                            combinedNodeIds.add(rowRecord.getNodeId());
+                        }
+                    }
+                }
+            }
+        }
+        List<Long> sortedIds = combinedNodeIds.stream().sorted().toList();
+        apsNodeDao.lockNodes(sortedIds);
+    }
+
+    /**
+     * 导入正式入库事务内按固定表序（aps_workflow -> aps_period）加锁重验生产周期仍有效、启用、大货、含主行且在双读范围内。
+     *
+     * 执行流程：步骤一 -> 校验导入方案所需周期与流程查询权及核心字段查看权 ->
+     * 步骤二 -> 预读周期获取 workflowId，先锁 aps_workflow 再锁 aps_period，核对归属未变化 ->
+     * 步骤三 -> 核验未禁用、大货（0）、含主排产行及 APS_PERIOD / APS_WORKFLOW 双读数据范围，返回锁定实体。
+     *
+     * @param periodId 导入匹配得到的生产周期主键
+     * @return 已加排他锁且通过重验的生产周期实体
+     */
+    private ApsPeriodEntity lockAndVerifyImportedPeriod(Long periodId) {
+        requirePermission(ApsPeriodEntity.PERM_QUERY, "缺少查询生产周期权限");
+        requirePermission(ApsWorkflowEntity.PERM_QUERY, "缺少查询生产流程权限");
+        requireFieldView(ApsPeriodEntity.RESOURCE, "name", "缺少生产周期名称查看权限");
+        requireFieldView(ApsPeriodEntity.RESOURCE, "disabledFlag", "缺少生产周期状态查看权限");
+        requireFieldView(ApsWorkflowEntity.RESOURCE, "orderType", "缺少生产流程订单类型查看权限");
+        check(apsPeriodDao != null && apsWorkflowDao != null, "生产周期服务未就绪");
+
+        ApsPeriodEntity peekPeriod = apsPeriodDao.selectById(periodId);
+        check(peekPeriod != null && peekPeriod.getWorkflowId() != null, "生产周期不存在、已禁用或超出可用范围");
+        ApsWorkflowEntity workflow = apsWorkflowDao.lockWorkflow(peekPeriod.getWorkflowId());
+        ApsPeriodEntity period = apsPeriodDao.lockPeriod(periodId);
+        check(period != null && workflow != null && Objects.equals(period.getWorkflowId(), peekPeriod.getWorkflowId()),
+                "生产周期已变化或不存在，请重新导入");
+        check(!period.isDisabled(), "生产周期已禁用，不能绑定到新订单");
+        check(ApsWorkflowEntity.OrderType.BULK.equalsValue(workflow.getOrderType()),
+                "仅大货生产周期可用于生产订单");
+        check(apsWorkflowDao.hasMainRow(workflow.getId()), "来源生产流程缺少有效主排产节点");
+
+        ResolvedDataScope periodScope = resolver.read(DataScopeTypeEnum.APS_PERIOD);
+        ResolvedDataScope workflowScope = resolver.read(DataScopeTypeEnum.APS_WORKFLOW);
+        check(matchesDataScope(period.getCreateBy(), period.getDepartmentId(), periodScope),
+                "生产周期超出可见范围");
+        check(matchesDataScope(workflow.getCreateBy(), workflow.getDepartmentId(), workflowScope),
+                "来源生产流程超出可见范围");
+        return period;
+    }
+
+    /** 校验重排预览及锁内重算所需的全部单头日期、周期天数与方案查看权。 */
+    private void requireScheduleHeaderViewPermissions() {
+        for (String field : SCHEDULE_HEADER_VIEW_FIELDS) {
+            requireFieldView("fabricPurchase", field, "缺少按交期排节点所需的单头字段查看权限");
+        }
+    }
+
+    /** 校验新建预览草稿中已填写的非空单头字段均具备新增填写权。 */
+    private void verifyCreateDraftFieldEditPermissions(ProductionMilestonePreviewDTO input) {
+        if (input.getOrderDate() != null) fields.requireEdit("fabricPurchaseCreate", "orderDate");
+        if (input.getDeliveryDate() != null) fields.requireEdit("fabricPurchaseCreate", "deliveryDate");
+        if (input.getPlannedOfflineDate() != null) fields.requireEdit("fabricPurchaseCreate", "plannedOfflineDate");
+        if (input.getExFactoryDate() != null) fields.requireEdit("fabricPurchaseCreate", "exFactoryDate");
+        if (input.getCycleDays() != null) fields.requireEdit("fabricPurchaseCreate", "cycleDays");
+        if (input.getPeriodId() != null) fields.requireEdit("fabricPurchaseCreate", "periodName");
+    }
+
+    /** 校验编辑预览草稿中相对库中原值发生变化的单头字段均具备编辑修改权。 */
+    private void verifyUpdateDraftFieldEditPermissions(TradeOrderEntity old, ProductionMilestonePreviewDTO input) {
+        if (!Objects.equals(old.getOrderDate(), input.getOrderDate())) {
+            fields.requireEdit("fabricPurchase", "orderDate");
+        }
+        if (!Objects.equals(old.getDeliveryDate(), input.getDeliveryDate())) {
+            fields.requireEdit("fabricPurchase", "deliveryDate");
+        }
+        if (!Objects.equals(old.getPlannedOfflineDate(), input.getPlannedOfflineDate())) {
+            fields.requireEdit("fabricPurchase", "plannedOfflineDate");
+        }
+        if (!Objects.equals(old.getExFactoryDate(), input.getExFactoryDate())) {
+            fields.requireEdit("fabricPurchase", "exFactoryDate");
+        }
+        if (!Objects.equals(old.getCycleDays(), input.getCycleDays())) {
+            fields.requireEdit("fabricPurchase", "cycleDays");
+        }
+        if (!Objects.equals(old.getPeriodId(), input.getPeriodId())) {
+            fields.requireEdit("fabricPurchase", "periodName");
+        }
+    }
+
+    /** 校验指定业务字段具备查看权，缺失时抛出 30005 无权异常。 */
+    private void requireFieldView(String resource, String field, String message) {
+        if (!fields.canView(resource, field)) {
+            throw new BusinessException(UserErrorCode.NO_PERMISSION, message);
+        }
+    }
+
+    /** 校验当前登录人具备指定操作权限码，缺失时抛出 30005 无权异常。 */
+    private void requirePermission(String permissionCode, String message) {
+        if (!hasPermission(permissionCode)) {
+            throw new BusinessException(UserErrorCode.NO_PERMISSION, message);
+        }
+    }
+
+    /** 判断当前登录人是否拥有指定操作权限码（超级管理员放行）。 */
+    private static boolean hasPermission(String permissionCode) {
+        var user = RequestUtil.getRequestUser();
+        if (user != null && Boolean.TRUE.equals(user.getAdministratorFlag())) {
+            return true;
+        }
+        UserPermission grants = RequestUtil.getUserPermission();
+        return grants != null && grants.getPermissionList() != null
+                && grants.getPermissionList().contains(permissionCode);
+    }
+
+    /** 按不可变 ResolvedDataScope 判定实体归属是否在有效数据范围内。 */
+    private static boolean matchesDataScope(Long createBy, Long departmentId, ResolvedDataScope scope) {
+        if (scope == null || scope.kind() == null || scope.kind() == ResolvedDataScope.Kind.NONE) {
+            return false;
+        }
+        return switch (scope.kind()) {
+            case ALL -> true;
+            case SELF -> scope.userId() != null && Objects.equals(createBy, scope.userId());
+            case DEPARTMENTS -> scope.departmentIds() != null && departmentId != null
+                    && scope.departmentIds().contains(departmentId);
+            case SELF_OR_DEPARTMENTS -> (scope.userId() != null && Objects.equals(createBy, scope.userId()))
+                    || (scope.departmentIds() != null && departmentId != null
+                    && scope.departmentIds().contains(departmentId));
+            case NONE, WAREHOUSES -> false;
+        };
     }
 
     @Override

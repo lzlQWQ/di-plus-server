@@ -1,11 +1,24 @@
 package com.diluxue.diplus.boot.module.system.design;
 
+import com.diluxue.diplus.base.common.domain.UserPermission;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
 import com.diluxue.diplus.base.module.support.redis.RedisService;
+import com.diluxue.diplus.boot.module.business.aps.node.domain.entity.ApsNodeEntity;
+import com.diluxue.diplus.boot.module.business.aps.node.domain.vo.ApsNodeVO;
+import com.diluxue.diplus.boot.module.business.aps.node.service.ApsNodeService;
+import com.diluxue.diplus.boot.module.business.aps.period.domain.entity.ApsPeriodEntity;
+import com.diluxue.diplus.boot.module.business.aps.period.domain.vo.ApsPeriodRowVO;
+import com.diluxue.diplus.boot.module.business.aps.period.domain.vo.ApsPeriodVO;
+import com.diluxue.diplus.boot.module.business.aps.period.service.ApsPeriodService;
+import com.diluxue.diplus.boot.module.business.aps.workflow.domain.entity.ApsWorkflowEntity;
+import com.diluxue.diplus.boot.module.business.aps.workflow.domain.vo.ApsWorkflowCalculationVO;
+import com.diluxue.diplus.boot.module.business.aps.workflow.domain.vo.ApsWorkflowRowVO;
+import com.diluxue.diplus.boot.module.business.aps.workflow.domain.vo.ApsWorkflowVO;
+import com.diluxue.diplus.boot.module.business.aps.workflow.service.ApsWorkflowService;
 import com.diluxue.diplus.boot.module.business.design.controller.admin.PageRecordController;
 import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
 import com.diluxue.diplus.boot.module.business.order.service.OrderKind;
@@ -22,6 +35,8 @@ import com.diluxue.diplus.boot.module.business.sales.service.SalesService;
 import com.diluxue.diplus.boot.module.business.stock.service.StockService;
 import com.diluxue.diplus.boot.module.business.sample.service.SampleKind;
 import com.diluxue.diplus.boot.module.business.sample.service.SampleService;
+import org.mockito.ArgumentCaptor;
+import org.springframework.beans.factory.BeanFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -627,5 +642,253 @@ class WebhookPayloadTest {
         service.dispatch();
         verify(dao).finish(1L,"CANCELLED");
         verify(transport,never()).post(any(),any(),any(),any());
+    }
+
+    /**
+     * 验证排产三档（apsNode、apsWorkflow、apsPeriod）在 Webhook 字段目录裁剪与持久化数据读取时的严格边界：
+     * 撤权字段移出目录，流程推算/子节点与周期已落库明细均经原服务按版本复核读取，版本漂移整批拒绝。
+     */
+    @Test void apsModulesEnforceFieldGrantsAndPersistedSources() {
+        var user = mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(user);
+        try {
+            var access = mock(FieldAccess.class);
+            when(access.canView(anyString(), anyString())).thenReturn(true);
+            var payload = new WebhookPayload(json, access, null, null, null, null, null, null, null, null, null, null);
+
+            // 1. 全授权时三档字段与明细分组完整可用；撤销任一父组或字段查看权后立即从目录移除。
+            var nodeCatalog = payload.catalog(ApsNodeEntity.RESOURCE, schema);
+            assertTrue(nodeCatalog.containsKey("name"));
+            assertTrue(nodeCatalog.containsKey("reachRate"));
+            when(access.canView(ApsNodeEntity.RESOURCE, "name")).thenReturn(false);
+            assertFalse(payload.catalog(ApsNodeEntity.RESOURCE, schema).containsKey("name"));
+            when(access.canView(ApsNodeEntity.RESOURCE, "name")).thenReturn(true);
+
+            var wfCatalog = payload.catalog(ApsWorkflowEntity.RESOURCE, schema);
+            assertEquals(Set.of("rows", "calculations", "terms", "children"),
+                    payload.selectable(wfCatalog).stream().map(s -> s.get("value")).collect(java.util.stream.Collectors.toSet()));
+            when(access.canView(ApsWorkflowEntity.RESOURCE, "children")).thenReturn(false);
+            assertFalse(payload.catalog(ApsWorkflowEntity.RESOURCE, schema).containsKey("children"));
+            when(access.canView(ApsWorkflowEntity.RESOURCE, "children")).thenReturn(true);
+
+            var periodCatalog = payload.catalog(ApsPeriodEntity.RESOURCE, schema);
+            assertEquals(Set.of("rows", "children"),
+                    payload.selectable(periodCatalog).stream().map(s -> s.get("value")).collect(java.util.stream.Collectors.toSet()));
+            when(access.canView(ApsPeriodEntity.RESOURCE, "children")).thenReturn(false);
+            assertFalse(payload.catalog(ApsPeriodEntity.RESOURCE, schema).containsKey("children"));
+            when(access.canView(ApsPeriodEntity.RESOURCE, "children")).thenReturn(true);
+
+            // 2. WebhookSources.load 按原业务服务读取持久化数据，流程/周期在映射明细时核对同版本工作簿，漂移即拒。
+            BeanFactory beans = mock(BeanFactory.class);
+            ApsNodeService nodeService = mock(ApsNodeService.class);
+            ApsWorkflowService workflowService = mock(ApsWorkflowService.class);
+            ApsPeriodService periodService = mock(ApsPeriodService.class);
+            when(beans.getBean(ApsNodeService.class)).thenReturn(nodeService);
+            when(beans.getBean(ApsWorkflowService.class)).thenReturn(workflowService);
+            when(beans.getBean(ApsPeriodService.class)).thenReturn(periodService);
+
+            ApsNodeVO node = new ApsNodeVO();
+            node.setId(101L);
+            node.setVersion(1);
+            node.setName("裁剪");
+            node.setExtensions(Map.of());
+            when(nodeService.queryDetail(101L)).thenReturn(node);
+
+            ApsWorkflowVO wfDetail = new ApsWorkflowVO();
+            wfDetail.setId(201L);
+            wfDetail.setVersion(2);
+            wfDetail.setName("大货流程");
+            wfDetail.setExtensions(Map.of());
+            ApsWorkflowVO wfWorkbook = new ApsWorkflowVO();
+            wfWorkbook.setId(201L);
+            wfWorkbook.setVersion(2);
+            ApsWorkflowRowVO wfRow = new ApsWorkflowRowVO();
+            wfRow.setId(211L);
+            ApsWorkflowRowVO.Child wfChild = new ApsWorkflowRowVO.Child();
+            wfChild.setId(221L);
+            ApsWorkflowCalculationVO calc = new ApsWorkflowCalculationVO();
+            calc.setId(231L);
+            ApsWorkflowCalculationVO.Term term = new ApsWorkflowCalculationVO.Term();
+            term.setId(241L);
+            wfWorkbook.setRows(List.of(wfRow));
+            wfWorkbook.setChildren(List.of(wfChild));
+            wfWorkbook.setCalculations(List.of(calc));
+            wfWorkbook.setTerms(List.of(term));
+            when(workflowService.queryDetail(201L)).thenReturn(wfDetail);
+            when(workflowService.queryWorkbookDetail(201L)).thenReturn(wfWorkbook);
+
+            ApsPeriodVO periodDetail = new ApsPeriodVO();
+            periodDetail.setId(301L);
+            periodDetail.setVersion(4);
+            periodDetail.setName("大货周期");
+            periodDetail.setExtensions(Map.of());
+            ApsPeriodRowVO pendingRow = new ApsPeriodRowVO();
+            pendingRow.setId(null);
+            pendingRow.setPendingFlag(true);
+            periodDetail.setRows(List.of(pendingRow));
+            ApsPeriodVO periodWorkbook = new ApsPeriodVO();
+            periodWorkbook.setId(301L);
+            periodWorkbook.setVersion(4);
+            periodWorkbook.setWorkflowVersion(2);
+            ApsPeriodRowVO savedRow = new ApsPeriodRowVO();
+            savedRow.setId(311L);
+            savedRow.setPendingFlag(false);
+            ApsPeriodRowVO.Child savedChild = new ApsPeriodRowVO.Child();
+            savedChild.setId(321L);
+            periodWorkbook.setRows(List.of(savedRow));
+            periodWorkbook.setChildren(List.of(savedChild));
+            when(periodService.queryDetail(301L)).thenReturn(periodDetail);
+            when(periodService.queryWorkbookDetail(301L)).thenReturn(periodWorkbook);
+
+            WebhookSources sources = new WebhookSources(beans, json, access);
+            var loadedNode = json.valueToTree(sources.load(ApsNodeEntity.RESOURCE, 101L, Set.of("name")));
+            assertEquals("101", loadedNode.path("id").asText());
+            assertEquals("裁剪", loadedNode.path("name").asText());
+
+            var loadedWf = json.valueToTree(sources.load(ApsWorkflowEntity.RESOURCE, 201L, Set.of("calculations.id", "children.id")));
+            assertEquals("231", loadedWf.at("/calculations/0/id").asText());
+            assertEquals("221", loadedWf.at("/children/0/id").asText());
+            assertEquals("241", loadedWf.at("/terms/0/id").asText());
+
+            // 周期映射明细时仅保留已落库行 311 与子项 321，过滤待填行。
+            var loadedPeriod = json.valueToTree(sources.load(ApsPeriodEntity.RESOURCE, 301L, Set.of("rows.id", "children.id")));
+            assertEquals(1, loadedPeriod.path("rows").size());
+            assertEquals("311", loadedPeriod.at("/rows/0/id").asText());
+            assertEquals("321", loadedPeriod.at("/children/0/id").asText());
+
+            // 版本漂移时必须拒绝，避免混合不同版本快照。
+            wfWorkbook.setVersion(99);
+            assertThrows(BusinessException.class,
+                    () -> sources.load(ApsWorkflowEntity.RESOURCE, 201L, Set.of("calculations.id")));
+            periodWorkbook.setVersion(99);
+            assertThrows(BusinessException.class,
+                    () -> sources.load(ApsPeriodEntity.RESOURCE, 301L, Set.of("rows.id")));
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
+    /**
+     * 覆盖排产三档（apsNode、apsWorkflow、apsPeriod）完整按钮触发与拒绝安全边界：
+     * 改名保留原键可触发、隐藏按钮不触发、取消不发、保存后触发、跨父行/无调用权/字段撤权整批拒发、失败无载荷且配置脱敏。
+     */
+    @Test void apsWebhookEnforcesHiddenSaveTriggerPermissionsCrossParentAndRedaction() throws Exception {
+        var resources = List.of(ApsNodeEntity.RESOURCE, ApsWorkflowEntity.RESOURCE, ApsPeriodEntity.RESOURCE);
+        for (String resource : resources) {
+            PageModule module = PageModule.valueOf(resource);
+            var dao = mock(WebhookDao.class);
+            var transport = mock(WebhookTransport.class);
+            var pages = mock(PageDesignDao.class);
+            var design = mock(PageDesignService.class);
+            var redis = mock(com.diluxue.diplus.base.module.support.redis.RedisService.class);
+            var access = mock(FieldAccess.class);
+            var idGen = mock(SnowflakeIdGenerator.class);
+            var sources = mock(WebhookSources.class);
+            var payload = new WebhookPayload(json, access, null, dao, null, null, null, null, null, null, null, null);
+            var service = new WebhookService(redis, dao, transport, payload, pages, design, null, null, null, access, idGen);
+            ReflectionTestUtils.setField(service, "business", sources);
+
+            long hookId = 500L;
+            List<Node> mapping = List.of(new Node("name", "RAW", "name", null, null));
+            List<Node> rowMapping = List.of(new Node("items", "ARRAY", "rows", null,
+                    List.of(new Node("id", "RAW", "rows.id", null, null))));
+            var secret = new Secret("https://hooks.example.org/secret-path?token=top-secret",
+                    Map.of("X-Api-Secret", "plain-secret-value"), mapping);
+
+            when(transport.keyId()).thenReturn("k1");
+            when(transport.seal(anyString(), any())).thenReturn("sealed-envelope");
+            when(transport.open(eq("config:" + hookId), eq("sealed-cfg"))).thenReturn(json.writeValueAsBytes(secret));
+            when(dao.get(hookId)).thenReturn(new WebhookDao.Config(hookId, resource, "排产", "通知", "sealed-cfg", false, 1));
+            when(idGen.nextLongId()).thenReturn(9001L, 9002L, 9003L, 9004L);
+            when(redis.getOrInitLoginGeneration(anyLong())).thenReturn("gen-1");
+            when(design.schema(resource)).thenReturn(schema);
+            when(access.canView(anyString(), anyString())).thenReturn(true);
+            when(sources.load(eq(resource), anyLong(), anySet()))
+                    .thenAnswer(inv -> Map.of("id", inv.getArgument(1).toString(), "name", "测试档案",
+                            "rows", List.of(Map.of("id", "11"), Map.of("id", "12"))));
+
+            var actor = mock(RequestUser.class);
+            when(actor.getUserId()).thenReturn(77L);
+            when(actor.getAdministratorFlag()).thenReturn(false);
+            RequestUtil.setRequestUser(actor);
+            try {
+                // 授予完整查询、模块独立调用权与系统发送权。
+                var fullGrants = new UserPermission();
+                fullGrants.setPermissionList(List.of(
+                        module.queryPermission(),
+                        module.webhookPermission(),
+                        "system:webhook:query",
+                        "system:webhook:send"
+                ));
+                RequestUtil.setPermissionSource(() -> fullGrants);
+
+                // 1. 详情脱敏：仅返回主机 origin 与请求头键名，绝不暴露路径、查询串或请求头明文。
+                var view = service.detail(hookId);
+                assertEquals("https://hooks.example.org", view.origin());
+                assertEquals(List.of("X-Api-Secret"), view.headers());
+                assertFalse(json.writeValueAsString(view).contains("top-secret"));
+                assertFalse(json.writeValueAsString(view).contains("plain-secret-value"));
+
+                // 2. 隐藏按钮不触发（无论 run 还是 afterSuccess），取消保存未调用 afterSuccess 则零入队。
+                String hiddenLayout = """
+                        {"fields":[],"actions":[],"appearance":{"order":[],"hidden":[],"formHidden":[],
+                        "buttons":["列表·独立发送","新建"],
+                        "flows":{"列表·独立发送":{"kind":"WEBHOOK","hook":"500","trigger":"manual"},
+                                 "新建":{"kind":"WEBHOOK","hook":"500","trigger":"create"}}}}
+                        """;
+                when(pages.current(resource)).thenReturn(new PageDesignDao.Page(resource, 1, hiddenLayout));
+                assertThrows(BusinessException.class,
+                        () -> service.run(resource, new Run("列表·独立发送", 1, List.of(10L), null)));
+                service.afterSuccess(resource, PageDesignService.decode(pages.current(resource)), "create", List.of(10L));
+                verify(dao, never()).enqueue(any());
+
+                // 3. 按钮仅改名（aliases 保留原键“详情·保存”）且未隐藏时，保存成功后触发入队 PENDING。
+                String activeLayout = """
+                        {"fields":[],"actions":[],"appearance":{"order":[],"hidden":[],"formHidden":[],
+                        "buttons":[],
+                        "aliases":{"详情·保存":"保存并推送"},
+                        "flows":{"详情·保存":{"kind":"WEBHOOK","hook":"500","trigger":"save"},
+                                 "明细·rows":{"kind":"WEBHOOK","hook":"500","trigger":"manual"}}}}
+                        """;
+                var activePage = new PageDesignDao.Page(resource, 1, activeLayout);
+                when(pages.current(resource)).thenReturn(activePage);
+                service.afterSuccess(resource, PageDesignService.decode(activePage), "update", List.of(10L));
+                var eventCaptor = ArgumentCaptor.forClass(WebhookDao.Event.class);
+                verify(dao, times(1)).enqueue(eventCaptor.capture());
+                assertEquals("PENDING", eventCaptor.getValue().result());
+                assertNotNull(eventCaptor.getValue().envelope());
+
+                // 4. 缺少模块独立调用权（design:aps*:webhook）拒绝执行，且不入队发送载荷。
+                var noWebhookGrant = new UserPermission();
+                noWebhookGrant.setPermissionList(List.of(module.queryPermission(), "system:webhook:send"));
+                RequestUtil.setPermissionSource(() -> noWebhookGrant);
+                assertThrows(BusinessException.class,
+                        () -> service.run(resource, new Run("列表·独立发送", 1, List.of(10L), null)));
+                RequestUtil.setPermissionSource(() -> fullGrants);
+
+                // 5. 字段撤权时整批拒发，记录 REJECTED 且 envelope 为 null（无载荷）。
+                when(access.canView(resource, "name")).thenReturn(false);
+                service.afterSuccess(resource, PageDesignService.decode(activePage), "update", List.of(10L, 11L));
+                verify(dao, times(2)).enqueue(eventCaptor.capture());
+                assertEquals("REJECTED", eventCaptor.getValue().result());
+                assertNull(eventCaptor.getValue().envelope());
+                assertEquals(2, eventCaptor.getValue().count());
+                when(access.canView(resource, "name")).thenReturn(true);
+
+                // 6. 含明细的流程与周期：跨父行选行（2 条父记录携带 selection）整批拒发且失败无载荷。
+                if (!DetailColumn.sections(resource).isEmpty()) {
+                    var rowSecret = new Secret("https://hooks.example.org/rows", Map.of(), rowMapping);
+                    when(transport.open(eq("config:" + hookId), eq("sealed-cfg"))).thenReturn(json.writeValueAsBytes(rowSecret));
+                    assertThrows(BusinessException.class, () -> service.run(resource,
+                            new Run("明细·rows", 1, List.of(10L, 11L), new Selection("rows", List.of("11")))));
+                    verify(dao, times(3)).enqueue(eventCaptor.capture());
+                    assertEquals("REJECTED", eventCaptor.getValue().result());
+                    assertNull(eventCaptor.getValue().envelope());
+                }
+            } finally {
+                RequestUtil.remove();
+            }
+        }
     }
 }

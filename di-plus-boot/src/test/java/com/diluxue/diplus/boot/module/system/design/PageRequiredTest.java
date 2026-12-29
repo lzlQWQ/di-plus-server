@@ -2,6 +2,9 @@ package com.diluxue.diplus.boot.module.system.design;
 
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.boot.module.business.aps.node.domain.entity.ApsNodeEntity;
+import com.diluxue.diplus.boot.module.business.aps.period.domain.entity.ApsPeriodEntity;
+import com.diluxue.diplus.boot.module.business.aps.workflow.domain.entity.ApsWorkflowEntity;
 import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemEntity;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
@@ -167,6 +170,9 @@ class PageRequiredTest {
                 case financeReceivablestatement,financePayablestatement,financeReceipt,financePayout,financePrepayment -> new FinanceDocument();
                 case financePayableopening,financePayableadjust,financePayableexpense,
                         financeReceivableopening,financeAdvance,financeReceivableadjust,financeReceivableexpense -> new FinanceDocument();
+                case apsNode -> new ApsNodeEntity();
+                case apsWorkflow -> new ApsWorkflowEntity();
+                case apsPeriod -> new ApsPeriodEntity();
                 default -> module.cooperation()!=null
                         ? new com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationDocument()
                         : fail("不支持主表配置的模块 " + module);

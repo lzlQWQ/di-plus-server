@@ -36,6 +36,8 @@ import com.diluxue.diplus.base.module.support.dict.dao.DictDao;
 import com.diluxue.diplus.base.module.support.dict.dao.DictDataDao;
 import com.diluxue.diplus.base.module.support.dict.domain.entity.DictDataEntity;
 import com.diluxue.diplus.base.module.support.dict.domain.entity.DictEntity;
+import com.diluxue.diplus.boot.module.business.aps.node.dao.ApsNodeDao;
+import com.diluxue.diplus.boot.module.business.aps.node.domain.entity.ApsNodeEntity;
 import com.diluxue.diplus.boot.module.business.partner.factory.dao.PartnerFactoryDao;
 import com.diluxue.diplus.boot.module.business.partner.factory.service.PartnerFactoryTypeService;
 import com.diluxue.diplus.boot.module.business.product.route.dao.ProductItemRouteDao;
@@ -94,6 +96,9 @@ public class ProcessOutsourceServiceImpl extends ServiceImpl<ProcessOutsourceDao
         implements ProcessOutsourceService {
     @jakarta.annotation.Resource
     private com.diluxue.diplus.boot.module.system.design.PageDesignService pageFields;
+
+    @jakarta.annotation.Resource
+    private ApsNodeDao apsNodeDao;
 
 
     /** 统一日志所属业务名称。 */
@@ -364,8 +369,21 @@ public class ProcessOutsourceServiceImpl extends ServiceImpl<ProcessOutsourceDao
         }
         String nextName = normalizeRequiredName(merged.getName(), "修改外发工序");
 
-        // 校验交接点：面料加工固定为 6 不可改，其余类型须为 1–6 有效交接点
+        // 校验交接点：面料加工固定为 6 不可改，其余类型须为 1–6 有效交接点；已被来源 3/4 生产节点引用时禁止改出 {2,4}
         Integer nextSendType = resolveUpdateSendType(outsourceType, merged.getSendType(), outsourceId);
+        if (!Objects.equals(before.getSendType(), nextSendType)
+                && !ApsNodeEntity.HANDOVER_ALLOWED_OUTSOURCE_SEND_TYPES.contains(nextSendType)
+                && apsNodeDao != null
+                && apsNodeDao.existsByExternalProcessInSources(
+                        before.getId(),
+                        List.of(
+                                ApsNodeEntity.SourceType.PRODUCE_RECORD.getValue(),
+                                ApsNodeEntity.SourceType.WORKSHOP_HANDOVER.getValue()
+                        ))) {
+            throw businessError(UserErrorCode.PARAM_ERROR,
+                    "外发工序已被产量录入或车间交接生产节点引用，交接点仅允许保持在裁片加工或外发加工",
+                    "修改外发工序", String.valueOf(outsourceId));
+        }
 
         // 校验业务类型与特殊工艺类型联动：切为非 4 时拒绝提交非空特殊工艺并自动清空原值
         Integer nextBusinessType = validateOptionalBusinessType(merged.getBusinessType(), "修改外发工序");
@@ -594,6 +612,11 @@ public class ProcessOutsourceServiceImpl extends ServiceImpl<ProcessOutsourceDao
                     "外发工序已被款号【" + itemSummary + "】的工艺路线引用，无法删除",
                     "批量删除", itemSummary);
         }
+        // 反向引用锁检：存在未删除生产节点（单选或多选工艺路线）引用待删外发工序时整批拒绝
+        if (apsNodeDao != null && apsNodeDao.existsByExternalProcessIds(sortedIds)) {
+            throw businessError(UserErrorCode.PARAM_ERROR, "外发工序已被生产节点引用，无法删除",
+                    "批量删除", String.valueOf(sortedIds.size()));
+        }
 
         // 写库前复核当前会话并逐条按旧版本号执行原子逻辑删除
         RequestUtil.verifyCurrentSession();
@@ -649,11 +672,9 @@ public class ProcessOutsourceServiceImpl extends ServiceImpl<ProcessOutsourceDao
     }
 
     /**
-     * 查询外发工序下拉选项列表（按实时字段查看权裁剪文案，均无权时回退主键 ID）。
+     * 查询外发工序下拉选项列表（保留双参入口委托三参重载，兼容既有调用方）。
      *
-     * <p>执行流程：步骤一 -> 校验可选加工类型合法性并构造最小投影查询 ->
-     * 步骤二 -> 按默认创建时间与主键降序查询记录 ->
-     * 步骤三 -> 分别判断编码、名称与加工类型查看权，逐项组装防泄露下拉标签并返回。</p>
+     * <p>执行流程：步骤一 -> 直接委托三参重载并将交接点过滤置空。</p>
      *
      * @param outsourceType 可选加工类型（2/4/6）
      * @param onlyEnabled   是否仅返回启用态外发工序（为空时默认 true）
@@ -661,12 +682,46 @@ public class ProcessOutsourceServiceImpl extends ServiceImpl<ProcessOutsourceDao
      */
     @Override
     public List<SelectOptionVO> queryOptions(Integer outsourceType, Boolean onlyEnabled) {
+        return queryOptions(outsourceType, onlyEnabled, null);
+    }
+
+    /**
+     * 按加工类型、启用态与可选交接点集合查询外发工序下拉选项列表（按实时字段查看权裁剪文案，均无权时回退主键 ID）。
+     *
+     * <p>执行流程：步骤一 -> 校验可选加工类型与可选交接点集合（传交接点时核验 sendType 查看权并校验枚举 1–6） ->
+     * 步骤二 -> 按独立加工类型、启用态与交接点集合执行最小投影查询（互不混用） ->
+     * 步骤三 -> 分别判断编码、名称与加工类型查看权，逐项组装防泄露下拉标签并返回。</p>
+     *
+     * @param outsourceType  可选加工类型（2/4/6）
+     * @param onlyEnabled    是否仅返回启用态外发工序（为空时默认 true）
+     * @param handoverPoints 可选交接点编码列表（1–6）
+     * @return 受控下拉选项列表
+     */
+    @Override
+    public List<SelectOptionVO> queryOptions(Integer outsourceType, Boolean onlyEnabled, List<Integer> handoverPoints) {
         if (outsourceType != null) {
             requireOutsourceType(outsourceType, "查询下拉选项");
         }
+        // 解析并校验可选交接点集合，传入非空交接点过滤前必须核验 sendType 字段查看权防越权反推
+        List<Integer> normalizedHandoverPoints = null;
+        if (handoverPoints != null && !handoverPoints.isEmpty()) {
+            if (!fieldAccess.canView(ProcessEnums.RESOURCE_PROCESS_OUTSOURCE, FIELD_SEND_TYPE)) {
+                throw businessError(UserErrorCode.NO_PERMISSION, "无权按交接点筛选外发工序",
+                        "查询下拉选项", FIELD_SEND_TYPE);
+            }
+            Set<Integer> validSet = new LinkedHashSet<>(handoverPoints.size());
+            for (Integer point : handoverPoints) {
+                if (point == null || ProcessEnums.OutsourceSendType.fromValue(point) == null) {
+                    throw businessError(UserErrorCode.PARAM_ERROR, "交接点筛选取值不合法",
+                            "查询下拉选项", String.valueOf(point));
+                }
+                validSet.add(point);
+            }
+            normalizedHandoverPoints = new ArrayList<>(validSet);
+        }
         boolean enabledOnly = !Boolean.FALSE.equals(onlyEnabled);
         log.info("{} - 查询下拉选项, outsourceType: {}", BIZ_NAME, outsourceType);
-        // 仅投影构造下拉选项所需的最小字段集合
+        // 仅投影构造下拉选项所需的最小字段集合，加工类型与交接点分别过滤不混用
         LambdaQueryWrapper<ProcessOutsourceEntity> wrapper = Wrappers.lambdaQuery(ProcessOutsourceEntity.class)
                 .select(
                         ProcessOutsourceEntity::getId,
@@ -676,6 +731,7 @@ public class ProcessOutsourceServiceImpl extends ServiceImpl<ProcessOutsourceDao
                         ProcessOutsourceEntity::getStatus
                 )
                 .eq(outsourceType != null, ProcessOutsourceEntity::getOutsourceType, outsourceType)
+                .in(normalizedHandoverPoints != null, ProcessOutsourceEntity::getSendType, normalizedHandoverPoints)
                 .eq(enabledOnly, ProcessOutsourceEntity::getStatus, ProcessEnums.EnableStatus.ENABLED.getValue())
                 .orderByDesc(ProcessOutsourceEntity::getCreateTime, ProcessOutsourceEntity::getId);
 

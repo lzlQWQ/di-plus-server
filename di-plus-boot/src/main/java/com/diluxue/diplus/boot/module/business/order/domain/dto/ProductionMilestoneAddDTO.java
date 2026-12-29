@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot.module.business.order.domain.dto;
 
 import com.diluxue.diplus.boot.module.system.design.DetailColumn;
+import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.permission.FieldResource;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
@@ -9,7 +10,7 @@ import lombok.Data;
 import jakarta.validation.constraints.*;
 import java.time.LocalDate;
 
-/** 生产订单周期节点新增。 */
+/** 生产订单周期节点新增（禁止客户端写入自动来源或手调标志）。 */
 @Data
 @FieldResource(value = "productionOrderMilestoneCreate", purpose = FieldResource.Purpose.CREATE)
 public class ProductionMilestoneAddDTO implements DetailColumn {
@@ -21,10 +22,16 @@ public class ProductionMilestoneAddDTO implements DetailColumn {
     @lombok.ToString.Exclude
     private java.util.Map<String,java.util.List<String>> rowExtensions;
 
-    /** 节点名称。 */
+    /** 绑定的生产节点档案主键，与节点名称共用新增权限；未绑定时须手填非空节点名称。 */
+    @SerializeAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "nodeName")
+    @Positive
+    private Long nodeId;
+
+    /** 节点名称（选择 nodeId 时由服务端取档案名称，否则手工必填）。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP, requiredOnCreate = true)
-    @NotBlank
     @Size(max = 100)
     private String nodeName;
 

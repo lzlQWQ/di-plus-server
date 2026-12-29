@@ -28,6 +28,8 @@ import com.diluxue.diplus.base.module.support.dict.dao.DictDataDao;
 import com.diluxue.diplus.base.module.support.dict.domain.entity.DictDataEntity;
 import com.diluxue.diplus.base.module.support.dict.domain.entity.DictEntity;
 import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
+import com.diluxue.diplus.boot.module.business.aps.node.dao.ApsNodeDao;
+import com.diluxue.diplus.boot.module.business.aps.node.domain.entity.ApsNodeEntity;
 import com.diluxue.diplus.boot.module.business.partner.factory.dao.PartnerFactoryDao;
 import com.diluxue.diplus.boot.module.business.partner.factory.service.PartnerFactoryTypeService;
 import com.diluxue.diplus.boot.module.business.product.route.dao.ProductItemRouteDao;
@@ -157,6 +159,9 @@ class ProcessOutsourceServiceTest {
     /** 模拟款工艺路线 DAO（用于删前反向引用锁检）。 */
     private ProductItemRouteDao productItemRouteDao;
 
+    /** 模拟生产节点 DAO（用于删前及交接点不兼容变更反查）。 */
+    private ApsNodeDao apsNodeDao;
+
     /** 被测外发工序服务实现。 */
     private ProcessOutsourceServiceImpl service;
 
@@ -193,6 +198,7 @@ class ProcessOutsourceServiceTest {
         auditEventPublisher = mock(AuditEventPublisher.class);
         auditUsers = mock(UserService.class);
         productItemRouteDao = mock(ProductItemRouteDao.class);
+        apsNodeDao = mock(ApsNodeDao.class);
 
         fieldAccess = new FieldAccess(
                 UserVO.class,
@@ -218,6 +224,7 @@ class ProcessOutsourceServiceTest {
                 productItemRouteDao
         );
         ReflectionTestUtils.setField(service, "pageFields", org.mockito.Mockito.mock(PageDesignService.class));
+        ReflectionTestUtils.setField(service, "apsNodeDao", apsNodeDao);
         ReflectionTestUtils.setField(service, "baseMapper", processOutsourceDao);
         ReflectionTestUtils.setField(service, "entityClass", ProcessOutsourceEntity.class);
         ReflectionTestUtils.setField(service, "mapperClass", ProcessOutsourceDao.class);
@@ -712,7 +719,7 @@ class ProcessOutsourceServiceTest {
         assertArrayEquals(new String[]{"/exports"}, exportMethod.getAnnotation(GetMapping.class).value());
         assertArrayEquals(new String[]{ProcessEnums.PERM_OUTSOURCE_EXPORT}, exportMethod.getAnnotation(SaCheckPermission.class).value());
 
-        Method optionsMethod = ProcessOutsourceController.class.getMethod("queryOptions", Integer.class, Boolean.class);
+        Method optionsMethod = ProcessOutsourceController.class.getMethod("queryOptions", Integer.class, Boolean.class, List.class);
         assertArrayEquals(new String[]{"/options"}, optionsMethod.getAnnotation(GetMapping.class).value());
         assertArrayEquals(new String[]{ProcessEnums.PERM_OUTSOURCE_QUERY}, optionsMethod.getAnnotation(SaCheckPermission.class).value());
 
@@ -723,6 +730,94 @@ class ProcessOutsourceServiceTest {
         Method logsMethod = ProcessOutsourceController.class.getMethod("queryLogs", Long.class, DataChangeLogQueryDTO.class);
         assertArrayEquals(new String[]{"/{id}/logs"}, logsMethod.getAnnotation(GetMapping.class).value());
         assertArrayEquals(new String[]{ProcessEnums.PERM_OUTSOURCE_LOG_QUERY}, logsMethod.getAnnotation(SaCheckPermission.class).value());
+    }
+
+    /**
+     * 验证外发工序下拉按交接点过滤、sendType 查看权校验以及生产节点删改反向引用拦截。
+     *
+     * <p>执行流程：步骤一 -> 校验 handoverPoints=[2,4] 过滤、非法值拒绝与缺少 sendType 查看权抛 30005 ->
+     * 步骤二 -> 校验交接点 2->3 被来源 3/4 节点引用时拒绝、2->4 允许、无 3/4 引用时 2->3 允许 ->
+     * 步骤三 -> 校验批量删除被生产节点单选或多选引用时整批拒绝且不写库。</p>
+     */
+    @Test
+    void queryOptionsHandoverPointsAndApsNodeReverseGuards() {
+        ProcessOutsourceEntity cutOutsource = buildEntity(OUTSOURCE_ID_1,
+                ProcessEnums.OutsourceType.CUT_PIECE.getValue(), "001", ProcessEnums.FLAG_NO, 1);
+        cutOutsource.setName("激光裁片外发");
+        cutOutsource.setSendType(ProcessEnums.OutsourceSendType.CUT_PIECE.getValue());
+        when(processOutsourceDao.selectList(any())).thenReturn(List.of(cutOutsource));
+
+        // 1. 传入合法交接点 [2, 4] 放行；传入非法交接点 [99] 拒绝
+        List<SelectOptionVO> filtered = service.queryOptions(null, true, List.of(2, 4));
+        assertEquals(1, filtered.size());
+        assertEquals("[裁片加工] 001 - 激光裁片外发", filtered.get(0).getLabel());
+
+        assertEquals(UserErrorCode.PARAM_ERROR,
+                assertThrows(BusinessException.class, () -> service.queryOptions(null, true, List.of(99))).getErrorCode());
+
+        // 2. 缺少 processOutsource.sendType 查看权时，按交接点过滤必须抛 30005；省略交接点仍允许
+        setCurrentUser(OPERATOR_ID, false, List.of(ProcessEnums.PERM_OUTSOURCE_QUERY), List.of(
+                grant(ProcessEnums.RESOURCE_PROCESS_OUTSOURCE, "name", true, false)
+        ));
+        assertEquals(UserErrorCode.NO_PERMISSION,
+                assertThrows(BusinessException.class, () -> service.queryOptions(null, true, List.of(2, 4))).getErrorCode());
+        assertEquals(1, service.queryOptions(null, true, null).size());
+
+        // 3. 恢复超管：交接点 2 -> 3 被来源 3/4 生产节点引用时拒绝；2 -> 4 允许；无 3/4 引用时 2 -> 3 允许
+        setCurrentUser(OPERATOR_ID, true, List.of(), List.of());
+        ProcessOutsourceEntity existing = buildEntity(OUTSOURCE_ID_1,
+                ProcessEnums.OutsourceType.OUTSOURCE.getValue(), "001", ProcessEnums.FLAG_NO, 1);
+        existing.setSendType(2);
+        when(processOutsourceDao.selectForUpdate(OUTSOURCE_ID_1)).thenReturn(existing);
+        when(processOutsourceDao.update(any(ProcessOutsourceEntity.class), any())).thenReturn(1);
+        when(apsNodeDao.existsByExternalProcessInSources(
+                eq(OUTSOURCE_ID_1),
+                eq(List.of(ApsNodeEntity.SourceType.PRODUCE_RECORD.getValue(),
+                        ApsNodeEntity.SourceType.WORKSHOP_HANDOVER.getValue()))))
+                .thenReturn(true);
+
+        ProcessOutsourceUpdateDTO toThree = new ProcessOutsourceUpdateDTO();
+        toThree.setId(OUTSOURCE_ID_1);
+        toThree.setVersion(1);
+        toThree.setSendType(3);
+        RequestUtil.recordSubmittedProperties(toThree, Set.of("id", "version", "sendType"));
+        assertEquals(UserErrorCode.PARAM_ERROR,
+                assertThrows(BusinessException.class, () -> service.update(toThree)).getErrorCode());
+
+        // 2 -> 4 仍在允许交接点集合内，放行更新
+        ProcessOutsourceUpdateDTO toFour = new ProcessOutsourceUpdateDTO();
+        toFour.setId(OUTSOURCE_ID_1);
+        toFour.setVersion(1);
+        toFour.setSendType(4);
+        RequestUtil.recordSubmittedProperties(toFour, Set.of("id", "version", "sendType"));
+        service.update(toFour);
+        verify(processOutsourceDao, times(1)).update(any(ProcessOutsourceEntity.class), any());
+
+        // 无来源 3/4 引用时允许 2 -> 3
+        when(apsNodeDao.existsByExternalProcessInSources(
+                eq(OUTSOURCE_ID_1),
+                eq(List.of(ApsNodeEntity.SourceType.PRODUCE_RECORD.getValue(),
+                        ApsNodeEntity.SourceType.WORKSHOP_HANDOVER.getValue()))))
+                .thenReturn(false);
+        service.update(toThree);
+        verify(processOutsourceDao, times(2)).update(any(ProcessOutsourceEntity.class), any());
+
+        // 4. 批量删除被生产节点单选或多选引用时整批拒绝
+        ProcessOutsourceEntity r1 = buildEntity(OUTSOURCE_ID_1,
+                ProcessEnums.OutsourceType.OUTSOURCE.getValue(), "001", ProcessEnums.FLAG_NO, 1);
+        ProcessOutsourceEntity r2 = buildEntity(OUTSOURCE_ID_2,
+                ProcessEnums.OutsourceType.OUTSOURCE.getValue(), "002", ProcessEnums.FLAG_NO, 2);
+        ProcessOutsourceActionDTO action = new ProcessOutsourceActionDTO();
+        action.setItems(List.of(target(OUTSOURCE_ID_1, 1), target(OUTSOURCE_ID_2, 2)));
+        when(processOutsourceDao.selectByIdsForUpdate(List.of(OUTSOURCE_ID_1, OUTSOURCE_ID_2)))
+                .thenReturn(List.of(r1, r2));
+        when(partnerFactoryDao.selectReferencingFactoryNamesByProcessId(anyLong(), anyInt())).thenReturn(List.of());
+        when(productItemRouteDao.selectReferencingItemCodesByOutsourceIds(anyCollection(), anyInt())).thenReturn(List.of());
+        when(apsNodeDao.existsByExternalProcessIds(List.of(OUTSOURCE_ID_1, OUTSOURCE_ID_2))).thenReturn(true);
+
+        assertEquals(UserErrorCode.PARAM_ERROR,
+                assertThrows(BusinessException.class, () -> service.deleteBatch(action)).getErrorCode());
+        verify(processOutsourceDao, never()).logicDeleteByIdAndVersion(anyLong(), anyInt(), anyLong(), any());
     }
 
     /** 构造基础外发工序实体测试样本。 */

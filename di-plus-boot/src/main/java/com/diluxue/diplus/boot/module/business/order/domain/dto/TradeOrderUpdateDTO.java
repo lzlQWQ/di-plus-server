@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot.module.business.order.domain.dto;
 
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
+import com.diluxue.diplus.base.common.json.annotation.SerializeElementsAsString;
 import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.permission.FieldResource;
@@ -73,6 +74,13 @@ public class TradeOrderUpdateDTO {
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     @Size(max = 160)
     private String periodName;
+
+    /** 绑定的生产周期主键，与生产周期方案共用编辑字段权限。 */
+    @SerializeAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "periodName")
+    @Positive
+    private Long periodId;
 
     /** 付款期数。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
@@ -361,6 +369,19 @@ public class TradeOrderUpdateDTO {
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     @Size(max = 1000)
     private List<@NotNull @Valid ProductionMilestoneUpdateDTO> milestones;
+
+    /** 明确要求删除的已有周期节点行主键列表，沿用周期节点组编辑权限。 */
+    @SerializeElementsAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "milestones")
+    @Size(max = 1000)
+    private List<@NotNull @Positive Long> removedMilestoneIds;
+
+    /** 经预览确认后随编辑单提交的按交期排节点依据与建议结果，沿用周期节点组编辑权限。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "milestones")
+    @Valid
+    private ProductionMilestonePreviewDTO.Reschedule milestoneReschedule;
 
     /** 交货方式。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)

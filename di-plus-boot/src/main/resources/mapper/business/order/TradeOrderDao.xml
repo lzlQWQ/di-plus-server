@@ -193,4 +193,15 @@
               AND e.revision = (SELECT MAX(v.revision) FROM purchase_progress_event v WHERE v.purchase_id = e.purchase_id)
         )
     </select>
+    <!-- 周期删除或不兼容变更在来源行锁内调用：先按生产订单类别与删除状态复用索引前缀，再按真实周期键执行当前读，覆盖已完工未删除订单且不受数据范围限制。 -->
+    <select id="referencesPeriod" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS(
+            SELECT 1
+            FROM trade_order
+            WHERE kind = 'PRODUCTION_ORDER'
+              AND deleted = 0
+              AND period_id = #{periodId}
+            FOR SHARE
+        )
+    </select>
 </mapper>

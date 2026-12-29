@@ -611,4 +611,18 @@ public class PartnerFactoryUpdateDTO {
     @SerializeAsString
     @Positive(message = "合同条款 ID 必须为正数")
     private Long covenantId;
+
+    /** 本次新增关联的生产节点 ID 列表（与 {@code removedNodeIds} 互斥，拒绝重复、无效或无权节点；映射 {@code partnerFactory.nodeIds}）。 */
+    @Schema(description = "新增生产节点 ID 列表")
+    @SerializeElementsAsString
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "nodeIds")
+    @Size(groups = FieldAccess.Update.class, max = 200, message = "新增生产节点最多选择 200 项")
+    private List<@Positive(groups = FieldAccess.Update.class, message = "新增生产节点 ID 必须为正数") Long> addedNodeIds;
+
+    /** 本次明确移除的生产节点 ID 列表（与 {@code addedNodeIds} 互斥，拒绝重复、无效或无权节点；未列及受限既有关系原样保留；映射 {@code partnerFactory.nodeIds}）。 */
+    @Schema(description = "移除生产节点 ID 列表")
+    @SerializeElementsAsString
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "nodeIds")
+    @Size(groups = FieldAccess.Update.class, max = 200, message = "移除生产节点最多选择 200 项")
+    private List<@Positive(groups = FieldAccess.Update.class, message = "移除生产节点 ID 必须为正数") Long> removedNodeIds;
 }

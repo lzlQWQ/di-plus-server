@@ -103,4 +103,14 @@ public interface TradeOrderDao extends BaseMapper<TradeOrderEntity> {
 
     /** 仅用于权限校验后的当前读。 */
     List<Long> lockItems(@Param("ids") Set<Long> ids, @Param("product") boolean product);
+
+    /**
+     * 检查是否存在未删除的生产订单引用指定生产周期，覆盖已完工历史单据且不受数据范围限制。
+     * 须在生产周期删除或不兼容变更已持有来源行锁的事务内调用，执行当前读并忽略查询缓存；
+     * 仅按真实周期主键匹配，不按名称匹配，数据库异常直接向上抛出。
+     *
+     * @param periodId 生产周期主键
+     * @return 存在未删除生产订单绑定时返回 {@code true}，否则返回 {@code false}
+     */
+    boolean referencesPeriod(@Param("periodId") Long periodId);
 }

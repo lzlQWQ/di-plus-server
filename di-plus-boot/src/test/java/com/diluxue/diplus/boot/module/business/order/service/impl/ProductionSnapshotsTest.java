@@ -5,6 +5,15 @@ import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.boot.config.MvcConfig;
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.diluxue.diplus.boot.module.business.aps.node.dao.ApsNodeDao;
+import com.diluxue.diplus.boot.module.business.aps.node.domain.entity.ApsNodeEntity;
+import com.diluxue.diplus.boot.module.business.aps.node.domain.vo.ApsNodeVO;
+import com.diluxue.diplus.boot.module.business.aps.node.service.ApsNodeService;
+import com.diluxue.diplus.boot.module.business.aps.workflow.dao.ApsWorkflowDao;
+import com.diluxue.diplus.boot.module.business.aps.workflow.domain.entity.ApsWorkflowEntity;
 import com.diluxue.diplus.boot.module.business.order.dao.*;
 import com.diluxue.diplus.boot.module.business.order.domain.dto.*;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.*;
@@ -20,19 +29,31 @@ import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductIte
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductSkuVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemVO;
 import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemService;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.validation.Validation;
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 /** 生产订单附表的权限、行归属、旧单、档案带入及编辑回归。 */
 class ProductionSnapshotsTest {
+
+    @BeforeAll
+    static void initMybatisLambdaCache() {
+        MapperBuilderAssistant assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "");
+        TableInfoHelper.initTableInfo(assistant, ApsNodeEntity.class);
+        TableInfoHelper.initTableInfo(assistant, ApsWorkflowEntity.class);
+        TableInfoHelper.initTableInfo(assistant, ProductionMilestoneEntity.class);
+    }
 
     /** 清理当前线程的权限及提交字段记录。 */
     @AfterEach
@@ -320,5 +341,108 @@ class ProductionSnapshotsTest {
         assertThrows(BusinessException.class, () -> ProductionSnapshots.checkChild(line, null, parts));
         child.setOwnerSetId(4L);
         assertThrows(BusinessException.class, () -> ProductionSnapshots.checkChild(line, child, parts));
+    }
+
+    /** 周期节点新增手选 nodeId 映射 nodeName 权限、严禁开放自动来源与手调标志写入、增量编辑不误删省略行并裁剪不可见来源。 */
+    @Test
+    void milestoneNodeBindingIncrementalEditAndSourceProtection() throws Exception {
+        // 验证 AddDTO/UpdateDTO 均不开放 workflowRowId 与 manualAdjustedFlag 写入入口
+        assertThrows(NoSuchFieldException.class, () -> ProductionMilestoneAddDTO.class.getDeclaredField("workflowRowId"));
+        assertThrows(NoSuchFieldException.class, () -> ProductionMilestoneAddDTO.class.getDeclaredField("manualAdjustedFlag"));
+        assertThrows(NoSuchFieldException.class, () -> ProductionMilestoneUpdateDTO.class.getDeclaredField("workflowRowId"));
+        assertThrows(NoSuchFieldException.class, () -> ProductionMilestoneUpdateDTO.class.getDeclaredField("manualAdjustedFlag"));
+
+        // 手选大货/通用生产节点：仅传 nodeId 不传 nodeName 时由服务端校验并填充档案真实名称
+        var perm = new UserPermission();
+        perm.setPermissionList(List.of(ApsNodeEntity.PERM_QUERY));
+        RequestUtil.setPermissionSource(() -> perm);
+        var fields = mock(FieldAccess.class);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        when(fields.canEdit(anyString(), anyString())).thenReturn(true);
+        when(fields.submitted(any(), anyString())).thenAnswer(inv -> {
+            Set<String> props = RequestUtil.getSubmittedProperties(inv.getArgument(0));
+            return props != null && props.contains(inv.getArgument(1));
+        });
+        when(fields.merge(any(), any())).thenAnswer(inv -> inv.getArgument(0));
+
+        var milestoneDao = mock(ProductionMilestoneDao.class);
+        var scopes = mock(DataScopeOperations.class);
+        when(scopes.read(any(LambdaQueryWrapper.class), any(), any())).thenAnswer(inv -> inv.getArgument(0));
+        var apsNodeService = mock(ApsNodeService.class);
+        var apsNodeDao = mock(ApsNodeDao.class);
+        var apsWorkflowDao = mock(ApsWorkflowDao.class);
+        var section = new ProductionSnapshots(fields, mock(OrderReferences.class), null, null, scopes,
+                mock(ProductionBomDao.class), mock(ProductionMeasurementDao.class),
+                mock(ProductionRatioPlanDao.class), milestoneDao);
+        section.bindApsDependencies(apsNodeService, apsNodeDao, apsWorkflowDao);
+
+        ApsNodeEntity lockedNode = new ApsNodeEntity();
+        lockedNode.setId(501L);
+        when(apsNodeDao.lockNodes(List.of(501L))).thenReturn(List.of(lockedNode));
+        ApsNodeVO validNode = new ApsNodeVO();
+        validNode.setId(501L);
+        validNode.setName("大货裁剪");
+        when(apsNodeService.queryReferences(List.of(501L), ApsNodeEntity.OrderType.ORDER.getValue()))
+                .thenReturn(List.of(validNode));
+
+        TradeOrderAddDTO addDto = new TradeOrderAddDTO();
+        ProductionMilestoneAddDTO manualNode = new ProductionMilestoneAddDTO();
+        manualNode.setNodeId(501L);
+        manualNode.setPlannedDate(LocalDate.of(2026, 12, 10));
+        addDto.setMilestones(List.of(manualNode));
+        TradeOrderEntity created = new TradeOrderEntity();
+        ProductionSnapshots.MilestonePlan plan = section.create(created, addDto, null, true);
+        assertNotNull(plan);
+        assertEquals(1, created.getMilestones().size());
+        assertEquals("大货裁剪", created.getMilestones().getFirst().getNodeName());
+        assertNull(created.getMilestones().getFirst().getWorkflowRowId());
+        assertEquals(ProductionMilestoneEntity.MANUAL_ADJUSTED_NO, created.getMilestones().getFirst().getManualAdjustedFlag());
+
+        // 非大货或超范围节点（queryReferences 返回空）必须拒绝
+        when(apsNodeService.queryReferences(List.of(501L), ApsNodeEntity.OrderType.ORDER.getValue())).thenReturn(List.of());
+        assertThrows(BusinessException.class, () -> section.create(new TradeOrderEntity(), addDto, null, true));
+
+        // 增量编辑只提交一行备注变更，省略的另一已有行绝不被当作删除
+        ProductionMilestoneEntity row1 = new ProductionMilestoneEntity();
+        row1.setId(1L);
+        row1.setPositionNo(1);
+        row1.setNodeName("裁剪");
+        row1.setPlannedDate(LocalDate.of(2026, 12, 10));
+        row1.setManualAdjustedFlag(0);
+        ProductionMilestoneEntity row2 = new ProductionMilestoneEntity();
+        row2.setId(2L);
+        row2.setPositionNo(2);
+        row2.setNodeId(888L);
+        row2.setNodeName("隐藏节点");
+        row2.setWorkflowRowId(999L);
+        row2.setPlannedDate(LocalDate.of(2026, 12, 15));
+        row2.setManualAdjustedFlag(0);
+        when(milestoneDao.selectList(any())).thenReturn(List.of(row1, row2));
+
+        TradeOrderUpdateDTO updateDto = new TradeOrderUpdateDTO();
+        ProductionMilestoneUpdateDTO patch1 = new ProductionMilestoneUpdateDTO();
+        patch1.setId(1L);
+        patch1.setRemark("仅改备注");
+        RequestUtil.recordSubmittedProperties(patch1, Set.of("id", "remark"));
+        updateDto.setMilestones(List.of(patch1));
+        RequestUtil.recordSubmittedProperties(updateDto, Set.of("milestones"));
+        TradeOrderEntity oldOrder = new TradeOrderEntity();
+        oldOrder.setId(10L);
+        TradeOrderEntity nextOrder = new TradeOrderEntity();
+        nextOrder.setId(10L);
+        ProductionSnapshots.MilestonePlan updatePlan = section.update(nextOrder, oldOrder, updateDto, null, true);
+        assertEquals(2, updatePlan.rows().size(), "增量编辑省略旧行不得误删");
+        assertEquals(List.of(1L, 2L), updatePlan.oldKeys());
+
+        // 详情来源裁剪：节点 888 不在当前用户可见范围内时清空 nodeId/nodeName/workflowRowId，历史纯文本行 1 保留原名称
+        when(apsNodeDao.selectList(any())).thenReturn(List.of());
+        TradeOrderVO detail = new TradeOrderVO();
+        detail.setId(10L);
+        section.detail(detail, null);
+        assertEquals(2, detail.getMilestones().size());
+        assertEquals("裁剪", detail.getMilestones().get(0).getNodeName());
+        assertNull(detail.getMilestones().get(1).getNodeId());
+        assertNull(detail.getMilestones().get(1).getNodeName());
+        assertNull(detail.getMilestones().get(1).getWorkflowRowId());
     }
 }

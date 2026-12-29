@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot.module.business.order.domain.dto.query;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.enums.SqlKeyword;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.domain.PageParam;
@@ -81,9 +82,35 @@ public class TradeOrderQueryDTO extends PageParam {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private String color;
 
+    /** 绑定生产周期方案名表头列标识。 */
+    private static final String PERIOD_NAME_FIELD = "periodName";
+
+    /** 周期排序表达式的 MyBatis 参数前缀，避免与框架生成的 MPGENVAL 键冲突。 */
+    private static final String PERIOD_SORT_PARAM_PREFIX = "APS_PERIOD_SORT_";
+
     /** 仅匹配有权查看的业务字段，调用方必须追加类型、部门与创建人范围。 */
     public LambdaQueryWrapper<TradeOrderEntity> toWrapper(List<Long> itemIds, ResolvedDataScope sourceScope) {
+        return toWrapper(itemIds, sourceScope, null, false);
+    }
+
+    /**
+     * 构造受控查询条件，并在生产订单中按来源周期可见规则隔离绑定方案名的关键词、表头筛选与排序。
+     *
+     * 执行流程：步骤一 -> 校验并组装单头日期、状态、申购类型、往来单位及明细条件 ->
+     * 步骤二 -> 为生产订单构建统一的绑定方案名可见表达式（不可见绑定方案视作 NULL，未绑定历史文本保留） ->
+     * 步骤三 -> 对关键词搜索与表头筛选/排序应用该可见表达式，再追加默认稳定排序。
+     *
+     * @param itemIds       按物料或款号关键词匹配的档案主键列表
+     * @param sourceScope   采购按 PO 筛选时的来源生产订单数据范围
+     * @param periodScope   生产订单关联生产周期的只读数据范围
+     * @param canReadPeriod 当前用户是否具备生产周期查询权及周期名称查看权
+     * @return 尚未追加单头类型与单头数据范围的查询包装器
+     */
+    public LambdaQueryWrapper<TradeOrderEntity> toWrapper(List<Long> itemIds, ResolvedDataScope sourceScope,
+                                                          ResolvedDataScope periodScope, boolean canReadPeriod) {
+        // 读取当前请求的字段权限注册表，控制单头与明细可见筛选分支
         var fields = FieldAccess.current();
+        // 初始化单表查询条件构造器
         var wrapper = Wrappers.lambdaQuery(TradeOrderEntity.class);
         if (Boolean.TRUE.equals(transferableOnly)) {
             require(OrderKind.current().requisition() && fields.canView("fabricPurchase", "status"));
@@ -116,7 +143,13 @@ public class TradeOrderQueryDTO extends PageParam {
             require(fields.canView("fabricPurchase","partyId"));
             wrapper.eq(TradeOrderEntity::getPartyId, partyId);
         }
+        // 应用明细行关联筛选条件（PO、颜色、物料或款号）
         filterLines(wrapper, fields, itemIds, sourceScope);
+        // 判断当前入口是否为生产订单，仅生产订单需要按排产周期可见性隔离绑定方案名
+        boolean production = OrderKind.current() == OrderKind.PRODUCTION_ORDER;
+        // 构建生产订单绑定方案名的统一可见 SQL 表达式及绑定参数
+        PeriodVisibility periodVisibility = production ? buildPeriodVisibility(periodScope, canReadPeriod) : null;
+        // 清理关键词首尾空白，避免全空词构造无效 OR 条件
         var term = StringUtils.stripToNull(keyword);
         var columns = Map.<String, SFunction<TradeOrderEntity, ?>>ofEntries(
                 Map.entry("orderNo", TradeOrderEntity::getOrderNo),
@@ -148,16 +181,200 @@ public class TradeOrderQueryDTO extends PageParam {
                 Map.entry("createTime", TradeOrderEntity::getCreateTime),
                 Map.entry("updateTime", TradeOrderEntity::getUpdateTime));
         if (term != null) {
-            var searchKeys = OrderKind.current() == OrderKind.PRODUCTION_ORDER
-                    ? List.of("orderNo", "externalNo", "difficulty", "priority", "wave", "orderClass", "periodName", "sizeUnit")
+            var searchKeys = production
+                    ? List.of("orderNo", "externalNo", "difficulty", "priority", "wave", "orderClass", PERIOD_NAME_FIELD, "sizeUnit")
                     : List.of("orderNo", "externalNo", "onlineOrderNo", "purchaseSeason", "purchaseWave", "paymentStages");
-            var visible = searchKeys.stream()
-                    .filter(key -> fields.canView("fabricPurchase", key)).map(columns::get).toList();
-            if (visible.isEmpty()) wrapper.isNull(TradeOrderEntity::getId);
-            else wrapper.and(group -> visible.forEach(column -> group.or().like(column, term)));
+            // 仅保留当前用户有权查看的搜索字段，生产订单的 periodName 分支改走来源可见表达式
+            var visibleKeys = searchKeys.stream()
+                    .filter(key -> fields.canView("fabricPurchase", key)).toList();
+            if (visibleKeys.isEmpty()) wrapper.isNull(TradeOrderEntity::getId);
+            else wrapper.and(group -> {
+                for (String key : visibleKeys) {
+                    if (production && PERIOD_NAME_FIELD.equals(key)) {
+                        // 仅限制绑定方案名分支，不影响同订单其他可见字段命中
+                        applyVisiblePeriodLike(group.or(), periodVisibility, "%" + term + "%");
+                    } else {
+                        group.or().like(columns.get(key), term);
+                    }
+                }
+            });
         }
-        return PageUtil.applyHeaders(this, wrapper, columns)
-                .orderByDesc(TradeOrderEntity::getCreateTime, TradeOrderEntity::getId);
+        // 统一校验并应用表头筛选与表头排序，确保 periodName 使用同一来源可见表达式
+        applyHeaderConditions(wrapper, columns, production, periodVisibility);
+        return wrapper.orderByDesc(TradeOrderEntity::getCreateTime, TradeOrderEntity::getId);
+    }
+
+    /**
+     * 校验并应用表头筛选与表头排序；生产订单的 periodName 列使用来源可见表达式替代裸列。
+     *
+     * 执行流程：步骤一 -> 若非生产订单或未涉及 periodName 表头条件，直接委托 PageUtil.applyHeaders ->
+     * 步骤二 -> 否则先调用 PageUtil.validateHeaders 整体验证全部表头白名单、权限与方向 ->
+     * 步骤三 -> 拆分非 periodName 条件交由 PageUtil.applyHeaders 处理，再对 periodName 筛选和排序分别绑定同一可见表达式。
+     *
+     * @param wrapper          当前单据查询条件
+     * @param columns          页面列到实体属性的映射表
+     * @param production       当前是否为生产订单入口
+     * @param periodVisibility 生产订单绑定方案名可见表达式
+     */
+    private void applyHeaderConditions(LambdaQueryWrapper<TradeOrderEntity> wrapper,
+                                       Map<String, SFunction<TradeOrderEntity, ?>> columns,
+                                       boolean production,
+                                       PeriodVisibility periodVisibility) {
+        // 判断本次表头筛选或排序是否涉及 periodName 列
+        boolean hasPeriodFilter = production && getHeaderFilters() != null
+                && getHeaderFilters().stream().anyMatch(f -> f != null && PERIOD_NAME_FIELD.equals(f.getField()));
+        boolean hasPeriodSort = production && getHeaderSort() != null
+                && PERIOD_NAME_FIELD.equals(getHeaderSort().getField());
+        if (!hasPeriodFilter && !hasPeriodSort) {
+            // 未触及生产订单方案名列时，直接沿用通用表头逻辑
+            PageUtil.applyHeaders(this, wrapper, columns);
+            return;
+        }
+        // 先整体校验原始表头请求的全部字段白名单、重复项、查看权及排序方向
+        PageUtil.validateHeaders(this);
+        // 构造不含 periodName 的副本交给公共表头工具，不修改原始请求对象
+        TradeOrderQueryDTO ordinary = new TradeOrderQueryDTO();
+        if (getHeaderFilters() != null) {
+            ordinary.setHeaderFilters(getHeaderFilters().stream()
+                    .filter(f -> !PERIOD_NAME_FIELD.equals(f.getField())).toList());
+        }
+        if (!hasPeriodSort) {
+            ordinary.setHeaderSort(getHeaderSort());
+        }
+        PageUtil.applyHeaders(ordinary, wrapper, columns);
+        if (hasPeriodFilter) {
+            for (HeaderFilter filter : getHeaderFilters()) {
+                if (!PERIOD_NAME_FIELD.equals(filter.getField())) continue;
+                // 按 PageUtil 相同规则转义通配符，使表头筛选按字面匹配可见方案名
+                String escaped = filter.getTerm().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+                applyVisiblePeriodLike(wrapper, periodVisibility, "%" + escaped + "%");
+            }
+        }
+        if (hasPeriodSort) {
+            // 使用同一可见表达式进行排序（不可见绑定方案名视作 NULL），参数经 MyBatis 安全绑定
+            String sortSql = bindOrderExpression(wrapper, periodVisibility);
+            wrapper.getExpression().add(SqlKeyword.ORDER_BY, () -> sortSql,
+                    Boolean.TRUE.equals(getHeaderSort().getAsc()) ? SqlKeyword.ASC : SqlKeyword.DESC);
+        }
+    }
+
+    /**
+     * 构造生产订单绑定方案名的统一可见 SQL 表达式及绑定参数列表。
+     *
+     * 执行流程：步骤一 -> 若无周期查询权、无周期名称查看权或周期范围为 NONE，仅放行未绑定历史纯文本（period_id IS NULL） ->
+     * 步骤二 -> 若周期范围为 ALL，放行未绑定或关联有效周期记录 ->
+     * 步骤三 -> 若周期范围为本人、部门或组合范围，以参数占位符构造 EXISTS 子查询限定可见周期。
+     *
+     * @param periodScope   当前用户 APS_PERIOD 读数据范围
+     * @param canReadPeriod 当前用户是否具备 aps:period:query 与 apsPeriod.name 查看权
+     * @return 带参数占位符的可见方案名表达式及参数值列表
+     */
+    private static PeriodVisibility buildPeriodVisibility(ResolvedDataScope periodScope, boolean canReadPeriod) {
+        if (!canReadPeriod || periodScope == null || periodScope.kind() == null
+                || periodScope.kind() == ResolvedDataScope.Kind.NONE) {
+            return new PeriodVisibility(
+                    "CASE WHEN trade_order.period_id IS NULL THEN trade_order.period_name ELSE NULL END",
+                    List.of());
+        }
+        if (periodScope.kind() == ResolvedDataScope.Kind.ALL) {
+            return new PeriodVisibility(
+                    "CASE WHEN trade_order.period_id IS NULL OR EXISTS ("
+                            + "SELECT 1 FROM aps_period ap WHERE ap.id = trade_order.period_id AND ap.deleted = 0"
+                            + ") THEN trade_order.period_name ELSE NULL END",
+                    List.of());
+        }
+        // 判断本人与部门范围分支是否具备有效绑定参数，缺失参数时降级为仅未绑定历史文本可见
+        boolean hasSelf = (periodScope.kind() == ResolvedDataScope.Kind.SELF
+                || periodScope.kind() == ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS)
+                && periodScope.userId() != null;
+        boolean hasDepartments = (periodScope.kind() == ResolvedDataScope.Kind.DEPARTMENTS
+                || periodScope.kind() == ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS)
+                && periodScope.departmentIds() != null && !periodScope.departmentIds().isEmpty();
+        if (!hasSelf && !hasDepartments) {
+            return new PeriodVisibility(
+                    "CASE WHEN trade_order.period_id IS NULL THEN trade_order.period_name ELSE NULL END",
+                    List.of());
+        }
+        // 按参数序号顺序收集 EXISTS 子查询绑定值
+        List<Object> args = new ArrayList<>();
+        StringBuilder sql = new StringBuilder(
+                "CASE WHEN trade_order.period_id IS NULL OR EXISTS ("
+                        + "SELECT 1 FROM aps_period ap WHERE ap.id = trade_order.period_id AND ap.deleted = 0 AND (");
+        if (hasSelf) {
+            sql.append("ap.create_by = {").append(args.size()).append('}');
+            args.add(periodScope.userId());
+        }
+        if (hasDepartments) {
+            if (hasSelf) sql.append(" OR ");
+            sql.append("ap.department_id IN (");
+            for (int i = 0; i < periodScope.departmentIds().size(); i++) {
+                if (i > 0) sql.append(',');
+                sql.append('{').append(args.size()).append('}');
+                args.add(periodScope.departmentIds().get(i));
+            }
+            sql.append(')');
+        }
+        sql.append(")) THEN trade_order.period_name ELSE NULL END");
+        return new PeriodVisibility(sql.toString(), List.copyOf(args));
+    }
+
+    /**
+     * 对可见方案名表达式追加参数化 LIKE 谓词。
+     *
+     * 执行流程：步骤一 -> 复制可见表达式参数并追加 LIKE 模式串 ->
+     * 步骤二 -> 通过 LambdaQueryWrapper.apply 绑定全部参数并生成 LIKE 条件。
+     *
+     * @param wrapper          目标查询条件包装器
+     * @param periodVisibility 可见方案名表达式与基础参数
+     * @param pattern          带通配符的 LIKE 匹配值
+     */
+    private static void applyVisiblePeriodLike(LambdaQueryWrapper<TradeOrderEntity> wrapper,
+                                               PeriodVisibility periodVisibility,
+                                               String pattern) {
+        // 组合前置范围参数与末尾 LIKE 模式参数
+        List<Object> params = new ArrayList<>(periodVisibility.args().size() + 1);
+        params.addAll(periodVisibility.args());
+        params.add(pattern);
+        // 使用 apply 参数占位符绑定全部值，避免直接拼接用户输入或主键
+        wrapper.apply(periodVisibility.sql() + " LIKE {" + periodVisibility.args().size() + "}", params.toArray());
+    }
+
+    /**
+     * 将可见方案名表达式中的序号占位符注册到 Wrapper 参数表，生成可用于 ORDER BY 的参数化 SQL 片段。
+     *
+     * 执行流程：步骤一 -> 读取当前 Wrapper 的参数映射与别名 ->
+     * 步骤二 -> 将每个序号占位符替换为独立命名参数引用并写入参数值 ->
+     * 步骤三 -> 返回可直接加入 ORDER BY 段的安全表达式。
+     *
+     * @param wrapper          当前查询条件包装器
+     * @param periodVisibility 可见方案名表达式与基础参数
+     * @return 完成参数占位符绑定的 ORDER BY 表达式
+     */
+    private static String bindOrderExpression(LambdaQueryWrapper<TradeOrderEntity> wrapper,
+                                              PeriodVisibility periodVisibility) {
+        // 读取可见表达式模板，无参数时直接返回
+        String expression = periodVisibility.sql();
+        if (periodVisibility.args().isEmpty()) {
+            return expression;
+        }
+        // 获取 Wrapper 别名与参数容器，将每个范围参数登记为独立命名键
+        String alias = wrapper.getParamAlias();
+        Map<String, Object> pairs = wrapper.getParamNameValuePairs();
+        for (int i = 0; i < periodVisibility.args().size(); i++) {
+            String paramKey = PERIOD_SORT_PARAM_PREFIX + i;
+            pairs.put(paramKey, periodVisibility.args().get(i));
+            expression = expression.replace("{" + i + "}", "#{" + alias + ".paramNameValuePairs." + paramKey + "}");
+        }
+        return expression;
+    }
+
+    /**
+     * 生产订单绑定方案名可见 SQL 表达式与参数载体。
+     *
+     * @param sql  使用 {@code {0}} 序号占位的 CASE WHEN 表达式
+     * @param args 对应占位符的参数值列表
+     */
+    private record PeriodVisibility(String sql, List<Object> args) {
     }
 
     /** 一次相关子查询确保 PO、颜色与物料匹配同一条明细；所有值均经 MyBatis 参数绑定。 */

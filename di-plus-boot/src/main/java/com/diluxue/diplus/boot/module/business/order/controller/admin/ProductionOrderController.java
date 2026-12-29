@@ -3,6 +3,9 @@ package com.diluxue.diplus.boot.module.business.order.controller.admin;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.bind.annotation.RequestParam;
 import com.diluxue.diplus.boot.module.business.order.domain.dto.ProductionAdjustmentDTO;
+import com.diluxue.diplus.boot.module.business.order.domain.dto.ProductionMilestonePreviewDTO;
+import com.diluxue.diplus.boot.module.business.order.domain.vo.ProductionMilestonePreviewVO;
+import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.module.support.excelimport.domain.vo.ExcelImportResultVO;
 import com.diluxue.diplus.base.module.support.excelimport.domain.dto.ExcelImportRequestDTO;
 import com.diluxue.diplus.boot.module.business.order.domain.dto.TradeOrderImportDTO;
@@ -599,6 +602,23 @@ public class ProductionOrderController {
     @Operation(summary = "按同款生产单带入用料与尺寸")
     public ResponseDTO<TradeOrderVO> querySameStyle(@RequestParam String orderNo, @RequestParam Long itemId) {
         return ResponseDTO.ok(service.sameStyle(orderNo, itemId));
+    }
+
+    /**
+     * 按订单交期与所选生产周期预览生产订单周期节点计划日期（不写库、不发号）。
+     *
+     * 执行流程：步骤一 -> 校验按交期排节点操作权限及基础参数约束 ->
+     * 步骤二 -> 委托领域服务完成来源完整范围校验、人工差异合并与计划日试算，返回统一响应。
+     *
+     * @param input 未落库单头日期草稿、所选生产周期主键及人工节点差异
+     * @return 包含新增、更新、保留分组及版本依据的试算结果
+     */
+    @PostMapping("/milestone-preview")
+    @SaCheckPermission(value = "order:productionorder:milestonePreview", type = "admin")
+    @Operation(summary = "按交期预览生产订单周期节点")
+    public ResponseDTO<ProductionMilestonePreviewVO> previewMilestones(@Valid @RequestBody ProductionMilestonePreviewDTO input) {
+        // 试算预览为只读接口不写库，所有权限、状态、来源范围与日期计算由服务层统一执行
+        return ResponseDTO.ok(service.previewMilestones(input));
     }
 
     @GetMapping("/{id}/history")

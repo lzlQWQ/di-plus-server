@@ -692,6 +692,19 @@ public class PartnerFactoryVO implements UserService.AuditRow, PartnerBasicRefer
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "covenantId")
     private String covenantName;
 
+    /** 关联生产节点有序 ID 列表（仅返回当前用户在节点数据范围内可见的有效节点；无权查看时省略）。 */
+    @Schema(description = "生产节点 ID 列表")
+    @SerializeElementsAsString
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "生产节点", editable = true, order = 127)
+    private List<Long> nodeIds;
+
+    /** 关联生产节点有序名称列表（与 {@code nodeIds} 一一对应，服务层另验 {@code aps:node:query}、节点数据范围与 {@code apsNode.name} 查看权）。 */
+    @Schema(description = "生产节点名称列表")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "nodeIds")
+    private List<String> nodeNames;
+
     @FieldResource(value = "partnerFactoryCreate", name = "加工厂档案·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class CreateFields {
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "合同条款", editable = true, order = 1)

@@ -245,6 +245,12 @@ public enum PageModule {
     productLabel("条码打印单", "product:label:", "productLabel", "product_label", "", "number", "", DataScopeTypeEnum.PRODUCT_LABEL, true),
     productPriceRatio("价格系数", "product:priceRatio:", "productPriceRatio", "product_price_ratio", "", "code", "", null, true),
     productSizeTranslate("码制翻译", "product:sizeTranslate:", "productSizeTranslate", "product_size_translate", "", "", "size_code", null, true),
+    /** 排产档案生产节点，按建档部门与创建人隔离。 */
+    apsNode("生产节点", "aps:node:", "apsNode", "aps_node", "", "", "name", DataScopeTypeEnum.APS_NODE),
+    /** 排产档案生产流程，明细继承主档记录范围。 */
+    apsWorkflow("生产流程", "aps:workflow:", "apsWorkflow", "aps_workflow", "", "", "name", DataScopeTypeEnum.APS_WORKFLOW),
+    /** 排产档案生产周期，禁用状态及明细参数均由原服务校验。 */
+    apsPeriod("生产周期", "aps:period:", "apsPeriod", "aps_period", "", "", "name", DataScopeTypeEnum.APS_PERIOD),
     materialControl("物料超数控制", "material:control:", "materialControl", "material_overage_control", "", "minQty", "maxQty", null);
 
     public final String title, prefix, source, table, kind, codeField, nameField;
@@ -410,6 +416,9 @@ public enum PageModule {
             case productCraft -> "产品档案·工艺说明";
             case productCraftCategory -> "产品档案·工艺说明分类";
             case productItemRoute -> "基础档案·款工艺路线";
+            case apsNode -> "排产档案·生产节点";
+            case apsWorkflow -> "排产档案·生产流程";
+            case apsPeriod -> "排产档案·生产周期";
             case materialControl -> "档案·物料超数控制";
             default -> title;
         };
@@ -417,6 +426,16 @@ public enum PageModule {
 
     public boolean projection() { return !source.equals(name()); }
     public boolean original() { return this==productItem || this==materialItem || this==materialAccessory; }
+    /**
+     * 判断是否为排产档案三档之一，供通用写入限制与字段写权分派共用。
+     *
+     * 执行流程：步骤一 -> 匹配生产节点、生产流程或生产周期枚举值 -> 步骤二 -> 返回是否属于排产档案。
+     *
+     * @return 属于排产档案返回 true，否则返回 false
+     */
+    public boolean aps() {
+        return this == apsNode || this == apsWorkflow || this == apsPeriod;
+    }
     /** 历史三档案保留原有授权键，其他模块与同页分类分别授权。 */
     public String webhookPermission() {
         if (projection()) throw new IllegalArgumentException("投影只允许从来源单操作");

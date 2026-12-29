@@ -473,7 +473,10 @@ public class DataChangeLogServiceImpl extends ServiceImpl<DataChangeLogDao, Data
                 || DataChangeLogBusinessTypeEnum.PRODUCT_SIZE_PART_CATEGORY.equalsValue(entity.getBusinessType())
                 || DataChangeLogBusinessTypeEnum.PRODUCT_SIZE_PART.equalsValue(entity.getBusinessType())
                 || DataChangeLogBusinessTypeEnum.PRODUCT_ITEM_ROUTE.equalsValue(entity.getBusinessType())
-                || DataChangeLogBusinessTypeEnum.MATERIAL_OVERAGE_CONTROL.equalsValue(entity.getBusinessType()));
+                || DataChangeLogBusinessTypeEnum.MATERIAL_OVERAGE_CONTROL.equalsValue(entity.getBusinessType())
+                || DataChangeLogBusinessTypeEnum.APS_NODE.equalsValue(entity.getBusinessType())
+                || DataChangeLogBusinessTypeEnum.APS_WORKFLOW.equalsValue(entity.getBusinessType())
+                || DataChangeLogBusinessTypeEnum.APS_PERIOD.equalsValue(entity.getBusinessType()));
         if (entity == null || isolatedBusinessLog || DataChangeLogQueryDTO.excludedBasicTypes().contains(entity.getBusinessType())) {
             // 不区分不存在与受隔离日志，避免通过错误码探测档案日志存在性
             BusinessException exception = new BusinessException(UserErrorCode.DATA_NOT_EXIST);

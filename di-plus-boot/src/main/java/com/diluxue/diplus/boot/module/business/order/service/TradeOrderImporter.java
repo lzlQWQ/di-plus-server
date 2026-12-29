@@ -10,6 +10,9 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Collections;
 import java.util.IdentityHashMap;
+import com.diluxue.diplus.boot.module.business.aps.period.domain.entity.ApsPeriodEntity;
+import com.diluxue.diplus.boot.module.business.aps.period.service.ApsPeriodService;
+import com.diluxue.diplus.boot.module.business.aps.workflow.domain.entity.ApsWorkflowEntity;
 import com.diluxue.diplus.boot.module.business.basic.company.domain.entity.BasicCompanyEntity;
 import com.diluxue.diplus.boot.module.business.basic.deliveryaddress.domain.entity.BasicDeliveryAddressEntity;
 import com.diluxue.diplus.boot.module.business.basic.transport.domain.entity.BasicTransportEntity;
@@ -81,6 +84,7 @@ public class TradeOrderImporter extends AbstractExcelImporter<TradeOrderImportDT
     @Resource private ProductStandardService productStandard;
     @Resource private PartnerArchiveService partners;
     @Resource private DataScopeOperations scopes;
+    @Resource private ApsPeriodService apsPeriod;
 
 
     public TradeOrderImporter(Validator validator, TradeOrderService service, FieldAccess fields, OrderReferences refs) {
@@ -88,6 +92,17 @@ public class TradeOrderImporter extends AbstractExcelImporter<TradeOrderImportDT
         this.service = service;
         this.fields = fields;
         this.refs = refs;
+    }
+
+    /**
+     * 供单元测试绑定生产周期服务依赖，保持既有 4 参构造签名向后兼容。
+     *
+     * 执行流程：步骤一 -> 赋值生产周期服务引用。
+     *
+     * @param apsPeriod 生产周期业务服务
+     */
+    public void bindApsPeriodService(ApsPeriodService apsPeriod) {
+        this.apsPeriod = apsPeriod;
     }
 
     /** 左侧 13 列是原版模板，后续各列按当前单据与新增授权追加。 */
@@ -350,6 +365,10 @@ public class TradeOrderImporter extends AbstractExcelImporter<TradeOrderImportDT
                 if (!keys.contains(column.key())) throw new BusinessException(UserErrorCode.NO_PERMISSION, "存在不可导入字段，请重新下载模板");
                 if (column.key().endsWith("Id") && StringUtils.isNotBlank(raw)) {
                     lookups.computeIfAbsent(column.key(), k -> new LinkedHashSet<>()).add(raw.strip());
+                } else if (OrderKind.current() == OrderKind.PRODUCTION_ORDER
+                        && "periodName".equals(column.key()) && StringUtils.isNotBlank(raw)) {
+                    // 生产订单导入按去首尾空白的方案名称批量匹配当前用户有权且启用的大货周期
+                    lookups.computeIfAbsent("periodName", k -> new LinkedHashSet<>()).add(raw.strip());
                 }
             }
         }
@@ -490,7 +509,15 @@ public class TradeOrderImporter extends AbstractExcelImporter<TradeOrderImportDT
             header.setOrderClass(StringUtils.stripToNull(v.getOrderClass()));
             header.setPlannedOfflineDate(date(v.getPlannedOfflineDate(), "plannedOfflineDate", n, errors));
             header.setSizeUnit(StringUtils.stripToNull(v.getSizeUnit()));
-            header.setPeriodName(StringUtils.stripToNull(v.getPeriodName()));
+            // 周期方案留空不绑定；非空时按批量匹配结果绑定真实周期主键与去空白名称，未命中记录原行错误
+            String periodName = StringUtils.stripToNull(v.getPeriodName());
+            if (periodName != null) {
+                Long matchedPeriodId = match(sources, "periodName", periodName, null, n, errors);
+                if (matchedPeriodId != null) {
+                    header.setPeriodId(matchedPeriodId);
+                    header.setPeriodName(periodName);
+                }
+            }
             header.setPaymentStages(StringUtils.stripToNull(v.getPaymentStages()));
             child.setOrderColorCode(StringUtils.stripToNull(v.getOrderColorCode()));
             child.setOrderColor(StringUtils.stripToNull(v.getOrderColor()));
@@ -767,6 +794,18 @@ public class TradeOrderImporter extends AbstractExcelImporter<TradeOrderImportDT
                 matches.stream().filter(v -> factories.contains(v.getId())).forEach(v -> add(result, v.getName(), v.getId()));
             }
             sources.put("factoryId", result);
+        }
+        if (lookups.containsKey("periodName")) {
+            // 授权不足或会话失效立即抛出无权异常终止导入，不降级为可编辑行错误
+            RequestUtil.verifyCurrentSession();
+            requireSource("aps:period", ApsPeriodEntity.RESOURCE, "name", "disabledFlag");
+            requireSource("aps:workflow", ApsWorkflowEntity.RESOURCE, "orderType");
+            if (apsPeriod == null) {
+                throw new BusinessException(UserErrorCode.PARAM_ERROR, "生产周期服务未就绪");
+            }
+            // 批量匹配当前用户有权、在数据范围内且已启用的大货周期（导入不触发按交期试算）
+            Map<String, Long> matchedPeriods = apsPeriod.matchNames(lookups.get("periodName"));
+            sources.put("periodName", matchedPeriods == null ? Map.of() : matchedPeriods);
         }
         return sources;
     }

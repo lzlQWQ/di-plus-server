@@ -29,7 +29,7 @@
 
 - 存量库的 `20261223.11` 若已用[供应商引用分支](migration/compatibility/V20261223.11__material_supplier_reference.sql)，先核对实际字段及菜单，按 .16 合流，不按同号强制重放。
 - 在主线 `20261224.16` 后检查[仓库和库位](#仓库和库位)，按实际状态补齐建表、菜单。主线 .03 和 .17 分别是订单资料、需求分摊，与仓库分支不是同一脚本。
-- 新装按主线 .23、.24、.25 完成菜单和开放平台，再按[仓库统一](#仓库统一)核对兼容变更，再核对 .26、.27 和 `20261225.01` 至 `20261225.11`，最后依次执行[外协管理升级](#外协管理升级)、[库存管理升级](#库存管理升级)、[外协在外与自制入库升级](#外协在外与自制入库升级)和[财务往来、检验与成品业务升级](#财务往来检验与成品业务升级)。若已先做仓库统一，用该节说明的替代菜单脚本，不能两个菜单脚本都跑。
+- 新装按主线 .23、.24、.25 完成菜单和开放平台，再按[仓库统一](#仓库统一)核对兼容变更，再核对 .26、.27 和 `20261225.01` 至 `20261225.11`，最后依次执行[外协管理升级](#外协管理升级)、[库存管理升级](#库存管理升级)、[外协在外与自制入库升级](#外协在外与自制入库升级)、[财务往来、检验与成品业务升级](#财务往来检验与成品业务升级)，再按[排产档案升级](#排产档案升级)核对分支脚本。若已先做仓库统一，用该节说明的替代菜单脚本，不能两个菜单脚本都跑。
 
 | 版本 | SQL 文件 | 说明 |
 | :--- | :--- | :--- |
@@ -949,3 +949,138 @@ GROUP BY p.id,p.path ORDER BY p.path;
 恢复业务前逐项比对上述数量、索引和检查约束。旧表原列、库存流水、已发布布局及各类授权应与备份一致。新增菜单、设计和外部调用权限按实际岗位及应用另行分配。样例不参加升级，隔离库操作见[财务、检验、成品与条码价格演示](demo/demo.md#财务检验成品与条码价格)。
 
 **中断恢复。** 保持停写，按对象逐项核实隐式提交的 DDL 和已提交的菜单、布局事务。成功的增量不得重放。尚无新业务写入时，可恢复同一时点的整库备份及配套旧程序，或另行审核缺失步骤。回到 .09 要复核报工索引、原菜单和权限。若已有写入，先保全新增数据，成套核对配货与销售退货来源、批次流水与月结、检验与收退、条码价格及财务单据和冲销流水。禁止单独清空月结、删除过账记录或覆盖原业务数据。
+
+## 排产档案升级
+
+排产分支的四份脚本与主线同号，以下按完整文件名区分。先核对实际表、订单列、字典、菜单和授权。已经应用的变更保留原状，不改号重放；部分完成或来源不明时，先核对原分支和备份。仅在确认缺失并通过审核后按下文补齐。
+
+| 分支版本 | 脚本 | 内容 |
+| :--- | :--- | :--- |
+| `20261228.17` | [排产档案结构与订单引用](migration/compatibility/V20261228.17__aps_archives.sql) | 新建 13 张排产表；`trade_order` 加可空 `period_id`，`trade_order_milestone` 加 4 列及 3 索引；不建 `advance_days`，保留历史订单文本、日期与完工记录 |
+| `20261228.18` | [排产档案字典](migration/compatibility/V20261228.18__aps_dictionary.sql) | 新增 `order_report_node` 及 19 条前导零上报节点（`'001'`～`'020'`，排除 `'009'`），复用 `order_class`、`sample_node` |
+| `20261228.19` | [排产档案菜单与布局](migration/compatibility/V20261228.19__aps_menus.sql) | `ARCHIVE_ROOT` 下新增排产档案分组、3 页及 59 项操作点、3 份空布局；`PRODUCTION_ORDER` 追加选方案与预览 2 项操作点；不写授权表 |
+| `20261228.20` | [排产档案 ADMIN 合并授权](migration/compatibility/V20261228.20__aps_admin.sql) | 按有效编码 `role_code = 'ADMIN'` 唯一定位角色，合并授予菜单、数据范围（101/403/801/802/803=全部）及静态/动态字段权限，输出差异与受影响账号清单 |
+
+适用于已完成 `20261228.16` 的 MySQL 8.0.16 及以上版本（依赖 `trade_order`、`trade_order_milestone`、`support_page_design`、`support_page_value` 及 `order_class`/`sample_node` 字典）。必须先在获准的 MySQL 8 隔离库分别基于新库基线与带历史订单的升级前备份演练并验证备份可恢复，再由数据库操作人按序执行。
+
+### 1. 维护窗口、备份与升级前核对
+
+维护窗口内暂停全部业务写操作（`trade_order` 与 `trade_order_milestone` 改表存在元数据锁与索引构建窗口）、暂停字典与菜单维护、暂停页面设计发布，并**冻结角色与用户授权变更**直至 `.20` 提交与会话核销完毕。完成可恢复全库备份后，留存历史生产订单（`period_name`、`cycle_days`、里程碑明细）与授权表快照，并执行以下只读前置核对：
+
+```sql
+-- 1) 13 张排产新表与订单新增列尚未存在（均应为 0）
+SELECT COUNT(*) AS occupied_aps_tables FROM information_schema.tables
+WHERE table_schema = DATABASE()
+  AND table_name IN (
+      'aps_node','aps_node_ref','partner_factory_node',
+      'aps_workflow','aps_workflow_row','aps_workflow_row_ref','aps_workflow_child',
+      'aps_workflow_calc','aps_workflow_term',
+      'aps_period','aps_period_category','aps_period_row','aps_period_child'
+  );
+SELECT COUNT(*) AS occupied_order_cols FROM information_schema.columns
+WHERE table_schema = DATABASE()
+  AND ((table_name = 'trade_order' AND column_name = 'period_id')
+       OR (table_name = 'trade_order_milestone'
+           AND column_name IN ('node_id','workflow_row_id','manual_adjusted_flag','active_workflow_row_id')));
+
+-- 2) 字典前置：order_class、sample_node 均有效（应为 2），order_report_node 尚未占用（应为 0）
+SELECT COUNT(*) AS reused_dicts FROM dict WHERE dict_code IN ('order_class','sample_node') AND deleted = 0;
+SELECT COUNT(*) AS occupied_report_dict FROM dict WHERE dict_code = 'order_report_node' AND deleted = 0;
+
+-- 3) 菜单与角色前置：三个父级/联动节点均恰有 1 条有效记录，排产菜单/权限/布局占用均为 0，ADMIN 角色恰有 1 条有效记录
+SELECT menu_no, COUNT(*) AS cnt FROM menu
+WHERE deleted = 0 AND disabled_flag = 0
+  AND ((menu_type = 1 AND menu_no = 'ARCHIVE_ROOT')
+       OR (menu_type = 2 AND menu_no IN ('PARTNER_FACTORY','PRODUCTION_ORDER')))
+GROUP BY menu_no;
+SELECT COUNT(*) AS occupied_aps_menus FROM menu
+WHERE menu_no IN ('ARCHIVE_APS_ROOT','APS_NODE','APS_WORKFLOW','APS_PERIOD')
+   OR path IN ('/business/archive/aps','/business/aps/node/list','/business/aps/workflow/list','/business/aps/period/list')
+   OR api_perms REGEXP '^(aps:|design:aps(Node|Workflow|Period):)'
+   OR web_perms REGEXP '^(aps:|design:aps(Node|Workflow|Period):)'
+   OR api_perms IN ('order:productionorder:apsSelect','order:productionorder:milestonePreview')
+   OR web_perms IN ('order:productionorder:apsSelect','order:productionorder:milestonePreview');
+SELECT COUNT(*) AS occupied_aps_layouts FROM support_page_design
+WHERE resource_code IN ('apsNode','apsWorkflow','apsPeriod');
+SELECT COUNT(*) AS active_admin_roles FROM role WHERE role_code = 'ADMIN' AND deleted = 0;
+```
+
+发现任一冲突、父菜单异常或有效 `ADMIN` 角色数量不等于 1 时立即停止，先核查来源后再推进。
+
+### 2. 逐脚本执行与分步核验
+
+使用支持 `DELIMITER` 的原生 MySQL 8 客户端，在同一会话按序逐份执行一次，遇错即停：
+
+1. **执行 `V20261228.17__aps_archives.sql`**（结构与订单引用）：
+   - 核对 13 张新表齐全、字符集均为 `utf8mb4` / `utf8mb4_0900_as_cs`、无 `AUTO_INCREMENT`、每表非主键索引均 `<= 5`，且 `aps_period_row` **不存在** `advance_days` 列（提前期固定按 0 计算）。
+   - 核对 `trade_order.period_id` 可空，且既有历史订单的 `period_name`、`cycle_days` 及原有 `trade_order_milestone` 记录的计划/实际日期与文本全部原样保留，新增 `period_id`、`node_id`、`workflow_row_id` 均为 `NULL`、`manual_adjusted_flag = 0`。
+   - 核对 `trade_order_milestone` 的 3 个新索引（`uk_auto_row`、`idx_node`、`idx_workflow_row`）与生成列 `active_workflow_row_id`（逻辑删除行释放 `uk_auto_row` 唯一键）。
+2. **执行 `V20261228.18__aps_dictionary.sql`**（排产字典）：
+   - 核对 `order_report_node` 下有效 `dict_data` 恰有 19 条，保留前导零 `'001'`～`'008'`、`'010'`～`'020'`，**不包含 `'009'`**；`order_class` 与 `sample_node` 未被改动。
+3. **执行 `V20261228.19__aps_menus.sql`**（菜单、操作点与初始布局）：
+   - 核对在 `ARCHIVE_ROOT` 下新增 1 个分组目录 `ARCHIVE_APS_ROOT`、3 个页面（`APS_NODE`、`APS_WORKFLOW`、`APS_PERIOD`）和 59 项排产操作点（流程与周期均含「明细工作簿导入」），并在 `PRODUCTION_ORDER` 下追加 2 项联动操作点（`order:productionorder:apsSelect`、`order:productionorder:milestonePreview`），合计 65 条菜单记录；`support_page_design` 新增 3 份空布局（`apsNode`、`apsWorkflow`、`apsPeriod`）。本脚本不写入任何授权表。
+4. **执行 `V20261228.20__aps_admin.sql`**（系统管理员合并授权）：
+   - 仅按 `role_code = 'ADMIN' AND deleted = 0` 唯一定位角色（不按角色名匹配，不修改任何账号的 `administrator_flag`），在角色排他锁内合并授予菜单、数据范围（`101` 款号分类、`403` 生产订单、`801` 生产节点、`802` 生产流程、`803` 生产周期统一为 `view_type = 10` 全部且 `department_ids = '[]'`）及字段权限（含排产三档主从静态目录、加工厂 `nodeIds`、生产订单联动、上游来源查看权及已发布动态字段）；恢复已撤销项、升级较窄数据范围、清理本次域重复有效项，跳过已满足项，绝不修改无关域与其他角色/个人授权。
+   - 保存脚本返回的 3 个结果集：结果集 1（变更汇总与 `revocation_required`）、结果集 2（逐项差异明细）与结果集 3（去重后的全部有效受影响账号清单）。
+
+升级后核验查询：
+
+```sql
+-- 1) 验证无 advance_days，且 13 表与订单新增列/索引到位
+SELECT COUNT(*) AS has_advance_days FROM information_schema.columns
+WHERE table_schema = DATABASE() AND table_name = 'aps_period_row' AND column_name = 'advance_days';
+SHOW INDEX FROM trade_order_milestone WHERE Key_name IN ('uk_auto_row','idx_node','idx_workflow_row');
+
+-- 2) 验证 order_report_node 恰有 19 项（前导零完整且排除 009）
+SELECT COUNT(*) AS cnt,
+       SUM(d.data_value = '001') AS has_001,
+       SUM(d.data_value = '009') AS has_009,
+       SUM(d.data_value = '020') AS has_020
+FROM dict t JOIN dict_data d ON d.dict_id = t.id
+WHERE t.dict_code = 'order_report_node' AND t.deleted = 0 AND d.deleted = 0;
+
+-- 3) 验证 3 页操作点与布局（apsNode 6+8、apsWorkflow 17+9、apsPeriod 10+9）及生产订单 2 项新增操作
+SELECT p.menu_no, COUNT(DISTINCT d.id) AS layouts,
+       COUNT(DISTINCT CASE WHEN a.web_perms LIKE 'aps:%' THEN a.web_perms END) AS business_actions,
+       COUNT(DISTINCT CASE WHEN a.web_perms LIKE 'design:aps%' THEN a.web_perms END) AS design_actions
+FROM menu p
+LEFT JOIN menu a ON a.parent_id = p.id AND a.context_menu_id = p.id AND a.menu_type = 3
+  AND a.deleted = 0 AND a.api_perms = a.web_perms
+LEFT JOIN support_page_design d ON d.resource_code = CASE p.menu_no
+    WHEN 'APS_NODE' THEN 'apsNode' WHEN 'APS_WORKFLOW' THEN 'apsWorkflow' WHEN 'APS_PERIOD' THEN 'apsPeriod' END
+WHERE p.deleted = 0 AND p.menu_type = 2 AND p.menu_no IN ('APS_NODE','APS_WORKFLOW','APS_PERIOD')
+GROUP BY p.id, p.menu_no ORDER BY p.menu_no;
+SELECT web_perms FROM menu
+WHERE deleted = 0 AND menu_type = 3
+  AND web_perms IN ('order:productionorder:apsSelect','order:productionorder:milestonePreview')
+ORDER BY web_perms;
+
+-- 4) 验证 ADMIN 数据范围在 5 个域均唯一有效且为 10（全部），且无只读字段被误授修改权
+SELECT ds.data_scope_type, COUNT(*) AS active_rows, MIN(ds.view_type) AS min_vt, MAX(ds.view_type) AS max_vt
+FROM role_data_scope ds JOIN role r ON r.id = ds.role_id AND r.role_code = 'ADMIN' AND r.deleted = 0
+WHERE ds.deleted = 0 AND ds.data_scope_type IN (101,403,801,802,803)
+GROUP BY ds.data_scope_type ORDER BY ds.data_scope_type;
+SELECT COUNT(*) AS illegal_readonly_edits
+FROM role_field_permission fp JOIN role r ON r.id = fp.role_id AND r.role_code = 'ADMIN' AND r.deleted = 0
+WHERE fp.deleted = 0 AND fp.action_type = 2
+  AND (
+      (fp.resource_code = 'apsPeriodRow' AND fp.field_code IN ('summaryDays','diffDays'))
+      OR (fp.resource_code IN ('apsNode','apsWorkflow','apsPeriod') AND fp.field_code IN ('createBy','createTime','updateBy','updateTime'))
+      OR (fp.resource_code = 'productionOrder' AND fp.field_code IN ('orderNo','status'))
+      OR fp.resource_code IN ('processGroup','processOperation','processOutsource','materialCategory','productCategory')
+  );
+```
+
+### 3. 提交后会话失效、重试与后续动态字段
+
+- 仅当 `V20261228.20` 已成功提交且结果集 1 中 `total_changes > 0`（`revocation_required = 'YES'`）时，由具备全员用户管理范围且拥有 `system:user:disabled` 权限的操作人，按结果集 3 逐账号调用 `DELETE /admin/user/sessions`（请求体 `{"id": "<userId>"}`）注销在线终端并同步清理权限缓存；**当前操作人自身必须最后处理**（注销后重新登录并核验三页及联动入口）。
+- 若调用失败或返回部分失败码 `30039`，**仅对失败列表中的 `failedUserIds` 重试**，严禁重复执行 `.20`；重试仍失败时暂停开放新入口，先恢复缓存/会话节点后再补齐注销。
+- 若 `.20` 发生回滚或 `total_changes = 0`（无实际授权变更），**严禁注销任何账号会话**。
+- 其他业务角色、个人直接授权与开放应用不自动授权，按岗位按需配置；升级后通过页面设计新发布的动态字段，按既有的发布后授权流程分配，不再重跑 `.20`。
+
+### 4. 中断恢复与测试演示
+
+- **DDL 中断恢复（`.17`）**：MySQL 的建表与改表语句会隐式提交。若 `.17` 中途失败，立即停写并保留报错，按 `information_schema` 核对已生效的表、列与索引；尚无业务写入时优先从同一时点整库备份恢复，**严禁整批重放已成功的 DDL**。
+- **事务脚本恢复（`.18`～`.20`）**：三份脚本均采用单事务并在前置校验不符时报错回滚。回滚后仅排查原因并重跑该份脚本；若仅过程清理语句失败，须先核对数据是否已提交，确认未提交后才可重跑。
+- **已有写入后的回退**：先停写保全增量，成套恢复排产 13 表、订单 2 表、字典、菜单、布局与授权表至同一时点，禁止仅删除新表、新列或手动清空授权表。
+- **演示数据**：测试环境隔离库可按[排产档案演示说明](demo/demo.md#排产档案)执行 [demo-aps.sql](demo/demo-aps.sql)，演示样本不参加正式升级。

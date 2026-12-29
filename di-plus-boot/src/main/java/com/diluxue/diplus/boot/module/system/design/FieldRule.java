@@ -24,17 +24,36 @@ public record FieldRule(Kind kind, String min, String max, Integer scale, String
         return value==null || value.isBlank() ? null : value.strip();
     }
 
-    /** 仅接收已登记可编辑主字段。关联主键、枚举开关与集合不解释成普通文本。 */
+    /**
+     * 按已登记可编辑主字段返回允许配置的值校验类型。
+     *
+     * 执行流程：步骤一 -> 将排产节点的普通整数字段 externalId 优先归类为数值 ->
+     * 步骤二 -> 过滤关联主键、集合键、开关及枚举或字典编码并返回空 ->
+     * 步骤三 -> 按固定白名单映射数值或日期，其余标量按文本处理。
+     *
+     * @param key 主字段编码
+     * @return 允许附加值校验的类型，不支持附加值规则时返回 null
+     */
     static Kind mainKind(String key) {
-        // 图片主键、枚举和关联对象按业务校验。允许配置必填，但不对上传结果或内部编码套用文本正则。
-        if (key.endsWith("Id") || Set.of("productionType","imageIds","attachmentIds","colors",
-                "imageFileId1","imageFileId2","defectImages","deliveryImages","inspectionStage","customerIds","sourceType").contains(key)) return null;
+        // 生产节点的外部ID仅作普通整数记录，不作为关联主键排除。
+        if ("externalId".equals(key)) return Kind.NUMBER;
+        // 图片主键、关联主键、多选集合键、开关标志及枚举或字典编码不解释为自由文本。
+        if (key.endsWith("Id") || key.endsWith("Ids") || key.endsWith("Flag")
+                || Set.of("productionType", "colors",
+                "imageFileId1", "imageFileId2", "defectImages", "deliveryImages", "inspectionStage",
+                "nodeType", "orderType", "sourceType", "dateType", "dateSource", "termType",
+                "materialSource", "processGroupType", "sendType", "processMatchType", "reportNodeCode",
+                "finishPercentType", "qtySource", "actualRateType", "handoverQtyType", "releaseStockType",
+                "reverseDateType", "startDateCalc", "orderClass", "billTag", "reportType",
+                "forwardDateType", "delayDayType").contains(key)) return null;
         return switch (key) {
             case "productYear","tagPrice","outPrice","costPrice","processingPrice","developmentPrice","bulkPrice",
                  "productionMinutes","gramWeight","fabricWidth","shrinkWarp","shrinkWeft","lossRate","purchasePrice",
                  "netPrice","minOrder","leadDays","safetyStock","exchangeRate","taxRate","actualTaxRate","cycleDays",
                  "laborCost","otherCost","profitRate","extraFee","grossWeight","netWeight","giftQuantity",
-                 "minorQty","majorQty","markerLength","layers","ratio","bundleSize","actualQty" -> Kind.NUMBER;
+                 "minorQty","majorQty","markerLength","layers","ratio","bundleSize","actualQty",
+                 "sortOrder","reachRate","fullCapacityRate","previousDayRate",
+                 "flexibleDays","fabricWarningDays","accessoryWarningDays","expiryLeadDays" -> Kind.NUMBER;
             case "cutDate","exFactoryDate","plannedOfflineDate","shipDate","extendedDate","payDate","dueDate","validTo" -> Kind.DATE;
             default -> Kind.TEXT;
         };

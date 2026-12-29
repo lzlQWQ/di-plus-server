@@ -216,7 +216,13 @@ public enum DataScopeTypeEnum implements BaseEnum {
     /** 按仓库主键查询，不沿树传播。 */
     WAREHOUSE_QUERY(301, 301, "仓库查询", "可查询指定仓库及其直属库位"),
     /** 仓库操作范围同时参与查询授权。 */
-    WAREHOUSE_OPERATE(302, 302, "仓库操作", "可操作并查询指定仓库及其直属库位");
+    WAREHOUSE_OPERATE(302, 302, "仓库操作", "可操作并查询指定仓库及其直属库位"),
+    /** 生产节点按建档部门和创建人独立授权。 */
+    APS_NODE(801, 801, "生产节点", "按建档部门和创建人控制"),
+    /** 生产流程按建档部门和创建人独立授权，明细继承主档范围。 */
+    APS_WORKFLOW(802, 802, "生产流程", "按建档部门和创建人控制"),
+    /** 生产周期按建档部门和创建人独立授权，明细继承主档范围。 */
+    APS_PERIOD(803, 803, "生产周期", "按建档部门和创建人控制");
 
     private static final Set<Integer> REGISTERED_TYPES = Arrays.stream(values())
             .map(DataScopeTypeEnum::getValue).collect(Collectors.toUnmodifiableSet());

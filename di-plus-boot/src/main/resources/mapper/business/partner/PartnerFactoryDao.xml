@@ -261,6 +261,15 @@
                 OR JSON_CONTAINS(f.process_ids, JSON_QUOTE(CAST(#{query.processId} AS CHAR)))
             )
         </if>
+        <if test="query.nodeId != null">
+            AND EXISTS (
+                SELECT 1
+                FROM partner_factory_node pfn
+                WHERE pfn.factory_id = a.id
+                  AND pfn.node_id = #{query.nodeId}
+                  AND pfn.deleted = 0
+            )
+        </if>
         <if test="query.typeId != null">
             AND EXISTS (
                 SELECT 1
@@ -831,4 +840,62 @@
     <select id="referencedBySupply" resultType="boolean">
         SELECT EXISTS(SELECT 1 FROM supply_record WHERE deleted=0 AND line_id=#{id} FOR SHARE)
     </select>
+
+    <!-- 批量查询指定加工厂集合的有效生产节点关联行（关闭二级与语句缓存确保锁内读到最新关系） -->
+    <select id="queryNodeIds"
+            resultType="com.diluxue.diplus.boot.module.business.partner.factory.dao.PartnerFactoryDao$FactoryNodeRow"
+            flushCache="true" useCache="false">
+        SELECT
+            id,
+            factory_id,
+            node_id
+        FROM partner_factory_node
+        WHERE deleted = 0
+          AND factory_id IN
+        <foreach collection="factoryIds" item="factoryId" open="(" separator="," close=")">
+            #{factoryId}
+        </foreach>
+        ORDER BY id ASC
+    </select>
+
+    <!-- 批量新增加工厂生产节点关联行（active_flag 为生成列由数据库自动维护） -->
+    <insert id="insertNodes">
+        INSERT INTO partner_factory_node (
+            id,
+            factory_id,
+            node_id,
+            deleted,
+            create_by,
+            create_time,
+            update_by,
+            update_time
+        )
+        VALUES
+        <foreach collection="rows" item="row" separator=",">
+            (
+                #{row.id},
+                #{factoryId},
+                #{row.nodeId},
+                0,
+                #{operatorId},
+                #{now},
+                #{operatorId},
+                #{now}
+            )
+        </foreach>
+    </insert>
+
+    <!-- 按加工厂主键与目标节点集合逻辑删除有效关联行，保留未列及不可见节点关系 -->
+    <update id="deleteNodes">
+        UPDATE partner_factory_node
+        SET deleted = 1,
+            update_by = #{updateBy},
+            update_time = #{updateTime}
+        WHERE factory_id = #{factoryId}
+          AND deleted = 0
+          AND node_id IN
+        <foreach collection="nodeIds" item="nodeId" open="(" separator="," close=")">
+            #{nodeId}
+        </foreach>
+    </update>
 </mapper>

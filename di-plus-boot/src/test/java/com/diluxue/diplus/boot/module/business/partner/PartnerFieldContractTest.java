@@ -306,7 +306,8 @@ class PartnerFieldContractTest {
         assertEquals(20, byResource.get("partnerAccountChangeCreate").size());
         assertEquals(createFields, byResource.get("partnerAccountChangeCreate").stream().filter(FieldAccess.Definition::editable)
                 .map(FieldAccess.Definition::fieldCode).collect(Collectors.toSet()));
-        assertEquals(85, byResource.get(RESOURCE_FACTORY).size());
+        assertEquals(86, byResource.get(RESOURCE_FACTORY).size());
+        assertTrue(fieldAccess.definition(RESOURCE_FACTORY, "nodeIds").editable());
         assertEquals(13, byResource.get(RESOURCE_FACTORY_LINE).size());
         assertTrue(fieldAccess.definition(RESOURCE_FACTORY, "isGenCustomer").editable());
         assertFalse(fieldAccess.definition(RESOURCE_FACTORY, "customerId").editable());

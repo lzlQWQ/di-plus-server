@@ -196,7 +196,13 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
     /** 款工艺路线审计。 */
     PRODUCT_ITEM_ROUTE(DataChangeLogBusinessTypeEnum.PRODUCT_ITEM_ROUTE_VALUE, "款工艺路线"),
     /** 物料超数控制审计。 */
-    MATERIAL_OVERAGE_CONTROL(DataChangeLogBusinessTypeEnum.MATERIAL_OVERAGE_CONTROL_VALUE, "物料超数控制");
+    MATERIAL_OVERAGE_CONTROL(DataChangeLogBusinessTypeEnum.MATERIAL_OVERAGE_CONTROL_VALUE, "物料超数控制"),
+    /** 排产档案生产节点审计。 */
+    APS_NODE(DataChangeLogBusinessTypeEnum.APS_NODE_VALUE, "生产节点"),
+    /** 排产档案生产流程审计。 */
+    APS_WORKFLOW(DataChangeLogBusinessTypeEnum.APS_WORKFLOW_VALUE, "生产流程"),
+    /** 排产档案生产周期审计。 */
+    APS_PERIOD(DataChangeLogBusinessTypeEnum.APS_PERIOD_VALUE, "生产周期");
 
     /**
      * 用户个人资料审计编译期编码。
@@ -434,6 +440,12 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
     public static final int BASIC_LOCATION_VALUE = 313;
     /** 默认仓库规则的持久化编码。 */
     public static final int BASIC_WAREHOUSE_RULE_VALUE = 314;
+    /** 排产档案生产节点审计稳定编码。 */
+    public static final int APS_NODE_VALUE = 801;
+    /** 排产档案生产流程审计稳定编码。 */
+    public static final int APS_WORKFLOW_VALUE = 802;
+    /** 排产档案生产周期审计稳定编码。 */
+    public static final int APS_PERIOD_VALUE = 803;
     /** 审计业务类型编码。 */
     private final Integer value;
 

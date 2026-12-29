@@ -5,6 +5,7 @@ import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.Size;
+import jakarta.validation.groups.Default;
 import lombok.Getter;
 import lombok.Setter;
 
@@ -15,7 +16,7 @@ public class ExtensionQuery extends PageParam {
     @Getter @Setter
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @Schema(description = "动态字段筛选，键为已授权字段编码，值为字符串数组")
-    @Size(max = 6000)
+    @Size(max = 6000, groups = {Default.class, PageParam.Filter.class})
     private String extensionFilter;
 
     @AuditField(policy = AuditFieldPolicy.IGNORE)

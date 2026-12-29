@@ -34,11 +34,16 @@ class SerializeAsStringAnnotationCoverageTest {
             "(?m)^\\s*private (?:List|Set)<(?:Long|Integer)> ([A-Za-z0-9]*(?:Id|Ids|IdList|IdSet));\\s*$");
 
     /**
-     * 保持数字 JSON 契约的固定表格编号字段，不能按业务主键强制转字符串。
+     * 保持数字 JSON 契约的普通整数字段，不能按业务主键强制转字符串。
+     * <p>包含固定表格编号 {@code tableId}，以及排产生产节点的普通整数外部ID {@code externalId}
+     * （按排产档案技术方案，{@code externalId} 允许负值且不作主键、唯一键或关联键，前后端统一按整数契约收发）。</p>
      */
     private static final Set<String> SCALAR_NUMBER_FIELD_EXCEPTIONS = Set.of(
             "com/diluxue/diplus/base/module/support/table/domain/dto/TableColumnUpdateDTO.java#tableId",
-            "com/diluxue/diplus/base/module/support/table/domain/TableColumnEntity.java#tableId");
+            "com/diluxue/diplus/base/module/support/table/domain/TableColumnEntity.java#tableId",
+            "com/diluxue/diplus/boot/module/business/aps/node/domain/dto/ApsNodeAddDTO.java#externalId",
+            "com/diluxue/diplus/boot/module/business/aps/node/domain/dto/ApsNodeUpdateDTO.java#externalId",
+            "com/diluxue/diplus/boot/module/business/aps/node/domain/vo/ApsNodeVO.java#externalId");
 
     /**
      * 验证所有对外领域对象的 ID 字段均具有强制字符串契约注解。
@@ -141,10 +146,10 @@ class SerializeAsStringAnnotationCoverageTest {
     }
 
     /**
-     * 获取仅属于当前字段的连续前置注释与注解块。
+     * 获取仅属于当前字段的连续前置注释与注解块（支持跨行注解参数列表）。
      *
-     * <p>执行流程：定位字段所在行 -> 自下而上读取空行、Javadoc 与注解行 ->
-     * 遇到前一字段或其他代码立即停止 -> 返回当前字段可用的注解块。</p>
+     * <p>执行流程：定位字段所在行 -> 自下而上按括号嵌套深度收集空行、Javadoc 与完整多行注解 ->
+     * 遇到前一字段或代码边界（分号、非注解内花括号）立即停止 -> 返回当前字段可用的注解块。</p>
      *
      * @param source 当前检查的完整源码内容
      * @param fieldOffset 当前字段在源码中的起始位置
@@ -153,18 +158,58 @@ class SerializeAsStringAnnotationCoverageTest {
     private String getCurrentFieldAnnotationBlock(String source, int fieldOffset) {
         // 分割源码为行，便于以字段为边界精确检查相邻注解。
         String[] lines = source.substring(0, fieldOffset).split("\\R", -1);
-        // 从字段前一行开始向上收集当前字段的前置块。
+        // 从字段前一行开始向上收集当前字段的前置块，跟踪跨行注解的圆括号深度。
         StringBuilder annotationBlock = new StringBuilder();
+        int parenDepth = 0;
         for (int index = lines.length - 1; index >= 0; index--) {
             // 去除行首尾空白后判断该行是否仍属于当前字段的前置块。
             String line = lines[index].trim();
-            if (line.isEmpty() || line.startsWith("@") || line.startsWith("/*")
+            if (line.isEmpty() || line.startsWith("/*")
                     || line.startsWith("*") || line.startsWith("*/") || line.startsWith("//")) {
                 annotationBlock.insert(0, line + System.lineSeparator());
+                continue;
+            }
+            if (parenDepth == 0 && (line.endsWith(";") || line.endsWith("{") || line.endsWith("}"))) {
+                break;
+            }
+            int nextDepth = parenDepth + reverseParenDelta(line);
+            if (parenDepth > 0 || line.startsWith("@") || nextDepth > 0) {
+                annotationBlock.insert(0, line + System.lineSeparator());
+                parenDepth = Math.max(0, nextDepth);
                 continue;
             }
             break;
         }
         return annotationBlock.toString();
+    }
+
+    /** 自底向上扫描单行源码时的圆括号净变化（右括号加一、左括号减一，忽略字符串字面量）。 */
+    private int reverseParenDelta(String line) {
+        int delta = 0;
+        boolean inString = false;
+        boolean escaped = false;
+        for (int i = 0; i < line.length(); i++) {
+            char ch = line.charAt(i);
+            if (escaped) {
+                escaped = false;
+                continue;
+            }
+            if (ch == '\\' && inString) {
+                escaped = true;
+                continue;
+            }
+            if (ch == '"') {
+                inString = !inString;
+                continue;
+            }
+            if (!inString) {
+                if (ch == ')') {
+                    delta++;
+                } else if (ch == '(') {
+                    delta--;
+                }
+            }
+        }
+        return delta;
     }
 }

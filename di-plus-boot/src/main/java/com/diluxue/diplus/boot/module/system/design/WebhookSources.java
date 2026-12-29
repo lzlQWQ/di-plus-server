@@ -1,5 +1,15 @@
 package com.diluxue.diplus.boot.module.system.design;
 
+import com.diluxue.diplus.boot.module.business.aps.node.domain.vo.ApsNodeVO;
+import com.diluxue.diplus.boot.module.business.aps.node.service.ApsNodeService;
+import com.diluxue.diplus.boot.module.business.aps.period.domain.entity.ApsPeriodEntity;
+import com.diluxue.diplus.boot.module.business.aps.period.domain.vo.ApsPeriodRowVO;
+import com.diluxue.diplus.boot.module.business.aps.period.domain.vo.ApsPeriodVO;
+import com.diluxue.diplus.boot.module.business.aps.period.service.ApsPeriodService;
+import com.diluxue.diplus.boot.module.business.aps.workflow.domain.entity.ApsWorkflowEntity;
+import com.diluxue.diplus.boot.module.business.aps.workflow.domain.vo.ApsWorkflowRowVO;
+import com.diluxue.diplus.boot.module.business.aps.workflow.domain.vo.ApsWorkflowVO;
+import com.diluxue.diplus.boot.module.business.aps.workflow.service.ApsWorkflowService;
 import com.diluxue.diplus.boot.module.business.basic.bankaccount.domain.vo.BasicBankAccountVO;
 import com.diluxue.diplus.boot.module.business.basic.bankaccount.service.BasicBankAccountService;
 import com.diluxue.diplus.boot.module.business.basic.company.domain.vo.BasicCompanyVO;
@@ -134,6 +144,7 @@ import org.springframework.stereotype.Component;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 import static com.diluxue.diplus.boot.module.system.design.PageDesignService.*;
@@ -222,6 +233,9 @@ public class WebhookSources {
             case productStandard -> ProductStandardVO.class;
             case productStyle -> ProductStyleVO.class;
             case productSuitPart -> ProductSuitPartVO.class;
+            case apsNode -> ApsNodeVO.class;
+            case apsWorkflow -> ApsWorkflowVO.class;
+            case apsPeriod -> ApsPeriodVO.class;
             default -> throw new IllegalArgumentException("未注册的 Webhook 来源");
         };
     }
@@ -252,6 +266,13 @@ public class WebhookSources {
         }
         if (module == PageModule.partnerFactory && granted("partner:factory:lineQuery")) {
             return Map.of("lines", PartnerFactoryLineVO.class);
+        }
+        // 排产流程与周期子节点复用独立明细父组授权，绕过树形档案通用 children 私有键屏蔽。
+        if (module == PageModule.apsWorkflow && access.canView(ApsWorkflowEntity.RESOURCE, "children")) {
+            return Map.of("children", ApsWorkflowRowVO.Child.class);
+        }
+        if (module == PageModule.apsPeriod && access.canView(ApsPeriodEntity.RESOURCE, "children")) {
+            return Map.of("children", ApsPeriodRowVO.Child.class);
         }
         if (module != PageModule.partnerSupplier) return Map.of();
         // 附件列表仅暴露已授权业务元数据，不读取存储键。
@@ -332,6 +353,11 @@ public class WebhookSources {
                 case "lines" -> beans.getBean(PartnerFactoryService.class).queryLines(id);
                 case "payTypes" -> beans.getBean(PartnerSupplierService.class).queryPayTypes(id);
                 case "attachments" -> beans.getBean(PartnerSupplierService.class).queryAttachments(id);
+                case "children" -> detail instanceof ApsWorkflowVO wf
+                        ? (wf.getChildren() == null ? List.of() : wf.getChildren())
+                        : detail instanceof ApsPeriodVO period
+                        ? (period.getChildren() == null ? List.of() : period.getChildren())
+                        : List.of();
                 default -> throw new IllegalArgumentException("未注册的明细");
             };
             output.set(section,json.valueToTree(rows));
@@ -479,7 +505,70 @@ public class WebhookSources {
             case productStandard -> beans.getBean(ProductStandardService.class).queryDetail(id);
             case productStyle -> beans.getBean(ProductStyleService.class).queryDetail(id);
             case productSuitPart -> beans.getBean(ProductSuitPartService.class).queryDetail(id);
+            case apsNode -> beans.getBean(ApsNodeService.class).queryDetail(id);
+            case apsWorkflow -> readApsWorkflow(id, paths);
+            case apsPeriod -> readApsPeriod(id, paths);
             default -> throw new IllegalArgumentException("未注册的 Webhook 来源");
         };
+    }
+
+    /**
+     * 按映射路径读取生产流程已保存主档及明细；映射触及推算或子节点时按同版本补齐持久化工作簿明细。
+     *
+     * @param id    生产流程主键 ID
+     * @param paths 本次 Webhook 模板实际映射的数据路径集合
+     * @return 当前用户授权可见的生产流程视图
+     */
+    private ApsWorkflowVO readApsWorkflow(Long id, Set<String> paths) {
+        ApsWorkflowService service = beans.getBean(ApsWorkflowService.class);
+        ApsWorkflowVO detail = service.queryDetail(id);
+        if (detail != null && matchesAnySection(paths, "calculations", "terms", "children")) {
+            // 推算目标、参与项与独立子节点分组统一从持久化工作簿读取，并核对父版本防并发漂移。
+            ApsWorkflowVO workbook = service.queryWorkbookDetail(id);
+            check(workbook != null && Objects.equals(detail.getVersion(), workbook.getVersion()),
+                    "生产流程已变更，请刷新后重试");
+            detail.setRows(workbook.getRows());
+            detail.setChildren(workbook.getChildren());
+            detail.setCalculations(workbook.getCalculations());
+            detail.setTerms(workbook.getTerms());
+        }
+        return detail;
+    }
+
+    /**
+     * 按映射路径读取生产周期已保存主档及明细；映射触及周期行或子节点时仅取已落库持久化记录并核对版本。
+     *
+     * @param id    生产周期主键 ID
+     * @param paths 本次 Webhook 模板实际映射的数据路径集合
+     * @return 当前用户授权可见的生产周期视图
+     */
+    private ApsPeriodVO readApsPeriod(Long id, Set<String> paths) {
+        ApsPeriodService service = beans.getBean(ApsPeriodService.class);
+        ApsPeriodVO detail = service.queryDetail(id);
+        if (detail != null && matchesAnySection(paths, "rows", "children")) {
+            // 仅投递已落库且具备稳定行键的周期明细与子节点，过滤尚未保存的待填写行。
+            ApsPeriodVO workbook = service.queryWorkbookDetail(id);
+            check(workbook != null && Objects.equals(detail.getVersion(), workbook.getVersion()),
+                    "生产周期已变更，请刷新后重试");
+            detail.setWorkflowVersion(workbook.getWorkflowVersion());
+            detail.setRows(workbook.getRows());
+            detail.setChildren(workbook.getChildren());
+        }
+        return detail;
+    }
+
+    /** 判断本次映射路径是否触及任一目标明细分组。 */
+    private static boolean matchesAnySection(Set<String> paths, String... sections) {
+        if (paths == null) {
+            return true;
+        }
+        for (String path : paths) {
+            for (String section : sections) {
+                if (section.equals(path) || path.startsWith(section + ".")) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 }

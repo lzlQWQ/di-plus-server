@@ -19,6 +19,7 @@ import com.diluxue.diplus.base.common.util.BeanUtil;
 import com.diluxue.diplus.base.common.util.PageUtil;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.module.support.dict.dao.DictDataDao;
+import com.diluxue.diplus.boot.module.business.aps.node.dao.ApsNodeDao;
 import com.diluxue.diplus.boot.module.business.material.category.dao.MaterialCategoryDao;
 import com.diluxue.diplus.boot.module.business.material.category.domain.dto.MaterialCategoryAddDTO;
 import com.diluxue.diplus.boot.module.business.material.category.domain.dto.MaterialCategoryUpdateDTO;
@@ -53,6 +54,9 @@ public class MaterialCategoryServiceImpl extends ServiceImpl<MaterialCategoryDao
 
     @Resource
     private UserService auditUsers;
+
+    @Resource
+    private ApsNodeDao apsNodeDao;
 
 
     private final FieldAccess fields;
@@ -306,14 +310,16 @@ public class MaterialCategoryServiceImpl extends ServiceImpl<MaterialCategoryDao
                 .eq(MaterialCategoryEntity::getDisabledFlag, row.getDisabledFlag()).set(MaterialCategoryEntity::getDisabledFlag, input.getDisabledFlag()));
     }
 
-    /** 执行流程：锁定可见记录 -> 排除引用 -> 在范围内按版本逻辑删除。 */
+    /** 执行流程：锁定可见记录 -> 排除引用（含生产节点面辅料分类引用） -> 在范围内按版本逻辑删除。 */
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void delete(MaterialCategoryUpdateDTO input) {
-        // 删除与停用复用相同的引用校验。
+        // 删除与停用复用基础引用校验，生产节点引用仅拦截删除与改类，不阻断停用保留历史关联。
         log.info("物料分类 - 删除, id: {}", input.getId());
         var row = lock(input.getId(), input.getVersion());
         requireUnused(row);
+        check(apsNodeDao == null || !apsNodeDao.existsByMaterialCategoryId(row.getId()),
+                "该物料分类已被生产节点引用，请先解除引用后再删除");
         persist(row, new MaterialCategoryEntity(), Wrappers.lambdaUpdate(MaterialCategoryEntity.class).eq(MaterialCategoryEntity::getId, row.getId())
                 .set(MaterialCategoryEntity::getDeleted, true));
     }
@@ -343,8 +349,12 @@ public class MaterialCategoryServiceImpl extends ServiceImpl<MaterialCategoryDao
         check(dictionaries.lockActiveLabel("material_kind", row.getKindId()) != null, "请选择有效的物料类型");
         // 分类编辑、导入和物料写入共用同一条父链检查。
         validatePath(row);
-        // 变更类型会使已关联的下级及档案失去原有业务语义。
-        if (old != null && !old.getKindId().equals(row.getKindId())) requireUnused(old);
+        // 变更类型会使已关联的下级、档案及生产节点失去原有面辅料语义。
+        if (old != null && !old.getKindId().equals(row.getKindId())) {
+            requireUnused(old);
+            check(apsNodeDao == null || !apsNodeDao.existsByMaterialCategoryId(old.getId()),
+                    "该物料分类已被生产节点引用，不能变更物料类型");
+        }
     }
 
     /**

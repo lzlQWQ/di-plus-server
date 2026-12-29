@@ -83,6 +83,13 @@ public class TradeOrderVO implements UserService.ApprovedRow, com.diluxue.diplus
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private String periodName;
 
+    /** 绑定的生产周期主键，沿用生产周期方案查看权限并在服务层按来源范围裁剪。 */
+    @SerializeAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "periodName")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Long periodId;
+
     /** 付款期数。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "付款期数", editable = true, order = 184)

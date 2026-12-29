@@ -95,6 +95,9 @@ class SupportBoundaryTest {
                 768, 769, 770, 771, 772, 773);
         // 新业务按枚举逐一锁定持久化编码，防止编号对调后沿用其他菜单的历史授权。
         var additions = Map.ofEntries(
+                Map.entry(DataScopeTypeEnum.APS_NODE, 801),
+                Map.entry(DataScopeTypeEnum.APS_WORKFLOW, 802),
+                Map.entry(DataScopeTypeEnum.APS_PERIOD, 803),
                 Map.entry(DataScopeTypeEnum.PRODUCT_PATTERN, 1037),
                 Map.entry(DataScopeTypeEnum.PERSONNEL_EMPLOYEE, 1042),
                 Map.entry(DataScopeTypeEnum.ATTENDANCE_RECORD, 1043),

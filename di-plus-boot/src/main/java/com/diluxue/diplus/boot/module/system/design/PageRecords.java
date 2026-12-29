@@ -163,8 +163,10 @@ public class PageRecords {
         return result;
     }
 
-    /** 核对编辑权和状态字段 -> 需要转单的入口附加转单要求，投影一律拒绝。 */
+    /** 核对编辑权和状态字段 -> 需要转单的入口附加转单要求，排产三档按原档更新权判定，投影一律拒绝。 */
     private boolean writable(PageModule m) {
+        // 排产三档详情编辑态按更新权判断可写标记，禁用周期另由 SQL 与原服务拦下。
+        if (m.aps()) return granted(m.updatePermission());
         // 已发布的品质方案只读，业务服务还会在锁后复核当前状态和来源。
         if (m==qualityPlan) return granted(m.updatePermission()) && fields.canView(m.source,"published");
         if (m==finishedInspection) return granted(m.updatePermission()) && fields.canView(m.source,"status")
@@ -314,17 +316,33 @@ public class PageRecords {
         return new Listing(total,rows);
     }
 
+    /**
+     * 校验工作簿导出或草稿导入权限并返回当前可见字段结构。
+     *
+     * 执行流程：步骤一 -> 拦截无明细工作簿的排产节点 ->
+     * 步骤二 -> 校验模块导入或导出操作权，写模式统一复核 writable 可写权 ->
+     * 步骤三 -> 投影模块复核来源导出权后返回字段结构。
+     *
+     * @param m 页面模块
+     * @param writing 是否为导入或维护模板写模式
+     * @return 当前身份可见的动态字段结构
+     */
     public Schema excel(PageModule m,boolean writing) {
         require(!m.extensionOnly());
+        // 生产节点无明细工作簿，主档导出仅走原档专用接口。
+        check(m != apsNode, "请使用业务档案原入口");
         require(granted(m.prefix+(writing ? "import" : "export")));
+        // 写模式与可编辑标记共用同一可写权判定，通用主档导入已在控制器和更新入口拦截。
         if (writing) require(writable(m));
         if (m.projection()) require(allowed(m.source,"export"));
         return schema(m);
     }
 
-    /** 选择原单隔离级别 -> 按主键顺序加锁并写入，任一行不可写或有冲突则全批回滚。 */
+    /** 选择原单隔离级别 -> 拦截排产三档通用写入口 -> 按主键顺序加锁并写入，任一行不可写或有冲突则全批回滚。 */
     public int update(PageModule m,List<Patch> patches) {
         require(!m.extensionOnly());
+        // 禁止通过通用入口修改排产三档主档或绕过周期禁用状态校验。
+        check(!m.aps(), "请使用业务档案原入口");
         // 有来源的单据等待锁后需要重读来源与状态，其他模块沿用默认隔离级别。
         var tx=new TransactionTemplate(transactions);
         // 各请求独立设置事务隔离级别，避免影响并发请求。

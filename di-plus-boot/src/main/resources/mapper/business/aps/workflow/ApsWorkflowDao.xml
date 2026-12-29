@@ -1,0 +1,826 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- 排产档案生产流程主档与五张明细关联表查询、加锁、写入及双向引用核验 SQL 映射 -->
+<mapper namespace="com.diluxue.diplus.boot.module.business.aps.workflow.dao.ApsWorkflowDao">
+
+    <!-- 生产流程主档视图投影列（不映射生成列 active_name） -->
+    <sql id="workflowViewColumns">
+        w.id,
+        w.version,
+        w.name,
+        w.order_type,
+        w.reverse_date_type,
+        w.start_date_calc,
+        w.order_class,
+        w.bill_tag,
+        w.report_type,
+        w.forward_date_type,
+        w.delay_day_type,
+        w.create_by,
+        w.create_time,
+        w.update_by,
+        w.update_time
+    </sql>
+
+    <!-- 生产流程主档数据权限过滤（按建档部门 w.department_id 与创建人 w.create_by 控制） -->
+    <sql id="workflowDataScopeCondition">
+        <choose>
+            <when test="dataScope != null and dataScope.kind != null and dataScope.kind.name() == 'ALL'"/>
+            <when test="dataScope != null and dataScope.kind != null and dataScope.kind.name() == 'SELF'
+                    and dataScope.userId != null">
+                AND w.create_by = #{dataScope.userId}
+            </when>
+            <when test="dataScope != null and dataScope.kind != null and dataScope.kind.name() == 'DEPARTMENTS'
+                    and dataScope.departmentIds != null and !dataScope.departmentIds.isEmpty()">
+                AND w.department_id IN
+                <foreach collection="dataScope.departmentIds" item="departmentId" open="(" separator="," close=")">
+                    #{departmentId}
+                </foreach>
+            </when>
+            <when test="dataScope != null and dataScope.kind != null and dataScope.kind.name() == 'SELF_OR_DEPARTMENTS'
+                    and dataScope.userId != null and dataScope.departmentIds != null and !dataScope.departmentIds.isEmpty()">
+                AND (w.create_by = #{dataScope.userId} OR w.department_id IN
+                    <foreach collection="dataScope.departmentIds" item="departmentId" open="(" separator="," close=")">
+                        #{departmentId}
+                    </foreach>
+                )
+            </when>
+            <otherwise>
+                AND 1 = 0
+            </otherwise>
+        </choose>
+    </sql>
+
+    <!-- 无表别名更新语句复用的数据范围条件 -->
+    <sql id="plainWorkflowDataScopeCondition">
+        <choose>
+            <when test="dataScope != null and dataScope.kind != null and dataScope.kind.name() == 'ALL'"/>
+            <when test="dataScope != null and dataScope.kind != null and dataScope.kind.name() == 'SELF'
+                    and dataScope.userId != null">
+                AND create_by = #{dataScope.userId}
+            </when>
+            <when test="dataScope != null and dataScope.kind != null and dataScope.kind.name() == 'DEPARTMENTS'
+                    and dataScope.departmentIds != null and !dataScope.departmentIds.isEmpty()">
+                AND department_id IN
+                <foreach collection="dataScope.departmentIds" item="departmentId" open="(" separator="," close=")">
+                    #{departmentId}
+                </foreach>
+            </when>
+            <when test="dataScope != null and dataScope.kind != null and dataScope.kind.name() == 'SELF_OR_DEPARTMENTS'
+                    and dataScope.userId != null and dataScope.departmentIds != null and !dataScope.departmentIds.isEmpty()">
+                AND (create_by = #{dataScope.userId} OR department_id IN
+                    <foreach collection="dataScope.departmentIds" item="departmentId" open="(" separator="," close=")">
+                        #{departmentId}
+                    </foreach>
+                )
+            </when>
+            <otherwise>
+                AND 1 = 0
+            </otherwise>
+        </choose>
+    </sql>
+
+    <!-- 主档分页查询过滤条件（数据范围 + 动态字段 + 名称/订单类型 + 静态表头筛选） -->
+    <sql id="workflowQueryWhere">
+        WHERE w.deleted = 0
+        <include refid="workflowDataScopeCondition"/>
+        <include refid="com.diluxue.diplus.boot.module.system.design.PageRecordDao.businessFilters">
+            <property name="pk" value="w.id"/>
+            <property name="resource" value="apsWorkflow"/>
+        </include>
+        <if test="query != null">
+            <if test="query.name != null and query.name != ''">
+                AND w.name LIKE CONCAT('%', #{query.name}, '%') ESCAPE '\\'
+            </if>
+            <if test="query.orderType != null">
+                AND w.order_type = #{query.orderType}
+            </if>
+            <if test="query.headerFilters != null and !query.headerFilters.isEmpty()">
+                <foreach collection="query.headerFilters" item="hf">
+                    <choose>
+                        <when test="hf.field == 'name'">
+                            AND w.name LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'orderType'">
+                            AND CAST(w.order_type AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'reverseDateType'">
+                            AND CAST(w.reverse_date_type AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'startDateCalc'">
+                            AND CAST(w.start_date_calc AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'orderClass'">
+                            AND w.order_class LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'billTag'">
+                            AND CAST(w.bill_tag AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'reportType'">
+                            AND CAST(w.report_type AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'forwardDateType'">
+                            AND CAST(w.forward_date_type AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'delayDayType'">
+                            AND CAST(w.delay_day_type AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'createByName'">
+                            AND EXISTS (
+                                SELECT 1 FROM `user` u_cb
+                                WHERE u_cb.id = w.create_by AND u_cb.deleted = 0
+                                  AND u_cb.real_name LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                            )
+                        </when>
+                        <when test="hf.field == 'createTime'">
+                            AND DATE_FORMAT(w.create_time, '%Y-%m-%d %H:%i:%s') LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'updateByName'">
+                            AND EXISTS (
+                                SELECT 1 FROM `user` u_ub
+                                WHERE u_ub.id = w.update_by AND u_ub.deleted = 0
+                                  AND u_ub.real_name LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                            )
+                        </when>
+                        <when test="hf.field == 'updateTime'">
+                            AND DATE_FORMAT(w.update_time, '%Y-%m-%d %H:%i:%s') LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                    </choose>
+                </foreach>
+            </if>
+        </if>
+    </sql>
+
+    <!-- 主档白名单动态排序 -->
+    <sql id="workflowQueryOrder">
+        ORDER BY
+        <if test="query != null and query.headerSort != null and query.headerSort.field != null">
+            <choose>
+                <when test="query.headerSort.field == 'name'">w.name</when>
+                <when test="query.headerSort.field == 'orderType'">w.order_type</when>
+                <when test="query.headerSort.field == 'reverseDateType'">w.reverse_date_type</when>
+                <when test="query.headerSort.field == 'startDateCalc'">w.start_date_calc</when>
+                <when test="query.headerSort.field == 'orderClass'">w.order_class</when>
+                <when test="query.headerSort.field == 'billTag'">w.bill_tag</when>
+                <when test="query.headerSort.field == 'reportType'">w.report_type</when>
+                <when test="query.headerSort.field == 'forwardDateType'">w.forward_date_type</when>
+                <when test="query.headerSort.field == 'delayDayType'">w.delay_day_type</when>
+                <when test="query.headerSort.field == 'createByName'">
+                    (SELECT u_cbs.real_name FROM `user` u_cbs WHERE u_cbs.id = w.create_by AND u_cbs.deleted = 0 LIMIT 1)
+                </when>
+                <when test="query.headerSort.field == 'createTime'">w.create_time</when>
+                <when test="query.headerSort.field == 'updateByName'">
+                    (SELECT u_ubs.real_name FROM `user` u_ubs WHERE u_ubs.id = w.update_by AND u_ubs.deleted = 0 LIMIT 1)
+                </when>
+                <when test="query.headerSort.field == 'updateTime'">w.update_time</when>
+                <otherwise>w.create_time</otherwise>
+            </choose>
+            <choose>
+                <when test="query.headerSort.order == 'ASC'">ASC</when>
+                <otherwise>DESC</otherwise>
+            </choose>,
+        </if>
+        w.create_time DESC,
+        w.id DESC
+    </sql>
+
+    <select id="queryPage" resultType="com.diluxue.diplus.boot.module.business.aps.workflow.domain.vo.ApsWorkflowVO">
+        SELECT
+        <include refid="workflowViewColumns"/>
+        FROM aps_workflow w
+        <include refid="workflowQueryWhere"/>
+        <include refid="workflowQueryOrder"/>
+    </select>
+
+    <select id="queryOptions" resultType="com.diluxue.diplus.boot.module.business.aps.workflow.domain.entity.ApsWorkflowEntity">
+        SELECT
+            w.id,
+            w.name,
+            w.order_type
+        FROM aps_workflow w
+        WHERE w.deleted = 0
+        <include refid="workflowDataScopeCondition"/>
+        <if test="query != null">
+            <if test="query.name != null and query.name != ''">
+                AND w.name LIKE CONCAT('%', #{query.name}, '%') ESCAPE '\\'
+            </if>
+            <if test="query.orderType != null">
+                AND w.order_type = #{query.orderType}
+            </if>
+            <if test="query.requireMainRow != null and query.requireMainRow">
+                AND EXISTS (
+                    SELECT 1
+                    FROM aps_workflow_row wr
+                    WHERE wr.workflow_id = w.id
+                      AND wr.deleted = 0
+                      AND wr.schedule_type = 1
+                )
+            </if>
+        </if>
+        ORDER BY w.create_time DESC, w.id DESC
+    </select>
+
+    <select id="lockWorkflow"
+            resultType="com.diluxue.diplus.boot.module.business.aps.workflow.domain.entity.ApsWorkflowEntity"
+            flushCache="true" useCache="false">
+        SELECT
+            id,
+            name,
+            order_type,
+            reverse_date_type,
+            start_date_calc,
+            order_class,
+            bill_tag,
+            report_type,
+            forward_date_type,
+            delay_day_type,
+            department_id,
+            version,
+            deleted,
+            create_by,
+            create_time,
+            update_by,
+            update_time
+        FROM aps_workflow
+        WHERE id = #{id}
+          AND deleted = 0
+        FOR UPDATE
+    </select>
+
+    <select id="lockWorkflows"
+            resultType="com.diluxue.diplus.boot.module.business.aps.workflow.domain.entity.ApsWorkflowEntity"
+            flushCache="true" useCache="false">
+        SELECT
+            id,
+            name,
+            order_type,
+            reverse_date_type,
+            start_date_calc,
+            order_class,
+            bill_tag,
+            report_type,
+            forward_date_type,
+            delay_day_type,
+            department_id,
+            version,
+            deleted,
+            create_by,
+            create_time,
+            update_by,
+            update_time
+        FROM aps_workflow
+        WHERE deleted = 0
+          AND id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">
+            #{id}
+        </foreach>
+        ORDER BY id ASC
+        FOR UPDATE
+    </select>
+
+    <update id="touchVersion">
+        UPDATE aps_workflow
+        SET version = version + 1,
+            update_by = #{updateBy},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND version = #{expectedVersion}
+          AND deleted = 0
+        <include refid="plainWorkflowDataScopeCondition"/>
+    </update>
+
+    <update id="softDeleteByIdAndVersion">
+        UPDATE aps_workflow
+        SET deleted = 1,
+            version = version + 1,
+            update_by = #{updateBy},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND version = #{expectedVersion}
+          AND deleted = 0
+        <include refid="plainWorkflowDataScopeCondition"/>
+    </update>
+
+    <select id="queryRows"
+            resultType="com.diluxue.diplus.boot.module.business.aps.workflow.dao.ApsWorkflowDao$RowRecord"
+            flushCache="true" useCache="false">
+        SELECT
+            id,
+            workflow_id,
+            node_id,
+            schedule_type,
+            sort_order,
+            previous_row_id,
+            next_row_id,
+            control_row_id,
+            end_flag,
+            create_time
+        FROM aps_workflow_row
+        WHERE workflow_id = #{workflowId}
+          AND deleted = 0
+        ORDER BY sort_order ASC, create_time DESC, id DESC
+    </select>
+
+    <select id="queryRowRefs"
+            resultType="com.diluxue.diplus.boot.module.business.aps.workflow.dao.ApsWorkflowDao$RowRefRecord"
+            flushCache="true" useCache="false">
+        SELECT
+            id,
+            workflow_row_id,
+            ref_type,
+            ref_id
+        FROM aps_workflow_row_ref
+        WHERE deleted = 0
+          AND workflow_row_id IN
+        <foreach collection="rowIds" item="rowId" open="(" separator="," close=")">
+            #{rowId}
+        </foreach>
+        ORDER BY id ASC
+    </select>
+
+    <select id="queryChildren"
+            resultType="com.diluxue.diplus.boot.module.business.aps.workflow.dao.ApsWorkflowDao$ChildRecord"
+            flushCache="true" useCache="false">
+        SELECT
+            id,
+            workflow_row_id,
+            node_id,
+            schedule_type,
+            sort_order,
+            create_time
+        FROM aps_workflow_child
+        WHERE deleted = 0
+          AND workflow_row_id IN
+        <foreach collection="rowIds" item="rowId" open="(" separator="," close=")">
+            #{rowId}
+        </foreach>
+        ORDER BY sort_order ASC, create_time DESC, id DESC
+    </select>
+
+    <select id="selectMaxRowSortOrder" resultType="java.lang.Integer" flushCache="true" useCache="false">
+        SELECT MAX(sort_order)
+        FROM aps_workflow_row
+        WHERE workflow_id = #{workflowId}
+          AND deleted = 0
+    </select>
+
+    <select id="selectMaxChildSortOrder" resultType="java.lang.Integer" flushCache="true" useCache="false">
+        SELECT MAX(sort_order)
+        FROM aps_workflow_child
+        WHERE workflow_row_id = #{workflowRowId}
+          AND deleted = 0
+    </select>
+
+    <insert id="insertRows">
+        INSERT INTO aps_workflow_row (
+            id,
+            workflow_id,
+            node_id,
+            schedule_type,
+            sort_order,
+            previous_row_id,
+            next_row_id,
+            control_row_id,
+            end_flag,
+            deleted,
+            create_by,
+            create_time,
+            update_by,
+            update_time
+        ) VALUES
+        <foreach collection="rows" item="row" separator=",">
+            (
+                #{row.id},
+                #{row.workflowId},
+                #{row.nodeId},
+                #{row.scheduleType},
+                #{row.sortOrder},
+                #{row.previousRowId},
+                #{row.nextRowId},
+                #{row.controlRowId},
+                #{row.endFlag},
+                0,
+                #{operatorId},
+                #{now},
+                #{operatorId},
+                #{now}
+            )
+        </foreach>
+    </insert>
+
+    <update id="updateRow">
+        UPDATE aps_workflow_row
+        SET schedule_type = #{row.scheduleType},
+            sort_order = #{row.sortOrder},
+            previous_row_id = #{row.previousRowId},
+            next_row_id = #{row.nextRowId},
+            control_row_id = #{row.controlRowId},
+            end_flag = #{row.endFlag},
+            update_by = #{operatorId},
+            update_time = #{now}
+        WHERE id = #{row.id}
+          AND deleted = 0
+    </update>
+
+    <update id="releaseMainRow">
+        UPDATE aps_workflow_row
+        SET schedule_type = #{nextScheduleType},
+            update_by = #{operatorId},
+            update_time = #{now}
+        WHERE id = #{id}
+          AND deleted = 0
+    </update>
+
+    <update id="releaseEndRow">
+        UPDATE aps_workflow_row
+        SET end_flag = 0,
+            update_by = #{operatorId},
+            update_time = #{now}
+        WHERE id = #{id}
+          AND deleted = 0
+    </update>
+
+    <update id="updateRowSortOrder">
+        UPDATE aps_workflow_row
+        SET sort_order = #{sortOrder},
+            update_by = #{operatorId},
+            update_time = #{now}
+        WHERE id = #{id}
+          AND deleted = 0
+    </update>
+
+    <update id="softDeleteRows">
+        UPDATE aps_workflow_row
+        SET deleted = 1,
+            update_by = #{operatorId},
+            update_time = #{now}
+        WHERE deleted = 0
+          AND id IN
+        <foreach collection="rowIds" item="rowId" open="(" separator="," close=")">
+            #{rowId}
+        </foreach>
+    </update>
+
+    <update id="softDeleteRowRefs">
+        UPDATE aps_workflow_row_ref
+        SET deleted = 1,
+            update_by = #{operatorId},
+            update_time = #{now}
+        WHERE workflow_row_id = #{workflowRowId}
+          AND ref_type = #{refType}
+          AND deleted = 0
+        <if test="refIds != null and !refIds.isEmpty()">
+          AND ref_id IN
+            <foreach collection="refIds" item="refId" open="(" separator="," close=")">
+                #{refId}
+            </foreach>
+        </if>
+    </update>
+
+    <update id="softDeleteAllRowRefsByRowIds">
+        UPDATE aps_workflow_row_ref
+        SET deleted = 1,
+            update_by = #{operatorId},
+            update_time = #{now}
+        WHERE deleted = 0
+          AND workflow_row_id IN
+        <foreach collection="rowIds" item="rowId" open="(" separator="," close=")">
+            #{rowId}
+        </foreach>
+    </update>
+
+    <insert id="insertRowRefs">
+        INSERT INTO aps_workflow_row_ref (
+            id,
+            workflow_row_id,
+            ref_type,
+            ref_id,
+            deleted,
+            create_by,
+            create_time,
+            update_by,
+            update_time
+        ) VALUES
+        <foreach collection="refs" item="ref" separator=",">
+            (
+                #{ref.id},
+                #{ref.workflowRowId},
+                #{ref.refType},
+                #{ref.refId},
+                0,
+                #{operatorId},
+                #{now},
+                #{operatorId},
+                #{now}
+            )
+        </foreach>
+    </insert>
+
+    <insert id="insertChildren">
+        INSERT INTO aps_workflow_child (
+            id,
+            workflow_row_id,
+            node_id,
+            schedule_type,
+            sort_order,
+            deleted,
+            create_by,
+            create_time,
+            update_by,
+            update_time
+        ) VALUES
+        <foreach collection="children" item="child" separator=",">
+            (
+                #{child.id},
+                #{child.workflowRowId},
+                #{child.nodeId},
+                #{child.scheduleType},
+                #{child.sortOrder},
+                0,
+                #{operatorId},
+                #{now},
+                #{operatorId},
+                #{now}
+            )
+        </foreach>
+    </insert>
+
+    <update id="updateChild">
+        UPDATE aps_workflow_child
+        SET schedule_type = #{child.scheduleType},
+            sort_order = #{child.sortOrder},
+            update_by = #{operatorId},
+            update_time = #{now}
+        WHERE id = #{child.id}
+          AND deleted = 0
+    </update>
+
+    <update id="softDeleteChildren">
+        UPDATE aps_workflow_child
+        SET deleted = 1,
+            update_by = #{operatorId},
+            update_time = #{now}
+        WHERE deleted = 0
+          AND id IN
+        <foreach collection="childIds" item="childId" open="(" separator="," close=")">
+            #{childId}
+        </foreach>
+    </update>
+
+    <update id="softDeleteChildrenByRowIds">
+        UPDATE aps_workflow_child
+        SET deleted = 1,
+            update_by = #{operatorId},
+            update_time = #{now}
+        WHERE deleted = 0
+          AND workflow_row_id IN
+        <foreach collection="rowIds" item="rowId" open="(" separator="," close=")">
+            #{rowId}
+        </foreach>
+    </update>
+
+    <select id="queryCalculations"
+            resultType="com.diluxue.diplus.boot.module.business.aps.workflow.dao.ApsWorkflowDao$CalcRecord"
+            flushCache="true" useCache="false">
+        SELECT
+            id,
+            workflow_id,
+            start_type,
+            start_row_id,
+            target_row_id,
+            create_time
+        FROM aps_workflow_calc
+        WHERE workflow_id = #{workflowId}
+          AND deleted = 0
+        <if test="startType != null">
+          AND start_type = #{startType}
+        </if>
+        <if test="startRowId != null">
+          AND start_row_id = #{startRowId}
+        </if>
+        ORDER BY id ASC
+    </select>
+
+    <select id="queryTermsByCalcIds"
+            resultType="com.diluxue.diplus.boot.module.business.aps.workflow.dao.ApsWorkflowDao$TermRecord"
+            flushCache="true" useCache="false">
+        SELECT
+            id,
+            calc_id,
+            workflow_row_id,
+            `mode`,
+            create_time
+        FROM aps_workflow_term
+        WHERE deleted = 0
+          AND calc_id IN
+        <foreach collection="calcIds" item="calcId" open="(" separator="," close=")">
+            #{calcId}
+        </foreach>
+        ORDER BY id ASC
+    </select>
+
+    <insert id="insertCalculations">
+        INSERT INTO aps_workflow_calc (
+            id,
+            workflow_id,
+            start_type,
+            start_row_id,
+            target_row_id,
+            deleted,
+            create_by,
+            create_time,
+            update_by,
+            update_time
+        ) VALUES
+        <foreach collection="calculations" item="calc" separator=",">
+            (
+                #{calc.id},
+                #{calc.workflowId},
+                #{calc.startType},
+                #{calc.startRowId},
+                #{calc.targetRowId},
+                0,
+                #{operatorId},
+                #{now},
+                #{operatorId},
+                #{now}
+            )
+        </foreach>
+    </insert>
+
+    <update id="updateCalculation">
+        UPDATE aps_workflow_calc
+        SET start_type = #{calc.startType},
+            start_row_id = #{calc.startRowId},
+            target_row_id = #{calc.targetRowId},
+            update_by = #{operatorId},
+            update_time = #{now}
+        WHERE id = #{calc.id}
+          AND deleted = 0
+    </update>
+
+    <update id="softDeleteCalculations">
+        UPDATE aps_workflow_calc
+        SET deleted = 1,
+            update_by = #{operatorId},
+            update_time = #{now}
+        WHERE deleted = 0
+          AND id IN
+        <foreach collection="calcIds" item="calcId" open="(" separator="," close=")">
+            #{calcId}
+        </foreach>
+    </update>
+
+    <insert id="insertTerms">
+        INSERT INTO aps_workflow_term (
+            id,
+            calc_id,
+            workflow_row_id,
+            `mode`,
+            deleted,
+            create_by,
+            create_time,
+            update_by,
+            update_time
+        ) VALUES
+        <foreach collection="terms" item="term" separator=",">
+            (
+                #{term.id},
+                #{term.calcId},
+                #{term.workflowRowId},
+                #{term.mode},
+                0,
+                #{operatorId},
+                #{now},
+                #{operatorId},
+                #{now}
+            )
+        </foreach>
+    </insert>
+
+    <update id="updateTerm">
+        UPDATE aps_workflow_term
+        SET workflow_row_id = #{term.workflowRowId},
+            `mode` = #{term.mode},
+            update_by = #{operatorId},
+            update_time = #{now}
+        WHERE id = #{term.id}
+          AND deleted = 0
+    </update>
+
+    <update id="softDeleteTerms">
+        UPDATE aps_workflow_term
+        SET deleted = 1,
+            update_by = #{operatorId},
+            update_time = #{now}
+        WHERE deleted = 0
+          AND id IN
+        <foreach collection="termIds" item="termId" open="(" separator="," close=")">
+            #{termId}
+        </foreach>
+    </update>
+
+    <update id="softDeleteTermsByCalcIds">
+        UPDATE aps_workflow_term
+        SET deleted = 1,
+            update_by = #{operatorId},
+            update_time = #{now}
+        WHERE deleted = 0
+          AND calc_id IN
+        <foreach collection="calcIds" item="calcId" open="(" separator="," close=")">
+            #{calcId}
+        </foreach>
+    </update>
+
+    <select id="hasMainRow" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS(
+            SELECT 1
+            FROM aps_workflow_row
+            WHERE workflow_id = #{workflowId}
+              AND deleted = 0
+              AND schedule_type = 1
+            FOR SHARE
+        )
+    </select>
+
+    <select id="queryActivePeriodIdsByWorkflowId" resultType="java.lang.Long" flushCache="true" useCache="false">
+        SELECT id
+        FROM aps_period
+        WHERE workflow_id = #{workflowId}
+          AND deleted = 0
+        ORDER BY id ASC
+        FOR SHARE
+    </select>
+
+    <select id="existsPeriodByWorkflowId" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS(
+            SELECT 1
+            FROM aps_period
+            WHERE workflow_id = #{workflowId}
+              AND deleted = 0
+            FOR SHARE
+        )
+    </select>
+
+    <select id="existsPeriodRowByWorkflowRowId" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS(
+            SELECT 1
+            FROM aps_period_row pr
+            INNER JOIN aps_period p ON p.id = pr.period_id AND p.deleted = 0
+            WHERE pr.workflow_row_id = #{workflowRowId}
+              AND pr.deleted = 0
+            FOR SHARE
+        )
+    </select>
+
+    <select id="existsPeriodChildByWorkflowChildId" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS(
+            SELECT 1
+            FROM aps_period_child pc
+            INNER JOIN aps_period_row pr ON pr.id = pc.period_row_id AND pr.deleted = 0
+            INNER JOIN aps_period p ON p.id = pr.period_id AND p.deleted = 0
+            WHERE pc.workflow_child_id = #{workflowChildId}
+              AND pc.deleted = 0
+            FOR SHARE
+        )
+    </select>
+
+    <select id="existsPeriodChildByWorkflowRowId" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS(
+            SELECT 1
+            FROM aps_workflow_child wc
+            INNER JOIN aps_period_child pc ON pc.workflow_child_id = wc.id AND pc.deleted = 0
+            INNER JOIN aps_period_row pr ON pr.id = pc.period_row_id AND pr.deleted = 0
+            INNER JOIN aps_period p ON p.id = pr.period_id AND p.deleted = 0
+            WHERE wc.workflow_row_id = #{workflowRowId}
+              AND wc.deleted = 0
+            FOR SHARE
+        )
+    </select>
+
+    <select id="existsByProcessGroupId" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS(
+            SELECT 1
+            FROM aps_workflow_row_ref r
+            INNER JOIN aps_workflow_row wr ON wr.id = r.workflow_row_id AND wr.deleted = 0
+            INNER JOIN aps_workflow w ON w.id = wr.workflow_id AND w.deleted = 0
+            WHERE r.ref_type = 1
+              AND r.ref_id = #{groupId}
+              AND r.deleted = 0
+            FOR SHARE
+        )
+    </select>
+
+    <select id="existsByDepartmentId" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS(
+            SELECT 1
+            FROM aps_workflow_row_ref r
+            INNER JOIN aps_workflow_row wr ON wr.id = r.workflow_row_id AND wr.deleted = 0
+            INNER JOIN aps_workflow w ON w.id = wr.workflow_id AND w.deleted = 0
+            WHERE r.ref_type = 2
+              AND r.ref_id = #{departmentId}
+              AND r.deleted = 0
+            FOR SHARE
+        )
+    </select>
+</mapper>

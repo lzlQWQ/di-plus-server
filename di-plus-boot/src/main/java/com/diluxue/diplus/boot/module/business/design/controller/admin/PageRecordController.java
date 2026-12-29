@@ -2,7 +2,9 @@ package com.diluxue.diplus.boot.module.business.design.controller.admin;
 
 import cn.dev33.satoken.annotation.SaCheckLogin;
 import cn.dev33.satoken.annotation.SaCheckPermission;
+import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
+import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
 import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
 import com.diluxue.diplus.boot.module.system.design.*;
@@ -95,10 +97,26 @@ public class PageRecordController {
         return ResponseDTO.ok(records.list(kind,keyword,extensionFilter,page,size,ids));
     }
 
+    /**
+     * 拦截排产三档对通用写入和主档文件入口的直接调用。
+     *
+     * 执行流程：步骤一 -> 判断模块是否属于排产三档 -> 步骤二 -> 命中时抛出参数错误引导走原档专用入口。
+     *
+     * @param kind 请求路径绑定的页面模块
+     */
+    private void rejectAps(PageModule kind) {
+        // 排产三档业务写入、导出与禁用状态校验统一由原档专用服务承载。
+        if (kind.aps()) {
+            throw new BusinessException(UserErrorCode.PARAM_ERROR, "请使用业务档案原入口");
+        }
+    }
+
     @PutMapping("/values")
     @Operation(summary="修改记录动态字段")
     @RepeatSubmit
     public ResponseDTO<Integer> updateValues(@PathVariable PageModule kind,@RequestBody PageRecords.Patch input) {
+        // 阻止通过通用动态值接口修改排产三档或绕过禁用周期限制。
+        rejectAps(kind);
         return ResponseDTO.ok(records.update(kind,List.of(input)));
     }
 
@@ -107,6 +125,8 @@ public class PageRecordController {
     public void exportFields(@PathVariable PageModule kind,@RequestParam(required=false) String keyword,
             @RequestParam(required=false) String extensionFilter,@RequestParam(defaultValue="false") boolean template,
             HttpServletResponse response) throws IOException {
+        // 阻止通过通用入口导出排产三档主档或维护模板。
+        rejectAps(kind);
         workbook.download(kind,keyword,extensionFilter,template,response);
     }
 
@@ -114,6 +134,8 @@ public class PageRecordController {
     @Operation(summary="导入动态字段更新")
     @RepeatSubmit
     public ResponseDTO<Integer> importFields(@PathVariable PageModule kind,@RequestPart("file") MultipartFile file) {
+        // 阻止通过通用入口导入排产三档主档动态值，明细草稿走原档 row-fields 入口。
+        rejectAps(kind);
         return ResponseDTO.ok(workbook.upload(kind,file));
     }
 }

@@ -11,7 +11,7 @@ import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperatio
 import lombok.RequiredArgsConstructor;
 import java.util.Map;
 
-/** 复用系统审计，记录版本、流转状态与计划行键，不写入银行、合同、价格或附件正文。 */
+/** 复用系统审计，记录版本、流转状态与计划行键，不写入银行、合同、价格、排产周期方案、周期节点或附件正文。 */
 @Component
 @RequiredArgsConstructor
 public class OrderSnapshotProvider implements DataChangeLogSnapshotProvider {
@@ -23,6 +23,16 @@ public class OrderSnapshotProvider implements DataChangeLogSnapshotProvider {
         return type == DataChangeLogBusinessTypeEnum.TRADE_ORDER_VALUE;
     }
 
+    /**
+     * 按单据类型与当前数据范围读取最小脱敏快照，确保新增 periodId、periodName 及周期节点等受限字段绝不落入审计快照。
+     *
+     * 执行流程：步骤一 -> 核对单据类型与目标主键非空 ->
+     * 步骤二 -> 仅投影 version 与 status 并在当前数据范围内查询 ->
+     * 步骤三 -> 记录存在时返回仅含版本和状态的脱敏映射，否则返回 null。
+     *
+     * @param id 单据主键 ID
+     * @return 脱敏后的最小快照映射或 {@code null}
+     */
     @Override
     public Object snapshot(Long id) {
         var kind = OrderKind.current();

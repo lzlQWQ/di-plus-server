@@ -6,6 +6,7 @@ import com.diluxue.diplus.base.common.domain.ResponseDTO;
 import com.diluxue.diplus.base.common.domain.SystemEnvironment;
 import com.diluxue.diplus.base.common.domain.UserPermission;
 import com.diluxue.diplus.base.common.enumeration.SystemEnvironmentEnum;
+import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.permission.FieldRequestAdvice;
 import com.diluxue.diplus.base.common.util.RequestUtil;
@@ -17,7 +18,32 @@ import com.diluxue.diplus.base.module.support.audit.security.AuditContentSanitiz
 import com.diluxue.diplus.base.module.support.audit.security.AuditSanitizationMode;
 import com.diluxue.diplus.base.module.support.audit.web.AuditRequestState;
 import com.diluxue.diplus.base.module.support.audit.web.AuditResponseBodyAdvice;
+import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum;
+import com.diluxue.diplus.base.module.support.datachangelog.dao.DataChangeLogDao;
+import com.diluxue.diplus.base.module.support.datachangelog.domain.dto.query.DataChangeLogQueryDTO;
+import com.diluxue.diplus.base.module.support.datachangelog.domain.entity.DataChangeLogEntity;
+import com.diluxue.diplus.base.module.support.datachangelog.service.impl.DataChangeLogServiceImpl;
 import com.diluxue.diplus.boot.config.MvcConfig;
+import com.diluxue.diplus.boot.module.business.aps.node.domain.dto.ApsNodeAddDTO;
+import com.diluxue.diplus.boot.module.business.aps.node.domain.dto.ApsNodeUpdateDTO;
+import com.diluxue.diplus.boot.module.business.aps.node.domain.entity.ApsNodeEntity;
+import com.diluxue.diplus.boot.module.business.aps.node.domain.vo.ApsNodeExcelVO;
+import com.diluxue.diplus.boot.module.business.aps.node.domain.vo.ApsNodeVO;
+import com.diluxue.diplus.boot.module.business.aps.period.domain.dto.ApsPeriodAddDTO;
+import com.diluxue.diplus.boot.module.business.aps.period.domain.dto.ApsPeriodUpdateDTO;
+import com.diluxue.diplus.boot.module.business.aps.period.domain.entity.ApsPeriodEntity;
+import com.diluxue.diplus.boot.module.business.aps.period.domain.vo.ApsPeriodExcelVO;
+import com.diluxue.diplus.boot.module.business.aps.period.domain.vo.ApsPeriodRowVO;
+import com.diluxue.diplus.boot.module.business.aps.period.domain.vo.ApsPeriodVO;
+import com.diluxue.diplus.boot.module.business.aps.workflow.domain.dto.ApsWorkflowAddDTO;
+import com.diluxue.diplus.boot.module.business.aps.workflow.domain.dto.ApsWorkflowUpdateDTO;
+import com.diluxue.diplus.boot.module.business.aps.workflow.domain.entity.ApsWorkflowEntity;
+import com.diluxue.diplus.boot.module.business.aps.workflow.domain.vo.ApsWorkflowCalculationVO;
+import com.diluxue.diplus.boot.module.business.aps.workflow.domain.vo.ApsWorkflowExcelVO;
+import com.diluxue.diplus.boot.module.business.aps.workflow.domain.vo.ApsWorkflowRowVO;
+import com.diluxue.diplus.boot.module.business.aps.workflow.domain.vo.ApsWorkflowVO;
+import com.diluxue.diplus.boot.module.business.order.domain.dto.ProductionMilestonePreviewDTO;
+import com.diluxue.diplus.boot.module.business.order.domain.vo.ProductionMilestonePreviewVO;
 import com.diluxue.diplus.boot.module.system.department.domain.vo.DepartmentTreeVO;
 import com.diluxue.diplus.boot.module.system.department.domain.vo.DepartmentVO;
 import com.diluxue.diplus.boot.module.system.role.domain.vo.RoleSelectedVO;
@@ -28,6 +54,9 @@ import com.diluxue.diplus.boot.module.system.usergroup.domain.vo.UserGroupMember
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.validation.Valid;
+import org.apache.ibatis.builder.xml.XMLMapperBuilder;
+import org.apache.ibatis.io.Resources;
+import org.apache.ibatis.session.Configuration;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.serializer.GenericJackson2JsonRedisSerializer;
@@ -47,8 +76,11 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.lang.reflect.Method;
+import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -58,7 +90,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -489,6 +524,191 @@ class FieldPermissionContractTest {
         String roleAudit = sanitizer.sanitize(roleSelected, AuditSanitizationMode.DEFAULT, 2000).value();
         assertTrue(roleAudit.contains("财务角色"));
         assertFalse(roleAudit.contains("selected"));
+    }
+
+    /**
+     * 验证排产档案三档全部 18 个主从/导出受控模型与生产订单预览 3 个模型已在 MvcConfig 完整注册，
+     * 核对资源名称、字段规模、计算列/审计列只读约束，并确认周期行不含提前期字段。
+     */
+    @Test
+    void registersAllApsArchiveAndOrderPreviewModelsWithExpectedReadOnlyContracts() {
+        List<Class<?>> expectedTypes = List.of(
+                ApsNodeVO.class,
+                ApsNodeAddDTO.class,
+                ApsNodeUpdateDTO.class,
+                ApsNodeExcelVO.class,
+                ApsWorkflowVO.class,
+                ApsWorkflowAddDTO.class,
+                ApsWorkflowUpdateDTO.class,
+                ApsWorkflowRowVO.class,
+                ApsWorkflowRowVO.Child.class,
+                ApsWorkflowCalculationVO.class,
+                ApsWorkflowCalculationVO.Term.class,
+                ApsWorkflowExcelVO.class,
+                ApsPeriodVO.class,
+                ApsPeriodAddDTO.class,
+                ApsPeriodUpdateDTO.class,
+                ApsPeriodRowVO.class,
+                ApsPeriodRowVO.Child.class,
+                ApsPeriodExcelVO.class,
+                ProductionMilestonePreviewDTO.class,
+                ProductionMilestonePreviewVO.class,
+                ProductionMilestonePreviewVO.Row.class
+        );
+        for (Class<?> type : expectedTypes) {
+            assertTrue(fieldAccess.isRegistered(type), "MvcConfig 缺少受控模型注册：" + type.getName());
+        }
+
+        Map<String, List<FieldAccess.Definition>> byResource = fieldAccess.catalog().stream()
+                .collect(Collectors.groupingBy(FieldAccess.Definition::resourceCode, LinkedHashMap::new, Collectors.toList()));
+
+        Map<String, Integer> expectedCounts = new LinkedHashMap<>();
+        expectedCounts.put(ApsNodeEntity.RESOURCE, 44);
+        expectedCounts.put(ApsWorkflowEntity.RESOURCE, 17);
+        expectedCounts.put(ApsWorkflowEntity.RESOURCE_ROW, 9);
+        expectedCounts.put(ApsWorkflowEntity.RESOURCE_CHILD, 3);
+        expectedCounts.put(ApsWorkflowEntity.RESOURCE_CALC, 3);
+        expectedCounts.put(ApsWorkflowEntity.RESOURCE_TERM, 2);
+        expectedCounts.put(ApsPeriodEntity.RESOURCE, 14);
+        expectedCounts.put(ApsPeriodEntity.RESOURCE_ROW, 7);
+        expectedCounts.put(ApsPeriodEntity.RESOURCE_CHILD, 4);
+        for (Map.Entry<String, Integer> entry : expectedCounts.entrySet()) {
+            List<FieldAccess.Definition> defs = byResource.get(entry.getKey());
+            assertNotNull(defs, "字段目录缺少排产资源：" + entry.getKey());
+            assertEquals(entry.getValue().intValue(), defs.size(), "排产资源字段数不符：" + entry.getKey());
+        }
+
+        // 周期汇总周期与与主节点相差天数固定只读，且绝不开放提前期字段。
+        assertFalse(fieldAccess.definition(ApsPeriodEntity.RESOURCE_ROW, "summaryDays").editable());
+        assertFalse(fieldAccess.definition(ApsPeriodEntity.RESOURCE_ROW, "diffDays").editable());
+        assertNull(fieldAccess.definition(ApsPeriodEntity.RESOURCE_ROW, "advanceDays"));
+
+        // 三档主表审计字段固定只读，业务可写字段均开放编辑权配置。
+        for (String resource : List.of(ApsNodeEntity.RESOURCE, ApsWorkflowEntity.RESOURCE, ApsPeriodEntity.RESOURCE)) {
+            for (String auditField : List.of("createBy", "createTime", "updateBy", "updateTime")) {
+                FieldAccess.Definition def = fieldAccess.definition(resource, auditField);
+                assertNotNull(def, resource + " 缺少只读审计字段 " + auditField);
+                assertFalse(def.editable(), resource + "." + auditField + " 必须只读");
+            }
+        }
+    }
+
+    /**
+     * 验证排产周期明细行与生产订单按交期预览响应在主 ObjectMapper 下严格遵循字段权限裁剪与字符串主键契约。
+     *
+     * @throws Exception JSON 序列化失败时抛出
+     */
+    @Test
+    void filtersApsAndProductionOrderPreviewViewsByFieldPermissions() throws Exception {
+        ObjectMapper mapper = buildPrimaryMapper(fieldAccess);
+
+        // 1. ApsPeriodRowVO：仅授 readyDays 与 summaryDays 查看权，隐藏 productionDays/diffDays 及无权节点名称。
+        RequestUtil.setPermissionSource(() -> permissionOf(List.of(
+                new UserPermission.FieldGrant(ApsPeriodEntity.RESOURCE_ROW, "readyDays", true, false),
+                new UserPermission.FieldGrant(ApsPeriodEntity.RESOURCE_ROW, "summaryDays", true, false)
+        )));
+        ApsPeriodRowVO periodRow = new ApsPeriodRowVO();
+        periodRow.setId(90071992547409931L);
+        periodRow.setWorkflowRowId(90071992547409932L);
+        periodRow.setNodeName("裁剪");
+        periodRow.setReadyDays(0);
+        periodRow.setProductionDays(2);
+        periodRow.setSummaryDays(5);
+        periodRow.setDiffDays(-4);
+        periodRow.setTargetCapacity(new BigDecimal("123.4500"));
+        JsonNode rowJson = mapper.readTree(mapper.writeValueAsString(periodRow));
+        assertEquals("90071992547409931", rowJson.get("id").asText());
+        assertEquals(0, rowJson.get("readyDays").asInt());
+        assertEquals(5, rowJson.get("summaryDays").asInt());
+        assertFalse(rowJson.has("productionDays"));
+        assertFalse(rowJson.has("diffDays"));
+        assertFalse(rowJson.has("nodeName"));
+        assertFalse(rowJson.has("targetCapacity"));
+
+        // 2. ProductionMilestonePreviewVO 与 Row：缺 periodName / milestones / plannedDate 查看权时对应键省略，授权后完整返回。
+        ProductionMilestonePreviewVO.Row previewRow = new ProductionMilestonePreviewVO.Row();
+        previewRow.setId(8001L);
+        previewRow.setWorkflowRowId(8002L);
+        previewRow.setNodeId(8003L);
+        previewRow.setNodeName("车缝");
+        previewRow.setPlannedDate(LocalDate.of(2026, 12, 13));
+        previewRow.setManualAdjustedFlag(0);
+        previewRow.setReason("按交期更新");
+
+        ProductionMilestonePreviewVO preview = new ProductionMilestonePreviewVO();
+        preview.setPeriodId(7001L);
+        preview.setPeriodName("大货标准周期");
+        preview.setPeriodVersion(2);
+        preview.setWorkflowId(7002L);
+        preview.setWorkflowVersion(3);
+        preview.setAdded(List.of(previewRow));
+        preview.setUpdated(List.of());
+        preview.setKept(List.of());
+
+        RequestUtil.setPermissionSource(() -> permissionOf(List.of(
+                new UserPermission.FieldGrant("productionOrder", "milestones", true, false),
+                new UserPermission.FieldGrant("productionOrderMilestone", "nodeName", true, false)
+        )));
+        JsonNode partialPreview = mapper.readTree(mapper.writeValueAsString(preview));
+        assertFalse(partialPreview.has("periodId"));
+        assertFalse(partialPreview.has("periodName"));
+        assertTrue(partialPreview.has("added"));
+        JsonNode firstAdded = partialPreview.get("added").get(0);
+        assertEquals("8001", firstAdded.get("id").asText());
+        assertEquals("车缝", firstAdded.get("nodeName").asText());
+        assertFalse(firstAdded.has("plannedDate"));
+        assertFalse(firstAdded.has("manualAdjustedFlag"));
+
+        RequestUtil.setPermissionSource(() -> permissionOf(List.of(
+                new UserPermission.FieldGrant("productionOrder", "periodName", true, false),
+                new UserPermission.FieldGrant("productionOrder", "milestones", true, false),
+                new UserPermission.FieldGrant("productionOrderMilestone", "nodeName", true, false),
+                new UserPermission.FieldGrant("productionOrderMilestone", "plannedDate", true, false)
+        )));
+        JsonNode fullPreview = mapper.readTree(mapper.writeValueAsString(preview));
+        assertEquals("7001", fullPreview.get("periodId").asText());
+        assertEquals("大货标准周期", fullPreview.get("periodName").asText());
+        assertEquals("2026-12-13", fullPreview.get("added").get(0).get("plannedDate").asText());
+    }
+
+    /**
+     * 验证排产档案三档变更日志（801/802/803）在通用数据变更日志分页、导出 SQL 与详情入口均严格隔离。
+     *
+     * @throws Exception Mapper XML 解析失败时抛出
+     */
+    @Test
+    void isolatesApsDataChangeLogsFromGenericListExportAndDetail() throws Exception {
+        Configuration mapperConfig = new Configuration();
+        String path = "mapper/support/DataChangeLogDao.xml";
+        try (var stream = Resources.getResourceAsStream(path)) {
+            new XMLMapperBuilder(stream, mapperConfig, path, mapperConfig.getSqlFragments()).parse();
+        }
+        DataChangeLogQueryDTO query = new DataChangeLogQueryDTO();
+        for (String method : List.of("queryPage", "queryExport")) {
+            String sql = mapperConfig.getMappedStatement(DataChangeLogDao.class.getName() + "." + method)
+                    .getBoundSql(Map.of("query", query, "scopes", Map.of(), "canQueryLocation", false))
+                    .getSql()
+                    .replaceAll("\\s+", " ");
+            assertTrue(sql.contains("AND business_type NOT IN (801, 802, 803)"), method + " 必须排除排产三档日志");
+        }
+
+        DataChangeLogDao dao = mock(DataChangeLogDao.class);
+        DataChangeLogServiceImpl service = new DataChangeLogServiceImpl();
+        ReflectionTestUtils.setField(service, "baseMapper", dao);
+        for (DataChangeLogBusinessTypeEnum type : List.of(
+                DataChangeLogBusinessTypeEnum.APS_NODE,
+                DataChangeLogBusinessTypeEnum.APS_WORKFLOW,
+                DataChangeLogBusinessTypeEnum.APS_PERIOD
+        )) {
+            DataChangeLogEntity row = new DataChangeLogEntity();
+            row.setId(99L);
+            row.setBusinessType(type.getValue());
+            when(dao.selectById(99L)).thenReturn(row);
+            for (boolean includeRaw : List.of(false, true)) {
+                BusinessException ex = assertThrows(BusinessException.class, () -> service.queryDetail(99L, includeRaw));
+                assertEquals(UserErrorCode.DATA_NOT_EXIST, ex.getErrorCode(), type.name() + " 详情必须按隔离隐藏");
+            }
+        }
     }
 
     /**

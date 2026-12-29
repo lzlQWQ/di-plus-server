@@ -75,6 +75,8 @@ public interface DetailColumn {
                     Map.entry("techGrade","尺寸推码"),Map.entry("techFitting","定制量体"),Map.entry("techFill","充绒"),Map.entry("techBox","箱规"));
             case "materialItem","materialAccessory" -> Map.of("specs","规格","units","辅助单位","seasons","年份季节",
                     "elements","成分","attributes","扩展属性","risks","风险评估");
+            case "apsWorkflow" -> Map.of("rows","流程节点","calculations","推算目标","terms","推算参与项","children","流程子节点");
+            case "apsPeriod" -> Map.of("rows","周期明细","children","周期子节点");
             default -> Map.of();
         };
     }
@@ -105,6 +107,15 @@ public interface DetailColumn {
         return "adjustmentCrafts".equals(section) || "adjustmentTerms".equals(section) || "adjustmentFees".equals(section);
     }
 
+    /**
+     * 将明细锚点分组名称映射到主档字段权限目录中的父组标识。
+     *
+     * 执行流程：步骤一 -> 将存在别名的面料明细分组映射到原父组标识 ->
+     * 步骤二 -> 其余明细分组（含排产流程四组与周期两组）按物理分组名沿用自身标识。
+     *
+     * @param name 明细锚点分组名称
+     * @return 主档字段权限父组编码
+     */
     static String permission(String name) {
         return switch (name) {
             case "adjustmentCrafts" -> "craftName";

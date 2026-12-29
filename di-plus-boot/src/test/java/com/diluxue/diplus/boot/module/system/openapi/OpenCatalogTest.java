@@ -3,6 +3,9 @@ package com.diluxue.diplus.boot.module.system.openapi;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.module.support.config.ConfigService;
 import com.diluxue.diplus.base.module.support.config.domain.PageSettings;
+import com.diluxue.diplus.boot.module.business.aps.node.domain.entity.ApsNodeEntity;
+import com.diluxue.diplus.boot.module.business.aps.period.domain.entity.ApsPeriodEntity;
+import com.diluxue.diplus.boot.module.business.aps.workflow.domain.entity.ApsWorkflowEntity;
 import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKind;
 import com.diluxue.diplus.boot.module.business.finance.service.FinanceKind;
 import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
@@ -155,7 +158,9 @@ class OpenCatalogTest {
                     () -> verifyProductionAndNotices(routes, docs),
                     () -> verifyProgressAndWorkday(routes, docs),
                     // 校验固定报表前缀、制单追溯和锁排各自的外部授权，不依赖应用已有授权。
-                    () -> verifyExecutionFlows(routes, docs));
+                    () -> verifyExecutionFlows(routes, docs),
+                    // 核对排产档案三档、加工厂节点筛选、外发交接点及生产订单按交期预览。
+                    () -> verifyApsAndOrderPreview(mvc, routes, docs));
             assertTrue(unique.contains("GET /openapi/basic/warehouse/tree"));
             assertTrue(unique.contains("GET /openapi/basic/location/page"));
             assertTrue(unique.contains("GET /openapi/supply/Inbound/inventory"));
@@ -1502,6 +1507,149 @@ class OpenCatalogTest {
         assertTrue(stockRequest(docs, path).containsKey("skuVersion"));
         var result = (Map<?, ?>) operation(docs, "GET " + path + "/quote").get("x-response-example");
         assertEquals(Set.of("skuId", "skuVersion", "price", "source"), ((Map<?, ?>) result.get("data")).keySet());
+    }
+
+    /**
+     * 核对排产档案三档（节点、流程、周期）、加工厂节点筛选、外发工序交接点候选及生产订单按交期预览的开放契约与权限隔离。
+     *
+     * @param mvc    已登记全部业务与开放路由的 MVC 映射
+     * @param routes 开放授权目录
+     * @param docs   单接口 OpenAPI 文档生成器
+     * @throws Exception MVC 路由解析失败时抛出
+     */
+    private void verifyApsAndOrderPreview(RequestMappingHandlerMapping mvc, OpenRoutes routes, OpenSpecification docs) throws Exception {
+        // 1. 排产档案分类下严格包含生产节点、生产流程、生产周期三个模块。
+        var apsGroups = routes.groups("", "").stream()
+                .filter(g -> "排产档案".equals(g.category()))
+                .map(OpenRoutes.Group::name)
+                .toList();
+        assertEquals(List.of("排产档案·生产周期", "排产档案·生产流程", "排产档案·生产节点"), apsGroups);
+
+        // 2. 核对生产节点完整开放契约与通用页面入口限制（禁止 /values、/export、/import）。
+        var expectedNodeKeys = Set.of(
+                "GET /openapi/aps/node/page",
+                "GET /openapi/aps/node/{id}",
+                "GET /openapi/aps/node/options",
+                "POST /openapi/aps/node",
+                "PUT /openapi/aps/node",
+                "DELETE /openapi/aps/node",
+                "PUT /openapi/aps/node/sequence",
+                "GET /openapi/aps/node/exports",
+                "GET /openapi/pageFields/apsNode/extensions",
+                "GET /openapi/pageFields/apsNode/page",
+                "POST /openapi/pageFields/apsNode/webhook-events"
+        );
+        assertEquals(expectedNodeKeys, routes.module("排产档案·生产节点", "", "").stream()
+                .map(OpenRoutes.Route::key).collect(java.util.stream.Collectors.toSet()));
+        verifyGrants(routes, "POST /openapi/aps/node", Set.of(ApsNodeEntity.PERM_ADD));
+        verifyGrants(routes, "PUT /openapi/aps/node/sequence", Set.of(ApsNodeEntity.PERM_SORT));
+        verifyGrants(routes, "POST /openapi/pageFields/apsNode/webhook-events",
+                Set.of(ApsNodeEntity.PERM_QUERY, "design:apsNode:webhook", "system:webhook:send"));
+
+        // 3. 核对生产流程完整开放契约（含明细工作簿导出/导入预览与通用入口排除）。
+        var expectedWorkflowKeys = Set.of(
+                "GET /openapi/aps/workflow/page",
+                "GET /openapi/aps/workflow/{id}",
+                "GET /openapi/aps/workflow/options",
+                "POST /openapi/aps/workflow",
+                "PUT /openapi/aps/workflow",
+                "DELETE /openapi/aps/workflow",
+                "GET /openapi/aps/workflow/{id}/rows",
+                "PUT /openapi/aps/workflow/rows",
+                "DELETE /openapi/aps/workflow/rows",
+                "PUT /openapi/aps/workflow/sequence",
+                "GET /openapi/aps/workflow/{id}/calculations",
+                "PUT /openapi/aps/workflow/calculations",
+                "PUT /openapi/aps/workflow/calculation-defaults",
+                "GET /openapi/aps/workflow/exports",
+                "GET /openapi/aps/workflow/{id}/row-fields/export",
+                "POST /openapi/aps/workflow/{id}/row-fields/import",
+                "GET /openapi/pageFields/apsWorkflow/extensions",
+                "GET /openapi/pageFields/apsWorkflow/page",
+                "POST /openapi/pageFields/apsWorkflow/webhook-events"
+        );
+        assertEquals(expectedWorkflowKeys, routes.module("排产档案·生产流程", "", "").stream()
+                .map(OpenRoutes.Route::key).collect(java.util.stream.Collectors.toSet()));
+        verifyGrants(routes, "PUT /openapi/aps/workflow/calculation-defaults", Set.of(ApsWorkflowEntity.PERM_CALC_DEFAULT));
+        verifyGrants(routes, "GET /openapi/aps/workflow/{id}/row-fields/export",
+                Set.of(ApsWorkflowEntity.PERM_QUERY, ApsWorkflowEntity.PERM_EXPORT));
+        verifyGrants(routes, "POST /openapi/aps/workflow/{id}/row-fields/import",
+                Set.of(ApsWorkflowEntity.PERM_QUERY, ApsWorkflowEntity.PERM_IMPORT, ApsWorkflowEntity.PERM_UPDATE));
+        verifyGrants(routes, "POST /openapi/pageFields/apsWorkflow/webhook-events",
+                Set.of(ApsWorkflowEntity.PERM_QUERY, "design:apsWorkflow:webhook", "system:webhook:send"));
+
+        // 4. 核对生产周期完整开放契约（含启禁用、明细工作簿及通用入口排除）。
+        var expectedPeriodKeys = Set.of(
+                "GET /openapi/aps/period/page",
+                "GET /openapi/aps/period/{id}",
+                "GET /openapi/aps/period/options",
+                "POST /openapi/aps/period",
+                "PUT /openapi/aps/period",
+                "DELETE /openapi/aps/period",
+                "GET /openapi/aps/period/{id}/rows",
+                "PUT /openapi/aps/period/rows",
+                "PUT /openapi/aps/period/status",
+                "GET /openapi/aps/period/exports",
+                "GET /openapi/aps/period/{id}/row-fields/export",
+                "POST /openapi/aps/period/{id}/row-fields/import",
+                "GET /openapi/pageFields/apsPeriod/extensions",
+                "GET /openapi/pageFields/apsPeriod/page",
+                "POST /openapi/pageFields/apsPeriod/webhook-events"
+        );
+        assertEquals(expectedPeriodKeys, routes.module("排产档案·生产周期", "", "").stream()
+                .map(OpenRoutes.Route::key).collect(java.util.stream.Collectors.toSet()));
+        verifyGrants(routes, "GET /openapi/aps/period/{id}/row-fields/export",
+                Set.of(ApsPeriodEntity.PERM_QUERY, ApsPeriodEntity.PERM_EXPORT));
+        verifyGrants(routes, "POST /openapi/aps/period/{id}/row-fields/import",
+                Set.of(ApsPeriodEntity.PERM_QUERY, ApsPeriodEntity.PERM_IMPORT, ApsPeriodEntity.PERM_UPDATE));
+        verifyGrants(routes, "POST /openapi/pageFields/apsPeriod/webhook-events",
+                Set.of(ApsPeriodEntity.PERM_QUERY, "design:apsPeriod:webhook", "system:webhook:send"));
+
+        // 排产三档一律禁止通用写入、通用主档导出与通用导入入口。
+        for (String resource : List.of("apsNode", "apsWorkflow", "apsPeriod")) {
+            assertThrows(RuntimeException.class, () -> routes.binding("PUT /openapi/pageFields/" + resource + "/values"));
+            assertThrows(RuntimeException.class, () -> routes.binding("GET /openapi/pageFields/" + resource + "/export"));
+            assertThrows(RuntimeException.class, () -> routes.binding("POST /openapi/pageFields/" + resource + "/import"));
+        }
+
+        // 5. 核对生产订单按交期预览、加工厂节点筛选与外发工序交接点筛选真实 MVC 解析及文档参数。
+        for (String key : List.of(
+                "POST /openapi/order/production-order/milestone-preview",
+                "GET /openapi/aps/node/options",
+                "GET /openapi/aps/workflow/10001/rows",
+                "GET /openapi/aps/period/10001/rows",
+                "POST /openapi/aps/workflow/10001/row-fields/import",
+                "POST /openapi/aps/period/10001/row-fields/import",
+                "GET /openapi/process/outsource/options",
+                "GET /openapi/partner/factory/page"
+        )) {
+            String[] parts = key.split(" ");
+            var request = new MockHttpServletRequest(parts[0], parts[1]);
+            if (parts[1].endsWith("/row-fields/import")) {
+                request.setContentType("multipart/form-data");
+            }
+            ServletRequestPathUtils.parseAndCache(request);
+            var chain = mvc.getHandler(request);
+            assertNotNull(chain, key);
+            var resolved = routes.resolve(request, (HandlerMethod) chain.getHandler());
+            assertNotNull(resolved, key);
+            assertEquals(key.replace("/10001/", "/{id}/"), resolved.key());
+        }
+        verifyGrants(routes, "POST /openapi/order/production-order/milestone-preview",
+                Set.of("order:productionorder:milestonePreview"));
+        var previewOp = operation(docs, "POST /openapi/order/production-order/milestone-preview");
+        assertEquals(List.of("业务单据·生产订单"), previewOp.get("tags"));
+        var previewBody = (Map<?, ?>) ((Map<?, ?>) previewOp.get("x-request-example")).get("body");
+        assertTrue(previewBody.containsKey("periodId"));
+        assertTrue(previewBody.containsKey("deliveryDate"));
+
+        var outsourceParams = ((List<?>) operation(docs, "GET /openapi/process/outsource/options").get("parameters"))
+                .stream().map(v -> (Map<?, ?>) v).toList();
+        assertTrue(outsourceParams.stream().anyMatch(p -> "handoverPoints".equals(p.get("name"))));
+
+        var factoryParams = ((List<?>) operation(docs, "GET /openapi/partner/factory/page").get("parameters"))
+                .stream().map(v -> (Map<?, ?>) v).toList();
+        assertTrue(factoryParams.stream().anyMatch(p -> "nodeId".equals(p.get("name"))));
     }
 
     /**

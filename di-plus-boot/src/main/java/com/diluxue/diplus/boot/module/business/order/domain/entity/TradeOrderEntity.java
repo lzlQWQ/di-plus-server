@@ -124,6 +124,13 @@ public class TradeOrderEntity extends BaseEntity {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private String periodName;
 
+    /** 绑定的生产周期档案主键，历史纯文本订单留空。 */
+    @SerializeAsString
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    @DataChangeLogFieldLabel("生产周期主键")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Long periodId;
+
     /** 付款期数。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     @DataChangeLogFieldLabel("付款期数")

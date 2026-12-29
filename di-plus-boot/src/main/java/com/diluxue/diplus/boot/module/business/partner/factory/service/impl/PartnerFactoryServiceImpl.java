@@ -24,6 +24,7 @@ import com.diluxue.diplus.base.common.util.DateFormatterEnum;
 import com.diluxue.diplus.base.common.util.DateUtil;
 import com.diluxue.diplus.base.common.util.PageUtil;
 import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
 import com.diluxue.diplus.base.module.support.audit.event.AuditFieldChange;
 import com.diluxue.diplus.base.module.support.datachangelog.annotation.DataChangeAudit;
 import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogActionEnum;
@@ -35,6 +36,10 @@ import com.diluxue.diplus.base.module.support.dict.domain.entity.DictEntity;
 import com.diluxue.diplus.base.module.support.file.dao.FileDao;
 import com.diluxue.diplus.base.module.support.file.domain.entity.FileEntity;
 import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
+import com.diluxue.diplus.boot.module.business.aps.node.dao.ApsNodeDao;
+import com.diluxue.diplus.boot.module.business.aps.node.domain.entity.ApsNodeEntity;
+import com.diluxue.diplus.boot.module.business.aps.node.domain.vo.ApsNodeVO;
+import com.diluxue.diplus.boot.module.business.aps.node.service.ApsNodeService;
 import com.diluxue.diplus.boot.module.business.customer.constant.CustomerStatusEnum;
 import com.diluxue.diplus.boot.module.business.customer.domain.entity.CustomerArchiveEntity;
 import com.diluxue.diplus.boot.module.business.customer.service.CustomerArchiveService;
@@ -139,6 +144,21 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
     /** 历史已停用关联外发工序的展示标注后缀。 */
     private static final String OUTSOURCE_DISABLED_SUFFIX = "（已停用）";
 
+    /** 加工厂查询操作权限码（用于反查接口服务层前置验权）。 */
+    private static final String PERM_FACTORY_QUERY = "partner:factory:query";
+
+    /** 加工厂生产节点受控字段标识。 */
+    private static final String FIELD_NODE_IDS = "nodeIds";
+
+    /** 加工厂编辑新增生产节点差异属性名。 */
+    private static final String FIELD_ADDED_NODE_IDS = "addedNodeIds";
+
+    /** 加工厂编辑移除生产节点差异属性名。 */
+    private static final String FIELD_REMOVED_NODE_IDS = "removedNodeIds";
+
+    /** 生产节点名称受控字段标识。 */
+    private static final String FIELD_APS_NODE_NAME = "name";
+
     /** 生产线新增必填受控字段标识与中文名称有序映射。 */
     private static final Map<String, String> LINE_REQUIRED_CREATE_FIELDS = createLineRequiredFieldsMap();
 
@@ -159,6 +179,9 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
     private final FieldAccess fieldAccess;
     private final CustomerArchiveService customerArchiveService;
     private final ProcessOutsourceDao processOutsourceDao;
+    private final ApsNodeService apsNodeService;
+    private final ApsNodeDao apsNodeDao;
+    private final SnowflakeIdGenerator snowflakeIdGenerator;
 
     /**
      * 构造生产线新增必填字段有序映射，用于在缺权时按稳定顺序一次性提示。
@@ -299,6 +322,8 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         List<Long> normalizedRoleIds = validateAndDeduplicateRoles(input.getPcRoleIds(), "create");
         // 若提交了外发工序列表（含显式空列表），校验跨模块查询权与字段查看权并核验全部为启用态外发工序
         List<Long> validProcessIds = resolveCreateOutsourceProcessIds(input);
+        // 若提交了生产节点列表（含显式空列表），先核验跨模块权限并拦截重复或非法主键
+        List<Long> createNodeIds = resolveCreateApsNodeIds(input);
 
         // 校验三张基本图片属于档案私有目录且归属当前上传人
         verifyNewImageBinding(input.getImageFileId1(), null, PartnerArchiveService.FIELD_IMAGE_FILE_ID_1);
@@ -382,6 +407,12 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         // 锁定并校验加工类型全部属于专管目录有效项，返回按首次选择顺序去重后的 ID 列表
         List<Long> validTypeIds = partnerFactoryTypeService.lockAndValidateTypeIds(input.getTypeIds());
 
+        // 遵循全局无环锁序（customer -> partner_archive -> partner_factory -> aps_node -> partner_factory_node），
+        // 在锁住加工厂范围后按主键升序锁住拟关联生产节点并校验有效性及当前用户可见范围
+        if (!createNodeIds.isEmpty()) {
+            lockAndValidateApsNodes(createNodeIds, "create", "new");
+        }
+
         // 委托共用档案服务在当前事务落库主档与多选分类关系（内部含会话复核与编码唯一兜底）
         Long factoryId = partnerArchiveService.create(archive, input.getCategoryIds());
 
@@ -443,6 +474,10 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
 
         // 按首次选择顺序从 1 连续写入加工厂加工类型关系
         insertFactoryTypes(factoryId, validTypeIds);
+        // 写入本次新建关联的加工厂生产节点关系
+        if (!createNodeIds.isEmpty()) {
+            insertFactoryNodes(factoryId, createNodeIds);
+        }
         log.info("加工厂档案 - 新增加工厂成功, factoryId: {}", factoryId);
         var createdId = factoryId;
         pageFields.save("partnerFactory",Long.valueOf(createdId),input.getExtensions(),true);
@@ -735,15 +770,43 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
                 ? null
                 : partnerFactoryTypeService.lockAndValidateTypeIds(typeIdsToSync);
 
+        // 按新增/移除差异解析加工厂生产节点变更：拒绝同键增删、重复键、无效或无权节点，严禁误清跨部门隐藏节点
+        List<Long> requestedAddNodes = resolveUpdateApsNodeDelta(input, FIELD_ADDED_NODE_IDS, merged.getAddedNodeIds());
+        List<Long> requestedRemoveNodes = resolveUpdateApsNodeDelta(input, FIELD_REMOVED_NODE_IDS, merged.getRemovedNodeIds());
+        boolean nodeDeltaSubmitted = requestedAddNodes != null || requestedRemoveNodes != null;
+        List<Long> nodesToInsert = List.of();
+        List<Long> nodesToDelete = List.of();
+        if (nodeDeltaSubmitted) {
+            List<Long> validatedAdd = validateUniqueNodeIds(requestedAddNodes, "新增生产节点", "update", String.valueOf(factoryId));
+            List<Long> validatedRemove = validateUniqueNodeIds(requestedRemoveNodes, "移除生产节点", "update", String.valueOf(factoryId));
+            assertDisjointNodeIds(validatedAdd, validatedRemove, String.valueOf(factoryId));
+            if (!validatedAdd.isEmpty() || !validatedRemove.isEmpty()) {
+                // 汇总本次拟增删的全部节点主键并按固定表序加排他锁及核验节点数据范围
+                List<Long> allDeltaNodeIds = new ArrayList<>(validatedAdd.size() + validatedRemove.size());
+                allDeltaNodeIds.addAll(validatedAdd);
+                allDeltaNodeIds.addAll(validatedRemove);
+                lockAndValidateApsNodes(allDeltaNodeIds, "update", String.valueOf(factoryId));
+                // 读取当前工厂全部有效节点关联（含对当前用户不可见的隐藏节点），仅计算精准增删差集
+                Set<Long> existingNodeIds = queryExistingFactoryNodeIdSet(factoryId);
+                nodesToInsert = validatedAdd.stream()
+                        .filter(nodeId -> !existingNodeIds.contains(nodeId))
+                        .toList();
+                nodesToDelete = validatedRemove.stream()
+                        .filter(existingNodeIds::contains)
+                        .toList();
+            }
+        }
+        boolean nodesChanged = !nodesToInsert.isEmpty() || !nodesToDelete.isEmpty();
+
         // 先判主档与分类是否存在实际变更，用于后续判断仅扩展变化时是否需显式补齐审计事件
         boolean mainOrCategoryChanged = hasMainOrCategoryChanges(
                 beforeArchive, deltaArchive, currentCategoryIds, categoryIdsToSync);
 
         // 委托共用档案服务同步主档差异与多选分类关系
-        // 共享本次锁定的主记录与版本，扩展值变化也须推进主版本。
+        // 共享本次锁定的主记录与版本，动态字段或生产节点关联变化也须推进主版本号（同时触发受控快照审计）。
         boolean extensionsChanged = input.getExtensions() != null
                 && pageFields.save("partnerFactory", beforeArchive.getId(), input.getExtensions(), false);
-        if (extensionsChanged) {
+        if (extensionsChanged || nodesChanged) {
             partnerArchiveService.update(beforeArchive, deltaArchive, categoryIdsToSync, true);
         } else {
             partnerArchiveService.update(beforeArchive, deltaArchive, categoryIdsToSync);
@@ -770,8 +833,12 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
                 || (beforeExt.getIsGenCustomer() != null
                 && !Objects.equals(beforeExt.getIsGenCustomer(), deltaExt.getIsGenCustomer()));
         boolean extOrTypeUpdated = updateExtensionAndTypes(beforeExt, deltaExt, validTypeIds);
-        // 仅非快照扩展列或加工类型变化且主档与客户绑定均未变化时，切面会因空差异跳过，显式补记单条审计且避免重复记账
-        if (!mainOrCategoryChanged && !bindingChanged && extOrTypeUpdated) {
+        // 同步加工厂生产节点关联增删差异（不触碰未列及跨部门隐藏关系）
+        if (nodesChanged) {
+            syncFactoryNodeDiff(factoryId, nodesToInsert, nodesToDelete);
+        }
+        // 仅非快照扩展列或加工类型变化且主档版本、动态字段、生产节点及客户绑定均未变化时，切面会因空差异跳过，显式补记单条审计且避免重复记账
+        if (!mainOrCategoryChanged && !bindingChanged && !extensionsChanged && !nodesChanged && extOrTypeUpdated) {
             partnerArchiveService.publishBatchAuditEvent(
                     PartnerArchiveEnum.FACTORY, factoryId, DataChangeLogActionEnum.UPDATE, "修改加工厂档案", List.of());
         }
@@ -1571,6 +1638,11 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
             requireOutsourceReadAccess("queryPage", String.valueOf(source.getProcessId()));
             copy.setProcessId(source.getProcessId());
         }
+        if (source.getNodeId() != null) {
+            // 按生产节点反查须先验加工厂查询权、nodeIds 查看权、节点查询权/名称查看权及节点存在性与可见范围
+            verifyNodeFilterAccess(source.getNodeId());
+            copy.setNodeId(source.getNodeId());
+        }
 
         if (source.getHeaderFilters() != null && !source.getHeaderFilters().isEmpty()) {
             List<PageParam.HeaderFilter> escapedFilters = new ArrayList<>(source.getHeaderFilters().size());
@@ -1639,12 +1711,20 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
                 && fieldAccess.canView(ProcessEnums.RESOURCE_PROCESS_OUTSOURCE, "name");
         boolean canAccessOutsource = canViewProcessIds && hasOutsourceQuery
                 && (canViewOutsourceCode || canViewOutsourceName);
+        boolean canViewNodeIds = fieldAccess.canView(PartnerFactoryEnum.RESOURCE_FACTORY, FIELD_NODE_IDS);
+        boolean hasApsNodeQuery = hasOperationPermission(ApsNodeEntity.PERM_QUERY);
+        boolean canViewApsNodeName = hasApsNodeQuery
+                && fieldAccess.canView(ApsNodeEntity.RESOURCE, FIELD_APS_NODE_NAME);
+        boolean canAccessApsNode = canViewNodeIds && hasApsNodeQuery && canViewApsNodeName;
 
         // 1. 批量查询加工类型有序映射与字典项名称
         Map<Long, List<Long>> typeIdsByFactory = canViewTypes ? queryFactoryTypeIdMap(factoryIds) : Collections.emptyMap();
         // 2. 批量查询加工厂分类有序映射与分类名称
         Map<Long, List<Long>> catIdsByFactory = canViewCategories
                 ? partnerArchiveService.queryCategoryIdMap(factoryIds) : Collections.emptyMap();
+        // 3. 仅在具备完整生产节点查看权限时批量查询加工厂关联的生产节点关系
+        Map<Long, List<Long>> nodeIdsByFactory = canAccessApsNode
+                ? queryFactoryNodeIdMap(factoryIds) : Collections.emptyMap();
 
         // 收集待批量解析的字典项、分类、角色、文件及用户主键
         Set<Long> dictDataIds = new LinkedHashSet<>();
@@ -1653,12 +1733,16 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         Set<Long> fileIds = new LinkedHashSet<>();
         Set<Long> customerIds = new LinkedHashSet<>();
         Set<Long> outsourceIds = new LinkedHashSet<>();
+        Set<Long> apsNodeIds = new LinkedHashSet<>();
 
         for (List<Long> ids : typeIdsByFactory.values()) {
             dictDataIds.addAll(ids);
         }
         for (List<Long> ids : catIdsByFactory.values()) {
             categoryIds.addAll(ids);
+        }
+        for (List<Long> ids : nodeIdsByFactory.values()) {
+            apsNodeIds.addAll(ids);
         }
         for (PartnerFactoryVO vo : records) {
             if (canViewPayType && vo.getPayTypeId() != null) {
@@ -1703,6 +1787,8 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         Map<Long, CustomerArchiveEntity> customerMap = customerIds.isEmpty()
                 ? Collections.emptyMap() : customerArchiveService.queryBasicMapByIds(customerIds);
         Map<Long, ProcessOutsourceEntity> outsourceMap = queryOutsourceBasicMapByIds(outsourceIds);
+        // 借助 ApsNodeService.queryReferences 按当前用户 APS_NODE 数据范围批量过滤并取回可见节点名称
+        Map<Long, String> visibleApsNodeNameMap = queryVisibleApsNodeNameMap(apsNodeIds);
 
         // 列表场景仅在具备其他联系人查看权时通过实体映射批量补齐受控联系人
         Map<Long, List<PartnerContactBO>> contactsByFactory = Collections.emptyMap();
@@ -1759,6 +1845,25 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
                 List<Long> pIds = vo.getProcessIds() == null ? List.of() : vo.getProcessIds();
                 vo.setProcessIds(pIds);
                 vo.setProcessNames(canViewOutsourceName ? resolveOutsourceNamesInOrder(pIds, outsourceMap) : null);
+            }
+            if (!canAccessApsNode) {
+                // 缺少生产节点查看权或节点查询权时彻底省略键，不泄露任何关联 ID 或名称
+                vo.setNodeIds(null);
+                vo.setNodeNames(null);
+            } else {
+                // 仅回显落入当前用户节点数据范围的有效生产节点 ID 及一一对应名称，隐藏跨部门节点
+                List<Long> rawNodeIds = nodeIdsByFactory.getOrDefault(vo.getId(), List.of());
+                List<Long> visibleIds = new ArrayList<>(rawNodeIds.size());
+                List<String> visibleNames = new ArrayList<>(rawNodeIds.size());
+                for (Long nodeId : rawNodeIds) {
+                    String nodeName = visibleApsNodeNameMap.get(nodeId);
+                    if (nodeName != null) {
+                        visibleIds.add(nodeId);
+                        visibleNames.add(nodeName);
+                    }
+                }
+                vo.setNodeIds(visibleIds);
+                vo.setNodeNames(visibleNames);
             }
         }
     }
@@ -3059,6 +3164,8 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
             case "certificationRequire" -> input.getCertificationRequire() != null;
             case "qualityRequirement" -> input.getQualityRequirement() != null;
             case "processIds" -> input.getProcessIds() != null;
+            case FIELD_ADDED_NODE_IDS -> input.getAddedNodeIds() != null;
+            case FIELD_REMOVED_NODE_IDS -> input.getRemovedNodeIds() != null;
             default -> false;
         };
     }
@@ -4355,6 +4462,344 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
             }
         }
         return names;
+    }
+
+    /**
+     * 校验按生产节点反查加工厂所需的操作权、字段查看权及目标节点在当前数据范围内的存在性。
+     *
+     * <p>执行流程：步骤一 -> 依次核验 partner:factory:query、partnerFactory.nodeIds、aps:node:query 与 apsNode.name 查看权，
+     * 缺任一项抛出 NO_PERMISSION ->
+     * 步骤二 -> 调用 apsNodeService.queryReferences 核验目标节点存在、未删除且在当前用户节点数据范围内，
+     * 不满足抛出 DATA_NOT_EXIST。</p>
+     *
+     * @param nodeId 反查目标生产节点主键 ID
+     */
+    private void verifyNodeFilterAccess(Long nodeId) {
+        // 当前用户是否具备加工厂档案查询操作权
+        boolean hasFactoryQuery = hasOperationPermission(PERM_FACTORY_QUERY);
+        // 当前用户是否具备加工厂生产节点字段查看权
+        boolean canViewNodeIds = fieldAccess.canView(PartnerFactoryEnum.RESOURCE_FACTORY, FIELD_NODE_IDS);
+        // 当前用户是否具备生产节点档案查询操作权
+        boolean hasNodeQuery = hasOperationPermission(ApsNodeEntity.PERM_QUERY);
+        // 当前用户是否具备生产节点名称查看权
+        boolean canViewNodeName = fieldAccess.canView(ApsNodeEntity.RESOURCE, FIELD_APS_NODE_NAME);
+        if (!hasFactoryQuery || !canViewNodeIds || !hasNodeQuery || !canViewNodeName) {
+            throw businessError(UserErrorCode.NO_PERMISSION, "缺少生产节点反查或字段查看权限",
+                    "queryPage", String.valueOf(nodeId));
+        }
+        // 在当前用户节点数据范围内解析目标节点，用于拦截不存在、已删除或越界节点反查
+        List<ApsNodeVO> visibleNodes = apsNodeService.queryReferences(List.of(nodeId), null);
+        if (visibleNodes == null || visibleNodes.isEmpty()) {
+            throw businessError(UserErrorCode.DATA_NOT_EXIST, "所选生产节点不存在或无权访问",
+                    "queryPage", String.valueOf(nodeId));
+        }
+    }
+
+    /**
+     * 校验加工厂维护生产节点关联所需的跨模块查询权与来源字段查看权。
+     *
+     * <p>执行流程：步骤一 -> 检查具备 aps:node:query 与 apsNode.name 查看权 ->
+     * 步骤二 -> 任一项不满足抛出 NO_PERMISSION（30005）。</p>
+     *
+     * @param action 操作标识
+     * @param target 安全定位键值
+     */
+    private void requireApsNodeWriteAccess(String action, String target) {
+        // 当前用户是否具备生产节点档案查询操作权
+        boolean hasNodeQuery = hasOperationPermission(ApsNodeEntity.PERM_QUERY);
+        // 当前用户是否具备生产节点名称查看权
+        boolean canViewNodeName = fieldAccess.canView(ApsNodeEntity.RESOURCE, FIELD_APS_NODE_NAME);
+        if (!hasNodeQuery || !canViewNodeName) {
+            throw businessError(UserErrorCode.NO_PERMISSION, "缺少生产节点查询或名称查看权限，无法维护加工厂生产节点",
+                    action, target);
+        }
+    }
+
+    /**
+     * 解析并校验新建加工厂请求中提交的生产节点 ID 列表（无字段写权时忽略，有写权且显式提交时验跨模块权限与唯一正整数）。
+     *
+     * <p>执行流程：步骤一 -> 判断本次是否提交了 nodeIds，未提交返回空列表 ->
+     * 步骤二 -> 若无 partnerFactory.nodeIds 修改权则按普通表单原则忽略返回空列表 ->
+     * 步骤三 -> 校验跨模块节点查询与名称查看权，并拒绝空元素、非正数及重复键后返回。</p>
+     *
+     * @param input 加工厂新增请求参数
+     * @return 通过格式与唯一性校验的生产节点 ID 列表
+     */
+    private List<Long> resolveCreateApsNodeIds(PartnerFactoryAddDTO input) {
+        // HTTP 过滤阶段记录的已提交属性集合，用于区分显式提交与省略
+        Set<String> submitted = RequestUtil.getSubmittedProperties(input);
+        // 标记本次新建请求是否显式提交了生产节点列表
+        boolean nodeIdsSubmitted = submitted != null
+                ? submitted.contains(FIELD_NODE_IDS)
+                : input.getNodeIds() != null;
+        if (!nodeIdsSubmitted) {
+            return List.of();
+        }
+        // 普通表单缺少 partnerFactory.nodeIds 修改权时忽略提交值，避免阻断其他合法字段新建
+        if (!fieldAccess.canEdit(PartnerFactoryEnum.RESOURCE_FACTORY, FIELD_NODE_IDS)) {
+            return List.of();
+        }
+        // 显式提交生产节点（含空数组）时校验跨模块节点查询与名称查看权
+        requireApsNodeWriteAccess("create", FIELD_NODE_IDS);
+        return validateUniqueNodeIds(input.getNodeIds(), "生产节点", "create", FIELD_NODE_IDS);
+    }
+
+    /**
+     * 解析加工厂编辑请求中提交的单侧生产节点差异列表（新增或移除）。
+     *
+     * <p>执行流程：步骤一 -> 未提交或缺少 partnerFactory.nodeIds 修改权时返回 null（保持原关系） ->
+     * 步骤二 -> 显式提交时校验跨模块节点查询与名称查看权，并返回合并后的列表（null 视为空差异）。</p>
+     *
+     * @param input    原始编辑请求参数
+     * @param property 差异属性名（{@code addedNodeIds} 或 {@code removedNodeIds}）
+     * @param merged   经字段权限合并后的节点列表
+     * @return 显式提交时的节点 ID 列表（空差异返回空列表）；未提交或无字段写权返回 {@code null}
+     */
+    private List<Long> resolveUpdateApsNodeDelta(PartnerFactoryUpdateDTO input, String property, List<Long> merged) {
+        // 未提交该差异字段或缺少字段修改权时忽略，保护已有与受限节点关系
+        if (!isPropertySubmitted(input, property)
+                || !fieldAccess.canEdit(PartnerFactoryEnum.RESOURCE_FACTORY, FIELD_NODE_IDS)) {
+            return null;
+        }
+        // 有字段修改权且显式提交差异时校验跨模块节点查询与名称查看权
+        requireApsNodeWriteAccess("update", String.valueOf(input.getId()));
+        return merged == null ? List.of() : merged;
+    }
+
+    /**
+     * 严格校验生产节点 ID 列表不含空元素、非正数或重复键，保留传入顺序返回。
+     *
+     * <p>执行流程：步骤一 -> 列表为空返回空不可变列表 ->
+     * 步骤二 -> 逐项校验非空正数且未在批内重复出现，违规立即抛 PARAM_ERROR。</p>
+     *
+     * @param rawIds 原始节点 ID 列表
+     * @param label  字段中文标签
+     * @param action 业务操作标识
+     * @param target 安全日志定位键值
+     * @return 无重复的正数节点 ID 列表
+     */
+    private List<Long> validateUniqueNodeIds(List<Long> rawIds, String label, String action, String target) {
+        if (rawIds == null || rawIds.isEmpty()) {
+            return List.of();
+        }
+        // 按提交顺序收集已出现节点主键，用于检测批内重复提交
+        Set<Long> seen = new LinkedHashSet<>(rawIds.size());
+        for (Long nodeId : rawIds) {
+            if (nodeId == null || nodeId <= 0) {
+                throw businessError(UserErrorCode.PARAM_ERROR, label + " ID 必须为正数", action, target);
+            }
+            if (!seen.add(nodeId)) {
+                throw businessError(UserErrorCode.PARAM_ERROR, label + "存在重复节点", action, String.valueOf(nodeId));
+            }
+        }
+        return new ArrayList<>(seen);
+    }
+
+    /**
+     * 校验同一生产节点不同时出现在新增与移除差异列表中。
+     *
+     * <p>执行流程：步骤一 -> 任一列表为空直接返回 ->
+     * 步骤二 -> 构造移除集合并检查新增列表中是否存在交集，命中立即抛 PARAM_ERROR。</p>
+     *
+     * @param addedIds   新增生产节点列表
+     * @param removedIds 移除生产节点列表
+     * @param target     安全日志定位键值
+     */
+    private void assertDisjointNodeIds(List<Long> addedIds, List<Long> removedIds, String target) {
+        if (addedIds.isEmpty() || removedIds.isEmpty()) {
+            return;
+        }
+        // 移除目标节点主键集合，用于快速判断新增列表是否存在同键冲突
+        Set<Long> removedSet = new HashSet<>(removedIds);
+        for (Long nodeId : addedIds) {
+            if (removedSet.contains(nodeId)) {
+                throw businessError(UserErrorCode.PARAM_ERROR, "同一生产节点不能同时出现在新增和移除列表中",
+                        "update", target);
+            }
+        }
+    }
+
+    /**
+     * 在当前事务内按主键升序悲观锁定拟操作的生产节点并校验全部节点存在、未删除且落入当前用户数据范围。
+     *
+     * <p>执行流程：步骤一 -> 去重并按主键升序排序 ->
+     * 步骤二 -> 调用 apsNodeDao.lockNodes 加排他行锁防与节点删除并发竞争 ->
+     * 步骤三 -> 调用 apsNodeService.queryReferences 校验全部节点落入当前用户 APS_NODE 数据范围，
+     * 任一缺失统一抛出 PARAM_ERROR 防 ID 探测。</p>
+     *
+     * @param nodeIds 拟校验的生产节点主键列表
+     * @param action  操作标识
+     * @param target  安全日志定位键值
+     */
+    private void lockAndValidateApsNodes(List<Long> nodeIds, String action, String target) {
+        // 按主键升序去重排列后的节点列表，确保多节点加锁顺序一致无死锁
+        List<Long> sortedIds = nodeIds.stream()
+                .distinct()
+                .sorted()
+                .toList();
+        if (sortedIds.isEmpty()) {
+            return;
+        }
+        // 当前读排他锁有效节点行，防止与生产节点删除并发产生悬空关系
+        List<ApsNodeEntity> lockedNodes = apsNodeDao.lockNodes(sortedIds);
+        if (lockedNodes == null || lockedNodes.size() != sortedIds.size()) {
+            throw businessError(UserErrorCode.PARAM_ERROR, "所选生产节点不存在或无权访问", action, target);
+        }
+        // 复用生产节点服务按 APS_NODE 数据范围核验全部目标节点均对当前用户可见
+        List<ApsNodeVO> visibleNodes = apsNodeService.queryReferences(sortedIds, null);
+        if (visibleNodes == null || visibleNodes.size() != sortedIds.size()) {
+            throw businessError(UserErrorCode.PARAM_ERROR, "所选生产节点不存在或无权访问", action, target);
+        }
+    }
+
+    /**
+     * 批量查询指定加工厂集合在 {@code partner_factory_node} 中的有效生产节点 ID 映射（按关联行主键升序）。
+     *
+     * <p>执行流程：步骤一 -> 加工厂列表为空返回空映射 ->
+     * 步骤二 -> 调用 DAO queryNodeIds 批量读取并按 factoryId 分组保序返回。</p>
+     *
+     * @param factoryIds 加工厂主键列表
+     * @return 加工厂主键到有效生产节点 ID 列表的映射
+     */
+    private Map<Long, List<Long>> queryFactoryNodeIdMap(List<Long> factoryIds) {
+        if (factoryIds == null || factoryIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        // 单次批量读取本批加工厂的有效节点关联行
+        List<PartnerFactoryDao.FactoryNodeRow> rows = super.baseMapper.queryNodeIds(factoryIds);
+        if (rows == null || rows.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        // 使用有序映射按查询结果稳定归集各加工厂的节点 ID 列表
+        Map<Long, List<Long>> map = new LinkedHashMap<>(factoryIds.size());
+        for (PartnerFactoryDao.FactoryNodeRow row : rows) {
+            if (row != null && row.getFactoryId() != null && row.getNodeId() != null) {
+                map.computeIfAbsent(row.getFactoryId(), ignored -> new ArrayList<>()).add(row.getNodeId());
+            }
+        }
+        return map;
+    }
+
+    /**
+     * 查询单个加工厂当前全部有效生产节点主键集合（含对当前用户不可见的跨部门节点，仅用于锁内计算精准差集）。
+     *
+     * <p>执行流程：步骤一 -> 调用 DAO queryNodeIds 读取该厂全部有效关联行 ->
+     * 步骤二 -> 提取全部有效节点 ID 构成去重集合返回。</p>
+     *
+     * @param factoryId 加工厂主键 ID
+     * @return 当前加工厂全部有效节点 ID 集合
+     */
+    private Set<Long> queryExistingFactoryNodeIdSet(Long factoryId) {
+        // 读取锁内最新有效关联行，用于过滤重复插入并仅移除真实存在的目标绑定
+        List<PartnerFactoryDao.FactoryNodeRow> rows = super.baseMapper.queryNodeIds(List.of(factoryId));
+        if (rows == null || rows.isEmpty()) {
+            return Collections.emptySet();
+        }
+        // 当前加工厂已绑定的全部有效节点主键集合（含隐藏节点）
+        Set<Long> existing = new HashSet<>(rows.size());
+        for (PartnerFactoryDao.FactoryNodeRow row : rows) {
+            if (row != null && row.getNodeId() != null) {
+                existing.add(row.getNodeId());
+            }
+        }
+        return existing;
+    }
+
+    /**
+     * 借助 {@link ApsNodeService#queryReferences(List, Integer)} 批量解析当前用户可见的生产节点主键到名称映射。
+     *
+     * <p>执行流程：步骤一 -> 空集合直接返回空映射 ->
+     * 步骤二 -> 调用 apsNodeService.queryReferences(ids, null) 按节点数据范围过滤 ->
+     * 步骤三 -> 构建可见节点 ID 到展示名称的映射返回。</p>
+     *
+     * @param nodeIds 候选生产节点主键集合
+     * @return 当前用户可见生产节点的主键到名称映射
+     */
+    private Map<Long, String> queryVisibleApsNodeNameMap(Collection<Long> nodeIds) {
+        if (nodeIds == null || nodeIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        // 传入 orderType = null 查询全部适用类型，自动执行 APS_NODE 数据范围与未删除过滤
+        List<ApsNodeVO> visibleNodes = apsNodeService.queryReferences(new ArrayList<>(nodeIds), null);
+        if (visibleNodes == null || visibleNodes.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        // 可见生产节点主键到节点名称的查找映射
+        Map<Long, String> map = new HashMap<>(visibleNodes.size());
+        for (ApsNodeVO node : visibleNodes) {
+            if (node != null && node.getId() != null) {
+                map.put(node.getId(), StringUtils.defaultString(node.getName()));
+            }
+        }
+        return map;
+    }
+
+    /**
+     * 在锁内按精准增删差集同步加工厂生产节点关联表，绝不触碰未列及隐藏关系。
+     *
+     * <p>执行流程：步骤一 -> 复核当前会话有效性 ->
+     * 步骤二 -> 存在待移除节点时按 factoryId 与 nodeIds 执行逻辑删除并校验影响行数 ->
+     * 步骤三 -> 存在待新增节点时批量预生成雪花主键并插入新关联行。</p>
+     *
+     * @param factoryId     加工厂主键 ID
+     * @param nodesToInsert 待新增的生产节点 ID 列表
+     * @param nodesToDelete 待逻辑删除的生产节点 ID 列表
+     */
+    private void syncFactoryNodeDiff(Long factoryId, List<Long> nodesToInsert, List<Long> nodesToDelete) {
+        // 写关系表前复核当前请求登录态有效性
+        RequestUtil.verifyCurrentSession();
+        if (!nodesToDelete.isEmpty()) {
+            // 当前操作人用户主键，用于写入软删审计字段
+            Long operatorId = RequestUtil.getRequestUserId();
+            // 上海时区当前业务时间，用于写入软删更新时间
+            LocalDateTime now = DateUtil.now();
+            // 仅逻辑删除明确指定且已核权的目标节点绑定，保留其他及不可见关系
+            int deleted = super.baseMapper.deleteNodes(factoryId, nodesToDelete, operatorId, now);
+            if (deleted != nodesToDelete.size()) {
+                throw businessError(UserErrorCode.AUTHORIZATION_CONFLICT, "加工厂生产节点关联已变更，请刷新后重试",
+                        "syncFactoryNodeDiff", String.valueOf(factoryId));
+            }
+        }
+        if (!nodesToInsert.isEmpty()) {
+            insertFactoryNodes(factoryId, nodesToInsert);
+        }
+    }
+
+    /**
+     * 批量为加工厂插入 {@code partner_factory_node} 有效关联行，主键由 {@link SnowflakeIdGenerator} 预生成。
+     *
+     * <p>执行流程：步骤一 -> 为每个生产节点生成雪花主键并组装 FactoryNodeRow ->
+     * 步骤二 -> 调用 DAO insertNodes 批量写入并校验影响行数，唯一键冲突转为 ALREADY_EXIST。</p>
+     *
+     * @param factoryId 加工厂主键 ID
+     * @param nodeIds   待新增的无重复生产节点 ID 列表
+     */
+    private void insertFactoryNodes(Long factoryId, List<Long> nodeIds) {
+        // 待批量插入的加工厂生产节点关联行集合
+        List<PartnerFactoryDao.FactoryNodeRow> rows = new ArrayList<>(nodeIds.size());
+        for (Long nodeId : nodeIds) {
+            // 单条关联行载体，主键由 SnowflakeIdGenerator 统一预生成
+            PartnerFactoryDao.FactoryNodeRow row = new PartnerFactoryDao.FactoryNodeRow();
+            row.setId(snowflakeIdGenerator.nextLongId());
+            row.setFactoryId(factoryId);
+            row.setNodeId(nodeId);
+            rows.add(row);
+        }
+        // 当前操作人用户主键，用于写入关联创建与更新人
+        Long operatorId = RequestUtil.getRequestUserId();
+        // 上海时区当前业务时间，用于写入关联创建与更新时间
+        LocalDateTime now = DateUtil.now();
+        try {
+            // 批量插入有效关联行并核验全部行均成功落库
+            int inserted = super.baseMapper.insertNodes(factoryId, rows, operatorId, now);
+            if (inserted != rows.size()) {
+                throw businessError(UserErrorCode.AUTHORIZATION_CONFLICT, "保存加工厂生产节点关联失败，请重试",
+                        "insertFactoryNodes", String.valueOf(factoryId));
+            }
+        } catch (DuplicateKeyException duplicateKeyException) {
+            log.error("加工厂档案 - 写入生产节点关联触发唯一键冲突, factoryId: {}", factoryId, duplicateKeyException);
+            throw new BusinessException(UserErrorCode.ALREADY_EXIST, "加工厂生产节点关联冲突");
+        }
     }
 
     /**

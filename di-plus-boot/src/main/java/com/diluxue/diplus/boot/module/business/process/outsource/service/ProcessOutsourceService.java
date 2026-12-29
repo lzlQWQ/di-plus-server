@@ -91,6 +91,16 @@ public interface ProcessOutsourceService extends IService<ProcessOutsourceEntity
     List<SelectOptionVO> queryOptions(Integer outsourceType, Boolean onlyEnabled);
 
     /**
+     * 按加工类型、启用态及可选交接点集合查询外发工序下拉选项（交接点过滤另校验 {@code sendType} 查看权）。
+     *
+     * @param outsourceType  可选加工类型（2/4/6）
+     * @param onlyEnabled    是否仅返回启用态记录（默认 {@code true}）
+     * @param handoverPoints 可选交接点编码集合（1–6，与加工类型独立筛选不混用）
+     * @return 受控下拉选项列表
+     */
+    List<SelectOptionVO> queryOptions(Integer outsourceType, Boolean onlyEnabled, List<Integer> handoverPoints);
+
+    /**
      * 只读查询专管字典 {@code partner_factory_type} 启用项，供外发工序筛选与表单选择加工厂分类。
      *
      * @return 加工厂分类下拉选项列表；无 {@code processOutsource.factoryTypeId} 查看权时抛出无权异常

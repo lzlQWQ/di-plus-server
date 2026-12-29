@@ -584,4 +584,11 @@ public class PartnerFactoryAddDTO {
     @SerializeAsString
     @Positive(message = "合同条款 ID 必须为正数")
     private Long covenantId;
+
+    /** 关联生产节点 ID 列表（限当前数据范围内有效生产节点，拒绝重复键与无效或无权节点）。 */
+    @Schema(description = "生产节点 ID 列表")
+    @SerializeElementsAsString
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 200, message = "生产节点最多选择 200 项")
+    private List<@Positive(message = "生产节点 ID 必须为正数") Long> nodeIds;
 }

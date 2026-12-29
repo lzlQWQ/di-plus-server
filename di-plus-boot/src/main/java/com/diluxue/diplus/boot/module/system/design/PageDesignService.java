@@ -323,6 +323,16 @@ public class PageDesignService implements DictService.ReferenceGuard {
                         "invoiceType", "paymentStages", "payPeriod", "payDate", "onlineOrderNo", "covenantId",
                         "terms", "termsTw", "termsEn", "notice"));
             }
+            // 排产节点仅开放与数据来源无关的通用主表列，避免条件字段被设为全局必填。
+            case apsNode -> keys.addAll(List.of("shortName", "externalId", "nodeType", "orderType", "sortOrder",
+                    "remark", "sourceType", "dateType", "termType", "materialSource", "reachRate",
+                    "fullCapacityRate", "previousDayRate", "finishPercentType", "releaseStockType"));
+            // 生产流程开放除名称和订单类型外的全部可选主表配置列。
+            case apsWorkflow -> keys.addAll(List.of("reverseDateType", "startDateCalc", "orderClass", "billTag",
+                    "reportType", "forwardDateType", "delayDayType"));
+            // 生产周期开放四个天数阈值列，禁用状态仅限专用启禁用操作维护。
+            case apsPeriod -> keys.addAll(List.of("flexibleDays", "fabricWarningDays", "accessoryWarningDays",
+                    "expiryLeadDays"));
             default -> { }
         }
         return keys;
@@ -392,6 +402,9 @@ public class PageDesignService implements DictService.ReferenceGuard {
             case sampleWage -> Set.of("number","date","employeeId","lines");
             case productionOrder, fabricPurchase, accessoryPurchase -> Set.of("partyId", "orderDate", "deliveryDate");
             case fabricRequisition, accessoryRequisition -> Set.of("requestType", "orderDate", "deliveryDate");
+            case apsNode -> Set.of("name");
+            case apsWorkflow -> Set.of("name", "orderType");
+            case apsPeriod -> Set.of("name", "workflowId");
             default -> Set.of();
         };
     }
@@ -457,19 +470,38 @@ public class PageDesignService implements DictService.ReferenceGuard {
         }
     }
 
-    /** 仅在一次请求内复用定义，避免逐字段查库或跨实例保留旧授权。 */
+    /**
+     * 按当前请求范围读取并缓存本进程已登记模块的页面设计发布配置。
+     *
+     * 执行流程：步骤一 -> 命中当前请求缓存时直接复用 ->
+     * 步骤二 -> 查询页面设计表记录，跳过未在当前版本 PageModule 白名单中登记的未知或非独立资源 ->
+     * 步骤三 -> 仅解码本进程支持的资源配置并按需写入请求作用域缓存后返回。
+     *
+     * @return 当前版本已登记资源编码到已发布配置的有序映射
+     */
     @SuppressWarnings("unchecked")
     private Map<String,Publication> pages() {
+        // 读取当前请求上下文，避免同一请求内多次重复查库与反序列化页面布局
         var ctx = RequestContextHolder.getRequestAttributes();
         if (ctx != null && ctx.getAttribute(CACHE,RequestAttributes.SCOPE_REQUEST) instanceof Map<?,?> cached) {
             return (Map<String,Publication>) cached;
         }
+        // 读取页面设计表当前全部持久化行，后续按本进程模块白名单收敛
+        List<PageDesignDao.Page> rows = dao.pages();
+        // 按数据库记录顺序收集当前版本可识别的已发布页面配置
         Map<String,Publication> result = new LinkedHashMap<>();
-        // 共享库的其他业务可能先于当前服务上线。只加载本版本登记的布局，未知模块不参与授权。
-        for (var row : dao.pages()) {
-            if (PREFIX.containsKey(row.resource())) result.put(row.resource(),decode(row));
+        // 仅解码当前版本已登记的非投影模块，兼容共享库或滚动发布时提前写入的新模块布局
+        for (PageDesignDao.Page row : rows) {
+            if (!PREFIX.containsKey(row.resource())) {
+                continue;
+            }
+            // 将受支持资源的布局文本解码为运行态发布快照
+            result.put(row.resource(),decode(row));
         }
-        if (ctx != null) ctx.setAttribute(CACHE,result,RequestAttributes.SCOPE_REQUEST);
+        if (ctx != null) {
+            // 将解析后的页面配置存入请求作用域缓存，供本请求内权限目录与动态字段链路复用
+            ctx.setAttribute(CACHE,result,RequestAttributes.SCOPE_REQUEST);
+        }
         return result;
     }
 
@@ -1088,11 +1120,12 @@ public class PageDesignService implements DictService.ReferenceGuard {
         // 与当前业务写事务共用设计行的共享锁，防止校验期间切换配置。
         var appearance = decode(dao.current(resource)).appearance();
         if (appearance.requiredFields().isEmpty() && appearance.valueRules().isEmpty()) return;
-        // 单据新增独立授权。原有档案中已拆出新增权限的字段优先使用对应资源，未拆分的沿用原写权。
+        // 单据新增独立授权。历史三档与排产三档沿用原写权，已拆出新增权限的字段优先使用对应资源。
+        var module = PageModule.valueOf(resource);
         java.util.function.Predicate<String> writable = key -> {
-            boolean separate = old == null && (!PageModule.valueOf(resource).original()
-                    || access.definition(resource + "Create",key) != null);
-            return access.canView(resource,key) && access.canEdit(separate ? resource + "Create" : resource,key);
+            boolean separate = old == null && ((!module.original() && !module.aps())
+                    || access.definition(resource + "Create", key) != null);
+            return access.canView(resource, key) && access.canEdit(separate ? resource + "Create" : resource, key);
         };
         // 属性名只从固定白名单取值，不能通过页面配置读取嵌套字段。
         var allowed = configurable(resource);
@@ -1120,6 +1153,22 @@ public class PageDesignService implements DictService.ReferenceGuard {
     private static boolean blank(Object value) {
         return value == null || value instanceof CharSequence text && text.toString().isBlank()
                 || value instanceof Collection<?> list && list.isEmpty();
+    }
+
+    /**
+     * 共享锁定当前设计发布行并核对草稿版本，防止按过期布局提交动态值。
+     *
+     * 执行流程：步骤一 -> 以共享锁读取当前已发布页面记录 ->
+     * 步骤二 -> 比对传入版本与当前生效版本，不匹配时抛出参数错误。
+     *
+     * @param resource 已登记的页面资源编码
+     * @param revision 客户端草稿携带的页面发布版本
+     */
+    public void verifyRevision(String resource, Integer revision) {
+        // 复用设计行共享锁，确保事务内后续动态校验与写入基于同一发布版本。
+        var page = dao.current(resource);
+        // 校验草稿发布版本与当前生效版本一致，不一致时拒绝提交。
+        check(page != null && Objects.equals(page.revision(), revision), "页面设计已变更，请刷新后重试");
     }
 
     /**
@@ -1351,7 +1400,9 @@ public class PageDesignService implements DictService.ReferenceGuard {
             return false;
         }
         String permission = DetailColumn.permission(group);
-        String editor = creatingParent && !PageModule.valueOf(resource).original() ? resource+"Create" : resource;
+        // 历史三档与排产三档的固定父组新增不设独立 Create 资源，沿用本资源写权。
+        var module = PageModule.valueOf(resource);
+        String editor = creatingParent && !module.original() && !module.aps() ? resource + "Create" : resource;
         // 款工艺路线没有整组字段，保存与复制由各入口分别校验操作权和审核锁。
         boolean editable = DetailColumn.technicalGroup(resource,group) != null
                 ? technicalWritable(resource,group)

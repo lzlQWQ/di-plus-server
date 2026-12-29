@@ -201,13 +201,14 @@ public class ProcessOutsourceController {
     }
 
     /**
-     * 查询外发工序下拉可选项（供加工厂档案 B06 等跨模块选择器复用）。
+     * 查询外发工序下拉可选项（供加工厂档案 B06、生产节点取数条件等跨模块选择器复用）。
      *
      * <p>执行流程：步骤一 -> 校验外发工序查询权限 ->
-     * 步骤二 -> 委托服务层按加工类型、启用过滤及字段查看权组装防泄露选项列表。</p>
+     * 步骤二 -> 委托服务层按加工类型、启用态、可选交接点集合及字段查看权组装防泄露选项列表。</p>
      *
-     * @param outsourceType 可选加工类型（2/4/6）
-     * @param onlyEnabled   是否仅返回启用态外发工序（默认 {@code true}）
+     * @param outsourceType  可选加工类型（2/4/6）
+     * @param onlyEnabled    是否仅返回启用态外发工序（默认 {@code true}）
+     * @param handoverPoints 可选交接点编码列表（1–6，与加工类型独立筛选不混用）
      * @return 受控下拉选项列表
      */
     @GetMapping("/options")
@@ -215,9 +216,10 @@ public class ProcessOutsourceController {
     @Operation(summary = "查询外发工序下拉选项")
     public ResponseDTO<List<SelectOptionVO>> queryOptions(
             @RequestParam(required = false) Integer outsourceType,
-            @RequestParam(required = false, defaultValue = "true") Boolean onlyEnabled) {
-        // 委托服务层按字段查看权拼装编码/名称或回退主键 ID
-        return ResponseDTO.ok(processOutsourceService.queryOptions(outsourceType, onlyEnabled));
+            @RequestParam(required = false, defaultValue = "true") Boolean onlyEnabled,
+            @RequestParam(required = false) List<Integer> handoverPoints) {
+        // 委托服务层按加工类型、交接点与字段查看权拼装编码/名称或回退主键 ID
+        return ResponseDTO.ok(processOutsourceService.queryOptions(outsourceType, onlyEnabled, handoverPoints));
     }
 
     /**

@@ -23,6 +23,7 @@ import com.diluxue.diplus.base.common.permission.FieldRequestAdvice;
 import com.diluxue.diplus.base.common.permission.FieldResource;
 import com.diluxue.diplus.base.common.util.ExcelUtil;
 import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
 import com.diluxue.diplus.base.module.support.dict.dao.DictDao;
 import com.diluxue.diplus.base.module.support.dict.dao.DictDataDao;
 import com.diluxue.diplus.base.module.support.dict.domain.entity.DictDataEntity;
@@ -33,6 +34,10 @@ import com.diluxue.diplus.base.module.support.excelimport.domain.vo.ExcelImportR
 import com.diluxue.diplus.base.module.support.excelimport.enumeration.ExcelImportStatusEnum;
 import com.diluxue.diplus.base.module.support.file.dao.FileDao;
 import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
+import com.diluxue.diplus.boot.module.business.aps.node.dao.ApsNodeDao;
+import com.diluxue.diplus.boot.module.business.aps.node.domain.entity.ApsNodeEntity;
+import com.diluxue.diplus.boot.module.business.aps.node.domain.vo.ApsNodeVO;
+import com.diluxue.diplus.boot.module.business.aps.node.service.ApsNodeService;
 import com.diluxue.diplus.boot.module.business.customer.constant.CustomerStatusEnum;
 import com.diluxue.diplus.boot.module.business.customer.domain.entity.CustomerArchiveEntity;
 import com.diluxue.diplus.boot.module.business.customer.domain.vo.CustomerArchiveVO;
@@ -115,12 +120,14 @@ import java.io.InputStream;
 import java.lang.reflect.Method;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -243,6 +250,15 @@ class PartnerFactoryTest {
     /** 模拟外发工序 DAO，用于 B06 加工厂外发工序有序多选读写与权限测试。 */
     private ProcessOutsourceDao processOutsourceDao;
 
+    /** 模拟生产节点服务，用于 T3B 加工厂生产节点范围过滤与反查测试。 */
+    private ApsNodeService apsNodeService;
+
+    /** 模拟生产节点 DAO，用于 T3B 写事务悲观锁校验测试。 */
+    private ApsNodeDao apsNodeDao;
+
+    /** 模拟雪花主键生成器，用于批量写入加工厂节点关联行测试。 */
+    private SnowflakeIdGenerator snowflakeIdGenerator;
+
     /** 真实构造的加工厂与生产线字段权限注册表。 */
     private FieldAccess fieldAccess;
 
@@ -310,6 +326,12 @@ class PartnerFactoryTest {
         userDao = mock(UserDao.class);
         customerArchiveService = mock(CustomerArchiveService.class);
         processOutsourceDao = mock(ProcessOutsourceDao.class);
+        apsNodeService = mock(ApsNodeService.class);
+        apsNodeDao = mock(ApsNodeDao.class);
+        snowflakeIdGenerator = mock(SnowflakeIdGenerator.class);
+        // 递增雪花主键模拟序列，用于批量写入生产节点关联行断言
+        AtomicLong snowSeq = new AtomicLong(8933058779095900001L);
+        when(snowflakeIdGenerator.nextLongId()).thenAnswer(inv -> snowSeq.getAndIncrement());
         // Mockito 对装箱 Long 默认返回 0L 而非 null，显式对齐未命中同码同名客户时返回 null 的真实契约
         when(customerArchiveService.findActiveIdByCodeAndName(anyString(), anyString())).thenReturn(null);
         when(customerArchiveService.findActiveIdByCodeAndNameCurrentRead(anyString(), anyString())).thenReturn(null);
@@ -319,7 +341,9 @@ class PartnerFactoryTest {
                 CustomerArchiveVO.class,
                 StubProcessGroupVO.class,
                 StubProcessOperationVO.class,
+                StubMaterialCategoryVO.class,
                 ProcessOutsourceVO.class,
+                ApsNodeVO.class,
                 PartnerFactoryVO.class,
                 PartnerFactoryVO.CreateFields.class,
                 PartnerFactoryAddDTO.class,
@@ -346,6 +370,9 @@ class PartnerFactoryTest {
                 fieldAccess,
                 customerArchiveService,
                 processOutsourceDao,
+                apsNodeService,
+                apsNodeDao,
+                snowflakeIdGenerator,
                 org.mockito.Mockito.mock(com.diluxue.diplus.boot.module.system.user.service.UserService.class));
         ReflectionTestUtils.setField(factoryService, "pageFields", org.mockito.Mockito.mock(PageDesignService.class));
         ReflectionTestUtils.setField(factoryService, "basicReferences", org.mockito.Mockito.mock(PartnerBasicReferences.class));
@@ -377,6 +404,8 @@ class PartnerFactoryTest {
     void fieldAccessRegistrationSerializationAndRequestAdviceContract() throws Exception {
         assertNotNull(fieldAccess.definition("partnerFactory", "code"));
         assertTrue(fieldAccess.definition("partnerFactory", "code").editable());
+        assertNotNull(fieldAccess.definition("partnerFactory", "nodeIds"));
+        assertTrue(fieldAccess.definition("partnerFactory", "nodeIds").editable());
         assertNotNull(fieldAccess.definition("partnerFactory", "otherContactSlot"));
         assertNotNull(fieldAccess.definition("partnerFactory", "otherContactName"));
         assertNotNull(fieldAccess.definition("partnerFactory", "otherContactPhone"));
@@ -452,6 +481,34 @@ class PartnerFactoryTest {
                 PartnerFactoryUpdateDTO.class,
                 MappingJackson2HttpMessageConverter.class);
         assertNotNull(filtered);
+
+        // 验证编辑差异字段 addedNodeIds 与 removedNodeIds 均映射 partnerFactory.nodeIds：
+        // 无权时自动剥离不阻断其他合法字段，有权时允许同一请求同时携带两者
+        String unauthorizedNodeDeltaJson = "{\"id\":\"" + FACTORY_ID_1
+                + "\",\"version\":1,\"extensionVersion\":1,\"name\":\"合法改名\",\"addedNodeIds\":[\"9001\"],\"removedNodeIds\":[\"9002\"]}";
+        HttpInputMessage strippedNodeDelta = advice.beforeBodyRead(
+                new SimpleHttpInputMessage(unauthorizedNodeDeltaJson),
+                updateParam,
+                PartnerFactoryUpdateDTO.class,
+                MappingJackson2HttpMessageConverter.class);
+        JsonNode strippedTree = mapper.readTree(strippedNodeDelta.getBody());
+        assertEquals("合法改名", strippedTree.get("name").asText());
+        assertFalse(strippedTree.has("addedNodeIds"));
+        assertFalse(strippedTree.has("removedNodeIds"));
+
+        setCurrentUser(OPERATOR_ID, false, List.of("partner:factory:update"), List.of(
+                grant("partnerFactory", "nodeIds", true, true)
+        ));
+        String authorizedNodeDeltaJson = "{\"id\":\"" + FACTORY_ID_1
+                + "\",\"version\":1,\"extensionVersion\":1,\"addedNodeIds\":[\"9001\"],\"removedNodeIds\":[\"9002\"]}";
+        HttpInputMessage keptNodeDelta = advice.beforeBodyRead(
+                new SimpleHttpInputMessage(authorizedNodeDeltaJson),
+                updateParam,
+                PartnerFactoryUpdateDTO.class,
+                MappingJackson2HttpMessageConverter.class);
+        JsonNode keptTree = mapper.readTree(keptNodeDelta.getBody());
+        assertEquals("9001", keptTree.get("addedNodeIds").get(0).asText());
+        assertEquals("9002", keptTree.get("removedNodeIds").get(0).asText());
     }
 
     /**
@@ -1107,6 +1164,7 @@ class PartnerFactoryTest {
         query.setIsGroupSchedule(1);
         query.setStatus(1);
         query.setProcessId(3933058779095909001L);
+        query.setNodeId(5933058779095901001L);
 
         BoundSql querySql = config.getMappedStatement(PartnerFactoryDao.class.getName() + ".queryPage")
                 .getBoundSql(Map.of("query", query));
@@ -1116,6 +1174,7 @@ class PartnerFactoryTest {
         assertTrue(normalizedQuery.contains("f.deleted = 0"));
         assertTrue(normalizedQuery.contains("f.process_ids"));
         assertTrue(normalizedQuery.contains("JSON_CONTAINS(f.process_ids"));
+        assertTrue(normalizedQuery.contains("EXISTS ( SELECT 1 FROM partner_factory_node pfn WHERE pfn.factory_id = a.id AND pfn.node_id = ? AND pfn.deleted = 0 )"));
         assertTrue(normalizedQuery.contains("EXISTS ( SELECT 1 FROM partner_factory_type pft WHERE pft.factory_id = a.id AND pft.type_id = ? AND pft.deleted = 0 )"));
         assertTrue(normalizedQuery.contains("EXISTS ( SELECT 1 FROM partner_archive_category pac WHERE pac.archive_id = a.id AND pac.deleted = 0 AND pac.category_id IN"));
         assertTrue(normalizedQuery.contains("f.is_group_schedule = ?"));
@@ -1187,6 +1246,39 @@ class PartnerFactoryTest {
         assertTrue(normalizedRefByProcess.contains("a.deleted = 0"));
         assertTrue(normalizedRefByProcess.contains("f.deleted = 0"));
         assertTrue(normalizedRefByProcess.contains("JSON_CONTAINS(f.process_ids"));
+
+        BoundSql queryNodesSql = config.getMappedStatement(PartnerFactoryDao.class.getName() + ".queryNodeIds")
+                .getBoundSql(Map.of("factoryIds", List.of(FACTORY_ID_1, FACTORY_ID_2)));
+        String normalizedQueryNodes = normalizeSql(queryNodesSql.getSql());
+        assertTrue(normalizedQueryNodes.contains("FROM partner_factory_node"));
+        assertTrue(normalizedQueryNodes.contains("deleted = 0"));
+        assertTrue(normalizedQueryNodes.contains("factory_id IN"));
+        assertTrue(normalizedQueryNodes.contains("ORDER BY id ASC"));
+
+        PartnerFactoryDao.FactoryNodeRow sampleNodeRow = new PartnerFactoryDao.FactoryNodeRow();
+        sampleNodeRow.setId(8933058779095900001L);
+        sampleNodeRow.setFactoryId(FACTORY_ID_1);
+        sampleNodeRow.setNodeId(5933058779095901001L);
+        BoundSql insertNodesSql = config.getMappedStatement(PartnerFactoryDao.class.getName() + ".insertNodes")
+                .getBoundSql(Map.of(
+                        "factoryId", FACTORY_ID_1,
+                        "rows", List.of(sampleNodeRow),
+                        "operatorId", OPERATOR_ID,
+                        "now", LocalDateTime.now()));
+        String normalizedInsertNodes = normalizeSql(insertNodesSql.getSql());
+        assertTrue(normalizedInsertNodes.contains("INSERT INTO partner_factory_node"));
+        assertFalse(normalizedInsertNodes.contains("active_flag"));
+
+        BoundSql deleteNodesSql = config.getMappedStatement(PartnerFactoryDao.class.getName() + ".deleteNodes")
+                .getBoundSql(Map.of(
+                        "factoryId", FACTORY_ID_1,
+                        "nodeIds", List.of(5933058779095901001L),
+                        "updateBy", OPERATOR_ID,
+                        "updateTime", LocalDateTime.now()));
+        String normalizedDeleteNodes = normalizeSql(deleteNodesSql.getSql());
+        assertTrue(normalizedDeleteNodes.contains("UPDATE partner_factory_node"));
+        assertTrue(normalizedDeleteNodes.contains("SET deleted = 1"));
+        assertTrue(normalizedDeleteNodes.contains("WHERE factory_id = ? AND deleted = 0 AND node_id IN"));
     }
 
     /**
@@ -2413,6 +2505,298 @@ class PartnerFactoryTest {
         assertEquals(UserErrorCode.NO_PERMISSION, clearNoPermEx.getErrorCode());
     }
 
+    /**
+     * 验证 T3B（B06）加工厂生产节点多选绑定、按增删差异更新、隐藏跨部门节点保护、反查过滤、版本推进及权限撤权契约。
+     *
+     * <p>执行流程：步骤一 -> 建厂绑定甲乙节点并验证先锁厂后按升序锁节点、按范围校验、预生雪花主键写入 ->
+     * 步骤二 -> 反查甲/乙节点验证两厂按可见范围回显，移除甲后仍可按乙查两厂，仅关联变化推进主表版本且不重复发批量审计 ->
+     * 步骤三 -> 验证跨部门隐藏节点在只读回显中省略、编辑其他字段或调整可见节点时绝对不清空，尝试直接增删隐藏节点被拒 ->
+     * 步骤四 -> 验证增删同键、批内重复键、失效节点、空差异、并发版本冲突、无权访问/反查越界节点及导入保留既有关系。</p>
+     */
+    @Test
+    void t3bFactoryApsNodeRelationDiffRetentionPermissionAndReverseLookupContract() {
+        long nodeA = 5933058779095901001L;
+        long nodeB = 5933058779095901002L;
+        long nodeC = 5933058779095901003L;
+        long hiddenNodeD = 5933058779095901004L;
+
+        ApsNodeEntity entityA = buildApsNodeEntity(nodeA, "裁剪");
+        ApsNodeEntity entityB = buildApsNodeEntity(nodeB, "车缝");
+        ApsNodeEntity entityC = buildApsNodeEntity(nodeC, "整烫");
+        ApsNodeEntity entityHiddenD = buildApsNodeEntity(hiddenNodeD, "跨部门洗水");
+        ApsNodeVO voA = buildApsNodeVo(nodeA, "裁剪");
+        ApsNodeVO voB = buildApsNodeVo(nodeB, "车缝");
+        ApsNodeVO voC = buildApsNodeVo(nodeC, "整烫");
+
+        // 1. 新建加工厂 A 绑定 [乙, 甲]，验证按固定锁序（先 partner_archive 后 aps_node 升序）锁检并批量写入
+        PartnerFactoryAddDTO createFactoryA = buildValidCreateDTO();
+        createFactoryA.setNodeIds(List.of(nodeB, nodeA));
+        when(partnerArchiveService.generateCode(PartnerArchiveEnum.FACTORY)).thenReturn("PF2612280001");
+        when(partnerArchiveService.lockIdentityRange(PartnerArchiveEnum.FACTORY)).thenReturn(List.of());
+        when(partnerFactoryTypeService.lockAndValidateTypeIds(any())).thenReturn(List.of());
+        when(apsNodeDao.lockNodes(List.of(nodeA, nodeB))).thenReturn(List.of(entityA, entityB));
+        when(apsNodeService.queryReferences(List.of(nodeA, nodeB), null)).thenReturn(List.of(voA, voB));
+        when(partnerArchiveService.create(any(PartnerArchiveEntity.class), any())).thenReturn(FACTORY_ID_1);
+        when(partnerFactoryDao.insert(any(PartnerFactoryEntity.class))).thenReturn(1);
+        when(partnerFactoryDao.insertNodes(eq(FACTORY_ID_1), anyList(), eq(OPERATOR_ID), any())).thenReturn(2);
+
+        Long createdId = factoryService.create(createFactoryA);
+        assertEquals(FACTORY_ID_1, createdId);
+        InOrder createOrder = inOrder(partnerArchiveService, apsNodeDao, apsNodeService, partnerFactoryDao);
+        createOrder.verify(partnerArchiveService).lockIdentityRange(PartnerArchiveEnum.FACTORY);
+        createOrder.verify(apsNodeDao).lockNodes(List.of(nodeA, nodeB));
+        createOrder.verify(apsNodeService).queryReferences(List.of(nodeA, nodeB), null);
+        createOrder.verify(partnerFactoryDao).insertNodes(eq(FACTORY_ID_1), anyList(), eq(OPERATOR_ID), any());
+
+        // 2. 新建重复键拒绝且全部不写
+        PartnerFactoryAddDTO dupCreate = buildValidCreateDTO();
+        dupCreate.setNodeIds(List.of(nodeA, nodeA));
+        BusinessException dupCreateEx = assertThrows(BusinessException.class, () -> factoryService.create(dupCreate));
+        assertEquals(UserErrorCode.PARAM_ERROR, dupCreateEx.getErrorCode());
+
+        // 3. 按乙节点反查两家工厂（工厂 A 绑甲+乙+跨部门丁，工厂 B 绑乙），验证只回显可见节点、隐藏跨部门丁
+        setCurrentUser(OPERATOR_ID, false,
+                List.of("partner:factory:query", "partner:factory:update", ApsNodeEntity.PERM_QUERY),
+                List.of(
+                        grant("partnerFactory", "nodeIds", true, true),
+                        grant("partnerFactory", "remark", true, true),
+                        grant(ApsNodeEntity.RESOURCE, "name", true, false)
+                ));
+        PartnerFactoryVO voFactory1 = new PartnerFactoryVO();
+        voFactory1.setId(FACTORY_ID_1);
+        voFactory1.setName("顺德一厂");
+        PartnerFactoryVO voFactory2 = new PartnerFactoryVO();
+        voFactory2.setId(FACTORY_ID_2);
+        voFactory2.setName("顺德二厂");
+
+        PartnerFactoryDao.FactoryNodeRow rowF1A = buildFactoryNodeRow(1L, FACTORY_ID_1, nodeA);
+        PartnerFactoryDao.FactoryNodeRow rowF1B = buildFactoryNodeRow(2L, FACTORY_ID_1, nodeB);
+        PartnerFactoryDao.FactoryNodeRow rowF1Hidden = buildFactoryNodeRow(3L, FACTORY_ID_1, hiddenNodeD);
+        PartnerFactoryDao.FactoryNodeRow rowF2B = buildFactoryNodeRow(4L, FACTORY_ID_2, nodeB);
+
+        when(apsNodeService.queryReferences(List.of(nodeB), null)).thenReturn(List.of(voB));
+        when(partnerFactoryDao.queryPage(any(Page.class), any(PartnerFactoryQueryDTO.class)))
+                .thenReturn(List.of(voFactory1, voFactory2));
+        when(partnerFactoryDao.queryNodeIds(List.of(FACTORY_ID_1, FACTORY_ID_2)))
+                .thenReturn(List.of(rowF1A, rowF1B, rowF1Hidden, rowF2B));
+        when(apsNodeService.queryReferences(List.of(nodeA, nodeB, hiddenNodeD), null))
+                .thenReturn(List.of(voA, voB));
+
+        PartnerFactoryQueryDTO lookupByB = new PartnerFactoryQueryDTO();
+        lookupByB.setPageNum(1L);
+        lookupByB.setPageSize(10L);
+        lookupByB.setNodeId(nodeB);
+        PageResult<PartnerFactoryVO> lookupRes = factoryService.queryPage(lookupByB);
+        assertEquals(2, lookupRes.getList().size());
+        assertEquals(List.of(nodeA, nodeB), lookupRes.getList().get(0).getNodeIds());
+        assertEquals(List.of("裁剪", "车缝"), lookupRes.getList().get(0).getNodeNames());
+        assertEquals(List.of(nodeB), lookupRes.getList().get(1).getNodeIds());
+        assertEquals(List.of("车缝"), lookupRes.getList().get(1).getNodeNames());
+
+        // 4. 仅移除甲并新增丙：验证仅删甲、仅插丙、原样保留乙与跨部门隐藏丁，推进主表版本(force=true)且不重复发批量审计
+        PartnerArchiveEntity beforeArchive = buildArchive(FACTORY_ID_1, "PF2612280001", "顺德一厂", 1, 2);
+        PartnerFactoryEntity beforeExt = buildExtension(FACTORY_ID_1, 2, 3);
+        when(partnerArchiveService.lock(PartnerArchiveEnum.FACTORY, FACTORY_ID_1, 2)).thenReturn(beforeArchive);
+        when(partnerFactoryDao.lockExtension(FACTORY_ID_1)).thenReturn(beforeExt);
+        when(partnerArchiveService.queryCategoryIds(FACTORY_ID_1)).thenReturn(List.of());
+        when(partnerFactoryTypeDao.selectList(any())).thenReturn(List.of());
+        when(apsNodeDao.lockNodes(List.of(nodeA, nodeC))).thenReturn(List.of(entityA, entityC));
+        when(apsNodeService.queryReferences(List.of(nodeA, nodeC), null)).thenReturn(List.of(voA, voC));
+        when(partnerFactoryDao.queryNodeIds(List.of(FACTORY_ID_1)))
+                .thenReturn(List.of(rowF1A, rowF1B, rowF1Hidden));
+        when(partnerFactoryDao.deleteNodes(eq(FACTORY_ID_1), eq(List.of(nodeA)), eq(OPERATOR_ID), any())).thenReturn(1);
+        when(partnerFactoryDao.insertNodes(eq(FACTORY_ID_1), anyList(), eq(OPERATOR_ID), any())).thenReturn(1);
+
+        PartnerFactoryUpdateDTO diffUpdate = new PartnerFactoryUpdateDTO();
+        diffUpdate.setId(FACTORY_ID_1);
+        diffUpdate.setVersion(2);
+        diffUpdate.setExtensionVersion(3);
+        diffUpdate.setAddedNodeIds(List.of(nodeC));
+        diffUpdate.setRemovedNodeIds(List.of(nodeA));
+        RequestUtil.recordSubmittedProperties(diffUpdate,
+                Set.of("id", "version", "extensionVersion", "addedNodeIds", "removedNodeIds"));
+        factoryService.update(diffUpdate);
+
+        // 验证仅删甲、第 2 次插节点仅插丙，绝不触碰乙或隐藏节点丁
+        verify(partnerFactoryDao).deleteNodes(eq(FACTORY_ID_1), eq(List.of(nodeA)), eq(OPERATOR_ID), any());
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<PartnerFactoryDao.FactoryNodeRow>> insertCaptor = ArgumentCaptor.forClass(List.class);
+        verify(partnerFactoryDao, times(2)).insertNodes(eq(FACTORY_ID_1), insertCaptor.capture(), eq(OPERATOR_ID), any());
+        assertEquals(List.of(nodeC), insertCaptor.getValue().stream().map(PartnerFactoryDao.FactoryNodeRow::getNodeId).toList());
+        // 仅节点关联变化时强制推进主表版本（由切面记录受控版本快照审计，绝不重复发批量审计）
+        verify(partnerArchiveService).update(eq(beforeArchive), any(PartnerArchiveEntity.class), isNull(), eq(true));
+        verify(partnerArchiveService, never()).publishBatchAuditEvent(any(), any(), any(), any(), any());
+
+        // 5. 无权看到隐藏丁的人仅改备注，或传空差异 []：保留全部既有关系且不写 partner_factory_node
+        PartnerFactoryUpdateDTO remarkOnly = new PartnerFactoryUpdateDTO();
+        remarkOnly.setId(FACTORY_ID_1);
+        remarkOnly.setVersion(2);
+        remarkOnly.setExtensionVersion(3);
+        remarkOnly.setRemark("仅修改备注不碰节点");
+        RequestUtil.recordSubmittedProperties(remarkOnly, Set.of("id", "version", "extensionVersion", "remark"));
+        factoryService.update(remarkOnly);
+        verify(partnerFactoryDao, times(1)).deleteNodes(anyLong(), anyList(), anyLong(), any());
+
+        PartnerFactoryUpdateDTO emptyDelta = new PartnerFactoryUpdateDTO();
+        emptyDelta.setId(FACTORY_ID_1);
+        emptyDelta.setVersion(2);
+        emptyDelta.setExtensionVersion(3);
+        emptyDelta.setAddedNodeIds(List.of());
+        emptyDelta.setRemovedNodeIds(List.of());
+        RequestUtil.recordSubmittedProperties(emptyDelta,
+                Set.of("id", "version", "extensionVersion", "addedNodeIds", "removedNodeIds"));
+        factoryService.update(emptyDelta);
+        verify(partnerFactoryDao, times(1)).deleteNodes(anyLong(), anyList(), anyLong(), any());
+
+        // 6. 同键同时增删、重复键、跨部门无权节点、已删除失效节点及版本冲突全部拒绝且不写库
+        PartnerFactoryUpdateDTO sameKeyBoth = new PartnerFactoryUpdateDTO();
+        sameKeyBoth.setId(FACTORY_ID_1);
+        sameKeyBoth.setVersion(2);
+        sameKeyBoth.setExtensionVersion(3);
+        sameKeyBoth.setAddedNodeIds(List.of(nodeA));
+        sameKeyBoth.setRemovedNodeIds(List.of(nodeA));
+        RequestUtil.recordSubmittedProperties(sameKeyBoth,
+                Set.of("id", "version", "extensionVersion", "addedNodeIds", "removedNodeIds"));
+        BusinessException sameKeyEx = assertThrows(BusinessException.class, () -> factoryService.update(sameKeyBoth));
+        assertEquals(UserErrorCode.PARAM_ERROR, sameKeyEx.getErrorCode());
+
+        PartnerFactoryUpdateDTO dupRemove = new PartnerFactoryUpdateDTO();
+        dupRemove.setId(FACTORY_ID_1);
+        dupRemove.setVersion(2);
+        dupRemove.setExtensionVersion(3);
+        dupRemove.setRemovedNodeIds(List.of(nodeA, nodeA));
+        RequestUtil.recordSubmittedProperties(dupRemove,
+                Set.of("id", "version", "extensionVersion", "removedNodeIds"));
+        BusinessException dupRemoveEx = assertThrows(BusinessException.class, () -> factoryService.update(dupRemove));
+        assertEquals(UserErrorCode.PARAM_ERROR, dupRemoveEx.getErrorCode());
+
+        // 尝试删除跨部门隐藏节点丁：lockNodes 命中但 queryReferences 过滤为空 -> 拒绝
+        when(apsNodeDao.lockNodes(List.of(hiddenNodeD))).thenReturn(List.of(entityHiddenD));
+        when(apsNodeService.queryReferences(List.of(hiddenNodeD), null)).thenReturn(List.of());
+        PartnerFactoryUpdateDTO removeHidden = new PartnerFactoryUpdateDTO();
+        removeHidden.setId(FACTORY_ID_1);
+        removeHidden.setVersion(2);
+        removeHidden.setExtensionVersion(3);
+        removeHidden.setRemovedNodeIds(List.of(hiddenNodeD));
+        RequestUtil.recordSubmittedProperties(removeHidden,
+                Set.of("id", "version", "extensionVersion", "removedNodeIds"));
+        BusinessException removeHiddenEx = assertThrows(BusinessException.class, () -> factoryService.update(removeHidden));
+        assertEquals(UserErrorCode.PARAM_ERROR, removeHiddenEx.getErrorCode());
+
+        // 尝试绑定已删除/失效节点：lockNodes 返回空 -> 拒绝
+        long deletedNodeId = 5933058779095901999L;
+        when(apsNodeDao.lockNodes(List.of(deletedNodeId))).thenReturn(List.of());
+        PartnerFactoryUpdateDTO addDeleted = new PartnerFactoryUpdateDTO();
+        addDeleted.setId(FACTORY_ID_1);
+        addDeleted.setVersion(2);
+        addDeleted.setExtensionVersion(3);
+        addDeleted.setAddedNodeIds(List.of(deletedNodeId));
+        RequestUtil.recordSubmittedProperties(addDeleted,
+                Set.of("id", "version", "extensionVersion", "addedNodeIds"));
+        BusinessException addDeletedEx = assertThrows(BusinessException.class, () -> factoryService.update(addDeleted));
+        assertEquals(UserErrorCode.PARAM_ERROR, addDeletedEx.getErrorCode());
+
+        // 并发版本冲突：lock 抛 AUTHORIZATION_CONFLICT -> 不写节点关系
+        when(partnerArchiveService.lock(PartnerArchiveEnum.FACTORY, FACTORY_ID_1, 99))
+                .thenThrow(new BusinessException(UserErrorCode.AUTHORIZATION_CONFLICT, "版本冲突"));
+        PartnerFactoryUpdateDTO staleVersion = new PartnerFactoryUpdateDTO();
+        staleVersion.setId(FACTORY_ID_1);
+        staleVersion.setVersion(99);
+        staleVersion.setExtensionVersion(3);
+        staleVersion.setAddedNodeIds(List.of(nodeC));
+        RequestUtil.recordSubmittedProperties(staleVersion,
+                Set.of("id", "version", "extensionVersion", "addedNodeIds"));
+        BusinessException staleEx = assertThrows(BusinessException.class, () -> factoryService.update(staleVersion));
+        assertEquals(UserErrorCode.AUTHORIZATION_CONFLICT, staleEx.getErrorCode());
+
+        // 7. 反查越界/不存在节点返回 DATA_NOT_EXIST；撤权后隐藏 nodeIds/nodeNames 且反查与写节点均报 NO_PERMISSION
+        PartnerFactoryQueryDTO lookupHidden = new PartnerFactoryQueryDTO();
+        lookupHidden.setPageNum(1L);
+        lookupHidden.setPageSize(10L);
+        lookupHidden.setNodeId(hiddenNodeD);
+        BusinessException hiddenLookupEx = assertThrows(BusinessException.class,
+                () -> factoryService.queryPage(lookupHidden));
+        assertEquals(UserErrorCode.DATA_NOT_EXIST, hiddenLookupEx.getErrorCode());
+
+        // 撤销 aps:node:query 权限：普通列表省略 nodeIds/nodeNames，按 nodeId 反查报 30005，显式提交节点差异报 30005
+        setCurrentUser(OPERATOR_ID, false, List.of("partner:factory:query", "partner:factory:update"), List.of(
+                grant("partnerFactory", "nodeIds", true, true),
+                grant(ApsNodeEntity.RESOURCE, "name", true, false)
+        ));
+        BusinessException noNodePermLookup = assertThrows(BusinessException.class,
+                () -> factoryService.queryPage(lookupByB));
+        assertEquals(UserErrorCode.NO_PERMISSION, noNodePermLookup.getErrorCode());
+
+        PartnerFactoryVO voNoPerm = new PartnerFactoryVO();
+        voNoPerm.setId(FACTORY_ID_1);
+        when(partnerFactoryDao.queryPage(any(Page.class), any(PartnerFactoryQueryDTO.class)))
+                .thenReturn(List.of(voNoPerm));
+        PartnerFactoryQueryDTO plainPage = new PartnerFactoryQueryDTO();
+        plainPage.setPageNum(1L);
+        plainPage.setPageSize(10L);
+        PageResult<PartnerFactoryVO> clippedPage = factoryService.queryPage(plainPage);
+        assertNull(clippedPage.getList().get(0).getNodeIds());
+        assertNull(clippedPage.getList().get(0).getNodeNames());
+
+        PartnerFactoryUpdateDTO noPermDelta = new PartnerFactoryUpdateDTO();
+        noPermDelta.setId(FACTORY_ID_1);
+        noPermDelta.setVersion(2);
+        noPermDelta.setExtensionVersion(3);
+        noPermDelta.setAddedNodeIds(List.of(nodeC));
+        RequestUtil.recordSubmittedProperties(noPermDelta,
+                Set.of("id", "version", "extensionVersion", "addedNodeIds"));
+        BusinessException noPermDeltaEx = assertThrows(BusinessException.class,
+                () -> factoryService.update(noPermDelta));
+        assertEquals(UserErrorCode.NO_PERMISSION, noPermDeltaEx.getErrorCode());
+
+        // 验证整个测试中未触碰任何多余写入：删节点仅执行了第 4 步 1 次，插节点仅执行了第 1 步与第 4 步共 2 次，且绝不调用 aps_node_ref 写入
+        verify(partnerFactoryDao, times(1)).deleteNodes(anyLong(), anyList(), anyLong(), any());
+        verify(partnerFactoryDao, times(2)).insertNodes(anyLong(), anyList(), anyLong(), any());
+        verify(apsNodeDao, never()).insertRefs(anyList(), anyLong(), any());
+        verify(apsNodeDao, never()).softDeleteRefs(anyLong(), anyInt(), any(), anyLong(), any());
+
+        // 8. 导入更新已有加工厂时未传生产节点关系，绝不触发 deleteNodes 或 insertNodes，原样保留既有关系
+        setCurrentUser(OPERATOR_ID, true, List.of(), List.of());
+        PartnerFactoryImportDTO importRow = new PartnerFactoryImportDTO();
+        importRow.setCode("PF2612280001");
+        importRow.setName("顺德一厂");
+        importRow.setExtendStr1("导入改备注");
+        PartnerArchiveEntity importExisting = buildArchive(FACTORY_ID_1, "PF2612280001", "顺德一厂", 1, 2);
+        PartnerFactoryEntity importExt = buildExtension(FACTORY_ID_1, 2, 3);
+        when(partnerArchiveService.lockIdentityRange(PartnerArchiveEnum.FACTORY)).thenReturn(List.of(importExisting));
+        when(partnerArchiveService.lock(PartnerArchiveEnum.FACTORY, FACTORY_ID_1, null)).thenReturn(importExisting);
+        when(partnerFactoryDao.lockExtension(FACTORY_ID_1)).thenReturn(importExt);
+        factoryService.saveImported(List.of(importRow));
+        verify(partnerFactoryDao, times(1)).deleteNodes(anyLong(), anyList(), anyLong(), any());
+        verify(partnerFactoryDao, times(2)).insertNodes(anyLong(), anyList(), anyLong(), any());
+    }
+
+    /** 构造生产节点实体测试样本。 */
+    private static ApsNodeEntity buildApsNodeEntity(Long id, String name) {
+        ApsNodeEntity entity = new ApsNodeEntity();
+        entity.setId(id);
+        entity.setName(name);
+        entity.setDeleted(DeletedEnum.NOT_DELETED.getValue());
+        return entity;
+    }
+
+    /** 构造生产节点视图测试样本。 */
+    private static ApsNodeVO buildApsNodeVo(Long id, String name) {
+        ApsNodeVO vo = new ApsNodeVO();
+        vo.setId(id);
+        vo.setName(name);
+        return vo;
+    }
+
+    /** 构造加工厂生产节点关联行测试样本。 */
+    private static PartnerFactoryDao.FactoryNodeRow buildFactoryNodeRow(Long rowId, Long factoryId, Long nodeId) {
+        PartnerFactoryDao.FactoryNodeRow row = new PartnerFactoryDao.FactoryNodeRow();
+        row.setId(rowId);
+        row.setFactoryId(factoryId);
+        row.setNodeId(nodeId);
+        return row;
+    }
+
     /** 仅供单元测试隔离注册 processGroup.name 的极简桩模型。 */
     @FieldResource(value = ProcessEnums.RESOURCE_PROCESS_GROUP, name = "工序组档案", purpose = FieldResource.Purpose.OUTPUT)
     private static final class StubProcessGroupVO {
@@ -2422,11 +2806,24 @@ class PartnerFactoryTest {
         private String name;
     }
 
-    /** 仅供单元测试隔离注册 processOperation.name 的极简桩模型。 */
+    /** 仅供单元测试隔离注册 processOperation.code/name 的极简桩模型。 */
     @FieldResource(value = ProcessEnums.RESOURCE_PROCESS_OPERATION, name = "工序档案", purpose = FieldResource.Purpose.OUTPUT)
     private static final class StubProcessOperationVO {
 
+        /** 工序编码。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "编码", editable = true, order = 1)
+        private String code;
+
         /** 工序名称。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "名称", editable = true, order = 2)
+        private String name;
+    }
+
+    /** 仅供单元测试隔离注册 materialCategory.name 的极简桩模型。 */
+    @FieldResource(value = "materialCategory", name = "物料分类", purpose = FieldResource.Purpose.OUTPUT)
+    private static final class StubMaterialCategoryVO {
+
+        /** 物料分类名称。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "名称", editable = true, order = 1)
         private String name;
     }

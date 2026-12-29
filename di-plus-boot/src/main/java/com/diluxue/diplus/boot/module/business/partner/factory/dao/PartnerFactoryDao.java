@@ -8,6 +8,7 @@ import com.diluxue.diplus.boot.module.business.partner.factory.domain.entity.Par
 import com.diluxue.diplus.boot.module.business.partner.factory.domain.entity.PartnerFactoryLineEntity;
 import com.diluxue.diplus.boot.module.business.partner.factory.domain.entity.PartnerFactoryTypeEntity;
 import com.diluxue.diplus.boot.module.business.partner.factory.domain.vo.PartnerFactoryVO;
+import lombok.Data;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 
@@ -176,4 +177,59 @@ public interface PartnerFactoryDao extends BaseMapper<PartnerFactoryEntity> {
 
     /** 仅用于已锁定的档案删除校验，不返回下游单号。 */
     boolean referencedBySupply(@Param("id") Long id);
+
+    /**
+     * 批量查询指定加工厂集合在 {@code partner_factory_node} 中的全部有效生产节点关联行（按主键升序）。
+     *
+     * @param factoryIds 加工厂主键列表
+     * @return 有效生产节点关联行列表
+     */
+    List<FactoryNodeRow> queryNodeIds(@Param("factoryIds") List<Long> factoryIds);
+
+    /**
+     * 批量新增指定加工厂的生产节点关联行（主键由服务层通过 {@code SnowflakeIdGenerator} 预生成）。
+     *
+     * @param factoryId  加工厂主键 ID
+     * @param rows       待插入的生产节点关联行列表
+     * @param operatorId 操作人用户主键
+     * @param now        操作时间
+     * @return 实际插入行数
+     */
+    int insertNodes(@Param("factoryId") Long factoryId,
+                    @Param("rows") List<FactoryNodeRow> rows,
+                    @Param("operatorId") Long operatorId,
+                    @Param("now") LocalDateTime now);
+
+    /**
+     * 按加工厂主键与节点主键集合逻辑删除 {@code partner_factory_node} 中的有效关联行，保留未列及受限既有关系。
+     *
+     * @param factoryId  加工厂主键 ID
+     * @param nodeIds    待移除的生产节点主键集合
+     * @param updateBy   操作人用户主键
+     * @param updateTime 更新时间
+     * @return 实际逻辑删除行数
+     */
+    int deleteNodes(@Param("factoryId") Long factoryId,
+                    @Param("nodeIds") List<Long> nodeIds,
+                    @Param("updateBy") Long updateBy,
+                    @Param("updateTime") LocalDateTime updateTime);
+
+    /**
+     * {@code partner_factory_node} 加工厂可承接生产节点关联行传输载体。
+     *
+     * @author lzl
+     * @since 2026/12/28
+     */
+    @Data
+    class FactoryNodeRow {
+
+        /** 关联行雪花主键 ID。 */
+        private Long id;
+
+        /** 所属加工厂主键 ID。 */
+        private Long factoryId;
+
+        /** 关联生产节点主键 ID。 */
+        private Long nodeId;
+    }
 }

@@ -139,6 +139,12 @@ public class PartnerFactoryQueryDTO extends com.diluxue.diplus.boot.module.syste
     @SerializeAsString
     private Long processId;
 
+    /** 生产节点 ID 反查筛选（匹配 {@code partner_factory_node} 中存在有效关联的加工厂）。 */
+    @Schema(description = "生产节点 ID")
+    @Positive(message = "生产节点 ID 必须为正数")
+    @SerializeAsString
+    private Long nodeId;
+
     /**
      * 集团排产工厂筛选，0 表示否，1 表示是。
      *

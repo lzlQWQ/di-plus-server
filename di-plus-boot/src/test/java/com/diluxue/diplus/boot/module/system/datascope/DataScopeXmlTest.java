@@ -27,6 +27,7 @@ import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -322,6 +323,66 @@ class DataScopeXmlTest {
         assertTrue(byRoles.getSql().toLowerCase().contains("inner join role_menu"), byRoles.getSql());
         assertTrue(byRoles.getSql().contains("role_menu.deleted = 0"), byRoles.getSql());
         assertTrue(byRoles.getSql().contains("role_menu.role_id in"), byRoles.getSql());
+    }
+
+    /**
+     * 验证排产三档数据范围枚举独立编码，并在 DataScopeOperations 下按创建人和建档部门隔离生成范围条件。
+     *
+     * 执行流程：步骤一 -> 核对 APS_NODE/APS_WORKFLOW/APS_PERIOD 的枚举编码唯一且非仓库类型 ->
+     * 步骤二 -> 为三档分别配置不同范围（SELF、DEPARTMENTS、SELF_OR_DEPARTMENTS 及 NONE） ->
+     * 步骤三 -> 调用三参 DataScopeOperations.query 验证条件彼此隔离、成组加括号且默认使用 create_by。
+     */
+    @Test
+    void apsDataScopeTypesAreIndependentAndUseCreateByAndDepartmentId() {
+        // 核对三档数据范围编码为 801/802/803，且在枚举全集中无重复编码、均不使用仓库范围规则。
+        assertEquals(801, DataScopeTypeEnum.APS_NODE.getValue());
+        assertEquals(802, DataScopeTypeEnum.APS_WORKFLOW.getValue());
+        assertEquals(803, DataScopeTypeEnum.APS_PERIOD.getValue());
+        long distinctValues = Arrays.stream(DataScopeTypeEnum.values())
+                .map(DataScopeTypeEnum::getValue).distinct().count();
+        assertEquals(DataScopeTypeEnum.values().length, distinctValues);
+        for (DataScopeTypeEnum type : List.of(DataScopeTypeEnum.APS_NODE, DataScopeTypeEnum.APS_WORKFLOW, DataScopeTypeEnum.APS_PERIOD)) {
+            assertFalse(DataScopeTypeEnum.isWarehouse(type.getValue()), type.name());
+        }
+
+        // 初始化实体元数据并为三档分别绑定不同数据范围，核验互不串权。
+        MapperBuilderAssistant assistant = new MapperBuilderAssistant(configuration, "");
+        TableInfoHelper.initTableInfo(assistant, DataScopeSqlFixture.Row.class);
+        DataScopeResolver resolver = mock(DataScopeResolver.class);
+        when(resolver.resolve(DataScopeTypeEnum.APS_NODE))
+                .thenReturn(new ResolvedDataScope(Kind.SELF, TEST_USER_ID, List.of()));
+        when(resolver.resolve(DataScopeTypeEnum.APS_WORKFLOW))
+                .thenReturn(new ResolvedDataScope(Kind.DEPARTMENTS, TEST_USER_ID, List.of(FIRST_MERCHANT_ID)));
+        when(resolver.resolve(DataScopeTypeEnum.APS_PERIOD))
+                .thenReturn(new ResolvedDataScope(Kind.SELF_OR_DEPARTMENTS, TEST_USER_ID, List.of(FIRST_MERCHANT_ID, SECOND_MERCHANT_ID)));
+        DataScopeOperations operations = new DataScopeOperations(resolver);
+
+        // 生产节点仅本人范围应匹配 create_by。
+        LambdaQueryWrapper<DataScopeSqlFixture.Row> nodeQuery = Wrappers.lambdaQuery(DataScopeSqlFixture.Row.class);
+        operations.query(nodeQuery, DataScopeTypeEnum.APS_NODE, DataScopeSqlFixture.Row::getReceiveMerchantId);
+        assertTrue(nodeQuery.getTargetSql().contains("create_by = ?"), nodeQuery.getTargetSql());
+        assertFalse(nodeQuery.getTargetSql().contains("receive_merchant_id"), nodeQuery.getTargetSql());
+
+        // 生产流程指定部门范围应仅匹配部门列，不附加 create_by。
+        LambdaQueryWrapper<DataScopeSqlFixture.Row> workflowQuery = Wrappers.lambdaQuery(DataScopeSqlFixture.Row.class);
+        operations.query(workflowQuery, DataScopeTypeEnum.APS_WORKFLOW, DataScopeSqlFixture.Row::getReceiveMerchantId);
+        assertTrue(workflowQuery.getTargetSql().contains("receive_merchant_id IN (?)"), workflowQuery.getTargetSql());
+        assertFalse(workflowQuery.getTargetSql().contains("create_by"), workflowQuery.getTargetSql());
+
+        // 生产周期本人或部门范围必须成组加括号，避免与前置业务条件优先级错乱。
+        LambdaQueryWrapper<DataScopeSqlFixture.Row> periodQuery = Wrappers.lambdaQuery(DataScopeSqlFixture.Row.class)
+                .eq(DataScopeSqlFixture.Row::getMarker, 1);
+        operations.query(periodQuery, DataScopeTypeEnum.APS_PERIOD, DataScopeSqlFixture.Row::getReceiveMerchantId);
+        assertTrue(periodQuery.getTargetSql().contains("(marker = ?) AND (create_by = ? OR receive_merchant_id IN (?,?))"),
+                periodQuery.getTargetSql());
+
+        // 无权限范围 NONE 必须失败关闭为恒假条件。
+        when(resolver.resolve(DataScopeTypeEnum.APS_PERIOD))
+                .thenReturn(new ResolvedDataScope(Kind.NONE, TEST_USER_ID, List.of()));
+        LambdaQueryWrapper<DataScopeSqlFixture.Row> blockedQuery = Wrappers.lambdaQuery(DataScopeSqlFixture.Row.class);
+        operations.query(blockedQuery, DataScopeTypeEnum.APS_PERIOD, DataScopeSqlFixture.Row::getReceiveMerchantId);
+        assertTrue(blockedQuery.getTargetSql().contains("receive_merchant_id IS NULL AND receive_merchant_id IS NOT NULL"),
+                blockedQuery.getTargetSql());
     }
 
 }

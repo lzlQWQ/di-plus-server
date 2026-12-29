@@ -31,6 +31,8 @@ import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeL
 import com.diluxue.diplus.base.module.support.datachangelog.dao.DataChangeLogDao;
 import com.diluxue.diplus.base.module.support.datachangelog.domain.dto.query.DataChangeLogQueryDTO;
 import com.diluxue.diplus.base.module.support.datachangelog.domain.vo.DataChangeLogVO;
+import com.diluxue.diplus.boot.module.business.aps.node.dao.ApsNodeDao;
+import com.diluxue.diplus.boot.module.business.aps.workflow.dao.ApsWorkflowDao;
 import com.diluxue.diplus.boot.module.business.process.constant.ProcessEnums;
 import com.diluxue.diplus.boot.module.business.process.group.dao.ProcessGroupDao;
 import com.diluxue.diplus.boot.module.business.process.group.domain.dto.ProcessGroupActionDTO;
@@ -83,6 +85,12 @@ public class ProcessGroupServiceImpl extends ServiceImpl<ProcessGroupDao, Proces
         implements ProcessGroupService {
     @jakarta.annotation.Resource
     private com.diluxue.diplus.boot.module.system.design.PageDesignService pageFields;
+
+    @jakarta.annotation.Resource
+    private ApsNodeDao apsNodeDao;
+
+    @jakarta.annotation.Resource
+    private ApsWorkflowDao apsWorkflowDao;
 
 
     /** 日志归属业务名称常量。 */
@@ -485,6 +493,11 @@ public class ProcessGroupServiceImpl extends ServiceImpl<ProcessGroupDao, Proces
             }
             if (super.baseMapper.existsOutsourceRef(id)) {
                 throw businessError(UserErrorCode.PARAM_ERROR, "工序组已被外发工序引用，无法删除",
+                        "删除工序组", String.valueOf(id));
+            }
+            if ((apsNodeDao != null && apsNodeDao.existsByProcessGroupId(id))
+                    || (apsWorkflowDao != null && apsWorkflowDao.existsByProcessGroupId(id))) {
+                throw businessError(UserErrorCode.PARAM_ERROR, "工序组存在排产档案关联，无法删除",
                         "删除工序组", String.valueOf(id));
             }
         }

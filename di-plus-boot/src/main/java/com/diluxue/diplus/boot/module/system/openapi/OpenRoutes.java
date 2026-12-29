@@ -291,6 +291,8 @@ public class OpenRoutes implements SmartInitializingSingleton {
             if (!Set.of("GET /openapi/pageFields/{kind}/extensions", "GET /openapi/pageFields/{kind}/page",
                     "GET /openapi/pageFields/{kind}/export", "PUT /openapi/pageFields/{kind}/values",
                     "POST /openapi/pageFields/{kind}/import", "POST /openapi/pageFields/{kind}/webhook-events").contains(key)) return null;
+            // 排产三档禁止通用写入和主档文件入口，开放目录同步排除，只保留读取与按钮通知。
+            if (m.aps() && (path.endsWith("/values") || path.endsWith("/export") || path.endsWith("/import"))) return null;
             // 库存页面字段、工作簿与按钮通知均要求来源仓库可查。
             var permissions=new ArrayList<String>();
             permissions.add(m.queryPermission());
@@ -1051,6 +1053,7 @@ public class OpenRoutes implements SmartInitializingSingleton {
             case "material" -> "物料管理";
             case "order", "sales" -> "订单与采购";
             case "process" -> "工序档案";
+            case "aps" -> "排产档案";
             case "partner", "customer" -> "往来单位";
             case "srm" -> "供应商管理";
             case "supply" -> switch (SupplyKind.valueOf(path[3])) {

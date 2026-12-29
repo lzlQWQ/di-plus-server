@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.order;
 
+import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.UserPermission;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
@@ -8,7 +10,12 @@ import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.module.support.excelimport.domain.dto.ExcelImportRequestDTO;
 import com.diluxue.diplus.base.module.support.excelimport.domain.dto.ExcelImportRowDTO;
 import com.diluxue.diplus.boot.config.MvcConfig;
+import com.diluxue.diplus.boot.module.business.aps.period.domain.entity.ApsPeriodEntity;
+import com.diluxue.diplus.boot.module.business.aps.period.service.ApsPeriodService;
+import com.diluxue.diplus.boot.module.business.aps.workflow.domain.entity.ApsWorkflowEntity;
+import com.diluxue.diplus.boot.module.business.order.controller.admin.ProductionOrderController;
 import com.diluxue.diplus.boot.module.business.order.domain.dto.OrderLineUpdateDTO;
+import com.diluxue.diplus.boot.module.business.order.domain.dto.TradeOrderAddDTO;
 import com.diluxue.diplus.boot.module.business.order.domain.dto.TradeOrderImportDTO;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
@@ -24,6 +31,11 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.validation.Validation;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
+import org.springframework.web.method.HandlerMethod;
+import org.springframework.web.servlet.HandlerMapping;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -37,6 +49,7 @@ import static org.mockito.Mockito.*;
 class TradeOrderContractTest {
     @AfterEach
     void clear() {
+        RequestContextHolder.resetRequestAttributes();
         RequestUtil.remove();
     }
 
@@ -230,5 +243,125 @@ class TradeOrderContractTest {
         assertEquals(new BigDecimal("0.00000017"),row.getTotalAmount());
         assertEquals(new BigDecimal("0.00000026"),row.getLocalAmount());
         assertThrows(BusinessException.class, () -> OrderRules.calculate(row,List.of(line),true));
+    }
+
+    /** 生产订单新增 periodId、removedMilestoneIds、milestoneReschedule 沿用原 periodName/milestones 权限，不新增冗余 DEFINE。 */
+    @Test
+    void productionOrderPeriodAndRescheduleFieldsReuseExistingPermissions() {
+        var fields = MvcConfig.fieldAccess();
+        assertTrue(fields.definition("productionOrder", "periodName").editable());
+        assertTrue(fields.definition("productionOrderCreate", "periodName").editable());
+        assertTrue(fields.definition("productionOrder", "milestones").editable());
+        assertTrue(fields.definition("productionOrderCreate", "milestones").editable());
+        assertNull(fields.definition("productionOrder", "periodId"));
+        assertNull(fields.definition("productionOrderCreate", "periodId"));
+        assertNull(fields.definition("productionOrder", "removedMilestoneIds"));
+        assertNull(fields.definition("productionOrder", "milestoneReschedule"));
+    }
+
+    /** 生产订单导入按名称批量匹配启用大货周期：空值不绑、含禁用/不存在整批零写入并定位列、修正重传成功、无权或会话失效立即终止。 */
+    @Test
+    void productionOrderImportMatchesEnabledBulkPeriodsAndFailsFastOnAuthError() throws Exception {
+        var requestAttr = new MockHttpServletRequest();
+        requestAttr.setAttribute(HandlerMapping.BEST_MATCHING_HANDLER_ATTRIBUTE, new HandlerMethod(
+                new ProductionOrderController(null, null, null),
+                ProductionOrderController.class.getMethod("importRows", ExcelImportRequestDTO.class)));
+        RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(requestAttr));
+
+        var user = mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(false);
+        RequestUtil.setRequestUser(user);
+        var perm = new UserPermission();
+        perm.setPermissionList(List.of(ApsPeriodEntity.PERM_QUERY, ApsWorkflowEntity.PERM_QUERY));
+        RequestUtil.setPermissionSource(() -> perm);
+
+        var refs = mock(OrderReferences.class);
+        when(refs.importItems(anySet())).thenReturn(Map.of("ST-01", 10L));
+        when(refs.importParties()).thenReturn(Map.of("样例客户", 20L));
+        var service = mock(TradeOrderService.class);
+        var fields = mock(FieldAccess.class);
+        when(fields.canEdit(anyString(), anyString())).thenReturn(true);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        var apsPeriod = mock(ApsPeriodService.class);
+        when(apsPeriod.matchNames(anyCollection())).thenReturn(Map.of("标准大货周期", 501L));
+
+        var r1 = new TradeOrderImportDTO();
+        r1.setOrderDate("2026-12-24");
+        r1.setDeliveryDate("2026-12-31");
+        r1.setPartyId("样例客户");
+        r1.setItemId("ST-01");
+        r1.setQuantity("10");
+        r1.setCycleDays("12");
+        r1.setPeriodName("  标准大货周期  ");
+        var r2 = new TradeOrderImportDTO();
+        r2.setOrderDate("2026-12-24");
+        r2.setDeliveryDate("2026-12-31");
+        r2.setPartyId("样例客户");
+        r2.setItemId("ST-01");
+        r2.setQuantity("5");
+        r2.setPeriodName("已禁用周期");
+        var r3 = new TradeOrderImportDTO();
+        r3.setOrderDate("2026-12-24");
+        r3.setDeliveryDate("2026-12-31");
+        r3.setPartyId("样例客户");
+        r3.setItemId("ST-01");
+        r3.setQuantity("8");
+        r3.setPeriodName("   ");
+
+        var row1 = new ExcelImportRowDTO<TradeOrderImportDTO>();
+        row1.setRowNumber(2);
+        row1.setData(r1);
+        var row2 = new ExcelImportRowDTO<TradeOrderImportDTO>();
+        row2.setRowNumber(3);
+        row2.setData(r2);
+        var row3 = new ExcelImportRowDTO<TradeOrderImportDTO>();
+        row3.setRowNumber(4);
+        row3.setData(r3);
+
+        var req = new ExcelImportRequestDTO<TradeOrderImportDTO>();
+        req.setRows(List.of(row1, row2, row3));
+
+        try (var factory = Validation.buildDefaultValidatorFactory()) {
+            var importer = new TradeOrderImporter(factory.getValidator(), service, fields, refs);
+            importer.bindApsPeriodService(apsPeriod);
+
+            // 包含一行禁用方案 -> 定位原行 periodName 列，整批零写入
+            var failed = importer.importRows(req);
+            assertEquals(0, failed.getSavedCount());
+            assertEquals(List.of("periodName"), failed.getRows().get(1).getInvalidFields());
+            verify(service, never()).saveImported(anyList());
+
+            // 修正第 2 行为留空重传 -> 整批成功：第 1 单绑定 501 且去空白名、第 2/3 单不绑定，且不触发预览
+            r2.setPeriodName("");
+            var ok = importer.importRows(req);
+            assertEquals(3, ok.getSavedCount());
+            @SuppressWarnings("unchecked")
+            var captor = org.mockito.ArgumentCaptor.forClass((Class<List<TradeOrderAddDTO>>) (Class<?>) List.class);
+            verify(service).saveImported(captor.capture());
+            List<TradeOrderAddDTO> saved = captor.getValue();
+            assertEquals(3, saved.size());
+            assertEquals(501L, saved.get(0).getPeriodId());
+            assertEquals("标准大货周期", saved.get(0).getPeriodName());
+            assertEquals(12, saved.get(0).getCycleDays());
+            assertNull(saved.get(1).getPeriodId());
+            assertNull(saved.get(1).getPeriodName());
+            assertNull(saved.get(2).getPeriodId());
+            assertNull(saved.get(2).getPeriodName());
+            verify(service, never()).previewMilestones(any());
+
+            // 缺少 aps:period:query 权限 -> 立即抛 NO_PERMISSION 终止导入，不降级为行错误
+            perm.setPermissionList(List.of(ApsWorkflowEntity.PERM_QUERY));
+            RequestUtil.setPermissionSource(() -> perm);
+            BusinessException noPerm = assertThrows(BusinessException.class, () -> importer.importRows(req));
+            assertEquals(UserErrorCode.NO_PERMISSION, noPerm.getErrorCode());
+
+            // 会话失效 -> 立即终止导入
+            perm.setPermissionList(List.of(ApsPeriodEntity.PERM_QUERY, ApsWorkflowEntity.PERM_QUERY));
+            RequestUtil.setPermissionSource(() -> perm);
+            RequestUtil.setSessionVerifier(() -> {
+                throw new BusinessException(UserErrorCode.NO_PERMISSION, "会话已失效");
+            });
+            assertThrows(BusinessException.class, () -> importer.importRows(req));
+        }
     }
 }

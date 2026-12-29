@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot.module.business.order.domain.dto;
 
 import com.diluxue.diplus.boot.module.system.design.DetailColumn;
+import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import lombok.EqualsAndHashCode;
 import com.diluxue.diplus.base.common.permission.FieldProperty;
@@ -11,7 +12,7 @@ import lombok.Data;
 import jakarta.validation.constraints.*;
 import java.time.LocalDate;
 
-/** 生产订单周期节点局部编辑。 */
+/** 生产订单周期节点局部编辑（禁止客户端写入自动来源或手调标志）。 */
 @Data
 @EqualsAndHashCode(callSuper = true)
 @FieldResource(value = "productionOrderMilestone", purpose = FieldResource.Purpose.UPDATE)
@@ -24,10 +25,29 @@ public class ProductionMilestoneUpdateDTO extends ProductionSnapshotPatch implem
     @lombok.ToString.Exclude
     private java.util.Map<String,java.util.List<String>> rowExtensions;
 
-    /** 节点名称。 */
+    /** 绑定的生产节点档案主键，与节点名称共用编辑权限。 */
+    @SerializeAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "nodeName")
+    @Positive
+    private Long nodeId;
+
+    /**
+     * 记录生产节点主键显式提交。
+     *
+     * 执行流程：步骤一 -> 在当前请求上下文记录 nodeId 提交痕迹 -> 步骤二 -> 保存传入值。
+     *
+     * @param input 生产节点档案主键（null 表示解除绑定改为手工节点）
+     */
+    public void setNodeId(Long input) {
+        // 显式记录提交属性以区分省略与主动清空节点绑定
+        record("nodeId");
+        this.nodeId = input;
+    }
+
+    /** 节点名称（选择 nodeId 时由服务端取档案名称，否则手工必填）。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP)
-    @NotBlank(groups = FieldAccess.Update.class)
     @Size(max = 100)
     private String nodeName;
 

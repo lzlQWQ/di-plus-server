@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.order.dao.ProductionMilestoneDao">
+    <!-- 节点删除或修改适用范围在来源行锁内调用：按真实节点主键联查未删除的节点明细与生产订单单头，覆盖已完工未删除记录且不受数据范围限制。 -->
+    <select id="referencesNode" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS(
+            SELECT 1
+            FROM trade_order_milestone m
+            JOIN trade_order h ON h.id = m.order_id
+            WHERE m.node_id = #{nodeId}
+              AND m.deleted = 0
+              AND h.kind = 'PRODUCTION_ORDER'
+              AND h.deleted = 0
+            FOR SHARE
+        )
+    </select>
+
+    <!-- 流程或流程行删除在来源行锁内调用：按真实流程行主键联查未删除的节点明细与生产订单单头，覆盖已完工未删除记录且不受数据范围限制。 -->
+    <select id="referencesWorkflowRow" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS(
+            SELECT 1
+            FROM trade_order_milestone m
+            JOIN trade_order h ON h.id = m.order_id
+            WHERE m.workflow_row_id = #{workflowRowId}
+              AND m.deleted = 0
+              AND h.kind = 'PRODUCTION_ORDER'
+              AND h.deleted = 0
+            FOR SHARE
+        )
+    </select>
+</mapper>

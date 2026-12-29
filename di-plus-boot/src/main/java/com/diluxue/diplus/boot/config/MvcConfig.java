@@ -1,5 +1,20 @@
 package com.diluxue.diplus.boot.config;
 
+import com.diluxue.diplus.boot.module.business.aps.node.domain.dto.ApsNodeAddDTO;
+import com.diluxue.diplus.boot.module.business.aps.node.domain.dto.ApsNodeUpdateDTO;
+import com.diluxue.diplus.boot.module.business.aps.node.domain.vo.ApsNodeExcelVO;
+import com.diluxue.diplus.boot.module.business.aps.node.domain.vo.ApsNodeVO;
+import com.diluxue.diplus.boot.module.business.aps.period.domain.dto.ApsPeriodAddDTO;
+import com.diluxue.diplus.boot.module.business.aps.period.domain.dto.ApsPeriodUpdateDTO;
+import com.diluxue.diplus.boot.module.business.aps.period.domain.vo.ApsPeriodExcelVO;
+import com.diluxue.diplus.boot.module.business.aps.period.domain.vo.ApsPeriodRowVO;
+import com.diluxue.diplus.boot.module.business.aps.period.domain.vo.ApsPeriodVO;
+import com.diluxue.diplus.boot.module.business.aps.workflow.domain.dto.ApsWorkflowAddDTO;
+import com.diluxue.diplus.boot.module.business.aps.workflow.domain.dto.ApsWorkflowUpdateDTO;
+import com.diluxue.diplus.boot.module.business.aps.workflow.domain.vo.ApsWorkflowCalculationVO;
+import com.diluxue.diplus.boot.module.business.aps.workflow.domain.vo.ApsWorkflowExcelVO;
+import com.diluxue.diplus.boot.module.business.aps.workflow.domain.vo.ApsWorkflowRowVO;
+import com.diluxue.diplus.boot.module.business.aps.workflow.domain.vo.ApsWorkflowVO;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.vo.CooperationFields;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.vo.OutsideVO;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.vo.OutsideExcelVO;
@@ -828,6 +843,9 @@ public class MvcConfig implements WebMvcConfigurer {
                 com.diluxue.diplus.boot.module.business.order.domain.vo.ProductionMilestoneVO.Creation.class,
                 com.diluxue.diplus.boot.module.business.order.domain.dto.ProductionMilestoneAddDTO.class,
                 com.diluxue.diplus.boot.module.business.order.domain.dto.ProductionMilestoneUpdateDTO.class,
+                com.diluxue.diplus.boot.module.business.order.domain.dto.ProductionMilestonePreviewDTO.class,
+                com.diluxue.diplus.boot.module.business.order.domain.vo.ProductionMilestonePreviewVO.class,
+                com.diluxue.diplus.boot.module.business.order.domain.vo.ProductionMilestonePreviewVO.Row.class,
                 com.diluxue.diplus.boot.module.business.order.domain.vo.AdjustmentHistoryVO.class,
                 com.diluxue.diplus.boot.module.business.order.domain.vo.TradeOrderVO.Creation.class,
                 com.diluxue.diplus.boot.module.business.order.domain.dto.TradeOrderAddDTO.class,
@@ -1050,7 +1068,26 @@ public class MvcConfig implements WebMvcConfigurer {
                 MaterialOverageControlSupplierVO.class,
                 MaterialOverageControlVO.class,
                 MaterialOverageControlExcelVO.class,
-                MaterialOverageControlLogVO.class
+                MaterialOverageControlLogVO.class,
+                // 排产档案三档（生产节点、生产流程、生产周期）全部主从受控模型与导出模型（18 个受控模型）
+                ApsNodeVO.class,
+                ApsNodeAddDTO.class,
+                ApsNodeUpdateDTO.class,
+                ApsNodeExcelVO.class,
+                ApsWorkflowVO.class,
+                ApsWorkflowAddDTO.class,
+                ApsWorkflowUpdateDTO.class,
+                ApsWorkflowRowVO.class,
+                ApsWorkflowRowVO.Child.class,
+                ApsWorkflowCalculationVO.class,
+                ApsWorkflowCalculationVO.Term.class,
+                ApsWorkflowExcelVO.class,
+                ApsPeriodVO.class,
+                ApsPeriodAddDTO.class,
+                ApsPeriodUpdateDTO.class,
+                ApsPeriodRowVO.class,
+                ApsPeriodRowVO.Child.class,
+                ApsPeriodExcelVO.class
         );
         // 同步绑定静态默认注册表，使静态导出入口与主 JSON 配置复用同一份只读映射。
         FieldAccess.setDefault(access);

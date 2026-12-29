@@ -1,0 +1,663 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- 排产档案生产周期主档与三张关联/明细表查询、加锁、条件更新、写入及款号分类反向引用核验 SQL 映射 -->
+<mapper namespace="com.diluxue.diplus.boot.module.business.aps.period.dao.ApsPeriodDao">
+
+    <!-- 生产周期主档视图投影列（不映射生成列 active_name，不含提前期） -->
+    <sql id="periodViewColumns">
+        p.id,
+        p.version,
+        p.name,
+        p.workflow_id,
+        p.flexible_days,
+        p.fabric_warning_days,
+        p.accessory_warning_days,
+        p.expiry_lead_days,
+        p.disabled_flag,
+        p.create_by,
+        p.create_time,
+        p.update_by,
+        p.update_time
+    </sql>
+
+    <!-- 生产周期主档数据权限过滤（按建档部门 p.department_id 与创建人 p.create_by 控制） -->
+    <sql id="periodDataScopeCondition">
+        <choose>
+            <when test="dataScope != null and dataScope.kind != null and dataScope.kind.name() == 'ALL'"/>
+            <when test="dataScope != null and dataScope.kind != null and dataScope.kind.name() == 'SELF'
+                    and dataScope.userId != null">
+                AND p.create_by = #{dataScope.userId}
+            </when>
+            <when test="dataScope != null and dataScope.kind != null and dataScope.kind.name() == 'DEPARTMENTS'
+                    and dataScope.departmentIds != null and !dataScope.departmentIds.isEmpty()">
+                AND p.department_id IN
+                <foreach collection="dataScope.departmentIds" item="departmentId" open="(" separator="," close=")">
+                    #{departmentId}
+                </foreach>
+            </when>
+            <when test="dataScope != null and dataScope.kind != null and dataScope.kind.name() == 'SELF_OR_DEPARTMENTS'
+                    and dataScope.userId != null and dataScope.departmentIds != null and !dataScope.departmentIds.isEmpty()">
+                AND (p.create_by = #{dataScope.userId} OR p.department_id IN
+                    <foreach collection="dataScope.departmentIds" item="departmentId" open="(" separator="," close=")">
+                        #{departmentId}
+                    </foreach>
+                )
+            </when>
+            <otherwise>
+                AND 1 = 0
+            </otherwise>
+        </choose>
+    </sql>
+
+    <!-- 来源流程表别名 w 数据权限过滤 -->
+    <sql id="workflowScopeJoinCondition">
+        <choose>
+            <when test="workflowScope != null and workflowScope.kind != null and workflowScope.kind.name() == 'ALL'"/>
+            <when test="workflowScope != null and workflowScope.kind != null and workflowScope.kind.name() == 'SELF'
+                    and workflowScope.userId != null">
+                AND w.create_by = #{workflowScope.userId}
+            </when>
+            <when test="workflowScope != null and workflowScope.kind != null and workflowScope.kind.name() == 'DEPARTMENTS'
+                    and workflowScope.departmentIds != null and !workflowScope.departmentIds.isEmpty()">
+                AND w.department_id IN
+                <foreach collection="workflowScope.departmentIds" item="wfDeptId" open="(" separator="," close=")">
+                    #{wfDeptId}
+                </foreach>
+            </when>
+            <when test="workflowScope != null and workflowScope.kind != null and workflowScope.kind.name() == 'SELF_OR_DEPARTMENTS'
+                    and workflowScope.userId != null and workflowScope.departmentIds != null and !workflowScope.departmentIds.isEmpty()">
+                AND (w.create_by = #{workflowScope.userId} OR w.department_id IN
+                    <foreach collection="workflowScope.departmentIds" item="wfDeptId" open="(" separator="," close=")">
+                        #{wfDeptId}
+                    </foreach>
+                )
+            </when>
+            <otherwise>
+                AND 1 = 0
+            </otherwise>
+        </choose>
+    </sql>
+
+    <!-- 无表别名更新语句复用的周期数据范围条件 -->
+    <sql id="plainPeriodDataScopeCondition">
+        <choose>
+            <when test="dataScope != null and dataScope.kind != null and dataScope.kind.name() == 'ALL'"/>
+            <when test="dataScope != null and dataScope.kind != null and dataScope.kind.name() == 'SELF'
+                    and dataScope.userId != null">
+                AND create_by = #{dataScope.userId}
+            </when>
+            <when test="dataScope != null and dataScope.kind != null and dataScope.kind.name() == 'DEPARTMENTS'
+                    and dataScope.departmentIds != null and !dataScope.departmentIds.isEmpty()">
+                AND department_id IN
+                <foreach collection="dataScope.departmentIds" item="departmentId" open="(" separator="," close=")">
+                    #{departmentId}
+                </foreach>
+            </when>
+            <when test="dataScope != null and dataScope.kind != null and dataScope.kind.name() == 'SELF_OR_DEPARTMENTS'
+                    and dataScope.userId != null and dataScope.departmentIds != null and !dataScope.departmentIds.isEmpty()">
+                AND (create_by = #{dataScope.userId} OR department_id IN
+                    <foreach collection="dataScope.departmentIds" item="departmentId" open="(" separator="," close=")">
+                        #{departmentId}
+                    </foreach>
+                )
+            </when>
+            <otherwise>
+                AND 1 = 0
+            </otherwise>
+        </choose>
+    </sql>
+
+    <!-- 主档分页查询过滤条件（数据范围 + 动态字段 + 基础筛选 + 静态表头筛选） -->
+    <sql id="periodQueryWhere">
+        WHERE p.deleted = 0
+        <include refid="periodDataScopeCondition"/>
+        <include refid="com.diluxue.diplus.boot.module.system.design.PageRecordDao.businessFilters">
+            <property name="pk" value="p.id"/>
+            <property name="resource" value="apsPeriod"/>
+        </include>
+        <if test="query != null">
+            <if test="query.name != null and query.name != ''">
+                AND p.name LIKE CONCAT('%', #{query.name}, '%') ESCAPE '\\'
+            </if>
+            <if test="query.onlyEnabled != null and query.onlyEnabled">
+                AND p.disabled_flag = 0
+            </if>
+            <if test="(query.onlyEnabled == null or !query.onlyEnabled) and query.disabledFlag != null">
+                AND p.disabled_flag = #{query.disabledFlag}
+            </if>
+            <if test="query.orderType != null">
+                <choose>
+                    <when test="canViewWorkflow">
+                        AND w.id IS NOT NULL
+                        AND w.order_type = #{query.orderType}
+                    </when>
+                    <otherwise>
+                        AND 1 = 0
+                    </otherwise>
+                </choose>
+            </if>
+            <if test="query.headerFilters != null and !query.headerFilters.isEmpty()">
+                <foreach collection="query.headerFilters" item="hf">
+                    <choose>
+                        <when test="hf.field == 'name'">
+                            AND p.name LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'workflowName'">
+                            <choose>
+                                <when test="canViewWorkflow">
+                                    AND w.id IS NOT NULL
+                                    AND w.name LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                                </when>
+                                <otherwise>
+                                    AND 1 = 0
+                                </otherwise>
+                            </choose>
+                        </when>
+                        <when test="hf.field == 'flexibleDays'">
+                            AND CAST(p.flexible_days AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'fabricWarningDays'">
+                            AND CAST(p.fabric_warning_days AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'accessoryWarningDays'">
+                            AND CAST(p.accessory_warning_days AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'expiryLeadDays'">
+                            AND CAST(p.expiry_lead_days AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'disabledFlag'">
+                            AND CAST(p.disabled_flag AS CHAR) = #{hf.value}
+                        </when>
+                        <when test="hf.field == 'createByName'">
+                            AND EXISTS (
+                                SELECT 1 FROM `user` u_cb
+                                WHERE u_cb.id = p.create_by AND u_cb.deleted = 0
+                                  AND u_cb.real_name LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                            )
+                        </when>
+                        <when test="hf.field == 'createTime'">
+                            AND DATE_FORMAT(p.create_time, '%Y-%m-%d %H:%i:%s') LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                        <when test="hf.field == 'updateByName'">
+                            AND EXISTS (
+                                SELECT 1 FROM `user` u_ub
+                                WHERE u_ub.id = p.update_by AND u_ub.deleted = 0
+                                  AND u_ub.real_name LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                            )
+                        </when>
+                        <when test="hf.field == 'updateTime'">
+                            AND DATE_FORMAT(p.update_time, '%Y-%m-%d %H:%i:%s') LIKE CONCAT('%', #{hf.value}, '%') ESCAPE '\\'
+                        </when>
+                    </choose>
+                </foreach>
+            </if>
+        </if>
+    </sql>
+
+    <!-- 主档白名单动态排序 -->
+    <sql id="periodQueryOrder">
+        ORDER BY
+        <if test="query != null and query.headerSort != null and query.headerSort.field != null">
+            <choose>
+                <when test="query.headerSort.field == 'name'">p.name</when>
+                <when test="query.headerSort.field == 'workflowName' and canViewWorkflow">w.name</when>
+                <when test="query.headerSort.field == 'flexibleDays'">p.flexible_days</when>
+                <when test="query.headerSort.field == 'fabricWarningDays'">p.fabric_warning_days</when>
+                <when test="query.headerSort.field == 'accessoryWarningDays'">p.accessory_warning_days</when>
+                <when test="query.headerSort.field == 'expiryLeadDays'">p.expiry_lead_days</when>
+                <when test="query.headerSort.field == 'disabledFlag'">p.disabled_flag</when>
+                <when test="query.headerSort.field == 'createByName'">
+                    (SELECT u_cbs.real_name FROM `user` u_cbs WHERE u_cbs.id = p.create_by AND u_cbs.deleted = 0 LIMIT 1)
+                </when>
+                <when test="query.headerSort.field == 'createTime'">p.create_time</when>
+                <when test="query.headerSort.field == 'updateByName'">
+                    (SELECT u_ubs.real_name FROM `user` u_ubs WHERE u_ubs.id = p.update_by AND u_ubs.deleted = 0 LIMIT 1)
+                </when>
+                <when test="query.headerSort.field == 'updateTime'">p.update_time</when>
+                <otherwise>p.create_time</otherwise>
+            </choose>
+            <choose>
+                <when test="query.headerSort.order == 'ASC'">ASC</when>
+                <otherwise>DESC</otherwise>
+            </choose>,
+        </if>
+        p.create_time DESC,
+        p.id DESC
+    </sql>
+
+    <select id="queryPage" resultType="com.diluxue.diplus.boot.module.business.aps.period.domain.vo.ApsPeriodVO">
+        SELECT
+        <include refid="periodViewColumns"/>
+        FROM aps_period p
+        LEFT JOIN aps_workflow w
+            ON w.id = p.workflow_id
+           AND w.deleted = 0
+        <if test="canViewWorkflow">
+            <include refid="workflowScopeJoinCondition"/>
+        </if>
+        <if test="!canViewWorkflow">
+            AND 1 = 0
+        </if>
+        <include refid="periodQueryWhere"/>
+        <include refid="periodQueryOrder"/>
+    </select>
+
+    <select id="queryOptions" resultType="com.diluxue.diplus.boot.module.business.aps.period.domain.entity.ApsPeriodEntity">
+        SELECT
+            p.id,
+            p.name,
+            p.workflow_id,
+            p.disabled_flag
+        FROM aps_period p
+        INNER JOIN aps_workflow w
+            ON w.id = p.workflow_id
+           AND w.deleted = 0
+        <include refid="workflowScopeJoinCondition"/>
+        WHERE p.deleted = 0
+        <include refid="periodDataScopeCondition"/>
+        <if test="query != null">
+            <if test="query.name != null and query.name != ''">
+                AND p.name LIKE CONCAT('%', #{query.name}, '%') ESCAPE '\\'
+            </if>
+            <if test="query.orderType != null">
+                AND w.order_type = #{query.orderType}
+            </if>
+            <if test="query.onlyEnabled != null and query.onlyEnabled">
+                AND p.disabled_flag = 0
+            </if>
+            <if test="(query.onlyEnabled == null or !query.onlyEnabled) and query.disabledFlag != null">
+                AND p.disabled_flag = #{query.disabledFlag}
+            </if>
+        </if>
+        ORDER BY p.create_time DESC, p.id DESC
+    </select>
+
+    <select id="queryEnabledBulkByNames"
+            resultType="com.diluxue.diplus.boot.module.business.aps.period.domain.entity.ApsPeriodEntity">
+        SELECT
+            p.id,
+            TRIM(p.name) AS name
+        FROM aps_period p
+        INNER JOIN aps_workflow w
+            ON w.id = p.workflow_id
+           AND w.deleted = 0
+        <include refid="workflowScopeJoinCondition"/>
+        WHERE p.deleted = 0
+          AND p.disabled_flag = 0
+          AND w.order_type = 0
+          AND EXISTS (
+              SELECT 1
+              FROM aps_workflow_row wr
+              WHERE wr.workflow_id = w.id
+                AND wr.deleted = 0
+                AND wr.schedule_type = 1
+          )
+        <include refid="periodDataScopeCondition"/>
+          AND TRIM(p.name) IN
+        <foreach collection="names" item="nameItem" open="(" separator="," close=")">
+            #{nameItem}
+        </foreach>
+        ORDER BY p.id ASC
+    </select>
+
+    <select id="lockPeriod"
+            resultType="com.diluxue.diplus.boot.module.business.aps.period.domain.entity.ApsPeriodEntity"
+            flushCache="true"
+            useCache="false">
+        SELECT
+            id,
+            name,
+            workflow_id,
+            flexible_days,
+            fabric_warning_days,
+            accessory_warning_days,
+            expiry_lead_days,
+            disabled_flag,
+            department_id,
+            version,
+            deleted,
+            create_by,
+            create_time,
+            update_by,
+            update_time
+        FROM aps_period
+        WHERE id = #{id}
+          AND deleted = 0
+        FOR UPDATE
+    </select>
+
+    <select id="lockPeriods"
+            resultType="com.diluxue.diplus.boot.module.business.aps.period.domain.entity.ApsPeriodEntity"
+            flushCache="true"
+            useCache="false">
+        SELECT
+            id,
+            name,
+            workflow_id,
+            flexible_days,
+            fabric_warning_days,
+            accessory_warning_days,
+            expiry_lead_days,
+            disabled_flag,
+            department_id,
+            version,
+            deleted,
+            create_by,
+            create_time,
+            update_by,
+            update_time
+        FROM aps_period
+        WHERE deleted = 0
+          AND id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">
+            #{id}
+        </foreach>
+        ORDER BY id ASC
+        FOR UPDATE
+    </select>
+
+    <update id="updateStatusByIdAndVersion">
+        UPDATE aps_period
+        SET disabled_flag = #{targetDisabledFlag},
+            version = version + 1,
+            update_by = #{updateBy},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND deleted = 0
+          AND version = #{expectedVersion}
+          AND disabled_flag = #{expectedDisabledFlag}
+        <include refid="plainPeriodDataScopeCondition"/>
+    </update>
+
+    <update id="touchVersion">
+        UPDATE aps_period
+        SET version = version + 1,
+            update_by = #{updateBy},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND deleted = 0
+          AND version = #{expectedVersion}
+        <include refid="plainPeriodDataScopeCondition"/>
+    </update>
+
+    <update id="softDeleteByIdAndVersion">
+        UPDATE aps_period
+        SET deleted = 1,
+            version = version + 1,
+            update_by = #{updateBy},
+            update_time = #{updateTime}
+        WHERE id = #{id}
+          AND deleted = 0
+          AND version = #{expectedVersion}
+        <include refid="plainPeriodDataScopeCondition"/>
+    </update>
+
+    <!-- ==================== 适用款号分类关联表 aps_period_category ==================== -->
+
+    <select id="queryCategories"
+            resultType="com.diluxue.diplus.boot.module.business.aps.period.dao.ApsPeriodDao$CategoryRecord">
+        SELECT
+            id,
+            period_id,
+            category_id
+        FROM aps_period_category
+        WHERE deleted = 0
+          AND period_id IN
+        <foreach collection="periodIds" item="periodId" open="(" separator="," close=")">
+            #{periodId}
+        </foreach>
+        ORDER BY id ASC
+    </select>
+
+    <insert id="insertCategories">
+        INSERT INTO aps_period_category (
+            id,
+            period_id,
+            category_id,
+            deleted,
+            create_by,
+            create_time,
+            update_by,
+            update_time
+        ) VALUES
+        <foreach collection="categories" item="item" separator=",">
+            (
+                #{item.id},
+                #{item.periodId},
+                #{item.categoryId},
+                0,
+                #{operatorId},
+                #{now},
+                #{operatorId},
+                #{now}
+            )
+        </foreach>
+    </insert>
+
+    <update id="softDeleteCategories">
+        UPDATE aps_period_category
+        SET deleted = 1,
+            update_by = #{operatorId},
+            update_time = #{now}
+        WHERE period_id = #{periodId}
+          AND deleted = 0
+        <if test="categoryIds != null and !categoryIds.isEmpty()">
+            AND category_id IN
+            <foreach collection="categoryIds" item="catId" open="(" separator="," close=")">
+                #{catId}
+            </foreach>
+        </if>
+    </update>
+
+    <update id="softDeleteCategoriesByPeriodIds">
+        UPDATE aps_period_category
+        SET deleted = 1,
+            update_by = #{operatorId},
+            update_time = #{now}
+        WHERE deleted = 0
+          AND period_id IN
+        <foreach collection="periodIds" item="periodId" open="(" separator="," close=")">
+            #{periodId}
+        </foreach>
+    </update>
+
+    <select id="existsByCategoryId" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS (
+            SELECT 1
+            FROM aps_period_category pc
+            INNER JOIN aps_period p
+                ON p.id = pc.period_id
+               AND p.deleted = 0
+            WHERE pc.category_id = #{categoryId}
+              AND pc.deleted = 0
+            FOR SHARE
+        )
+    </select>
+
+    <!-- ==================== 周期节点参数表 aps_period_row（不含提前期列） ==================== -->
+
+    <select id="queryRows"
+            resultType="com.diluxue.diplus.boot.module.business.aps.period.dao.ApsPeriodDao$RowRecord"
+            flushCache="true"
+            useCache="false">
+        SELECT
+            id,
+            period_id,
+            workflow_row_id,
+            ready_days,
+            production_days,
+            warning_days,
+            target_capacity,
+            parallel_flag
+        FROM aps_period_row
+        WHERE period_id = #{periodId}
+          AND deleted = 0
+        ORDER BY id ASC
+    </select>
+
+    <select id="existsAnyRowOrChild" resultType="boolean" flushCache="true" useCache="false">
+        SELECT (
+            EXISTS (
+                SELECT 1
+                FROM aps_period_row r
+                WHERE r.period_id = #{periodId}
+                  AND r.deleted = 0
+                FOR SHARE
+            )
+            OR EXISTS (
+                SELECT 1
+                FROM aps_period_child c
+                INNER JOIN aps_period_row r
+                    ON r.id = c.period_row_id
+                   AND r.deleted = 0
+                WHERE r.period_id = #{periodId}
+                  AND c.deleted = 0
+                FOR SHARE
+            )
+        )
+    </select>
+
+    <insert id="insertRows">
+        INSERT INTO aps_period_row (
+            id,
+            period_id,
+            workflow_row_id,
+            ready_days,
+            production_days,
+            warning_days,
+            target_capacity,
+            parallel_flag,
+            deleted,
+            create_by,
+            create_time,
+            update_by,
+            update_time
+        ) VALUES
+        <foreach collection="rows" item="row" separator=",">
+            (
+                #{row.id},
+                #{row.periodId},
+                #{row.workflowRowId},
+                #{row.readyDays},
+                #{row.productionDays},
+                #{row.warningDays},
+                #{row.targetCapacity},
+                #{row.parallelFlag},
+                0,
+                #{operatorId},
+                #{now},
+                #{operatorId},
+                #{now}
+            )
+        </foreach>
+    </insert>
+
+    <update id="updateRow">
+        UPDATE aps_period_row
+        SET ready_days = #{row.readyDays},
+            production_days = #{row.productionDays},
+            warning_days = #{row.warningDays},
+            target_capacity = #{row.targetCapacity},
+            parallel_flag = #{row.parallelFlag},
+            update_by = #{operatorId},
+            update_time = #{now}
+        WHERE id = #{row.id}
+          AND period_id = #{row.periodId}
+          AND deleted = 0
+    </update>
+
+    <update id="softDeleteRowsByPeriodIds">
+        UPDATE aps_period_row
+        SET deleted = 1,
+            update_by = #{operatorId},
+            update_time = #{now}
+        WHERE deleted = 0
+          AND period_id IN
+        <foreach collection="periodIds" item="periodId" open="(" separator="," close=")">
+            #{periodId}
+        </foreach>
+    </update>
+
+    <!-- ==================== 周期子节点参数表 aps_period_child ==================== -->
+
+    <select id="queryChildrenByPeriodRowIds"
+            resultType="com.diluxue.diplus.boot.module.business.aps.period.dao.ApsPeriodDao$ChildRecord"
+            flushCache="true"
+            useCache="false">
+        SELECT
+            id,
+            period_row_id,
+            workflow_child_id,
+            selected_flag,
+            ready_days,
+            production_days,
+            warning_days
+        FROM aps_period_child
+        WHERE deleted = 0
+          AND period_row_id IN
+        <foreach collection="periodRowIds" item="rowId" open="(" separator="," close=")">
+            #{rowId}
+        </foreach>
+        ORDER BY id ASC
+    </select>
+
+    <insert id="insertChildren">
+        INSERT INTO aps_period_child (
+            id,
+            period_row_id,
+            workflow_child_id,
+            selected_flag,
+            ready_days,
+            production_days,
+            warning_days,
+            deleted,
+            create_by,
+            create_time,
+            update_by,
+            update_time
+        ) VALUES
+        <foreach collection="children" item="child" separator=",">
+            (
+                #{child.id},
+                #{child.periodRowId},
+                #{child.workflowChildId},
+                #{child.selectedFlag},
+                #{child.readyDays},
+                #{child.productionDays},
+                #{child.warningDays},
+                0,
+                #{operatorId},
+                #{now},
+                #{operatorId},
+                #{now}
+            )
+        </foreach>
+    </insert>
+
+    <update id="updateChild">
+        UPDATE aps_period_child
+        SET selected_flag = #{child.selectedFlag},
+            ready_days = #{child.readyDays},
+            production_days = #{child.productionDays},
+            warning_days = #{child.warningDays},
+            update_by = #{operatorId},
+            update_time = #{now}
+        WHERE id = #{child.id}
+          AND period_row_id = #{child.periodRowId}
+          AND deleted = 0
+    </update>
+
+    <update id="softDeleteChildrenByPeriodIds">
+        UPDATE aps_period_child c
+        INNER JOIN aps_period_row r
+            ON r.id = c.period_row_id
+        SET c.deleted = 1,
+            c.update_by = #{operatorId},
+            c.update_time = #{now}
+        WHERE c.deleted = 0
+          AND r.period_id IN
+        <foreach collection="periodIds" item="periodId" open="(" separator="," close=")">
+            #{periodId}
+        </foreach>
+    </update>
+</mapper>

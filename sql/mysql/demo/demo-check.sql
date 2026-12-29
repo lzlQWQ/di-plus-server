@@ -153,6 +153,89 @@ PREPARE demo_execution_check FROM @demo_execution_probe;
 EXECUTE demo_execution_check;
 DEALLOCATE PREPARE demo_execution_check;
 
+-- 排产档案升级后核对节点/流程/周期样本、重复/断链引用及历史纯文本订单留存。旧库缺表时跳过。
+SET @aps_installed=IF((
+    SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()
+      AND table_name IN (
+          'aps_node','aps_node_ref','partner_factory_node',
+          'aps_workflow','aps_workflow_row','aps_workflow_row_ref','aps_workflow_child',
+          'aps_workflow_calc','aps_workflow_term',
+          'aps_period','aps_period_category','aps_period_row','aps_period_child'
+      )
+)=13 AND (
+    SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE()
+      AND ((table_name='trade_order' AND column_name='period_id')
+           OR (table_name='trade_order_milestone' AND column_name IN ('node_id','workflow_row_id','manual_adjusted_flag')))
+)=4, 1, 0);
+SET @aps_demo_ready=IF(@aps_installed=1 AND EXISTS (
+    SELECT 1 FROM config WHERE config_key='demo.aps.1228' AND deleted=0
+), 1, 0);
+SET @demo_aps_probe=IF(@aps_installed=1,
+    'SELECT
+      (SELECT COUNT(*) FROM aps_node WHERE deleted=0 AND id BETWEEN 860728000007001 AND 860728000007999),
+      (SELECT COUNT(*) FROM aps_workflow WHERE deleted=0 AND id BETWEEN 860728000007001 AND 860728000007999),
+      (SELECT COUNT(*) FROM aps_period WHERE deleted=0 AND id BETWEEN 860728000007001 AND 860728000007999),
+      (
+        (SELECT COUNT(*) FROM (SELECT node_id,ref_type,ref_id FROM aps_node_ref WHERE deleted=0 GROUP BY node_id,ref_type,ref_id HAVING COUNT(*)>1) d1)
+        + (SELECT COUNT(*) FROM (SELECT factory_id,node_id FROM partner_factory_node WHERE deleted=0 GROUP BY factory_id,node_id HAVING COUNT(*)>1) d2)
+        + (SELECT COUNT(*) FROM (SELECT workflow_id,node_id FROM aps_workflow_row WHERE deleted=0 GROUP BY workflow_id,node_id HAVING COUNT(*)>1) d3)
+        + (SELECT COUNT(*) FROM (SELECT workflow_row_id,ref_type,ref_id FROM aps_workflow_row_ref WHERE deleted=0 GROUP BY workflow_row_id,ref_type,ref_id HAVING COUNT(*)>1) d4)
+        + (SELECT COUNT(*) FROM (SELECT workflow_row_id,node_id FROM aps_workflow_child WHERE deleted=0 GROUP BY workflow_row_id,node_id HAVING COUNT(*)>1) d5)
+        + (SELECT COUNT(*) FROM (SELECT calc_id,workflow_row_id FROM aps_workflow_term WHERE deleted=0 GROUP BY calc_id,workflow_row_id HAVING COUNT(*)>1) d6)
+        + (SELECT COUNT(*) FROM (SELECT period_id,category_id FROM aps_period_category WHERE deleted=0 GROUP BY period_id,category_id HAVING COUNT(*)>1) d7)
+        + (SELECT COUNT(*) FROM (SELECT period_id,workflow_row_id FROM aps_period_row WHERE deleted=0 GROUP BY period_id,workflow_row_id HAVING COUNT(*)>1) d8)
+        + (SELECT COUNT(*) FROM (SELECT period_row_id,workflow_child_id FROM aps_period_child WHERE deleted=0 GROUP BY period_row_id,workflow_child_id HAVING COUNT(*)>1) d9)
+      ),
+      (
+        (SELECT COUNT(*) FROM partner_factory_node fn LEFT JOIN partner_factory f ON f.id=fn.factory_id AND f.deleted=0 LEFT JOIN aps_node n ON n.id=fn.node_id AND n.deleted=0 WHERE fn.deleted=0 AND (f.id IS NULL OR n.id IS NULL))
+        + (SELECT COUNT(*) FROM aps_workflow_row r LEFT JOIN aps_workflow w ON w.id=r.workflow_id AND w.deleted=0 LEFT JOIN aps_node n ON n.id=r.node_id AND n.deleted=0 WHERE r.deleted=0 AND (w.id IS NULL OR n.id IS NULL))
+        + (SELECT COUNT(*) FROM aps_workflow_child c LEFT JOIN aps_workflow_row r ON r.id=c.workflow_row_id AND r.deleted=0 LEFT JOIN aps_node n ON n.id=c.node_id AND n.deleted=0 WHERE c.deleted=0 AND (r.id IS NULL OR n.id IS NULL))
+        + (SELECT COUNT(*) FROM aps_period p LEFT JOIN aps_workflow w ON w.id=p.workflow_id AND w.deleted=0 WHERE p.deleted=0 AND w.id IS NULL)
+        + (SELECT COUNT(*) FROM aps_period_category pc LEFT JOIN aps_period p ON p.id=pc.period_id AND p.deleted=0 LEFT JOIN product_category c ON c.id=pc.category_id AND c.deleted=0 WHERE pc.deleted=0 AND (p.id IS NULL OR c.id IS NULL))
+        + (SELECT COUNT(*) FROM aps_period_row pr LEFT JOIN aps_period p ON p.id=pr.period_id AND p.deleted=0 LEFT JOIN aps_workflow_row r ON r.id=pr.workflow_row_id AND r.deleted=0 WHERE pr.deleted=0 AND (p.id IS NULL OR r.id IS NULL))
+        + (SELECT COUNT(*) FROM aps_period_child pc LEFT JOIN aps_period_row pr ON pr.id=pc.period_row_id AND pr.deleted=0 LEFT JOIN aps_workflow_child wc ON wc.id=pc.workflow_child_id AND wc.deleted=0 WHERE pc.deleted=0 AND (pr.id IS NULL OR wc.id IS NULL))
+      ),
+      (SELECT IF(EXISTS (
+           SELECT 1 FROM trade_order o
+           WHERE o.id=860724000002300 AND o.order_no=''DEMO-MO-BOM'' AND o.deleted=0
+             AND o.period_id IS NULL AND o.period_name=''常规'' AND o.cycle_days=18
+             AND (SELECT COUNT(*) FROM trade_order_milestone m
+                  WHERE m.order_id=o.id AND m.deleted=0 AND m.node_id IS NULL
+                    AND m.workflow_row_id IS NULL AND m.manual_adjusted_flag=0)=4
+       ), 1, 0)),
+      (SELECT IF(
+           (SELECT COUNT(DISTINCT order_type) FROM aps_workflow WHERE deleted=0 AND id BETWEEN 860728000007001 AND 860728000007999 AND order_type IN (0,1,2))=3
+           AND (SELECT COUNT(*) FROM aps_period WHERE deleted=0 AND id BETWEEN 860728000007001 AND 860728000007999 AND disabled_flag=0)>=1
+           AND (SELECT COUNT(*) FROM aps_period WHERE deleted=0 AND id BETWEEN 860728000007001 AND 860728000007999 AND disabled_flag=1)>=1,
+       1, 0)),
+      (SELECT IF(EXISTS (
+           SELECT 1 FROM trade_order o
+           WHERE o.id=860728000007301 AND o.order_no=''DEMO-MO-APS'' AND o.deleted=0
+             AND o.period_id=860728000007201
+             AND (SELECT COUNT(*) FROM trade_order_milestone m WHERE m.order_id=o.id AND m.deleted=0 AND m.workflow_row_id IS NOT NULL AND m.manual_adjusted_flag=0)=1
+             AND (SELECT COUNT(*) FROM trade_order_milestone m WHERE m.order_id=o.id AND m.deleted=0 AND m.workflow_row_id IS NOT NULL AND m.manual_adjusted_flag=1)=1
+             AND (SELECT COUNT(*) FROM trade_order_milestone m WHERE m.order_id=o.id AND m.deleted=0 AND m.node_id IS NULL AND m.workflow_row_id IS NULL)=1
+       ), 1, 0)),
+      (
+        (SELECT COUNT(*) FROM aps_workflow_row r WHERE r.deleted=0 AND (
+             (r.schedule_type=1 AND (r.previous_row_id IS NOT NULL OR r.next_row_id IS NOT NULL))
+             OR (r.schedule_type<>1 AND r.previous_row_id IS NOT NULL AND r.next_row_id IS NOT NULL)
+             OR (r.control_row_id IS NOT NULL AND r.control_row_id IN (r.id, COALESCE(r.previous_row_id, 0), COALESCE(r.next_row_id, 0)))
+         ))
+        + (SELECT COUNT(*) FROM aps_node n WHERE n.deleted=0 AND (
+             (n.online_flag=1 AND (n.source_type IS NULL OR n.source_type<>3 OR n.process_id IS NOT NULL))
+             OR (n.close_need_qty_flag IS NOT NULL AND (n.source_type IS NULL OR n.source_type NOT IN (11,12)))
+             OR (n.qty_source IS NOT NULL AND (n.source_type IS NULL OR n.source_type<>40))
+             OR (n.actual_rate_type IS NOT NULL AND (n.source_type IS NULL OR n.source_type NOT IN (5,17)))
+         ))
+      )
+     INTO @aps_node_qty,@aps_workflow_qty,@aps_period_qty,@aps_dup_ref_qty,@aps_orphan_ref_qty,
+          @aps_legacy_order_ok,@aps_period_status_ok,@aps_bound_order_ok,@aps_rule_conflict_qty',
+    'SELECT 0,0,0,0,0,0,0,0,0 INTO @aps_node_qty,@aps_workflow_qty,@aps_period_qty,@aps_dup_ref_qty,@aps_orphan_ref_qty,@aps_legacy_order_ok,@aps_period_status_ok,@aps_bound_order_ok,@aps_rule_conflict_qty');
+PREPARE demo_aps_check FROM @demo_aps_probe;
+EXECUTE demo_aps_check;
+DEALLOCATE PREPARE demo_aps_check;
+
 -- 逐页复核，包括隐藏菜单。「未登记」提醒后续开发者给新菜单补充样本及校验。
 WITH demo_skus AS (
     SELECT s.id,s.tag_price,s.out_price,s.cost_price,s.price_approved_flag
@@ -163,6 +246,9 @@ WITH demo_skus AS (
     WHERE s.deleted=0 AND i.code LIKE 'DEMO-KH-%' AND s.barcode LIKE 'DEMO-SKU-%'
 ), samples AS (
     SELECT 'OPEN_PLATFORM' AS page_no,@demo_open_qty AS qty
+    UNION ALL SELECT 'APS_NODE',@aps_node_qty
+    UNION ALL SELECT 'APS_WORKFLOW',@aps_workflow_qty
+    UNION ALL SELECT 'APS_PERIOD',@aps_period_qty
     UNION ALL SELECT 'PRODUCT_BARCODE',COUNT(*) FROM demo_skus
     UNION ALL SELECT 'PRODUCT_PRICE',COUNT(*) FROM demo_skus
         WHERE tag_price IS NOT NULL OR out_price IS NOT NULL OR cost_price IS NOT NULL OR price_approved_flag=1
@@ -305,6 +391,7 @@ coverage AS (
         WHEN m.menu_no IN ('SUPPORT_HEART_BEAT','SUPPORT_RELOAD','SUPPORT_SERIAL_NUMBER','SUPPORT_CACHE',
             'SUPPORT_LEVEL3PROTECT_CONFIG','SUPPORT_API_ENCRYPT') THEN '仅用运行环境'
         WHEN p.qty=0 OR m.menu_no LIKE 'SUPPLY%' OR m.menu_no REGEXP '^COOPERATION_'
+            OR m.menu_no IN ('APS_NODE','APS_WORKFLOW','APS_PERIOD')
             OR m.menu_no IN ('FINANCE_PAYABLEOPENING','FINANCE_PAYABLEADJUST','FINANCE_PAYABLEEXPENSE',
                 'FINANCE_RECEIVABLEOPENING','FINANCE_ADVANCE','FINANCE_RECEIVABLEADJUST',
                 'STOCK_FACTORYREJECT','STOCK_ALLOCATE','STOCK_SALERETURN','STOCK_MONTH') OR m.menu_no IN
@@ -381,6 +468,12 @@ WITH records AS (
         WHERE a.kind='Settlement' AND a.status='POSTED'
     UNION ALL SELECT '已过账应付减已过账付款',498.8,SUM(IF(kind='Payment',-amount,amount)) FROM records
         WHERE kind IN ('Settlement','Payment') AND status='POSTED'
+    UNION ALL SELECT '排产档案重复有效引用',0,@aps_dup_ref_qty
+    UNION ALL SELECT '排产档案无效或断链引用',0,@aps_orphan_ref_qty
+    UNION ALL SELECT '排产演示节点与流程结构规则冲突',0,@aps_rule_conflict_qty
+    UNION ALL SELECT '历史订单 DEMO-MO-BOM 保留原值与空来源',IF(@aps_installed=1,1,0),@aps_legacy_order_ok
+    UNION ALL SELECT '排产三类流程与启禁用周期样本',IF(@aps_demo_ready=1,1,0),@aps_period_status_ok
+    UNION ALL SELECT '绑定周期演示订单与三态里程碑',IF(@aps_demo_ready=1,1,0),@aps_bound_order_ok
 )
 SELECT item,TRIM(TRAILING '.' FROM TRIM(TRAILING '0' FROM CAST(expected AS CHAR))) AS expected,
        TRIM(TRAILING '.' FROM TRIM(TRAILING '0' FROM CAST(actual AS CHAR))) AS actual,

@@ -180,6 +180,8 @@
             AND business_type != #{customerPriceType}
             <!-- 产品基础档案、款工艺路线与物料超数控制变更日志仅通过各自的受控日志接口读取 -->
             AND business_type NOT IN (102, 103, 104, 105, 106, 107, 202)
+            <!-- 排产档案（生产节点、生产流程、生产周期）受独立数据范围与字段权限隔离，禁止经通用日志列表与导出越权读取 -->
+            AND business_type NOT IN (801, 802, 803)
             <bind name="excludedBasic" value="@com.diluxue.diplus.base.module.support.datachangelog.domain.dto.query.DataChangeLogQueryDTO@excludedBasicTypes()"/>
             <if test="!excludedBasic.isEmpty()">
                 AND business_type NOT IN

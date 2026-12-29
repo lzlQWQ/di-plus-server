@@ -93,6 +93,9 @@
             <when test="table == 'product_craft'">product_craft</when>
             <when test="table == 'product_craft_category'">product_craft_category</when>
             <when test="table == 'product_item_route_header'">product_item_route_header</when>
+            <when test="table == 'aps_node'">aps_node</when>
+            <when test="table == 'aps_workflow'">aps_workflow</when>
+            <when test="table == 'aps_period'">aps_period</when>
             <when test="table == 'material_overage_control'">material_overage_control</when>
             <otherwise>unsupported_page_module</otherwise>
         </choose>
@@ -207,6 +210,8 @@
             <when test="source == 'processOperation'">t.check_state=0</when>
             <when test="source == 'productItemRoute'">t.check_state=0</when>
             <when test="source == 'materialControl'">t.check_state=0</when>
+            <!-- 启用周期按更新权与范围放开详情内嵌动态字段编辑，禁用周期固定只读。 -->
+            <when test="table == 'aps_period'">t.disabled_flag=0</when>
             <otherwise>TRUE</otherwise>
         </choose>
     </sql>
