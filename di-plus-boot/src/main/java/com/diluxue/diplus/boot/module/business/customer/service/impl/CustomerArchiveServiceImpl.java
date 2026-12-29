@@ -558,7 +558,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
      * <p>执行流程：步骤一 -> 涉及仓库时先锁根，再按主键升序锁定客户和候选母公司 ->
      * 步骤二 -> 核验版本一致、非外部下发、未业务审核（checkState = 0） ->
      * 步骤三 -> 构造原值 DTO 并经 fieldAccess.merge 仅合并本次提交且有权修改的列 ->
-     * 步骤四 -> 校验自动编码锁、加工厂生成锁、母子公司两级防成环、取消母公司无下属引用、新选业务员/团队/品牌/图片 ->
+     * 步骤四 -> 校验编码唯一性、加工厂生成锁、母子公司两级防成环、取消母公司无下属引用、新选业务员/团队/品牌/图片 ->
      * 步骤五 -> 仅有差异才更新主表和品牌，再独立处理自动建仓。</p>
      *
      * @param input 客户档案编辑请求参数
@@ -616,10 +616,6 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
 
         boolean codeChanged = !Objects.equals(before.getCode(), nextCode);
         boolean nameChanged = !Objects.equals(before.getName(), nextName);
-        // 自动编码保存后锁定，不可修改
-        if (codeChanged && Objects.equals(before.getAutoCode(), CustomerStatusEnum.FLAG_YES)) {
-            throw businessError(UserErrorCode.PARAM_ERROR, "系统自动生成的客户编码不允许修改", "编辑客户", String.valueOf(customerId));
-        }
         // 仅在改码或改名时执行 FOR SHARE 当前读核验加工厂绑定保护，兼顾 ReadView 隔离与普通编辑无 Gap Lock 开销
         if (codeChanged || nameChanged) {
             if (super.baseMapper.selectActiveFactoryIdByCustomerIdForShare(customerId) != null) {
@@ -1488,7 +1484,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
      * B02 跨模块协同：加工厂生成、同步或复用并绑定客户档案（在调用方同一本地事务内执行，绑定事实源归属 {@code partner_factory}）。
      *
      * <p>执行流程：步骤一 -> 校验参数非空并规范化编码与名称 ->
-     * 步骤二 -> 若 oldCustomerId 非空（已有绑定）：锁定原客户核验未审/非外发/未归属他厂/改码时非自动编码，
+     * 步骤二 -> 若 oldCustomerId 非空（已有绑定）：锁定原客户核验未审/非外发/未归属他厂/改码时核验客户编辑及编码字段权限，
      * 查重后更新编码名称（不动 historicalName），严禁静默换绑 ->
      * 步骤三 -> 若 oldCustomerId 为空（首次绑定）：按同码同名锁查客户，命中且未审/非外发/未被他厂绑定则推进客户版本号并复用；
      * 未命中则校验编码与名称唯一后新建客户（autoCode=0, historicalName=name） ->
@@ -1526,9 +1522,12 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
             if (!codeChanged && !nameChanged) {
                 return locked.getId();
             }
-            if (codeChanged && Objects.equals(locked.getAutoCode(), CustomerStatusEnum.FLAG_YES)) {
-                throw businessError(UserErrorCode.PARAM_ERROR, "关联客户为系统自动编码，不允许随加工厂修改编码",
-                        "B02同步原客户", String.valueOf(oldCustomerId));
+            if (codeChanged) {
+                requireOperationPermission(CustomerStatusEnum.PERM_UPDATE, "修改关联客户编码需要客户档案编辑权限");
+                if (!fieldAccess.canEdit(CustomerStatusEnum.RESOURCE_CUSTOMER, "code")) {
+                    throw businessError(UserErrorCode.NO_PERMISSION, "缺少关联客户编码修改权限",
+                            "B02同步原客户", String.valueOf(oldCustomerId));
+                }
             }
             assertUniqueCodeAndName(normalizedCode, normalizedName, oldCustomerId);
 
@@ -1536,6 +1535,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
             List<AuditFieldChange> changes = new ArrayList<>();
             if (codeChanged) {
                 patch.setCode(normalizedCode);
+                patch.setAutoCode(CustomerStatusEnum.FLAG_NO);
                 changes.add(AuditFieldChange.builder().field("code").label("客户编码").before(locked.getCode()).after(normalizedCode).build());
             }
             if (nameChanged) {
@@ -3326,7 +3326,10 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
                                        CustomerArchiveEntity updateEntity,
                                        LambdaUpdateWrapper<CustomerArchiveEntity> updateWrapper) {
         boolean changed = false;
-        changed |= applyChange(before.getCode(), target.getCode(), updateEntity::setCode, updateWrapper, CustomerArchiveEntity::getCode);
+        if (applyChange(before.getCode(), target.getCode(), updateEntity::setCode, updateWrapper, CustomerArchiveEntity::getCode)) {
+            updateEntity.setAutoCode(CustomerStatusEnum.FLAG_NO);
+            changed = true;
+        }
         changed |= applyChange(before.getName(), target.getName(), updateEntity::setName, updateWrapper, CustomerArchiveEntity::getName);
         changed |= applyChange(before.getNameEn(), target.getNameEn(), updateEntity::setNameEn, updateWrapper, CustomerArchiveEntity::getNameEn);
         changed |= applyChange(before.getNameTw(), target.getNameTw(), updateEntity::setNameTw, updateWrapper, CustomerArchiveEntity::getNameTw);

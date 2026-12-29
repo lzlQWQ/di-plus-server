@@ -47,7 +47,7 @@ public class CustomerArchiveVO implements UserService.AuditRow, com.diluxue.dipl
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
     private Integer version;
 
-    /** 客户编码（留空自动生成 CU 编号，手工编码未锁定时允许修改）。 */
+    /** 客户编码（留空自动生成 CU 编号，按字段权限和客户状态编辑）。 */
     @Schema(description = "客户编码")
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "客户编码", editable = true, order = 1)
     private String code;

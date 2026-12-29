@@ -87,7 +87,7 @@ public interface CustomerArchiveService extends IService<CustomerArchiveEntity> 
     Long create(CustomerArchiveAddDTO input);
 
     /**
-     * 编辑客户档案（按升序锁定目标行与母公司行，校验版本/未审/非外发/自动编码锁/加工厂生成锁，按字段权合并差异）。
+     * 编辑客户档案（按升序锁定目标行与母公司行，校验版本/未审/非外发/编码唯一性/加工厂生成锁，按字段权合并差异）。
      *
      * @param input 客户档案编辑请求参数
      */

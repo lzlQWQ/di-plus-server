@@ -144,7 +144,7 @@ import static org.mockito.Mockito.when;
 /**
  * 客户档案服务端核心业务单元测试。
  *
- * <p>覆盖自动发号 CU 锁码、手填前导零保留、历史全称不变、母子公司防成环与并发取消母公司拒绝、
+ * <p>覆盖自动发号 CU 及改码、手填前导零保留、历史全称不变、母子公司防成环与并发取消母公司拒绝、
  * 业务员 USER 范围与部门受控解析、品牌 PRODUCT_BRAND 范围与删除引用拦截、私有图片鉴权与 FileController 联动、
  * 启停/两级审核二次鉴权与已审锁定、列表上下移最小连续行段保护、29 列普通导入与 6 列多语言导入并发版本校验、
  * B02 加工厂四分支协同以及变更日志隔离。</p>
@@ -278,14 +278,14 @@ class CustomerArchiveTest {
     }
 
     /**
-     * 验证留空自动发号 CU 置 autoCode=1 及编辑锁码、手填旧码保留前导零及 historicalName 永不修改。
+     * 验证留空自动发号 CU 置 autoCode=1 及编辑改码、手填旧码保留前导零及 historicalName 永不修改。
      *
      * <p>执行流程：步骤一 -> 留空 code 新增，断言自动生成 CU 编号且 autoCode=1、historicalName=name ->
-     * 步骤二 -> 尝试编辑修改该自动编码客户的 code，断言被拒绝 ->
+     * 步骤二 -> 编辑该自动编码客户的 code，断言变为手填 ->
      * 步骤三 -> 手填前导零旧码 "00Ab-01" 新增，断言按原文保留且 autoCode=0；编辑改名时 historicalName 不变。</p>
      */
     @Test
-    void enforcesAutoCodeLockPreservesLeadingZerosAndKeepsHistoricalNameImmutable() {
+    void editsAutoCodePreservesLeadingZerosAndKeepsHistoricalNameImmutable() {
         when(bizNoUtil.generateOrderNo(BizOrderTypeEnum.CUSTOMER)).thenReturn("CU261223000001");
         when(customerArchiveDao.selectCount(any())).thenReturn(0L);
         when(customerArchiveDao.selectMaxSortOrder()).thenReturn(10);
@@ -321,10 +321,11 @@ class CustomerArchiveTest {
         assertEquals(88L, inserted.getWarehouseId());
         verify(warehouseService).create(inserted);
 
-        // 自动编码保存后禁止修改编码
+        // 经授权改码后同步更新来源
         CustomerArchiveEntity lockedAuto = baseCustomer(5001L, "CU261223000001", "星辰服饰");
         lockedAuto.setAutoCode(1);
         when(customerArchiveDao.selectForUpdate(5001L)).thenReturn(lockedAuto);
+        when(customerArchiveDao.selectActiveFactoryIdByCustomerIdForShare(5001L)).thenReturn(null);
         when(customerBrandDao.selectList(any())).thenReturn(List.of());
 
         CustomerArchiveUpdateDTO changeCodeDto = new CustomerArchiveUpdateDTO();
@@ -332,8 +333,13 @@ class CustomerArchiveTest {
         changeCodeDto.setVersion(0);
         changeCodeDto.setCode("MANUAL-01");
         RequestUtil.recordSubmittedProperties(changeCodeDto, Set.of("id", "version", "code"));
-        assertEquals(UserErrorCode.PARAM_ERROR,
-                assertThrows(BusinessException.class, () -> service.update(changeCodeDto)).getErrorCode());
+        when(customerArchiveDao.update(any(CustomerArchiveEntity.class), any(LambdaUpdateWrapper.class))).thenReturn(1);
+        service.update(changeCodeDto);
+        ArgumentCaptor<CustomerArchiveEntity> patch = ArgumentCaptor.forClass(CustomerArchiveEntity.class);
+        verify(customerArchiveDao).update(patch.capture(), any(LambdaUpdateWrapper.class));
+        assertEquals("MANUAL-01", patch.getValue().getCode());
+        assertEquals(0, patch.getValue().getAutoCode());
+        assertNull(patch.getValue().getHistoricalName());
 
         // 手填旧码保留大小写、分隔符与前导零
         CustomerArchiveAddDTO manualDto = new CustomerArchiveAddDTO();
@@ -1016,7 +1022,7 @@ class CustomerArchiveTest {
      * 验证 B02 单一事实源跨模块协同四分支、无锁预查与解绑推进版本号不删客户。
      *
      * <p>执行流程：步骤一 -> 校验 findActiveIdByCodeAndName 无锁预查有效客户 ID ->
-     * 步骤二 -> 已有绑定原客户 autoCode=1 改码被拒，改名同步成功不换绑 ->
+     * 步骤二 -> 已有绑定原客户 autoCode=1 按客户编辑和字段权限同步编码，改名同步成功不换绑 ->
      * 步骤三 -> 首次绑定命中同码同名校验未被他厂绑定后调用 bumpVersion 推进版本号并复用 ->
      * 步骤四 -> 首次绑定未命中新建客户（不含加工厂列） ->
      * 步骤五 -> 取消绑定调用 bumpVersion 推进版本号并留存审计，保留客户不删除。</p>
@@ -1044,20 +1050,30 @@ class CustomerArchiveTest {
                 assertThrows(BusinessException.class,
                         () -> service.bindOrGenerateForFactory(factoryId, "PF-LOCK", "锁冲突客户", null)).getErrorCode());
 
-        // 分支 1a：已有绑定原客户为自动编码时不允许随加工厂改码
+        // 分支 1a：绑定原客户为自动编码时，同步改码仍须拥有客户的编码修改权限
         CustomerArchiveEntity boundAuto = baseCustomer(801L, "CU801", "原厂客户");
         boundAuto.setAutoCode(1);
         when(customerArchiveDao.selectForUpdate(801L)).thenReturn(boundAuto);
         when(customerArchiveDao.selectActiveFactoryIdByCustomerIdForShare(801L)).thenReturn(factoryId);
-        assertEquals(UserErrorCode.PARAM_ERROR,
+        setRestrictedUser(OPERATOR_ID, Set.of(CustomerStatusEnum.PERM_UPDATE), List.of(
+                grant(CustomerStatusEnum.RESOURCE_CUSTOMER, "code", true, false)
+        ));
+        assertEquals(UserErrorCode.NO_PERMISSION,
                 assertThrows(BusinessException.class,
                         () -> service.bindOrGenerateForFactory(factoryId, "PF-NEW", "原厂客户", 801L)).getErrorCode());
+        setAdminUser(OPERATOR_ID);
 
         // 分支 1b：已有绑定改名优先同步原客户
         when(customerArchiveDao.selectCount(any())).thenReturn(0L);
         when(customerArchiveDao.update(any(CustomerArchiveEntity.class), any(LambdaUpdateWrapper.class))).thenReturn(1);
         Long syncedId = service.bindOrGenerateForFactory(factoryId, "CU801", "原厂客户更名", 801L);
         assertEquals(801L, syncedId);
+        assertEquals(801L, service.bindOrGenerateForFactory(factoryId, "PF-NEW", "原厂客户", 801L));
+        ArgumentCaptor<CustomerArchiveEntity> recoded = ArgumentCaptor.forClass(CustomerArchiveEntity.class);
+        verify(customerArchiveDao, times(2)).update(recoded.capture(), any(LambdaUpdateWrapper.class));
+        assertNull(recoded.getAllValues().get(0).getAutoCode());
+        assertEquals(0, recoded.getValue().getAutoCode());
+        assertEquals("PF-NEW", recoded.getValue().getCode());
 
         // 分支 2：首次绑定命中同码同名，核验未被他厂绑定后调用 bumpVersion 推进客户版本号
         CustomerArchiveEntity matched = baseCustomer(802L, "PF802", "同名厂客户");
@@ -1091,7 +1107,8 @@ class CustomerArchiveTest {
         assertDoesNotThrow(() -> service.unbindFromFactory(factoryId, 801L));
         verify(customerArchiveDao).bumpVersion(eq(801L), eq(0), any(), any());
         verify(customerArchiveDao, never()).deleteById(anyLong());
-        verify(auditEventPublisher, times(4)).publish(any(DataChangeAuditEventCommand.class));
+        // 改名、改码、复用、新建、解绑各审计一次，未授权改码不产生事件。
+        verify(auditEventPublisher, times(5)).publish(any(DataChangeAuditEventCommand.class));
     }
 
     /**

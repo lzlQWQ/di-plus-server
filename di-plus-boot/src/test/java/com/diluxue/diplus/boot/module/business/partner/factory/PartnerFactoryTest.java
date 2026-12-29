@@ -1361,12 +1361,12 @@ class PartnerFactoryTest {
     }
 
     /**
-     * 验证 B02 表单新建/编辑勾选生成客户、取消解绑、保持开启改码改名联动同步（禁静默换绑与自动编码锁）及四分支授权矩阵。
+     * 验证 B02 表单新建/编辑勾选生成客户、取消解绑、保持开启改码改名联动同步及四分支授权矩阵。
      *
      * <p>执行流程：步骤一 -> 无 partner:factory:genCustomer 权时新建与编辑切换 isGenCustomer 均被拒绝 ->
      * 步骤二 -> 有权时新建勾选生成客户触发 bindOrGenerateForFactory 并随扩展写入 customerId ->
      * 步骤三 -> 编辑开启绑定走带旧版本条件更新 updateCustomerBinding 且校验影响行数；编辑取消绑定调 unbindFromFactory 不删客户 ->
-     * 步骤四 -> 保持开启时仅凭工厂编辑/改名权修改编码或名称优先传 oldCustomerId 同步原客户，自动编码锁错误透传回滚。</p>
+     * 步骤四 -> 保持开启时优先传 oldCustomerId 同步原客户，缺少客户编码修改权时透传错误并回滚。</p>
      */
     @Test
     void formGenCustomerAuthorizationSyncAutoCodeLockAndUnbindContract() {
@@ -1473,9 +1473,9 @@ class PartnerFactoryTest {
         factoryService.update(renameDto);
         verify(customerArchiveService).bindOrGenerateForFactory(FACTORY_ID_1, "PF001_NEW", "华南洗水新厂", customerId);
 
-        // 5. 自动编码锁场景：原绑定客户拒绝改码时透传异常回滚
+        // 5. 关联客户缺少编码修改权时透传异常回滚
         when(customerArchiveService.bindOrGenerateForFactory(FACTORY_ID_1, "PF001_LOCKED", "华南洗水厂", customerId))
-                .thenThrow(new BusinessException(UserErrorCode.PARAM_ERROR, "关联客户为系统自动编码，不允许随加工厂修改编码"));
+                .thenThrow(new BusinessException(UserErrorCode.NO_PERMISSION, "缺少关联客户编码修改权限"));
         PartnerFactoryUpdateDTO autoCodeLockedDto = new PartnerFactoryUpdateDTO();
         autoCodeLockedDto.setId(FACTORY_ID_1);
         autoCodeLockedDto.setVersion(2);
@@ -1483,7 +1483,7 @@ class PartnerFactoryTest {
         autoCodeLockedDto.setCode("PF001_LOCKED");
         RequestUtil.recordSubmittedProperties(autoCodeLockedDto, Set.of("code"));
         BusinessException autoCodeEx = assertThrows(BusinessException.class, () -> factoryService.update(autoCodeLockedDto));
-        assertTrue(autoCodeEx.getMessage().contains("自动编码"));
+        assertEquals(UserErrorCode.NO_PERMISSION, autoCodeEx.getErrorCode());
 
         // 6. 表单取消勾选（1 -> 0）：调 unbindFromFactory 解绑并置空 customer_id
         setCurrentUser(OPERATOR_ID, false, List.of("partner:factory:update", "partner:factory:genCustomer"), List.of(

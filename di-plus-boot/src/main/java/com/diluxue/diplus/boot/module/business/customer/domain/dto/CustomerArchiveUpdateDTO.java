@@ -57,7 +57,7 @@ public class CustomerArchiveUpdateDTO {
     @PositiveOrZero(message = "版本号不能小于 0")
     private Integer version;
 
-    /** 客户编码（显式提交时不可清空；自动编码或加工厂生成客户禁止改码）。 */
+    /** 客户编码（显式提交时不可清空；加工厂生成客户从加工厂档案同步改码）。 */
     @Schema(description = "客户编码")
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     @NotBlank(groups = FieldAccess.Update.class, message = "客户编码不能为空")
