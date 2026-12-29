@@ -205,6 +205,25 @@ public class BasicDeliveryAddressServiceImpl extends ServiceImpl<BasicDeliveryAd
         persist(old, patch, update);
     }
 
+    /** 核实默认地址修改权及原版本，切换默认标记。唯一索引防止并发设置多个默认地址。 */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.BASIC_DELIVERY_ADDRESS_VALUE,
+            action = DataChangeLogActionEnum.UPDATE, targetDataId = "#input.id", operation = "切换默认送货地址")
+    public void updateDefault(BasicDeliveryAddressUpdateDTO input) {
+        log.info("送货地址档案 - 切换默认, id: {}", input.getId());
+        fields.requireEdit("basicDeliveryAddress", "defaultFlag");
+        var row = lock(input.getId(), input.getVersion());
+        check(!row.getDisabledFlag(), "停用地址不能设为默认");
+        if (!row.getDefaultFlag()) {
+            check(super.lambdaQuery().eq(BasicDeliveryAddressEntity::getDefaultFlag, true).count() == 0, "请先取消原默认地址");
+        }
+        // 切换须同时匹配版本和原标记，重放不会反向切换。
+        persist(row, new BasicDeliveryAddressEntity(), Wrappers.lambdaUpdate(BasicDeliveryAddressEntity.class)
+                .eq(BasicDeliveryAddressEntity::getId, row.getId()).eq(BasicDeliveryAddressEntity::getDefaultFlag, row.getDefaultFlag())
+                .set(BasicDeliveryAddressEntity::getDefaultFlag, !row.getDefaultFlag()));
+    }
+
     /** 执行流程：核实修改权 -> 校验版本和原状态 -> 按原状态更新。 */
     @Override
     @Transactional(rollbackFor = Exception.class)
@@ -216,6 +235,7 @@ public class BasicDeliveryAddressServiceImpl extends ServiceImpl<BasicDeliveryAd
         fields.requireEdit("basicDeliveryAddress", "disabledFlag");
         var row = lock(input.getId(), input.getVersion());
         if (row.getDisabledFlag().equals(input.getDisabledFlag())) return;
+        check(!row.getDefaultFlag(), "请先取消默认地址");
         // 在同一更新条件中核对旧状态和版本号。
         persist(row, new BasicDeliveryAddressEntity(), Wrappers.lambdaUpdate(BasicDeliveryAddressEntity.class).eq(BasicDeliveryAddressEntity::getId, row.getId())
                 .eq(BasicDeliveryAddressEntity::getDisabledFlag, row.getDisabledFlag()).set(BasicDeliveryAddressEntity::getDisabledFlag, input.getDisabledFlag()));
@@ -230,6 +250,7 @@ public class BasicDeliveryAddressServiceImpl extends ServiceImpl<BasicDeliveryAd
         // 删除与停用复用相同的引用校验。
         log.info("送货地址档案 - 删除, id: {}", input.getId());
         var row = lock(input.getId(), input.getVersion());
+        check(!row.getDefaultFlag(), "请先取消默认地址");
         check(!super.baseMapper.usedByOrder(row.getId()), "已有单据引用，不能删除");
         persist(row, new BasicDeliveryAddressEntity(), Wrappers.lambdaUpdate(BasicDeliveryAddressEntity.class).eq(BasicDeliveryAddressEntity::getId, row.getId())
                 .set(BasicDeliveryAddressEntity::getDeleted, true));
@@ -287,9 +308,13 @@ public class BasicDeliveryAddressServiceImpl extends ServiceImpl<BasicDeliveryAd
     public List<SelectOptionVO> queryOptions() {
         if (!fields.canView("basicDeliveryAddress", "name")) return List.of();
         boolean code = fields.canView("basicDeliveryAddress", "code");
+        // 只对具备默认标记查看权的账号置顶及标识默认项。
+        boolean showDefault = fields.canView("basicDeliveryAddress", "defaultFlag");
         return super.lambdaQuery().eq(BasicDeliveryAddressEntity::getDisabledFlag, false)
+                .orderByDesc(showDefault, BasicDeliveryAddressEntity::getDefaultFlag)
                 .orderByDesc(BasicDeliveryAddressEntity::getCreateTime, BasicDeliveryAddressEntity::getId).list().stream()
-                .map(row -> new SelectOptionVO(row.getId(), code ? row.getCode() + " · " + row.getName() : row.getName())).toList();
+                .map(row -> new SelectOptionVO(row.getId(), (showDefault && Boolean.TRUE.equals(row.getDefaultFlag()) ? "【默认】" : "")
+                        + (code ? row.getCode() + " · " + row.getName() : row.getName()))).toList();
     }
 
     /** 复用列表筛选和来源权限，最终列在 ExcelUtil 写流前再次裁剪。 */
@@ -312,6 +337,7 @@ public class BasicDeliveryAddressServiceImpl extends ServiceImpl<BasicDeliveryAd
             row.setNameJa(v.getNameJa());
             row.setAddressJa(v.getAddressJa());
             row.setRemark(v.getRemark());
+            row.setDefaultFlag(Boolean.TRUE.equals(v.getDefaultFlag()) ? "是" : "否");
             row.setDisabledFlag(Boolean.TRUE.equals(v.getDisabledFlag()) ? "是" : "否");
             return row;
         }).toList();

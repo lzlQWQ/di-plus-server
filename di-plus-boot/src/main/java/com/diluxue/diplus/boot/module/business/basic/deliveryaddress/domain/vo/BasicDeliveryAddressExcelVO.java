@@ -82,6 +82,11 @@ public class BasicDeliveryAddressExcelVO {
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "remark")
     private String remark;
 
+    /** 默认送货地址。 */
+    @ExcelProperty("默认送货地址")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "defaultFlag")
+    private String defaultFlag;
+
     /** 停用状态。 */
     @ExcelProperty("停用状态")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "disabledFlag")

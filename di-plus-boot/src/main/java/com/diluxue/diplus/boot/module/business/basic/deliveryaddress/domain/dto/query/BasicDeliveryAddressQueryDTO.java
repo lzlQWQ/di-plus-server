@@ -34,6 +34,10 @@ public class BasicDeliveryAddressQueryDTO extends com.diluxue.diplus.boot.module
     @Size(max = 200, message = "搜索词最多 200 字符")
     private String keyword;
 
+    /** 按已授权默认标记筛选，公司共享。 */
+    @Schema(description = "默认送货地址")
+    private Boolean defaultFlag;
+
     /** 停用状态。 */
     @Schema(description = "停用状态")
     private Boolean disabledFlag;
@@ -50,10 +54,12 @@ public class BasicDeliveryAddressQueryDTO extends com.diluxue.diplus.boot.module
         String term = StringUtils.stripToNull(keyword);
         // 精确筛选与表头使用同一查看权限，禁止通过计数判断隐藏字段。
         var fields = FieldAccess.current();
-        if ((disabledFlag != null && !fields.canView("basicDeliveryAddress", "disabledFlag"))) {
+        if ((defaultFlag != null && !fields.canView("basicDeliveryAddress", "defaultFlag"))
+                || (disabledFlag != null && !fields.canView("basicDeliveryAddress", "disabledFlag"))) {
             throw new BusinessException(UserErrorCode.NO_PERMISSION, "无权使用此筛选条件");
         }
         LambdaQueryWrapper<BasicDeliveryAddressEntity> wrapper = Wrappers.lambdaQuery(BasicDeliveryAddressEntity.class)
+                .eq(defaultFlag != null, BasicDeliveryAddressEntity::getDefaultFlag, defaultFlag)
                 .eq(disabledFlag != null, BasicDeliveryAddressEntity::getDisabledFlag, disabledFlag);
         // 关键字和表头共用列映射，只拼接当前账号可见的文本列。
         var columns = Map.<String, SFunction<BasicDeliveryAddressEntity, ?>>ofEntries(

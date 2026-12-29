@@ -79,4 +79,24 @@ public class BasicCountryExcelVO {
     @ExcelProperty("越南语名")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "nameVi")
     private String nameVi;
+
+    /** 只展示可读的创建人姓名。 */
+    @ExcelProperty("创建人")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "createBy")
+    private String createByName;
+
+    /** 创建时间按业务日期时间显示到秒。 */
+    @ExcelProperty("创建时间")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "createTime")
+    private String createTime;
+
+    /** 只展示可读的更新人姓名。 */
+    @ExcelProperty("更新人")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "updateBy")
+    private String updateByName;
+
+    /** 未更新记录允许更新时刻为空。 */
+    @ExcelProperty("更新时间")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "updateTime")
+    private String updateTime;
 }

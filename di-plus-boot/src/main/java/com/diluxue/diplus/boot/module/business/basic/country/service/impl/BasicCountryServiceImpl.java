@@ -19,6 +19,8 @@ import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.BeanUtil;
+import com.diluxue.diplus.base.common.util.DateFormatterEnum;
+import com.diluxue.diplus.base.common.util.DateUtil;
 import com.diluxue.diplus.base.common.util.PageUtil;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.boot.module.business.basic.country.dao.BasicCountryDao;
@@ -351,7 +353,12 @@ public class BasicCountryServiceImpl extends ServiceImpl<BasicCountryDao, BasicC
         }
     }
 
-    /** 复用列表筛选和来源权限，最终列在 ExcelUtil 写流前再次裁剪。 */
+    /**
+     * 按列表范围导出业务列与只读审计信息。
+     * 执行流程：复用列表条件 -> 批量填充授权姓名 -> 转换时间，空值留空 -> 由 ExcelUtil 按字段权限裁列。
+     * @param query 列表筛选及排序
+     * @return 含授权姓名且不携带人员主键的导出行
+     */
     @Override
     public List<BasicCountryExcelVO> exportRows(BasicCountryQueryDTO query) {
         var rows = views(super.list(pageFields.restrict(query.toWrapper(), "basicCountry", query.getExtensionFilter())), false);
@@ -378,6 +385,12 @@ public class BasicCountryServiceImpl extends ServiceImpl<BasicCountryDao, BasicC
             row.setNameTw(v.getNameTw());
             row.setNameJa(v.getNameJa());
             row.setNameVi(v.getNameVi());
+            // 沿用列表已按人员范围及来源授权裁剪的姓名，不能用人员主键补位。
+            row.setCreateByName(v.getCreateByName());
+            row.setUpdateByName(v.getUpdateByName());
+            // 和页面使用同一业务时间，历史空时间不产生占位日期。
+            row.setCreateTime(v.getCreateTime() == null ? null : DateUtil.format(v.getCreateTime(), DateFormatterEnum.YMD_HMS));
+            row.setUpdateTime(v.getUpdateTime() == null ? null : DateUtil.format(v.getUpdateTime(), DateFormatterEnum.YMD_HMS));
             return row;
         }).toList();
     }

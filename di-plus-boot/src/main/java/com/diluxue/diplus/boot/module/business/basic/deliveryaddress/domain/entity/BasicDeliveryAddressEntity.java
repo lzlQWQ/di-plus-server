@@ -98,6 +98,10 @@ public class BasicDeliveryAddressEntity extends BaseEntity {
     /** 系统生成编码。 */
     private Boolean autoCode;
 
+    /** 公司默认送货地址。 */
+    @DataChangeLogFieldLabel("默认送货地址")
+    private Boolean defaultFlag;
+
     /** 版本号。 */
     @Version
     private Integer version;

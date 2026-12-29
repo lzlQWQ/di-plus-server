@@ -146,6 +146,17 @@ public class BasicDeliveryAddressController {
      * @param input 档案标识、版本及目标停用状态
      * @return 成功响应
      */
+    @PutMapping("/default")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"basic:deliveryaddress:query", "basic:deliveryaddress:default"}, type = "admin")
+    @Operation(summary = "切换默认送货地址")
+    public ResponseDTO<Void> updateDefault(@Valid @RequestBody BasicDeliveryAddressUpdateDTO input) {
+        // 只根据锁定后的真实版本切换，忽略其他输入。
+        service.updateDefault(input);
+        return ResponseDTO.ok();
+    }
+
+    /** 调整送货地址启停状态。 */
     @PutMapping("/disabled")
     @RepeatSubmit
     @SaCheckPermission(value = "basic:deliveryaddress:disabled", type = "admin")

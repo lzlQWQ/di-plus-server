@@ -103,6 +103,11 @@ public class BasicDeliveryAddressVO implements UserService.AuditRow {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private Boolean autoCode;
 
+    /** 公司默认送货地址。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "默认送货地址", editable = true, order = 17)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Boolean defaultFlag;
+
     /** 版本号。 */
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
     private Integer version;

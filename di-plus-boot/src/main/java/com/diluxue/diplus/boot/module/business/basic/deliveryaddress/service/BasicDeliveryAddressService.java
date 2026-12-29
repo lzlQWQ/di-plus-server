@@ -69,6 +69,9 @@ public interface BasicDeliveryAddressService extends IService<BasicDeliveryAddre
      * @param input 档案标识、版本及目标停用状态
      * @throws BusinessException 校验失败或数据超出授权范围时拒绝操作
      */
+    void updateDefault(BasicDeliveryAddressUpdateDTO input);
+
+    /** 调整启停状态，须先取消默认标记。 */
     void updateStatus(BasicDeliveryAddressUpdateDTO.Status input);
 
     /** 查询下拉选项，仅返回当前可见内容。 */
