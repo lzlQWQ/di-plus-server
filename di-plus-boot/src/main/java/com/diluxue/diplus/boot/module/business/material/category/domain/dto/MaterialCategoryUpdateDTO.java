@@ -24,6 +24,19 @@ import lombok.Data;
 @Data
 @FieldResource(value = "materialCategory", purpose = FieldResource.Purpose.UPDATE)
 public class MaterialCategoryUpdateDTO {
+    /** 仅接收当前节点、版本和相对移动方向。 */
+    @Data
+    public static class Position {
+        /** 节点标识。 */
+        @SerializeAsString @NotNull @Positive
+        private Long id;
+        /** 打开时版本。 */
+        @NotNull @jakarta.validation.constraints.PositiveOrZero
+        private Integer version;
+        /** 上移或下移一位。 */
+        @NotNull @jakarta.validation.constraints.Pattern(regexp = "UP|DOWN")
+        private String direction;
+    }
     /** 动态字段仅凭独立修改权增量保存。忽略未提交项，空数组表示显式清空。 */
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
     @AuditField(policy = AuditFieldPolicy.IGNORE)

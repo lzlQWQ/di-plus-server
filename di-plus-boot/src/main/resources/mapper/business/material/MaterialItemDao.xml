@@ -94,20 +94,20 @@
             <otherwise>AND 1 = 0</otherwise>
         </choose>
     </sql>
-    <!-- ew 为服务端构建的已授权 Wrapper，始终包含类别条件，排序置于 EXISTS 之后。 -->
+    <!-- 外表沿用实体表名，确保单位、分类和审计姓名关联列在动态、客户、货位组合筛选时仍指向物料主档。 -->
     <select id="selectExtended" resultMap="locationItem">
-        SELECT t.* FROM material_item t WHERE t.deleted=0
+        SELECT material_item.* FROM material_item WHERE material_item.deleted=0
         <if test="customerId != null">
             AND EXISTS (SELECT 1 FROM material_item_customer mc
-                WHERE mc.material_id = t.id AND mc.customer_id = #{customerId} AND mc.deleted = 0)
+                WHERE mc.material_id = material_item.id AND mc.customer_id = #{customerId} AND mc.deleted = 0)
         </if>
         <if test="locationName != null">
             AND EXISTS (SELECT 1 <include refid="currentLocations"/>
-                AND r.item_id=t.id AND INSTR(l.name, #{locationName}) &gt; 0)
+                AND r.item_id=material_item.id AND INSTR(l.name, #{locationName}) &gt; 0)
         </if>
         <foreach collection="filters" item="f">
             AND EXISTS (SELECT 1 FROM support_page_value ev
-            WHERE ev.resource_code=#{resource} AND ev.record_id=t.id AND ev.field_code=#{f.code}
+            WHERE ev.resource_code=#{resource} AND ev.record_id=material_item.id AND ev.field_code=#{f.code}
             <choose>
                 <when test="f.partial">AND INSTR(ev.stored_value,#{f.values[0]}) &gt; 0</when>
                 <otherwise>AND ev.stored_value IN
@@ -128,10 +128,10 @@
         AND ${ew.sqlSegment}
     </select>
     <select id="selectWithLocation" resultMap="locationItem">
-        SELECT t.* FROM material_item t
-        WHERE t.deleted = 0 AND EXISTS (
+        SELECT material_item.* FROM material_item
+        WHERE material_item.deleted = 0 AND EXISTS (
             SELECT 1 <include refid="currentLocations"/>
-            AND r.item_id = t.id AND INSTR(l.name, #{locationName}) > 0
+            AND r.item_id = material_item.id AND INSTR(l.name, #{locationName}) > 0
         ) AND ${ew.sqlSegment}
     </select>
     <select id="selectLocations" resultType="com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemLocationEntity">
@@ -152,6 +152,9 @@
     <select id="referencedByLocation" resultType="boolean" flushCache="true" useCache="false">
         SELECT EXISTS (SELECT 1 FROM basic_location_accessory WHERE item_id = #{itemId} AND deleted = 0 FOR SHARE)
     </select>
+    <select id="hasLocationBinding" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS (SELECT 1 FROM material_item_location WHERE item_id=#{itemId} AND deleted=0 FOR SHARE)
+    </select>
     <update id="restoreCombination">
         UPDATE material_item_location
         SET spec_name = #{row.specName}, color_code = #{row.colorCode}, location_id = #{row.locationId}, deleted = 0
@@ -160,6 +163,7 @@
     <!-- 删除校验只返回是否占用，覆盖所有未删除单据，不返回跨范围的单号。 -->
     <select id="usedByOrder" resultType="boolean" flushCache="true" useCache="false">
         SELECT EXISTS(SELECT 1 FROM sample_line WHERE deleted=0 AND material_id=#{id} FOR SHARE)
+            OR EXISTS(SELECT 1 FROM sample_detail WHERE deleted=0 AND material_id=#{id} FOR SHARE)
             OR EXISTS(SELECT 1 FROM material_pricing WHERE material_id=#{id} FOR SHARE)
             OR EXISTS(SELECT 1 FROM trade_order_line d JOIN trade_order h ON h.id = d.order_id
                   WHERE d.item_id = #{id} AND d.deleted = 0 AND h.deleted = 0 AND h.kind != 'PRODUCTION_ORDER' FOR SHARE)

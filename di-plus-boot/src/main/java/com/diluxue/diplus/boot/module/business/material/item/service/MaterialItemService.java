@@ -18,6 +18,20 @@ import com.diluxue.diplus.boot.module.business.material.item.domain.vo.MaterialI
  * @since 2026/12/23
  */
 public interface MaterialItemService extends IService<MaterialItemEntity> {
+    /** 查询规格条码。 */
+    java.util.List<MaterialBatchDTO.Barcode> queryBarcodes(Long id, MaterialArchive archive);
+    /** 生成规格条码。 */
+    void generateBarcodes(MaterialBatchDTO.Target input);
+    /** 提交变更申请。 */
+    void applyChange(MaterialBatchDTO.Change input);
+    /** 审核变更申请。 */
+    void approveChange(MaterialBatchDTO.Target input);
+    /** 撤销变更申请。 */
+    void revokeChange(MaterialBatchDTO.Target input);
+    /** 合并物料并重定向款号用料。 */
+    void mergeMaterial(MaterialBatchDTO.Merge input);
+    /** 批量合并时由事务代理逐份记录来源审计。 */
+    void mergeSingle(MaterialBatchDTO.Merge input);
 
     /**
      * 分页查询面辅料档案。

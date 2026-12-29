@@ -202,6 +202,7 @@ public class MaterialItemImporter extends AbstractExcelImporter<MaterialItemImpo
             int line = source.getRowNumber();
             var r = source.getData();
             var input = new Prepared();
+            if (r instanceof LinkedRow linked) input.link = linked;
             result.add(input);
             String field = "name";
             try {
@@ -460,8 +461,19 @@ public class MaterialItemImporter extends AbstractExcelImporter<MaterialItemImpo
 
     /** 仅校验器产生，普通建档请求不能传入启停状态。 */
     public static final class Prepared extends MaterialItemAddDTO {
+        private LinkedRow link;
+        /** 仅内部调用的关联行接收真实建档主键，普通导入不返回。 */
+        public void inserted(String id) {
+            if (link != null) link.archiveId = Long.valueOf(id);
+        }
         private boolean importedDisabled;
         public boolean disabled() { return importedDisabled; }
+    }
+
+    /** 内部业务导入专用，导入接口的请求类型始终为 MaterialItemImportDTO。 */
+    public static final class LinkedRow extends MaterialItemImportDTO {
+        private Long archiveId;
+        public Long archiveId() { return archiveId; }
     }
 
     /** 关联校验来自建档服务，按业务列定位回传错误。 */

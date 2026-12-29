@@ -6,7 +6,10 @@
     </select>
     <select id="referenced" resultType="boolean">
         SELECT EXISTS(SELECT 1 FROM material_category WHERE parent_id=#{id} AND deleted=0 FOR UPDATE)
-            OR EXISTS(SELECT 1 FROM material_item WHERE category_id=#{id} AND deleted=0 FOR UPDATE)
+            OR EXISTS(SELECT 1 FROM material_item WHERE deleted=0 AND (category_id=#{id}
+                OR (change_state='PENDING' AND change_category_id=#{id})
+                OR (change_state='APPROVED' AND approval_version=version AND prior_category_id=#{id})) FOR UPDATE)
+            OR <include refid="com.diluxue.diplus.boot.module.business.quality.dao.QualityPlanDao.referencesMaterialCategory"/>
             OR EXISTS(SELECT 1 FROM basic_warehouse_rule WHERE category_id=#{id} AND deleted=0 FOR SHARE)
     </select>
     <select id="usesOption" resultType="boolean">

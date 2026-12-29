@@ -49,6 +49,17 @@ public class MaterialCategoryController {
     private final MaterialCategoryService service;
     private final MaterialCategoryImporter importer;
 
+    /** 同级移动沿用分类修改权限，单独核验排序动作。 */
+    @PutMapping("/position")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"material:category:query", "material:category:update", "material:category:reorder"}, type = "admin")
+    @Operation(summary = "同级移动物料分类")
+    public ResponseDTO<Void> updatePosition(@Valid @RequestBody MaterialCategoryUpdateDTO.Position input) {
+        // 排序和审计在业务事务完成。
+        service.updatePosition(input);
+        return ResponseDTO.ok();
+    }
+
     /**
      * 分页查询物料分类。
      *

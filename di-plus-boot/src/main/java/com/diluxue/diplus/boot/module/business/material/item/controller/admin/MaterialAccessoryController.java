@@ -59,6 +59,75 @@ import org.springframework.web.bind.annotation.RestController;
 public class MaterialAccessoryController {
 
     private final MaterialItemService service;
+
+    /** 查询规格条码，按入口固定辅料边界。 */
+    @GetMapping("/{id}/barcodes")
+    @SaCheckPermission(value = "material:accessory:query", type = "admin")
+    @Operation(summary = "查询规格条码（辅料）")
+    public ResponseDTO<List<MaterialBatchDTO.Barcode>> queryBarcodes(@PathVariable @Positive Long id) {
+        // 业务层统一复核字段权限、记录归属和状态。
+        return ResponseDTO.ok(service.queryBarcodes(id, MaterialArchive.ACCESSORY));
+    }
+
+    /** 生成规格条码，按入口固定辅料边界。 */
+    @PostMapping("/barcodes")
+    @RepeatSubmit
+    @OperateLog(recordResponseData = false)
+    @SaCheckPermission(value = {"material:accessory:query", "material:accessory:barcode"}, type = "admin")
+    @Operation(summary = "生成规格条码（辅料）")
+    public ResponseDTO<Void> generateBarcodes(@Valid @RequestBody MaterialBatchDTO.Target input) {
+        // 业务层统一复核字段权限、记录归属和状态。
+        service.generateBarcodes(input);
+        return ResponseDTO.ok();
+    }
+
+    /** 提交变更申请，按入口固定辅料边界。 */
+    @PostMapping("/changes")
+    @RepeatSubmit
+    @OperateLog(recordResponseData = false)
+    @SaCheckPermission(value = {"material:accessory:query", "material:accessory:apply"}, type = "admin")
+    @Operation(summary = "提交变更申请（辅料）")
+    public ResponseDTO<Void> createChange(@Valid @RequestBody MaterialBatchDTO.Change input) {
+        // 业务层统一复核字段权限、记录归属和状态。
+        service.applyChange(input);
+        return ResponseDTO.ok();
+    }
+
+    /** 审核变更申请，按入口固定辅料边界。 */
+    @PutMapping("/changes/approval")
+    @RepeatSubmit
+    @OperateLog(recordResponseData = false)
+    @SaCheckPermission(value = {"material:accessory:query", "material:accessory:approve", "material:accessory:update"}, type = "admin")
+    @Operation(summary = "审核变更申请（辅料）")
+    public ResponseDTO<Void> executeApproveChange(@Valid @RequestBody MaterialBatchDTO.Target input) {
+        // 业务层统一复核字段权限、记录归属和状态。
+        service.approveChange(input);
+        return ResponseDTO.ok();
+    }
+
+    /** 撤销变更申请，按入口固定辅料边界。 */
+    @DeleteMapping("/changes/approval")
+    @RepeatSubmit
+    @OperateLog(recordResponseData = false)
+    @SaCheckPermission(value = {"material:accessory:query", "material:accessory:revoke", "material:accessory:update"}, type = "admin")
+    @Operation(summary = "撤销变更申请（辅料）")
+    public ResponseDTO<Void> executeRevokeChange(@Valid @RequestBody MaterialBatchDTO.Target input) {
+        // 业务层统一复核字段权限、记录归属和状态。
+        service.revokeChange(input);
+        return ResponseDTO.ok();
+    }
+
+    /** 合并物料并重定向款号用料，按入口固定辅料边界。 */
+    @PutMapping("/merger")
+    @RepeatSubmit
+    @OperateLog(recordResponseData = false)
+    @SaCheckPermission(value = {"material:accessory:query", "material:accessory:merge", "material:accessory:update", "material:accessory:disabled"}, type = "admin")
+    @Operation(summary = "合并物料并重定向款号用料（辅料）")
+    public ResponseDTO<Void> executeMerge(@Valid @RequestBody MaterialBatchDTO.Merge input) {
+        // 业务层统一复核字段权限、记录归属和状态。
+        service.mergeMaterial(input);
+        return ResponseDTO.ok();
+    }
     @Resource
     private PageDesignService pageDesign;
     @Resource

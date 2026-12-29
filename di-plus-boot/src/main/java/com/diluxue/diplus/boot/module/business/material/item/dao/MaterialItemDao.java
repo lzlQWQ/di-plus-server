@@ -82,6 +82,9 @@ public interface MaterialItemDao extends BaseMapper<MaterialItemEntity> {
      */
     boolean referencedByLocation(@Param("itemId") Long itemId);
 
+    /** 仅用于物料合并反查，不披露其他仓库的库位信息。 */
+    boolean hasLocationBinding(@Param("itemId") Long itemId);
+
     /** 仅用于恢复本次事务已按版本释放的组合，保留原行主键。 */
     int restoreCombination(@Param("row") MaterialItemLocationEntity row);
 

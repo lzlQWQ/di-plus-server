@@ -22,6 +22,25 @@ import lombok.EqualsAndHashCode;
 @EqualsAndHashCode(callSuper = true)
 @TableName(value = "material_item", autoResultMap = true)
 public class MaterialItemEntity extends BaseEntity {
+    /** 拟变更名称。 */
+    private String changeName;
+    /** 拟变更分类。 */
+    @SerializeAsString
+    private Long changeCategoryId;
+    /** 变更原因。 */
+    private String changeReason;
+    /** 最近申请状态。 */
+    private String changeState;
+    /** 变更前名称。 */
+    private String priorName;
+    /** 变更前分类。 */
+    @SerializeAsString
+    private Long priorCategoryId;
+    /** 审核落档版本。 */
+    private Integer approvalVersion;
+    /** 合并目标物料。 */
+    @SerializeAsString
+    private Long mergedIntoId;
 
     /** 凭证科目。 */
     @SerializeAsString

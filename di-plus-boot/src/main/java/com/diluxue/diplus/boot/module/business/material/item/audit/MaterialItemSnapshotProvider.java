@@ -40,6 +40,8 @@ public class MaterialItemSnapshotProvider implements DataChangeLogSnapshotProvid
             "specs", "规格明细", "elements", "成分明细", "imageNotes", "图片说明", "attachmentNotes", "附件说明");
     private final MaterialItemDao dao;
     @jakarta.annotation.Resource
+    private com.diluxue.diplus.boot.module.business.material.item.dao.MaterialBarcodeDao barcodes;
+    @jakarta.annotation.Resource
     private com.diluxue.diplus.boot.module.business.material.item.service.MaterialItemLinks links;
     private final DataScopeOperations scopes;
     private final DataScopeResolver resolver;
@@ -86,6 +88,15 @@ public class MaterialItemSnapshotProvider implements DataChangeLogSnapshotProvid
             Object value = bean.getPropertyValue(key);
             if (value instanceof Boolean flag) result.put(key, flag ? "是" : "否");
             else if (value != null) result.put(key, value.toString());
+        }
+        // 历史记录只记发码数量与合并动作，不泄露条码、合并目标主键或跨范围数据。
+        if (row.getChangeState() != null) result.put("changeState", row.getChangeState());
+        if (row.getMergedIntoId() != null) result.put("mergedIntoId", "已合并");
+        if (barcodes != null) {
+            var count = barcodes.selectCount(Wrappers.lambdaQuery(
+                    com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialBarcodeEntity.class)
+                    .eq(com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialBarcodeEntity::getMaterialId, id));
+            if (count > 0) result.put("barcodes", count + " 个");
         }
         var customers = links.customerIds(id);
         if (!customers.isEmpty()) result.put("customerIds", String.join(",", customers));
@@ -162,6 +173,11 @@ public class MaterialItemSnapshotProvider implements DataChangeLogSnapshotProvid
                         change.setField("locations");
                         return !java.util.Objects.equals(change.getBefore(), change.getAfter());
                     })
+                    .filter(change -> !"changeName".equals(change.getField()) || access.canView(resource, "name"))
+                    .filter(change -> !"changeCategoryId".equals(change.getField()) || access.canView(resource, "categoryId")
+                            && StpAdminUtil.hasPermission("material:category:query") && access.canView("materialCategory", "name"))
+                    .filter(change -> !"barcodes".equals(change.getField()) || access.canView(resource, "colors")
+                            && access.canView(resource, "specifications"))
                     .filter(change -> !"supplierName".equals(change.getField()) || partnerArchives.canReference(PartnerArchiveEnum.SUPPLIER))
                     .filter(change -> access.definition(resource, permission(change.getField())) != null && access.canView(resource, permission(change.getField())))
                     .filter(change -> {

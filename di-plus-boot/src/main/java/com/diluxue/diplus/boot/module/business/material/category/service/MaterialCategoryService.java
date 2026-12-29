@@ -18,6 +18,8 @@ import java.util.List;
  * @since 2026/12/23
  */
 public interface MaterialCategoryService extends IService<MaterialCategoryEntity>, DictService.ReferenceGuard {
+    /** 在未筛选的同父级列表中移动一位。 */
+    void updatePosition(MaterialCategoryUpdateDTO.Position input);
 
     /**
      * 分页查询物料分类。

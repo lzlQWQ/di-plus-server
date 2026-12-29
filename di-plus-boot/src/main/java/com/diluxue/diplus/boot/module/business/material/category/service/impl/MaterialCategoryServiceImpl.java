@@ -1,6 +1,9 @@
 package com.diluxue.diplus.boot.module.business.material.category.service.impl;
 
 import jakarta.annotation.Resource;
+import com.diluxue.diplus.base.module.support.datachangelog.annotation.DataChangeAudit;
+import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogActionEnum;
+import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
 import com.diluxue.diplus.base.common.util.BizNoUtil;
@@ -56,6 +59,44 @@ public class MaterialCategoryServiceImpl extends ServiceImpl<MaterialCategoryDao
     private final DictDataDao dictionaries;
     private final BizNoUtil numbers;
     private final MaterialOverageControlDao materialOverageControlDao;
+
+    /** 同级移动总是按完整同级列表定位。重号时按交换后的稳定顺序整理同级序号。 */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.MATERIAL_CATEGORY_VALUE,
+            action = DataChangeLogActionEnum.UPDATE, targetDataId = "#args[0].id", operation = "同级移动物料分类")
+    public void updatePosition(MaterialCategoryUpdateDTO.Position input) {
+        // 不允许通过排序变相查看隐藏的父级关系或排序值。
+        fields.requireEdit("materialCategory", "sortOrder");
+        check(fields.canView("materialCategory", "parentId"), "缺少上级分类查看权");
+        // 使用当前读锁定选定行，再按与分类树一致的顺序锁定同级。
+        var row = lock(input.getId(), input.getVersion());
+        var parent = row.getParentId();
+        var siblings = super.lambdaQuery()
+                .eq(parent != null, MaterialCategoryEntity::getParentId, parent)
+                .isNull(parent == null, MaterialCategoryEntity::getParentId)
+                .orderByAsc(MaterialCategoryEntity::getSortOrder)
+                .orderByDesc(MaterialCategoryEntity::getCreateTime, MaterialCategoryEntity::getId)
+                .last("FOR UPDATE").list();
+        // 先核对版本和边界，防止选择被并发移动的节点。
+        int current = siblings.stream().map(MaterialCategoryEntity::getId).toList().indexOf(input.getId());
+        check(current >= 0 && input.getVersion().equals(siblings.get(current).getVersion()), "分类已变化，请刷新");
+        int next = current + ("UP".equals(input.getDirection()) ? -1 : 1);
+        check(next >= 0 && next < siblings.size(), "已经位于同级边界");
+        // 排序值全不重复时仅对调两条。存在重号则必须消除同值排序的创建时间干扰。
+        boolean tied = siblings.stream().map(MaterialCategoryEntity::getSortOrder).distinct().count() != siblings.size();
+        var positions = siblings.stream().map(MaterialCategoryEntity::getSortOrder).toList();
+        java.util.Collections.swap(siblings, current, next);
+        for (int index = 0; index < siblings.size(); index++) {
+            // 仅对有变更的同级节点递增版本。子树的父级关系和内部排序不变。
+            var node = siblings.get(index);
+            int order = tied ? index + 1 : positions.get(index);
+            if (node.getSortOrder() != order) {
+                persist(node, new MaterialCategoryEntity(), Wrappers.lambdaUpdate(MaterialCategoryEntity.class)
+                        .eq(MaterialCategoryEntity::getId, node.getId()).set(MaterialCategoryEntity::getSortOrder, order));
+            }
+        }
+    }
     /**
      * 分页查询物料分类。
      *

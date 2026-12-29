@@ -28,7 +28,22 @@ public enum MaterialArchive {
         return Boolean.TRUE.equals(accessory) ? ACCESSORY : FABRIC;
     }
 
+    private static final ThreadLocal<MaterialArchive> IMPORT_TARGET = new ThreadLocal<>();
+
+    /** 仅供已逐类复核操作和字段权限的订单用料建档调用。事务异常同样恢复原档案上下文。 */
+    public <T> T withImportTarget(java.util.function.Supplier<T> work) {
+        var previous = IMPORT_TARGET.get();
+        IMPORT_TARGET.set(this);
+        try {
+            return work.get();
+        } finally {
+            if (previous == null) IMPORT_TARGET.remove();
+            else IMPORT_TARGET.set(previous);
+        }
+    }
+
     public static MaterialArchive current() {
+        if (IMPORT_TARGET.get() != null) return IMPORT_TARGET.get();
         if (RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attrs
                 && attrs.getRequest().getAttribute(HandlerMapping.BEST_MATCHING_HANDLER_ATTRIBUTE) instanceof HandlerMethod target
                 && (MaterialAccessoryController.class.isAssignableFrom(target.getBeanType())

@@ -4,6 +4,7 @@ import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.auth.StpAdminUtil;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.domain.PageParam;
@@ -12,6 +13,7 @@ import com.baomidou.mybatisplus.core.toolkit.support.SFunction;
 import java.util.Map;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
+import com.diluxue.diplus.boot.module.business.material.conversion.domain.dto.query.MaterialConversionQueryDTO;
 import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemEntity;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.Size;
@@ -27,7 +29,7 @@ import org.apache.commons.lang3.StringUtils;
  */
 @Data
 @EqualsAndHashCode(callSuper = true)
-@PageParam.Headers(resource = "materialItem", value = {"id:", "code", "imageIds", "name", "categoryId", "specifications", "colors", "composition", "gramWeight", "fabricWidth", "shrinkWarp", "shrinkWeft", "lossRate", "purchaseUnitId", "processUnitId", "supplierName", "supplierCode", "costPrice", "purchasePrice", "netPrice", "minOrder", "leadDays", "safetyStock", "attachmentIds", "remark", "disabledFlag", "createByName:createBy", "createTime", "updateByName:updateBy", "updateTime"})
+@PageParam.Headers(resource = "materialItem", value = {"id:", "code", "imageIds", "name", "categoryId", "specifications", "colors", "composition", "gramWeight", "fabricWidth", "shrinkWarp", "shrinkWeft", "lossRate", "purchaseUnitId", "processUnitId", "supplierName", "supplierCode", "costPrice", "purchasePrice", "netPrice", "minOrder", "leadDays", "safetyStock", "attachmentIds", "remark", "changeState", "disabledFlag", "createByName:createBy", "createTime", "updateByName:updateBy", "updateTime"})
 public class MaterialItemQueryDTO extends PageParam {
     /** 凭证科目。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
@@ -113,7 +115,6 @@ public class MaterialItemQueryDTO extends PageParam {
                 Map.entry("code", MaterialItemEntity::getCode),
                 Map.entry("imageIds", MaterialItemEntity::getImageIds),
                 Map.entry("name", MaterialItemEntity::getName),
-                Map.entry("categoryId", MaterialItemEntity::getCategoryId),
                 Map.entry("specifications", MaterialItemEntity::getSpecifications),
                 Map.entry("colors", MaterialItemEntity::getColors),
                 Map.entry("composition", MaterialItemEntity::getComposition),
@@ -122,8 +123,6 @@ public class MaterialItemQueryDTO extends PageParam {
                 Map.entry("shrinkWarp", MaterialItemEntity::getShrinkWarp),
                 Map.entry("shrinkWeft", MaterialItemEntity::getShrinkWeft),
                 Map.entry("lossRate", MaterialItemEntity::getLossRate),
-                Map.entry("purchaseUnitId", MaterialItemEntity::getPurchaseUnitId),
-                Map.entry("processUnitId", MaterialItemEntity::getProcessUnitId),
                 Map.entry("supplierName", MaterialItemEntity::getSupplierName),
                 Map.entry("supplierCode", MaterialItemEntity::getSupplierCode),
                 Map.entry("costPrice", MaterialItemEntity::getCostPrice),
@@ -135,6 +134,7 @@ public class MaterialItemQueryDTO extends PageParam {
                 Map.entry("attachmentIds", MaterialItemEntity::getAttachmentIds),
                 Map.entry("remark", MaterialItemEntity::getRemark),
                 Map.entry("disabledFlag", MaterialItemEntity::getDisabledFlag),
+                Map.entry("changeState", MaterialItemEntity::getChangeState),
                 Map.entry("createTime", MaterialItemEntity::getCreateTime),
                 Map.entry("updateTime", MaterialItemEntity::getUpdateTime));
         if (term != null) {
@@ -163,8 +163,23 @@ public class MaterialItemQueryDTO extends PageParam {
             // 其余授权列继续走公共表头逻辑。
             super.setHeaderFilters(super.getHeaderFilters().stream().filter(f -> !"imageIds".equals(f.getField())).toList());
         }
-        // 仅允许页面公开列参与筛选和主排序，默认顺序继续参与同值排序。
-        return PageUtil.applyHeaders(this, wrapper, columns)
+        // 采购、工艺单位与分类按当前可见名称查排，主键仍仅用于保存及精确关联。
+        var labels = new java.util.HashMap<>(MaterialConversionQueryDTO.ITEM_UNIT_COLUMNS);
+        // 与表格中文名称保持一致，只允许头部注册过且可见的申请状态参与筛选。
+        labels.put("changeState", "CASE material_item.change_state WHEN 'PENDING' THEN '待审核' "
+                + "WHEN 'APPROVED' THEN '已审核' WHEN 'REVOKED' THEN '已撤销' ELSE '—' END");
+        if ((getHeaderSort() != null && "categoryId".equals(getHeaderSort().getField()))
+                || (getHeaderFilters() != null && getHeaderFilters().stream().anyMatch(f -> "categoryId".equals(f.getField())))) {
+            // 分类目录共享，表头与 useCatalogNames 均只组合已授权的编码和名称。
+            boolean code = fields.canView("materialCategory", "code");
+            boolean name = fields.canView("materialCategory", "name");
+            if ((!code && !name) || !StpAdminUtil.hasPermission("material:category:query")) {
+                throw new BusinessException(UserErrorCode.NO_PERMISSION);
+            }
+            String label = code && name ? "CONCAT_WS(' · ', c.code, c.name)" : code ? "c.code" : "c.name";
+            labels.put("categoryId", "(SELECT " + label + " FROM material_category c WHERE c.id=material_item.category_id AND c.deleted=0)");
+        }
+        return PageUtil.applyHeaders(this, wrapper, columns, labels)
                 .orderByDesc(MaterialItemEntity::getCreateTime, MaterialItemEntity::getId);
     }
 }

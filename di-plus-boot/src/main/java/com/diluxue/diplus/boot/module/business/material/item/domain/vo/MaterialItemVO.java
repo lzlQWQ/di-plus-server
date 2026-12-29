@@ -24,6 +24,36 @@ import lombok.Data;
 @Data
 @FieldResource(value = "materialItem", purpose = FieldResource.Purpose.OUTPUT, name = "面料档案")
 public class MaterialItemVO implements UserService.AuditRow, PageDesignService.Row {
+    /** 拟变更名称。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "拟变更名称", editable = true, order = 120)
+    private String changeName;
+    /** 拟变更分类。 */
+    @SerializeAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "拟变更分类", editable = true, order = 121)
+    private Long changeCategoryId;
+    /** 变更原因。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "变更原因", editable = true, order = 122)
+    private String changeReason;
+    /** 最近申请状态。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "最近申请状态", editable = false, order = 123)
+    private String changeState;
+    /** 合并目标物料。 */
+    @SerializeAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "合并目标物料", editable = false, order = 124)
+    private Long mergedIntoId;
+    /** 仅当目标档案在来源范围内且名称可见时展示。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "mergedIntoId")
+    private String mergedIntoName;
+    /** 规格条码。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "规格条码", editable = false, order = 125)
+    private List<com.diluxue.diplus.boot.module.business.material.item.domain.dto.MaterialBatchDTO.Barcode> barcodes;
     /** 凭证科目。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "凭证科目", editable = true, order = 110)
@@ -70,6 +100,15 @@ public class MaterialItemVO implements UserService.AuditRow, PageDesignService.R
     /** 新增、复制与 Excel 导入使用独立的填写权限。 */
     @FieldResource(value = "materialItemCreate", name = "面料档案·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class CreateFields {
+        /** 拟变更名称的申请填写权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "拟变更名称", editable = true, order = 120)
+        private Boolean changeName;
+        /** 拟变更分类的申请填写权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "拟变更分类", editable = true, order = 121)
+        private Boolean changeCategoryId;
+        /** 变更原因的申请填写权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "变更原因", editable = true, order = 122)
+        private Boolean changeReason;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "凭证科目", editable = true, order = 110)
         private Boolean voucherSubjectId;
 
