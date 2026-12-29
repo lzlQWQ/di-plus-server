@@ -19,10 +19,21 @@ final class ProductItemTechRules {
     enum Group {
         CONSUMPTION("Consumption", "schemeName", "materialLineId", "styleColor", "styleSize", "colorNumber", "specName", "quantity", "lossRate", "price", "remark"),
         PACK("Pack", "name", "picture", "remark"),
-        WASH("Wash", "code", "name", "country", "picture", "remark"),
+        /** 本款按包装分类与款色配置配发数量。 */
+        STANDARD("Standard", "schemeName", "name", "styleColor", "issueQty", "price", "remark"),
+        /** 报关品名及税号按目的地和款色维护。 */
+        CUSTOMS("Customs", "country", "code", "name", "englishName", "customsUnit", "styleColor", "tagRate", "formula", "remark"),
+        /** 纸样按款独立审核，附原始文件和预览图。 */
+        PAPER("Paper", "schemeName", "code", "name", "paperDate", "picture", "paperFile", "remark"),
+        /** 图样可关联本款已审核纸样。 */
+        PATTERN("Pattern", "code", "name", "paperId", "picture", "processRemark", "price", "remark"),
+        /** 同一国别、唛号下按行顺序保存图示和成分。 */
+        WASH("Wash", "code", "name", "country", "picture", "remark", "washSymbol", "composition"),
         FEE("Fee", "name", "price", "remark"),
         GRADE("Grade", "name", "styleSize", "measureUnit", "measureValue", "positiveError", "negativeError", "washValue", "originalValue", "customerValue", "stepBefore", "stepAfter", "stepOverride", "remark"),
         FITTING("Fitting", "personName", "personCode", "departmentName", "name", "measureUnit", "measureValue", "remark"),
+        /** 客户尺寸按内部裁剪号及部位逐格保留客户提供的原文。 */
+        CUSTOMER("Customer", "personName", "personCode", "departmentName", "internalCutNo", "matchNo", "deptNo", "cutNo", "sex", "deploy", "name", "sizeText", "remark"),
         FILL("Fill", "name", "styleSize", "fillArea", "fillRate", "picture", "remark"),
         BOX("Box", "schemeName", "name", "styleSize", "pieces", "boxLength", "boxWidth", "boxHeight", "boxWeight", "netWeight", "remark");
 
@@ -40,7 +51,7 @@ final class ProductItemTechRules {
 
         /** 每个可审核组有独立审核和撤审操作。 */
         boolean reviewable() {
-            return this == PACK || this == FEE || this == GRADE || this == FILL || this == BOX;
+            return this == CUSTOMER || this == PAPER || this == PACK || this == FEE || this == GRADE || this == FILL || this == BOX;
         }
 
         static Group of(String group) {
@@ -98,8 +109,50 @@ final class ProductItemTechRules {
             check(entity.getBoxLength() != null && entity.getBoxWidth() != null && entity.getBoxHeight() != null,
                     "请完整填写箱长、箱宽和箱高");
         }
+        // 同款中的新增分组使用同一行补丁模型，合并旧值后才检查必填与单位。
+        if (group == Group.STANDARD) {
+            check(entity.getSchemeName() != null && entity.getStyleColor() != null, "请选择标准包装分类和本款颜色");
+        } else if (group == Group.CUSTOMS) {
+            check(entity.getCountry() != null && entity.getCode() != null && entity.getCustomsUnit() != null,
+                    "请填写报关国家地区、税号和报关单位");
+        } else if (group == Group.PAPER) {
+            check(entity.getCode() != null && entity.getSchemeName() != null, "请填写纸样分类和编号");
+        } else if (group == Group.PATTERN) {
+            check(entity.getCode() != null, "请填写图样编号");
+        }
+        // 客户尺寸不是推码数值，空档与客户给出的零、范围、分数等文本必须区分。
+        if (group == Group.CUSTOMER) {
+            // 人员身份及部位共同标识客户提供的一个尺寸。
+            check(entity.getPersonName() != null && entity.getInternalCutNo() != null, "客户尺寸须填写姓名和内部裁剪号");
+            check(entity.getSizeText() != null, "请填写客户尺寸原文");
+        }
         validateMeasurement(group, old, entity, editable);
         return entity;
+    }
+
+    /**
+     * 校验客户尺寸整组。按本款已保存部位复核来源 -> 核对人员资料 -> 拒绝同一人同一部位重复。
+     * @param rows 合并后的全组记录，空组允许清空
+     * @param positions 本款尺寸表仍存在的部位名称
+     */
+    static void checkCustomerRows(List<ProductItemTechLineEntity> rows, Set<String> positions) {
+        // 旧系统按内部裁剪号区分同名人员，多个部位共享同一份人员信息。
+        var people = new HashMap<String, List<String>>();
+        // 各人的已录部位，使用独立键避免分隔符冲突。
+        var cells = new HashMap<String, Set<String>>();
+        for (var row : rows) {
+            // 仅允许本款当前已保存的部位，不能用其他款号的尺码表。
+            check(positions.contains(row.getName()), "客户尺寸引用了本款尺寸表中不存在的部位，请刷新后重新选择");
+            // 可选列保留空值，备注和尺寸按部位填写。
+            var person = Arrays.asList(row.getPersonName(), row.getPersonCode(), row.getDepartmentName(), row.getMatchNo(),
+                    row.getDeptNo(), row.getCutNo(), row.getSex(), row.getDeploy());
+            // 旧系统的单人多部位不可因拆行录入而产生两份冲突的身份。
+            check(people.computeIfAbsent(row.getInternalCutNo(), ignored -> person).equals(person),
+                    "同一内部裁剪号的人员信息不一致，请核对姓名、工号、部门、编号、性别及配置");
+            // 同一客户的尺寸必须归属不同部位。
+            check(cells.computeIfAbsent(row.getInternalCutNo(), ignored -> new HashSet<>()).add(row.getName()),
+                    "同一内部裁剪号与部位只能填写一次客户尺寸");
+        }
     }
 
     /** 旧尺寸没有可信单位，不能推定。变更单位也不得重新解释自己无法修改的数字。 */
@@ -136,6 +189,28 @@ final class ProductItemTechRules {
             var sizes = variants.computeIfAbsent(List.of(row.getSchemeName(), row.getName()), ignored -> new HashSet<>());
             check(sizes.add(row.getStyleSize()), "同一模板和箱型下不能重复填写同一码");
             check(sizes.size() == 1 || !sizes.contains(null), "同一模板和箱型不能同时使用全码与指定尺码");
+        }
+    }
+
+    /**
+     * 检查当前款号内的业务键。按组取得自然键 -> 加入本组集合 -> 重复时报错，未涉及的组保持原规则。
+     * @param group 已识别分组
+     * @param rows 本次合并后的全部行
+     */
+    static void checkTechnicalKeys(Group group, List<ProductItemTechLineEntity> rows) {
+        // 洗涤图示有顺序且允许同唛多行，只对具有唯一业务身份的分组去重。
+        if (group != Group.STANDARD && group != Group.CUSTOMS && group != Group.PAPER && group != Group.PATTERN) return;
+        // 包装分类与颜色唯一，报关按国别、税号及颜色唯一，纸样和图样各自按编号唯一。
+        var seen = new HashSet<List<String>>();
+        for (var row : rows) {
+            // 不拼接字符串，避免名称里含分隔符时误判冲突。
+            var key = switch (group) {
+                case STANDARD -> List.of(row.getSchemeName(), row.getStyleColor());
+                case CUSTOMS -> Arrays.asList(row.getCountry(), row.getCode(), row.getStyleColor());
+                default -> List.of(row.getCode());
+            };
+            // 不在错误中回显隐藏字段。
+            check(seen.add(key), "本组存在重复的分类款色、报关组合或图档编号");
         }
     }
 

@@ -35,6 +35,34 @@ public class ProductItemMeasureImportDTO {
     @Schema(description = "部门")
     @Size(max = 100)
     private String departmentName;
+    /** 内部裁剪号。 */
+    @Schema(description = "内部裁剪号")
+    @Size(max = 50)
+    private String internalCutNo;
+    /** 配套号。 */
+    @Schema(description = "配套号")
+    @Size(max = 50)
+    private String matchNo;
+    /** 部门号。 */
+    @Schema(description = "部门号")
+    @Size(max = 50)
+    private String deptNo;
+    /** 裁剪号。 */
+    @Schema(description = "裁剪号")
+    @Size(max = 50)
+    private String cutNo;
+    /** 性别。 */
+    @Schema(description = "性别")
+    @Size(max = 4)
+    private String sex;
+    /** 配置。 */
+    @Schema(description = "配置")
+    @Size(max = 50)
+    private String deploy;
+    /** 客户尺寸原文。 */
+    @Schema(description = "客户尺寸原文")
+    @Size(max = 50)
+    private String sizeText;
     /** 部位。 */
     @Schema(description = "部位")
     @Size(max = 120)

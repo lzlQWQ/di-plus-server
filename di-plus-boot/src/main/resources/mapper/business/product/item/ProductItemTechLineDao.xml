@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemTechLineDao">
+    <!-- 已移除关系仍表示文件受保护，必须有未移除且可见的技术来源才能放行。 -->
+    <select id="fileAccess" resultType="int">
+        SELECT COALESCE(MAX(CASE WHEN r.deleted=0 AND p.id IS NOT NULL
+        <choose>
+            <when test="allowed != null and !allowed.isEmpty()">
+                AND CONCAT(r.group_code, '.', r.field_code) IN
+                <foreach collection="allowed" item="field" open="(" separator="," close=")">#{field}</foreach>
+            </when>
+            <otherwise>AND 1=0</otherwise>
+        </choose>
+        THEN 2 ELSE 1 END),0)
+        FROM file f
+        JOIN product_item_tech_file r ON r.file_id=f.id
+        LEFT JOIN product_item p ON p.id=r.item_id AND p.deleted=0 AND p.owner_set_id IS NULL
+            <include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao.scope"/>
+        WHERE f.file_key=#{fileKey} AND f.deleted=0
+    </select>
+
+    <update id="retireFiles">
+        UPDATE product_item_tech_file SET deleted=1
+        WHERE item_id=#{itemId} AND group_code=#{group} AND deleted=0
+    </update>
+
+    <insert id="bindFiles">
+        INSERT INTO product_item_tech_file (item_id,group_code,field_code,file_id) VALUES
+        <foreach collection="ids" item="id" separator=",">(#{itemId},#{group},#{field},#{id})</foreach>
+        ON DUPLICATE KEY UPDATE deleted=0
+    </insert>
+</mapper>

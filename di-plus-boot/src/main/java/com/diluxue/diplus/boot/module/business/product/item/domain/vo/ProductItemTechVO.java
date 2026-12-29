@@ -30,5 +30,7 @@ public class ProductItemTechVO {
         private BigDecimal fillWeight;
         /** 文件管理预览对象。 */
         private FileVO pictureFile;
+        /** 仅纸样原文件可见时提供文件展示信息。 */
+        private FileVO paperFileInfo;
     }
 }

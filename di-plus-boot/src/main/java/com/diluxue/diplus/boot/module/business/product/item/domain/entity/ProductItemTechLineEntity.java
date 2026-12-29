@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.annotation.*;
 import com.diluxue.diplus.base.common.domain.BaseEntity;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 
@@ -61,6 +62,39 @@ public class ProductItemTechLineEntity extends BaseEntity {
     /** 国家地区。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String country;
+    /** 标准包装配发件数，空值表示尚未指定，零表示不配发。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private BigDecimal issueQty;
+    /** 洗涤图示名称。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String washSymbol;
+    /** 面料成分。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String composition;
+    /** 英文品名。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String englishName;
+    /** 报关单位。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String customsUnit;
+    /** 吊牌费率（%）。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private BigDecimal tagRate;
+    /** 报关换算公式。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String formula;
+    /** 制版日期。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private LocalDate paperDate;
+    /** 纸样原文件。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String paperFile;
+    /** 关联纸样。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private Long paperId;
+    /** 图样工艺要求。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String processRemark;
     /** 图片文件。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String picture;
@@ -121,6 +155,27 @@ public class ProductItemTechLineEntity extends BaseEntity {
     /** 部门。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String departmentName;
+    /** 内部裁剪号。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String internalCutNo;
+    /** 配套号。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String matchNo;
+    /** 部门号。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String deptNo;
+    /** 裁剪号。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String cutNo;
+    /** 性别。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String sex;
+    /** 配置。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String deploy;
+    /** 客户尺寸原文。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String sizeText;
     /** 面积。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private BigDecimal fillArea;

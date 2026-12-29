@@ -31,7 +31,7 @@ public class ProductItemMeasureExcelController {
     /** 已有行下载为带定位列和版本的表格。 */
     @GetMapping("/exports")
     @SaCheckPermission(value = {"product:item:query", "product:item:techQuery", "product:item:export"}, type = "admin")
-    @Operation(summary = "导出款号尺寸、量体或充绒", description = "group 为 grade、fitting 或 fill。只导出当前可见字段，行主键与分组版本用于原行更新。")
+    @Operation(summary = "导出款号尺寸、量体、客户尺寸或充绒", description = "group 为 grade、fitting、customer 或 fill。只导出当前可见字段，行主键与分组版本用于原行更新。")
     public void exportExcel(@PathVariable @Positive Long itemId, @PathVariable String group,
                             HttpServletResponse response) throws IOException {
         service.exportExcel(itemId, group, response);
@@ -41,7 +41,7 @@ public class ProductItemMeasureExcelController {
     @GetMapping("/import-template")
     @SaCheckPermission(value = {"product:item:query", "product:item:techQuery", "product:item:update",
             "product:item:techSave", "product:item:import"}, type = "admin")
-    @Operation(summary = "下载款号尺寸、量体或充绒模板", description = "group 为 grade、fitting 或 fill。新增行留空前四列，维护已有行使用最新导出文件。")
+    @Operation(summary = "下载款号尺寸、量体、客户尺寸或充绒模板", description = "group 为 grade、fitting、customer 或 fill。新增行留空前四列，维护已有行使用最新导出文件。")
     public void downloadTemplate(@PathVariable @Positive Long itemId, @PathVariable String group,
                                  HttpServletResponse response) throws IOException {
         service.downloadTemplate(itemId, group, response);
@@ -51,7 +51,7 @@ public class ProductItemMeasureExcelController {
     @PostMapping("/imports/excel")
     @SaCheckPermission(value = {"product:item:query", "product:item:techQuery", "product:item:update",
             "product:item:techSave", "product:item:import"}, type = "admin")
-    @Operation(summary = "导入款号尺寸、量体或充绒", description = "group 为 grade、fitting 或 fill。上传 file 并携带当前分组 version。空白保留，#清空# 删除可选值，整批成功后刷新分组。")
+    @Operation(summary = "导入款号尺寸、量体、客户尺寸或充绒", description = "group 为 grade、fitting、customer 或 fill。上传 file 并携带当前分组 version。空白保留，#清空# 删除可选值，整批成功后刷新分组。")
     @RepeatSubmit
     public ResponseDTO<ExcelImportResultVO<ProductItemMeasureImportDTO>> importExcel(
             @PathVariable @Positive Long itemId, @PathVariable String group,
@@ -63,7 +63,7 @@ public class ProductItemMeasureExcelController {
     @PostMapping("/imports")
     @SaCheckPermission(value = {"product:item:query", "product:item:techQuery", "product:item:update",
             "product:item:techSave", "product:item:import"}, type = "admin")
-    @Operation(summary = "重提款号尺寸、量体或充绒", description = "group 为 grade、fitting 或 fill。保留原 version，rows 携带 rowNumber 和 data，行主键留空表示新增。")
+    @Operation(summary = "重提款号尺寸、量体、客户尺寸或充绒", description = "group 为 grade、fitting、customer 或 fill。保留原 version，rows 携带 rowNumber 和 data，行主键留空表示新增。")
     @RepeatSubmit
     public ResponseDTO<ExcelImportResultVO<ProductItemMeasureImportDTO>> importRows(
             @PathVariable @Positive Long itemId, @PathVariable String group,

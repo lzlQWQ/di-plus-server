@@ -4,6 +4,7 @@ import static com.diluxue.diplus.boot.module.business.product.item.service.Produ
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.diluxue.diplus.base.common.auth.StpAdminUtil;
+import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.module.support.datachangelog.annotation.DataChangeAudit;
@@ -17,9 +18,12 @@ import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemDao
 import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemEntity;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemMaterialDao;
+import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemTechDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemTechLineDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemTechVersionDao;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemTechUpdateDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductTechDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemTechEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemMaterialEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemTechLineEntity;
@@ -30,7 +34,8 @@ import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperatio
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import java.util.*;
-import java.time.LocalDateTime;
+import com.diluxue.diplus.base.common.util.DateUtil;
+import lombok.extern.slf4j.Slf4j;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import jakarta.annotation.Resource;
@@ -42,6 +47,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 /** 款号独立明细。先授权款号，再复核用料来源、明细字段和动态列，按组保存。 */
 @Service
+@Slf4j
 @RequiredArgsConstructor
 public class ProductItemTechService {
     private static final String ITEM = "productItem";
@@ -59,6 +65,8 @@ public class ProductItemTechService {
     private final PageDesignService pages;
     @Resource
     private ProductItemPolicyService policy;
+    @Resource
+    private ProductItemTechDao measurements;
 
     /**
      * 复核目标款的实际写入范围及来源查看范围 -> 检查已审核模板 -> 裁掉不可填写的列和旧行身份。
@@ -162,10 +170,15 @@ public class ProductItemTechService {
     }
 
     private static boolean visible(FieldAccess fields, Group group, String key, MaterialArchive archive) {
+        // 客户尺寸依附于本款尺寸表部位，来源失权后不得通过明细、动态列或工作簿读取。
+        if (group == Group.CUSTOMER && !fields.canView(ITEM, "measurements")) return false;
         if (!group.keys.contains(key) || !fields.canView(group.resource, key)) return false;
         return switch (key) {
             case "styleColor" -> fields.canView(ITEM, "colors");
             case "styleSize" -> fields.canView(ITEM, "sizes");
+            // 关联值使用纸样编号、名称和审核状态，撤权后同时撤回选择键。
+            case "paperId" -> fields.canView(Group.PAPER.resource, "name") && fields.canView(Group.PAPER.resource, "code")
+                    && fields.canView(Group.PAPER.resource, "approvedFlag");
             case "specName" -> archive == null || fields.canView(archive.resource, "specifications");
             case "colorNumber" -> archive == null || fields.canView(archive.resource, "colors");
             default -> true;
@@ -195,14 +208,15 @@ public class ProductItemTechService {
             check(versions.insert(current) == 1, CONFLICT);
         } else {
             check(!Boolean.TRUE.equals(current.getApprovedFlag()), "技术资料已审核，请先撤审");
-            updateVersion(current);
+            updateVersion(current, false);
         }
         return current.getVersion();
     }
 
     /** 在已授权且锁定的款号内，校验分组和旧版本，撤审时用实体策略清空审核人和时间。 */
-    private void updateVersion(ProductItemTechVersionEntity current) {
+    private void updateVersion(ProductItemTechVersionEntity current, boolean expectedApproval) {
         check(versions.update(current, Wrappers.lambdaUpdate(ProductItemTechVersionEntity.class)
+                .eq(ProductItemTechVersionEntity::getApprovedFlag, expectedApproval)
                 .eq(ProductItemTechVersionEntity::getItemId, current.getItemId())
                 .eq(ProductItemTechVersionEntity::getGroupCode, current.getGroupCode())
                 .eq(ProductItemTechVersionEntity::getId, current.getId())) == 1, CONFLICT);
@@ -213,6 +227,8 @@ public class ProductItemTechService {
     @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.PRODUCT_ITEM_VALUE,
             action = DataChangeLogActionEnum.UPDATE, targetDataId = "#args[0]", operation = "变更款号技术资料审核状态")
     public ProductItemTechVO review(Long itemId, String code, Integer expected, boolean approve) {
+        // 按分组记录审批动作，具体状态由变更审计提供。
+        log.info("款号技术资料 - 变更审核状态, group: {}", code);
         var group = Group.of(code);
         check(group.reviewable(), "此分组不支持审核或撤审");
         authorize(group, false);
@@ -227,6 +243,8 @@ public class ProductItemTechService {
         check(Boolean.TRUE.equals(current.getApprovedFlag()) != approve, "审核状态已变化，请刷新后重试");
         var rows = lines.rows(itemId, group.code);
         check(!rows.isEmpty(), "请先保存技术资料");
+        // 审核重新核对主档部位，撤审允许先解除锁以修正历史资料。
+        if (approve && group == Group.CUSTOMER) checkCustomerSource(itemId, rows);
         if (approve && group.keys.contains("styleSize")) {
             var sizes = styles.readSizes(itemId, false, scope).stream()
                     .filter(size -> !Boolean.TRUE.equals(size.getDisabledFlag()))
@@ -234,12 +252,28 @@ public class ProductItemTechService {
             check(rows.stream().allMatch(row -> row.getStyleSize() == null || sizes.contains(row.getStyleSize())),
                     "款码已停用或变化，请先调整技术资料");
         }
+        // 同款写操作共用款号行锁。图样仍引用已审纸样时，必须先在图样页解除关联。
+        if (group == Group.PAPER) {
+            if (approve) {
+                // 文件删除后不能将失效资料转为已审。
+                paperFiles(rows.stream().map(ProductItemTechLineEntity::getPaperFile).toList(), false, true);
+                // 复核已上传的预览图，不要求审核人有上传权。
+                var images = rows.stream().map(ProductItemTechLineEntity::getPicture).filter(Objects::nonNull).distinct().toList();
+                check(pictures(images, false).size() == images.size(), "纸样图片已失效，请先调整纸样");
+            } else {
+                // 仅判断是否被引用，不输出图样编号或其他未授权内容。
+                check(lines.rows(itemId, Group.PATTERN.code).stream().noneMatch(r -> r.getPaperId() != null),
+                        "纸样正在使用，请先解除图样关联");
+            }
+        }
+        // 操作人由当前授权身份决定。
         Long actor = RequestUtil.getRequestUserId();
         permit(actor != null && actor > 0);
         current.setApprovedFlag(approve);
         current.setApproverId(approve ? actor : null);
-        current.setApproveTime(approve ? LocalDateTime.now() : null);
-        updateVersion(current);
+        current.setApproveTime(approve ? DateUtil.now() : null);
+        // 以预期原状态和版本同时约束变更。
+        updateVersion(current, !approve);
         var output = project(itemId, group, rows, Collections.emptyMap(), current.getVersion(), Set.of());
         output.setApprovedFlag(approve);
         return output;
@@ -308,9 +342,76 @@ public class ProductItemTechService {
         }
         var previews = pictures(projected.stream().map(ProductItemTechVO.Row::getPicture).toList(), false);
         projected.forEach(row -> row.setPictureFile(previews.get(row.getPicture())));
+        if (group == Group.PAPER) {
+            // 只查询已投影的文件，未授权行不接触文件对象。
+            var documents = paperFiles(projected.stream().map(ProductItemTechVO.Row::getPaperFile).toList(), false, false);
+            // 保留原文件显示，下载仍由公共文件组件处理。
+            projected.stream().filter(row -> row.getPaperFile() != null)
+                    .forEach(row -> row.setPaperFileInfo(documents.get(row.getPaperFile())));
+        }
         pages.fillRows(ITEM, itemId, group.section, projected, ProductItemTechVO.Row::getId);
         output.setRows(projected);
         return output;
+    }
+
+    /**
+     * 下载、签名及重新关联时复核技术文件归属。取得资料列查看权 -> 查询有效范围内的来源 -> 历史绑定或越权时拒绝。
+     * @param fileKey 文件服务提供的对象键，禁止传文件展示地址
+     * @throws BusinessException 没有可见来源
+     */
+    public void checkFileAccess(String fileKey) {
+        // 未授予技术资料查询时保留空白名单，仍检查该文件是否存在历史归属。
+        var allowed = new HashSet<String>();
+        if (StpAdminUtil.hasPermission("product:item:query") && StpAdminUtil.hasPermission("product:item:techQuery")) {
+            // 按技术组的实际列复用读投影规则，不允许用图片查看权下载纸样原件。
+            for (var group : Group.values()) {
+                if (visible(group, "picture", null)) allowed.add(group.code + ".picture");
+            }
+            if (visible(Group.PAPER, "paperFile", null)) allowed.add(Group.PAPER.code + ".paperFile");
+        }
+        // 查询时保留已移除绑定，退回普通文件权限只适用于从未绑定过的文件。
+        int access = lines.fileAccess(fileKey, resolver.read(DataScopeTypeEnum.PRODUCT_ITEM), allowed);
+        permit(access == 0 || access == 2);
+        if (access == 2) RequestUtil.verifyCurrentSession();
+    }
+
+    /**
+     * 复用旧文件之前核对来源。先验款图和技术附件 -> 再验技术组文件，任一来源类别拒绝即终止保存。
+     * @param file 文件服务返回的原件或图片
+     */
+    private void checkNewBinding(FileVO file) {
+        // 空对象键无法复核来源，拒绝关联。
+        check(file.getFileKey() != null && !file.getFileKey().isBlank(), "文件缺少有效存储键");
+        // 技术保存已要求款号查询，仍需逐列校验原图、款色、套装及附件授权。
+        int access = styles.imageAccess(file.getFileKey(), resolver.read(DataScopeTypeEnum.PRODUCT_ITEM),
+                fields.canView(ITEM, "images"), fields.canView(ITEM, "colors"),
+                fields.canView(ITEM, "parts"), fields.canView(ITEM, "attachments"));
+        permit(access == 0 || access == 2);
+        // 防止通过已知主键从不可读的技术分组重新挂接文件。
+        checkFileAccess(file.getFileKey());
+    }
+
+    /**
+     * 更新技术资料文件归属。对有文件列的分组停用当前关系 -> 按最终行去重 -> 恢复仍在使用的各列绑定。
+     * @param itemId 已锁定的款号
+     * @param group 已校验分组
+     * @param rows 整组最终内容，包含未经更改的隐藏字段
+     */
+    private void syncFiles(Long itemId, Group group, List<ProductItemTechLineEntity> rows) {
+        // 只有含图片的组有文件绑定，纸样另有独立原件。
+        if (!group.keys.contains("picture")) return;
+        // 保留删除关系。当前组事务回滚时绑定与业务行一起恢复。
+        lines.retireFiles(itemId, group.code);
+        // 同组同字段内多个行复用同图时只存一份绑定。
+        var images = rows.stream().map(ProductItemTechLineEntity::getPicture).filter(Objects::nonNull)
+                .map(Long::valueOf).collect(Collectors.toSet());
+        if (!images.isEmpty()) lines.bindFiles(itemId, group.code, "picture", images);
+        if (group == Group.PAPER) {
+            // 原件权限独立于预览图。
+            var documents = rows.stream().map(ProductItemTechLineEntity::getPaperFile).filter(Objects::nonNull)
+                    .map(Long::valueOf).collect(Collectors.toSet());
+            if (!documents.isEmpty()) lines.bindFiles(itemId, group.code, "paperFile", documents);
+        }
     }
 
     /** 新关联只开放通用文件夹和本人上传的图片，文件管理员可复用通用图片。 */
@@ -322,6 +423,45 @@ public class ProductItemTechService {
                     || file.getCreateBy() != null && file.getCreateBy().equals(RequestUtil.getRequestUserId()));
     }
 
+    /**
+     * 纸样原件只返回文件展示字段。去重 -> 校验普通目录及新增文件的归属 -> 读时略过失效值，写入或审核时拒绝失效引用。
+     * @param keys 由纸样授权行取得的文件编号
+     * @param bind 是否正在新增绑定
+     * @param required 完整性检查开关
+     * @return 文件编号对应的展示数据
+     */
+    private Map<String, FileVO> paperFiles(List<String> keys, boolean bind, boolean required) {
+        // 同一文件在组内只校验一次，避免逐行请求。
+        var ids = keys.stream().filter(Objects::nonNull).map(NumberUtils::toLong).distinct().toList();
+        if (ids.isEmpty()) return Map.of();
+        // 拦截溢出和非法文件编号。
+        check(ids.stream().allMatch(id -> id > 0), "纸样文件编号无效");
+        // 新增绑定需要上传和文件归属校验，普通读取与审批按纸样字段权。
+        if (bind) permit(StpAdminUtil.hasPermission("support:file:upload"));
+        // 仅返回文件预览组件需要的内容。
+        var result = new HashMap<String, FileVO>();
+        // 文件服务负责排除已删除对象。
+        for (var file : files.getFileListByIds(ids)) {
+            // 普通目录仅允许本人上传或文件管理人员选择的原件。
+            if (!FileFolderTypeEnum.COMMON.equalsValue(file.getFolderType())) continue;
+            if (bind && !StpAdminUtil.hasPermission("support:file:query")
+                    && (file.getCreateBy() == null || !file.getCreateBy().equals(RequestUtil.getRequestUserId()))) continue;
+            // 仅在建立新关系时要求旧来源可读。
+            if (bind) checkNewBinding(file);
+            // 去掉上传人、存储路径等无关信息。
+            var preview = new FileVO();
+            preview.setId(file.getId());
+            preview.setFileName(file.getFileName());
+            preview.setFileType(file.getFileType());
+            preview.setFileUrl(file.getFileUrl());
+            result.put(file.getId().toString(), preview);
+        }
+        // 任一失效则整组回滚。
+        if (required) check(result.size() == ids.size(), "纸样文件不存在或无权引用");
+        return result;
+    }
+
+    /** 图片按组批量解析，原始文件另行处理。 */
     private Map<String, FileVO> pictures(List<String> keys, boolean validate) {
         Map<String, FileVO> result = new HashMap<>();
         var ids = keys.stream().filter(Objects::nonNull).map(NumberUtils::toLong).distinct().toList();
@@ -329,6 +469,8 @@ public class ProductItemTechService {
         check(ids.stream().allMatch(id -> id > 0), "图片文件编号无效");
         for (var file : files.getFileListByIds(ids)) {
             if (!usableImage(file, validate)) continue;
+            // 图片可来自历史上传，按绑定前的归属复核。
+            if (validate) checkNewBinding(file);
             var preview = new FileVO();
             preview.setId(file.getId());
             preview.setFileType(file.getFileType());
@@ -390,6 +532,8 @@ public class ProductItemTechService {
     @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.PRODUCT_ITEM_VALUE,
             action = DataChangeLogActionEnum.UPDATE, targetDataId = "#args[0]", operation = "修改款号技术资料")
     public ProductItemTechVO update(Long itemId, String code, ProductItemTechUpdateDTO input) {
+        // 只记录分组，不打印技术资料、计价信息或文件内容。
+        log.info("款号技术资料 - 保存分组, group: {}", code);
         var group = Group.of(code);
         authorize(group, true);
         var scope = resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM);
@@ -407,15 +551,22 @@ public class ProductItemTechService {
 
         var colors = new HashSet<String>();
         var sizes = new HashSet<String>();
-        if (group.keys.contains("styleSize") && !input.getRows().isEmpty()) {
-            if (group == Group.CONSUMPTION) styles.readColors(itemId, false, scope).stream().filter(c -> !Boolean.TRUE.equals(c.getDisabledFlag()))
+        // 标准包装和报关资料同样只能引用本款启用的颜色。
+        if (group.keys.contains("styleColor") && !input.getRows().isEmpty()) {
+            styles.readColors(itemId, false, scope).stream().filter(c -> !Boolean.TRUE.equals(c.getDisabledFlag()))
                     .forEach(c -> colors.add(c.getCode()));
+        }
+        if (group.keys.contains("styleSize") && !input.getRows().isEmpty()) {
             styles.readSizes(itemId, false, scope).stream().filter(s -> !Boolean.TRUE.equals(s.getDisabledFlag()))
                     .forEach(s -> sizes.add(s.getCode()));
         }
 
         var cells = new HashSet<Cell>();
         var additions = new ArrayList<String>();
+        // 只对新增或替换的原件检查上传人，避免无关编辑重新绑定历史资料。
+        var documents = new ArrayList<String>();
+        // 按本次实际变更的纸样行计数，单行同时绑原件和图不属于批量。
+        int paperBindings = 0;
         var result = new ArrayList<ProductItemTechLineEntity>();
         var changedRows = new ArrayList<ProductItemTechLineEntity>();
         int previousIndex = -1;
@@ -441,9 +592,14 @@ public class ProductItemTechService {
             var oldPicture = old == null ? null : old.getPicture();
             var data = merge(group, row, old, key -> writable(group, key, archive, old == null));
             if (data.getPicture() != null && !data.getPicture().equals(oldPicture)) additions.add(data.getPicture());
+            // 在已授权合并值上校验，未提交的旧款色不被强行清空。
+            if (!Objects.equals(oldColor, data.getStyleColor())) check(data.getStyleColor() == null || colors.contains(data.getStyleColor()), "请选择本款启用的款色");
+            // 原件与预览图分开复核，不能用预览图写权替代原件写权。
+            if (data.getPaperFile() != null && (old == null || !data.getPaperFile().equals(old.getPaperFile()))) documents.add(data.getPaperFile());
+            // 普通整组保存也必须检查批量权限，不能通过逐行字段绕过。
+            if (group == Group.PAPER && (data.getPaperFile() != null && (old == null || !data.getPaperFile().equals(old.getPaperFile()))
+                    || data.getPicture() != null && !data.getPicture().equals(oldPicture))) paperBindings++;
             if (group == Group.CONSUMPTION) {
-                // 停用后只允许保留原行上的原值，不能将其复制到新行。
-                if (!Objects.equals(oldColor, data.getStyleColor())) check(data.getStyleColor() == null || colors.contains(data.getStyleColor()), "请选择本款启用的款色");
                 checkSnapshot(data, sources.get(data.getMaterialLineId()).getSnapshot());
                 check(cells.add(new Cell(data.getSchemeName(), data.getMaterialLineId(), data.getStyleColor(), data.getStyleSize())),
                         "同一方案、用料、款色和款码不能重复");
@@ -467,13 +623,69 @@ public class ProductItemTechService {
             permit(group.keys.stream().allMatch(key -> writable(group, key, archive, false)));
         }
         if (group == Group.BOX) checkBoxes(result);
+        // 按整组最终值校验，原有行与新增行不能重复占用一个部位。
+        if (group == Group.CUSTOMER && !result.isEmpty()) checkCustomerSource(itemId, result);
+        // 组内去重、关联有效性和原件检查均在落库前完成。
+        checkTechnicalKeys(group, result);
+        if (group == Group.PATTERN && result.stream().anyMatch(r -> r.getPaperId() != null)) {
+            // 原行省略关联时按数据库保留，修改关联则在 merge 中核对双方字段权限。
+            var paper = version(itemId, Group.PAPER);
+            check(paper != null && Boolean.TRUE.equals(paper.getApprovedFlag()), "请选择本款已审核的纸样");
+            // 按本款和分组取所有有效纸样，拒绝跨款、伪造或失效主键。
+            var ids = lines.rows(itemId, Group.PAPER.code).stream().map(ProductItemTechLineEntity::getId).collect(Collectors.toSet());
+            check(result.stream().allMatch(r -> r.getPaperId() == null || ids.contains(r.getPaperId())), "请选择本款已审核的纸样");
+        }
+        // 验证批量上传文件及图片，失败时整单回滚。
+        if (paperBindings > 1) permit(StpAdminUtil.hasPermission("product:item:paperBatch"));
+        paperFiles(documents, true, true);
         pictures(additions, true);
         persist(itemId, group, changedRows, original.keySet());
+        // 同事务维护归属，清空整组时保留已移除记录。
+        if (!changedRows.isEmpty() || !original.isEmpty()) syncFiles(itemId, group, result);
         boolean extensionsChanged = pages.saveRows(ITEM, itemId, group.section, input.getRows(),
                 input.getRows().stream().map(ProductItemTechUpdateDTO.Row::getId).toList(),
                 result.stream().map(ProductItemTechLineEntity::getId).toList(), false);
         check(extensionsChanged || !changedRows.isEmpty() || !original.isEmpty(), "技术资料没有变化，无需保存");
         return project(itemId, group, result, sources, version, Set.of());
+    }
+
+    /**
+     * 已锁定授权款号 -> 重读尺寸表 -> 校验每个客户尺寸格的来源和唯一性。
+     * @param itemId 当前款号
+     * @param rows 合并或待审的客户尺寸行
+     */
+    private void checkCustomerSource(Long itemId, List<ProductItemTechLineEntity> rows) {
+        // 与主档共用同一款号锁，尺寸表存储于主档技术资料 JSON。
+        var tech = measurements.selectOne(Wrappers.lambdaQuery(ProductItemTechEntity.class)
+                .select(ProductItemTechEntity::getMeasurements)
+                .eq(ProductItemTechEntity::getId, itemId));
+        // 来源缺失时不允许用推码、量体或其他款号补齐。
+        check(tech != null && tech.getMeasurements() != null, "请先保存本款尺寸表");
+        // 同一部位可用于多个款码，客户尺寸按部位归并。
+        checkCustomerRows(rows, positions(tech.getMeasurements()));
+    }
+
+    /**
+     * 主档更新时检查客户尺寸反向引用。获取当前客户尺寸引用 -> 检查拟保留的部位 -> 拒绝悬挂引用。
+     * @param itemId 已经通过记录范围检查并锁定的款号
+     * @param next 更新后的本款尺寸表，移除最后一个被引用的部位时失败
+     */
+    public void checkCustomerPositions(Long itemId, List<ProductTechDTO.Measurement> next) {
+        // 反查只需要部位名称，不返回任何客户人员或尺寸资料。
+        var used = lines.selectList(Wrappers.lambdaQuery(ProductItemTechLineEntity.class)
+                .select(ProductItemTechLineEntity::getName)
+                .eq(ProductItemTechLineEntity::getItemId, itemId)
+                .eq(ProductItemTechLineEntity::getGroupCode, Group.CUSTOMER.code));
+        // 仅检查现存行，已移除的客户尺寸不再阻挡主档操作。
+        var kept = positions(next);
+        // 业务错误不带出无权查看的原文。
+        check(used.stream().allMatch(row -> kept.contains(row.getName())), "存在被客户尺寸引用的部位，请先调整客户尺寸");
+    }
+
+    /** 取尺寸表部位 -> 消除首尾空格及跨款码重名 -> 返回客户尺寸选项集。 */
+    private static Set<String> positions(List<ProductTechDTO.Measurement> rows) {
+        // 聚合规则与页面部位选择器一致。
+        return rows.stream().map(row -> row.getPosition().strip()).collect(Collectors.toSet());
     }
 
     /** 在已持有的授权主档行锁内，变更仅限当前款号与分组的原主键。 */

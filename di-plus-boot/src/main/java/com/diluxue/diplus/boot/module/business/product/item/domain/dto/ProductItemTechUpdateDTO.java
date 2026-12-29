@@ -19,6 +19,7 @@ import java.io.IOException;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import lombok.Data;
@@ -99,6 +100,40 @@ public class ProductItemTechUpdateDTO {
         /** 国家地区。 */
         @Size(max = 100)
         private String country;
+        /** 配发件数，精确接收十进制整数，避免浮点输入静默截断。 */
+        @JsonSerialize(using = DecimalText.class)
+        @PositiveOrZero @Digits(integer = 10, fraction = 0) @DecimalMax("4294967295")
+        private BigDecimal issueQty;
+        /** 洗涤图示名称。 */
+        @Size(max = 120)
+        private String washSymbol;
+        /** 面料成分。 */
+        @Size(max = 300)
+        private String composition;
+        /** 英文品名。 */
+        @Size(max = 200)
+        private String englishName;
+        /** 报关单位。 */
+        @Size(max = 40)
+        private String customsUnit;
+        /** 吊牌费率（%）。 */
+        @JsonSerialize(using = DecimalText.class)
+        @PositiveOrZero @Digits(integer = 6, fraction = 6)
+        private BigDecimal tagRate;
+        /** 报关换算公式。 */
+        @Size(max = 300)
+        private String formula;
+        /** 制版日期。 */
+        private LocalDate paperDate;
+        /** 纸样原文件。 */
+        @Pattern(regexp = "[1-9][0-9]{0,18}")
+        private String paperFile;
+        /** 关联纸样。 */
+        @Positive @SerializeAsString
+        private Long paperId;
+        /** 图样工艺要求。 */
+        @Size(max = 300)
+        private String processRemark;
         /** 图片文件。 */
         @Pattern(regexp = "[1-9][0-9]{0,18}")
         private String picture;
@@ -177,6 +212,27 @@ public class ProductItemTechUpdateDTO {
         /** 部门。 */
         @Size(max = 100)
         private String departmentName;
+        /** 内部裁剪号。 */
+        @Size(max = 50)
+        private String internalCutNo;
+        /** 配套号。 */
+        @Size(max = 50)
+        private String matchNo;
+        /** 部门号。 */
+        @Size(max = 50)
+        private String deptNo;
+        /** 裁剪号。 */
+        @Size(max = 50)
+        private String cutNo;
+        /** 性别。 */
+        @Size(max = 4)
+        private String sex;
+        /** 配置。 */
+        @Size(max = 50)
+        private String deploy;
+        /** 客户尺寸原文。 */
+        @Size(max = 50)
+        private String sizeText;
         /** 面积。 */
         @JsonSerialize(using = DecimalText.class)
         @PositiveOrZero @Digits(integer = 8, fraction = 4)

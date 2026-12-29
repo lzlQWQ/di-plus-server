@@ -41,7 +41,14 @@ public class ProductItemMeasureExcelService {
         LABELS.put("personName", "姓名");
         LABELS.put("personCode", "工号");
         LABELS.put("departmentName", "部门");
+        LABELS.put("internalCutNo", "内部裁剪号");
+        LABELS.put("matchNo", "配套号");
+        LABELS.put("deptNo", "部门号");
+        LABELS.put("cutNo", "裁剪号");
+        LABELS.put("sex", "性别");
+        LABELS.put("deploy", "配置");
         LABELS.put("name", "部位");
+        LABELS.put("sizeText", "客户尺寸原文");
         LABELS.put("styleSize", "款码");
         LABELS.put("measureUnit", "尺寸单位");
         LABELS.put("measureValue", "尺寸");
@@ -59,11 +66,13 @@ public class ProductItemMeasureExcelService {
         LABELS.put("remark", "备注");
     }
 
-    /** 只接受本次开放的三个分组。 */
+    /** 只接受支持独立尺寸工作簿的分组。 */
     private static final Map<Group, String> SHEETS = Map.of(
+            Group.CUSTOMER, "客户尺寸",
             Group.GRADE, "分码尺寸", Group.FITTING, "定制量体", Group.FILL, "充绒明细");
     /** 新增所需的业务列。 */
     private static final Map<Group, Set<String>> REQUIRED = Map.of(
+            Group.CUSTOMER, Set.of("internalCutNo", "personName", "name", "sizeText"),
             Group.GRADE, Set.of("name", "styleSize", "measureUnit", "measureValue"),
             Group.FITTING, Set.of("personName", "name", "measureUnit", "measureValue"),
             Group.FILL, Set.of("name", "styleSize", "fillArea", "fillRate"));
@@ -83,6 +92,8 @@ public class ProductItemMeasureExcelService {
     /** 导入与导出采用同一投影。只读列原样保留不算修改，变更时另查新增或修改权限。 */
     private List<String> visible(Group group) {
         check(SHEETS.containsKey(group), "此分组不支持尺寸、量体或充绒表格");
+        // 与页面、通知共用尺寸表来源权限，模板和文件都不得暴露未授权的客户部位。
+        if (group == Group.CUSTOMER) permit(fields.canView("productItem", "measurements"));
         var keys = LABELS.keySet().stream().filter(key -> {
             if (!fields.canView(group.resource, key)) return false;
             if ("fillWeight".equals(key)) return group == Group.FILL
@@ -174,7 +185,9 @@ public class ProductItemMeasureExcelService {
             if (keys.contains("measureUnit")) instructions.add("新增单位填写 cm 或 in。已有行不能通过 Excel 更换单位，请在页面「换算单位」后保存并重新导出。");
             instructions.addAll(List.of("本组累计最多 200 行。新增行留空前四列，修改原行请从最新导出文件填写，保留前四列不变。",
                     "空白保留原值，#清空# 清空可选项，未列出的行保留。只读和无修改权的列请留空或保持原值。",
-                    "尺寸须为正数，档差可为负，其余数值非负，最多 8 位整数、4 位小数。"));
+                    group == Group.CUSTOMER
+                            ? "客户尺寸原文按文本填写。每个内部裁剪号与本款尺寸表中的部位组合仅一行，人员信息须一致。"
+                            : "尺寸须为正数，档差可为负，其余数值非负，最多 8 位整数、4 位小数。"));
             return instructions;
         }
 

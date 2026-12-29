@@ -111,6 +111,29 @@ class ProductItemMeasureExcelServiceTest {
         verify(pages).notifySuccess("productItem", "techGrade", List.of(15L));
     }
 
+    /** 校验客户裁剪号 -> 保留前导零和尺寸原文 -> 来源失权后拒绝重提。 */
+    @Test
+    void customerImportPreservesTextAndChecksSourceAndRequiredFields() {
+        // 模拟客户发来的含分数且未标单位的尺寸值。
+        var row = new ProductItemMeasureImportDTO();
+        row.setPersonName("测试");
+        row.setName("腰围");
+        row.setSizeText("32 1/4");
+        var importer = service.importer(15L, "customer", 7);
+        assertEquals(1, importer.importRows(request(row)).getInvalidCount());
+        verify(tech, never()).update(any(), any(), any());
+        row.setInternalCutNo("0001");
+        assertEquals(1, importer.importRows(request(row)).getSavedCount());
+        var capture = ArgumentCaptor.forClass(ProductItemTechUpdateDTO.class);
+        verify(tech).update(eq(15L), eq("customer"), capture.capture());
+        var added = capture.getValue().getRows().getLast();
+        assertEquals("0001", added.getInternalCutNo());
+        assertEquals("32 1/4", added.getSizeText());
+        verify(pages).notifySuccess("productItem", "techCustomer", List.of(15L));
+        when(fields.canView("productItem", "measurements")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> service.importer(15L, "customer", 7));
+    }
+
     @Test
     void changingUnitsInOriginalRowsRequiresExplicitConversionOutsideExcel() {
         for (var group : List.of("grade", "fitting")) {
@@ -180,6 +203,44 @@ class ProductItemMeasureExcelServiceTest {
         fill.setFillWeight("1");
         assertEquals(1, service.importer(15L, "fill", 7).importRows(request(fill)).getInvalidCount());
         verify(tech, never()).update(any(), any(), any());
+    }
+
+    /** 导出受限客户尺寸工作簿 -> 修改客户原文 -> 完整导入并确认只回写可见差异。 */
+    @Test
+    void customerWorkbookRetainsTextAndDoesNotExposeHiddenSex() throws Exception {
+        // 使用真实 xlsx 编解码，工号及内部裁剪号不应丢失前导零。
+        var row = detail.getRows().getFirst();
+        row.setInternalCutNo("0001");
+        row.setPersonCode("0008");
+        row.setPersonName("测试");
+        row.setSex("保密");
+        row.setSizeText("02 1/2");
+        detail.setRows(List.of(row));
+        when(fields.canView("productItemTechCustomer", "sex")).thenReturn(false);
+        var response = new MockHttpServletResponse();
+        try (var session = mockStatic(RequestUtil.class)) {
+            service.exportExcel(15L, "customer", response);
+        }
+        // 检查列投影，将旧单元格替换为客户提供的新值。
+        var out = new ByteArrayOutputStream();
+        try (var book = new XSSFWorkbook(new ByteArrayInputStream(response.getContentAsByteArray()))) {
+            var sheet = book.getSheetAt(0);
+            assertEquals(15, sheet.getRow(0).getLastCellNum());
+            assertEquals("0008", sheet.getRow(1).getCell(5).getStringCellValue());
+            assertEquals("0001", sheet.getRow(1).getCell(7).getStringCellValue());
+            assertEquals("配置", sheet.getRow(0).getCell(11).getStringCellValue());
+            assertEquals("02 1/2", sheet.getRow(1).getCell(13).getStringCellValue());
+            sheet.getRow(1).removeCell(sheet.getRow(1).getCell(13));
+            sheet.getRow(1).createCell(13).setCellValue("02 3/4");
+            book.write(out);
+        }
+        // 校验工作簿回传及写入授权投影。
+        var file = new MockMultipartFile("file", "customer.xlsx", null, out.toByteArray());
+        assertEquals(1, service.importer(15L, "customer", 7).importExcel(file).getSavedCount());
+        verify(tech).update(eq(15L), eq("customer"), argThat(input -> {
+            var patch = input.getRows().getFirst();
+            return "02 3/4".equals(patch.getSizeText()) && patch.getSex() == null && patch.getPersonCode() == null;
+        }));
     }
 
     @Test
