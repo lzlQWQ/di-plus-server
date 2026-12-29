@@ -69,17 +69,25 @@ public class FinishedInspectionController {
         return ResponseDTO.ok(service.history(id));
     }
 
-    /** 初检从制单配码带入，复检由原单定位并按送检日匹配客户方案。 */
+    /** 打印前重新核对权限和业务范围，只返回纸面内容。 */
+    @GetMapping("/{id}/paper")
+    @SaCheckPermission(value = {"quality:finished:query", "quality:finished:print"}, type = "admin")
+    @Operation(summary = "打印成品检验单")
+    public ResponseDTO<List<ExcelUtil.DynamicColumn>> queryPaper(@PathVariable @Positive Long id) {
+        return ResponseDTO.ok(service.paper(id));
+    }
+
+    /** 初检从制单或样品订单配码带入，复检由原单定位并按送检日匹配客户方案。 */
     @GetMapping("/preview")
     @SaCheckPermission(value = "quality:finished:query", type = "admin")
     @Operation(summary = "预览成品检验项目和客户方案")
     public ResponseDTO<FinishedInspectionVO> queryPreview(@Valid @ModelAttribute FinishedInspectionQueryDTO.Preview input) {
-        return ResponseDTO.ok(new FinishedInspectionVO(service.preview(input.mpsId(), input.mpsLineId(),
+        return ResponseDTO.ok(new FinishedInspectionVO(service.preview(input.mpsId(), input.mpsLineId(), input.sampleId(), input.sampleLineId(),
                 input.parentId(), input.date())));
     }
 
     /**
-     * 新建成品检验单，在业务事务中核验制单、单据范围及版本。
+     * 新建成品检验单，在业务事务中核验来源、单据范围及版本。
      * @param input 检验草稿
      * @return 当前检验单主键
      */
@@ -93,7 +101,7 @@ public class FinishedInspectionController {
     }
 
     /**
-     * 修改成品检验草稿，在业务事务中核验制单、单据范围及版本。
+     * 修改成品检验草稿，在业务事务中核验来源、单据范围及版本。
      * @param input 检验草稿
      * @return 当前检验单主键
      */
@@ -107,7 +115,7 @@ public class FinishedInspectionController {
     }
 
     /**
-     * 复检不合格成品，在业务事务中核验制单、单据范围及版本。
+     * 复检不合格成品，在业务事务中核验来源、单据范围及版本。
      * @param input 检验草稿
      * @return 当前检验单主键
      */
@@ -121,7 +129,7 @@ public class FinishedInspectionController {
     }
 
     /**
-     * 审核成品检验单，在业务事务中核验制单、单据范围及版本。
+     * 审核成品检验单，在业务事务中核验来源、单据范围及版本。
      * @param input 检验单及版本
      * @return 当前检验单主键
      */
@@ -135,7 +143,7 @@ public class FinishedInspectionController {
     }
 
     /**
-     * 反审成品检验单，在业务事务中核验制单、单据范围及版本。
+     * 反审成品检验单，在业务事务中核验来源、单据范围及版本。
      * @param input 检验单及版本
      * @return 当前检验单主键
      */
@@ -149,7 +157,7 @@ public class FinishedInspectionController {
     }
 
     /**
-     * 作废成品检验单，在业务事务中核验制单、单据范围及版本。
+     * 作废成品检验单，在业务事务中核验来源、单据范围及版本。
      * @param input 检验单及版本
      * @return 当前检验单主键
      */
@@ -183,7 +191,7 @@ public class FinishedInspectionController {
             return;
         }
         // 单头、检验明细字段均来自按权限裁剪的动态列，无未过滤的固定模型。
-        ExcelUtil.exportExcelWithDynamicColumns(response, "成品检验单.xlsx", null, sheet.rows(), sheet.columns());
+        ExcelUtil.exportExcelWithDynamicColumns(response, Boolean.TRUE.equals(query.getGroupByMps()) ? "制单初检汇总.xlsx" : "成品检验单.xlsx", null, sheet.rows(), sheet.columns());
     }
 
     /**

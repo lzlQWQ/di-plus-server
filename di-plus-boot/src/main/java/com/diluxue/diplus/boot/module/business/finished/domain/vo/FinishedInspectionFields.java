@@ -15,6 +15,51 @@ public final class FinishedInspectionFields {
     /** 录入检验数据。 */
     @FieldResource(value = "finishedInspectionCreate", name = "成品检验单·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class Create {
+        /** 选用检验项目。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "选用检验项目", editable = true, order = 710)
+        private Boolean criterionId;
+        /** 项目判定。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "项目判定", editable = true, order = 720)
+        private Boolean resultStatus;
+        /** 项目实拍图片。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "项目实拍图片", editable = true, order = 730)
+        private Boolean resultImages;
+        /** 产前图片。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "产前图片", editable = true, order = 640)
+        private Boolean prenatalImages;
+        /** 检验工艺部位。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "检验工艺部位", editable = true, order = 660)
+        private Boolean craftPosition;
+        /** 工艺图片。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "工艺图片", editable = true, order = 670)
+        private Boolean craftImages;
+        /** 本轮用料已检。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "本轮用料已检", editable = true, order = 680)
+        private Boolean bomInspected;
+        /** 样品订单。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "样品订单", editable = true, order = 500)
+        private Boolean sampleId;
+        /** 样品配码。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "样品配码", editable = true, order = 510)
+        private Boolean sampleLineId;
+        /** 检验阶段。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "检验阶段", editable = true, order = 530)
+        private Boolean inspectionStage;
+        /** 轻微缺陷数。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "轻微缺陷数", editable = true, order = 540)
+        private Boolean minorQty;
+        /** 严重缺陷数。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "严重缺陷数", editable = true, order = 550)
+        private Boolean majorQty;
+        /** 洗后实测尺寸。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "洗后实测尺寸", editable = true, order = 570)
+        private Boolean washActual;
+        /** 项目轻微缺陷数。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "项目轻微缺陷数", editable = true, order = 590)
+        private Boolean minorDefects;
+        /** 项目严重缺陷数。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "项目严重缺陷数", editable = true, order = 600)
+        private Boolean majorDefects;
         /** 生产制单。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "生产制单", editable = true, order = 10)
         private Boolean mpsId;
@@ -59,6 +104,78 @@ public final class FinishedInspectionFields {
     /** 查看或修改。来源、方案、日期和计算结果不能随草稿变更。 */
     @FieldResource(value = "finishedInspection", name = "成品检验单", purpose = FieldResource.Purpose.OUTPUT)
     public static class Edit {
+        /** 选用检验项目。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "选用检验项目", editable = true, order = 710)
+        private Boolean criterionId;
+        /** 项目判定。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "项目判定", editable = true, order = 720)
+        private Boolean resultStatus;
+        /** 项目实拍图片。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "项目实拍图片", editable = true, order = 730)
+        private Boolean resultImages;
+        /** 待确认标志，沿用整单结论权限。 */
+        @FieldProperty(kind = FieldProperty.Kind.MAP, value = "passed")
+        private Boolean pendingResult;
+        /** 审核人主键仅在服务端解析姓名，沿用原审计授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.MAP, value = "approvedName")
+        private Boolean approvedBy;
+        /** 产前图片。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "产前图片", editable = true, order = 640)
+        private Boolean prenatalImages;
+        /** 有产前图。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "有产前图", editable = false, order = 650)
+        private Boolean hasPrenatal;
+        /** 检验工艺部位。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "检验工艺部位", editable = true, order = 660)
+        private Boolean craftPosition;
+        /** 工艺图片。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "工艺图片", editable = true, order = 670)
+        private Boolean craftImages;
+        /** 本轮用料已检。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "本轮用料已检", editable = true, order = 680)
+        private Boolean bomInspected;
+        /** 上次已审用料状态。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "上次已审用料状态", editable = false, order = 690)
+        private Boolean priorBomInspected;
+        /** 本次审核人。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "审核人", editable = false, order = 620)
+        private Boolean approvedName;
+        /** 本次审核时间。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "审核时间", editable = false, order = 630)
+        private Boolean approvedAt;
+        /** 样品订单。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "样品订单", editable = false, order = 500)
+        private Boolean sampleId;
+        /** 样品配码。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "样品配码", editable = false, order = 510)
+        private Boolean sampleLineId;
+        /** 样品单号。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "样品单号", editable = false, order = 520)
+        private Boolean sampleNo;
+        /** 检验阶段。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "检验阶段", editable = true, order = 530)
+        private Boolean inspectionStage;
+        /** 轻微缺陷数。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "轻微缺陷数", editable = true, order = 540)
+        private Boolean minorQty;
+        /** 严重缺陷数。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "严重缺陷数", editable = true, order = 550)
+        private Boolean majorQty;
+        /** 洗后标准尺寸。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "洗后标准尺寸", editable = false, order = 560)
+        private Boolean washStandard;
+        /** 洗后实测尺寸。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "洗后实测尺寸", editable = true, order = 570)
+        private Boolean washActual;
+        /** 负公差绝对值。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "负公差绝对值", editable = false, order = 580)
+        private Boolean negativeTolerance;
+        /** 项目轻微缺陷数。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "项目轻微缺陷数", editable = true, order = 590)
+        private Boolean minorDefects;
+        /** 项目严重缺陷数。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "项目严重缺陷数", editable = true, order = 600)
+        private Boolean majorDefects;
         /** 单号。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "检验单号", editable = false, order = 130)
         private Boolean number;

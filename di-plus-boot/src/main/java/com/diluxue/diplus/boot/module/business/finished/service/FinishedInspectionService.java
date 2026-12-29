@@ -10,6 +10,9 @@ import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.BizNoUtil;
 import com.diluxue.diplus.base.common.util.PageUtil;
+import com.diluxue.diplus.base.common.util.DateUtil;
+import com.diluxue.diplus.boot.module.system.user.dao.UserDao;
+import com.diluxue.diplus.boot.module.system.user.domain.entity.UserEntity;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
 import com.diluxue.diplus.base.module.support.file.constant.FileFolderTypeEnum;
@@ -35,6 +38,7 @@ import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEnt
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemSizeDao;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemSizeEntity;
 import com.diluxue.diplus.boot.module.business.quality.service.QualityPlanService;
+import com.diluxue.diplus.boot.module.business.quality.service.QualityCriterionService;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
@@ -65,7 +69,7 @@ import static com.diluxue.diplus.boot.module.system.datascope.constant.DataScope
 @RequiredArgsConstructor
 public class FinishedInspectionService {
     /** 受控的项目类别。 */
-    enum Kind { SIZE, MATERIAL, CRAFT }
+    enum Kind { SIZE, MATERIAL, CRAFT, RESULT }
 
     /** 检验流程独立于仓储状态。 */
     enum Status { DRAFT, APPROVED, VOID }
@@ -78,11 +82,13 @@ public class FinishedInspectionService {
     private final FinishedInspectionLineDao lines;
     private final FinishedInspectionAudit audit;
     private final MpsService mps;
+    private final FinishedSampleSource samples;
     private final MpsLineDao mpsLines;
     private final TradeOrderDao production;
     private final MaterialItemDao materials;
     private final ProductItemSizeDao sizes;
     private final QualityPlanService plans;
+    private final QualityCriterionService criteria;
     private final PageDesignService design;
     private final FileService files;
     private final DataScopeOperations scopes;
@@ -90,6 +96,7 @@ public class FinishedInspectionService {
     private final FieldAccess fields;
     private final SnowflakeIdGenerator ids;
     private final BizNoUtil numbers;
+    private final UserDao users;
 
     /** 只打印预先定义的提示，不记录附件、检验结果或筛选值。 */
     static void check(boolean valid, String message) {
@@ -99,34 +106,56 @@ public class FinishedInspectionService {
     }
 
     /** 所有拒绝授权的路径使用相同提示。 */
-    private static void permit(boolean valid) {
+    static void permit(boolean valid) {
         if (valid) return;
         log.error("成品检验 - 授权校验失败, resource: {}", RESOURCE);
         throw new BusinessException(UserErrorCode.NO_PERMISSION, "请检查检验单、制单来源及字段授权");
     }
 
     /** 复用后台与开放应用当前已解析的权限。 */
-    private boolean granted(String key) {
+    static boolean granted(String key) {
         var user = RequestUtil.getRequestUser();
         var rights = RequestUtil.getUserPermission();
         return user != null && Boolean.TRUE.equals(user.getAdministratorFlag())
                 || rights != null && rights.getPermissionList() != null && rights.getPermissionList().contains(key);
     }
 
-    /** 查询、导出和变更共用同一制单引用门槛。 */
+    /** 两种来源独立授权，查询和每一条记录仍须限定到对应的授权来源。 */
+    private boolean productionAllowed() {
+        return granted("mps:order:query") && authorized("mpsId") && authorized("mpsLineId");
+    }
+
+    /** 样品来源的固定权限。 */
+    private boolean sampleAllowed() {
+        return authorized("sampleId") && authorized("sampleLineId");
+    }
+
+    /** 检验动作与来源授权缺一不可。 */
     private void require(String action) {
-        permit(granted(PREFIX + "query") && granted(PREFIX + action) && granted("mps:order:query")
-                && authorized("mpsId") && authorized("mpsLineId"));
+        permit(granted(PREFIX + "query") && granted(PREFIX + action) && (productionAllowed() || sampleAllowed()));
     }
 
     /** 业务字段、上游字段和派生值同时授权，供导出和通知复用。 */
     public boolean authorized(String key) {
+        if ("pendingResult".equals(key)) return authorized("passed");
         if (!fields.canView(RESOURCE, key)) return false;
         return switch (key) {
+            case "hasPrenatal" -> authorized("prenatalImages");
+            case "craftPosition", "craftImages", "bomInspected" -> authorized("lines");
+            case "priorBomInspected" -> authorized("bomInspected") && authorized("status");
+            case "approvedName" -> true;
+            case "criterionId" -> authorized("lines") && granted("quality:criterion:query")
+                    && List.of("name", "kind", "parentId", "disabledFlag", "accepted").stream()
+                    .allMatch(field -> fields.canView("qualityCriterion", field));
+            case "resultStatus", "resultImages" -> authorized("criterionId");
+            case "approvedAt" -> authorized("status");
+            case "sampleId", "sampleNo", "sampleLineId" -> granted("sample:order:query") && samples.allowed();
             case "mpsId", "mpsNo" -> mps.authorized("number");
             case "mpsLineId" -> mps.authorized("productionLineId");
-            case "productionNo", "itemCode", "itemName", "po", "color", "sizeName" -> mps.authorized(key);
-            case "lineQuantity" -> mps.authorized("quantity");
+            case "productionNo", "po" -> productionAllowed() && mps.authorized(key);
+            case "itemCode", "itemName", "color", "sizeName", "lineQuantity" ->
+                    mps.authorized("lineQuantity".equals(key) ? "quantity" : key)
+                            || sampleAllowed() && samples.allows(key);
             case "availableQty" -> authorized("lineQuantity") && authorized("batchQty");
             case "goodQty" -> authorized("inspectionQty") && authorized("badQty");
             case "passed" -> authorized("badQty") && authorized("qualified");
@@ -134,7 +163,9 @@ public class FinishedInspectionService {
             case "planId" -> granted("quality:plan:query") && fields.canView("qualityPlan", "kind");
             case "planName" -> authorized("planId") && fields.canView("qualityPlan", "name");
             case "requirement" -> authorized("planId") && fields.canView("qualityPlan", "requirement");
-            case "kind", "label", "standard", "tolerance", "actual", "qualified", "note" -> authorized("lines");
+            case "washStandard", "negativeTolerance" -> authorized("lines") && samples.gradeAllowed();
+            case "kind", "label", "standard", "tolerance", "actual", "qualified", "note",
+                    "washActual", "minorDefects", "majorDefects" -> authorized("lines");
             default -> true;
         };
     }
@@ -153,9 +184,52 @@ public class FinishedInspectionService {
 
     /** 制单、生产订单和款号范围在计数、分页、导出之前收敛。 */
     private LambdaQueryWrapper<FinishedInspection> visible(boolean read) {
-        var keys = mps.visibleOrderIds(read);
+        var keys = productionAllowed() ? mps.visibleOrderIds(read) : List.<Long>of();
+        var orders = sampleAllowed() ? samples.visible(read) : List.<Long>of();
         var query = scope(read);
-        return keys.isEmpty() ? query.eq(FinishedInspection::getId, 0L) : query.in(FinishedInspection::getMpsId, keys);
+        if (keys.isEmpty() && orders.isEmpty()) return query.eq(FinishedInspection::getId, 0L);
+        if (orders.isEmpty()) return query.in(FinishedInspection::getMpsId, keys);
+        if (keys.isEmpty()) return query.isNull(FinishedInspection::getMpsId).in(FinishedInspection::getSampleId, orders);
+        return query.and(q -> q.in(FinishedInspection::getMpsId, keys).or().isNull(FinishedInspection::getMpsId).in(FinishedInspection::getSampleId, orders));
+    }
+
+    /** 使用实际来源的字段权限，避免双来源账户用一方授权查看另一方。 */
+    private boolean originField(FinishedInspection doc, String key) {
+        if (!authorized(key)) return false;
+        if (doc.sampleId != null) return sampleAllowed() && samples.allows(key);
+        return productionAllowed() && mps.authorized(switch (key) {
+            case "availableQty", "lineQuantity" -> "quantity";
+            default -> key;
+        });
+    }
+
+    /** 来源锁与上游作废、生产执行共用。 */
+    private void verifySource(FinishedInspection doc, boolean lock, boolean active, boolean read) {
+        if (doc.sampleId != null) {
+            permit(sampleAllowed());
+            samples.verify(doc, lock, active, read);
+            return;
+        }
+        permit(productionAllowed());
+        var source = mps.get(doc.mpsId, lock);
+        if (active) {
+            var rows = mps.execution(source.id, source.productionId, lock);
+            check(rows.stream().anyMatch(row -> row.id.equals(doc.mpsLineId)
+                    && row.quantity.compareTo(doc.lineQuantity) == 0), SOURCE);
+        }
+    }
+
+    /** 来源和行必须同时相同，空制单主键不能令两条样品行被视为相同。 */
+    static boolean sameSource(FinishedInspection first, FinishedInspection second) {
+        return Objects.equals(first.mpsId, second.mpsId) && Objects.equals(first.mpsLineId, second.mpsLineId)
+                && Objects.equals(first.sampleId, second.sampleId) && Objects.equals(first.sampleLineId, second.sampleLineId);
+    }
+
+    /** 复检引用和送检余额按同一来源配码核算。 */
+    private LambdaQueryWrapper<FinishedInspection> bySource(LambdaQueryWrapper<FinishedInspection> query, FinishedInspection doc) {
+        if (doc.sampleId != null) return query.isNull(FinishedInspection::getMpsId).eq(FinishedInspection::getSampleId, doc.sampleId)
+                .eq(FinishedInspection::getSampleLineId, doc.sampleLineId);
+        return query.eq(FinishedInspection::getMpsId, doc.mpsId).eq(FinishedInspection::getMpsLineId, doc.mpsLineId);
     }
 
     /** 仅取已授予检验单范围的记录。调用方须复核所关联的制单。 */
@@ -171,15 +245,9 @@ public class FinishedInspectionService {
     /** 锁定上游后按原始范围重读单据，不能用关联查看权修改记录。 */
     private FinishedInspection locked(Long id, boolean active) {
         var initial = find(id, false, false);
-        var source = mps.get(initial.mpsId, true);
-        if (active) {
-            // 生产订单待调整时不能新增、审核或修改检验，允许撤回。
-            var rows = mps.execution(source.id, source.productionId, true);
-            check(rows.stream().anyMatch(row -> row.id.equals(initial.mpsLineId)
-                    && row.quantity.compareTo(initial.lineQuantity) == 0), SOURCE);
-        }
+        verifySource(initial, true, active, false);
         var doc = find(id, false, true);
-        check(doc.mpsId.equals(initial.mpsId) && doc.mpsLineId.equals(initial.mpsLineId), STALE);
+        check(sameSource(doc, initial), STALE);
         return doc;
     }
 
@@ -209,7 +277,11 @@ public class FinishedInspectionService {
 
     /** 标准和标签由多个上游字段组合，校验全部依赖后才回显项目。 */
     private boolean technical(FinishedInspectionLine line, Set<Long> allowed) {
+        if (Kind.RESULT.name().equals(line.kind)) return authorized("criterionId");
+        if (StringUtils.startsWith(line.sourceKey, "GRADE-")) return sampleAllowed() && samples.allows("sizeName") && samples.gradeAllowed();
+        if (!productionAllowed()) return false;
         return switch (Kind.valueOf(line.kind)) {
+            case RESULT -> authorized("criterionId");
             case SIZE -> mps.authorized("measurements") && mps.authorized("method") && mps.authorized("sizeCode")
                     && mps.authorized("value") && mps.authorized("tolerance") && mps.authorized("position")
                     && fields.canView("productionOrderMeasurement", "position");
@@ -225,7 +297,10 @@ public class FinishedInspectionService {
         var allowed = visibleMaterials(rows);
         permit(authorized("kind") && authorized("label") && authorized("standard") && authorized("qualified")
                 && rows.stream().allMatch(row -> technical(row, allowed) && (!Kind.SIZE.name().equals(row.kind)
-                || authorized("actual") && authorized("tolerance"))));
+                || authorized("actual") && authorized("tolerance")
+                        && (row.negativeTolerance == null || authorized("negativeTolerance"))
+                        && (row.washStandard == null || authorized("washStandard"))
+                        && (row.washActual == null || authorized("washActual")))));
     }
 
     /** 统一精度，时间使用业务界面格式。 */
@@ -236,8 +311,36 @@ public class FinishedInspectionService {
                 : value instanceof java.time.LocalDateTime time ? time.toString().replace('T', ' ') : value);
     }
 
+    /** 仅以本制单、本配码、稳定用料键追溯上次可见的已审判断，反审即回退。 */
+    private Map<Long, Boolean> priorBom(FinishedInspection doc, boolean reading) {
+        if (doc.mpsId == null || !authorized("priorBomInspected")) return Map.of();
+        var keys = doc.lines.stream().map(line -> line.bomId).filter(Objects::nonNull).distinct().toList();
+        if (keys.isEmpty()) return Map.of();
+        var previous = inspections.selectList(bySource(scope(reading), doc).select(FinishedInspection::getId)
+                .ne(doc.id != null, FinishedInspection::getId, doc.id)
+                .eq(FinishedInspection::getStatus, Status.APPROVED.name())
+                .orderByDesc(FinishedInspection::getApprovedAt, FinishedInspection::getId));
+        if (previous.isEmpty()) return Map.of();
+        var order = new HashMap<Long, Integer>();
+        previous.forEach(row -> order.put(row.id, order.size()));
+        var history = lines.selectList(Wrappers.lambdaQuery(FinishedInspectionLine.class)
+                .select(FinishedInspectionLine::getInspectionId, FinishedInspectionLine::getBomId,
+                        FinishedInspectionLine::getMaterialId, FinishedInspectionLine::getBomInspected)
+                .in(FinishedInspectionLine::getInspectionId, order.keySet())
+                .in(FinishedInspectionLine::getBomId, keys).isNotNull(FinishedInspectionLine::getBomInspected));
+        var materials = new HashMap<Long, Long>();
+        doc.lines.stream().filter(line -> line.bomId != null).forEach(line -> materials.put(line.bomId, line.materialId));
+        var result = new HashMap<Long, Boolean>();
+        history.stream().filter(row -> Objects.equals(materials.get(row.bomId), row.materialId))
+                .sorted(Comparator.comparing(row -> order.get(row.inspectionId)))
+                .forEach(row -> result.putIfAbsent(row.bomId, row.bomInspected));
+        return result;
+    }
+
     /** 仅投影已授权技术项目，不把物料主键传给前端。 */
-    private List<Map<String, Object>> projectLines(List<FinishedInspectionLine> rows) {
+    private List<Map<String, Object>> projectLines(FinishedInspection doc, boolean reading, boolean images) {
+        var rows = doc.lines;
+        var previous = images || doc.id == null ? priorBom(doc, reading) : Map.<Long, Boolean>of();
         var allowed = visibleMaterials(rows);
         // 仅完整可见时提供可编辑的来源键，避免序号或类别暴露不可见项目。
         boolean complete = authorized("kind") && rows.stream().allMatch(row -> technical(row, allowed));
@@ -250,8 +353,22 @@ public class FinishedInspectionService {
             show(data, "standard", line.standard);
             show(data, "tolerance", line.tolerance);
             show(data, "actual", line.actual);
-            show(data, "qualified", line.qualified);
+            show(data, "washStandard", line.washStandard);
+            show(data, "washActual", line.washActual);
+            show(data, "negativeTolerance", line.negativeTolerance);
+            show(data, "minorDefects", line.minorDefects);
+            show(data, "majorDefects", line.majorDefects);
+            if (Kind.RESULT.name().equals(line.kind)) {
+                show(data, "criterionId", line.criterionId);
+                if (authorized("criterionId")) data.put("criterionVersion", line.criterionVersion);
+                show(data, "resultStatus", line.resultStatus);
+                if (images) pictures(data, "resultImages", "resultFiles", line.resultImages);
+            } else show(data, "qualified", line.qualified);
             show(data, "note", line.note);
+            show(data, "craftPosition", line.craftPosition);
+            show(data, "bomInspected", line.bomInspected);
+            if (line.bomId != null) show(data, "priorBomInspected", previous.get(line.bomId));
+            if (images) pictures(data, "craftImages", "craftFiles", line.craftImages);
             if (line.rowExtensions != null) data.put("rowExtensions", line.rowExtensions);
             return data;
         }).toList();
@@ -312,6 +429,29 @@ public class FinishedInspectionService {
                 "请选择有权使用的 JPG、PNG 或 WebP 图片");
     }
 
+    /** 文件编号和临时访问地址仅在已授权的详情里出现。 */
+    private void pictures(Map<String, Object> data, String key, String name, String ids) {
+        if (!authorized(key) || StringUtils.isBlank(ids)) return;
+        show(data, key, ids);
+        data.put(name, files.getFileListByIds(imageIds(ids)).stream()
+                .filter(FinishedInspectionService::imageFile).map(FinishedInspectionService::preview).toList());
+    }
+
+    /** 审核姓名是成品检验审计字段。只按本批已授权业务记录的审核人取有效姓名，不向列表返回人员主键。 */
+    void fillApprovers(List<FinishedInspection> rows) {
+        rows.forEach(row -> row.approvedByName = null);
+        if (!authorized("approvedName")) return;
+        var keys = rows.stream().map(row -> row.approvedBy).filter(Objects::nonNull).filter(id -> id > 0).distinct().toList();
+        if (keys.isEmpty()) return;
+        var names = new HashMap<Long, String>();
+        for (var user : users.selectList(Wrappers.lambdaQuery(UserEntity.class)
+                .select(UserEntity::getId, UserEntity::getRealName)
+                .in(UserEntity::getId, keys).eq(UserEntity::getDeleted, 0))) {
+            if (StringUtils.isNotBlank(user.getRealName())) names.put(user.getId(), user.getRealName());
+        }
+        rows.forEach(row -> row.approvedByName = names.get(row.approvedBy));
+    }
+
     /** 关联记录必须在同一来源配码且本身可见，单据投影中不包含无权引用。 */
     private Map<String, Object> project(FinishedInspection doc, boolean details, boolean reading, boolean images) {
         Map<String, Object> data = new LinkedHashMap<>();
@@ -320,20 +460,31 @@ public class FinishedInspectionService {
         if (doc.id == null && doc.mpsVersion != null) data.put("mpsVersion", doc.mpsVersion);
         show(data, "number", doc.number);
         show(data, "status", doc.status);
+        if (doc.id != null) show(data, "hasPrenatal", StringUtils.isNotBlank(doc.prenatalImages));
+        show(data, "approvedName", doc.approvedByName);
+        show(data, "approvedAt", doc.approvedAt);
         show(data, "date", doc.date);
+        if (doc.id == null && doc.sampleVersion != null) data.put("sampleVersion", doc.sampleVersion);
+        if (doc.id == null && doc.gradeVersion != null) data.put("gradeVersion", doc.gradeVersion);
+        show(data, "sampleId", doc.sampleId);
+        show(data, "sampleLineId", doc.sampleLineId);
+        show(data, "sampleNo", doc.sampleNo);
+        show(data, "inspectionStage", doc.inspectionStage);
+        show(data, "minorQty", doc.minorQty);
+        show(data, "majorQty", doc.majorQty);
         show(data, "mpsId", doc.mpsId);
         show(data, "mpsLineId", doc.mpsLineId);
         show(data, "mpsNo", doc.mpsNo);
         show(data, "productionNo", doc.productionNo);
-        show(data, "itemCode", doc.itemCode);
-        show(data, "itemName", doc.itemName);
+        if (originField(doc, "itemCode")) show(data, "itemCode", doc.itemCode);
+        if (originField(doc, "itemName")) show(data, "itemName", doc.itemName);
         show(data, "po", doc.po);
-        show(data, "color", doc.color);
-        show(data, "sizeName", doc.sizeName);
-        show(data, "lineQuantity", doc.lineQuantity);
+        if (originField(doc, "color")) show(data, "color", doc.color);
+        if (originField(doc, "sizeName")) show(data, "sizeName", doc.sizeName);
+        if (originField(doc, "lineQuantity")) show(data, "lineQuantity", doc.lineQuantity);
         show(data, "batchQty", doc.batchQty);
         show(data, "inspectionQty", doc.inspectionQty);
-        boolean available = details && authorized("availableQty") && authorized("status")
+        boolean available = details && originField(doc, "availableQty") && authorized("status")
                 && (doc.id == null || Status.DRAFT.name().equals(doc.status));
         if (available && doc.parentId == null) {
             // 制单容量可能超过检验单的九位上限，预填本次可登记的最大整件数。
@@ -344,14 +495,14 @@ public class FinishedInspectionService {
         show(data, "badQty", doc.badQty);
         show(data, "goodQty", doc.goodQty);
         show(data, "passed", doc.passed);
+        show(data, "pendingResult", doc.pendingResult);
         show(data, "defect", doc.defect);
         show(data, "remark", doc.remark);
         show(data, "createTime", doc.getCreateTime());
         show(data, "updateTime", doc.getUpdateTime());
         if (doc.extensions != null) data.put("extensions", doc.extensions);
         if (doc.parentId != null && authorized("parentId")) {
-            var parent = inspections.selectOne(scope(reading).eq(FinishedInspection::getId, doc.parentId)
-                    .eq(FinishedInspection::getMpsId, doc.mpsId).eq(FinishedInspection::getMpsLineId, doc.mpsLineId));
+            var parent = inspections.selectOne(bySource(scope(reading), doc).eq(FinishedInspection::getId, doc.parentId));
             if (parent != null) {
                 show(data, "parentId", parent.id);
                 show(data, "parentNo", parent.number);
@@ -374,12 +525,11 @@ public class FinishedInspectionService {
         if (details && authorized("lines")) {
             if (doc.lines == null) doc.lines = children(doc.id);
             if (doc.id != null) design.fillRows(RESOURCE, doc.id, "lines", doc.lines, FinishedInspectionLine::getId);
-            data.put("lines", projectLines(doc.lines));
+            data.put("lines", projectLines(doc, reading, images));
         }
-        if (images && authorized("defectImages") && StringUtils.isNotBlank(doc.defectImages)) {
-            show(data, "defectImages", doc.defectImages);
-            data.put("defectFiles", files.getFileListByIds(imageIds(doc.defectImages)).stream()
-                    .filter(FinishedInspectionService::imageFile).map(FinishedInspectionService::preview).toList());
+        if (images) {
+            pictures(data, "defectImages", "defectFiles", doc.defectImages);
+            pictures(data, "prenatalImages", "prenatalFiles", doc.prenatalImages);
         }
         return data;
     }
@@ -389,6 +539,17 @@ public class FinishedInspectionService {
         require(export ? "export" : "query");
         if (!export) check(input.getPageNum() > 0 && input.getPageNum() <= 1000000 && input.getPageSize() > 0, "请核对分页条件");
         var query = visible(!export);
+        if (Boolean.TRUE.equals(input.getGroupByMps())) {
+            permit(export && productionAllowed() && authorized("mpsNo") && authorized("parentId") && authorized("status"));
+            check(input.getSampleId() == null && input.getParentId() == null, "制单汇总只统计有效制单初检");
+            query.isNotNull(FinishedInspection::getMpsId).isNull(FinishedInspection::getParentId)
+                    .ne(FinishedInspection::getStatus, Status.VOID.name());
+        }
+        if (input.getHasPrenatal() != null) {
+            permit(authorized("hasPrenatal"));
+            if (input.getHasPrenatal()) query.isNotNull(FinishedInspection::getPrenatalImages).ne(FinishedInspection::getPrenatalImages, "");
+            else query.and(q -> q.isNull(FinishedInspection::getPrenatalImages).or().eq(FinishedInspection::getPrenatalImages, ""));
+        }
         if (StringUtils.isNotBlank(input.getKeyword())) {
             permit(authorized("number"));
             query.like(FinishedInspection::getNumber, input.getKeyword().strip());
@@ -397,7 +558,14 @@ public class FinishedInspectionService {
             permit(authorized("status"));
             query.eq(FinishedInspection::getStatus, input.getStatus());
         }
-        if (input.getMpsId() != null) query.eq(FinishedInspection::getMpsId, input.getMpsId());
+        if (input.getMpsId() != null) {
+            permit(productionAllowed());
+            query.eq(FinishedInspection::getMpsId, input.getMpsId());
+        }
+        if (input.getSampleId() != null) {
+            permit(sampleAllowed());
+            query.isNull(FinishedInspection::getMpsId).eq(FinishedInspection::getSampleId, input.getSampleId());
+        }
         if (input.getParentId() != null) {
             permit(authorized("parentId"));
             var parent = inspections.selectOne(visible(!export).eq(FinishedInspection::getId, input.getParentId()));
@@ -428,7 +596,21 @@ public class FinishedInspectionService {
         if (input.getHeaderFilters() != null) {
             for (var filter : input.getHeaderFilters()) {
                 permit(authorized(filter.getField()));
+                if ("inspectionStage".equals(filter.getField())) {
+                    filter.setValue(switch (filter.getValue()) {
+                        case "初期" -> "EARLY";
+                        case "中期" -> "MIDDLE";
+                        case "尾期" -> "FINAL";
+                        default -> filter.getValue();
+                    });
+                }
                 if ("passed".equals(filter.getField())) {
+                    if ("待确认".equals(filter.getValue())) {
+                        query.eq(FinishedInspection::getPendingResult, true);
+                        filter.setValue("0");
+                    } else if ("不合格".equals(filter.getValue())) {
+                        query.eq(FinishedInspection::getPendingResult, false);
+                    }
                     filter.setValue(switch (filter.getValue()) {
                         case "合格", "是", "true" -> "1";
                         case "不合格", "否", "false" -> "0";
@@ -437,17 +619,27 @@ public class FinishedInspectionService {
                 }
             }
         }
-        PageUtil.applyHeaders(input, query, Map.of(
-                "number", FinishedInspection::getNumber, "status", FinishedInspection::getStatus,
-                "date", FinishedInspection::getDate, "batchQty", FinishedInspection::getBatchQty,
-                "inspectionQty", FinishedInspection::getInspectionQty,
-                "badQty", FinishedInspection::getBadQty, "goodQty", FinishedInspection::getGoodQty,
-                "passed", FinishedInspection::getPassed, "createTime", FinishedInspection::getCreateTime,
-                "updateTime", FinishedInspection::getUpdateTime));
+        PageUtil.applyHeaders(input, query, Map.ofEntries(
+                Map.entry("number", FinishedInspection::getNumber),
+                Map.entry("status", FinishedInspection::getStatus),
+                Map.entry("date", FinishedInspection::getDate),
+                Map.entry("inspectionStage", FinishedInspection::getInspectionStage),
+                Map.entry("batchQty", FinishedInspection::getBatchQty),
+                Map.entry("inspectionQty", FinishedInspection::getInspectionQty),
+                Map.entry("minorQty", FinishedInspection::getMinorQty),
+                Map.entry("majorQty", FinishedInspection::getMajorQty),
+                Map.entry("badQty", FinishedInspection::getBadQty),
+                Map.entry("goodQty", FinishedInspection::getGoodQty),
+                Map.entry("passed", FinishedInspection::getPassed),
+                Map.entry("createTime", FinishedInspection::getCreateTime),
+                Map.entry("updateTime", FinishedInspection::getUpdateTime)));
         var page = inspections.selectPage(new Page<>(export ? 1 : input.getPageNum(), export ? 1001 : input.getPageSize()),
                 query.orderByDesc(FinishedInspection::getCreateTime, FinishedInspection::getId));
         if (export) check(page.getTotal() <= 1000, "最多导出一千张成品检验单，请缩小筛选范围");
-        if (!page.getRecords().isEmpty()) design.fill(RESOURCE, page.getRecords());
+        if (!page.getRecords().isEmpty()) {
+            fillApprovers(page.getRecords());
+            design.fill(RESOURCE, page.getRecords());
+        }
         return page;
     }
 
@@ -462,7 +654,8 @@ public class FinishedInspectionService {
     public Map<String, Object> detail(Long id) {
         require("query");
         var doc = find(id, true, false);
-        mps.get(doc.mpsId, false);
+        verifySource(doc, false, false, true);
+        fillApprovers(List.of(doc));
         design.fill(RESOURCE, List.of(doc));
         return project(doc, true, true, true);
     }
@@ -485,8 +678,12 @@ public class FinishedInspectionService {
             if (path.startsWith("extensions.") || path.startsWith("lines.rowExtensions.")
                     || Set.of("id", "version", "lines.id").contains(path)) continue;
             String field = path.startsWith("lines.") ? path.substring("lines.".length()) : path;
-            permit(authorized(field));
+            permit(!Set.of("resultImages", "criterionId", "criterionVersion", "craftImages", "prenatalImages", "defectImages", "priorBomInspected").contains(field));
+            if (Set.of("itemCode", "itemName", "color", "sizeName", "lineQuantity", "availableQty").contains(field)) {
+                permit(originField(doc, field));
+            } else permit(authorized(field));
         }
+        fillApprovers(List.of(doc));
         design.fill(RESOURCE, List.of(doc));
         // 不生成图片临时访问地址。
         return project(doc, detail, false, false);
@@ -494,8 +691,22 @@ public class FinishedInspectionService {
 
     /** 导出数据保留当前授权的技术项目，并排除附件和数据库主键。 */
     public FinishedInspectionExcelVO workbook(FinishedInspectionQueryDTO input) {
-        var docs = search(input, true).getRecords().stream().map(doc -> project(doc, true, false, false)).toList();
+        boolean grouped = Boolean.TRUE.equals(input.getGroupByMps());
+        var docs = search(input, true).getRecords().stream().map(doc -> project(doc, !grouped, false, false)).toList();
+        if (grouped) return FinishedInspectionExcelVO.grouped(docs, this::authorized);
         return FinishedInspectionExcelVO.assemble(docs, design.schema(RESOURCE).fields(), this::authorized);
+    }
+
+    /** 打印采用原始范围重新查单，复用授权后的动态列和业务字段，无文件主键和临时链接。 */
+    @Transactional(readOnly = true)
+    public List<com.diluxue.diplus.base.common.util.ExcelUtil.DynamicColumn> paper(Long id) {
+        require("print");
+        var doc = inspections.selectOne(visible(false).eq(FinishedInspection::getId, id));
+        permit(doc != null);
+        fillApprovers(List.of(doc));
+        design.fill(RESOURCE, List.of(doc));
+        return FinishedInspectionExcelVO.assemble(List.of(project(doc, true, false, false)),
+                design.schema(RESOURCE).fields(), this::authorized).columns();
     }
 
     /** 操作历史只给出已授权检验单的有限摘要。 */
@@ -503,12 +714,12 @@ public class FinishedInspectionService {
         require("history");
         permit(authorized("status"));
         var doc = find(id, true, false);
-        mps.get(doc.mpsId, false);
+        verifySource(doc, false, false, true);
         return audit.history(doc.id);
     }
 
     /** 生成固定来源行键和次序，客户端不能新增、删除、替换检验项目。 */
-    private static FinishedInspectionLine item(List<FinishedInspectionLine> rows, Kind kind, String label, String standard) {
+    static FinishedInspectionLine item(List<FinishedInspectionLine> rows, Kind kind, String label, String standard) {
         var line = new FinishedInspectionLine();
         line.seq = rows.size() + 1;
         line.sourceKey = kind.name() + "-" + line.seq;
@@ -544,6 +755,7 @@ public class FinishedInspectionService {
             var standard = StringUtils.defaultString(material.usageName()) + " 单耗 " + material.singleQty().stripTrailingZeros().toPlainString();
             var item = item(result, Kind.MATERIAL, label, standard);
             item.materialId = material.materialId();
+            item.bomId = material.bomId();
             item.accessoryFlag = Boolean.TRUE.equals(material.accessoryFlag());
         }
         for (var craft : rows(data.crafts())) {
@@ -554,13 +766,13 @@ public class FinishedInspectionService {
     }
 
     /** 尺码名称和编码以已授权款号下的对照表转换，不从其他款号匹配。 */
-    private Set<String> sizeKeys(MpsLine line) {
+    private Set<String> sizeKeys(Long itemId, String sizeName) {
         var keys = new HashSet<String>();
-        if (StringUtils.isBlank(line.sizeName)) return keys;
-        keys.add(line.sizeName);
-        var query = Wrappers.lambdaQuery(ProductItemSizeEntity.class).eq(ProductItemSizeEntity::getItemId, line.itemId);
+        if (StringUtils.isBlank(sizeName)) return keys;
+        keys.add(sizeName);
+        var query = Wrappers.lambdaQuery(ProductItemSizeEntity.class).eq(ProductItemSizeEntity::getItemId, itemId);
         for (var size : sizes.selectList(query)) {
-            if (line.sizeName.equals(size.getName()) || line.sizeName.equals(size.getCode())) {
+            if (sizeName.equals(size.getName()) || sizeName.equals(size.getCode())) {
                 keys.add(size.getName());
                 keys.add(size.getCode());
             }
@@ -578,7 +790,12 @@ public class FinishedInspectionService {
             line.label = row.label;
             line.standard = row.standard;
             line.tolerance = row.tolerance;
+            line.negativeTolerance = row.negativeTolerance;
+            line.washStandard = row.washStandard;
             line.materialId = row.materialId;
+            line.criterionId = row.criterionId;
+            line.criterionVersion = row.criterionVersion;
+            line.bomId = row.bomId;
             line.accessoryFlag = row.accessoryFlag;
             return line;
         }).toList();
@@ -599,14 +816,14 @@ public class FinishedInspectionService {
     }
 
     /** 从已审制单带入配码和生产单客户，复检时使用上一次保存的标准。 */
-    private FinishedInspection prepare(Long mpsId, Long lineId, Long parentId, Integer parentVersion,
+    private FinishedInspection prepare(Long mpsId, Long lineId, Long sampleId, Long sampleLineId, Long parentId, Integer parentVersion,
                                        LocalDate date, boolean lock) {
         check(date != null, "请填写送检日期");
         permit(authorized("status") && authorized("lineQuantity") && authorized("date"));
         var doc = new FinishedInspection();
         if (parentId != null) {
             permit(authorized("parentId") && authorized("passed") && authorized("inspectionQty"));
-            check(mpsId == null && lineId == null, "复检不能指定其他来源");
+            check(mpsId == null && lineId == null && sampleId == null && sampleLineId == null, "复检不能指定其他来源");
             // 预览也须先复核原始范围与上游可见性，禁止泄露不可见原检验单状态。
             var parent = lock ? locked(parentId, true)
                     : inspections.selectOne(visible(false).eq(FinishedInspection::getId, parentId));
@@ -617,8 +834,24 @@ public class FinishedInspectionService {
             doc.parentId = parentId;
             mpsId = parent.mpsId;
             lineId = parent.mpsLineId;
+            sampleId = parent.sampleId;
+            sampleLineId = parent.sampleLineId;
             doc.lines = repeat(children(parentId));
         }
+        doc.date = date;
+        if (sampleId != null || sampleLineId != null) {
+            check(mpsId == null && lineId == null && sampleId != null && sampleLineId != null, "请选择唯一来源及其配码");
+            permit(sampleAllowed());
+            doc.sampleId = sampleId;
+            doc.sampleLineId = sampleLineId;
+            var sample = samples.verify(doc, lock, true, false);
+            if (doc.lines == null) samples.captureGrade(doc, sample.styleId, sizeKeys(sample.styleId, doc.sizeName), lock);
+            requireAll(doc.lines);
+            var plan = plans.matchFinished(sample.customerId, null, sample.styleId, date);
+            if (plan != null) doc.planId = plan.getId();
+            return doc;
+        }
+        permit(productionAllowed() && mps.authorized("quantity"));
         check(mpsId != null && lineId != null, SOURCE);
         var source = mps.get(mpsId, lock);
         var accepted = mps.execution(mpsId, source.productionId, lock);
@@ -626,9 +859,8 @@ public class FinishedInspectionService {
                 .eq(MpsLine::getOrderId, mpsId).eq(MpsLine::getId, lineId));
         check(line != null && accepted.stream().anyMatch(row -> row.id.equals(line.id)), SOURCE);
         var owner = production.selectOne(Wrappers.lambdaQuery(TradeOrderEntity.class)
-                .select(TradeOrderEntity::getPartyId, TradeOrderEntity::getOrderNo).eq(TradeOrderEntity::getId, source.productionId));
+                .select(TradeOrderEntity::getPartyId, TradeOrderEntity::getBrandId, TradeOrderEntity::getOrderNo).eq(TradeOrderEntity::getId, source.productionId));
         check(owner != null, SOURCE);
-        doc.date = date;
         doc.mpsVersion = source.version;
         doc.mpsId = mpsId;
         doc.mpsLineId = line.id;
@@ -640,25 +872,108 @@ public class FinishedInspectionService {
         doc.color = line.color;
         doc.sizeName = line.sizeName;
         doc.lineQuantity = line.quantity;
-        if (doc.lines == null) doc.lines = capture(source.productionData, line, sizeKeys(line));
+        if (doc.lines == null) {
+            var keys = sizeKeys(line.itemId, line.sizeName);
+            doc.lines = capture(source.productionData, line, keys);
+            if (line.setItemId == null && doc.lines.stream().anyMatch(row -> "SIZE".equals(row.kind))) {
+                samples.captureGrade(doc, line.itemId, keys, lock);
+            }
+        }
         requireAll(doc.lines);
         // 只接受生产订单的客户，按当次送检日锁定已发布方案主键。
         permit(fields.canView("productionOrder", "partyId"));
-        var plan = plans.match("FINISHED", owner.getPartyId(), date);
+        var plan = plans.matchFinished(owner.getPartyId(), owner.getBrandId(), line.itemId, date);
         if (plan != null) doc.planId = plan.getId();
         return doc;
     }
 
     /** 预览只读。保存时重新锁定相同来源并复核所有条件。 */
-    public Map<String, Object> preview(Long mpsId, Long lineId, Long parentId, LocalDate date) {
+    public Map<String, Object> preview(Long mpsId, Long lineId, Long sampleId, Long sampleLineId, Long parentId, LocalDate date) {
         require(parentId == null ? "add" : "recheck");
-        return project(prepare(mpsId, lineId, parentId, null, date, false), true, false, false);
+        return project(prepare(mpsId, lineId, sampleId, sampleLineId, parentId, null, date, false), true, false, false);
     }
 
     /** 按正公差的绝对偏差判定部位尺寸，边界计合格。 */
     static boolean measured(FinishedInspectionLine row) {
         check(row.actual != null && row.actual.signum() >= 0, "请填写各部位的有效实测尺寸");
-        return row.actual.subtract(new BigDecimal(row.standard)).abs().compareTo(row.tolerance) <= 0;
+        check(row.washActual == null || row.washActual.signum() >= 0, "洗后实测尺寸不能为负");
+        return within(row, row.actual, new BigDecimal(row.standard))
+                && (row.washActual == null || row.washStandard == null || within(row, row.washActual, row.washStandard));
+    }
+
+    /** 正负公差分别判断，制单没有单独负公差时采用对称公差。 */
+    private static boolean within(FinishedInspectionLine row, BigDecimal value, BigDecimal standard) {
+        var delta = value.subtract(standard);
+        var allowed = delta.signum() < 0 && row.negativeTolerance != null ? row.negativeTolerance : row.tolerance;
+        return delta.abs().compareTo(allowed) <= 0;
+    }
+
+    /** 固定技术项不能删改。只有补选的项目允许显式移除，删除仍受行字段和原图授权约束。 */
+    private void resultRows(FinishedInspection doc, FinishedInspectionDTO input, boolean add) {
+        var working = new ArrayList<>(doc.lines);
+        var removed = new HashSet<>(rows(input.removedResultIds()));
+        if (!removed.isEmpty()) {
+            check(doc.parentId == null, "复检必须保留原检验项目");
+            check(!add && removed.size() == input.removedResultIds().size(), "请核对要移除的检验项目");
+            writable("lines", false);
+            writable("criterionId", false);
+            writable("resultStatus", false);
+            for (var row : doc.lines) {
+                if (!removed.remove(row.id)) continue;
+                check(Kind.RESULT.name().equals(row.kind), "只能移除补选的检验项目");
+                if (StringUtils.isNotBlank(row.resultImages)) writable("resultImages", false);
+                if (StringUtils.isNotBlank(row.note)) writable("note", false);
+                if (row.majorDefects != null) writable("majorDefects", false);
+                if (row.minorDefects != null) writable("minorDefects", false);
+                working.remove(row);
+            }
+            check(removed.isEmpty(), "移除的项目不属于当前检验单");
+        }
+        var known = new HashSet<String>();
+        working.forEach(row -> known.add(row.sourceKey));
+        int seq = working.stream().mapToInt(row -> row.seq).max().orElse(0);
+        for (var entry : rows(input.lines())) {
+            if (entry.criterionId() == null) continue;
+            check(doc.parentId == null, "复检不能另加项目");
+            writable("lines", add);
+            writable("criterionId", add);
+            check(entry.id() == null && entry.criterionVersion() != null
+                    && entry.sourceKey().equals("RESULT-" + entry.criterionId()) && known.add(entry.sourceKey()),
+                    "检验项目重复、缺少版本或来源不符");
+            var row = item(working, Kind.RESULT, null, null);
+            row.sourceKey = entry.sourceKey();
+            row.seq = ++seq;
+            row.criterionId = entry.criterionId();
+            row.criterionVersion = entry.criterionVersion();
+        }
+        check(working.size() <= 2000, "检验项目不能超过两千条");
+        doc.lines = working;
+        verifyResults(working);
+    }
+
+    /** 按主键顺序锁定来源项目。仅首次新增带入名称，核验版本后不以当前值刷新历史记录。 */
+    void verifyResults(List<FinishedInspectionLine> rows) {
+        var results = rows.stream().filter(row -> Kind.RESULT.name().equals(row.kind)).toList();
+        if (results.isEmpty()) return;
+        permit(authorized("criterionId") && authorized("label") && authorized("resultStatus") && authorized("qualified"));
+        var versions = new TreeMap<Long, Integer>();
+        for (var row : results) {
+            check(row.criterionId != null && row.criterionVersion != null
+                    && versions.putIfAbsent(row.criterionId, row.criterionVersion) == null, "检验项目重复或缺少版本，请重新选择");
+        }
+        // 只需名称。锁内一次核对所有项目及版本，避免逐行读取值域、人员和扩展字段。
+        var names = criteria.verifyItems(versions);
+        for (var row : results) {
+            var name = names.get(row.criterionId);
+            check(StringUtils.isNotBlank(name) && (row.label == null || name.equals(row.label)), "检验项目已变化，请重新选择");
+            if (row.label == null) row.label = name;
+        }
+    }
+
+    /** 暂缓判定只能保存草稿。不适用不作为技术不合格。 */
+    static boolean resultQualified(String status) {
+        check(status != null && Set.of("PASS", "FAIL", "PENDING", "NA").contains(status), "请选择有效的项目判定");
+        return "PASS".equals(status) || "NA".equals(status);
     }
 
     /** 原行键定位检查项目，未传可选数据保留，禁止替换来源或写入派生结果。 */
@@ -675,20 +990,67 @@ public class FinishedInspectionService {
             check(incoming != null || !add, "请填写全部检验项目");
             if (incoming == null) continue;
             check(incoming.id() == null || incoming.id().equals(row.id), "检验项目与当前单据不符");
+            if (Kind.RESULT.name().equals(row.kind)) {
+                check(incoming.actual() == null && incoming.washActual() == null && incoming.qualified() == null
+                        && (incoming.criterionVersion() == null || Objects.equals(row.criterionVersion, incoming.criterionVersion())),
+                        "检验项目不接受实测尺寸或直接填写合格值");
+                if (incoming.resultStatus() != null) {
+                    writable("resultStatus", add);
+                    row.resultStatus = incoming.resultStatus();
+                }
+                if (incoming.resultImages() != null) {
+                    writable("resultImages", add);
+                    verifyImages(incoming.resultImages(), row.resultImages);
+                    row.resultImages = incoming.resultImages();
+                }
+                row.qualified = resultQualified(row.resultStatus);
+            } else {
+                check(incoming.criterionId() == null && incoming.criterionVersion() == null && incoming.resultStatus() == null
+                        && incoming.resultImages() == null, "固定技术项不接受补选项目数据");
+            }
             if (Kind.SIZE.name().equals(row.kind)) {
                 check(incoming.qualified() == null, "尺寸结果由系统计算");
                 if (incoming.actual() != null) {
                     writable("actual", add);
                     row.actual = incoming.actual();
                 }
+                if (incoming.washActual() != null) {
+                    writable("washActual", add);
+                    row.washActual = incoming.washActual();
+                }
                 row.qualified = measured(row);
-            } else {
-                check(incoming.actual() == null, "仅尺寸项目可录入实测值");
+            } else if (!Kind.RESULT.name().equals(row.kind)) {
+                check(incoming.actual() == null && incoming.washActual() == null, "仅尺寸项目可录入实测值");
                 if (incoming.qualified() != null) {
                     writable("qualified", add);
                     row.qualified = incoming.qualified();
                 }
                 check(row.qualified != null, "请判定用料和工艺检查结果");
+            }
+            if (incoming.craftPosition() != null || incoming.craftImages() != null) {
+                check(Kind.CRAFT.name().equals(row.kind), "仅工艺项目可填写部位及工艺图");
+                if (incoming.craftPosition() != null) {
+                    writable("craftPosition", add);
+                    row.craftPosition = incoming.craftPosition().strip();
+                }
+                if (incoming.craftImages() != null) {
+                    writable("craftImages", add);
+                    verifyImages(incoming.craftImages(), row.craftImages);
+                    row.craftImages = incoming.craftImages();
+                }
+            }
+            if (incoming.bomInspected() != null) {
+                check(Kind.MATERIAL.name().equals(row.kind), "仅用料项目可登记用料检查状态");
+                writable("bomInspected", add);
+                row.bomInspected = incoming.bomInspected();
+            }
+            if (incoming.minorDefects() != null) {
+                writable("minorDefects", add);
+                row.minorDefects = incoming.minorDefects().intValueExact();
+            }
+            if (incoming.majorDefects() != null) {
+                writable("majorDefects", add);
+                row.majorDefects = incoming.majorDefects().intValueExact();
             }
             if (incoming.note() != null) {
                 writable("note", add);
@@ -706,9 +1068,17 @@ public class FinishedInspectionService {
         check(doc.inspectionQty != null && doc.inspectionQty > 0 && doc.inspectionQty <= doc.batchQty,
                 "实检件数必须为正且不超过送检件数");
         check(doc.badQty != null && doc.badQty >= 0 && doc.badQty <= doc.inspectionQty, "不良件数应在零和实检件数之间");
+        // 同一件可有多个缺陷。登记单头总数时，不能少于项目中已逐项登记的数量。
+        long minor = doc.lines.stream().mapToLong(row -> Objects.requireNonNullElse(row.minorDefects, 0)).sum();
+        long major = doc.lines.stream().mapToLong(row -> Objects.requireNonNullElse(row.majorDefects, 0)).sum();
+        check(doc.minorQty == null || doc.minorQty >= minor, "轻微缺陷总数不能小于明细合计");
+        check(doc.majorQty == null || doc.majorQty >= major, "严重缺陷总数不能小于明细合计");
         doc.goodQty = doc.inspectionQty - doc.badQty;
-        doc.passed = doc.badQty == 0 && doc.lines.stream().allMatch(row -> Boolean.TRUE.equals(row.qualified));
-        check(doc.passed || StringUtils.isNotBlank(doc.defect), "不合格时请填写缺陷说明");
+        doc.pendingResult = doc.lines.stream().anyMatch(row -> "PENDING".equals(row.resultStatus));
+        boolean failed = doc.badQty > 0 || doc.lines.stream()
+                .anyMatch(row -> !"PENDING".equals(row.resultStatus) && !Boolean.TRUE.equals(row.qualified));
+        doc.passed = !failed && !doc.pendingResult;
+        check(!failed || StringUtils.isNotBlank(doc.defect), "不合格时请填写缺陷说明");
     }
 
     /** 原单只能采用建档人本部门。 */
@@ -744,6 +1114,18 @@ public class FinishedInspectionService {
             writable("badQty", add);
             doc.badQty = input.badQty().intValueExact();
         }
+        if (input.inspectionStage() != null) {
+            writable("inspectionStage", add);
+            doc.inspectionStage = input.inspectionStage();
+        }
+        if (input.minorQty() != null) {
+            writable("minorQty", add);
+            doc.minorQty = input.minorQty().intValueExact();
+        }
+        if (input.majorQty() != null) {
+            writable("majorQty", add);
+            doc.majorQty = input.majorQty().intValueExact();
+        }
         if (input.remark() != null) {
             writable("remark", add);
             doc.remark = input.remark().strip();
@@ -752,11 +1134,17 @@ public class FinishedInspectionService {
             writable("defect", add);
             doc.defect = input.defect().strip();
         }
+        if (input.prenatalImages() != null) {
+            writable("prenatalImages", add);
+            verifyImages(input.prenatalImages(), doc.prenatalImages);
+            doc.prenatalImages = input.prenatalImages();
+        }
         if (input.defectImages() != null) {
             writable("defectImages", add);
             verifyImages(input.defectImages(), doc.defectImages);
             doc.defectImages = input.defectImages();
         }
+        resultRows(doc, input, add);
         merge(doc.lines, input.lines(), add);
         calculate(doc);
     }
@@ -769,8 +1157,7 @@ public class FinishedInspectionService {
 
     /** 写入时已持有同一制单锁。全范围核算，不返回其他部门的明细。 */
     private BigDecimal remaining(FinishedInspection doc) {
-        var query = Wrappers.lambdaQuery(FinishedInspection.class).select(FinishedInspection::getBatchQty)
-                .eq(FinishedInspection::getMpsId, doc.mpsId).eq(FinishedInspection::getMpsLineId, doc.mpsLineId)
+        var query = bySource(Wrappers.lambdaQuery(FinishedInspection.class).select(FinishedInspection::getBatchQty), doc)
                 .isNull(FinishedInspection::getParentId).ne(FinishedInspection::getStatus, Status.VOID.name())
                 .ne(doc.id != null, FinishedInspection::getId, doc.id);
         return balance(doc.lineQuantity, inspections.selectList(query));
@@ -784,7 +1171,7 @@ public class FinishedInspectionService {
         }
         permit(authorized("parentId") && authorized("inspectionQty") && authorized("passed"));
         var parent = find(doc.parentId, false, true);
-        check(parent.mpsId.equals(doc.mpsId) && parent.mpsLineId.equals(doc.mpsLineId), SOURCE);
+        check(sameSource(parent, doc), "原检验单来源与复检不符");
         check(doc.batchQty <= limit(parent, doc.date), "送检件数超过本次可复检件数");
     }
 
@@ -808,14 +1195,26 @@ public class FinishedInspectionService {
     static boolean headerChanged(FinishedInspection before, FinishedInspection after) {
         return !Objects.equals(before.batchQty, after.batchQty) || !Objects.equals(before.inspectionQty, after.inspectionQty)
                 || !Objects.equals(before.badQty, after.badQty)
+                || !Objects.equals(before.inspectionStage, after.inspectionStage)
+                || !Objects.equals(before.minorQty, after.minorQty)
+                || !Objects.equals(before.majorQty, after.majorQty)
                 || !StringUtils.equals(StringUtils.trimToEmpty(before.remark), StringUtils.trimToEmpty(after.remark))
                 || !StringUtils.equals(StringUtils.trimToEmpty(before.defect), StringUtils.trimToEmpty(after.defect))
+                || !StringUtils.equals(StringUtils.trimToEmpty(before.prenatalImages), StringUtils.trimToEmpty(after.prenatalImages))
                 || !StringUtils.equals(StringUtils.trimToEmpty(before.defectImages), StringUtils.trimToEmpty(after.defectImages));
     }
 
     /** 比较实测时忽略小数位补零，防止无变化时刷新行版本。 */
     static boolean lineChanged(FinishedInspectionLine before, FinishedInspectionLine after) {
         return !Objects.equals(before.qualified, after.qualified)
+                || !Objects.equals(before.resultStatus, after.resultStatus)
+                || !StringUtils.equals(StringUtils.trimToEmpty(before.resultImages), StringUtils.trimToEmpty(after.resultImages))
+                || !Objects.equals(before.bomInspected, after.bomInspected)
+                || !StringUtils.equals(StringUtils.trimToEmpty(before.craftPosition), StringUtils.trimToEmpty(after.craftPosition))
+                || !StringUtils.equals(StringUtils.trimToEmpty(before.craftImages), StringUtils.trimToEmpty(after.craftImages))
+                || !Objects.equals(before.minorDefects, after.minorDefects)
+                || !Objects.equals(before.majorDefects, after.majorDefects)
+                || Objects.compare(before.washActual, after.washActual, Comparator.nullsFirst(BigDecimal::compareTo)) != 0
                 || !StringUtils.equals(StringUtils.trimToEmpty(before.note), StringUtils.trimToEmpty(after.note))
                 || Objects.compare(before.actual, after.actual, Comparator.nullsFirst(BigDecimal::compareTo)) != 0;
     }
@@ -823,16 +1222,32 @@ public class FinishedInspectionService {
     /** 检验项目由单头锁保护，明细扩展值只绑定后端行键。 */
     private boolean saveRows(FinishedInspection doc, List<FinishedInspectionLine> original, boolean add) {
         var before = doc.lines.stream().map(FinishedInspectionLine::getId).toList();
-        boolean changed = false;
-        for (int index = 0; index < doc.lines.size(); index++) {
-            var row = doc.lines.get(index);
-            if (add) {
+        var existing = rows(original).stream().collect(Collectors.toMap(FinishedInspectionLine::getId, row -> row));
+        var removed = new HashSet<>(existing.keySet());
+        before.forEach(removed::remove);
+        for (Long id : removed) {
+            var previous = existing.get(id);
+            check(Kind.RESULT.name().equals(previous.kind), "不可移除固定技术项目");
+            // 删除后释放活动来源键，原项目主键和判定仍保留作审计。
+            check(lines.update(null, Wrappers.lambdaUpdate(FinishedInspectionLine.class)
+                    .eq(FinishedInspectionLine::getId, id).eq(FinishedInspectionLine::getInspectionId, doc.id)
+                    .eq(FinishedInspectionLine::getVersion, previous.version)
+                    .set(FinishedInspectionLine::getSourceKey, "REMOVED-" + id)
+                    .set(FinishedInspectionLine::getDeleted, true)
+                    .set(FinishedInspectionLine::getUpdateBy, RequestUtil.getRequestUserId())
+                    .set(FinishedInspectionLine::getUpdateTime, DateUtil.now())
+                    .set(FinishedInspectionLine::getVersion, previous.version + 1)) == 1, STALE);
+        }
+        boolean changed = !removed.isEmpty();
+        for (var row : doc.lines) {
+            if (row.id == null) {
+                changed = true;
                 row.id = ids.nextLongId();
                 row.inspectionId = doc.id;
                 row.version = 0;
                 row.deleted = false;
                 check(lines.insert(row) == 1, STALE);
-            } else if (lineChanged(original.get(index), row)) {
+            } else if (lineChanged(existing.get(row.id), row)) {
                 changed = true;
                 row.setUpdateBy(null);
                 row.setUpdateTime(null);
@@ -841,8 +1256,9 @@ public class FinishedInspectionService {
                         .eq(FinishedInspectionLine::getInspectionId, doc.id)) == 1, STALE);
             }
         }
-        boolean dynamic = design.saveRows(RESOURCE, doc.id, "lines", doc.lines, before,
-                doc.lines.stream().map(FinishedInspectionLine::getId).toList(), add);
+        var after = doc.lines.stream().map(FinishedInspectionLine::getId).toList();
+        boolean dynamic = add ? design.saveRows(RESOURCE, doc.id, "lines", doc.lines, before, after, true)
+                : design.saveRowChanges(RESOURCE, doc.id, "lines", doc.lines, before, after, removed);
         return add || changed || dynamic;
     }
 
@@ -867,23 +1283,28 @@ public class FinishedInspectionService {
             check(input.id() == null && input.version() == null, "新单不能提交已有检验单主键或版本");
             writable("date", true);
             if (!recheck) {
-                writable("mpsId", true);
-                writable("mpsLineId", true);
+                writable(input.sampleId() == null ? "mpsId" : "sampleId", true);
+                writable(input.sampleId() == null ? "mpsLineId" : "sampleLineId", true);
             }
-            doc = prepare(input.mpsId(), input.mpsLineId(), input.parentId(), input.parentVersion(),
-                    input.date(), true);
+            doc = prepare(input.mpsId(), input.mpsLineId(), input.sampleId(), input.sampleLineId(),
+                    input.parentId(), input.parentVersion(), input.date(), true);
             // 预览中的版本只用于并发校验，保存的方案始终来自服务端匹配。
             check(input.mpsVersion() == null || input.mpsVersion().equals(doc.mpsVersion), "制单已变化，请重新预览");
+            check(Objects.equals(input.sampleVersion(), doc.sampleVersion), "样品单已变化，请重新预览");
+            check(Objects.equals(input.gradeVersion(), doc.gradeVersion), "分码尺寸已变化，请重新预览");
             if (input.expectedPlanId() != null) {
                 permit(authorized("planId"));
-                check(input.mpsVersion() != null && input.expectedPlanId().equals(doc.planId == null ? 0L : doc.planId),
+                check((input.mpsVersion() != null || input.sampleVersion() != null) && input.expectedPlanId().equals(doc.planId == null ? 0L : doc.planId),
                         "方案已变化，请重新预览");
             }
             initialize(doc);
         } else {
             check(input.mpsId() == null && input.mpsLineId() == null && input.date() == null
-                    && input.mpsVersion() == null && input.expectedPlanId() == null, "制单、配码、方案和送检日不可修改");
+                    && input.sampleId() == null && input.sampleLineId() == null && input.sampleVersion() == null
+                    && input.gradeVersion() == null && input.mpsVersion() == null && input.expectedPlanId() == null,
+                    "来源、配码、方案和送检日不可修改");
             doc = locked(input.id(), true);
+            permit(originField(doc, "lineQuantity"));
             check(Status.DRAFT.name().equals(doc.status) && doc.version.equals(input.version()), STALE);
             BeanUtils.copyProperties(doc, before);
             before.lines = children(doc.id);
@@ -893,7 +1314,16 @@ public class FinishedInspectionService {
                 BeanUtils.copyProperties(original, copy);
                 return copy;
             }).toList();
-            if (input.lines() != null) requireAll(doc.lines);
+            if (input.lines() != null || input.removedResultIds() != null || input.minorQty() != null || input.majorQty() != null) requireAll(doc.lines);
+            // 修改总数时要能核对对应明细，反向修改也不能通过反复试填猜测隐藏总数。
+            if (!doc.lines.isEmpty()) {
+                if (input.minorQty() != null) permit(authorized("minorDefects"));
+                if (input.majorQty() != null) permit(authorized("majorDefects"));
+                if (input.lines() != null && doc.minorQty != null
+                        && input.lines().stream().anyMatch(row -> row.minorDefects() != null)) permit(authorized("minorQty"));
+                if (input.lines() != null && doc.majorQty != null
+                        && input.lines().stream().anyMatch(row -> row.majorDefects() != null)) permit(authorized("majorQty"));
+            }
         }
         patch(doc, input, add);
         verifyParent(doc);
@@ -901,7 +1331,7 @@ public class FinishedInspectionService {
         design.validateRequired(RESOURCE, doc, add ? null : before);
         RequestUtil.verifyCurrentSession();
         if (add) persist(doc, null);
-        boolean changedRows = (add || input.lines() != null) && saveRows(doc, before.lines, add);
+        boolean changedRows = (add || input.lines() != null || input.removedResultIds() != null) && saveRows(doc, before.lines, add);
         boolean dynamic = design.save(RESOURCE, doc.id, input.extensions(), add);
         if (!add) {
             check(changedRows || dynamic || headerChanged(before, doc), "检验单没有可保存的修改");
@@ -940,13 +1370,16 @@ public class FinishedInspectionService {
         String previous = doc.status;
         doc.status = next(previous, action);
         if (approve) {
-            permit(authorized("passed") && authorized("inspectionQty") && authorized("lineQuantity") && authorized("batchQty"));
+            permit(authorized("passed") && authorized("inspectionQty") && originField(doc, "lineQuantity") && authorized("batchQty"));
             verifyParent(doc);
             doc.lines = children(doc.id);
             requireAll(doc.lines);
+            verifyResults(doc.lines);
+            check(doc.lines.stream().noneMatch(row -> "PENDING".equals(row.resultStatus)), "请先完成待确认项目的判定");
             // 不能在审核时默默改写已保存的实测结论。
             for (var line : doc.lines) {
                 if (Kind.SIZE.name().equals(line.kind)) check(Objects.equals(line.qualified, measured(line)), STALE);
+                if (Kind.RESULT.name().equals(line.kind)) check(Objects.equals(line.qualified, resultQualified(line.resultStatus)), STALE);
             }
             var passed = doc.passed;
             var goodQty = doc.goodQty;
@@ -954,6 +1387,16 @@ public class FinishedInspectionService {
             check(Objects.equals(passed, doc.passed) && Objects.equals(goodQty, doc.goodQty), STALE);
         } else {
             noSuccessor(doc.id);
+        }
+        if (approve) {
+            doc.approvedBy = RequestUtil.getRequestUserId();
+            check(doc.approvedBy != null && doc.approvedBy > 0, "请核对审核人身份");
+            doc.approvedName = null;
+            doc.approvedAt = DateUtil.now();
+        } else {
+            doc.approvedName = null;
+            doc.approvedBy = null;
+            doc.approvedAt = null;
         }
         persist(doc, previous);
         audit.record(doc, action, previous);
@@ -972,8 +1415,7 @@ public class FinishedInspectionService {
             writable("lines", false);
             permit(authorized("status"));
             check(Status.DRAFT.name().equals(doc.status), "仅草稿可导入检验项目字段");
-            var source = mps.get(doc.mpsId, false);
-            mps.execution(source.id, source.productionId, false);
+            verifySource(doc, false, true, false);
         }
         doc.lines = children(doc.id);
         requireAll(doc.lines);
@@ -988,7 +1430,7 @@ public class FinishedInspectionService {
         for (int index = 0; index < candidates.size(); index += 100) {
             var group = candidates.subList(index, Math.min(index + 100, candidates.size()));
             var rows = lines.selectList(Wrappers.lambdaQuery(FinishedInspectionLine.class)
-                    .select(FinishedInspectionLine::getInspectionId, FinishedInspectionLine::getKind,
+                    .select(FinishedInspectionLine::getInspectionId, FinishedInspectionLine::getKind, FinishedInspectionLine::getSourceKey,
                             FinishedInspectionLine::getAccessoryFlag, FinishedInspectionLine::getMaterialId)
                     .in(FinishedInspectionLine::getInspectionId, group));
             var allowed = visibleMaterials(rows);
@@ -1016,8 +1458,8 @@ public class FinishedInspectionService {
 
     /** 批改动态字段的权限预检。 */
     public boolean extensionWritable() {
-        return granted(PREFIX + "query") && granted(PREFIX + "update") && granted("mps:order:query")
-                && authorized("status") && authorized("mpsId") && authorized("mpsLineId");
+        return granted(PREFIX + "query") && granted(PREFIX + "update") && authorized("status")
+                && (productionAllowed() || sampleAllowed());
     }
 
     /** 与单据修改使用相同的锁和来源复核，不允许更新历史结论。 */

@@ -32,6 +32,15 @@ public class FinishedInspectionLine extends BaseEntity implements DetailColumn {
     public String sourceKey;
     /** 检验类别。 */
     public String kind;
+    /** 检验项目来源及版本。 */
+    public Long criterionId;
+    /** 选用时的项目版本。 */
+    public Integer criterionVersion;
+    /** 当前项目判定。 */
+    public String resultStatus;
+    /** 逐项实拍图片。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public String resultImages;
     /** 检验项目。 */
     public String label;
     /** 检验标准。 */
@@ -40,6 +49,25 @@ public class FinishedInspectionLine extends BaseEntity implements DetailColumn {
     public BigDecimal tolerance;
     /** 实测尺寸。 */
     public BigDecimal actual;
+    /** 洗后标准尺寸。 */
+    public BigDecimal washStandard;
+    /** 洗后实测尺寸。 */
+    public BigDecimal washActual;
+    /** 负公差绝对值。 */
+    public BigDecimal negativeTolerance;
+    /** 项目轻微缺陷数。 */
+    public Integer minorDefects;
+    /** 项目严重缺陷数。 */
+    public Integer majorDefects;
+    /** 实际检验工艺部位。 */
+    public String craftPosition;
+    /** 工艺图片。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public String craftImages;
+    /** 来源用料行，只供服务端定位。 */
+    public Long bomId;
+    /** 本轮用料检查标志。 */
+    public Boolean bomInspected;
     /** 项目合格。 */
     public Boolean qualified;
     /** 检验说明。 */

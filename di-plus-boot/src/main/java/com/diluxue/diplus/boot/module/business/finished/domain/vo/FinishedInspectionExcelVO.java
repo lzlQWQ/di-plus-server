@@ -30,7 +30,14 @@ public record FinishedInspectionExcelVO(List<Map<String, String>> rows, List<Dyn
     private static final List<Map.Entry<String, String>> HEAD = List.of(
             Map.entry("number", "检验单号"),
             Map.entry("status", "状态"),
+            Map.entry("approvedName", "审核人"),
+            Map.entry("approvedAt", "审核时间"),
             Map.entry("date", "送检日期"),
+            Map.entry("sampleNo", "样品单号"),
+            Map.entry("hasPrenatal", "有产前图"),
+            Map.entry("inspectionStage", "检验阶段"),
+            Map.entry("minorQty", "轻微缺陷数"),
+            Map.entry("majorQty", "严重缺陷数"),
             Map.entry("mpsNo", "制单号"),
             Map.entry("productionNo", "生产订单号"),
             Map.entry("itemCode", "款号"),
@@ -57,6 +64,14 @@ public record FinishedInspectionExcelVO(List<Map<String, String>> rows, List<Dyn
             Map.entry("label", "检验项目"),
             Map.entry("standard", "检验标准"),
             Map.entry("tolerance", "尺寸公差"),
+            Map.entry("resultStatus", "项目判定"),
+            Map.entry("craftPosition", "检验工艺部位"),
+            Map.entry("bomInspected", "本轮用料已检"),
+            Map.entry("washStandard", "洗后标准尺寸"),
+            Map.entry("washActual", "洗后实测尺寸"),
+            Map.entry("negativeTolerance", "负公差绝对值"),
+            Map.entry("minorDefects", "项目轻微缺陷数"),
+            Map.entry("majorDefects", "项目严重缺陷数"),
             Map.entry("actual", "实测尺寸"),
             Map.entry("qualified", "项目合格"),
             Map.entry("note", "检验说明"));
@@ -151,6 +166,27 @@ public record FinishedInspectionExcelVO(List<Map<String, String>> rows, List<Dyn
         return new FinishedInspectionExcelVO(rows, columns);
     }
 
+    /** 已在查询中排除样品、复检和作废单。仅合计有效初检的可见数据，避免按项目重复累加。 */
+    public static FinishedInspectionExcelVO grouped(List<Map<String, Object>> documents, Predicate<String> allowed) {
+        var groups = new LinkedHashMap<String, Map<String, String>>();
+        var labels = titles(HEAD.stream().filter(entry -> Set.of("mpsNo", "productionNo", "batchQty",
+                "inspectionQty", "badQty", "goodQty").contains(entry.getKey())).toList(), allowed);
+        for (var doc : documents) {
+            var group = groups.computeIfAbsent((String) doc.get("mpsNo"), key -> new LinkedHashMap<>());
+            for (var key : labels.keySet()) {
+                if (doc.get(key) == null) continue;
+                if (key.endsWith("Qty")) {
+                    long sum = Long.parseLong(group.getOrDefault(key, "0")) + ((Number) doc.get(key)).longValue();
+                    group.put(key, Long.toString(sum));
+                } else group.put(key, doc.get(key).toString());
+            }
+        }
+        var rows = List.copyOf(groups.values());
+        var columns = new ArrayList<DynamicColumn>();
+        labels.forEach((key, title) -> columns.add(new DynamicColumn(title, rows.stream().<Object>map(row -> row.get(key)).toList())));
+        return new FinishedInspectionExcelVO(rows, columns);
+    }
+
     /** 按声明顺序保留通过固定字段与来源校验的标题，不使用客户端列名称。 */
     private static LinkedHashMap<String, String> titles(List<Map.Entry<String, String>> fields, Predicate<String> allowed) {
         // 使用有序集合保证同一权限下列序恒定。
@@ -167,7 +203,8 @@ public record FinishedInspectionExcelVO(List<Map<String, String>> rows, List<Dyn
         for (var key : keys) {
             // 动态值只经下方公共人员权限和字典逻辑输出。
             if (!key.startsWith("dynamic:") && data.get(key) != null) {
-                cells.put(key, display(key, data.get(key).toString()));
+                cells.put(key, display(key, "passed".equals(key) && Boolean.TRUE.equals(data.get("pendingResult"))
+                        ? "PENDING" : data.get(key).toString()));
             }
         }
         // 编码与分组须同时匹配，缺少姓名权时公共转换只给出不可见提示。
@@ -188,13 +225,28 @@ public record FinishedInspectionExcelVO(List<Map<String, String>> rows, List<Dyn
     private static String display(String key, String text) {
         // 单据数据由业务服务投影，非法状态和数值不伪装成有效工作表。
         return switch (key) {
+            case "inspectionStage" -> switch (text) {
+                case "EARLY" -> "初期";
+                case "MIDDLE" -> "中期";
+                case "FINAL" -> "尾期";
+                default -> text;
+            };
             case "status" -> Status.valueOf(text).label;
-            case "createTime", "updateTime" -> text.replace('T', ' ');
-            case "passed", "qualified" -> Boolean.parseBoolean(text) ? "合格" : "不合格";
+            case "approvedAt", "createTime", "updateTime" -> text.replace('T', ' ');
+            case "hasPrenatal", "bomInspected" -> Boolean.parseBoolean(text) ? "是" : "否";
+            case "passed", "qualified" -> "PENDING".equals(text) ? "待确认" : Boolean.parseBoolean(text) ? "合格" : "不合格";
+            case "resultStatus" -> switch (text) {
+                case "PASS" -> "合格";
+                case "FAIL" -> "不合格";
+                case "PENDING" -> "待确认";
+                case "NA" -> "不适用";
+                default -> text;
+            };
             case "kind" -> switch (text) {
                 case "SIZE" -> "尺寸";
                 case "MATERIAL" -> "用料";
                 case "CRAFT" -> "工艺";
+                case "RESULT" -> "检验项目";
                 default -> text;
             };
             default -> text;
