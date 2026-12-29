@@ -1,0 +1,96 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.sample.dao.SampleStockDao">
+    <!-- 供仓库档案的引用保护复用。历史也不能随仓库移除而丢失。 -->
+    <sql id="referencesWarehouse">
+        EXISTS(SELECT 1 FROM sample_stock_event WHERE warehouse_id = #{id} FOR SHARE)
+    </sql>
+    <!-- 全部版本中没有后继才是当前件，禁止先按仓或权限裁掉后继导致旧库存复活。 -->
+    <sql id="latest">
+        NOT EXISTS (SELECT 1 FROM sample_stock_event n WHERE n.previous_id=e.id)
+    </sql>
+    <select id="active" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM sample_stock_event e
+            WHERE e.source_id=#{sourceId} AND e.action_code!='REVERSE_IN' AND <include refid="latest"/>)
+    </select>
+    <select id="current" resultType="com.diluxue.diplus.boot.module.business.sample.domain.entity.SampleStockEntity">
+        SELECT e.id,e.source_line_id,e.piece_code,e.color,e.biz_size,e.warehouse_id,e.action_code,e.balance,
+               e.loan_id,e.loan_line_id
+        FROM sample_stock_event e
+        WHERE e.source_id=#{sourceId} AND e.piece_code IN
+            <foreach collection="codes" item="code" open="(" separator="," close=")">#{code}</foreach>
+            AND <include refid="latest"/>
+        ORDER BY e.piece_code
+    </select>
+    <sql id="actionLabel">
+        CASE e.action_code
+            WHEN 'RECEIPT' THEN '入库' WHEN 'ISSUE' THEN '出库'
+            WHEN 'REVERSE_IN' THEN '入库冲销' WHEN 'REVERSE_OUT' THEN '出库冲销'
+            WHEN 'BORROW' THEN '样衣借出' WHEN 'REVOKE' THEN '借出冲销' WHEN 'RETURN' THEN '归还入库'
+        END
+    </sql>
+    <sql id="column">
+        <choose>
+            <when test="header.field=='pieceCode'">e.piece_code</when>
+            <when test="header.field=='color'">e.color</when>
+            <when test="header.field=='size'">e.biz_size</when>
+            <when test="header.field=='warehouse'">CONCAT(w.code,' · ',w.name)</when>
+            <when test="header.field=='movement'"><include refid="actionLabel"/></when>
+            <when test="header.field=='delta'">e.delta</when>
+            <when test="header.field=='balance'">e.balance</when>
+            <when test="header.field=='createTime'">e.create_time</when>
+            <otherwise>NULL</otherwise>
+        </choose>
+    </sql>
+    <!-- 只用于授权结果和过账许可，不参与获取物理链尾，避免无权的上一笔被误当作首次入库。 -->
+    <sql id="loanAccess">
+        AND (e.loan_id IS NULL OR EXISTS (
+            SELECT 1 FROM sample_document h
+            WHERE h.id=e.loan_id AND h.kind='loan' AND h.deleted=0
+            <choose>
+                <when test="loans!=null and loans.kind.name()=='ALL'"/>
+                <when test="loans!=null and loans.kind.name()=='SELF'">AND h.create_by=#{loans.userId}</when>
+                <when test="loans!=null and (loans.kind.name()=='DEPARTMENTS' or loans.kind.name()=='SELF_OR_DEPARTMENTS') and !loans.departmentIds.isEmpty()">
+                    AND (h.department_id IN
+                    <foreach collection="loans.departmentIds" item="dept" open="(" separator="," close=")">#{dept}</foreach>
+                    <if test="loans.kind.name()=='SELF_OR_DEPARTMENTS'">OR h.create_by=#{loans.userId}</if>)
+                </when>
+                <otherwise>AND 1=0</otherwise>
+            </choose>
+        ))
+    </sql>
+    <select id="visible" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM sample_stock_event e WHERE e.id=#{eventId}
+            <include refid="loanAccess"/>)
+    </select>
+    <select id="history" resultType="com.diluxue.diplus.boot.module.business.sample.domain.vo.SampleStockVO">
+        SELECT CAST(e.id AS CHAR) AS id,e.piece_code,e.color,e.biz_size AS size,
+               CAST(e.warehouse_id AS CHAR) AS warehouse_id,CONCAT(w.code,' · ',w.name) AS warehouse,
+               <include refid="actionLabel"/> AS movement,e.delta,e.balance,e.create_time
+        FROM sample_stock_event e
+        JOIN basic_warehouse w ON w.id=e.warehouse_id AND w.deleted=0
+        WHERE e.source_id=#{query.sourceId}
+        <choose>
+            <when test="warehouses!=null and !warehouses.isEmpty()">
+                AND e.warehouse_id IN
+                <foreach collection="warehouses" item="id" open="(" separator="," close=")">#{id}</foreach>
+            </when>
+            <otherwise>AND 1=0</otherwise>
+        </choose>
+        <include refid="loanAccess"/>
+        <if test="query.currentOnly">AND <include refid="latest"/></if>
+        <if test="query.pieceCode!=null and query.pieceCode!=''">AND e.piece_code=#{query.pieceCode}</if>
+        <if test="query.warehouseId!=null">AND e.warehouse_id=#{query.warehouseId}</if>
+        <foreach collection="query.headerFilters" item="header" nullable="true">
+            AND INSTR(CAST(<include refid="column"/> AS CHAR CHARACTER SET utf8mb4)
+                COLLATE utf8mb4_0900_as_cs,#{header.term})>0
+        </foreach>
+        ORDER BY
+        <if test="query.headerSort!=null">
+            <bind name="header" value="query.headerSort"/>
+            <include refid="column"/>
+            <choose><when test="header.asc">ASC,</when><otherwise>DESC,</otherwise></choose>
+        </if>
+        e.create_time DESC,e.source_version DESC,e.id DESC
+    </select>
+</mapper>

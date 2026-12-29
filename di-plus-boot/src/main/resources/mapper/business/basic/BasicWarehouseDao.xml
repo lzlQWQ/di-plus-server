@@ -123,6 +123,7 @@
             OR EXISTS(SELECT 1 FROM stock_document WHERE warehouse_id = #{id} AND deleted = 0 FOR SHARE)
             OR EXISTS(SELECT 1 FROM stock_document WHERE target_warehouse_id = #{id} AND deleted = 0 FOR SHARE)
             OR <include refid="com.diluxue.diplus.boot.module.business.order.dao.WarningPurchaseDao.referencesWarehouse"/>
+            OR <include refid="com.diluxue.diplus.boot.module.business.sample.dao.SampleStockDao.referencesWarehouse"/>
             OR <include refid="com.diluxue.diplus.boot.module.business.stock.dao.StockMonthDao.referencesWarehouse"/>
             OR <include refid="com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocumentDao.referencesWarehouse"/>
     </select>
@@ -135,6 +136,7 @@
                 AND deleted = 0 AND status != 'VOID' FOR SHARE)
             OR EXISTS(SELECT 1 FROM cooperation_document WHERE warehouse_id = #{id} AND deleted = 0 AND status != 'VOID' FOR SHARE)
             OR EXISTS(SELECT 1 FROM notice_document WHERE warehouse_id = #{id} AND deleted = 0 FOR SHARE)
+            OR <include refid="com.diluxue.diplus.boot.module.business.sample.dao.SampleStockDao.referencesWarehouse"/>
     </select>
 
     <select id="selectTree" resultType="com.diluxue.diplus.boot.module.business.basic.warehouse.domain.entity.BasicWarehouseEntity">

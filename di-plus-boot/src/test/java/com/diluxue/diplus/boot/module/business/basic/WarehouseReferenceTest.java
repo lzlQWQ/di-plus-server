@@ -68,6 +68,7 @@ class WarehouseReferenceTest {
         ExtensionSqlFixture.register(config);
         // 仓储模块与被引用档案的 Mapper 共享同一测试配置。
         for (String mapper : List.of("business/basic/BasicWarehouseDao", "business/order/WarningPurchaseDao",
+                "business/sample/SampleStockDao",
                 "business/basic/BasicLocationDao",
                 "business/basic/BasicBankAccountDao", "business/basic/BasicCurrencyDao", "system/user/UserDao",
                 "business/material/MaterialItemDao", "business/product/item/ProductItemDao", "business/stock/StockDocumentDao",
@@ -176,7 +177,11 @@ class WarehouseReferenceTest {
         assertTrue(warehouse.contains("basic_warehouse_rule WHERE warehouse_id = ? AND deleted = 0 FOR SHARE"));
         // 预警采购单即使已作废或删除也要保留原仓库身份。
         assertTrue(warehouse.contains("EXISTS(SELECT 1 FROM stock_warning_purchase WHERE warehouse_id = ? FOR SHARE)"));
-        assertEquals(11, warehouse.split("FOR SHARE", -1).length - 1);
+        // 样衣实物冲销后仍需查询原仓的收发历史，删除或变更用途均须阻断。
+        assertTrue(warehouse.contains("EXISTS(SELECT 1 FROM sample_stock_event WHERE warehouse_id = ? FOR SHARE)"));
+        assertTrue(sql(BasicWarehouseDao.class, "usageLocked", Map.of("id", 1L))
+                .contains("EXISTS(SELECT 1 FROM sample_stock_event WHERE warehouse_id = ? FOR SHARE)"));
+        assertEquals(12, warehouse.split("FOR SHARE", -1).length - 1);
         assertTrue(warehouse.contains("customer_archive") && warehouse.contains("warehouse_in_id") && warehouse.contains("basic_location"));
         assertTrue(warehouse.contains("basic_warehouse WHERE parent_id = ? AND deleted = 0 FOR SHARE"));
         // 冲销与作废只影响数量，保留历史仓库及库位引用。
