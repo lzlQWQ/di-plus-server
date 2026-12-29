@@ -30,6 +30,7 @@ import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemS
 import com.diluxue.diplus.boot.module.business.project.dao.*;
 import com.diluxue.diplus.boot.module.business.project.domain.dto.*;
 import com.diluxue.diplus.boot.module.business.project.domain.entity.*;
+import com.diluxue.diplus.boot.module.business.project.domain.entity.ProjectEntity.DepositReturn;
 import com.diluxue.diplus.boot.module.business.project.domain.vo.*;
 import com.diluxue.diplus.boot.module.business.project.service.ProjectKind.Stage;
 import com.diluxue.diplus.boot.module.business.quality.workshop.dao.WorkshopDao;
@@ -53,6 +54,7 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.util.*;
 import java.util.stream.Collectors;
@@ -201,17 +203,24 @@ public class ProjectService {
     private Map<String,Object> file(Long id,boolean binding) {
         if (id==null) return Map.of();
         if (binding) require(granted("support:file:upload"));
-        for (var f:files.getFileListByIds(List.of(id))) {
-            if (!FileFolderTypeEnum.COMMON.equalsValue(f.getFolderType()) || !id.equals(f.getId())) continue;
+        return attachments(List.of(id)).getOrDefault(id,Map.of());
+    }
+
+    /** 按当前授权一次读取所有凭据文件，不向无权限者返回文件主键。 */
+    private Map<Long,Map<String,Object>> attachments(List<Long> ids) {
+        Map<Long,Map<String,Object>> result=new HashMap<>();
+        if (ids.isEmpty()) return result;
+        for (var f:files.getFileListByIds(ids)) {
+            if (!FileFolderTypeEnum.COMMON.equalsValue(f.getFolderType()) || !ids.contains(f.getId())) continue;
             if (!granted("support:file:query") && !Objects.equals(f.getCreateBy(),RequestUtil.getRequestUserId())) continue;
             var dto=new LinkedHashMap<String,Object>();
-            dto.put("id",id.toString());
+            dto.put("id",f.getId().toString());
             dto.put("fileName",f.getFileName());
             dto.put("fileUrl",f.getFileUrl());
             dto.put("fileType",f.getFileType());
-            return dto;
+            result.put(f.getId(),dto);
         }
-        return Map.of();
+        return result;
     }
 
     /** 仅按可见列添加查询和排序，扩展字段也在数据库分页前生效。 */
@@ -327,6 +336,7 @@ public class ProjectService {
         var doc=read(k,id);
         design.fill(k.resource,List.of(doc));
         var vo=header(k,doc);
+        if (k==ProjectKind.bid) closingDetail(doc,vo);
         if (view(k,"customerId")) reference(vo.fields(),"customerId",doc.customerId,labels("customerId",Set.of(doc.customerId),false));
         if (view(k,"employeeId")) reference(vo.fields(),"employeeId",doc.employeeId,labels("employeeId",Set.of(doc.employeeId),false));
         if (view(k,"fileId") && doc.fileId!=null) {
@@ -339,11 +349,17 @@ public class ProjectService {
         if (!view(k,"lines")) return vo;
         doc.lines=children(id);
         design.fillRows(k.resource,id,"lines",doc.lines,ProjectLineEntity::getId);
+        boolean showPrice=k==ProjectKind.bid && doc.contractNo!=null && view(k,"orderPrice") && view(k,"passed");
+        boolean showAmount=showPrice && view(k,"quantity") && view(k,"orderAmount");
+        if (showAmount && view(k,"contractAmount")) vo.fields().put("contractAmount",contractTotal(doc));
         var style=view(k,"styleId") ? labels("styleId",doc.lines.stream().map(ProjectLineEntity::getStyleId)
                 .filter(Objects::nonNull).collect(Collectors.toSet()),false) : Map.<Long,String>of();
         var material=k==ProjectKind.bid && view(k,"materialId") ? labels("materialId",doc.lines.stream()
                 .map(ProjectLineEntity::getMaterialId).filter(Objects::nonNull).collect(Collectors.toSet()),false) : Map.<Long,String>of();
         var downstream=targets(k,doc,false);
+        Map<Long,String> designers=k==ProjectKind.design && view(k,"designerId")
+                ? labels("employeeId",doc.lines.stream().map(ProjectLineEntity::getDesignerId)
+                .filter(Objects::nonNull).collect(Collectors.toSet()),false) : Map.of();
         var rows=new ArrayList<Map<String,Object>>();
         for (var line:doc.lines) {
             var row=new LinkedHashMap<String,Object>();
@@ -353,7 +369,19 @@ public class ProjectService {
             for (String key:k.columns) {
                 if (!key.endsWith("Id") && view(k,key)) row.put(key,bean.getPropertyValue(key));
             }
+            if (k==ProjectKind.design) {
+                if (view(k,"series")) row.put("series",line.series);
+                reference(row,"designerId",line.designerId,designers);
+            }
             if (k==ProjectKind.bid && view(k,"amount")) row.put("amount",line.amount);
+            if (k==ProjectKind.bid && doc.passed!=null) {
+                if (view(k,"passed")) row.put("passed",won(doc,line));
+                if (view(k,"opinion")) row.put("opinion",line.awardOpinion);
+                if (showPrice && won(doc,line)) {
+                    row.put("orderPrice",line.orderPrice);
+                    if (showAmount) row.put("orderAmount",lineAmount(line));
+                }
+            }
             reference(row,"styleId",line.styleId,style);
             reference(row,"materialId",line.materialId,material);
             if (line.targetId!=null && downstream.containsKey(line.targetId)) {
@@ -398,7 +426,8 @@ public class ProjectService {
         // 检验任务的可见性取原单可见行与物料档案范围的交集。
         var candidates=lines.selectList(Wrappers.lambdaQuery(ProjectLineEntity.class)
                 .select(ProjectLineEntity::getId,ProjectLineEntity::getMaterialId)
-                .in(ProjectLineEntity::getDocumentId,ids).isNotNull(ProjectLineEntity::getMaterialId));
+                .in(ProjectLineEntity::getDocumentId,ids).isNotNull(ProjectLineEntity::getMaterialId)
+                .and(w -> w.eq(ProjectLineEntity::getAwarded,true).or().isNull(ProjectLineEntity::getAwarded)));
         var visible=labels("materialId",candidates.stream().map(ProjectLineEntity::getMaterialId)
                 .collect(Collectors.toSet()),false);
         return candidates.stream().filter(line -> visible.containsKey(line.materialId)).map(ProjectLineEntity::getId).toList();
@@ -415,7 +444,7 @@ public class ProjectService {
         else doc.lines=children(id);
         check(ARCHIVED.name().equals(doc.status) && Boolean.TRUE.equals(doc.passed),"仅已归档的中标项目可送检");
         var selected=doc.lines.stream().filter(l -> l.id.equals(lineId)).findFirst().orElse(null);
-        require(selected!=null && selected.materialId!=null);
+        require(selected!=null && selected.materialId!=null && won(doc,selected));
         var allowed=labels("materialId",Set.of(selected.materialId),version!=null);
         require(allowed.containsKey(selected.materialId));
         var result=new ProjectLineEntity();
@@ -454,6 +483,14 @@ public class ProjectService {
                 return id;
             }
             if (key.equals("dueDate")) return LocalDate.parse(text);
+            if (key.equals("closingRequired")) {
+                check("true".equals(text) || "false".equals(text),"请明确是否要求结算");
+                return Boolean.valueOf(text);
+            }
+            if (key.equals("depositAmount")) {
+                check(text.matches("[0-9]{1,16}(\\.[0-9]{1,2})?"),"保证金最多保留两位小数，不得为负");
+                return new BigDecimal(text);
+            }
             if (key.equals("quantity")) {
                 var value=Integer.parseInt(text);
                 check(value>0 && value<=100000000,"件数须为 1 至 100000000 的整数");
@@ -483,7 +520,9 @@ public class ProjectService {
         var allowed=object instanceof ProjectEntity ? k.headers : k.columns;
         var bean=new BeanWrapperImpl(object);
         patch.forEach((key,value) -> {
-            require(allowed.contains(key) && editable(k,adding,key));
+            boolean closing=k==ProjectKind.bid && object instanceof ProjectEntity
+                    && ("closingRequired".equals(key) || "depositAmount".equals(key));
+            require((closing || allowed.contains(key)) && editable(k,adding,key));
             bean.setPropertyValue(key,parse(key,value));
         });
     }
@@ -506,7 +545,10 @@ public class ProjectService {
             row.rowExtensions=patch.getRowExtensions();
             result.add(row);
         }
-        if (!existing.isEmpty()) require(k.columns.stream().allMatch(key -> editable(k,false,key)));
+        if (!existing.isEmpty()) {
+            require(k.columns.stream().allMatch(key -> editable(k,false,key)));
+            check(existing.values().stream().noneMatch(row -> row.designerId!=null),"请先在企划分配中解除待移除款式行的设计师");
+        }
         return result;
     }
 
@@ -618,6 +660,7 @@ public class ProjectService {
             case "cancel" -> before==DRAFT ? CANCELLED : null;
             case "withdraw","reject" -> before==PENDING ? DRAFT : null;
             case "approve" -> before==PENDING ? APPROVED : null;
+            case "special" -> !task && before==PENDING ? APPROVED : null;
             case "revoke" -> switch (before) {
                 case APPROVED -> DRAFT;
                 case REVIEWED -> task?FINISHED:null;
@@ -712,34 +755,302 @@ public class ProjectService {
         }
     }
 
-    /** 版本状态条件更新成功后才执行跨域操作，所有本地写入共用一个事务。 */
+    /** 款式行必须一一对应，不能借调序或其他单据的行键替换分配。 */
+    static void assignDesigners(List<ProjectLineEntity> rows,List<ProjectUpdateDTO.Assignment> input) {
+        var assigned=new HashMap<Long,ProjectUpdateDTO.Assignment>();
+        for (var item:input) {
+            check(assigned.put(item.id(),item)==null,"同一款式行不能重复分配");
+            check((item.designerId()==null)==(item.series()==null || item.series().isBlank()),
+                    "请为每个已分配的款式行同时指定系列和设计师");
+        }
+        check(assigned.size()==rows.size() && rows.stream().allMatch(row -> assigned.containsKey(row.id)),
+                "请按本任务的全部款式行分配");
+        for (var row:rows) {
+            var item=assigned.get(row.id);
+            row.series=item.designerId()==null ? null : item.series().strip();
+            row.designerId=item.designerId();
+        }
+    }
+
+    /** 旧单可按原负责人办理。启用企划分配后，提交前每个款式行均须有有效设计师。 */
+    static Set<Long> allocationUsers(List<ProjectLineEntity> rows,boolean complete) {
+        var ids=rows.stream().map(ProjectLineEntity::getDesignerId).filter(Objects::nonNull).collect(Collectors.toSet());
+        if (complete && !ids.isEmpty()) {
+            check(rows.stream().allMatch(row -> row.designerId!=null && row.series!=null && !row.series.isBlank()),
+                    "请先在企划分配中补齐所有款式行的系列和设计师");
+        }
+        return ids;
+    }
+
+    /** 仅有分配授权的经办人可在草稿中分派和收回，不给设计师额外授予原单或档案权限。 */
+    @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
+    public String allocateDesigners(ProjectUpdateDTO.Allocation input) {
+        var k=ProjectKind.design;
+        authorize(k,"allocate");
+        require(editable(k,false,"lines") && editable(k,false,"designerId") && editable(k,false,"series") && view(k,"itemName"));
+        var doc=locked(k,input.id(),input.version());
+        check(DRAFT.name().equals(doc.status),"只能在草稿阶段调整企划分配");
+        var before=allocationUsers(doc.lines,false);
+        // 不可见的人员不会在详情暴露标识，也不得由当前操作者借空值悄悄解除分配。
+        var visible=labels("employeeId",before,false);
+        require(visible.keySet().containsAll(before));
+        assignDesigners(doc.lines,input.lines());
+        labels("employeeId",allocationUsers(doc.lines,false),true);
+        validate(k,doc);
+        persist(k,doc,doc.status);
+        doc.lines.forEach(this::saveLine);
+        audit(k,doc,doc.status,"企划分配");
+        return doc.id.toString();
+    }
+
+    /** 结算专用字段只在项目详情呈现。退回凭据按文件权限单独过滤。 */
+    private void closingDetail(ProjectEntity doc,ProjectVO vo) {
+        var k=ProjectKind.bid;
+        var out=vo.fields();
+        if (view(k,"specialReason")) out.put("specialReason",doc.specialReason);
+        if (view(k,"closingRequired")) out.put("closingRequired",doc.closingRequired);
+        if (view(k,"depositAmount")) out.put("depositAmount",doc.depositAmount);
+        if (view(k,"contractNo")) out.put("contractNo",doc.contractNo);
+        if (view(k,"deliveryDate")) out.put("deliveryDate",doc.deliveryDate);
+        if (!view(k,"depositReturns")) return;
+        var entries=returns(doc);
+        var proofs=view(k,"fileId") ? attachments(entries.stream().map(DepositReturn::fileId).distinct().toList()) : Map.of();
+        List<Map<String,Object>> rows=new ArrayList<>();
+        for (var entry:entries) {
+            Map<String,Object> row=new LinkedHashMap<>();
+            row.put("position",rows.size()+1);
+            row.put("returnDate",entry.returnDate());
+            row.put("amount",entry.amount());
+            row.put("reversed",entry.reversed());
+            if (proofs.containsKey(entry.fileId())) row.put("attachment",proofs.get(entry.fileId()));
+            rows.add(row);
+        }
+        out.put("depositReturns",rows);
+        if (view(k,"returnedAmount")) out.put("returnedAmount",returned(doc));
+    }
+
+    /** 兼容未登记保证金的原项目。 */
+    private static List<DepositReturn> returns(ProjectEntity doc) {
+        return doc.depositReturns==null ? List.of() : doc.depositReturns;
+    }
+
+    /** 只累计有效登记，不触发真实资金流。 */
+    static BigDecimal returned(ProjectEntity doc) {
+        return returns(doc).stream().filter(e -> !e.reversed()).map(DepositReturn::amount)
+                .reduce(BigDecimal.ZERO,BigDecimal::add);
+    }
+
+    /** 每标段按合同单价乘原件数，先四舍五入到分再汇总。 */
+    private static BigDecimal lineAmount(ProjectLineEntity row) {
+        check(row.styleId!=null && row.orderPrice!=null && row.orderPrice.signum()>0,"请为每个中标标段核对款号及合同单价");
+        return row.orderPrice.multiply(BigDecimal.valueOf(row.quantity)).setScale(2,RoundingMode.HALF_UP);
+    }
+
+    /** 金额由原单推导，不接收客户端合计。 */
+    static BigDecimal contractTotal(ProjectEntity doc) {
+        return doc.lines.stream().filter(row -> won(doc,row)).map(ProjectService::lineAmount)
+                .reduce(BigDecimal.ZERO,BigDecimal::add);
+    }
+
+    /** 旧项目仍可沿用原归档条件，要求结算或有保证金时核对合同及未中标退款。 */
+    static void validateClosing(ProjectEntity doc) {
+        boolean deposit=doc.depositAmount!=null && doc.depositAmount.signum()>0;
+        if (Boolean.TRUE.equals(doc.passed)) {
+            if (Boolean.TRUE.equals(doc.closingRequired) || deposit || doc.contractNo!=null) {
+                check(doc.contractNo!=null && doc.deliveryDate!=null && contractTotal(doc).signum()>0,"请先登记有效中标合同");
+            }
+        } else if (deposit) {
+            check(returned(doc).compareTo(doc.depositAmount)==0,"未中标项目须先退清保证金");
+        }
+    }
+
+    /** 仅允许已登记结果未归档的项目补充结算。 */
+    private ProjectEntity closing(Long id,Integer version,String action) {
+        var k=ProjectKind.bid;
+        authorize(k,action);
+        require(view(k,"passed") && view(k,"lines"));
+        var doc=locked(k,id,version);
+        check(AWARDED.name().equals(doc.status),"仅已登记结果、尚未归档的项目可办理结算");
+        validate(k,doc);
+        verifyTargets(k,doc,false);
+        return doc;
+    }
+
+    /** 合同覆盖本单所有中标标段，不得提交未中标、其他项目或重复的行。 */
+    static void setContract(ProjectEntity doc,ProjectUpdateDTO.Contract input) {
+        var rows=doc.lines.stream().filter(line -> won(doc,line)).toList();
+        check(!rows.isEmpty() && rows.size()==input.lines().size(),"合同必须包含全部且仅包含中标标段");
+        Map<Long,BigDecimal> prices=new HashMap<>();
+        for (var item:input.lines()) check(prices.put(item.id(),item.orderPrice())==null,"合同标段重复");
+        for (var row:rows) {
+            check(prices.containsKey(row.id),"合同标段与中标结果不符");
+            row.orderPrice=prices.get(row.id);
+        }
+        check(contractTotal(doc).signum()>0,"合同合计必须大于零");
+        doc.contractNo=input.contractNo().strip();
+        doc.deliveryDate=input.deliveryDate();
+    }
+
+    /** 按原版本锁定项目并核实明细，主从同事务保存。 */
+    @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
+    public String registerContract(ProjectUpdateDTO.Contract input) {
+        var k=ProjectKind.bid;
+        var doc=closing(input.id(),input.version(),"contract");
+        require(view(k,"quantity") && view(k,"styleId") && editable(k,false,"contractNo")
+                && editable(k,false,"deliveryDate") && editable(k,false,"orderPrice") && editable(k,false,"lines"));
+        setContract(doc,input);
+        persist(k,doc,doc.status);
+        doc.lines.stream().filter(row -> won(doc,row)).forEach(this::saveLine);
+        audit(k,doc,doc.status,"登记中标合同");
+        return doc.id.toString();
+    }
+
+    /** 凭据去重和累计上限在同一项目锁内检查，已撤销记录不占额度。 */
+    static void appendReturn(ProjectEntity doc,ProjectUpdateDTO.Deposit input) {
+        check(doc.depositAmount!=null && returned(doc).add(input.amount()).compareTo(doc.depositAmount)<=0,
+                "累计退回不得超过项目保证金");
+        check(returns(doc).stream().noneMatch(entry -> !entry.reversed() && entry.fileId().equals(input.fileId())),
+                "该凭据已在此项目登记");
+        doc.depositReturns=new ArrayList<>(returns(doc));
+        doc.depositReturns.add(new DepositReturn(input.amount(),input.returnDate().toString(),input.fileId(),false));
+    }
+
+    /** 退回是内部凭据登记，实际文件须由本系统文件服务提供。 */
+    @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
+    public String addDepositReturn(ProjectUpdateDTO.Deposit input) {
+        var k=ProjectKind.bid;
+        var doc=closing(input.id(),input.version(),"deposit");
+        require(view(k,"depositAmount") && editable(k,false,"depositReturns") && view(k,"fileId")
+                && !file(input.fileId(),true).isEmpty());
+        appendReturn(doc,input);
+        persist(k,doc,doc.status);
+        audit(k,doc,doc.status,"登记保证金退回");
+        return doc.id.toString();
+    }
+
+    /** 撤销时保留原金额、日期和凭据，序号不会因撤销而移动。 */
+    static void reverseReturn(ProjectEntity doc,int position) {
+        check(position>0 && position<=returns(doc).size(),"未找到本项目的退回记录");
+        var existing=doc.depositReturns.get(position-1);
+        check(!existing.reversed(),"所选记录已撤销");
+        doc.depositReturns=new ArrayList<>(doc.depositReturns);
+        doc.depositReturns.set(position-1,new DepositReturn(existing.amount(),existing.returnDate(),existing.fileId(),true));
+    }
+
+    /** 与新增退回共用版本及项目锁，防止重复冲销。 */
+    @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
+    public String reverseDepositReturn(ProjectUpdateDTO.Reversal input) {
+        var k=ProjectKind.bid;
+        var doc=closing(input.id(),input.version(),"reverseDeposit");
+        require(view(k,"depositAmount") && editable(k,false,"depositReturns"));
+        reverseReturn(doc,input.position());
+        persist(k,doc,doc.status);
+        audit(k,doc,doc.status,"撤销保证金退回");
+        return doc.id.toString();
+    }
+
+    /** 旧版整单无标段结论时继承原结论，逐行登记后必须同时满足单头与行结果。 */
+    static boolean won(ProjectEntity doc,ProjectLineEntity line) {
+        return Boolean.TRUE.equals(doc.passed) && !Boolean.FALSE.equals(line.awarded);
+    }
+
+    /** 以原单行键核对全部标段，拒绝漏行、重号及其他项目的行。整单操作同样落实到每一行。 */
+    static boolean assignAwards(List<ProjectLineEntity> rows,Boolean passed,List<ProjectUpdateDTO.AwardLine> awards) {
+        check((awards==null)!=(passed==null),"整单和分标段结果只能选择一种");
+        Map<Long,ProjectUpdateDTO.AwardLine> byId=new HashMap<>();
+        if (awards!=null) {
+            for (var award:awards) check(byId.put(award.id(),award)==null,"同一标段不能重复登记");
+            check(rows.size()==byId.size() && rows.stream().allMatch(row -> byId.containsKey(row.id)),
+                    "请按本项目的每一行登记结果");
+        }
+        for (var row:rows) {
+            var result=byId.get(row.id);
+            row.awarded=result==null ? passed : result.passed();
+            row.awardOpinion=result==null || result.opinion()==null || result.opinion().isBlank() ? null : result.opinion().strip();
+        }
+        return rows.stream().anyMatch(row -> Boolean.TRUE.equals(row.awarded));
+    }
+
+    /** 结果登记单独接受标段，其他端点无法提交这组载荷。 */
+    @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
+    public String award(ProjectUpdateDTO.Award input) {
+        var action=new ProjectUpdateDTO.Action(input.id(),input.version(),input.opinion(),input.passed());
+        return process(ProjectKind.bid,"award",action,input.awards());
+    }
+
+    /** 除登记结果外的状态变更不接收标段结论。 */
     @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
     public String transition(ProjectKind k,String action,ProjectUpdateDTO.Action input) {
+        return process(k,action,input,null);
+    }
+
+    /** 版本状态条件更新成功后才执行跨域操作，所有本地写入共用一个事务。 */
+    private String process(ProjectKind k,String action,ProjectUpdateDTO.Action input,List<ProjectUpdateDTO.AwardLine> awards) {
         authorize(k,action);
         require(view(k,"lines"));
         var doc=locked(k,input.id(),input.version());
         var previous=doc.status;
         var stage=next(k,Stage.valueOf(previous),action);
         if ("unarchive".equals(action)) check(!workshop.occupiedProject(doc.id),"项目已有车间检验任务，请先解除占用");
-        var decision=action.equals("review") || action.equals("award");
-        var comment=decision || action.equals("reject");
+        boolean recording=action.equals("award");
+        boolean clearing=action.equals("revoke") && AWARDED.name().equals(previous);
+        var decision=action.equals("review") || recording;
+        var comment=decision || action.equals("reject") || action.equals("special");
         check(comment ? input.opinion()!=null && !input.opinion().isBlank() : input.opinion()==null,"请核对本次操作的意见");
-        check(decision==(input.passed()!=null),"请核对评审或投标结果");
-        if (comment) {
+        check(decision==(input.passed()!=null || awards!=null),"请核对评审或投标结果");
+        if (action.equals("special")) {
+            require(view(k,"specialReason"));
+            doc.specialReason=input.opinion().strip();
+        } else if (comment) {
             require(view(k,"opinion") && (!decision || view(k,"passed")));
             doc.opinion=input.opinion().strip();
-            doc.passed=input.passed();
+            doc.passed=recording ? assignAwards(doc.lines,input.passed(),awards) : input.passed();
         } else if (action.equals("revoke") || action.equals("submit")) {
             doc.opinion=null;
             doc.passed=null;
+            if (stage==DRAFT || stage==PENDING) doc.specialReason=null;
         }
         if (action.equals("archive")) {
             require(view(k,"fileId") && view(k,"passed"));
             check(doc.fileId!=null && doc.passed!=null,"归档须登记结果并提供附件");
+            if (Boolean.TRUE.equals(doc.closingRequired)) require(view(k,"closingRequired"));
+            if (doc.depositAmount!=null && doc.depositAmount.signum()>0) {
+                require(view(k,"depositAmount"));
+                if (!doc.passed) require(view(k,"depositReturns") && view(k,"returnedAmount"));
+            }
+            if (doc.contractNo!=null) require(view(k,"contractNo") && view(k,"deliveryDate")
+                    && view(k,"orderPrice") && view(k,"quantity") && view(k,"styleId"));
+            validateClosing(doc);
         }
-        if (!action.equals("cancel") && !action.equals("withdraw") && !action.equals("reject")) validate(k,doc);
+        if (clearing) {
+            check(returned(doc).signum()==0,"请先撤销已登记的保证金退回");
+            if (doc.contractNo!=null) {
+                authorize(k,"contract");
+                RequestUtil.requireOpenRoute("PUT /openapi/project/bid/contract");
+                require(editable(k,false,"contractNo") && editable(k,false,"deliveryDate")
+                        && editable(k,false,"orderPrice") && editable(k,false,"lines"));
+                doc.contractNo=null;
+                doc.deliveryDate=null;
+            }
+        }
+        if (!action.equals("cancel") && !action.equals("withdraw") && !action.equals("reject")) {
+            validate(k,doc);
+            if (k==ProjectKind.design && !"revoke".equals(action) && !"reverse".equals(action)) {
+                labels("employeeId",allocationUsers(doc.lines,true),true);
+            }
+        }
         doc.status=stage.name();
         persist(k,doc,previous);
+        if (recording || clearing) {
+            for (var line:doc.lines) {
+                if (clearing) {
+                    line.awarded=null;
+                    line.awardOpinion=null;
+                    line.orderPrice=null;
+                }
+                saveLine(line);
+            }
+        }
         switch (action) {
             case "item" -> createItems(k,doc);
             case "transfer" -> transfer(k,doc);
@@ -751,6 +1062,7 @@ public class ProjectService {
             case "submit" -> "提交";
             case "withdraw" -> "撤回";
             case "approve" -> "审核";
+            case "special" -> "立项特批";
             case "reject" -> "驳回";
             case "revoke" -> "撤审";
             case "item" -> "生成款号";

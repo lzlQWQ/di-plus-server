@@ -14,6 +14,12 @@ public record ProjectVO(@JsonValue Map<String,Object> fields) {
     /** 设计师任务查看和修改字段。 */
     @FieldResource(value="designTask",name="设计师任务",purpose=FieldResource.Purpose.OUTPUT)
     public static class Design {
+        /** 仅草稿分配动作可维护。 */
+        @FieldProperty(kind=FieldProperty.Kind.DEFINE,name="企划系列",editable=true,order=26)
+        private Boolean series;
+        /** 按系统人员权限及范围复核。 */
+        @FieldProperty(kind=FieldProperty.Kind.DEFINE,name="分配设计师",editable=true,order=27)
+        private Boolean designerId;
         /** 单号。 */
         @FieldProperty(kind=FieldProperty.Kind.DEFINE,name="单号",editable=false,order=1)
         private Boolean number;
@@ -123,6 +129,36 @@ public record ProjectVO(@JsonValue Map<String,Object> fields) {
     /** 招投标项目查看和修改字段。 */
     @FieldResource(value="bidProject",name="招投标项目",purpose=FieldResource.Purpose.OUTPUT)
     public static class Bid {
+        /** 仅立项特批动作填写。 */
+        @FieldProperty(kind=FieldProperty.Kind.DEFINE,name="立项特批原因",editable=false,order=26)
+        private Boolean specialReason;
+        /** 启用归档前结算核对。 */
+        @FieldProperty(kind=FieldProperty.Kind.DEFINE,name="要求归档前结算",editable=true,order=27)
+        private Boolean closingRequired;
+        /** 投标保证金。 */
+        @FieldProperty(kind=FieldProperty.Kind.DEFINE,name="投标保证金",editable=true,order=28)
+        private Boolean depositAmount;
+        /** 登记合同时维护。 */
+        @FieldProperty(kind=FieldProperty.Kind.DEFINE,name="合同编号",editable=true,order=29)
+        private Boolean contractNo;
+        /** 合同交货日。 */
+        @FieldProperty(kind=FieldProperty.Kind.DEFINE,name="合同交货日",editable=true,order=30)
+        private Boolean deliveryDate;
+        /** 中标行的合同单价。 */
+        @FieldProperty(kind=FieldProperty.Kind.DEFINE,name="合同单价",editable=true,order=31)
+        private Boolean orderPrice;
+        /** 行合同金额。 */
+        @FieldProperty(kind=FieldProperty.Kind.DEFINE,name="标段合同金额",editable=false,order=32)
+        private Boolean orderAmount;
+        /** 合同汇总。 */
+        @FieldProperty(kind=FieldProperty.Kind.DEFINE,name="合同合计",editable=false,order=33)
+        private Boolean contractAmount;
+        /** 原始凭据与撤销状态。 */
+        @FieldProperty(kind=FieldProperty.Kind.DEFINE,name="保证金退回记录",editable=true,order=34)
+        private Boolean depositReturns;
+        /** 实际登记且尚未撤销的退回合计。 */
+        @FieldProperty(kind=FieldProperty.Kind.DEFINE,name="已退保证金",editable=false,order=35)
+        private Boolean returnedAmount;
         /** 单号。 */
         @FieldProperty(kind=FieldProperty.Kind.DEFINE,name="单号",editable=false,order=1)
         private Boolean number;
@@ -203,6 +239,12 @@ public record ProjectVO(@JsonValue Map<String,Object> fields) {
     /** 招投标项目新增填写字段。 */
     @FieldResource(value="bidProjectCreate",name="招投标项目·新增",purpose=FieldResource.Purpose.OUTPUT)
     public static class BidCreate {
+        /** 启用归档前结算核对。 */
+        @FieldProperty(kind=FieldProperty.Kind.DEFINE,name="要求归档前结算",editable=true,order=27)
+        private Boolean closingRequired;
+        /** 立项时的保证金。 */
+        @FieldProperty(kind=FieldProperty.Kind.DEFINE,name="投标保证金",editable=true,order=28)
+        private Boolean depositAmount;
         /** 名称。 */
         @FieldProperty(kind=FieldProperty.Kind.DEFINE,name="名称",editable=true,order=3)
         private Boolean name;

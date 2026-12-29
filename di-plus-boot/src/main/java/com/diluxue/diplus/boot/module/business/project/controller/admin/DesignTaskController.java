@@ -88,6 +88,15 @@ public class DesignTaskController {
         return ResponseDTO.ok(service.save(KIND,input,false));
     }
 
+    /** 分配设计任务。只对当前草稿的原款式行按系列指定设计师。 */
+    @PutMapping("/allocations")
+    @RepeatSubmit
+    @Operation(summary="设计师任务企划分配")
+    @SaCheckPermission(value={"project:design:query","project:design:allocate"},type="admin")
+    public ResponseDTO<String> executeAllocateDesigners(@Valid @RequestBody ProjectUpdateDTO.Allocation input) {
+        return ResponseDTO.ok(service.allocateDesigners(input));
+    }
+
     /** 提交设计师任务。核对授权 -> 交由项目服务检查原单和来源 -> 返回处理结果。 */
     @PutMapping("/submit")
     @RepeatSubmit

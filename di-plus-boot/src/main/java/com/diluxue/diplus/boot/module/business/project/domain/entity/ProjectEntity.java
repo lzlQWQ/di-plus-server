@@ -1,11 +1,15 @@
 package com.diluxue.diplus.boot.module.business.project.domain.entity;
 
 import com.baomidou.mybatisplus.annotation.*;
+import com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler;
+import com.diluxue.diplus.base.module.support.audit.security.AuditField;
+import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.diluxue.diplus.base.common.domain.BaseEntity;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import java.util.List;
 import java.util.Map;
 import java.time.LocalDate;
+import java.math.BigDecimal;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 
@@ -15,7 +19,7 @@ import lombok.EqualsAndHashCode;
  */
 @Data
 @EqualsAndHashCode(callSuper=true)
-@TableName("order_project")
+@TableName(value="order_project",autoResultMap=true)
 public class ProjectEntity extends BaseEntity implements PageDesignService.Row {
     /** 主键。 */
     @TableId
@@ -48,6 +52,28 @@ public class ProjectEntity extends BaseEntity implements PageDesignService.Row {
     /** 结果。 */
     @TableField(updateStrategy=FieldStrategy.ALWAYS)
     public Boolean passed;
+    /** 投标立项的特批依据。结果登记不覆盖，撤销立项审批时清除。 */
+    @TableField(updateStrategy=FieldStrategy.ALWAYS)
+    public String specialReason;
+    /** 原单未启用时保持既有归档条件。 */
+    @TableField(updateStrategy=FieldStrategy.ALWAYS)
+    public Boolean closingRequired;
+    /** 立项时填报的保证金。 */
+    @AuditField(policy=AuditFieldPolicy.IGNORE)
+    @TableField(updateStrategy=FieldStrategy.ALWAYS)
+    public BigDecimal depositAmount;
+    /** 全部中标行共同签订的合同。 */
+    @TableField(updateStrategy=FieldStrategy.ALWAYS)
+    public String contractNo;
+    /** 合同约定的交货日。 */
+    @TableField(updateStrategy=FieldStrategy.ALWAYS)
+    public LocalDate deliveryDate;
+    /** 项目内追加凭据，原顺序固定，撤销保留记录。 */
+    @AuditField(policy=AuditFieldPolicy.IGNORE)
+    @TableField(typeHandler=JacksonTypeHandler.class)
+    public List<DepositReturn> depositReturns;
+    /** 文件以原主键存储，响应时重新校验访问权，日期按 ISO 日期保存。 */
+    public record DepositReturn(BigDecimal amount,String returnDate,Long fileId,boolean reversed) {}
     /** 乐观锁版本。 */
     @Version
     public Integer version;

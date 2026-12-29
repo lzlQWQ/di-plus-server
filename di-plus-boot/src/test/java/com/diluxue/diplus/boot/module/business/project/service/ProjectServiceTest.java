@@ -1,10 +1,20 @@
 package com.diluxue.diplus.boot.module.business.project.service;
 
+import com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler;
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.boot.module.business.project.dao.ProjectDao;
 import com.diluxue.diplus.boot.module.business.project.domain.dto.ProjectQueryDTO;
+import com.diluxue.diplus.boot.module.business.project.domain.dto.ProjectUpdateDTO.AwardLine;
+import com.diluxue.diplus.boot.module.business.project.domain.dto.ProjectUpdateDTO.Assignment;
+import com.diluxue.diplus.boot.module.business.project.domain.dto.ProjectUpdateDTO.Contract;
+import com.diluxue.diplus.boot.module.business.project.domain.dto.ProjectUpdateDTO.ContractLine;
+import com.diluxue.diplus.boot.module.business.project.domain.dto.ProjectUpdateDTO.Deposit;
+import java.time.LocalDate;
 import com.diluxue.diplus.boot.module.business.project.domain.entity.ProjectEntity;
+import com.diluxue.diplus.boot.module.business.project.domain.entity.ProjectLineEntity;
 import com.diluxue.diplus.boot.module.system.design.PageDesignDao.Choice;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService.*;
 import com.diluxue.diplus.base.common.domain.PageParam;
@@ -70,6 +80,13 @@ class ProjectServiceTest {
         assertTrue(keys.contains("designTaskCreate.color"));
         assertTrue(keys.contains("bidProjectCreate.materialId"));
         assertTrue(keys.contains("bidProject.amount"));
+        assertTrue(keys.contains("bidProject.specialReason"));
+        assertFalse(keys.contains("bidProjectCreate.specialReason"));
+        assertFalse(keys.contains("designTask.specialReason"));
+        assertTrue(keys.contains("designTask.designerId"));
+        assertTrue(keys.contains("designTask.series"));
+        assertFalse(keys.contains("designTaskCreate.designerId"));
+        assertFalse(keys.contains("bidProject.series"));
         assertFalse(keys.contains("bidProjectCreate.amount"));
         assertFalse(keys.contains("designTaskCreate.status"));
         assertFalse(keys.contains("designTask.price"));
@@ -101,6 +118,160 @@ class ProjectServiceTest {
         assertEquals(TRANSFERRED,next(bid,SUBMITTED,"revoke"));
         assertEquals(APPROVED,next(bid,TRANSFERRED,"reverse"));
         assertThrows(BusinessException.class,()->next(bid,ARCHIVED,"revoke"));
+    }
+
+    /** 草稿可以分批分配，送审时只能全分配或按旧单负责人办理。 */
+    @Test
+    void allocationsPreserveIdentityAndCompleteness() {
+        var first=new ProjectLineEntity();
+        first.id=11L;
+        var second=new ProjectLineEntity();
+        second.id=12L;
+        var rows=List.of(first,second);
+        assertTrue(allocationUsers(rows,true).isEmpty());
+        var assigned=new Assignment(11L," 春夏 ",Long.MAX_VALUE);
+        var empty=new Assignment(12L,null,null);
+        assignDesigners(rows,List.of(empty,assigned));
+        assertEquals("春夏",first.series);
+        assertEquals(Long.MAX_VALUE,first.designerId);
+        assertEquals(1,allocationUsers(rows,false).size());
+        assertThrows(BusinessException.class,()->allocationUsers(rows,true));
+        assertThrows(BusinessException.class,()->assignDesigners(rows,List.of(assigned,assigned)));
+        assertThrows(BusinessException.class,()->assignDesigners(rows,List.of(assigned,new Assignment(13L,null,null))));
+        assertThrows(BusinessException.class,()->assignDesigners(rows,List.of(assigned,new Assignment(12L,"缺人",null))));
+        assignDesigners(rows,List.of(assigned,new Assignment(12L,"春夏",9L)));
+        assertEquals(2,allocationUsers(rows,true).size());
+        assignDesigners(rows,List.of(new Assignment(11L,null,null),empty));
+        assertTrue(allocationUsers(rows,true).isEmpty());
+        assertNull(first.series);
+        assertNull(first.designerId);
+    }
+
+    /** 只有投标待审时可特批，状态落定后不得再次放行。 */
+    @Test
+    void specialApproval() {
+        assertEquals(APPROVED,next(bid,PENDING,"special"));
+        assertThrows(BusinessException.class,()->next(design,PENDING,"special"));
+        assertThrows(BusinessException.class,()->next(bid,DRAFT,"special"));
+        assertThrows(BusinessException.class,()->next(bid,APPROVED,"special"));
+        assertThrows(BusinessException.class,()->next(bid,ARCHIVED,"special"));
+    }
+
+    /** 用行键而非显示顺序匹配，未中标行不可借整单中标送检，历史整单保持兼容。 */
+    @Test
+    void partialAwardAndInspection() {
+        var doc=new ProjectEntity();
+        var first=new ProjectLineEntity();
+        var last=new ProjectLineEntity();
+        first.id=Long.MAX_VALUE;
+        last.id=12L;
+        doc.lines=List.of(first,last);
+        doc.passed=true;
+        assertTrue(won(doc,first));
+        doc.passed=assignAwards(doc.lines,null,List.of(new AwardLine(last.id,true,null),new AwardLine(first.id,false,"  未入选  ")));
+        assertTrue(doc.passed);
+        assertEquals("未入选",first.awardOpinion);
+        assertNull(last.awardOpinion);
+        assertFalse(won(doc,first));
+        assertTrue(won(doc,last));
+        doc.passed=assignAwards(doc.lines,false,null);
+        assertFalse(doc.passed);
+        assertNull(first.awardOpinion);
+        assertFalse(won(doc,last));
+        doc.passed=assignAwards(doc.lines,true,null);
+        assertTrue(won(doc,first));
+        assertTrue(won(doc,last));
+    }
+
+    /** 明细必须完整属于当前项目，禁止套用别单结果、重复行或混合整单结论。 */
+    @Test
+    void rejectMismatchedAwards() {
+        var first=new ProjectLineEntity();
+        var last=new ProjectLineEntity();
+        first.id=1L;
+        last.id=2L;
+        var rows=List.of(first,last);
+        var win=new AwardLine(1L,true,null);
+        var other=new AwardLine(3L,false,null);
+        assertThrows(BusinessException.class,()->assignAwards(rows,null,List.of(win)));
+        assertThrows(BusinessException.class,()->assignAwards(rows,null,List.of(win,win)));
+        assertThrows(BusinessException.class,()->assignAwards(rows,null,List.of(win,other)));
+        assertThrows(BusinessException.class,()->assignAwards(rows,true,List.of(win)));
+        assertThrows(BusinessException.class,()->assignAwards(rows,null,null));
+        assertNull(first.awarded);
+        assertNull(last.awarded);
+    }
+
+    /** 合同只收中标行，原件数乘成交价逐行四舍五入，不能将落标行替换进去。 */
+    @Test
+    void contractsOnlyUseWinningLots() {
+        var doc=new ProjectEntity();
+        doc.passed=true;
+        var first=new ProjectLineEntity();
+        var last=new ProjectLineEntity();
+        first.id=11L;
+        first.quantity=3;
+        first.styleId=17L;
+        first.awarded=true;
+        last.id=12L;
+        last.awarded=false;
+        doc.lines=List.of(first,last);
+        assertDoesNotThrow(()->validateClosing(doc));
+        doc.closingRequired=true;
+        assertThrows(BusinessException.class,()->validateClosing(doc));
+        var delivery=LocalDate.of(2027,3,15);
+        var invalid=new Contract(1L,7,"HT",delivery,List.of(new ContractLine(12L,BigDecimal.ONE)));
+        assertThrows(BusinessException.class,()->setContract(doc,invalid));
+        var contract=new Contract(1L,7," HT ",delivery,List.of(new ContractLine(11L,new BigDecimal("3.335"))));
+        setContract(doc,contract);
+        assertEquals("HT",doc.contractNo);
+        assertEquals(new BigDecimal("10.01"),contractTotal(doc));
+        assertNull(last.orderPrice);
+        assertDoesNotThrow(()->validateClosing(doc));
+    }
+
+    /** 未中标时必须退清保证金，冲销后可重新登记，不得超额或重复使用同一凭据。 */
+    @Test
+    void returnsRespectOpenBalanceAndReversal() {
+        var doc=new ProjectEntity();
+        doc.passed=false;
+        doc.depositAmount=(BigDecimal)parse("depositAmount","50.00");
+        var date=LocalDate.of(2026,12,29);
+        var first=new Deposit(1L,1,new BigDecimal("10.00"),date,2L);
+        appendReturn(doc,first);
+        assertThrows(BusinessException.class,()->appendReturn(doc,first));
+        assertThrows(BusinessException.class,()->appendReturn(doc,new Deposit(1L,2,new BigDecimal("40.01"),date,3L)));
+        assertThrows(BusinessException.class,()->validateClosing(doc));
+        appendReturn(doc,new Deposit(1L,2,new BigDecimal("40"),date,3L));
+        assertDoesNotThrow(()->validateClosing(doc));
+        reverseReturn(doc,1);
+        assertThrows(BusinessException.class,()->reverseReturn(doc,1));
+        assertThrows(BusinessException.class,()->reverseReturn(doc,3));
+        assertThrows(BusinessException.class,()->validateClosing(doc));
+        appendReturn(doc,first);
+        assertEquals(3,doc.depositReturns.size());
+        assertEquals(doc.depositAmount,returned(doc));
+        assertThrows(BusinessException.class,()->parse("depositAmount","0.009"));
+        assertThrows(BusinessException.class,()->parse("depositAmount","-1"));
+        assertThrows(BusinessException.class,()->parse("closingRequired","yes"));
+    }
+
+    /** 明细 JSON 回读必须保留精度、长主键和撤销状态。 */
+    @Test
+    void typedReturnHistory() throws ReflectiveOperationException {
+        var handler=new JacksonTypeHandler(List.class,ProjectEntity.class.getField("depositReturns"));
+        var events=List.of(new ProjectEntity.DepositReturn(new BigDecimal("1234567890123456.01"),
+                "2026-12-29",Long.MAX_VALUE,true));
+        assertEquals(events,handler.parse(handler.toJson(events)));
+    }
+
+    /** 不传沿用原值，显式清空需允许 MP 写入 NULL。 */
+    @Test
+    void closingPolicyMayBeCleared() throws ReflectiveOperationException {
+        assertEquals(Boolean.TRUE,parse("closingRequired","true"));
+        assertEquals(Boolean.FALSE,parse("closingRequired","false"));
+        assertNull(parse("closingRequired",null));
+        assertEquals(FieldStrategy.ALWAYS,ProjectEntity.class.getField("closingRequired").getAnnotation(TableField.class).updateStrategy());
     }
 
     /** 拦截越级、串单及重放。 */

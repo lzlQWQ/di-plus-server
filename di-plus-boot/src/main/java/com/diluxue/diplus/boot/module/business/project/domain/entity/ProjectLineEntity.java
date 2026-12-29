@@ -32,6 +32,12 @@ public class ProjectLineEntity extends BaseEntity implements DetailColumn {
     public Integer seq;
     /** 款名。 */
     public String itemName;
+    /** 设计师任务的企划系列。 */
+    @TableField(updateStrategy=FieldStrategy.ALWAYS)
+    public String series;
+    /** 只按系统人员标识分配，不使用名称匹配。 */
+    @TableField(updateStrategy=FieldStrategy.ALWAYS)
+    public Long designerId;
     /** 款号。 */
     @TableField(updateStrategy=FieldStrategy.ALWAYS)
     public Long styleId;
@@ -64,6 +70,15 @@ public class ProjectLineEntity extends BaseEntity implements DetailColumn {
     /** 关联单据。 */
     @TableField(updateStrategy=FieldStrategy.ALWAYS)
     public Long targetId;
+    /** 标段中标结果。原整单记录未单独保存时沿用项目结果。 */
+    @TableField(updateStrategy=FieldStrategy.ALWAYS)
+    public Boolean awarded;
+    /** 本标段结果说明。 */
+    @TableField(updateStrategy=FieldStrategy.ALWAYS)
+    public String awardOpinion;
+    /** 中标后登记的合同单价，未中标不可填写。 */
+    @TableField(updateStrategy=FieldStrategy.ALWAYS)
+    public BigDecimal orderPrice;
     /** 乐观锁版本。 */
     @Version
     public Integer version;

@@ -118,6 +118,15 @@ public class BidProjectController {
         return ResponseDTO.ok(service.transition(KIND,"approve",input));
     }
 
+    /** 投标立项特批。独立授权，服务复核版本、待审状态及特批原因。 */
+    @PutMapping("/special-approval")
+    @RepeatSubmit
+    @Operation(summary="招投标项目立项特批")
+    @SaCheckPermission(value={"project:bid:query","project:bid:special"},type="admin")
+    public ResponseDTO<String> executeApproveSpecial(@Valid @RequestBody ProjectUpdateDTO.Action input) {
+        return ResponseDTO.ok(service.transition(KIND,"special",input));
+    }
+
     /** 驳回招投标项目。核对授权 -> 交由项目服务检查原单和来源 -> 返回处理结果。 */
     @PutMapping("/reject")
     @RepeatSubmit
@@ -183,9 +192,35 @@ public class BidProjectController {
     @RepeatSubmit
     @Operation(summary="登记结果招投标项目")
     @SaCheckPermission(value={"project:bid:query","project:bid:award"},type="admin")
-    public ResponseDTO<String> executeAward(@Valid @RequestBody ProjectUpdateDTO.Action input) {
-        // 只使用控制器绑定的招投标项目范围。
-        return ResponseDTO.ok(service.transition(KIND,"award",input));
+    public ResponseDTO<String> executeAward(@Valid @RequestBody ProjectUpdateDTO.Award input) {
+        return ResponseDTO.ok(service.award(input));
+    }
+
+    /** 对已登记中标的项目建立或更正合同。 */
+    @PutMapping("/contract")
+    @RepeatSubmit
+    @Operation(summary="登记中标合同")
+    @SaCheckPermission(value={"project:bid:query","project:bid:contract"},type="admin")
+    public ResponseDTO<String> executeRegisterContract(@Valid @RequestBody ProjectUpdateDTO.Contract input) {
+        return ResponseDTO.ok(service.registerContract(input));
+    }
+
+    /** 附凭据登记保证金的单次退回。 */
+    @PostMapping("/deposit-returns")
+    @RepeatSubmit
+    @Operation(summary="登记投标保证金退回")
+    @SaCheckPermission(value={"project:bid:query","project:bid:deposit","support:file:upload"},type="admin")
+    public ResponseDTO<String> addDepositReturn(@Valid @RequestBody ProjectUpdateDTO.Deposit input) {
+        return ResponseDTO.ok(service.addDepositReturn(input));
+    }
+
+    /** 撤销一笔保证金退回记录。 */
+    @PutMapping("/deposit-returns/reversal")
+    @RepeatSubmit
+    @Operation(summary="撤销投标保证金退回")
+    @SaCheckPermission(value={"project:bid:query","project:bid:reverseDeposit"},type="admin")
+    public ResponseDTO<String> executeReverseDepositReturn(@Valid @RequestBody ProjectUpdateDTO.Reversal input) {
+        return ResponseDTO.ok(service.reverseDepositReturn(input));
     }
 
     /** 归档招投标项目。核对授权 -> 交由项目服务检查原单和来源 -> 返回处理结果。 */
