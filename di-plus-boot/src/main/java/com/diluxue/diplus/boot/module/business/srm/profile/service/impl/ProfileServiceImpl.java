@@ -13,6 +13,7 @@ import com.diluxue.diplus.boot.module.business.order.dao.TradeOrderDao;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
 import com.diluxue.diplus.boot.module.business.srm.relation.constant.RelationStatus;
 import com.diluxue.diplus.boot.module.business.srm.relation.domain.dto.query.RelationChangeQueryDTO;
+import com.diluxue.diplus.boot.module.business.srm.relation.domain.vo.RelationVO;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
@@ -204,8 +205,38 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
                 .eq(PartnerArchiveEntity::getId, id).eq(PartnerArchiveEntity::getArchiveType, archiveType));
         require(archive != null, "原档不可用");
         var detail = profiles(type, List.of(archive), true).getFirst();
+        currentCategories(type, detail);
         impactDetails(type, detail);
         return detail;
+    }
+
+    /** 仅原档详情读取当前有效供货组合。准入申请使用提交时的分类快照，不能用当前组合覆盖。 */
+    private void currentCategories(PartnerArchiveEnum type, ProfileVO detail) {
+        // 沿用组合台账的来源、字段和档案身份校验，不通过档案详情扩大开放应用的读取范围。
+        if (RequestUtil.getOpenAccount() != null || detail.getArchiveId() == null || !allowed("srm:relation:query")
+                || !allowed("srm:directory:query") || !archives.canReference(type)
+                || !List.of("archiveId", "categoryId", "enabled").stream().allMatch(key -> fields.canView("srmRelation", key))
+                || !List.of("mainName", "firstName", "name").stream().allMatch(key -> fields.canView("srmDirectory", key))) return;
+        boolean categories = fields.canView(PROFILE, "categoryIds");
+        boolean primary = fields.canView(PROFILE, "primaryCategoryId") && fields.canView("srmRelation", "primaryFlag");
+        if (!categories && !primary) return;
+        var active = relations.queryArchive(detail.getArchiveId()).stream()
+                .filter(row -> Boolean.TRUE.equals(row.getEnabled()) && detail.getArchiveId().equals(row.getArchiveId()))
+                .filter(row -> row.getCategoryId() != null && StringUtils.isNotBlank(row.getCategoryPath()))
+                .toList();
+        if (categories) {
+            // 台账默认主项优先。按路径展示，不能由排序推测无权查看的主要分类。
+            var ordered = active.stream().sorted(Comparator.comparing(RelationVO::getCategoryPath)).toList();
+            detail.setCategoryIds(ordered.stream().map(RelationVO::getCategoryId).toList());
+            detail.setCategoryPaths(ordered.stream().map(RelationVO::getCategoryPath).toList());
+        }
+        if (primary) {
+            var selected = active.stream().filter(row -> Boolean.TRUE.equals(row.getPrimaryFlag())).toList();
+            if (selected.size() == 1) {
+                detail.setPrimaryCategoryId(selected.getFirst().getCategoryId());
+                detail.setPrimaryCategoryPath(selected.getFirst().getCategoryPath());
+            }
+        }
     }
 
     /** 分别复核来源授权 -> 未结采购、未结应付与在审组合申请分别计数，缺失范围留空。 */
@@ -802,6 +833,10 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
             row.setSecondDirector(directors.getLast());
         }
         if (row.getAction() == Action.ADMIT || row.getAction() == Action.CHANGE) row.setFinanceId(rules.finance(applicant));
+        if (row.getAction() == Action.ADMIT && row.getFinanceId() != null) {
+            require(!row.getFinanceId().equals(row.getFirstDirector()) && !row.getFinanceId().equals(row.getSecondDirector()),
+                    "供方准入的财务审核人不能兼任总监，请在「供应商配置 → 组织与周期」中调整");
+        }
         var actors = Stream.of(row.getFirstDirector(), row.getSecondDirector(), row.getFinanceId()).filter(Objects::nonNull).toList();
         require(!actors.contains(applicant) && new HashSet<>(actors).size() == actors.size()
                 && actors.size() == (row.getAction() == Action.ADMIT ? 3 : row.getAction() == Action.CHANGE ? 1 : 2),

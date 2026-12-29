@@ -1,7 +1,11 @@
 package com.diluxue.diplus.boot.module.business.srm.profile.service.impl;
 
 import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.srm.relation.domain.vo.RelationVO;
+import com.diluxue.diplus.boot.module.business.srm.relation.service.RelationService;
 import com.diluxue.diplus.boot.module.business.srm.profile.constant.ProfileEnum.Action;
 import com.diluxue.diplus.boot.module.business.srm.profile.constant.ProfileEnum.Stage;
 import com.diluxue.diplus.boot.module.business.srm.profile.domain.bo.ProfileSnapshot;
@@ -28,6 +32,7 @@ import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import java.util.Map;
 
 import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -56,9 +61,86 @@ class ProfileServiceImplTest {
     @Mock private PartnerSupplierService suppliers;
     @Mock private PageDesignService designs;
     @Mock private SrmScoreService scores;
+    @Mock private RelationService relations;
     @Mock private FieldAccess fields;
     @Mock private UserService users;
     @InjectMocks private ProfileServiceImpl service;
+
+    /** 构造同档或其他档案的组合，模拟分类调整及已解除的历史主项。 */
+    private RelationVO category(long archiveId, long categoryId, String path, boolean enabled, boolean primary) {
+        var row = new RelationVO();
+        row.setArchiveId(archiveId);
+        row.setCategoryId(categoryId);
+        row.setCategoryPath(path);
+        row.setEnabled(enabled);
+        row.setPrimaryFlag(primary);
+        return row;
+    }
+
+    /** 只展示有效同档组合，换主项后重新取数，路径顺序与主键对齐。 */
+    @Test
+    void detailUsesCurrentRelationsWithoutChangingAdmissionSnapshot() {
+        var actor = mock(RequestUser.class);
+        when(actor.getAdministratorFlag()).thenReturn(true);
+        when(archives.canReference(PartnerArchiveEnum.SUPPLIER)).thenReturn(true);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        var previous = category(44, 2, "B", true, true);
+        var first = category(44, 1, "A", true, false);
+        var rows = List.of(previous, first, category(44, 3, "C", false, true), category(45, 4, "D", true, true));
+        when(relations.queryArchive(44L)).thenReturn(rows);
+        RequestUtil.setRequestUser(actor);
+        try {
+            var snapshot = new ProfileVO();
+            snapshot.setArchiveId(44L);
+            ReflectionTestUtils.invokeMethod(service, "currentCategories", PartnerArchiveEnum.SUPPLIER, snapshot);
+            assertEquals(List.of(1L, 2L), snapshot.getCategoryIds());
+            assertEquals(List.of("A", "B"), snapshot.getCategoryPaths());
+            assertEquals(2L, snapshot.getPrimaryCategoryId());
+            assertEquals("B", snapshot.getPrimaryCategoryPath());
+            previous.setPrimaryFlag(false);
+            first.setPrimaryFlag(true);
+            var detail = new ProfileVO();
+            detail.setArchiveId(44L);
+            ReflectionTestUtils.invokeMethod(service, "currentCategories", PartnerArchiveEnum.SUPPLIER, detail);
+            assertEquals(1L, detail.getPrimaryCategoryId());
+            assertEquals("A", detail.getPrimaryCategoryPath());
+            assertEquals(2L, snapshot.getPrimaryCategoryId());
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
+    /** 主要分类、组合来源和外部应用各自独立，不因有档案详情权而开放。 */
+    @Test
+    void currentCategoriesRespectSourceAndPrimaryPermissions() {
+        var actor = mock(RequestUser.class);
+        when(actor.getAdministratorFlag()).thenReturn(true);
+        when(archives.canReference(PartnerArchiveEnum.FACTORY)).thenReturn(true);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        when(fields.canView("srmRelation", "primaryFlag")).thenReturn(false);
+        when(relations.queryArchive(44L)).thenReturn(List.of(category(44, 5, "加工厂 / 印花", true, true)));
+        RequestUtil.setRequestUser(actor);
+        try {
+            var detail = new ProfileVO();
+            detail.setArchiveId(44L);
+            ReflectionTestUtils.invokeMethod(service, "currentCategories", PartnerArchiveEnum.FACTORY, detail);
+            assertEquals(List.of(5L), detail.getCategoryIds());
+            assertNull(detail.getPrimaryCategoryId());
+            assertNull(detail.getPrimaryCategoryPath());
+            var hidden = new ProfileVO();
+            hidden.setArchiveId(44L);
+            RequestUtil.setOpenAccount(8L);
+            ReflectionTestUtils.invokeMethod(service, "currentCategories", PartnerArchiveEnum.FACTORY, hidden);
+            RequestUtil.setOpenAccount(null);
+            when(fields.canView("srmRelation", "enabled")).thenReturn(false);
+            ReflectionTestUtils.invokeMethod(service, "currentCategories", PartnerArchiveEnum.FACTORY, hidden);
+            assertNull(hidden.getCategoryIds());
+            assertNull(hidden.getCategoryPaths());
+            verify(relations, times(1)).queryArchive(44L);
+        } finally {
+            RequestUtil.remove();
+        }
+    }
 
     /** 注册输入和输出 -> 验证创建、变更、审批分离。 */
     @Test
