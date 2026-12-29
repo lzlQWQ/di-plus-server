@@ -221,6 +221,10 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         if (!records.isEmpty()) {
             // 批量组装有序关联名称、受控图片与受控其他联系人，避免 N+1 查询
             enrichFactoryVos(records, false);
+            // 以本页已获权的主档为边界，无准入查看权限时保持空值。
+            var states = partnerArchiveService.admissionStates(PartnerArchiveEnum.FACTORY,
+                    records.stream().map(PartnerFactoryVO::getId).toList());
+            records.forEach(row -> row.setAdmitted(states.get(row.getId())));
         // 主档旧账号无论页面、关联或导出均只允许尾号。
         records.forEach(row -> {
             row.setBankAccount1(PartnerAccountService.masked(row.getBankAccount1()));

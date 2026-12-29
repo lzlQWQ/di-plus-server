@@ -43,6 +43,12 @@ public class PartnerFactoryVO implements UserService.AuditRow, PartnerBasicRefer
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
     private Long id;
 
+    /** 仅列表用，未获准入查看权时不披露状态。 */
+    @Schema(description = "供方是否已准入")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, resource = "srmProfile")
+    private Boolean admitted;
+
     /** 档案主表乐观锁版本号。 */
     @Schema(description = "主表乐观锁版本号")
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)

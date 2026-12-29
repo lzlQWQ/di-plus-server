@@ -252,6 +252,14 @@ public interface PartnerArchiveService extends IService<PartnerArchiveEntity> {
                                 DataChangeLogActionEnum action,
                                 String operation,
                                 List<AuditFieldChange> fields);
+    /**
+     * 在已查询到的本页供应商或加工厂范围内批量补充准入状态。
+     * @param type 来源档案身份
+     * @param archiveIds 已按该身份过滤的公司共享档案主键
+     * @return 有权查看时逐档返回状态，缺少来源、准入或字段权限时返回空映射
+     */
+    Map<Long, Boolean> admissionStates(PartnerArchiveEnum type, Collection<Long> archiveIds);
+
     /** 主档加锁后判断 SRM 准入状态，禁止绕过整档审批或改码。 */
     void requireUnmanaged(Long archiveId);
 }

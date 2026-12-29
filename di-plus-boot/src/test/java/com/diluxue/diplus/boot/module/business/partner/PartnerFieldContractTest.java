@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.partner;
 
+import com.diluxue.diplus.boot.module.business.srm.profile.domain.vo.ProfileVO;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.common.domain.RequestUser;
@@ -410,7 +411,7 @@ class PartnerFieldContractTest {
 
         // 启动期防护：任何 CREATE/UPDATE DTO 试图映射只读字段（如 checkBy/sourceTenantId）均立即阻断启动
         assertThrows(IllegalStateException.class,
-                () -> new FieldAccess(PartnerSupplierVO.class,
+                () -> new FieldAccess(ProfileVO.class, PartnerSupplierVO.class,
                 PartnerSupplierVO.CreateFields.class, IllegalReadOnlyWriteDTO.class));
 
         // 核对分类建成后编码只读：分类更新基类不得声明 code 可写属性

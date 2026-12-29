@@ -213,6 +213,10 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         if (records != null && !records.isEmpty()) {
             // 批量装配关联展示信息，避免逐行 N+1 查询
             assembleSupplierDetails(records);
+            // 以本页已获权的主档为边界，无准入查看权限时保持空值。
+            var states = partnerArchiveService.admissionStates(PartnerArchiveEnum.SUPPLIER,
+                    records.stream().map(PartnerSupplierVO::getId).toList());
+            records.forEach(row -> row.setAdmitted(states.get(row.getId())));
         // 主档旧账号无论页面、关联或导出均只允许尾号。
         records.forEach(row -> {
             row.setBankAccount1(PartnerAccountService.masked(row.getBankAccount1()));

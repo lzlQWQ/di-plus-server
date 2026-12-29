@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.partner.archive.service.impl;
 
+import com.diluxue.diplus.boot.module.business.srm.profile.domain.entity.ProfileEntity;
 import com.diluxue.diplus.boot.module.business.srm.profile.service.ProfileService;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -1683,6 +1684,25 @@ public class PartnerArchiveServiceImpl extends ServiceImpl<PartnerArchiveDao, Pa
         log.error("往来单位档案 - {}, target: {}", action, targetKey, exception);
         return exception;
     }
+    /** 先复核两端入口及字段权限，再仅按本页档案主键批量读取公司共享准入记录，不涉及按部门隔离的审批申请。 */
+    @Override
+    public Map<Long, Boolean> admissionStates(PartnerArchiveEnum type, Collection<Long> archiveIds) {
+        // 与准入页的身份及字段检查保持一致，不向无权者返回可推断的真假值。
+        if (type == null || archiveIds.isEmpty() || !hasOperationPermission(type.getQueryPermission())
+                || !hasOperationPermission("srm:profile:query") || !fieldAccess.canView("srmProfile", "archiveType")
+                || !fieldAccess.canView("srmProfile", "admitted")) {
+            return Map.of();
+        }
+        // 仅已获权且出现在当前页的档案可标记为未准入。
+        Map<Long, Boolean> result = new HashMap<>();
+        archiveIds.forEach(id -> result.put(id, false));
+        // 复用准入服务，只取关联键，不加载联系方式、证照或审批记录。
+        profiles.getObject().list(Wrappers.lambdaQuery(ProfileEntity.class)
+                .select(ProfileEntity::getArchiveId).in(ProfileEntity::getArchiveId, archiveIds))
+                .forEach(row -> result.replace(row.getArchiveId(), true));
+        return result;
+    }
+
     /** 先获得主档行锁 -> 以当前读确认尚未准入 -> 保护旧入口。 */
     @Override
     public void requireUnmanaged(Long archiveId) {

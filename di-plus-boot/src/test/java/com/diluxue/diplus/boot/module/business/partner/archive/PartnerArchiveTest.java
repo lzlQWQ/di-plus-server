@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.partner.archive;
 
+import com.diluxue.diplus.boot.module.business.srm.profile.domain.vo.ProfileVO;
+import com.diluxue.diplus.boot.module.business.srm.profile.domain.entity.ProfileEntity;
 import org.springframework.beans.factory.ObjectProvider;
 import com.diluxue.diplus.boot.module.business.partner.accountchange.service.PartnerAccountChangeService;
 import com.diluxue.diplus.boot.module.business.srm.profile.service.ProfileService;
@@ -141,7 +143,10 @@ class PartnerArchiveTest {
     /** 模拟审计事件发布器。 */
     private AuditEventPublisher auditEventPublisher;
 
-    /** 测试用只读字段权限注册表，覆盖工厂、供应商、供应商附件与员工姓名定义。 */
+    /** 复用准入档案服务替身，检查本页主档只触发一次批量查询。 */
+    private ProfileService profileService;
+
+    /** 测试用字段权限注册表，覆盖工厂、供应商、准入、供应商附件与员工姓名定义。 */
     private FieldAccess fieldAccess;
 
     /** 被测往来单位共用档案服务实现。 */
@@ -156,6 +161,7 @@ class PartnerArchiveTest {
     static void initEntityMeta() {
         MybatisConfiguration config = new MybatisConfiguration();
         MapperBuilderAssistant assistant = new MapperBuilderAssistant(config, "partner-archive-test");
+        TableInfoHelper.initTableInfo(assistant, ProfileEntity.class);
         TableInfoHelper.initTableInfo(assistant, PartnerArchiveEntity.class);
         TableInfoHelper.initTableInfo(assistant, PartnerArchiveCategoryEntity.class);
     }
@@ -176,6 +182,7 @@ class PartnerArchiveTest {
         fileDao = mock(FileDao.class);
         auditEventPublisher = mock(AuditEventPublisher.class);
         fieldAccess = new FieldAccess(
+                ProfileVO.class,
                 TestUserFieldsVO.class,
                 TestFactoryFieldsVO.class,
                 TestSupplierFieldsVO.class,
@@ -199,7 +206,7 @@ class PartnerArchiveTest {
         ReflectionTestUtils.setField(service, "accountReviews", reviews);
         @SuppressWarnings("unchecked")
         ObjectProvider<ProfileService> profiles = mock(ObjectProvider.class);
-        var profileService = mock(ProfileService.class);
+        profileService = mock(ProfileService.class);
         when(profiles.getObject()).thenReturn(profileService);
         ReflectionTestUtils.setField(service, "profiles", profiles);
         ReflectionTestUtils.setField(service, "baseMapper", partnerArchiveDao);
@@ -966,6 +973,33 @@ class PartnerArchiveTest {
 
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "附件文件", editable = true)
         private Long fileId;
+    }
+
+    /** 未授权不能推断准入状态，完整授权才执行一次限定本页的批量查询。 */
+    @Test
+    void admissionStatesRespectBothPagesAndProfileFields() {
+        // 供应商列表授权只能读取本身份的准入状态，不能顺带访问加工厂。
+        var type = PartnerArchiveEnum.SUPPLIER;
+        var ids = List.of(SUPPLIER_ID, SUPPLIER_ID + 1);
+        var permissions = List.of(type.getQueryPermission(), "srm:profile:query");
+        var identity = new UserPermission.FieldGrant("srmProfile", "archiveType", true, false);
+        var status = new UserPermission.FieldGrant("srmProfile", "admitted", true, false);
+        RequestUtil.setPermissionSource(() -> permissionOf(List.of(type.getQueryPermission()), List.of(identity, status)));
+        assertTrue(service.admissionStates(type, ids).isEmpty());
+        RequestUtil.setPermissionSource(() -> permissionOf(permissions, List.of(identity)));
+        assertTrue(service.admissionStates(type, ids).isEmpty());
+        RequestUtil.setPermissionSource(() -> permissionOf(permissions, List.of(status)));
+        assertTrue(service.admissionStates(type, ids).isEmpty());
+        RequestUtil.setPermissionSource(() -> permissionOf(permissions, List.of(identity, status)));
+        assertTrue(service.admissionStates(PartnerArchiveEnum.FACTORY, ids).isEmpty());
+        assertTrue(service.admissionStates(type, List.of()).isEmpty());
+        verify(profileService, never()).list(any(Wrapper.class));
+        // 两份主档仅一份已准入，返回状态必须区分未准入与不可见。
+        var admitted = new ProfileEntity();
+        admitted.setArchiveId(SUPPLIER_ID);
+        when(profileService.list(any(Wrapper.class))).thenReturn(List.of(admitted));
+        assertEquals(Map.of(SUPPLIER_ID, true, SUPPLIER_ID + 1, false), service.admissionStates(type, ids));
+        verify(profileService).list(any(Wrapper.class));
     }
 
     /** 引用必须同时具备页面查询权、名称权，加工厂还需要编码权。 */

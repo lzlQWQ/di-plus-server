@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.partner.supplier;
 
+import com.diluxue.diplus.boot.module.business.srm.profile.domain.vo.ProfileVO;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerBasicReferences;
 import cn.dev33.satoken.annotation.SaCheckPermission;
@@ -227,6 +228,7 @@ class PartnerSupplierTest {
         fieldAccess = new FieldAccess(
                 TestUserFieldsVO.class,
                 TestSupplierCategoryFieldsVO.class,
+                ProfileVO.class,
                 PartnerSupplierVO.class,
                 PartnerSupplierVO.CreateFields.class,
                 PartnerSupplierAddDTO.class,

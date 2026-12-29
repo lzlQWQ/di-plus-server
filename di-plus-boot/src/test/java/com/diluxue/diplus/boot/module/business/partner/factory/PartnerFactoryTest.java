@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.partner.factory;
 
+import com.diluxue.diplus.boot.module.business.srm.profile.domain.vo.ProfileVO;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerBasicReferences;
 import cn.dev33.satoken.annotation.SaCheckPermission;
@@ -344,6 +345,7 @@ class PartnerFactoryTest {
                 StubMaterialCategoryVO.class,
                 ProcessOutsourceVO.class,
                 ApsNodeVO.class,
+                ProfileVO.class,
                 PartnerFactoryVO.class,
                 PartnerFactoryVO.CreateFields.class,
                 PartnerFactoryAddDTO.class,
