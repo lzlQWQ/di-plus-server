@@ -162,6 +162,10 @@ public class RelationChangeVO implements UserService.AuditRow, PageDesignService
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
     private Boolean canDecide;
 
+    /** 本人发起且由本人办理的开发演练。 */
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    private Boolean adminTrial;
+
     /** 本人可撤回。 */
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
     private Boolean canWithdraw;

@@ -10,6 +10,7 @@ import com.diluxue.diplus.boot.module.business.srm.relation.domain.dto.query.Rel
 import com.diluxue.diplus.boot.module.business.srm.relation.domain.vo.RelationVO;
 import com.diluxue.diplus.boot.module.business.srm.relation.domain.vo.RelationChangeVO;
 import java.util.List;
+import java.util.Map;
 import java.io.IOException;
 import jakarta.servlet.http.HttpServletResponse;
 
@@ -28,6 +29,16 @@ public interface RelationService {
 
     /** 准入审批通过后初始化，档案、分类或维护人不匹配均终止准入。 */
     void initialize(Long archiveId, List<Long> categoryIds, Long primaryCategoryId, Long ownerId);
+
+    /**
+     * 资料变更归档时一次性调整整档供货分类。权限不足、组合过期或关联冲突均中止归档。
+     * @param archiveId 往来单位
+     * @param categoryIds 归档后应启用的分类
+     * @param primaryCategoryId 唯一主要分类
+     * @param ownerId 新增分类的维护人
+     * @param versions 按分类标识记录的原组合版本，含已解除组合
+     */
+    void changeCategories(Long archiveId, List<Long> categoryIds, Long primaryCategoryId, Long ownerId, Map<Long, Integer> versions);
 
     /** 发起变更，输入须与授权入口一致，成功返回申请主键，原版本失效则拒绝。 */
     String create(RelationChangeAddDTO input, RelationAction action);

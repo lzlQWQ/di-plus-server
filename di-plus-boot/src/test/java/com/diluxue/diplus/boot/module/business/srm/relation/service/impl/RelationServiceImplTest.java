@@ -1,13 +1,21 @@
 package com.diluxue.diplus.boot.module.business.srm.relation.service.impl;
 
 import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.domain.RequestUser;
+import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.boot.module.business.srm.relation.constant.CooperationState;
 import com.diluxue.diplus.boot.module.business.srm.relation.constant.RelationAction;
 import com.diluxue.diplus.boot.module.business.srm.relation.domain.dto.RelationChangeAddDTO;
 import com.diluxue.diplus.boot.module.business.srm.relation.domain.entity.RelationChangeEntity;
 import com.diluxue.diplus.boot.module.business.srm.relation.domain.entity.RelationEntity;
+import com.diluxue.diplus.boot.module.business.srm.rules.service.SrmRuleService;
+import com.diluxue.diplus.boot.module.system.user.domain.entity.UserEntity;
+import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import org.junit.jupiter.api.Test;
 import java.util.List;
+import java.util.Map;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -49,18 +57,107 @@ class RelationServiceImplTest {
         assertThrows(BusinessException.class, () -> RelationServiceImpl.member(rows, 11L, 3));
     }
 
-    /** 遍历全部目标 -> 从三种受限状态恢复不得利用试单、打样绕审。 */
+    /** 05 资料归档 -> 分类调整无额外审批，原在途申请仍按已固化的负责人办理。 */
     @Test
-    void restrictionsCannotBeBypassedBySampling() {
-        for (var target : CooperationState.values()) {
-            assertTrue(target.needsApproval(CooperationState.PAUSED));
-            assertTrue(target.needsApproval(CooperationState.LIMITED));
-            assertTrue(target.needsApproval(CooperationState.ELIMINATED));
-            assertTrue(target.needsApproval(null));
+    void categoryChangesArchiveDirectlyButPreservePending() {
+        var rules = mock(SrmRuleService.class);
+        var service = service(rules, null);
+        when(rules.manager(1L)).thenReturn(2L);
+        var change = new RelationChangeEntity();
+        change.setCreateBy(1L);
+        for (var action : List.of(RelationAction.ADD, RelationAction.PRIMARY, RelationAction.REMOVE, RelationAction.RESTORE)) {
+            change.setAction(action);
+            assertTrue(service.route(change).isEmpty());
         }
-        assertFalse(CooperationState.TRIAL.needsApproval(CooperationState.SAMPLING));
-        assertTrue(CooperationState.FORMAL.needsApproval(CooperationState.TRIAL));
-        assertTrue(CooperationState.ELIMINATED.needsApproval(CooperationState.OBSERVING));
+        change.setRoute(List.of(2L));
+        assertEquals(List.of(2L), service.route(change));
+    }
+
+    /** 05 归档核对全量快照 -> 零版本允许，已解除行缺失、版本冲突或组合主键冒充分类主键均拒绝。 */
+    @Test
+    void validatesAllCategoryVersionsIncludingRemoved() {
+        var first = relation(11L);
+        first.setCategoryId(1L);
+        first.setVersion(0);
+        var removed = relation(12L);
+        removed.setCategoryId(2L);
+        removed.setEnabled(false);
+        var rows = List.of(first, removed);
+        RelationServiceImpl.checkVersions(rows, Map.of(1L, 0, 2L, 4));
+        assertThrows(BusinessException.class, () -> RelationServiceImpl.checkVersions(rows, Map.of(1L, 0)));
+        assertThrows(BusinessException.class, () -> RelationServiceImpl.checkVersions(rows, Map.of(1L, 0, 2L, 3)));
+        assertThrows(BusinessException.class, () -> RelationServiceImpl.checkVersions(rows, Map.of(11L, 0, 12L, 4)));
+    }
+
+    /** 10 所有状态走人员矩阵 -> 两名指定人走本人，历史双总监设置不再追加节点，在途三节点不能跳过。 */
+    @Test
+    void allStatesRequireMatrixAndPreserveHistoricalChain() {
+        var rules = mock(SrmRuleService.class);
+        var service = service(rules, null);
+        when(rules.manager(1L)).thenReturn(2L);
+        when(rules.directors(1L)).thenReturn(List.of(3L, 4L));
+        when(rules.relationApprover(1L)).thenReturn(2L);
+        when(rules.enabled("RELATION_DUAL")).thenReturn(true);
+        var change = new RelationChangeEntity();
+        change.setCreateBy(1L);
+        change.setAction(RelationAction.STATE);
+        change.setPreviousOwnerId(8L);
+        assertThrows(BusinessException.class, () -> service.route(change));
+        change.setPreviousOwnerId(1L);
+        for (var target : CooperationState.values()) {
+            change.setTargetState(target);
+            assertEquals(List.of(2L), service.route(change));
+        }
+        when(rules.relationApprover(1L)).thenReturn(1L);
+        assertEquals(List.of(1L), service.route(change));
+        change.setRoute(List.of(2L, 3L, 4L));
+        assertEquals(change.getRoute(), service.route(change));
+    }
+
+    /** 12 新任本人确认 -> 开发演练只改本人新单的处理人，普通旧单和他人申请不受影响。 */
+    @Test
+    void trialKeepsRealTransferTargetWithoutTakingOthersApplications() {
+        var rules = mock(SrmRuleService.class);
+        var users = mock(UserService.class);
+        var service = service(rules, users);
+        var target = new UserEntity();
+        target.setDisabledFlag(false);
+        when(users.getById(9L)).thenReturn(target);
+        var actor = mock(RequestUser.class);
+        when(actor.getUserId()).thenReturn(1L);
+        RequestUtil.setRequestUser(actor);
+        try {
+            var change = new RelationChangeEntity();
+            change.setCreateBy(1L);
+            change.setAction(RelationAction.TRANSFER);
+            change.setTargetOwnerId(9L);
+            assertEquals(List.of(9L), service.route(change));
+            when(rules.adminTrial()).thenReturn(true);
+            assertEquals(List.of(1L), service.route(change));
+            assertEquals(9L, change.getTargetOwnerId());
+            change.setRoute(List.of(9L));
+            assertEquals(List.of(9L), service.route(change));
+            change.setCreateBy(3L);
+            change.setRoute(null);
+            assertEquals(List.of(9L), service.route(change));
+            change.setAction(RelationAction.STATE);
+            change.setPreviousOwnerId(3L);
+            when(rules.relationApprover(3L)).thenReturn(2L);
+            assertEquals(List.of(2L), service.route(change));
+            change.setCreateBy(1L);
+            assertEquals(List.of(1L), service.route(change));
+            change.setRoute(List.of(1L));
+            when(rules.adminTrial()).thenReturn(false);
+            when(rules.relationApprover(1L)).thenReturn(2L);
+            assertEquals(List.of(2L), service.route(change));
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
+    /** 注入路由所需的组织和用户查询 -> 不接触数据库或外部通知。 */
+    private RelationServiceImpl service(SrmRuleService rules, UserService users) {
+        return new RelationServiceImpl(null, null, null, null, rules, users, null, null, null, null, null, null, null);
     }
 
     /** 单一组合淘汰后恢复 -> 新起次只生成一次，其他分类不变。 */
@@ -76,6 +173,28 @@ class RelationServiceImplTest {
         assertEquals(first.getStateTime(), first.getFormalTime());
         assertEquals(1, other.getFormalRound());
         assertThrows(BusinessException.class, () -> RelationServiceImpl.transition(first, CooperationState.FORMAL));
+    }
+
+    /** 状态变更申请切主 -> 只能指向本组合，与其他切主申请互斥，不影响独立状态变更。 */
+    @Test
+    void promotionMustNameCurrentRelationAndCannotRaceAnotherPrimaryChange() {
+        var input = new RelationChangeAddDTO();
+        input.setAction(RelationAction.STATE);
+        input.setRelationId(18L);
+        input.setVersion(0);
+        input.setTargetState(CooperationState.FORMAL);
+        input.setReplacementId(19L);
+        assertThrows(BusinessException.class, () -> RelationServiceImpl.validateShape(input));
+        input.setReplacementId(18L);
+        RelationServiceImpl.validateShape(input);
+        var pending = new RelationChangeEntity();
+        pending.setRelationId(19L);
+        pending.setAction(RelationAction.PRIMARY);
+        assertTrue(RelationServiceImpl.conflicts(pending, input));
+        pending.setAction(RelationAction.STATE);
+        assertFalse(RelationServiceImpl.conflicts(pending, input));
+        pending.setReplacementId(19L);
+        assertTrue(RelationServiceImpl.conflicts(pending, input));
     }
 
     /** 正常动作带上交接字段 -> 拒绝多动作夹带。 */

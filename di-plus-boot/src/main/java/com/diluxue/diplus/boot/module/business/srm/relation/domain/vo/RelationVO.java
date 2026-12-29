@@ -84,6 +84,10 @@ public class RelationVO implements UserService.AuditRow, PageDesignService.Row {
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
     private Integer version;
 
+    /** 当前登录人在开发环境可自行办理新发起的流程，不能由客户端提交。 */
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    private Boolean adminTrial;
+
     /** 供方名称。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "archiveId")

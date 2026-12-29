@@ -66,7 +66,7 @@ public class RelationChangeAddDTO {
     @Positive
     private Long targetOwnerId;
 
-    /** 替代主要组合。 */
+    /** 替代主要组合。解除时选其他有效组合；状态变更时仅可填本次组合表示申请同时转主。 */
     @SerializeAsString
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP)

@@ -55,7 +55,9 @@ import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Objects;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -275,7 +277,9 @@ public class RelationServiceImpl implements RelationService, DataChangeLogSnapsh
         var paths = pathsVisible();
         var grades = gradesVisible();
         var result = BeanUtil.copyList(rows, RelationVO.class);
+        var trial = rules.adminTrial();
         for (var row : result) {
+            row.setAdminTrial(trial);
             // 资料失效时只留可追踪的组合，不猜测当前名称。
             var ref = refs.get(row.getId());
             var identity = archivesById.get(row.getArchiveId());
@@ -365,11 +369,19 @@ public class RelationServiceImpl implements RelationService, DataChangeLogSnapsh
                 .list().stream().collect(Collectors.toMap(PartnerArchiveEntity::getId, PartnerArchiveEntity::getName));
         var result = BeanUtil.copyList(rows, RelationChangeVO.class);
         var actor = RequestUtil.getRequestUserId();
+        var trial = rules.adminTrial();
+        // 仅当本页确有本人发起且待本人审批的状态单才读取矩阵，整页复用一次判断。
+        var designated = !trial && rows.stream().anyMatch(item -> item.getAction() == RelationAction.STATE
+                && item.getStatus() == RelationStatus.PENDING && actor.equals(item.getCreateBy()) && actor.equals(item.getApproverId()))
+                && rules.relationSelf(actor);
         var paths = pathsVisible();
         for (var row : result) {
             // 可操作标志不替代提交时的锁内节点校验。
             var pending = row.getStatus() == RelationStatus.PENDING;
-            row.setCanDecide(pending && actor.equals(row.getApproverId())
+            var own = actor.equals(row.getCreateBy());
+            row.setAdminTrial(trial && own && actor.equals(row.getApproverId()));
+            row.setCanDecide(pending && actor.equals(row.getApproverId()) && (!own || trial || designated && row.getAction() == RelationAction.STATE)
+                    && (row.getReplacementId() == null || fields.canView(CHANGE, "replacementId") && fields.canView(RESOURCE, "primaryFlag"))
                     && granted(row.getAction() == RelationAction.TRANSFER ? "srm:relation:accept" : "srm:relation:approve"));
             row.setCanWithdraw(pending && actor.equals(row.getCreateBy()) && granted("srm:relation:withdraw"));
             row.setArchiveName(companies.get(row.getArchiveId()));
@@ -530,6 +542,99 @@ public class RelationServiceImpl implements RelationService, DataChangeLogSnapsh
         add(source, categoryIds, primaryCategoryId);
     }
 
+    /**
+     * 资料变更归档时对照完整分类快照，仅增减或调整主次，原组合评分、状态和维护人随原主键保留。
+     * 执行流程：锁主档和组合 -> 校验版本、权限及在审变更 -> 先释放原主要再切换或新增 ->
+     * 确认唯一主要后按实际启停变化发布事件，任一步失败回滚整个归档。
+     * @param archiveId 往来单位
+     * @param categoryIds 归档后的有效分类
+     * @param primaryCategoryId 唯一主要分类
+     * @param ownerId 新增分类的维护人
+     * @param versions 编辑前全量组合版本，键为分类主键
+     */
+    @Override
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    public void changeCategories(Long archiveId, List<Long> categoryIds, Long primaryCategoryId, Long ownerId, Map<Long, Integer> versions) {
+        log.info("供货组合 - 资料变更调整分类, archiveId: {}", archiveId);
+        check(granted(QUERY) && pathsVisible() && fields.canView("srmDirectory", "enabled")
+                && List.of("archiveId", "categoryId", "primaryFlag", "enabled").stream().allMatch(key -> fields.canView(RESOURCE, key)),
+                "请检查供货组合及分类目录查看权");
+        var source = writable(archiveId);
+        var rows = locked(archiveId);
+        var original = primary(rows);
+        check(Objects.equals(source.getOwnerId(), ownerId), "档案维护人已变化，请刷新");
+        checkVersions(rows, versions);
+        path(source, categoryIds, true);
+        check(categoryIds.contains(primaryCategoryId), "请指定唯一主要分类");
+        var selected = new HashSet<>(categoryIds);
+        var additions = categoryIds.stream().filter(id -> !versions.containsKey(id)).toList();
+        // 在审申请已固化组合版本和主要分类，禁止资料变更破坏其审批依据。
+        var pending = changes.selectList(Wrappers.lambdaQuery(RelationChangeEntity.class)
+                .eq(RelationChangeEntity::getArchiveId, archiveId)
+                .eq(RelationChangeEntity::getStatus, RelationStatus.PENDING).last("FOR UPDATE"));
+        if (!additions.isEmpty()) {
+            requireCategoryAction(RelationAction.ADD, "categoryId", "addition");
+            check(pending.stream().noneMatch(p -> p.getAction() == RelationAction.ADD), "已有追加分类申请在审");
+        }
+        if (!original.getCategoryId().equals(primaryCategoryId)) {
+            requireCategoryAction(RelationAction.PRIMARY, "primaryFlag", "primary");
+            check(pending.stream().noneMatch(p -> p.getAction() == RelationAction.PRIMARY || p.getReplacementId() != null),
+                    "主要分类已有在审变更");
+        }
+        // 原主项先写，避免直接换主时撞上每档唯一主要分类的索引。
+        var changed = new ArrayList<RelationEntity>();
+        rows.sort(Comparator.comparing(RelationEntity::getPrimaryFlag).reversed());
+        for (var row : rows) {
+            boolean enabled = selected.contains(row.getCategoryId());
+            boolean primary = row.getCategoryId().equals(primaryCategoryId);
+            if (row.getEnabled() == enabled && row.getPrimaryFlag() == primary) continue;
+            check(pending.stream().noneMatch(p -> row.getId().equals(p.getRelationId()) || row.getId().equals(p.getReplacementId())),
+                    "组合已有在审变更");
+            var wasEnabled = row.getEnabled();
+            if (wasEnabled != enabled) {
+                if (enabled) {
+                    requireCategoryAction(RelationAction.RESTORE, "enabled", "restoration");
+                    check(active(row.getOwnerId()), "原维护人已失效，请先核实维护人");
+                } else {
+                    requireCategoryAction(RelationAction.REMOVE, "enabled", "removal");
+                    check(StringUtils.isBlank(relations.impact(row.getId())), "仍有未结业务或物料引用，不能解除");
+                }
+                row.setEnabled(enabled);
+                row.setRemovedTime(enabled ? null : DateUtil.now());
+                changed.add(row);
+            }
+            row.setPrimaryFlag(primary);
+            persist(row, row.getCooperationState(), wasEnabled);
+        }
+        // 新分类通过原准入入口初始化，已有分类只刷新启停关联，不二次初始化。
+        if (!additions.isEmpty()) add(source, additions, primaryCategoryId);
+        else primary(locked(archiveId));
+        for (var row : changed) {
+            publish(row, row.getEnabled() ? RelationAction.RESTORE : RelationAction.REMOVE, row.getCooperationState());
+        }
+    }
+
+    /**
+     * 执行流程：以分类主键还原完整快照 -> 比较包含解除记录的版本，缺失或过期则拒绝。
+     * @param rows 同档全部组合
+     * @param versions 原组合版本
+     */
+    static void checkVersions(List<RelationEntity> rows, Map<Long, Integer> versions) {
+        check(rows.stream().collect(Collectors.toMap(RelationEntity::getCategoryId, RelationEntity::getVersion)).equals(versions), CONFLICT);
+    }
+
+    /**
+     * 执行流程：核对资料变更涉及的组合操作 -> 校验原组合字段及外部应用独立授权，缺权拒绝归档。
+     * @param action 组合操作
+     * @param field 受影响的组合字段
+     * @param path 既有组合操作路由后缀
+     */
+    private void requireCategoryAction(RelationAction action, String field, String path) {
+        check(granted("srm:relation:" + action.getPermission()), "缺少对应供货分类变更权限");
+        fields.requireEdit(RESOURCE, field);
+        RequestUtil.requireOpenRoute("POST /openapi/srm/relation/changes/" + path);
+    }
+
     /** 检查有效维护人 -> 整组落库再校验唯一主项 -> 同事务逐条生成初始分和首评。 */
     private void add(ProfileEntity profile, List<Long> ids, Long primary) {
         check(active(profile.getOwnerId()), "缺少有效维护人");
@@ -599,13 +704,20 @@ public class RelationServiceImpl implements RelationService, DataChangeLogSnapsh
             case TRANSFER -> "ownerId";
             case REMOVE, RESTORE -> "enabled";
         });
+        if (action == RelationAction.STATE && input.getReplacementId() != null) {
+            // 同单切主要求额外的切主操作、组合字段以及应用路由授权，不能只凭状态操作变更主次。
+            requireCategoryAction(RelationAction.PRIMARY, "primaryFlag", "primary");
+            fields.requireEdit("srmRelationChangeCreate", "replacementId");
+        }
         // 在相同档案锁内检查重复提交，避免双击生成两份凭证。
         var pending = changes.selectList(Wrappers.lambdaQuery(RelationChangeEntity.class)
                 .eq(RelationChangeEntity::getArchiveId, input.getArchiveId())
                 .eq(RelationChangeEntity::getStatus, RelationStatus.PENDING).last("FOR UPDATE"));
         for (var existing : pending) {
             if (sameRequest(existing, input)) return existing.getId().toString();
-            check(!conflicts(existing, input), "组合或主次关系已有在审变更");
+            check(!conflicts(existing, input)
+                    && !(existing.getReplacementId() != null && Objects.equals(existing.getPrimaryId(), input.getRelationId()))
+                    && !(input.getReplacementId() != null && current.getId().equals(existing.getRelationId())), "组合或主次关系已有在审变更");
         }
         if (input.getAttachmentId() != null) attachment(input.getAttachmentId(), true);
         if (action == RelationAction.ADD) {
@@ -626,7 +738,8 @@ public class RelationServiceImpl implements RelationService, DataChangeLogSnapsh
                 check(granted("system:user:query"), "无员工查询权限");
                 check(users.visibleNames(List.of(input.getTargetOwnerId())).containsKey(input.getTargetOwnerId()), "接手人不在可见员工范围");
                 if (!row.getCreateBy().equals(target.getOwnerId())) {
-                    check(granted("srm:relation:delegate") && !active(target.getOwnerId()), "在职维护人须本人发起交接，离职代发需主管权限");
+                    check(granted("srm:relation:delegate") && (rules.adminTrial() || !active(target.getOwnerId())),
+                            "在职维护人须本人发起交接，离职代发需主管权限");
                 }
             }
         }
@@ -653,7 +766,8 @@ public class RelationServiceImpl implements RelationService, DataChangeLogSnapsh
                 && add == (input.getVersion() == null), "追加须选择分类，其他操作须指定组合及原版本");
         check((action == RelationAction.STATE) == (input.getTargetState() != null), "请核对目标合作状态");
         check((action == RelationAction.TRANSFER) == (input.getTargetOwnerId() != null), "请核对接手人");
-        check(action == RelationAction.REMOVE || input.getReplacementId() == null, "只有解除主要分类可指定替代项");
+        check(action == RelationAction.REMOVE || input.getReplacementId() == null
+                || action == RelationAction.STATE && input.getReplacementId().equals(input.getRelationId()), "状态变更只可将当前组合设为主要分类");
     }
 
     /** 明确原业务键和输入 -> 仅返回本人同一未结申请。 */
@@ -688,7 +802,8 @@ public class RelationServiceImpl implements RelationService, DataChangeLogSnapsh
     /** 重新检查分类、原组合和未结业务 -> 审批必须与送审时路径和替代项一致。 */
     private void validateSource(RelationChangeEntity row, ProfileEntity source, List<RelationEntity> rows, boolean approval) {
         var action = row.getAction();
-        var path = path(source, row.getCategoryIds(), action == RelationAction.ADD || action == RelationAction.RESTORE || action == RelationAction.PRIMARY);
+        var promote = action == RelationAction.STATE && row.getReplacementId() != null;
+        var path = path(source, row.getCategoryIds(), promote || action == RelationAction.ADD || action == RelationAction.RESTORE || action == RelationAction.PRIMARY);
         check(!approval || path.equals(row.getCategoryPath()), "供货路径已变更，请重新发起");
         row.setCategoryPath(path);
         if (action == RelationAction.ADD) {
@@ -702,7 +817,15 @@ public class RelationServiceImpl implements RelationService, DataChangeLogSnapsh
         }
         switch (action) {
             case PRIMARY -> check(!target.getPrimaryFlag(), "该分类已是主要分类");
-            case STATE -> check(target.getCooperationState() != row.getTargetState(), "目标状态与现状相同");
+            case STATE -> {
+                check(promote || target.getCooperationState() != row.getTargetState(), "目标状态与现状相同");
+                if (promote) {
+                    // 申请和审批均按目标版本、原主项版本及路径复查，不允许提审后替换组合。
+                    check(target.getId().equals(row.getReplacementId()) && !target.getPrimaryFlag(), "仅有效的其他分类可同时转为主要分类");
+                    check(!approval || path.equals(row.getReplacementPath()), CONFLICT);
+                    row.setReplacementPath(path);
+                }
+            }
             case REMOVE -> {
                 check(StringUtils.isBlank(relations.impact(target.getId())), "仍有未结业务或物料引用，不能解除");
                 check(target.getPrimaryFlag() == (row.getReplacementId() != null), "解除主要分类时必须同时指定有效替代项");
@@ -717,24 +840,51 @@ public class RelationServiceImpl implements RelationService, DataChangeLogSnapsh
             case RESTORE -> check(active(target.getOwnerId()), "原维护人已失效，请先核实维护人");
             case TRANSFER -> {
                 check(!target.getOwnerId().equals(row.getTargetOwnerId()) && active(row.getTargetOwnerId()), "请指定其他有效维护人");
-                check(row.getCreateBy().equals(target.getOwnerId()) || !active(target.getOwnerId()), "维护人已恢复在职，请本人交接");
+                check(row.getCreateBy().equals(target.getOwnerId()) || !active(target.getOwnerId())
+                                || ownTrial(row) && granted("srm:relation:delegate"), "维护人已恢复在职，请本人交接");
             }
             default -> check(false, "未支持的组合操作");
         }
     }
 
-    /** 普通状态直接生效 -> 交接仅新任同意 -> 其他情况检查实际负责人及可选的两位总监。 */
-    private List<Long> route(RelationChangeEntity row) {
+    /**
+     * 执行流程：核对当前管理员和发起人 -> 仅允许新申请或已固化为本人办理的单节点演练，历史正常单保持原路由。
+     * @param row 待提交或待审批的申请
+     * @return 本人可在开发环境办理演练时为真，身份变化时返回假
+     */
+    private boolean ownTrial(RelationChangeEntity row) {
+        var actor = RequestUtil.getRequestUserId();
+        return actor != null && actor.equals(row.getCreateBy()) && rules.adminTrial()
+                && (row.getRoute() == null || List.of(actor).equals(row.getRoute()));
+    }
+
+    /**
+     * 执行流程：05 分类资料直接归档 -> 12 由新任确认，10 由直接上级或矩阵指定人本人审批 ->
+     * 开发演练将节点指派给本人，旧单保留原节点数，审批人失效或重复则拒绝。
+     * @param row 新申请或已锁定的在审申请
+     * @return 有序审批人，空列表表示无需额外审批
+     */
+    List<Long> route(RelationChangeEntity row) {
         var actor = row.getCreateBy();
         if (row.getAction() == RelationAction.TRANSFER) {
-            check(!actor.equals(row.getTargetOwnerId()) && active(row.getTargetOwnerId()), "接手人已失效或构成自审");
-            return List.of(row.getTargetOwnerId());
+            var trial = ownTrial(row);
+            check((trial || !actor.equals(row.getTargetOwnerId())) && active(row.getTargetOwnerId()), "接手人已失效或构成自审");
+            return List.of(trial ? actor : row.getTargetOwnerId());
         }
-        if (row.getAction() == RelationAction.STATE && !row.getTargetState().needsApproval(row.getPreviousState())) return List.of();
-        // 负责人和总监不能重复占用审批节点。
+        if (row.getAction() != RelationAction.STATE && row.getRoute() == null) return List.of();
+        if (row.getAction() == RelationAction.STATE && (row.getRoute() == null || row.getRoute().size() == 1)) {
+            // 发起时维护人取自锁定的组合。升级前已送审的单据不追加入场限制，仍校验组合版本。
+            var trial = ownTrial(row);
+            if (row.getRoute() == null) check(trial || actor.equals(row.getPreviousOwnerId()), "仅当前分类维护人可发起合作状态变更");
+            // 只有矩阵明确指定的两位负责人，或开发库本人的演练单可以自审。
+            return List.of(trial ? actor : rules.relationApprover(actor));
+        }
+        // 泛微 10 的双总监网关不在连通路径上，仅保留升级前已经送审的三节点申请。
         var route = new ArrayList<Long>();
         route.add(rules.manager(actor));
-        if (row.getAction() == RelationAction.STATE && rules.enabled("RELATION_DUAL")) route.addAll(rules.directors(actor));
+        if (row.getAction() == RelationAction.STATE && row.getRoute() != null && row.getRoute().size() == 3) {
+            route.addAll(rules.directors(actor));
+        }
         check(!route.contains(actor) && new HashSet<>(route).size() == route.size(), "审批节点重复或构成自审");
         return route;
     }
@@ -758,13 +908,17 @@ public class RelationServiceImpl implements RelationService, DataChangeLogSnapsh
         var rows = source == null ? List.<RelationEntity>of() : locked(source.getArchiveId());
         var row = change(input.getId(), true);
         if (replayed(input, row)) return;
-        check(RequestUtil.getRequestUserId().equals(row.getApproverId())
-                && !row.getApproverId().equals(row.getCreateBy()), "非当前审批人或构成自审");
-        check(route(row).equals(row.getRoute()) && row.getApproverId().equals(row.getRoute().get(row.getStage())), "审批路线已变化，请撤回重提");
+        check(RequestUtil.getRequestUserId().equals(row.getApproverId()), "非当前审批人");
+        // 不直接按发起人排除自审。重算当前矩阵，确保只有指定负责人和本人演练能走本人节点。
+        check(route(row).equals(row.getRoute()) && row.getStage() >= 0 && row.getStage() < row.getRoute().size()
+                && row.getApproverId().equals(row.getRoute().get(row.getStage())), "审批路线已变化，请撤回重提");
         // 避免无权查看目标的人在旧界面盲审。
         check(pathsVisible() && fields.canView(CHANGE, "reason") && fields.canView(CHANGE, "categoryIds")
                 && fields.canView(CHANGE, "action") && fields.canView(CHANGE, "archiveId"), "请核实申请资料查看权");
         if (row.getTargetState() != null) check(fields.canView(CHANGE, "targetState"), "无目标状态查看权");
+        if (row.getReplacementId() != null) {
+            check(fields.canView(CHANGE, "replacementId") && fields.canView(RESOURCE, "primaryFlag"), "请核实替代主要分类及分类属性查看权");
+        }
         if (row.getTargetOwnerId() != null) check(fields.canView(CHANGE, "targetOwnerId"), "无接手人查看权");
         if (source != null) validateSource(row, source, rows, true);
         // 通过时先判断是否还有后续节点。最后一个节点才真正更新组合。
@@ -805,6 +959,7 @@ public class RelationServiceImpl implements RelationService, DataChangeLogSnapsh
         var update = Wrappers.lambdaUpdate(RelationChangeEntity.class)
                 .eq(RelationChangeEntity::getId, row.getId())
                 .eq(RelationChangeEntity::getStatus, RelationStatus.PENDING)
+                .eq(RelationChangeEntity::getStage, row.getStage())
                 .eq(RelationChangeEntity::getVersion, input.getVersion())
                 .set(RelationChangeEntity::getStatus, next == null ? input.getDecision() : RelationStatus.PENDING)
                 .set(RelationChangeEntity::getStage, row.getStage() + 1)
@@ -833,12 +988,15 @@ public class RelationServiceImpl implements RelationService, DataChangeLogSnapsh
         var row = member(rows, change.getRelationId(), change.getRelationVersion());
         var previous = row.getCooperationState();
         switch (action) {
-            case PRIMARY -> {
-                // 唯一占位先释放，整个事务内其他连接看到的始终是一个主要分类。
-                var old = primary(rows);
-                old.setPrimaryFlag(false);
-                persist(old, old.getCooperationState(), true);
-                row.setPrimaryFlag(true);
+            case PRIMARY, STATE -> {
+                if (action == RelationAction.STATE && previous != change.getTargetState()) transition(row, change.getTargetState());
+                // 10 只有明确申请转主才切换，先释放旧主项，再把状态和主次合并为目标的一次版本更新。
+                if (action == RelationAction.PRIMARY || change.getReplacementId() != null) {
+                    var old = primary(rows);
+                    old.setPrimaryFlag(false);
+                    persist(old, old.getCooperationState(), true);
+                    row.setPrimaryFlag(true);
+                }
             }
             case REMOVE -> {
                 row.setEnabled(false);
@@ -850,17 +1008,19 @@ public class RelationServiceImpl implements RelationService, DataChangeLogSnapsh
                 row.setRemovedTime(null);
             }
             case TRANSFER -> row.setOwnerId(change.getTargetOwnerId());
-            case STATE -> transition(row, change.getTargetState());
             default -> check(false, "操作无效");
         }
         persist(row, previous, action != RelationAction.RESTORE);
-        if (change.getReplacementId() != null) {
+        if (action == RelationAction.REMOVE && change.getReplacementId() != null) {
             var replacement = member(rows, change.getReplacementId(), null);
             replacement.setPrimaryFlag(true);
             persist(replacement, replacement.getCooperationState(), true);
         }
         primary(locked(source.getArchiveId()));
-        if (action != RelationAction.PRIMARY) publish(row, action, previous);
+        // 仅转主不能重置状态时间、重启评估或再次清零淘汰组合的评分。
+        if (action != RelationAction.PRIMARY && (action != RelationAction.STATE || previous != row.getCooperationState())) {
+            publish(row, action, previous);
+        }
     }
 
     /** 记录本次状态时间 -> 每次进入正式合作才增加合作起次。 */
