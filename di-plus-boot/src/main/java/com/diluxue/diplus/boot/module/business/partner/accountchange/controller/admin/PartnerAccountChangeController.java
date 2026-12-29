@@ -118,4 +118,13 @@ public class PartnerAccountChangeController {
     public ResponseDTO<List<PartnerAccountChangeVO.History>> queryHistory(@PathVariable Long id) {
         return ResponseDTO.ok(service.queryHistory(id));
     }
+
+    /** 校验原文操作权 -> 按当前单据范围返回两侧账号。 */
+    @GetMapping("/{id}/plaintext")
+    @SaCheckPermission(value = {"partner:accountChange:query", "partner:accountChange:plaintext"}, type = "admin")
+    @Operation(summary = "查看变更前后收款账号原文")
+    public ResponseDTO<PartnerAccountChangeVO> queryPlaintext(@PathVariable Long id) {
+        // 复用同一记录范围和字段控制。
+        return ResponseDTO.ok(service.queryPlaintext(id));
+    }
 }

@@ -217,4 +217,22 @@ public class PartnerAccountController {
         partnerAccountService.changeStatus(PartnerArchiveEnum.SUPPLIER, input);
         return ResponseDTO.ok();
     }
+
+    /** 复核供应商账户与原文操作权 -> 只取指定一条账号，不记录原文。 */
+    @GetMapping("/supplier/{id}/accounts/{accountId}/plaintext")
+    @SaCheckPermission(value = {"partner:supplier:accountQuery", "partner:accountChange:plaintext"}, type = "admin")
+    @Operation(summary = "查看供应商收款账号原文")
+    public ResponseDTO<PartnerAccountVO> querySupplierPlaintext(@PathVariable Long id, @PathVariable Long accountId) {
+        // 从路由传入可信档案类型。
+        return ResponseDTO.ok(partnerAccountService.queryPlaintext(PartnerArchiveEnum.SUPPLIER, id, accountId));
+    }
+
+    /** 复核加工厂账户与原文操作权 -> 只取指定一条账号，不记录原文。 */
+    @GetMapping("/factory/{id}/accounts/{accountId}/plaintext")
+    @SaCheckPermission(value = {"partner:factory:accountQuery", "partner:accountChange:plaintext"}, type = "admin")
+    @Operation(summary = "查看加工厂收款账号原文")
+    public ResponseDTO<PartnerAccountVO> queryFactoryPlaintext(@PathVariable Long id, @PathVariable Long accountId) {
+        // 从路由传入可信档案类型。
+        return ResponseDTO.ok(partnerAccountService.queryPlaintext(PartnerArchiveEnum.FACTORY, id, accountId));
+    }
 }

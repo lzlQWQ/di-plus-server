@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.partner.accountchange.service.impl;
 
+import java.math.BigDecimal;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.boot.module.business.partner.account.domain.entity.PartnerAccountEntity;
 import com.diluxue.diplus.boot.module.business.partner.accountchange.domain.entity.PartnerAccountChangeEntity;
@@ -136,16 +137,23 @@ class PartnerAccountChangeTest {
         action.setVersion(2);
         var user = mock(RequestUser.class);
         when(user.getAdministratorFlag()).thenReturn(true);
+        when(user.getUserId()).thenReturn(42L);
         RequestUtil.setRequestUser(user);
         try {
             // 状态方向颠倒时不得触达原账户更新。
             if (approve) assertThrows(BusinessException.class, () -> service.revoke(action));
             else assertThrows(BusinessException.class, () -> service.approve(action));
             verifyNoInteractions(accounts);
+            if (approve) {
+                row.setCreateBy(42L);
+                assertThrows(BusinessException.class, () -> service.approve(action));
+                verifyNoInteractions(accounts);
+                row.setCreateBy(100L);
+            }
             if (approve) service.approve(action);
             else service.revoke(action);
             var saved = ArgumentCaptor.forClass(PartnerAccountUpdateDTO.class);
-            verify(accounts).update(eq(PartnerArchiveEnum.SUPPLIER), saved.capture());
+            verify(accounts).applyReview(eq(PartnerArchiveEnum.SUPPLIER), saved.capture(), isNull());
             assertEquals(5, saved.getValue().getVersion());
             assertEquals(11, saved.getValue().getExtensionVersion());
             var target = saved.getValue().getRows().get(0);
@@ -158,5 +166,42 @@ class PartnerAccountChangeTest {
         } finally {
             RequestUtil.remove();
         }
+    }
+
+    /** 仅改税率 -> 保留户名和账号 -> 拦截源资料漂移、遮罩及非法票种。 */
+    @Test
+    void checkTaxOnlyRequest() {
+        var row = new PartnerAccountChangeEntity();
+        row.setSourceVersion(0);
+        row.setBeforeBankName("甲行");
+        row.setBankName("甲行");
+        row.setBeforePayee("甲");
+        row.setPayee("甲");
+        row.setBeforeStatus(0);
+        row.setStatus(0);
+        row.setBeforeAccountType(1);
+        row.setAccountType(1);
+        row.setBeforeBankAccount("00012345");
+        row.setBankAccount("00012345");
+        row.setBeforeActualTaxRate(BigDecimal.ZERO);
+        row.setActualTaxRate(new BigDecimal("0.0000"));
+        assertThrows(BusinessException.class, () -> PartnerAccountChangeServiceImpl.normalize(row));
+        row.setActualTaxRate(BigDecimal.TEN);
+        PartnerAccountChangeServiceImpl.normalize(row);
+        var current = new PartnerAccountEntity();
+        current.setBankName("甲行");
+        current.setPayee("甲");
+        current.setStatus(0);
+        current.setAccountType(1);
+        current.setBankAccount("00012345");
+        current.setActualTaxRate(new BigDecimal("0.00"));
+        assertTrue(PartnerAccountChangeServiceImpl.matchesSource(row, current, true));
+        current.setBankName("乙行");
+        assertFalse(PartnerAccountChangeServiceImpl.matchesSource(row, current, true));
+        row.setBankAccount("****2345");
+        assertThrows(BusinessException.class, () -> PartnerAccountChangeServiceImpl.normalize(row));
+        row.setBankAccount("00012345");
+        row.setInvoiceType("OTHER");
+        assertThrows(BusinessException.class, () -> PartnerAccountChangeServiceImpl.normalize(row));
     }
 }

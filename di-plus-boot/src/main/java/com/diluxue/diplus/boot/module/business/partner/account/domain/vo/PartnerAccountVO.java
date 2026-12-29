@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.partner.account.domain.vo;
 
+import java.math.BigDecimal;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.common.permission.FieldProperty;
@@ -120,6 +121,26 @@ public class PartnerAccountVO implements UserService.AuditRow {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "银行国际交易代码", editable = true, order = 11)
     private String swiftCode;
+
+    /** 收款银行。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "收款银行", editable = true, order = 21)
+    private String receivingBank;
+
+    /** 票种。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "票种", editable = true, order = 22)
+    private String invoiceType;
+
+    /** 票面税率（%）。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "票面税率（%）", editable = true, order = 23)
+    private BigDecimal invoiceTaxRate;
+
+    /** 实收税点（%）。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "实收税点（%）", editable = true, order = 24)
+    private BigDecimal actualTaxRate;
 
     /** 备注。 */
     @Schema(description = "备注")

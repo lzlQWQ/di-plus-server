@@ -287,16 +287,25 @@ class PartnerFieldContractTest {
         }
         assertEquals(7, byResource.get(RESOURCE_FACTORY_TYPE).size());
         assertEquals(7, byResource.get(RESOURCE_BANK).size());
-        assertEquals(20, byResource.get(RESOURCE_ACCOUNT).size());
-        // 变更单更新时不可替换来源，原户名账号、单号及审批信息由服务端生成。
-        assertEquals(17, byResource.get("partnerAccountChange").size());
-        assertEquals(Set.of("payee", "bankAccount", "imageId", "remark"),
-                byResource.get("partnerAccountChange").stream().filter(FieldAccess.Definition::editable)
-                        .map(FieldAccess.Definition::fieldCode).collect(Collectors.toSet()));
-        assertEquals(7, byResource.get("partnerAccountChangeCreate").size());
-        assertEquals(Set.of("supplier", "archiveId", "accountId", "payee", "bankAccount", "imageId", "remark"),
-                byResource.get("partnerAccountChangeCreate").stream().filter(FieldAccess.Definition::editable)
-                        .map(FieldAccess.Definition::fieldCode).collect(Collectors.toSet()));
+        // 账户本体的新增和复核落账共用字段权。普通修改另由账户服务限制为仅改备注。
+        assertEquals(24, byResource.get(RESOURCE_ACCOUNT).size());
+        Set<String> accountFields = Set.of("payee", "bankAccount", "receivingBank", "bankName", "bankCode",
+                "bankNumber", "status", "accountType", "swiftCode", "taxpayerNumber", "address", "phone",
+                "invoiceType", "invoiceTaxRate", "actualTaxRate", "remark");
+        assertEquals(accountFields, byResource.get(RESOURCE_ACCOUNT).stream().filter(FieldAccess.Definition::editable)
+                .map(FieldAccess.Definition::fieldCode).collect(Collectors.toSet()));
+        // 更新仅可提交拟变更资料、凭据和原因，历史快照、来源版本与复核信息不可编辑。
+        Set<String> changeFields = new LinkedHashSet<>(accountFields);
+        changeFields.add("imageId");
+        assertEquals(44, byResource.get("partnerAccountChange").size());
+        assertEquals(changeFields, byResource.get("partnerAccountChange").stream().filter(FieldAccess.Definition::editable)
+                .map(FieldAccess.Definition::fieldCode).collect(Collectors.toSet()));
+        // 只有新建单据可选择来源，原值由服务端按档案、账户和版本读取。
+        Set<String> createFields = new LinkedHashSet<>(changeFields);
+        createFields.addAll(List.of("supplier", "archiveId", "accountId"));
+        assertEquals(20, byResource.get("partnerAccountChangeCreate").size());
+        assertEquals(createFields, byResource.get("partnerAccountChangeCreate").stream().filter(FieldAccess.Definition::editable)
+                .map(FieldAccess.Definition::fieldCode).collect(Collectors.toSet()));
         assertEquals(85, byResource.get(RESOURCE_FACTORY).size());
         assertEquals(13, byResource.get(RESOURCE_FACTORY_LINE).size());
         assertTrue(fieldAccess.definition(RESOURCE_FACTORY, "isGenCustomer").editable());
@@ -360,6 +369,12 @@ class PartnerFieldContractTest {
                 List.of("createBy", "createTime", "updateBy", "updateTime"));
         readOnlyFieldsByResource.put(RESOURCE_ACCOUNT,
                 List.of("erpId", "sourceTenantId", "sourceId", "externalSync", "createBy", "createTime", "updateBy", "updateTime"));
+        readOnlyFieldsByResource.put("partnerAccountChange",
+                List.of("number", "supplier", "archiveId", "accountId", "sourceVersion",
+                        "beforePayee", "beforeBankAccount", "beforeReceivingBank", "beforeBankName", "beforeBankCode",
+                        "beforeBankNumber", "beforeStatus", "beforeAccountType", "beforeSwiftCode", "beforeTaxpayerNumber",
+                        "beforeAddress", "beforePhone", "beforeInvoiceType", "beforeInvoiceTaxRate", "beforeActualTaxRate",
+                        "approved", "approvedName", "approvedTime", "createBy", "createTime", "updateBy", "updateTime"));
         readOnlyFieldsByResource.put(RESOURCE_FACTORY,
                 List.of("archiveType", "sourceTenantId", "sourceId", "customerId", "createBy", "createTime", "updateBy", "updateTime"));
         readOnlyFieldsByResource.put(RESOURCE_FACTORY_LINE,

@@ -1,5 +1,9 @@
 package com.diluxue.diplus.boot.module.business.partner.accountchange.domain.dto;
 
+import jakarta.validation.constraints.Digits;
+import jakarta.validation.constraints.DecimalMax;
+import jakarta.validation.constraints.DecimalMin;
+import java.math.BigDecimal;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.permission.FieldProperty;
@@ -50,6 +54,86 @@ public class PartnerAccountChangeUpdateDTO {
     @NotBlank(message = "请检查拟变更账号", groups = FieldAccess.Update.class)
     @Size(max = 100, message = "请检查拟变更账号", groups = FieldAccess.Update.class)
     private String bankAccount;
+
+    /** 收款银行。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 160, groups = FieldAccess.Update.class, message = "请检查收款银行")
+    private String receivingBank;
+
+    /** 开户行。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 160, groups = FieldAccess.Update.class, message = "请检查开户行")
+    private String bankName;
+
+    /** 银行代码。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 50, groups = FieldAccess.Update.class, message = "请检查银行代码")
+    private String bankCode;
+
+    /** 开户行行号。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 50, groups = FieldAccess.Update.class, message = "请检查开户行行号")
+    private String bankNumber;
+
+    /** 账户状态。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    private Integer status;
+
+    /** 账户性质。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    private Integer accountType;
+
+    /** 国际交易代码。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 50, groups = FieldAccess.Update.class, message = "请检查国际交易代码")
+    private String swiftCode;
+
+    /** 纳税人识别号。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 100, groups = FieldAccess.Update.class, message = "请检查纳税人识别号")
+    private String taxpayerNumber;
+
+    /** 开票地址。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 255, groups = FieldAccess.Update.class, message = "请检查开票地址")
+    private String address;
+
+    /** 开票电话。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 64, groups = FieldAccess.Update.class, message = "请检查开票电话")
+    private String phone;
+
+    /** 票种。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Size(max = 16, groups = FieldAccess.Update.class, message = "请检查票种")
+    private String invoiceType;
+
+    /** 票面税率（%）。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @DecimalMin(value = "0", groups = FieldAccess.Update.class)
+    @DecimalMax(value = "100", groups = FieldAccess.Update.class)
+    @Digits(integer = 3, fraction = 4, groups = FieldAccess.Update.class)
+    private BigDecimal invoiceTaxRate;
+
+    /** 实收税点（%）。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @DecimalMin(value = "0", groups = FieldAccess.Update.class)
+    @DecimalMax(value = "100", groups = FieldAccess.Update.class)
+    @Digits(integer = 3, fraction = 4, groups = FieldAccess.Update.class)
+    private BigDecimal actualTaxRate;
 
     /** 变更凭据。 */
     @SerializeAsString

@@ -7,7 +7,7 @@
             resultType="com.diluxue.diplus.boot.module.business.partner.account.domain.entity.PartnerAccountEntity">
         SELECT id, archive_id, payee, bank_id, bank_name, bank_code, bank_number,
                bank_account, account_type, status, taxpayer_number, address, phone,
-               swift_code, remark, erp_id, source_tenant_id, source_id, external_sync,
+               swift_code, receiving_bank, invoice_type, invoice_tax_rate, actual_tax_rate, remark, erp_id, source_tenant_id, source_id, external_sync,
                version, deleted, create_by, create_time, update_by, update_time
         FROM partner_account
         WHERE archive_id = #{archiveId}
@@ -32,6 +32,11 @@
           AND deleted = 0
           AND external_sync = 0
           AND version = #{expectedVersion}
+          AND status = 0
+          AND NOT EXISTS (
+              SELECT 1 FROM partner_account_change c
+              WHERE c.account_id = #{id} AND c.deleted = 0
+          )
     </update>
 
     <!-- 按前置状态、旧版本号与非外部同步条件执行严格状态流转（仅允许 0->1 或 1->0） -->

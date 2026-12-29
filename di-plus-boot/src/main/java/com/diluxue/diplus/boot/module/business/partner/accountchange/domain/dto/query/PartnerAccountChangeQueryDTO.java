@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.partner.accountchange.domain.dto.query;
 
+import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.core.toolkit.support.SFunction;
@@ -27,6 +28,10 @@ import org.apache.commons.lang3.StringUtils;
 @PageParam.Headers(resource = "partnerAccountChange", value = {"number", "supplier", "remark", "approved", "approvedName", "approvedTime", "createTime", "updateTime"})
 public class PartnerAccountChangeQueryDTO extends ExtensionQuery {
 
+    /** 仅在档案中的单户联查时传入。 */
+    @SerializeAsString
+    private Long accountId;
+
     /** 仅查询已授权的文字字段。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @Size(max = 120)
@@ -46,6 +51,8 @@ public class PartnerAccountChangeQueryDTO extends ExtensionQuery {
                 Map.entry("updateTime", PartnerAccountChangeEntity::getUpdateTime));
         // 未授权搜索列不能间接影响计数。
         var wrapper = Wrappers.lambdaQuery(PartnerAccountChangeEntity.class);
+        // 联查严格限定当前账户，收入可见范围和分页统计。
+        if (accountId != null) wrapper.eq(PartnerAccountChangeEntity::getAccountId, accountId);
         if (StringUtils.isNotBlank(keyword)) {
             var visible = List.of("number", "remark").stream()
                     .filter(key -> FieldAccess.current().canView("partnerAccountChange", key)).map(columns::get).toList();

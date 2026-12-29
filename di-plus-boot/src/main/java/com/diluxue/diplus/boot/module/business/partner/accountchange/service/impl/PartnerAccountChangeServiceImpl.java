@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.partner.accountchange.service.impl;
 
+import java.math.BigDecimal;
+import com.diluxue.diplus.boot.module.business.partner.account.constant.PartnerAccountEnum;
 import com.diluxue.diplus.base.module.support.datachangelog.dao.DataChangeLogDao;
 import com.diluxue.diplus.base.module.support.datachangelog.domain.dto.query.DataChangeLogQueryDTO;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
@@ -82,6 +84,7 @@ public class PartnerAccountChangeServiceImpl extends ServiceImpl<PartnerAccountC
         // 分页参数和动态字段在数据库查询前完成校验。
         log.info("收款账户变更 - 分页查询, pageNum: {}", query.getPageNum());
         check(query.getPageNum() > 0 && query.getPageSize() > 0, "请检查分页参数");
+        check(query.getAccountId() == null || fields.canView(RESOURCE, "accountId"), "无原账户联查权");
         query.setSortItemList(null);
         var wrapper = design.restrict(query.toWrapper(), RESOURCE, query.getExtensionFilter());
         var page = super.page(PageUtil.convert2PageQuery(query), scope(wrapper, false));
@@ -94,6 +97,24 @@ public class PartnerAccountChangeServiceImpl extends ServiceImpl<PartnerAccountC
     public PartnerAccountChangeVO queryDetail(Long id) {
         log.info("收款账户变更 - 查看详情, id: {}", id);
         return views(List.of(find(id, null)), true).get(0);
+    }
+
+    /** 指定一张变更单 -> 校验原文权及字段交集 -> 按范围只返回该单原文。 */
+    @Override
+    public PartnerAccountChangeVO queryPlaintext(Long id) {
+        // 日志只记定位主键。
+        log.info("收款账户变更 - 查看原文, id: {}", id);
+        check(granted("partner:accountChange:plaintext") && fields.canView("partnerAccount", "bankAccount")
+                && fields.canView(RESOURCE, "beforeBankAccount") && fields.canView(RESOURCE, "bankAccount"), "无原文查看权限");
+        // 申请必须在当前用户有效范围且账户归属未变。
+        var row = find(id, null);
+        var view = new PartnerAccountChangeVO();
+        view.setId(id);
+        view.setVersion(row.getVersion());
+        view.setBeforeBankAccount(row.getBeforeBankAccount());
+        view.setBankAccount(row.getBankAccount());
+        RequestUtil.verifyCurrentSession();
+        return view;
     }
 
     /** 步骤一 -> 批量映射当前页 -> 步骤二 -> 隐去非管理员详情以外的人员主键。 */
@@ -119,6 +140,61 @@ public class PartnerAccountChangeServiceImpl extends ServiceImpl<PartnerAccountC
                 row.setBeforeBankAccount(null);
                 row.setBankAccount(null);
             }
+            // 列表与详情均不回传账号原文。
+            row.setBeforeBankAccount(PartnerAccountService.masked(row.getBeforeBankAccount()));
+            row.setBankAccount(PartnerAccountService.masked(row.getBankAccount()));
+            if (!detail || !fields.canView("partnerAccount", "receivingBank")) {
+                row.setBeforeReceivingBank(null);
+                row.setReceivingBank(null);
+            }
+            if (!detail || !fields.canView("partnerAccount", "bankName")) {
+                row.setBeforeBankName(null);
+                row.setBankName(null);
+            }
+            if (!detail || !fields.canView("partnerAccount", "bankCode")) {
+                row.setBeforeBankCode(null);
+                row.setBankCode(null);
+            }
+            if (!detail || !fields.canView("partnerAccount", "bankNumber")) {
+                row.setBeforeBankNumber(null);
+                row.setBankNumber(null);
+            }
+            if (!detail || !fields.canView("partnerAccount", "status")) {
+                row.setBeforeStatus(null);
+                row.setStatus(null);
+            }
+            if (!detail || !fields.canView("partnerAccount", "accountType")) {
+                row.setBeforeAccountType(null);
+                row.setAccountType(null);
+            }
+            if (!detail || !fields.canView("partnerAccount", "swiftCode")) {
+                row.setBeforeSwiftCode(null);
+                row.setSwiftCode(null);
+            }
+            if (!detail || !fields.canView("partnerAccount", "taxpayerNumber")) {
+                row.setBeforeTaxpayerNumber(null);
+                row.setTaxpayerNumber(null);
+            }
+            if (!detail || !fields.canView("partnerAccount", "address")) {
+                row.setBeforeAddress(null);
+                row.setAddress(null);
+            }
+            if (!detail || !fields.canView("partnerAccount", "phone")) {
+                row.setBeforePhone(null);
+                row.setPhone(null);
+            }
+            if (!detail || !fields.canView("partnerAccount", "invoiceType")) {
+                row.setBeforeInvoiceType(null);
+                row.setInvoiceType(null);
+            }
+            if (!detail || !fields.canView("partnerAccount", "invoiceTaxRate")) {
+                row.setBeforeInvoiceTaxRate(null);
+                row.setInvoiceTaxRate(null);
+            }
+            if (!detail || !fields.canView("partnerAccount", "actualTaxRate")) {
+                row.setBeforeActualTaxRate(null);
+                row.setActualTaxRate(null);
+            }
             // 影像限详情打开时生成临时地址，禁止返回文件私钥和上传人。
             if (detail && fields.canView(RESOURCE, "imageId")) {
                 var image = image(row.getImageId(), false);
@@ -126,7 +202,9 @@ public class PartnerAccountChangeServiceImpl extends ServiceImpl<PartnerAccountC
                 preview.setId(image.getId());
                 preview.setFileName(image.getFileName());
                 preview.setFileType(image.getFileType());
-                preview.setFileUrl(image.getFileUrl());
+                // 私有凭据由文件入口按当前授权重新签名。
+                if (FileFolderTypeEnum.PARTNER_ARCHIVE.equalsValue(image.getFolderType())) preview.setFileKey(image.getFileKey());
+                else preview.setFileUrl(image.getFileUrl());
                 row.setImage(preview);
             }
         }
@@ -157,8 +235,69 @@ public class PartnerAccountChangeServiceImpl extends ServiceImpl<PartnerAccountC
         check(row.getDepartmentId() != null, "请先设置建档部门");
         row.setApproved(false);
         var account = source(row);
+        // 原始申请版本不随账户生效版本的推进而改变。
+        row.setSourceVersion(account.getVersion());
+        row.setBeforeBankId(account.getBankId());
+        // 户名未提交则保留原值，禁止从无权来源发起修改。
         row.setBeforePayee(account.getPayee());
+        if (!fields.submitted(input, "payee")) row.setPayee(account.getPayee());
+        else check(fields.canView("partnerAccount", "payee"), "无原账户户名查看权");
+        // 账号未提交则保留原值，禁止从无权来源发起修改。
         row.setBeforeBankAccount(account.getBankAccount());
+        if (!fields.submitted(input, "bankAccount")) row.setBankAccount(account.getBankAccount());
+        else check(fields.canView("partnerAccount", "bankAccount"), "无原账户账号查看权");
+        // 收款银行未提交则保留原值，禁止从无权来源发起修改。
+        row.setBeforeReceivingBank(account.getReceivingBank());
+        if (!fields.submitted(input, "receivingBank")) row.setReceivingBank(account.getReceivingBank());
+        else check(fields.canView("partnerAccount", "receivingBank"), "无原账户收款银行查看权");
+        // 开户行未提交则保留原值，禁止从无权来源发起修改。
+        row.setBeforeBankName(account.getBankName());
+        if (!fields.submitted(input, "bankName")) row.setBankName(account.getBankName());
+        else check(fields.canView("partnerAccount", "bankName"), "无原账户开户行查看权");
+        // 银行代码未提交则保留原值，禁止从无权来源发起修改。
+        row.setBeforeBankCode(account.getBankCode());
+        if (!fields.submitted(input, "bankCode")) row.setBankCode(account.getBankCode());
+        else check(fields.canView("partnerAccount", "bankCode"), "无原账户银行代码查看权");
+        // 开户行行号未提交则保留原值，禁止从无权来源发起修改。
+        row.setBeforeBankNumber(account.getBankNumber());
+        if (!fields.submitted(input, "bankNumber")) row.setBankNumber(account.getBankNumber());
+        else check(fields.canView("partnerAccount", "bankNumber"), "无原账户开户行行号查看权");
+        // 账户状态未提交则保留原值，禁止从无权来源发起修改。
+        row.setBeforeStatus(account.getStatus());
+        if (!fields.submitted(input, "status")) row.setStatus(account.getStatus());
+        else check(fields.canView("partnerAccount", "status"), "无原账户账户状态查看权");
+        // 账户性质未提交则保留原值，禁止从无权来源发起修改。
+        row.setBeforeAccountType(account.getAccountType());
+        if (!fields.submitted(input, "accountType")) row.setAccountType(account.getAccountType());
+        else check(fields.canView("partnerAccount", "accountType"), "无原账户账户性质查看权");
+        // 国际交易代码未提交则保留原值，禁止从无权来源发起修改。
+        row.setBeforeSwiftCode(account.getSwiftCode());
+        if (!fields.submitted(input, "swiftCode")) row.setSwiftCode(account.getSwiftCode());
+        else check(fields.canView("partnerAccount", "swiftCode"), "无原账户国际交易代码查看权");
+        // 纳税人识别号未提交则保留原值，禁止从无权来源发起修改。
+        row.setBeforeTaxpayerNumber(account.getTaxpayerNumber());
+        if (!fields.submitted(input, "taxpayerNumber")) row.setTaxpayerNumber(account.getTaxpayerNumber());
+        else check(fields.canView("partnerAccount", "taxpayerNumber"), "无原账户纳税人识别号查看权");
+        // 开票地址未提交则保留原值，禁止从无权来源发起修改。
+        row.setBeforeAddress(account.getAddress());
+        if (!fields.submitted(input, "address")) row.setAddress(account.getAddress());
+        else check(fields.canView("partnerAccount", "address"), "无原账户开票地址查看权");
+        // 开票电话未提交则保留原值，禁止从无权来源发起修改。
+        row.setBeforePhone(account.getPhone());
+        if (!fields.submitted(input, "phone")) row.setPhone(account.getPhone());
+        else check(fields.canView("partnerAccount", "phone"), "无原账户开票电话查看权");
+        // 票种未提交则保留原值，禁止从无权来源发起修改。
+        row.setBeforeInvoiceType(account.getInvoiceType());
+        if (!fields.submitted(input, "invoiceType")) row.setInvoiceType(account.getInvoiceType());
+        else check(fields.canView("partnerAccount", "invoiceType"), "无原账户票种查看权");
+        // 票面税率（%）未提交则保留原值，禁止从无权来源发起修改。
+        row.setBeforeInvoiceTaxRate(account.getInvoiceTaxRate());
+        if (!fields.submitted(input, "invoiceTaxRate")) row.setInvoiceTaxRate(account.getInvoiceTaxRate());
+        else check(fields.canView("partnerAccount", "invoiceTaxRate"), "无原账户票面税率（%）查看权");
+        // 实收税点（%）未提交则保留原值，禁止从无权来源发起修改。
+        row.setBeforeActualTaxRate(account.getActualTaxRate());
+        if (!fields.submitted(input, "actualTaxRate")) row.setActualTaxRate(account.getActualTaxRate());
+        else check(fields.canView("partnerAccount", "actualTaxRate"), "无原账户实收税点（%）查看权");
         normalize(row);
         image(row.getImageId(), true);
         row.setNumber(numbers.generateOrderNo(BizOrderTypeEnum.PARTNER_ACCOUNT_CHANGE));
@@ -189,9 +328,41 @@ public class PartnerAccountChangeServiceImpl extends ServiceImpl<PartnerAccountC
         var row = BeanUtil.copy(old, PartnerAccountChangeEntity.class);
         row.setPayee(merged.getPayee());
         row.setBankAccount(merged.getBankAccount());
+        row.setReceivingBank(merged.getReceivingBank());
+        row.setBankName(merged.getBankName());
+        row.setBankCode(merged.getBankCode());
+        row.setBankNumber(merged.getBankNumber());
+        row.setStatus(merged.getStatus());
+        row.setAccountType(merged.getAccountType());
+        row.setSwiftCode(merged.getSwiftCode());
+        row.setTaxpayerNumber(merged.getTaxpayerNumber());
+        row.setAddress(merged.getAddress());
+        row.setPhone(merged.getPhone());
+        row.setInvoiceType(merged.getInvoiceType());
+        row.setInvoiceTaxRate(merged.getInvoiceTaxRate());
+        row.setActualTaxRate(merged.getActualTaxRate());
         row.setImageId(merged.getImageId());
         row.setRemark(merged.getRemark());
         check(!old.getApproved(), "已审核申请不可编辑");
+        // 旧单缺乏扩展字段原值，禁止写入无法撤回的变更。
+        check(old.getSourceVersion() != null || !changedExtra(row), "旧申请仅支持原户名和账号变更");
+        if (old.getSourceVersion() != null) check(StringUtils.isNotBlank(row.getRemark()), "请填写变更原因");
+        // 更新申请不能借变更单字段权猜测受限的来源资料。
+        if (fields.submitted(input, "payee")) check(fields.canView("partnerAccount", "payee"), "无原账户户名查看权");
+        if (fields.submitted(input, "bankAccount")) check(fields.canView("partnerAccount", "bankAccount"), "无原账户账号查看权");
+        if (fields.submitted(input, "receivingBank")) check(fields.canView("partnerAccount", "receivingBank"), "无原账户收款银行查看权");
+        if (fields.submitted(input, "bankName")) check(fields.canView("partnerAccount", "bankName"), "无原账户开户行查看权");
+        if (fields.submitted(input, "bankCode")) check(fields.canView("partnerAccount", "bankCode"), "无原账户银行代码查看权");
+        if (fields.submitted(input, "bankNumber")) check(fields.canView("partnerAccount", "bankNumber"), "无原账户开户行行号查看权");
+        if (fields.submitted(input, "status")) check(fields.canView("partnerAccount", "status"), "无原账户账户状态查看权");
+        if (fields.submitted(input, "accountType")) check(fields.canView("partnerAccount", "accountType"), "无原账户账户性质查看权");
+        if (fields.submitted(input, "swiftCode")) check(fields.canView("partnerAccount", "swiftCode"), "无原账户国际交易代码查看权");
+        if (fields.submitted(input, "taxpayerNumber")) check(fields.canView("partnerAccount", "taxpayerNumber"), "无原账户纳税人识别号查看权");
+        if (fields.submitted(input, "address")) check(fields.canView("partnerAccount", "address"), "无原账户开票地址查看权");
+        if (fields.submitted(input, "phone")) check(fields.canView("partnerAccount", "phone"), "无原账户开票电话查看权");
+        if (fields.submitted(input, "invoiceType")) check(fields.canView("partnerAccount", "invoiceType"), "无原账户票种查看权");
+        if (fields.submitted(input, "invoiceTaxRate")) check(fields.canView("partnerAccount", "invoiceTaxRate"), "无原账户票面税率（%）查看权");
+        if (fields.submitted(input, "actualTaxRate")) check(fields.canView("partnerAccount", "actualTaxRate"), "无原账户实收税点（%）查看权");
         source(old);
         normalize(row);
         image(row.getImageId(), !Objects.equals(old.getImageId(), row.getImageId()));
@@ -202,6 +373,19 @@ public class PartnerAccountChangeServiceImpl extends ServiceImpl<PartnerAccountC
                 PartnerAccountChangeEntity::getPayee, row.getPayee());
         update.set(!Objects.equals(old.getBankAccount(), row.getBankAccount()),
                 PartnerAccountChangeEntity::getBankAccount, row.getBankAccount());
+        update.set(!same(old.getReceivingBank(), row.getReceivingBank()), PartnerAccountChangeEntity::getReceivingBank, row.getReceivingBank());
+        update.set(!same(old.getBankName(), row.getBankName()), PartnerAccountChangeEntity::getBankName, row.getBankName());
+        update.set(!same(old.getBankCode(), row.getBankCode()), PartnerAccountChangeEntity::getBankCode, row.getBankCode());
+        update.set(!same(old.getBankNumber(), row.getBankNumber()), PartnerAccountChangeEntity::getBankNumber, row.getBankNumber());
+        update.set(!same(old.getStatus(), row.getStatus()), PartnerAccountChangeEntity::getStatus, row.getStatus());
+        update.set(!same(old.getAccountType(), row.getAccountType()), PartnerAccountChangeEntity::getAccountType, row.getAccountType());
+        update.set(!same(old.getSwiftCode(), row.getSwiftCode()), PartnerAccountChangeEntity::getSwiftCode, row.getSwiftCode());
+        update.set(!same(old.getTaxpayerNumber(), row.getTaxpayerNumber()), PartnerAccountChangeEntity::getTaxpayerNumber, row.getTaxpayerNumber());
+        update.set(!same(old.getAddress(), row.getAddress()), PartnerAccountChangeEntity::getAddress, row.getAddress());
+        update.set(!same(old.getPhone(), row.getPhone()), PartnerAccountChangeEntity::getPhone, row.getPhone());
+        update.set(!same(old.getInvoiceType(), row.getInvoiceType()), PartnerAccountChangeEntity::getInvoiceType, row.getInvoiceType());
+        update.set(!same(old.getInvoiceTaxRate(), row.getInvoiceTaxRate()), PartnerAccountChangeEntity::getInvoiceTaxRate, row.getInvoiceTaxRate());
+        update.set(!same(old.getActualTaxRate(), row.getActualTaxRate()), PartnerAccountChangeEntity::getActualTaxRate, row.getActualTaxRate());
         update.set(!Objects.equals(old.getImageId(), row.getImageId()),
                 PartnerAccountChangeEntity::getImageId, row.getImageId());
         update.set(!Objects.equals(old.getRemark(), row.getRemark()),
@@ -309,19 +493,94 @@ public class PartnerAccountChangeServiceImpl extends ServiceImpl<PartnerAccountC
         return account;
     }
 
-    /** 步骤一 -> 依据动作选定期望值 -> 步骤二 -> 同时验证户名与账号，拒绝未经版本推进的外部变更。 */
+    /** 先按方向核对原值 -> 新申请额外校验全部银行、开票及状态字段，旧申请不改动扩展项。 */
     static boolean matchesSource(PartnerAccountChangeEntity row, PartnerAccountEntity current, boolean approve) {
-        return Objects.equals(approve ? row.getBeforePayee() : row.getPayee(), current.getPayee())
-                && Objects.equals(approve ? row.getBeforeBankAccount() : row.getBankAccount(), current.getBankAccount());
+        // 任一值不匹配则整单拒绝，不覆盖并发修改。
+        return same(approve ? row.getBeforePayee() : row.getPayee(), current.getPayee())
+                && same(approve ? row.getBeforeBankAccount() : row.getBankAccount(), current.getBankAccount())
+                && (row.getSourceVersion() == null || (same(approve ? row.getBeforeReceivingBank() : row.getReceivingBank(), current.getReceivingBank())
+                && same(approve ? row.getBeforeBankName() : row.getBankName(), current.getBankName())
+                && same(approve ? row.getBeforeBankCode() : row.getBankCode(), current.getBankCode())
+                && same(approve ? row.getBeforeBankNumber() : row.getBankNumber(), current.getBankNumber())
+                && same(approve ? row.getBeforeStatus() : row.getStatus(), current.getStatus())
+                && same(approve ? row.getBeforeAccountType() : row.getAccountType(), current.getAccountType())
+                && same(approve ? row.getBeforeSwiftCode() : row.getSwiftCode(), current.getSwiftCode())
+                && same(approve ? row.getBeforeTaxpayerNumber() : row.getTaxpayerNumber(), current.getTaxpayerNumber())
+                && same(approve ? row.getBeforeAddress() : row.getAddress(), current.getAddress())
+                && same(approve ? row.getBeforePhone() : row.getPhone(), current.getPhone())
+                && same(approve ? row.getBeforeInvoiceType() : row.getInvoiceType(), current.getInvoiceType())
+                && same(approve ? row.getBeforeInvoiceTaxRate() : row.getInvoiceTaxRate(), current.getInvoiceTaxRate())
+                && same(approve ? row.getBeforeActualTaxRate() : row.getActualTaxRate(), current.getActualTaxRate())));
     }
 
-    /** 步骤一 -> 按原服务规则归一账号 -> 步骤二 -> 无实质变更拒绝申请。 */
+    /** 对比银行资料 -> 对比票税及状态；无实质差异不建立申请。 */
+    private static boolean changedExtra(PartnerAccountChangeEntity row) {
+        // 空值、零和未登记的含义不同。
+        return !same(row.getBeforeReceivingBank(), row.getReceivingBank())
+                || !same(row.getBeforeBankName(), row.getBankName())
+                || !same(row.getBeforeBankCode(), row.getBankCode())
+                || !same(row.getBeforeBankNumber(), row.getBankNumber())
+                || !same(row.getBeforeStatus(), row.getStatus())
+                || !same(row.getBeforeAccountType(), row.getAccountType())
+                || !same(row.getBeforeSwiftCode(), row.getSwiftCode())
+                || !same(row.getBeforeTaxpayerNumber(), row.getTaxpayerNumber())
+                || !same(row.getBeforeAddress(), row.getAddress())
+                || !same(row.getBeforePhone(), row.getPhone())
+                || !same(row.getBeforeInvoiceType(), row.getInvoiceType())
+                || !same(row.getBeforeInvoiceTaxRate(), row.getInvoiceTaxRate())
+                || !same(row.getBeforeActualTaxRate(), row.getActualTaxRate());
+    }
+
+    /** 税率按数值比较 -> 其余字段按原内容精确比较。 */
+    private static boolean same(Object first, Object second) {
+        // 数据库定点数可能补尾零，避免撤审误拒。
+        return first instanceof BigDecimal left && second instanceof BigDecimal right
+                ? left.compareTo(right) == 0 : Objects.equals(first, second);
+    }
+
+    /** 归一账号与文字 -> 校验受控取值 -> 拒绝无差异和遮罩值。 */
     static void normalize(PartnerAccountChangeEntity row) {
-        row.setPayee(row.getPayee().strip());
-        row.setBankAccount(row.getBankAccount().replaceAll("[\\s-]", ""));
-        check(!row.getBankAccount().isBlank() && !row.getPayee().isBlank(), "户名和账号不能为空");
-        check(!row.getBeforePayee().equals(row.getPayee()) || !row.getBeforeBankAccount().equals(row.getBankAccount()),
-                "户名和账号均未改变");
+        // 银行账号保留前导零，拒绝提交脱敏文本。
+        if (!same(row.getBeforePayee(), row.getPayee())) row.setPayee(StringUtils.stripToNull(row.getPayee()));
+        if (!same(row.getBeforeBankAccount(), row.getBankAccount())) row.setBankAccount(StringUtils.defaultString(row.getBankAccount()).replaceAll("[\\s-]", ""));
+        check(!row.getBankAccount().isBlank() && !row.getBankAccount().contains("*") && row.getPayee() != null, "户名或账号无效");
+        // 与账户服务保持一致的空值处理。
+        if (!same(row.getBeforeReceivingBank(), row.getReceivingBank())) row.setReceivingBank(StringUtils.stripToNull(row.getReceivingBank()));
+        if (!same(row.getBeforeBankName(), row.getBankName())) row.setBankName(StringUtils.stripToNull(row.getBankName()));
+        if (!same(row.getBeforeBankCode(), row.getBankCode())) row.setBankCode(StringUtils.stripToNull(row.getBankCode()));
+        if (!same(row.getBeforeBankNumber(), row.getBankNumber())) row.setBankNumber(StringUtils.stripToNull(row.getBankNumber()));
+        if (!same(row.getBeforeSwiftCode(), row.getSwiftCode())) row.setSwiftCode(StringUtils.stripToNull(row.getSwiftCode()));
+        if (!same(row.getBeforeTaxpayerNumber(), row.getTaxpayerNumber())) row.setTaxpayerNumber(StringUtils.stripToNull(row.getTaxpayerNumber()));
+        if (!same(row.getBeforeAddress(), row.getAddress())) row.setAddress(StringUtils.stripToNull(row.getAddress()));
+        if (!same(row.getBeforePhone(), row.getPhone())) row.setPhone(StringUtils.stripToNull(row.getPhone()));
+        if (!same(row.getBeforeInvoiceType(), row.getInvoiceType())) row.setInvoiceType(StringUtils.stripToNull(row.getInvoiceType()));
+        if (row.getSourceVersion() != null) {
+            // 银行名称、状态和账户性质不可显式清空。
+            check(row.getBankName() != null && PartnerAccountEnum.isValidStatus(row.getStatus())
+                    && PartnerAccountEnum.fromValue(row.getAccountType()) != null, "请核对开户行、状态及账户性质");
+            check(PartnerAccountEnum.Invoice.accepts(row.getInvoiceType()), "请核对票种");
+        }
+        check(!same(row.getBeforePayee(), row.getPayee()) || !same(row.getBeforeBankAccount(), row.getBankAccount())
+                || changedExtra(row), "收款资料未改变");
+    }
+
+    /** 仅审核实际差异 -> 核对原值和新值查看权 -> 检查对应账户写权。 */
+    private void requireReview(String key, String before) {
+        // 原字段不可见时不允许盲审。
+        check(fields.canView(RESOURCE, key) && fields.canView(RESOURCE, before), "请先取得变更前后资料查看权");
+        fields.requireEdit("partnerAccount", key);
+    }
+
+    /** 有效申请反查文件 -> 复核申请归属、影像字段权限和档案来源。 */
+    @Override
+    public boolean checkEvidence(Long fileId) {
+        // 非本模块文件交还档案原有校验链，不按上传人猜测业务归属。
+        if (!super.lambdaQuery().eq(PartnerAccountChangeEntity::getImageId, fileId).exists()) return false;
+        check(granted("partner:accountChange:query") && fields.canView(RESOURCE, "imageId"), "无权查看变更凭据");
+        // 明确对变更单数据范围求交，签名与预览复用该校验。
+        var query = Wrappers.lambdaQuery(PartnerAccountChangeEntity.class).eq(PartnerAccountChangeEntity::getImageId, fileId);
+        check(super.count(scope(query, false)) > 0, "无权查看变更凭据");
+        return true;
     }
 
     /** 步骤一 -> 验证上传人或文件管理权限 -> 步骤二 -> 限定真实文件管理图片。 */
@@ -329,10 +588,14 @@ public class PartnerAccountChangeServiceImpl extends ServiceImpl<PartnerAccountC
         var list = files.getFileListByIds(List.of(id));
         check(list.size() == 1, "凭据不存在");
         var file = list.get(0);
-        if (addition) check(granted("support:file:upload") && (granted("support:file:query")
-                || Objects.equals(file.getCreateBy(), RequestUtil.getRequestUserId())), "无权引用该凭据");
-        check(FileFolderTypeEnum.COMMON.equalsValue(file.getFolderType())
-                && StringUtils.equalsAnyIgnoreCase(file.getFileType(), "png", "jpg", "jpeg", "webp"), "仅支持 JPG、PNG 或 WebP 凭据");
+        // 仅历史影像兼容旧目录。新增、换图必须是本人上传的未绑定档案私有文件。
+        if (addition) {
+            check(granted("support:file:upload"), "无权引用该凭据");
+            archives.verifyBinding(id, null, PartnerArchiveService.FIELD_IMAGE_FILE_ID_1);
+        }
+        check((FileFolderTypeEnum.PARTNER_ARCHIVE.equalsValue(file.getFolderType())
+                || !addition && FileFolderTypeEnum.COMMON.equalsValue(file.getFolderType()))
+                && StringUtils.equalsAnyIgnoreCase(file.getFileType(), "png", "jpg", "jpeg", "webp"), "请上传 JPG、PNG 或 WebP 私有凭据");
         return file;
     }
 
@@ -359,6 +622,11 @@ public class PartnerAccountChangeServiceImpl extends ServiceImpl<PartnerAccountC
         log.info("收款账户变更 - 切换审核状态, id: {}", input.getId());
         var old = find(input.getId(), input.getVersion());
         check(old.getApproved() != approve, "审核状态已变更");
+        // 复核人与申请人、最后修改人分离，防止自办自审。
+        if (approve) {
+            var reviewer = RequestUtil.getRequestUserId();
+            check(reviewer != null && !reviewer.equals(old.getCreateBy()) && !reviewer.equals(old.getUpdateBy()), "请由另一位财务人员复核");
+        }
         // 只在可查看变更前后及原始凭据时执行。
         check(List.of("archiveId", "accountId", "approved", "imageId", "beforePayee", "beforeBankAccount", "payee", "bankAccount")
                 .stream().allMatch(key -> fields.canView(RESOURCE, key)), "请先取得原单、变更前后及凭据查看权");
@@ -378,22 +646,87 @@ public class PartnerAccountChangeServiceImpl extends ServiceImpl<PartnerAccountC
         var target = new PartnerAccountUpdateDTO.Row();
         target.setId(current.getId());
         target.setVersion(current.getVersion());
-        String payee = approve ? old.getPayee() : old.getBeforePayee();
-        String bankAccount = approve ? old.getBankAccount() : old.getBeforeBankAccount();
-        if (!Objects.equals(current.getPayee(), payee)) {
-            fields.requireEdit("partnerAccount", "payee");
-            target.setPayee(payee);
+        // 只有户名发生变化时才检查写权并提交差异。
+        if (!same(old.getBeforePayee(), old.getPayee())) {
+            requireReview("payee", "beforePayee");
+            target.setPayee(approve ? old.getPayee() : old.getBeforePayee());
         }
-        if (!Objects.equals(current.getBankAccount(), bankAccount)) {
-            fields.requireEdit("partnerAccount", "bankAccount");
-            target.setBankAccount(bankAccount);
+        // 只有账号发生变化时才检查写权并提交差异。
+        if (!same(old.getBeforeBankAccount(), old.getBankAccount())) {
+            requireReview("bankAccount", "beforeBankAccount");
+            target.setBankAccount(approve ? old.getBankAccount() : old.getBeforeBankAccount());
+        }
+        // 只有收款银行发生变化时才检查写权并提交差异。
+        if (!same(old.getBeforeReceivingBank(), old.getReceivingBank())) {
+            requireReview("receivingBank", "beforeReceivingBank");
+            target.setReceivingBank(approve ? old.getReceivingBank() : old.getBeforeReceivingBank());
+        }
+        // 只有开户行发生变化时才检查写权并提交差异。
+        if (!same(old.getBeforeBankName(), old.getBankName())) {
+            requireReview("bankName", "beforeBankName");
+            target.setBankName(approve ? old.getBankName() : old.getBeforeBankName());
+        }
+        // 只有银行代码发生变化时才检查写权并提交差异。
+        if (!same(old.getBeforeBankCode(), old.getBankCode())) {
+            requireReview("bankCode", "beforeBankCode");
+            target.setBankCode(approve ? old.getBankCode() : old.getBeforeBankCode());
+        }
+        // 只有开户行行号发生变化时才检查写权并提交差异。
+        if (!same(old.getBeforeBankNumber(), old.getBankNumber())) {
+            requireReview("bankNumber", "beforeBankNumber");
+            target.setBankNumber(approve ? old.getBankNumber() : old.getBeforeBankNumber());
+        }
+        // 只有账户状态发生变化时才检查写权并提交差异。
+        if (!same(old.getBeforeStatus(), old.getStatus())) {
+            requireReview("status", "beforeStatus");
+            target.setStatus(approve ? old.getStatus() : old.getBeforeStatus());
+        }
+        // 只有账户性质发生变化时才检查写权并提交差异。
+        if (!same(old.getBeforeAccountType(), old.getAccountType())) {
+            requireReview("accountType", "beforeAccountType");
+            target.setAccountType(approve ? old.getAccountType() : old.getBeforeAccountType());
+        }
+        // 只有国际交易代码发生变化时才检查写权并提交差异。
+        if (!same(old.getBeforeSwiftCode(), old.getSwiftCode())) {
+            requireReview("swiftCode", "beforeSwiftCode");
+            target.setSwiftCode(approve ? old.getSwiftCode() : old.getBeforeSwiftCode());
+        }
+        // 只有纳税人识别号发生变化时才检查写权并提交差异。
+        if (!same(old.getBeforeTaxpayerNumber(), old.getTaxpayerNumber())) {
+            requireReview("taxpayerNumber", "beforeTaxpayerNumber");
+            target.setTaxpayerNumber(approve ? old.getTaxpayerNumber() : old.getBeforeTaxpayerNumber());
+        }
+        // 只有开票地址发生变化时才检查写权并提交差异。
+        if (!same(old.getBeforeAddress(), old.getAddress())) {
+            requireReview("address", "beforeAddress");
+            target.setAddress(approve ? old.getAddress() : old.getBeforeAddress());
+        }
+        // 只有开票电话发生变化时才检查写权并提交差异。
+        if (!same(old.getBeforePhone(), old.getPhone())) {
+            requireReview("phone", "beforePhone");
+            target.setPhone(approve ? old.getPhone() : old.getBeforePhone());
+        }
+        // 只有票种发生变化时才检查写权并提交差异。
+        if (!same(old.getBeforeInvoiceType(), old.getInvoiceType())) {
+            requireReview("invoiceType", "beforeInvoiceType");
+            target.setInvoiceType(approve ? old.getInvoiceType() : old.getBeforeInvoiceType());
+        }
+        // 只有票面税率（%）发生变化时才检查写权并提交差异。
+        if (!same(old.getBeforeInvoiceTaxRate(), old.getInvoiceTaxRate())) {
+            requireReview("invoiceTaxRate", "beforeInvoiceTaxRate");
+            target.setInvoiceTaxRate(approve ? old.getInvoiceTaxRate() : old.getBeforeInvoiceTaxRate());
+        }
+        // 只有实收税点（%）发生变化时才检查写权并提交差异。
+        if (!same(old.getBeforeActualTaxRate(), old.getActualTaxRate())) {
+            requireReview("actualTaxRate", "beforeActualTaxRate");
+            target.setActualTaxRate(approve ? old.getActualTaxRate() : old.getBeforeActualTaxRate());
         }
         change.setRows(List.of(target));
-        // 原服务执行明细差异更新与父档审计，禁止独写账户表。
-        accounts.update(type, change);
-        var saved = accountDao.lockRows(old.getArchiveId(), List.of(current.getId())).get(0);
-        check(saved.getVersion() == current.getVersion() + 1 && payee.equals(saved.getPayee())
-                && bankAccount.equals(saved.getBankAccount()), "收款账户更新不完整");
+        // 财务审核走专用服务入口，撤审恢复原目录关联。
+        accounts.applyReview(type, change, approve ? null : old.getBeforeBankId());
+        // 全量复核落库结果与申请两侧对应，失败时回滚。
+        var saved = accountDao.lockRows(old.getArchiveId(), List.of(current.getId())).getFirst();
+        check(saved.getVersion() == current.getVersion() + 1 && matchesSource(old, saved, !approve), "收款账户更新不完整");
         // 状态与账户同事务，版本或唯一键冲突整单回滚。
         persist(old, patch(old).set(PartnerAccountChangeEntity::getApproved, approve)
                 .set(PartnerAccountChangeEntity::getAccountVersion, saved.getVersion())

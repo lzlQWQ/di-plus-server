@@ -1,5 +1,9 @@
 package com.diluxue.diplus.boot.module.business.partner.account.domain.dto;
 
+import jakarta.validation.constraints.Digits;
+import jakarta.validation.constraints.DecimalMax;
+import jakarta.validation.constraints.DecimalMin;
+import java.math.BigDecimal;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.permission.FieldResource;
@@ -202,6 +206,58 @@ public class PartnerAccountAddDTO {
         @Schema(description = "银行国际交易代码")
         @AuditField(policy = AuditFieldPolicy.IGNORE)
         private String swiftCode;
+
+        /** 收款银行。 */
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        @Size(max = 160, message = "请检查收款银行")
+        private String receivingBank;
+
+        /** 记录receivingBank显式提交 -> 区分未提交和主动清空。 */
+        public void setReceivingBank(String receivingBank) {
+            this.receivingBank = receivingBank;
+            // 仅请求中出现的属性参与合并。
+            this.submittedFields.add("receivingBank");
+        }
+
+        /** 票种。 */
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        @Size(max = 16, message = "请检查票种")
+        private String invoiceType;
+
+        /** 记录invoiceType显式提交 -> 区分未提交和主动清空。 */
+        public void setInvoiceType(String invoiceType) {
+            this.invoiceType = invoiceType;
+            // 仅请求中出现的属性参与合并。
+            this.submittedFields.add("invoiceType");
+        }
+
+        /** 票面税率（%）。 */
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        @DecimalMin(value = "0")
+        @DecimalMax(value = "100")
+        @Digits(integer = 3, fraction = 4)
+        private BigDecimal invoiceTaxRate;
+
+        /** 记录invoiceTaxRate显式提交 -> 区分未提交和主动清空。 */
+        public void setInvoiceTaxRate(BigDecimal invoiceTaxRate) {
+            this.invoiceTaxRate = invoiceTaxRate;
+            // 仅请求中出现的属性参与合并。
+            this.submittedFields.add("invoiceTaxRate");
+        }
+
+        /** 实收税点（%）。 */
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        @DecimalMin(value = "0")
+        @DecimalMax(value = "100")
+        @Digits(integer = 3, fraction = 4)
+        private BigDecimal actualTaxRate;
+
+        /** 记录actualTaxRate显式提交 -> 区分未提交和主动清空。 */
+        public void setActualTaxRate(BigDecimal actualTaxRate) {
+            this.actualTaxRate = actualTaxRate;
+            // 仅请求中出现的属性参与合并。
+            this.submittedFields.add("actualTaxRate");
+        }
 
         /** 备注。 */
         @Schema(description = "备注")

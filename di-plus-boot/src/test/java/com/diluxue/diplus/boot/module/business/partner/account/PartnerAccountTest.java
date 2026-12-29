@@ -539,8 +539,11 @@ class PartnerAccountTest {
                 + "}]}";
         PartnerAccountUpdateDTO updateDTO = mapper.readValue(updateJson, PartnerAccountUpdateDTO.class);
 
-        accountService.update(PartnerArchiveEnum.FACTORY, updateDTO);
-        verify(partnerArchiveService).lockExtensionVersion(PartnerArchiveEnum.FACTORY, FACTORY_ID, 1);
+        // 普通接口必须拒绝银行修改，只有财务审核服务可提交差异。
+        assertThrows(BusinessException.class, () -> accountService.update(PartnerArchiveEnum.FACTORY, updateDTO));
+        verify(partnerAccountDao, never()).update(any(PartnerAccountEntity.class), any(Wrapper.class));
+        accountService.applyReview(PartnerArchiveEnum.FACTORY, updateDTO, null);
+        verify(partnerArchiveService, times(2)).lockExtensionVersion(PartnerArchiveEnum.FACTORY, FACTORY_ID, 1);
 
         ArgumentCaptor<PartnerAccountEntity> patchCaptor = ArgumentCaptor.forClass(PartnerAccountEntity.class);
         verify(partnerAccountDao).update(patchCaptor.capture(), any(Wrapper.class));
@@ -652,13 +655,11 @@ class PartnerAccountTest {
         assertEquals(UserErrorCode.PARAM_ERROR, dupStateErr.getErrorCode());
         verify(partnerAccountDao, never()).updateStatus(any(), anyInt(), anyInt());
 
-        // 合法两行均停用 -> 批量启用成功
+        // 即使全部停用且有批量启用权也不能跳过复核
         when(partnerAccountDao.lockRows(FACTORY_ID, List.of(ACCOUNT_ID_1, ACCOUNT_ID_2)))
                 .thenReturn(List.of(account1, account2));
-        when(partnerAccountDao.updateStatus(any(PartnerAccountEntity.class), eq(PartnerAccountEnum.STATUS_DISABLED), anyInt()))
-                .thenReturn(1);
-        accountService.changeStatus(PartnerArchiveEnum.FACTORY, dupEnable);
-        verify(partnerAccountDao, times(2)).updateStatus(any(PartnerAccountEntity.class), eq(PartnerAccountEnum.STATUS_DISABLED), anyInt());
+        assertThrows(BusinessException.class, () -> accountService.changeStatus(PartnerArchiveEnum.FACTORY, dupEnable));
+        verify(partnerAccountDao, never()).updateStatus(any(), anyInt(), anyInt());
     }
 
     /**
@@ -1135,5 +1136,17 @@ class PartnerAccountTest {
         public Boolean getAdministratorFlag() {
             return administratorFlag;
         }
+    }
+
+    /** 旧账号防护 -> 检查短号遮罩和主档覆盖限制。 */
+    @Test
+    void masksShortValuesAndRejectsLegacyOverwrite() {
+        assertNull(PartnerAccountService.masked(null));
+        assertEquals("****", PartnerAccountService.masked("0001"));
+        assertEquals("****0001", PartnerAccountService.masked("1230001"));
+        var archive = new PartnerArchiveEntity();
+        archive.setBankAccount1("1230001");
+        PartnerAccountService.requireUnchanged(archive, "1230001", null, null);
+        assertThrows(BusinessException.class, () -> PartnerAccountService.requireUnchanged(archive, "****0001", null, null));
     }
 }

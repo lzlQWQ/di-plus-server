@@ -80,4 +80,24 @@ public enum PartnerAccountEnum implements BaseEnum {
     public static boolean isValidStatus(Integer status) {
         return status != null && (status == STATUS_DISABLED || status == STATUS_ENABLED);
     }
+
+    /** 收款账户票种，空值为未登记。 */
+    @Getter
+    @AllArgsConstructor
+    public enum Invoice implements BaseEnum {
+        SPECIAL("SPECIAL", "专票"),
+        NORMAL("NORMAL", "普票"),
+        NONE("NONE", "无");
+
+        /** 与票种选项一致的持久化值。 */
+        private final String value;
+        /** 用于票种展示的中文名称。 */
+        private final String desc;
+
+        /** 未登记保留为空 -> 非空仅接受已知票种。 */
+        public static boolean accepts(String code) {
+            // 严格匹配登记编码，防止无效值写入账户。
+            return code == null || SPECIAL.equalsValue(code) || NORMAL.equalsValue(code) || NONE.equalsValue(code);
+        }
+    }
 }

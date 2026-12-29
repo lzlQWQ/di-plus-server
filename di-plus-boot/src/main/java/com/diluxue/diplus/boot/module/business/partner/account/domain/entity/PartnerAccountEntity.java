@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.partner.account.domain.entity;
 
+import java.math.BigDecimal;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableLogic;
 import com.baomidou.mybatisplus.annotation.TableName;
@@ -93,6 +94,22 @@ public class PartnerAccountEntity extends BaseEntity {
     /** 银行国际交易代码，可空，最多 50 个字符。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private String swiftCode;
+
+    /** 收款银行。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String receivingBank;
+
+    /** 票种。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String invoiceType;
+
+    /** 票面税率（%）。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private BigDecimal invoiceTaxRate;
+
+    /** 实收税点（%）。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private BigDecimal actualTaxRate;
 
     /** 备注，可空，最多 500 个字符。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)

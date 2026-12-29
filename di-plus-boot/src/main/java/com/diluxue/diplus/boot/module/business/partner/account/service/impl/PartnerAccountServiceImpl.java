@@ -49,7 +49,7 @@ import java.util.regex.Pattern;
  * 往来单位收款账户业务服务实现。
  *
  * <p>严格按控制器传入的可信身份隔离加工厂与供应商收款账户，所有批量写操作先锁定父档、
- * 账户行与所选银行目录行并完成整批预检，任一行校验失败整批回滚；不在未建变更明细表时发查表语句。</p>
+ * 账户行与所选银行目录行并完成整批预检，任一行校验失败整批回滚；已有变更记录的账户不允许删除。</p>
  *
  * @author lzl
  * @since 2026/12/23
@@ -159,7 +159,40 @@ public class PartnerAccountServiceImpl extends ServiceImpl<PartnerAccountDao, Pa
         // 转换为受字段权限保护的视图对象，具体可见列由全局 Jackson 序列化模块动态裁剪
         var views = BeanUtil.copyList(rows, PartnerAccountVO.class);
         auditUsers.fillAuditNames(views, "partnerAccount", false);
+        // 列表、联查与选择始终只返回尾号，明文逐户另查。
+        views.forEach(row -> row.setBankAccount(PartnerAccountService.masked(row.getBankAccount())));
         return views;
+    }
+
+    /** 核对档案身份和操作权 -> 限定档案与账户 -> 返回单户原文。 */
+    @Override
+    public PartnerAccountVO queryPlaintext(PartnerArchiveEnum type, Long archiveId, Long accountId) {
+        // 该动作单独留痕，操作日志禁录响应原文。
+        log.info("往来单位收款账户 - 查看原文, accountId: {}", accountId);
+        requireOperationPermission("partner:accountChange:plaintext");
+        requireOperationPermission(type.getQueryPermission());
+        // 开放应用除明文操作外，也须获授权读取该来源的账户。
+        var partner = type == PartnerArchiveEnum.SUPPLIER ? "supplier" : "factory";
+        requireOperationPermission("partner:" + partner + ":accountQuery");
+        RequestUtil.requireOpenRoute("GET /openapi/partner/" + partner + "/{id}/accounts");
+        if (!fieldAccess.canView(RESOURCE_CODE, "bankAccount")) {
+            throw businessError(UserErrorCode.NO_PERMISSION, "无银行账号查看权", "plaintext", String.valueOf(accountId));
+        }
+        // 复核可信来源，禁止跨身份、跨档案和已删除账户。
+        if (!partnerArchiveService.lambdaQuery().eq(PartnerArchiveEntity::getId, archiveId)
+                .eq(PartnerArchiveEntity::getArchiveType, type.getValue()).exists()) {
+            throw businessError(UserErrorCode.DATA_NOT_EXIST, "档案不存在或不可访问", "plaintext", String.valueOf(archiveId));
+        }
+        // 只查原文所需列，不泄露其他档案信息。
+        var row = super.lambdaQuery().select(PartnerAccountEntity::getId, PartnerAccountEntity::getArchiveId,
+                        PartnerAccountEntity::getVersion, PartnerAccountEntity::getBankAccount)
+                .eq(PartnerAccountEntity::getArchiveId, archiveId).eq(PartnerAccountEntity::getId, accountId).one();
+        if (row == null) {
+            throw businessError(UserErrorCode.DATA_NOT_EXIST, "账户不存在或不可访问", "plaintext", String.valueOf(accountId));
+        }
+        // 返回前再次校验调用会话。
+        RequestUtil.verifyCurrentSession();
+        return BeanUtil.copy(row, PartnerAccountVO.class);
     }
 
     /**
@@ -235,6 +268,24 @@ public class PartnerAccountServiceImpl extends ServiceImpl<PartnerAccountDao, Pa
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void update(PartnerArchiveEnum type, PartnerAccountUpdateDTO input) {
+        // 对外接口不接收任何审核标志，既有账户仅允许改备注。
+        saveRows(type, input, false, null);
+    }
+
+    /** 由变更单事务传入可信差异 -> 复用账户校验及父档审计。 */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void applyReview(PartnerArchiveEnum type, PartnerAccountUpdateDTO input, Long restoreBankId) {
+        // 审核单严格对应一条既有账户，不能夹带其他新增或编辑。
+        if (input.getRows().size() != 1 || input.getRows().getFirst().getId() == null) {
+            throw businessError(UserErrorCode.PARAM_ERROR, "单张申请只能变更一户", "review", String.valueOf(input.getArchiveId()));
+        }
+        // 原目录仅从已锁定的申请读取，不能从客户端指定。
+        saveRows(type, input, true, restoreBankId);
+    }
+
+    /** 锁定父档与账户 -> 校验是否属于财务复核 -> 按差异写入并审计。 */
+    private void saveRows(PartnerArchiveEnum type, PartnerAccountUpdateDTO input, boolean reviewed, Long restoreBankId) {
         if (type == null) {
             throw businessError(UserErrorCode.PARAM_ERROR, "档案身份不能为空", "update", "null");
         }
@@ -298,7 +349,14 @@ public class PartnerAccountServiceImpl extends ServiceImpl<PartnerAccountDao, Pa
         List<PartnerAccountEntity> updateTargetList = new ArrayList<>();
         for (PartnerAccountUpdateDTO.Row editRow : existingRows) {
             PartnerAccountEntity locked = lockedRowMap.get(editRow.getId());
+            // 明确拒绝普通请求提交受保护字段，不接受仅靠前端禁用输入。
+            if (!reviewed && editRow.submittedFields().stream().anyMatch(key -> !PartnerAccountAddDTO.Row.PROP_REMARK.equals(key))) {
+                throw businessError(UserErrorCode.PARAM_ERROR, "敏感资料请通过收款账户变更提交财务复核", "update", String.valueOf(locked.getId()));
+            }
+            // 财务审核与备注编辑共享校验及乐观锁逻辑。
             PartnerAccountEntity merged = mergeExistingAccount(type, locked, editRow, lockedBanks);
+            // 撤审手填银行时恢复精确关联，沿用当时名称与编码。
+            if (restoreBankId != null) merged.setBankId(restoreBankId);
             if (hasBusinessChanges(locked, merged)) {
                 updateLockedList.add(locked);
                 updateTargetList.add(merged);
@@ -322,7 +380,7 @@ public class PartnerAccountServiceImpl extends ServiceImpl<PartnerAccountDao, Pa
         }
         // 再按差异列和旧版本号更新已发生变化的账户行
         for (int index = 0; index < updateLockedList.size(); index++) {
-            persistAccountDiff(archive.getId(), updateLockedList.get(index), updateTargetList.get(index));
+            persistAccountDiff(archive.getId(), updateLockedList.get(index), updateTargetList.get(index), reviewed);
         }
 
         // 汇总实际变更条数，在事务提交后向父档投递受控审计事件
@@ -408,8 +466,7 @@ public class PartnerAccountServiceImpl extends ServiceImpl<PartnerAccountDao, Pa
      * <p>执行流程：步骤一 -> 校验身份与合法目标状态，复核对应身份启停操作权与 status 字段修改权 ->
      * 步骤二 -> 校验目标行定位完整性与唯一性，锁定父档并核验供应商来源限制 ->
      * 步骤三 -> 按升序锁定目标账户行，核验归属、版本、外部同步锁及全部目标处于严格对立前置状态 ->
-     * 步骤四 -> 复核会话后逐条按前置状态与旧版本号条件更新 ->
-     * 步骤五 -> 投递事务提交后审计事件。</p>
+     * 步骤四 -> 提示原入口改走收款账户变更，不直接变更状态。</p>
      *
      * @param type  可信业务身份枚举
      * @param input 批量启停收款账户请求体
@@ -453,41 +510,8 @@ public class PartnerAccountServiceImpl extends ServiceImpl<PartnerAccountDao, Pa
             }
         }
 
-        // 写库前复核当前请求会话有效性
-        RequestUtil.verifyCurrentSession();
-        // 统一获取操作人与上海时区业务时间
-        Long operatorId = RequestUtil.getRequestUserId();
-        LocalDateTime now = DateUtil.now();
-        for (PartnerAccountUpdateDTO.Row row : input.getRows()) {
-            PartnerAccountEntity locked = lockedRowMap.get(row.getId());
-            // 构造承载条件更新参数的持久化实体
-            PartnerAccountEntity patch = new PartnerAccountEntity();
-            patch.setId(locked.getId());
-            patch.setArchiveId(archive.getId());
-            patch.setStatus(targetStatus);
-            patch.setUpdateBy(operatorId);
-            patch.setUpdateTime(now);
-            // 带前置状态与旧版本号条件更新，防止并发重复流转
-            int affected = super.baseMapper.updateStatus(patch, expectedStatus, locked.getVersion());
-            if (affected != EXPECTED_AFFECTED_ROWS) {
-                throw businessError(UserErrorCode.AUTHORIZATION_CONFLICT, "收款账户状态已变更，请刷新后重试",
-                        "changeStatus", String.valueOf(locked.getId()));
-            }
-        }
-
-        // 按目标状态组装不含敏感字段值的中文审计操作摘要
-        String operation = targetStatus == PartnerAccountEnum.STATUS_ENABLED
-                ? "启用收款账户（" + input.getRows().size() + " 条）"
-                : "停用收款账户（" + input.getRows().size() + " 条）";
-        partnerArchiveService.publishBatchAuditEvent(
-                type,
-                archive.getId(),
-                DataChangeLogActionEnum.UPDATE,
-                operation,
-                List.of()
-        );
-        // 记录启停成功数量日志
-        log.info("往来单位收款账户 - 切换账户状态成功, count: {}", input.getRows().size());
+        // 该旧入口不允许跳过财务复核，保留原权限、越界与冲突提示。
+        throw businessError(UserErrorCode.PARAM_ERROR, "启停须通过收款账户变更复核", "changeStatus", String.valueOf(archive.getId()));
     }
 
     /**
@@ -739,6 +763,18 @@ public class PartnerAccountServiceImpl extends ServiceImpl<PartnerAccountDao, Pa
                 : null);
 
         // 固定初始化本地维护标志、初始乐观锁版本与逻辑有效状态
+        // 收款银行仅在有权填写时登记。
+        if (fieldAccess.canEdit(RESOURCE_CODE, "receivingBank")) entity.setReceivingBank(normalizeOptionalText(row.getReceivingBank(), 160, "收款银行"));
+        // 票种仅在有权填写时登记。
+        if (fieldAccess.canEdit(RESOURCE_CODE, "invoiceType")) entity.setInvoiceType(normalizeOptionalText(row.getInvoiceType(), 16, "票种"));
+        // 票面税率（%）仅在有权填写时登记。
+        if (fieldAccess.canEdit(RESOURCE_CODE, "invoiceTaxRate")) entity.setInvoiceTaxRate(row.getInvoiceTaxRate());
+        // 实收税点（%）仅在有权填写时登记。
+        if (fieldAccess.canEdit(RESOURCE_CODE, "actualTaxRate")) entity.setActualTaxRate(row.getActualTaxRate());
+        // 票种只允许受控取值，旧账户可保留空白。
+        if (!PartnerAccountEnum.Invoice.accepts(entity.getInvoiceType())) {
+            throw businessError(UserErrorCode.PARAM_ERROR, "票种不正确", "create", "invoiceType");
+        }
         entity.setExternalSync(PartnerAccountEnum.EXTERNAL_SYNC_LOCAL);
         entity.setVersion(INITIAL_VERSION);
         entity.setDeleted(DeletedEnum.NOT_DELETED.getValue());
@@ -823,6 +859,22 @@ public class PartnerAccountServiceImpl extends ServiceImpl<PartnerAccountDao, Pa
             target.setRemark(normalizeOptionalText(row.getRemark(), MAX_REMARK_LENGTH, "备注"));
         }
 
+        // 仅合并财务复核实际提交的收款银行，允许主动清空。
+        if (row.hasSubmitted("receivingBank") && fieldAccess.canEdit(RESOURCE_CODE, "receivingBank")) {
+            target.setReceivingBank(normalizeOptionalText(row.getReceivingBank(), 160, "收款银行"));
+        }
+        // 仅合并财务复核实际提交的票种，允许主动清空。
+        if (row.hasSubmitted("invoiceType") && fieldAccess.canEdit(RESOURCE_CODE, "invoiceType")) {
+            target.setInvoiceType(normalizeOptionalText(row.getInvoiceType(), 16, "票种"));
+        }
+        // 仅合并财务复核实际提交的票面税率（%），允许主动清空。
+        if (row.hasSubmitted("invoiceTaxRate") && fieldAccess.canEdit(RESOURCE_CODE, "invoiceTaxRate")) {
+            target.setInvoiceTaxRate(row.getInvoiceTaxRate());
+        }
+        // 仅合并财务复核实际提交的实收税点（%），允许主动清空。
+        if (row.hasSubmitted("actualTaxRate") && fieldAccess.canEdit(RESOURCE_CODE, "actualTaxRate")) {
+            target.setActualTaxRate(row.getActualTaxRate());
+        }
         return target;
     }
 
@@ -909,7 +961,7 @@ public class PartnerAccountServiceImpl extends ServiceImpl<PartnerAccountDao, Pa
      * @param locked    数据库锁定原行
      * @param target    合并后的目标行
      */
-    private void persistAccountDiff(Long archiveId, PartnerAccountEntity locked, PartnerAccountEntity target) {
+    private void persistAccountDiff(Long archiveId, PartnerAccountEntity locked, PartnerAccountEntity target, boolean reviewed) {
         // 仅携带期望旧版本号的补丁实体（主键留空避免覆盖主键列），由 @Version 拦截器核对并递增版本
         PartnerAccountEntity patch = new PartnerAccountEntity();
         patch.setVersion(locked.getVersion());
@@ -994,23 +1046,37 @@ public class PartnerAccountServiceImpl extends ServiceImpl<PartnerAccountDao, Pa
         }
 
         // 执行带实体乐观锁更新，未命中一行则触发整批回滚
+        // 收款银行显式置空也参与乐观锁写入。
+        wrapper.set(!Objects.equals(locked.getReceivingBank(), target.getReceivingBank()), PartnerAccountEntity::getReceivingBank, target.getReceivingBank());
+        // 票种显式置空也参与乐观锁写入。
+        wrapper.set(!Objects.equals(locked.getInvoiceType(), target.getInvoiceType()), PartnerAccountEntity::getInvoiceType, target.getInvoiceType());
+        // 票面税率（%）显式置空也参与乐观锁写入。
+        wrapper.set(!Objects.equals(locked.getInvoiceTaxRate(), target.getInvoiceTaxRate()), PartnerAccountEntity::getInvoiceTaxRate, target.getInvoiceTaxRate());
+        // 实收税点（%）显式置空也参与乐观锁写入。
+        wrapper.set(!Objects.equals(locked.getActualTaxRate(), target.getActualTaxRate()), PartnerAccountEntity::getActualTaxRate, target.getActualTaxRate());
+        // 普通备注修改也会推进账户版本。在审时禁止抢先推进导致复核失效。
+        if (!reviewed) {
+            wrapper.notExists("SELECT 1 FROM partner_account_change c WHERE c.deleted = 0 AND c.approved = 0 "
+                    + "AND c.account_id = partner_account.id");
+        }
+        // 证实旧版本和待审条件均成立，否则拒绝写入。
         boolean updated = super.update(patch, wrapper);
         if (!updated) {
-            throw businessError(UserErrorCode.AUTHORIZATION_CONFLICT, "收款账户已变更，请刷新后重试",
+            throw businessError(UserErrorCode.AUTHORIZATION_CONFLICT, "账户已变更或已有待审申请，请刷新核对",
                     "update", String.valueOf(locked.getId()));
         }
     }
 
     /**
-     * 解析新增账户的初始状态：未提交或提交 0 时默认停用；直接提交 1 须额外具备启用操作权与状态字段修改权。
+     * 解析新增账户的初始状态：未提交或提交 0 时默认停用；直接启用须另行发起财务复核。
      *
      * <p>执行流程：步骤一 -> 未提交状态或显式传 null/0 时返回停用编码 0 ->
-     * 步骤二 -> 传 1 时校验对应身份的 accountEnable 操作权与 status 字段修改权 ->
+     * 步骤二 -> 传 1 时校验授权后拒绝直接启用 ->
      * 步骤三 -> 其他非法编码抛出 30001 参数错误。</p>
      *
      * @param type 可信业务身份枚举
      * @param row  新增账户明细行
-     * @return 校验通过的初始状态编码（0 或 1）
+     * @return 校验通过的初始状态编码 0
      */
     private int resolveInitialStatus(PartnerArchiveEnum type, PartnerAccountAddDTO.Row row) {
         Integer submittedStatus = row.getStatus();
@@ -1018,10 +1084,10 @@ public class PartnerAccountServiceImpl extends ServiceImpl<PartnerAccountDao, Pa
             return PartnerAccountEnum.STATUS_DISABLED;
         }
         if (submittedStatus == PartnerAccountEnum.STATUS_ENABLED) {
-            // 新户直接设为启用必须同时具备对应身份启用操作权与账户状态字段修改权
+            // 保留旧入口权限校验，无权拒绝，有权也须先提交财务复核
             requireOperationPermission(resolveStatusPermission(type, PartnerAccountEnum.STATUS_ENABLED));
             fieldAccess.requireEdit(RESOURCE_CODE, PartnerAccountAddDTO.Row.PROP_STATUS);
-            return PartnerAccountEnum.STATUS_ENABLED;
+            throw businessError(UserErrorCode.PARAM_ERROR, "新账户须先停用登记，再提交财务复核启用", "create", "status");
         }
         throw businessError(UserErrorCode.PARAM_ERROR, "账户状态仅支持 0（停用）或 1（启用）",
                 "create", String.valueOf(submittedStatus));
@@ -1139,7 +1205,7 @@ public class PartnerAccountServiceImpl extends ServiceImpl<PartnerAccountDao, Pa
         }
         // 去除全部空白字符和连字符后再执行非空及长度检查
         String normalized = ACCOUNT_STRIP_PATTERN.matcher(rawAccount).replaceAll("");
-        if (normalized.isEmpty()) {
+        if (normalized.isEmpty() || normalized.contains("*")) {
             throw businessError(UserErrorCode.PARAM_ERROR, "银行账号不能为空", "normalizeAccount", "blank");
         }
         if (normalized.length() > MAX_BANK_ACCOUNT_LENGTH) {
@@ -1280,6 +1346,10 @@ public class PartnerAccountServiceImpl extends ServiceImpl<PartnerAccountDao, Pa
         copy.setAddress(source.getAddress());
         copy.setPhone(source.getPhone());
         copy.setSwiftCode(source.getSwiftCode());
+        copy.setReceivingBank(source.getReceivingBank());
+        copy.setInvoiceType(source.getInvoiceType());
+        copy.setInvoiceTaxRate(source.getInvoiceTaxRate());
+        copy.setActualTaxRate(source.getActualTaxRate());
         copy.setRemark(source.getRemark());
         return copy;
     }
@@ -1306,6 +1376,10 @@ public class PartnerAccountServiceImpl extends ServiceImpl<PartnerAccountDao, Pa
                 || !Objects.equals(before.getAddress(), after.getAddress())
                 || !Objects.equals(before.getPhone(), after.getPhone())
                 || !Objects.equals(before.getSwiftCode(), after.getSwiftCode())
+                || !Objects.equals(before.getReceivingBank(), after.getReceivingBank())
+                || !Objects.equals(before.getInvoiceType(), after.getInvoiceType())
+                || !Objects.equals(before.getInvoiceTaxRate(), after.getInvoiceTaxRate())
+                || !Objects.equals(before.getActualTaxRate(), after.getActualTaxRate())
                 || !Objects.equals(before.getRemark(), after.getRemark());
     }
 

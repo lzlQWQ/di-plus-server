@@ -1,5 +1,10 @@
 package com.diluxue.diplus.boot.module.business.partner.account.service;
 
+import org.slf4j.LoggerFactory;
+import java.util.Objects;
+import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.boot.module.business.partner.archive.domain.entity.PartnerArchiveEntity;
 import com.baomidou.mybatisplus.extension.service.IService;
 import com.diluxue.diplus.boot.module.business.partner.account.domain.dto.PartnerAccountAddDTO;
 import com.diluxue.diplus.boot.module.business.partner.account.domain.dto.PartnerAccountUpdateDTO;
@@ -81,4 +86,26 @@ public interface PartnerAccountService extends IService<PartnerAccountEntity> {
      * @param input 包含父档版本、目标状态与待切换行定位列表的请求参数
      */
     void changeStatus(PartnerArchiveEnum type, PartnerAccountUpdateDTO input);
+
+    /** 查询指定账户原文，须单独授权并复核档案归属及账号查看权。 */
+    PartnerAccountVO queryPlaintext(PartnerArchiveEnum type, Long archiveId, Long accountId);
+
+    /** 仅由变更单审核、撤审调用。恢复原目录关联时使用锁定的历史银行主键。 */
+    void applyReview(PartnerArchiveEnum type, PartnerAccountUpdateDTO input, Long restoreBankId);
+
+    /** 统一遮罩账号 -> 不满五位时不展示原文，否则仅保留末四位。 */
+    static String masked(String account) {
+        // 短号不显示完整内容，空值不补占位。
+        return account == null || account.isBlank() ? null : "****" + (account.length() > 4 ? account.substring(account.length() - 4) : "");
+    }
+
+    /** 主档编辑、覆盖导入 -> 比较锁定的旧账号 -> 有修改时引导另建收款账户。 */
+    static void requireUnchanged(PartnerArchiveEntity archive, String first, String second, String alipay) {
+        // 只比较原值，错误及日志不携带账号。
+        if (!Objects.equals(first, archive.getBankAccount1()) || !Objects.equals(second, archive.getBankAccount2())
+                || !Objects.equals(alipay, archive.getAlipayAccount())) {
+            LoggerFactory.getLogger(PartnerAccountService.class).error("收款账户 - 拒绝主档修改旧账号, archiveId: {}", archive.getId());
+            throw new BusinessException(UserErrorCode.PARAM_ERROR, "历史账号不可直接改写，请在收款账户中逐户登记并复核");
+        }
+    }
 }
