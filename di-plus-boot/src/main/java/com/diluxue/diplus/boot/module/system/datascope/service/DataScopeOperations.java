@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.AbstractWrapper;
 import com.baomidou.mybatisplus.core.conditions.ISqlSegment;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.baomidou.mybatisplus.core.enums.WrapperKeyword;
 import com.baomidou.mybatisplus.core.toolkit.LambdaUtils;
 import com.baomidou.mybatisplus.core.toolkit.support.SFunction;
 import com.baomidou.mybatisplus.extension.conditions.query.LambdaQueryChainWrapper;
@@ -294,7 +295,10 @@ public class DataScopeOperations {
         if (normalSegments.size() == 1 && normalSegments.get(0) instanceof AbstractWrapper<?, ?, ?>) {
             return;
         }
-        ISqlSegment[] businessSegments = normalSegments.toArray(ISqlSegment[]::new);
+        // MP 会把单个片段当成连接词丢弃。还原 apply 标记后再分组，保留参数绑定及片段内的 OR 边界。
+        ISqlSegment[] businessSegments = normalSegments.size() == 1
+                ? new ISqlSegment[]{WrapperKeyword.APPLY, normalSegments.get(0)}
+                : normalSegments.toArray(ISqlSegment[]::new);
         normalSegments.clear();
         wrapper.and(nested -> nested.getExpression().add(businessSegments));
     }

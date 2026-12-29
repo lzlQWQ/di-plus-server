@@ -64,7 +64,8 @@ class DataChangeLogIsolationTest {
     @ParameterizedTest
     @CsvSource({"716,stockType", "717,financeType", "718,stockMonthType", "719,salesOrderType",
             "720,mpsOrderType", "721,noticeType", "722,stockMaterialMonthType",
-            "724,orderTaskType", "725,finishedInspectionType", "728,materialPricingType", "730,qualityPlanType"})
+            "724,orderTaskType", "725,finishedInspectionType", "728,materialPricingType", "730,qualityPlanType",
+            "733,sampleType", "734,customerPriceType"})
     void genericQueriesExcludeDocumentLogs(int type, String binding) {
         // 使用相同的类型分别覆盖全量查询和定向筛选，确保排除条件不依赖用户输入。
         var query = new DataChangeLogQueryDTO();
@@ -84,6 +85,20 @@ class DataChangeLogIsolationTest {
                 // 检查该类型用于排除而非包含。
                 assertTrue(sql.getSql().split("\\?")[index].stripTrailing().endsWith("AND business_type !="));
             }
+        }
+    }
+
+    /** 验证所有新增独立业务均不进入通用分页及导出，原单投影不带快照。 */
+    @Test
+    void registeredDocumentHistoriesStayPrivate() {
+        // 检查本轮不同来源的代表类型，避免误删目录造成空集通过。
+        var codes=DataChangeLogBusinessTypeEnum.DOCUMENT_HISTORY_TYPES;
+        assertTrue(codes.contains(DataChangeLogBusinessTypeEnum.QUALITY_PHYSICAL_VALUE));
+        assertTrue(codes.contains(DataChangeLogBusinessTypeEnum.MATERIAL_CATEGORY_VALUE));
+        assertTrue(DataChangeLogQueryDTO.excludedBasicTypes().containsAll(codes));
+        // 各单据只能按类型和已授权的原单主键读取操作、时间。
+        for (var type:DataChangeLogBusinessTypeEnum.values()) {
+            if (codes.contains(type.getValue())) historyProjectsOnlyActionAndTime(type);
         }
     }
 
@@ -119,7 +134,7 @@ class DataChangeLogIsolationTest {
     @ParameterizedTest
     @EnumSource(value = DataChangeLogBusinessTypeEnum.class, names = {"STOCK", "FINANCE", "STOCK_MONTH",
             "SALES_ORDER", "MPS_ORDER", "NOTICE", "STOCK_MATERIAL_MONTH",
-            "ORDER_TASK", "FINISHED_INSPECTION", "MATERIAL_PRICING", "QUALITY_PLAN"})
+            "ORDER_TASK", "FINISHED_INSPECTION", "MATERIAL_PRICING", "QUALITY_PLAN", "SAMPLE", "PRODUCT_CUSTOMER_PRICE"})
     void genericDetailsHideDocumentLogs(DataChangeLogBusinessTypeEnum type) {
         // 模拟真实记录，避免将查询不到数据误当作业务隔离成功。
         var row = new DataChangeLogEntity();
@@ -149,7 +164,7 @@ class DataChangeLogIsolationTest {
     @ParameterizedTest
     @EnumSource(value = DataChangeLogBusinessTypeEnum.class, names = {"STOCK", "FINANCE", "STOCK_MONTH",
             "SALES_ORDER", "MPS_ORDER", "NOTICE", "STOCK_MATERIAL_MONTH",
-            "ORDER_TASK", "FINISHED_INSPECTION", "MATERIAL_PRICING", "QUALITY_PLAN"})
+            "ORDER_TASK", "FINISHED_INSPECTION", "MATERIAL_PRICING", "QUALITY_PLAN", "SAMPLE", "PRODUCT_CUSTOMER_PRICE"})
     void historyProjectsOnlyActionAndTime(DataChangeLogBusinessTypeEnum type) {
         // 同一个目标键在不同业务中可能重复，必须同时匹配类型。
         var query = new DataChangeLogQueryDTO();

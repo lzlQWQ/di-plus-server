@@ -99,6 +99,60 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
     QUALITY_PLAN(DataChangeLogBusinessTypeEnum.QUALITY_PLAN_VALUE, "品质参数与抽检方案"),
     AUTOMATION(DataChangeLogBusinessTypeEnum.AUTOMATION_VALUE, "公司自动化配置"),
     PAGE_EXTENSION(DataChangeLogBusinessTypeEnum.PAGE_EXTENSION_VALUE, "动态字段变更"),
+    /** 样衣与报价共表，由原单据按类型和来源复核后读取操作摘要。 */
+    SAMPLE(DataChangeLogBusinessTypeEnum.SAMPLE_VALUE, "样衣与报价单据"),
+    /** 客户及等级价只在原档案按价格字段、款号和客户范围读取。 */
+    PRODUCT_CUSTOMER_PRICE(DataChangeLogBusinessTypeEnum.PRODUCT_CUSTOMER_PRICE_VALUE, "客户及等级价"),
+    PRODUCT_PATTERN(DataChangeLogBusinessTypeEnum.PRODUCT_PATTERN_VALUE, "版单与版型", true),
+    BASIC_FREIGHT(DataChangeLogBusinessTypeEnum.BASIC_FREIGHT_VALUE, "分段运价", true),
+    BASIC_CONTRACT_PARTY(DataChangeLogBusinessTypeEnum.BASIC_CONTRACT_PARTY_VALUE, "合同主体", true),
+    BASIC_PURPOSE(DataChangeLogBusinessTypeEnum.BASIC_PURPOSE_VALUE, "结算用途", true),
+    SALES_PACKAGING(DataChangeLogBusinessTypeEnum.SALES_PACKAGING_VALUE, "客户包装与短溢", true),
+    PERSONNEL_EMPLOYEE(DataChangeLogBusinessTypeEnum.PERSONNEL_EMPLOYEE_VALUE, "业务员工", true),
+    ATTENDANCE_RECORD(DataChangeLogBusinessTypeEnum.ATTENDANCE_RECORD_VALUE, "考勤与人事", true),
+    PERFORMANCE_ACCOUNT(DataChangeLogBusinessTypeEnum.PERFORMANCE_ACCOUNT_VALUE, "绩效与额外奖励", true),
+    WORKPAY_SHEET(DataChangeLogBusinessTypeEnum.WORKPAY_SHEET_VALUE, "工票计件与工资月结", true),
+    QUALITY_PHYSICAL(DataChangeLogBusinessTypeEnum.QUALITY_PHYSICAL_VALUE, "理化待转与物测单", true),
+    QUALITY_WORKSHOP(DataChangeLogBusinessTypeEnum.QUALITY_WORKSHOP_VALUE, "车间质检任务", true),
+    QUALITY_CRITERION(DataChangeLogBusinessTypeEnum.QUALITY_CRITERION_VALUE, "检验项目与工艺不良", true),
+    MATERIAL_CATEGORY(DataChangeLogBusinessTypeEnum.MATERIAL_CATEGORY_VALUE, "物料分类", true),
+    CUTTING_PLAN(DataChangeLogBusinessTypeEnum.CUTTING_PLAN_VALUE, "裁剪计划与工票", true),
+    DISPATCH_JOB(DataChangeLogBusinessTypeEnum.DISPATCH_JOB_VALUE, "工序派工", true),
+    STOCK_REBATCH(DataChangeLogBusinessTypeEnum.STOCK_REBATCH_VALUE, "成品库存改批", true),
+    PIECE_STOCK(DataChangeLogBusinessTypeEnum.PIECE_STOCK_VALUE, "裁片与半成品专账", true),
+    STOCK_PACKING(DataChangeLogBusinessTypeEnum.STOCK_PACKING_VALUE, "成品装箱与稽查", true),
+    STOCK_TRANSPORT(DataChangeLogBusinessTypeEnum.STOCK_TRANSPORT_VALUE, "预约与装运", true),
+    STOCK_INCOMING(DataChangeLogBusinessTypeEnum.STOCK_INCOMING_VALUE, "客供来料加工", true),
+    STOCK_DELIVERY_MONTH(DataChangeLogBusinessTypeEnum.STOCK_DELIVERY_MONTH_VALUE, "送货月结", true),
+    FINANCE_VOUCHER(DataChangeLogBusinessTypeEnum.FINANCE_VOUCHER_VALUE, "记账凭证", true),
+    FINANCE_TRADE_FEE(DataChangeLogBusinessTypeEnum.FINANCE_TRADE_FEE_VALUE, "进出口发票与费用申请", true),
+    COST_SHARE(DataChangeLogBusinessTypeEnum.COST_SHARE_VALUE, "成本分摊", true),
+    FINANCE_MONTH_COST(DataChangeLogBusinessTypeEnum.FINANCE_MONTH_COST_VALUE, "成本盘点与金额月结", true),
+    SCHEDULE_CAPACITY(DataChangeLogBusinessTypeEnum.SCHEDULE_CAPACITY_VALUE, "生产线日容量", true),
+    ORDER_CUSTOM(DataChangeLogBusinessTypeEnum.ORDER_CUSTOM_VALUE, "定制单与生产通知", true),
+    PRODUCT_APPLICATION(DataChangeLogBusinessTypeEnum.PRODUCT_APPLICATION_VALUE, "款号申请", true),
+    MATERIAL_DEVELOPMENT(DataChangeLogBusinessTypeEnum.MATERIAL_DEVELOPMENT_VALUE, "面料开发单", true),
+    DESIGN_TASK(DataChangeLogBusinessTypeEnum.DESIGN_TASK_VALUE, "设计师任务", true),
+    MATERIAL_CONVERSION(DataChangeLogBusinessTypeEnum.MATERIAL_CONVERSION_VALUE, "单位换算", true),
+    BASIC_PALLET(DataChangeLogBusinessTypeEnum.BASIC_PALLET_VALUE, "托盘档案", true),
+    PRODUCT_CRAFT_BANK(DataChangeLogBusinessTypeEnum.PRODUCT_CRAFT_BANK_VALUE, "工艺库", true),
+    BASIC_TRADE(DataChangeLogBusinessTypeEnum.BASIC_TRADE_VALUE, "港口与进出口费用", true),
+    BASIC_CONTRACT_TITLE(DataChangeLogBusinessTypeEnum.BASIC_CONTRACT_TITLE_VALUE, "合同抬头", true),
+    BASIC_PAY_METHOD(DataChangeLogBusinessTypeEnum.BASIC_PAY_METHOD_VALUE, "付款方式", true),
+    PERSONNEL_TEAM(DataChangeLogBusinessTypeEnum.PERSONNEL_TEAM_VALUE, "生产班组", true),
+    ATTENDANCE_RULE(DataChangeLogBusinessTypeEnum.ATTENDANCE_RULE_VALUE, "考勤规则", true),
+    PERFORMANCE_RULE(DataChangeLogBusinessTypeEnum.PERFORMANCE_RULE_VALUE, "岗位绩效与工龄奖", true),
+    FINANCE_BOOK(DataChangeLogBusinessTypeEnum.FINANCE_BOOK_VALUE, "财务账套", true),
+    BID_PROJECT(DataChangeLogBusinessTypeEnum.BID_PROJECT_VALUE, "招投标项目", true),
+    BASIC_AGREEMENT(DataChangeLogBusinessTypeEnum.BASIC_AGREEMENT_VALUE, "往来框架协议", true),
+    PARTNER_ACCOUNT_CHANGE(DataChangeLogBusinessTypeEnum.PARTNER_ACCOUNT_CHANGE_VALUE, "收款账户变更", true),
+    PERSONNEL_CAPACITY(DataChangeLogBusinessTypeEnum.PERSONNEL_CAPACITY_VALUE, "班组日人力", true),
+    FINANCE_TEMPLATE(DataChangeLogBusinessTypeEnum.FINANCE_TEMPLATE_VALUE, "制证模板", true),
+    BASIC_CAPACITY(DataChangeLogBusinessTypeEnum.BASIC_CAPACITY_VALUE, "工厂产能计划", true),
+    PRODUCT_LABEL(DataChangeLogBusinessTypeEnum.PRODUCT_LABEL_VALUE, "条码打印单", true),
+    PRODUCT_PRICE_RATIO(DataChangeLogBusinessTypeEnum.PRODUCT_PRICE_RATIO_VALUE, "价格系数", true),
+    PRODUCT_SIZE_TRANSLATE(DataChangeLogBusinessTypeEnum.PRODUCT_SIZE_TRANSLATE_VALUE, "码制翻译", true),
+    PRODUCT_DISPATCH_CHARGE(DataChangeLogBusinessTypeEnum.PRODUCT_DISPATCH_CHARGE_VALUE, "派工计价", true),
     /** 工序组档案审计。 */
     PROCESS_GROUP(DataChangeLogBusinessTypeEnum.PROCESS_GROUP_VALUE, "工序组档案"),
     /** 工序分类审计。 */
@@ -220,6 +274,110 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
     public static final int AUTOMATION_VALUE = 731;
     /** 动态字段仅限归属业务重新核实来源和明细后读取。 */
     public static final int PAGE_EXTENSION_VALUE = 732;
+    /** 样衣与报价单据审计编码。 */
+    public static final int SAMPLE_VALUE = 733;
+    /** 版单与版型审计编码。 */
+    public static final int PRODUCT_PATTERN_VALUE = 1037;
+    /** 分段运价审计编码。 */
+    public static final int BASIC_FREIGHT_VALUE = 1038;
+    /** 合同主体审计编码。 */
+    public static final int BASIC_CONTRACT_PARTY_VALUE = 1039;
+    /** 结算用途审计编码。 */
+    public static final int BASIC_PURPOSE_VALUE = 1040;
+    /** 客户包装与短溢审计编码。 */
+    public static final int SALES_PACKAGING_VALUE = 1041;
+    /** 业务员工审计编码。 */
+    public static final int PERSONNEL_EMPLOYEE_VALUE = 1042;
+    /** 考勤与人事审计编码。 */
+    public static final int ATTENDANCE_RECORD_VALUE = 1043;
+    /** 绩效与额外奖励审计编码。 */
+    public static final int PERFORMANCE_ACCOUNT_VALUE = 1044;
+    /** 工票计件与工资月结审计编码。 */
+    public static final int WORKPAY_SHEET_VALUE = 1045;
+    /** 理化待转与物测单审计编码。 */
+    public static final int QUALITY_PHYSICAL_VALUE = 1046;
+    /** 车间质检任务审计编码。 */
+    public static final int QUALITY_WORKSHOP_VALUE = 1047;
+    /** 检验项目与工艺不良审计编码。 */
+    public static final int QUALITY_CRITERION_VALUE = 1048;
+    /** 物料分类审计编码。 */
+    public static final int MATERIAL_CATEGORY_VALUE = 1049;
+    /** 裁剪计划与工票审计编码。 */
+    public static final int CUTTING_PLAN_VALUE = 1054;
+    /** 工序派工审计编码。 */
+    public static final int DISPATCH_JOB_VALUE = 1055;
+    /** 成品库存改批审计编码。 */
+    public static final int STOCK_REBATCH_VALUE = 1062;
+    /** 裁片与半成品专账审计编码。 */
+    public static final int PIECE_STOCK_VALUE = 1063;
+    /** 成品装箱与稽查审计编码。 */
+    public static final int STOCK_PACKING_VALUE = 1064;
+    /** 预约与装运审计编码。 */
+    public static final int STOCK_TRANSPORT_VALUE = 1065;
+    /** 客供来料加工审计编码。 */
+    public static final int STOCK_INCOMING_VALUE = 1066;
+    /** 送货月结审计编码。 */
+    public static final int STOCK_DELIVERY_MONTH_VALUE = 1067;
+    /** 记账凭证审计编码。 */
+    public static final int FINANCE_VOUCHER_VALUE = 1069;
+    /** 进出口发票与费用申请审计编码。 */
+    public static final int FINANCE_TRADE_FEE_VALUE = 1073;
+    /** 成本分摊审计编码。 */
+    public static final int COST_SHARE_VALUE = 1074;
+    /** 成本盘点与金额月结审计编码。 */
+    public static final int FINANCE_MONTH_COST_VALUE = 1075;
+    /** 生产线日容量审计编码。 */
+    public static final int SCHEDULE_CAPACITY_VALUE = 1077;
+    /** 定制单与生产通知审计编码。 */
+    public static final int ORDER_CUSTOM_VALUE = 1078;
+    /** 款号申请审计编码。 */
+    public static final int PRODUCT_APPLICATION_VALUE = 1079;
+    /** 面料开发单审计编码。 */
+    public static final int MATERIAL_DEVELOPMENT_VALUE = 1086;
+    /** 设计师任务审计编码。 */
+    public static final int DESIGN_TASK_VALUE = 1087;
+    /** 单位换算审计编码。 */
+    public static final int MATERIAL_CONVERSION_VALUE = 1095;
+    /** 托盘档案审计编码。 */
+    public static final int BASIC_PALLET_VALUE = 1097;
+    /** 工艺库审计编码。 */
+    public static final int PRODUCT_CRAFT_BANK_VALUE = 1137;
+    /** 港口与进出口费用审计编码。 */
+    public static final int BASIC_TRADE_VALUE = 1138;
+    /** 合同抬头审计编码。 */
+    public static final int BASIC_CONTRACT_TITLE_VALUE = 1139;
+    /** 付款方式审计编码。 */
+    public static final int BASIC_PAY_METHOD_VALUE = 1140;
+    /** 生产班组审计编码。 */
+    public static final int PERSONNEL_TEAM_VALUE = 1142;
+    /** 考勤规则审计编码。 */
+    public static final int ATTENDANCE_RULE_VALUE = 1143;
+    /** 岗位绩效与工龄奖审计编码。 */
+    public static final int PERFORMANCE_RULE_VALUE = 1144;
+    /** 财务账套审计编码。 */
+    public static final int FINANCE_BOOK_VALUE = 1169;
+    /** 招投标项目审计编码。 */
+    public static final int BID_PROJECT_VALUE = 1187;
+    /** 往来框架协议审计编码。 */
+    public static final int BASIC_AGREEMENT_VALUE = 1239;
+    /** 收款账户变更审计编码。 */
+    public static final int PARTNER_ACCOUNT_CHANGE_VALUE = 1240;
+    /** 班组日人力审计编码。 */
+    public static final int PERSONNEL_CAPACITY_VALUE = 1242;
+    /** 制证模板审计编码。 */
+    public static final int FINANCE_TEMPLATE_VALUE = 1269;
+    /** 工厂产能计划审计编码。 */
+    public static final int BASIC_CAPACITY_VALUE = 1339;
+    /** 条码打印单审计编码。 */
+    public static final int PRODUCT_LABEL_VALUE = 1101;
+    /** 价格系数审计编码。 */
+    public static final int PRODUCT_PRICE_RATIO_VALUE = 1105;
+    /** 码制翻译审计编码。 */
+    public static final int PRODUCT_SIZE_TRANSLATE_VALUE = 1205;
+    /** 派工计价审计编码。 */
+    public static final int PRODUCT_DISPATCH_CHARGE_VALUE = 1305;
+    /** 客户及等级价审计编码。 */
+    public static final int PRODUCT_CUSTOMER_PRICE_VALUE = 734;
     /** 工序组档案审计稳定编码。 */
     public static final int PROCESS_GROUP_VALUE = 406;
     /** 工序分类审计稳定编码。 */
@@ -241,4 +399,16 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
 
     /** 审计业务类型中文描述。 */
     private final String desc;
+
+    /** 独立业务历史只通过原单投影操作与时间，不得由通用查询暴露主键、人员或摘要。 */
+    private final boolean documentHistory;
+
+    /** 保留既有分类的逐项授权路径。 */
+    DataChangeLogBusinessTypeEnum(Integer value, String desc) {
+        this(value,desc,false);
+    }
+
+    /** 统一生成受限业务类型集合，分页、导出、详情、原单投影共用。 */
+    public static final java.util.List<Integer> DOCUMENT_HISTORY_TYPES = java.util.Arrays.stream(values())
+            .filter(type -> type.documentHistory).map(type -> type.value).toList();
 }

@@ -86,23 +86,72 @@ class SupportBoundaryTest {
         // 通过授权页面实际使用的服务读取注册项
         var scopes = new DataScopeService().dataScopeList();
         // 验证每项均有独立标识，并且员工管理沿用原值
-        var expected = Set.of(1, 101, 102, 103, 104, 105, 106, 107, 108, 201, 202, 301, 302, 401, 402, 403, 404, 405,
+        var original = Set.of(1, 101, 102, 103, 104, 105, 106, 107, 108, 201, 202, 301, 302, 401, 402, 403, 404, 405,
                 505, 506, 507, 508, 509, 510, 511, 512, 513, 514, 517, 518, 519, 520, 521, 522, 523,
                 601, 602, 603, 604, 605, 606, 607, 608,
                 701, 702, 703, 704, 705, 706, 707, 708, 709, 710, 711, 712, 713, 714, 715, 716,
                 721, 722, 723, 724, 725, 726, 727, 728, 729, 730, 731, 732,
                 741, 742, 743, 744, 745, 746, 751, 752, 760, 761, 762, 764, 765, 766, 767,
                 768, 769, 770, 771, 772, 773);
+        // 新业务按枚举逐一锁定持久化编码，防止编号对调后沿用其他菜单的历史授权。
+        var additions = Map.ofEntries(
+                Map.entry(DataScopeTypeEnum.PRODUCT_PATTERN, 1037),
+                Map.entry(DataScopeTypeEnum.PERSONNEL_EMPLOYEE, 1042),
+                Map.entry(DataScopeTypeEnum.ATTENDANCE_RECORD, 1043),
+                Map.entry(DataScopeTypeEnum.PERFORMANCE_ACCOUNT, 1044),
+                Map.entry(DataScopeTypeEnum.WORKPAY_SHEET, 1045),
+                Map.entry(DataScopeTypeEnum.QUALITY_PHYSICAL, 1046),
+                Map.entry(DataScopeTypeEnum.QUALITY_WORKSHOP, 1047),
+                Map.entry(DataScopeTypeEnum.CUTTING_PLAN, 1054),
+                Map.entry(DataScopeTypeEnum.DISPATCH_JOB, 1055),
+                Map.entry(DataScopeTypeEnum.STOCK_FRAME, 1056),
+                Map.entry(DataScopeTypeEnum.STOCK_TOOLIN, 1059),
+                Map.entry(DataScopeTypeEnum.PIECE_STOCK, 1063),
+                Map.entry(DataScopeTypeEnum.STOCK_PACKING, 1064),
+                Map.entry(DataScopeTypeEnum.STOCK_TRANSPORT, 1065),
+                Map.entry(DataScopeTypeEnum.STOCK_INCOMING, 1066),
+                Map.entry(DataScopeTypeEnum.FINANCE_VOUCHER, 1069),
+                Map.entry(DataScopeTypeEnum.FINANCE_RECEIVABLEEXPENSE, 1071),
+                Map.entry(DataScopeTypeEnum.FINANCE_TRADE_FEE, 1073),
+                Map.entry(DataScopeTypeEnum.COST_SHARE, 1074),
+                Map.entry(DataScopeTypeEnum.FINANCE_MONTH_COST, 1075),
+                Map.entry(DataScopeTypeEnum.ORDER_CUSTOM, 1078),
+                Map.entry(DataScopeTypeEnum.PRODUCT_APPLICATION, 1079),
+                Map.entry(DataScopeTypeEnum.MATERIAL_DEVELOPMENT, 1086),
+                Map.entry(DataScopeTypeEnum.DESIGN_TASK, 1087),
+                Map.entry(DataScopeTypeEnum.BASIC_PALLET, 1097),
+                Map.entry(DataScopeTypeEnum.PRODUCT_LABEL, 1101),
+                Map.entry(DataScopeTypeEnum.PRODUCT_CRAFT_BANK, 1137),
+                Map.entry(DataScopeTypeEnum.PERSONNEL_TEAM, 1142),
+                Map.entry(DataScopeTypeEnum.STOCK_TOOLOUT, 1159),
+                Map.entry(DataScopeTypeEnum.BID_PROJECT, 1187),
+                Map.entry(DataScopeTypeEnum.BASIC_AGREEMENT, 1239),
+                Map.entry(DataScopeTypeEnum.PARTNER_ACCOUNT_CHANGE, 1240),
+                Map.entry(DataScopeTypeEnum.PERSONNEL_CAPACITY, 1242),
+                Map.entry(DataScopeTypeEnum.STOCK_TOOLTRANSFER, 1259),
+                Map.entry(DataScopeTypeEnum.BASIC_CAPACITY, 1339),
+                Map.entry(DataScopeTypeEnum.STOCK_TOOLCOUNT, 1359),
+                Map.entry(DataScopeTypeEnum.STOCK_CONSUMEIN, 1459),
+                Map.entry(DataScopeTypeEnum.STOCK_CONSUMEOUT, 1559),
+                Map.entry(DataScopeTypeEnum.STOCK_CONSUMETRANSFER, 1659),
+                Map.entry(DataScopeTypeEnum.STOCK_CONSUMECOUNT, 1759));
+        var expected = new HashSet<>(original);
+        additions.forEach((type, id) -> {
+            assertEquals(id, type.getValue(), type.name());
+            assertTrue(expected.add(id), type.name());
+            assertFalse(DataScopeTypeEnum.isWarehouse(id), type.name());
+        });
         // 枚举数量和实际返回条数均与允许的持久化编码集合一一对应。
         assertEquals(expected.size(), DataScopeTypeEnum.values().length);
         assertEquals(expected.size(), scopes.size());
         assertEquals(expected,
                 scopes.stream().map(scope -> scope.getDataScopeType()).collect(Collectors.toSet()));
         // 明确绑定枚举与展示名称，防止面辅料或预收、预付款权限错位。
-        var documents = Map.of(DataScopeTypeEnum.FINANCE_PREPAYMENT, "预付款单",
+        var documents = new java.util.EnumMap<>(Map.of(DataScopeTypeEnum.FINANCE_PREPAYMENT, "预付款单",
                 DataScopeTypeEnum.MPS_ORDER, "生产制单", DataScopeTypeEnum.NOTICE_FABRIC, "面料领料通知单",
                 DataScopeTypeEnum.NOTICE_ACCESSORY, "辅料领料通知单", DataScopeTypeEnum.ORDER_TASK, "订单任务",
-                DataScopeTypeEnum.FINISHED_INSPECTION, "成品检验单");
+                DataScopeTypeEnum.FINISHED_INSPECTION, "成品检验单"));
+        additions.keySet().forEach(type -> documents.put(type, type.getName()));
         // 检查实际角色配置使用的元数据，不允许把部门选项替换为指定仓库。
         documents.forEach((type, name) -> {
             // 逐项匹配稳定类型，缺少任一入口即中止。

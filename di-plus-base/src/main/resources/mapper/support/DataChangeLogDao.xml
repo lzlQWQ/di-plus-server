@@ -141,6 +141,8 @@
         <bind name="finishedInspectionType" value="@com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum@FINISHED_INSPECTION_VALUE"/>
         <bind name="materialPricingType" value="@com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum@MATERIAL_PRICING_VALUE"/>
         <bind name="qualityPlanType" value="@com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum@QUALITY_PLAN_VALUE"/>
+        <bind name="sampleType" value="@com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum@SAMPLE_VALUE"/>
+        <bind name="customerPriceType" value="@com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum@PRODUCT_CUSTOMER_PRICE_VALUE"/>
     </sql>
 
     <sql id="filteredLogs">
@@ -174,6 +176,8 @@
             AND business_type != #{finishedInspectionType}
             AND business_type != #{materialPricingType}
             AND business_type != #{qualityPlanType}
+            AND business_type != #{sampleType}
+            AND business_type != #{customerPriceType}
             <!-- 产品基础档案、款工艺路线与物料超数控制变更日志仅通过各自的受控日志接口读取 -->
             AND business_type NOT IN (102, 103, 104, 105, 106, 107, 202)
             <bind name="excludedBasic" value="@com.diluxue.diplus.base.module.support.datachangelog.domain.dto.query.DataChangeLogQueryDTO@excludedBasicTypes()"/>
@@ -245,7 +249,9 @@
                     or query.businessType == salesOrderType or query.businessType == mpsOrderType
                     or query.businessType == noticeType or query.businessType == stockMaterialMonthType
                     or query.businessType == orderTaskType or query.businessType == finishedInspectionType
-                    or query.businessType == materialPricingType or query.businessType == qualityPlanType">
+                    or query.businessType == materialPricingType or query.businessType == qualityPlanType
+                    or query.businessType == sampleType or query.businessType == customerPriceType
+                    or @com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum@DOCUMENT_HISTORY_TYPES.contains(query.businessType)">
                 occur_time, operation
             </when>
             <otherwise>

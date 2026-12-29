@@ -457,6 +457,8 @@ public class DataChangeLogServiceImpl extends ServiceImpl<DataChangeLogDao, Data
                 || DataChangeLogBusinessTypeEnum.FINISHED_INSPECTION.equalsValue(entity.getBusinessType())
                 || DataChangeLogBusinessTypeEnum.MATERIAL_PRICING.equalsValue(entity.getBusinessType())
                 || DataChangeLogBusinessTypeEnum.QUALITY_PLAN.equalsValue(entity.getBusinessType())
+                || DataChangeLogBusinessTypeEnum.SAMPLE.equalsValue(entity.getBusinessType())
+                || DataChangeLogBusinessTypeEnum.PRODUCT_CUSTOMER_PRICE.equalsValue(entity.getBusinessType())
                 || DataChangeLogBusinessTypeEnum.PARTNER_FACTORY.equalsValue(entity.getBusinessType())
                 || DataChangeLogBusinessTypeEnum.PARTNER_SUPPLIER.equalsValue(entity.getBusinessType())
                 || DataChangeLogBusinessTypeEnum.CUSTOMER_ARCHIVE.equalsValue(entity.getBusinessType())

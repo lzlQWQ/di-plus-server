@@ -126,6 +126,7 @@ public class DataChangeLogQueryDTO extends PageParam {
                     || !grants.getPermissionList().contains("basic:" + module + ":query");
         }).map(Map.Entry::getKey);
         // 动态列的业务主键、行键与关联范围只能由原单工作区核验。全局分页、详情和导出一律隔离。
-        return Stream.concat(Stream.of(DataChangeLogBusinessTypeEnum.PAGE_EXTENSION_VALUE), excluded).toList();
+        return Stream.concat(DataChangeLogBusinessTypeEnum.DOCUMENT_HISTORY_TYPES.stream(),
+                Stream.concat(Stream.of(DataChangeLogBusinessTypeEnum.PAGE_EXTENSION_VALUE), excluded)).toList();
     }
 }
