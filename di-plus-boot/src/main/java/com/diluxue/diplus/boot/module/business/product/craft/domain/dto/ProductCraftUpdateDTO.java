@@ -54,7 +54,7 @@ public class ProductCraftUpdateDTO {
     @Positive(groups = FieldAccess.Update.class, message = "所属分类 ID 必须为正数")
     private Long categoryId;
 
-    /** 工艺说明编码（自动编码不可修改）。 */
+    /** 工艺说明编码（按字段权限修改，不可清空）。 */
     @Schema(description = "工艺说明编码")
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     @NotBlank(groups = FieldAccess.Update.class, message = "工艺说明编码不能为空")

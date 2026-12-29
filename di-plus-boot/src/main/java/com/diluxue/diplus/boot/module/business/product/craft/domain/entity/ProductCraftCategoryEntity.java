@@ -13,7 +13,7 @@ import lombok.EqualsAndHashCode;
 /**
  * 工艺说明分类持久化实体（对应表 {@code product_craft_category}）。
  *
- * <p>采用无虚拟根多级树（顶级 {@code parentId = 0}），编码未删除全局唯一且支持自动发 {@code CF} 码锁码，
+ * <p>采用无虚拟根多级树（顶级 {@code parentId = 0}），编码未删除全局唯一且支持自动发 {@code CF} 码，
  * 名称在同上级未删除分类下唯一。</p>
  *
  * @author lzl

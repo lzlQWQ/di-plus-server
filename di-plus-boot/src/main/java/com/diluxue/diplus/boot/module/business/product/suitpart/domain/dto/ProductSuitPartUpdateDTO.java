@@ -45,7 +45,7 @@ public class ProductSuitPartUpdateDTO {
     @PositiveOrZero(message = "版本号不能小于 0")
     private Integer version;
 
-    /** 套装部位编码（自动编码锁定不可修改，手填编码显式提交时不可清空）。 */
+    /** 套装部位编码（按字段权限修改，不可清空）。 */
     @Schema(description = "套装部位编码")
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     @NotBlank(groups = FieldAccess.Update.class, message = "套装部位编码不能为空")

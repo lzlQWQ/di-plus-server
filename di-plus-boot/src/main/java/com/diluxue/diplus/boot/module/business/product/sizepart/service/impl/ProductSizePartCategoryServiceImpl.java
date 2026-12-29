@@ -79,7 +79,7 @@ import java.util.stream.Collectors;
 /**
  * 尺寸部位分类树核心业务服务实现。
  *
- * <p>负责无虚拟根多级分类树、留空发 {@code ZC} 码与锁码、启用尺码组关联（编辑保护历史停用旧尺码组）、
+ * <p>负责无虚拟根多级分类树、留空发 {@code ZC} 码、启用尺码组关联（编辑保护历史停用旧尺码组）、
  * 更换或清空尺码组时按 D01 规则校验实际被清除非空 {@code baseSizeId} 与 {@code productSizePart.sizeValues} 修改权并级联清空明细、
  * 正背面测量示意图独立赋值防赋反及 {@code size-part/} 防盗绑、同级调序、跨级防环移动与删前锁检。</p>
  *
@@ -299,7 +299,7 @@ public class ProductSizePartCategoryServiceImpl extends ServiceImpl<ProductSizeP
      * 编辑尺寸部位分类（更换或清空尺码组按 D01 规则校验权限并事务清空基准尺码与分类全部尺码明细）。
      *
      * <p>执行流程：步骤一 -> 锁定分类行并核对版本号 ->
-     * 步骤二 -> 通过 fieldAccess.merge 合并授权输入，自动编码拒绝改码 ->
+     * 步骤二 -> 通过 fieldAccess.merge 合并授权输入，改码后记为手工编码 ->
      * 步骤三 -> 若变更上级则校验移动权限并锁树防环；编码/名称/上级变更时查重 ->
      * 步骤四 -> 若更换或清空 sizeGroupId：校验新尺码组启用（非空时），按 D01 锁内核验实际将被清空的非空 baseSizeId 与非空 sizeValues 修改权，通过后清空 baseSizeId 并软删该分类下全部 product_size_part_value；若未改尺码组则保留历史停用尺码组并校验新选 baseSizeId ->
      * 步骤五 -> 校验新增绑定的正背面测量示意图（严禁赋反），差异写入并触发乐观锁递增。</p>
@@ -321,15 +321,10 @@ public class ProductSizePartCategoryServiceImpl extends ServiceImpl<ProductSizeP
         ProductSizePartCategoryUpdateDTO original = BeanUtil.copy(current, ProductSizePartCategoryUpdateDTO.class);
         ProductSizePartCategoryUpdateDTO merged = fieldAccess.merge(original, input);
 
-        String nextCode = StringUtils.stripToNull(merged.getCode());
+        String nextCode = Objects.equals(current.getCode(), merged.getCode()) ? current.getCode() : StringUtils.stripToNull(merged.getCode());
         String nextName = StringUtils.stripToNull(merged.getName());
         if (nextCode == null || nextName == null) {
             throw businessError(UserErrorCode.PARAM_ERROR, "分类编码和名称不能为空",
-                    "编辑尺寸部位分类", String.valueOf(current.getId()));
-        }
-        if (Objects.equals(current.getAutoCode(), ProductArchiveEnums.FLAG_YES)
-                && !Objects.equals(current.getCode(), nextCode)) {
-            throw businessError(UserErrorCode.NO_PERMISSION, "系统自动生成的编码不可修改",
                     "编辑尺寸部位分类", String.valueOf(current.getId()));
         }
 
@@ -400,7 +395,9 @@ public class ProductSizePartCategoryServiceImpl extends ServiceImpl<ProductSizeP
         LambdaUpdateWrapper<ProductSizePartCategoryEntity> wrapper = Wrappers.lambdaUpdate(ProductSizePartCategoryEntity.class)
                 .eq(ProductSizePartCategoryEntity::getId, current.getId());
         wrapper.set(parentChanged, ProductSizePartCategoryEntity::getParentId, nextParentId);
-        wrapper.set(!Objects.equals(current.getCode(), nextCode), ProductSizePartCategoryEntity::getCode, nextCode);
+        if (!Objects.equals(current.getCode(), nextCode)) {
+            wrapper.set(ProductSizePartCategoryEntity::getCode, nextCode).set(ProductSizePartCategoryEntity::getAutoCode, ProductArchiveEnums.FLAG_NO);
+        }
         wrapper.set(!Objects.equals(current.getName(), nextName), ProductSizePartCategoryEntity::getName, nextName);
         wrapper.set(sizeGroupChanged, ProductSizePartCategoryEntity::getSizeGroupId, nextSizeGroupId);
         wrapper.set(!Objects.equals(current.getBaseSizeId(), nextBaseSizeId), ProductSizePartCategoryEntity::getBaseSizeId, nextBaseSizeId);

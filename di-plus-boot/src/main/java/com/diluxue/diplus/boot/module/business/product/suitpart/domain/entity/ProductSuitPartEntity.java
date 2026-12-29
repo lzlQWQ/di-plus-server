@@ -13,7 +13,7 @@ import lombok.EqualsAndHashCode;
 /**
  * 套装部位档案持久化实体（对应表 {@code product_suit_part}）。
  *
- * <p>单表全企业共享档案，无启停状态，支持留空自动发 {@code SP} 编号并永久锁码，
+ * <p>单表全企业共享档案，无启停状态，支持留空自动发 {@code SP} 编号，
  * 四语种名称与备注均按原文独立存储，不自动复制中文名称。</p>
  *
  * @author lzl
@@ -33,7 +33,7 @@ public class ProductSuitPartEntity extends BaseEntity {
     private String code;
 
     /**
-     * 是否系统自动编号（0 手工或导入填写，1 系统自动生成；自动编码保存后永久锁定不可修改）。
+     * 是否系统自动编号（0 手工或导入填写，1 系统自动生成；授权改码后转为手工来源）。
      *
      * @see ProductArchiveEnums#FLAG_NO
      * @see ProductArchiveEnums#FLAG_YES

@@ -522,10 +522,6 @@ public class ProductColorServiceImpl extends ServiceImpl<ProductColorDao, Produc
         ProductColorUpdateDTO original = BeanUtil.copy(current, ProductColorUpdateDTO.class);
         ProductColorEntity next = BeanUtil.copy(fields.merge(original, input), ProductColorEntity.class);
         // 与新增时使用同一文本规范，保留 false 和数值零。
-        // 自动编码只读，来源以锁定的数据库记录为准。
-        if (Boolean.TRUE.equals(current.getAutoCode()) && !Objects.equals(current.getCode(), next.getCode())) {
-            throw new BusinessException(UserErrorCode.NO_PERMISSION, "自动生成的编码不能修改");
-        }
         normalize(next, current);
         // 已审核资料禁止绕开独立撤审动作修改。
         if (Boolean.TRUE.equals(current.getApprovedFlag())) {
@@ -548,7 +544,9 @@ public class ProductColorServiceImpl extends ServiceImpl<ProductColorDao, Produc
         // 颜色分类 ID仅在实际变化时写入。
         update.set(!Objects.equals(current.getCategoryId(), next.getCategoryId()), ProductColorEntity::getCategoryId, next.getCategoryId());
         // 颜色编码仅在实际变化时写入。
-        update.set(!Objects.equals(current.getCode(), next.getCode()), ProductColorEntity::getCode, next.getCode());
+        if (!Objects.equals(current.getCode(), next.getCode())) {
+            update.set(ProductColorEntity::getCode, next.getCode()).set(ProductColorEntity::getAutoCode, false);
+        }
         // 颜色名称仅在实际变化时写入。
         update.set(!Objects.equals(current.getName(), next.getName()), ProductColorEntity::getName, next.getName());
         // 英文名仅在实际变化时写入。

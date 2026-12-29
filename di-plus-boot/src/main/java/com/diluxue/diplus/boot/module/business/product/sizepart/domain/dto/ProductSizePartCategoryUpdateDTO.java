@@ -52,7 +52,7 @@ public class ProductSizePartCategoryUpdateDTO {
     @PositiveOrZero(groups = FieldAccess.Update.class, message = "上级分类 ID 不能小于 0")
     private Long parentId;
 
-    /** 分类编码（自动编码不可修改）。 */
+    /** 分类编码（按字段权限修改，不可清空）。 */
     @Schema(description = "分类编码")
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     @NotBlank(groups = FieldAccess.Update.class, message = "分类编码不能为空")

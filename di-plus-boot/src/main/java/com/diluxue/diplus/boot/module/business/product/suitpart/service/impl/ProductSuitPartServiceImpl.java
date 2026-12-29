@@ -65,7 +65,7 @@ import java.util.stream.Collectors;
 /**
  * 套装部位档案核心业务服务实现。
  *
- * <p>负责单表无数据权限分页/详情查询、留空自动发 {@code SP} 码并锁码新建、四语种不自动复制中文、
+ * <p>负责单表无数据权限分页/详情查询、留空自动发 {@code SP} 码新建、四语种不自动复制中文、
  * 字段权限差异编辑、按主键升序加锁带版本批量删除、跨页全量受控导出、防泄露下拉选项与受控变更日志查询。</p>
  *
  * @author lzl
@@ -155,7 +155,7 @@ public class ProductSuitPartServiceImpl extends ServiceImpl<ProductSuitPartDao, 
     }
 
     /**
-     * 新建套装部位档案（编码留空自动发 SP 码并永久锁定，四语种名称不自动复制中文）。
+     * 新建套装部位档案（编码留空自动发 SP 码，四语种名称不自动复制中文）。
      *
      * <p>执行流程：步骤一 -> 规范化必填名称与可选编码，留空发 SP 码并标记 autoCode=1 ->
      * 步骤二 -> 核验未删除记录中编码全局唯一 ->
@@ -215,11 +215,11 @@ public class ProductSuitPartServiceImpl extends ServiceImpl<ProductSuitPartDao, 
     }
 
     /**
-     * 编辑套装部位档案（锁行、自动编码锁码、字段权限差异合并与乐观锁更新）。
+     * 编辑套装部位档案（锁行、字段权限差异合并与乐观锁更新）。
      *
      * <p>执行流程：步骤一 -> 悲观锁定目标行并校验存在性与期望版本号 ->
      * 步骤二 -> 调用 fieldAccess.merge 合并授权输入并触发 FieldAccess.Update 校验组 ->
-     * 步骤三 -> 校验自动编码不可改、变更编码全局唯一且名称非空 ->
+     * 步骤三 -> 校验变更编码全局唯一且名称非空 ->
      * 步骤四 -> 仅更新实际变化的列，无变化直接返回不改版本与更新时间。</p>
      *
      * @param input 经过字段权限过滤的编辑请求参数
@@ -242,16 +242,10 @@ public class ProductSuitPartServiceImpl extends ServiceImpl<ProductSuitPartDao, 
         ProductSuitPartUpdateDTO merged = fieldAccess.merge(original, input);
 
         // 规范化必填及选填文本字段，空文本列统一保存空串避免触发 NOT NULL 约束
-        String nextCode = StringUtils.stripToNull(merged.getCode());
+        String nextCode = Objects.equals(current.getCode(), merged.getCode()) ? current.getCode() : StringUtils.stripToNull(merged.getCode());
         String nextName = StringUtils.stripToNull(merged.getName());
         if (nextCode == null || nextName == null) {
             throw businessError(UserErrorCode.PARAM_ERROR, "套装部位编码和名称不能为空",
-                    "编辑套装部位", String.valueOf(current.getId()));
-        }
-        // 自动发号编码永久锁定不可修改
-        if (Objects.equals(current.getAutoCode(), ProductArchiveEnums.FLAG_YES)
-                && !Objects.equals(current.getCode(), nextCode)) {
-            throw businessError(UserErrorCode.NO_PERMISSION, "系统自动生成的编码不可修改",
                     "编辑套装部位", String.valueOf(current.getId()));
         }
         String nextNameEn = normalizeOptionalText(merged.getNameEn());
@@ -268,7 +262,9 @@ public class ProductSuitPartServiceImpl extends ServiceImpl<ProductSuitPartDao, 
         // 逐列构造差异更新，未变化字段不写入
         LambdaUpdateWrapper<ProductSuitPartEntity> wrapper = Wrappers.lambdaUpdate(ProductSuitPartEntity.class)
                 .eq(ProductSuitPartEntity::getId, current.getId());
-        wrapper.set(!Objects.equals(current.getCode(), nextCode), ProductSuitPartEntity::getCode, nextCode);
+        if (!Objects.equals(current.getCode(), nextCode)) {
+            wrapper.set(ProductSuitPartEntity::getCode, nextCode).set(ProductSuitPartEntity::getAutoCode, ProductArchiveEnums.FLAG_NO);
+        }
         wrapper.set(!Objects.equals(current.getName(), nextName), ProductSuitPartEntity::getName, nextName);
         wrapper.set(!Objects.equals(current.getNameEn(), nextNameEn), ProductSuitPartEntity::getNameEn, nextNameEn);
         wrapper.set(!Objects.equals(current.getNameTw(), nextNameTw), ProductSuitPartEntity::getNameTw, nextNameTw);

@@ -71,7 +71,7 @@ import java.util.stream.Collectors;
 /**
  * 工艺说明分类树核心业务服务实现。
  *
- * <p>负责无虚拟根多级分类树查询定位、留空发 {@code CF} 码与锁码、编码全局唯一与同级名称唯一、
+ * <p>负责无虚拟根多级分类树查询定位、留空发 {@code CF} 码、编码全局唯一与同级名称唯一、
  * 同级相邻调序（含撞号最小连续行段重排）、跨级防环子树移动、删前锁检子分类与归属工艺说明。</p>
  *
  * @author lzl
@@ -181,7 +181,7 @@ public class ProductCraftCategoryServiceImpl extends ServiceImpl<ProductCraftCat
     }
 
     /**
-     * 新建工艺说明分类（留空发 CF 码并锁码，校验编码全局唯一与同级名称唯一）。
+     * 新建工艺说明分类（留空发 CF 码，校验编码全局唯一与同级名称唯一）。
      *
      * <p>执行流程：步骤一 -> 规范化上级、名称与编码，留空调用 BizNoUtil 发放 CF 编码 ->
      * 步骤二 -> 指定非顶级上级时加行锁核验存在，校验编码全局唯一与同级名称唯一 ->
@@ -248,10 +248,10 @@ public class ProductCraftCategoryServiceImpl extends ServiceImpl<ProductCraftCat
     }
 
     /**
-     * 编辑工艺说明分类（差异更新、自动编码锁定、防环校验与乐观锁）。
+     * 编辑工艺说明分类（差异更新、防环校验与乐观锁）。
      *
      * <p>执行流程：步骤一 -> 锁定目标行并校验版本号 ->
-     * 步骤二 -> 调用 fieldAccess.merge 合并授权输入，自动编码拒绝改码 ->
+     * 步骤二 -> 调用 fieldAccess.merge 合并授权输入，改码后记为手工编码 ->
      * 步骤三 -> 变更上级时校验移动权限并锁全树防环；编码、名称或上级变化时复核唯一性 ->
      * 步骤四 -> 仅提交变化列并触发 @Version 乐观锁递增。</p>
      *
@@ -272,15 +272,10 @@ public class ProductCraftCategoryServiceImpl extends ServiceImpl<ProductCraftCat
         ProductCraftCategoryUpdateDTO original = BeanUtil.copy(current, ProductCraftCategoryUpdateDTO.class);
         ProductCraftCategoryUpdateDTO merged = fieldAccess.merge(original, input);
 
-        String nextCode = StringUtils.stripToNull(merged.getCode());
+        String nextCode = Objects.equals(current.getCode(), merged.getCode()) ? current.getCode() : StringUtils.stripToNull(merged.getCode());
         String nextName = StringUtils.stripToNull(merged.getName());
         if (nextCode == null || nextName == null) {
             throw businessError(UserErrorCode.PARAM_ERROR, "分类编码和名称不能为空",
-                    "编辑工艺说明分类", String.valueOf(current.getId()));
-        }
-        if (Objects.equals(current.getAutoCode(), ProductArchiveEnums.FLAG_YES)
-                && !Objects.equals(current.getCode(), nextCode)) {
-            throw businessError(UserErrorCode.NO_PERMISSION, "系统自动生成的编码不可修改",
                     "编辑工艺说明分类", String.valueOf(current.getId()));
         }
 
@@ -303,7 +298,9 @@ public class ProductCraftCategoryServiceImpl extends ServiceImpl<ProductCraftCat
         LambdaUpdateWrapper<ProductCraftCategoryEntity> wrapper = Wrappers.lambdaUpdate(ProductCraftCategoryEntity.class)
                 .eq(ProductCraftCategoryEntity::getId, current.getId());
         wrapper.set(parentChanged, ProductCraftCategoryEntity::getParentId, nextParentId);
-        wrapper.set(!Objects.equals(current.getCode(), nextCode), ProductCraftCategoryEntity::getCode, nextCode);
+        if (!Objects.equals(current.getCode(), nextCode)) {
+            wrapper.set(ProductCraftCategoryEntity::getCode, nextCode).set(ProductCraftCategoryEntity::getAutoCode, ProductArchiveEnums.FLAG_NO);
+        }
         wrapper.set(!Objects.equals(current.getName(), nextName), ProductCraftCategoryEntity::getName, nextName);
         wrapper.set(!Objects.equals(current.getSortOrder(), nextSortOrder), ProductCraftCategoryEntity::getSortOrder, nextSortOrder);
         wrapper.set(!Objects.equals(current.getRemark(), nextRemark), ProductCraftCategoryEntity::getRemark, nextRemark);

@@ -18,7 +18,7 @@ import java.util.List;
 /**
  * 工艺说明持久化实体（对应表 {@code product_craft}）。
  *
- * <p>归属有效工艺说明分类，留空自动发 {@code CR} 编号并永久锁定；图片与附件 ID 列表采用受保护私有目录存储。</p>
+ * <p>归属有效工艺说明分类，留空自动发 {@code CR} 编号；图片与附件 ID 列表采用受保护私有目录存储。</p>
  *
  * @author lzl
  * @since 2026/12/24

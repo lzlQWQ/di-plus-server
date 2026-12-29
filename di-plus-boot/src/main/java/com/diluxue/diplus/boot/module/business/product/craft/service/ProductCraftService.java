@@ -50,7 +50,7 @@ public interface ProductCraftService extends IService<ProductCraftEntity> {
     Long create(ProductCraftAddDTO input);
 
     /**
-     * 编辑工艺说明（自动编码锁码、字段权限差异合并与受保护文件防盗绑）。
+     * 编辑工艺说明（字段权限差异合并与受保护文件防盗绑）。
      *
      * @param input 编辑请求参数
      */

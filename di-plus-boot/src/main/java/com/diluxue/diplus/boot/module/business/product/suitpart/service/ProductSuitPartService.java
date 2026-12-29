@@ -40,7 +40,7 @@ public interface ProductSuitPartService extends IService<ProductSuitPartEntity> 
     ProductSuitPartVO queryDetail(Long id);
 
     /**
-     * 新建套装部位档案（编码留空自动发 SP 码并锁定，手填编码全局唯一）。
+     * 新建套装部位档案（编码留空自动发 SP 码，手填编码全局唯一）。
      *
      * @param input 新增请求参数
      * @return 新建记录的雪花主键 ID
@@ -48,7 +48,7 @@ public interface ProductSuitPartService extends IService<ProductSuitPartEntity> 
     Long create(ProductSuitPartAddDTO input);
 
     /**
-     * 编辑套装部位档案（自动编码锁码、字段权限差异合并与乐观锁更新）。
+     * 编辑套装部位档案（字段权限差异合并与乐观锁更新）。
      *
      * @param input 编辑请求参数
      */

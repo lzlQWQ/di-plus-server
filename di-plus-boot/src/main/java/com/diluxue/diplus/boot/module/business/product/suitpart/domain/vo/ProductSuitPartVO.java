@@ -35,7 +35,7 @@ public class ProductSuitPartVO implements UserService.AuditRow {
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
     private Integer version;
 
-    /** 套装部位编码（留空自动生成 SP 编号，手填编码可修改）。 */
+    /** 套装部位编码（留空自动生成 SP 编号，按字段权限修改）。 */
     @Schema(description = "套装部位编码")
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "编码", editable = true, order = 1)
     private String code;

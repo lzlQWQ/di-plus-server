@@ -426,10 +426,6 @@ public class ProductSizeServiceImpl extends ServiceImpl<ProductSizeDao, ProductS
         ProductSizeUpdateDTO original = BeanUtil.copy(current, ProductSizeUpdateDTO.class);
         ProductSizeEntity next = BeanUtil.copy(fields.merge(original, input), ProductSizeEntity.class);
         // 与新增时使用同一文本规范，保留 false 和数值零。
-        // 自动编码只读，来源以锁定的数据库记录为准。
-        if (Boolean.TRUE.equals(current.getAutoCode()) && !Objects.equals(current.getCode(), next.getCode())) {
-            throw new BusinessException(UserErrorCode.NO_PERMISSION, "自动生成的编码不能修改");
-        }
         normalize(next, current);
         // 变更归属还须核对移组或移类权限，并锁定来源和目标。
         if (!Objects.equals(current.getGroupId(), next.getGroupId())) {
@@ -453,7 +449,9 @@ public class ProductSizeServiceImpl extends ServiceImpl<ProductSizeDao, ProductS
         // 尺码组 ID仅在实际变化时写入。
         update.set(!Objects.equals(current.getGroupId(), next.getGroupId()), ProductSizeEntity::getGroupId, next.getGroupId());
         // 尺码编码仅在实际变化时写入。
-        update.set(!Objects.equals(current.getCode(), next.getCode()), ProductSizeEntity::getCode, next.getCode());
+        if (!Objects.equals(current.getCode(), next.getCode())) {
+            update.set(ProductSizeEntity::getCode, next.getCode()).set(ProductSizeEntity::getAutoCode, false);
+        }
         // 尺码名称仅在实际变化时写入。
         update.set(!Objects.equals(current.getName(), next.getName()), ProductSizeEntity::getName, next.getName());
         update.set(!Objects.equals(current.getCustomerCode(), next.getCustomerCode()), ProductSizeEntity::getCustomerCode, next.getCustomerCode());

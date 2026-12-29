@@ -3,6 +3,7 @@ package com.diluxue.diplus.boot.module.business.product;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.RequestUser;
@@ -115,7 +116,7 @@ import static org.mockito.Mockito.when;
 /**
  * 产品基础 3 档案（套装部位、工艺说明及分类、尺寸部位及分类）与尺码反向拦截核心服务单元测试。
  *
- * <p>覆盖 SP/CF/CR/ZC/ZP 发号锁码、四语种不自动复制、受保护文件防跨记录盗绑与权限收回拒绝、
+ * <p>覆盖 SP/CF/CR/ZC/ZP 发号及授权改码、四语种不自动复制、受保护文件防跨记录盗绑与权限收回拒绝、
  * 尺寸部位分类更换尺码组与跨异组移动 D01 特殊清空权限裁决、真实 Jackson 绑定下的整分类原子保存逐行权限合并、
  * 双删除语义、13 列同步导入整批回滚、动态尺码列导出及尺码组/尺码删除与移组反向引用拦截。</p>
  *
@@ -160,15 +161,15 @@ class ProductBaseArchivesServiceTest {
     }
 
     /**
-     * 验证套装部位留空发 SP 码永久锁码、四语种不自动复制中文、带版本删除冲突整批拒绝及下拉防泄露。
+     * 验证套装部位留空发 SP 码及授权改码、四语种不自动复制中文、带版本删除冲突整批拒绝及下拉防泄露。
      *
      * <p>执行流程：步骤一 -> 测试留空新建自动发 SP 码且四语种保持空串 ->
-     * 步骤二 -> 测试自动编码编辑改码被拒 ->
+     * 步骤二 -> 测试仅查看编码不写入、授权改码转手工来源及重号拦截 ->
      * 步骤三 -> 测试批量删除版本冲突整批拒绝 ->
      * 步骤四 -> 测试无编码和名称查看权时下拉选项回退主键 ID。</p>
      */
     @Test
-    void suitPartEnforcesAutoCodeLockNoAutoCopyAndVersionedDelete() {
+    void suitPartAllowsAuthorizedCodeCorrectionWithoutAutoCopyAndChecksVersionedDelete() {
         bindAdmin(1001L);
         ProductSuitPartDao dao = mock(ProductSuitPartDao.class);
         BizNoUtil bizNoUtil = mock(BizNoUtil.class);
@@ -202,22 +203,34 @@ class ProductBaseArchivesServiceTest {
         assertEquals("", saved.getNameVi());
         assertEquals("", saved.getNameJa());
 
-        // 自动编码编辑改码拒绝
-        ProductSuitPartEntity existing = new ProductSuitPartEntity();
-        existing.setId(901L);
-        existing.setCode("SP2612240800000001");
-        existing.setAutoCode(ProductArchiveEnums.FLAG_YES);
-        existing.setName("上衣");
-        existing.setVersion(0);
+        // 已有自动编码仅在授权且实际改码时转手工来源。
+        ProductSuitPartEntity existing = saved;
         when(dao.selectForUpdate(901L)).thenReturn(existing);
-
         ProductSuitPartUpdateDTO update = new ProductSuitPartUpdateDTO();
         update.setId(901L);
         update.setVersion(0);
-        update.setCode("CUSTOM-01");
+        update.setCode(" 001-自定义A ");
+        bindNormalUser(1002L, List.of(ProductArchiveEnums.PERM_SUIT_PART_UPDATE), List.of(
+                new UserPermission.FieldGrant(ProductArchiveEnums.RESOURCE_SUIT_PART, "code", true, false)));
         RequestUtil.recordSubmittedProperties(update, Set.of("code"));
-        BusinessException lockEx = assertThrows(BusinessException.class, () -> service.update(update));
-        assertEquals(UserErrorCode.NO_PERMISSION, lockEx.getErrorCode());
+        service.update(update);
+        verify(dao, never()).update(any(), any());
+
+        bindNormalUser(1002L, List.of(ProductArchiveEnums.PERM_SUIT_PART_UPDATE), List.of(
+                new UserPermission.FieldGrant(ProductArchiveEnums.RESOURCE_SUIT_PART, "code", true, true)));
+        RequestUtil.recordSubmittedProperties(update, Set.of("code"));
+        when(dao.update(any(), any())).thenAnswer(inv -> {
+            LambdaUpdateWrapper<ProductSuitPartEntity> patch = inv.getArgument(1);
+            assertTrue(patch.getSqlSet().contains("auto_code"));
+            assertTrue(patch.getParamNameValuePairs().containsValue("001-自定义A"));
+            assertTrue(patch.getParamNameValuePairs().containsValue(ProductArchiveEnums.FLAG_NO));
+            return 1;
+        });
+        service.update(update);
+        verify(dao).update(any(), any());
+        when(dao.exists(any())).thenReturn(true);
+        assertEquals(UserErrorCode.ALREADY_EXIST, assertThrows(BusinessException.class, () -> service.update(update)).getErrorCode());
+        bindAdmin(1001L);
 
         // 批量删除版本冲突整批拒绝
         ProductSuitPartBatchVersionDTO.Item delItem = new ProductSuitPartBatchVersionDTO.Item();

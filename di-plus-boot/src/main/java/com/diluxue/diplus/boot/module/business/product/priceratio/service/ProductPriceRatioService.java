@@ -238,10 +238,12 @@ public class ProductPriceRatioService {
         var merged = fields.merge(BeanUtil.copy(old, ProductPriceRatioUpdateDTO.class), input);
         var row = BeanUtil.copy(merged, ProductPriceRatioEntity.class);
         normalize(row);
-        check(row.getCode() != null && (!old.getAutoCode() || old.getCode().equals(row.getCode())), "编码不可清空，系统发号后不可修改");
+        check(row.getCode() != null, "编码不可清空");
         var patch = Wrappers.lambdaUpdate(ProductPriceRatioEntity.class).eq(ProductPriceRatioEntity::getId, old.getId())
                 .eq(ProductPriceRatioEntity::getVersion, old.getVersion());
-        patch.set(!Objects.equals(old.getCode(), row.getCode()), ProductPriceRatioEntity::getCode, row.getCode());
+        if (!Objects.equals(old.getCode(), row.getCode())) {
+            patch.set(ProductPriceRatioEntity::getCode, row.getCode()).set(ProductPriceRatioEntity::getAutoCode, false);
+        }
         patch.set(!Objects.equals(old.getLink(), row.getLink()), ProductPriceRatioEntity::getLink, row.getLink());
         patch.set(!Objects.equals(old.getNoticeType(), row.getNoticeType()), ProductPriceRatioEntity::getNoticeType, row.getNoticeType());
         patch.set(!Objects.equals(old.getOrderType(), row.getOrderType()), ProductPriceRatioEntity::getOrderType, row.getOrderType());

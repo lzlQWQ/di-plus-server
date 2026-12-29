@@ -130,7 +130,7 @@ public class ProductSizePartImporter extends AbstractExcelImporter<ProductSizePa
     protected List<String> templateInstructions() {
         return List.of(
                 "1. 单批支持 1–1,000 行，仅支持新增导入；同分类编码批内或库内已存在将报错回滚。",
-                "2. 编码留空时由服务端自动生成 ZP 编号并永久锁定；手填编码保留大小写与前导零。",
+                "2. 编码留空时由服务端自动生成 ZP 编号；手填编码保留大小写与前导零。",
                 "3. 正误差、负误差、前跳规则、后跳规则允许负值，最多保留 4 位小数；启用状态留空默认启用。"
         );
     }

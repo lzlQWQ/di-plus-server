@@ -46,7 +46,7 @@ public interface ProductCraftCategoryService extends IService<ProductCraftCatego
     Long create(ProductCraftCategoryAddDTO input);
 
     /**
-     * 编辑工艺说明分类（差异更新、自动编码锁码与乐观锁）。
+     * 编辑工艺说明分类（差异更新与乐观锁）。
      *
      * @param input 编辑请求参数
      */

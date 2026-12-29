@@ -392,15 +392,13 @@ public class ProductBrandServiceImpl extends ServiceImpl<ProductBrandDao, Produc
         ProductBrandUpdateDTO original = BeanUtil.copy(current, ProductBrandUpdateDTO.class);
         ProductBrandEntity next = BeanUtil.copy(fields.merge(original, input), ProductBrandEntity.class);
         // 与新增时使用同一文本规范，保留 false 和数值零。
-        // 自动编码只读，来源以锁定的数据库记录为准。
-        if (Boolean.TRUE.equals(current.getAutoCode()) && !Objects.equals(current.getCode(), next.getCode())) {
-            throw new BusinessException(UserErrorCode.NO_PERMISSION, "自动生成的编码不能修改");
-        }
         normalize(next, current);
         // 只收集改变的列，未提交属性保留锁后原值。
         LambdaUpdateWrapper<ProductBrandEntity> update = Wrappers.lambdaUpdate(ProductBrandEntity.class).eq(ProductBrandEntity::getId, current.getId());
         // 品牌编码仅在实际变化时写入。
-        update.set(!Objects.equals(current.getCode(), next.getCode()), ProductBrandEntity::getCode, next.getCode());
+        if (!Objects.equals(current.getCode(), next.getCode())) {
+            update.set(ProductBrandEntity::getCode, next.getCode()).set(ProductBrandEntity::getAutoCode, false);
+        }
         // 品牌名称仅在实际变化时写入。
         update.set(!Objects.equals(current.getName(), next.getName()), ProductBrandEntity::getName, next.getName());
         update.set(!Objects.equals(current.getSortOrder(), next.getSortOrder()), ProductBrandEntity::getSortOrder, next.getSortOrder());

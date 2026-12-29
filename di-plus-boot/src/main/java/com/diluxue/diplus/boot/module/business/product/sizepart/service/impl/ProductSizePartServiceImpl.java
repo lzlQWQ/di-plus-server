@@ -519,11 +519,6 @@ public class ProductSizePartServiceImpl extends ServiceImpl<ProductSizePartDao, 
                 throw businessError(UserErrorCode.PARAM_ERROR, "尺寸部位编码不能为空",
                         "整分类保存", String.valueOf(current.getId()));
             }
-            if (Objects.equals(current.getAutoCode(), ProductArchiveEnums.FLAG_YES)
-                    && !Objects.equals(current.getCode(), nextCode)) {
-                throw businessError(UserErrorCode.NO_PERMISSION, "系统自动生成的编码不可修改",
-                        "整分类保存", String.valueOf(current.getId()));
-            }
             if (!batchCodes.add(nextCode)) {
                 throw businessError(UserErrorCode.ALREADY_EXIST, "同一分类内存在重复部位编码：" + nextCode,
                         "整分类保存", nextCode);
@@ -595,7 +590,9 @@ public class ProductSizePartServiceImpl extends ServiceImpl<ProductSizePartDao, 
 
             LambdaUpdateWrapper<ProductSizePartEntity> wrapper = Wrappers.lambdaUpdate(ProductSizePartEntity.class)
                     .eq(ProductSizePartEntity::getId, current.getId());
-            wrapper.set(!Objects.equals(current.getCode(), nextCode), ProductSizePartEntity::getCode, nextCode);
+            if (!Objects.equals(current.getCode(), nextCode)) {
+                wrapper.set(ProductSizePartEntity::getCode, nextCode).set(ProductSizePartEntity::getAutoCode, ProductArchiveEnums.FLAG_NO);
+            }
             wrapper.set(!Objects.equals(current.getName(), nextName), ProductSizePartEntity::getName, nextName);
             wrapper.set(!Objects.equals(current.getUnit(), nextUnit), ProductSizePartEntity::getUnit, nextUnit);
             wrapper.set(!Objects.equals(current.getMeasureMethod(), nextMeasureMethod), ProductSizePartEntity::getMeasureMethod, nextMeasureMethod);

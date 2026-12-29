@@ -84,7 +84,7 @@ import java.util.stream.Collectors;
 /**
  * 工艺说明核心业务服务实现。
  *
- * <p>负责按分类（含子孙展开）分页/详情查询、留空发 {@code CR} 码锁码新建、差异编辑、
+ * <p>负责按分类（含子孙展开）分页/详情查询、留空发 {@code CR} 码新建、差异编辑、
  * 受保护私有目录 {@code craft/} 文件绑定防盗绑与流式鉴权读取、带版本批量逻辑删除、
  * 排除二进制原文件的跨页受控导出、下拉选项及受控变更日志查询。</p>
  *
@@ -200,7 +200,7 @@ public class ProductCraftServiceImpl extends ServiceImpl<ProductCraftDao, Produc
     }
 
     /**
-     * 新建工艺说明（留空发 CR 码并锁码，校验所属分类有效与受保护文件归属 craft/ 防盗绑）。
+     * 新建工艺说明（留空发 CR 码，校验所属分类有效与受保护文件归属 craft/ 防盗绑）。
      *
      * <p>执行流程：步骤一 -> 规范化名称与可选编码，留空调用 BizNoUtil 发放 CR 编码 ->
      * 步骤二 -> 悲观锁定所属分类核验存在未删，校验编码全局唯一 ->
@@ -268,10 +268,10 @@ public class ProductCraftServiceImpl extends ServiceImpl<ProductCraftDao, Produc
     }
 
     /**
-     * 编辑工艺说明（锁行、自动编码锁码、受控差异合并、防盗绑校验与乐观锁更新）。
+     * 编辑工艺说明（锁行、受控差异合并、防盗绑校验与乐观锁更新）。
      *
      * <p>执行流程：步骤一 -> 悲观锁定当前工艺说明并核对版本号 ->
-     * 步骤二 -> 通过 fieldAccess.merge 合并授权输入，自动编码拒绝改码 ->
+     * 步骤二 -> 通过 fieldAccess.merge 合并授权输入，改码后记为手工编码 ->
      * 步骤三 -> 所属分类或编码变更时分别校验有效性与全局唯一性 ->
      * 步骤四 -> 对新增绑定的图片/附件文件逐一锁查防盗绑 ->
      * 步骤五 -> 仅提交变化列并触发 @Version 乐观锁递增。</p>
@@ -293,15 +293,10 @@ public class ProductCraftServiceImpl extends ServiceImpl<ProductCraftDao, Produc
         ProductCraftUpdateDTO original = BeanUtil.copy(current, ProductCraftUpdateDTO.class);
         ProductCraftUpdateDTO merged = fieldAccess.merge(original, input);
 
-        String nextCode = StringUtils.stripToNull(merged.getCode());
+        String nextCode = Objects.equals(current.getCode(), merged.getCode()) ? current.getCode() : StringUtils.stripToNull(merged.getCode());
         String nextName = StringUtils.stripToNull(merged.getName());
         if (nextCode == null || nextName == null || merged.getCategoryId() == null) {
             throw businessError(UserErrorCode.PARAM_ERROR, "所属分类、编码和名称不能为空",
-                    "编辑工艺说明", String.valueOf(current.getId()));
-        }
-        if (Objects.equals(current.getAutoCode(), ProductArchiveEnums.FLAG_YES)
-                && !Objects.equals(current.getCode(), nextCode)) {
-            throw businessError(UserErrorCode.NO_PERMISSION, "系统自动生成的编码不可修改",
                     "编辑工艺说明", String.valueOf(current.getId()));
         }
 
@@ -350,7 +345,7 @@ public class ProductCraftServiceImpl extends ServiceImpl<ProductCraftDao, Produc
             changed = true;
         }
         if (!Objects.equals(current.getCode(), nextCode)) {
-            wrapper.set(ProductCraftEntity::getCode, nextCode);
+            wrapper.set(ProductCraftEntity::getCode, nextCode).set(ProductCraftEntity::getAutoCode, ProductArchiveEnums.FLAG_NO);
             changed = true;
         }
         if (!Objects.equals(current.getName(), nextName)) {

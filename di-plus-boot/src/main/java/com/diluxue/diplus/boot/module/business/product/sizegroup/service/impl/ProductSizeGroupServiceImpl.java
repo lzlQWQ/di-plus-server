@@ -370,15 +370,13 @@ public class ProductSizeGroupServiceImpl extends ServiceImpl<ProductSizeGroupDao
         ProductSizeGroupUpdateDTO original = BeanUtil.copy(current, ProductSizeGroupUpdateDTO.class);
         ProductSizeGroupEntity next = BeanUtil.copy(fields.merge(original, input), ProductSizeGroupEntity.class);
         // 与新增时使用同一文本规范，保留 false 和数值零。
-        // 自动编码只读，来源以锁定的数据库记录为准。
-        if (Boolean.TRUE.equals(current.getAutoCode()) && !Objects.equals(current.getCode(), next.getCode())) {
-            throw new BusinessException(UserErrorCode.NO_PERMISSION, "自动生成的编码不能修改");
-        }
         normalize(next, current);
         // 只收集改变的列，未提交属性保留锁后原值。
         LambdaUpdateWrapper<ProductSizeGroupEntity> update = Wrappers.lambdaUpdate(ProductSizeGroupEntity.class).eq(ProductSizeGroupEntity::getId, current.getId());
         // 组编码仅在实际变化时写入。
-        update.set(!Objects.equals(current.getCode(), next.getCode()), ProductSizeGroupEntity::getCode, next.getCode());
+        if (!Objects.equals(current.getCode(), next.getCode())) {
+            update.set(ProductSizeGroupEntity::getCode, next.getCode()).set(ProductSizeGroupEntity::getAutoCode, false);
+        }
         // 组名称仅在实际变化时写入。
         update.set(!Objects.equals(current.getName(), next.getName()), ProductSizeGroupEntity::getName, next.getName());
         update.set(!Objects.equals(current.getGroupType(), next.getGroupType()), ProductSizeGroupEntity::getGroupType, next.getGroupType());

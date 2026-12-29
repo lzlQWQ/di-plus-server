@@ -430,10 +430,6 @@ public class ProductColorCategoryServiceImpl extends ServiceImpl<ProductColorCat
         ProductColorCategoryUpdateDTO original = BeanUtil.copy(current, ProductColorCategoryUpdateDTO.class);
         ProductColorCategoryEntity next = BeanUtil.copy(fields.merge(original, input), ProductColorCategoryEntity.class);
         // 与新增时使用同一文本规范，保留 false 和数值零。
-        // 自动编码只读，来源以锁定的数据库记录为准。
-        if (Boolean.TRUE.equals(current.getAutoCode()) && !Objects.equals(current.getCode(), next.getCode())) {
-            throw new BusinessException(UserErrorCode.NO_PERMISSION, "自动生成的编码不能修改");
-        }
         normalize(next, current);
         // 变更归属还须核对移组或移类权限，并锁定来源和目标。
         if (!Objects.equals(current.getParentId(), next.getParentId())) {
@@ -447,7 +443,9 @@ public class ProductColorCategoryServiceImpl extends ServiceImpl<ProductColorCat
         // 更换父级才写此列，移至根层时明确清空。
         update.set(!Objects.equals(current.getParentId(), next.getParentId()), ProductColorCategoryEntity::getParentId, next.getParentId());
         // 分类编码仅在实际变化时写入。
-        update.set(!Objects.equals(current.getCode(), next.getCode()), ProductColorCategoryEntity::getCode, next.getCode());
+        if (!Objects.equals(current.getCode(), next.getCode())) {
+            update.set(ProductColorCategoryEntity::getCode, next.getCode()).set(ProductColorCategoryEntity::getAutoCode, false);
+        }
         // 分类名称仅在实际变化时写入。
         update.set(!Objects.equals(current.getName(), next.getName()), ProductColorCategoryEntity::getName, next.getName());
         update.set(!Objects.equals(current.getCategoryType(), next.getCategoryType()), ProductColorCategoryEntity::getCategoryType, next.getCategoryType());
