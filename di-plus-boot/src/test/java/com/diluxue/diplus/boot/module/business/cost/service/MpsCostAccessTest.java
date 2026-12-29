@@ -1,20 +1,30 @@
 package com.diluxue.diplus.boot.module.business.cost.service;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.diluxue.diplus.base.common.domain.RequestUser;
+import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.domain.UserPermission;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.cost.dao.MpsCostDao;
 import com.diluxue.diplus.boot.module.business.cost.domain.bo.CostSourceBO;
+import com.diluxue.diplus.boot.module.business.cost.domain.dto.MpsCostQueryDTO;
 import com.diluxue.diplus.boot.module.business.cost.domain.entity.MpsCostEntity;
 import com.diluxue.diplus.boot.module.business.cost.domain.vo.MpsCostLineVO;
 import com.diluxue.diplus.boot.module.business.cost.domain.vo.MpsCostVO;
+import com.diluxue.diplus.boot.module.business.mps.dao.MpsOrderDao;
 import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsOrder;
 import com.diluxue.diplus.boot.module.business.mps.service.MpsService;
 import com.diluxue.diplus.boot.module.business.order.service.OrderKind;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.business.reportnote.service.ReportNotes;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -25,7 +35,11 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -40,8 +54,61 @@ class MpsCostAccessTest {
     private FieldAccess fields;
     @Mock
     private MpsService mps;
+    @Mock
+    private MpsOrderDao orders;
+    @Mock
+    private MpsCostDao costs;
+    @Mock
+    private DataScopeResolver resolver;
+    @Mock
+    private PageDesignService design;
+    @Mock
+    private ReportNotes notes;
     @InjectMocks
     private MpsCostService service;
+
+    /** 制单动态值按数值全量排序后分页，导出再核对正式范围与原单操作权限。 */
+    @Test
+    void sourceOrderBeforePagingAndExport() {
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "cost-source"), MpsOrder.class);
+        var rights = new UserPermission();
+        rights.setPermissionList(List.of("mps:cost:query", "mps:cost:export", "mps:order:query", "mps:order:export"));
+        RequestUtil.setRequestUser(mock(RequestUser.class));
+        try {
+            RequestUtil.setPermissionSource(() -> rights);
+            when(mps.authorized(anyString())).thenReturn(true);
+            when(fields.canView(anyString(), anyString())).thenReturn(true);
+            var first = new MpsOrder();
+            first.id = 1L;
+            var second = new MpsOrder();
+            second.id = 2L;
+            when(mps.visibleOrderIds(true)).thenReturn(List.of(1L, 2L));
+            when(mps.visibleOrderIds(false)).thenReturn(List.of(2L));
+            when(orders.selectList(any())).thenReturn(List.of(first, second), List.of(second));
+            var field = new PageDesignService.Field("ext_7", "优先级", PageDesignService.Kind.NUMBER, null, null,
+                    true, true, true, false, true);
+            var column = new PageDesignService.Visible(field, false, false, List.of());
+            when(design.schema("mpsOrder")).thenReturn(new PageDesignService.Schema(1, List.of(column), List.of(), null));
+            doAnswer(call -> {
+                List<MpsCostVO> heads = call.getArgument(1);
+                heads.forEach(head -> head.setExtensions(Map.of("ext_7", List.of(head.getId() == 1L ? "2" : "10"))));
+                return null;
+            }).when(design).fill(eq("mpsOrder"), anyList());
+            // 未提交排序方向时不可执行。恢复方向后，数值 2 排在 10 之前。
+            var query = new MpsCostQueryDTO();
+            query.setPageNum(1L);
+            query.setPageSize(1L);
+            query.setSourceSort("ext_7");
+            assertThrows(BusinessException.class, () -> service.queryPage(query));
+            query.setSourceAsc(true);
+            assertEquals(1L, service.queryPage(query).getList().getFirst().getId());
+            assertEquals(List.of("10"), service.export(query).columns().getFirst().values());
+            rights.setPermissionList(List.of("mps:cost:query", "mps:cost:export", "mps:order:query"));
+            assertThrows(BusinessException.class, () -> service.export(query));
+        } finally {
+            RequestUtil.remove();
+        }
+    }
 
     /**
      * 开放两类采购入口 -> 分别撤回一项必要来源字段 -> 验证计价来源在查询前已被排除。

@@ -21,6 +21,8 @@ import com.diluxue.diplus.boot.module.business.cost.domain.entity.MpsCostEntity;
 import com.diluxue.diplus.boot.module.business.cost.domain.vo.MpsCostExcelVO;
 import com.diluxue.diplus.boot.module.business.cost.domain.vo.MpsCostLineVO;
 import com.diluxue.diplus.boot.module.business.cost.domain.vo.MpsCostVO;
+import com.diluxue.diplus.boot.module.business.cost.share.service.CostShareService;
+import org.springframework.beans.factory.ObjectProvider;
 import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
 import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemDao;
 import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemEntity;
@@ -46,6 +48,8 @@ import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperatio
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.boot.module.system.design.PageWorkbook;
+import com.diluxue.diplus.boot.module.business.reportnote.domain.dto.ReportNoteDTO;
+import com.diluxue.diplus.boot.module.business.reportnote.service.ReportNotes;
 import com.diluxue.diplus.boot.module.system.user.dao.UserDao;
 import com.diluxue.diplus.boot.module.system.user.domain.entity.UserEntity;
 import java.math.BigDecimal;
@@ -107,6 +111,7 @@ public class MpsCostService {
     private final MpsStepDao steps;
     private final MpsLineDao mpsLines;
     private final MpsCostDao costs;
+    private final ObjectProvider<CostShareService> shares;
     private final UserDao users;
     private final MaterialItemDao materials;
     private final SupplyDao supply;
@@ -117,6 +122,9 @@ public class MpsCostService {
     private final DataScopeResolver resolver;
     private final FieldAccess fields;
     private final PageDesignService design;
+    /** 备注使用单独的资源与版本，不得更新制单。 */
+    private static final String NOTE = "mpsCostNote";
+    private final ReportNotes notes;
 
     /** 静态列和制单动态列共用一份可见结果。 */
     public record Sheet(List<MpsCostExcelVO> rows, List<DynamicColumn> columns) {}
@@ -722,6 +730,8 @@ public class MpsCostService {
         // 持有制单排他锁后重新读取事件状态，防止并发双写
         var last = latest(doc.id);
         validate(input, doc.version, last, confirm);
+        // 与分摊建单共用制单锁，释放有效分摊前禁止撤销核算。
+        if (!confirm) shares.getObject().assertMpsFree(doc.id);
         // 历史撤销不能把冲销后的新成本记成旧版本
         var result = confirm ? collect(doc) : last.getResult();
         var access = accessible(result.sources());
@@ -777,6 +787,10 @@ public class MpsCostService {
         // 过滤条件不能间接探测隐藏字段
         authorize();
         PageUtil.validateHeaders(query);
+        check(query.getNoteSort() == null || query.getHeaderSort() == null && query.getSourceSort() == null, "只能指定一种排序");
+        check(query.getSourceSort() == null && query.getSourceAsc() == null
+                || StringUtils.isNotBlank(query.getSourceSort()) && query.getSourceAsc() != null
+                && query.getHeaderSort() == null, "请选择一种排序并指定方向");
         if (StringUtils.isNotBlank(query.getKeyword())) require(see(COST, "number") && mps.authorized("number"));
         if (query.getConfirmed() != null) require(see(COST, "confirmed"));
         if (query.getStartDate() != null || query.getEndDate() != null) require(see(COST, "date") && mps.authorized("date"));
@@ -819,6 +833,19 @@ public class MpsCostService {
         }
         // 默认倒序，以主键作为同值稳定排序依据
         rows.sort(Comparator.comparing(MpsCostVO::getId).reversed());
+        if (export || noteQuery(query)) attachNotes(rows);
+        if (noteQuery(query)) {
+            notes.restrict(NOTE, rows, MpsCostVO::getNote, query.getNoteFilter(), query.getNoteSort(), query.getNoteAsc());
+        }
+        // 只在导出或按来源排序时读取全部制单动态值，排序必须先于分页。
+        if (export || query.getSourceSort() != null) {
+            for (int start = 0; start < rows.size(); start += 500) {
+                design.fill(MPS, rows.subList(start, Math.min(start + 500, rows.size())));
+            }
+        }
+        if (query.getSourceSort() != null) {
+            PageWorkbook.sortRows(rows, design.schema(MPS), query.getSourceSort(), query.getSourceAsc(), MpsCostVO::getExtensions);
+        }
         var order = query.getHeaderSort();
         if (order != null) {
             // 金额和数量按精确小数比较，日期和文本按页面格式
@@ -830,6 +857,26 @@ public class MpsCostService {
         return rows;
     }
 
+    /** 仅备注条件需要在分页前读取全部备注。 */
+    private static boolean noteQuery(MpsCostQueryDTO query) {
+        return StringUtils.isNotBlank(query.getNoteFilter()) || query.getNoteSort() != null || query.getNoteAsc() != null;
+    }
+
+    /** 不依赖末次核算事件，确认和撤销均保留制单行备注。 */
+    private void attachNotes(List<MpsCostVO> rows) {
+        var values = notes.read(NOTE, rows.stream().map(row -> row.getId().toString()).toList());
+        rows.forEach(row -> row.setNote(values.get(row.getId().toString())));
+    }
+
+    /** 校验制单正式范围、款号及生产订单 -> 保存备注，不写核算版本。 */
+    @Transactional(rollbackFor = Exception.class)
+    public void saveNote(ReportNoteDTO input) {
+        authorize();
+        var doc = mps.get(input.getId(), true);
+        require(COST_STATES.contains(doc.status));
+        notes.save(NOTE, doc.id.toString(), input.getVersion(), input.getExtensions());
+    }
+
     /** 核验分页边界 -> 截取匹配项 -> 补齐制单动态值。 */
     @Transactional(readOnly = true)
     public PageResult<MpsCostVO> queryPage(MpsCostQueryDTO query) {
@@ -837,7 +884,8 @@ public class MpsCostService {
         var page = PageUtil.subListPage(query.getPageNum().intValue(), query.getPageSize().intValue(), find(query, false));
         page.setPageSize(query.getPageSize());
         page.setEmptyFlag(page.getList().isEmpty());
-        design.fill(MPS, page.getList());
+        if (query.getSourceSort() == null) design.fill(MPS, page.getList());
+        if (!noteQuery(query)) attachNotes(page.getList());
         return page;
     }
 
@@ -847,21 +895,18 @@ public class MpsCostService {
         require(allowed("mps:cost:export") && allowed("mps:order:export"));
         var rows = find(query, true);
         check(!rows.isEmpty(), "没有符合条件的制单");
-        // 复用主表动态扩展值和显示方式
-        for (int start = 0; start < rows.size(); start += 500) {
-            design.fill(MPS, rows.subList(start, Math.min(start + 500, rows.size())));
-        }
+        // 按最终导出顺序读取已授权的制单头字段。
         var columns = new ArrayList<DynamicColumn>();
-        for (var column : design.schema(MPS).fields()) {
-            if (column.field().detail()) continue;
+        for (var column : PageWorkbook.reportColumns(design.schema(MPS))) {
             // 同名扩展列用稳定编码区分
             var code = column.field().code();
             var values = new ArrayList<Object>(rows.size());
             for (var row : rows) {
-                values.add(PageWorkbook.display(column, row.getExtensions() == null ? null : row.getExtensions().get(code)));
+                values.add(PageWorkbook.reportText(column, row.getExtensions() == null ? null : row.getExtensions().get(code)));
             }
             columns.add(new DynamicColumn(column.field().name() + " [" + code + "]", values));
         }
+        columns.addAll(notes.columns(NOTE, rows.stream().map(MpsCostVO::getNote).toList()));
         return new Sheet(rows.stream().map(MpsCostExcelVO::from).toList(), columns);
     }
 }

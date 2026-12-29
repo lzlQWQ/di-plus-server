@@ -3,6 +3,7 @@ package com.diluxue.diplus.boot.module.business.cost.domain.vo;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.permission.FieldResource;
+import com.diluxue.diplus.boot.module.business.reportnote.service.ReportNotes;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
@@ -20,6 +21,11 @@ import lombok.Data;
 @Data
 @FieldResource(value = "mpsCost", name = "制单成本核算", purpose = FieldResource.Purpose.OUTPUT)
 public class MpsCostVO implements PageDesignService.Row {
+    /** 扩展备注继承制单范围，动态列由统一服务按当前查看权裁剪。 */
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private ReportNotes.Value note;
+
     /** 制单主键。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)

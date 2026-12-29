@@ -6,6 +6,7 @@ import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
 import com.diluxue.diplus.base.common.util.ExcelUtil;
 import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
+import com.diluxue.diplus.boot.module.business.reportnote.domain.dto.ReportNoteDTO;
 import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
 import com.diluxue.diplus.boot.module.business.cost.domain.dto.MpsCostQueryDTO;
 import com.diluxue.diplus.boot.module.business.cost.domain.dto.MpsCostUpdateDTO;
@@ -35,6 +36,16 @@ import org.springframework.web.bind.annotation.*;
 @OperateLog(recordResponseData = false)
 public class MpsCostController {
     private final MpsCostService service;
+
+    /** 核验制单归属与备注版本 -> 仅保存已授权的独立动态备注。 */
+    @PutMapping("/notes")
+    @Operation(summary = "保存制单成本扩展备注")
+    @SaCheckPermission(value = "mps:cost:query", type = "admin")
+    @RepeatSubmit
+    public ResponseDTO<Void> updateNote(@RequestBody @Valid ReportNoteDTO body) {
+        service.saveNote(body);
+        return ResponseDTO.ok();
+    }
 
     /** 筛选可见制单 -> 返回已确认结果及其版本。 */
     @GetMapping("/page")

@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.cost.share.dao.CostShareDao">
+    <!-- 锁和台账不借用额外人员查看授权。 -->
+    <sql id="scope">
+        <choose>
+            <when test="dataScope != null and dataScope.kind.name() == 'ALL'"/>
+            <when test="dataScope != null and dataScope.kind.name() == 'SELF'">
+                AND d.create_by = #{dataScope.userId}
+            </when>
+            <when test="dataScope != null and (dataScope.kind.name() == 'DEPARTMENTS' or dataScope.kind.name() == 'SELF_OR_DEPARTMENTS') and dataScope.departmentIds != null and !dataScope.departmentIds.isEmpty()">
+                AND (d.department_id IN
+                <foreach collection="dataScope.departmentIds" item="department" open="(" close=")" separator=",">#{department}</foreach>
+                <if test="dataScope.kind.name() == 'SELF_OR_DEPARTMENTS'">OR d.create_by = #{dataScope.userId}</if>)
+            </when>
+            <otherwise>AND 1 = 0</otherwise>
+        </choose>
+    </sql>
+
+    <select id="lock" resultType="long" flushCache="true" useCache="false">
+        SELECT d.id FROM mps_cost_share d WHERE d.id = #{id}
+        <include refid="scope"/>
+        FOR UPDATE
+    </select>
+
+    <!-- 来源撤销时只返回占用标记，调用方已锁定来源。 -->
+    <select id="mpsUsed" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS(SELECT 1 FROM mps_cost_share_project p JOIN mps_cost_share d ON d.id = p.share_id
+            WHERE p.mps_id = #{id} AND d.status IN ('DRAFT','APPROVED','POSTED') FOR SHARE)
+    </select>
+
+    <select id="wageUsed" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS(SELECT 1 FROM mps_cost_share WHERE active_wage = #{id} FOR SHARE)
+    </select>
+</mapper>

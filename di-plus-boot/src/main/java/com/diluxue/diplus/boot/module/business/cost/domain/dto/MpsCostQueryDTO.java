@@ -23,6 +23,22 @@ import lombok.EqualsAndHashCode;
         "number", "date", "totalQuantity", "operatorName", "operationTime", "fabricAmount", "accessoryAmount",
         "laborAmount", "cooperationAmount", "otherAmount", "totalAmount", "unitCost"})
 public class MpsCostQueryDTO extends ExtensionQuery {
+    /** 仅接受服务端确定的单一来源的可见列表字段。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Size(max = 64, groups = {Default.class, PageParam.Filter.class})
+    private String sourceSort;
+    /** 与来源字段成对提交，升序为真。 */
+    private Boolean sourceAsc;
+    /** 按授权备注单头列筛选。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Size(max = 6000, groups = {Default.class, PageParam.Filter.class})
+    private String noteFilter;
+    /** 按备注列排序，和其他排序互斥。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Size(max = 64, groups = {Default.class, PageParam.Filter.class})
+    private String noteSort;
+    /** 备注列升序为真。 */
+    private Boolean noteAsc;
     /** 从指定制单跳入。 */
     @Positive(groups = {Default.class, PageParam.Filter.class})
     @SerializeAsString

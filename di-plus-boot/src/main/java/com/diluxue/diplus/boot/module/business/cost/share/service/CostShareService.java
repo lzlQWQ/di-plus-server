@@ -1,0 +1,589 @@
+package com.diluxue.diplus.boot.module.business.cost.share.service;
+
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.domain.PageResult;
+import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.util.BizNoUtil;
+import com.diluxue.diplus.base.common.util.PageUtil;
+import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.base.module.support.audit.async.AuditEventPublisher;
+import com.diluxue.diplus.base.module.support.audit.context.AuditContextHolder;
+import com.diluxue.diplus.base.module.support.audit.event.AuditChangeSourceTypeEnum;
+import com.diluxue.diplus.base.module.support.audit.event.AuditFieldChange;
+import com.diluxue.diplus.base.module.support.audit.event.DataChangeAuditEventCommand;
+import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogActionEnum;
+import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum;
+import com.diluxue.diplus.base.module.support.datachangelog.dao.DataChangeLogDao;
+import com.diluxue.diplus.base.module.support.datachangelog.domain.dto.query.DataChangeLogQueryDTO;
+import com.diluxue.diplus.boot.module.business.cost.service.MpsCostService;
+import com.diluxue.diplus.boot.module.business.cost.share.dao.CostShareDao;
+import com.diluxue.diplus.boot.module.business.cost.share.dao.CostShareProjectDao;
+import com.diluxue.diplus.boot.module.business.cost.share.domain.dto.CostShareQueryDTO;
+import com.diluxue.diplus.boot.module.business.cost.share.domain.dto.CostShareUpdateDTO;
+import com.diluxue.diplus.boot.module.business.cost.share.domain.entity.CostShareEntity;
+import com.diluxue.diplus.boot.module.business.cost.share.domain.entity.CostShareEntity.Status;
+import com.diluxue.diplus.boot.module.business.cost.share.domain.entity.CostShareProjectEntity;
+import com.diluxue.diplus.boot.module.business.cost.share.domain.vo.CostShareVO;
+import com.diluxue.diplus.boot.module.business.finance.voucher.service.VoucherService;
+import com.diluxue.diplus.boot.module.business.mps.service.MpsService;
+import com.diluxue.diplus.boot.module.business.workpay.service.WorkpayService;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.LocalDate;
+import java.time.YearMonth;
+import java.util.*;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.BeanUtils;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+
+import static com.diluxue.diplus.boot.module.business.cost.share.domain.entity.CostShareEntity.Status.*;
+import static java.math.BigDecimal.ZERO;
+
+/** 分摊只在本单归集，凭证模块按已结转的原单取数，不修改工资或原制单金额。 */
+@Service
+@RequiredArgsConstructor
+@Slf4j
+public class CostShareService extends ServiceImpl<CostShareDao, CostShareEntity> {
+    /** 分摊主表字段。 */
+    private static final String MAIN = "costShare";
+    /** 项目逐列授权。 */
+    private static final String LINE = "costShareProject";
+    /** 普通操作范围，仅浏览时可使用人员附加查看。 */
+    private static final DataScopeTypeEnum SCOPE = DataScopeTypeEnum.COST_SHARE;
+    private final CostShareProjectDao projects;
+    private final DataScopeOperations scopes;
+    private final DataScopeResolver resolver;
+    private final FieldAccess fields;
+    private final PageDesignService design;
+    private final BizNoUtil numbers;
+    private final WorkpayService payroll;
+    private final MpsCostService costs;
+    private final MpsService mps;
+    private final ObjectProvider<VoucherService> vouchers;
+    private final AuditEventPublisher publisher;
+    private final DataChangeLogDao logs;
+
+    /** 凭证模块仅可取得已结转且有来源权限的金额。 */
+    public record Source(Long id, String number, LocalDate date, BigDecimal amount, Integer version) {}
+
+    /** 各操作显式限定源和目标状态，冲销后仅保留历史。 */
+    @RequiredArgsConstructor
+    public enum Action {
+        /** 修改备注及扩展。 */
+        UPDATE("修改备注及扩展", DRAFT, DRAFT),
+        /** 追加项目。 */
+        APPEND("追加项目", DRAFT, DRAFT),
+        /** 重算。 */
+        RECALCULATE("重算", DRAFT, DRAFT),
+        /** 费用调账。 */
+        ADJUST("费用调账", DRAFT, DRAFT),
+        /** 审核。 */
+        APPROVE("审核", DRAFT, APPROVED),
+        /** 撤审。 */
+        REVOKE("撤审", APPROVED, DRAFT),
+        /** 结转。 */
+        POST("结转", APPROVED, POSTED),
+        /** 冲销。 */
+        REVERSE("冲销", POSTED, REVERSED),
+        /** 作废。 */
+        CANCEL("作废", DRAFT, CANCELLED);
+        /** 审计动作。 */
+        final String label;
+        /** 操作前置状态。 */
+        final Status from;
+        /** 成功后的状态。 */
+        final Status to;
+    }
+
+    /** 不变量检查 -> 业务异常触发整单回滚。 */
+    private static void check(boolean ok, String message) {
+        if (!ok) throw new BusinessException(message);
+    }
+
+    /** 检查权限 -> 拒绝时不输出原单信息。 */
+    private static void permit(boolean ok) {
+        if (!ok) throw new BusinessException(UserErrorCode.NO_PERMISSION, "请检查分摊、来源及字段权限");
+    }
+
+    /** 交集校验 -> 一个必要字段不可见即拒绝本动作。 */
+    private boolean view(String resource, String... keys) {
+        return Arrays.stream(keys).allMatch(key -> fields.canView(resource, key));
+    }
+
+    /** 新增和编辑权分离 -> 对逐列授权再核实可见性。 */
+    private void writable(String resource, boolean add, String... keys) {
+        permit(view(resource, keys));
+        for (var key : keys) fields.requireEdit(add ? resource + "Create" : resource, key);
+    }
+
+    /** 原单或关联调用 -> 复核操作者当前授权。 */
+    private static void require(String action) {
+        permit(granted("cost:share:" + action));
+    }
+
+    /** 判断请求的有效动作授权 -> 可选的历史投影缺权时不回填。 */
+    private static boolean granted(String key) {
+        // 开放账号采用经过交集裁剪的身份。
+        var user = RequestUtil.getRequestUser();
+        var grants = RequestUtil.getUserPermission();
+        return user != null && (Boolean.TRUE.equals(user.getAdministratorFlag())
+                || grants != null && grants.getPermissionList() != null
+                && grants.getPermissionList().contains(key));
+    }
+
+    /** 单号及状态授权 -> 动态条件 -> 范围内分页，工资仅详情实时投影。 */
+    public PageResult<CostShareVO> queryPage(CostShareQueryDTO query) {
+        require("query");
+        // 无法对未复核的工资快照按金额排序和筛选。
+        var q = Wrappers.lambdaQuery(CostShareEntity.class);
+        query.setSortItemList(null);
+        PageUtil.applyHeaders(query, q, Map.of("number", CostShareEntity::getNumber, "date", CostShareEntity::getDate,
+                "subject", CostShareEntity::getSubject, "remark", CostShareEntity::getRemark));
+        if (query.getNumber() != null && !query.getNumber().isBlank()) {
+            permit(view(MAIN, "number"));
+            q.like(CostShareEntity::getNumber, query.getNumber().strip().replace("\\","\\\\").replace("%","\\%").replace("_","\\_"));
+        }
+        if (query.getStatus() != null) {
+            permit(view(MAIN, "status"));
+            q.eq(CostShareEntity::getStatus, query.getStatus().name());
+        }
+        design.restrict(q, MAIN, query.getExtensionFilter());
+        q.orderByDesc(CostShareEntity::getCreateTime, CostShareEntity::getId);
+        // 原始分页条件应用在受控查询中。
+        var page = super.page(PageUtil.<CostShareEntity>convert2PageQuery(query), scopes.read(q, SCOPE, CostShareEntity::getDepartmentId));
+        var rows = page.getRecords().stream().map(this::header).toList();
+        design.fill(MAIN, rows);
+        return PageUtil.convert2PageResult(page, rows);
+    }
+
+    /** 复制本单可展示字段 -> 先屏蔽所有需要复核工资来源的字段。 */
+    private CostShareVO header(CostShareEntity doc) {
+        // 明细和实时引用在详情单独读入。
+        var row = new CostShareVO();
+        BeanUtils.copyProperties(doc, row);
+        if (doc.getWageId() != null || !view(MAIN, "expense", "adjustment")) row.setAmount(null);
+        row.setWageId(null);
+        row.setWageAmount(null);
+        return row;
+    }
+
+    /** 动作先锁单头 -> 展示可用附加查看，写入与跨域取数限普通范围。 */
+    private CostShareEntity read(Long id, boolean lock, boolean display) {
+        require("query");
+        if (lock) permit(baseMapper.lock(id, resolver.resolve(SCOPE)) != null);
+        // 有效期与状态在锁后复查。
+        var q = Wrappers.lambdaQuery(CostShareEntity.class).eq(CostShareEntity::getId, id);
+        var doc = super.getOne(display ? scopes.read(q, SCOPE, CostShareEntity::getDepartmentId)
+                : scopes.query(q, SCOPE, CostShareEntity::getDepartmentId));
+        permit(doc != null);
+        return doc;
+    }
+
+    /** 原单已验证 -> 使用项目主键作为确定的尾差顺序。 */
+    private List<CostShareProjectEntity> items(Long id) {
+        return projects.selectList(Wrappers.lambdaQuery(CostShareProjectEntity.class)
+                .eq(CostShareProjectEntity::getShareId, id).orderByAsc(CostShareProjectEntity::getId));
+    }
+
+    /** 复核工资记录、月份和金额 -> 首次固化快照，后续操作必须匹配。 */
+    private String wage(CostShareEntity doc, boolean lock) {
+        if (doc.getWageId() == null) return null;
+        permit(view(MAIN, "wageId", "wageNumber", "wageAmount", "date"));
+        // 只接收已结转的同月工资。
+        var wage = payroll.wage(doc.getWageId(), lock);
+        check(YearMonth.from(doc.getDate()).toString().equals(wage.month()), "工资归属月份不符");
+        check(wage.amount().signum() > 0 && wage.amount().stripTrailingZeros().scale() <= 2, "工资金额须为正且精确到分");
+        if (doc.getWageVersion() == null) {
+            doc.setWageVersion(wage.version());
+            doc.setWageAmount(wage.amount());
+        } else {
+            check(doc.getWageVersion().equals(wage.version()) && doc.getWageAmount().compareTo(wage.amount()) == 0,
+                    "工资已变化，请复核原单");
+        }
+        return wage.number();
+    }
+
+    /** 制单来源复核 -> 已确认核算快照写入项目，后续不得以新试算覆盖。 */
+    private String verify(CostShareProjectEntity row, boolean lock, boolean fresh) {
+        if (row.getMpsId() == null) return null;
+        permit(view(LINE, "mpsId", "number", "cost", "quantity"));
+        RequestUtil.requireOpenRoute("GET /openapi/mps/cost/{id}");
+        if (lock) mps.get(row.getMpsId(), true);
+        // queryDetail 统一复核用料、仓库、加工和制单权限。
+        var source = costs.queryDetail(row.getMpsId());
+        permit(source.getNumber() != null && Boolean.TRUE.equals(source.getCanOperate()));
+        if (fresh) {
+            check(Boolean.TRUE.equals(source.getConfirmed()) && Boolean.FALSE.equals(source.getChanged())
+                    && source.getTotalAmount() != null && source.getTotalQuantity() != null,
+                    "仅可引用已确认且无变化的制单核算");
+            if (row.getRevision() == null) {
+                row.setRevision(source.getRevision());
+                row.setCost(new BigDecimal(source.getTotalAmount()));
+                row.setQuantity(new BigDecimal(source.getTotalQuantity()));
+            }
+            check(row.getRevision().equals(source.getRevision()) && row.getCost().signum() >= 0
+                    && row.getQuantity().signum() > 0, "制单版本、数量或成本异常");
+        }
+        return source.getNumber();
+    }
+
+    /** 复核来源 -> 仅返回可见成本，历史释放后不再借原单读取敏感引用。 */
+    @Transactional(readOnly = true)
+    public CostShareVO queryDetail(Long id) {
+        // 原单和来源复核通过才查询状态变更摘要。
+        var result = detail(read(id, false, true));
+        if (view(MAIN, "status", "history") && granted("support:dataChangeLog:query")) {
+            // 只投影本单的操作及发生时间，不输出审计详情。
+            var query = new DataChangeLogQueryDTO();
+            query.setBusinessType(DataChangeLogBusinessTypeEnum.COST_SHARE_VALUE);
+            query.setTargetDataId(id);
+            result.setHistory(logs.queryByTarget(new Page<>(1, 100, false), query).stream()
+                    .map(event -> new CostShareVO.History(event.getOccurTime(), event.getOperation())).toList());
+        }
+        RequestUtil.verifyCurrentSession();
+        return result;
+    }
+
+    /** 普通单据范围内读取 -> 导入仅限可改草稿 -> 复核来源及持久化行键。 */
+    @Transactional(readOnly = true)
+    public CostShareVO workbook(Long id, boolean writing) {
+        require(writing ? "import" : "export");
+        permit(view(MAIN, "projects", "status"));
+        // 排除只能通过关联本人额外查看的记录。
+        var doc = read(id, false, false);
+        if (writing) {
+            require("update");
+            writable(MAIN, false, "projects");
+            check(DRAFT.name().equals(doc.getStatus()), "仅待摊单可导入项目动态列");
+        }
+        if (doc.getWageId() != null) permit(view(MAIN, "wageId", "wageNumber", "wageAmount", "date"));
+        var row = detail(doc);
+        check(!row.getProjects().isEmpty(), "没有可处理的项目明细");
+        RequestUtil.verifyCurrentSession();
+        return row;
+    }
+
+    /** 已验证单头 -> 当前来源投影 -> 填充主表和项目授权动态值。 */
+    private CostShareVO detail(CostShareEntity doc) {
+        // 终态引用可能已撤销，禁止依据旧授权继续读取。
+        var id = doc.getId();
+        var row = header(doc);
+        design.fill(MAIN, List.of(row));
+        boolean active = !Set.of(REVERSED.name(), CANCELLED.name()).contains(doc.getStatus());
+        if (active && doc.getWageId() != null && view(MAIN, "wageId", "wageNumber", "wageAmount", "date")) {
+            row.setWageNumber(wage(doc, false));
+            row.setWageId(doc.getWageId());
+            row.setWageAmount(doc.getWageAmount());
+            if (view(MAIN, "expense", "adjustment")) row.setAmount(doc.getAmount());
+        }
+        if (!view(MAIN, "projects")) return row;
+        // 禁止通过分摊结果反推无权来源。
+        var result = new ArrayList<CostShareVO.Project>();
+        for (var item : items(id)) {
+            if (!active && item.getMpsId() != null) continue;
+            var project = new CostShareVO.Project();
+            BeanUtils.copyProperties(item, project);
+            project.setNumber(verify(item, false, false));
+            if (row.getAmount() == null || !view(MAIN, "amount", "byQuantity")
+                    || !view(LINE, "allocated", "quantity", "cost")) {
+                project.setAllocated(null);
+            } else {
+                project.setUnitCost(item.getCost().add(item.getAllocated()).divide(item.getQuantity(), 8, RoundingMode.HALF_UP));
+                if (view(LINE, "unitCost", "quote") && item.getQuote() != null) {
+                    project.setVariance(project.getUnitCost().subtract(item.getQuote()));
+                }
+            }
+            result.add(project);
+        }
+        design.fillRows(MAIN, id, "projects", result, CostShareVO.Project::getId);
+        row.setProjects(result);
+        return row;
+    }
+
+    /** 校验待摊原值 -> 持工资锁占用 -> 追加单头、扩展及审计。 */
+    @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
+    public Long create(CostShareUpdateDTO.Add input) {
+        RequestUtil.verifyCurrentSession();
+        require("query");
+        require("add");
+        writable(MAIN, true, "date", "subject", "expense");
+        if (input.getRemark() != null) writable(MAIN, true, "remark");
+        if (input.getWageId() != null) writable(MAIN, true, "wageId");
+        // 创建人和建单部门均由登录态决定。
+        var doc = new CostShareEntity();
+        doc.setDepartmentId(RequestUtil.getRequestUser().getDepartmentId());
+        check(doc.getDepartmentId() != null, "请先配置建单部门");
+        // 仅部门授权时不得在未获授权的当前部门建单或占用工资。
+        var scope = resolver.resolve(SCOPE);
+        permit(switch (scope.kind()) {
+            case ALL, SELF, SELF_OR_DEPARTMENTS -> true;
+            case DEPARTMENTS -> scope.departmentIds().contains(doc.getDepartmentId());
+            default -> false;
+        });
+        doc.setDate(input.getDate());
+        doc.setSubject(input.getSubject().strip());
+        doc.setExpense(input.getExpense());
+        doc.setRemark(input.getRemark());
+        doc.setStatus(DRAFT.name());
+        doc.setVersion(0);
+        doc.setByQuantity(true);
+        doc.setWageId(input.getWageId());
+        doc.setWageAmount(ZERO);
+        doc.setAdjustment(ZERO);
+        wage(doc, true);
+        if (doc.getWageId() != null) assertWageFree(doc.getWageId());
+        total(doc);
+        design.validateRequired(MAIN, doc, null);
+        doc.setNumber(numbers.generateOrderNo(BizOrderTypeEnum.COST_SHARE));
+        try {
+            check(super.save(doc), "生成待摊单失败");
+        } catch (DuplicateKeyException ex) {
+            throw new BusinessException("该工资已占用或单号重复，请刷新列表");
+        }
+        design.save(MAIN, doc.getId(), input.getExtensions(), true);
+        RequestUtil.verifyCurrentSession();
+        record(doc, "生成待摊", null);
+        return doc.getId();
+    }
+
+    /** 原费用加工资及有符号调账额 -> 校验本币金额范围。 */
+    static void total(CostShareEntity doc) {
+        doc.setAmount(doc.getExpense().add(doc.getWageAmount()).add(doc.getAdjustment()));
+        check(doc.getAmount().signum() > 0 && doc.getAmount().compareTo(BigDecimal.TEN.pow(16)) < 0,
+                "待摊金额须为正且整数部分不超过16位");
+    }
+
+    /** 已锁定工资单 -> 检查所有部门的有效分摊，禁止反向释放。 */
+    public void assertWageFree(Long wageId) {
+        check(!baseMapper.wageUsed(wageId), "工资仍被成本分摊占用，请先作废或冲销分摊单");
+    }
+
+    /** 已锁定制单 -> 阻止撤销在用核算修订。 */
+    public void assertMpsFree(Long mpsId) {
+        check(!baseMapper.mpsUsed(mpsId), "核算结果仍用于成本分摊，请先作废或冲销分摊单");
+    }
+
+    /** 复核来源状态 -> 仅允许作废凭证只读反查已冲销单据。 */
+    static boolean voucherEligible(String status, boolean lock) {
+        return POSTED.name().equals(status) || !lock && REVERSED.name().equals(status);
+    }
+
+    /** 凭证模板引用 -> 核实动作权、来源和本币总额，写入时只允许已结转单据。 */
+    public Source voucher(Long id, boolean lock) {
+        require("voucher");
+        RequestUtil.requireOpenRoute("GET /openapi/cost/share/{id}");
+        permit(view(MAIN, "number", "date", "status", "amount", "expense", "adjustment", "projects", "byQuantity"));
+        // 来源版本由凭证服务与请求一并校验。
+        var doc = read(id, lock, false);
+        check(voucherEligible(doc.getStatus(), lock), "仅已结转分摊单可以制证");
+        if (REVERSED.name().equals(doc.getStatus())) {
+            // 已释放的来源可能被重新审核；只读反查必须复核原工资及原制单修订，禁止用新值替代旧值。
+            if (doc.getWageId() != null) {
+                permit(view(MAIN, "wageId", "wageNumber", "wageAmount"));
+                payroll.verifyWageHistory(doc.getWageId());
+            }
+            for (var item : items(id)) {
+                if (item.getMpsId() == null) continue;
+                permit(view(LINE, "mpsId", "number", "cost", "quantity"));
+                RequestUtil.requireOpenRoute("GET /openapi/mps/cost/{id}/history");
+                permit(costs.queryHistory(item.getMpsId()).stream().anyMatch(event ->
+                        item.getRevision().equals(event.getRevision()) && Boolean.TRUE.equals(event.getConfirmed())
+                        && event.getNumber() != null && event.getTotalAmount() != null && event.getTotalQuantity() != null));
+            }
+        } else {
+            wage(doc, lock);
+            // 作废凭证等释放操作需保留原单授权检查，不能因实时试算变化阻断撤回。
+            for (var row : items(id)) verify(row, lock, lock);
+        }
+        RequestUtil.verifyCurrentSession();
+        return new Source(id, doc.getNumber(), doc.getDate(), doc.getAmount(), doc.getVersion());
+    }
+
+    /** 按累计权重计算到分 -> 当前行取相邻累计值差，避免负尾差，合计严格等于待摊金额。 */
+    static void allocate(List<CostShareProjectEntity> rows, BigDecimal amount, boolean quantity) {
+        // 排序已由调用方按项目主键保证。
+        var base = rows.stream().map(row -> quantity ? row.getQuantity() : row.getCost()).reduce(ZERO, BigDecimal::add);
+        check(base.signum() > 0, "分摊基数必须大于零");
+        // 仅累计值舍入，零权重行不会承担尾差。
+        var weight = ZERO;
+        // 前一行累计应摊值，计算相邻行差额后再推进。
+        var previous = ZERO;
+        for (var row : rows) {
+            weight = weight.add(quantity ? row.getQuantity() : row.getCost());
+            // 当前累计金额按分四舍五入，不能对单行权重提前舍入。
+            var current = amount.multiply(weight).divide(base, 2, RoundingMode.HALF_UP);
+            row.setAllocated(current.subtract(previous));
+            previous = current;
+        }
+    }
+
+    /** 固化新项目 -> 已有制单直接取核算，独立项目校验自录基础成本。 */
+    private CostShareProjectEntity project(Long id, CostShareUpdateDTO.Project input) {
+        // 两类来源只能选一种。
+        var row = new CostShareProjectEntity();
+        row.setShareId(id);
+        row.setVersion(0);
+        row.setAllocated(ZERO);
+        if (input.getQuote() != null) {
+            writable(LINE, true, "quote");
+            row.setQuote(input.getQuote());
+        }
+        if (input.getMpsId() == null) {
+            writable(LINE, true, "project", "quantity", "cost");
+            check(input.getProject() != null && !input.getProject().isBlank() && input.getQuantity() != null
+                    && input.getCost() != null, "请填写独立项目、制造数量和成本");
+            row.setProject(input.getProject().strip());
+            row.setQuantity(input.getQuantity());
+            row.setCost(input.getCost());
+        } else {
+            writable(LINE, true, "mpsId");
+            check(input.getProject() == null && input.getQuantity() == null && input.getCost() == null,
+                    "制单成本和数量由核算结果提供");
+            row.setMpsId(input.getMpsId());
+            verify(row, true, true);
+        }
+        try {
+            check(projects.insert(row) == 1, "保存项目失败");
+        } catch (DuplicateKeyException ex) {
+            throw new BusinessException("同一制单或项目不能重复分摊");
+        }
+        return row;
+    }
+
+    /** 主表动态值和备注按差异更新 -> 仅保存本单所属行扩展。 */
+    private void edit(CostShareEntity doc, List<CostShareProjectEntity> rows, CostShareUpdateDTO.Edit input) {
+        // 原件用于校验历史空值。
+        var old = new CostShareEntity();
+        BeanUtils.copyProperties(doc, old);
+        if (input.getRemark() != null) {
+            writable(MAIN, false, "remark");
+            doc.setRemark(input.getRemark());
+        }
+        design.validateRequired(MAIN, doc, old);
+        // 区分纯扩展变化和无差异提交。
+        boolean changed = design.save(MAIN, doc.getId(), input.getExtensions(), false);
+        if (input.getProjects() != null && !input.getProjects().isEmpty()) {
+            writable(MAIN, false, "projects");
+            // 只有当前单据的项目可以修改扩展列。
+            var keys = input.getProjects().stream().map(CostShareUpdateDTO.Patch::getId).toList();
+            permit(keys.stream().distinct().count() == keys.size()
+                    && rows.stream().map(CostShareProjectEntity::getId).toList().containsAll(keys));
+            changed |= design.saveRowChanges(MAIN, doc.getId(), "projects", input.getProjects(), keys, keys, Set.of());
+        }
+        check(changed || !Objects.equals(old.getRemark(), doc.getRemark()), "没有需要保存的变更");
+    }
+
+    /** 追加、调账或切换基数 -> 依次重算全部项目，并核对各行版本。 */
+    private void calculate(CostShareEntity doc, List<CostShareProjectEntity> rows, CostShareUpdateDTO input) {
+        if (input instanceof CostShareUpdateDTO.Append append) {
+            writable(MAIN, false, "projects");
+            check(append.getProjects().size() + rows.size() <= 100, "每单最多100个项目");
+            // 新分配主键按提交顺序配对，动态列不以显示序号定位。
+            var added = append.getProjects().stream().map(item -> project(doc.getId(), item)).toList();
+            // 主键生成后才提交新增动态字段。
+            var ids = added.stream().map(CostShareProjectEntity::getId).toList();
+            design.saveRowChanges(MAIN, doc.getId(), "projects", append.getProjects(),
+                    Collections.nCopies(added.size(), null), ids, Set.of());
+            rows = items(doc.getId());
+        } else if (input instanceof CostShareUpdateDTO.Adjustment adj) {
+            writable(MAIN, false, "adjustment", "reason");
+            doc.setAdjustment(adj.getAdjustment());
+            doc.setReason(adj.getReason().strip());
+            total(doc);
+            if (rows.isEmpty()) return;
+        } else if (input instanceof CostShareUpdateDTO.Calculation calc) {
+            writable(MAIN, false, "byQuantity");
+            doc.setByQuantity(calc.getByQuantity());
+        }
+        allocate(rows, doc.getAmount(), doc.getByQuantity());
+        for (var row : rows) {
+            // 主单已锁定，明细继承范围并显式限制归属。
+            var patch = new CostShareProjectEntity();
+            patch.setAllocated(row.getAllocated());
+            patch.setVersion(row.getVersion());
+            check(projects.update(patch, Wrappers.lambdaUpdate(CostShareProjectEntity.class)
+                    .eq(CostShareProjectEntity::getId, row.getId())
+                    .eq(CostShareProjectEntity::getShareId, doc.getId())) == 1, "项目已变化，请刷新重试");
+        }
+    }
+
+    /** 锁定主单 -> 校验动作、来源和版本 -> 执行业务与条件更新 -> 成功后留痕。 */
+    @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
+    public void change(CostShareUpdateDTO input, Action action) {
+        RequestUtil.verifyCurrentSession();
+        require(action.name().toLowerCase(Locale.ROOT));
+        permit(view(MAIN, "status", "projects", "expense", "adjustment", "amount", "byQuantity")
+                && view(LINE, "cost", "quantity", "allocated"));
+        // 初始状态与版本来自持锁后的原单。
+        var doc = read(input.getId(), true, false);
+        check(doc.getVersion().equals(input.getVersion()) && action.from.name().equals(doc.getStatus()),
+                "分摊单已变化或状态不允许，请刷新重试");
+        wage(doc, true);
+        var rows = items(doc.getId());
+        // 撤审、冲销和作废允许释放已发生业务变化的来源，仍须通过来源权限。
+        boolean fresh = action != Action.REVERSE && action != Action.REVOKE && action != Action.CANCEL;
+        for (var row : rows) verify(row, true, fresh);
+        switch (action) {
+            case UPDATE -> edit(doc, rows, (CostShareUpdateDTO.Edit) input);
+            case APPEND, ADJUST, RECALCULATE -> calculate(doc, rows, input);
+            case APPROVE, POST -> check(!rows.isEmpty() && rows.stream().map(CostShareProjectEntity::getAllocated)
+                    .reduce(ZERO, BigDecimal::add).compareTo(doc.getAmount()) == 0, "请先补齐分摊项目并核实金额");
+            case REVERSE -> vouchers.getObject().requireReleased(doc.getId());
+            case REVOKE, CANCEL -> { /* 仅推进状态并释放对应占用。 */ }
+        }
+        // 带实体更新交给乐观锁插件核验并递增版本，受影响行数必须为一。
+        var q = Wrappers.lambdaUpdate(CostShareEntity.class).eq(CostShareEntity::getId, doc.getId())
+                .eq(CostShareEntity::getStatus, action.from.name());
+        doc.setStatus(action.to.name());
+        doc.setId(null);
+        check(super.update(doc, scopes.update(q, SCOPE, CostShareEntity::getDepartmentId)), "分摊状态已变化，请刷新重试");
+        doc.setId(input.getId());
+        RequestUtil.verifyCurrentSession();
+        record(doc, action.label, action.from.name());
+    }
+
+    /** 仅保留状态及版本差异 -> 事务提交后发布，回滚不产生成功事件。 */
+    private void record(CostShareEntity doc, String verb, String before) {
+        // 审计摘要不包含金额、工资、人员、报价或动态字段原文。
+        var changes = new ArrayList<AuditFieldChange>();
+        if (!Objects.equals(before, doc.getStatus())) {
+            changes.add(AuditFieldChange.builder().field("status").label("分摊状态")
+                    .before(before).after(doc.getStatus()).build());
+        }
+        changes.add(AuditFieldChange.builder().field("version").label("版本")
+                .before(before == null ? null : Integer.toString(doc.getVersion() - 1))
+                .after(doc.getVersion().toString()).build());
+        // 只有新建操作没有上一个业务状态。
+        var action = before == null ? DataChangeLogActionEnum.INSERT : DataChangeLogActionEnum.UPDATE;
+        // 外部应用请求不得冒充管理端人员操作。
+        var source = RequestUtil.getOpenAccount() == null ? AuditChangeSourceTypeEnum.HUMAN : AuditChangeSourceTypeEnum.THIRD_PARTY;
+        // 在事务提交前冻结操作身份和差异。
+        var event = new DataChangeAuditEventCommand(AuditContextHolder.get(), doc.getId(),
+                DataChangeLogBusinessTypeEnum.COST_SHARE.getValue(), action.getValue(), source.getValue(),
+                null, verb, null, null, null, null, verb, changes);
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            /** 提交成功 -> 发送冻结的动作摘要。 */
+            @Override
+            public void afterCommit() {
+                publisher.publish(event);
+                log.info("成本分摊 - {}, 单据: {}", verb, event.targetDataId());
+            }
+        });
+    }
+}
