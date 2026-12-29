@@ -8,12 +8,20 @@ import com.baomidou.mybatisplus.core.MybatisXMLMapperBuilder;
 import org.apache.ibatis.io.Resources;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemTechVO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemVO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductSetPartVO;
+import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemTechService;
+import com.diluxue.diplus.boot.module.business.quality.domain.vo.QualityCriterionVO;
+import com.diluxue.diplus.boot.module.business.quality.service.QualityCriterionService;
 import com.diluxue.diplus.boot.module.business.design.controller.admin.PageRecordController;
 import com.diluxue.diplus.boot.module.system.design.WebhookPayload.Source;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.BeanFactory;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -30,7 +38,8 @@ import static org.mockito.Mockito.*;
  */
 class PrintPreviewServiceTest {
     private final ObjectMapper json = new ObjectMapper();
-    private final WebhookPayload renderer = spy(new WebhookPayload(json, null, null, null, null, null, null, null, null, null, null, null));
+    private final FieldAccess access = mock(FieldAccess.class);
+    private final WebhookPayload renderer = spy(new WebhookPayload(json, access, null, null, null, null, null, null, null, null, null, null));
     private final PageRecords records = mock(PageRecords.class);
     private final WebhookService sources = mock(WebhookService.class);
     private final PrintPreviewService service = new PrintPreviewService(records, sources, renderer, json);
@@ -72,6 +81,102 @@ class PrintPreviewServiceTest {
         RequestUtil.setRequestUser(mock(RequestUser.class));
         assertThrows(BusinessException.class, () -> service.preview(PageModule.productItem, List.of(1L)));
         verifyNoInteractions(records, sources);
+    }
+
+    /** 只授予指定的只读业务字段，实际执行目录投影。 */
+    private void view(String resource, String key, String label) {
+        when(access.canView(resource, key)).thenReturn(true);
+        when(access.definition(resource, key)).thenReturn(new FieldAccess.Definition(resource, resource, key, label, false));
+    }
+
+    @Test
+    void criterionUsesOriginalDetailAndKeepsWebhookClosed() throws Exception {
+        var module = PageModule.qualityCriterion;
+        var key = module.name();
+        view(key, "kind", "类型");
+        view(key, "name", "名称");
+        view(key, "disabledFlag", "停用");
+        view(key, "physicalType", "物测类别");
+        view(key, "parentId", "所属上级");
+        view(key, "extraParentIds", "其他上级");
+        var detail = new QualityCriterionVO();
+        detail.setId(8L);
+        detail.setKind("ITEM");
+        detail.setDisabledFlag(false);
+        detail.setName("色牢度");
+        detail.setPhysicalType("FABRIC");
+        detail.setParentId(123456L);
+        detail.setParentName("物测");
+        detail.setExtraParentIds(List.of(987654L, 987655L));
+        detail.setExtraParentNames(List.of("复检", "抽检"));
+        detail.setRemark("SECRET");
+        var beans = mock(BeanFactory.class);
+        var original = mock(QualityCriterionService.class);
+        when(beans.getBean(QualityCriterionService.class)).thenReturn(original);
+        when(original.detail(8L)).thenReturn(detail);
+        var business = new WebhookSources(beans, json, access);
+        when(records.schema(module)).thenReturn(schema);
+        when(sources.loaded(eq(key), eq(8L), anySet())).thenAnswer(call -> business.load(key, 8L, call.getArgument(2)));
+        assertTrue(renderer.catalog(key, schema).isEmpty());
+        var result = service.preview(module, List.of(8L));
+        assertTrue(result.documents().getFirst().fields().contains(new PrintPreviewService.Cell("状态", "启用")));
+        var values = result.documents().getFirst().fields().stream().map(PrintPreviewService.Cell::value).toList();
+        assertTrue(values.containsAll(List.of("检验项目", "色牢度", "物测", "面料", "复检、抽检")), values.toString());
+        assertFalse(result.toString().contains("SECRET"));
+        assertFalse(result.toString().contains("123456"));
+        assertFalse(result.toString().contains("987654"));
+        verify(original).detail(8L);
+        verify(records, never()).printSchema(any(), anyList());
+    }
+
+    @Test
+    void standardPackUsesOnlyVisibleChildLabelsAndRejectsMissingLinks() throws Exception {
+        var ids = List.of(2L);
+        view("productItem", "parts", "套装组成明细");
+        view("productItem", "name", "款名");
+        view("productItemTechStandard", "name", "包装名称");
+        view("productItemTechStandard", "packPartId", "适用子款");
+        var catalog = renderer.catalog("productItem", schema);
+        assertFalse(catalog.containsKey("techStandard.packPartId"));
+        assertFalse(catalog.containsKey("parts.childCode"));
+        // 通过真实技术资料聚合校验长整型主键、行序与隐藏的组成字段。
+        var main = new ProductItemTechVO.Row();
+        main.setName("纸盒");
+        var child = new ProductItemTechVO.Row();
+        child.setName("袋");
+        child.setPackPartId(9007199254740993L);
+        var pack = new ProductItemTechVO();
+        pack.setRows(List.of(main, child));
+        var part = new ProductSetPartVO();
+        part.setId(child.getPackPartId());
+        part.setChildItemId(456L);
+        part.setChildName("上衣");
+        part.setChildCode("SECRET");
+        var item = new ProductItemVO();
+        item.setId(2L);
+        item.setParts(List.of(part));
+        var beans = mock(BeanFactory.class);
+        var tech = mock(ProductItemTechService.class);
+        when(beans.getBean(ProductItemTechService.class)).thenReturn(tech);
+        when(tech.queryWebhook(2L, "standard", java.util.Set.of("name"))).thenReturn(pack);
+        var business = new WebhookSources(beans, json, access);
+        when(records.printSchema(PageModule.productItem, ids)).thenReturn(schema);
+        when(sources.loaded(eq("productItem"), eq(2L), anySet()))
+                .thenAnswer(call -> business.withTechnicalRows(item, 2L, call.getArgument(2)));
+        var result = service.preview(PageModule.productItem, ids);
+        var section = result.documents().getFirst().sections().stream().filter(s -> s.title().equals("款号标准包装")).findFirst().orElseThrow();
+        assertEquals("适用子款", section.columns().getFirst());
+        assertEquals(List.of(List.of("主包装", "纸盒"), List.of("上衣", "袋")), section.rows());
+        assertFalse(result.toString().contains("SECRET"));
+        assertFalse(result.toString().contains("9007199254740993"));
+        part.setOwnerSetId(7L);
+        assertThrows(BusinessException.class, () -> service.preview(PageModule.productItem, ids));
+        item.setParts(List.of());
+        assertThrows(BusinessException.class, () -> service.preview(PageModule.productItem, ids));
+        // 普通款只含主包装时仍可预览，且不出现子款列。
+        pack.setRows(List.of(main));
+        var ordinary = service.preview(PageModule.productItem, ids).documents().getFirst().sections().getFirst();
+        assertEquals(List.of(List.of("纸盒")), ordinary.rows());
     }
 
     @Test

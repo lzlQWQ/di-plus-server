@@ -102,6 +102,10 @@ import com.diluxue.diplus.boot.module.business.task.service.OrderTaskService;
 import com.diluxue.diplus.boot.module.business.finished.service.FinishedInspectionService;
 import com.diluxue.diplus.boot.module.business.material.pricing.service.MaterialPricingService;
 import com.diluxue.diplus.boot.module.business.quality.service.QualityPlanService;
+import com.diluxue.diplus.boot.module.business.quality.service.QualityCriterionService;
+import com.diluxue.diplus.boot.module.business.quality.constant.CriterionKind;
+import com.diluxue.diplus.boot.module.business.quality.constant.PhysicalType;
+import com.diluxue.diplus.boot.module.business.quality.domain.vo.QualityCriterionVO;
 import com.diluxue.diplus.boot.module.business.task.domain.vo.OrderTaskVO;
 import com.diluxue.diplus.boot.module.business.finished.domain.vo.FinishedInspectionFields;
 import com.diluxue.diplus.boot.module.business.material.pricing.domain.vo.MaterialPricingVO;
@@ -149,6 +153,7 @@ public class WebhookSources {
         if (module==PageModule.finishedInspection) return FinishedInspectionFields.Edit.class;
         if (module==PageModule.materialPricing) return MaterialPricingVO.class;
         if (module==PageModule.qualityPlan) return QualityPlanVO.class;
+        if (module==PageModule.qualityCriterion) return QualityCriterionVO.class;
         if (module==PageModule.mpsOrder) return MpsFields.Edit.class;
         if (module==PageModule.noticeFabric) return NoticeFields.Fabric.class;
         if (module==PageModule.noticeAccessory) return NoticeFields.Accessory.class;
@@ -386,6 +391,14 @@ public class WebhookSources {
                     ? pricing.partDocument(id,"parts",false) : pricing.queryDetail(id);
         }
         if (module==PageModule.qualityPlan) return beans.getBean(QualityPlanService.class).detail(id);
+        // 检验项目仅用于本地打印。字段与关联名称由详情服务投影，不额外查询其他上级。
+        if (module==PageModule.qualityCriterion) {
+            require(granted(module.prefix+"print"));
+            var criterion=beans.getBean(QualityCriterionService.class).detail(id);
+            if (criterion.getKind()!=null) criterion.setKind(CriterionKind.valueOf(criterion.getKind()).getDesc());
+            if (criterion.getPhysicalType()!=null) criterion.setPhysicalType(PhysicalType.valueOf(criterion.getPhysicalType()).getDesc());
+            return criterion;
+        }
         // 使用授权裁剪的真实业务详情，禁止凭客户端来源键拼装外发内容。
         if (module==PageModule.mpsOrder) return beans.getBean(MpsService.class).webhook(id,paths);
         if (module.notice()!=null) return beans.getBean(NoticeService.class).webhook(module.notice(),id);

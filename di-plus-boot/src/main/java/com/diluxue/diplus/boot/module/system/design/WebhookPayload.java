@@ -61,12 +61,26 @@ public class WebhookPayload {
 
     /** 读取主档公开模型 -> 排除未授权字段 -> 拼入已发布动态字段。 */
     Map<String,Source> catalog(String resource,PageDesignService.Schema schema) {
+        // 禁止独立保存扩展值的业务借用通用外发载荷。
+        if (PageModule.valueOf(resource).extensionOnly()) return Map.of();
+        return describeCatalog(resource,schema);
+    }
+
+    /** 仅检验项目按实际详情模型参与本地打印，不开放通知映射。 */
+    Map<String,Source> printCatalog(PageModule module,PageDesignService.Schema schema) {
+        if (module!=PageModule.qualityCriterion) return catalog(module.name(),schema);
+        // 检验参数列表将停用标记显示为“启用 / 停用”，预览沿用列表的“状态”列名。
+        var fields=describeCatalog(module.name(),schema);
+        fields.computeIfPresent("disabledFlag",(key,field)->new Source(key,"状态",field.type()));
+        return fields;
+    }
+
+    /** 在入口已核准的资源中，按字段查看权生成可用目录。 */
+    private Map<String,Source> describeCatalog(String resource,PageDesignService.Schema schema) {
         var result=new LinkedHashMap<String,Source>();
         result.put("records",new Source("records","所选主记录","ARRAY"));
         // DTO、供应链投影和独立授权的子表共用相同的来源目录。
         PageModule module = PageModule.valueOf(resource);
-        // 原业务独立持久化扩展值时，不允许借用通用字段目录构造任何外发载荷。
-        if (module.extensionOnly()) return Map.of();
         result.put("id",new Source("id","主键","Long"));
         if (module==PageModule.mpsOrder || module.notice()!=null) productionCatalog(module,result);
         else if (module.stock()!=null || module.cooperation()!=null || module.finance()!=null
@@ -294,6 +308,11 @@ public class WebhookPayload {
             }
             // 件数、行备注等属性可被多张子表共用，保留原明细中的同名列。
             if (extra && !lineColumn.test(key)) continue;
+            // 工序金额和用料金额同属行金额，保留原用料映射，工序另需整组及计价输入授权。
+            if (module==PageModule.sampleQuote && "lineAmount".equals(key) && result.containsKey("crafts")
+                    && authorized.test("quantity") && authorized.test("price")) {
+                result.put("crafts.lineAmount",new Source("crafts.lineAmount","报价工序 / 工费（元）","String"));
+            }
             if (module==PageModule.sampleQuote && Set.of("schemePrice","schemeTotal").contains(key)) {
                 if (result.containsKey("schemes") && authorized.test("amount") && authorized.test("currency")
                         && authorized.test("exchangeRate") && (!key.equals("schemeTotal") || authorized.test("projectQty"))) {
@@ -359,8 +378,8 @@ public class WebhookPayload {
             if (!nestedVisible(resource,prefix,key)) continue;
             // 多组技术资料共用行模型，但只登记各自权限目录中的字段，文件按原图片字段授权。
             if (type.getEnclosingClass()==ProductItemTechFields.class) {
-                // 纸样文件和关联纸样主键仅供业务界面使用，不进入通知目录。
-                if ("paperFile".equals(key) || "paperId".equals(key)) continue;
+                // 纸样原件及关联纸样、包装组成主键只用于业务界面，不进入通知目录。
+                if ("paperFile".equals(key) || "paperId".equals(key) || "packPartId".equals(key)) continue;
                 if (type == ProductItemTechFields.Customer.class && "name".equals(key)
                         && !access.canView(resource,"measurements")) continue;
                 if ("approvedFlag".equals(key)) {

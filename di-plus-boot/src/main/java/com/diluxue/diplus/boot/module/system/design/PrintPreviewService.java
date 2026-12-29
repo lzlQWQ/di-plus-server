@@ -10,6 +10,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -84,6 +85,7 @@ public class PrintPreviewService {
             PageModule.orderTask,
             PageModule.materialPricing,
             PageModule.qualityPlan,
+            PageModule.qualityCriterion,
             PageModule.mpsOrder,
             PageModule.noticeFabric,
             PageModule.noticeAccessory,
@@ -185,9 +187,10 @@ public class PrintPreviewService {
         check(!ids.isEmpty() && ids.size() <= MAX_BATCH && ids.stream().allMatch(id -> id != null && id > 0)
                 && new HashSet<>(ids).size() == ids.size(), "请选择 1 至 20 条不同的已保存记录");
         // 先对选单求交并核对原范围，避免误把本人关联查看当成批量输出权。
-        var schema = records.printSchema(module, ids);
+        // 独立维护的检验项目没有通用记录入口，逐条调用原业务详情核实可见性。
+        var schema = module == PageModule.qualityCriterion ? records.schema(module) : records.printSchema(module, ids);
         // 仅使用来源字段目录，不接受浏览器提供的字段映射、内容或文件地址。
-        var catalog = payload.catalog(module.name(), schema);
+        var catalog = payload.printCatalog(module, schema);
         // 动态列及明细沿用原资源目录，显示值由统一渲染器解析。
         var mapping = layout(module, catalog);
         require(!mapping.isEmpty());
@@ -203,7 +206,8 @@ public class PrintPreviewService {
         for (int i = 0; i < ids.size(); i++) {
             // 使用原始授权投影中存在的引用显示值，不返回无标签的主键。
             var row = rendered.isArray() ? rendered.path(i) : rendered;
-            var source = module.supply() == null ? json.nullNode() : json.<JsonNode>valueToTree(documents.get(i));
+            var source = module.supply() == null && module != PageModule.productItem
+                    ? json.nullNode() : json.<JsonNode>valueToTree(documents.get(i));
             output.add(document(mapping, catalog, row, source));
         }
         // 来源标题由登记的页面提供，不接受客户端覆盖。
@@ -265,7 +269,7 @@ public class PrintPreviewService {
      * @param nodes 服务端生成的显示映射
      * @param catalog 来源标签
      * @param row 已渲染的当前单据
-     * @param source 当前授权快照，仅用于供应链标签
+     * @param source 当前授权快照，仅用于供应链和标准包装的关联显示名称
      * @return 一张单据的版式数据
      */
     private Document document(List<Node> nodes, Map<String, Source> catalog, JsonNode row, JsonNode source) {
@@ -296,7 +300,8 @@ public class PrintPreviewService {
                     // 未填的格子保留空白，不把未知值展示为零。
                     values.add(columns.stream().map(column -> line.path(column.key()).asText("")).toList());
                 }
-                sections.add(new Section(label, titles, values));
+                var section = new Section(label, titles, values);
+                sections.add("techStandard".equals(node.path()) ? standardPack(section, source, catalog) : section);
             } else {
                 // 关联主键不能直接展示，缺少授权标签时隐藏该项。
                 var value = REFERENCES.contains(node.key()) ? source.path(node.key() + "Label").asText("")
@@ -307,5 +312,43 @@ public class PrintPreviewService {
         // 不暴露只有隐藏字段的记录。
         check(!fields.isEmpty() || !sections.isEmpty(), "所选记录没有可预览的内容");
         return new Document(fields, sections);
+    }
+
+    /**
+     * 由同一快照的已授权组成行定位子款，逐行对应渲染结果。内部关联键不进入可打印内容或通知目录。
+     * @param section 已按授权删除空白列的标准包装
+     * @param source 款号详情及按原业务范围复核的技术资料
+     * @param catalog 当前用户可见字段
+     * @return 存在子包装时，在首列标明主包装或子款
+     */
+    private Section standardPack(Section section, JsonNode source, Map<String, Source> catalog) {
+        // 仅维护主包装的普通款不要求套装组成查看权。
+        var rows = source.path("techStandard");
+        require(rows.size() == section.rows().size());
+        if (rows.findValues("packPartId").stream().allMatch(JsonNode::isNull)) return section;
+        // 只取已授权名称，禁止回退到子款主键。失效组成、串款或缺少名称均整批拒绝。
+        var names = new HashMap<String, String>();
+        for (var part : source.path("parts")) {
+            if (!part.hasNonNull("id") || !part.hasNonNull("childItemId") || part.hasNonNull("ownerSetId")
+                    && !part.path("ownerSetId").asText().equals(source.path("id").asText())) continue;
+            var labels = new ArrayList<String>();
+            if (catalog.containsKey("parts.childCode") && !part.path("childCode").asText("").isBlank())
+                labels.add(part.path("childCode").asText());
+            if (catalog.containsKey("parts.childName") && !part.path("childName").asText("").isBlank())
+                labels.add(part.path("childName").asText());
+            if (!labels.isEmpty()) names.put(part.path("id").asText(), String.join(" · ", labels));
+        }
+        // 同一映射按输入行序渲染，不借用页面排序、筛选或浏览器回传的内容。
+        var titles = new ArrayList<>(section.columns());
+        titles.addFirst("适用子款");
+        for (int i = 0; i < rows.size(); i++) {
+            var row = rows.path(i);
+            var name = row.hasNonNull("packPartId") ? names.get(row.path("packPartId").asText()) : "主包装";
+            require(name != null);
+            var values = new ArrayList<>(section.rows().get(i));
+            values.addFirst(name);
+            section.rows().set(i, values);
+        }
+        return new Section(section.title(), titles, section.rows());
     }
 }
