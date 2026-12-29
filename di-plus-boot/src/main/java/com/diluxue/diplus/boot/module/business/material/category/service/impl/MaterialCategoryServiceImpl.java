@@ -341,34 +341,71 @@ public class MaterialCategoryServiceImpl extends ServiceImpl<MaterialCategoryDao
     private void validate(MaterialCategoryEntity row, MaterialCategoryEntity old) {
         // 分类只可引用有效物料类型。
         check(dictionaries.lockActiveLabel("material_kind", row.getKindId()) != null, "请选择有效的物料类型");
-        // 记录全部祖先以拒绝自引用和历史环。
-        Set<Long> visited = new HashSet<>();
-        visited.add(row.getId());
-        // 根分类没有上级，逐层锁定防止并发移动。
-        Long parent = row.getParentId();
-        while (parent != null) {
-            check(visited.add(parent), "分类不能移动到自身或下级");
-            // 上下级业务类型必须一致。
-            var ancestor = active(parent);
-            check(ancestor.getKindId().equals(row.getKindId()), "上下级物料类型必须一致");
-            parent = ancestor.getParentId();
-        }
+        // 分类编辑、导入和物料写入共用同一条父链检查。
+        validatePath(row);
         // 变更类型会使已关联的下级及档案失去原有业务语义。
         if (old != null && !old.getKindId().equals(row.getKindId())) requireUnused(old);
     }
 
-    /** 读取可引用的分类。执行流程：锁定行 -> 核对状态 -> 返回可信编码。 */
+    /**
+     * 检查拟保存分类或物料引用的整条路径。
+     * 执行流程：登记起点 -> 沿父链锁定有效节点并核对类型 -> 到根结束，重复、断链、停用或跨类型立即拒绝。
+     * @param row 分类编辑时使用合并后的新父级，关联录入时使用已锁定的分类
+     * @throws BusinessException 路径不完整、成环或类型不一致
+     */
+    private void validatePath(MaterialCategoryEntity row) {
+        // 已经过的节点，含当前分类，用以区分正常父子引用和闭环。
+        Set<Long> visited = new HashSet<>();
+        // 编辑时第一步就能拒绝将自身设为上级。
+        visited.add(row.getId());
+        // 根分类没有上级，逐层锁定防止并发移动。
+        Long parent = row.getParentId();
+        while (parent != null) {
+            // 历史环可能出现在起点之外，不能只与当前分类比较。
+            check(visited.add(parent), "分类父链存在循环，不能选择自身或下级");
+            // 每次只锁定一层，避免深层分类递归调用或重复扫描。
+            var ancestor = lockActive(parent);
+            // 上下级业务类型必须一致。
+            check(ancestor.getKindId().equals(row.getKindId()), "上下级物料类型必须一致");
+            // 父级为空即已到达根节点。
+            parent = ancestor.getParentId();
+        }
+    }
+
+    /**
+     * 物料建档、变更、批量移动及整档导入共用此入口。
+     * 执行流程：锁定所选分类 -> 校验完整父链 -> 返回所选分类，任一节点无效即拒绝整个写入。
+     * @param id 所选分类主键
+     * @return 已核实路径的分类
+     * @throws BusinessException 当前分类或上级不可用
+     */
     @Override
     public MaterialCategoryEntity active(Long id) {
+        // 物料不能通过引用已有下级绕过分类维护时的路径约束。
+        var category = lockActive(id);
+        // 停用、缺失、跨类型及成环祖先均阻断引用。
+        validatePath(category);
+        return category;
+    }
+
+    /**
+     * 锁定单个分类节点。执行流程：当前读 -> 节点有效则返回，否则拒绝写入。
+     * @param id 待核对节点
+     * @return 当前有效分类
+     * @throws BusinessException 分类不存在或已停用
+     */
+    private MaterialCategoryEntity lockActive(Long id) {
         // 事务内的当前读同时避免引用已经停用或刚删除的分类。
         var category = super.lambdaQuery().eq(MaterialCategoryEntity::getId, id).last("FOR UPDATE").one();
+        // 不暴露失效上级的业务信息。
         check(category != null && !category.getDisabledFlag(), "分类不存在或已停用");
         return category;
     }
 
     /** 执行流程：检查下级、规则及档案 -> 存在引用时拒绝破坏关联。 */
     private void requireUnused(MaterialCategoryEntity row) {
-        check(!super.baseMapper.referenced(row.getId()), "该分类仍有下级、物料或默认仓库规则引用");
+        // 供货目录绑定属于实时引用，解除关联之前不可停用、删除或改变类型。
+        check(!super.baseMapper.referenced(row.getId()), "该分类仍有下级或被物料、供货分类、质检方案、默认仓库规则引用");
         // 锁内反向拦截：存在未删除的物料超数控制规则引用时禁止删除或停用物料分类
         check(!materialOverageControlDao.existsByCategoryId(row.getId()),
                 "该物料分类已被物料超数控制规则引用，请先解除引用后再操作");

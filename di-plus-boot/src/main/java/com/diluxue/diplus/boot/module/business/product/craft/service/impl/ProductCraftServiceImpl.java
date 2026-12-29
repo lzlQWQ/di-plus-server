@@ -398,7 +398,7 @@ public class ProductCraftServiceImpl extends ServiceImpl<ProductCraftDao, Produc
      *
      * <p>执行流程：步骤一 -> 核验批内主键无重复并按升序排列 ->
      * 步骤二 -> 按主键升序悲观锁定全部目标行，校验全部存在且版本号一致 ->
-     * 步骤三 -> 复核会话，逐条带版本执行逻辑删除并在提交后发布删除审计事件。</p>
+     * 步骤三 -> 供货分类仍引用任一工艺则拒绝整批，否则复核会话并带版本执行逻辑删除和审计。</p>
      *
      * @param input 带版本批量定位参数
      */
@@ -431,6 +431,13 @@ public class ProductCraftServiceImpl extends ServiceImpl<ProductCraftDao, Produc
             }
         }
 
+        // 供货分类实时引用工艺主键，须在同一批的第一条写入前核对全部映射。
+        if (super.baseMapper.referencedBySupplyCategory(sortedIds)) {
+            // 仅返回冲突原因，不展示超出当前工艺权限的供货分类名称。
+            throw businessError(UserErrorCode.PARAM_ERROR, "所选工艺仍被供货分类引用，请先解除映射",
+                    "删除工艺说明", String.valueOf(sortedIds.size()));
+        }
+        // 所有版本和实时引用均已核对后才开始整批写入。
         RequestUtil.verifyCurrentSession();
         Long operatorId = RequestUtil.getRequestUserId();
         LocalDateTime now = DateUtil.now();

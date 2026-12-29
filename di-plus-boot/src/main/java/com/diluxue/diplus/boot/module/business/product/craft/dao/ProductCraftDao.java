@@ -86,6 +86,13 @@ public interface ProductCraftDao extends BaseMapper<ProductCraftEntity> {
     List<ProductCraftEntity> selectByFileId(@Param("fileId") Long fileId);
 
     /**
+     * 在工艺锁内反查供货分类的实时映射。
+     * @param ids 已锁定且版本有效的非空工艺主键集合
+     * @return 任一工艺已映射时返回 true，查询异常交由事务回滚
+     */
+    boolean referencedBySupplyCategory(@Param("ids") List<Long> ids);
+
+    /**
      * 按主键与期望版本号执行单条逻辑删除。
      *
      * @param id              工艺说明主键 ID

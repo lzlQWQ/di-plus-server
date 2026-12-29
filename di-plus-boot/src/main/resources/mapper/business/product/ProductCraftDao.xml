@@ -257,4 +257,10 @@
           AND version = #{expectedVersion}
           AND deleted = 0
     </update>
+    <!-- 工艺说明的快照引用不限制删除，供货分类绑定保留实时引用。 -->
+    <select id="referencedBySupplyCategory" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM partner_srm_category_node WHERE craft_id IN
+            <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+            FOR SHARE)
+    </select>
 </mapper>

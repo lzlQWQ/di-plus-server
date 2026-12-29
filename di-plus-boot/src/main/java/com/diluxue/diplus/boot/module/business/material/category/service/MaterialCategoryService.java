@@ -84,9 +84,10 @@ public interface MaterialCategoryService extends IService<MaterialCategoryEntity
      */
     void updateStatus(MaterialCategoryUpdateDTO.Status input);
 
-    /** 在物料建档事务内锁定有效分类，分类失效时拒绝。
+    /** 在物料建档事务内锁定所选分类和完整父链。
      * @param id 目标分类
      * @return 锁后记录
+     * @throws BusinessException 父链成环、断开、跨类型或存在停用节点
      */
     MaterialCategoryEntity active(Long id);
 }

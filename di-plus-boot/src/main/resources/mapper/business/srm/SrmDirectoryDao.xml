@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.srm.directory.dao.SrmDirectoryDao">
+    <!-- 仅供货分类和组合之间的实时投影，原档身份与扩展必须唯一且一致。 -->
+    <sql id="relations">
+        FROM partner_srm_category c
+        JOIN partner_srm_relation r ON r.category_id = c.id AND r.enabled = 1
+        JOIN partner_archive a ON a.id = r.archive_id AND a.deleted = 0
+        LEFT JOIN partner_supplier s ON s.id = a.id AND s.deleted = 0
+        LEFT JOIN partner_factory f ON f.id = a.id AND f.deleted = 0
+        LEFT JOIN partner_srm_profile p ON p.archive_id = a.id
+        WHERE ((c.main_name = '加工厂' AND a.archive_type = 2 AND s.id IS NULL AND f.id IS NOT NULL)
+           OR (c.main_name IN ('面料','辅料') AND a.archive_type = 1 AND s.id IS NOT NULL AND f.id IS NULL))
+    </sql>
+    <sql id="selectable">
+        c.enabled = 1 AND a.status = 1
+        AND COALESCE(p.exited, 0) = 0
+        AND (p.supply_type IS NULL OR p.supply_type = 'BOTH'
+             OR (p.supply_type = 'FABRIC' AND c.main_name = '面料')
+             OR (p.supply_type = 'TRIM' AND c.main_name = '辅料')
+             OR (p.supply_type = 'FACTORY' AND c.main_name = '加工厂'))
+        AND r.cooperation_state IN ('OBSERVING','SAMPLING','TRIAL','FORMAL','LIMITED')
+    </sql>
+    <select id="countPartners" resultType="com.diluxue.diplus.boot.module.business.srm.directory.domain.vo.SrmDirectoryVO">
+        SELECT c.id, COUNT(DISTINCT a.id) partner_count,
+               COUNT(DISTINCT CASE WHEN r.cooperation_state = 'PAUSED' THEN a.id END) paused_count,
+               COUNT(DISTINCT CASE WHEN r.cooperation_state = 'ELIMINATED' THEN a.id END) eliminated_count,
+               COUNT(DISTINCT CASE WHEN <include refid="selectable"/> THEN a.id END) selectable_count
+        <include refid="relations"/>
+        AND c.id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+        GROUP BY c.id
+    </select>
+    <select id="queryPartners" resultType="com.diluxue.diplus.boot.module.business.srm.directory.domain.vo.SrmDirectoryVO$Partner">
+        SELECT a.id archive_id, a.code, a.name, r.cooperation_state,
+               CASE WHEN <include refid="selectable"/> THEN 1 ELSE 0 END selectable
+        <include refid="relations"/>
+        AND c.id = #{id}
+        ORDER BY a.create_time DESC, a.id DESC
+    </select>
+    <select id="usedIds" resultType="long">
+        SELECT DISTINCT category_id FROM partner_srm_relation WHERE category_id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+        UNION
+        SELECT DISTINCT category_id FROM partner_srm_bid_line WHERE category_id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+    </select>
+    <!-- 编辑先锁规范类，再查最新引用。仅校验存在性，不读取无关的组合或单据正文。 -->
+    <select id="referenced" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM partner_srm_relation WHERE category_id = #{id} FOR SHARE)
+            OR EXISTS(SELECT 1 FROM partner_srm_bid_line WHERE category_id = #{id} FOR SHARE)
+    </select>
+    <select id="kindValue" resultType="string">
+        SELECT v.data_value FROM dict_data v JOIN dict d ON d.id=v.dict_id AND d.deleted=0 AND d.disabled_flag=0
+        WHERE v.id=#{id} AND d.dict_code='material_kind' AND v.deleted=0 AND v.disabled_flag=0
+        <if test="locking">FOR SHARE</if>
+    </select>
+</mapper>
