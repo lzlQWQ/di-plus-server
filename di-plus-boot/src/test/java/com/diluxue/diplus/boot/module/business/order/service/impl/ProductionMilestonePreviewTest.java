@@ -154,6 +154,8 @@ class ProductionMilestonePreviewTest {
         when(resolver.resolve(any())).thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 1L, List.of()));
         when(resolver.read(any())).thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 1L, List.of()));
         when(numbers.generateOrderNo(any())).thenReturn("PO202612280001");
+        // 排期用例使用普通生产订单，没有样品来源；模拟查询须返回空值而非默认的 0。
+        when(orders.sampleOrigin(anyLong())).thenReturn(null);
 
         OrderLineEntity styleRef = new OrderLineEntity();
         styleRef.setItemId(100L);
@@ -670,8 +672,7 @@ class ProductionMilestonePreviewTest {
         assertThrows(BusinessException.class, () -> service.update(badText));
 
         // 场景 4：无实际变更时不触发 orders.update（不推进版本）
-        reset(orders);
-        when(orders.selectOne(any())).thenReturn(legacyTextOrder);
+        clearInvocations(orders);
         TradeOrderUpdateDTO noOp = new TradeOrderUpdateDTO();
         noOp.setId(78L);
         noOp.setVersion(1);
