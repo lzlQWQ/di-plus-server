@@ -6,9 +6,11 @@ import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.UserPermission;
+import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
 import com.diluxue.diplus.base.common.enumeration.UserTypeEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.util.BizNoUtil;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.boot.module.business.partner.archive.constant.PartnerArchiveEnum;
 import com.diluxue.diplus.boot.module.business.partner.archive.domain.vo.PartnerConfigurationVO;
@@ -92,6 +94,9 @@ class PartnerCategoryTest {
     /** 模拟共用档案服务（读取多语言配置）。 */
     private PartnerArchiveService partnerArchiveService;
 
+    /** 每个身份单独模拟服务端发号，不依赖 Redis。 */
+    private BizNoUtil numbers;
+
     /** 字段权限注册表，覆盖两棵分类树各自的静态 VO/AddDTO/UpdateDTO。 */
     private FieldAccess fieldAccess;
 
@@ -129,7 +134,11 @@ class PartnerCategoryTest {
                 PartnerSupplierCategoryAddDTO.class,
                 PartnerSupplierCategoryUpdateDTO.class
         );
-        service = new PartnerCategoryServiceImpl(partnerArchiveService, fieldAccess, org.mockito.Mockito.mock(com.diluxue.diplus.boot.module.system.user.service.UserService.class));
+        numbers = mock(BizNoUtil.class);
+        when(numbers.generateOrderNo(BizOrderTypeEnum.PARTNER_FACTORY_CATEGORY)).thenReturn("JC2612291030000001");
+        when(numbers.generateOrderNo(BizOrderTypeEnum.PARTNER_SUPPLIER_CATEGORY)).thenReturn("GL2612291030000002");
+        service = new PartnerCategoryServiceImpl(partnerArchiveService, fieldAccess, numbers,
+                mock(com.diluxue.diplus.boot.module.system.user.service.UserService.class));
         ReflectionTestUtils.setField(service, "pageFields", org.mockito.Mockito.mock(PageDesignService.class));
         ReflectionTestUtils.setField(service, "baseMapper", partnerCategoryDao);
         ReflectionTestUtils.setField(service, "entityClass", PartnerCategoryEntity.class);
@@ -187,6 +196,41 @@ class PartnerCategoryTest {
                         "分类控制器不得提供导入方法：" + controller.getSimpleName() + "#" + method.getName());
             }
         }
+    }
+
+    /**
+     * 验证分类发号。无编码修改权时分别创建两个身份的空码节点，再核对手填旧码的授权及原文。
+     */
+    @Test
+    void automaticCodesUseTrustedCategoryAndDoNotRequireManualCodePermission() {
+        var inserted = new java.util.ArrayList<String>();
+        when(partnerCategoryDao.selectCount(any())).thenReturn(0L);
+        when(partnerCategoryDao.insert(any(PartnerCategoryEntity.class))).thenAnswer(inv -> {
+            PartnerCategoryEntity row = inv.getArgument(0);
+            inserted.add(row.getCode());
+            row.setId((long) inserted.size());
+            return 1;
+        });
+        setUser(false, List.of("partner:factoryCategory:create", "partner:supplierCategory:create"),
+                List.of(grant("partnerFactoryCategory", "name", true, true),
+                        grant("partnerSupplierCategory", "name", true, true)));
+        var factory = new PartnerFactoryCategoryAddDTO();
+        factory.setName("织造");
+        factory.setCode("   ");
+        service.create(PartnerArchiveEnum.FACTORY, factory);
+        var supplier = new PartnerSupplierCategoryAddDTO();
+        supplier.setName("里布");
+        service.create(PartnerArchiveEnum.SUPPLIER, supplier);
+        assertEquals(List.of("JC2612291030000001", "GL2612291030000002"), inserted);
+
+        supplier.setCode("  000a-旧类  ");
+        assertEquals(UserErrorCode.NO_PERMISSION, assertThrows(BusinessException.class,
+                () -> service.create(PartnerArchiveEnum.SUPPLIER, supplier)).getErrorCode());
+        setUser(true, List.of(), List.of());
+        service.create(PartnerArchiveEnum.SUPPLIER, supplier);
+        assertEquals(List.of("JC2612291030000001", "GL2612291030000002", "000a-旧类"), inserted);
+        verify(numbers).generateOrderNo(BizOrderTypeEnum.PARTNER_SUPPLIER_CATEGORY);
+        verify(numbers).generateOrderNo(BizOrderTypeEnum.PARTNER_FACTORY_CATEGORY);
     }
 
     /**
@@ -481,10 +525,10 @@ class PartnerCategoryTest {
     }
 
     /**
-     * 验证供应商导入三级路径解析：缺级返回 null、唯一命中复用保留原编码、缺码用本级名补建、同名歧义与同码异项拦截。
+     * 验证供应商导入三级路径解析：缺级返回 null、唯一命中复用保留原编码、缺码自动发号、同名歧义与同码异项拦截。
      *
      * <p>执行流程：步骤一 -> 缺二级或三级名称返回 null 且零写库 ->
-     * 步骤二 -> 一级复用已有节点保留旧编码、二三级补建且缺编码时用本级名称作为编码 ->
+     * 步骤二 -> 一级复用已有节点保留旧编码、二三级补建且缺编码时使用供应商分类通用单号 ->
      * 步骤三 -> 同级同名歧义报 PARAM_ERROR；新建命中整树已占编码报 ALREADY_EXIST；缺创建权报 NO_PERMISSION。</p>
      */
     @Test
@@ -493,7 +537,7 @@ class PartnerCategoryTest {
         assertNull(service.resolveOrCreatePath(PartnerArchiveEnum.SUPPLIER, List.of("一级", "二级", ""), null));
         verify(partnerCategoryDao, never()).insert(any(PartnerCategoryEntity.class));
 
-        // 2. 一级命中复用（原编码 KEEP-01 保持不改），二、三级补建（三级缺编码用本级名“纯棉”作编码）
+        // 2. 一级复用并保留 KEEP-01，二级保留旧码，三级自动发号。
         PartnerCategoryEntity l1Existing = entity(101L, PartnerArchiveEnum.SUPPLIER, null, "KEEP-01", "面料", 0, 0);
         when(partnerCategoryDao.lockSiblings(PartnerArchiveEnum.SUPPLIER.getValue(), null))
                 .thenReturn(List.of(l1Existing));
@@ -523,7 +567,8 @@ class PartnerCategoryTest {
         assertEquals(2, inserted.size());
         assertEquals("KNIT", inserted.get(0).getCode());
         assertEquals(101L, inserted.get(0).getParentId());
-        assertEquals("纯棉", inserted.get(1).getCode());
+        assertEquals("GL2612291030000002", inserted.get(1).getCode());
+        verify(numbers).generateOrderNo(BizOrderTypeEnum.PARTNER_SUPPLIER_CATEGORY);
         assertEquals(202L, inserted.get(1).getParentId());
 
         // 3. 同级同名歧义报错

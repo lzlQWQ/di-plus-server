@@ -7,10 +7,12 @@ import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.UserPermission;
+import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
 import com.diluxue.diplus.base.common.enumeration.DeletedEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.BeanUtil;
+import com.diluxue.diplus.base.common.util.BizNoUtil;
 import com.diluxue.diplus.base.common.util.DateUtil;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.boot.module.business.partner.archive.constant.PartnerArchiveEnum;
@@ -118,6 +120,7 @@ public class PartnerCategoryServiceImpl extends ServiceImpl<PartnerCategoryDao, 
 
     private final PartnerArchiveService partnerArchiveService;
     private final FieldAccess fieldAccess;
+    private final BizNoUtil numbers;
 
     /**
      * 按可信分类身份查询整棵有效分类树平铺节点列表。
@@ -183,7 +186,7 @@ public class PartnerCategoryServiceImpl extends ServiceImpl<PartnerCategoryDao, 
      * <p>执行流程：步骤一 -> 校验身份与入参并规范化文本与排序默认值 ->
      * 步骤二 -> 若企业未启用多语言则拦截非空译名输入 ->
      * 步骤三 -> 若指定上级则按主键升序锁定上级核对同身份有效性 ->
-     * 步骤四 -> 校验整树编码唯一性、复核会话并插入新行，返回生成主键。</p>
+     * 步骤四 -> 缺码时自动发号，校验整树编码唯一性、复核会话并插入新行，返回生成主键。</p>
      *
      * @param type  可信往来单位身份枚举
      * @param input 经过字段权限过滤的新增请求参数
@@ -198,10 +201,9 @@ public class PartnerCategoryServiceImpl extends ServiceImpl<PartnerCategoryDao, 
         log.info("往来单位分类 - 新增分类, categoryType: {}", type.name());
 
         // 规范化编码、名称及选填文本，剔除首尾空白并将空选填归一为 null
-        String code = StringUtils.stripToNull(input.getCode());
         String name = StringUtils.stripToNull(input.getName());
-        if (code == null || name == null) {
-            throw businessError(UserErrorCode.PARAM_ERROR, "分类编码和分类名称不能为空", "create", type.name());
+        if (name == null) {
+            throw businessError(UserErrorCode.PARAM_ERROR, "分类名称不能为空", "create", type.name());
         }
         String nameTw = StringUtils.stripToNull(input.getNameTw());
         String nameEn = StringUtils.stripToNull(input.getNameEn());
@@ -228,6 +230,7 @@ public class PartnerCategoryServiceImpl extends ServiceImpl<PartnerCategoryDao, 
         }
 
         // 校验同一分类身份整树有效编码唯一性（已逻辑删除节点的编码可重用）
+        String code = codeForCreate(type, StringUtils.stripToNull(input.getCode()));
         boolean codeExists = super.lambdaQuery()
                 .select(PartnerCategoryEntity::getId)
                 .eq(PartnerCategoryEntity::getCategoryType, type.getValue())
@@ -700,25 +703,24 @@ public class PartnerCategoryServiceImpl extends ServiceImpl<PartnerCategoryDao, 
             // 未命中既有节点时执行补建：先验分类新建操作权与所需字段修改权
             requireCategoryCreatePermission(type);
             String resourceCode = type.getCategoryFieldResourceCode();
-            fieldAccess.requireEdit(resourceCode, FIELD_CODE);
             fieldAccess.requireEdit(resourceCode, FIELD_NAME);
             if (parentId != null) {
                 fieldAccess.requireEdit(resourceCode, FIELD_PARENT_ID);
             }
 
-            // 缺编码时按规则以本级名称作编码，并校验名称与编码长度及整树唯一性
-            String actualCode = levelCode != null ? levelCode : levelName;
+            // 保留同名复用的原编码，仅在确需补建节点时分配新编码。
             if (levelName.length() > NAME_MAX_LENGTH) {
                 throw businessError(UserErrorCode.PARAM_ERROR,
                         "第" + (level + 1) + "级分类名称最多 " + NAME_MAX_LENGTH + " 个字符",
                         "resolveOrCreatePath", type.name());
             }
-            if (actualCode.length() > CODE_MAX_LENGTH) {
+            if (levelCode != null && levelCode.length() > CODE_MAX_LENGTH) {
                 throw businessError(UserErrorCode.PARAM_ERROR,
                         "第" + (level + 1) + "级分类编码最多 " + CODE_MAX_LENGTH + " 个字符",
                         "resolveOrCreatePath", type.name());
             }
             // 同码异项拦截：整树内已有其他节点占用该编码则立即报错
+            String actualCode = codeForCreate(type, levelCode);
             if (findActiveByCode(type, actualCode) != null) {
                 throw businessError(UserErrorCode.ALREADY_EXIST,
                         "第" + (level + 1) + "级分类编码已被其他分类占用", "resolveOrCreatePath", type.name());
@@ -745,6 +747,22 @@ public class PartnerCategoryServiceImpl extends ServiceImpl<PartnerCategoryDao, 
             parentId = created.getId();
         }
         return parentId;
+    }
+
+    /**
+     * 取得新节点编码。手填旧码先核对当前树的字段修改权，缺码时按可信身份走通用单号。
+     *
+     * @param type 由业务入口确定的分类身份
+     * @param code 已去除首尾空白的手填编码，未填写时为 null
+     * @return 用于整树查重及保存的分类编码
+     */
+    private String codeForCreate(PartnerArchiveEnum type, String code) {
+        if (code != null) {
+            fieldAccess.requireEdit(type.getCategoryFieldResourceCode(), FIELD_CODE);
+            return code;
+        }
+        return numbers.generateOrderNo(type == PartnerArchiveEnum.FACTORY
+                ? BizOrderTypeEnum.PARTNER_FACTORY_CATEGORY : BizOrderTypeEnum.PARTNER_SUPPLIER_CATEGORY);
     }
 
     /**

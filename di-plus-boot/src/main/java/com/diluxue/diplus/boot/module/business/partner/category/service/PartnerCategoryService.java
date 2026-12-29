@@ -93,7 +93,7 @@ public interface PartnerCategoryService extends IService<PartnerCategoryEntity> 
      *
      * <p>仅当三级名称均非空时执行解析与补建；缺任意一级时直接返回 {@code null}，不建半条路径。
      * 按同级名称唯一命中复用并保留原编码；同名歧义或同码异项抛出业务异常；新建节点校验新建操作权与字段修改权，
-     * 缺编码时用本级名称作编码并校验非空、长度及整树唯一性。</p>
+     * 补建缺码节点时按分类身份自动发号，手填旧码需编码修改权并校验长度及整树唯一性。</p>
      *
      * @param type  可信往来单位身份枚举
      * @param names 长度为 3 的一/二/三级分类名称列表

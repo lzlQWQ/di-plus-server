@@ -259,6 +259,12 @@ public enum BizOrderTypeEnum {
     /** 供应商档案编码，仅在新建供应商且编码留空时自动分配。 */
     PARTNER_SUPPLIER("PS", "供应商"),
 
+    /** 供应商分类，新建及导入补建缺码时分配。 */
+    PARTNER_SUPPLIER_CATEGORY("GL", "供应商分类"),
+
+    /** 加工厂分类，与供应商分类分别编号。 */
+    PARTNER_FACTORY_CATEGORY("JC", "加工厂分类"),
+
     /** 客户档案编码，仅在新建客户档案且编码留空时自动分配。 */
     CUSTOMER("CU", "客户档案"),
 

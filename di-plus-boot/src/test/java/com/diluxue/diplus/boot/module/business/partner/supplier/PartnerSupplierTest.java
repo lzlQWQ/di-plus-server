@@ -870,6 +870,48 @@ class PartnerSupplierTest {
     }
 
     /**
+     * 验证三级分类预检。不同上级允许出现同名缺码节点，只有手填分类编码才需相应修改权。
+     */
+    @Test
+    void importAllowsUnnamedCategoryCodesWithoutGrantAndChecksManualCodes() {
+        var writer = mock(PartnerSupplierService.class);
+        var importer = new PartnerSupplierImporter(validator, writer, partnerArchiveService, partnerCategoryService,
+                partnerSupplierDao, dictDao, dictDataDao, fieldAccess);
+        when(partnerArchiveService.list(any(Wrapper.class))).thenReturn(List.of());
+        when(partnerSupplierDao.selectList(any(Wrapper.class))).thenReturn(List.of());
+        when(partnerCategoryService.list(any(Wrapper.class))).thenReturn(List.of());
+        setCurrentUser(OPERATOR_ID, false, List.of("partner:supplier:import", "partner:supplier:create",
+                        "partner:supplierCategory:create"),
+                List.of(grant("partnerSupplier", "name", true, true),
+                        grant("partnerSupplier", "code", true, true),
+                        grant("partnerSupplier", "supplierType", true, true),
+                        grant("partnerSupplier", "categoryIds", true, true),
+                        grant("partnerSupplierCategory", "name", true, true),
+                        grant("partnerSupplierCategory", "parentId", true, true)));
+        var rows = new java.util.ArrayList<ExcelImportRowDTO<PartnerSupplierImportDTO>>();
+        for (int i = 1; i <= 2; i++) {
+            var input = new PartnerSupplierImportDTO();
+            input.setSupplierType("面料");
+            input.setName("供应商" + i);
+            input.setCode("00" + i);
+            input.setFirstCategoryName("一级类别" + i);
+            input.setSecondCategoryName("二级同名");
+            input.setThirdCategoryName("三级同名");
+            var row = new ExcelImportRowDTO<PartnerSupplierImportDTO>();
+            row.setRowNumber(i + 1);
+            row.setData(input);
+            rows.add(row);
+        }
+        var request = new ExcelImportRequestDTO<PartnerSupplierImportDTO>();
+        request.setRows(rows);
+        assertEquals(2, importer.importRows(request).getSavedCount());
+        rows.get(1).getData().setThirdCategoryCode("0003");
+        assertEquals(UserErrorCode.NO_PERMISSION, assertThrows(BusinessException.class,
+                () -> importer.importRows(request)).getErrorCode());
+        verify(writer).saveImported(anyList());
+    }
+
+    /**
      * 验证普通 25 列导入模板顺序、整批预检拦截、供货类型映射、空白保留与完整三级分类追加规则。
      *
      * <p>执行流程：步骤一 -> 校验 25 列导入预检拦截非法税率格式不落库 ->

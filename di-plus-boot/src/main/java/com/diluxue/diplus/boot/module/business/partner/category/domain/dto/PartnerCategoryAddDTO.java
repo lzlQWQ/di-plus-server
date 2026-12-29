@@ -36,11 +36,10 @@ public class PartnerCategoryAddDTO {
     @Positive(message = "上级分类 ID 必须为正数，一级分类请留空")
     private Long parentId;
 
-    /** 分类编码，同树内唯一，新建时必填、建成后只读。 */
-    @Schema(description = "分类编码")
+    /** 分类编码，同树内唯一，留空自动生成，建成后只读。 */
+    @Schema(description = "分类编码，留空自动生成，建成后只读")
     @AuditField(policy = AuditFieldPolicy.IGNORE)
-    @FieldProperty(kind = FieldProperty.Kind.MAP, requiredOnCreate = true)
-    @NotBlank(message = "分类编码不能为空")
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
     @Size(max = 64, message = "分类编码最多 64 个字符")
     private String code;
 

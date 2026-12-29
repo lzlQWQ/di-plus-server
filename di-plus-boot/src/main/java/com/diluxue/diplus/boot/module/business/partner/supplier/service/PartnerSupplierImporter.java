@@ -217,7 +217,8 @@ public class PartnerSupplierImporter extends AbstractExcelImporter<PartnerSuppli
         return List.of(
                 "按编码新增或更新既有供应商，新档默认启用，空白单元格不覆盖已有值。",
                 "类型填写“面料”存 1、“辅料”存 2，其余非空值统一存 3。",
-                "一级/二级/三级分类名称全部填写时按同级同名复用或补建节点并追加至所属分类末尾；任一级留空时不建节点也不改动原有分类。"
+                "三级分类名称填全时复用同级同名节点并保留原编码，缺少的节点追加到同级末尾。任一级名称留空则不处理分类。",
+                "补建分类时，分类编码留空自动生成。有分类编码修改权可填旧码，请按文本保存前导零。"
         );
     }
 
@@ -492,7 +493,7 @@ public class PartnerSupplierImporter extends AbstractExcelImporter<PartnerSuppli
      *
      * <p>执行流程：步骤一 -> 任一级名称为空则直接跳过 ->
      * 步骤二 -> 逐级在模拟分类树中按同级名称匹配；命中多条报歧义，唯一命中核对不撞他项编码 ->
-     * 步骤三 -> 未命中时核对供应商分类新建操作权与 code/name 字段修改权、编码长度及全树唯一性并记入模拟状态。</p>
+     * 步骤三 -> 未命中时核对分类新建与必填字段修改权，手填编码另验权限、长度及全树唯一性，预检不发号。</p>
      *
      * @param rowNumber     物理行号
      * @param data          导入行数据
@@ -541,29 +542,28 @@ public class PartnerSupplierImporter extends AbstractExcelImporter<PartnerSuppli
                 continue;
             }
 
-            // 缺失分类节点需补建时，必须具备供应商分类新建操作权与编码、名称字段修改权；2/3 级节点另验上级分类修改权
+            // 仅补建节点需要分类新增权限，二、三级节点还须具备上级分类修改权。
             if (!hasOperationPermission(PERM_CATEGORY_CREATE)) {
                 throw new BusinessException(UserErrorCode.NO_PERMISSION, "缺少供应商分类新建权限，无法自动补建导入分类");
             }
-            fieldAccess.requireEdit(RESOURCE_CATEGORY, "code");
             fieldAccess.requireEdit(RESOURCE_CATEGORY, "name");
             if (level > 0) {
                 fieldAccess.requireEdit(RESOURCE_CATEGORY, "parentId");
             }
 
-            // 缺编码时按旧规则以本级名称作编码并照常校验长度与整树唯一性
-            String effectiveCode = levelCode != null ? levelCode : levelName;
-            if (effectiveCode.length() > MAX_CATEGORY_CODE_LENGTH) {
-                errors.add(rowNumber, levelCode != null ? codeFields[level] : nameFields[level],
-                        "新建分类编码长度不能超过 64 个字符");
-                return;
+            // 缺码的虚拟节点只按父级和名称复用，实际写入时才发号。
+            if (levelCode != null) {
+                fieldAccess.requireEdit(RESOURCE_CATEGORY, "code");
+                if (levelCode.length() > MAX_CATEGORY_CODE_LENGTH) {
+                    errors.add(rowNumber, codeFields[level], "新建分类编码长度不能超过 64 个字符");
+                    return;
+                }
+                if (categoryState.findByCode(levelCode) != null) {
+                    errors.add(rowNumber, codeFields[level], "分类编码已被其他分类占用");
+                    return;
+                }
             }
-            if (categoryState.findByCode(effectiveCode) != null) {
-                errors.add(rowNumber, levelCode != null ? codeFields[level] : nameFields[level],
-                        "分类编码已被其他分类占用");
-                return;
-            }
-            CategoryNode virtualNode = categoryState.addVirtual(parentKey, effectiveCode, levelName);
+            CategoryNode virtualNode = categoryState.addVirtual(parentKey, levelCode, levelName);
             parentKey = virtualNode.key;
         }
     }
@@ -773,7 +773,9 @@ public class PartnerSupplierImporter extends AbstractExcelImporter<PartnerSuppli
         /** 追加仅存在于内存预检态的新建分类节点。 */
         private CategoryNode addVirtual(String parentKey, String code, String name) {
             CategoryNode node = new CategoryNode("NEW:" + (virtualSeq++), parentKey, code, name);
-            byCode.put(code, node);
+            if (code != null) {
+                byCode.put(code, node);
+            }
             byParent.computeIfAbsent(parentKey, ignored -> new ArrayList<>()).add(node);
             return node;
         }
