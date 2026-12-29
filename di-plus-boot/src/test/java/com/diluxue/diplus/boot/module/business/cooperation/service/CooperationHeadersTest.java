@@ -7,6 +7,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.common.domain.PageParam.HeaderFilter;
 import com.diluxue.diplus.base.common.domain.PageParam.HeaderSort;
 import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.boot.module.business.cooperation.controller.admin.CooperationController;
 import com.diluxue.diplus.boot.module.business.cooperation.controller.admin.OutsideController;
 import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocumentDao;
@@ -93,6 +94,32 @@ class CooperationHeadersTest {
         doReturn(false).when(service).authorized(CooperationKind.process, "factoryId");
         assertThrows(BusinessException.class, () -> new CooperationHeaders(List.of(filter), null,
                 key -> service.headerVisible(CooperationKind.process, key)));
+    }
+
+    /** 查询范围、业务类型字段和真实工序共同筛选，普通列表保持原行为。 */
+    @Test
+    void filtersOnlyVisibleProcessTypesBeforePagination() {
+        var fields = mock(FieldAccess.class);
+        var service = mock(CooperationService.class, CALLS_REAL_METHODS);
+        ReflectionTestUtils.setField(service, "fields", fields);
+        var kind = CooperationKind.process;
+        var query = Wrappers.lambdaQuery(CooperationDocument.class);
+        service.filterProcess(kind, query, null);
+        assertTrue(query.getSqlSegment().isEmpty());
+        assertThrows(BusinessException.class, () -> service.filterProcess(kind, query, "ANY"));
+        doReturn(true).when(service).authorized(kind, "processId");
+        assertThrows(BusinessException.class, () -> service.filterProcess(CooperationKind.buy, query, "ANY"));
+        assertThrows(BusinessException.class, () -> service.filterProcess(kind, query, "OTHER"));
+        assertThrows(BusinessException.class, () -> service.filterProcess(kind, query, "EMBROIDERY"));
+        service.filterProcess(kind, query, "ANY");
+        var ordinary = query.getSqlSegment();
+        assertTrue(ordinary.contains("o.id = cooperation_document.process_id") && ordinary.contains("o.deleted = 0"));
+        assertFalse(ordinary.contains("business_type"));
+        when(fields.canView("processOutsource", "businessType")).thenReturn(true);
+        var embroidery = Wrappers.lambdaQuery(CooperationDocument.class);
+        service.filterProcess(kind, embroidery, "EMBROIDERY");
+        assertTrue(embroidery.getSqlSegment().contains("o.business_type = "));
+        assertTrue(embroidery.getParamNameValuePairs().containsValue(2));
     }
 
     /** 第二段的可见供应商应排到首位，其他没有标签的关联不能按主键命中。 */

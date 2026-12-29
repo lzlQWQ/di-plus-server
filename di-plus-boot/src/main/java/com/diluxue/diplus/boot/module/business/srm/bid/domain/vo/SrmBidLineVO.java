@@ -114,6 +114,10 @@ public class SrmBidLineVO implements DetailColumn {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "外协加工单", editable = true, order = 36)
     private Long cooperationId;
+    /** 中标档案是否可关联外协单，沿用外协单字段，未授权时不返回供方身份判断。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "cooperationId")
+    private Boolean canLinkCooperation;
     /** 经办人。 */
     @SerializeAsString
     @AuditField(policy = AuditFieldPolicy.IGNORE)

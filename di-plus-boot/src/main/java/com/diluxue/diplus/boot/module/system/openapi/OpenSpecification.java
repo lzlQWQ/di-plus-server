@@ -2657,6 +2657,13 @@ public class OpenSpecification {
             if (cooperation != null) {
                 // 只有外协加工单按制单号筛选，其他外协单据由加工产出行间接追溯。
                 if (name.equals("mpsNo") && cooperation != CooperationKind.process) return;
+                // 按工序过滤须能查看原工序，绣花条件还需要工序业务类型权限。
+                if (name.equals("requiredProcess")) {
+                    if (cooperation != CooperationKind.process) return;
+                    type = Json.mapper().valueToTree(Map.of("type", "string", "enum", List.of("ANY", "EMBROIDERY"),
+                            "description", "ANY 仅选已设置有效工序的加工单，EMBROIDERY 仅选绣花工序，另需查看工序业务类型。"));
+                    example = "ANY";
+                }
                 // 主档选项不需要 parent 参数，适合作为可直接替换的调用示例。
                 if (pathValue && name.equals("field")) {
                     example = cooperation.headers.stream().filter(f -> f.endsWith("Id")).findFirst().orElseThrow();

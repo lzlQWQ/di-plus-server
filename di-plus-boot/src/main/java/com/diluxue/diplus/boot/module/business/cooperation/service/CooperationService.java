@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.cooperation.service;
 
+import com.diluxue.diplus.boot.module.business.process.constant.ProcessEnums;
 import com.diluxue.diplus.boot.module.business.stock.service.ReceiptService;
 import com.diluxue.diplus.boot.module.business.supply.service.DeliverySignatureGuard;
 import com.diluxue.diplus.boot.module.business.stock.domain.dto.StockUpdateDTO;
@@ -484,6 +485,21 @@ public class CooperationService {
                 null,null,null,null,null,null,null,null,null,null, input.getHeaderFilters(), input.getHeaderSort()), false, styleId);
     }
 
+    /** 外协候选在分页和总数统计之前过滤有效工序。绣花筛选另校验工序业务类型查看权。 */
+    void filterProcess(CooperationKind kind, LambdaQueryWrapper<CooperationDocument> query, String requiredProcess) {
+        if (requiredProcess == null) return;
+        // 工序名称的来源查询权限由 authorized 同时检查。
+        require(kind == process && authorized(kind, "processId"));
+        check("ANY".equals(requiredProcess) || "EMBROIDERY".equals(requiredProcess), "外协工序筛选类型无效");
+        var source = "SELECT 1 FROM process_outsource o WHERE o.id = cooperation_document.process_id AND o.deleted = 0";
+        if ("EMBROIDERY".equals(requiredProcess)) {
+            require(fields.canView(ProcessEnums.RESOURCE_PROCESS_OUTSOURCE, "businessType"));
+            query.exists(source + " AND o.business_type = {0}", ProcessEnums.OutsourceBusinessType.EMBROIDERY.getValue());
+        } else {
+            query.exists(source);
+        }
+    }
+
     /** 按款号精确匹配未删除的加工行，复用原列表的单头范围和字段裁剪。 */
     private CooperationVO.Listing list(CooperationKind k,Query input,boolean export,Long styleId) {
         require(k,export ? "export" : "query");
@@ -492,6 +508,7 @@ public class CooperationService {
             q.exists("SELECT 1 FROM cooperation_line l WHERE l.document_id=cooperation_document.id"
                     + " AND l.deleted=0 AND l.style_id={0}",styleId);
         }
+        filterProcess(k, q, input.requiredProcess());
         if (input.mpsNo()!=null && !input.mpsNo().isBlank()) {
             require(k==process && authorized(k,"mpsId"));
             var ids=references.mpsIds(input.mpsNo());

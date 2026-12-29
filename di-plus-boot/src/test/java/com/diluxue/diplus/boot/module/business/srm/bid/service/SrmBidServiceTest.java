@@ -318,6 +318,14 @@ class SrmBidServiceTest {
                 verify(events).insert(argThat((SrmBidEventEntity e) -> "TRANSFER".equals(e.getAction())
                         && Long.valueOf(10L).equals(e.getPricingId())));
             } else {
+                // 人工构造外协主键也不能把供应商中标误当成加工厂，拒绝后仍可按原路径转价。
+                when(bids.update(any(SrmBidEntity.class), any())).thenReturn(1, 1, 0);
+                input.setMaterialId(null);
+                input.setCooperationId(18L);
+                var rejected = assertThrows(BusinessException.class, () -> service.createTransfer(input));
+                assertEquals("只有加工厂中标时才能关联外协加工单", rejected.getMessage());
+                input.setMaterialId(7L);
+                input.setCooperationId(null);
                 assertEquals(10L, service.createTransfer(input));
                 assertThrows(BusinessException.class, () -> service.createTransfer(input));
             }
@@ -326,8 +334,47 @@ class SrmBidServiceTest {
             assertEquals(5L, sent.getValue().getSupplierId());
             assertEquals(new BigDecimal("2.00"), sent.getValue().getPrice());
             assertEquals("件", sent.getValue().getUnitName());
-            verify(selection, times(nested ? 4 : 1)).bid(3L, 5L, true, "交样日期满足");
+            verify(selection, times(nested ? 4 : 2)).bid(3L, 5L, true, "交样日期满足");
             verifyNoMoreInteractions(pricing);
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
+    /** 供应商中标不显示关联操作，工厂中标仍须检查业务类型、目标字段和编辑权限。 */
+    @Test
+    void onlyAuthorizedFactoryWinnersOfferCooperation() {
+        var fields = mock(FieldAccess.class);
+        var service = new SrmBidService(null, null, null, null, null, fields, null, null, null, null, null, null,
+                null, null, null, null, null, null, null, null, null, null);
+        var actor = mock(RequestUser.class);
+        when(actor.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(actor);
+        try {
+            when(fields.canView(anyString(), anyString())).thenReturn(true);
+            when(fields.canEdit(anyString(), anyString())).thenReturn(true);
+            var row = new SrmBidLineVO();
+            row.setKind("EMBROIDERY");
+            var winner = new PartnerArchiveEntity();
+            winner.setArchiveType(1);
+            service.markCooperation(row, winner);
+            assertNull(row.getCanLinkCooperation());
+            winner.setArchiveType(2);
+            when(fields.canView("processOutsource", "businessType")).thenReturn(false);
+            service.markCooperation(row, winner);
+            assertNull(row.getCanLinkCooperation());
+            when(fields.canView("processOutsource", "businessType")).thenReturn(true);
+            when(fields.canEdit("srmBid", "cooperationId")).thenReturn(false);
+            service.markCooperation(row, winner);
+            assertNull(row.getCanLinkCooperation());
+            when(fields.canEdit("srmBid", "cooperationId")).thenReturn(true);
+            service.markCooperation(row, winner);
+            assertEquals(Boolean.TRUE, row.getCanLinkCooperation());
+            var metal = new SrmBidLineVO();
+            metal.setKind("METAL");
+            when(fields.canView("processOutsource", "businessType")).thenReturn(false);
+            service.markCooperation(metal, winner);
+            assertEquals(Boolean.TRUE, metal.getCanLinkCooperation());
         } finally {
             RequestUtil.remove();
         }

@@ -193,17 +193,17 @@ public class SrmBidService {
     }
 
     /** 批量查供方身份 -> 分别核对工厂和供应商名称权限。 */
-    private Map<Long, String> suppliers(Collection<Long> ids) {
+    private Map<Long, PartnerArchiveEntity> suppliers(Collection<Long> ids) {
         if (ids.isEmpty() || !fields.canView(RESOURCE, "archiveId")) return Map.of();
         // 两类共用主档但独立授权。
-        var result = new HashMap<Long, String>();
+        var result = new HashMap<Long, PartnerArchiveEntity>();
         for (var row : partners.selectList(Wrappers.lambdaQuery(PartnerArchiveEntity.class)
                 .select(PartnerArchiveEntity::getId, PartnerArchiveEntity::getArchiveType, PartnerArchiveEntity::getName)
                 .in(PartnerArchiveEntity::getId, ids))) {
             // 对未知身份不作兜底。
             var type = PartnerArchiveEnum.fromValue(row.getArchiveType());
             if (type != null && allowed(type.getQueryPermission()) && fields.canView(type.getFieldResourceCode(), "name"))
-                result.put(row.getId(), row.getName());
+                result.put(row.getId(), row);
         }
         return result;
     }
@@ -376,7 +376,7 @@ public class SrmBidService {
     }
 
     /** 已授报价和分配 -> 筛选代录人 -> 同一批次补充来源名称、文件与有效版本。 */
-    private List<SrmBidQuoteVO> quoteViews(Long id, List<SrmBidAssignmentEntity> assigned, Map<Long, String> names) {
+    private List<SrmBidQuoteVO> quoteViews(Long id, List<SrmBidAssignmentEntity> assigned, Map<Long, PartnerArchiveEntity> names) {
         // 无报价组权限不读取任何报价。
         if (!fields.canView(RESOURCE, "quotes")) return List.of();
         var full = comparable();
@@ -401,7 +401,7 @@ public class SrmBidService {
                 .map(SrmBidAssignmentEntity::getId).collect(Collectors.toSet());
         rows.stream().collect(Collectors.groupingBy(SrmBidQuoteVO::getLineId)).values().forEach(group -> latest(group, removed));
         for (var row : rows) {
-            row.setArchiveName(names.get(row.getArchiveId()));
+            row.setArchiveName(names.get(row.getArchiveId()).getName());
             row.setCurrencyName(currencyNames.get(row.getCurrencyId()));
             if (row.getCurrencyName() == null) row.setCurrencyId(null);
             if (row.getProofId() != null) row.setProof(SrmBidFiles.preview(proofs.get(row.getProofId()), true,
@@ -484,6 +484,11 @@ public class SrmBidService {
             else {
                 var group = prices.stream().filter(p -> p.getLineId().equals(item.getId())).toList();
                 if (group.stream().allMatch(p -> p.getCurrencyId() != null)) compare(item, group);
+                // 复用已授权报价及本批供方投影，仅给可执行的中标行提供关联提示。
+                if (OPEN.equalsValue(head.getStatus()) && AWARDED.equalsValue(item.getLineStatus()) && item.getAwardId() != null) {
+                    group.stream().filter(q -> item.getAwardId().equals(q.getId())).findFirst()
+                            .ifPresent(q -> markCooperation(item, names.get(q.getArchiveId())));
+                }
             }
         }
         // 事件只读取同一主单；无比价权时隐藏定标申请及其审批意见。
@@ -522,7 +527,7 @@ public class SrmBidService {
         }
         // 姓名仅来自人员可见集合。
         allocation.forEach(a -> {
-            a.setArchiveName(names.get(a.getArchiveId()));
+            a.setArchiveName(names.get(a.getArchiveId()).getName());
             a.setCreateByName(actors.get(a.getCreateBy()));
             if (a.getCreateByName() == null) a.setCreateBy(null);
         });
@@ -770,9 +775,12 @@ public class SrmBidService {
     }
 
     /** 供方来源、分配范围和确认项核对 -> 按分类重验当前合作资格。 */
-    private void qualify(SrmBidLineEntity row, Long archiveId, Boolean confirmed, String reason) {
-        require(directoryAccess() && suppliers(Set.of(archiveId)).containsKey(archiveId));
+    private PartnerArchiveEntity qualify(SrmBidLineEntity row, Long archiveId, Boolean confirmed, String reason) {
+        require(directoryAccess());
+        var archive = suppliers(Set.of(archiveId)).get(archiveId);
+        require(archive != null);
         selection.bid(row.getCategoryId(), archiveId, confirmed, reason);
+        return archive;
     }
 
     /** 分配前复核资格 -> 排除本轮重复 -> 新建待报记录。 */
@@ -1098,25 +1106,43 @@ public class SrmBidService {
         return decisionId;
     }
 
-    /** 外协加工单来源授权 -> 校验已审、同一加工厂及已有工序，不代发下游单据。 */
-    private void linkProcess(SrmBidTransferDTO input, SrmBidQuoteEntity quote, SrmBidLineEntity row) {
+    /** 候选提示与提交检查共用目标单据、加工厂和外发工序的来源权限。 */
+    private boolean processAccess(String demand) {
         var kind = CooperationKind.process;
-        fields.requireEdit(RESOURCE, "cooperationId");
-        require(allowed(kind.permission + "query") && allowed("partner:factory:query")
+        return fields.canView(RESOURCE, "kind") && allowed(kind.permission + "query") && allowed("partner:factory:query")
                 && allowed(ProcessEnums.PERM_OUTSOURCE_QUERY) && fields.canView(ProcessEnums.RESOURCE_PROCESS_OUTSOURCE, "name")
                 && fields.canView("partnerFactory", "name")
-                && Stream.of("factoryId", "processId", "status").allMatch(k -> fields.canView(kind.resource, k)));
+                && Stream.of("factoryId", "processId", "status").allMatch(k -> fields.canView(kind.resource, k))
+                && (!EMBROIDERY.equalsValue(demand) || fields.canView(ProcessEnums.RESOURCE_PROCESS_OUTSOURCE, "businessType"));
+    }
+
+    /** 仅在完整比价授权之内调用 -> 隐藏受限的工艺、档案身份或下游操作。 */
+    void markCooperation(SrmBidLineVO row, PartnerArchiveEntity winner) {
+        if (winner == null || !PartnerArchiveEnum.FACTORY.equalsValue(winner.getArchiveType())
+                || !directoryAccess() || !allowed("srm:bid:transfer") || !fields.canEdit(RESOURCE, "cooperationId")
+                || !fields.canEdit(RESOURCE, "confirmed") || !fields.canView("partnerFactory", "code")
+                || !fields.canView(CooperationKind.process.resource, "number")) return;
+        // 不额外输出供方类型和工序详情。
+        if (Stream.of("status", "lineStatus", "awardId", "categoryId", "kind", "archiveId", "cooperationId", "confirmed")
+                .allMatch(key -> fields.canView(RESOURCE, key)) && processAccess(row.getKind())) row.setCanLinkCooperation(true);
+    }
+
+    /** 外协加工单来源授权 -> 核实中标身份 -> 带范围和状态锁定同一加工厂的已审原单。 */
+    private void linkProcess(SrmBidTransferDTO input, PartnerArchiveEntity archive, SrmBidLineEntity row) {
+        var kind = CooperationKind.process;
+        fields.requireEdit(RESOURCE, "cooperationId");
+        require(processAccess(row.getKind()));
+        check(PartnerArchiveEnum.FACTORY.equalsValue(archive.getArchiveType()), "只有加工厂中标时才能关联外协加工单");
         var filter = Wrappers.lambdaQuery(CooperationDocument.class).eq(CooperationDocument::getId, input.getCooperationId())
-                .eq(CooperationDocument::getKind, kind.name()).eq(CooperationDocument::getFactoryId, quote.getArchiveId())
+                .eq(CooperationDocument::getKind, kind.name()).eq(CooperationDocument::getFactoryId, archive.getId())
                 .eq(CooperationDocument::getStatus, "APPROVED").isNotNull(CooperationDocument::getProcessId);
         var linked = cooperation.selectOne(scopes.query(filter.select(CooperationDocument::getId,
-                CooperationDocument::getProcessId), kind.scope, CooperationDocument::getDepartmentId));
-        check(linked != null && cooperation.lock(linked.getId()) != null, "请选择同一加工厂、有工序且已审核的外协加工单");
+                CooperationDocument::getProcessId), kind.scope, CooperationDocument::getDepartmentId).last("FOR UPDATE"));
+        check(linked != null, "请选择同一加工厂、有工序且已审核的外协加工单");
         // 外发绣花只关联绣花工序，不能以任意外发工序代替。
         var process = processes.selectForUpdate(linked.getProcessId());
         check(process != null, "外协工序不存在");
         if (EMBROIDERY.equalsValue(row.getKind())) {
-            require(fields.canView(ProcessEnums.RESOURCE_PROCESS_OUTSOURCE, "businessType"));
             check(ProcessEnums.OutsourceBusinessType.EMBROIDERY.equalsValue(process.getBusinessType()),
                     "绣花需求须关联绣花工序的外协加工单");
         }
@@ -1189,12 +1215,12 @@ public class SrmBidService {
         var request = events.selectById(approved.getRequestId());
         check(request != null && row.getId().equals(request.getLineId()) && quote.getId().equals(request.getQuoteId()),
                 "定标申请与审批版本不一致，请核对");
-        qualify(row, quote.getArchiveId(), request.getConfirmed(), request.getReason());
+        var archive = qualify(row, quote.getArchiveId(), request.getConfirmed(), request.getReason());
         var history = event(row, TRANSFER, null);
         history.setQuoteId(quote.getId());
         if (input.getCooperationId() != null) {
             check(input.getMaterialId() == null, "不能同时生成价格和关联外协");
-            linkProcess(input, quote, row);
+            linkProcess(input, archive, row);
             row.setCooperationId(input.getCooperationId());
             history.setCooperationId(input.getCooperationId());
         } else {

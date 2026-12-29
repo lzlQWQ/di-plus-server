@@ -112,7 +112,16 @@ public class CooperationController {
             @Positive Long sourceId, @Positive Long employeeId, @Positive Long factoryId, @Positive Long supplierId,
             LocalDate startDate, LocalDate endDate, @Size(max=100) String mpsNo,
             @AuditField(policy = AuditFieldPolicy.IGNORE) @Valid @Size(max=64)
-            List<@NotNull HeaderFilter> headerFilters, @Valid PageParam.HeaderSort headerSort) {
+            List<@NotNull HeaderFilter> headerFilters, @Valid PageParam.HeaderSort headerSort,
+            @Pattern(regexp = "ANY|EMBROIDERY") String requiredProcess) {
+        /** 原列表调用保持既有查询行为，不筛选外协工序。 */
+        public Query(int pageNum, int pageSize, String keyword, String status, String extensionFilter, Long sourceId,
+                     Long employeeId, Long factoryId, Long supplierId, LocalDate startDate, LocalDate endDate, String mpsNo,
+                     List<HeaderFilter> headerFilters, PageParam.HeaderSort headerSort) {
+            this(pageNum, pageSize, keyword, status, extensionFilter, sourceId, employeeId, factoryId, supplierId,
+                    startDate, endDate, mpsNo, headerFilters, headerSort, null);
+        }
+
         /** 内部使用记录沿用默认排序，不附加表头。 */
         public Query(int pageNum, int pageSize, String keyword, String status, String extensionFilter, Long sourceId,
                      Long employeeId, Long factoryId, Long supplierId, LocalDate startDate, LocalDate endDate, String mpsNo) {
