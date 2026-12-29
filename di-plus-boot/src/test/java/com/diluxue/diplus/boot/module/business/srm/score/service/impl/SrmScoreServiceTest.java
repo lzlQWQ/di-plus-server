@@ -34,6 +34,23 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 class SrmScoreServiceTest {
 
+    /** 正常指派只允许本人 -> 演练不得接管他人的节点 -> 同人申请仅在演练时可审批。 */
+    @Test
+    void trialCanApproveOnlyItsOwnSelfAssignment() {
+        // 普通中心申请派给配置人员，即使是演练管理员也不得跳过实际指派。
+        var row = new SrmScoreApplicationEntity();
+        row.setCreateBy(7L);
+        row.setApproverId(8L);
+        assertTrue(SrmScoreServiceImpl.assigned(row, 8L, false));
+        assertFalse(SrmScoreServiceImpl.assigned(row, 7L, true));
+        assertFalse(SrmScoreServiceImpl.assigned(row, 9L, true));
+        // 同人节点只有实际申请人在服务端核准演练后可处理，撤掉资格立即失效。
+        row.setApproverId(7L);
+        assertTrue(SrmScoreServiceImpl.assigned(row, 7L, true));
+        assertFalse(SrmScoreServiceImpl.assigned(row, 7L, false));
+        assertFalse(SrmScoreServiceImpl.assigned(row, 8L, true));
+    }
+
     /** 生成指派条件 -> 核对普通查看、撤回和终止仅命中待审 -> 同一审批重放另核本人和结果。 */
     @Test
     void approvalScopeDoesNotGrantPermanentHistory() {
@@ -205,6 +222,10 @@ class SrmScoreServiceTest {
         assertFalse(SrmScoreServiceImpl.reroutable(row, 3L, 1L));
         assertFalse(SrmScoreServiceImpl.reroutable(row, 1L, 4L));
         assertTrue(SrmScoreServiceImpl.reroutable(row, 3L, 4L));
+        // 演练不可通过失效节点改派流入正常审批。
+        row.setApproverId(row.getCreateBy());
+        assertFalse(SrmScoreServiceImpl.reroutable(row, 3L, 4L));
+        row.setApproverId(2L);
         row.setStatus("APPROVED");
         assertFalse(SrmScoreServiceImpl.reroutable(row, 3L, 4L));
     }

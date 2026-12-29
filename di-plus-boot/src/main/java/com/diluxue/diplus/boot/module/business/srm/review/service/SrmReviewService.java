@@ -114,7 +114,7 @@ public class SrmReviewService implements DataChangeLogSnapshotProvider {
 
     /** 获取当前实际授权中心 -> 使用空列表表示没有中心办理权。 */
     private List<String> centers() {
-        // 即使是管理员也要核实中心的实际组织配置。
+        // 统一按授权中心核实，开发管理员本人演练由规则服务识别。
         return Arrays.stream(SrmScoreCenter.values()).map(SrmScoreCenter::name)
                 .filter(center -> rules.canScore(center, RequestUtil.getRequestUserId())).toList();
     }
@@ -261,6 +261,8 @@ public class SrmReviewService implements DataChangeLogSnapshotProvider {
         // 公司开关和操作权限在本页内独立计算一次。
         boolean keep = fields.canEdit(RESOURCE, "reason") && granted("srm:review:keep")
                 && rules.enabled(SrmSwitchEnum.REVIEW_KEEP.name());
+        // 每页复用一次开发管理员资格，仅影响维护人身份，不改变字段、中心或任务状态。
+        boolean trial = keep && rules.adminTrial();
         boolean score = granted("srm:score:query") && granted("srm:score:submit") && fields.canView(RESOURCE, "relationId");
         boolean showPath = categoryVisible();
         boolean showDue = overdueVisible();
@@ -291,8 +293,10 @@ public class SrmReviewService implements DataChangeLogSnapshotProvider {
             boolean active = showState && Status.PENDING.equalsValue(row.getStatus())
                     && allowed.contains(row.getCenter()) && Boolean.FALSE.equals(state.getInApproval());
             view.setCanScore(active && score);
+            // 周期保持仍需人工原分，开发演练由实际经办人记名办理。
             view.setCanKeep(active && keep && fields.canView(RESOURCE, "kind") && Kind.PERIOD.equalsValue(row.getKind())
-                    && Objects.equals(row.getOwnerId(), RequestUtil.getRequestUserId()) && Boolean.TRUE.equals(state.getHistoryValid()));
+                    && (trial || Objects.equals(row.getOwnerId(), RequestUtil.getRequestUserId()))
+                    && Boolean.TRUE.equals(state.getHistoryValid()));
             // 完成记录替换建单时版本号，保持原分不生成评分单。
             var proof = done.get(row.getId());
             if (proof != null) {
@@ -370,8 +374,11 @@ public class SrmReviewService implements DataChangeLogSnapshotProvider {
         var task = tasks.selectOne(scope(allowed).eq(SrmReviewEntity::getId, input.getId()).last("FOR UPDATE"));
         // 在锁内按当前配置与员工身份复核，不接受提交人传入的目标中心。
         Long user = RequestUtil.getRequestUserId();
-        check(task != null && allowed.contains(task.getCenter()) && user.equals(source.getOwnerId())
-                && user.equals(task.getOwnerId()) && rules.canScore(task.getCenter(), user), "仅本组合当前维护人可保持已授权中心的原分");
+        // 先拒绝交接中的旧任务。开发管理员可以演练保持，不改任务所属，也不冒用原维护人。
+        check(task != null && Objects.equals(task.getOwnerId(), source.getOwnerId()), "任务维护人已变化，请刷新后重试");
+        // 在锁内重新验证中心，普通账号仍须本人维护。
+        check(allowed.contains(task.getCenter()) && (user.equals(task.getOwnerId()) || rules.adminTrial())
+                && rules.canScore(task.getCenter(), user), "仅本组合当前维护人可保持已授权中心的原分");
         check(fields.canView(RESOURCE, "center") && fields.canView(RESOURCE, "kind")
                 && fields.canView(RESOURCE, "status") && fields.canView(RESOURCE, "inApproval"), "请检查中心及任务字段授权");
         fields.requireEdit(RESOURCE, "reason");
@@ -460,7 +467,8 @@ public class SrmReviewService implements DataChangeLogSnapshotProvider {
         // 写入时按任务键、原状态、版本和当前维护人再次约束。
         var update = Wrappers.lambdaUpdate(SrmReviewEntity.class)
                 .eq(SrmReviewEntity::getId, task.getId()).eq(SrmReviewEntity::getStatus, Status.PENDING.name())
-                .eq(approved == null, SrmReviewEntity::getOwnerId, RequestUtil.getRequestUserId());
+                .eq(approved == null && task.getOwnerId() != null, SrmReviewEntity::getOwnerId, task.getOwnerId())
+                .isNull(approved == null && task.getOwnerId() == null, SrmReviewEntity::getOwnerId);
         // 乐观锁插件自动校验并递增版本。
         var patch = new SrmReviewEntity();
         patch.setVersion(task.getVersion());
@@ -814,6 +822,9 @@ public class SrmReviewService implements DataChangeLogSnapshotProvider {
         // 停用提醒不得通过手工重试绕过。
         check(rules.enabled(SrmSwitchEnum.REVIEW_REMINDER.name()), "公司尚未开启评估提醒");
         check(source.getReceiverId() != null, "没有有效接收人，请先核实引入人和供货组合维护人");
+        // 演练不得向其他员工投递，也不能误将他人提醒标记为已送达。
+        check(source.getReceiverId().equals(RequestUtil.getRequestUserId()) || !rules.adminTrial(),
+                "开发演练仅允许补发给本人的提醒");
         // 等锁后再次复查身份与授权。
         RequestUtil.verifyCurrentSession();
         if (!Objects.equals(source.getReceiverId(), task.getReceiverId())) {
@@ -862,6 +873,10 @@ public class SrmReviewService implements DataChangeLogSnapshotProvider {
         // 初次与逾期每个接收对象各一次，漏发到逾期时只推送逾期提醒。
         int stage = overdue(row, DateUtil.today()) ? 2 : 1;
         if (row.getReceiverId() == null || row.getNoticeStage() >= stage) {
+            return 0;
+        }
+        // 评分、交接和补扫均走此入口。开发演练跳过他人的提醒，保留接收人及未发状态。
+        if (!row.getReceiverId().equals(RequestUtil.getRequestUserId()) && rules.adminTrial()) {
             return 0;
         }
         try {

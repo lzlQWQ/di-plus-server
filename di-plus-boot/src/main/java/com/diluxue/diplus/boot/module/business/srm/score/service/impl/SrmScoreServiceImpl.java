@@ -672,19 +672,34 @@ public class SrmScoreServiceImpl implements SrmScoreService, DataChangeLogSnapsh
         }
     }
 
+    /**
+     * 核验节点归属 -> 申请人与审批人不同时只允许指定人办理，同人时还必须是本人开发演练。
+     * @param row 持久化申请或试算生成的同结构申请
+     * @param actor 当前实际操作者
+     * @param trial 服务端核验的开发管理员演练资格
+     * @return 仅允许本人办理指派给自己的节点，具体操作权和当前路由由调用方另行核验
+     */
+    static boolean assigned(SrmScoreApplicationEntity row, Long actor, boolean trial) {
+        // 即使开启演练也不能代替他人处理其受派节点。
+        return actor.equals(row.getApproverId()) && (!actor.equals(row.getCreateBy()) || trial);
+    }
+
     /** 申请投影 -> 按员工范围批量回填姓名，前端按钮仅做提示。 */
     private List<SrmScoreApplicationVO> applicationViews(List<SrmScoreApplicationEntity> rows) {
         // 真实审批与撤回仍需在写入时锁定复查。
         var names = users.visibleNames(rows.stream().flatMap(row -> Stream.of(row.getCreateBy(), row.getApproverId()))
                 .filter(Objects::nonNull).distinct().toList());
         var actor = RequestUtil.getRequestUserId();
+        // 按请求取一次演练资格，避免批量读取每份申请时重复查角色。
+        boolean trial = rules.adminTrial();
         return rows.stream().map(row -> {
             // 只提供获准姓名，不回传人员主键。
             var view = BeanUtil.copy(row, SrmScoreApplicationVO.class);
             view.setApplicantName(names.get(row.getCreateBy()));
             view.setApproverName(names.get(row.getApproverId()));
             boolean pending = PENDING.name().equals(row.getStatus());
-            view.setCanApprove(pending && actor.equals(row.getApproverId()) && granted("srm:score:approve"));
+            // 列表与详情使用同一节点身份约束，演练资格失效立即隐藏自审入口。
+            view.setCanApprove(pending && assigned(row, actor, trial) && granted("srm:score:approve"));
             view.setCanWithdraw(pending && actor.equals(row.getCreateBy()) && granted("srm:score:withdraw"));
             return view;
         }).toList();
@@ -781,10 +796,12 @@ public class SrmScoreServiceImpl implements SrmScoreService, DataChangeLogSnapsh
                 "评分规则未发布或发生变更，请重新打开");
         check(pending(input.getRelationId(), write).stream().noneMatch(row -> row.getCenter().equals(input.getCenter())),
                 "该中心已有在审申请");
-        // 取本人当前实际部门负责人，不能由本单自行指定。
+        // 只以登录身份和申请中心进入对应评分分支，前台不能指定审批人。
         var actor = RequestUtil.getRequestUserId();
+        // 中心指定人员失效时禁止改走申请人所在部门，开发管理员本人演练由规则服务指派本人。
         var approver = rules.approver(input.getCenter(), actor);
-        check(approver != null && !actor.equals(approver), "未找到可审批负责人或存在自审");
+        // 非演练即使误配了本人也不得发起自审。
+        check(approver != null && (!actor.equals(approver) || rules.adminTrial()), "本中心指定审批人无效或与申请人相同");
         var departmentName = scores.departmentName(department);
         check(departmentName != null, "申请人所属部门无效");
         boolean dev = DEV.name().equals(input.getCenter());
@@ -898,7 +915,7 @@ public class SrmScoreServiceImpl implements SrmScoreService, DataChangeLogSnapsh
             view.setCurrentOtherVersion(version(result, !DEV.name().equals(row.getCenter())));
             view.setCurrentVersion(result.getVersion());
             view.setNeedConfirm(!row.getScoreVersion().equals(result.getVersion()));
-            // 负责人离职或路由失效立即隐藏批准入口，改派须另行授权。
+            // 中心指定人离职或路由失效立即隐藏批准入口，改派须另行授权。
             var next = rules.currentApprover(row.getCenter(), row.getCreateBy());
             var actor = RequestUtil.getRequestUserId();
             if (blocked(link) || !row.getApproverId().equals(next)) view.setCanApprove(false);
@@ -965,7 +982,7 @@ public class SrmScoreServiceImpl implements SrmScoreService, DataChangeLogSnapsh
         result.setApplicationId(row.getId());
     }
 
-    /** 先锁组合再锁申请 -> 核验实际负责人 -> 本中心失效退回，对方变化要求确认 -> 生效或无副作用结案。 */
+    /** 先锁组合再锁申请 -> 核验中心指定人或本人演练 -> 本中心失效退回，对方变化要求确认 -> 生效或无副作用结案。 */
     private String decide(SrmScoreUpdateDTO input, SrmScoreStatus target) {
         // 先查有权记录确定组合，锁序与淘汰保持一致。
         var before = find(input.getId(), false, target);
@@ -974,8 +991,8 @@ public class SrmScoreServiceImpl implements SrmScoreService, DataChangeLogSnapsh
         var actor = RequestUtil.getRequestUserId();
         boolean withdraw = target == WITHDRAWN;
         fields.requireEdit(RESOURCE, "opinion");
-        check(withdraw ? actor.equals(row.getCreateBy())
-                : actor.equals(row.getApproverId()) && !actor.equals(row.getCreateBy()), "只能办理本人节点");
+        // 演练只放行自己的审批节点，撤回必须由原申请人发起。
+        check(withdraw ? actor.equals(row.getCreateBy()) : assigned(row, actor, rules.adminTrial()), "只能办理本人节点");
         // 撤回无需依赖已失效的组织配置，审批必须重新核对当前路由。
         if (!withdraw) {
             check(actor.equals(rules.approver(row.getCenter(), row.getCreateBy())), "审批路由已变化，请重新发起");
@@ -1040,12 +1057,13 @@ public class SrmScoreServiceImpl implements SrmScoreService, DataChangeLogSnapsh
 
     /** 检查失效节点 -> 阻止自审、申请人改派本人单据及沿用原节点。 */
     static boolean reroutable(SrmScoreApplicationEntity row, Long actor, Long next) {
-        // 接管人只负责纠正失效关系，不新增审批层。
-        return PENDING.name().equals(row.getStatus()) && next != null && !next.equals(row.getApproverId())
+        // 演练由本人办理或撤回，不能把演练单改派给实际中心审批人。
+        return PENDING.name().equals(row.getStatus()) && !Objects.equals(row.getCreateBy(), row.getApproverId())
+                && next != null && !next.equals(row.getApproverId())
                 && !next.equals(row.getCreateBy()) && !actor.equals(row.getCreateBy());
     }
 
-    /** 锁定原节点 -> 重新解析接管权限和实际负责人 -> 条件改派并留存不可覆盖的依据。 */
+    /** 锁定原节点 -> 重新解析接管权限和中心指定人 -> 条件改派并留存不可覆盖的依据。 */
     @Override
     @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.SRM_SCORE_VALUE, action = DataChangeLogActionEnum.UPDATE,
@@ -1059,9 +1077,9 @@ public class SrmScoreServiceImpl implements SrmScoreService, DataChangeLogSnapsh
         fields.requireEdit(RESOURCE, "opinion");
         check(granted("srm:score:reassign") && rules.isSuccessor(actor), "仅已授权的接管主管可以改派");
         check(input.getVersion().equals(row.getVersion()), "评分申请已更新，请刷新");
-        // 没有新实际负责人时拒绝跳过该节点。
+        // 没有新的中心指定人时拒绝跳过该节点。
         var next = rules.currentApprover(row.getCenter(), row.getCreateBy());
-        check(reroutable(row, actor, next), "当前节点仍有效、无可用负责人或存在自审");
+        check(reroutable(row, actor, next), "当前节点仍有效、中心指定审批人无效或存在自审");
         var change = new SrmScoreAssignmentEntity();
         change.setApplicationId(row.getId());
         change.setPreviousApproverId(row.getApproverId());

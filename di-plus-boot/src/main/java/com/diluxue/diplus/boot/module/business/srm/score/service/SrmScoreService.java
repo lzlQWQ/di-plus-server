@@ -46,7 +46,7 @@ public interface SrmScoreService {
     /** 撤回评分申请，input 为已校验输入，返回最终状态，越权或版本不符拒绝。 */
     String withdrawApplication(SrmScoreUpdateDTO input);
 
-    /** 失效审批节点按 input 的单据版本和原因重派给最新实际负责人，无效路由或非接管主管拒绝。 */
+    /** 失效审批节点按 input 的单据版本和原因重派给中心当前指定审批人，无效路由或非接管主管拒绝。 */
     void reassignApplication(SrmScoreUpdateDTO input);
 
     /** 主档完成财务核实后按 archiveId 重算全部有效组合，异常回滚主档事务。 */

@@ -323,6 +323,67 @@ class SrmReviewServiceTest {
         assertEquals("已复核保持原分", proof.getValue().getReason());
     }
 
+    /** 普通账号受维护人约束 -> 演练仍拦截交接冲突、在审 -> 通过后保留实际经办人和原归属。 */
+    @Test
+    void trialKeepChecksCurrentOwnerAndRetainsActor() {
+        // 任务来自另一位维护人，申请人具有开发中心评分权以及原分查看和保持权。
+        var review = authorizedRetry();
+        var line = task("DEV");
+        line.setOwnerId(8L);
+        source.setOwnerId(8L);
+        source.setDevManual(true);
+        when(rules.enabled("REVIEW_KEEP")).thenReturn(true);
+        when(rules.canScore("DEV", 3L)).thenReturn(true);
+        when(tasks.selectOne(any())).thenReturn(line);
+        when(tasks.progress(List.of(19L))).thenReturn(List.of(line));
+        when(tasks.selectList(any())).thenReturn(List.of(task("SUPPLY")));
+        // 即使登录账号有全部功能权限，未启用演练也不能代替维护人。
+        var input = new SrmReviewUpdateDTO();
+        input.setId(19L);
+        input.setReason("核对原分");
+        input.setVersion(0);
+        assertThrows(BusinessException.class, () -> review.keepOne(input, false));
+        // 交接期间或仍有申请在审时，演练账号同样不能结案。
+        when(rules.adminTrial()).thenReturn(true);
+        source.setOwnerId(9L);
+        assertThrows(BusinessException.class, () -> review.keepOne(input, false));
+        source.setOwnerId(8L);
+        line.setInApproval(true);
+        assertThrows(BusinessException.class, () -> review.keepOne(input, false));
+        verifyNoInteractions(results);
+        // 关单仅保留经办人身份，与实际维护人分开记录。
+        line.setInApproval(false);
+        review.keepOne(input, false);
+        var proof = ArgumentCaptor.forClass(SrmReviewResultEntity.class);
+        verify(results).insert(proof.capture());
+        assertEquals(3L, proof.getValue().getCompletedBy());
+        assertEquals(8L, line.getOwnerId());
+        assertNull(proof.getValue().getApplicationId());
+    }
+
+    /** 演练人工补扫和指定补发 -> 遇到他人的提醒时不投递也不伪造成功回执。 */
+    @Test
+    void trialDoesNotSendOrClaimOtherReceiversNotices() {
+        // 使用真实提醒业务入口，模拟另一人的待补发任务。
+        var review = authorizedRetry();
+        var line = task("DEV");
+        line.setReceiverId(8L);
+        line.setNoticeFailed(true);
+        source.setReceiverId(8L);
+        when(rules.adminTrial()).thenReturn(true);
+        when(rules.enabled("REVIEW_REMINDER")).thenReturn(true);
+        when(tasks.selectOne(any())).thenReturn(line);
+        when(tasks.selectList(any())).thenReturn(List.of(line));
+        when(tasks.candidates(0L)).thenReturn(List.of(7L));
+        when(transactions.getTransaction(any())).thenAnswer(call -> mock(TransactionStatus.class));
+        // 扫描允许处理进度，人工指定重发须解释拒绝原因。
+        assertEquals(new SrmReviewVO.Scan(1, 0, 0), review.scan());
+        assertTrue(assertThrows(BusinessException.class, () -> review.retryNotice(retryInput(19L)))
+                .getMessage().contains("开发演练"));
+        verify(tasks, never()).markNotice(any(), anyInt(), anyBoolean());
+        verifyNoInteractions(messages);
+    }
+
     /** 发送阶段发生异常 -> 标记失败且保持未结 -> 下次重试成功。 */
     @Test
     void failedDeliveryIsRetriedOnNewScan() {
