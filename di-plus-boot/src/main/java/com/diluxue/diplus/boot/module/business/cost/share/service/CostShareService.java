@@ -113,9 +113,9 @@ public class CostShareService extends ServiceImpl<CostShareDao, CostShareEntity>
         final Status to;
     }
 
-    /** 不变量检查 -> 业务异常触发整单回滚。 */
+    /** 提交内容及业务状态校验失败，明确告知调用方修正后再提交。 */
     private static void check(boolean ok, String message) {
-        if (!ok) throw new BusinessException(message);
+        if (!ok) throw new BusinessException(UserErrorCode.PARAM_ERROR, message);
     }
 
     /** 检查权限 -> 拒绝时不输出原单信息。 */
@@ -468,9 +468,9 @@ public class CostShareService extends ServiceImpl<CostShareDao, CostShareEntity>
         design.validateRequired(MAIN, doc, null);
         doc.setNumber(numbers.generateOrderNo(BizOrderTypeEnum.COST_SHARE));
         try {
-            check(super.save(doc), "生成待摊单失败");
+            if (!super.save(doc)) throw new BusinessException("生成待摊单失败");
         } catch (DuplicateKeyException ex) {
-            throw new BusinessException("该工资已占用或单号重复，请刷新列表");
+            throw new BusinessException(UserErrorCode.PARAM_ERROR, "该工资已占用或单号重复，请刷新列表");
         }
         design.save(MAIN, doc.getId(), input.getExtensions(), true);
         RequestUtil.verifyCurrentSession();
@@ -575,9 +575,9 @@ public class CostShareService extends ServiceImpl<CostShareDao, CostShareEntity>
             verify(row, true, true);
         }
         try {
-            check(projects.insert(row) == 1, "保存项目失败");
+            if (projects.insert(row) != 1) throw new BusinessException("保存项目失败");
         } catch (DuplicateKeyException ex) {
-            throw new BusinessException("同一制单或项目不能重复分摊");
+            throw new BusinessException(UserErrorCode.PARAM_ERROR, "同一制单或项目不能重复分摊");
         }
         return row;
     }
@@ -639,6 +639,12 @@ public class CostShareService extends ServiceImpl<CostShareDao, CostShareEntity>
         }
     }
 
+    /** 审核与结转前，项目必须齐全，已分摊金额合计须与单头相等。 */
+    static void validateAllocation(CostShareEntity doc, List<CostShareProjectEntity> rows) {
+        check(!rows.isEmpty() && rows.stream().map(CostShareProjectEntity::getAllocated)
+                .reduce(ZERO, BigDecimal::add).compareTo(doc.getAmount()) == 0, "请先补齐分摊项目并核实金额");
+    }
+
     /** 锁定主单 -> 校验动作、来源和版本 -> 执行业务与条件更新 -> 成功后留痕。 */
     @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
     public void change(CostShareUpdateDTO input, Action action) {
@@ -658,8 +664,7 @@ public class CostShareService extends ServiceImpl<CostShareDao, CostShareEntity>
         switch (action) {
             case UPDATE -> edit(doc, rows, (CostShareUpdateDTO.Edit) input);
             case APPEND, ADJUST, RECALCULATE -> calculate(doc, rows, input);
-            case APPROVE, POST -> check(!rows.isEmpty() && rows.stream().map(CostShareProjectEntity::getAllocated)
-                    .reduce(ZERO, BigDecimal::add).compareTo(doc.getAmount()) == 0, "请先补齐分摊项目并核实金额");
+            case APPROVE, POST -> validateAllocation(doc, rows);
             case REVERSE -> vouchers.getObject().requireReleased(doc.getId());
             case REVOKE, CANCEL -> { /* 仅推进状态并释放对应占用。 */ }
         }

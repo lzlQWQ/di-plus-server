@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.cost.share.service;
 
+import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.domain.RequestUser;
@@ -54,6 +55,22 @@ class CostShareServiceTest {
         assertEquals(new BigDecimal("0.00"), rows.getFirst().getAllocated());
         assertEquals(new BigDecimal("100.00"), rows.getLast().getAllocated());
         assertThrows(BusinessException.class, () -> CostShareService.allocate(List.of(rows.getFirst()), BigDecimal.ONE, false));
+    }
+
+    /** 审核与结转的可修正错误使用参数错误码，不能被识别为系统异常。 */
+    @Test
+    void incompleteAllocationsReturnParameterError() {
+        var doc = new CostShareEntity();
+        doc.setAmount(BigDecimal.TEN);
+        var missing = assertThrows(BusinessException.class, () -> CostShareService.validateAllocation(doc, List.of()));
+        assertEquals(UserErrorCode.PARAM_ERROR, missing.getErrorCode());
+        assertEquals("请先补齐分摊项目并核实金额", missing.getMessage());
+        var project = row("1", "1");
+        project.setAllocated(new BigDecimal("9.99"));
+        var difference = assertThrows(BusinessException.class, () -> CostShareService.validateAllocation(doc, List.of(project)));
+        assertEquals(UserErrorCode.PARAM_ERROR, difference.getErrorCode());
+        project.setAllocated(new BigDecimal("10.00"));
+        assertDoesNotThrow(() -> CostShareService.validateAllocation(doc, List.of(project)));
     }
 
     /** 检查多行小额尾差 -> 无负数且守恒。 */
