@@ -9,6 +9,37 @@
         FROM material_category c JOIN dict_data d ON d.id=c.kind_id
         WHERE c.id=#{id} AND c.deleted=0 AND d.deleted=0
     </select>
+    <!-- 一个原节点只可对应一条现行规范类，唯一索引在供货目录维护。沿用面料、纱线归面料的字典值。 -->
+    <sql id="directorySource">
+        FROM material_category mc
+        LEFT JOIN dict_data k ON k.id = mc.kind_id AND k.deleted = 0 AND k.disabled_flag = 0
+        LEFT JOIN partner_srm_category_node n ON n.material_category_id = mc.id
+        LEFT JOIN partner_srm_category sc ON sc.id = n.category_id
+        WHERE mc.deleted = 0
+    </sql>
+    <sql id="directoryIssue">
+        CASE
+            WHEN mc.disabled_flag = 1 OR k.id IS NULL THEN '物料分类或类型已停用'
+            WHEN n.id IS NULL THEN '物料分类尚未对应规范二级'
+            WHEN sc.id IS NULL OR sc.enabled = 0 THEN '规范分类失效或已停用'
+            WHEN COALESCE(TRIM(sc.first_name), '') = '' OR COALESCE(TRIM(sc.name), '') = '' THEN '规范一级或二级缺失'
+            WHEN sc.main_name != IF(k.data_value IN ('面料','纱线'), '面料', '辅料')
+                 OR sc.main_name != IF(#{accessory}, '辅料', '面料') THEN '规范分类与物料类型不一致'
+        END
+    </sql>
+    <select id="directoryRows" resultType="com.diluxue.diplus.boot.module.business.material.item.domain.vo.MaterialItemVO"
+            useCache="false" flushCache="true">
+        SELECT mc.id AS category_id, sc.id AS srm_category_id, sc.main_name, sc.first_name,
+               sc.name AS srm_category_name, <include refid="directoryIssue"/> AS normalize_issue
+        <include refid="directorySource"/>
+        <choose>
+            <when test="ids != null and !ids.isEmpty()">
+                AND mc.id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+            </when>
+            <otherwise>AND 1 = 0</otherwise>
+        </choose>
+        <if test="lock">FOR SHARE</if>
+    </select>
     <sql id="scope">
         <choose>
             <when test="scope != null and scope.kind.name() == 'ALL'"/>
@@ -28,6 +59,18 @@
             <otherwise>AND 1 = 0</otherwise>
         </choose>
     </sql>
+    <!-- 只读取有权物料主表上的文件 ID 数组，展开后按文件去重。未授权文件不生成访问链接。 -->
+    <select id="visibleFileCount" resultType="int">
+        SELECT COUNT(DISTINCT f.file_id)
+        FROM material_item t
+        CROSS JOIN JSON_TABLE(
+            <choose><when test="image">t.image_ids</when><otherwise>t.attachment_ids</otherwise></choose>,
+            '$[*]' COLUMNS(file_id BIGINT UNSIGNED PATH '$')
+        ) f
+        WHERE t.deleted = 0 AND t.accessory_flag = #{accessory}
+          AND f.file_id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+        <include refid="scope"/>
+    </select>
     <!-- 每个分支固定来源、可见条件及停用语义。编码、主键缺失均拒绝全表读取。 -->
     <select id="linkSources" resultType="com.diluxue.diplus.boot.module.business.material.item.domain.bo.MaterialLinkSource">
         <choose>
@@ -97,6 +140,29 @@
     <!-- 外表沿用实体表名，确保单位、分类和审计姓名关联列在动态、客户、货位组合筛选时仍指向物料主档。 -->
     <select id="selectExtended" resultMap="locationItem">
         SELECT material_item.* FROM material_item WHERE material_item.deleted=0
+        <if test="query.normalized != null or query.srmCategoryId != null or query.firstName != null">
+            <bind name="accessory" value="resource == 'materialAccessory'"/>
+            AND <if test="query.normalized != null and !query.normalized">NOT</if> EXISTS (
+                SELECT 1 <include refid="directorySource"/>
+                AND mc.id = material_item.category_id AND (<include refid="directoryIssue"/>) IS NULL
+                <if test="query.srmCategoryId != null">AND sc.id = #{query.srmCategoryId}</if>
+                <if test="query.firstName != null">AND sc.first_name = #{query.firstName}</if>
+            )
+        </if>
+        <if test="query.formerSupplierId != null">
+            AND EXISTS (SELECT 1 FROM material_item_supplier_history h
+                JOIN partner_archive previous_supplier ON previous_supplier.id = h.previous_supplier_id
+                    AND previous_supplier.archive_type = 1 AND previous_supplier.deleted = 0
+                WHERE h.material_id = material_item.id
+                AND h.previous_supplier_id = #{query.formerSupplierId})
+        </if>
+        <if test="query.supplierId != null or query.supplierArchiveName != null or query.supplierArchiveCode != null">
+            AND EXISTS (SELECT 1 FROM partner_archive a WHERE a.id = material_item.supplier_id
+                AND a.archive_type = 1 AND a.deleted = 0
+                <if test="query.supplierArchiveName != null">AND INSTR(a.name, #{query.supplierArchiveName}) &gt; 0</if>
+                <if test="query.supplierArchiveCode != null">AND INSTR(a.code, #{query.supplierArchiveCode}) &gt; 0</if>
+            )
+        </if>
         <if test="customerId != null">
             AND EXISTS (SELECT 1 FROM material_item_customer mc
                 WHERE mc.material_id = material_item.id AND mc.customer_id = #{customerId} AND mc.deleted = 0)

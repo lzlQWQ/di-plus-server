@@ -210,6 +210,62 @@ public class MaterialItemVO implements UserService.AuditRow, PageDesignService.R
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "物料名称", editable = true, order = 4)
     private String name;
 
+    /** 原采购单位文本。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "原采购单位文本", editable = false, order = 130)
+    private String purchaseUnitText;
+
+    /** 原分类别名。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "原分类别名", editable = false, order = 131)
+    private String categoryAlias;
+
+    /** 原系统及来源标识。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "原系统及来源标识", editable = false, order = 132)
+    private String sourceId;
+
+    /** 最近同步时间。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "最近同步时间", editable = false, order = 133)
+    private LocalDateTime lastSyncTime;
+
+    /** 待整理原因。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "待整理原因", editable = false, order = 134)
+    private String normalizeIssue;
+
+    /** 规范二级分类。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(value = "categoryId")
+    @SerializeAsString
+    private Long srmCategoryId;
+
+    /** 规范二级名称。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(value = "categoryId")
+    private String srmCategoryName;
+
+    /** 规范一级名称。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(value = "categoryId")
+    private String firstName;
+
+    /** 规范主分类。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(value = "categoryId")
+    private String mainName;
+
+    /** 当前供方档案编码，区别于供应商料号。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(value = "supplierName")
+    private String supplierArchiveCode;
+
+    /** 供方档案当前名称，原绑定名称快照不变。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(value = "supplierName")
+    private String supplierArchiveName;
+
     /** 物料分类。 */
     @SerializeAsString
     @AuditField(policy = AuditFieldPolicy.IGNORE)

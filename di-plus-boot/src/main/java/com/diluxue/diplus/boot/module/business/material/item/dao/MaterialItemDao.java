@@ -1,6 +1,8 @@
 package com.diluxue.diplus.boot.module.business.material.item.dao;
 
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.business.material.item.domain.vo.MaterialItemVO;
+import com.diluxue.diplus.boot.module.business.material.item.domain.dto.query.MaterialItemQueryDTO;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
@@ -22,6 +24,16 @@ import org.apache.ibatis.annotations.Param;
 public interface MaterialItemDao extends BaseMapper<MaterialItemEntity> {
 
     /**
+     * 按原节点批量读取对应的规范路径及不合格原因，空集合不匹配。
+     * @param ids 授权物料对应的原节点
+     * @param accessory 当前是否辅料入口
+     * @param lock 正式提交前锁定并重验映射
+     * @return 每个原节点最多一条规范映射，原节点缺失时不返回
+     */
+    List<MaterialItemVO> directoryRows(@Param("ids") Collection<Long> ids,
+            @Param("accessory") boolean accessory, @Param("lock") boolean lock);
+
+    /**
      * 仅按服务端登记的四个字段批量取数，写入时同时锁定来源。
      * @param field 固定字段键
      * @param ids 显式选择、回显或反查的来源主键
@@ -32,6 +44,17 @@ public interface MaterialItemDao extends BaseMapper<MaterialItemEntity> {
      */
     List<MaterialLinkSource> linkSources(@Param("field") String field, @Param("ids") Collection<Long> ids,
             @Param("codes") Collection<String> codes, @Param("scope") ResolvedDataScope scope, @Param("lock") boolean lock);
+
+    /**
+     * 按来源物料授权范围核对可复用文件。
+     * @param ids 文件管理主键，非空
+     * @param image 图片或附件组
+     * @param accessory 当前档案类别
+     * @param scope 来源物料的可操作范围
+     * @return 可复用的不同文件数量，无权时为零
+     */
+    int visibleFileCount(@Param("ids") List<Long> ids, @Param("image") boolean image,
+                         @Param("accessory") boolean accessory, @Param("scope") ResolvedDataScope scope);
 
     /** 锁定当前可访问行并读取其版本。
      * @param id 当前记录主键
@@ -44,7 +67,11 @@ public interface MaterialItemDao extends BaseMapper<MaterialItemEntity> {
 
     Integer lockVersion(@Param("id") Long id, @Param("scope") ResolvedDataScope scope);
     /**
-     * 按可见货位名称筛选。主档条件含当前档案类别、数据权限和固定排序。
+     * 按可见货位、当前或历史供方、规范分类和动态字段联查，保留主档范围。
+     * @param query 已核对来源字段权限的业务筛选
+     * @param resource 当前面辅料档案入口
+     * @param customerId 适用客户
+     * @param filters 已授权的动态筛选
      * @param page 分页参数，导出传空
      * @param wrapper 受控主档条件
      * @param locationName 库位名称片段
@@ -54,7 +81,7 @@ public interface MaterialItemDao extends BaseMapper<MaterialItemEntity> {
     List<MaterialItemEntity> selectExtended(Page<?> page, @Param("ew") Wrapper<MaterialItemEntity> wrapper,
             @Param("locationName") String locationName, @Param("warehouseScope") ResolvedDataScope warehouseScope,
             @Param("resource") String resource, @Param("filters") List<PageDesignService.Filter> filters,
-            @Param("customerId") Long customerId);
+            @Param("customerId") Long customerId, @Param("query") MaterialItemQueryDTO query);
 
     List<MaterialItemEntity> selectWithLocation(Page<?> page, @Param("ew") Wrapper<MaterialItemEntity> wrapper,
             @Param("locationName") String locationName, @Param("warehouseScope") ResolvedDataScope warehouseScope);

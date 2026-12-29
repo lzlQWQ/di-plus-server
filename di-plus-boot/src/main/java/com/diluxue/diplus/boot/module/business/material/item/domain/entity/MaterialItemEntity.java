@@ -10,6 +10,7 @@ import com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler;
 import com.diluxue.diplus.base.common.domain.BaseEntity;
 import java.math.BigDecimal;
 import java.util.List;
+import java.time.LocalDateTime;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 
@@ -57,6 +58,18 @@ public class MaterialItemEntity extends BaseEntity {
     /** 适用客户。 */
     @TableField(exist = false)
     private List<String> customerIds;
+
+    /** 原采购单位文本。 */
+    private String purchaseUnitText;
+
+    /** 原分类别名。 */
+    private String categoryAlias;
+
+    /** 原系统及来源标识。 */
+    private String sourceId;
+
+    /** 最近同步时间。 */
+    private LocalDateTime lastSyncTime;
 
     /** 主键。 */
     @TableId

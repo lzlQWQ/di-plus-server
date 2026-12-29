@@ -48,10 +48,13 @@ class MaterialLocationTest {
         var warehouses = new ResolvedDataScope(ResolvedDataScope.Kind.WAREHOUSES, 1L, List.of(), null, List.of(3L));
         when(resolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY)).thenReturn(warehouses);
         var importer = new MaterialItemImporter(mock(jakarta.validation.Validator.class), null, fields, null, null, null);
-        var query = mock(MaterialItemQueryDTO.class);
-        when(query.getLocationName()).thenReturn("  东区  ");
+        // 使用实际 DTO 默认值模拟只传货位的旧请求。纯 mock 会把未提供的 Boolean/Long 变成 false/0，
+        // 误构造出待整理、规范二级与供方等互斥条件，导致测试没有进入仓库范围检查。
+        var query = spy(new MaterialItemQueryDTO());
+        query.setLocationName("  东区  ");
         var wrapper = new LambdaQueryWrapper<>(MaterialItemEntity.class);
-        when(query.toWrapper(false)).thenReturn(wrapper);
+        // 只替换构造 SQL 的入口，其他属性保持 Spring 绑定时的真实空值。
+        doReturn(wrapper).when(query).toWrapper(false);
         when(scopes.read(same(wrapper), eq(archive.scope), any())).thenReturn(wrapper);
         try (var active = mockStatic(MaterialArchive.class); var auth = mockStatic(StpAdminUtil.class)) {
             active.when(MaterialArchive::current).thenReturn(archive);
@@ -60,7 +63,7 @@ class MaterialLocationTest {
             when(fields.canView(archive.resource, "locationId")).thenReturn(true);
             assertThat(importer.exportColumns()).doesNotContain("locationNames");
             assertThatThrownBy(() -> ReflectionTestUtils.invokeMethod(service, "selectRows", query, null))
-                    .isInstanceOf(BusinessException.class);
+                    .isInstanceOf(BusinessException.class).hasMessage("无权按货位查询");
             when(fields.canView("basicLocation", "name")).thenReturn(true);
             assertThat(importer.exportColumns()).containsOnlyOnce("locationNames");
             ReflectionTestUtils.invokeMethod(service, "selectRows", query, null);

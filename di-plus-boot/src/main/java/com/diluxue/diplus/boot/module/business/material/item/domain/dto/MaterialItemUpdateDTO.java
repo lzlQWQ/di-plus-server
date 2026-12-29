@@ -215,6 +215,29 @@ public class MaterialItemUpdateDTO {
     @Size(max = 160, message = "请检查供应商", groups = FieldAccess.Update.class)
     private String supplierName;
 
+    /** 核对选择时的规范二级，物料仍保存原分类。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(value = "categoryId")
+    @SerializeAsString
+    private Long srmCategoryId;
+
+    /** 本次选商低等级确认。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(value = "supplierName")
+    private Boolean selectionConfirmed;
+
+    /** 本次限制供方选用原因。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(value = "supplierName")
+    @Size(max = 500, groups = FieldAccess.Update.class)
+    private String selectionReason;
+
+    /** 核对选择时的供货组合及评分版本。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(value = "supplierName")
+    @Size(max = 1024, groups = FieldAccess.Update.class)
+    private String selectionStamp;
+
     /** 供应商料号。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP)

@@ -31,6 +31,55 @@ import org.apache.commons.lang3.StringUtils;
 @EqualsAndHashCode(callSuper = true)
 @PageParam.Headers(resource = "materialItem", value = {"id:", "code", "imageIds", "name", "categoryId", "specifications", "colors", "composition", "gramWeight", "fabricWidth", "shrinkWarp", "shrinkWeft", "lossRate", "purchaseUnitId", "processUnitId", "supplierName", "supplierCode", "costPrice", "purchasePrice", "netPrice", "minOrder", "leadDays", "safetyStock", "attachmentIds", "remark", "changeState", "disabledFlag", "createByName:createBy", "createTime", "updateByName:updateBy", "updateTime"})
 public class MaterialItemQueryDTO extends PageParam {
+    /** 物料编码片段。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Size(max = 80)
+    private String code;
+
+    /** 物料名称片段。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Size(max = 160)
+    private String name;
+
+    /** 供应商主档编码片段。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Size(max = 64)
+    private String supplierArchiveCode;
+
+    /** 供应商主档名称片段。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Size(max = 160)
+    private String supplierArchiveName;
+
+    /** 当前主供方。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @SerializeAsString
+    private Long supplierId;
+
+    /** 曾经转出的供方。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @SerializeAsString
+    private Long formerSupplierId;
+
+    /** 采购指定供方的有效可供范围。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @SerializeAsString
+    private Long supplyArchiveId;
+
+    /** 规范库为真，待整理为假，未指定保留原库。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Boolean normalized;
+
+    /** 规范一级名称。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Size(max = 100)
+    private String firstName;
+
+    /** 规范二级标识。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @SerializeAsString
+    private Long srmCategoryId;
+
     /** 凭证科目。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @SerializeAsString
@@ -99,12 +148,16 @@ public class MaterialItemQueryDTO extends PageParam {
         String term = StringUtils.stripToNull(keyword);
         // 精确筛选与表头使用同一查看权限，禁止通过计数判断隐藏字段。
         var fields = FieldAccess.current();
-        if ((disabledFlag != null && !fields.canView("materialItem", "disabledFlag"))
+        if ((StringUtils.isNotBlank(code) && !fields.canView("materialItem", "code"))
+                || (StringUtils.isNotBlank(name) && !fields.canView("materialItem", "name"))
+                || (disabledFlag != null && !fields.canView("materialItem", "disabledFlag"))
                 || (categoryId != null && !fields.canView("materialItem", "categoryId"))
                 || (hasImage != null && !fields.canView("materialItem", "imageIds"))) {
             throw new BusinessException(UserErrorCode.NO_PERMISSION, "无权使用此筛选条件");
         }
         LambdaQueryWrapper<MaterialItemEntity> wrapper = Wrappers.lambdaQuery(MaterialItemEntity.class)
+                .like(StringUtils.isNotBlank(code), MaterialItemEntity::getCode, StringUtils.strip(code))
+                .like(StringUtils.isNotBlank(name), MaterialItemEntity::getName, StringUtils.strip(name))
                 .eq(disabledFlag != null, MaterialItemEntity::getDisabledFlag, disabledFlag)
                 .eq(categoryId != null, MaterialItemEntity::getCategoryId, categoryId)
                 .isNotNull(Boolean.TRUE.equals(hasImage), MaterialItemEntity::getImageIds)

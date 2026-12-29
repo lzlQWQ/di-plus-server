@@ -18,6 +18,17 @@ import com.diluxue.diplus.boot.module.business.material.item.domain.vo.MaterialI
  * @since 2026/12/23
  */
 public interface MaterialItemService extends IService<MaterialItemEntity> {
+    /**
+     * 批次校验及归档物料来源，不改变物料业务字段。
+     * @param targetId 已人工对应的物料主键
+     * @param sourceId 源系统和原标识
+     * @param purchaseUnitText 原始采购单位
+     * @param categoryAlias 原分类文本
+     * @param save 为假只校验，为真在迁移事务内保存
+     * @throws BusinessException 未授权、目标不可用或已有不同来源时拒绝
+     */
+    void importOrigin(Long targetId, String sourceId, String purchaseUnitText, String categoryAlias, boolean save);
+
     /** 查询规格条码。 */
     java.util.List<MaterialBatchDTO.Barcode> queryBarcodes(Long id, MaterialArchive archive);
     /** 生成规格条码。 */

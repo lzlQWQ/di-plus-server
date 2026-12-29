@@ -1,6 +1,12 @@
 package com.diluxue.diplus.boot.module.business.material.item.service.impl;
 
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.base.common.util.DateUtil;
+import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialSupplierHistoryDao;
+import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialSupplierHistoryEntity;
+import com.diluxue.diplus.boot.module.business.partner.archive.domain.entity.PartnerArchiveEntity;
+import com.diluxue.diplus.boot.module.business.srm.selection.service.SrmSelectionService;
+import com.diluxue.diplus.boot.module.business.srm.rules.constant.SrmSwitchEnum;
 import com.diluxue.diplus.boot.module.business.partner.archive.constant.PartnerArchiveEnum;
 import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerArchiveService;
 import jakarta.annotation.Resource;
@@ -38,6 +44,9 @@ import com.diluxue.diplus.base.common.util.BeanUtil;
 import com.diluxue.diplus.base.common.util.PageUtil;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
+import com.diluxue.diplus.base.common.enumeration.UserTypeEnum;
+import com.diluxue.diplus.base.module.support.file.constant.FileFolderTypeEnum;
+import com.diluxue.diplus.base.module.support.file.domain.entity.FileEntity;
 import com.diluxue.diplus.base.module.support.file.service.FileService;
 import com.diluxue.diplus.boot.module.business.material.category.service.MaterialCategoryService;
 import com.diluxue.diplus.boot.module.business.material.control.dao.MaterialOverageControlDao;
@@ -99,6 +108,18 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
 
     @Resource
     private PartnerArchiveService partnerArchives;
+    @Resource
+    private SrmSelectionService selection;
+    @Resource
+    private MaterialSupplierHistoryDao supplierHistory;
+
+    /** 供应商主档及规范类别是不同的开放操作，分别核对应用授权。 */
+    private static final String SUPPLIER_PAGE = "GET /openapi/partner/supplier/page";
+    /** 规范库使用经过授权的目录映射。 */
+    private static final String DIRECTORY_PAGE = "GET /openapi/srm/directory/page";
+    /** 列表按物料图片排序展示正背两张，详情保留全部图。 */
+    private static final int PREVIEW_SIDES = 2;
+
     private final FieldAccess fields;
     private final MaterialItemDetails details;
     private final ObjectProvider<MaterialItemService> audited;
@@ -264,6 +285,12 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
         check(name != null || category != null, "请指定新名称或新分类");
         check((name == null || !row.getName().equals(name)) && (category == null || !category.equals(row.getCategoryId())),
                 "拟变更值与原值相同");
+        if (category != null) {
+            // 申请时先校验目标分类与当前主供方，避免提交不可落档的申请。
+            var target = BeanUtil.copy(row, MaterialItemEntity.class);
+            target.setCategoryId(category);
+            selection.validateMaterial(target, null, null, null);
+        }
         // 清除上次审批版本，保存原值仅供当前申请撤审使用。
         persist(row, new MaterialItemEntity(), Wrappers.lambdaUpdate(MaterialItemEntity.class)
                 .eq(MaterialItemEntity::getId, row.getId())
@@ -292,7 +319,17 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
                 .set(apply && name != null, MaterialItemEntity::getName, name)
                 .set(apply && category != null, MaterialItemEntity::getCategoryId, category);
         // 旧版本由框架自动核验递增，审批版本仅记录撤审边界。
-        persist(row, new MaterialItemEntity(), changes);
+        var patch = new MaterialItemEntity();
+        // 变更事件使用乐观锁实际推进后的版本，撤销待审申请不产生选商变化。
+        persist(row, patch, changes);
+        if (apply && category != null) {
+            // 生效及撤审均用实际落档的分类重验，失败时与审批一起回滚。
+            row.setCategoryId(category);
+            // 同一申请也改名时，选商事实使用真正生效的名称。
+            if (name != null) row.setName(name);
+            row.setVersion(patch.getVersion());
+            selection.material(row, false, null, null, null);
+        }
     }
 
     /** 审核变更申请。锁定所属档案，字段与来源校验失败时回滚全部写入。 */
@@ -491,10 +528,12 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
             if (!fields.canView(archive.resource, "categoryId") || !canReadCategory()) row.setChangeCategoryId(null);
         }
         protectSuppliers(result);
+        // 当前目录、供应商名称与物料原始关联分开读取，不回刷旧档。
+        fillSupply(result, archive);
         links.fill(result, archive, false);
         auditUsers.fillAuditNames(result, "materialItem", detail);
         // 文件权限与主记录统一裁剪。
-        attach(result, detail);
+        attach(result, detail, archive);
         // 跨入口查询使用来源物料的实际类别。
         fillLocations(result, archive, detail);
         pageDesign.fill(archive.resource,result);
@@ -577,6 +616,10 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
         resolveSupplier(row, null);
         links.verify(row, null, null, true);
         validate(row, null, true);
+        // 目录路径只作选择时的版本依据，不能接受客户端直接指定规范映射。
+        verifyDirectory(row, input.getSrmCategoryId());
+        // 与库表默认版本一致，使首存事实能引用真实来源版本。
+        row.setVersion(0);
         var data = BeanUtil.copy(input, MaterialItemUpdateDTO.class);
         details.prepare(data, row, null);
         pageDesign.validateRequired(MaterialArchive.current().resource, row, null);
@@ -591,6 +634,8 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
         details.save(row, null, data);
         if (row.getCustomerIds() != null && !row.getCustomerIds().isEmpty()) links.save(row.getId(), row.getCustomerIds());
         pageDesign.save(MaterialArchive.current().resource,row.getId(),data.getExtensions(),true);
+        // 首存包括未选，和主档、关联明细同事务。导入、复制与普通新增共用此处。
+        selection.material(row, true, input.getSelectionConfirmed(), input.getSelectionReason(), input.getSelectionStamp());
         return row.getId().toString();
     }
 
@@ -623,9 +668,23 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
         var merged = fields.merge(original, input);
         var row = BeanUtil.copy(merged, MaterialItemEntity.class);
         normalize(row);
+        // 编辑 DTO 不接受编码和归属；事件的原档记录范围必须取自已锁定的物料。
+        row.setCode(old.getCode());
+        row.setDepartmentId(old.getDepartmentId());
+        row.setCreateBy(old.getCreateBy());
         resolveSupplier(row, old);
         links.verify(row, old, input, true);
         validate(row, old, false);
+        // 用户指定规范路径时核对映射，避免同一旧节点改挂后静默改类。
+        verifyDirectory(row, merged.getSrmCategoryId());
+        // 供方及分类未动时，表单重新提交供方仍复核资格，不写重复事实。
+        boolean changedSelection = !Objects.equals(row.getSupplierId(), old.getSupplierId())
+                || !Objects.equals(row.getCategoryId(), old.getCategoryId());
+        if (!changedSelection && row.getSupplierId() != null && (fields.submitted(input, "supplierId")
+                || fields.submitted(input, "supplierName") || fields.submitted(input, "selectionStamp"))) {
+            // 非选商字段的局部补丁不要求补录历史档案的选商依据。
+            selection.validateMaterial(row, merged.getSelectionConfirmed(), merged.getSelectionReason(), merged.getSelectionStamp());
+        }
         details.prepare(merged, row, original);
         // 明细归一化后再校验完整维度，防止通过规格明细绕过条码保护。
         if (!Objects.equals(row.getSpecifications(), old.getSpecifications()) || !Objects.equals(row.getColors(), old.getColors())) {
@@ -711,6 +770,12 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
         }
         if (StringUtils.isBlank(update.getSqlSet()) && patch.getImageIds() == null && patch.getSpecifications() == null && patch.getColors() == null && patch.getAttachmentIds() == null) return;
         persist(old, patch, update);
+        if (changedSelection) {
+            // 仅在真实版本落档后记事件，失败时物料、转供记录和选商事件全部回滚。
+            row.setVersion(patch.getVersion());
+            selection.material(row, false, merged.getSelectionConfirmed(), merged.getSelectionReason(), merged.getSelectionStamp());
+            recordTransfer(old, row);
+        }
     }
 
     /** 执行流程：核实修改权 -> 检查引用或生效条件 -> 按原状态更新。 */
@@ -816,42 +881,70 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
         return result;
     }
 
-    /** 执行流程：解析文件主键 -> 检查当前存在性与图片类型。 */
+    /** 执行流程：解析文件主键 -> 核对通用目录及上传人或来源范围 -> 校验图片类型。 */
     private void verifyFiles(List<String> ids, boolean image) {
         if (ids == null || ids.isEmpty()) return;
         // 容器约束之外，再校验文件主键的范围及唯一性。
         check(ids.stream().allMatch(id -> NumberUtils.toLong(id) > 0 && !id.startsWith("0"))
                 && new HashSet<>(ids).size() == ids.size(), "文件编号无效或重复");
-        // 按文件管理记录核对扩展名，不信任客户端的链接或类型。
-        var actual = files.getFileListByIds(ids.stream().map(Long::valueOf).toList());
-        check(actual.size() == ids.size(), "文件不存在或已删除");
+        // 验证阶段仅读取元数据，不给未授权的文件签发地址。物料表单与导入均使用通用目录。
+        var actual = files.list(Wrappers.lambdaQuery(FileEntity.class)
+                .select(FileEntity::getId, FileEntity::getFileType, FileEntity::getCreateBy, FileEntity::getCreatorUserType)
+                .eq(FileEntity::getFolderType, FileFolderTypeEnum.COMMON.getValue())
+                .in(FileEntity::getId, ids.stream().map(Long::valueOf).toList()));
+        check(actual.size() == ids.size(), "文件不存在或不可用于当前物料");
+        // 本人上传的文件可直接绑定；复制或导入他人已有文件必须按原物料入口、文件组及数据范围复核。
+        var actor = RequestUtil.getRequestUserId();
+        var referenced = actual.stream().filter(file -> actor == null || !actor.equals(file.getCreateBy())
+                        || !UserTypeEnum.ADMIN_USER.equalsValue(file.getCreatorUserType()))
+                .map(FileEntity::getId).toList();
+        if (!referenced.isEmpty()) {
+            // 同名文件不作自动关联，图片与附件的查看权不能相互替代。
+            var archive = MaterialArchive.current();
+            if (!StpAdminUtil.hasPermission(archive.permission + "query")
+                    || !fields.canView(archive.resource, image ? "imageIds" : "attachmentIds")) {
+                throw failure(UserErrorCode.NO_PERMISSION, "无权复用来源物料文件", null);
+            }
+            // 旧档复制沿用真实文件 ID，仅允许来自有权读取的同类物料。
+            RequestUtil.requireOpenRoute(archive.accessory() ? "GET /openapi/material/accessory/page" : "GET /openapi/material/item/page");
+            check(super.baseMapper.visibleFileCount(referenced, image, archive.accessory(), resolver.resolve(archive.scope))
+                    == referenced.size(), "文件不存在或不可用于当前物料");
+        }
         if (image) check(actual.stream().allMatch(file -> StringUtils.equalsAnyIgnoreCase(file.getFileType(),
                 "jpg", "jpeg", "png", "webp")), "物料图片仅支持 JPG、PNG 和 WebP");
     }
 
-    /** 执行流程：按查看权汇总 ID -> 批量签发链接 -> 按保存顺序回填，列表只取封面。 */
-    private void attach(List<MaterialItemVO> rows, boolean detail) {
+    /** 执行流程：按查看权汇总 ID -> 批量签发链接 -> 按保存顺序回填，列表取正面和背面。 */
+    private void attach(List<MaterialItemVO> rows, boolean detail, MaterialArchive archive) {
         // 两组文件分别授权，列表不加载附件内容。
-        boolean images = fields.canView("materialItem", "imageIds");
-        boolean attachments = detail && fields.canView("materialItem", "attachmentIds");
+        boolean images = fields.canView(archive.resource, "imageIds");
+        boolean attachments = detail && fields.canView(archive.resource, "attachmentIds");
         // 按页去重，避免逐行查询。
         Set<Long> ids = new HashSet<>();
+        Set<Long> imageIds = new HashSet<>();
         for (var row : rows) {
             if (!images) row.setImageIds(null);
-            else if (row.getImageIds() != null && !detail) row.setImageIds(row.getImageIds().stream().limit(1).toList());
+            else if (row.getImageIds() != null && !detail) row.setImageIds(row.getImageIds().stream().limit(PREVIEW_SIDES).toList());
             if (!attachments) row.setAttachmentIds(null);
-            if (row.getImageIds() != null) row.getImageIds().forEach(id -> ids.add(Long.valueOf(id)));
+            if (row.getImageIds() != null) row.getImageIds().forEach(id -> imageIds.add(Long.valueOf(id)));
             if (row.getAttachmentIds() != null) row.getAttachmentIds().forEach(id -> ids.add(Long.valueOf(id)));
         }
+        ids.addAll(imageIds);
         if (ids.isEmpty()) return;
         // 仅回传公共预览所需字段。
         Map<String, FileVO> indexed = new HashMap<>();
         for (var file : files.getFileListByIds(List.copyOf(ids))) {
+            // 拒绝旧档误绑的其他专用目录，不能通过物料预览取得证照或其他业务附件。
+            if (!FileFolderTypeEnum.COMMON.equalsValue(file.getFolderType())) continue;
             var preview = new FileVO();
             preview.setId(file.getId());
             preview.setFileName(file.getFileName());
             preview.setFileType(file.getFileType());
             preview.setFileUrl(file.getFileUrl());
+            // 仅有权查看的通用图片使用鉴权缩略图入口，普通附件仍只返回原预览信息。
+            if (imageIds.contains(file.getId()) && StringUtils.startsWith(file.getFileKey(), FileFolderTypeEnum.COMMON.getFolder())) {
+                preview.setFileKey(file.getFileKey());
+            }
             indexed.put(file.getId().toString(), preview);
         }
         for (var row : rows) {
@@ -908,8 +1001,12 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
     public void validateImport(MaterialItemAddDTO input) {
         var row = BeanUtil.copy(input, MaterialItemEntity.class);
         normalize(row);
+        // 逐行预检时读取真实供方，禁止手填冒用、跨身份或绕过低等级确认。
+        resolveSupplier(row, null);
         links.verify(row, null, null, false);
         validate(row, null, false);
+        // 批量预检只读；正式写入仍在 insertArchive 锁内再次复核。
+        selection.validateMaterial(row, input.getSelectionConfirmed(), input.getSelectionReason(), input.getSelectionStamp());
         details.prepare(BeanUtil.copy(input, MaterialItemUpdateDTO.class), row, null);
     }
 
@@ -939,8 +1036,20 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
     private List<MaterialItemEntity> selectRows(MaterialItemQueryDTO query, Page<MaterialItemEntity> page) {
         // 供应商可见性、表头排序及类别保持与原查询一致。
         var archive = MaterialArchive.current();
-        var wrapper = query.toWrapper(partnerArchives.canReference(PartnerArchiveEnum.SUPPLIER))
+        var wrapper = query.toWrapper(canReadSupplier())
                 .eq(MaterialItemEntity::getAccessoryFlag, archive.accessory());
+        // 供方与分类筛选须先复核来源查看权，禁止通过总数推测未授权值。
+        boolean supplyFilter = verifySupplyFilters(query, archive);
+        // 当前主供方仅由物料的真实外键决定，料号、报价和订单不参与。
+        wrapper.eq(query.getSupplierId() != null, MaterialItemEntity::getSupplierId, query.getSupplierId());
+        if (query.getSupplyArchiveId() != null && selection.enabled(SrmSwitchEnum.PURCHASE.name())) {
+            // 由采购共用候选规则返回可供节点，空集不允许放宽为全部物料。
+            RequestUtil.requireOpenRoute("GET /openapi/srm/selection/candidates");
+            var nodes = selection.purchasableNodes(query.getSupplyArchiveId());
+            // 即使可供节点为空，也必须执行其他授权筛选的校验，不能提前返回。
+            if (nodes.isEmpty()) wrapper.isNull(MaterialItemEntity::getId);
+            else wrapper.in(MaterialItemEntity::getCategoryId, nodes);
+        }
         boolean customerFilter = query.hasLinkFilters() && query.getCustomerId() != null;
         if (query.hasLinkFilters()) {
             links.verifyFilters(query);
@@ -949,14 +1058,14 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
                     .eq(query.getClothingCategoryId() != null, MaterialItemEntity::getClothingCategoryId, query.getClothingCategoryId());
         }
         String name = StringUtils.stripToNull(query.getLocationName());
-        if (customerFilter || StringUtils.isNotBlank(query.getExtensionFilter())) {
+        if (supplyFilter || customerFilter || StringUtils.isNotBlank(query.getExtensionFilter())) {
             if (name != null && !MaterialItemDetails.canListLocations(fields, archive)) {
                 throw failure(UserErrorCode.NO_PERMISSION, "无权按货位查询", null);
             }
             return super.baseMapper.selectExtended(page, scopes.read(wrapper, archive.scope, MaterialItemEntity::getDepartmentId),
                     name, name == null ? null : resolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY),
                     archive.resource, StringUtils.isBlank(query.getExtensionFilter()) ? List.of()
-                            : pageDesign.filters(archive.resource, query.getExtensionFilter()), query.getCustomerId());
+                            : pageDesign.filters(archive.resource, query.getExtensionFilter()), query.getCustomerId(), query);
         }
         if (name == null) {
             // 不带货位条件时不关联库位表。
@@ -1087,10 +1196,155 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
                 .divide(from.process().multiply(to.purchase()), 8, java.math.RoundingMode.HALF_UP);
     }
 
+    /**
+     * 受控迁移归档旧单位和分类，禁止普通编辑界面覆盖。参加调用方迁移批次事务，
+     * 预检的业务错误交回批次逐行汇总，不允许单行失败给整批预检标记回滚。
+     * 执行流程：按真实档案确定授权入口 -> 检查范围和已有来源 -> 预检返回或按原版本保存。
+     */
+    @Override
+    public void importOrigin(Long targetId, String sourceId, String purchaseUnitText, String categoryAlias, boolean save) {
+        // 类别以持久化记录为准，迁移行不能自行指定低权限入口。
+        var accessory = super.baseMapper.accessory(targetId);
+        check(accessory != null, "迁移目标物料不存在或不可访问");
+        // 迁移权限由上游按批次核验，原档案的查询、导入权仍独立必需。
+        var archive = MaterialArchive.of(accessory);
+        if (!StpAdminUtil.hasPermission(archive.permission + "query") || !StpAdminUtil.hasPermission(archive.permission + "import")) {
+            throw failure(UserErrorCode.NO_PERMISSION, "缺少目标物料查询或导入权限", targetId);
+        }
+        if (save) {
+            // 开放应用的迁移授权不能替代原档案的导入操作授权。
+            RequestUtil.requireOpenRoute(archive.accessory() ? "POST /openapi/material/accessory/imports"
+                    : "POST /openapi/material/item/imports");
+        }
+        // 在独立的面辅料范围中读取，不因迁移账户而扩大到追加查看范围。
+        var query = super.lambdaQuery().eq(MaterialItemEntity::getAccessoryFlag, accessory).eq(MaterialItemEntity::getId, targetId);
+        var row = scopes.query(query, archive.scope, MaterialItemEntity::getDepartmentId).one();
+        check(row != null, "迁移目标物料不存在或不可访问");
+        // 在审或已合并记录不接受来源变更，来源键冲突须先人工核对。
+        requireMutable(row);
+        check(StringUtils.isNotBlank(sourceId) && (row.getSourceId() == null || row.getSourceId().equals(sourceId)),
+                "物料来源缺失或与已登记的原档案不符");
+        if (!save) return;
+        // 主档仅补充来源字段，未提供的历史文本不清空，实际版本变化会阻止并发覆盖。
+        var patch = new MaterialItemEntity();
+        patch.setSourceId(sourceId);
+        patch.setPurchaseUnitText(purchaseUnitText);
+        patch.setCategoryAlias(categoryAlias);
+        patch.setLastSyncTime(DateUtil.now());
+        // 复用原入口的范围、版本及会话检查，返回时恢复批次上下文。
+        archive.withImportTarget(() -> {
+            persist(row, patch, Wrappers.lambdaUpdate(MaterialItemEntity.class).eq(MaterialItemEntity::getId, targetId)
+                    .eq(MaterialItemEntity::getAccessoryFlag, accessory));
+            return null;
+        });
+    }
+
+    /** 执行流程：检查开放应用的来源路由 -> 无权隐藏可选投影，其他会话异常原样抛出。 */
+    private static boolean readableRoute(String route) {
+        try {
+            // 普通管理端在网关工具中直接通过，开放平台分别核对应用和代办权限。
+            RequestUtil.requireOpenRoute(route);
+            return true;
+        } catch (BusinessException denied) {
+            // 隐藏可选来源不会扩大物料访问，显式使用该筛选或录入关联时由调用方拒绝。
+            if (denied.getErrorCode() == UserErrorCode.NO_PERMISSION) return false;
+            throw denied;
+        }
+    }
+
+    /** 执行流程：验证人员的供应商查询及名称权 -> 复核应用对来源操作的授权。 */
+    private boolean canReadSupplier() {
+        // 统一约束物料回显、搜索、筛选、导出和主供方变更。
+        return partnerArchives.canReference(PartnerArchiveEnum.SUPPLIER) && readableRoute(SUPPLIER_PAGE);
+    }
+
+    /** 执行流程：按档案入口核对原分类权限 -> 同时检查规范路径三个来源字段。 */
+    private boolean canReadDirectory(MaterialArchive archive) {
+        // 路径、物料节点映射和启用状态都参与目录筛选，不能借拼接内容反推不可见值。
+        return fields.canView(archive.resource, "categoryId") && canReadCategory()
+                && StpAdminUtil.hasPermission("srm:directory:query")
+                && fields.canView("srmDirectory", "mainName") && fields.canView("srmDirectory", "firstName")
+                && fields.canView("srmDirectory", "name") && fields.canView("srmDirectory", "enabled")
+                && fields.canView("srmDirectory", "materialCategoryIds") && readableRoute(DIRECTORY_PAGE);
+    }
+
+    /** 执行流程：归一化筛选 -> 校验当前及历史供应商、目录和采购来源 -> 返回是否需要联查。 */
+    private boolean verifySupplyFilters(MaterialItemQueryDTO query, MaterialArchive archive) {
+        // 空白不触发来源查找，也不允许以空白匹配所有有供方的记录。
+        query.setFirstName(StringUtils.stripToNull(query.getFirstName()));
+        query.setSupplierArchiveName(StringUtils.stripToNull(query.getSupplierArchiveName()));
+        query.setSupplierArchiveCode(StringUtils.stripToNull(query.getSupplierArchiveCode()));
+        // 只有已规范库才有可用的两级路径，不能对 NOT EXISTS 追加分类而误收其他规范记录。
+        boolean path = query.getFirstName() != null || query.getSrmCategoryId() != null;
+        check(!path || !Boolean.FALSE.equals(query.getNormalized()), "待整理清单不能按规范路径筛选");
+        // 按主档实时名称查找时只查询供应商身份，禁止用供应商料号替代。
+        boolean supplierText = query.getSupplierArchiveCode() != null || query.getSupplierArchiveName() != null;
+        // 曾供方历史是独立操作；当前供方与采购可供范围属于不同业务含义。
+        boolean bySupplier = supplierText || query.getSupplierId() != null || query.getFormerSupplierId() != null;
+        if (((path || query.getNormalized() != null) && !canReadDirectory(archive))
+                || (query.getNormalized() != null && !fields.canView(archive.resource, "normalizeIssue"))
+                || (bySupplier && !fields.canView(archive.resource, "supplierName"))
+                || ((bySupplier || query.getSupplyArchiveId() != null) && !canReadSupplier())
+                || (query.getSupplierArchiveCode() != null && !fields.canView("partnerSupplier", "code"))
+                || (query.getFormerSupplierId() != null && !StpAdminUtil.hasPermission(archive.permission + "supplierHistory"))
+                || (query.getSupplyArchiveId() != null && (!fields.canView(archive.resource, "categoryId")
+                    || !StpAdminUtil.hasPermission("srm:selection:select")))) {
+            // 避免在提示中披露其他档案或授权细节。
+            throw failure(UserErrorCode.NO_PERMISSION, "无权使用此供货筛选条件", null);
+        }
+        return path || bySupplier || query.getNormalized() != null;
+    }
+
+    /** 执行流程：按已授权列表去重 -> 批量读取规范路径 -> 按来源权限批量读取实时供方档案。 */
+    private void fillSupply(List<MaterialItemVO> rows, MaterialArchive archive) {
+        if (rows.isEmpty()) return;
+        if (canReadDirectory(archive)) {
+            // 仅查询当前页已经通过记录范围校验的物料所引用的节点。
+            var ids = rows.stream().map(MaterialItemVO::getCategoryId).filter(Objects::nonNull).distinct().toList();
+            // 一节点最多一个规范二级，数据库唯一约束保证同一时点不多解。
+            var paths = super.baseMapper.directoryRows(ids, archive.accessory(), false).stream()
+                    .collect(Collectors.toMap(MaterialItemVO::getCategoryId, item -> item));
+            // 回填前复核是否允许显示待整理原因。
+            boolean issue = fields.canView(archive.resource, "normalizeIssue");
+            for (var row : rows) {
+                // 映射失败不得展示为可选路径。
+                var path = paths.get(row.getCategoryId());
+                if (path == null || path.getNormalizeIssue() != null) {
+                    if (issue) row.setNormalizeIssue(path == null ? "原分类缺失或已删除" : path.getNormalizeIssue());
+                    continue;
+                }
+                // 所有路径字段同时满足物料分类及供应目录查看权。
+                row.setMainName(path.getMainName());
+                row.setFirstName(path.getFirstName());
+                row.setSrmCategoryId(path.getSrmCategoryId());
+                row.setSrmCategoryName(path.getSrmCategoryName());
+            }
+        }
+        // 已由 protectSuppliers 隐去无权的关联，手填名称不进行猜测关联。
+        var suppliers = rows.stream().map(MaterialItemVO::getSupplierId).filter(Objects::nonNull).distinct().toList();
+        if (suppliers.isEmpty() || !fields.canView(archive.resource, "supplierName")) return;
+        // 编码和名称使用往来单位各自的原字段权限，不允许料号冒充档案编码。
+        boolean code = fields.canView("partnerSupplier", "code");
+        // 限定当前公司供应商身份，仍可展示已停用的既有主供方。
+        var current = partnerArchives.lambdaQuery().select(PartnerArchiveEntity::getId, PartnerArchiveEntity::getName,
+                        PartnerArchiveEntity::getCode)
+                .eq(PartnerArchiveEntity::getArchiveType, PartnerArchiveEnum.SUPPLIER_VALUE)
+                .in(PartnerArchiveEntity::getId, suppliers).list().stream()
+                .collect(Collectors.toMap(PartnerArchiveEntity::getId, item -> item));
+        for (var row : rows) {
+            // 原绑定名快照仅供追溯，页面同时提供当前名称。
+            var supplier = current.get(row.getSupplierId());
+            if (supplier == null) continue;
+            if (code) row.setSupplierArchiveCode(supplier.getCode());
+            row.setSupplierArchiveName(supplier.getName());
+        }
+    }
+
     /** 手填历史名称由物料字段单独授权，已绑定档案的名称快照还需供应商查询和名称权。 */
     private void protectSuppliers(List<MaterialItemVO> rows) {
         if (rows.stream().noneMatch(row -> row.getSupplierId() != null)) return;
-        if (fields.canView("materialItem", "supplierName") && partnerArchives.canReference(PartnerArchiveEnum.SUPPLIER)) return;
+        if (fields.canView(MaterialArchive.current().resource, "supplierName")
+                && canReadSupplier()) return;
         for (var row : rows) {
             if (row.getSupplierId() != null) {
                 row.setSupplierName(null);
@@ -1099,12 +1353,55 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
         }
     }
 
+    /** 执行流程：检查原节点及入口权限 -> 锁定现行对应 -> 拒绝提交期间改变或失效的路径。 */
+    private void verifyDirectory(MaterialItemEntity row, Long expectedId) {
+        if (expectedId == null) return;
+        // 规范库必须在同一事务中核验映射，即使没有选择主供方也不能静默回到旧库。
+        if (!canReadDirectory(MaterialArchive.current())) {
+            throw failure(UserErrorCode.NO_PERMISSION, "无权使用规范供货分类", row.getId());
+        }
+        // 仅以原物料节点查询，不信任客户端的规范二级键。
+        var paths = super.baseMapper.directoryRows(List.of(row.getCategoryId()), MaterialArchive.current().accessory(), true);
+        check(paths.size() == 1 && paths.get(0).getNormalizeIssue() == null && expectedId.equals(paths.get(0).getSrmCategoryId()),
+                "规范分类映射已变化，请刷新并重新选择分类");
+    }
+
+    /** 执行流程：检查是否真实转出 -> 记录旧供方、新供方和实际物料版本。 */
+    private void recordTransfer(MaterialItemEntity old, MaterialItemEntity row) {
+        // 首次补选和单纯改类没有转出方，不产生曾供方记录。
+        if (old.getSupplierId() == null || old.getSupplierId().equals(row.getSupplierId())) return;
+        // 仅使用锁内旧值与服务器落档版本，即使旧档从未有首存选商事实也能追溯。
+        var history = new MaterialSupplierHistoryEntity();
+        history.setMaterialId(old.getId());
+        history.setPreviousSupplierId(old.getSupplierId());
+        history.setNextSupplierId(row.getSupplierId());
+        history.setMaterialVersion(row.getVersion());
+        check(supplierHistory.insert(history) == 1, "供应商变更记录保存失败");
+    }
+
     /** 绑定时用服务端名称，未动关联保留快照，解除关联同样校验权限。 */
     private void resolveSupplier(MaterialItemEntity row, MaterialItemEntity old) {
         Long previous = old == null ? null : old.getSupplierId();
-        if (previous == null && row.getSupplierId() == null) return;
+        if (previous == null && row.getSupplierId() == null) {
+            // 旧文本允许原样保留或清空，启用后新增或变更的名称必须来自真实档案。
+            if (row.getSupplierName() != null && (old == null || !Objects.equals(row.getSupplierName(), old.getSupplierName()))) {
+                check(!selection.enabled(SrmSwitchEnum.MATERIAL.name()), "请选择供应商档案，不能只填写供应商名称");
+            }
+            return;
+        }
+        if (previous != null && !previous.equals(row.getSupplierId()) && selection.enabled(SrmSwitchEnum.MATERIAL.name())) {
+            // 转供和解除均须当前档案的独立操作权。取消绑定时同步清除旧名称。
+            if (!StpAdminUtil.hasPermission(MaterialArchive.current().permission + "transfer")) {
+                throw failure(UserErrorCode.NO_PERMISSION, "无权转供或解除主供方", row.getId());
+            }
+            if (row.getSupplierId() == null) {
+                check(row.getSupplierName() == null || Objects.equals(old.getSupplierName(), row.getSupplierName()),
+                        "解除供应商时不能改为手填名称");
+                row.setSupplierName(null);
+            }
+        }
         if (Objects.equals(previous, row.getSupplierId()) && Objects.equals(old.getSupplierName(), row.getSupplierName())) return;
-        if (!partnerArchives.canReference(PartnerArchiveEnum.SUPPLIER)) {
+        if (!canReadSupplier()) {
             throw new BusinessException(UserErrorCode.NO_PERMISSION);
         }
         if (row.getSupplierId() != null) {

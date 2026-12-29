@@ -121,7 +121,7 @@ public class MaterialItemImporter extends AbstractExcelImporter<MaterialItemImpo
                 ExcelImportTemplateColumnBO.builder().fieldName("attachmentIds").title("附件").formatDescription("文件管理ID|显示名称|说明|标注|竖版（是或否）").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("remark").title("备注").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("disabledFlag").title("状态").formatDescription("默认启用，停用需启停授权").build(),
-                ExcelImportTemplateColumnBO.builder().fieldName("supplierId").title("供应商档案ID").formatDescription("留空保留手填名，关联时取启用档案名称").build(),
+                ExcelImportTemplateColumnBO.builder().fieldName("supplierId").title("供应商档案ID").formatDescription("启用选商后必须用档案ID关联，需确认的供方请在表单选择").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("voucherSubjectCode").title("凭证科目编码").formatDescription("已审核科目编号").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("bindItemCode").title("绑定款号编码").formatDescription("启用的款号").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("clothingCategoryCode").title("成衣分类编码").formatDescription("款号分类编码").build(),
@@ -478,6 +478,10 @@ public class MaterialItemImporter extends AbstractExcelImporter<MaterialItemImpo
 
     /** 关联校验来自建档服务，按业务列定位回传错误。 */
     private static String errorColumn(String field, String message) {
+        // 低等级与限制必须从有权表单人工确认，原导入模板不接收代确认值。
+        if (message.contains("供应商") || message.contains("供方") || message.contains("选商")
+                || message.contains("限制合作") || message.contains("选用理由")) return "supplierId";
+        if (message.contains("分类")) return "parentCode";
         if (message.contains("成分")) return "elements";
         if (message.contains("辅助单位") || message.contains("基数")) return "units";
         if (message.contains("颜色") || message.contains("色号")) return "colors";
