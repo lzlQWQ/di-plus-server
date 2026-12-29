@@ -1,0 +1,185 @@
+package com.diluxue.diplus.boot.module.business.stock.incoming.service;
+
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.boot.module.business.stock.incoming.constant.*;
+import com.diluxue.diplus.boot.module.business.stock.incoming.domain.entity.IncomingEntity;
+import com.diluxue.diplus.boot.module.business.stock.incoming.domain.dto.*;
+import com.diluxue.diplus.boot.module.business.stock.incoming.domain.vo.*;
+import java.math.BigDecimal;
+import java.io.IOException;
+import java.util.List;
+import java.util.Map;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.design.PageDesignDao.Choice;
+import org.apache.ibatis.builder.xml.XMLMapperBuilder;
+import org.apache.ibatis.io.Resources;
+import org.apache.ibatis.session.Configuration;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.boot.module.business.stock.incoming.dao.IncomingDao;
+import com.diluxue.diplus.boot.module.business.stock.incoming.controller.admin.IncomingController;
+import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
+import cn.dev33.satoken.annotation.SaCheckPermission;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.junit.jupiter.api.Test;
+import static com.diluxue.diplus.boot.module.business.stock.incoming.constant.IncomingKind.*;
+import static com.diluxue.diplus.boot.module.business.stock.incoming.constant.IncomingAction.*;
+import static com.diluxue.diplus.boot.module.business.stock.incoming.constant.IncomingStatus.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * 客供收发及结算的数量守恒、方向和授权边界。
+ * @author DiPlus
+ * @since 2026/12/29
+ */
+class IncomingServiceTest {
+    /** 创建未占用批次，后续场景按单据类别计算。 */
+    private IncomingEntity batch(IncomingKind kind) {
+        var row = new IncomingEntity();
+        row.setKind(kind);
+        row.setPrice(new BigDecimal("2.100001"));
+        row.setQuantity(BigDecimal.TEN);
+        row.setReserved(BigDecimal.ZERO);
+        row.setUsed(BigDecimal.ZERO);
+        row.setReturned(BigDecimal.ZERO);
+        row.setReturnReserved(BigDecimal.ZERO);
+        IncomingService.calculate(row);
+        return row;
+    }
+
+    /** 先占再实发 -> 退货放量 -> 再次占用阻止退货冲销。 */
+    @Test
+    void returnAndReshipProtectsReceipt() {
+        var receipt = batch(RECEIPT);
+        IncomingService.adjust(receipt, false, BigDecimal.TEN, BigDecimal.ZERO);
+        assertEquals(BigDecimal.ZERO, receipt.getAvailable());
+        IncomingService.adjust(receipt, false, BigDecimal.TEN.negate(), BigDecimal.TEN);
+        IncomingService.adjust(receipt, false, BigDecimal.ZERO, BigDecimal.ONE.negate());
+        assertEquals(BigDecimal.ONE, receipt.getAvailable());
+        IncomingService.adjust(receipt, false, BigDecimal.ONE, BigDecimal.ZERO);
+        assertThrows(BusinessException.class, () -> IncomingService.adjust(receipt, false, BigDecimal.ZERO, BigDecimal.ONE));
+    }
+
+    /** 退货与结算分别有数量上限，发货结清后允许抵减，禁止超退。 */
+    @Test
+    void independentReturnAndSettlement() {
+        var shipment = batch(SHIPMENT);
+        IncomingService.adjust(shipment, false, BigDecimal.ZERO, BigDecimal.TEN);
+        IncomingService.adjust(shipment, true, BigDecimal.TEN, BigDecimal.ZERO);
+        assertThrows(BusinessException.class, () -> IncomingService.adjust(shipment, true, BigDecimal.ONE, BigDecimal.ZERO));
+        assertEquals(CREDIT, IncomingService.target(RETURN, SETTLEMENT));
+        assertThrows(BusinessException.class, () -> IncomingService.target(BOARD, SHIPMENT));
+        assertThrows(BusinessException.class, () -> IncomingService.target(RETURN, RETURN));
+    }
+
+    /** 结算、抵扣和收发每笔冲销严格对冲。 */
+    @Test
+    void ledgerIsReversible() {
+        for (var kind : IncomingKind.values()) {
+            var row = batch(kind);
+            var normal = IncomingService.event(row, false);
+            var opposite = IncomingService.event(row, true);
+            assertEquals(0, normal.getStockDelta().add(opposite.getStockDelta()).signum());
+            assertEquals(0, normal.getFeeDelta().add(opposite.getFeeDelta()).signum());
+        }
+        assertEquals(new BigDecimal("-21.000010"), IncomingService.event(batch(CREDIT), false).getFeeDelta());
+        assertEquals(BigDecimal.TEN.negate(), IncomingService.event(batch(SHIPMENT), false).getStockDelta());
+    }
+
+    /** 审核、过账和冲销不能越级或重放。 */
+    @Test
+    void transitionsRejectReplay() {
+        assertEquals(APPROVED, IncomingService.next(DRAFT, APPROVE));
+        assertEquals(DRAFT, IncomingService.next(APPROVED, UNAPPROVE));
+        assertEquals(POSTED, IncomingService.next(APPROVED, POST));
+        assertEquals(REVERSED, IncomingService.next(POSTED, REVERSE));
+        assertThrows(BusinessException.class, () -> IncomingService.next(POSTED, POST));
+        assertThrows(BusinessException.class, () -> IncomingService.next(REVERSED, REVERSE));
+        assertThrows(BusinessException.class, () -> IncomingService.next(APPROVED, CANCEL));
+    }
+
+    /** 核对启动时字段登记及计算权限。 */
+    @Test
+    void fieldCatalogSeparatesCreateAndEdit() {
+        var fields = new FieldAccess(IncomingVO.class, IncomingVO.Create.class, IncomingExcelVO.class,
+                IncomingAddDTO.class, IncomingAddDTO.Transfer.class, IncomingUpdateDTO.class);
+        assertFalse(fields.definition("stockIncoming", "amount").editable());
+        assertFalse(fields.definition("stockIncoming", "status").editable());
+        assertTrue(fields.definition("stockIncomingCreate", "quantity").editable());
+        assertTrue(fields.definition("stockIncoming", "quantity").editable());
+        assertFalse(fields.definition("stockIncoming", "settledFee").editable());
+        assertFalse(fields.definition("stockIncoming", "sourceId").editable());
+    }
+
+    /** 主表授权布局 -> 排除停用、明细和未入列表字段 -> 逐行翻译且不泄漏人员主键。 */
+    @Test
+    void exportAppendsOnlyVisibleHeadColumnsAndPreservesGaps() {
+        var text = new PageDesignService.Field("ext_note", "标记", PageDesignService.Kind.TEXT, null, "record", false, true, true, false, true);
+        var staff = new PageDesignService.Field("ext_user", "跟单", PageDesignService.Kind.USER, null, "record", false, true, true, false, true);
+        var detail = new PageDesignService.Field("ext_line", "明细", PageDesignService.Kind.TEXT, null, "rows.lines", false, true, true, false, true);
+        var inactive = new PageDesignService.Field("ext_off", "停用", PageDesignService.Kind.TEXT, null, "record", false, true, false, false, true);
+        var hidden = new PageDesignService.Field("ext_hidden", "仅详情", PageDesignService.Kind.TEXT, null, "record", false, false, true, false, true);
+        var schema = new PageDesignService.Schema(1, List.of(
+                new PageDesignService.Visible(text, false, false, List.of()),
+                new PageDesignService.Visible(staff, false, false, List.of(new Choice("81", "示例跟单", "A"))),
+                new PageDesignService.Visible(detail, false, false, List.of()),
+                new PageDesignService.Visible(inactive, false, false, List.of()),
+                new PageDesignService.Visible(hidden, false, false, List.of())), List.of(), null);
+        var rows = List.of(new IncomingVO(), new IncomingVO(), new IncomingVO());
+        for (var row : rows) {
+            row.setKind(RECEIPT);
+            row.setStatus(POSTED);
+            row.setDate(LocalDate.of(2026, 12, 29));
+            row.setCreateTime(LocalDateTime.of(2026, 12, 29, 9, 25));
+        }
+        rows.getFirst().setExtensions(Map.of("ext_note", List.of("#001"), "ext_user", List.of("81"),
+                "ext_hidden", List.of("仅详情"), "ext_no_permission", List.of("非授权字段")));
+        rows.getLast().setExtensions(Map.of("ext_note", List.of("末行"), "ext_user", List.of("999")));
+        var sheet = IncomingService.sheet(rows, schema);
+        assertEquals(2, sheet.columns().size());
+        assertEquals("标记 [ext_note]", sheet.columns().getFirst().title());
+        assertEquals(List.of("#001", "", "末行"), sheet.columns().getFirst().values());
+        assertEquals(List.of("示例跟单", "", "不可见"), sheet.columns().getLast().values());
+        assertEquals("收货", sheet.rows().getFirst().getKind());
+        assertEquals("已过账", sheet.rows().getFirst().getStatus());
+        assertEquals("2026-12-29 09:25:00", sheet.rows().getFirst().getCreateTime());
+        assertNull(sheet.rows().getFirst().getUpdateTime());
+        assertTrue(IncomingService.sheet(rows, new PageDesignService.Schema(1, List.of(), List.of(), null)).columns().isEmpty());
+    }
+
+    /** 每个写入口同时需要业务查询权和独立操作权，不能跳过提交锁。 */
+    @Test
+    void writesRequireIndependentPermissions() {
+        var count = 0;
+        for (var method : IncomingController.class.getDeclaredMethods()) {
+            if (!method.isAnnotationPresent(PostMapping.class) && !method.isAnnotationPresent(PutMapping.class)) continue;
+            var grants = method.getAnnotation(SaCheckPermission.class).value();
+            assertEquals(2, grants.length);
+            assertEquals("stock:incoming:query", grants[0]);
+            assertNotEquals(grants[0], grants[1]);
+            assertTrue(method.isAnnotationPresent(RepeatSubmit.class));
+            count++;
+        }
+        assertEquals(11, count);
+    }
+
+    /** 不连接数据库，按真实映射解析汇总查询，缺失数据范围不得产生无约束的汇总。 */
+    @Test
+    void progressRestrictsSheetWarehouseAndOwner() throws IOException {
+        var path = "mapper/business/stock/incoming/IncomingDao.xml";
+        var config = new Configuration();
+        try (var stream = Resources.getResourceAsStream(path)) {
+            new XMLMapperBuilder(stream, config, path, config.getSqlFragments()).parse();
+        }
+        var statement = config.getMappedStatement(IncomingDao.class.getName() + ".progress");
+        var merged = new ResolvedDataScope(ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS, 1L, List.of(2L, 3L));
+        var sql = statement.getBoundSql(Map.of("board", batch(BOARD), "dataScope", merged)).getSql();
+        assertTrue(sql.contains("i.board_id=? AND i.warehouse_id=?"));
+        assertTrue(sql.contains("i.department_id IN"));
+        assertTrue(sql.contains("OR i.owner_id=?"));
+        assertTrue(statement.getBoundSql(Map.of("board", batch(BOARD))).getSql().contains("AND 1=0"));
+    }
+}

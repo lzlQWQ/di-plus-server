@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.pieces.dao.PieceFlowDao">
+    <!-- 工票当前读跨部门汇总，禁止直接用于输出。 -->
+    <select id="locked" resultType="com.diluxue.diplus.boot.module.business.pieces.domain.entity.PieceFlowEntity">
+        SELECT id, document_id, ticket_id, warehouse_id, reversal, delta_qty, version
+        FROM piece_stock_flow
+        WHERE deleted = 0 AND ticket_id IN
+        <foreach collection="ids" item="ticket" open="(" separator="," close=")">#{ticket}</foreach>
+        ORDER BY id FOR UPDATE
+    </select>
+</mapper>
