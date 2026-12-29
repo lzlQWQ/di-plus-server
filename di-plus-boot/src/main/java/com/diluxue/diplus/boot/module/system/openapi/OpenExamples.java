@@ -2131,35 +2131,43 @@ final class OpenExamples {
                         "version", 1, "archiveId", "10001", "archiveType", 1, "archiveVersion", 3, "code", "PS-DEMO01",
                         "name", "示例纺织厂", "admitted", true, "invoiceAbility", "YES", "supplyType", "FABRIC")), "total", 1,
                         "pages", 1, "pageNum", 1, "pageSize", 20, "emptyFlag", false));
+            // 详情保留已解除组合的版本，变更时回传原始版本与目标分类集合。
             case "GET /openapi/srm/profile/{id}" ->
-                    Map.of("query", Map.of("archiveType", 1), "data", Map.of("id", "10001", "version", 1, "archiveId",
-                        "10001", "archiveType", 1, "archiveVersion", 3, "code", "PS-DEMO01", "name", "示例纺织厂", "admitted",
-                        true, "invoiceAbility", "YES", "supplyType", "FABRIC"));
+                    Map.of("query", Map.of("archiveType", 1), "data", Map.ofEntries(Map.entry("id", "10001"),
+                        Map.entry("version", 1), Map.entry("archiveId", "10001"), Map.entry("archiveType", 1),
+                        Map.entry("archiveVersion", 3), Map.entry("code", "PS-DEMO01"), Map.entry("name", "示例纺织厂"),
+                        Map.entry("admitted", true), Map.entry("invoiceAbility", "YES"), Map.entry("supplyType", "FABRIC"),
+                        Map.entry("categoryIds", List.of("31")), Map.entry("primaryCategoryId", "31"),
+                        Map.entry("categoryVersions", Map.of("31", 2, "32", 3))));
+            // 待办示例使用需要会签的停用申请，避免将已直接归档的资料变更误列为待财务复核。
             case "GET /openapi/srm/profile/changes/page" ->
                     Map.of("query", Map.of("archiveType", 1, "mine", true), "data", Map.of("list", List.of(Map.of("id",
-                        "10001", "version", 1, "archiveId", "21", "archiveType", 1, "action", "CHANGE", "status",
-                        "PENDING", "stage", "FINANCE", "reason", "变更票据类型")), "total", 1, "pages", 1, "pageNum", 1,
+                        "10002", "version", 1, "archiveId", "21", "archiveType", 1, "action", "DISABLE", "status",
+                        "PENDING", "stage", "DIRECTOR1", "reason", "暂停新业务")), "total", 1, "pages", 1, "pageNum", 1,
                         "pageSize", 20, "emptyFlag", false));
             case "GET /openapi/srm/profile/changes/{id}" ->
-                    Map.of("data", Map.of("id", "10001", "version", 1, "archiveId", "21", "archiveType", 1, "action",
-                        "CHANGE", "status", "PENDING", "stage", "FINANCE", "reason", "变更票据类型", "previous",
-                        Map.of("invoiceKind", "NORMAL"), "proposed", Map.of("invoiceKind", "SPECIAL")));
+                    Map.of("data", Map.of("id", "10001", "version", 1, "archiveId", "10001", "archiveType", 1, "action",
+                        "CHANGE", "status", "APPROVED", "stage", "ARCHIVE", "reason", "恢复供货分类并切换主要分类", "previous",
+                        Map.of("categoryIds", List.of("31"), "primaryCategoryId", "31"), "proposed",
+                        Map.of("categoryIds", List.of("31", "32"), "primaryCategoryId", "32")));
             case "POST /openapi/srm/profile/admissions" ->
                     Map.of("body", Map.of("archiveType", 1, "action", "ADMIT", "name", "示例纺织厂", "categoryIds",
                         List.of("31"), "primaryCategoryId", "31", "supplyType", "FABRIC", "invoiceAbility", "UNKNOWN",
                         "reason", "新增网纱供方"), "data", "10001");
             case "POST /openapi/srm/profile/changes" ->
                     Map.of("body", Map.ofEntries(Map.entry("archiveType", 1), Map.entry("action", "CHANGE"),
-                        Map.entry("archiveId", "21"), Map.entry("archiveVersion", 3), Map.entry("version", 1),
-                        Map.entry("supplyType", "FABRIC"), Map.entry("invoiceAbility", "YES"), Map.entry("invoiceKind",
-                        "SPECIAL"), Map.entry("invoiceRate", "13"), Map.entry("actualRate", "13"),
-                        Map.entry("invoiceFileId", "101"), Map.entry("reason", "变更票据类型")), "data", "10001");
+                        Map.entry("archiveId", "10001"), Map.entry("archiveVersion", 3), Map.entry("version", 1),
+                        Map.entry("supplyType", "FABRIC"), Map.entry("categoryIds", List.of("31", "32")),
+                        Map.entry("primaryCategoryId", "32"), Map.entry("categoryVersions", Map.of("31", 2, "32", 3)),
+                        Map.entry("reason", "恢复供货分类并切换主要分类")), "data", "10001");
             case "POST /openapi/srm/profile/statuses" ->
                     Map.of("body", Map.of("archiveType", 1, "action", "DISABLE", "archiveId", "21", "archiveVersion", 3,
-                        "version", 1, "reason", "暂停新业务"), "data", "10001");
-            case "PUT /openapi/srm/profile/decision",
-                    "PUT /openapi/srm/profile/finance",
-                    "PUT /openapi/srm/relation/decision",
+                        "version", 1, "reason", "暂停新业务"), "data", "10002");
+            case "PUT /openapi/srm/profile/decision" ->
+                    Map.of("body", Map.of("id", "10002", "version", 1, "decision", "APPROVED", "opinion", "已核对未结业务"));
+            case "PUT /openapi/srm/profile/finance" ->
+                    Map.of("body", Map.of("id", "10003", "version", 3, "decision", "APPROVED", "opinion", "已复核历史在审票据"));
+            case "PUT /openapi/srm/relation/decision",
                     "PUT /openapi/srm/relation/acceptance" ->
                     Map.of("body", Map.of("id", "10001", "version", 1, "decision", "APPROVED", "opinion", "核对通过"));
             case "PUT /openapi/srm/profile/withdrawal",
@@ -2207,8 +2215,8 @@ final class OpenExamples {
                     Map.of("body", Map.of("archiveId", "21", "relationId", "41", "version", 1, "action", "RESTORE",
                         "reason", "已核对历史状态"), "data", "10001");
             case "POST /openapi/srm/relation/changes/state" ->
-                    Map.of("body", Map.of("archiveId", "21", "relationId", "41", "version", 1, "action", "STATE",
-                        "targetState", "LIMITED", "reason", "交期延误"), "data", "10001");
+                    Map.of("body", Map.of("archiveId", "21", "relationId", "42", "version", 1, "action", "STATE",
+                        "targetState", "FORMAL", "replacementId", "42", "reason", "转为正式合作并设为主要分类"), "data", "10001");
             case "POST /openapi/srm/relation/changes/transfer" ->
                     Map.of("body", Map.of("archiveId", "21", "relationId", "41", "version", 1, "action", "TRANSFER",
                         "targetOwnerId", "81", "reason", "负责人轮岗"), "data", "10001");
@@ -2252,12 +2260,15 @@ final class OpenExamples {
             case "PUT /openapi/srm/rules/recalculation" ->
                     Map.of("body", Map.of("id", "10001", "version", 1, "reason", "已核对等级门槛"), "data", Map.of("id", "10001",
                         "version", 1, "affected", 1, "upgraded", 0, "downgraded", 0, "suspended", 0, "status", "ACTIVE"));
+            // 只读演练标志不随更新提交，中心按部门匹配，审批人另行指定。
             case "GET /openapi/srm/rules/settings" ->
-                    Map.of("data", Map.of("id", "10001", "version", 1, "material", false, "purchase", false, "bid", false,
-                        "reviewMode", "HALF_YEAR", "reviewDueDays", 15));
+                    Map.of("data", Map.of("id", "10001", "version", 1, "devDepartmentId", "11", "devApproverId", "81",
+                        "supplyDepartmentId", "12", "supplyApproverId", "82", "devIncludeChildren", true,
+                        "supplyIncludeChildren", false, "adminTrial", false));
             case "PUT /openapi/srm/rules/settings" ->
-                    Map.of("body", Map.of("id", "10001", "version", 1, "reason", "调整评估期限", "reviewMode", "HALF_YEAR",
-                        "reviewDueDays", 15));
+                    Map.of("body", Map.of("id", "10001", "version", 1, "reason", "调整两中心的评分审批人",
+                        "devDepartmentId", "11", "devApproverId", "83", "supplyDepartmentId", "12", "supplyApproverId", "84",
+                        "devIncludeChildren", true, "supplyIncludeChildren", false));
             case "PUT /openapi/srm/rules/switches" ->
                     Map.of("body", Map.of("id", "10001", "version", 1, "reason", "关闭试用入口", "material", false));
             case "GET /openapi/srm/score/page" ->
@@ -2371,7 +2382,7 @@ final class OpenExamples {
                     Map.of("body", Map.ofEntries(Map.entry("id", "10001"), Map.entry("version", 1),
                         Map.entry("assignmentId", "71"), Map.entry("price", "1.50"), Map.entry("quantity", "100"),
                         Map.entry("unitName", "件"), Map.entry("currencyId", "1"), Map.entry("taxIncluded", true),
-                        Map.entry("taxFee", "0"), Map.entry("moldFee", "0"), Map.entry("allocated", false),
+                        Map.entry("taxFee", "0"), Map.entry("moldFee", "50.00"), Map.entry("allocated", true),
                         Map.entry("deliveryDate", "2027-01-15"), Map.entry("proofId", "301")), "data", "10001");
             case "POST /openapi/srm/bid/award" ->
                     Map.of("body", Map.of("id", "10001", "version", 1, "quoteId", "311", "confirmed", true, "reason",

@@ -239,6 +239,8 @@ class OpenCatalogTest {
         // 定标和换标具有独立的应用键和业务权限。
         verifyGrants(routes, "POST /openapi/srm/bid/award", Set.of("srm:bid:query", "srm:bid:award"));
         verifyGrants(routes, "POST /openapi/srm/bid/change", Set.of("srm:bid:query", "srm:bid:change"));
+        // 对照领域流程核实实际发布的文字、请求与响应示例，不只检查 Java 模型存在。
+        verifySupplierFlows(docs);
         // 主档与变更申请的原文查询各自要求来源操作和敏感查看许可。
         verifyGrants(routes, "GET /openapi/partner/account-change/{id}/plaintext",
                 Set.of("partner:accountChange:query", "partner:accountChange:plaintext"));
@@ -247,6 +249,44 @@ class OpenCatalogTest {
             verifyGrants(routes, "GET /openapi/partner/" + kind + "/{id}/accounts/{accountId}/plaintext",
                     Set.of("partner:" + kind + ":accountQuery", "partner:accountChange:plaintext"));
         }
+    }
+
+    /**
+     * 核对供方资料归档、分类联动和各审批分支的开放示例。
+     * 执行流程：读取真实接口文档 -> 交叉核对分类版本和审批节点 -> 验证配置与定标路径。
+     * @param docs 由实际业务控制器构造的开放目录文档
+     */
+    private void verifySupplierFlows(OpenSpecification docs) {
+        // 新申请直接生效，历史在途财务复核仍保留单独入口。
+        assertTrue(operation(docs, "POST /openapi/srm/profile/admissions").get("description").toString().contains("直接归档"));
+        assertTrue(operation(docs, "PUT /openapi/srm/profile/finance").get("description").toString().contains("历史申请"));
+        // 申请详情必须展示已归档状态，避免误导客户端继续发起财务审批。
+        var response = (Map<?, ?>) operation(docs, "GET /openapi/srm/profile/changes/{id}").get("x-response-example");
+        var archived = (Map<?, ?>) response.get("data");
+        assertEquals("APPROVED", archived.get("status"));
+        assertEquals("ARCHIVE", archived.get("stage"));
+        // 原详情含已解除组合版本，恢复时必须完整回传。
+        var detail = (Map<?, ?>) operation(docs, "GET /openapi/srm/profile/{id}").get("x-response-example");
+        var original = (Map<?, ?>) detail.get("data");
+        var request = (Map<?, ?>) operation(docs, "POST /openapi/srm/profile/changes").get("x-request-example");
+        var change = (Map<?, ?>) request.get("body");
+        assertEquals(Map.of("31", 2, "32", 3), original.get("categoryVersions"));
+        assertEquals(original.get("categoryVersions"), change.get("categoryVersions"));
+        assertEquals(List.of("31", "32"), change.get("categoryIds"));
+        // 合作状态同时转主时，只能指向当前申请的组合。
+        var state = (Map<?, ?>) operation(docs, "POST /openapi/srm/relation/changes/state").get("x-request-example");
+        var target = (Map<?, ?>) state.get("body");
+        assertEquals("42", target.get("relationId"));
+        assertEquals(target.get("relationId"), target.get("replacementId"));
+        // 演练只允许内部登录，不能用公司配置接口开启。
+        var settings = (Map<?, ?>) operation(docs, "PUT /openapi/srm/rules/settings").get("x-request-example");
+        var centers = (Map<?, ?>) settings.get("body");
+        assertTrue(centers.keySet().containsAll(Set.of("devApproverId", "supplyApproverId")));
+        assertFalse(centers.containsKey("adminTrial"));
+        // 会签、定标和换标的示例须说明不同审批条件。
+        assertTrue(operation(docs, "POST /openapi/srm/profile/statuses").get("description").toString().contains("全员会签"));
+        assertTrue(operation(docs, "POST /openapi/srm/bid/award").get("description").toString().contains("总价、开模费"));
+        assertTrue(operation(docs, "POST /openapi/srm/bid/change").get("description").toString().contains("最低价也要审批"));
     }
 
     /**

@@ -2071,15 +2071,36 @@ public class OpenSpecification {
             return switch (path.split("/")[3]) {
                 case "directory" -> "按完整分类路径和规范编码判重。原物料节点与规范分类主键不可混用，修改传最新版本，预检不落库。";
                 case "profile" -> "archiveType 为 1 表示供应商，2 表示加工厂。已有档案申请须带档案和扩展版本，审批使用申请版本。"
-                        + "准入指定唯一主要分类。总监与财务分开授权。";
-                case "relation" -> "供货范围按档案和规范分类唯一。变更时使用组合版本，办理申请使用申请版本，交接由接手人确认。";
-                case "rules" -> "公司共享。新增完整十项和六档门槛，示例权重及覆盖率仅供试算。发布使用草稿最新版本，重算仅限生效版本。";
-                case "score" -> "按组合与中心授权。提交使用当前评分版本和规则主键。审批用申请版本，复核新试算后用 currentVersion 确认 confirmVersion。";
+                        + switch (path) {
+                    case "/openapi/srm/profile/admissions" -> "准入指定唯一主要分类。校验通过直接归档生效，返回申请主键，不另送总监或财务。";
+                    case "/openapi/srm/profile/changes" -> "变更校验通过直接归档生效。供应商调整分类时同时传完整的 categoryIds、primaryCategoryId"
+                            + " 和原详情的 categoryVersions，含已解除项。另授 GET /openapi/srm/relation/archive/{archiveId} 及实际涉及的组合操作。"
+                            + "未调整分类或加工厂资料变更时省略这三项。";
+                    case "/openapi/srm/profile/statuses", "/openapi/srm/profile/decision" ->
+                            "启停清退按单家申请，由供应链总监岗位全员会签后交设计总监。无该岗位时使用指定的供应链总监。每次办理前重读申请版本。";
+                    case "/openapi/srm/profile/finance" -> "仅办理历史申请已分派的财务节点。新准入和资料变更无需另行财务复核。";
+                    case "/openapi/srm/profile/{id}" -> "有权查看组合时，categoryVersions 按分类主键返回当前组合版本，含已解除项。";
+                    default -> "准入和资料变更新申请直接归档，历史在审申请按原分派办理。";
+                };
+                case "relation" -> "供货范围按档案和规范分类唯一。变更时使用组合版本，办理申请使用申请版本。"
+                        + switch (path) {
+                    case "/openapi/srm/relation/changes/state" -> "由当前维护人发起。两中心指定评分审批人发起时由本人审批，其他申请由所在部门负责人审批。"
+                            + "同时设为主要分类时，replacementId 传本次 relationId，另授 POST /openapi/srm/relation/changes/primary，targetState 可传原状态。";
+                    case "/openapi/srm/relation/changes/transfer", "/openapi/srm/relation/acceptance" ->
+                            "交接由新维护人本人确认，只移交当前组合及其未完成的评估任务。";
+                    default -> "新增、切主、解除、恢复校验通过直接生效。交接由接手人确认。";
+                };
+                case "rules" -> path.endsWith("/settings")
+                        ? "公司共享。按中心部门和是否含下级匹配评分人，devApproverId、supplyApproverId 分别指定审批人。"
+                        + "开发中心审批人还办理非最低价定标、换标和重报。adminTrial 为只读标志，开放平台不启用管理员演练。"
+                        : "公司共享。新增完整十项和六档门槛，示例权重及覆盖率仅供试算。发布使用草稿最新版本，重算仅限生效版本。";
+                case "score" -> "按组合与中心授权。按部门范围匹配评分中心，管理员可在已配置的中心间选择。每个中心独立提交并交本中心指定审批人。"
+                        + "提交使用当前评分版本和规则主键。审批用申请版本，复核新试算后用 currentVersion 确认 confirmVersion。";
                 case "review" -> switch (path) {
                     case "/openapi/srm/review/incidents/page" -> "仅返回有权查看且补扫失败的供货组合，重试使用组合主键和版本。";
                     case "/openapi/srm/review/scan-retries" -> "传补扫失败的组合主键及最新版本。只重试该组合，核对 processed 和 failed。";
                     case "/openapi/srm/review/retries" -> "传评估任务主键及最新版本。复核提醒阶段和公司开关后重试，实际发送数见 sent。";
-                    default -> "只处理有权任务。首评不能保持原分。批量保持逐行核对主键和版本，分别检查 success。";
+                    default -> "只处理有权任务。评估沿用分类评分审批，首评不能保持原分。批量保持逐行核对主键和版本，分别检查 success。";
                 };
                 case "evidence" -> "按组合查询，日期含首尾，最多 366 天。来源权限单独校验，未返回样本数不能推断为零。";
                 case "selection" -> switch (path) {
@@ -2092,6 +2113,13 @@ public class OpenSpecification {
                     default -> "候选按物料、采购或询价场景核对，采购取全部行的交集。";
                 };
                 case "bid" -> "按需求行和报价轮次复核，操作传询价单最新版本。代录报价须在截止前。转采购价草稿另需 POST /openapi/material/pricing。"
+                        + switch (path) {
+                    case "/openapi/srm/bid/quote" -> "金属件 price 为单价，quantity 为单套用量。绣花和压条 price 为整行报价，moldFee 传 0，allocated 传 false。税费和开模费单列。";
+                    case "/openapi/srm/bid/award" -> "按总价、开模费依次升序比较，均取两位小数。全部有效报价可比且选中排名第一的报价记录时首次定标直接归档。"
+                            + "其他定标须填原因并提交开发中心指定审批人。";
+                    case "/openapi/srm/bid/change", "/openapi/srm/bid/reopen" -> "换标、重报均由开发中心指定审批人审核，换标选最低价也要审批。";
+                    default -> "";
+                }
                         + (path.endsWith("/page") ? "urgent=true 需要提醒已开启且有提醒和截止日期查看权。" : "")
                         + (path.endsWith("/approve") ? "审批联动转价还须启用公司开关、另授 POST /openapi/srm/bid/transfer，"
                         + "并在 transfer 对象传本单、原版本及同一需求行的转价参数。" : "");
