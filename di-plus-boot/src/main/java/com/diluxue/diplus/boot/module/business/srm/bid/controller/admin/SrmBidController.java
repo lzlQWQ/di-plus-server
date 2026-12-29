@@ -11,7 +11,13 @@ import com.diluxue.diplus.boot.module.business.srm.bid.domain.vo.SrmBidVO;
 import com.diluxue.diplus.boot.module.business.srm.bid.service.SrmBidService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Positive;
+import java.io.IOException;
+import org.springframework.http.MediaType;
+import org.springframework.web.multipart.MultipartFile;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
 
@@ -45,6 +51,49 @@ public class SrmBidController {
     public ResponseDTO<SrmBidVO> queryDetail(@PathVariable Long id) {
         // 价格和凭证在业务层按来源及代录人裁剪。
         return ResponseDTO.ok(service.queryDetail(id));
+    }
+
+    /** 已审样单和启用分类 -> 上传绣花图稿 -> 仅返回待绑定的展示信息。 */
+    @PostMapping(value = "/artworks", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @Operation(summary = "上传询价绣花图稿")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"srm:bid:query", "srm:bid:add", "support:file:upload"}, type = "admin")
+    public ResponseDTO<FileVO> uploadArtwork(@RequestParam @Positive Long sampleId, @RequestParam @Positive Long categoryId,
+                                              @RequestParam MultipartFile file) {
+        // 样单和分类都由服务端复核，调用方不传目录。
+        return ResponseDTO.ok(service.uploadArtwork(sampleId, categoryId, file));
+    }
+
+    /** 未截止的有效分配 -> 上传报价凭证 -> 等待本轮报价绑定。 */
+    @PostMapping(value = "/proofs", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @Operation(summary = "上传询价报价凭证")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"srm:bid:query", "srm:bid:quote", "support:file:upload"}, type = "admin")
+    public ResponseDTO<FileVO> uploadProof(@RequestParam @Positive Long id, @RequestParam @Positive Long assignmentId,
+                                            @RequestParam MultipartFile file) {
+        // 原单决定需求行、轮次及供方。
+        return ResponseDTO.ok(service.uploadProof(id, assignmentId, file));
+    }
+
+    /** 核对询价明细和执行身份 -> 下载本单已绑定的专用文件。 */
+    @GetMapping("/{id}/files/{fileId}")
+    @Operation(summary = "下载询价图稿或报价凭证")
+    @SaCheckPermission(value = "srm:bid:query", type = "admin")
+    public void downloadFile(@PathVariable @Positive Long id, @PathVariable @Positive Long fileId,
+                             HttpServletResponse response) throws IOException {
+        // 文件内容不进入响应日志。
+        service.downloadFile(id, fileId, response);
+    }
+
+    /** 原上传身份和用途 -> 仅回收未绑定的专用文件。 */
+    @DeleteMapping("/files/{fileId}")
+    @Operation(summary = "回收未绑定的询价附件")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"srm:bid:query", "support:file:upload"}, type = "admin")
+    public ResponseDTO<Void> removeFile(@PathVariable @Positive Long fileId) {
+        // 服务层按上传用途复核对应操作权限。
+        service.removeFile(fileId);
+        return ResponseDTO.ok();
     }
 
     /** 校验操作和提交内容 -> 新增内部询价需求 -> 返回关联主键。 */

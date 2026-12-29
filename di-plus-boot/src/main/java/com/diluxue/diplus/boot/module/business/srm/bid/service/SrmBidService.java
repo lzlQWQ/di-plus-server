@@ -14,9 +14,10 @@ import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.*;
-import com.diluxue.diplus.base.module.support.file.constant.FileFolderTypeEnum;
 import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
-import com.diluxue.diplus.base.module.support.file.service.FileService;
+import jakarta.servlet.http.HttpServletResponse;
+import java.io.IOException;
+import org.springframework.web.multipart.MultipartFile;
 import com.diluxue.diplus.boot.module.business.basic.currency.dao.BasicCurrencyDao;
 import com.diluxue.diplus.boot.module.business.basic.currency.domain.entity.BasicCurrencyEntity;
 import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocumentDao;
@@ -88,7 +89,7 @@ public class SrmBidService {
     private final DataScopeResolver resolver;
     private final PageDesignService design;
     private final UserService users;
-    private final FileService files;
+    private final SrmBidFiles files;
     private final BizNoUtil numbers;
     private final SampleDocumentDao samples;
     private final ProductItemDao products;
@@ -102,7 +103,7 @@ public class SrmBidService {
     private final SrmSelectionService selection;
 
     /** 读取请求有效权限 -> 外部应用同样使用执行身份与应用的交集。 */
-    private static boolean allowed(String permission) {
+    static boolean allowed(String permission) {
         // 管理员和显式授权均只取本次请求身份。
         var user = RequestUtil.getRequestUser();
         if (user != null && Boolean.TRUE.equals(user.getAdministratorFlag())) return true;
@@ -121,7 +122,7 @@ public class SrmBidService {
     }
 
     /** 校验受控对象 -> 范围或操作无权统一拒绝。 */
-    private static void require(boolean ok) {
+    static void require(boolean ok) {
         if (!ok) {
             // 不向无权用户透露目标存在与否。
             log.error("内部询价 - 权限不足, userId: {}", RequestUtil.getRequestUserId());
@@ -207,26 +208,10 @@ public class SrmBidService {
         return result;
     }
 
-    /** 文件主键 -> 限定目录和上传身份 -> 仅投影必要预览字段。 */
-    private Map<Long, FileVO> attachments(List<Long> ids, boolean adding) {
-        if (ids.isEmpty()) return Map.of();
-        if (adding) require(allowed("support:file:upload"));
-        // 预览文件不带上传人的信息。
-        var result = new HashMap<Long, FileVO>();
-        for (var file : files.getFileListByIds(ids)) {
-            if (!FileFolderTypeEnum.COMMON.equalsValue(file.getFolderType())) continue;
-            if (adding && !Objects.equals(file.getCreateBy(), RequestUtil.getRequestUserId())
-                    && !allowed("support:file:query")) continue;
-            // 只在已授权的业务字段内回显。
-            var view = new FileVO();
-            view.setId(file.getId());
-            view.setFileName(file.getFileName());
-            view.setFileType(file.getFileType());
-            view.setFileUrl(file.getFileUrl());
-            result.put(view.getId(), view);
-        }
-        if (adding) check(result.keySet().containsAll(ids), "请重新上传有效的图稿或报价凭证");
-        return result;
+
+    /** 查询实际上传人和归属供内部校验，返回前统一裁剪元数据。 */
+    private Map<Long, FileVO> attachments(List<Long> ids) {
+        return ids.isEmpty() ? Map.of() : files.load(ids);
     }
 
     /** 全单动态筛选 -> 排除仅代录人、单边供方权限及报价金额受限的调用者。 */
@@ -408,7 +393,7 @@ public class SrmBidService {
                 .in(BasicCurrencyEntity::getId, rows.stream().map(SrmBidQuoteVO::getCurrencyId).toList()))
                 .stream().collect(Collectors.toMap(BasicCurrencyEntity::getId, BasicCurrencyEntity::getName)) : Map.<Long,String>of();
         var proofs = fields.canView(RESOURCE, "proofId")
-                ? attachments(rows.stream().map(SrmBidQuoteVO::getProofId).distinct().toList(), false) : Map.<Long,FileVO>of();
+                ? attachments(rows.stream().map(SrmBidQuoteVO::getProofId).filter(Objects::nonNull).distinct().toList()) : Map.<Long,FileVO>of();
         var grades = allowed("srm:relation:query") && directoryAccess()
                 ? bids.grades(id).stream().collect(Collectors.toMap(SrmBidQuoteVO::getId, Function.identity())) : Map.<Long,SrmBidQuoteVO>of();
         // 以单个需求行为边界，排除撤回版本。
@@ -419,7 +404,8 @@ public class SrmBidService {
             row.setArchiveName(names.get(row.getArchiveId()));
             row.setCurrencyName(currencyNames.get(row.getCurrencyId()));
             if (row.getCurrencyName() == null) row.setCurrencyId(null);
-            row.setProof(proofs.get(row.getProofId()));
+            if (row.getProofId() != null) row.setProof(SrmBidFiles.preview(proofs.get(row.getProofId()), true,
+                    String.valueOf(row.getAssignmentId()), row.getId()));
             if (row.getProof() == null) row.setProofId(null);
             // 受限代录人不可由有效标记、合计反推别人的报价或本行隐藏的成本。
             if (!full) row.setCurrent(null);
@@ -465,7 +451,7 @@ public class SrmBidService {
                 .map(SrmBidLineVO::getCategoryId).toList(), false).stream()
                 .collect(Collectors.toMap(SrmBidLineVO::getCategoryId, SrmBidLineVO::getCategoryName)) : Map.<Long,String>of();
         var pictures = fields.canView(RESOURCE, "artworkId") ? attachments(items.stream()
-                .map(SrmBidLineVO::getArtworkId).filter(Objects::nonNull).distinct().toList(), false) : Map.<Long,FileVO>of();
+                .map(SrmBidLineVO::getArtworkId).filter(Objects::nonNull).distinct().toList()) : Map.<Long,FileVO>of();
         var assigned = assignments.selectList(Wrappers.lambdaQuery(SrmBidAssignmentEntity.class)
                 .eq(SrmBidAssignmentEntity::getBidId, id).orderByAsc(SrmBidAssignmentEntity::getId));
         var names = suppliers(assigned.stream().map(SrmBidAssignmentEntity::getArchiveId).distinct().toList());
@@ -485,9 +471,11 @@ public class SrmBidService {
                 .in(CooperationDocument::getId, processIds), CooperationKind.process.scope, CooperationDocument::getDepartmentId))
                 .stream().map(CooperationDocument::getId).collect(Collectors.toSet());
         for (var item : items) {
+            // 在裁剪分类之前验证图稿原始归属，仍只投影授权字段。
+            if (item.getArtworkId() != null) item.setArtwork(SrmBidFiles.preview(pictures.get(item.getArtworkId()), false,
+                    head.getSampleId() + "-" + item.getCategoryId(), item.getId()));
             item.setCategoryName(category.get(item.getCategoryId()));
             if (item.getCategoryName() == null) item.setCategoryId(null);
-            if (item.getArtworkId() != null) item.setArtwork(pictures.get(item.getArtworkId()));
             if (item.getArtwork() == null) item.setArtworkId(null);
             // 已转出后仍须按目标授权保护单据主键。
             if (item.getPricingId() != null && !visiblePrices.contains(item.getPricingId())) item.setPricingId(null);
@@ -574,10 +562,8 @@ public class SrmBidService {
         }
     }
 
-    /** 检查来源和模板 -> 发号 -> 主表、工艺明细及公司字段同步保存。 */
-    @Transactional(rollbackFor = Exception.class)
-    public Long create(SrmBidAddDTO input) {
-        begin();
+    /** 图稿上传和建单复用同一份部门与普通记录范围。 */
+    private Long creationDepartment() {
         // 申请部门只取当前身份。被指派的审批任务不能扩大建单范围。
         var department = RequestUtil.getRequestUser().getDepartmentId();
         // 查询来源和发号前核对询价自身的写入范围，拒绝无范围及仓库授权。
@@ -588,14 +574,95 @@ public class SrmBidService {
             case DEPARTMENTS -> scope.departmentIds().contains(department);
             default -> false;
         });
+        return department;
+    }
+
+    /** 样单和款号权限独立 -> 样单未审核不能发出或上传图稿。 */
+    private void approvedSample(Long sampleId) {
+        var source = sampleRows(Set.of(sampleId));
+        require(fields.canView("sampleOrder", "status") && source.containsKey(sampleId)
+                && !styles(source.values()).isEmpty());
+        check("APPROVED".equals(source.get(sampleId).getStatus()), "请选已审核的样品订单");
+    }
+
+    /** 复核操作、上传和原字段权限 -> 开放平台还须持有对应写入路由。 */
+    private void writableFile(boolean proof) {
+        require(allowed("srm:bid:query") && allowed("support:file:upload")
+                && allowed(proof ? "srm:bid:quote" : "srm:bid:add"));
+        RequestUtil.requireOpenRoute(proof ? "POST /openapi/srm/bid/quote" : "POST /openapi/srm/bid");
+        var keys = proof ? List.of("quotes", "proofId") : List.of("sampleId", "lines", "kind", "categoryId", "artworkId");
+        for (var key : keys) {
+            require(fields.canView(RESOURCE, key));
+            fields.requireEdit(RESOURCE + "Create", key);
+        }
+    }
+
+    /** 样单、款号及分类可见 -> 仅签发本来源可用的一次性图稿。 */
+    public FileVO uploadArtwork(Long sampleId, Long categoryId, MultipartFile file) {
+        begin();
+        writableFile(false);
+        creationDepartment();
+        approvedSample(sampleId);
+        require(directoryAccess() && bids.categories(Set.of(categoryId), false).size() == 1);
+        return files.upload(file, false, sampleId + "-" + categoryId);
+    }
+
+    /** 普通业务范围内的开放询价 -> 当前有效分配 -> 报价凭证，不修改单据版本。 */
+    public FileVO uploadProof(Long id, Long assignmentId, MultipartFile file) {
+        begin();
+        writableFile(true);
+        require(currencyAccess() && Stream.of("status", "lines", "lineStatus", "kind", "assignments", "assignmentId", "lineId")
+                .allMatch(key -> fields.canView(RESOURCE, key)));
+        // 不允许使用指派审批扩大的只读范围上传。
+        var query = Wrappers.lambdaQuery(SrmBidEntity.class).eq(SrmBidEntity::getId, id).eq(SrmBidEntity::getStatus, OPEN.name());
+        require(bids.exists(scopes.query(query, DataScopeTypeEnum.SRM_BID, SrmBidEntity::getDepartmentId)));
+        var assigned = assignment(id, assignmentId);
+        quoteLine(id, assigned);
+        return files.upload(file, true, String.valueOf(assigned.getId()));
+    }
+
+    /** 应用和执行人相符 -> 确认用途授权 -> 回收未使用文件，包括已过期分配留下的临时附件。 */
+    @Transactional(rollbackFor = Exception.class)
+    public void removeFile(Long fileId) {
+        var file = files.temporary(fileId);
+        writableFile(SrmBidFiles.matches(file, true, null, true));
+        files.remove(file);
+    }
+
+    /** 复用原单的范围、比价和字段裁剪 -> 只返回已授权的本行文件流。 */
+    public void downloadFile(Long id, Long fileId, HttpServletResponse response) throws IOException {
+        RequestUtil.requireOpenRoute("GET /openapi/srm/bid/{id}");
+        require(allowed("srm:bid:query") && fields.canView(RESOURCE, "lines"));
+        // 无比价权者只会在原单中看到本人代录的报价。
+        var view = queryDetail(id);
+        if (view.getLines() != null) {
+            for (var row : view.getLines()) {
+                if (fileId.equals(row.getArtworkId()) && row.getArtwork() != null) {
+                    files.download(fileId, row.getId(), false, response);
+                    return;
+                }
+            }
+        }
+        if (view.getQuotes() != null) {
+            for (var row : view.getQuotes()) {
+                if (fileId.equals(row.getProofId()) && row.getProof() != null) {
+                    files.download(fileId, row.getId(), true, response);
+                    return;
+                }
+            }
+        }
+        require(false);
+    }
+
+    /** 检查来源和模板 -> 发号 -> 主表、工艺明细及公司字段同步保存。 */
+    @Transactional(rollbackFor = Exception.class)
+    public Long create(SrmBidAddDTO input) {
+        begin();
+        var department = creationDepartment();
         creation(input, "sampleId designerId teamName processNo description needSample sampleDate deadline lines");
         require(directoryAccess() && allowed("system:user:query") && users.visibleNames(Set.of(input.getDesignerId()))
                 .containsKey(input.getDesignerId()));
-        // 样单和款号权限独立，样单未审核不能发出。
-        var source = sampleRows(Set.of(input.getSampleId()));
-        require(fields.canView("sampleOrder", "status") && source.containsKey(input.getSampleId())
-                && !styles(source.values()).isEmpty());
-        check("APPROVED".equals(source.get(input.getSampleId()).getStatus()), "请选已审核的样品订单");
+        approvedSample(input.getSampleId());
         check(input.getNeedSample() == (input.getSampleDate() != null), "需样日与是否需样不一致");
         // 所有提报分类必须存在且启用。
         var categories = input.getLines().stream().map(SrmBidLineAddDTO::getCategoryId).collect(Collectors.toSet());
@@ -606,7 +673,12 @@ public class SrmBidService {
         }
         // 收集上传文件后批量核验授权。
         var artwork = input.getLines().stream().map(SrmBidLineAddDTO::getArtworkId).filter(Objects::nonNull).distinct().toList();
-        attachments(artwork, true).values().forEach(f -> check(validType(f, false), "绣花图稿仅支持图片"));
+        if (!artwork.isEmpty()) RequestUtil.requireOpenRoute("POST /openapi/srm/bid/artworks");
+        var pictures = attachments(artwork);
+        for (var row : input.getLines()) {
+            if (row.getArtworkId() != null) SrmBidFiles.validate(pictures.get(row.getArtworkId()), false,
+                    input.getSampleId() + "-" + row.getCategoryId());
+        }
         var head = BeanUtil.copy(input, SrmBidEntity.class);
         head.setDepartmentId(department);
         head.setStatus(OPEN.name());
@@ -626,6 +698,7 @@ public class SrmBidService {
             line.setUnitName(row.getUnitName().strip());
             line.setStatus(OPEN.name());
             check(lines.insert(line) == 1, "需求行创建失败");
+            if (row.getArtworkId() != null) files.bind(pictures.get(row.getArtworkId()), line.getId());
             keys.add(line.getId());
         }
         design.save(RESOURCE, head.getId(), input.getExtensions(), true);
@@ -763,6 +836,17 @@ public class SrmBidService {
         return input.getPrice();
     }
 
+    /** 上传和正式报价共用当前分配、合作资格、截止和轮次校验。 */
+    private SrmBidLineEntity quoteLine(Long id, SrmBidAssignmentEntity assigned) {
+        var row = line(id, assigned.getLineId());
+        available(row, true);
+        qualify(row, assigned.getArchiveId(), assigned.getConfirmed(), assigned.getReason());
+        check(row.getRoundNo().equals(assigned.getRoundNo()), "旧轮次已锁定");
+        check(!quotes.exists(Wrappers.lambdaQuery(SrmBidQuoteEntity.class)
+                .eq(SrmBidQuoteEntity::getAssignmentId, assigned.getId())), "本轮已有报价，请申请重报");
+        return row;
+    }
+
     /** 核对分配、凭证及截止 -> 每次唯一分配只写一份报价 -> 追加动态列且不触碰旧版本。 */
     @Transactional(rollbackFor = Exception.class)
     public Long createQuote(SrmBidQuoteAddDTO input) {
@@ -773,14 +857,10 @@ public class SrmBidService {
                 && fields.canView(RESOURCE, "quotes") && fields.canView(RESOURCE, "assignments")
                 && currencies.selectById(input.getCurrencyId()) != null);
         var assigned = assignment(input.getId(), input.getAssignmentId());
-        var row = line(input.getId(), assigned.getLineId());
-        available(row, true);
-        qualify(row, assigned.getArchiveId(), assigned.getConfirmed(), assigned.getReason());
-        check(row.getRoundNo().equals(assigned.getRoundNo()), "旧轮次已锁定");
-        check(!quotes.exists(Wrappers.lambdaQuery(SrmBidQuoteEntity.class)
-                .eq(SrmBidQuoteEntity::getAssignmentId, assigned.getId())), "本轮已有报价，请申请重报");
-        var proof = attachments(List.of(input.getProofId()), true).get(input.getProofId());
-        check(validType(proof, true), "报价凭证仅支持图片或 PDF");
+        var row = quoteLine(input.getId(), assigned);
+        RequestUtil.requireOpenRoute("POST /openapi/srm/bid/proofs");
+        var proof = attachments(List.of(input.getProofId())).get(input.getProofId());
+        SrmBidFiles.validate(proof, true, String.valueOf(assigned.getId()));
         // 只复制单价等输入字段，所属单据、报价轮次和总价都由服务端确定。
         var record = BeanUtil.copy(input, SrmBidQuoteEntity.class);
         record.setId(null);
@@ -800,6 +880,7 @@ public class SrmBidService {
                 .eq(SrmBidQuoteEntity::getLineId, row.getId()).eq(SrmBidQuoteEntity::getArchiveId, assigned.getArchiveId())));
         available(row, true);
         check(quotes.insert(record) == 1, "保存报价失败");
+        files.bind(proof, record.getId());
         design.saveRowChanges(RESOURCE, input.getId(), "quotes", List.of(input), Collections.singletonList(null),
                 List.of(record.getId()), Set.of());
         move(row, QUOTED);

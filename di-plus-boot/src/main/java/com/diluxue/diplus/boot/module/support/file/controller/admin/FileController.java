@@ -85,6 +85,10 @@ public class FileController extends SupportBaseController {
         if (FileFolderTypeEnum.FINANCE_EXPENSE.equalsValue(uploadDTO.getFolder())) {
             return ResponseDTO.userErrorParam("请从应付异常费用单上传凭据图片");
         }
+        // 图稿和报价凭证的应用、来源、用途必须由询价业务服务确定。
+        if (FileFolderTypeEnum.SRM_BID.equalsValue(uploadDTO.getFolder())) {
+            return ResponseDTO.userErrorParam("请从内部询价上传图稿或报价凭证");
+        }
         return fileService.upload(uploadDTO, requestUser);
     }
 

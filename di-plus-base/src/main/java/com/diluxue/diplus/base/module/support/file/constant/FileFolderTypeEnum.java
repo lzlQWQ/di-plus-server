@@ -50,7 +50,8 @@ public enum FileFolderTypeEnum implements BaseEnum {
     /** 异常费用图片，必须经过财务原单和具体图片位校验。 */
     FINANCE_EXPENSE(16, FileFolderTypeEnum.FOLDER_PRIVATE + "/finance/expense/", "异常费用凭据"),
 
-    ;
+    /** 内部询价附件，仅允许通过原询价明细或报价记录读取。 */
+    SRM_BID(17, FileFolderTypeEnum.FOLDER_PRIVATE + "/srm/bid/", "内部询价附件");
 
     /**
      * 公用读取文件夹 public
@@ -89,8 +90,8 @@ public enum FileFolderTypeEnum implements BaseEnum {
      * @return 属于禁止通用直链或签名读取的受保护对象键返回 {@code true}
      */
     public static boolean isProtectedKey(String key) {
-        // 产品技术档案与财务凭据均纳入受保护键判定，禁止经通用入口签发直链或下载
-        return isProductTechArchiveKey(key) || isFinanceExpenseKey(key);
+        // 技术档案、财务凭据和询价附件均纳入受保护键判定，禁止经通用入口签发直链或下载
+        return isProductTechArchiveKey(key) || isFinanceExpenseKey(key) || matchesFolderPrefix(key, SRM_BID.folder);
     }
 
     /** 异常费用凭据不走通用文件预览、签名或下载。 */

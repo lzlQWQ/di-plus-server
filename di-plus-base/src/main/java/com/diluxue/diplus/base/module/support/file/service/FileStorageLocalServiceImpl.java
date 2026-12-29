@@ -279,7 +279,7 @@ public class FileStorageLocalServiceImpl implements IFileStorageService {
     }
 
     /**
-     * 选择对象根目录：产品技术档案受保护键落入 /upload/** 映射之外的同级隔离目录，普通文件保持原根目录。
+     * 选择对象根目录：各业务受保护键落入 /upload/** 映射之外的同级隔离目录，普通文件保持原根目录。
      *
      * <p>执行流程：步骤一 -> 规范化本地上传根目录 ->
      * 步骤二 -> 若对象键命中受保护目录则返回同级隔离目录，否则返回原根目录。</p>
@@ -295,6 +295,10 @@ public class FileStorageLocalServiceImpl implements IFileStorageService {
         }
         if (FileFolderTypeEnum.isProductTechArchiveKey(key)) {
             return root.resolveSibling(root.getFileName() + PRODUCT_TECH_PRIVATE_SUFFIX);
+        }
+        // 询价附件及后续新增的受保护目录默认隔离，保留历史目录位置。
+        if (FileFolderTypeEnum.isProtectedKey(key)) {
+            return root.resolveSibling(root.getFileName() + "-business-private");
         }
         return root;
     }
