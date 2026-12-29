@@ -5657,6 +5657,10 @@ public class SupplyService {
         for (var r : rows) {
             var row=new LinkedHashMap<String,Object>();
             row.put("id",txt(r.id));
+            // 仅采购入库批次可读取原单扩展。内部批次没有对应采购单，不向台账暴露内部来源类型。
+            if (detail && Inbound.name().equals(r.kind) && allowed(Inbound.permission + "query")) {
+                row.put("canReadInboundExtensions", true);
+            }
             var material=materialMap.get(r.materialId);
             String res=MaterialArchive.of(material.getAccessoryFlag()).resource;
             link(row,kind,"materialId",r.materialId,material.getCode()+" · "+material.getName());

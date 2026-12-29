@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.Set;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
 import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
+import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemEntity;
 import com.diluxue.diplus.boot.module.business.mps.service.MpsService;
 import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsOrder;
 import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsLine;
@@ -32,6 +33,37 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class SupplyServiceTest {
+    /** 台账中只允许已授权的采购批次详情挂载入库来源，内部批次和列表都不提供标记。 */
+    @Test
+    void inventoryProjectsInboundExtensionsOnlyForAuthorizedPurchaseDetail() {
+        RequestUtil.setRequestUser(mock(RequestUser.class));
+        try {
+            var permissions = new UserPermission();
+            permissions.setPermissionList(List.of("supply:inbound:inventory", "supply:inbound:query"));
+            RequestUtil.setPermissionSource(() -> permissions);
+            var service = new SupplyService(mock(SupplyDao.class), null, mock(FieldAccess.class), null,
+                    null, null, null, null, null, null, null, null, null, null, null);
+            var rows = List.of(claim(1, "Inbound", "POSTED", 1),
+                    claim(2, SupplyRecord.PROCESSED_LOT, "POSTED", 1),
+                    claim(3, SupplyRecord.STOCK_LOT, "POSTED", 1));
+            rows.forEach(row -> row.materialId = 10L);
+            var materials = Map.of(10L, new MaterialItemEntity());
+            List<Map<String,Object>> detail = ReflectionTestUtils.invokeMethod(service, "inventoryRows",
+                    SupplyKind.Inbound, rows, materials, true);
+            assertEquals(List.of(Map.of("id", "1", "canReadInboundExtensions", true),
+                    Map.of("id", "2"), Map.of("id", "3")), detail);
+            List<Map<String,Object>> page = ReflectionTestUtils.invokeMethod(service, "inventoryRows",
+                    SupplyKind.Inbound, rows, materials, false);
+            assertEquals(List.of(Map.of("id", "1"), Map.of("id", "2"), Map.of("id", "3")), page);
+            permissions.setPermissionList(List.of("supply:inbound:inventory"));
+            List<Map<String,Object>> denied = ReflectionTestUtils.invokeMethod(service, "inventoryRows",
+                    SupplyKind.Inbound, rows, materials, true);
+            assertEquals(page, denied);
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
     /** 工作簿仅修改扩展字段，仍需拒绝已审单，草稿必须重新核对原采购行。 */
     @Test
     void purchaseExtensionsRejectApprovalAndRevokedOrderEvenWithVisibleParent() {
