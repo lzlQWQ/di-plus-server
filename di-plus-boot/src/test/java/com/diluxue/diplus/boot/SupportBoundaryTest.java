@@ -134,6 +134,12 @@ class SupportBoundaryTest {
                 Map.entry(DataScopeTypeEnum.STOCK_CONSUMEIN, 1459),
                 Map.entry(DataScopeTypeEnum.STOCK_CONSUMEOUT, 1559),
                 Map.entry(DataScopeTypeEnum.STOCK_CONSUMETRANSFER, 1659),
+                // 供方单据各自授权，不能沿用共享档案或同一往来单位的范围。
+                Map.entry(DataScopeTypeEnum.SRM_PROFILE, 1902),
+                Map.entry(DataScopeTypeEnum.SRM_RELATION_CHANGE, 1905),
+                Map.entry(DataScopeTypeEnum.SRM_SCORE, 1906),
+                Map.entry(DataScopeTypeEnum.SRM_BID, 1908),
+                Map.entry(DataScopeTypeEnum.SRM_MIGRATION, 1909),
                 Map.entry(DataScopeTypeEnum.STOCK_CONSUMECOUNT, 1759));
         var expected = new HashSet<>(original);
         additions.forEach((type, id) -> {

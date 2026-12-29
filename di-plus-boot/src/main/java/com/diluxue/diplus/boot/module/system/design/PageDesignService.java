@@ -12,6 +12,7 @@ import com.diluxue.diplus.boot.module.business.finance.service.FinanceKind;
 import com.diluxue.diplus.boot.module.business.mps.service.MpsService;
 import com.diluxue.diplus.boot.module.business.notice.service.NoticeKind;
 import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemTechService;
+import com.diluxue.diplus.boot.module.business.srm.bid.service.SrmBidService;
 import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
 import com.diluxue.diplus.boot.module.business.supply.constant.InspectionSource;
 import com.diluxue.diplus.boot.module.business.supply.constant.InspectionType;
@@ -358,6 +359,17 @@ public class PageDesignService implements DictService.ReferenceGuard {
             return fixed;
         }
         return switch (module) {
+            // SRM 系统必填项、单号及关键明细入口由原单约束，不允许通过公司布局隐藏。
+            case srmDirectory -> Set.of("code", "mainName", "firstName", "name", "importance");
+            case srmProfile -> Set.of("archiveType", "supplyType", "invoiceAbility");
+            case srmProfileChange -> Set.of("number", "archiveType", "action", "reason");
+            case srmRelation -> Set.of("archiveId", "categoryId");
+            case srmRelationChange -> Set.of("number", "archiveId", "action", "reason");
+            case srmRules -> Set.of("name", "scope", "effectiveDate", "devWeight", "supplyWeight", "minCoverage", "items", "grades");
+            case srmScore -> Set.of("applicationNo", "relationId", "ruleId", "center", "items");
+            case srmReview -> Set.of("reason");
+            case srmBid -> Set.of("bidNo", "sampleId", "designerId", "teamName", "processNo", "needSample", "deadline", "lines", "quotes");
+            case srmMigration -> Set.of("batchNo", "sourceSystem", "objectType", "templateVersion", "cutoffTime", "lines");
             case productItem -> Set.of("code", "name");
             case basicWarehouseRule -> Set.of("name", "business", "warehouseId");
             case materialItem, materialAccessory -> Set.of("code", "name", "categoryId", "purchaseUnitId", "processUnitId");
@@ -478,6 +490,8 @@ public class PageDesignService implements DictService.ReferenceGuard {
 
     /** 关联范围只为已有独立归属的业务提供。款工艺路线和只读投影不单独扩权。 */
     private static boolean independent(PageModule module) {
+        // 供方申请、询价和迁移只接受原部门、创建人及已分派任务范围，说明列中的人员不授予额外查看权。
+        if (module.prefix.startsWith("srm:")) return false;
         // 任务已有明确的责任人办理范围。人员字段用于筛选，不额外授予跨部门查看。
         return !module.projection() && module!=PageModule.productItemRoute && module!=PageModule.orderTask && module.scope()!=null;
     }
@@ -519,8 +533,12 @@ public class PageDesignService implements DictService.ReferenceGuard {
             }
             for (var field : page.fields()) {
                 // 沿用现有查看/修改矩阵。新增单独成项，避免授予修改时隐式放开新增。
-                defs.add(new FieldAccess.Definition(resource,TITLES.get(resource),field.code(),field.title(resource)+" · 动态",true));
-                defs.add(new FieldAccess.Definition(resource,TITLES.get(resource),field.code()+"_new",field.title(resource)+" · 新增填写",true));
+                defs.add(new FieldAccess.Definition(resource,TITLES.get(resource),field.code(),field.title(resource)+" · 动态",
+                        module.editableExtensions()));
+                // 自动生成的供货组合和评估待办没有新建录入环节，不能授予无效新增权。
+                if (!module.generatedByWorkflow()) {
+                    defs.add(new FieldAccess.Definition(resource,TITLES.get(resource),field.code()+"_new",field.title(resource)+" · 新增填写",true));
+                }
             }
         });
         return defs;
@@ -604,6 +622,8 @@ public class PageDesignService implements DictService.ReferenceGuard {
             }
             check(!f.required() || !f.active() || !appearance.formHidden().contains(code),
                     "请先显示必填字段「"+f.name()+"」，或取消必填要求");
+            // 自动建档不接收人工输入，不能让公司规则阻断审批生效、首评或补扫。
+            check(!f.required() || !PageModule.valueOf(resource).generatedByWorkflow(), "系统生成的记录只能添加选填说明");
             if (f.rule()!=null) f.rule().verify(f.kind()==Kind.USERS ? Kind.MULTI : f.kind(),f.name(),500);
             // 归还流水只在有权进入的借单内读取，不能用主表筛选推断无权查看的历史。
             boolean returnEvent="sampleLoan".equals(resource) && "rows.returns".equals(f.anchor());
@@ -842,7 +862,12 @@ public class PageDesignService implements DictService.ReferenceGuard {
     }
 
     private Field searchField(String resource,Publication page,String code) {
-        if(!code.startsWith("person_")) return field(resource,page,code);
+        if (!code.startsWith("person_")) {
+            // 代录人只能看本人报价，不能通过筛选结果、命中数量和公司默认条件探测其他报价。
+            var selected = field(resource, page, code);
+            if ("srmBid".equals(resource) && "quotes".equals(selected.section())) require(SrmBidService.canFilterQuotes(access));
+            return selected;
+        }
         var f=staffFilter(resource,code.substring(7));
         require(f!=null);
         return f;
@@ -884,6 +909,21 @@ public class PageDesignService implements DictService.ReferenceGuard {
             if ("sampleLoan".equals(resource) && f.detail() && "returns".equals(f.section())) {
                 result.add(new Visible(f,allowed(resource,"partialReturn") && access.canEdit("sampleLoanCreate","returnQuantity")
                         && access.canEdit(resource,f.code()+"_new"),false,values));
+                continue;
+            }
+            // 需求、报价和评分明细都是一次录入。新增权限和整组权限须同时满足，历史版本只读。
+            if (f.detail() && ("srmBid".equals(resource) || "srmScore".equals(resource))) {
+                // 报价只在比价授权下提供主表筛选，代录时保留行内输入和原始校验。
+                boolean quote = "quotes".equals(f.section());
+                // 同一设计按当前操作者裁剪，不改变其他账号的公司筛选配置。
+                var column = quote && f.searchable() && !SrmBidService.canFilterQuotes(access)
+                        ? new Field(f.code(), f.name(), f.kind(), f.dictionary(), f.anchor(), false, f.inList(),
+                                f.active(), f.required(), f.serverValidate(), f.rule()) : f;
+                // 业务操作和明细组新增权独立于单列新增权。
+                boolean create = allowed(resource, quote ? "quote" : "srmScore".equals(resource) ? "submit" : "add")
+                        && access.canEdit(resource + "Create", f.section()) && access.canEdit(resource, f.code() + "_new");
+                // 原业务负责归属和版本，设计结构永远不给历史明细修改入口。
+                result.add(new Visible(column, create, false, values));
                 continue;
             }
             result.add(new Visible(f,writable && access.canEdit(resource,f.code()+"_new"),
@@ -975,6 +1015,9 @@ public class PageDesignService implements DictService.ReferenceGuard {
         if (!field.detail() || "productItemRoute".equals(resource)) return true;
         var partner = PartnerRows.find(resource,field.section());
         if (partner != null) return partner.view();
+        // 报价依附于询价需求行，需求不可见时不提供报价动态列。
+        if ("srmBid".equals(resource) && "quotes".equals(field.section()) && !access.canView(resource, "lines"))
+            return false;
         // 工序档案撤权后，动态筛选、导入导出和推送都不能反查制单工序。
         if ("mpsOrder".equals(resource) && "steps".equals(field.section()) && !MpsService.canViewSteps(access))
             return false;
@@ -1079,13 +1122,53 @@ public class PageDesignService implements DictService.ReferenceGuard {
                 || value instanceof Collection<?> list && list.isEmpty();
     }
 
-    /** 主档事务内增量保存，缺键保留原值，空数组明确清空。 */
+    /**
+     * 原业务生成主键 -> 复核当前身份及动态字段 -> 仅写入变化值，缺键保留原值，空数组明确清空。
+     * @param resource 原业务指定的资源
+     * @param record 主键
+     * @param patch 本次修改
+     * @param create 是否新增
+     * @return 是否实际写入
+     * @throws BusinessException 权限或校验失败时回滚原业务
+     */
     @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
     public boolean save(String resource, Long record, Map<String,List<String>> patch, boolean create) {
+        // 保存成功的新增业务参与既有通知流程，草稿预检不参与。
         if(create) BusinessWebhookAdvice.inserted(resource,record);
+        return !processPatch(resource, record, patch, create, true).isEmpty();
+    }
+
+    /**
+     * 由准入申请人预检待审批资料。使用本人的字段授权 -> 规范化差异 -> 只返回申请值，不更新主档。
+     * 审批生效仍须在原业务锁和当前权限下重新调用 save。
+     * @param resource 实际变更的业务资源
+     * @param record 已核验的主键，新档可为空
+     * @param patch 申请填写的字段
+     * @param create 是否新档
+     * @return 通过校验的差异，不含未修改的旧值
+     * @throws BusinessException 含越权、无效或必填缺失的字段时拒绝申请
+     */
+    @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
+    public Map<String,List<String>> validatePatch(String resource, Long record, Map<String,List<String>> patch, boolean create) {
+        // 预检不得写入主档、发布通知或记录档案变更。
+        return processPatch(resource, record, patch, create, false);
+    }
+
+    /**
+     * 锁定已发布结构 -> 执行新增必填及逐键权限检查 -> 比较规范值，预检只返差异，保存同时写值和审计。
+     * @param resource 已授权业务资源
+     * @param record 记录主键，新建预检时可为空
+     * @param patch 请求中的字段补丁
+     * @param create 是否新增
+     * @param persist 是否写入原单
+     * @return 已规范化的差异
+     * @throws BusinessException 动态字段不合法或无权填写时拒绝
+     */
+    private Map<String,List<String>> processPatch(String resource, Long record, Map<String,List<String>> patch,
+                                                 boolean create, boolean persist) {
         // 新建即使没有扩展容器也必须检查，不可通过省略请求属性跳过必填。
         if (patch==null) patch=Map.of();
-        if (!create && patch.isEmpty()) return false;
+        if (!create && patch.isEmpty()) return Map.of();
         check(patch.size()<=100,"字段过多");
         // 单独校验动态字段的新建权限；编辑时允许未填写的旧数据继续为空。
         var layout = decode(dao.current(resource));
@@ -1095,10 +1178,14 @@ public class PageDesignService implements DictService.ReferenceGuard {
                 check(patch.get(f.code())!=null && !patch.get(f.code()).isEmpty(),"请填写必填字段「"+f.name()+"」");
             }
         }
-        if (patch.isEmpty()) return false;
-        var old = read(resource,List.of(record),patch.keySet()).getOrDefault(record,Map.of());
+        if (patch.isEmpty()) return Map.of();
+        // 新档申请尚无主键，不能用其他档案的标识试探已保存的动态值。
+        Map<String,List<String>> old = !persist && create ? Map.of()
+                : read(resource,List.of(record),patch.keySet()).getOrDefault(record,Map.of());
+        // 仅记录按当前权限校验过的差异。
         var changes = new LinkedHashMap<String,List<String>>();
         for (var entry : patch.entrySet()) {
+            // 由发布定义定位主表列，不能夹带明细值。
             var f = field(resource,layout,entry.getKey());
             require(!f.detail());
             require(access.canEdit(resource,f.code()+(create ? "_new" : "")));
@@ -1107,14 +1194,20 @@ public class PageDesignService implements DictService.ReferenceGuard {
             if (values.equals(old.getOrDefault(f.code(),List.of()))) continue;
             check(!f.enforced() || !values.isEmpty(),"请填写必填字段「"+f.name()+"」");
             if (f.rule()!=null) f.rule().validate(values,"「"+f.name()+"」");
-            dao.clear(resource,record,f.code());
-            for (int i=0; i<values.size(); i++) {
-                dao.store(ids.nextLongId(),resource,record,f.code(),i,values.get(i),RequestUtil.getRequestUserId());
+            if (persist) {
+                // 主档生效时按字段替换，申请预检不触碰原值。
+                dao.clear(resource,record,f.code());
+                for (int i=0; i<values.size(); i++) {
+                    // 保留申请中的选项顺序。
+                    dao.store(ids.nextLongId(),resource,record,f.code(),i,values.get(i),RequestUtil.getRequestUserId());
+                }
             }
+            // 已验证的值允许进入待审批内容。
             changes.put(f.code(),values);
         }
-        if (!changes.isEmpty() && extensionAudit != null) extensionAudit.header(resource,record,create,old,changes);
-        return !changes.isEmpty();
+        // 仅对真实变更投递审计。
+        if (persist && !changes.isEmpty() && extensionAudit != null) extensionAudit.header(resource,record,create,old,changes);
+        return changes;
     }
 
     /** 只将明细值附到业务服务已经授权返回的原行，不通过主档扩展、选择器或只读投影转发。 */
@@ -1255,6 +1348,14 @@ public class PageDesignService implements DictService.ReferenceGuard {
             editable=allowed(resource,"partialReturn") && access.canView(resource,"lines")
                     && access.canView(resource,permission) && access.canEdit("sampleLoanCreate",permission);
         }
+        // 追加报价必须来自原业务授予的新行键，禁止整组替换、删除旧报价或借用需求新建权限。
+        boolean appendQuote = "srmBid".equals(resource) && "quotes".equals(group);
+        if (appendQuote) {
+            // 只接收 saveRowChanges 的追加模式，整组授权使用报价新增列。
+            require(removed != null && removed.isEmpty() && oldKeys.stream().allMatch(Objects::isNull)
+                    && allowed(resource, "quote"));
+            editable = access.canView(resource, permission) && access.canEdit("srmBidCreate", permission);
+        }
         if (posted) require(editable);
         check(oldKeys.size()==rows.size() && newKeys.size()==rows.size(), "明细与动态列数量不一致，请刷新");
         var codes = List.copyOf(columns.keySet());
@@ -1326,6 +1427,15 @@ public class PageDesignService implements DictService.ReferenceGuard {
             return !snapshot.changed().isEmpty();
         }
         if (after.equals(before)) return false;
+        if (appendQuote) {
+            // 仅写入本次追加的报价行，保留历史报价扩展值的主键、审计时间及创建人。
+            after.keySet().retainAll(assigned);
+            RequestUtil.verifyCurrentSession();
+            insertDetails(resource, parent, after);
+            // 变更审计仅描述新行，其他供方的报价不参与本次事件。
+            if (extensionAudit != null) extensionAudit.rows(resource, parent, "新增明细动态字段", Map.of(), after);
+            return true;
+        }
         replaceDetails(resource,parent,codes,after);
         if (extensionAudit != null) extensionAudit.rows(resource,parent,
                 creatingParent ? "新增明细动态字段" : "修改明细动态字段",
@@ -1337,16 +1447,31 @@ public class PageDesignService implements DictService.ReferenceGuard {
     private void replaceDetails(String resource, Long parent, List<String> codes, Map<Long,Map<String,List<String>>> after) {
         RequestUtil.verifyCurrentSession();
         dao.clearDetails(resource,parent,codes);
+        // 本组旧值清空后按同一事务批量回写。
+        insertDetails(resource, parent, after);
+    }
+
+    /**
+     * 按行键和字段展开多选值 -> 分批写入 -> 写入不足一批的末尾值，任一步失败由原单事务回滚。
+     * @param resource 已授权业务资源
+     * @param parent 已由业务服务锁定的父记录
+     * @param after 当前应写入的行和值，不包含追加模式下的历史行
+     */
+    private void insertDetails(String resource, Long parent, Map<Long,Map<String,List<String>>> after) {
+        // 每次最多写入 250 个值，避免多选值扩展成过大的单次 SQL。
         var batch = new ArrayList<PageDesignDao.DetailInsert>();
         for (var row : after.entrySet()) for (var field : row.getValue().entrySet()) {
             for (int i=0;i<field.getValue().size();i++) {
+                // 按原行键和选项位置落库，不能把行序号作为业务主键。
                 batch.add(new PageDesignDao.DetailInsert(ids.nextLongId(),row.getKey(),field.getKey(),i,field.getValue().get(i)));
                 if (batch.size()==250) {
+                    // 当前批次均属于已校验的同一父单。
                     dao.insertDetails(resource,parent,batch,RequestUtil.getRequestUserId());
                     batch.clear();
                 }
             }
         }
+        // 末批可能不足 250 个值。
         if (!batch.isEmpty()) dao.insertDetails(resource,parent,batch,RequestUtil.getRequestUserId());
     }
 

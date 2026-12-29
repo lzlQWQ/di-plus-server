@@ -279,6 +279,36 @@ class WorkflowRegistrationTest {
         }
     }
 
+    /** 加载实际注册表，校验组合结果、证据和选商统计不能借新增或修改权限覆写。 */
+    @Test
+    void supplierDecisionFieldsStayWithinTheirBusinessScope() {
+        // 在 MVC 使用的真实目录上检查字段，未登记的资源不能视为只读。
+        var access = MvcConfig.fieldAccess();
+        for (var resource : List.of("srmEvidence", "srmSelection")) {
+            // 证据来自其他业务，统计来自发生时事实，均不接受页面回写。
+            var fields = access.catalog().stream().filter(field -> field.resourceCode().equals(resource)).toList();
+            assertFalse(fields.isEmpty(), resource);
+            assertTrue(fields.stream().noneMatch(FieldAccess.Definition::editable), resource);
+        }
+        for (var field : List.of("totalScore", "effectiveGrade")) {
+            // 评分结果只由经审批的分值和有效规则计算。
+            assertFalse(access.definition("srmScore", field).editable(), field);
+            assertNull(access.definition("srmScoreCreate", field), field);
+        }
+        for (var field : List.of("selectionConfirmed", "selectionReason")) {
+            for (var resource : List.of("fabricPurchase", "accessoryPurchase")) {
+                // 采购时可确认当前选择，新增和修改仍独立授权。
+                assertTrue(access.definition(resource, field).editable(), resource);
+                assertTrue(access.definition(resource + "Create", field).editable(), resource);
+            }
+            for (var resource : List.of("productionOrder", "fabricRequisition", "accessoryRequisition")) {
+                // 共用模型的非采购入口不可替代采购员确认供方。
+                assertNull(access.definition(resource, field), resource);
+                assertNull(access.definition(resource + "Create", field), resource);
+            }
+        }
+    }
+
     /** 读取共用的订单明细目录 -> 核对加工行仅采购可在新增时指定，其他单据保留通用数量权限。 */
     @Test
     void processingSourceOnlyAppliesToPurchaseCreation() {

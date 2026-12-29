@@ -20,6 +20,7 @@ import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -175,6 +176,178 @@ class PageDesignTest {
         var permission = new UserPermission();
         permission.setPermissionList(List.of(points));
         RequestUtil.setPermissionSource(() -> permission);
+    }
+
+    /** 设置必填数值 -> 申请人分别尝试越权和合法填报 -> 差异已规范化，但主档没有任何写入。 */
+    @Test void pendingSupplierProfileChecksTheApplicantBeforeAnApproverCanApplyChanges() {
+        // 新档无主键，已有档案使用可信锁定的主键。
+        var resource = PageModule.srmProfile.name();
+        var page = new PageDesignDao.Page(resource, 1, """
+                {"fields":[{"code":"ext_123","name":"补充数量","kind":"NUMBER","anchor":"record",
+                "active":true,"required":true}],"actions":[]}
+                """);
+        // 数值零合法，当前只有查看权。
+        var input = Map.of(KEY, List.of("0.00"));
+        when(dao.current(resource)).thenReturn(page);
+        when(access.canView(resource, KEY)).thenReturn(true);
+        assertThrows(BusinessException.class, () -> service.validatePatch(resource, null, input, true));
+        // 单独授予新增不能用来修改现有记录，未填必填列也不允许送审。
+        when(access.canEdit(resource, KEY + "_new")).thenReturn(true);
+        assertThrows(BusinessException.class, () -> service.validatePatch(resource, null, null, true));
+        assertEquals(Map.of(KEY, List.of("0")), service.validatePatch(resource, null, input, true));
+        assertThrows(BusinessException.class, () -> service.validatePatch(resource, 6L, input, false));
+        // 同值不同精度不产生变更，禁止清空已有必填列。
+        when(access.canEdit(resource, KEY)).thenReturn(true);
+        when(dao.cells(resource, List.of(6L), input.keySet())).thenReturn(List.of(new PageDesignDao.Cell(6L, KEY, "0")));
+        assertEquals(Map.of(), service.validatePatch(resource, 6L, input, false));
+        assertThrows(BusinessException.class, () -> service.validatePatch(resource, 6L, Map.of(KEY, List.of()), false));
+        assertEquals(Map.of(KEY, List.of("2")), service.validatePatch(resource, 6L, Map.of(KEY, List.of("2.0")), false));
+        // 预检不执行原档更新或通知动作。
+        verify(dao, never()).clear(anyString(), any(), anyString());
+        verify(dao, never()).store(anyLong(), anyString(), any(), anyString(), anyInt(), anyString(), any());
+    }
+
+    /** 注册系统生成记录 -> 核验无新建授权项 -> 尝试强制必填，不能阻断自动首评和准入。 */
+    @Test void generatedRelationsAndReviewsOnlyAllowOptionalNotes() {
+        // 管理员也不能令自动生成的记录要求人工录入。
+        var user = mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(user);
+        try {
+            for (var module : List.of(PageModule.srmRelation, PageModule.srmReview)) {
+                // 当前只有一列可选说明。
+                var resource = module.name();
+                var page = new PageDesignDao.Page(resource, 1, """
+                        {"fields":[{"code":"ext_123","name":"说明","kind":"TEXT","anchor":"record","active":true}],"actions":[]}
+                        """);
+                when(dao.pages()).thenReturn(List.of(page));
+                // 未配置无效的新增写权限。
+                List<FieldAccess.Definition> definitions = ReflectionTestUtils.invokeMethod(service, "definitions");
+                assertNotNull(definitions);
+                assertTrue(definitions.stream().anyMatch(d -> d.resourceCode().equals(resource) && d.fieldCode().equals(KEY)));
+                assertFalse(definitions.stream().anyMatch(d -> d.resourceCode().equals(resource) && d.fieldCode().equals(KEY + "_new")));
+                // 提交伪造的必填发布请求，服务端应在持久化前拦截。
+                var column = new Field(KEY, "说明", Kind.TEXT, null, "record", false, false, true, true, true);
+                var publication = new Publication(1, List.of(column), List.of(), null);
+                assertThrows(BusinessException.class, () -> service.publish(resource, publication));
+            }
+        } finally {
+            // 清理当前线程管理员身份。
+            RequestUtil.remove();
+        }
+    }
+
+    /** 建立已发布的人员列 -> 模拟错误授予本人关联 -> 核实申请范围不因扩展说明中的人员而扩大。 */
+    @Test void supplierApplicationsNeverUseDynamicPeopleToAuthorizeRecords() {
+        // 独立分派和审批范围由业务服务判断，即使历史授权仍在也不能借人名列访问申请。
+        for (var module : List.of(PageModule.srmProfileChange, PageModule.srmRelationChange, PageModule.srmScore,
+                PageModule.srmBid, PageModule.srmMigration)) {
+            // 验证具有真实数据范围的资源，避免缺失范围导致误通过。
+            assertNotNull(module.scope());
+            assertTrue(module.extensionOnly());
+            // 同一列由设计服务读取并按业务范围显示。
+            var page = new PageDesignDao.Page(module.name(), 1, """
+                    {"fields":[{"code":"ext_123","name":"参与人","kind":"USER","anchor":"record","active":true}],"actions":[]}
+                    """);
+            // 模拟误配置的关联查看权和完整查询操作。
+            when(dao.pages()).thenReturn(List.of(page));
+            var grants = new UserPermission();
+            grants.setPermissionList(List.of(module.queryPermission()));
+            grants.setFieldPermissions(List.of(new UserPermission.FieldGrant(module.name() + "Related", KEY, true, false)));
+            RequestUtil.setPermissionSource(() -> grants);
+            try {
+                // 不在范围解析中追加人员条件。
+                assertNull(service.readLinks(module.scope()));
+            } finally {
+                // 清理本用例会话。
+                RequestUtil.setPermissionSource(null);
+            }
+        }
+    }
+
+    /** 比对业务入口和字段目录，修订须另开版本的记录只能授权新增填写。 */
+    @Test void supplierVersionedFormsOfferCreateButNeverEdit() {
+        for (var module : List.of(PageModule.srmProfileChange, PageModule.srmRelationChange, PageModule.srmRules,
+                PageModule.srmScore, PageModule.srmBid, PageModule.srmMigration)) {
+            // 验证真正暴露给角色与个人授权的定义。
+            var resource = module.name();
+            var page = new PageDesignDao.Page(resource, 1, """
+                    {"fields":[{"code":"ext_123","name":"说明","kind":"TEXT","anchor":"record","active":true}],"actions":[]}
+                    """);
+            when(dao.pages()).thenReturn(List.of(page));
+            List<FieldAccess.Definition> definitions = ReflectionTestUtils.invokeMethod(service, "definitions");
+            assertNotNull(definitions);
+            assertTrue(definitions.stream().anyMatch(d -> d.resourceCode().equals(resource)
+                    && d.fieldCode().equals(KEY) && !d.editable()));
+            assertTrue(definitions.stream().anyMatch(d -> d.resourceCode().equals(resource)
+                    && d.fieldCode().equals(KEY + "_new") && d.editable()));
+        }
+    }
+
+    /** 发布报价明细说明 -> 代录人仅追加新行，探测和改写旧值被拒 -> 另授比价后允许筛选。 */
+    @Test void supplierQuoteExtensionsAreAppendOnlyAndNeverRevealOtherBidsByFilter() {
+        // 复用同一个查询字段和父单，旧行属于其他供方。
+        var resource = PageModule.srmBid.name();
+        var page = new PageDesignDao.Page(resource, 1, """
+                {"fields":[{"code":"ext_123","name":"报价依据","kind":"TEXT","anchor":"rows.quotes",
+                "active":true,"searchable":true,"required":true}],"actions":[]}
+                """);
+        // 已发布字段和之前保存的报价行。
+        when(dao.pages()).thenReturn(List.of(page));
+        when(dao.current(resource)).thenReturn(page);
+        when(dao.detailCells(resource, 5L, List.of(KEY))).thenReturn(List.of(new PageDesignDao.DetailCell(11L, KEY, 0, "旧版")));
+        // 代录者有组查看、新增和动态列新增权，不能修改历史。
+        when(access.canView(resource, "lines")).thenReturn(true);
+        when(access.canView(resource, "quotes")).thenReturn(true);
+        when(access.canView(resource, KEY)).thenReturn(true);
+        when(access.canEdit("srmBidCreate", "quotes")).thenReturn(true);
+        when(access.canEdit(resource, KEY + "_new")).thenReturn(true);
+        // 业务层生成全新行键，未提供旧键。
+        var row = mock(DetailColumn.class);
+        var added = Collections.<Long>singletonList(null);
+        var user = mock(RequestUser.class);
+        when(user.getUserId()).thenReturn(7L);
+        RequestUtil.setRequestUser(user);
+        grant("srm:bid:query", "srm:bid:quote");
+        try {
+            // 具备报价录入权不能按全单报价字段筛选。
+            var visible = service.schema(resource).fields().getFirst();
+            assertTrue(visible.create());
+            assertFalse(visible.edit());
+            assertFalse(visible.field().searchable());
+            assertThrows(BusinessException.class, () -> service.filters(resource, FILTER));
+            // 必填缺失、以新增冒充原行、显式修改和删除历史行均被拒绝。
+            assertThrows(BusinessException.class, () -> service.saveRowChanges(resource, 5L, "quotes",
+                    List.of(row), added, List.of(12L), Set.of()));
+            when(row.getRowExtensions()).thenReturn(Map.of(KEY, List.of("新版")));
+            assertThrows(BusinessException.class, () -> service.saveRowChanges(resource, 5L, "quotes",
+                    List.of(row), added, List.of(11L), Set.of()));
+            assertThrows(BusinessException.class, () -> service.saveRowChanges(resource, 5L, "quotes",
+                    List.of(row), List.of(11L), List.of(11L), Set.of()));
+            assertThrows(BusinessException.class, () -> service.saveRowChanges(resource, 5L, "quotes",
+                    List.of(), List.of(), List.of(), Set.of(11L)));
+            // 只插入本次新增的稳定行键，其他报价原值不重写。
+            assertTrue(service.saveRowChanges(resource, 5L, "quotes", List.of(row), added, List.of(12L), Set.of()));
+            verify(dao, never()).clearDetails(anyString(), anyLong(), anyList());
+            verify(dao).insertDetails(eq(resource), eq(5L), argThat(batch -> batch.size() == 1
+                    && batch.getFirst().rowId() == 12L && "新版".equals(batch.getFirst().storedValue())), eq(7L));
+            // 只有比价权但缺少来源和金额字段时，不能用筛选结果推断其他供方的报价。
+            grant("srm:bid:query", "srm:bid:compare");
+            assertFalse(service.schema(resource).fields().getFirst().field().searchable());
+            assertThrows(BusinessException.class, () -> service.filters(resource, FILTER));
+            // 切换为有完整比价权但无代录权的角色后，筛选可用而新增不可用。
+            when(access.canView(anyString(), anyString())).thenReturn(true);
+            grant("srm:bid:query", "srm:bid:compare", "basic:currency:query", "partner:factory:query", "partner:supplier:query");
+            assertTrue(service.schema(resource).fields().getFirst().field().searchable());
+            assertFalse(service.schema(resource).fields().getFirst().create());
+            assertEquals(1, service.filters(resource, FILTER).size());
+            assertThrows(BusinessException.class, () -> service.saveRowChanges(resource, 5L, "quotes",
+                    List.of(row), added, List.of(13L), Set.of()));
+        } finally {
+            // 不跨用例保留操作者和授权。
+            RequestUtil.setPermissionSource(null);
+            RequestUtil.remove();
+        }
     }
 
     @Test void financeConditionalSourcesAreRetiredWithoutChangingCompanyLayout() {

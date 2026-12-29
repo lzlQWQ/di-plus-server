@@ -198,6 +198,17 @@ public enum PageModule {
     orderCustom("定制单与生产通知", "order:custom:", "orderCustom", "order_custom", "", "number", "", DataScopeTypeEnum.ORDER_CUSTOM, true),
     orderTrackNote("生产订单进度分码备注", "order:track:", "orderTrackNote", "report_note", "orderTrackNote", "", "", null, true),
     partnerAccountChange("收款账户变更", "partner:accountChange:", "partnerAccountChange", "partner_account_change", "", "number", "", DataScopeTypeEnum.PARTNER_ACCOUNT_CHANGE, true),
+    /** 供方资料、组合、申请、报价和任务仅由原业务按档案身份、状态及办理范围读写。 */
+    srmDirectory("供货分类", "srm:directory:", "srmDirectory", "partner_srm_category", "", "code", "name", null, true),
+    srmProfile("供方准入档案", "srm:profile:", "srmProfile", "partner_srm_profile", "", "", "", null, true),
+    srmProfileChange("供方准入与变更申请", "srm:profile:", "srmProfileChange", "partner_srm_profile_change", "", "number", "", DataScopeTypeEnum.SRM_PROFILE, true),
+    srmRelation("供货组合", "srm:relation:", "srmRelation", "partner_srm_relation", "", "", "", null, true),
+    srmRelationChange("供货组合申请", "srm:relation:", "srmRelationChange", "partner_srm_relation_change", "", "number", "", DataScopeTypeEnum.SRM_RELATION_CHANGE, true),
+    srmRules("评分与公司配置", "srm:rules:", "srmRules", "partner_srm_rule", "", "", "name", null, true),
+    srmScore("分类评分", "srm:score:", "srmScore", "partner_srm_score_application", "", "applicationNo", "", DataScopeTypeEnum.SRM_SCORE, true),
+    srmReview("供应商评估待办", "srm:review:", "srmReview", "partner_srm_review", "", "", "", null, true),
+    srmBid("内部询价", "srm:bid:", "srmBid", "partner_srm_bid", "", "bidNo", "", DataScopeTypeEnum.SRM_BID, true),
+    srmMigration("供应商迁移及异常", "srm:migration:", "srmMigration", "partner_srm_migration", "", "batchNo", "", DataScopeTypeEnum.SRM_MIGRATION, true),
     performanceAccount("绩效与额外奖励", "performance:account:", "performanceAccount", "performance_account", "", "number", "", DataScopeTypeEnum.PERFORMANCE_ACCOUNT, true),
     performanceRule("岗位绩效与工龄奖", "performance:rule:", "performanceRule", "performance_rule", "", "", "position", null, true),
     personnelCapacity("班组日人力", "personnel:capacity:", "personnelCapacity", "personnel_capacity", "", "", "", DataScopeTypeEnum.PERSONNEL_CAPACITY, true),
@@ -323,9 +334,33 @@ public enum PageModule {
     /** 查询、导出、保存和历史必须由原业务复核授权，通用控制器仅返回设计结构。 */
     public boolean extensionOnly() { return extensionOnly; }
 
+    /**
+     * 识别系统自动生成的供货组合和评估任务 -> 这两类仅在后续维护或保持原分时填说明。
+     * @return 创建时没有人工录入步骤的资源
+     */
+    boolean generatedByWorkflow() {
+        return this == srmRelation || this == srmReview;
+    }
+
+    /**
+     * 申请、评分、规则版本、询价和迁移批次不能原位改写，修订必须另开记录。
+     * @return 原业务是否允许动态字段的修改授权
+     */
+    boolean editableExtensions() {
+        return switch (this) {
+            case srmProfileChange, srmRelationChange, srmRules, srmScore, srmBid, srmMigration -> false;
+            default -> true;
+        };
+    }
+
     /** 与模块已有文档同组，避免同一档案出现第二个授权目录。 */
     public String group() {
         return switch (this) {
+            case srmDirectory -> "往来单位·供货分类";
+            case srmProfile, srmProfileChange -> "供方准入与变更";
+            case srmRelation, srmRelationChange -> "往来单位·供货组合与交接";
+            case srmRules -> "供应商评分与公司配置";
+            case srmScore -> "往来单位·分类评分";
             case orderTask -> "订单任务";
             case productCategory -> "款号管理·款号分类";
             case productStyle -> "款号管理·款式风格";
