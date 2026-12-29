@@ -66,9 +66,34 @@ class StockEngineTest {
         source.available = BigDecimal.valueOf(6);
         source.eventMark = 120L;
         when(lots.lock(source.id, doc.id)).thenReturn(source);
+        when(lots.lock(source.id, doc.id, StockReportKind.tool)).thenReturn(source);
+        when(lots.lock(source.id, doc.id, StockReportKind.consume)).thenReturn(source);
         when(supply.cooperationUnit(90L)).thenReturn("米");
         when(supply.event(anyLong(), any(), anyString(), any(), any(), any())).thenReturn(1);
         when(ids.nextLongId()).thenReturn(130L, 131L, 132L, 133L);
+    }
+
+    /** 同仓预留只改变订单归属，不能因抵扣已占完原料再拒绝过账，也不能产生新批次。 */
+    @Test
+    void reservationTransferKeepsSameLotAndBinWithoutMovement() {
+        doc.targetWarehouseId = doc.warehouseId;
+        doc.reservationHoldId = doc.id;
+        source.batch = "A-100";
+        source.available = BigDecimal.ZERO;
+        var row = line(5L, "3");
+        row.targetBinId = source.binId;
+        engine.verify(StockKind.transfer, doc, List.of(row), "post");
+        assertEquals(source.batch, row.batch);
+        assertEquals(source.binId, row.binId);
+        assertEquals(source.materialId, row.materialId);
+        engine.verify(StockKind.transfer, doc, List.of(row), "reverse");
+        verify(months, times(2)).requireMaterialOpen(doc.warehouseId, null, doc.date);
+        verifyNoInteractions(supply, ids, numbers);
+        row.targetBinId = 55L;
+        assertThrows(BusinessException.class, () -> engine.verify(StockKind.transfer, doc, List.of(row), "post"));
+        row.targetBinId = source.binId;
+        doc.targetWarehouseId = 87L;
+        assertThrows(BusinessException.class, () -> engine.verify(StockKind.transfer, doc, List.of(row), "post"));
     }
 
     /** 固定原单版本和批号，数量保持原精度。 */
@@ -151,6 +176,64 @@ class StockEngineTest {
         verify(supply).event(eq(130L), any(), eq("stock-out"), eq(BigDecimal.valueOf(-6)), any(), any());
     }
 
+    /** 两类专用库存共用同批次争量校验，超可用禁止过账 -> 可用足额记账 -> 冲销按原方向恢复。 */
+    @Test
+    void dedicatedIssuesProtectClaimsAndReverse() {
+        // 两种单据均不能透支预占，按原出库流水冲销。
+        for (var kind : List.of(StockKind.toolout, StockKind.consumeout)) {
+            assertThrows(BusinessException.class, () -> engine.verify(kind, doc, List.of(line(50, "7")), "post"));
+            // 每种单据使用独立的版本号，按批次的可用量上限出库。
+            var row = line(50, "6");
+            engine.verify(kind, doc, List.of(row), "post");
+            doc.version++;
+            engine.verify(kind, doc, List.of(row), "reverse");
+        }
+        // 同方向各两笔，失败分支不写流水。
+        verify(supply, times(2)).event(anyLong(), any(), eq("stock-out"), eq(BigDecimal.valueOf(-6)), any(), any());
+        verify(supply, times(2)).event(anyLong(), any(), eq("stock-revout"), eq(BigDecimal.valueOf(6)), any(), any());
+        verify(supply, times(4)).event(anyLong(), any(), anyString(), any(), any(), any());
+    }
+
+    /** 工具和易耗品均校验零实盘 -> 账面数量不变而流水变化仍须阻断。 */
+    @Test
+    void dedicatedCountsProtectEventMark() {
+        // 实存十件且无其他预占，允许全盘亏。
+        source.available = source.balance;
+        for (var kind : List.of(StockKind.toolcount, StockKind.consumecount)) {
+            // 各单分别绑定选批时的流水上界。
+            var row = line(50, "0");
+            row.eventMark = source.eventMark;
+            engine.verify(kind, doc, List.of(row), "save");
+            assertEquals(BigDecimal.TEN.negate(), row.difference);
+            // 等额变动后实存相同，旧流水上界已失效。
+            source.eventMark++;
+            assertThrows(BusinessException.class, () -> engine.verify(kind, doc, List.of(row), "post"));
+        }
+        verify(supply, never()).event(anyLong(), any(), anyString(), any(), any(), any());
+    }
+
+    /** 单据类型控制双仓入账 -> 同仓拒绝 -> 两个专用类别各生成对应双向流水。 */
+    @Test
+    void dedicatedTransferPostsPairedEvents() {
+        // 原批已有其他草稿占用，调拨限剩余六件。
+        when(numbers.generateOrderNo(BizOrderTypeEnum.SUPPLY_INBOUND)).thenReturn("IN-01", "IN-02");
+        when(supply.insert(any(SupplyRecord.class))).thenReturn(1);
+        for (var kind : List.of(StockKind.tooltransfer, StockKind.consumetransfer)) {
+            // 目标库位和新批次键必须与原批次分开。
+            var row = line(51, "6");
+            row.targetBinId = 24L;
+            doc.targetWarehouseId = doc.warehouseId;
+            assertThrows(BusinessException.class, () -> engine.verify(kind, doc, List.of(row), "save"));
+            doc.targetWarehouseId = 14L;
+            engine.verify(kind, doc, List.of(row), "post");
+        }
+        // 按行核对源、目标两侧，不能只检查总数量。
+        verify(supply, times(2)).insert(argThat((SupplyRecord lot) -> "DedicatedLot".equals(lot.kind)
+                && !SupplyRecord.internalLot(lot.kind) && lot.warehouseId.equals(14L) && lot.binId.equals(24L)));
+        verify(supply, times(2)).event(anyLong(), argThat(event -> source.id.equals(event.lotId)), eq("stock-out"), eq(BigDecimal.valueOf(-6)), any(), any());
+        verify(supply, times(2)).event(anyLong(), argThat(event -> Long.valueOf(51L).equals(event.lotId)), eq("stock-in"), eq(BigDecimal.valueOf(6)), any(), any());
+    }
+
     /** 盘点不能重复登记、不能覆盖期间变化，实盘零也要校验占用。 */
     @Test
     void countChecksBookAndEventMark() {
@@ -185,6 +268,90 @@ class StockEngineTest {
         engine.verify(StockKind.count, doc, List.of(item), "reverse");
         verify(supply).event(eq(131L), any(), eq("stock-revout"), eq(BigDecimal.valueOf(3)), any(), any());
         verify(lines, times(2)).update(isNull(), any());
+    }
+
+    /** 同仓改色规 -> 保留调出资料 -> 核验新批与成对流水。 */
+    @Test
+    void sameWarehouseReclassificationPostsTargetOnly() {
+        // 源批与调入批共用库位，批号明确变更。
+        var item = line(51, "6");
+        doc.targetWarehouseId = doc.warehouseId;
+        source.batch = "0008";
+        source.spec = "120";
+        source.tracked = true;
+        source.orderId = 43L;
+        source.mpsId = 44L;
+        item.releaseTrack = false;
+        item.targetColor = "靛蓝";
+        item.targetSpec = "130";
+        item.batch = "0009";
+        // 首次过账分配内部批次编号。
+        when(numbers.generateOrderNo(BizOrderTypeEnum.SUPPLY_INBOUND)).thenReturn("IN-02");
+        when(supply.insert(any(SupplyRecord.class))).thenReturn(1);
+        engine.verify(StockKind.transfer, doc, List.of(item), "post");
+        // 原单读到原色规，新批持有目标色规且不改变总实存。
+        assertEquals("海蓝", item.color);
+        assertEquals("120", item.spec);
+        assertTrue(item.rebatch);
+        verify(supply).insert(argThat((SupplyRecord lot) -> "靛蓝".equals(lot.color) && "130".equals(lot.spec)
+                && source.orderId.equals(lot.orderId) && source.mpsId.equals(lot.mpsId)
+                && lot.purchaseId == null && lot.purchaseOrderId == null
+                && "0009".equals(lot.batch) && source.binId.equals(lot.binId) && doc.warehouseId.equals(lot.warehouseId)));
+        verify(supply).event(eq(130L), argThat(event -> source.id.equals(event.lotId)), eq("stock-out"), eq(BigDecimal.valueOf(-6)), any(), any());
+        verify(supply).event(eq(131L), argThat(event -> item.id.equals(event.lotId)), eq("stock-in"), eq(BigDecimal.valueOf(6)), any(), any());
+    }
+
+    /** 跨仓、装框及拆卷只改变批次身份，不能从其他入口绕开释放。 */
+    @Test
+    void derivedMaterialLotsKeepOwnershipOutsidePurchasePool() {
+        source.orderId = 43L;
+        source.mpsId = 44L;
+        source.tracked = true;
+        when(supply.insert(any(SupplyRecord.class))).thenReturn(1);
+        for (var kind : List.of(StockKind.transfer, StockKind.roll, StockKind.frame)) {
+            var item = line(52 + kind.ordinal(), "1");
+            doc.targetWarehouseId = kind == StockKind.transfer ? 14L : null;
+            if (kind != StockKind.transfer) item.barcode = "000" + item.id;
+            item.releaseTrack = true;
+            assertThrows(BusinessException.class, () -> engine.verify(kind, doc, List.of(item), "post"));
+            item.releaseTrack = null;
+            engine.verify(kind, doc, List.of(item), "post");
+        }
+        verify(supply, times(3)).insert(argThat((SupplyRecord lot) -> source.orderId.equals(lot.orderId)
+                && source.mpsId.equals(lot.mpsId) && lot.purchaseId == null && lot.purchaseOrderId == null));
+    }
+
+    /** 仅明确办理同仓整批释放时清空新批次归属，不得修改原批及其回退依据。 */
+    @Test
+    void explicitReleaseLeavesOriginalOwnerIntact() {
+        var item = line(51, "10");
+        item.releaseTrack = true;
+        doc.targetWarehouseId = doc.warehouseId;
+        source.batch = "原批";
+        source.available = source.balance;
+        source.orderId = 43L;
+        source.mpsId = 44L;
+        source.tracked = true;
+        when(supply.insert(any(SupplyRecord.class))).thenReturn(1);
+        engine.verify(StockKind.transfer, doc, List.of(item), "post");
+        verify(supply).insert(argThat((SupplyRecord lot) -> item.id.equals(lot.id)
+                && lot.orderId == null && lot.mpsId == null && lot.purchaseId == null));
+        assertEquals(43L, source.orderId);
+        assertEquals(44L, source.mpsId);
+        assertTrue(source.tracked);
+    }
+
+    /** 跟单仍有占用 -> 释放整批失败 -> 无任何库存流水。 */
+    @Test
+    void trackingReleaseCannotConsumeOtherReservations() {
+        // 十米实存仅六米可用，不能借解锁挪走四米预留。
+        var item = line(51, "10");
+        doc.targetWarehouseId = doc.warehouseId;
+        source.batch = "原批";
+        source.tracked = true;
+        item.releaseTrack = true;
+        assertThrows(BusinessException.class, () -> engine.verify(StockKind.transfer, doc, List.of(item), "post"));
+        verify(supply, never()).event(anyLong(), any(), anyString(), any(), any(), any());
     }
 
     /** 物料调拨先验证异仓，再按目标库位建批，同一行同版本写一出一入。 */
@@ -463,6 +630,24 @@ class StockEngineTest {
         engine.verify(StockKind.otherin, doc, List.of(change), "void");
     }
 
+    /** 同仓同物料允许颜色或规格相异，但空值代表整组并且不能交叉覆盖。 */
+    @Test
+    void safetyDoesNotDoubleCountPartiallySpecifiedRules() {
+        var blue = new StockLine();
+        blue.materialId = 90L;
+        blue.color = "蓝";
+        var other = new StockLine();
+        other.materialId = 90L;
+        other.spec = "60";
+        assertTrue(StockEngine.overlaps(blue, other));
+        other.color = "红";
+        assertFalse(StockEngine.overlaps(blue, other));
+        other.color = "蓝";
+        assertTrue(StockEngine.overlaps(blue, other));
+        blue.spec = "70";
+        assertFalse(StockEngine.overlaps(blue, other));
+    }
+
     /** 安全库存审核在仓库锁内判重，跨单下限上限及重复审核均不计流水。 */
     @Test
     void safetySerializesEffectiveThresholds() {
@@ -475,11 +660,11 @@ class StockEngineTest {
         assertThrows(BusinessException.class, () -> engine.verify(StockKind.safety, doc, List.of(threshold, threshold), "save"));
         engine.verify(StockKind.safety, doc, List.of(threshold), "save");
         when(documents.lockWarehouse(doc.warehouseId)).thenReturn(doc.warehouseId);
-        when(documents.hasSafety(doc.id, doc.warehouseId, 90L, null)).thenReturn(true);
+        when(documents.hasSafety(doc.id, doc.warehouseId, 90L, null, null, null)).thenReturn(true);
         assertThrows(BusinessException.class, () -> engine.verify(StockKind.safety, doc, List.of(threshold), "approve"));
         var order = inOrder(documents);
         order.verify(documents).lockWarehouse(doc.warehouseId);
-        order.verify(documents).hasSafety(doc.id, doc.warehouseId, 90L, null);
+        order.verify(documents).hasSafety(doc.id, doc.warehouseId, 90L, null, null, null);
         verify(supply, never()).event(anyLong(), any(), anyString(), any(), any(), any());
     }
 

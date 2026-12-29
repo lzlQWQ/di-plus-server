@@ -122,6 +122,17 @@ public class StockSkuCatalog {
         }
     }
 
+    /** 预约转单按同款全部授权规格核对颜色尺码，不能把候选前一百条当作唯一性依据。 */
+    public Long appointmentSku(Long style, String color, String size) {
+        // 只返回唯一精确匹配键，最终由自制入库保存时加锁校验。
+        if (style == null) return null;
+        var matches = select(null, style, true, false, null, Map.of()).stream()
+                .filter(row -> Objects.equals(StringUtils.defaultString(row.color()), StringUtils.defaultString(color))
+                        && Objects.equals(StringUtils.defaultString(row.size()), StringUtils.defaultString(size)))
+                .limit(2).toList();
+        return matches.size() == 1 ? matches.getFirst().id() : null;
+    }
+
     /** 选择器及导入共用相同的可见标签。 */
     public List<Map<String, Object>> options(Long style, String keyword) {
         if (style == null) return List.of();

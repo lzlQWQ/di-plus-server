@@ -6,8 +6,34 @@
             resultType="com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord">
         SELECT * FROM supply_record
         WHERE id=#{id} AND lot_id=id AND deleted=0 AND status='POSTED'
-          AND kind IN ('Inbound','CooperationLot','StockLot') AND material_id IS NOT NULL AND warehouse_id IS NOT NULL
+          AND kind IN ('Inbound','CooperationLot','StockLot','DedicatedLot') AND material_id IS NOT NULL AND warehouse_id IS NOT NULL
         FOR UPDATE
+    </select>
+    <!-- 行主键是新批次，lot_id 是旧批次。沿不可改写的出库行回溯，支持历史改批和连续拆卷。
+         仅同仓整批释放是新起点，原批次仍保留归属供冲销。UNION DISTINCT 阻断异常环。 -->
+    <select id="trackSource" useCache="false" flushCache="true"
+            resultType="com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord">
+        WITH RECURSIVE ancestry AS (
+            SELECT id,material_id,kind FROM supply_record
+            WHERE id=#{id} AND lot_id=id AND source_id=id AND kind='StockLot' AND status='POSTED' AND deleted=0
+            UNION DISTINCT
+            SELECT p.id,p.material_id,p.kind
+            FROM ancestry a
+            JOIN stock_line l ON a.kind='StockLot' AND l.id=a.id AND l.material_id=a.material_id AND l.deleted=0
+            JOIN stock_document d ON d.id=l.document_id AND d.status='POSTED' AND d.deleted=0
+                AND d.kind IN ('transfer','roll','frame')
+                AND d.reservation_hold_id IS NULL AND COALESCE(l.release_track,0)=0
+            JOIN supply_record p ON p.id=l.lot_id AND p.lot_id=p.id AND p.material_id=a.material_id
+                AND p.kind IN ('Inbound','CooperationLot','StockLot') AND p.status='POSTED' AND p.deleted=0
+                AND (p.kind!='StockLot' OR p.source_id=p.id)
+        )
+        SELECT r.id,r.material_id,r.order_id,r.mps_id,r.purchase_id,r.purchase_order_id
+        FROM ancestry a JOIN supply_record r ON r.id=a.id
+        LEFT JOIN stock_line l ON a.kind='StockLot' AND l.id=a.id AND l.material_id=a.material_id AND l.deleted=0
+        LEFT JOIN stock_document d ON d.id=l.document_id AND d.status='POSTED' AND d.deleted=0
+        WHERE a.kind!='StockLot' OR d.kind='otherin'
+            OR (d.kind='transfer' AND d.warehouse_id=d.target_warehouse_id
+                AND d.reservation_hold_id IS NULL AND l.release_track=1)
     </select>
     <select id="lockCooperation" useCache="false" flushCache="true" resultType="long">
         SELECT id FROM cooperation_document
@@ -25,7 +51,7 @@
     <!-- 历史模式保留已冲销的入库行，最终仅保留有效批次和确有非零流水的历史批次。 -->
     <sql id="sources">
         <!-- 旧供货表可能继承 ai_ci，联合结果统一使用项目排序规则，不改变原表和检索条件。 -->
-        SELECT r.id, r.warehouse_id, r.bin_id, r.material_id, NULL AS style_id, NULL AS sku_id, NULL AS mps_line_id,
+        SELECT r.id, r.warehouse_id, r.bin_id, r.material_id, NULL AS style_id, NULL AS sku_id, NULL AS item_color_id, NULL AS mps_line_id,
                r.batch COLLATE utf8mb4_0900_as_cs AS batch, NULL AS po,
                r.color COLLATE utf8mb4_0900_as_cs AS color, NULL AS biz_size,
                r.spec COLLATE utf8mb4_0900_as_cs AS spec, r.unit COLLATE utf8mb4_0900_as_cs AS unit, r.purchase_id,
@@ -35,7 +61,7 @@
         WHERE r.kind IN ('Inbound','CooperationLot') AND r.lot_id=r.id AND r.material_id IS NOT NULL
         <if test="!history">AND r.status='POSTED' AND r.deleted=0</if>
         UNION ALL
-        SELECT l.id, d.warehouse_id, l.bin_id, NULL, l.style_id,l.sku_id, src.mps_line_id,
+        SELECT l.id, d.warehouse_id, l.bin_id, NULL, l.style_id,l.sku_id, ps.item_color_id, src.mps_line_id,
                CONCAT('PC-',l.id), l.po, COALESCE(NULLIF(l.color,''),sc.name COLLATE utf8mb4_0900_as_cs),
                COALESCE(NULLIF(l.biz_size,''),sz.name COLLATE utf8mb4_0900_as_cs), NULL, '件', NULL,
                'cooperation', d.id, d.kind, (d.status='POSTED' AND d.deleted=0 AND l.deleted=0)
@@ -50,11 +76,11 @@
         <if test="!history">AND d.status='POSTED' AND d.deleted=0 AND l.deleted=0</if>
         UNION ALL
         <!-- 新物料批次与库存入库行同键，只投影一次。调拨、拆卷入库行的 lot_id 指向出库来源，不能用作新批次键。 -->
-        SELECT l.id, IF(d.kind='transfer',d.target_warehouse_id,d.warehouse_id),
-               IF(d.kind='transfer',l.target_bin_id,l.bin_id), l.material_id, l.style_id,l.sku_id,l.mps_line_id,
+        SELECT l.id, IF(d.kind IN ('transfer','tooltransfer','consumetransfer'),d.target_warehouse_id,d.warehouse_id),
+               IF(d.kind IN ('transfer','tooltransfer','consumetransfer'),l.target_bin_id,l.bin_id), l.material_id, l.style_id,l.sku_id,ps.item_color_id,l.mps_line_id,
                COALESCE(m.batch COLLATE utf8mb4_0900_as_cs,l.barcode,l.batch,CONCAT('PC-',l.id)),
-               l.po, COALESCE(NULLIF(l.color,''),sc.name COLLATE utf8mb4_0900_as_cs),
-               COALESCE(NULLIF(l.biz_size,''),sz.name COLLATE utf8mb4_0900_as_cs), l.spec, l.unit, NULL,
+               l.po, COALESCE(l.target_color,NULLIF(l.color,''),sc.name COLLATE utf8mb4_0900_as_cs),
+               COALESCE(NULLIF(l.biz_size,''),sz.name COLLATE utf8mb4_0900_as_cs), COALESCE(l.target_spec,l.spec), l.unit, NULL,
                'stock', d.id, d.kind, (d.status='POSTED' AND d.deleted=0 AND l.deleted=0
                    AND (l.material_id IS NULL OR m.status='POSTED'))
         FROM stock_line l
@@ -62,9 +88,11 @@
         LEFT JOIN product_sku ps ON ps.id=l.sku_id AND ps.item_id=l.style_id
         LEFT JOIN product_item_color sc ON sc.id=ps.item_color_id AND sc.item_id=ps.item_id
         LEFT JOIN product_item_size sz ON sz.id=ps.item_size_id AND sz.item_id=ps.item_id
-        LEFT JOIN supply_record m ON m.id=l.id AND m.lot_id=m.id AND m.deleted=0 AND m.kind='StockLot'
-            AND m.material_id=l.material_id AND m.warehouse_id=IF(d.kind='transfer',d.target_warehouse_id,d.warehouse_id)
-        WHERE d.kind IN ('otherin','selfin','transfer','roll') AND ((l.material_id IS NULL) != (l.style_id IS NULL))
+        LEFT JOIN supply_record m ON m.id=l.id AND m.lot_id=m.id AND m.deleted=0
+            AND m.kind=IF(d.kind IN ('toolin','consumein','tooltransfer','consumetransfer'),'DedicatedLot','StockLot')
+            AND m.material_id=l.material_id AND m.warehouse_id=IF(d.kind IN ('transfer','tooltransfer','consumetransfer'),d.target_warehouse_id,d.warehouse_id)
+        WHERE d.kind IN ('otherin','selfin','transfer','roll','toolin','consumein','tooltransfer','consumetransfer','frame') AND d.reservation_hold_id IS NULL
+            AND ((l.material_id IS NULL) != (l.style_id IS NULL))
         <if test="!history">
             AND d.status='POSTED' AND d.deleted=0 AND l.deleted=0 AND (l.material_id IS NULL OR m.status='POSTED')
         </if>
@@ -76,7 +104,11 @@
         FROM ledger_ids s
         JOIN stock_line l ON l.lot_id=s.id AND l.deleted=0
         JOIN stock_document d ON d.id=l.document_id AND d.deleted=0
-          AND (d.status IN ('DRAFT','APPROVED') OR (d.status='POSTED' AND d.kind='allocate'))
+          AND (d.status IN ('DRAFT','SUBMITTED','APPROVED') OR (d.status='POSTED' AND d.kind='allocate'))
+        UNION ALL
+        SELECT h.lot_id,h.quantity
+        FROM ledger_ids s
+        JOIN trade_finished_hold h ON h.lot_id=s.id AND h.released=0
         UNION ALL
         SELECT l.source_line_id,l.quantity
         FROM ledger_ids s
@@ -202,7 +234,8 @@
             ,claims AS (SELECT lot_id,SUM(qty) AS qty FROM (<include refid="claims"/>) c GROUP BY lot_id),
             <include refid="reservations"/>
         </if>
-        SELECT s.id,s.warehouse_id,s.bin_id,s.material_id,s.style_id,s.sku_id,s.mps_line_id,s.batch,s.po,s.color,s.biz_size AS size,
+        SELECT s.id,s.warehouse_id,s.bin_id,s.material_id,s.style_id,s.sku_id,s.item_color_id,s.mps_line_id,
+               COALESCE(fc.new_batch,s.batch) AS batch,COALESCE(fc.revision,0) AS revision,s.po,s.color,s.biz_size AS size,
                s.spec,s.unit,s.origin,s.origin_id,s.origin_kind,COALESCE(m.balance,0) AS balance,
                COALESCE(m.event_mark,0) AS event_mark
         <if test="pending">
@@ -211,6 +244,9 @@
                 -GREATEST(COALESCE(t.qty,0)-COALESCE(a.qty,0),0),0),0) AS available
         </if>
         FROM selected s LEFT JOIN moves m ON m.lot_id=s.id
+        <!-- 按稳定批次和单调版本读取现用批号。保留原入库行及历史过账流水，物料不参与。 -->
+        LEFT JOIN stock_finished_change fc ON s.style_id IS NOT NULL AND fc.lot_id=s.id
+            AND fc.revision=(SELECT MAX(v.revision) FROM stock_finished_change v WHERE v.lot_id=s.id)
         <if test="pending">
             LEFT JOIN claims c ON c.lot_id=s.id
             LEFT JOIN reserved_here h ON h.source_id=s.id

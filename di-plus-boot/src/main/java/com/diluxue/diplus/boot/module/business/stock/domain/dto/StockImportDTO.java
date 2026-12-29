@@ -40,6 +40,10 @@ public class StockImportDTO {
     @Size(max = 1000, message = "加工厂过长")
     private String factoryId;
 
+    /** 按文本导入的辅料框码。 */
+    @Size(max = 100, message = "框码过长")
+    private String frameCode;
+
     /** 原因。 */
     @Size(max = 1000, message = "原因过长")
     private String reason;
@@ -102,6 +106,26 @@ public class StockImportDTO {
     @Size(max = 1000, message = "新批号过长")
     private String batch;
 
+    /** 调入颜色。 */
+    @Size(max = 1000, message = "调入颜色过长")
+    private String targetColor;
+
+    /** 调入规格。 */
+    @Size(max = 1000, message = "调入规格过长")
+    private String targetSpec;
+
+    /** 调入色系。 */
+    @Size(max = 1000, message = "调入色系过长")
+    private String colorSeries;
+
+    /** 释放跟单。 */
+    @Size(max = 1000, message = "释放跟单过长")
+    private String releaseTrack;
+
+    /** 调拨来源码。 */
+    @Size(max = 1000, message = "调拨来源码过长")
+    private String scanCode;
+
     /** 卷匹条码。 */
     @Size(max = 1000, message = "卷匹条码过长")
     private String barcode;
@@ -110,6 +134,14 @@ public class StockImportDTO {
     @NotBlank(message = "数量必填")
     @Size(max = 1000, message = "数量过长")
     private String quantity;
+
+    /** 实收匹数独立于件数，空值不推测。 */
+    @Size(max = 19, message = "实收匹数过长")
+    private String rollCount;
+
+    /** 已签收交接单号。 */
+    @Size(max = 1000, message = "关联名称过长")
+    private String dispatchId;
 
     /** 安全上限。 */
     @Size(max = 1000, message = "安全上限过长")

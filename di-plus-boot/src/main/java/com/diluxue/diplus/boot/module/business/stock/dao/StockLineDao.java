@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsLine;
 import com.diluxue.diplus.boot.module.business.stock.domain.entity.StockLine;
 import java.util.Collection;
+import java.math.BigDecimal;
 import java.util.List;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
@@ -16,6 +17,21 @@ import org.apache.ibatis.annotations.Param;
  */
 @Mapper
 public interface StockLineDao extends BaseMapper<StockLine> {
+    /**
+     * 已锁交接行查实占。跨部门合并，不输出未授权记录。
+     * @param dispatch 已锁定交接键
+     * @param except 自身若已存在则排除
+     * @return 草稿、审核及过账累计件数
+     */
+    BigDecimal receiptUsage(@Param("dispatch") Long dispatch, @Param("except") Long except);
+
+    /**
+     * 批量投影安全库存设置的物料条码。授权后按明细定位，同一档案和规格只有一个有效条码。
+     * @param ids 已通过仓库、单据、物料及明细字段权限核对的行
+     * @return 仅含安全库存行主键和物料规格条码
+     */
+    List<StockLine> safetyBarcodes(@Param("ids") Collection<Long> ids);
+
     /** 制单撤审、作废或删除前核对全部仓库及部门的成品来源，删除还需保护作废历史。 */
     boolean inUseByMps(@Param("mpsId") Long mpsId, @Param("deleting") boolean deleting);
 

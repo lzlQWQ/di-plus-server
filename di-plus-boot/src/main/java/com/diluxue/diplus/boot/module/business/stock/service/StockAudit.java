@@ -42,14 +42,36 @@ public class StockAudit {
     /** 将已校验的业务动作转换为统一日志动作，避免把用户输入当成摘要。 */
     @RequiredArgsConstructor
     private enum Operation {
+        pack("装框", DataChangeLogActionEnum.UPDATE),
+        unpack("清框", DataChangeLogActionEnum.UPDATE),
         add("新建", DataChangeLogActionEnum.INSERT),
+        closeSettlement("关闭待结", DataChangeLogActionEnum.UPDATE),
+        reopenSettlement("恢复待结", DataChangeLogActionEnum.UPDATE),
+        transferSettlement("批转结算", DataChangeLogActionEnum.UPDATE),
+        reviewSettlement("结算财审", DataChangeLogActionEnum.UPDATE),
+        unreviewSettlement("撤销结算财审", DataChangeLogActionEnum.UPDATE),
+        cancelSettlement("取消结算", DataChangeLogActionEnum.UPDATE),
         update("修改", DataChangeLogActionEnum.UPDATE),
+        submit("提交", DataChangeLogActionEnum.UPDATE),
+        withdraw("撤回", DataChangeLogActionEnum.UPDATE),
         approve("审核", DataChangeLogActionEnum.UPDATE),
+        forceapprove("强制审核", DataChangeLogActionEnum.UPDATE),
+        startcode("启用条码", DataChangeLogActionEnum.UPDATE),
+        stopcode("停用条码", DataChangeLogActionEnum.UPDATE),
         unapprove("反审核", DataChangeLogActionEnum.UPDATE),
         post("过账", DataChangeLogActionEnum.UPDATE),
         reverse("冲销", DataChangeLogActionEnum.UPDATE),
         close("关闭未发余量", DataChangeLogActionEnum.UPDATE),
         reopen("恢复", DataChangeLogActionEnum.UPDATE),
+        ship("批量转出", DataChangeLogActionEnum.UPDATE),
+        shipByBox("按箱转出", DataChangeLogActionEnum.UPDATE),
+        relocate("跨仓转调拨", DataChangeLogActionEnum.UPDATE),
+        priceReview("审价", DataChangeLogActionEnum.UPDATE),
+        undoPriceReview("撤销审价", DataChangeLogActionEnum.UPDATE),
+        financeReview("财审", DataChangeLogActionEnum.UPDATE),
+        undoFinanceReview("撤销财审", DataChangeLogActionEnum.UPDATE),
+        receive("确认收货", DataChangeLogActionEnum.UPDATE),
+        undoReceive("撤销收货", DataChangeLogActionEnum.UPDATE),
         delete("删除", DataChangeLogActionEnum.DELETE),
         cancel("作废", DataChangeLogActionEnum.UPDATE);
 
@@ -88,11 +110,18 @@ public class StockAudit {
         // void 是 Java 保留字，作废操作使用专用的枚举项。
         var op = "void".equals(action) ? Operation.cancel : Operation.valueOf(action);
         // 单据名称固定取自系统目录，单号、人员、业务内容及扩展字段均不进入事件。
-        String operation = op.title + StockKind.valueOf(doc.kind).title;
+        String operation = (op == Operation.add && doc.receiptOriginId != null ? "入库自动生成" : op.title)
+                + StockKind.valueOf(doc.kind).title;
         // 删除时不传后值，以免把作废记录误记成再次流转。
         String after = op == Operation.delete ? null : doc.status;
-        // 仅记录两个系统字段，不构造完整单据快照。
+        // 只记录系统状态、财审标记和版本，不构造完整单据快照。
         var changes = new ArrayList<AuditFieldChange>();
+        if (StockKind.selfin.name().equals(doc.kind) && (op == Operation.financeReview || op == Operation.undoFinanceReview)) {
+            // 正反动作在原版本上互斥，原值必定与本次结果相反。
+            changes.add(AuditFieldChange.builder().field("financeApproved").label("财审状态")
+                    .before(Boolean.TRUE.equals(doc.financeApproved) ? "否" : "是")
+                    .after(Boolean.TRUE.equals(doc.financeApproved) ? "是" : "否").build());
+        }
         if (!Objects.equals(previous, after)) {
             // 相同状态的草稿编辑只体现版本变化。
             changes.add(AuditFieldChange.builder().field("status").label("状态").before(previous).after(after).build());
@@ -117,6 +146,25 @@ public class StockAudit {
             @Override
             public void afterCommit() {
                 // 由统一发布器处理队列容量、重试和持久化。
+                publisher.publish(event);
+            }
+        });
+    }
+
+    /** 改批不改变余额，只记录原批次的版本变化 -> 原值在受控的业务追溯中按权限查看。 */
+    void rebatch(Long lotId, long version) {
+        // 应用接口保留代办用户与来源，历史中不写入批号原文。
+        var source = RequestUtil.getOpenAccount() == null ? AuditChangeSourceTypeEnum.HUMAN : AuditChangeSourceTypeEnum.THIRD_PARTY;
+        var diff = AuditFieldChange.builder().field("revision").label("批次版本")
+                .before(Long.toString(version - 1)).after(Long.toString(version)).build();
+        // 与库存单据使用相同的提交后投递机制。
+        var event = new DataChangeAuditEventCommand(context(), lotId, DataChangeLogBusinessTypeEnum.STOCK_REBATCH.getValue(),
+                DataChangeLogActionEnum.UPDATE.getValue(), source.getValue(), null, "成品改批", null, null, null, null, "成品改批", List.of(diff));
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            /** 整批提交成功 -> 发布单批变更。 */
+            @Override
+            public void afterCommit() {
+                // 使用公共审计队列。
                 publisher.publish(event);
             }
         });

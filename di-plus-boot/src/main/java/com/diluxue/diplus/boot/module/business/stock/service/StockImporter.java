@@ -77,6 +77,22 @@ public class StockImporter extends AbstractExcelImporter<StockImportDTO, StockUp
 
     /** 执行流程：检查查看及来源 -> 检查新增填写。 */
     private boolean writable(String key) {
+        // 附图只从详情选择本人有权文件，禁止将文件主键放入通用模板。
+        if ("receiptImage".equals(key)) return false;
+        if (kind == StockKind.factoryreject && "price".equals(key) && !StockService.granted(kind.permission + "price")) return false;
+        // 专用动作缺权时不在导入模板或重传白名单开放该字段。
+        if (kind == StockKind.frame && "frameCode".equals(key) && !StockService.granted(kind.permission + "pack")) return false;
+        if (kind == StockKind.otherin && "barcode".equals(key) && !StockService.granted(kind.permission + "opening")) return false;
+        if (kind == StockKind.transfer) {
+            var permission = switch (key) {
+                case "targetColor", "targetSpec" -> "reclassify";
+                case "colorSeries" -> "color";
+                case "releaseTrack" -> "release";
+                case "scanCode" -> "scan";
+                default -> null;
+            };
+            if (permission != null && !StockService.granted(kind.permission + permission)) return false;
+        }
         // 销售可直接出库，缺转单授权只移除承接列，正常导入仍可使用。
         if (kind == StockKind.sale && "sourceLineId".equals(key)
                 && !StockService.granted(kind.permission + "transfer")) return false;
@@ -134,6 +150,10 @@ public class StockImporter extends AbstractExcelImporter<StockImportDTO, StockUp
         if (kind == StockKind.sale && keys.contains("sourceLineId")) {
             // 承接配货时，保留批次交叉核验并允许直接出库的行混填。
             tips.add("配货单行留空则按仓库批次直接出库。承接配货请填已过账单号#行号和该行原批号、客户及仓库。");
+        } else if (kind.dedicatedLedger() != null) {
+            String category = kind.dedicatedLedger().materialKind();
+            tips.add(kind.receipt() ? "请填写已启用的" + category + "物料编码，按采购单位入库。"
+                    : "请填写所选仓库的" + category + "批号，重名时请填写完整批次标签。");
         } else if (kind.columns.contains("lotId")) {
             tips.add("来源批次须属于所填仓库。相同批号请填完整标签，仍有重名时请在页面选取，避免扣错批次。");
         } else if (kind == StockKind.selfin) {
@@ -144,7 +164,7 @@ public class StockImporter extends AbstractExcelImporter<StockImportDTO, StockUp
         } else {
             tips.add("物料编码和款号二选一。只能填写有权在该仓库操作的商品。");
         }
-        if (keys.contains("lotId") && kind != StockKind.roll) {
+        if (keys.contains("lotId") && kind.dedicatedLedger() == null && kind != StockKind.roll && kind != StockKind.frame) {
             tips.add("直接选成品批次可填“条码:完整码值”，如“条码:00071”。批号重名、规格或批次不唯一时填完整批次标签，承接配货仍填原批号。");
         }
         tips.add(switch (kind) {
@@ -152,10 +172,12 @@ public class StockImporter extends AbstractExcelImporter<StockImportDTO, StockUp
             case allocate -> "配货数量须大于零。保存即预占库存，配货过账后由销售出库承接。";
             case salereturn -> "数量须大于零，原销售行的累计退货量不能超过已出库数量。";
             case selfin -> "入库量须大于零且不超过报工合格余量。普通生产行按总量、子款按制单配码件数分别扣除自制和外协占用。";
-            case count -> "实盘数量允许为零，导入时锁定账面快照，过账前库存变动须重新盘点。";
+            case count, toolcount, consumecount -> "实盘数量允许为零，导入时锁定账面快照，过账前库存变动须重新盘点。";
             case adjust -> "调整数量为正表示增加，为负表示减少，不能为零。请填写原因。";
-            case safety -> "安全下限允许为零，安全上限可不填，填写时不能低于下限。";
-            case transfer -> "数量须大于零。仓库和目标仓库不能相同，目标库位须属于目标仓库。";
+            case safety -> "安全下限允许为零，安全上限可不填，填写时不能低于下限。颜色或规格留空覆盖全部，设置不能重叠。";
+            case transfer -> "数量须大于零。跨仓须核对目标库位。同仓限物料变批、换色规、色系或整批释放跟单，释放列填写 true。";
+            case tooltransfer, consumetransfer -> "数量须大于零。仓库和目标仓库不能相同，目标库位须属于目标仓库。";
+            case frame -> "一行一个辅料唯一码，须为正数。同一框码使用同一分组号，来源须在同一库位。";
             case roll -> "一行一卷，数量须大于零，卷匹条码不可重复。";
             default -> "数量须大于零，单价不可为负。";
         });
@@ -175,7 +197,9 @@ public class StockImporter extends AbstractExcelImporter<StockImportDTO, StockUp
         return keys.stream().map(key -> {
             var column = ExcelImportTemplateColumnBO.builder().fieldName(key).title(StockExcelVO.title(kind, key));
             if (kind.required.contains(key)) column.formatDescription("本单据必填");
-            if ("materialId".equals(key) || "styleId".equals(key)) column.formatDescription("物料编码和款号二选一");
+            if ("materialId".equals(key) && kind.dedicatedLedger() != null) {
+                column.formatDescription("必填，请填写" + kind.dedicatedLedger().materialKind() + "物料编码");
+            } else if ("materialId".equals(key) || "styleId".equals(key)) column.formatDescription("物料编码和款号二选一");
             return column.build();
         }).toList();
     }
@@ -205,13 +229,14 @@ public class StockImporter extends AbstractExcelImporter<StockImportDTO, StockUp
             var group = StringUtils.stripToNull(row.getData().getGroupKey());
             var document = group == null ? input : groups.computeIfAbsent(group, ignored -> input);
             var values = input.getLines().getFirst().getValues();
-            if (kind == StockKind.roll && values.containsKey("barcode")
+            if ((kind == StockKind.roll || kind == StockKind.frame || kind == StockKind.otherin) && values.containsKey("barcode")
                     && !barcodes.add(values.get("barcode"))) {
                 errors.add(row.getRowNumber(), "barcode", "卷匹条码与本文件其他行重复");
             }
-            if (group != null && (kind == StockKind.count || kind == StockKind.safety)) {
+            if (group != null && (kind.stocktake() || kind == StockKind.safety)) {
                 String key = kind.lot() ? "lotId" : values.containsKey("styleId") ? "styleId" : "materialId";
-                if (values.containsKey(key) && !groupedItems.add(List.of(group, key, values.get(key)))) {
+                if (values.containsKey(key) && !groupedItems.add(List.of(group, key, values.get(key),
+                        values.getOrDefault("color", ""), values.getOrDefault("spec", "")))) {
                     errors.add(row.getRowNumber(), key, "同组" + StockExcelVO.title(kind, key) + "重复");
                 }
             }
@@ -297,7 +322,7 @@ public class StockImporter extends AbstractExcelImporter<StockImportDTO, StockUp
                     // 后续批次列必须与配货来源一致，退货单则由业务服务直接派生。
                     if ("sourceLineId".equals(key)) source = match;
                     // 盘点版本取候选批次的非零流水条数，拒绝表格自行指定。
-                    if (kind == StockKind.count && "lotId".equals(key)) {
+                    if (kind.stocktake() && "lotId".equals(key)) {
                         if (match.get("eventMark") == null) throw new IllegalArgumentException();
                         item.put("eventMark", match.get("eventMark").toString());
                     }
@@ -319,9 +344,14 @@ public class StockImporter extends AbstractExcelImporter<StockImportDTO, StockUp
         }
         // 先做跨列检查，让用户能在纠错表内修复。库存锁定与最终可用量复核仍由建单事务执行。
         var header = document.getValues();
-        if (kind == StockKind.transfer && header.containsKey("warehouseId")
+        if (kind.warehouseTransfer() && header.containsKey("warehouseId")
                 && header.get("warehouseId").equals(header.get("targetWarehouseId"))) {
-            errors.add(number, "targetWarehouseId", "目标仓库不能与来源仓库相同");
+            if (kind != StockKind.transfer) {
+                errors.add(number, "targetWarehouseId", "目标仓库不能与来源仓库相同");
+            } else if (item.getValues().keySet().stream()
+                    .noneMatch(Set.of("batch", "targetColor", "targetSpec", "colorSeries", "releaseTrack")::contains)) {
+                errors.add(number, "targetWarehouseId", "同仓调拨须填写新批次、目标色规、色系或释放跟单");
+            }
         }
         var values = item.getValues();
         // 只回填获准新增的规格列，显式填写的值已在上方核对。
@@ -337,9 +367,10 @@ public class StockImporter extends AbstractExcelImporter<StockImportDTO, StockUp
         }
         if (kind != StockKind.selfin && !kind.lot() && values.containsKey("materialId") == values.containsKey("styleId")) {
             for (String key : List.of("materialId", "styleId")) {
-                if (keys.contains(key)) errors.add(number, key, "物料编码和款号必须且只能填写一项");
+                if (keys.contains(key)) errors.add(number, key, kind.dedicatedLedger() == null
+                        ? "物料编码和款号必须且只能填写一项" : "请填写可用的" + kind.dedicatedLedger().materialKind() + "物料编码");
             }
-        } else if (kind == StockKind.otherin) {
+        } else if (kind == StockKind.otherin || kind == StockKind.toolin || kind == StockKind.consumein) {
             // 保持与 StockService.calculate 的商品维度规则一致。
             if (values.containsKey("styleId") && values.containsKey("spec")) {
                 errors.add(number, "spec", "成品请填写尺码，物料规格留空");
@@ -367,13 +398,15 @@ public class StockImporter extends AbstractExcelImporter<StockImportDTO, StockUp
     /** 执行流程：按明细类型和单据类别转换 -> 规范化日期与十进制值。 */
     private String normalize(String key, String text) {
         if ("date".equals(key)) return StockService.parse(LocalDate.class, text, key).toString();
+        if ("releaseTrack".equals(key)) return StockService.parse(Boolean.class, text, key).toString();
+        if ("rollCount".equals(key)) return StockService.parse(Long.class, text, key).toString();
         if (Set.of("quantity", "price", "upperQuantity").contains(key)) {
             // 原始十进制文本交由单据服务约束总精度和小数位，绝不通过浮点数中转。
             BigDecimal decimal = (BigDecimal) StockService.parse(BigDecimal.class, text, key);
             if (decimal.signum() < 0 && !(kind == StockKind.adjust && "quantity".equals(key))) {
                 throw new BusinessException(UserErrorCode.PARAM_ERROR, "不能为负数");
             }
-            if (decimal.signum() == 0 && "quantity".equals(key) && kind != StockKind.count && kind != StockKind.safety) {
+            if (decimal.signum() == 0 && "quantity".equals(key) && !kind.stocktake() && kind != StockKind.safety) {
                 throw new BusinessException(UserErrorCode.PARAM_ERROR, "不能为零");
             }
             return decimal.stripTrailingZeros().toPlainString();
@@ -426,7 +459,7 @@ public class StockImporter extends AbstractExcelImporter<StockImportDTO, StockUp
             return label.equals(raw) || !Set.of("skuId", "salesLineId").contains(key) && raw.equals(code);
         }).toList();
         // 显式条码不得静默解释为恰好同名的历史批号；完整标签由批号和商品组成，可以独立消歧。
-        if (lot && (raw.startsWith("条码:") || raw.startsWith("条码："))) {
+        if (lot && kind.dedicatedLedger() == null && (raw.startsWith("条码:") || raw.startsWith("条码："))) {
             if (!matches.isEmpty()) {
                 StockService.check(matches.size() == 1 && raw.equals(matches.getFirst().get("label"))
                                 && !raw.equals(matches.getFirst().get("lotName")) && raw.contains(" · "),

@@ -8,6 +8,8 @@ import com.diluxue.diplus.boot.module.business.stock.domain.dto.StockUpdateDTO;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
@@ -45,12 +47,26 @@ class StockRegistrationTest {
             assertEquals(expected, catalog.get(kind.resource + "Create"), kind.title);
             // 查询和修改共用主资源，计算列不得授权修改。
             readonly.forEach(key -> expected.put(key, false));
+            // 自制入库的财审通过独立动作处理。
+            if (kind == StockKind.selfin) expected.put("financeApproved", false);
+            // 条码启停仅由原入库单的独立动作写入，普通新建不可指定。
+            if (kind == StockKind.roll || kind == StockKind.otherin) expected.put("barcodeState", true);
+            // 单独的出库复核操作不开放普通新增和编辑。
+            if (kind == StockKind.sale) {
+                expected.put("priceApproved", false);
+                expected.put("financeApproved", false);
+                expected.put("received", false);
+            }
             // 客户退货按原销售单价计价，价格和金额都不能授权写入。
             if (writable.contains("price") || kind.derived.contains("price")) {
                 expected.put("totalAmount", false);
             }
             // 对应批次的派生值只能由服务端决定，版本号不参与授权。
             kind.derived.forEach(key -> expected.put(key, false));
+            if (kind == StockKind.sale) {
+                Set.of("settlementStatus", "settlementNumber", "settlementAmount")
+                        .forEach(key -> expected.put(key, false));
+            }
             assertFalse(expected.containsKey("eventMark"));
             assertEquals(expected, catalog.get(kind.resource), kind.title);
         }
@@ -59,11 +75,16 @@ class StockRegistrationTest {
     /** 执行流程：检查编号和范围唯一 -> 核对批次依赖及安全库存例外。 */
     @Test
     void registerIndependentNumbersScopesAndActions() {
-        // 十二项库存业务在数据范围及单号目录中各占一个独立标识。
-        assertEquals(12, StockKind.values().length);
+        // 原十二项、辅料装框及工具和易耗品八项分别注册数据范围和单号。
+        assertEquals(21, StockKind.values().length);
         for (var kind : StockKind.values()) {
-            // 校验连续编码和名称，避免跨模块误授权。
-            assertEquals(721 + kind.ordinal(), kind.scope.getValue());
+            // 既有范围编号不变，新类别使用独立登记的范围，不跟随枚举位置变动。
+            assertEquals(DataScopeTypeEnum.valueOf("STOCK_" + kind.name().toUpperCase(Locale.ROOT)), kind.scope);
+            if (kind.dedicatedLedger() == null && kind != StockKind.frame) {
+                assertEquals(721 + List.of("transfer", "count", "adjust", "otherin", "otherout", "sale",
+                        "roll", "safety", "selfin", "factoryreject", "allocate", "salereturn").indexOf(kind.name()),
+                        kind.scope.getValue());
+            }
             assertEquals(kind.title, kind.scope.getName());
             assertEquals(kind.title, kind.number.getLabel());
             // 任何重名编号或数据范围都可能导致单据混淆。
@@ -72,7 +93,7 @@ class StockRegistrationTest {
             assertEquals(1, Arrays.stream(BizOrderTypeEnum.values())
                     .filter(type -> type.getPrefix().equals(kind.number.getPrefix())).count());
             // 直接入库和安全库存不依附库存批次，安全设置不允许过账及冲销。
-            assertEquals(kind != StockKind.otherin && kind != StockKind.selfin && kind != StockKind.safety, kind.lot());
+            assertEquals(!kind.receipt() && kind != StockKind.safety, kind.lot());
             assertEquals(kind != StockKind.safety, kind.posting);
             assertEquals(kind.posting, kind.transitions().contains("post"));
             assertEquals(kind.posting, kind.transitions().contains("reverse"));

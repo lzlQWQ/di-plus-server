@@ -1,6 +1,32 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.diluxue.diplus.boot.module.business.stock.dao.StockLineDao">
+    <!-- 持有交接单锁后读取所有部门占量。按原单类型、状态和父键索引查找，不向用户返回数值。 -->
+    <select id="receiptUsage" resultType="java.math.BigDecimal" useCache="false" flushCache="true">
+        SELECT COALESCE(SUM(l.quantity), 0)
+        FROM stock_document d JOIN stock_line l ON l.document_id = d.id AND l.deleted = 0
+        WHERE d.kind = 'selfin' AND d.deleted = 0 AND d.status IN ('DRAFT', 'APPROVED', 'POSTED')
+          AND l.dispatch_id = #{dispatch}
+        <if test="except != null">AND d.id != #{except}</if>
+    </select>
+    <!-- 物料规格档案有唯一键。历史整商品规则只在档案确有空维度的对应码时才显示条码。 -->
+    <sql id="materialBarcode">
+        SELECT mb.barcode FROM material_item_barcode mb
+        JOIN material_item m ON m.id = mb.material_id AND m.deleted = 0 AND m.disabled_flag = 0
+        WHERE mb.material_id = l.material_id AND mb.deleted = 0
+          AND mb.color_code = COALESCE(l.color, '') AND mb.spec = COALESCE(l.spec, '')
+    </sql>
+    <select id="safetyBarcodes" resultType="com.diluxue.diplus.boot.module.business.stock.domain.entity.StockLine">
+        SELECT l.id, (<include refid="materialBarcode"/>) AS material_barcode
+        FROM stock_line l JOIN stock_document d ON d.id = l.document_id AND d.kind = 'safety' AND d.deleted = 0
+        WHERE l.deleted = 0 AND l.material_id IS NOT NULL
+        <choose>
+            <when test="ids != null and !ids.isEmpty()">
+                AND l.id IN <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
+            </when>
+            <otherwise>AND 1 = 0</otherwise>
+        </choose>
+    </select>
     <!-- 仅允许业务层传入已通过制单、订单及款号范围裁剪的行键。作废和结案后仍可查历史。 -->
     <select id="progressMps" resultType="com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsLine"
             useCache="false" flushCache="true">

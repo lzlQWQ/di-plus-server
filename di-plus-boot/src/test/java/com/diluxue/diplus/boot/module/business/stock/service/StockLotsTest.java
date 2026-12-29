@@ -170,9 +170,12 @@ class StockLotsTest {
             assertTrue(sql.contains("h.kind='sale' AND h.status='POSTED'"));
             assertTrue(sql.contains("d.kind='sale' AND l.source_line_id IS NOT NULL THEN 0"));
             assertTrue(sql.contains("'factoryreject'"));
+            // 生产订单直接预留的成品批次须同时进入报表和实际出库前的可用量。
+            assertTrue(sql.contains("trade_finished_hold h"));
+            assertTrue(sql.contains("h.released=0"));
         }
         // 单批排除文档键，跨部门累计只排除已授权的编辑单。
-        assertEquals(List.of("lot", "except", "lot"), pending.getParameterMappings().stream()
+        assertEquals(List.of("lot", "except", "lot", "lot"), pending.getParameterMappings().stream()
                 .map(mapping -> mapping.getProperty()).toList());
         var used = config.getMappedStatement(StockLineDao.class.getName() + ".sourceUsed")
                 .getBoundSql(Map.of("ids", List.of(11L, 12L), "exclude", 102L));

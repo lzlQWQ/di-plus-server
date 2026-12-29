@@ -12,9 +12,49 @@ import java.util.Locale;
  * @since 2026/12/28
  */
 public enum StockKind {
+    /** 工具入库单，仅允许所属类型的物料。 */
+    toolin("工具入库单", "date warehouseId reason remark",
+            "materialId binId color spec batch quantity price lineRemark",
+            "unit amount",
+            "date warehouseId materialId quantity"),
+    /** 工具出库单，仅允许所属类型的物料。 */
+    toolout("工具出库单", "date warehouseId reason remark",
+            "lotId quantity price lineRemark",
+            "materialId binId color spec unit balance available amount",
+            "date warehouseId lotId quantity"),
+    /** 工具调拨单，仅允许所属类型的物料。 */
+    tooltransfer("工具调拨单", "date warehouseId targetWarehouseId reason remark",
+            "lotId targetBinId batch quantity lineRemark",
+            "materialId binId color spec unit balance available",
+            "date warehouseId targetWarehouseId lotId quantity"),
+    /** 工具盘点单，仅允许所属类型的物料。 */
+    toolcount("工具盘点单", "date warehouseId reason remark",
+            "lotId quantity lineRemark",
+            "materialId binId color spec unit balance available bookQuantity difference",
+            "date warehouseId lotId quantity"),
+    /** 易耗品入库单，仅允许所属类型的物料。 */
+    consumein("易耗品入库单", "date warehouseId reason remark",
+            "materialId binId color spec batch quantity price lineRemark",
+            "unit amount",
+            "date warehouseId materialId quantity"),
+    /** 易耗品出库单，仅允许所属类型的物料。 */
+    consumeout("易耗品出库单", "date warehouseId reason remark",
+            "lotId quantity price lineRemark",
+            "materialId binId color spec unit balance available amount",
+            "date warehouseId lotId quantity"),
+    /** 易耗品调拨单，仅允许所属类型的物料。 */
+    consumetransfer("易耗品调拨单", "date warehouseId targetWarehouseId reason remark",
+            "lotId targetBinId batch quantity lineRemark",
+            "materialId binId color spec unit balance available",
+            "date warehouseId targetWarehouseId lotId quantity"),
+    /** 易耗品盘点单，仅允许所属类型的物料。 */
+    consumecount("易耗品盘点单", "date warehouseId reason remark",
+            "lotId quantity lineRemark",
+            "materialId binId color spec unit balance available bookQuantity difference",
+            "date warehouseId lotId quantity"),
     /** 库存调拨单。 */
     transfer("库存调拨单", "date warehouseId targetWarehouseId reason remark",
-            "lotId targetBinId batch quantity lineRemark",
+            "lotId targetBinId batch targetColor targetSpec colorSeries releaseTrack scanCode quantity lineRemark",
             "materialId styleId skuId binId mpsLineId po color size spec unit balance available",
             "date warehouseId targetWarehouseId lotId quantity"),
     /** 库存盘点单。 */
@@ -29,7 +69,7 @@ public enum StockKind {
             "date warehouseId reason lotId quantity"),
     /** 其他入库单。 */
     otherin("其他入库单", "date warehouseId reason remark",
-            "materialId styleId skuId binId po color size spec batch quantity price lineRemark",
+            "materialId styleId skuId binId po color size spec batch barcode quantity price lineRemark",
             "unit amount",
             "date warehouseId quantity"),
     /** 其他出库单。 */
@@ -42,6 +82,11 @@ public enum StockKind {
             "sourceLineId lotId salesLineId quantity price lineRemark",
             "styleId skuId binId mpsLineId po color size unit balance available amount",
             "date warehouseId customerId lotId quantity"),
+    /** 辅料唯一码初始化，可按同一库位整框绑定。 */
+    frame("辅料唯一码与装框", "date warehouseId frameCode reason remark",
+            "lotId barcode quantity lineRemark",
+            "materialId binId color spec unit balance available",
+            "date warehouseId lotId barcode quantity"),
     /** 面料卷匹登记。 */
     roll("面料卷匹登记", "date warehouseId reason remark",
             "lotId barcode quantity lineRemark",
@@ -49,18 +94,18 @@ public enum StockKind {
             "date warehouseId lotId barcode quantity"),
     /** 安全库存设置。 */
     safety("安全库存设置", "date warehouseId reason remark",
-            "materialId styleId quantity upperQuantity lineRemark",
-            "unit",
+            "materialId styleId color spec quantity upperQuantity lineRemark",
+            "unit materialBarcode",
             "date warehouseId quantity"),
     /** 自制成品入库单。商品和款色码从已审报工的生产行取得。 */
-    selfin("自制成品入库单", "date warehouseId remark",
-            "progressId skuId binId batch quantity lineRemark",
+    selfin("自制成品入库单", "date warehouseId customerId receiptImage remark",
+            "progressId dispatchId skuId binId batch quantity rollCount lineRemark",
             "styleId mpsLineId po color size unit available",
             "date warehouseId progressId quantity"),
     /** 仅能退回从原加工厂入库的成品批次。 */
     factoryreject("成品次品退厂单", "date warehouseId factoryId reason remark",
-            "lotId quantity lineRemark",
-            "styleId skuId binId mpsLineId po color size unit balance available",
+            "lotId quantity price lineRemark",
+            "styleId skuId binId mpsLineId po color size unit balance available amount",
             "date warehouseId factoryId lotId quantity"),
     /** 配货过账只确认预占，实际发货沿用销售出库。 */
     allocate("配货单", "date warehouseId customerId reason remark",
@@ -146,11 +191,35 @@ public enum StockKind {
 
     /** 执行流程：匹配入库单据 -> 直接建批入库，调拨和拆卷另走源批次核验。 */
     public boolean receipt() {
-        return this == otherin || this == selfin;
+        return this == otherin || this == selfin || this == toolin || this == consumein;
+    }
+
+    /** 按单据类别定位专属库存台账 -> 普通库存沿用原物料与成品授权。 */
+    public StockReportKind dedicatedLedger() {
+        // 不允许客户端传入物料类型替代访问入口。
+        return switch (this) {
+            case toolin, toolout, tooltransfer, toolcount -> StockReportKind.tool;
+            case consumein, consumeout, consumetransfer, consumecount -> StockReportKind.consume;
+            default -> null;
+        };
+    }
+
+    /** 检查是否属于双仓操作 -> 源批次扣减与目标新批次增加必须成对。 */
+    public boolean warehouseTransfer() {
+        return this == transfer || this == tooltransfer || this == consumetransfer;
+    }
+
+    /** 检查是否属于实盘录入 -> 实盘允许零，期间流水变化须重新盘点。 */
+    public boolean stocktake() {
+        return this == count || this == toolcount || this == consumecount;
     }
 
     /** 流程动作。执行流程：根据单据的过账标识 -> 在基础动作上追加或排除过账和冲销。 */
     public List<String> transitions() {
+        if (this == count) return List.of("submit", "withdraw", "approve", "unapprove", "void", "delete", "post", "reverse");
+        // 强审仅允许调拨，条码启停只处理已经入账的期初与卷匹。
+        if (this == transfer) return List.of("approve", "unapprove", "void", "delete", "post", "reverse", "forceapprove");
+        if (this == otherin || this == roll) return List.of("approve", "unapprove", "void", "delete", "post", "reverse", "stopcode", "startcode");
         // 配货过账后可单独释放余量，关闭后只能恢复，不能直接改写历史销售。
         if (this == allocate) return List.of("approve", "unapprove", "void", "delete", "post", "reverse", "close", "reopen");
         // 复用相同动作清单，避免开放平台和业务入口的动作不一致。

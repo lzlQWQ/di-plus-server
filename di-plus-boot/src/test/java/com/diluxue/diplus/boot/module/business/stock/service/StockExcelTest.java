@@ -171,6 +171,11 @@ class StockExcelTest {
                         "value", "910011223344556677")));
         when(service.options(kind, "targetWarehouseId", "002", null, null))
                 .thenReturn(List.of(Map.of("label", "002 · 目标仓", "value", "500")));
+        // 工具、易耗品入库按各自授权的物料编码导入，工作簿不允许填写款号。
+        if (kind.dedicatedLedger() != null && kind.receipt()) {
+            when(service.options(kind, "materialId", "00031", null, null))
+                    .thenReturn(List.of(Map.of("label", "00031 · " + kind.dedicatedLedger().materialKind(), "value", "9007199254740999")));
+        }
         when(service.options(kind, "targetBinId", "B1", null, 500L))
                 .thenReturn(List.of(Map.of("label", "B1 · 目标库位", "value", "600")));
         importer.forKind(kind);
@@ -179,7 +184,7 @@ class StockExcelTest {
         importer.downloadTemplate(response);
         // 零、负数及十位小数分别采用合法业务场景。
         String quantity = switch (kind) {
-            case count, safety -> "0";
+            case count, toolcount, consumecount, safety -> "0";
             case adjust -> "-1.230";
             default -> "0.0000000001";
         };
@@ -190,6 +195,7 @@ class StockExcelTest {
                 "customerId", "C1", "quantity", quantity, "barcode", "00007"));
         // 加工厂和来源单行都按可见业务编码填写。
         values.put("factoryId", "F1");
+        if (kind.dedicatedLedger() != null && kind.receipt()) values.put("materialId", "00031");
         if (kind == StockKind.salereturn) values.put("sourceLineId", "KS01#1");
         try (var book = new XSSFWorkbook(new ByteArrayInputStream(response.getContentAsByteArray()));
                 var output = new ByteArrayOutputStream()) {
@@ -208,7 +214,11 @@ class StockExcelTest {
         verify(writer).saveAll(eq(kind), argThat(documents -> {
             var line = documents.getFirst().getLines().getFirst().getValues();
             assertEquals(kind == StockKind.adjust ? "-1.23" : quantity, line.get("quantity"));
-            assertEquals(kind == StockKind.count ? "5" : null, line.get("eventMark"));
+            assertEquals(kind.stocktake() ? "5" : null, line.get("eventMark"));
+            if (kind.dedicatedLedger() != null && kind.receipt()) {
+                assertEquals("9007199254740999", line.get("materialId"));
+                assertFalse(line.containsKey("styleId"));
+            }
             if (kind == StockKind.selfin) {
                 assertEquals("8100000000000011", line.get("progressId"));
                 assertFalse(line.containsKey("styleId"));
@@ -223,7 +233,10 @@ class StockExcelTest {
             } else if (kind.lot()) {
                 assertEquals("990011223344556677", line.get("lotId"));
             }
-            if (kind == StockKind.transfer) assertEquals("600", line.get("targetBinId"));
+            if (kind.warehouseTransfer()) {
+                assertEquals("500", documents.getFirst().getValues().get("targetWarehouseId"));
+                assertEquals("600", line.get("targetBinId"));
+            }
             if (kind == StockKind.roll) assertEquals("00007", line.get("barcode"));
             return documents.size() == 1;
         }));
@@ -441,7 +454,7 @@ class StockExcelTest {
 
     /** 执行流程：同一批次按单据盘点、同一卷号跨单登记 -> 拒绝重复 -> 返回纠错定位。 */
     @ParameterizedTest
-    @EnumSource(value = StockKind.class, names = {"count", "roll"})
+    @EnumSource(value = StockKind.class, names = {"count", "toolcount", "consumecount", "roll"})
     void rejectRepeatedSources(StockKind kind) {
         var input = request();
         input.getRows().forEach(row -> {
@@ -455,7 +468,7 @@ class StockExcelTest {
         });
         var result = importer.forKind(kind).importRows(input);
         assertEquals(0, result.getSavedCount());
-        assertTrue(result.getRows().getLast().getInvalidFields().contains(kind == StockKind.count ? "lotId" : "barcode"));
+        assertTrue(result.getRows().getLast().getInvalidFields().contains(kind.stocktake() ? "lotId" : "barcode"));
         verifyNoInteractions(writer);
     }
 

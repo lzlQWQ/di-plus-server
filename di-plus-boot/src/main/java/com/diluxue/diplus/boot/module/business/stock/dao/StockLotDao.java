@@ -31,6 +31,13 @@ public interface StockLotDao {
     SupplyRecord lockMaterial(@Param("id") Long id);
 
     /**
+     * 从已锁定的内部批次回溯不可改写的出库行，单独取得跟单来源，不改变采购池归属。
+     * @param id 内部批次主键
+     * @return 原入库、期初或已释放批次的跟单维度，链条失效时为空
+     */
+    SupplyRecord trackSource(@Param("id") Long id);
+
+    /**
      * 锁定与成品退货共用的外协入库单。
      * @param id 外协入库行主键
      * @return 已过账的入库单主键，不存在时为空

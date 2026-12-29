@@ -25,6 +25,20 @@ import lombok.Setter;
 @Getter
 @Setter
 public class StockUpdateDTO {
+    /** 仅本地联动可指定本次入库已分配的销售单主键。 */
+    @JsonIgnore
+    @SerializeAsString
+    private Long receiptSaleId;
+    /** 仅本地联动可指定原入库单，前端不可传入。 */
+    @JsonIgnore
+    @SerializeAsString
+    private Long receiptOriginId;
+
+    /** 成品入库批量财审共用显式主键和期望版本，禁止夹带业务字段。 */
+    public record ReceiptBatch(@NotNull @Size(min = 1, max = 100) List<@Valid @NotNull Transition> records) {}
+    /** 仅辅料单据显式要求时，为新增行的空白唯一码发号。 */
+    private Boolean generateCodes;
+
     /** 更新时的单据主键。 */
     @Positive
     @SerializeAsString
@@ -60,6 +74,11 @@ public class StockUpdateDTO {
     @Getter
     @Setter
     public static class Item {
+        /** 内部转调拨使用，客户端不能自行挂接配货行。 */
+        @JsonIgnore
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        @SerializeAsString
+        private Long allocationLineId;
         /** 已有明细主键。 */
         @Positive
         @SerializeAsString
@@ -88,4 +107,14 @@ public class StockUpdateDTO {
 
     /** 专用操作仅接收标识和版本。 */
     public record Transition(@Positive @NotNull Long id, @NotNull @PositiveOrZero Integer version) {}
+
+    /** 仅为本地事务发起的配货调拨提供来源，外部请求不能绑定。 */
+    @JsonIgnore
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @SerializeAsString
+    private Long allocationOriginId;
+
+    /** 多单同一事务，箱容仅按箱动作使用，调入仓库和库位仅调拨使用。 */
+    public record Dispatch(@NotNull @Size(min = 1, max = 50) List<@NotNull @Valid Transition> documents,
+                           @Positive Integer capacity, @Positive Long targetWarehouseId, @Positive Long targetBinId) {}
 }

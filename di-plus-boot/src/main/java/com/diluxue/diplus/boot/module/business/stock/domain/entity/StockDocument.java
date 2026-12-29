@@ -28,6 +28,19 @@ import lombok.Setter;
 @Setter
 @TableName("stock_document")
 public class StockDocument extends BaseEntity implements PageDesignService.Row {
+    /** 业务审核时复核本单凭图，有权详情显示预览。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public Long receiptImage;
+    /** 联动销售单归属入库，后续普通接口不准改写。 */
+    @TableField(updateStrategy = FieldStrategy.NEVER)
+    public Long receiptOriginId;
+    /** 本轮过账预分配的销售单主键，冲销后释放关联。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public Long receiptSaleId;
+    /** 自动流程结束时的版本，人工改动后禁止静默撤单。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public Integer receiptSaleVersion;
     /** 主键。 */
     @TableId
     public Long id;
@@ -52,15 +65,41 @@ public class StockDocument extends BaseEntity implements PageDesignService.Row {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @com.fasterxml.jackson.annotation.JsonIgnore
     public Long noticeAllotId;
+    /** 服务器根据库存抵扣单生成，原批次归属变更不再次记实存。 */
+    @TableField(updateStrategy = FieldStrategy.NEVER)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    public Long reservationHoldId;
+    /** 已关闭余量的配货来源，仅内部创建调拨时绑定。 */
+    @TableField(updateStrategy = FieldStrategy.NEVER)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    public Long allocationOriginId;
+    /** 仅配货关闭时由服务端记录，恢复后释放，单行只能关联一次有效调拨。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    public Long allocationTransferId;
+    /** 销售出库审价，仅允许独立动作置位。 */
+    public Boolean priceApproved;
+    /** 成品单据财审，仅允许独立动作置位。 */
+    public Boolean financeApproved;
+    /** 已完成客户收货确认，不代表库存再次扣减。 */
+    public Boolean received;
     /** 销售客户。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public Long customerId;
     /** 次品退厂的加工厂，按原入库来源复核。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public Long factoryId;
+    /** 辅料单头框码，清框后允许重新绑定另一物理框。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public String frameCode;
     /** 库存变动原因。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public String reason;
+    /** 卷匹和期初入库单的条码启停，单据状态独立。 */
+    public Boolean barcodeState;
     /** 单据合计数量。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public BigDecimal totalQuantity;

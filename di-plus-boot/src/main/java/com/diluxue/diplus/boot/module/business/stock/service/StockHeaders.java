@@ -22,12 +22,12 @@ import java.util.function.Predicate;
  * @since 2026/12/28
  */
 @PageParam.Headers({"number", "status", "date", "warehouseName", "targetWarehouseName", "customerName",
-        "factoryName", "totalQuantity", "totalAmount", "reason", "remark", "createByName", "createTime",
-        "updateByName", "updateTime"})
+        "factoryName", "totalQuantity", "totalAmount", "frameCode", "reason", "remark", "createByName", "createTime",
+        "updateByName", "updateTime", "priceApproved", "financeApproved", "received"})
 final class StockHeaders extends PageParam {
     /** 单头普通列由统一工具绑定参数，查询和排序均不拼接客户端列名。 */
     private static final Map<String, SFunction<StockDocument, ?>> DIRECT = Map.of(
-            "number", StockDocument::getNumber, "date", StockDocument::getDate,
+            "number", StockDocument::getNumber, "date", StockDocument::getDate, "frameCode", StockDocument::getFrameCode,
             "reason", StockDocument::getReason, "remark", StockDocument::getRemark,
             "createTime", StockDocument::getCreateTime, "updateTime", StockDocument::getUpdateTime);
     /** 关联名称使用业务外键的查看权，但不允许按外键搜索或排序。 */
@@ -39,6 +39,10 @@ final class StockHeaders extends PageParam {
 
     /** 核验单据类别及真实字段权限，授权失效时不能悄悄退回无条件查询。 */
     private static boolean allowed(StockKind kind, String field, Predicate<String> visible) {
+        // 审核、收货列只允许在出库列表按实际可见文本查询。
+        if ("financeApproved".equals(field) && kind == StockKind.selfin) return visible.test(field);
+        if (Set.of("priceApproved", "financeApproved", "received").contains(field) && kind != StockKind.sale) return false;
+        if ("frameCode".equals(field) && kind != StockKind.frame) return false;
         String key = REFERENCES.getOrDefault(field, field);
         if ((REFERENCES.containsKey(field) || "reason".equals(field) || "remark".equals(field))
                 && !kind.headers.contains(key)) return false;

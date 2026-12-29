@@ -28,7 +28,7 @@ import java.time.LocalDate;
  * @since 2026/12/28
  */
 @RestController
-@RequestMapping("/admin/stock/{kind:transfer|count|adjust|otherin|otherout|sale|roll|safety|selfin|factoryreject|allocate|salereturn}")
+@RequestMapping("/admin/stock/{kind:toolin|toolout|tooltransfer|toolcount|consumein|consumeout|consumetransfer|consumecount|transfer|count|adjust|otherin|otherout|sale|frame|roll|safety|selfin|factoryreject|allocate|salereturn}")
 @RequiredArgsConstructor
 @SaCheckLogin(type = "admin")
 @Tag(name = "库存管理")
@@ -53,11 +53,17 @@ public class StockController {
         return ResponseDTO.ok(new StockVO(print ? service.labels(kind, id) : service.detail(kind, id)));
     }
 
-    /** documentId 仅用于排除已验权的当前草稿，批选原单仅用于转入，条码仅用于精确筛选成品批次。 */
+    /** documentId 仅用于当前草稿。barcode 精确筛选成品，materialCode 按入库条码或框码选择物料调拨批次。 */
     public record Lookup(@Size(max = 255) String keyword, @Positive Long parent,
                          @Positive Long warehouseId, @Positive Long documentId,
                          @Size(min = 1, max = 50) List<@NotNull @Positive Long> sourceDocumentIds,
-                         @Size(max = 160) String barcode, @Positive Long skuId) {
+                         @Size(max = 160) String barcode, @Positive Long skuId,
+                         @AuditField(policy = AuditFieldPolicy.IGNORE) @Size(max = 160) String materialCode) {
+        /** 保持成品条码和原销售规格查询 -> 禁止误入物料调拨。 */
+        public Lookup(String keyword, Long parent, Long warehouseId, Long documentId,
+                      List<Long> sourceDocumentIds, String barcode, Long skuId) {
+            this(keyword, parent, warehouseId, documentId, sourceDocumentIds, barcode, skuId, null);
+        }
         /** 兼容未指定销售规格的导入及内部查询。 */
         public Lookup(String keyword, Long parent, Long warehouseId, Long documentId,
                       List<Long> sourceDocumentIds, String barcode) {

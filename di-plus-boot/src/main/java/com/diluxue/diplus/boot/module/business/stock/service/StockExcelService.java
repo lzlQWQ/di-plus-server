@@ -104,9 +104,12 @@ public class StockExcelService {
         var titles = new LinkedHashMap<String, String>();
         var keys = new ArrayList<>(List.of("number", "status"));
         keys.addAll(kind.headers);
+        if (kind == StockKind.selfin) keys.add("financeApproved");
         keys.add("totalQuantity");
         // 明细金额也可能取自原销售价格，不能以单价是否可填写判断总金额是否存在。
         if (kind.priced()) keys.add("totalAmount");
+        // 三项结果独立授权，仍由统一导出权限过滤。
+        if (kind == StockKind.sale) keys.addAll(StockService.SALE_RESULTS);
         keys.addAll(List.of("createByName", "createTime", "updateByName", "updateTime"));
         if (showLines) {
             keys.addAll(kind.columns);
@@ -150,14 +153,18 @@ public class StockExcelService {
         if (value == null) return "";
         String text = value.toString();
         return switch (key) {
+            case "receiptImage" -> text.isBlank() ? "" : "是";
+            case "releaseTrack" -> Boolean.parseBoolean(text) ? "释放" : "";
             case "status" -> switch (text) {
                 case "DRAFT" -> "草稿";
+                case "SUBMITTED" -> "已提交";
                 case "APPROVED" -> "已审核";
                 case "POSTED" -> "已过账";
                 case "CLOSED" -> "已关闭";
                 case "VOID" -> "已作废";
                 default -> text;
             };
+            case "priceApproved", "financeApproved", "received" -> Boolean.parseBoolean(text) ? "是" : "否";
             case "quantity", "price", "amount", "totalQuantity", "totalAmount",
                     "bookQuantity", "difference", "upperQuantity" ->
                     text.isBlank() ? "" : new BigDecimal(text).stripTrailingZeros().toPlainString();

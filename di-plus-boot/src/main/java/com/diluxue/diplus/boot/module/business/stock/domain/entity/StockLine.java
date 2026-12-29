@@ -43,6 +43,10 @@ public class StockLine extends BaseEntity implements DetailColumn {
     /** 销售出库承接的配货行或客户退货对应的原销售行。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public Long sourceLineId;
+    /** 配货调拨独立关联，不计入销售出库或退货的承接数量。 */
+    @TableField(updateStrategy = FieldStrategy.NEVER)
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    public Long allocationLineId;
     /** 来源库存批次。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public Long lotId;
@@ -64,6 +68,24 @@ public class StockLine extends BaseEntity implements DetailColumn {
     /** 调入库位。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public Long targetBinId;
+    /** 调入颜色，只用于物料调拨。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public String targetColor;
+    /** 调入规格，只用于物料调拨。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public String targetSpec;
+    /** 调入色系，只用于物料调拨。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public String colorSeries;
+    /** 释放跟单，只用于物料调拨。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public Boolean releaseTrack;
+    /** 同仓主动变批，锁内比较后仅用作权限复核。 */
+    @TableField(exist = false)
+    public boolean rebatch;
+    /** 调拨来源码，只用于物料调拨。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public String scanCode;
     /** 订单PO。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public String po;
@@ -79,6 +101,10 @@ public class StockLine extends BaseEntity implements DetailColumn {
     /** 入库或调入的新批号。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public String batch;
+    /** 按物料档案、色号和规格投影。与真实卷号相互独立，不允许客户端提交。 */
+    @TableField(exist = false)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public String materialBarcode;
     /** 卷匹条码。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public String barcode;
@@ -87,6 +113,12 @@ public class StockLine extends BaseEntity implements DetailColumn {
     public String unit;
     /** 本行数量。 */
     public BigDecimal quantity;
+    /** 入库实收匹数，按正整数登记，与件数分别保存。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public Long rollCount;
+    /** 自制成品对应的已签收交接，仍需占用原报工额度。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public Long dispatchId;
     /** 本行单价。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public BigDecimal price;

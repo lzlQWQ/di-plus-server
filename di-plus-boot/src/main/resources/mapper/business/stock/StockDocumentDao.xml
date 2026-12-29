@@ -23,7 +23,26 @@
                 <when test="style != null">AND COALESCE(l.style_id, l.material_id) = #{style} AND l.style_id = #{style}</when>
                 <otherwise>AND 1 = 0</otherwise>
             </choose>
+            <!-- 两个条件均有交集时，同一批次可能同时命中两条规则。 -->
+            <if test="color != null">AND (l.color IS NULL OR l.color = #{color})</if>
+            <if test="spec != null">AND (l.spec IS NULL OR l.spec = #{spec})</if>
             FOR SHARE
         )
+    </select>
+    <!-- 独占关系随已授权父单事务写入，释放后保留父单变更审计。无逻辑删除及 JSON 字段。 -->
+    <select id="frameOwner" resultType="long" flushCache="true" useCache="false">
+        SELECT id FROM stock_frame_binding WHERE frame_code=#{code}
+    </select>
+    <insert id="bindFrame">
+        INSERT INTO stock_frame_binding (id,frame_code,create_by,create_time,update_by,update_time)
+        VALUES (#{id},#{code},#{operator},CURRENT_TIMESTAMP,#{operator},CURRENT_TIMESTAMP)
+    </insert>
+    <delete id="releaseFrame">
+        DELETE FROM stock_frame_binding WHERE id=#{id} AND frame_code=#{code}
+    </delete>
+    <!-- 锁定和展示均使用受控盘点主键，绝不透传报告编号、项目或结论。 -->
+    <select id="physicalCounts" resultType="java.lang.Long" useCache="false" flushCache="true">
+        SELECT count_id FROM quality_physical WHERE count_id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
     </select>
 </mapper>
