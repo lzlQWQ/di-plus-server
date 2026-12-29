@@ -115,6 +115,12 @@ public interface ProductSkuService {
     void updatePrice(ProductPriceUpdateDTO input);
 
     /**
+     * 按指定金额批量调整同款已定价的未审核规格，任一行无权、重复或版本冲突整批拒绝。
+     * @param input 本次选中规格和要替换的价格
+     */
+    void updateBatchPrices(ProductPriceUpdateDTO.Batch input);
+
+    /**
      * 审核规格价格及相应状态分支，越权或版本异常时拒绝。
      *
      * @param input 目标规格及版本

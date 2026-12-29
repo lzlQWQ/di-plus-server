@@ -1,6 +1,9 @@
 package com.diluxue.diplus.boot.module.business.product.item.service;
 
+import com.diluxue.diplus.boot.module.business.product.common.domain.dto.ProductDispatchDTO;
+import com.diluxue.diplus.boot.module.business.product.item.constant.ProductItemFlowEnum;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductBatchDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductVolumeDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductMaterialVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductOptionAddDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductOptionVO;
@@ -9,6 +12,8 @@ import com.baomidou.mybatisplus.extension.service.IService;
 import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemActionDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductMaterialActionDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductSampleMaterialDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemAddDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemQueryDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemUpdateDTO;
@@ -23,7 +28,7 @@ import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductIte
  */
 public interface ProductItemService extends IService<ProductItemEntity> {
 
-    /** 下载或签发新地址前，检查当前身份至少可见一个仍有效的款图或款色图来源。 */
+    /** 下载或签发新地址前，检查当前身份至少可见一个仍有效的款图、款色图或技术附件来源。 */
     void checkImageAccess(String fileKey);
 
     /**
@@ -130,6 +135,49 @@ public interface ProductItemService extends IService<ProductItemEntity> {
     ProductOptionVO addOption(ProductOptionAddDTO input);
     /** 按主档版本更新选中的面辅料快照。 */
     void syncMaterial(Long id, Integer version, Long materialId, Integer sourceVersion, ProductMaterialVO.Snapshot snapshot);
+    /** 档案合并时，在款号授权范围内按行替换来源并记录款号审计。 */
+    void redirectMaterial(Long id, Integer version, Long previous, Long target, Integer targetVersion);
+    /** 锁定款号并批量确认可访问的用料。 */
+    void confirmMaterial(ProductMaterialActionDTO input);
+    /** 锁定款号并撤回所选行的确认记录。 */
+    void unconfirmMaterial(ProductMaterialActionDTO input);
+    /** 按所选用料行独立审核或撤审。 */
+    void reviewMaterial(ProductMaterialActionDTO input, boolean approve);
+    /** 回拷本款已审样品订单的选中用料行。 */
+    void copySampleMaterials(ProductSampleMaterialDTO input);
+    /** 按独立授权审核或撤审套装组成、款图、技术附件。 */
+    void reviewGroup(ProductItemActionDTO input, String group, boolean approve);
     void batch(ProductBatchDTO input, boolean pictures);
+    /** 逐款核对版本和权限，批量保存款号体积。 */
+    void updateVolumes(ProductVolumeDTO input);
     List<ProductItemVO> exportDetails(ProductItemQueryDTO query);
+
+    /**
+     * 整批执行款号流转，任一版本、字段权或状态冲突即整批失败。
+     * @param input 所选目标和来源
+     * @param flow 控制器固定动作
+     */
+    void applyFlow(ProductBatchDTO input, ProductItemFlowEnum flow);
+
+    /**
+     * 供事务代理逐款记录变更。校验失败抛出业务异常。
+     * @param row 当前目标版本
+     * @param input 已验证批次
+     * @param flow 本次固定动作
+     */
+    void applyFlowRow(ProductBatchDTO.Row row, ProductBatchDTO input, ProductItemFlowEnum flow);
+
+    /**
+     * 在保留字段权、不可变编码及规格约束的条件下强制更正已审款号。
+     * @param input 已审档案增量，不满足条件时抛出业务异常
+     */
+    void forceUpdate(ProductItemUpdateDTO input);
+
+    /**
+     * 模拟外部操作，任何来源或版本不符时拒绝。
+     * @param input 原记录版本与模拟目标
+     * @param dispatch 仅发送需填写接收方
+     * @return 可处理条数，不产生外部请求
+     */
+    int previewTransfer(ProductDispatchDTO input,boolean dispatch);
 }

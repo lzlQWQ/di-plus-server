@@ -90,6 +90,8 @@ class ProductSkuQueryTest {
             assertTrue(statement.contains("sales_order_line l JOIN sales_order h ON h.id = l.order_id"));
             assertTrue(statement.contains("stock_line l JOIN stock_document h ON h.id = l.document_id"));
             assertTrue(statement.contains("cooperation_line l JOIN cooperation_document h ON h.id = l.document_id"));
+            assertTrue(statement.contains("product_label_line print_line JOIN product_label print_doc ON print_doc.id = print_line.label_id"));
+            assertTrue(statement.contains("print_line.sku_id = s.id AND print_doc.deleted = 0"));
             assertEquals(3, StringUtils.countMatches(statement, "l.sku_id = s.id AND l.deleted = 0 AND h.deleted = 0"));
             assertFalse(statement.contains("h.status"));
         }

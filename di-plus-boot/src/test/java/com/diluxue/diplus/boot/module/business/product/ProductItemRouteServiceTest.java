@@ -45,6 +45,7 @@ import com.diluxue.diplus.boot.module.business.process.part.domain.entity.Proces
 import com.diluxue.diplus.boot.module.business.process.part.service.impl.ProcessPartServiceImpl;
 import com.diluxue.diplus.boot.module.business.product.common.constant.ProductArchiveEnums;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemColorDao;
+import com.diluxue.diplus.boot.module.business.product.application.dao.ProductApplicationDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductSetPartDao;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemActionDTO;
@@ -915,6 +916,10 @@ class ProductItemRouteServiceTest {
                 null, null, null, null, setPartDao, null, null, null, null, null, null,
                 fieldAccess, dataScopeResolver, null, routeDao);
         ReflectionTestUtils.setField(itemService, "baseMapper", itemDao);
+        // 手工构建服务时同步注入申请来源。无申请占用的款号仍须检查工艺路线。
+        ProductApplicationDao applications = mock(ProductApplicationDao.class);
+        ReflectionTestUtils.setField(itemService, "applicationDao", applications);
+        when(applications.exists(any())).thenReturn(false);
 
         // 4. 款号删除拦截
         ProductItemEntity itemEntity = buildItem(1001L, "KH001", "卫衣", false);
@@ -928,6 +933,8 @@ class ProductItemRouteServiceTest {
         itemDel.setVersion(0);
         BusinessException itemDelEx = assertThrows(BusinessException.class, () -> itemService.delete(itemDel));
         assertTrue(itemDelEx.getMessage().contains("款工艺路线"));
+        verify(applications).exists(any());
+        verify(routeDao).existsByItemIdOrSubItemId(1001L);
 
         // 5a. 套装移除子款：父款路线引用 sub_item_id 拦截
         ProductSetPartEntity partLink = new ProductSetPartEntity();

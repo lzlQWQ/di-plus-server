@@ -1,6 +1,10 @@
 package com.diluxue.diplus.boot.module.business.product.item.service.impl;
 
 import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemPolicyService;
+import com.diluxue.diplus.base.common.auth.StpAdminUtil;
+import com.diluxue.diplus.base.module.support.file.constant.FileFolderTypeEnum;
+import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
+import com.diluxue.diplus.base.module.support.file.service.FileService;
 
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.RequestUser;
@@ -15,12 +19,14 @@ import com.diluxue.diplus.boot.module.business.customer.constant.CustomerStatusE
 import com.diluxue.diplus.boot.module.business.customer.domain.entity.CustomerArchiveEntity;
 import com.diluxue.diplus.boot.module.business.customer.service.CustomerArchiveService;
 import com.diluxue.diplus.boot.module.business.product.item.audit.ProductItemSnapshotProvider;
+import com.diluxue.diplus.boot.module.business.product.application.dao.ProductApplicationDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemCustomerDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductSkuDao;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemActionDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemCustomerUpdateDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemQueryDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductVolumeDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemSizeUpdateDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemBrandEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemCustomerEntity;
@@ -121,6 +127,70 @@ class ProductItemAccessTest {
     @AfterEach
     void clearContext() {
         RequestUtil.remove();
+    }
+
+    @Test
+    void deleteRejectsAnItemGeneratedFromAnApplicationBeforeCheckingDownstreamUsage() {
+        var applications = mock(ProductApplicationDao.class);
+        ReflectionTestUtils.setField(service, "applicationDao", applications);
+        when(dao.lockItems(Set.of(7L), scope)).thenReturn(List.of(item));
+        when(applications.exists(any())).thenReturn(true);
+        var request = new ProductItemActionDTO();
+        request.setId(7L);
+        request.setVersion(0);
+        var error = assertThrows(BusinessException.class, () -> service.delete(request));
+        assertEquals("款号已由申请生成，不允许删除", error.getMessage());
+        verify(applications).exists(any());
+        verify(dao, never()).usedByOrder(any());
+        verify(dao, never()).lockSkus(any(), any());
+    }
+
+    @Test
+    void volumeFiltersAndBatchEditsRequireVisibleVolumeAndUniqueTargets() {
+        var query = new ProductItemQueryDTO();
+        query.setHasVolume(false);
+        assertThrows(BusinessException.class, () -> service.queryPage(query));
+        assertThrows(BusinessException.class, () -> service.exportDetails(query));
+        var input = new ProductVolumeDTO();
+        var row = new ProductVolumeDTO.Row();
+        row.setId(7L);
+        row.setVersion(1);
+        row.setVolume(BigDecimal.ZERO);
+        input.setRows(List.of(row));
+        assertThrows(BusinessException.class, () -> service.updateVolumes(input));
+        when(fields.canView("productItem", "volume")).thenReturn(true);
+        input.setRows(List.of(row, row));
+        assertThrows(BusinessException.class, () -> service.updateVolumes(input));
+        verifyNoInteractions(dao);
+    }
+
+    @Test
+    void photoCannotBeReboundFromAnInaccessibleStyleOrUnrelatedUpload() {
+        var files = mock(FileService.class);
+        ReflectionTestUtils.setField(service, "fileService", files);
+        ReflectionTestUtils.setField(service, "itemTech",
+                mock(com.diluxue.diplus.boot.module.business.product.item.service.ProductItemTechService.class));
+        var photo = new FileVO();
+        photo.setId(100L);
+        photo.setFileKey("common/photo.jpg");
+        photo.setFolderType(FileFolderTypeEnum.COMMON.getValue());
+        photo.setFileType("jpg");
+        photo.setCreateBy(32L);
+        when(files.getFileListByIds(List.of(100L))).thenReturn(List.of(photo));
+        when(resolver.read(DataScopeTypeEnum.PRODUCT_ITEM)).thenReturn(scope);
+        try (var auth = org.mockito.Mockito.mockStatic(StpAdminUtil.class)) {
+            Runnable bind = () -> ReflectionTestUtils.invokeMethod(service, "verifyNewFiles", Set.of(100L), true);
+            assertThrows(BusinessException.class, bind::run);
+            auth.when(() -> StpAdminUtil.hasPermission("support:file:query")).thenReturn(true);
+            when(dao.imageAccess(photo.getFileKey(), scope, false, false, false, false)).thenReturn(1, 0);
+            assertThrows(BusinessException.class, bind::run);
+            assertDoesNotThrow(bind::run);
+            photo.setFileType("pdf");
+            assertThrows(BusinessException.class, bind::run);
+            photo.setFileType("jpg");
+            photo.setFolderType(-1);
+            assertThrows(BusinessException.class, bind::run);
+        }
     }
 
     /** 已知父子主键仍须持有组成查看权、完整范围与有效组成关系。 */

@@ -7,21 +7,28 @@ import com.diluxue.diplus.base.common.auth.StpAdminUtil;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.module.support.excelimport.service.ExcelImportErrors;
 import com.diluxue.diplus.boot.module.business.automation.service.AutomationService;
 import com.diluxue.diplus.boot.module.business.product.category.dao.ProductCategoryDao;
 import com.diluxue.diplus.boot.module.business.product.category.domain.entity.ProductCategoryEntity;
 import com.diluxue.diplus.boot.module.business.product.item.constant.ProductItemDictionaries;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemSequenceDao;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemAddDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemCustomerEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemSequenceEntity;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import java.math.BigDecimal;
+import java.text.Normalizer;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Service;
@@ -35,6 +42,9 @@ import org.springframework.stereotype.Service;
 @Service
 @RequiredArgsConstructor
 public class ProductItemPolicyService {
+    /** 对齐 MySQL [[:space:]]，包含从表格粘贴的不换行空格和全角空格。 */
+    private static final Pattern DESIGN_SPACE = Pattern.compile("\\s+", Pattern.UNICODE_CHARACTER_CLASS);
+
     private final AutomationService automation;
     private final ProductItemDao items;
     private final ProductItemSequenceDao sequences;
@@ -60,7 +70,8 @@ public class ProductItemPolicyService {
         }
         if (automation.get(DESIGN) && item.getDesignNo() != null
                 && (previous == null || !Objects.equals(previous.getDesignNo(), item.getDesignNo()))) {
-            String number = StringUtils.deleteWhitespace(item.getDesignNo());
+            // 与批量导入使用同一个查重键，保留历史显示值。
+            String number = designKey(item.getDesignNo());
             check(StringUtils.isNotBlank(number), "设计款号不能只含空格");
             lock();
             check(!items.designConflict(item.getId(), number), "设计款号已存在");
@@ -74,6 +85,86 @@ public class ProductItemPolicyService {
             }
         }
         check(StringUtils.isNotBlank(item.getName()), "请填写款名");
+    }
+
+    /**
+     * 执行流程：去除 Unicode 空白 -> 合并等价的组合字符，对齐数据库区分重音和大小写的比较。
+     * @param number 非空设计号原文
+     * @return 仅用于比较的设计号，纯空白时为空串
+     */
+    private static String designKey(String number) {
+        // 规范化限于比对，不改写用户提交的设计资料。
+        return Normalizer.normalize(DESIGN_SPACE.matcher(number).replaceAll(""), Normalizer.Form.NFC);
+    }
+
+    /**
+     * 执行流程：读取已有策略 -> 汇总每个输入键的原始行号 -> 批量查库并标记所有冲突行。
+     * 关闭的策略不查对应档案。校验不占号，真正保存时仍须在事务中复核。
+     * @param inputs 已按本次字段授权解析的导入行
+     * @param rowNumbers 同序原始 Excel 行号，允许不连续
+     * @param errors 模板列错误集合，业务问题可修正重传，权限或数据库异常继续抛出
+     */
+    void validateImport(List<ProductItemAddDTO> inputs, List<Integer> rowNumbers, ExcelImportErrors errors) {
+        // 三项开关只控制本次预检，不跨请求缓存。
+        boolean requireLeaf = automation.get(LEAF);
+        // 未启用查重的旧档仍可保留相同设计款号。
+        boolean checkDesign = automation.get(DESIGN);
+        // 启用自动命名后允许空款名，不能在预检阶段发放流水。
+        boolean autoName = automation.get(NAME);
+        // 一个分类可能对应多行，越界与非末级统一报错。
+        var categoriesByLine = new HashMap<Long, List<Integer>>();
+        // 同一设计号的所有行都应允许修正，包括首行。
+        var designsByLine = new HashMap<String, List<Integer>>();
+        // 按原始导入顺序逐行检查已提交字段。
+        for (int index = 0; index < inputs.size(); index++) {
+            // 将模板原始行号与已授权的业务值配对。
+            var input = inputs.get(index);
+            int line = rowNumbers.get(index);
+            // 仅在公司关闭自动命名时强制填写。
+            if (!autoName && StringUtils.isBlank(input.getName())) {
+                errors.add(line, "name", "请填写款名");
+            }
+            // 未选分类立即提示，有值时批量复核来源和层级。
+            if (requireLeaf) {
+                if (input.getCategoryId() == null) {
+                    errors.add(line, "categoryId", "请选择可用的末级款号分类");
+                } else {
+                    categoriesByLine.computeIfAbsent(input.getCategoryId(), key -> new ArrayList<>()).add(line);
+                }
+            }
+            // 空设计号可省略，非空的规范键进入公司级查重。
+            if (checkDesign && input.getDesignNo() != null) {
+                // 与保存阶段一致，规范化后全空不得视为有效编号。
+                String key = designKey(input.getDesignNo());
+                if (key.isEmpty()) {
+                    errors.add(line, "designNo", "设计款号不能只含空格");
+                } else {
+                    designsByLine.computeIfAbsent(key, ignored -> new ArrayList<>()).add(line);
+                }
+            }
+        }
+        // 分类只在当前人范围内查，不能从错误原因判断越权分类是否存在。
+        if (!categoriesByLine.isEmpty()) {
+            // 批量读取有权使用的末级分类并标记余下所有输入行。
+            var visibleLeaves = new HashSet<>(items.importLeaves(categoriesByLine.keySet(),
+                    resolver.resolve(DataScopeTypeEnum.PRODUCT_CATEGORY)));
+            categoriesByLine.forEach((id, lines) -> {
+                if (!visibleLeaves.contains(id)) {
+                    lines.forEach(line -> errors.add(line, "categoryId", "请选择可用的末级款号分类"));
+                }
+            });
+        }
+        // 查重包含无权浏览的档案，错误仅定位用户自己上传的单元格。
+        if (!designsByLine.isEmpty()) {
+            // 历史设计号可能以分解形式保存，先规范化再比对。
+            var occupied = items.occupiedDesignNumbers(designsByLine.keySet()).stream()
+                    .map(ProductItemPolicyService::designKey).collect(Collectors.toSet());
+            designsByLine.forEach((key, lines) -> {
+                if (lines.size() > 1 || occupied.contains(key)) {
+                    lines.forEach(line -> errors.add(line, "designNo", "批内重复或设计款号已占用"));
+                }
+            });
+        }
     }
 
     /** 最终集合包含此次未提交的隐藏值，错误信息不透露其他客户、款号和创建人。 */
@@ -171,5 +262,11 @@ public class ProductItemPolicyService {
     /** 保存新增用料时才触发分码，重复提交不追补历史行。 */
     boolean defaultSizes() {
         return automation.get(SIZES);
+    }
+
+    /** 确认与订单备料沿用同一依赖规则，只在新增用料时触发。 */
+    boolean confirmNewMaterials() {
+        return automation.get(CONFIRM) && automation.get(
+                com.diluxue.diplus.boot.module.business.order.service.impl.OrderBomPolicies.CONFIRM);
     }
 }

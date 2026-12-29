@@ -11,6 +11,8 @@ import java.util.List;
 @EqualsAndHashCode(callSuper = true)
 public class ProductMaterialVO extends ProductMaterialDTO {
     private Snapshot snapshot;
+    /** 由主档读取时按只读授权组装。 */
+    private ProductMaterialConfirmationVO confirmation;
 
     /** 存储选用时的实际文本，字典更名不影响历史款号。 */
     @Data

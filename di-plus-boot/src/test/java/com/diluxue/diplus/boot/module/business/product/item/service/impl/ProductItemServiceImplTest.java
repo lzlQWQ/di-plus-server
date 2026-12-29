@@ -230,6 +230,14 @@ class ProductItemServiceImplTest {
         assertTrue(page.contains("owner_set_id IS NULL"));
         assertTrue(page.contains("p.department_id IN"));
         assertTrue(page.contains("OR p.create_by = ?"));
+        assertFalse(page.contains("p.volume IS"));
+        for (boolean present : List.of(true, false)) {
+            var query = new ProductItemQueryDTO();
+            query.setHasVolume(present);
+            String filtered = configuration.getMappedStatement(namespace + "queryPage")
+                    .getBoundSql(Map.of("scope", scope, "q", query, "filters", List.of())).getSql().replaceAll("\\s+", " ");
+            assertTrue(filtered.contains(present ? "p.volume IS NOT NULL" : "p.volume IS NULL"));
+        }
         // 套装组成和对照的动态条件必须命中有权子款，同一父款的其他行不能替代来源检查。
         for (String section : List.of("parts","mappings")) {
             var filter = new PageDesignService.Filter("ext_12",List.of("A"),true,List.of(),section);
@@ -240,7 +248,14 @@ class ProductItemServiceImplTest {
             assertTrue(constrained.contains("parts".equals(section) ? "sp.id=ev.row_id" : "sm.id=ev.row_id"));
         }
         var images = configuration.getMappedStatement(namespace+"imageAccess")
-                .getBoundSql(Map.of("scope",scope,"images",true,"parts",true,"colors",false,"fileKey","demo.png")).getSql();
+                .getBoundSql(Map.of("scope",scope,"images",true,"parts",true,"colors",false,"attachments",true,"fileKey","demo.png")).getSql();
+        assertTrue(images.contains("product_item_attachment"));
+        var sources = configuration.getMappedStatement(namespace + "materialSources")
+                .getBoundSql(Map.of("ids", List.of(3L, 4L), "scope", scope, "accessory", true, "active", true, "lock", true)).getSql();
+        assertTrue(sources.contains("p.department_id IN") && sources.contains("p.disabled_flag=0") && sources.contains("FOR UPDATE"));
+        var partVersions = configuration.getMappedStatement(namespace + "partRevisions")
+                .getBoundSql(Map.of("id", 1L, "scope", scope)).getSql();
+        assertTrue(partVersions.contains("child.department_id IN") && partVersions.contains("child.version"));
         assertTrue(images.contains("owner.department_id IN"));
         assertTrue(images.contains("p.department_id IN"));
         assertTrue(images.contains("c.garment_file_id"));

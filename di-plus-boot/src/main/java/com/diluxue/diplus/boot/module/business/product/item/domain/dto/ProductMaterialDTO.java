@@ -40,6 +40,16 @@ public class ProductMaterialDTO implements DetailColumn {
     /** 物料色号。 */
     @Size(max = 160)
     private String colorNumber;
+    /** 替代色按 productMaterialConfirmation 授权，未提交时保留原值。 */
+    @Size(max = 160)
+    private String alternateColor;
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private boolean alternateSubmitted;
+
+    public void setAlternateColor(String value) {
+        alternateColor = value;
+        alternateSubmitted = true;
+    }
     /** 款色编码。 */
     @Size(max = 80)
     private String styleColor;

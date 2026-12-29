@@ -139,7 +139,9 @@
     <sql id="referencedByDocuments">
         (<include refid="com.diluxue.diplus.boot.module.business.sales.dao.SalesReferences.referencesSku"/>
          OR <include refid="com.diluxue.diplus.boot.module.business.stock.dao.StockLineDao.referencesSku"/>
-         OR <include refid="com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocumentDao.referencesSku"/>)
+         OR <include refid="com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocumentDao.referencesSku"/>
+         OR EXISTS(SELECT 1 FROM product_label_line print_line JOIN product_label print_doc ON print_doc.id = print_line.label_id
+                   WHERE print_line.sku_id = s.id AND print_doc.deleted = 0))
     </sql>
 
     <select id="hasDocumentReferences" resultType="boolean" flushCache="true" useCache="false">

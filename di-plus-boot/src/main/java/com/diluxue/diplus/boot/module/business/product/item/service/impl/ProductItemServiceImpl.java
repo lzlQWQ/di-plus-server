@@ -1,5 +1,10 @@
 package com.diluxue.diplus.boot.module.business.product.item.service.impl;
 
+import com.diluxue.diplus.boot.module.business.product.common.domain.dto.ProductDispatchDTO;
+import com.diluxue.diplus.boot.module.business.product.application.dao.ProductApplicationDao;
+import com.diluxue.diplus.boot.module.business.product.application.domain.entity.ProductApplicationEntity;
+import com.diluxue.diplus.boot.module.business.product.color.service.ProductColorService;
+import com.diluxue.diplus.boot.module.business.product.item.constant.ProductItemFlowEnum;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductBarcodeAddDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductBarcodeUpdateDTO;
@@ -37,9 +42,12 @@ import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerAr
 import jakarta.annotation.Resource;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductBatchDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductVolumeDTO;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemTechDao;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemTechEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductMaterialVO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductMaterialActionDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductSampleMaterialDTO;
 import static com.diluxue.diplus.boot.module.business.product.item.constant.ProductItemDictionaries.DICTIONARIES;
 
 import com.diluxue.diplus.base.module.support.datachangelog.annotation.DataChangeAudit;
@@ -68,11 +76,14 @@ import com.diluxue.diplus.base.common.util.PageUtil;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.module.support.dict.service.DictService;
 import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
+import com.diluxue.diplus.base.module.support.file.constant.FileFolderTypeEnum;
 import com.diluxue.diplus.base.module.support.file.service.FileService;
 import com.diluxue.diplus.boot.module.business.product.item.constant.ProductImageTypeEnum;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemBrandDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemColorDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao;
+import com.diluxue.diplus.boot.module.business.product.item.dao.ProductPriceHistoryDao;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductPriceHistoryEntity;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemImageDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemSizeDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductSetPartDao;
@@ -158,6 +169,10 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
     @Resource
     private ProductItemPolicyService itemPolicy;
     @Resource
+    private ProductApplicationDao applicationDao;
+    @Resource
+    private ProductColorService standardColors;
+    @Resource
     private AutomationService barcodeAutomation;
     @Resource
     private ProductBrandDao barcodeBrands;
@@ -191,6 +206,11 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
     private final ProductItemImageDao imageDao;
     private final ProductSetPartDao partDao;
     private final ProductSkuDao skuDao;
+    @Resource
+    private ProductPriceHistoryDao priceHistory;
+
+    /** 与客户价格详情相同，最近百次，只展示已提交版本。 */
+    private static final int PRICE_HISTORY_LIMIT = 100;
     private final ProductSetSkuDao mappingDao;
     private final UserDao userDao;
     private final DictService dictService;
@@ -445,6 +465,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
      */
     @Override
     public PageResult<ProductItemVO> queryPage(ProductItemQueryDTO query) {
+        if (query.getHasVolume() != null) requireView(ITEM, "volume");
         log.info("款号档案 - 分页查询, page: {}", query.getPageNum());
         // 条码精确命中同样会暴露规格归属，和详情采用同一授权。
         if (StringUtils.isNotEmpty(query.getBarcode())) {
@@ -520,6 +541,8 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         ProductItemEntity item = target(items,id,ownerSetId);
         // 仅按登记的输出模型组装，避免直接返回实体。
         ProductItemVO out = BeanUtil.copy(item, ProductItemVO.class);
+        // 只投影手续状态，不泄露送审客户主键。
+        out.setQuoteSubmittedFlag(item.getQuoteCustomerId()!=null);
         var tech = techDao.selectById(id);
         if (tech != null) {
             if (fields.canView(ITEM, "measurements")) out.setMeasurements(tech.getMeasurements());
@@ -652,8 +675,10 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         boolean query = StpAdminUtil.hasPermission("product:item:query");
         int access = super.baseMapper.imageAccess(fileKey,resolver.read(DataScopeTypeEnum.PRODUCT_ITEM),
                 query && fields.canView(ITEM,"images"),query && fields.canView(ITEM,"colors"),
-                query && fields.canView(ITEM,"parts"));
-        if (access != 0 && access != 2) throw failure(UserErrorCode.NO_PERMISSION,"无权读取款号图片");
+                query && fields.canView(ITEM,"parts"), query && fields.canView(ITEM,"attachments"));
+        if (access != 0 && access != 2) throw failure(UserErrorCode.NO_PERMISSION,"无权读取款号图片或技术附件");
+        // 技术资料原件和图片按各组授权复核，历史移除关系不能退回普通文件权限。
+        itemTech.checkFileAccess(fileKey);
         if (access == 2) RequestUtil.verifyCurrentSession();
     }
 
@@ -909,7 +934,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             patch.setId(restored.getId());
             patch.setVersion(restored.getVersion());
             RequestUtil.recordSubmittedProperties(patch, RequestUtil.getSubmittedProperties(input));
-            updateAggregate(patch,true);
+            updateAggregate(patch,true,false);
             return restored.getId().toString();
         }
         // 仅取本次涉及且授权可见的子款。
@@ -938,10 +963,10 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
     @Override
     @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.PRODUCT_ITEM_VALUE,
-            action = DataChangeLogActionEnum.UPDATE, targetDataId = "#args[0].id", operation = "修改款号")
+            action = DataChangeLogActionEnum.UPDATE, targetDataId = "#args[0].ownerSetId ?: #args[0].id", operation = "修改款号")
     public void update(ProductItemUpdateDTO input) {
         try {
-            updateAggregate(input,false);
+            updateAggregate(input,false,false);
         } catch (DuplicateKeyException duplicate) {
             throw failure(UserErrorCode.PARAM_ERROR, "款号编码或明细关系已存在，请核对后重试");
         }
@@ -954,12 +979,21 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
      *
      * @param input 已经绑定并校验的编辑请求
      */
-    private void updateAggregate(ProductItemUpdateDTO input, boolean restoring) {
+    private void updateAggregate(ProductItemUpdateDTO input, boolean restoring, boolean force) {
         log.info("款号档案 - 编辑, itemId: {}", input.getId());
         // 锁定主档及关联目标后才可核实旧值。
         Map<Long, ProductItemEntity> locked = lock(input.getId(), input.getVersion(), input.getOwnerSetId(), input.getParts());
         // 持久化原值用于版本判断与差异比较。
         ProductItemEntity old = locked.get(input.getId());
+        // 送审中的客户关系和款号主资料不能改动。强改保留原规格、字段与关联约束。
+        check(old.getQuoteCustomerId()==null,"请先撤回送审报价");
+        check(force || !Boolean.TRUE.equals(old.getApprovedFlag()),"款号已审核，请先撤审或使用强制修改");
+        if (force) {
+            // 强制修改仅用于已审核的独立款号，内建款遵循所属套装。
+            requireView(ITEM,"approvedFlag");
+            check(old.getOwnerSetId()==null && !old.getDisabledFlag() && Boolean.TRUE.equals(old.getApprovedFlag()),
+                    "强制修改仅允许已审核且启用的独立款号");
+        }
         // 只对实际请求没有任何固定字段的普通编辑走短路径，历史恢复和混合提交仍校验档案关系。
         var submitted = RequestUtil.getSubmittedProperties(input);
         if (!restoring && input.getExtensions() != null && submitted != null
@@ -1056,12 +1090,17 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             materials.verifyVariants(item.getId());
             if (!defaults.isEmpty()) itemTech.defaultConsumption(item.getId(), defaults);
         }
-        changed |= syncTech(item.getId(), form);
+        var previous = children.get(item.getId());
+        changed |= syncTech(item.getId(), form, previous != null && Boolean.TRUE.equals(previous.getAttachmentsApprovedFlag()));
         if (form.getImages() != null) {
-            changed |= syncImages(item, form.getImages());
+            boolean updated = syncImages(item, form.getImages());
+            check(!updated || previous == null || !Boolean.TRUE.equals(previous.getImagesApprovedFlag()), "款图已审核，请先撤审");
+            changed |= updated;
         }
         if (form.getParts() != null) {
-            changed |= syncParts(item, form.getParts(), children, skus);
+            boolean updated = syncParts(item, form.getParts(), children, skus);
+            check(!updated || previous == null || !Boolean.TRUE.equals(previous.getPartsApprovedFlag()), "套装组成已审核，请先撤审");
+            changed |= updated;
         }
         if (form.getSkus() != null && !form.getSkus().isEmpty()) {
             changed |= syncSkuFields(item.getId(),skus,form.getSkus());
@@ -1177,6 +1216,22 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             List<FileVO> files = fileService.getFileListByIds(List.copyOf(ids));
             check(files.size() == ids.size(), "图片文件不存在或已删除");
         }
+    }
+
+    /** 新增引用须在写入关系之前核实原归属，避免将不可见款的文件转挂到可见款后读取。 */
+    private void verifyNewFiles(java.util.Collection<Long> ids, boolean pictures) {
+        if (ids.isEmpty()) return;
+        StpAdminUtil.checkPermission("support:file:upload");
+        var files = fileService.getFileListByIds(List.copyOf(ids));
+        boolean manage = StpAdminUtil.hasPermission("support:file:query");
+        Long user = RequestUtil.getRequestUserId();
+        check(files.size() == ids.size() && files.stream().allMatch(file ->
+                FileFolderTypeEnum.COMMON.equalsValue(file.getFolderType())
+                && StringUtils.isNotBlank(file.getFileKey())
+                && (manage || user != null && user.equals(file.getCreateBy()))
+                && (!pictures || StringUtils.equalsAnyIgnoreCase(file.getFileType(), "jpg", "jpeg", "png", "webp"))),
+                "文件不存在、用途不匹配或无权引用");
+        for (var file : files) checkImageAccess(file.getFileKey());
     }
 
     /**
@@ -1300,6 +1355,10 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         log.info("款号档案 - 删除, itemId: {}", input.getId());
         // 来自已校验的款号或本次合法创建输入。
         ProductItemEntity item = current(input);
+        // 保留原申请的转款依据，不能单边删除已生成的目标。
+        check(!Boolean.TRUE.equals(item.getApprovedFlag()) && item.getQuoteCustomerId()==null,"请先撤回送审并撤审");
+        check(!applicationDao.exists(Wrappers.lambdaQuery(ProductApplicationEntity.class)
+                .eq(ProductApplicationEntity::getItemId,item.getId())),"款号已由申请生成，不允许删除");
         check(!super.baseMapper.usedByOrder(item.getId()), "已有档案、技术资料或单据引用，不能删除");
         check(item.getOwnerSetId() == null, "内建款请从套装组成移除");
         check(super.baseMapper.lockSkus(List.of(item.getId()), scope()).isEmpty(), "已生成规格的款号不能删除");
@@ -1343,6 +1402,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         fields.requireEdit(ITEM, "disabledFlag");
         // 来自已校验的款号或本次合法创建输入。
         ProductItemEntity item = current(input);
+        check(item.getQuoteCustomerId()==null, "请先撤回送审报价");
         check(input.getDisabledFlag() != null, "缺少目标状态");
         if (item.getDisabledFlag().equals(input.getDisabledFlag())) {
             return;
@@ -1467,6 +1527,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         changed |= assign(update, ProductItemEntity::getProcessingPrice, old, row);
         changed |= assign(update, ProductItemEntity::getDevelopmentPrice, old, row);
         changed |= assign(update, ProductItemEntity::getBulkPrice, old, row);
+        changed |= assign(update, ProductItemEntity::getVolume, old, row);
         if (changed) {
             persist(old, new ProductItemEntity(), update);
         }
@@ -1632,10 +1693,10 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
                 matched(row.getVersion() == null || row.getVersion().equals(old.getVersion()));
                 check(row.getFileId().equals(old.getFileId()), "不能改配款号图片关系，请移除后重新添加");
             }
-            files.add(row.getFileId());
+            if (old == null) files.add(row.getFileId());
             requested.add(row);
         }
-        verifyFiles(files);
+        verifyNewFiles(files, true);
         check(requested.stream().filter(r -> ProductImageTypeEnum.FRONT.equalsValue(r.getImageType())).count() <= 1
                 && requested.stream().filter(r -> ProductImageTypeEnum.BACK.equalsValue(r.getImageType())).count() <= 1,
                 "正面和背面各允许一张图片");
@@ -1780,11 +1841,15 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             row.setEmbroideryColorName(form.getSubmittedExtras().contains("embroideryColorName") && fields.canEdit("productItemColor", "embroideryColorName")
                     ? trim(row.getEmbroideryColorName()) : origin.getEmbroideryColorName());
             validateColor(old, row, skus);
-            files.add(row.getImageFileId());
-            files.add(row.getGarmentFileId());
+            if (row.getImageFileId() != null && !row.getImageFileId().equals(old.getImageFileId())) {
+                files.add(row.getImageFileId());
+            }
+            if (row.getGarmentFileId() != null && !row.getGarmentFileId().equals(old.getGarmentFileId())) {
+                files.add(row.getGarmentFileId());
+            }
             requested.add(row);
         }
-        verifyFiles(files);
+        verifyNewFiles(files, true);
         index(requested, ProductItemColorEntity::getCode);
         // 归集实际写入，全部相同时不递增主档版本。
         boolean changed = !active.isEmpty();
@@ -2622,6 +2687,8 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
                     if (out != null) fields.requireEdit("productPriceCreate", "outPrice");
                     if (item.getCostPrice() != null) fields.requireEdit("productPriceCreate", "costPrice");
                 }
+                // 按款号刷新与人工改价共用同一原价保护。
+                retainPrice(sku);
                 saveSku(sku, Wrappers.lambdaUpdate(ProductSkuEntity.class)
                         .set(ProductSkuEntity::getTagPrice, item.getTagPrice())
                         .set(ProductSkuEntity::getOutPrice, out)
@@ -3079,6 +3146,22 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         var rows = skuDao.queryPrices(null, query, skuReadScope(false), false, brands);
         check(rows.size() == 1, "规格价格不存在或超出授权范围");
         protectSkuRows(rows, PRICE, true);
+        // 历史只跟随有权查看的同一规格，明细的每项金额和日期由字段映射再次过滤。
+        if (fields.canView(PRICE, "updateTime") && (fields.canView(PRICE, "tagPrice")
+                || fields.canView(PRICE, "outPrice") || fields.canView(PRICE, "costPrice"))) {
+            // 限制为已读取主记录的先前版本，防止并发调价的后续记录混入。
+            var previous = priceHistory.selectList(new Page<>(1, PRICE_HISTORY_LIMIT, false),
+                    Wrappers.lambdaQuery(ProductPriceHistoryEntity.class)
+                            .eq(ProductPriceHistoryEntity::getSkuId, id)
+                            .lt(ProductPriceHistoryEntity::getSourceVersion, rows.get(0).getVersion())
+                            .orderByDesc(ProductPriceHistoryEntity::getSourceVersion));
+            rows.get(0).setPreviousPrices(previous.stream().map(entry -> {
+                // 历史表写入时间对应原价格被修改的时点，使用主记录更新时间的查看权。
+                var old = BeanUtil.copy(entry, ProductPriceVO.Previous.class);
+                old.setChangeTime(entry.getCreateTime());
+                return old;
+            }).toList());
+        }
         return rows.get(0);
     }
 
@@ -3347,6 +3430,8 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             fields.requireEdit(existing ? PRICE : "productPriceCreate", "outPrice");
             check(!sameAmount(sku.getOutPrice(), row.price()), "存在与原出货价相同的规格，请取消勾选后重试");
             check(sku.getOutPrice() == null || row.replace(), "规格已有出货价，请确认后替换");
+            // 报价转入只改本次指定的出货价，原价留在同一规格下。
+            retainPrice(sku);
             saveSku(sku, Wrappers.lambdaUpdate(ProductSkuEntity.class).set(ProductSkuEntity::getOutPrice, row.price()));
             changed = true;
         }
@@ -3376,9 +3461,30 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         changed |= assign(update, ProductSkuEntity::getEffectiveTo, old, row);
         if (changed) {
             // 原状态和版本作为并发条件，刷新聚合根可使旧款号草稿失效。
+            retainPrice(old);
             saveSku(old, update);
             touch(item);
         }
+    }
+
+    /**
+     * 区分首次定价 -> 保存同一已锁定规格的旧版本 -> 若随后更新冲突则一同回滚。
+     * @param old 调整前的规格和价格
+     */
+    private void retainPrice(ProductSkuEntity old) {
+        // 未定价没有可用旧值，不能补写成零元。
+        if (!priced(old)) return;
+        // 不复制规格主键至历史记录主键，历史 ID 与时间均由框架分配。
+        var previous = new ProductPriceHistoryEntity();
+        previous.setSkuId(old.getId());
+        previous.setSourceVersion(old.getVersion());
+        previous.setTagPrice(old.getTagPrice());
+        previous.setOutPrice(old.getOutPrice());
+        previous.setCostPrice(old.getCostPrice());
+        previous.setEffectiveFrom(old.getEffectiveFrom());
+        previous.setEffectiveTo(old.getEffectiveTo());
+        // 来源及版本唯一键防止同一旧版被重复归档。
+        matched(priceHistory.insert(previous) == 1);
     }
 
     /**
@@ -3457,6 +3563,65 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         // 通过字段登记的提交集合区分未提交、零值及主动清空。
         var merged = fields.merge(BeanUtil.copy(old, ProductPriceUpdateDTO.class), input);
         persistPrice(item, old, BeanUtil.copy(merged, ProductSkuEntity.class));
+    }
+
+    /**
+     * 校验操作与目标字段 -> 锁同款全部规格并检查每条版本 -> 仅写实质差异 -> 一次刷新款号并审计。
+     * @param input 选定规格和统一替换的非空金额
+     */
+    @Override
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.PRODUCT_ITEM_VALUE,
+            action = DataChangeLogActionEnum.UPDATE, targetDataId = "#args[0].itemId", operation = "批量调整规格价格")
+    public void updateBatchPrices(ProductPriceUpdateDTO.Batch input) {
+        // 批改不继承普通编辑权限，反向亦然。
+        StpAdminUtil.checkPermission("product:price:query");
+        StpAdminUtil.checkPermission("product:price:update");
+        StpAdminUtil.checkPermission("product:price:batchUpdate");
+        requireView(PRICE, "priceApprovedFlag", "itemColorId", "itemSizeId");
+        check(input.getTagPrice() != null || input.getOutPrice() != null || input.getCostPrice() != null, "请至少填写一项价格");
+        // 每个目标金额独立核验，不能悄悄略过无权列。
+        if (input.getTagPrice() != null) fields.requireEdit(PRICE, "tagPrice");
+        if (input.getOutPrice() != null) fields.requireEdit(PRICE, "outPrice");
+        if (input.getCostPrice() != null) fields.requireEdit(PRICE, "costPrice");
+        // 与普通调价保持锁序，先锁款再锁规格，避免多行重复读全款。
+        var item = skuOwner(input.getItemId(), PRICE);
+        var brands = skuBrands(item, PRICE);
+        var locked = index(super.baseMapper.lockSkus(List.of(item.getId()), scope()), ProductSkuEntity::getId);
+        // 同一规格在本次操作中只能出现一次。
+        Set<Long> selected = new LinkedHashSet<>();
+        for (var target : input.getTargets()) {
+            // 版本、归属、品牌和子款身份全部校验后才开始写。
+            check(item.getId().equals(target.getItemId()) && selected.add(target.getId()), "只能调整同款不重复的规格");
+            var sku = locked.get(target.getId());
+            check(sku != null && item.getId().equals(sku.getItemId()), "规格不存在或不属于当前款号");
+            matched(target.getVersion().equals(sku.getVersion()));
+            requirePriceIdentity(sku, brands);
+            check(Boolean.FALSE.equals(sku.getPriceApprovedFlag()) && priced(sku), "仅可批量调整未审核的已有价格");
+        }
+        // 只写指定金额，明细日期、其他价格及历史销售单保持不变。
+        boolean changed = false;
+        for (Long id : selected) {
+            // 金额等价不写入、版本不递增。
+            var old = locked.get(id);
+            var next = BeanUtil.copy(old, ProductSkuEntity.class);
+            if (input.getTagPrice() != null) next.setTagPrice(input.getTagPrice());
+            if (input.getOutPrice() != null) next.setOutPrice(input.getOutPrice());
+            if (input.getCostPrice() != null) next.setCostPrice(input.getCostPrice());
+            // 条件更新带上原版本及审核状态，失败回滚整批。
+            var update = Wrappers.lambdaUpdate(ProductSkuEntity.class);
+            boolean different = assign(update, ProductSkuEntity::getTagPrice, old, next);
+            different |= assign(update, ProductSkuEntity::getOutPrice, old, next);
+            different |= assign(update, ProductSkuEntity::getCostPrice, old, next);
+            if (different) {
+                // 与所有选定行处于同一事务，避免只保存部分历史。
+                retainPrice(old);
+                saveSku(old, update);
+                changed = true;
+            }
+        }
+        // 同款只更新一次，所有价格相同则维持原版。
+        if (changed) touch(item);
     }
 
     /**
@@ -3649,6 +3814,128 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             auditedItems.getObject().create(input);
         }
     }
+    /** 回拷同款已审样单的用料，和普通新增共用分码、损耗上限和自动确认规则。 */
+    @Override
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.PRODUCT_ITEM_VALUE,
+            action = DataChangeLogActionEnum.UPDATE, targetDataId = "#args[0].id", operation = "回拷样单用料")
+    public void copySampleMaterials(ProductSampleMaterialDTO input) {
+        StpAdminUtil.checkPermission("product:item:importSample");
+        StpAdminUtil.checkPermission("product:item:update");
+        StpAdminUtil.checkPermission("product:item:query");
+        StpAdminUtil.checkPermission("sample:order:query");
+        requireView(ITEM, "materials");
+        fields.requireEdit(ITEM, "materials");
+        var item = lock(input.getId(), input.getVersion(), null, null).get(input.getId());
+        check(!item.getDisabledFlag(), "已停用款号不可回拷用料");
+        verifyMaterialChanges(item);
+        var defaults = new ArrayList<ProductItemMaterialEntity>();
+        if (materials.copySample(input, defaults)) {
+            materials.verifyVariants(item.getId());
+            if (!defaults.isEmpty()) itemTech.defaultConsumption(item.getId(), defaults);
+            touch(item);
+        }
+    }
+
+    /** 用料逐行独立审核，重复提交相同结果不推进主档版本。 */
+    @Override
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.PRODUCT_ITEM_VALUE,
+            action = DataChangeLogActionEnum.UPDATE, targetDataId = "#args[0].id", operation = "变更款号用料行审核状态")
+    public void reviewMaterial(ProductMaterialActionDTO input, boolean approve) {
+        var item = lock(input.getId(), input.getVersion(), null, null).get(input.getId());
+        check(!item.getDisabledFlag(), "已停用款号不可变更用料审核状态");
+        if (materials.review(input.getId(), input.getLineIds(), approve)) touch(item);
+    }
+
+    /** 按组复核来源与操作，不把独立子款作为套装附属资料写入。 */
+    @Override
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.PRODUCT_ITEM_VALUE,
+            action = DataChangeLogActionEnum.UPDATE, targetDataId = "#args[0].ownerSetId ?: #args[0].id", operation = "变更款号资料审核状态")
+    public void reviewGroup(ProductItemActionDTO input, String group, boolean approve) {
+        check(Set.of("parts", "images", "attachments").contains(group), "不支持的款号资料组");
+        StpAdminUtil.checkPermission("product:item:query");
+        StpAdminUtil.checkPermission("product:item:" + group + (approve ? "Approve" : "Revoke"));
+        requireView(ITEM, group, group + "ApprovedFlag");
+        fields.requireEdit(ITEM, group);
+        var item = current(input);
+        check(!item.getDisabledFlag(), "已停用款号不可变更资料审核状态");
+        var patch = new ProductItemEntity();
+        var id = item.getId();
+        switch (group) {
+            case "parts" -> {
+                if (Objects.equals(item.getPartsApprovedFlag(), approve)) return;
+                var parts = super.baseMapper.readParts(id, false, scope());
+                check(Boolean.TRUE.equals(item.getSetFlag()) && !parts.isEmpty(), "请先维护套装组成");
+                var children = visible(parts.stream().map(ProductSetPartEntity::getChildItemId).toList());
+                for (var part : parts) {
+                    var child = children.get(part.getChildItemId());
+                    check(child != null && !child.getSetFlag() && (!approve || !child.getDisabledFlag())
+                            && (child.getOwnerSetId() == null || id.equals(child.getOwnerSetId())), "子款不可用或无权访问");
+                }
+                patch.setPartsApprovedFlag(approve);
+            }
+            case "images" -> {
+                if (Objects.equals(item.getImagesApprovedFlag(), approve)) return;
+                var images = super.baseMapper.readImages(id, false, scope());
+                check(!images.isEmpty(), "请先上传款图");
+                if (approve) verifyFiles(images.stream().map(ProductItemImageEntity::getFileId)
+                        .collect(java.util.stream.Collectors.toCollection(HashSet::new)));
+                patch.setImagesApprovedFlag(approve);
+            }
+            case "attachments" -> {
+                if (Objects.equals(item.getAttachmentsApprovedFlag(), approve)) return;
+                var files = techDao.selectById(id);
+                check(files != null && files.getAttachments() != null && !files.getAttachments().isEmpty(), "请先上传技术附件");
+                if (approve) verifyFiles(files.getAttachments().stream().map(Long::valueOf)
+                        .collect(java.util.stream.Collectors.toCollection(HashSet::new)));
+                patch.setAttachmentsApprovedFlag(approve);
+            }
+        }
+        persist(item, patch, Wrappers.lambdaUpdate(ProductItemEntity.class));
+    }
+
+    /** 主档乐观锁与变更日志覆盖整批面辅料确认。 */
+    @Override
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.PRODUCT_ITEM_VALUE,
+            action = DataChangeLogActionEnum.UPDATE, targetDataId = "#args[0].id", operation = "确认款号用料")
+    public void confirmMaterial(ProductMaterialActionDTO input) {
+        changeConfirmation(input, true);
+    }
+
+    /** 反确认单独授权和记录，不能从普通编辑入口撤销。 */
+    @Override
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.PRODUCT_ITEM_VALUE,
+            action = DataChangeLogActionEnum.UPDATE, targetDataId = "#args[0].id", operation = "反确认款号用料")
+    public void unconfirmMaterial(ProductMaterialActionDTO input) {
+        changeConfirmation(input, false);
+    }
+
+    /** 只接受独立款或套装主档；内建子款不能绕过归属修改用料。 */
+    private void changeConfirmation(ProductMaterialActionDTO input, boolean confirm) {
+        var item = lock(input.getId(), input.getVersion(), null, null).get(input.getId());
+        check(!item.getDisabledFlag(), "已停用款号不可变更用料确认");
+        if (materials.confirm(item.getId(), input.getLineIds(), confirm)) touch(item);
+    }
+
+    /** 使用原款号版本、状态和审计链，在档案合并事务中切换可变用料行。 */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.PRODUCT_ITEM_VALUE,
+            action = DataChangeLogActionEnum.UPDATE, targetDataId = "#args[0]", operation = "物料合并重定向款号用料")
+    public void redirectMaterial(Long id, Integer version, Long previous, Long target, Integer targetVersion) {
+        // 不能绕过款号的独立维护权限或把套装内部子款当成可独立维护的档案。
+        fields.requireEdit(ITEM, "materials");
+        var style = lock(id, version, null, null).get(id);
+        check(!style.getDisabledFlag() && style.getOwnerSetId() == null, "不能重定向停用款号或内建子款的用料");
+        verifyMaterialChanges(style);
+        materials.redirectRows(id, previous, target, targetVersion);
+        touch(style);
+    }
+
     /** 在已授权的同步批次内按单款记录变更。 */
     @Override
     @Transactional(rollbackFor = Exception.class)
@@ -3658,8 +3945,15 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         fields.requireEdit(ITEM, "materials");
         var style = lock(id, version, null, null).get(id);
         check(!style.getDisabledFlag(), "已停用款号不可同步");
+        verifyMaterialChanges(style);
         materials.refresh(id, materialId, sourceVersion, snapshot);
         touch(style);
+    }
+
+    /** 来源同步、物料合并和样单回拷不能绕过款号的送审和审核锁。 */
+    private void verifyMaterialChanges(ProductItemEntity style) {
+        check(style.getQuoteCustomerId() == null, "请先撤回送审报价");
+        check(!Boolean.TRUE.equals(style.getApprovedFlag()), "款号已审核，请先撤审");
     }
     /** 独立授权的子表只替换本次提交的分组。 */
     private <T extends com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductTechDTO.TechLine> boolean techValues(
@@ -3678,7 +3972,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         return changed;
     }
 
-    private boolean syncTech(Long id, ProductItemUpdateDTO form) {
+    private boolean syncTech(Long id, ProductItemUpdateDTO form, boolean attachmentsApproved) {
         if (form.getMeasurements() == null && form.getCrafts() == null && form.getOperations() == null
                 && form.getAttachments() == null && form.getSizes() == null) return false;
         var old = techDao.selectById(id);
@@ -3690,6 +3984,11 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         changed |= techValues(id,"operations",form.getOperations(),next.getOperations());
         if (form.getMeasurements() != null && !Objects.equals(form.getMeasurements(), next.getMeasurements())) {
             fields.requireEdit(ITEM, "measurements");
+            // 已有部位移除或更名之前，核对本款所有客户尺寸引用。
+            if (old != null && old.getMeasurements() != null && !old.getMeasurements().isEmpty()) {
+                // 新增款号和首次建立尺寸表时没有旧部位，无需反查。
+                itemTech.checkCustomerPositions(id, form.getMeasurements());
+            }
             next.setMeasurements(form.getMeasurements());
             changed = true;
         }
@@ -3703,8 +4002,11 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             next.setOperations(form.getOperations());
             changed = true;
         }
-        if (form.getAttachments() != null && !Objects.equals(form.getAttachments(), next.getAttachments())) {
+        boolean changedFiles = form.getAttachments() != null && !Objects.equals(form.getAttachments(), next.getAttachments());
+        if (changedFiles) {
+            check(!attachmentsApproved, "技术附件已审核，请先撤审");
             fields.requireEdit(ITEM, "attachments");
+            requireView(ITEM, "attachments");
             next.setAttachments(form.getAttachments());
             changed = true;
         }
@@ -3717,18 +4019,39 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             }
         }
         if (!changed) return false;
-        if (form.getAttachments() != null) {
+        if (changedFiles) {
             var ids = new java.util.HashSet<Long>();
             for (var file : form.getAttachments()) {
                 check(file.matches("[1-9][0-9]{0,18}"), "技术附件编号无效");
                 try { check(ids.add(Long.valueOf(file)), "技术附件重复"); }
                 catch (NumberFormatException e) { throw failure(UserErrorCode.PARAM_ERROR, "技术附件编号无效"); }
             }
-            verifyFiles(ids);
+            var additions = ids.stream().filter(file -> old == null || old.getAttachments() == null
+                    || !old.getAttachments().contains(file.toString())).toList();
+            verifyNewFiles(additions, false);
+            super.baseMapper.retireAttachments(id);
+            if (!ids.isEmpty()) super.baseMapper.bindAttachments(id, ids);
         }
         check((old == null ? techDao.insert(next) : techDao.updateById(next)) == 1, "技术资料保存失败");
         return true;
     }
+    /** 按主键有序执行普通编辑，保留逐款版本检查、变更审计和整批回滚。 */
+    @Override
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    public void updateVolumes(ProductVolumeDTO input) {
+        requireView(ITEM, "volume");
+        fields.requireEdit(ITEM, "volume");
+        var rows = index(input.getRows(), ProductVolumeDTO.Row::getId);
+        for (var row : new java.util.TreeMap<>(rows).values()) {
+            var patch = new ProductItemUpdateDTO();
+            patch.setId(row.getId());
+            patch.setVersion(row.getVersion());
+            patch.setVolume(row.getVolume());
+            RequestUtil.recordSubmittedProperties(patch, Set.of("volume"));
+            auditedItems.getObject().update(patch);
+        }
+    }
+
     /** 按主键有序处理，任一版本过期整批回滚。 */
     @Override
     @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
@@ -3751,12 +4074,24 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             } else {
                 var detail = queryDetail(id, null);
                 var seen = new java.util.HashSet<String>();
-                var ids = rows.stream().map(ProductBatchDTO.Row::getFileId).filter(Objects::nonNull).distinct().toList();
-                var images = ids.isEmpty() ? List.<FileVO>of() : fileService.getFileListByIds(ids);
-                check(images.size() == ids.size() && images.stream().allMatch(image ->
-                        StringUtils.equalsAnyIgnoreCase(image.getFileType(), "jpg", "jpeg", "png", "webp")), "请上传有效的 JPG、PNG 或 WebP 图片");
+                var ids = rows.stream().filter(r -> !Integer.valueOf(5).equals(r.getImageType()))
+                        .map(ProductBatchDTO.Row::getFileId).filter(Objects::nonNull).distinct().toList();
+                if (!ids.isEmpty()) StpAdminUtil.checkPermission("product:item:pictures");
+                // 批量与普通上传共用 syncImages / syncColors 按新增引用校验权限和文件格式。
                 for (var row : rows) {
                     check(row.getVersion().equals(detail.getVersion()) && row.getFileId() != null, "款号版本或图片无效");
+                    if (Integer.valueOf(5).equals(row.getImageType())) {
+                        StpAdminUtil.checkPermission("product:item:importAttachments");
+                        requireView(ITEM, "attachments");
+                        fields.requireEdit(ITEM, "attachments");
+                        check(StringUtils.isBlank(row.getColorCode()), "技术附件不可指定款色");
+                        if (keys.add("attachments")) patch.setAttachments(new ArrayList<>(
+                                detail.getAttachments() == null ? List.of() : detail.getAttachments()));
+                        check(patch.getAttachments().size() < 20, "每款最多上传 20 个技术附件");
+                        patch.getAttachments().add(row.getFileId().toString());
+                        continue;
+                    }
+                    check(!Integer.valueOf(4).equals(row.getImageType()), "请指定有效的图片用途");
                     if (StringUtils.isNotBlank(row.getColorCode())) {
                         fields.requireEdit(ITEM, "colors");
                         check(detail.getColors() != null && seen.add("color/" + row.getColorCode()), "款色重复或无法查看");
@@ -3789,6 +4124,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
     @Override
     @Transactional(readOnly = true)
     public List<ProductItemVO> exportDetails(ProductItemQueryDTO query) {
+        if (query.getHasVolume() != null) requireView(ITEM, "volume");
         // 与分页保持相同的精确条码筛选权限。
         if (StringUtils.isNotEmpty(query.getBarcode())) {
             requireView(ITEM, "skus");
@@ -4221,5 +4557,190 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         changed |= pageDesign.saveRows(ITEM,owner,"customers",forms,forms.stream().map(r -> r.getId()).toList(),
                 requested.stream().map(r -> r.getId()).toList(),false);
         return changed;
+    }
+
+    /** 执行流程：校验已审核的独立款 -> 仍按普通更新限制字段、规格与来源 -> 记录强改。 */
+    @Override
+    @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
+    @DataChangeAudit(businessType=DataChangeLogBusinessTypeEnum.PRODUCT_ITEM_VALUE,
+            action=DataChangeLogActionEnum.UPDATE,targetDataId="#args[0].id",operation="强制修改已审款号")
+    public void forceUpdate(ProductItemUpdateDTO input) {
+        // 强改需要原修改资格，不绕过字段授权和开单后的规格约束。
+        requireAction("force");
+        requireAction("update");
+        updateAggregate(input,false,true);
+    }
+
+    /** 执行流程：按固定动作校验批次 -> 统一锁定来源和目标 -> 通过代理逐款审计。 */
+    @Override
+    @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
+    public void applyFlow(ProductBatchDTO input, ProductItemFlowEnum flow) {
+        // 只接收显式选中的版本，不允许由服务器搜索替代用户选择目标。
+        log.info("款号档案 - 批量流转, action: {}",flow);
+        var ids=input.getRows().stream().map(ProductBatchDTO.Row::getId).collect(Collectors.toCollection(TreeSet::new));
+        check(ids.size()==input.getRows().size(),"批次中存在重复款号");
+        if (flow==ProductItemFlowEnum.SYNC) {
+            // 同类同步必须另选来源，保证来源版本参与同一锁次序。
+            check(input.getSource()!=null && ids.add(input.getSource().getId()),"请选择不在目标中的来源款");
+            RequestUtil.requireOpenRoute("GET /openapi/product/item/{id}");
+            // 校验分类的独立查询资格，不允许通过同步结果探测隐藏的分类。
+            check(StpAdminUtil.hasPermission("product:category:query") && fields.canView("productCategory","name"),
+                    "缺少来源分类查看权");
+            RequestUtil.requireOpenRoute("GET /openapi/product/category/list");
+        }
+        if (flow==ProductItemFlowEnum.COLORS) {
+            // 限制本次新增明细规模，避免一次无界笛卡尔积。
+            check(input.getColorIds()!=null && (long)input.getColorIds().size()*ids.size()<=500
+                    && new HashSet<>(input.getColorIds()).size()==input.getColorIds().size(),"请选择不重复的颜色，款色组合最多500条");
+            RequestUtil.requireOpenRoute("GET /openapi/product/color/{id}");
+        }
+        if (flow==ProductItemFlowEnum.QUOTE || flow==ProductItemFlowEnum.UNQUOTE) {
+            // 送审是客户维度的待报价标记，不能从这里创建或作废报价单。
+            check(input.getCustomerId()!=null && canReadCustomers(),"请指定可见的款号客户");
+            requireView(ITEM_CUSTOMER,"customerId");
+            requireView(CustomerStatusEnum.RESOURCE_CUSTOMER,"name");
+            RequestUtil.requireOpenRoute("GET /openapi/customer/{id}");
+        }
+        // 拒绝越权或混入套装私有子款，整批锁定后再逐条执行业务变化。
+        var locked=super.baseMapper.lockItems(ids,scope());
+        check(locked.size()==ids.size() && locked.stream().noneMatch(row -> row.getOwnerSetId()!=null),
+                "款号不存在、属于套装内部或不可操作");
+        input.getRows().stream().sorted(Comparator.comparing(ProductBatchDTO.Row::getId))
+                .forEach(row -> auditedItems.getObject().applyFlowRow(row,input,flow));
+    }
+
+    /** 执行流程：重新读取目标版本 -> 按固定动作检查前置状态 -> 状态与版本一起保存。 */
+    @Override
+    @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
+    @DataChangeAudit(businessType=DataChangeLogBusinessTypeEnum.PRODUCT_ITEM_VALUE,
+            action=DataChangeLogActionEnum.UPDATE,targetDataId="#args[0].id",operation="款号流转")
+    public void applyFlowRow(ProductBatchDTO.Row row,ProductBatchDTO input,ProductItemFlowEnum flow) {
+        // 当前版和停用状态为全部动作的共同前置条件。
+        var item=lock(row.getId(),row.getVersion(),null,null).get(row.getId());
+        check(!item.getDisabledFlag(),"停用款号不能流转");
+        requireView(ITEM,"approvedFlag");
+        var patch=new ProductItemEntity();
+        var update=Wrappers.lambdaUpdate(ProductItemEntity.class)
+                .eq(ProductItemEntity::getApprovedFlag,item.getApprovedFlag())
+                .eq(ProductItemEntity::getDesignFlag,item.getDesignFlag());
+        if (flow!=ProductItemFlowEnum.UNQUOTE) {
+            // 报价处理中锁定状态和客户，同时加入更新谓词。
+            check(item.getQuoteCustomerId()==null,"请先撤回送审报价");
+            update.isNull(ProductItemEntity::getQuoteCustomerId);
+        }
+        switch (flow) {
+            case APPROVE, REVOKE -> {
+                // 独立授权，不从规格审价或普通修改推导。
+                boolean approve=flow==ProductItemFlowEnum.APPROVE;
+                check(item.getApprovedFlag()!=approve,"请只选择审核状态相符的款号");
+                patch.setApprovedFlag(approve);
+            }
+            case DESIGN, FORMALIZE -> {
+                // 保持既有身份与编码，已占用的正式款禁止退回设计。
+                requireView(ITEM,"designFlag");
+                boolean design=flow==ProductItemFlowEnum.DESIGN;
+                check(!item.getApprovedFlag() && item.getDesignFlag()!=design,"请先撤审并检查当前款号类型");
+                if (design) {
+                    check(!partDao.exists(Wrappers.lambdaQuery(ProductSetPartEntity.class)
+                            .eq(ProductSetPartEntity::getChildItemId,item.getId()).or()
+                            .eq(ProductSetPartEntity::getSetItemId,item.getId()))
+                            && !processCategoryDao.existsByItemId(item.getId())
+                            && !productItemRouteDao.existsByItemIdOrSubItemId(item.getId()),
+                            "套装组成、工序分类或工艺路线已引用，不能转回设计款");
+                    check(!super.baseMapper.usedByOrder(item.getId())
+                            && super.baseMapper.lockSkus(List.of(item.getId()),scope()).isEmpty(),
+                            "已有业务引用或规格，不能转回设计款");
+                }
+                patch.setDesignFlag(design);
+            }
+            case QUOTE, UNQUOTE -> {
+                // 按选定客户验证客户档案范围和真实款号关系，停用客户只允许撤销既有送审。
+                requireView(ITEM,"quoteSubmittedFlag","customers");
+                boolean submit=flow==ProductItemFlowEnum.QUOTE;
+                Long customer=input.getCustomerId();
+                check(customer!=null && canReadCustomers(),"请选择关联客户");
+                check(super.baseMapper.readCustomers(item.getId(),false,scope()).stream()
+                        .anyMatch(link -> customer.equals(link.getCustomerId())),"请选择本款关联客户");
+                check(customerArchives.lockByIds(List.of(customer)).stream()
+                        .anyMatch(c -> customer.equals(c.getId()) && (!submit
+                                || Objects.equals(c.getStatus(),CustomerStatusEnum.ENABLED.getValue()))),"客户不可选");
+                if (submit) patch.setQuoteCustomerId(customer);
+                else {
+                    // 禁止用其他客户撤回已提交记录。
+                    check(customer.equals(item.getQuoteCustomerId()),"请核对原送审客户");
+                    update.eq(ProductItemEntity::getQuoteCustomerId,customer).set(ProductItemEntity::getQuoteCustomerId,null);
+                }
+            }
+            case SYNC -> {
+                // 仅同步同一分类的款式说明，不复制定价、规格或审批信息。
+                check(!item.getApprovedFlag(),"请先撤审目标款");
+                requireView(ITEM,"categoryId","designDescription");
+                fields.requireEdit(ITEM,"designDescription");
+                var source=input.getSource();
+                var origin=lock(source.getId(),source.getVersion(),null,null).get(source.getId());
+                check(!origin.getDisabledFlag() && origin.getCategoryId()!=null
+                        && origin.getCategoryId().equals(item.getCategoryId()),"来源和目标须在同一款号分类");
+                check(super.baseMapper.lockCategory(origin.getCategoryId(),resolver.resolve(DataScopeTypeEnum.PRODUCT_CATEGORY))
+                        !=null,"分类不可用");
+                check(StringUtils.isNotBlank(origin.getDesignDescription()),"来源款式说明为空");
+                if (Objects.equals(origin.getDesignDescription(),item.getDesignDescription())) return;
+                // 用完整业务值而非局部补丁验证公司规则。
+                var next=BeanUtil.copy(item,ProductItemEntity.class);
+                next.setDesignDescription(origin.getDesignDescription());
+                pageDesign.validateRequired(ITEM,next,item);
+                patch.setDesignDescription(origin.getDesignDescription());
+            }
+            case COLORS -> {
+                // 通过原款色校验和动态明细保存，跳过已存在的同来源行。
+                check(!item.getApprovedFlag(),"请先撤审目标款");
+                if (!generateColors(item,input.getColorIds())) return;
+            }
+            default -> throw failure(UserErrorCode.PARAM_ERROR,"此操作不属于批量流转");
+        }
+        // 任意目标的旧状态或版本冲突均回滚整个批次。
+        persist(item,patch,update);
+    }
+
+    /** 执行流程：读取原有完整款色 -> 锁定并带入标准色 -> 复用原整组保存和行扩展校验。 */
+    private boolean generateColors(ProductItemEntity item,List<Long> ids) {
+        // 颜色及款号权限均要求当前有效。
+        requireView(ITEM,"colors");
+        fields.requireEdit(ITEM,"colors");
+        requireView("productColor","code","name");
+        var originals=super.baseMapper.readColors(item.getId(),false,scope());
+        var forms=new ArrayList<ProductItemColorUpdateDTO>(BeanUtil.copyList(originals,ProductItemColorUpdateDTO.class));
+        var codes=originals.stream().map(ProductItemColorEntity::getCode).collect(Collectors.toSet());
+        for (Long id : new TreeSet<>(ids)) {
+            // 按既有写范围复核来源，防止只读关联查看被用作改写资格。
+            check(super.baseMapper.lockColor(id,resolver.resolve(DataScopeTypeEnum.PRODUCT_COLOR))!=null,
+                    "所选颜色未审、停用或不适用");
+            if (originals.stream().anyMatch(color -> id.equals(color.getColorId()))) continue;
+            // 不覆盖历史同码手工色。
+            var color=standardColors.queryDetail(id);
+            check(codes.add(color.getCode()),"色号已被其他款色使用");
+            var form=new ProductItemColorUpdateDTO();
+            form.setColorId(id);
+            form.setCode(color.getCode());
+            form.setName(color.getName());
+            form.setSortOrder(forms.size()+1);
+            forms.add(form);
+        }
+        // 无新增时不触动版本和既有明细。
+        return forms.size()!=originals.size() && syncColors(item,forms,super.baseMapper.lockSkus(List.of(item.getId()),scope()));
+    }
+
+    /** 执行流程：按详情范围重读 -> 核对字段、目标和版本 -> 只记模拟操作，不发送数据。 */
+    @Override
+    public int previewTransfer(ProductDispatchDTO input,boolean dispatch) {
+        // 沿用原档案查询，拒绝只凭主键或隐藏名称发起预览。
+        var row=queryDetail(input.getId(),null);
+        if (!fields.canView("productItem","name") || !input.getVersion().equals(row.getVersion())
+                || (dispatch && (input.getTarget()==null || input.getTarget().isBlank()))) {
+            // 日志不含用户填写的目标或业务内容。
+            log.error("产品档案 - 模拟校验失败, id: {}",input.getId());
+            throw new BusinessException(UserErrorCode.PARAM_ERROR,"请核对档案版本、名称权限和模拟接收方");
+        }
+        log.info("产品档案 - 模拟校验通过, id: {}",input.getId());
+        return 1;
     }
 }

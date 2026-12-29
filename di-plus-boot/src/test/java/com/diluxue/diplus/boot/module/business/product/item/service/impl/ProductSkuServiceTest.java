@@ -15,6 +15,8 @@ import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.boot.module.business.product.item.controller.admin.ProductBarcodeController;
 import com.diluxue.diplus.boot.module.business.product.item.controller.admin.ProductItemController;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao;
+import com.diluxue.diplus.boot.module.business.product.item.dao.ProductPriceHistoryDao;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductPriceHistoryEntity;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductSetSkuDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductSkuDao;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductBarcodeAddDTO;
@@ -75,7 +77,7 @@ class ProductSkuServiceTest {
     /** 以真实登记规则核对同名字段的授权隔离。 */
     private final FieldAccess fields = new FieldAccess(ProductBarcodeVO.class, ProductBarcodeVO.Create.class,
             ProductBarcodeAddDTO.class, ProductBarcodeUpdateDTO.class, ProductBarcodeExcelVO.class,
-            ProductSkuVO.class, ProductPriceVO.class, ProductPriceVO.Create.class, ProductPriceAddDTO.class,
+            ProductSkuVO.class, ProductPriceVO.class, ProductPriceVO.Previous.class, ProductPriceVO.Create.class, ProductPriceAddDTO.class,
             ProductPriceUpdateDTO.class, ProductPriceExcelVO.class);
 
     /** 关联权限和版本均通过父档复核。 */
@@ -395,6 +397,70 @@ class ProductSkuServiceTest {
         assertEquals(0, entry.generateSkus(action));
         assertEquals(0, entry.updatePrices(action));
         verifyNoInteractions(skus);
+    }
+
+    /** 批量改价先校验整批 -> 拒绝跨款、重复、过期和已审行 -> 零价可写，等值不改版。 */
+    @Test
+    void batchPriceRevalidatesEveryTargetBeforeUpdates() {
+        // 初始化主从表元数据，走与普通规格编辑一致的条件更新。
+        var assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "batch-prices");
+        TableInfoHelper.initTableInfo(assistant, ProductSkuEntity.class);
+        TableInfoHelper.initTableInfo(assistant, ProductItemEntity.class);
+        var access = mock(FieldAccess.class);
+        when(access.canView(anyString(), anyString())).thenReturn(true);
+        var scopes = mock(DataScopeOperations.class);
+        when(scopes.update(ArgumentMatchers.<LambdaUpdateWrapper<ProductItemEntity>>any(), any(), any()))
+                .thenAnswer(call -> call.getArgument(0));
+        var entry = new ProductItemServiceImpl(null, null, null, null, null,
+                skus, null, null, null, null, null, access, resolver, scopes, null);
+        ReflectionTestUtils.setField(entry, "baseMapper", items);
+        var history = mock(ProductPriceHistoryDao.class);
+        ReflectionTestUtils.setField(entry, "priceHistory", history);
+        // 第二条是已审核行，任何错误都不能提前写入第一条。
+        var batch = new ProductPriceUpdateDTO.Batch();
+        batch.setItemId(10L);
+        var selected = new ProductPriceUpdateDTO.Approval();
+        selected.setItemId(10L);
+        selected.setId(20L);
+        selected.setVersion(3);
+        var other = new ProductPriceUpdateDTO.Approval();
+        other.setId(21L);
+        other.setVersion(4);
+        other.setItemId(11L);
+        batch.setTargets(List.of(selected, other));
+        try (var grants = mockStatic(StpAdminUtil.class)) {
+            // 禁止空改、跨款、已审、重复及过期版本。
+            assertThrows(BusinessException.class, () -> entry.updateBatchPrices(batch));
+            batch.setOutPrice(BigDecimal.ZERO);
+            assertThrows(BusinessException.class, () -> entry.updateBatchPrices(batch));
+            other.setItemId(10L);
+            assertThrows(BusinessException.class, () -> entry.updateBatchPrices(batch));
+            batch.setTargets(List.of(selected, selected));
+            assertThrows(BusinessException.class, () -> entry.updateBatchPrices(batch));
+            batch.setTargets(List.of(selected));
+            selected.setVersion(2);
+            assertThrows(BusinessException.class, () -> entry.updateBatchPrices(batch));
+            selected.setVersion(3);
+            // 当前零价等于输入，不更新数据库。
+            entry.updateBatchPrices(batch);
+            verifyNoInteractions(skus);
+            verifyNoInteractions(history);
+            when(history.insert(any(ProductPriceHistoryEntity.class))).thenAnswer(call -> {
+                ProductPriceHistoryEntity previous = call.getArgument(0);
+                assertEquals(20L, previous.getSkuId());
+                assertEquals(BigDecimal.ONE, previous.getOutPrice());
+                assertEquals(3, previous.getSourceVersion());
+                return 1;
+            });
+            // 从正单价改为零元，与未填写价格区分。
+            first.setOutPrice(BigDecimal.ONE);
+            when(skus.update(any(), any())).thenReturn(1);
+            when(items.update(any(), any())).thenReturn(1);
+            entry.updateBatchPrices(batch);
+            verify(skus).update(any(), any());
+            verify(history).insert(any(ProductPriceHistoryEntity.class));
+            verify(items).update(any(), any());
+        }
     }
 
     /** 执行流程：已停用的未定价规格被单据引用 -> 拒绝换子款 -> 仍可修正旧条码。 */

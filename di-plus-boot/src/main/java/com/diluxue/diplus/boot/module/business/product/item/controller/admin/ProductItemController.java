@@ -1,10 +1,13 @@
 package com.diluxue.diplus.boot.module.business.product.item.controller.admin;
 
+import com.diluxue.diplus.boot.module.business.product.common.domain.dto.ProductDispatchDTO;
+import com.diluxue.diplus.boot.module.business.product.item.constant.ProductItemFlowEnum;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import jakarta.annotation.Resource;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemExcelVO;
 import com.diluxue.diplus.base.common.util.ExcelUtil;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductBatchDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductVolumeDTO;
 import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemImporter;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemImportDTO;
 import com.diluxue.diplus.base.module.support.excelimport.domain.dto.ExcelImportRequestDTO;
@@ -23,6 +26,8 @@ import com.diluxue.diplus.base.common.domain.ResponseDTO;
 import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
 import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemActionDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductMaterialActionDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductSampleMaterialDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemAddDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemQueryDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemUpdateDTO;
@@ -156,6 +161,139 @@ public class ProductItemController {
         service.update(input);
         // 事务成功后无须回传业务数据
         pageDesign.notifySuccess("productItem","update",java.util.List.of(input.getId()));
+        return ResponseDTO.ok();
+    }
+
+    /** 审核款图，整体提交成功后再发出更新通知。 */
+    @PutMapping("/images/approve")
+    @SaCheckPermission(value = {"product:item:query", "product:item:imagesApprove"}, type = "admin", mode = SaMode.AND)
+    @Operation(summary = "审核款图")
+    @OperateLog(recordResponseData = false)
+    @RepeatSubmit
+    public ResponseDTO<Void> updateImagesApprove(@Valid @RequestBody ProductItemActionDTO input) {
+        service.reviewGroup(input, "images", true);
+        pageDesign.notifySuccess("productItem", "update", List.of(input.getId()));
+        return ResponseDTO.ok();
+    }
+
+    /** 撤审款图，整体提交成功后再发出更新通知。 */
+    @PutMapping("/images/revoke")
+    @SaCheckPermission(value = {"product:item:query", "product:item:imagesRevoke"}, type = "admin", mode = SaMode.AND)
+    @Operation(summary = "撤审款图")
+    @OperateLog(recordResponseData = false)
+    @RepeatSubmit
+    public ResponseDTO<Void> updateImagesRevoke(@Valid @RequestBody ProductItemActionDTO input) {
+        service.reviewGroup(input, "images", false);
+        pageDesign.notifySuccess("productItem", "update", List.of(input.getId()));
+        return ResponseDTO.ok();
+    }
+
+    /** 审核套装组成，整体提交成功后再发出更新通知。 */
+    @PutMapping("/parts/approve")
+    @SaCheckPermission(value = {"product:item:query", "product:item:partsApprove"}, type = "admin", mode = SaMode.AND)
+    @Operation(summary = "审核套装组成")
+    @OperateLog(recordResponseData = false)
+    @RepeatSubmit
+    public ResponseDTO<Void> updatePartsApprove(@Valid @RequestBody ProductItemActionDTO input) {
+        service.reviewGroup(input, "parts", true);
+        pageDesign.notifySuccess("productItem", "update", List.of(input.getId()));
+        return ResponseDTO.ok();
+    }
+
+    /** 撤审套装组成，整体提交成功后再发出更新通知。 */
+    @PutMapping("/parts/revoke")
+    @SaCheckPermission(value = {"product:item:query", "product:item:partsRevoke"}, type = "admin", mode = SaMode.AND)
+    @Operation(summary = "撤审套装组成")
+    @OperateLog(recordResponseData = false)
+    @RepeatSubmit
+    public ResponseDTO<Void> updatePartsRevoke(@Valid @RequestBody ProductItemActionDTO input) {
+        service.reviewGroup(input, "parts", false);
+        pageDesign.notifySuccess("productItem", "update", List.of(input.getId()));
+        return ResponseDTO.ok();
+    }
+
+    /** 审核技术附件，整体提交成功后再发出更新通知。 */
+    @PutMapping("/attachments/approve")
+    @SaCheckPermission(value = {"product:item:query", "product:item:attachmentsApprove"}, type = "admin", mode = SaMode.AND)
+    @Operation(summary = "审核技术附件")
+    @OperateLog(recordResponseData = false)
+    @RepeatSubmit
+    public ResponseDTO<Void> updateAttachmentsApprove(@Valid @RequestBody ProductItemActionDTO input) {
+        service.reviewGroup(input, "attachments", true);
+        pageDesign.notifySuccess("productItem", "update", List.of(input.getId()));
+        return ResponseDTO.ok();
+    }
+
+    /** 撤审技术附件，整体提交成功后再发出更新通知。 */
+    @PutMapping("/attachments/revoke")
+    @SaCheckPermission(value = {"product:item:query", "product:item:attachmentsRevoke"}, type = "admin", mode = SaMode.AND)
+    @Operation(summary = "撤审技术附件")
+    @OperateLog(recordResponseData = false)
+    @RepeatSubmit
+    public ResponseDTO<Void> updateAttachmentsRevoke(@Valid @RequestBody ProductItemActionDTO input) {
+        service.reviewGroup(input, "attachments", false);
+        pageDesign.notifySuccess("productItem", "update", List.of(input.getId()));
+        return ResponseDTO.ok();
+    }
+
+    /** 审核款号用料，整体提交成功后再发出更新通知。 */
+    @PutMapping("/material/approve")
+    @SaCheckPermission(value = {"product:item:query", "product:item:materialApprove"}, type = "admin", mode = SaMode.AND)
+    @Operation(summary = "审核款号用料")
+    @OperateLog(recordResponseData = false)
+    @RepeatSubmit
+    public ResponseDTO<Void> updateMaterialApprove(@Valid @RequestBody ProductMaterialActionDTO input) {
+        service.reviewMaterial(input, true);
+        pageDesign.notifySuccess("productItem", "update", List.of(input.getId()));
+        return ResponseDTO.ok();
+    }
+
+    /** 撤审款号用料，整体提交成功后再发出更新通知。 */
+    @PutMapping("/material/revoke")
+    @SaCheckPermission(value = {"product:item:query", "product:item:materialRevoke"}, type = "admin", mode = SaMode.AND)
+    @Operation(summary = "撤审款号用料")
+    @OperateLog(recordResponseData = false)
+    @RepeatSubmit
+    public ResponseDTO<Void> updateMaterialRevoke(@Valid @RequestBody ProductMaterialActionDTO input) {
+        service.reviewMaterial(input, false);
+        pageDesign.notifySuccess("productItem", "update", List.of(input.getId()));
+        return ResponseDTO.ok();
+    }
+
+    /** 从已审样品订单复制实际选中用料，拒绝客户端替换源字段。 */
+    @PutMapping("/material/sample")
+    @SaCheckPermission(value = {"product:item:query", "product:item:update", "product:item:importSample",
+            "sample:order:query"}, type = "admin", mode = SaMode.AND)
+    @Operation(summary = "回拷已审样单用料")
+    @OperateLog(recordResponseData = false)
+    @RepeatSubmit
+    public ResponseDTO<Void> updateSampleMaterials(@Valid @RequestBody ProductSampleMaterialDTO input) {
+        service.copySampleMaterials(input);
+        pageDesign.notifySuccess("productItem", "update", List.of(input.getId()));
+        return ResponseDTO.ok();
+    }
+
+    /** 确认选中的款号面辅料，成功后刷新关联页面。 */
+    @PutMapping("/material/confirm")
+    @SaCheckPermission(value = {"product:item:query", "product:item:confirmMaterial"}, type = "admin", mode = SaMode.AND)
+    @Operation(summary = "确认款号用料")
+    @OperateLog(recordResponseData = false)
+    @RepeatSubmit
+    public ResponseDTO<Void> updateMaterialConfirmation(@Valid @RequestBody ProductMaterialActionDTO input) {
+        service.confirmMaterial(input);
+        pageDesign.notifySuccess("productItem", "update", List.of(input.getId()));
+        return ResponseDTO.ok();
+    }
+
+    /** 反确认选中的款号面辅料，批内任一行失败则整批回滚。 */
+    @PutMapping("/material/unconfirm")
+    @SaCheckPermission(value = {"product:item:query", "product:item:unconfirmMaterial"}, type = "admin", mode = SaMode.AND)
+    @Operation(summary = "反确认款号用料")
+    @OperateLog(recordResponseData = false)
+    @RepeatSubmit
+    public ResponseDTO<Void> updateMaterialRevocation(@Valid @RequestBody ProductMaterialActionDTO input) {
+        service.unconfirmMaterial(input);
+        pageDesign.notifySuccess("productItem", "update", List.of(input.getId()));
         return ResponseDTO.ok();
     }
 
@@ -346,10 +484,22 @@ public class ProductItemController {
         return ResponseDTO.ok();
     }
 
+    @PutMapping("/volumes")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"product:item:query", "product:item:update"}, type = "admin", mode = SaMode.AND)
+    @Operation(summary = "批量填写款号体积")
+    @OperateLog(recordResponseData = false)
+    public ResponseDTO<Void> updateVolumes(@Valid @RequestBody ProductVolumeDTO input) {
+        service.updateVolumes(input);
+        pageDesign.notifySuccess("productItem", "updateVolumes", input.getRows().stream().map(ProductVolumeDTO.Row::getId).toList());
+        return ResponseDTO.ok();
+    }
+
     @PutMapping("/pictures")
     @RepeatSubmit
-    @SaCheckPermission(value = {"product:item:pictures","product:item:query","product:item:update","support:file:upload"}, type = "admin")
-    @Operation(summary = "批量导入款式图与款色图")
+    @SaCheckPermission(value = {"product:item:query","product:item:update","support:file:upload"}, type = "admin")
+    @Operation(summary = "批量导入款式图、款色图和技术附件")
+    @OperateLog(recordResponseData = false)
     public ResponseDTO<Void> updatePictures(@Valid @RequestBody ProductBatchDTO input) {
         service.batch(input, true);
         pageDesign.notifySuccess("productItem","updatePictures",input.getRows().stream().map(row -> row.getId()).toList());
@@ -390,5 +540,124 @@ public class ProductItemController {
         rowWorkbook.scopeProductRows(detail,section,skuId,true);
         return ResponseDTO.ok(rowWorkbook.previewRows(com.diluxue.diplus.boot.module.system.design.PageModule.productItem,
                 section,detail,detail.getVersion(),file));
+    }
+
+    /** 执行流程：校验设计转正授权和输入 -> 事务执行 -> 返回空成功响应。 */
+    @PutMapping("/formalizations")
+    @Operation(summary = "设计转正")
+    @SaCheckPermission(value = {"product:item:query", "product:item:formalize"}, type = "admin")
+    @RepeatSubmit
+    @OperateLog(recordResponseData = false)
+    public ResponseDTO<Void> executeFormalize(@Valid @RequestBody ProductBatchDTO input) {
+        // 版本与范围由款号服务逐一复核。
+        service.applyFlow(input, ProductItemFlowEnum.FORMALIZE);
+        return ResponseDTO.ok();
+    }
+
+    /** 执行流程：校验转设计款授权和输入 -> 事务执行 -> 返回空成功响应。 */
+    @PutMapping("/designs")
+    @Operation(summary = "转设计款")
+    @SaCheckPermission(value = {"product:item:query", "product:item:design"}, type = "admin")
+    @RepeatSubmit
+    @OperateLog(recordResponseData = false)
+    public ResponseDTO<Void> executeDesign(@Valid @RequestBody ProductBatchDTO input) {
+        // 版本与范围由款号服务逐一复核。
+        service.applyFlow(input, ProductItemFlowEnum.DESIGN);
+        return ResponseDTO.ok();
+    }
+
+    /** 执行流程：校验批量审核款号授权和输入 -> 事务执行 -> 返回空成功响应。 */
+    @PutMapping("/approvals")
+    @Operation(summary = "批量审核款号")
+    @SaCheckPermission(value = {"product:item:query", "product:item:batchApprove"}, type = "admin")
+    @RepeatSubmit
+    @OperateLog(recordResponseData = false)
+    public ResponseDTO<Void> batchApprove(@Valid @RequestBody ProductBatchDTO input) {
+        // 版本与范围由款号服务逐一复核。
+        service.applyFlow(input, ProductItemFlowEnum.APPROVE);
+        return ResponseDTO.ok();
+    }
+
+    /** 执行流程：校验批量撤审款号授权和输入 -> 事务执行 -> 返回空成功响应。 */
+    @PutMapping("/revocations")
+    @Operation(summary = "批量撤审款号")
+    @SaCheckPermission(value = {"product:item:query", "product:item:batchRevoke"}, type = "admin")
+    @RepeatSubmit
+    @OperateLog(recordResponseData = false)
+    public ResponseDTO<Void> batchRevoke(@Valid @RequestBody ProductBatchDTO input) {
+        // 版本与范围由款号服务逐一复核。
+        service.applyFlow(input, ProductItemFlowEnum.REVOKE);
+        return ResponseDTO.ok();
+    }
+
+    /** 执行流程：校验送审报价授权和输入 -> 事务执行 -> 返回空成功响应。 */
+    @PutMapping("/quotations")
+    @Operation(summary = "送审报价")
+    @SaCheckPermission(value = {"product:item:query", "product:item:quote", "customer:archive:query"}, type = "admin")
+    @RepeatSubmit
+    @OperateLog(recordResponseData = false)
+    public ResponseDTO<Void> executeQuote(@Valid @RequestBody ProductBatchDTO input) {
+        // 版本与范围由款号服务逐一复核。
+        service.applyFlow(input, ProductItemFlowEnum.QUOTE);
+        return ResponseDTO.ok();
+    }
+
+    /** 执行流程：校验撤回送审报价授权和输入 -> 事务执行 -> 返回空成功响应。 */
+    @PutMapping("/quotation-withdrawals")
+    @Operation(summary = "撤回送审报价")
+    @SaCheckPermission(value = {"product:item:query", "product:item:unquote", "customer:archive:query"}, type = "admin")
+    @RepeatSubmit
+    @OperateLog(recordResponseData = false)
+    public ResponseDTO<Void> executeUnquote(@Valid @RequestBody ProductBatchDTO input) {
+        // 版本与范围由款号服务逐一复核。
+        service.applyFlow(input, ProductItemFlowEnum.UNQUOTE);
+        return ResponseDTO.ok();
+    }
+
+    /** 执行流程：校验同步同类款授权和输入 -> 事务执行 -> 返回空成功响应。 */
+    @PutMapping("/peers")
+    @Operation(summary = "同步同类款")
+    @SaCheckPermission(value = {"product:item:query", "product:item:syncPeers", "product:item:update"}, type = "admin")
+    @RepeatSubmit
+    @OperateLog(recordResponseData = false)
+    public ResponseDTO<Void> executePeerSync(@Valid @RequestBody ProductBatchDTO input) {
+        // 版本与范围由款号服务逐一复核。
+        service.applyFlow(input, ProductItemFlowEnum.SYNC);
+        return ResponseDTO.ok();
+    }
+
+    /** 执行流程：校验生成款色授权和输入 -> 事务执行 -> 返回空成功响应。 */
+    @PutMapping("/generated-colors")
+    @Operation(summary = "生成款色")
+    @SaCheckPermission(value = {"product:item:query", "product:item:generateColors", "product:color:query", "product:item:update"}, type = "admin")
+    @RepeatSubmit
+    @OperateLog(recordResponseData = false)
+    public ResponseDTO<Void> generateColors(@Valid @RequestBody ProductBatchDTO input) {
+        // 版本与范围由款号服务逐一复核。
+        service.applyFlow(input, ProductItemFlowEnum.COLORS);
+        return ResponseDTO.ok();
+    }
+
+    /** 执行流程：校验强制修改款号授权和输入 -> 事务执行 -> 返回空成功响应。 */
+    @PutMapping("/corrections")
+    @Operation(summary = "强制修改款号")
+    @SaCheckPermission(value = {"product:item:query", "product:item:force", "product:item:update"}, type = "admin")
+    @RepeatSubmit
+    @OperateLog(recordResponseData = false)
+    public ResponseDTO<Void> executeCorrection(@Valid @RequestBody ProductItemUpdateDTO input) {
+        // 版本与范围由款号服务逐一复核。
+        service.forceUpdate(input);
+        return ResponseDTO.ok();
+    }
+
+    /** 执行流程：校验独立授权 -> 服务核验当前记录 -> 只返回模拟发送条数。 */
+    @PostMapping("/dispatch-preview")
+    @Operation(summary = "模拟发送")
+    @SaCheckPermission(value = {"product:item:query", "product:item:send"}, type = "admin")
+    @RepeatSubmit
+    @OperateLog(recordResponseData = false)
+    public ResponseDTO<Integer> previewDispatch(@Valid @RequestBody ProductDispatchDTO input) {
+        // 只生成本次模拟的记录数量。
+        return ResponseDTO.ok(service.previewTransfer(input,true));
     }
 }

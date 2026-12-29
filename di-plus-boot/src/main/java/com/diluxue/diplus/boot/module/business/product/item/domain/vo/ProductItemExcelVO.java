@@ -174,4 +174,7 @@ public class ProductItemExcelVO {
     @ExcelProperty("指定加工厂")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "factories")
     private String factories;
+    @ExcelProperty("款号体积")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "volume")
+    private String volume;
 }

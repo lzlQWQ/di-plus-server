@@ -63,8 +63,29 @@
             UNION ALL
             SELECT c.item_id, c.deleted, #{colors} readable FROM product_item_color c
             JOIN file f ON f.id=c.garment_file_id WHERE f.file_key=#{fileKey}
+            UNION ALL
+            SELECT a.item_id, a.deleted, #{attachments} readable FROM product_item_attachment a
+            JOIN file f ON f.id=a.file_id WHERE f.file_key=#{fileKey}
         ) r
         LEFT JOIN product_item p ON p.id=r.item_id AND p.deleted=0 <include refid="scope"/>
+    </select>
+
+    <update id="retireAttachments">
+        UPDATE product_item_attachment SET deleted=1 WHERE item_id=#{itemId} AND deleted=0
+    </update>
+    <insert id="bindAttachments">
+        INSERT INTO product_item_attachment (item_id,file_id) VALUES
+        <foreach collection="ids" item="key" separator=",">(#{itemId},#{key})</foreach>
+        ON DUPLICATE KEY UPDATE deleted=0
+    </insert>
+    <select id="materialSources" resultType="java.lang.Long">
+        SELECT p.id FROM material_item p
+        WHERE p.deleted=0 AND p.accessory_flag=#{accessory}
+        AND p.id IN <foreach collection="ids" item="key" open="(" separator="," close=")">#{key}</foreach>
+        <if test="active">AND p.disabled_flag=0</if>
+        <include refid="scope"/>
+        ORDER BY p.id
+        <if test="lock">FOR UPDATE</if>
     </select>
 
     <!-- 仅公开独立款与套装，条码搜索同样限定归属 -->
@@ -83,6 +104,7 @@
             <when test="header.field == 'productYear'">p.product_year</when>
             <when test="header.field == 'tagPrice'">p.tag_price</when>
             <when test="header.field == 'outPrice'">p.out_price</when>
+            <when test="header.field == 'volume'">p.volume</when>
             <when test="header.field == 'disabledFlag'">p.disabled_flag</when>
             <when test="header.field == 'createByName'">(SELECT u.real_name FROM `user` u WHERE u.id=p.create_by AND u.deleted=0)</when>
             <when test="header.field == 'updateByName'">(SELECT u.real_name FROM `user` u WHERE u.id=p.update_by AND u.deleted=0)</when>
@@ -92,7 +114,7 @@
     </sql>
 
     <select id="queryPage" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemVO">
-        SELECT p.* FROM product_item p
+        SELECT p.*, (p.quote_customer_id IS NOT NULL) AS quote_submitted_flag FROM product_item p
         WHERE p.deleted = 0 AND p.owner_set_id IS NULL
         <foreach collection="filters" item="f">
             <choose>
@@ -140,6 +162,9 @@
         <if test="q.sizeGroupId != null">AND p.size_group_id = #{q.sizeGroupId}</if>
         <if test="q.disabledFlag != null">AND p.disabled_flag = #{q.disabledFlag}</if>
         <if test="q.setFlag != null">AND p.set_flag = #{q.setFlag}</if>
+        <if test="q.hasVolume != null">
+            AND p.volume IS <if test="q.hasVolume">NOT</if> NULL
+        </if>
         <if test="q.factoryId != null">
             AND EXISTS (SELECT 1 FROM product_item_factory d
                 JOIN partner_archive a ON a.id = d.factory_id AND a.archive_type = 2 AND a.deleted = 0
@@ -193,6 +218,23 @@
             WHERE deleted = 0 AND design_no IS NOT NULL
             AND REGEXP_REPLACE(design_no, '[[:space:]]+', '') = #{number}
             <if test="id != null">AND id != #{id}</if>)
+    </select>
+
+    <!-- 导入只读预检，写入时仍在公司锁内按行复核，避免预检后发生并发抢占。 -->
+    <select id="occupiedDesignNumbers" resultType="String">
+        SELECT DISTINCT REGEXP_REPLACE(design_no, '[[:space:]]+', '')
+        FROM product_item
+        WHERE deleted = 0 AND design_no IS NOT NULL
+        AND REGEXP_REPLACE(design_no, '[[:space:]]+', '') IN
+        <foreach collection="numbers" item="number" open="(" separator="," close=")">#{number}</foreach>
+    </select>
+
+    <select id="importLeaves" resultType="Long">
+        SELECT p.id FROM product_category p
+        WHERE p.deleted = 0 AND p.id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+        <include refid="scope"/>
+        AND NOT EXISTS (SELECT 1 FROM product_category child WHERE child.parent_id = p.id AND child.deleted = 0)
     </select>
 
     <select id="customerConflict" resultType="boolean">
@@ -523,18 +565,38 @@
         </choose>
         ORDER BY v.sort_order DESC, v.id
     </select>
+    <!-- 反向完整性检查只返回占用状态，禁止泄露无权款号。 -->
+    <select id="hasActiveMaterialReference" resultType="boolean" useCache="false" flushCache="true">
+        SELECT EXISTS(SELECT 1 FROM product_item_material line
+            JOIN product_item p ON p.id=line.item_id AND p.deleted=0
+            WHERE line.deleted=0 AND line.material_id=#{id} FOR SHARE)
+    </select>
     <select id="materialTargets" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity">
         SELECT p.id,p.version,p.code,p.name FROM product_item p
         WHERE p.deleted=0 AND p.owner_set_id IS NULL AND p.disabled_flag=0
         <include refid="scope"/>
         AND EXISTS (SELECT 1 FROM product_item_material r WHERE r.item_id=p.id AND r.deleted=0
-                    AND r.material_id=#{id} AND r.source_version &lt; #{version})
+                    AND r.material_id=#{id}
+                    <if test="version != null">AND r.source_version &lt; #{version}</if>)
         ORDER BY p.id
     </select>
     <select id="materialRevisions" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemMaterialEntity">
         SELECT r.id,r.version FROM product_item_material r JOIN product_item p ON p.id=r.item_id
         WHERE p.id=#{id} AND p.deleted=0 AND r.deleted=0
         <include refid="scope"/>
+    </select>
+    <!-- 只记录可见组成的版本变化。独立款有自己的日志，内建子款附在所属套装。 -->
+    <select id="partRevisions" resultType="string">
+        SELECT CONCAT(d.id, ':', d.version, ':', IF(child.owner_set_id IS NULL, 0, child.version))
+        FROM product_set_part d
+        JOIN product_item p ON p.id=d.set_item_id AND p.deleted=0 AND p.set_flag=1
+        JOIN product_item child ON child.id=d.child_item_id AND child.deleted=0
+        WHERE p.id=#{id} AND d.deleted=0 AND (child.owner_set_id IS NULL OR child.owner_set_id=p.id)
+        <include refid="scope"/>
+        <include refid="com.diluxue.diplus.boot.module.system.design.PageRecordDao.productSourceScope">
+            <property name="sourceAlias" value="child"/>
+        </include>
+        ORDER BY d.id
     </select>
     <select id="validProductYear" resultType="boolean">
         SELECT EXISTS(SELECT 1 FROM dict_data d JOIN dict g ON g.id=d.dict_id
@@ -574,6 +636,8 @@
     <!-- 删除校验只返回是否占用，覆盖所有未删除单据，不返回跨范围的单号。 -->
     <select id="usedByOrder" resultType="boolean" flushCache="true" useCache="false">
         SELECT EXISTS(SELECT 1 FROM sample_document WHERE deleted=0 AND style_id=#{id} FOR SHARE)
+            OR EXISTS(SELECT 1 FROM order_project_line l JOIN order_project p ON p.id=l.document_id
+                  WHERE l.style_id=#{id} AND l.deleted=0 AND p.deleted=0 AND p.status!='CANCELLED' FOR SHARE)
             OR EXISTS(SELECT 1 FROM material_item WHERE deleted=0 AND bind_item_id=#{id} FOR SHARE)
             OR EXISTS(SELECT 1 FROM product_item_tech_line WHERE deleted=0 AND item_id=#{id} FOR SHARE)
             OR EXISTS(SELECT 1 FROM trade_order_line d JOIN trade_order h ON h.id = d.order_id

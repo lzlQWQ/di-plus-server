@@ -61,4 +61,5 @@ public class ProductItemImportDTO {
     private String attachments;
     /** 指定加工厂。 */
     private String factories;
+    private String volume;
 }

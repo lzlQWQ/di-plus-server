@@ -3,6 +3,7 @@ package com.diluxue.diplus.boot.module.business.product.item.service;
 import com.diluxue.diplus.boot.module.business.automation.service.AutomationService;
 import com.diluxue.diplus.boot.module.business.automation.service.AutomationService.Key;
 import com.diluxue.diplus.boot.module.business.automation.service.AutomationService.Option;
+import com.diluxue.diplus.boot.module.business.order.service.impl.OrderBomPolicies;
 import java.math.BigDecimal;
 import java.util.List;
 import org.springframework.stereotype.Component;
@@ -32,6 +33,8 @@ public final class ProductItemPolicies implements AutomationService.Policies {
             "款号用料及配色分码适用，填 0 不限制", BigDecimal.ZERO).range("0", "100", "8").zeroDisables();
     static final Key<Boolean> SIZES = Key.flag("mateBomSaveDefaultSizeQty", BOM, "新增用料默认分码",
             "空白单耗取本款最近已审核报价的同物料合计，按启用款码写入配色分码，已填单耗优先");
+    public static final Key<Boolean> CONFIRM = Key.flag("orderBomConfirmState", BOM, "新增用料自动确认",
+            "仅确认款号和生产单本次新增的用料，须同时启用备料确认并具备对应确认权限").requires(OrderBomPolicies.CONFIRM);
 
     /** 沿用原系统拼接枚举，未选择的段不参与补位。 */
     private static Key<String> part(int index) {
@@ -49,6 +52,6 @@ public final class ProductItemPolicies implements AutomationService.Policies {
     @Override
     public List<Key<?>> keys() {
         return List.of(LEAF, CUSTOMER, DESIGN, NAME, PARTS.get(0), WIDTHS.get(0), PARTS.get(1), WIDTHS.get(1),
-                PARTS.get(2), WIDTHS.get(2), SERIAL, FROZEN, FABRIC, ACCESSORY, SIZES);
+                PARTS.get(2), WIDTHS.get(2), SERIAL, FROZEN, FABRIC, ACCESSORY, SIZES, CONFIRM);
     }
 }

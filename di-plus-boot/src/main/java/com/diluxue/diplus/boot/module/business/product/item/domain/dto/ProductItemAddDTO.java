@@ -318,6 +318,12 @@ public class ProductItemAddDTO {
     @Digits(integer = 14, fraction = 4)
     private BigDecimal bulkPrice;
 
+    /** 款号体积。 */
+    @FieldProperty
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @PositiveOrZero @Digits(integer = 14, fraction = 4)
+    private BigDecimal volume;
+
     /** 款号面辅料明细，省略保留，空列表清空。 */
     @FieldProperty
     @AuditField(policy = AuditFieldPolicy.IGNORE)

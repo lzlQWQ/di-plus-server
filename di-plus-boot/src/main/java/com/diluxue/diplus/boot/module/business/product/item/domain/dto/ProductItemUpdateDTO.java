@@ -334,6 +334,13 @@ public class ProductItemUpdateDTO {
     @Digits(integer = 14, fraction = 4, groups = FieldAccess.Update.class)
     private BigDecimal bulkPrice;
 
+    /** 款号体积。 */
+    @FieldProperty
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @PositiveOrZero(groups = FieldAccess.Update.class)
+    @Digits(integer = 14, fraction = 4, groups = FieldAccess.Update.class)
+    private BigDecimal volume;
+
     /** 乐观锁版本号。 */
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
     @NotNull

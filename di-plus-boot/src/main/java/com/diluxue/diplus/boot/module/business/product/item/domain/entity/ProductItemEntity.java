@@ -184,6 +184,22 @@ public class ProductItemEntity extends BaseEntity {
     /** 大货核价（元，手填）。 */
     private BigDecimal bulkPrice;
 
+    /** 款号体积，保留与单件尺码体积的区别。 */
+    private BigDecimal volume;
+    /** 各组独立审撤，普通编辑不接受审核标志。 */
+    private Boolean imagesApprovedFlag;
+    private Boolean attachmentsApprovedFlag;
+    private Boolean partsApprovedFlag;
+
+    /** 仅转设计和转正动作修改，保留款号主键和编码。 */
+    private Boolean designFlag;
+
+    /** 款号主资料是否已经审核。 */
+    private Boolean approvedFlag;
+
+    /** 送审报价时锁定的客户，禁止作为主档普通字段直接返回。 */
+    private Long quoteCustomerId;
+
     /** 停用状态。 */
     private Boolean disabledFlag;
 

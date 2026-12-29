@@ -80,7 +80,13 @@ public class ProductItemSnapshotProvider implements DataChangeLogSnapshotProvide
         ResolvedDataScope scope = resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM);
         for (FieldAccess.Definition field : access.catalog()) {
             String key = field.fieldCode();
-            if (!ITEM.equals(field.resourceCode()) || !field.editable() || !access.canView(ITEM, key)) {
+            boolean review = Set.of("approvedFlag", "designFlag", "quoteSubmittedFlag", "partsApprovedFlag", "imagesApprovedFlag", "attachmentsApprovedFlag").contains(key);
+            if (!ITEM.equals(field.resourceCode()) || (!field.editable() && !review) || !access.canView(ITEM, key)) {
+                continue;
+            }
+            // 审计只比对送审与撤回，不记录客户身份。
+            if ("quoteSubmittedFlag".equals(key)) {
+                result.put(key, Boolean.toString(row.getQuoteCustomerId() != null));
                 continue;
             }
             if (bean.isReadableProperty(key)) {
@@ -97,6 +103,13 @@ public class ProductItemSnapshotProvider implements DataChangeLogSnapshotProvide
                 }
                 continue;
             }
+            if ("parts".equals(key)) {
+                if (Boolean.TRUE.equals(row.getSetFlag())) {
+                    var versions = dao.partRevisions(id, scope);
+                    if (!versions.isEmpty()) result.put(key, versions.size() + " 条#" + String.join(",", versions));
+                }
+                continue;
+            }
             List<?> details = switch (key) {
                 case "materials" -> dao.materialRevisions(id, scope);
                 // 规格明细仅保留版本摘要，避免条码或价格借用主档日志越权回显。
@@ -109,7 +122,6 @@ public class ProductItemSnapshotProvider implements DataChangeLogSnapshotProvide
                 case "factories" -> dao.factoryHistory(id, scope).stream().filter(link -> !link.getDeleted()).toList();
                 case "customers" -> hasCustomerQueryPermission() ? dao.readCustomers(id, false, scope) : List.of();
                 case "brands" -> dao.readBrands(id, false, scope);
-                case "parts" -> dao.readParts(id, false, scope);
                 default -> List.of();
             };
             if (!details.isEmpty()) {
@@ -184,7 +196,7 @@ public class ProductItemSnapshotProvider implements DataChangeLogSnapshotProvide
                 }
                 change.setLabel(access.definition(ITEM, key).fieldName().replace("字典项 ID", ""));
                 // 历史时点的子款可见范围可能与当前不同，不向日志读者暴露对照数量和行标识。
-                if ("mappings".equals(key)) {
+                if ("mappings".equals(key) || "parts".equals(key)) {
                     change.setBefore(null);
                     change.setAfter("已更新");
                     continue;

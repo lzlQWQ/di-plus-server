@@ -311,6 +311,22 @@ public class ProductItemVO implements UserService.AuditRow, PageDesignService.Ro
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private BigDecimal bulkPrice;
 
+    /** 款号体积。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "款号体积", editable = true, order = 120)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private BigDecimal volume;
+
+    /** 审核状态仅由独立动作产生。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "套装组成审核状态", editable = false, order = 121)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Boolean partsApprovedFlag;
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "款图审核状态", editable = false, order = 122)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Boolean imagesApprovedFlag;
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "技术附件审核状态", editable = false, order = 123)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Boolean attachmentsApprovedFlag;
+
     /** 停用状态。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "停用状态", editable = true, order = 47)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
@@ -422,4 +438,19 @@ public class ProductItemVO implements UserService.AuditRow, PageDesignService.Ro
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "attachments")
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private List<FileVO> attachmentFiles;
+
+    /** 设计款由状态流转产生。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "设计款", editable = false, order = 124)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Boolean designFlag;
+
+    /** 款号审核由状态流转产生。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "款号审核", editable = false, order = 125)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Boolean approvedFlag;
+
+    /** 报价送审由状态流转产生。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "报价送审", editable = false, order = 126)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Boolean quoteSubmittedFlag;
 }

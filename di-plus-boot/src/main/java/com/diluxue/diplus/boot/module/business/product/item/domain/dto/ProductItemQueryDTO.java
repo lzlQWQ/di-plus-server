@@ -16,7 +16,7 @@ import lombok.EqualsAndHashCode;
  */
 @Data
 @EqualsAndHashCode(callSuper = true)
-@PageParam.Headers(resource = "productItem", value = {"images", "code", "name", "setFlag", "splitBrandFlag", "designNo", "productYear", "tagPrice", "outPrice", "disabledFlag", "createByName:createBy", "updateByName:updateBy", "createTime"})
+@PageParam.Headers(resource = "productItem", value = {"images", "code", "name", "setFlag", "splitBrandFlag", "designNo", "productYear", "tagPrice", "outPrice", "volume", "disabledFlag", "createByName:createBy", "updateByName:updateBy", "createTime"})
 public class ProductItemQueryDTO extends PageParam {
     /** 动态筛选，JSON 对象，按字段编码指定字符串数组。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
@@ -62,4 +62,6 @@ public class ProductItemQueryDTO extends PageParam {
 
     /** 按套装标记筛选。 */
     private Boolean setFlag;
+    /** 已填写含零体积，未填写仅匹配空值。 */
+    private Boolean hasVolume;
 }

@@ -1,0 +1,204 @@
+package com.diluxue.diplus.boot.module.business.product.item.service;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+import com.diluxue.diplus.base.common.auth.StpAdminUtil;
+import com.diluxue.diplus.base.common.domain.RequestUser;
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemDao;
+import com.diluxue.diplus.boot.module.business.sample.domain.entity.SampleDetail;
+import com.diluxue.diplus.boot.module.business.sample.service.SampleService;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductSampleMaterialDTO;
+import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao;
+import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemMaterialDao;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductMaterialDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemMaterialEntity;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductMaterialVO;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
+
+/** 对照用料行的动作、身份、快照和来源权限边界。 */
+class ProductMaterialConfirmationTest {
+    private final ProductItemMaterialDao links = mock(ProductItemMaterialDao.class);
+    private final ProductItemDao styles = mock(ProductItemDao.class);
+    private final FieldAccess fields = mock(FieldAccess.class);
+    private final ProductItemPolicyService policy = mock(ProductItemPolicyService.class);
+    private final SampleService samples = mock(SampleService.class);
+    private final MaterialItemDao sources = mock(MaterialItemDao.class);
+    private final ProductMaterialService service = new ProductMaterialService(links, styles, null, null, sources,
+            null, mock(DataScopeResolver.class), fields, policy, samples);
+    private final ProductItemMaterialEntity row = new ProductItemMaterialEntity();
+
+    ProductMaterialConfirmationTest() {
+        ReflectionTestUtils.setField(service, "pageFields", mock(PageDesignService.class));
+        row.setId(20L);
+        row.setItemId(10L);
+        row.setMaterialId(30L);
+        row.setSourceVersion(2);
+        row.setPrimaryFlag(false);
+        row.setSortOrder(0);
+        row.setQuantity(BigDecimal.ONE);
+        row.setSnapshot(new ProductMaterialVO.Snapshot());
+        row.getSnapshot().setName("面料");
+        row.getSnapshot().setPurchasePrice("80");
+        when(links.selectList(any())).thenReturn(List.of(row));
+        when(links.updateById(row)).thenReturn(1);
+        when(fields.canView("productItem", "materials")).thenReturn(true);
+        when(fields.canView("materialItem", "name")).thenReturn(true);
+        when(fields.canView("productMaterialConfirmation", "confirmed")).thenReturn(true);
+        when(styles.materialSources(any(), eq(false), any(), anyBoolean(), anyBoolean())).thenReturn(List.of(30L));
+    }
+
+    @Test
+    void batchIsScopedAndIdempotentAndRevokeRequiresOwnPermission() {
+        try (var auth = mockStatic(StpAdminUtil.class); var request = mockStatic(RequestUtil.class)) {
+            auth.when(() -> StpAdminUtil.hasPermission("product:item:query")).thenReturn(true);
+            auth.when(() -> StpAdminUtil.hasPermission("product:item:confirmMaterial")).thenReturn(true);
+            var operator = mock(RequestUser.class);
+            request.when(RequestUtil::getRequestUser).thenReturn(operator);
+            request.when(RequestUtil::getRequestUserId).thenReturn(5L);
+            when(operator.getUserName()).thenReturn("测试人员");
+            assertThrows(BusinessException.class, () -> service.confirm(10L, List.of(20L, 21L), true));
+            assertThrows(BusinessException.class, () -> service.confirm(10L, List.of(20L, 20L), true));
+            assertThrows(BusinessException.class, () -> service.confirm(10L, List.of(20L), true));
+            verify(links, never()).updateById(any(ProductItemMaterialEntity.class));
+            auth.when(() -> StpAdminUtil.hasPermission("material:item:query")).thenReturn(true);
+            assertTrue(service.confirm(10L, List.of(20L), true));
+            assertFalse(service.confirm(10L, List.of(20L), true));
+            assertEquals(5L, row.getConfirmedBy());
+            assertEquals("测试人员", row.getConfirmedByName());
+            assertNotNull(row.getConfirmedAt());
+            assertThrows(BusinessException.class, () -> service.confirm(10L, List.of(20L), false));
+            auth.when(() -> StpAdminUtil.hasPermission("product:item:unconfirmMaterial")).thenReturn(true);
+            assertTrue(service.confirm(10L, List.of(20L), false));
+            assertNull(row.getConfirmedBy());
+            assertNull(row.getConfirmedByName());
+            assertNull(row.getConfirmedAt());
+            verify(links, times(2)).updateById(row);
+        }
+    }
+
+    @Test
+    void detailsHideOutOfScopeSourceAndIndependentlyMaskConfirmationAndPrice() {
+        row.setConfirmedAt(LocalDateTime.now());
+        row.setConfirmedByName("不可见人员");
+        try (var auth = mockStatic(StpAdminUtil.class)) {
+            assertNull(service.read(10L).getFirst().getSnapshot());
+            auth.when(() -> StpAdminUtil.hasPermission("material:item:query")).thenReturn(true);
+            var result = service.read(10L).getFirst();
+            assertTrue(result.getConfirmation().getConfirmed());
+            assertNull(result.getConfirmation().getConfirmedAt());
+            assertNull(result.getConfirmation().getConfirmedByName());
+            assertEquals("面料", result.getSnapshot().getName());
+            assertNull(result.getSnapshot().getPurchasePrice());
+        }
+    }
+
+    @Test
+    void confirmedRowsRejectRemovalFixedColumnAndDynamicColumnChanges() {
+        row.setConfirmedAt(LocalDateTime.now());
+        var input = new ProductMaterialDTO();
+        input.setId(20L);
+        input.setMaterialId(30L);
+        input.setSourceVersion(2);
+        input.setQuantity(BigDecimal.TEN);
+        try (var auth = mockStatic(StpAdminUtil.class)) {
+            auth.when(() -> StpAdminUtil.hasPermission("material:item:query")).thenReturn(true);
+            assertThrows(BusinessException.class, () -> service.save(10L, List.of(), new ArrayList<>()));
+            assertThrows(BusinessException.class, () -> service.save(10L, List.of(input), new ArrayList<>()));
+            input.setQuantity(BigDecimal.ONE);
+            input.setRowExtensions(Map.of("ext_100", List.of("修改")));
+            assertThrows(BusinessException.class, () -> service.save(10L, List.of(input), new ArrayList<>()));
+            verify(links, never()).updateById(any(ProductItemMaterialEntity.class));
+        }
+    }
+
+    @Test
+    void approvedLineCannotBeUnconfirmedUntilSeparatelyRevoked() {
+        when(fields.canView("productMaterialConfirmation", "approved")).thenReturn(true);
+        row.setConfirmedAt(LocalDateTime.now());
+        try (var auth = mockStatic(StpAdminUtil.class); var request = mockStatic(RequestUtil.class)) {
+            auth.when(() -> StpAdminUtil.hasPermission("product:item:query")).thenReturn(true);
+            auth.when(() -> StpAdminUtil.hasPermission("material:item:query")).thenReturn(true);
+            auth.when(() -> StpAdminUtil.hasPermission("product:item:materialApprove")).thenReturn(true);
+            auth.when(() -> StpAdminUtil.hasPermission("product:item:unconfirmMaterial")).thenReturn(true);
+            var operator = mock(RequestUser.class);
+            request.when(RequestUtil::getRequestUser).thenReturn(operator);
+            request.when(RequestUtil::getRequestUserId).thenReturn(7L);
+            when(operator.getUserName()).thenReturn("审核人");
+            assertTrue(service.review(10L, List.of(20L), true));
+            assertFalse(service.review(10L, List.of(20L), true));
+            assertEquals(7L, row.getApprovedBy());
+            assertEquals("审核人", row.getApprovedByName());
+            assertNotNull(row.getApprovedAt());
+            assertThrows(BusinessException.class, () -> service.confirm(10L, List.of(20L), false));
+            assertThrows(BusinessException.class, () -> service.review(10L, List.of(20L), false));
+            auth.when(() -> StpAdminUtil.hasPermission("product:item:materialRevoke")).thenReturn(true);
+            assertTrue(service.review(10L, List.of(20L), false));
+            assertNull(row.getApprovedBy());
+            assertNull(row.getApprovedByName());
+            assertNull(row.getApprovedAt());
+            assertNotNull(row.getConfirmedAt());
+            assertTrue(service.confirm(10L, List.of(20L), false));
+            verify(links, times(3)).updateById(any(ProductItemMaterialEntity.class));
+        }
+    }
+
+    @Test
+    void sampleCopyRequiresExplicitReplacementAndPreservesTheExistingLine() {
+        var input = new ProductSampleMaterialDTO();
+        input.setId(10L);
+        input.setSampleId(90L);
+        input.setSampleVersion(5);
+        input.setLineIds(List.of(91L));
+        var source = new SampleDetail();
+        source.id = 91L;
+        source.materialId = 30L;
+        source.quantity = BigDecimal.TEN;
+        source.lossRate = BigDecimal.ONE;
+        source.lineRemark = "样单备注";
+        when(samples.approvedMaterials(90L, 5, 10L, java.util.Set.of(91L))).thenReturn(List.of(source));
+        when(sources.lockVersion(eq(30L), any())).thenReturn(3);
+        when(links.updateById(any(ProductItemMaterialEntity.class))).thenReturn(1);
+        try (var auth = mockStatic(StpAdminUtil.class)) {
+            auth.when(() -> StpAdminUtil.hasPermission("material:item:query")).thenReturn(true);
+            assertThrows(BusinessException.class, () -> service.copySample(input, new ArrayList<>()));
+            input.setReplaceExisting(true);
+            input.setClearLoss(true);
+            row.setConfirmedAt(LocalDateTime.now());
+            assertThrows(BusinessException.class, () -> service.copySample(input, new ArrayList<>()));
+            verify(links, never()).updateById(any(ProductItemMaterialEntity.class));
+            row.setConfirmedAt(null);
+            assertTrue(service.copySample(input, new ArrayList<>()));
+            var updated = org.mockito.ArgumentCaptor.forClass(ProductItemMaterialEntity.class);
+            verify(links).updateById(updated.capture());
+            assertEquals(20L, updated.getValue().getId());
+            assertEquals(2, updated.getValue().getSourceVersion());
+            assertEquals(BigDecimal.TEN, updated.getValue().getQuantity());
+            assertNull(updated.getValue().getLossRate());
+            assertEquals("样单备注", updated.getValue().getRemark());
+            verify(policy).checkMutable(10L);
+        }
+    }
+
+    @Test
+    void enablingAutomationWithoutUserPermissionRejectsInsertBeforeCopy() {
+        when(policy.confirmNewMaterials()).thenReturn(true);
+        try (var auth = mockStatic(StpAdminUtil.class)) {
+            auth.when(() -> StpAdminUtil.hasPermission("product:item:query")).thenReturn(true);
+            assertThrows(BusinessException.class, () -> service.save(10L, List.of(new ProductMaterialDTO()), new ArrayList<>()));
+            verifyNoInteractions(links);
+        }
+    }
+}

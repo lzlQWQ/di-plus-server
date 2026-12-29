@@ -17,6 +17,7 @@ import com.diluxue.diplus.boot.module.business.product.item.constant.ProductItem
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.*;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemExcelVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductSetPartVO;
+import jakarta.annotation.Resource;
 import jakarta.validation.Validator;
 import java.util.*;
 import java.util.stream.Collectors;
@@ -34,7 +35,10 @@ public class ProductItemImporter extends AbstractExcelImporter<ProductItemImport
     private final ProductItemService service;
     private final FieldAccess fields;
     private final DictDataDao dictionaries;
-    private final ArchiveImportDao conflicts;
+    @Resource
+    private ArchiveImportDao conflicts;
+    @Resource
+    private ProductItemPolicyService policy;
     private static final Set<String> COLOR_EXTRAS = Set.of("embroideryColorCode", "embroideryColorName");
     private static final Set<String> SIZE_EXTRAS = Set.of("customerCode", "customerProductName", "pieceLength", "pieceWidth", "pieceHeight", "pieceVolume", "netWeight");
     private record Detail(Class<?> type, String[] keys) {}
@@ -45,21 +49,29 @@ public class ProductItemImporter extends AbstractExcelImporter<ProductItemImport
             Map.entry("images", new Detail(ProductItemImageUpdateDTO.class, "fileId imageType sortOrder".split(" "))),
             Map.entry("parts", new Detail(ProductSetPartUpdateDTO.class, "childItemId quantity primaryFlag sortOrder childCode childName".split(" "))),
             Map.entry("factories", new Detail(ProductItemFactoryUpdateDTO.class, "factoryId factoryItemCode".split(" "))),
-            Map.entry("materials", new Detail(ProductMaterialDTO.class, "materialId sourceVersion primaryFlag usageName quantity remark specName colorNumber styleColor styleSize lossRate fromLineId".split(" "))),
+            Map.entry("materials", new Detail(ProductMaterialDTO.class, "materialId sourceVersion primaryFlag usageName quantity remark specName colorNumber styleColor styleSize lossRate fromLineId alternateColor".split(" "))),
             Map.entry("measurements", new Detail(ProductTechDTO.Measurement.class, "position sizeCode length tolerance remark".split(" "))),
             Map.entry("crafts", new Detail(ProductTechDTO.Craft.class, "position instruction".split(" "))),
             Map.entry("operations", new Detail(ProductTechDTO.Operation.class, "name position quantity remark".split(" "))),
             Map.entry("attachments", new Detail(String.class, "value".split(" "))));
 
+    /**
+     * 执行流程：初始化模板校验 -> 复用建档、人员、字典和字段权限服务。
+     * @param validator 校验模板字段和款号建档约束
+     * @param service 创建或导出款号的原业务入口
+     * @param fields 当前请求的字段权限
+     * @param dictionaries 导入使用的字典选项
+     * @param users 授权范围内的员工解析服务
+     */
     public ProductItemImporter(Validator validator, ProductItemService service, FieldAccess fields,
-            DictDataDao dictionaries, ArchiveImportDao conflicts, UserService users) {
+            DictDataDao dictionaries, UserService users) {
+        // 公共导入器统一处理模板、解析、错误回显及重传。
         super(validator);
         this.users = users;
         this.validator = validator;
         this.service = service;
         this.fields = fields;
         this.dictionaries = dictionaries;
-        this.conflicts = conflicts;
     }
 
     @Override protected java.util.Set<Integer> legacyColumnCounts() { return java.util.Set.of(2, 54); }
@@ -121,12 +133,13 @@ public class ProductItemImporter extends AbstractExcelImporter<ProductItemImport
                 ExcelImportTemplateColumnBO.builder().fieldName("sizes").title("款码明细").formatDescription("款码编码|名称|尺码ID|规格|杯型|件重|箱重|装箱数|出货价|排序|客户编码|客户产品名称|单件长|单件宽|单件高|单件体积|净重").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("images").title("款号图片明细").formatDescription("文件ID|用途(1正面2背面3其他)|顺序").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("parts").title("套装组成明细").formatDescription("独立子款ID|件数|主件|顺序|内建款号|内建款名").build(),
-                ExcelImportTemplateColumnBO.builder().fieldName("materials").title("面辅料用量").formatDescription("物料ID|来源版本|主面料|部位|工艺用量|备注|规格名|颜色 (色号)|款色编码|款码编码|损耗百分比|原用料行ID(选填，保留原快照)").build(),
+                ExcelImportTemplateColumnBO.builder().fieldName("materials").title("面辅料用量").formatDescription("物料ID|来源版本|主面料|部位|工艺用量|备注|规格名|颜色 (色号)|款色编码|款码编码|损耗百分比|原用料行ID(选填，保留原快照)|替代色号").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("measurements").title("尺寸表").formatDescription("部位|款码编码|尺寸cm|公差cm|备注").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("crafts").title("工艺说明").formatDescription("部位|工艺说明").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("operations").title("二次工艺").formatDescription("工序|部位|数量|说明").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("attachments").title("技术附件").formatDescription("已有文件管理ID，每行一个").build(),
-                ExcelImportTemplateColumnBO.builder().fieldName("factories").title("指定加工厂").formatDescription("加工厂ID|工厂款号，每行一家").build());
+                ExcelImportTemplateColumnBO.builder().fieldName("factories").title("指定加工厂").formatDescription("加工厂ID|工厂款号，每行一家").build(),
+                ExcelImportTemplateColumnBO.builder().fieldName("volume").title("款号体积").formatDescription("非负数字，最多四位小数").build());
     }
 
     @Override protected void checkAccess() {
@@ -159,6 +172,7 @@ public class ProductItemImporter extends AbstractExcelImporter<ProductItemImport
                 if (cells.get(n) == null) continue;
                 var key = detail.keys()[n];
                 if ("sizes".equals(group) && "outPrice".equals(key)) fields.requireEdit("productItemSize", key);
+                if ("materials".equals(group) && "alternateColor".equals(key)) fields.requireEdit("productMaterialConfirmation", key);
                 if ("colors".equals(group) && COLOR_EXTRAS.contains(key)) fields.requireEdit("productItemColor", key);
                 if ("sizes".equals(group) && SIZE_EXTRAS.contains(key)) fields.requireEdit("productItemSize", key);
                 set(child, key, cells.get(n));
@@ -230,6 +244,8 @@ public class ProductItemImporter extends AbstractExcelImporter<ProductItemImport
                 errors.add(line, violation.getPropertyPath().iterator().next().getName(), violation.getMessage());
             }
         }
+        // 校验与表单共用的公司规则，重传沿用原行号，不按导入顺序另起编号。
+        policy.validateImport(result, rows.stream().map(ExcelImportRowDTO::getRowNumber).toList(), errors);
         if (!codes.isEmpty()) {
             var used = new HashSet<>(conflicts.occupied(BizOrderTypeEnum.PRODUCT_ITEM, codes.keySet()));
             codes.forEach((code, indexes) -> {

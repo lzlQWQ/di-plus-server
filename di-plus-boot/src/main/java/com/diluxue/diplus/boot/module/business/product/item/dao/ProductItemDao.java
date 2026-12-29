@@ -38,7 +38,19 @@ public interface ProductItemDao extends BaseMapper<ProductItemEntity> {
 
     /** 返回 0 无关联、1 存在关联但均不可见、2 至少一个有效来源可见。 */
     int imageAccess(@Param("fileKey") String fileKey, @Param("scope") ResolvedDataScope scope,
-                    @Param("images") boolean images, @Param("colors") boolean colors, @Param("parts") boolean parts);
+                    @Param("images") boolean images, @Param("colors") boolean colors, @Param("parts") boolean parts,
+                    @Param("attachments") boolean attachments);
+
+    /** 技术附件索引与主档一并更新，已删除的绑定不得降级为普通上传。 */
+    int retireAttachments(@Param("itemId") Long itemId);
+
+    /** 批量恢复或关联已授权文件。 */
+    int bindAttachments(@Param("itemId") Long itemId, @Param("ids") Collection<Long> ids);
+
+    /** 依来源类别、当前用户范围批量核对物料，确认时锁定有效来源。 */
+    List<Long> materialSources(@Param("ids") Collection<Long> ids, @Param("accessory") boolean accessory,
+                               @Param("scope") ResolvedDataScope scope, @Param("lock") boolean lock,
+                               @Param("active") boolean active);
 
     /** 序列和条件查重共用的公司锁，避免并发提交同时校验通过。 */
     Long lockPolicy();
@@ -48,6 +60,21 @@ public interface ProductItemDao extends BaseMapper<ProductItemEntity> {
 
     /** 含历史录入空白的设计款号也须参与比对，仅返回是否冲突。 */
     boolean designConflict(@Param("id") Long id, @Param("number") String number);
+
+    /**
+     * 批量检查导入涉及的有效设计号。全公司查重，仅内部比对，不能返回冲突档案信息。
+     * @param numbers 已去除空白的非空设计号集合
+     * @return 已使用的规范化设计号，空结果表示当前没有冲突
+     */
+    List<String> occupiedDesignNumbers(@Param("numbers") Collection<String> numbers);
+
+    /**
+     * 只返回导入人有权使用的末级分类，判断是否末级时包含不可见下级。
+     * @param ids 导入表内的非空分类集合
+     * @param scope 当前操作者的款号分类范围
+     * @return 可用分类主键，范围缺失时不返回分类
+     */
+    List<Long> importLeaves(@Param("ids") Collection<Long> ids, @Param("scope") ResolvedDataScope scope);
 
     /** 以最终客户关系集合判断与其他未删除款号的冲突。 */
     boolean customerConflict(@Param("id") Long id, @Param("numbers") Collection<String> numbers);
@@ -87,6 +114,10 @@ public interface ProductItemDao extends BaseMapper<ProductItemEntity> {
      * @param scope 当前范围主体的记录权限
      * @return 命中记录，未命中时返回空结果
      */
+    /** 反查所有存续款号引用，防止删除或合并遗漏不可见用料。 */
+    boolean hasActiveMaterialReference(@Param("id") Long id);
+
+
     List<ProductItemEntity> lockItems(@Param("ids") Collection<Long> ids,
             @Param("scope") ResolvedDataScope scope);
 
@@ -432,6 +463,8 @@ public interface ProductItemDao extends BaseMapper<ProductItemEntity> {
 
     /** 按主档范围列出用料行版本，供数据变更审计。 */
     List<ProductItemMaterialEntity> materialRevisions(@Param("id") Long id, @Param("scope") ResolvedDataScope scope);
+    /** 在套装日志中纳入可见内建子款的版本变更。 */
+    List<String> partRevisions(@Param("id") Long id, @Param("scope") ResolvedDataScope scope);
     /** 校验年份的业务值，保留既有年份存储格式。 */
     boolean validProductYear(@Param("year") Integer year);
     /** 只允许从本账号可见的款号复制历史用料。 */

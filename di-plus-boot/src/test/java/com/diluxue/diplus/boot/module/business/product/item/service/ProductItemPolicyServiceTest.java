@@ -5,23 +5,34 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
+import com.diluxue.diplus.base.common.auth.StpAdminUtil;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.module.support.dict.dao.DictDataDao;
+import com.diluxue.diplus.base.module.support.excelimport.domain.dto.ExcelImportRequestDTO;
+import com.diluxue.diplus.base.module.support.excelimport.domain.dto.ExcelImportRowDTO;
+import com.diluxue.diplus.base.module.support.excelimport.service.ExcelImportErrors;
+import com.diluxue.diplus.boot.module.business.archive.dao.ArchiveImportDao;
 import com.diluxue.diplus.boot.module.business.automation.service.AutomationService;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemSequenceDao;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemAddDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemImportDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemCustomerEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemSequenceEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemMaterialEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemTechLineEntity;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import com.diluxue.diplus.boot.module.system.user.service.UserService;
+import jakarta.validation.Validation;
 import java.math.BigDecimal;
 import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.test.util.ReflectionTestUtils;
 
 /** 公司策略默认值、条件查重、自动填值及生产后锁定。 */
 class ProductItemPolicyServiceTest {
@@ -52,10 +63,19 @@ class ProductItemPolicyServiceTest {
         assertThrows(BusinessException.class, () -> policy.validate(null, item));
         verifyNoInteractions(items, sequences);
         var keys = new ProductItemPolicies().keys();
-        assertEquals(15, keys.stream().map(AutomationService.Key::code).distinct().count());
+        assertEquals(16, keys.stream().map(AutomationService.Key::code).distinct().count());
+        assertFalse(policy.confirmNewMaterials());
         for (var key : keys) {
             if (key.type() == AutomationService.Type.BOOLEAN) assertEquals("false", key.defaultValue());
         }
+    }
+
+    @Test
+    void automaticConfirmationRequiresBothCompanySwitches() {
+        when(automation.get(CONFIRM)).thenReturn(true);
+        assertFalse(policy.confirmNewMaterials());
+        when(automation.get(com.diluxue.diplus.boot.module.business.order.service.impl.OrderBomPolicies.CONFIRM)).thenReturn(true);
+        assertTrue(policy.confirmNewMaterials());
     }
 
     @Test
@@ -132,6 +152,124 @@ class ProductItemPolicyServiceTest {
         var edited = new ProductItemEntity();
         assertThrows(BusinessException.class, () -> policy.validate(item, edited));
         verify(sequences, times(1)).insert(any(ProductItemSequenceEntity.class));
+    }
+
+    /** 执行流程：同批上传多个设计号和分类 -> 标记首行及重复行、不可用分类和空名称 -> 核实未占号。 */
+    @Test
+    void importChecksOriginalRowNumbersAndExistingDesignWithoutConsumingSerial() {
+        // 演示导入表包含空白行，实际错误位置不能按列表下标计算。
+        var lines = List.of(2, 4, 7, 9);
+        // 只允许修改实际有错误的模板字段。
+        var errors = new ExcelImportErrors(List.of("name", "categoryId", "designNo"));
+        // 普通空格、不换行空格和全角空格在查重时均忽略。
+        var inputs = List.of(new ProductItemAddDTO(), new ProductItemAddDTO(),
+                new ProductItemAddDTO(), new ProductItemAddDTO());
+        inputs.get(0).setDesignNo("SK\u00a0 8");
+        inputs.get(1).setDesignNo("S\u3000K8");
+        // 历史设计号以分解字符保存，区分大小写但识别规范等价。
+        inputs.get(2).setDesignNo("É1");
+        inputs.get(3).setDesignNo("é1");
+        // 一项越界或非末级，一项缺失，两项可正常选择。
+        inputs.get(0).setCategoryId(10L);
+        inputs.get(1).setCategoryId(20L);
+        inputs.get(3).setCategoryId(10L);
+        inputs.get(0).setName("夹克");
+        inputs.get(1).setName("衬衫");
+        inputs.get(3).setName("大衣");
+        // 启用设计号与分类校验，保留手动命名。
+        when(automation.get(LEAF)).thenReturn(true);
+        when(automation.get(DESIGN)).thenReturn(true);
+        when(items.importLeaves(eq(Set.of(10L, 20L)), any())).thenReturn(List.of(10L));
+        when(items.occupiedDesignNumbers(Set.of("SK8", "É1", "é1"))).thenReturn(List.of("E\u03011"));
+        // 同一设计号无论首行还是后行均提示，在用设计号也须标记。
+        policy.validateImport(inputs, lines, errors);
+        assertEquals(List.of("designNo"), errors.invalidFields(2));
+        assertEquals(List.of("categoryId", "designNo"), errors.invalidFields(4));
+        assertEquals(List.of("name", "categoryId", "designNo"), errors.invalidFields(7));
+        assertTrue(errors.invalidFields(9).isEmpty());
+        // 不提前锁定公司流水，也不在错误里泄露设计号。
+        verify(items, never()).lockPolicy();
+        verifyNoInteractions(sequences);
+        assertFalse(errors.reasons(7).toString().contains("É1"));
+    }
+
+    /** 执行流程：允许自动命名 -> 关闭两项限制 -> 核实导入预检不查库、不生成流水。 */
+    @Test
+    void importLeavesAutoNameBlankAndRespectsDisabledPolicies() {
+        // 不强制在导入时填写名称，保留后续落库发号阶段。
+        when(automation.get(NAME)).thenReturn(true);
+        // 关闭设计号和分类控制时保留历史重复用法。
+        var input = new ProductItemAddDTO();
+        input.setDesignNo("旧-01");
+        var errors = new ExcelImportErrors(List.of("name", "categoryId", "designNo"));
+        policy.validateImport(List.of(input, input), List.of(3, 5), errors);
+        assertTrue(errors.reasons(3).isEmpty());
+        assertTrue(errors.reasons(5).isEmpty());
+        verifyNoInteractions(items, sequences);
+    }
+
+    /** 执行流程：构造历史含空白设计号 -> 开启查重 -> 新设计号冲突被拒，历史值保持原样。 */
+    @Test
+    void createAndImportUseSameUnicodeDesignKeyWithoutRewritingHistory() {
+        // 已有记录仅在设计款号有变化时重新查重。
+        when(automation.get(DESIGN)).thenReturn(true);
+        var item = new ProductItemEntity();
+        item.setName("外套");
+        item.setDesignNo("A\u00a0B\u3000C");
+        policy.validate(item, item);
+        verifyNoInteractions(items);
+        // 新增时在公司锁内按统一的比较键核验。
+        when(items.lockPolicy()).thenReturn(1L);
+        when(items.designConflict(null, "ABC")).thenReturn(true);
+        assertThrows(BusinessException.class, () -> policy.validate(null, item));
+        assertEquals("A\u00a0B\u3000C", item.getDesignNo());
+        // 不换行空白不能绕过纯空白保护。
+        item.setDesignNo("\u00a0");
+        assertThrows(BusinessException.class, () -> policy.validate(null, item));
+    }
+
+    /** 执行流程：通过标准 JSON 重传两行 -> 重复时拒绝整批 -> 修正后仅提交一次并保留前导零。 */
+    @Test
+    void fullImportRetryRechecksDesignBeforeSingleSave() {
+        // 通过公共导入器运行真实字段校验，保存层只记录调用。
+        try (var factory = Validation.buildDefaultValidatorFactory();
+             var permissions = mockStatic(StpAdminUtil.class)) {
+            // 授权建档并只启用设计号防重。
+            permissions.when(() -> StpAdminUtil.hasPermission("product:item:add")).thenReturn(true);
+            when(automation.get(DESIGN)).thenReturn(true);
+            var service = mock(ProductItemService.class);
+            var importer = new ProductItemImporter(factory.getValidator(), service, fields,
+                    mock(DictDataDao.class), mock(UserService.class));
+            // 装配与运行时一致的两处资源依赖。
+            ReflectionTestUtils.setField(importer, "policy", policy);
+            ReflectionTestUtils.setField(importer, "conflicts", mock(ArchiveImportDao.class));
+            // 两个非连续行号，第一行手工旧码，第二行自动发号。
+            var first = new ExcelImportRowDTO<ProductItemImportDTO>();
+            first.setRowNumber(3);
+            first.setData(new ProductItemImportDTO());
+            first.getData().setName("款一");
+            first.getData().setCode(" 0017 ");
+            first.getData().setDesignNo("D A");
+            var second = new ExcelImportRowDTO<ProductItemImportDTO>();
+            second.setRowNumber(8);
+            second.setData(new ProductItemImportDTO());
+            second.getData().setName("款二");
+            second.getData().setDesignNo("DA");
+            var request = new ExcelImportRequestDTO<ProductItemImportDTO>();
+            request.setRows(List.of(first, second));
+            // 第一次标记两行且不落库。
+            var rejected = importer.importRows(request);
+            assertEquals(2, rejected.getInvalidCount());
+            assertEquals(List.of("designNo"), rejected.getRows().getFirst().getInvalidFields());
+            assertEquals(8, rejected.getRows().getLast().getRowNumber());
+            verifyNoInteractions(service);
+            // 修改一行后仍重新校验两行，不改变空编码的发号时机。
+            second.getData().setDesignNo("DB");
+            assertEquals(2, importer.importRows(request).getSavedCount());
+            verify(service).saveImported(argThat(batch -> batch.size() == 2
+                    && "0017".equals(batch.getFirst().getCode()) && batch.getLast().getCode() == null));
+            verifyNoInteractions(sequences);
+        }
     }
 
     @Test

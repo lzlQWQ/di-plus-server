@@ -74,4 +74,27 @@ public class ProductItemMaterialEntity extends BaseEntity {
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private BigDecimal lossRate;
 
+    /** 用料确认由专有动作修改。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private Long confirmedBy;
+    /** 记录当时的显示名称。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String confirmedByName;
+    /** 为空表示待确认。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private java.time.LocalDateTime confirmedAt;
+
+    /** 替代色不得与主选物料色号相同。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String alternateColor;
+    /** 独立审核人。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private Long approvedBy;
+    /** 操作时显示名。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String approvedByName;
+    /** 撤审时清空。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private java.time.LocalDateTime approvedAt;
+
 }
